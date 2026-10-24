@@ -1,0 +1,168 @@
+// 遊びの決まり: 8 x 5 マスの盤面で、駒を上下左右に 1 マスずつ動かして病院まで行く。
+// 壁 (盤面の外も) にぶつかると、動かずに怪我が 1 つ増える。病院は怪我の無い人を入れない (「どこも悪くないですね」)。
+// host にも時間にも依存しない。同じ入力列からは、どのターゲットでも同じ盤面になる (再現性)。
+//
+// 入力は 1 文字: U (上) D (下) L (左) R (右)。
+
+import std::mem;
+
+pub fn width() -> i64 {
+    return 8;
+}
+
+pub fn height() -> i64 {
+    return 5;
+}
+
+pub fn input_up() -> u8 {
+    return 85;
+}
+
+pub fn input_down() -> u8 {
+    return 68;
+}
+
+pub fn input_left() -> u8 {
+    return 76;
+}
+
+pub fn input_right() -> u8 {
+    return 82;
+}
+
+// 1 手で起きたこと (step が返す)。
+pub fn moved() -> i64 {
+    return 0;
+}
+
+// 壁にぶつかった (怪我が増えた)。
+pub fn bumped() -> i64 {
+    return 1;
+}
+
+// 病院に入ろうとして、怪我が無いので断られた。
+pub fn refused() -> i64 {
+    return 2;
+}
+
+// 病院に入った (クリア)。
+pub fn admitted() -> i64 {
+    return 3;
+}
+
+// 何も起きなかった (クリアの後、読めない入力)。
+pub fn nothing() -> i64 {
+    return 4;
+}
+
+// 盤面の 1 行 (# 壁、. 床、S はじめの場所、H 病院)。
+fn row(y: i64) -> []u8 {
+    if y == 0 {
+        return "S..#....";
+    }
+    if y == 1 {
+        return ".#.#.##.";
+    }
+    if y == 2 {
+        return ".#...#..";
+    }
+    if y == 3 {
+        return ".####.#.";
+    }
+    return "......#H";
+}
+
+fn cell(x: i64, y: i64) -> u8 {
+    if x < 0 or y < 0 or x >= width() or y >= height() {
+        return 35;
+    }
+    let line = row(y);
+    return line[x];
+}
+
+pub fn wall_at(x: i64, y: i64) -> bool {
+    return cell(x, y) == 35;
+}
+
+pub fn hospital_at(x: i64, y: i64) -> bool {
+    return cell(x, y) == 72;
+}
+
+// x, y は駒の場所、moves は動けた数、hurt は怪我の数、cleared は入院したか。
+pub struct World {
+    pub x: i64,
+    pub y: i64,
+    pub moves: i64,
+    pub hurt: i64,
+    pub cleared: bool,
+}
+
+pub fn new_world() -> World {
+    var world = World { x: 0, y: 0, moves: 0, hurt: 0, cleared: false };
+    for 0..height() |y| {
+        for 0..width() |x| {
+            if cell(x, y) == 83 {
+                world.x = x;
+                world.y = y;
+            }
+        }
+    }
+    return world;
+}
+
+// 1 手進めて、起きたことを返す。
+pub fn step(world: &var World, input: u8) -> i64 {
+    if world.cleared {
+        return nothing();
+    }
+    var x = world.x;
+    var y = world.y;
+    if input == input_up() {
+        y = y - 1;
+    } else if input == input_down() {
+        y = y + 1;
+    } else if input == input_left() {
+        x = x - 1;
+    } else if input == input_right() {
+        x = x + 1;
+    } else {
+        return nothing();
+    }
+    if wall_at(x, y) {
+        world.hurt = world.hurt + 1;
+        return bumped();
+    }
+    if hospital_at(x, y) and world.hurt == 0 {
+        return refused();
+    }
+    world.x = x;
+    world.y = y;
+    world.moves = world.moves + 1;
+    if hospital_at(x, y) {
+        world.cleared = true;
+        return admitted();
+    }
+    return moved();
+}
+
+// 入力列を最初から流した盤面。
+pub fn replay(inputs: []u8) -> World {
+    var world = new_world();
+    for 0..mem::len(inputs) |k| {
+        step(&var world, inputs[k]);
+    }
+    return world;
+}
+
+// 盤面の指紋 (native・wasm・Luau で同じ盤面になったかを比べる)。
+pub fn fingerprint(world: &World) -> i64 {
+    var hash = 17;
+    hash = (hash * 31 + world.x) % 1000000007;
+    hash = (hash * 31 + world.y) % 1000000007;
+    hash = (hash * 31 + world.moves) % 1000000007;
+    hash = (hash * 31 + world.hurt) % 1000000007;
+    if world.cleared {
+        hash = (hash * 31 + 1) % 1000000007;
+    }
+    return hash;
+}

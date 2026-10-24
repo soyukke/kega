@@ -1,0 +1,508 @@
+// Web host。ゲームに依存しない: ゲームの中身 (画面の流れ・時間・カメラ・演出・音・画面の文字とボタン) は kizu の App が
+// 決め、ここは毎フレーム「起きた入力と経過時間」を App に渡し、返ってきた出力 (engine/kizu/engine/frame.kizu) を
+// three.js と canvas に写し、音を鳴らすだけ。App は wasm の heap に 1 つあり、フレームをまたいで状態を持つ。
+//
+// host にしかできないこと: 保存 (localStorage)、共有 (ゲームが渡す share)、画像の保存、URL の hash に今の回を入れて
+// 開いた人に同じ回を見せること、録画 (?record) と 1 コマだけ描く確かめ (?at)。
+//
+// ゲームの wasm (kizu の browser target) が出す export: app_new / app_event / app_frame / app_emit / app_open / app_still /
+// app_done / app_actions / app_snapshot / app_share / texts / sounds (あれば app_link)。
+
+import * as THREE from "three";
+import { createLook } from "./look.js";
+import { drawOverlay, fillText } from "./overlay.js";
+import * as sound from "./audio.js";
+import * as link from "./link.js";
+import { chooseLanguage, tableOf, textReceiver } from "./text.js";
+
+const M = 1 / 1000;
+const ASPECT = 1778; // 舞台は 16:9 (高さ 1000 とした幅)
+// engine/kizu/engine の入力・できること・知らせ。
+const EVENT = { key: 1, button: 2, pointerMove: 3, pointerDown: 4, pointerLeave: 5, load: 6, aspect: 8, feature: 10 };
+const FEATURE = { share: 1, image: 2 };
+const NOTE = { save: 1001, share: 1002, image: 1003 };
+const RECT = 1;
+const IMAGE_WIDTH = 1200;
+const IMAGE_HEIGHT = 675;
+const RECORD_WIDTH = 1280;
+const RECORD_HEIGHT = 720;
+const RECORD_MICROS = 33333; // 30 fps
+
+// config: { dist: wasm の dir の URL, audio?: 音の dir の URL (音を使わないゲームは無し), name: 保存と画像の名前,
+//   font?: { family, weight } (画面の文字の書体。ページの CSS で読む web font なら、始める前に文言の表の字を全部読んでおく),
+//   share?: ({ text, url, image }) => Promise (共有の画面を開く。image() は画像の Blob を返す),
+//   level?: (value, voice) => void (毎フレーム、ロジックの連続音の強さ (sound.kizu の level) を受けて合成音を変える。
+//     voice は audio.js の voice() で、音を出せない間は null),
+//   materials?: { 番号: 作り方 } (ゲームが足す材質。look.js の createLook),
+//   models?: (scene) => 模型 (ゲームの模型を three.js の scene に置く物。毎フレーム begin → place / mark → finish の順に呼ぶ。
+//     place(id, kind, x, y, z, yaw, pitch, roll, color, bits, value)、mark(id, a, b, c, d, e)。数は scene.kizu と同じ単位) }
+export async function start(config) {
+  const decoder = new TextDecoder();
+  // このフレームの出力。
+  let boxes = [];
+  let lights = [];
+  let overlay = [];
+  let camera = { eye: [0, 0, 0], target: [0, 0, 0], fov: 1 };
+  let grid = 0; // 重ねる 2D のドットの格子 (画面の高さのドットの数。0 なら揃えない)
+  let notes = [];
+  let cursor = 0;
+  let lent = ""; // read_actions に渡す操作列
+  let actions = []; // app_actions で受け取る操作
+  let share = []; // app_share で受け取る文
+  let linkText = ""; // app_link で受け取る操作列
+  const names = { sounds: [], songs: [] };
+  let song = -1;
+  const texts = textReceiver();
+
+  const known = {
+    read_actions(host, pointer, capacity) {
+      const bytes = new TextEncoder().encode(lent);
+      if (bytes.length > (capacity >>> 0)) throw new Error(`actions are longer than ${capacity >>> 0} bytes`);
+      return host.writeBytes(pointer, bytes);
+    },
+    draw_box(host, x, y, z, w, h, d, yaw, pitch, roll, color, material, shape, alpha) {
+      boxes.push({ x, y, z, w, h, d, yaw, pitch, roll, color: color >>> 0, material, shape, alpha });
+    },
+    draw_model(host, id, kind, x, y, z, yaw, pitch, roll, color, bits, value) {
+      models.place(id, kind, x, y, z, yaw, pitch, roll, color >>> 0, bits, value);
+    },
+    draw_mark(host, id, a, b, c, d, e) {
+      models.mark(id, a, b, c, d, e);
+    },
+    draw_light(host, x, y, z, color, power, range) {
+      lights.push({ x, y, z, color: color >>> 0, power, range });
+    },
+    set_camera(host, ex, ey, ez, tx, ty, tz, fov) {
+      camera = { eye: [ex, ey, ez], target: [tx, ty, tz], fov: fov * M };
+    },
+    set_grid(host, dots) {
+      grid = dots;
+    },
+    draw_overlay(host, kind, key, x, y, w, h, rot, color, alpha, alpha2, line, line2, stroke, dash, align, text, name, a, b, c, button) {
+      overlay.push({ kind, key, x, y, w, h, rot, color: color >>> 0, alpha, alpha2, line, line2, stroke: stroke >>> 0, dash, align, text, name, a, b, c, button });
+    },
+    play_sound(host, id, gain, pitch) {
+      sound.play(names.sounds[id], { gain: gain * M, pitch: pitch * M, jitter: 0 });
+    },
+    set_music(host, next, now, layer, rate, cut, level, muted) {
+      if (cut === 1) {
+        sound.tapeStop();
+        song = -1;
+      }
+      if (next !== song) {
+        song = next;
+        sound.music(next >= 0 ? names.songs[next] : null, now === 1 ? "now" : "bar");
+      }
+      sound.intensity(layer * M);
+      sound.speed(rate * M);
+      config.level?.(level * M, sound.voice());
+      sound.setMuted(muted === 1);
+    },
+    set_cursor(host, value) {
+      cursor = value;
+    },
+    give_sound(host, kind, id, pointer, length) {
+      (kind === 0 ? names.sounds : names.songs)[id] = decoder.decode(host.readBytes(pointer, length));
+    },
+    give_note(host, kind, a, b, c) {
+      notes.push({ kind, a, b, c });
+    },
+    give_action(host, tick, object, dir) {
+      actions.push([tick, object, dir]);
+    },
+    give_link(host, pointer, length) {
+      linkText = decoder.decode(host.readBytes(pointer, length));
+    },
+    give_share(host, text, name, a, b, c, newline) {
+      share.push({ text, name, a, b, c, newline: newline === 1 });
+    },
+    ...texts.host,
+  };
+
+  // wasm を読み、export が呼ぶ host の関数をつなぐ (使わない関数は何もしない関数にする)。
+  const { instantiateKizu } = await import(new URL("app.mjs", config.dist).href);
+  const bytes = await (await fetch(new URL("app.wasm", config.dist))).arrayBuffer();
+  const host = {};
+  for (const { module, name } of WebAssembly.Module.imports(new WebAssembly.Module(bytes))) {
+    if (module === "host") host[name] = known[name] ?? (() => {});
+  }
+  const program = await instantiateKizu(bytes, {
+    write(stream, out) {
+      (stream === 2 ? console.error : console.log)(decoder.decode(out));
+      return true;
+    },
+    host,
+  });
+  program.start();
+  const exports = program.exports;
+  exports.texts();
+  exports.sounds();
+  const lang = chooseLanguage();
+  document.documentElement.lang = lang;
+  const table = tableOf(texts.entries, lang);
+  // web font は使う字の分だけ読まれるので、文言の表の字を全部先に読む (録画の途中で書体が変わらないように)。
+  if (config.font) {
+    const chars = new Set("0123456789/ ");
+    for (const e of texts.entries) for (const ch of e.ja + e.en) chars.add(ch);
+    await document.fonts.load(`${config.font.weight} 32px ${config.font.family}`, [...chars].join("")).catch((error) => console.error("font", error));
+  }
+  const overlayStyle = () => ({ font: config.font, grid: grid > 0 ? layer.height / grid : 0 });
+  const app = exports.app_new(0);
+  const send = (kind, a = 0, b = 0, c = 0) => exports.app_event(app, kind, a, b, c);
+  send(EVENT.aspect, ASPECT);
+  send(EVENT.feature, (config.share ? FEATURE.share : 0) | FEATURE.image);
+
+  // 保存: { 場所: 値 } を 1 つの key に入れる。始めに全部 App に返す。
+  const saveKey = `${config.name}.save`;
+  let saved = {};
+  try {
+    saved = JSON.parse(localStorage.getItem(saveKey)) ?? {};
+  } catch {
+    saved = {};
+  }
+  for (const [slot, value] of Object.entries(saved)) send(EVENT.load, Number(slot), value);
+
+  let recording = false;
+  const audioReady = config.audio ? sound.load(config.audio).catch((error) => console.error("audio", error)) : Promise.resolve();
+
+  // --- 描く -------------------------------------------------------------
+
+  const stage = document.querySelector("#stage");
+  const look = createLook(stage, config.materials);
+  const { view } = look;
+  // 模型を使わないゲームでは何もしない。
+  const models = config.models?.(look.scene) ?? { begin() {}, place() {}, mark() {}, finish() {} };
+  const layer = document.createElement("canvas");
+  layer.className = "overlay";
+  stage.append(layer);
+  // 重ね描きの canvas。録画と確かめでは CPU で描く (既定の GPU の canvas を使い回すと、同じ描画コマンドでも 2 回目の流しで
+  // 動きの多いコマの数十画素が 1 段階ずれ、録画が決定的にならなかった。CPU では一致した)。設定は最初に取った時に決まる。
+  let layerContext = null;
+  const overlayContext = () => (layerContext ??= layer.getContext("2d", { willReadFrequently: recording }));
+
+  function resize() {
+    if (recording) return;
+    const { width, height } = stage.getBoundingClientRect();
+    const ratio = Math.min(devicePixelRatio, 2);
+    look.setSize(width, height, ratio);
+    layer.width = Math.round(width * ratio);
+    layer.height = Math.round(height * ratio);
+  }
+  new ResizeObserver(resize).observe(stage);
+
+  // いまのフレームを受け取って three.js と canvas に写す。知らせを返す。
+  function emit() {
+    boxes = [];
+    lights = [];
+    overlay = [];
+    notes = [];
+    models.begin();
+    exports.app_emit(app);
+    models.finish();
+    look.setBoxes(boxes);
+    look.setLights(lights);
+    view.position.set(camera.eye[0] * M, camera.eye[1] * M, camera.eye[2] * M);
+    view.lookAt(camera.target[0] * M, camera.target[1] * M, camera.target[2] * M);
+    view.fov = THREE.MathUtils.radToDeg(camera.fov);
+    view.updateProjectionMatrix();
+    look.follow(camera.target[0] * M, camera.target[2] * M);
+    look.render();
+    const g = overlayContext();
+    g.clearRect(0, 0, layer.width, layer.height);
+    drawOverlay(g, layer.width, layer.height, overlay, table.byId, overlayStyle());
+    stage.style.cursor = cursor === 1 ? "pointer" : "default";
+    return notes;
+  }
+
+  function advance(micros) {
+    exports.app_frame(app, micros);
+    return emit();
+  }
+
+  // 今の画面 (3D と重ねた 2D) を width x height の canvas に。
+  function compose(width, height) {
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const g = canvas.getContext("2d");
+    g.drawImage(look.renderer.domElement, 0, 0, width, height);
+    g.drawImage(layer, 0, 0, width, height);
+    return canvas;
+  }
+
+  // 画像にする絵 (ボタンを出さない) を描いて Blob にし、元に戻す。
+  async function image() {
+    exports.app_snapshot(app, 1);
+    emit();
+    const canvas = compose(IMAGE_WIDTH, IMAGE_HEIGHT);
+    exports.app_snapshot(app, 0);
+    emit();
+    return new Promise((done) => canvas.toBlob(done, "image/png"));
+  }
+
+  // --- 知らせ -----------------------------------------------------------
+
+  function shareText() {
+    share = [];
+    exports.app_share(app);
+    return share.map((line) => fillText(table.byId, line) + (line.newline ? "\n" : "")).join("");
+  }
+
+  function hear(list) {
+    for (const n of list) {
+      if (n.kind === NOTE.save) {
+        saved[n.a] = n.b;
+        try {
+          localStorage.setItem(saveKey, JSON.stringify(saved));
+        } catch {
+          // 保存できなくても今回は続ける。
+        }
+      } else if (n.kind === NOTE.share && config.share) {
+        config.share({ text: shareText(), url: shareUrl(), image });
+      } else if (n.kind === NOTE.image) {
+        image().then((blob) => {
+          const anchor = document.createElement("a");
+          anchor.href = URL.createObjectURL(blob);
+          anchor.download = `${config.name}.png`;
+          anchor.click();
+          setTimeout(() => URL.revokeObjectURL(anchor.href), 1000);
+        });
+      }
+    }
+  }
+
+  // --- URL の hash (今の回) ---------------------------------------------
+
+  // 今の回のリンクの記号 (回が無ければ null)。ゲームが app_link を出していれば、その操作列で読みやすい形
+  // <面>:<操作列> にする (操作が文字で書けるゲームの、前からのリンクの形)。
+  function linkCode() {
+    if (exports.app_link) {
+      const theme = exports.app_link(app);
+      return theme < 0 ? null : `${theme + 1}:${linkText}`;
+    }
+    actions = [];
+    const theme = exports.app_actions(app);
+    return theme < 0 ? null : link.encode(theme, actions);
+  }
+
+  function shareUrl() {
+    return `${location.origin}${location.pathname}#${linkCode() ?? ""}`;
+  }
+
+  let shown = undefined;
+  function keepHash() {
+    const code = linkCode();
+    if (code === shown) return;
+    shown = code;
+    history.replaceState(null, "", code ? `#${code}` : location.pathname + location.search);
+  }
+
+  // hash を読む。記号 (#3mKq8ZtR...) か、読みやすい形 #<面>:<操作列>。読みやすい形の操作列は、そのままゲームに渡す
+  // (例: 「128,0,0;212,2,-1」や「RRGDD」。読み方はゲームが決める)。録画や確認で手で書く時に使う。
+  // 読めて操作があれば { theme: 面 (0 始まり), text: 操作列 }。記号の操作は「tick,番号,向き;…」にして渡す。
+  function readHash() {
+    const hash = decodeURIComponent(location.hash);
+    const match = /^#(\d+):([-0-9A-Za-z,;]+)$/.exec(hash);
+    if (match) return { theme: Math.max(0, Number(match[1]) - 1), text: match[2] };
+    if (hash.length <= 1) return null;
+    const found = link.decode(hash.slice(1));
+    if (!found || found.actions.length === 0) return null;
+    return { theme: Math.max(0, found.theme), text: found.actions.map((a) => a.join(",")).join(";") };
+  }
+
+  function open(found, record) {
+    lent = found.text;
+    exports.app_open(app, found.theme, record ? 1 : 0);
+    lent = "";
+  }
+
+  window.addEventListener("hashchange", () => {
+    if (recording) return;
+    const found = readHash();
+    if (found && decodeURIComponent(location.hash) !== `#${shown}`) open(found, false);
+  });
+
+  // --- 入力 -------------------------------------------------------------
+
+  // 画面の座標 (舞台の高さを 1000 とした単位)。
+  function at(event) {
+    const rect = stage.getBoundingClientRect();
+    return [Math.round(((event.clientX - rect.left) / rect.height) * 1000), Math.round(((event.clientY - rect.top) / rect.height) * 1000)];
+  }
+
+  // 押した所のボタン (後に描いた物が上)。無ければ -1。
+  function buttonAt(x, y) {
+    for (let k = overlay.length - 1; k >= 0; k -= 1) {
+      const it = overlay[k];
+      if (it.kind === RECT && it.button >= 0 && Math.abs(x - it.x) <= it.w / 2 && Math.abs(y - it.y) <= it.h / 2) return it.button;
+    }
+    return -1;
+  }
+
+  stage.addEventListener("pointermove", (event) => send(EVENT.pointerMove, ...at(event)));
+  stage.addEventListener("pointerleave", () => send(EVENT.pointerLeave));
+  stage.addEventListener("pointerdown", (event) => {
+    sound.unlock();
+    const [x, y] = at(event);
+    send(EVENT.pointerMove, x, y);
+    const button = buttonAt(x, y);
+    if (button >= 0) send(EVENT.button, button);
+    else send(EVENT.pointerDown, x, y);
+  });
+
+  // キーの番号 (engine/kizu/engine/input.kizu の key_*)。
+  function keyCode(event) {
+    const named = { Space: 32, Enter: 13, Escape: 27, Backspace: 8, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40 };
+    if (event.code in named) return named[event.code];
+    const letter = /^Key([A-Z])$/.exec(event.code);
+    if (letter) return letter[1].charCodeAt(0);
+    const digit = /^Digit([0-9])$/.exec(event.code);
+    if (digit) return 48 + Number(digit[1]);
+    return 0;
+  }
+
+  window.addEventListener("keydown", (event) => {
+    if (event.repeat) return;
+    const code = keyCode(event);
+    if (code === 0) return;
+    if (code === 32 || code === 13 || (code >= 37 && code <= 40)) event.preventDefault();
+    sound.unlock();
+    send(EVENT.key, code);
+  });
+
+  // --- 毎フレーム -------------------------------------------------------
+
+  // ?timer を付けると requestAnimationFrame の代わりにタイマーで回す (裏のタブでも進む。確認用)。
+  const params = new URLSearchParams(location.search);
+  const nextFrame = params.has("timer") ? (callback) => setTimeout(() => callback(performance.now()), 16) : requestAnimationFrame;
+  let last = performance.now();
+  function frame(now) {
+    const micros = Math.round(Math.min(now - last, 100) * 1000);
+    last = now;
+    hear(advance(micros));
+    keepHash();
+    nextFrame(frame);
+  }
+
+  // --- 録画と確かめ -----------------------------------------------------
+
+  // ?record=<名前>#<面>:<操作列> で開くと、通しの再生から結果のリプレイ 1 周までを 1 コマずつ描いて
+  // tools/record.py に送り、mp4 にする。App は渡した経過時間だけで進むので、何度でも同じ動画になる。
+  async function record(name) {
+    await audioReady;
+    recording = true;
+    look.setSize(RECORD_WIDTH, RECORD_HEIGHT, 1);
+    layer.width = RECORD_WIDTH;
+    layer.height = RECORD_HEIGHT;
+    let n = 0;
+    // 音は鳴らさずに、動画の何秒目に何が鳴るかを記録して、最後に tools/record.py が重ねる。
+    const sounds = sound.capture(() => n / 30);
+    const found = readHash();
+    if (!found) throw new Error("record needs #<theme>:<actions>");
+    open(found, true);
+    while (exports.app_done(app) === 0) {
+      advance(RECORD_MICROS);
+      const blob = await new Promise((done) => compose(RECORD_WIDTH, RECORD_HEIGHT).toBlob(done, "image/png"));
+      await fetch(`/frame?name=${name}&n=${n}`, { method: "POST", body: blob });
+      n += 1;
+    }
+    await fetch(`/audio?name=${name}`, { method: "POST", body: JSON.stringify({ seconds: n / 30, events: sounds }) });
+    await fetch(`/done?name=${name}`, { method: "POST" });
+    document.title = `recorded ${name}`;
+  }
+
+  // ?at=<tick>&camera=<カメラ>#<面>:<操作列> で開くと、その tick の 1 コマだけを描いて止まる
+  // (見た目の確認用。タブが裏にあっても描ける)。
+  function still(tick, cameraMode) {
+    const found = readHash() ?? { theme: 0, text: "" };
+    lent = found.text;
+    exports.app_still(app, found.theme, tick, cameraMode);
+    lent = "";
+    const loop = () => {
+      advance(0);
+      document.title = `still ${tick}`;
+      requestAnimationFrame(loop);
+    };
+    loop();
+  }
+
+  // ?verify#<面>:<操作列> で開くと、録画と同じ流れ (同じ大きさ・同じ経過時間) を画像を送らずに 2 回描き、コマごとの画素の
+  // ハッシュを比べる。結果は document.title と window.verified ({ frames, differ: [コマの番号] }) に出す。録画が決定的かの確かめ用。
+  async function verify() {
+    recording = true;
+    look.setSize(RECORD_WIDTH, RECORD_HEIGHT, 1);
+    layer.width = RECORD_WIDTH;
+    layer.height = RECORD_HEIGHT;
+    const found = readHash();
+    if (!found) throw new Error("verify needs #<theme>:<actions>");
+    const passes = [];
+    const count = Math.max(Number(params.get("verify")) || 2, 2);
+    for (let pass = 0; pass < count; pass += 1) {
+      const app$ = exports.app_new(0);
+      exports.app_event(app$, EVENT.aspect, ASPECT, 0, 0);
+      lent = found.text;
+      exports.app_open(app$, found.theme, 1);
+      lent = "";
+      const hashes = [];
+      while (exports.app_done(app$) === 0) {
+        exports.app_frame(app$, RECORD_MICROS);
+        boxes = [];
+        lights = [];
+        overlay = [];
+        notes = [];
+        models.begin();
+        exports.app_emit(app$);
+        models.finish();
+        look.setBoxes(boxes);
+        look.setLights(lights);
+        view.position.set(camera.eye[0] * M, camera.eye[1] * M, camera.eye[2] * M);
+        view.lookAt(camera.target[0] * M, camera.target[1] * M, camera.target[2] * M);
+        view.fov = THREE.MathUtils.radToDeg(camera.fov);
+        view.updateProjectionMatrix();
+        look.follow(camera.target[0] * M, camera.target[2] * M);
+        look.render();
+        const g = overlayContext();
+        g.clearRect(0, 0, layer.width, layer.height);
+        drawOverlay(g, layer.width, layer.height, overlay, table.byId, overlayStyle());
+        const hashOf = (canvas) => {
+          const copy = document.createElement("canvas");
+          copy.width = RECORD_WIDTH;
+          copy.height = RECORD_HEIGHT;
+          const g$ = copy.getContext("2d");
+          g$.drawImage(canvas, 0, 0, RECORD_WIDTH, RECORD_HEIGHT);
+          const pixels = g$.getImageData(0, 0, RECORD_WIDTH, RECORD_HEIGHT).data;
+          let hash = 2166136261;
+          for (let i = 0; i < pixels.length; i += 1) hash = Math.imul(hash ^ pixels[i], 16777619);
+          return hash >>> 0;
+        };
+        hashes.push(`${hashOf(look.renderer.domElement)}/${hashOf(layer)}/${JSON.stringify(overlay).length}:${[...JSON.stringify(overlay)].reduce((h, ch) => Math.imul(h ^ ch.charCodeAt(0), 16777619), 2166136261) >>> 0}`);
+      }
+      passes.push(hashes);
+    }
+    // 最後の 2 回を比べる (1 回目は GPU の準備などが残るので、比べるのは同じ状態から描いた 2 回)。
+    const a = passes[passes.length - 2];
+    const b = passes[passes.length - 1];
+    const differ = a.flatMap((hash, k) => (hash === b[k] ? [] : [k]));
+    const parts = differ.map((k) => {
+      const [x, y] = [a[k].split("/"), b[k].split("/")];
+      return [k, x[0] !== y[0] ? "3d" : "", x[1] !== y[1] ? "2d" : "", x[2] !== y[2] ? "cmd" : ""].join(" ");
+    });
+    window.verified = { frames: passes.map((p) => p.length), differ, parts };
+    document.title = `verified ${a.length}/${b.length} frames, ${differ.length} differ`;
+  }
+
+  const recordName = params.get("record");
+  if (params.has("at")) {
+    resize();
+    still(Number(params.get("at")), Number(params.get("camera") ?? 1));
+  } else if (recordName) {
+    record(recordName);
+  } else if (params.has("verify")) {
+    verify();
+  } else {
+    resize();
+    const found = readHash();
+    if (found) open(found, false);
+    nextFrame(frame);
+  }
+}

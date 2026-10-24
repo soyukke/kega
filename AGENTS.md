@@ -1,0 +1,134 @@
+# kega
+
+kizu で書くミニゲーム用エンジン。OSS として共有する見本: kizu で 1 回書いたゲームが Web と Roblox の両方で同じに動くことを、
+同梱のゲーム (最小の見本と雛形のハロー怪我) で見せる。どのゲームも両方のターゲットで同じ見た目まで揃える。
+
+## 開発
+
+- 作る・配信する・確かめるのは `./kega <命令> <ゲーム>` (kizu で書いたコマンド。`engine/cli`。根の `./kega` が build/kega に作って呼ぶ)。命令は `./kega` で一覧が出る:
+  `new <名前>` / `build <ゲーム> [web|native|luau|roblox]` / `run <ゲーム> [引数...]` (headless) / `serve` / `test` / `lint` (Roblox の host を luau-lsp で。`LUAU_LSP=<luau-lsp の dir>`) / `video <ゲーム> <面> <入力列> <出力.mp4>` / `check`。
+  ゲームごとの違い (Luau に届かせる関数・テストの一覧・配信のポート) は `games/<ゲーム>/kega.json`。Roblox の host が呼ぶ関数 (new_app・app_event・app_frame・文言と音の表) は kega が足すので、`luau_roots` にはテストが呼ぶ関数などだけを書く。テストはどれも `<headless> <wasm の dir> <Luau の dir>` を受け取る (`.luau` のテストは build/luau で luau CLI で回す)。
+- ハロー怪我 (`games/hello`) は最小の見本で、新しいゲームの雛形。`./kega new <名前>` がこれを `games/<名前>` に写し、名前 (`hello::`・`Hello`・`hello`) を置き換える (作り方は docs/guide.md)。雛形を変えたら `./kega test hello` と、`./kega new` で作ったゲームが test と lint を通るかを確かめる。
+- kizu は release の版に固定する (今は v0.3.0。`engine/cli/src/main.kizu` の `kizu_version`)。`./kega check` で手元の kizu がその版か確かめる。PATH に無ければ `KIZU=<kizu の場所> ./kega ...`。
+- `./kega video <ゲーム> <面> <入力列> <出力.mp4>`: 入力列からプレイ動画を作る。Web 版の録画 (`?record`) をヘッドレスの Chrome で回す (`tools/video.py`。録画の受け取り口は `tools/record.py`)。絵は Web 版と同じで、同じ入力列からはバイトまで同じ mp4 になる。
+- Roblox: `./kega build <ゲーム> roblox` で place (build/<ゲーム>.rbxlx) を作り、Studio で開いて Play する。`./kega lint <ゲーム>` で host を検査する (問題があれば失敗する。Studio 無しで確かめられる保存のテスト `engine/roblox/tests` も回す)。保存は `engine/roblox/src/Save.luau` が DataStore に残す (ゲームの server が `Save.serve(<名前>)` を呼ぶ。DataStore を Studio で試すには place を公開して API の利用を許す)。Web の録画が決定的かは、配信して `?verify#<面>:<入力列>` を開くと、同じ流れを 2 回描いた画素を比べて title に出す。
+- host はゲームに依存しない: Web は `engine/web` (`./kega build <ゲーム>` が `games/<ゲーム>/web/engine` に写す)、Roblox は `engine/roblox/src` (place の ReplicatedStorage.Engine)。ゲームの側に残すのは、その host にしか無いこと (例: `web/main.js` の書体や SNS への共有、`roblox/src` のアバターと server) と、そのゲームだけの見た目の部品 (模型・材質・合成する音。Web は `start` の `models`・`materials`・`level`、Roblox は `Host.run` の `options.models`・`options.materials`) だけ。engine の 3D は箱・玉・円柱・輪・明かり・カメラと汎用の材質 (無地・金属・ガラス・発光) に留め、特定のゲームの物 (乗り物・街の材質など) は入れない。
+- `games/<名前>/` が 1 ゲーム = 1 kizu package。ゲームに依存しない kizu のコード (入力・1 フレームの出力の形・カメラの投影・文章) は `engine/kizu/engine/` にあり、各ゲームの kizu.toml の `[modules] paths` に足して `<ゲーム>::engine` として使う。
+- `games/` の下には、別の git で管理するゲームを置いてもよい (kega の git からは手元の `.git/info/exclude` で除き、公開する .gitignore には名前を書かない)。そのゲームの決まりはそのゲームの AGENTS.md にある。kega の根からの検索 (rg など) は除いたフォルダを飛ばすので、そのゲームの中から探す。
+- ゲーム作りのノウハウ (遊びの設計・演出・共有・音・見た目・手順) は非公開で、別の git (`../game-knowhow`) にあり、`docs/knowhow/` に symlink で置く (git には入れない)。一番上はゲーム全般、`kega/` は kega 固有。手元にあれば、新しいゲームを作る前に読み、作って分かったことはそこへ書き足して game-knowhow で commit する。公開するもの (README・ADR・コード・commit メッセージ) にはその中身を書かない。
+
+## 最優先の価値: 再現性
+
+同じ状態と同じ入力列からは、どのターゲットでも同じ結果が出る。これを壊す変更はしない。
+再現性は次のために使う。
+
+- プロモ動画: プレイの入力ログを再生して、X 用のクリップを何度でも撮り直せる。
+- バグ再現: 入力ログ 1 つで正確に再現し、壊れた tick を二分探索で絞り込める。
+- 動きの比較: パラメータやシードを変えた候補を同じ入力で並べて再生し、人間が見て採用するものを選ぶ。
+- バランス調整と AI 活用: headless で大量に回し、勝率やクリア時間の分布で判断する。
+  AI の出力は毎回ぶれても、評価する環境が決定的なので結果は比較できる。
+
+## ターゲット
+
+| ターゲット | 方式 | 優先度 |
+| --- | --- | --- |
+| Web | `kizu build --target wasm32-browser --emit esm` + JS host | 最初 |
+| Roblox | `kizu ir` → Luau 変換 (このリポジトリの外部ツール) + Luau host | Web と同じに揃える |
+| Windows | Web 版を Tauri / Electron で包む。kizu の native target は Windows 非対応 | 後回し |
+
+## アーキテクチャ
+
+- ゲームロジックは kizu で 1 回だけ書く。描画・入力・音はターゲットごとの薄い host が持つ。
+- 境界はデータだけ: host が入力状態を渡し、ロジックは描画コマンド列を返す。固定 tick で進める。
+- 描画 API は「スプライト / 実体を並べる」retained 型にする。ピクセル単位の描画 API は
+  Roblox に写せないので作らない (Roblox は GUI Frame / Part で描く。`EditableImage` は
+  ID 認証必須・1024×1024 上限)。
+- Vec2・Rect・AABB・tween・入力状態などはエンジン側のライブラリに置く。kizu std には入れない。
+
+## エンジンの形: 状態 struct + 決定的な update
+
+ECS やシーンツリーではなく、ゲーム状態を 1 つの struct に持ち、固定 tick の update で進める。
+形は WASM-4 / PICO-8 に近い。
+
+```kizu
+fn update(world: &var World, input: &Input) -> void { ... }   // 固定 tick
+fn draw(world: &World, out: &var DrawList) -> void { ... }    // 描画コマンドを出すだけ
+```
+
+- `World` はその場で書き換えてよい。`&var` は排他借用なので、外から見れば
+  (古い状態, 入力) → 新しい状態 の関数と同じ。
+- update は決定的にする: I/O・現在時刻・グローバル乱数を使わない。乱数は `World` 内の
+  `std::rand::Rng`、時間は tick 数で数える。描画・音・保存は host への出力として返す。
+- 実体の持ち方 (固定長配列・arena / handle など) はゲームごとに決める。エンジンが提供するのは
+  型とループの規約だけ。共通化はゲームを 2〜3 本作って重複が見えてから。
+
+## 再現性のために最初から用意するもの
+
+- headless 実行: host 無しでロジックだけを `kizu run` (native) で回せる。AI からも CLI で使える。
+- 状態 snapshot: `World` を `std::json` で書き出せて、clone できる。状態の比較・探索・AI による読み取りに使う。
+- 入力ログ: 「tick と入力」の列。リプレイ・差分テスト・動画・バグ報告はすべてこれを共通形式として使う。
+
+## ロジックが使ってよい範囲
+
+Luau へ変換できるよう、ゲームロジックは次を守る。
+
+- raw pointer・`extern` (とそれらを使うための `unsafe`)・allocator・
+  `std::fs` / `net` / `process` / `thread` / `coro` を使わない。Luau には線形メモリが無い。
+- host との境界 (`extern "browser"` の呼び出しなど) はターゲットごとの binding 層に閉じる。
+  binding 層は `unsafe` を使ってよいが、Luau 変換の対象にしない (Roblox では Luau で手書きする)。
+- 整数は値が 2^53 未満に収まる範囲で使う (Luau の数値は f64 のみ)。wrap 前提の i64 演算はしない。
+- 乱数は `std::rand`、数学関数は `std::math` を使う。どちらも kizu 実装でターゲット間の結果が bit 単位で一致する。
+
+## Luau 変換
+
+- `tools/luau/kizu2luau.py` が `kizu ir` の text 出力 (型付き SSA) を Luau のモジュールにする。補助関数は `tools/luau/runtime.luau`。
+  `./kega build <ゲーム> luau` で `build/luau/<ゲーム>.luau` を作り (届かせる関数は kega.json の `luau_roots`)、`./kega test` の `luau.mjs` で native と結果・描画コマンドが一致するか確かめる (Roblox の host が描画コマンドを Part に割り当てる `Pool.luau` と、画面に重ねる物が 1 フレームに変わる数もここで出す)。
+- 制御フローは IR の基本ブロックから if / while true / break / continue / return に戻す。kizu の if・while・for・match・論理演算から
+  来る形 (分岐は直後支配点で合流、ループの本当の出口は 1 つ、ほかの出口は return で終わる) だけを扱い、それ以外は変換が止まる。
+- struct → table、[N]T → 1 始まりの table、enum → number、[]u8 → 文字列。値として渡すので、書き換えられる場所へ入れる時だけ複製する。
+- u64 は (上位 32 bit, 下位 32 bit) の 2 つの数に分けて正確に計算する (std::math と std::rand が bit 単位で一致するため)。
+  i64 は数のまま (2^53 未満の約束)。割り算と余りは 0 方向へ切る。
+- Luau の local は 1 関数 200 個まで: 一度しか使わない計算は使う所に埋め込み、残りは生きている範囲が重ならなければ同じ変数を使い回す。
+  変換した関数は 1 つの table に入れる。
+- `kizu ir` は native の `main` から届く関数しか出さない。Roblox で使う関数 (描画など) は headless のサブコマンドから呼んで届くようにしている
+  (`hello app`)。不便がはっきりしたら、根を選べる `kizu ir` を本体へ提案する。
+
+## 検証
+
+- 差分テスト: 同じ入力列を wasm 版と Luau 版 (`luau` CLI) に流し、tick ごとの状態ハッシュを比べる。
+
+## 進め方
+
+1. 境界 ABI (入力状態 / 描画コマンド) を Roblox に写せることを確かめながら決める。
+   入力ログの形式も同時に決める。
+2. headless 実行と Web host (JS + Canvas) を作り、ミニゲームを 1 本 Web で動かして公開する。
+   入力ログの記録と再生をこの時点で入れる。
+3. `kizu ir` → Luau 変換ツールを作り、そのゲームで差分テストを通す。
+4. Roblox host (Luau) を作って Roblox に出す。
+
+## ADR
+
+`docs/adr/<topic>.md` に、現在有効な決定だけを残す。
+
+- 追加・変更・削除する前に必ずユーザーに確認する。
+- 次のいずれかを満たすときだけ ADR にする。
+  - 戻すコストが大きい: 変えると既存のゲームや複数ターゲットの書き直しが要る (ABI・入力ログ形式・決定性のルールなど)。
+  - コードを読んでも理由が分からない: 外部の制約 (Roblox の制限など) や、試してみて分かった事実が根拠になっている。
+  - 放っておくと同じ案が再提案される: 一見良さそうな別案を選ばなかった。
+- 次は ADR にしない: コードや AGENTS.md を読めば分かること、1 本のゲームの中で閉じる判断、すぐ変えられる判断。
+- 書くのは「決定」と「理由」だけ。再提案を防ぐ必要があるときだけ「選ばなかった案」を 1 行足す。
+- 決定が変わったら、同じファイルを最新の内容に書き換える。不要になったら削除する。
+  「旧決定を廃止して〜」のような経緯は書かない。経緯は commit 履歴に残る。
+- ファイル名は番号ではなく topic にする (例: `determinism.md`)。1 topic 1 ファイル。
+
+## kizu 本体 (tiny-safe) との関係
+
+- 必要な機能はまず kega で作り、形が固まってから本体へ還流する。
+  例: `kizu ir` の機械可読出力 (JSON) は、変換ツールで text パースの不便さが分かってから提案する。
+- text 出力に変換に必要な情報が無い場合だけ、その分を先に小さく本体へ入れる。
+- kizu のバグは kega で回避せず、見つけたらすぐ kizu 本体で直す。
+- kega が使う kizu は release の版に固定する。本体の修正や機能が要る時だけ上げる: 本体で直して release を出し、
+  kega の `kizu_version` (`engine/cli`) と README の版を 1 commit で上げて、全テストを通す。release を待つ間は `KIZU=` で手元の build を使ってよいが、
+  版を上げる前に commit しない。
+- Luau 専用の機能は kizu std に入れない。
+- 本体の issue / PR / commit には kega のゲーム内容を書かず、中立な例に置き換える。

@@ -1,0 +1,77 @@
+// 音のコマンド。効果音は「このフレームに鳴らす音」(番号・大きさ・高さ) の列、BGM と連続音の強さ (level) は今の状態として渡す。
+// level (1000 で 1) をどんな音にするかはゲームが host に渡す (Web は config.level。渡さなければ鳴らない)。
+// 番号の名前はゲームが表で決め (sound_name / song_name)、host は名前で音のファイルや Sound を選ぶ。
+// 大きさ (gain) と高さ (pitch: 再生の速さ) は 1000 が元のまま。muted なら host は全部の音を消す。
+
+pub struct Sound {
+    pub count: i64,
+    pub id: [24]i32,
+    pub gain: [24]i32,
+    pub pitch: [24]i32,
+    pub song: i64,
+    pub song_now: bool,
+    pub layer: i32,
+    pub rate: i32,
+    pub cut: bool,
+    pub level: i32,
+    pub muted: bool,
+}
+
+pub fn new_sound() -> Sound {
+    return Sound { count: 0, id: [24]i32{}, gain: [24]i32{}, pitch: [24]i32{}, song: -1, song_now: false, layer: 0, rate: 1000, cut: false, level: 0, muted: false };
+}
+
+// 効果音を 1 つ鳴らす (gain と pitch は 1 が元のまま)。24 を超えた分は捨てる。
+pub fn play(sound: &var Sound, id: i64, gain: f64, pitch: f64) -> void {
+    let k = sound.count;
+    if k >= 24 {
+        return;
+    }
+    sound.id[k] = cast<i32>(id);
+    sound.gain[k] = cast<i32>(gain * 1000.0 + 0.5);
+    sound.pitch[k] = cast<i32>(pitch * 1000.0 + 0.5);
+    sound.count = k + 1;
+}
+
+// BGM を song にする。now なら すぐ、そうでなければ次の小節の頭で替える。同じ曲なら何もしない。
+pub fn music(sound: &var Sound, song: i64, now: bool) -> void {
+    if sound.song == song {
+        return;
+    }
+    sound.song = song;
+    sound.song_now = now;
+}
+
+// BGM をテープが止まるように音程ごと落として止める。
+pub fn cut_music(sound: &var Sound) -> void {
+    sound.cut = true;
+    sound.song = -1;
+}
+
+fn mix_sound(hash: i64, value: i64) -> i64 {
+    return (hash * 31 + value) % 1000000007;
+}
+
+pub fn sound_fingerprint(sound: &Sound) -> i64 {
+    var hash = 31;
+    hash = mix_sound(hash, sound.count);
+    for 0..sound.count |k| {
+        hash = mix_sound(hash, cast<i64>(sound.id[k]));
+        hash = mix_sound(hash, cast<i64>(sound.gain[k]));
+        hash = mix_sound(hash, cast<i64>(sound.pitch[k]));
+    }
+    hash = mix_sound(hash, sound.song + 1);
+    if sound.song_now {
+        hash = mix_sound(hash, 1);
+    }
+    hash = mix_sound(hash, cast<i64>(sound.layer));
+    hash = mix_sound(hash, cast<i64>(sound.rate));
+    if sound.cut {
+        hash = mix_sound(hash, 2);
+    }
+    hash = mix_sound(hash, cast<i64>(sound.level));
+    if sound.muted {
+        hash = mix_sound(hash, 3);
+    }
+    return hash;
+}

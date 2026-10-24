@@ -1,0 +1,726 @@
+// kega: ゲームを作る・配信する・確かめるコマンド。リポジトリの根で動かす (根の ./kega がこれを作って呼ぶ)。
+// ゲームごとの違い (Luau に届かせる関数・テストの一覧・配信のポート) は games/<ゲーム>/kega.json に書く。
+//
+// 外のコマンド (kizu・node・python3・rojo・luau) は sh -c で呼ぶ。std::process の spawn は引数が 8 個までで、
+// 出力の向け先と作業 dir を選べないため。
+
+import std;
+import std::array;
+import std::json;
+import std::mem;
+import std::string;
+
+// kega が使う kizu の版 (release の版に固定する。上げる時は README の版と一緒に)。
+fn kizu_version() -> []u8 {
+    return "v0.3.0";
+}
+
+pub struct Config {
+    pub title: string::String,
+    pub port: i64,
+    pub luau_roots: array::Array<string::String>,
+    pub tests: array::Array<string::String>,
+}
+
+fn usage() -> void {
+    print("使い方: ./kega <命令> [ゲーム] [引数...]   (ゲームは games/ の下の名前)");
+    print("  new <名前>                         games/hello (最小のゲーム) を写して新しいゲームを作る");
+    print("  check                              手元の kizu が固定した版か確かめる");
+    print("  build <ゲーム> [web|native|luau|roblox]  作る (省略時は web)");
+    print("  run <ゲーム> [引数...]               headless (native) で動かす (引数はゲームの headless へ)");
+    print("  serve <ゲーム>                       Web 版を http://localhost:<kega.json の port> で配信する");
+    print("  test <ゲーム>                        kega.json の tests を全部回す (native・wasm・Luau を作ってから)");
+    print("  lint <ゲーム>                        Roblox の host を luau-lsp で検査する (LUAU_LSP に luau-lsp の dir)");
+    print("  video <ゲーム> <面> <入力列> <出力.mp4>  入力列からプレイ動画を作る");
+    return;
+}
+
+pub fn main() -> !std::process::ExitStatus {
+    let allocator = mem::page_allocator();
+    let io = std::io::blocking();
+    if std::process::arg_count() < 1 {
+        usage();
+        return std::process::ExitStatus::Failure;
+    }
+    let command = try std::process::arg(0);
+    if mem::equal_bytes(command, "check") {
+        return status(try check(allocator));
+    }
+    if std::process::arg_count() < 2 {
+        usage();
+        return std::process::ExitStatus::Failure;
+    }
+    let name = try std::process::arg(1);
+    if mem::equal_bytes(command, "new") {
+        return status(try new_game(io, allocator, name));
+    }
+    if !(try has_game(io, allocator, name)) {
+        return std::process::ExitStatus::Failure;
+    }
+    var game = try open_game(io, allocator, name);
+    defer game.deinit(allocator);
+    if mem::equal_bytes(command, "build") {
+        var target: []u8 = "web";
+        if std::process::arg_count() > 2 {
+            target = try std::process::arg(2);
+        }
+        if mem::equal_bytes(target, "web") {
+            return status(try build_web(allocator, &game));
+        }
+        if mem::equal_bytes(target, "native") {
+            return status(try build_native(allocator, &game));
+        }
+        if mem::equal_bytes(target, "luau") {
+            return status(try build_luau(allocator, &game));
+        }
+        if mem::equal_bytes(target, "roblox") {
+            return status(try build_roblox(allocator, &game));
+        }
+        usage();
+        return std::process::ExitStatus::Failure;
+    }
+    if mem::equal_bytes(command, "run") {
+        if !(try build_native(allocator, &game)) {
+            return std::process::ExitStatus::Failure;
+        }
+        var shell = new_shell(allocator);
+        defer shell.deinit(allocator);
+        let headless = game.headless.as_bytes();
+        try shell.word(allocator, headless);
+        var k = 2;
+        while k < std::process::arg_count() {
+            try shell.word(allocator, try std::process::arg(k));
+            k = k + 1;
+        }
+        return status(try shell.run(io));
+    }
+    if mem::equal_bytes(command, "serve") {
+        return status(try serve(allocator, &game));
+    }
+    if mem::equal_bytes(command, "test") {
+        return status(try test(allocator, &game));
+    }
+    if mem::equal_bytes(command, "lint") {
+        return status(try lint(allocator, &game));
+    }
+    if mem::equal_bytes(command, "video") {
+        if std::process::arg_count() < 5 {
+            usage();
+            return std::process::ExitStatus::Failure;
+        }
+        return status(try video(allocator, &game, try std::process::arg(2), try std::process::arg(3), try std::process::arg(4)));
+    }
+    usage();
+    return std::process::ExitStatus::Failure;
+}
+
+fn status(ok: bool) -> std::process::ExitStatus {
+    if ok {
+        return std::process::ExitStatus::Success;
+    }
+    return std::process::ExitStatus::Failure;
+}
+
+// ---- ゲーム ----
+
+// 1 本のゲームの場所と設定。package は dir の名前の - を _ にしたもの (kizu の package 名に - は使えない)。
+pub struct Game {
+    pub name: string::String,
+    pub package: string::String,
+    pub dir: string::String,
+    pub headless: string::String,
+    pub config: Config,
+}
+
+fn (self: Game) deinit(allocator: Allocator) -> void {
+    self.name.deinit(allocator);
+    self.package.deinit(allocator);
+    self.dir.deinit(allocator);
+    self.headless.deinit(allocator);
+    self.config.deinit(allocator);
+    return;
+}
+
+// games/<name>/kega.json があるか。無ければそう言う。
+fn has_game(io: Io, allocator: Allocator, name: []u8) -> !bool {
+    var path = string::new(allocator);
+    defer path.deinit(allocator);
+    try path.append_bytes(allocator, "games/");
+    try path.append_bytes(allocator, name);
+    try path.append_bytes(allocator, "/kega.json");
+    let path_bytes = path.as_bytes();
+    if try std::fs::exists(io, path_bytes) {
+        return true;
+    }
+    try path.append_bytes(allocator, " が無い (ゲームは games/ の下の名前で指す)");
+    let message = path.as_bytes();
+    try std::io::write_stderr_line(io, message);
+    return false;
+}
+
+fn open_game(io: Io, allocator: Allocator, name: []u8) -> !Game {
+    var dir = string::new(allocator);
+    errdefer dir.deinit(allocator);
+    try dir.append_bytes(allocator, "games/");
+    try dir.append_bytes(allocator, name);
+    var path = string::new(allocator);
+    defer path.deinit(allocator);
+    try path.append_string(allocator, &dir);
+    try path.append_bytes(allocator, "/kega.json");
+    let path_bytes = path.as_bytes();
+    var text = try std::fs::read_file(io, allocator, path_bytes, mem::Limit::Unlimited);
+    defer text.deinit(allocator);
+    let json_text = text.as_bytes();
+    let config = try json::decode<Config>(allocator, json_text);
+    errdefer config.deinit(allocator);
+    var package = string::new(allocator);
+    errdefer package.deinit(allocator);
+    for 0..mem::len(name) |k| {
+        if name[k] == 45 {
+            try package.append_byte(allocator, 95);
+        } else {
+            try package.append_byte(allocator, name[k]);
+        }
+    }
+    var headless = string::new(allocator);
+    errdefer headless.deinit(allocator);
+    try headless.append_bytes(allocator, "build/");
+    try headless.append_bytes(allocator, name);
+    let owned_name = try string::from_bytes(allocator, name);
+    return Game {
+        name: move owned_name,
+        package: move package,
+        dir: move dir,
+        headless: move headless,
+        config: move config,
+    };
+}
+
+// ---- sh -c で外のコマンドを呼ぶ ----
+
+pub struct Shell {
+    pub text: string::String,
+}
+
+fn new_shell(allocator: Allocator) -> Shell {
+    return Shell { text: string::new(allocator) };
+}
+
+fn (self: Shell) deinit(allocator: Allocator) -> void {
+    self.text.deinit(allocator);
+    return;
+}
+
+// 1 語を足す (' で囲む。中の ' は '\'' にする)。
+fn (self: &var Shell) word(allocator: Allocator, bytes: []u8) -> !void {
+    if self.text.len() > 0 {
+        try self.text.append_byte(allocator, 32);
+    }
+    try self.text.append_byte(allocator, 39);
+    for 0..mem::len(bytes) |k| {
+        if bytes[k] == 39 {
+            try self.text.append_bytes(allocator, "'\''");
+        } else {
+            try self.text.append_byte(allocator, bytes[k]);
+        }
+    }
+    try self.text.append_byte(allocator, 39);
+    return;
+}
+
+// 語を 2 つ以上つないで 1 語にする (例: games/ + 名前 + /web)。
+fn (self: &var Shell) path(allocator: Allocator, a: []u8, b: []u8, c: []u8) -> !void {
+    var joined = string::new(allocator);
+    defer joined.deinit(allocator);
+    try joined.append_bytes(allocator, a);
+    try joined.append_bytes(allocator, b);
+    try joined.append_bytes(allocator, c);
+    let joined_bytes = joined.as_bytes();
+    try self.word(allocator, joined_bytes);
+    return;
+}
+
+// sh の書き方のまま足す (&& や > など)。
+fn (self: &var Shell) raw(allocator: Allocator, bytes: []u8) -> !void {
+    if self.text.len() > 0 {
+        try self.text.append_byte(allocator, 32);
+    }
+    try self.text.append_bytes(allocator, bytes);
+    return;
+}
+
+// sh の変数に値を入れる (name='value';)。" を含む sh の書き方は kizu の文字列に書けないので、値は変数で渡し、
+// 書き方は複数行の literal で足す。
+fn (self: &var Shell) assign(allocator: Allocator, name: []u8, value: []u8) -> !void {
+    try self.raw(allocator, name);
+    try self.text.append_byte(allocator, 61);
+    var quoted = new_shell(allocator);
+    defer quoted.deinit(allocator);
+    try quoted.word(allocator, value);
+    try self.text.append_string(allocator, &quoted.text);
+    try self.text.append_byte(allocator, 59);
+    return;
+}
+
+// 何を動かすかを出してから動かす。成功 (終了コード 0) なら true。
+fn (self: &Shell) run(io: Io) -> !bool {
+    let command = self.text.as_bytes();
+    try std::io::write_stderr_line(io, command);
+    let code = try std::process::spawn_wait8(3, "/bin/sh", "-c", command, "", "", "", "", "");
+    return code == 0;
+}
+
+// kizu の場所 (KIZU が無ければ PATH の kizu)。
+fn kizu() -> []u8 {
+    if std::process::env("KIZU") |path| {
+        return path;
+    }
+    return "kizu";
+}
+
+// ---- 命令 ----
+
+fn check(allocator: Allocator) -> !bool {
+    let io = std::io::blocking();
+    var shell = new_shell(allocator);
+    defer shell.deinit(allocator);
+    try shell.assign(allocator, "k", kizu());
+    try shell.assign(allocator, "want", kizu_version());
+    let compare =
+        \\v="$("$k" version)"; case "$v" in "kizu $want "*) echo "$v";; *) echo "kizu $want が要る: $v"; exit 1;; esac
+    ;
+    try shell.raw(allocator, compare);
+    return try shell.run(io);
+}
+
+fn build_native(allocator: Allocator, game: &Game) -> !bool {
+    let io = std::io::blocking();
+    var shell = new_shell(allocator);
+    defer shell.deinit(allocator);
+    try shell.word(allocator, kizu());
+    try shell.raw(allocator, "build --target native -o");
+    let headless = game.headless.as_bytes();
+    try shell.word(allocator, headless);
+    let dir = game.dir.as_bytes();
+    try shell.word(allocator, dir);
+    try shell.raw(allocator, ">&2");
+    return try shell.run(io);
+}
+
+// Web 版: wasm を web/dist に作り、Web の host (engine/web) を web/engine に写す。
+fn build_web(allocator: Allocator, game: &Game) -> !bool {
+    let io = std::io::blocking();
+    let dir = game.dir.as_bytes();
+    var shell = new_shell(allocator);
+    defer shell.deinit(allocator);
+    try shell.word(allocator, kizu());
+    try shell.raw(allocator, "build --target wasm32-browser --emit esm -o");
+    try shell.path(allocator, dir, "/web/dist", "");
+    try shell.word(allocator, dir);
+    try shell.raw(allocator, ">&2 && rm -rf");
+    try shell.path(allocator, dir, "/web/engine", "");
+    try shell.raw(allocator, "&& cp -R engine/web");
+    try shell.path(allocator, dir, "/web/engine", "");
+    return try shell.run(io);
+}
+
+// Luau (Roblox 用): kizu ir を build/luau/<ゲーム>.luau に変換する。Roblox の host が呼ぶ関数 (host_root) と
+// kega.json の luau_roots (テストが呼ぶ関数など。<module>::<関数>) から届く関数だけ。
+fn build_luau(allocator: Allocator, game: &Game) -> !bool {
+    let io = std::io::blocking();
+    let name = game.name.as_bytes();
+    var shell = new_shell(allocator);
+    defer shell.deinit(allocator);
+    try shell.raw(allocator, "mkdir -p build/luau &&");
+    try shell.word(allocator, kizu());
+    try shell.raw(allocator, "ir");
+    let dir = game.dir.as_bytes();
+    try shell.word(allocator, dir);
+    try shell.raw(allocator, ">");
+    try shell.path(allocator, "build/", name, ".ir");
+    try shell.raw(allocator, "&& python3 tools/luau/kizu2luau.py");
+    try shell.path(allocator, "build/", name, ".ir");
+    try shell.raw(allocator, "-o");
+    try shell.path(allocator, "build/luau/", name, ".luau");
+    // Roblox の host (engine/roblox/src/Host.luau) がどのゲームでも呼ぶ関数。
+    for 0..host_root_count() |k| {
+        try shell.raw(allocator, "--root");
+        let package = game.package.as_bytes();
+        try shell.path(allocator, package, "::game::", host_root(k));
+    }
+    for 0..game.config.luau_roots.len() |k| {
+        if game.config.luau_roots.at(k) |root| {
+            try shell.raw(allocator, "--root");
+            let package = game.package.as_bytes();
+            let root_bytes = root.as_bytes();
+            try shell.path(allocator, package, "::", root_bytes);
+        }
+    }
+    return try shell.run(io);
+}
+
+fn host_root_count() -> i64 {
+    return 9;
+}
+
+fn host_root(k: i64) -> []u8 {
+    if k == 0 {
+        return "new_app";
+    }
+    if k == 1 {
+        return "app_event";
+    }
+    if k == 2 {
+        return "app_frame";
+    }
+    if k == 3 {
+        return "text_count";
+    }
+    if k == 4 {
+        return "text_entry";
+    }
+    if k == 5 {
+        return "sound_count";
+    }
+    if k == 6 {
+        return "sound_name";
+    }
+    if k == 7 {
+        return "song_count";
+    }
+    return "song_name";
+}
+
+// Roblox の place (build/<ゲーム>.rbxlx)。Roblox Studio で開いて Play する。
+fn build_roblox(allocator: Allocator, game: &Game) -> !bool {
+    if !(try build_luau(allocator, game)) {
+        return false;
+    }
+    let io = std::io::blocking();
+    var shell = new_shell(allocator);
+    defer shell.deinit(allocator);
+    try shell.raw(allocator, "rojo build");
+    let dir = game.dir.as_bytes();
+    try shell.path(allocator, dir, "/roblox", "");
+    try shell.raw(allocator, "-o");
+    let name = game.name.as_bytes();
+    try shell.path(allocator, "build/", name, ".rbxlx");
+    return try shell.run(io);
+}
+
+fn serve(allocator: Allocator, game: &Game) -> !bool {
+    if !(try build_web(allocator, game)) {
+        return false;
+    }
+    let io = std::io::blocking();
+    var port = string::new(allocator);
+    defer port.deinit(allocator);
+    try std::fmt::append_i64(allocator, &var port, game.config.port);
+    var shell = new_shell(allocator);
+    defer shell.deinit(allocator);
+    try shell.raw(allocator, "python3 -m http.server");
+    let port_bytes = port.as_bytes();
+    try shell.word(allocator, port_bytes);
+    try shell.raw(allocator, "--directory");
+    let dir = game.dir.as_bytes();
+    try shell.path(allocator, dir, "/web", "");
+    return try shell.run(io);
+}
+
+// kega.json の tests を順に回す。どのテストにも <headless> <wasm の dir> <Luau の dir> を渡す。
+// .mjs は node で、.luau は build/luau で luau -O2 で回す。tests/luau_<名前>.luau は build/luau/<名前>.luau に写しておく
+// (driver など。Luau に変換したゲームと engine/roblox の Text・Pool の隣に置く)。
+fn test(allocator: Allocator, game: &Game) -> !bool {
+    if !(try build_native(allocator, game)) or !(try build_web(allocator, game)) or !(try build_luau(allocator, game)) {
+        return false;
+    }
+    let io = std::io::blocking();
+    let dir = game.dir.as_bytes();
+    var copy = new_shell(allocator);
+    defer copy.deinit(allocator);
+    try copy.assign(allocator, "d", dir);
+    let copy_luau =
+        \\cp engine/roblox/src/Text.luau engine/roblox/src/Pool.luau build/luau/ &&
+        \\for t in "$d"/tests/luau_*.luau; do cp "$t" build/luau/"$(basename "$t" | sed 's/^luau_//')"; done
+    ;
+    try copy.raw(allocator, copy_luau);
+    if !(try copy.run(io)) {
+        return false;
+    }
+    var failed = 0;
+    for 0..game.config.tests.len() |k| {
+        if game.config.tests.at(k) |entry| {
+            let test_name = entry.as_bytes();
+            var shell = new_shell(allocator);
+            defer shell.deinit(allocator);
+            if ends_with(test_name, ".luau") {
+                try shell.raw(allocator, "cd build/luau && luau -O2");
+                try shell.word(allocator, test_name);
+            } else {
+                try shell.raw(allocator, "node");
+                try shell.path(allocator, dir, "/tests/", test_name);
+                let headless = game.headless.as_bytes();
+                try shell.word(allocator, headless);
+                try shell.path(allocator, dir, "/web/dist", "");
+                try shell.raw(allocator, "build/luau");
+            }
+            if !(try shell.run(io)) {
+                failed = failed + 1;
+            }
+        }
+    }
+    if failed > 0 {
+        var message = string::new(allocator);
+        defer message.deinit(allocator);
+        try std::fmt::append_i64(allocator, &var message, failed);
+        try message.append_bytes(allocator, " 個のテストが失敗した");
+        let message_bytes = message.as_bytes();
+        try std::io::write_stderr_line(io, message_bytes);
+        return false;
+    }
+    return true;
+}
+
+// Roblox の host (ゲームの roblox/src と engine/roblox/src) を luau-lsp で検査する。問題が 1 つでもあれば失敗する。
+// engine/roblox の Studio 無しで確かめられる所 (保存の Save.luau) も luau CLI で回す。
+fn lint(allocator: Allocator, game: &Game) -> !bool {
+    let io = std::io::blocking();
+    if std::process::env("LUAU_LSP") |_| {
+    } else {
+        try std::io::write_stderr_line(io, "LUAU_LSP に luau-lsp と globalTypes.d.luau がある dir を渡す");
+        return false;
+    }
+    if !(try build_roblox(allocator, game)) {
+        return false;
+    }
+    var save = new_shell(allocator);
+    defer save.deinit(allocator);
+    try save.raw(allocator, "python3 engine/roblox/tests/bundle.py engine/roblox/tests/save.luau > build/luau/save_test.luau && luau build/luau/save_test.luau");
+    if !(try save.run(io)) {
+        return false;
+    }
+    var shell = new_shell(allocator);
+    defer shell.deinit(allocator);
+    let name = game.name.as_bytes();
+    try shell.assign(allocator, "n", name);
+    let dir = game.dir.as_bytes();
+    try shell.assign(allocator, "d", dir);
+    let analyze =
+        \\cd "$d/roblox" && rojo sourcemap default.project.json -o "../../../build/$n-sourcemap.json" &&
+        \\out="$("$LUAU_LSP/luau-lsp" analyze --sourcemap="../../../build/$n-sourcemap.json" --definitions="$LUAU_LSP/globalTypes.d.luau" src ../../../engine/roblox/src 2>&1 | grep -v '^\[INFO\]\|^\[WARN\]' || true)";
+        \\if [ -n "$out" ]; then echo "$out"; exit 1; fi; echo "luau-lsp: no problems"
+    ;
+    try shell.raw(allocator, analyze);
+    return try shell.run(io);
+}
+
+fn video(allocator: Allocator, game: &Game, level: []u8, inputs: []u8, out: []u8) -> !bool {
+    if !(try build_web(allocator, game)) {
+        return false;
+    }
+    let io = std::io::blocking();
+    var shell = new_shell(allocator);
+    defer shell.deinit(allocator);
+    try shell.raw(allocator, "python3 tools/video.py");
+    let dir = game.dir.as_bytes();
+    try shell.path(allocator, dir, "/web", "");
+    try shell.word(allocator, level);
+    try shell.word(allocator, inputs);
+    try shell.word(allocator, out);
+    return try shell.run(io);
+}
+
+fn ends_with(bytes: []u8, tail: []u8) -> bool {
+    let n = mem::len(bytes);
+    let m = mem::len(tail);
+    if m > n {
+        return false;
+    }
+    return mem::equal_bytes(bytes[n - m..n], tail);
+}
+
+// ---- 新しいゲーム ----
+
+// games/hello を games/<name> に写し、名前を置き換える (rename)。作った物 (web/dist と web/engine) は写さない。
+fn new_game(io: Io, allocator: Allocator, name: []u8) -> !bool {
+    if !valid_name(name) {
+        try std::io::write_stderr_line(io, "名前は小文字の英字で始め、小文字の英字・数字・- だけにする (例: my-game)");
+        return false;
+    }
+    var to = string::new(allocator);
+    defer to.deinit(allocator);
+    try to.append_bytes(allocator, "games/");
+    try to.append_bytes(allocator, name);
+    let to_bytes = to.as_bytes();
+    if try std::fs::exists(io, to_bytes) {
+        var message = string::new(allocator);
+        defer message.deinit(allocator);
+        try message.append_bytes(allocator, to_bytes);
+        try message.append_bytes(allocator, " はもうある");
+        let message_bytes = message.as_bytes();
+        try std::io::write_stderr_line(io, message_bytes);
+        return false;
+    }
+    var names = try new_names(allocator, name);
+    defer names.deinit(allocator);
+    try copy_tree(io, allocator, "games/hello", to_bytes, &names);
+    var done = string::new(allocator);
+    defer done.deinit(allocator);
+    try done.append_bytes(allocator, to_bytes);
+    try done.append_bytes(allocator, " を作った (games/hello の写し)。ルールは src/game/world.kizu、画面は draw.kizu、文言は text.kizu、流れは app.kizu。次は:");
+    let done_bytes = done.as_bytes();
+    print(done_bytes);
+    var serve_line = string::new(allocator);
+    defer serve_line.deinit(allocator);
+    try serve_line.append_bytes(allocator, "  ./kega serve ");
+    try serve_line.append_bytes(allocator, name);
+    try serve_line.append_bytes(allocator, "   Web 版を開く (ポートは kega.json の port)");
+    let serve_bytes = serve_line.as_bytes();
+    print(serve_bytes);
+    var test_line = string::new(allocator);
+    defer test_line.deinit(allocator);
+    try test_line.append_bytes(allocator, "  ./kega test ");
+    try test_line.append_bytes(allocator, name);
+    try test_line.append_bytes(allocator, "    native・Web・Roblox (Luau) で同じに動くか確かめる");
+    let test_bytes = test_line.as_bytes();
+    print(test_bytes);
+    return true;
+}
+
+fn valid_name(name: []u8) -> bool {
+    let n = mem::len(name);
+    if n == 0 or name[0] < 97 or name[0] > 122 {
+        return false;
+    }
+    for 0..n |k| {
+        let ch = name[k];
+        let lower = ch >= 97 and ch <= 122;
+        let digit = ch >= 48 and ch <= 57;
+        if !lower and !digit and ch != 45 {
+            return false;
+        }
+    }
+    return true;
+}
+
+// 置き換える名前: kebab (dir・保存・ファイルの名前)、package (kizu の package。- を _ に)、pascal (Roblox のモジュール)。
+pub struct Names {
+    pub kebab: string::String,
+    pub package: string::String,
+    pub pascal: string::String,
+}
+
+fn (self: Names) deinit(allocator: Allocator) -> void {
+    self.kebab.deinit(allocator);
+    self.package.deinit(allocator);
+    self.pascal.deinit(allocator);
+    return;
+}
+
+fn new_names(allocator: Allocator, name: []u8) -> !Names {
+    var kebab = try string::from_bytes(allocator, name);
+    errdefer kebab.deinit(allocator);
+    var package = string::new(allocator);
+    errdefer package.deinit(allocator);
+    var pascal = string::new(allocator);
+    errdefer pascal.deinit(allocator);
+    var upper = true;
+    for 0..mem::len(name) |k| {
+        let ch = name[k];
+        if ch == 45 {
+            try package.append_byte(allocator, 95);
+            upper = true;
+        } else {
+            try package.append_byte(allocator, ch);
+            if upper and ch >= 97 and ch <= 122 {
+                try pascal.append_byte(allocator, ch - 32);
+            } else {
+                try pascal.append_byte(allocator, ch);
+            }
+            upper = false;
+        }
+    }
+    return Names { kebab: move kebab, package: move package, pascal: move pascal };
+}
+
+fn copy_tree(io: Io, allocator: Allocator, from: []u8, to: []u8, names: &Names) -> !void {
+    try std::fs::create_dir(io, to);
+    var entries = try std::fs::read_dir(io, allocator, from);
+    defer entries.deinit(allocator);
+    for 0..entries.len() |k| {
+        if entries.at(k) |entry| {
+            let base = entry.name.as_bytes();
+            let source = entry.path.as_bytes();
+            var target = string::new(allocator);
+            defer target.deinit(allocator);
+            try target.append_bytes(allocator, to);
+            try target.append_byte(allocator, 47);
+            try target.append_bytes(allocator, base);
+            let target_bytes = target.as_bytes();
+            if entry.is_dir {
+                if !mem::equal_bytes(base, "dist") and !mem::equal_bytes(base, "engine") {
+                    try copy_tree(io, allocator, source, target_bytes, names);
+                }
+            } else {
+                var text = try std::fs::read_file(io, allocator, source, mem::Limit::Unlimited);
+                defer text.deinit(allocator);
+                let original = text.as_bytes();
+                var renamed = try rename(allocator, original, names, mem::equal_bytes(base, "kizu.toml"));
+                defer renamed.deinit(allocator);
+                let renamed_bytes = renamed.as_bytes();
+                try std::fs::write_file(io, target_bytes, renamed_bytes);
+            }
+        }
+    }
+    return;
+}
+
+// hello:: → <package>::、Hello → <Pascal> (Roblox のモジュールの名前。後ろに空白や英字が続く Hello は文言なので残す)、
+// hello → <kebab> (kizu.toml では <package>)。
+fn rename(allocator: Allocator, text: []u8, names: &Names, toml: bool) -> !string::String {
+    let package = names.package.as_bytes();
+    let pascal = names.pascal.as_bytes();
+    let kebab = names.kebab.as_bytes();
+    var out = string::new(allocator);
+    errdefer out.deinit(allocator);
+    let n = mem::len(text);
+    var k = 0;
+    while k < n {
+        if starts_at(text, k, "hello::") {
+            try out.append_bytes(allocator, package);
+            try out.append_bytes(allocator, "::");
+            k = k + 7;
+        } else if starts_at(text, k, "Hello") and !word_goes_on(text, k + 5) {
+            try out.append_bytes(allocator, pascal);
+            k = k + 5;
+        } else if starts_at(text, k, "hello") {
+            if toml {
+                try out.append_bytes(allocator, package);
+            } else {
+                try out.append_bytes(allocator, kebab);
+            }
+            k = k + 5;
+        } else {
+            try out.append_byte(allocator, text[k]);
+            k = k + 1;
+        }
+    }
+    return move out;
+}
+
+fn starts_at(text: []u8, at: i64, word: []u8) -> bool {
+    let m = mem::len(word);
+    if at + m > mem::len(text) {
+        return false;
+    }
+    return mem::equal_bytes(text[at..at + m], word);
+}
+
+// at の文字が空白か英字か (文言の続き)。
+fn word_goes_on(text: []u8, at: i64) -> bool {
+    if at >= mem::len(text) {
+        return false;
+    }
+    let ch = text[at];
+    return ch == 32 or (ch >= 65 and ch <= 90) or (ch >= 97 and ch <= 122);
+}

@@ -1,0 +1,189 @@
+-- 保存 (自己ベスト・進み具合・設定) を DataStore に残す。ゲームに依存しない: 値は「slot → 整数」の表だけで、
+-- 何を入れるかは kizu の App が決める (知らせ note_save で出し、起動時に入力 event_load で受け取る)。Web の
+-- localStorage と同じ形。
+--
+-- DataStore は server からしか使えないので、server が Save.serve(<ゲームの名前>) で読み書きを受け持ち、client の
+-- host は Save.fetch() で読み、Save.put(slot, value) で書く。書き込みはプレイヤーごとにまとめ、FLUSH 秒ごとと
+-- 抜ける時・server が閉じる時に 1 回書く (DataStore は 1 つの key に 6 秒に 1 回しか書けない)。
+-- 読めなかった (Studio で API の利用を許していない、障害) プレイヤーの分は書かない (残っている保存を消さないため)。
+-- 値は client が送るので、ずるはできる (遊びの得点を守る仕組みではない)。
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+
+local FOLDER = "EngineSave"
+local FLUSH = 10
+local SLOTS = 1024
+local LIMIT = 2 ^ 31
+local WAIT = 10 -- client が server の用意を待つ秒数 (server が Save.serve を呼ばないゲームでは保存しない)
+
+export type Values = { [number]: number }
+
+local Save = {}
+
+local function valid(slot: any, value: any): boolean
+	return type(slot) == "number"
+		and type(value) == "number"
+		and slot == math.floor(slot)
+		and slot >= 0
+		and slot < SLOTS
+		and value == math.floor(value)
+		and math.abs(value) < LIMIT
+end
+
+-- DataStore と RemoteFunction には文字列の key の表で渡す (数の key の表は配列とみなされ、0 や穴があると落ちる)。
+local function encode(values: Values): { [string]: number }
+	local out = {}
+	for slot, value in values do
+		out[tostring(slot)] = value
+	end
+	return out
+end
+
+local function decode(stored: any): Values
+	local out: Values = {}
+	if type(stored) ~= "table" then
+		return out
+	end
+	for key, value in stored do
+		local slot = tonumber(key)
+		if valid(slot, value) then
+			out[slot :: number] = value
+		end
+	end
+	return out
+end
+
+function Save.serve(name: string)
+	assert(RunService:IsServer(), "Save.serve は server で呼ぶ")
+	local DataStoreService = game:GetService("DataStoreService")
+	local folder = Instance.new("Folder")
+	folder.Name = FOLDER
+	local load = Instance.new("RemoteFunction")
+	load.Name = "Load"
+	load.Parent = folder
+	local put = Instance.new("RemoteEvent")
+	put.Name = "Put"
+	put.Parent = folder
+
+	local okStore, store = pcall(function()
+		return DataStoreService:GetDataStore(name .. ".save")
+	end)
+	if not okStore then
+		warn("save: DataStore を使えない (保存はこの server の間だけ)", store)
+		store = nil
+	end
+
+	-- プレイヤーごとの { values, loaded (読めたか), dirty (まだ書いていない変更があるか), ready (読み終えたか) }。
+	local states: { [Player]: any } = {}
+
+	local function key(player: Player): string
+		return tostring(player.UserId)
+	end
+
+	local function read(player: Player)
+		local state = { values = {}, loaded = false, dirty = false, ready = false }
+		states[player] = state
+		if store then
+			local ok, stored = pcall(function()
+				return store:GetAsync(key(player))
+			end)
+			if ok then
+				state.values = decode(stored)
+				state.loaded = true
+			else
+				warn("save: 読めなかった", player.UserId, stored)
+			end
+		end
+		state.ready = true
+		return state
+	end
+
+	local function write(player: Player, state: any)
+		if not (store and state.loaded and state.dirty) then
+			return
+		end
+		state.dirty = false
+		local values = encode(state.values)
+		local ok, err = pcall(function()
+			store:SetAsync(key(player), values, { player.UserId })
+		end)
+		if not ok then
+			state.dirty = true
+			warn("save: 書けなかった", player.UserId, err)
+		end
+	end
+
+	load.OnServerInvoke = function(player: Player): { [string]: number }
+		local waited = 0
+		while not (states[player] and states[player].ready) and waited < WAIT do
+			waited += task.wait(0.1)
+		end
+		local state = states[player]
+		return if state and state.ready then encode(state.values) else {}
+	end
+	put.OnServerEvent:Connect(function(player: Player, slot: any, value: any)
+		local state = states[player]
+		if state and state.ready and valid(slot, value) and state.values[slot] ~= value then
+			state.values[slot] = value
+			state.dirty = true
+		end
+	end)
+
+	Players.PlayerAdded:Connect(read)
+	for _, player in Players:GetPlayers() do
+		task.spawn(read, player)
+	end
+	Players.PlayerRemoving:Connect(function(player: Player)
+		local state = states[player]
+		if state then
+			write(player, state)
+			states[player] = nil
+		end
+	end)
+	game:BindToClose(function()
+		local waiting = 0
+		for player, state in states do
+			waiting += 1
+			task.spawn(function()
+				write(player, state)
+				waiting -= 1
+			end)
+		end
+		while waiting > 0 do
+			task.wait()
+		end
+	end)
+	task.spawn(function()
+		while true do
+			task.wait(FLUSH)
+			for player, state in states do
+				task.spawn(write, player, state)
+			end
+		end
+	end)
+	folder.Parent = ReplicatedStorage
+end
+
+-- client: 保存してある値。server が保存を受け持っていない時や読めなかった時は空。
+function Save.fetch(): Values
+	local folder = ReplicatedStorage:WaitForChild(FOLDER, WAIT)
+	if not folder then
+		return {}
+	end
+	local ok, values = pcall(function()
+		return (folder:WaitForChild("Load") :: RemoteFunction):InvokeServer()
+	end)
+	return if ok and type(values) == "table" then decode(values) else {}
+end
+
+-- client: 1 つの slot を書く (server がまとめて DataStore に書く)。
+function Save.put(slot: number, value: number)
+	local folder = ReplicatedStorage:FindFirstChild(FOLDER)
+	if folder then
+		(folder:WaitForChild("Put") :: RemoteEvent):FireServer(slot, value)
+	end
+end
+
+return Save

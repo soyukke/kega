@@ -1,0 +1,109 @@
+// browser binding の共通部分: 1 フレームの出力 (frame.kizu) を extern の呼び出しで Web の host (engine/web/host.js) に渡す。
+// ゲームの browser binding は app_emit でこれを呼ぶ。binding 層なので unsafe を使い、Luau には変換しない
+// (Roblox の host は Frame の table をそのまま読む)。
+
+extern "browser" fn draw_box(x: i32, y: i32, z: i32, w: i32, h: i32, d: i32, yaw: i32, pitch: i32, roll: i32, color: u32, material: i32, shape: i32, alpha: i32) -> void
+extern "browser" fn draw_model(id: i32, kind: i32, x: i32, y: i32, z: i32, yaw: i32, pitch: i32, roll: i32, color: u32, bits: i32, value: i32) -> void
+extern "browser" fn draw_mark(id: i32, a: i32, b: i32, c: i32, d: i32, e: i32) -> void
+extern "browser" fn draw_light(x: i32, y: i32, z: i32, color: u32, power: i32, range: i32) -> void
+extern "browser" fn set_camera(ex: i32, ey: i32, ez: i32, tx: i32, ty: i32, tz: i32, fov: i32) -> void
+extern "browser" fn set_grid(dots: i32) -> void
+extern "browser" fn draw_overlay(kind: i32, key: i32, x: i32, y: i32, w: i32, h: i32, rot: i32, color: u32, alpha: i32, alpha2: i32, line: i32, line2: i32, stroke: u32, dash: i32, align: i32, text: i32, name: i32, a: i32, b: i32, c: i32, button: i32) -> void
+extern "browser" fn play_sound(id: i32, gain: i32, pitch: i32) -> void
+extern "browser" fn set_music(song: i32, now: i32, layer: i32, rate: i32, cut: i32, level: i32, muted: i32) -> void
+extern "browser" fn set_cursor(cursor: i32) -> void
+extern "browser" fn give_note(kind: i32, a: i32, b: i32, c: i32) -> void
+extern "browser" fn give_text(key: []u8, ja: []u8, en: []u8) -> void
+extern "browser" fn give_sound(kind: i32, id: i32, name: []u8) -> void
+
+// 描画コマンドとカメラ (draw_* / set_camera)、重ね描き (set_grid / draw_overlay)、音 (play_sound / set_music)、ポインタの形
+// (set_cursor)、知らせ (give_note) を渡す。
+pub fn emit_frame(frame: &Frame) -> void {
+    emit_scene(&frame.scene);
+    emit_overlay(&frame.overlay);
+    emit_sound(&frame.sound);
+    // SAFETY: set_cursor receives scalars only.
+    unsafe set_cursor(cast<i32>(frame.cursor));
+    let notes = &frame.notes;
+    for 0..notes.count |k| {
+        // SAFETY: give_note receives scalars only.
+        unsafe give_note(cast<i32>(notes.kind[k]), cast<i32>(notes.a[k]), cast<i32>(notes.b[k]), cast<i32>(notes.c[k]));
+    }
+}
+
+// 文言の表の 1 つ (host が始めに番号の順に全部受け取り、言語ごとの表を作る)。
+pub fn emit_text(key: []u8, ja: []u8, en: []u8) -> void {
+    // SAFETY: give_text reads the three slices during this synchronous call only.
+    unsafe give_text(key, ja, en);
+}
+
+// 音の名前の表の 1 つ (kind 0 は効果音、1 は BGM)。
+pub fn emit_sound_name(kind: i64, id: i64, name: []u8) -> void {
+    // SAFETY: give_sound reads the slice during this synchronous call only.
+    unsafe give_sound(cast<i32>(kind), cast<i32>(id), name);
+}
+
+fn emit_scene(scene: &Scene) -> void {
+    for 0..scene.count |i| {
+        // SAFETY: draw_box receives scalars only and retains no guest memory.
+        unsafe draw_box(
+            scene.x[i],
+            scene.y[i],
+            scene.z[i],
+            scene.w[i],
+            scene.h[i],
+            scene.d[i],
+            scene.yaw[i],
+            scene.pitch[i],
+            scene.roll[i],
+            scene.color[i],
+            scene.material[i],
+            scene.shape[i],
+            scene.alpha[i],
+        );
+    }
+    for 0..scene.models |i| {
+        // SAFETY: draw_model receives scalars only.
+        unsafe draw_model(scene.mid[i], scene.mkind[i], scene.mx[i], scene.my[i], scene.mz[i], scene.myaw[i], scene.mpitch[i], scene.mroll[i], scene.mcolor[i], scene.mbits[i], scene.mvalue[i]);
+    }
+    for 0..scene.marks |i| {
+        // SAFETY: draw_mark receives scalars only.
+        unsafe draw_mark(scene.kid[i], scene.ka[i], scene.kb[i], scene.kc[i], scene.kd[i], scene.ke[i]);
+    }
+    for 0..scene.lights |i| {
+        // SAFETY: draw_light receives scalars only.
+        unsafe draw_light(scene.lx[i], scene.ly[i], scene.lz[i], scene.lcolor[i], scene.lpower[i], scene.lrange[i]);
+    }
+    // SAFETY: set_camera receives scalars only.
+    unsafe set_camera(scene.eye[0], scene.eye[1], scene.eye[2], scene.target[0], scene.target[1], scene.target[2], scene.fov);
+}
+
+fn emit_overlay(o: &Overlay) -> void {
+    // SAFETY: set_grid receives a scalar only.
+    unsafe set_grid(o.grid);
+    for 0..o.count |i| {
+        // SAFETY: draw_overlay receives scalars only.
+        unsafe draw_overlay(o.kind[i], o.key[i], o.x[i], o.y[i], o.w[i], o.h[i], o.rot[i], o.color[i], o.alpha[i], o.alpha2[i], o.line[i], o.line2[i], o.stroke[i], o.dash[i], o.align[i], o.text[i], o.name[i], o.a[i], o.b[i], o.c[i], o.button[i]);
+    }
+}
+
+fn emit_sound(sound: &Sound) -> void {
+    for 0..sound.count |k| {
+        // SAFETY: play_sound receives scalars only.
+        unsafe play_sound(sound.id[k], sound.gain[k], sound.pitch[k]);
+    }
+    var now: i32 = 0;
+    if sound.song_now {
+        now = 1;
+    }
+    var cut: i32 = 0;
+    if sound.cut {
+        cut = 1;
+    }
+    var muted: i32 = 0;
+    if sound.muted {
+        muted = 1;
+    }
+    // SAFETY: set_music receives scalars only.
+    unsafe set_music(cast<i32>(sound.song), now, sound.layer, sound.rate, cut, sound.level, muted);
+}

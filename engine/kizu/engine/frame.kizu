@@ -1,0 +1,61 @@
+// 1 フレームの出力: 3D の描画コマンドとカメラ (scene)、画面に重ねる 2D (overlay)、音 (sound)、host への知らせ (notes)、
+// ポインタの形 (cursor: 0 ふつう、1 押せる物の上)。ゲームの App はこれを 1 つ持ち、host はフレームの後に読む。
+//
+// 効果音と知らせは、フレームの間に来た入力 (タップの音など) の分も入る。host がフレームを読み終えた後、次の入力か
+// フレームが来た時に空にする (open_frame)。scene と overlay はフレームごとに描き直す。
+
+pub struct Frame {
+    pub scene: Scene,
+    pub overlay: Overlay,
+    pub sound: Sound,
+    pub notes: Notes,
+    pub cursor: i64,
+    pub sent: bool,
+}
+
+pub fn new_frame() -> Frame {
+    return Frame { scene: new_scene(), overlay: new_overlay(), sound: new_sound(), notes: new_notes(), cursor: 0, sent: false };
+}
+
+// 入力かフレームを受け取る前に呼ぶ。前のフレームを host に渡し終えていれば、効果音と知らせを空にする。
+pub fn open_frame(frame: &var Frame) -> void {
+    if !frame.sent {
+        return;
+    }
+    frame.sound.count = 0;
+    frame.sound.cut = false;
+    frame.notes.count = 0;
+    frame.sent = false;
+}
+
+// フレームを作り終えた (host が読む)。
+pub fn close_frame(frame: &var Frame) -> void {
+    frame.sent = true;
+}
+
+// 描き直す前に、描画コマンドを空にする。
+pub fn clear_frame(frame: &var Frame) -> void {
+    clear_scene(&var frame.scene);
+    frame.overlay.count = 0;
+    frame.overlay.grid = 0;
+    frame.cursor = 0;
+}
+
+fn mix_frame(hash: i64, value: i64) -> i64 {
+    return (hash * 31 + value) % 1000000007;
+}
+
+pub fn frame_fingerprint(frame: &Frame) -> i64 {
+    var hash = scene_fingerprint(&frame.scene);
+    hash = mix_frame(hash, overlay_fingerprint(&frame.overlay));
+    hash = mix_frame(hash, sound_fingerprint(&frame.sound));
+    hash = mix_frame(hash, frame.notes.count);
+    for 0..frame.notes.count |k| {
+        hash = mix_frame(hash, frame.notes.kind[k]);
+        hash = mix_frame(hash, frame.notes.a[k]);
+        hash = mix_frame(hash, frame.notes.b[k]);
+        hash = mix_frame(hash, frame.notes.c[k]);
+    }
+    hash = mix_frame(hash, frame.cursor);
+    return hash;
+}

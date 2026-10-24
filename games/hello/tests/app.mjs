@@ -1,0 +1,181 @@
+// App が headless (native)・browser (wasm)・Luau (Roblox 用) で同じに動くかを比べる。ブラウザも Roblox も使わない。
+//
+//   node tests/app.mjs <headless binary> <web/dist> <Luau のモジュールと driver.luau がある dir>   (./kega test hello が渡す)
+//
+// 台本 (経過時間と入力の列。形は headless の app を参照) を流し、フレームごとの段階・入力の数・指紋と、最後の回の入力と
+// 盤面の指紋を比べる。最後のフレームの画面の文字は、Web (engine/web/overlay.js) と Roblox (engine/roblox/src/Text.luau) の
+// 埋め方で日本語と英語にして比べる。遊びの筋 (怪我が無いと病院に断られる、入院すると最少の歩数を保存する、リンクの形) も確かめる。
+// 新しいゲームでは、cases と「遊びの筋」をそのゲームに合わせて書き換える。
+
+import { execFileSync } from "node:child_process";
+import { loadWasm } from "../../../engine/tests/wasm.mjs";
+import { fillText } from "../../../engine/web/overlay.js";
+
+const [headless, dist, luauDir] = process.argv.slice(2);
+if (!headless || !dist || !luauDir) {
+  console.error("usage: node tests/app.mjs <headless binary> <web/dist> <luau dir>");
+  process.exit(2);
+}
+
+// engine の入力 (engine/kizu/engine/input.kizu) と、このゲームのボタン (src/game/app.kizu)。
+const KEY = 1;
+const BUTTON = 2;
+const LOAD = 6;
+const OPEN = 900;
+const STILL = 901;
+const BUTTON_RESTART = 1;
+const BUTTON_REPLAY = 2;
+const NOTE_SAVE = 1001;
+const FRAME = 16667;
+const KEYS = { U: 38, D: 40, L: 37, R: 39 };
+// 病院までの最短の道 (15 歩)。怪我が無いと断られるので、最短の解は始めに 1 回壁 (盤面の外) にぶつかる。
+const PATH = "RRDDRRUURRRDDDD";
+const SOLUTION = `L${PATH}`;
+const STEPS = PATH.length;
+
+const group = (frames, micros, ...events) => [frames, micros, ...events].join(",");
+const typed = (inputs) => [...inputs].map((ch) => group(1, FRAME, KEY, KEYS[ch], 0, 0));
+
+const cases = [
+  { name: "no bruise, turned away at the hospital", inputs: "", script: [...typed(PATH), group(5, FRAME)], expect: { inputs: PATH, cleared: false }, say: "どこも悪くないですね" },
+  { name: "ouch", inputs: "", script: [...typed("L"), group(5, FRAME)], expect: { inputs: "L", cleared: false }, say: "いてっ" },
+  { name: "bump, then get admitted", inputs: "", script: [...typed(SOLUTION), group(30, FRAME)], expect: { inputs: SOLUTION, cleared: true }, say: "" },
+  { name: "bump into walls, restart", inputs: "", script: [...typed("DRUL"), group(1, FRAME, KEY, 82, 0, 0), group(2, FRAME), group(1, FRAME, BUTTON, BUTTON_RESTART, 0, 0), group(2, FRAME)], expect: { inputs: "", cleared: false } },
+  { name: "replay", inputs: "", script: [group(1, FRAME, LOAD, 0, 20, 0), ...typed(SOLUTION), group(1, FRAME, BUTTON, BUTTON_REPLAY, 0, 0), group(150, 33333)], expect: { inputs: SOLUTION, cleared: true } },
+  { name: "open a link, record", inputs: SOLUTION, script: [group(1, 33333, OPEN, 0, 1, 0), group(210, 33333)], expect: { inputs: SOLUTION, cleared: true, done: true } },
+  { name: "still frames", inputs: SOLUTION, script: [group(2, FRAME, STILL, 0, 4, 0), group(2, FRAME, STILL, 0, -1, 0)] },
+];
+
+// --- native と Luau -------------------------------------------------------
+
+const native = (c) => execFileSync(headless, ["app", c.script.join(";"), c.inputs], { encoding: "utf8" }).trim().split("\n");
+
+// 最後に「--- overlay」の後へ、最後のフレームの画面の文字を Roblox の埋め方で日本語・英語の順に出す。
+function luau(c) {
+  const lines = execFileSync("luau", ["driver.luau", "-a", "app", c.script.join(";"), c.inputs || "-"], { cwd: luauDir, encoding: "utf8" }).split("\n");
+  const cut = lines.indexOf("--- overlay");
+  return { lines: lines.slice(0, cut), texts: lines.slice(cut + 1, -1) };
+}
+
+// --- wasm -----------------------------------------------------------------
+
+let lent = new Uint8Array();
+let overlay = null;
+let notes = [];
+let linkText = null;
+const entries = [];
+const decoder = new TextDecoder();
+const read = (host, pointer, length) => decoder.decode(host.readBytes(pointer, length));
+const wasm = await loadWasm(dist, {
+  give_text: (host, kp, kl, jp, jl, ep, el) => entries.push({ key: read(host, kp, kl), ja: read(host, jp, jl), en: read(host, ep, el) }),
+  read_actions: (host, pointer) => host.writeBytes(pointer, lent),
+  give_note: (host, kind, a, b, c) => notes.push([kind, a, b, c]),
+  give_link: (host, pointer, length) => {
+    linkText = read(host, pointer, length);
+  },
+  draw_overlay: (host, kind, k, x, y, w, h, rot, color, alpha, alpha2, line, line2, stroke, dash, align, text, name, a, b, c) => {
+    if (overlay && kind === 4) overlay.push({ text, name, a, b, c });
+  },
+});
+wasm.texts();
+const byId = { ja: entries.map((e) => e.ja), en: entries.map((e) => e.en) };
+
+function viaWasm(c) {
+  const app = wasm.app_new(0);
+  lent = new TextEncoder().encode(c.inputs);
+  const out = [];
+  for (const part of c.script) {
+    const [frames, micros, ...events] = part.split(",").map(Number);
+    for (let k = 0; k + 3 < events.length; k += 4) {
+      const [kind, a, b, d] = events.slice(k, k + 4);
+      if (kind === OPEN) wasm.app_open(app, a, b);
+      else if (kind === STILL) wasm.app_still(app, a, b, 0);
+      else wasm.app_event(app, kind, a, b, d);
+    }
+    for (let f = 0; f < frames; f += 1) {
+      wasm.app_frame(app, micros);
+      out.push(String(wasm.app_phase(app)), String(wasm.app_tick(app)), String(wasm.app_fingerprint(app)));
+    }
+  }
+  wasm.app_link(app);
+  out.push(String(linkText.length), ...[...linkText].map((ch) => String("UDLR".indexOf(ch))), String(wasm.app_world(app)));
+  overlay = [];
+  wasm.app_emit(app);
+  const texts = ["ja", "en"].flatMap((lang) => overlay.map((item) => fillText(byId[lang], item)));
+  overlay = null;
+  return { lines: out, texts, done: wasm.app_done(app) === 1 };
+}
+
+// --- 比べる ---------------------------------------------------------------
+
+let failures = 0;
+const fail = (message) => {
+  failures += 1;
+  console.error(message);
+};
+
+const nativeTexts = execFileSync(headless, ["texts"], { encoding: "utf8" }).trim().split("\n");
+const wasmTexts = entries.flatMap((e, id) => [String(id), e.key, e.ja, e.en]);
+if (nativeTexts.join("\n") !== wasmTexts.join("\n")) fail("text tables differ between native and wasm");
+
+let frames = 0;
+for (const c of cases) {
+  const n = native(c);
+  const w = viaWasm(c);
+  const l = luau(c);
+  for (const [target, other] of [["wasm", w.lines], ["luau", l.lines]]) {
+    const at = n.findIndex((line, k) => line !== other[k]);
+    if (at >= 0 || other.length !== n.length) {
+      const k = at >= 0 ? at : Math.min(n.length, other.length);
+      fail(`${c.name}: ${target} differs at line ${k} (frame ${Math.floor(k / 3)}): native=${n[k]} ${target}=${other[k]}`);
+    }
+  }
+  if (w.texts.join("\n") !== l.texts.join("\n")) {
+    const k = w.texts.findIndex((text, i) => text !== l.texts[i]);
+    fail(`${c.name}: screen text differs: web=${w.texts[k]} roblox=${l.texts[k]}`);
+  }
+  if (w.texts.some((text) => /undefined|\{|\}/.test(text))) fail(`${c.name}: unfilled screen text`);
+  const said = ["いてっ", "どこも悪くないですね"].filter((line) => w.texts.includes(line));
+  if (c.say !== undefined && said.join() !== c.say) fail(`${c.name}: says "${said.join()}" (expect "${c.say}")`);
+  // 遊びの筋: 最後の回の入力と、その入力を headless で流した盤面が同じか。
+  const count = c.script.reduce((sum, part) => sum + Number(part.split(",")[0]), 0) * 3;
+  const inputs = n.slice(count + 1, count + 1 + Number(n[count])).map((k) => "UDLR"[Number(k)]).join("");
+  if (c.expect) {
+    if (inputs !== c.expect.inputs) fail(`${c.name}: inputs ${inputs} (expect ${c.expect.inputs})`);
+    const result = execFileSync(headless, [inputs], { encoding: "utf8" }).trim().split("\n");
+    if (result[result.length - 1] !== n[n.length - 1]) fail(`${c.name}: board differs from headless ${inputs}`);
+    if ((result[0] === "cleared") !== c.expect.cleared) fail(`${c.name}: ${result[0]} (expect cleared=${c.expect.cleared})`);
+    if (c.expect.done && !w.done) fail(`${c.name}: recording is not done`);
+  }
+  frames += count / 3;
+  console.log(`app: ${c.name} (${inputs.length} inputs)`);
+}
+
+// 保存の知らせ: 入院した時、最少の歩数を縮めた時だけ (場所 0、値は歩数)。
+{
+  const saves = (best) => {
+    const app = wasm.app_new(0);
+    notes = [];
+    if (best > 0) wasm.app_event(app, LOAD, 0, best, 0);
+    for (const ch of SOLUTION) {
+      wasm.app_event(app, KEY, KEYS[ch], 0, 0);
+      wasm.app_frame(app, FRAME);
+      wasm.app_emit(app);
+    }
+    return notes.filter((n) => n[0] === NOTE_SAVE).map((n) => n.join(",")).join(";");
+  };
+  if (saves(0) !== `${NOTE_SAVE},0,${STEPS},0`) fail(`saves on the first clear: ${saves(0)}`);
+  if (saves(STEPS) !== "") fail(`saves without a better record: ${saves(STEPS)}`);
+}
+
+// URL の hash の操作列 (#1:<UDLR の文字>)。
+{
+  const app = wasm.app_new(0);
+  for (const ch of "DDR") wasm.app_event(app, KEY, KEYS[ch], 0, 0);
+  wasm.app_frame(app, FRAME);
+  const level = wasm.app_link(app);
+  if (`${level + 1}:${linkText}` !== "1:DDR") fail(`link ${level + 1}:${linkText} (expect 1:DDR)`);
+}
+
+console.log(`app: ${cases.length} scripts, ${frames} frames`);
+process.exit(failures === 0 ? 0 : 1);

@@ -1,0 +1,284 @@
+// 3D の描画コマンド列。ロジックは「形」と「模型」を並べてカメラを決めるだけで、実際の描画は host が行う。
+// 形は Roblox の Part にそのまま写せるもの (中心、大きさ、向き、色、材質、形の種類、不透明度)。
+// 模型は、ゲームが host に渡す作り方で描く物 (細かい形や動きを持つ物)。ロジックは種類・位置・向き・色・bit・値と、
+// 模型ごとの印 (5 つの整数。意味は模型が決める) だけを渡す。
+// 向きは yaw (y 軸)、pitch (x 軸)、roll (z 軸) の順に回す (three.js の Euler "YXZ"、Roblox の CFrame.fromEulerAnglesYXZ と同じ)。
+// 長さは mm、角度は mrad、そのほかの小数は 1/1000 単位の整数で渡す (browser の境界は f64 を通せないため)。
+// 座標は x が左、y が上、z が前。
+
+pub struct Scene {
+    pub count: i64,
+    pub x: [1024]i32,
+    pub y: [1024]i32,
+    pub z: [1024]i32,
+    pub w: [1024]i32,
+    pub h: [1024]i32,
+    pub d: [1024]i32,
+    pub yaw: [1024]i32,
+    pub pitch: [1024]i32,
+    pub roll: [1024]i32,
+    pub color: [1024]u32,
+    pub material: [1024]i32,
+    pub shape: [1024]i32,
+    pub alpha: [1024]i32,
+    pub models: i64,
+    pub mid: [16]i32,
+    pub mkind: [16]i32,
+    pub mx: [16]i32,
+    pub my: [16]i32,
+    pub mz: [16]i32,
+    pub myaw: [16]i32,
+    pub mpitch: [16]i32,
+    pub mroll: [16]i32,
+    pub mcolor: [16]u32,
+    pub mbits: [16]i32,
+    pub mvalue: [16]i32,
+    pub marks: i64,
+    pub kid: [128]i32,
+    pub ka: [128]i32,
+    pub kb: [128]i32,
+    pub kc: [128]i32,
+    pub kd: [128]i32,
+    pub ke: [128]i32,
+    pub lights: i64,
+    pub lx: [4]i32,
+    pub ly: [4]i32,
+    pub lz: [4]i32,
+    pub lcolor: [4]u32,
+    pub lpower: [4]i32,
+    pub lrange: [4]i32,
+    pub eye: [3]i32,
+    pub target: [3]i32,
+    pub fov: i32,
+}
+
+// 形の材質。host はこれで質感を決める (Roblox の Material にそのまま写せる)。
+pub fn material_plain() -> i64 {
+    return 0;
+}
+
+pub fn material_metal() -> i64 {
+    return 1;
+}
+
+pub fn material_glass() -> i64 {
+    return 2;
+}
+
+// 自分で光る (影を受けず、明るい所はにじむ)。
+pub fn material_glow() -> i64 {
+    return 3;
+}
+
+// ゲームが足す材質の k 番目 (0 から)。質感はゲームが host に渡す (Web は config.materials、Roblox は options.materials)。
+pub fn material_custom(k: i64) -> i64 {
+    return 16 + k;
+}
+
+// 形の種類。ball は直径 w の球、cylinder は x 軸に沿った長さ w・直径 h の円柱、
+// ring は xz 平面に寝た輪 (外の直径 w、内の直径 d、厚さ h)。
+pub fn shape_block() -> i64 {
+    return 0;
+}
+
+pub fn shape_ball() -> i64 {
+    return 1;
+}
+
+pub fn shape_cylinder() -> i64 {
+    return 2;
+}
+
+pub fn shape_ring() -> i64 {
+    return 3;
+}
+
+// 不透明度の最大 (alpha はこれに対する割合)。
+pub fn opaque() -> i64 {
+    return 1000;
+}
+
+pub fn new_scene() -> Scene {
+    return Scene {
+        count: 0,
+        x: [1024]i32{},
+        y: [1024]i32{},
+        z: [1024]i32{},
+        w: [1024]i32{},
+        h: [1024]i32{},
+        d: [1024]i32{},
+        yaw: [1024]i32{},
+        pitch: [1024]i32{},
+        roll: [1024]i32{},
+        color: [1024]u32{},
+        material: [1024]i32{},
+        shape: [1024]i32{},
+        alpha: [1024]i32{},
+        models: 0,
+        mid: [16]i32{},
+        mkind: [16]i32{},
+        mx: [16]i32{},
+        my: [16]i32{},
+        mz: [16]i32{},
+        myaw: [16]i32{},
+        mpitch: [16]i32{},
+        mroll: [16]i32{},
+        mcolor: [16]u32{},
+        mbits: [16]i32{},
+        mvalue: [16]i32{},
+        marks: 0,
+        kid: [128]i32{},
+        ka: [128]i32{},
+        kb: [128]i32{},
+        kc: [128]i32{},
+        kd: [128]i32{},
+        ke: [128]i32{},
+        lights: 0,
+        lx: [4]i32{},
+        ly: [4]i32{},
+        lz: [4]i32{},
+        lcolor: [4]u32{},
+        lpower: [4]i32{},
+        lrange: [4]i32{},
+        eye: [3]i32{},
+        target: [3]i32{},
+        fov: 0,
+    };
+}
+
+// 描き直す前に空にする (配列はそのまま使い回す)。
+pub fn clear_scene(scene: &var Scene) -> void {
+    scene.count = 0;
+    scene.models = 0;
+    scene.marks = 0;
+    scene.lights = 0;
+}
+
+// m を mm の整数に。
+pub fn mm(meters: f64) -> i32 {
+    return cast<i32>(meters * 1000.0);
+}
+
+// 形を 1 つ足す (位置・大きさは m、向きは rad、alpha は 0..1)。容量を超えたら index の範囲検査で止まる。黙って捨てない。
+pub fn add_shape(scene: &var Scene, x: f64, y: f64, z: f64, w: f64, h: f64, d: f64, yaw: f64, pitch: f64, roll: f64, color: i64, material: i64, shape: i64, alpha: f64) -> void {
+    let i = scene.count;
+    scene.x[i] = mm(x);
+    scene.y[i] = mm(y);
+    scene.z[i] = mm(z);
+    scene.w[i] = mm(w);
+    scene.h[i] = mm(h);
+    scene.d[i] = mm(d);
+    scene.yaw[i] = mm(yaw);
+    scene.pitch[i] = mm(pitch);
+    scene.roll[i] = mm(roll);
+    scene.color[i] = cast<u32>(color);
+    scene.material[i] = cast<i32>(material);
+    scene.shape[i] = cast<i32>(shape);
+    scene.alpha[i] = mm(alpha);
+    scene.count = i + 1;
+}
+
+// 模型を 1 つ足す (位置は m、向きは rad)。id はフレームをまたいで同じ物に同じ番号 (host が模型を使い回す)。
+// kind・bits・value の意味はゲームの模型が決める。容量を超えたら index の範囲検査で止まる。
+pub fn add_model(scene: &var Scene, id: i64, kind: i64, x: f64, y: f64, z: f64, yaw: f64, pitch: f64, roll: f64, color: i64, bits: i64, value: i64) -> void {
+    let i = scene.models;
+    scene.mid[i] = cast<i32>(id);
+    scene.mkind[i] = cast<i32>(kind);
+    scene.mx[i] = mm(x);
+    scene.my[i] = mm(y);
+    scene.mz[i] = mm(z);
+    scene.myaw[i] = mm(yaw);
+    scene.mpitch[i] = mm(pitch);
+    scene.mroll[i] = mm(roll);
+    scene.mcolor[i] = cast<u32>(color);
+    scene.mbits[i] = cast<i32>(bits);
+    scene.mvalue[i] = cast<i32>(value);
+    scene.models = i + 1;
+}
+
+// 模型 id に印を 1 つ足す (5 つの小数は 1/1000 単位の整数にして渡す。意味は模型が決める)。
+pub fn add_mark(scene: &var Scene, id: i64, a: f64, b: f64, c: f64, d: f64, e: f64) -> void {
+    let i = scene.marks;
+    scene.kid[i] = cast<i32>(id);
+    scene.ka[i] = mm(a);
+    scene.kb[i] = mm(b);
+    scene.kc[i] = mm(c);
+    scene.kd[i] = mm(d);
+    scene.ke[i] = mm(e);
+    scene.marks = i + 1;
+}
+
+// 点の明かりを 1 つ足す (power は 0..1、強い光で 1。range は m)。4 つを超えた分は捨てる。
+pub fn add_light(scene: &var Scene, x: f64, y: f64, z: f64, color: i64, power: f64, range: f64) -> void {
+    let i = scene.lights;
+    if i >= 4 {
+        return;
+    }
+    scene.lx[i] = mm(x);
+    scene.ly[i] = mm(y);
+    scene.lz[i] = mm(z);
+    scene.lcolor[i] = cast<u32>(color);
+    scene.lpower[i] = mm(power);
+    scene.lrange[i] = mm(range);
+    scene.lights = i + 1;
+}
+
+fn mix(hash: i64, value: i64) -> i64 {
+    return (hash * 31 + value) % 1000000007;
+}
+
+// 描画コマンド列の指紋 (形・模型・印・明かり・カメラの全部の数を混ぜる)。描画をターゲットの間で比べる時に使う。
+pub fn scene_fingerprint(scene: &Scene) -> i64 {
+    var hash = 23;
+    hash = mix(hash, scene.count);
+    for 0..scene.count |i| {
+        hash = mix(hash, cast<i64>(scene.x[i]));
+        hash = mix(hash, cast<i64>(scene.y[i]));
+        hash = mix(hash, cast<i64>(scene.z[i]));
+        hash = mix(hash, cast<i64>(scene.w[i]));
+        hash = mix(hash, cast<i64>(scene.h[i]));
+        hash = mix(hash, cast<i64>(scene.d[i]));
+        hash = mix(hash, cast<i64>(scene.yaw[i]));
+        hash = mix(hash, cast<i64>(scene.pitch[i]));
+        hash = mix(hash, cast<i64>(scene.roll[i]));
+        hash = mix(hash, cast<i64>(scene.color[i]));
+        hash = mix(hash, cast<i64>(scene.material[i]));
+        hash = mix(hash, cast<i64>(scene.shape[i]));
+        hash = mix(hash, cast<i64>(scene.alpha[i]));
+    }
+    hash = mix(hash, scene.models);
+    for 0..scene.models |i| {
+        hash = mix(hash, cast<i64>(scene.mid[i]));
+        hash = mix(hash, cast<i64>(scene.mkind[i]));
+        hash = mix(hash, cast<i64>(scene.mx[i]));
+        hash = mix(hash, cast<i64>(scene.my[i]));
+        hash = mix(hash, cast<i64>(scene.mz[i]));
+        hash = mix(hash, cast<i64>(scene.myaw[i]));
+        hash = mix(hash, cast<i64>(scene.mpitch[i]));
+        hash = mix(hash, cast<i64>(scene.mroll[i]));
+        hash = mix(hash, cast<i64>(scene.mcolor[i]));
+        hash = mix(hash, cast<i64>(scene.mbits[i]));
+        hash = mix(hash, cast<i64>(scene.mvalue[i]));
+    }
+    hash = mix(hash, scene.marks);
+    for 0..scene.marks |i| {
+        hash = mix(hash, cast<i64>(scene.kid[i]));
+        hash = mix(hash, cast<i64>(scene.ka[i]));
+        hash = mix(hash, cast<i64>(scene.kb[i]));
+        hash = mix(hash, cast<i64>(scene.kc[i]));
+        hash = mix(hash, cast<i64>(scene.kd[i]));
+        hash = mix(hash, cast<i64>(scene.ke[i]));
+    }
+    hash = mix(hash, scene.lights);
+    for 0..scene.lights |i| {
+        hash = mix(hash, cast<i64>(scene.lx[i]));
+        hash = mix(hash, cast<i64>(scene.lz[i]));
+        hash = mix(hash, cast<i64>(scene.lpower[i]));
+    }
+    for 0..3 |k| {
+        hash = mix(hash, cast<i64>(scene.eye[k]));
+        hash = mix(hash, cast<i64>(scene.target[k]));
+    }
+    hash = mix(hash, cast<i64>(scene.fov));
+    return hash;
+}

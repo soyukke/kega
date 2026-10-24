@@ -1,0 +1,196 @@
+// 音。ゲームに依存しない。BGM・ジングル・効果音はゲームの audio/manifest.json にある mp3 を名前で鳴らす。
+// 何をいつ鳴らすかはロジックが決める。その場で合成する連続音はゲームが voice() の context と bus に足す (host の config.level)。
+//
+// - BGM の曲 name は bgm_<name> (と、あれば重ねる層 bgm_<name>_top)。全曲同じ拍で作り、切り替えは次の小節の頭まで待ち、
+//   古い曲を半拍で消す (拍がずれない)。層の大きさ (intensity) で盛り上げる。
+// - ブラウザは最初の操作より前に音を出せないので、unlock を操作のたびに呼ぶ。
+
+const MASTER = 0.9;
+const BGM_GAIN = 0.55;
+const SE_GAIN = 0.8;
+
+let context = null;
+let buffers = new Map();
+let manifest = null;
+let master = null;
+let bgmBus = null;
+let seBus = null;
+let muted = false;
+let base = null;
+
+// 鳴っている曲: { name, sources: [{ source, gain }], startedAt, top }
+let current = null;
+// 録画中は鳴らさずに記録する: { clock: () => 動画の秒, events: [] }。
+let recorder = null;
+
+// 録画を始める。以後の music / play / tapeStop は鳴らさずに events へ積む (動画に後で重ねる)。
+export function capture(clock) {
+  recorder = { clock, events: [], song: null };
+  return recorder.events;
+}
+
+// 動画に重ねる時の、曲名 → ファイルと音量。
+export function songFiles(name) {
+  return layers(name).map((file, k) => ({ file: manifest.sounds[file].file, gain: k === 0 ? 1 : 0.8 }));
+}
+let rate = 1;
+
+// dir はゲームの音の dir の URL (manifest.json と mp3 がある)。
+export async function load(dir) {
+  base = dir;
+  context = new AudioContext();
+  master = context.createGain();
+  master.gain.value = muted ? 0 : MASTER;
+  // 重なっても割れないように、最後に軽く潰す。
+  const limiter = context.createDynamicsCompressor();
+  limiter.threshold.value = -6;
+  limiter.ratio.value = 12;
+  limiter.attack.value = 0.003;
+  limiter.release.value = 0.15;
+  master.connect(limiter).connect(context.destination);
+  bgmBus = context.createGain();
+  bgmBus.gain.value = BGM_GAIN;
+  bgmBus.connect(master);
+  seBus = context.createGain();
+  seBus.gain.value = SE_GAIN;
+  seBus.connect(master);
+  manifest = await (await fetch(new URL("manifest.json", base))).json();
+  // 1 つ読めなくても、ほかの音は鳴らす。
+  // 一度に取りに行くのは 4 本まで (小さなサーバーは同時の接続を受けきれない)。
+  const failed = [];
+  const queue = Object.entries(manifest.sounds);
+  async function worker() {
+    for (let next = queue.shift(); next; next = queue.shift()) {
+      const [name, info] = next;
+      try {
+        const bytes = await (await fetch(new URL(info.file, base))).arrayBuffer();
+        buffers.set(name, await context.decodeAudioData(bytes));
+      } catch (error) {
+        failed.push(`${name}: ${error.message}`);
+      }
+    }
+  }
+  await Promise.all([worker(), worker(), worker(), worker()]);
+  if (failed.length > 0) console.error("audio failed to load", failed);
+}
+
+export function unlock() {
+  if (context && context.state === "suspended") context.resume();
+}
+
+// 全部の音を消す / 戻す (消すかどうかはロジックが決めて覚える)。
+export function setMuted(value) {
+  if (muted === value) return;
+  muted = value;
+  if (master) master.gain.setTargetAtTime(muted ? 0 : MASTER, context.currentTime, 0.02);
+}
+
+// --- BGM ---------------------------------------------------------------------
+
+// 曲名 → 同時に流すファイル (土台と、あれば重ねる層)。
+function layers(name) {
+  if (!manifest) return [];
+  return [`bgm_${name}`, `bgm_${name}_top`].filter((file) => manifest.sounds[file]);
+}
+
+function nextBar(now) {
+  if (!current) return now;
+  const bar = manifest.bar / rate;
+  const passed = now - current.startedAt;
+  return current.startedAt + Math.ceil((passed + 0.02) / bar) * bar;
+}
+
+// 曲を変える。at: "now" すぐ、"bar" 次の小節の頭、または秒 (context の時刻)。
+export function music(name, at = "bar") {
+  if (recorder) {
+    if (recorder.song !== name) recorder.events.push({ type: "music", at: recorder.clock(), files: songFiles(name) });
+    recorder.song = name;
+    return;
+  }
+  if (!context || !manifest) return;
+  if (current && current.name === name) return;
+  const now = context.currentTime;
+  const start = at === "now" || !current ? now + 0.02 : at === "bar" ? nextBar(now) : at;
+  const fade = (manifest.bar / 8) / rate;
+  if (current) {
+    for (const { source, gain } of current.sources) {
+      gain.gain.setValueAtTime(gain.gain.value, start);
+      gain.gain.linearRampToValueAtTime(0, start + fade);
+      source.stop(start + fade + 0.05);
+    }
+  }
+  current = null;
+  if (!name) return;
+  const sources = layers(name).map((file, k) => {
+    const source = context.createBufferSource();
+    source.buffer = buffers.get(file);
+    source.loop = true;
+    source.loopStart = 0;
+    source.loopEnd = manifest.sounds[file].loop ?? source.buffer.duration;
+    source.playbackRate.value = rate;
+    const gain = context.createGain();
+    gain.gain.value = k === 0 ? 1 : 0;
+    source.connect(gain).connect(bgmBus);
+    source.start(start);
+    return { source, gain };
+  });
+  current = { name, sources, startedAt: start };
+}
+
+// 重ねる層の大きさ (0..1)。
+export function intensity(value) {
+  if (recorder || !current || current.sources.length < 2) return;
+  current.sources[1].gain.gain.setTargetAtTime(Math.max(0, Math.min(1, value)), context.currentTime, 0.25);
+}
+
+// スローの間は BGM も遅くする (テープを遅くしたように音程も下がる)。
+export function speed(value) {
+  if (recorder || !context || value === rate) return;
+  rate = value;
+  if (!current) return;
+  for (const { source } of current.sources) source.playbackRate.setTargetAtTime(rate, context.currentTime, 0.08);
+}
+
+// 失敗した時: テープが止まるように音程ごと落としてから止める。
+export function tapeStop() {
+  if (recorder) {
+    recorder.events.push({ type: "music", at: recorder.clock(), files: [] });
+    recorder.song = null;
+    return;
+  }
+  if (!context || !current) return;
+  const now = context.currentTime;
+  for (const { source, gain } of current.sources) {
+    source.playbackRate.setValueAtTime(source.playbackRate.value, now);
+    source.playbackRate.exponentialRampToValueAtTime(0.08, now + 0.7);
+    gain.gain.setValueAtTime(gain.gain.value, now + 0.4);
+    gain.gain.linearRampToValueAtTime(0, now + 0.75);
+    source.stop(now + 0.8);
+  }
+  current = null;
+}
+
+// --- 効果音 -------------------------------------------------------------------
+
+// 鳴らす。pitch は再生速度 (1 が元の高さ)。jitter で毎回少しだけ変える。
+export function play(name, { pitch = 1, gain = 1, jitter = 0.03 } = {}) {
+  if (recorder) {
+    if (manifest?.sounds[name]) recorder.events.push({ type: "se", at: recorder.clock(), file: manifest.sounds[name].file, pitch, gain });
+    return;
+  }
+  if (!context || !buffers.has(name)) return;
+  const source = context.createBufferSource();
+  source.buffer = buffers.get(name);
+  source.playbackRate.value = pitch * (1 + (Math.random() * 2 - 1) * jitter);
+  const g = context.createGain();
+  g.gain.value = gain;
+  source.connect(g).connect(seBus);
+  source.start();
+}
+
+// ゲームがその場で合成する音をつなぐ所 ({ context, bus }。bus は効果音と同じ大きさ・消音に従う)。
+// 音を出せない間 (最初の操作の前) と録画の間は null。
+export function voice() {
+  if (recorder || !context) return null;
+  return { context, bus: seBus };
+}

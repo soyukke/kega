@@ -1,0 +1,205 @@
+// browser binding (wasm の export)。画面の流れ・時間・画面の文字とボタンは App (game/app.kizu) が決め、App は wasm の heap に置く。
+// host (engine/web/host.js) は毎フレーム app_event / app_frame を呼び、app_emit でフレームの出力を extern の呼び出しで
+// 受け取る (engine/kizu/engine/emit.kizu)。文言の表 (texts)・音の名前 (sounds) も渡す。
+// ここは host との受け渡しだけで、Luau には変換しない (Roblox の host は App を直接呼ぶ)。新しいゲームでも、ほぼこのまま使える。
+
+import std::array;
+import std::mem;
+import hello::engine;
+import hello::game;
+
+extern "browser" fn read_actions(destination: []u8) -> usize
+extern "browser" fn give_action(tick: i32, object: i32, dir: i32) -> void
+extern "browser" fn give_link(text: []u8) -> void
+
+pub fn start() -> void {
+    return;
+}
+
+// 音の名前の表 (このゲームは空)。
+export "browser" fn sounds() -> void {
+    for 0..game::sound_count() |id| {
+        engine::emit_sound_name(0, id, game::sound_name(id));
+    }
+    for 0..game::song_count() |id| {
+        engine::emit_sound_name(1, id, game::song_name(id));
+    }
+}
+
+// 文言の表を番号の順に全部渡す (host が始めに 1 回呼んで、言語ごとの表を作る)。
+export "browser" fn texts() -> void {
+    for 0..game::text_count() |id| {
+        let text = game::text_entry(id);
+        engine::emit_text(text.key, text.ja, text.en);
+    }
+}
+
+// --- App -------------------------------------------------------------------
+// App は wasm の heap に 1 つ置き、その番地を host に渡す。host は番地を持ったまま毎フレーム呼ぶ。
+// (kizu には書き換えられる大域の値が無いので、フレームをまたぐ状態はこうして持つ。)
+
+// App を作って番地を返す (作れなければ 0)。
+export "browser" fn app_new(avatar: i32) -> usize {
+    let allocator = mem::page_allocator();
+    var store = array::new<game::App>(allocator);
+    if store.append(allocator, game::new_app(avatar == 1)) {
+    } else |err| {
+        match err {
+            OutOfMemory => print("app_new: out of memory"),
+        }
+    }
+    var address: usize = 0;
+    if store.len() > 0 {
+        let slots = store.as_mut_slice();
+        // SAFETY: the address is only handed back to the app_* exports while the leaked array keeps it alive.
+        address = unsafe int_from_ptr<usize>(mut_ptr_of(slots));
+    }
+    mem::leak<array::Array<game::App>>(move store);
+    return address;
+}
+
+export "browser" fn app_event(address: usize, kind: i32, a: i32, b: i32, c: i32) -> void {
+    // SAFETY: address came from app_new; the App lives until the page closes and nothing else touches it during this call.
+    let p = unsafe ptr_from_int<ptr<game::App>>(address);
+    // SAFETY: as above.
+    let app = unsafe &var p.*;
+    game::app_event(app, cast<i64>(kind), cast<i64>(a), cast<i64>(b), cast<i64>(c));
+}
+
+export "browser" fn app_frame(address: usize, micros: i32) -> void {
+    // SAFETY: address came from app_new; the App lives until the page closes and nothing else touches it during this call.
+    let p = unsafe ptr_from_int<ptr<game::App>>(address);
+    // SAFETY: as above.
+    let app = unsafe &var p.*;
+    game::app_frame(app, cast<i64>(micros));
+}
+
+// level の回 (入力列は read_actions) を開く。record なら録画。
+export "browser" fn app_open(address: usize, level: i32, record: i32) -> void {
+    var storage = [4096]u8{};
+    let writable = storage.as_mut_bytes();
+    // SAFETY: read_actions writes at most the 4096 bytes lent for this synchronous call.
+    let length = unsafe read_actions(writable);
+    // SAFETY: address came from app_new; the App lives until the page closes and nothing else touches it during this call.
+    let p = unsafe ptr_from_int<ptr<game::App>>(address);
+    // SAFETY: as above.
+    let app = unsafe &var p.*;
+    game::app_open(app, cast<i64>(level), writable[0..cast<i64>(length)], record == 1);
+}
+
+// level の回 (入力列は read_actions) の、最初の shown 手までを 1 コマだけ描く (camera は使わない)。
+export "browser" fn app_still(address: usize, level: i32, shown: i32, camera: i32) -> void {
+    var storage = [4096]u8{};
+    let writable = storage.as_mut_bytes();
+    // SAFETY: read_actions writes at most the 4096 bytes lent for this synchronous call.
+    let length = unsafe read_actions(writable);
+    // SAFETY: address came from app_new; the App lives until the page closes and nothing else touches it during this call.
+    let p = unsafe ptr_from_int<ptr<game::App>>(address);
+    // SAFETY: as above.
+    let app = unsafe &var p.*;
+    if camera >= 0 {
+        game::app_still(app, cast<i64>(level), writable[0..cast<i64>(length)], cast<i64>(shown));
+    }
+}
+
+export "browser" fn app_fingerprint(address: usize) -> i32 {
+    // SAFETY: address came from app_new; the App lives until the page closes and nothing else touches it during this call.
+    let p = unsafe ptr_from_int<ptr<game::App>>(address);
+    // SAFETY: as above.
+    let app = unsafe &p.*;
+    return cast<i32>(game::app_fingerprint(app));
+}
+
+export "browser" fn app_phase(address: usize) -> i32 {
+    // SAFETY: address came from app_new; the App lives until the page closes and nothing else touches it during this call.
+    let p = unsafe ptr_from_int<ptr<game::App>>(address);
+    // SAFETY: as above.
+    let app = unsafe &p.*;
+    return cast<i32>(app.phase);
+}
+
+// 入力の数 (テストが native と比べる)。
+export "browser" fn app_tick(address: usize) -> i32 {
+    // SAFETY: address came from app_new; the App lives until the page closes and nothing else touches it during this call.
+    let p = unsafe ptr_from_int<ptr<game::App>>(address);
+    // SAFETY: as above.
+    let app = unsafe &p.*;
+    return cast<i32>(app.count);
+}
+
+// いまの盤面の指紋 (headless と同じ)。
+export "browser" fn app_world(address: usize) -> i32 {
+    // SAFETY: address came from app_new; the App lives until the page closes and nothing else touches it during this call.
+    let p = unsafe ptr_from_int<ptr<game::App>>(address);
+    // SAFETY: as above.
+    let app = unsafe &p.*;
+    return cast<i32>(game::fingerprint(&app.world));
+}
+
+// 録画を終えてよいか (最後まで見せて少し止めた)。
+export "browser" fn app_done(address: usize) -> i32 {
+    // SAFETY: address came from app_new; the App lives until the page closes and nothing else touches it during this call.
+    let p = unsafe ptr_from_int<ptr<game::App>>(address);
+    // SAFETY: as above.
+    let app = unsafe &p.*;
+    if app.done {
+        return 1;
+    }
+    return 0;
+}
+
+// いまのフレームを host に渡す (engine/kizu/engine/emit.kizu)。
+export "browser" fn app_emit(address: usize) -> void {
+    // SAFETY: address came from app_new; the App lives until the page closes and nothing else touches it during this call.
+    let p = unsafe ptr_from_int<ptr<game::App>>(address);
+    // SAFETY: as above.
+    let app = unsafe &p.*;
+    engine::emit_frame(&app.frame);
+}
+
+// 今の回の入力 (URL の hash と共有のリンクを作る)。i 番目の入力を「番号 i、入力の番号 (U D L R の順に 0..3)、0」で
+// give_action に渡し、面 (このゲームは 0) を返す。
+export "browser" fn app_actions(address: usize) -> i32 {
+    // SAFETY: address came from app_new; the App lives until the page closes and nothing else touches it during this call.
+    let p = unsafe ptr_from_int<ptr<game::App>>(address);
+    // SAFETY: as above.
+    let app = unsafe &p.*;
+    for 0..game::app_input_count(app) |i| {
+        // SAFETY: give_action receives scalars only.
+        unsafe give_action(cast<i32>(i), cast<i32>(game::app_input(app, i)), 0);
+    }
+    return 0;
+}
+
+// URL の hash に書く今の回の操作列 (読みやすい形 #<面>:<操作列> の操作列。UDLR の文字) を give_link で渡し、面 (このゲームは 0) を返す。
+// host はこれがあれば、共有の記号の代わりにこの形で書く。
+export "browser" fn app_link(address: usize) -> i32 {
+    // SAFETY: address came from app_new; the App lives until the page closes and nothing else touches it during this call.
+    let p = unsafe ptr_from_int<ptr<game::App>>(address);
+    // SAFETY: as above.
+    let app = unsafe &p.*;
+    let keys = "UDLR";
+    var text = [1024]u8{};
+    let count = game::app_input_count(app);
+    for 0..count |i| {
+        text[i] = keys[game::app_input(app, i)];
+    }
+    let bytes = text.as_bytes();
+    // SAFETY: give_link reads the slice during this synchronous call only.
+    unsafe give_link(bytes[0..count]);
+    return 0;
+}
+
+// 画像にする絵 (このゲームは画面のまま)。
+export "browser" fn app_snapshot(address: usize, on: i32) -> void {
+    if on < 0 or address == 0 {
+        return;
+    }
+}
+
+// 共有の文 (このゲームは無い)。
+export "browser" fn app_share(address: usize) -> void {
+    if address == 0 {
+        return;
+    }
+}

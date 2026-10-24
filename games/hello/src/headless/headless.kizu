@@ -1,0 +1,132 @@
+// headless (native) の入口。host 無しでロジックだけを回す (テスト・AI・調べ物用)。
+//
+//   hello [入力列]              入力列 (UDLR の文字) を流し、決着・場所・歩数・怪我の数・指紋を出す
+//   hello texts                 文言の表 (番号、key、日本語、英語)
+//   hello sounds                音の名前の表 (このゲームは空)
+//   hello app <台本> [入力列]   App を台本どおりに動かし、フレームごとに「段階、入力の数、指紋」を 1 行ずつ出す。
+//     台本は「フレーム数,経過時間,入力…;…」。入力は「種類,a,b,c」の 4 つずつ (種類は engine の event_*、900 は app_open
+//     (a 面、b 録画なら 1)、901 は app_still (a 面、b 見せる手数))。最後に今の回の入力の数と番号、盤面の指紋を出す。
+//
+// kizu ir は native の main から届く関数しか出さないので、Roblox の host が呼ぶ関数 (App・文言・音の表) はここから呼ぶ。
+
+import hello::game;
+import std;
+
+pub fn run() -> !void {
+    var first: []u8 = "";
+    if std::process::arg_count() > 0 {
+        first = try std::process::arg(0);
+    }
+    if std::mem::equal_bytes(first, "texts") {
+        for 0..game::text_count() |id| {
+            let text = game::text_entry(id);
+            print(id);
+            print(text.key);
+            print(text.ja);
+            print(text.en);
+        }
+        return;
+    }
+    if std::mem::equal_bytes(first, "sounds") {
+        for 0..game::sound_count() |id| {
+            print(id);
+            print(game::sound_name(id));
+        }
+        for 0..game::song_count() |id| {
+            print(id);
+            print(game::song_name(id));
+        }
+        return;
+    }
+    if std::mem::equal_bytes(first, "app") {
+        var inputs: []u8 = "";
+        if std::process::arg_count() > 2 {
+            inputs = try std::process::arg(2);
+        }
+        run_script(try std::process::arg(1), inputs);
+        return;
+    }
+    let world = game::replay(first);
+    if world.cleared {
+        print("cleared");
+    } else {
+        print("playing");
+    }
+    print(world.x);
+    print(world.y);
+    print(world.moves);
+    print(world.hurt);
+    print(game::fingerprint(&world));
+    return;
+}
+
+fn run_script(script: []u8, inputs: []u8) -> void {
+    var app = game::new_app(false);
+    var start = 0;
+    let length = std::mem::len(script);
+    while start < length {
+        var end = start;
+        while end < length and script[end] != 59 {
+            end = end + 1;
+        }
+        var numbers = [128]i64{};
+        let count = read_numbers(script[start..end], &var numbers);
+        var k = 2;
+        while k + 3 < count {
+            if numbers[k] == 900 {
+                game::app_open(&var app, numbers[k + 1], inputs, numbers[k + 2] == 1);
+            } else if numbers[k] == 901 {
+                game::app_still(&var app, numbers[k + 1], inputs, numbers[k + 2]);
+            } else {
+                game::app_event(&var app, numbers[k], numbers[k + 1], numbers[k + 2], numbers[k + 3]);
+            }
+            k = k + 4;
+        }
+        for 0..numbers[0] |f| {
+            game::app_frame(&var app, numbers[1]);
+            print(app.phase);
+            print(app.count);
+            print(game::app_fingerprint(&app));
+        }
+        start = end + 1;
+    }
+    print(game::app_input_count(&app));
+    for 0..game::app_input_count(&app) |i| {
+        print(game::app_input(&app, i));
+    }
+    print(game::fingerprint(&app.world));
+}
+
+// text の中の整数 (負も可) を順に out に読む。読んだ数を返す。
+fn read_numbers(text: []u8, out: &var [128]i64) -> i64 {
+    var count = 0;
+    var value = 0;
+    var negative = false;
+    var reading = false;
+    for 0..std::mem::len(text) |i| {
+        let ch = text[i];
+        if ch >= 48 and ch <= 57 {
+            value = value * 10 + cast<i64>(ch) - 48;
+            reading = true;
+        } else {
+            if reading and count < 128 {
+                if negative {
+                    value = -value;
+                }
+                out[count] = value;
+                count = count + 1;
+            }
+            value = 0;
+            reading = false;
+            negative = ch == 45;
+        }
+    }
+    if reading and count < 128 {
+        if negative {
+            value = -value;
+        }
+        out[count] = value;
+        count = count + 1;
+    }
+    return count;
+}

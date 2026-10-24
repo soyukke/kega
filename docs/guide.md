@@ -1,0 +1,62 @@
+# 新しいゲームを作る
+
+最小のゲーム ハロー怪我 (`games/hello`。駒を病院まで歩かせる。怪我が無いと入れてもらえない) を写して、少しずつ変えていきます。
+
+```sh
+./kega new my-game      # games/hello を games/my-game に写し、名前を置き換える
+./kega serve my-game    # Web 版を開く (ポートは games/my-game/kega.json の port)
+```
+
+## どこに何を書くか
+
+| ファイル | 中身 |
+| --- | --- |
+| `src/game/world.kizu` | 遊びの決まり。盤面と、1 手進めて起きたことを返す `step` |
+| `src/game/app.kizu` | 画面の流れと時間。入力 (`app_event`) と 1 フレーム (`app_frame`)、リプレイ・録画・保存 |
+| `src/game/draw.kizu` | 画面。四角と文字とボタンを並べる |
+| `src/game/text.kizu` | 画面に出す文言 (日本語と英語) |
+| `src/headless/headless.kizu` | ブラウザ無しで回す入口 (`./kega run my-game ...`) |
+| `src/browser/browser.kizu` | Web の host との受け渡し。ほぼこのまま使える |
+| `web/` / `roblox/` | Web と Roblox の入口。ゲームの名前を渡して始めるだけ |
+| `tests/app.mjs` | native・Web・Roblox で同じに動くかのテスト |
+| `kega.json` | kega への設定 (テストの一覧、Roblox で呼ぶ関数、ポート) |
+
+## 1. 決まりを変える (`world.kizu`)
+
+- 状態は 1 つの struct (`World`) にまとめ、`step(world, 入力)` で進めます。`step` は起きたこと (動いた・ぶつかった・断られた…) を返し、`app.kizu` がそれを駒のひとことにします。
+- 時刻・乱数・ファイルは使いません。乱数が要るなら `World` の中に `std::rand` を持たせます。
+  同じ入力列からは、どのターゲットでも同じ結果になります。これでリプレイも動画もテストも成り立ちます。
+- Roblox で動かすため、ロジックは Luau に変換できる範囲で書きます (整数は 2^53 未満、bit 演算に頼らない。詳しくは [AGENTS.md](../AGENTS.md) の「ロジックが使ってよい範囲」)。
+
+## 2. 画面を変える (`draw.kizu`)
+
+画面は高さ 1000 の座標です (幅は `app.aspect`)。`engine::rect` (四角) と `engine::text` (文字) を出した順に重ねます。
+
+- 1 つ 1 つに番号 (key) を付け、フレームをまたいで同じ物には同じ番号にします (Roblox が GUI を使い回すため)。
+- `engine::set_button(o, 四角, ボタンの番号)` を付けた四角は押せます。押すと `app_event` にその番号が届きます。
+- 文字は文言の番号で出し、`engine::set_args` で `{0}` を数で埋めます。
+
+## 3. 入力と流れを変える (`app.kizu`)
+
+- キーは `engine::key_*`、ボタンは draw.kizu で付けた番号で受けます。押した入力は `log` に残し、リプレイと共有のリンク (`#1:<入力列>`) に使います。
+- 時間は `app_frame` に渡される経過時間だけで数えます。
+- 値を残すには `engine::note(&var app.frame.notes, engine::note_save(), 場所, 値, 0)` を出します。次に始めた時に `event_load` で返ってきます (Web は localStorage、Roblox は DataStore)。
+
+## 4. 確かめる
+
+```sh
+./kega run my-game RRDD     # 入力列を流した結果 (headless)
+./kega test my-game         # native・Web・Roblox (Luau) で同じフレームの列になるか
+```
+
+決まりや流れを変えたら、`tests/app.mjs` の `cases` (台本) と「遊びの筋」を新しいゲームに合わせて書き換えます。
+
+## 5. 出す
+
+```sh
+./kega video my-game 1 RRDD out.mp4   # 入力列からプレイ動画を作る (同じ入力からは同じ mp4)
+./kega build my-game roblox           # Roblox の place (build/my-game.rbxlx)。Studio で開いて Play
+LUAU_LSP=<luau-lsp の dir> ./kega lint my-game   # Roblox 側の型の検査
+```
+
+Roblox でテストが Luau の関数を呼ぶなら、その関数を `kega.json` の `luau_roots` に足します (Roblox の host が呼ぶ関数は kega が自分で足します)。

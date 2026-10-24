@@ -1,0 +1,226 @@
+-- Roblox host。ゲームに依存しない: ゲームの中身 (画面の流れ・時間・カメラ・演出・音・画面の文字とボタン) は kizu の App
+-- (IR から変換した Luau のモジュール) が決め、ここは毎フレーム「起きた入力と経過時間」を App に渡し、返ってきた出力
+-- (engine/kizu/engine/frame.kizu) を Part・ScreenGui・Sound に写すだけ。
+--
+-- ゲームのモジュール (logic) が出す関数: new_app / app_event / app_frame / text_count / text_entry /
+-- sound_count / sound_name / song_count / song_name。
+-- host の物理でしか動かない物 (アバター) と、ゲームだけの模型・材質はゲームの側が持ち、options でつなぐ:
+--   options.avatar: true なら App にアバターを飛ばす host だと伝える
+--   options.models: 模型 (scene.kizu の add_model) を描くモジュール。models.new(root) が返す物の :show(scene) を毎フレーム呼ぶ
+--   options.materials: ゲームが足す材質 ({ [番号] = { material = Enum.Material, glass = boolean?, top = boolean? } }。Stage.luau)
+--   options.font: 画面の文字の書体 (Font。無ければ GothamBlack。Roblox は用意された書体からしか選べない)
+--   options.onNote(kind, a, b, c, host): ゲームの知らせ (1000 より小さい番号)
+--   options.beforeFrame(send, host): フレームを進める前 (アバターの位置を event_body で渡す)
+--   options.afterFrame(app, host): 写した後 (アバターを模型に合わせるなど)
+-- 保存は Save.luau (server が Save.serve を呼んだゲームでは DataStore、呼ばないゲームではこのセッションの間だけ)。
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local GuiService = game:GetService("GuiService")
+local StarterGui = game:GetService("StarterGui")
+local Lighting = game:GetService("Lighting")
+
+local Units = require(script.Parent.Units)
+local Stage = require(script.Parent.Stage)
+local Overlay = require(script.Parent.Overlay)
+local Audio = require(script.Parent.Audio)
+local Text = require(script.Parent.Text)
+local Save = require(script.Parent.Save)
+
+local MM = Units.MM
+-- engine/kizu/engine の入力と知らせ。
+local EVENT = { key = 1, button = 2, pointerMove = 3, pointerDown = 4, load = 6, aspect = 8, detail = 9, feature = 10 }
+local NOTE_SAVE = 1001
+
+-- キーの番号 (engine/kizu/engine/input.kizu の key_*)。
+local KEYS = {
+	[Enum.KeyCode.Space] = 32,
+	[Enum.KeyCode.Return] = 13,
+	[Enum.KeyCode.Escape] = 27,
+	[Enum.KeyCode.Backspace] = 8,
+	[Enum.KeyCode.Left] = 37,
+	[Enum.KeyCode.Up] = 38,
+	[Enum.KeyCode.Right] = 39,
+	[Enum.KeyCode.Down] = 40,
+}
+for k, name in { "Zero", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine" } do
+	KEYS[(Enum.KeyCode :: any)[name]] = 47 + k
+end
+for k = 0, 25 do
+	KEYS[(Enum.KeyCode :: any)[string.char(65 + k)]] = 65 + k
+end
+
+local Host = {}
+
+-- 見た目の準備: 夕方前の低めの太陽、霞、にじみ (Web 版の look.js に当たる)。
+local function look()
+	Lighting.ClockTime = 16
+	Lighting.Brightness = 2.6
+	Lighting.Ambient = Color3.fromRGB(70, 70, 82)
+	Lighting.OutdoorAmbient = Color3.fromRGB(140, 140, 152)
+	Lighting.EnvironmentDiffuseScale = 0.6
+	Lighting.EnvironmentSpecularScale = 0.8
+	local atmosphere = Instance.new("Atmosphere")
+	atmosphere.Density = 0.28
+	atmosphere.Offset = 0.1
+	atmosphere.Color = Color3.fromRGB(199, 212, 230)
+	atmosphere.Decay = Color3.fromRGB(110, 122, 145)
+	atmosphere.Glare = 0.3
+	atmosphere.Haze = 1.2
+	atmosphere.Parent = Lighting
+	local bloom = Instance.new("BloomEffect")
+	bloom.Intensity = 0.5
+	bloom.Size = 24
+	bloom.Threshold = 1.6
+	bloom.Parent = Lighting
+	local grade = Instance.new("ColorCorrectionEffect")
+	grade.Saturation = 0.12
+	grade.Contrast = 0.08
+	grade.Parent = Lighting
+	local rays = Instance.new("SunRaysEffect")
+	rays.Intensity = 0.06
+	rays.Parent = Lighting
+end
+
+-- Roblox の標準の表示と操作を止める (画面の文字とボタンはすべて App が出す)。
+local function quiet(player: Player)
+	for _, kind in { Enum.CoreGuiType.Backpack, Enum.CoreGuiType.Health, Enum.CoreGuiType.EmotesMenu, Enum.CoreGuiType.PlayerList } do
+		pcall(function()
+			StarterGui:SetCoreGuiEnabled(kind, false)
+		end)
+	end
+	task.spawn(function()
+		local ok, module = pcall(function()
+			return require(player:WaitForChild("PlayerScripts"):WaitForChild("PlayerModule") :: ModuleScript) :: any
+		end)
+		if ok and module then
+			module:GetControls():Disable()
+		end
+	end)
+end
+
+function Host.run(logic: any, options: { [string]: any })
+	local player = Players.LocalPlayer
+	local camera = workspace.CurrentCamera
+	quiet(player)
+	look()
+	local root = Instance.new("Folder")
+	root.Name = "Game"
+	root.Parent = workspace
+	local gui = Instance.new("ScreenGui")
+	gui.Name = "Game"
+	gui.IgnoreGuiInset = true
+	gui.ResetOnSpawn = false
+	gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+	gui.Parent = player:WaitForChild("PlayerGui")
+
+	local lang = Text.language()
+	local byId, byKey = Text.load(logic, lang)
+	local sounds, songs = {}, {}
+	for id = 0, logic.sound_count() - 1 do
+		sounds[id] = logic.sound_name(id)
+	end
+	for id = 0, logic.song_count() - 1 do
+		songs[id] = logic.song_name(id)
+	end
+
+	local app = logic.new_app(options.avatar == true)
+	local function send(kind: number, a: number?, b: number?, c: number?)
+		logic.app_event(app, kind, a or 0, b or 0, c or 0)
+	end
+	local saved = Save.fetch()
+
+	local host = {
+		app = app,
+		root = root,
+		gui = gui,
+		texts = byKey,
+		stage = Stage.new(root, options.materials),
+		models = if options.models then options.models.new(root) else nil,
+		audio = Audio.new(sounds, songs),
+		send = send,
+	}
+	host.overlay = Overlay.new(gui, byId, function(id: number)
+		send(EVENT.button, id)
+	end, options.font)
+	-- Roblox は細かい飾り (線や小さな粒) を半分にする (GUI と Part の書き換えが重い)。共有と画像はまだ無い。
+	send(EVENT.detail, 1)
+	send(EVENT.feature, 0)
+	for slot, value in saved do
+		send(EVENT.load, slot, value)
+	end
+
+	-- 画面の座標 (画面の高さを 1000 とした単位)。point は viewport の px。
+	local function units(point: Vector2): (number, number)
+		local height = camera.ViewportSize.Y
+		return math.floor(point.X / height * 1000 + 0.5), math.floor(point.Y / height * 1000 + 0.5)
+	end
+
+	UserInputService.InputBegan:Connect(function(input, processed)
+		if processed then
+			return
+		end
+		local kind = input.UserInputType
+		if kind == Enum.UserInputType.MouseButton1 or kind == Enum.UserInputType.Touch then
+			-- input.Position は画面の上の帯 (inset) を除いた座標。WorldToViewportPoint に合わせる。
+			local inset = GuiService:GetGuiInset()
+			local x, y = units(Vector2.new(input.Position.X, input.Position.Y) + inset)
+			send(EVENT.pointerMove, x, y)
+			send(EVENT.pointerDown, x, y)
+		elseif kind == Enum.UserInputType.Keyboard then
+			local code = KEYS[input.KeyCode]
+			if code then
+				send(EVENT.key, code)
+			end
+		end
+	end)
+
+	local aspect = -1
+	RunService.RenderStepped:Connect(function(frameDt)
+		local size = camera.ViewportSize
+		local wide = math.floor(size.X / size.Y * 1000 + 0.5)
+		if wide ~= aspect then
+			aspect = wide
+			send(EVENT.aspect, wide)
+		end
+		if UserInputService.MouseEnabled then
+			send(EVENT.pointerMove, units(UserInputService:GetMouseLocation()))
+		end
+		if options.beforeFrame then
+			options.beforeFrame(send, host)
+		end
+		logic.app_frame(app, math.floor(math.min(frameDt, 0.1) * 1000000 + 0.5))
+		local frame = app.frame
+		local scene = frame.scene
+		host.stage:show(scene)
+		if host.models then
+			host.models:show(scene)
+		end
+		host.overlay:show(frame.overlay, size)
+		host.audio:play(frame.sound)
+		camera.CameraType = Enum.CameraType.Scriptable
+		local eye = Vector3.new(scene.eye[1], scene.eye[2], scene.eye[3]) * MM
+		local target = Vector3.new(scene.target[1], scene.target[2], scene.target[3]) * MM
+		-- 3D を使わないゲーム (2D だけで描く) はカメラを置かない (目と見る先が同じで向きが決まらない)。
+		if eye ~= target then
+			camera.CFrame = CFrame.lookAt(eye, target)
+			camera.FieldOfView = math.deg(scene.fov / 1000)
+		end
+		local notes = frame.notes
+		for k = 1, notes.count do
+			local kind = notes.kind[k]
+			if kind == NOTE_SAVE then
+				Save.put(notes.a[k], notes.b[k])
+			elseif kind < 1000 and options.onNote then
+				options.onNote(kind, notes.a[k], notes.b[k], notes.c[k], host)
+			end
+		end
+		if options.afterFrame then
+			options.afterFrame(app, host)
+		end
+	end)
+	return host
+end
+
+return Host

@@ -1,0 +1,176 @@
+// 画面に重ねる 2D の描画コマンド (engine/kizu/engine/overlay.kizu) を canvas に描く。ゲームに依存しない。
+// 座標は「舞台の高さを 1000」にした単位。色は 0xRRGGBB、alpha は 0..1000、太さ (line) は単位の 1/10。
+
+const RECT = 1;
+const LINE = 2;
+const ARROW = 3;
+const TEXT = 4;
+const SHADE = 5;
+// 文字の書体 (ゲームが host の config.font で変えられる)。
+export const DEFAULT_FONT = { family: "'Hiragino Sans', 'Hiragino Kaku Gothic ProN', system-ui, sans-serif", weight: 900 };
+
+function rgba(color, alpha) {
+  return `rgba(${(color >>> 16) & 255}, ${(color >>> 8) & 255}, ${color & 255}, ${alpha / 1000})`;
+}
+
+// 文言の番号 text を name (別の文言の番号) と a b c で埋める。byId は番号 → 文言。
+export function fillText(byId, item) {
+  const template = byId[item.text] ?? "";
+  return template
+    .replace(/\{name\}/g, () => byId[item.name] ?? "")
+    .replace(/\{([0-2])\}/g, (_, k) => String([item.a, item.b, item.c][Number(k)]));
+}
+
+// items を g (width x height の canvas) に出した順に描く。style.font は書体 ({ family, weight })。
+// style.grid (1 ドットの canvas の画素。kizu の overlay.grid から) が 0 より大きければ、回していない四角の縁と文字の位置を
+// そのドットの格子の画素に合わせる (Roblox の Overlay.luau と同じ)。
+export function drawOverlay(g, width, height, items, byId, style = {}) {
+  const s = height / 1000;
+  const font = style.font ?? DEFAULT_FONT;
+  const grid = style.grid ?? 0;
+  for (const it of items) {
+    if (it.alpha <= 0 && it.alpha2 <= 0) continue;
+    g.save();
+    if (it.kind === RECT) rect(g, it, s, grid);
+    else if (it.kind === LINE) line(g, it, s);
+    else if (it.kind === ARROW) arrow(g, it, s);
+    else if (it.kind === TEXT) text(g, it, s, byId, font, grid);
+    else if (it.kind === SHADE) shade(g, it, width, height);
+    g.restore();
+  }
+}
+
+// v (canvas の画素) をドットの格子の画素に (step は 1 ドットの画素。並べた四角の縁が同じ画素に来る)。
+const onGrid = (v, step) => Math.round(Math.round(v / step) * step);
+
+function rect(g, it, s, grid) {
+  let w = it.w * s;
+  let h = it.h * s;
+  if (grid && !it.rot) {
+    // 中心ではなく四辺をそれぞれ格子に合わせる (並べた四角の間にすき間も重なりも出ない)。
+    const left = onGrid((it.x - it.w / 2) * s, grid);
+    const top = onGrid((it.y - it.h / 2) * s, grid);
+    w = onGrid((it.x + it.w / 2) * s, grid) - left;
+    h = onGrid((it.y + it.h / 2) * s, grid) - top;
+    g.translate(left + w / 2, top + h / 2);
+  } else {
+    g.translate(it.x * s, it.y * s);
+    if (it.rot) g.rotate(it.rot / 1000);
+  }
+  if (it.alpha2 !== it.alpha) {
+    const fill = g.createLinearGradient(0, -h / 2, 0, h / 2);
+    fill.addColorStop(0, rgba(it.color, it.alpha));
+    fill.addColorStop(1, rgba(it.color, it.alpha2));
+    g.fillStyle = fill;
+  } else {
+    g.fillStyle = rgba(it.color, it.alpha);
+  }
+  g.beginPath();
+  if (it.line2 > 0) g.roundRect(-w / 2, -h / 2, w, h, it.line2 * s);
+  else g.rect(-w / 2, -h / 2, w, h);
+  g.fill();
+  if (it.line > 0) {
+    g.lineWidth = (it.line / 10) * s;
+    g.strokeStyle = rgba(it.stroke, 1000);
+    g.stroke();
+  }
+}
+
+function line(g, it, s) {
+  const x0 = it.x * s;
+  const y0 = it.y * s;
+  const x1 = it.w * s;
+  const y1 = it.h * s;
+  const w0 = (it.line / 10) * s;
+  const w1 = (it.line2 / 10) * s;
+  g.fillStyle = g.strokeStyle = rgba(it.color, it.alpha);
+  if (w0 === w1) {
+    g.lineWidth = w0;
+    g.lineCap = "round";
+    if (it.dash > 0) g.setLineDash([it.dash * s, it.dash * s * 0.8]);
+    g.beginPath();
+    g.moveTo(x0, y0);
+    g.lineTo(x1, y1);
+    g.stroke();
+    return;
+  }
+  // 先細りの線は台形で塗る。
+  const length = Math.hypot(x1 - x0, y1 - y0) || 1;
+  const nx = -(y1 - y0) / length;
+  const ny = (x1 - x0) / length;
+  g.beginPath();
+  g.moveTo(x0 + (nx * w0) / 2, y0 + (ny * w0) / 2);
+  g.lineTo(x1 + (nx * w1) / 2, y1 + (ny * w1) / 2);
+  g.lineTo(x1 - (nx * w1) / 2, y1 - (ny * w1) / 2);
+  g.lineTo(x0 - (nx * w0) / 2, y0 - (ny * w0) / 2);
+  g.closePath();
+  g.fill();
+}
+
+function arrow(g, it, s) {
+  const x0 = it.x * s;
+  const y0 = it.y * s;
+  const x1 = it.w * s;
+  const y1 = it.h * s;
+  const length = Math.hypot(x1 - x0, y1 - y0) || 1;
+  const dx = (x1 - x0) / length;
+  const dy = (y1 - y0) / length;
+  const head = it.line2 * s;
+  const spread = it.rot * s;
+  g.fillStyle = g.strokeStyle = rgba(it.color, it.alpha);
+  if (it.line > 0) {
+    g.lineWidth = (it.line / 10) * s;
+    if (it.dash > 0) g.setLineDash([it.dash * s, it.dash * s * 0.8]);
+    g.beginPath();
+    g.moveTo(x0, y0);
+    g.lineTo(x1 - dx * head * 0.9, y1 - dy * head * 0.9);
+    g.stroke();
+    g.setLineDash([]);
+  }
+  g.beginPath();
+  g.moveTo(x1, y1);
+  g.lineTo(x1 - dx * head - (dy * spread) / 2, y1 - dy * head + (dx * spread) / 2);
+  g.lineTo(x1 - dx * head + (dy * spread) / 2, y1 - dy * head - (dx * spread) / 2);
+  g.closePath();
+  g.fill();
+}
+
+function text(g, it, s, byId, font, grid) {
+  const lines = fillText(byId, it).split("\n");
+  let size = it.h * s;
+  g.font = `${font.weight} ${size}px ${font.family}`;
+  // 入る幅を超えるなら小さくする。
+  if (it.w > 0) {
+    const widest = Math.max(...lines.map((l) => g.measureText(l).width));
+    if (widest > it.w * s) {
+      size *= (it.w * s) / widest;
+      g.font = `${font.weight} ${size}px ${font.family}`;
+    }
+  }
+  if (grid) g.translate(onGrid(it.x * s, grid), onGrid(it.y * s, grid));
+  else g.translate(it.x * s, it.y * s);
+  if (it.rot) g.rotate(it.rot / 1000);
+  g.textAlign = ["left", "center", "right"][it.align] ?? "center";
+  g.textBaseline = "middle";
+  g.lineJoin = "round";
+  const top = (-(lines.length - 1) * size * 1.1) / 2;
+  lines.forEach((l, k) => {
+    const y = top + k * size * 1.1;
+    if (it.line > 0) {
+      g.lineWidth = (it.line / 10) * s;
+      g.strokeStyle = rgba(it.stroke, it.alpha * 0.85);
+      g.strokeText(l, 0, y);
+    }
+    g.fillStyle = rgba(it.color, it.alpha);
+    g.fillText(l, 0, y);
+  });
+}
+
+// 周りを暗くして、真ん中へ目を集める。
+function shade(g, it, width, height) {
+  const vignette = g.createRadialGradient(width / 2, height / 2, height * 0.35, width / 2, height / 2, height * 0.95);
+  vignette.addColorStop(0, "rgba(0,0,0,0)");
+  vignette.addColorStop(1, `rgba(0,0,0,${it.alpha / 1000})`);
+  g.fillStyle = vignette;
+  g.fillRect(0, 0, width, height);
+}
