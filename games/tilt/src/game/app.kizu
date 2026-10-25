@@ -1,0 +1,442 @@
+// 画面の流れと時間。Web と Roblox の host は同じ App を動かすだけ。
+//
+// host は new_app で App を作り、毎フレーム「起きた入力」を app_event で順に渡してから、経過時間 (マイクロ秒) で
+// app_frame を呼ぶ。その後、app.frame (3D の描画コマンドとカメラ・画面に重ねる 2D・知らせ。engine/kizu/engine/frame.kizu) を読む。
+// 経過時間は固定の tick (60 tick で 1 秒) に直して盤面を進めるので、同じ経過時間と入力の列からは、どのターゲットでも
+// 同じフレームの列になる。
+//
+// 流れ: 遊ぶ (マウス / 指の位置か矢印キーで傾ける) → 時間切れか玉切れで結果 → 「もう一度」か「リプレイ」。
+// 入力の列は「傾きが変わった tick と、傾きの番号」。共有のリンク (#<記号>) や録画 (app_open) も同じ列から同じ回を作る。
+
+import std::math;
+import std::mem;
+import tilt::engine;
+
+// --- 段階 -------------------------------------------------------------------
+
+pub fn phase_play() -> i64 {
+    return 1;
+}
+
+// 入力の列を最初から流して見せる (「リプレイ」と、共有のリンクと、録画)。
+pub fn phase_replay() -> i64 {
+    return 2;
+}
+
+pub fn phase_result() -> i64 {
+    return 3;
+}
+
+// 1 コマだけ描いて止める (見た目の確かめ用。app_still)。
+pub fn phase_still() -> i64 {
+    return 4;
+}
+
+// --- ボタンの番号 -----------------------------------------------------------
+
+pub fn button_restart() -> i64 {
+    return 1;
+}
+
+pub fn button_replay() -> i64 {
+    return 2;
+}
+
+// --- 長さ -------------------------------------------------------------------
+
+pub fn max_inputs() -> i64 {
+    return 1024;
+}
+
+// 録画は結果を見せてから少し止めて終える (秒)。
+fn record_end_seconds() -> f64 {
+    return 2.0;
+}
+
+// 1 フレームの経過時間の上限 (マイクロ秒)。タブが裏にあった後などに大きく飛ばない。
+fn max_frame_micros() -> i64 {
+    return 100000;
+}
+
+// 盤面の長さの上限 (tick)。制限時間より長い。
+fn max_ticks() -> i64 {
+    return 9000;
+}
+
+// --- App --------------------------------------------------------------------
+
+// world はいまの盤面、ticks / codes / count は入力の列 (傾きが変わった tick と番号)、pending は次の tick に使う傾きの番号。
+// clock は始めからの秒、steps は 60 倍した経過時間のたまり (1000000 で 1 tick)。replay_next はリプレイで次に使う入力。
+// recording は録画中 (結果を見せて少し止めたら done)、ended_at は結果になった時刻。best は持っていた玉の最多の最高 (-1 はまだ。
+// 保存する)、new_best は今の回で更新したか。popped は穴ごとに最後に玉が入った時刻、grew_at は玉が増えた時刻。
+// aspect は画面の幅 (高さ 1000 とした単位)、center_* は盤の中心の画面の位置 (傾きをポインタから決める)、pointer_* は
+// ポインタの位置、hover_button はポインタの下のボタン、buttons は前のフレームのボタンの場所。frame はこのフレームの出力。
+pub struct App {
+    pub phase: i64,
+    pub world: World,
+    pub ticks: [1024]i64,
+    pub codes: [1024]i64,
+    pub count: i64,
+    pub pending: i64,
+    pub clock: f64,
+    pub steps: i64,
+    pub replay_next: i64,
+    pub recording: bool,
+    pub done: bool,
+    pub ended_at: f64,
+    pub best: i64,
+    pub new_best: bool,
+    pub popped: [40]f64,
+    pub grew_at: f64,
+    pub aspect: f64,
+    pub center_x: f64,
+    pub center_y: f64,
+    pub pointer_x: f64,
+    pub pointer_y: f64,
+    pub pointer_in: bool,
+    pub hover_button: i64,
+    pub buttons: engine::Buttons,
+    pub frame: engine::Frame,
+}
+
+// avatar は host が体 (アバター) を持っているなら true (このゲームは使わない)。
+pub fn new_app(avatar: bool) -> App {
+    var app = App {
+        phase: phase_play(),
+        world: new_world(),
+        ticks: [1024]i64{},
+        codes: [1024]i64{},
+        count: 0,
+        pending: tilt_code(0, 0),
+        clock: 0.0,
+        steps: 0,
+        replay_next: 0,
+        recording: false,
+        done: false,
+        ended_at: 0.0,
+        best: -1,
+        new_best: false,
+        popped: [40]f64{},
+        grew_at: -10.0,
+        aspect: 1778.0,
+        center_x: 889.0,
+        center_y: 560.0,
+        pointer_x: 0.0,
+        pointer_y: 0.0,
+        pointer_in: false,
+        hover_button: -1,
+        buttons: engine::new_buttons(),
+        frame: engine::new_frame(),
+    };
+    forget_pops(&var app);
+    return app;
+}
+
+// --- 入力 -------------------------------------------------------------------
+
+pub fn app_event(app: &var App, kind: i64, a: i64, b: i64, c: i64) -> void {
+    engine::open_frame(&var app.frame);
+    if kind == engine::event_key() {
+        press_key(app, a);
+    } else if kind == engine::event_button() {
+        press_button(app, a);
+    } else if kind == engine::event_pointer_move() or kind == engine::event_pointer_down() {
+        app.pointer_x = cast<f64>(a);
+        app.pointer_y = cast<f64>(b);
+        app.pointer_in = true;
+        aim(app);
+    } else if kind == engine::event_pointer_leave() {
+        app.pointer_in = false;
+    } else if kind == engine::event_aspect() {
+        app.aspect = math::max<f64>(cast<f64>(a), 100.0);
+    } else if kind == engine::event_load() and a == 0 {
+        app.best = b;
+    }
+}
+
+// ポインタのある方へ傾ける (盤の中心からのずれで段を決める。ボタンの上では変えない)。
+fn aim(app: &var App) -> void {
+    if app.phase != phase_play() or engine::button_at(&app.buttons, app.pointer_x, app.pointer_y) >= 0 {
+        return;
+    }
+    let reach = cast<f64>(level_max());
+    let dx = math::clamp<f64>((app.pointer_x - app.center_x) / 200.0, -1.0, 1.0);
+    let dy = math::clamp<f64>((app.center_y - app.pointer_y) / 170.0, -1.0, 1.0);
+    let level_x = cast<i64>(math::round<f64>(dx * reach));
+    let level_z = cast<i64>(math::round<f64>(dy * reach));
+    app.pending = tilt_code(level_x, level_z);
+}
+
+// キー: 矢印 / WASD で 1 段ずつ傾ける、スペースで水平、R でやり直し。
+fn press_key(app: &var App, key: i64) -> void {
+    if key == engine::key_letter(17) {
+        restart(app);
+        return;
+    }
+    if app.phase != phase_play() {
+        return;
+    }
+    var level_x = code_level_x(app.pending);
+    var level_z = code_level_z(app.pending);
+    if key == engine::key_up() or key == engine::key_letter(22) {
+        level_z = level_z + 1;
+    } else if key == engine::key_down() or key == engine::key_letter(18) {
+        level_z = level_z - 1;
+    } else if key == engine::key_left() or key == engine::key_letter(0) {
+        level_x = level_x - 1;
+    } else if key == engine::key_right() or key == engine::key_letter(3) {
+        level_x = level_x + 1;
+    } else if key == engine::key_space() {
+        level_x = 0;
+        level_z = 0;
+    } else {
+        return;
+    }
+    let limit = level_max();
+    app.pending = tilt_code(math::clamp<i64>(level_x, -limit, limit), math::clamp<i64>(level_z, -limit, limit));
+}
+
+fn press_button(app: &var App, id: i64) -> void {
+    if id == button_restart() {
+        restart(app);
+    } else if id == button_replay() {
+        start_replay(app, false);
+    }
+}
+
+fn restart(app: &var App) -> void {
+    if app.recording {
+        return;
+    }
+    app.phase = phase_play();
+    app.count = 0;
+    app.world = new_world();
+    app.pending = tilt_code(0, 0);
+    app.new_best = false;
+    forget_pops(app);
+}
+
+// 入力の列を最初から流して見せる。
+fn start_replay(app: &var App, record: bool) -> void {
+    app.world = new_world();
+    app.replay_next = 0;
+    app.recording = record;
+    app.done = false;
+    forget_pops(app);
+    app.phase = phase_replay();
+}
+
+// 入力の列の文字列 (「tick,番号,向き;…」。向きは使わない) を読む。読めない組は飛ばし、tick の小さい順に並んだ分だけ使う。
+fn read_log(app: &var App, text: []u8) -> void {
+    app.count = 0;
+    var numbers = [3]i64{};
+    var filled = 0;
+    var value = 0;
+    var negative = false;
+    var reading = false;
+    let length = mem::len(text);
+    for 0..length + 1 |i| {
+        var ch: u8 = 59;
+        if i < length {
+            ch = text[i];
+        }
+        if ch >= 48 and ch <= 57 {
+            value = value * 10 + cast<i64>(ch) - 48;
+            reading = true;
+            continue;
+        }
+        if reading and filled < 3 {
+            if negative {
+                value = -value;
+            }
+            numbers[filled] = value;
+            filled = filled + 1;
+        }
+        value = 0;
+        reading = false;
+        negative = ch == 45;
+        if ch == 59 {
+            if filled >= 2 and app.count < max_inputs() and numbers[1] >= 0 and numbers[1] <= 80 {
+                if app.count == 0 or numbers[0] >= app.ticks[app.count - 1] {
+                    app.ticks[app.count] = numbers[0];
+                    app.codes[app.count] = numbers[1];
+                    app.count = app.count + 1;
+                }
+            }
+            filled = 0;
+        }
+    }
+}
+
+// 共有のリンクや録画で text の回を開く (面が 1 つなので level は使わない)。最初から流して見せ、record なら結果を
+// 見せて少し止めたら done。
+pub fn app_open(app: &var App, level: i64, text: []u8, record: bool) -> void {
+    engine::open_frame(&var app.frame);
+    app.recording = false;
+    read_log(app, text);
+    start_replay(app, record);
+}
+
+// text の回の、tick が shown まで (負なら終わりまで) 進めた盤面を 1 コマだけ描く (level は使わない)。
+pub fn app_still(app: &var App, level: i64, text: []u8, shown: i64) -> void {
+    engine::open_frame(&var app.frame);
+    app.recording = false;
+    read_log(app, text);
+    var until = shown;
+    if until < 0 {
+        until = max_ticks();
+    }
+    app.world = new_world();
+    app.replay_next = 0;
+    forget_pops(app);
+    while app.world.tick < until and !finished(&app.world) {
+        replay_tick(app);
+    }
+    app.phase = phase_still();
+}
+
+// 今の回の入力の数と、i 番目の入力の tick と番号 (共有のリンクを作る)。
+pub fn app_input_count(app: &App) -> i64 {
+    return app.count;
+}
+
+pub fn app_input_tick(app: &App, i: i64) -> i64 {
+    return app.ticks[i];
+}
+
+pub fn app_input(app: &App, i: i64) -> i64 {
+    return app.codes[i];
+}
+
+// --- 時間 -------------------------------------------------------------------
+
+pub fn app_frame(app: &var App, micros: i64) -> void {
+    engine::open_frame(&var app.frame);
+    let elapsed = math::clamp<i64>(micros, 0, max_frame_micros());
+    app.clock = app.clock + cast<f64>(elapsed) / 1000000.0;
+    app.steps = app.steps + elapsed * ticks_per_second();
+    while app.steps >= 1000000 {
+        app.steps = app.steps - 1000000;
+        if app.phase == phase_play() {
+            play_tick(app);
+        } else if app.phase == phase_replay() {
+            replay_tick(app);
+            if finished(&app.world) {
+                end_replay(app);
+            }
+        }
+    }
+    if app.recording and app.phase == phase_result() and app.clock - app.ended_at >= record_end_seconds() {
+        app.done = true;
+    }
+    paint(app);
+    engine::close_frame(&var app.frame);
+}
+
+// 遊んでいる時の 1 tick: 傾きが変わっていれば入力の列に残してから進める。終わったら結果へ。
+fn play_tick(app: &var App) -> void {
+    let world_code = tilt_code(app.world.level_x, app.world.level_z);
+    if app.pending != world_code and app.count < max_inputs() {
+        app.ticks[app.count] = app.world.tick;
+        app.codes[app.count] = app.pending;
+        app.count = app.count + 1;
+        set_tilt(&var app.world, app.pending);
+    }
+    let before = app.world.sunk;
+    step(&var app.world);
+    notice(app, &before);
+    if finished(&app.world) {
+        app.phase = phase_result();
+        app.ended_at = app.clock;
+        let score = app.world.peak;
+        if score > app.best {
+            app.best = score;
+            app.new_best = true;
+            engine::note(&var app.frame.notes, engine::note_save(), 0, score, 0);
+        }
+    }
+}
+
+// リプレイの 1 tick: その tick の入力を当ててから進める。
+fn replay_tick(app: &var App) -> void {
+    while app.replay_next < app.count and app.ticks[app.replay_next] <= app.world.tick {
+        set_tilt(&var app.world, app.codes[app.replay_next]);
+        app.replay_next = app.replay_next + 1;
+    }
+    let before = app.world.sunk;
+    step(&var app.world);
+    notice(app, &before);
+}
+
+fn end_replay(app: &var App) -> void {
+    app.phase = phase_result();
+    app.ended_at = app.clock;
+}
+
+// 玉が入った穴を覚える (draw が穴ごとに倍率を浮かせる)。before はこの tick の前の、穴ごとに入った玉の数。
+fn notice(app: &var App, before: &[40]i64) -> void {
+    for 0..app.world.holes |i| {
+        if app.world.sunk[i] != before[i] {
+            app.popped[i] = app.clock;
+            if app.world.times[i] > 0 {
+                app.grew_at = app.clock;
+            }
+        }
+    }
+}
+
+fn forget_pops(app: &var App) -> void {
+    for 0..hole_max() |i| {
+        app.popped[i] = -10.0;
+    }
+    app.grew_at = -10.0;
+}
+
+fn paint(app: &var App) -> void {
+    engine::clear_frame(&var app.frame);
+    app.hover_button = -1;
+    if app.pointer_in {
+        app.hover_button = engine::button_at(&app.buttons, app.pointer_x, app.pointer_y);
+    }
+    if app.hover_button >= 0 {
+        app.frame.cursor = 1;
+    }
+    draw(app);
+    engine::remember_buttons(&var app.buttons, &app.frame.overlay);
+}
+
+// フレームの指紋 (段階・入力の列・盤面・描画コマンド・知らせ)。native・wasm・Luau で同じ App の動きになるかを比べる。
+pub fn app_fingerprint(app: &App) -> i64 {
+    var hash = engine::frame_fingerprint(&app.frame);
+    hash = (hash * 31 + app.phase) % 1000000007;
+    hash = (hash * 31 + app.count) % 1000000007;
+    hash = (hash * 31 + app.pending) % 1000000007;
+    hash = (hash * 31 + fingerprint(&app.world)) % 1000000007;
+    if app.done {
+        hash = (hash * 31 + 1) % 1000000007;
+    }
+    return hash;
+}
+
+// 音の表 (このゲームは音を使わない。host は始めに読む)。
+pub fn sound_count() -> i64 {
+    return 0;
+}
+
+pub fn sound_name(id: i64) -> []u8 {
+    if id < 0 {
+        return "";
+    }
+    return "";
+}
+
+pub fn song_count() -> i64 {
+    return 0;
+}
+
+pub fn song_name(id: i64) -> []u8 {
+    if id < 0 {
+        return "";
+    }
+    return "";
+}

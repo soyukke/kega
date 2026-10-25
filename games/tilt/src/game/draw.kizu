@@ -1,0 +1,360 @@
+// 画面: 盤・穴・玉・発射台を 3D の描画コマンド (engine/kizu/engine/scene.kizu) で、穴の倍率・チャージ・結果・ボタンを
+// 画面に重ねる 2D (overlay) で描く。盤は傾きのとおりに回し、盤に載っている物も同じだけ回す。
+// 2D の座標は画面の高さを 1000 とした単位 (幅は app.aspect)。key はフレームをまたいで同じ物に同じ番号を付ける
+// (Roblox は key ごとに Part と GUI を使い回す)。
+
+import std::math;
+import tilt::engine;
+
+fn back_color() -> i64 {
+    return 0x10131F;
+}
+
+fn ink() -> i64 {
+    return 0xF2F4FF;
+}
+
+fn accent() -> i64 {
+    return 0xFFD166;
+}
+
+fn felt_color() -> i64 {
+    return 0x2F7D5B;
+}
+
+fn rail_color() -> i64 {
+    return 0xC8A165;
+}
+
+// 穴の倍率の色 (×10 は紫、×3 は桃、×2 は金、×1 は白、×0 は赤)。
+pub fn times_color(times: i64) -> i64 {
+    if times >= 10 {
+        return 0xC084FC;
+    }
+    if times >= 3 {
+        return 0xFF5DA2;
+    }
+    if times == 2 {
+        return 0xFFD166;
+    }
+    if times == 1 {
+        return 0xE8ECF4;
+    }
+    return 0xFF5A4E;
+}
+
+// 盤の傾き (cos と sin)。盤の上の点 (盤の座標) を世界の点に回す (engine の向き yaw → pitch → roll と同じ回し方)。
+struct Turn {
+    cx: f64,
+    sx: f64,
+    cz: f64,
+    sz: f64,
+    pitch: f64,
+    roll: f64,
+}
+
+struct Point {
+    x: f64,
+    y: f64,
+    z: f64,
+}
+
+fn turn_of(world: &World) -> Turn {
+    return Turn {
+        cx: math::cos<f64>(world.tilt_x),
+        sx: math::sin<f64>(world.tilt_x),
+        cz: math::cos<f64>(world.tilt_z),
+        sz: math::sin<f64>(world.tilt_z),
+        pitch: world.tilt_x,
+        roll: world.tilt_z,
+    };
+}
+
+fn place(t: &Turn, x: f64, y: f64, z: f64) -> Point {
+    let x1 = x * t.cz - y * t.sz;
+    let y1 = x * t.sz + y * t.cz;
+    return Point { x: x1, y: y1 * t.cx - z * t.sx, z: y1 * t.sx + z * t.cx };
+}
+
+// 盤に載っている形を 1 つ足す (位置は盤の座標)。roll は形そのものの z 軸まわりの回し (円柱を立てる時は π/2)。
+fn on_board(scene: &var engine::Scene, t: &Turn, x: f64, y: f64, z: f64, w: f64, h: f64, d: f64, roll: f64, color: i64, material: i64, shape: i64, alpha: f64) -> void {
+    let p = place(t, x, y, z);
+    engine::add_shape(scene, p.x, p.y, p.z, w, h, d, 0.0, t.pitch, t.roll + roll, color, material, shape, alpha);
+}
+
+pub fn draw(app: &var App) -> void {
+    // 描く間は app.frame を借りるので、使う値は先に取り出しておく。
+    let aspect = app.aspect;
+    let world = app.world;
+    let phase = app.phase;
+    let best = app.best;
+    let new_best = app.new_best;
+    let recording = app.recording;
+    let hover = app.hover_button;
+    let clock_now = app.clock;
+    let popped = app.popped;
+    let since_grew = app.clock - app.grew_at;
+    let t = turn_of(&world);
+    draw_scene(&var app.frame.scene, &world, &t);
+    let view = engine::view_of(&app.frame.scene, aspect);
+    let center = engine::project(&view, 0.0, 0.0, 0.0);
+    app.center_x = center.x;
+    app.center_y = center.y;
+
+    let o = &var app.frame.overlay;
+    // 盤が広がるほど、穴と玉の文字も小さくする (遠くなる)。
+    let small = 1.0 / (0.4 + 0.6 * world.scale);
+    // 穴の倍率 (穴の少し手前の上に出す)。
+    for 0..world.holes |i| {
+        let p = place(&t, spot_x(&world, i), 0.0, spot_z(&world, i) - hole_radius(&world, i) - 0.25);
+        let spot = engine::project(&view, p.x, p.y, p.z);
+        let times = hole_times(&world, i);
+        let label = engine::text(o, 1000 + i, spot.x, spot.y, 34.0 * small, text_times(times), times_color(times), 1.0);
+        engine::set_stroke(o, label, 6.0 * small, back_color());
+    }
+    // 値の大きい玉 (10 球ぶん以上) の上に、その玉が何球ぶんかを出す (16 個まで。文字を増やしすぎない)。
+    var shown = 0;
+    for 0..ball_slots() |k| {
+        if world.state[k] != ball_rolling() or world.value[k] < 10 or shown >= 16 {
+            continue;
+        }
+        shown = shown + 1;
+        let p = place(&t, world.bx[k], 0.9, world.bz[k]);
+        let spot = engine::project(&view, p.x, p.y, p.z);
+        let number = engine::text(o, 1100 + k, spot.x, spot.y, 26.0 * small, text_number(), value_color(world.value[k]), 1.0);
+        engine::set_stroke(o, number, 5.0 * small, back_color());
+        engine::set_args(o, number, -1, world.value[k], 0, 0);
+    }
+    // 入った穴の倍率を大きく浮かせる (穴ごとに。同時にいくつも出る)。
+    for 0..world.holes |i| {
+        let since_pop = clock_now - popped[i];
+        if since_pop >= 1.0 {
+            continue;
+        }
+        let f = since_pop / 1.0;
+        let fade = math::min<f64>(1.0, (1.0 - f) * 3.0);
+        let p = place(&t, spot_x(&world, i), 0.0, spot_z(&world, i));
+        let spot = engine::project(&view, p.x, p.y, p.z);
+        let times = hole_times(&world, i);
+        let grow = 1.0 + 0.4 * math::max<f64>(0.0, 1.0 - since_pop / 0.15);
+        let big = engine::text(o, 1200 + i, spot.x, spot.y - 50.0 - 100.0 * f, 80.0 * grow * math::max<f64>(small, 0.6), text_times(times), times_color(times), fade);
+        engine::set_stroke(o, big, 9.0, back_color());
+    }
+
+    // 左上: 題と遊び方。右上: チャージ・撃った玉・残りの秒・ベスト。チャージは玉が増えた直後に膨らむ。
+    let title = engine::text(o, 200, 40.0, 60.0, 52.0, text_title(), ink(), 1.0);
+    engine::set_align(o, title, 0);
+    engine::set_stroke(o, title, 6.0, back_color());
+    let how = engine::text(o, 201, 40.0, 112.0, 26.0, text_how(), 0xC9D0EE, 1.0);
+    engine::set_align(o, how, 0);
+    engine::set_stroke(o, how, 4.0, back_color());
+    let keys = engine::text(o, 202, 40.0, 150.0, 22.0, text_keys(), 0xAEB6D9, 1.0);
+    engine::set_align(o, keys, 0);
+    engine::set_stroke(o, keys, 4.0, back_color());
+    var charge_size = 60.0;
+    if since_grew < 0.4 {
+        charge_size = 60.0 * (1.0 + 0.35 * (1.0 - since_grew / 0.4));
+    }
+    let stock = waiting(&world);
+    let charge = engine::text(o, 210, aspect - 40.0, 64.0, charge_size, text_charge(), value_color(stock), 1.0);
+    engine::set_align(o, charge, 2);
+    engine::set_stroke(o, charge, 8.0, back_color());
+    engine::set_args(o, charge, -1, stock, 0, 0);
+    let peak = engine::text(o, 211, aspect - 40.0, 124.0, 30.0, text_peak(), ink(), 1.0);
+    engine::set_align(o, peak, 2);
+    engine::set_stroke(o, peak, 4.0, back_color());
+    engine::set_args(o, peak, -1, world.peak, 0, 0);
+    let clock = engine::text(o, 213, aspect - 40.0, 166.0, 30.0, text_time(), ink(), 1.0);
+    engine::set_align(o, clock, 2);
+    engine::set_stroke(o, clock, 4.0, back_color());
+    engine::set_args(o, clock, -1, seconds_left(&world), 0, 0);
+    if best >= 0 {
+        let record = engine::text(o, 212, aspect - 40.0, 206.0, 24.0, text_best(), 0xAEB6D9, 1.0);
+        engine::set_align(o, record, 2);
+        engine::set_stroke(o, record, 4.0, back_color());
+        engine::set_args(o, record, -1, best, 0, 0);
+    }
+    if phase == phase_replay() and !recording {
+        let badge = engine::rect(o, 220, aspect / 2.0, 60.0, 200.0, 56.0, 0xE04848, 1.0);
+        engine::set_round(o, badge, 12.0);
+        engine::text(o, 221, aspect / 2.0, 60.0, 30.0, text_replay(), ink(), 1.0);
+    }
+
+    // 結果: 盤を暗くして、最後のチャージを大きく出す。
+    if phase == phase_result() {
+        engine::shade(o, 300, 0.75);
+        let panel = engine::rect(o, 301, aspect / 2.0, 470.0, 720.0, 420.0, 0x1A1F33, 0.92);
+        engine::set_round(o, panel, 28.0);
+        engine::text(o, 302, aspect / 2.0, 330.0, 44.0, text_result(), 0xC9D0EE, 1.0);
+        let total = engine::text(o, 303, aspect / 2.0, 450.0, 150.0, text_final(), value_color(world.peak), 1.0);
+        engine::set_stroke(o, total, 12.0, back_color());
+        engine::set_args(o, total, -1, world.peak, 0, 0);
+        if world.peak >= charge_max() {
+            let full = engine::text(o, 305, aspect / 2.0, 570.0, 52.0, text_maxed(), 0xFF5DA2, 1.0);
+            engine::set_stroke(o, full, 8.0, back_color());
+        }
+        if new_best {
+            engine::text(o, 304, aspect / 2.0, 635.0, 36.0, text_new_best(), accent(), 1.0);
+        }
+    }
+
+    // ボタン (押されると host が event_button で番号を返す)。録画では出さない。
+    if !recording and (phase == phase_result() or phase == phase_play()) {
+        if phase == phase_result() {
+            button(o, 400, aspect / 2.0 - 140.0, 760.0, 250.0, text_restart(), button_restart(), hover);
+            button(o, 410, aspect / 2.0 + 140.0, 760.0, 250.0, text_replay(), button_replay(), hover);
+        } else {
+            button(o, 400, aspect / 2.0, 62.0, 230.0, text_restart(), button_restart(), hover);
+        }
+    }
+}
+
+// 玉の数の色 (0 は青、桁が上がるほど白・金・桃・水色・紫)。
+fn value_color(value: i64) -> i64 {
+    if value <= 0 {
+        return 0x4DA3FF;
+    }
+    if value < 10 {
+        return 0xF2F4FF;
+    }
+    if value < 100 {
+        return accent();
+    }
+    if value < 1000 {
+        return 0xFF5DA2;
+    }
+    if value < 10000 {
+        return 0x5EEAD4;
+    }
+    return 0xC084FC;
+}
+
+fn draw_scene(scene: &var engine::Scene, world: &World, t: &Turn) -> void {
+    // カメラ: 手前の上から盤の真ん中を見下ろす。盤が広がった分だけ引く。
+    let s = world.scale;
+    let width = board_width() * s;
+    let depth = board_depth() * s;
+    scene.eye[0] = engine::mm(0.0);
+    scene.eye[1] = engine::mm(11.0 * s);
+    scene.eye[2] = engine::mm(-12.5 * s);
+    scene.target[0] = engine::mm(0.0);
+    scene.target[1] = engine::mm(-0.6);
+    scene.target[2] = engine::mm(0.8 * s);
+    scene.fov = engine::mm(0.8);
+    engine::add_light(scene, 0.0, 7.0 * s, -1.0 * s, 0xFFF1D6, 0.1, 30.0 * s);
+
+    let plain = engine::material_plain();
+    let metal = engine::material_metal();
+    let block = engine::shape_block();
+    // 台 (傾かない) と、盤を支える脚。台は、広がりきった盤を一番傾けても縁が届かない深さに置く。
+    engine::add_shape(scene, 0.0, -8.2, 0.0, 160.0, 0.4, 160.0, 0.0, 0.0, 0.0, 0x2A2320, plain, block, 1.0);
+    engine::add_shape(scene, 0.0, -4.2, 0.0, 1.2, 7.6, 1.2, 0.0, 0.0, 0.0, 0x59607F, metal, block, 1.0);
+
+    // 盤 (フェルト) と縁。
+    let w = width;
+    let d = depth;
+    on_board(scene, t, 0.0, -0.2, 0.0, w + 0.8, 0.4, d + 0.8, 0.0, felt_color(), plain, block, 1.0);
+    on_board(scene, t, w / 2.0 + 0.2, 0.25, 0.0, 0.4, 0.5, d + 0.8, 0.0, rail_color(), plain, block, 1.0);
+    on_board(scene, t, -w / 2.0 - 0.2, 0.25, 0.0, 0.4, 0.5, d + 0.8, 0.0, rail_color(), plain, block, 1.0);
+    on_board(scene, t, 0.0, 0.25, d / 2.0 + 0.2, w + 0.8, 0.5, 0.4, 0.0, rail_color(), plain, block, 1.0);
+    on_board(scene, t, 0.0, 0.25, -d / 2.0 - 0.2, w + 0.8, 0.5, 0.4, 0.0, rail_color(), plain, block, 1.0);
+
+    // 穴: 重力場のくぼみ (穴に近いほど暗いフェルトの輪を重ねる。×0 は浅い)、倍率の色の縁、黒い口 (どれも立てた薄い円柱)。
+    // 隣の穴のくぼみと重なってもちらつかないよう、穴ごとに高さを少しずらす。
+    let up = math::pi<f64>() / 2.0;
+    let cylinder = engine::shape_cylinder();
+    for 0..world.holes |i| {
+        let r = hole_radius(world, i);
+        let x = spot_x(world, i);
+        let z = spot_z(world, i);
+        let lift = 0.0003 * cast<f64>(i);
+        var deep = 0.11;
+        if hole_times(world, i) == 0 {
+            deep = 0.05;
+        }
+        for 0..4 |k| {
+            let size = 2.0 * (r + well_reach() * (1.0 - cast<f64>(k) / 4.0));
+            let dark = shade(felt_color(), 1.0 - deep * cast<f64>(k + 1));
+            on_board(scene, t, x, 0.001 + 0.002 * cast<f64>(k) + lift, z, 0.002, size, size, up, dark, plain, cylinder, 1.0);
+        }
+        on_board(scene, t, x, 0.016 + lift, z, 0.004, 2.0 * r + 0.2, 2.0 * r + 0.2, up, times_color(hole_times(world, i)), plain, cylinder, 1.0);
+        on_board(scene, t, x, 0.022 + lift, z, 0.004, 2.0 * r, 2.0 * r, up, 0x050608, plain, cylinder, 1.0);
+    }
+
+    // 発射台。チャージの色に光る。
+    let z = launch_z(world) - 0.3;
+    on_board(scene, t, 0.0, 0.15, z, 1.0, 0.3, 0.9, 0.0, 0x59607F, metal, block, 1.0);
+    on_board(scene, t, 0.0, 0.31, z, 0.7, 0.03, 0.2, 0.0, value_color(waiting(world)), engine::material_glow(), block, 1.0);
+
+    // 玉。チャージが残っていれば、次に撃つ玉を発射台に載せておく。落ちる時は穴の中へ沈み、時間切れは薄れて消える。
+    let r = ball_radius();
+    if waiting(world) > 0 and !world.done {
+        on_board(scene, t, 0.0, r, launch_z(world), 2.0 * r, 2.0 * r, 2.0 * r, 0.0, 0xE8ECF4, metal, engine::shape_ball(), 1.0);
+    }
+    for 0..ball_slots() |k| {
+        let state = world.state[k];
+        if state != ball_rolling() and state != ball_sinking() {
+            continue;
+        }
+        // 重力場の中の玉は、くぼみに沿って穴に近いほど沈めて描く。
+        var y = r - dip(world, world.bx[k], world.bz[k]);
+        var alpha = 1.0;
+        if state == ball_sinking() {
+            let f = cast<f64>(world.tick - world.since[k]) / 30.0;
+            if world.hole[k] >= 0 {
+                y = r - 1.2 * math::min<f64>(f, 1.0);
+            } else {
+                alpha = math::max<f64>(0.0, 1.0 - f);
+            }
+        }
+        if alpha > 0.0 {
+            on_board(scene, t, world.bx[k], y, world.bz[k], 2.0 * r, 2.0 * r, 2.0 * r, 0.0, ball_color(world.value[k]), metal, engine::shape_ball(), alpha);
+        }
+    }
+}
+
+// 色を f 倍に暗くする。
+fn shade(color: i64, f: f64) -> i64 {
+    let red = cast<i64>(cast<f64>((color / 65536) % 256) * f);
+    let green = cast<i64>(cast<f64>((color / 256) % 256) * f);
+    let blue = cast<i64>(cast<f64>(color % 256) * f);
+    return red * 65536 + green * 256 + blue;
+}
+
+// (x, z) の玉がくぼみで沈む深さ (m、見た目だけ)。一番深いくぼみに合わせる。
+fn dip(world: &World, x: f64, z: f64) -> f64 {
+    var deepest = 0.0;
+    for 0..world.holes |i| {
+        let reach = hole_radius(world, i) + well_reach();
+        let d = math::hypot<f64>(spot_x(world, i) - x, spot_z(world, i) - z);
+        if d < reach {
+            var depth = 0.3 * (1.0 - d / reach) * (1.0 - d / reach);
+            if hole_times(world, i) == 0 {
+                depth = depth / 2.0;
+            }
+            deepest = math::max<f64>(deepest, depth);
+        }
+    }
+    return deepest;
+}
+
+// 玉の色 (値の桁で変える)。
+fn ball_color(value: i64) -> i64 {
+    if value < 10 {
+        return 0xE8ECF4;
+    }
+    return value_color(value);
+}
+
+// key と key + 1 を使うボタン (中心 x, y、幅 w)。
+fn button(o: &var engine::Overlay, key: i64, x: f64, y: f64, w: f64, label: i64, id: i64, hover: i64) -> void {
+    var fill = 0x2E3657;
+    if hover == id {
+        fill = 0x3F4A75;
+    }
+    let back = engine::rect(o, key, x, y, w, 76.0, fill, 1.0);
+    engine::set_round(o, back, 16.0);
+    engine::set_button(o, back, id);
+    let t = engine::text(o, key + 1, x, y, 32.0, label, ink(), 1.0);
+    engine::set_width(o, t, w - 24.0);
+}

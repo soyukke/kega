@@ -11,6 +11,7 @@
 | ゲーム | 種類 | 中身 |
 | --- | --- | --- |
 | ハロー怪我 (`games/hello`) | 最小の見本・雛形 | 駒を病院まで歩かせるだけ。ただし怪我が無いと入れてもらえない。新しいゲームはこれを写して始める |
+| 倍々ころころ (`games/tilt`) | 3D の見本 | 盤を傾けて玉を転がし、×10・×3・×2・×0 などの穴に入れて玉を増やす。増えるほど盤が広がって穴も増える (上限 20,000 球) |
 
 ## 動かす
 
@@ -25,6 +26,7 @@ kizu が PATH に無ければ、`KIZU=<kizu の場所> ./kega ...` で渡しま�
 
 ```sh
 ./kega serve hello   # ハロー怪我を http://localhost:8767 で開く
+./kega serve tilt    # 倍々ころころを http://localhost:8768 で開く
 ```
 
 Roblox で動かすには、[Rojo](https://rojo.space) で place を作り、Roblox Studio で開いて Play します。

@@ -1,0 +1,225 @@
+// headless (native) の入口。host 無しでロジックだけを回す (テスト・AI・調べ物用)。
+//
+//   tilt [入力の列]             入力の列 (「tick,番号,0;…」) を終わりまで流し、決着・撃った玉の数・残りのチャージ・
+//                               持っていた玉の最多・穴の数・穴ごとに入った玉の数・指紋を出す
+//   tilt bot [狙い]             近い穴を狙って傾ける自動の遊び手で 1 回遊び、入力の列を出す (狙いは倍率の下限。既定 2 で
+//                               ×2 以上を狙う。10 なら ×10 だけ)。続けて上と同じ結果を出す
+//   tilt texts                  文言の表 (番号、key、日本語、英語)
+//   tilt sounds                 音の名前の表 (このゲームは空)
+//   tilt app <台本> [入力の列]  App を台本どおりに動かし、フレームごとに「段階、入力の数、指紋」を 1 行ずつ出す。
+//     台本は「フレーム数,経過時間,入力…;…」。入力は「種類,a,b,c」の 4 つずつ (種類は engine の event_*、900 は app_open
+//     (a 面、b 録画なら 1)、901 は app_still (a 面、b 見せる tick))。最後に今の回の入力の数と「tick 番号」、盤面の指紋を出す。
+//
+// kizu ir は native の main から届く関数しか出さないので、Roblox の host が呼ぶ関数 (App・文言・音の表) はここから呼ぶ。
+
+import tilt::game;
+import std;
+import std::math;
+
+pub fn run() -> !void {
+    var first: []u8 = "";
+    if std::process::arg_count() > 0 {
+        first = try std::process::arg(0);
+    }
+    if std::mem::equal_bytes(first, "texts") {
+        for 0..game::text_count() |id| {
+            let text = game::text_entry(id);
+            print(id);
+            print(text.key);
+            print(text.ja);
+            print(text.en);
+        }
+        return;
+    }
+    if std::mem::equal_bytes(first, "sounds") {
+        for 0..game::sound_count() |id| {
+            print(id);
+            print(game::sound_name(id));
+        }
+        for 0..game::song_count() |id| {
+            print(id);
+            print(game::song_name(id));
+        }
+        return;
+    }
+    if std::mem::equal_bytes(first, "app") {
+        var inputs: []u8 = "";
+        if std::process::arg_count() > 2 {
+            inputs = try std::process::arg(2);
+        }
+        run_script(try std::process::arg(1), inputs);
+        return;
+    }
+    if std::mem::equal_bytes(first, "bot") {
+        var aim = 2;
+        if std::process::arg_count() > 1 {
+            var numbers = [128]i64{};
+            if read_numbers(try std::process::arg(1), &var numbers) > 0 {
+                aim = numbers[0];
+            }
+        }
+        bot(aim);
+        return;
+    }
+    var app = game::new_app(false);
+    game::app_still(&var app, 0, first, -1);
+    report(&app.world);
+    return;
+}
+
+fn report(world: &game::World) -> void {
+    if game::finished(world) {
+        print("finished");
+    } else {
+        print("playing");
+    }
+    print(world.fired);
+    print(world.charge);
+    print(world.peak);
+    print(world.holes);
+    for 0..world.holes |i| {
+        print(world.sunk[i]);
+    }
+    print(game::fingerprint(world));
+}
+
+// 自動の遊び手: 6 tick ごとに、転がっている一番古い玉を、狙いの倍率以上で一番近い穴へ向けて傾ける (速さの分は手前で緩める)。入力の列を
+// 「tick,番号,0;…」で 1 行に出してから、結果を出す。
+fn bot(aim: i64) -> void {
+    var world = game::new_world();
+    var line = [16384]u8{};
+    var length = 0;
+    var last = game::tilt_code(0, 0);
+    while !game::finished(&world) and world.tick < 9000 {
+        var ball = -1;
+        for 0..game::ball_slots() |k| {
+            if ball < 0 and world.state[k] == game::ball_rolling() {
+                ball = k;
+            }
+        }
+        if world.tick % 6 == 0 and ball >= 0 {
+            var target = -1;
+            var near = 1000.0;
+            for 0..world.holes |i| {
+                let d = math::hypot<f64>(game::spot_x(&world, i) - world.bx[ball], game::spot_z(&world, i) - world.bz[ball]);
+                if game::hole_times(&world, i) >= aim and d < near {
+                    near = d;
+                    target = i;
+                }
+            }
+            if target >= 0 {
+                let limit = cast<f64>(game::level_max());
+                let wx = (game::spot_x(&world, target) - world.bx[ball]) * 1.2 - world.vx[ball] * 1.4;
+                let wz = (game::spot_z(&world, target) - world.bz[ball]) * 1.2 - world.vz[ball] * 1.4;
+                let level_x = cast<i64>(math::round<f64>(math::clamp<f64>(-wx, -limit, limit)));
+                let level_z = cast<i64>(math::round<f64>(math::clamp<f64>(wz, -limit, limit)));
+                let code = game::tilt_code(level_x, level_z);
+                if code != last {
+                    last = code;
+                    game::set_tilt(&var world, code);
+                    length = put_number(&var line, length, world.tick);
+                    line[length] = 44;
+                    length = put_number(&var line, length + 1, code);
+                    line[length] = 44;
+                    line[length + 1] = 48;
+                    line[length + 2] = 59;
+                    length = length + 3;
+                }
+            }
+        }
+        game::step(&var world);
+    }
+    let bytes = line.as_bytes();
+    print(bytes[0..length]);
+    report(&world);
+}
+
+// value (0 以上) を 10 進で at から書き、書き終えた位置を返す。
+fn put_number(line: &var [16384]u8, at: i64, value: i64) -> i64 {
+    var digits = 1;
+    var rest = value / 10;
+    while rest > 0 {
+        digits = digits + 1;
+        rest = rest / 10;
+    }
+    var v = value;
+    var k = digits - 1;
+    while k >= 0 {
+        line[at + k] = cast<u8>(48 + v % 10);
+        v = v / 10;
+        k = k - 1;
+    }
+    return at + digits;
+}
+
+fn run_script(script: []u8, inputs: []u8) -> void {
+    var app = game::new_app(false);
+    var start = 0;
+    let length = std::mem::len(script);
+    while start < length {
+        var end = start;
+        while end < length and script[end] != 59 {
+            end = end + 1;
+        }
+        var numbers = [128]i64{};
+        let count = read_numbers(script[start..end], &var numbers);
+        var k = 2;
+        while k + 3 < count {
+            if numbers[k] == 900 {
+                game::app_open(&var app, numbers[k + 1], inputs, numbers[k + 2] == 1);
+            } else if numbers[k] == 901 {
+                game::app_still(&var app, numbers[k + 1], inputs, numbers[k + 2]);
+            } else {
+                game::app_event(&var app, numbers[k], numbers[k + 1], numbers[k + 2], numbers[k + 3]);
+            }
+            k = k + 4;
+        }
+        for 0..numbers[0] |f| {
+            game::app_frame(&var app, numbers[1]);
+            print(app.phase);
+            print(app.count);
+            print(game::app_fingerprint(&app));
+        }
+        start = end + 1;
+    }
+    print(game::app_input_count(&app));
+    for 0..game::app_input_count(&app) |i| {
+        print(game::app_input_tick(&app, i));
+        print(game::app_input(&app, i));
+    }
+    print(game::fingerprint(&app.world));
+}
+
+// text の中の整数 (負も可) を順に out に読む。読んだ数を返す。
+fn read_numbers(text: []u8, out: &var [128]i64) -> i64 {
+    var count = 0;
+    var value = 0;
+    var negative = false;
+    var reading = false;
+    for 0..std::mem::len(text) |i| {
+        let ch = text[i];
+        if ch >= 48 and ch <= 57 {
+            value = value * 10 + cast<i64>(ch) - 48;
+            reading = true;
+        } else {
+            if reading and count < 128 {
+                if negative {
+                    value = -value;
+                }
+                out[count] = value;
+                count = count + 1;
+            }
+            value = 0;
+            reading = false;
+            negative = ch == 45;
+        }
+    }
+    if reading and count < 128 {
+        if negative {
+            value = -value;
+        }
+        out[count] = value;
+        count = count + 1;
+    }
+    return count;
+}

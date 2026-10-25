@@ -1,7 +1,7 @@
 # kega
 
 kizu で書くミニゲーム用エンジン。OSS として共有する見本: kizu で 1 回書いたゲームが Web と Roblox の両方で同じに動くことを、
-同梱のゲーム (最小の見本と雛形のハロー怪我) で見せる。どのゲームも両方のターゲットで同じ見た目まで揃える。
+同梱のゲーム (最小の見本と雛形のハロー怪我、3D の見本の倍々ころころ) で見せる。どのゲームも両方のターゲットで同じ見た目まで揃える。
 
 ## 開発
 
@@ -9,6 +9,7 @@ kizu で書くミニゲーム用エンジン。OSS として共有する見本: 
   `new <名前>` / `build <ゲーム> [web|native|luau|roblox]` / `run <ゲーム> [引数...]` (headless) / `serve` / `test` / `lint` (Roblox の host を luau-lsp で。`LUAU_LSP=<luau-lsp の dir>`) / `video <ゲーム> <面> <入力列> <出力.mp4>` / `check`。
   ゲームごとの違い (Luau に届かせる関数・テストの一覧・配信のポート) は `games/<ゲーム>/kega.json`。Roblox の host が呼ぶ関数 (new_app・app_event・app_frame・文言と音の表) は kega が足すので、`luau_roots` にはテストが呼ぶ関数などだけを書く。テストはどれも `<headless> <wasm の dir> <Luau の dir>` を受け取る (`.luau` のテストは build/luau で luau CLI で回す)。
 - ハロー怪我 (`games/hello`) は最小の見本で、新しいゲームの雛形。`./kega new <名前>` がこれを `games/<名前>` に写し、名前 (`hello::`・`Hello`・`hello`) を置き換える (作り方は docs/guide.md)。雛形を変えたら `./kega test hello` と、`./kega new` で作ったゲームが test と lint を通るかを確かめる。
+- 倍々ころころ (`games/tilt`) は 3D の見本。盤を傾けて玉を転がし、倍率の穴に入れると玉が増え (撃つのを待つ玉はまとめて発射)、持っていた玉の最多に応じて盤が広がり穴が増える。決まりは `src/game/world.kizu` (固定の tick、60 tick で 1 秒)、描画は `draw.kizu` (盤の上の物は盤の傾きで回す)。入力の列は「傾きが変わった tick と傾きの番号 (0..80)」で、共有の記号にそのまま収まる。`./kega run tilt bot 10` は ×10 を狙う自動の遊び手で (数は狙う倍率の下限) 1 回遊び、入力の列と結果を出す (釣り合いを見る時に使う)。
 - kizu は release の版に固定する (今は v0.3.0。`engine/cli/src/main.kizu` の `kizu_version`)。`./kega check` で手元の kizu がその版か確かめる。PATH に無ければ `KIZU=<kizu の場所> ./kega ...`。
 - `./kega video <ゲーム> <面> <入力列> <出力.mp4>`: 入力列からプレイ動画を作る。Web 版の録画 (`?record`) をヘッドレスの Chrome で回す (`tools/video.py`。録画の受け取り口は `tools/record.py`)。絵は Web 版と同じで、同じ入力列からはバイトまで同じ mp4 になる。
 - Roblox: `./kega build <ゲーム> roblox` で place (build/<ゲーム>.rbxlx) を作り、Studio で開いて Play する。`./kega lint <ゲーム>` で host を検査する (問題があれば失敗する。Studio 無しで確かめられる保存のテスト `engine/roblox/tests` も回す)。保存は `engine/roblox/src/Save.luau` が DataStore に残す (ゲームの server が `Save.serve(<名前>)` を呼ぶ。DataStore を Studio で試すには place を公開して API の利用を許す)。Web の録画が決定的かは、配信して `?verify#<面>:<入力列>` を開くと、同じ流れを 2 回描いた画素を比べて title に出す。
