@@ -1,0 +1,50 @@
+// desktop binding (Mac)。窓を開いて App を回す: 毎フレーム、host (engine の mac_*) から入力と経過時間を受け取って App に渡し、
+// App のフレームを描かせる。文言はプレイヤーの言語 (システムの言語が日本語なら日本語、ほかは英語) の表から引かせる。
+// ここは host との受け渡しだけで、Luau には変換しない。新しいゲームでも、ほぼこのまま使える。
+
+import hello::engine;
+import hello::game;
+
+fn text_ja(id: i64) -> []u8 {
+    return game::text_entry(id).ja;
+}
+
+fn text_en(id: i64) -> []u8 {
+    return game::text_entry(id).en;
+}
+
+fn texts() -> fn(i64) -> []u8 {
+    if engine::mac_japanese() {
+        return text_ja;
+    }
+    return text_en;
+}
+
+// .app の中から起動されたか。
+pub fn bundled() -> bool {
+    return engine::mac_bundled();
+}
+
+pub fn run() -> void {
+    let pick = texts();
+    var mac = engine::open_mac(pick(game::text_title()), pick);
+    var app = game::new_app(false);
+    game::app_event(&var app, engine::event_aspect(), engine::mac_aspect(), 0, 0);
+    while engine::mac_running(&mac) {
+        let micros = engine::mac_begin(&var mac, &app.frame);
+        for 0..mac.events.count |i| {
+            game::app_event(&var app, mac.events.kind[i], mac.events.a[i], mac.events.b[i], mac.events.c[i]);
+        }
+        game::app_frame(&var app, micros);
+        engine::mac_draw(&var mac, &app.frame);
+    }
+}
+
+// 入力列 log の回の、shown 手まで進めた盤面を描き、画素 (1280x720 の BGRA) を path に書く (確かめ用)。
+pub fn shot(path: []u8, log: []u8, shown: i64) -> bool {
+    var app = game::new_app(false);
+    game::app_event(&var app, engine::event_aspect(), engine::mac_aspect(), 0, 0);
+    game::app_still(&var app, 0, log, shown);
+    game::app_frame(&var app, 0);
+    return engine::mac_shot(&app.frame, texts(), 1280, 720, path);
+}

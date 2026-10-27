@@ -6,12 +6,13 @@ kizu で書くミニゲーム用エンジン。OSS として共有する見本: 
 ## 開発
 
 - 作る・配信する・確かめるのは `./kega <命令> <ゲーム>` (kizu で書いたコマンド。`engine/cli`。根の `./kega` が build/kega に作って呼ぶ)。命令は `./kega` で一覧が出る:
-  `new <名前>` / `build <ゲーム> [web|native|luau|roblox]` / `run <ゲーム> [引数...]` (headless) / `serve` / `test` / `lint` (Roblox の host を luau-lsp で。`LUAU_LSP=<luau-lsp の dir>`) / `video <ゲーム> <面> <入力列> <出力.mp4>` / `check`。
+  `new <名前>` / `build <ゲーム> [web|native|luau|roblox|mac]` / `run <ゲーム> [引数...]` (headless) / `serve` / `test` / `lint` (Roblox の host を luau-lsp で。`LUAU_LSP=<luau-lsp の dir>`) / `video <ゲーム> <面> <入力列> <出力.mp4>` / `check`。
   ゲームごとの違い (Luau に届かせる関数・テストの一覧・配信のポート) は `games/<ゲーム>/kega.json`。Roblox の host が呼ぶ関数 (new_app・app_event・app_frame・文言と音の表) は kega が足すので、`luau_roots` にはテストが呼ぶ関数などだけを書く。テストはどれも `<headless> <wasm の dir> <Luau の dir>` を受け取る (`.luau` のテストは build/luau で luau CLI で回す)。
 - ハロー怪我 (`games/hello`) は最小の見本で、新しいゲームの雛形。`./kega new <名前>` がこれを `games/<名前>` に写し、名前 (`hello::`・`Hello`・`hello`) を置き換える (作り方は docs/guide.md)。雛形を変えたら `./kega test hello` と、`./kega new` で作ったゲームが test と lint を通るかを確かめる。
 - 倍々ころころ (`games/tilt`) は 3D の見本。盤を傾けて玉を転がし、倍率の穴に入れると玉が増え (撃つのを待つ玉はまとめて発射)、持っていた玉の最多に応じて盤が広がり穴が増える。決まりは `src/game/world.kizu` (固定の tick、60 tick で 1 秒)、描画は `draw.kizu` (盤の上の物は盤の傾きで回す)。入力の列は「傾きが変わった tick と傾きの番号 (0..80)」で、共有の記号にそのまま収まる。`./kega run tilt bot 10` は ×10 を狙う自動の遊び手で (数は狙う倍率の下限) 1 回遊び、入力の列と結果を出す (釣り合いを見る時に使う)。
 - kizu は release の版に固定する (今は v0.3.0。`engine/cli/src/main.kizu` の `kizu_version`)。`./kega check` で手元の kizu がその版か確かめる。PATH に無ければ `KIZU=<kizu の場所> ./kega ...`。
 - `./kega video <ゲーム> <面> <入力列> <出力.mp4>`: 入力列からプレイ動画を作る。Web 版の録画 (`?record`) をヘッドレスの Chrome で回す (`tools/video.py`。録画の受け取り口は `tools/record.py`)。絵は Web 版と同じで、同じ入力列からはバイトまで同じ mp4 になる。
+- Mac: `./kega build <ゲーム> mac` で build/<ゲーム>.app (ad-hoc の署名、macOS 13 から) を作る。host は `engine/kizu/engine/mac_*.kizu` (kizu には相対 import が無いので engine の module の中。binding 層なので Luau には変換しない)。ゲームの側は `src/desktop/desktop.kizu` (文言の表を選んで App を回すだけ) と、main の「.app から起動されたら desktop::run」。窓を出さずに確かめるには `./kega run <ゲーム> shot <出力.raw> <入力列> <tick>` (1280x720 の BGRA。`ffmpeg -f rawvideo -pix_fmt bgra -s 1280x720` で画像にする)、窓で遊ぶのは `./kega run <ゲーム> window`。
 - Roblox: `./kega build <ゲーム> roblox` で place (build/<ゲーム>.rbxlx) を作り、Studio で開いて Play する。`./kega lint <ゲーム>` で host を検査する (問題があれば失敗する。Studio 無しで確かめられる保存のテスト `engine/roblox/tests` も回す)。保存は `engine/roblox/src/Save.luau` が DataStore に残す (ゲームの server が `Save.serve(<名前>)` を呼ぶ。DataStore を Studio で試すには place を公開して API の利用を許す)。Web の録画が決定的かは、配信して `?verify#<面>:<入力列>` を開くと、同じ流れを 2 回描いた画素を比べて title に出す。
 - host はゲームに依存しない: Web は `engine/web` (`./kega build <ゲーム>` が `games/<ゲーム>/web/engine` に写す)、Roblox は `engine/roblox/src` (place の ReplicatedStorage.Engine)。ゲームの側に残すのは、その host にしか無いこと (例: `web/main.js` の書体や SNS への共有、`roblox/src` のアバターと server) と、そのゲームだけの見た目の部品 (模型・材質・合成する音。Web は `start` の `models`・`materials`・`level`、Roblox は `Host.run` の `options.models`・`options.materials`) だけ。engine の 3D は箱・玉・円柱・輪・明かり・カメラと汎用の材質 (無地・金属・ガラス・発光) に留め、特定のゲームの物 (乗り物・街の材質など) は入れない。
 - `games/<名前>/` が 1 ゲーム = 1 kizu package。ゲームに依存しない kizu のコード (入力・1 フレームの出力の形・カメラの投影・文章) は `engine/kizu/engine/` にあり、各ゲームの kizu.toml の `[modules] paths` に足して `<ゲーム>::engine` として使う。
@@ -35,7 +36,8 @@ kizu で書くミニゲーム用エンジン。OSS として共有する見本: 
 | --- | --- | --- |
 | Web | `kizu build --target wasm32-browser --emit esm` + JS host | 最初 |
 | Roblox | `kizu ir` → Luau 変換 (このリポジトリの外部ツール) + Luau host | Web と同じに揃える |
-| Windows | Web 版を Tauri / Electron で包む。kizu の native target は Windows 非対応 | 後回し |
+| Mac | `kizu build --target native` + kizu で書いた host (AppKit・Metal・CoreText を直接呼ぶ。外部のライブラリ無し) | 試作 (Web と同じ見た目。音・保存はまだ) |
+| Windows | kizu の native target が Windows 非対応 (本体の改修が要る) | 後回し |
 
 ## アーキテクチャ
 

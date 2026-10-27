@@ -1,0 +1,212 @@
+// 窓と入力 (AppKit)。NSApplication を自分で回し (nextEventMatchingMask で溜まった入力を取り出す)、窓の中に 16:9 の
+// 舞台を置く。入力は engine の event (engine/kizu/engine/input.kizu) にして溜め、host がフレームの前に App へ渡す。
+
+import std::math;
+
+@link_framework("AppKit")
+extern "c" fn NSApplicationLoad() -> bool
+
+// 舞台の幅 (高さ 1000 とした単位)。Web と同じ 16:9。
+pub fn stage_aspect() -> i64 {
+    return 1778;
+}
+
+pub struct Events {
+    pub count: i64,
+    pub kind: [64]i64,
+    pub a: [64]i64,
+    pub b: [64]i64,
+    pub c: [64]i64,
+}
+
+pub fn new_events() -> Events {
+    return Events { count: 0, kind: [64]i64{}, a: [64]i64{}, b: [64]i64{}, c: [64]i64{} };
+}
+
+pub fn push_event(events: &var Events, kind: i64, a: i64, b: i64, c: i64) -> void {
+    let i = events.count;
+    if i >= 64 {
+        return;
+    }
+    events.kind[i] = kind;
+    events.a[i] = a;
+    events.b[i] = b;
+    events.c[i] = c;
+    events.count = i + 1;
+}
+
+pub struct Window {
+    pub app: usize,
+    pub window: usize,
+    pub view: usize,
+    pub past: usize,
+    pub mode: usize,
+    // 窓の中身の大きさ (point) と、画素への倍率。
+    pub width: f64,
+    pub height: f64,
+    pub scale: f64,
+    // 舞台の位置と大きさ (point、左下から)。
+    pub stage_x: f64,
+    pub stage_y: f64,
+    pub stage_w: f64,
+    pub stage_h: f64,
+    pub quit: bool,
+}
+
+pub fn open_window(o: &Objc, title: []u8) -> Window {
+    // SAFETY: loads AppKit for a process that did not start from NSApplicationMain.
+    unsafe NSApplicationLoad();
+    let app = send0(o, class(c"NSApplication"), c"sharedApplication");
+    // NSApplicationActivationPolicyRegular
+    send1(o, app, c"setActivationPolicy:", 0);
+    send0(o, app, c"finishLaunching");
+    let made = send0(o, class(c"NSWindow"), c"alloc");
+    // initWithContentRect:styleMask:backing:defer: (titled 1 | closable 2 | miniaturizable 4 | resizable 8、buffered 2)
+    // SAFETY: NSRect is a 4-double HFA (d0..d3), then NSUInteger, NSBackingStoreType and BOOL.
+    let f = unsafe cast<extern "c" fn(usize, usize, f64, f64, f64, f64, usize, usize, bool) -> usize>(unsafe ptr_from_int<ptr<const u8>>(o.send));
+    // SAFETY: as above.
+    let window = unsafe f(made, sel(c"initWithContentRect:styleMask:backing:defer:"), 0.0, 0.0, 1280.0, 720.0, 15, 2, false);
+    send1(o, window, c"setTitle:", string(o, title));
+    send_bool(o, window, c"setReleasedWhenClosed:", false);
+    send_bool(o, window, c"setAcceptsMouseMovedEvents:", true);
+    // 窓の大きさを変えても中身は 16:9 の舞台 (余りは黒)。小さすぎないようにする。
+    send_pair(o, window, c"setContentMinSize:", 480.0, 270.0);
+    send0(o, window, c"center");
+    send1(o, window, c"makeKeyAndOrderFront:", 0);
+    send_bool(o, app, c"activateIgnoringOtherApps:", true);
+    let view = send0(o, window, c"contentView");
+    send_bool(o, view, c"setWantsLayer:", true);
+    let past = send0(o, class(c"NSDate"), c"distantPast");
+    let mode = cstring(o, c"kCFRunLoopDefaultMode");
+    var w = Window { app: app, window: window, view: view, past: past, mode: mode, width: 1280.0, height: 720.0, scale: 1.0, stage_x: 0.0, stage_y: 0.0, stage_w: 1280.0, stage_h: 720.0, quit: false };
+    measure(o, &var w);
+    return w;
+}
+
+// 窓の中身の大きさと、舞台の置き場所を測り直す。
+pub fn measure(o: &Objc, w: &var Window) -> void {
+    let bounds = get_quad(w.view, c"bounds");
+    w.width = math::max<f64>(bounds.c, 1.0);
+    w.height = math::max<f64>(bounds.d, 1.0);
+    w.scale = get_float(o, w.window, c"backingScaleFactor");
+    let wide = w.height * cast<f64>(stage_aspect()) / 1000.0;
+    if wide <= w.width {
+        w.stage_h = w.height;
+        w.stage_w = wide;
+    } else {
+        w.stage_w = w.width;
+        w.stage_h = w.width * 1000.0 / cast<f64>(stage_aspect());
+    }
+    w.stage_x = (w.width - w.stage_w) / 2.0;
+    w.stage_y = (w.height - w.stage_h) / 2.0;
+}
+
+// 窓が開いているか (閉じたら、または ⌘Q で終わる)。
+pub fn running(o: &Objc, w: &Window) -> bool {
+    return !w.quit and get_bool(o, w.window, c"isVisible");
+}
+
+// 溜まった入力を全部取り出し、engine の event にして events に足す。キーは App に渡すだけにして AppKit へは回さない
+// (回すと受け手の無いキーで警告音が鳴る)。
+pub fn pump(o: &Objc, w: &var Window, events: &var Events) -> void {
+    let all: i64 = -1;
+    var more = true;
+    while more {
+        // nextEventMatchingMask:untilDate:inMode:dequeue:
+        // SAFETY: NSUInteger, id, id, BOOL.
+        let f = unsafe cast<extern "c" fn(usize, usize, usize, usize, usize, bool) -> usize>(unsafe ptr_from_int<ptr<const u8>>(o.send));
+        // SAFETY: as above.
+        let event = unsafe f(w.app, sel(c"nextEventMatchingMask:untilDate:inMode:dequeue:"), cast<usize>(all), w.past, w.mode, true);
+        if event == 0 {
+            more = false;
+        } else {
+            let kind = send0(o, event, c"type");
+            if kind == 10 {
+                key_pressed(o, w, event, events);
+            } else if kind != 11 {
+                if kind == 1 or kind == 5 or kind == 6 {
+                    pointer(o, w, event, events, kind == 1);
+                }
+                send1(o, w.app, c"sendEvent:", event);
+            }
+        }
+    }
+}
+
+fn pointer(o: &Objc, w: &Window, event: usize, events: &var Events, down: bool) -> void {
+    if send0(o, event, c"window") != w.window {
+        return;
+    }
+    let at = get_quad(event, c"locationInWindow");
+    let x = (at.a - w.stage_x) / w.stage_h * 1000.0;
+    let y = (w.stage_y + w.stage_h - at.b) / w.stage_h * 1000.0;
+    if x < 0.0 or y < 0.0 or x > cast<f64>(stage_aspect()) or y > 1000.0 {
+        push_event(events, 5, 0, 0, 0);
+        return;
+    }
+    let ix = cast<i64>(math::round<f64>(x));
+    let iy = cast<i64>(math::round<f64>(y));
+    push_event(events, 3, ix, iy, 0);
+    if down {
+        push_event(events, 4, ix, iy, 0);
+    }
+}
+
+fn key_pressed(o: &Objc, w: &var Window, event: usize, events: &var Events) -> void {
+    // ⌘ (NSEventModifierFlagCommand は 1 << 20) との組み合わせは App に渡さない。⌘Q で終わる。
+    let flags = send0(o, event, c"modifierFlags");
+    let code = cast<usize>(get_u16(o, event, c"keyCode", 0));
+    if (flags / 1048576) % 2 == 1 {
+        if code == 12 {
+            w.quit = true;
+        }
+        return;
+    }
+    if get_bool(o, event, c"isARepeat") {
+        return;
+    }
+    let key = key_of(o, event, code);
+    if key != 0 {
+        push_event(events, 1, key, 0, 0);
+    }
+}
+
+// キーの番号 (engine の key_*)。文字と数字は打った文字から、ほかは Mac のキーの番号から。
+fn key_of(o: &Objc, event: usize, code: usize) -> i64 {
+    if code == 49 {
+        return 32;
+    }
+    if code == 36 or code == 76 {
+        return 13;
+    }
+    if code == 53 {
+        return 27;
+    }
+    if code == 51 {
+        return 8;
+    }
+    if code == 123 {
+        return 37;
+    }
+    if code == 126 {
+        return 38;
+    }
+    if code == 124 {
+        return 39;
+    }
+    if code == 125 {
+        return 40;
+    }
+    let text = send0(o, event, c"charactersIgnoringModifiers");
+    if text == 0 or send0(o, text, c"length") == 0 {
+        return 0;
+    }
+    let ch = cast<i64>(get_u16(o, text, c"characterAtIndex:", 0));
+    if ch >= 97 and ch <= 122 {
+        return ch - 32;
+    }
+    if (ch >= 65 and ch <= 90) or (ch >= 48 and ch <= 57) {
+        return ch;
+    }
+    return 0;
+}

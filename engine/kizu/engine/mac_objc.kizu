@@ -1,0 +1,272 @@
+// Objective-C の呼び出し。AppKit・Metal・QuartzCore は Objective-C の API なので、libobjc の objc_msgSend を
+// メソッドごとの引数の型の C 関数ポインタにして呼ぶ (外部のライブラリは使わない)。
+// 物 (id) とセレクタ (SEL) は usize で持つ (arm64 では pointer と同じレジスタで渡る)。
+// arm64 (AAPCS64) では、double 2〜4 個の構造体 (NSPoint・NSSize・NSRect・MTLClearColor) は double をその数だけ並べた
+// 引数と同じに渡り、同じに返る。16 byte を超えるほかの構造体 (MTLViewport・MTLRegion) は写しの番地で渡る。
+// この host は Apple silicon (arm64) の Mac だけを対象にする。
+
+import std::mem;
+
+@link_library("objc")
+extern "c" fn objc_getClass(name: ptr<const u8>) -> usize
+@link_library("objc")
+extern "c" fn sel_registerName(name: ptr<const u8>) -> usize
+@link_library("objc")
+extern "c" fn objc_autoreleasePoolPush() -> usize
+@link_library("objc")
+extern "c" fn objc_autoreleasePoolPop(pool: usize) -> void
+extern "c" fn dlsym(handle: usize, name: ptr<const u8>) -> usize
+extern "c" fn strlen(text: ptr<const u8>) -> usize
+
+// double 4 個の構造体を返すメソッド (NSRect。NSPoint・NSSize は前の 2 つだけを使う)。値で返す C 関数は名前でだけ呼べる
+// ので、objc_msgSend をこの形で宣言する (ほかの形は dlsym で取った番地を型付けして呼ぶ)。
+pub extern "c" struct Quad {
+    a: f64,
+    b: f64,
+    c: f64,
+    d: f64,
+}
+
+@link_library("objc")
+extern "c" fn objc_msgSend(receiver: usize, selector: usize) -> Quad
+
+// 16 byte を超える構造体 (番地で渡す)。
+pub extern "c" struct Viewport {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    near: f64,
+    far: f64,
+}
+
+pub extern "c" struct Region {
+    x: usize,
+    y: usize,
+    z: usize,
+    width: usize,
+    height: usize,
+    depth: usize,
+}
+
+// 呼び出しで返ってくる物 (NSError ** など)。
+pub extern "c" struct Out {
+    value: usize,
+}
+
+pub struct Objc {
+    send: usize,
+}
+
+pub fn objc() -> Objc {
+    // RTLD_DEFAULT は (void *)-2。
+    let minus_two: i64 = -2;
+    // SAFETY: dlsym reads the NUL-terminated name only.
+    let send = unsafe dlsym(cast<usize>(minus_two), c"objc_msgSend");
+    return Objc { send: send };
+}
+
+pub fn class(name: ptr<const u8>) -> usize {
+    // SAFETY: objc_getClass reads the NUL-terminated name only.
+    return unsafe objc_getClass(name);
+}
+
+pub fn sel(name: ptr<const u8>) -> usize {
+    // SAFETY: sel_registerName reads the NUL-terminated name only.
+    return unsafe sel_registerName(name);
+}
+
+pub fn pool_push() -> usize {
+    // SAFETY: pairs with pool_pop.
+    return unsafe objc_autoreleasePoolPush();
+}
+
+pub fn pool_pop(pool: usize) -> void {
+    // SAFETY: pool came from pool_push on this thread.
+    unsafe objc_autoreleasePoolPop(pool);
+}
+
+pub fn address(text: ptr<const u8>) -> usize {
+    // SAFETY: only the address is taken.
+    return unsafe int_from_ptr<usize>(text);
+}
+
+pub fn address_of(bytes: []u8) -> usize {
+    // SAFETY: only the address is taken.
+    return unsafe int_from_ptr<usize>(ptr_of(bytes));
+}
+
+fn entry(o: &Objc) -> ptr<const u8> {
+    // SAFETY: o.send is the address of objc_msgSend found by dlsym.
+    return unsafe ptr_from_int<ptr<const u8>>(o.send);
+}
+
+pub fn send0(o: &Objc, receiver: usize, name: ptr<const u8>) -> usize {
+    // SAFETY: the method takes no arguments and returns an object or an integer.
+    let f = unsafe cast<extern "c" fn(usize, usize) -> usize>(entry(o));
+    // SAFETY: as above.
+    return unsafe f(receiver, sel(name));
+}
+
+pub fn send1(o: &Objc, receiver: usize, name: ptr<const u8>, a: usize) -> usize {
+    // SAFETY: the method takes one object, pointer or integer.
+    let f = unsafe cast<extern "c" fn(usize, usize, usize) -> usize>(entry(o));
+    // SAFETY: as above.
+    return unsafe f(receiver, sel(name), a);
+}
+
+pub fn send2(o: &Objc, receiver: usize, name: ptr<const u8>, a: usize, b: usize) -> usize {
+    // SAFETY: the method takes two objects, pointers or integers.
+    let f = unsafe cast<extern "c" fn(usize, usize, usize, usize) -> usize>(entry(o));
+    // SAFETY: as above.
+    return unsafe f(receiver, sel(name), a, b);
+}
+
+pub fn send3(o: &Objc, receiver: usize, name: ptr<const u8>, a: usize, b: usize, c: usize) -> usize {
+    // SAFETY: the method takes three objects, pointers or integers.
+    let f = unsafe cast<extern "c" fn(usize, usize, usize, usize, usize) -> usize>(entry(o));
+    // SAFETY: as above.
+    return unsafe f(receiver, sel(name), a, b, c);
+}
+
+pub fn send4(o: &Objc, receiver: usize, name: ptr<const u8>, a: usize, b: usize, c: usize, d: usize) -> usize {
+    // SAFETY: the method takes four objects, pointers or integers.
+    let f = unsafe cast<extern "c" fn(usize, usize, usize, usize, usize, usize) -> usize>(entry(o));
+    // SAFETY: as above.
+    return unsafe f(receiver, sel(name), a, b, c, d);
+}
+
+pub fn send5(o: &Objc, receiver: usize, name: ptr<const u8>, a: usize, b: usize, c: usize, d: usize, e: usize) -> usize {
+    // SAFETY: the method takes five objects, pointers or integers.
+    let f = unsafe cast<extern "c" fn(usize, usize, usize, usize, usize, usize, usize) -> usize>(entry(o));
+    // SAFETY: as above.
+    return unsafe f(receiver, sel(name), a, b, c, d, e);
+}
+
+pub fn send_bool(o: &Objc, receiver: usize, name: ptr<const u8>, a: bool) -> usize {
+    // SAFETY: the method takes one BOOL.
+    let f = unsafe cast<extern "c" fn(usize, usize, bool) -> usize>(entry(o));
+    // SAFETY: as above.
+    return unsafe f(receiver, sel(name), a);
+}
+
+pub fn send_float(o: &Objc, receiver: usize, name: ptr<const u8>, a: f64) -> usize {
+    // SAFETY: the method takes one double (CGFloat).
+    let f = unsafe cast<extern "c" fn(usize, usize, f64) -> usize>(entry(o));
+    // SAFETY: as above.
+    return unsafe f(receiver, sel(name), a);
+}
+
+// NSSize / CGSize (double 2 個)。
+pub fn send_pair(o: &Objc, receiver: usize, name: ptr<const u8>, a: f64, b: f64) -> usize {
+    // SAFETY: the method takes one 2-double HFA, passed in d0..d1 on arm64.
+    let f = unsafe cast<extern "c" fn(usize, usize, f64, f64) -> usize>(entry(o));
+    // SAFETY: as above.
+    return unsafe f(receiver, sel(name), a, b);
+}
+
+// NSRect / MTLClearColor (double 4 個)。
+pub fn send_quad(o: &Objc, receiver: usize, name: ptr<const u8>, a: f64, b: f64, c: f64, d: f64) -> usize {
+    // SAFETY: the method takes one 4-double HFA, passed in d0..d3 on arm64.
+    let f = unsafe cast<extern "c" fn(usize, usize, f64, f64, f64, f64) -> usize>(entry(o));
+    // SAFETY: as above.
+    return unsafe f(receiver, sel(name), a, b, c, d);
+}
+
+pub fn send_viewport(o: &Objc, receiver: usize, name: ptr<const u8>, viewport: &Viewport) -> usize {
+    // SAFETY: MTLViewport is larger than 16 bytes, so arm64 passes the address of a copy.
+    let f = unsafe cast<extern "c" fn(usize, usize, &Viewport) -> usize>(entry(o));
+    // SAFETY: as above.
+    return unsafe f(receiver, sel(name), viewport);
+}
+
+// 戻り値が BOOL のメソッド (BOOL は 1 byte なので、usize で読むと上の bit が不定)。
+pub fn get_bool(o: &Objc, receiver: usize, name: ptr<const u8>) -> bool {
+    // SAFETY: the method takes no arguments and returns a BOOL.
+    let f = unsafe cast<extern "c" fn(usize, usize) -> bool>(entry(o));
+    // SAFETY: as above.
+    return unsafe f(receiver, sel(name));
+}
+
+// 引数 1 つ (物) で、戻り値が BOOL のメソッド。
+pub fn send1_bool(o: &Objc, receiver: usize, name: ptr<const u8>, a: usize) -> bool {
+    // SAFETY: the method takes one object and returns a BOOL.
+    let f = unsafe cast<extern "c" fn(usize, usize, usize) -> bool>(entry(o));
+    // SAFETY: as above.
+    return unsafe f(receiver, sel(name), a);
+}
+
+// 戻り値が unsigned short / unichar のメソッド (a は NSUInteger の引数。無いメソッドには 0 を渡してよい)。
+pub fn get_u16(o: &Objc, receiver: usize, name: ptr<const u8>, a: usize) -> u16 {
+    // SAFETY: the method returns a 16-bit integer in w0; a is an NSUInteger argument the method may ignore.
+    let f = unsafe cast<extern "c" fn(usize, usize, usize) -> u16>(entry(o));
+    // SAFETY: as above.
+    return unsafe f(receiver, sel(name), a);
+}
+
+// 戻り値が double のメソッド。
+pub fn get_float(o: &Objc, receiver: usize, name: ptr<const u8>) -> f64 {
+    // SAFETY: the method takes no arguments and returns a double in d0.
+    let f = unsafe cast<extern "c" fn(usize, usize) -> f64>(entry(o));
+    // SAFETY: as above.
+    return unsafe f(receiver, sel(name));
+}
+
+// 戻り値が double 4 個以下の構造体のメソッド (NSRect なら x, y, 幅, 高さ。NSPoint なら前の 2 つ)。
+pub fn get_quad(receiver: usize, name: ptr<const u8>) -> Quad {
+    // SAFETY: the method returns an HFA of up to 4 doubles in d0..d3.
+    return unsafe objc_msgSend(receiver, sel(name));
+}
+
+// 呼び出しの最後の引数が NSError ** のメソッド (a, b を渡し、error を返す)。
+pub fn send2_error(o: &Objc, receiver: usize, name: ptr<const u8>, a: usize, b: usize, error: &var Out) -> usize {
+    // SAFETY: the method takes two objects and an NSError ** written during the call.
+    let f = unsafe cast<extern "c" fn(usize, usize, usize, usize, &var Out) -> usize>(entry(o));
+    // SAFETY: as above.
+    return unsafe f(receiver, sel(name), a, b, error);
+}
+
+pub fn send1_error(o: &Objc, receiver: usize, name: ptr<const u8>, a: usize, error: &var Out) -> usize {
+    // SAFETY: the method takes one object and an NSError ** written during the call.
+    let f = unsafe cast<extern "c" fn(usize, usize, usize, &var Out) -> usize>(entry(o));
+    // SAFETY: as above.
+    return unsafe f(receiver, sel(name), a, error);
+}
+
+// NSString を作る (bytes は UTF-8)。
+pub fn string(o: &Objc, bytes: []u8) -> usize {
+    let made = send0(o, class(c"NSString"), c"alloc");
+    // initWithBytes:length:encoding: (NSUTF8StringEncoding は 4)
+    let text = send3(o, made, c"initWithBytes:length:encoding:", address_of(bytes), cast<usize>(mem::len(bytes)), 4);
+    return send0(o, text, c"autorelease");
+}
+
+pub fn cstring(o: &Objc, text: ptr<const u8>) -> usize {
+    return send1(o, class(c"NSString"), c"stringWithUTF8String:", address(text));
+}
+
+// NSString の中身 (UTF-8) を印字する (失敗の知らせ用)。
+pub fn print_string(o: &Objc, text: usize) -> void {
+    if text == 0 {
+        return;
+    }
+    let bytes = send0(o, text, c"UTF8String");
+    if bytes == 0 {
+        return;
+    }
+    // SAFETY: UTF8String returns a NUL-terminated buffer that lives until the surrounding autorelease pool drains.
+    let p = unsafe ptr_from_int<ptr<const u8>>(bytes);
+    // SAFETY: as above.
+    let length = unsafe strlen(p);
+    // SAFETY: the buffer holds length bytes before the NUL.
+    let view = unsafe view_from_ptr(p, cast<i64>(length));
+    print(view);
+}
+
+// NSError の説明を印字する。
+pub fn print_error(o: &Objc, error: usize) -> void {
+    if error == 0 {
+        return;
+    }
+    print_string(o, send0(o, error, c"localizedDescription"));
+}

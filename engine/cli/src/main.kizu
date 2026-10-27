@@ -26,7 +26,7 @@ fn usage() -> void {
     print("使い方: ./kega <命令> [ゲーム] [引数...]   (ゲームは games/ の下の名前)");
     print("  new <名前>                         games/hello (最小のゲーム) を写して新しいゲームを作る");
     print("  check                              手元の kizu が固定した版か確かめる");
-    print("  build <ゲーム> [web|native|luau|roblox]  作る (省略時は web)");
+    print("  build <ゲーム> [web|native|luau|roblox|mac]  作る (省略時は web。mac は build/<ゲーム>.app)");
     print("  run <ゲーム> [引数...]               headless (native) で動かす (引数はゲームの headless へ)");
     print("  serve <ゲーム>                       Web 版を http://localhost:<kega.json の port> で配信する");
     print("  test <ゲーム>                        kega.json の tests を全部回す (native・wasm・Luau を作ってから)");
@@ -75,6 +75,9 @@ pub fn main() -> !std::process::ExitStatus {
         }
         if mem::equal_bytes(target, "roblox") {
             return status(try build_roblox(allocator, &game));
+        }
+        if mem::equal_bytes(target, "mac") {
+            return status(try build_mac(allocator, &game));
         }
         usage();
         return std::process::ExitStatus::Failure;
@@ -405,6 +408,51 @@ fn build_roblox(allocator: Allocator, game: &Game) -> !bool {
     try shell.raw(allocator, "-o");
     let name = game.name.as_bytes();
     try shell.path(allocator, "build/", name, ".rbxlx");
+    return try shell.run(io);
+}
+
+// Mac 版: build/<ゲーム>.app を作る。中身は native の binary (.app から起動されると窓を開く。ゲームの main と desktop binding) と
+// Info.plist だけで、ad-hoc の署名をする (kizu が binary の隣に書く build の記録は、署名の邪魔なので消す)。macOS 13 から動く。名前は kega.json の title、版は kizu.toml の version。
+fn build_mac(allocator: Allocator, game: &Game) -> !bool {
+    let io = std::io::blocking();
+    var shell = new_shell(allocator);
+    defer shell.deinit(allocator);
+    try shell.assign(allocator, "k", kizu());
+    let dir = game.dir.as_bytes();
+    try shell.assign(allocator, "d", dir);
+    let name = game.name.as_bytes();
+    try shell.assign(allocator, "n", name);
+    let title = game.config.title.as_bytes();
+    try shell.assign(allocator, "t", title);
+    let script =
+        \\a="build/$n.app"; rm -rf "$a" && mkdir -p "$a/Contents/MacOS" &&
+        \\"$k" build --target native --triple arm64-apple-macosx13.0 -o "$a/Contents/MacOS/$n" "$d" >&2 &&
+        \\rm -f "$a/Contents/MacOS/$n.kizu-build.json" &&
+        \\v="$(sed -n 's/^version *= *"\(.*\)"/\1/p' "$d/kizu.toml")" &&
+        \\t="$(printf '%s' "$t" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g')" &&
+        \\cat > "$a/Contents/Info.plist" <<EOF &&
+        \\<?xml version="1.0" encoding="UTF-8"?>
+        \\<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+        \\<plist version="1.0">
+        \\<dict>
+        \\  <key>CFBundleExecutable</key><string>$n</string>
+        \\  <key>CFBundleIdentifier</key><string>kega.$n</string>
+        \\  <key>CFBundleName</key><string>$t</string>
+        \\  <key>CFBundleDisplayName</key><string>$t</string>
+        \\  <key>CFBundlePackageType</key><string>APPL</string>
+        \\  <key>CFBundleShortVersionString</key><string>$v</string>
+        \\  <key>CFBundleVersion</key><string>$v</string>
+        \\  <key>CFBundleDevelopmentRegion</key><string>en</string>
+        \\  <key>CFBundleLocalizations</key><array><string>en</string><string>ja</string></array>
+        \\  <key>LSMinimumSystemVersion</key><string>13.0</string>
+        \\  <key>LSApplicationCategoryType</key><string>public.app-category.games</string>
+        \\  <key>NSHighResolutionCapable</key><true/>
+        \\</dict>
+        \\</plist>
+        \\EOF
+        \\codesign --force --sign - "$a" >&2 && echo "$a"
+    ;
+    try shell.raw(allocator, script);
     return try shell.run(io);
 }
 

@@ -1,0 +1,189 @@
+// Mac の host (外部のライブラリを使わず、AppKit と Metal を直接呼ぶ)。ゲームの desktop binding は、毎フレーム
+// mac_begin で入力と経過時間を受け取って App に渡し、mac_draw で App のフレームを描く。
+// binding 層なので unsafe を使い、Luau には変換しない。Apple silicon の Mac だけ。
+
+import std::mem;
+
+extern "c" fn fopen(path: ptr<const u8>, mode: ptr<const u8>) -> usize
+extern "c" fn fwrite(data: usize, size: usize, count: usize, file: usize) -> usize
+extern "c" fn fclose(file: usize) -> i32
+
+pub struct Mac {
+    pub o: Objc,
+    pub window: Window,
+    pub gpu: Gpu,
+    pub events: Events,
+    canvas: Canvas,
+    texts: fn(i64) -> []u8,
+    layer: usize,
+    last: f64,
+    pool: usize,
+}
+
+// 窓を開いて描く用意をする。描けなければ gpu.failed。texts は文言の番号から文 (プレイヤーの言語。mac_japanese で選ぶ)。
+pub fn open_mac(title: []u8, texts: fn(i64) -> []u8) -> Mac {
+    let o = objc();
+    let window = open_window(&o, title);
+    // MTLPixelFormatBGRA8Unorm
+    let gpu = open_gpu(&o, 80);
+    let layer = send0(&o, class(c"CAMetalLayer"), c"layer");
+    send1(&o, layer, c"setDevice:", gpu.device);
+    send1(&o, layer, c"setPixelFormat:", 80);
+    send1(&o, window.view, c"setLayer:", layer);
+    let canvas = new_canvas(&o);
+    return Mac { o: o, window: window, gpu: gpu, events: new_events(), canvas: canvas, texts: texts, layer: layer, last: now(), pool: 0 };
+}
+
+// プレイヤーの言語が日本語か (システムの言語の一番目)。
+pub fn mac_japanese() -> bool {
+    let pool = pool_push();
+    let o = objc();
+    let first = send0(&o, send0(&o, class(c"NSLocale"), c"preferredLanguages"), c"firstObject");
+    var japanese = false;
+    if first != 0 {
+        japanese = send1_bool(&o, first, c"hasPrefix:", cstring(&o, c"ja"));
+    }
+    pool_pop(pool);
+    return japanese;
+}
+
+// .app の中から起動されたか (./kega build <ゲーム> mac で作った物)。ゲームの main はこの時だけ窓を開く。
+pub fn mac_bundled() -> bool {
+    let pool = pool_push();
+    let o = objc();
+    let path = send0(&o, send0(&o, class(c"NSBundle"), c"mainBundle"), c"bundlePath");
+    let bundled = path != 0 and send1_bool(&o, path, c"hasSuffix:", cstring(&o, c".app"));
+    pool_pop(pool);
+    return bundled;
+}
+
+pub fn mac_running(mac: &Mac) -> bool {
+    return !mac.gpu.failed and running(&mac.o, &mac.window);
+}
+
+// 舞台の幅 (高さ 1000 とした単位)。始めに event_aspect で App に渡す。
+pub fn mac_aspect() -> i64 {
+    return stage_aspect();
+}
+
+// フレームの始め: 溜まった入力を events に入れ (前のフレームの画面のボタンの上で押したならボタンの番号にする)、
+// 前のフレームからの経過時間 (マイクロ秒、最大 0.1 秒) を返す。
+pub fn mac_begin(mac: &var Mac, shown: &Frame) -> i64 {
+    mac.pool = pool_push();
+    mac.events.count = 0;
+    var raw = new_events();
+    pump(&mac.o, &var mac.window, &var raw);
+    for 0..raw.count |i| {
+        if raw.kind[i] == event_pointer_down() {
+            let button = overlay_button_at(&shown.overlay, raw.a[i], raw.b[i]);
+            if button >= 0 {
+                push_event(&var mac.events, event_button(), button, 0, 0);
+            } else {
+                push_event(&var mac.events, raw.kind[i], raw.a[i], raw.b[i], raw.c[i]);
+            }
+        } else {
+            push_event(&var mac.events, raw.kind[i], raw.a[i], raw.b[i], raw.c[i]);
+        }
+    }
+    let t = now();
+    var micros = cast<i64>((t - mac.last) * 1000000.0);
+    mac.last = t;
+    if micros > 100000 {
+        micros = 100000;
+    }
+    if micros < 0 {
+        micros = 0;
+    }
+    return micros;
+}
+
+// 押した所のボタン (後に描いた物が上)。無ければ -1。
+fn overlay_button_at(o: &Overlay, x: i64, y: i64) -> i64 {
+    var k = o.count - 1;
+    while k >= 0 {
+        if o.kind[k] == 1 and o.button[k] >= 0 {
+            let dx = x - cast<i64>(o.x[k]);
+            let dy = y - cast<i64>(o.y[k]);
+            if dx * 2 <= cast<i64>(o.w[k]) and -dx * 2 <= cast<i64>(o.w[k]) and dy * 2 <= cast<i64>(o.h[k]) and -dy * 2 <= cast<i64>(o.h[k]) {
+                return cast<i64>(o.button[k]);
+            }
+        }
+        k = k - 1;
+    }
+    return -1;
+}
+
+// フレームを描いて見せる。
+pub fn mac_draw(mac: &var Mac, frame: &Frame) -> void {
+    measure(&mac.o, &var mac.window);
+    let w = &mac.window;
+    let width = cast<i64>(w.width * w.scale + 0.5);
+    let height = cast<i64>(w.height * w.scale + 0.5);
+    send_pair(&mac.o, mac.layer, c"setDrawableSize:", cast<f64>(width), cast<f64>(height));
+    let stage = Viewport { x: w.stage_x * w.scale, y: (w.height - w.stage_y - w.stage_h) * w.scale, width: w.stage_w * w.scale, height: w.stage_h * w.scale, near: 0.0, far: 1.0 };
+    clear_canvas(&mac.o, mac.gpu.device, &var mac.canvas, cast<i64>(stage.width + 0.5), cast<i64>(stage.height + 0.5));
+    paint_overlay(&mac.o, &mac.canvas, &frame.overlay, mac.texts);
+    let drawable = send0(&mac.o, mac.layer, c"nextDrawable");
+    if drawable != 0 {
+        let target = send0(&mac.o, drawable, c"texture");
+        draw_scene(&mac.o, &var mac.gpu, &frame.scene, mac.canvas.texture, target, width, height, &stage, drawable);
+    }
+    pool_pop(mac.pool);
+    mac.pool = 0;
+}
+
+// 窓を出さずに frame を width x height で描き、画素 (BGRA、上の行から) を path に書く (確かめ用)。
+pub fn mac_shot(frame: &Frame, texts: fn(i64) -> []u8, width: i64, height: i64, path: []u8) -> bool {
+    var name = [1024]u8{};
+    let length = mem::len(path);
+    if length >= 1024 {
+        return false;
+    }
+    for 0..length |i| {
+        name[i] = path[i];
+    }
+    let bytes_of_name = name.as_bytes();
+    let terminated = bytes_of_name[0..length + 1];
+    let pool = pool_push();
+    let o = objc();
+    var gpu = open_gpu(&o, 80);
+    if gpu.failed {
+        pool_pop(pool);
+        return false;
+    }
+    // texture2DDescriptorWithPixelFormat:width:height:mipmapped: (BGRA8Unorm)
+    // SAFETY: NSUInteger x3 and a BOOL.
+    let f = unsafe cast<extern "c" fn(usize, usize, usize, usize, usize, bool) -> usize>(unsafe ptr_from_int<ptr<const u8>>(o.send));
+    // SAFETY: as above.
+    let desc = unsafe f(class(c"MTLTextureDescriptor"), sel(c"texture2DDescriptorWithPixelFormat:width:height:mipmapped:"), 80, cast<usize>(width), cast<usize>(height), false);
+    // MTLTextureUsageRenderTarget 4、MTLStorageModeShared 0
+    send1(&o, desc, c"setUsage:", 4);
+    send1(&o, desc, c"setStorageMode:", 0);
+    let target = send1(&o, gpu.device, c"newTextureWithDescriptor:", desc);
+    let stage = Viewport { x: 0.0, y: 0.0, width: cast<f64>(width), height: cast<f64>(height), near: 0.0, far: 1.0 };
+    var canvas = new_canvas(&o);
+    clear_canvas(&o, gpu.device, &var canvas, width, height);
+    paint_overlay(&o, &canvas, &frame.overlay, texts);
+    draw_scene(&o, &var gpu, &frame.scene, canvas.texture, target, width, height, &stage, 0);
+    let size = width * height * 4;
+    let bytes = send2(&o, send0(&o, class(c"NSMutableData"), c"alloc"), c"initWithLength:", cast<usize>(size), 0);
+    let data = send0(&o, bytes, c"mutableBytes");
+    let region = Region { x: 0, y: 0, z: 0, width: cast<usize>(width), height: cast<usize>(height), depth: 1 };
+    // getBytes:bytesPerRow:fromRegion:mipmapLevel:
+    // SAFETY: data holds width * height * 4 bytes; MTLRegion is passed by the address of a copy on arm64.
+    let g = unsafe cast<extern "c" fn(usize, usize, usize, usize, &Region, usize) -> void>(unsafe ptr_from_int<ptr<const u8>>(o.send));
+    // SAFETY: as above.
+    unsafe g(target, sel(c"getBytes:bytesPerRow:fromRegion:mipmapLevel:"), data, cast<usize>(width * 4), &region, 0);
+    // SAFETY: path is NUL-terminated; fopen returns 0 on failure.
+    let file = unsafe fopen(ptr_of(terminated), c"wb");
+    var done = false;
+    if file != 0 {
+        // SAFETY: data holds size bytes and file is open for writing.
+        done = unsafe fwrite(data, 1, cast<usize>(size), file) == cast<usize>(size);
+        // SAFETY: file came from fopen.
+        unsafe fclose(file);
+    }
+    send0(&o, bytes, c"release");
+    pool_pop(pool);
+    return done;
+}

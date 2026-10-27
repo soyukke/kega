@@ -3,12 +3,15 @@
 //   hello [入力列]              入力列 (UDLR の文字) を流し、決着・場所・歩数・怪我の数・指紋を出す
 //   hello texts                 文言の表 (番号、key、日本語、英語)
 //   hello sounds                音の名前の表 (このゲームは空)
+//   hello window                Mac の窓で遊ぶ (engine の mac_*。./kega build hello mac の .app はこれを開く)
+//   hello shot <出力> <入力列> <手数>   その手数の盤面を窓を出さずに描き、1280x720 の BGRA の画素を書く (確かめ用)
 //   hello app <台本> [入力列]   App を台本どおりに動かし、フレームごとに「段階、入力の数、指紋」を 1 行ずつ出す。
 //     台本は「フレーム数,経過時間,入力…;…」。入力は「種類,a,b,c」の 4 つずつ (種類は engine の event_*、900 は app_open
 //     (a 面、b 録画なら 1)、901 は app_still (a 面、b 見せる手数))。最後に今の回の入力の数と番号、盤面の指紋を出す。
 //
 // kizu ir は native の main から届く関数しか出さないので、Roblox の host が呼ぶ関数 (App・文言・音の表) はここから呼ぶ。
 
+import hello::desktop;
 import hello::game;
 import std;
 
@@ -26,6 +29,20 @@ pub fn run() -> !void {
             print(text.en);
         }
         return;
+    }
+    comptime if std::target::is_darwin() {
+        if std::mem::equal_bytes(first, "window") {
+            desktop::run();
+            return;
+        }
+        if std::mem::equal_bytes(first, "shot") {
+            var numbers = [128]i64{};
+            read_numbers(try std::process::arg(3), &var numbers);
+            if !desktop::shot(try std::process::arg(1), try std::process::arg(2), numbers[0]) {
+                print("shot: failed");
+            }
+            return;
+        }
     }
     if std::mem::equal_bytes(first, "sounds") {
         for 0..game::sound_count() |id| {

@@ -1,0 +1,792 @@
+// 3D の描画 (Metal)。engine の Scene (形・明かり・カメラ) を、Web の host (engine/web/look.js) と同じ見た目に近づけて描く:
+// 空のグラデーション、夕方前の太陽と半球の光、空の映り込み、点の明かり、霧、ACES のトーンマップ (露出 0.95)。
+// 描く先は sRGB の変換をしない形 (BGRA8Unorm) で、shader が sRGB にして書く。重ねる 2D (mac_overlay) を canvas と同じく
+// sRGB のまま混ぜるため。
+// 形は種類ごとに 1 つの形 (箱・玉・円柱・輪) をインスタンスで並べる。Web と同じく不透明度は使わない (どれも不透明)。
+// 影は太陽から見た深さの絵 (2048 x 2048、見ている所の周り 90 m 四方) で付ける。Web と同じく、発光の物は影を落とさず、
+// 影を受けるのは箱だけ (Web では並べた箱だけが影を受ける)。
+
+import std::math;
+
+extern "c" fn memcpy(destination: usize, source: usize, length: usize) -> usize
+
+@link_framework("Metal")
+extern "c" fn MTLCreateSystemDefaultDevice() -> usize
+@link_framework("QuartzCore")
+extern "c" fn CACurrentMediaTime() -> f64
+
+// インスタンス 1 つの float の数 (shader の Inst)。
+fn instance_floats() -> i64 {
+    return 28;
+}
+
+fn uniform_floats() -> i64 {
+    return 88;
+}
+
+fn shadow_size() -> i64 {
+    return 2048;
+}
+
+fn capacity() -> i64 {
+    return 1024;
+}
+
+// 頂点 1 つの float の数 (位置と法線)。
+fn vertex_floats() -> i64 {
+    return 6;
+}
+
+fn shader_source() -> []u8 {
+    return
+        \\#include <metal_stdlib>
+        \\using namespace metal;
+        \\
+        \\struct Inst { float4 c0; float4 c1; float4 c2; float4 s; float4 t; float4 color; float4 p; };
+        \\struct Uni {
+        \\  float4x4 view_proj;
+        \\  float4 eye;
+        \\  float4 sun;
+        \\  float4 front;
+        \\  float4 right;
+        \\  float4 up;
+        \\  float4 lens;
+        \\  float4 lpos[4];
+        \\  float4 lcol[4];
+        \\  float4x4 light;
+        \\};
+        \\struct Out { float4 pos [[position]]; float3 world; float3 normal; float4 color; float material; float receives; };
+        \\struct SkyOut { float4 pos [[position]]; float2 ndc; };
+        \\
+        \\float3 to_linear(float3 c) { return select(pow((c + 0.055) / 1.055, 2.4), c / 12.92, c <= 0.04045); }
+        \\float3 to_srgb(float3 c) { return select(1.055 * pow(c, 1.0 / 2.4) - 0.055, c * 12.92, c <= 0.0031308); }
+        \\
+        \\float3 sky_color(float3 d, float3 sun) {
+        \\  float up = clamp(d.y, -1.0, 1.0);
+        \\  float3 zenith = float3(0.23, 0.42, 0.72);
+        \\  float3 horizon = float3(0.93, 0.86, 0.76);
+        \\  float3 ground = float3(0.38, 0.36, 0.33);
+        \\  float3 color = up > 0.0 ? mix(horizon, zenith, pow(up, 0.55)) : mix(horizon, ground, pow(-up, 0.4));
+        \\  float glow = max(dot(d, sun), 0.0);
+        \\  color += float3(1.0, 0.75, 0.45) * (pow(glow, 8.0) * 0.35 + pow(glow, 600.0) * 2.0);
+        \\  return color;
+        \\}
+        \\
+        \\// 空から来る光の、法線のまわりの平均 (Web の環境マップのぼかしの代わり)。
+        \\float3 sky_irradiance(float3 n) {
+        \\  float3 side = float3(0.62, 0.64, 0.68);
+        \\  return n.y >= 0.0 ? mix(side, float3(0.36, 0.48, 0.72), n.y) : mix(side, float3(0.47, 0.44, 0.40), -n.y);
+        \\}
+        \\
+        \\float3 fit(float3 v) {
+        \\  float3 a = v * (v + 0.0245786) - 0.000090537;
+        \\  float3 b = v * (0.983729 * v + 0.4329510) + 0.238081;
+        \\  return a / b;
+        \\}
+        \\
+        \\float3 aces(float3 c, float exposure) {
+        \\  const float3x3 into = float3x3(float3(0.59719, 0.07600, 0.02840), float3(0.35458, 0.90834, 0.13383), float3(0.04823, 0.01566, 0.83777));
+        \\  const float3x3 back = float3x3(float3(1.60475, -0.10208, -0.00327), float3(-0.53108, 1.10813, -0.07276), float3(-0.07367, -0.00605, 1.07602));
+        \\  c *= exposure / 0.6;
+        \\  c = back * fit(into * c);
+        \\  return saturate(c);
+        \\}
+        \\
+        \\float3 env_brdf(float3 spec, float rough, float nv) {
+        \\  const float4 c0 = float4(-1.0, -0.0275, -0.572, 0.022);
+        \\  const float4 c1 = float4(1.0, 0.0425, 1.04, -0.04);
+        \\  float4 r = rough * c0 + c1;
+        \\  float a004 = min(r.x * r.x, exp2(-9.28 * nv)) * r.x + r.y;
+        \\  float2 ab = float2(-1.04, 1.04) * a004 + r.zw;
+        \\  return spec * ab.x + ab.y;
+        \\}
+        \\
+        \\vertex Out shape_vertex(uint vid [[vertex_id]], uint iid [[instance_id]], const device float* verts [[buffer(0)]],
+        \\    const device Inst* insts [[buffer(1)]], constant Uni& u [[buffer(2)]]) {
+        \\  Inst it = insts[iid];
+        \\  float3 p = float3(verts[vid * 6], verts[vid * 6 + 1], verts[vid * 6 + 2]);
+        \\  float3 n = float3(verts[vid * 6 + 3], verts[vid * 6 + 4], verts[vid * 6 + 5]);
+        \\  if (it.p.y > 2.5 && p.y > 0.5) { p = float3(p.x * it.p.z, 0.0, p.z * it.p.z); }
+        \\  float3x3 r = float3x3(it.c0.xyz, it.c1.xyz, it.c2.xyz);
+        \\  float3 world = r * (p * it.s.xyz) + it.t.xyz;
+        \\  Out o;
+        \\  o.pos = u.view_proj * float4(world, 1.0);
+        \\  o.world = world;
+        \\  o.normal = normalize(r * (n / it.s.xyz));
+        \\  o.color = it.color;
+        \\  o.material = it.p.x;
+        \\  o.receives = it.p.w;
+        \\  return o;
+        \\}
+        \\
+        \\vertex float4 shadow_vertex(uint vid [[vertex_id]], uint iid [[instance_id]], const device float* verts [[buffer(0)]],
+        \\    const device Inst* insts [[buffer(1)]], constant Uni& u [[buffer(2)]]) {
+        \\  Inst it = insts[iid];
+        \\  if (it.p.x > 2.5 && it.p.x < 3.5) { return float4(0.0, 0.0, -2.0, 1.0); }
+        \\  float3 p = float3(verts[vid * 6], verts[vid * 6 + 1], verts[vid * 6 + 2]);
+        \\  if (it.p.y > 2.5 && p.y > 0.5) { p = float3(p.x * it.p.z, 0.0, p.z * it.p.z); }
+        \\  float3x3 r = float3x3(it.c0.xyz, it.c1.xyz, it.c2.xyz);
+        \\  return u.light * float4(r * (p * it.s.xyz) + it.t.xyz, 1.0);
+        \\}
+        \\
+        \\// 太陽の光が届く割合 (0..1)。3x3 の比べた値をならす。
+        \\float sunlit(float3 world, float3 n, constant Uni& u, depth2d<float> shadow) {
+        \\  constexpr sampler compare(coord::normalized, filter::linear, address::clamp_to_edge, compare_func::less);
+        \\  float4 c = u.light * float4(world + n * 0.03, 1.0);
+        \\  float2 uv = float2(c.x * 0.5 + 0.5, 0.5 - c.y * 0.5);
+        \\  if (uv.x <= 0.0 || uv.x >= 1.0 || uv.y <= 0.0 || uv.y >= 1.0 || c.z >= 1.0) { return 1.0; }
+        \\  float texel = 1.0 / 2048.0;
+        \\  float sum = 0.0;
+        \\  for (int y = -1; y <= 1; y++) {
+        \\    for (int x = -1; x <= 1; x++) {
+        \\      sum += shadow.sample_compare(compare, uv + float2(x, y) * texel, c.z - 0.0004);
+        \\    }
+        \\  }
+        \\  return sum / 9.0;
+        \\}
+        \\
+        \\fragment float4 shape_fragment(Out in [[stage_in]], constant Uni& u [[buffer(0)]], depth2d<float> shadow [[texture(0)]]) {
+        \\  float3 albedo = to_linear(in.color.rgb);
+        \\  int material = int(in.material + 0.5);
+        \\  float3 color;
+        \\  if (material == 3) {
+        \\    color = albedo;
+        \\  } else {
+        \\    float rough = 0.6;
+        \\    float metal = 0.0;
+        \\    if (material == 1) { rough = 0.35; metal = 0.85; }
+        \\    if (material == 2) { rough = 0.08; metal = 0.8; }
+        \\    float3 n = normalize(in.normal);
+        \\    float3 v = normalize(u.eye.xyz - in.world);
+        \\    if (dot(n, v) < 0.0) { n = -n; }
+        \\    float nv = max(dot(n, v), 0.001);
+        \\    float3 diffuse = albedo * (1.0 - metal);
+        \\    float3 spec = mix(float3(0.04), albedo, metal);
+        \\    float3 l = u.sun.xyz;
+        \\    float3 h = normalize(l + v);
+        \\    float nl = saturate(dot(n, l));
+        \\    float nh = saturate(dot(n, h));
+        \\    float vh = saturate(dot(v, h));
+        \\    float a = max(rough * rough, 0.0028);
+        \\    float a2 = a * a;
+        \\    float dd = nh * nh * (a2 - 1.0) + 1.0;
+        \\    float d = a2 / (M_PI_F * dd * dd);
+        \\    float gv = nl * sqrt(a2 + (1.0 - a2) * nv * nv);
+        \\    float gl = nv * sqrt(a2 + (1.0 - a2) * nl * nl);
+        \\    float vis = 0.5 / max(gv + gl, 0.000001);
+        \\    float3 f = spec + (1.0 - spec) * pow(1.0 - vh, 5.0);
+        \\    float3 sun = to_linear(float3(1.0, 0.878, 0.71)) * 2.8;
+        \\    float lit = in.receives > 0.5 ? sunlit(in.world, n, u, shadow) : 1.0;
+        \\    color = lit * nl * sun * (diffuse / M_PI_F + f * vis * d);
+        \\    float3 hemi = mix(to_linear(float3(0.357, 0.29, 0.22)), to_linear(float3(0.769, 0.847, 1.0)), 0.5 + 0.5 * n.y) * 0.55;
+        \\    color += hemi * diffuse / M_PI_F;
+        \\    color += sky_irradiance(n) * diffuse;
+        \\    float3 r = reflect(-v, n);
+        \\    float3 seen = mix(sky_color(r, u.sun.xyz), sky_irradiance(r), saturate(rough * 0.8));
+        \\    color += seen * env_brdf(spec, rough, nv);
+        \\    for (int i = 0; i < int(u.lens.z); i++) {
+        \\      float3 lv = u.lpos[i].xyz - in.world;
+        \\      float dist = length(lv);
+        \\      float3 ld = lv / max(dist, 0.0001);
+        \\      float falloff = 1.0 / max(pow(dist, 1.6), 0.01);
+        \\      if (u.lcol[i].w > 0.0) { falloff *= pow(saturate(1.0 - pow(dist / u.lcol[i].w, 4.0)), 2.0); }
+        \\      color += saturate(dot(n, ld)) * u.lcol[i].rgb * u.lpos[i].w * 500.0 * falloff * diffuse / M_PI_F;
+        \\    }
+        \\  }
+        \\  float depth = dot(in.world - u.eye.xyz, u.front.xyz);
+        \\  color = mix(color, to_linear(float3(0.851, 0.831, 0.8)), smoothstep(140.0, 520.0, depth));
+        \\  return float4(to_srgb(aces(color, u.lens.w)), 1.0);
+        \\}
+        \\
+        \\vertex SkyOut sky_vertex(uint vid [[vertex_id]]) {
+        \\  float2 p = float2(vid == 1 ? 3.0 : -1.0, vid == 2 ? 3.0 : -1.0);
+        \\  SkyOut o;
+        \\  o.pos = float4(p, 1.0, 1.0);
+        \\  o.ndc = p;
+        \\  return o;
+        \\}
+        \\
+        \\fragment float4 sky_fragment(SkyOut in [[stage_in]], constant Uni& u [[buffer(0)]]) {
+        \\  float3 d = normalize(u.front.xyz + in.ndc.x * u.lens.x * u.lens.y * u.right.xyz + in.ndc.y * u.lens.x * u.up.xyz);
+        \\  return float4(to_srgb(aces(sky_color(d, u.sun.xyz), u.lens.w)), 1.0);
+        \\}
+        \\
+        \\// 重ねる 2D (alpha を掛けてある BGRA) を、舞台の左上 (origin、画素) から 1 画素ずつ重ねる。
+        \\fragment float4 overlay_fragment(SkyOut in [[stage_in]], constant float4& origin [[buffer(0)]], texture2d<float> layer [[texture(0)]]) {
+        \\  int2 p = int2(in.pos.xy - origin.xy);
+        \\  if (p.x < 0 || p.y < 0 || p.x >= int(layer.get_width()) || p.y >= int(layer.get_height())) { return float4(0.0); }
+        \\  return layer.read(uint2(p));
+        \\}
+        ;
+}
+
+pub struct Gpu {
+    pub device: usize,
+    queue: usize,
+    shapes: usize,
+    sky: usize,
+    layer: usize,
+    depth_less: usize,
+    depth_always: usize,
+    verts: usize,
+    instances: usize,
+    // 形ごとの頂点の始まりと数 (block, ball, cylinder, ring)。
+    first: [4]i64,
+    count: [4]i64,
+    caster: usize,
+    shadow: usize,
+    depth: usize,
+    depth_width: i64,
+    depth_height: i64,
+    pub failed: bool,
+}
+
+// 頂点を 1 つ書き、次の位置を返す。
+fn put(v: &var [12000]f32, at: i64, x: f64, y: f64, z: f64, nx: f64, ny: f64, nz: f64) -> i64 {
+    let k = at * vertex_floats();
+    v[k] = cast<f32>(x);
+    v[k + 1] = cast<f32>(y);
+    v[k + 2] = cast<f32>(z);
+    v[k + 3] = cast<f32>(nx);
+    v[k + 4] = cast<f32>(ny);
+    v[k + 5] = cast<f32>(nz);
+    return at + 1;
+}
+
+// 四角を 2 つの三角形で (p0 p1 p2 p3 は周りの順)。
+fn quad(v: &var [12000]f32, at: i64, p: [12]f64, nx: f64, ny: f64, nz: f64) -> i64 {
+    var k = put(v, at, p[0], p[1], p[2], nx, ny, nz);
+    k = put(v, k, p[3], p[4], p[5], nx, ny, nz);
+    k = put(v, k, p[6], p[7], p[8], nx, ny, nz);
+    k = put(v, k, p[0], p[1], p[2], nx, ny, nz);
+    k = put(v, k, p[6], p[7], p[8], nx, ny, nz);
+    return put(v, k, p[9], p[10], p[11], nx, ny, nz);
+}
+
+// 1 辺 1 の箱 (中心が原点)。
+fn box_mesh(v: &var [12000]f32, at: i64) -> i64 {
+    var k = at;
+    k = quad(v, k, [12]f64{ 0.5, -0.5, -0.5, 0.5, 0.5, -0.5, 0.5, 0.5, 0.5, 0.5, -0.5, 0.5 }, 1.0, 0.0, 0.0);
+    k = quad(v, k, [12]f64{ -0.5, -0.5, 0.5, -0.5, 0.5, 0.5, -0.5, 0.5, -0.5, -0.5, -0.5, -0.5 }, -1.0, 0.0, 0.0);
+    k = quad(v, k, [12]f64{ -0.5, 0.5, -0.5, -0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, -0.5 }, 0.0, 1.0, 0.0);
+    k = quad(v, k, [12]f64{ -0.5, -0.5, 0.5, -0.5, -0.5, -0.5, 0.5, -0.5, -0.5, 0.5, -0.5, 0.5 }, 0.0, -1.0, 0.0);
+    k = quad(v, k, [12]f64{ -0.5, -0.5, 0.5, 0.5, -0.5, 0.5, 0.5, 0.5, 0.5, -0.5, 0.5, 0.5 }, 0.0, 0.0, 1.0);
+    k = quad(v, k, [12]f64{ 0.5, -0.5, -0.5, -0.5, -0.5, -0.5, -0.5, 0.5, -0.5, 0.5, 0.5, -0.5 }, 0.0, 0.0, -1.0);
+    return k;
+}
+
+// 直径 1 の球 (横 16・縦 12 に分ける。Web の SphereGeometry(0.5, 16, 12) と同じ)。
+fn ball_mesh(v: &var [12000]f32, at: i64) -> i64 {
+    var k = at;
+    let pi = 3.141592653589793;
+    for 0..12 |row| {
+        let t0 = pi * cast<f64>(row) / 12.0;
+        let t1 = pi * cast<f64>(row + 1) / 12.0;
+        for 0..16 |col| {
+            let p0 = 2.0 * pi * cast<f64>(col) / 16.0;
+            let p1 = 2.0 * pi * cast<f64>(col + 1) / 16.0;
+            let a = sphere_point(t0, p0);
+            let b = sphere_point(t1, p0);
+            let c = sphere_point(t1, p1);
+            let d = sphere_point(t0, p1);
+            k = put(v, k, a[0] * 0.5, a[1] * 0.5, a[2] * 0.5, a[0], a[1], a[2]);
+            k = put(v, k, b[0] * 0.5, b[1] * 0.5, b[2] * 0.5, b[0], b[1], b[2]);
+            k = put(v, k, c[0] * 0.5, c[1] * 0.5, c[2] * 0.5, c[0], c[1], c[2]);
+            k = put(v, k, a[0] * 0.5, a[1] * 0.5, a[2] * 0.5, a[0], a[1], a[2]);
+            k = put(v, k, c[0] * 0.5, c[1] * 0.5, c[2] * 0.5, c[0], c[1], c[2]);
+            k = put(v, k, d[0] * 0.5, d[1] * 0.5, d[2] * 0.5, d[0], d[1], d[2]);
+        }
+    }
+    return k;
+}
+
+fn sphere_point(theta: f64, phi: f64) -> [3]f64 {
+    let s = math::sin<f64>(theta);
+    return [3]f64{ -math::cos<f64>(phi) * s, math::cos<f64>(theta), math::sin<f64>(phi) * s };
+}
+
+// x 軸に沿った長さ 1・直径 1 の円柱 (周りを 18 に分ける)。
+fn cylinder_mesh(v: &var [12000]f32, at: i64) -> i64 {
+    var k = at;
+    let pi = 3.141592653589793;
+    for 0..18 |i| {
+        let a0 = 2.0 * pi * cast<f64>(i) / 18.0;
+        let a1 = 2.0 * pi * cast<f64>(i + 1) / 18.0;
+        let y0 = math::cos<f64>(a0);
+        let z0 = math::sin<f64>(a0);
+        let y1 = math::cos<f64>(a1);
+        let z1 = math::sin<f64>(a1);
+        k = put(v, k, -0.5, y0 * 0.5, z0 * 0.5, 0.0, y0, z0);
+        k = put(v, k, 0.5, y0 * 0.5, z0 * 0.5, 0.0, y0, z0);
+        k = put(v, k, 0.5, y1 * 0.5, z1 * 0.5, 0.0, y1, z1);
+        k = put(v, k, -0.5, y0 * 0.5, z0 * 0.5, 0.0, y0, z0);
+        k = put(v, k, 0.5, y1 * 0.5, z1 * 0.5, 0.0, y1, z1);
+        k = put(v, k, -0.5, y1 * 0.5, z1 * 0.5, 0.0, y1, z1);
+        k = put(v, k, 0.5, 0.0, 0.0, 1.0, 0.0, 0.0);
+        k = put(v, k, 0.5, y0 * 0.5, z0 * 0.5, 1.0, 0.0, 0.0);
+        k = put(v, k, 0.5, y1 * 0.5, z1 * 0.5, 1.0, 0.0, 0.0);
+        k = put(v, k, -0.5, 0.0, 0.0, -1.0, 0.0, 0.0);
+        k = put(v, k, -0.5, y1 * 0.5, z1 * 0.5, -1.0, 0.0, 0.0);
+        k = put(v, k, -0.5, y0 * 0.5, z0 * 0.5, -1.0, 0.0, 0.0);
+    }
+    return k;
+}
+
+// xz 平面に寝た輪 (外の半径 0.5。内側の頂点は y を 1 にして印を付け、shader が穴の大きさに縮める)。
+fn ring_mesh(v: &var [12000]f32, at: i64) -> i64 {
+    var k = at;
+    let pi = 3.141592653589793;
+    for 0..48 |i| {
+        let a0 = 2.0 * pi * cast<f64>(i) / 48.0;
+        let a1 = 2.0 * pi * cast<f64>(i + 1) / 48.0;
+        let x0 = math::cos<f64>(a0);
+        let z0 = math::sin<f64>(a0);
+        let x1 = math::cos<f64>(a1);
+        let z1 = math::sin<f64>(a1);
+        k = put(v, k, x0 * 0.5, 0.0, z0 * 0.5, 0.0, 1.0, 0.0);
+        k = put(v, k, x1 * 0.5, 0.0, z1 * 0.5, 0.0, 1.0, 0.0);
+        k = put(v, k, x1, 1.0, z1, 0.0, 1.0, 0.0);
+        k = put(v, k, x0 * 0.5, 0.0, z0 * 0.5, 0.0, 1.0, 0.0);
+        k = put(v, k, x1, 1.0, z1, 0.0, 1.0, 0.0);
+        k = put(v, k, x0, 1.0, z0, 0.0, 1.0, 0.0);
+    }
+    return k;
+}
+
+fn function(o: &Objc, library: usize, name: ptr<const u8>) -> usize {
+    return send1(o, library, c"newFunctionWithName:", cstring(o, name));
+}
+
+// blend なら、alpha を掛けてある色を上に重ねる。
+fn pipeline(o: &Objc, device: usize, library: usize, vertex: ptr<const u8>, fragment: ptr<const u8>, pixels: usize, blend: bool) -> usize {
+    let desc = send0(o, send0(o, class(c"MTLRenderPipelineDescriptor"), c"alloc"), c"init");
+    send1(o, desc, c"setVertexFunction:", function(o, library, vertex));
+    send1(o, desc, c"setFragmentFunction:", function(o, library, fragment));
+    let color = send1(o, send0(o, desc, c"colorAttachments"), c"objectAtIndexedSubscript:", 0);
+    send1(o, color, c"setPixelFormat:", pixels);
+    if blend {
+        send_bool(o, color, c"setBlendingEnabled:", true);
+        // MTLBlendFactorOne 1、OneMinusSourceAlpha 5
+        send1(o, color, c"setSourceRGBBlendFactor:", 1);
+        send1(o, color, c"setSourceAlphaBlendFactor:", 1);
+        send1(o, color, c"setDestinationRGBBlendFactor:", 5);
+        send1(o, color, c"setDestinationAlphaBlendFactor:", 5);
+    }
+    // MTLPixelFormatDepth32Float
+    send1(o, desc, c"setDepthAttachmentPixelFormat:", 252);
+    var error = Out { value: 0 };
+    let made = send1_error(o, device, c"newRenderPipelineStateWithDescriptor:error:", desc, &var error);
+    if made == 0 {
+        print("mac: the render pipeline was not made");
+        print_error(o, error.value);
+    }
+    send0(o, desc, c"release");
+    return made;
+}
+
+// 影の深さだけを描く (色は描かない)。
+fn shadow_pipeline(o: &Objc, device: usize, library: usize) -> usize {
+    let desc = send0(o, send0(o, class(c"MTLRenderPipelineDescriptor"), c"alloc"), c"init");
+    send1(o, desc, c"setVertexFunction:", function(o, library, c"shadow_vertex"));
+    send1(o, desc, c"setDepthAttachmentPixelFormat:", 252);
+    var error = Out { value: 0 };
+    let made = send1_error(o, device, c"newRenderPipelineStateWithDescriptor:error:", desc, &var error);
+    if made == 0 {
+        print("mac: the shadow pipeline was not made");
+        print_error(o, error.value);
+    }
+    send0(o, desc, c"release");
+    return made;
+}
+
+// 深さの絵 (Depth32Float、GPU の中だけ。usage は MTLTextureUsage の和: 読む 1、描く先 4)。
+fn depth_texture(o: &Objc, device: usize, width: i64, height: i64, usage: usize) -> usize {
+    // texture2DDescriptorWithPixelFormat:width:height:mipmapped:
+    // SAFETY: NSUInteger x3 and a BOOL.
+    let f = unsafe cast<extern "c" fn(usize, usize, usize, usize, usize, bool) -> usize>(unsafe ptr_from_int<ptr<const u8>>(o.send));
+    // SAFETY: as above.
+    let desc = unsafe f(class(c"MTLTextureDescriptor"), sel(c"texture2DDescriptorWithPixelFormat:width:height:mipmapped:"), 252, cast<usize>(width), cast<usize>(height), false);
+    send1(o, desc, c"setUsage:", usage);
+    // MTLStorageModePrivate
+    send1(o, desc, c"setStorageMode:", 2);
+    return send1(o, device, c"newTextureWithDescriptor:", desc);
+}
+
+fn depth_state(o: &Objc, device: usize, compare: usize, write: bool) -> usize {
+    let desc = send0(o, send0(o, class(c"MTLDepthStencilDescriptor"), c"alloc"), c"init");
+    send1(o, desc, c"setDepthCompareFunction:", compare);
+    send_bool(o, desc, c"setDepthWriteEnabled:", write);
+    let made = send1(o, device, c"newDepthStencilStateWithDescriptor:", desc);
+    send0(o, desc, c"release");
+    return made;
+}
+
+// 描く用意 (pixels は描く先の画素の形。BGRA8Unorm = 80)。
+pub fn open_gpu(o: &Objc, pixels: usize) -> Gpu {
+    // SAFETY: returns the default GPU, or 0 when there is none.
+    let device = unsafe MTLCreateSystemDefaultDevice();
+    var gpu = Gpu { device: device, queue: 0, shapes: 0, sky: 0, layer: 0, caster: 0, shadow: 0, depth_less: 0, depth_always: 0, verts: 0, instances: 0, first: [4]i64{}, count: [4]i64{}, depth: 0, depth_width: 0, depth_height: 0, failed: false };
+    if device == 0 {
+        print("mac: no Metal device");
+        gpu.failed = true;
+        return gpu;
+    }
+    gpu.queue = send0(o, device, c"newCommandQueue");
+    var error = Out { value: 0 };
+    let library = send2_error(o, device, c"newLibraryWithSource:options:error:", string(o, shader_source()), 0, &var error);
+    if library == 0 {
+        print("mac: the shaders did not compile");
+        print_error(o, error.value);
+        gpu.failed = true;
+        return gpu;
+    }
+    gpu.shapes = pipeline(o, device, library, c"shape_vertex", c"shape_fragment", pixels, false);
+    gpu.sky = pipeline(o, device, library, c"sky_vertex", c"sky_fragment", pixels, false);
+    gpu.layer = pipeline(o, device, library, c"sky_vertex", c"overlay_fragment", pixels, true);
+    gpu.caster = shadow_pipeline(o, device, library);
+    if gpu.shapes == 0 or gpu.sky == 0 or gpu.layer == 0 or gpu.caster == 0 {
+        gpu.failed = true;
+        return gpu;
+    }
+    // MTLCompareFunctionLess 1, Always 7
+    gpu.depth_less = depth_state(o, device, 1, true);
+    gpu.depth_always = depth_state(o, device, 7, false);
+
+    var v = [12000]f32{};
+    var k = 0;
+    gpu.first[0] = k;
+    k = box_mesh(&var v, k);
+    gpu.count[0] = k - gpu.first[0];
+    gpu.first[1] = k;
+    k = ball_mesh(&var v, k);
+    gpu.count[1] = k - gpu.first[1];
+    gpu.first[2] = k;
+    k = cylinder_mesh(&var v, k);
+    gpu.count[2] = k - gpu.first[2];
+    gpu.first[3] = k;
+    k = ring_mesh(&var v, k);
+    gpu.count[3] = k - gpu.first[3];
+    let all = v.as_slice();
+    let floats = all[0..k * vertex_floats()];
+    // newBufferWithBytes:length:options: (MTLResourceStorageModeShared 0)
+    gpu.verts = send3(o, device, c"newBufferWithBytes:length:options:", address_of_floats(floats), cast<usize>(k * vertex_floats() * 4), 0);
+    gpu.instances = send2(o, device, c"newBufferWithLength:options:", cast<usize>(capacity() * instance_floats() * 4), 0);
+    gpu.shadow = depth_texture(o, device, shadow_size(), shadow_size(), 5);
+    return gpu;
+}
+
+fn address_of_floats(floats: []f32) -> usize {
+    // SAFETY: only the address is taken.
+    return unsafe int_from_ptr<usize>(ptr_of(floats));
+}
+
+// 深さの絵を描く先の大きさに合わせる。
+fn fit_depth(o: &Objc, gpu: &var Gpu, width: i64, height: i64) -> void {
+    if gpu.depth != 0 and gpu.depth_width == width and gpu.depth_height == height {
+        return;
+    }
+    if gpu.depth != 0 {
+        send0(o, gpu.depth, c"release");
+    }
+    gpu.depth = depth_texture(o, gpu.device, width, height, 4);
+    gpu.depth_width = width;
+    gpu.depth_height = height;
+}
+
+// 3D の行列と向き。
+struct Camera {
+    eye: [3]f64,
+    front: [3]f64,
+    right: [3]f64,
+    up: [3]f64,
+    tan_half: f64,
+    aspect: f64,
+}
+
+fn camera_of(scene: &Scene, aspect: f64) -> Camera {
+    var eye = [3]f64{};
+    var front = [3]f64{};
+    for 0..3 |k| {
+        eye[k] = cast<f64>(scene.eye[k]) / 1000.0;
+        front[k] = cast<f64>(scene.target[k]) / 1000.0 - eye[k];
+    }
+    let length = math::max<f64>(math::sqrt<f64>(front[0] * front[0] + front[1] * front[1] + front[2] * front[2]), 0.000001);
+    for 0..3 |k| {
+        front[k] = front[k] / length;
+    }
+    // 右 = 前 × 上 (上は +y)、カメラの上 = 右 × 前。
+    var right = [3]f64{ -front[2], 0.0, front[0] };
+    let side = math::max<f64>(math::sqrt<f64>(right[0] * right[0] + right[2] * right[2]), 0.000001);
+    right[0] = right[0] / side;
+    right[2] = right[2] / side;
+    let up = [3]f64{ right[1] * front[2] - right[2] * front[1], right[2] * front[0] - right[0] * front[2], right[0] * front[1] - right[1] * front[0] };
+    var fov = cast<f64>(scene.fov) / 1000.0;
+    if fov <= 0.0 {
+        fov = 1.0;
+    }
+    return Camera { eye: eye, front: front, right: right, up: up, tan_half: math::tan<f64>(fov / 2.0), aspect: aspect };
+}
+
+fn dot3(a: &[3]f64, b: &[3]f64) -> f64 {
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}
+
+// shader の Uni (float 72 個) を書く。
+fn uniforms(scene: &Scene, camera: &Camera, out: &var [88]f32) -> void {
+    let near = 0.1;
+    let far = 1500.0;
+    let f = 1.0 / camera.tan_half;
+    // view: 行は右・上・後ろ。proj は Metal の深さ 0..1。
+    let tr = -dot3(&camera.right, &camera.eye);
+    let tu = -dot3(&camera.up, &camera.eye);
+    let tf = dot3(&camera.front, &camera.eye);
+    // view_proj の行 (列優先で書く)。
+    var m = [16]f64{};
+    for 0..3 |k| {
+        m[k] = f / camera.aspect * camera.right[k];
+        m[4 + k] = f * camera.up[k];
+        m[8 + k] = far / (near - far) * -camera.front[k];
+        m[12 + k] = camera.front[k];
+    }
+    m[3] = f / camera.aspect * tr;
+    m[7] = f * tu;
+    m[11] = far / (near - far) * tf + near * far / (near - far);
+    m[15] = -tf;
+    for 0..4 |col| {
+        for 0..4 |row| {
+            out[col * 4 + row] = cast<f32>(m[row * 4 + col]);
+        }
+    }
+    for 0..3 |k| {
+        out[16 + k] = cast<f32>(camera.eye[k]);
+        out[24 + k] = cast<f32>(camera.front[k]);
+        out[28 + k] = cast<f32>(camera.right[k]);
+        out[32 + k] = cast<f32>(camera.up[k]);
+    }
+    // 太陽 (高さ 24 度、方位 215 度。Web と同じ)。
+    out[20] = cast<f32>(-0.523966);
+    out[21] = cast<f32>(0.406737);
+    out[22] = cast<f32>(-0.748311);
+    out[36] = cast<f32>(camera.tan_half);
+    out[37] = cast<f32>(camera.aspect);
+    out[38] = cast<f32>(scene.lights);
+    out[39] = cast<f32>(0.95);
+    light_matrix(scene, out);
+    for 0..scene.lights |i| {
+        out[40 + i * 4] = cast<f32>(cast<f64>(scene.lx[i]) / 1000.0);
+        out[41 + i * 4] = cast<f32>(cast<f64>(scene.ly[i]) / 1000.0);
+        out[42 + i * 4] = cast<f32>(cast<f64>(scene.lz[i]) / 1000.0);
+        out[43 + i * 4] = cast<f32>(cast<f64>(scene.lpower[i]) / 1000.0);
+        let color = cast<i64>(scene.lcolor[i]);
+        out[56 + i * 4] = cast<f32>(linear((color / 65536) % 256));
+        out[57 + i * 4] = cast<f32>(linear((color / 256) % 256));
+        out[58 + i * 4] = cast<f32>(linear(color % 256));
+        out[59 + i * 4] = cast<f32>(cast<f64>(scene.lrange[i]) / 1000.0);
+    }
+}
+
+// 太陽から見た正射影 (Web の影のカメラと同じ: 見ている所の真上から太陽の向きへ 120 m、±45 m 四方、深さ 1..260 m)。
+fn light_matrix(scene: &Scene, out: &var [88]f32) -> void {
+    let sun = [3]f64{ -0.523966, 0.406737, -0.748311 };
+    let tx = cast<f64>(scene.target[0]) / 1000.0;
+    let tz = cast<f64>(scene.target[2]) / 1000.0;
+    let eye = [3]f64{ tx + sun[0] * 120.0, sun[1] * 120.0, tz + sun[2] * 120.0 };
+    let front = [3]f64{ -sun[0], -sun[1], -sun[2] };
+    var right = [3]f64{ -front[2], 0.0, front[0] };
+    let side = math::sqrt<f64>(right[0] * right[0] + right[2] * right[2]);
+    right[0] = right[0] / side;
+    right[2] = right[2] / side;
+    let up = [3]f64{ right[1] * front[2] - right[2] * front[1], right[2] * front[0] - right[0] * front[2], right[0] * front[1] - right[1] * front[0] };
+    var m = [16]f64{};
+    for 0..3 |k| {
+        m[k] = right[k] / 45.0;
+        m[4 + k] = up[k] / 45.0;
+        m[8 + k] = front[k] / 259.0;
+    }
+    m[3] = -dot3(&right, &eye) / 45.0;
+    m[7] = -dot3(&up, &eye) / 45.0;
+    m[11] = (-dot3(&front, &eye) - 1.0) / 259.0;
+    m[15] = 1.0;
+    for 0..4 |col| {
+        for 0..4 |row| {
+            out[72 + col * 4 + row] = cast<f32>(m[row * 4 + col]);
+        }
+    }
+}
+
+fn linear(channel: i64) -> f64 {
+    let c = cast<f64>(channel) / 255.0;
+    if c <= 0.04045 {
+        return c / 12.92;
+    }
+    return math::pow<f64>((c + 0.055) / 1.055, 2.4);
+}
+
+// 形 i をインスタンス k に書く (shader の Inst)。
+fn instance(scene: &Scene, i: i64, out: &var [28672]f32, k: i64) -> void {
+    let base = k * instance_floats();
+    let yaw = cast<f64>(scene.yaw[i]) / 1000.0;
+    let pitch = cast<f64>(scene.pitch[i]) / 1000.0;
+    let roll = cast<f64>(scene.roll[i]) / 1000.0;
+    // R = Ry(yaw) Rx(pitch) Rz(roll) (three.js の Euler "YXZ")。
+    let cy = math::cos<f64>(yaw);
+    let sy = math::sin<f64>(yaw);
+    let cx = math::cos<f64>(pitch);
+    let sx = math::sin<f64>(pitch);
+    let cz = math::cos<f64>(roll);
+    let sz = math::sin<f64>(roll);
+    let r00 = cy * cz + sy * sx * sz;
+    let r01 = -cy * sz + sy * sx * cz;
+    let r02 = sy * cx;
+    let r10 = cx * sz;
+    let r11 = cx * cz;
+    let r12 = -sx;
+    let r20 = -sy * cz + cy * sx * sz;
+    let r21 = sy * sz + cy * sx * cz;
+    let r22 = cy * cx;
+    let columns = [12]f64{ r00, r10, r20, 0.0, r01, r11, r21, 0.0, r02, r12, r22, 0.0 };
+    for 0..12 |j| {
+        out[base + j] = cast<f32>(columns[j]);
+    }
+    let shape = cast<i64>(scene.shape[i]);
+    var w = math::max<f64>(cast<f64>(scene.w[i]) / 1000.0, 0.001);
+    var h = math::max<f64>(cast<f64>(scene.h[i]) / 1000.0, 0.001);
+    var d = math::max<f64>(cast<f64>(scene.d[i]) / 1000.0, 0.001);
+    var inner = 0.0;
+    if shape == 3 {
+        inner = math::min<f64>(math::max<f64>(cast<f64>(scene.d[i]) / math::max<f64>(cast<f64>(scene.w[i]), 1.0), 0.002), 0.999) / 2.0;
+        h = 1.0;
+        d = w;
+    }
+    out[base + 12] = cast<f32>(w);
+    out[base + 13] = cast<f32>(h);
+    out[base + 14] = cast<f32>(d);
+    out[base + 16] = cast<f32>(cast<f64>(scene.x[i]) / 1000.0);
+    out[base + 17] = cast<f32>(cast<f64>(scene.y[i]) / 1000.0);
+    out[base + 18] = cast<f32>(cast<f64>(scene.z[i]) / 1000.0);
+    let color = cast<i64>(scene.color[i]);
+    out[base + 20] = cast<f32>(cast<f64>((color / 65536) % 256) / 255.0);
+    out[base + 21] = cast<f32>(cast<f64>((color / 256) % 256) / 255.0);
+    out[base + 22] = cast<f32>(cast<f64>(color % 256) / 255.0);
+    out[base + 23] = cast<f32>(1.0);
+    var material = cast<i64>(scene.material[i]);
+    if material > 3 {
+        material = 0;
+    }
+    out[base + 24] = cast<f32>(material);
+    out[base + 25] = cast<f32>(shape);
+    out[base + 26] = cast<f32>(inner);
+    if shape == 0 {
+        out[base + 27] = cast<f32>(1.0);
+    }
+}
+
+// 描く先 (target: MTLTexture、width x height 画素) の、舞台の場所 (画素、左上から) に scene を描き、layer (舞台の大きさの
+// 重ねる 2D の MTLTexture。無ければ 0) を重ねる。外は黒。then (CAMetalDrawable。無ければ 0) があれば見せる。
+// 描き終わるまで待つ (インスタンスと重ねる 2D の buffer を次のフレームで書き換えるため)。
+pub fn draw_scene(o: &Objc, gpu: &var Gpu, scene: &Scene, layer: usize, target: usize, width: i64, height: i64, stage: &Viewport, then: usize) -> void {
+    fit_depth(o, gpu, width, height);
+    var uni = [88]f32{};
+    let camera = camera_of(scene, stage.width / math::max<f64>(stage.height, 1.0));
+    uniforms(scene, &camera, &var uni);
+
+    // 形を種類ごとにまとめてインスタンスにする。
+    var data = [28672]f32{};
+    var starts = [4]i64{};
+    var counts = [4]i64{};
+    var k = 0;
+    for 0..4 |shape| {
+        starts[shape] = k;
+        for 0..scene.count |i| {
+            if cast<i64>(scene.shape[i]) == shape and k < capacity() {
+                instance(scene, i, &var data, k);
+                k = k + 1;
+            }
+        }
+        counts[shape] = k - starts[shape];
+    }
+    let contents = send0(o, gpu.instances, c"contents");
+    let all = data.as_slice();
+    let used = all[0..k * instance_floats()];
+    // SAFETY: the instance buffer holds capacity() instances and the GPU finished reading it last frame.
+    unsafe memcpy(contents, address_of_floats(used), cast<usize>(k * instance_floats() * 4));
+
+    let buffer = send0(o, gpu.queue, c"commandBuffer");
+    let uniform_bytes = uni.as_slice();
+    let uniform_at = address_of_floats(uniform_bytes);
+    let uniform_size = cast<usize>(uniform_floats() * 4);
+
+    let shadow_pass = send0(o, class(c"MTLRenderPassDescriptor"), c"renderPassDescriptor");
+    let shadow_depth = send0(o, shadow_pass, c"depthAttachment");
+    send1(o, shadow_depth, c"setTexture:", gpu.shadow);
+    send1(o, shadow_depth, c"setLoadAction:", 2);
+    send1(o, shadow_depth, c"setStoreAction:", 1);
+    send_float(o, shadow_depth, c"setClearDepth:", 1.0);
+    let caster = send1(o, buffer, c"renderCommandEncoderWithDescriptor:", shadow_pass);
+    send1(o, caster, c"setRenderPipelineState:", gpu.caster);
+    send1(o, caster, c"setDepthStencilState:", gpu.depth_less);
+    send3(o, caster, c"setVertexBuffer:offset:atIndex:", gpu.verts, 0, 0);
+    send3(o, caster, c"setVertexBuffer:offset:atIndex:", gpu.instances, 0, 1);
+    send3(o, caster, c"setVertexBytes:length:atIndex:", uniform_at, uniform_size, 2);
+    for 0..4 |shape| {
+        if counts[shape] > 0 {
+            send5(o, caster, c"drawPrimitives:vertexStart:vertexCount:instanceCount:baseInstance:", 3, cast<usize>(gpu.first[shape]), cast<usize>(gpu.count[shape]), cast<usize>(counts[shape]), cast<usize>(starts[shape]));
+        }
+    }
+    send0(o, caster, c"endEncoding");
+
+    let pass = send0(o, class(c"MTLRenderPassDescriptor"), c"renderPassDescriptor");
+    let color = send1(o, send0(o, pass, c"colorAttachments"), c"objectAtIndexedSubscript:", 0);
+    send1(o, color, c"setTexture:", target);
+    // MTLLoadActionClear 2、MTLStoreActionStore 1、DontCare 0
+    send1(o, color, c"setLoadAction:", 2);
+    send1(o, color, c"setStoreAction:", 1);
+    send_quad(o, color, c"setClearColor:", 0.0, 0.0, 0.0, 1.0);
+    let depth = send0(o, pass, c"depthAttachment");
+    send1(o, depth, c"setTexture:", gpu.depth);
+    send1(o, depth, c"setLoadAction:", 2);
+    send1(o, depth, c"setStoreAction:", 0);
+    send_float(o, depth, c"setClearDepth:", 1.0);
+
+    let encoder = send1(o, buffer, c"renderCommandEncoderWithDescriptor:", pass);
+    send_viewport(o, encoder, c"setViewport:", stage);
+
+    send1(o, encoder, c"setRenderPipelineState:", gpu.sky);
+    send1(o, encoder, c"setDepthStencilState:", gpu.depth_always);
+    send3(o, encoder, c"setFragmentBytes:length:atIndex:", uniform_at, uniform_size, 0);
+    // drawPrimitives:vertexStart:vertexCount: (MTLPrimitiveTypeTriangle 3)
+    send3(o, encoder, c"drawPrimitives:vertexStart:vertexCount:", 3, 0, 3);
+
+    send1(o, encoder, c"setRenderPipelineState:", gpu.shapes);
+    send1(o, encoder, c"setDepthStencilState:", gpu.depth_less);
+    send3(o, encoder, c"setVertexBuffer:offset:atIndex:", gpu.verts, 0, 0);
+    send3(o, encoder, c"setVertexBuffer:offset:atIndex:", gpu.instances, 0, 1);
+    send3(o, encoder, c"setVertexBytes:length:atIndex:", uniform_at, uniform_size, 2);
+    send3(o, encoder, c"setFragmentBytes:length:atIndex:", uniform_at, uniform_size, 0);
+    send2(o, encoder, c"setFragmentTexture:atIndex:", gpu.shadow, 0);
+    for 0..4 |shape| {
+        if counts[shape] > 0 {
+            send5(o, encoder, c"drawPrimitives:vertexStart:vertexCount:instanceCount:baseInstance:", 3, cast<usize>(gpu.first[shape]), cast<usize>(gpu.count[shape]), cast<usize>(counts[shape]), cast<usize>(starts[shape]));
+        }
+    }
+    if layer != 0 {
+        var origin = [4]f32{ cast<f32>(stage.x), cast<f32>(stage.y), cast<f32>(0.0), cast<f32>(0.0) };
+        let origin_bytes = origin.as_slice();
+        send1(o, encoder, c"setRenderPipelineState:", gpu.layer);
+        send1(o, encoder, c"setDepthStencilState:", gpu.depth_always);
+        send3(o, encoder, c"setFragmentBytes:length:atIndex:", address_of_floats(origin_bytes), 16, 0);
+        send2(o, encoder, c"setFragmentTexture:atIndex:", layer, 0);
+        send3(o, encoder, c"drawPrimitives:vertexStart:vertexCount:", 3, 0, 3);
+    }
+    send0(o, encoder, c"endEncoding");
+    if then != 0 {
+        send1(o, buffer, c"presentDrawable:", then);
+    }
+    send0(o, buffer, c"commit");
+    send0(o, buffer, c"waitUntilCompleted");
+}
+
+pub fn now() -> f64 {
+    // SAFETY: reads the clock only.
+    return unsafe CACurrentMediaTime();
+}

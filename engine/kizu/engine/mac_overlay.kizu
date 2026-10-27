@@ -1,0 +1,599 @@
+// 画面に重ねる 2D (overlay.kizu の Overlay) を CoreGraphics と CoreText で描く。Web の host (engine/web/overlay.js) と
+// 同じ手順で描く (canvas と同じく、色は sRGB のまま重ねる)。描く先は GPU と分け合う buffer で、Metal はそれをそのまま
+// 絵として読む (写さない)。書体は Web の既定と同じ Hiragino Sans の W9 (太さ 900)。
+
+import std::math;
+import std::mem;
+
+pub extern "c" struct CGRect {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+}
+
+extern "c" struct CGPoint {
+    x: f64,
+    y: f64,
+}
+
+extern "c" struct CGAffine {
+    a: f64,
+    b: f64,
+    c: f64,
+    d: f64,
+    tx: f64,
+    ty: f64,
+}
+
+extern "c" struct Number {
+    value: f64,
+}
+
+@link_framework("CoreGraphics")
+extern "c" fn CGColorSpaceCreateDeviceRGB() -> usize
+@link_framework("CoreGraphics")
+extern "c" fn CGBitmapContextCreate(data: usize, width: usize, height: usize, bits: usize, row: usize, space: usize, info: u32) -> usize
+@link_framework("CoreGraphics")
+extern "c" fn CGContextClearRect(context: usize, rect: CGRect) -> void
+@link_framework("CoreGraphics")
+extern "c" fn CGContextSaveGState(context: usize) -> void
+@link_framework("CoreGraphics")
+extern "c" fn CGContextRestoreGState(context: usize) -> void
+@link_framework("CoreGraphics")
+extern "c" fn CGContextTranslateCTM(context: usize, x: f64, y: f64) -> void
+@link_framework("CoreGraphics")
+extern "c" fn CGContextRotateCTM(context: usize, angle: f64) -> void
+@link_framework("CoreGraphics")
+extern "c" fn CGContextScaleCTM(context: usize, x: f64, y: f64) -> void
+@link_framework("CoreGraphics")
+extern "c" fn CGContextSetRGBFillColor(context: usize, r: f64, g: f64, b: f64, a: f64) -> void
+@link_framework("CoreGraphics")
+extern "c" fn CGContextSetRGBStrokeColor(context: usize, r: f64, g: f64, b: f64, a: f64) -> void
+@link_framework("CoreGraphics")
+extern "c" fn CGContextSetLineWidth(context: usize, width: f64) -> void
+@link_framework("CoreGraphics")
+extern "c" fn CGContextSetLineCap(context: usize, cap: i32) -> void
+@link_framework("CoreGraphics")
+extern "c" fn CGContextSetLineJoin(context: usize, join: i32) -> void
+@link_framework("CoreGraphics")
+extern "c" fn CGContextSetLineDash(context: usize, phase: f64, lengths: ?ptr<const f64>, count: usize) -> void
+@link_framework("CoreGraphics")
+extern "c" fn CGContextBeginPath(context: usize) -> void
+@link_framework("CoreGraphics")
+extern "c" fn CGContextMoveToPoint(context: usize, x: f64, y: f64) -> void
+@link_framework("CoreGraphics")
+extern "c" fn CGContextAddLineToPoint(context: usize, x: f64, y: f64) -> void
+@link_framework("CoreGraphics")
+extern "c" fn CGContextClosePath(context: usize) -> void
+@link_framework("CoreGraphics")
+extern "c" fn CGContextAddRect(context: usize, rect: CGRect) -> void
+@link_framework("CoreGraphics")
+extern "c" fn CGContextAddPath(context: usize, path: usize) -> void
+@link_framework("CoreGraphics")
+extern "c" fn CGContextFillPath(context: usize) -> void
+@link_framework("CoreGraphics")
+extern "c" fn CGContextStrokePath(context: usize) -> void
+@link_framework("CoreGraphics")
+extern "c" fn CGContextClip(context: usize) -> void
+@link_framework("CoreGraphics")
+extern "c" fn CGContextFillRect(context: usize, rect: CGRect) -> void
+@link_framework("CoreGraphics")
+extern "c" fn CGPathCreateWithRoundedRect(rect: CGRect, width: f64, height: f64, transform: usize) -> usize
+@link_framework("CoreGraphics")
+extern "c" fn CGPathRelease(path: usize) -> void
+@link_framework("CoreGraphics")
+extern "c" fn CGGradientCreateWithColorComponents(space: usize, components: ptr<const f64>, locations: ptr<const f64>, count: usize) -> usize
+@link_framework("CoreGraphics")
+extern "c" fn CGGradientRelease(gradient: usize) -> void
+@link_framework("CoreGraphics")
+extern "c" fn CGContextDrawLinearGradient(context: usize, gradient: usize, start: CGPoint, end: CGPoint, options: u32) -> void
+@link_framework("CoreGraphics")
+extern "c" fn CGContextDrawRadialGradient(context: usize, gradient: usize, start: CGPoint, start_radius: f64, end: CGPoint, end_radius: f64, options: u32) -> void
+@link_framework("CoreGraphics")
+extern "c" fn CGContextSetTextMatrix(context: usize, matrix: CGAffine) -> void
+@link_framework("CoreGraphics")
+extern "c" fn CGContextSetTextPosition(context: usize, x: f64, y: f64) -> void
+@link_framework("CoreGraphics")
+extern "c" fn CGContextSetTextDrawingMode(context: usize, mode: i32) -> void
+@link_framework("CoreGraphics")
+extern "c" fn CGContextRelease(context: usize) -> void
+@link_framework("CoreText")
+extern "c" fn CTFontCreateWithName(name: usize, size: f64, matrix: usize) -> usize
+@link_framework("CoreText")
+extern "c" fn CTLineCreateWithAttributedString(text: usize) -> usize
+@link_framework("CoreText")
+extern "c" fn CTLineGetTypographicBounds(line: usize, ascent: &var Number, descent: &var Number, leading: &var Number) -> f64
+@link_framework("CoreText")
+extern "c" fn CTLineDraw(line: usize, context: usize) -> void
+@link_framework("CoreFoundation")
+extern "c" fn CFRelease(object: usize) -> void
+
+// 重ねる 2D の描く先 (舞台の大きさの BGRA、alpha は掛けてある)。
+pub struct Canvas {
+    pub texture: usize,
+    buffer: usize,
+    context: usize,
+    space: usize,
+    pub width: i64,
+    pub height: i64,
+    // 文字の書体の名前 (NSString) と、文字の色を描く時の設定 (CoreText に渡す)。
+    font_name: usize,
+    from_context: usize,
+}
+
+pub fn new_canvas(o: &Objc) -> Canvas {
+    // SAFETY: returns a new color space reference.
+    let space = unsafe CGColorSpaceCreateDeviceRGB();
+    let font_name = send0(o, cstring(o, c"HiraginoSans-W9"), c"retain");
+    let yes = send0(o, send_bool(o, class(c"NSNumber"), c"numberWithBool:", true), c"retain");
+    return Canvas { texture: 0, buffer: 0, context: 0, space: space, width: 0, height: 0, font_name: font_name, from_context: yes };
+}
+
+// 大きさを合わせて、透明にする。
+pub fn clear_canvas(o: &Objc, device: usize, canvas: &var Canvas, width: i64, height: i64) -> void {
+    if canvas.context == 0 or canvas.width != width or canvas.height != height {
+        if canvas.context != 0 {
+            // SAFETY: the context came from CGBitmapContextCreate.
+            unsafe CGContextRelease(canvas.context);
+            send0(o, canvas.texture, c"release");
+            send0(o, canvas.buffer, c"release");
+        }
+        // 1 行の byte は 256 の倍数 (Metal が buffer を絵として読む条件)。
+        let row = (width * 4 + 255) / 256 * 256;
+        canvas.buffer = send2(o, device, c"newBufferWithLength:options:", cast<usize>(row * height), 0);
+        // texture2DDescriptorWithPixelFormat:width:height:mipmapped: (BGRA8Unorm)
+        // SAFETY: NSUInteger x3 and a BOOL.
+        let f = unsafe cast<extern "c" fn(usize, usize, usize, usize, usize, bool) -> usize>(unsafe ptr_from_int<ptr<const u8>>(o.send));
+        // SAFETY: as above.
+        let desc = unsafe f(class(c"MTLTextureDescriptor"), sel(c"texture2DDescriptorWithPixelFormat:width:height:mipmapped:"), 80, cast<usize>(width), cast<usize>(height), false);
+        // MTLTextureUsageShaderRead 1、MTLStorageModeShared 0
+        send1(o, desc, c"setUsage:", 1);
+        send1(o, desc, c"setStorageMode:", 0);
+        canvas.texture = send3(o, canvas.buffer, c"newTextureWithDescriptor:offset:bytesPerRow:", desc, 0, cast<usize>(row));
+        let data = send0(o, canvas.buffer, c"contents");
+        // kCGImageAlphaPremultipliedFirst 2 | kCGBitmapByteOrder32Little 8192 (= BGRA)
+        // SAFETY: data holds row * height bytes and outlives the context (both are released together).
+        canvas.context = unsafe CGBitmapContextCreate(data, cast<usize>(width), cast<usize>(height), 8, cast<usize>(row), canvas.space, 8194);
+        canvas.width = width;
+        canvas.height = height;
+        // 左上を原点に、y を下向きにする (canvas と同じ)。文字はその向きで正しく出るよう裏返す。
+        // SAFETY: the context is valid.
+        unsafe CGContextTranslateCTM(canvas.context, 0.0, cast<f64>(height));
+        // SAFETY: as above.
+        unsafe CGContextScaleCTM(canvas.context, 1.0, -1.0);
+        // SAFETY: as above.
+        unsafe CGContextSetTextMatrix(canvas.context, CGAffine { a: 1.0, b: 0.0, c: 0.0, d: -1.0, tx: 0.0, ty: 0.0 });
+    }
+    // SAFETY: the context is valid.
+    unsafe CGContextClearRect(canvas.context, CGRect { x: 0.0, y: 0.0, width: cast<f64>(width), height: cast<f64>(height) });
+}
+
+fn red(color: u32) -> f64 {
+    return cast<f64>((cast<i64>(color) / 65536) % 256) / 255.0;
+}
+
+fn green(color: u32) -> f64 {
+    return cast<f64>((cast<i64>(color) / 256) % 256) / 255.0;
+}
+
+fn blue(color: u32) -> f64 {
+    return cast<f64>(cast<i64>(color) % 256) / 255.0;
+}
+
+fn fill_color(g: usize, color: u32, alpha: i32) -> void {
+    // SAFETY: g is a valid context.
+    unsafe CGContextSetRGBFillColor(g, red(color), green(color), blue(color), cast<f64>(alpha) / 1000.0);
+}
+
+fn stroke_color(g: usize, color: u32, alpha: f64) -> void {
+    // SAFETY: g is a valid context.
+    unsafe CGContextSetRGBStrokeColor(g, red(color), green(color), blue(color), alpha);
+}
+
+// overlay を出した順に描く。texts は文言の番号から文 (プレイヤーの言語)。
+pub fn paint_overlay(o: &Objc, canvas: &Canvas, overlay: &Overlay, texts: fn(i64) -> []u8) -> void {
+    let g = canvas.context;
+    let s = cast<f64>(canvas.height) / 1000.0;
+    for 0..overlay.count |i| {
+        if overlay.alpha[i] > 0 or overlay.alpha2[i] > 0 {
+            // SAFETY: g is a valid context; every save is restored below.
+            unsafe CGContextSaveGState(g);
+            let kind = overlay.kind[i];
+            if kind == 1 {
+                draw_rect(canvas, overlay, i, s);
+            } else if kind == 2 {
+                draw_line(g, overlay, i, s);
+            } else if kind == 3 {
+                draw_arrow(g, overlay, i, s);
+            } else if kind == 4 {
+                draw_text(o, canvas, overlay, i, s, texts);
+            } else if kind == 5 {
+                draw_shade(canvas, overlay, i);
+            }
+            // SAFETY: pairs with the save above.
+            unsafe CGContextRestoreGState(g);
+        }
+    }
+}
+
+fn draw_rect(canvas: &Canvas, it: &Overlay, i: i64, s: f64) -> void {
+    let g = canvas.context;
+    let w = cast<f64>(it.w[i]) * s;
+    let h = cast<f64>(it.h[i]) * s;
+    // SAFETY: g is a valid context.
+    unsafe CGContextTranslateCTM(g, cast<f64>(it.x[i]) * s, cast<f64>(it.y[i]) * s);
+    if it.rot[i] != 0 {
+        // SAFETY: as above.
+        unsafe CGContextRotateCTM(g, cast<f64>(it.rot[i]) / 1000.0);
+    }
+    let box = CGRect { x: -w / 2.0, y: -h / 2.0, width: w, height: h };
+    let radius = math::min<f64>(cast<f64>(it.line2[i]) * s, math::min<f64>(w, h) / 2.0);
+    var path: usize = 0;
+    if it.line2[i] > 0 and radius > 0.0 {
+        // SAFETY: returns a new path.
+        path = unsafe CGPathCreateWithRoundedRect(box, radius, radius, 0);
+    }
+    if it.alpha2[i] != it.alpha[i] {
+        // 縦のグラデーション: 形で切り抜いてから塗る。
+        add_outline(g, box, path);
+        // SAFETY: g is a valid context.
+        unsafe CGContextClip(g);
+        let r = red(it.color[i]);
+        let gr = green(it.color[i]);
+        let b = blue(it.color[i]);
+        let components = [8]f64{ r, gr, b, cast<f64>(it.alpha[i]) / 1000.0, r, gr, b, cast<f64>(it.alpha2[i]) / 1000.0 };
+        let locations = [2]f64{ 0.0, 1.0 };
+        let cs = components.as_slice();
+        let ls = locations.as_slice();
+        // SAFETY: components holds 2 RGBA stops and locations 2 positions.
+        let gradient = unsafe CGGradientCreateWithColorComponents(canvas.space, ptr_of(cs), ptr_of(ls), 2);
+        // SAFETY: g and gradient are valid.
+        unsafe CGContextDrawLinearGradient(g, gradient, CGPoint { x: 0.0, y: -h / 2.0 }, CGPoint { x: 0.0, y: h / 2.0 }, 3);
+        // SAFETY: gradient came from CGGradientCreateWithColorComponents.
+        unsafe CGGradientRelease(gradient);
+    } else {
+        fill_color(g, it.color[i], it.alpha[i]);
+        add_outline(g, box, path);
+        // SAFETY: g is a valid context.
+        unsafe CGContextFillPath(g);
+    }
+    if it.line[i] > 0 {
+        // SAFETY: g is a valid context.
+        unsafe CGContextSetLineWidth(g, cast<f64>(it.line[i]) / 10.0 * s);
+        stroke_color(g, it.stroke[i], 1.0);
+        add_outline(g, box, path);
+        // SAFETY: as above.
+        unsafe CGContextStrokePath(g);
+    }
+    if path != 0 {
+        // SAFETY: path came from CGPathCreateWithRoundedRect.
+        unsafe CGPathRelease(path);
+    }
+}
+
+fn add_outline(g: usize, box: CGRect, path: usize) -> void {
+    // SAFETY: g is a valid context and path (if any) a valid path.
+    unsafe CGContextBeginPath(g);
+    if path != 0 {
+        // SAFETY: as above.
+        unsafe CGContextAddPath(g, path);
+    } else {
+        // SAFETY: as above.
+        unsafe CGContextAddRect(g, box);
+    }
+}
+
+fn dash_line(g: usize, dash: f64) -> void {
+    let lengths = [2]f64{ dash, dash * 0.8 };
+    let ls = lengths.as_slice();
+    // SAFETY: lengths holds 2 values for the call.
+    unsafe CGContextSetLineDash(g, 0.0, ptr_of(ls), 2);
+}
+
+fn draw_line(g: usize, it: &Overlay, i: i64, s: f64) -> void {
+    let x0 = cast<f64>(it.x[i]) * s;
+    let y0 = cast<f64>(it.y[i]) * s;
+    let x1 = cast<f64>(it.w[i]) * s;
+    let y1 = cast<f64>(it.h[i]) * s;
+    let w0 = cast<f64>(it.line[i]) / 10.0 * s;
+    let w1 = cast<f64>(it.line2[i]) / 10.0 * s;
+    fill_color(g, it.color[i], it.alpha[i]);
+    stroke_color(g, it.color[i], cast<f64>(it.alpha[i]) / 1000.0);
+    if it.line[i] == it.line2[i] {
+        // SAFETY: g is a valid context.
+        unsafe CGContextSetLineWidth(g, w0);
+        // SAFETY: as above (kCGLineCapRound 1).
+        unsafe CGContextSetLineCap(g, 1);
+        if it.dash[i] > 0 {
+            dash_line(g, cast<f64>(it.dash[i]) * s);
+        }
+        // SAFETY: as above.
+        unsafe CGContextBeginPath(g);
+        // SAFETY: as above.
+        unsafe CGContextMoveToPoint(g, x0, y0);
+        // SAFETY: as above.
+        unsafe CGContextAddLineToPoint(g, x1, y1);
+        // SAFETY: as above.
+        unsafe CGContextStrokePath(g);
+        return;
+    }
+    // 先細りの線は台形で塗る。
+    var length = math::hypot<f64>(x1 - x0, y1 - y0);
+    if length == 0.0 {
+        length = 1.0;
+    }
+    let nx = -(y1 - y0) / length;
+    let ny = (x1 - x0) / length;
+    // SAFETY: g is a valid context.
+    unsafe CGContextBeginPath(g);
+    // SAFETY: as above.
+    unsafe CGContextMoveToPoint(g, x0 + nx * w0 / 2.0, y0 + ny * w0 / 2.0);
+    // SAFETY: as above.
+    unsafe CGContextAddLineToPoint(g, x1 + nx * w1 / 2.0, y1 + ny * w1 / 2.0);
+    // SAFETY: as above.
+    unsafe CGContextAddLineToPoint(g, x1 - nx * w1 / 2.0, y1 - ny * w1 / 2.0);
+    // SAFETY: as above.
+    unsafe CGContextAddLineToPoint(g, x0 - nx * w0 / 2.0, y0 - ny * w0 / 2.0);
+    // SAFETY: as above.
+    unsafe CGContextClosePath(g);
+    // SAFETY: as above.
+    unsafe CGContextFillPath(g);
+}
+
+fn draw_arrow(g: usize, it: &Overlay, i: i64, s: f64) -> void {
+    let x0 = cast<f64>(it.x[i]) * s;
+    let y0 = cast<f64>(it.y[i]) * s;
+    let x1 = cast<f64>(it.w[i]) * s;
+    let y1 = cast<f64>(it.h[i]) * s;
+    var length = math::hypot<f64>(x1 - x0, y1 - y0);
+    if length == 0.0 {
+        length = 1.0;
+    }
+    let dx = (x1 - x0) / length;
+    let dy = (y1 - y0) / length;
+    let head = cast<f64>(it.line2[i]) * s;
+    let spread = cast<f64>(it.rot[i]) * s;
+    fill_color(g, it.color[i], it.alpha[i]);
+    stroke_color(g, it.color[i], cast<f64>(it.alpha[i]) / 1000.0);
+    if it.line[i] > 0 {
+        // SAFETY: g is a valid context.
+        unsafe CGContextSaveGState(g);
+        // SAFETY: as above.
+        unsafe CGContextSetLineWidth(g, cast<f64>(it.line[i]) / 10.0 * s);
+        if it.dash[i] > 0 {
+            dash_line(g, cast<f64>(it.dash[i]) * s);
+        }
+        // SAFETY: as above.
+        unsafe CGContextBeginPath(g);
+        // SAFETY: as above.
+        unsafe CGContextMoveToPoint(g, x0, y0);
+        // SAFETY: as above.
+        unsafe CGContextAddLineToPoint(g, x1 - dx * head * 0.9, y1 - dy * head * 0.9);
+        // SAFETY: as above.
+        unsafe CGContextStrokePath(g);
+        // SAFETY: pairs with the save above (drops the dash).
+        unsafe CGContextRestoreGState(g);
+    }
+    // SAFETY: g is a valid context.
+    unsafe CGContextBeginPath(g);
+    // SAFETY: as above.
+    unsafe CGContextMoveToPoint(g, x1, y1);
+    // SAFETY: as above.
+    unsafe CGContextAddLineToPoint(g, x1 - dx * head - dy * spread / 2.0, y1 - dy * head + dx * spread / 2.0);
+    // SAFETY: as above.
+    unsafe CGContextAddLineToPoint(g, x1 - dx * head + dy * spread / 2.0, y1 - dy * head - dx * spread / 2.0);
+    // SAFETY: as above.
+    unsafe CGContextClosePath(g);
+    // SAFETY: as above.
+    unsafe CGContextFillPath(g);
+}
+
+// 周りを暗くして、真ん中へ目を集める。
+fn draw_shade(canvas: &Canvas, it: &Overlay, i: i64) -> void {
+    let g = canvas.context;
+    let w = cast<f64>(canvas.width);
+    let h = cast<f64>(canvas.height);
+    let components = [8]f64{ 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, cast<f64>(it.alpha[i]) / 1000.0 };
+    let locations = [2]f64{ 0.0, 1.0 };
+    let cs = components.as_slice();
+    let ls = locations.as_slice();
+    // SAFETY: components holds 2 RGBA stops and locations 2 positions.
+    let gradient = unsafe CGGradientCreateWithColorComponents(canvas.space, ptr_of(cs), ptr_of(ls), 2);
+    let center = CGPoint { x: w / 2.0, y: h / 2.0 };
+    // kCGGradientDrawsBeforeStartLocation 1 | kCGGradientDrawsAfterEndLocation 2
+    // SAFETY: g and gradient are valid.
+    unsafe CGContextDrawRadialGradient(g, gradient, center, h * 0.35, center, h * 0.95, 3);
+    // SAFETY: gradient came from CGGradientCreateWithColorComponents.
+    unsafe CGGradientRelease(gradient);
+}
+
+// 文言の番号 text を name (別の文言の番号) と a b c で埋めて out に書き、長さを返す。
+fn fill_text(it: &Overlay, i: i64, texts: fn(i64) -> []u8, out: &var [2048]u8) -> i64 {
+    if it.text[i] < 0 {
+        return 0;
+    }
+    let template = texts(cast<i64>(it.text[i]));
+    let length = mem::len(template);
+    var n = 0;
+    var k = 0;
+    while k < length {
+        let ch = template[k];
+        var used = false;
+        if ch == 123 and k + 2 < length and template[k + 2] == 125 and template[k + 1] >= 48 and template[k + 1] <= 50 {
+            let which = cast<i64>(template[k + 1]) - 48;
+            var value = cast<i64>(it.a[i]);
+            if which == 1 {
+                value = cast<i64>(it.b[i]);
+            } else if which == 2 {
+                value = cast<i64>(it.c[i]);
+            }
+            n = put_number(out, n, value);
+            k = k + 3;
+            used = true;
+        } else if ch == 123 and k + 5 < length and template[k + 1] == 110 and template[k + 2] == 97 and template[k + 3] == 109 and template[k + 4] == 101 and template[k + 5] == 125 {
+            if it.name[i] >= 0 {
+                let name = texts(cast<i64>(it.name[i]));
+                for 0..mem::len(name) |j| {
+                    if n < 2048 {
+                        out[n] = name[j];
+                        n = n + 1;
+                    }
+                }
+            }
+            k = k + 6;
+            used = true;
+        }
+        if !used {
+            if n < 2048 {
+                out[n] = ch;
+                n = n + 1;
+            }
+            k = k + 1;
+        }
+    }
+    return n;
+}
+
+fn put_number(out: &var [2048]u8, at: i64, value: i64) -> i64 {
+    var n = at;
+    var v = value;
+    if v < 0 {
+        if n < 2048 {
+            out[n] = 45;
+            n = n + 1;
+        }
+        v = -v;
+    }
+    var digits = 1;
+    var rest = v / 10;
+    while rest > 0 {
+        digits = digits + 1;
+        rest = rest / 10;
+    }
+    if n + digits > 2048 {
+        return n;
+    }
+    var k = digits - 1;
+    while k >= 0 {
+        out[n + k] = cast<u8>(48 + v % 10);
+        v = v / 10;
+        k = k - 1;
+    }
+    return n + digits;
+}
+
+// 1 行の文字の形 (CTLine)。幅と、基準線から上と下の長さを返す。
+struct Shaped {
+    line: usize,
+    width: f64,
+    ascent: f64,
+    descent: f64,
+}
+
+fn shape_line(o: &Objc, canvas: &Canvas, bytes: []u8, size: f64) -> Shaped {
+    // SAFETY: font_name is a retained NSString (toll-free bridged to CFString).
+    let font = unsafe CTFontCreateWithName(canvas.font_name, size, 0);
+    var keys = [2]usize{ cstring(o, c"NSFont"), cstring(o, c"CTForegroundColorFromContext") };
+    var values = [2]usize{ font, canvas.from_context };
+    let ks = keys.as_slice();
+    let vs = values.as_slice();
+    let attributes = send3(o, class(c"NSDictionary"), c"dictionaryWithObjects:forKeys:count:", address_of_words(vs), address_of_words(ks), 2);
+    let text = send2(o, send0(o, class(c"NSAttributedString"), c"alloc"), c"initWithString:attributes:", string(o, bytes), attributes);
+    // SAFETY: text is an NSAttributedString (toll-free bridged to CFAttributedString).
+    let line = unsafe CTLineCreateWithAttributedString(text);
+    send0(o, text, c"release");
+    // SAFETY: font came from CTFontCreateWithName; the attributes keep their own reference.
+    unsafe CFRelease(font);
+    var ascent = Number { value: 0.0 };
+    var descent = Number { value: 0.0 };
+    var leading = Number { value: 0.0 };
+    // SAFETY: line is valid and the three outputs live for the call.
+    let width = unsafe CTLineGetTypographicBounds(line, &var ascent, &var descent, &var leading);
+    return Shaped { line: line, width: width, ascent: ascent.value, descent: descent.value };
+}
+
+fn address_of_words(words: []usize) -> usize {
+    // SAFETY: only the address is taken.
+    return unsafe int_from_ptr<usize>(ptr_of(words));
+}
+
+fn draw_text(o: &Objc, canvas: &Canvas, it: &Overlay, i: i64, s: f64, texts: fn(i64) -> []u8) -> void {
+    let g = canvas.context;
+    var buffer = [2048]u8{};
+    let length = fill_text(it, i, texts, &var buffer);
+    if length == 0 {
+        return;
+    }
+    let all = buffer.as_bytes();
+    // 行に分ける (最大 8 行)。
+    var starts = [8]i64{};
+    var ends = [8]i64{};
+    var lines = 1;
+    for 0..length |k| {
+        if all[k] == 10 and lines < 8 {
+            ends[lines - 1] = k;
+            starts[lines] = k + 1;
+            lines = lines + 1;
+        }
+    }
+    ends[lines - 1] = length;
+    var size = cast<f64>(it.h[i]) * s;
+    if size <= 0.0 {
+        return;
+    }
+    // 入る幅を超えるなら小さくする。
+    if it.w[i] > 0 {
+        var widest = 0.0;
+        for 0..lines |k| {
+            let shaped = shape_line(o, canvas, all[starts[k]..ends[k]], size);
+            widest = math::max<f64>(widest, shaped.width);
+            // SAFETY: shaped.line came from CTLineCreateWithAttributedString.
+            unsafe CFRelease(shaped.line);
+        }
+        let room = cast<f64>(it.w[i]) * s;
+        if widest > room {
+            size = size * room / widest;
+        }
+    }
+    // SAFETY: g is a valid context.
+    unsafe CGContextTranslateCTM(g, cast<f64>(it.x[i]) * s, cast<f64>(it.y[i]) * s);
+    if it.rot[i] != 0 {
+        // SAFETY: as above.
+        unsafe CGContextRotateCTM(g, cast<f64>(it.rot[i]) / 1000.0);
+    }
+    // SAFETY: as above (kCGLineJoinRound 1).
+    unsafe CGContextSetLineJoin(g, 1);
+    let top = -cast<f64>(lines - 1) * size * 1.1 / 2.0;
+    for 0..lines |k| {
+        let shaped = shape_line(o, canvas, all[starts[k]..ends[k]], size);
+        var x = -shaped.width / 2.0;
+        if it.align[i] == 0 {
+            x = 0.0;
+        } else if it.align[i] == 2 {
+            x = -shaped.width;
+        }
+        // canvas の textBaseline "middle" と同じく、行の真ん中を y に合わせる。
+        let y = top + cast<f64>(k) * size * 1.1 + (shaped.ascent - shaped.descent) / 2.0;
+        if it.line[i] > 0 {
+            // SAFETY: g is a valid context (kCGTextStroke 1).
+            unsafe CGContextSetTextDrawingMode(g, 1);
+            // SAFETY: as above.
+            unsafe CGContextSetLineWidth(g, cast<f64>(it.line[i]) / 10.0 * s);
+            stroke_color(g, it.stroke[i], cast<f64>(it.alpha[i]) * 0.85 / 1000.0);
+            // SAFETY: as above.
+            unsafe CGContextSetTextPosition(g, x, y);
+            // SAFETY: shaped.line and g are valid.
+            unsafe CTLineDraw(shaped.line, g);
+        }
+        // SAFETY: g is a valid context (kCGTextFill 0).
+        unsafe CGContextSetTextDrawingMode(g, 0);
+        fill_color(g, it.color[i], it.alpha[i]);
+        // SAFETY: as above.
+        unsafe CGContextSetTextPosition(g, x, y);
+        // SAFETY: shaped.line and g are valid.
+        unsafe CTLineDraw(shaped.line, g);
+        // SAFETY: shaped.line came from CTLineCreateWithAttributedString.
+        unsafe CFRelease(shaped.line);
+    }
+}
