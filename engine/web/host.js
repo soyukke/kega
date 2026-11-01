@@ -350,10 +350,12 @@ export async function start(config) {
     else send(EVENT.pointerDown, x, y);
   });
 
-  // キーの番号 (engine/kizu/engine/input.kizu の key_*)。
+  // キーの番号 (engine/kizu/engine/input.kizu の key_*)。記号は打った文字から (キー配列によらない)。
+  const SYMBOLS = ".:$@/";
   function keyCode(event) {
     const named = { Space: 32, Enter: 13, Escape: 27, Backspace: 8, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40 };
     if (event.code in named) return named[event.code];
+    if (event.key.length === 1 && SYMBOLS.includes(event.key)) return event.key.charCodeAt(0);
     const letter = /^Key([A-Z])$/.exec(event.code);
     if (letter) return letter[1].charCodeAt(0);
     const digit = /^Digit([0-9])$/.exec(event.code);
@@ -367,7 +369,7 @@ export async function start(config) {
     if (code === 0) return;
     if (code === 32 || code === 13 || (code >= 37 && code <= 40)) event.preventDefault();
     sound.unlock();
-    send(EVENT.key, code);
+    send(EVENT.key, code, event.shiftKey ? 1 : 0);
   });
 
   // --- 毎フレーム -------------------------------------------------------

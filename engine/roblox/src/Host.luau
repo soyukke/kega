@@ -50,6 +50,17 @@ end
 for k = 0, 25 do
 	KEYS[(Enum.KeyCode :: any)[string.char(65 + k)]] = 65 + k
 end
+-- 記号のキー (打った文字の ASCII)。Shift と組むものは US 配列で読む (SHIFTED)。
+KEYS[Enum.KeyCode.Period] = 46
+KEYS[Enum.KeyCode.Slash] = 47
+KEYS[Enum.KeyCode.Colon] = 58
+KEYS[Enum.KeyCode.Dollar] = 36
+KEYS[Enum.KeyCode.At] = 64
+local SHIFTED = {
+	[Enum.KeyCode.Semicolon] = 58,
+	[Enum.KeyCode.Four] = 36,
+	[Enum.KeyCode.Two] = 64,
+}
 
 local Host = {}
 
@@ -169,9 +180,10 @@ function Host.run(logic: any, options: { [string]: any })
 			send(EVENT.pointerMove, x, y)
 			send(EVENT.pointerDown, x, y)
 		elseif kind == Enum.UserInputType.Keyboard then
-			local code = KEYS[input.KeyCode]
+			local shift = UserInputService:IsKeyDown(Enum.KeyCode.LeftShift) or UserInputService:IsKeyDown(Enum.KeyCode.RightShift)
+			local code = if shift and SHIFTED[input.KeyCode] then SHIFTED[input.KeyCode] else KEYS[input.KeyCode]
 			if code then
-				send(EVENT.key, code)
+				send(EVENT.key, code, if shift then 1 else 0)
 			end
 		end
 	end)

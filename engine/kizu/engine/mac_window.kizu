@@ -167,7 +167,8 @@ fn key_pressed(o: &Objc, w: &var Window, event: usize, events: &var Events) -> v
     }
     let key = key_of(o, event, code);
     if key != 0 {
-        push_event(events, 1, key, 0, 0);
+        // Shift (NSEventModifierFlagShift は 1 << 17)。
+        push_event(events, 1, key, cast<i64>((flags / 131072) % 2), 0);
     }
 }
 
@@ -196,6 +197,14 @@ fn key_of(o: &Objc, event: usize, code: usize) -> i64 {
     }
     if code == 125 {
         return 40;
+    }
+    // 記号は Shift も込みで打った文字から (キー配列によらない)。
+    let typed = send0(o, event, c"characters");
+    if typed != 0 and send0(o, typed, c"length") > 0 {
+        let symbol = cast<i64>(get_u16(o, typed, c"characterAtIndex:", 0));
+        if symbol == 46 or symbol == 58 or symbol == 36 or symbol == 64 or symbol == 47 {
+            return symbol;
+        }
     }
     let text = send0(o, event, c"charactersIgnoringModifiers");
     if text == 0 or send0(o, text, c"length") == 0 {
