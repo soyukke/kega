@@ -48,3 +48,38 @@ pub fn shot(path: []u8, log: []u8, shown: i64) -> bool {
     game::app_frame(&var app, 0);
     return engine::mac_shot(&app.frame, texts(), 1280, 720, path);
 }
+
+// AI が止めた画面を見ながら遊ぶ (./kega play。engine の mac_play)。session は遊びの記録で、呼ぶたびに最初から流し直し、
+// 引数 (first から) の動きを足す。窓の host と同じ入力を同じ順で渡すので、画面の流れも窓で遊ぶのと同じになる。
+pub fn play(session: []u8, first: i64) -> !bool {
+    let pick = texts();
+    var play = try engine::play_begin(session, first);
+    defer play.deinit();
+    if play.failed {
+        return false;
+    }
+    var app = game::new_app(false);
+    game::app_event(&var app, engine::event_aspect(), engine::play_aspect(), 0, 0);
+    var frames = 0;
+    var heard = engine::new_play_heard();
+    var at = 0;
+    while true {
+        let step = engine::play_step(&play, at);
+        at = step.next;
+        if step.kind == engine::play_end() {
+            break;
+        }
+        if step.kind == engine::play_frames() {
+            for 0..step.a |f| {
+                game::app_frame(&var app, engine::play_micros());
+                engine::play_hear(&var heard, &app.frame.sound);
+            }
+            frames = frames + step.a;
+        } else if step.kind == engine::play_event() {
+            game::app_event(&var app, step.a, step.b, step.c, step.d);
+        } else {
+            try engine::play_show(&play, &step, &app.frame, pick, frames, &var heard, game::sound_name);
+        }
+    }
+    return true;
+}

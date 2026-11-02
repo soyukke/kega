@@ -2,6 +2,7 @@
 // mac_begin で入力と経過時間を受け取って App に渡し、mac_draw で App のフレームを描く。
 // binding 層なので unsafe を使い、Luau には変換しない。Apple silicon の Mac だけ。
 
+import std;
 import std::mem;
 
 extern "c" fn fopen(path: ptr<const u8>, mode: ptr<const u8>) -> usize
@@ -15,6 +16,7 @@ pub struct Mac {
     pub events: Events,
     canvas: Canvas,
     texts: fn(i64) -> []u8,
+    audio: MacAudio,
     layer: usize,
     last: f64,
     pool: usize,
@@ -31,7 +33,7 @@ pub fn open_mac(title: []u8, texts: fn(i64) -> []u8) -> Mac {
     send1(&o, layer, c"setPixelFormat:", 80);
     send1(&o, window.view, c"setLayer:", layer);
     let canvas = new_canvas(&o);
-    return Mac { o: o, window: window, gpu: gpu, events: new_events(), canvas: canvas, texts: texts, layer: layer, last: now(), pool: 0 };
+    return Mac { o: o, window: window, gpu: gpu, events: new_events(), canvas: canvas, texts: texts, audio: new_mac_audio(), layer: layer, last: now(), pool: 0 };
 }
 
 // プレイヤーの言語が日本語か (システムの言語の一番目)。
@@ -113,7 +115,7 @@ fn overlay_button_at(o: &Overlay, x: i64, y: i64) -> i64 {
     return -1;
 }
 
-// フレームを描いて見せる。
+// フレームを描いて見せ、効果音を鳴らす。
 pub fn mac_draw(mac: &var Mac, frame: &Frame) -> void {
     measure(&mac.o, &var mac.window);
     let w = &mac.window;
@@ -128,11 +130,12 @@ pub fn mac_draw(mac: &var Mac, frame: &Frame) -> void {
         let target = send0(&mac.o, drawable, c"texture");
         draw_scene(&mac.o, &var mac.gpu, &frame.scene, mac.canvas.texture, target, width, height, &stage, drawable);
     }
+    play_sounds(&mac.o, &var mac.audio, &frame.sound);
     pool_pop(mac.pool);
     mac.pool = 0;
 }
 
-// 窓を出さずに frame を width x height で描き、画素 (BGRA、上の行から) を path に書く (確かめ用)。
+// 窓を出さずに frame を width x height で描き、画素 (BGRA、上の行から) を path に書く (確かめ用)。path が .png なら PNG で。
 pub fn mac_shot(frame: &Frame, texts: fn(i64) -> []u8, width: i64, height: i64, path: []u8) -> bool {
     var name = [1024]u8{};
     let length = mem::len(path);
@@ -174,9 +177,19 @@ pub fn mac_shot(frame: &Frame, texts: fn(i64) -> []u8, width: i64, height: i64, 
     let g = unsafe cast<extern "c" fn(usize, usize, usize, usize, &Region, usize) -> void>(unsafe ptr_from_int<ptr<const u8>>(o.send));
     // SAFETY: as above.
     unsafe g(target, sel(c"getBytes:bytesPerRow:fromRegion:mipmapLevel:"), data, cast<usize>(width * 4), &region, 0);
-    // SAFETY: path is NUL-terminated; fopen returns 0 on failure.
-    let file = unsafe fopen(ptr_of(terminated), c"wb");
     var done = false;
+    // SAFETY: path is NUL-terminated; fopen returns 0 on failure.
+    var file: usize = 0;
+    if ends_with(path, ".png") {
+        // SAFETY: data holds size bytes until bytes is released below.
+        let p = unsafe ptr_from_int<ptr<const u8>>(data);
+        // SAFETY: as above.
+        let pixels = unsafe view_from_ptr(p, size);
+        done = write_png(path, pixels, width, height);
+    } else {
+        // SAFETY: path is NUL-terminated; fopen returns 0 on failure.
+        file = unsafe fopen(ptr_of(terminated), c"wb");
+    }
     if file != 0 {
         // SAFETY: data holds size bytes and file is open for writing.
         done = unsafe fwrite(data, 1, cast<usize>(size), file) == cast<usize>(size);
@@ -186,4 +199,89 @@ pub fn mac_shot(frame: &Frame, texts: fn(i64) -> []u8, width: i64, height: i64, 
     send0(&o, bytes, c"release");
     pool_pop(pool);
     return done;
+}
+
+fn ends_with(text: []u8, suffix: []u8) -> bool {
+    let n = mem::len(suffix);
+    let length = mem::len(text);
+    return length >= n and mem::equal_bytes(text[length - n..length], suffix);
+}
+
+// BGRA の画素を PNG (RGB、8 bit) にして path に書く。
+fn write_png(path: []u8, bgra: []u8, width: i64, height: i64) -> bool {
+    let allocator = mem::page_allocator();
+    var raw = std::string::new(allocator);
+    defer raw.deinit(allocator);
+    raw.reserve(allocator, (width * 3 + 1) * height) catch return false;
+    for 0..height |y| {
+        raw.append_byte(allocator, 0) catch return false;
+        for 0..width |x| {
+            let at = (y * width + x) * 4;
+            raw.append_byte(allocator, bgra[at + 2]) catch return false;
+            raw.append_byte(allocator, bgra[at + 1]) catch return false;
+            raw.append_byte(allocator, bgra[at]) catch return false;
+        }
+    }
+    let raw_bytes = raw.as_bytes();
+    var packed = std::compress::zlib(allocator, raw_bytes) catch return false;
+    defer packed.deinit(allocator);
+    var out = std::string::new(allocator);
+    defer out.deinit(allocator);
+    let signature = [8]u8{ 137, 80, 78, 71, 13, 10, 26, 10 };
+    let signature_bytes = signature.as_bytes();
+    out.append_bytes(allocator, signature_bytes) catch return false;
+    var head = [13]u8{};
+    put32(&var head, 0, width);
+    put32(&var head, 4, height);
+    head[8] = 8;
+    head[9] = 2;
+    let head_bytes = head.as_bytes();
+    let packed_bytes = packed.as_bytes();
+    if !chunk(&var out, "IHDR", head_bytes) or !chunk(&var out, "IDAT", packed_bytes) or !chunk(&var out, "IEND", "") {
+        return false;
+    }
+    let out_bytes = out.as_bytes();
+    std::fs::write_file(std::io::blocking(), &path, &out_bytes) catch return false;
+    return true;
+}
+
+fn put32(out: &var [13]u8, at: i64, v: i64) -> void {
+    out[at] = cast<u8>((v >> 24) & 255);
+    out[at + 1] = cast<u8>((v >> 16) & 255);
+    out[at + 2] = cast<u8>((v >> 8) & 255);
+    out[at + 3] = cast<u8>(v & 255);
+}
+
+fn chunk(out: &var std::string::String, name: []u8, data: []u8) -> bool {
+    let allocator = mem::page_allocator();
+    let length = mem::len(data);
+    var crc = 4294967295;
+    var table = [256]i64{};
+    for 0..256 |n| {
+        var c = n;
+        for 0..8 |k| {
+            if (c & 1) != 0 {
+                c = 3988292384 ^ (c >> 1);
+            } else {
+                c = c >> 1;
+            }
+        }
+        table[n] = c;
+    }
+    for 0..4 |k| {
+        out.append_byte(allocator, cast<u8>((length >> (24 - k * 8)) & 255)) catch return false;
+    }
+    out.append_bytes(allocator, name) catch return false;
+    out.append_bytes(allocator, data) catch return false;
+    for 0..4 |k| {
+        crc = table[(crc ^ cast<i64>(name[k])) & 255] ^ (crc >> 8);
+    }
+    for 0..length |k| {
+        crc = table[(crc ^ cast<i64>(data[k])) & 255] ^ (crc >> 8);
+    }
+    crc = crc ^ 4294967295;
+    for 0..4 |k| {
+        out.append_byte(allocator, cast<u8>((crc >> (24 - k * 8)) & 255)) catch return false;
+    }
+    return true;
 }

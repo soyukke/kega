@@ -28,6 +28,7 @@ fn usage() -> void {
     print("  check                              手元の kizu が固定した版か確かめる");
     print("  build <ゲーム> [web|native|luau|roblox|mac]  作る (省略時は web。mac は build/<ゲーム>.app)");
     print("  run <ゲーム> [引数...]               headless (native) で動かす (引数はゲームの headless へ)");
+    print("  play <ゲーム> <記録> [動き...]      止めた画面を見ながら遊ぶ (AI 用。new・type・gap・wait・button・shot・text。engine の mac_play.kizu)");
     print("  serve <ゲーム>                       Web 版を http://localhost:<kega.json の port> で配信する");
     print("  test <ゲーム>                        kega.json の tests を全部回す (native・wasm・Luau を作ってから)");
     print("  lint <ゲーム>                        Roblox の host を luau-lsp で検査する (LUAU_LSP に luau-lsp の dir)");
@@ -82,14 +83,18 @@ pub fn main() -> !std::process::ExitStatus {
         usage();
         return std::process::ExitStatus::Failure;
     }
-    if mem::equal_bytes(command, "run") {
-        if !(try build_native(allocator, &game)) {
+    if mem::equal_bytes(command, "run") or mem::equal_bytes(command, "play") {
+        // play は何度も呼ぶので、kizu のコードが headless より新しい時だけ作り直す。
+        if !(try build_native_when(allocator, &game, mem::equal_bytes(command, "play"))) {
             return std::process::ExitStatus::Failure;
         }
         var shell = new_shell(allocator);
         defer shell.deinit(allocator);
         let headless = game.headless.as_bytes();
         try shell.word(allocator, headless);
+        if mem::equal_bytes(command, "play") {
+            try shell.word(allocator, "play");
+        }
         var k = 2;
         while k < std::process::arg_count() {
             try shell.word(allocator, try std::process::arg(k));
@@ -297,16 +302,33 @@ fn check(allocator: Allocator) -> !bool {
 }
 
 fn build_native(allocator: Allocator, game: &Game) -> !bool {
+    return try build_native_when(allocator, game, false);
+}
+
+// stale なら、headless が無いか、ゲームか engine の .kizu がそれより新しい時だけ作る。
+fn build_native_when(allocator: Allocator, game: &Game, stale: bool) -> !bool {
     let io = std::io::blocking();
     var shell = new_shell(allocator);
     defer shell.deinit(allocator);
+    let headless = game.headless.as_bytes();
+    let dir = game.dir.as_bytes();
+    if stale {
+        try shell.raw(allocator, "if [ ! -x");
+        try shell.word(allocator, headless);
+        try shell.raw(allocator, "] || find");
+        try shell.word(allocator, dir);
+        try shell.raw(allocator, "engine/kizu -name '*.kizu' -newer");
+        try shell.word(allocator, headless);
+        try shell.raw(allocator, "| grep -q .; then");
+    }
     try shell.word(allocator, kizu());
     try shell.raw(allocator, "build --target native -o");
-    let headless = game.headless.as_bytes();
     try shell.word(allocator, headless);
-    let dir = game.dir.as_bytes();
     try shell.word(allocator, dir);
     try shell.raw(allocator, ">&2");
+    if stale {
+        try shell.raw(allocator, "; fi");
+    }
     return try shell.run(io);
 }
 
@@ -450,6 +472,7 @@ fn build_mac(allocator: Allocator, game: &Game) -> !bool {
         \\</dict>
         \\</plist>
         \\EOF
+        \\if [ -d "$d/web/audio" ]; then mkdir -p "$a/Contents/Resources" && cp -R "$d/web/audio" "$a/Contents/Resources/audio"; fi &&
         \\codesign --force --sign - "$a" >&2 && echo "$a"
     ;
     try shell.raw(allocator, script);

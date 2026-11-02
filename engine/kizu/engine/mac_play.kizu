@@ -1,0 +1,538 @@
+// 止めた画面を見ながら遊ぶ口 (./kega play)。AI に遊ばせて確かめる時に使う。
+//
+// 遊びの記録 (session の file) は「窓の host が渡すのと同じ入力」と「進めたフレームの数」の列で、呼ぶたびに最初から
+// 流し直してから、引数の動き (キーを打つ・待つ) を足し、画面を PNG にしたり画面の文字を出したりする。呼ばない間は
+// ゲームの時間が進まないので、考えている間は止まっているのと同じになる。同じ記録からは同じ画面になる。
+//
+// 記録の行: `frames <数>` (60 フレームで 1 秒進める)、`event <種類> <a> <b> <c>` (engine の event_*)、`gap <数>` (次の呼び出しへ引き継ぐ)。
+// 引数の動き:
+//   new             記録を空にして始める (最初に書く)
+//   type <キー>     キーを順に打つ。1 文字ずつ、または <Esc> <CR> <Space> <BS> <Left> <Right> <Up> <Down> <lt>。
+//                   1 打ごとに gap フレーム進める
+//   gap <数>        type の 1 打ごとに進めるフレーム (始めは 6。1 にすると連打。記録に残り、次の呼び出しでも続く)
+//   wait <数>       フレームを進める (<数>s なら秒)
+//   button <番号>   画面のボタンを押す (text が出すボタンの番号)
+//   shot <出力.png> いまの画面を 1280x720 の PNG に描く
+//   text            いまの画面の文字を、上から順に「y x 文字」で出す (ボタンなら [button 番号] も)。前の出力から鳴った効果音も ♪ の行で
+// ゲームの側 (desktop binding) は play_begin で記録を開き、play_step を順に読んで App に渡す。
+
+import std;
+import std::mem;
+
+pub fn play_end() -> i64 {
+    return 0;
+}
+
+pub fn play_frames() -> i64 {
+    return 1;
+}
+
+pub fn play_event() -> i64 {
+    return 2;
+}
+
+pub fn play_shot() -> i64 {
+    return 3;
+}
+
+pub fn play_text() -> i64 {
+    return 4;
+}
+
+// 1 フレームの経過時間 (マイクロ秒。60 フレームで 1 秒)。
+pub fn play_micros() -> i64 {
+    return 16667;
+}
+
+// 舞台の幅 (16:9。shot の 1280x720 と揃える)。
+pub fn play_aspect() -> i64 {
+    return 1778;
+}
+
+// text は記録と引数の動きをつないだ行 (引数の動きの行は saved から後)。
+pub struct Play {
+    pub text: std::string::String,
+    pub saved: i64,
+    pub failed: bool,
+}
+
+fn (self: Play) deinit() -> void {
+    self.text.deinit(mem::page_allocator());
+    return;
+}
+
+// 前の shot / text から鳴った効果音 (音の番号ごとの回数)。
+pub struct PlayHeard {
+    pub count: [64]i64,
+}
+
+pub fn new_play_heard() -> PlayHeard {
+    return PlayHeard { count: [64]i64{} };
+}
+
+// フレームの効果音を覚える (app_event と app_frame の後に呼ぶ)。
+pub fn play_hear(heard: &var PlayHeard, sound: &Sound) -> void {
+    for 0..sound.count |k| {
+        let id = cast<i64>(sound.id[k]);
+        if id >= 0 and id < 64 {
+            heard.count[id] = heard.count[id] + 1;
+        }
+    }
+    return;
+}
+
+// 1 行: kind は play_*、a b c d は数、from to は shot の出力の場所 (text の中)、next は次の行。
+pub struct PlayStep {
+    pub kind: i64,
+    pub a: i64,
+    pub b: i64,
+    pub c: i64,
+    pub d: i64,
+    pub from: i64,
+    pub to: i64,
+    pub next: i64,
+}
+
+// 記録 (path) を読み、引数 (first から) の動きを行にして足す。入力の行は記録にも書き足す。
+pub fn play_begin(path: []u8, first: i64) -> !Play {
+    let allocator = mem::page_allocator();
+    let io = std::io::blocking();
+    var text = std::string::new(allocator);
+    errdefer text.deinit(allocator);
+    var failed = false;
+    var fresh = first < std::process::arg_count() and mem::equal_bytes(try std::process::arg(first), "new");
+    if !fresh and try std::fs::exists(io, &path) {
+        var old = try std::fs::read_file(io, allocator, &path, mem::Limit::Unlimited);
+        defer old.deinit(allocator);
+        let old_bytes = old.as_bytes();
+        try text.append_bytes(allocator, old_bytes);
+    }
+    var last: u8 = 10;
+    if text.len() > 0 {
+        let read = text.as_bytes();
+        last = read[text.len() - 1];
+    }
+    if last != 10 {
+        try text.append_byte(allocator, 10);
+    }
+    let saved_at = text.len();
+    // gap は記録に残した最後の値を引き継ぐ (連打を試す時に毎回書かなくてよい)。
+    var gap = 6;
+    if text.len() > 0 {
+        let kept = text.as_bytes();
+        gap = play_last_gap(kept, gap);
+    }
+    var k = first;
+    if fresh {
+        k = k + 1;
+    }
+    while k < std::process::arg_count() {
+        let word = try std::process::arg(k);
+        var value: []u8 = "";
+        if k + 1 < std::process::arg_count() {
+            value = try std::process::arg(k + 1);
+        }
+        if mem::equal_bytes(word, "type") {
+            if !(try type_keys(&var text, value, gap)) {
+                print("play: 読めないキー:");
+                print(value);
+                failed = true;
+            }
+            k = k + 2;
+        } else if mem::equal_bytes(word, "gap") {
+            gap = play_number(value);
+            try play_line(&var text, "gap", gap, -1, -1, -1);
+            k = k + 2;
+        } else if mem::equal_bytes(word, "wait") {
+            var frames = play_number(value);
+            let length = mem::len(value);
+            if length > 0 and value[length - 1] == 115 {
+                frames = frames * 60;
+            }
+            try play_line(&var text, "frames", frames, -1, -1, -1);
+            k = k + 2;
+        } else if mem::equal_bytes(word, "button") {
+            try play_line(&var text, "event", event_button(), play_number(value), 0, 0);
+            try play_line(&var text, "frames", gap, -1, -1, -1);
+            k = k + 2;
+        } else if mem::equal_bytes(word, "shot") {
+            try text.append_bytes(allocator, "shot ");
+            try text.append_bytes(allocator, value);
+            try text.append_byte(allocator, 10);
+            k = k + 2;
+        } else if mem::equal_bytes(word, "text") {
+            try text.append_bytes(allocator, "text");
+            try text.append_byte(allocator, 10);
+            k = k + 1;
+        } else {
+            print("play: 知らない動き:");
+            print(word);
+            failed = true;
+            k = k + 1;
+        }
+    }
+    if !failed {
+        let all = text.as_bytes();
+        if !play_save(path, all) {
+            print("play: 記録を書けない");
+            failed = true;
+        }
+    }
+    return Play { text: move text, saved: saved_at, failed: failed };
+}
+
+// 記録の最後の gap の行の値 (無ければ gap)。
+fn play_last_gap(all: []u8, gap: i64) -> i64 {
+    var found = gap;
+    var start = 0;
+    let length = mem::len(all);
+    for 0..length + 1 |i| {
+        if i == length or all[i] == 10 {
+            let row = all[start..i];
+            if play_starts(row, "gap ") {
+                found = play_number(row[4..mem::len(row)]);
+            }
+            start = i + 1;
+        }
+    }
+    return found;
+}
+
+// 記録に残す行 (shot と text の行は除く) を path に書く。
+fn play_save(path: []u8, all: []u8) -> bool {
+    let allocator = mem::page_allocator();
+    var keep = std::string::new(allocator);
+    defer keep.deinit(allocator);
+    var start = 0;
+    let length = mem::len(all);
+    while start < length {
+        var end = start;
+        while end < length and all[end] != 10 {
+            end = end + 1;
+        }
+        let row = all[start..end];
+        if !play_starts(row, "shot ") and !mem::equal_bytes(row, "text") {
+            keep.append_bytes(allocator, row) catch return false;
+            keep.append_byte(allocator, 10) catch return false;
+        }
+        start = end + 1;
+    }
+    let bytes = keep.as_bytes();
+    std::fs::write_file(std::io::blocking(), &path, &bytes) catch return false;
+    return true;
+}
+
+fn play_line(text: &var std::string::String, name: []u8, a: i64, b: i64, c: i64, d: i64) -> !void {
+    let allocator = mem::page_allocator();
+    try text.append_bytes(allocator, name);
+    let values = [4]i64{ a, b, c, d };
+    for 0..4 |n| {
+        if values[n] >= 0 {
+            try text.append_byte(allocator, 32);
+            try append_number(text, values[n]);
+        }
+    }
+    try text.append_byte(allocator, 10);
+    return;
+}
+
+fn append_number(text: &var std::string::String, value: i64) -> !void {
+    let allocator = mem::page_allocator();
+    var digits = [24]u8{};
+    var n = 0;
+    var v = value;
+    if v < 0 {
+        try text.append_byte(allocator, 45);
+        v = 0 - v;
+    }
+    while v >= 10 or n == 0 {
+        digits[n] = cast<u8>(48 + v % 10);
+        v = v / 10;
+        n = n + 1;
+        if v == 0 {
+            break;
+        }
+    }
+    if v > 0 {
+        digits[n] = cast<u8>(48 + v);
+        n = n + 1;
+    }
+    var i = n - 1;
+    while i >= 0 {
+        try text.append_byte(allocator, digits[i]);
+        i = i - 1;
+    }
+    return;
+}
+
+fn play_number(text: []u8) -> i64 {
+    var v = 0;
+    for 0..mem::len(text) |i| {
+        if text[i] >= 48 and text[i] <= 57 {
+            v = v * 10 + cast<i64>(text[i]) - 48;
+        }
+    }
+    return v;
+}
+
+// キーの列を「キーを押した」入力の行にする (窓の host が渡すのと同じ番号と Shift)。読めなければ false。
+fn type_keys(text: &var std::string::String, keys: []u8, gap: i64) -> !bool {
+    let length = mem::len(keys);
+    var k = 0;
+    while k < length {
+        var code = 0;
+        var shift = 0;
+        var used = 1;
+        let ch = cast<i64>(keys[k]);
+        if ch == 60 {
+            var end = k + 1;
+            while end < length and keys[end] != 62 {
+                end = end + 1;
+            }
+            if end >= length {
+                return false;
+            }
+            code = named_key(keys[k + 1..end]);
+            if code == 0 {
+                return false;
+            }
+            used = end - k + 1;
+        } else if ch >= 97 and ch <= 122 {
+            code = ch - 32;
+        } else if (ch >= 65 and ch <= 90) {
+            code = ch;
+            shift = 1;
+        } else if ch >= 48 and ch <= 57 {
+            code = ch;
+        } else if ch == 32 {
+            code = key_space();
+        } else if ch >= 33 and ch <= 126 and !(ch >= 37 and ch <= 40) {
+            // 記号は打った文字のまま (US 配列で Shift が要る記号は Shift も)。
+            code = ch;
+            if !is_plain_symbol(ch) {
+                shift = 1;
+            }
+        } else {
+            return false;
+        }
+        try play_line(text, "event", event_key(), code, shift, 0);
+        if gap > 0 {
+            try play_line(text, "frames", gap, -1, -1, -1);
+        }
+        k = k + used;
+    }
+    return true;
+}
+
+// US 配列で Shift なしで打てる記号。
+fn is_plain_symbol(ch: i64) -> bool {
+    if ch == 92 {
+        return true;
+    }
+    let plain = "`-=[];',./";
+    for 0..mem::len(plain) |i| {
+        if cast<i64>(plain[i]) == ch {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn named_key(name: []u8) -> i64 {
+    if mem::equal_bytes(name, "Esc") {
+        return key_escape();
+    }
+    if mem::equal_bytes(name, "CR") or mem::equal_bytes(name, "Enter") {
+        return key_enter();
+    }
+    if mem::equal_bytes(name, "Space") {
+        return key_space();
+    }
+    if mem::equal_bytes(name, "BS") {
+        return key_backspace();
+    }
+    if mem::equal_bytes(name, "Left") {
+        return key_left();
+    }
+    if mem::equal_bytes(name, "Right") {
+        return key_right();
+    }
+    if mem::equal_bytes(name, "Up") {
+        return key_up();
+    }
+    if mem::equal_bytes(name, "Down") {
+        return key_down();
+    }
+    if mem::equal_bytes(name, "lt") {
+        return 60;
+    }
+    return 0;
+}
+
+// at から 1 行読む (空の行と # の行は飛ばす)。
+pub fn play_step(play: &Play, at: i64) -> PlayStep {
+    let all = play.text.as_bytes();
+    let length = play.text.len();
+    var start = at;
+    while start < length {
+        var end = start;
+        while end < length and all[end] != 10 {
+            end = end + 1;
+        }
+        let row = all[start..end];
+        var step = PlayStep { kind: play_end(), a: 0, b: 0, c: 0, d: 0, from: 0, to: 0, next: end + 1 };
+        if play_starts(row, "frames ") {
+            step.kind = play_frames();
+            step.a = play_number(row[7..mem::len(row)]);
+            return step;
+        }
+        if play_starts(row, "event ") {
+            var values = [4]i64{};
+            var n = 0;
+            var v = 0;
+            var digits = false;
+            for 6..mem::len(row) + 1 |i| {
+                if i < mem::len(row) and row[i] >= 48 and row[i] <= 57 {
+                    v = v * 10 + cast<i64>(row[i]) - 48;
+                    digits = true;
+                } else if digits {
+                    if n < 4 {
+                        values[n] = v;
+                    }
+                    n = n + 1;
+                    v = 0;
+                    digits = false;
+                }
+            }
+            step.kind = play_event();
+            step.a = values[0];
+            step.b = values[1];
+            step.c = values[2];
+            step.d = values[3];
+            return step;
+        }
+        if play_starts(row, "shot ") {
+            step.kind = play_shot();
+            step.from = start + 5;
+            step.to = end;
+            return step;
+        }
+        if mem::equal_bytes(row, "text") {
+            step.kind = play_text();
+            return step;
+        }
+        start = end + 1;
+    }
+    return PlayStep { kind: play_end(), a: 0, b: 0, c: 0, d: 0, from: 0, to: 0, next: length };
+}
+
+fn play_starts(row: []u8, prefix: []u8) -> bool {
+    let n = mem::len(prefix);
+    return mem::len(row) >= n and mem::equal_bytes(row[0..n], prefix);
+}
+
+// shot と text の行を行う (frames は始めから進めたフレームの数)。
+pub fn play_show(play: &Play, step: &PlayStep, frame: &Frame, texts: fn(i64) -> []u8, frames: i64, heard: &var PlayHeard, sounds: fn(i64) -> []u8) -> !void {
+    if step.kind == play_shot() {
+        let all = play.text.as_bytes();
+        let path = all[step.from..step.to];
+        if mac_shot(frame, texts, 1280, 720, path) {
+            print(path);
+        } else {
+            print("play: shot に失敗");
+        }
+        return;
+    }
+    try show_text(&frame.overlay, texts, frames);
+    let allocator = mem::page_allocator();
+    var row = std::string::new(allocator);
+    defer row.deinit(allocator);
+    for 0..64 |id| {
+        if heard.count[id] > 0 {
+            if row.len() == 0 {
+                try row.append_bytes(allocator, "♪");
+            }
+            try row.append_byte(allocator, 32);
+            try row.append_bytes(allocator, sounds(id));
+            if heard.count[id] > 1 {
+                try row.append_bytes(allocator, " x");
+                try append_number(&var row, heard.count[id]);
+            }
+            heard.count[id] = 0;
+        }
+    }
+    if row.len() > 0 {
+        let bytes = row.as_bytes();
+        print(bytes);
+    }
+    return;
+}
+
+// 画面の文字を上から (同じ高さなら左から) 出す。座標は舞台の高さを 1000 とした単位。
+fn show_text(it: &Overlay, texts: fn(i64) -> []u8, frames: i64) -> !void {
+    let allocator = mem::page_allocator();
+    var order = [1024]i64{};
+    var n = 0;
+    for 0..it.count |i| {
+        let shown = it.kind[i] == cast<i32>(overlay_text()) and it.alpha[i] > 0 and it.text[i] >= 0;
+        if shown or it.button[i] >= 0 {
+            var at = n;
+            while at > 0 and play_later(it, order[at - 1], i) {
+                order[at] = order[at - 1];
+                at = at - 1;
+            }
+            order[at] = i;
+            n = n + 1;
+        }
+    }
+    var head = std::string::new(allocator);
+    defer head.deinit(allocator);
+    try head.append_bytes(allocator, "-- frame ");
+    try append_number(&var head, frames);
+    try head.append_bytes(allocator, " (");
+    try append_number(&var head, frames / 60);
+    try head.append_bytes(allocator, "s)");
+    let head_bytes = head.as_bytes();
+    print(head_bytes);
+    var buffer = [2048]u8{};
+    for 0..n |k| {
+        let i = order[k];
+        var length = 0;
+        if it.kind[i] == cast<i32>(overlay_text()) {
+            length = fill_text(it, i, texts, &var buffer);
+        }
+        if length == 0 and it.button[i] < 0 {
+            continue;
+        }
+        var row = std::string::new(allocator);
+        defer row.deinit(allocator);
+        try append_number(&var row, cast<i64>(it.y[i]));
+        try row.append_byte(allocator, 32);
+        try append_number(&var row, cast<i64>(it.x[i]));
+        try row.append_byte(allocator, 32);
+        let bytes = buffer.as_bytes();
+        for 0..length |j| {
+            var c = bytes[j];
+            if c == 10 {
+                c = 32;
+            }
+            try row.append_byte(allocator, c);
+        }
+        if it.button[i] >= 0 {
+            try row.append_bytes(allocator, " [button ");
+            try append_number(&var row, cast<i64>(it.button[i]));
+            try row.append_byte(allocator, 93);
+        }
+        let row_bytes = row.as_bytes();
+        print(row_bytes);
+    }
+    return;
+}
+
+// a を b より後に出すか (上から、同じ高さなら左から)。
+fn play_later(it: &Overlay, a: i64, b: i64) -> bool {
+    if it.y[a] != it.y[b] {
+        return it.y[a] > it.y[b];
+    }
+    return it.x[a] > it.x[b];
+}
