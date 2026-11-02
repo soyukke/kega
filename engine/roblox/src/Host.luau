@@ -50,16 +50,38 @@ end
 for k = 0, 25 do
 	KEYS[(Enum.KeyCode :: any)[string.char(65 + k)]] = 65 + k
 end
--- 記号のキー (打った文字の ASCII)。Shift と組むものは US 配列で読む (SHIFTED)。
+-- 記号のキー (打った文字の ASCII)。Shift と組むものは US 配列で読む (SHIFTED)。矢印と重なる 37..40 (% & ' () は渡さない。
 KEYS[Enum.KeyCode.Period] = 46
+KEYS[Enum.KeyCode.Comma] = 44
 KEYS[Enum.KeyCode.Slash] = 47
+KEYS[Enum.KeyCode.Semicolon] = 59
+KEYS[Enum.KeyCode.LeftBracket] = 91
+KEYS[Enum.KeyCode.RightBracket] = 93
+KEYS[Enum.KeyCode.BackSlash] = 92
+KEYS[Enum.KeyCode.Minus] = 45
+KEYS[Enum.KeyCode.Equals] = 61
+KEYS[Enum.KeyCode.Backquote] = 96
 KEYS[Enum.KeyCode.Colon] = 58
 KEYS[Enum.KeyCode.Dollar] = 36
 KEYS[Enum.KeyCode.At] = 64
 local SHIFTED = {
-	[Enum.KeyCode.Semicolon] = 58,
-	[Enum.KeyCode.Four] = 36,
+	[Enum.KeyCode.One] = 33,
 	[Enum.KeyCode.Two] = 64,
+	[Enum.KeyCode.Three] = 35,
+	[Enum.KeyCode.Four] = 36,
+	[Enum.KeyCode.Six] = 94,
+	[Enum.KeyCode.Eight] = 42,
+	[Enum.KeyCode.Minus] = 95,
+	[Enum.KeyCode.Equals] = 43,
+	[Enum.KeyCode.LeftBracket] = 123,
+	[Enum.KeyCode.RightBracket] = 125,
+	[Enum.KeyCode.BackSlash] = 124,
+	[Enum.KeyCode.Semicolon] = 58,
+	[Enum.KeyCode.Quote] = 34,
+	[Enum.KeyCode.Comma] = 60,
+	[Enum.KeyCode.Period] = 62,
+	[Enum.KeyCode.Slash] = 63,
+	[Enum.KeyCode.Backquote] = 126,
 }
 
 local Host = {}

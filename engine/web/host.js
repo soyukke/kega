@@ -350,12 +350,12 @@ export async function start(config) {
     else send(EVENT.pointerDown, x, y);
   });
 
-  // キーの番号 (engine/kizu/engine/input.kizu の key_*)。記号は打った文字から (キー配列によらない)。
-  const SYMBOLS = ".:$@/";
+  // キーの番号 (engine/kizu/engine/input.kizu の key_*)。記号は打った文字の ASCII (キー配列によらない。矢印と重なる 37..40 は除く)。
+  const isSymbol = (c) => c >= 33 && c <= 126 && !/[0-9A-Za-z]/.test(String.fromCharCode(c)) && !(c >= 37 && c <= 40);
   function keyCode(event) {
     const named = { Space: 32, Enter: 13, Escape: 27, Backspace: 8, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40 };
     if (event.code in named) return named[event.code];
-    if (event.key.length === 1 && SYMBOLS.includes(event.key)) return event.key.charCodeAt(0);
+    if (event.key.length === 1 && isSymbol(event.key.charCodeAt(0))) return event.key.charCodeAt(0);
     const letter = /^Key([A-Z])$/.exec(event.code);
     if (letter) return letter[1].charCodeAt(0);
     const digit = /^Digit([0-9])$/.exec(event.code);
