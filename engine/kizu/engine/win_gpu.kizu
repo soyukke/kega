@@ -1,0 +1,697 @@
+// 3D の描画 (Direct3D 11)。Mac の host (mac_gpu.kizu の Metal) と同じ shader を HLSL に写し、同じ見た目に描く。
+// 形・行列・インスタンスの中身 (box_mesh・camera_of・uniforms・instance など) は mac_gpu.kizu のものをそのまま使う。
+// shader は起動の時に D3DCompile (Windows に入っている d3dcompiler_47.dll) で作る。COM の物は vtable の番号で呼ぶ
+// (番号は d3d11.h・dxgi.h の並び)。頂点とインスタンスは StructuredBuffer で渡し、頂点の番号から読む (Metal と同じ)。
+
+import std::math;
+import std::mem;
+
+@link_library("d3d11")
+extern "c" fn D3D11CreateDevice(adapter: usize, driver: u32, software: usize, flags: u32, levels: usize, count: u32, sdk: u32, device: &var WinOut, level: usize, context: &var WinOut) -> i32
+@link_library("d3d11")
+extern "c" fn D3D11CreateDeviceAndSwapChain(adapter: usize, driver: u32, software: usize, flags: u32, levels: usize, count: u32, sdk: u32, desc: usize, swap: &var WinOut, device: &var WinOut, level: usize, context: &var WinOut) -> i32
+@link_library("d3dcompiler_47")
+extern "c" fn D3DCompile(data: usize, size: usize, name: usize, defines: usize, include: usize, entry: ptr<const u8>, target: ptr<const u8>, flags: u32, effect: u32, code: &var WinOut, errors: &var WinOut) -> i32
+
+fn win_shader_source() -> []u8 {
+    return
+        \\struct Inst { float4 c0; float4 c1; float4 c2; float4 s; float4 t; float4 color; float4 p; };
+        \\cbuffer Uni : register(b0) {
+        \\  float4x4 view_proj;
+        \\  float4 eye;
+        \\  float4 sun;
+        \\  float4 front;
+        \\  float4 right;
+        \\  float4 up;
+        \\  float4 lens;
+        \\  float4 lpos[4];
+        \\  float4 lcol[4];
+        \\  float4x4 light;
+        \\};
+        \\// 今描く形の頂点とインスタンスの始まり。
+        \\cbuffer Batch : register(b1) { uint4 batch; };
+        \\// 舞台の左上 (画素)。
+        \\cbuffer Place : register(b2) { float4 origin; };
+        \\StructuredBuffer<float> verts : register(t0);
+        \\StructuredBuffer<Inst> insts : register(t1);
+        \\Texture2D<float> shadow : register(t2);
+        \\Texture2D<float4> layer : register(t3);
+        \\SamplerComparisonState compare : register(s0);
+        \\
+        \\static const float PI = 3.14159265358979;
+        \\struct ShapeOut { float4 pos : SV_Position; float3 world : WORLD; float3 normal : NORMAL; float4 color : COLOR; float material : MATERIAL; float receives : RECEIVES; };
+        \\struct SkyOut { float4 pos : SV_Position; float2 ndc : NDC; };
+        \\
+        \\float3 to_linear(float3 c) { return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4); }
+        \\float3 to_srgb(float3 c) { return c <= 0.0031308 ? c * 12.92 : 1.055 * pow(c, 1.0 / 2.4) - 0.055; }
+        \\
+        \\float3 sky_color(float3 d, float3 sun_dir) {
+        \\  float upward = clamp(d.y, -1.0, 1.0);
+        \\  float3 zenith = float3(0.23, 0.42, 0.72);
+        \\  float3 horizon = float3(0.93, 0.86, 0.76);
+        \\  float3 ground = float3(0.38, 0.36, 0.33);
+        \\  float3 color = upward > 0.0 ? lerp(horizon, zenith, pow(upward, 0.55)) : lerp(horizon, ground, pow(-upward, 0.4));
+        \\  float glow = max(dot(d, sun_dir), 0.0);
+        \\  color += float3(1.0, 0.75, 0.45) * (pow(glow, 8.0) * 0.35 + pow(glow, 600.0) * 2.0);
+        \\  return color;
+        \\}
+        \\
+        \\float3 sky_irradiance(float3 n) {
+        \\  float3 side = float3(0.62, 0.64, 0.68);
+        \\  return n.y >= 0.0 ? lerp(side, float3(0.36, 0.48, 0.72), n.y) : lerp(side, float3(0.47, 0.44, 0.40), -n.y);
+        \\}
+        \\
+        \\float3 fit(float3 v) {
+        \\  float3 a = v * (v + 0.0245786) - 0.000090537;
+        \\  float3 b = v * (0.983729 * v + 0.4329510) + 0.238081;
+        \\  return a / b;
+        \\}
+        \\
+        \\// Metal の float3x3(a, b, c) は列、HLSL は行なので、M * v を mul(v, M) にする。
+        \\float3 aces(float3 c, float exposure) {
+        \\  float3x3 into = float3x3(float3(0.59719, 0.07600, 0.02840), float3(0.35458, 0.90834, 0.13383), float3(0.04823, 0.01566, 0.83777));
+        \\  float3x3 back = float3x3(float3(1.60475, -0.10208, -0.00327), float3(-0.53108, 1.10813, -0.07276), float3(-0.07367, -0.00605, 1.07602));
+        \\  c *= exposure / 0.6;
+        \\  c = mul(fit(mul(c, into)), back);
+        \\  return saturate(c);
+        \\}
+        \\
+        \\float3 env_brdf(float3 spec, float rough, float nv) {
+        \\  const float4 c0 = float4(-1.0, -0.0275, -0.572, 0.022);
+        \\  const float4 c1 = float4(1.0, 0.0425, 1.04, -0.04);
+        \\  float4 r = rough * c0 + c1;
+        \\  float a004 = min(r.x * r.x, exp2(-9.28 * nv)) * r.x + r.y;
+        \\  float2 ab = float2(-1.04, 1.04) * a004 + r.zw;
+        \\  return spec * ab.x + ab.y;
+        \\}
+        \\
+        \\float3 place(Inst it, float3 p) {
+        \\  if (it.p.y > 2.5 && p.y > 0.5) { p = float3(p.x * it.p.z, 0.0, p.z * it.p.z); }
+        \\  return mul(p * it.s.xyz, float3x3(it.c0.xyz, it.c1.xyz, it.c2.xyz)) + it.t.xyz;
+        \\}
+        \\
+        \\ShapeOut shape_vertex(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
+        \\  Inst it = insts[iid + batch.y];
+        \\  uint v = (vid + batch.x) * 6;
+        \\  float3 p = float3(verts[v], verts[v + 1], verts[v + 2]);
+        \\  float3 n = float3(verts[v + 3], verts[v + 4], verts[v + 5]);
+        \\  float3 world = place(it, p);
+        \\  ShapeOut o;
+        \\  o.pos = mul(view_proj, float4(world, 1.0));
+        \\  o.world = world;
+        \\  o.normal = normalize(mul(n / it.s.xyz, float3x3(it.c0.xyz, it.c1.xyz, it.c2.xyz)));
+        \\  o.color = it.color;
+        \\  o.material = it.p.x;
+        \\  o.receives = it.p.w;
+        \\  return o;
+        \\}
+        \\
+        \\float4 shadow_vertex(uint vid : SV_VertexID, uint iid : SV_InstanceID) : SV_Position {
+        \\  Inst it = insts[iid + batch.y];
+        \\  if (it.p.x > 2.5 && it.p.x < 3.5) { return float4(0.0, 0.0, -2.0, 1.0); }
+        \\  uint v = (vid + batch.x) * 6;
+        \\  return mul(light, float4(place(it, float3(verts[v], verts[v + 1], verts[v + 2])), 1.0));
+        \\}
+        \\
+        \\// 太陽の光が届く割合 (0..1)。3x3 の比べた値をならす。
+        \\float sunlit(float3 world, float3 n) {
+        \\  float4 c = mul(light, float4(world + n * 0.03, 1.0));
+        \\  float2 uv = float2(c.x * 0.5 + 0.5, 0.5 - c.y * 0.5);
+        \\  if (uv.x <= 0.0 || uv.x >= 1.0 || uv.y <= 0.0 || uv.y >= 1.0 || c.z >= 1.0) { return 1.0; }
+        \\  float texel = 1.0 / 2048.0;
+        \\  float sum = 0.0;
+        \\  for (int y = -1; y <= 1; y++) {
+        \\    for (int x = -1; x <= 1; x++) {
+        \\      sum += shadow.SampleCmpLevelZero(compare, uv + float2(x, y) * texel, c.z - 0.0004);
+        \\    }
+        \\  }
+        \\  return sum / 9.0;
+        \\}
+        \\
+        \\float4 shape_fragment(ShapeOut i) : SV_Target {
+        \\  float3 albedo = to_linear(i.color.rgb);
+        \\  int material = int(i.material + 0.5);
+        \\  float3 color;
+        \\  if (material == 3) {
+        \\    color = albedo;
+        \\  } else {
+        \\    float rough = 0.6;
+        \\    float metal = 0.0;
+        \\    if (material == 1) { rough = 0.35; metal = 0.85; }
+        \\    if (material == 2) { rough = 0.08; metal = 0.8; }
+        \\    float3 n = normalize(i.normal);
+        \\    float3 v = normalize(eye.xyz - i.world);
+        \\    if (dot(n, v) < 0.0) { n = -n; }
+        \\    float nv = max(dot(n, v), 0.001);
+        \\    float3 diffuse = albedo * (1.0 - metal);
+        \\    float3 spec = lerp((0.04).xxx, albedo, metal);
+        \\    float3 l = sun.xyz;
+        \\    float3 h = normalize(l + v);
+        \\    float nl = saturate(dot(n, l));
+        \\    float nh = saturate(dot(n, h));
+        \\    float vh = saturate(dot(v, h));
+        \\    float a = max(rough * rough, 0.0028);
+        \\    float a2 = a * a;
+        \\    float dd = nh * nh * (a2 - 1.0) + 1.0;
+        \\    float d = a2 / (PI * dd * dd);
+        \\    float gv = nl * sqrt(a2 + (1.0 - a2) * nv * nv);
+        \\    float gl = nv * sqrt(a2 + (1.0 - a2) * nl * nl);
+        \\    float vis = 0.5 / max(gv + gl, 0.000001);
+        \\    float3 f = spec + (1.0 - spec) * pow(1.0 - vh, 5.0);
+        \\    float3 sunlight = to_linear(float3(1.0, 0.878, 0.71)) * 2.8;
+        \\    float lit = i.receives > 0.5 ? sunlit(i.world, n) : 1.0;
+        \\    color = lit * nl * sunlight * (diffuse / PI + f * vis * d);
+        \\    float3 hemi = lerp(to_linear(float3(0.357, 0.29, 0.22)), to_linear(float3(0.769, 0.847, 1.0)), 0.5 + 0.5 * n.y) * 0.55;
+        \\    color += hemi * diffuse / PI;
+        \\    color += sky_irradiance(n) * diffuse;
+        \\    float3 r = reflect(-v, n);
+        \\    float3 seen = lerp(sky_color(r, sun.xyz), sky_irradiance(r), saturate(rough * 0.8));
+        \\    color += seen * env_brdf(spec, rough, nv);
+        \\    for (int k = 0; k < int(lens.z); k++) {
+        \\      float3 lv = lpos[k].xyz - i.world;
+        \\      float dist = length(lv);
+        \\      float3 ld = lv / max(dist, 0.0001);
+        \\      float falloff = 1.0 / max(pow(dist, 1.6), 0.01);
+        \\      if (lcol[k].w > 0.0) { falloff *= pow(saturate(1.0 - pow(dist / lcol[k].w, 4.0)), 2.0); }
+        \\      color += saturate(dot(n, ld)) * lcol[k].rgb * lpos[k].w * 500.0 * falloff * diffuse / PI;
+        \\    }
+        \\  }
+        \\  float depth = dot(i.world - eye.xyz, front.xyz);
+        \\  color = lerp(color, to_linear(float3(0.851, 0.831, 0.8)), smoothstep(140.0, 520.0, depth));
+        \\  return float4(to_srgb(aces(color, lens.w)), 1.0);
+        \\}
+        \\
+        \\SkyOut sky_vertex(uint vid : SV_VertexID) {
+        \\  float2 p = float2(vid == 1 ? 3.0 : -1.0, vid == 2 ? 3.0 : -1.0);
+        \\  SkyOut o;
+        \\  o.pos = float4(p, 1.0, 1.0);
+        \\  o.ndc = p;
+        \\  return o;
+        \\}
+        \\
+        \\float4 sky_fragment(SkyOut i) : SV_Target {
+        \\  float3 d = normalize(front.xyz + i.ndc.x * lens.x * lens.y * right.xyz + i.ndc.y * lens.x * up.xyz);
+        \\  return float4(to_srgb(aces(sky_color(d, sun.xyz), lens.w)), 1.0);
+        \\}
+        \\
+        \\// 重ねる 2D (alpha を掛けてある BGRA) を、舞台の左上から 1 画素ずつ重ねる。
+        \\float4 overlay_fragment(SkyOut i) : SV_Target {
+        \\  int2 p = int2(i.pos.xy - origin.xy);
+        \\  uint w;
+        \\  uint h;
+        \\  layer.GetDimensions(w, h);
+        \\  if (p.x < 0 || p.y < 0 || p.x >= int(w) || p.y >= int(h)) { return float4(0.0, 0.0, 0.0, 0.0); }
+        \\  return layer.Load(int3(p, 0));
+        \\}
+        ;
+}
+
+pub struct WinGpu {
+    pub device: usize,
+    pub context: usize,
+    shape_vs: usize,
+    shape_ps: usize,
+    shadow_vs: usize,
+    sky_vs: usize,
+    sky_ps: usize,
+    overlay_ps: usize,
+    uniform: usize,
+    batch: usize,
+    place: usize,
+    verts: usize,
+    verts_view: usize,
+    instances: usize,
+    instances_view: usize,
+    // 形ごとの頂点の始まりと数 (block, ball, cylinder, ring)。
+    first: [4]i64,
+    count: [4]i64,
+    shadow_view: usize,
+    shadow_target: usize,
+    compare: usize,
+    solid: usize,
+    depth_less: usize,
+    depth_always: usize,
+    blend: usize,
+    depth_target: usize,
+    depth_width: i64,
+    depth_height: i64,
+    layer: usize,
+    layer_view: usize,
+    layer_width: i64,
+    layer_height: i64,
+    pub failed: bool,
+}
+
+// 舞台の場所 (画素、左上から)。
+pub struct WinStage {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+// COM の物の vtable の index 番目の関数。
+fn win_method(object: usize, index: i64) -> ptr<const u8> {
+    // SAFETY: object is a live COM object, whose first word is its vtable.
+    let p = unsafe ptr_from_int<ptr<const usize>>(object);
+    // SAFETY: as above.
+    let table = unsafe p.*;
+    // SAFETY: index is within the interface's vtable (d3d11.h / dxgi.h order).
+    let entry = unsafe ptr_from_int<ptr<const usize>>(table + cast<usize>(index * 8));
+    // SAFETY: as above.
+    let f = unsafe entry.*;
+    // SAFETY: f is the method's address.
+    return unsafe ptr_from_int<ptr<const u8>>(f);
+}
+
+// 整数と番地だけを受け取る method (UINT は下の 32 bit だけが読まれる)。戻り値は HRESULT (void の method では意味が無い)。
+pub fn win_call0(object: usize, index: i64) -> i32 {
+    // SAFETY: the method takes only the object.
+    let f = unsafe cast<extern "c" fn(usize) -> i32>(win_method(object, index));
+    // SAFETY: as above.
+    return unsafe f(object);
+}
+
+pub fn win_call1(object: usize, index: i64, a: usize) -> i32 {
+    // SAFETY: the method takes one integer or address.
+    let f = unsafe cast<extern "c" fn(usize, usize) -> i32>(win_method(object, index));
+    // SAFETY: as above.
+    return unsafe f(object, a);
+}
+
+pub fn win_call2(object: usize, index: i64, a: usize, b: usize) -> i32 {
+    // SAFETY: the method takes two integers or addresses.
+    let f = unsafe cast<extern "c" fn(usize, usize, usize) -> i32>(win_method(object, index));
+    // SAFETY: as above.
+    return unsafe f(object, a, b);
+}
+
+pub fn win_call3(object: usize, index: i64, a: usize, b: usize, c: usize) -> i32 {
+    // SAFETY: the method takes three integers or addresses.
+    let f = unsafe cast<extern "c" fn(usize, usize, usize, usize) -> i32>(win_method(object, index));
+    // SAFETY: as above.
+    return unsafe f(object, a, b, c);
+}
+
+pub fn win_call4(object: usize, index: i64, a: usize, b: usize, c: usize, d: usize) -> i32 {
+    // SAFETY: the method takes four integers or addresses.
+    let f = unsafe cast<extern "c" fn(usize, usize, usize, usize, usize) -> i32>(win_method(object, index));
+    // SAFETY: as above.
+    return unsafe f(object, a, b, c, d);
+}
+
+pub fn win_call5(object: usize, index: i64, a: usize, b: usize, c: usize, d: usize, e: usize) -> i32 {
+    // SAFETY: the method takes five integers or addresses.
+    let f = unsafe cast<extern "c" fn(usize, usize, usize, usize, usize, usize) -> i32>(win_method(object, index));
+    // SAFETY: as above.
+    return unsafe f(object, a, b, c, d, e);
+}
+
+pub fn win_call6(object: usize, index: i64, a: usize, b: usize, c: usize, d: usize, e: usize, f6: usize) -> i32 {
+    // SAFETY: the method takes six integers or addresses.
+    let f = unsafe cast<extern "c" fn(usize, usize, usize, usize, usize, usize, usize) -> i32>(win_method(object, index));
+    // SAFETY: as above.
+    return unsafe f(object, a, b, c, d, e, f6);
+}
+
+// 物を作る method (最後の引数に作った物が返る)。
+pub fn win_make1(object: usize, index: i64, a: usize) -> usize {
+    var made = WinOut { value: 0 };
+    // SAFETY: the method takes one integer or address and the address of the result.
+    let f = unsafe cast<extern "c" fn(usize, usize, &var WinOut) -> i32>(win_method(object, index));
+    // SAFETY: as above.
+    unsafe f(object, a, &var made);
+    return made.value;
+}
+
+pub fn win_make2(object: usize, index: i64, a: usize, b: usize) -> usize {
+    var made = WinOut { value: 0 };
+    // SAFETY: the method takes two integers or addresses and the address of the result.
+    let f = unsafe cast<extern "c" fn(usize, usize, usize, &var WinOut) -> i32>(win_method(object, index));
+    // SAFETY: as above.
+    unsafe f(object, a, b, &var made);
+    return made.value;
+}
+
+pub fn win_make3(object: usize, index: i64, a: usize, b: usize, c: usize) -> usize {
+    var made = WinOut { value: 0 };
+    // SAFETY: the method takes three integers or addresses and the address of the result.
+    let f = unsafe cast<extern "c" fn(usize, usize, usize, usize, &var WinOut) -> i32>(win_method(object, index));
+    // SAFETY: as above.
+    unsafe f(object, a, b, c, &var made);
+    return made.value;
+}
+
+// 番地や大きさを返す method (ID3DBlob の GetBufferPointer・GetBufferSize)。
+fn win_get(object: usize, index: i64) -> usize {
+    // SAFETY: the method takes only the object and returns a pointer-sized value.
+    let f = unsafe cast<extern "c" fn(usize) -> usize>(win_method(object, index));
+    // SAFETY: as above.
+    return unsafe f(object);
+}
+
+pub fn win_release(object: usize) -> void {
+    if object != 0 {
+        win_call0(object, 2);
+    }
+}
+
+pub fn win_address_words(view: []usize) -> usize {
+    // SAFETY: only the address is taken.
+    return unsafe int_from_ptr<usize>(ptr_of(view));
+}
+
+// 描く用意。device と context は D3D11CreateDevice などで作った物。
+pub fn win_open_gpu(device: usize, context: usize) -> WinGpu {
+    var gpu = WinGpu { device: device, context: context, shape_vs: 0, shape_ps: 0, shadow_vs: 0, sky_vs: 0, sky_ps: 0, overlay_ps: 0, uniform: 0, batch: 0, place: 0, verts: 0, verts_view: 0, instances: 0, instances_view: 0, first: [4]i64{}, count: [4]i64{}, shadow_view: 0, shadow_target: 0, compare: 0, solid: 0, depth_less: 0, depth_always: 0, blend: 0, depth_target: 0, depth_width: 0, depth_height: 0, layer: 0, layer_view: 0, layer_width: 0, layer_height: 0, failed: false };
+    if device == 0 or context == 0 {
+        print("win: no Direct3D 11 device");
+        gpu.failed = true;
+        return gpu;
+    }
+    // ID3D11Device の CreateVertexShader 12、CreatePixelShader 15。
+    gpu.shape_vs = win_shader(device, c"shape_vertex", c"vs_5_0", 12);
+    gpu.shadow_vs = win_shader(device, c"shadow_vertex", c"vs_5_0", 12);
+    gpu.sky_vs = win_shader(device, c"sky_vertex", c"vs_5_0", 12);
+    gpu.shape_ps = win_shader(device, c"shape_fragment", c"ps_5_0", 15);
+    gpu.sky_ps = win_shader(device, c"sky_fragment", c"ps_5_0", 15);
+    gpu.overlay_ps = win_shader(device, c"overlay_fragment", c"ps_5_0", 15);
+    if gpu.shape_vs == 0 or gpu.shadow_vs == 0 or gpu.sky_vs == 0 or gpu.shape_ps == 0 or gpu.sky_ps == 0 or gpu.overlay_ps == 0 {
+        print("win: the shaders did not compile");
+        gpu.failed = true;
+        return gpu;
+    }
+    gpu.uniform = win_constants(device, uniform_floats() * 4);
+    gpu.batch = win_constants(device, 16);
+    gpu.place = win_constants(device, 16);
+
+    var v = [12000]f32{};
+    var k = 0;
+    gpu.first[0] = k;
+    k = box_mesh(&var v, k);
+    gpu.count[0] = k - gpu.first[0];
+    gpu.first[1] = k;
+    k = ball_mesh(&var v, k);
+    gpu.count[1] = k - gpu.first[1];
+    gpu.first[2] = k;
+    k = cylinder_mesh(&var v, k);
+    gpu.count[2] = k - gpu.first[2];
+    gpu.first[3] = k;
+    k = ring_mesh(&var v, k);
+    gpu.count[3] = k - gpu.first[3];
+    let all = v.as_slice();
+    gpu.verts = win_structured(device, k * vertex_floats(), 4, win_address_f32(all));
+    gpu.verts_view = win_buffer_view(device, gpu.verts, k * vertex_floats());
+    gpu.instances = win_structured(device, capacity(), instance_floats() * 4, 0);
+    gpu.instances_view = win_buffer_view(device, gpu.instances, capacity());
+
+    // 影の深さの絵 (R32_TYPELESS 39 を、深さ D32_FLOAT 40 として描き、R32_FLOAT 41 として読む)。
+    // BIND_SHADER_RESOURCE 8 | BIND_DEPTH_STENCIL 64。
+    let shadow = win_texture(device, shadow_size(), shadow_size(), 39, 0, 72, 0);
+    var depth_desc = [6]u32{ 40, 3, 0, 0, 0, 0 };
+    let depth_view = depth_desc.as_slice();
+    // CreateDepthStencilView 10 (D3D11_DSV_DIMENSION_TEXTURE2D 3)。
+    gpu.shadow_target = win_make2(device, 10, shadow, win_address_u32(depth_view));
+    var read_desc = [6]u32{ 41, 4, 0, 1, 0, 0 };
+    let read_view = read_desc.as_slice();
+    // CreateShaderResourceView 7 (D3D11_SRV_DIMENSION_TEXTURE2D 4、mip 0 から 1 枚)。
+    gpu.shadow_view = win_make2(device, 7, shadow, win_address_u32(read_view));
+    win_release(shadow);
+    // 比べて読む (COMPARISON_MIN_MAG_LINEAR_MIP_POINT 0x94、CLAMP 3、LESS 2、MaxLOD は FLT_MAX)。
+    var sampler = [13]u32{ 148, 3, 3, 3, 0, 1, 2, 0, 0, 0, 0, 0, 2139095039 };
+    let sampler_view = sampler.as_slice();
+    // CreateSamplerState 23。
+    gpu.compare = win_make1(device, 23, win_address_u32(sampler_view));
+    // 裏も描く (FILL_SOLID 3、CULL_NONE 1、深さで切る)。Metal の既定と同じ。
+    var raster = [10]u32{ 3, 1, 0, 0, 0, 0, 1, 0, 0, 0 };
+    let raster_view = raster.as_slice();
+    // CreateRasterizerState 22。
+    gpu.solid = win_make1(device, 22, win_address_u32(raster_view));
+    gpu.depth_less = win_depth_state(device, 2, true);
+    gpu.depth_always = win_depth_state(device, 8, false);
+    // alpha を掛けてある色を上に重ねる (ONE 2、INV_SRC_ALPHA 6、ADD 1)。
+    var blend = [66]u32{};
+    blend[0] = 0;
+    blend[1] = 0;
+    for 0..8 |t| {
+        let at = 2 + t * 8;
+        blend[at] = 0;
+        blend[at + 1] = 2;
+        blend[at + 2] = 1;
+        blend[at + 3] = 1;
+        blend[at + 4] = 2;
+        blend[at + 5] = 1;
+        blend[at + 6] = 1;
+        blend[at + 7] = 15;
+    }
+    blend[2] = 1;
+    blend[4] = 6;
+    blend[7] = 6;
+    let blend_view = blend.as_slice();
+    // CreateBlendState 20。
+    gpu.blend = win_make1(device, 20, win_address_u32(blend_view));
+    if gpu.verts_view == 0 or gpu.instances_view == 0 or gpu.shadow_target == 0 or gpu.shadow_view == 0 or gpu.compare == 0 or gpu.solid == 0 or gpu.depth_less == 0 or gpu.depth_always == 0 or gpu.blend == 0 {
+        print("win: the Direct3D objects were not made");
+        gpu.failed = true;
+    }
+    return gpu;
+}
+
+// HLSL の entry を target (vs_5_0・ps_5_0) で作り、device の make 番目の method で shader にする。
+fn win_shader(device: usize, entry: ptr<const u8>, target: ptr<const u8>, make: i64) -> usize {
+    let source = win_shader_source();
+    var code = WinOut { value: 0 };
+    var errors = WinOut { value: 0 };
+    // D3DCOMPILE_OPTIMIZATION_LEVEL3 は 1 << 15。
+    // SAFETY: source holds its bytes for the call; the outputs receive blobs.
+    let made = unsafe D3DCompile(unsafe int_from_ptr<usize>(ptr_of(source)), cast<usize>(mem::len(source)), 0, 0, 0, entry, target, 32768, 0, &var code, &var errors);
+    if errors.value != 0 {
+        // ID3DBlob の GetBufferPointer 3、GetBufferSize 4。
+        let at = win_get(errors.value, 3);
+        let size = win_get(errors.value, 4);
+        if made < 0 and size > 0 {
+            // SAFETY: the blob holds size bytes until it is released below.
+            let p = unsafe ptr_from_int<ptr<const u8>>(at);
+            // SAFETY: as above.
+            let text = unsafe view_from_ptr(p, cast<i64>(size) - 1);
+            print(text);
+        }
+        win_release(errors.value);
+    }
+    if made < 0 or code.value == 0 {
+        return 0;
+    }
+    let shader = win_make3(device, make, win_get(code.value, 3), win_get(code.value, 4), 0);
+    win_release(code.value);
+    return shader;
+}
+
+// 定数の buffer (BIND_CONSTANT_BUFFER 4)。
+fn win_constants(device: usize, size: i64) -> usize {
+    var desc = [6]u32{ cast<u32>(size), 0, 4, 0, 0, 0 };
+    let view = desc.as_slice();
+    // CreateBuffer 3。
+    return win_make2(device, 3, win_address_u32(view), 0);
+}
+
+// stride byte の要素 count 個の StructuredBuffer (BIND_SHADER_RESOURCE 8、MISC_BUFFER_STRUCTURED 0x40)。data が 0 で
+// なければ、その中身で始める。
+fn win_structured(device: usize, count: i64, stride: i64, data: usize) -> usize {
+    var desc = [6]u32{ cast<u32>(count * stride), 0, 8, 0, 64, cast<u32>(stride) };
+    let view = desc.as_slice();
+    var initial = [2]usize{ data, 0 };
+    let initial_view = initial.as_slice();
+    var with: usize = 0;
+    if data != 0 {
+        with = win_address_words(initial_view);
+    }
+    return win_make2(device, 3, win_address_u32(view), with);
+}
+
+// buffer の count 個の要素を shader から読む view (D3D11_SRV_DIMENSION_BUFFER 1)。
+fn win_buffer_view(device: usize, buffer: usize, count: i64) -> usize {
+    if buffer == 0 {
+        return 0;
+    }
+    var desc = [6]u32{ 0, 1, 0, cast<u32>(count), 0, 0 };
+    let view = desc.as_slice();
+    return win_make2(device, 7, buffer, win_address_u32(view));
+}
+
+// 2D の絵 (format は DXGI_FORMAT、usage は D3D11_USAGE、bind と access は D3D11_BIND・D3D11_CPU_ACCESS の和)。
+pub fn win_texture(device: usize, width: i64, height: i64, format: u32, usage: u32, bind: u32, access: u32) -> usize {
+    var desc = [11]u32{ cast<u32>(width), cast<u32>(height), 1, 1, format, 1, 0, usage, bind, access, 0 };
+    let view = desc.as_slice();
+    // CreateTexture2D 5。
+    return win_make2(device, 5, win_address_u32(view), 0);
+}
+
+// 深さの比べ方 (LESS 2・ALWAYS 8) と、書くか。stencil は使わない (KEEP 1、ALWAYS 8)。
+fn win_depth_state(device: usize, compare: u32, write: bool) -> usize {
+    var mask: u32 = 0;
+    if write {
+        mask = 1;
+    }
+    var desc = [13]u32{ 1, mask, compare, 0, 65535, 1, 1, 1, 8, 1, 1, 1, 8 };
+    let view = desc.as_slice();
+    // CreateDepthStencilState 21。
+    return win_make1(device, 21, win_address_u32(view));
+}
+
+// 深さの絵を描く先の大きさに合わせる (D32_FLOAT 40、BIND_DEPTH_STENCIL 64)。
+fn win_fit_depth(gpu: &var WinGpu, width: i64, height: i64) -> void {
+    if gpu.depth_target != 0 and gpu.depth_width == width and gpu.depth_height == height {
+        return;
+    }
+    win_release(gpu.depth_target);
+    let texture = win_texture(gpu.device, width, height, 40, 0, 64, 0);
+    gpu.depth_target = win_make2(gpu.device, 10, texture, 0);
+    win_release(texture);
+    gpu.depth_width = width;
+    gpu.depth_height = height;
+}
+
+// 重ねる 2D の画素を GPU へ写す (B8G8R8A8_UNORM 87、BIND_SHADER_RESOURCE 8)。
+fn win_upload_layer(gpu: &var WinGpu, canvas: &WinCanvas) -> void {
+    if gpu.layer == 0 or gpu.layer_width != canvas.width or gpu.layer_height != canvas.height {
+        win_release(gpu.layer_view);
+        win_release(gpu.layer);
+        gpu.layer = win_texture(gpu.device, canvas.width, canvas.height, 87, 0, 8, 0);
+        gpu.layer_view = win_make2(gpu.device, 7, gpu.layer, 0);
+        gpu.layer_width = canvas.width;
+        gpu.layer_height = canvas.height;
+    }
+    // UpdateSubresource 48。
+    win_call6(gpu.context, 48, gpu.layer, 0, 0, canvas.pixels, cast<usize>(canvas.width * 4), 0);
+}
+
+fn win_viewport(context: usize, x: f64, y: f64, width: f64, height: f64) -> void {
+    var viewport = [6]f32{ cast<f32>(x), cast<f32>(y), cast<f32>(width), cast<f32>(height), cast<f32>(0.0), cast<f32>(1.0) };
+    let view = viewport.as_slice();
+    // RSSetViewports 44。
+    win_call2(context, 44, 1, win_address_f32(view));
+}
+
+fn win_clear_depth(context: usize, target: usize) -> void {
+    // ClearDepthStencilView 53 (D3D11_CLEAR_DEPTH 1、深さ 1)。
+    // SAFETY: the method takes the view, the flags, a FLOAT and a UINT8.
+    let f = unsafe cast<extern "c" fn(usize, usize, usize, f32, usize) -> i32>(win_method(context, 53));
+    // SAFETY: as above.
+    unsafe f(context, target, 1, cast<f32>(1.0), 0);
+}
+
+fn win_set_batch(gpu: &WinGpu, first: i64, start: i64) -> void {
+    var batch = [4]u32{ cast<u32>(first), cast<u32>(start), 0, 0 };
+    let view = batch.as_slice();
+    win_call6(gpu.context, 48, gpu.batch, 0, 0, win_address_u32(view), 0, 0);
+}
+
+// 描く先 (target: 描く先の view、width x height 画素) の、舞台の場所に scene を描き、canvas (舞台の大きさの重ねる 2D) を
+// 重ねる。外は黒。
+pub fn win_draw_scene(gpu: &var WinGpu, scene: &Scene, canvas: &WinCanvas, target: usize, width: i64, height: i64, stage: &WinStage) -> void {
+    let c = gpu.context;
+    win_fit_depth(gpu, width, height);
+    var uni = [88]f32{};
+    let camera = camera_of(scene, stage.width / math::max<f64>(stage.height, 1.0));
+    uniforms(scene, &camera, &var uni);
+    let uniform_view = uni.as_slice();
+    win_call6(c, 48, gpu.uniform, 0, 0, win_address_f32(uniform_view), 0, 0);
+
+    // 形を種類ごとにまとめてインスタンスにする。
+    var data = [28672]f32{};
+    var starts = [4]i64{};
+    var counts = [4]i64{};
+    var k = 0;
+    for 0..4 |shape| {
+        starts[shape] = k;
+        for 0..scene.count |i| {
+            if cast<i64>(scene.shape[i]) == shape and k < capacity() {
+                instance(scene, i, &var data, k);
+                k = k + 1;
+            }
+        }
+        counts[shape] = k - starts[shape];
+    }
+    let data_view = data.as_slice();
+    win_call6(c, 48, gpu.instances, 0, 0, win_address_f32(data_view), 0, 0);
+
+    var nothing = [1]usize{ 0 };
+    let nothing_view = nothing.as_slice();
+    var buffers = [3]usize{ gpu.uniform, gpu.batch, gpu.place };
+    let buffers_view = buffers.as_slice();
+    var reads = [2]usize{ gpu.verts_view, gpu.instances_view };
+    let reads_view = reads.as_slice();
+    // 影: 太陽から見た深さだけを描く。前のフレームで読んだ影の絵を外してから描く先にする。
+    // PSSetShaderResources 8、OMSetRenderTargets 33。
+    win_call3(c, 8, 2, 1, win_address_words(nothing_view));
+    win_call3(c, 33, 0, 0, gpu.shadow_target);
+    win_clear_depth(c, gpu.shadow_target);
+    win_viewport(c, 0.0, 0.0, cast<f64>(shadow_size()), cast<f64>(shadow_size()));
+    // RSSetState 43、IASetPrimitiveTopology 24 (TRIANGLELIST 4)、IASetInputLayout 17。
+    win_call1(c, 43, gpu.solid);
+    win_call1(c, 24, 4);
+    win_call1(c, 17, 0);
+    // VSSetConstantBuffers 7、PSSetConstantBuffers 16、VSSetShaderResources 25。
+    win_call3(c, 7, 0, 3, win_address_words(buffers_view));
+    win_call3(c, 16, 0, 3, win_address_words(buffers_view));
+    win_call3(c, 25, 0, 2, win_address_words(reads_view));
+    // VSSetShader 11、PSSetShader 9、OMSetDepthStencilState 36、OMSetBlendState 35。
+    win_call3(c, 11, gpu.shadow_vs, 0, 0);
+    win_call3(c, 9, 0, 0, 0);
+    win_call2(c, 36, gpu.depth_less, 0);
+    win_call3(c, 35, 0, 0, 4294967295);
+    for 0..4 |shape| {
+        if counts[shape] > 0 {
+            win_set_batch(gpu, gpu.first[shape], starts[shape]);
+            // DrawInstanced 21。
+            win_call4(c, 21, cast<usize>(gpu.count[shape]), cast<usize>(counts[shape]), 0, 0);
+        }
+    }
+
+    var targets = [1]usize{ target };
+    let targets_view = targets.as_slice();
+    win_call3(c, 33, 1, win_address_words(targets_view), gpu.depth_target);
+    var black = [4]f32{ cast<f32>(0.0), cast<f32>(0.0), cast<f32>(0.0), cast<f32>(1.0) };
+    let black_view = black.as_slice();
+    // ClearRenderTargetView 50。
+    win_call2(c, 50, target, win_address_f32(black_view));
+    win_clear_depth(c, gpu.depth_target);
+    win_viewport(c, stage.x, stage.y, stage.width, stage.height);
+
+    win_call3(c, 11, gpu.sky_vs, 0, 0);
+    win_call3(c, 9, gpu.sky_ps, 0, 0);
+    win_call2(c, 36, gpu.depth_always, 0);
+    // Draw 13。
+    win_call2(c, 13, 3, 0);
+
+    var shadow_reads = [1]usize{ gpu.shadow_view };
+    let shadow_reads_view = shadow_reads.as_slice();
+    var samplers = [1]usize{ gpu.compare };
+    let samplers_view = samplers.as_slice();
+    win_call3(c, 11, gpu.shape_vs, 0, 0);
+    win_call3(c, 9, gpu.shape_ps, 0, 0);
+    win_call3(c, 8, 2, 1, win_address_words(shadow_reads_view));
+    // PSSetSamplers 10。
+    win_call3(c, 10, 0, 1, win_address_words(samplers_view));
+    win_call2(c, 36, gpu.depth_less, 0);
+    for 0..4 |shape| {
+        if counts[shape] > 0 {
+            win_set_batch(gpu, gpu.first[shape], starts[shape]);
+            win_call4(c, 21, cast<usize>(gpu.count[shape]), cast<usize>(counts[shape]), 0, 0);
+        }
+    }
+
+    win_upload_layer(gpu, canvas);
+    var origin = [4]f32{ cast<f32>(stage.x), cast<f32>(stage.y), cast<f32>(0.0), cast<f32>(0.0) };
+    let origin_view = origin.as_slice();
+    win_call6(c, 48, gpu.place, 0, 0, win_address_f32(origin_view), 0, 0);
+    var layers = [1]usize{ gpu.layer_view };
+    let layers_view = layers.as_slice();
+    win_call3(c, 8, 3, 1, win_address_words(layers_view));
+    win_call3(c, 11, gpu.sky_vs, 0, 0);
+    win_call3(c, 9, gpu.overlay_ps, 0, 0);
+    win_call2(c, 36, gpu.depth_always, 0);
+    win_call3(c, 35, gpu.blend, 0, 4294967295);
+    win_call2(c, 13, 3, 0);
+    win_call3(c, 35, 0, 0, 4294967295);
+}

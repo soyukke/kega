@@ -1,0 +1,748 @@
+// 画面に重ねる 2D (overlay.kizu の Overlay) を GDI+ (Windows に入っている gdiplus.dll の flat API) で描く。手順は Mac の
+// host (mac_overlay.kizu) と同じで、色は sRGB のまま重ねる。描く先は自分で取った BGRA の画素 (alpha は掛けてある) で、
+// GPU へはフレームごとに写す。文字は形 (path) にして塗るので、回しても縁取りしても同じ形になる。書体は游ゴシック
+// (Yu Gothic) の Bold (無ければ Meiryo の Bold) を、同じ色の縁で太らせて Mac の Hiragino Sans W9 に近づける (UI 用の
+// Yu Gothic UI は仮名の幅が狭く、Mac より文が短くなる)。ゲームが書体を同梱していれば win_canvas_font で替える (そのままの太さで描く)。
+// 文言を埋める手順 (fill_text) は Mac と同じものを使う。
+
+import std::math;
+import std::mem;
+
+extern "c" struct WinGdiplusInput {
+    version: u32,
+    callback: usize,
+    no_thread: i32,
+    no_codecs: i32,
+}
+
+@link_library("kernel32")
+extern "c" fn VirtualAlloc(at: usize, size: usize, kind: u32, protect: u32) -> usize
+@link_library("kernel32")
+extern "c" fn VirtualFree(at: usize, size: usize, kind: u32) -> i32
+@link_library("gdiplus")
+extern "c" fn GdiplusStartup(token: &var WinOut, input: &WinGdiplusInput, output: usize) -> i32
+@link_library("gdiplus")
+extern "c" fn GdipCreateBitmapFromScan0(width: i32, height: i32, stride: i32, format: i32, scan0: usize, bitmap: &var WinOut) -> i32
+@link_library("gdiplus")
+extern "c" fn GdipGetImageGraphicsContext(image: usize, graphics: &var WinOut) -> i32
+@link_library("gdiplus")
+extern "c" fn GdipDeleteGraphics(graphics: usize) -> i32
+@link_library("gdiplus")
+extern "c" fn GdipDisposeImage(image: usize) -> i32
+@link_library("gdiplus")
+extern "c" fn GdipSetSmoothingMode(graphics: usize, mode: i32) -> i32
+@link_library("gdiplus")
+extern "c" fn GdipSetPixelOffsetMode(graphics: usize, mode: i32) -> i32
+@link_library("gdiplus")
+extern "c" fn GdipSetTextRenderingHint(graphics: usize, hint: i32) -> i32
+@link_library("gdiplus")
+extern "c" fn GdipGraphicsClear(graphics: usize, color: u32) -> i32
+@link_library("gdiplus")
+extern "c" fn GdipFlush(graphics: usize, intention: i32) -> i32
+@link_library("gdiplus")
+extern "c" fn GdipSaveGraphics(graphics: usize, state: &var WinOut) -> i32
+@link_library("gdiplus")
+extern "c" fn GdipRestoreGraphics(graphics: usize, state: usize) -> i32
+@link_library("gdiplus")
+extern "c" fn GdipTranslateWorldTransform(graphics: usize, x: f32, y: f32, order: i32) -> i32
+@link_library("gdiplus")
+extern "c" fn GdipRotateWorldTransform(graphics: usize, degrees: f32, order: i32) -> i32
+@link_library("gdiplus")
+extern "c" fn GdipCreateSolidFill(color: u32, brush: &var WinOut) -> i32
+@link_library("gdiplus")
+extern "c" fn GdipCreateLineBrush(from: usize, to: usize, color0: u32, color1: u32, wrap: i32, brush: &var WinOut) -> i32
+@link_library("gdiplus")
+extern "c" fn GdipCreatePathGradientFromPath(path: usize, brush: &var WinOut) -> i32
+@link_library("gdiplus")
+extern "c" fn GdipSetPathGradientPresetBlend(brush: usize, colors: usize, positions: usize, count: i32) -> i32
+@link_library("gdiplus")
+extern "c" fn GdipDeleteBrush(brush: usize) -> i32
+@link_library("gdiplus")
+extern "c" fn GdipCreatePen1(color: u32, width: f32, unit: i32, pen: &var WinOut) -> i32
+@link_library("gdiplus")
+extern "c" fn GdipSetPenLineCap197819(pen: usize, start: i32, end: i32, dash: i32) -> i32
+@link_library("gdiplus")
+extern "c" fn GdipSetPenLineJoin(pen: usize, join: i32) -> i32
+@link_library("gdiplus")
+extern "c" fn GdipSetPenDashArray(pen: usize, dashes: usize, count: i32) -> i32
+@link_library("gdiplus")
+extern "c" fn GdipDeletePen(pen: usize) -> i32
+@link_library("gdiplus")
+extern "c" fn GdipCreatePath(fill: i32, path: &var WinOut) -> i32
+@link_library("gdiplus")
+extern "c" fn GdipAddPathRectangle(path: usize, x: f32, y: f32, width: f32, height: f32) -> i32
+@link_library("gdiplus")
+extern "c" fn GdipAddPathArc(path: usize, x: f32, y: f32, width: f32, height: f32, start: f32, sweep: f32) -> i32
+@link_library("gdiplus")
+extern "c" fn GdipAddPathEllipse(path: usize, x: f32, y: f32, width: f32, height: f32) -> i32
+@link_library("gdiplus")
+extern "c" fn GdipAddPathPolygon(path: usize, points: usize, count: i32) -> i32
+@link_library("gdiplus")
+extern "c" fn GdipAddPathLine(path: usize, x0: f32, y0: f32, x1: f32, y1: f32) -> i32
+@link_library("gdiplus")
+extern "c" fn GdipAddPathString(path: usize, text: usize, length: i32, family: usize, style: i32, size: f32, layout: usize, format: usize) -> i32
+@link_library("gdiplus")
+extern "c" fn GdipClosePathFigure(path: usize) -> i32
+@link_library("gdiplus")
+extern "c" fn GdipDeletePath(path: usize) -> i32
+@link_library("gdiplus")
+extern "c" fn GdipDrawImageRectI(graphics: usize, image: usize, x: i32, y: i32, width: i32, height: i32) -> i32
+@link_library("gdiplus")
+extern "c" fn GdipFillPath(graphics: usize, brush: usize, path: usize) -> i32
+@link_library("gdiplus")
+extern "c" fn GdipDrawPath(graphics: usize, pen: usize, path: usize) -> i32
+@link_library("gdiplus")
+extern "c" fn GdipFillRectangle(graphics: usize, brush: usize, x: f32, y: f32, width: f32, height: f32) -> i32
+@link_library("gdiplus")
+extern "c" fn GdipCreateFontFamilyFromName(name: usize, collection: usize, family: &var WinOut) -> i32
+@link_library("gdiplus")
+extern "c" fn GdipCreateFont(family: usize, size: f32, style: i32, unit: i32, font: &var WinOut) -> i32
+@link_library("gdiplus")
+extern "c" fn GdipDeleteFont(font: usize) -> i32
+@link_library("gdiplus")
+extern "c" fn GdipGetCellAscent(family: usize, style: i32, ascent: &var WinOut) -> i32
+@link_library("gdiplus")
+extern "c" fn GdipGetEmHeight(family: usize, style: i32, height: &var WinOut) -> i32
+@link_library("gdiplus")
+extern "c" fn GdipGetCellDescent(family: usize, style: i32, descent: &var WinOut) -> i32
+@link_library("gdiplus")
+extern "c" fn GdipNewPrivateFontCollection(collection: &var WinOut) -> i32
+@link_library("gdiplus")
+extern "c" fn GdipPrivateAddFontFile(collection: usize, path: usize) -> i32
+@link_library("gdiplus")
+extern "c" fn GdipStringFormatGetGenericTypographic(format: &var WinOut) -> i32
+@link_library("gdiplus")
+extern "c" fn GdipCloneStringFormat(format: usize, language: i32, clone: &var WinOut) -> i32
+@link_library("gdiplus")
+extern "c" fn GdipGetStringFormatFlags(format: usize, flags: &var WinOut) -> i32
+@link_library("gdiplus")
+extern "c" fn GdipSetStringFormatFlags(format: usize, flags: i32) -> i32
+@link_library("gdiplus")
+extern "c" fn GdipMeasureString(graphics: usize, text: usize, length: i32, font: usize, layout: usize, format: usize, bounds: usize, fitted: usize, lines: usize) -> i32
+
+// 呼び出しで返ってくる物 (作った物の handle など)。
+pub extern "c" struct WinOut {
+    value: usize,
+}
+
+// 重ねる 2D の描く先 (舞台の大きさの BGRA、alpha は掛けてある)。
+pub struct WinCanvas {
+    pub pixels: usize,
+    pub width: i64,
+    pub height: i64,
+    bitmap: usize,
+    graphics: usize,
+    // 書体と、行の頭の余白を除いて測る文字の並べ方。
+    family: usize,
+    format: usize,
+    // 書体の上の高さと、行の真ん中から基準線までの長さ (文字の大きさに対する割合)、文字の太さ、太らせる縁の太さ。
+    ascent: f64,
+    middle: f64,
+    style: i32,
+    embolden: f64,
+    // 周りの暗がり (shade) を描いておいた絵。円の色の並びを毎フレーム塗ると遅いので、大きさと濃さが同じ間は使い回す。
+    shade: WinShade,
+}
+
+struct WinShade {
+    pixels: usize,
+    bitmap: usize,
+    graphics: usize,
+    width: i64,
+    height: i64,
+    alpha: i32,
+}
+
+fn win_bold() -> i32 {
+    return 1;
+}
+
+pub fn new_win_canvas() -> WinCanvas {
+    var token = WinOut { value: 0 };
+    let input = WinGdiplusInput { version: 1, callback: 0, no_thread: 0, no_codecs: 0 };
+    // SAFETY: input is a GdiplusStartupInput; the output may be null when the background thread is kept.
+    unsafe GdiplusStartup(&var token, &input, 0);
+    var family = win_family("Yu Gothic");
+    if family.value == 0 {
+        family = win_family("Meiryo");
+    }
+    if family.value == 0 {
+        family = win_family("Segoe UI");
+    }
+    var typographic = WinOut { value: 0 };
+    // SAFETY: returns a shared format that is only cloned.
+    unsafe GdipStringFormatGetGenericTypographic(&var typographic);
+    var format = WinOut { value: 0 };
+    // SAFETY: typographic is a valid format.
+    unsafe GdipCloneStringFormat(typographic.value, 0, &var format);
+    var flags = WinOut { value: 0 };
+    // SAFETY: format is a valid format.
+    unsafe GdipGetStringFormatFlags(format.value, &var flags);
+    // 行の終わりの空白も幅に入れる (StringFormatFlagsMeasureTrailingSpaces は 0x800)。CoreText と同じ。
+    // SAFETY: as above.
+    unsafe GdipSetStringFormatFlags(format.value, cast<i32>(cast<i64>(flags.value % 4294967296) | 2048));
+    var ascent = WinOut { value: 0 };
+    var em = WinOut { value: 0 };
+    // SAFETY: family is a valid family (or 0, which fails and leaves the outputs 0).
+    unsafe GdipGetCellAscent(family.value, win_bold(), &var ascent);
+    // SAFETY: as above.
+    unsafe GdipGetEmHeight(family.value, win_bold(), &var em);
+    var share = 0.9;
+    if em.value % 65536 > 0 {
+        share = cast<f64>(ascent.value % 65536) / cast<f64>(em.value % 65536);
+    }
+    return WinCanvas { pixels: 0, width: 0, height: 0, bitmap: 0, graphics: 0, family: family.value, format: format.value, ascent: share, middle: 0.38, style: win_bold(), embolden: 0.06, shade: WinShade { pixels: 0, bitmap: 0, graphics: 0, width: 0, height: 0, alpha: -1 } };
+}
+
+// ゲームが同梱する書体で描く (exe の隣の fonts か font.dir から読む)。読めなければ既定の書体のまま。
+pub fn win_canvas_font(canvas: &var WinCanvas, font: &GameFont) -> void {
+    if mem::len(font.file) == 0 {
+        return;
+    }
+    var collection = WinOut { value: 0 };
+    // SAFETY: collection receives the new object; it stays alive as long as the family is used.
+    unsafe GdipNewPrivateFontCollection(&var collection);
+    if collection.value == 0 {
+        return;
+    }
+    var exe = [1024]u16{};
+    let exe_view = exe.as_mut_slice();
+    // SAFETY: exe has room for 1024 UTF-16 units.
+    let length = cast<i64>(unsafe GetModuleFileNameW(0, win_mut_address_u16(exe_view), 1024));
+    var cut = 0;
+    for 0..length |k| {
+        if exe[k] == 92 {
+            cut = k + 1;
+        }
+    }
+    var at = win_append(&var exe, cut, "fonts");
+    exe[at] = 92;
+    at = win_append(&var exe, at + 1, font.file);
+    let exe_path = exe.as_slice();
+    // SAFETY: the path is NUL-terminated UTF-16 that outlives the call.
+    unsafe GdipPrivateAddFontFile(collection.value, win_address_u16(exe_path));
+    var near = [1024]u16{};
+    var end = win_append(&var near, 0, font.dir);
+    end = win_append(&var near, end, "/");
+    win_append(&var near, end, font.file);
+    let near_path = near.as_slice();
+    // SAFETY: as above.
+    unsafe GdipPrivateAddFontFile(collection.value, win_address_u16(near_path));
+    var family = WinOut { value: 0 };
+    let name = wide(font.family);
+    // SAFETY: name is NUL-terminated UTF-16 that outlives the call.
+    unsafe GdipCreateFontFamilyFromName(wide_address(&name), collection.value, &var family);
+    if family.value == 0 {
+        print("win: 同梱の書体が無い");
+        return;
+    }
+    var ascent = WinOut { value: 0 };
+    var descent = WinOut { value: 0 };
+    var em = WinOut { value: 0 };
+    // SAFETY: family is a valid family; the outputs live for the calls.
+    unsafe GdipGetCellAscent(family.value, 0, &var ascent);
+    // SAFETY: as above.
+    unsafe GdipGetCellDescent(family.value, 0, &var descent);
+    // SAFETY: as above.
+    unsafe GdipGetEmHeight(family.value, 0, &var em);
+    let units = cast<f64>(em.value % 65536);
+    if units > 0.0 {
+        canvas.ascent = cast<f64>(ascent.value % 65536) / units;
+        // canvas の textBaseline "middle" と同じ (Mac も同じ計算)。
+        canvas.middle = cast<f64>((ascent.value % 65536) - (descent.value % 65536)) / units / 2.0;
+    }
+    canvas.family = family.value;
+    canvas.style = 0;
+    canvas.embolden = 0.0;
+}
+
+// 名前の書体 (無ければ 0)。
+fn win_family(name: []u8) -> WinOut {
+    var family = WinOut { value: 0 };
+    let text = wide(name);
+    // SAFETY: text is NUL-terminated UTF-16 that outlives the call.
+    unsafe GdipCreateFontFamilyFromName(wide_address(&text), 0, &var family);
+    return family;
+}
+
+// 大きさを合わせて、透明にする。
+pub fn win_clear_canvas(canvas: &var WinCanvas, width: i64, height: i64) -> void {
+    if canvas.graphics == 0 or canvas.width != width or canvas.height != height {
+        win_drop_surface(canvas.pixels, canvas.bitmap, canvas.graphics);
+        let surface = win_surface(width, height);
+        canvas.pixels = surface.pixels;
+        canvas.bitmap = surface.bitmap;
+        canvas.graphics = surface.graphics;
+        canvas.width = width;
+        canvas.height = height;
+    }
+    // SAFETY: graphics is valid.
+    unsafe GdipGraphicsClear(canvas.graphics, 0);
+}
+
+// 自分で取った画素 (BGRA、alpha を掛けてある) と、それに描く GDI+ の bitmap と graphics。
+struct WinSurface {
+    pixels: usize,
+    bitmap: usize,
+    graphics: usize,
+}
+
+fn win_surface(width: i64, height: i64) -> WinSurface {
+    // MEM_COMMIT | MEM_RESERVE、PAGE_READWRITE。
+    // SAFETY: plain call; returns zeroed memory or 0.
+    let pixels = unsafe VirtualAlloc(0, cast<usize>(width * height * 4), 12288, 4);
+    var bitmap = WinOut { value: 0 };
+    // PixelFormat32bppPARGB。
+    // SAFETY: pixels holds width * height * 4 bytes and outlives the bitmap.
+    unsafe GdipCreateBitmapFromScan0(cast<i32>(width), cast<i32>(height), cast<i32>(width * 4), 925707, pixels, &var bitmap);
+    var graphics = WinOut { value: 0 };
+    // SAFETY: bitmap is valid.
+    unsafe GdipGetImageGraphicsContext(bitmap.value, &var graphics);
+    // 縁をなめらかに (SmoothingModeAntiAlias 4)。座標は canvas と同じく画素の角 (PixelOffsetModeHalf 4)。
+    // SAFETY: graphics is valid.
+    unsafe GdipSetSmoothingMode(graphics.value, 4);
+    // SAFETY: as above.
+    unsafe GdipSetPixelOffsetMode(graphics.value, 4);
+    // 幅は画素に合わせずに測る (TextRenderingHintAntiAlias 4)。
+    // SAFETY: as above.
+    unsafe GdipSetTextRenderingHint(graphics.value, 4);
+    return WinSurface { pixels: pixels, bitmap: bitmap.value, graphics: graphics.value };
+}
+
+fn win_drop_surface(pixels: usize, bitmap: usize, graphics: usize) -> void {
+    if graphics == 0 {
+        return;
+    }
+    // SAFETY: both came from GDI+ and are dropped before the pixels they draw into.
+    unsafe GdipDeleteGraphics(graphics);
+    // SAFETY: as above.
+    unsafe GdipDisposeImage(bitmap);
+    // MEM_RELEASE は 0x8000。
+    // SAFETY: pixels came from VirtualAlloc.
+    unsafe VirtualFree(pixels, 0, 32768);
+}
+
+// 色 (0xRRGGBB) と不透明度 (0..1) を GDI+ の ARGB に。
+fn win_argb(color: u32, alpha: f64) -> u32 {
+    let a = cast<i64>(math::round<f64>(math::min<f64>(math::max<f64>(alpha, 0.0), 1.0) * 255.0));
+    return cast<u32>(a * 16777216 + cast<i64>(color) % 16777216);
+}
+
+fn win_brush(color: u32, alpha: f64) -> usize {
+    var brush = WinOut { value: 0 };
+    // SAFETY: plain call.
+    unsafe GdipCreateSolidFill(win_argb(color, alpha), &var brush);
+    return brush.value;
+}
+
+fn win_drop_brush(brush: usize) -> void {
+    // SAFETY: brush came from GDI+.
+    unsafe GdipDeleteBrush(brush);
+}
+
+// 太さ width の筆 (cap: LineCapFlat 0・LineCapRound 2、join: LineJoinMiter 0・LineJoinRound 2)。
+fn win_pen(color: u32, alpha: f64, width: f64, cap: i32, join: i32) -> usize {
+    var pen = WinOut { value: 0 };
+    // UnitWorld は 0。
+    // SAFETY: plain call.
+    unsafe GdipCreatePen1(win_argb(color, alpha), cast<f32>(width), 0, &var pen);
+    // SAFETY: pen is valid.
+    unsafe GdipSetPenLineCap197819(pen.value, cap, cap, cap);
+    // SAFETY: as above.
+    unsafe GdipSetPenLineJoin(pen.value, join);
+    return pen.value;
+}
+
+fn win_drop_pen(pen: usize) -> void {
+    // SAFETY: pen came from GDI+.
+    unsafe GdipDeletePen(pen);
+}
+
+// 破線 (Mac と同じく dash と dash * 0.8 の繰り返し。GDI+ は筆の太さを 1 とした長さで受け取る)。
+fn win_dash(pen: usize, dash: f64, width: f64) -> void {
+    let unit = math::max<f64>(width, 0.001);
+    var lengths = [2]f32{ cast<f32>(dash / unit), cast<f32>(dash * 0.8 / unit) };
+    let view = lengths.as_slice();
+    // SAFETY: lengths holds 2 values for the call.
+    unsafe GdipSetPenDashArray(pen, win_address_f32(view), 2);
+}
+
+fn win_new_path() -> usize {
+    var path = WinOut { value: 0 };
+    // FillModeAlternate は 0。
+    // SAFETY: plain call.
+    unsafe GdipCreatePath(0, &var path);
+    return path.value;
+}
+
+fn win_drop_path(path: usize) -> void {
+    // SAFETY: path came from GDI+.
+    unsafe GdipDeletePath(path);
+}
+
+fn win_fill(g: usize, brush: usize, path: usize) -> void {
+    // SAFETY: all three are valid GDI+ objects.
+    unsafe GdipFillPath(g, brush, path);
+}
+
+fn win_stroke(g: usize, pen: usize, path: usize) -> void {
+    // SAFETY: all three are valid GDI+ objects.
+    unsafe GdipDrawPath(g, pen, path);
+}
+
+fn win_move(g: usize, x: f64, y: f64) -> void {
+    // MatrixOrderPrepend は 0 (canvas の translate と同じ)。
+    // SAFETY: g is valid.
+    unsafe GdipTranslateWorldTransform(g, cast<f32>(x), cast<f32>(y), 0);
+}
+
+// 回す (mrad)。
+fn win_turn(g: usize, rot: i32) -> void {
+    if rot != 0 {
+        // SAFETY: g is valid.
+        unsafe GdipRotateWorldTransform(g, cast<f32>(cast<f64>(rot) / 1000.0 * 180.0 / 3.141592653589793), 0);
+    }
+}
+
+pub fn win_address_f32(view: []f32) -> usize {
+    // SAFETY: only the address is taken.
+    return unsafe int_from_ptr<usize>(ptr_of(view));
+}
+
+// overlay を出した順に描く。texts は文言の番号から文 (プレイヤーの言語)。
+pub fn win_paint_overlay(canvas: &var WinCanvas, overlay: &Overlay, texts: fn(i64) -> []u8) -> void {
+    let g = canvas.graphics;
+    let s = cast<f64>(canvas.height) / 1000.0;
+    for 0..overlay.count |i| {
+        if overlay.alpha[i] > 0 or overlay.alpha2[i] > 0 {
+            var state = WinOut { value: 0 };
+            // SAFETY: g is valid; every save is restored below.
+            unsafe GdipSaveGraphics(g, &var state);
+            let kind = overlay.kind[i];
+            if kind == 1 {
+                win_draw_rect(g, overlay, i, s);
+            } else if kind == 2 {
+                win_draw_line(g, overlay, i, s);
+            } else if kind == 3 {
+                win_draw_arrow(g, overlay, i, s);
+            } else if kind == 4 {
+                win_draw_text(canvas, overlay, i, s, texts);
+            } else if kind == 5 {
+                win_fit_shade(canvas, overlay.alpha[i]);
+                // SAFETY: g and the shade's bitmap are valid; the bitmap is as large as the canvas.
+                unsafe GdipDrawImageRectI(g, canvas.shade.bitmap, 0, 0, cast<i32>(canvas.width), cast<i32>(canvas.height));
+            }
+            // SAFETY: pairs with the save above.
+            unsafe GdipRestoreGraphics(g, state.value);
+        }
+    }
+    // 描き終えた画素を読めるようにする (FlushIntentionSync 1)。
+    // SAFETY: g is valid.
+    unsafe GdipFlush(g, 1);
+}
+
+// 中心が原点の四角 (角の丸み radius) の形。
+fn win_box_path(w: f64, h: f64, radius: f64) -> usize {
+    let path = win_new_path();
+    let x = cast<f32>(-w / 2.0);
+    let y = cast<f32>(-h / 2.0);
+    if radius > 0.0 {
+        let d = cast<f32>(radius * 2.0);
+        let right = cast<f32>(w / 2.0 - radius * 2.0);
+        let bottom = cast<f32>(h / 2.0 - radius * 2.0);
+        // SAFETY: path is valid.
+        unsafe GdipAddPathArc(path, x, y, d, d, cast<f32>(180.0), cast<f32>(90.0));
+        // SAFETY: as above.
+        unsafe GdipAddPathArc(path, right, y, d, d, cast<f32>(270.0), cast<f32>(90.0));
+        // SAFETY: as above.
+        unsafe GdipAddPathArc(path, right, bottom, d, d, cast<f32>(0.0), cast<f32>(90.0));
+        // SAFETY: as above.
+        unsafe GdipAddPathArc(path, x, bottom, d, d, cast<f32>(90.0), cast<f32>(90.0));
+        // SAFETY: as above.
+        unsafe GdipClosePathFigure(path);
+    } else {
+        // SAFETY: path is valid.
+        unsafe GdipAddPathRectangle(path, x, y, cast<f32>(w), cast<f32>(h));
+    }
+    return path;
+}
+
+fn win_draw_rect(g: usize, it: &Overlay, i: i64, s: f64) -> void {
+    let w = cast<f64>(it.w[i]) * s;
+    let h = cast<f64>(it.h[i]) * s;
+    win_move(g, cast<f64>(it.x[i]) * s, cast<f64>(it.y[i]) * s);
+    win_turn(g, it.rot[i]);
+    var radius = 0.0;
+    if it.line2[i] > 0 {
+        radius = math::min<f64>(cast<f64>(it.line2[i]) * s, math::min<f64>(w, h) / 2.0);
+    }
+    let path = win_box_path(w, h, radius);
+    var brush: usize = 0;
+    if it.alpha2[i] != it.alpha[i] {
+        // 縦のグラデーション (上が alpha、下が alpha2)。端の外は折り返して、端の色のままにする (WrapModeTileFlipXY 3)。
+        var from = [2]f32{ cast<f32>(0.0), cast<f32>(-h / 2.0) };
+        var to = [2]f32{ cast<f32>(0.0), cast<f32>(h / 2.0) };
+        let from_view = from.as_slice();
+        let to_view = to.as_slice();
+        var made = WinOut { value: 0 };
+        // SAFETY: from and to are PointF.
+        unsafe GdipCreateLineBrush(win_address_f32(from_view), win_address_f32(to_view), win_argb(it.color[i], cast<f64>(it.alpha[i]) / 1000.0), win_argb(it.color[i], cast<f64>(it.alpha2[i]) / 1000.0), 3, &var made);
+        brush = made.value;
+    } else {
+        brush = win_brush(it.color[i], cast<f64>(it.alpha[i]) / 1000.0);
+    }
+    win_fill(g, brush, path);
+    win_drop_brush(brush);
+    if it.line[i] > 0 {
+        let pen = win_pen(it.stroke[i], 1.0, cast<f64>(it.line[i]) / 10.0 * s, 0, 0);
+        win_stroke(g, pen, path);
+        win_drop_pen(pen);
+    }
+    win_drop_path(path);
+}
+
+// 点を並べた形を塗る。
+fn win_fill_points(g: usize, brush: usize, points: []f32, count: i64) -> void {
+    let path = win_new_path();
+    // SAFETY: points holds count PointF.
+    unsafe GdipAddPathPolygon(path, win_address_f32(points), cast<i32>(count));
+    win_fill(g, brush, path);
+    win_drop_path(path);
+}
+
+fn win_draw_line(g: usize, it: &Overlay, i: i64, s: f64) -> void {
+    let x0 = cast<f64>(it.x[i]) * s;
+    let y0 = cast<f64>(it.y[i]) * s;
+    let x1 = cast<f64>(it.w[i]) * s;
+    let y1 = cast<f64>(it.h[i]) * s;
+    let w0 = cast<f64>(it.line[i]) / 10.0 * s;
+    let w1 = cast<f64>(it.line2[i]) / 10.0 * s;
+    let alpha = cast<f64>(it.alpha[i]) / 1000.0;
+    if it.line[i] == it.line2[i] {
+        let pen = win_pen(it.color[i], alpha, w0, 2, 0);
+        if it.dash[i] > 0 {
+            win_dash(pen, cast<f64>(it.dash[i]) * s, w0);
+        }
+        let path = win_new_path();
+        // SAFETY: path is valid.
+        unsafe GdipAddPathLine(path, cast<f32>(x0), cast<f32>(y0), cast<f32>(x1), cast<f32>(y1));
+        win_stroke(g, pen, path);
+        win_drop_path(path);
+        win_drop_pen(pen);
+        return;
+    }
+    // 先細りの線は台形で塗る。
+    var length = math::hypot<f64>(x1 - x0, y1 - y0);
+    if length == 0.0 {
+        length = 1.0;
+    }
+    let nx = -(y1 - y0) / length;
+    let ny = (x1 - x0) / length;
+    let points = [8]f32{ cast<f32>(x0 + nx * w0 / 2.0), cast<f32>(y0 + ny * w0 / 2.0), cast<f32>(x1 + nx * w1 / 2.0), cast<f32>(y1 + ny * w1 / 2.0), cast<f32>(x1 - nx * w1 / 2.0), cast<f32>(y1 - ny * w1 / 2.0), cast<f32>(x0 - nx * w0 / 2.0), cast<f32>(y0 - ny * w0 / 2.0) };
+    let view = points.as_slice();
+    let brush = win_brush(it.color[i], alpha);
+    win_fill_points(g, brush, view, 4);
+    win_drop_brush(brush);
+}
+
+fn win_draw_arrow(g: usize, it: &Overlay, i: i64, s: f64) -> void {
+    let x0 = cast<f64>(it.x[i]) * s;
+    let y0 = cast<f64>(it.y[i]) * s;
+    let x1 = cast<f64>(it.w[i]) * s;
+    let y1 = cast<f64>(it.h[i]) * s;
+    var length = math::hypot<f64>(x1 - x0, y1 - y0);
+    if length == 0.0 {
+        length = 1.0;
+    }
+    let dx = (x1 - x0) / length;
+    let dy = (y1 - y0) / length;
+    let head = cast<f64>(it.line2[i]) * s;
+    let spread = cast<f64>(it.rot[i]) * s;
+    let alpha = cast<f64>(it.alpha[i]) / 1000.0;
+    if it.line[i] > 0 {
+        let width = cast<f64>(it.line[i]) / 10.0 * s;
+        let pen = win_pen(it.color[i], alpha, width, 0, 0);
+        if it.dash[i] > 0 {
+            win_dash(pen, cast<f64>(it.dash[i]) * s, width);
+        }
+        let path = win_new_path();
+        // SAFETY: path is valid.
+        unsafe GdipAddPathLine(path, cast<f32>(x0), cast<f32>(y0), cast<f32>(x1 - dx * head * 0.9), cast<f32>(y1 - dy * head * 0.9));
+        win_stroke(g, pen, path);
+        win_drop_path(path);
+        win_drop_pen(pen);
+    }
+    let points = [6]f32{ cast<f32>(x1), cast<f32>(y1), cast<f32>(x1 - dx * head - dy * spread / 2.0), cast<f32>(y1 - dy * head + dx * spread / 2.0), cast<f32>(x1 - dx * head + dy * spread / 2.0), cast<f32>(y1 - dy * head - dx * spread / 2.0) };
+    let view = points.as_slice();
+    let brush = win_brush(it.color[i], alpha);
+    win_fill_points(g, brush, view, 3);
+    win_drop_brush(brush);
+}
+
+// 周りを暗くして、真ん中へ目を集める (Mac と同じく、中心から高さの 0.35 倍までは透明、0.95 倍から外は alpha の黒)。
+// 画面の隅まで覆う円の、中心へ向かう色の並びで、使い回す絵に描いておく。
+fn win_fit_shade(canvas: &var WinCanvas, alpha: i32) -> void {
+    let shade = &var canvas.shade;
+    if shade.graphics != 0 and shade.width == canvas.width and shade.height == canvas.height and shade.alpha == alpha {
+        return;
+    }
+    if shade.graphics == 0 or shade.width != canvas.width or shade.height != canvas.height {
+        win_drop_surface(shade.pixels, shade.bitmap, shade.graphics);
+        let surface = win_surface(canvas.width, canvas.height);
+        shade.pixels = surface.pixels;
+        shade.bitmap = surface.bitmap;
+        shade.graphics = surface.graphics;
+        shade.width = canvas.width;
+        shade.height = canvas.height;
+    }
+    shade.alpha = alpha;
+    let g = shade.graphics;
+    // SAFETY: g is valid.
+    unsafe GdipGraphicsClear(g, 0);
+    let w = cast<f64>(canvas.width);
+    let h = cast<f64>(canvas.height);
+    let outer = math::max<f64>(math::hypot<f64>(w, h) / 2.0 + 2.0, h * 0.95);
+    let path = win_new_path();
+    // SAFETY: path is valid.
+    unsafe GdipAddPathEllipse(path, cast<f32>(w / 2.0 - outer), cast<f32>(h / 2.0 - outer), cast<f32>(outer * 2.0), cast<f32>(outer * 2.0));
+    var made = WinOut { value: 0 };
+    // SAFETY: path is valid.
+    unsafe GdipCreatePathGradientFromPath(path, &var made);
+    let dark = win_argb(0, cast<f64>(alpha) / 1000.0);
+    // 位置は縁が 0、中心が 1。
+    var colors = [4]u32{ dark, dark, 0, 0 };
+    var positions = [4]f32{ cast<f32>(0.0), cast<f32>(1.0 - h * 0.95 / outer), cast<f32>(1.0 - h * 0.35 / outer), cast<f32>(1.0) };
+    let color_view = colors.as_slice();
+    let position_view = positions.as_slice();
+    // SAFETY: colors and positions hold 4 values each.
+    unsafe GdipSetPathGradientPresetBlend(made.value, win_address_u32(color_view), win_address_f32(position_view), 4);
+    // SAFETY: g and the brush are valid.
+    unsafe GdipFillRectangle(g, made.value, cast<f32>(0.0), cast<f32>(0.0), cast<f32>(w), cast<f32>(h));
+    // SAFETY: as above.
+    unsafe GdipFlush(g, 1);
+    win_drop_brush(made.value);
+    win_drop_path(path);
+}
+
+// UTF-8 の文を UTF-16 に (終わりの 0 は付けない)。長さを返す。
+fn win_utf16(text: []u8, out: &var [2048]u16) -> i32 {
+    let n = mem::len(text);
+    if n == 0 {
+        return 0;
+    }
+    let chars = out.as_mut_slice();
+    // SAFETY: reads n bytes of text and writes at most 2048 UTF-16 units into out.
+    return unsafe MultiByteToWideChar(65001, 0, unsafe int_from_ptr<usize>(ptr_of(text)), cast<i32>(n), win_mut_address_u16(chars), 2048);
+}
+
+// 1 行の幅 (行の頭の余白を除き、終わりの空白は入れる)。
+fn win_text_width(canvas: &WinCanvas, chars: usize, length: i32, size: f64) -> f64 {
+    var font = WinOut { value: 0 };
+    // UnitPixel は 2。
+    // SAFETY: family is valid.
+    unsafe GdipCreateFont(canvas.family, cast<f32>(size), canvas.style, 2, &var font);
+    var layout = [4]f32{};
+    var bounds = [4]f32{};
+    let layout_view = layout.as_slice();
+    let bounds_view = bounds.as_mut_slice();
+    // SAFETY: chars holds length UTF-16 units; layout and bounds are RectF.
+    unsafe GdipMeasureString(canvas.graphics, chars, length, font.value, win_address_f32(layout_view), canvas.format, win_mut_address_f32(bounds_view), 0, 0);
+    // SAFETY: font came from GdipCreateFont.
+    unsafe GdipDeleteFont(font.value);
+    return cast<f64>(bounds[2]);
+}
+
+fn win_draw_text(canvas: &WinCanvas, it: &Overlay, i: i64, s: f64, texts: fn(i64) -> []u8) -> void {
+    let g = canvas.graphics;
+    var buffer = [2048]u8{};
+    let length = fill_text(it, i, texts, &var buffer);
+    if length == 0 or canvas.family == 0 {
+        return;
+    }
+    let all = buffer.as_bytes();
+    // 行に分ける (最大 8 行)。行ごとに UTF-16 にして、同じ buffer に並べる。
+    var chars = [2048]u16{};
+    var starts = [8]i64{};
+    var ends = [8]i64{};
+    var lines = 1;
+    for 0..length |k| {
+        if all[k] == 10 and lines < 8 {
+            ends[lines - 1] = k;
+            starts[lines] = k + 1;
+            lines = lines + 1;
+        }
+    }
+    ends[lines - 1] = length;
+    var at = [8]i64{};
+    var counts = [8]i32{};
+    var used = 0;
+    for 0..lines |k| {
+        var part = [2048]u16{};
+        let n = win_utf16(all[starts[k]..ends[k]], &var part);
+        at[k] = used;
+        for 0..cast<i64>(n) |j| {
+            if used < 2048 {
+                chars[used] = part[j];
+                used = used + 1;
+            }
+        }
+        counts[k] = cast<i32>(used - at[k]);
+    }
+    let char_view = chars.as_slice();
+    let base = win_address_u16(char_view);
+    var size = cast<f64>(it.h[i]) * s;
+    if size <= 0.0 {
+        return;
+    }
+    // 入る幅を超えるなら小さくする。
+    if it.w[i] > 0 {
+        var widest = 0.0;
+        for 0..lines |k| {
+            widest = math::max<f64>(widest, win_text_width(canvas, base + cast<usize>(at[k] * 2), counts[k], size));
+        }
+        let room = cast<f64>(it.w[i]) * s;
+        if widest > room {
+            size = size * room / widest;
+        }
+    }
+    var widths = [8]f64{};
+    for 0..lines |k| {
+        widths[k] = win_text_width(canvas, base + cast<usize>(at[k] * 2), counts[k], size);
+    }
+    win_move(g, cast<f64>(it.x[i]) * s, cast<f64>(it.y[i]) * s);
+    win_turn(g, it.rot[i]);
+    let path = win_new_path();
+    let top = -cast<f64>(lines - 1) * size * 1.1 / 2.0;
+    for 0..lines |k| {
+        var x = -widths[k] / 2.0;
+        if it.align[i] == 0 {
+            x = 0.0;
+        } else if it.align[i] == 2 {
+            x = -widths[k];
+        }
+        // Mac (canvas の textBaseline "middle") と同じく、基準線を行の真ん中から少し下に置く (Hiragino Sans に合わせて文字の大きさの 0.38)。
+        // GDI+ は行の上の端を受け取るので、書体の上の高さを引く。
+        let baseline = top + cast<f64>(k) * size * 1.1 + size * canvas.middle;
+        var layout = [4]f32{ cast<f32>(x), cast<f32>(baseline - size * canvas.ascent), cast<f32>(0.0), cast<f32>(0.0) };
+        let layout_view = layout.as_slice();
+        // SAFETY: the line's UTF-16 units live in chars; layout is a RectF.
+        unsafe GdipAddPathString(path, base + cast<usize>(at[k] * 2), counts[k], canvas.family, canvas.style, cast<f32>(size), win_address_f32(layout_view), canvas.format);
+    }
+    let alpha = cast<f64>(it.alpha[i]) / 1000.0;
+    // 同じ色の縁で太らせる (游ゴシックの Bold は W9 より細い)。縁取りはその太った形の外に出す。
+    let bold = size * canvas.embolden;
+    if it.line[i] > 0 {
+        let pen = win_pen(it.stroke[i], alpha * 0.85, cast<f64>(it.line[i]) / 10.0 * s + bold, 2, 2);
+        win_stroke(g, pen, path);
+        win_drop_pen(pen);
+    }
+    let brush = win_brush(it.color[i], alpha);
+    win_fill(g, brush, path);
+    win_drop_brush(brush);
+    if bold > 0.0 {
+        let bolder = win_pen(it.color[i], alpha, bold, 2, 2);
+        win_stroke(g, bolder, path);
+        win_drop_pen(bolder);
+    }
+    win_drop_path(path);
+}

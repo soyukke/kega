@@ -1,0 +1,240 @@
+// Windows の効果音。ゲームの音の dir の <名前>.wav (16 bit などの PCM) を XAudio2 (Windows 10 から入っている
+// xaudio2_9.dll) で鳴らす。dir は exe の隣の audio (./kega build <ゲーム> win が web/audio を写す) か、win_load_sounds に
+// 渡した dir。Mac (mac_audio.kizu) と同じく、同じ音が重なってよいよう 1 つの音に 4 つの声を持ち、順に使う。
+// 高さ (pitch) は変えない。.mp3 は読まない。BGM はまだ。binding 層なので Luau には変換しない。
+
+import std::math;
+import std::mem;
+
+@link_library("ole32")
+extern "c" fn CoInitializeEx(reserved: usize, model: u32) -> i32
+@link_library("xaudio2_9")
+extern "c" fn XAudio2Create(engine: &var WinOut, flags: u32, processor: u32) -> i32
+@link_library("kernel32")
+extern "c" fn GetModuleFileNameW(module: usize, path: usize, size: u32) -> u32
+@link_library("kernel32")
+extern "c" fn CreateFileW(path: usize, access: u32, share: u32, security: usize, disposition: u32, flags: u32, template: usize) -> usize
+@link_library("kernel32")
+extern "c" fn GetFileSizeEx(file: usize, size: &var WinCount) -> i32
+@link_library("kernel32")
+extern "c" fn ReadFile(file: usize, buffer: usize, size: u32, read: &var WinOut, overlapped: usize) -> i32
+@link_library("kernel32")
+extern "c" fn CloseHandle(handle: usize) -> i32
+
+pub struct WinAudio {
+    engine: usize,
+    voices: [256]usize,
+    // 音ごとの PCM の番地と byte の数 (読んだ file の中。プロセスの終わりまで持つ)。
+    data: [64]usize,
+    bytes: [64]i64,
+    next: [64]i64,
+    count: i64,
+}
+
+pub fn new_win_audio() -> WinAudio {
+    return WinAudio { engine: 0, voices: [256]usize{}, data: [64]usize{}, bytes: [64]i64{}, next: [64]i64{}, count: 0 };
+}
+
+fn win_copies() -> i64 {
+    return 4;
+}
+
+// 音の表 (番号 0..count の名前を names で引く) を読む。dir は exe の隣の audio に無い時に探す dir。
+pub fn win_load_sounds(win: &var Win, dir: []u8, names: fn(i64) -> []u8, count: i64) -> void {
+    win_load_audio(&var win.audio, dir, names, count);
+}
+
+fn win_load_audio(audio: &var WinAudio, dir: []u8, names: fn(i64) -> []u8, count: i64) -> void {
+    // COINIT_MULTITHREADED は 0。
+    // SAFETY: plain call; a second call on the thread only returns S_FALSE.
+    unsafe CoInitializeEx(0, 0);
+    var engine = WinOut { value: 0 };
+    // XAUDIO2_DEFAULT_PROCESSOR は 1。
+    // SAFETY: engine receives the new object.
+    unsafe XAudio2Create(&var engine, 0, 1);
+    if engine.value == 0 {
+        print("win: no XAudio2");
+        return;
+    }
+    audio.engine = engine.value;
+    // CreateMasteringVoice 7 (既定の出口。AudioCategory_GameEffects 6)。
+    var master = WinOut { value: 0 };
+    // SAFETY: the method takes the result's address, 3 UINT32, a device id, an effect chain and a category.
+    let make_master = unsafe cast<extern "c" fn(usize, &var WinOut, usize, usize, usize, usize, usize, usize) -> i32>(win_method(engine.value, 7));
+    // SAFETY: as above.
+    unsafe make_master(engine.value, &var master, 0, 0, 0, 0, 0, 6);
+    if master.value == 0 {
+        print("win: no audio device");
+        return;
+    }
+    // exe の dir (終わりの \ まで)。
+    var exe = [1024]u16{};
+    let exe_view = exe.as_mut_slice();
+    // SAFETY: exe has room for 1024 UTF-16 units.
+    let length = cast<i64>(unsafe GetModuleFileNameW(0, win_mut_address_u16(exe_view), 1024));
+    var cut = 0;
+    for 0..length |k| {
+        if exe[k] == 92 {
+            cut = k + 1;
+        }
+    }
+    let n = math::min<i64>(count, 64);
+    for 0..n |id| {
+        let name = names(id);
+        if mem::len(name) == 0 {
+            continue;
+        }
+        // exe\..\audio\<名前>.wav、無ければ <dir>/<名前>.wav。
+        var path = [1024]u16{};
+        var at = 0;
+        for 0..cut |k| {
+            path[k] = exe[k];
+        }
+        at = win_append(&var path, cut, "audio");
+        path[at] = 92;
+        at = at + 1;
+        at = win_append(&var path, at, name);
+        at = win_append(&var path, at, ".wav");
+        var loaded = win_read_file(&path);
+        if loaded.data == 0 {
+            var near = [1024]u16{};
+            var end = win_append(&var near, 0, dir);
+            end = win_append(&var near, end, "/");
+            end = win_append(&var near, end, name);
+            end = win_append(&var near, end, ".wav");
+            loaded = win_read_file(&near);
+        }
+        if loaded.data != 0 {
+            win_open_wav(audio, id, loaded.data, loaded.size);
+        }
+    }
+    audio.count = n;
+}
+
+// 終わりに 0 を置いた UTF-16 の path に text (ASCII) を足し、次の位置を返す。
+fn win_append(path: &var [1024]u16, at: i64, text: []u8) -> i64 {
+    var k = at;
+    for 0..mem::len(text) |j| {
+        if k < 1023 {
+            path[k] = cast<u16>(text[j]);
+            k = k + 1;
+        }
+    }
+    path[k] = 0;
+    return k;
+}
+
+struct WinLoaded {
+    data: usize,
+    size: i64,
+}
+
+// file をまるごと読む (読めなければ data が 0)。読んだ memory は放さない。
+fn win_read_file(path: &[1024]u16) -> WinLoaded {
+    let view = path.as_slice();
+    // GENERIC_READ、FILE_SHARE_READ 1、OPEN_EXISTING 3。
+    // SAFETY: path is NUL-terminated UTF-16.
+    let file = unsafe CreateFileW(win_address_u16(view), 2147483648, 1, 0, 3, 0, 0);
+    let none: i64 = -1;
+    if file == cast<usize>(none) {
+        return WinLoaded { data: 0, size: 0 };
+    }
+    var size = WinCount { value: 0 };
+    // SAFETY: file is open.
+    unsafe GetFileSizeEx(file, &var size);
+    var data: usize = 0;
+    if size.value > 44 and size.value < 67108864 {
+        // SAFETY: plain call; returns zeroed memory or 0.
+        data = unsafe VirtualAlloc(0, cast<usize>(size.value), 12288, 4);
+    }
+    if data != 0 {
+        var read = WinOut { value: 0 };
+        // SAFETY: data holds size bytes.
+        unsafe ReadFile(file, data, cast<u32>(size.value), &var read, 0);
+        if cast<i64>(read.value % 4294967296) != size.value {
+            data = 0;
+        }
+    }
+    // SAFETY: file came from CreateFileW.
+    unsafe CloseHandle(file);
+    return WinLoaded { data: data, size: size.value };
+}
+
+fn win_u32_at(bytes: []u8, at: i64) -> i64 {
+    return cast<i64>(bytes[at]) + cast<i64>(bytes[at + 1]) * 256 + cast<i64>(bytes[at + 2]) * 65536 + cast<i64>(bytes[at + 3]) * 16777216;
+}
+
+// RIFF の WAVE から fmt と data を探し、音 id の声を作る。
+fn win_open_wav(audio: &var WinAudio, id: i64, data: usize, size: i64) -> void {
+    // SAFETY: data holds size bytes for the rest of the process.
+    let p = unsafe ptr_from_int<ptr<const u8>>(data);
+    // SAFETY: as above.
+    let bytes = unsafe view_from_ptr(p, size);
+    if !mem::equal_bytes(bytes[0..4], "RIFF") or !mem::equal_bytes(bytes[8..12], "WAVE") {
+        return;
+    }
+    var format = 0;
+    var samples = 0;
+    var length = 0;
+    var at = 12;
+    while at + 8 <= size {
+        let chunk = win_u32_at(bytes, at + 4);
+        if mem::equal_bytes(bytes[at..at + 4], "fmt ") {
+            format = at + 8;
+        } else if mem::equal_bytes(bytes[at..at + 4], "data") {
+            samples = at + 8;
+            length = math::min<i64>(chunk, size - samples);
+        }
+        at = at + 8 + chunk + chunk % 2;
+    }
+    // PCM (WAVE_FORMAT_PCM 1) だけ。WAVEFORMATEX の cbSize は PCM では読まれない。
+    if format == 0 or samples == 0 or bytes[format] != 1 or bytes[format + 1] != 0 {
+        return;
+    }
+    audio.data[id] = data + cast<usize>(samples);
+    audio.bytes[id] = length;
+    for 0..win_copies() |k| {
+        var voice = WinOut { value: 0 };
+        // CreateSourceVoice 5 (flags 0、最大の速さ 2 倍、callback・送り先・効果は無し)。
+        // SAFETY: the method takes the result's address, a WAVEFORMATEX, a UINT32, a float and 3 pointers.
+        let make = unsafe cast<extern "c" fn(usize, &var WinOut, usize, usize, f32, usize, usize, usize) -> i32>(win_method(audio.engine, 5));
+        // SAFETY: as above.
+        unsafe make(audio.engine, &var voice, data + cast<usize>(format), 0, cast<f32>(2.0), 0, 0, 0);
+        audio.voices[id * win_copies() + k] = voice.value;
+    }
+}
+
+// このフレームの効果音を鳴らす。
+fn win_play_sounds(audio: &var WinAudio, sound: &Sound) -> void {
+    if sound.muted {
+        return;
+    }
+    for 0..sound.count |k| {
+        let id = cast<i64>(sound.id[k]);
+        if id < 0 or id >= audio.count {
+            continue;
+        }
+        let at = id * win_copies() + audio.next[id];
+        audio.next[id] = (audio.next[id] + 1) % win_copies();
+        let voice = audio.voices[at];
+        if voice == 0 {
+            continue;
+        }
+        // IXAudio2SourceVoice (IUnknown ではない) の Stop 20、FlushSourceBuffers 22、SubmitSourceBuffer 21、SetVolume 12、
+        // Start 19。XAUDIO2_BUFFER は flags (XAUDIO2_END_OF_STREAM 0x40)、byte の数、番地、残りは 0。
+        win_call2(voice, 20, 0, 0);
+        win_call0(voice, 22);
+        var buffer = [12]u32{};
+        buffer[0] = 64;
+        buffer[1] = cast<u32>(audio.bytes[id]);
+        buffer[2] = cast<u32>(audio.data[id] % 4294967296);
+        buffer[3] = cast<u32>(audio.data[id] / 4294967296);
+        let buffer_view = buffer.as_slice();
+        win_call2(voice, 21, win_address_u32(buffer_view), 0);
+        // SAFETY: SetVolume takes a float and a UINT32.
+        let volume = unsafe cast<extern "c" fn(usize, f32, usize) -> i32>(win_method(voice, 12));
+        // SAFETY: as above.
+        unsafe volume(voice, cast<f32>(cast<f64>(sound.gain[k]) / 1000.0), 0);
+        win_call2(voice, 19, 0, 0);
+    }
+}

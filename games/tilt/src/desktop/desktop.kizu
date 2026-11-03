@@ -1,4 +1,4 @@
-// desktop binding (Mac)。窓を開いて App を回す: 毎フレーム、host (engine の mac_*) から入力と経過時間を受け取って App に渡し、
+// desktop binding (Mac と Windows)。窓を開いて App を回す: 毎フレーム、host (engine の mac_*・win_*) から入力と経過時間を受け取って App に渡し、
 // App のフレームを描かせる。文言はプレイヤーの言語 (システムの言語が日本語なら日本語、ほかは英語) の表から引かせる。
 // ここは host との受け渡しだけで、Luau には変換しない。新しいゲームでも、ほぼこのまま使える。
 
@@ -14,18 +14,53 @@ fn text_en(id: i64) -> []u8 {
 }
 
 fn texts() -> fn(i64) -> []u8 {
-    if engine::mac_japanese() {
+    var japanese = false;
+    comptime if std::target::is_windows() {
+        japanese = engine::win_japanese();
+    } else {
+        japanese = engine::mac_japanese();
+    }
+    if japanese {
         return text_ja;
     }
     return text_en;
 }
 
-// .app の中から起動されたか。
+// 窓で遊ぶ起動か (Mac は .app の中から、Windows はエクスプローラーから開かれた)。
 pub fn bundled() -> bool {
-    return engine::mac_bundled();
+    var bundled = false;
+    comptime if std::target::is_windows() {
+        bundled = engine::win_bundled();
+    } else {
+        bundled = engine::mac_bundled();
+    }
+    return bundled;
 }
 
 pub fn run() -> void {
+    comptime if std::target::is_windows() {
+        run_win();
+    } else {
+        run_mac();
+    }
+}
+
+fn run_win() -> void {
+    let pick = texts();
+    var win = engine::open_win(pick(game::text_title()), pick);
+    var app = game::new_app(false);
+    game::app_event(&var app, engine::event_aspect(), engine::win_aspect(), 0, 0);
+    while engine::win_running(&win) {
+        let micros = engine::win_begin(&var win, &app.frame);
+        for 0..win.events.count |i| {
+            game::app_event(&var app, win.events.kind[i], win.events.a[i], win.events.b[i], win.events.c[i]);
+        }
+        game::app_frame(&var app, micros);
+        engine::win_draw(&var win, &app.frame);
+    }
+}
+
+fn run_mac() -> void {
     let pick = texts();
     var mac = engine::open_mac(pick(game::text_title()), pick);
     var app = game::new_app(false);
@@ -43,8 +78,14 @@ pub fn run() -> void {
 // 入力の列 log の回の、tick が shown まで進めた盤面を描き、画素 (1280x720 の BGRA) を path に書く (確かめ用)。
 pub fn shot(path: []u8, log: []u8, shown: i64) -> bool {
     var app = game::new_app(false);
-    game::app_event(&var app, engine::event_aspect(), engine::mac_aspect(), 0, 0);
+    game::app_event(&var app, engine::event_aspect(), engine::stage_aspect(), 0, 0);
     game::app_still(&var app, 0, log, shown);
     game::app_frame(&var app, 0);
-    return engine::mac_shot(&app.frame, texts(), 1280, 720, path);
+    var done = false;
+    comptime if std::target::is_windows() {
+        done = engine::win_shot(&app.frame, texts(), 1280, 720, path);
+    } else {
+        done = engine::mac_shot(&app.frame, texts(), 1280, 720, path);
+    }
+    return done;
 }

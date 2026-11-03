@@ -1,0 +1,414 @@
+// 窓と入力 (Win32)。窓のメッセージは自分で取り出し (PeekMessageW)、窓の中に 16:9 の舞台を置く。入力は engine の event
+// (engine/kizu/engine/input.kizu) にして溜め、host がフレームの前に App へ渡す。窓の手続きは DefWindowProcW をそのまま
+// 使う (kizu の関数を C から呼ばせない)。入力は窓の手続きへ届く前にキューから読み、閉じたかは IsWindow で見る。
+// 舞台の幅・Events・記号のキーの判定は Mac の host (mac_window.kizu) と同じものを使う。
+
+import std;
+import std::math;
+import std::mem;
+
+pub extern "c" struct WinRect {
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+}
+
+extern "c" struct WinMsg {
+    hwnd: usize,
+    message: u32,
+    wparam: usize,
+    lparam: i64,
+    time: u32,
+    x: i32,
+    y: i32,
+    private: u32,
+}
+
+extern "c" struct WinClass {
+    size: u32,
+    style: u32,
+    procedure: usize,
+    class_extra: i32,
+    window_extra: i32,
+    instance: usize,
+    icon: usize,
+    cursor: usize,
+    background: usize,
+    menu: usize,
+    name: usize,
+    small_icon: usize,
+}
+
+@link_library("kernel32")
+extern "c" fn GetModuleHandleW(name: usize) -> usize
+@link_library("kernel32")
+extern "c" fn LoadLibraryA(name: ptr<const u8>) -> usize
+@link_library("kernel32")
+extern "c" fn GetProcAddress(module: usize, name: ptr<const u8>) -> usize
+@link_library("kernel32")
+extern "c" fn MultiByteToWideChar(page: u32, flags: u32, text: usize, length: i32, out: usize, size: i32) -> i32
+@link_library("kernel32")
+extern "c" fn GetUserDefaultUILanguage() -> u16
+@link_library("kernel32")
+extern "c" fn GetConsoleProcessList(list: usize, count: u32) -> u32
+@link_library("kernel32")
+extern "c" fn FreeConsole() -> i32
+@link_library("kernel32")
+extern "c" fn QueryPerformanceCounter(out: &var WinCount) -> i32
+@link_library("kernel32")
+extern "c" fn QueryPerformanceFrequency(out: &var WinCount) -> i32
+@link_library("user32")
+extern "c" fn RegisterClassExW(class: &WinClass) -> u16
+@link_library("user32")
+extern "c" fn CreateWindowExW(ex: u32, class: usize, title: usize, style: u32, x: i32, y: i32, w: i32, h: i32, parent: usize, menu: usize, instance: usize, param: usize) -> usize
+@link_library("user32")
+extern "c" fn ShowWindow(hwnd: usize, command: i32) -> i32
+@link_library("user32")
+extern "c" fn PeekMessageW(msg: &var WinMsg, hwnd: usize, min: u32, max: u32, remove: u32) -> i32
+@link_library("user32")
+extern "c" fn DispatchMessageW(msg: &WinMsg) -> i64
+@link_library("user32")
+extern "c" fn IsWindow(hwnd: usize) -> i32
+@link_library("user32")
+extern "c" fn GetClientRect(hwnd: usize, rect: &var WinRect) -> i32
+@link_library("user32")
+extern "c" fn LoadCursorW(instance: usize, name: usize) -> usize
+@link_library("user32")
+extern "c" fn GetKeyState(key: i32) -> i16
+@link_library("user32")
+extern "c" fn GetKeyboardState(state: usize) -> i32
+@link_library("user32")
+extern "c" fn ToUnicode(key: u32, scan: u32, state: usize, out: usize, size: i32, flags: u32) -> i32
+@link_library("user32")
+extern "c" fn SetProcessDpiAwarenessContext(context: i64) -> i32
+@link_library("user32")
+extern "c" fn GetDpiForSystem() -> u32
+@link_library("user32")
+extern "c" fn AdjustWindowRectExForDpi(rect: &var WinRect, style: u32, menu: i32, ex: u32, dpi: u32) -> i32
+@link_library("user32")
+extern "c" fn SystemParametersInfoW(action: u32, value: u32, out: &var WinRect, update: u32) -> i32
+@link_library("user32")
+extern "c" fn IsIconic(hwnd: usize) -> i32
+@link_library("gdi32")
+extern "c" fn GetStockObject(which: i32) -> usize
+@link_library("imm32")
+extern "c" fn ImmAssociateContextEx(hwnd: usize, context: usize, flags: u32) -> i32
+@link_library("kernel32")
+extern "c" fn Sleep(milliseconds: u32) -> void
+
+pub extern "c" struct WinCount {
+    value: i64,
+}
+
+// UTF-8 の文を Windows の UTF-16 (終わりに 0) にする。長すぎる分は切る。
+pub struct Wide {
+    pub chars: [512]u16,
+}
+
+pub fn wide(text: []u8) -> Wide {
+    var out = Wide { chars: [512]u16{} };
+    let n = cast<i32>(math::min<i64>(mem::len(text), 255));
+    if n > 0 {
+        let chars = out.chars.as_mut_slice();
+        // SAFETY: reads n bytes of text and writes at most 511 UTF-16 units into out.chars.
+        unsafe MultiByteToWideChar(65001, 0, unsafe int_from_ptr<usize>(ptr_of(text)), n, win_mut_address_u16(chars), 511);
+    }
+    return out;
+}
+
+pub fn wide_address(w: &Wide) -> usize {
+    let chars = w.chars.as_slice();
+    return win_address_u16(chars);
+}
+
+// 配列の番地 (C に読ませる・書かせるため)。
+pub fn win_address_u16(view: []u16) -> usize {
+    // SAFETY: only the address is taken.
+    return unsafe int_from_ptr<usize>(ptr_of(view));
+}
+
+// C が書く配列の番地 (書ける view から取る。読むだけの view の番地に書かせると、書いた値が見えないことがある)。
+pub fn win_mut_address_u16(view: &var []u16) -> usize {
+    // SAFETY: only the address is taken.
+    return unsafe int_from_ptr<usize>(mut_ptr_of(view));
+}
+
+pub fn win_mut_address_u8(view: &var []u8) -> usize {
+    // SAFETY: only the address is taken.
+    return unsafe int_from_ptr<usize>(mut_ptr_of(view));
+}
+
+pub fn win_mut_address_u32(view: &var []u32) -> usize {
+    // SAFETY: only the address is taken.
+    return unsafe int_from_ptr<usize>(mut_ptr_of(view));
+}
+
+pub fn win_mut_address_f32(view: &var []f32) -> usize {
+    // SAFETY: only the address is taken.
+    return unsafe int_from_ptr<usize>(mut_ptr_of(view));
+}
+
+pub fn win_mut_address_words(view: &var []usize) -> usize {
+    // SAFETY: only the address is taken.
+    return unsafe int_from_ptr<usize>(mut_ptr_of(view));
+}
+
+pub fn win_address_u8(view: []u8) -> usize {
+    // SAFETY: only the address is taken.
+    return unsafe int_from_ptr<usize>(ptr_of(view));
+}
+
+pub fn win_address_u32(view: []u32) -> usize {
+    // SAFETY: only the address is taken.
+    return unsafe int_from_ptr<usize>(ptr_of(view));
+}
+
+pub struct WinWindow {
+    pub hwnd: usize,
+    // 窓の中身の大きさ (画素)。
+    pub width: f64,
+    pub height: f64,
+    // 舞台の位置と大きさ (画素、左上から)。
+    pub stage_x: f64,
+    pub stage_y: f64,
+    pub stage_w: f64,
+    pub stage_h: f64,
+    pub quit: bool,
+}
+
+pub fn open_win_window(title: []u8) -> WinWindow {
+    // 画面の拡大率に合わせて、ぼやけずに描く (Windows 10 1703 から)。DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 は -4。
+    // SAFETY: plain call.
+    unsafe SetProcessDpiAwarenessContext(-4);
+    // SAFETY: plain call.
+    let instance = unsafe GetModuleHandleW(0);
+    // SAFETY: a NUL-terminated name.
+    let user32 = unsafe LoadLibraryA(c"user32.dll");
+    // SAFETY: a NUL-terminated name; user32 stays loaded.
+    let procedure = unsafe GetProcAddress(user32, c"DefWindowProcW");
+    let name = wide("kega");
+    // IDC_ARROW は 32512。
+    // SAFETY: plain call.
+    let cursor = unsafe LoadCursorW(0, 32512);
+    // 最初に見せるまでの地は黒 (BLACK_BRUSH は 4)。
+    // SAFETY: plain call.
+    let black = unsafe GetStockObject(4);
+    // CS_HREDRAW | CS_VREDRAW。
+    let class = WinClass { size: 80, style: 3, procedure: procedure, class_extra: 0, window_extra: 0, instance: instance, icon: 0, cursor: cursor, background: black, menu: 0, name: wide_address(&name), small_icon: 0 };
+    // SAFETY: class points at a filled WNDCLASSEXW whose strings outlive the call.
+    unsafe RegisterClassExW(&class);
+    // 中身は 1280x720 に画面の拡大率を掛けた大きさ (Mac の point と同じ見た目の大きさ)。作業領域の 9 割に収まらなければ
+    // 16:9 のまま縮める。WS_OVERLAPPEDWINDOW。
+    let style: u32 = 13565952;
+    // SAFETY: plain call.
+    let dpi = unsafe GetDpiForSystem();
+    var width = 1280.0 * cast<f64>(dpi) / 96.0;
+    var height = 720.0 * cast<f64>(dpi) / 96.0;
+    var area = WinRect { left: 0, top: 0, right: 0, bottom: 0 };
+    // SPI_GETWORKAREA は 48。
+    // SAFETY: area is a RECT.
+    if unsafe SystemParametersInfoW(48, 0, &var area, 0) != 0 {
+        let room_w = cast<f64>(area.right - area.left) * 0.9;
+        let room_h = cast<f64>(area.bottom - area.top) * 0.9;
+        let fit = math::min<f64>(1.0, math::min<f64>(room_w / width, room_h / height));
+        width = width * fit;
+        height = height * fit;
+    }
+    var rect = WinRect { left: 0, top: 0, right: cast<i32>(width), bottom: cast<i32>(height) };
+    // SAFETY: rect is a RECT.
+    unsafe AdjustWindowRectExForDpi(&var rect, style, 0, 0, dpi);
+    let text = wide(title);
+    let anywhere: i32 = -2147483648;
+    // SAFETY: the class name and title are NUL-terminated UTF-16 that outlive the call.
+    let hwnd = unsafe CreateWindowExW(0, wide_address(&name), wide_address(&text), style, anywhere, anywhere, rect.right - rect.left, rect.bottom - rect.top, 0, 0, instance, 0);
+    // IME を外す (日本語の入力に切り替わっていてもキーがそのまま届く)。
+    // SAFETY: hwnd came from CreateWindowExW (0 is accepted too).
+    unsafe ImmAssociateContextEx(hwnd, 0, 0);
+    // SW_SHOW は 5。
+    // SAFETY: as above.
+    unsafe ShowWindow(hwnd, 5);
+    var w = WinWindow { hwnd: hwnd, width: 1280.0, height: 720.0, stage_x: 0.0, stage_y: 0.0, stage_w: 1280.0, stage_h: 720.0, quit: hwnd == 0 };
+    win_measure(&var w);
+    return w;
+}
+
+// 窓の中身の大きさと、舞台の置き場所を測り直す。
+// 窓がしまわれている (最小化) か。描かずに少し待つ。
+pub fn win_hidden(w: &WinWindow) -> bool {
+    // SAFETY: IsIconic accepts any handle value.
+    return unsafe IsIconic(w.hwnd) != 0;
+}
+
+pub fn win_sleep(milliseconds: i64) -> void {
+    // SAFETY: plain call.
+    unsafe Sleep(cast<u32>(milliseconds));
+}
+
+pub fn win_measure(w: &var WinWindow) -> void {
+    var rect = WinRect { left: 0, top: 0, right: 0, bottom: 0 };
+    // SAFETY: rect is a RECT.
+    unsafe GetClientRect(w.hwnd, &var rect);
+    w.width = math::max<f64>(cast<f64>(rect.right - rect.left), 1.0);
+    w.height = math::max<f64>(cast<f64>(rect.bottom - rect.top), 1.0);
+    let wide_stage = w.height * cast<f64>(stage_aspect()) / 1000.0;
+    if wide_stage <= w.width {
+        w.stage_h = w.height;
+        w.stage_w = wide_stage;
+    } else {
+        w.stage_w = w.width;
+        w.stage_h = w.width * 1000.0 / cast<f64>(stage_aspect());
+    }
+    w.stage_x = (w.width - w.stage_w) / 2.0;
+    w.stage_y = (w.height - w.stage_h) / 2.0;
+}
+
+// 窓が開いているか (閉じるボタンや Alt+F4 で窓が壊れたら終わる)。
+pub fn win_alive(w: &WinWindow) -> bool {
+    // SAFETY: IsWindow accepts any handle value.
+    return !w.quit and unsafe IsWindow(w.hwnd) != 0;
+}
+
+// 溜まったメッセージを全部取り出し、入力は engine の event にして events に足す。メッセージは全部窓の手続きへ回す
+// (Alt+F4 や窓の移動は DefWindowProcW が扱う)。
+pub fn win_pump(w: &var WinWindow, events: &var Events) -> void {
+    var msg = WinMsg { hwnd: 0, message: 0, wparam: 0, lparam: 0, time: 0, x: 0, y: 0, private: 0 };
+    // PM_REMOVE は 1。
+    // SAFETY: msg is a MSG.
+    while unsafe PeekMessageW(&var msg, 0, 0, 0, 1) != 0 {
+        // WM_KEYDOWN
+        if msg.message == 256 {
+            win_key_pressed(&msg, events);
+        } else if msg.message == 512 or msg.message == 513 {
+            // WM_MOUSEMOVE と WM_LBUTTONDOWN。
+            win_pointer(w, &msg, events, msg.message == 513);
+        }
+        // SAFETY: msg came from PeekMessageW.
+        unsafe DispatchMessageW(&msg);
+    }
+    win_measure(w);
+}
+
+fn win_pointer(w: &WinWindow, msg: &WinMsg, events: &var Events, down: bool) -> void {
+    // lParam の下の 16 bit が x、次の 16 bit が y (符号つき)。
+    let px = cast<f64>(signed16(msg.lparam % 65536));
+    let py = cast<f64>(signed16((msg.lparam / 65536) % 65536));
+    let x = (px - w.stage_x) / w.stage_h * 1000.0;
+    let y = (py - w.stage_y) / w.stage_h * 1000.0;
+    if x < 0.0 or y < 0.0 or x > cast<f64>(stage_aspect()) or y > 1000.0 {
+        push_event(events, 5, 0, 0, 0);
+        return;
+    }
+    let ix = cast<i64>(math::round<f64>(x));
+    let iy = cast<i64>(math::round<f64>(y));
+    push_event(events, 3, ix, iy, 0);
+    if down {
+        push_event(events, 4, ix, iy, 0);
+    }
+}
+
+fn signed16(v: i64) -> i64 {
+    if v >= 32768 {
+        return v - 65536;
+    }
+    return v;
+}
+
+fn key_down_now(key: i32) -> bool {
+    // SAFETY: plain call. 上の bit が立っていれば押されている。
+    return unsafe GetKeyState(key) < 0;
+}
+
+fn win_key_pressed(msg: &WinMsg, events: &var Events) -> void {
+    // 押しっぱなしの繰り返し (lParam の bit 30) と、Ctrl との組み合わせは App に渡さない。
+    if (msg.lparam / 1073741824) % 2 == 1 {
+        return;
+    }
+    // VK_CONTROL
+    if key_down_now(17) {
+        return;
+    }
+    let key = win_key_of(msg);
+    if key != 0 {
+        // VK_SHIFT
+        var shift = 0;
+        if key_down_now(16) {
+            shift = 1;
+        }
+        push_event(events, 1, key, shift, 0);
+    }
+}
+
+// キーの番号 (engine の key_*)。文字と数字は仮想キーから、記号は Shift も込みで打った文字から (キー配列によらない)。
+fn win_key_of(msg: &WinMsg) -> i64 {
+    let vk = cast<i64>(msg.wparam);
+    if vk == 32 {
+        return 32;
+    }
+    if vk == 13 {
+        return 13;
+    }
+    if vk == 27 {
+        return 27;
+    }
+    if vk == 8 {
+        return 8;
+    }
+    // VK_LEFT・VK_UP・VK_RIGHT・VK_DOWN は engine の番号と同じ 37..40。
+    if vk >= 37 and vk <= 40 {
+        return vk;
+    }
+    var state = [256]u8{};
+    var typed = [4]u16{};
+    let state_view = state.as_mut_bytes();
+    let typed_view = typed.as_mut_slice();
+    let state_at = win_mut_address_u8(state_view);
+    // SAFETY: state is 256 bytes.
+    unsafe GetKeyboardState(state_at);
+    let scan = cast<u32>((msg.lparam / 65536) % 256);
+    // SAFETY: state is 256 bytes; typed has room for 4 UTF-16 units. flags 4 keeps the keyboard state unchanged.
+    let n = unsafe ToUnicode(cast<u32>(vk), scan, state_at, win_mut_address_u16(typed_view), 4, 4);
+    if n == 1 and is_symbol(cast<i64>(typed[0])) {
+        return cast<i64>(typed[0]);
+    }
+    if (vk >= 65 and vk <= 90) or (vk >= 48 and vk <= 57) {
+        return vk;
+    }
+    return 0;
+}
+
+// プレイヤーの言語が日本語か (表示の言語の主言語が LANG_JAPANESE 0x11)。
+pub fn win_japanese() -> bool {
+    // SAFETY: plain call.
+    let language = cast<i64>(unsafe GetUserDefaultUILanguage());
+    return language % 1024 == 17;
+}
+
+// エクスプローラーから開かれたか (引数が無く、この exe のためだけに作られたコンソールにつながっている)。ターミナルから
+// 動かす headless と分ける。開かれた時は、出てしまったコンソールの窓を外す。
+pub fn win_bundled() -> bool {
+    if std::process::arg_count() > 0 {
+        return false;
+    }
+    var list = [4]u32{};
+    let view = list.as_mut_slice();
+    // SAFETY: list has room for 4 process ids.
+    let count = unsafe GetConsoleProcessList(win_mut_address_u32(view), 4);
+    if count != 1 {
+        return false;
+    }
+    // SAFETY: plain call.
+    unsafe FreeConsole();
+    return true;
+}
+
+// 今の時刻 (秒)。
+pub fn win_now() -> f64 {
+    var count = WinCount { value: 0 };
+    var rate = WinCount { value: 1 };
+    // SAFETY: both are LARGE_INTEGER.
+    unsafe QueryPerformanceCounter(&var count);
+    // SAFETY: a Win32 call with valid arguments (addresses point at live buffers of the stated size).
+    unsafe QueryPerformanceFrequency(&var rate);
+    return cast<f64>(count.value) / cast<f64>(rate.value);
+}

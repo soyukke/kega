@@ -26,7 +26,7 @@ fn usage() -> void {
     print("使い方: ./kega <命令> [ゲーム] [引数...]   (ゲームは games/ の下の名前)");
     print("  new <名前>                         games/hello (最小のゲーム) を写して新しいゲームを作る");
     print("  check                              手元の kizu が固定した版か確かめる");
-    print("  build <ゲーム> [web|native|luau|roblox|mac]  作る (省略時は web。mac は build/<ゲーム>.app)");
+    print("  build <ゲーム> [web|native|luau|roblox|mac|win]  作る (省略時は web。mac は build/<ゲーム>.app、win は build/<ゲーム>-win)");
     print("  run <ゲーム> [引数...]               headless (native) で動かす (引数はゲームの headless へ)");
     print("  play <ゲーム> <記録> [動き...]      止めた画面を見ながら遊ぶ (AI 用。new・type・gap・wait・button・shot・text。engine の mac_play.kizu)");
     print("  serve <ゲーム>                       Web 版を http://localhost:<kega.json の port> で配信する");
@@ -79,6 +79,9 @@ pub fn main() -> !std::process::ExitStatus {
         }
         if mem::equal_bytes(target, "mac") {
             return status(try build_mac(allocator, &game));
+        }
+        if mem::equal_bytes(target, "win") {
+            return status(try build_win(allocator, &game));
         }
         usage();
         return std::process::ExitStatus::Failure;
@@ -433,6 +436,31 @@ fn build_roblox(allocator: Allocator, game: &Game) -> !bool {
     return try shell.run(io);
 }
 
+// Windows 版: build/<ゲーム>-win に <ゲーム>.exe と音・書体・ライセンス (web/audio・web/fonts・web/licenses を同じ名前で写す) を置く。フォルダごと Windows に写して、
+// exe を開けば窓で遊べる。Mac・Linux から作るには llvm-mingw が要る (LLVM_MINGW=<llvm-mingw の dir>。無ければ
+// build/toolchain/llvm-mingw-* か PATH の x86_64-w64-mingw32-clang)。
+fn build_win(allocator: Allocator, game: &Game) -> !bool {
+    let io = std::io::blocking();
+    var shell = new_shell(allocator);
+    defer shell.deinit(allocator);
+    try shell.assign(allocator, "k", kizu());
+    let dir = game.dir.as_bytes();
+    try shell.assign(allocator, "d", dir);
+    let name = game.name.as_bytes();
+    try shell.assign(allocator, "n", name);
+    let script =
+        \\m="${LLVM_MINGW:-$(ls -d build/toolchain/llvm-mingw-* 2>/dev/null | grep -v '\.tar' | tail -1)}";
+        \\if [ -n "$m" ]; then PATH="$m/bin:$PATH"; fi;
+        \\command -v x86_64-w64-mingw32-clang >/dev/null || { echo "llvm-mingw が要る (LLVM_MINGW=<llvm-mingw の dir>)" >&2; exit 1; };
+        \\w="build/$n-win"; rm -rf "$w" && mkdir -p "$w" &&
+        \\"$k" build --target native --triple x86_64-w64-windows-gnu -o "$w/$n.exe" "$d" >&2 &&
+        \\rm -f "$w/$n.exe.kizu-build.json" &&
+        \\{ for s in audio fonts licenses; do if [ -d "$d/web/$s" ]; then cp -R "$d/web/$s" "$w/$s" || exit 1; fi; done; } && echo "$w"
+    ;
+    try shell.raw(allocator, script);
+    return try shell.run(io);
+}
+
 // Mac 版: build/<ゲーム>.app を作る。中身は native の binary (.app から起動されると窓を開く。ゲームの main と desktop binding) と
 // Info.plist だけで、ad-hoc の署名をする (kizu が binary の隣に書く build の記録は、署名の邪魔なので消す)。macOS 13 から動く。名前は kega.json の title、版は kizu.toml の version。
 fn build_mac(allocator: Allocator, game: &Game) -> !bool {
@@ -472,7 +500,7 @@ fn build_mac(allocator: Allocator, game: &Game) -> !bool {
         \\</dict>
         \\</plist>
         \\EOF
-        \\if [ -d "$d/web/audio" ]; then mkdir -p "$a/Contents/Resources" && cp -R "$d/web/audio" "$a/Contents/Resources/audio"; fi &&
+        \\{ for s in audio fonts licenses; do if [ -d "$d/web/$s" ]; then mkdir -p "$a/Contents/Resources" && cp -R "$d/web/$s" "$a/Contents/Resources/$s" || exit 1; fi; done; } &&
         \\codesign --force --sign - "$a" >&2 && echo "$a"
     ;
     try shell.raw(allocator, script);
