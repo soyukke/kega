@@ -12,7 +12,7 @@ kega で「AI が変更 → 検査 → 見つけたミスをルールにする�
 
 - [ ] D1 kega に LICENSE を置くか、どのライセンスにするか (K11)
 - [ ] D2 kega の下の別の git のゲームも `verify` の対象にするか (K2・K5 のルールで落ちるかは未調査)
-- [ ] D3 kega の下の、remote が無い別の git のゲームをどうするか (kega は GitHub の private に push した)
+- [x] D3 kega と、kega の下の別の git のゲームを GitHub の private に置いた
 - [ ] D4 作業の線 `keys-shift-symbols` を main に入れて名前を整理するか (main は古い commit のまま)
 
 ## 1. 土台
