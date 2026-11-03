@@ -1,0 +1,411 @@
+// 開始点の editor (開発の窓の inspector の start の頁): 「どこから始めるか」と調整する値をマウスで選び、そこからゲームを始める。
+// ゲームは項目 (数・1 つ選ぶ・いくつも選ぶ) を並べ、毎フレーム今の開始点を項目の値に入れる (editor_value・editor_level)。
+// editor は値から開始点の文字 (「名前=値」を ; で区切る。既定の値の項目は書かない) を作る。読むのはゲーム (CLI と同じ読み手) なので、
+// 窓で作った開始点は headless の from・shot・window にそのまま渡せる。
+// 押した時に何をするか (始める・残す・流し直す) はゲームの desktop binding が決める (viewer_click の種類)。
+// binding 層の物なので、Luau には変換しない。
+
+import std::mem;
+
+pub fn editor_number_kind() -> i64 {
+    return 0;
+}
+
+pub fn editor_choice_kind() -> i64 {
+    return 1;
+}
+
+pub fn editor_set_kind() -> i64 {
+    return 2;
+}
+
+pub fn editor_max_fields() -> i64 {
+    return 32;
+}
+
+// 項目 k: kind は種類、value は値 (数の値か、選んだ名前の番号。0 番目は「書かない」)、base は既定の値 (同じなら書かない)。
+// 数は low..high を step ずつ。いくつも選ぶ項目は名前ごとの Lv (level。0 は持たない、top まで) を持つ。
+// live なら viewer の板の調整する値の行に出す (遊びながら [-] [+] で変える)。
+pub struct Editor {
+    pub count: i64,
+    kind: [32]i64,
+    value: [32]i64,
+    base: [32]i64,
+    low: [32]i64,
+    high: [32]i64,
+    step: [32]i64,
+    live: [32]bool,
+    words: [4096]u8,
+    used: i64,
+    name_start: [32]i64,
+    name_length: [32]i64,
+    names_start: [32]i64,
+    names_length: [32]i64,
+    items: [32]i64,
+    first: [32]i64,
+    level: [256]i64,
+    top: [256]i64,
+    levels: i64,
+}
+
+pub fn new_editor() -> Editor {
+    return Editor {
+        count: 0,
+        kind: [32]i64{},
+        value: [32]i64{},
+        base: [32]i64{},
+        low: [32]i64{},
+        high: [32]i64{},
+        step: [32]i64{},
+        live: [32]bool{},
+        words: [4096]u8{},
+        used: 0,
+        name_start: [32]i64{},
+        name_length: [32]i64{},
+        names_start: [32]i64{},
+        names_length: [32]i64{},
+        items: [32]i64{},
+        first: [32]i64{},
+        level: [256]i64{},
+        top: [256]i64{},
+        levels: 0,
+    };
+}
+
+// 文字を words に足して始まりを返す。
+fn keep_words(e: &var Editor, text: []u8) -> i64 {
+    let at = e.used;
+    for 0..mem::len(text) |k| {
+        if e.used < 4096 {
+            e.words[e.used] = text[k];
+            e.used = e.used + 1;
+        }
+    }
+    return at;
+}
+
+fn add_field(e: &var Editor, kind: i64, name: []u8, names: []u8) -> i64 {
+    let k = e.count;
+    e.kind[k] = kind;
+    e.name_start[k] = keep_words(e, name);
+    e.name_length[k] = mem::len(name);
+    e.names_start[k] = keep_words(e, names);
+    e.names_length[k] = mem::len(names);
+    var items = 0;
+    if mem::len(names) > 0 {
+        items = 1;
+        for 0..mem::len(names) |i| {
+            if names[i] == 32 {
+                items = items + 1;
+            }
+        }
+    }
+    e.items[k] = items;
+    e.first[k] = e.levels;
+    e.live[k] = false;
+    e.count = k + 1;
+    return k;
+}
+
+// 数の項目 (base が既定。low..high を step ずつ。[--] [++] は 10 倍)。番号を返す。
+pub fn editor_number(e: &var Editor, name: []u8, base: i64, low: i64, high: i64, step: i64) -> i64 {
+    let k = add_field(e, editor_number_kind(), name, "");
+    e.value[k] = base;
+    e.base[k] = base;
+    e.low[k] = low;
+    e.high[k] = high;
+    e.step[k] = step;
+    return k;
+}
+
+// 1 つ選ぶ項目 (names は空白で区切る。0 番目は「書かない」の名前。例 "auto easy hard")。
+pub fn editor_choice(e: &var Editor, name: []u8, names: []u8) -> i64 {
+    return add_field(e, editor_choice_kind(), name, names);
+}
+
+// いくつも選ぶ項目 (名前ごとの Lv は 0..top。2 以上なら開始点では名前の後に数を付ける。例 red,blue2)。
+pub fn editor_set(e: &var Editor, name: []u8, names: []u8, top: i64) -> i64 {
+    let k = add_field(e, editor_set_kind(), name, names);
+    for 0..e.items[k] |i| {
+        if e.levels < 256 {
+            e.level[e.levels] = 0;
+            e.top[e.levels] = top;
+            e.levels = e.levels + 1;
+        }
+    }
+    return k;
+}
+
+// いくつも選ぶ項目 k の名前 item の Lv の上限。
+pub fn editor_top(e: &var Editor, k: i64, item: i64, top: i64) -> void {
+    e.top[e.first[k] + item] = top;
+}
+
+// 調整する値 (数の項目で、viewer の板にも出す。遊びながら [-] [+] で変える)。
+pub fn editor_param(e: &var Editor, name: []u8, base: i64, low: i64, high: i64, step: i64) -> i64 {
+    let k = editor_number(e, name, base, low, high, step);
+    e.live[k] = true;
+    return k;
+}
+
+pub fn editor_value(e: &var Editor, k: i64, value: i64) -> void {
+    e.value[k] = value;
+}
+
+pub fn editor_get(e: &Editor, k: i64) -> i64 {
+    return e.value[k];
+}
+
+pub fn editor_level(e: &var Editor, k: i64, item: i64, level: i64) -> void {
+    e.level[e.first[k] + item] = level;
+}
+
+// 数の項目を amount 段 (step の amount 倍) 動かす。
+fn editor_move(e: &var Editor, k: i64, amount: i64) -> void {
+    var v = e.value[k] + amount * e.step[k];
+    if v < e.low[k] {
+        v = e.low[k];
+    }
+    if v > e.high[k] {
+        v = e.high[k];
+    }
+    e.value[k] = v;
+}
+
+// editor のボタン (番号は 10000 + 項目 * 100 + sub。sub 0..3 は [--] [-] [+] [++]、10 + i は名前 i)。
+fn editor_press(e: &var Editor, id: i64) -> void {
+    let k = (id - 10000) / 100;
+    let sub = (id - 10000) % 100;
+    if k < 0 or k >= e.count {
+        return;
+    }
+    if e.kind[k] == editor_number_kind() {
+        let steps = [4]i64{ -10, -1, 1, 10 };
+        if sub < 4 {
+            editor_move(e, k, steps[sub]);
+        }
+        return;
+    }
+    let item = sub - 10;
+    if item < 0 or item >= e.items[k] {
+        return;
+    }
+    if e.kind[k] == editor_choice_kind() {
+        e.value[k] = item;
+    } else {
+        let at = e.first[k] + item;
+        e.level[at] = (e.level[at] + 1) % (e.top[at] + 1);
+    }
+}
+
+// 開始点の文字。
+pub struct EditorSpec {
+    pub bytes: [2048]u8,
+    pub length: i64,
+}
+
+fn spec_text(s: &var EditorSpec, text: []u8) -> void {
+    for 0..mem::len(text) |k| {
+        if s.length < 2048 {
+            s.bytes[s.length] = text[k];
+            s.length = s.length + 1;
+        }
+    }
+}
+
+fn spec_line(s: &var EditorSpec, line: &ViewerLine) -> void {
+    let bytes = line.bytes.as_bytes();
+    spec_text(s, bytes[0..line.length]);
+}
+
+fn spec_name(s: &var EditorSpec, e: &Editor, k: i64) -> void {
+    let words = e.words.as_bytes();
+    spec_text(s, words[e.name_start[k]..e.name_start[k] + e.name_length[k]]);
+    spec_text(s, "=");
+}
+
+// 項目 k の名前 item を line に足す。
+fn item_name(e: &Editor, k: i64, item: i64, line: &var ViewerLine) -> void {
+    let words = e.words.as_bytes();
+    let names = words[e.names_start[k]..e.names_start[k] + e.names_length[k]];
+    line_name(line, names, item);
+}
+
+// 値から開始点の文字を作る (既定の値の項目は書かない。何も無ければ最初の項目を書く)。
+pub fn editor_spec(e: &Editor) -> EditorSpec {
+    var s = EditorSpec { bytes: [2048]u8{}, length: 0 };
+    for 0..e.count |k| {
+        var line = viewer_line();
+        if e.kind[k] == editor_number_kind() and e.value[k] != e.base[k] {
+            line_int(&var line, e.value[k]);
+        } else if e.kind[k] == editor_choice_kind() and e.value[k] > 0 {
+            item_name(e, k, e.value[k], &var line);
+        } else if e.kind[k] == editor_set_kind() {
+            for 0..e.items[k] |i| {
+                let level = e.level[e.first[k] + i];
+                if level > 0 {
+                    if line.length > 0 {
+                        line_text(&var line, ",");
+                    }
+                    item_name(e, k, i, &var line);
+                    if level > 1 {
+                        line_int(&var line, level);
+                    }
+                }
+            }
+        }
+        if line.length > 0 {
+            if s.length > 0 {
+                spec_text(&var s, ";");
+            }
+            spec_name(&var s, e, k);
+            spec_line(&var s, &line);
+        }
+    }
+    if s.length == 0 and e.count > 0 {
+        spec_name(&var s, e, 0);
+        var line = viewer_line();
+        line_int(&var line, e.value[0]);
+        spec_line(&var s, &line);
+    }
+    return s;
+}
+
+// 項目の名前 (と数なら値) の行。
+fn field_label(e: &Editor, k: i64) -> ViewerLine {
+    var line = viewer_line();
+    let words = e.words.as_bytes();
+    line_text(&var line, words[e.name_start[k]..e.name_start[k] + e.name_length[k]]);
+    return line;
+}
+
+// 名前のボタンの幅 (文字の数から見積もる)。
+fn item_width(line: &ViewerLine) -> f64 {
+    return 20.0 + 9.5 * cast<f64>(line.length);
+}
+
+// editor を (left, top) から幅 width に描く (開発の窓の inspector の start の頁)。
+fn editor_paint_in(v: &var Viewer, left: f64, top: f64, width: f64) -> void {
+    let row = 34.0;
+    let label_w = 80.0;
+    let area_left = left + 12.0 + label_w;
+    let area_right = left + width - 12.0;
+    // 先に高さを見積もる (名前のボタンが折り返す行の数)。
+    var rows = 0;
+    for 0..v.editor.count |k| {
+        rows = rows + editor_rows(&v.editor, k, area_right - area_left);
+    }
+    let spec = editor_spec(&v.editor);
+    let per = 34;
+    let spec_rows = (spec.length + per - 1) / per;
+    let head_y = top + 26.0;
+    viewer_button(v, 20, left + 70.0, head_y, 116.0, 38.0, "start", 0x2f9e5b);
+    var y = top + 52.0;
+    let base = 0x3a4152;
+    let picked = 0x2f6fde;
+    for 0..v.editor.count |k| {
+        let cy = y + row / 2.0;
+        let label = field_label(&v.editor, k);
+        let li = push_line_at(v, &label);
+        let lt = text(&var v.overlay, 2000 + k, left + 14.0, cy, 15.0, -2 - li, 0xffd166, 1.0);
+        set_align(&var v.overlay, lt, 0);
+        let id = 10000 + k * 100;
+        if v.editor.kind[k] == editor_number_kind() {
+            var value = viewer_line();
+            line_int(&var value, v.editor.value[k]);
+            let vi = push_line_at(v, &value);
+            var color = 0xe8ecf2;
+            if v.editor.value[k] != v.editor.base[k] {
+                color = 0x7fd1ff;
+            }
+            let vt = text(&var v.overlay, 2100 + k, area_left, cy, 18.0, -2 - vi, color, 1.0);
+            set_align(&var v.overlay, vt, 0);
+            viewer_button(v, id, area_right - 198.0, cy, 46.0, row - 6.0, "--", base);
+            viewer_button(v, id + 1, area_right - 148.0, cy, 46.0, row - 6.0, "-", base);
+            viewer_button(v, id + 2, area_right - 74.0, cy, 46.0, row - 6.0, "+", base);
+            viewer_button(v, id + 3, area_right - 24.0, cy, 46.0, row - 6.0, "++", base);
+            y = y + row;
+        } else {
+            var x = area_left;
+            var line_y = cy;
+            for 0..v.editor.items[k] |i| {
+                var name = viewer_line();
+                item_name(&v.editor, k, i, &var name);
+                var on = false;
+                if v.editor.kind[k] == editor_choice_kind() {
+                    on = v.editor.value[k] == i;
+                } else {
+                    let level = v.editor.level[v.editor.first[k] + i];
+                    on = level > 0;
+                    if level > 0 and v.editor.top[v.editor.first[k] + i] > 1 {
+                        line_int(&var name, level);
+                    }
+                }
+                let w = item_width(&name);
+                if x + w > area_right and x > area_left {
+                    x = area_left;
+                    line_y = line_y + row;
+                }
+                var color = base;
+                if on {
+                    color = picked;
+                }
+                let bytes = name.bytes.as_bytes();
+                small_button(v, id + 10 + i, x + w / 2.0, line_y, w, row - 6.0, bytes[0..name.length], color);
+                x = x + w + 4.0;
+            }
+            y = y + row * cast<f64>(editor_rows(&v.editor, k, area_right - area_left));
+        }
+    }
+    // 今の開始点 (per 文字ずつ折り返す)。
+    y = y + 8.0;
+    let spec_bytes = spec.bytes.as_bytes();
+    for 0..spec_rows |r| {
+        var line = viewer_line();
+        var end = (r + 1) * per;
+        if end > spec.length {
+            end = spec.length;
+        }
+        line_text(&var line, spec_bytes[r * per..end]);
+        let si = push_line_at(v, &line);
+        let st = text(&var v.overlay, 2200 + r, left + 14.0, y + 11.0, 16.0, -2 - si, 0x9fb3c8, 1.0);
+        set_align(&var v.overlay, st, 0);
+        y = y + 22.0;
+    }
+}
+
+// 小さい文字のボタン (editor の名前)。
+fn small_button(v: &var Viewer, id: i64, x: f64, y: f64, w: f64, h: f64, label: []u8, color: i64) -> void {
+    let line = push_label(v, label);
+    let i = rect(&var v.overlay, 100 + id, x, y, w, h, color, 1.0);
+    set_round(&var v.overlay, i, 5.0);
+    set_button(&var v.overlay, i, id);
+    let t = text(&var v.overlay, 400 + id, x, y, 16.0, -2 - line, 0xffffff, 1.0);
+    set_width(&var v.overlay, t, w - 6.0);
+}
+
+// 項目 k が使う行の数 (名前のボタンは幅 span で折り返す)。
+fn editor_rows(e: &Editor, k: i64, span: f64) -> i64 {
+    if e.kind[k] == editor_number_kind() {
+        return 1;
+    }
+    var rows = 1;
+    var x = 0.0;
+    for 0..e.items[k] |i| {
+        var name = viewer_line();
+        item_name(e, k, i, &var name);
+        if e.kind[k] == editor_set_kind() {
+            let level = e.level[e.first[k] + i];
+            if level > 0 and e.top[e.first[k] + i] > 1 {
+                line_int(&var name, level);
+            }
+        }
+        let w = item_width(&name);
+        if x + w > span and x > 0.0 {
+            x = 0.0;
+            rows = rows + 1;
+        }
+        x = x + w + 4.0;
+    }
+    return rows;
+}

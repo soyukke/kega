@@ -6,6 +6,7 @@
 //   hello window                窓で遊ぶ (Mac は engine の mac_*、Windows は win_*。./kega build hello mac の .app と win の exe はこれを開く)
 //   hello play <記録> [動き...]  止めた画面を見ながら遊ぶ (AI 用。動きは engine の mac_play.kizu。./kega play hello <記録> …)
 //   hello shot <出力> <入力列> <手数>   その手数の盤面を窓を出さずに描き、1280x720 の BGRA の画素を書く (確かめ用)
+//   hello states [回数]         でたらめに打つ遊び手で回数だけ遊び、状態の移り変わりを出す (./kega states hello の元。engine の states.kizu)
 //   hello app <台本> [入力列]   App を台本どおりに動かし、フレームごとに「段階、入力の数、指紋」を 1 行ずつ出す。
 //     台本は「フレーム数,経過時間,入力…;…」。入力は「種類,a,b,c」の 4 つずつ (種類は engine の event_*、900 は app_open
 //     (a 面、b 録画なら 1)、901 は app_still (a 面、b 見せる手数))。最後に今の回の入力の数と番号、盤面の指紋を出す。
@@ -13,6 +14,7 @@
 // kizu ir は native の main から届く関数しか出さないので、Roblox の host が呼ぶ関数 (App・文言・音の表) はここから呼ぶ。
 
 import hello::desktop;
+import hello::engine;
 import hello::game;
 import std;
 
@@ -51,7 +53,6 @@ pub fn run() -> !void {
             return;
         }
     }
-    if std::mem::equal_bytes(first, "sounds") {
     comptime if std::target::is_windows() {
         if std::mem::equal_bytes(first, "window") {
             desktop::run();
@@ -66,6 +67,7 @@ pub fn run() -> !void {
             return;
         }
     }
+    if std::mem::equal_bytes(first, "sounds") {
         for 0..game::sound_count() |id| {
             print(id);
             print(game::sound_name(id));
@@ -74,6 +76,18 @@ pub fn run() -> !void {
             print(id);
             print(game::song_name(id));
         }
+        return;
+    }
+    if std::mem::equal_bytes(first, "states") {
+        var runs = 6;
+        if std::process::arg_count() > 1 {
+            let count = try std::process::arg(1);
+            runs = 0;
+            for 0..std::mem::len(count) |k| {
+                runs = runs * 10 + cast<i64>(count[k]) - 48;
+            }
+        }
+        states(runs);
         return;
     }
     if std::mem::equal_bytes(first, "app") {
@@ -167,4 +181,83 @@ fn read_numbers(text: []u8, out: &var [128]i64) -> i64 {
         count = count + 1;
     }
     return count;
+}
+
+// --- 状態の移り変わり (./kega states hello) --------------------------------
+
+// 見る機械: 0 は画面の段階、1 は体 (遊んでいる間だけ見る)。1000 からはきっかけの名前 (StatesNow の note)。
+fn state_names(machine: i64, value: i64) -> []u8 {
+    if machine >= 1000 {
+        return "button";
+    }
+    if machine == 0 {
+        return engine::nth_name("- play replay - still", value);
+    }
+    return engine::nth_name("fine hurt cured", value);
+}
+
+fn body_of(world: &game::World) -> i64 {
+    if world.cleared {
+        return 2;
+    }
+    if world.hurt > 0 {
+        return 1;
+    }
+    return 0;
+}
+
+fn now_of(app: &game::App) -> engine::StatesNow {
+    var now = engine::states_now();
+    now.value[0] = app.phase;
+    now.value[1] = body_of(&app.world);
+    return now;
+}
+
+fn watch(s: &var engine::States, app: &game::App, ch: i64) -> void {
+    let now = now_of(app);
+    engine::states_watch(s, &now, ch, game::app_input_count(app));
+}
+
+// 回ごとに種の違う乱数で矢印を打ち (入院するか 200 手まで)、最後にリプレイを見る。
+fn states(runs: i64) -> void {
+    var s = engine::new_states(state_names);
+    let phase = engine::states_machine(&var s, "phase", "画面");
+    engine::states_state(&var s, phase, game::phase_play(), "遊んでいる");
+    engine::states_state(&var s, phase, game::phase_replay(), "リプレイ");
+    let body = engine::states_machine(&var s, "body", "体");
+    engine::states_state(&var s, body, 0, "怪我が無い (病院に入れない)");
+    engine::states_state(&var s, body, 1, "怪我をした");
+    engine::states_state(&var s, body, 2, "入院した");
+    engine::states_parent(&var s, body, phase, game::phase_play(), true);
+    let letters = "LURD";
+    for 0..runs |run| {
+        var app = game::new_app(false);
+        var rng = std::rand::new(run + 1);
+        engine::states_begin(&var s, run);
+        watch(&var s, &app, 0);
+        while !app.world.cleared and game::app_input_count(&app) < 200 {
+            let k = rng.below(4);
+            game::app_event(&var app, engine::event_key(), engine::key_left() + k, 0, 0);
+            watch(&var s, &app, cast<i64>(letters[k]));
+            game::app_frame(&var app, 16667);
+            watch(&var s, &app, 0);
+        }
+        engine::states_end(&s);
+        var log = [256]u8{};
+        let n = game::app_input_count(&app);
+        for 0..n |i| {
+            log[i] = "UDLR"[game::app_input(&app, i)];
+        }
+        let bytes = log.as_bytes();
+        print(bytes[0..n]);
+        // リプレイは盤面を作り直して最初から見せるので、体の戻りは数えない。
+        game::app_event(&var app, engine::event_button(), game::button_replay(), 0, 0);
+        var replay = now_of(&app);
+        replay.note[0] = 0;
+        engine::states_restart(&var s, &replay, 0, -1);
+        for 0..600 |f| {
+            game::app_frame(&var app, 16667);
+            watch(&var s, &app, 0);
+        }
+    }
 }

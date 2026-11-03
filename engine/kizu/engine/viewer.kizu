@@ -1,0 +1,308 @@
+// 確かめ用の viewer: 開発の窓の道具の欄 (studio.kizu) の中身と操作。止める・1 tick ずつ進める・戻す・開始点からやり直す・
+// 調整する値を変える。操作はマウスだけ (遊ぶキーと混ざらないように、キーは使わない。.app では出さない)。host は欄のボタンを
+// 押した時、event_button の a に viewer_button_base() + 番号を入れる。
+// 何をするか (戻す・やり直す・値を変える) はゲームの desktop binding が決める。engine は操作の読み取りと、欄の描画だけ持つ。
+// 行の文字は文言の表を通さず、そのまま描く (ViewerText。overlay の文言の番号 -2 - k が k 行目)。確かめ用なので英数字で書く。
+// binding 層の物なので、Luau には変換しない。
+
+import std;
+import std::mem;
+
+pub struct ViewerText {
+    pub bytes: [8192]u8,
+    pub start: [256]i64,
+    pub length: [256]i64,
+    pub count: i64,
+}
+
+pub fn new_viewer_text() -> ViewerText {
+    return ViewerText { bytes: [8192]u8{}, start: [256]i64{}, length: [256]i64{}, count: 0 };
+}
+
+// 1 行を組み立てる。
+pub struct ViewerLine {
+    pub bytes: [160]u8,
+    pub length: i64,
+}
+
+pub fn viewer_line() -> ViewerLine {
+    return ViewerLine { bytes: [160]u8{}, length: 0 };
+}
+
+pub fn line_text(line: &var ViewerLine, text: []u8) -> void {
+    for 0..mem::len(text) |k| {
+        if line.length < 160 {
+            line.bytes[line.length] = text[k];
+            line.length = line.length + 1;
+        }
+    }
+}
+
+pub fn line_int(line: &var ViewerLine, value: i64) -> void {
+    var v = value;
+    if v < 0 {
+        line_text(line, "-");
+        v = 0 - v;
+    }
+    var digits = [20]u8{};
+    var d = 0;
+    while d == 0 or v > 0 {
+        digits[d] = cast<u8>(48 + v % 10);
+        v = v / 10;
+        d = d + 1;
+    }
+    while d > 0 and line.length < 160 {
+        d = d - 1;
+        line.bytes[line.length] = digits[d];
+        line.length = line.length + 1;
+    }
+}
+
+// 「名前 値」を空白で区切って足す。
+pub fn line_pair(line: &var ViewerLine, name: []u8, value: i64) -> void {
+    if line.length > 0 {
+        line_text(line, "  ");
+    }
+    line_text(line, name);
+    line_text(line, " ");
+    line_int(line, value);
+}
+
+// names (空白で区切った名前) の value 番目 (範囲の外は -)。
+pub fn line_name(line: &var ViewerLine, names: []u8, value: i64) -> void {
+    let length = mem::len(names);
+    var index = 0;
+    var start = 0;
+    var found = false;
+    for 0..length + 1 |k| {
+        if k == length or names[k] == 32 {
+            if index == value and !found {
+                let name = names[start..k];
+                line_text(line, name);
+                found = true;
+            }
+            index = index + 1;
+            start = k + 1;
+        }
+    }
+    if !found {
+        line_text(line, "-");
+    }
+}
+
+// 開発の窓の道具の欄 (studio.kizu) の中身。paused は止めている、status は状態の行の数、tab は inspector の頁 (0 run、1 start)。
+// editor は開始点の editor (editor.kizu。live の項目は調整する値の行に出る)。pick は最後に変えた値 (目立たせる)。
+// saved は残した後、ボタンを「saved」にしておくフレームの数。tick と end は timeline の今と終わり、line_* は棒の場所。
+pub struct Viewer {
+    pub paused: bool,
+    pub pick: i64,
+    pub overlay: Overlay,
+    pub text: ViewerText,
+    pub editor: Editor,
+    pub saved: i64,
+    pub tab: i64,
+    tick: i64,
+    end: i64,
+    line_left: f64,
+    line_right: f64,
+    status: i64,
+}
+
+pub fn new_viewer() -> Viewer {
+    return Viewer {
+        paused: false,
+        pick: -1,
+        overlay: new_overlay(),
+        text: new_viewer_text(),
+        editor: new_editor(),
+        saved: 0,
+        tab: 0,
+        tick: 0,
+        end: 1,
+        line_left: 0.0,
+        line_right: 1.0,
+        status: 0,
+    };
+}
+
+// 板のボタンを押した時の event_button の番号の始まり (ゲームのボタンと重ならない)。
+pub fn viewer_button_base() -> i64 {
+    return 1000000;
+}
+
+// ゲームにしてもらうことの種類 (viewer_click が返す)。
+pub fn viewer_none() -> i64 {
+    return 0;
+}
+
+pub fn viewer_forward() -> i64 {
+    return 1;
+}
+
+pub fn viewer_back() -> i64 {
+    return 2;
+}
+
+pub fn viewer_restart() -> i64 {
+    return 3;
+}
+
+pub fn viewer_change() -> i64 {
+    return 4;
+}
+
+// editor の start: 開始点 (editor_spec) から始める。
+pub fn viewer_start() -> i64 {
+    return 5;
+}
+
+// save: 今の回 (開始点:入力列 tick) を残す。
+pub fn viewer_save() -> i64 {
+    return 6;
+}
+
+// editor の値を変えた: 開始点 (editor_spec) の盤面を止めて見せる。
+pub fn viewer_edit() -> i64 {
+    return 7;
+}
+
+// timeline や状態の図を押した: tick (amount) へ動く。
+pub fn viewer_seek() -> i64 {
+    return 8;
+}
+
+// kind は viewer_* の種類、amount は何 tick か (進める・戻す)、param は変えた editor の項目 (change)。
+// change の時は、editor の値はもう変えてある (ゲームは editor_spec を読んで流し直す)。
+pub struct ViewerAction {
+    pub kind: i64,
+    pub amount: i64,
+    pub param: i64,
+}
+
+// ボタンの番号: 1 やり直す、2 1 秒戻す、3 1 tick 戻す、4 止める・動かす、5 1 tick 進める、6 1 秒進める、10 残す、20 editor の start、
+// 31 32 inspector の頁 (run・start)、100 + k は editor の項目 k を下げる、200 + k は上げる、10000 から上は editor の中のボタン
+// (editor_press)。timeline (30) と状態の図 (40000 から) は studio_click が見る。
+fn press_button(v: &var Viewer, id: i64) -> ViewerAction {
+    var kind = viewer_none();
+    var amount = 1;
+    var param = 0;
+    if id == 1 {
+        kind = viewer_restart();
+    } else if id == 2 or id == 3 {
+        kind = viewer_back();
+        v.paused = true;
+        if id == 2 {
+            amount = 60;
+        }
+    } else if id == 4 {
+        v.paused = !v.paused;
+    } else if id == 5 or id == 6 {
+        kind = viewer_forward();
+        v.paused = true;
+        if id == 6 {
+            amount = 60;
+        }
+    } else if id == 10 {
+        kind = viewer_save();
+        v.saved = 90;
+    } else if id == 20 {
+        kind = viewer_start();
+        v.tab = 0;
+        v.paused = false;
+    } else if id == 31 or id == 32 {
+        v.tab = id - 31;
+    } else if id >= 100 and id < 300 {
+        kind = viewer_change();
+        param = id % 100;
+        v.pick = param;
+        if id < 200 {
+            amount = -1;
+        }
+        editor_move(&var v.editor, param, amount);
+    } else if id >= 10000 and id < 40000 {
+        kind = viewer_edit();
+        v.paused = true;
+        editor_press(&var v.editor, id);
+    }
+    return ViewerAction { kind: kind, amount: amount, param: param };
+}
+
+// 板のボタンを押した (event_button の a が viewer_button_base() 以上の時)。
+pub fn viewer_click(v: &var Viewer, button: i64) -> ViewerAction {
+    return press_button(v, button - viewer_button_base());
+}
+
+// 行を空にする (毎フレーム、行を足す前に)。
+pub fn viewer_clear(v: &var Viewer) -> void {
+    v.text.count = 0;
+    v.overlay.count = 0;
+    v.status = 0;
+}
+
+// 状態の行を足す (調整する値より前に)。
+pub fn viewer_add(v: &var Viewer, line: &ViewerLine) -> void {
+    push_line(v, line);
+    v.status = v.status + 1;
+}
+
+fn push_line(v: &var Viewer, line: &ViewerLine) -> void {
+    let count = v.text.count;
+    if count >= 256 {
+        return;
+    }
+    var at = 0;
+    if count > 0 {
+        at = v.text.start[count - 1] + v.text.length[count - 1];
+    }
+    var n = 0;
+    while n < line.length and at + n < 8192 {
+        v.text.bytes[at + n] = line.bytes[n];
+        n = n + 1;
+    }
+    v.text.start[count] = at;
+    v.text.length[count] = n;
+    v.text.count = count + 1;
+}
+
+fn push_label(v: &var Viewer, label: []u8) -> i64 {
+    var line = viewer_line();
+    line_text(&var line, label);
+    return push_line_at(v, &line);
+}
+
+// 行を足して、その番号を返す。
+fn push_line_at(v: &var Viewer, line: &ViewerLine) -> i64 {
+    push_line(v, line);
+    return v.text.count - 1;
+}
+
+// ボタン (四角と文字)。
+fn viewer_button(v: &var Viewer, id: i64, x: f64, y: f64, w: f64, h: f64, label: []u8, color: i64) -> void {
+    let line = push_label(v, label);
+    let i = rect(&var v.overlay, 100 + id, x, y, w, h, color, 1.0);
+    set_round(&var v.overlay, i, 6.0);
+    set_button(&var v.overlay, i, id);
+    let t = text(&var v.overlay, 400 + id, x, y, 20.0, -2 - line, 0xffffff, 1.0);
+    set_width(&var v.overlay, t, w - 10.0);
+}
+
+// 1 行 (line) を path の終わりに書き足し、同じ行を標準出力にも出す (save。開発の窓だけ)。
+pub fn viewer_keep(path: []u8, line: []u8) -> bool {
+    print(line);
+    let allocator = mem::page_allocator();
+    let io = std::io::blocking();
+    var text = std::string::new(allocator);
+    defer text.deinit(allocator);
+    let had = std::fs::exists(io, &path) catch return false;
+    if had {
+        var old = std::fs::read_file(io, allocator, &path, mem::Limit::Unlimited) catch return false;
+        defer old.deinit(allocator);
+        let old_bytes = old.as_bytes();
+        text.append_bytes(allocator, old_bytes) catch return false;
+    }
+    text.append_bytes(allocator, line) catch return false;
+    text.append_bytes(allocator, "\n") catch return false;
+    let bytes = text.as_bytes();
+    std::fs::write_file(io, &path, &bytes) catch return false;
+    return true;
+}

@@ -1,0 +1,457 @@
+// 状態の移り変わりを集める (./kega states <ゲーム> の元。headless の `states` から使う)。
+//
+// ゲームは、見たい状態の機械 (画面の段階・場面など) を states_machine で並べ、遊びながら毎回 (入力を渡した後と、フレームを
+// 進めた後) 各機械の今の状態の番号を StatesNow に入れて states_watch に渡す。states_watch は前と比べて、変わった機械の
+// move の行を出す。行の形は kega の tools/states.py の頭にある。
+//
+// 状態の番号を名前にするのはゲームの関数 names(機械の番号, 状態の番号) (英数字。空白を含まない)。
+// 子の機械 (states_parent) は、親の機械が親の状態の間だけ数える (例: 挑戦中だけ盤面の場面を見る。リプレイで同じ挑戦を
+// 流し直す間は数えない)。draw なら俯瞰の図で親の状態の箱の中に描く。
+// 開発の窓 (studio.kizu) は quiet な States で同じことをし、行を出す代わりに、入った状態・通った矢印・移り変わった tick (印) を覚えて図と
+// timeline に描く。Luau には変換しない (headless と開発の窓だけが呼ぶ)。
+
+import std::mem;
+
+pub fn max_machines() -> i64 {
+    return 32;
+}
+
+// 各機械の今の状態の番号 (value) と、変わった時のきっかけに使う名前の番号 (note。-1 なら打った文字か time。
+// 0 以上なら names(1000 + 機械の番号, note) をきっかけにする。例: マップから入った節の種類)。again なら、値が同じでも
+// 同じ状態にもう一度入った (自分へ戻る矢印) として数える。
+pub struct StatesNow {
+    pub value: [32]i64,
+    pub note: [32]i64,
+    pub again: [32]bool,
+}
+
+pub fn states_now() -> StatesNow {
+    var now = StatesNow { value: [32]i64{}, note: [32]i64{}, again: [32]bool{} };
+    for 0..max_machines() |k| {
+        now.note[k] = -1;
+    }
+    return now;
+}
+
+pub struct States {
+    names: fn(i64, i64) -> []u8,
+    count: i64,
+    id: [1024]u8,
+    id_start: [32]i64,
+    id_length: [32]i64,
+    parent: [32]i64,
+    parent_state: [32]i64,
+    drawn: [32]bool,
+    before: [32]i64,
+    run: i64,
+    fresh: bool,
+    quiet: bool,
+    // 機械 k の知っている状態 (k * 32 から known_count[k] 個): 値、今の回で初めて入った tick (-1 はまだ)、この窓で入ったか。
+    known_value: [1024]i64,
+    known_first: [1024]i64,
+    known_seen: [1024]bool,
+    known_count: [32]i64,
+    // 機械 k の通った矢印 (k * 32 から edge_count[k] 個)。
+    edge_from: [1024]i64,
+    edge_to: [1024]i64,
+    edge_times: [1024]i64,
+    edge_count: [32]i64,
+    // 今の回の移り変わりの印 (tick、機械、入った状態)。
+    mark_tick: [1024]i64,
+    mark_machine: [1024]i64,
+    mark_value: [1024]i64,
+    marks: i64,
+}
+
+pub fn new_states(names: fn(i64, i64) -> []u8) -> States {
+    return States {
+        names: names,
+        count: 0,
+        id: [1024]u8{},
+        id_start: [32]i64{},
+        id_length: [32]i64{},
+        parent: [32]i64{},
+        parent_state: [32]i64{},
+        drawn: [32]bool{},
+        before: [32]i64{},
+        run: 0,
+        fresh: true,
+        quiet: false,
+        known_value: [1024]i64{},
+        known_first: [1024]i64{},
+        known_seen: [1024]bool{},
+        known_count: [32]i64{},
+        edge_from: [1024]i64{},
+        edge_to: [1024]i64{},
+        edge_times: [1024]i64{},
+        edge_count: [32]i64{},
+        mark_tick: [1024]i64{},
+        mark_machine: [1024]i64{},
+        mark_value: [1024]i64{},
+        marks: 0,
+    };
+}
+
+// 行を出さない States (開発の窓で、図と timeline のために覚えるだけ)。
+pub fn new_quiet_states(names: fn(i64, i64) -> []u8) -> States {
+    var s = new_states(names);
+    s.quiet = true;
+    return s;
+}
+
+// 機械を足して番号を返す。id は英数字の名前、title は見出し。
+pub fn states_machine(s: &var States, id: []u8, title: []u8) -> i64 {
+    let k = s.count;
+    var at = 0;
+    if k > 0 {
+        at = s.id_start[k - 1] + s.id_length[k - 1];
+    }
+    let length = mem::len(id);
+    for 0..length |i| {
+        s.id[at + i] = id[i];
+    }
+    s.id_start[k] = at;
+    s.id_length[k] = length;
+    s.parent[k] = -1;
+    s.count = k + 1;
+    var line = viewer_line();
+    line_text(&var line, "machine ");
+    line_text(&var line, id);
+    line_text(&var line, " ");
+    line_text(&var line, title);
+    say_line_any(s, &line);
+    return k;
+}
+
+// 機械 m の状態 value の見出し (遊びで一度も入らなかった状態も、図に点線で出る)。
+pub fn states_state(s: &var States, m: i64, value: i64, title: []u8) -> void {
+    known_at(s, m, value);
+    var line = viewer_line();
+    line_text(&var line, "state ");
+    put_id(s, &var line, m);
+    line_text(&var line, " ");
+    let names = s.names;
+    line_text(&var line, names(m, value));
+    line_text(&var line, " ");
+    line_text(&var line, title);
+    say_line_any(s, &line);
+}
+
+// 名前 name の見出し (states_state で書かなかった状態。入った時だけ図に出る)。
+pub fn states_label(s: &States, name: []u8, title: []u8) -> void {
+    var line = viewer_line();
+    line_text(&var line, "label ");
+    line_text(&var line, name);
+    line_text(&var line, " ");
+    line_text(&var line, title);
+    say_line_any(s, &line);
+}
+
+// 機械 child は、機械 parent が状態 value の間 (に入る時・出る時も) だけ数える。draw なら俯瞰の図で、その状態の箱の中に描く。
+pub fn states_parent(s: &var States, child: i64, parent: i64, value: i64, draw: bool) -> void {
+    s.parent[child] = parent;
+    s.parent_state[child] = value;
+    s.drawn[child] = draw;
+    if draw {
+        var line = viewer_line();
+        line_text(&var line, "parent ");
+        put_id(s, &var line, child);
+        line_text(&var line, " ");
+        put_id(s, &var line, parent);
+        line_text(&var line, " ");
+        let names = s.names;
+        line_text(&var line, names(parent, value));
+        say_line_any(s, &line);
+    }
+}
+
+// 回 run を始める。次の states_watch は始めの状態 (start の行) を出して覚える。
+pub fn states_begin(s: &var States, run: i64) -> void {
+    s.run = run;
+    s.fresh = true;
+}
+
+// 回の終わり: 「run <回>」を出す。次の行には、ゲームがその回を流し直す文字 (headless の shot に渡す物。例: <種 + 1>:<入力列>) を出す。
+pub fn states_end(s: &States) -> void {
+    var line = viewer_line();
+    line_text(&var line, "run ");
+    line_int(&var line, s.run);
+    say_line_any(s, &line);
+}
+
+// 状態に入ってから何 tick 後の画面を撮るか (場面が切り替わった絵が出るまで待つ。省くと 0)。
+pub fn states_shot_delay(s: &States, ticks: i64) -> void {
+    var line = viewer_line();
+    line_text(&var line, "shot_delay ");
+    line_int(&var line, ticks);
+    say_line_any(s, &line);
+}
+
+// 今の状態を前と比べ、変わった機械の move の行を出す。ch は今打った文字 (0 なら時間で変わった)、tick は回の中の時刻
+// (その画面を撮れる tick。撮れない画面なら -1)。
+pub fn states_watch(s: &var States, now: &StatesNow, ch: i64, tick: i64) -> void {
+    if s.fresh {
+        say_starts(s, now, tick);
+    } else {
+        for 0..s.count |k| {
+            if (now.value[k] != s.before[k] or now.again[k]) and counted(s, now, k) {
+                let from = s.before[k];
+                say_move(s, k, from, now.value[k], now.note[k], ch, tick);
+            }
+        }
+    }
+    s.fresh = false;
+    for 0..s.count |k| {
+        s.before[k] = now.value[k];
+    }
+}
+
+// states_watch と同じだが、盤面を作り直した時 (新しい回・リプレイの始め) に呼ぶ。親を持たない機械の変化だけ出し、
+// 子の機械は今の値を覚えるだけ (作り直しで戻った値を、遊びの移り変わりとして数えない)。
+pub fn states_restart(s: &var States, now: &StatesNow, ch: i64, tick: i64) -> void {
+    if s.fresh {
+        say_starts(s, now, tick);
+    } else {
+        for 0..s.count |k| {
+            if now.value[k] != s.before[k] and s.parent[k] < 0 {
+                let from = s.before[k];
+                say_move(s, k, from, now.value[k], now.note[k], ch, tick);
+            } else if s.parent[k] >= 0 and inside_now(s, now, k) {
+                // 作り直した盤面の子の状態は、移り変わりにせず「入った」とだけ覚える (開発の窓の図と timeline)。
+                enter(s, k, now.value[k], tick);
+            }
+        }
+    }
+    s.fresh = false;
+    for 0..s.count |k| {
+        s.before[k] = now.value[k];
+    }
+}
+
+// 回の始めの状態を「start <回> <機械> <状態> <tick>」で出す。
+fn say_starts(s: &var States, now: &StatesNow, tick: i64) -> void {
+    let names = s.names;
+    for 0..s.count |k| {
+        enter(s, k, now.value[k], tick);
+        var line = viewer_line();
+        line_text(&var line, "start ");
+        line_int(&var line, s.run);
+        line_text(&var line, " ");
+        put_id(s, &var line, k);
+        line_text(&var line, " ");
+        line_text(&var line, names(k, now.value[k]));
+        line_text(&var line, " ");
+        if tick < 0 {
+            line_text(&var line, "-");
+        } else {
+            line_int(&var line, tick);
+        }
+        say_line_any(s, &line);
+    }
+}
+
+// 親が親の状態にいるか (前か今のどちらか。親に入ったのと同じ時、出たのと同じ時に子が変わっても数える)。
+fn counted(s: &States, now: &StatesNow, k: i64) -> bool {
+    var m = k;
+    var depth = 0;
+    while s.parent[m] >= 0 and depth < 32 {
+        let p = s.parent[m];
+        if s.before[p] != s.parent_state[m] and now.value[p] != s.parent_state[m] {
+            return false;
+        }
+        m = s.parent[m];
+        depth = depth + 1;
+    }
+    return true;
+}
+
+// 親が今、親の状態にいるか (上まで)。
+fn inside_now(s: &States, now: &StatesNow, k: i64) -> bool {
+    var m = k;
+    var depth = 0;
+    while s.parent[m] >= 0 and depth < 32 {
+        if now.value[s.parent[m]] != s.parent_state[m] {
+            return false;
+        }
+        m = s.parent[m];
+        depth = depth + 1;
+    }
+    return true;
+}
+
+fn say_move(s: &var States, k: i64, from: i64, to: i64, note: i64, ch: i64, tick: i64) -> void {
+    pass_edge(s, k, from, to);
+    enter(s, k, to, tick);
+    var line = viewer_line();
+    line_text(&var line, "move ");
+    line_int(&var line, s.run);
+    line_text(&var line, " ");
+    put_id(s, &var line, k);
+    line_text(&var line, " ");
+    let names = s.names;
+    line_text(&var line, names(k, from));
+    line_text(&var line, " ");
+    line_text(&var line, names(k, to));
+    line_text(&var line, " ");
+    if note >= 0 {
+        line_text(&var line, names(1000 + k, note));
+    } else {
+        put_cause(&var line, ch);
+    }
+    line_text(&var line, " ");
+    if tick < 0 {
+        line_text(&var line, "-");
+    } else {
+        line_int(&var line, tick);
+    }
+    say_line_any(s, &line);
+}
+
+// きっかけ: 打った文字 (記号と英数字はそのまま、Enter Esc BS Space は名前)。0 なら time。
+fn put_cause(line: &var ViewerLine, ch: i64) -> void {
+    if ch == 13 {
+        line_text(line, "Enter");
+    } else if ch == 27 {
+        line_text(line, "Esc");
+    } else if ch == 8 {
+        line_text(line, "BS");
+    } else if ch == 32 {
+        line_text(line, "Space");
+    } else if ch > 32 and ch < 127 and line.length < 160 {
+        line.bytes[line.length] = cast<u8>(ch);
+        line.length = line.length + 1;
+    } else {
+        line_text(line, "time");
+    }
+}
+
+fn put_id(s: &States, line: &var ViewerLine, k: i64) -> void {
+    for 0..s.id_length[k] |i| {
+        if line.length < 160 {
+            line.bytes[line.length] = s.id[s.id_start[k] + i];
+            line.length = line.length + 1;
+        }
+    }
+}
+
+fn say_line_any(s: &States, line: &ViewerLine) -> void {
+    if !s.quiet {
+        say_line(line);
+    }
+}
+
+fn say_line(line: &ViewerLine) -> void {
+    let bytes = line.bytes.as_bytes();
+    print(bytes[0..line.length]);
+}
+
+// 機械 m の状態 value の、known の場所 (無ければ足す。足せなければ -1)。
+fn known_at(s: &var States, m: i64, value: i64) -> i64 {
+    for 0..s.known_count[m] |i| {
+        if s.known_value[m * 32 + i] == value {
+            return m * 32 + i;
+        }
+    }
+    let n = s.known_count[m];
+    if n >= 32 {
+        return -1;
+    }
+    let at = m * 32 + n;
+    s.known_value[at] = value;
+    s.known_first[at] = -1;
+    s.known_seen[at] = false;
+    s.known_count[m] = n + 1;
+    return at;
+}
+
+// 状態に入った (tick が 0 以上なら、今の回の印にする)。
+fn enter(s: &var States, m: i64, value: i64, tick: i64) -> void {
+    let at = known_at(s, m, value);
+    if at < 0 {
+        return;
+    }
+    s.known_seen[at] = true;
+    if tick >= 0 {
+        if s.known_first[at] < 0 or tick < s.known_first[at] {
+            s.known_first[at] = tick;
+        }
+        if s.marks < 1024 {
+            s.mark_tick[s.marks] = tick;
+            s.mark_machine[s.marks] = m;
+            s.mark_value[s.marks] = value;
+            s.marks = s.marks + 1;
+        }
+    }
+}
+
+fn pass_edge(s: &var States, m: i64, from: i64, to: i64) -> void {
+    for 0..s.edge_count[m] |i| {
+        let at = m * 32 + i;
+        if s.edge_from[at] == from and s.edge_to[at] == to {
+            s.edge_times[at] = s.edge_times[at] + 1;
+            return;
+        }
+    }
+    let n = s.edge_count[m];
+    if n < 32 {
+        let at = m * 32 + n;
+        s.edge_from[at] = from;
+        s.edge_to[at] = to;
+        s.edge_times[at] = 1;
+        s.edge_count[m] = n + 1;
+    }
+}
+
+// 今の値を覚えるだけ (開発の窓で tick を動かした時。流し直しで戻った値を、移り変わりとして数えない)。
+pub fn states_adopt(s: &var States, now: &StatesNow) -> void {
+    s.fresh = false;
+    for 0..s.count |k| {
+        s.before[k] = now.value[k];
+    }
+}
+
+// tick より後の印と「初めて入った tick」を消す (戻した後に打った・値を変えた時。その先は別の流れになる)。
+pub fn states_forget(s: &var States, tick: i64) -> void {
+    var n = 0;
+    for 0..s.marks |i| {
+        if s.mark_tick[i] <= tick {
+            s.mark_tick[n] = s.mark_tick[i];
+            s.mark_machine[n] = s.mark_machine[i];
+            s.mark_value[n] = s.mark_value[i];
+            n = n + 1;
+        }
+    }
+    s.marks = n;
+    for 0..s.count |m| {
+        for 0..s.known_count[m] |i| {
+            if s.known_first[m * 32 + i] > tick {
+                s.known_first[m * 32 + i] = -1;
+            }
+        }
+    }
+}
+
+// names (空白で区切った名前) の value 番目 (範囲の外は "-")。ゲームの names 関数で使う。
+pub fn nth_name(names: []u8, value: i64) -> []u8 {
+    let length = mem::len(names);
+    var index = 0;
+    var start = 0;
+    for 0..length + 1 |k| {
+        if k == length or names[k] == 32 {
+            if index == value {
+                return names[start..k];
+            }
+            index = index + 1;
+            start = k + 1;
+        }
+    }
+    return "-";
+}
+
+// 回ごとの打つ間 (tick)。gap が 0 以下なら、回ごとに 8・14・20 と変える (遅い回は負けて、負けた所にも入る)。
+pub fn states_gap(run: i64, gap: i64) -> i64 {
+    if gap > 0 {
+        return gap;
+    }
+    return 8 + (run % 3) * 6;
+}

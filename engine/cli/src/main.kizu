@@ -33,6 +33,7 @@ fn usage() -> void {
     print("  test <ゲーム>                        kega.json の tests を全部回す (native・wasm・Luau を作ってから)");
     print("  lint <ゲーム>                        Roblox の host を luau-lsp で検査する (LUAU_LSP に luau-lsp の dir)");
     print("  video <ゲーム> <面> <入力列> <出力.mp4>  入力列からプレイ動画を作る");
+    print("  states <ゲーム> [回数] [間]           状態の移り変わりを自動の遊び手で集め、図と画面の頁 (build/<ゲーム>-states/index.html) にする");
     return;
 }
 
@@ -113,6 +114,23 @@ pub fn main() -> !std::process::ExitStatus {
     }
     if mem::equal_bytes(command, "lint") {
         return status(try lint(allocator, &game));
+    }
+    if mem::equal_bytes(command, "states") {
+        if !(try build_native(allocator, &game)) {
+            return std::process::ExitStatus::Failure;
+        }
+        var shell = new_shell(allocator);
+        defer shell.deinit(allocator);
+        try shell.raw(allocator, "python3 tools/states.py");
+        let headless = game.headless.as_bytes();
+        try shell.word(allocator, name);
+        try shell.word(allocator, headless);
+        var k = 2;
+        while k < std::process::arg_count() {
+            try shell.word(allocator, try std::process::arg(k));
+            k = k + 1;
+        }
+        return status(try shell.run(io));
     }
     if mem::equal_bytes(command, "video") {
         if std::process::arg_count() < 5 {

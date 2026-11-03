@@ -4,7 +4,9 @@
 //                               持っていた玉の最多・穴の数・穴ごとに入った玉の数・指紋を出す
 //   tilt bot [狙い]             近い穴を狙って傾ける自動の遊び手で 1 回遊び、入力の列を出す (狙いは倍率の下限。既定 2 で
 //                               ×2 以上を狙う。10 なら ×10 だけ)。続けて上と同じ結果を出す
-//   tilt window                 Mac の窓で遊ぶ (engine の mac_*。./kega build tilt mac の .app はこれを開く)
+//   tilt states [回数]          自動の遊び手 (回ごとに狙いを 2・4・10 と変える) で遊び、状態の移り変わりを出す
+//                               (./kega states tilt の元。engine の states.kizu)
+//   tilt window                 窓で遊ぶ (Mac は engine の mac_*、Windows は win_*。./kega build tilt mac の .app と win の exe はこれを開く)
 //   tilt shot <出力> <入力の列> <tick>   その tick の盤面を窓を出さずに描き、1280x720 の BGRA の画素を書く (確かめ用)
 //   tilt texts                  文言の表 (番号、key、日本語、英語)
 //   tilt sounds                 音の名前の表 (このゲームは空)
@@ -15,6 +17,7 @@
 // kizu ir は native の main から届く関数しか出さないので、Roblox の host が呼ぶ関数 (App・文言・音の表) はここから呼ぶ。
 
 import tilt::desktop;
+import tilt::engine;
 import tilt::game;
 import std;
 import std::math;
@@ -67,8 +70,6 @@ pub fn run() -> !void {
             return;
         }
     }
-    if std::mem::equal_bytes(first, "bot") {
-        var aim = 2;
     comptime if std::target::is_windows() {
         if std::mem::equal_bytes(first, "window") {
             desktop::run();
@@ -83,6 +84,19 @@ pub fn run() -> !void {
             return;
         }
     }
+    if std::mem::equal_bytes(first, "states") {
+        var runs = 6;
+        if std::process::arg_count() > 1 {
+            var numbers = [128]i64{};
+            if read_numbers(try std::process::arg(1), &var numbers) > 0 {
+                runs = numbers[0];
+            }
+        }
+        states(runs);
+        return;
+    }
+    if std::mem::equal_bytes(first, "bot") {
+        var aim = 2;
         if std::process::arg_count() > 1 {
             var numbers = [128]i64{};
             if read_numbers(try std::process::arg(1), &var numbers) > 0 {
@@ -117,10 +131,27 @@ fn report(world: &game::World) -> void {
 // 自動の遊び手: 6 tick ごとに、転がっている一番古い玉を、狙いの倍率以上で一番近い穴へ向けて傾ける (速さの分は手前で緩める)。入力の列を
 // 「tick,番号,0;…」で 1 行に出してから、結果を出す。
 fn bot(aim: i64) -> void {
-    var world = game::new_world();
+    var s = engine::new_states(state_names);
     var line = [16384]u8{};
+    let world = bot_play(aim, &var s, false, &var line);
+    let bytes = line.as_bytes();
+    print(bytes[0..world.length]);
+    report(&world.world);
+}
+
+struct BotRun {
+    world: game::World,
+    length: i64,
+}
+
+// 自動の遊び手で 1 回遊ぶ。入力の列を line に書き、watching なら tick ごとに状態を s に渡す。
+fn bot_play(aim: i64, s: &var engine::States, watching: bool, line: &var [16384]u8) -> BotRun {
+    var world = game::new_world();
     var length = 0;
     var last = game::tilt_code(0, 0);
+    if watching {
+        watch(s, &world);
+    }
     while !game::finished(&world) and world.tick < 9000 {
         var ball = -1;
         for 0..game::ball_slots() |k| {
@@ -148,9 +179,9 @@ fn bot(aim: i64) -> void {
                 if code != last {
                     last = code;
                     game::set_tilt(&var world, code);
-                    length = put_number(&var line, length, world.tick);
+                    length = put_number(line, length, world.tick);
                     line[length] = 44;
-                    length = put_number(&var line, length + 1, code);
+                    length = put_number(line, length + 1, code);
                     line[length] = 44;
                     line[length + 1] = 48;
                     line[length + 2] = 59;
@@ -159,10 +190,56 @@ fn bot(aim: i64) -> void {
             }
         }
         game::step(&var world);
+        if watching {
+            watch(s, &world);
+        }
     }
-    let bytes = line.as_bytes();
-    print(bytes[0..length]);
-    report(&world);
+    return BotRun { world: world, length: length };
+}
+
+// --- 状態の移り変わり (./kega states tilt) ---------------------------------
+
+// 見る機械: 0 は遊びの決着 (遊んでいる・終わった)、1 は盤の広がりの段 (遊んでいる間だけ見る)。
+fn state_names(machine: i64, value: i64) -> []u8 {
+    if machine == 0 {
+        return engine::nth_name("play done", value);
+    }
+    return engine::nth_name("s0 s1 s2 s3 s4 s5 s6 s7", value);
+}
+
+fn watch(s: &var engine::States, world: &game::World) -> void {
+    var now = engine::states_now();
+    if game::finished(world) {
+        now.value[0] = 1;
+    }
+    now.value[1] = world.spread;
+    engine::states_watch(s, &now, 0, world.tick);
+}
+
+fn states(runs: i64) -> void {
+    var s = engine::new_states(state_names);
+    let game_state = engine::states_machine(&var s, "game", "決着");
+    engine::states_state(&var s, game_state, 0, "遊んでいる");
+    engine::states_state(&var s, game_state, 1, "終わった");
+    let board = engine::states_machine(&var s, "board", "盤の広がり");
+    engine::states_state(&var s, board, 0, "広がる前");
+    for 1..game::spread_max() + 1 |k| {
+        var title = engine::viewer_line();
+        engine::line_int(&var title, k);
+        engine::line_text(&var title, " 段");
+        let bytes = title.bytes.as_bytes();
+        engine::states_state(&var s, board, k, bytes[0..title.length]);
+    }
+    engine::states_parent(&var s, board, game_state, 0, true);
+    let aims = [3]i64{ 2, 4, 10 };
+    for 0..runs |run| {
+        engine::states_begin(&var s, run);
+        var line = [16384]u8{};
+        let played = bot_play(aims[run % 3], &var s, true, &var line);
+        engine::states_end(&s);
+        let bytes = line.as_bytes();
+        print(bytes[0..played.length]);
+    }
 }
 
 // value (0 以上) を 10 進で at から書き、書き終えた位置を返す。

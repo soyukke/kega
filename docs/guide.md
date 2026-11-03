@@ -49,9 +49,11 @@
 ```sh
 ./kega run my-game RRDD     # 入力列を流した結果 (headless)
 ./kega test my-game         # native・Web・Roblox (Luau) で同じフレームの列になるか
+./kega states my-game       # 状態の移り変わりを図と画面の頁にする (build/my-game-states/index.html)
 ```
 
 決まりや流れを変えたら、`tests/app.mjs` の `cases` (台本) と「遊びの筋」を新しいゲームに合わせて書き換えます。
+見たい状態が変わったら、headless の `states` (機械と状態の名前 `state_names`、今の状態 `now_of`、遊び手) も合わせます。
 
 ## 5. 出す
 
