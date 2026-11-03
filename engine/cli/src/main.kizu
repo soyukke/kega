@@ -31,6 +31,7 @@ fn usage() -> void {
     print("  play <ゲーム> <記録> [動き...]      止めた画面を見ながら遊ぶ (AI 用。new・type・gap・wait・button・shot・text。engine の mac_play.kizu)");
     print("  serve <ゲーム>                       Web 版を http://localhost:<kega.json の port> で配信する");
     print("  test <ゲーム>                        kega.json の tests を全部回す (native・wasm・Luau を作ってから)");
+    print("  verify <ゲーム>                      固定した版・ルール・test・予算を全部確かめる (engine/rules と games/<ゲーム>/rules、games/<ゲーム>/verify.json)");
     print("  lint <ゲーム>                        Roblox の host を luau-lsp で検査する (LUAU_LSP に luau-lsp の dir)");
     print("  video <ゲーム> <面> <入力列> <出力.mp4>  入力列からプレイ動画を作る");
     print("  states <ゲーム> [回数] [間]           状態の移り変わりを自動の遊び手で集め、図と画面の頁 (build/<ゲーム>-states/index.html) にする");
@@ -111,6 +112,9 @@ pub fn main() -> !std::process::ExitStatus {
     }
     if mem::equal_bytes(command, "test") {
         return status(try test(allocator, &game));
+    }
+    if mem::equal_bytes(command, "verify") {
+        return status(try verify(allocator, &game));
     }
     if mem::equal_bytes(command, "lint") {
         return status(try lint(allocator, &game));
@@ -600,6 +604,43 @@ fn test(allocator: Allocator, game: &Game) -> !bool {
 
 // Roblox の host (ゲームの roblox/src と engine/roblox/src) を luau-lsp で検査する。問題が 1 つでもあれば失敗する。
 // engine/roblox の Studio 無しで確かめられる所 (保存の Save.luau) も luau CLI で回す。
+// 変更の後に流す検査。どれかが落ちても残りも流し、落ちた所をまとめて見せる。
+fn verify(allocator: Allocator, game: &Game) -> !bool {
+    let io = std::io::blocking();
+    let name = game.name.as_bytes();
+    let version = try check(allocator);
+    var rules = new_shell(allocator);
+    defer rules.deinit(allocator);
+    try rules.assign(allocator, "k", kizu());
+    try rules.assign(allocator, "n", name);
+    let rules_script =
+        \\python3 tools/verify.py rules "$n" "$k"
+    ;
+    try rules.raw(allocator, rules_script);
+    let rules_passed = try rules.run(io);
+    let tests = try test(allocator, game);
+    var budgets = new_shell(allocator);
+    defer budgets.deinit(allocator);
+    try budgets.raw(allocator, "python3 tools/verify.py budgets");
+    let headless = game.headless.as_bytes();
+    try budgets.word(allocator, name);
+    try budgets.word(allocator, headless);
+    let budgets_passed = tests and (try budgets.run(io));
+    say_step(version, "verify: version ok", "verify: version FAIL");
+    say_step(rules_passed, "verify: rules ok", "verify: rules FAIL");
+    say_step(tests, "verify: test ok", "verify: test FAIL");
+    say_step(budgets_passed, "verify: budgets ok", "verify: budgets FAIL");
+    return version and rules_passed and tests and budgets_passed;
+}
+
+fn say_step(passed: bool, ok: []u8, failed: []u8) -> void {
+    if passed {
+        print(ok);
+    } else {
+        print(failed);
+    }
+}
+
 fn lint(allocator: Allocator, game: &Game) -> !bool {
     let io = std::io::blocking();
     if std::process::env("LUAU_LSP") |_| {

@@ -49,6 +49,7 @@
 ```sh
 ./kega run my-game RRDD     # 入力列を流した結果 (headless)
 ./kega test my-game         # native・Web・Roblox (Luau) で同じフレームの列になるか
+./kega verify my-game       # 変更の後に: 固定した版・ルール・test・予算を全部確かめる
 ./kega states my-game       # 状態の移り変わりを図と画面の頁にする (build/my-game-states/index.html)
 ```
 
