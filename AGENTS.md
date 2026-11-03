@@ -25,6 +25,7 @@ kizu で書くミニゲーム用エンジン。OSS として共有する見本: 
 - `games/<名前>/` が 1 ゲーム = 1 kizu package。ゲームに依存しない kizu のコード (入力・1 フレームの出力の形・カメラの投影・文章) は `engine/kizu/engine/` にあり、各ゲームの kizu.toml の `[modules] paths` に足して `<ゲーム>::engine` として使う。
 - `games/` の下には、別の git で管理するゲームを置いてもよい (kega の git からは手元の `.git/info/exclude` で除き、公開する .gitignore には名前を書かない)。そのゲームの決まりはそのゲームの AGENTS.md にある。kega の根からの検索 (rg など) は除いたフォルダを飛ばすので、そのゲームの中から探す。
 - ゲーム作りのノウハウ (遊びの設計・演出・共有・音・見た目・手順) は非公開で、別の git (`../game-knowhow`) にあり、`docs/knowhow/` に symlink で置く (git には入れない)。一番上はゲーム全般、`kega/` は kega 固有。手元にあれば、新しいゲームを作る前に読み、作って分かったことはそこへ書き足して game-knowhow で commit する。公開するもの (README・ADR・コード・commit メッセージ) にはその中身を書かない。
+- 整備の残りは `docs/tasks.md` で管理する。始める前に読み、進めたら同じ commit で更新する。
 
 ## 最優先の価値: 再現性
 
