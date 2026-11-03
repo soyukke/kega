@@ -51,9 +51,22 @@ pub struct Window {
     pub stage_w: f64,
     pub stage_h: f64,
     pub quit: bool,
+    // 開発の窓 (studio.kizu): 舞台の周りに道具の欄を置く。
+    pub studio: bool,
 }
 
 pub fn open_window(o: &Objc, title: []u8) -> Window {
+    return open_window_with(o, title, false);
+}
+
+// studio なら開発の窓 (大きめに開き、舞台の周りに道具の欄を置く)。
+pub fn open_window_with(o: &Objc, title: []u8, studio: bool) -> Window {
+    var width = 1280.0;
+    var height = 720.0;
+    if studio {
+        width = 1440.0;
+        height = 900.0;
+    }
     // SAFETY: loads AppKit for a process that did not start from NSApplicationMain.
     unsafe NSApplicationLoad();
     let app = send0(o, class(c"NSApplication"), c"sharedApplication");
@@ -65,12 +78,16 @@ pub fn open_window(o: &Objc, title: []u8) -> Window {
     // SAFETY: NSRect is a 4-double HFA (d0..d3), then NSUInteger, NSBackingStoreType and BOOL.
     let f = unsafe cast<extern "c" fn(usize, usize, f64, f64, f64, f64, usize, usize, bool) -> usize>(unsafe ptr_from_int<ptr<const u8>>(o.send));
     // SAFETY: as above.
-    let window = unsafe f(made, sel(c"initWithContentRect:styleMask:backing:defer:"), 0.0, 0.0, 1280.0, 720.0, 15, 2, false);
+    let window = unsafe f(made, sel(c"initWithContentRect:styleMask:backing:defer:"), 0.0, 0.0, width, height, 15, 2, false);
     send1(o, window, c"setTitle:", string(o, title));
     send_bool(o, window, c"setReleasedWhenClosed:", false);
     send_bool(o, window, c"setAcceptsMouseMovedEvents:", true);
     // 窓の大きさを変えても中身は 16:9 の舞台 (余りは黒)。小さすぎないようにする。
-    send_pair(o, window, c"setContentMinSize:", 480.0, 270.0);
+    if studio {
+        send_pair(o, window, c"setContentMinSize:", 960.0, 600.0);
+    } else {
+        send_pair(o, window, c"setContentMinSize:", 480.0, 270.0);
+    }
     send0(o, window, c"center");
     send1(o, window, c"makeKeyAndOrderFront:", 0);
     send_bool(o, app, c"activateIgnoringOtherApps:", true);
@@ -78,7 +95,7 @@ pub fn open_window(o: &Objc, title: []u8) -> Window {
     send_bool(o, view, c"setWantsLayer:", true);
     let past = send0(o, class(c"NSDate"), c"distantPast");
     let mode = cstring(o, c"kCFRunLoopDefaultMode");
-    var w = Window { app: app, window: window, view: view, past: past, mode: mode, width: 1280.0, height: 720.0, scale: 1.0, stage_x: 0.0, stage_y: 0.0, stage_w: 1280.0, stage_h: 720.0, quit: false };
+    var w = Window { app: app, window: window, view: view, past: past, mode: mode, width: 1280.0, height: 720.0, scale: 1.0, stage_x: 0.0, stage_y: 0.0, stage_w: 1280.0, stage_h: 720.0, quit: false, studio: studio };
     measure(o, &var w);
     return w;
 }
@@ -89,6 +106,16 @@ pub fn measure(o: &Objc, w: &var Window) -> void {
     w.width = math::max<f64>(bounds.c, 1.0);
     w.height = math::max<f64>(bounds.d, 1.0);
     w.scale = get_float(o, w.window, c"backingScaleFactor");
+    if w.studio {
+        // 道具の欄の単位 (窓の高さを 1000) で舞台を置き、point (左下から) にする。
+        let unit = w.height / 1000.0;
+        let layout = studio_layout(w.width / unit);
+        w.stage_x = layout.stage_x * unit;
+        w.stage_w = layout.stage_w * unit;
+        w.stage_h = layout.stage_h * unit;
+        w.stage_y = w.height - (layout.stage_y + layout.stage_h) * unit;
+        return;
+    }
     let wide = w.height * cast<f64>(stage_aspect()) / 1000.0;
     if wide <= w.width {
         w.stage_h = w.height;
@@ -125,7 +152,7 @@ pub fn pump(o: &Objc, w: &var Window, events: &var Events) -> void {
                 key_pressed(o, w, event, events);
             } else if kind != 11 {
                 if kind == 1 or kind == 5 or kind == 6 {
-                    pointer(o, w, event, events, kind == 1);
+                    pointer(o, w, event, events, kind == 1, kind == 6);
                 }
                 send1(o, w.app, c"sendEvent:", event);
             }
@@ -133,7 +160,16 @@ pub fn pump(o: &Objc, w: &var Window, events: &var Events) -> void {
     }
 }
 
-fn pointer(o: &Objc, w: &Window, event: usize, events: &var Events, down: bool) -> void {
+// 道具の欄を押した・引いた時の event の種類 (host の中だけ。App には渡さない)。
+pub fn studio_down() -> i64 {
+    return 100;
+}
+
+pub fn studio_drag() -> i64 {
+    return 101;
+}
+
+fn pointer(o: &Objc, w: &Window, event: usize, events: &var Events, down: bool, dragged: bool) -> void {
     if send0(o, event, c"window") != w.window {
         return;
     }
@@ -142,6 +178,16 @@ fn pointer(o: &Objc, w: &Window, event: usize, events: &var Events, down: bool) 
     let y = (w.stage_y + w.stage_h - at.b) / w.stage_h * 1000.0;
     if x < 0.0 or y < 0.0 or x > cast<f64>(stage_aspect()) or y > 1000.0 {
         push_event(events, 5, 0, 0, 0);
+        if w.studio and (down or dragged) {
+            // 舞台の外 (道具の欄) を押した・引いた: 窓の高さを 1000 とした位置で渡す。
+            let tx = cast<i64>(math::round<f64>(at.a / w.height * 1000.0));
+            let ty = cast<i64>(math::round<f64>((w.height - at.b) / w.height * 1000.0));
+            var kind = studio_down();
+            if dragged {
+                kind = studio_drag();
+            }
+            push_event(events, kind, tx, ty, 0);
+        }
         return;
     }
     let ix = cast<i64>(math::round<f64>(x));

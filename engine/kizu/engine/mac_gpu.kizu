@@ -685,6 +685,11 @@ fn instance(scene: &Scene, i: i64, out: &var [28672]f32, k: i64) -> void {
 // 重ねる 2D の MTLTexture。無ければ 0) を重ねる。外は黒。then (CAMetalDrawable。無ければ 0) があれば見せる。
 // 描き終わるまで待つ (インスタンスと重ねる 2D の buffer を次のフレームで書き換えるため)。
 pub fn draw_scene(o: &Objc, gpu: &var Gpu, scene: &Scene, layer: usize, target: usize, width: i64, height: i64, stage: &Viewport, then: usize) -> void {
+    draw_scene_with(o, gpu, scene, layer, target, width, height, stage, then, false);
+}
+
+// draw_scene と同じだが、whole なら layer は描く先の全体の大きさ (開発の窓: 舞台の外の道具の欄も layer に描いてある)。
+pub fn draw_scene_with(o: &Objc, gpu: &var Gpu, scene: &Scene, layer: usize, target: usize, width: i64, height: i64, stage: &Viewport, then: usize, whole: bool) -> void {
     fit_depth(o, gpu, width, height);
     var uni = [88]f32{};
     let camera = camera_of(scene, stage.width / math::max<f64>(stage.height, 1.0));
@@ -771,6 +776,12 @@ pub fn draw_scene(o: &Objc, gpu: &var Gpu, scene: &Scene, layer: usize, target: 
     }
     if layer != 0 {
         var origin = [4]f32{ cast<f32>(stage.x), cast<f32>(stage.y), cast<f32>(0.0), cast<f32>(0.0) };
+        if whole {
+            let all = Viewport { x: 0.0, y: 0.0, width: cast<f64>(width), height: cast<f64>(height), near: 0.0, far: 1.0 };
+            send_viewport(o, encoder, c"setViewport:", &all);
+            origin[0] = cast<f32>(0.0);
+            origin[1] = cast<f32>(0.0);
+        }
         let origin_bytes = origin.as_slice();
         send1(o, encoder, c"setRenderPipelineState:", gpu.layer);
         send1(o, encoder, c"setDepthStencilState:", gpu.depth_always);

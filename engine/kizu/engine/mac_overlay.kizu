@@ -1,6 +1,6 @@
 // 画面に重ねる 2D (overlay.kizu の Overlay) を CoreGraphics と CoreText で描く。Web の host (engine/web/overlay.js) と
 // 同じ手順で描く (canvas と同じく、色は sRGB のまま重ねる)。描く先は GPU と分け合う buffer で、Metal はそれをそのまま
-// 絵として読む (写さない)。書体は Web の既定と同じ Hiragino Sans の W9 (太さ 900)。
+// 絵として読む (写さない)。書体は Web の既定と同じ Hiragino Sans の W9 (太さ 900)。ゲームが書体を同梱していれば canvas_use_font で替える (道具の欄の文字は既定のまま)。
 
 import std::math;
 import std::mem;
@@ -79,6 +79,8 @@ extern "c" fn CGContextClip(context: usize) -> void
 @link_framework("CoreGraphics")
 extern "c" fn CGContextFillRect(context: usize, rect: CGRect) -> void
 @link_framework("CoreGraphics")
+extern "c" fn CGContextClipToRect(context: usize, rect: CGRect) -> void
+@link_framework("CoreGraphics")
 extern "c" fn CGPathCreateWithRoundedRect(rect: CGRect, width: f64, height: f64, transform: usize) -> usize
 @link_framework("CoreGraphics")
 extern "c" fn CGPathRelease(path: usize) -> void
@@ -101,6 +103,8 @@ extern "c" fn CGContextRelease(context: usize) -> void
 @link_framework("CoreText")
 extern "c" fn CTFontCreateWithName(name: usize, size: f64, matrix: usize) -> usize
 @link_framework("CoreText")
+extern "c" fn CTFontManagerRegisterFontsForURL(url: usize, scope: u32, errors: usize) -> bool
+@link_framework("CoreText")
 extern "c" fn CTLineCreateWithAttributedString(text: usize) -> usize
 @link_framework("CoreText")
 extern "c" fn CTLineGetTypographicBounds(line: usize, ascent: &var Number, descent: &var Number, leading: &var Number) -> f64
@@ -117,8 +121,9 @@ pub struct Canvas {
     space: usize,
     pub width: i64,
     pub height: i64,
-    // 文字の書体の名前 (NSString) と、文字の色を描く時の設定 (CoreText に渡す)。
+    // 文字の書体の名前 (NSString)、道具の欄の文字の書体の名前と、文字の色を描く時の設定 (CoreText に渡す)。
     font_name: usize,
+    tool_font: usize,
     from_context: usize,
 }
 
@@ -127,7 +132,30 @@ pub fn new_canvas(o: &Objc) -> Canvas {
     let space = unsafe CGColorSpaceCreateDeviceRGB();
     let font_name = send0(o, cstring(o, c"HiraginoSans-W9"), c"retain");
     let yes = send0(o, send_bool(o, class(c"NSNumber"), c"numberWithBool:", true), c"retain");
-    return Canvas { texture: 0, buffer: 0, context: 0, space: space, width: 0, height: 0, font_name: font_name, from_context: yes };
+    return Canvas { texture: 0, buffer: 0, context: 0, space: space, width: 0, height: 0, font_name: font_name, tool_font: font_name, from_context: yes };
+}
+
+// ゲームが同梱する書体を、このプロセスで使えるようにして、画面の文字をその書体で描く。
+pub fn canvas_use_font(o: &Objc, canvas: &var Canvas, font: &GameFont) -> void {
+    if mem::len(font.file) == 0 {
+        return;
+    }
+    var base = string(o, font.dir);
+    if mac_bundled() {
+        let resources = send0(o, send0(o, class(c"NSBundle"), c"mainBundle"), c"resourcePath");
+        base = send1(o, resources, c"stringByAppendingPathComponent:", cstring(o, c"fonts"));
+    }
+    let path = send1(o, base, c"stringByAppendingPathComponent:", string(o, font.file));
+    let files = send0(o, class(c"NSFileManager"), c"defaultManager");
+    if !send1_bool(o, files, c"fileExistsAtPath:", path) {
+        print("mac: 同梱の書体が無い");
+        return;
+    }
+    let url = send1(o, class(c"NSURL"), c"fileURLWithPath:", path);
+    // kCTFontManagerScopeProcess は 1。2 度目は失敗を返すだけ。
+    // SAFETY: url is an NSURL (toll-free bridged to CFURL); errors may be null.
+    unsafe CTFontManagerRegisterFontsForURL(url, 1, 0);
+    canvas.font_name = send0(o, string(o, font.mac_name), c"retain");
 }
 
 // 大きさを合わせて、透明にする。
@@ -193,8 +221,34 @@ fn stroke_color(g: usize, color: u32, alpha: f64) -> void {
 
 // overlay を出した順に描く。texts は文言の番号から文 (プレイヤーの言語)。
 pub fn paint_overlay(o: &Objc, canvas: &Canvas, overlay: &Overlay, texts: fn(i64) -> []u8) -> void {
+    let none = new_viewer_text();
+    paint_overlay_raw(o, canvas, overlay, texts, &none);
+}
+
+// paint_overlay と同じだが、文言の番号 -2 - k は raw の k 行目をそのまま描く (viewer)。
+pub fn paint_overlay_raw(o: &Objc, canvas: &Canvas, overlay: &Overlay, texts: fn(i64) -> []u8, raw: &ViewerText) -> void {
+    paint_area(o, canvas, overlay, texts, raw, cast<f64>(canvas.width), cast<f64>(canvas.height));
+}
+
+// overlay を canvas の中の四角 (画素、左上から) に描く (開発の窓で、舞台を道具の欄の間に置く)。外にははみ出さない。
+pub fn paint_overlay_in(o: &Objc, canvas: &Canvas, overlay: &Overlay, texts: fn(i64) -> []u8, x: f64, y: f64, w: f64, h: f64) -> void {
     let g = canvas.context;
-    let s = cast<f64>(canvas.height) / 1000.0;
+    let none = new_viewer_text();
+    // SAFETY: g is a valid context; the save is restored below.
+    unsafe CGContextSaveGState(g);
+    // SAFETY: as above.
+    unsafe CGContextTranslateCTM(g, x, y);
+    // SAFETY: as above.
+    unsafe CGContextClipToRect(g, CGRect { x: 0.0, y: 0.0, width: w, height: h });
+    paint_area(o, canvas, overlay, texts, &none, w, h);
+    // SAFETY: pairs with the save above.
+    unsafe CGContextRestoreGState(g);
+}
+
+// 大きさ w x h (画素) の面に overlay を描く (高さ 1000 の単位を h に合わせる)。
+fn paint_area(o: &Objc, canvas: &Canvas, overlay: &Overlay, texts: fn(i64) -> []u8, raw: &ViewerText, w: f64, h: f64) -> void {
+    let g = canvas.context;
+    let s = h / 1000.0;
     for 0..overlay.count |i| {
         if overlay.alpha[i] > 0 or overlay.alpha2[i] > 0 {
             // SAFETY: g is a valid context; every save is restored below.
@@ -207,9 +261,9 @@ pub fn paint_overlay(o: &Objc, canvas: &Canvas, overlay: &Overlay, texts: fn(i64
             } else if kind == 3 {
                 draw_arrow(g, overlay, i, s);
             } else if kind == 4 {
-                draw_text(o, canvas, overlay, i, s, texts);
+                draw_text(o, canvas, overlay, i, s, texts, raw);
             } else if kind == 5 {
-                draw_shade(canvas, overlay, i);
+                draw_shade(canvas, overlay, i, w, h);
             }
             // SAFETY: pairs with the save above.
             unsafe CGContextRestoreGState(g);
@@ -390,10 +444,8 @@ fn draw_arrow(g: usize, it: &Overlay, i: i64, s: f64) -> void {
 }
 
 // 周りを暗くして、真ん中へ目を集める。
-fn draw_shade(canvas: &Canvas, it: &Overlay, i: i64) -> void {
+fn draw_shade(canvas: &Canvas, it: &Overlay, i: i64, w: f64, h: f64) -> void {
     let g = canvas.context;
-    let w = cast<f64>(canvas.width);
-    let h = cast<f64>(canvas.height);
     let components = [8]f64{ 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, cast<f64>(it.alpha[i]) / 1000.0 };
     let locations = [2]f64{ 0.0, 1.0 };
     let cs = components.as_slice();
@@ -406,6 +458,19 @@ fn draw_shade(canvas: &Canvas, it: &Overlay, i: i64) -> void {
     unsafe CGContextDrawRadialGradient(g, gradient, center, h * 0.35, center, h * 0.95, 3);
     // SAFETY: gradient came from CGGradientCreateWithColorComponents.
     unsafe CGGradientRelease(gradient);
+}
+
+// viewer の k 行目を out に写し、長さを返す。
+fn raw_line(raw: &ViewerText, k: i64, out: &var [2048]u8) -> i64 {
+    if k < 0 or k >= raw.count {
+        return 0;
+    }
+    var n = 0;
+    while n < raw.length[k] and n < 2048 {
+        out[n] = raw.bytes[raw.start[k] + n];
+        n = n + 1;
+    }
+    return n;
 }
 
 // 文言の番号 text を name (別の文言の番号) と a b c で埋めて out に書き、長さを返す。
@@ -491,9 +556,9 @@ struct Shaped {
     descent: f64,
 }
 
-fn shape_line(o: &Objc, canvas: &Canvas, bytes: []u8, size: f64) -> Shaped {
-    // SAFETY: font_name is a retained NSString (toll-free bridged to CFString).
-    let font = unsafe CTFontCreateWithName(canvas.font_name, size, 0);
+fn shape_line(o: &Objc, canvas: &Canvas, name: usize, bytes: []u8, size: f64) -> Shaped {
+    // SAFETY: name is a retained NSString (toll-free bridged to CFString).
+    let font = unsafe CTFontCreateWithName(name, size, 0);
     var keys = [2]usize{ cstring(o, c"NSFont"), cstring(o, c"CTForegroundColorFromContext") };
     var values = [2]usize{ font, canvas.from_context };
     let ks = keys.as_slice();
@@ -518,10 +583,17 @@ fn address_of_words(words: []usize) -> usize {
     return unsafe int_from_ptr<usize>(ptr_of(words));
 }
 
-fn draw_text(o: &Objc, canvas: &Canvas, it: &Overlay, i: i64, s: f64, texts: fn(i64) -> []u8) -> void {
+fn draw_text(o: &Objc, canvas: &Canvas, it: &Overlay, i: i64, s: f64, texts: fn(i64) -> []u8, raw: &ViewerText) -> void {
     let g = canvas.context;
     var buffer = [2048]u8{};
-    let length = fill_text(it, i, texts, &var buffer);
+    var length = 0;
+    var name = canvas.font_name;
+    if it.text[i] <= -2 {
+        length = raw_line(raw, -2 - cast<i64>(it.text[i]), &var buffer);
+        name = canvas.tool_font;
+    } else {
+        length = fill_text(it, i, texts, &var buffer);
+    }
     if length == 0 {
         return;
     }
@@ -546,7 +618,7 @@ fn draw_text(o: &Objc, canvas: &Canvas, it: &Overlay, i: i64, s: f64, texts: fn(
     if it.w[i] > 0 {
         var widest = 0.0;
         for 0..lines |k| {
-            let shaped = shape_line(o, canvas, all[starts[k]..ends[k]], size);
+            let shaped = shape_line(o, canvas, name, all[starts[k]..ends[k]], size);
             widest = math::max<f64>(widest, shaped.width);
             // SAFETY: shaped.line came from CTLineCreateWithAttributedString.
             unsafe CFRelease(shaped.line);
@@ -566,7 +638,7 @@ fn draw_text(o: &Objc, canvas: &Canvas, it: &Overlay, i: i64, s: f64, texts: fn(
     unsafe CGContextSetLineJoin(g, 1);
     let top = -cast<f64>(lines - 1) * size * 1.1 / 2.0;
     for 0..lines |k| {
-        let shaped = shape_line(o, canvas, all[starts[k]..ends[k]], size);
+        let shaped = shape_line(o, canvas, name, all[starts[k]..ends[k]], size);
         var x = -shaped.width / 2.0;
         if it.align[i] == 0 {
             x = 0.0;

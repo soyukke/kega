@@ -24,8 +24,17 @@ pub struct Mac {
 
 // 窓を開いて描く用意をする。描けなければ gpu.failed。texts は文言の番号から文 (プレイヤーの言語。mac_japanese で選ぶ)。
 pub fn open_mac(title: []u8, texts: fn(i64) -> []u8) -> Mac {
+    return open_mac_with(title, texts, false);
+}
+
+// 開発の窓 (studio.kizu): 舞台の周りに道具の欄を置く。mac_begin_studio と mac_draw_studio で回す。
+pub fn open_mac_studio(title: []u8, texts: fn(i64) -> []u8) -> Mac {
+    return open_mac_with(title, texts, true);
+}
+
+fn open_mac_with(title: []u8, texts: fn(i64) -> []u8, studio: bool) -> Mac {
     let o = objc();
-    let window = open_window(&o, title);
+    let window = open_window_with(&o, title, studio);
     // MTLPixelFormatBGRA8Unorm
     let gpu = open_gpu(&o, 80);
     let layer = send0(&o, class(c"CAMetalLayer"), c"layer");
@@ -34,6 +43,13 @@ pub fn open_mac(title: []u8, texts: fn(i64) -> []u8) -> Mac {
     send1(&o, window.view, c"setLayer:", layer);
     let canvas = new_canvas(&o);
     return Mac { o: o, window: window, gpu: gpu, events: new_events(), canvas: canvas, texts: texts, audio: new_mac_audio(), layer: layer, last: now(), pool: 0 };
+}
+
+// 画面の文字を、ゲームが同梱する書体で描く (開いた後に 1 度呼ぶ)。
+pub fn mac_use_font(mac: &var Mac, font: &GameFont) -> void {
+    let pool = pool_push();
+    canvas_use_font(&mac.o, &var mac.canvas, font);
+    pool_pop(pool);
 }
 
 // プレイヤーの言語が日本語か (システムの言語の一番目)。
@@ -71,12 +87,30 @@ pub fn mac_aspect() -> i64 {
 // フレームの始め: 溜まった入力を events に入れ (前のフレームの画面のボタンの上で押したならボタンの番号にする)、
 // 前のフレームからの経過時間 (マイクロ秒、最大 0.1 秒) を返す。
 pub fn mac_begin(mac: &var Mac, shown: &Frame) -> i64 {
+    return begin_with(mac, shown, &shown.overlay, false);
+}
+
+// 開発の窓の mac_begin: 道具の欄のボタン (viewer の overlay) を押したら event_button の a を viewer_button_base() + 番号、
+// b c を押した位置 (窓の高さを 1000 とした単位) にする。timeline は引いても同じにする。
+pub fn mac_begin_studio(mac: &var Mac, shown: &Frame, viewer: &Viewer) -> i64 {
+    return begin_with(mac, shown, &viewer.overlay, true);
+}
+
+fn begin_with(mac: &var Mac, shown: &Frame, top: &Overlay, with_top: bool) -> i64 {
     mac.pool = pool_push();
     mac.events.count = 0;
     var raw = new_events();
     pump(&mac.o, &var mac.window, &var raw);
     for 0..raw.count |i| {
-        if raw.kind[i] == event_pointer_down() {
+        let kind = raw.kind[i];
+        if kind == studio_down() or kind == studio_drag() {
+            if with_top {
+                let mine = overlay_button_at(top, raw.a[i], raw.b[i]);
+                if mine >= 0 and (kind == studio_down() or mine == 30) {
+                    push_event(&var mac.events, event_button(), viewer_button_base() + mine, raw.a[i], raw.b[i]);
+                }
+            }
+        } else if kind == event_pointer_down() {
             let button = overlay_button_at(&shown.overlay, raw.a[i], raw.b[i]);
             if button >= 0 {
                 push_event(&var mac.events, event_button(), button, 0, 0);
@@ -117,18 +151,39 @@ fn overlay_button_at(o: &Overlay, x: i64, y: i64) -> i64 {
 
 // フレームを描いて見せ、効果音を鳴らす。
 pub fn mac_draw(mac: &var Mac, frame: &Frame) -> void {
+    let none = new_viewer_text();
+    present(mac, frame, &frame.overlay, &none, false);
+}
+
+// 開発の窓の mac_draw: 舞台を道具の欄の間に描き、欄 (viewer の overlay。studio_paint で積んだ物) を窓の全体に描く。
+pub fn mac_draw_studio(mac: &var Mac, frame: &Frame, viewer: &Viewer) -> void {
+    present(mac, frame, &viewer.overlay, &viewer.text, true);
+}
+
+// 道具の欄の単位で見た窓の幅 (窓の高さを 1000)。studio_paint に渡す。
+pub fn mac_studio_width(mac: &Mac) -> f64 {
+    return mac.window.width / mac.window.height * 1000.0;
+}
+
+fn present(mac: &var Mac, frame: &Frame, top: &Overlay, raw: &ViewerText, studio: bool) -> void {
     measure(&mac.o, &var mac.window);
     let w = &mac.window;
     let width = cast<i64>(w.width * w.scale + 0.5);
     let height = cast<i64>(w.height * w.scale + 0.5);
     send_pair(&mac.o, mac.layer, c"setDrawableSize:", cast<f64>(width), cast<f64>(height));
     let stage = Viewport { x: w.stage_x * w.scale, y: (w.height - w.stage_y - w.stage_h) * w.scale, width: w.stage_w * w.scale, height: w.stage_h * w.scale, near: 0.0, far: 1.0 };
-    clear_canvas(&mac.o, mac.gpu.device, &var mac.canvas, cast<i64>(stage.width + 0.5), cast<i64>(stage.height + 0.5));
-    paint_overlay(&mac.o, &mac.canvas, &frame.overlay, mac.texts);
+    if studio {
+        clear_canvas(&mac.o, mac.gpu.device, &var mac.canvas, width, height);
+        paint_overlay_in(&mac.o, &mac.canvas, &frame.overlay, mac.texts, stage.x, stage.y, stage.width, stage.height);
+        paint_overlay_raw(&mac.o, &mac.canvas, top, mac.texts, raw);
+    } else {
+        clear_canvas(&mac.o, mac.gpu.device, &var mac.canvas, cast<i64>(stage.width + 0.5), cast<i64>(stage.height + 0.5));
+        paint_overlay(&mac.o, &mac.canvas, &frame.overlay, mac.texts);
+    }
     let drawable = send0(&mac.o, mac.layer, c"nextDrawable");
     if drawable != 0 {
         let target = send0(&mac.o, drawable, c"texture");
-        draw_scene(&mac.o, &var mac.gpu, &frame.scene, mac.canvas.texture, target, width, height, &stage, drawable);
+        draw_scene_with(&mac.o, &var mac.gpu, &frame.scene, mac.canvas.texture, target, width, height, &stage, drawable, studio);
     }
     play_sounds(&mac.o, &var mac.audio, &frame.sound);
     pool_pop(mac.pool);
@@ -137,6 +192,22 @@ pub fn mac_draw(mac: &var Mac, frame: &Frame) -> void {
 
 // 窓を出さずに frame を width x height で描き、画素 (BGRA、上の行から) を path に書く (確かめ用)。path が .png なら PNG で。
 pub fn mac_shot(frame: &Frame, texts: fn(i64) -> []u8, width: i64, height: i64, path: []u8) -> bool {
+    let font = system_font();
+    return mac_shot_font(frame, texts, &font, width, height, path);
+}
+
+// mac_shot を、ゲームが同梱する書体で。
+pub fn mac_shot_font(frame: &Frame, texts: fn(i64) -> []u8, font: &GameFont, width: i64, height: i64, path: []u8) -> bool {
+    let none = new_viewer_text();
+    return shot_with(frame, texts, font, &frame.overlay, &none, false, width, height, path);
+}
+
+// 開発の窓 (舞台と道具の欄) を width x height で撮る。viewer の欄は studio_paint で width / height * 1000 の幅に積んでおく。
+pub fn mac_shot_studio(frame: &Frame, texts: fn(i64) -> []u8, font: &GameFont, viewer: &Viewer, width: i64, height: i64, path: []u8) -> bool {
+    return shot_with(frame, texts, font, &viewer.overlay, &viewer.text, true, width, height, path);
+}
+
+fn shot_with(frame: &Frame, texts: fn(i64) -> []u8, font: &GameFont, top: &Overlay, raw: &ViewerText, studio: bool, width: i64, height: i64, path: []u8) -> bool {
     var name = [1024]u8{};
     let length = mem::len(path);
     if length >= 1024 {
@@ -163,11 +234,20 @@ pub fn mac_shot(frame: &Frame, texts: fn(i64) -> []u8, width: i64, height: i64, 
     send1(&o, desc, c"setUsage:", 4);
     send1(&o, desc, c"setStorageMode:", 0);
     let target = send1(&o, gpu.device, c"newTextureWithDescriptor:", desc);
-    let stage = Viewport { x: 0.0, y: 0.0, width: cast<f64>(width), height: cast<f64>(height), near: 0.0, far: 1.0 };
+    var stage = Viewport { x: 0.0, y: 0.0, width: cast<f64>(width), height: cast<f64>(height), near: 0.0, far: 1.0 };
     var canvas = new_canvas(&o);
+    canvas_use_font(&o, &var canvas, font);
     clear_canvas(&o, gpu.device, &var canvas, width, height);
-    paint_overlay(&o, &canvas, &frame.overlay, texts);
-    draw_scene(&o, &var gpu, &frame.scene, canvas.texture, target, width, height, &stage, 0);
+    if studio {
+        let unit = cast<f64>(height) / 1000.0;
+        let layout = studio_layout(cast<f64>(width) / unit);
+        stage = Viewport { x: layout.stage_x * unit, y: layout.stage_y * unit, width: layout.stage_w * unit, height: layout.stage_h * unit, near: 0.0, far: 1.0 };
+        paint_overlay_in(&o, &canvas, &frame.overlay, texts, stage.x, stage.y, stage.width, stage.height);
+        paint_overlay_raw(&o, &canvas, top, texts, raw);
+    } else {
+        paint_overlay(&o, &canvas, &frame.overlay, texts);
+    }
+    draw_scene_with(&o, &var gpu, &frame.scene, canvas.texture, target, width, height, &stage, 0, studio);
     let size = width * height * 4;
     let bytes = send2(&o, send0(&o, class(c"NSMutableData"), c"alloc"), c"initWithLength:", cast<usize>(size), 0);
     let data = send0(&o, bytes, c"mutableBytes");
