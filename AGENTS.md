@@ -25,7 +25,8 @@ kizu で書くミニゲーム用エンジン。OSS として共有する見本: 
 - `games/<名前>/` が 1 ゲーム = 1 kizu package。ゲームに依存しない kizu のコード (入力・1 フレームの出力の形・カメラの投影・文章) は `engine/kizu/engine/` にあり、各ゲームの kizu.toml の `[modules] paths` に足して `<ゲーム>::engine` として使う。
 - `games/` の下には、別の git で管理するゲームを置いてもよい (kega の git からは手元の `.git/info/exclude` で除き、公開する .gitignore には名前を書かない)。そのゲームの決まりはそのゲームの AGENTS.md にある。kega の根からの検索 (rg など) は除いたフォルダを飛ばすので、そのゲームの中から探す。
 - ゲーム作りのノウハウ (遊びの設計・演出・共有・音・見た目・手順) は非公開で、別の git (`../game-knowhow`) にあり、`docs/knowhow/` に symlink で置く (git には入れない)。一番上はゲーム全般、`kega/` は kega 固有。手元にあれば、新しいゲームを作る前に読み、作って分かったことはそこへ書き足して game-knowhow で commit する。公開するもの (README・ADR・コード・commit メッセージ) にはその中身を書かない。
-- 検査のループ: 変更したら `./kega verify <ゲーム>` を流す (固定した版・ルール・test・予算。どれかが落ちても残りも流す)。ミスを見つけたら直すだけで終わらせず、検査できるものはルールか予算にする。ルールは `engine/rules/<id>.json` (どのゲームにも) か `games/<ゲーム>/rules/<id>.json` (そのゲームだけ) に 1 ファイルで足す (`kind` は `pattern`・`fmt`・`generated`。`pattern` には落ちる例 `bad` と通る例 `good` を書く。形は `tools/verify.py` の先頭)。予算と、ルールごとの除外は `games/<ゲーム>/verify.json`。
+- 検査のループ: 変更したら `./kega verify <ゲーム>` を流す (固定した版・ルール・test・予算。どれかが落ちても残りも流す)。ミスを見つけたら直すだけで終わらせず、検査できるものはルールか予算にする。ルールは `engine/rules/<id>.json` (どのゲームにも) か `games/<ゲーム>/rules/<id>.json` (そのゲームだけ) に 1 ファイルで足す (`kind` は `pattern`・`fmt`・`generated`・`comments`。`pattern` には落ちる例 `bad` と通る例 `good` を書く。形は `tools/verify.py` の先頭)。予算と、ルールごとの除外は `games/<ゲーム>/verify.json`。
+- コメントは `SAFETY:` と `WHY:` だけを足す (1 行で。生成コードは先頭の行の `GENERATED:` で生成元を示す)。今あるコメントはファイルごとの行数を上限にしていて増やせない (`comments-*` のルール。engine は `engine/rules/comments-engine.json`、ゲームは `verify.json` の `limits`)。減らしたら `python3 tools/verify.py ratchet <ゲーム>` で上限を下げる。
 - 整備の残りは `docs/tasks.md` で管理する。始める前に読み、進めたら同じ commit で更新する。
 
 ## 最優先の価値: 再現性

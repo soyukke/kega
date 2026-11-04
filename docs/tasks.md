@@ -15,10 +15,9 @@ kega で「AI が変更 → 検査 → 見つけたミスをルールにする�
 - [x] D3 kega と、kega の下の別の git のゲームを GitHub の private に置いた
 - [ ] D4 作業の線 `keys-shift-symbols` を main に入れて名前を整理するか (main は古い commit のまま)
 
-## 1. コメントと整形
+## 1. コメントを減らす
 
-- [ ] K4 コメント規則 (`engine/rules` のルールにする): `SAFETY:` と `WHY:` 以外を禁止する。ファイルごとの今の行数を上限にして増やせなくし、減ったら上限も下げ、0 行で例外なしの禁止にする。生成コードは生成元を示す 1 行だけ認める
-- [ ] K12 `kizu fmt` の適用: `engine/rules/fmt-engine.json` の exclude の 7 ファイルと、hello・tilt の `verify.json` の exclude。整えたら exclude から消す (消し忘れは `verify` が落とす)。ロジックの変更と commit を分ける
+- [ ] K20 コメントの行数を減らす: `engine/rules/comments-engine.json` の limits (engine 659 行) と、hello・tilt の `verify.json` の limits (132 行・193 行)。`verify.py ratchet` で上限を下げ、0 行で limits から消える
 
 ## 2. 検査を増やす
 
@@ -32,7 +31,7 @@ kega で「AI が変更 → 検査 → 見つけたミスをルールにする�
 
 ## 3. 仕上げ
 
-- [ ] K9 雛形: `./kega new` で作るゲームに `verify` と設定を最初から入れる
+- [ ] K9 雛形: `./kega new` で作るゲームが最初から `verify` を通るようにする (`verify.json` は写るが、名前を置き換えると import の順が変わり fmt で落ちる。作った後に `kizu fmt --write` を当てる)
 - [ ] K10 ループの配線: Claude Code の hook で `verify` を走らせる。CI は公開するゲームだけ
 - [ ] K11 公開の整備: LICENSE (D1)、公開側への漏れの検査 (禁止語の一覧は非公開の側に置く)
 

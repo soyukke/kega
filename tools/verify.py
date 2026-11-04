@@ -3,12 +3,15 @@
 
   python3 tools/verify.py rules <ゲーム> <kizu>
   python3 tools/verify.py budgets <ゲーム> <headless>
+  python3 tools/verify.py ratchet <ゲーム>          comments の上限を今の行数まで下げる (上げない)
 
 ルールは 1 つの JSON で、kind ごとに次を書く。どれも id・message (直し方) と、root (kega か game)・files・exclude (glob) を持つ。
   pattern    pattern (正規表現) がコードの行に出たら落とす (コメントと文字列は見ない)。bad と good (落ちる例と通る例) も書き、毎回確かめる
   fmt        kizu fmt で変わるファイルを落とす。exclude に書いたファイルが整ったら、exclude から消すよう落とす
   generated  command (game の dir で流す) を流して outputs が変わったら落とし、元に戻す
-verify.json の exclude にルールの id ごとの除外を足せる。
+  comments   allow の印で始まらないコメントの行数を、ファイルごとの limits (無ければ 0) と比べる。超えても下回っても落とす。
+             先頭の行の GENERATED: は数えない。bad と good (コメントの例) も書き、毎回確かめる
+verify.json の exclude にルールの id ごとの除外を、limits にルールの id ごとの上限を足せる。
 """
 
 import gzip
@@ -21,10 +24,15 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 
 
-def code_of(line):
+def split_comment(line):
     if line.lstrip().startswith("\\\\"):
-        return ""
-    return re.sub(r'"[^"]*"', '""', line).split("//")[0]
+        return "", None
+    code, mark, comment = re.sub(r'"[^"]*"', '""', line).partition("//")
+    return code, comment.lstrip("/ ") if mark else None
+
+
+def code_of(line):
+    return split_comment(line)[0]
 
 
 def matched(pattern, text):
@@ -94,8 +102,77 @@ def check_generated(rule, game, say):
             say(rule["id"], rule["message"], path)
 
 
+def is_plain_comment(rule, line, number=2):
+    comment = split_comment(line)[1]
+    if comment is None or comment.startswith(tuple(rule["allow"])):
+        return False
+    return not (number == 1 and comment.startswith("GENERATED:"))
+
+
+def comment_counts(rule, game, excluded):
+    base, found, skip = targets(rule, game, excluded)
+    counts = {}
+    for path in found:
+        if path not in skip:
+            lines = path.read_text().splitlines()
+            counts[path.relative_to(base).as_posix()] = [i for i, line in enumerate(lines, 1) if is_plain_comment(rule, line, i)]
+    return base, found, counts
+
+
+def check_comments(rule, game, excluded, limits, say):
+    for key in ("bad", "good"):
+        if key not in rule:
+            say(rule["id"], f"ルールに {key} の例が要る")
+            return
+    if not is_plain_comment(rule, rule["bad"]):
+        say(rule["id"], f"bad の例が落ちない: {rule['bad']}")
+    if is_plain_comment(rule, rule["good"]):
+        say(rule["id"], f"good の例が落ちる: {rule['good']}")
+    base, found, counts = comment_counts(rule, game, excluded)
+    if not found:
+        say(rule["id"], f"当たるファイルが無い: {rule['files']}")
+    for name in sorted(limits.keys() - counts.keys()):
+        say(rule["id"], f"limits の {name} が無い。limits から消す (verify.py ratchet {game})")
+    for name, lines in counts.items():
+        limit = limits.get(name, 0)
+        path = base / name
+        if len(lines) > limit:
+            if limit == 0:
+                for number in lines:
+                    say(rule["id"], rule["message"], path, number)
+            else:
+                say(rule["id"], f"コメント {len(lines)} 行 / 上限 {limit}。{rule['message']}", path)
+        elif len(lines) < limit:
+            say(rule["id"], f"コメント {len(lines)} 行 / 上限 {limit}。上限を下げる (verify.py ratchet {game})", path)
+
+
+def write_json(path, value):
+    path.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n")
+
+
+def ratchet(game):
+    config = config_of(game)
+    for path, rule in load_rules(game):
+        if rule.get("kind") != "comments":
+            continue
+        own = rule.get("root") == "kega"
+        limits = rule.get("limits", {}) if own else config.get("limits", {}).get(rule["id"], {})
+        excluded = rule.get("exclude", []) + config.get("exclude", {}).get(rule["id"], [])
+        counts = comment_counts(rule, game, excluded)[2]
+        lowered = {name: min(limit, len(counts[name])) for name, limit in limits.items() if name in counts and counts[name]}
+        if own:
+            rule["limits"] = lowered
+            write_json(path, rule)
+        else:
+            config.setdefault("limits", {})[rule["id"]] = lowered
+            write_json(ROOT / "games" / game / "verify.json", config)
+        print(f"{rule['id']}: {sum(limits.values())} -> {sum(lowered.values())}")
+
+
 def rules(game, kizu):
-    excludes = config_of(game).get("exclude", {})
+    config = config_of(game)
+    excludes = config.get("exclude", {})
+    game_limits = config.get("limits", {})
     bad = []
 
     def say(rule_id, message, path=None, line=None):
@@ -114,6 +191,9 @@ def rules(game, kizu):
             check_fmt(rule, game, excluded, kizu, say)
         elif kind == "generated":
             check_generated(rule, game, say)
+        elif kind == "comments":
+            limits = {**rule.get("limits", {}), **game_limits.get(rule["id"], {})}
+            check_comments(rule, game, excluded, limits, say)
         else:
             say(rule.get("id", path.name), f"kind が分からない: {kind}")
     for line in bad:
@@ -147,6 +227,9 @@ def budgets(game, headless):
 
 
 def main():
+    if len(sys.argv) == 3 and sys.argv[1] == "ratchet":
+        ratchet(sys.argv[2])
+        return
     if len(sys.argv) != 4 or sys.argv[1] not in ("rules", "budgets"):
         sys.exit(__doc__)
     done = rules(sys.argv[2], sys.argv[3]) if sys.argv[1] == "rules" else budgets(sys.argv[2], sys.argv[3])
