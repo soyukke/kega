@@ -17,9 +17,6 @@ kega で「AI が変更 → 検査 → 見つけたミスをルールにする�
 - [ ] D6 CI (`.github/workflows/verify.yml`) は push していないので一度も動いていない。private の間に Actions の時間を使って試すか
 - [ ] D4 作業の線 `keys-shift-symbols` を main に入れて名前を整理するか (main は古い commit のまま)
 
-## 2. 検査を増やす
-
-
 ## 3. 仕上げ
 
 - [ ] K11 公開の整備: LICENSE (D1)
