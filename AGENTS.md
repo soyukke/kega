@@ -27,6 +27,7 @@ kizu で書くミニゲーム用エンジン。OSS として共有する見本: 
 - ゲーム作りのノウハウ (遊びの設計・演出・共有・音・見た目・手順) は非公開で、別の git (`../game-knowhow`) にあり、`docs/knowhow/` に symlink で置く (git には入れない)。一番上はゲーム全般、`kega/` は kega 固有。手元にあれば、新しいゲームを作る前に読み、作って分かったことはそこへ書き足して game-knowhow で commit する。公開するもの (README・ADR・コード・commit メッセージ) にはその中身を書かない。
 - 検査のループ: 変更したら `./kega verify <ゲーム>` を流す (固定した版・ルール・test・予算。どれかが落ちても残りも流す)。ミスを見つけたら直すだけで終わらせず、検査できるものはルールか予算にする。ルールは `engine/rules/<id>.json` (どのゲームにも) か `games/<ゲーム>/rules/<id>.json` (そのゲームだけ) に 1 ファイルで足す (`kind` は `pattern`・`fmt`・`generated`・`comments`。`pattern` には落ちる例 `bad` と通る例 `good` を書く。形は `tools/verify.py` の先頭)。予算と、ルールごとの除外は `games/<ゲーム>/verify.json`。
 - 状態の遷移: `games/<ゲーム>/states.json` に機械ごとの始まり・移れる状態・終わりと、遊び手が入らない理由を書く。`verify` は headless の `states` の結果と比べて、想定外の遷移、書いていない状態、理由なく入らない状態を落とす (形は `tools/verify.py` の先頭)。
+- 仕様: `tools/quint.py` が `states.json` から Quint の仕様 (`build/<ゲーム>-spec/`) を作り、`verify` で行き止まり・`ends` へ行けるか・ランダムな実行で全部の状態へ入れるかを確かめる。Quint は npx で取れなければ飛ばす。全数の検査 (`quint verify`) は Java が要るので使っていない。
 - コメントは `SAFETY:` と `WHY:` だけを足す (1 行で。生成コードは先頭の行の `GENERATED:` で生成元を示す)。今あるコメントはファイルごとの行数を上限にしていて増やせない (`comments-*` のルール。engine は `engine/rules/comments-engine.json`、ゲームは `verify.json` の `limits`)。減らしたら `python3 tools/verify.py ratchet <ゲーム>` で上限を下げる。
 - 整備の残りは `docs/tasks.md` で管理する。始める前に読み、進めたら同じ commit で更新する。
 

@@ -13,7 +13,7 @@
   comments   allow の印で始まらないコメントの行数を、ファイルごとの limits (無ければ 0) と比べる。超えても下回っても落とす。
              先頭の行の GENERATED: は数えない。bad と good (コメントの例) も書き、毎回確かめる
 states.json は runs (headless に渡す引数) と machines で、機械ごとに initial (回の始め)・moves (状態 -> 移れる状態。全部の状態を書く)・ends (終わりの状態)・
-unreached (状態 -> 遊び手が入らない理由) を書く。想定外の遷移・書いていない状態・理由なく入らない状態・入るようになったのに unreached に残っている状態で落ちる。
+unreached (状態 -> 遊び手が入らない理由)・parent ([親の機械, 親の状態])・reset (新しい回の状態。省くと initial) を書く。想定外の遷移・書いていない状態・理由なく入らない状態・入るようになったのに unreached に残っている状態で落ちる。
 verify.json の exclude にルールの id ごとの除外を、limits にルールの id ごとの上限を足せる。
 """
 
@@ -230,7 +230,7 @@ def budgets(game, headless):
 
 
 def read_states(lines):
-    declared, moves = {}, []
+    declared, moves, parents = {}, [], {}
     for line in lines:
         parts = line.split(" ")
         if parts[0] == "machine":
@@ -241,7 +241,9 @@ def read_states(lines):
             moves.append((parts[2], None, parts[3], "start", parts[4]))
         elif parts[0] == "move" and len(parts) >= 7:
             moves.append((parts[2], parts[3], parts[4], parts[5], parts[6]))
-    return declared, moves
+        elif parts[0] == "parent":
+            parents[parts[1]] = [parts[2], parts[3]]
+    return declared, moves, parents
 
 
 def states_of_spec(spec):
@@ -255,7 +257,7 @@ def states(game, headless):
         return False
     config = json.loads(path.read_text())
     done = subprocess.run([headless, *config["runs"]], capture_output=True, text=True, check=True)
-    declared, moves = read_states(done.stdout.splitlines())
+    declared, moves, parents = read_states(done.stdout.splitlines())
     bad = []
     machines = config["machines"]
     for name in sorted(declared.keys() ^ machines.keys()):
@@ -264,6 +266,8 @@ def states(game, headless):
     for name in sorted(declared.keys() & machines.keys()):
         spec = machines[name]
         known = states_of_spec(spec)
+        if name in parents and parents[name] != spec.get("parent"):
+            bad.append(f"[{name}] parent が headless と違う: {parents[name]}")
         for state in sorted(declared[name] - known):
             bad.append(f"[{name}] {state} が states.json の moves に無い")
         for state in sorted((set(spec.get("ends", [])) | set(spec["initial"]) | set(spec.get("unreached", {}))) - known):
