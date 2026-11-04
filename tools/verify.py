@@ -14,6 +14,7 @@
   pattern    pattern (正規表現) がコードの行に出たら落とす (コメントと文字列は見ない)。bad と good (落ちる例と通る例) も書き、毎回確かめる
   fmt        kizu fmt で変わるファイルを落とす。exclude に書いたファイルが整ったら、exclude から消すよう落とす
   generated  command (game の dir で流す) を流して outputs が変わったら落とし、元に戻す
+  command    command (game の dir で流す) が失敗したら、出力を添えて落とす (ゲームだけの決まりを道具で確かめる)
   ir-reach   kizu ir の呼び出しをたどり、prefix の関数 (<game> はパッケージ名) から pattern の行を持つ関数へ届いたら経路つきで落とす。main から届く関数だけ見える。関数の値を通した呼び出しはたどらない
   comments   allow の印で始まらないコメントの行数を、ファイルごとの limits (無ければ 0) と比べる。超えても下回っても落とす。
              先頭の行の GENERATED: は数えない。bad と good (コメントの例) も書き、毎回確かめる
@@ -110,6 +111,12 @@ def check_generated(rule, game, say):
         if path.read_bytes() != old:
             path.write_bytes(old)
             say(rule["id"], rule["message"], path)
+
+
+def check_command(rule, game, say):
+    done = subprocess.run(rule["command"], cwd=ROOT / "games" / game, capture_output=True, text=True)
+    if done.returncode != 0:
+        say(rule["id"], f"{rule['message']}\n{(done.stdout + done.stderr).strip()}")
 
 
 def check_ir_reach(rule, game, kizu, say):
@@ -234,6 +241,8 @@ def rules(game, kizu):
             check_fmt(rule, game, excluded, kizu, say)
         elif kind == "generated":
             check_generated(rule, game, say)
+        elif kind == "command":
+            check_command(rule, game, say)
         elif kind == "ir-reach":
             check_ir_reach(rule, game, kizu, say)
         elif kind == "comments":
