@@ -34,6 +34,7 @@ kizu で書くミニゲーム用エンジン。OSS として共有する見本: 
 - MBT: 自動の遊び手と固定リプレイが通らない遷移は `games/<ゲーム>/mbt.json` で確かめる。`walks` は Quint が作った機械の遷移の列を入力に写して流し、状態の列を比べる。`scenarios` はその遷移を起こす開始点と入力。`skip` は理由つきで流さない遷移。どこにも通らない遷移があると `verify` が落ちる (形は `tools/quint.py` の先頭)。
 - コメントは `SAFETY:` と `WHY:` だけを足す (1 行で。生成コードは先頭の行の `GENERATED:` で生成元を示す)。今あるコメントはファイルごとの行数を上限にしていて増やせない (`comments-*` のルール。engine は `engine/rules/comments-engine.json`、ゲームは `verify.json` の `limits`)。減らしたら `python3 tools/verify.py ratchet <ゲーム>` で上限を下げる。
 - 配線: Claude Code は作業を終える時に `tools/verify_changed.py` (Stop hook。`.claude/settings.json`) で変更のあったゲームの `verify` を流し、落ちたら続ける。CI は公開するゲームだけ (`.github/workflows/verify.yml`)。
+- 漏れの検査: `verify` は `tools/leak_check.py` で、kega の git のファイルと全部の commit メッセージに非公開の語が無いかを確かめる (語の一覧は非公開の game-knowhow の `kega/leak-words.txt`)。
 - 整備の残りは `docs/tasks.md` で管理する。始める前に読み、進めたら同じ commit で更新する。
 
 ## 最優先の価値: 再現性
