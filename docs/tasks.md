@@ -14,6 +14,7 @@ kega で「AI が変更 → 検査 → 見つけたミスをルールにする�
 - [ ] D2 kega の下の別の git のゲームも `verify` の対象にするか (K2・K5 のルールで落ちるかは未調査)
 - [x] D3 kega と、kega の下の別の git のゲームを GitHub の private に置いた
 - [ ] D5 全数のモデル検査: `quint verify` は Java が要る (手元に無い)。今はランダムな実行とグラフの検査だけ。Java を入れるか、CI だけにするか。Quint は npm の公開待ちの設定に合わせて 0.33.0 に固定し、Rust の実行系は取得に失敗するので TypeScript の実行系を使っている
+- [ ] D6 CI (`.github/workflows/verify.yml`) は push していないので一度も動いていない。private の間に Actions の時間を使って試すか
 - [ ] D4 作業の線 `keys-shift-symbols` を main に入れて名前を整理するか (main は古い commit のまま)
 
 ## 1. コメントを減らす
@@ -25,7 +26,6 @@ kega で「AI が変更 → 検査 → 見つけたミスをルールにする�
 
 ## 3. 仕上げ
 
-- [ ] K10 ループの配線: Claude Code の hook で `verify` を走らせる。CI は公開するゲームだけ
 - [ ] K11 公開の整備: LICENSE (D1)、公開側への漏れの検査 (禁止語の一覧は非公開の側に置く)
 
 ## 積み残し

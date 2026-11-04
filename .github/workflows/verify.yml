@@ -1,0 +1,26 @@
+name: verify
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  verify:
+    runs-on: macos-14
+    strategy:
+      fail-fast: false
+      matrix:
+        game: [hello, tilt]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install tools
+        run: |
+          brew install luau
+          version=$(sed -n 's/.*return "\(v[0-9.]*\)";.*/\1/p' engine/cli/src/main.kizu | head -1)
+          mkdir -p build/kizu
+          curl -fsSL "https://github.com/kizu-lang/kizu/releases/download/$version/kizu-$version-darwin-arm64.tar.gz" | tar xz -C build/kizu
+          echo "KIZU=$PWD/build/kizu/kizu-$version-darwin-arm64/bin/kizu" >> "$GITHUB_ENV"
+      - run: ./kega verify ${{ matrix.game }}
