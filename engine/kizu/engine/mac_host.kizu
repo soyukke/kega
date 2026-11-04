@@ -1,7 +1,3 @@
-// Mac の host (外部のライブラリを使わず、AppKit と Metal を直接呼ぶ)。ゲームの desktop binding は、毎フレーム
-// mac_begin で入力と経過時間を受け取って App に渡し、mac_draw で App のフレームを描く。
-// binding 層なので unsafe を使い、Luau には変換しない。Apple silicon の Mac だけ。
-
 import std;
 import std::mem;
 
@@ -21,12 +17,10 @@ pub struct Mac {
     pool: usize,
 }
 
-// 窓を開いて描く用意をする。描けなければ gpu.failed。texts は文言の番号から文 (プレイヤーの言語。mac_japanese で選ぶ)。
 pub fn open_mac(title: []u8, texts: fn(i64) -> []u8) -> Mac {
     return open_mac_with(title, texts, false);
 }
 
-// 開発の窓 (studio.kizu): 舞台の周りに道具の欄を置く。mac_begin_studio と mac_draw_studio で回す。
 pub fn open_mac_studio(title: []u8, texts: fn(i64) -> []u8) -> Mac {
     return open_mac_with(title, texts, true);
 }
@@ -34,7 +28,6 @@ pub fn open_mac_studio(title: []u8, texts: fn(i64) -> []u8) -> Mac {
 fn open_mac_with(title: []u8, texts: fn(i64) -> []u8, studio: bool) -> Mac {
     let o = objc();
     let window = open_window_with(&o, title, studio);
-    // MTLPixelFormatBGRA8Unorm
     let gpu = open_gpu(&o, 80);
     let layer = send0(&o, class(c"CAMetalLayer"), c"layer");
     send1(&o, layer, c"setDevice:", gpu.device);
@@ -44,14 +37,12 @@ fn open_mac_with(title: []u8, texts: fn(i64) -> []u8, studio: bool) -> Mac {
     return Mac { o: o, window: window, gpu: gpu, events: new_events(), canvas: canvas, texts: texts, audio: new_mac_audio(), layer: layer, last: now(), pool: 0 };
 }
 
-// 画面の文字を、ゲームが同梱する書体で描く (開いた後に 1 度呼ぶ)。
 pub fn mac_use_font(mac: &var Mac, font: &GameFont) -> void {
     let pool = pool_push();
     canvas_use_font(&mac.o, &var mac.canvas, font);
     pool_pop(pool);
 }
 
-// プレイヤーの言語が日本語か (システムの言語の一番目)。
 pub fn mac_japanese() -> bool {
     let pool = pool_push();
     let o = objc();
@@ -64,7 +55,6 @@ pub fn mac_japanese() -> bool {
     return japanese;
 }
 
-// .app の中から起動されたか (./kega build <ゲーム> mac で作った物)。ゲームの main はこの時だけ窓を開く。
 pub fn mac_bundled() -> bool {
     let pool = pool_push();
     let o = objc();
@@ -78,19 +68,14 @@ pub fn mac_running(mac: &Mac) -> bool {
     return !mac.gpu.failed and running(&mac.o, &mac.window);
 }
 
-// 舞台の幅 (高さ 1000 とした単位)。始めに event_aspect で App に渡す。
 pub fn mac_aspect() -> i64 {
     return stage_aspect();
 }
 
-// フレームの始め: 溜まった入力を events に入れ (前のフレームの画面のボタンの上で押したならボタンの番号にする)、
-// 前のフレームからの経過時間 (マイクロ秒、最大 0.1 秒) を返す。
 pub fn mac_begin(mac: &var Mac, shown: &Frame) -> i64 {
     return begin_with(mac, shown, &shown.overlay, false);
 }
 
-// 開発の窓の mac_begin: 道具の欄のボタン (viewer の overlay) を押したら event_button の a を viewer_button_base() + 番号、
-// b c を押した位置 (窓の高さを 1000 とした単位) にする。timeline は引いても同じにする。
 pub fn mac_begin_studio(mac: &var Mac, shown: &Frame, viewer: &Viewer) -> i64 {
     return begin_with(mac, shown, &viewer.overlay, true);
 }
@@ -132,7 +117,6 @@ fn begin_with(mac: &var Mac, shown: &Frame, top: &Overlay, with_top: bool) -> i6
     return micros;
 }
 
-// 押した所のボタン (後に描いた物が上)。無ければ -1。
 fn overlay_button_at(o: &Overlay, x: i64, y: i64) -> i64 {
     var k = o.count - 1;
     while k >= 0 {
@@ -148,18 +132,15 @@ fn overlay_button_at(o: &Overlay, x: i64, y: i64) -> i64 {
     return -1;
 }
 
-// フレームを描いて見せ、効果音を鳴らす。
 pub fn mac_draw(mac: &var Mac, frame: &Frame) -> void {
     let none = new_viewer_text();
     present(mac, frame, &frame.overlay, &none, false);
 }
 
-// 開発の窓の mac_draw: 舞台を道具の欄の間に描き、欄 (viewer の overlay。studio_paint で積んだ物) を窓の全体に描く。
 pub fn mac_draw_studio(mac: &var Mac, frame: &Frame, viewer: &Viewer) -> void {
     present(mac, frame, &viewer.overlay, &viewer.text, true);
 }
 
-// 道具の欄の単位で見た窓の幅 (窓の高さを 1000)。studio_paint に渡す。
 pub fn mac_studio_width(mac: &Mac) -> f64 {
     return mac.window.width / mac.window.height * 1000.0;
 }
@@ -189,19 +170,16 @@ fn present(mac: &var Mac, frame: &Frame, top: &Overlay, raw: &ViewerText, studio
     mac.pool = 0;
 }
 
-// 窓を出さずに frame を width x height で描き、画素 (BGRA、上の行から) を path に書く (確かめ用)。path が .png なら PNG で。
 pub fn mac_shot(frame: &Frame, texts: fn(i64) -> []u8, width: i64, height: i64, path: []u8) -> bool {
     let font = system_font();
     return mac_shot_font(frame, texts, &font, width, height, path);
 }
 
-// mac_shot を、ゲームが同梱する書体で。
 pub fn mac_shot_font(frame: &Frame, texts: fn(i64) -> []u8, font: &GameFont, width: i64, height: i64, path: []u8) -> bool {
     let none = new_viewer_text();
     return shot_with(frame, texts, font, &frame.overlay, &none, false, width, height, path);
 }
 
-// 開発の窓 (舞台と道具の欄) を width x height で撮る。viewer の欄は studio_paint で width / height * 1000 の幅に積んでおく。
 pub fn mac_shot_studio(frame: &Frame, texts: fn(i64) -> []u8, font: &GameFont, viewer: &Viewer, width: i64, height: i64, path: []u8) -> bool {
     return shot_with(frame, texts, font, &viewer.overlay, &viewer.text, true, width, height, path);
 }
@@ -224,12 +202,10 @@ fn shot_with(frame: &Frame, texts: fn(i64) -> []u8, font: &GameFont, top: &Overl
         pool_pop(pool);
         return false;
     }
-    // texture2DDescriptorWithPixelFormat:width:height:mipmapped: (BGRA8Unorm)
     // SAFETY: NSUInteger x3 and a BOOL.
     let f = unsafe cast<extern "c" fn(usize, usize, usize, usize, usize, bool) -> usize>(unsafe ptr_from_int<ptr<const u8>>(o.send));
     // SAFETY: as above.
     let desc = unsafe f(class(c"MTLTextureDescriptor"), sel(c"texture2DDescriptorWithPixelFormat:width:height:mipmapped:"), 80, cast<usize>(width), cast<usize>(height), false);
-    // MTLTextureUsageRenderTarget 4、MTLStorageModeShared 0
     send1(&o, desc, c"setUsage:", 4);
     send1(&o, desc, c"setStorageMode:", 0);
     let target = send1(&o, gpu.device, c"newTextureWithDescriptor:", desc);
@@ -251,7 +227,6 @@ fn shot_with(frame: &Frame, texts: fn(i64) -> []u8, font: &GameFont, top: &Overl
     let bytes = send2(&o, send0(&o, class(c"NSMutableData"), c"alloc"), c"initWithLength:", cast<usize>(size), 0);
     let data = send0(&o, bytes, c"mutableBytes");
     let region = Region { x: 0, y: 0, z: 0, width: cast<usize>(width), height: cast<usize>(height), depth: 1 };
-    // getBytes:bytesPerRow:fromRegion:mipmapLevel:
     // SAFETY: data holds width * height * 4 bytes; MTLRegion is passed by the address of a copy on arm64.
     let g = unsafe cast<extern "c" fn(usize, usize, usize, usize, &Region, usize) -> void>(unsafe ptr_from_int<ptr<const u8>>(o.send));
     // SAFETY: as above.
@@ -286,7 +261,6 @@ fn ends_with(text: []u8, suffix: []u8) -> bool {
     return length >= n and mem::equal_bytes(text[length - n..length], suffix);
 }
 
-// BGRA の画素を PNG (RGB、8 bit) にして path に書く。
 fn write_png(path: []u8, bgra: []u8, width: i64, height: i64) -> bool {
     let allocator = mem::page_allocator();
     var raw = std::string::new(allocator);

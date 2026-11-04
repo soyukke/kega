@@ -32,7 +32,7 @@ kizu で書くミニゲーム用エンジン。OSS として共有する見本: 
 - 仕様: `tools/quint.py` が `states.json` から Quint の仕様 (`build/<ゲーム>-spec/`) を作り、`verify` で行き止まり・`ends` へ行けるか・ランダムな実行で全部の状態へ入れるかを確かめる。Quint は npx で取れなければ飛ばす。全数の検査 (`quint verify`) は Java が要るので使っていない。
 - トレース検証: 同じ `verify` で、自動の遊び手の回と固定リプレイの実際の状態の列を仕様で 1 歩ずつ確かめる。列は engine の `states_watch` が出す `set`・`step` の行 (数えない子の変化も含む)。ゲームの headless には、固定リプレイと同じ引数を受ける `trace <引数...>` (同じ流れを `states_watch` に通し、最後に指紋を出す) を用意する。
 - MBT: 自動の遊び手と固定リプレイが通らない遷移は `games/<ゲーム>/mbt.json` で確かめる。`walks` は Quint が作った機械の遷移の列を入力に写して流し、状態の列を比べる。`scenarios` はその遷移を起こす開始点と入力。`skip` は理由つきで流さない遷移。どこにも通らない遷移があると `verify` が落ちる (形は `tools/quint.py` の先頭)。
-- コメントは `SAFETY:` と `WHY:` だけを足す (1 行で。生成コードは先頭の行の `GENERATED:` で生成元を示す)。今あるコメントはファイルごとの行数を上限にしていて増やせない (`comments-*` のルール。engine は `engine/rules/comments-engine.json`、ゲームは `verify.json` の `limits`)。減らしたら `python3 tools/verify.py ratchet <ゲーム>` で上限を下げる。
+- コメントは `SAFETY:` と `WHY:` だけ (1 行で。生成コードは先頭の行の `GENERATED:` で生成元を示す)。ほかは `verify` が落とす (`comments-*` のルール。上限の `limits` は `engine/rules/comments-engine.json` とゲームの `verify.json` にあり、今はどれも 0 行。コメントが残るゲームを足す時は今の行数を上限にして `python3 tools/verify.py ratchet <ゲーム>` で下げていく)。何をしているかの説明はコードに書かず `docs/code-notes.md` (engine) と `games/<ゲーム>/docs/code-notes.md` に書く。
 - 配線: Claude Code は作業を終える時に `tools/verify_changed.py` (Stop hook。`.claude/settings.json`) で変更のあったゲームの `verify` を流し、落ちたら続ける。CI は公開するゲームだけ (`.github/workflows/verify.yml`)。
 - 漏れの検査: `verify` は `tools/leak_check.py` で、kega の git のファイルと全部の commit メッセージに非公開の語が無いかを確かめる (語の一覧は非公開の game-knowhow の `kega/leak-words.txt`)。
 - 整備の残りは `docs/tasks.md` で管理する。始める前に読み、進めたら同じ commit で更新する。

@@ -1,34 +1,18 @@
-// 画面の流れと時間。Web と Roblox の host は同じ App を動かすだけ。
-//
-// host は new_app で App を作り、毎フレーム「起きた入力」を app_event で順に渡してから、経過時間 (マイクロ秒) で
-// app_frame を呼ぶ。その後、app.frame (画面に重ねる 2D の描画コマンド・知らせ。engine/kizu/engine/frame.kizu) を読む。
-// 時間は渡された経過時間だけで数えるので、同じ経過時間と入力の列からは、どのターゲットでも同じフレームの列になる。
-//
-// 流れ: 遊ぶ (矢印キー / WASD で動かす、R でやり直し) → 「リプレイ」で入力列を最初から 1 手ずつ見せる。
-// 壁にぶつかった・病院に断られたことは、ひとこと (say) で見せる。
-// 共有のリンク (#1:<入力列>) や録画 (app_open) も同じ入力列から同じ回を作る。
-
 import hello::engine;
 import std::math;
 import std::mem;
-
-// --- 段階 -------------------------------------------------------------------
 
 pub fn phase_play() -> i64 {
     return 1;
 }
 
-// 入力列を最初から 1 手ずつ見せる (「リプレイ」と、録画)。
 pub fn phase_replay() -> i64 {
     return 2;
 }
 
-// 1 コマだけ描いて止める (見た目の確かめ用。app_still)。
 pub fn phase_still() -> i64 {
     return 4;
 }
-
-// --- ボタンの番号 -----------------------------------------------------------
 
 pub fn button_restart() -> i64 {
     return 1;
@@ -38,13 +22,10 @@ pub fn button_replay() -> i64 {
     return 2;
 }
 
-// --- 長さ -------------------------------------------------------------------
-
 pub fn max_inputs() -> i64 {
     return 256;
 }
 
-// リプレイで 1 手を見せる間 (秒)。録画は始めと終わりに少し止める。
 fn replay_step_seconds() -> f64 {
     return 0.2;
 }
@@ -57,24 +38,14 @@ fn record_end_seconds() -> f64 {
     return 1.5;
 }
 
-// ひとことを出しておく間 (秒)。
 fn say_seconds() -> f64 {
     return 1.2;
 }
 
-// 1 フレームの経過時間の上限 (秒)。タブが裏にあった後などに大きく飛ばない。
 fn max_frame_seconds() -> f64 {
     return 0.1;
 }
 
-// --- App --------------------------------------------------------------------
-
-// world はいまの盤面、log と count は押した入力の列、clock は始めからの秒。replay_* はリプレイ (shown 手まで見せた、
-// full 手を見せる、at は最後の手を見せた時刻、end はすべて見せた時刻)。recording は録画中 (最後まで見せて少し止めたら done)。
-// best は病院までの最少の歩数 (0 はまだ。保存する)、cleared_at は入院した時刻。say はひとこと (文言の番号、無ければ -1)、
-// said_at はそれを言った時刻。bump_* は最後にぶつかった・断られた向き (x, y は -1・0・1) と、怪我をしたか、その時刻。
-// aspect は画面の幅 (高さ 1000 とした単位)、pointer_* はポインタの位置、hover_button はポインタの下のボタン、
-// buttons は前のフレームのボタンの場所。frame はこのフレームの出力。
 pub struct App {
     pub phase: i64,
     pub world: World,
@@ -104,7 +75,6 @@ pub struct App {
     pub frame: engine::Frame,
 }
 
-// avatar は host が体 (アバター) を持っているなら true (このゲームは使わない)。
 pub fn new_app(avatar: bool) -> App {
     var app = App {
         phase: phase_play(),
@@ -137,12 +107,9 @@ pub fn new_app(avatar: bool) -> App {
     return app;
 }
 
-// 面の数 (このゲームは 1 面。共有のリンクは #1:<入力列>)。
 pub fn level_count() -> i64 {
     return 1;
 }
-
-// --- 入力 -------------------------------------------------------------------
 
 pub fn app_event(app: &var App, kind: i64, a: i64, b: i64, c: i64) -> void {
     engine::open_frame(&var app.frame);
@@ -163,7 +130,6 @@ pub fn app_event(app: &var App, kind: i64, a: i64, b: i64, c: i64) -> void {
     }
 }
 
-// キー: 矢印 / WASD で動かす、R でやり直し。
 fn press_key(app: &var App, key: i64) -> void {
     if key == engine::key_up() or key == engine::key_letter(22) {
         press(app, input_up());
@@ -186,7 +152,6 @@ fn press_button(app: &var App, id: i64) -> void {
     }
 }
 
-// リプレイを止める (そこまで見せた手が入力列になる)。録画は止めない。
 fn stop_replay(app: &var App) -> void {
     if app.phase != phase_replay() {
         return;
@@ -195,7 +160,6 @@ fn stop_replay(app: &var App) -> void {
     app.phase = phase_play();
 }
 
-// 1 手押す。入院した後は残さない。初めて入院した時と歩数を縮めた時は、最少の歩数を保存する。
 fn press(app: &var App, input: u8) -> void {
     if app.recording {
         return;
@@ -215,7 +179,6 @@ fn press(app: &var App, input: u8) -> void {
     }
 }
 
-// world を 1 手進め、起きたことをひとことにする。
 fn apply(app: &var App, input: u8) -> void {
     let happened = step(&var app.world, input);
     if happened == bumped() {
@@ -234,7 +197,6 @@ fn apply(app: &var App, input: u8) -> void {
     }
 }
 
-// ぶつかった向きを覚える (draw がそちらへ駒を突き出して跳ね返す)。
 fn bump(app: &var App, input: u8, hurt: bool) -> void {
     app.bump_x = 0;
     app.bump_y = 0;
@@ -251,7 +213,6 @@ fn bump(app: &var App, input: u8, hurt: bool) -> void {
     app.bumped_at = app.clock;
 }
 
-// 入力列の最初の n 手を流した盤面にする。
 fn rebuild(app: &var App, n: i64) -> void {
     var world = new_world();
     for 0..n |k| {
@@ -272,7 +233,6 @@ fn restart(app: &var App) -> void {
     rebuild(app, 0);
 }
 
-// 入力列を最初から 1 手ずつ見せる。
 fn start_replay(app: &var App, record: bool) -> void {
     stop_replay(app);
     app.replay_full = app.count;
@@ -288,7 +248,6 @@ fn start_replay(app: &var App, record: bool) -> void {
     }
 }
 
-// 入力列の文字列 (UDLR の文字) を読む。読めない文字は飛ばす。
 fn read_log(app: &var App, text: []u8) -> void {
     app.count = 0;
     for 0..mem::len(text) |i| {
@@ -300,8 +259,6 @@ fn read_log(app: &var App, text: []u8) -> void {
     }
 }
 
-// 共有のリンクや録画で text の回を開く (面が 1 つなので level は使わない)。record なら最初から 1 手ずつ見せ、
-// 最後に少し止めたら done。record でなければ、その回の最後の盤面をすぐ見せる。
 pub fn app_open(app: &var App, level: i64, text: []u8, record: bool) -> void {
     engine::open_frame(&var app.frame);
     app.recording = false;
@@ -315,7 +272,6 @@ pub fn app_open(app: &var App, level: i64, text: []u8, record: bool) -> void {
     rebuild(app, count);
 }
 
-// text の回の、最初の shown 手 (負なら全部) までを 1 コマだけ描く (level は使わない)。
 pub fn app_still(app: &var App, level: i64, text: []u8, shown: i64) -> void {
     engine::open_frame(&var app.frame);
     app.recording = false;
@@ -328,7 +284,6 @@ pub fn app_still(app: &var App, level: i64, text: []u8, shown: i64) -> void {
     app.phase = phase_still();
 }
 
-// 今の回の入力の数と、i 番目の入力の番号 (U D L R の順に 0..3。共有のリンクを作る)。
 pub fn app_input_count(app: &App) -> i64 {
     if app.phase == phase_replay() {
         return app.replay_full;
@@ -350,8 +305,6 @@ pub fn app_input(app: &App, i: i64) -> i64 {
     return 0;
 }
 
-// --- 時間 -------------------------------------------------------------------
-
 pub fn app_frame(app: &var App, micros: i64) -> void {
     engine::open_frame(&var app.frame);
     let dt = math::min<f64>(cast<f64>(math::max<i64>(micros, 0)) / 1000000.0, max_frame_seconds());
@@ -363,7 +316,6 @@ pub fn app_frame(app: &var App, micros: i64) -> void {
     engine::close_frame(&var app.frame);
 }
 
-// 1 手の間が過ぎるたびに 1 手見せる (ひとことが出た手の後は、それを読める間だけ待つ)。全部見せたら、リプレイは遊べる盤面に戻り、録画は少し止めてから done。
 fn advance_replay(app: &var App) -> void {
     let gap = replay_step_seconds();
     while app.replay_shown < app.replay_full and app.clock - app.replay_at >= gap {
@@ -371,7 +323,6 @@ fn advance_replay(app: &var App) -> void {
         let input = app.log[app.replay_shown];
         app.replay_shown = app.replay_shown + 1;
         apply(app, input);
-        // ひとことが出たら、読み終わるまで次の手を待つ。
         if app.say >= 0 {
             app.replay_at = app.replay_at + say_seconds() - gap;
         }
@@ -406,7 +357,6 @@ fn paint(app: &var App) -> void {
     engine::remember_buttons(&var app.buttons, &app.frame.overlay);
 }
 
-// いま出しているひとこと (無ければ -1)。
 pub fn app_say(app: &App) -> i64 {
     if app.say >= 0 and app.clock - app.said_at < say_seconds() {
         return app.say;
@@ -414,7 +364,6 @@ pub fn app_say(app: &App) -> i64 {
     return -1;
 }
 
-// フレームの指紋 (段階・入力列・盤面・描画コマンド・知らせ)。native・wasm・Luau で同じ App の動きになるかを比べる。
 pub fn app_fingerprint(app: &App) -> i64 {
     var hash = engine::frame_fingerprint(&app.frame);
     hash = (hash * 31 + app.phase) % 1000000007;
@@ -427,7 +376,6 @@ pub fn app_fingerprint(app: &App) -> i64 {
     return hash;
 }
 
-// 音の表 (このゲームは音を使わない。host は始めに読む)。
 pub fn sound_count() -> i64 {
     return 0;
 }

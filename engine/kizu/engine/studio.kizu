@@ -1,16 +1,6 @@
-// 開発の窓 (./kega run <ゲーム> window): Godot のように、舞台 (ゲームの画面) を真ん中に置き、周りに道具の欄を並べる。
-//   左: 状態の図 (states.kizu の機械。今いる状態を光らせ、押すとその状態に初めて入った tick へ動く)
-//   右: inspector (run は今の状態の行と調整する値、start は開始点の editor)
-//   下: timeline (止める・進める・戻すのボタンと、tick を動かす棒。棒には状態が移り変わった印)
-// 道具の欄の単位は、窓の高さを 1000 とする (幅は窓の縦横の比で変わる)。舞台の置き場所は studio_layout が決め、host
-// (mac_window の measure) もこれで舞台を置く。押せる物は viewer の overlay のボタンで、host は event_button の a を
-// viewer_button_base() + 番号、b c を押した位置にして渡す。ゲームの desktop binding はそれを studio_click に回す。
-// binding 層の物なので、Luau には変換しない。
-
 import std::math;
 import std::mem;
 
-// 道具の欄の幅 (左・右) と、下の timeline の高さ。
 fn dock_left() -> f64 {
     return 360.0;
 }
@@ -23,7 +13,6 @@ fn dock_bottom() -> f64 {
     return 150.0;
 }
 
-// 舞台の場所 (道具の欄の単位、左上から)。width は窓の幅、line_top は timeline の上の端 (舞台のすぐ下)。
 pub struct StudioLayout {
     pub width: f64,
     pub stage_x: f64,
@@ -33,8 +22,6 @@ pub struct StudioLayout {
     pub line_top: f64,
 }
 
-// 窓の幅 width (高さ 1000 とした単位) の時の舞台の場所。左右の欄の間で、下に timeline の場所を残して 16:9 で入る一番大きな四角
-// (上に寄せ、timeline はそのすぐ下)。
 pub fn studio_layout(width: f64) -> StudioLayout {
     let margin = 10.0;
     let x0 = dock_left() + margin;
@@ -53,18 +40,14 @@ pub fn studio_layout(width: f64) -> StudioLayout {
     return StudioLayout { width: width, stage_x: x0 + (room_w - w) / 2.0, stage_y: y0, stage_w: w, stage_h: h, line_top: y0 + h + margin };
 }
 
-// timeline の棒のボタンの番号 (押した・引いた位置で tick を決める)。
 fn timeline_button() -> i64 {
     return 30;
 }
 
-// 状態の図の箱のボタン (40000 + 機械 * 100 + known の番号)。
 fn node_button() -> i64 {
     return 40000;
 }
 
-// 板のボタンを押した (event_button の a が viewer_button_base() 以上の時。x は押した位置)。timeline と状態の図は
-// 「その tick へ動く」(viewer_seek) にし、ほかは viewer_click と同じ。
 pub fn studio_click(v: &var Viewer, s: &States, button: i64, x: i64) -> ViewerAction {
     let id = button - viewer_button_base();
     if id == timeline_button() {
@@ -87,19 +70,16 @@ pub fn studio_click(v: &var Viewer, s: &States, button: i64, x: i64) -> ViewerAc
     return viewer_click(v, button);
 }
 
-// 今の tick と、timeline の終わり (残している入力の最後か、進んだ一番先) を渡す (毎フレーム、studio_paint の前に)。
 pub fn viewer_time(v: &var Viewer, tick: i64, end: i64) -> void {
     v.tick = tick;
     v.end = math::max<i64>(math::max<i64>(end, tick), 1);
 }
 
-// 道具の欄を描く (overlay に積む。状態の行 viewer_add を足し終えてから)。width は窓の幅 (高さ 1000 とした単位)。
 pub fn studio_paint(v: &var Viewer, s: &States, width: f64) -> void {
     v.overlay.count = 0;
     if v.saved > 0 {
         v.saved = v.saved - 1;
     }
-    // 欄の地。
     let panel = 0x161a22;
     rect(&var v.overlay, 1, dock_left() / 2.0, 500.0, dock_left(), 1000.0, panel, 1.0);
     rect(&var v.overlay, 2, width - dock_right() / 2.0, 500.0, dock_right(), 1000.0, panel, 1.0);
@@ -112,10 +92,6 @@ pub fn studio_paint(v: &var Viewer, s: &States, width: f64) -> void {
     paint_timeline(v, s, dock_left() + 10.0, width - dock_right() - 10.0, layout.line_top);
 }
 
-// --- 状態の図 (左) ----------------------------------------------------------------
-
-// 機械 k を描くか: 親の無い機械と、親が親の状態にいる機械 (今の場面に関わる物だけ)。入れ子で描かない子
-// (states_parent の draw が false。例: 種類ごとの行動) は、最初の状態から動いている間だけ。
 fn machine_shown(s: &States, k: i64) -> bool {
     var m = k;
     var depth = 0;
@@ -142,7 +118,6 @@ fn machine_depth(s: &States, k: i64) -> i64 {
     return depth;
 }
 
-// 機械の色 (timeline の印と図の見出しで同じ)。
 fn machine_color(k: i64) -> i64 {
     let colors = [8]i64{ 0x7fd1ff, 0xffd166, 0x7ee787, 0xff7b72, 0xd2a8ff, 0xffa657, 0x79c0ff, 0xf778ba };
     return colors[k % 8];
@@ -160,7 +135,6 @@ fn paint_states(v: &var Viewer, s: &States) -> void {
     }
 }
 
-// 機械 k を y から描き、次の y を返す。状態は楕円の上に並べ、通った矢印を引く。
 fn paint_machine(v: &var Viewer, s: &States, k: i64, top: f64) -> f64 {
     let indent = 14.0 * cast<f64>(machine_depth(s, k));
     let left = 12.0 + indent;
@@ -192,7 +166,6 @@ fn paint_machine(v: &var Viewer, s: &States, k: i64, top: f64) -> f64 {
     let cy = top + 26.0 + (height - 32.0) / 2.0;
     let rx = (right - left) / 2.0 - 62.0;
     let ry = (height - 32.0) / 2.0 - 16.0;
-    // 箱の場所。
     var xs = [32]f64{};
     var ys = [32]f64{};
     var ws = [32]f64{};
@@ -204,7 +177,6 @@ fn paint_machine(v: &var Viewer, s: &States, k: i64, top: f64) -> f64 {
         let name = names(k, s.known_value[k * 32 + i]);
         ws[i] = math::min<f64>(24.0 + 9.0 * cast<f64>(mem::len(name)), 150.0);
     }
-    // 通った矢印 (多く通った物ほど濃い)。行き来する組は少しずらす。
     for 0..s.edge_count[k] |e| {
         let at = k * 32 + e;
         let a = known_index(s, k, s.edge_from[at]);
@@ -222,7 +194,6 @@ fn paint_machine(v: &var Viewer, s: &States, k: i64, top: f64) -> f64 {
             arrow(&var v.overlay, 5200 + k * 32 + e, xs[a] + dx * cut_a + nx, ys[a] + dy * cut_a + ny, xs[b] - dx * cut_b + nx, ys[b] - dy * cut_b + ny, 1.6, 9.0, 5.0, 0x9fb3c8, alpha);
         }
     }
-    // 箱 (今いる状態は光らせる。この窓で入った状態ははっきり、まだ入っていない状態は薄く)。
     for 0..n |i| {
         let at = k * 32 + i;
         let value = s.known_value[at];
@@ -264,7 +235,6 @@ fn known_index(s: &States, k: i64, value: i64) -> i64 {
     return -1;
 }
 
-// 中心から (dx, dy) の向きに進んで、半分の大きさ hw x hh の箱の縁に着く割合 (0..1)。
 fn box_cut(dx: f64, dy: f64, hw: f64, hh: f64) -> f64 {
     var t = 1.0;
     if math::abs<f64>(dx) > 0.001 {
@@ -275,8 +245,6 @@ fn box_cut(dx: f64, dy: f64, hw: f64, hh: f64) -> f64 {
     }
     return math::min<f64>(t, 0.45);
 }
-
-// --- inspector (右) -----------------------------------------------------------------
 
 fn paint_inspector(v: &var Viewer, left: f64, width: f64) -> void {
     let base = 0x3a4152;
@@ -290,7 +258,6 @@ fn paint_inspector(v: &var Viewer, left: f64, width: f64) -> void {
     }
     viewer_button(v, 31, left + 66.0, 30.0, 104.0, 38.0, "run", run_color);
     viewer_button(v, 32, left + 196.0, 30.0, 144.0, 38.0, "start point", start_color);
-    // 今の回を残す (開始点:入力列 tick)。
     var save = "save";
     if v.saved > 0 {
         save = "saved";
@@ -300,7 +267,6 @@ fn paint_inspector(v: &var Viewer, left: f64, width: f64) -> void {
         editor_paint_in(v, left, 60.0, width);
         return;
     }
-    // 今の状態の行。
     var y = 70.0;
     for 0..v.status |k| {
         let i = text(&var v.overlay, 1000 + k, left + 16.0, y + 12.0, 15.0, -2 - k, 0xe8ecf2, 1.0);
@@ -309,7 +275,6 @@ fn paint_inspector(v: &var Viewer, left: f64, width: f64) -> void {
         y = y + 24.0;
     }
     y = y + 14.0;
-    // 調整する値 (editor の live の項目。[-] [+] で変えると、同じ入力をその値で流し直す)。
     let row = 38.0;
     for 0..v.editor.count |k| {
         if v.editor.live[k] {
@@ -331,11 +296,8 @@ fn paint_inspector(v: &var Viewer, left: f64, width: f64) -> void {
     }
 }
 
-// --- timeline (下) -----------------------------------------------------------------
-
 fn paint_timeline(v: &var Viewer, s: &States, left: f64, right: f64, top: f64) -> void {
     let base = 0x3a4152;
-    // 操作のボタン。
     let y = top + 32.0;
     var play = "pause";
     var play_color = 0x2f6fde;
@@ -357,7 +319,6 @@ fn paint_timeline(v: &var Viewer, s: &States, left: f64, right: f64, top: f64) -
     let ci = push_line_at(v, &clock);
     let ct = text(&var v.overlay, 8000, left + 486.0, y, 18.0, -2 - ci, 0xe8ecf2, 1.0);
     set_align(&var v.overlay, ct, 0);
-    // 棒 (押す・引くとその tick へ)。
     let bar_y = top + 92.0;
     let bar_h = 40.0;
     v.line_left = left;
@@ -368,7 +329,6 @@ fn paint_timeline(v: &var Viewer, s: &States, left: f64, right: f64, top: f64) -
     set_button(&var v.overlay, bar, timeline_button());
     let done = span * cast<f64>(v.tick) / cast<f64>(v.end);
     rect(&var v.overlay, 8002, left + done / 2.0, bar_y, done, bar_h, 0x2c3a55, 1.0);
-    // 移り変わりの印 (機械の色。同じ機械で近すぎる印は 1 本にまとめる)。
     var last_x = [32]f64{};
     for 0..32 |k| {
         last_x[k] = -100.0;
@@ -382,9 +342,7 @@ fn paint_timeline(v: &var Viewer, s: &States, left: f64, right: f64, top: f64) -
             last_x[k] = x;
         }
     }
-    // 今の tick。
     rect(&var v.overlay, 8003, left + done, bar_y, 3.0, bar_h + 12.0, 0xffffff, 1.0);
-    // 機械の色の見本。
     var x = left;
     for 0..s.count |k| {
         if s.parent[k] < 0 or s.drawn[k] {

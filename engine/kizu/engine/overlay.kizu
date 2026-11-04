@@ -1,22 +1,3 @@
-// 画面に重ねる 2D の描画コマンド列 (文字・四角・線・矢印・周りの暗がり)。host は出した順に重ねて描く
-// (Web は canvas、Roblox は ScreenGui の Frame と TextLabel)。座標は input.kizu の画面の座標 (高さ 1000)。
-// key はゲームが付ける番号で、フレームをまたいで同じ物には同じ番号を付ける (Roblox は key ごとに GUI を使い回し、
-// 変わった値だけ書き換える)。色は 0xRRGGBB、alpha は 0..1000。
-//
-// 種類ごとの数の意味:
-//   rect     (x, y) 中心、(w, h) 大きさ、rot 回転 (mrad)、alpha は上の、alpha2 は下の不透明度 (縦のグラデーション)、
-//            line と stroke は縁の太さと色、line2 は角の丸み。
-//   line     (x, y) から (w, h) へ。line は始めの太さ、line2 は終わりの太さ (先細り)、dash は破線の長さ (0 で実線)。
-//   arrow    (x, y) から (w, h) の先へ。line は軸の太さ (0 なら頭だけ)、line2 は頭の長さ、rot は頭の幅、dash は破線。
-//   text     (x, y) を align (0 左端・1 中央・2 右端) と縦の中央に合わせる。h は文字の大きさ、w は入る幅
-//            (はみ出すなら小さくする。0 なら制限なし)、rot は回転、line と stroke は縁取りの太さと色。
-//            文言は text (文言の番号) を name (別の文言の番号、無ければ -1) と a b c (数) で埋める ({name} {0} {1} {2})。
-//   shade    画面の周りを暗くする (alpha が強さ)。
-// 太さ (line と、line の line2) は画面の単位の 1/10。
-//
-// grid はドットの格子 (画面の高さのドットの数。0 なら揃えない)。ドット絵のゲームが付けると、host は回していない四角の縁と
-// 文字の位置を、その格子 (画面の左上から、縦横同じ大きさのドット) の画素に揃える。並べた四角の間にすき間もにじみも出ない。
-
 import std::math;
 
 pub fn overlay_rect() -> i64 {
@@ -112,7 +93,6 @@ fn alpha_of(alpha: f64) -> i32 {
     return cast<i32>(a * 1000.0 + 0.5);
 }
 
-// 1 つ足して番号を返す (いっぱいなら -1。足りないのはゲームの側の誤りだが、絵が欠けるだけにする)。
 fn push(o: &var Overlay, kind: i64, key: i64, x: f64, y: f64, w: f64, h: f64, color: i64, alpha: f64) -> i64 {
     let i = o.count;
     if i >= max_overlay() {
@@ -143,7 +123,6 @@ fn push(o: &var Overlay, kind: i64, key: i64, x: f64, y: f64, w: f64, h: f64, co
     return i;
 }
 
-// 四角 (中心と大きさ)。番号を返すので、回転・縁・丸み・グラデーションは set_* で足す。
 pub fn rect(o: &var Overlay, key: i64, x: f64, y: f64, w: f64, h: f64, color: i64, alpha: f64) -> i64 {
     return push(o, overlay_rect(), key, x, y, w, h, color, alpha);
 }
@@ -157,7 +136,6 @@ pub fn line(o: &var Overlay, key: i64, x0: f64, y0: f64, x1: f64, y1: f64, width
     return i;
 }
 
-// 矢印。width は軸の太さ (0 なら頭だけ)、head は頭の長さ、spread は頭の幅。
 pub fn arrow(o: &var Overlay, key: i64, x0: f64, y0: f64, x1: f64, y1: f64, width: f64, head: f64, spread: f64, color: i64, alpha: f64) -> i64 {
     let i = push(o, overlay_arrow(), key, x0, y0, x1, y1, color, alpha);
     if i >= 0 {
@@ -168,7 +146,6 @@ pub fn arrow(o: &var Overlay, key: i64, x0: f64, y0: f64, x1: f64, y1: f64, widt
     return i;
 }
 
-// 文字 (文言の番号 text を name と a で埋める)。size は文字の大きさ。番号を返す。
 pub fn text(o: &var Overlay, key: i64, x: f64, y: f64, size: f64, text_id: i64, color: i64, alpha: f64) -> i64 {
     let i = push(o, overlay_text(), key, x, y, 0.0, size, color, alpha);
     if i >= 0 {
@@ -181,7 +158,6 @@ pub fn shade(o: &var Overlay, key: i64, alpha: f64) -> i64 {
     return push(o, overlay_shade(), key, 0.0, 0.0, 0.0, 0.0, 0, alpha);
 }
 
-// 文字の埋める値。
 pub fn set_args(o: &var Overlay, i: i64, name: i64, a: i64, b: i64, c: i64) -> void {
     if i < 0 {
         return;
@@ -192,7 +168,6 @@ pub fn set_args(o: &var Overlay, i: i64, name: i64, a: i64, b: i64, c: i64) -> v
     o.c[i] = cast<i32>(c);
 }
 
-// 縁取り (太さは画面の単位)。
 pub fn set_stroke(o: &var Overlay, i: i64, width: f64, color: i64) -> void {
     if i < 0 {
         return;
@@ -201,7 +176,6 @@ pub fn set_stroke(o: &var Overlay, i: i64, width: f64, color: i64) -> void {
     o.stroke[i] = cast<u32>(color);
 }
 
-// 回転 (rad)。
 pub fn set_turn(o: &var Overlay, i: i64, angle: f64) -> void {
     if i < 0 {
         return;
@@ -216,7 +190,6 @@ pub fn set_align(o: &var Overlay, i: i64, align: i64) -> void {
     o.align[i] = cast<i32>(align);
 }
 
-// 文字が入る幅。
 pub fn set_width(o: &var Overlay, i: i64, width: f64) -> void {
     if i < 0 {
         return;
@@ -224,7 +197,6 @@ pub fn set_width(o: &var Overlay, i: i64, width: f64) -> void {
     o.w[i] = units(width);
 }
 
-// 四角の角の丸み。
 pub fn set_round(o: &var Overlay, i: i64, radius: f64) -> void {
     if i < 0 {
         return;
@@ -232,7 +204,6 @@ pub fn set_round(o: &var Overlay, i: i64, radius: f64) -> void {
     o.line2[i] = units(radius);
 }
 
-// 四角の下の不透明度 (縦のグラデーション)。
 pub fn set_fade(o: &var Overlay, i: i64, bottom: f64) -> void {
     if i < 0 {
         return;
@@ -247,7 +218,6 @@ pub fn set_dash(o: &var Overlay, i: i64, length: f64) -> void {
     o.dash[i] = units(length);
 }
 
-// 押せる物にする (押されると host が event_button でこの番号を返す)。
 pub fn set_button(o: &var Overlay, i: i64, id: i64) -> void {
     if i < 0 {
         return;
@@ -258,7 +228,6 @@ pub fn set_button(o: &var Overlay, i: i64, id: i64) -> void {
 pub fn overlay_fingerprint(o: &Overlay) -> i64 {
     var hash = 29;
     hash = mix_overlay(hash, o.count);
-    // ドットの格子は使う時だけ混ぜる (使わないゲームの指紋を変えない)。
     if o.grid != 0 {
         hash = mix_overlay(hash, cast<i64>(o.grid) + 7);
     }
@@ -292,8 +261,6 @@ fn mix_overlay(hash: i64, value: i64) -> i64 {
     return (hash * 31 + value) % 1000000007;
 }
 
-// ゲームが同梱する書体 (Mac と Windows の host に渡す)。file は .app の Resources/fonts か exe の隣の fonts (./kega build が web/fonts を
-// 写す) から読み、無ければ dir (kega の根から窓を開いた時) から読む。mac_name は PostScript 名、family は書体の名前。読めなければ既定の書体のまま。
 pub struct GameFont {
     pub dir: []u8,
     pub file: []u8,
@@ -301,7 +268,6 @@ pub struct GameFont {
     pub family: []u8,
 }
 
-// 同梱の書体を使わない (host の既定の書体で描く)。
 pub fn system_font() -> GameFont {
     return GameFont { dir: "", file: "", mac_name: "", family: "" };
 }

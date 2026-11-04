@@ -1,8 +1,3 @@
-// browser binding (wasm の export)。画面の流れ・時間・画面の文字とボタンは App (game/app.kizu) が決め、App は wasm の heap に置く。
-// host (engine/web/host.js) は毎フレーム app_event / app_frame を呼び、app_emit でフレームの出力を extern の呼び出しで
-// 受け取る (engine/kizu/engine/emit.kizu)。文言の表 (texts)・音の名前 (sounds) も渡す。
-// ここは host との受け渡しだけで、Luau には変換しない (Roblox の host は App を直接呼ぶ)。新しいゲームでも、ほぼこのまま使える。
-
 import std::array;
 import std::mem;
 import tilt::engine;
@@ -14,7 +9,6 @@ pub fn start() -> void {
     return;
 }
 
-// 音の名前の表 (このゲームは空)。
 export "browser" fn sounds() -> void {
     for 0..game::sound_count() |id| {
         engine::emit_sound_name(0, id, game::sound_name(id));
@@ -24,7 +18,6 @@ export "browser" fn sounds() -> void {
     }
 }
 
-// 文言の表を番号の順に全部渡す (host が始めに 1 回呼んで、言語ごとの表を作る)。
 export "browser" fn texts() -> void {
     for 0..game::text_count() |id| {
         let text = game::text_entry(id);
@@ -32,11 +25,6 @@ export "browser" fn texts() -> void {
     }
 }
 
-// --- App -------------------------------------------------------------------
-// App は wasm の heap に 1 つ置き、その番地を host に渡す。host は番地を持ったまま毎フレーム呼ぶ。
-// (kizu には書き換えられる大域の値が無いので、フレームをまたぐ状態はこうして持つ。)
-
-// App を作って番地を返す (作れなければ 0)。
 export "browser" fn app_new(avatar: i32) -> usize {
     let allocator = mem::page_allocator();
     var store = array::new<game::App>(allocator);
@@ -71,7 +59,6 @@ export "browser" fn app_frame(address: usize, micros: i32) -> void {
     game::app_frame(app, cast<i64>(micros));
 }
 
-// level の回 (入力の列は read_actions) を開く。record なら録画。
 export "browser" fn app_open(address: usize, level: i32, record: i32) -> void {
     var storage = [4096]u8{};
     let writable = storage.as_mut_bytes();
@@ -84,7 +71,6 @@ export "browser" fn app_open(address: usize, level: i32, record: i32) -> void {
     game::app_open(app, cast<i64>(level), writable[0..cast<i64>(length)], record == 1);
 }
 
-// level の回 (入力の列は read_actions) の、tick が shown まで進めた盤面を 1 コマだけ描く (camera は使わない)。
 export "browser" fn app_still(address: usize, level: i32, shown: i32, camera: i32) -> void {
     var storage = [4096]u8{};
     let writable = storage.as_mut_bytes();
@@ -115,7 +101,6 @@ export "browser" fn app_phase(address: usize) -> i32 {
     return cast<i32>(app.phase);
 }
 
-// 入力の数 (テストが native と比べる)。
 export "browser" fn app_tick(address: usize) -> i32 {
     // SAFETY: address came from app_new; the App lives until the page closes and nothing else touches it during this call.
     let p = unsafe ptr_from_int<ptr<game::App>>(address);
@@ -124,7 +109,6 @@ export "browser" fn app_tick(address: usize) -> i32 {
     return cast<i32>(app.count);
 }
 
-// いまの盤面の指紋 (headless と同じ)。
 export "browser" fn app_world(address: usize) -> i32 {
     // SAFETY: address came from app_new; the App lives until the page closes and nothing else touches it during this call.
     let p = unsafe ptr_from_int<ptr<game::App>>(address);
@@ -133,7 +117,6 @@ export "browser" fn app_world(address: usize) -> i32 {
     return cast<i32>(game::fingerprint(&app.world));
 }
 
-// 録画を終えてよいか (最後まで見せて少し止めた)。
 export "browser" fn app_done(address: usize) -> i32 {
     // SAFETY: address came from app_new; the App lives until the page closes and nothing else touches it during this call.
     let p = unsafe ptr_from_int<ptr<game::App>>(address);
@@ -145,7 +128,6 @@ export "browser" fn app_done(address: usize) -> i32 {
     return 0;
 }
 
-// いまのフレームを host に渡す (engine/kizu/engine/emit.kizu)。
 export "browser" fn app_emit(address: usize) -> void {
     // SAFETY: address came from app_new; the App lives until the page closes and nothing else touches it during this call.
     let p = unsafe ptr_from_int<ptr<game::App>>(address);
@@ -154,8 +136,6 @@ export "browser" fn app_emit(address: usize) -> void {
     engine::emit_frame(&app.frame);
 }
 
-// 今の回の入力 (URL の hash と共有のリンクを作る)。i 番目の入力を「tick、傾きの番号 (0..80)、0」で give_action に渡し、
-// 面 (このゲームは 0) を返す。host はこれを共有の記号 (engine/web/link.js) にする。
 export "browser" fn app_actions(address: usize) -> i32 {
     // SAFETY: address came from app_new; the App lives until the page closes and nothing else touches it during this call.
     let p = unsafe ptr_from_int<ptr<game::App>>(address);
@@ -168,14 +148,12 @@ export "browser" fn app_actions(address: usize) -> i32 {
     return 0;
 }
 
-// 画像にする絵 (このゲームは画面のまま)。
 export "browser" fn app_snapshot(address: usize, on: i32) -> void {
     if on < 0 or address == 0 {
         return;
     }
 }
 
-// 共有の文 (このゲームは無い)。
 export "browser" fn app_share(address: usize) -> void {
     if address == 0 {
         return;

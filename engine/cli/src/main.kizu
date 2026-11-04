@@ -1,16 +1,9 @@
-// kega: ゲームを作る・配信する・確かめるコマンド。リポジトリの根で動かす (根の ./kega がこれを作って呼ぶ)。
-// ゲームごとの違い (Luau に届かせる関数・テストの一覧・配信のポート) は games/<ゲーム>/kega.json に書く。
-//
-// 外のコマンド (kizu・node・python3・rojo・luau) は sh -c で呼ぶ。std::process の spawn は引数が 8 個までで、
-// 出力の向け先と作業 dir を選べないため。
-
 import std;
 import std::array;
 import std::json;
 import std::mem;
 import std::string;
 
-// kega が使う kizu の版 (release の版に固定する。上げる時は README の版と一緒に)。
 fn kizu_version() -> []u8 {
     return "v0.4.1";
 }
@@ -89,7 +82,7 @@ pub fn main() -> !std::process::ExitStatus {
         return std::process::ExitStatus::Failure;
     }
     if mem::equal_bytes(command, "run") or mem::equal_bytes(command, "play") {
-        // play は何度も呼ぶので、kizu のコードが headless より新しい時だけ作り直す。
+        // WHY: play は何度も呼ぶので、kizu のコードが headless より新しい時だけ作り直す。
         if !(try build_native_when(allocator, &game, mem::equal_bytes(command, "play"))) {
             return std::process::ExitStatus::Failure;
         }
@@ -154,9 +147,6 @@ fn status(ok: bool) -> std::process::ExitStatus {
     return std::process::ExitStatus::Failure;
 }
 
-// ---- ゲーム ----
-
-// 1 本のゲームの場所と設定。package は dir の名前の - を _ にしたもの (kizu の package 名に - は使えない)。
 pub struct Game {
     pub name: string::String,
     pub package: string::String,
@@ -174,7 +164,6 @@ fn (self: Game) deinit(allocator: Allocator) -> void {
     return;
 }
 
-// games/<name>/kega.json があるか。無ければそう言う。
 fn has_game(io: Io, allocator: Allocator, name: []u8) -> !bool {
     var path = string::new(allocator);
     defer path.deinit(allocator);
@@ -229,8 +218,6 @@ fn open_game(io: Io, allocator: Allocator, name: []u8) -> !Game {
     };
 }
 
-// ---- sh -c で外のコマンドを呼ぶ ----
-
 pub struct Shell {
     pub text: string::String,
 }
@@ -244,7 +231,6 @@ fn (self: Shell) deinit(allocator: Allocator) -> void {
     return;
 }
 
-// 1 語を足す (' で囲む。中の ' は '\'' にする)。
 fn (self: &var Shell) word(allocator: Allocator, bytes: []u8) -> !void {
     if self.text.len() > 0 {
         try self.text.append_byte(allocator, 32);
@@ -261,7 +247,6 @@ fn (self: &var Shell) word(allocator: Allocator, bytes: []u8) -> !void {
     return;
 }
 
-// 語を 2 つ以上つないで 1 語にする (例: games/ + 名前 + /web)。
 fn (self: &var Shell) path(allocator: Allocator, a: []u8, b: []u8, c: []u8) -> !void {
     var joined = string::new(allocator);
     defer joined.deinit(allocator);
@@ -273,7 +258,6 @@ fn (self: &var Shell) path(allocator: Allocator, a: []u8, b: []u8, c: []u8) -> !
     return;
 }
 
-// sh の書き方のまま足す (&& や > など)。
 fn (self: &var Shell) raw(allocator: Allocator, bytes: []u8) -> !void {
     if self.text.len() > 0 {
         try self.text.append_byte(allocator, 32);
@@ -282,8 +266,7 @@ fn (self: &var Shell) raw(allocator: Allocator, bytes: []u8) -> !void {
     return;
 }
 
-// sh の変数に値を入れる (name='value';)。" を含む sh の書き方は kizu の文字列に書けないので、値は変数で渡し、
-// 書き方は複数行の literal で足す。
+// WHY: sh の変数に値を入れる (name='value';)。" を含む sh の書き方は kizu の文字列に書けないので、値は変数で渡し、 書き方は複数行の literal で足す。
 fn (self: &var Shell) assign(allocator: Allocator, name: []u8, value: []u8) -> !void {
     try self.raw(allocator, name);
     try self.text.append_byte(allocator, 61);
@@ -295,7 +278,6 @@ fn (self: &var Shell) assign(allocator: Allocator, name: []u8, value: []u8) -> !
     return;
 }
 
-// 何を動かすかを出してから動かす。成功 (終了コード 0) なら true。
 fn (self: &Shell) run(io: Io) -> !bool {
     let command = self.text.as_bytes();
     try std::io::write_stderr_line(io, command);
@@ -303,15 +285,12 @@ fn (self: &Shell) run(io: Io) -> !bool {
     return code == 0;
 }
 
-// kizu の場所 (KIZU が無ければ PATH の kizu)。
 fn kizu() -> []u8 {
     if std::process::env("KIZU") |path| {
         return path;
     }
     return "kizu";
 }
-
-// ---- 命令 ----
 
 fn check(allocator: Allocator) -> !bool {
     let io = std::io::blocking();
@@ -330,7 +309,6 @@ fn build_native(allocator: Allocator, game: &Game) -> !bool {
     return try build_native_when(allocator, game, false);
 }
 
-// stale なら、headless が無いか、ゲームか engine の .kizu がそれより新しい時だけ作る。
 fn build_native_when(allocator: Allocator, game: &Game, stale: bool) -> !bool {
     let io = std::io::blocking();
     var shell = new_shell(allocator);
@@ -357,7 +335,6 @@ fn build_native_when(allocator: Allocator, game: &Game, stale: bool) -> !bool {
     return try shell.run(io);
 }
 
-// Web 版: wasm を web/dist に作り、Web の host (engine/web) を web/engine に写す。
 fn build_web(allocator: Allocator, game: &Game) -> !bool {
     let io = std::io::blocking();
     let dir = game.dir.as_bytes();
@@ -374,8 +351,6 @@ fn build_web(allocator: Allocator, game: &Game) -> !bool {
     return try shell.run(io);
 }
 
-// Luau (Roblox 用): kizu ir を build/luau/<ゲーム>.luau に変換する。Roblox の host が呼ぶ関数 (host_root) と
-// kega.json の luau_roots (テストが呼ぶ関数など。<module>::<関数>) から届く関数だけ。
 fn build_luau(allocator: Allocator, game: &Game) -> !bool {
     let io = std::io::blocking();
     let name = game.name.as_bytes();
@@ -392,7 +367,6 @@ fn build_luau(allocator: Allocator, game: &Game) -> !bool {
     try shell.path(allocator, "build/", name, ".ir");
     try shell.raw(allocator, "-o");
     try shell.path(allocator, "build/luau/", name, ".luau");
-    // Roblox の host (engine/roblox/src/Host.luau) がどのゲームでも呼ぶ関数。
     for 0..host_root_count() |k| {
         try shell.raw(allocator, "--root");
         let package = game.package.as_bytes();
@@ -441,7 +415,6 @@ fn host_root(k: i64) -> []u8 {
     return "song_name";
 }
 
-// Roblox の place (build/<ゲーム>.rbxlx)。Roblox Studio で開いて Play する。
 fn build_roblox(allocator: Allocator, game: &Game) -> !bool {
     if !(try build_luau(allocator, game)) {
         return false;
@@ -458,9 +431,6 @@ fn build_roblox(allocator: Allocator, game: &Game) -> !bool {
     return try shell.run(io);
 }
 
-// Windows 版: build/<ゲーム>-win に <ゲーム>.exe と音・書体・ライセンス (web/audio・web/fonts・web/licenses を同じ名前で写す) を置く。フォルダごと Windows に写して、
-// exe を開けば窓で遊べる。Mac・Linux から作るには llvm-mingw が要る (LLVM_MINGW=<llvm-mingw の dir>。無ければ
-// build/toolchain/llvm-mingw-* か PATH の x86_64-w64-mingw32-clang)。
 fn build_win(allocator: Allocator, game: &Game) -> !bool {
     let io = std::io::blocking();
     var shell = new_shell(allocator);
@@ -483,8 +453,6 @@ fn build_win(allocator: Allocator, game: &Game) -> !bool {
     return try shell.run(io);
 }
 
-// Mac 版: build/<ゲーム>.app を作る。中身は native の binary (.app から起動されると窓を開く。ゲームの main と desktop binding) と
-// Info.plist だけで、ad-hoc の署名をする (kizu が binary の隣に書く build の記録は、署名の邪魔なので消す)。macOS 13 から動く。名前は kega.json の title、版は kizu.toml の version。
 fn build_mac(allocator: Allocator, game: &Game) -> !bool {
     let io = std::io::blocking();
     var shell = new_shell(allocator);
@@ -548,9 +516,6 @@ fn serve(allocator: Allocator, game: &Game) -> !bool {
     return try shell.run(io);
 }
 
-// kega.json の tests を順に回す。どのテストにも <headless> <wasm の dir> <Luau の dir> を渡す。
-// .mjs は node で、.luau は build/luau で luau -O2 で回す。tests/luau_<名前>.luau は build/luau/<名前>.luau に写しておく
-// (driver など。Luau に変換したゲームと engine/roblox の Text・Pool の隣に置く)。
 fn test(allocator: Allocator, game: &Game) -> !bool {
     if !(try build_native(allocator, game)) or !(try build_web(allocator, game)) or !(try build_luau(allocator, game)) {
         return false;
@@ -602,9 +567,6 @@ fn test(allocator: Allocator, game: &Game) -> !bool {
     return true;
 }
 
-// Roblox の host (ゲームの roblox/src と engine/roblox/src) を luau-lsp で検査する。問題が 1 つでもあれば失敗する。
-// engine/roblox の Studio 無しで確かめられる所 (保存の Save.luau) も luau CLI で回す。
-// 変更の後に流す検査。どれかが落ちても残りも流し、落ちた所をまとめて見せる。
 fn verify(allocator: Allocator, game: &Game) -> !bool {
     let io = std::io::blocking();
     let name = game.name.as_bytes();
@@ -737,9 +699,6 @@ fn ends_with(bytes: []u8, tail: []u8) -> bool {
     return mem::equal_bytes(bytes[n - m..n], tail);
 }
 
-// ---- 新しいゲーム ----
-
-// games/hello を games/<name> に写し、名前を置き換える (rename)。作った物 (web/dist と web/engine) は写さない。
 fn new_game(io: Io, allocator: Allocator, name: []u8) -> !bool {
     if !valid_name(name) {
         try std::io::write_stderr_line(io, "名前は小文字の英字で始め、小文字の英字・数字・- だけにする (例: my-game)");
@@ -812,7 +771,6 @@ fn valid_name(name: []u8) -> bool {
     return true;
 }
 
-// 置き換える名前: kebab (dir・保存・ファイルの名前)、package (kizu の package。- を _ に)、pascal (Roblox のモジュール)。
 pub struct Names {
     pub kebab: string::String,
     pub package: string::String,
@@ -884,8 +842,6 @@ fn copy_tree(io: Io, allocator: Allocator, from: []u8, to: []u8, names: &Names) 
     return;
 }
 
-// hello:: → <package>::、Hello → <Pascal> (Roblox のモジュールの名前。後ろに空白や英字が続く Hello は文言なので残す)、
-// hello → <kebab> (kizu.toml では <package>)。
 fn rename(allocator: Allocator, text: []u8, names: &Names, toml: bool) -> !string::String {
     let package = names.package.as_bytes();
     let pascal = names.pascal.as_bytes();
@@ -925,7 +881,6 @@ fn starts_at(text: []u8, at: i64, word: []u8) -> bool {
     return mem::equal_bytes(text[at..at + m], word);
 }
 
-// at の文字が空白か英字か (文言の続き)。
 fn word_goes_on(text: []u8, at: i64) -> bool {
     if at >= mem::len(text) {
         return false;

@@ -1,0 +1,761 @@
+# エンジンのコードの覚え書き
+
+コードから移したコメント。ファイルと関数ごとに、何をしているかの説明を残す。
+
+## engine/kizu/engine/buttons.kizu
+
+- 押せるボタンの場所 (前のフレームの overlay で set_button した四角)。ポインタの下のボタンを選ぶ (ポインタを乗せた ボタンを明るく描く、カーソルを指にする) のに使う。押されたかは host が event_button で知らせる。
+- `remember_buttons`: 描き終えた overlay のボタンを覚える (24 を超えた分は選べない)。
+- `button_at`: (x, y) のボタンの番号 (無ければ -1)。後に描いた物が上。
+
+## engine/kizu/engine/editor.kizu
+
+-  次の説明
+
+```text
+開始点の editor (開発の窓の inspector の start の頁): 「どこから始めるか」と調整する値をマウスで選び、そこからゲームを始める。
+ゲームは項目 (数・1 つ選ぶ・いくつも選ぶ) を並べ、毎フレーム今の開始点を項目の値に入れる (editor_value・editor_level)。
+editor は値から開始点の文字 (「名前=値」を ; で区切る。既定の値の項目は書かない) を作る。読むのはゲーム (CLI と同じ読み手) なので、
+窓で作った開始点は headless の from・shot・window にそのまま渡せる。
+押した時に何をするか (始める・残す・流し直す) はゲームの desktop binding が決める (viewer_click の種類)。
+binding 層の物なので、Luau には変換しない。
+```
+
+- `Editor`: 項目 k: kind は種類、value は値 (数の値か、選んだ名前の番号。0 番目は「書かない」)、base は既定の値 (同じなら書かない)。 数は low..high を step ずつ。いくつも選ぶ項目は名前ごとの Lv (level。0 は持たない、top まで) を持つ。 live なら viewer の板の調整する値の行に出す (遊びながら [-] [+] で変える)。
+- `keep_words`: 文字を words に足して始まりを返す。
+- `editor_number`: 数の項目 (base が既定。low..high を step ずつ。[--] [++] は 10 倍)。番号を返す。
+- `editor_choice`: 1 つ選ぶ項目 (names は空白で区切る。0 番目は「書かない」の名前。例 "auto easy hard")。
+- `editor_set`: いくつも選ぶ項目 (名前ごとの Lv は 0..top。2 以上なら開始点では名前の後に数を付ける。例 red,blue2)。
+- `editor_top`: いくつも選ぶ項目 k の名前 item の Lv の上限。
+- `editor_param`: 調整する値 (数の項目で、viewer の板にも出す。遊びながら [-] [+] で変える)。
+- `editor_move`: 数の項目を amount 段 (step の amount 倍) 動かす。
+- `editor_press`: editor のボタン (番号は 10000 + 項目 * 100 + sub。sub 0..3 は [--] [-] [+] [++]、10 + i は名前 i)。
+- `EditorSpec`: 開始点の文字。
+- `item_name`: 項目 k の名前 item を line に足す。
+- `editor_spec`: 値から開始点の文字を作る (既定の値の項目は書かない。何も無ければ最初の項目を書く)。
+- `field_label`: 項目の名前 (と数なら値) の行。
+- `item_width`: 名前のボタンの幅 (文字の数から見積もる)。
+- `editor_paint_in`: editor を (left, top) から幅 width に描く (開発の窓の inspector の start の頁)。
+- 先に高さを見積もる (名前のボタンが折り返す行の数)。
+- 今の開始点 (per 文字ずつ折り返す)。
+- `small_button`: 小さい文字のボタン (editor の名前)。
+- `editor_rows`: 項目 k が使う行の数 (名前のボタンは幅 span で折り返す)。
+
+## engine/kizu/engine/emit.kizu
+
+- browser binding の共通部分: 1 フレームの出力 (frame.kizu) を extern の呼び出しで Web の host (engine/web/host.js) に渡す。 ゲームの browser binding は app_emit でこれを呼ぶ。binding 層なので unsafe を使い、Luau には変換しない (Roblox の host は Frame の table をそのまま読む)。
+- `emit_frame`: 描画コマンドとカメラ (draw_* / set_camera)、重ね描き (set_grid / draw_overlay)、音 (play_sound / set_music)、ポインタの形 (set_cursor)、知らせ (give_note) を渡す。
+- `emit_text`: 文言の表の 1 つ (host が始めに番号の順に全部受け取り、言語ごとの表を作る)。
+- `emit_sound_name`: 音の名前の表の 1 つ (kind 0 は効果音、1 は BGM)。
+
+## engine/kizu/engine/frame.kizu
+
+- `Frame`: 次の説明
+
+```text
+1 フレームの出力: 3D の描画コマンドとカメラ (scene)、画面に重ねる 2D (overlay)、音 (sound)、host への知らせ (notes)、
+ポインタの形 (cursor: 0 ふつう、1 押せる物の上)。ゲームの App はこれを 1 つ持ち、host はフレームの後に読む。
+効果音と知らせは、フレームの間に来た入力 (タップの音など) の分も入る。host がフレームを読み終えた後、次の入力か
+フレームが来た時に空にする (open_frame)。scene と overlay はフレームごとに描き直す。
+```
+
+- `open_frame`: 入力かフレームを受け取る前に呼ぶ。前のフレームを host に渡し終えていれば、効果音と知らせを空にする。
+- `close_frame`: フレームを作り終えた (host が読む)。
+- `clear_frame`: 描き直す前に、描画コマンドを空にする。
+
+## engine/kizu/engine/input.kizu
+
+- `event_key`: 次の説明
+
+```text
+host からロジックへの入力。host は毎フレーム、起きた入力を event (種類と数 3 つ) で順に渡してから、
+経過時間 (マイクロ秒) でフレームを進める。どのゲームでも同じ形で、何を意味するかはゲームが決める。
+画面の座標は「舞台の高さを 1000」にした単位で、左上が (0, 0)、右下が (aspect, 1000)。aspect は
+舞台の幅を同じ単位で数えたもの (16:9 なら 1778)。
+```
+
+- `event_key`: キーを押した (a はキーの番号: key_*、b は Shift を押していれば 1)。
+- `event_button`: 画面のボタンを押した (a はゲームが UI コマンドに付けたボタンの番号)。
+- `event_pointer_move`: ポインタ (マウス・指) が動いた。a, b は画面の座標。
+- `event_pointer_down`: ポインタを押した (タップ)。a, b は画面の座標。
+- `event_pointer_leave`: ポインタが舞台の外へ出た。
+- `event_load`: 保存してあった値を読んだ (a は場所の番号、b は値)。host は始めに全部渡す。
+- `event_body`: host の物理で動く体 (Roblox のアバターなど) のいまの位置。a, b, c は mm。
+- `event_aspect`: 舞台の幅 (a: 高さを 1000 とした単位)。大きさが変わった時に渡す。
+- `event_detail`: 細かい飾りの量 (a: 1 少なめ、2 全部)。重い host は始めに 1 を渡す。
+- `event_feature`: host にできること (a: feature_* の和)。始めに渡す。
+- `feature_share`: 共有の画面を開ける (Web の SNS への共有など)。
+- `feature_image`: 画面を画像にして渡せる (画像を保存)。
+- `key_backspace`: キーの番号。文字と数字のキーは ASCII の大文字・数字と同じ番号 (key_letter / key_digit)。
+- `key_digit`: 数字のキー (0..9)。
+- `key_letter`: 文字のキー ("A" なら 0)。
+- `key_period`: 記号のキー: 打った文字の ASCII (33..126 の英数字以外) をそのまま渡す。キー配列によらない。 矢印の番号と重なる 37..40 (% & ' () は渡さない。よく使うものは名前を付けておく。
+
+## engine/kizu/engine/lines.kizu
+
+- `Lines`: 文言をつないだ文章 (共有の文など)。1 つずつ「文言の番号 text を name (別の文言の番号) と a b c で埋めたもの」で、 host は順につなぎ、newline の後で改行する。
+- `add_line`: 1 つ足す (24 を超えた分は捨てる)。
+
+## engine/kizu/engine/mac_audio.kizu
+
+-  次の説明
+
+```text
+Mac の効果音。ゲームの音の dir の <名前>.wav (無ければ <名前>.mp3) を NSSound で鳴らす。dir は .app なら
+Contents/Resources/audio (./kega build <ゲーム> mac が web/audio を写す)、窓を開いた headless なら
+mac_load_sounds に渡した dir。同じ音が重なってよいよう 1 つの音に 4 つの NSSound を持ち、順に使う。
+高さ (pitch) は変えない。BGM はまだ。binding 層なので Luau には変換しない。
+```
+
+- `mac_load_sounds`: 音の表 (番号 0..count の名前を names で引く) を読む。dir は .app の外で使う音の dir。
+- initWithContentsOfFile:byReference: (alloc で持つので解放しない)。
+- `play_sounds`: このフレームの効果音を鳴らす。
+
+## engine/kizu/engine/mac_gpu.kizu
+
+-  次の説明
+
+```text
+3D の描画 (Metal)。engine の Scene (形・明かり・カメラ) を、Web の host (engine/web/look.js) と同じ見た目に近づけて描く:
+空のグラデーション、夕方前の太陽と半球の光、空の映り込み、点の明かり、霧、ACES のトーンマップ (露出 0.95)。
+描く先は sRGB の変換をしない形 (BGRA8Unorm) で、shader が sRGB にして書く。重ねる 2D (mac_overlay) を canvas と同じく
+sRGB のまま混ぜるため。
+形は種類ごとに 1 つの形 (箱・玉・円柱・輪) をインスタンスで並べる。Web と同じく不透明度は使わない (どれも不透明)。
+影は太陽から見た深さの絵 (2048 x 2048、見ている所の周り 90 m 四方) で付ける。Web と同じく、発光の物は影を落とさず、
+影を受けるのは箱だけ (Web では並べた箱だけが影を受ける)。
+```
+
+- `instance_floats`: インスタンス 1 つの float の数 (shader の Inst)。
+- `vertex_floats`: 頂点 1 つの float の数 (位置と法線)。
+- 形ごとの頂点の始まりと数 (block, ball, cylinder, ring)。
+- `put`: 頂点を 1 つ書き、次の位置を返す。
+- `quad`: 四角を 2 つの三角形で (p0 p1 p2 p3 は周りの順)。
+- `box_mesh`: 1 辺 1 の箱 (中心が原点)。
+- `ball_mesh`: 直径 1 の球 (横 16・縦 12 に分ける。Web の SphereGeometry(0.5, 16, 12) と同じ)。
+- `cylinder_mesh`: x 軸に沿った長さ 1・直径 1 の円柱 (周りを 18 に分ける)。
+- `ring_mesh`: xz 平面に寝た輪 (外の半径 0.5。内側の頂点は y を 1 にして印を付け、shader が穴の大きさに縮める)。
+- `pipeline`: blend なら、alpha を掛けてある色を上に重ねる。
+- MTLBlendFactorOne 1、OneMinusSourceAlpha 5
+- MTLPixelFormatDepth32Float
+- `shadow_pipeline`: 影の深さだけを描く (色は描かない)。
+- `depth_texture`: 深さの絵 (Depth32Float、GPU の中だけ。usage は MTLTextureUsage の和: 読む 1、描く先 4)。
+- texture2DDescriptorWithPixelFormat:width:height:mipmapped:
+- MTLStorageModePrivate
+- `open_gpu`: 描く用意 (pixels は描く先の画素の形。BGRA8Unorm = 80)。
+- MTLCompareFunctionLess 1, Always 7
+- newBufferWithBytes:length:options: (MTLResourceStorageModeShared 0)
+- `fit_depth`: 深さの絵を描く先の大きさに合わせる。
+- `Camera`: 3D の行列と向き。
+- 右 = 前 × 上 (上は +y)、カメラの上 = 右 × 前。
+- `uniforms`: shader の Uni (float 72 個) を書く。
+- view: 行は右・上・後ろ。proj は Metal の深さ 0..1。
+- view_proj の行 (列優先で書く)。
+- 太陽 (高さ 24 度、方位 215 度。Web と同じ)。
+- `light_matrix`: 太陽から見た正射影 (Web の影のカメラと同じ: 見ている所の真上から太陽の向きへ 120 m、±45 m 四方、深さ 1..260 m)。
+- `instance`: 形 i をインスタンス k に書く (shader の Inst)。
+- R = Ry(yaw) Rx(pitch) Rz(roll) (three.js の Euler "YXZ")。
+- `draw_scene`: 描く先 (target: MTLTexture、width x height 画素) の、舞台の場所 (画素、左上から) に scene を描き、layer (舞台の大きさの 重ねる 2D の MTLTexture。無ければ 0) を重ねる。外は黒。then (CAMetalDrawable。無ければ 0) があれば見せる。 描き終わるまで待つ (インスタンスと重ねる 2D の buffer を次のフレームで書き換えるため)。
+- `draw_scene_with`: draw_scene と同じだが、whole なら layer は描く先の全体の大きさ (開発の窓: 舞台の外の道具の欄も layer に描いてある)。
+- 形を種類ごとにまとめてインスタンスにする。
+- MTLLoadActionClear 2、MTLStoreActionStore 1、DontCare 0
+- drawPrimitives:vertexStart:vertexCount: (MTLPrimitiveTypeTriangle 3)
+
+## engine/kizu/engine/mac_host.kizu
+
+- Mac の host (外部のライブラリを使わず、AppKit と Metal を直接呼ぶ)。ゲームの desktop binding は、毎フレーム mac_begin で入力と経過時間を受け取って App に渡し、mac_draw で App のフレームを描く。 binding 層なので unsafe を使い、Luau には変換しない。Apple silicon の Mac だけ。
+- `open_mac`: 窓を開いて描く用意をする。描けなければ gpu.failed。texts は文言の番号から文 (プレイヤーの言語。mac_japanese で選ぶ)。
+- `open_mac_studio`: 開発の窓 (studio.kizu): 舞台の周りに道具の欄を置く。mac_begin_studio と mac_draw_studio で回す。
+- MTLPixelFormatBGRA8Unorm
+- `mac_use_font`: 画面の文字を、ゲームが同梱する書体で描く (開いた後に 1 度呼ぶ)。
+- `mac_japanese`: プレイヤーの言語が日本語か (システムの言語の一番目)。
+- `mac_bundled`: .app の中から起動されたか (./kega build <ゲーム> mac で作った物)。ゲームの main はこの時だけ窓を開く。
+- `mac_aspect`: 舞台の幅 (高さ 1000 とした単位)。始めに event_aspect で App に渡す。
+- `mac_begin`: フレームの始め: 溜まった入力を events に入れ (前のフレームの画面のボタンの上で押したならボタンの番号にする)、 前のフレームからの経過時間 (マイクロ秒、最大 0.1 秒) を返す。
+- `mac_begin_studio`: 開発の窓の mac_begin: 道具の欄のボタン (viewer の overlay) を押したら event_button の a を viewer_button_base() + 番号、 b c を押した位置 (窓の高さを 1000 とした単位) にする。timeline は引いても同じにする。
+- `overlay_button_at`: 押した所のボタン (後に描いた物が上)。無ければ -1。
+- `mac_draw`: フレームを描いて見せ、効果音を鳴らす。
+- `mac_draw_studio`: 開発の窓の mac_draw: 舞台を道具の欄の間に描き、欄 (viewer の overlay。studio_paint で積んだ物) を窓の全体に描く。
+- `mac_studio_width`: 道具の欄の単位で見た窓の幅 (窓の高さを 1000)。studio_paint に渡す。
+- `mac_shot`: 窓を出さずに frame を width x height で描き、画素 (BGRA、上の行から) を path に書く (確かめ用)。path が .png なら PNG で。
+- `mac_shot_font`: mac_shot を、ゲームが同梱する書体で。
+- `mac_shot_studio`: 開発の窓 (舞台と道具の欄) を width x height で撮る。viewer の欄は studio_paint で width / height * 1000 の幅に積んでおく。
+- texture2DDescriptorWithPixelFormat:width:height:mipmapped: (BGRA8Unorm)
+- MTLTextureUsageRenderTarget 4、MTLStorageModeShared 0
+- getBytes:bytesPerRow:fromRegion:mipmapLevel:
+- `write_png`: BGRA の画素を PNG (RGB、8 bit) にして path に書く。
+
+## engine/kizu/engine/mac_objc.kizu
+
+-  次の説明
+
+```text
+Objective-C の呼び出し。AppKit・Metal・QuartzCore は Objective-C の API なので、libobjc の objc_msgSend を
+メソッドごとの引数の型の C 関数ポインタにして呼ぶ (外部のライブラリは使わない)。
+物 (id) とセレクタ (SEL) は usize で持つ (arm64 では pointer と同じレジスタで渡る)。
+arm64 (AAPCS64) では、double 2〜4 個の構造体 (NSPoint・NSSize・NSRect・MTLClearColor) は double をその数だけ並べた
+引数と同じに渡り、同じに返る。16 byte を超えるほかの構造体 (MTLViewport・MTLRegion) は写しの番地で渡る。
+この host は Apple silicon (arm64) の Mac だけを対象にする。
+```
+
+- 16 byte を超える構造体 (番地で渡す)。
+- 呼び出しで返ってくる物 (NSError ** など)。
+- RTLD_DEFAULT は (void *)-2。
+- `send_f32`: float (32 bit) を 1 つ取るメソッド (NSSound の setVolume: など)。
+- `send_pair`: NSSize / CGSize (double 2 個)。
+- `send_quad`: NSRect / MTLClearColor (double 4 個)。
+- `send1_bool`: 引数 1 つ (物) で、戻り値が BOOL のメソッド。
+- `get_u16`: 戻り値が unsigned short / unichar のメソッド (a は NSUInteger の引数。無いメソッドには 0 を渡してよい)。
+- `get_float`: 戻り値が double のメソッド。
+- `get_quad`: 戻り値が double 4 個以下の構造体のメソッド (NSRect なら x, y, 幅, 高さ。NSPoint なら前の 2 つ)。
+- `send2_error`: 呼び出しの最後の引数が NSError ** のメソッド (a, b を渡し、error を返す)。
+- `string`: NSString を作る (bytes は UTF-8)。
+- initWithBytes:length:encoding: (NSUTF8StringEncoding は 4)
+- `print_string`: NSString の中身 (UTF-8) を印字する (失敗の知らせ用)。
+- `print_error`: NSError の説明を印字する。
+
+## engine/kizu/engine/mac_overlay.kizu
+
+- 画面に重ねる 2D (overlay.kizu の Overlay) を CoreGraphics と CoreText で描く。Web の host (engine/web/overlay.js) と 同じ手順で描く (canvas と同じく、色は sRGB のまま重ねる)。描く先は GPU と分け合う buffer で、Metal はそれをそのまま 絵として読む (写さない)。書体は Web の既定と同じ Hiragino Sans の W9 (太さ 900)。ゲームが書体を同梱していれば canvas_use_font で替える (道具の欄の文字は既定のまま)。
+- `Canvas`: 重ねる 2D の描く先 (舞台の大きさの BGRA、alpha は掛けてある)。
+- 文字の書体の名前 (NSString)、道具の欄の文字の書体の名前と、文字の色を描く時の設定 (CoreText に渡す)。
+- `canvas_use_font`: ゲームが同梱する書体を、このプロセスで使えるようにして、画面の文字をその書体で描く。
+- kCTFontManagerScopeProcess は 1。2 度目は失敗を返すだけ。
+- `clear_canvas`: 大きさを合わせて、透明にする。
+- 1 行の byte は 256 の倍数 (Metal が buffer を絵として読む条件)。
+- texture2DDescriptorWithPixelFormat:width:height:mipmapped: (BGRA8Unorm)
+- MTLTextureUsageShaderRead 1、MTLStorageModeShared 0
+- kCGImageAlphaPremultipliedFirst 2 | kCGBitmapByteOrder32Little 8192 (= BGRA)
+- 左上を原点に、y を下向きにする (canvas と同じ)。文字はその向きで正しく出るよう裏返す。
+- `paint_overlay`: overlay を出した順に描く。texts は文言の番号から文 (プレイヤーの言語)。
+- `paint_overlay_raw`: paint_overlay と同じだが、文言の番号 -2 - k は raw の k 行目をそのまま描く (viewer)。
+- `paint_overlay_in`: overlay を canvas の中の四角 (画素、左上から) に描く (開発の窓で、舞台を道具の欄の間に置く)。外にははみ出さない。
+- `paint_area`: 大きさ w x h (画素) の面に overlay を描く (高さ 1000 の単位を h に合わせる)。
+- 縦のグラデーション: 形で切り抜いてから塗る。
+- 先細りの線は台形で塗る。
+- `draw_shade`: 周りを暗くして、真ん中へ目を集める。
+- kCGGradientDrawsBeforeStartLocation 1 | kCGGradientDrawsAfterEndLocation 2
+- `raw_line`: viewer の k 行目を out に写し、長さを返す。
+- `fill_text`: 文言の番号 text を name (別の文言の番号) と a b c で埋めて out に書き、長さを返す。
+- `Shaped`: 1 行の文字の形 (CTLine)。幅と、基準線から上と下の長さを返す。
+- 行に分ける (最大 8 行)。
+- 入る幅を超えるなら小さくする。
+- canvas の textBaseline "middle" と同じく、行の真ん中を y に合わせる。
+
+## engine/kizu/engine/mac_play.kizu
+
+-  次の説明
+
+```text
+止めた画面を見ながら遊ぶ口 (./kega play)。AI に遊ばせて確かめる時に使う。
+遊びの記録 (session の file) は「窓の host が渡すのと同じ入力」と「進めたフレームの数」の列で、呼ぶたびに最初から
+流し直してから、引数の動き (キーを打つ・待つ) を足し、画面を PNG にしたり画面の文字を出したりする。呼ばない間は
+ゲームの時間が進まないので、考えている間は止まっているのと同じになる。同じ記録からは同じ画面になる。
+記録の行: `frames <数>` (60 フレームで 1 秒進める)、`event <種類> <a> <b> <c>` (engine の event_*)、`gap <数>` (次の呼び出しへ引き継ぐ)。
+引数の動き:
+  new             記録を空にして始める (最初に書く)
+  type <キー>     キーを順に打つ。1 文字ずつ、または <Esc> <CR> <Space> <BS> <Left> <Right> <Up> <Down> <lt>。
+                  1 打ごとに gap フレーム進める
+  gap <数>        type の 1 打ごとに進めるフレーム (始めは 6。1 にすると連打。記録に残り、次の呼び出しでも続く)
+  wait <数>       フレームを進める (<数>s なら秒)
+  button <番号>   画面のボタンを押す (text が出すボタンの番号)
+  shot <出力.png> いまの画面を 1280x720 の PNG に描く
+  text            いまの画面の文字を、上から順に「y x 文字」で出す (ボタンなら [button 番号] も)。前の出力から鳴った効果音も ♪ の行で
+ゲームの側 (desktop binding) は play_begin で記録を開き、play_step を順に読んで App に渡す。
+```
+
+- `play_micros`: 1 フレームの経過時間 (マイクロ秒。60 フレームで 1 秒)。
+- `play_aspect`: 舞台の幅 (16:9。shot の 1280x720 と揃える)。
+- `Play`: text は記録と引数の動きをつないだ行 (引数の動きの行は saved から後)。
+- shot で描く書体 (play_use_font)。
+- `play_use_font`: shot の画面を、ゲームが同梱する書体で描く。
+- `PlayHeard`: 前の shot / text から鳴った効果音 (音の番号ごとの回数)。
+- `play_hear`: フレームの効果音を覚える (app_event と app_frame の後に呼ぶ)。
+- `PlayStep`: 1 行: kind は play_*、a b c d は数、from to は shot の出力の場所 (text の中)、next は次の行。
+- `play_begin`: 記録 (path) を読み、引数 (first から) の動きを行にして足す。入力の行は記録にも書き足す。
+- gap は記録に残した最後の値を引き継ぐ (連打を試す時に毎回書かなくてよい)。
+- `play_last_gap`: 記録の最後の gap の行の値 (無ければ gap)。
+- `play_save`: 記録に残す行 (shot と text の行は除く) を path に書く。
+- `type_keys`: キーの列を「キーを押した」入力の行にする (窓の host が渡すのと同じ番号と Shift)。読めなければ false。
+- 記号は打った文字のまま (US 配列で Shift が要る記号は Shift も)。
+- `is_plain_symbol`: US 配列で Shift なしで打てる記号。
+- `play_step`: at から 1 行読む (空の行と # の行は飛ばす)。
+- `play_show`: shot と text の行を行う (frames は始めから進めたフレームの数)。
+- `show_text`: 画面の文字を上から (同じ高さなら左から) 出す。座標は舞台の高さを 1000 とした単位。
+- `play_later`: a を b より後に出すか (上から、同じ高さなら左から)。
+
+## engine/kizu/engine/mac_window.kizu
+
+- 窓と入力 (AppKit)。NSApplication を自分で回し (nextEventMatchingMask で溜まった入力を取り出す)、窓の中に 16:9 の 舞台を置く。入力は engine の event (engine/kizu/engine/input.kizu) にして溜め、host がフレームの前に App へ渡す。
+- `stage_aspect`: 舞台の幅 (高さ 1000 とした単位)。Web と同じ 16:9。
+- 窓の中身の大きさ (point) と、画素への倍率。
+- 舞台の位置と大きさ (point、左下から)。
+- 開発の窓 (studio.kizu): 舞台の周りに道具の欄を置く。
+- `open_window_with`: studio なら開発の窓 (大きめに開き、舞台の周りに道具の欄を置く)。
+- NSApplicationActivationPolicyRegular
+- initWithContentRect:styleMask:backing:defer: (titled 1 | closable 2 | miniaturizable 4 | resizable 8、buffered 2)
+- 窓の大きさを変えても中身は 16:9 の舞台 (余りは黒)。小さすぎないようにする。
+- `measure`: 窓の中身の大きさと、舞台の置き場所を測り直す。
+- 道具の欄の単位 (窓の高さを 1000) で舞台を置き、point (左下から) にする。
+- `running`: 窓が開いているか (閉じたら、または ⌘Q で終わる)。
+- `pump`: 溜まった入力を全部取り出し、engine の event にして events に足す。キーは App に渡すだけにして AppKit へは回さない (回すと受け手の無いキーで警告音が鳴る)。
+- nextEventMatchingMask:untilDate:inMode:dequeue:
+- `studio_down`: 道具の欄を押した・引いた時の event の種類 (host の中だけ。App には渡さない)。
+- 舞台の外 (道具の欄) を押した・引いた: 窓の高さを 1000 とした位置で渡す。
+- ⌘ (NSEventModifierFlagCommand は 1 << 20) との組み合わせは App に渡さない。⌘Q で終わる。
+- Shift (NSEventModifierFlagShift は 1 << 17)。
+- `is_symbol`: キーの番号 (engine の key_*)。文字と数字は打った文字から、ほかは Mac のキーの番号から。 記号 (ASCII の 33..126 の英数字以外。矢印の番号と重なる 37..40 は除く)。
+- 記号は Shift も込みで打った文字から (キー配列によらない)。
+
+## engine/kizu/engine/notes.kizu
+
+- `Notes`: ロジックから host への知らせ (このフレームに起きたこと)。描画コマンドに無い、host にしかできないこと (host の物理で体を飛ばす、共有の画面を開く…) を頼む。種類と数の意味はゲームが決める。
+- `note`: 容量を超えた分は捨てる (知らせが多すぎるフレームは、ゲームの側の誤り)。
+- `note_save`: engine が決める知らせ (どの host も同じ意味。ゲームの知らせは 1000 より小さい番号にする)。 値を保存する (a 場所、b 値)。host は次に始めた時に event_load で返す。
+- `note_share`: 共有の画面を開く (文は app の share_lines、URL は host が今の回から作る)。
+- `note_image`: 今の画面を画像にして保存する。
+
+## engine/kizu/engine/overlay.kizu
+
+-  次の説明
+
+```text
+画面に重ねる 2D の描画コマンド列 (文字・四角・線・矢印・周りの暗がり)。host は出した順に重ねて描く
+(Web は canvas、Roblox は ScreenGui の Frame と TextLabel)。座標は input.kizu の画面の座標 (高さ 1000)。
+key はゲームが付ける番号で、フレームをまたいで同じ物には同じ番号を付ける (Roblox は key ごとに GUI を使い回し、
+変わった値だけ書き換える)。色は 0xRRGGBB、alpha は 0..1000。
+種類ごとの数の意味:
+  rect     (x, y) 中心、(w, h) 大きさ、rot 回転 (mrad)、alpha は上の、alpha2 は下の不透明度 (縦のグラデーション)、
+           line と stroke は縁の太さと色、line2 は角の丸み。
+  line     (x, y) から (w, h) へ。line は始めの太さ、line2 は終わりの太さ (先細り)、dash は破線の長さ (0 で実線)。
+  arrow    (x, y) から (w, h) の先へ。line は軸の太さ (0 なら頭だけ)、line2 は頭の長さ、rot は頭の幅、dash は破線。
+  text     (x, y) を align (0 左端・1 中央・2 右端) と縦の中央に合わせる。h は文字の大きさ、w は入る幅
+           (はみ出すなら小さくする。0 なら制限なし)、rot は回転、line と stroke は縁取りの太さと色。
+           文言は text (文言の番号) を name (別の文言の番号、無ければ -1) と a b c (数) で埋める ({name} {0} {1} {2})。
+  shade    画面の周りを暗くする (alpha が強さ)。
+太さ (line と、line の line2) は画面の単位の 1/10。
+grid はドットの格子 (画面の高さのドットの数。0 なら揃えない)。ドット絵のゲームが付けると、host は回していない四角の縁と
+文字の位置を、その格子 (画面の左上から、縦横同じ大きさのドット) の画素に揃える。並べた四角の間にすき間もにじみも出ない。
+```
+
+- `push`: 1 つ足して番号を返す (いっぱいなら -1。足りないのはゲームの側の誤りだが、絵が欠けるだけにする)。
+- `rect`: 四角 (中心と大きさ)。番号を返すので、回転・縁・丸み・グラデーションは set_* で足す。
+- `arrow`: 矢印。width は軸の太さ (0 なら頭だけ)、head は頭の長さ、spread は頭の幅。
+- `text`: 文字 (文言の番号 text を name と a で埋める)。size は文字の大きさ。番号を返す。
+- `set_args`: 文字の埋める値。
+- `set_stroke`: 縁取り (太さは画面の単位)。
+- `set_turn`: 回転 (rad)。
+- `set_width`: 文字が入る幅。
+- `set_round`: 四角の角の丸み。
+- `set_fade`: 四角の下の不透明度 (縦のグラデーション)。
+- `set_button`: 押せる物にする (押されると host が event_button でこの番号を返す)。
+- ドットの格子は使う時だけ混ぜる (使わないゲームの指紋を変えない)。
+- `GameFont`: ゲームが同梱する書体 (Mac と Windows の host に渡す)。file は .app の Resources/fonts か exe の隣の fonts (./kega build が web/fonts を 写す) から読み、無ければ dir (kega の根から窓を開いた時) から読む。mac_name は PostScript 名、family は書体の名前。読めなければ既定の書体のまま。
+- `system_font`: 同梱の書体を使わない (host の既定の書体で描く)。
+
+## engine/kizu/engine/scene.kizu
+
+- `Scene`: 次の説明
+
+```text
+3D の描画コマンド列。ロジックは「形」と「模型」を並べてカメラを決めるだけで、実際の描画は host が行う。
+形は Roblox の Part にそのまま写せるもの (中心、大きさ、向き、色、材質、形の種類、不透明度)。
+模型は、ゲームが host に渡す作り方で描く物 (細かい形や動きを持つ物)。ロジックは種類・位置・向き・色・bit・値と、
+模型ごとの印 (5 つの整数。意味は模型が決める) だけを渡す。
+向きは yaw (y 軸)、pitch (x 軸)、roll (z 軸) の順に回す (three.js の Euler "YXZ"、Roblox の CFrame.fromEulerAnglesYXZ と同じ)。
+長さは mm、角度は mrad、そのほかの小数は 1/1000 単位の整数で渡す (browser の境界は f64 を通せないため)。
+座標は x が左、y が上、z が前。
+```
+
+- `material_plain`: 形の材質。host はこれで質感を決める (Roblox の Material にそのまま写せる)。
+- `material_glow`: 自分で光る (影を受けず、明るい所はにじむ)。
+- `material_custom`: ゲームが足す材質の k 番目 (0 から)。質感はゲームが host に渡す (Web は config.materials、Roblox は options.materials)。
+- `shape_block`: 形の種類。ball は直径 w の球、cylinder は x 軸に沿った長さ w・直径 h の円柱、 ring は xz 平面に寝た輪 (外の直径 w、内の直径 d、厚さ h)。
+- `opaque`: 不透明度の最大 (alpha はこれに対する割合)。
+- `clear_scene`: 描き直す前に空にする (配列はそのまま使い回す)。
+- `mm`: m を mm の整数に。
+- `add_shape`: 形を 1 つ足す (位置・大きさは m、向きは rad、alpha は 0..1)。容量を超えたら index の範囲検査で止まる。黙って捨てない。
+- `add_model`: 模型を 1 つ足す (位置は m、向きは rad)。id はフレームをまたいで同じ物に同じ番号 (host が模型を使い回す)。 kind・bits・value の意味はゲームの模型が決める。容量を超えたら index の範囲検査で止まる。
+- `add_mark`: 模型 id に印を 1 つ足す (5 つの小数は 1/1000 単位の整数にして渡す。意味は模型が決める)。
+- `add_light`: 点の明かりを 1 つ足す (power は 0..1、強い光で 1。range は m)。4 つを超えた分は捨てる。
+- `scene_fingerprint`: 描画コマンド列の指紋 (形・模型・印・明かり・カメラの全部の数を混ぜる)。描画をターゲットの間で比べる時に使う。
+
+## engine/kizu/engine/sound.kizu
+
+- `Sound`: 次の説明
+
+```text
+音のコマンド。効果音は「このフレームに鳴らす音」(番号・大きさ・高さ) の列、BGM と連続音の強さ (level) は今の状態として渡す。
+level (1000 で 1) をどんな音にするかはゲームが host に渡す (Web は config.level。渡さなければ鳴らない)。
+番号の名前はゲームが表で決め (sound_name / song_name)、host は名前で音のファイルや Sound を選ぶ。
+大きさ (gain) と高さ (pitch: 再生の速さ) は 1000 が元のまま。muted なら host は全部の音を消す。
+```
+
+- `play`: 効果音を 1 つ鳴らす (gain と pitch は 1 が元のまま)。24 を超えた分は捨てる。
+- `music`: BGM を song にする。now なら すぐ、そうでなければ次の小節の頭で替える。同じ曲なら何もしない。
+- `cut_music`: BGM をテープが止まるように音程ごと落として止める。
+
+## engine/kizu/engine/states.kizu
+
+-  次の説明
+
+```text
+状態の移り変わりを集める (./kega states <ゲーム> の元。headless の `states` から使う)。
+ゲームは、見たい状態の機械 (画面の段階・場面など) を states_machine で並べ、遊びながら毎回 (入力を渡した後と、フレームを
+進めた後) 各機械の今の状態の番号を StatesNow に入れて states_watch に渡す。states_watch は前と比べて、変わった機械の
+move の行を出す。行の形は kega の tools/states.py の頭にある。
+状態の番号を名前にするのはゲームの関数 names(機械の番号, 状態の番号) (英数字。空白を含まない)。
+子の機械 (states_parent) は、親の機械が親の状態の間だけ数える (例: 挑戦中だけ盤面の場面を見る。リプレイで同じ挑戦を
+流し直す間は数えない)。draw なら俯瞰の図で親の状態の箱の中に描く。
+開発の窓 (studio.kizu) は quiet な States で同じことをし、行を出す代わりに、入った状態・通った矢印・移り変わった tick (印) を覚えて図と
+timeline に描く。Luau には変換しない (headless と開発の窓だけが呼ぶ)。
+```
+
+- `StatesNow`: 各機械の今の状態の番号 (value) と、変わった時のきっかけに使う名前の番号 (note。-1 なら打った文字か time。 0 以上なら names(1000 + 機械の番号, note) をきっかけにする。例: マップから入った節の種類)。again なら、値が同じでも 同じ状態にもう一度入った (自分へ戻る矢印) として数える。
+- 機械 k の知っている状態 (k * 32 から known_count[k] 個): 値、今の回で初めて入った tick (-1 はまだ)、この窓で入ったか。
+- 機械 k の通った矢印 (k * 32 から edge_count[k] 個)。
+- 今の回の移り変わりの印 (tick、機械、入った状態)。
+- `new_quiet_states`: 行を出さない States (開発の窓で、図と timeline のために覚えるだけ)。
+- `states_machine`: 機械を足して番号を返す。id は英数字の名前、title は見出し。
+- `states_state`: 機械 m の状態 value の見出し (遊びで一度も入らなかった状態も、図に点線で出る)。
+- `states_label`: 名前 name の見出し (states_state で書かなかった状態。入った時だけ図に出る)。
+- `states_parent`: 機械 child は、機械 parent が状態 value の間 (に入る時・出る時も) だけ数える。draw なら俯瞰の図で、その状態の箱の中に描く。
+- `states_begin`: 回 run を始める。次の states_watch は始めの状態 (start の行) を出して覚える。
+- `states_end`: 回の終わり: 「run <回>」を出す。次の行には、ゲームがその回を流し直す文字 (headless の shot に渡す物。例: <種 + 1>:<入力列>) を出す。
+- `states_shot_delay`: 状態に入ってから何 tick 後の画面を撮るか (場面が切り替わった絵が出るまで待つ。省くと 0)。
+- `states_watch`: 今の状態を前と比べ、変わった機械の move の行を出す。ch は今打った文字 (0 なら時間で変わった)、tick は回の中の時刻 (その画面を撮れる tick。撮れない画面なら -1)。
+- `states_restart`: states_watch と同じだが、盤面を作り直した時 (新しい回・リプレイの始め) に呼ぶ。親を持たない機械の変化だけ出し、 子の機械は今の値を覚えるだけ (作り直しで戻った値を、遊びの移り変わりとして数えない)。
+- 作り直した盤面の子の状態は、移り変わりにせず「入った」とだけ覚える (開発の窓の図と timeline)。
+- `say_starts`: 回の始めの状態を「start <回> <機械> <状態> <tick>」で出す。
+- `counted`: 親が親の状態にいるか (前か今のどちらか。親に入ったのと同じ時、出たのと同じ時に子が変わっても数える)。
+- `inside_now`: 親が今、親の状態にいるか (上まで)。
+- `put_cause`: きっかけ: 打った文字 (記号と英数字はそのまま、Enter Esc BS Space は名前)。0 なら time。
+- `known_at`: 機械 m の状態 value の、known の場所 (無ければ足す。足せなければ -1)。
+- `enter`: 状態に入った (tick が 0 以上なら、今の回の印にする)。
+- `states_adopt`: 今の値を覚えるだけ (開発の窓で tick を動かした時。流し直しで戻った値を、移り変わりとして数えない)。
+- `states_forget`: tick より後の印と「初めて入った tick」を消す (戻した後に打った・値を変えた時。その先は別の流れになる)。
+- `nth_name`: names (空白で区切った名前) の value 番目 (範囲の外は "-")。ゲームの names 関数で使う。
+- `states_gap`: 回ごとの打つ間 (tick)。gap が 0 以下なら、回ごとに 8・14・20 と変える (遅い回は負けて、負けた所にも入る)。
+
+## engine/kizu/engine/studio.kizu
+
+-  次の説明
+
+```text
+開発の窓 (./kega run <ゲーム> window): Godot のように、舞台 (ゲームの画面) を真ん中に置き、周りに道具の欄を並べる。
+  左: 状態の図 (states.kizu の機械。今いる状態を光らせ、押すとその状態に初めて入った tick へ動く)
+  右: inspector (run は今の状態の行と調整する値、start は開始点の editor)
+  下: timeline (止める・進める・戻すのボタンと、tick を動かす棒。棒には状態が移り変わった印)
+道具の欄の単位は、窓の高さを 1000 とする (幅は窓の縦横の比で変わる)。舞台の置き場所は studio_layout が決め、host
+(mac_window の measure) もこれで舞台を置く。押せる物は viewer の overlay のボタンで、host は event_button の a を
+viewer_button_base() + 番号、b c を押した位置にして渡す。ゲームの desktop binding はそれを studio_click に回す。
+binding 層の物なので、Luau には変換しない。
+```
+
+- `dock_left`: 道具の欄の幅 (左・右) と、下の timeline の高さ。
+- `StudioLayout`: 舞台の場所 (道具の欄の単位、左上から)。width は窓の幅、line_top は timeline の上の端 (舞台のすぐ下)。
+- `studio_layout`: 窓の幅 width (高さ 1000 とした単位) の時の舞台の場所。左右の欄の間で、下に timeline の場所を残して 16:9 で入る一番大きな四角 (上に寄せ、timeline はそのすぐ下)。
+- `timeline_button`: timeline の棒のボタンの番号 (押した・引いた位置で tick を決める)。
+- `node_button`: 状態の図の箱のボタン (40000 + 機械 * 100 + known の番号)。
+- `studio_click`: 板のボタンを押した (event_button の a が viewer_button_base() 以上の時。x は押した位置)。timeline と状態の図は 「その tick へ動く」(viewer_seek) にし、ほかは viewer_click と同じ。
+- `viewer_time`: 今の tick と、timeline の終わり (残している入力の最後か、進んだ一番先) を渡す (毎フレーム、studio_paint の前に)。
+- `studio_paint`: 道具の欄を描く (overlay に積む。状態の行 viewer_add を足し終えてから)。width は窓の幅 (高さ 1000 とした単位)。
+- 欄の地。
+- `machine_shown`: 状態の図 (左)
+- `machine_shown`: 機械 k を描くか: 親の無い機械と、親が親の状態にいる機械 (今の場面に関わる物だけ)。入れ子で描かない子 (states_parent の draw が false。例: 種類ごとの行動) は、最初の状態から動いている間だけ。
+- `machine_color`: 機械の色 (timeline の印と図の見出しで同じ)。
+- `paint_machine`: 機械 k を y から描き、次の y を返す。状態は楕円の上に並べ、通った矢印を引く。
+- 箱の場所。
+- 通った矢印 (多く通った物ほど濃い)。行き来する組は少しずらす。
+- 箱 (今いる状態は光らせる。この窓で入った状態ははっきり、まだ入っていない状態は薄く)。
+- `box_cut`: 中心から (dx, dy) の向きに進んで、半分の大きさ hw x hh の箱の縁に着く割合 (0..1)。
+- `paint_inspector`: inspector (右)
+- 今の回を残す (開始点:入力列 tick)。
+- 今の状態の行。
+- 調整する値 (editor の live の項目。[-] [+] で変えると、同じ入力をその値で流し直す)。
+- `paint_timeline`: timeline (下)
+- 操作のボタン。
+- 棒 (押す・引くとその tick へ)。
+- 移り変わりの印 (機械の色。同じ機械で近すぎる印は 1 本にまとめる)。
+- 今の tick。
+- 機械の色の見本。
+
+## engine/kizu/engine/view.kizu
+
+- カメラから見た画面の位置。host が描くのと同じカメラ (Scene の eye / target / fov、上は +y) で、3D の点を 画面の座標 (高さ 1000、幅 aspect。input.kizu) に写す。目印や画面の上の文字を物に合わせて置く時と、 タップした所の物を選ぶ時に使う。
+- `Spot`: 画面の位置 (x, y) と、カメラの前への距離 depth (m)。depth が 0 以下ならカメラの後ろ。
+- `view_of`: scene のカメラの View。aspect は画面の幅 (高さ 1000 とした単位)。
+- 右 = 前 × 上 (上は +y)、カメラの上 = 右 × 前。
+- `project_target`: カメラが見ている点 (Scene の target) の画面の位置 (消失点)。
+
+## engine/kizu/engine/viewer.kizu
+
+-  次の説明
+
+```text
+確かめ用の viewer: 開発の窓の道具の欄 (studio.kizu) の中身と操作。止める・1 tick ずつ進める・戻す・開始点からやり直す・
+調整する値を変える。操作はマウスだけ (遊ぶキーと混ざらないように、キーは使わない。.app では出さない)。host は欄のボタンを
+押した時、event_button の a に viewer_button_base() + 番号を入れる。
+何をするか (戻す・やり直す・値を変える) はゲームの desktop binding が決める。engine は操作の読み取りと、欄の描画だけ持つ。
+行の文字は文言の表を通さず、そのまま描く (ViewerText。overlay の文言の番号 -2 - k が k 行目)。確かめ用なので英数字で書く。
+binding 層の物なので、Luau には変換しない。
+```
+
+- `ViewerLine`: 1 行を組み立てる。
+- `line_pair`: 「名前 値」を空白で区切って足す。
+- `line_name`: names (空白で区切った名前) の value 番目 (範囲の外は -)。
+- `Viewer`: 開発の窓の道具の欄 (studio.kizu) の中身。paused は止めている、status は状態の行の数、tab は inspector の頁 (0 run、1 start)。 editor は開始点の editor (editor.kizu。live の項目は調整する値の行に出る)。pick は最後に変えた値 (目立たせる)。 saved は残した後、ボタンを「saved」にしておくフレームの数。tick と end は timeline の今と終わり、line_* は棒の場所。
+- `viewer_button_base`: 板のボタンを押した時の event_button の番号の始まり (ゲームのボタンと重ならない)。
+- `viewer_none`: ゲームにしてもらうことの種類 (viewer_click が返す)。
+- `viewer_start`: editor の start: 開始点 (editor_spec) から始める。
+- `viewer_save`: save: 今の回 (開始点:入力列 tick) を残す。
+- `viewer_edit`: editor の値を変えた: 開始点 (editor_spec) の盤面を止めて見せる。
+- `viewer_seek`: timeline や状態の図を押した: tick (amount) へ動く。
+- `ViewerAction`: kind は viewer_* の種類、amount は何 tick か (進める・戻す)、param は変えた editor の項目 (change)。 change の時は、editor の値はもう変えてある (ゲームは editor_spec を読んで流し直す)。
+- `press_button`: ボタンの番号: 1 やり直す、2 1 秒戻す、3 1 tick 戻す、4 止める・動かす、5 1 tick 進める、6 1 秒進める、10 残す、20 editor の start、 31 32 inspector の頁 (run・start)、100 + k は editor の項目 k を下げる、200 + k は上げる、10000 から上は editor の中のボタン (editor_press)。timeline (30) と状態の図 (40000 から) は studio_click が見る。
+- `viewer_click`: 板のボタンを押した (event_button の a が viewer_button_base() 以上の時)。
+- `viewer_clear`: 行を空にする (毎フレーム、行を足す前に)。
+- `viewer_add`: 状態の行を足す (調整する値より前に)。
+- `push_line_at`: 行を足して、その番号を返す。
+- `viewer_button`: ボタン (四角と文字)。
+- `viewer_keep`: 1 行 (line) を path の終わりに書き足し、同じ行を標準出力にも出す (save。開発の窓だけ)。
+
+## engine/kizu/engine/win_audio.kizu
+
+-  次の説明
+
+```text
+Windows の効果音。ゲームの音の dir の <名前>.wav (16 bit などの PCM) を XAudio2 (Windows 10 から入っている
+xaudio2_9.dll) で鳴らす。dir は exe の隣の audio (./kega build <ゲーム> win が web/audio を写す) か、win_load_sounds に
+渡した dir。Mac (mac_audio.kizu) と同じく、同じ音が重なってよいよう 1 つの音に 4 つの声を持ち、順に使う。
+高さ (pitch) は変えない。.mp3 は読まない。BGM はまだ。binding 層なので Luau には変換しない。
+```
+
+- 音ごとの PCM の番地と byte の数 (読んだ file の中。プロセスの終わりまで持つ)。
+- `win_load_sounds`: 音の表 (番号 0..count の名前を names で引く) を読む。dir は exe の隣の audio に無い時に探す dir。
+- COINIT_MULTITHREADED は 0。
+- XAUDIO2_DEFAULT_PROCESSOR は 1。
+- CreateMasteringVoice 7 (既定の出口。AudioCategory_GameEffects 6)。
+- exe の dir (終わりの \ まで)。
+- exe\..\audio\<名前>.wav、無ければ <dir>/<名前>.wav。
+- `win_append`: 終わりに 0 を置いた UTF-16 の path に text (ASCII) を足し、次の位置を返す。
+- `win_read_file`: file をまるごと読む (読めなければ data が 0)。読んだ memory は放さない。
+- GENERIC_READ、FILE_SHARE_READ 1、OPEN_EXISTING 3。
+- `win_open_wav`: RIFF の WAVE から fmt と data を探し、音 id の声を作る。
+- PCM (WAVE_FORMAT_PCM 1) だけ。WAVEFORMATEX の cbSize は PCM では読まれない。
+- CreateSourceVoice 5 (flags 0、最大の速さ 2 倍、callback・送り先・効果は無し)。
+- `win_play_sounds`: このフレームの効果音を鳴らす。
+- IXAudio2SourceVoice (IUnknown ではない) の Stop 20、FlushSourceBuffers 22、SubmitSourceBuffer 21、SetVolume 12、 Start 19。XAUDIO2_BUFFER は flags (XAUDIO2_END_OF_STREAM 0x40)、byte の数、番地、残りは 0。
+
+## engine/kizu/engine/win_gpu.kizu
+
+-  次の説明
+
+```text
+3D の描画 (Direct3D 11)。Mac の host (mac_gpu.kizu の Metal) と同じ shader を HLSL に写し、同じ見た目に描く。
+形・行列・インスタンスの中身 (box_mesh・camera_of・uniforms・instance など) は mac_gpu.kizu のものをそのまま使う。
+shader は起動の時に D3DCompile (Windows に入っている d3dcompiler_47.dll) で作る。COM の物は vtable の番号で呼ぶ
+(番号は d3d11.h・dxgi.h の並び)。頂点とインスタンスは StructuredBuffer で渡し、頂点の番号から読む (Metal と同じ)。
+```
+
+- 形ごとの頂点の始まりと数 (block, ball, cylinder, ring)。
+- `WinStage`: 舞台の場所 (画素、左上から)。
+- `win_method`: COM の物の vtable の index 番目の関数。
+- `win_call0`: 整数と番地だけを受け取る method (UINT は下の 32 bit だけが読まれる)。戻り値は HRESULT (void の method では意味が無い)。
+- `win_make1`: 物を作る method (最後の引数に作った物が返る)。
+- `win_get`: 番地や大きさを返す method (ID3DBlob の GetBufferPointer・GetBufferSize)。
+- `win_open_gpu`: 描く用意。device と context は D3D11CreateDevice などで作った物。
+- ID3D11Device の CreateVertexShader 12、CreatePixelShader 15。
+- 影の深さの絵 (R32_TYPELESS 39 を、深さ D32_FLOAT 40 として描き、R32_FLOAT 41 として読む)。 BIND_SHADER_RESOURCE 8 | BIND_DEPTH_STENCIL 64。
+- CreateDepthStencilView 10 (D3D11_DSV_DIMENSION_TEXTURE2D 3)。
+- CreateShaderResourceView 7 (D3D11_SRV_DIMENSION_TEXTURE2D 4、mip 0 から 1 枚)。
+- 比べて読む (COMPARISON_MIN_MAG_LINEAR_MIP_POINT 0x94、CLAMP 3、LESS 2、MaxLOD は FLT_MAX)。
+- CreateSamplerState 23。
+- 裏も描く (FILL_SOLID 3、CULL_NONE 1、深さで切る)。Metal の既定と同じ。
+- CreateRasterizerState 22。
+- alpha を掛けてある色を上に重ねる (ONE 2、INV_SRC_ALPHA 6、ADD 1)。
+- CreateBlendState 20。
+- `win_shader`: HLSL の entry を target (vs_5_0・ps_5_0) で作り、device の make 番目の method で shader にする。
+- D3DCOMPILE_OPTIMIZATION_LEVEL3 は 1 << 15。
+- ID3DBlob の GetBufferPointer 3、GetBufferSize 4。
+- `win_constants`: 定数の buffer (BIND_CONSTANT_BUFFER 4)。
+- CreateBuffer 3。
+- `win_structured`: stride byte の要素 count 個の StructuredBuffer (BIND_SHADER_RESOURCE 8、MISC_BUFFER_STRUCTURED 0x40)。data が 0 で なければ、その中身で始める。
+- `win_buffer_view`: buffer の count 個の要素を shader から読む view (D3D11_SRV_DIMENSION_BUFFER 1)。
+- `win_texture`: 2D の絵 (format は DXGI_FORMAT、usage は D3D11_USAGE、bind と access は D3D11_BIND・D3D11_CPU_ACCESS の和)。
+- CreateTexture2D 5。
+- `win_depth_state`: 深さの比べ方 (LESS 2・ALWAYS 8) と、書くか。stencil は使わない (KEEP 1、ALWAYS 8)。
+- CreateDepthStencilState 21。
+- `win_fit_depth`: 深さの絵を描く先の大きさに合わせる (D32_FLOAT 40、BIND_DEPTH_STENCIL 64)。
+- `win_upload_layer`: 重ねる 2D の画素を GPU へ写す (B8G8R8A8_UNORM 87、BIND_SHADER_RESOURCE 8)。
+- UpdateSubresource 48。
+- RSSetViewports 44。
+- ClearDepthStencilView 53 (D3D11_CLEAR_DEPTH 1、深さ 1)。
+- `win_draw_scene`: 描く先 (target: 描く先の view、width x height 画素) の、舞台の場所に scene を描き、canvas (舞台の大きさの重ねる 2D) を 重ねる。外は黒。
+- 形を種類ごとにまとめてインスタンスにする。
+- 影: 太陽から見た深さだけを描く。前のフレームで読んだ影の絵を外してから描く先にする。 PSSetShaderResources 8、OMSetRenderTargets 33。
+- RSSetState 43、IASetPrimitiveTopology 24 (TRIANGLELIST 4)、IASetInputLayout 17。
+- VSSetConstantBuffers 7、PSSetConstantBuffers 16、VSSetShaderResources 25。
+- VSSetShader 11、PSSetShader 9、OMSetDepthStencilState 36、OMSetBlendState 35。
+- DrawInstanced 21。
+- ClearRenderTargetView 50。
+- Draw 13。
+- PSSetSamplers 10。
+
+## engine/kizu/engine/win_host.kizu
+
+-  次の説明
+
+```text
+Windows の host (外部のライブラリを使わず、Windows 10 から入っている Win32・Direct3D 11・GDI+ を直接呼ぶ)。Mac の host
+(mac_host.kizu) と同じ形: ゲームの desktop binding は、毎フレーム win_begin で入力と経過時間を受け取って App に渡し、
+win_draw で App のフレームを描く。見せるのは flip model の swap chain で、画面の書き換えに合わせる (vsync)。
+窓を出さない win_shot は WARP (CPU で描く Direct3D) で描くので、画面の無い ssh からでも使える。
+binding 層なので unsafe を使い、Luau には変換しない。x64 の Windows 10 から。
+```
+
+- `win_hardware`: D3D_DRIVER_TYPE_HARDWARE 1、D3D_DRIVER_TYPE_WARP 5。
+- `win_levels`: D3D_FEATURE_LEVEL_11_0 だけを頼む (shader model 5)。
+- `open_win`: 窓を開いて描く用意をする。描けなければ gpu.failed。texts は文言の番号から文 (プレイヤーの言語。win_japanese で選ぶ)。
+- DXGI_SWAP_CHAIN_DESC: 大きさは窓の中身に合わせ (0)、B8G8R8A8_UNORM 87、DXGI_USAGE_RENDER_TARGET_OUTPUT 0x20、 2 枚、窓 (hwnd)、Windowed、DXGI_SWAP_EFFECT_FLIP_DISCARD 4。
+- GPU が無ければ (仮想の機械など) WARP で描く。
+- `win_aspect`: 舞台の幅 (高さ 1000 とした単位)。始めに event_aspect で App に渡す。
+- `win_begin`: フレームの始め: 溜まった入力を events に入れ (前のフレームの画面のボタンの上で押したならボタンの番号にする)、 前のフレームからの経過時間 (マイクロ秒、最大 0.1 秒) を返す。
+- `win_fit_swap`: swap chain の絵を窓の中身の大きさに合わせ、描く先の view を作り直す。
+- IDXGISwapChain の ResizeBuffers 13 (枚数と形はそのまま)、GetBuffer 9。
+- ID3D11Texture2D の IID {6f15aaf2-d208-4e89-9ab4-489535d34f9c}。
+- ID3D11Device の CreateRenderTargetView 9。
+- `win_draw`: フレームを描いて見せ、効果音を鳴らす。
+- Present 8 (画面の書き換え 1 回を待つ)。
+- `win_use_font`: 画面の文字を、ゲームが同梱する書体で描く (開いた後に 1 度呼ぶ)。
+- `win_shot`: 窓を出さずに frame を width x height で描き、画素 (BGRA、上の行から) を path に書く (確かめ用)。path が .png なら PNG で。
+- `win_shot_font`: win_shot を、ゲームが同梱する書体で。
+- 描く先 (BIND_RENDER_TARGET 0x20) と、CPU で読む写し (USAGE_STAGING 3、CPU_ACCESS_READ 0x20000)。
+- CopyResource 47、Map 14 (D3D11_MAP_READ 1)、Unmap 15。D3D11_MAPPED_SUBRESOURCE は番地と 1 行の byte。
+- `win_copy_rows`: 1 行 row byte の画素の、各行の前の used byte を out に並べる。
+
+## engine/kizu/engine/win_overlay.kizu
+
+-  次の説明
+
+```text
+画面に重ねる 2D (overlay.kizu の Overlay) を GDI+ (Windows に入っている gdiplus.dll の flat API) で描く。手順は Mac の
+host (mac_overlay.kizu) と同じで、色は sRGB のまま重ねる。描く先は自分で取った BGRA の画素 (alpha は掛けてある) で、
+GPU へはフレームごとに写す。文字は形 (path) にして塗るので、回しても縁取りしても同じ形になる。書体は游ゴシック
+(Yu Gothic) の Bold (無ければ Meiryo の Bold) を、同じ色の縁で太らせて Mac の Hiragino Sans W9 に近づける (UI 用の
+Yu Gothic UI は仮名の幅が狭く、Mac より文が短くなる)。ゲームが書体を同梱していれば win_canvas_font で替える (そのままの太さで描く)。
+文言を埋める手順 (fill_text) は Mac と同じものを使う。
+```
+
+- 呼び出しで返ってくる物 (作った物の handle など)。
+- `WinCanvas`: 重ねる 2D の描く先 (舞台の大きさの BGRA、alpha は掛けてある)。
+- 書体と、行の頭の余白を除いて測る文字の並べ方。
+- 書体の上の高さと、行の真ん中から基準線までの長さ (文字の大きさに対する割合)、文字の太さ、太らせる縁の太さ。
+- 行の終わりの空白も幅に入れる (StringFormatFlagsMeasureTrailingSpaces は 0x800)。CoreText と同じ。
+- `win_canvas_font`: ゲームが同梱する書体で描く (exe の隣の fonts か font.dir から読む)。読めなければ既定の書体のまま。
+- canvas の textBaseline "middle" と同じ (Mac も同じ計算)。
+- `win_family`: 名前の書体 (無ければ 0)。
+- `win_clear_canvas`: 大きさを合わせて、透明にする。
+- `WinSurface`: 自分で取った画素 (BGRA、alpha を掛けてある) と、それに描く GDI+ の bitmap と graphics。
+- MEM_COMMIT | MEM_RESERVE、PAGE_READWRITE。
+- PixelFormat32bppPARGB。
+- 縁をなめらかに (SmoothingModeAntiAlias 4)。座標は canvas と同じく画素の角 (PixelOffsetModeHalf 4)。
+- 幅は画素に合わせずに測る (TextRenderingHintAntiAlias 4)。
+- MEM_RELEASE は 0x8000。
+- `win_argb`: 色 (0xRRGGBB) と不透明度 (0..1) を GDI+ の ARGB に。
+- `win_pen`: 太さ width の筆 (cap: LineCapFlat 0・LineCapRound 2、join: LineJoinMiter 0・LineJoinRound 2)。
+- UnitWorld は 0。
+- `win_dash`: 破線 (Mac と同じく dash と dash * 0.8 の繰り返し。GDI+ は筆の太さを 1 とした長さで受け取る)。
+- FillModeAlternate は 0。
+- MatrixOrderPrepend は 0 (canvas の translate と同じ)。
+- `win_turn`: 回す (mrad)。
+- `win_paint_overlay`: overlay を出した順に描く。texts は文言の番号から文 (プレイヤーの言語)。
+- 描き終えた画素を読めるようにする (FlushIntentionSync 1)。
+- `win_box_path`: 中心が原点の四角 (角の丸み radius) の形。
+- 縦のグラデーション (上が alpha、下が alpha2)。端の外は折り返して、端の色のままにする (WrapModeTileFlipXY 3)。
+- `win_fill_points`: 点を並べた形を塗る。
+- 先細りの線は台形で塗る。
+- `win_fit_shade`: 周りを暗くして、真ん中へ目を集める (Mac と同じく、中心から高さの 0.35 倍までは透明、0.95 倍から外は alpha の黒)。 画面の隅まで覆う円の、中心へ向かう色の並びで、使い回す絵に描いておく。
+- 位置は縁が 0、中心が 1。
+- `win_utf16`: UTF-8 の文を UTF-16 に (終わりの 0 は付けない)。長さを返す。
+- `win_text_width`: 1 行の幅 (行の頭の余白を除き、終わりの空白は入れる)。
+- UnitPixel は 2。
+- 行に分ける (最大 8 行)。行ごとに UTF-16 にして、同じ buffer に並べる。
+- 入る幅を超えるなら小さくする。
+- 同じ色の縁で太らせる (游ゴシックの Bold は W9 より細い)。縁取りはその太った形の外に出す。
+
+## engine/kizu/engine/win_window.kizu
+
+-  次の説明
+
+```text
+窓と入力 (Win32)。窓のメッセージは自分で取り出し (PeekMessageW)、窓の中に 16:9 の舞台を置く。入力は engine の event
+(engine/kizu/engine/input.kizu) にして溜め、host がフレームの前に App へ渡す。窓の手続きは DefWindowProcW をそのまま
+使う (kizu の関数を C から呼ばせない)。入力は窓の手続きへ届く前にキューから読み、閉じたかは IsWindow で見る。
+舞台の幅・Events・記号のキーの判定は Mac の host (mac_window.kizu) と同じものを使う。
+```
+
+- `Wide`: UTF-8 の文を Windows の UTF-16 (終わりに 0) にする。長すぎる分は切る。
+- `win_address_u16`: 配列の番地 (C に読ませる・書かせるため)。
+- `win_mut_address_u16`: C が書く配列の番地 (書ける view から取る。読むだけの view の番地に書かせると、書いた値が見えないことがある)。
+- 窓の中身の大きさ (画素)。
+- 舞台の位置と大きさ (画素、左上から)。
+- 画面の拡大率に合わせて、ぼやけずに描く (Windows 10 1703 から)。DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 は -4。
+- IDC_ARROW は 32512。
+- 最初に見せるまでの地は黒 (BLACK_BRUSH は 4)。
+- CS_HREDRAW | CS_VREDRAW。
+- 中身は 1280x720 に画面の拡大率を掛けた大きさ (Mac の point と同じ見た目の大きさ)。作業領域の 9 割に収まらなければ 16:9 のまま縮める。WS_OVERLAPPEDWINDOW。
+- SPI_GETWORKAREA は 48。
+- IME を外す (日本語の入力に切り替わっていてもキーがそのまま届く)。
+- SW_SHOW は 5。
+- `win_hidden`: 窓の中身の大きさと、舞台の置き場所を測り直す。 窓がしまわれている (最小化) か。描かずに少し待つ。
+- `win_alive`: 窓が開いているか (閉じるボタンや Alt+F4 で窓が壊れたら終わる)。
+- `win_pump`: 溜まったメッセージを全部取り出し、入力は engine の event にして events に足す。メッセージは全部窓の手続きへ回す (Alt+F4 や窓の移動は DefWindowProcW が扱う)。
+- PM_REMOVE は 1。
+- WM_KEYDOWN
+- WM_MOUSEMOVE と WM_LBUTTONDOWN。
+- lParam の下の 16 bit が x、次の 16 bit が y (符号つき)。
+- 押しっぱなしの繰り返し (lParam の bit 30) と、Ctrl との組み合わせは App に渡さない。
+- VK_CONTROL
+- VK_SHIFT
+- `win_key_of`: キーの番号 (engine の key_*)。文字と数字は仮想キーから、記号は Shift も込みで打った文字から (キー配列によらない)。
+- VK_LEFT・VK_UP・VK_RIGHT・VK_DOWN は engine の番号と同じ 37..40。
+- `win_japanese`: プレイヤーの言語が日本語か (表示の言語の主言語が LANG_JAPANESE 0x11)。
+- `win_bundled`: エクスプローラーから開かれたか (引数が無く、この exe のためだけに作られたコンソールにつながっている)。ターミナルから 動かす headless と分ける。開かれた時は、出てしまったコンソールの窓を外す。
+- `win_now`: 今の時刻 (秒)。
+
+## main.kizu
+
+-  次の説明
+
+```text
+kega: ゲームを作る・配信する・確かめるコマンド。リポジトリの根で動かす (根の ./kega がこれを作って呼ぶ)。
+ゲームごとの違い (Luau に届かせる関数・テストの一覧・配信のポート) は games/<ゲーム>/kega.json に書く。
+外のコマンド (kizu・node・python3・rojo・luau) は sh -c で呼ぶ。std::process の spawn は引数が 8 個までで、
+出力の向け先と作業 dir を選べないため。
+```
+
+- `kizu_version`: kega が使う kizu の版 (release の版に固定する。上げる時は README の版と一緒に)。
+- `Game`: ゲーム
+- `Game`: 1 本のゲームの場所と設定。package は dir の名前の - を _ にしたもの (kizu の package 名に - は使えない)。
+- `has_game`: games/<name>/kega.json があるか。無ければそう言う。
+- `Shell`: sh -c で外のコマンドを呼ぶ
+- 1 語を足す (' で囲む。中の ' は '\'' にする)。
+- 語を 2 つ以上つないで 1 語にする (例: games/ + 名前 + /web)。
+- sh の書き方のまま足す (&& や > など)。
+- 何を動かすかを出してから動かす。成功 (終了コード 0) なら true。
+- `kizu`: kizu の場所 (KIZU が無ければ PATH の kizu)。
+- `check`: 命令
+- `build_native_when`: stale なら、headless が無いか、ゲームか engine の .kizu がそれより新しい時だけ作る。
+- `build_web`: Web 版: wasm を web/dist に作り、Web の host (engine/web) を web/engine に写す。
+- `build_luau`: Luau (Roblox 用): kizu ir を build/luau/<ゲーム>.luau に変換する。Roblox の host が呼ぶ関数 (host_root) と kega.json の luau_roots (テストが呼ぶ関数など。<module>::<関数>) から届く関数だけ。
+- Roblox の host (engine/roblox/src/Host.luau) がどのゲームでも呼ぶ関数。
+- `build_roblox`: Roblox の place (build/<ゲーム>.rbxlx)。Roblox Studio で開いて Play する。
+- `build_win`: Windows 版: build/<ゲーム>-win に <ゲーム>.exe と音・書体・ライセンス (web/audio・web/fonts・web/licenses を同じ名前で写す) を置く。フォルダごと Windows に写して、 exe を開けば窓で遊べる。Mac・Linux から作るには llvm-mingw が要る (LLVM_MINGW=<llvm-mingw の dir>。無ければ build/toolchain/llvm-mingw-* か PATH の x86_64-w64-mingw32-clang)。
+- `build_mac`: Mac 版: build/<ゲーム>.app を作る。中身は native の binary (.app から起動されると窓を開く。ゲームの main と desktop binding) と Info.plist だけで、ad-hoc の署名をする (kizu が binary の隣に書く build の記録は、署名の邪魔なので消す)。macOS 13 から動く。名前は kega.json の title、版は kizu.toml の version。
+- `test`: kega.json の tests を順に回す。どのテストにも <headless> <wasm の dir> <Luau の dir> を渡す。 .mjs は node で、.luau は build/luau で luau -O2 で回す。tests/luau_<名前>.luau は build/luau/<名前>.luau に写しておく (driver など。Luau に変換したゲームと engine/roblox の Text・Pool の隣に置く)。
+- `verify`: Roblox の host (ゲームの roblox/src と engine/roblox/src) を luau-lsp で検査する。問題が 1 つでもあれば失敗する。 engine/roblox の Studio 無しで確かめられる所 (保存の Save.luau) も luau CLI で回す。 変更の後に流す検査。どれかが落ちても残りも流し、落ちた所をまとめて見せる。
+- `new_game`: 新しいゲーム
+- `new_game`: games/hello を games/<name> に写し、名前を置き換える (rename)。作った物 (web/dist と web/engine) は写さない。
+- `Names`: 置き換える名前: kebab (dir・保存・ファイルの名前)、package (kizu の package。- を _ に)、pascal (Roblox のモジュール)。
+- `rename`: hello:: → <package>::、Hello → <Pascal> (Roblox のモジュールの名前。後ろに空白や英字が続く Hello は文言なので残す)、 hello → <kebab> (kizu.toml では <package>)。
+- `word_goes_on`: at の文字が空白か英字か (文言の続き)。

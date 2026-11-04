@@ -1,10 +1,3 @@
-// 確かめ用の viewer: 開発の窓の道具の欄 (studio.kizu) の中身と操作。止める・1 tick ずつ進める・戻す・開始点からやり直す・
-// 調整する値を変える。操作はマウスだけ (遊ぶキーと混ざらないように、キーは使わない。.app では出さない)。host は欄のボタンを
-// 押した時、event_button の a に viewer_button_base() + 番号を入れる。
-// 何をするか (戻す・やり直す・値を変える) はゲームの desktop binding が決める。engine は操作の読み取りと、欄の描画だけ持つ。
-// 行の文字は文言の表を通さず、そのまま描く (ViewerText。overlay の文言の番号 -2 - k が k 行目)。確かめ用なので英数字で書く。
-// binding 層の物なので、Luau には変換しない。
-
 import std;
 import std::mem;
 
@@ -19,7 +12,6 @@ pub fn new_viewer_text() -> ViewerText {
     return ViewerText { bytes: [8192]u8{}, start: [256]i64{}, length: [256]i64{}, count: 0 };
 }
 
-// 1 行を組み立てる。
 pub struct ViewerLine {
     pub bytes: [160]u8,
     pub length: i64,
@@ -58,7 +50,6 @@ pub fn line_int(line: &var ViewerLine, value: i64) -> void {
     }
 }
 
-// 「名前 値」を空白で区切って足す。
 pub fn line_pair(line: &var ViewerLine, name: []u8, value: i64) -> void {
     if line.length > 0 {
         line_text(line, "  ");
@@ -68,7 +59,6 @@ pub fn line_pair(line: &var ViewerLine, name: []u8, value: i64) -> void {
     line_int(line, value);
 }
 
-// names (空白で区切った名前) の value 番目 (範囲の外は -)。
 pub fn line_name(line: &var ViewerLine, names: []u8, value: i64) -> void {
     let length = mem::len(names);
     var index = 0;
@@ -90,9 +80,6 @@ pub fn line_name(line: &var ViewerLine, names: []u8, value: i64) -> void {
     }
 }
 
-// 開発の窓の道具の欄 (studio.kizu) の中身。paused は止めている、status は状態の行の数、tab は inspector の頁 (0 run、1 start)。
-// editor は開始点の editor (editor.kizu。live の項目は調整する値の行に出る)。pick は最後に変えた値 (目立たせる)。
-// saved は残した後、ボタンを「saved」にしておくフレームの数。tick と end は timeline の今と終わり、line_* は棒の場所。
 pub struct Viewer {
     pub paused: bool,
     pub pick: i64,
@@ -125,12 +112,10 @@ pub fn new_viewer() -> Viewer {
     };
 }
 
-// 板のボタンを押した時の event_button の番号の始まり (ゲームのボタンと重ならない)。
 pub fn viewer_button_base() -> i64 {
     return 1000000;
 }
 
-// ゲームにしてもらうことの種類 (viewer_click が返す)。
 pub fn viewer_none() -> i64 {
     return 0;
 }
@@ -151,37 +136,28 @@ pub fn viewer_change() -> i64 {
     return 4;
 }
 
-// editor の start: 開始点 (editor_spec) から始める。
 pub fn viewer_start() -> i64 {
     return 5;
 }
 
-// save: 今の回 (開始点:入力列 tick) を残す。
 pub fn viewer_save() -> i64 {
     return 6;
 }
 
-// editor の値を変えた: 開始点 (editor_spec) の盤面を止めて見せる。
 pub fn viewer_edit() -> i64 {
     return 7;
 }
 
-// timeline や状態の図を押した: tick (amount) へ動く。
 pub fn viewer_seek() -> i64 {
     return 8;
 }
 
-// kind は viewer_* の種類、amount は何 tick か (進める・戻す)、param は変えた editor の項目 (change)。
-// change の時は、editor の値はもう変えてある (ゲームは editor_spec を読んで流し直す)。
 pub struct ViewerAction {
     pub kind: i64,
     pub amount: i64,
     pub param: i64,
 }
 
-// ボタンの番号: 1 やり直す、2 1 秒戻す、3 1 tick 戻す、4 止める・動かす、5 1 tick 進める、6 1 秒進める、10 残す、20 editor の start、
-// 31 32 inspector の頁 (run・start)、100 + k は editor の項目 k を下げる、200 + k は上げる、10000 から上は editor の中のボタン
-// (editor_press)。timeline (30) と状態の図 (40000 から) は studio_click が見る。
 fn press_button(v: &var Viewer, id: i64) -> ViewerAction {
     var kind = viewer_none();
     var amount = 1;
@@ -227,19 +203,16 @@ fn press_button(v: &var Viewer, id: i64) -> ViewerAction {
     return ViewerAction { kind: kind, amount: amount, param: param };
 }
 
-// 板のボタンを押した (event_button の a が viewer_button_base() 以上の時)。
 pub fn viewer_click(v: &var Viewer, button: i64) -> ViewerAction {
     return press_button(v, button - viewer_button_base());
 }
 
-// 行を空にする (毎フレーム、行を足す前に)。
 pub fn viewer_clear(v: &var Viewer) -> void {
     v.text.count = 0;
     v.overlay.count = 0;
     v.status = 0;
 }
 
-// 状態の行を足す (調整する値より前に)。
 pub fn viewer_add(v: &var Viewer, line: &ViewerLine) -> void {
     push_line(v, line);
     v.status = v.status + 1;
@@ -270,13 +243,11 @@ fn push_label(v: &var Viewer, label: []u8) -> i64 {
     return push_line_at(v, &line);
 }
 
-// 行を足して、その番号を返す。
 fn push_line_at(v: &var Viewer, line: &ViewerLine) -> i64 {
     push_line(v, line);
     return v.text.count - 1;
 }
 
-// ボタン (四角と文字)。
 fn viewer_button(v: &var Viewer, id: i64, x: f64, y: f64, w: f64, h: f64, label: []u8, color: i64) -> void {
     let line = push_label(v, label);
     let i = rect(&var v.overlay, 100 + id, x, y, w, h, color, 1.0);
@@ -286,7 +257,6 @@ fn viewer_button(v: &var Viewer, id: i64, x: f64, y: f64, w: f64, h: f64, label:
     set_width(&var v.overlay, t, w - 10.0);
 }
 
-// 1 行 (line) を path の終わりに書き足し、同じ行を標準出力にも出す (save。開発の窓だけ)。
 pub fn viewer_keep(path: []u8, line: []u8) -> bool {
     print(line);
     let allocator = mem::page_allocator();

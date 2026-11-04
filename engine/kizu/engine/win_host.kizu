@@ -1,9 +1,3 @@
-// Windows の host (外部のライブラリを使わず、Windows 10 から入っている Win32・Direct3D 11・GDI+ を直接呼ぶ)。Mac の host
-// (mac_host.kizu) と同じ形: ゲームの desktop binding は、毎フレーム win_begin で入力と経過時間を受け取って App に渡し、
-// win_draw で App のフレームを描く。見せるのは flip model の swap chain で、画面の書き換えに合わせる (vsync)。
-// 窓を出さない win_shot は WARP (CPU で描く Direct3D) で描くので、画面の無い ssh からでも使える。
-// binding 層なので unsafe を使い、Luau には変換しない。x64 の Windows 10 から。
-
 import std;
 import std::mem;
 
@@ -21,7 +15,6 @@ pub struct Win {
     last: f64,
 }
 
-// D3D_DRIVER_TYPE_HARDWARE 1、D3D_DRIVER_TYPE_WARP 5。
 fn win_hardware() -> u32 {
     return 1;
 }
@@ -30,16 +23,12 @@ fn win_warp() -> u32 {
     return 5;
 }
 
-// D3D_FEATURE_LEVEL_11_0 だけを頼む (shader model 5)。
 fn win_levels() -> [1]u32 {
     return [1]u32{ 45056 };
 }
 
-// 窓を開いて描く用意をする。描けなければ gpu.failed。texts は文言の番号から文 (プレイヤーの言語。win_japanese で選ぶ)。
 pub fn open_win(title: []u8, texts: fn(i64) -> []u8) -> Win {
     let window = open_win_window(title);
-    // DXGI_SWAP_CHAIN_DESC: 大きさは窓の中身に合わせ (0)、B8G8R8A8_UNORM 87、DXGI_USAGE_RENDER_TARGET_OUTPUT 0x20、
-    // 2 枚、窓 (hwnd)、Windowed、DXGI_SWAP_EFFECT_FLIP_DISCARD 4。
     var desc = [18]u32{};
     desc[4] = 87;
     desc[7] = 1;
@@ -55,7 +44,6 @@ pub fn open_win(title: []u8, texts: fn(i64) -> []u8) -> Win {
     var swap = WinOut { value: 0 };
     var device = WinOut { value: 0 };
     var context = WinOut { value: 0 };
-    // GPU が無ければ (仮想の機械など) WARP で描く。
     let drivers = [2]u32{ win_hardware(), win_warp() };
     for 0..2 |k| {
         if device.value == 0 {
@@ -71,13 +59,10 @@ pub fn win_running(win: &Win) -> bool {
     return !win.gpu.failed and win.swap != 0 and win_alive(&win.window);
 }
 
-// 舞台の幅 (高さ 1000 とした単位)。始めに event_aspect で App に渡す。
 pub fn win_aspect() -> i64 {
     return stage_aspect();
 }
 
-// フレームの始め: 溜まった入力を events に入れ (前のフレームの画面のボタンの上で押したならボタンの番号にする)、
-// 前のフレームからの経過時間 (マイクロ秒、最大 0.1 秒) を返す。
 pub fn win_begin(win: &var Win, shown: &Frame) -> i64 {
     win.events.count = 0;
     var raw = new_events();
@@ -106,21 +91,17 @@ pub fn win_begin(win: &var Win, shown: &Frame) -> i64 {
     return micros;
 }
 
-// swap chain の絵を窓の中身の大きさに合わせ、描く先の view を作り直す。
 fn win_fit_swap(win: &var Win, width: i64, height: i64) -> void {
     if win.target != 0 and win.swap_width == width and win.swap_height == height {
         return;
     }
     win_release(win.target);
     win.target = 0;
-    // IDXGISwapChain の ResizeBuffers 13 (枚数と形はそのまま)、GetBuffer 9。
     win_call5(win.swap, 13, 0, cast<usize>(width), cast<usize>(height), 0, 0);
-    // ID3D11Texture2D の IID {6f15aaf2-d208-4e89-9ab4-489535d34f9c}。
     var iid = [4]u32{ 1863690994, 1317655048, 2504570010, 2622477109 };
     let iid_view = iid.as_slice();
     let buffer = win_make2(win.swap, 9, 0, win_address_u32(iid_view));
     if buffer != 0 {
-        // ID3D11Device の CreateRenderTargetView 9。
         win.target = win_make2(win.gpu.device, 9, buffer, 0);
         win_release(buffer);
     }
@@ -128,7 +109,6 @@ fn win_fit_swap(win: &var Win, width: i64, height: i64) -> void {
     win.swap_height = height;
 }
 
-// フレームを描いて見せ、効果音を鳴らす。
 pub fn win_draw(win: &var Win, frame: &Frame) -> void {
     win_play_sounds(&var win.audio, &frame.sound);
     win_measure(&var win.window);
@@ -147,22 +127,18 @@ pub fn win_draw(win: &var Win, frame: &Frame) -> void {
     win_clear_canvas(&var win.canvas, cast<i64>(stage.width + 0.5), cast<i64>(stage.height + 0.5));
     win_paint_overlay(&var win.canvas, &frame.overlay, win.texts);
     win_draw_scene(&var win.gpu, &frame.scene, &win.canvas, win.target, width, height, &stage);
-    // Present 8 (画面の書き換え 1 回を待つ)。
     win_call2(win.swap, 8, 1, 0);
 }
 
-// 画面の文字を、ゲームが同梱する書体で描く (開いた後に 1 度呼ぶ)。
 pub fn win_use_font(win: &var Win, font: &GameFont) -> void {
     win_canvas_font(&var win.canvas, font);
 }
 
-// 窓を出さずに frame を width x height で描き、画素 (BGRA、上の行から) を path に書く (確かめ用)。path が .png なら PNG で。
 pub fn win_shot(frame: &Frame, texts: fn(i64) -> []u8, width: i64, height: i64, path: []u8) -> bool {
     let font = system_font();
     return win_shot_font(frame, texts, &font, width, height, path);
 }
 
-// win_shot を、ゲームが同梱する書体で。
 pub fn win_shot_font(frame: &Frame, texts: fn(i64) -> []u8, font: &GameFont, width: i64, height: i64, path: []u8) -> bool {
     var levels = win_levels();
     let levels_view = levels.as_slice();
@@ -174,7 +150,6 @@ pub fn win_shot_font(frame: &Frame, texts: fn(i64) -> []u8, font: &GameFont, wid
     if gpu.failed {
         return false;
     }
-    // 描く先 (BIND_RENDER_TARGET 0x20) と、CPU で読む写し (USAGE_STAGING 3、CPU_ACCESS_READ 0x20000)。
     let texture = win_texture(gpu.device, width, height, 87, 0, 32, 0);
     let target = win_make2(gpu.device, 9, texture, 0);
     let staging = win_texture(gpu.device, width, height, 87, 3, 0, 131072);
@@ -184,7 +159,6 @@ pub fn win_shot_font(frame: &Frame, texts: fn(i64) -> []u8, font: &GameFont, wid
     win_clear_canvas(&var canvas, width, height);
     win_paint_overlay(&var canvas, &frame.overlay, texts);
     win_draw_scene(&var gpu, &frame.scene, &canvas, target, width, height, &stage);
-    // CopyResource 47、Map 14 (D3D11_MAP_READ 1)、Unmap 15。D3D11_MAPPED_SUBRESOURCE は番地と 1 行の byte。
     win_call2(gpu.context, 47, staging, texture);
     var mapped = [2]usize{};
     let mapped_view = mapped.as_mut_slice();
@@ -217,7 +191,6 @@ pub fn win_shot_font(frame: &Frame, texts: fn(i64) -> []u8, font: &GameFont, wid
     return true;
 }
 
-// 1 行 row byte の画素の、各行の前の used byte を out に並べる。
 fn win_copy_rows(out: &var std::string::String, all: []u8, row: i64, used: i64, height: i64) -> bool {
     let allocator = mem::page_allocator();
     out.reserve(allocator, used * height) catch return false;

@@ -1,11 +1,3 @@
-// 3D の描画 (Metal)。engine の Scene (形・明かり・カメラ) を、Web の host (engine/web/look.js) と同じ見た目に近づけて描く:
-// 空のグラデーション、夕方前の太陽と半球の光、空の映り込み、点の明かり、霧、ACES のトーンマップ (露出 0.95)。
-// 描く先は sRGB の変換をしない形 (BGRA8Unorm) で、shader が sRGB にして書く。重ねる 2D (mac_overlay) を canvas と同じく
-// sRGB のまま混ぜるため。
-// 形は種類ごとに 1 つの形 (箱・玉・円柱・輪) をインスタンスで並べる。Web と同じく不透明度は使わない (どれも不透明)。
-// 影は太陽から見た深さの絵 (2048 x 2048、見ている所の周り 90 m 四方) で付ける。Web と同じく、発光の物は影を落とさず、
-// 影を受けるのは箱だけ (Web では並べた箱だけが影を受ける)。
-
 import std::math;
 
 extern "c" fn memcpy(destination: usize, source: usize, length: usize) -> usize
@@ -13,8 +5,6 @@ extern "c" fn memcpy(destination: usize, source: usize, length: usize) -> usize
 extern "c" fn MTLCreateSystemDefaultDevice() -> usize
 @link_framework("QuartzCore")
 extern "c" fn CACurrentMediaTime() -> f64
-
-// インスタンス 1 つの float の数 (shader の Inst)。
 fn instance_floats() -> i64 {
     return 28;
 }
@@ -31,7 +21,6 @@ fn capacity() -> i64 {
     return 1024;
 }
 
-// 頂点 1 つの float の数 (位置と法線)。
 fn vertex_floats() -> i64 {
     return 6;
 }
@@ -229,7 +218,6 @@ pub struct Gpu {
     depth_always: usize,
     verts: usize,
     instances: usize,
-    // 形ごとの頂点の始まりと数 (block, ball, cylinder, ring)。
     first: [4]i64,
     count: [4]i64,
     caster: usize,
@@ -240,7 +228,6 @@ pub struct Gpu {
     pub failed: bool,
 }
 
-// 頂点を 1 つ書き、次の位置を返す。
 fn put(v: &var [12000]f32, at: i64, x: f64, y: f64, z: f64, nx: f64, ny: f64, nz: f64) -> i64 {
     let k = at * vertex_floats();
     v[k] = cast<f32>(x);
@@ -252,7 +239,6 @@ fn put(v: &var [12000]f32, at: i64, x: f64, y: f64, z: f64, nx: f64, ny: f64, nz
     return at + 1;
 }
 
-// 四角を 2 つの三角形で (p0 p1 p2 p3 は周りの順)。
 fn quad(v: &var [12000]f32, at: i64, p: [12]f64, nx: f64, ny: f64, nz: f64) -> i64 {
     var k = put(v, at, p[0], p[1], p[2], nx, ny, nz);
     k = put(v, k, p[3], p[4], p[5], nx, ny, nz);
@@ -262,7 +248,6 @@ fn quad(v: &var [12000]f32, at: i64, p: [12]f64, nx: f64, ny: f64, nz: f64) -> i
     return put(v, k, p[9], p[10], p[11], nx, ny, nz);
 }
 
-// 1 辺 1 の箱 (中心が原点)。
 fn box_mesh(v: &var [12000]f32, at: i64) -> i64 {
     var k = at;
     k = quad(v, k, [12]f64{ 0.5, -0.5, -0.5, 0.5, 0.5, -0.5, 0.5, 0.5, 0.5, 0.5, -0.5, 0.5 }, 1.0, 0.0, 0.0);
@@ -274,7 +259,6 @@ fn box_mesh(v: &var [12000]f32, at: i64) -> i64 {
     return k;
 }
 
-// 直径 1 の球 (横 16・縦 12 に分ける。Web の SphereGeometry(0.5, 16, 12) と同じ)。
 fn ball_mesh(v: &var [12000]f32, at: i64) -> i64 {
     var k = at;
     let pi = 3.141592653589793;
@@ -304,7 +288,6 @@ fn sphere_point(theta: f64, phi: f64) -> [3]f64 {
     return [3]f64{ -math::cos<f64>(phi) * s, math::cos<f64>(theta), math::sin<f64>(phi) * s };
 }
 
-// x 軸に沿った長さ 1・直径 1 の円柱 (周りを 18 に分ける)。
 fn cylinder_mesh(v: &var [12000]f32, at: i64) -> i64 {
     var k = at;
     let pi = 3.141592653589793;
@@ -331,7 +314,6 @@ fn cylinder_mesh(v: &var [12000]f32, at: i64) -> i64 {
     return k;
 }
 
-// xz 平面に寝た輪 (外の半径 0.5。内側の頂点は y を 1 にして印を付け、shader が穴の大きさに縮める)。
 fn ring_mesh(v: &var [12000]f32, at: i64) -> i64 {
     var k = at;
     let pi = 3.141592653589793;
@@ -356,7 +338,6 @@ fn function(o: &Objc, library: usize, name: ptr<const u8>) -> usize {
     return send1(o, library, c"newFunctionWithName:", cstring(o, name));
 }
 
-// blend なら、alpha を掛けてある色を上に重ねる。
 fn pipeline(o: &Objc, device: usize, library: usize, vertex: ptr<const u8>, fragment: ptr<const u8>, pixels: usize, blend: bool) -> usize {
     let desc = send0(o, send0(o, class(c"MTLRenderPipelineDescriptor"), c"alloc"), c"init");
     send1(o, desc, c"setVertexFunction:", function(o, library, vertex));
@@ -365,13 +346,11 @@ fn pipeline(o: &Objc, device: usize, library: usize, vertex: ptr<const u8>, frag
     send1(o, color, c"setPixelFormat:", pixels);
     if blend {
         send_bool(o, color, c"setBlendingEnabled:", true);
-        // MTLBlendFactorOne 1、OneMinusSourceAlpha 5
         send1(o, color, c"setSourceRGBBlendFactor:", 1);
         send1(o, color, c"setSourceAlphaBlendFactor:", 1);
         send1(o, color, c"setDestinationRGBBlendFactor:", 5);
         send1(o, color, c"setDestinationAlphaBlendFactor:", 5);
     }
-    // MTLPixelFormatDepth32Float
     send1(o, desc, c"setDepthAttachmentPixelFormat:", 252);
     var error = Out { value: 0 };
     let made = send1_error(o, device, c"newRenderPipelineStateWithDescriptor:error:", desc, &var error);
@@ -383,7 +362,6 @@ fn pipeline(o: &Objc, device: usize, library: usize, vertex: ptr<const u8>, frag
     return made;
 }
 
-// 影の深さだけを描く (色は描かない)。
 fn shadow_pipeline(o: &Objc, device: usize, library: usize) -> usize {
     let desc = send0(o, send0(o, class(c"MTLRenderPipelineDescriptor"), c"alloc"), c"init");
     send1(o, desc, c"setVertexFunction:", function(o, library, c"shadow_vertex"));
@@ -398,15 +376,12 @@ fn shadow_pipeline(o: &Objc, device: usize, library: usize) -> usize {
     return made;
 }
 
-// 深さの絵 (Depth32Float、GPU の中だけ。usage は MTLTextureUsage の和: 読む 1、描く先 4)。
 fn depth_texture(o: &Objc, device: usize, width: i64, height: i64, usage: usize) -> usize {
-    // texture2DDescriptorWithPixelFormat:width:height:mipmapped:
     // SAFETY: NSUInteger x3 and a BOOL.
     let f = unsafe cast<extern "c" fn(usize, usize, usize, usize, usize, bool) -> usize>(unsafe ptr_from_int<ptr<const u8>>(o.send));
     // SAFETY: as above.
     let desc = unsafe f(class(c"MTLTextureDescriptor"), sel(c"texture2DDescriptorWithPixelFormat:width:height:mipmapped:"), 252, cast<usize>(width), cast<usize>(height), false);
     send1(o, desc, c"setUsage:", usage);
-    // MTLStorageModePrivate
     send1(o, desc, c"setStorageMode:", 2);
     return send1(o, device, c"newTextureWithDescriptor:", desc);
 }
@@ -420,7 +395,6 @@ fn depth_state(o: &Objc, device: usize, compare: usize, write: bool) -> usize {
     return made;
 }
 
-// 描く用意 (pixels は描く先の画素の形。BGRA8Unorm = 80)。
 pub fn open_gpu(o: &Objc, pixels: usize) -> Gpu {
     // SAFETY: returns the default GPU, or 0 when there is none.
     let device = unsafe MTLCreateSystemDefaultDevice();
@@ -447,7 +421,6 @@ pub fn open_gpu(o: &Objc, pixels: usize) -> Gpu {
         gpu.failed = true;
         return gpu;
     }
-    // MTLCompareFunctionLess 1, Always 7
     gpu.depth_less = depth_state(o, device, 1, true);
     gpu.depth_always = depth_state(o, device, 7, false);
 
@@ -467,7 +440,6 @@ pub fn open_gpu(o: &Objc, pixels: usize) -> Gpu {
     gpu.count[3] = k - gpu.first[3];
     let all = v.as_slice();
     let floats = all[0..k * vertex_floats()];
-    // newBufferWithBytes:length:options: (MTLResourceStorageModeShared 0)
     gpu.verts = send3(o, device, c"newBufferWithBytes:length:options:", address_of_floats(floats), cast<usize>(k * vertex_floats() * 4), 0);
     gpu.instances = send2(o, device, c"newBufferWithLength:options:", cast<usize>(capacity() * instance_floats() * 4), 0);
     gpu.shadow = depth_texture(o, device, shadow_size(), shadow_size(), 5);
@@ -479,7 +451,6 @@ fn address_of_floats(floats: []f32) -> usize {
     return unsafe int_from_ptr<usize>(ptr_of(floats));
 }
 
-// 深さの絵を描く先の大きさに合わせる。
 fn fit_depth(o: &Objc, gpu: &var Gpu, width: i64, height: i64) -> void {
     if gpu.depth != 0 and gpu.depth_width == width and gpu.depth_height == height {
         return;
@@ -492,7 +463,6 @@ fn fit_depth(o: &Objc, gpu: &var Gpu, width: i64, height: i64) -> void {
     gpu.depth_height = height;
 }
 
-// 3D の行列と向き。
 struct Camera {
     eye: [3]f64,
     front: [3]f64,
@@ -513,7 +483,6 @@ fn camera_of(scene: &Scene, aspect: f64) -> Camera {
     for 0..3 |k| {
         front[k] = front[k] / length;
     }
-    // 右 = 前 × 上 (上は +y)、カメラの上 = 右 × 前。
     var right = [3]f64{ -front[2], 0.0, front[0] };
     let side = math::max<f64>(math::sqrt<f64>(right[0] * right[0] + right[2] * right[2]), 0.000001);
     right[0] = right[0] / side;
@@ -530,16 +499,13 @@ fn dot3(a: &[3]f64, b: &[3]f64) -> f64 {
     return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 }
 
-// shader の Uni (float 72 個) を書く。
 fn uniforms(scene: &Scene, camera: &Camera, out: &var [88]f32) -> void {
     let near = 0.1;
     let far = 1500.0;
     let f = 1.0 / camera.tan_half;
-    // view: 行は右・上・後ろ。proj は Metal の深さ 0..1。
     let tr = -dot3(&camera.right, &camera.eye);
     let tu = -dot3(&camera.up, &camera.eye);
     let tf = dot3(&camera.front, &camera.eye);
-    // view_proj の行 (列優先で書く)。
     var m = [16]f64{};
     for 0..3 |k| {
         m[k] = f / camera.aspect * camera.right[k];
@@ -562,7 +528,6 @@ fn uniforms(scene: &Scene, camera: &Camera, out: &var [88]f32) -> void {
         out[28 + k] = cast<f32>(camera.right[k]);
         out[32 + k] = cast<f32>(camera.up[k]);
     }
-    // 太陽 (高さ 24 度、方位 215 度。Web と同じ)。
     out[20] = cast<f32>(-0.523966);
     out[21] = cast<f32>(0.406737);
     out[22] = cast<f32>(-0.748311);
@@ -584,7 +549,6 @@ fn uniforms(scene: &Scene, camera: &Camera, out: &var [88]f32) -> void {
     }
 }
 
-// 太陽から見た正射影 (Web の影のカメラと同じ: 見ている所の真上から太陽の向きへ 120 m、±45 m 四方、深さ 1..260 m)。
 fn light_matrix(scene: &Scene, out: &var [88]f32) -> void {
     let sun = [3]f64{ -0.523966, 0.406737, -0.748311 };
     let tx = cast<f64>(scene.target[0]) / 1000.0;
@@ -621,13 +585,11 @@ fn linear(channel: i64) -> f64 {
     return math::pow<f64>((c + 0.055) / 1.055, 2.4);
 }
 
-// 形 i をインスタンス k に書く (shader の Inst)。
 fn instance(scene: &Scene, i: i64, out: &var [28672]f32, k: i64) -> void {
     let base = k * instance_floats();
     let yaw = cast<f64>(scene.yaw[i]) / 1000.0;
     let pitch = cast<f64>(scene.pitch[i]) / 1000.0;
     let roll = cast<f64>(scene.roll[i]) / 1000.0;
-    // R = Ry(yaw) Rx(pitch) Rz(roll) (three.js の Euler "YXZ")。
     let cy = math::cos<f64>(yaw);
     let sy = math::sin<f64>(yaw);
     let cx = math::cos<f64>(pitch);
@@ -680,21 +642,16 @@ fn instance(scene: &Scene, i: i64, out: &var [28672]f32, k: i64) -> void {
     }
 }
 
-// 描く先 (target: MTLTexture、width x height 画素) の、舞台の場所 (画素、左上から) に scene を描き、layer (舞台の大きさの
-// 重ねる 2D の MTLTexture。無ければ 0) を重ねる。外は黒。then (CAMetalDrawable。無ければ 0) があれば見せる。
-// 描き終わるまで待つ (インスタンスと重ねる 2D の buffer を次のフレームで書き換えるため)。
 pub fn draw_scene(o: &Objc, gpu: &var Gpu, scene: &Scene, layer: usize, target: usize, width: i64, height: i64, stage: &Viewport, then: usize) -> void {
     draw_scene_with(o, gpu, scene, layer, target, width, height, stage, then, false);
 }
 
-// draw_scene と同じだが、whole なら layer は描く先の全体の大きさ (開発の窓: 舞台の外の道具の欄も layer に描いてある)。
 pub fn draw_scene_with(o: &Objc, gpu: &var Gpu, scene: &Scene, layer: usize, target: usize, width: i64, height: i64, stage: &Viewport, then: usize, whole: bool) -> void {
     fit_depth(o, gpu, width, height);
     var uni = [88]f32{};
     let camera = camera_of(scene, stage.width / math::max<f64>(stage.height, 1.0));
     uniforms(scene, &camera, &var uni);
 
-    // 形を種類ごとにまとめてインスタンスにする。
     var data = [28672]f32{};
     var starts = [4]i64{};
     var counts = [4]i64{};
@@ -742,7 +699,6 @@ pub fn draw_scene_with(o: &Objc, gpu: &var Gpu, scene: &Scene, layer: usize, tar
     let pass = send0(o, class(c"MTLRenderPassDescriptor"), c"renderPassDescriptor");
     let color = send1(o, send0(o, pass, c"colorAttachments"), c"objectAtIndexedSubscript:", 0);
     send1(o, color, c"setTexture:", target);
-    // MTLLoadActionClear 2、MTLStoreActionStore 1、DontCare 0
     send1(o, color, c"setLoadAction:", 2);
     send1(o, color, c"setStoreAction:", 1);
     send_quad(o, color, c"setClearColor:", 0.0, 0.0, 0.0, 1.0);
@@ -758,7 +714,6 @@ pub fn draw_scene_with(o: &Objc, gpu: &var Gpu, scene: &Scene, layer: usize, tar
     send1(o, encoder, c"setRenderPipelineState:", gpu.sky);
     send1(o, encoder, c"setDepthStencilState:", gpu.depth_always);
     send3(o, encoder, c"setFragmentBytes:length:atIndex:", uniform_at, uniform_size, 0);
-    // drawPrimitives:vertexStart:vertexCount: (MTLPrimitiveTypeTriangle 3)
     send3(o, encoder, c"drawPrimitives:vertexStart:vertexCount:", 3, 0, 3);
 
     send1(o, encoder, c"setRenderPipelineState:", gpu.shapes);

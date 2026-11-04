@@ -1,7 +1,3 @@
-// 画面に重ねる 2D (overlay.kizu の Overlay) を CoreGraphics と CoreText で描く。Web の host (engine/web/overlay.js) と
-// 同じ手順で描く (canvas と同じく、色は sRGB のまま重ねる)。描く先は GPU と分け合う buffer で、Metal はそれをそのまま
-// 絵として読む (写さない)。書体は Web の既定と同じ Hiragino Sans の W9 (太さ 900)。ゲームが書体を同梱していれば canvas_use_font で替える (道具の欄の文字は既定のまま)。
-
 import std::math;
 import std::mem;
 
@@ -112,8 +108,6 @@ extern "c" fn CTLineGetTypographicBounds(line: usize, ascent: &var Number, desce
 extern "c" fn CTLineDraw(line: usize, context: usize) -> void
 @link_framework("CoreFoundation")
 extern "c" fn CFRelease(object: usize) -> void
-
-// 重ねる 2D の描く先 (舞台の大きさの BGRA、alpha は掛けてある)。
 pub struct Canvas {
     pub texture: usize,
     buffer: usize,
@@ -121,12 +115,10 @@ pub struct Canvas {
     space: usize,
     pub width: i64,
     pub height: i64,
-    // 文字の書体の名前 (NSString)、道具の欄の文字の書体の名前と、文字の色を描く時の設定 (CoreText に渡す)。
     font_name: usize,
     tool_font: usize,
     from_context: usize,
 }
-
 pub fn new_canvas(o: &Objc) -> Canvas {
     // SAFETY: returns a new color space reference.
     let space = unsafe CGColorSpaceCreateDeviceRGB();
@@ -135,7 +127,6 @@ pub fn new_canvas(o: &Objc) -> Canvas {
     return Canvas { texture: 0, buffer: 0, context: 0, space: space, width: 0, height: 0, font_name: font_name, tool_font: font_name, from_context: yes };
 }
 
-// ゲームが同梱する書体を、このプロセスで使えるようにして、画面の文字をその書体で描く。
 pub fn canvas_use_font(o: &Objc, canvas: &var Canvas, font: &GameFont) -> void {
     if mem::len(font.file) == 0 {
         return;
@@ -152,13 +143,11 @@ pub fn canvas_use_font(o: &Objc, canvas: &var Canvas, font: &GameFont) -> void {
         return;
     }
     let url = send1(o, class(c"NSURL"), c"fileURLWithPath:", path);
-    // kCTFontManagerScopeProcess は 1。2 度目は失敗を返すだけ。
     // SAFETY: url is an NSURL (toll-free bridged to CFURL); errors may be null.
     unsafe CTFontManagerRegisterFontsForURL(url, 1, 0);
     canvas.font_name = send0(o, string(o, font.mac_name), c"retain");
 }
 
-// 大きさを合わせて、透明にする。
 pub fn clear_canvas(o: &Objc, device: usize, canvas: &var Canvas, width: i64, height: i64) -> void {
     if canvas.context == 0 or canvas.width != width or canvas.height != height {
         if canvas.context != 0 {
@@ -167,25 +156,20 @@ pub fn clear_canvas(o: &Objc, device: usize, canvas: &var Canvas, width: i64, he
             send0(o, canvas.texture, c"release");
             send0(o, canvas.buffer, c"release");
         }
-        // 1 行の byte は 256 の倍数 (Metal が buffer を絵として読む条件)。
         let row = (width * 4 + 255) / 256 * 256;
         canvas.buffer = send2(o, device, c"newBufferWithLength:options:", cast<usize>(row * height), 0);
-        // texture2DDescriptorWithPixelFormat:width:height:mipmapped: (BGRA8Unorm)
         // SAFETY: NSUInteger x3 and a BOOL.
         let f = unsafe cast<extern "c" fn(usize, usize, usize, usize, usize, bool) -> usize>(unsafe ptr_from_int<ptr<const u8>>(o.send));
         // SAFETY: as above.
         let desc = unsafe f(class(c"MTLTextureDescriptor"), sel(c"texture2DDescriptorWithPixelFormat:width:height:mipmapped:"), 80, cast<usize>(width), cast<usize>(height), false);
-        // MTLTextureUsageShaderRead 1、MTLStorageModeShared 0
         send1(o, desc, c"setUsage:", 1);
         send1(o, desc, c"setStorageMode:", 0);
         canvas.texture = send3(o, canvas.buffer, c"newTextureWithDescriptor:offset:bytesPerRow:", desc, 0, cast<usize>(row));
         let data = send0(o, canvas.buffer, c"contents");
-        // kCGImageAlphaPremultipliedFirst 2 | kCGBitmapByteOrder32Little 8192 (= BGRA)
         // SAFETY: data holds row * height bytes and outlives the context (both are released together).
         canvas.context = unsafe CGBitmapContextCreate(data, cast<usize>(width), cast<usize>(height), 8, cast<usize>(row), canvas.space, 8194);
         canvas.width = width;
         canvas.height = height;
-        // 左上を原点に、y を下向きにする (canvas と同じ)。文字はその向きで正しく出るよう裏返す。
         // SAFETY: the context is valid.
         unsafe CGContextTranslateCTM(canvas.context, 0.0, cast<f64>(height));
         // SAFETY: as above.
@@ -219,18 +203,15 @@ fn stroke_color(g: usize, color: u32, alpha: f64) -> void {
     unsafe CGContextSetRGBStrokeColor(g, red(color), green(color), blue(color), alpha);
 }
 
-// overlay を出した順に描く。texts は文言の番号から文 (プレイヤーの言語)。
 pub fn paint_overlay(o: &Objc, canvas: &Canvas, overlay: &Overlay, texts: fn(i64) -> []u8) -> void {
     let none = new_viewer_text();
     paint_overlay_raw(o, canvas, overlay, texts, &none);
 }
 
-// paint_overlay と同じだが、文言の番号 -2 - k は raw の k 行目をそのまま描く (viewer)。
 pub fn paint_overlay_raw(o: &Objc, canvas: &Canvas, overlay: &Overlay, texts: fn(i64) -> []u8, raw: &ViewerText) -> void {
     paint_area(o, canvas, overlay, texts, raw, cast<f64>(canvas.width), cast<f64>(canvas.height));
 }
 
-// overlay を canvas の中の四角 (画素、左上から) に描く (開発の窓で、舞台を道具の欄の間に置く)。外にははみ出さない。
 pub fn paint_overlay_in(o: &Objc, canvas: &Canvas, overlay: &Overlay, texts: fn(i64) -> []u8, x: f64, y: f64, w: f64, h: f64) -> void {
     let g = canvas.context;
     let none = new_viewer_text();
@@ -245,7 +226,6 @@ pub fn paint_overlay_in(o: &Objc, canvas: &Canvas, overlay: &Overlay, texts: fn(
     unsafe CGContextRestoreGState(g);
 }
 
-// 大きさ w x h (画素) の面に overlay を描く (高さ 1000 の単位を h に合わせる)。
 fn paint_area(o: &Objc, canvas: &Canvas, overlay: &Overlay, texts: fn(i64) -> []u8, raw: &ViewerText, w: f64, h: f64) -> void {
     let g = canvas.context;
     let s = h / 1000.0;
@@ -289,7 +269,6 @@ fn draw_rect(canvas: &Canvas, it: &Overlay, i: i64, s: f64) -> void {
         path = unsafe CGPathCreateWithRoundedRect(box, radius, radius, 0);
     }
     if it.alpha2[i] != it.alpha[i] {
-        // 縦のグラデーション: 形で切り抜いてから塗る。
         add_outline(g, box, path);
         // SAFETY: g is a valid context.
         unsafe CGContextClip(g);
@@ -372,7 +351,6 @@ fn draw_line(g: usize, it: &Overlay, i: i64, s: f64) -> void {
         unsafe CGContextStrokePath(g);
         return;
     }
-    // 先細りの線は台形で塗る。
     var length = math::hypot<f64>(x1 - x0, y1 - y0);
     if length == 0.0 {
         length = 1.0;
@@ -443,7 +421,6 @@ fn draw_arrow(g: usize, it: &Overlay, i: i64, s: f64) -> void {
     unsafe CGContextFillPath(g);
 }
 
-// 周りを暗くして、真ん中へ目を集める。
 fn draw_shade(canvas: &Canvas, it: &Overlay, i: i64, w: f64, h: f64) -> void {
     let g = canvas.context;
     let components = [8]f64{ 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, cast<f64>(it.alpha[i]) / 1000.0 };
@@ -453,14 +430,12 @@ fn draw_shade(canvas: &Canvas, it: &Overlay, i: i64, w: f64, h: f64) -> void {
     // SAFETY: components holds 2 RGBA stops and locations 2 positions.
     let gradient = unsafe CGGradientCreateWithColorComponents(canvas.space, ptr_of(cs), ptr_of(ls), 2);
     let center = CGPoint { x: w / 2.0, y: h / 2.0 };
-    // kCGGradientDrawsBeforeStartLocation 1 | kCGGradientDrawsAfterEndLocation 2
     // SAFETY: g and gradient are valid.
     unsafe CGContextDrawRadialGradient(g, gradient, center, h * 0.35, center, h * 0.95, 3);
     // SAFETY: gradient came from CGGradientCreateWithColorComponents.
     unsafe CGGradientRelease(gradient);
 }
 
-// viewer の k 行目を out に写し、長さを返す。
 fn raw_line(raw: &ViewerText, k: i64, out: &var [2048]u8) -> i64 {
     if k < 0 or k >= raw.count {
         return 0;
@@ -473,7 +448,6 @@ fn raw_line(raw: &ViewerText, k: i64, out: &var [2048]u8) -> i64 {
     return n;
 }
 
-// 文言の番号 text を name (別の文言の番号) と a b c で埋めて out に書き、長さを返す。
 fn fill_text(it: &Overlay, i: i64, texts: fn(i64) -> []u8, out: &var [2048]u8) -> i64 {
     if it.text[i] < 0 {
         return 0;
@@ -548,7 +522,6 @@ fn put_number(out: &var [2048]u8, at: i64, value: i64) -> i64 {
     return n + digits;
 }
 
-// 1 行の文字の形 (CTLine)。幅と、基準線から上と下の長さを返す。
 struct Shaped {
     line: usize,
     width: f64,
@@ -598,7 +571,6 @@ fn draw_text(o: &Objc, canvas: &Canvas, it: &Overlay, i: i64, s: f64, texts: fn(
         return;
     }
     let all = buffer.as_bytes();
-    // 行に分ける (最大 8 行)。
     var starts = [8]i64{};
     var ends = [8]i64{};
     var lines = 1;
@@ -614,7 +586,6 @@ fn draw_text(o: &Objc, canvas: &Canvas, it: &Overlay, i: i64, s: f64, texts: fn(
     if size <= 0.0 {
         return;
     }
-    // 入る幅を超えるなら小さくする。
     if it.w[i] > 0 {
         var widest = 0.0;
         for 0..lines |k| {
@@ -645,7 +616,6 @@ fn draw_text(o: &Objc, canvas: &Canvas, it: &Overlay, i: i64, s: f64, texts: fn(
         } else if it.align[i] == 2 {
             x = -shaped.width;
         }
-        // canvas の textBaseline "middle" と同じく、行の真ん中を y に合わせる。
         let y = top + cast<f64>(k) * size * 1.1 + (shaped.ascent - shaped.descent) / 2.0;
         if it.line[i] > 0 {
             // SAFETY: g is a valid context (kCGTextStroke 1).

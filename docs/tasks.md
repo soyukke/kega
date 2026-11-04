@@ -17,10 +17,6 @@ kega で「AI が変更 → 検査 → 見つけたミスをルールにする�
 - [ ] D6 CI (`.github/workflows/verify.yml`) は push していないので一度も動いていない。private の間に Actions の時間を使って試すか
 - [ ] D4 作業の線 `keys-shift-symbols` を main に入れて名前を整理するか (main は古い commit のまま)
 
-## 1. コメントを減らす
-
-- [ ] K20 コメントの行数を減らす: `engine/rules/comments-engine.json` の limits (engine 659 行) と、hello・tilt の `verify.json` の limits (132 行・193 行)。`verify.py ratchet` で上限を下げ、0 行で limits から消える
-
 ## 2. 検査を増やす
 
 

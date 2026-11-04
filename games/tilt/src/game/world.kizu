@@ -1,20 +1,4 @@
-// 遊びの決まり: 盤を傾けて玉を転がし、倍率の付いた穴に入れて、持っている玉を増やす (上限 20000)。
-// 盤の上の玉は 1 球が「何球ぶんか」の値を持つ。発射台は一定の間隔で、チャージ (撃つのを待っている玉) の 1/4 を 1 球に
-// まとめて撃つ。値 v の玉が ×n の穴に入ると、値 v の玉が n 球、すぐに続けて撃ち出される (×0 は v 球ぶん失う)。
-// 続けて撃つ玉がたまっている時は、何球かをまとめて 1 球にして撃つ。時間切れで消えた玉の値はチャージに戻る。
-// 穴のまわりには重力場があり、近くを通る玉を引き寄せる (×0 は弱い)。盤の上では玉どうしが跳ね返る。
-// 持っている玉の最多が増えるほど盤が大きく広がり (縮まない)、穴が増え、撃つ間隔が短くなる。玉と穴の大きさは変わらないので、
-// 盤が広がるほど玉は小さく見え、盤の上は玉と穴だらけになる。制限時間が来るか、玉が尽きたら終わり。持っていた玉の最多を競う。
-// 重くならないよう、盤の上の玉 (48)・穴 (40)・続けて撃つ玉 (64) の数には上限がある。
-// 固定の tick (60 tick で 1 秒) で進み、host にも時間にも依存しない。同じ傾きの列からは、どのターゲットでも同じ盤面になる。
-//
-// 盤の座標は x が左、z が奥 (engine の 3D と同じ向き)、盤の面が y = 0。穴の位置は盤の大きさに対する割合で持ち、盤が
-// 広がると一緒に広がる。傾きは段 (-4..4) で決め、段の組を 1 つの番号 (code = (x の段 + 4) * 9 + z の段 + 4、0..80) に
-// して入力の列に残す。x の段が正なら右 (-x) が下がり、z の段が正なら奥 (+z) が下がる。
-
 import std::math;
-
-// --- 大きさと決まり ---------------------------------------------------------
 
 pub fn ticks_per_second() -> i64 {
     return 60;
@@ -24,7 +8,6 @@ fn dt() -> f64 {
     return 1.0 / 60.0;
 }
 
-// 広がる前の盤の内側の幅 (x) と奥行き (z)、玉の半径 (m)。
 pub fn board_width() -> f64 {
     return 9.0;
 }
@@ -37,8 +20,6 @@ pub fn ball_radius() -> f64 {
     return 0.35;
 }
 
-// 盤の広がりの段 (0..7)。持っている玉の最多が 10・30・100・300・1000・3000・10000 に届くごとに 1 段。
-// 1 段で広がる前の 40% ずつ広がり (7 段で 3.8 倍)、穴が 4 つ増える。
 pub fn spread_max() -> i64 {
     return 7;
 }
@@ -67,17 +48,14 @@ pub fn scale_of(spread: i64) -> f64 {
     return 1.0 + 0.4 * cast<f64>(spread);
 }
 
-// 発射台の位置 (盤の奥行きに対する割合。手前の真ん中)。
 fn launch_at() -> f64 {
     return -0.45;
 }
 
-// 持っている玉の上限 (チャージ・続けて撃つ玉・盤の上の玉の値の和。超えた分は捨てる)。
 pub fn charge_max() -> i64 {
     return 20000;
 }
 
-// 始めにチャージしてある玉の数、盤の上に同時に置ける玉の数、続けて撃つ玉を待たせておける数、穴の数の上限。
 pub fn start_charge() -> i64 {
     return 10;
 }
@@ -94,7 +72,6 @@ pub fn hole_max() -> i64 {
     return 40;
 }
 
-// 制限時間 (秒)。
 pub fn time_limit() -> i64 {
     return 60;
 }
@@ -103,7 +80,6 @@ pub fn level_max() -> i64 {
     return 4;
 }
 
-// 1 段の傾き (rad) と、傾きが目標へ近づく速さ (rad/s)。
 fn tilt_step() -> f64 {
     return 0.06;
 }
@@ -112,7 +88,6 @@ fn tilt_rate() -> f64 {
     return 2.5;
 }
 
-// 傾きで転がる強さ (m/s²、sin(傾き) に掛ける)、転がり抵抗 (速さに比例する分と、一定の分)、壁の跳ね返り。
 fn gravity() -> f64 {
     return 14.0;
 }
@@ -129,13 +104,10 @@ fn bounce() -> f64 {
     return 0.6;
 }
 
-// この速さより遅ければ穴に落ちる (速いと穴の上を越える)。
 fn capture_speed() -> f64 {
     return 4.5;
 }
 
-// 穴の重力場: 穴の縁からこの距離まで引き寄せ (m)、中心へ向かう強さ (m/s²、外の端で 0、中心ほど強い。×0 の穴は半分)、
-// 穴の縁の近くで玉を遅くする強さ (1/s)。
 pub fn well_reach() -> f64 {
     return 1.4;
 }
@@ -148,12 +120,10 @@ fn well_brake() -> f64 {
     return 2.5;
 }
 
-// 撃ってから入らないまま、この秒数が過ぎた玉は消える。
 fn ball_seconds() -> f64 {
     return 12.0;
 }
 
-// 最初の玉を撃つまでの間と、撃つ間隔 (盤が広がるほど短い)、増えた玉を続けて撃つ間隔、落ちていく間 (tick)。
 fn first_ticks() -> i64 {
     return 42;
 }
@@ -170,9 +140,6 @@ fn sink_ticks() -> i64 {
     return 30;
 }
 
-// --- 穴 ---------------------------------------------------------------------
-
-// 始めの 10 個の穴 (位置は広がる前の盤の m、半径 m、倍率)。0 は奥の左の角の小さい ×10。
 fn first_x(i: i64) -> f64 {
     if i == 0 or i == 8 {
         return 3.4;
@@ -255,7 +222,6 @@ fn first_times(i: i64) -> i64 {
     return 1;
 }
 
-// 盤が広がって足す穴の n 番目 (0 から) の倍率 (12 個で一巡り)。
 fn added_times(n: i64) -> i64 {
     let k = n % 12;
     if k == 0 or k == 5 or k == 10 {
@@ -276,9 +242,6 @@ fn added_times(n: i64) -> i64 {
     return 10;
 }
 
-// --- 玉の様子 ---------------------------------------------------------------
-
-// 空いている (撃っていない・消えた)。
 pub fn ball_empty() -> i64 {
     return 0;
 }
@@ -287,18 +250,10 @@ pub fn ball_rolling() -> i64 {
     return 1;
 }
 
-// 穴に落ちていく (時間切れは薄れて消える)。
 pub fn ball_sinking() -> i64 {
     return 2;
 }
 
-// tick は始めからの tick、charge はチャージ (撃つのを待っている玉の数)、burst_value / burst_count は穴で増えて続けて撃つ
-// 玉 (1 球ずつの値)、fired は撃った玉の数、fired_at は最後に撃った tick。peak は持っている玉 (holdings) の最多、
-// spread は盤の広がりの段 (穴を足し終えた段)、scale はいまの盤の広がり (1 から。段の広がりへ少しずつ近づく)。
-// 穴は holes 個あり、それぞれ位置 fx, fz (盤の幅・奥行きに対する割合)・半径 radius (m)・倍率 times・入った玉の数 sunk を持つ。
-// 盤の上の玉は場所 (slot) ごとに、位置 bx, bz・速さ vx, vz (m/s)・様子 state・その様子になった tick since・入った穴 hole
-// (-1 は時間切れ)・値 value (何球ぶんか) を持つ。level_x, level_z は傾きの段 (目標)、tilt_x, tilt_z はいまの傾き
-// (rad。tilt_x は z の段から来る x 軸まわりの傾き、tilt_z は x の段から来る z 軸まわりの傾き)。done は終わった。
 pub struct World {
     pub tick: i64,
     pub charge: i64,
@@ -370,7 +325,6 @@ pub fn new_world() -> World {
     return world;
 }
 
-// 穴の中心 (m)・半径 (m)・倍率。
 pub fn spot_x(world: &World, i: i64) -> f64 {
     return world.fx[i] * board_width() * world.scale;
 }
@@ -387,20 +341,16 @@ pub fn hole_times(world: &World, i: i64) -> i64 {
     return world.times[i];
 }
 
-// 発射台の位置 (m)。
 pub fn launch_z(world: &World) -> f64 {
     return launch_at() * board_depth() * world.scale;
 }
 
-// 0..1 の決まった数の列 (穴を足す場所を選ぶ)。
 fn unit(seed: i64) -> f64 {
     let h = (seed * 1103515245 + 12345) % 2147483648;
     let g = (h % 1000003 * 1103515245 + 12345) % 2147483648;
     return cast<f64>(g % 100000) / 100000.0;
 }
 
-// 盤が spread 段に広がった: 穴を 4 つ足す。広がりきった盤の上で、ほかの穴と発射台の近くを避けた場所を、決まった
-// 数の列から選ぶ (40 回試して置けなければ、その穴は足さない)。
 fn add_holes(world: &var World, spread: i64) -> void {
     let width = board_width() * scale_of(spread);
     let depth = board_depth() * scale_of(spread);
@@ -441,9 +391,6 @@ fn add_holes(world: &var World, spread: i64) -> void {
     }
 }
 
-// --- 入力と進み方 -------------------------------------------------------------
-
-// 傾きの段の組の番号 (0..80) と、そこから段を取り出す。
 pub fn tilt_code(level_x: i64, level_z: i64) -> i64 {
     return (level_x + level_max()) * 9 + level_z + level_max();
 }
@@ -468,13 +415,11 @@ pub fn finished(world: &World) -> bool {
     return world.done;
 }
 
-// 残りの秒 (切り上げ)。
 pub fn seconds_left(world: &World) -> i64 {
     let left = time_limit() * ticks_per_second() - world.tick;
     return math::max<i64>(0, (left + ticks_per_second() - 1) / ticks_per_second());
 }
 
-// 持っている玉 (チャージ・続けて撃つ玉・盤の上で転がっている玉の値の和)。
 pub fn holdings(world: &World) -> i64 {
     var total = waiting(world);
     for 0..ball_slots() |k| {
@@ -485,7 +430,6 @@ pub fn holdings(world: &World) -> i64 {
     return total;
 }
 
-// チャージと続けて撃つ玉の和 (撃つのを待っている玉)。
 pub fn waiting(world: &World) -> i64 {
     var total = world.charge;
     for 0..world.burst_count |k| {
@@ -494,7 +438,6 @@ pub fn waiting(world: &World) -> i64 {
     return total;
 }
 
-// 盤の上にある玉の数。
 pub fn balls_on_board(world: &World) -> i64 {
     var count = 0;
     for 0..ball_slots() |k| {
@@ -505,7 +448,6 @@ pub fn balls_on_board(world: &World) -> i64 {
     return count;
 }
 
-// 撃つ速さ (m/s。盤が広いほど速い) と向き (rad、真っすぐ奥が 0)。撃った数ごとに少しずつ変える。
 fn launch_speed(world: &World, n: i64) -> f64 {
     return (8.0 + cast<f64>((n * 5) % 7) * 0.25) * (0.6 + 0.4 * world.scale);
 }
@@ -521,8 +463,6 @@ fn approach(value: f64, target: f64, step: f64) -> f64 {
     return math::max<f64>(value - step, target);
 }
 
-// 1 tick 進める。この tick に玉が穴へ入ったら (最後に入った) 穴の番号、時間切れで消えたら -2、何も無ければ -1 を返す。
-// (どの穴に入ったかは sunk の増え方でも分かる。)
 pub fn step(world: &var World) -> i64 {
     if world.done {
         return -1;
@@ -572,8 +512,6 @@ pub fn step(world: &var World) -> i64 {
     return happened;
 }
 
-// 空いている場所に玉を 1 つ置いて撃つ (盤の上がいっぱいなら待つ)。続けて撃つ玉があれば、たまっているほど何球かを
-// まとめて 1 球にして撃ち、無ければチャージの 1/4 (最低 1) を 1 球にまとめて撃つ。
 fn fire(world: &var World) -> void {
     var k = -1;
     for 0..ball_slots() |i| {
@@ -617,10 +555,8 @@ fn roll(world: &var World, k: i64) -> void {
     var vz = world.vz[k];
     var x = world.bx[k];
     var z = world.bz[k];
-    // 傾きで下がった側へ転がる (x の段が正なら -x へ、z の段が正なら +z へ)。
     var ax = -gravity() * math::sin<f64>(world.tilt_z) - drag() * vx;
     var az = gravity() * math::sin<f64>(world.tilt_x) - drag() * vz;
-    // 穴の重力場: 近くを通る玉を穴の中心へ引き寄せ、縁の近くでは遅くして吸い込む。
     for 0..world.holes |i| {
         let dx = spot_x(world, i) - x;
         let dz = spot_z(world, i) - z;
@@ -643,7 +579,6 @@ fn roll(world: &var World, k: i64) -> void {
     }
     vx = vx + ax * h;
     vz = vz + az * h;
-    // 転がり抵抗 (一定の分) で、平らな所ではいずれ止まる。
     let moving = math::hypot<f64>(vx, vz);
     let slow = rolling() * h;
     if moving <= slow {
@@ -655,7 +590,6 @@ fn roll(world: &var World, k: i64) -> void {
     }
     x = x + vx * h;
     z = z + vz * h;
-    // 壁で跳ね返る。
     let half_x = board_width() * world.scale / 2.0 - ball_radius();
     let half_z = board_depth() * world.scale / 2.0 - ball_radius();
     if x > half_x {
@@ -678,7 +612,6 @@ fn roll(world: &var World, k: i64) -> void {
     world.vz[k] = vz;
 }
 
-// 転がっている玉どうしが重なったら離し、ぶつかる向きの速さを跳ね返す (同じ重さ)。番号の小さい組から順に。
 fn collide(world: &var World) -> void {
     let reach = 2.0 * ball_radius();
     for 0..ball_slots() |i| {
@@ -723,8 +656,6 @@ fn collide(world: &var World) -> void {
     }
 }
 
-// 遅い玉の中心が穴の上に来たら落ち、穴の倍率の数だけ玉を足す (入った穴の番号を返す)。撃ってから長く入らなければ
-// 時間切れで消え、値はチャージに戻る (-2)。どちらでも無ければ -1。
 fn fall(world: &var World, k: i64) -> i64 {
     let now = math::hypot<f64>(world.vx[k], world.vz[k]);
     for 0..world.holes |i| {
@@ -756,8 +687,6 @@ fn fall(world: &var World, k: i64) -> i64 {
     return -1;
 }
 
-// 値 v の玉が ×n の穴に入った: 値 v の玉を n 球、続けて撃つ玉に足す (待たせておけない分と、上限に届いて端になった分は
-// チャージへ)。持っている玉が上限を超える分は捨てる。玉はもう落ちているので、持っている玉には数えない。
 fn gain(world: &var World, v: i64, n: i64) -> void {
     var room = math::max<i64>(0, charge_max() - holdings(world));
     for 0..n |c| {
@@ -775,7 +704,6 @@ fn gain(world: &var World, v: i64, n: i64) -> void {
     }
 }
 
-// 盤面の指紋 (native・wasm・Luau で同じ盤面になったかを比べる)。位置と速さは mm と mm/s の整数で混ぜる。
 pub fn fingerprint(world: &World) -> i64 {
     var hash = 17;
     hash = mix(hash, world.tick);

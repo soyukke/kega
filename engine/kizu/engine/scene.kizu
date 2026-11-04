@@ -1,11 +1,3 @@
-// 3D の描画コマンド列。ロジックは「形」と「模型」を並べてカメラを決めるだけで、実際の描画は host が行う。
-// 形は Roblox の Part にそのまま写せるもの (中心、大きさ、向き、色、材質、形の種類、不透明度)。
-// 模型は、ゲームが host に渡す作り方で描く物 (細かい形や動きを持つ物)。ロジックは種類・位置・向き・色・bit・値と、
-// 模型ごとの印 (5 つの整数。意味は模型が決める) だけを渡す。
-// 向きは yaw (y 軸)、pitch (x 軸)、roll (z 軸) の順に回す (three.js の Euler "YXZ"、Roblox の CFrame.fromEulerAnglesYXZ と同じ)。
-// 長さは mm、角度は mrad、そのほかの小数は 1/1000 単位の整数で渡す (browser の境界は f64 を通せないため)。
-// 座標は x が左、y が上、z が前。
-
 pub struct Scene {
     pub count: i64,
     pub x: [1024]i32,
@@ -52,7 +44,6 @@ pub struct Scene {
     pub fov: i32,
 }
 
-// 形の材質。host はこれで質感を決める (Roblox の Material にそのまま写せる)。
 pub fn material_plain() -> i64 {
     return 0;
 }
@@ -65,18 +56,14 @@ pub fn material_glass() -> i64 {
     return 2;
 }
 
-// 自分で光る (影を受けず、明るい所はにじむ)。
 pub fn material_glow() -> i64 {
     return 3;
 }
 
-// ゲームが足す材質の k 番目 (0 から)。質感はゲームが host に渡す (Web は config.materials、Roblox は options.materials)。
 pub fn material_custom(k: i64) -> i64 {
     return 16 + k;
 }
 
-// 形の種類。ball は直径 w の球、cylinder は x 軸に沿った長さ w・直径 h の円柱、
-// ring は xz 平面に寝た輪 (外の直径 w、内の直径 d、厚さ h)。
 pub fn shape_block() -> i64 {
     return 0;
 }
@@ -93,7 +80,6 @@ pub fn shape_ring() -> i64 {
     return 3;
 }
 
-// 不透明度の最大 (alpha はこれに対する割合)。
 pub fn opaque() -> i64 {
     return 1000;
 }
@@ -146,7 +132,6 @@ pub fn new_scene() -> Scene {
     };
 }
 
-// 描き直す前に空にする (配列はそのまま使い回す)。
 pub fn clear_scene(scene: &var Scene) -> void {
     scene.count = 0;
     scene.models = 0;
@@ -154,12 +139,10 @@ pub fn clear_scene(scene: &var Scene) -> void {
     scene.lights = 0;
 }
 
-// m を mm の整数に。
 pub fn mm(meters: f64) -> i32 {
     return cast<i32>(meters * 1000.0);
 }
 
-// 形を 1 つ足す (位置・大きさは m、向きは rad、alpha は 0..1)。容量を超えたら index の範囲検査で止まる。黙って捨てない。
 pub fn add_shape(scene: &var Scene, x: f64, y: f64, z: f64, w: f64, h: f64, d: f64, yaw: f64, pitch: f64, roll: f64, color: i64, material: i64, shape: i64, alpha: f64) -> void {
     let i = scene.count;
     scene.x[i] = mm(x);
@@ -178,8 +161,6 @@ pub fn add_shape(scene: &var Scene, x: f64, y: f64, z: f64, w: f64, h: f64, d: f
     scene.count = i + 1;
 }
 
-// 模型を 1 つ足す (位置は m、向きは rad)。id はフレームをまたいで同じ物に同じ番号 (host が模型を使い回す)。
-// kind・bits・value の意味はゲームの模型が決める。容量を超えたら index の範囲検査で止まる。
 pub fn add_model(scene: &var Scene, id: i64, kind: i64, x: f64, y: f64, z: f64, yaw: f64, pitch: f64, roll: f64, color: i64, bits: i64, value: i64) -> void {
     let i = scene.models;
     scene.mid[i] = cast<i32>(id);
@@ -196,7 +177,6 @@ pub fn add_model(scene: &var Scene, id: i64, kind: i64, x: f64, y: f64, z: f64, 
     scene.models = i + 1;
 }
 
-// 模型 id に印を 1 つ足す (5 つの小数は 1/1000 単位の整数にして渡す。意味は模型が決める)。
 pub fn add_mark(scene: &var Scene, id: i64, a: f64, b: f64, c: f64, d: f64, e: f64) -> void {
     let i = scene.marks;
     scene.kid[i] = cast<i32>(id);
@@ -208,7 +188,6 @@ pub fn add_mark(scene: &var Scene, id: i64, a: f64, b: f64, c: f64, d: f64, e: f
     scene.marks = i + 1;
 }
 
-// 点の明かりを 1 つ足す (power は 0..1、強い光で 1。range は m)。4 つを超えた分は捨てる。
 pub fn add_light(scene: &var Scene, x: f64, y: f64, z: f64, color: i64, power: f64, range: f64) -> void {
     let i = scene.lights;
     if i >= 4 {
@@ -227,7 +206,6 @@ fn mix(hash: i64, value: i64) -> i64 {
     return (hash * 31 + value) % 1000000007;
 }
 
-// 描画コマンド列の指紋 (形・模型・印・明かり・カメラの全部の数を混ぜる)。描画をターゲットの間で比べる時に使う。
 pub fn scene_fingerprint(scene: &Scene) -> i64 {
     var hash = 23;
     hash = mix(hash, scene.count);
