@@ -2,11 +2,15 @@
 """states.json から Quint の仕様を作って確かめる (./kega verify の spec の段)。
 
   python3 tools/quint.py check <ゲーム>
+  python3 tools/quint.py trace <ゲーム> <headless>
 
 仕様は build/<ゲーム>-spec/<ゲーム>_states.qnt に作る。1 歩で 1 つの機械が移り、子の機械は親が親の状態の間だけ移る。親を持たない機械が
 子を持つ状態へ入ると (新しい回)、子孫は reset (省くと initial) に戻る。確かめること:
   - 宣言: 移れない状態が ends に無いか、どの状態からも ends へ行けるか (ends のある機械だけ)。機械ごとのグラフで調べる
   - Quint: 型検査と、ランダムな実行で全部の状態へ入れるか、行き止まりに着かないか
+
+trace は実際の状態の列を仕様で 1 歩ずつ確かめる。列は headless の `states` (states.json の runs。自動の遊び手) と `trace <固定リプレイの引数>` の
+set・step の行で、仕様の observed・restarted で歩く。固定リプレイは、最後の指紋がリプレイの出力に無ければ別の流れを確かめているので落とす。
 
 Quint は npx で QUINT_VERSION を使う。取れなければ Quint の分だけ飛ばす。
 """
@@ -19,6 +23,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 QUINT_VERSION = "0.33.0"
+TRACE_CHUNK = 40
 
 
 def load(game):
@@ -90,6 +95,29 @@ def move_action(machines, name):
     return lines
 
 
+def observe_actions(machines):
+    params = ", ".join(f"{name}_after: str" for name in machines)
+    assign = [f"    {var(name)}' = {name}_after," for name in machines]
+    out = ["", f"  action at({params}): bool = all {{", *assign, "  }"]
+    out += [f"  action begin({params}): bool = all {{"]
+    out += [f"    Set({quoted(spec['initial'])}).contains({name}_after)," for name, spec in machines.items()]
+    out += [*assign, "  }"]
+    for action, inside in (("observed", True), ("restarted", False)):
+        out.append(f"  action {action}({params}): bool = all {{")
+        for name, spec in machines.items():
+            if "parent" in spec and not inside:
+                continue
+            terms = scope(machines, name, var, lambda m: f"{m}_after")
+            held = f"{var(name)} == {name}_after"
+            allowed = f"{var(name)}_moves.contains(({var(name)}, {name}_after))"
+            if terms:
+                out.append(f"    {held} or not({' and '.join(terms)}) or {allowed},")
+            else:
+                out.append(f"    {held} or {allowed},")
+        out += [*assign, "  }"]
+    return out
+
+
 def generate(game):
     machines = load(game)
     out = [f"module {module_name(game)} {{", f"  // GENERATED: tools/quint.py from games/{game}/states.json", ""]
@@ -110,6 +138,7 @@ def generate(game):
     for name, spec in machines.items():
         for state in states_of(spec):
             out.append(f'  val reached_{name}__{state} = {var(name)} == "{state}"')
+    out += observe_actions(machines)
     dead = [f"({var(name)}_ends.contains({var(name)}) or {var(name)}_moves.exists(m => m._1 == {var(name)}))" for name in machines]
     out += ["", "  val no_dead_end = and {"]
     out += [f"    {term}," for term in dead]
@@ -188,10 +217,92 @@ def check(game):
     return not bad
 
 
+def read_trace(lines, machines):
+    """(回, 種類, tick, 全部の機械の状態) の列を回ごとに返す。"""
+    runs, now, pending = {}, {}, {}
+    for line in lines:
+        parts = line.split(" ")
+        if parts[0] == "set" and len(parts) == 3:
+            pending[parts[1]] = parts[2]
+        elif parts[0] == "step" and len(parts) == 4:
+            now = {**now, **pending}
+            pending = {}
+            runs.setdefault(parts[1], []).append((parts[2], parts[3], [now[name] for name in machines]))
+    return runs
+
+
+def trace_tests(prefix, steps):
+    tests = []
+    for start in range(0, len(steps), TRACE_CHUNK):
+        chunk = steps[start:start + TRACE_CHUNK]
+        calls = []
+        if start > 0:
+            calls.append(("at", steps[start - 1][2]))
+        for kind, _, values in chunk:
+            calls.append(({"begin": "begin", "watch": "observed", "restart": "restarted"}[kind], values))
+        body = ".then(".join(f"{action}({quoted(values)})" for action, values in calls) + ")" * (len(calls) - 1)
+        name = f"{prefix}_{start}"
+        tests.append((name, f"run {name} = {body}", chunk[0][1], chunk[-1][1]))
+    return tests
+
+
+def trace(game, headless):
+    if not quint_ready():
+        print("trace: Quint が取れないので飛ばす")
+        return True
+    machines = load(game)
+    config = json.loads((ROOT / "games" / game / "states.json").read_text())
+    path = generate(game)
+    bad = []
+    tests = {}
+    source = {}
+    done = subprocess.run([headless, *config["runs"]], capture_output=True, text=True, check=True)
+    lines = done.stdout.splitlines()
+    inputs = {lines[i].split(" ")[1]: lines[i + 1] for i, line in enumerate(lines[:-1]) if line.startswith("run ")}
+    for run, steps in read_trace(lines, machines).items():
+        for name, text, first, last in trace_tests(f"bot_{run}", steps):
+            tests[name] = text
+            source[name] = f"自動の遊び手の回 {run}、tick {first}..{last}、入力列 {inputs.get(run, '?')[:200]}"
+    replays = sorted((ROOT / "games" / game / "replays").glob("*.json"))
+    for number, replay_path in enumerate(replays):
+        replay = json.loads(replay_path.read_text())
+        done = subprocess.run([headless, "trace", *replay["args"]], capture_output=True, text=True, check=True)
+        lines = done.stdout.splitlines()
+        if lines[-1] not in " ".join(replay["expect"]).split(" "):
+            bad.append(f"replays/{replay_path.name}: トレースの指紋 {lines[-1]} がリプレイの出力に無い")
+        for run, steps in read_trace(lines, machines).items():
+            for name, text, first, last in trace_tests(f"replay_{number}", steps):
+                tests[name] = text
+                source[name] = f"replays/{replay_path.name}、tick {first}..{last}"
+    module = module_name(game)
+    out = [f"module {module}_trace {{", f'  import {module}.* from "./{module}"', ""]
+    out += [f"  {text}" for text in tests.values()]
+    out += ["}", ""]
+    trace_path = path.parent / f"{module}_trace.qnt"
+    trace_path.write_text("\n".join(out))
+    done = quint("test", str(trace_path), "--backend", "typescript", "--max-samples", "1", "--seed", "0x1", "--match", "^(bot|replay)_")
+    output = done.stdout + done.stderr
+    passed = re.search(r"(\d+) passing", output)
+    if done.returncode == 0 and (passed is None or int(passed.group(1)) != len(tests)):
+        bad.append(f"区間 {len(tests)} 個のうち quint test が流したのは {passed.group(1) if passed else 0} 個")
+    if done.returncode != 0:
+        failed = sorted(set(re.findall(r"^\s+\d+\) (\w+):", output, re.M)))
+        if not failed:
+            bad.append(f"quint test が落ちた: {output.strip()[-400:]}")
+        for name in failed:
+            bad.append(f"仕様に合わない: {source.get(name, name)}")
+    for line in bad:
+        print(f"games/{game}: {line}")
+    print(f"trace: {len(tests)} 区間、{len(bad)} 件")
+    return not bad
+
+
 def main():
-    if len(sys.argv) != 3 or sys.argv[1] != "check":
-        sys.exit(__doc__)
-    sys.exit(0 if check(sys.argv[2]) else 1)
+    if len(sys.argv) == 3 and sys.argv[1] == "check":
+        sys.exit(0 if check(sys.argv[2]) else 1)
+    if len(sys.argv) == 4 and sys.argv[1] == "trace":
+        sys.exit(0 if trace(sys.argv[2], sys.argv[3]) else 1)
+    sys.exit(__doc__)
 
 
 main()

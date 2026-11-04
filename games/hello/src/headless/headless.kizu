@@ -78,6 +78,10 @@ pub fn run() -> !void {
         }
         return;
     }
+    if std::mem::equal_bytes(first, "trace") {
+        trace(try std::process::arg(1));
+        return;
+    }
     if std::mem::equal_bytes(first, "states") {
         var runs = 6;
         if std::process::arg_count() > 1 {
@@ -219,7 +223,7 @@ fn watch(s: &var engine::States, app: &game::App, ch: i64) -> void {
 }
 
 // 回ごとに種の違う乱数で矢印を打ち (入院するか 200 手まで)、最後にリプレイを見る。
-fn states(runs: i64) -> void {
+fn new_machines() -> engine::States {
     var s = engine::new_states(state_names);
     let phase = engine::states_machine(&var s, "phase", "画面");
     engine::states_state(&var s, phase, game::phase_play(), "遊んでいる");
@@ -229,6 +233,30 @@ fn states(runs: i64) -> void {
     engine::states_state(&var s, body, 1, "怪我をした");
     engine::states_state(&var s, body, 2, "入院した");
     engine::states_parent(&var s, body, phase, game::phase_play(), true);
+    return s;
+}
+
+fn trace(inputs: []u8) -> void {
+    var s = new_machines();
+    var app = game::new_app(false);
+    engine::states_begin(&var s, 0);
+    watch(&var s, &app, 0);
+    let letters = "LURD";
+    for 0..std::mem::len(inputs) |i| {
+        for 0..4 |k| {
+            if letters[k] == inputs[i] {
+                game::app_event(&var app, engine::event_key(), engine::key_left() + k, 0, 0);
+                watch(&var s, &app, cast<i64>(letters[k]));
+            }
+        }
+        game::app_frame(&var app, 16667);
+        watch(&var s, &app, 0);
+    }
+    print(game::fingerprint(&app.world));
+}
+
+fn states(runs: i64) -> void {
+    var s = new_machines();
     let letters = "LURD";
     for 0..runs |run| {
         var app = game::new_app(false);

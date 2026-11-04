@@ -190,6 +190,7 @@ pub fn states_shot_delay(s: &States, ticks: i64) -> void {
 // 今の状態を前と比べ、変わった機械の move の行を出す。ch は今打った文字 (0 なら時間で変わった)、tick は回の中の時刻
 // (その画面を撮れる tick。撮れない画面なら -1)。
 pub fn states_watch(s: &var States, now: &StatesNow, ch: i64, tick: i64) -> void {
+    say_trace(s, now, "watch", tick);
     if s.fresh {
         say_starts(s, now, tick);
     } else {
@@ -209,6 +210,7 @@ pub fn states_watch(s: &var States, now: &StatesNow, ch: i64, tick: i64) -> void
 // states_watch と同じだが、盤面を作り直した時 (新しい回・リプレイの始め) に呼ぶ。親を持たない機械の変化だけ出し、
 // 子の機械は今の値を覚えるだけ (作り直しで戻った値を、遊びの移り変わりとして数えない)。
 pub fn states_restart(s: &var States, now: &StatesNow, ch: i64, tick: i64) -> void {
+    say_trace(s, now, "restart", tick);
     if s.fresh {
         say_starts(s, now, tick);
     } else {
@@ -225,6 +227,39 @@ pub fn states_restart(s: &var States, now: &StatesNow, ch: i64, tick: i64) -> vo
     s.fresh = false;
     for 0..s.count |k| {
         s.before[k] = now.value[k];
+    }
+}
+
+fn say_trace(s: &States, now: &StatesNow, kind: []u8, tick: i64) -> void {
+    if s.quiet {
+        return;
+    }
+    let names = s.names;
+    var changed = s.fresh;
+    for 0..s.count |k| {
+        if s.fresh or now.value[k] != s.before[k] {
+            changed = true;
+            var line = viewer_line();
+            line_text(&var line, "set ");
+            put_id(s, &var line, k);
+            line_text(&var line, " ");
+            line_text(&var line, names(k, now.value[k]));
+            say_line(&line);
+        }
+    }
+    if changed {
+        var line = viewer_line();
+        line_text(&var line, "step ");
+        line_int(&var line, s.run);
+        line_text(&var line, " ");
+        if s.fresh {
+            line_text(&var line, "begin");
+        } else {
+            line_text(&var line, kind);
+        }
+        line_text(&var line, " ");
+        line_int(&var line, tick);
+        say_line(&line);
     }
 }
 
