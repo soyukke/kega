@@ -4,6 +4,9 @@
   python3 tools/verify.py rules <ゲーム> <kizu>
   python3 tools/verify.py budgets <ゲーム> <headless>
   python3 tools/verify.py states <ゲーム> <headless>  遊び手の結果を games/<ゲーム>/states.json と比べる
+  python3 tools/verify.py replays <ゲーム> <headless>  固定リプレイ (games/<ゲーム>/replays/*.json) の出力を比べる
+  python3 tools/verify.py record <ゲーム> <headless> <名前> <なぜ> <引数...>  固定リプレイを足す (引数は headless に渡す物)
+  python3 tools/verify.py update-replays <ゲーム> <headless>  意図して動きを変えた時に、全部の expect を今の出力にする (差分を見て commit する)
   python3 tools/verify.py ratchet <ゲーム>          comments の上限を今の行数まで下げる (上げない)
 
 ルールは 1 つの JSON で、kind ごとに次を書く。どれも id・message (直し方) と、root (kega か game)・files・exclude (glob) を持つ。
@@ -298,13 +301,63 @@ def states(game, headless):
     return not bad
 
 
+def replay_files(game):
+    return sorted((ROOT / "games" / game / "replays").glob("*.json"))
+
+
+def replay_output(headless, replay):
+    done = subprocess.run([headless, *replay["args"]], capture_output=True, text=True, timeout=120)
+    return done.stdout.splitlines()
+
+
+def replays(game, headless):
+    bad = 0
+    files = replay_files(game)
+    for path in files:
+        replay = json.loads(path.read_text())
+        output = replay_output(headless, replay)
+        if output == replay["expect"]:
+            continue
+        bad += 1
+        at = next((i for i, (a, b) in enumerate(zip(replay["expect"], output)) if a != b), min(len(output), len(replay["expect"])))
+        want = replay["expect"][at] if at < len(replay["expect"]) else "(終わり)"
+        got = output[at] if at < len(output) else "(終わり)"
+        print(f"games/{game}/replays/{path.name}: {at + 1} 行目が {want[:60]} のはずが {got[:60]} ({replay['why']})")
+    if bad:
+        print(f"同じ入力から違う結果になった。直すか、意図した変更なら python3 tools/verify.py update-replays {game} {headless} で更新して差分を確かめる")
+    print(f"replays: {len(files)} 本、{bad} 件")
+    return bad == 0
+
+
+def record(game, headless, name, why, args):
+    directory = ROOT / "games" / game / "replays"
+    directory.mkdir(exist_ok=True)
+    replay = {"why": why, "args": args}
+    replay["expect"] = replay_output(headless, replay)
+    write_json(directory / f"{name}.json", replay)
+    print(f"{name}: {len(replay['expect'])} 行")
+
+
+def update_replays(game, headless):
+    for path in replay_files(game):
+        replay = json.loads(path.read_text())
+        replay["expect"] = replay_output(headless, replay)
+        write_json(path, replay)
+
+
 def main():
+    if len(sys.argv) >= 6 and sys.argv[1] == "record":
+        record(sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5], sys.argv[6:])
+        return
+    if len(sys.argv) == 4 and sys.argv[1] == "update-replays":
+        update_replays(sys.argv[2], sys.argv[3])
+        return
     if len(sys.argv) == 3 and sys.argv[1] == "ratchet":
         ratchet(sys.argv[2])
         return
-    if len(sys.argv) != 4 or sys.argv[1] not in ("rules", "budgets", "states"):
+    if len(sys.argv) != 4 or sys.argv[1] not in ("rules", "budgets", "states", "replays"):
         sys.exit(__doc__)
-    done = {"rules": rules, "budgets": budgets, "states": states}[sys.argv[1]](sys.argv[2], sys.argv[3])
+    done = {"rules": rules, "budgets": budgets, "states": states, "replays": replays}[sys.argv[1]](sys.argv[2], sys.argv[3])
     sys.exit(0 if done else 1)
 
 
