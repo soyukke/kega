@@ -3,6 +3,7 @@
 
   python3 tools/quint.py check <ゲーム>
   python3 tools/quint.py trace <ゲーム> <headless>
+  python3 tools/quint.py mbt <ゲーム> <headless>
 
 仕様は build/<ゲーム>-spec/<ゲーム>_states.qnt に作る。1 歩で 1 つの機械が移り、子の機械は親が親の状態の間だけ移る。親を持たない機械が
 子を持つ状態へ入ると (新しい回)、子孫は reset (省くと initial) に戻る。確かめること:
@@ -11,6 +12,13 @@
 
 trace は実際の状態の列を仕様で 1 歩ずつ確かめる。列は headless の `states` (states.json の runs。自動の遊び手) と `trace <固定リプレイの引数>` の
 set・step の行で、仕様の observed・restarted で歩く。固定リプレイは、最後の指紋がリプレイの出力に無ければ別の流れを確かめているので落とす。
+
+mbt は自動の遊び手と固定リプレイが通らない遷移を確かめる。対応は games/<ゲーム>/mbt.json に書く:
+  walks      {machine, start, moves}。Quint が機械の遷移の列を作り、moves (遷移 "前>後" -> 入力) で headless の `trace` に流して、機械の状態の列が仕様どおりかを比べる。
+             start があれば `trace from <start>:<入力,...>`、無ければ `trace app <台本;...>`
+  scenarios  {name, args}。`trace <args>` を流す (その遷移を起こす開始点と入力)
+  skip       {"機械:前>後": 理由}。今は流さない遷移
+どれも通った遷移を数え、どこにも通らない遷移で落ちる。流した列はトレース検証と同じに仕様で確かめる。
 
 Quint は npx で QUINT_VERSION を使う。取れなければ Quint の分だけ飛ばす。
 """
@@ -132,6 +140,12 @@ def generate(game):
     out += ["  }", ""]
     for name in machines:
         out += move_action(machines, name)
+    for name in machines:
+        out.append(f"  action walk_{name} = all {{")
+        out.append(f"    {var(name)}_moves.exists(m => m._1 == {var(name)}),")
+        out.append(f"    nondet m = {var(name)}_moves.filter(m => m._1 == {var(name)}).oneOf() {var(name)}' = m._2,")
+        out += [f"    {var(other)}' = {var(other)}," for other in machines if other != name]
+        out.append("  }")
     out += ["", "  action step = any {"]
     out += [f"    move_{name}," for name in machines]
     out += ["  }", ""]
@@ -297,7 +311,131 @@ def trace(game, headless):
     return not bad
 
 
+def transitions(lines, machines):
+    seen = set()
+    now = {}
+    pending = {}
+    for line in lines:
+        parts = line.split(" ")
+        if parts[0] == "move" and len(parts) >= 7:
+            seen.add((parts[2], parts[3], parts[4]))
+        elif parts[0] == "set" and len(parts) == 3:
+            pending[parts[1]] = parts[2]
+        elif parts[0] == "step" and len(parts) == 4:
+            if parts[2] == "begin":
+                now = {}
+            seen |= {(name, now[name], value) for name, value in pending.items() if name in now and now[name] != value}
+            now = {**now, **pending}
+            pending = {}
+    return seen
+
+
+def state_column(lines, machine):
+    column = []
+    for line in lines:
+        parts = line.split(" ")
+        if parts[:2] == ["set", machine] and len(parts) == 3:
+            column.append(parts[2])
+    return column
+
+
+def walk_of(path, game, machine, seed, steps):
+    out = path.parent / f"walk_{machine}_{seed}.itf.json"
+    done = quint("run", str(path), "--backend", "typescript", "--seed", hex(seed), "--max-samples", "1", "--max-steps", str(steps), "--step", f"walk_{machine}", "--mbt", f"--out-itf={out}")
+    if not out.exists():
+        raise RuntimeError(f"quint run が walk を作らなかった: {(done.stdout + done.stderr).strip()[-300:]}")
+    return [state[var(machine)] for state in json.loads(out.read_text())["states"]]
+
+
+def run_walk(headless, walk, column):
+    fragments = [walk["moves"][f"{a}>{b}"] for a, b in zip(column, column[1:])]
+    if "start" in walk:
+        args = ["from", f"{walk['start']}:{','.join(fragments)}"]
+    else:
+        args = ["app", ";".join(fragments)]
+    done = subprocess.run([headless, "trace", *args], capture_output=True, text=True, check=True)
+    return args, done.stdout.splitlines()
+
+
+def mbt(game, headless):
+    if not quint_ready():
+        print("mbt: Quint が取れないので飛ばす")
+        return True
+    machines = load(game)
+    config = json.loads((ROOT / "games" / game / "states.json").read_text())
+    plan_path = ROOT / "games" / game / "mbt.json"
+    plan = json.loads(plan_path.read_text()) if plan_path.exists() else {}
+    path = generate(game)
+    bad = []
+    done = subprocess.run([headless, *config["runs"]], capture_output=True, text=True, check=True)
+    covered = transitions(done.stdout.splitlines(), machines)
+    for replay_path in sorted((ROOT / "games" / game / "replays").glob("*.json")):
+        replay = json.loads(replay_path.read_text())
+        done = subprocess.run([headless, "trace", *replay["args"]], capture_output=True, text=True, check=True)
+        covered |= transitions(done.stdout.splitlines(), machines)
+    by_bot = set(covered)
+    tests = {}
+    source = {}
+
+    def add_tests(prefix, lines, about):
+        for run, steps in read_trace(lines, machines).items():
+            for name, text, first, last in trace_tests(prefix, steps):
+                tests[name] = text
+                source[name] = f"{about}、tick {first}..{last}"
+
+    for number, walk in enumerate(plan.get("walks", [])):
+        machine = walk["machine"]
+        for seed in range(1, walk.get("traces", 1) + 1):
+            column = walk_of(path, game, machine, seed, walk.get("steps", 30))
+            args, lines = run_walk(headless, walk, column)
+            got = state_column(lines, machine)
+            want = [column[0]] + [b for a, b in zip(column, column[1:]) if a != b]
+            if got != want:
+                at = next((i for i, (a, b) in enumerate(zip(want, got)) if a != b), min(len(want), len(got)))
+                bad.append(f"walk {machine}: {at + 1} 個目の状態が {want[at] if at < len(want) else '(終わり)'} のはずが {got[at] if at < len(got) else '(終わり)'}。{' '.join(args)[:300]}")
+            covered |= transitions(lines, machines)
+            add_tests(f"drive_walk_{number}_{seed}", lines, f"walk {machine}")
+    for number, scenario in enumerate(plan.get("scenarios", [])):
+        done = subprocess.run([headless, "trace", *scenario["args"]], capture_output=True, text=True, check=True)
+        lines = done.stdout.splitlines()
+        new = transitions(lines, machines) - covered
+        if not new:
+            bad.append(f"scenario {scenario['name']}: 新しく通る遷移が無い")
+        covered |= new
+        add_tests(f"drive_scenario_{number}", lines, f"scenario {scenario['name']}")
+    declared = {(name, a, b) for name, spec in machines.items() for a, tos in spec["moves"].items() for b in tos}
+    skip = plan.get("skip", {})
+    for name, a, b in sorted(declared - covered):
+        if f"{name}:{a}>{b}" not in skip:
+            bad.append(f"{name}: {a}>{b} がどこにも通らない。mbt.json に対応を足すか、skip に理由を書く")
+    for key in sorted(skip):
+        name, move = key.split(":")
+        a, b = move.split(">")
+        if (name, a, b) in covered:
+            bad.append(f"{key} は通るようになったので skip から消す")
+        elif (name, a, b) not in declared:
+            bad.append(f"{key} は states.json に無い")
+    if tests:
+        module = module_name(game)
+        out = [f"module {module}_mbt {{", f'  import {module}.* from "./{module}"', ""]
+        out += [f"  {text}" for text in tests.values()]
+        out += ["}", ""]
+        mbt_path = path.parent / f"{module}_mbt.qnt"
+        mbt_path.write_text("\n".join(out))
+        done = quint("test", str(mbt_path), "--backend", "typescript", "--max-samples", "1", "--seed", "0x1", "--match", "^drive_")
+        output = done.stdout + done.stderr
+        if done.returncode != 0:
+            failed = sorted(set(re.findall(r"^\s+\d+\) (\w+):", output, re.M)))
+            bad += [f"仕様に合わない: {source.get(name, name)}" for name in failed] or [f"quint test が落ちた: {output.strip()[-400:]}"]
+    for line in bad:
+        print(f"games/{game}/mbt.json: {line}")
+    print(f"mbt: 遷移 {len(declared)} 本 (遊び手とリプレイ {len(by_bot & declared)}、walk と scenario で足した {len((covered - by_bot) & declared)}、skip {len(skip)})、{len(bad)} 件")
+    return not bad
+
+
 def main():
+    if len(sys.argv) == 4 and sys.argv[1] == "mbt":
+        sys.exit(0 if mbt(sys.argv[2], sys.argv[3]) else 1)
     if len(sys.argv) == 3 and sys.argv[1] == "check":
         sys.exit(0 if check(sys.argv[2]) else 1)
     if len(sys.argv) == 4 and sys.argv[1] == "trace":

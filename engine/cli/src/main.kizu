@@ -31,7 +31,7 @@ fn usage() -> void {
     print("  play <ゲーム> <記録> [動き...]      止めた画面を見ながら遊ぶ (AI 用。new・type・gap・wait・button・shot・text。engine の mac_play.kizu)");
     print("  serve <ゲーム>                       Web 版を http://localhost:<kega.json の port> で配信する");
     print("  test <ゲーム>                        kega.json の tests を全部回す (native・wasm・Luau を作ってから)");
-    print("  verify <ゲーム>                      固定した版・ルール・test・予算・状態の遷移・固定リプレイ・仕様・トレースを全部確かめる (engine/rules と games/<ゲーム>/rules、games/<ゲーム>/verify.json・states.json)");
+    print("  verify <ゲーム>                      固定した版・ルール・test・予算・状態の遷移・固定リプレイ・仕様・トレース・MBT を全部確かめる (engine/rules と games/<ゲーム>/rules、games/<ゲーム>/verify.json・states.json)");
     print("  lint <ゲーム>                        Roblox の host を luau-lsp で検査する (LUAU_LSP に luau-lsp の dir)");
     print("  video <ゲーム> <面> <入力列> <出力.mp4>  入力列からプレイ動画を作る");
     print("  states <ゲーム> [回数] [間]           状態の移り変わりを自動の遊び手で集め、図と画面の頁 (build/<ゲーム>-states/index.html) にする");
@@ -649,6 +649,12 @@ fn verify(allocator: Allocator, game: &Game) -> !bool {
     try traced.word(allocator, name);
     try traced.word(allocator, headless);
     let traced_passed = tests and (try traced.run(io));
+    var driven = new_shell(allocator);
+    defer driven.deinit(allocator);
+    try driven.raw(allocator, "python3 tools/quint.py mbt");
+    try driven.word(allocator, name);
+    try driven.word(allocator, headless);
+    let driven_passed = tests and (try driven.run(io));
     say_step(version, "verify: version ok", "verify: version FAIL");
     say_step(rules_passed, "verify: rules ok", "verify: rules FAIL");
     say_step(tests, "verify: test ok", "verify: test FAIL");
@@ -657,7 +663,8 @@ fn verify(allocator: Allocator, game: &Game) -> !bool {
     say_step(replays_passed, "verify: replays ok", "verify: replays FAIL");
     say_step(spec_passed, "verify: spec ok", "verify: spec FAIL");
     say_step(traced_passed, "verify: trace ok", "verify: trace FAIL");
-    return version and rules_passed and tests and budgets_passed and states_passed and replays_passed and spec_passed and traced_passed;
+    say_step(driven_passed, "verify: mbt ok", "verify: mbt FAIL");
+    return version and rules_passed and tests and budgets_passed and states_passed and replays_passed and spec_passed and traced_passed and driven_passed;
 }
 
 fn say_step(passed: bool, ok: []u8, failed: []u8) -> void {
