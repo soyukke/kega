@@ -13,6 +13,7 @@
   pattern    pattern (正規表現) がコードの行に出たら落とす (コメントと文字列は見ない)。bad と good (落ちる例と通る例) も書き、毎回確かめる
   fmt        kizu fmt で変わるファイルを落とす。exclude に書いたファイルが整ったら、exclude から消すよう落とす
   generated  command (game の dir で流す) を流して outputs が変わったら落とし、元に戻す
+  ir-reach   kizu ir の呼び出しをたどり、prefix の関数 (<game> はパッケージ名) から pattern の行を持つ関数へ届いたら経路つきで落とす。main から届く関数だけ見える。関数の値を通した呼び出しはたどらない
   comments   allow の印で始まらないコメントの行数を、ファイルごとの limits (無ければ 0) と比べる。超えても下回っても落とす。
              先頭の行の GENERATED: は数えない。bad と good (コメントの例) も書き、毎回確かめる
 states.json は runs (headless に渡す引数) と machines で、機械ごとに initial (回の始め)・moves (状態 -> 移れる状態。全部の状態を書く)・ends (終わりの状態)・
@@ -108,6 +109,39 @@ def check_generated(rule, game, say):
             say(rule["id"], rule["message"], path)
 
 
+def check_ir_reach(rule, game, kizu, say):
+    package = re.sub(r"\W", "_", game)
+    prefix = rule["prefix"].replace("<game>", package)
+    done = subprocess.run([kizu, "ir", str(ROOT / "games" / game)], capture_output=True, text=True)
+    if done.returncode != 0:
+        say(rule["id"], f"kizu ir が失敗: {done.stderr.strip()[-200:]}")
+        return
+    calls, marked, current = {}, set(), None
+    for line in done.stdout.splitlines():
+        head = re.match(r"fn (\S+?)\(", line)
+        if head:
+            current = head.group(1)
+            calls[current] = set()
+        if current:
+            calls[current] |= set(re.findall(r"call\.([\w:.]+)", line))
+            if re.search(rule["pattern"], line):
+                marked.add(current)
+    roots = [name for name in calls if name.startswith(prefix)]
+    if not roots:
+        say(rule["id"], f"{prefix} の関数が無い")
+    for root in roots:
+        seen, stack = {root}, [[root]]
+        while stack:
+            path = stack.pop()
+            if path[-1] in marked:
+                say(rule["id"], f"{' -> '.join(path)}。{rule['message']}")
+                break
+            for callee in calls.get(path[-1], ()):
+                if callee not in seen:
+                    seen.add(callee)
+                    stack.append(path + [callee])
+
+
 def is_plain_comment(rule, line, number=2):
     comment = split_comment(line)[1]
     if comment is None or comment.startswith(tuple(rule["allow"])):
@@ -197,6 +231,8 @@ def rules(game, kizu):
             check_fmt(rule, game, excluded, kizu, say)
         elif kind == "generated":
             check_generated(rule, game, say)
+        elif kind == "ir-reach":
+            check_ir_reach(rule, game, kizu, say)
         elif kind == "comments":
             limits = {**rule.get("limits", {}), **game_limits.get(rule["id"], {})}
             check_comments(rule, game, excluded, limits, say)
