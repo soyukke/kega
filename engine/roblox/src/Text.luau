@@ -6,6 +6,7 @@ local Text = {}
 
 export type Table = { [string]: string }
 export type ById = { [number]: string }
+export type Overrides = { [string]: { ja: string, en: string } }
 
 -- プレイヤーの言語 ("ja" か "en")。Roblox に設定している言語が日本語なら日本語、それ以外は英語。
 -- 確かめ用に ReplicatedStorage の属性 Language ("ja" / "en") があれば、そちらを使う。
@@ -25,15 +26,20 @@ function Text.language(): string
 end
 
 -- lang ("ja" / "en") の、番号から引く表と key から引く表 (key が空の番号は使っていない)。
-function Text.load(logic: any, lang: string): (ById, Table)
+-- overrides は Roblox だけ言い方を変える文言 ({ [key] = { ja = 日本語, en = 英語 } })。表に無い key は間違いなので止める。
+function Text.load(logic: any, lang: string, overrides: Overrides?): (ById, Table)
 	local byId, byKey = {}, {}
 	for id = 0, logic.text_count() - 1 do
 		local entry = logic.text_entry(id)
 		if entry.key ~= "" then
-			local value = if lang == "ja" then entry.ja else entry.en
+			local chosen = if overrides and overrides[entry.key] then overrides[entry.key] else entry
+			local value = if lang == "ja" then chosen.ja else chosen.en
 			byId[id] = value
 			byKey[entry.key] = value
 		end
+	end
+	for key in overrides or {} do
+		assert(byKey[key] ~= nil, "options.texts: no such text: " .. key)
 	end
 	return byId, byKey
 end

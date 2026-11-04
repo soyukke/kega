@@ -8,6 +8,7 @@
 --   options.avatar: true なら App にアバターを飛ばす host だと伝える
 --   options.models: 模型 (scene.kizu の add_model) を描くモジュール。models.new(root) が返す物の :show(scene) を毎フレーム呼ぶ
 --   options.materials: ゲームが足す材質 ({ [番号] = { material = Enum.Material, glass = boolean?, top = boolean? } }。Stage.luau)
+--   options.texts: Roblox だけ言い方を変える文言 ({ [key] = { ja = 日本語, en = 英語 } })
 --   options.font: 画面の文字の書体 (Font。無ければ GothamBlack。Roblox は用意された書体からしか選べない)
 --   options.onNote(kind, a, b, c, host): ゲームの知らせ (1000 より小さい番号)
 --   options.beforeFrame(send, host): フレームを進める前 (アバターの位置を event_body で渡す)
@@ -149,7 +150,7 @@ function Host.run(logic: any, options: { [string]: any })
 	gui.Parent = player:WaitForChild("PlayerGui")
 
 	local lang = Text.language()
-	local byId, byKey = Text.load(logic, lang)
+	local byId, byKey = Text.load(logic, lang, options.texts)
 	local sounds, songs = {}, {}
 	for id = 0, logic.sound_count() - 1 do
 		sounds[id] = logic.sound_name(id)
