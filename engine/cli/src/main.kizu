@@ -762,6 +762,17 @@ fn new_game(io: Io, allocator: Allocator, name: []u8) -> !bool {
     var names = try new_names(allocator, name);
     defer names.deinit(allocator);
     try copy_tree(io, allocator, "games/hello", to_bytes, &names);
+    var tidy = new_shell(allocator);
+    defer tidy.deinit(allocator);
+    try tidy.assign(allocator, "k", kizu());
+    try tidy.assign(allocator, "d", to_bytes);
+    let tidy_script =
+        \\find "$d/src" -name '*.kizu' | while read -r f; do "$k" fmt --write "$f" || exit 1; done
+    ;
+    try tidy.raw(allocator, tidy_script);
+    if !(try tidy.run(io)) {
+        return false;
+    }
     var done = string::new(allocator);
     defer done.deinit(allocator);
     try done.append_bytes(allocator, to_bytes);
