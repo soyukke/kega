@@ -31,7 +31,7 @@ fn usage() -> void {
     print("  play <ゲーム> <記録> [動き...]      止めた画面を見ながら遊ぶ (AI 用。new・type・gap・wait・button・shot・text。engine の mac_play.kizu)");
     print("  serve <ゲーム>                       Web 版を http://localhost:<kega.json の port> で配信する");
     print("  test <ゲーム>                        kega.json の tests を全部回す (native・wasm・Luau を作ってから)");
-    print("  verify <ゲーム>                      固定した版・ルール・test・予算を全部確かめる (engine/rules と games/<ゲーム>/rules、games/<ゲーム>/verify.json)");
+    print("  verify <ゲーム>                      固定した版・ルール・test・予算・状態の遷移を全部確かめる (engine/rules と games/<ゲーム>/rules、games/<ゲーム>/verify.json・states.json)");
     print("  lint <ゲーム>                        Roblox の host を luau-lsp で検査する (LUAU_LSP に luau-lsp の dir)");
     print("  video <ゲーム> <面> <入力列> <出力.mp4>  入力列からプレイ動画を作る");
     print("  states <ゲーム> [回数] [間]           状態の移り変わりを自動の遊び手で集め、図と画面の頁 (build/<ゲーム>-states/index.html) にする");
@@ -626,11 +626,18 @@ fn verify(allocator: Allocator, game: &Game) -> !bool {
     try budgets.word(allocator, name);
     try budgets.word(allocator, headless);
     let budgets_passed = tests and (try budgets.run(io));
+    var machines = new_shell(allocator);
+    defer machines.deinit(allocator);
+    try machines.raw(allocator, "python3 tools/verify.py states");
+    try machines.word(allocator, name);
+    try machines.word(allocator, headless);
+    let states_passed = tests and (try machines.run(io));
     say_step(version, "verify: version ok", "verify: version FAIL");
     say_step(rules_passed, "verify: rules ok", "verify: rules FAIL");
     say_step(tests, "verify: test ok", "verify: test FAIL");
     say_step(budgets_passed, "verify: budgets ok", "verify: budgets FAIL");
-    return version and rules_passed and tests and budgets_passed;
+    say_step(states_passed, "verify: states ok", "verify: states FAIL");
+    return version and rules_passed and tests and budgets_passed and states_passed;
 }
 
 fn say_step(passed: bool, ok: []u8, failed: []u8) -> void {

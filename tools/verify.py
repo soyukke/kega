@@ -3,6 +3,7 @@
 
   python3 tools/verify.py rules <ゲーム> <kizu>
   python3 tools/verify.py budgets <ゲーム> <headless>
+  python3 tools/verify.py states <ゲーム> <headless>  遊び手の結果を games/<ゲーム>/states.json と比べる
   python3 tools/verify.py ratchet <ゲーム>          comments の上限を今の行数まで下げる (上げない)
 
 ルールは 1 つの JSON で、kind ごとに次を書く。どれも id・message (直し方) と、root (kega か game)・files・exclude (glob) を持つ。
@@ -11,6 +12,8 @@
   generated  command (game の dir で流す) を流して outputs が変わったら落とし、元に戻す
   comments   allow の印で始まらないコメントの行数を、ファイルごとの limits (無ければ 0) と比べる。超えても下回っても落とす。
              先頭の行の GENERATED: は数えない。bad と good (コメントの例) も書き、毎回確かめる
+states.json は runs (headless に渡す引数) と machines で、機械ごとに initial (回の始め)・moves (状態 -> 移れる状態。全部の状態を書く)・ends (終わりの状態)・
+unreached (状態 -> 遊び手が入らない理由) を書く。想定外の遷移・書いていない状態・理由なく入らない状態・入るようになったのに unreached に残っている状態で落ちる。
 verify.json の exclude にルールの id ごとの除外を、limits にルールの id ごとの上限を足せる。
 """
 
@@ -226,13 +229,78 @@ def budgets(game, headless):
     return ok
 
 
+def read_states(lines):
+    declared, moves = {}, []
+    for line in lines:
+        parts = line.split(" ")
+        if parts[0] == "machine":
+            declared[parts[1]] = set()
+        elif parts[0] == "state":
+            declared[parts[1]].add(parts[2])
+        elif parts[0] == "start" and len(parts) >= 5:
+            moves.append((parts[2], None, parts[3], "start", parts[4]))
+        elif parts[0] == "move" and len(parts) >= 7:
+            moves.append((parts[2], parts[3], parts[4], parts[5], parts[6]))
+    return declared, moves
+
+
+def states_of_spec(spec):
+    return set(spec["moves"]) | {to for tos in spec["moves"].values() for to in tos}
+
+
+def states(game, headless):
+    path = ROOT / "games" / game / "states.json"
+    if not path.exists():
+        print(f"states: games/{game}/states.json が無い")
+        return False
+    config = json.loads(path.read_text())
+    done = subprocess.run([headless, *config["runs"]], capture_output=True, text=True, check=True)
+    declared, moves = read_states(done.stdout.splitlines())
+    bad = []
+    machines = config["machines"]
+    for name in sorted(declared.keys() ^ machines.keys()):
+        bad.append(f"[{name}] 機械が headless と states.json で揃っていない")
+    untried = 0
+    for name in sorted(declared.keys() & machines.keys()):
+        spec = machines[name]
+        known = states_of_spec(spec)
+        for state in sorted(declared[name] - known):
+            bad.append(f"[{name}] {state} が states.json の moves に無い")
+        for state in sorted((set(spec.get("ends", [])) | set(spec["initial"]) | set(spec.get("unreached", {}))) - known):
+            bad.append(f"[{name}] {state} が moves に無い")
+        seen = set()
+        passed = set()
+        for machine, before, after, cause, tick in moves:
+            if machine != name:
+                continue
+            seen.add(after)
+            if before is None:
+                if after not in spec["initial"]:
+                    bad.append(f"[{name}] 回の始めが想定外: {after}")
+                continue
+            seen.add(before)
+            passed.add((before, after))
+            if after not in spec["moves"].get(before, []):
+                bad.append(f"[{name}] 想定外の遷移: {before} -> {after} (きっかけ {cause}、tick {tick})")
+        unreached = spec.get("unreached", {})
+        for state in sorted(known - seen - unreached.keys()):
+            bad.append(f"[{name}] {state} に入らない。直すか、入らない理由を unreached に書く")
+        for state in sorted(seen & unreached.keys()):
+            bad.append(f"[{name}] {state} に入るようになったので unreached から消す")
+        untried += sum(1 for a, tos in spec["moves"].items() for b in tos if (a, b) not in passed)
+    for line in sorted(set(bad)):
+        print(f"games/{game}/states.json: {line}")
+    print(f"states: 機械 {len(machines)} 個、{len(bad)} 件 (遊び手が通らない遷移 {untried} 本)")
+    return not bad
+
+
 def main():
     if len(sys.argv) == 3 and sys.argv[1] == "ratchet":
         ratchet(sys.argv[2])
         return
-    if len(sys.argv) != 4 or sys.argv[1] not in ("rules", "budgets"):
+    if len(sys.argv) != 4 or sys.argv[1] not in ("rules", "budgets", "states"):
         sys.exit(__doc__)
-    done = rules(sys.argv[2], sys.argv[3]) if sys.argv[1] == "rules" else budgets(sys.argv[2], sys.argv[3])
+    done = {"rules": rules, "budgets": budgets, "states": states}[sys.argv[1]](sys.argv[2], sys.argv[3])
     sys.exit(0 if done else 1)
 
 
