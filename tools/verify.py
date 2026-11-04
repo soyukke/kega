@@ -5,6 +5,7 @@
   python3 tools/verify.py budgets <ゲーム> <headless>
   python3 tools/verify.py states <ゲーム> <headless>  遊び手の結果を games/<ゲーム>/states.json と比べる
   python3 tools/verify.py replays <ゲーム> <headless>  固定リプレイ (games/<ゲーム>/replays/*.json) の出力を比べる
+  python3 tools/verify.py balance <ゲーム> <headless>  自動の遊び手の結果を games/<ゲーム>/balance.json の目標の幅と比べる
   python3 tools/verify.py record <ゲーム> <headless> <名前> <なぜ> <引数...>  固定リプレイを足す (引数は headless に渡す物)
   python3 tools/verify.py update-replays <ゲーム> <headless>  意図して動きを変えた時に、全部の expect を今の出力にする (差分を見て commit する)
   python3 tools/verify.py ratchet <ゲーム>          comments の上限を今の行数まで下げる (上げない)
@@ -18,6 +19,8 @@
              先頭の行の GENERATED: は数えない。bad と good (コメントの例) も書き、毎回確かめる
 states.json は runs (headless に渡す引数) と machines で、機械ごとに initial (回の始め)・moves (状態 -> 移れる状態。全部の状態を書く)・ends (終わりの状態)・
 unreached (状態 -> 遊び手が入らない理由)・parent ([親の機械, 親の状態])・reset (新しい回の状態。省くと initial) を書く。想定外の遷移・書いていない状態・理由なく入らない状態・入るようになったのに unreached に残っている状態で落ちる。
+balance.json は checks の列で、それぞれ name・runs (headless の引数の列。{seed} は seeds の数に置き換える)・seeds・match (正規表現)・min・max を書く。
+measure は rate (match に当たった回の割合) か mean (match の最初の組の数の平均)。
 verify.json の exclude にルールの id ごとの除外を、limits にルールの id ごとの上限を足せる。
 """
 
@@ -337,6 +340,34 @@ def states(game, headless):
     return not bad
 
 
+def balance(game, headless):
+    path = ROOT / "games" / game / "balance.json"
+    if not path.exists():
+        print(f"balance: games/{game}/balance.json が無いので飛ばす")
+        return True
+    ok = True
+    for check in json.loads(path.read_text())["checks"]:
+        outputs = []
+        for seed in check.get("seeds", [0]):
+            for args in check["runs"]:
+                filled = [arg.replace("{seed}", str(seed)) for arg in args]
+                outputs.append(subprocess.run([headless, *filled], capture_output=True, text=True, check=True).stdout)
+        found = [re.search(check["match"], output, re.M) for output in outputs]
+        if check["measure"] == "rate":
+            value = sum(1 for one in found if one) / len(outputs)
+        else:
+            numbers = [float(one.group(1)) for one in found if one]
+            if len(numbers) != len(outputs):
+                print(f"balance: {check['name']}: {len(outputs)} 回のうち {len(numbers)} 回しか match に当たらない")
+                ok = False
+                continue
+            value = sum(numbers) / len(numbers)
+        fits = check["min"] <= value <= check["max"]
+        ok = ok and fits
+        print(f"balance: {check['name']} {value:.2f} ({check['min']}..{check['max']})" + ("" if fits else f" [games/{game}/balance.json] 釣り合いが目標から外れた"))
+    return ok
+
+
 def replay_files(game):
     return sorted((ROOT / "games" / game / "replays").glob("*.json"))
 
@@ -391,9 +422,9 @@ def main():
     if len(sys.argv) == 3 and sys.argv[1] == "ratchet":
         ratchet(sys.argv[2])
         return
-    if len(sys.argv) != 4 or sys.argv[1] not in ("rules", "budgets", "states", "replays"):
+    if len(sys.argv) != 4 or sys.argv[1] not in ("rules", "budgets", "states", "replays", "balance"):
         sys.exit(__doc__)
-    done = {"rules": rules, "budgets": budgets, "states": states, "replays": replays}[sys.argv[1]](sys.argv[2], sys.argv[3])
+    done = {"rules": rules, "budgets": budgets, "states": states, "replays": replays, "balance": balance}[sys.argv[1]](sys.argv[2], sys.argv[3])
     sys.exit(0 if done else 1)
 
 

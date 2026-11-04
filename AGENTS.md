@@ -28,6 +28,7 @@ kizu で書くミニゲーム用エンジン。OSS として共有する見本: 
 - 検査のループ: 変更したら `./kega verify <ゲーム>` を流す (固定した版・ルール・test・予算。どれかが落ちても残りも流す)。ミスを見つけたら直すだけで終わらせず、検査できるものはルールか予算にする。ルールは `engine/rules/<id>.json` (どのゲームにも) か `games/<ゲーム>/rules/<id>.json` (そのゲームだけ) に 1 ファイルで足す (`kind` は `pattern`・`fmt`・`generated`・`ir-reach`・`comments`。`pattern` には落ちる例 `bad` と通る例 `good` を書く。形は `tools/verify.py` の先頭)。予算と、ルールごとの除外は `games/<ゲーム>/verify.json`。
 - 状態の遷移: `games/<ゲーム>/states.json` に機械ごとの始まり・移れる状態・終わりと、遊び手が入らない理由を書く。`verify` は headless の `states` の結果と比べて、想定外の遷移、書いていない状態、理由なく入らない状態を落とす (形は `tools/verify.py` の先頭)。
 - 固定リプレイ: `games/<ゲーム>/replays/<名前>.json` に headless の引数 (`args`) と出力 (`expect`) を残し、`verify` が流し直して比べる。足すのは `python3 tools/verify.py record <ゲーム> <headless> <名前> <なぜ> <引数...>`。意図して動きを変えた時は `update-replays` で更新し、差分を見て commit する。
+- 釣り合い: `games/<ゲーム>/balance.json` に自動の遊び手の回と、割合か平均の目標の幅を書くと、`verify` が比べる (形は `tools/verify.py` の先頭。無ければ飛ばす)。
 - 仕様: `tools/quint.py` が `states.json` から Quint の仕様 (`build/<ゲーム>-spec/`) を作り、`verify` で行き止まり・`ends` へ行けるか・ランダムな実行で全部の状態へ入れるかを確かめる。Quint は npx で取れなければ飛ばす。全数の検査 (`quint verify`) は Java が要るので使っていない。
 - トレース検証: 同じ `verify` で、自動の遊び手の回と固定リプレイの実際の状態の列を仕様で 1 歩ずつ確かめる。列は engine の `states_watch` が出す `set`・`step` の行 (数えない子の変化も含む)。ゲームの headless には、固定リプレイと同じ引数を受ける `trace <引数...>` (同じ流れを `states_watch` に通し、最後に指紋を出す) を用意する。
 - MBT: 自動の遊び手と固定リプレイが通らない遷移は `games/<ゲーム>/mbt.json` で確かめる。`walks` は Quint が作った機械の遷移の列を入力に写して流し、状態の列を比べる。`scenarios` はその遷移を起こす開始点と入力。`skip` は理由つきで流さない遷移。どこにも通らない遷移があると `verify` が落ちる (形は `tools/quint.py` の先頭)。
