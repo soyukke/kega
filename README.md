@@ -17,7 +17,7 @@
 
 用意するもの:
 
-- kizu v0.4.1 ([release](https://github.com/kizu-lang/kizu/releases/tag/v0.4.1) から macOS arm64 / Linux / Windows 版を取れます)
+- kizu v0.5.0 ([release](https://github.com/kizu-lang/kizu/releases/tag/v0.5.0) から macOS arm64 / Linux / Windows 版を取れます)
 - Python 3
 - Node.js (テストを回す場合)
 
