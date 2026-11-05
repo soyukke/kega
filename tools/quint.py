@@ -4,6 +4,7 @@
   python3 tools/quint.py check <ゲーム>
   python3 tools/quint.py trace <ゲーム> <headless>
   python3 tools/quint.py mbt <ゲーム> <headless>
+  python3 tools/quint.py code <ゲーム> <headless> [update]
 
 仕様は build/<ゲーム>-spec/<ゲーム>_states.qnt に作る。1 歩で 1 つの機械が移り、子の機械は親が親の状態の間だけ移る。親を持たない機械が
 子を持つ状態へ入ると (新しい回)、子孫は reset (省くと initial) に戻る。確かめること:
@@ -23,6 +24,9 @@ mbt は自動の遊び手と固定リプレイが通らない遷移を確かめ�
   skip       {"機械:前>後": 理由}。今は流さない遷移
 どれも通った遷移を数え、どこにも通らない遷移で落ちる。流した列はトレース検証と同じに仕様で確かめる。
 
+code はコードから読む機械 (games/<ゲーム>/machines.json。tools/machines.py) があるゲームだけを確かめる。headless の `machines` と同じか (update で書き直す)、
+std::machine の問題 (broken の行) が無いか。読んだ機械は check・trace・mbt・states でも手書きの機械と同じに使う。
+
 Quint は npx で QUINT_VERSION を使う。取れなければ Quint の分だけ飛ばす。Apalache の backend は使わない (小さい機械でも何分も終わらなかった)。
 """
 
@@ -34,13 +38,15 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from machines import load_config, read_output, split_broken
+
 ROOT = Path(__file__).resolve().parent.parent
 QUINT_VERSION = "0.33.0"
 TRACE_CHUNK = 40
 
 
 def load(game):
-    return json.loads((ROOT / "games" / game / "states.json").read_text())["machines"]
+    return load_config(game)["machines"]
 
 
 def states_of(spec):
@@ -322,6 +328,27 @@ def check(game):
     return not bad
 
 
+def code(game, headless, update=False):
+    target = ROOT / "games" / game / "machines.json"
+    if not target.exists() and not update:
+        print("code: machines.json が無いので飛ばす")
+        return True
+    done = subprocess.run([headless, "machines"], capture_output=True, text=True)
+    if done.returncode != 0:
+        print(f"code: machines が落ちた: {done.stderr.strip()[-400:]}")
+        return False
+    rest, bad = split_broken(done.stdout)
+    written = json.dumps(read_output(rest), ensure_ascii=False, indent=2) + "\n"
+    if update:
+        target.write_text(written)
+    elif target.read_text() != written:
+        bad.append(f"games/{game}/machines.json がコードと違う。差分を見て python3 tools/quint.py code {game} {headless} update")
+    for line in bad:
+        print(f"code: {line}")
+    print(f"code: {len(json.loads(written))} 個の機械、{len(bad)} 件")
+    return not bad
+
+
 def read_trace(lines, machines):
     """(回, 種類, tick, 全部の機械の状態) の列を回ごとに返す。"""
     runs, now, pending = {}, {}, {}
@@ -356,7 +383,7 @@ def trace(game, headless):
         print("trace: Quint が取れないので飛ばす")
         return True
     machines = load(game)
-    config = json.loads((ROOT / "games" / game / "states.json").read_text())
+    config = load_config(game)
     path = generate(game)
     bad = []
     tests = {}
@@ -453,7 +480,7 @@ def mbt(game, headless):
         print("mbt: Quint が取れないので飛ばす")
         return True
     machines = load(game)
-    config = json.loads((ROOT / "games" / game / "states.json").read_text())
+    config = load_config(game)
     plan_path = ROOT / "games" / game / "mbt.json"
     plan = json.loads(plan_path.read_text()) if plan_path.exists() else {}
     path = generate(game)
@@ -527,6 +554,8 @@ def mbt(game, headless):
 def main():
     if len(sys.argv) == 4 and sys.argv[1] == "mbt":
         sys.exit(0 if mbt(sys.argv[2], sys.argv[3]) else 1)
+    if sys.argv[1:2] == ["code"] and len(sys.argv) in (4, 5):
+        sys.exit(0 if code(sys.argv[2], sys.argv[3], sys.argv[4:] == ["update"]) else 1)
     if len(sys.argv) == 3 and sys.argv[1] == "check":
         sys.exit(0 if check(sys.argv[2]) else 1)
     if len(sys.argv) == 4 and sys.argv[1] == "trace":

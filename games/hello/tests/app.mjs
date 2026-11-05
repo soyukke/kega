@@ -177,5 +177,10 @@ for (const c of cases) {
   if (`${level + 1}:${linkText}` !== "1:DDR") fail(`link ${level + 1}:${linkText} (expect 1:DDR)`);
 }
 
+// 判断の全組と、でたらめな入力の毎手の不変条件。
+for (const [at, line, lines] of execFileSync(headless, ["checks"], { encoding: "utf8" }).split("\n").map((line, at, lines) => [at, line, lines])) {
+  if (line === "broken") fail(`checks: ${lines[at + 1]} (${lines[at + 2]})`);
+}
+
 console.log(`app: ${cases.length} scripts, ${frames} frames`);
 process.exit(failures === 0 ? 0 : 1);

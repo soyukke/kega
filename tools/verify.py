@@ -18,7 +18,7 @@
   ir-reach   kizu ir の呼び出しをたどり、prefix の関数 (<game> はパッケージ名) から pattern の行を持つ関数へ届いたら経路つきで落とす。main から届く関数だけ見える。関数の値を通した呼び出しはたどらない
   comments   allow の印で始まらないコメントの行数を、ファイルごとの limits (無ければ 0) と比べる。超えても下回っても落とす。
              先頭の行の GENERATED: は数えない。bad と good (コメントの例) も書き、毎回確かめる
-states.json は runs (headless に渡す引数) と machines で、機械ごとに initial (回の始め)・moves (状態 -> 移れる状態。全部の状態を書く)・ends (終わりの状態)・
+states.json は runs (headless に渡す引数) と machines で (コードから読む機械は games/<ゲーム>/machines.json。tools/machines.py が重ねるので moves などは書かない)、機械ごとに initial (回の始め)・moves (状態 -> 移れる状態。全部の状態を書く)・ends (終わりの状態)・
 unreached (状態 -> 遊び手が入らない理由)・parent ([親の機械, 親の状態])・reset (新しい回の状態。省くと initial) を書く。想定外の遷移・書いていない状態・理由なく入らない状態・入るようになったのに unreached に残っている状態で落ちる。
 balance.json は checks の列で、それぞれ name・runs (headless の引数の列。{seed} は seeds の数に置き換える)・seeds・match (正規表現)・min・max を書く。
 measure は rate (match に当たった回の割合) か mean (match の最初の組の数の平均)。
@@ -31,6 +31,8 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+
+from machines import load_config
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -306,7 +308,7 @@ def states(game, headless):
     if not path.exists():
         print(f"states: games/{game}/states.json が無い")
         return False
-    config = json.loads(path.read_text())
+    config = load_config(game)
     done = subprocess.run([headless, *config["runs"]], capture_output=True, text=True, check=True)
     declared, moves, parents = read_states(done.stdout.splitlines())
     bad = []

@@ -2,6 +2,8 @@ import hello::desktop;
 import hello::engine;
 import hello::game;
 import std;
+import std::machine;
+import std::string;
 
 pub fn run() -> !void {
     var first: []u8 = "";
@@ -79,6 +81,14 @@ pub fn run() -> !void {
         states(runs);
         return;
     }
+    if std::mem::equal_bytes(first, "machines") {
+        try machines();
+        return;
+    }
+    if std::mem::equal_bytes(first, "checks") {
+        checks();
+        return;
+    }
     if std::mem::equal_bytes(first, "app") {
         var inputs: []u8 = "";
         if std::process::arg_count() > 2 {
@@ -88,7 +98,7 @@ pub fn run() -> !void {
         return;
     }
     let world = game::replay(first);
-    if world.cleared {
+    if world.body == game::Body::Cured {
         print("cleared");
     } else {
         print("playing");
@@ -182,13 +192,11 @@ fn state_names(machine: i64, value: i64) -> []u8 {
 }
 
 fn body_of(world: &game::World) -> i64 {
-    if world.cleared {
-        return 2;
+    match world.body {
+        Fine => return 0,
+        Hurt => return 1,
+        Cured => return 2,
     }
-    if world.hurt > 0 {
-        return 1;
-    }
-    return 0;
 }
 
 fn now_of(app: &game::App) -> engine::StatesNow {
@@ -243,7 +251,7 @@ fn states(runs: i64) -> void {
         var rng = std::rand::new(run + 1);
         engine::states_begin(&var s, run);
         watch(&var s, &app, 0);
-        while !app.world.cleared and game::app_input_count(&app) < 200 {
+        while app.world.body != game::Body::Cured and game::app_input_count(&app) < 200 {
             let k = rng.below(4);
             game::app_event(&var app, engine::event_key(), engine::key_left() + k, 0, 0);
             watch(&var s, &app, cast<i64>(letters[k]));
@@ -268,4 +276,102 @@ fn states(runs: i64) -> void {
             watch(&var s, &app, 0);
         }
     }
+}
+
+fn broken(what: []u8, detail: []u8) -> void {
+    print("broken");
+    print(what);
+    print(detail);
+}
+
+fn happened_of(body: game::Body, happened: game::Happened) -> game::Happened {
+    return happened;
+}
+
+fn machines() -> !void {
+    let allocator = std::mem::page_allocator();
+    let table = try machine::answers<game::Body, game::Happened, game::Happened>(allocator, game::body_next, happened_of, game::Body::Fine, game::body_is_end);
+    defer table.deinit(allocator);
+    var problems = try table.problems(allocator);
+    defer problems.deinit(allocator);
+    var index = 0;
+    while problems.at(index) |line| {
+        let bytes = line.as_bytes();
+        broken("body", bytes);
+        index = index + 1;
+    }
+    var out = string::new(allocator);
+    defer out.deinit(allocator);
+    try table.to_json(allocator, &var out);
+    let text = out.as_bytes();
+    print("body");
+    print(text);
+    return;
+}
+
+fn check_judge() -> void {
+    let bodies = [3]game::Body { game::Body::Fine, game::Body::Hurt, game::Body::Cured };
+    var cases = 0;
+    for 0..3 |b| {
+        for 0..2 |w| {
+            for 0..2 |h| {
+                let body = bodies[b];
+                let wall = w == 1;
+                let hospital = h == 1;
+                let happened = game::judge(body, wall, hospital);
+                let after = game::body_next(body, happened);
+                cases = cases + 1;
+                if body == game::Body::Cured and happened != game::Happened::Nothing {
+                    broken("judge", "nothing happens once cured");
+                }
+                if after == game::Body::Cured and body != game::Body::Cured and (body != game::Body::Hurt or !hospital or wall) {
+                    broken("judge", "cured only by walking into the hospital hurt");
+                }
+                if body == game::Body::Fine and hospital and !wall and (happened != game::Happened::Refused or after != game::Body::Fine) {
+                    broken("judge", "the hospital turns away the unhurt");
+                }
+                if body != game::Body::Cured and wall and (happened != game::Happened::Bumped or after == game::Body::Fine) {
+                    broken("judge", "a wall always hurts");
+                }
+            }
+        }
+    }
+    print("judge cases");
+    print(cases);
+}
+
+fn check_runs() -> void {
+    let letters = "UDLRX";
+    var cured = 0;
+    let runs = 2000;
+    for 0..runs |run| {
+        var rng = std::rand::new(run + 1);
+        var world = game::new_world();
+        var log = [200]u8{};
+        for 0..200 |i| {
+            let k = rng.below(5);
+            log[i] = letters[k];
+            game::step(&var world, log[i]);
+            let problem = game::world_problem(&world);
+            if std::mem::len(problem) > 0 {
+                let bytes = log.as_bytes();
+                broken(problem, bytes[0..i + 1]);
+                return;
+            }
+        }
+        if world.body == game::Body::Cured {
+            cured = cured + 1;
+        }
+    }
+    print("runs and cured");
+    print(runs);
+    print(cured);
+    if cured == 0 {
+        broken("runs", "no run was cured");
+    }
+}
+
+fn checks() -> void {
+    check_judge();
+    check_runs();
 }

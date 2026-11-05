@@ -24,24 +24,48 @@ pub fn input_right() -> u8 {
     return 82;
 }
 
-pub fn moved() -> i64 {
-    return 0;
+pub enum Body {
+    Fine,
+    Hurt,
+    Cured,
 }
 
-pub fn bumped() -> i64 {
-    return 1;
+pub enum Happened {
+    Moved,
+    Bumped,
+    Refused,
+    Admitted,
+    Nothing,
 }
 
-pub fn refused() -> i64 {
-    return 2;
+pub fn body_next(body: Body, happened: Happened) -> Body {
+    if body == Body::Fine and happened == Happened::Bumped {
+        return Body::Hurt;
+    }
+    if body == Body::Hurt and happened == Happened::Admitted {
+        return Body::Cured;
+    }
+    return body;
 }
 
-pub fn admitted() -> i64 {
-    return 3;
+pub fn body_is_end(body: Body) -> bool {
+    return body == Body::Cured;
 }
 
-pub fn nothing() -> i64 {
-    return 4;
+pub fn judge(body: Body, wall: bool, hospital: bool) -> Happened {
+    if body == Body::Cured {
+        return Happened::Nothing;
+    }
+    if wall {
+        return Happened::Bumped;
+    }
+    if hospital {
+        if body == Body::Fine {
+            return Happened::Refused;
+        }
+        return Happened::Admitted;
+    }
+    return Happened::Moved;
 }
 
 fn row(y: i64) -> []u8 {
@@ -81,11 +105,11 @@ pub struct World {
     pub y: i64,
     pub moves: i64,
     pub hurt: i64,
-    pub cleared: bool,
+    pub body: Body,
 }
 
 pub fn new_world() -> World {
-    var world = World { x: 0, y: 0, moves: 0, hurt: 0, cleared: false };
+    var world = World { x: 0, y: 0, moves: 0, hurt: 0, body: Body::Fine };
     for 0..height() |y| {
         for 0..width() |x| {
             if cell(x, y) == 83 {
@@ -97,10 +121,7 @@ pub fn new_world() -> World {
     return world;
 }
 
-pub fn step(world: &var World, input: u8) -> i64 {
-    if world.cleared {
-        return nothing();
-    }
+pub fn step(world: &var World, input: u8) -> Happened {
     var x = world.x;
     var y = world.y;
     if input == input_up() {
@@ -112,23 +133,31 @@ pub fn step(world: &var World, input: u8) -> i64 {
     } else if input == input_right() {
         x = x + 1;
     } else {
-        return nothing();
+        return Happened::Nothing;
     }
-    if wall_at(x, y) {
+    let happened = judge(world.body, wall_at(x, y), hospital_at(x, y));
+    world.body = body_next(world.body, happened);
+    if happened == Happened::Bumped {
         world.hurt = world.hurt + 1;
-        return bumped();
+    } else if happened == Happened::Moved or happened == Happened::Admitted {
+        world.x = x;
+        world.y = y;
+        world.moves = world.moves + 1;
     }
-    if hospital_at(x, y) and world.hurt == 0 {
-        return refused();
+    return happened;
+}
+
+pub fn world_problem(world: &World) -> []u8 {
+    if wall_at(world.x, world.y) {
+        return "on a wall";
     }
-    world.x = x;
-    world.y = y;
-    world.moves = world.moves + 1;
-    if hospital_at(x, y) {
-        world.cleared = true;
-        return admitted();
+    if (world.body == Body::Fine) != (world.hurt == 0) {
+        return "fine without bruises only";
     }
-    return moved();
+    if (world.body == Body::Cured) != hospital_at(world.x, world.y) {
+        return "cured only at the hospital";
+    }
+    return "";
 }
 
 pub fn replay(inputs: []u8) -> World {
@@ -145,7 +174,7 @@ pub fn fingerprint(world: &World) -> i64 {
     hash = (hash * 31 + world.y) % 1000000007;
     hash = (hash * 31 + world.moves) % 1000000007;
     hash = (hash * 31 + world.hurt) % 1000000007;
-    if world.cleared {
+    if world.body == Body::Cured {
         hash = (hash * 31 + 1) % 1000000007;
     }
     return hash;
