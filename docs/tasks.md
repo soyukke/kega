@@ -13,7 +13,7 @@ kega で「AI が変更 → 検査 → 見つけたミスをルールにする�
 - [ ] D1 kega に LICENSE を置くか、どのライセンスにするか (K11)
 - [ ] D2 kega の下の別の git のゲームも `verify` の対象にするか (K2・K5 のルールで落ちるかは未調査)
 - [x] D3 kega と、kega の下の別の git のゲームを GitHub の private に置いた
-- [ ] D5 全数のモデル検査: `quint verify` は Java が要る (手元に無い)。今はランダムな実行とグラフの検査だけ。Java を入れるか、CI だけにするか。Quint は npm の公開待ちの設定に合わせて 0.33.0 に固定し、Rust の実行系は取得に失敗するので TypeScript の実行系を使っている
+- [x] D5 全数のモデル検査: `quint verify --backend=tlc` を手元で回す。Java は `PATH` か nixpkgs の JDK。Quint は npm の公開待ちの設定に合わせて 0.33.0 に固定し、Rust の実行系は取得に失敗するので TypeScript の実行系を使っている
 - [ ] D6 CI (`.github/workflows/verify.yml`) は push していないので一度も動いていない。private の間に Actions の時間を使って試すか
 - [ ] D4 作業の線 `keys-shift-symbols` を main に入れて名前を整理するか (main は古い commit のまま)
 

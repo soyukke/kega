@@ -8,7 +8,10 @@
 仕様は build/<ゲーム>-spec/<ゲーム>_states.qnt に作る。1 歩で 1 つの機械が移り、子の機械は親が親の状態の間だけ移る。親を持たない機械が
 子を持つ状態へ入ると (新しい回)、子孫は reset (省くと initial) に戻る。確かめること:
   - 宣言: 移れない状態が ends に無いか、どの状態からも ends へ行けるか (ends のある機械だけ)。機械ごとのグラフで調べる
-  - Quint: 型検査と、ランダムな実行で全部の状態へ入れるか、行き止まりに着かないか
+  - 宣言: 全部の状態へ入れるか。親の状態へ入れて、回の始めか reset からその機械の矢印でたどれること
+  - Quint: 型検査と、TLC で機械ごとに到達できる全部の状態を調べて行き止まりに着かないか (quint verify --backend=tlc)。機械を全部掛け合わせると
+    状態の数が爆発するので、親を持つ子がいない機械ごとに、その機械と先祖だけの仕様を build/<ゲーム>-spec/<機械>/ に作る
+    Java が取れなければ (PATH か nixpkgs の JDK)、全数を飛ばしたと出して、全部の機械の仕様のランダムな実行に代える
 
 trace は実際の状態の列を仕様で 1 歩ずつ確かめる。列は headless の `states` (states.json の runs。自動の遊び手) と `trace <固定リプレイの引数>` の
 set・step の行で、仕様の observed・restarted で歩く。固定リプレイは、最後の指紋がリプレイの出力に無ければ別の流れを確かめているので落とす。
@@ -20,13 +23,15 @@ mbt は自動の遊び手と固定リプレイが通らない遷移を確かめ�
   skip       {"機械:前>後": 理由}。今は流さない遷移
 どれも通った遷移を数え、どこにも通らない遷移で落ちる。流した列はトレース検証と同じに仕様で確かめる。
 
-Quint は npx で QUINT_VERSION を使う。取れなければ Quint の分だけ飛ばす。
+Quint は npx で QUINT_VERSION を使う。取れなければ Quint の分だけ飛ばす。Apalache の backend は使わない (小さい機械でも何分も終わらなかった)。
 """
 
 import json
+import os
 import re
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -126,8 +131,7 @@ def observe_actions(machines):
     return out
 
 
-def generate(game):
-    machines = load(game)
+def spec_text(game, machines):
     out = [f"module {module_name(game)} {{", f"  // GENERATED: tools/quint.py from games/{game}/states.json", ""]
     for name, spec in machines.items():
         pairs = ", ".join(f'("{a}", "{b}")' for a, tos in spec["moves"].items() for b in tos)
@@ -157,11 +161,47 @@ def generate(game):
     out += ["", "  val no_dead_end = and {"]
     out += [f"    {term}," for term in dead]
     out += ["  }", "}", ""]
-    directory = ROOT / "build" / f"{game}-spec"
+    return "\n".join(out)
+
+
+def write_spec(directory, game, machines):
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / f"{module_name(game)}.qnt"
-    path.write_text("\n".join(out))
+    path.write_text(spec_text(game, machines))
     return path
+
+
+def generate(game):
+    return write_spec(ROOT / "build" / f"{game}-spec", game, load(game))
+
+
+def chains(machines):
+    """子のいない機械ごとに、先祖からその機械までの部分 (機械の名前 -> 定義)。どの機械もどれかに入る。"""
+    parents = {spec["parent"][0] for spec in machines.values() if "parent" in spec}
+    found = {}
+    for name in machines:
+        if name in parents:
+            continue
+        line = [name]
+        while "parent" in machines[line[0]]:
+            line.insert(0, machines[line[0]]["parent"][0])
+        found[name] = {member: machines[member] for member in line}
+    return found
+
+
+def reachable(machines, name):
+    spec = machines[name]
+    if "parent" in spec and spec["parent"][1] not in reachable(machines, spec["parent"][0]):
+        return set()
+    found = {*spec["initial"], *spec.get("reset", [])}
+    grew = True
+    while grew:
+        grew = False
+        for state, tos in spec["moves"].items():
+            if state in found and not set(tos) <= found:
+                found |= set(tos)
+                grew = True
+    return found
 
 
 def graph_problems(machines):
@@ -171,6 +211,8 @@ def graph_problems(machines):
         for state in states_of(spec):
             if not spec["moves"].get(state) and state not in ends:
                 bad.append(f"[{name}] {state} は行き止まり。moves を足すか ends に書く")
+            if state not in reachable(machines, name):
+                bad.append(f"[{name}] {state} へ入れない")
         if not ends:
             continue
         can_end = set(ends)
@@ -199,6 +241,42 @@ def quint_ready():
     return done.returncode == 0
 
 
+def java_env():
+    env = dict(os.environ)
+    try:
+        if subprocess.run(["java", "-version"], capture_output=True).returncode == 0:
+            return env
+    except OSError:
+        pass
+    try:
+        done = subprocess.run(["nix", "build", "--no-link", "--print-out-paths", "nixpkgs#jdk21_headless"], capture_output=True, text=True)
+    except OSError:
+        return None
+    if done.returncode != 0:
+        return None
+    jdk = done.stdout.strip().splitlines()[-1]
+    env["PATH"] = f"{jdk}/bin:{env['PATH']}"
+    env["JAVA_HOME"] = jdk
+    return env
+
+
+def exhaust(game, part, machines, env):
+    """part の仕様の到達できる全部の状態を TLC で調べる。(状態の数, 問題の列) を返す。"""
+    path = write_spec(ROOT / "build" / f"{game}-spec" / part, game, machines)
+    done = quint_in(path.parent, env, "verify", "--backend=tlc", "--invariant=no_dead_end", path.name)
+    output = done.stdout + done.stderr
+    found = re.findall(r"([\d,]+) distinct states found, 0 states left on queue", output)
+    if done.returncode == 0 and found:
+        return int(found[-1].replace(",", "")), []
+    if "[violation]" in output:
+        return 0, [f"[{part}] TLC が行き止まりを見つけた: {output.strip()[-500:]}"]
+    return 0, [f"[{part}] TLC が終わらなかった: {output.strip()[-500:]}"]
+
+
+def quint_in(directory, env, *args):
+    return subprocess.run(["npx", "-y", f"@informalsystems/quint@{QUINT_VERSION}", *args], capture_output=True, text=True, cwd=directory, env=env)
+
+
 def simulate(game, path, machines):
     bad = []
     done = quint("typecheck", str(path))
@@ -223,8 +301,21 @@ def check(game):
     bad = graph_problems(machines)
     used = "宣言のグラフだけ (Quint が取れない)"
     if quint_ready():
-        used = f"Quint {QUINT_VERSION}"
-        bad += simulate(game, path, machines)
+        done = quint("typecheck", str(path))
+        if done.returncode != 0:
+            bad.append(f"型検査が落ちた: {(done.stdout + done.stderr).strip()[-400:]}")
+        env = java_env()
+        if env is None:
+            used = f"Quint {QUINT_VERSION} のランダムな実行 (全数は飛ばした。Java も nix も無い)"
+            bad += simulate(game, path, machines)
+        else:
+            parts = chains(machines)
+            counted = 0
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                for count, problems in pool.map(lambda item: exhaust(game, item[0], item[1], env), parts.items()):
+                    counted += count
+                    bad += problems
+            used = f"Quint {QUINT_VERSION} の TLC で全数 ({len(parts)} 個の仕様、のべ {counted} 状態)"
     for line in bad:
         print(f"games/{game}/states.json: {line}")
     print(f"spec: {used}、{len(bad)} 件")
