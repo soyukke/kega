@@ -26,6 +26,7 @@ kizu で書くミニゲーム用エンジン。OSS として共有する見本: 
 - `games/` の下には、別の git で管理するゲームを置いてもよい (kega の git からは手元の `.git/info/exclude` で除き、公開する .gitignore には名前を書かない)。そのゲームの決まりはそのゲームの AGENTS.md にある。kega の根からの検索 (rg など) は除いたフォルダを飛ばすので、そのゲームの中から探す。
 - ゲーム作りのノウハウ (遊びの設計・演出・共有・音・見た目・手順) は非公開で、別の git (`../game-knowhow`) にあり、`docs/knowhow/` に symlink で置く (git には入れない)。一番上はゲーム全般、`kega/` は kega 固有。手元にあれば、新しいゲームを作る前に読み、作って分かったことはそこへ書き足して game-knowhow で commit する。公開するもの (README・ADR・コード・commit メッセージ) にはその中身を書かない。
 - 検査のループ: 変更したら `./kega verify <ゲーム>` を流す (固定した版・ルール・test・予算。どれかが落ちても残りも流す)。ミスを見つけたら直すだけで終わらせず、検査できるものはルールか予算にする。ルールは `engine/rules/<id>.json` (どのゲームにも) か `games/<ゲーム>/rules/<id>.json` (そのゲームだけ) に 1 ファイルで足す (`kind` は `pattern`・`fmt`・`generated`・`command`・`ir-reach`・`comments`。`pattern` には落ちる例 `bad` と通る例 `good` を書く。形は `tools/verify.py` の先頭)。予算と、ルールごとの除外は `games/<ゲーム>/verify.json`。
+- でたらめな入力: ゲームの headless に `checks` があれば `./kega test` から流す。落ちる・固まる・不変条件が破れるなどを見つけたら `python3 tools/shrink.py <headless> [回数]` で入力の列を縮めて直し、見つかった手順ではなく、その種類を防ぐ不変条件を足す。
 - 状態の遷移: `games/<ゲーム>/states.json` に機械ごとの始まり・移れる状態・終わりと、遊び手が入らない理由を書く。`verify` は headless の `states` の結果と比べて、想定外の遷移、書いていない状態、理由なく入らない状態を落とす (形は `tools/verify.py` の先頭)。
 - 固定リプレイ: `games/<ゲーム>/replays/<名前>.json` に headless の引数 (`args`) と出力 (`expect`) を残し、`verify` が流し直して比べる。足すのは `python3 tools/verify.py record <ゲーム> <headless> <名前> <なぜ> <引数...>`。意図して動きを変えた時は `update-replays` で更新し、差分を見て commit する。
 - 釣り合い: `games/<ゲーム>/balance.json` に自動の遊び手の回と、割合か平均の目標の幅を書くと、`verify` が比べる (形は `tools/verify.py` の先頭。無ければ飛ばす)。
