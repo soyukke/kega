@@ -305,6 +305,12 @@ fn check(allocator: Allocator) -> !bool {
     return try shell.run(io);
 }
 
+fn bake_meshes() -> []u8 {
+    return
+        \\{ [ ! -d "$d/web/models" ] || python3 tools/mesh.py "$d/web/models" "build/$n-meshes" >&2; }
+    ;
+}
+
 fn build_native(allocator: Allocator, game: &Game) -> !bool {
     return try build_native_when(allocator, game, false);
 }
@@ -315,6 +321,11 @@ fn build_native_when(allocator: Allocator, game: &Game, stale: bool) -> !bool {
     defer shell.deinit(allocator);
     let headless = game.headless.as_bytes();
     let dir = game.dir.as_bytes();
+    try shell.assign(allocator, "d", dir);
+    let name = game.name.as_bytes();
+    try shell.assign(allocator, "n", name);
+    try shell.raw(allocator, bake_meshes());
+    try shell.raw(allocator, "&&");
     if stale {
         try shell.raw(allocator, "if [ ! -x");
         try shell.word(allocator, headless);
@@ -444,10 +455,12 @@ fn build_win(allocator: Allocator, game: &Game) -> !bool {
         \\m="${LLVM_MINGW:-$(ls -d build/toolchain/llvm-mingw-* 2>/dev/null | grep -v '\.tar' | tail -1)}";
         \\if [ -n "$m" ]; then PATH="$m/bin:$PATH"; fi;
         \\command -v x86_64-w64-mingw32-clang >/dev/null || { echo "llvm-mingw が要る (LLVM_MINGW=<llvm-mingw の dir>)" >&2; exit 1; };
+        \\{ [ ! -d "$d/web/models" ] || python3 tools/mesh.py "$d/web/models" "build/$n-meshes" >&2; } &&
         \\w="build/$n-win"; rm -rf "$w" && mkdir -p "$w" &&
         \\"$k" build --target native --triple x86_64-w64-windows-gnu -o "$w/$n.exe" "$d" >&2 &&
         \\rm -f "$w/$n.exe.kizu-build.json" &&
-        \\{ for s in audio fonts licenses; do if [ -d "$d/web/$s" ]; then cp -R "$d/web/$s" "$w/$s" || exit 1; fi; done; } && echo "$w"
+        \\{ for s in audio fonts licenses; do if [ -d "$d/web/$s" ]; then cp -R "$d/web/$s" "$w/$s" || exit 1; fi; done; } &&
+        \\{ [ ! -d "build/$n-meshes" ] || cp -R "build/$n-meshes" "$w/meshes"; } && echo "$w"
     ;
     try shell.raw(allocator, script);
     return try shell.run(io);
@@ -465,6 +478,7 @@ fn build_mac(allocator: Allocator, game: &Game) -> !bool {
     let title = game.config.title.as_bytes();
     try shell.assign(allocator, "t", title);
     let script =
+        \\{ [ ! -d "$d/web/models" ] || python3 tools/mesh.py "$d/web/models" "build/$n-meshes" >&2; } &&
         \\a="build/$n.app"; rm -rf "$a" && mkdir -p "$a/Contents/MacOS" &&
         \\"$k" build --target native --triple arm64-apple-macosx13.0 -o "$a/Contents/MacOS/$n" "$d" >&2 &&
         \\rm -f "$a/Contents/MacOS/$n.kizu-build.json" &&
@@ -491,6 +505,7 @@ fn build_mac(allocator: Allocator, game: &Game) -> !bool {
         \\</plist>
         \\EOF
         \\{ for s in audio fonts licenses; do if [ -d "$d/web/$s" ]; then mkdir -p "$a/Contents/Resources" && cp -R "$d/web/$s" "$a/Contents/Resources/$s" || exit 1; fi; done; } &&
+        \\{ [ ! -d "build/$n-meshes" ] || { mkdir -p "$a/Contents/Resources" && cp -R "build/$n-meshes" "$a/Contents/Resources/meshes"; }; } &&
         \\codesign --force --sign - "$a" >&2 && echo "$a"
     ;
     try shell.raw(allocator, script);

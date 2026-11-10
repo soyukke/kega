@@ -5,6 +5,18 @@ import std::mem;
 extern "c" fn D3D11CreateDevice(adapter: usize, driver: u32, software: usize, flags: u32, levels: usize, count: u32, sdk: u32, device: &var WinOut, level: usize, context: &var WinOut) -> i32
 @link_library("d3d11")
 extern "c" fn D3D11CreateDeviceAndSwapChain(adapter: usize, driver: u32, software: usize, flags: u32, levels: usize, count: u32, sdk: u32, desc: usize, swap: &var WinOut, device: &var WinOut, level: usize, context: &var WinOut) -> i32
+@link_library("shlwapi")
+extern "c" fn SHCreateMemStream(data: usize, size: u32) -> usize
+@link_library("gdiplus")
+extern "c" fn GdipCreateBitmapFromStream(stream: usize, bitmap: &var WinOut) -> i32
+@link_library("gdiplus")
+extern "c" fn GdipGetImageWidth(image: usize, width: &var WinOut) -> i32
+@link_library("gdiplus")
+extern "c" fn GdipGetImageHeight(image: usize, height: &var WinOut) -> i32
+@link_library("gdiplus")
+extern "c" fn GdipBitmapLockBits(bitmap: usize, rect: usize, flags: u32, format: i32, data: usize) -> i32
+@link_library("gdiplus")
+extern "c" fn GdipBitmapUnlockBits(bitmap: usize, data: usize) -> i32
 @link_library("d3dcompiler_47")
 extern "c" fn D3DCompile(data: usize, size: usize, name: usize, defines: usize, include: usize, entry: ptr<const u8>, target: ptr<const u8>, flags: u32, effect: u32, code: &var WinOut, errors: &var WinOut) -> i32
 fn win_shader_source() -> []u8 {
@@ -18,23 +30,60 @@ fn win_shader_source() -> []u8 {
         \\  float4 right;
         \\  float4 up;
         \\  float4 lens;
-        \\  float4 lpos[4];
-        \\  float4 lcol[4];
         \\  float4x4 light;
+        \\  float4x4 spot[2];
+        \\  float4 sky;
+        \\  float4 ground;
+        \\  float4 sunc;
+        \\  float4 lpos[16];
+        \\  float4 lcol[16];
+        \\  float4 ldir[16];
+        \\  float4 lmeta[16];
+        \\  float4x4 more[2];
+        \\  float4 stage;
+        \\  float4 tune;
+        \\  float4 planes;
+        \\  float4 flare;
         \\};
         \\// 今描く形の頂点とインスタンスの始まり。
         \\cbuffer Batch : register(b1) { uint4 batch; };
         \\// 舞台の左上 (画素)。
         \\cbuffer Place : register(b2) { float4 origin; };
+        \\// 今描くメッシュの部分 (行列・色・光る色・金属と粗さと上塗り)。
+        \\cbuffer Part : register(b3) { float4 pc0; float4 pc1; float4 pc2; float4 pt; float4 pcolor; float4 pglow; float4 pp; float4 pq; };
+        \\// 影の地図を描く時の、明かりから見た行列。
+        \\cbuffer Caster : register(b4) { float4x4 caster; };
         \\StructuredBuffer<float> verts : register(t0);
         \\StructuredBuffer<Inst> insts : register(t1);
         \\Texture2D<float> shadow : register(t2);
         \\Texture2D<float4> layer : register(t3);
+        \\StructuredBuffer<float> corners : register(t4);
+        \\Texture2D<float4> skin : register(t5);
+        \\Texture2D<float> spot0 : register(t6);
+        \\Texture2D<float> spot1 : register(t7);
+        \\Texture2D<float> spot2 : register(t8);
+        \\Texture2D<float> spot3 : register(t9);
+        \\Texture2D<float> dim : register(t10);
+        \\Texture2D<float> ahead : register(t11);
+        \\Texture2D<float4> source_map : register(t12);
+        \\Texture2D<float4> ldr_map : register(t13);
+        \\Texture2D<float4> hdr_map : register(t14);
+        \\Texture2D<float4> glow0 : register(t15);
+        \\Texture2D<float4> glow1 : register(t16);
+        \\Texture2D<float4> glow2 : register(t17);
+        \\Texture2D<float4> glow3 : register(t18);
+        \\Texture2D<float4> glow4 : register(t19);
         \\SamplerComparisonState compare : register(s0);
+        \\SamplerState smooth : register(s1);
+        \\SamplerState even : register(s2);
         \\
         \\static const float PI = 3.14159265358979;
         \\struct ShapeOut { float4 pos : SV_Position; float3 world : WORLD; float3 normal : NORMAL; float4 color : COLOR; float material : MATERIAL; float receives : RECEIVES; };
+        \\struct MeshOut { float4 pos : SV_Position; float3 world : WORLD; float3 normal : NORMAL; float2 uv : UV; };
         \\struct SkyOut { float4 pos : SV_Position; float2 ndc : NDC; };
+        \\// 画面に出す色と、にじみの元にする光の強さ (表示の色に直す前)。
+        \\struct Lit { float4 color : SV_Target0; float4 hdr : SV_Target1; };
+        \\Lit both(float4 color, float4 hdr) { Lit o; o.color = color; o.hdr = hdr; return o; }
         \\
         \\float3 to_linear(float3 c) { return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4); }
         \\float3 to_srgb(float3 c) { return c <= 0.0031308 ? c * 12.92 : 1.055 * pow(c, 1.0 / 2.4) - 0.055; }
@@ -43,8 +92,8 @@ fn win_shader_source() -> []u8 {
         \\  float upward = clamp(d.y, -1.0, 1.0);
         \\  float3 zenith = float3(0.23, 0.42, 0.72);
         \\  float3 horizon = float3(0.93, 0.86, 0.76);
-        \\  float3 ground = float3(0.38, 0.36, 0.33);
-        \\  float3 color = upward > 0.0 ? lerp(horizon, zenith, pow(upward, 0.55)) : lerp(horizon, ground, pow(-upward, 0.4));
+        \\  float3 floor_color = float3(0.38, 0.36, 0.33);
+        \\  float3 color = upward > 0.0 ? lerp(horizon, zenith, pow(upward, 0.55)) : lerp(horizon, floor_color, pow(-upward, 0.4));
         \\  float glow = max(dot(d, sun_dir), 0.0);
         \\  color += float3(1.0, 0.75, 0.45) * (pow(glow, 8.0) * 0.35 + pow(glow, 600.0) * 2.0);
         \\  return color;
@@ -80,7 +129,7 @@ fn win_shader_source() -> []u8 {
         \\}
         \\
         \\float3 place(Inst it, float3 p) {
-        \\  if (it.p.y > 2.5 && p.y > 0.5) { p = float3(p.x * it.p.z, 0.0, p.z * it.p.z); }
+        \\  if (it.p.y > 2.5 && it.p.y < 3.5 && p.y > 0.5) { p = float3(p.x * it.p.z, 0.0, p.z * it.p.z); }
         \\  return mul(p * it.s.xyz, float3x3(it.c0.xyz, it.c1.xyz, it.c2.xyz)) + it.t.xyz;
         \\}
         \\
@@ -102,77 +151,157 @@ fn win_shader_source() -> []u8 {
         \\
         \\float4 shadow_vertex(uint vid : SV_VertexID, uint iid : SV_InstanceID) : SV_Position {
         \\  Inst it = insts[iid + batch.y];
-        \\  if (it.p.x > 2.5 && it.p.x < 3.5) { return float4(0.0, 0.0, -2.0, 1.0); }
+        \\  if (it.p.x > 2.5) { return float4(0.0, 0.0, -2.0, 1.0); }
         \\  uint v = (vid + batch.x) * 6;
-        \\  return mul(light, float4(place(it, float3(verts[v], verts[v + 1], verts[v + 2])), 1.0));
+        \\  return mul(caster, float4(place(it, float3(verts[v], verts[v + 1], verts[v + 2])), 1.0));
         \\}
         \\
-        \\// 太陽の光が届く割合 (0..1)。3x3 の比べた値をならす。
-        \\float sunlit(float3 world, float3 n) {
-        \\  float4 c = mul(light, float4(world + n * 0.03, 1.0));
-        \\  float2 uv = float2(c.x * 0.5 + 0.5, 0.5 - c.y * 0.5);
-        \\  if (uv.x <= 0.0 || uv.x >= 1.0 || uv.y <= 0.0 || uv.y >= 1.0 || c.z >= 1.0) { return 1.0; }
-        \\  float texel = 1.0 / 2048.0;
+        \\MeshOut mesh_vertex(uint vid : SV_VertexID) {
+        \\  uint v = vid * 8;
+        \\  float3 p = float3(corners[v], corners[v + 1], corners[v + 2]);
+        \\  float3 n = float3(corners[v + 3], corners[v + 4], corners[v + 5]);
+        \\  float3x3 r = float3x3(pc0.xyz, pc1.xyz, pc2.xyz);
+        \\  MeshOut o;
+        \\  o.world = mul(p, r) + pt.xyz;
+        \\  o.pos = mul(view_proj, float4(o.world, 1.0));
+        \\  o.normal = mul(n, r);
+        \\  o.uv = float2(corners[v + 6], corners[v + 7]);
+        \\  return o;
+        \\}
+        \\
+        \\float4 mesh_shadow_vertex(uint vid : SV_VertexID) : SV_Position {
+        \\  uint v = vid * 8;
+        \\  float3 p = float3(corners[v], corners[v + 1], corners[v + 2]);
+        \\  return mul(caster, float4(mul(p, float3x3(pc0.xyz, pc1.xyz, pc2.xyz)) + pt.xyz, 1.0));
+        \\}
+        \\
+        \\// 光が届く割合 (0..1)。影の地図の 3x3 の比べた値をならす。
+        \\float reached(float4 c, Texture2D<float> map, float texel, float bias) {
+        \\  if (c.w <= 0.0) { return 1.0; }
+        \\  float3 q = c.xyz / c.w;
+        \\  float2 uv = float2(q.x * 0.5 + 0.5, 0.5 - q.y * 0.5);
+        \\  if (uv.x <= 0.0 || uv.x >= 1.0 || uv.y <= 0.0 || uv.y >= 1.0 || q.z >= 1.0) { return 1.0; }
         \\  float sum = 0.0;
         \\  for (int y = -1; y <= 1; y++) {
         \\    for (int x = -1; x <= 1; x++) {
-        \\      sum += shadow.SampleCmpLevelZero(compare, uv + float2(x, y) * texel, c.z - 0.0004);
+        \\      sum += map.SampleCmpLevelZero(compare, uv + float2(x, y) * texel, q.z - bias);
         \\    }
         \\  }
         \\  return sum / 9.0;
         \\}
         \\
-        \\float4 shape_fragment(ShapeOut i) : SV_Target {
-        \\  float3 albedo = to_linear(i.color.rgb);
+        \\float3 brdf(float3 n, float3 v, float3 l, float3 diffuse, float3 spec, float rough) {
+        \\  float3 h = normalize(l + v);
+        \\  float nv = max(dot(n, v), 0.001);
+        \\  float nl = saturate(dot(n, l));
+        \\  float nh = saturate(dot(n, h));
+        \\  float vh = saturate(dot(v, h));
+        \\  float a = max(rough * rough, 0.0028);
+        \\  float a2 = a * a;
+        \\  float dd = nh * nh * (a2 - 1.0) + 1.0;
+        \\  float d = a2 / (PI * dd * dd);
+        \\  float gv = nl * sqrt(a2 + (1.0 - a2) * nv * nv);
+        \\  float gl = nv * sqrt(a2 + (1.0 - a2) * nl * nl);
+        \\  float vis = 0.5 / max(gv + gl, 0.000001);
+        \\  float3 f = spec + (1.0 - spec) * pow(1.0 - vh, 5.0);
+        \\  return nl * (diffuse / PI + f * vis * d);
+        \\}
+        \\
+        \\float3 shade(float3 albedo, float metal, float rough, float coat, float3 normal, float3 world, float receives) {
+        \\  float3 n = normalize(normal);
+        \\  float3 v = normalize(eye.xyz - world);
+        \\  if (dot(n, v) < 0.0) { n = -n; }
+        \\  float nv = max(dot(n, v), 0.001);
+        \\  float3 diffuse = albedo * (1.0 - metal);
+        \\  float3 spec = lerp((0.04).xxx, albedo, metal);
+        \\  float3 none = (0.0).xxx;
+        \\  float3 gloss = (0.04).xxx;
+        \\  float lit = 1.0;
+        \\  if (receives > 0.5) { lit = reached(mul(light, float4(world + n * 0.03, 1.0)), shadow, 1.0 / 2048.0, 0.0004); }
+        \\  float3 color = lit * sunc.rgb * (brdf(n, v, sun.xyz, diffuse, spec, rough) + coat * brdf(n, v, sun.xyz, none, gloss, 0.1));
+        \\  float3 hemi = lerp(ground.rgb, sky.rgb, 0.5 + 0.5 * n.y) * sky.w;
+        \\  color += hemi * diffuse / PI;
+        \\  float outdoors = ground.w * tune.y;
+        \\  color += sky_irradiance(n) * diffuse * outdoors;
+        \\  float3 r = reflect(-v, n);
+        \\  float3 seen = lerp(sky_color(r, sun.xyz), sky_irradiance(r), saturate(rough * 0.8));
+        \\  color += seen * env_brdf(spec, rough, nv) * outdoors;
+        \\  color += coat * lerp(sky_color(r, sun.xyz), sky_irradiance(r), 0.08) * env_brdf(gloss, 0.1, nv) * outdoors;
+        \\  [loop] for (int k = 0; k < int(lens.z); k++) {
+        \\    float3 lv = lpos[k].xyz - world;
+        \\    float dist = length(lv);
+        \\    float3 ld = lv / max(dist, 0.0001);
+        \\    float4 meta = lmeta[k];
+        \\    float falloff = 1.0 / max(pow(max(dist, 0.0001), meta.w), 0.01);
+        \\    if (lcol[k].w > 0.0) { falloff *= pow(saturate(1.0 - pow(dist / lcol[k].w, 4.0)), 2.0); }
+        \\    if (meta.x > -1.5) {
+        \\      falloff *= smoothstep(meta.x, meta.y, dot(-ld, ldir[k].xyz));
+        \\      if (falloff > 0.0 && receives > 0.5 && meta.z > 0.5) {
+        \\        float wide = sqrt(max(1.0 - meta.x * meta.x, 0.0)) / max(meta.x, 0.05);
+        \\        float4 at = float4(world + n * (0.05 + dist * wide * 0.004), 1.0);
+        \\        if (meta.z < 1.5) { falloff *= reached(mul(spot[0], at), spot0, 1.0 / 1024.0, 0.0006); }
+        \\        else if (meta.z < 2.5) { falloff *= reached(mul(spot[1], at), spot1, 1.0 / 1024.0, 0.0006); }
+        \\        else if (meta.z < 3.5) { falloff *= reached(mul(more[0], at), spot2, 1.0 / 1024.0, 0.0006); }
+        \\        else { falloff *= reached(mul(more[1], at), spot3, 1.0 / 1024.0, 0.0006); }
+        \\      }
+        \\    }
+        \\    if (falloff > 0.0) { color += lcol[k].rgb * lpos[k].w * 500.0 * falloff * (brdf(n, v, ld, diffuse, spec, rough) + coat * brdf(n, v, ld, none, gloss, 0.1)); }
+        \\  }
+        \\  return color;
+        \\}
+        \\
+        \\float rim(float2 pos) {
+        \\  float2 q = (pos - stage.xy) / stage.zw - 0.5;
+        \\  return 1.0 - tune.x * smoothstep(0.25, 0.85, dot(q, q) * 2.0);
+        \\}
+        \\
+        \\// 物が込み合った所の暗さ (0..1)。4x4 の向きの模様で撮ってあるので、4x4 を平均してならす。
+        \\float open_at(float2 pos) {
+        \\  if (tune.z <= 0.0) { return 1.0; }
+        \\  int2 low = int2(stage.xy);
+        \\  int2 high = int2(stage.xy + stage.zw) - 1;
+        \\  float sum = 0.0;
+        \\  for (int y = -2; y <= 1; y++) {
+        \\    for (int x = -2; x <= 1; x++) {
+        \\      sum += dim.Load(int3(clamp(int2(pos) + int2(x, y), low, high), 0));
+        \\    }
+        \\  }
+        \\  return sum / 16.0;
+        \\}
+        \\
+        \\float3 graded(float3 color) {
+        \\  color = lerp(dot(color, float3(0.2126, 0.7152, 0.0722)).xxx, color, front.w);
+        \\  return saturate((color - 0.18) * right.w + 0.18);
+        \\}
+        \\
+        \\Lit finish(float3 color, float3 world, float alpha, float2 pos) {
+        \\  float depth = dot(world - eye.xyz, front.xyz);
+        \\  color *= open_at(pos);
+        \\  color = lerp(color, to_linear(float3(0.851, 0.831, 0.8)), smoothstep(sun.w, eye.w, depth) * ground.w);
+        \\  float3 shown = graded(to_srgb(aces(color * rim(pos), lens.w)));
+        \\  return both(float4(shown * alpha, alpha), float4(color * alpha, alpha));
+        \\}
+        \\
+        \\Lit shape_fragment(ShapeOut i) {
         \\  int material = int(i.material + 0.5);
-        \\  float3 color;
-        \\  if (material == 3) {
-        \\    color = albedo;
-        \\  } else {
+        \\  if (material == 4) { return both(float4(i.color.rgb, 1.0), float4(to_linear(i.color.rgb), 1.0)); }
+        \\  float3 albedo = to_linear(i.color.rgb);
+        \\  float3 color = albedo;
+        \\  if (material != 3) {
         \\    float rough = 0.6;
         \\    float metal = 0.0;
         \\    if (material == 1) { rough = 0.35; metal = 0.85; }
         \\    if (material == 2) { rough = 0.08; metal = 0.8; }
-        \\    float3 n = normalize(i.normal);
-        \\    float3 v = normalize(eye.xyz - i.world);
-        \\    if (dot(n, v) < 0.0) { n = -n; }
-        \\    float nv = max(dot(n, v), 0.001);
-        \\    float3 diffuse = albedo * (1.0 - metal);
-        \\    float3 spec = lerp((0.04).xxx, albedo, metal);
-        \\    float3 l = sun.xyz;
-        \\    float3 h = normalize(l + v);
-        \\    float nl = saturate(dot(n, l));
-        \\    float nh = saturate(dot(n, h));
-        \\    float vh = saturate(dot(v, h));
-        \\    float a = max(rough * rough, 0.0028);
-        \\    float a2 = a * a;
-        \\    float dd = nh * nh * (a2 - 1.0) + 1.0;
-        \\    float d = a2 / (PI * dd * dd);
-        \\    float gv = nl * sqrt(a2 + (1.0 - a2) * nv * nv);
-        \\    float gl = nv * sqrt(a2 + (1.0 - a2) * nl * nl);
-        \\    float vis = 0.5 / max(gv + gl, 0.000001);
-        \\    float3 f = spec + (1.0 - spec) * pow(1.0 - vh, 5.0);
-        \\    float3 sunlight = to_linear(float3(1.0, 0.878, 0.71)) * 2.8;
-        \\    float lit = i.receives > 0.5 ? sunlit(i.world, n) : 1.0;
-        \\    color = lit * nl * sunlight * (diffuse / PI + f * vis * d);
-        \\    float3 hemi = lerp(to_linear(float3(0.357, 0.29, 0.22)), to_linear(float3(0.769, 0.847, 1.0)), 0.5 + 0.5 * n.y) * 0.55;
-        \\    color += hemi * diffuse / PI;
-        \\    color += sky_irradiance(n) * diffuse;
-        \\    float3 r = reflect(-v, n);
-        \\    float3 seen = lerp(sky_color(r, sun.xyz), sky_irradiance(r), saturate(rough * 0.8));
-        \\    color += seen * env_brdf(spec, rough, nv);
-        \\    for (int k = 0; k < int(lens.z); k++) {
-        \\      float3 lv = lpos[k].xyz - i.world;
-        \\      float dist = length(lv);
-        \\      float3 ld = lv / max(dist, 0.0001);
-        \\      float falloff = 1.0 / max(pow(dist, 1.6), 0.01);
-        \\      if (lcol[k].w > 0.0) { falloff *= pow(saturate(1.0 - pow(dist / lcol[k].w, 4.0)), 2.0); }
-        \\      color += saturate(dot(n, ld)) * lcol[k].rgb * lpos[k].w * 500.0 * falloff * diffuse / PI;
-        \\    }
+        \\    color = shade(albedo, metal, rough, 0.0, i.normal, i.world, i.receives);
         \\  }
-        \\  float depth = dot(i.world - eye.xyz, front.xyz);
-        \\  color = lerp(color, to_linear(float3(0.851, 0.831, 0.8)), smoothstep(140.0, 520.0, depth));
-        \\  return float4(to_srgb(aces(color, lens.w)), 1.0);
+        \\  return finish(color, i.world, 1.0, i.pos.xy);
+        \\}
+        \\
+        \\Lit mesh_fragment(MeshOut i) {
+        \\  float4 base = pcolor * skin.Sample(smooth, i.uv);
+        \\  if (pp.w > 0.5) { return both(float4(to_srgb(base.rgb) * base.a, base.a), float4(base.rgb * base.a, base.a)); }
+        \\  float3 color = shade(base.rgb, pp.x, pp.y, pp.z, i.normal, i.world, 1.0) + pglow.rgb;
+        \\  return finish(color, i.world, base.a, i.pos.xy);
         \\}
         \\
         \\SkyOut sky_vertex(uint vid : SV_VertexID) {
@@ -183,9 +312,92 @@ fn win_shader_source() -> []u8 {
         \\  return o;
         \\}
         \\
-        \\float4 sky_fragment(SkyOut i) : SV_Target {
+        \\Lit sky_fragment(SkyOut i) {
         \\  float3 d = normalize(front.xyz + i.ndc.x * lens.x * lens.y * right.xyz + i.ndc.y * lens.x * up.xyz);
-        \\  return float4(to_srgb(aces(sky_color(d, sun.xyz), lens.w)), 1.0);
+        \\  float3 color = sky_color(d, sun.xyz);
+        \\  return both(float4(to_srgb(aces(color * rim(i.pos.xy), lens.w)), 1.0), float4(color, 1.0));
+        \\}
+        \\
+        \\float3 eye_point(float2 pix, float d) {
+        \\  float z = planes.x * planes.y / (planes.y - d * (planes.y - planes.x));
+        \\  float2 ndc = float2((pix.x - stage.x) / stage.z * 2.0 - 1.0, 1.0 - (pix.y - stage.y) / stage.w * 2.0);
+        \\  return float3(ndc.x * lens.x * lens.y * z, ndc.y * lens.x * z, z);
+        \\}
+        \\
+        \\float3 eye_seen(float2 pix) {
+        \\  float2 q = floor(clamp(pix, stage.xy + 0.5, stage.xy + stage.zw - 0.5)) + 0.5;
+        \\  return eye_point(q, ahead.Load(int3(int2(q), 0)));
+        \\}
+        \\
+        \\// 奥行きの下描きから、まわりの物にどれだけ囲まれているかを出す (1 が開けている)。
+        \\float4 dim_fragment(SkyOut i) : SV_Target {
+        \\  float2 pix = floor(i.pos.xy) + 0.5;
+        \\  float d = ahead.Load(int3(int2(pix), 0));
+        \\  if (d >= 1.0) { return (1.0).xxxx; }
+        \\  float3 p = eye_point(pix, d);
+        \\  float3 a = eye_seen(pix + float2(1.0, 0.0)) - p;
+        \\  float3 b = p - eye_seen(pix - float2(1.0, 0.0));
+        \\  float3 c = eye_seen(pix + float2(0.0, 1.0)) - p;
+        \\  float3 e = p - eye_seen(pix - float2(0.0, 1.0));
+        \\  bool first = pix.x - 1.0 < stage.x || (pix.x + 1.0 < stage.x + stage.z && abs(a.z) < abs(b.z));
+        \\  bool upper = pix.y - 1.0 < stage.y || (pix.y + 1.0 < stage.y + stage.w && abs(c.z) < abs(e.z));
+        \\  float3 n = normalize(cross(first ? a : b, upper ? c : e));
+        \\  float reach = tune.w;
+        \\  float span = min(reach * stage.w * 0.5 / (lens.x * p.z), stage.w * 0.07);
+        \\  if (span < 2.0) { return (1.0).xxxx; }
+        \\  int cell = (int(pix.x) & 3) + ((int(pix.y) & 3) << 2);
+        \\  float spin = float((cell * 7) & 15) * (6.2831853 / 16.0);
+        \\  float sum = 0.0;
+        \\  [loop] for (int k = 0; k < 16; k++) {
+        \\    float t = (float(k) + 0.5) / 16.0;
+        \\    float turn = t * 43.982297 + spin;
+        \\    float2 q = pix + t * span * float2(cos(turn), sin(turn));
+        \\    if (q.x < stage.x || q.y < stage.y || q.x >= stage.x + stage.z || q.y >= stage.y + stage.w) { continue; }
+        \\    float3 v = eye_seen(q) - p;
+        \\    float vv = dot(v, v);
+        \\    float f = max(reach * reach - vv, 0.0);
+        \\    sum += f * f * f * max((dot(v, n) - 0.01 * reach - 0.002 * p.z) / (vv + 0.0001 * reach * reach), 0.0);
+        \\  }
+        \\  float open = max(1.0 - tune.z * 5.0 * reach / (16.0 * pow(reach, 6.0)) * sum, 0.3);
+        \\  return open.xxxx;
+        \\}
+        \\
+        \\// にじみの 1 段: 元の絵を 1 方向にぼかす (origin: 1 画素の向きと大きさ・半径・しきい値。しきい値が 0 以上なら、それより明るい所だけを通す)。
+        \\float3 bright(float3 c, float threshold) {
+        \\  if (threshold < 0.0) { return c; }
+        \\  return c * smoothstep(threshold, threshold + 0.01, dot(c, float3(0.2126, 0.7152, 0.0722)));
+        \\}
+        \\
+        \\float4 blur_fragment(SkyOut i) : SV_Target {
+        \\  float2 uv = i.ndc * float2(0.5, -0.5) + 0.5;
+        \\  float sigma = origin.z;
+        \\  float sum = 0.39894 / sigma;
+        \\  float3 color = bright(source_map.SampleLevel(even, uv, 0.0).rgb, origin.w) * sum;
+        \\  [loop] for (int k = 1; k < int(origin.z); k++) {
+        \\    float x = float(k);
+        \\    float w = 0.39894 * exp(-0.5 * x * x / (sigma * sigma)) / sigma;
+        \\    color += (bright(source_map.SampleLevel(even, uv + origin.xy * x, 0.0).rgb, origin.w) + bright(source_map.SampleLevel(even, uv - origin.xy * x, 0.0).rgb, origin.w)) * w;
+        \\    sum += 2.0 * w;
+        \\  }
+        \\  return float4(color / sum, 1.0);
+        \\}
+        \\
+        \\// 仕上げ: 描いた絵に、にじみを足した分だけ明るくする (にじみが無ければ絵をそのまま出す)。
+        \\float4 join_fragment(SkyOut i) : SV_Target {
+        \\  float2 pos = i.pos.xy;
+        \\  float4 base = ldr_map.Load(int3(int2(pos), 0));
+        \\  if (flare.x <= 0.0 || pos.x < stage.x || pos.y < stage.y || pos.x >= stage.x + stage.z || pos.y >= stage.y + stage.w) { return base; }
+        \\  uint w;
+        \\  uint h;
+        \\  ldr_map.GetDimensions(w, h);
+        \\  float2 uv = pos / float2(w, h);
+        \\  float r = flare.y;
+        \\  float3 glow = lerp(1.0, 0.2, r) * glow0.SampleLevel(even, uv, 0.0).rgb + lerp(0.8, 0.4, r) * glow1.SampleLevel(even, uv, 0.0).rgb + 0.6 * glow2.SampleLevel(even, uv, 0.0).rgb;
+        \\  glow += lerp(0.4, 0.8, r) * glow3.SampleLevel(even, uv, 0.0).rgb + lerp(0.2, 1.0, r) * glow4.SampleLevel(even, uv, 0.0).rgb;
+        \\  float3 scene = hdr_map.Load(int3(int2(pos), 0)).rgb * rim(pos);
+        \\  glow *= flare.x * rim(pos);
+        \\  float3 extra = graded(to_srgb(aces(scene + glow, lens.w))) - graded(to_srgb(aces(scene, lens.w)));
+        \\  return float4(saturate(base.rgb + extra), base.a);
         \\}
         \\
         \\// 重ねる 2D (alpha を掛けてある BGRA) を、舞台の左上から 1 画素ずつ重ねる。
@@ -205,6 +417,40 @@ pub struct WinGpu {
     shape_vs: usize,
     shape_ps: usize,
     shadow_vs: usize,
+    mesh_vs: usize,
+    mesh_ps: usize,
+    mesh_shadow_vs: usize,
+    part: usize,
+    caster: usize,
+    spot_view: [4]usize,
+    spot_target: [4]usize,
+    seen_view: usize,
+    seen_target: usize,
+    dim_view: usize,
+    dim_target: usize,
+    dim_ps: usize,
+    blur_ps: usize,
+    join_ps: usize,
+    even: usize,
+    ldr: usize,
+    ldr_view: usize,
+    hdr: usize,
+    hdr_view: usize,
+    hdr_many: usize,
+    hdr_target: usize,
+    glow_a_target: [5]usize,
+    glow_a_view: [5]usize,
+    glow_b_target: [5]usize,
+    glow_b_view: [5]usize,
+    glow_w: [5]i64,
+    glow_h: [5]i64,
+    smooth: usize,
+    depth_read: usize,
+    white: usize,
+    color: usize,
+    color_target: usize,
+    pub meshes: Models,
+    pub look: Look,
     sky_vs: usize,
     sky_ps: usize,
     overlay_ps: usize,
@@ -349,7 +595,7 @@ pub fn win_address_words(view: []usize) -> usize {
 }
 
 pub fn win_open_gpu(device: usize, context: usize) -> WinGpu {
-    var gpu = WinGpu { device: device, context: context, shape_vs: 0, shape_ps: 0, shadow_vs: 0, sky_vs: 0, sky_ps: 0, overlay_ps: 0, uniform: 0, batch: 0, place: 0, verts: 0, verts_view: 0, instances: 0, instances_view: 0, first: [4]i64{}, count: [4]i64{}, shadow_view: 0, shadow_target: 0, compare: 0, solid: 0, depth_less: 0, depth_always: 0, blend: 0, depth_target: 0, depth_width: 0, depth_height: 0, layer: 0, layer_view: 0, layer_width: 0, layer_height: 0, failed: false };
+    var gpu = WinGpu { device: device, context: context, shape_vs: 0, shape_ps: 0, shadow_vs: 0, mesh_vs: 0, mesh_ps: 0, mesh_shadow_vs: 0, part: 0, caster: 0, spot_view: [4]usize{}, spot_target: [4]usize{}, seen_view: 0, seen_target: 0, dim_view: 0, dim_target: 0, dim_ps: 0, blur_ps: 0, join_ps: 0, even: 0, ldr: 0, ldr_view: 0, hdr: 0, hdr_view: 0, hdr_many: 0, hdr_target: 0, glow_a_target: [5]usize{}, glow_a_view: [5]usize{}, glow_b_target: [5]usize{}, glow_b_view: [5]usize{}, glow_w: [5]i64{}, glow_h: [5]i64{}, smooth: 0, depth_read: 0, white: 0, color: 0, color_target: 0, meshes: new_models(), look: default_look(), sky_vs: 0, sky_ps: 0, overlay_ps: 0, uniform: 0, batch: 0, place: 0, verts: 0, verts_view: 0, instances: 0, instances_view: 0, first: [4]i64{}, count: [4]i64{}, shadow_view: 0, shadow_target: 0, compare: 0, solid: 0, depth_less: 0, depth_always: 0, blend: 0, depth_target: 0, depth_width: 0, depth_height: 0, layer: 0, layer_view: 0, layer_width: 0, layer_height: 0, failed: false };
     if device == 0 or context == 0 {
         print("win: no Direct3D 11 device");
         gpu.failed = true;
@@ -361,7 +607,13 @@ pub fn win_open_gpu(device: usize, context: usize) -> WinGpu {
     gpu.shape_ps = win_shader(device, c"shape_fragment", c"ps_5_0", 15);
     gpu.sky_ps = win_shader(device, c"sky_fragment", c"ps_5_0", 15);
     gpu.overlay_ps = win_shader(device, c"overlay_fragment", c"ps_5_0", 15);
-    if gpu.shape_vs == 0 or gpu.shadow_vs == 0 or gpu.sky_vs == 0 or gpu.shape_ps == 0 or gpu.sky_ps == 0 or gpu.overlay_ps == 0 {
+    gpu.mesh_vs = win_shader(device, c"mesh_vertex", c"vs_5_0", 12);
+    gpu.mesh_shadow_vs = win_shader(device, c"mesh_shadow_vertex", c"vs_5_0", 12);
+    gpu.mesh_ps = win_shader(device, c"mesh_fragment", c"ps_5_0", 15);
+    gpu.dim_ps = win_shader(device, c"dim_fragment", c"ps_5_0", 15);
+    gpu.blur_ps = win_shader(device, c"blur_fragment", c"ps_5_0", 15);
+    gpu.join_ps = win_shader(device, c"join_fragment", c"ps_5_0", 15);
+    if gpu.blur_ps == 0 or gpu.join_ps == 0 or gpu.dim_ps == 0 or gpu.shape_vs == 0 or gpu.shadow_vs == 0 or gpu.sky_vs == 0 or gpu.shape_ps == 0 or gpu.sky_ps == 0 or gpu.overlay_ps == 0 or gpu.mesh_vs == 0 or gpu.mesh_shadow_vs == 0 or gpu.mesh_ps == 0 {
         print("win: the shaders did not compile");
         gpu.failed = true;
         return gpu;
@@ -369,6 +621,8 @@ pub fn win_open_gpu(device: usize, context: usize) -> WinGpu {
     gpu.uniform = win_constants(device, uniform_floats() * 4);
     gpu.batch = win_constants(device, 16);
     gpu.place = win_constants(device, 16);
+    gpu.part = win_constants(device, 128);
+    gpu.caster = win_constants(device, 64);
 
     var v = [12000]f32{};
     var k = 0;
@@ -387,8 +641,8 @@ pub fn win_open_gpu(device: usize, context: usize) -> WinGpu {
     let all = v.as_slice();
     gpu.verts = win_structured(device, k * vertex_floats(), 4, win_address_f32(all));
     gpu.verts_view = win_buffer_view(device, gpu.verts, k * vertex_floats());
-    gpu.instances = win_structured(device, capacity(), instance_floats() * 4, 0);
-    gpu.instances_view = win_buffer_view(device, gpu.instances, capacity());
+    gpu.instances = win_structured(device, win_capacity(), instance_floats() * 4, 0);
+    gpu.instances_view = win_buffer_view(device, gpu.instances, win_capacity());
 
     let shadow = win_texture(device, shadow_size(), shadow_size(), 39, 0, 72, 0);
     var depth_desc = [6]u32{ 40, 3, 0, 0, 0, 0 };
@@ -398,14 +652,33 @@ pub fn win_open_gpu(device: usize, context: usize) -> WinGpu {
     let read_view = read_desc.as_slice();
     gpu.shadow_view = win_make2(device, 7, shadow, win_address_u32(read_view));
     win_release(shadow);
+    for 0..4 |k| {
+        let map = win_texture(device, spot_size(), spot_size(), 39, 0, 72, 0);
+        gpu.spot_target[k] = win_make2(device, 10, map, win_address_u32(depth_view));
+        gpu.spot_view[k] = win_make2(device, 7, map, win_address_u32(read_view));
+        win_release(map);
+    }
+    var smooth = [13]u32{ 85, 1, 1, 1, 0, 4, 1, 0, 0, 0, 0, 0, 2139095039 };
+    let smooth_view = smooth.as_slice();
+    gpu.smooth = win_make1(device, 23, win_address_u32(smooth_view));
+    var even = [13]u32{ 21, 3, 3, 3, 0, 1, 1, 0, 0, 0, 0, 0, 2139095039 };
+    let even_view = even.as_slice();
+    gpu.even = win_make1(device, 23, win_address_u32(even_view));
+    let white = win_texture(device, 1, 1, 87, 0, 8, 0);
+    var pixel = [1]u32{ 4294967295 };
+    let pixel_view = pixel.as_slice();
+    win_call6(context, 48, white, 0, 0, win_address_u32(pixel_view), 4, 0);
+    gpu.white = win_make2(device, 7, white, 0);
+    win_release(white);
     var sampler = [13]u32{ 148, 3, 3, 3, 0, 1, 2, 0, 0, 0, 0, 0, 2139095039 };
     let sampler_view = sampler.as_slice();
     gpu.compare = win_make1(device, 23, win_address_u32(sampler_view));
-    var raster = [10]u32{ 3, 1, 0, 0, 0, 0, 1, 0, 0, 0 };
+    var raster = [10]u32{ 3, 1, 0, 0, 0, 0, 1, 0, 1, 0 };
     let raster_view = raster.as_slice();
     gpu.solid = win_make1(device, 22, win_address_u32(raster_view));
     gpu.depth_less = win_depth_state(device, 2, true);
     gpu.depth_always = win_depth_state(device, 8, false);
+    gpu.depth_read = win_depth_state(device, 2, false);
     var blend = [66]u32{};
     blend[0] = 0;
     blend[1] = 0;
@@ -425,7 +698,7 @@ pub fn win_open_gpu(device: usize, context: usize) -> WinGpu {
     blend[7] = 6;
     let blend_view = blend.as_slice();
     gpu.blend = win_make1(device, 20, win_address_u32(blend_view));
-    if gpu.verts_view == 0 or gpu.instances_view == 0 or gpu.shadow_target == 0 or gpu.shadow_view == 0 or gpu.compare == 0 or gpu.solid == 0 or gpu.depth_less == 0 or gpu.depth_always == 0 or gpu.blend == 0 {
+    if gpu.verts_view == 0 or gpu.instances_view == 0 or gpu.shadow_target == 0 or gpu.shadow_view == 0 or gpu.compare == 0 or gpu.solid == 0 or gpu.depth_less == 0 or gpu.depth_always == 0 or gpu.blend == 0 or gpu.spot_target[0] == 0 or gpu.spot_target[1] == 0 or gpu.spot_target[2] == 0 or gpu.spot_target[3] == 0 or gpu.smooth == 0 or gpu.even == 0 or gpu.white == 0 or gpu.part == 0 or gpu.caster == 0 {
         print("win: the Direct3D objects were not made");
         gpu.failed = true;
     }
@@ -501,16 +774,226 @@ fn win_depth_state(device: usize, compare: u32, write: bool) -> usize {
     return win_make1(device, 21, win_address_u32(view));
 }
 
+fn win_capacity() -> i64 {
+    return 2048;
+}
+
+fn win_samples() -> u32 {
+    return 4;
+}
+
+fn win_texture_with(device: usize, width: i64, height: i64, mips: u32, format: u32, count: u32, bind: u32, misc: u32) -> usize {
+    var desc = [11]u32{ cast<u32>(width), cast<u32>(height), mips, 1, format, count, 0, 0, bind, 0, misc };
+    let view = desc.as_slice();
+    return win_make2(device, 5, win_address_u32(view), 0);
+}
+
 fn win_fit_depth(gpu: &var WinGpu, width: i64, height: i64) -> void {
     if gpu.depth_target != 0 and gpu.depth_width == width and gpu.depth_height == height {
         return;
     }
     win_release(gpu.depth_target);
-    let texture = win_texture(gpu.device, width, height, 40, 0, 64, 0);
+    win_release(gpu.color_target);
+    win_release(gpu.color);
+    win_release(gpu.seen_target);
+    win_release(gpu.seen_view);
+    win_release(gpu.dim_target);
+    win_release(gpu.dim_view);
+    win_release(gpu.ldr);
+    win_release(gpu.ldr_view);
+    win_release(gpu.hdr);
+    win_release(gpu.hdr_view);
+    win_release(gpu.hdr_many);
+    win_release(gpu.hdr_target);
+    for 0..5 |i| {
+        win_release(gpu.glow_a_target[i]);
+        win_release(gpu.glow_a_view[i]);
+        win_release(gpu.glow_b_target[i]);
+        win_release(gpu.glow_b_view[i]);
+    }
+    let texture = win_texture_with(gpu.device, width, height, 1, 40, win_samples(), 64, 0);
     gpu.depth_target = win_make2(gpu.device, 10, texture, 0);
     win_release(texture);
+    gpu.color = win_texture_with(gpu.device, width, height, 1, 87, win_samples(), 32, 0);
+    gpu.color_target = win_make2(gpu.device, 9, gpu.color, 0);
+    let seen = win_texture(gpu.device, width, height, 39, 0, 72, 0);
+    var depth_desc = [6]u32{ 40, 3, 0, 0, 0, 0 };
+    let depth_view = depth_desc.as_slice();
+    gpu.seen_target = win_make2(gpu.device, 10, seen, win_address_u32(depth_view));
+    var read_desc = [6]u32{ 41, 4, 0, 1, 0, 0 };
+    let read_view = read_desc.as_slice();
+    gpu.seen_view = win_make2(gpu.device, 7, seen, win_address_u32(read_view));
+    win_release(seen);
+    let dim = win_texture(gpu.device, width, height, 61, 0, 40, 0);
+    gpu.dim_target = win_make2(gpu.device, 9, dim, 0);
+    gpu.dim_view = win_make2(gpu.device, 7, dim, 0);
+    win_release(dim);
+    gpu.ldr = win_texture_with(gpu.device, width, height, 1, 87, 1, 8, 0);
+    gpu.ldr_view = win_make2(gpu.device, 7, gpu.ldr, 0);
+    gpu.hdr = win_texture_with(gpu.device, width, height, 1, 10, 1, 8, 0);
+    gpu.hdr_view = win_make2(gpu.device, 7, gpu.hdr, 0);
+    gpu.hdr_many = win_texture_with(gpu.device, width, height, 1, 10, win_samples(), 32, 0);
+    gpu.hdr_target = win_make2(gpu.device, 9, gpu.hdr_many, 0);
+    var w = width;
+    var h = height;
+    for 0..5 |i| {
+        w = math::max<i64>(w / 2, 1);
+        h = math::max<i64>(h / 2, 1);
+        gpu.glow_w[i] = w;
+        gpu.glow_h[i] = h;
+        let a = win_texture_with(gpu.device, w, h, 1, 10, 1, 40, 0);
+        gpu.glow_a_target[i] = win_make2(gpu.device, 9, a, 0);
+        gpu.glow_a_view[i] = win_make2(gpu.device, 7, a, 0);
+        win_release(a);
+        let b = win_texture_with(gpu.device, w, h, 1, 10, 1, 40, 0);
+        gpu.glow_b_target[i] = win_make2(gpu.device, 9, b, 0);
+        gpu.glow_b_view[i] = win_make2(gpu.device, 7, b, 0);
+        win_release(b);
+    }
     gpu.depth_width = width;
     gpu.depth_height = height;
+}
+
+fn win_resource_of(view: usize) -> usize {
+    var made = WinOut { value: 0 };
+    // SAFETY: ID3D11View::GetResource takes the address of the result.
+    let f = unsafe cast<extern "c" fn(usize, &var WinOut) -> void>(win_method(view, 7));
+    // SAFETY: as above.
+    unsafe f(view, &var made);
+    return made.value;
+}
+
+fn win_skin(gpu: &WinGpu, at: usize, size: i64) -> usize {
+    // SAFETY: the bytes are copied into the stream.
+    let stream = unsafe SHCreateMemStream(at, cast<u32>(size));
+    if stream == 0 {
+        return 0;
+    }
+    var bitmap = WinOut { value: 0 };
+    // SAFETY: bitmap receives the new object, or stays 0.
+    unsafe GdipCreateBitmapFromStream(stream, &var bitmap);
+    var view: usize = 0;
+    if bitmap.value != 0 {
+        var wide_out = WinOut { value: 0 };
+        var tall_out = WinOut { value: 0 };
+        // SAFETY: each output receives a UINT.
+        unsafe GdipGetImageWidth(bitmap.value, &var wide_out);
+        // SAFETY: as above.
+        unsafe GdipGetImageHeight(bitmap.value, &var tall_out);
+        let width = cast<i64>(wide_out.value % 4294967296);
+        let height = cast<i64>(tall_out.value % 4294967296);
+        var rect = [4]u32{ 0, 0, cast<u32>(width), cast<u32>(height) };
+        let rect_view = rect.as_slice();
+        var data = [4]usize{};
+        let data_view = data.as_mut_slice();
+        let data_at = win_mut_address_words(data_view);
+        // SAFETY: rect is a GpRect and data is a BitmapData (32 bytes); 32bppARGB rows are BGRA.
+        if width > 0 and height > 0 and unsafe GdipBitmapLockBits(bitmap.value, win_address_u32(rect_view), 1, 2498570, data_at) == 0 {
+            let texture = win_texture_with(gpu.device, width, height, 0, 91, 1, 40, 1);
+            win_call6(gpu.context, 48, texture, 0, 0, data[2], data[1] % 4294967296, 0);
+            view = win_make2(gpu.device, 7, texture, 0);
+            if view != 0 {
+                win_call1(gpu.context, 54, view);
+            }
+            win_release(texture);
+            // SAFETY: data came from GdipBitmapLockBits.
+            unsafe GdipBitmapUnlockBits(bitmap.value, data_at);
+        }
+        // SAFETY: bitmap came from GdipCreateBitmapFromStream.
+        unsafe GdipDisposeImage(bitmap.value);
+    }
+    win_release(stream);
+    return view;
+}
+
+fn win_open_model(gpu: &var WinGpu, id: i64, at: usize, length: i64) -> void {
+    if length < 24 {
+        return;
+    }
+    // SAFETY: at holds length bytes until the caller frees it.
+    let bytes = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const u8>>(at), length);
+    let parts = word(bytes, 8);
+    let images = word(bytes, 12);
+    let vertices = word(bytes, 16);
+    let indices = word(bytes, 20);
+    let vertices_at = 24 + parts * 64;
+    let indices_at = vertices_at + vertices * 32;
+    var image_at = indices_at + indices * 4;
+    if word(bytes, 0) != 1213418827 or word(bytes, 4) != 1 or image_at > length or vertices == 0 or indices == 0 or gpu.meshes.total + parts > 2048 {
+        return;
+    }
+    var skins = [96]usize{};
+    for 0..images |k| {
+        if image_at + 4 > length {
+            break;
+        }
+        let size = word(bytes, image_at);
+        if image_at + 4 + size > length {
+            break;
+        }
+        if k < 96 {
+            skins[k] = win_skin(gpu, at + cast<usize>(image_at + 4), size);
+        }
+        image_at = image_at + 4 + (size + 3) / 4 * 4;
+    }
+    let points = win_structured(gpu.device, vertices * 8, 4, at + cast<usize>(vertices_at));
+    gpu.meshes.verts[id] = win_buffer_view(gpu.device, points, vertices * 8);
+    win_release(points);
+    var desc = [6]u32{ cast<u32>(indices * 4), 0, 2, 0, 0, 0 };
+    let desc_view = desc.as_slice();
+    var initial = [2]usize{ at + cast<usize>(indices_at), 0 };
+    let initial_view = initial.as_slice();
+    gpu.meshes.index[id] = win_make2(gpu.device, 3, win_address_u32(desc_view), win_address_words(initial_view));
+    if gpu.meshes.verts[id] == 0 or gpu.meshes.index[id] == 0 {
+        gpu.meshes.verts[id] = 0;
+        return;
+    }
+    model_parts(&var gpu.meshes, id, bytes, &skins);
+}
+
+pub fn win_load_models(gpu: &var WinGpu, dir: []u8, names: fn(i64) -> []u8, count: i64) -> void {
+    var token = WinOut { value: 0 };
+    let input = WinGdiplusInput { version: 1, callback: 0, no_thread: 0, no_codecs: 0 };
+    // SAFETY: input is a GdiplusStartupInput; the output may be null when the background thread is kept.
+    unsafe GdiplusStartup(&var token, &input, 0);
+    var exe = [1024]u16{};
+    let exe_view = exe.as_mut_slice();
+    // SAFETY: exe has room for 1024 UTF-16 units.
+    let length = cast<i64>(unsafe GetModuleFileNameW(0, win_mut_address_u16(exe_view), 1024));
+    var cut = 0;
+    for 0..length |k| {
+        if exe[k] == 92 {
+            cut = k + 1;
+        }
+    }
+    for 0..math::min<i64>(count, 256) |id| {
+        let name = names(id);
+        if mem::len(name) == 0 or gpu.meshes.verts[id] != 0 {
+            continue;
+        }
+        var path = [1024]u16{};
+        for 0..cut |k| {
+            path[k] = exe[k];
+        }
+        var at = win_append(&var path, cut, "meshes");
+        path[at] = 92;
+        at = win_append(&var path, at + 1, name);
+        win_append(&var path, at, ".mesh");
+        var loaded = win_read_file(&path);
+        if loaded.data == 0 {
+            var near = [1024]u16{};
+            var end = win_append(&var near, 0, dir);
+            end = win_append(&var near, end, "/");
+            end = win_append(&var near, end, name);
+            win_append(&var near, end, ".mesh");
+            loaded = win_read_file(&near);
+        }
+        if loaded.data != 0 {
+            win_open_model(gpu, id, loaded.data, loaded.size);
+            // SAFETY: loaded.data came from VirtualAlloc and the GPU holds its own copies.
+            unsafe VirtualFree(loaded.data, 0, 32768);
+        }
+    }
 }
 
 fn win_upload_layer(gpu: &var WinGpu, canvas: &WinCanvas) -> void {
@@ -544,65 +1027,185 @@ fn win_set_batch(gpu: &WinGpu, first: i64, start: i64) -> void {
     win_call6(gpu.context, 48, gpu.batch, 0, 0, win_address_u32(view), 0, 0);
 }
 
-pub fn win_draw_scene(gpu: &var WinGpu, scene: &Scene, canvas: &WinCanvas, target: usize, width: i64, height: i64, stage: &WinStage) -> void {
-    let c = gpu.context;
-    win_fit_depth(gpu, width, height);
-    var uni = [88]f32{};
-    let camera = camera_of(scene, stage.width / math::max<f64>(stage.height, 1.0));
-    uniforms(scene, &camera, &var uni);
-    let uniform_view = uni.as_slice();
-    win_call6(c, 48, gpu.uniform, 0, 0, win_address_f32(uniform_view), 0, 0);
-
-    var data = [28672]f32{};
-    var starts = [4]i64{};
-    var counts = [4]i64{};
-    var k = 0;
+fn win_draw_shapes(gpu: &WinGpu, batch: &Batch) -> void {
     for 0..4 |shape| {
-        starts[shape] = k;
-        for 0..scene.count |i| {
-            if cast<i64>(scene.shape[i]) == shape and k < capacity() {
-                instance(scene, i, &var data, k);
-                k = k + 1;
-            }
+        if batch.counts[shape] > 0 {
+            win_set_batch(gpu, gpu.first[shape], batch.starts[shape]);
+            win_call4(gpu.context, 21, cast<usize>(gpu.count[shape]), cast<usize>(batch.counts[shape]), 0, 0);
         }
-        counts[shape] = k - starts[shape];
     }
-    let data_view = data.as_slice();
-    win_call6(c, 48, gpu.instances, 0, 0, win_address_f32(data_view), 0, 0);
+}
 
-    var nothing = [1]usize{ 0 };
-    let nothing_view = nothing.as_slice();
-    var buffers = [3]usize{ gpu.uniform, gpu.batch, gpu.place };
-    let buffers_view = buffers.as_slice();
-    var reads = [2]usize{ gpu.verts_view, gpu.instances_view };
-    let reads_view = reads.as_slice();
-    win_call3(c, 8, 2, 1, win_address_words(nothing_view));
-    win_call3(c, 33, 0, 0, gpu.shadow_target);
-    win_clear_depth(c, gpu.shadow_target);
-    win_viewport(c, 0.0, 0.0, cast<f64>(shadow_size()), cast<f64>(shadow_size()));
-    win_call1(c, 43, gpu.solid);
-    win_call1(c, 24, 4);
-    win_call1(c, 17, 0);
-    win_call3(c, 7, 0, 3, win_address_words(buffers_view));
-    win_call3(c, 16, 0, 3, win_address_words(buffers_view));
-    win_call3(c, 25, 0, 2, win_address_words(reads_view));
+fn win_draw_meshes(gpu: &WinGpu, scene: &Scene, see_through: bool, mode: i64) -> void {
+    let c = gpu.context;
+    let casting = mode > 0;
+    for 0..scene.meshes |i| {
+        let id = cast<i64>(scene.gid[i]);
+        if id < 0 or id >= 256 {
+            continue;
+        }
+        if gpu.meshes.verts[id] == 0 {
+            continue;
+        }
+        var part = mesh_place(scene, i);
+        var points = [1]usize{ gpu.meshes.verts[id] };
+        let points_view = points.as_slice();
+        win_call3(c, 25, 4, 1, win_address_words(points_view));
+        win_call3(c, 19, gpu.meshes.index[id], 42, 0);
+        for 0..gpu.meshes.parts[id] |n| {
+            let k = gpu.meshes.first[id] + n;
+            let flags = gpu.meshes.flags[k];
+            if (flags % 2 == 1) != see_through or (mode == 1 and (flags / 8) % 2 == 1) {
+                continue;
+            }
+            part_fill(&gpu.meshes, scene, i, k, &var part);
+            let part_view = part.as_slice();
+            win_call6(c, 48, gpu.part, 0, 0, win_address_f32(part_view), 0, 0);
+            if !casting {
+                var skin = [1]usize{ gpu.meshes.skin[k] };
+                if skin[0] == 0 {
+                    skin[0] = gpu.white;
+                }
+                let skin_view = skin.as_slice();
+                win_call3(c, 8, 5, 1, win_address_words(skin_view));
+            }
+            win_call3(c, 12, cast<usize>(gpu.meshes.count[k]), cast<usize>(gpu.meshes.start[k]), 0);
+        }
+    }
+}
+
+fn win_cast_shadows(gpu: &WinGpu, scene: &Scene, target: usize, size: i64, matrix: usize, batch: &Batch, stage: &WinStage, mode: i64) -> void {
+    let c = gpu.context;
+    win_call6(c, 48, gpu.caster, 0, 0, matrix, 0, 0);
+    win_call3(c, 33, 0, 0, target);
+    win_clear_depth(c, target);
+    if mode == 2 {
+        win_viewport(c, stage.x, stage.y, stage.width, stage.height);
+    } else {
+        win_viewport(c, 0.0, 0.0, cast<f64>(size), cast<f64>(size));
+    }
     win_call3(c, 11, gpu.shadow_vs, 0, 0);
     win_call3(c, 9, 0, 0, 0);
     win_call2(c, 36, gpu.depth_less, 0);
     win_call3(c, 35, 0, 0, 4294967295);
+    win_draw_shapes(gpu, batch);
+    if scene.meshes > 0 and gpu.meshes.loaded > 0 {
+        win_call3(c, 11, gpu.mesh_shadow_vs, 0, 0);
+        win_draw_meshes(gpu, scene, false, mode);
+    }
+}
+
+fn win_blur_pass(gpu: &WinGpu, from: usize, to: usize, width: i64, height: i64, x: f64, y: f64, radius: f64, threshold: f64) -> void {
+    let c = gpu.context;
+    var targets = [1]usize{ to };
+    let targets_view = targets.as_slice();
+    win_call3(c, 33, 1, win_address_words(targets_view), 0);
+    win_viewport(c, 0.0, 0.0, cast<f64>(width), cast<f64>(height));
+    var way = [4]f32{ cast<f32>(x), cast<f32>(y), cast<f32>(radius), cast<f32>(threshold) };
+    let way_view = way.as_slice();
+    win_call6(c, 48, gpu.place, 0, 0, win_address_f32(way_view), 0, 0);
+    var sources = [1]usize{ from };
+    let sources_view = sources.as_slice();
+    win_call3(c, 8, 12, 1, win_address_words(sources_view));
+    win_call2(c, 13, 3, 0);
+    var none = [1]usize{};
+    let none_view = none.as_slice();
+    win_call3(c, 8, 12, 1, win_address_words(none_view));
+}
+
+pub fn win_draw_scene(gpu: &var WinGpu, scene: &Scene, canvas: &WinCanvas, target: usize, width: i64, height: i64, stage: &WinStage) -> void {
+    let c = gpu.context;
+    win_fit_depth(gpu, width, height);
+    var uni = [404]f32{};
+    let camera = camera_of(scene, stage.width / math::max<f64>(stage.height, 1.0));
+    let slots = uniforms(scene, &camera, &gpu.look, &var uni);
+    uni[388] = cast<f32>(stage.x);
+    uni[389] = cast<f32>(stage.y);
+    uni[390] = cast<f32>(stage.width);
+    uni[391] = cast<f32>(stage.height);
+    let uniform_view = uni.as_slice();
+    let uniform_at = win_address_f32(uniform_view);
+    win_call6(c, 48, gpu.uniform, 0, 0, uniform_at, 0, 0);
+
+    var data = [57344]f32{};
+    var batch = Batch { starts: [4]i64{}, counts: [4]i64{} };
+    var k = 0;
     for 0..4 |shape| {
-        if counts[shape] > 0 {
-            win_set_batch(gpu, gpu.first[shape], starts[shape]);
-            win_call4(c, 21, cast<usize>(gpu.count[shape]), cast<usize>(counts[shape]), 0, 0);
+        batch.starts[shape] = k;
+        for 0..scene.count |i| {
+            if cast<i64>(scene.shape[i]) == shape and k < shapes_capacity() {
+                let one = instance(scene, i);
+                for 0..instance_floats() |j| {
+                    data[k * instance_floats() + j] = one[j];
+                }
+                k = k + 1;
+            }
         }
+        if shape == 1 {
+            for 0..scene.bursts |b| {
+                for 0..cast<i64>(scene.bcount[b]) |i| {
+                    if k < win_capacity() {
+                        let one = particle(scene, b, i);
+                        for 0..instance_floats() |j| {
+                            data[k * instance_floats() + j] = one[j];
+                        }
+                        k = k + 1;
+                    }
+                }
+            }
+        }
+        batch.counts[shape] = k - batch.starts[shape];
+    }
+    let data_view = data.as_slice();
+    win_call6(c, 48, gpu.instances, 0, 0, win_address_f32(data_view), 0, 0);
+
+    var nothing = [18]usize{};
+    let nothing_view = nothing.as_slice();
+    var buffers = [5]usize{ gpu.uniform, gpu.batch, gpu.place, gpu.part, gpu.caster };
+    let buffers_view = buffers.as_slice();
+    var reads = [2]usize{ gpu.verts_view, gpu.instances_view };
+    let reads_view = reads.as_slice();
+    win_call3(c, 8, 2, 18, win_address_words(nothing_view));
+    win_call1(c, 43, gpu.solid);
+    win_call1(c, 24, 4);
+    win_call1(c, 17, 0);
+    win_call3(c, 7, 0, 5, win_address_words(buffers_view));
+    win_call3(c, 16, 0, 5, win_address_words(buffers_view));
+    win_call3(c, 25, 0, 2, win_address_words(reads_view));
+    win_cast_shadows(gpu, scene, gpu.shadow_target, shadow_size(), uniform_at + 160, &batch, stage, 1);
+    for 0..slots |slot| {
+        win_cast_shadows(gpu, scene, gpu.spot_target[slot], spot_size(), uniform_at + cast<usize>(spot_matrix(slot) * 4), &batch, stage, 1);
+    }
+    var dims = [1]usize{ gpu.white };
+    if gpu.look.occlusion > 0.0 {
+        win_cast_shadows(gpu, scene, gpu.seen_target, 0, uniform_at, &batch, stage, 2);
+        var sheets = [1]usize{ gpu.dim_target };
+        let sheets_view = sheets.as_slice();
+        win_call3(c, 33, 1, win_address_words(sheets_view), 0);
+        var clear = [4]f32{ cast<f32>(1.0), cast<f32>(1.0), cast<f32>(1.0), cast<f32>(1.0) };
+        let clear_view = clear.as_slice();
+        win_call2(c, 50, gpu.dim_target, win_address_f32(clear_view));
+        win_viewport(c, stage.x, stage.y, stage.width, stage.height);
+        var aheads = [1]usize{ gpu.seen_view };
+        let aheads_view = aheads.as_slice();
+        win_call3(c, 8, 11, 1, win_address_words(aheads_view));
+        win_call3(c, 11, gpu.sky_vs, 0, 0);
+        win_call3(c, 9, gpu.dim_ps, 0, 0);
+        win_call2(c, 36, gpu.depth_always, 0);
+        win_call2(c, 13, 3, 0);
+        win_call3(c, 8, 11, 1, win_address_words(nothing_view));
+        dims[0] = gpu.dim_view;
     }
 
-    var targets = [1]usize{ target };
+    var targets = [2]usize{ gpu.color_target, gpu.hdr_target };
     let targets_view = targets.as_slice();
-    win_call3(c, 33, 1, win_address_words(targets_view), gpu.depth_target);
+    win_call3(c, 33, 2, win_address_words(targets_view), gpu.depth_target);
+    var dark = [4]f32{};
+    let dark_view = dark.as_slice();
+    win_call2(c, 50, gpu.hdr_target, win_address_f32(dark_view));
     var black = [4]f32{ cast<f32>(0.0), cast<f32>(0.0), cast<f32>(0.0), cast<f32>(1.0) };
     let black_view = black.as_slice();
-    win_call2(c, 50, target, win_address_f32(black_view));
+    win_call2(c, 50, gpu.color_target, win_address_f32(black_view));
     win_clear_depth(c, gpu.depth_target);
     win_viewport(c, stage.x, stage.y, stage.width, stage.height);
 
@@ -611,21 +1214,52 @@ pub fn win_draw_scene(gpu: &var WinGpu, scene: &Scene, canvas: &WinCanvas, targe
     win_call2(c, 36, gpu.depth_always, 0);
     win_call2(c, 13, 3, 0);
 
-    var shadow_reads = [1]usize{ gpu.shadow_view };
-    let shadow_reads_view = shadow_reads.as_slice();
-    var samplers = [1]usize{ gpu.compare };
+    var maps = [9]usize{ gpu.shadow_view, 0, 0, gpu.white, gpu.spot_view[0], gpu.spot_view[1], gpu.spot_view[2], gpu.spot_view[3], dims[0] };
+    let maps_view = maps.as_slice();
+    var samplers = [3]usize{ gpu.compare, gpu.smooth, gpu.even };
     let samplers_view = samplers.as_slice();
     win_call3(c, 11, gpu.shape_vs, 0, 0);
     win_call3(c, 9, gpu.shape_ps, 0, 0);
-    win_call3(c, 8, 2, 1, win_address_words(shadow_reads_view));
-    win_call3(c, 10, 0, 1, win_address_words(samplers_view));
+    win_call3(c, 8, 2, 9, win_address_words(maps_view));
+    win_call3(c, 10, 0, 3, win_address_words(samplers_view));
     win_call2(c, 36, gpu.depth_less, 0);
-    for 0..4 |shape| {
-        if counts[shape] > 0 {
-            win_set_batch(gpu, gpu.first[shape], starts[shape]);
-            win_call4(c, 21, cast<usize>(gpu.count[shape]), cast<usize>(counts[shape]), 0, 0);
+    win_draw_shapes(gpu, &batch);
+    if scene.meshes > 0 and gpu.meshes.loaded > 0 {
+        win_call3(c, 11, gpu.mesh_vs, 0, 0);
+        win_call3(c, 9, gpu.mesh_ps, 0, 0);
+        win_draw_meshes(gpu, scene, false, 0);
+        win_call2(c, 36, gpu.depth_read, 0);
+        win_call3(c, 35, gpu.blend, 0, 4294967295);
+        win_draw_meshes(gpu, scene, true, 0);
+        win_call3(c, 35, 0, 0, 4294967295);
+    }
+
+    win_call5(c, 57, gpu.ldr, 0, gpu.color, 0, 87);
+    win_call5(c, 57, gpu.hdr, 0, gpu.hdr_many, 0, 10);
+    win_call3(c, 11, gpu.sky_vs, 0, 0);
+    win_call2(c, 36, gpu.depth_always, 0);
+    if gpu.look.bloom > 0.0 {
+        let reach = [5]f64{ 3.0, 5.0, 7.0, 9.0, 11.0 };
+        var from = gpu.hdr_view;
+        var threshold = gpu.look.bloom_threshold;
+        win_call3(c, 9, gpu.blur_ps, 0, 0);
+        for 0..5 |i| {
+            win_blur_pass(gpu, from, gpu.glow_a_target[i], gpu.glow_w[i], gpu.glow_h[i], 1.0 / cast<f64>(gpu.glow_w[i]), 0.0, reach[i], threshold);
+            win_blur_pass(gpu, gpu.glow_a_view[i], gpu.glow_b_target[i], gpu.glow_w[i], gpu.glow_h[i], 0.0, 1.0 / cast<f64>(gpu.glow_h[i]), reach[i], -1.0);
+            from = gpu.glow_b_view[i];
+            threshold = -1.0;
         }
     }
+    var finals = [1]usize{ target };
+    let finals_view = finals.as_slice();
+    win_call3(c, 33, 1, win_address_words(finals_view), 0);
+    win_viewport(c, 0.0, 0.0, cast<f64>(width), cast<f64>(height));
+    var joined = [7]usize{ gpu.ldr_view, gpu.hdr_view, gpu.glow_b_view[0], gpu.glow_b_view[1], gpu.glow_b_view[2], gpu.glow_b_view[3], gpu.glow_b_view[4] };
+    let joined_view = joined.as_slice();
+    win_call3(c, 8, 13, 7, win_address_words(joined_view));
+    win_call3(c, 9, gpu.join_ps, 0, 0);
+    win_call2(c, 13, 3, 0);
+    win_viewport(c, stage.x, stage.y, stage.width, stage.height);
 
     win_upload_layer(gpu, canvas);
     var origin = [4]f32{ cast<f32>(stage.x), cast<f32>(stage.y), cast<f32>(0.0), cast<f32>(0.0) };

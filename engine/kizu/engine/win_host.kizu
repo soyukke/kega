@@ -68,7 +68,7 @@ pub fn win_begin(win: &var Win, shown: &Frame) -> i64 {
     var raw = new_events();
     win_pump(&var win.window, &var raw);
     for 0..raw.count |i| {
-        if raw.kind[i] == event_pointer_down() {
+        if raw.kind[i] == event_pointer_down() and raw.c[i] == 0 and !win.window.captured {
             let button = overlay_button_at(&shown.overlay, raw.a[i], raw.b[i]);
             if button >= 0 {
                 push_event(&var win.events, event_button(), button, 0, 0);
@@ -111,6 +111,11 @@ fn win_fit_swap(win: &var Win, width: i64, height: i64) -> void {
 
 pub fn win_draw(win: &var Win, frame: &Frame) -> void {
     win_play_sounds(&var win.audio, &frame.sound);
+    for 0..frame.notes.count |k| {
+        if frame.notes.kind[k] == note_capture() {
+            win_capture(&var win.window, frame.notes.a[k] == 1);
+        }
+    }
     win_measure(&var win.window);
     let w = &win.window;
     let width = cast<i64>(w.width + 0.5);
@@ -130,6 +135,22 @@ pub fn win_draw(win: &var Win, frame: &Frame) -> void {
     win_call2(win.swap, 8, 1, 0);
 }
 
+pub fn win_load_meshes(win: &var Win, dir: []u8, names: fn(i64) -> []u8, count: i64) -> void {
+    win_load_models(&var win.gpu, dir, names, count);
+}
+
+pub fn win_use_look(win: &var Win, look: &Look) -> void {
+    win.gpu.look = same_look(look);
+}
+
+pub fn win_features(win: &Win) -> i64 {
+    var features = feature_capture();
+    if win.gpu.meshes.loaded > 0 {
+        features = features + feature_mesh();
+    }
+    return features;
+}
+
 pub fn win_use_font(win: &var Win, font: &GameFont) -> void {
     win_canvas_font(&var win.canvas, font);
 }
@@ -140,6 +161,11 @@ pub fn win_shot(frame: &Frame, texts: fn(i64) -> []u8, width: i64, height: i64, 
 }
 
 pub fn win_shot_font(frame: &Frame, texts: fn(i64) -> []u8, font: &GameFont, width: i64, height: i64, path: []u8) -> bool {
+    let look = default_look();
+    return win_shot_meshes(frame, texts, font, "", no_names, 0, &look, width, height, path);
+}
+
+pub fn win_shot_meshes(frame: &Frame, texts: fn(i64) -> []u8, font: &GameFont, dir: []u8, names: fn(i64) -> []u8, count: i64, look: &Look, width: i64, height: i64, path: []u8) -> bool {
     var levels = win_levels();
     let levels_view = levels.as_slice();
     var device = WinOut { value: 0 };
@@ -150,6 +176,10 @@ pub fn win_shot_font(frame: &Frame, texts: fn(i64) -> []u8, font: &GameFont, wid
     if gpu.failed {
         return false;
     }
+    if count > 0 {
+        win_load_models(&var gpu, dir, names, count);
+    }
+    gpu.look = same_look(look);
     let texture = win_texture(gpu.device, width, height, 87, 0, 32, 0);
     let target = win_make2(gpu.device, 9, texture, 0);
     let staging = win_texture(gpu.device, width, height, 87, 3, 0, 131072);

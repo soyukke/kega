@@ -9,6 +9,11 @@ pub extern "c" struct WinRect {
     bottom: i32,
 }
 
+extern "c" struct WinPoint {
+    x: i32,
+    y: i32,
+}
+
 extern "c" struct WinMsg {
     hwnd: usize,
     message: u32,
@@ -91,6 +96,16 @@ extern "c" fn GetStockObject(which: i32) -> usize
 extern "c" fn ImmAssociateContextEx(hwnd: usize, context: usize, flags: u32) -> i32
 @link_library("kernel32")
 extern "c" fn Sleep(milliseconds: u32) -> void
+@link_library("user32")
+extern "c" fn GetCursorPos(point: &var WinPoint) -> i32
+@link_library("user32")
+extern "c" fn SetCursorPos(x: i32, y: i32) -> i32
+@link_library("user32")
+extern "c" fn ClientToScreen(hwnd: usize, point: &var WinPoint) -> i32
+@link_library("user32")
+extern "c" fn ShowCursor(show: i32) -> i32
+@link_library("user32")
+extern "c" fn GetForegroundWindow() -> usize
 pub extern "c" struct WinCount {
     value: i64,
 }
@@ -163,6 +178,10 @@ pub struct WinWindow {
     pub stage_w: f64,
     pub stage_h: f64,
     pub quit: bool,
+    pub captured: bool,
+    told: bool,
+    look_x: f64,
+    look_y: f64,
 }
 
 pub fn open_win_window(title: []u8) -> WinWindow {
@@ -207,7 +226,7 @@ pub fn open_win_window(title: []u8) -> WinWindow {
     unsafe ImmAssociateContextEx(hwnd, 0, 0);
     // SAFETY: as above.
     unsafe ShowWindow(hwnd, 5);
-    var w = WinWindow { hwnd: hwnd, width: 1280.0, height: 720.0, stage_x: 0.0, stage_y: 0.0, stage_w: 1280.0, stage_h: 720.0, quit: hwnd == 0 };
+    var w = WinWindow { hwnd: hwnd, width: 1280.0, height: 720.0, stage_x: 0.0, stage_y: 0.0, stage_w: 1280.0, stage_h: 720.0, quit: hwnd == 0, captured: false, told: false, look_x: 0.0, look_y: 0.0 };
     win_measure(&var w);
     return w;
 }
@@ -249,31 +268,126 @@ pub fn win_pump(w: &var WinWindow, events: &var Events) -> void {
     var msg = WinMsg { hwnd: 0, message: 0, wparam: 0, lparam: 0, time: 0, x: 0, y: 0, private: 0 };
     // SAFETY: msg is a MSG.
     while unsafe PeekMessageW(&var msg, 0, 0, 0, 1) != 0 {
-        if msg.message == 256 {
-            win_key_pressed(&msg, events);
-        } else if msg.message == 512 or msg.message == 513 {
-            win_pointer(w, &msg, events, msg.message == 513);
+        let kind = msg.message;
+        if kind == 256 {
+            win_key_pressed(w, &msg, events);
+        } else if kind == 257 {
+            let key = win_key_of(&msg);
+            if key != 0 {
+                push_event(events, 11, key, 0, 0);
+            }
+        } else if kind == 512 or kind == 513 or kind == 514 or kind == 516 or kind == 517 {
+            win_pointer(w, &msg, events, kind);
+        } else if kind == 522 {
+            let turned = signed16(cast<i64>((msg.wparam / 65536) % 65536));
+            if turned > 0 {
+                push_event(events, 14, -1, 0, 0);
+            } else if turned < 0 {
+                push_event(events, 14, 1, 0, 0);
+            }
         }
         // SAFETY: msg came from PeekMessageW.
         unsafe DispatchMessageW(&msg);
     }
     win_measure(w);
+    if w.captured {
+        // SAFETY: plain call.
+        if unsafe GetForegroundWindow() != w.hwnd {
+            win_capture(w, false);
+        } else {
+            let middle = win_middle(w);
+            var at = WinPoint { x: 0, y: 0 };
+            // SAFETY: at is a POINT.
+            if unsafe GetCursorPos(&var at) != 0 {
+                w.look_x = w.look_x + cast<f64>(at.x - middle.x) / w.stage_h * 1000.0;
+                w.look_y = w.look_y + cast<f64>(at.y - middle.y) / w.stage_h * 1000.0;
+                // SAFETY: plain call.
+                unsafe SetCursorPos(middle.x, middle.y);
+            }
+        }
+    }
+    if w.captured != w.told {
+        w.told = w.captured;
+        var value = 0;
+        if w.captured {
+            value = 1;
+        }
+        push_event(events, 15, value, 0, 0);
+    }
+    let lx = math::round<f64>(w.look_x);
+    let ly = math::round<f64>(w.look_y);
+    if lx != 0.0 or ly != 0.0 {
+        w.look_x = w.look_x - lx;
+        w.look_y = w.look_y - ly;
+        push_event(events, 12, cast<i64>(lx), cast<i64>(ly), 0);
+    }
 }
 
-fn win_pointer(w: &WinWindow, msg: &WinMsg, events: &var Events, down: bool) -> void {
+fn win_middle(w: &WinWindow) -> WinPoint {
+    var at = WinPoint { x: cast<i32>(w.stage_x + w.stage_w / 2.0), y: cast<i32>(w.stage_y + w.stage_h / 2.0) };
+    // SAFETY: at is a POINT in the window's client area.
+    unsafe ClientToScreen(w.hwnd, &var at);
+    return at;
+}
+
+pub fn win_capture(w: &var WinWindow, on: bool) -> void {
+    if on == w.captured {
+        return;
+    }
+    // SAFETY: plain call.
+    if on and unsafe GetForegroundWindow() != w.hwnd {
+        return;
+    }
+    w.captured = on;
+    w.look_x = 0.0;
+    w.look_y = 0.0;
+    if on {
+        let middle = win_middle(w);
+        // SAFETY: plain call.
+        unsafe SetCursorPos(middle.x, middle.y);
+        // SAFETY: plain call.
+        unsafe ShowCursor(0);
+    } else {
+        // SAFETY: plain call.
+        unsafe ShowCursor(1);
+    }
+}
+
+fn win_pointer(w: &WinWindow, msg: &WinMsg, events: &var Events, kind: u32) -> void {
+    let down = kind == 513 or kind == 516;
+    let up = kind == 514 or kind == 517;
+    var button = 0;
+    if kind == 516 or kind == 517 {
+        button = 2;
+    }
+    if w.captured {
+        if down {
+            push_event(events, 4, stage_aspect() / 2, 500, button);
+        }
+        if up {
+            push_event(events, 13, stage_aspect() / 2, 500, button);
+        }
+        return;
+    }
     let px = cast<f64>(signed16(msg.lparam % 65536));
     let py = cast<f64>(signed16((msg.lparam / 65536) % 65536));
     let x = (px - w.stage_x) / w.stage_h * 1000.0;
     let y = (py - w.stage_y) / w.stage_h * 1000.0;
     if x < 0.0 or y < 0.0 or x > cast<f64>(stage_aspect()) or y > 1000.0 {
         push_event(events, 5, 0, 0, 0);
+        if up {
+            push_event(events, 13, 0, 0, button);
+        }
         return;
     }
     let ix = cast<i64>(math::round<f64>(x));
     let iy = cast<i64>(math::round<f64>(y));
     push_event(events, 3, ix, iy, 0);
     if down {
-        push_event(events, 4, ix, iy, 0);
+        push_event(events, 4, ix, iy, button);
+    }
+    if up {
+        push_event(events, 13, ix, iy, button);
     }
 }
 
@@ -289,8 +403,12 @@ fn key_down_now(key: i32) -> bool {
     return unsafe GetKeyState(key) < 0;
 }
 
-fn win_key_pressed(msg: &WinMsg, events: &var Events) -> void {
+fn win_key_pressed(w: &var WinWindow, msg: &WinMsg, events: &var Events) -> void {
     if (msg.lparam / 1073741824) % 2 == 1 {
+        return;
+    }
+    if w.captured and msg.wparam == 27 {
+        win_capture(w, false);
         return;
     }
     if key_down_now(17) {
@@ -317,8 +435,8 @@ fn win_key_of(msg: &WinMsg) -> i64 {
     if vk == 27 {
         return 27;
     }
-    if vk == 8 {
-        return 8;
+    if vk == 8 or vk == 9 or vk == 16 {
+        return vk;
     }
     if vk >= 37 and vk <= 40 {
         return vk;
