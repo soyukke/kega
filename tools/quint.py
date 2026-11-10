@@ -38,6 +38,7 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from games import game_dir, given, named, shown
 from machines import load_config, read_output, split_broken
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -138,7 +139,7 @@ def observe_actions(machines):
 
 
 def spec_text(game, machines):
-    out = [f"module {module_name(game)} {{", f"  // GENERATED: tools/quint.py from games/{game}/states.json", ""]
+    out = [f"module {module_name(game)} {{", f"  // GENERATED: tools/quint.py from {shown(game)}/states.json", ""]
     for name, spec in machines.items():
         pairs = ", ".join(f'("{a}", "{b}")' for a, tos in spec["moves"].items() for b in tos)
         pairs_set = f"Set({pairs})" if pairs else "Set()"
@@ -323,13 +324,13 @@ def check(game):
                     bad += problems
             used = f"Quint {QUINT_VERSION} の TLC で全数 ({len(parts)} 個の仕様、のべ {counted} 状態)"
     for line in bad:
-        print(f"games/{game}/states.json: {line}")
+        print(f"{shown(game)}/states.json: {line}")
     print(f"spec: {used}、{len(bad)} 件")
     return not bad
 
 
 def code(game, headless, update=False):
-    target = ROOT / "games" / game / "machines.json"
+    target = game_dir(game) / "machines.json"
     if not target.exists() and not update:
         print("code: machines.json が無いので飛ばす")
         return True
@@ -342,7 +343,7 @@ def code(game, headless, update=False):
     if update:
         target.write_text(written)
     elif target.read_text() != written:
-        bad.append(f"games/{game}/machines.json がコードと違う。差分を見て python3 tools/quint.py code {game} {headless} update")
+        bad.append(f"{shown(game)}/machines.json がコードと違う。差分を見て python3 tools/quint.py code {given(game)} {headless} update")
     for line in bad:
         print(f"code: {line}")
     print(f"code: {len(json.loads(written))} 個の機械、{len(bad)} 件")
@@ -395,7 +396,7 @@ def trace(game, headless):
         for name, text, first, last in trace_tests(f"bot_{run}", steps):
             tests[name] = text
             source[name] = f"自動の遊び手の回 {run}、tick {first}..{last}、入力列 {inputs.get(run, '?')[:200]}"
-    replays = sorted((ROOT / "games" / game / "replays").glob("*.json"))
+    replays = sorted((game_dir(game) / "replays").glob("*.json"))
     for number, replay_path in enumerate(replays):
         replay = json.loads(replay_path.read_text())
         done = subprocess.run([headless, "trace", *replay["args"]], capture_output=True, text=True, check=True)
@@ -424,7 +425,7 @@ def trace(game, headless):
         for name in failed:
             bad.append(f"仕様に合わない: {source.get(name, name)}")
     for line in bad:
-        print(f"games/{game}: {line}")
+        print(f"{shown(game)}: {line}")
     print(f"trace: {len(tests)} 区間、{len(bad)} 件")
     return not bad
 
@@ -481,13 +482,13 @@ def mbt(game, headless):
         return True
     machines = load(game)
     config = load_config(game)
-    plan_path = ROOT / "games" / game / "mbt.json"
+    plan_path = game_dir(game) / "mbt.json"
     plan = json.loads(plan_path.read_text()) if plan_path.exists() else {}
     path = generate(game)
     bad = []
     done = subprocess.run([headless, *config["runs"]], capture_output=True, text=True, check=True)
     covered = transitions(done.stdout.splitlines(), machines)
-    for replay_path in sorted((ROOT / "games" / game / "replays").glob("*.json")):
+    for replay_path in sorted((game_dir(game) / "replays").glob("*.json")):
         replay = json.loads(replay_path.read_text())
         done = subprocess.run([headless, "trace", *replay["args"]], capture_output=True, text=True, check=True)
         covered |= transitions(done.stdout.splitlines(), machines)
@@ -546,20 +547,20 @@ def mbt(game, headless):
             failed = sorted(set(re.findall(r"^\s+\d+\) (\w+):", output, re.M)))
             bad += [f"仕様に合わない: {source.get(name, name)}" for name in failed] or [f"quint test が落ちた: {output.strip()[-400:]}"]
     for line in bad:
-        print(f"games/{game}/mbt.json: {line}")
+        print(f"{shown(game)}/mbt.json: {line}")
     print(f"mbt: 遷移 {len(declared)} 本 (遊び手とリプレイ {len(by_bot & declared)}、walk と scenario で足した {len((covered - by_bot) & declared)}、skip {len(skip)})、{len(bad)} 件")
     return not bad
 
 
 def main():
     if len(sys.argv) == 4 and sys.argv[1] == "mbt":
-        sys.exit(0 if mbt(sys.argv[2], sys.argv[3]) else 1)
+        sys.exit(0 if mbt(named(sys.argv[2]), sys.argv[3]) else 1)
     if sys.argv[1:2] == ["code"] and len(sys.argv) in (4, 5):
-        sys.exit(0 if code(sys.argv[2], sys.argv[3], sys.argv[4:] == ["update"]) else 1)
+        sys.exit(0 if code(named(sys.argv[2]), sys.argv[3], sys.argv[4:] == ["update"]) else 1)
     if len(sys.argv) == 3 and sys.argv[1] == "check":
-        sys.exit(0 if check(sys.argv[2]) else 1)
+        sys.exit(0 if check(named(sys.argv[2])) else 1)
     if len(sys.argv) == 4 and sys.argv[1] == "trace":
-        sys.exit(0 if trace(sys.argv[2], sys.argv[3]) else 1)
+        sys.exit(0 if trace(named(sys.argv[2]), sys.argv[3]) else 1)
     sys.exit(__doc__)
 
 

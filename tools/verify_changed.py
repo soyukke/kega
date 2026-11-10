@@ -2,6 +2,7 @@
 """変更のあったゲームの ./kega verify を流す (Claude Code の Stop hook。.claude/settings.json)。
 
 対象は verify.json のあるゲームだけ。ゲームの中 (別の git でも) が変わったらそのゲーム、engine・tools など共通の部分が変わったら全部。
+kega の外に置いたゲームは、hook の引数にそのフォルダを書く (python3 <kega>/tools/verify_changed.py <フォルダ>)。その git に変更があればそのゲームだけを流す。
 同じ変更で通ったら build/verify-changed.stamp に残して流し直さない。落ちたら理由を stderr に出して exit 2 で作業を続けさせる
 (hook の入力の stop_hook_active が真なら、続けさせた後なので止めるのを邪魔しない)。
 """
@@ -13,6 +14,8 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+
+from games import game_dir, named
 
 ROOT = Path(__file__).resolve().parent.parent
 STAMP = ROOT / "build" / "verify-changed.stamp"
@@ -27,7 +30,7 @@ def games():
 
 
 def nested(game):
-    return (ROOT / "games" / game / ".git").exists()
+    return (game_dir(named(game)) / ".git").exists()
 
 
 def changed():
@@ -41,7 +44,7 @@ def changed():
         elif path.startswith(("engine/", "tools/", "kega")):
             common = True
     for game in games():
-        if nested(game) and git(ROOT / "games" / game, "status", "--porcelain"):
+        if nested(game) and git(game_dir(game), "status", "--porcelain"):
             found.add(game)
     return sorted(set(games()) if common else found & set(games()))
 
@@ -52,8 +55,8 @@ def fingerprint(targets):
     state.update(git(ROOT, "diff").encode())
     for game in targets:
         if nested(game):
-            state.update(git(ROOT / "games" / game, "status", "--porcelain").encode())
-            state.update(git(ROOT / "games" / game, "diff").encode())
+            state.update(git(game_dir(named(game)), "status", "--porcelain").encode())
+            state.update(git(game_dir(named(game)), "diff").encode())
     return state.hexdigest()
 
 
@@ -74,7 +77,8 @@ def main():
         payload = {}
     if payload.get("stop_hook_active"):
         return 0
-    targets = changed()
+    folders = [str(Path(given).resolve()) for given in sys.argv[1:]]
+    targets = [folder for folder in folders if git(folder, "status", "--porcelain")] if folders else changed()
     if not targets:
         return 0
     mark = fingerprint(targets)
