@@ -14,7 +14,7 @@
   pattern    pattern (正規表現) がコードの行に出たら落とす (コメントと文字列は見ない)。bad と good (落ちる例と通る例) も書き、毎回確かめる
   fmt        kizu fmt で変わるファイルを落とす。exclude に書いたファイルが整ったら、exclude から消すよう落とす
   generated  command (game の dir で流す) を流して outputs が変わったら落とし、元に戻す
-  command    command (game の dir で流す) が失敗したら、出力を添えて落とす (ゲームだけの決まりを道具で確かめる)
+  command    command (game の dir で流す。root が kega なら kega の根で) が失敗したら、出力を添えて落とす (ゲームだけの決まりを道具で確かめる)
   ir-reach   kizu ir の呼び出しをたどり、prefix の関数 (<game> はパッケージ名) から pattern の行を持つ関数へ届いたら経路つきで落とす。main から届く関数だけ見える。関数の値を通した呼び出しはたどらない
   comments   allow の印で始まらないコメントの行数を、ファイルごとの limits (無ければ 0) と比べる。超えても下回っても落とす。
              先頭の行の GENERATED: は数えない。bad と good (コメントの例) も書き、毎回確かめる
@@ -32,6 +32,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from games import game_dir, given, named, place, shown
 from machines import load_config
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -53,17 +54,17 @@ def matched(pattern, text):
 
 
 def config_of(game):
-    path = ROOT / "games" / game / "verify.json"
+    path = game_dir(game) / "verify.json"
     return json.loads(path.read_text()) if path.exists() else {}
 
 
 def load_rules(game):
-    dirs = [ROOT / "engine" / "rules", ROOT / "games" / game / "rules"]
+    dirs = [ROOT / "engine" / "rules", game_dir(game) / "rules"]
     return [(path, json.loads(path.read_text())) for d in dirs if d.is_dir() for path in sorted(d.glob("*.json"))]
 
 
 def targets(rule, game, excluded):
-    base = ROOT if rule.get("root") == "kega" else ROOT / "games" / game
+    base = ROOT if rule.get("root") == "kega" else game_dir(game)
     found = sorted({path for pattern in rule.get("files", []) for path in base.glob(pattern)})
     skip = {path for pattern in excluded for path in base.glob(pattern)}
     return base, found, skip
@@ -103,7 +104,7 @@ def check_fmt(rule, game, excluded, kizu, say):
 
 
 def check_generated(rule, game, say):
-    base = ROOT / "games" / game
+    base = game_dir(game)
     before = {name: (base / name).read_bytes() for name in rule["outputs"]}
     done = subprocess.run(rule["command"], cwd=base, capture_output=True, text=True)
     if done.returncode != 0:
@@ -116,7 +117,8 @@ def check_generated(rule, game, say):
 
 
 def check_command(rule, game, say):
-    done = subprocess.run(rule["command"], cwd=ROOT / "games" / game, capture_output=True, text=True)
+    base = ROOT if rule.get("root") == "kega" else game_dir(game)
+    done = subprocess.run(rule["command"], cwd=base, capture_output=True, text=True)
     if done.returncode != 0:
         say(rule["id"], f"{rule['message']}\n{(done.stdout + done.stderr).strip()}")
 
@@ -124,7 +126,7 @@ def check_command(rule, game, say):
 def check_ir_reach(rule, game, kizu, say):
     package = re.sub(r"\W", "_", game)
     prefix = rule["prefix"].replace("<game>", package)
-    done = subprocess.run([kizu, "ir", str(ROOT / "games" / game)], capture_output=True, text=True)
+    done = subprocess.run([kizu, "ir", str(game_dir(game))], capture_output=True, text=True)
     if done.returncode != 0:
         say(rule["id"], f"kizu ir が失敗: {done.stderr.strip()[-200:]}")
         return
@@ -217,7 +219,7 @@ def ratchet(game):
             write_json(path, rule)
         else:
             config.setdefault("limits", {})[rule["id"]] = lowered
-            write_json(ROOT / "games" / game / "verify.json", config)
+            write_json(game_dir(game) / "verify.json", config)
         print(f"{rule['id']}: {sum(limits.values())} -> {sum(lowered.values())}")
 
 
@@ -230,7 +232,7 @@ def rules(game, kizu):
     def say(rule_id, message, path=None, line=None):
         where = ""
         if path is not None:
-            where = str(path.relative_to(ROOT)) + (f":{line}" if line else "") + ": "
+            where = place(path) + (f":{line}" if line else "") + ": "
         bad.append(f"{where}[{rule_id}] {message}")
 
     loaded = load_rules(game)
@@ -263,11 +265,11 @@ def budgets(game, headless):
     ok = True
     wasm_limit = config.get("wasm_gzip_kb")
     if wasm_limit is not None:
-        wasm = ROOT / "games" / game / "web" / "dist" / "app.wasm"
+        wasm = game_dir(game) / "web" / "dist" / "app.wasm"
         size = len(gzip.compress(wasm.read_bytes(), 9)) / 1024
         fits = size <= wasm_limit
         ok = ok and fits
-        print(f"budget: wasm gzip {size:.1f}KB / {wasm_limit}KB" + ("" if fits else f" [games/{game}/verify.json の budgets] 減らすか、理由があれば上限を上げる"))
+        print(f"budget: wasm gzip {size:.1f}KB / {wasm_limit}KB" + ("" if fits else f" [{shown(game)}/verify.json の budgets] 減らすか、理由があれば上限を上げる"))
     items = config.get("overlay_items")
     if items is not None:
         most = 0
@@ -278,7 +280,7 @@ def budgets(game, headless):
         ok = ok and fits
         print(f"budget: 画面の部品 {most} / {items['limit']}" + ("" if fits else " 部品を減らす (1 フレーム 1024 個まで。あふれると後から描く物が消える)"))
     if wasm_limit is None and items is None:
-        print(f"budget: games/{game}/verify.json に budgets が無い")
+        print(f"budget: {shown(game)}/verify.json に budgets が無い")
     return ok
 
 
@@ -304,9 +306,9 @@ def states_of_spec(spec):
 
 
 def states(game, headless):
-    path = ROOT / "games" / game / "states.json"
+    path = game_dir(game) / "states.json"
     if not path.exists():
-        print(f"states: games/{game}/states.json が無い")
+        print(f"states: {shown(game)}/states.json が無い")
         return False
     config = load_config(game)
     done = subprocess.run([headless, *config["runs"]], capture_output=True, text=True, check=True)
@@ -346,15 +348,15 @@ def states(game, headless):
             bad.append(f"[{name}] {state} に入るようになったので unreached から消す")
         untried += sum(1 for a, tos in spec["moves"].items() for b in tos if (a, b) not in passed)
     for line in sorted(set(bad)):
-        print(f"games/{game}/states.json: {line}")
+        print(f"{shown(game)}/states.json: {line}")
     print(f"states: 機械 {len(machines)} 個、{len(bad)} 件 (遊び手が通らない遷移 {untried} 本)")
     return not bad
 
 
 def balance(game, headless):
-    path = ROOT / "games" / game / "balance.json"
+    path = game_dir(game) / "balance.json"
     if not path.exists():
-        print(f"balance: games/{game}/balance.json が無いので飛ばす")
+        print(f"balance: {shown(game)}/balance.json が無いので飛ばす")
         return True
     ok = True
     for check in json.loads(path.read_text())["checks"]:
@@ -375,12 +377,12 @@ def balance(game, headless):
             value = sum(numbers) / len(numbers)
         fits = check["min"] <= value <= check["max"]
         ok = ok and fits
-        print(f"balance: {check['name']} {value:.2f} ({check['min']}..{check['max']})" + ("" if fits else f" [games/{game}/balance.json] 釣り合いが目標から外れた"))
+        print(f"balance: {check['name']} {value:.2f} ({check['min']}..{check['max']})" + ("" if fits else f" [{shown(game)}/balance.json] 釣り合いが目標から外れた"))
     return ok
 
 
 def replay_files(game):
-    return sorted((ROOT / "games" / game / "replays").glob("*.json"))
+    return sorted((game_dir(game) / "replays").glob("*.json"))
 
 
 def replay_output(headless, replay):
@@ -400,15 +402,15 @@ def replays(game, headless):
         at = next((i for i, (a, b) in enumerate(zip(replay["expect"], output)) if a != b), min(len(output), len(replay["expect"])))
         want = replay["expect"][at] if at < len(replay["expect"]) else "(終わり)"
         got = output[at] if at < len(output) else "(終わり)"
-        print(f"games/{game}/replays/{path.name}: {at + 1} 行目が {want[:60]} のはずが {got[:60]} ({replay['why']})")
+        print(f"{shown(game)}/replays/{path.name}: {at + 1} 行目が {want[:60]} のはずが {got[:60]} ({replay['why']})")
     if bad:
-        print(f"同じ入力から違う結果になった。直すか、意図した変更なら python3 tools/verify.py update-replays {game} {headless} で更新して差分を確かめる")
+        print(f"同じ入力から違う結果になった。直すか、意図した変更なら python3 tools/verify.py update-replays {given(game)} {headless} で更新して差分を確かめる")
     print(f"replays: {len(files)} 本、{bad} 件")
     return bad == 0
 
 
 def record(game, headless, name, why, args):
-    directory = ROOT / "games" / game / "replays"
+    directory = game_dir(game) / "replays"
     directory.mkdir(exist_ok=True)
     replay = {"why": why, "args": args}
     replay["expect"] = replay_output(headless, replay)
@@ -425,17 +427,17 @@ def update_replays(game, headless):
 
 def main():
     if len(sys.argv) >= 6 and sys.argv[1] == "record":
-        record(sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5], sys.argv[6:])
+        record(named(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5], sys.argv[6:])
         return
     if len(sys.argv) == 4 and sys.argv[1] == "update-replays":
-        update_replays(sys.argv[2], sys.argv[3])
+        update_replays(named(sys.argv[2]), sys.argv[3])
         return
     if len(sys.argv) == 3 and sys.argv[1] == "ratchet":
-        ratchet(sys.argv[2])
+        ratchet(named(sys.argv[2]))
         return
     if len(sys.argv) != 4 or sys.argv[1] not in ("rules", "budgets", "states", "replays", "balance"):
         sys.exit(__doc__)
-    done = {"rules": rules, "budgets": budgets, "states": states, "replays": replays, "balance": balance}[sys.argv[1]](sys.argv[2], sys.argv[3])
+    done = {"rules": rules, "budgets": budgets, "states": states, "replays": replays, "balance": balance}[sys.argv[1]](named(sys.argv[2]), sys.argv[3])
     sys.exit(0 if done else 1)
 
 

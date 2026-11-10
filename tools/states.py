@@ -27,6 +27,9 @@ import sys
 from collections import defaultdict
 from pathlib import Path
 
+from games import given, named
+
+
 def read(lines):
     machines, states, moves, runs = [], defaultdict(list), [], {}
     labels, parents, options = {}, {}, {"shot_delay": 0}
@@ -134,7 +137,7 @@ def main():
     if len(sys.argv) < 3:
         print(__doc__)
         sys.exit(1)
-    game, headless = sys.argv[1], str(Path(sys.argv[2]).resolve())
+    game, headless = named(sys.argv[1]), str(Path(sys.argv[2]).resolve())
     extra = sys.argv[3:]
     result = subprocess.run([headless, "states", *extra], capture_output=True, text=True)
     if result.returncode != 0:
@@ -181,7 +184,7 @@ def main():
                 png = out_dir / f"{machine}-{s}.png"
                 if shoot(headless, png, text, at):
                     body += f'<img src="{png.name}" alt="{html.escape(label)}">'
-                command = f"./kega run {game} shot <出力.png> '{text}' {at}"
+                command = f"./kega run {given(game)} shot <出力.png> '{text}' {at}"
                 body += (
                     f'<p class="where">{run + 1} 回目の {tick} で初めて入った</p>'
                     f'<details><summary>流す</summary><textarea readonly rows="3">{html.escape(command)}</textarea></details>'

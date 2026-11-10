@@ -729,7 +729,8 @@ Yu Gothic UI は仮名の幅が狭く、Mac より文が短くなる)。ゲー�
 
 ```text
 kega: ゲームを作る・配信する・確かめるコマンド。リポジトリの根で動かす (根の ./kega がこれを作って呼ぶ)。
-ゲームごとの違い (Luau に届かせる関数・テストの一覧・配信のポート) は games/<ゲーム>/kega.json に書く。
+ゲームは games/ の下の名前か、kega の外に置いたゲームのフォルダで指す (根の ./kega が、/ を含むか . と .. の引数を、根へ移る前に絶対の場所にする)。
+ゲームごとの違い (Luau に届かせる関数・テストの一覧・配信のポート) は <ゲームのフォルダ>/kega.json に書く。
 外のコマンド (kizu・node・python3・rojo・luau) は sh -c で呼ぶ。std::process の spawn は引数が 8 個までで、
 出力の向け先と作業 dir を選べないため。
 ```
@@ -737,7 +738,11 @@ kega: ゲームを作る・配信する・確かめるコマンド。リポジ�
 - `kizu_version`: kega が使う kizu の版 (release の版に固定する。上げる時は README の版と一緒に)。
 - `Game`: ゲーム
 - `Game`: 1 本のゲームの場所と設定。package は dir の名前の - を _ にしたもの (kizu の package 名に - は使えない)。
-- `has_game`: games/<name>/kega.json があるか。無ければそう言う。
+- `Game`: given は命令に渡された指し方 (名前かフォルダ) で、道具 (tools/*.py) にはこれを渡す。name はフォルダの名前で、build/ の下に作る物の名前になる。
+- `is_folder`: 指し方がフォルダか (/ を含む)。
+- `name_start`: 指し方の中で、ゲームの名前 (最後の / の後ろ) が始まる位置。
+- `append_game_dir`: ゲームのフォルダ: 名前なら games/<名前>、フォルダならそのまま。
+- `has_game`: <ゲームのフォルダ>/kega.json があるか。無ければそう言う。
 - `Shell`: sh -c で外のコマンドを呼ぶ
 - 1 語を足す (' で囲む。中の ' は '\'' にする)。
 - 語を 2 つ以上つないで 1 語にする (例: games/ + 名前 + /web)。
@@ -745,7 +750,7 @@ kega: ゲームを作る・配信する・確かめるコマンド。リポジ�
 - 何を動かすかを出してから動かす。成功 (終了コード 0) なら true。
 - `kizu`: kizu の場所 (KIZU が無ければ PATH の kizu)。
 - `check`: 命令
-- `build_native_when`: stale なら、headless が無いか、ゲームか engine の .kizu がそれより新しい時だけ作る。
+- `build_native_when`: stale なら、headless が無いか、ゲームの src か engine の .kizu がそれより新しい時だけ作る。
 - `build_web`: Web 版: wasm を web/dist に作り、Web の host (engine/web) を web/engine に写す。
 - `build_luau`: Luau (Roblox 用): kizu ir を build/luau/<ゲーム>.luau に変換する。Roblox の host が呼ぶ関数 (host_root) と kega.json の luau_roots (テストが呼ぶ関数など。<module>::<関数>) から届く関数だけ。
 - Roblox の host (engine/roblox/src/Host.luau) がどのゲームでも呼ぶ関数。

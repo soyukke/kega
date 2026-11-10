@@ -7,9 +7,8 @@ machines.json は headless の `machines` の出力を std::machine の JSON の
 
 import json
 import re
-from pathlib import Path
+from games import game_dir
 
-ROOT = Path(__file__).resolve().parent.parent
 
 
 def split_broken(text):
@@ -62,7 +61,7 @@ def spec_of(table):
 
 
 def load_config(game):
-    directory = ROOT / "games" / game
+    directory = game_dir(game)
     config = json.loads((directory / "states.json").read_text())
     generated = directory / "machines.json"
     if generated.exists():

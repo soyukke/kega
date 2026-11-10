@@ -55,6 +55,8 @@ Roblox で動かすには、[Rojo](https://rojo.space) で place を作り、Rob
 
 手順と、どのファイルに何を書くかは [docs/guide.md](docs/guide.md) にあります。
 
+ゲームは kega の外にも置けます。ゲームの git の中に kega を submodule で置き、命令にフォルダを渡します (`./kega/kega verify .`)。kega の版はゲームの commit に残ります。
+
 ## しくみ
 
 ```
