@@ -3,6 +3,14 @@
 kizu で書くミニゲーム用エンジン。OSS として共有する見本: kizu で 1 回書いたゲームが Web と Roblox の両方で同じに動くことを、
 同梱のゲーム (最小の見本と雛形のハロー怪我、3D の見本の倍々ころころ) で見せる。どのゲームも両方のターゲットで同じ見た目まで揃える。
 
+## 開発の運用
+
+- kega は GitHub の private repo (`soyukke/kega`) で管理する。`main` がいつも検査の通る最新で、根のフォルダ (`/Volumes/Dev/work/kega`) は `main` を出したまま、未 commit の変更を置かない (ゲームや別の作業がここを参照する)。
+- kega を変える時は worktree を切る: `git worktree add ../kega-<話題> -b <話題> main` (kizu は `ln -s /Volumes/Dev/work/kega/build/kizu ../kega-<話題>/build/kizu` か `KIZU=` で指す)。そこで作業して `./kega verify hello` と `./kega verify tilt` (触った所を使う外のゲームがあれば `./kega verify <ゲームのフォルダ>` も) を通し、commit する。根のフォルダで `git merge --no-ff <話題>` して、`git worktree remove ../kega-<話題>` と `git branch -d <話題>` で片付ける。1 つの worktree には 1 つの話題だけを入れ、作業を未 commit のまま何日も置かない (別の作業と食い違って、まとめる時に壊れる)。
+- kega に入れるゲームは見本の hello と tilt だけ。ほかのゲームは kega の外 (`/Volumes/Dev/work/game/<名前>`) に、そのゲームの git を根にして置く。kega は submodule で `<ゲーム>/kega` に置き、commit を固定する (kega を編集していても、ゲームは決めた版で build される)。命令はゲームの根で `./kega/kega <命令> .`。
+- ゲームが使う kega を上げるのは、新しい機能か修正が要る時: `git -C kega fetch && git -C kega checkout <commit>` → `./kega/kega verify .` → `git add kega` して commit する (版はゲームの commit に残る)。
+- ゲームを作っていて kega に要る機能・直したい所は、ゲームの側で回避せずに kega の issue にする (`gh issue create -R soyukke/kega`。何をしたいか・今どう困るか・ゲームに依存しない形の案)。kega の側で worktree を切って作り、`main` に入ったらゲームが版を上げる。issue には頼んだゲームの名前を書いてよいが、kega のコード・docs・commit メッセージには中立な例で書く (engine はゲームに依存しない。`leak-check` が見る)。
+
 ## 開発
 
 - 作る・配信する・確かめるのは `./kega <命令> <ゲーム>` (kizu で書いたコマンド。`engine/cli`。根の `./kega` が build/kega に作って呼ぶ)。命令は `./kega` で一覧が出る:
@@ -23,7 +31,6 @@ kizu で書くミニゲーム用エンジン。OSS として共有する見本: 
 - Roblox: `./kega build <ゲーム> roblox` で place (build/<ゲーム>.rbxlx) を作り、Studio で開いて Play する。`./kega lint <ゲーム>` で host を検査する (問題があれば失敗する。Studio 無しで確かめられる保存のテスト `engine/roblox/tests` も回す)。保存は `engine/roblox/src/Save.luau` が DataStore に残す (ゲームの server が `Save.serve(<名前>)` を呼ぶ。DataStore を Studio で試すには place を公開して API の利用を許す)。Web の録画が決定的かは、配信して `?verify#<面>:<入力列>` を開くと、同じ流れを 2 回描いた画素を比べて title に出す。
 - host はゲームに依存しない: Web は `engine/web` (`./kega build <ゲーム>` が `games/<ゲーム>/web/engine` に写す)、Roblox は `engine/roblox/src` (place の ReplicatedStorage.Engine)。ゲームの側に残すのは、その host にしか無いこと (例: `web/main.js` の書体や SNS への共有、`roblox/src` のアバターと server) と、そのゲームだけの見た目の部品 (模型・材質・光と空・合成する音。Web は `start` の `models`・`materials`・`look`・`level`、Roblox は `Host.run` の `options.models`・`options.materials`。Roblox だけ言い方を変える文言は `options.texts`) だけ。engine の 3D は箱・玉・円柱・輪・明かり・カメラと汎用の材質 (無地・金属・ガラス・発光) に留め、特定のゲームの物 (乗り物・街の材質など) は入れない。
 - `games/<名前>/` が 1 ゲーム = 1 kizu package。ゲームに依存しない kizu のコード (入力・1 フレームの出力の形・カメラの投影・文章) は `engine/kizu/engine/` にあり、各ゲームの kizu.toml の `[modules] paths` に足して `<ゲーム>::engine` として使う。
-- `games/` の下には、別の git で管理するゲームを置いてもよい (kega の git からは手元の `.git/info/exclude` で除き、公開する .gitignore には名前を書かない)。そのゲームの決まりはそのゲームの AGENTS.md にある。kega の根からの検索 (rg など) は除いたフォルダを飛ばすので、そのゲームの中から探す。
 - ゲームは kega の外にも置ける: ゲームの git を根にして、版を決めた kega を中に置く (git submodule。例: `<ゲーム>/kega`)。kega を編集していても、ゲームは決めた版で build される。命令にはゲームのフォルダを渡す (`./kega/kega verify .`。`/` を含むか `.`・`..` ならフォルダで、ほかは `games/` の下の名前。ゲームの名前はフォルダの名前)。道具 (`tools/verify.py`・`quint.py`・`states.py`) も `<ゲーム>` にフォルダを受ける (`tools/games.py`)。ゲームの側は kega の場所を相対で指す (kizu.toml の `paths` の `kega/engine/kizu`、テストの import、Roblox の project)。作った物は中に置いた kega の `build/` にできる。Stop hook は `python3 kega/tools/verify_changed.py <ゲームのフォルダ>` (その git に変更があればそのゲームだけを流す)。kega を上げるのは submodule を進める 1 commit。`new` が作るのは `games/` の下だけ。
 - ゲーム作りのノウハウ (遊びの設計・演出・共有・音・見た目・手順) は非公開で、別の git (`../game-knowhow`) にあり、`docs/knowhow/` に symlink で置く (git には入れない)。一番上はゲーム全般、`kega/` は kega 固有。手元にあれば、新しいゲームを作る前に読み、作って分かったことはそこへ書き足して game-knowhow で commit する。公開するもの (README・ADR・コード・commit メッセージ) にはその中身を書かない。
 - 検査のループ: 変更したら `./kega verify <ゲーム>` を流す (固定した版・ルール・test・予算。どれかが落ちても残りも流す)。ミスを見つけたら直すだけで終わらせず、検査できるものはルールか予算にする。ルールは `engine/rules/<id>.json` (どのゲームにも) か `games/<ゲーム>/rules/<id>.json` (そのゲームだけ) に 1 ファイルで足す (`kind` は `pattern`・`fmt`・`generated`・`command`・`ir-reach`・`comments`。`command` はゲームのフォルダで流し、kega の根で流す物は `root` を `kega` にする。`pattern` には落ちる例 `bad` と通る例 `good` を書く。形は `tools/verify.py` の先頭)。予算と、ルールごとの除外は `games/<ゲーム>/verify.json`。
