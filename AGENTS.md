@@ -8,8 +8,14 @@ kizu で書くミニゲーム用エンジン。OSS として共有する見本: 
 - kega は GitHub の private repo (`soyukke/kega`) で管理する。`main` がいつも検査の通る最新で、根のフォルダ (`/Volumes/Dev/work/kega`) は `main` を出したまま、未 commit の変更を置かない (ゲームや別の作業がここを参照する)。
 - kega を変える時は worktree を切る: `git worktree add ../kega-<話題> -b <話題> main` (kizu は `ln -s /Volumes/Dev/work/kega/build/kizu ../kega-<話題>/build/kizu` か `KIZU=` で指す)。そこで作業して `./kega verify hello` と `./kega verify tilt` (触った所を使う外のゲームがあれば `./kega verify <ゲームのフォルダ>` も) を通し、commit する。根のフォルダで `git merge --no-ff <話題>` して、`git worktree remove ../kega-<話題>` と `git branch -d <話題>` で片付ける。1 つの worktree には 1 つの話題だけを入れ、作業を未 commit のまま何日も置かない (別の作業と食い違って、まとめる時に壊れる)。
 - kega に入れるゲームは見本の hello と tilt だけ。ほかのゲームは kega の外 (`/Volumes/Dev/work/game/<名前>`) に、そのゲームの git を根にして置く。kega は submodule で `<ゲーム>/kega` に置き、commit を固定する (kega を編集していても、ゲームは決めた版で build される)。命令はゲームの根で `./kega/kega <命令> .`。
-- ゲームが使う kega を上げるのは、新しい機能か修正が要る時: `git -C kega fetch && git -C kega checkout <commit>` → `./kega/kega verify .` → `git add kega` して commit する (版はゲームの commit に残る)。
-- ゲームを作っていて kega に要る機能・直したい所は、ゲームの側で回避せずに kega の issue にする (`gh issue create -R soyukke/kega`。何をしたいか・今どう困るか・ゲームに依存しない形の案)。kega の側で worktree を切って作り、`main` に入ったらゲームが版を上げる。issue には頼んだゲームの名前を書いてよいが、kega のコード・docs・commit メッセージには中立な例で書く (engine はゲームに依存しない。`leak-check` が見る)。
+- ゲームが使う kega を上げるのは、新しい機能か修正が要る時: `git -C kega fetch origin && git -C kega checkout --detach origin/main` → `docs/changes.md` (ゲームの直しが要る変更) を前の版から読む → `./kega/kega verify .` → `git add kega` して commit する (版はゲームの commit に残る)。上げて落ちたら、ゲームを直すか、kega の側の問題なら issue にして、版は元に戻す (`git submodule update`)。ほかのゲームは自分で上げるまで前の版のままなので、1 つのゲームのための変更でほかのゲームは壊れない。
+- ゲームを作っていて kega に足りない物・直したい所が出た時の手順 (ゲームの側で回避しない。ゲームの中の `kega/` を直に編集しない):
+  1. issue にする: `gh issue create -R soyukke/kega` (形は `.github/ISSUE_TEMPLATE/request.md`。何をしたいか・今どう困るか・ゲームに依存しない形の案・今の API を変えるか)。issue には頼んだゲームの名前を書いてよいが、kega のコード・docs・commit メッセージには中立な例で書く (engine はゲームに依存しない。`leak-check` が見る)。
+  2. kega 本体で worktree を切って作る (上の手順)。今の API を変える・消す時は `docs/changes.md` に 1 行書く。`./kega verify hello` と `./kega verify tilt` を通して commit する。
+  3. main に入れる前にゲームで試す: ゲームの根で `git -C kega fetch /Volumes/Dev/work/kega-<話題> <話題> && git -C kega checkout --detach FETCH_HEAD` → `./kega/kega verify .`。この間、rules の段の `kega-pin` だけは「main に無い版」で落ちる (正しい。ほかが通ればよい)。足りなければ worktree で直して commit し、もう一度 fetch する。この版のままゲームを commit しない。
+  4. kega 本体で `git merge --no-ff <話題>` → `git push origin main` → worktree と枝を片付け、issue を閉じる。
+  5. ゲームで main の版に固定し直す: `git -C kega fetch origin && git -C kega checkout --detach origin/main` → `./kega/kega verify .` が全部通る → `git add kega` とゲームの変更を commit する。
+- `./kega verify` は、ゲームの中の kega が安全な版かも確かめる (ルール `kega-pin`。`tools/pin_check.py`): 中の kega に未 commit の変更が無いこと、固定した commit が `origin/main` に入っていること。kega 本体と worktree では何もしない。
 
 ## 開発
 
