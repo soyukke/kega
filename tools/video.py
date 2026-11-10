@@ -1,6 +1,6 @@
 """入力列から、Web 版と同じ絵の mp4 を人手なしで作る (ブラウザの画面を開かずに)。
 
-    python3 tools/video.py <web dir> <面 (1 始まり)> <操作列> <出力.mp4>
+    python3 tools/video.py <web dir> <面 (1 始まり)> <操作列> <出力.mp4> [<幅>x<高さ>]
 
 tools/record.py の受け取り口を別の thread で立て、ヘッドレスの Chrome で ?record=<名前>#<面>:<操作列> を開く。
 ページ (engine/web/host.js の録画) が 1 コマずつ描いて送り、record.py が mp4 にしたら Chrome を閉じる。
@@ -51,6 +51,7 @@ class Handler(record.Handler):
 
 def main():
     web, level, inputs, out = Path(sys.argv[1]), sys.argv[2], sys.argv[3], Path(sys.argv[4])
+    size = sys.argv[5] if len(sys.argv) > 5 else "1280x720"
     work = Path(tempfile.mkdtemp(prefix="video-"))
     Handler.frames_root = work / "frames"
     Handler.out_dir = work
@@ -59,14 +60,14 @@ def main():
     server = ThreadingHTTPServer(("127.0.0.1", port), partial(Handler, directory=str(web)))
     threading.Thread(target=server.serve_forever, daemon=True).start()
     profile = work / "profile"
-    url = f"http://127.0.0.1:{port}/?record=clip#{level}:{quote(inputs)}"
+    url = f"http://127.0.0.1:{port}/?record=clip&size={size}#{level}:{quote(inputs)}"
     chrome = subprocess.Popen(
         [
             CHROME,
             "--headless=new",
             "--use-angle=swiftshader",
             "--enable-unsafe-swiftshader",
-            "--window-size=1280,720",
+            f"--window-size={size.replace('x', ',')}",
             "--no-first-run",
             "--no-default-browser-check",
             f"--user-data-dir={profile}",

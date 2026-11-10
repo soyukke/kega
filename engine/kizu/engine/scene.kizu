@@ -33,15 +33,51 @@ pub struct Scene {
     pub kd: [128]i32,
     pub ke: [128]i32,
     pub lights: i64,
-    pub lx: [4]i32,
-    pub ly: [4]i32,
-    pub lz: [4]i32,
-    pub lcolor: [4]u32,
-    pub lpower: [4]i32,
-    pub lrange: [4]i32,
+    pub lx: [16]i32,
+    pub ly: [16]i32,
+    pub lz: [16]i32,
+    pub lcolor: [16]u32,
+    pub lpower: [16]i32,
+    pub lrange: [16]i32,
+    pub ldx: [16]i32,
+    pub ldy: [16]i32,
+    pub ldz: [16]i32,
+    pub lcone: [16]i32,
+    pub lshadow: [16]i32,
     pub eye: [3]i32,
     pub target: [3]i32,
     pub fov: i32,
+    pub meshes: i64,
+    pub gid: [512]i32,
+    pub gx: [512]i32,
+    pub gy: [512]i32,
+    pub gz: [512]i32,
+    pub gbasis: [4608]i32,
+    pub gscale: [512]i32,
+    pub gcolor: [512]u32,
+    pub gglow: [512]i32,
+    pub bursts: i64,
+    pub bkind: [64]i32,
+    pub bx: [64]i32,
+    pub by: [64]i32,
+    pub bz: [64]i32,
+    pub bdx: [64]i32,
+    pub bdy: [64]i32,
+    pub bdz: [64]i32,
+    pub bcolor: [64]u32,
+    pub bcount: [64]i32,
+    pub bage: [64]i32,
+    pub blife: [64]i32,
+    pub bspeed: [64]i32,
+    pub bsize: [64]i32,
+    pub bseed: [64]i32,
+    pub env: bool,
+    pub env_sky: u32,
+    pub env_ground: u32,
+    pub env_ambient: i32,
+    pub sun_color: u32,
+    pub sun_power: i32,
+    pub exposure: i32,
 }
 
 pub fn material_plain() -> i64 {
@@ -120,15 +156,51 @@ pub fn new_scene() -> Scene {
         kd: [128]i32{},
         ke: [128]i32{},
         lights: 0,
-        lx: [4]i32{},
-        ly: [4]i32{},
-        lz: [4]i32{},
-        lcolor: [4]u32{},
-        lpower: [4]i32{},
-        lrange: [4]i32{},
+        lx: [16]i32{},
+        ly: [16]i32{},
+        lz: [16]i32{},
+        lcolor: [16]u32{},
+        lpower: [16]i32{},
+        lrange: [16]i32{},
+        ldx: [16]i32{},
+        ldy: [16]i32{},
+        ldz: [16]i32{},
+        lcone: [16]i32{},
+        lshadow: [16]i32{},
         eye: [3]i32{},
         target: [3]i32{},
         fov: 0,
+        meshes: 0,
+        gid: [512]i32{},
+        gx: [512]i32{},
+        gy: [512]i32{},
+        gz: [512]i32{},
+        gbasis: [4608]i32{},
+        gscale: [512]i32{},
+        gcolor: [512]u32{},
+        gglow: [512]i32{},
+        bursts: 0,
+        bkind: [64]i32{},
+        bx: [64]i32{},
+        by: [64]i32{},
+        bz: [64]i32{},
+        bdx: [64]i32{},
+        bdy: [64]i32{},
+        bdz: [64]i32{},
+        bcolor: [64]u32{},
+        bcount: [64]i32{},
+        bage: [64]i32{},
+        blife: [64]i32{},
+        bspeed: [64]i32{},
+        bsize: [64]i32{},
+        bseed: [64]i32{},
+        env: false,
+        env_sky: 0,
+        env_ground: 0,
+        env_ambient: 0,
+        sun_color: 0,
+        sun_power: 0,
+        exposure: 0,
     };
 }
 
@@ -137,6 +209,9 @@ pub fn clear_scene(scene: &var Scene) -> void {
     scene.models = 0;
     scene.marks = 0;
     scene.lights = 0;
+    scene.meshes = 0;
+    scene.bursts = 0;
+    scene.env = false;
 }
 
 pub fn mm(meters: f64) -> i32 {
@@ -190,7 +265,7 @@ pub fn add_mark(scene: &var Scene, id: i64, a: f64, b: f64, c: f64, d: f64, e: f
 
 pub fn add_light(scene: &var Scene, x: f64, y: f64, z: f64, color: i64, power: f64, range: f64) -> void {
     let i = scene.lights;
-    if i >= 4 {
+    if i >= max_lights() {
         return;
     }
     scene.lx[i] = mm(x);
@@ -199,7 +274,109 @@ pub fn add_light(scene: &var Scene, x: f64, y: f64, z: f64, color: i64, power: f
     scene.lcolor[i] = cast<u32>(color);
     scene.lpower[i] = mm(power);
     scene.lrange[i] = mm(range);
+    scene.ldx[i] = 0;
+    scene.ldy[i] = 0;
+    scene.ldz[i] = 0;
+    scene.lcone[i] = 0;
+    scene.lshadow[i] = 0;
     scene.lights = i + 1;
+}
+
+pub fn max_lights() -> i64 {
+    return 16;
+}
+
+pub fn max_meshes() -> i64 {
+    return 512;
+}
+
+pub fn max_bursts() -> i64 {
+    return 64;
+}
+
+pub fn add_spot(scene: &var Scene, x: f64, y: f64, z: f64, dx: f64, dy: f64, dz: f64, color: i64, power: f64, range: f64, cone: f64, shadow: bool) -> void {
+    let i = scene.lights;
+    if i >= max_lights() {
+        return;
+    }
+    add_light(scene, x, y, z, color, power, range);
+    scene.ldx[i] = mm(dx);
+    scene.ldy[i] = mm(dy);
+    scene.ldz[i] = mm(dz);
+    scene.lcone[i] = mm(cone);
+    if shadow {
+        scene.lshadow[i] = 1;
+    }
+}
+
+pub fn basis_unit() -> f64 {
+    return 100000.0;
+}
+
+pub fn add_mesh(scene: &var Scene, id: i64, x: f64, y: f64, z: f64, basis: &[9]f64, scale: f64, tint: i64, glow: f64) -> void {
+    let i = scene.meshes;
+    if i >= max_meshes() {
+        return;
+    }
+    scene.gid[i] = cast<i32>(id);
+    scene.gx[i] = mm(x);
+    scene.gy[i] = mm(y);
+    scene.gz[i] = mm(z);
+    for 0..9 |k| {
+        scene.gbasis[i * 9 + k] = cast<i32>(basis[k] * basis_unit());
+    }
+    scene.gscale[i] = mm(scale);
+    scene.gcolor[i] = cast<u32>(tint);
+    scene.gglow[i] = mm(glow);
+    scene.meshes = i + 1;
+}
+
+pub fn add_burst(scene: &var Scene, kind: i64, x: f64, y: f64, z: f64, dx: f64, dy: f64, dz: f64, color: i64, count: i64, age: f64, life: f64, speed: f64, size: f64, seed: i64) -> void {
+    let i = scene.bursts;
+    if i >= max_bursts() or age < 0.0 or age >= life {
+        return;
+    }
+    scene.bkind[i] = cast<i32>(kind);
+    scene.bx[i] = mm(x);
+    scene.by[i] = mm(y);
+    scene.bz[i] = mm(z);
+    scene.bdx[i] = mm(dx);
+    scene.bdy[i] = mm(dy);
+    scene.bdz[i] = mm(dz);
+    scene.bcolor[i] = cast<u32>(color);
+    scene.bcount[i] = cast<i32>(count);
+    scene.bage[i] = mm(age);
+    scene.blife[i] = mm(life);
+    scene.bspeed[i] = mm(speed);
+    scene.bsize[i] = mm(size);
+    scene.bseed[i] = cast<i32>(seed % 1000000);
+    scene.bursts = i + 1;
+}
+
+pub fn burst_spark() -> i64 {
+    return 0;
+}
+
+pub fn burst_flame() -> i64 {
+    return 1;
+}
+
+pub fn burst_spray() -> i64 {
+    return 2;
+}
+
+pub fn burst_puff() -> i64 {
+    return 3;
+}
+
+pub fn set_env(scene: &var Scene, sky: i64, ground: i64, ambient: f64, sun_color: i64, sun_power: f64, exposure: f64) -> void {
+    scene.env = true;
+    scene.env_sky = cast<u32>(sky);
+    scene.env_ground = cast<u32>(ground);
+    scene.env_ambient = mm(ambient);
+    scene.sun_color = cast<u32>(sun_color);
+    scene.sun_power = mm(sun_power);
+    scene.exposure = mm(exposure);
 }
 
 fn mix(hash: i64, value: i64) -> i64 {
@@ -258,5 +435,43 @@ pub fn scene_fingerprint(scene: &Scene) -> i64 {
         hash = mix(hash, cast<i64>(scene.target[k]));
     }
     hash = mix(hash, cast<i64>(scene.fov));
+    // WHY: 足した出力 (メッシュ・粒・環境) は、使うゲームの指紋にだけ混ぜる (使わないゲームの指紋を変えない)。
+    if scene.meshes > 0 {
+        hash = mix_meshes(scene, hash);
+    }
+    if scene.bursts > 0 {
+        hash = mix_bursts(scene, hash);
+    }
+    if scene.env {
+        hash = mix(hash, cast<i64>(scene.env_ambient) + cast<i64>(scene.sun_power) * 7 + cast<i64>(scene.exposure) * 13);
+    }
+    return hash;
+}
+
+fn mix_meshes(scene: &Scene, start: i64) -> i64 {
+    var hash = mix(start, scene.meshes);
+    for 0..scene.meshes |i| {
+        hash = mix(hash, cast<i64>(scene.gid[i]));
+        hash = mix(hash, cast<i64>(scene.gx[i]));
+        hash = mix(hash, cast<i64>(scene.gy[i]));
+        hash = mix(hash, cast<i64>(scene.gz[i]));
+        hash = mix(hash, cast<i64>(scene.gbasis[i * 9]) + cast<i64>(scene.gbasis[i * 9 + 4]) * 3 + cast<i64>(scene.gbasis[i * 9 + 8]) * 5);
+        hash = mix(hash, cast<i64>(scene.gscale[i]));
+        hash = mix(hash, cast<i64>(scene.gcolor[i]));
+        hash = mix(hash, cast<i64>(scene.gglow[i]));
+    }
+    return hash;
+}
+
+fn mix_bursts(scene: &Scene, start: i64) -> i64 {
+    var hash = mix(start, scene.bursts);
+    for 0..scene.bursts |i| {
+        hash = mix(hash, cast<i64>(scene.bkind[i]));
+        hash = mix(hash, cast<i64>(scene.bx[i]));
+        hash = mix(hash, cast<i64>(scene.by[i]));
+        hash = mix(hash, cast<i64>(scene.bz[i]));
+        hash = mix(hash, cast<i64>(scene.bage[i]));
+        hash = mix(hash, cast<i64>(scene.bseed[i]));
+    }
     return hash;
 }

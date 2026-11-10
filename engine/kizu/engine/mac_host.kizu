@@ -37,6 +37,28 @@ fn open_mac_with(title: []u8, texts: fn(i64) -> []u8, studio: bool) -> Mac {
     return Mac { o: o, window: window, gpu: gpu, events: new_events(), canvas: canvas, texts: texts, audio: new_mac_audio(), layer: layer, last: now(), pool: 0 };
 }
 
+fn meshes_dir(o: &Objc, dir: []u8) -> usize {
+    if mac_bundled() {
+        let resources = send0(o, send0(o, class(c"NSBundle"), c"mainBundle"), c"resourcePath");
+        return send1(o, resources, c"stringByAppendingPathComponent:", cstring(o, c"meshes"));
+    }
+    return string(o, dir);
+}
+
+pub fn mac_load_meshes(mac: &var Mac, dir: []u8, names: fn(i64) -> []u8, count: i64) -> void {
+    let pool = pool_push();
+    load_meshes(&mac.o, &var mac.gpu, meshes_dir(&mac.o, dir), names, count);
+    pool_pop(pool);
+}
+
+fn no_names(id: i64) -> []u8 {
+    return "";
+}
+
+pub fn mac_use_look(mac: &var Mac, look: &Look) -> void {
+    mac.gpu.look = same_look(look);
+}
+
 pub fn mac_use_font(mac: &var Mac, font: &GameFont) -> void {
     let pool = pool_push();
     canvas_use_font(&mac.o, &var mac.canvas, font);
@@ -68,6 +90,14 @@ pub fn mac_running(mac: &Mac) -> bool {
     return !mac.gpu.failed and running(&mac.o, &mac.window);
 }
 
+pub fn mac_features(mac: &Mac) -> i64 {
+    var features = feature_capture();
+    if mac.gpu.meshes.loaded > 0 {
+        features = features + feature_mesh();
+    }
+    return features;
+}
+
 pub fn mac_aspect() -> i64 {
     return stage_aspect();
 }
@@ -94,7 +124,7 @@ fn begin_with(mac: &var Mac, shown: &Frame, top: &Overlay, with_top: bool) -> i6
                     push_event(&var mac.events, event_button(), viewer_button_base() + mine, raw.a[i], raw.b[i]);
                 }
             }
-        } else if kind == event_pointer_down() {
+        } else if kind == event_pointer_down() and raw.c[i] == 0 and !mac.window.captured {
             let button = overlay_button_at(&shown.overlay, raw.a[i], raw.b[i]);
             if button >= 0 {
                 push_event(&var mac.events, event_button(), button, 0, 0);
@@ -166,6 +196,11 @@ fn present(mac: &var Mac, frame: &Frame, top: &Overlay, raw: &ViewerText, studio
         draw_scene_with(&mac.o, &var mac.gpu, &frame.scene, mac.canvas.texture, target, width, height, &stage, drawable, studio);
     }
     play_sounds(&mac.o, &var mac.audio, &frame.sound);
+    for 0..frame.notes.count |k| {
+        if frame.notes.kind[k] == note_capture() {
+            capture_pointer(&mac.o, &var mac.window, frame.notes.a[k] == 1);
+        }
+    }
     pool_pop(mac.pool);
     mac.pool = 0;
 }
@@ -177,14 +212,21 @@ pub fn mac_shot(frame: &Frame, texts: fn(i64) -> []u8, width: i64, height: i64, 
 
 pub fn mac_shot_font(frame: &Frame, texts: fn(i64) -> []u8, font: &GameFont, width: i64, height: i64, path: []u8) -> bool {
     let none = new_viewer_text();
-    return shot_with(frame, texts, font, &frame.overlay, &none, false, width, height, path);
+    let look = default_look();
+    return shot_with(frame, texts, font, &frame.overlay, &none, false, width, height, path, "", no_names, 0, &look);
+}
+
+pub fn mac_shot_meshes(frame: &Frame, texts: fn(i64) -> []u8, font: &GameFont, dir: []u8, names: fn(i64) -> []u8, count: i64, look: &Look, width: i64, height: i64, path: []u8) -> bool {
+    let none = new_viewer_text();
+    return shot_with(frame, texts, font, &frame.overlay, &none, false, width, height, path, dir, names, count, look);
 }
 
 pub fn mac_shot_studio(frame: &Frame, texts: fn(i64) -> []u8, font: &GameFont, viewer: &Viewer, width: i64, height: i64, path: []u8) -> bool {
-    return shot_with(frame, texts, font, &viewer.overlay, &viewer.text, true, width, height, path);
+    let look = default_look();
+    return shot_with(frame, texts, font, &viewer.overlay, &viewer.text, true, width, height, path, "", no_names, 0, &look);
 }
 
-fn shot_with(frame: &Frame, texts: fn(i64) -> []u8, font: &GameFont, top: &Overlay, raw: &ViewerText, studio: bool, width: i64, height: i64, path: []u8) -> bool {
+fn shot_with(frame: &Frame, texts: fn(i64) -> []u8, font: &GameFont, top: &Overlay, raw: &ViewerText, studio: bool, width: i64, height: i64, path: []u8, meshes: []u8, names: fn(i64) -> []u8, count: i64, look: &Look) -> bool {
     var name = [1024]u8{};
     let length = mem::len(path);
     if length >= 1024 {
@@ -202,6 +244,10 @@ fn shot_with(frame: &Frame, texts: fn(i64) -> []u8, font: &GameFont, top: &Overl
         pool_pop(pool);
         return false;
     }
+    if count > 0 {
+        load_meshes(&o, &var gpu, meshes_dir(&o, meshes), names, count);
+    }
+    gpu.look = same_look(look);
     // SAFETY: NSUInteger x3 and a BOOL.
     let f = unsafe cast<extern "c" fn(usize, usize, usize, usize, usize, bool) -> usize>(unsafe ptr_from_int<ptr<const u8>>(o.send));
     // SAFETY: as above.

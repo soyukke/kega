@@ -2,6 +2,10 @@ import std::math;
 
 @link_framework("AppKit")
 extern "c" fn NSApplicationLoad() -> bool
+@link_framework("CoreGraphics")
+extern "c" fn CGAssociateMouseAndMouseCursorPosition(connected: bool) -> i32
+@link_framework("CoreGraphics")
+extern "c" fn CGWarpMouseCursorPosition(x: f64, y: f64) -> i32
 pub fn stage_aspect() -> i64 {
     return 1778;
 }
@@ -44,6 +48,12 @@ pub struct Window {
     pub stage_h: f64,
     pub quit: bool,
     pub studio: bool,
+    pub captured: bool,
+    told: bool,
+    shift: bool,
+    look_x: f64,
+    look_y: f64,
+    scroll: f64,
 }
 
 pub fn open_window(o: &Objc, title: []u8) -> Window {
@@ -82,7 +92,7 @@ pub fn open_window_with(o: &Objc, title: []u8, studio: bool) -> Window {
     send_bool(o, view, c"setWantsLayer:", true);
     let past = send0(o, class(c"NSDate"), c"distantPast");
     let mode = cstring(o, c"kCFRunLoopDefaultMode");
-    var w = Window { app: app, window: window, view: view, past: past, mode: mode, width: 1280.0, height: 720.0, scale: 1.0, stage_x: 0.0, stage_y: 0.0, stage_w: 1280.0, stage_h: 720.0, quit: false, studio: studio };
+    var w = Window { app: app, window: window, view: view, past: past, mode: mode, width: 1280.0, height: 720.0, scale: 1.0, stage_x: 0.0, stage_y: 0.0, stage_w: 1280.0, stage_h: 720.0, quit: false, studio: studio, captured: false, told: false, shift: false, look_x: 0.0, look_y: 0.0, scroll: 0.0 };
     measure(o, &var w);
     return w;
 }
@@ -131,14 +141,58 @@ pub fn pump(o: &Objc, w: &var Window, events: &var Events) -> void {
             let kind = send0(o, event, c"type");
             if kind == 10 {
                 key_pressed(o, w, event, events);
-            } else if kind != 11 {
-                if kind == 1 or kind == 5 or kind == 6 {
-                    pointer(o, w, event, events, kind == 1, kind == 6);
+            } else if kind == 11 {
+                key_released(o, event, events);
+            } else {
+                if kind >= 1 and kind <= 7 {
+                    pointer(o, w, event, events, kind);
+                } else if kind == 12 {
+                    shift_changed(o, w, event, events);
+                } else if kind == 22 {
+                    wheel(o, w, event, events);
                 }
                 send1(o, w.app, c"sendEvent:", event);
             }
         }
     }
+    if w.captured and !get_bool(o, w.window, c"isKeyWindow") {
+        capture_pointer(o, w, false);
+    }
+    if w.captured != w.told {
+        w.told = w.captured;
+        var value = 0;
+        if w.captured {
+            value = 1;
+        }
+        push_event(events, 15, value, 0, 0);
+    }
+    let lx = math::round<f64>(w.look_x);
+    let ly = math::round<f64>(w.look_y);
+    if lx != 0.0 or ly != 0.0 {
+        w.look_x = w.look_x - lx;
+        w.look_y = w.look_y - ly;
+        push_event(events, 12, cast<i64>(lx), cast<i64>(ly), 0);
+    }
+}
+
+pub fn capture_pointer(o: &Objc, w: &var Window, on: bool) -> void {
+    if on == w.captured or (on and !get_bool(o, w.window, c"isKeyWindow")) {
+        return;
+    }
+    w.captured = on;
+    w.look_x = 0.0;
+    w.look_y = 0.0;
+    if on {
+        let frame = get_quad(w.window, c"frame");
+        let screen = get_quad(send1(o, send0(o, class(c"NSScreen"), c"screens"), c"objectAtIndex:", 0), c"frame");
+        // SAFETY: CGPoint is 2 doubles; the point is inside the window.
+        unsafe CGWarpMouseCursorPosition(frame.a + w.stage_x + w.stage_w / 2.0, screen.d - (frame.b + w.stage_y + w.stage_h / 2.0));
+        send0(o, class(c"NSCursor"), c"hide");
+    } else {
+        send0(o, class(c"NSCursor"), c"unhide");
+    }
+    // SAFETY: only joins or parts the cursor and the mouse.
+    unsafe CGAssociateMouseAndMouseCursorPosition(!on);
 }
 
 pub fn studio_down() -> i64 {
@@ -149,8 +203,28 @@ pub fn studio_drag() -> i64 {
     return 101;
 }
 
-fn pointer(o: &Objc, w: &Window, event: usize, events: &var Events, down: bool, dragged: bool) -> void {
+fn pointer(o: &Objc, w: &var Window, event: usize, events: &var Events, kind: usize) -> void {
     if send0(o, event, c"window") != w.window {
+        return;
+    }
+    let down = kind == 1 or kind == 3;
+    let up = kind == 2 or kind == 4;
+    let dragged = kind == 6;
+    var button = 0;
+    if kind == 3 or kind == 4 or kind == 7 {
+        button = 2;
+    }
+    if w.captured {
+        if kind >= 5 {
+            w.look_x = w.look_x + get_float(o, event, c"deltaX") / w.stage_h * 1000.0;
+            w.look_y = w.look_y + get_float(o, event, c"deltaY") / w.stage_h * 1000.0;
+        }
+        if down {
+            push_event(events, 4, stage_aspect() / 2, 500, button);
+        }
+        if up {
+            push_event(events, 13, stage_aspect() / 2, 500, button);
+        }
         return;
     }
     let at = get_quad(event, c"locationInWindow");
@@ -158,14 +232,17 @@ fn pointer(o: &Objc, w: &Window, event: usize, events: &var Events, down: bool, 
     let y = (w.stage_y + w.stage_h - at.b) / w.stage_h * 1000.0;
     if x < 0.0 or y < 0.0 or x > cast<f64>(stage_aspect()) or y > 1000.0 {
         push_event(events, 5, 0, 0, 0);
-        if w.studio and (down or dragged) {
+        if up {
+            push_event(events, 13, 0, 0, button);
+        }
+        if w.studio and (kind == 1 or dragged) {
             let tx = cast<i64>(math::round<f64>(at.a / w.height * 1000.0));
             let ty = cast<i64>(math::round<f64>((w.height - at.b) / w.height * 1000.0));
-            var kind = studio_down();
+            var told = studio_down();
             if dragged {
-                kind = studio_drag();
+                told = studio_drag();
             }
-            push_event(events, kind, tx, ty, 0);
+            push_event(events, told, tx, ty, 0);
         }
         return;
     }
@@ -173,7 +250,51 @@ fn pointer(o: &Objc, w: &Window, event: usize, events: &var Events, down: bool, 
     let iy = cast<i64>(math::round<f64>(y));
     push_event(events, 3, ix, iy, 0);
     if down {
-        push_event(events, 4, ix, iy, 0);
+        push_event(events, 4, ix, iy, button);
+    }
+    if up {
+        push_event(events, 13, ix, iy, button);
+    }
+}
+
+fn wheel(o: &Objc, w: &var Window, event: usize, events: &var Events) -> void {
+    let moved = get_float(o, event, c"deltaY");
+    if !get_bool(o, event, c"hasPreciseScrollingDeltas") {
+        if moved > 0.0 {
+            push_event(events, 14, -1, 0, 0);
+        } else if moved < 0.0 {
+            push_event(events, 14, 1, 0, 0);
+        }
+        return;
+    }
+    w.scroll = w.scroll + moved;
+    if w.scroll >= 3.0 {
+        w.scroll = 0.0;
+        push_event(events, 14, -1, 0, 0);
+    } else if w.scroll <= -3.0 {
+        w.scroll = 0.0;
+        push_event(events, 14, 1, 0, 0);
+    }
+}
+
+fn shift_changed(o: &Objc, w: &var Window, event: usize, events: &var Events) -> void {
+    let held = (send0(o, event, c"modifierFlags") / 131072) % 2 == 1;
+    if held == w.shift {
+        return;
+    }
+    w.shift = held;
+    if held {
+        push_event(events, 1, 16, 1, 0);
+    } else {
+        push_event(events, 11, 16, 0, 0);
+    }
+}
+
+fn key_released(o: &Objc, event: usize, events: &var Events) -> void {
+    let code = cast<usize>(get_u16(o, event, c"keyCode", 0));
+    let key = key_of(o, event, code);
+    if key != 0 {
+        push_event(events, 11, key, 0, 0);
     }
 }
 
@@ -187,6 +308,10 @@ fn key_pressed(o: &Objc, w: &var Window, event: usize, events: &var Events) -> v
         return;
     }
     if get_bool(o, event, c"isARepeat") {
+        return;
+    }
+    if w.captured and code == 53 {
+        capture_pointer(o, w, false);
         return;
     }
     let key = key_of(o, event, code);
@@ -213,6 +338,9 @@ fn key_of(o: &Objc, event: usize, code: usize) -> i64 {
     }
     if code == 51 {
         return 8;
+    }
+    if code == 48 {
+        return 9;
     }
     if code == 123 {
         return 37;

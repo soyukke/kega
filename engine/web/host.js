@@ -18,14 +18,17 @@ import { chooseLanguage, tableOf, textReceiver } from "./text.js";
 const M = 1 / 1000;
 const ASPECT = 1778; // 舞台は 16:9 (高さ 1000 とした幅)
 // engine/kizu/engine の入力・できること・知らせ。
-const EVENT = { key: 1, button: 2, pointerMove: 3, pointerDown: 4, pointerLeave: 5, load: 6, aspect: 8, feature: 10 };
-const FEATURE = { share: 1, image: 2 };
-const NOTE = { save: 1001, share: 1002, image: 1003 };
+const EVENT = { key: 1, button: 2, pointerMove: 3, pointerDown: 4, pointerLeave: 5, load: 6, aspect: 8, feature: 10, keyUp: 11, look: 12, pointerUp: 13, wheel: 14, capture: 15 };
+const FEATURE = { share: 1, image: 2, capture: 4, mesh: 8, model: 16 };
+const NOTE = { save: 1001, share: 1002, image: 1003, capture: 1004 };
 const RECT = 1;
 const IMAGE_WIDTH = 1200;
 const IMAGE_HEIGHT = 675;
-const RECORD_WIDTH = 1280;
-const RECORD_HEIGHT = 720;
+// 録画の大きさ。?size=<幅>x<高さ> で替えられる (縦の動画など)。舞台の形はその縦横比になる。
+const recordSize = /^(\d+)x(\d+)$/.exec(new URLSearchParams(location.search).get("size") ?? "");
+const RECORD_WIDTH = recordSize ? Number(recordSize[1]) : 1280;
+const RECORD_HEIGHT = recordSize ? Number(recordSize[2]) : 720;
+const RECORD_ASPECT = Math.round((RECORD_WIDTH / RECORD_HEIGHT) * 1000);
 const RECORD_MICROS = 33333; // 30 fps
 
 // config: { dist: wasm の dir の URL, audio?: 音の dir の URL (音を使わないゲームは無し), name: 保存と画像の名前,
@@ -34,6 +37,9 @@ const RECORD_MICROS = 33333; // 30 fps
 //   level?: (value, voice) => void (毎フレーム、ロジックの連続音の強さ (sound.kizu の level) を受けて合成音を変える。
 //     voice は audio.js の voice() で、音を出せない間は null),
 //   materials?: { 番号: 作り方 } (ゲームが足す材質。look.js の createLook),
+//   look?: 光と空 (太陽・空の色と雲・霞・露出・にじみ・影・仕上げのうち替えたい物だけ。look.js の DEFAULT_LOOK),
+//   meshes?: メッシュの dir の URL (ロジックの mesh_name の <名前>.glb を始める前に全部読む。scene.kizu の add_mesh で描く),
+//   unusedMeshes?: 読まないメッシュの名前 (models で同じ物を自分で描くので要らない物),
 //   models?: (scene) => 模型 (ゲームの模型を three.js の scene に置く物。毎フレーム begin → place / mark → finish の順に呼ぶ。
 //     place(id, kind, x, y, z, yaw, pitch, roll, color, bits, value)、mark(id, a, b, c, d, e)。数は scene.kizu と同じ単位) }
 export async function start(config) {
@@ -41,6 +47,9 @@ export async function start(config) {
   // このフレームの出力。
   let boxes = [];
   let lights = [];
+  let meshes = [];
+  let bursts = [];
+  let env = null;
   let overlay = [];
   let camera = { eye: [0, 0, 0], target: [0, 0, 0], fov: 1 };
   let grid = 0; // 重ねる 2D のドットの格子 (画面の高さのドットの数。0 なら揃えない)
@@ -50,7 +59,7 @@ export async function start(config) {
   let actions = []; // app_actions で受け取る操作
   let share = []; // app_share で受け取る文
   let linkText = ""; // app_link で受け取る操作列
-  const names = { sounds: [], songs: [] };
+  const names = { sounds: [], songs: [], meshes: [] };
   let song = -1;
   const texts = textReceiver();
 
@@ -70,7 +79,22 @@ export async function start(config) {
       models.mark(id, a, b, c, d, e);
     },
     draw_light(host, x, y, z, color, power, range) {
-      lights.push({ x, y, z, color: color >>> 0, power, range });
+      lights.push({ x, y, z, color: color >>> 0, power, range, cone: 0 });
+    },
+    draw_spot(host, x, y, z, dx, dy, dz, color, power, range, cone, shadow) {
+      lights.push({ x, y, z, dx, dy, dz, color: color >>> 0, power, range, cone, shadow });
+    },
+    draw_mesh(host, id, x, y, z, b0, b1, b2, b3, b4, b5, b6, b7, b8, scale, color, glow) {
+      meshes.push({ id, x, y, z, basis: [b0, b1, b2, b3, b4, b5, b6, b7, b8], scale, color: color >>> 0, glow });
+    },
+    draw_burst(host, kind, x, y, z, dx, dy, dz, color, count, age, life, speed, size, seed) {
+      bursts.push({ kind, x, y, z, dx, dy, dz, color: color >>> 0, count, age, life, speed, size, seed });
+    },
+    use_env(host, sky, ground, ambient, sunColor, sunPower, exposure) {
+      env = { sky: sky >>> 0, ground: ground >>> 0, ambient, sunColor: sunColor >>> 0, sunPower, exposure };
+    },
+    give_mesh(host, id, pointer, length) {
+      names.meshes[id] = decoder.decode(host.readBytes(pointer, length));
     },
     set_camera(host, ex, ey, ez, tx, ty, tz, fov) {
       camera = { eye: [ex, ey, ez], target: [tx, ty, tz], fov: fov * M };
@@ -137,6 +161,7 @@ export async function start(config) {
   const exports = program.exports;
   exports.texts();
   exports.sounds();
+  exports.meshes?.();
   const lang = chooseLanguage();
   document.documentElement.lang = lang;
   const table = tableOf(texts.entries, lang);
@@ -149,8 +174,10 @@ export async function start(config) {
   const overlayStyle = () => ({ font: config.font, grid: grid > 0 ? layer.height / grid : 0 });
   const app = exports.app_new(0);
   const send = (kind, a = 0, b = 0, c = 0) => exports.app_event(app, kind, a, b, c);
-  send(EVENT.aspect, ASPECT);
-  send(EVENT.feature, (config.share ? FEATURE.share : 0) | FEATURE.image);
+  // 舞台の縦横比 (高さ 1000 とした幅)。舞台の大きさが変わるたびに送る (ゲームの CSS が 16:9 に固定していれば、いつも ASPECT)。
+  let aspect = ASPECT;
+  send(EVENT.aspect, aspect);
+  send(EVENT.feature, (config.share ? FEATURE.share : 0) | FEATURE.image | FEATURE.capture | (config.meshes ? FEATURE.mesh : 0) | (config.models ? FEATURE.model : 0));
 
   // 保存: { 場所: 値 } を 1 つの key に入れる。始めに全部 App に返す。
   const saveKey = `${config.name}.save`;
@@ -168,8 +195,10 @@ export async function start(config) {
   // --- 描く -------------------------------------------------------------
 
   const stage = document.querySelector("#stage");
-  const look = createLook(stage, config.materials);
+  const look = createLook(stage, config.materials, config.look);
   const { view } = look;
+  // メッシュは始める前に全部読む (録画の途中で絵が変わらないように)。
+  if (config.meshes) await look.loadMeshes(config.meshes, names.meshes.map((name) => (config.unusedMeshes?.includes(name) ? null : name)));
   // 模型を使わないゲームでは何もしない。
   const models = config.models?.(look.scene) ?? { begin() {}, place() {}, mark() {}, finish() {} };
   const layer = document.createElement("canvas");
@@ -183,6 +212,13 @@ export async function start(config) {
   function resize() {
     if (recording) return;
     const { width, height } = stage.getBoundingClientRect();
+    if (width > 0 && height > 0) {
+      const shape = Math.round((width / height) * 1000);
+      if (shape !== aspect) {
+        aspect = shape;
+        send(EVENT.aspect, aspect);
+      }
+    }
     const ratio = Math.min(devicePixelRatio, 2);
     look.setSize(width, height, ratio);
     layer.width = Math.round(width * ratio);
@@ -194,6 +230,9 @@ export async function start(config) {
   function emit() {
     boxes = [];
     lights = [];
+    meshes = [];
+    bursts = [];
+    env = null;
     overlay = [];
     notes = [];
     models.begin();
@@ -201,6 +240,9 @@ export async function start(config) {
     models.finish();
     look.setBoxes(boxes);
     look.setLights(lights);
+    look.setMeshes(meshes);
+    look.setBursts(bursts);
+    look.setEnv(env);
     view.position.set(camera.eye[0] * M, camera.eye[1] * M, camera.eye[2] * M);
     view.lookAt(camera.target[0] * M, camera.target[1] * M, camera.target[2] * M);
     view.fov = THREE.MathUtils.radToDeg(camera.fov);
@@ -234,7 +276,7 @@ export async function start(config) {
   async function image() {
     exports.app_snapshot(app, 1);
     emit();
-    const canvas = compose(IMAGE_WIDTH, IMAGE_HEIGHT);
+    const canvas = aspect >= ASPECT ? compose(IMAGE_WIDTH, Math.round((IMAGE_WIDTH * 1000) / aspect)) : compose(Math.round((IMAGE_HEIGHT * aspect) / 1000), IMAGE_HEIGHT);
     exports.app_snapshot(app, 0);
     emit();
     return new Promise((done) => canvas.toBlob(done, "image/png"));
@@ -257,6 +299,9 @@ export async function start(config) {
         } catch {
           // 保存できなくても今回は続ける。
         }
+      } else if (n.kind === NOTE.capture) {
+        if (n.a === 1 && !captured) stage.requestPointerLock?.()?.catch?.(() => {});
+        else if (n.a !== 1 && captured) document.exitPointerLock?.();
       } else if (n.kind === NOTE.share && config.share) {
         config.share({ text: shareText(), url: shareUrl(), image });
       } else if (n.kind === NOTE.image) {
@@ -339,21 +384,43 @@ export async function start(config) {
     return -1;
   }
 
-  stage.addEventListener("pointermove", (event) => send(EVENT.pointerMove, ...at(event)));
+  // ポインタを捕まえている間 (ロジックが知らせ capture で頼む) は、位置の代わりに動いた量 (look) を送り、
+  // 押した所は舞台の真ん中として渡す。捕まえた・外れたは event の capture で知らせる。
+  let captured = false;
+  const middle = () => [Math.round(aspect / 2), 500];
+  document.addEventListener("pointerlockchange", () => {
+    captured = document.pointerLockElement === stage;
+    send(EVENT.capture, captured ? 1 : 0);
+  });
+  stage.addEventListener("pointermove", (event) => {
+    if (!captured) return send(EVENT.pointerMove, ...at(event));
+    const scale = 1000 / stage.getBoundingClientRect().height;
+    send(EVENT.look, Math.round(event.movementX * scale), Math.round(event.movementY * scale));
+  });
   stage.addEventListener("pointerleave", () => send(EVENT.pointerLeave));
   stage.addEventListener("pointerdown", (event) => {
     sound.unlock();
+    if (captured) return send(EVENT.pointerDown, ...middle(), event.button);
     const [x, y] = at(event);
     send(EVENT.pointerMove, x, y);
     const button = buttonAt(x, y);
     if (button >= 0) send(EVENT.button, button);
-    else send(EVENT.pointerDown, x, y);
+    else send(EVENT.pointerDown, x, y, event.button);
   });
+  stage.addEventListener("pointerup", (event) => {
+    const [x, y] = captured ? middle() : at(event);
+    send(EVENT.pointerUp, x, y, event.button);
+  });
+  stage.addEventListener("contextmenu", (event) => event.preventDefault());
+  stage.addEventListener("wheel", (event) => {
+    event.preventDefault();
+    send(EVENT.wheel, Math.sign(event.deltaY));
+  }, { passive: false });
 
   // キーの番号 (engine/kizu/engine/input.kizu の key_*)。記号は打った文字の ASCII (キー配列によらない。矢印と重なる 37..40 は除く)。
   const isSymbol = (c) => c >= 33 && c <= 126 && !/[0-9A-Za-z]/.test(String.fromCharCode(c)) && !(c >= 37 && c <= 40);
   function keyCode(event) {
-    const named = { Space: 32, Enter: 13, Escape: 27, Backspace: 8, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40 };
+    const named = { Space: 32, Enter: 13, Escape: 27, Backspace: 8, Tab: 9, ShiftLeft: 16, ShiftRight: 16, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40 };
     if (event.code in named) return named[event.code];
     if (event.key.length === 1 && isSymbol(event.key.charCodeAt(0))) return event.key.charCodeAt(0);
     const letter = /^Key([A-Z])$/.exec(event.code);
@@ -367,9 +434,13 @@ export async function start(config) {
     if (event.repeat) return;
     const code = keyCode(event);
     if (code === 0) return;
-    if (code === 32 || code === 13 || (code >= 37 && code <= 40)) event.preventDefault();
+    if (code === 32 || code === 13 || code === 9 || (code >= 37 && code <= 40)) event.preventDefault();
     sound.unlock();
     send(EVENT.key, code, event.shiftKey ? 1 : 0);
+  });
+  window.addEventListener("keyup", (event) => {
+    const code = keyCode(event);
+    if (code !== 0) send(EVENT.keyUp, code);
   });
 
   // --- 毎フレーム -------------------------------------------------------
@@ -396,6 +467,8 @@ export async function start(config) {
     look.setSize(RECORD_WIDTH, RECORD_HEIGHT, 1);
     layer.width = RECORD_WIDTH;
     layer.height = RECORD_HEIGHT;
+    aspect = RECORD_ASPECT;
+    send(EVENT.aspect, aspect);
     let n = 0;
     // 音は鳴らさずに、動画の何秒目に何が鳴るかを記録して、最後に tools/record.py が重ねる。
     const sounds = sound.capture(() => n / 30);
@@ -441,7 +514,7 @@ export async function start(config) {
     const count = Math.max(Number(params.get("verify")) || 2, 2);
     for (let pass = 0; pass < count; pass += 1) {
       const app$ = exports.app_new(0);
-      exports.app_event(app$, EVENT.aspect, ASPECT, 0, 0);
+      exports.app_event(app$, EVENT.aspect, RECORD_ASPECT, 0, 0);
       lent = found.text;
       exports.app_open(app$, found.theme, 1);
       lent = "";

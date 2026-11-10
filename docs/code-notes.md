@@ -79,6 +79,11 @@ host からロジックへの入力。host は毎フレーム、起きた入力�
 - `event_pointer_move`: ポインタ (マウス・指) が動いた。a, b は画面の座標。
 - `event_pointer_down`: ポインタを押した (タップ)。a, b は画面の座標。
 - `event_pointer_leave`: ポインタが舞台の外へ出た。
+- `event_key_up`: キーを離した (a はキーの番号)。押し続けるキーで遊ぶゲームが使う。
+- `event_pointer_up`: ポインタを離した (a, b は画面の座標、c はボタン: `pointer_main`・`pointer_second`)。`event_pointer_down` の c も同じ。
+- `event_wheel`: ホイール (a は向き: 1 か -1)。
+- `event_look`: 捕捉している間のポインタの動いた量 (a 横・b 縦。高さ 1000 の単位)。
+- `event_capture`: ポインタを捕まえた (a = 1)・外れた (a = 0)。捕まえるのは知らせ `note_capture` で頼む (`feature_capture` のある host だけ)。
 - `event_load`: 保存してあった値を読んだ (a は場所の番号、b は値)。host は始めに全部渡す。
 - `event_body`: host の物理で動く体 (Roblox のアバターなど) のいまの位置。a, b, c は mm。
 - `event_aspect`: 舞台の幅 (a: 高さを 1000 とした単位)。大きさが変わった時に渡す。
@@ -376,7 +381,18 @@ grid はドットの格子 (画面の高さのドットの数。0 なら揃え�
 - `add_shape`: 形を 1 つ足す (位置・大きさは m、向きは rad、alpha は 0..1)。容量を超えたら index の範囲検査で止まる。黙って捨てない。
 - `add_model`: 模型を 1 つ足す (位置は m、向きは rad)。id はフレームをまたいで同じ物に同じ番号 (host が模型を使い回す)。 kind・bits・value の意味はゲームの模型が決める。容量を超えたら index の範囲検査で止まる。
 - `add_mark`: 模型 id に印を 1 つ足す (5 つの小数は 1/1000 単位の整数にして渡す。意味は模型が決める)。
-- `add_light`: 点の明かりを 1 つ足す (power は 0..1、強い光で 1。range は m)。4 つを超えた分は捨てる。
+- `add_light`: 点の明かりを 1 つ足す (power は 0..1、強い光で 1。range は m)。16 個を超えた分は捨てる。
+- `add_spot`: スポットの明かり (向き・円錐の半分の角 rad・影を落とすか)。影を落とすスポットは host が 4 つまで (円錐が広くても 1 枚の地図で撮るので、天井の明かりを下向きの広いスポットにすれば部屋に影が落ちる)。
+- `add_mesh`: メッシュを 1 つ足す (番号・位置・3x3 の行列 (行の順)・大きさ・掛ける色・光り方 0..1)。512 個まで。番号ごとの名前はゲームが `emit_mesh_name` で始めに渡し、Web の host は `<名前>.glb` を読み、Mac と Windows の host は `tools/mesh.py` が glb から焼いた `<名前>.mesh` を読む (`feature_mesh` のある host だけ。無い host には箱や玉を出す)。
+- `add_burst`: 粒のまとまり (種類 `burst_spark`・`burst_flame`・`burst_spray`・`burst_puff`、位置・向き・色・数・経ってからの秒・寿命・速さ・大きさ・種)。粒 1 つずつの位置は host がこの値と粒の番号だけから決めるので、同じフレームは同じ絵になる。64 個まで。
+- `set_env`: 場面の光 (空と地面の色・半球の光の強さ・太陽の色と強さ・露出)。呼ばなければ host の始めの設定のまま。
+- メッシュ・粒・場面の光は、使った時だけ指紋に混ぜる (使わないゲームの指紋は変わらない)。
+- `feature_model`: host がゲームの足す模型 (`add_model`) を描ける (Web は `start` の `models` を渡した時)。描けない host には、ゲームが同じ物をメッシュで出す (Web が読まなくてよいメッシュは `start` の `unusedMeshes` に名前を書く)。
+- `.mesh` (`tools/mesh.py`): glb を host がそのまま GPU に渡せる形にした物。形は `tools/mesh.py` の先頭。`./kega build <ゲーム> native|mac|win` が `games/<ゲーム>/web/models` の glb を `build/<ゲーム>-meshes` に焼き (元より新しければ飛ばす)、.app には `Contents/Resources/meshes`、Windows のフォルダには `meshes` に写す。節の変換は焼く時に掛け、透過は薄い半透明に、材質の extras の `shadow: false` は「影を落とさない」に、`KHR_materials_unlit` は「光を受けない」にする。画像は PNG のまま入れ (sips があれば長い辺 1024 まで縮める)、Mac の host は MetalKit で、Windows の host は GDI+ で読む。
+- Mac と Windows の host の 3D (`mac_gpu.kizu`・`win_gpu.kizu`。シェーダーは Metal と HLSL で同じ式、光の値を詰める `uniforms`・メッシュの部分の値 `part_fill`・粒 `particle` は共有): 形 (箱・玉・円柱・輪) はインスタンスで、メッシュは部分ごとに 1 回ずつ描く (透ける部分は後から、奥行きを書かずに)。明かりは 16 個 (点とスポット。スポットは円錐の縁をぼかす)、影は太陽と、影を落とすスポット 4 つまで (1024 の地図。円錐が広いほど、影を調べる位置を法線の側へ多くずらす)。粒は Web と同じ式で位置を決めて、光を受けない玉で描く (Windows は形と合わせて 2048 個まで)。`set_env` が無ければ始めの設定 (Web の `DEFAULT_LOOK` と同じ値)。縁は 4 倍の MSAA でならす (Web も途中の描画先を 4 倍にする)。メッシュの上塗り (glb の clearcoat) は、つやの層を 1 枚足して描く。物が込み合った所の暗さ (`Look` の `occlusion`) は、奥行きだけを下描きし (影の地図と同じシェーダーをカメラの行列で)、画素ごとにまわり 16 点の奥行きから囲まれ具合を出して (`dim_fragment`。向きは 4x4 画素の模様で変える)、本描きで 4x4 を平均して光に掛ける。Web は `look.js` の `OcclusionPass` が同じ式で、描いた絵に掛ける (乱数を使わないので毎回同じ絵)。光のにじみ (`Look` の `bloom`・`bloom_radius`・`bloom_threshold`。Web の `bloom` と同じ意味で、既定の値も同じ) は、本描きが画面の色と一緒に「表示の色に直す前の光の強さ」を 2 枚目 (16 bit の小数) に書き、しきい値より明るい所を 1/2 から 1/32 までの 5 段に縦横でぼかして (`blur_fragment`。Web の UnrealBloomPass と同じ半径と重み)、最後に `join_fragment` が「にじみを足した時に増える明るさ」だけを画面の色へ足す (にじみが 0 なら絵はそのまま)。重ねる 2D はその後に描く。
+- `Look` (`look.kizu`): host にしか無い見た目の設定 (太陽の高さと方角・霞の始まりと終わり・影の範囲・鮮やかさ・明暗の差・四隅の減光 `vignette`・空から届く光と映り込みの割合 `sky_light` (屋内は小さくする)・込み合った所の暗さ `occlusion` と届く距離 `occlusion_reach`・光のにじみ `bloom` と広がり `bloom_radius` としきい値 `bloom_threshold`)。項目が増えても動くように、ゲームは `default_look()` から始めて替えたい項目だけ入れる。Web の `look` では `finish.vignette`・`skyLight`・`occlusion: { strength, reach }`。Web の `start` の `look` に当たり、ゲームの desktop binding が `mac_use_look`・`win_use_look` (shot は `mac_shot_meshes`・`win_shot_meshes` の引数) で渡す。
+- `mac_load_meshes`・`win_load_meshes` (メッシュを読む。.app では Resources の meshes、Windows では exe の隣の meshes から)・`mac_features`・`win_features` (その host にできること。desktop binding が `event_feature` で渡す)・`mac_shot_meshes`・`win_shot_meshes` (メッシュと Look つきの shot)。
+- Mac の窓の入力 (`mac_window.kizu`): キーを離した・Shift・右ボタン・離した・ホイールも event にする。知らせ `note_capture` でポインタを捕まえ (カーソルを舞台の真ん中へ動かして隠し、動いた量を `event_look` で渡す)、Esc か窓が前面でなくなった時に外す。捕まえている間は、押した所を舞台の真ん中として渡し、画面のボタンには当てない。Windows の窓 (`win_window.kizu`) も同じ event を出す (捕まえている間は毎フレーム、カーソルを舞台の真ん中へ戻して動いた量を測る)。
 - `scene_fingerprint`: 描画コマンド列の指紋 (形・模型・印・明かり・カメラの全部の数を混ぜる)。描画をターゲットの間で比べる時に使う。
 
 ## engine/kizu/engine/sound.kizu
