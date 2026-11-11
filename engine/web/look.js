@@ -602,6 +602,13 @@ export function createLook(canvasHost, materials = {}, values) {
         mesh.quaternion.copy(rotation);
         mesh.scale.copy(scale);
         mesh.material.color.setHex(b.color);
+        const base = list[mesh.userData.kind];
+        const clear = b.alpha < OPAQUE || base.transparent;
+        if (mesh.material.transparent !== clear) {
+          mesh.material.transparent = clear;
+          mesh.material.depthWrite = clear ? false : base.depthWrite;
+          mesh.material.needsUpdate = true;
+        }
         mesh.material.opacity = b.alpha / OPAQUE;
         const spec = specs[b.material] ?? specs[PLAIN];
         mesh.castShadow = b.alpha >= OPAQUE && !spec.top && spec.lit !== false;
