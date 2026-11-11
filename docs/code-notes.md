@@ -106,13 +106,11 @@ host からロジックへの入力。host は毎フレーム、起きた入力�
 -  次の説明
 
 ```text
-Mac の効果音。ゲームの音の dir の <名前>.wav (無ければ <名前>.mp3) を NSSound で鳴らす。dir は .app なら
-Contents/Resources/audio (./kega build <ゲーム> mac が web/audio を写す)、窓を開いた headless なら
-mac_load_sounds に渡した dir。同じ音が重なってよいよう 1 つの音に 4 つの NSSound を持ち、順に使う。
+Mac の効果音。素材の根の audio の <名前>.wav (無ければ <名前>.mp3) を NSSound で鳴らす (素材の根は mac_assets.kizu)。同じ音が重なってよいよう 1 つの音に 4 つの NSSound を持ち、順に使う。
 高さ (pitch) は変えない。BGM はまだ。binding 層なので Luau には変換しない。
 ```
 
-- `mac_load_sounds`: 音の表 (番号 0..count の名前を names で引く) を読む。dir は .app の外で使う音の dir。
+- `load_sounds`: 音の表 (番号 0..count の名前を names で引く) を読む (`mac_use_assets` から)。
 - initWithContentsOfFile:byReference: (alloc で持つので解放しない)。
 - `play_sounds`: このフレームの効果音を鳴らす。
 
@@ -171,7 +169,6 @@ sRGB のまま混ぜるため。
 - `open_mac`: 窓を開いて描く用意をする。描けなければ gpu.failed。texts は文言の番号から文 (プレイヤーの言語。mac_japanese で選ぶ)。
 - `open_mac_studio`: 開発の窓 (studio.kizu): 舞台の周りに道具の欄を置く。mac_begin_studio と mac_draw_studio で回す。
 - MTLPixelFormatBGRA8Unorm
-- `mac_use_font`: 画面の文字を、ゲームが同梱する書体で描く (開いた後に 1 度呼ぶ)。
 - `mac_japanese`: プレイヤーの言語が日本語か (システムの言語の一番目)。
 - `mac_bundled`: .app の中から起動されたか (./kega build <ゲーム> mac で作った物)。ゲームの main はこの時だけ窓を開く。
 - `mac_aspect`: 舞台の幅 (高さ 1000 とした単位)。始めに event_aspect で App に渡す。
@@ -181,8 +178,7 @@ sRGB のまま混ぜるため。
 - `mac_draw`: フレームを描いて見せ、効果音を鳴らす。
 - `mac_draw_studio`: 開発の窓の mac_draw: 舞台を道具の欄の間に描き、欄 (viewer の overlay。studio_paint で積んだ物) を窓の全体に描く。
 - `mac_studio_width`: 道具の欄の単位で見た窓の幅 (窓の高さを 1000)。studio_paint に渡す。
-- `mac_shot`: 窓を出さずに frame を width x height で描き、画素 (BGRA、上の行から) を path に書く (確かめ用)。path が .png なら PNG で。
-- `mac_shot_font`: mac_shot を、ゲームが同梱する書体で。
+- `mac_shot`: 窓を出さずに frame を width x height で、ゲームの素材 (Assets) と Look で描き、画素 (BGRA、上の行から) を path に書く (確かめ用)。path が .png なら PNG で。素材が読めなければ描かずに false。
 - `mac_shot_studio`: 開発の窓 (舞台と道具の欄) を width x height で撮る。viewer の欄は studio_paint で width / height * 1000 の幅に積んでおく。
 - texture2DDescriptorWithPixelFormat:width:height:mipmapped: (BGRA8Unorm)
 - MTLTextureUsageRenderTarget 4、MTLStorageModeShared 0
@@ -271,8 +267,8 @@ arm64 (AAPCS64) では、double 2〜4 個の構造体 (NSPoint・NSSize・NSRect
 - `play_micros`: 1 フレームの経過時間 (マイクロ秒。60 フレームで 1 秒)。
 - `play_aspect`: 舞台の幅 (16:9。shot の 1280x720 と揃える)。
 - `Play`: text は記録と引数の動きをつないだ行 (引数の動きの行は saved から後)。
-- shot で描く書体 (play_use_font)。
-- `play_use_font`: shot の画面を、ゲームが同梱する書体で描く。
+- shot で描く素材と Look (play_use_assets)。
+- `play_use_assets`: shot の画面を、ゲームの素材 (書体・メッシュ) と Look で描く。
 - `PlayHeard`: 前の shot / text から鳴った効果音 (音の番号ごとの回数)。
 - `play_hear`: フレームの効果音を覚える (app_event と app_frame の後に呼ぶ)。
 - `PlayStep`: 1 行: kind は play_*、a b c d は数、from to は shot の出力の場所 (text の中)、next は次の行。
@@ -354,7 +350,8 @@ grid はドットの格子 (画面の高さのドットの数。0 なら揃え�
 - `set_fade`: 四角の下の不透明度 (縦のグラデーション)。
 - `set_button`: 押せる物にする (押されると host が event_button でこの番号を返す)。
 - ドットの格子は使う時だけ混ぜる (使わないゲームの指紋を変えない)。
-- `GameFont`: ゲームが同梱する書体 (Mac と Windows の host に渡す)。file は .app の Resources/fonts か exe の隣の fonts (./kega build が web/fonts を 写す) から読み、無ければ dir (kega の根から窓を開いた時) から読む。mac_name は PostScript 名、family は書体の名前。読めなければ既定の書体のまま。
+- `GameFont`: ゲームが同梱する書体。ゲームは `game::font()` に 1 か所で書き、desktop は `Assets` で、Web は browser の `font` export (`emit_font`) で渡す。file は素材の根の fonts から読む (Web はページの隣の fonts/ を FontFace で)。mac_name は PostScript 名、family は書体の名前 (Windows と Web で使う)。読めなければ host は止まる (既定の書体へ落とさない)。
+- `Assets` (`assets.kizu`): ゲームの素材の表 (書体・効果音の表・メッシュの表)。素材の場所は書かず、host が素材の根で決める: .app は Contents/Resources、Windows は exe の隣、headless (build/<名前>) は build/<名前>-assets (native の build が fonts・audio を <ゲーム>/web から、meshes を build/<名前>-meshes から symlink で張る)。中は fonts/<file>・audio/<名前>.wav (Mac は .mp3 も)・meshes/<名前>.mesh。`mac_use_assets`・`win_use_assets` が確かめてから読み、`mac_check_assets`・`win_check_assets` は在るかとメッシュの頭 8 byte だけを確かめて、無い物を全部出す (headless の `assets` と verify の assets の段)。BGM (songs) は対象にしない。
 - `system_font`: 同梱の書体を使わない (host の既定の書体で描く)。
 
 ## engine/kizu/engine/scene.kizu
@@ -391,7 +388,7 @@ grid はドットの格子 (画面の高さのドットの数。0 なら揃え�
 - `.mesh` (`tools/mesh.py`): glb を host がそのまま GPU に渡せる形にした物。形は `tools/mesh.py` の先頭。`./kega build <ゲーム> native|mac|win` が `games/<ゲーム>/web/models` の glb を `build/<ゲーム>-meshes` に焼き (元より新しければ飛ばす)、.app には `Contents/Resources/meshes`、Windows のフォルダには `meshes` に写す。節の変換は焼く時に掛け、透過は薄い半透明に、材質の extras の `shadow: false` は「影を落とさない」に、`KHR_materials_unlit` は「光を受けない」にする。画像は PNG のまま入れ (sips があれば長い辺 1024 まで縮める)、Mac の host は MetalKit で、Windows の host は GDI+ で読む。
 - Mac と Windows の host の 3D (`mac_gpu.kizu`・`win_gpu.kizu`。シェーダーは Metal と HLSL で同じ式、光の値を詰める `uniforms`・メッシュの部分の値 `part_fill`・粒 `particle` は共有): 形 (箱・玉・円柱・輪) はインスタンスで、メッシュは部分ごとに 1 回ずつ描く (透ける部分は後から、奥行きを書かずに)。明かりは 16 個 (点とスポット。スポットは円錐の縁をぼかす)、影は太陽と、影を落とすスポット 4 つまで (1024 の地図。円錐が広いほど、影を調べる位置を法線の側へ多くずらす)。粒は Web と同じ式で位置を決めて、光を受けない玉で描く (Windows は形と合わせて 2048 個まで)。`set_env` が無ければ `Look` の設定。縁は 4 倍の MSAA でならす (Web も途中の描画先を 4 倍にする)。メッシュの上塗り (glb の clearcoat) は、つやの層を 1 枚足して描く。物が込み合った所の暗さ (`Look` の `occlusion`) は、奥行きだけを下描きし (影の地図と同じシェーダーをカメラの行列で)、画素ごとにまわり 16 点の奥行きから囲まれ具合を出して (`dim_fragment`。向きは 4x4 画素の模様で変える)、本描きで 4x4 を平均して光に掛ける。Web は `look.js` の `OcclusionPass` が同じ式で、描いた絵に掛ける (乱数を使わないので毎回同じ絵)。光のにじみ (`Look` の `bloom`・`bloom_radius`・`bloom_threshold`。Web の `bloom` と同じ意味で、既定の値も同じ) は、本描きが画面の色と一緒に「表示の色に直す前の光の強さ」を 2 枚目 (16 bit の小数) に書き、しきい値より明るい所を 1/2 から 1/32 までの 5 段に縦横でぼかして (`blur_fragment`。Web の UnrealBloomPass と同じ半径と重み)、最後に `join_fragment` が「にじみを足した時に増える明るさ」だけを画面の色へ足す (にじみが 0 なら絵はそのまま)。重ねる 2D はその後に描く。
 - `Look` (`look.kizu`): 光と空の設定を 1 か所に持ち、Web・Mac・Windows が同じ値で描く (太陽の高さ・方角・色・強さ、空と地面からの光 `ambient_*`、空の色 `sky_zenith`・`sky_horizon`・`sky_ground`・太陽のにじみ `sky_glow`・太陽の玉 `sky_disk`・色の移り方 `sky_curve`、雲 `cloud_*` (`cloud_amount` が 0 なら出さない)、霞の色と始まりと終わり、露出、影の地図の大きさ `shadow_size`・範囲 `shadow_range`・奥行き `shadow_far`、鮮やかさ・明暗の差・四隅の減光 `vignette`・暗い所に足す色 `lift`、空から届く光と映り込みの割合 `sky_light`、込み合った所の暗さ `occlusion`・`occlusion_reach`、光のにじみ `bloom`・`bloom_radius`・`bloom_threshold`)。色は 0xRRGGBB の数、`sky_*`・`cloud_*`・`lift` は 0..1 の 3 つの数。項目が増えても動くように、ゲームは `default_look()` から始めて替えたい項目だけ入れる。ゲームは `game::look()` に書き、desktop の binding が `mac_use_look`・`win_use_look` (shot は `mac_shot_meshes`・`win_shot_meshes` の引数) で、browser の binding が `emit_look` で渡す。`emit_look` は項目ごとに番号と f64 の上下 32 bit を `give_look` で送り (番号は `lookOf` が読む順。配列に詰めると wasm が大きくなるので直に呼ぶ) (browser の host 関数は f64 を受けないので)、`look.js` の `lookOf` が three.js の設定に直す (`vignette`・`saturation`・`contrast`・`lift` が既定なら仕上げの pass を足さず、`occlusion` が 0 なら暗くする pass を足さない)。Mac と Windows は空・雲・霞の色・`lift` を uniform の末尾 8 個の float4 で shader に渡し、影の地図は `shadow_size` が変わった時に作り直す。
-- `mac_load_meshes`・`win_load_meshes` (メッシュを読む。.app では Resources の meshes、Windows では exe の隣の meshes から)・`mac_features`・`win_features` (その host にできること。desktop binding が `event_feature` で渡す)・`mac_shot_meshes`・`win_shot_meshes` (メッシュと Look つきの shot)。
+- メッシュは `Assets` の表を素材の根の meshes から読む・`mac_features`・`win_features` (その host にできること。desktop binding が `event_feature` で渡す)・`mac_shot`・`win_shot` (素材と Look つきの shot)。
 - Mac の窓の入力 (`mac_window.kizu`): キーを離した・Shift・右ボタン・離した・ホイールも event にする。知らせ `note_capture` でポインタを捕まえ (カーソルを舞台の真ん中へ動かして隠し、動いた量を `event_look` で渡す)、Esc か窓が前面でなくなった時に外す。捕まえている間は、押した所を舞台の真ん中として渡し、画面のボタンには当てない。Windows の窓 (`win_window.kizu`) も同じ event を出す (捕まえている間は毎フレーム、カーソルを舞台の真ん中へ戻して動いた量を測る)。
 - `scene_fingerprint`: 描画コマンド列の指紋 (形・模型・印・明かり・カメラの全部の数を混ぜる)。描画をターゲットの間で比べる時に使う。
 
@@ -540,14 +537,13 @@ binding 層の物なので、Luau には変換しない。
 -  次の説明
 
 ```text
-Windows の効果音。ゲームの音の dir の <名前>.wav (16 bit などの PCM) を XAudio2 (Windows 10 から入っている
-xaudio2_9.dll) で鳴らす。dir は exe の隣の audio (./kega build <ゲーム> win が web/audio を写す) か、win_load_sounds に
-渡した dir。Mac (mac_audio.kizu) と同じく、同じ音が重なってよいよう 1 つの音に 4 つの声を持ち、順に使う。
+Windows の効果音。exe の隣の audio の <名前>.wav (16 bit などの PCM。./kega build <ゲーム> win が web/audio を写す) を
+XAudio2 (Windows 10 から入っている xaudio2_9.dll) で鳴らす。Mac (mac_audio.kizu) と同じく、同じ音が重なってよいよう 1 つの音に 4 つの声を持ち、順に使う。
 高さ (pitch) は変えない。.mp3 は読まない。BGM はまだ。binding 層なので Luau には変換しない。
 ```
 
 - 音ごとの PCM の番地と byte の数 (読んだ file の中。プロセスの終わりまで持つ)。
-- `win_load_sounds`: 音の表 (番号 0..count の名前を names で引く) を読む。dir は exe の隣の audio に無い時に探す dir。
+- `win_load_audio`: 音の表 (番号 0..count の名前を names で引く) を読む (`win_use_assets` から)。
 - COINIT_MULTITHREADED は 0。
 - XAUDIO2_DEFAULT_PROCESSOR は 1。
 - CreateMasteringVoice 7 (既定の出口。AudioCategory_GameEffects 6)。
@@ -642,9 +638,7 @@ binding 層なので unsafe を使い、Luau には変換しない。x64 の Win
 - ID3D11Device の CreateRenderTargetView 9。
 - `win_draw`: フレームを描いて見せ、効果音を鳴らす。
 - Present 8 (画面の書き換え 1 回を待つ)。
-- `win_use_font`: 画面の文字を、ゲームが同梱する書体で描く (開いた後に 1 度呼ぶ)。
-- `win_shot`: 窓を出さずに frame を width x height で描き、画素 (BGRA、上の行から) を path に書く (確かめ用)。path が .png なら PNG で。
-- `win_shot_font`: win_shot を、ゲームが同梱する書体で。
+- `win_shot`: 窓を出さずに frame を width x height で、ゲームの素材 (Assets) と Look で描き、画素 (BGRA、上の行から) を path に書く (確かめ用)。path が .png なら PNG で。素材が読めなければ描かずに false。
 - 描く先 (BIND_RENDER_TARGET 0x20) と、CPU で読む写し (USAGE_STAGING 3、CPU_ACCESS_READ 0x20000)。
 - CopyResource 47、Map 14 (D3D11_MAP_READ 1)、Unmap 15。D3D11_MAPPED_SUBRESOURCE は番地と 1 行の byte。
 - `win_copy_rows`: 1 行 row byte の画素の、各行の前の used byte を out に並べる。

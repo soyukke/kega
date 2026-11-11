@@ -24,7 +24,7 @@ fn usage() -> void {
     print("  play <ゲーム> <記録> [動き...]      止めた画面を見ながら遊ぶ (AI 用。new・type・gap・wait・button・shot・text。engine の mac_play.kizu)");
     print("  serve <ゲーム>                       Web 版を http://localhost:<kega.json の port> で配信する");
     print("  test <ゲーム>                        kega.json の tests を全部回す (native・wasm・Luau を作ってから)");
-    print("  verify <ゲーム>                      固定した版・ルール・test・予算・状態の遷移・固定リプレイ・釣り合い・仕様・トレース・MBT を全部確かめる (engine/rules と games/<ゲーム>/rules、games/<ゲーム>/verify.json・states.json)");
+    print("  verify <ゲーム>                      固定した版・ルール・test・予算・状態の遷移・固定リプレイ・釣り合い・素材・仕様・トレース・MBT を全部確かめる (engine/rules と games/<ゲーム>/rules、games/<ゲーム>/verify.json・states.json)");
     print("  lint <ゲーム>                        Roblox の host を luau-lsp で検査する (LUAU_LSP に luau-lsp の dir)");
     print("  video <ゲーム> <面> <入力列> <出力.mp4>  入力列からプレイ動画を作る");
     print("  states <ゲーム> [回数] [間]           状態の移り変わりを自動の遊び手で集め、図と画面の頁 (build/<ゲーム>-states/index.html) にする");
@@ -338,7 +338,8 @@ fn check(allocator: Allocator) -> !bool {
 
 fn bake_meshes() -> []u8 {
     return
-        \\{ [ ! -d "$d/web/models" ] || python3 tools/mesh.py "$d/web/models" "build/$n-meshes" >&2; }
+        \\{ [ ! -d "$d/web/models" ] || python3 tools/mesh.py "$d/web/models" "build/$n-meshes" >&2; } &&
+        \\{ a="build/$n-assets"; case "$d" in /*) g="$d";; *) g="$PWD/$d";; esac; rm -rf "$a" && mkdir -p "$a" && for s in fonts audio; do [ ! -d "$g/web/$s" ] || ln -s "$g/web/$s" "$a/$s" || exit 1; done && { [ ! -d "build/$n-meshes" ] || ln -s "$PWD/build/$n-meshes" "$a/meshes"; }; }
     ;
 }
 
@@ -652,6 +653,12 @@ fn verify(allocator: Allocator, game: &Game) -> !bool {
     try fair.word(allocator, name);
     try fair.word(allocator, headless);
     let fair_passed = tests and (try fair.run(io));
+    var stuff = new_shell(allocator);
+    defer stuff.deinit(allocator);
+    try stuff.raw(allocator, "python3 tools/verify.py assets");
+    try stuff.word(allocator, name);
+    try stuff.word(allocator, headless);
+    let stuff_passed = tests and (try stuff.run(io));
     var spec = new_shell(allocator);
     defer spec.deinit(allocator);
     try spec.raw(allocator, "python3 tools/quint.py check");
@@ -682,11 +689,12 @@ fn verify(allocator: Allocator, game: &Game) -> !bool {
     say_step(states_passed, "verify: states ok", "verify: states FAIL");
     say_step(replays_passed, "verify: replays ok", "verify: replays FAIL");
     say_step(fair_passed, "verify: balance ok", "verify: balance FAIL");
+    say_step(stuff_passed, "verify: assets ok", "verify: assets FAIL");
     say_step(spec_passed, "verify: spec ok", "verify: spec FAIL");
     say_step(traced_passed, "verify: trace ok", "verify: trace FAIL");
     say_step(driven_passed, "verify: mbt ok", "verify: mbt FAIL");
     say_step(read_passed, "verify: code ok", "verify: code FAIL");
-    return read_passed and version and rules_passed and tests and budgets_passed and states_passed and replays_passed and fair_passed and spec_passed and traced_passed and driven_passed;
+    return read_passed and version and rules_passed and tests and budgets_passed and states_passed and replays_passed and fair_passed and stuff_passed and spec_passed and traced_passed and driven_passed;
 }
 
 fn say_step(passed: bool, ok: []u8, failed: []u8) -> void {

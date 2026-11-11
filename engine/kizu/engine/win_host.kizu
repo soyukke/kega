@@ -135,10 +135,6 @@ pub fn win_draw(win: &var Win, frame: &Frame) -> void {
     win_call2(win.swap, 8, 1, 0);
 }
 
-pub fn win_load_meshes(win: &var Win, dir: []u8, names: fn(i64) -> []u8, count: i64) -> void {
-    win_load_models(&var win.gpu, dir, names, count);
-}
-
 pub fn win_use_look(win: &var Win, look: &Look) -> void {
     win.gpu.look = same_look(look);
 }
@@ -151,21 +147,10 @@ pub fn win_features(win: &Win) -> i64 {
     return features;
 }
 
-pub fn win_use_font(win: &var Win, font: &GameFont) -> void {
-    win_canvas_font(&var win.canvas, font);
-}
-
-pub fn win_shot(frame: &Frame, texts: fn(i64) -> []u8, width: i64, height: i64, path: []u8) -> bool {
-    let font = system_font();
-    return win_shot_font(frame, texts, &font, width, height, path);
-}
-
-pub fn win_shot_font(frame: &Frame, texts: fn(i64) -> []u8, font: &GameFont, width: i64, height: i64, path: []u8) -> bool {
-    let look = default_look();
-    return win_shot_meshes(frame, texts, font, "", no_names, 0, &look, width, height, path);
-}
-
-pub fn win_shot_meshes(frame: &Frame, texts: fn(i64) -> []u8, font: &GameFont, dir: []u8, names: fn(i64) -> []u8, count: i64, look: &Look, width: i64, height: i64, path: []u8) -> bool {
+pub fn win_shot(frame: &Frame, texts: fn(i64) -> []u8, assets: &Assets, look: &Look, width: i64, height: i64, path: []u8) -> bool {
+    if !win_check_assets(assets) {
+        return false;
+    }
     var levels = win_levels();
     let levels_view = levels.as_slice();
     var device = WinOut { value: 0 };
@@ -176,16 +161,14 @@ pub fn win_shot_meshes(frame: &Frame, texts: fn(i64) -> []u8, font: &GameFont, d
     if gpu.failed {
         return false;
     }
-    if count > 0 {
-        win_load_models(&var gpu, dir, names, count);
-    }
+    win_load_models(&var gpu, assets.meshes, assets.mesh_count);
     gpu.look = same_look(look);
     let texture = win_texture(gpu.device, width, height, 87, 0, 32, 0);
     let target = win_make2(gpu.device, 9, texture, 0);
     let staging = win_texture(gpu.device, width, height, 87, 3, 0, 131072);
     let stage = WinStage { x: 0.0, y: 0.0, width: cast<f64>(width), height: cast<f64>(height) };
     var canvas = new_win_canvas();
-    win_canvas_font(&var canvas, font);
+    win_canvas_font(&var canvas, &assets.font);
     win_clear_canvas(&var canvas, width, height);
     win_paint_overlay(&var canvas, &frame.overlay, texts);
     win_draw_scene(&var gpu, &frame.scene, &canvas, target, width, height, &stage);

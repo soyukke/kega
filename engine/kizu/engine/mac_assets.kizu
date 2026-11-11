@@ -1,0 +1,98 @@
+import std::math;
+import std::mem;
+
+pub fn assets_dir(o: &Objc, kind: ptr<const u8>) -> usize {
+    let bundle = send0(o, class(c"NSBundle"), c"mainBundle");
+    var base: usize = 0;
+    if mac_bundled() {
+        base = send0(o, bundle, c"resourcePath");
+    } else {
+        base = send1(o, send0(o, bundle, c"executablePath"), c"stringByAppendingString:", cstring(o, c"-assets"));
+    }
+    return send1(o, base, c"stringByAppendingPathComponent:", cstring(o, kind));
+}
+
+pub fn asset_file(o: &Objc, kind: ptr<const u8>, name: []u8) -> usize {
+    return send1(o, assets_dir(o, kind), c"stringByAppendingPathComponent:", string(o, name));
+}
+
+pub fn asset_path(o: &Objc, kind: ptr<const u8>, name: []u8, extension: ptr<const u8>) -> usize {
+    return send1(o, asset_file(o, kind, name), c"stringByAppendingPathExtension:", cstring(o, extension));
+}
+
+fn asset_there(o: &Objc, path: usize) -> bool {
+    let files = send0(o, class(c"NSFileManager"), c"defaultManager");
+    return send1_bool(o, files, c"fileExistsAtPath:", path);
+}
+
+fn asset_missing(o: &Objc, path: usize) -> void {
+    print("素材が無い (読めない):");
+    print_string(o, path);
+}
+
+fn mesh_head_ok(o: &Objc, path: usize) -> bool {
+    let handle = send1(o, class(c"NSFileHandle"), c"fileHandleForReadingAtPath:", path);
+    if handle == 0 {
+        return false;
+    }
+    let data = send1(o, handle, c"readDataOfLength:", 8);
+    send0(o, handle, c"closeFile");
+    if data == 0 or send0(o, data, c"length") < 8 {
+        return false;
+    }
+    // SAFETY: data holds at least 8 bytes until the pool is popped.
+    let bytes = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const u8>>(send0(o, data, c"bytes")), 8);
+    return word(bytes, 0) == 1213418827 and word(bytes, 4) == 1;
+}
+
+pub fn mac_check_assets(assets: &Assets) -> bool {
+    let pool = pool_push();
+    let o = objc();
+    var ok = true;
+    if mem::len(assets.font.file) > 0 {
+        let path = asset_file(&o, c"fonts", assets.font.file);
+        if !asset_there(&o, path) {
+            asset_missing(&o, path);
+            ok = false;
+        }
+    }
+    let sound_name = assets.sounds;
+    for 0..math::min<i64>(assets.sound_count, 64) |id| {
+        let name = sound_name(id);
+        if mem::len(name) == 0 {
+            continue;
+        }
+        let wav = asset_path(&o, c"audio", name, c"wav");
+        if !asset_there(&o, wav) and !asset_there(&o, asset_path(&o, c"audio", name, c"mp3")) {
+            asset_missing(&o, wav);
+            ok = false;
+        }
+    }
+    let mesh_name = assets.meshes;
+    for 0..math::min<i64>(assets.mesh_count, 256) |id| {
+        let name = mesh_name(id);
+        if mem::len(name) == 0 {
+            continue;
+        }
+        let path = asset_path(&o, c"meshes", name, c"mesh");
+        if !mesh_head_ok(&o, path) {
+            asset_missing(&o, path);
+            ok = false;
+        }
+    }
+    pool_pop(pool);
+    return ok;
+}
+
+pub fn mac_use_assets(mac: &var Mac, assets: &Assets) -> bool {
+    if !mac_check_assets(assets) {
+        mac.gpu.failed = true;
+        return false;
+    }
+    let pool = pool_push();
+    canvas_use_font(&mac.o, &var mac.canvas, &assets.font);
+    load_sounds(&mac.o, &var mac.audio, assets.sounds, assets.sound_count);
+    load_meshes(&mac.o, &var mac.gpu, assets_dir(&mac.o, c"meshes"), assets.meshes, assets.mesh_count);
+    pool_pop(pool);
+    return true;
+}
