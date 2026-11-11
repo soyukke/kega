@@ -71,6 +71,8 @@ pub struct Scene {
     pub bspeed: [64]i32,
     pub bsize: [64]i32,
     pub bseed: [64]i32,
+    pub puffs: i64,
+    pub pf: [640]i32,
     pub env: bool,
     pub env_sky: u32,
     pub env_ground: u32,
@@ -194,6 +196,8 @@ pub fn new_scene() -> Scene {
         bspeed: [64]i32{},
         bsize: [64]i32{},
         bseed: [64]i32{},
+        puffs: 0,
+        pf: [640]i32{},
         env: false,
         env_sky: 0,
         env_ground: 0,
@@ -211,6 +215,7 @@ pub fn clear_scene(scene: &var Scene) -> void {
     scene.lights = 0;
     scene.meshes = 0;
     scene.bursts = 0;
+    scene.puffs = 0;
     scene.env = false;
 }
 
@@ -369,6 +374,127 @@ pub fn burst_puff() -> i64 {
     return 3;
 }
 
+pub struct Puffs {
+    pub blend: i64,
+    pub count: i64,
+    pub life: f64,
+    pub emit: f64,
+    pub repeat: bool,
+    pub speed: f64,
+    pub spread: f64,
+    pub size: f64,
+    pub size_end: f64,
+    pub color: i64,
+    pub color_mid: i64,
+    pub color_end: i64,
+    pub alpha: f64,
+    pub fade_in: f64,
+    pub fade_out: f64,
+    pub soft: f64,
+    pub tear: f64,
+    pub gravity: f64,
+    pub drag: f64,
+    pub swirl: f64,
+    pub has_floor: bool,
+    pub floor: f64,
+    pub bounce: f64,
+    pub stretch: f64,
+    pub lit: f64,
+    pub glow: f64,
+}
+
+pub fn puff_soft() -> i64 {
+    return 0;
+}
+
+pub fn puff_add() -> i64 {
+    return 1;
+}
+
+pub fn max_puffs() -> i64 {
+    return 16;
+}
+
+pub fn max_puff_count() -> i64 {
+    return 512;
+}
+
+pub fn puff_stride() -> i64 {
+    return 40;
+}
+
+pub fn puffs_smoke() -> Puffs {
+    return Puffs { blend: puff_soft(), count: 48, life: 3.0, emit: 0.0, repeat: true, speed: 0.6, spread: 0.35, size: 0.5, size_end: 1.8, color: 0xb4b4b4, color_mid: 0x9a9a9a, color_end: 0x808080, alpha: 0.55, fade_in: 0.15, fade_out: 0.5, soft: 1.0, tear: 0.6, gravity: 0.6, drag: 0.8, swirl: 0.25, has_floor: false, floor: 0.0, bounce: 0.0, stretch: 0.0, lit: 1.0, glow: 1.0 };
+}
+
+pub fn puffs_fire() -> Puffs {
+    return Puffs { blend: puff_add(), count: 64, life: 0.9, emit: 0.0, repeat: true, speed: 0.9, spread: 0.25, size: 0.55, size_end: 0.15, color: 0xfff1c0, color_mid: 0xff8a1e, color_end: 0x5a1405, alpha: 0.7, fade_in: 0.1, fade_out: 0.45, soft: 1.0, tear: 0.7, gravity: 1.5, drag: 1.2, swirl: 0.08, has_floor: false, floor: 0.0, bounce: 0.0, stretch: 0.0, lit: 0.0, glow: 1.6 };
+}
+
+pub fn puffs_splash() -> Puffs {
+    return Puffs { blend: puff_soft(), count: 96, life: 1.1, emit: 0.0, repeat: false, speed: 4.0, spread: 0.45, size: 0.12, size_end: 0.06, color: 0xdff2ff, color_mid: 0xbfe2f7, color_end: 0xa6d2ee, alpha: 0.8, fade_in: 0.0, fade_out: 0.3, soft: 0.7, tear: 0.2, gravity: -9.8, drag: 0.3, swirl: 0.0, has_floor: true, floor: 0.0, bounce: 0.0, stretch: 0.04, lit: 0.8, glow: 1.0 };
+}
+
+pub fn puffs_sparks() -> Puffs {
+    return Puffs { blend: puff_add(), count: 64, life: 0.8, emit: 0.0, repeat: false, speed: 6.0, spread: 0.8, size: 0.05, size_end: 0.03, color: 0xffffff, color_mid: 0xffc040, color_end: 0xff4010, alpha: 1.0, fade_in: 0.0, fade_out: 0.4, soft: 0.5, tear: 0.0, gravity: -9.8, drag: 0.6, swirl: 0.0, has_floor: true, floor: 0.0, bounce: 0.4, stretch: 0.03, lit: 0.0, glow: 2.5 };
+}
+
+pub fn add_puffs(scene: &var Scene, puffs: &Puffs, x: f64, y: f64, z: f64, dx: f64, dy: f64, dz: f64, age: f64, seed: i64) -> void {
+    let g = scene.puffs;
+    if g >= max_puffs() or age < 0.0 or puffs.count <= 0 or puffs.life <= 0.0 {
+        return;
+    }
+    if !puffs.repeat and age >= puffs.emit + puffs.life {
+        return;
+    }
+    let at = g * puff_stride();
+    var flags = 0;
+    if puffs.repeat {
+        flags = flags + 1;
+    }
+    if puffs.has_floor {
+        flags = flags + 2;
+    }
+    scene.pf[at] = cast<i32>(puffs.blend);
+    var count = puffs.count;
+    if count > max_puff_count() {
+        count = max_puff_count();
+    }
+    scene.pf[at + 1] = cast<i32>(count);
+    scene.pf[at + 2] = mm(puffs.life);
+    scene.pf[at + 3] = mm(puffs.emit);
+    scene.pf[at + 4] = cast<i32>(flags);
+    scene.pf[at + 5] = mm(puffs.speed);
+    scene.pf[at + 6] = mm(puffs.spread);
+    scene.pf[at + 7] = mm(puffs.size);
+    scene.pf[at + 8] = mm(puffs.size_end);
+    scene.pf[at + 9] = cast<i32>(puffs.color % 16777216);
+    scene.pf[at + 10] = cast<i32>(puffs.color_mid % 16777216);
+    scene.pf[at + 11] = cast<i32>(puffs.color_end % 16777216);
+    scene.pf[at + 12] = mm(puffs.alpha);
+    scene.pf[at + 13] = mm(puffs.fade_in);
+    scene.pf[at + 14] = mm(puffs.fade_out);
+    scene.pf[at + 15] = mm(puffs.soft);
+    scene.pf[at + 16] = mm(puffs.tear);
+    scene.pf[at + 17] = mm(puffs.gravity);
+    scene.pf[at + 18] = mm(puffs.drag);
+    scene.pf[at + 19] = mm(puffs.swirl);
+    scene.pf[at + 20] = mm(puffs.floor);
+    scene.pf[at + 21] = mm(puffs.bounce);
+    scene.pf[at + 22] = mm(puffs.stretch);
+    scene.pf[at + 23] = mm(puffs.lit);
+    scene.pf[at + 24] = mm(puffs.glow);
+    scene.pf[at + 25] = mm(x);
+    scene.pf[at + 26] = mm(y);
+    scene.pf[at + 27] = mm(z);
+    scene.pf[at + 28] = mm(dx);
+    scene.pf[at + 29] = mm(dy);
+    scene.pf[at + 30] = mm(dz);
+    scene.pf[at + 31] = mm(age);
+    scene.pf[at + 32] = cast<i32>(seed % 1000000);
+    scene.puffs = g + 1;
+}
+
 pub fn set_env(scene: &var Scene, sky: i64, ground: i64, ambient: f64, sun_color: i64, sun_power: f64, exposure: f64) -> void {
     scene.env = true;
     scene.env_sky = cast<u32>(sky);
@@ -441,6 +567,12 @@ pub fn scene_fingerprint(scene: &Scene) -> i64 {
     }
     if scene.bursts > 0 {
         hash = mix_bursts(scene, hash);
+    }
+    if scene.puffs > 0 {
+        hash = mix(hash, scene.puffs);
+        for 0..scene.puffs * puff_stride() |k| {
+            hash = mix(hash, cast<i64>(scene.pf[k]));
+        }
     }
     if scene.env {
         hash = mix(hash, cast<i64>(scene.env_ambient) + cast<i64>(scene.sun_power) * 7 + cast<i64>(scene.exposure) * 13);

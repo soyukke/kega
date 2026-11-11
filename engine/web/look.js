@@ -372,6 +372,229 @@ function dimmedSky(sky, k) {
 }
 
 // materials: ゲームが足す材質 ({ 番号: 作り方 }。番号は scene.kizu の material_custom、作り方は engineMaterials と同じ形)。
+// 板の粒 1 つずつの値 (puffs.kizu の puff_one と同じ式)。v はまとまりの値 (scene.kizu の add_puffs が pf に書く順、mm)。
+// out に 20 個 (位置・大きさ・伸ばす向き・模様のずれ・色 (線形)・濃さ・ぼけ・ちぎれ・経った秒・光・重ね方) を書き、見えるかを返す。
+function puffUnit(n) {
+  let a = (n ^ 61) ^ (n >>> 16);
+  a = Math.imul(a, 9);
+  a ^= a >>> 4;
+  a = Math.imul(a, 0x27d4eb2d);
+  a ^= a >>> 15;
+  return (a >>> 0) / 4294967296;
+}
+
+function puffLinear(channel) {
+  const c = channel / 255;
+  return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+}
+
+function puffRgb(color) {
+  return [puffLinear(Math.trunc(color / 65536) % 256), puffLinear(Math.trunc(color / 256) % 256), puffLinear(color % 256)];
+}
+
+function puffFly(v, drag, gravity, t) {
+  if (drag > 0.0001) {
+    const e = Math.exp(-drag * t);
+    const f = (1 - e) / drag;
+    return [v[0] * f, v[1] * f + (gravity / drag) * (t - f), v[2] * f, v[0] * e, v[1] * e + (gravity / drag) * (1 - e), v[2] * e];
+  }
+  return [v[0] * t, v[1] * t + (gravity * t * t) / 2, v[2] * t, v[0], v[1] + gravity * t, v[2]];
+}
+
+function puffPath(start, v0, drag, gravity, t, floor, ground, bounce) {
+  let at = [start[0], start[1], start[2]];
+  let v = [v0[0], v0[1], v0[2]];
+  let left = t;
+  for (let hop = 0; hop < 5; hop += 1) {
+    const step = puffFly(v, drag, gravity, left);
+    if (!floor || at[1] < ground || at[1] + step[1] >= ground) return [at[0] + step[0], at[1] + step[1], at[2] + step[2], step[3], step[4], step[5]];
+    let low = 0;
+    let high = left;
+    for (let n = 0; n < 24; n += 1) {
+      const mid = (low + high) / 2;
+      if (at[1] + puffFly(v, drag, gravity, mid)[1] >= ground) low = mid;
+      else high = mid;
+    }
+    const hit = puffFly(v, drag, gravity, low);
+    at = [at[0] + hit[0], ground, at[2] + hit[2]];
+    left -= low;
+    const up = -hit[4] * bounce;
+    if (hop === 4 || up < 0.3) return [at[0], ground, at[2], 0, 0, 0];
+    v = [hit[3] * 0.8, up, hit[5] * 0.8];
+  }
+  return [at[0], ground, at[2], 0, 0, 0];
+}
+
+function puffOne(v, i, out) {
+  const value = (k) => v[k] / 1000;
+  const count = v[1];
+  const life = value(2);
+  const flags = v[4];
+  const age = value(31);
+  let h = v[32] * 131 + i * 7;
+  const span = life * (0.75 + 0.25 * puffUnit(h + 5));
+  let a;
+  if (flags % 2 === 1) {
+    const local = age + (span * (i + puffUnit(h + 6))) / count;
+    const cycle = Math.floor(local / span);
+    a = local - cycle * span;
+    h += cycle * 977;
+  } else {
+    a = age - (value(3) * (i + puffUnit(h + 6))) / count;
+    if (a < 0 || a >= span) return false;
+  }
+  const spread = value(6);
+  const dir = [0, 1, 2].map((c) => value(28 + c) + (puffUnit(h + 1 + c) - 0.5) * 2 * spread);
+  const length = Math.sqrt(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]) || 1;
+  const speed = value(5) * (0.6 + 0.4 * puffUnit(h + 4));
+  const v0 = dir.map((d) => (d / length) * speed);
+  const path = puffPath([value(25), value(26), value(27)], v0, value(18), value(17), a, Math.trunc(flags / 2) % 2 === 1, value(20), value(21));
+  const swirl = value(19) * Math.min(a, 1);
+  const turn = 6.283185307179586 * puffUnit(h + 7);
+  const f = a / span;
+  const size = (value(7) + (value(8) - value(7)) * f) * (0.75 + 0.5 * puffUnit(h + 9));
+  let from = puffRgb(v[9]);
+  let to = puffRgb(v[10]);
+  let w = f * 2;
+  if (f >= 0.5) {
+    from = to;
+    to = puffRgb(v[11]);
+    w = f * 2 - 1;
+  }
+  const clamp = (x) => Math.min(Math.max(x, 0), 1);
+  let alpha = value(12);
+  if (value(13) > 0) alpha *= clamp(f / value(13));
+  if (value(14) > 0) alpha *= clamp((1 - f) / value(14));
+  const stretch = value(22);
+  const glow = value(24);
+  out[0] = path[0] + swirl * Math.sin(2.1 * a + turn);
+  out[1] = path[1];
+  out[2] = path[2] + swirl * Math.cos(1.7 * a + turn);
+  out[3] = Math.max(size, 0.001);
+  for (let c = 0; c < 3; c += 1) {
+    out[4 + c] = path[3 + c] * stretch;
+    out[8 + c] = (from[c] + (to[c] - from[c]) * w) * glow;
+  }
+  out[7] = puffUnit(h + 10) * 37;
+  out[11] = alpha;
+  out[12] = value(15);
+  out[13] = value(16);
+  out[14] = a;
+  out[15] = value(23);
+  out[16] = v[0];
+  return alpha > 0;
+}
+
+// まとまりの見える粒を out に並べ、数を返す (ふつうの半透明なら奥から。puffs.kizu の puff_fill と同じ順)。
+function puffFill(v, eye, front, out) {
+  let n = 0;
+  const far = new Float64Array(512);
+  const one = new Float64Array(20);
+  for (let i = 0; i < v[1]; i += 1) {
+    if (!puffOne(v, i, one)) continue;
+    const key = (one[0] - eye[0]) * front[0] + (one[1] - eye[1]) * front[1] + (one[2] - eye[2]) * front[2];
+    let at = n;
+    if (v[0] === 0) {
+      while (at > 0 && far[at - 1] < key) {
+        far[at] = far[at - 1];
+        out.copyWithin(at * 20, (at - 1) * 20, at * 20);
+        at -= 1;
+      }
+    }
+    far[at] = key;
+    out.set(one, at * 20);
+    n += 1;
+  }
+  return n;
+}
+
+// 板の粒: カメラを向く板。pa: 位置・大きさ、pb: 伸ばす向き・模様のずれ、pc: 色 (線形)・濃さ、pd: 縁のぼけ・ちぎれ・経った秒・光を受ける割合。
+const PUFF_VERTEX = /* glsl */ `
+  attribute vec4 pa;
+  attribute vec4 pb;
+  attribute vec4 pc;
+  attribute vec4 pd;
+  varying vec2 vUv;
+  varying vec4 vColor;
+  varying vec4 vShape;
+  varying float vGrain;
+  #include <fog_pars_vertex>
+  void main() {
+    vec3 right = vec3(viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0]);
+    vec3 up = vec3(viewMatrix[0][1], viewMatrix[1][1], viewMatrix[2][1]);
+    float sx = dot(pb.xyz, right);
+    float sy = dot(pb.xyz, up);
+    float len = length(vec2(sx, sy));
+    vec3 ax = right;
+    vec3 ay = up;
+    float along = pa.w * 0.5;
+    if (len > 0.0001) {
+      ax = (right * sx + up * sy) / len;
+      ay = (up * sx - right * sy) / len;
+      along += len * 0.5;
+    }
+    vec3 world = pa.xyz - pb.xyz * 0.5 + ax * position.x * along + ay * position.y * pa.w * 0.5;
+    vec4 mvPosition = viewMatrix * vec4(world, 1.0);
+    gl_Position = projectionMatrix * mvPosition;
+    vUv = position.xy;
+    vColor = pc;
+    vShape = pd;
+    vGrain = pb.w;
+    #include <fog_vertex>
+  }
+`;
+
+const PUFF_FRAGMENT = /* glsl */ `
+  uniform vec3 puffLight;
+  uniform float puffAdd;
+  varying vec2 vUv;
+  varying vec4 vColor;
+  varying vec4 vShape;
+  varying float vGrain;
+  #include <fog_pars_fragment>
+  uint puffHash(uvec3 p) {
+    uint h = (p.x * 0x8da6b343u) ^ (p.y * 0xd8163841u) ^ (p.z * 0xcb1ab31fu);
+    h ^= h >> 16u;
+    h *= 0x7feb352du;
+    h ^= h >> 15u;
+    h *= 0x846ca68bu;
+    h ^= h >> 16u;
+    return h;
+  }
+  float puffCorner(vec3 i) {
+    return float(puffHash(uvec3(ivec3(i))) >> 8u) / 16777216.0;
+  }
+  float puffNoise(vec3 p) {
+    vec3 i = floor(p);
+    vec3 f = p - i;
+    vec3 w = f * f * (3.0 - 2.0 * f);
+    float a = mix(puffCorner(i), puffCorner(i + vec3(1.0, 0.0, 0.0)), w.x);
+    float b = mix(puffCorner(i + vec3(0.0, 1.0, 0.0)), puffCorner(i + vec3(1.0, 1.0, 0.0)), w.x);
+    float c = mix(puffCorner(i + vec3(0.0, 0.0, 1.0)), puffCorner(i + vec3(1.0, 0.0, 1.0)), w.x);
+    float d = mix(puffCorner(i + vec3(0.0, 1.0, 1.0)), puffCorner(i + vec3(1.0, 1.0, 1.0)), w.x);
+    return mix(mix(a, b, w.y), mix(c, d, w.y), w.z);
+  }
+  float puffDensity(vec2 uv, vec4 shape, float grain) {
+    float r = length(uv);
+    float soft = clamp(shape.x, 0.01, 1.0);
+    float d = 1.0 - smoothstep(1.0 - soft, 1.0, r);
+    if (shape.y > 0.0) {
+      vec3 p = vec3(uv * 1.4 + grain, shape.z * 0.8 + grain);
+      float n = 0.5 * puffNoise(p) + 0.3 * puffNoise(p * 2.03 + vec3(5.2, 1.3, 7.1)) + 0.2 * puffNoise(p * 4.01 + vec3(2.7, 8.1, 3.3));
+      d = clamp((d - shape.y * (1.0 - n)) / max(1.0 - 0.5 * shape.y, 0.05), 0.0, 1.0);
+    }
+    return d;
+  }
+  void main() {
+    if (length(vUv) >= 1.0) discard;
+    float a = puffDensity(vUv, vShape, vGrain) * vColor.a;
+    if (a < 0.004) discard;
+    gl_FragColor = vec4(vColor.rgb * mix(vec3(1.0), puffLight, vShape.w), 1.0);
+    #include <fog_fragment>
+    gl_FragColor = vec4(gl_FragColor.rgb * a, a * (1.0 - puffAdd));
+  }
+`;
+
 // values: 光と空 (kizu の Look の数の列。lookOf)。
 export function createLook(canvasHost, materials = {}, values) {
   const spec = lookOf(values);
@@ -566,6 +789,44 @@ export function createLook(canvasHost, materials = {}, values) {
     a ^= a >>> 15;
     return (a >>> 0) / 4294967296;
   };
+  // 板の粒 (kizu の add_puffs)。まとまりの値 (scene.kizu の pf の 1 まとまり分) から、粒 1 つずつの値を
+  // puffs.kizu の puff_one と同じ式で決め、板を置いて画素の濃さを決める (式は mac_gpu.kizu・win_gpu.kizu の puff_* と同じ)。
+  const puffLight = { value: new THREE.Vector3() };
+  const puffMaterial = (add) =>
+    new THREE.ShaderMaterial({
+      uniforms: { ...THREE.UniformsUtils.clone(THREE.UniformsLib.fog), puffLight, puffAdd: { value: add } },
+      vertexShader: PUFF_VERTEX,
+      fragmentShader: PUFF_FRAGMENT,
+      fog: true,
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      blending: THREE.CustomBlending,
+      blendSrc: THREE.OneFactor,
+      blendDst: THREE.OneMinusSrcAlphaFactor,
+      blendSrcAlpha: THREE.OneFactor,
+      blendDstAlpha: THREE.OneMinusSrcAlphaFactor,
+    });
+  const puffMaterials = [puffMaterial(0), puffMaterial(1)];
+  const puffValues = new Float64Array(512 * 20);
+  const PUFF_COUNT = 512;
+  const puffGroups = [];
+  const puffGroup = () => {
+    const geometry = new THREE.InstancedBufferGeometry();
+    geometry.setAttribute("position", new THREE.Float32BufferAttribute([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, -1, 0, 1, 1, 0, -1, 1, 0], 3));
+    for (const name of ["pa", "pb", "pc", "pd"]) {
+      const attribute = new THREE.InstancedBufferAttribute(new Float32Array(PUFF_COUNT * 4), 4);
+      attribute.setUsage(THREE.DynamicDrawUsage);
+      geometry.setAttribute(name, attribute);
+    }
+    geometry.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 1e6);
+    const mesh = new THREE.Mesh(geometry, puffMaterials[0]);
+    mesh.frustumCulled = false;
+    mesh.visible = false;
+    scene.add(mesh);
+    return mesh;
+  };
+
   // 種類ごとの [広がり, 重力 (上が正), 大きくなる量]。0 火花、1 炎、2 しぶき、3 煙。
   const BURSTS = [[1.0, -4.0, 0], [0.35, 0.8, 0.6], [0.3, -3.0, 0], [0.8, 0.2, 1.5]];
 
@@ -716,6 +977,50 @@ export function createLook(canvasHost, materials = {}, values) {
       particles.count = n;
       particles.instanceMatrix.needsUpdate = true;
       if (particles.instanceColor) particles.instanceColor.needsUpdate = true;
+    },
+    // 板の粒 (kizu の draw_puff_value で受けた、まとまりごとの値の列) とカメラ (mm)。場面の光 (setEnv) の後に呼ぶ。
+    setPuffs(groups, camera) {
+      const sky = hemisphere.color;
+      const ground = hemisphere.groundColor;
+      const a = hemisphere.intensity * 0.5;
+      const s = light.intensity;
+      puffLight.value.set(
+        ((sky.r + ground.r) * a + light.color.r * s) / Math.PI,
+        ((sky.g + ground.g) * a + light.color.g * s) / Math.PI,
+        ((sky.b + ground.b) * a + light.color.b * s) / Math.PI,
+      );
+      const eye = camera.eye.map((v) => v * M);
+      const front = camera.target.map((v, k) => v * M - eye[k]);
+      const length = Math.max(Math.hypot(front[0], front[1], front[2]), 0.000001);
+      for (let k = 0; k < 3; k += 1) front[k] /= length;
+      let total = 0;
+      groups.forEach((group, g) => {
+        const mesh = puffGroups[g] ?? (puffGroups[g] = puffGroup());
+        mesh.material = puffMaterials[group[0] === 1 ? 1 : 0];
+        const n = Math.min(puffFill(group, eye, front, puffValues), 4096 - total);
+        total += n;
+        const low = [1e30, 1e30, 1e30];
+        const high = [-1e30, -1e30, -1e30];
+        const [pa, pb, pc, pd] = ["pa", "pb", "pc", "pd"].map((name) => mesh.geometry.getAttribute(name));
+        for (let j = 0; j < n; j += 1) {
+          const at = j * 20;
+          for (let c = 0; c < 3; c += 1) {
+            low[c] = Math.min(low[c], puffValues[at + c]);
+            high[c] = Math.max(high[c], puffValues[at + c]);
+          }
+          for (let c = 0; c < 4; c += 1) {
+            pa.array[j * 4 + c] = puffValues[at + c];
+            pb.array[j * 4 + c] = puffValues[at + 4 + c];
+            pc.array[j * 4 + c] = puffValues[at + 8 + c];
+            pd.array[j * 4 + c] = puffValues[at + 12 + c];
+          }
+        }
+        mesh.position.set((low[0] + high[0]) / 2, (low[1] + high[1]) / 2, (low[2] + high[2]) / 2);
+        for (const attribute of [pa, pb, pc, pd]) attribute.needsUpdate = true;
+        mesh.geometry.instanceCount = n;
+        mesh.visible = n > 0;
+      });
+      for (let g = groups.length; g < puffGroups.length; g += 1) puffGroups[g].visible = false;
     },
     // 場面の光 (kizu の set_env の引数)。null なら始めの設定のまま。
     setEnv(env) {
