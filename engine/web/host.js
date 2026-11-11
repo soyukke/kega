@@ -52,6 +52,7 @@ export async function start(config) {
   let lights = [];
   let meshes = [];
   let bursts = [];
+  let puffs = [];
   let env = null;
   let overlay = [];
   let camera = { eye: [0, 0, 0], target: [0, 0, 0], fov: 1 };
@@ -92,6 +93,9 @@ export async function start(config) {
     },
     draw_burst(host, kind, x, y, z, dx, dy, dz, color, count, age, life, speed, size, seed) {
       bursts.push({ kind, x, y, z, dx, dy, dz, color: color >>> 0, count, age, life, speed, size, seed });
+    },
+    draw_puff_value(host, group, at, value) {
+      (puffs[group] ??= new Array(40).fill(0))[at] = value;
     },
     use_env(host, sky, ground, ambient, sunColor, sunPower, exposure) {
       env = { sky: sky >>> 0, ground: ground >>> 0, ambient, sunColor: sunColor >>> 0, sunPower, exposure };
@@ -254,6 +258,7 @@ export async function start(config) {
     lights = [];
     meshes = [];
     bursts = [];
+    puffs = [];
     env = null;
     overlay = [];
     notes = [];
@@ -265,6 +270,7 @@ export async function start(config) {
     look.setMeshes(meshes);
     look.setBursts(bursts);
     look.setEnv(env);
+    look.setPuffs(puffs, camera);
     view.position.set(camera.eye[0] * M, camera.eye[1] * M, camera.eye[2] * M);
     view.lookAt(camera.target[0] * M, camera.target[1] * M, camera.target[2] * M);
     view.fov = THREE.MathUtils.radToDeg(camera.fov);

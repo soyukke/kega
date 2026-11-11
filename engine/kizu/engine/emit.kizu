@@ -7,6 +7,7 @@ extern "browser" fn draw_light(x: i32, y: i32, z: i32, color: u32, power: i32, r
 extern "browser" fn draw_spot(x: i32, y: i32, z: i32, dx: i32, dy: i32, dz: i32, color: u32, power: i32, range: i32, cone: i32, shadow: i32) -> void
 extern "browser" fn draw_mesh(id: i32, x: i32, y: i32, z: i32, b0: i32, b1: i32, b2: i32, b3: i32, b4: i32, b5: i32, b6: i32, b7: i32, b8: i32, scale: i32, color: u32, glow: i32) -> void
 extern "browser" fn draw_burst(kind: i32, x: i32, y: i32, z: i32, dx: i32, dy: i32, dz: i32, color: u32, count: i32, age: i32, life: i32, speed: i32, size: i32, seed: i32) -> void
+extern "browser" fn draw_puff_value(group: i32, at: i32, value: i32) -> void
 extern "browser" fn use_env(sky: u32, ground: u32, ambient: i32, sun_color: u32, sun_power: i32, exposure: i32) -> void
 extern "browser" fn give_mesh(id: i32, name: []u8) -> void
 extern "browser" fn set_camera(ex: i32, ey: i32, ez: i32, tx: i32, ty: i32, tz: i32, fov: i32) -> void
@@ -147,12 +148,24 @@ fn emit_scene(scene: &Scene) -> void {
         // SAFETY: draw_burst receives scalars only.
         unsafe draw_burst(scene.bkind[i], scene.bx[i], scene.by[i], scene.bz[i], scene.bdx[i], scene.bdy[i], scene.bdz[i], scene.bcolor[i], scene.bcount[i], scene.bage[i], scene.blife[i], scene.bspeed[i], scene.bsize[i], scene.bseed[i]);
     }
+    if scene.puffs > 0 {
+        emit_puffs(scene);
+    }
     if scene.env {
         // SAFETY: use_env receives scalars only.
         unsafe use_env(scene.env_sky, scene.env_ground, scene.env_ambient, scene.sun_color, scene.sun_power, scene.exposure);
     }
     // SAFETY: set_camera receives scalars only.
     unsafe set_camera(scene.eye[0], scene.eye[1], scene.eye[2], scene.target[0], scene.target[1], scene.target[2], scene.fov);
+}
+
+fn emit_puffs(scene: &Scene) -> void {
+    for 0..scene.puffs |g| {
+        for 0..puff_stride() |k| {
+            // SAFETY: draw_puff_value receives scalars only.
+            unsafe draw_puff_value(cast<i32>(g), cast<i32>(k), scene.pf[g * puff_stride() + k]);
+        }
+    }
 }
 
 fn emit_overlay(o: &Overlay) -> void {
