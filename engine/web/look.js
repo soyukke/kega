@@ -28,40 +28,35 @@ const CYLINDER = 2;
 const RING = 3;
 const OPAQUE = 1000;
 
-// 光と空の既定の値。ゲームは createLook の options で一部だけ替えられる (書いた項目だけが替わる)。
+// 光と空。kizu の Look (engine/kizu/engine/look.kizu) を look_values の順の数の列で受け取る (wasm の look が give_look で渡す)。
 // sun: 太陽の高さと方角 (度)・色・強さ。ambient: 空と地面からの光。sky: 空の色 (天頂・地平線・地面)、太陽のにじみ (glow)、
-// 太陽の玉の強さ (disk)、地平線から天頂への色の移り方 (curve。小さいほど低い所から天頂の色になる)、雲 (clouds: 量 0..1・色・影の色・細かさ。0 なら出さない)。fog: 霞。exposure: 露出。
+// 太陽の玉の強さ (disk)、地平線から天頂への色の移り方 (curve)、雲 (clouds。amount が 0 なら出さない)。fog: 霞。exposure: 露出。
 // bloom: 光のにじみ。shadow: 影の地図の大きさ・見ている所からの範囲 (m)・奥行き。
-// finish: 仕上げ (vignette 四隅を暗く、saturation 鮮やかさ、contrast 明暗の差、lift 暗い所に足す色)。null なら掛けない。
-// skyLight: 空から届く光と映り込みの割合 (屋内は小さくする)。occlusion: 物が込み合った所を暗くする (strength 強さ、reach 届く距離 m)。null なら掛けない。
-const DEFAULT_LOOK = {
-  sun: { elevation: 24, azimuth: 215, color: 0xffe0b5, intensity: 2.8 },
-  ambient: { sky: 0xc4d8ff, ground: 0x5b4a38, intensity: 0.55 },
-  sky: {
-    zenith: [0.23, 0.42, 0.72],
-    horizon: [0.93, 0.86, 0.76],
-    ground: [0.38, 0.36, 0.33],
-    glow: [1.0, 0.75, 0.45],
-    disk: 2.0,
-    curve: 0.55,
-    clouds: { amount: 0, color: [1.0, 0.97, 0.92], shade: [0.62, 0.66, 0.76], scale: 1.0 },
-  },
-  fog: { color: 0xd9d4cc, near: 140, far: 520 },
-  exposure: 0.95,
-  bloom: { strength: 0.45, radius: 0.5, threshold: 0.92 },
-  shadow: { size: 2048, range: 45, far: 260 },
-  finish: null,
-  skyLight: 1,
-  occlusion: null,
-};
-
-// 既定の値に、ゲームが書いた項目を重ねる (入れ子の中も項目ごとに)。
-function merged(base, over) {
-  if (over === undefined) return base;
-  if (base === null || over === null || typeof base !== "object" || Array.isArray(base)) return over;
-  const out = { ...base };
-  for (const key of Object.keys(over)) out[key] = merged(base[key], over[key]);
-  return out;
+// finish: 仕上げ (変えない値なら掛けない)。skyLight: 空から届く光と映り込みの割合。occlusion: 物が込み合った所を暗くする (0 なら掛けない)。
+export function lookOf(v) {
+  const three = (at) => [v[at], v[at + 1], v[at + 2]];
+  const finish = { vignette: v[38], saturation: v[36], contrast: v[37], lift: three(40) };
+  const plain = finish.vignette === 0 && finish.saturation === 1 && finish.contrast === 1 && finish.lift.every((x) => x === 0);
+  return {
+    sun: { elevation: v[0], azimuth: v[1], color: v[2], intensity: v[3] },
+    ambient: { sky: v[4], ground: v[5], intensity: v[6] },
+    sky: {
+      zenith: three(7),
+      horizon: three(10),
+      ground: three(13),
+      glow: three(16),
+      disk: v[19],
+      curve: v[20],
+      clouds: { amount: v[21], color: three(23), shade: three(26), scale: v[22] },
+    },
+    fog: { color: v[29], near: v[30], far: v[31] },
+    exposure: v[32],
+    shadow: { size: v[33], range: v[34], far: v[35] },
+    finish: plain ? null : finish,
+    skyLight: v[39],
+    occlusion: v[43] > 0 ? { strength: v[43], reach: v[44] } : null,
+    bloom: { strength: v[45], radius: v[46], threshold: v[47] },
+  };
 }
 
 // 世界の位置と法線を fragment へ渡し、pattern で色・粗さ・発光を変える。
@@ -377,9 +372,9 @@ function dimmedSky(sky, k) {
 }
 
 // materials: ゲームが足す材質 ({ 番号: 作り方 }。番号は scene.kizu の material_custom、作り方は engineMaterials と同じ形)。
-// options: 光と空 (DEFAULT_LOOK の項目のうち、替えたい物だけ)。
-export function createLook(canvasHost, materials = {}, options = {}) {
-  const spec = merged(DEFAULT_LOOK, options);
+// values: 光と空 (kizu の Look の数の列。lookOf)。
+export function createLook(canvasHost, materials = {}, values) {
+  const spec = lookOf(values);
   const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true, powerPreference: "high-performance" });
   renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
   renderer.toneMapping = THREE.ACESFilmicToneMapping;

@@ -44,6 +44,14 @@ fn win_shader_source() -> []u8 {
         \\  float4 tune;
         \\  float4 planes;
         \\  float4 flare;
+        \\  float4 sky_zen;
+        \\  float4 sky_hor;
+        \\  float4 sky_low;
+        \\  float4 sky_glow;
+        \\  float4 cloud_lit;
+        \\  float4 cloud_dark;
+        \\  float4 fog_tint;
+        \\  float4 lift_tex;
         \\};
         \\// 今描く形の頂点とインスタンスの始まり。
         \\cbuffer Batch : register(b1) { uint4 batch; };
@@ -88,14 +96,46 @@ fn win_shader_source() -> []u8 {
         \\float3 to_linear(float3 c) { return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4); }
         \\float3 to_srgb(float3 c) { return c <= 0.0031308 ? c * 12.92 : 1.055 * pow(c, 1.0 / 2.4) - 0.055; }
         \\
-        \\float3 sky_color(float3 d, float3 sun_dir) {
+        \\float sky_hash(float2 p) {
+        \\  float3 p3 = frac(float3(p.x, p.y, p.x) * 0.1031);
+        \\  p3 += dot(p3, p3.yzx + 33.33);
+        \\  return frac((p3.x + p3.y) * p3.z);
+        \\}
+        \\
+        \\float sky_noise(float2 p) {
+        \\  float2 i = floor(p);
+        \\  float2 f = frac(p);
+        \\  float2 w = f * f * (3.0 - 2.0 * f);
+        \\  return lerp(lerp(sky_hash(i), sky_hash(i + float2(1.0, 0.0)), w.x), lerp(sky_hash(i + float2(0.0, 1.0)), sky_hash(i + float2(1.0, 1.0)), w.x), w.y);
+        \\}
+        \\
+        \\float sky_fbm(float2 p) {
+        \\  float v = 0.0;
+        \\  float a = 0.5;
+        \\  for (int k = 0; k < 5; k++) {
+        \\    v += a * sky_noise(p);
+        \\    p = p * 2.03 + float2(17.3, 9.1);
+        \\    a *= 0.5;
+        \\  }
+        \\  return v;
+        \\}
+        \\
+        \\float3 sky_color(float3 d, float3 s) {
         \\  float upward = clamp(d.y, -1.0, 1.0);
-        \\  float3 zenith = float3(0.23, 0.42, 0.72);
-        \\  float3 horizon = float3(0.93, 0.86, 0.76);
-        \\  float3 floor_color = float3(0.38, 0.36, 0.33);
-        \\  float3 color = upward > 0.0 ? lerp(horizon, zenith, pow(upward, 0.55)) : lerp(horizon, floor_color, pow(-upward, 0.4));
-        \\  float glow = max(dot(d, sun_dir), 0.0);
-        \\  color += float3(1.0, 0.75, 0.45) * (pow(glow, 8.0) * 0.35 + pow(glow, 600.0) * 2.0);
+        \\  float3 color = upward > 0.0 ? lerp(sky_hor.rgb, sky_zen.rgb, pow(upward, sky_zen.w)) : lerp(sky_hor.rgb, sky_low.rgb, pow(-upward, 0.4));
+        \\  float glow = max(dot(d, s), 0.0);
+        \\  color += sky_glow.rgb * pow(glow, 8.0) * 0.35;
+        \\  if (sky_glow.w > 0.0 && upward > 0.0) {
+        \\    float2 plane = d.xz / (upward + 0.12) * sky_low.w;
+        \\    float shape = sky_fbm(plane * 0.9 + float2(3.7, 1.9));
+        \\    float edge = 0.72 - 0.42 * sky_glow.w;
+        \\    float cover = smoothstep(edge, edge + 0.14, shape);
+        \\    float toward = sky_fbm(plane * 0.9 + float2(3.7, 1.9) + s.xz * 0.22);
+        \\    float lit = clamp(0.55 + (shape - toward) * 3.2, 0.0, 1.0);
+        \\    float3 cloud = lerp(cloud_dark.rgb, cloud_lit.rgb, lit) + sky_glow.rgb * pow(glow, 5.0) * 0.5;
+        \\    color = lerp(color, cloud, cover * smoothstep(0.0, 0.16, upward));
+        \\  }
+        \\  color += sky_glow.rgb * pow(glow, 600.0) * sky_hor.w;
         \\  return color;
         \\}
         \\
@@ -217,7 +257,7 @@ fn win_shader_source() -> []u8 {
         \\  float3 none = (0.0).xxx;
         \\  float3 gloss = (0.04).xxx;
         \\  float lit = 1.0;
-        \\  if (receives > 0.5) { lit = reached(mul(light, float4(world + n * 0.03, 1.0)), shadow, 1.0 / 2048.0, 0.0004); }
+        \\  if (receives > 0.5) { lit = reached(mul(light, float4(world + n * 0.03, 1.0)), shadow, lift_tex.w, 0.0004); }
         \\  float3 color = lit * sunc.rgb * (brdf(n, v, sun.xyz, diffuse, spec, rough) + coat * brdf(n, v, sun.xyz, none, gloss, 0.1));
         \\  float3 hemi = lerp(ground.rgb, sky.rgb, 0.5 + 0.5 * n.y) * sky.w;
         \\  color += hemi * diffuse / PI;
@@ -269,6 +309,10 @@ fn win_shader_source() -> []u8 {
         \\  return sum / 16.0;
         \\}
         \\
+        \\float3 lifted(float3 color) {
+        \\  return color + lift_tex.rgb * (1.0 - smoothstep(0.0, 0.5, dot(color, float3(0.2126, 0.7152, 0.0722))));
+        \\}
+        \\
         \\float3 graded(float3 color) {
         \\  color = lerp(dot(color, float3(0.2126, 0.7152, 0.0722)).xxx, color, front.w);
         \\  return saturate((color - 0.18) * right.w + 0.18);
@@ -277,7 +321,8 @@ fn win_shader_source() -> []u8 {
         \\Lit finish(float3 color, float3 world, float alpha, float2 pos) {
         \\  float depth = dot(world - eye.xyz, front.xyz);
         \\  color *= open_at(pos);
-        \\  color = lerp(color, to_linear(float3(0.851, 0.831, 0.8)), smoothstep(sun.w, eye.w, depth) * ground.w);
+        \\  color = lerp(color, fog_tint.rgb, smoothstep(sun.w, eye.w, depth) * ground.w);
+        \\  color = lifted(color);
         \\  float3 shown = graded(to_srgb(aces(color * rim(pos), lens.w)));
         \\  return both(float4(shown * alpha, alpha), float4(color * alpha, alpha));
         \\}
@@ -314,7 +359,7 @@ fn win_shader_source() -> []u8 {
         \\
         \\Lit sky_fragment(SkyOut i) {
         \\  float3 d = normalize(front.xyz + i.ndc.x * lens.x * lens.y * right.xyz + i.ndc.y * lens.x * up.xyz);
-        \\  float3 color = sky_color(d, sun.xyz);
+        \\  float3 color = lifted(sky_color(d, sun.xyz));
         \\  return both(float4(to_srgb(aces(color * rim(i.pos.xy), lens.w)), 1.0), float4(color, 1.0));
         \\}
         \\
@@ -465,6 +510,7 @@ pub struct WinGpu {
     count: [4]i64,
     shadow_view: usize,
     shadow_target: usize,
+    shadow_made: i64,
     compare: usize,
     solid: usize,
     depth_less: usize,
@@ -595,7 +641,7 @@ pub fn win_address_words(view: []usize) -> usize {
 }
 
 pub fn win_open_gpu(device: usize, context: usize) -> WinGpu {
-    var gpu = WinGpu { device: device, context: context, shape_vs: 0, shape_ps: 0, shadow_vs: 0, mesh_vs: 0, mesh_ps: 0, mesh_shadow_vs: 0, part: 0, caster: 0, spot_view: [4]usize{}, spot_target: [4]usize{}, seen_view: 0, seen_target: 0, dim_view: 0, dim_target: 0, dim_ps: 0, blur_ps: 0, join_ps: 0, even: 0, ldr: 0, ldr_view: 0, hdr: 0, hdr_view: 0, hdr_many: 0, hdr_target: 0, glow_a_target: [5]usize{}, glow_a_view: [5]usize{}, glow_b_target: [5]usize{}, glow_b_view: [5]usize{}, glow_w: [5]i64{}, glow_h: [5]i64{}, smooth: 0, depth_read: 0, white: 0, color: 0, color_target: 0, meshes: new_models(), look: default_look(), sky_vs: 0, sky_ps: 0, overlay_ps: 0, uniform: 0, batch: 0, place: 0, verts: 0, verts_view: 0, instances: 0, instances_view: 0, first: [4]i64{}, count: [4]i64{}, shadow_view: 0, shadow_target: 0, compare: 0, solid: 0, depth_less: 0, depth_always: 0, blend: 0, depth_target: 0, depth_width: 0, depth_height: 0, layer: 0, layer_view: 0, layer_width: 0, layer_height: 0, failed: false };
+    var gpu = WinGpu { device: device, context: context, shape_vs: 0, shape_ps: 0, shadow_vs: 0, mesh_vs: 0, mesh_ps: 0, mesh_shadow_vs: 0, part: 0, caster: 0, spot_view: [4]usize{}, spot_target: [4]usize{}, seen_view: 0, seen_target: 0, dim_view: 0, dim_target: 0, dim_ps: 0, blur_ps: 0, join_ps: 0, even: 0, ldr: 0, ldr_view: 0, hdr: 0, hdr_view: 0, hdr_many: 0, hdr_target: 0, glow_a_target: [5]usize{}, glow_a_view: [5]usize{}, glow_b_target: [5]usize{}, glow_b_view: [5]usize{}, glow_w: [5]i64{}, glow_h: [5]i64{}, smooth: 0, depth_read: 0, white: 0, color: 0, color_target: 0, meshes: new_models(), look: default_look(), sky_vs: 0, sky_ps: 0, overlay_ps: 0, uniform: 0, batch: 0, place: 0, verts: 0, verts_view: 0, instances: 0, instances_view: 0, first: [4]i64{}, count: [4]i64{}, shadow_view: 0, shadow_target: 0, shadow_made: 0, compare: 0, solid: 0, depth_less: 0, depth_always: 0, blend: 0, depth_target: 0, depth_width: 0, depth_height: 0, layer: 0, layer_view: 0, layer_width: 0, layer_height: 0, failed: false };
     if device == 0 or context == 0 {
         print("win: no Direct3D 11 device");
         gpu.failed = true;
@@ -644,14 +690,11 @@ pub fn win_open_gpu(device: usize, context: usize) -> WinGpu {
     gpu.instances = win_structured(device, win_capacity(), instance_floats() * 4, 0);
     gpu.instances_view = win_buffer_view(device, gpu.instances, win_capacity());
 
-    let shadow = win_texture(device, shadow_size(), shadow_size(), 39, 0, 72, 0);
+    win_make_shadow(&var gpu, shadow_size());
     var depth_desc = [6]u32{ 40, 3, 0, 0, 0, 0 };
     let depth_view = depth_desc.as_slice();
-    gpu.shadow_target = win_make2(device, 10, shadow, win_address_u32(depth_view));
     var read_desc = [6]u32{ 41, 4, 0, 1, 0, 0 };
     let read_view = read_desc.as_slice();
-    gpu.shadow_view = win_make2(device, 7, shadow, win_address_u32(read_view));
-    win_release(shadow);
     for 0..4 |k| {
         let map = win_texture(device, spot_size(), spot_size(), 39, 0, 72, 0);
         gpu.spot_target[k] = win_make2(device, 10, map, win_address_u32(depth_view));
@@ -772,6 +815,27 @@ fn win_depth_state(device: usize, compare: u32, write: bool) -> usize {
     var desc = [13]u32{ 1, mask, compare, 0, 65535, 1, 1, 1, 8, 1, 1, 1, 8 };
     let view = desc.as_slice();
     return win_make1(device, 21, win_address_u32(view));
+}
+
+fn win_make_shadow(gpu: &var WinGpu, size: i64) -> void {
+    let shadow = win_texture(gpu.device, size, size, 39, 0, 72, 0);
+    var depth_desc = [6]u32{ 40, 3, 0, 0, 0, 0 };
+    let depth_view = depth_desc.as_slice();
+    gpu.shadow_target = win_make2(gpu.device, 10, shadow, win_address_u32(depth_view));
+    var read_desc = [6]u32{ 41, 4, 0, 1, 0, 0 };
+    let read_view = read_desc.as_slice();
+    gpu.shadow_view = win_make2(gpu.device, 7, shadow, win_address_u32(read_view));
+    win_release(shadow);
+    gpu.shadow_made = size;
+}
+
+fn win_fit_shadow(gpu: &var WinGpu) -> void {
+    let size = math::max<i64>(gpu.look.shadow_size, 1);
+    if size != gpu.shadow_made {
+        win_release(gpu.shadow_target);
+        win_release(gpu.shadow_view);
+        win_make_shadow(gpu, size);
+    }
 }
 
 fn win_capacity() -> i64 {
@@ -1116,7 +1180,8 @@ fn win_blur_pass(gpu: &WinGpu, from: usize, to: usize, width: i64, height: i64, 
 pub fn win_draw_scene(gpu: &var WinGpu, scene: &Scene, canvas: &WinCanvas, target: usize, width: i64, height: i64, stage: &WinStage) -> void {
     let c = gpu.context;
     win_fit_depth(gpu, width, height);
-    var uni = [404]f32{};
+    win_fit_shadow(gpu);
+    var uni = [436]f32{};
     let camera = camera_of(scene, stage.width / math::max<f64>(stage.height, 1.0));
     let slots = uniforms(scene, &camera, &gpu.look, &var uni);
     uni[388] = cast<f32>(stage.x);
@@ -1172,7 +1237,7 @@ pub fn win_draw_scene(gpu: &var WinGpu, scene: &Scene, canvas: &WinCanvas, targe
     win_call3(c, 7, 0, 5, win_address_words(buffers_view));
     win_call3(c, 16, 0, 5, win_address_words(buffers_view));
     win_call3(c, 25, 0, 2, win_address_words(reads_view));
-    win_cast_shadows(gpu, scene, gpu.shadow_target, shadow_size(), uniform_at + 160, &batch, stage, 1);
+    win_cast_shadows(gpu, scene, gpu.shadow_target, gpu.shadow_made, uniform_at + 160, &batch, stage, 1);
     for 0..slots |slot| {
         win_cast_shadows(gpu, scene, gpu.spot_target[slot], spot_size(), uniform_at + cast<usize>(spot_matrix(slot) * 4), &batch, stage, 1);
     }
