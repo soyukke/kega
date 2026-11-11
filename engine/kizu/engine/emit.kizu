@@ -1,3 +1,5 @@
+import std::float;
+
 extern "browser" fn draw_box(x: i32, y: i32, z: i32, w: i32, h: i32, d: i32, yaw: i32, pitch: i32, roll: i32, color: u32, material: i32, shape: i32, alpha: i32) -> void
 extern "browser" fn draw_model(id: i32, kind: i32, x: i32, y: i32, z: i32, yaw: i32, pitch: i32, roll: i32, color: u32, bits: i32, value: i32) -> void
 extern "browser" fn draw_mark(id: i32, a: i32, b: i32, c: i32, d: i32, e: i32) -> void
@@ -16,6 +18,7 @@ extern "browser" fn set_cursor(cursor: i32) -> void
 extern "browser" fn give_note(kind: i32, a: i32, b: i32, c: i32) -> void
 extern "browser" fn give_text(key: []u8, ja: []u8, en: []u8) -> void
 extern "browser" fn give_sound(kind: i32, id: i32, name: []u8) -> void
+extern "browser" fn give_look(at: i32, high: u32, low: u32) -> void
 pub fn emit_frame(frame: &Frame) -> void {
     emit_scene(&frame.scene);
     emit_overlay(&frame.overlay);
@@ -37,6 +40,55 @@ pub fn emit_text(key: []u8, ja: []u8, en: []u8) -> void {
 pub fn emit_mesh_name(id: i64, name: []u8) -> void {
     // SAFETY: give_mesh reads the slice during this synchronous call only.
     unsafe give_mesh(cast<i32>(id), name);
+}
+
+pub fn emit_look(look: &Look) -> void {
+    give(0, look.sun_elevation);
+    give(1, look.sun_azimuth);
+    give(2, cast<f64>(look.sun_color));
+    give(3, look.sun_power);
+    give(4, cast<f64>(look.ambient_sky));
+    give(5, cast<f64>(look.ambient_ground));
+    give(6, look.ambient);
+    give3(7, &look.sky_zenith);
+    give3(10, &look.sky_horizon);
+    give3(13, &look.sky_ground);
+    give3(16, &look.sky_glow);
+    give(19, look.sky_disk);
+    give(20, look.sky_curve);
+    give(21, look.cloud_amount);
+    give(22, look.cloud_scale);
+    give3(23, &look.cloud_color);
+    give3(26, &look.cloud_shade);
+    give(29, cast<f64>(look.fog_color));
+    give(30, look.fog_near);
+    give(31, look.fog_far);
+    give(32, look.exposure);
+    give(33, cast<f64>(look.shadow_size));
+    give(34, look.shadow_range);
+    give(35, look.shadow_far);
+    give(36, look.saturation);
+    give(37, look.contrast);
+    give(38, look.vignette);
+    give(39, look.sky_light);
+    give3(40, &look.lift);
+    give(43, look.occlusion);
+    give(44, look.occlusion_reach);
+    give(45, look.bloom);
+    give(46, look.bloom_radius);
+    give(47, look.bloom_threshold);
+}
+
+fn give3(at: i64, values: &[3]f64) -> void {
+    for 0..3 |k| {
+        give(at + k, values[k]);
+    }
+}
+
+fn give(at: i64, value: f64) -> void {
+    let bits = float::bits(value);
+    // SAFETY: give_look receives scalars only.
+    unsafe give_look(cast<i32>(at), cast<u32>(bits >> 32), cast<u32>(bits & 4294967295));
 }
 
 pub fn emit_sound_name(kind: i64, id: i64, name: []u8) -> void {

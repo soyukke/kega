@@ -6,7 +6,7 @@
 // 開いた人に同じ回を見せること、録画 (?record) と 1 コマだけ描く確かめ (?at)。
 //
 // ゲームの wasm (kizu の browser target) が出す export: app_new / app_event / app_frame / app_emit / app_open / app_still /
-// app_done / app_actions / app_snapshot / app_share / texts / sounds (あれば app_link)。
+// app_done / app_actions / app_snapshot / app_share / texts / sounds / look (あれば app_link)。
 
 import * as THREE from "three";
 import { createLook } from "./look.js";
@@ -37,13 +37,14 @@ const RECORD_MICROS = 33333; // 30 fps
 //   level?: (value, voice) => void (毎フレーム、ロジックの連続音の強さ (sound.kizu の level) を受けて合成音を変える。
 //     voice は audio.js の voice() で、音を出せない間は null),
 //   materials?: { 番号: 作り方 } (ゲームが足す材質。look.js の createLook),
-//   look?: 光と空 (太陽・空の色と雲・霞・露出・にじみ・影・仕上げのうち替えたい物だけ。look.js の DEFAULT_LOOK),
 //   meshes?: メッシュの dir の URL (ロジックの mesh_name の <名前>.glb を始める前に全部読む。scene.kizu の add_mesh で描く),
 //   unusedMeshes?: 読まないメッシュの名前 (models で同じ物を自分で描くので要らない物),
 //   models?: (scene) => 模型 (ゲームの模型を three.js の scene に置く物。毎フレーム begin → place / mark → finish の順に呼ぶ。
 //     place(id, kind, x, y, z, yaw, pitch, roll, color, bits, value)、mark(id, a, b, c, d, e)。数は scene.kizu と同じ単位) }
 export async function start(config) {
+  if (config.look) throw new Error("start の look は無くなった: 光と空は kizu の Look に書き、wasm の look で渡す (docs/changes.md)");
   const decoder = new TextDecoder();
+  const lookValues = [];
   // このフレームの出力。
   let boxes = [];
   let lights = [];
@@ -92,6 +93,12 @@ export async function start(config) {
     },
     use_env(host, sky, ground, ambient, sunColor, sunPower, exposure) {
       env = { sky: sky >>> 0, ground: ground >>> 0, ambient, sunColor: sunColor >>> 0, sunPower, exposure };
+    },
+    give_look(host, at, high, low) {
+      const bits = new DataView(new ArrayBuffer(8));
+      bits.setUint32(0, high >>> 0);
+      bits.setUint32(4, low >>> 0);
+      lookValues[at] = bits.getFloat64(0);
     },
     give_mesh(host, id, pointer, length) {
       names.meshes[id] = decoder.decode(host.readBytes(pointer, length));
@@ -162,6 +169,8 @@ export async function start(config) {
   exports.texts();
   exports.sounds();
   exports.meshes?.();
+  if (!exports.look) throw new Error("wasm に look が無い: browser の binding で engine::emit_look を呼ぶ export look を足す (docs/changes.md)");
+  exports.look();
   const lang = chooseLanguage();
   document.documentElement.lang = lang;
   const table = tableOf(texts.entries, lang);
@@ -195,7 +204,7 @@ export async function start(config) {
   // --- 描く -------------------------------------------------------------
 
   const stage = document.querySelector("#stage");
-  const look = createLook(stage, config.materials, config.look);
+  const look = createLook(stage, config.materials, lookValues);
   const { view } = look;
   // メッシュは始める前に全部読む (録画の途中で絵が変わらないように)。
   if (config.meshes) await look.loadMeshes(config.meshes, names.meshes.map((name) => (config.unusedMeshes?.includes(name) ? null : name)));

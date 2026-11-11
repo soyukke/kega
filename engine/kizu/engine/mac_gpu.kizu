@@ -12,7 +12,7 @@ fn instance_floats() -> i64 {
 }
 
 fn uniform_floats() -> i64 {
-    return 404;
+    return 436;
 }
 
 fn samples() -> usize {
@@ -68,6 +68,14 @@ fn shader_source() -> []u8 {
         \\  float4 tune;
         \\  float4 planes;
         \\  float4 flare;
+        \\  float4 sky_zen;
+        \\  float4 sky_hor;
+        \\  float4 sky_low;
+        \\  float4 sky_glow;
+        \\  float4 cloud_lit;
+        \\  float4 cloud_dark;
+        \\  float4 fog_tint;
+        \\  float4 lift_tex;
         \\};
         \\struct Out { float4 pos [[position]]; float3 world; float3 normal; float4 color; float material; float receives; };
         \\struct MeshOut { float4 pos [[position]]; float3 world; float3 normal; float2 uv; };
@@ -79,14 +87,46 @@ fn shader_source() -> []u8 {
         \\float3 to_linear(float3 c) { return select(pow((c + 0.055) / 1.055, 2.4), c / 12.92, c <= 0.04045); }
         \\float3 to_srgb(float3 c) { return select(1.055 * pow(c, 1.0 / 2.4) - 0.055, c * 12.92, c <= 0.0031308); }
         \\
-        \\float3 sky_color(float3 d, float3 sun) {
-        \\  float up = clamp(d.y, -1.0, 1.0);
-        \\  float3 zenith = float3(0.23, 0.42, 0.72);
-        \\  float3 horizon = float3(0.93, 0.86, 0.76);
-        \\  float3 ground = float3(0.38, 0.36, 0.33);
-        \\  float3 color = up > 0.0 ? mix(horizon, zenith, pow(up, 0.55)) : mix(horizon, ground, pow(-up, 0.4));
-        \\  float glow = max(dot(d, sun), 0.0);
-        \\  color += float3(1.0, 0.75, 0.45) * (pow(glow, 8.0) * 0.35 + pow(glow, 600.0) * 2.0);
+        \\float sky_hash(float2 p) {
+        \\  float3 p3 = fract(float3(p.x, p.y, p.x) * 0.1031);
+        \\  p3 += dot(p3, p3.yzx + 33.33);
+        \\  return fract((p3.x + p3.y) * p3.z);
+        \\}
+        \\
+        \\float sky_noise(float2 p) {
+        \\  float2 i = floor(p);
+        \\  float2 f = fract(p);
+        \\  float2 w = f * f * (3.0 - 2.0 * f);
+        \\  return mix(mix(sky_hash(i), sky_hash(i + float2(1.0, 0.0)), w.x), mix(sky_hash(i + float2(0.0, 1.0)), sky_hash(i + float2(1.0, 1.0)), w.x), w.y);
+        \\}
+        \\
+        \\float sky_fbm(float2 p) {
+        \\  float v = 0.0;
+        \\  float a = 0.5;
+        \\  for (int k = 0; k < 5; k++) {
+        \\    v += a * sky_noise(p);
+        \\    p = p * 2.03 + float2(17.3, 9.1);
+        \\    a *= 0.5;
+        \\  }
+        \\  return v;
+        \\}
+        \\
+        \\float3 sky_color(float3 d, float3 s, constant Uni& u) {
+        \\  float upward = clamp(d.y, -1.0, 1.0);
+        \\  float3 color = upward > 0.0 ? mix(u.sky_hor.rgb, u.sky_zen.rgb, pow(upward, u.sky_zen.w)) : mix(u.sky_hor.rgb, u.sky_low.rgb, pow(-upward, 0.4));
+        \\  float glow = max(dot(d, s), 0.0);
+        \\  color += u.sky_glow.rgb * pow(glow, 8.0) * 0.35;
+        \\  if (u.sky_glow.w > 0.0 && upward > 0.0) {
+        \\    float2 plane = d.xz / (upward + 0.12) * u.sky_low.w;
+        \\    float shape = sky_fbm(plane * 0.9 + float2(3.7, 1.9));
+        \\    float edge = 0.72 - 0.42 * u.sky_glow.w;
+        \\    float cover = smoothstep(edge, edge + 0.14, shape);
+        \\    float toward = sky_fbm(plane * 0.9 + float2(3.7, 1.9) + s.xz * 0.22);
+        \\    float lit = clamp(0.55 + (shape - toward) * 3.2, 0.0, 1.0);
+        \\    float3 cloud = mix(u.cloud_dark.rgb, u.cloud_lit.rgb, lit) + u.sky_glow.rgb * pow(glow, 5.0) * 0.5;
+        \\    color = mix(color, cloud, cover * smoothstep(0.0, 0.16, upward));
+        \\  }
+        \\  color += u.sky_glow.rgb * pow(glow, 600.0) * u.sky_hor.w;
         \\  return color;
         \\}
         \\
@@ -211,7 +251,7 @@ fn shader_source() -> []u8 {
         \\  float nv = max(dot(n, v), 0.001);
         \\  float3 diffuse = albedo * (1.0 - metal);
         \\  float3 spec = mix(float3(0.04), albedo, metal);
-        \\  float lit = receives > 0.5 ? reached(u.light * float4(world + n * 0.03, 1.0), shadow, 1.0 / 2048.0, 0.0004) : 1.0;
+        \\  float lit = receives > 0.5 ? reached(u.light * float4(world + n * 0.03, 1.0), shadow, u.lift_tex.w, 0.0004) : 1.0;
         \\  float3 none = float3(0.0);
         \\  float3 gloss = float3(0.04);
         \\  float3 color = lit * u.sunc.rgb * (brdf(n, v, u.sun.xyz, diffuse, spec, rough) + coat * brdf(n, v, u.sun.xyz, none, gloss, 0.1));
@@ -220,9 +260,9 @@ fn shader_source() -> []u8 {
         \\  float outdoors = u.ground.w * u.tune.y;
         \\  color += sky_irradiance(n) * diffuse * outdoors;
         \\  float3 r = reflect(-v, n);
-        \\  float3 seen = mix(sky_color(r, u.sun.xyz), sky_irradiance(r), saturate(rough * 0.8));
+        \\  float3 seen = mix(sky_color(r, u.sun.xyz, u), sky_irradiance(r), saturate(rough * 0.8));
         \\  color += seen * env_brdf(spec, rough, nv) * outdoors;
-        \\  color += coat * mix(sky_color(r, u.sun.xyz), sky_irradiance(r), 0.08) * env_brdf(gloss, 0.1, nv) * outdoors;
+        \\  color += coat * mix(sky_color(r, u.sun.xyz, u), sky_irradiance(r), 0.08) * env_brdf(gloss, 0.1, nv) * outdoors;
         \\  for (int i = 0; i < int(u.lens.z); i++) {
         \\    float3 lv = u.lpos[i].xyz - world;
         \\    float dist = length(lv);
@@ -261,6 +301,10 @@ fn shader_source() -> []u8 {
         \\  return sum * 0.25;
         \\}
         \\
+        \\float3 lifted(float3 color, constant Uni& u) {
+        \\  return color + u.lift_tex.rgb * (1.0 - smoothstep(0.0, 0.5, dot(color, float3(0.2126, 0.7152, 0.0722))));
+        \\}
+        \\
         \\float3 graded(float3 color, constant Uni& u) {
         \\  color = mix(float3(dot(color, float3(0.2126, 0.7152, 0.0722))), color, u.front.w);
         \\  return saturate((color - 0.18) * u.right.w + 0.18);
@@ -269,7 +313,8 @@ fn shader_source() -> []u8 {
         \\Lit finish(float3 color, float3 world, float alpha, float2 pos, constant Uni& u, texture2d<float> dim) {
         \\  float depth = dot(world - u.eye.xyz, u.front.xyz);
         \\  color *= open_at(pos, u, dim);
-        \\  color = mix(color, to_linear(float3(0.851, 0.831, 0.8)), smoothstep(u.sun.w, u.eye.w, depth) * u.ground.w);
+        \\  color = mix(color, u.fog_tint.rgb, smoothstep(u.sun.w, u.eye.w, depth) * u.ground.w);
+        \\  color = lifted(color, u);
         \\  float3 shown = graded(to_srgb(aces(color * rim(pos, u), u.lens.w)), u);
         \\  return both(float4(shown * alpha, alpha), float4(color * alpha, alpha));
         \\}
@@ -312,7 +357,7 @@ fn shader_source() -> []u8 {
         \\
         \\fragment Lit sky_fragment(SkyOut in [[stage_in]], constant Uni& u [[buffer(0)]]) {
         \\  float3 d = normalize(u.front.xyz + in.ndc.x * u.lens.x * u.lens.y * u.right.xyz + in.ndc.y * u.lens.x * u.up.xyz);
-        \\  float3 color = sky_color(d, u.sun.xyz);
+        \\  float3 color = lifted(sky_color(d, u.sun.xyz, u), u);
         \\  return both(float4(to_srgb(aces(color * rim(in.pos.xy, u), u.lens.w)), 1.0), float4(color, 1.0));
         \\}
         \\
@@ -422,6 +467,7 @@ pub struct Gpu {
     count: [4]i64,
     caster: usize,
     shadow: usize,
+    shadow_made: i64,
     mesh: usize,
     glass: usize,
     mesh_caster: usize,
@@ -843,7 +889,7 @@ fn depth_state(o: &Objc, device: usize, compare: usize, write: bool) -> usize {
 pub fn open_gpu(o: &Objc, pixels: usize) -> Gpu {
     // SAFETY: returns the default GPU, or 0 when there is none.
     let device = unsafe MTLCreateSystemDefaultDevice();
-    var gpu = Gpu { device: device, queue: 0, shapes: 0, sky: 0, layer: 0, caster: 0, shadow: 0, mesh: 0, glass: 0, mesh_caster: 0, depth_read: 0, spots: [4]usize{}, seen: 0, dim: 0, dimmer: 0, blur: 0, join: 0, ldr: 0, hdr: 0, hdr_many: 0, glow_a: [5]usize{}, glow_b: [5]usize{}, glow_w: [5]i64{}, glow_h: [5]i64{}, white: 0, meshes: new_models(), look: default_look(), depth_less: 0, depth_always: 0, verts: 0, instances: 0, first: [4]i64{}, count: [4]i64{}, depth: 0, color: 0, pixels: pixels, depth_width: 0, depth_height: 0, failed: false };
+    var gpu = Gpu { device: device, queue: 0, shapes: 0, sky: 0, layer: 0, caster: 0, shadow: 0, shadow_made: 0, mesh: 0, glass: 0, mesh_caster: 0, depth_read: 0, spots: [4]usize{}, seen: 0, dim: 0, dimmer: 0, blur: 0, join: 0, ldr: 0, hdr: 0, hdr_many: 0, glow_a: [5]usize{}, glow_b: [5]usize{}, glow_w: [5]i64{}, glow_h: [5]i64{}, white: 0, meshes: new_models(), look: default_look(), depth_less: 0, depth_always: 0, verts: 0, instances: 0, first: [4]i64{}, count: [4]i64{}, depth: 0, color: 0, pixels: pixels, depth_width: 0, depth_height: 0, failed: false };
     if device == 0 {
         print("mac: no Metal device");
         gpu.failed = true;
@@ -899,12 +945,22 @@ pub fn open_gpu(o: &Objc, pixels: usize) -> Gpu {
     gpu.verts = send3(o, device, c"newBufferWithBytes:length:options:", address_of_floats(floats), cast<usize>(k * vertex_floats() * 4), 0);
     gpu.instances = send2(o, device, c"newBufferWithLength:options:", cast<usize>(capacity() * instance_floats() * 4), 0);
     gpu.shadow = depth_texture(o, device, shadow_size(), shadow_size(), 5);
+    gpu.shadow_made = shadow_size();
     return gpu;
 }
 
 fn address_of_floats(floats: []f32) -> usize {
     // SAFETY: only the address is taken.
     return unsafe int_from_ptr<usize>(ptr_of(floats));
+}
+
+fn fit_shadow(o: &Objc, gpu: &var Gpu) -> void {
+    let size = math::max<i64>(gpu.look.shadow_size, 1);
+    if size != gpu.shadow_made {
+        send0(o, gpu.shadow, c"release");
+        gpu.shadow = depth_texture(o, gpu.device, size, size, 5);
+        gpu.shadow_made = size;
+    }
 }
 
 fn fit_depth(o: &Objc, gpu: &var Gpu, width: i64, height: i64) -> void {
@@ -981,7 +1037,7 @@ fn dot3(a: &[3]f64, b: &[3]f64) -> f64 {
     return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 }
 
-fn lens_matrix(eye: &[3]f64, front: &[3]f64, right: &[3]f64, up: &[3]f64, tan_half: f64, aspect: f64, near: f64, far: f64, out: &var [404]f32, at: i64) -> void {
+fn lens_matrix(eye: &[3]f64, front: &[3]f64, right: &[3]f64, up: &[3]f64, tan_half: f64, aspect: f64, near: f64, far: f64, out: &var [436]f32, at: i64) -> void {
     let f = 1.0 / tan_half;
     let tr = -dot3(right, eye);
     let tu = -dot3(up, eye);
@@ -1004,7 +1060,7 @@ fn lens_matrix(eye: &[3]f64, front: &[3]f64, right: &[3]f64, up: &[3]f64, tan_ha
     }
 }
 
-fn put_color(out: &var [404]f32, at: i64, color: i64, scale: f64) -> void {
+fn put_color(out: &var [436]f32, at: i64, color: i64, scale: f64) -> void {
     out[at] = cast<f32>(linear((color / 65536) % 256) * scale);
     out[at + 1] = cast<f32>(linear((color / 256) % 256) * scale);
     out[at + 2] = cast<f32>(linear(color % 256) * scale);
@@ -1016,7 +1072,7 @@ fn sun_of(look: &Look) -> [3]f64 {
     return [3]f64{ side * math::sin<f64>(look.sun_azimuth * rad), math::sin<f64>(look.sun_elevation * rad), side * math::cos<f64>(look.sun_azimuth * rad) };
 }
 
-fn uniforms(scene: &Scene, camera: &Camera, look: &Look, out: &var [404]f32) -> i64 {
+fn uniforms(scene: &Scene, camera: &Camera, look: &Look, out: &var [436]f32) -> i64 {
     lens_matrix(&camera.eye, &camera.front, &camera.right, &camera.up, camera.tan_half, camera.aspect, 0.1, 1500.0, out, 0);
     for 0..3 |k| {
         out[16 + k] = cast<f32>(camera.eye[k]);
@@ -1045,12 +1101,27 @@ fn uniforms(scene: &Scene, camera: &Camera, look: &Look, out: &var [404]f32) -> 
     out[37] = cast<f32>(camera.aspect);
     let lit = math::min<i64>(scene.lights, 16);
     out[38] = cast<f32>(lit);
-    out[39] = cast<f32>(0.95);
-    put_color(out, 88, 12901631, 1.0);
-    out[91] = cast<f32>(0.55);
-    put_color(out, 92, 5982776, 1.0);
+    out[39] = cast<f32>(look.exposure);
+    put_color(out, 88, look.ambient_sky, 1.0);
+    out[91] = cast<f32>(look.ambient);
+    put_color(out, 92, look.ambient_ground, 1.0);
     out[95] = cast<f32>(1.0);
-    put_color(out, 96, 16769205, 2.8);
+    put_color(out, 96, look.sun_color, look.sun_power);
+    for 0..3 |k| {
+        out[404 + k] = cast<f32>(look.sky_zenith[k]);
+        out[408 + k] = cast<f32>(look.sky_horizon[k]);
+        out[412 + k] = cast<f32>(look.sky_ground[k]);
+        out[416 + k] = cast<f32>(look.sky_glow[k]);
+        out[420 + k] = cast<f32>(look.cloud_color[k]);
+        out[424 + k] = cast<f32>(look.cloud_shade[k]);
+        out[432 + k] = cast<f32>(look.lift[k]);
+    }
+    out[407] = cast<f32>(look.sky_curve);
+    out[411] = cast<f32>(look.sky_disk);
+    out[415] = cast<f32>(look.cloud_scale);
+    out[419] = cast<f32>(look.cloud_amount);
+    put_color(out, 428, look.fog_color, 1.0);
+    out[435] = cast<f32>(1.0 / cast<f64>(math::max<i64>(look.shadow_size, 1)));
     if scene.env {
         out[39] = cast<f32>(cast<f64>(scene.exposure) / 1000.0);
         put_color(out, 88, cast<i64>(scene.env_sky), 1.0);
@@ -1111,9 +1182,10 @@ fn spot_matrix(slot: i64) -> i64 {
     return 356 + (slot - 2) * 16;
 }
 
-fn light_matrix(scene: &Scene, look: &Look, out: &var [404]f32) -> void {
+fn light_matrix(scene: &Scene, look: &Look, out: &var [436]f32) -> void {
     let sun = sun_of(look);
     let wide = look.shadow_range;
+    let deep = math::max<f64>(look.shadow_far - 1.0, 1.0);
     let tx = cast<f64>(scene.target[0]) / 1000.0;
     let tz = cast<f64>(scene.target[2]) / 1000.0;
     let eye = [3]f64{ tx + sun[0] * 120.0, sun[1] * 120.0, tz + sun[2] * 120.0 };
@@ -1127,11 +1199,11 @@ fn light_matrix(scene: &Scene, look: &Look, out: &var [404]f32) -> void {
     for 0..3 |k| {
         m[k] = right[k] / wide;
         m[4 + k] = up[k] / wide;
-        m[8 + k] = front[k] / 259.0;
+        m[8 + k] = front[k] / deep;
     }
     m[3] = -dot3(&right, &eye) / wide;
     m[7] = -dot3(&up, &eye) / wide;
-    m[11] = (-dot3(&front, &eye) - 1.0) / 259.0;
+    m[11] = (-dot3(&front, &eye) - 1.0) / deep;
     m[15] = 1.0;
     for 0..4 |col| {
         for 0..4 |row| {
@@ -1378,7 +1450,8 @@ fn blur_pass(o: &Objc, gpu: &Gpu, buffer: usize, from: usize, to: usize, x: f64,
 
 pub fn draw_scene_with(o: &Objc, gpu: &var Gpu, scene: &Scene, layer: usize, target: usize, width: i64, height: i64, stage: &Viewport, then: usize, whole: bool) -> void {
     fit_depth(o, gpu, width, height);
-    var uni = [404]f32{};
+    fit_shadow(o, gpu);
+    var uni = [436]f32{};
     let camera = camera_of(scene, stage.width / math::max<f64>(stage.height, 1.0));
     let slots = uniforms(scene, &camera, &gpu.look, &var uni);
     uni[388] = cast<f32>(stage.x);
