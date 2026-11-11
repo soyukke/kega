@@ -179,7 +179,7 @@ def material_words(doc, index, images):
         flags |= 1
     through = extensions.get("KHR_materials_transmission", {}).get("transmissionFactor", 0.0)
     if through > 0:
-        color[3] = color[3] * (1 - 0.88 * through)
+        color[3] = 1 - 0.88 * through
         flags |= 1
     if spec.get("doubleSided"):
         flags |= 2
