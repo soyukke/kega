@@ -1,0 +1,103 @@
+import std;
+import std::math;
+import std::mem;
+
+pub fn win_asset_path(kind: []u8, name: []u8, extension: []u8) -> [1024]u16 {
+    var path = [1024]u16{};
+    let view = path.as_mut_slice();
+    // SAFETY: path has room for 1024 UTF-16 units.
+    let length = cast<i64>(unsafe GetModuleFileNameW(0, win_mut_address_u16(view), 1024));
+    var cut = 0;
+    for 0..length |k| {
+        if path[k] == 92 {
+            cut = k + 1;
+        }
+    }
+    var at = win_append(&var path, cut, kind);
+    path[at] = 92;
+    at = win_append(&var path, at + 1, name);
+    win_append(&var path, at, extension);
+    return path;
+}
+
+fn win_asset_head(path: &[1024]u16, want: i64) -> bool {
+    let view = path.as_slice();
+    // SAFETY: path is NUL-terminated UTF-16.
+    let file = unsafe CreateFileW(win_address_u16(view), 2147483648, 1, 0, 3, 0, 0);
+    let none: i64 = -1;
+    if file == cast<usize>(none) {
+        return false;
+    }
+    var head = [8]u8{};
+    var read = WinOut { value: 0 };
+    let head_view = head.as_mut_bytes();
+    // SAFETY: head holds 8 bytes; file is open.
+    unsafe ReadFile(file, win_mut_address_u8(head_view), 8, &var read, 0);
+    // SAFETY: file came from CreateFileW.
+    unsafe CloseHandle(file);
+    if want == 0 {
+        return true;
+    }
+    let bytes = head.as_bytes();
+    return read.value == 8 and word(bytes, 0) == want and word(bytes, 4) == 1;
+}
+
+fn win_asset_missing(kind: []u8, name: []u8, extension: []u8) -> void {
+    let allocator = mem::page_allocator();
+    var text = std::string::new(allocator);
+    defer text.deinit(allocator);
+    text.append_bytes(allocator, "素材が無い (読めない): ") catch return;
+    text.append_bytes(allocator, kind) catch return;
+    text.append_bytes(allocator, "/") catch return;
+    text.append_bytes(allocator, name) catch return;
+    text.append_bytes(allocator, extension) catch return;
+    let line = text.as_bytes();
+    print(line);
+}
+
+pub fn win_check_assets(assets: &Assets) -> bool {
+    var ok = true;
+    if mem::len(assets.font.file) > 0 {
+        let path = win_asset_path("fonts", assets.font.file, "");
+        if !win_asset_head(&path, 0) {
+            win_asset_missing("fonts", assets.font.file, "");
+            ok = false;
+        }
+    }
+    let sound_name = assets.sounds;
+    for 0..math::min<i64>(assets.sound_count, 64) |id| {
+        let name = sound_name(id);
+        if mem::len(name) == 0 {
+            continue;
+        }
+        let path = win_asset_path("audio", name, ".wav");
+        if !win_asset_head(&path, 0) {
+            win_asset_missing("audio", name, ".wav");
+            ok = false;
+        }
+    }
+    let mesh_name = assets.meshes;
+    for 0..math::min<i64>(assets.mesh_count, 256) |id| {
+        let name = mesh_name(id);
+        if mem::len(name) == 0 {
+            continue;
+        }
+        let path = win_asset_path("meshes", name, ".mesh");
+        if !win_asset_head(&path, 1213418827) {
+            win_asset_missing("meshes", name, ".mesh");
+            ok = false;
+        }
+    }
+    return ok;
+}
+
+pub fn win_use_assets(win: &var Win, assets: &Assets) -> bool {
+    if !win_check_assets(assets) {
+        win.gpu.failed = true;
+        return false;
+    }
+    win_canvas_font(&var win.canvas, &assets.font);
+    win_load_audio(&var win.audio, assets.sounds, assets.sound_count);
+    win_load_models(&var win.gpu, assets.meshes, assets.mesh_count);
+    return true;
+}

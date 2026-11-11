@@ -6,6 +6,7 @@
   python3 tools/verify.py states <ゲーム> <headless>  遊び手の結果を games/<ゲーム>/states.json と比べる
   python3 tools/verify.py replays <ゲーム> <headless>  固定リプレイ (games/<ゲーム>/replays/*.json) の出力を比べる
   python3 tools/verify.py balance <ゲーム> <headless>  自動の遊び手の結果を games/<ゲーム>/balance.json の目標の幅と比べる
+  python3 tools/verify.py assets <ゲーム> <headless>  ゲームの素材 (書体・効果音・メッシュ) が素材の根に在るかを headless の assets で確かめる
   python3 tools/verify.py record <ゲーム> <headless> <名前> <なぜ> <引数...>  固定リプレイを足す (引数は headless に渡す物)
   python3 tools/verify.py update-replays <ゲーム> <headless>  意図して動きを変えた時に、全部の expect を今の出力にする (差分を見て commit する)
   python3 tools/verify.py ratchet <ゲーム>          comments の上限を今の行数まで下げる (上げない)
@@ -23,6 +24,7 @@ unreached (状態 -> 遊び手が入らない理由)・parent ([親の機械, �
 balance.json は checks の列で、それぞれ name・runs (headless の引数の列。{seed} は seeds の数に置き換える)・seeds・match (正規表現)・min・max を書く。
 measure は rate (match に当たった回の割合) か mean (match の最初の組の数の平均)。
 verify.json の exclude にルールの id ごとの除外を、limits にルールの id ごとの上限を足せる。
+git に入れない素材を道具で作るゲームは、verify.json の assets_make に作る命令を書く (assets の段が落ちた時に出す)。
 """
 
 import gzip
@@ -425,6 +427,22 @@ def update_replays(game, headless):
         write_json(path, replay)
 
 
+def assets(game, headless):
+    done = subprocess.run([headless, "assets"], capture_output=True, text=True)
+    lines = [line for line in (done.stdout + done.stderr).splitlines() if line.strip()]
+    for line in lines:
+        print(line)
+    if done.returncode == 0:
+        print("assets: 素材は全部在る")
+        return True
+    config = game_dir(game) / "verify.json"
+    make = json.loads(config.read_text()).get("assets_make") if config.exists() else None
+    print(f"assets: 読めない素材がある (素材の根は {headless}-assets。fonts と audio は {shown(game)}/web、meshes は {shown(game)}/web/models を焼いた物)")
+    if make:
+        print(f"assets: 素材を作るには: {make}")
+    return False
+
+
 def main():
     if len(sys.argv) >= 6 and sys.argv[1] == "record":
         record(named(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5], sys.argv[6:])
@@ -435,9 +453,9 @@ def main():
     if len(sys.argv) == 3 and sys.argv[1] == "ratchet":
         ratchet(named(sys.argv[2]))
         return
-    if len(sys.argv) != 4 or sys.argv[1] not in ("rules", "budgets", "states", "replays", "balance"):
+    if len(sys.argv) != 4 or sys.argv[1] not in ("rules", "budgets", "states", "replays", "balance", "assets"):
         sys.exit(__doc__)
-    done = {"rules": rules, "budgets": budgets, "states": states, "replays": replays, "balance": balance}[sys.argv[1]](named(sys.argv[2]), sys.argv[3])
+    done = {"rules": rules, "budgets": budgets, "states": states, "replays": replays, "balance": balance, "assets": assets}[sys.argv[1]](named(sys.argv[2]), sys.argv[3])
     sys.exit(0 if done else 1)
 
 

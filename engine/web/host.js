@@ -6,11 +6,12 @@
 // 開いた人に同じ回を見せること、録画 (?record) と 1 コマだけ描く確かめ (?at)。
 //
 // ゲームの wasm (kizu の browser target) が出す export: app_new / app_event / app_frame / app_emit / app_open / app_still /
-// app_done / app_actions / app_snapshot / app_share / texts / sounds / look (あれば app_link)。
+// app_done / app_actions / app_snapshot / app_share / texts / sounds / look / font (あれば app_link)。
+// 書体は wasm の font が渡す GameFont の file を、ページの隣の fonts/ から読む (file が空なら既定の書体、読めなければ止める)。
 
 import * as THREE from "three";
 import { createLook } from "./look.js";
-import { drawOverlay, fillText } from "./overlay.js";
+import { DEFAULT_FONT, drawOverlay, fillText } from "./overlay.js";
 import * as sound from "./audio.js";
 import * as link from "./link.js";
 import { chooseLanguage, tableOf, textReceiver } from "./text.js";
@@ -32,7 +33,6 @@ const RECORD_ASPECT = Math.round((RECORD_WIDTH / RECORD_HEIGHT) * 1000);
 const RECORD_MICROS = 33333; // 30 fps
 
 // config: { dist: wasm の dir の URL, audio?: 音の dir の URL (音を使わないゲームは無し), name: 保存と画像の名前,
-//   font?: { family, weight } (画面の文字の書体。ページの CSS で読む web font なら、始める前に文言の表の字を全部読んでおく),
 //   share?: ({ text, url, image }) => Promise (共有の画面を開く。image() は画像の Blob を返す),
 //   level?: (value, voice) => void (毎フレーム、ロジックの連続音の強さ (sound.kizu の level) を受けて合成音を変える。
 //     voice は audio.js の voice() で、音を出せない間は null),
@@ -42,9 +42,11 @@ const RECORD_MICROS = 33333; // 30 fps
 //   models?: (scene) => 模型 (ゲームの模型を three.js の scene に置く物。毎フレーム begin → place / mark → finish の順に呼ぶ。
 //     place(id, kind, x, y, z, yaw, pitch, roll, color, bits, value)、mark(id, a, b, c, d, e)。数は scene.kizu と同じ単位) }
 export async function start(config) {
+  if (config.font) throw new Error("start の font は無くなった: 書体は kizu の GameFont に書き、wasm の font で渡す (docs/changes.md)");
   if (config.look) throw new Error("start の look は無くなった: 光と空は kizu の Look に書き、wasm の look で渡す (docs/changes.md)");
   const decoder = new TextDecoder();
   const lookValues = [];
+  let gameFont = null;
   // このフレームの出力。
   let boxes = [];
   let lights = [];
@@ -93,6 +95,10 @@ export async function start(config) {
     },
     use_env(host, sky, ground, ambient, sunColor, sunPower, exposure) {
       env = { sky: sky >>> 0, ground: ground >>> 0, ambient, sunColor: sunColor >>> 0, sunPower, exposure };
+    },
+    give_font(host, file, fileLength, family, familyLength) {
+      const name = decoder.decode(host.readBytes(file, fileLength));
+      if (name) gameFont = { file: name, family: decoder.decode(host.readBytes(family, familyLength)) };
     },
     give_look(host, at, high, low) {
       const bits = new DataView(new ArrayBuffer(8));
@@ -174,13 +180,20 @@ export async function start(config) {
   const lang = chooseLanguage();
   document.documentElement.lang = lang;
   const table = tableOf(texts.entries, lang);
-  // web font は使う字の分だけ読まれるので、文言の表の字を全部先に読む (録画の途中で書体が変わらないように)。
-  if (config.font) {
+  if (!exports.font) throw new Error("wasm に font が無い: browser の binding で engine::emit_font を呼ぶ export font を足す (docs/changes.md)");
+  exports.font();
+  const font = gameFont ? { family: `'${gameFont.family}'`, weight: DEFAULT_FONT.weight } : DEFAULT_FONT;
+  if (gameFont) {
+    // 1 つの書体の file を太さの全部に当てる (太さを合成させない)。読めなければ止める (既定の書体へ黙って落とさない)。
+    const face = new FontFace(gameFont.family, `url(${new URL(`./fonts/${gameFont.file}`, document.baseURI)})`, { weight: "1 1000" });
+    await face.load();
+    document.fonts.add(face);
+    // web font は使う字の分だけ読まれるので、文言の表の字を全部先に読む (録画の途中で書体が変わらないように)。
     const chars = new Set("0123456789/ ");
     for (const e of texts.entries) for (const ch of e.ja + e.en) chars.add(ch);
-    await document.fonts.load(`${config.font.weight} 32px ${config.font.family}`, [...chars].join("")).catch((error) => console.error("font", error));
+    await document.fonts.load(`${font.weight} 32px ${font.family}`, [...chars].join(""));
   }
-  const overlayStyle = () => ({ font: config.font, grid: grid > 0 ? layer.height / grid : 0 });
+  const overlayStyle = () => ({ font, grid: grid > 0 ? layer.height / grid : 0 });
   const app = exports.app_new(0);
   const send = (kind, a = 0, b = 0, c = 0) => exports.app_event(app, kind, a, b, c);
   // 舞台の縦横比 (高さ 1000 とした幅)。舞台の大きさが変わるたびに送る (ゲームの CSS が 16:9 に固定していれば、いつも ASPECT)。

@@ -43,6 +43,8 @@ pub fn run() -> void {
 fn run_win() -> void {
     let pick = texts();
     var win = engine::open_win(pick(game::text_title()), pick);
+    let assets = assets();
+    engine::win_use_assets(&var win, &assets);
     let look = game::look();
     engine::win_use_look(&var win, &look);
     var app = game::new_app(false);
@@ -60,6 +62,8 @@ fn run_win() -> void {
 fn run_mac() -> void {
     let pick = texts();
     var mac = engine::open_mac(pick(game::text_title()), pick);
+    let assets = assets();
+    engine::mac_use_assets(&var mac, &assets);
     let look = game::look();
     engine::mac_use_look(&var mac, &look);
     var app = game::new_app(false);
@@ -78,18 +82,33 @@ fn no_meshes(id: i64) -> []u8 {
     return "";
 }
 
+fn assets() -> engine::Assets {
+    return engine::Assets { font: game::font(), sounds: game::sound_name, sound_count: game::sound_count(), meshes: no_meshes, mesh_count: 0 };
+}
+
+pub fn check() -> bool {
+    let assets = assets();
+    var ok = false;
+    comptime if std::target::is_windows() {
+        ok = engine::win_check_assets(&assets);
+    } else {
+        ok = engine::mac_check_assets(&assets);
+    }
+    return ok;
+}
+
 pub fn shot(path: []u8, log: []u8, shown: i64) -> bool {
     var app = game::new_app(false);
     game::app_event(&var app, engine::event_aspect(), engine::stage_aspect(), 0, 0);
     game::app_still(&var app, 0, log, shown);
     game::app_frame(&var app, 0);
     let look = game::look();
-    let font = engine::system_font();
+    let assets = assets();
     var done = false;
     comptime if std::target::is_windows() {
-        done = engine::win_shot_meshes(&app.frame, texts(), &font, "", no_meshes, 0, &look, 1280, 720, path);
+        done = engine::win_shot(&app.frame, texts(), &assets, &look, 1280, 720, path);
     } else {
-        done = engine::mac_shot_meshes(&app.frame, texts(), &font, "", no_meshes, 0, &look, 1280, 720, path);
+        done = engine::mac_shot(&app.frame, texts(), &assets, &look, 1280, 720, path);
     }
     return done;
 }
@@ -101,6 +120,9 @@ pub fn play(session: []u8, first: i64) -> !bool {
     if play.failed {
         return false;
     }
+    let assets = assets();
+    let look = game::look();
+    engine::play_use_assets(&var play, &assets, &look);
     var app = game::new_app(false);
     game::app_event(&var app, engine::event_aspect(), engine::play_aspect(), 0, 0);
     var frames = 0;

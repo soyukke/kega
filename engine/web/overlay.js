@@ -6,7 +6,7 @@ const LINE = 2;
 const ARROW = 3;
 const TEXT = 4;
 const SHADE = 5;
-// 文字の書体 (ゲームが host の config.font で変えられる)。
+// 既定の書体 (ゲームは kizu の GameFont で同梱の書体に替えられる。host.js)。
 export const DEFAULT_FONT = { family: "'Hiragino Sans', 'Hiragino Kaku Gothic ProN', system-ui, sans-serif", weight: 900 };
 
 function rgba(color, alpha) {

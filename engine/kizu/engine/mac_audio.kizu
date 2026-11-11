@@ -15,36 +15,27 @@ fn copies() -> i64 {
     return 4;
 }
 
-pub fn mac_load_sounds(mac: &var Mac, dir: []u8, names: fn(i64) -> []u8, count: i64) -> void {
-    let pool = pool_push();
-    let o = objc();
-    var base = string(&o, dir);
-    if mac_bundled() {
-        let resources = send0(&o, send0(&o, class(c"NSBundle"), c"mainBundle"), c"resourcePath");
-        base = send1(&o, resources, c"stringByAppendingPathComponent:", cstring(&o, c"audio"));
-    }
-    let files = send0(&o, class(c"NSFileManager"), c"defaultManager");
+fn load_sounds(o: &Objc, audio: &var MacAudio, names: fn(i64) -> []u8, count: i64) -> void {
+    let files = send0(o, class(c"NSFileManager"), c"defaultManager");
     let n = math::min<i64>(count, 64);
     for 0..n |id| {
         let name = names(id);
         if mem::len(name) == 0 {
             continue;
         }
-        let stem = send1(&o, base, c"stringByAppendingPathComponent:", string(&o, name));
-        var path = send1(&o, stem, c"stringByAppendingPathExtension:", cstring(&o, c"wav"));
-        if !send1_bool(&o, files, c"fileExistsAtPath:", path) {
-            path = send1(&o, stem, c"stringByAppendingPathExtension:", cstring(&o, c"mp3"));
-            if !send1_bool(&o, files, c"fileExistsAtPath:", path) {
+        var path = asset_path(o, c"audio", name, c"wav");
+        if !send1_bool(o, files, c"fileExistsAtPath:", path) {
+            path = asset_path(o, c"audio", name, c"mp3");
+            if !send1_bool(o, files, c"fileExistsAtPath:", path) {
                 continue;
             }
         }
         for 0..copies() |k| {
-            let sound = send2(&o, send0(&o, class(c"NSSound"), c"alloc"), c"initWithContentsOfFile:byReference:", path, 1);
-            mac.audio.players[id * copies() + k] = sound;
+            let sound = send2(o, send0(o, class(c"NSSound"), c"alloc"), c"initWithContentsOfFile:byReference:", path, 1);
+            audio.players[id * copies() + k] = sound;
         }
     }
-    mac.audio.count = n;
-    pool_pop(pool);
+    audio.count = n;
 }
 
 fn play_sounds(o: &Objc, audio: &var MacAudio, sound: &Sound) -> void {

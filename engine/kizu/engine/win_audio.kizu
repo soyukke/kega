@@ -31,11 +31,7 @@ fn win_copies() -> i64 {
     return 4;
 }
 
-pub fn win_load_sounds(win: &var Win, dir: []u8, names: fn(i64) -> []u8, count: i64) -> void {
-    win_load_audio(&var win.audio, dir, names, count);
-}
-
-fn win_load_audio(audio: &var WinAudio, dir: []u8, names: fn(i64) -> []u8, count: i64) -> void {
+fn win_load_audio(audio: &var WinAudio, names: fn(i64) -> []u8, count: i64) -> void {
     // SAFETY: plain call; a second call on the thread only returns S_FALSE.
     unsafe CoInitializeEx(0, 0);
     var engine = WinOut { value: 0 };
@@ -55,41 +51,14 @@ fn win_load_audio(audio: &var WinAudio, dir: []u8, names: fn(i64) -> []u8, count
         print("win: no audio device");
         return;
     }
-    var exe = [1024]u16{};
-    let exe_view = exe.as_mut_slice();
-    // SAFETY: exe has room for 1024 UTF-16 units.
-    let length = cast<i64>(unsafe GetModuleFileNameW(0, win_mut_address_u16(exe_view), 1024));
-    var cut = 0;
-    for 0..length |k| {
-        if exe[k] == 92 {
-            cut = k + 1;
-        }
-    }
     let n = math::min<i64>(count, 64);
     for 0..n |id| {
         let name = names(id);
         if mem::len(name) == 0 {
             continue;
         }
-        var path = [1024]u16{};
-        var at = 0;
-        for 0..cut |k| {
-            path[k] = exe[k];
-        }
-        at = win_append(&var path, cut, "audio");
-        path[at] = 92;
-        at = at + 1;
-        at = win_append(&var path, at, name);
-        at = win_append(&var path, at, ".wav");
-        var loaded = win_read_file(&path);
-        if loaded.data == 0 {
-            var near = [1024]u16{};
-            var end = win_append(&var near, 0, dir);
-            end = win_append(&var near, end, "/");
-            end = win_append(&var near, end, name);
-            end = win_append(&var near, end, ".wav");
-            loaded = win_read_file(&near);
-        }
+        let path = win_asset_path("audio", name, ".wav");
+        let loaded = win_read_file(&path);
         if loaded.data != 0 {
             win_open_wav(audio, id, loaded.data, loaded.size);
         }

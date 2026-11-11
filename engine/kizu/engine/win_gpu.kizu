@@ -1015,43 +1015,18 @@ fn win_open_model(gpu: &var WinGpu, id: i64, at: usize, length: i64) -> void {
     model_parts(&var gpu.meshes, id, bytes, &skins);
 }
 
-pub fn win_load_models(gpu: &var WinGpu, dir: []u8, names: fn(i64) -> []u8, count: i64) -> void {
+pub fn win_load_models(gpu: &var WinGpu, names: fn(i64) -> []u8, count: i64) -> void {
     var token = WinOut { value: 0 };
     let input = WinGdiplusInput { version: 1, callback: 0, no_thread: 0, no_codecs: 0 };
     // SAFETY: input is a GdiplusStartupInput; the output may be null when the background thread is kept.
     unsafe GdiplusStartup(&var token, &input, 0);
-    var exe = [1024]u16{};
-    let exe_view = exe.as_mut_slice();
-    // SAFETY: exe has room for 1024 UTF-16 units.
-    let length = cast<i64>(unsafe GetModuleFileNameW(0, win_mut_address_u16(exe_view), 1024));
-    var cut = 0;
-    for 0..length |k| {
-        if exe[k] == 92 {
-            cut = k + 1;
-        }
-    }
     for 0..math::min<i64>(count, 256) |id| {
         let name = names(id);
         if mem::len(name) == 0 or gpu.meshes.verts[id] != 0 {
             continue;
         }
-        var path = [1024]u16{};
-        for 0..cut |k| {
-            path[k] = exe[k];
-        }
-        var at = win_append(&var path, cut, "meshes");
-        path[at] = 92;
-        at = win_append(&var path, at + 1, name);
-        win_append(&var path, at, ".mesh");
-        var loaded = win_read_file(&path);
-        if loaded.data == 0 {
-            var near = [1024]u16{};
-            var end = win_append(&var near, 0, dir);
-            end = win_append(&var near, end, "/");
-            end = win_append(&var near, end, name);
-            win_append(&var near, end, ".mesh");
-            loaded = win_read_file(&near);
-        }
+        let path = win_asset_path("meshes", name, ".mesh");
+        let loaded = win_read_file(&path);
         if loaded.data != 0 {
             win_open_model(gpu, id, loaded.data, loaded.size);
             // SAFETY: loaded.data came from VirtualAlloc and the GPU holds its own copies.
