@@ -5,7 +5,7 @@
 tools/record.py の受け取り口を別の thread で立て、ヘッドレスの Chrome で ?record=<名前>#<面>:<操作列> を開く。
 ページ (engine/web/host.js の録画) が 1 コマずつ描いて送り、record.py が mp4 にしたら Chrome を閉じる。
 コマは渡した経過時間だけで決まり、3D はソフトウェアの GL (SwiftShader) で描くので、何度作っても同じ動画になる。
-Chrome の場所は環境変数 CHROME (無ければ macOS の Google Chrome)。
+Chrome の場所は環境変数 CHROME (無ければ macOS の Google Chrome)。待つ上限は環境変数 VIDEO_TIMEOUT (秒。無ければ 600)。
 """
 
 import os
@@ -25,7 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import record  # noqa: E402
 
 CHROME = os.environ.get("CHROME", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
-TIMEOUT = 600
+TIMEOUT = float(os.environ.get("VIDEO_TIMEOUT", "600"))
 
 
 def free_port():
