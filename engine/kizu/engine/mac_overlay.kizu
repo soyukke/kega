@@ -63,6 +63,8 @@ extern "c" fn CGContextAddLineToPoint(context: usize, x: f64, y: f64) -> void
 @link_framework("CoreGraphics")
 extern "c" fn CGContextClosePath(context: usize) -> void
 @link_framework("CoreGraphics")
+extern "c" fn CGContextAddArc(context: usize, x: f64, y: f64, radius: f64, start: f64, end: f64, clockwise: i32) -> void
+@link_framework("CoreGraphics")
 extern "c" fn CGContextAddRect(context: usize, rect: CGRect) -> void
 @link_framework("CoreGraphics")
 extern "c" fn CGContextAddPath(context: usize, path: usize) -> void
@@ -269,6 +271,8 @@ fn paint_area(o: &Objc, canvas: &Canvas, overlay: &Overlay, texts: fn(i64) -> []
                 draw_shade(canvas, overlay, i, w, h);
             } else if kind == 6 {
                 draw_image(canvas, overlay, i, s);
+            } else if kind == 7 {
+                draw_ring(g, overlay, i, s);
             }
             // SAFETY: pairs with the save above.
             unsafe CGContextRestoreGState(g);
@@ -328,6 +332,25 @@ fn draw_rect(canvas: &Canvas, it: &Overlay, i: i64, s: f64) -> void {
         // SAFETY: path came from CGPathCreateWithRoundedRect.
         unsafe CGPathRelease(path);
     }
+}
+
+fn draw_ring(g: usize, it: &Overlay, i: i64, s: f64) -> void {
+    let share = math::min<f64>(cast<f64>(it.a[i]) / 10000.0, 1.0);
+    if share <= 0.0 {
+        return;
+    }
+    let start = -1.5707963267948966 + cast<f64>(it.rot[i]) / 1000.0;
+    // SAFETY: g is a valid context.
+    unsafe CGContextSetLineWidth(g, cast<f64>(it.line[i]) / 10.0 * s);
+    // SAFETY: as above (kCGLineCapButt 0).
+    unsafe CGContextSetLineCap(g, 0);
+    stroke_color(g, it.color[i], cast<f64>(it.alpha[i]) / 1000.0);
+    // SAFETY: as above.
+    unsafe CGContextBeginPath(g);
+    // SAFETY: as above.
+    unsafe CGContextAddArc(g, cast<f64>(it.x[i]) * s, cast<f64>(it.y[i]) * s, cast<f64>(it.w[i]) * s, start, start + 6.283185307179586 * share, 0);
+    // SAFETY: as above.
+    unsafe CGContextStrokePath(g);
 }
 
 fn draw_image(canvas: &Canvas, it: &Overlay, i: i64, s: f64) -> void {

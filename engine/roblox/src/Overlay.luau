@@ -15,6 +15,8 @@ local TEXT = 4
 local SHADE = 5
 -- 絵 (透明つきの PNG) は Roblox では描かない (素材の画像は Roblox に上げて asset id にする必要があるため)。
 local IMAGE = 6
+-- 輪のゲージも Roblox では描かない (GUI に弧を描く物が無いため)。
+local RING = 7
 local FONT = Font.fromEnum(Enum.Font.GothamBlack)
 local MAX_TEXT = 100
 
@@ -280,7 +282,7 @@ function Overlay:show(o, size: Vector2)
 		local key, kind = o.key[i], o.kind[i]
 		seen[key] = true
 		local item = make(self, key, kind, kind == RECT and o.button[i] >= 0)
-		put(item.last, item.object, "Visible", kind ~= IMAGE)
+		put(item.last, item.object, "Visible", kind ~= IMAGE and kind ~= RING)
 		put(item.last, item.object, "ZIndex", i)
 		if kind == RECT then
 			rect(item, o, i, s, step)

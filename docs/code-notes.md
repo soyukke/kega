@@ -336,6 +336,8 @@ key はゲームが付ける番号で、フレームをまたいで同じ物に�
   shade    画面の周りを暗くする (alpha が強さ)。
   image    絵 (透明つきの PNG)。(x, y) 中心、(w, h) 大きさ、rot 回転、text は絵の番号 (Assets の images)、color は掛ける色
            (0xFFFFFF ならそのまま。透明を掛ける前の色に掛ける)、alpha は濃さ。Roblox は描かない。
+  ring     輪のゲージ。(x, y) 中心、w 半径、line 太さ、a は描く割合 (0..10000)。上から時計回りに描き、rot は始めの向き (mrad)。
+           端は切ったまま (丸めない)。Roblox は描かない。
 太さ (line と、line の line2) は画面の単位の 1/10。
 grid はドットの格子 (画面の高さのドットの数。0 なら揃えない)。ドット絵のゲームが付けると、host は回していない四角の縁と
 文字の位置を、その格子 (画面の左上から、縦横同じ大きさのドット) の画素に揃える。並べた四角の間にすき間もにじみも出ない。
@@ -346,8 +348,12 @@ grid はドットの格子 (画面の高さのドットの数。0 なら揃え�
 - `arrow`: 矢印。width は軸の太さ (0 なら頭だけ)、head は頭の長さ、spread は頭の幅。
 - `text`: 文字 (文言の番号 text を name と a で埋める)。size は文字の大きさ。番号を返す。
 - `image`: 絵 (Assets の images の番号 image_id) を中心 x y・大きさ w h に置く。color を掛け (白ならそのまま)、alpha の濃さで重ねる。番号を返すので `set_turn` で回せる。縮めて描いてもぎざぎざにならないよう、host は質の高い縮小で描く (Web は canvas の `imageSmoothingQuality = "high"`、Mac は CoreGraphics の高い補間、Windows は GDI+ の HighQualityBicubic)。色は Web と Mac は絵の画素に掛けた絵を作って (Web は色ごとに 1 度作って使い回す)、Windows は ColorMatrix で掛ける。縁は透明を掛けた色のまま重ねるので黒くにじまない。Roblox の host は描かない (絵を Roblox に上げて asset id にする仕組みが無いため)。
+- `ring`: 輪のゲージ (中心・半径・割合 0..1・太さ・色・濃さ)。host は弧で描く (Web は canvas の arc、Mac は CGContextAddArc、Windows は GdipAddPathArc)。
+- `allow_overlap`: 重なってよい印 (3D の物に付いて動く字・飛び出す演出の字・絵の上に重ねる数字など)。verify の layout の段がこの物を重なりの検査から外す (画面の外へ出たかは外さない。3D の物に付く字は、その物が画面の外にある時はゲームが描かない)。描き方は変わらない。
+- 部品 (`ui.kizu`。engine の命令だけで組み、色・字・絵はゲームが渡す): `gauge` は下地の輪 (割合 1)・割合の輪・まん中の数字 (key・key+1・key+2。字の大きさは輪の内側の 0.42、入る幅は 0.82) を置いて数字の番号を返す。`column(x, top, gap)`・`row(left, y, gap)` が `Stack` を作り、`next(&var stack, 大きさ)` が次の物のまん中 (縦なら y、横なら x) を返して、大きさとすき間の分だけ進める (`stack.at` が今の端)。`icon_text` は絵 (高さ size の正方形) の右に数字 (左揃え、大きさ size の 0.8) を置いて数字の番号を返す。部品を別の module (`ui::`) にしないのは、kizu に相対 import が無く、engine の外の module からは `<ゲームの名前>::engine` と書くしかないため。
+- `layout_report` (`layout.kizu`): 画面に重ねる物のうち、字と絵 (濃さが 0 でなく、回していない物) の箱を出し、画面の外へ出た物と、字と字・字と絵の重なり (縦横とも 2 単位より深い物。`allow_overlap` の物は外す) を 1 行ずつ出して数を返す。字の幅は見積もり (ASCII 0.6・空白 0.3・3 byte 以上の UTF-8 の字 1.0 を字の大きさに掛け、入る幅で縮む)、高さは字の大きさの 0.9 (1 行増えるごとに 1.1)。絵は大きさのまま。ゲームの headless の `layout <入力列> <tick> <横の幅>` (desktop の `layout`。hello が見本) が使い、verify の layout の段 (`tools/layout.py`) が状態ごとの初めの画面とタイトルで流す。横の幅はゲームの `verify.json` の `"layout": {"aspects": [...]}` (無ければ 1778)。
 - 字の縦の位置: Web・Mac・Windows とも y を数字と大文字の高さのまん中にする。書体の cap height は、Web は canvas で "H" の高さを書体ごとに 1 度測り、Mac は CoreText の `CTFontGetCapHeight`、Windows は GDI+ で "H" の輪郭の上の端を書体ごとに 1 度測る。枠や輪のまん中と同じ y に置けば、数字は見た目のまん中に来る。Roblox は TextLabel の行の箱のまん中に置く (書体の寸法を読めないため)。
-- `text_card` (`card.kizu`): 字の置き方を確かめる絵。暗い地に灰色の箱を 4 つ (字の大きさ 28・44・70・110) 並べ、箱のまん中に白い "80" (文言の番号 0 を `text_card_text` の "{0}" で埋める) を置く。ゲームの headless の `card <出力.png>` (desktop の `card`。hello が見本) と Web の `engine/web/card.html` (同じ並びを JS で組む。ゲームの main.js・three.js・模型・音は読まず、wasm からは書体 (`font` export) だけを聞く。wasm を大きくせず、ゲームの読み込みに左右されないため) がゲームの書体で描き、verify の text の段 (`tools/text_card.py`) が数字の縦のまん中と箱のまん中の差を測る (字の大きさの 0.05 か 1 画素まで)。ゲームが `text_card` を使っていなければ飛ばし (Web も一緒に)、Chrome が無ければ Web を飛ばす。card.html は結果を title に書き (`card ok` か `card error: ...`)、`card ok` にならなければ「絵まで届かなかった」で落とす。
+- `text_card` (`card.kizu`): 字の置き方を確かめる絵。暗い地に灰色の箱を 4 つ (字の大きさ 28・44・70・110) 並べ、箱のまん中に白い "80" (文言の番号 0 を `text_card_text` の "{0}" で埋める) を置き、上の段に輪のゲージ (`gauge`、半径 30・50・80、まん中に "80") を 3 つ置く。ゲームの headless の `card <出力.png>` (desktop の `card`。hello が見本) と Web の `engine/web/card.html` (同じ並びを JS で組む。ゲームの main.js・three.js・模型・音は読まず、wasm からは書体 (`font` export) だけを聞く。wasm を大きくせず、ゲームの読み込みに左右されないため) がゲームの書体で描き、verify の text の段 (`tools/text_card.py`) が数字の縦のまん中と箱 (輪) のまん中の差を測る (字の大きさの 0.05 か 1 画素まで)。ゲームが `text_card` を使っていなければ飛ばし (Web も一緒に)、Chrome が無ければ Web を飛ばす。card.html は結果を title に書き (`card ok` か `card error: ...`)、`card ok` にならなければ「絵まで届かなかった」で落とす。
 - `set_args`: 文字の埋める値。
 - `set_stroke`: 縁取り (太さは画面の単位)。
 - `set_turn`: 回転 (rad)。

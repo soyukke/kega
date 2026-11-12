@@ -16,7 +16,8 @@ root から呼ばれる関数だけを変換し、root を名前で引けるテ�
 match・論理演算から来る形 (分岐は直後支配点で合流し、ループの出口は 1 つ) だけを扱い、それ以外は止まる。
 
 Luau の local は 1 関数 200 個までなので、一度しか使わない計算は使う所に埋め込み、残りの値は
-生きている範囲が重ならなければ同じ変数を使い回す。
+生きている範囲が重ならなければ同じ変数を使い回す。メモリを読む計算 (読み出しと、それを埋め込んだ計算) は、
+使う所までの間に書き換えや呼び出しがあれば埋め込まない (書き換えの後の値を読んでしまうため)。
 """
 
 import argparse
@@ -525,6 +526,9 @@ class FunctionWriter:
     def choose_inline(self):
         """一度しか使わない計算を使う所に埋め込む (local を減らすため)。"""
         self.inline = set()
+        # 埋め込んだ式のうち、中でメモリを読む物 (読み出しそのものか、それを埋め込んだ計算)。使う所までの間に書き換えがあると、
+        # 埋め込むと書き換えの後の値を読んでしまう (let m = s.at + 1; s.at = 0; return m が s.at = 0 の後で読んでいた)。
+        reading = set()
         for b in self.fn.blocks:
             for k, i in enumerate(b.instrs):
                 v = i.dest
@@ -539,12 +543,17 @@ class FunctionWriter:
                 if self.phi_uses[v] or len(uses) != 1 or uses[0][0] != b.label:
                     continue
                 use_index = uses[0][1]
+                between = b.instrs[k + 1:use_index]
                 if self.is_pure(i):
+                    if any(w in reading for w in self.operand_values(i)):
+                        if any(self.has_effect(x) for x in between):
+                            continue
+                        reading.add(v)
                     self.inline.add(v)
                 elif self.is_read(i) and not self.types.is_aggregate(i.dtype):
-                    between = b.instrs[k + 1:use_index]
                     if not any(self.has_effect(x) for x in between):
                         self.inline.add(v)
+                        reading.add(v)
         # 数への参照 (field.addr / buffer.addr) は式のまま使う。
         for v, (_, _, i) in self.defs.items():
             if i.op.startswith(("field.addr.", "buffer.addr")) and not self.types.is_aggregate(i.dtype):

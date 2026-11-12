@@ -2,8 +2,8 @@
 
   python3 tools/text_card.py <ゲーム> <headless>
 
-text_card は暗い地に灰色の箱を 4 つ並べ、それぞれのまん中 (同じ y) に白い数字を置く。ここでは画素から箱と数字の縦の範囲を
-探し、数字のまん中と箱のまん中の差が字の大きさ (箱の高さ / 1.8) の TOLERANCE 倍 (小さい字では 1 画素) を超えたら落とす。
+text_card は暗い地に灰色の箱を 4 つ並べ、それぞれのまん中 (同じ y) に白い数字を置く。上の段には輪のゲージ (engine::gauge) を 3 つ置く。ここでは画素から箱 (輪) と数字の縦の範囲を
+探し、数字のまん中と箱 (輪) のまん中の差が字の大きさ (箱の高さ / 1.8) の TOLERANCE 倍 (小さい字では 1 画素) を超えたら落とす。
 host は headless の card (Mac か Windows の shot) と、Chrome があれば Web (engine/web/card.html。ゲームの main.js・three.js・模型は読まず、
 wasm から書体だけを聞いて overlay.js で描く) を見る。
 ゲームが text_card を使っていなければ飛ばす。Chrome の場所は環境変数 CHROME (無ければ macOS の Google Chrome)。
@@ -77,7 +77,8 @@ def measure(rows):
     height = len(rows)
     width = len(rows[0])
     near = lambda c: all(abs(c[k] - BOX[k]) <= 12 for k in range(3))
-    columns = [any(near(rows[y][x]) for y in range(0, height, 2)) for x in range(width)]
+    split = int(height * 0.35)
+    columns = [any(near(rows[y][x]) for y in range(split, height, 2)) for x in range(width)]
     runs = []
     x = 0
     while x < width:
@@ -91,7 +92,7 @@ def measure(rows):
     found = []
     for left, right in runs:
         middle = (left + right) // 2
-        box_rows = [y for y in range(height) if near(rows[y][left + 2]) or near(rows[y][right - 3])]
+        box_rows = [y for y in range(split, height) if near(rows[y][left + 2]) or near(rows[y][right - 3])]
         if not box_rows:
             continue
         top, bottom = min(box_rows), max(box_rows)
@@ -104,12 +105,54 @@ def measure(rows):
     return found
 
 
+def ring_pixel(c):
+    r, g, b = c
+    return (b > 180 and r < 120 and g < 170) or (r > 200 and 120 < g < 220 and b < 110)
+
+
+def measure_rings(rows):
+    height = len(rows)
+    width = len(rows[0])
+    split = int(height * 0.35)
+    columns = [any(ring_pixel(rows[y][x]) for y in range(0, split)) for x in range(width)]
+    found = []
+    x = 0
+    while x < width:
+        if not columns[x]:
+            x += 1
+            continue
+        left = x
+        while x < width and columns[x]:
+            x += 1
+        right = x
+        if right - left < 8:
+            continue
+        ring_rows = [y for y in range(split) if any(ring_pixel(rows[y][k]) for k in range(left, right))]
+        top, bottom = min(ring_rows), max(ring_rows)
+        ink = [
+            y for y in range(top, bottom + 1)
+            if any(min(rows[y][k]) > 200 for k in range(left, right))
+        ]
+        if not ink:
+            continue
+        size = (bottom - top + 1) / 2.3 * 0.714
+        offset = ((min(ink) + max(ink)) / 2 - (top + bottom) / 2) / size
+        found.append((round(size), offset, (left + right) // 2))
+    return found
+
+
 def judge(host, path):
-    found = measure(read_png(path))
-    if len(found) != 4:
-        print(f"text: {host} の絵から箱を 4 つ読めない ({len(found)} 個。{path})")
+    rows = read_png(path)
+    found = measure(rows)
+    rings = measure_rings(rows)
+    if len(found) != 4 or len(rings) != 3:
+        print(f"text: {host} の絵から箱を 4 つ・輪を 3 つ読めない (箱 {len(found)}・輪 {len(rings)}。{path})")
         return False
     ok = True
+    for size, offset, _ in rings:
+        good = abs(offset) * size <= max(TOLERANCE * size, 1.0)
+        ok = ok and good
+        print(f"text: {host} 輪のまん中の字 {size}px: 数字のまん中は輪のまん中から {offset:+.3f} {'ok' if good else 'ずれ'}")
     for size, offset, _ in found:
         good = abs(offset) * size <= max(TOLERANCE * size, 1.0)
         mark = "ok" if good else "ずれ"
