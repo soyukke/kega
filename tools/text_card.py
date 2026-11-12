@@ -1,0 +1,192 @@
+"""字の置き方を確かめる絵 (engine の text_card) を撮って、数字が箱の縦のまん中にあるかを測る。
+
+  python3 tools/text_card.py <ゲーム> <headless>
+
+text_card は暗い地に灰色の箱を 4 つ並べ、それぞれのまん中 (同じ y) に白い数字を置く。ここでは画素から箱と数字の縦の範囲を
+探し、数字のまん中と箱のまん中の差が字の大きさ (箱の高さ / 1.8) の TOLERANCE 倍 (小さい字では 1 画素) を超えたら落とす。
+host は headless の card (Mac か Windows の shot) と、Chrome があれば Web (engine/web/card.html。ゲームの main.js・three.js・模型は読まず、
+wasm から書体だけを聞いて overlay.js で描く) を見る。
+ゲームが text_card を使っていなければ飛ばす。Chrome の場所は環境変数 CHROME (無ければ macOS の Google Chrome)。
+"""
+
+import functools
+import http.server
+import os
+import re
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import zlib
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from games import game_dir, named  # noqa: E402
+
+TOLERANCE = 0.05
+BOX = (96, 96, 96)
+CHROME = os.environ.get("CHROME", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
+
+
+def read_png(path):
+    data = Path(path).read_bytes()
+    at = 8
+    chunks = []
+    width = height = kind = 0
+    while at < len(data):
+        length, name = struct.unpack(">I4s", data[at : at + 8])
+        body = data[at + 8 : at + 8 + length]
+        if name == b"IHDR":
+            width, height, depth, kind, _, _, interlace = struct.unpack(">IIBBBBB", body)
+            if depth != 8 or kind not in (2, 6) or interlace != 0:
+                raise SystemExit(f"{path}: 8 bit の RGB か RGBA の PNG だけを読む")
+        elif name == b"IDAT":
+            chunks.append(body)
+        at += 12 + length
+    raw = zlib.decompress(b"".join(chunks))
+    step = 4 if kind == 6 else 3
+    row = width * step
+    rows = []
+    previous = bytearray(row)
+    at = 0
+    for _ in range(height):
+        method = raw[at]
+        line = bytearray(raw[at + 1 : at + 1 + row])
+        at += 1 + row
+        for i in range(row):
+            left = line[i - step] if i >= step else 0
+            up = previous[i]
+            corner = previous[i - step] if i >= step else 0
+            if method == 1:
+                line[i] = (line[i] + left) & 255
+            elif method == 2:
+                line[i] = (line[i] + up) & 255
+            elif method == 3:
+                line[i] = (line[i] + (left + up) // 2) & 255
+            elif method == 4:
+                p = left + up - corner
+                pa, pb, pc = abs(p - left), abs(p - up), abs(p - corner)
+                line[i] = (line[i] + (left if pa <= pb and pa <= pc else up if pb <= pc else corner)) & 255
+        rows.append([tuple(line[x * step : x * step + 3]) for x in range(width)])
+        previous = line
+    return rows
+
+
+def measure(rows):
+    height = len(rows)
+    width = len(rows[0])
+    near = lambda c: all(abs(c[k] - BOX[k]) <= 12 for k in range(3))
+    columns = [any(near(rows[y][x]) for y in range(0, height, 2)) for x in range(width)]
+    runs = []
+    x = 0
+    while x < width:
+        if columns[x]:
+            start = x
+            while x < width and columns[x]:
+                x += 1
+            if x - start >= 8:
+                runs.append((start, x))
+        x += 1
+    found = []
+    for left, right in runs:
+        middle = (left + right) // 2
+        box_rows = [y for y in range(height) if near(rows[y][left + 2]) or near(rows[y][right - 3])]
+        if not box_rows:
+            continue
+        top, bottom = min(box_rows), max(box_rows)
+        ink = [y for y in range(top, bottom + 1) if any(sum(rows[y][x]) > 3 * 176 for x in range(left, right))]
+        if not ink:
+            continue
+        size = (bottom - top + 1) / 1.8
+        offset = ((min(ink) + max(ink)) / 2 - (top + bottom) / 2) / size
+        found.append((round(size), offset, middle))
+    return found
+
+
+def judge(host, path):
+    found = measure(read_png(path))
+    if len(found) != 4:
+        print(f"text: {host} の絵から箱を 4 つ読めない ({len(found)} 個。{path})")
+        return False
+    ok = True
+    for size, offset, _ in found:
+        good = abs(offset) * size <= max(TOLERANCE * size, 1.0)
+        mark = "ok" if good else "ずれ"
+        ok = ok and good
+        print(f"text: {host} 字の大きさ {size}px: 数字のまん中は箱のまん中から {offset:+.3f} (字の大きさを 1 として) {mark}")
+    return ok
+
+
+class Quiet(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+
+def chrome(url, *extra):
+    with tempfile.TemporaryDirectory() as profile:
+        return subprocess.run(
+            [CHROME, "--headless=new", "--window-size=1280,720", "--hide-scrollbars", "--no-first-run",
+             f"--user-data-dir={profile}", "--virtual-time-budget=20000", *extra, url],
+            capture_output=True, text=True, timeout=180,
+        )
+
+
+def web_shot(web, out):
+    handler = functools.partial(Quiet, directory=str(web))
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{server.server_address[1]}/engine/card.html"
+    try:
+        found = re.search(r"<title>(.*?)</title>", chrome(url, "--dump-dom").stdout, re.S)
+        title = found.group(1) if found else "(頁が開けない)"
+        if title != "card ok":
+            print(f"text: Web の card.html が絵まで届かなかった: {title}")
+            return False
+        chrome(url, f"--screenshot={out}")
+    finally:
+        server.shutdown()
+    if not Path(out).exists():
+        print("text: Web の絵が撮れなかった")
+        return False
+    return True
+
+
+def main():
+    if len(sys.argv) != 3:
+        raise SystemExit(__doc__)
+    game = named(sys.argv[1])
+    headless = sys.argv[2]
+    root = game_dir(game)
+    if not any("text_card" in f.read_text(encoding="utf-8") for f in (root / "src").rglob("*.kizu")):
+        print("text: ゲームが engine::text_card を使っていないので飛ばす (hello が見本)")
+        return
+    out = Path(f"{headless}-card")
+    out.mkdir(parents=True, exist_ok=True)
+    ok = True
+    native = out / "native.png"
+    native.unlink(missing_ok=True)
+    subprocess.run([headless, "card", str(native)], capture_output=True)
+    if native.exists():
+        ok = judge("native", native) and ok
+    else:
+        print(f"text: headless の card が絵を書かなかった ({headless} card {native})")
+        ok = False
+    web = root / "web"
+    if not (web / "dist" / "app.wasm").exists() or not (web / "engine" / "card.html").exists():
+        print("text: Web は build されていないので飛ばす")
+    elif not Path(CHROME).exists():
+        print("text: Chrome が無いので Web は飛ばす (CHROME=<Chrome の場所>)")
+    else:
+        shot = out / "web.png"
+        shot.unlink(missing_ok=True)
+        if web_shot(web, shot):
+            ok = judge("web", shot) and ok
+        else:
+            ok = False
+    if not ok:
+        raise SystemExit(f"text: 落ちた (理由は上の行。絵は {out})。y は数字と大文字の高さのまん中に来るはず")
+
+
+if __name__ == "__main__":
+    main()
