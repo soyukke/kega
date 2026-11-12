@@ -4,13 +4,15 @@
 
 text_card は暗い地に灰色の箱を 4 つ並べ、それぞれのまん中 (同じ y) に白い数字を置く。ここでは画素から箱と数字の縦の範囲を
 探し、数字のまん中と箱のまん中の差が字の大きさ (箱の高さ / 1.8) の TOLERANCE 倍 (小さい字では 1 画素) を超えたら落とす。
-host は headless の card (Mac か Windows の shot) と、Chrome があれば Web (ページの ?card) を見る。
+host は headless の card (Mac か Windows の shot) と、Chrome があれば Web (engine/web/card.html。ゲームの main.js・three.js・模型は読まず、
+wasm から書体だけを聞いて overlay.js で描く) を見る。
 ゲームが text_card を使っていなければ飛ばす。Chrome の場所は環境変数 CHROME (無ければ macOS の Google Chrome)。
 """
 
 import functools
 import http.server
 import os
+import re
 import struct
 import subprocess
 import sys
@@ -121,21 +123,33 @@ class Quiet(http.server.SimpleHTTPRequestHandler):
         pass
 
 
+def chrome(url, *extra):
+    with tempfile.TemporaryDirectory() as profile:
+        return subprocess.run(
+            [CHROME, "--headless=new", "--window-size=1280,720", "--hide-scrollbars", "--no-first-run",
+             f"--user-data-dir={profile}", "--virtual-time-budget=20000", *extra, url],
+            capture_output=True, text=True, timeout=180,
+        )
+
+
 def web_shot(web, out):
     handler = functools.partial(Quiet, directory=str(web))
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{server.server_address[1]}/engine/card.html"
     try:
-        with tempfile.TemporaryDirectory() as profile:
-            subprocess.run(
-                [CHROME, "--headless=new", "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--window-size=1280,720",
-                 "--hide-scrollbars", "--no-first-run", f"--user-data-dir={profile}", "--virtual-time-budget=8000",
-                 f"--screenshot={out}", f"http://127.0.0.1:{server.server_address[1]}/?card"],
-                capture_output=True, timeout=120,
-            )
+        found = re.search(r"<title>(.*?)</title>", chrome(url, "--dump-dom").stdout, re.S)
+        title = found.group(1) if found else "(頁が開けない)"
+        if title != "card ok":
+            print(f"text: Web の card.html が絵まで届かなかった: {title}")
+            return False
+        chrome(url, f"--screenshot={out}")
     finally:
         server.shutdown()
-    return Path(out).exists()
+    if not Path(out).exists():
+        print("text: Web の絵が撮れなかった")
+        return False
+    return True
 
 
 def main():
@@ -159,7 +173,7 @@ def main():
         print(f"text: headless の card が絵を書かなかった ({headless} card {native})")
         ok = False
     web = root / "web"
-    if not (web / "dist" / "app.wasm").exists():
+    if not (web / "dist" / "app.wasm").exists() or not (web / "engine" / "card.html").exists():
         print("text: Web は build されていないので飛ばす")
     elif not Path(CHROME).exists():
         print("text: Chrome が無いので Web は飛ばす (CHROME=<Chrome の場所>)")
@@ -169,10 +183,9 @@ def main():
         if web_shot(web, shot):
             ok = judge("web", shot) and ok
         else:
-            print("text: Web の絵が撮れなかった")
             ok = False
     if not ok:
-        raise SystemExit(f"text: 字の縦の位置が箱のまん中からずれている (絵は {out})。y は数字と大文字の高さのまん中")
+        raise SystemExit(f"text: 落ちた (理由は上の行。絵は {out})。y は数字と大文字の高さのまん中に来るはず")
 
 
 if __name__ == "__main__":
