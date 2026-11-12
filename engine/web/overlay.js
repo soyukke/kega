@@ -6,6 +6,7 @@ const LINE = 2;
 const ARROW = 3;
 const TEXT = 4;
 const SHADE = 5;
+const IMAGE = 6;
 // 既定の書体 (ゲームは kizu の GameFont で同梱の書体に替えられる。host.js)。
 export const DEFAULT_FONT = { family: "'Hiragino Sans', 'Hiragino Kaku Gothic ProN', system-ui, sans-serif", weight: 900 };
 
@@ -36,6 +37,7 @@ export function drawOverlay(g, width, height, items, byId, style = {}) {
     else if (it.kind === ARROW) arrow(g, it, s);
     else if (it.kind === TEXT) text(g, it, s, byId, font, grid);
     else if (it.kind === SHADE) shade(g, it, width, height);
+    else if (it.kind === IMAGE) image(g, it, s, style.images ?? []);
     g.restore();
   }
 }
@@ -173,4 +175,41 @@ function shade(g, it, width, height) {
   vignette.addColorStop(1, `rgba(0,0,0,${it.alpha / 1000})`);
   g.fillStyle = vignette;
   g.fillRect(0, 0, width, height);
+}
+
+// 絵 (透明つきの PNG) を中心 x y・大きさ w h に置く。色 (白ならそのまま) を掛け、濃さ alpha で重ねる。
+function image(g, it, s, images) {
+  const source = images[it.text];
+  if (!source) return;
+  g.translate(it.x * s, it.y * s);
+  if (it.rot) g.rotate(it.rot / 1000);
+  g.globalAlpha = it.alpha / 1000;
+  g.imageSmoothingEnabled = true;
+  g.imageSmoothingQuality = "high";
+  const w = it.w * s;
+  const h = it.h * s;
+  g.drawImage(tinted(source, it.color), -w / 2, -h / 2, w, h);
+}
+
+// 色を掛けた絵 (色ごとに 1 度だけ作る)。色は透明を掛ける前の値に掛ける (縁が黒くにじまない)。
+const tints = new WeakMap();
+function tinted(source, color) {
+  if (color === 0xffffff) return source;
+  let byColor = tints.get(source);
+  if (!byColor) tints.set(source, (byColor = new Map()));
+  let canvas = byColor.get(color);
+  if (canvas) return canvas;
+  canvas = document.createElement("canvas");
+  canvas.width = source.naturalWidth;
+  canvas.height = source.naturalHeight;
+  const g = canvas.getContext("2d", { willReadFrequently: true });
+  g.drawImage(source, 0, 0);
+  const data = g.getImageData(0, 0, canvas.width, canvas.height);
+  const m = [(color >>> 16) & 255, (color >>> 8) & 255, color & 255];
+  for (let k = 0; k < data.data.length; k += 4) {
+    for (let c = 0; c < 3; c += 1) data.data[k + c] = Math.round((data.data[k + c] * m[c]) / 255);
+  }
+  g.putImageData(data, 0, 0);
+  byColor.set(color, canvas);
+  return canvas;
 }

@@ -320,7 +320,7 @@ arm64 (AAPCS64) では、double 2〜4 個の構造体 (NSPoint・NSSize・NSRect
 -  次の説明
 
 ```text
-画面に重ねる 2D の描画コマンド列 (文字・四角・線・矢印・周りの暗がり)。host は出した順に重ねて描く
+画面に重ねる 2D の描画コマンド列 (文字・四角・線・矢印・周りの暗がり・絵)。host は出した順に重ねて描く
 (Web は canvas、Roblox は ScreenGui の Frame と TextLabel)。座標は input.kizu の画面の座標 (高さ 1000)。
 key はゲームが付ける番号で、フレームをまたいで同じ物には同じ番号を付ける (Roblox は key ごとに GUI を使い回し、
 変わった値だけ書き換える)。色は 0xRRGGBB、alpha は 0..1000。
@@ -333,6 +333,8 @@ key はゲームが付ける番号で、フレームをまたいで同じ物に�
            (はみ出すなら小さくする。0 なら制限なし)、rot は回転、line と stroke は縁取りの太さと色。
            文言は text (文言の番号) を name (別の文言の番号、無ければ -1) と a b c (数) で埋める ({name} {0} {1} {2})。
   shade    画面の周りを暗くする (alpha が強さ)。
+  image    絵 (透明つきの PNG)。(x, y) 中心、(w, h) 大きさ、rot 回転、text は絵の番号 (Assets の images)、color は掛ける色
+           (0xFFFFFF ならそのまま。透明を掛ける前の色に掛ける)、alpha は濃さ。Roblox は描かない。
 太さ (line と、line の line2) は画面の単位の 1/10。
 grid はドットの格子 (画面の高さのドットの数。0 なら揃えない)。ドット絵のゲームが付けると、host は回していない四角の縁と
 文字の位置を、その格子 (画面の左上から、縦横同じ大きさのドット) の画素に揃える。並べた四角の間にすき間もにじみも出ない。
@@ -342,6 +344,7 @@ grid はドットの格子 (画面の高さのドットの数。0 なら揃え�
 - `rect`: 四角 (中心と大きさ)。番号を返すので、回転・縁・丸み・グラデーションは set_* で足す。
 - `arrow`: 矢印。width は軸の太さ (0 なら頭だけ)、head は頭の長さ、spread は頭の幅。
 - `text`: 文字 (文言の番号 text を name と a で埋める)。size は文字の大きさ。番号を返す。
+- `image`: 絵 (Assets の images の番号 image_id) を中心 x y・大きさ w h に置く。color を掛け (白ならそのまま)、alpha の濃さで重ねる。番号を返すので `set_turn` で回せる。縮めて描いてもぎざぎざにならないよう、host は質の高い縮小で描く (Web は canvas の `imageSmoothingQuality = "high"`、Mac は CoreGraphics の高い補間、Windows は GDI+ の HighQualityBicubic)。色は Web と Mac は絵の画素に掛けた絵を作って (Web は色ごとに 1 度作って使い回す)、Windows は ColorMatrix で掛ける。縁は透明を掛けた色のまま重ねるので黒くにじまない。Roblox の host は描かない (絵を Roblox に上げて asset id にする仕組みが無いため)。
 - `set_args`: 文字の埋める値。
 - `set_stroke`: 縁取り (太さは画面の単位)。
 - `set_turn`: 回転 (rad)。
@@ -351,7 +354,7 @@ grid はドットの格子 (画面の高さのドットの数。0 なら揃え�
 - `set_button`: 押せる物にする (押されると host が event_button でこの番号を返す)。
 - ドットの格子は使う時だけ混ぜる (使わないゲームの指紋を変えない)。
 - `GameFont`: ゲームが同梱する書体。ゲームは `game::font()` に 1 か所で書き、desktop は `Assets` で、Web は browser の `font` export (`emit_font`) で渡す。file は素材の根の fonts から読む (Web はページの隣の fonts/ を FontFace で)。mac_name は PostScript 名、family は書体の名前 (Windows と Web で使う)。読めなければ host は止まる (既定の書体へ落とさない)。
-- `Assets` (`assets.kizu`): ゲームの素材の表 (書体・効果音の表・メッシュの表)。素材の場所は書かず、host が素材の根で決める: .app は Contents/Resources、Windows は exe の隣、headless (build/<名前>) は build/<名前>-assets (native の build が fonts・audio を <ゲーム>/web から、meshes を build/<名前>-meshes から symlink で張る)。中は fonts/<file>・audio/<名前>.wav (Mac は .mp3 も)・meshes/<名前>.mesh。`mac_use_assets`・`win_use_assets` が確かめてから読み、`mac_check_assets`・`win_check_assets` は在るかとメッシュの頭 8 byte だけを確かめて、無い物を全部出す (headless の `assets` と verify の assets の段)。BGM (songs) は対象にしない。
+- `Assets` (`assets.kizu`): ゲームの素材の表 (書体・効果音の表・メッシュの表・画面に重ねる絵の表)。素材の場所は書かず、host が素材の根で決める: .app は Contents/Resources、Windows は exe の隣、headless (build/<名前>) は build/<名前>-assets (native の build が fonts・audio・images を <ゲーム>/web から、meshes を build/<名前>-meshes から symlink で張る)。中は fonts/<file>・audio/<名前>.wav (Mac は .mp3 も)・meshes/<名前>.mesh・images/<file> (絵の表の名前はファイルの名前そのまま。例 `star.png`。番号は `max_images()` = 64 まで)。Web は browser の binding の `images` export が `emit_images(名前の関数, 数)` で同じ表を渡し、host がページの隣の images/ から始める前に全部読む (読めなければ止まる)。`mac_use_assets`・`win_use_assets` が確かめてから読み、`mac_check_assets`・`win_check_assets` は在るかとメッシュの頭 8 byte だけを確かめて、無い物を全部出す (headless の `assets` と verify の assets の段)。BGM (songs) は対象にしない。
 - `system_font`: 同梱の書体を使わない (host の既定の書体で描く)。
 
 ## engine/kizu/engine/scene.kizu

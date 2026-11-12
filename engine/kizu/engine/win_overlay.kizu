@@ -112,6 +112,20 @@ extern "c" fn GdipGetStringFormatFlags(format: usize, flags: &var WinOut) -> i32
 extern "c" fn GdipSetStringFormatFlags(format: usize, flags: i32) -> i32
 @link_library("gdiplus")
 extern "c" fn GdipMeasureString(graphics: usize, text: usize, length: i32, font: usize, layout: usize, format: usize, bounds: usize, fitted: usize, lines: usize) -> i32
+@link_library("gdiplus")
+extern "c" fn GdipCreateBitmapFromFile(path: usize, bitmap: &var WinOut) -> i32
+@link_library("gdiplus")
+extern "c" fn GdipSetInterpolationMode(graphics: usize, mode: i32) -> i32
+@link_library("gdiplus")
+extern "c" fn GdipCreateImageAttributes(attributes: &var WinOut) -> i32
+@link_library("gdiplus")
+extern "c" fn GdipSetImageAttributesColorMatrix(attributes: usize, kind: i32, enable: i32, matrix: usize, gray: usize, flags: i32) -> i32
+@link_library("gdiplus")
+extern "c" fn GdipSetImageAttributesWrapMode(attributes: usize, wrap: i32, color: u32, clamp: i32) -> i32
+@link_library("gdiplus")
+extern "c" fn GdipDisposeImageAttributes(attributes: usize) -> i32
+@link_library("gdiplus")
+extern "c" fn GdipDrawImageRectRect(graphics: usize, image: usize, x: f32, y: f32, width: f32, height: f32, sx: f32, sy: f32, swidth: f32, sheight: f32, unit: i32, attributes: usize, callback: usize, data: usize) -> i32
 pub extern "c" struct WinOut {
     value: usize,
 }
@@ -129,6 +143,7 @@ pub struct WinCanvas {
     embolden: f64,
     // WHY: 周りの暗がり (shade) を描いておいた絵。円の色の並びを毎フレーム塗ると遅いので、大きさと濃さが同じ間は使い回す。
     shade: WinShade,
+    images: [64]usize,
 }
 
 struct WinShade {
@@ -177,7 +192,7 @@ pub fn new_win_canvas() -> WinCanvas {
     if em.value % 65536 > 0 {
         share = cast<f64>(ascent.value % 65536) / cast<f64>(em.value % 65536);
     }
-    return WinCanvas { pixels: 0, width: 0, height: 0, bitmap: 0, graphics: 0, family: family.value, format: format.value, ascent: share, middle: 0.38, style: win_bold(), embolden: 0.06, shade: WinShade { pixels: 0, bitmap: 0, graphics: 0, width: 0, height: 0, alpha: -1 } };
+    return WinCanvas { pixels: 0, width: 0, height: 0, bitmap: 0, graphics: 0, family: family.value, format: format.value, ascent: share, middle: 0.38, style: win_bold(), embolden: 0.06, shade: WinShade { pixels: 0, bitmap: 0, graphics: 0, width: 0, height: 0, alpha: -1 }, images: [64]usize{} };
 }
 
 pub fn win_canvas_font(canvas: &var WinCanvas, font: &GameFont) -> void {
@@ -219,6 +234,22 @@ pub fn win_canvas_font(canvas: &var WinCanvas, font: &GameFont) -> void {
     canvas.family = family.value;
     canvas.style = 0;
     canvas.embolden = 0.0;
+}
+
+pub fn win_canvas_images(canvas: &var WinCanvas, assets: &Assets) -> void {
+    let image_name = assets.images;
+    for 0..math::min<i64>(assets.image_count, max_images()) |id| {
+        let name = image_name(id);
+        if mem::len(name) == 0 or canvas.images[id] != 0 {
+            continue;
+        }
+        let path = win_asset_path("images", name, "");
+        let path_view = path.as_slice();
+        var bitmap = WinOut { value: 0 };
+        // SAFETY: the path is NUL-terminated UTF-16 that outlives the call.
+        unsafe GdipCreateBitmapFromFile(win_address_u16(path_view), &var bitmap);
+        canvas.images[id] = bitmap.value;
+    }
 }
 
 fn win_family(name: []u8) -> WinOut {
@@ -380,6 +411,8 @@ pub fn win_paint_overlay(canvas: &var WinCanvas, overlay: &Overlay, texts: fn(i6
                 win_fit_shade(canvas, overlay.alpha[i]);
                 // SAFETY: g and the shade's bitmap are valid; the bitmap is as large as the canvas.
                 unsafe GdipDrawImageRectI(g, canvas.shade.bitmap, 0, 0, cast<i32>(canvas.width), cast<i32>(canvas.height));
+            } else if kind == 6 {
+                win_draw_image(g, canvas, overlay, i, s);
             }
             // SAFETY: pairs with the save above.
             unsafe GdipRestoreGraphics(g, state.value);
@@ -387,6 +420,47 @@ pub fn win_paint_overlay(canvas: &var WinCanvas, overlay: &Overlay, texts: fn(i6
     }
     // SAFETY: g is valid.
     unsafe GdipFlush(g, 1);
+}
+
+fn win_draw_image(g: usize, canvas: &WinCanvas, it: &Overlay, i: i64, s: f64) -> void {
+    let id = cast<i64>(it.text[i]);
+    if id < 0 or id >= max_images() or canvas.images[id] == 0 {
+        return;
+    }
+    let image = canvas.images[id];
+    var width = WinOut { value: 0 };
+    var height = WinOut { value: 0 };
+    // SAFETY: image is a valid GDI+ image; the outputs live for the calls.
+    unsafe GdipGetImageWidth(image, &var width);
+    // SAFETY: as above.
+    unsafe GdipGetImageHeight(image, &var height);
+    var attributes = WinOut { value: 0 };
+    // SAFETY: attributes receives a new object, disposed below.
+    unsafe GdipCreateImageAttributes(&var attributes);
+    let color = cast<i64>(it.color[i]);
+    var matrix = [25]f32{};
+    matrix[0] = cast<f32>(cast<f64>((color / 65536) % 256) / 255.0);
+    matrix[6] = cast<f32>(cast<f64>((color / 256) % 256) / 255.0);
+    matrix[12] = cast<f32>(cast<f64>(color % 256) / 255.0);
+    matrix[18] = cast<f32>(cast<f64>(it.alpha[i]) / 1000.0);
+    matrix[24] = cast<f32>(1.0);
+    let matrix_view = matrix.as_slice();
+    // SAFETY: matrix holds the 5x5 color matrix and outlives the call.
+    unsafe GdipSetImageAttributesColorMatrix(attributes.value, 0, 1, win_address_f32(matrix_view), 0, 0);
+    // SAFETY: attributes is valid.
+    unsafe GdipSetImageAttributesWrapMode(attributes.value, 3, 0, 0);
+    let w = cast<f64>(it.w[i]) * s;
+    let h = cast<f64>(it.h[i]) * s;
+    win_move(g, cast<f64>(it.x[i]) * s, cast<f64>(it.y[i]) * s);
+    win_turn(g, it.rot[i]);
+    // SAFETY: g is valid.
+    unsafe GdipSetInterpolationMode(g, 7);
+    let sw = cast<f32>(cast<f64>(width.value % 4294967296));
+    let sh = cast<f32>(cast<f64>(height.value % 4294967296));
+    // SAFETY: g, image and attributes are valid GDI+ objects.
+    unsafe GdipDrawImageRectRect(g, image, cast<f32>(-w / 2.0), cast<f32>(-h / 2.0), cast<f32>(w), cast<f32>(h), cast<f32>(0.0), cast<f32>(0.0), sw, sh, 2, attributes.value, 0, 0);
+    // SAFETY: attributes came from GdipCreateImageAttributes.
+    unsafe GdipDisposeImageAttributes(attributes.value);
 }
 
 fn win_box_path(w: f64, h: f64, radius: f64) -> usize {

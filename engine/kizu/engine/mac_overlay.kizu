@@ -108,6 +108,17 @@ extern "c" fn CTLineGetTypographicBounds(line: usize, ascent: &var Number, desce
 extern "c" fn CTLineDraw(line: usize, context: usize) -> void
 @link_framework("CoreFoundation")
 extern "c" fn CFRelease(object: usize) -> void
+extern "c" fn CGImageGetWidth(image: usize) -> usize
+extern "c" fn CGImageGetHeight(image: usize) -> usize
+extern "c" fn CGImageRelease(image: usize) -> void
+extern "c" fn CGContextDrawImage(context: usize, rect: CGRect, image: usize) -> void
+extern "c" fn CGContextSetAlpha(context: usize, alpha: f64) -> void
+extern "c" fn CGContextSetInterpolationQuality(context: usize, quality: i32) -> void
+extern "c" fn CGBitmapContextCreateImage(context: usize) -> usize
+extern "c" fn CGBitmapContextGetData(context: usize) -> usize
+@link_framework("ImageIO")
+extern "c" fn CGImageSourceCreateWithURL(url: usize, options: usize) -> usize
+extern "c" fn CGImageSourceCreateImageAtIndex(source: usize, index: usize, options: usize) -> usize
 pub struct Canvas {
     pub texture: usize,
     buffer: usize,
@@ -118,13 +129,14 @@ pub struct Canvas {
     font_name: usize,
     tool_font: usize,
     from_context: usize,
+    images: [64]usize,
 }
 pub fn new_canvas(o: &Objc) -> Canvas {
     // SAFETY: returns a new color space reference.
     let space = unsafe CGColorSpaceCreateDeviceRGB();
     let font_name = send0(o, cstring(o, c"HiraginoSans-W9"), c"retain");
     let yes = send0(o, send_bool(o, class(c"NSNumber"), c"numberWithBool:", true), c"retain");
-    return Canvas { texture: 0, buffer: 0, context: 0, space: space, width: 0, height: 0, font_name: font_name, tool_font: font_name, from_context: yes };
+    return Canvas { texture: 0, buffer: 0, context: 0, space: space, width: 0, height: 0, font_name: font_name, tool_font: font_name, from_context: yes, images: [64]usize{} };
 }
 
 pub fn canvas_use_font(o: &Objc, canvas: &var Canvas, font: &GameFont) -> void {
@@ -135,6 +147,26 @@ pub fn canvas_use_font(o: &Objc, canvas: &var Canvas, font: &GameFont) -> void {
     // SAFETY: url is an NSURL (toll-free bridged to CFURL); errors may be null.
     unsafe CTFontManagerRegisterFontsForURL(url, 1, 0);
     canvas.font_name = send0(o, string(o, font.mac_name), c"retain");
+}
+
+pub fn canvas_use_images(o: &Objc, canvas: &var Canvas, assets: &Assets) -> void {
+    let image_name = assets.images;
+    for 0..math::min<i64>(assets.image_count, max_images()) |id| {
+        let name = image_name(id);
+        if mem::len(name) == 0 or canvas.images[id] != 0 {
+            continue;
+        }
+        let url = send1(o, class(c"NSURL"), c"fileURLWithPath:", asset_file(o, c"images", name));
+        // SAFETY: url is an NSURL (toll-free bridged to CFURL); the options may be null.
+        let source = unsafe CGImageSourceCreateWithURL(url, 0);
+        if source == 0 {
+            continue;
+        }
+        // SAFETY: source is a valid image source; the options may be null.
+        canvas.images[id] = unsafe CGImageSourceCreateImageAtIndex(source, 0, 0);
+        // SAFETY: source came from CGImageSourceCreateWithURL.
+        unsafe CFRelease(source);
+    }
 }
 
 pub fn clear_canvas(o: &Objc, device: usize, canvas: &var Canvas, width: i64, height: i64) -> void {
@@ -233,6 +265,8 @@ fn paint_area(o: &Objc, canvas: &Canvas, overlay: &Overlay, texts: fn(i64) -> []
                 draw_text(o, canvas, overlay, i, s, texts, raw);
             } else if kind == 5 {
                 draw_shade(canvas, overlay, i, w, h);
+            } else if kind == 6 {
+                draw_image(canvas, overlay, i, s);
             }
             // SAFETY: pairs with the save above.
             unsafe CGContextRestoreGState(g);
@@ -292,6 +326,75 @@ fn draw_rect(canvas: &Canvas, it: &Overlay, i: i64, s: f64) -> void {
         // SAFETY: path came from CGPathCreateWithRoundedRect.
         unsafe CGPathRelease(path);
     }
+}
+
+fn draw_image(canvas: &Canvas, it: &Overlay, i: i64, s: f64) -> void {
+    let id = cast<i64>(it.text[i]);
+    if id < 0 or id >= max_images() or canvas.images[id] == 0 {
+        return;
+    }
+    let g = canvas.context;
+    let w = cast<f64>(it.w[i]) * s;
+    let h = cast<f64>(it.h[i]) * s;
+    // SAFETY: g is a valid context.
+    unsafe CGContextTranslateCTM(g, cast<f64>(it.x[i]) * s, cast<f64>(it.y[i]) * s);
+    if it.rot[i] != 0 {
+        // SAFETY: as above.
+        unsafe CGContextRotateCTM(g, cast<f64>(it.rot[i]) / 1000.0);
+    }
+    // SAFETY: as above.
+    unsafe CGContextScaleCTM(g, 1.0, -1.0);
+    // SAFETY: as above.
+    unsafe CGContextSetInterpolationQuality(g, 3);
+    // SAFETY: as above.
+    unsafe CGContextSetAlpha(g, cast<f64>(it.alpha[i]) / 1000.0);
+    let box = CGRect { x: -w / 2.0, y: -h / 2.0, width: w, height: h };
+    if it.color[i] == 16777215 {
+        // SAFETY: g is a valid context and the image a valid CGImage.
+        unsafe CGContextDrawImage(g, box, canvas.images[id]);
+        return;
+    }
+    let tinted = tint_image(canvas, canvas.images[id], it.color[i]);
+    if tinted != 0 {
+        // SAFETY: g is a valid context and tinted a valid CGImage.
+        unsafe CGContextDrawImage(g, box, tinted);
+        // SAFETY: tinted came from CGBitmapContextCreateImage.
+        unsafe CGImageRelease(tinted);
+    }
+}
+
+fn tint_image(canvas: &Canvas, image: usize, color: u32) -> usize {
+    // SAFETY: image is a valid CGImage.
+    let width = unsafe CGImageGetWidth(image);
+    // SAFETY: as above.
+    let height = unsafe CGImageGetHeight(image);
+    // SAFETY: the context allocates and owns its pixels (data is null).
+    let context = unsafe CGBitmapContextCreate(0, width, height, 8, width * 4, canvas.space, 8194);
+    if context == 0 {
+        return 0;
+    }
+    // SAFETY: context and image are valid.
+    unsafe CGContextDrawImage(context, CGRect { x: 0.0, y: 0.0, width: cast<f64>(width), height: cast<f64>(height) }, image);
+    let count = cast<i64>(width * height * 4);
+    // SAFETY: the context's pixels hold width * height * 4 bytes until the context is released below.
+    let p = unsafe ptr_from_int<ptr<u8>>(unsafe CGBitmapContextGetData(context));
+    // SAFETY: as above.
+    let pixels = unsafe mut_view_from_ptr(p, count);
+    let r = (cast<i64>(color) / 65536) % 256;
+    let gr = (cast<i64>(color) / 256) % 256;
+    let b = cast<i64>(color) % 256;
+    var k = 0;
+    while k < count {
+        pixels[k] = cast<u8>((cast<i64>(pixels[k]) * b + 127) / 255);
+        pixels[k + 1] = cast<u8>((cast<i64>(pixels[k + 1]) * gr + 127) / 255);
+        pixels[k + 2] = cast<u8>((cast<i64>(pixels[k + 2]) * r + 127) / 255);
+        k = k + 4;
+    }
+    // SAFETY: context is valid; the image copies (or keeps) its pixels.
+    let out = unsafe CGBitmapContextCreateImage(context);
+    // SAFETY: context came from CGBitmapContextCreate.
+    unsafe CGContextRelease(context);
+    return out;
 }
 
 fn add_outline(g: usize, box: CGRect, path: usize) -> void {
