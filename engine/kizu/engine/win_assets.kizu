@@ -2,6 +2,9 @@ import std;
 import std::math;
 import std::mem;
 
+extern "c" fn FindFirstFileW(pattern: usize, found: usize) -> usize
+extern "c" fn FindNextFileW(search: usize, found: usize) -> i32
+extern "c" fn FindClose(search: usize) -> i32
 pub fn win_asset_path(kind: []u8, name: []u8, extension: []u8) -> [1024]u16 {
     var path = [1024]u16{};
     let view = path.as_mut_slice();
@@ -55,7 +58,7 @@ fn win_asset_missing(kind: []u8, name: []u8, extension: []u8) -> void {
     print(line);
 }
 
-pub fn win_check_assets(assets: &Assets) -> bool {
+fn win_check(assets: &Assets, listed: bool) -> bool {
     var ok = true;
     if mem::len(assets.font.file) > 0 {
         let path = win_asset_path("fonts", assets.font.file, "");
@@ -88,6 +91,125 @@ pub fn win_check_assets(assets: &Assets) -> bool {
             ok = false;
         }
     }
+    if !win_images_ok(assets, listed) {
+        ok = false;
+    }
+    return ok;
+}
+
+pub fn win_check_assets(assets: &Assets) -> bool {
+    return win_check(assets, true);
+}
+
+pub fn win_assets_ready(assets: &Assets) -> bool {
+    return win_check(assets, false);
+}
+
+fn win_image_language(japanese: bool) -> []u8 {
+    if japanese {
+        return "ja";
+    }
+    return "en";
+}
+
+fn win_image_kind(japanese: bool) -> []u8 {
+    if japanese {
+        return "images/ja";
+    }
+    return "images/en";
+}
+
+fn win_image_in(japanese: bool, name: []u8) -> [1024]u16 {
+    var path = win_asset_path("images", win_image_language(japanese), "");
+    var at = 0;
+    while at < 1022 and path[at] != 0 {
+        at = at + 1;
+    }
+    path[at] = 92;
+    win_append(&var path, at + 1, name);
+    return path;
+}
+
+pub fn win_image_path(name: []u8) -> [1024]u16 {
+    let local = win_image_in(win_japanese(), name);
+    if win_asset_head(&local, 0) {
+        return local;
+    }
+    return win_asset_path("images", name, "");
+}
+
+fn win_image_readable(path: &[1024]u16) -> bool {
+    if !win_asset_head(path, 0) {
+        return false;
+    }
+    let view = path.as_slice();
+    var bitmap = WinOut { value: 0 };
+    // SAFETY: the path is NUL-terminated UTF-16 that outlives the call.
+    unsafe GdipCreateBitmapFromFile(win_address_u16(view), &var bitmap);
+    if bitmap.value == 0 {
+        return false;
+    }
+    // SAFETY: bitmap came from GdipCreateBitmapFromFile.
+    unsafe GdipDisposeImage(bitmap.value);
+    return true;
+}
+
+fn win_image_listed(assets: &Assets, found: &[296]u16) -> bool {
+    let image_name = assets.images;
+    for 0..math::min<i64>(assets.image_count, max_images()) |id| {
+        let name = image_name(id);
+        let length = mem::len(name);
+        if length == 0 or length >= 260 or found[22 + length] != 0 {
+            continue;
+        }
+        var same = true;
+        for 0..length |k| {
+            if cast<i64>(found[22 + k]) != cast<i64>(name[k]) {
+                same = false;
+            }
+        }
+        if same {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn win_unlisted(japanese: bool, found: &[296]u16) -> void {
+    var name = [260]u8{};
+    var length = 0;
+    while length < 259 and found[22 + length] != 0 {
+        let unit = cast<i64>(found[22 + length]);
+        if unit < 128 {
+            name[length] = cast<u8>(unit);
+        } else {
+            name[length] = 63;
+        }
+        length = length + 1;
+    }
+    let allocator = mem::page_allocator();
+    var text = std::string::new(allocator);
+    defer text.deinit(allocator);
+    text.append_bytes(allocator, "一覧に無い絵: images/") catch return;
+    text.append_bytes(allocator, win_image_language(japanese)) catch return;
+    text.append_bytes(allocator, "/") catch return;
+    let bytes = name.as_bytes();
+    text.append_bytes(allocator, bytes[0..length]) catch return;
+    let line = text.as_bytes();
+    print(line);
+}
+
+fn win_found_address(found: &var [296]u16) -> usize {
+    let view = found.as_mut_slice();
+    return win_mut_address_u16(view);
+}
+
+fn win_images_ok(assets: &Assets, listed: bool) -> bool {
+    var token = WinOut { value: 0 };
+    let input = WinGdiplusInput { version: 1, callback: 0, no_thread: 0, no_codecs: 0 };
+    // SAFETY: input is a GdiplusStartupInput; the output may be null when the background thread is kept.
+    unsafe GdiplusStartup(&var token, &input, 0);
+    var ok = true;
     let image_name = assets.images;
     for 0..math::min<i64>(assets.image_count, max_images()) |id| {
         let name = image_name(id);
@@ -95,16 +217,50 @@ pub fn win_check_assets(assets: &Assets) -> bool {
             continue;
         }
         let path = win_asset_path("images", name, "");
-        if !win_asset_head(&path, 0) {
+        if !win_image_readable(&path) {
             win_asset_missing("images", name, "");
             ok = false;
         }
+        for 0..2 |k| {
+            let local = win_image_in(k == 0, name);
+            if win_asset_head(&local, 0) and !win_image_readable(&local) {
+                win_asset_missing(win_image_kind(k == 0), name, "");
+                ok = false;
+            }
+        }
+    }
+    if !listed {
+        return ok;
+    }
+    for 0..2 |k| {
+        let pattern = win_image_in(k == 0, "*");
+        let pattern_view = pattern.as_slice();
+        var found = [296]u16{};
+        let found_address = win_found_address(&var found);
+        // SAFETY: pattern is NUL-terminated UTF-16; found has room for WIN32_FIND_DATAW (592 bytes) and outlives the search.
+        let search = unsafe FindFirstFileW(win_address_u16(pattern_view), found_address);
+        let none: i64 = -1;
+        if search == cast<usize>(none) {
+            continue;
+        }
+        var more = true;
+        while more {
+            let directory = cast<i64>(found[0]) % 32 >= 16;
+            if !directory and cast<i64>(found[22]) != 46 and !win_image_listed(assets, &found) {
+                win_unlisted(k == 0, &found);
+                ok = false;
+            }
+            // SAFETY: search came from FindFirstFileW; found is the same buffer.
+            more = unsafe FindNextFileW(search, found_address) != 0;
+        }
+        // SAFETY: search came from FindFirstFileW.
+        unsafe FindClose(search);
     }
     return ok;
 }
 
 pub fn win_use_assets(win: &var Win, assets: &Assets) -> bool {
-    if !win_check_assets(assets) {
+    if !win_assets_ready(assets) {
         win.gpu.failed = true;
         return false;
     }

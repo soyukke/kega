@@ -169,7 +169,7 @@ sRGB のまま混ぜるため。
 - `open_mac`: 窓を開いて描く用意をする。描けなければ gpu.failed。texts は文言の番号から文 (プレイヤーの言語。mac_japanese で選ぶ)。
 - `open_mac_studio`: 開発の窓 (studio.kizu): 舞台の周りに道具の欄を置く。mac_begin_studio と mac_draw_studio で回す。
 - MTLPixelFormatBGRA8Unorm
-- `mac_japanese`: プレイヤーの言語が日本語か (システムの言語の一番目)。
+- `mac_japanese`: プレイヤーの言語が日本語か (システムの言語の一番目。環境変数 `KEGA_LANG` が `ja`・`en` ならそれ。headless の shot・layout・play の言語を決めるのに使う。Windows の `win_japanese` も同じ)。
 - `mac_bundled`: .app の中から起動されたか (./kega build <ゲーム> mac で作った物)。ゲームの main はこの時だけ窓を開く。
 - `mac_aspect`: 舞台の幅 (高さ 1000 とした単位)。始めに event_aspect で App に渡す。
 - `mac_begin`: フレームの始め: 溜まった入力を events に入れ (前のフレームの画面のボタンの上で押したならボタンの番号にする)、 前のフレームからの経過時間 (マイクロ秒、最大 0.1 秒) を返す。
@@ -363,7 +363,7 @@ grid はドットの格子 (画面の高さのドットの数。0 なら揃え�
 - `set_button`: 押せる物にする (押されると host が event_button でこの番号を返す)。
 - ドットの格子は使う時だけ混ぜる (使わないゲームの指紋を変えない)。
 - `GameFont`: ゲームが同梱する書体。ゲームは `game::font()` に 1 か所で書き、desktop は `Assets` で、Web は browser の `font` export (`emit_font`) で渡す。file は素材の根の fonts から読む (Web はページの隣の fonts/ を FontFace で)。mac_name は PostScript 名、family は書体の名前 (Windows と Web で使う)。読めなければ host は止まる (既定の書体へ落とさない)。
-- `Assets` (`assets.kizu`): ゲームの素材の表 (書体・効果音の表・メッシュの表・画面に重ねる絵の表)。素材の場所は書かず、host が素材の根で決める: .app は Contents/Resources、Windows は exe の隣、headless (build/<名前>) は build/<名前>-assets (native の build が fonts・audio・images を <ゲーム>/web から、meshes を build/<名前>-meshes から symlink で張る)。中は fonts/<file>・audio/<名前>.wav (Mac は .mp3 も)・meshes/<名前>.mesh・images/<file> (絵の表の名前はファイルの名前そのまま。例 `star.png`。番号は `max_images()` = 64 まで)。Web は browser の binding の `images` export が `emit_images(名前の関数, 数)` で同じ表を渡し、host がページの隣の images/ から始める前に全部読む (読めなければ止まる)。`mac_use_assets`・`win_use_assets` が確かめてから読み、`mac_check_assets`・`win_check_assets` は在るかとメッシュの頭 8 byte だけを確かめて、無い物を全部出す (headless の `assets` と verify の assets の段)。BGM (songs) は対象にしない。
+- `Assets` (`assets.kizu`): ゲームの素材の表 (書体・効果音の表・メッシュの表・画面に重ねる絵の表)。素材の場所は書かず、host が素材の根で決める: .app は Contents/Resources、Windows は exe の隣、headless (build/<名前>) は build/<名前>-assets (native の build が fonts・audio・images を <ゲーム>/web から、meshes を build/<名前>-meshes から symlink で張る)。中は fonts/<file>・audio/<名前>.wav (Mac は .mp3 も)・meshes/<名前>.mesh・images/<file> (絵の表の名前はファイルの名前そのまま。例 `star.png`。番号は `max_images()` = 64 まで)。Web は browser の binding の `images` export が `emit_images(名前の関数, 数)` で同じ表を渡し、host がページの隣の images/ から始める前に全部読む (読めなければ止まる)。言語ごとの絵: images/ja/<file>・images/en/<file> があれば、host はプレイヤーの言語 (Mac は `mac_japanese`、Windows は `win_japanese`、Web は `chooseLanguage`) の物を images/<file> より先に使う (大きさは同じにする。Web はどれがあるかを build が engine/images.txt に書く)。`mac_use_assets`・`win_use_assets` (と shot) は `mac_assets_ready`・`win_assets_ready` で確かめてから読む。確かめるのは、在るか・メッシュの頭 8 byte・絵が読めるか (images/<file> と、在れば両方の言語の物)。`mac_check_assets`・`win_check_assets` (headless の `assets` と verify の assets の段) はそれに加えて、images/ja・images/en に表に無い名前のファイルが無いか (. で始まる物は見ない) を確かめ、悪い物を全部出す。BGM (songs) は対象にしない。
 - `system_font`: 同梱の書体を使わない (host の既定の書体で描く)。
 
 ## engine/kizu/engine/scene.kizu
