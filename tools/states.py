@@ -15,7 +15,7 @@
 
 ゲームの側は engine の states.kizu で行を出す。
 頁のいちばん上は俯瞰の図 (親を持たない機械から、parent の入れ子をたどって 1 枚に)。その下に機械ごとの図 (矢印にきっかけと回数) と、
-状態ごとに初めて入った tick の画面 (headless の `shot`) を並べる。
+状態ごとに初めて入った tick の画面 (headless の `shot`) を並べ、いちばん下にその画面の四隅 (HUD の置き場) を 1.5 倍で並べる。
 同じ回の入力列と tick から同じ画面になるので、頁の「流す」の行 (headless の shot) で、その場面を何度でも見られる。
 出力は build/<ゲーム>-states/index.html (図は mermaid を CDN から読む)。
 """
@@ -125,6 +125,18 @@ def diagram(roots, states, labels, moves, parents, causes):
     return "\n".join(out)
 
 
+def corners(shots):
+    # 画面の四隅 (HUD の置き場) を 480x220 画素ずつ切り出し、1.5 倍で並べる。小さい字や輪のずれは全体の絵では気づきにくい。
+    spots = ["0% 0%", "100% 0%", "0% 100%", "100% 100%"]
+    rows = "".join(
+        f'<h3>{html.escape(label)}</h3><div class="hud">'
+        + "".join(f'<div class="corner" style="background-image:url({name});background-position:{p}"></div>' for p in spots)
+        + "</div>"
+        for label, name in shots
+    )
+    return f'<section id="hud"><h2>HUD の四隅</h2><p class="lead">状態ごとの初めの画面の四隅を 1.5 倍で。</p>{rows}</section>'
+
+
 def shoot(headless, out, log, tick):
     try:
         r = subprocess.run([headless, "shot", str(out), log, str(tick)], capture_output=True, text=True, timeout=120)
@@ -148,6 +160,7 @@ def main():
     out_dir.mkdir(parents=True, exist_ok=True)
 
     sections = []
+    shots = []
     # 俯瞰: 子を持つ機械のうち、親を持たない物から入れ子で 1 枚に。
     names = [m for m, _ in machines]
     roots = [m for m in names if m not in parents and any(pm == m for pm, _ in parents.values())]
@@ -184,6 +197,7 @@ def main():
                 png = out_dir / f"{machine}-{s}.png"
                 if shoot(headless, png, text, at):
                     body += f'<img src="{png.name}" alt="{html.escape(label)}">'
+                    shots.append((f"{title} / {label}", png.name))
                 command = f"./kega run {given(game)} shot <出力.png> '{text}' {at}"
                 body += (
                     f'<p class="where">{run + 1} 回目の {tick} で初めて入った</p>'
@@ -193,6 +207,7 @@ def main():
                 png = out_dir / f"{machine}-{s}.png"
                 if shoot(headless, png, "title", 0):
                     body += f'<img src="{png.name}" alt="{html.escape(label)}">'
+                    shots.append((f"{title} / {label}", png.name))
             count = entered.get(s, 0)
             note = f"{count} 回入った" if count else "一度も入らなかった"
             cls = "card" if count or s == "title" else "card unseen"
@@ -212,7 +227,9 @@ def main():
             f'<div class="cards">{"".join(cards)}</div></section>'
         )
 
-    links = ([("overview", "俯瞰")] if roots else []) + machines
+    if shots:
+        sections.append(corners(shots))
+    links = ([("overview", "俯瞰")] if roots else []) + machines + ([("hud", "HUD の四隅")] if shots else [])
     nav = '<nav>' + " ".join(f'<a href="#{m}">{html.escape(t)}</a>' for m, t in links) + "</nav>"
     page = PAGE.replace("{{title}}", html.escape(game)).replace("{{nav}}", nav).replace("{{runs}}", str(len(runs))).replace("{{body}}", "".join(sections))
     (out_dir / "index.html").write_text(page)
@@ -239,6 +256,8 @@ pre.mermaid { background: #fff; border-radius: 8px; padding: 12px; overflow-x: a
 .card { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 10px; }
 .card.unseen { opacity: .55; border-style: dashed; }
 .card img { width: 100%; border-radius: 4px; display: block; margin: 6px 0; }
+.hud { display: grid; grid-template-columns: repeat(2, 720px); gap: 6px; }
+.corner { width: 720px; height: 330px; background-size: 1920px 1080px; background-repeat: no-repeat; border-radius: 4px; }
 .count, .where { color: var(--muted); margin: 0; font-size: 13px; }
 code { font-size: 12px; color: var(--muted); font-weight: normal; }
 textarea { width: 100%; box-sizing: border-box; font: 11px ui-monospace, monospace; }

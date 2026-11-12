@@ -413,6 +413,8 @@ pub fn win_paint_overlay(canvas: &var WinCanvas, overlay: &Overlay, texts: fn(i6
                 unsafe GdipDrawImageRectI(g, canvas.shade.bitmap, 0, 0, cast<i32>(canvas.width), cast<i32>(canvas.height));
             } else if kind == 6 {
                 win_draw_image(g, canvas, overlay, i, s);
+            } else if kind == 7 {
+                win_draw_ring(g, overlay, i, s);
             }
             // SAFETY: pairs with the save above.
             unsafe GdipRestoreGraphics(g, state.value);
@@ -420,6 +422,24 @@ pub fn win_paint_overlay(canvas: &var WinCanvas, overlay: &Overlay, texts: fn(i6
     }
     // SAFETY: g is valid.
     unsafe GdipFlush(g, 1);
+}
+
+fn win_draw_ring(g: usize, it: &Overlay, i: i64, s: f64) -> void {
+    let share = math::min<f64>(cast<f64>(it.a[i]) / 10000.0, 1.0);
+    if share <= 0.0 {
+        return;
+    }
+    let r = cast<f64>(it.w[i]) * s;
+    let x = cast<f64>(it.x[i]) * s;
+    let y = cast<f64>(it.y[i]) * s;
+    let path = win_new_path();
+    let start = -90.0 + cast<f64>(it.rot[i]) / 1000.0 * 180.0 / 3.141592653589793;
+    // SAFETY: path is valid.
+    unsafe GdipAddPathArc(path, cast<f32>(x - r), cast<f32>(y - r), cast<f32>(r * 2.0), cast<f32>(r * 2.0), cast<f32>(start), cast<f32>(360.0 * share));
+    let pen = win_pen(it.color[i], cast<f64>(it.alpha[i]) / 1000.0, cast<f64>(it.line[i]) / 10.0 * s, 0, 0);
+    win_stroke(g, pen, path);
+    win_drop_pen(pen);
+    win_drop_path(path);
 }
 
 fn win_draw_image(g: usize, canvas: &WinCanvas, it: &Overlay, i: i64, s: f64) -> void {

@@ -7,6 +7,7 @@ const ARROW = 3;
 const TEXT = 4;
 const SHADE = 5;
 const IMAGE = 6;
+const RING = 7;
 // 既定の書体 (ゲームは kizu の GameFont で同梱の書体に替えられる。host.js)。
 export const DEFAULT_FONT = { family: "'Hiragino Sans', 'Hiragino Kaku Gothic ProN', system-ui, sans-serif", weight: 900 };
 
@@ -38,6 +39,7 @@ export function drawOverlay(g, width, height, items, byId, style = {}) {
     else if (it.kind === TEXT) text(g, it, s, byId, font, grid);
     else if (it.kind === SHADE) shade(g, it, width, height);
     else if (it.kind === IMAGE) image(g, it, s, style.images ?? []);
+    else if (it.kind === RING) ring(g, it, s);
     g.restore();
   }
 }
@@ -166,6 +168,19 @@ function text(g, it, s, byId, font, grid) {
     g.fillStyle = rgba(it.color, it.alpha);
     g.fillText(l, 0, y);
   });
+}
+
+// 輪のゲージ: 中心 x y・半径 w の円を、上から時計回りに share (a / 10000) だけ、太さ line / 10 で描く。rot は始めの向き。
+function ring(g, it, s) {
+  const share = it.a / 10000;
+  if (share <= 0) return;
+  const start = -Math.PI / 2 + it.rot / 1000;
+  g.strokeStyle = rgba(it.color, it.alpha);
+  g.lineWidth = (it.line / 10) * s;
+  g.lineCap = "butt";
+  g.beginPath();
+  g.arc(it.x * s, it.y * s, it.w * s, start, start + Math.PI * 2 * Math.min(share, 1));
+  g.stroke();
 }
 
 // 周りを暗くして、真ん中へ目を集める。

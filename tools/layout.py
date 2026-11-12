@@ -1,0 +1,74 @@
+"""画面に重ねる物 (Overlay) の字と絵が重なっていないか・画面の外へ出ていないかを、状態ごとの初めの画面で確かめる。
+
+  python3 tools/layout.py <ゲーム> <headless>
+
+状態は states.json の runs を headless で流した行 (tools/states.py と同じ) から読み、機械の状態ごとに初めて入った tick
+(shot_delay を足す) と、タイトル (入力列 title の tick 0) を見る。見るのはゲームの headless の
+`layout <入力列> <tick> <横の幅>` (engine の layout_report。幅は画面の高さを 1000 とした単位) が出す行:
+
+    layout overlap key=<番号> text='<字>' key=<番号> image=<絵の番号>   字と字・字と絵が重なった
+    layout outside key=<番号> text='<字>'                                字か絵が画面の外へ出た
+
+横の幅は games/<ゲーム>/verify.json の "layout": {"aspects": [1778, 563]} (無ければ 1778 だけ。縦長の画面で遊べるゲームは足す)。
+重ねてよい物は、ゲームが engine::allow_overlap で印を付ける。ゲームが layout_report を使っていなければ飛ばす。
+"""
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from games import game_dir, given, named  # noqa: E402
+from machines import load_config  # noqa: E402
+from states import read  # noqa: E402
+
+
+def places(game, headless):
+    config = load_config(game)
+    done = subprocess.run([headless, *config["runs"]], capture_output=True, text=True, check=True)
+    machines, _, moves, runs, _, _, options = read(done.stdout.splitlines())
+    found = {("title", 0): "title"}
+    for machine, _ in machines:
+        first = {}
+        for run, owner, _, after, _, tick in moves:
+            if owner != machine or tick < 0 or run not in runs:
+                continue
+            if after not in first:
+                first[after] = (run, tick)
+        for state, (run, tick) in first.items():
+            key = (runs[run], tick + options["shot_delay"])
+            found.setdefault(key, f"{machine}.{state}")
+    return found
+
+
+def main():
+    if len(sys.argv) != 3:
+        raise SystemExit(__doc__)
+    game = named(sys.argv[1])
+    headless = sys.argv[2]
+    root = game_dir(game)
+    if not any("layout_report" in f.read_text(encoding="utf-8") for f in (root / "src").rglob("*.kizu")):
+        print("layout: ゲームが engine::layout_report を使っていないので飛ばす (hello が見本)")
+        return
+    config = root / "verify.json"
+    aspects = (json.loads(config.read_text()).get("layout", {}) if config.exists() else {}).get("aspects", [1778])
+    problems = {}
+    seen = places(game, headless)
+    for (log, tick), name in seen.items():
+        for aspect in aspects:
+            done = subprocess.run([headless, "layout", log, str(tick), str(aspect)], capture_output=True, text=True, timeout=120)
+            for line in done.stdout.splitlines():
+                if line.startswith("layout "):
+                    problems.setdefault(line, []).append(f"{name} (幅 {aspect}、tick {tick})")
+    print(f"layout: {len(seen)} 画面 x 幅 {len(aspects)} 通り、{len(problems)} 件")
+    for line, where in problems.items():
+        print(f"  {line[7:]}")
+        print(f"    初めて出た所: {where[0]}" + (f" ほか {len(where) - 1} 画面" if len(where) > 1 else ""))
+    if problems:
+        print(f"layout: 画面は ./kega states {given(game)} の頁で見られる (同じ状態の初めの画面)")
+        raise SystemExit("layout: 字か絵が重なっている・画面の外へ出ている。置き方を直すか、重ねてよい物は engine::allow_overlap で印を付ける")
+
+
+if __name__ == "__main__":
+    main()
