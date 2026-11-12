@@ -63,7 +63,7 @@ export async function start(config) {
   let actions = []; // app_actions で受け取る操作
   let share = []; // app_share で受け取る文
   let linkText = ""; // app_link で受け取る操作列
-  const names = { sounds: [], songs: [], meshes: [] };
+  const names = { sounds: [], songs: [], meshes: [], images: [] };
   let song = -1;
   const texts = textReceiver();
 
@@ -109,6 +109,9 @@ export async function start(config) {
       bits.setUint32(0, high >>> 0);
       bits.setUint32(4, low >>> 0);
       lookValues[at] = bits.getFloat64(0);
+    },
+    give_image(host, id, pointer, length) {
+      names.images[id] = decoder.decode(host.readBytes(pointer, length));
     },
     give_mesh(host, id, pointer, length) {
       names.meshes[id] = decoder.decode(host.readBytes(pointer, length));
@@ -197,7 +200,20 @@ export async function start(config) {
     for (const e of texts.entries) for (const ch of e.ja + e.en) chars.add(ch);
     await document.fonts.load(`${font.weight} 32px ${font.family}`, [...chars].join(""));
   }
-  const overlayStyle = () => ({ font, grid: grid > 0 ? layer.height / grid : 0 });
+  // 画面に重ねる絵 (kizu の Assets の images と同じ一覧を browser の binding の images が渡す)。始める前に全部読み、読めなければ止める。
+  exports.images?.();
+  const images = await Promise.all(
+    names.images.map(async (name) => {
+      if (!name) return null;
+      const image = new Image();
+      image.src = new URL(`./images/${name}`, document.baseURI).href;
+      await image.decode().catch(() => {
+        throw new Error(`素材が無い (読めない): images/${name}`);
+      });
+      return image;
+    }),
+  );
+  const overlayStyle = () => ({ font, grid: grid > 0 ? layer.height / grid : 0, images });
   const app = exports.app_new(0);
   const send = (kind, a = 0, b = 0, c = 0) => exports.app_event(app, kind, a, b, c);
   // 舞台の縦横比 (高さ 1000 とした幅)。舞台の大きさが変わるたびに送る (ゲームの CSS が 16:9 に固定していれば、いつも ASPECT)。
