@@ -329,7 +329,8 @@ key はゲームが付ける番号で、フレームをまたいで同じ物に�
            line と stroke は縁の太さと色、line2 は角の丸み。
   line     (x, y) から (w, h) へ。line は始めの太さ、line2 は終わりの太さ (先細り)、dash は破線の長さ (0 で実線)。
   arrow    (x, y) から (w, h) の先へ。line は軸の太さ (0 なら頭だけ)、line2 は頭の長さ、rot は頭の幅、dash は破線。
-  text     (x, y) を align (0 左端・1 中央・2 右端) と縦の中央に合わせる。h は文字の大きさ、w は入る幅
+  text     (x, y) を align (0 左端・1 中央・2 右端) と、縦は数字と大文字の高さのまん中に合わせる (基準線は y から書体の
+           cap height の半分だけ下。複数行なら行の組のまん中)。h は文字の大きさ、w は入る幅
            (はみ出すなら小さくする。0 なら制限なし)、rot は回転、line と stroke は縁取りの太さと色。
            文言は text (文言の番号) を name (別の文言の番号、無ければ -1) と a b c (数) で埋める ({name} {0} {1} {2})。
   shade    画面の周りを暗くする (alpha が強さ)。
@@ -351,6 +352,8 @@ grid はドットの格子 (画面の高さのドットの数。0 なら揃え�
 - `allow_overlap`: 重なってよい印 (3D の物に付いて動く字・飛び出す演出の字・絵の上に重ねる数字など)。verify の layout の段がこの物を重なりの検査から外す。描き方は変わらない。
 - 部品 (`ui.kizu`。engine の命令だけで組み、色・字・絵はゲームが渡す): `gauge` は下地の輪 (割合 1)・割合の輪・まん中の数字 (key・key+1・key+2。字の大きさは輪の内側の 0.42、入る幅は 0.82) を置いて数字の番号を返す。`column(x, top, gap)`・`row(left, y, gap)` が `Stack` を作り、`next(&var stack, 大きさ)` が次の物のまん中 (縦なら y、横なら x) を返して、大きさとすき間の分だけ進める (`stack.at` が今の端)。`icon_text` は絵 (高さ size の正方形) の右に数字 (左揃え、大きさ size の 0.8) を置いて数字の番号を返す。部品を別の module (`ui::`) にしないのは、kizu に相対 import が無く、engine の外の module からは `<ゲームの名前>::engine` と書くしかないため。
 - `layout_report` (`layout.kizu`): 画面に重ねる物のうち、字と絵 (濃さが 0 でなく、回していない物) の箱を出し、画面の外へ出た物と、字と字・字と絵の重なり (縦横とも 2 単位より深い物。`allow_overlap` の物は外す) を 1 行ずつ出して数を返す。字の幅は見積もり (ASCII 0.6・空白 0.3・3 byte 以上の UTF-8 の字 1.0 を字の大きさに掛け、入る幅で縮む)、高さは字の大きさの 0.9 (1 行増えるごとに 1.1)。絵は大きさのまま。ゲームの headless の `layout <入力列> <tick> <横の幅>` (desktop の `layout`。hello が見本) が使い、verify の layout の段 (`tools/layout.py`) が状態ごとの初めの画面とタイトルで流す。横の幅はゲームの `verify.json` の `"layout": {"aspects": [...]}` (無ければ 1778)。
+- 字の縦の位置: Web・Mac・Windows とも y を数字と大文字の高さのまん中にする。書体の cap height は、Web は canvas で "H" の高さを書体ごとに 1 度測り、Mac は CoreText の `CTFontGetCapHeight`、Windows は GDI+ で "H" の輪郭の上の端を書体ごとに 1 度測る。枠や輪のまん中と同じ y に置けば、数字は見た目のまん中に来る。Roblox は TextLabel の行の箱のまん中に置く (書体の寸法を読めないため)。
+- `text_card` (`card.kizu`): 字の置き方を確かめる絵。暗い地に灰色の箱を 4 つ (字の大きさ 28・44・70・110) 並べ、箱のまん中に白い "80" (文言の番号 0 を `text_card_text` の "{0}" で埋める) を置き、上の段に輪のゲージ (`gauge`、半径 30・50・80、まん中に "80") を 3 つ置く。ゲームの headless の `card <出力.png>` (desktop の `card`。hello が見本) と Web の `engine/web/card.html` (同じ並びを JS で組む。ゲームの main.js・three.js・模型・音は読まず、wasm からは書体 (`font` export) だけを聞く。wasm を大きくせず、ゲームの読み込みに左右されないため) がゲームの書体で描き、verify の text の段 (`tools/text_card.py`) が数字の縦のまん中と箱 (輪) のまん中の差を測る (字の大きさの 0.05 か 1 画素まで)。ゲームが `text_card` を使っていなければ飛ばし (Web も一緒に)、Chrome が無ければ Web を飛ばす。card.html は結果を title に書き (`card ok` か `card error: ...`)、`card ok` にならなければ「絵まで届かなかった」で落とす。
 - `set_args`: 文字の埋める値。
 - `set_stroke`: 縁取り (太さは画面の単位)。
 - `set_turn`: 回転 (rad)。

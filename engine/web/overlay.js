@@ -155,11 +155,13 @@ function text(g, it, s, byId, font, grid) {
   else g.translate(it.x * s, it.y * s);
   if (it.rot) g.rotate(it.rot / 1000);
   g.textAlign = ["left", "center", "right"][it.align] ?? "center";
-  g.textBaseline = "middle";
+  // y は数字と大文字の高さのまん中 (Mac・Windows と同じ)。基準線をそこから書体の cap height の半分だけ下に置く。
+  g.textBaseline = "alphabetic";
+  const cap = capHeight(g, font) * size;
   g.lineJoin = "round";
   const top = (-(lines.length - 1) * size * 1.1) / 2;
   lines.forEach((l, k) => {
-    const y = top + k * size * 1.1;
+    const y = top + k * size * 1.1 + cap / 2;
     if (it.line > 0) {
       g.lineWidth = (it.line / 10) * s;
       g.strokeStyle = rgba(it.stroke, it.alpha * 0.85);
@@ -181,6 +183,22 @@ function ring(g, it, s) {
   g.beginPath();
   g.arc(it.x * s, it.y * s, it.w * s, start, start + Math.PI * 2 * Math.min(share, 1));
   g.stroke();
+}
+
+// 書体の cap height (字の大きさを 1 とした "H" の高さ)。書体ごとに 1 度だけ測る。
+const caps = new Map();
+function capHeight(g, font) {
+  const key = `${font.weight} ${font.family}`;
+  let cap = caps.get(key);
+  if (cap === undefined) {
+    const before = g.font;
+    g.font = `${font.weight} 1000px ${font.family}`;
+    g.textBaseline = "alphabetic";
+    cap = g.measureText("H").actualBoundingBoxAscent / 1000 || 0.7;
+    g.font = before;
+    caps.set(key, cap);
+  }
+  return cap;
 }
 
 // 周りを暗くして、真ん中へ目を集める。

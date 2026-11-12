@@ -103,6 +103,8 @@ extern "c" fn CTFontCreateWithName(name: usize, size: f64, matrix: usize) -> usi
 @link_framework("CoreText")
 extern "c" fn CTFontManagerRegisterFontsForURL(url: usize, scope: u32, errors: usize) -> bool
 @link_framework("CoreText")
+extern "c" fn CTFontGetCapHeight(font: usize) -> f64
+@link_framework("CoreText")
 extern "c" fn CTLineCreateWithAttributedString(text: usize) -> usize
 @link_framework("CoreText")
 extern "c" fn CTLineGetTypographicBounds(line: usize, ascent: &var Number, descent: &var Number, leading: &var Number) -> f64
@@ -640,8 +642,7 @@ fn put_number(out: &var [2048]u8, at: i64, value: i64) -> i64 {
 struct Shaped {
     line: usize,
     width: f64,
-    ascent: f64,
-    descent: f64,
+    cap: f64,
 }
 
 fn shape_line(o: &Objc, canvas: &Canvas, name: usize, bytes: []u8, size: f64) -> Shaped {
@@ -656,6 +657,8 @@ fn shape_line(o: &Objc, canvas: &Canvas, name: usize, bytes: []u8, size: f64) ->
     // SAFETY: text is an NSAttributedString (toll-free bridged to CFAttributedString).
     let line = unsafe CTLineCreateWithAttributedString(text);
     send0(o, text, c"release");
+    // SAFETY: font is valid until the release below.
+    let cap = unsafe CTFontGetCapHeight(font);
     // SAFETY: font came from CTFontCreateWithName; the attributes keep their own reference.
     unsafe CFRelease(font);
     var ascent = Number { value: 0.0 };
@@ -663,7 +666,7 @@ fn shape_line(o: &Objc, canvas: &Canvas, name: usize, bytes: []u8, size: f64) ->
     var leading = Number { value: 0.0 };
     // SAFETY: line is valid and the three outputs live for the call.
     let width = unsafe CTLineGetTypographicBounds(line, &var ascent, &var descent, &var leading);
-    return Shaped { line: line, width: width, ascent: ascent.value, descent: descent.value };
+    return Shaped { line: line, width: width, cap: cap };
 }
 
 fn address_of_words(words: []usize) -> usize {
@@ -731,7 +734,7 @@ fn draw_text(o: &Objc, canvas: &Canvas, it: &Overlay, i: i64, s: f64, texts: fn(
         } else if it.align[i] == 2 {
             x = -shaped.width;
         }
-        let y = top + cast<f64>(k) * size * 1.1 + (shaped.ascent - shaped.descent) / 2.0;
+        let y = top + cast<f64>(k) * size * 1.1 + shaped.cap / 2.0;
         if it.line[i] > 0 {
             // SAFETY: g is a valid context (kCGTextStroke 1).
             unsafe CGContextSetTextDrawingMode(g, 1);

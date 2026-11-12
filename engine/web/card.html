@@ -1,0 +1,63 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>card</title>
+<style>
+  html, body { margin: 0; background: #000; }
+  canvas { display: block; }
+</style>
+</head>
+<body>
+<canvas id="card" width="1280" height="720"></canvas>
+<script type="module">
+// 字の置き方を確かめる絵 (kizu の engine::text_card と同じ並び) を、ゲームの書体だけで描く (tools/text_card.py)。
+// ゲームの main.js・three.js・模型・音は読まない。wasm は書体 (browser の binding の font) を聞くためだけに読む。
+import { drawOverlay, DEFAULT_FONT } from "./overlay.js";
+
+const decoder = new TextDecoder();
+try {
+  const { instantiateKizu } = await import(new URL("../dist/app.mjs", import.meta.url).href);
+  const bytes = await (await fetch(new URL("../dist/app.wasm", import.meta.url))).arrayBuffer();
+  let gameFont = null;
+  const host = {};
+  for (const { module, name } of WebAssembly.Module.imports(new WebAssembly.Module(bytes))) {
+    if (module === "host") host[name] = () => {};
+  }
+  host.give_font = (h, file, fileLength, family, familyLength) => {
+    const name = decoder.decode(h.readBytes(file, fileLength));
+    if (name) gameFont = { file: name, family: decoder.decode(h.readBytes(family, familyLength)) };
+  };
+  const program = await instantiateKizu(bytes, { write: () => true, host });
+  program.start();
+  program.exports.font?.();
+  let font = DEFAULT_FONT;
+  if (gameFont) {
+    const face = new FontFace(gameFont.family, `url(${new URL(`../fonts/${gameFont.file}`, import.meta.url)})`, { weight: "1 1000" });
+    await face.load();
+    document.fonts.add(face);
+    font = { family: `'${gameFont.family}'`, weight: DEFAULT_FONT.weight };
+    await document.fonts.load(`${font.weight} 32px ${font.family}`, "0123456789");
+  }
+  const canvas = document.querySelector("#card");
+  const width = (canvas.width / canvas.height) * 1000;
+  const item = (kind, x, y, w, h, color) => ({ kind, key: 0, x, y, w, h, rot: 0, color, alpha: 1000, alpha2: 1000, line: 0, line2: 0, stroke: 0, dash: 0, align: 1, text: 0, name: -1, a: 80, b: 0, c: 0, button: -1 });
+  const items = [item(1, width / 2, 500, width, 1000, 0x202020)];
+  [28, 44, 70, 110].forEach((size, k) => {
+    const x = width * [0.14, 0.32, 0.55, 0.82][k];
+    items.push(item(1, x, 500, size * 3, size * 1.8, 0x606060), item(4, x, 500, 0, size, 0xffffff));
+  });
+  [30, 50, 80].forEach((r, k) => {
+    const x = width * [0.2, 0.45, 0.75][k];
+    const ring = (share, color) => ({ ...item(7, x, 210, r, 0, color), line: r * 3, a: share * 10000 });
+    const inner = r * 2 - r * 0.3;
+    items.push(ring(1, 0x4080ff), ring(0.8, 0xffb030), item(4, x, 210, inner * 0.82, inner * 0.42, 0xffffff));
+  });
+  drawOverlay(canvas.getContext("2d"), canvas.width, canvas.height, items, { 0: "{0}" }, { font });
+  document.title = "card ok";
+} catch (error) {
+  document.title = `card error: ${error}`;
+}
+</script>
+</body>
+</html>

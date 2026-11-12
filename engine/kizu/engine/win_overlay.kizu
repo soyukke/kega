@@ -97,8 +97,6 @@ extern "c" fn GdipGetCellAscent(family: usize, style: i32, ascent: &var WinOut) 
 @link_library("gdiplus")
 extern "c" fn GdipGetEmHeight(family: usize, style: i32, height: &var WinOut) -> i32
 @link_library("gdiplus")
-extern "c" fn GdipGetCellDescent(family: usize, style: i32, descent: &var WinOut) -> i32
-@link_library("gdiplus")
 extern "c" fn GdipNewPrivateFontCollection(collection: &var WinOut) -> i32
 @link_library("gdiplus")
 extern "c" fn GdipPrivateAddFontFile(collection: usize, path: usize) -> i32
@@ -126,6 +124,8 @@ extern "c" fn GdipSetImageAttributesWrapMode(attributes: usize, wrap: i32, color
 extern "c" fn GdipDisposeImageAttributes(attributes: usize) -> i32
 @link_library("gdiplus")
 extern "c" fn GdipDrawImageRectRect(graphics: usize, image: usize, x: f32, y: f32, width: f32, height: f32, sx: f32, sy: f32, swidth: f32, sheight: f32, unit: i32, attributes: usize, callback: usize, data: usize) -> i32
+@link_library("gdiplus")
+extern "c" fn GdipGetPathWorldBounds(path: usize, bounds: usize, matrix: usize, pen: usize) -> i32
 pub extern "c" struct WinOut {
     value: usize,
 }
@@ -138,7 +138,7 @@ pub struct WinCanvas {
     family: usize,
     format: usize,
     ascent: f64,
-    middle: f64,
+    cap: f64,
     style: i32,
     embolden: f64,
     // WHY: 周りの暗がり (shade) を描いておいた絵。円の色の並びを毎フレーム塗ると遅いので、大きさと濃さが同じ間は使い回す。
@@ -192,7 +192,7 @@ pub fn new_win_canvas() -> WinCanvas {
     if em.value % 65536 > 0 {
         share = cast<f64>(ascent.value % 65536) / cast<f64>(em.value % 65536);
     }
-    return WinCanvas { pixels: 0, width: 0, height: 0, bitmap: 0, graphics: 0, family: family.value, format: format.value, ascent: share, middle: 0.38, style: win_bold(), embolden: 0.06, shade: WinShade { pixels: 0, bitmap: 0, graphics: 0, width: 0, height: 0, alpha: -1 }, images: [64]usize{} };
+    return WinCanvas { pixels: 0, width: 0, height: 0, bitmap: 0, graphics: 0, family: family.value, format: format.value, ascent: share, cap: win_cap(family.value, win_bold(), format.value, share), style: win_bold(), embolden: 0.06, shade: WinShade { pixels: 0, bitmap: 0, graphics: 0, width: 0, height: 0, alpha: -1 }, images: [64]usize{} };
 }
 
 pub fn win_canvas_font(canvas: &var WinCanvas, font: &GameFont) -> void {
@@ -218,18 +218,15 @@ pub fn win_canvas_font(canvas: &var WinCanvas, font: &GameFont) -> void {
         return;
     }
     var ascent = WinOut { value: 0 };
-    var descent = WinOut { value: 0 };
     var em = WinOut { value: 0 };
     // SAFETY: family is a valid family; the outputs live for the calls.
     unsafe GdipGetCellAscent(family.value, 0, &var ascent);
-    // SAFETY: as above.
-    unsafe GdipGetCellDescent(family.value, 0, &var descent);
     // SAFETY: as above.
     unsafe GdipGetEmHeight(family.value, 0, &var em);
     let units = cast<f64>(em.value % 65536);
     if units > 0.0 {
         canvas.ascent = cast<f64>(ascent.value % 65536) / units;
-        canvas.middle = cast<f64>((ascent.value % 65536) - (descent.value % 65536)) / units / 2.0;
+        canvas.cap = win_cap(family.value, 0, canvas.format, canvas.ascent);
     }
     canvas.family = family.value;
     canvas.style = 0;
@@ -250,6 +247,29 @@ pub fn win_canvas_images(canvas: &var WinCanvas, assets: &Assets) -> void {
         unsafe GdipCreateBitmapFromFile(win_address_u16(path_view), &var bitmap);
         canvas.images[id] = bitmap.value;
     }
+}
+
+fn win_cap(family: usize, style: i32, format: usize, ascent: f64) -> f64 {
+    if family == 0 {
+        return 0.7;
+    }
+    let path = win_new_path();
+    var letter = [2]u16{ 72, 0 };
+    let letter_view = letter.as_slice();
+    var layout = [4]f32{};
+    let layout_view = layout.as_slice();
+    // SAFETY: letter holds 1 UTF-16 unit; layout is a RectF.
+    unsafe GdipAddPathString(path, win_address_u16(letter_view), 1, family, style, cast<f32>(1000.0), win_address_f32(layout_view), format);
+    var bounds = [4]f32{};
+    let bounds_view = bounds.as_mut_slice();
+    // SAFETY: path is valid; bounds is a RectF; no matrix or pen.
+    unsafe GdipGetPathWorldBounds(path, win_mut_address_f32(bounds_view), 0, 0);
+    win_drop_path(path);
+    let cap = ascent - cast<f64>(bounds[1]) / 1000.0;
+    if bounds[3] <= cast<f32>(0.0) or cap <= 0.0 {
+        return 0.7;
+    }
+    return cap;
 }
 
 fn win_family(name: []u8) -> WinOut {
@@ -750,8 +770,8 @@ fn win_draw_text(canvas: &WinCanvas, it: &Overlay, i: i64, s: f64, texts: fn(i64
         } else if it.align[i] == 2 {
             x = -widths[k];
         }
-        // WHY: Mac (canvas の textBaseline "middle") と同じく、基準線を行の真ん中から少し下に置く (Hiragino Sans に合わせて文字の大きさの 0.38)。 GDI+ は行の上の端を受け取るので、書体の上の高さを引く。
-        let baseline = top + cast<f64>(k) * size * 1.1 + size * canvas.middle;
+        // WHY: GDI+ は行の上の端を受け取るので、基準線 (y を数字と大文字の高さのまん中にする所) から書体の上の高さを引く。
+        let baseline = top + cast<f64>(k) * size * 1.1 + size * canvas.cap / 2.0;
         var layout = [4]f32{ cast<f32>(x), cast<f32>(baseline - size * canvas.ascent), cast<f32>(0.0), cast<f32>(0.0) };
         let layout_view = layout.as_slice();
         // SAFETY: the line's UTF-16 units live in chars; layout is a RectF.
