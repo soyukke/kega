@@ -610,8 +610,27 @@ export async function start(config) {
     document.title = `verified ${a.length}/${b.length} frames, ${differ.length} differ`;
   }
 
+  // ?card で開くと、字の置き方を確かめる絵 (kizu の engine::text_card と同じ並び) だけをゲームの書体で描く (tools/text_card.py)。
+  function card() {
+    const width = (layer.width / layer.height) * 1000;
+    const item = (kind, x, y, w, h, color) => ({ kind, key: 0, x, y, w, h, rot: 0, color, alpha: 1000, alpha2: 1000, line: 0, line2: 0, stroke: 0, dash: 0, align: 1, text: 0, name: -1, a: 80, b: 0, c: 0, button: -1 });
+    overlay = [item(1, width / 2, 500, width, 1000, 0x202020)];
+    [28, 44, 70, 110].forEach((size, k) => {
+      const x = width * [0.14, 0.32, 0.55, 0.82][k];
+      overlay.push(item(1, x, 500, size * 3, size * 1.8, 0x606060), item(4, x, 500, 0, size, 0xffffff));
+    });
+    const g = overlayContext();
+    g.clearRect(0, 0, layer.width, layer.height);
+    drawOverlay(g, layer.width, layer.height, overlay, { 0: "{0}" }, overlayStyle());
+    document.title = "card";
+    requestAnimationFrame(card);
+  }
+
   const recordName = params.get("record");
-  if (params.has("at")) {
+  if (params.has("card")) {
+    resize();
+    card();
+  } else if (params.has("at")) {
     resize();
     still(Number(params.get("at")), Number(params.get("camera") ?? 1));
   } else if (recordName) {
