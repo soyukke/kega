@@ -10,10 +10,12 @@
     layout outside key=<番号> text='<字>'                                字か絵が画面の外へ出た
 
 横の幅は games/<ゲーム>/verify.json の "layout": {"aspects": [1778, 563]} (無ければ 1778 だけ。縦長の画面で遊べるゲームは足す)。
+言語は同じ所の "languages": ["ja", "en"] (headless を KEGA_LANG=<言語> で流す。字の幅と言語ごとの絵が変わる)。無ければ手元の言語だけ。
 重ねてよい物は、ゲームが engine::allow_overlap で印を付ける。ゲームが layout_report を使っていなければ飛ばす。
 """
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -52,16 +54,21 @@ def main():
         print("layout: ゲームが engine::layout_report を使っていないので飛ばす (hello が見本)")
         return
     config = root / "verify.json"
-    aspects = (json.loads(config.read_text()).get("layout", {}) if config.exists() else {}).get("aspects", [1778])
+    layout = json.loads(config.read_text()).get("layout", {}) if config.exists() else {}
+    aspects = layout.get("aspects", [1778])
+    languages = layout.get("languages", [None])
     problems = {}
     seen = places(game, headless)
     for (log, tick), name in seen.items():
-        for aspect in aspects:
-            done = subprocess.run([headless, "layout", log, str(tick), str(aspect)], capture_output=True, text=True, timeout=120)
-            for line in done.stdout.splitlines():
-                if line.startswith("layout "):
-                    problems.setdefault(line, []).append(f"{name} (幅 {aspect}、tick {tick})")
-    print(f"layout: {len(seen)} 画面 x 幅 {len(aspects)} 通り、{len(problems)} 件")
+        for language in languages:
+            env = {**os.environ, "KEGA_LANG": language} if language else None
+            said = f"{language}、" if language else ""
+            for aspect in aspects:
+                done = subprocess.run([headless, "layout", log, str(tick), str(aspect)], capture_output=True, text=True, timeout=120, env=env)
+                for line in done.stdout.splitlines():
+                    if line.startswith("layout "):
+                        problems.setdefault(line, []).append(f"{name} ({said}幅 {aspect}、tick {tick})")
+    print(f"layout: {len(seen)} 画面 x 幅 {len(aspects)} 通り x 言語 {len(languages)} 通り、{len(problems)} 件")
     for line, where in problems.items():
         print(f"  {line[7:]}")
         print(f"    初めて出た所: {where[0]}" + (f" ほか {len(where) - 1} 画面" if len(where) > 1 else ""))

@@ -45,7 +45,7 @@ fn mesh_head_ok(o: &Objc, path: usize) -> bool {
     return word(bytes, 0) == 1213418827 and word(bytes, 4) == 1;
 }
 
-pub fn mac_check_assets(assets: &Assets) -> bool {
+fn check_assets(assets: &Assets, listed: bool) -> bool {
     let pool = pool_push();
     let o = objc();
     var ok = true;
@@ -80,24 +80,116 @@ pub fn mac_check_assets(assets: &Assets) -> bool {
             ok = false;
         }
     }
+    if !images_ok(&o, assets, listed) {
+        ok = false;
+    }
+    pool_pop(pool);
+    return ok;
+}
+
+pub fn mac_check_assets(assets: &Assets) -> bool {
+    return check_assets(assets, true);
+}
+
+pub fn mac_assets_ready(assets: &Assets) -> bool {
+    return check_assets(assets, false);
+}
+
+fn image_kind(japanese: bool) -> ptr<const u8> {
+    if japanese {
+        return c"images/ja";
+    }
+    return c"images/en";
+}
+
+pub fn image_file(o: &Objc, name: []u8) -> usize {
+    let local = asset_file(o, image_kind(mac_japanese()), name);
+    if asset_there(o, local) {
+        return local;
+    }
+    return asset_file(o, c"images", name);
+}
+
+fn image_readable(o: &Objc, path: usize) -> bool {
+    if !asset_there(o, path) {
+        return false;
+    }
+    let url = send1(o, class(c"NSURL"), c"fileURLWithPath:", path);
+    // SAFETY: url is an NSURL (toll-free bridged to CFURL); the options may be null.
+    let source = unsafe CGImageSourceCreateWithURL(url, 0);
+    if source == 0 {
+        return false;
+    }
+    // SAFETY: source is a valid image source; the options may be null.
+    let image = unsafe CGImageSourceCreateImageAtIndex(source, 0, 0);
+    // SAFETY: source came from CGImageSourceCreateWithURL.
+    unsafe CFRelease(source);
+    if image == 0 {
+        return false;
+    }
+    // SAFETY: image came from CGImageSourceCreateImageAtIndex.
+    unsafe CGImageRelease(image);
+    return true;
+}
+
+fn image_listed(o: &Objc, assets: &Assets, file: usize) -> bool {
+    let image_name = assets.images;
+    for 0..math::min<i64>(assets.image_count, max_images()) |id| {
+        let name = image_name(id);
+        if mem::len(name) > 0 and send1_bool(o, file, c"isEqualToString:", string(o, name)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn images_ok(o: &Objc, assets: &Assets, listed: bool) -> bool {
+    var ok = true;
     let image_name = assets.images;
     for 0..math::min<i64>(assets.image_count, max_images()) |id| {
         let name = image_name(id);
         if mem::len(name) == 0 {
             continue;
         }
-        let path = asset_file(&o, c"images", name);
-        if !asset_there(&o, path) {
-            asset_missing(&o, path);
+        let path = asset_file(o, c"images", name);
+        if !image_readable(o, path) {
+            asset_missing(o, path);
+            ok = false;
+        }
+        for 0..2 |k| {
+            let local = asset_file(o, image_kind(k == 0), name);
+            if asset_there(o, local) and !image_readable(o, local) {
+                asset_missing(o, local);
+                ok = false;
+            }
+        }
+    }
+    if !listed {
+        return ok;
+    }
+    let files = send0(o, class(c"NSFileManager"), c"defaultManager");
+    for 0..2 |k| {
+        let dir = assets_dir(o, image_kind(k == 0));
+        var error = Out { value: 0 };
+        let entries = send1_error(o, files, c"contentsOfDirectoryAtPath:error:", dir, &var error);
+        if entries == 0 {
+            continue;
+        }
+        for 0..cast<i64>(send0(o, entries, c"count")) |i| {
+            let entry = send1(o, entries, c"objectAtIndex:", cast<usize>(i));
+            if send1_bool(o, entry, c"hasPrefix:", cstring(o, c".")) or image_listed(o, assets, entry) {
+                continue;
+            }
+            print("一覧に無い絵:");
+            print_string(o, send1(o, dir, c"stringByAppendingPathComponent:", entry));
             ok = false;
         }
     }
-    pool_pop(pool);
     return ok;
 }
 
 pub fn mac_use_assets(mac: &var Mac, assets: &Assets) -> bool {
-    if !mac_check_assets(assets) {
+    if !mac_assets_ready(assets) {
         mac.gpu.failed = true;
         return false;
     }

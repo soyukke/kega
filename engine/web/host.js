@@ -201,14 +201,23 @@ export async function start(config) {
     await document.fonts.load(`${font.weight} 32px ${font.family}`, [...chars].join(""));
   }
   // 画面に重ねる絵 (kizu の Assets の images と同じ一覧を browser の binding の images が渡す)。始める前に全部読み、読めなければ止める。
+  // 言語ごとの絵 (images/<lang>/<名前>) があればそれを使う。どれがあるかは build が engine/images.txt に書く。
   exports.images?.();
+  const localized = names.images.some(Boolean)
+    ? new Set(
+        (await fetch(new URL("./images.txt", import.meta.url))
+          .then((response) => (response.ok ? response.text() : ""))
+          .catch(() => "")).split("\n"),
+      )
+    : new Set();
   const images = await Promise.all(
     names.images.map(async (name) => {
       if (!name) return null;
+      const file = localized.has(`${lang}/${name}`) ? `${lang}/${name}` : name;
       const image = new Image();
-      image.src = new URL(`./images/${name}`, document.baseURI).href;
+      image.src = new URL(`./images/${file}`, document.baseURI).href;
       await image.decode().catch(() => {
-        throw new Error(`素材が無い (読めない): images/${name}`);
+        throw new Error(`素材が無い (読めない): images/${file}`);
       });
       return image;
     }),
