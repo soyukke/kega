@@ -564,6 +564,13 @@ fn serve(allocator: Allocator, game: &Game) -> !bool {
 }
 
 fn test(allocator: Allocator, game: &Game) -> !bool {
+    if !(try build_for_test(allocator, game)) {
+        return false;
+    }
+    return try run_tests(allocator, game);
+}
+
+fn build_for_test(allocator: Allocator, game: &Game) -> !bool {
     if !(try build_native(allocator, game)) or !(try build_web(allocator, game)) or !(try build_luau(allocator, game)) {
         return false;
     }
@@ -577,9 +584,12 @@ fn test(allocator: Allocator, game: &Game) -> !bool {
         \\for t in "$d"/tests/luau_*.luau; do cp "$t" build/luau/"$(basename "$t" | sed 's/^luau_//')"; done
     ;
     try copy.raw(allocator, copy_luau);
-    if !(try copy.run(io)) {
-        return false;
-    }
+    return try copy.run(io);
+}
+
+fn run_tests(allocator: Allocator, game: &Game) -> !bool {
+    let io = std::io::blocking();
+    let dir = game.dir.as_bytes();
     var failed = 0;
     for 0..game.config.tests.len() |k| {
         if game.config.tests.at(k) |entry| {
@@ -627,44 +637,45 @@ fn verify(allocator: Allocator, game: &Game) -> !bool {
     ;
     try rules.raw(allocator, rules_script);
     let rules_passed = try rules.run(io);
-    let tests = try test(allocator, game);
+    let built = try build_for_test(allocator, game);
+    let tests = built and (try run_tests(allocator, game));
     var budgets = new_shell(allocator);
     defer budgets.deinit(allocator);
     try budgets.raw(allocator, "python3 tools/verify.py budgets");
     let headless = game.headless.as_bytes();
     try budgets.word(allocator, name);
     try budgets.word(allocator, headless);
-    let budgets_passed = tests and (try budgets.run(io));
+    let budgets_passed = built and (try budgets.run(io));
     var machines = new_shell(allocator);
     defer machines.deinit(allocator);
     try machines.raw(allocator, "python3 tools/verify.py states");
     try machines.word(allocator, name);
     try machines.word(allocator, headless);
-    let states_passed = tests and (try machines.run(io));
+    let states_passed = built and (try machines.run(io));
     var replays = new_shell(allocator);
     defer replays.deinit(allocator);
     try replays.raw(allocator, "python3 tools/verify.py replays");
     try replays.word(allocator, name);
     try replays.word(allocator, headless);
-    let replays_passed = tests and (try replays.run(io));
+    let replays_passed = built and (try replays.run(io));
     var fair = new_shell(allocator);
     defer fair.deinit(allocator);
     try fair.raw(allocator, "python3 tools/verify.py balance");
     try fair.word(allocator, name);
     try fair.word(allocator, headless);
-    let fair_passed = tests and (try fair.run(io));
+    let fair_passed = built and (try fair.run(io));
     var stuff = new_shell(allocator);
     defer stuff.deinit(allocator);
     try stuff.raw(allocator, "python3 tools/verify.py assets");
     try stuff.word(allocator, name);
     try stuff.word(allocator, headless);
-    let stuff_passed = tests and (try stuff.run(io));
+    let stuff_passed = built and (try stuff.run(io));
     var placed = new_shell(allocator);
     defer placed.deinit(allocator);
     try placed.raw(allocator, "python3 tools/layout.py");
     try placed.word(allocator, name);
     try placed.word(allocator, headless);
-    let placed_passed = tests and (try placed.run(io));
+    let placed_passed = built and (try placed.run(io));
     var lettering = new_shell(allocator);
     defer lettering.deinit(allocator);
     try lettering.raw(allocator, "python3 tools/text_card.py");
@@ -681,19 +692,19 @@ fn verify(allocator: Allocator, game: &Game) -> !bool {
     try traced.raw(allocator, "python3 tools/quint.py trace");
     try traced.word(allocator, name);
     try traced.word(allocator, headless);
-    let traced_passed = tests and (try traced.run(io));
+    let traced_passed = built and (try traced.run(io));
     var driven = new_shell(allocator);
     defer driven.deinit(allocator);
     try driven.raw(allocator, "python3 tools/quint.py mbt");
     try driven.word(allocator, name);
     try driven.word(allocator, headless);
-    let driven_passed = tests and (try driven.run(io));
+    let driven_passed = built and (try driven.run(io));
     var read = new_shell(allocator);
     defer read.deinit(allocator);
     try read.raw(allocator, "python3 tools/quint.py code");
     try read.word(allocator, name);
     try read.word(allocator, headless);
-    let read_passed = tests and (try read.run(io));
+    let read_passed = built and (try read.run(io));
     say_step(version, "verify: version ok", "verify: version FAIL");
     say_step(rules_passed, "verify: rules ok", "verify: rules FAIL");
     say_step(tests, "verify: test ok", "verify: test FAIL");
