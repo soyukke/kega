@@ -20,6 +20,8 @@ let base = null;
 
 // 鳴っている曲: { name, sources: [{ source, gain }], startedAt, top }
 let current = null;
+// ロジックが最後に求めた曲 (null は止める)。読み込みが間に合わなかった曲は、読めた時にこれを鳴らす。
+let wanted = null;
 // 録画中は鳴らさずに記録する: { clock: () => 動画の秒, events: [] }。
 let recorder = null;
 
@@ -68,10 +70,13 @@ export async function load(dir) {
       } catch (error) {
         failed.push(`${name}: ${error.message}`);
       }
+      if (wanted && !current && layers(wanted).every((file) => buffers.has(file))) music(wanted, "now");
     }
   }
   await Promise.all([worker(), worker(), worker(), worker()]);
   if (failed.length > 0) console.error("audio failed to load", failed);
+  // 層が読めなかった曲は、読めた層だけで鳴らす。
+  if (wanted && !current) music(wanted, "now");
 }
 
 export function unlock() {
@@ -107,6 +112,7 @@ export function music(name, at = "bar") {
     recorder.song = name;
     return;
   }
+  wanted = name;
   if (!context || !manifest) return;
   if (current && current.name === name) return;
   const now = context.currentTime;
@@ -120,8 +126,10 @@ export function music(name, at = "bar") {
     }
   }
   current = null;
-  if (!name) return;
-  const sources = layers(name).map((file, k) => {
+  // まだ読めていない曲は鳴らさずに待つ (読めた時に load が鳴らす)。
+  if (!name || !buffers.has(`bgm_${name}`)) return;
+  const files = layers(name).filter((file) => buffers.has(file));
+  const sources = files.map((file, k) => {
     const source = context.createBufferSource();
     source.buffer = buffers.get(file);
     source.loop = true;
@@ -158,6 +166,7 @@ export function tapeStop() {
     recorder.song = null;
     return;
   }
+  wanted = null;
   if (!context || !current) return;
   const now = context.currentTime;
   for (const { source, gain } of current.sources) {
