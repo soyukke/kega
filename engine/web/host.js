@@ -387,12 +387,11 @@ export async function start(config) {
     return `${location.origin}${location.pathname}#${linkCode() ?? ""}`;
   }
 
-  let shown = undefined;
-  function keepHash() {
-    const code = linkCode();
-    if (code === shown) return;
-    shown = code;
-    history.replaceState(null, "", code ? `#${code}` : location.pathname + location.search);
+  // config.hash === false のゲームは、URL の # に今の回を書かず、開いた時の # も読まない (共有に操作列を使わないゲーム)。
+  const useHash = config.hash !== false;
+  const hash = link.hashKeeper(history, location);
+  function keepHash(now) {
+    if (useHash) hash.keep(linkCode(), now);
   }
 
   // hash を読む。記号 (#3mKq8ZtR...) か、読みやすい形 #<面>:<操作列>。読みやすい形の操作列は、そのままゲームに渡す
@@ -415,9 +414,9 @@ export async function start(config) {
   }
 
   window.addEventListener("hashchange", () => {
-    if (recording) return;
+    if (recording || !useHash) return;
     const found = readHash();
-    if (found && decodeURIComponent(location.hash) !== `#${shown}`) open(found, false);
+    if (found && decodeURIComponent(location.hash) !== `#${hash.written}`) open(found, false);
   });
 
   // --- 入力 -------------------------------------------------------------
@@ -502,12 +501,17 @@ export async function start(config) {
   const params = new URLSearchParams(location.search);
   const nextFrame = params.has("timer") ? (callback) => setTimeout(() => callback(performance.now()), 16) : requestAnimationFrame;
   let last = performance.now();
+  // 1 コマの中で投げても、次のコマは回す (エラーは console に出す)。
   function frame(now) {
-    const micros = Math.round(Math.min(now - last, 100) * 1000);
-    last = now;
-    hear(advance(micros));
-    keepHash();
     nextFrame(frame);
+    try {
+      const micros = Math.round(Math.min(now - last, 100) * 1000);
+      last = now;
+      hear(advance(micros));
+      keepHash(now);
+    } catch (error) {
+      console.error("frame", error);
+    }
   }
 
   // --- 録画と確かめ -----------------------------------------------------
@@ -629,7 +633,7 @@ export async function start(config) {
     verify();
   } else {
     resize();
-    const found = readHash();
+    const found = useHash ? readHash() : null;
     if (found) open(found, false);
     nextFrame(frame);
   }
