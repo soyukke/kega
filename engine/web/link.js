@@ -105,3 +105,26 @@ export function decode(text) {
   }
   return { theme, actions };
 }
+
+// 今の回の記号を URL の # に書く係。Safari は history.replaceState を 10 秒に 100 回より多く呼ぶと SecurityError を投げるので、
+// 書くのは gap ミリ秒に 1 回まで (間に変わった最後の値は、gap が過ぎてから keep が呼ばれた時に書く)。投げても止めない。
+// keep(記号か null, 今のミリ秒) を毎フレーム呼ぶ。written は最後に書いた記号。
+export function hashKeeper(history, location, gap = 1000) {
+  let written = undefined;
+  let at = -Infinity;
+  return {
+    get written() {
+      return written;
+    },
+    keep(code, now) {
+      if (code === written || now - at < gap) return;
+      at = now;
+      written = code;
+      try {
+        history.replaceState(null, "", code ? `#${code}` : location.pathname + location.search);
+      } catch (error) {
+        console.error("replaceState", error);
+      }
+    },
+  };
+}

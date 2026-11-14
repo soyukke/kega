@@ -313,6 +313,7 @@ arm64 (AAPCS64) では、double 2〜4 個の構造体 (NSPoint・NSSize・NSRect
 - `note`: 容量を超えた分は捨てる (知らせが多すぎるフレームは、ゲームの側の誤り)。
 - `note_save`: engine が決める知らせ (どの host も同じ意味。ゲームの知らせは 1000 より小さい番号にする)。 値を保存する (a 場所、b 値)。host は次に始めた時に event_load で返す。
 - `note_share`: 共有の画面を開く (文は app の share_lines、URL は host が今の回から作る)。
+  - Web の host は今の回の記号を URL の # にも書く (読み直すと同じ回が再生される)。書くのは 1 秒に 1 回まで (`link.js` の `hashKeeper`。Safari は `history.replaceState` を 10 秒に 100 回より多く呼ぶと投げる。見張りは `engine/tests/hash.mjs`)。`start` に `hash: false` を渡すと、# に書かず、開いた時の # も読まない (共有に操作列を使わないゲーム)。
 - `note_image`: 今の画面を画像にして保存する。
 
 ## engine/kizu/engine/overlay.kizu

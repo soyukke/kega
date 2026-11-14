@@ -9,6 +9,7 @@
 
 import { execFileSync } from "node:child_process";
 import { loadWasm } from "../../../engine/tests/wasm.mjs";
+import { checkHashRate } from "../../../engine/tests/hash.mjs";
 import { fillText } from "../../../engine/web/overlay.js";
 
 const [headless, dist, luauDir] = process.argv.slice(2);
@@ -176,6 +177,9 @@ for (const c of cases) {
   const level = wasm.app_link(app);
   if (`${level + 1}:${linkText}` !== "1:DDR") fail(`link ${level + 1}:${linkText} (expect 1:DDR)`);
 }
+
+// URL の # を書く回数が Safari の上限を超えない (engine)。
+for (const problem of checkHashRate()) fail(problem);
 
 // 判断の全組と、でたらめな入力の毎手の不変条件。
 for (const [at, line, lines] of execFileSync(headless, ["checks"], { encoding: "utf8" }).split("\n").map((line, at, lines) => [at, line, lines])) {
