@@ -9,8 +9,6 @@
 // app_done / app_actions / app_snapshot / app_share / texts / sounds / look / font (あれば app_link)。
 // 書体は wasm の font が渡す GameFont の file を、ページの隣の fonts/ から読む (file が空なら既定の書体、読めなければ止める)。
 
-import * as THREE from "three";
-import { createLook } from "./look.js";
 import { DEFAULT_FONT, drawOverlay, fillText } from "./overlay.js";
 import * as sound from "./audio.js";
 import * as link from "./link.js";
@@ -40,7 +38,38 @@ const RECORD_MICROS = 33333; // 30 fps
 //   meshes?: メッシュの dir の URL (ロジックの mesh_name の <名前>.glb を始める前に全部読む。scene.kizu の add_mesh で描く),
 //   unusedMeshes?: 読まないメッシュの名前 (models で同じ物を自分で描くので要らない物),
 //   models?: (scene) => 模型 (ゲームの模型を three.js の scene に置く物。毎フレーム begin → place / mark → finish の順に呼ぶ。
-//     place(id, kind, x, y, z, yaw, pitch, roll, color, bits, value)、mark(id, a, b, c, d, e)。数は scene.kizu と同じ単位) }
+//     place(id, kind, x, y, z, yaw, pitch, roll, color, bits, value)、mark(id, a, b, c, d, e)。数は scene.kizu と同じ単位),
+//   scene?: false なら 3D を描かない (three.js を読まず、画面に重ねる物 (overlay) だけで描く。materials・meshes・models は渡せない) }
+// 3D を描かないゲームの look (look.js の createLook と同じ形で、何もしない。録画と画像の下地は透明な canvas)。
+function flatLook() {
+  const canvas = document.createElement("canvas");
+  const none = () => {};
+  let told = false;
+  const drawn = (list) => {
+    if (told || !list || list.length === 0) return;
+    told = true;
+    console.error("start の scene: false だが、ロジックが 3D の物を出している (描かない)。3D を使うなら scene: false を外す");
+  };
+  return {
+    renderer: { domElement: canvas },
+    scene: null,
+    view: { position: { set: none }, lookAt: none, updateProjectionMatrix: none, fov: 0 },
+    async loadMeshes() {},
+    setBoxes: drawn,
+    setLights: drawn,
+    setMeshes: drawn,
+    setBursts: drawn,
+    setEnv: none,
+    setPuffs: none,
+    follow: none,
+    setSize(width, height) {
+      canvas.width = width;
+      canvas.height = height;
+    },
+    render: none,
+  };
+}
+
 export async function start(config) {
   if (config.font) throw new Error("start の font は無くなった: 書体は kizu の GameFont に書き、wasm の font で渡す (docs/changes.md)");
   if (config.look) throw new Error("start の look は無くなった: 光と空は kizu の Look に書き、wasm の look で渡す (docs/changes.md)");
@@ -246,7 +275,9 @@ export async function start(config) {
   // --- 描く -------------------------------------------------------------
 
   const stage = document.querySelector("#stage");
-  const look = createLook(stage, config.materials, lookValues);
+  // three.js は 3D を描くゲームだけが読む (2D だけのゲームが約 1.4MB を待たずに始まる)。
+  if (config.scene === false && (config.materials || config.meshes || config.models)) throw new Error("start の scene: false では materials・meshes・models は渡せない");
+  const look = config.scene === false ? flatLook() : (await import("./look.js")).createLook(stage, config.materials, lookValues);
   const { view } = look;
   // メッシュは始める前に全部読む (録画の途中で絵が変わらないように)。
   if (config.meshes) await look.loadMeshes(config.meshes, names.meshes.map((name) => (config.unusedMeshes?.includes(name) ? null : name)));
@@ -298,7 +329,7 @@ export async function start(config) {
     look.setPuffs(puffs, camera);
     view.position.set(camera.eye[0] * M, camera.eye[1] * M, camera.eye[2] * M);
     view.lookAt(camera.target[0] * M, camera.target[1] * M, camera.target[2] * M);
-    view.fov = THREE.MathUtils.radToDeg(camera.fov);
+    view.fov = camera.fov * (180 / Math.PI);
     view.updateProjectionMatrix();
     look.follow(camera.target[0] * M, camera.target[2] * M);
     look.render();
@@ -589,7 +620,7 @@ export async function start(config) {
         look.setLights(lights);
         view.position.set(camera.eye[0] * M, camera.eye[1] * M, camera.eye[2] * M);
         view.lookAt(camera.target[0] * M, camera.target[1] * M, camera.target[2] * M);
-        view.fov = THREE.MathUtils.radToDeg(camera.fov);
+        view.fov = camera.fov * (180 / Math.PI);
         view.updateProjectionMatrix();
         look.follow(camera.target[0] * M, camera.target[2] * M);
         look.render();

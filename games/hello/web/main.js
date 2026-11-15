@@ -7,4 +7,6 @@ import { start } from "./engine/host.js";
 start({
   dist: new URL("./dist/", import.meta.url),
   name: "hello",
+  // 3D (scene.kizu の add_box など) を使わないので three.js を読まない。3D を足す時はこの行を消す。
+  scene: false,
 });
