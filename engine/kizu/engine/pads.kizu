@@ -1,0 +1,146 @@
+import std::mem;
+
+pub struct Pads {
+    connected: [4]bool,
+    kind: [4]i64,
+    buttons: [4]i64,
+    axes: [16]i64,
+}
+
+pub fn new_pads() -> Pads {
+    return Pads { connected: [4]bool{}, kind: [4]i64{}, buttons: [4]i64{}, axes: [16]i64{} };
+}
+
+pub fn pad_dead_zone() -> i64 {
+    return 200;
+}
+
+pub fn pad_axis_step() -> i64 {
+    return 50;
+}
+
+pub fn pad_kind_of_name(name: []u8) -> i64 {
+    if pad_name_has(name, "Xbox") or pad_name_has(name, "XInput") or pad_name_has(name, "045e") {
+        return pad_kind_xbox();
+    }
+    if pad_name_has(name, "DualShock") or pad_name_has(name, "DualSense") or pad_name_has(name, "PlayStation") or pad_name_has(name, "054c") {
+        return pad_kind_playstation();
+    }
+    if pad_name_has(name, "Switch") or pad_name_has(name, "Joy-Con") or pad_name_has(name, "Nintendo") or pad_name_has(name, "057e") {
+        return pad_kind_nintendo();
+    }
+    return pad_kind_unknown();
+}
+
+fn pad_name_has(name: []u8, part: []u8) -> bool {
+    let n = mem::len(name);
+    let m = mem::len(part);
+    var i = 0;
+    while i + m <= n {
+        var same = true;
+        var j = 0;
+        while same and j < m {
+            if name[i + j] != part[j] {
+                same = false;
+            }
+            j = j + 1;
+        }
+        if same {
+            return true;
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+fn pad_step(value: i64) -> i64 {
+    var v = value;
+    if v > 1000 {
+        v = 1000;
+    }
+    if v < -1000 {
+        v = -1000;
+    }
+    let half = pad_axis_step() / 2;
+    if v >= 0 {
+        return (v + half) / pad_axis_step() * pad_axis_step();
+    }
+    return -((-v + half) / pad_axis_step() * pad_axis_step());
+}
+
+fn pad_stick(x: i64, y: i64, out: &var [4]i64, at: i64) -> void {
+    if x * x + y * y < pad_dead_zone() * pad_dead_zone() {
+        out[at] = 0;
+        out[at + 1] = 0;
+        return;
+    }
+    out[at] = pad_step(x);
+    out[at + 1] = pad_step(y);
+}
+
+pub fn pads_report(pads: &var Pads, slot: i64, connected: bool, kind: i64, buttons: i64, axes: [4]i64, events: &var Events) -> void {
+    if slot < 0 or slot >= pad_slots() {
+        return;
+    }
+    if !connected {
+        if !pads.connected[slot] {
+            return;
+        }
+        pads_release(pads, slot, events);
+        pads.connected[slot] = false;
+        push_event(events, event_pad_connect(), slot, 0, pads.kind[slot]);
+        return;
+    }
+    if !pads.connected[slot] {
+        pads.connected[slot] = true;
+        pads.kind[slot] = kind;
+        push_event(events, event_pad_connect(), slot, 1, kind);
+    }
+    let before = pads.buttons[slot];
+    for 0..pad_button_count() |k| {
+        let bit = pad_bit(k);
+        let was = (before / bit) % 2 == 1;
+        let now = (buttons / bit) % 2 == 1;
+        if now and !was {
+            push_event(events, event_pad_down(), k, slot, 0);
+        } else if was and !now {
+            push_event(events, event_pad_up(), k, slot, 0);
+        }
+    }
+    pads.buttons[slot] = buttons;
+    var stepped = [4]i64{};
+    pad_stick(axes[0], axes[1], &var stepped, 0);
+    pad_stick(axes[2], axes[3], &var stepped, 2);
+    for 0..pad_axis_count() |k| {
+        let at = slot * pad_axis_count() + k;
+        if pads.axes[at] != stepped[k] {
+            pads.axes[at] = stepped[k];
+            push_event(events, event_pad_axis(), k, stepped[k], slot);
+        }
+    }
+}
+
+fn pads_release(pads: &var Pads, slot: i64, events: &var Events) -> void {
+    let before = pads.buttons[slot];
+    for 0..pad_button_count() |k| {
+        if (before / pad_bit(k)) % 2 == 1 {
+            push_event(events, event_pad_up(), k, slot, 0);
+        }
+    }
+    pads.buttons[slot] = 0;
+    for 0..pad_axis_count() |k| {
+        let at = slot * pad_axis_count() + k;
+        if pads.axes[at] != 0 {
+            pads.axes[at] = 0;
+            push_event(events, event_pad_axis(), k, 0, slot);
+        }
+    }
+}
+
+pub fn pad_bit(button: i64) -> i64 {
+    var bit = 1;
+    for 0..button |i| {
+        bit = bit * 2;
+    }
+    return bit;
+}

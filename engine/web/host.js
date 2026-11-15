@@ -17,7 +17,7 @@ import { chooseLanguage, tableOf, textReceiver } from "./text.js";
 const M = 1 / 1000;
 const ASPECT = 1778; // 舞台は 16:9 (高さ 1000 とした幅)
 // engine/kizu/engine の入力・できること・知らせ。
-const EVENT = { key: 1, button: 2, pointerMove: 3, pointerDown: 4, pointerLeave: 5, load: 6, aspect: 8, feature: 10, keyUp: 11, look: 12, pointerUp: 13, wheel: 14, capture: 15 };
+const EVENT = { key: 1, button: 2, pointerMove: 3, pointerDown: 4, pointerLeave: 5, load: 6, aspect: 8, feature: 10, keyUp: 11, look: 12, pointerUp: 13, wheel: 14, capture: 15, padDown: 16, padUp: 17, padAxis: 18, padConnect: 19 };
 const FEATURE = { share: 1, image: 2, capture: 4, mesh: 8, model: 16 };
 const NOTE = { save: 1001, share: 1002, image: 1003, capture: 1004 };
 const RECT = 1;
@@ -526,6 +526,54 @@ export async function start(config) {
     if (code !== 0) send(EVENT.keyUp, code);
   });
 
+  // ゲームパッド (engine/kizu/engine/pads.kizu と同じ規則): 番号は Gamepad API の standard mapping、軸は -1000..1000
+  // (下と右が +。中心の 200 は 0、50 ずつに丸める)。毎フレーム読み、変わった所だけを event にする。
+  const PAD = { slots: 4, buttons: 17, axes: 4, deadZone: 200, step: 50 };
+  const pads = Array.from({ length: PAD.slots }, () => ({ connected: false, kind: 0, buttons: 0, axes: [0, 0, 0, 0] }));
+  const padKind = (id) => (/xbox|xinput|045e/i.test(id) ? 1 : /dualshock|dualsense|playstation|054c/i.test(id) ? 2 : /switch|joy-con|nintendo|057e/i.test(id) ? 3 : 0);
+  const padStep = (v) => {
+    const c = Math.max(-1000, Math.min(1000, Math.round(v * 1000)));
+    return Math.sign(c) * Math.floor((Math.abs(c) + PAD.step / 2) / PAD.step) * PAD.step;
+  };
+  const padStick = (x, y) => (x * x + y * y < (PAD.deadZone / 1000) ** 2 ? [0, 0] : [padStep(x), padStep(y)]);
+  function pollPads() {
+    const list = navigator.getGamepads ? navigator.getGamepads() : [];
+    for (let slot = 0; slot < PAD.slots; slot++) {
+      const pad = list[slot];
+      const was = pads[slot];
+      if (!pad || !pad.connected) {
+        if (!was.connected) continue;
+        for (let k = 0; k < PAD.buttons; k++) if (was.buttons & (1 << k)) send(EVENT.padUp, k, slot);
+        for (let k = 0; k < PAD.axes; k++) if (was.axes[k] !== 0) send(EVENT.padAxis, k, 0, slot);
+        send(EVENT.padConnect, slot, 0, was.kind);
+        pads[slot] = { connected: false, kind: was.kind, buttons: 0, axes: [0, 0, 0, 0] };
+        continue;
+      }
+      if (!was.connected) {
+        was.connected = true;
+        was.kind = padKind(pad.id);
+        send(EVENT.padConnect, slot, 1, was.kind);
+      }
+      let buttons = 0;
+      for (let k = 0; k < PAD.buttons; k++) if (pad.buttons[k]?.pressed) buttons |= 1 << k;
+      for (let k = 0; k < PAD.buttons; k++) {
+        const bit = 1 << k;
+        if (buttons & bit && !(was.buttons & bit)) {
+          sound.unlock();
+          send(EVENT.padDown, k, slot);
+        } else if (was.buttons & bit && !(buttons & bit)) send(EVENT.padUp, k, slot);
+      }
+      was.buttons = buttons;
+      const a = pad.axes;
+      const axes = [...padStick(a[0] ?? 0, a[1] ?? 0), ...padStick(a[2] ?? 0, a[3] ?? 0)];
+      for (let k = 0; k < PAD.axes; k++) {
+        if (axes[k] === was.axes[k]) continue;
+        was.axes[k] = axes[k];
+        send(EVENT.padAxis, k, axes[k], slot);
+      }
+    }
+  }
+
   // --- 毎フレーム -------------------------------------------------------
 
   // ?timer を付けると requestAnimationFrame の代わりにタイマーで回す (裏のタブでも進む。確認用)。
@@ -538,6 +586,7 @@ export async function start(config) {
     try {
       const micros = Math.round(Math.min(now - last, 100) * 1000);
       last = now;
+      if (!recording) pollPads();
       hear(advance(micros));
       keepHash(now);
     } catch (error) {

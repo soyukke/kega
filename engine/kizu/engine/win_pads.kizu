@@ -1,0 +1,94 @@
+pub extern "c" struct WinPadState {
+    packet: u32,
+    buttons: u16,
+    left_trigger: u8,
+    right_trigger: u8,
+    left_x: i16,
+    left_y: i16,
+    right_x: i16,
+    right_y: i16,
+}
+
+pub struct WinPads {
+    pads: Pads,
+    get: usize,
+    wait: [4]i64,
+}
+
+pub fn new_win_pads() -> WinPads {
+    // SAFETY: a NUL-terminated name.
+    var dll = unsafe LoadLibraryA(c"xinput1_4.dll");
+    if dll == 0 {
+        // SAFETY: a NUL-terminated name.
+        dll = unsafe LoadLibraryA(c"xinput9_1_0.dll");
+    }
+    var get: usize = 0;
+    if dll != 0 {
+        // SAFETY: a NUL-terminated name; the DLL stays loaded.
+        get = unsafe GetProcAddress(dll, c"XInputGetState");
+    }
+    return WinPads { pads: new_pads(), get: get, wait: [4]i64{} };
+}
+
+pub fn win_pads_ready(pads: &WinPads) -> bool {
+    return pads.get != 0;
+}
+
+pub fn win_read_pad(pads: &WinPads, slot: i64, state: &var WinPadState) -> bool {
+    if pads.get == 0 {
+        return false;
+    }
+    // SAFETY: XInputGetState(DWORD, XINPUT_STATE*) from the DLL loaded above; WinPadState has the XINPUT_STATE layout.
+    let f = unsafe cast<extern "c" fn(u32, &var WinPadState) -> u32>(unsafe ptr_from_int<ptr<const u8>>(pads.get));
+    // SAFETY: as above.
+    return unsafe f(cast<u32>(slot), state) == 0;
+}
+
+fn win_pad_has(buttons: i64, mask: i64) -> bool {
+    return (buttons / mask) % 2 == 1;
+}
+
+fn win_pad_axis(value: i16, sign: i64) -> i64 {
+    return cast<i64>(value) * sign * 1000 / 32767;
+}
+
+pub fn win_pad_buttons(state: &WinPadState) -> i64 {
+    let raw = cast<i64>(state.buttons);
+    let masks = [16]i64{ 4096, 8192, 16384, 32768, 256, 512, 0, 0, 32, 16, 64, 128, 1, 2, 4, 8 };
+    var buttons = 0;
+    for 0..16 |k| {
+        if masks[k] != 0 and win_pad_has(raw, masks[k]) {
+            buttons = buttons + pad_bit(k);
+        }
+    }
+    if cast<i64>(state.left_trigger) > 30 {
+        buttons = buttons + pad_bit(pad_left_trigger());
+    }
+    if cast<i64>(state.right_trigger) > 30 {
+        buttons = buttons + pad_bit(pad_right_trigger());
+    }
+    return buttons;
+}
+
+pub fn win_pad_axes(state: &WinPadState) -> [4]i64 {
+    return [4]i64{ win_pad_axis(state.left_x, 1), win_pad_axis(state.left_y, -1), win_pad_axis(state.right_x, 1), win_pad_axis(state.right_y, -1) };
+}
+
+pub fn win_poll_pads(pads: &var WinPads, events: &var Events) -> void {
+    if pads.get == 0 {
+        return;
+    }
+    for 0..pad_slots() |slot| {
+        if pads.wait[slot] > 0 {
+            pads.wait[slot] = pads.wait[slot] - 1;
+        } else {
+            var state = WinPadState { packet: 0, buttons: 0, left_trigger: 0, right_trigger: 0, left_x: 0, left_y: 0, right_x: 0, right_y: 0 };
+            if win_read_pad(pads, slot, &var state) {
+                pads_report(&var pads.pads, slot, true, pad_kind_xbox(), win_pad_buttons(&state), win_pad_axes(&state), events);
+            } else {
+                pads.wait[slot] = 60;
+                pads_report(&var pads.pads, slot, false, 0, 0, [4]i64{}, events);
+            }
+        }
+    }
+}
