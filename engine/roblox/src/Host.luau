@@ -31,8 +31,43 @@ local Save = require(script.Parent.Save)
 
 local MM = Units.MM
 -- engine/kizu/engine の入力と知らせ。
-local EVENT = { key = 1, button = 2, pointerMove = 3, pointerDown = 4, load = 6, aspect = 8, detail = 9, feature = 10 }
+local EVENT = { key = 1, button = 2, pointerMove = 3, pointerDown = 4, load = 6, aspect = 8, detail = 9, feature = 10, padDown = 16, padUp = 17, padAxis = 18, padConnect = 19 }
 local NOTE_SAVE = 1001
+
+-- ゲームパッド (engine/kizu/engine/pads.kizu と同じ規則): ボタンの番号は Web の Gamepad API の standard mapping、
+-- 軸は -1000..1000 (下と右が +。中心の 200 は 0、50 ずつに丸める)。毎フレーム読み、変わった所だけを event にする。
+local PAD_SLOTS = { Enum.UserInputType.Gamepad1, Enum.UserInputType.Gamepad2, Enum.UserInputType.Gamepad3, Enum.UserInputType.Gamepad4 }
+local PAD_BUTTONS = {
+	Enum.KeyCode.ButtonA,
+	Enum.KeyCode.ButtonB,
+	Enum.KeyCode.ButtonX,
+	Enum.KeyCode.ButtonY,
+	Enum.KeyCode.ButtonL1,
+	Enum.KeyCode.ButtonR1,
+	Enum.KeyCode.ButtonL2,
+	Enum.KeyCode.ButtonR2,
+	Enum.KeyCode.ButtonSelect,
+	Enum.KeyCode.ButtonStart,
+	Enum.KeyCode.ButtonL3,
+	Enum.KeyCode.ButtonR3,
+	Enum.KeyCode.DPadUp,
+	Enum.KeyCode.DPadDown,
+	Enum.KeyCode.DPadLeft,
+	Enum.KeyCode.DPadRight,
+}
+
+local function padStep(v: number): number
+	local c = math.clamp(math.floor(v * 1000 + 0.5), -1000, 1000)
+	local sign = if c < 0 then -1 else 1
+	return sign * math.floor((math.abs(c) + 25) / 50) * 50
+end
+
+local function padStick(position: Vector3?): (number, number)
+	if not position or position.X * position.X + position.Y * position.Y < 0.04 then
+		return 0, 0
+	end
+	return padStep(position.X), padStep(-position.Y)
+end
 
 -- キーの番号 (engine/kizu/engine/input.kizu の key_*)。
 local KEYS = {
@@ -211,8 +246,64 @@ function Host.run(logic: any, options: { [string]: any })
 		end
 	end)
 
+	local pads = {}
+	for slot = 1, #PAD_SLOTS do
+		pads[slot] = { connected = false, kind = 0, down = {}, axes = { 0, 0, 0, 0 } }
+	end
+	local function pollPads()
+		for slot, gamepad in PAD_SLOTS do
+			local was = pads[slot]
+			local index = slot - 1
+			if not UserInputService:GetGamepadConnected(gamepad) then
+				if was.connected then
+					for k = 1, #PAD_BUTTONS do
+						if was.down[k] then
+							was.down[k] = false
+							send(EVENT.padUp, k - 1, index)
+						end
+					end
+					for k = 1, 4 do
+						if was.axes[k] ~= 0 then
+							was.axes[k] = 0
+							send(EVENT.padAxis, k - 1, 0, index)
+						end
+					end
+					was.connected = false
+					send(EVENT.padConnect, index, 0, was.kind)
+				end
+				continue
+			end
+			if not was.connected then
+				was.connected = true
+				was.kind = if UserInputService:GetStringForKeyCode(Enum.KeyCode.ButtonA) == "ButtonCross" then 2 else 1
+				send(EVENT.padConnect, index, 1, was.kind)
+			end
+			for k, code in PAD_BUTTONS do
+				local down = UserInputService:IsGamepadButtonDown(gamepad, code)
+				if down ~= (was.down[k] == true) then
+					was.down[k] = down
+					send(if down then EVENT.padDown else EVENT.padUp, k - 1, index)
+				end
+			end
+			local sticks: { [Enum.KeyCode]: Vector3 } = {}
+			for _, input in UserInputService:GetGamepadState(gamepad) do
+				sticks[input.KeyCode] = input.Position
+			end
+			local lx, ly = padStick(sticks[Enum.KeyCode.Thumbstick1])
+			local rx, ry = padStick(sticks[Enum.KeyCode.Thumbstick2])
+			local axes = { lx, ly, rx, ry }
+			for k = 1, 4 do
+				if axes[k] ~= was.axes[k] then
+					was.axes[k] = axes[k]
+					send(EVENT.padAxis, k - 1, axes[k], index)
+				end
+			end
+		end
+	end
+
 	local aspect = -1
 	RunService.RenderStepped:Connect(function(frameDt)
+		pollPads()
 		local size = camera.ViewportSize
 		local wide = math.floor(size.X / size.Y * 1000 + 0.5)
 		if wide ~= aspect then

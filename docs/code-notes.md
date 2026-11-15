@@ -89,6 +89,12 @@ host からロジックへの入力。host は毎フレーム、起きた入力�
 - `event_aspect`: 舞台の幅 (a: 高さを 1000 とした単位)。大きさが変わった時に渡す。
 - `event_detail`: 細かい飾りの量 (a: 1 少なめ、2 全部)。重い host は始めに 1 を渡す。
 - `event_feature`: host にできること (a: feature_* の和)。始めに渡す。
+- `event_pad_down`・`event_pad_up`: ゲームパッドのボタンを押した・離した (a はボタンの番号: pad_*、b はパッドの番号 0..3)。
+- `event_pad_axis`: スティックの軸が変わった (a は軸: `pad_left_x`・`pad_left_y`・`pad_right_x`・`pad_right_y`、b は -1000..1000 で右と下が +、c はパッドの番号)。中心の 200 (半径) は 0、値は 50 ずつに丸める (変わった時だけ渡すので、細かい揺れで event が溢れない)。
+- `event_pad_connect`: パッドをつないだ・外した (a はパッドの番号、b は 1 つないだ・0 外した、c は種類: `pad_kind_xbox`・`pad_kind_playstation`・`pad_kind_nintendo`・`pad_kind_unknown`。ボタンの案内の絵を選ぶため)。外れる時は、押していたボタンの up と 0 に戻った軸を先に渡す。
+- `event_is_pad`: パッドの event か (画面の案内を最後に触った入力 (キーかパッドか) に合わせる時に使う)。
+- `pad_a` ほか: ボタンの番号は Web の Gamepad API の standard mapping と同じ (位置で決まる: 0 は下の面のボタン (Xbox の A・PlayStation の ×・Nintendo の B)、1 右、2 左、3 上、4/5 肩、6/7 トリガー (半分より押したら押した)、8 select、9 start、10/11 スティックの押し込み、12..15 十字キーの上下左右、16 home)。
+- 再現性: パッドの入力も host が event で渡すだけなので、ゲームがキーと同じく入力の列に入れれば、リプレイで同じ結果になる。
 - `feature_share`: 共有の画面を開ける (Web の SNS への共有など)。
 - `feature_image`: 画面を画像にして渡せる (画像を保存)。
 - `key_backspace`: キーの番号。文字と数字のキーは ASCII の大文字・数字と同じ番号 (key_letter / key_digit)。
@@ -259,6 +265,7 @@ arm64 (AAPCS64) では、double 2〜4 個の構造体 (NSPoint・NSSize・NSRect
   gap <数>        type の 1 打ごとに進めるフレーム (始めは 6。1 にすると連打。記録に残り、次の呼び出しでも続く)
   wait <数>       フレームを進める (<数>s なら秒)
   button <番号>   画面のボタンを押す (text が出すボタンの番号)
+  pad <番号>      ゲームパッド 0 のボタンを押して 1 フレーム後に離す (番号は input.kizu の pad_*)。gap フレーム進める
   shot <出力.png> いまの画面を 1280x720 の PNG に描く
   text            いまの画面の文字を、上から順に「y x 文字」で出す (ボタンなら [button 番号] も)。前の出力から鳴った効果音も ♪ の行で
 ゲームの側 (desktop binding) は play_begin で記録を開き、play_step を順に読んで App に渡す。
@@ -315,6 +322,19 @@ arm64 (AAPCS64) では、double 2〜4 個の構造体 (NSPoint・NSSize・NSRect
 - `note_share`: 共有の画面を開く (文は app の share_lines、URL は host が今の回から作る)。
   - Web の host は今の回の記号を URL の # にも書く (読み直すと同じ回が再生される)。書くのは 1 秒に 1 回まで (`link.js` の `hashKeeper`。Safari は `history.replaceState` を 10 秒に 100 回より多く呼ぶと投げる。見張りは `engine/tests/hash.mjs`)。`start` に `hash: false` を渡すと、# に書かず、開いた時の # も読まない (共有に操作列を使わないゲーム)。
 - `note_image`: 今の画面を画像にして保存する。
+
+## engine/kizu/engine/pads.kizu
+
+- ゲームパッドの今の状態から event を作る (Mac・Windows の host が共有する。Web と Roblox は同じ規則を JS・Luau で書く)。host は毎フレーム、パッドの番号ごとに「つながっているか・種類・押しているボタン (pad_bit の和)・軸 4 つ (-1000..1000、右と下が +)」を `pads_report` に渡し、前のフレームから変わった所だけを event にする。
+- `pad_kind_of_name`: 製品の名前 (Mac の productCategory・Web の Gamepad.id) から種類を見積もる (Xbox・DualShock/DualSense・Switch/Joy-Con と USB の vendor id)。
+
+## engine/kizu/engine/mac_pads.kizu
+
+- GameController framework (dlopen で読む) の `GCController.controllers` を毎フレーム読む。パッドの番号は、つないだ順に空いている最小の番号 (外しても、ほかのパッドの番号は変わらない)。`extendedGamepad` の無いパッドは、つないだことだけを渡す。スティックの y は上が + なので反転する。
+
+## engine/kizu/engine/win_pads.kizu
+
+- XInput (`xinput1_4.dll`。Windows 8 から入っている。無ければ `xinput9_1_0.dll`) の `XInputGetState` で 4 つの番号を毎フレーム読む。つながっていない番号は呼ぶのが遅いので、外れた後は 60 フレームに 1 回だけ読む。種類はいつも `pad_kind_xbox` (XInput は種類を返さない。Steam Input が PlayStation などのパッドを XInput に変えて渡す時も同じ)。トリガーは 30/255 より押したら押した。
 
 ## engine/kizu/engine/overlay.kizu
 

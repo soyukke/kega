@@ -1,0 +1,147 @@
+import std::math;
+
+pub struct MacPads {
+    pads: Pads,
+    ids: [4]usize,
+    loaded: bool,
+}
+
+pub fn new_mac_pads() -> MacPads {
+    // SAFETY: dlopen reads the NUL-terminated path only; the class list then holds GCController.
+    let kit = unsafe dlopen(c"/System/Library/Frameworks/GameController.framework/GameController", 2);
+    return MacPads { pads: new_pads(), ids: [4]usize{}, loaded: kit != 0 };
+}
+
+fn mac_pad_f32(o: &Objc, receiver: usize, name: ptr<const u8>) -> f64 {
+    if receiver == 0 {
+        return 0.0;
+    }
+    // SAFETY: the method takes no arguments and returns a float in s0.
+    let f = unsafe cast<extern "c" fn(usize, usize) -> f32>(unsafe ptr_from_int<ptr<const u8>>(o.send));
+    // SAFETY: as above.
+    return cast<f64>(unsafe f(receiver, sel(name)));
+}
+
+fn mac_pad_pressed(o: &Objc, element: usize) -> bool {
+    return element != 0 and get_bool(o, element, c"isPressed");
+}
+
+fn mac_pad_bit(o: &Objc, element: usize, button: i64) -> i64 {
+    if mac_pad_pressed(o, element) {
+        return pad_bit(button);
+    }
+    return 0;
+}
+
+fn mac_pad_axis(o: &Objc, stick: usize, axis: ptr<const u8>, sign: f64) -> i64 {
+    if stick == 0 {
+        return 0;
+    }
+    return cast<i64>(math::round<f64>(mac_pad_f32(o, send0(o, stick, axis), c"value") * sign * 1000.0));
+}
+
+fn mac_pad_kind(o: &Objc, controller: usize) -> i64 {
+    let name = send0(o, controller, c"productCategory");
+    if name == 0 {
+        return pad_kind_unknown();
+    }
+    let bytes = send0(o, name, c"UTF8String");
+    if bytes == 0 {
+        return pad_kind_unknown();
+    }
+    // SAFETY: UTF8String returns a NUL-terminated buffer that lives until the surrounding autorelease pool drains.
+    let p = unsafe ptr_from_int<ptr<const u8>>(bytes);
+    // SAFETY: as above.
+    let length = unsafe strlen(p);
+    // SAFETY: the buffer holds length bytes before the NUL.
+    let view = unsafe view_from_ptr(p, cast<i64>(length));
+    return pad_kind_of_name(view);
+}
+
+fn mac_pad_listed(o: &Objc, list: usize, count: i64, id: usize) -> bool {
+    for 0..count |i| {
+        if send1(o, list, c"objectAtIndex:", cast<usize>(i)) == id {
+            return true;
+        }
+    }
+    return false;
+}
+
+pub fn mac_poll_pads(o: &Objc, pads: &var MacPads, events: &var Events) -> void {
+    if !pads.loaded {
+        return;
+    }
+    let type = class(c"GCController");
+    if type == 0 {
+        return;
+    }
+    let list = send0(o, type, c"controllers");
+    var count: i64 = 0;
+    if list != 0 {
+        count = cast<i64>(send0(o, list, c"count"));
+    }
+    for 0..pad_slots() |slot| {
+        if pads.ids[slot] != 0 and !mac_pad_listed(o, list, count, pads.ids[slot]) {
+            pads.ids[slot] = 0;
+            pads_report(&var pads.pads, slot, false, 0, 0, [4]i64{}, events);
+        }
+    }
+    for 0..count |i| {
+        let id = send1(o, list, c"objectAtIndex:", cast<usize>(i));
+        var slot: i64 = -1;
+        for 0..pad_slots() |k| {
+            if pads.ids[k] == id {
+                slot = k;
+            }
+        }
+        if slot < 0 {
+            var k = pad_slots() - 1;
+            while k >= 0 {
+                if pads.ids[k] == 0 {
+                    slot = k;
+                }
+                k = k - 1;
+            }
+            if slot >= 0 {
+                pads.ids[slot] = id;
+            }
+        }
+        if slot >= 0 {
+            mac_read_pad(o, &var pads.pads, slot, id, events);
+        }
+    }
+}
+
+fn mac_read_pad(o: &Objc, pads: &var Pads, slot: i64, controller: usize, events: &var Events) -> void {
+    let kind = mac_pad_kind(o, controller);
+    let pad = send0(o, controller, c"extendedGamepad");
+    if pad == 0 {
+        pads_report(pads, slot, true, kind, 0, [4]i64{}, events);
+        return;
+    }
+    var buttons = 0;
+    buttons = buttons + mac_pad_bit(o, send0(o, pad, c"buttonA"), pad_a());
+    buttons = buttons + mac_pad_bit(o, send0(o, pad, c"buttonB"), pad_b());
+    buttons = buttons + mac_pad_bit(o, send0(o, pad, c"buttonX"), pad_x());
+    buttons = buttons + mac_pad_bit(o, send0(o, pad, c"buttonY"), pad_y());
+    buttons = buttons + mac_pad_bit(o, send0(o, pad, c"leftShoulder"), pad_left_shoulder());
+    buttons = buttons + mac_pad_bit(o, send0(o, pad, c"rightShoulder"), pad_right_shoulder());
+    buttons = buttons + mac_pad_bit(o, send0(o, pad, c"leftTrigger"), pad_left_trigger());
+    buttons = buttons + mac_pad_bit(o, send0(o, pad, c"rightTrigger"), pad_right_trigger());
+    buttons = buttons + mac_pad_bit(o, send0(o, pad, c"buttonOptions"), pad_select());
+    buttons = buttons + mac_pad_bit(o, send0(o, pad, c"buttonMenu"), pad_start());
+    buttons = buttons + mac_pad_bit(o, send0(o, pad, c"leftThumbstickButton"), pad_left_stick());
+    buttons = buttons + mac_pad_bit(o, send0(o, pad, c"rightThumbstickButton"), pad_right_stick());
+    buttons = buttons + mac_pad_bit(o, send0(o, pad, c"buttonHome"), pad_home());
+    let dpad = send0(o, pad, c"dpad");
+    if dpad != 0 {
+        buttons = buttons + mac_pad_bit(o, send0(o, dpad, c"up"), pad_up());
+        buttons = buttons + mac_pad_bit(o, send0(o, dpad, c"down"), pad_down());
+        buttons = buttons + mac_pad_bit(o, send0(o, dpad, c"left"), pad_left());
+        buttons = buttons + mac_pad_bit(o, send0(o, dpad, c"right"), pad_right());
+    }
+    let left = send0(o, pad, c"leftThumbstick");
+    let right = send0(o, pad, c"rightThumbstick");
+    let axes = [4]i64{ mac_pad_axis(o, left, c"xAxis", 1.0), mac_pad_axis(o, left, c"yAxis", -1.0), mac_pad_axis(o, right, c"xAxis", 1.0), mac_pad_axis(o, right, c"yAxis", -1.0) };
+    pads_report(pads, slot, true, kind, buttons, axes, events);
+}
