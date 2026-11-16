@@ -185,6 +185,7 @@ sRGB のまま混ぜるため。
 - `mac_draw_studio`: 開発の窓の mac_draw: 舞台を道具の欄の間に描き、欄 (viewer の overlay。studio_paint で積んだ物) を窓の全体に描く。
 - `mac_studio_width`: 道具の欄の単位で見た窓の幅 (窓の高さを 1000)。studio_paint に渡す。
 - `mac_shot`: 窓を出さずに frame を width x height で、ゲームの素材 (Assets) と Look で描き、画素 (BGRA、上の行から) を path に書く (確かめ用)。path が .png なら PNG で。素材が読めなければ描かずに false。
+- `mac_shots_open`・`mac_shots_frame`・`mac_shots_close`: 続けて何コマも撮る (動画のコマ)。open が GPU を開き、模型・書体・絵を 1 回だけ読み、描く先と画素の置き場を作る。frame は 1 コマを描いて path に書く: .png は PNG、.bgra は close まで 1 本のファイルに足していく (BGRA の生の画素。`ffmpeg -f rawvideo -pix_fmt bgra -s <幅>x<高さ> -r <fps> -i <file>` で動画にする。PNG の圧縮を省けて速い)、ほかは 1 コマの生の画素。素材が読めない・GPU が無ければ ready が false で、frame は false。`mac_shot` も同じ道を 1 コマで通るので、絵は同じ。
 - `mac_shot_studio`: 開発の窓 (舞台と道具の欄) を width x height で撮る。viewer の欄は studio_paint で width / height * 1000 の幅に積んでおく。
 - texture2DDescriptorWithPixelFormat:width:height:mipmapped: (BGRA8Unorm)
 - MTLTextureUsageRenderTarget 4、MTLStorageModeShared 0
@@ -428,6 +429,10 @@ grid はドットの格子 (画面の高さのドットの数。0 なら揃え�
 - メッシュは `Assets` の表を素材の根の meshes から読む・`mac_features`・`win_features` (その host にできること。desktop binding が `event_feature` で渡す)・`mac_shot`・`win_shot` (素材と Look つきの shot)。
 - Mac の窓の入力 (`mac_window.kizu`): キーを離した・Shift・右ボタン・離した・ホイールも event にする。知らせ `note_capture` でポインタを捕まえ (カーソルを舞台の真ん中へ動かして隠し、動いた量を `event_look` で渡す)、Esc か窓が前面でなくなった時に外す。捕まえている間は、押した所を舞台の真ん中として渡し、画面のボタンには当てない。Windows の窓 (`win_window.kizu`) も同じ event を出す (捕まえている間は毎フレーム、カーソルを舞台の真ん中へ戻して動いた量を測る)。
 - `scene_fingerprint`: 描画コマンド列の指紋 (形・模型・印・明かり・カメラの全部の数を混ぜる)。描画をターゲットの間で比べる時に使う。
+
+## engine/kizu/engine/shots.kizu
+
+- `shots_name`: 続けて撮るコマの path。out が .bgra ならそのまま (1 本に足す)、ほかは `<out><100000 + n>.png` (連番。ffmpeg の `-i <out>1%05d.png` で読める)。
 
 ## engine/kizu/engine/sound.kizu
 
@@ -675,6 +680,7 @@ binding 層なので unsafe を使い、Luau には変換しない。x64 の Win
 - ID3D11Device の CreateRenderTargetView 9。
 - `win_draw`: フレームを描いて見せ、効果音を鳴らす。
 - Present 8 (画面の書き換え 1 回を待つ)。
+- `win_shots_open`・`win_shots_frame`・`win_shots_close`: `mac_shots_*` と同じ形 (WARP の device と模型を 1 回だけ作る)。
 - `win_shot`: 窓を出さずに frame を width x height で、ゲームの素材 (Assets) と Look で描き、画素 (BGRA、上の行から) を path に書く (確かめ用)。path が .png なら PNG で。素材が読めなければ描かずに false。
 - 描く先 (BIND_RENDER_TARGET 0x20) と、CPU で読む写し (USAGE_STAGING 3、CPU_ACCESS_READ 0x20000)。
 - CopyResource 47、Map 14 (D3D11_MAP_READ 1)、Unmap 15。D3D11_MAPPED_SUBRESOURCE は番地と 1 行の byte。

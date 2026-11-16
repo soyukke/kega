@@ -195,81 +195,150 @@ pub fn mac_shot_studio(frame: &Frame, texts: fn(i64) -> []u8, assets: &Assets, l
     return shot_with(frame, texts, assets, &viewer.overlay, &viewer.text, true, width, height, path, look);
 }
 
-fn shot_with(frame: &Frame, texts: fn(i64) -> []u8, assets: &Assets, top: &Overlay, raw: &ViewerText, studio: bool, width: i64, height: i64, path: []u8, look: &Look) -> bool {
-    if !mac_assets_ready(assets) {
-        return false;
-    }
-    var name = [1024]u8{};
-    let length = mem::len(path);
-    if length >= 1024 {
-        return false;
-    }
-    for 0..length |i| {
-        name[i] = path[i];
-    }
-    let bytes_of_name = name.as_bytes();
-    let terminated = bytes_of_name[0..length + 1];
+pub struct MacShots {
+    o: Objc,
+    gpu: Gpu,
+    canvas: Canvas,
+    target: usize,
+    bytes: usize,
+    data: usize,
+    stream: usize,
+    width: i64,
+    height: i64,
+    pool: usize,
+    pub ready: bool,
+}
+
+pub fn mac_shots_open(assets: &Assets, look: &Look, width: i64, height: i64) -> MacShots {
     let pool = pool_push();
     let o = objc();
     var gpu = open_gpu(&o, 80);
-    if gpu.failed {
-        pool_pop(pool);
-        return false;
+    var shots = MacShots { o: o, gpu: gpu, canvas: new_canvas(&o), target: 0, bytes: 0, data: 0, stream: 0, width: width, height: height, pool: pool, ready: false };
+    if gpu.failed or !mac_assets_ready(assets) or width <= 0 or height <= 0 {
+        return shots;
     }
-    load_meshes(&o, &var gpu, assets_dir(&o, c"meshes"), assets.meshes, assets.mesh_count);
-    gpu.look = same_look(look);
+    load_meshes(&o, &var shots.gpu, assets_dir(&o, c"meshes"), assets.meshes, assets.mesh_count);
+    shots.gpu.look = same_look(look);
     // SAFETY: NSUInteger x3 and a BOOL.
     let f = unsafe cast<extern "c" fn(usize, usize, usize, usize, usize, bool) -> usize>(unsafe ptr_from_int<ptr<const u8>>(o.send));
     // SAFETY: as above.
     let desc = unsafe f(class(c"MTLTextureDescriptor"), sel(c"texture2DDescriptorWithPixelFormat:width:height:mipmapped:"), 80, cast<usize>(width), cast<usize>(height), false);
     send1(&o, desc, c"setUsage:", 4);
     send1(&o, desc, c"setStorageMode:", 0);
-    let target = send1(&o, gpu.device, c"newTextureWithDescriptor:", desc);
+    shots.target = send1(&o, shots.gpu.device, c"newTextureWithDescriptor:", desc);
+    canvas_use_font(&o, &var shots.canvas, &assets.font);
+    canvas_use_images(&o, &var shots.canvas, assets);
+    shots.bytes = send2(&o, send0(&o, class(c"NSMutableData"), c"alloc"), c"initWithLength:", cast<usize>(width * height * 4), 0);
+    shots.data = send0(&o, shots.bytes, c"mutableBytes");
+    shots.ready = shots.target != 0 and shots.data != 0;
+    return shots;
+}
+
+pub fn mac_shots_frame(shots: &var MacShots, frame: &Frame, texts: fn(i64) -> []u8, path: []u8) -> bool {
+    let none = new_viewer_text();
+    return shots_paint(shots, frame, texts, &frame.overlay, &none, false, path);
+}
+
+pub fn mac_shots_close(shots: &var MacShots) -> bool {
+    var done = true;
+    if shots.stream != 0 {
+        // SAFETY: stream came from fopen.
+        done = unsafe fclose(shots.stream) == 0;
+        shots.stream = 0;
+    }
+    if shots.bytes != 0 {
+        send0(&shots.o, shots.bytes, c"release");
+        shots.bytes = 0;
+        shots.data = 0;
+    }
+    if shots.target != 0 {
+        send0(&shots.o, shots.target, c"release");
+        shots.target = 0;
+    }
+    shots.ready = false;
+    if shots.pool != 0 {
+        pool_pop(shots.pool);
+        shots.pool = 0;
+    }
+    return done;
+}
+
+fn shots_paint(shots: &var MacShots, frame: &Frame, texts: fn(i64) -> []u8, top: &Overlay, raw: &ViewerText, studio: bool, path: []u8) -> bool {
+    if !shots.ready {
+        return false;
+    }
+    let width = shots.width;
+    let height = shots.height;
+    let pool = pool_push();
     var stage = Viewport { x: 0.0, y: 0.0, width: cast<f64>(width), height: cast<f64>(height), near: 0.0, far: 1.0 };
-    var canvas = new_canvas(&o);
-    canvas_use_font(&o, &var canvas, &assets.font);
-    canvas_use_images(&o, &var canvas, assets);
-    clear_canvas(&o, gpu.device, &var canvas, width, height);
+    clear_canvas(&shots.o, shots.gpu.device, &var shots.canvas, width, height);
     if studio {
         let unit = cast<f64>(height) / 1000.0;
         let layout = studio_layout(cast<f64>(width) / unit);
         stage = Viewport { x: layout.stage_x * unit, y: layout.stage_y * unit, width: layout.stage_w * unit, height: layout.stage_h * unit, near: 0.0, far: 1.0 };
-        paint_overlay_in(&o, &canvas, &frame.overlay, texts, stage.x, stage.y, stage.width, stage.height);
-        paint_overlay_raw(&o, &canvas, top, texts, raw);
+        paint_overlay_in(&shots.o, &shots.canvas, &frame.overlay, texts, stage.x, stage.y, stage.width, stage.height);
+        paint_overlay_raw(&shots.o, &shots.canvas, top, texts, raw);
     } else {
-        paint_overlay(&o, &canvas, &frame.overlay, texts);
+        paint_overlay(&shots.o, &shots.canvas, &frame.overlay, texts);
     }
-    draw_scene_with(&o, &var gpu, &frame.scene, canvas.texture, target, width, height, &stage, 0, studio);
+    draw_scene_with(&shots.o, &var shots.gpu, &frame.scene, shots.canvas.texture, shots.target, width, height, &stage, 0, studio);
     let size = width * height * 4;
-    let bytes = send2(&o, send0(&o, class(c"NSMutableData"), c"alloc"), c"initWithLength:", cast<usize>(size), 0);
-    let data = send0(&o, bytes, c"mutableBytes");
     let region = Region { x: 0, y: 0, z: 0, width: cast<usize>(width), height: cast<usize>(height), depth: 1 };
     // SAFETY: data holds width * height * 4 bytes; MTLRegion is passed by the address of a copy on arm64.
-    let g = unsafe cast<extern "c" fn(usize, usize, usize, usize, &Region, usize) -> void>(unsafe ptr_from_int<ptr<const u8>>(o.send));
+    let g = unsafe cast<extern "c" fn(usize, usize, usize, usize, &Region, usize) -> void>(unsafe ptr_from_int<ptr<const u8>>(shots.o.send));
     // SAFETY: as above.
-    unsafe g(target, sel(c"getBytes:bytesPerRow:fromRegion:mipmapLevel:"), data, cast<usize>(width * 4), &region, 0);
-    var done = false;
-    // SAFETY: path is NUL-terminated; fopen returns 0 on failure.
-    var file: usize = 0;
+    unsafe g(shots.target, sel(c"getBytes:bytesPerRow:fromRegion:mipmapLevel:"), shots.data, cast<usize>(width * 4), &region, 0);
+    pool_pop(pool);
     if ends_with(path, ".png") {
-        // SAFETY: data holds size bytes until bytes is released below.
-        let p = unsafe ptr_from_int<ptr<const u8>>(data);
+        // SAFETY: data holds size bytes until the shots are closed.
+        let p = unsafe ptr_from_int<ptr<const u8>>(shots.data);
         // SAFETY: as above.
         let pixels = unsafe view_from_ptr(p, size);
-        done = write_png(path, pixels, width, height);
-    } else {
-        // SAFETY: path is NUL-terminated; fopen returns 0 on failure.
-        file = unsafe fopen(ptr_of(terminated), c"wb");
+        return write_png(path, pixels, width, height);
     }
-    if file != 0 {
-        // SAFETY: data holds size bytes and file is open for writing.
-        done = unsafe fwrite(data, 1, cast<usize>(size), file) == cast<usize>(size);
-        // SAFETY: file came from fopen.
-        unsafe fclose(file);
+    if ends_with(path, ".bgra") {
+        if shots.stream == 0 {
+            shots.stream = open_for_writing(path);
+            if shots.stream == 0 {
+                return false;
+            }
+        }
+        // SAFETY: data holds size bytes and the stream is open for writing.
+        return unsafe fwrite(shots.data, 1, cast<usize>(size), shots.stream) == cast<usize>(size);
     }
-    send0(&o, bytes, c"release");
-    pool_pop(pool);
+    let file = open_for_writing(path);
+    if file == 0 {
+        return false;
+    }
+    // SAFETY: data holds size bytes and file is open for writing.
+    var done = unsafe fwrite(shots.data, 1, cast<usize>(size), file) == cast<usize>(size);
+    // SAFETY: file came from fopen.
+    if unsafe fclose(file) != 0 {
+        done = false;
+    }
     return done;
+}
+
+fn shot_with(frame: &Frame, texts: fn(i64) -> []u8, assets: &Assets, top: &Overlay, raw: &ViewerText, studio: bool, width: i64, height: i64, path: []u8, look: &Look) -> bool {
+    var shots = mac_shots_open(assets, look, width, height);
+    let done = shots_paint(&var shots, frame, texts, top, raw, studio, path);
+    let closed = mac_shots_close(&var shots);
+    return done and closed;
+}
+
+pub fn open_for_writing(path: []u8) -> usize {
+    var name = [1024]u8{};
+    let length = mem::len(path);
+    if length >= 1024 {
+        return 0;
+    }
+    for 0..length |i| {
+        name[i] = path[i];
+    }
+    let bytes_of_name = name.as_bytes();
+    let terminated = bytes_of_name[0..length + 1];
+    // SAFETY: path is NUL-terminated; fopen returns 0 on failure.
+    return unsafe fopen(ptr_of(terminated), c"wb");
 }
 
 fn ends_with(text: []u8, suffix: []u8) -> bool {
