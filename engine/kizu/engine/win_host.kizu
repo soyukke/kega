@@ -149,53 +149,78 @@ pub fn win_features(win: &Win) -> i64 {
     return features;
 }
 
+pub struct WinShots {
+    gpu: WinGpu,
+    canvas: WinCanvas,
+    texture: usize,
+    target: usize,
+    staging: usize,
+    stream: usize,
+    width: i64,
+    height: i64,
+    pub ready: bool,
+}
+
 pub fn win_shot(frame: &Frame, texts: fn(i64) -> []u8, assets: &Assets, look: &Look, width: i64, height: i64, path: []u8) -> bool {
-    if !win_assets_ready(assets) {
-        return false;
-    }
+    var shots = win_shots_open(assets, look, width, height);
+    let done = win_shots_frame(&var shots, frame, texts, path);
+    let closed = win_shots_close(&var shots);
+    return done and closed;
+}
+
+pub fn win_shots_open(assets: &Assets, look: &Look, width: i64, height: i64) -> WinShots {
     var levels = win_levels();
     let levels_view = levels.as_slice();
     var device = WinOut { value: 0 };
     var context = WinOut { value: 0 };
     // SAFETY: levels holds 1 level; the outputs receive new objects.
     unsafe D3D11CreateDevice(0, win_warp(), 0, 0, win_address_u32(levels_view), 1, 7, &var device, 0, &var context);
-    var gpu = win_open_gpu(device.value, context.value);
-    if gpu.failed {
+    var shots = WinShots { gpu: win_open_gpu(device.value, context.value), canvas: new_win_canvas(), texture: 0, target: 0, staging: 0, stream: 0, width: width, height: height, ready: false };
+    if shots.gpu.failed or !win_assets_ready(assets) or width <= 0 or height <= 0 {
+        return shots;
+    }
+    win_load_models(&var shots.gpu, assets.meshes, assets.mesh_count);
+    shots.gpu.look = same_look(look);
+    shots.texture = win_texture(shots.gpu.device, width, height, 87, 0, 32, 0);
+    shots.target = win_make2(shots.gpu.device, 9, shots.texture, 0);
+    shots.staging = win_texture(shots.gpu.device, width, height, 87, 3, 0, 131072);
+    win_canvas_font(&var shots.canvas, &assets.font);
+    win_canvas_images(&var shots.canvas, assets);
+    shots.ready = shots.texture != 0 and shots.target != 0 and shots.staging != 0;
+    return shots;
+}
+
+pub fn win_shots_frame(shots: &var WinShots, frame: &Frame, texts: fn(i64) -> []u8, path: []u8) -> bool {
+    if !shots.ready {
         return false;
     }
-    win_load_models(&var gpu, assets.meshes, assets.mesh_count);
-    gpu.look = same_look(look);
-    let texture = win_texture(gpu.device, width, height, 87, 0, 32, 0);
-    let target = win_make2(gpu.device, 9, texture, 0);
-    let staging = win_texture(gpu.device, width, height, 87, 3, 0, 131072);
+    let width = shots.width;
+    let height = shots.height;
     let stage = WinStage { x: 0.0, y: 0.0, width: cast<f64>(width), height: cast<f64>(height) };
-    var canvas = new_win_canvas();
-    win_canvas_font(&var canvas, &assets.font);
-    win_canvas_images(&var canvas, assets);
-    win_clear_canvas(&var canvas, width, height);
-    win_paint_overlay(&var canvas, &frame.overlay, texts);
-    win_draw_scene(&var gpu, &frame.scene, &canvas, target, width, height, &stage);
-    win_call2(gpu.context, 47, staging, texture);
+    win_clear_canvas(&var shots.canvas, width, height);
+    win_paint_overlay(&var shots.canvas, &frame.overlay, texts);
+    win_draw_scene(&var shots.gpu, &frame.scene, &shots.canvas, shots.target, width, height, &stage);
+    win_call2(shots.gpu.context, 47, shots.staging, shots.texture);
     var mapped = [2]usize{};
     let mapped_view = mapped.as_mut_slice();
     let mapped_at = win_mut_address_words(mapped_view);
-    if win_call5(gpu.context, 14, staging, 0, 1, 0, mapped_at) < 0 {
+    if win_call5(shots.gpu.context, 14, shots.staging, 0, 1, 0, mapped_at) < 0 {
         return false;
     }
     let row = cast<i64>(mapped[1] % 4294967296);
     if row < width * 4 {
-        win_call2(gpu.context, 15, staging, 0);
+        win_call2(shots.gpu.context, 15, shots.staging, 0);
         return false;
     }
-    let allocator = mem::page_allocator();
-    var pixels = std::string::new(allocator);
-    defer pixels.deinit(allocator);
     // SAFETY: the mapped texture holds row * height bytes until Unmap below.
     let p = unsafe ptr_from_int<ptr<const u8>>(mapped[0]);
     // SAFETY: as above.
     let all = unsafe view_from_ptr(p, row * height);
+    let allocator = mem::page_allocator();
+    var pixels = std::string::new(allocator);
+    defer pixels.deinit(allocator);
     let copied = win_copy_rows(&var pixels, all, row, width * 4, height);
-    win_call2(gpu.context, 15, staging, 0);
+    win_call2(shots.gpu.context, 15, shots.staging, 0);
     if !copied {
         return false;
     }
@@ -203,8 +228,36 @@ pub fn win_shot(frame: &Frame, texts: fn(i64) -> []u8, assets: &Assets, look: &L
     if ends_with(path, ".png") {
         return write_png(path, bytes, width, height);
     }
+    if ends_with(path, ".bgra") {
+        if shots.stream == 0 {
+            shots.stream = open_for_writing(path);
+            if shots.stream == 0 {
+                return false;
+            }
+        }
+        let size = width * height * 4;
+        // SAFETY: bytes holds size bytes and the stream is open for writing.
+        return unsafe fwrite(address_of(bytes), 1, cast<usize>(size), shots.stream) == cast<usize>(size);
+    }
     std::fs::write_file(std::io::blocking(), &path, &bytes) catch return false;
     return true;
+}
+
+pub fn win_shots_close(shots: &var WinShots) -> bool {
+    var done = true;
+    if shots.stream != 0 {
+        // SAFETY: stream came from fopen.
+        done = unsafe fclose(shots.stream) == 0;
+        shots.stream = 0;
+    }
+    win_release(shots.staging);
+    win_release(shots.target);
+    win_release(shots.texture);
+    shots.staging = 0;
+    shots.target = 0;
+    shots.texture = 0;
+    shots.ready = false;
+    return done;
 }
 
 fn win_copy_rows(out: &var std::string::String, all: []u8, row: i64, used: i64, height: i64) -> bool {

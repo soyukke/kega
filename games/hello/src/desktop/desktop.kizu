@@ -1,3 +1,5 @@
+import std;
+import std::math;
 import hello::engine;
 import hello::game;
 
@@ -131,6 +133,46 @@ pub fn shot(path: []u8, log: []u8, shown: i64) -> bool {
         done = engine::win_shot(&app.frame, texts(), &assets, &look, 1280, 720, path);
     } else {
         done = engine::mac_shot(&app.frame, texts(), &assets, &look, 1280, 720, path);
+    }
+    return done;
+}
+
+pub fn clip(out: []u8, log: []u8, first: i64, last: i64, every: i64, width: i64, height: i64) -> bool {
+    let look = game::look();
+    let assets = assets();
+    var app = game::new_app(false);
+    game::app_event(&var app, engine::event_aspect(), engine::stage_aspect(), 0, 0);
+    var done = true;
+    comptime if std::target::is_windows() {
+        var shots = engine::win_shots_open(&assets, &look, width, height);
+        var shown = first;
+        var n = 0;
+        while done and shown <= last {
+            game::app_still(&var app, 0, log, shown);
+            game::app_frame(&var app, 0);
+            var name = engine::shots_name(out, n) catch return false;
+            let path = name.as_bytes();
+            done = engine::win_shots_frame(&var shots, &app.frame, texts(), path);
+            name.deinit(std::mem::page_allocator());
+            shown = shown + math::max<i64>(every, 1);
+            n = n + 1;
+        }
+        done = engine::win_shots_close(&var shots) and done;
+    } else {
+        var shots = engine::mac_shots_open(&assets, &look, width, height);
+        var shown = first;
+        var n = 0;
+        while done and shown <= last {
+            game::app_still(&var app, 0, log, shown);
+            game::app_frame(&var app, 0);
+            var name = engine::shots_name(out, n) catch return false;
+            let path = name.as_bytes();
+            done = engine::mac_shots_frame(&var shots, &app.frame, texts(), path);
+            name.deinit(std::mem::page_allocator());
+            shown = shown + math::max<i64>(every, 1);
+            n = n + 1;
+        }
+        done = engine::mac_shots_close(&var shots) and done;
     }
     return done;
 }

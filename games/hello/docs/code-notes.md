@@ -32,6 +32,7 @@ host (engine/web/host.js) は毎フレーム app_event / app_frame を呼び、a
 
 - desktop binding (Mac と Windows)。窓を開いて App を回す: 毎フレーム、host (engine の mac_*・win_*) から入力と経過時間を受け取って App に渡し、 App のフレームを描かせる。文言はプレイヤーの言語 (システムの言語が日本語なら日本語、ほかは英語) の表から引かせる。 ここは host との受け渡しだけで、Luau には変換しない。新しいゲームでも、ほぼこのまま使える。
 - `bundled`: 窓で遊ぶ起動か (Mac は .app の中から、Windows はエクスプローラーから開かれた)。
+- `clip`: 入力列 log の回を first から last まで every 手ごとに描き、`mac_shots_*`・`win_shots_*` で続けて撮る (動画のコマ)。
 - `shot`: 入力列 log の回の、shown 手まで進めた盤面を描き、画素 (1280x720 の BGRA) を path に書く (確かめ用)。
 - `play`: AI が止めた画面を見ながら遊ぶ (./kega play。engine の mac_play)。session は遊びの記録で、呼ぶたびに最初から流し直し、 引数 (first から) の動きを足す。窓の host と同じ入力を同じ順で渡すので、画面の流れも窓で遊ぶのと同じになる。
 
@@ -148,6 +149,7 @@ headless (native) の入口。host 無しでロジックだけを回す (テス�
   hello window                窓で遊ぶ (Mac は engine の mac_*、Windows は win_*。./kega build hello mac の .app と win の exe はこれを開く)
   hello play <記録> [動き...]  止めた画面を見ながら遊ぶ (AI 用。動きは engine の mac_play.kizu。./kega play hello <記録> …)
   hello shot <出力> <入力列> <手数>   その手数の盤面を窓を出さずに描き、1280x720 の BGRA の画素を書く (確かめ用)
+  hello clip <出力> <入力列> <始め>,<終わり>,<間>,<幅>,<高さ>   始めから終わりまで間の手ごとの盤面を、準備を 1 回にして続けて撮る (出力が .bgra なら 1 本の生の画素、ほかは <出力>1NNNNN.png の連番)
   hello states [回数]         でたらめに打つ遊び手で回数だけ遊び、状態の移り変わりを出す (./kega states hello の元。engine の states.kizu)
   hello app <台本> [入力列]   App を台本どおりに動かし、フレームごとに「段階、入力の数、指紋」を 1 行ずつ出す。
     台本は「フレーム数,経過時間,入力…;…」。入力は「種類,a,b,c」の 4 つずつ (種類は engine の event_*、900 は app_open
