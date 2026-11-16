@@ -11,7 +11,7 @@
 
 | ファイル | 中身 |
 | --- | --- |
-| `src/game/world.kizu` | 遊びの決まり。盤面と、1 手進めて起きたことを返す `step` |
+| `src/game/world.kizu` | ゲームのルール。ボードと、1 手進めて起きたことを返す `step` |
 | `src/game/app.kizu` | 画面の流れと時間。入力 (`app_event`) と 1 フレーム (`app_frame`)、リプレイ・録画・保存 |
 | `src/game/draw.kizu` | 画面。四角と文字とボタンを並べる |
 | `src/game/text.kizu` | 画面に出す文言 (日本語と英語) |
@@ -21,7 +21,7 @@
 | `tests/app.mjs` | native・Web・Roblox で同じに動くかのテスト |
 | `kega.json` | kega への設定 (テストの一覧、Roblox で呼ぶ関数、ポート) |
 
-## 1. 決まりを変える (`world.kizu`)
+## 1. ルールを変える (`world.kizu`)
 
 - 状態は 1 つの struct (`World`) にまとめ、`step(world, 入力)` で進めます。`step` は起きたこと (動いた・ぶつかった・断られた…) を返し、`app.kizu` がそれを駒のひとことにします。
 - 時刻・乱数・ファイルは使いません。乱数が要るなら `World` の中に `std::rand` を持たせます。
@@ -36,7 +36,7 @@
 - `engine::set_button(o, 四角, ボタンの番号)` を付けた四角は押せます。押すと `app_event` にその番号が届きます。
 - 文字は文言の番号で出し、`engine::set_args` で `{0}` を数で埋めます。
 
-3D で描く例は 倍々ころころ (`games/tilt`) の `draw.kizu` にあります (箱・玉・円柱と明かり・カメラ、3D の点を画面の位置に写して文字を置く `engine::project`)。
+3D で描く例は 倍々ころころ (`games/tilt`) の `draw.kizu` にあります (箱・ボール・円柱とライト・カメラ、3D の点を画面の位置に写して文字を置く `engine::project`)。
 
 ## 3. 入力と流れを変える (`app.kizu`)
 
@@ -49,12 +49,12 @@
 ```sh
 ./kega run my-game RRDD     # 入力列を流した結果 (headless)
 ./kega test my-game         # native・Web・Roblox (Luau) で同じフレームの列になるか
-./kega verify my-game       # 変更の後に: 固定した版・ルール・test・予算を全部確かめる
-./kega states my-game       # 状態の移り変わりを図と画面の頁にする (build/my-game-states/index.html)
+./kega verify my-game       # 変更の後に: 固定したバージョン・ルール・test・予算を全部確かめる
+./kega states my-game       # 状態の移り変わりを図と画面のページにする (build/my-game-states/index.html)
 ```
 
-決まりや流れを変えたら、`tests/app.mjs` の `cases` (台本) と「遊びの筋」を新しいゲームに合わせて書き換えます。
-見たい状態が変わったら、headless の `states` (機械と状態の名前 `state_names`、今の状態 `now_of`、遊び手) も合わせます。
+ルールや流れを変えたら、`tests/app.mjs` の `cases` (台本) と「遊びの筋」を新しいゲームに合わせて書き換えます。
+見たい状態が変わったら、headless の `states` (ステートマシンと状態の名前 `state_names`、今の状態 `now_of`、ボット) も合わせます。
 
 ## 5. 出す
 
