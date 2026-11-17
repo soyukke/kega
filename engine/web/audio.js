@@ -16,6 +16,7 @@ let master = null;
 let bgmBus = null;
 let seBus = null;
 let muted = false;
+let bgmGain = 1;
 let base = null;
 
 // 鳴っている曲: { name, sources: [{ source, gain }], startedAt, top }
@@ -51,7 +52,7 @@ export async function load(dir) {
   limiter.release.value = 0.15;
   master.connect(limiter).connect(context.destination);
   bgmBus = context.createGain();
-  bgmBus.gain.value = BGM_GAIN;
+  bgmBus.gain.value = BGM_GAIN * bgmGain;
   bgmBus.connect(master);
   seBus = context.createGain();
   seBus.gain.value = SE_GAIN;
@@ -88,6 +89,13 @@ export function setMuted(value) {
   if (muted === value) return;
   muted = value;
   if (master) master.gain.setTargetAtTime(muted ? 0 : MASTER, context.currentTime, 0.02);
+}
+
+// BGM だけの大きさ (1 が元の大きさ。ロジックの music_volume)。
+export function musicGain(value) {
+  if (bgmGain === value) return;
+  bgmGain = value;
+  if (bgmBus) bgmBus.gain.setTargetAtTime(BGM_GAIN * bgmGain, context.currentTime, 0.02);
 }
 
 // --- BGM ---------------------------------------------------------------------

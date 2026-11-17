@@ -75,6 +75,7 @@ function Audio:play(o)
 		if k == 2 then
 			volume *= o.layer / 1000
 		end
+		volume *= (o.music_gain or 1000) / 1000
 		sound.Volume = if o.muted then 0 else volume
 	end
 end

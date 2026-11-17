@@ -157,7 +157,7 @@ export async function start(config) {
     play_sound(host, id, gain, pitch) {
       sound.play(names.sounds[id], { gain: gain * M, pitch: pitch * M, jitter: 0 });
     },
-    set_music(host, next, now, layer, rate, cut, level, muted) {
+    set_music(host, next, now, layer, rate, cut, level, muted, gain = 1000) {
       if (cut === 1) {
         sound.tapeStop();
         song = -1;
@@ -170,6 +170,7 @@ export async function start(config) {
       sound.speed(rate * M);
       config.level?.(level * M, sound.voice());
       sound.setMuted(muted === 1);
+      sound.musicGain(gain * M);
     },
     set_cursor(host, value) {
       cursor = value;
