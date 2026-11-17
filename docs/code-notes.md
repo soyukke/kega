@@ -398,7 +398,7 @@ grid はドットの格子 (画面の高さのドットの数。0 なら揃え�
 - `set_fade`: 四角の下の不透明度 (縦のグラデーション)。
 - `set_button`: 押せる物にする (押されると host が event_button でこの番号を返す)。
 - ドットの格子は使う時だけ混ぜる (使わないゲームのハッシュを変えない)。
-- `GameFont`: ゲームが同梱するフォント。ゲームは `game::font()` に 1 か所で書き、desktop は `Assets` で、Web は browser の `font` export (`emit_font`) で渡す。file はアセットのルートの fonts から読む (Web はページの隣の fonts/ を FontFace で)。mac_name は PostScript 名、family はフォントの名前 (Windows と Web で使う)。読めなければ host は止まる (既定のフォントへ落とさない)。
+- `GameFont`: ゲームが同梱するフォント。ゲームは `game::font()` に 1 か所で書き、desktop は `Assets` で、Web は browser の `font` export (`emit_font`) で渡す。file はアセットのルートの fonts から読む (Web はページの隣の fonts/ を FontFace で)。mac_name は PostScript 名、family はフォントの名前 (Web の FontFace の名前。Windows は名前で探さず、足したファイルの先頭のファミリーを使う。GDI+ が探す名前は太さまで入った名前の表の 1 番で、ゲームが書く名前と食い違いやすいため)。読めなければ host は止まる (既定のフォントへ落とさない)。
 - `Assets` (`assets.kizu`): ゲームのアセットの表 (フォント・効果音の表・メッシュの表・画面に重ねる画像の表)。アセットの場所は書かず、host がアセットのルートで決める: .app は Contents/Resources、Windows は exe の末尾に付けた物 (無ければ exe の隣)、headless (build/<名前>) は build/<名前>-assets (native の build が fonts・audio・images を <ゲーム>/web から、meshes を build/<名前>-meshes から symlink で張る)。中は fonts/<file>・audio/<名前>.wav (Mac は .mp3 も)・meshes/<名前>.mesh・images/<file> (画像の表の名前はファイルの名前そのまま。例 `star.png`。番号は `max_images()` = 64 まで)。Web は browser の binding の `images` export が `emit_images(名前の関数, 数)` で同じ表を渡し、host がページの隣の images/ から始める前に全部読む (読めなければ止まる)。言語ごとの画像: images/ja/<file>・images/en/<file> があれば、host はプレイヤーの言語 (Mac は `mac_japanese`、Windows は `win_japanese`、Web は `chooseLanguage`) の物を images/<file> より先に使う (大きさは同じにする。Web はどれがあるかを build が engine/images.txt に書く)。`mac_use_assets`・`win_use_assets` (と shot) は `mac_assets_ready`・`win_assets_ready` で確かめてから読む。確かめるのは、在るか・メッシュの頭 8 byte・画像が読めるか (images/<file> と、在れば両方の言語の物)。`mac_check_assets`・`win_check_assets` (headless の `assets` と verify の assets のステップ) はそれに加えて、images/ja・images/en に表に無い名前のファイルが無いか (. で始まる物は見ない) を確かめ、悪い物を全部出す。BGM (songs) は対象にしない。
 - `system_font`: 同梱のフォントを使わない (host の既定のフォントで描く)。
 
@@ -731,7 +731,7 @@ Yu Gothic UI は仮名の幅が狭く、Mac より文が短くなる)。ゲー�
 - フォントと、行の頭の余白を除いて測る文字の並べ方。
 - フォントの上の高さと、行の真ん中から基準線までの長さ (文字の大きさに対する割合)、文字の太さ、太らせる縁の太さ。
 - 行の終わりの空白も幅に入れる (StringFormatFlagsMeasureTrailingSpaces は 0x800)。CoreText と同じ。
-- `win_canvas_font`: ゲームが同梱するフォントで描く (fonts/<file> を `win_asset` でメモリに読み、GdipPrivateAddMemoryFont で足す。メモリは放さない)。読めなければ既定のフォントのまま。
+- `win_canvas_font`: ゲームが同梱するフォントで描く (fonts/<file> を `win_asset` でメモリに読み、GdipPrivateAddMemoryFont で足し、GdipGetFontCollectionFamilyList の先頭を写して使う。メモリは放さない)。読めなければ既定のフォントのまま。
 - canvas の textBaseline "middle" と同じ (Mac も同じ計算)。
 - `win_family`: 名前のフォント (無ければ 0)。
 - `win_clear_canvas`: 大きさを合わせて、透明にする。
