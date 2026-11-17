@@ -17,6 +17,11 @@ pub struct Mac {
     pool: usize,
     pads: MacPads,
     saves: Saves,
+    assets: Assets,
+    ja: fn(i64) -> []u8,
+    en: fn(i64) -> []u8,
+    languages: bool,
+    language_told: bool,
 }
 
 pub fn open_mac(title: []u8, texts: fn(i64) -> []u8) -> Mac {
@@ -36,7 +41,7 @@ fn open_mac_with(title: []u8, texts: fn(i64) -> []u8, studio: bool) -> Mac {
     send1(&o, layer, c"setPixelFormat:", 80);
     send1(&o, window.view, c"setLayer:", layer);
     let canvas = new_canvas(&o);
-    return Mac { o: o, window: window, gpu: gpu, events: new_events(), canvas: canvas, texts: texts, audio: new_mac_audio(), layer: layer, last: now(), pool: 0, pads: new_mac_pads(), saves: new_saves() };
+    return Mac { o: o, window: window, gpu: gpu, events: new_events(), canvas: canvas, texts: texts, audio: new_mac_audio(), layer: layer, last: now(), pool: 0, pads: new_mac_pads(), saves: new_saves(), assets: no_assets(), ja: texts, en: texts, languages: false, language_told: true };
 }
 
 pub fn mac_use_look(mac: &var Mac, look: &Look) -> void {
@@ -48,6 +53,28 @@ pub fn mac_use_save(mac: &var Mac, name: []u8) -> void {
     defer dir.deinit(mem::page_allocator());
     let bytes = dir.as_bytes();
     mac.saves = saves_open(bytes, "/");
+}
+
+pub fn mac_use_languages(mac: &var Mac, ja: fn(i64) -> []u8, en: fn(i64) -> []u8) -> void {
+    mac.ja = ja;
+    mac.en = en;
+    mac.languages = true;
+    mac.language_told = false;
+    mac_language(mac, 0);
+}
+
+fn mac_language(mac: &var Mac, language: i64) -> void {
+    var japanese = language == language_ja();
+    if language != language_ja() and language != language_en() {
+        japanese = mac_japanese();
+    }
+    if japanese {
+        mac.texts = mac.ja;
+    } else {
+        mac.texts = mac.en;
+    }
+    canvas_language(&mac.o, &var mac.canvas, &mac.assets, japanese);
+    mac.language_told = false;
 }
 
 pub fn mac_japanese() -> bool {
@@ -125,6 +152,14 @@ fn begin_with(mac: &var Mac, shown: &Frame, top: &Overlay, with_top: bool) -> i6
     }
     mac_poll_pads(&mac.o, &var mac.pads, &var mac.events);
     saves_events(&var mac.saves, &var mac.events);
+    if !mac.language_told {
+        mac.language_told = true;
+        var told = language_en();
+        if mac.canvas.japanese {
+            told = language_ja();
+        }
+        push_event(&var mac.events, event_language(), told, 0, 0);
+    }
     let t = now();
     var micros = cast<i64>((t - mac.last) * 1000000.0);
     mac.last = t;
@@ -188,6 +223,9 @@ fn present(mac: &var Mac, frame: &Frame, top: &Overlay, raw: &ViewerText, studio
     play_sounds(&mac.o, &var mac.audio, &frame.sound);
     saves_notes(&var mac.saves, &frame.notes);
     for 0..frame.notes.count |k| {
+        if frame.notes.kind[k] == note_language() and mac.languages {
+            mac_language(mac, frame.notes.a[k]);
+        }
         if frame.notes.kind[k] == note_capture() {
             capture_pointer(&mac.o, &var mac.window, frame.notes.a[k] == 1);
         }

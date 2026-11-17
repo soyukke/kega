@@ -15,6 +15,11 @@ pub struct Win {
     last: f64,
     pads: WinPads,
     saves: Saves,
+    assets: Assets,
+    ja: fn(i64) -> []u8,
+    en: fn(i64) -> []u8,
+    languages: bool,
+    language_told: bool,
 }
 
 fn win_hardware() -> u32 {
@@ -54,7 +59,7 @@ pub fn open_win(title: []u8, texts: fn(i64) -> []u8) -> Win {
         }
     }
     let gpu = win_open_gpu(device.value, context.value);
-    return Win { window: window, gpu: gpu, events: new_events(), canvas: new_win_canvas(), texts: texts, audio: new_win_audio(), swap: swap.value, target: 0, swap_width: 0, swap_height: 0, last: win_now(), pads: new_win_pads(), saves: new_saves() };
+    return Win { window: window, gpu: gpu, events: new_events(), canvas: new_win_canvas(), texts: texts, audio: new_win_audio(), swap: swap.value, target: 0, swap_width: 0, swap_height: 0, last: win_now(), pads: new_win_pads(), saves: new_saves(), assets: no_assets(), ja: texts, en: texts, languages: false, language_told: true };
 }
 
 pub fn win_running(win: &Win) -> bool {
@@ -83,6 +88,14 @@ pub fn win_begin(win: &var Win, shown: &Frame) -> i64 {
     }
     win_poll_pads(&var win.pads, &var win.events);
     saves_events(&var win.saves, &var win.events);
+    if !win.language_told {
+        win.language_told = true;
+        var told = language_en();
+        if win.canvas.japanese {
+            told = language_ja();
+        }
+        push_event(&var win.events, event_language(), told, 0, 0);
+    }
     let t = win_now();
     var micros = cast<i64>((t - win.last) * 1000000.0);
     win.last = t;
@@ -113,6 +126,27 @@ fn win_fit_swap(win: &var Win, width: i64, height: i64) -> void {
     win.swap_height = height;
 }
 
+pub fn win_use_languages(win: &var Win, ja: fn(i64) -> []u8, en: fn(i64) -> []u8) -> void {
+    win.ja = ja;
+    win.en = en;
+    win.languages = true;
+    win_language(win, 0);
+}
+
+fn win_language(win: &var Win, language: i64) -> void {
+    var japanese = language == language_ja();
+    if language != language_ja() and language != language_en() {
+        japanese = win_japanese();
+    }
+    if japanese {
+        win.texts = win.ja;
+    } else {
+        win.texts = win.en;
+    }
+    win_canvas_language(&var win.canvas, &win.assets, japanese);
+    win.language_told = false;
+}
+
 pub fn win_use_save(win: &var Win, name: []u8) -> void {
     var dir = saves_dir(name) catch return;
     defer dir.deinit(mem::page_allocator());
@@ -124,6 +158,9 @@ pub fn win_draw(win: &var Win, frame: &Frame) -> void {
     win_play_sounds(&var win.audio, &frame.sound);
     saves_notes(&var win.saves, &frame.notes);
     for 0..frame.notes.count |k| {
+        if frame.notes.kind[k] == note_language() and win.languages {
+            win_language(win, frame.notes.a[k]);
+        }
         if frame.notes.kind[k] == note_capture() {
             win_capture(&var win.window, frame.notes.a[k] == 1);
         }
