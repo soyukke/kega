@@ -57,8 +57,7 @@ fn win_load_audio(audio: &var WinAudio, names: fn(i64) -> []u8, count: i64) -> v
         if mem::len(name) == 0 {
             continue;
         }
-        let path = win_asset_path("audio", name, ".wav");
-        let loaded = win_read_file(&path);
+        let loaded = win_asset("audio", name, ".wav");
         if loaded.data != 0 {
             win_open_wav(audio, id, loaded.data, loaded.size);
         }
@@ -95,7 +94,7 @@ fn win_read_file(path: &[1024]u16) -> WinLoaded {
     // SAFETY: file is open.
     unsafe GetFileSizeEx(file, &var size);
     var data: usize = 0;
-    if size.value > 44 and size.value < 67108864 {
+    if size.value > 0 and size.value < 268435456 {
         // SAFETY: plain call; returns zeroed memory or 0.
         data = unsafe VirtualAlloc(0, cast<usize>(size.value), 12288, 4);
     }
@@ -121,7 +120,7 @@ fn win_open_wav(audio: &var WinAudio, id: i64, data: usize, size: i64) -> void {
     let p = unsafe ptr_from_int<ptr<const u8>>(data);
     // SAFETY: as above.
     let bytes = unsafe view_from_ptr(p, size);
-    if !mem::equal_bytes(bytes[0..4], "RIFF") or !mem::equal_bytes(bytes[8..12], "WAVE") {
+    if size < 44 or !mem::equal_bytes(bytes[0..4], "RIFF") or !mem::equal_bytes(bytes[8..12], "WAVE") {
         return;
     }
     var format = 0;

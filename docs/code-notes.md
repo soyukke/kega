@@ -399,7 +399,7 @@ grid はドットの格子 (画面の高さのドットの数。0 なら揃え�
 - `set_button`: 押せる物にする (押されると host が event_button でこの番号を返す)。
 - ドットの格子は使う時だけ混ぜる (使わないゲームのハッシュを変えない)。
 - `GameFont`: ゲームが同梱するフォント。ゲームは `game::font()` に 1 か所で書き、desktop は `Assets` で、Web は browser の `font` export (`emit_font`) で渡す。file はアセットのルートの fonts から読む (Web はページの隣の fonts/ を FontFace で)。mac_name は PostScript 名、family はフォントの名前 (Windows と Web で使う)。読めなければ host は止まる (既定のフォントへ落とさない)。
-- `Assets` (`assets.kizu`): ゲームのアセットの表 (フォント・効果音の表・メッシュの表・画面に重ねる画像の表)。アセットの場所は書かず、host がアセットのルートで決める: .app は Contents/Resources、Windows は exe の隣、headless (build/<名前>) は build/<名前>-assets (native の build が fonts・audio・images を <ゲーム>/web から、meshes を build/<名前>-meshes から symlink で張る)。中は fonts/<file>・audio/<名前>.wav (Mac は .mp3 も)・meshes/<名前>.mesh・images/<file> (画像の表の名前はファイルの名前そのまま。例 `star.png`。番号は `max_images()` = 64 まで)。Web は browser の binding の `images` export が `emit_images(名前の関数, 数)` で同じ表を渡し、host がページの隣の images/ から始める前に全部読む (読めなければ止まる)。言語ごとの画像: images/ja/<file>・images/en/<file> があれば、host はプレイヤーの言語 (Mac は `mac_japanese`、Windows は `win_japanese`、Web は `chooseLanguage`) の物を images/<file> より先に使う (大きさは同じにする。Web はどれがあるかを build が engine/images.txt に書く)。`mac_use_assets`・`win_use_assets` (と shot) は `mac_assets_ready`・`win_assets_ready` で確かめてから読む。確かめるのは、在るか・メッシュの頭 8 byte・画像が読めるか (images/<file> と、在れば両方の言語の物)。`mac_check_assets`・`win_check_assets` (headless の `assets` と verify の assets のステップ) はそれに加えて、images/ja・images/en に表に無い名前のファイルが無いか (. で始まる物は見ない) を確かめ、悪い物を全部出す。BGM (songs) は対象にしない。
+- `Assets` (`assets.kizu`): ゲームのアセットの表 (フォント・効果音の表・メッシュの表・画面に重ねる画像の表)。アセットの場所は書かず、host がアセットのルートで決める: .app は Contents/Resources、Windows は exe の末尾に付けた物 (無ければ exe の隣)、headless (build/<名前>) は build/<名前>-assets (native の build が fonts・audio・images を <ゲーム>/web から、meshes を build/<名前>-meshes から symlink で張る)。中は fonts/<file>・audio/<名前>.wav (Mac は .mp3 も)・meshes/<名前>.mesh・images/<file> (画像の表の名前はファイルの名前そのまま。例 `star.png`。番号は `max_images()` = 64 まで)。Web は browser の binding の `images` export が `emit_images(名前の関数, 数)` で同じ表を渡し、host がページの隣の images/ から始める前に全部読む (読めなければ止まる)。言語ごとの画像: images/ja/<file>・images/en/<file> があれば、host はプレイヤーの言語 (Mac は `mac_japanese`、Windows は `win_japanese`、Web は `chooseLanguage`) の物を images/<file> より先に使う (大きさは同じにする。Web はどれがあるかを build が engine/images.txt に書く)。`mac_use_assets`・`win_use_assets` (と shot) は `mac_assets_ready`・`win_assets_ready` で確かめてから読む。確かめるのは、在るか・メッシュの頭 8 byte・画像が読めるか (images/<file> と、在れば両方の言語の物)。`mac_check_assets`・`win_check_assets` (headless の `assets` と verify の assets のステップ) はそれに加えて、images/ja・images/en に表に無い名前のファイルが無いか (. で始まる物は見ない) を確かめ、悪い物を全部出す。BGM (songs) は対象にしない。
 - `system_font`: 同梱のフォントを使わない (host の既定のフォントで描く)。
 
 ## engine/kizu/engine/scene.kizu
@@ -589,12 +589,24 @@ binding 層の物なので、Luau には変換しない。
 - `viewer_button`: ボタン (四角と文字)。
 - `viewer_keep`: 1 行 (line) を path の終わりに書き足し、同じ行を標準出力にも出す (save。開発ウィンドウだけ)。
 
+## engine/kizu/engine/win_assets.kizu
+
+```text
+Windows のアセットを読む。exe の末尾に付けた物 (tools/pack.py) を先に探し、無ければ exe の隣のフォルダから読む (開発中と headless はこちら)。
+末尾の形 (little endian): ファイルの中身 … | 目次 | "KEGAPAK1" | 目次の位置 (u64)。目次は数 (u32) と、ファイルごとに名前の長さ (u32)・名前・位置 (u64)・大きさ (u64)。
+名前は "<種類>/<名前><拡張子>" (例 audio/se_hit.wav・images/ja/title.png・meshes/cat.mesh)。
+```
+
+- `win_asset`: 1 つのアセットをメモリ (VirtualAlloc) に読む。読むたびに exe を開いて目次を引く (アセットは始めに 1 回ずつ読むだけなので、目次を持ち続けない)。使い終えたら `win_free`。
+- `win_picture`: PNG のバイト列から GDI+ の bitmap を作る (SHCreateMemStream で写した IStream から。bitmap が生きている間 stream を放さないので、組で持ち `win_drop_picture` で放す)。
+- `win_image`: 画面に重ねる画像。プレイヤーの言語の images/<ja|en>/<file> を先に、無ければ images/<file>。
+
 ## engine/kizu/engine/win_audio.kizu
 
 -  次の説明
 
 ```text
-Windows の効果音。exe の隣の audio の <名前>.wav (16 bit などの PCM。./kega build <ゲーム> win が web/audio を写す) を
+Windows の効果音。audio の <名前>.wav (16 bit などの PCM。./kega build <ゲーム> win が web/audio を exe に入れる) を
 XAudio2 (Windows 10 から入っている xaudio2_9.dll) で鳴らす。Mac (mac_audio.kizu) と同じく、同じ音が重なってよいよう 1 つの音に 4 つの声を持ち、順に使う。
 高さ (pitch) は変えない。.mp3 は読まない。BGM はまだ。binding 層なので Luau には変換しない。
 ```
@@ -719,7 +731,7 @@ Yu Gothic UI は仮名の幅が狭く、Mac より文が短くなる)。ゲー�
 - フォントと、行の頭の余白を除いて測る文字の並べ方。
 - フォントの上の高さと、行の真ん中から基準線までの長さ (文字の大きさに対する割合)、文字の太さ、太らせる縁の太さ。
 - 行の終わりの空白も幅に入れる (StringFormatFlagsMeasureTrailingSpaces は 0x800)。CoreText と同じ。
-- `win_canvas_font`: ゲームが同梱するフォントで描く (exe の隣の fonts か font.dir から読む)。読めなければ既定のフォントのまま。
+- `win_canvas_font`: ゲームが同梱するフォントで描く (fonts/<file> を `win_asset` でメモリに読み、GdipPrivateAddMemoryFont で足す。メモリは放さない)。読めなければ既定のフォントのまま。
 - canvas の textBaseline "middle" と同じ (Mac も同じ計算)。
 - `win_family`: 名前のフォント (無ければ 0)。
 - `win_clear_canvas`: 大きさを合わせて、透明にする。
@@ -823,7 +835,7 @@ kega: ゲームを作る・配信する・確かめるコマンド。リポジ�
 - `build_luau`: Luau (Roblox 用): kizu ir を build/luau/<ゲーム>.luau に変換する。Roblox の host が呼ぶ関数 (host_root) と kega.json の luau_roots (テストが呼ぶ関数など。<module>::<関数>) から届く関数だけ。
 - Roblox の host (engine/roblox/src/Host.luau) がどのゲームでも呼ぶ関数。
 - `build_roblox`: Roblox の place (build/<ゲーム>.rbxlx)。Roblox Studio で開いて Play する。
-- `build_win`: Windows 版: build/<ゲーム>-win に <ゲーム>.exe と音・フォント・ライセンス (web/audio・web/fonts・web/licenses を同じ名前で写す) を置く。フォルダごと Windows に写して、 exe を開けばウィンドウで遊べる。Mac・Linux から作るには llvm-mingw が要る (LLVM_MINGW=<llvm-mingw の dir>。無ければ build/toolchain/llvm-mingw-* か PATH の x86_64-w64-mingw32-clang)。
+- `build_win`: Windows 版: build/<ゲーム>-win に <ゲーム>.exe を置き、web/audio (.wav)・web/fonts・web/images と build/<ゲーム>-meshes を `tools/pack.py` で exe の末尾に付ける (Godot の 1 つの exe と同じ。exe だけを写せば遊べる)。web/licenses だけは隣に写す (プレイヤーが読めるように)。Mac・Linux から作るには llvm-mingw が要る (LLVM_MINGW=<llvm-mingw の dir>。無ければ build/toolchain/llvm-mingw-* か PATH の x86_64-w64-mingw32-clang)。
 - `build_mac`: Mac 版: build/<ゲーム>.app を作る。中身は native の binary (.app から起動されるとウィンドウを開く。ゲームの main と desktop binding) と Info.plist だけで、ad-hoc の署名をする (kizu が binary の隣に書く build の記録は、署名の邪魔なので消す)。macOS 13 から動く。名前は kega.json の title、バージョンは kizu.toml の version。
 - `test`: kega.json の tests を順に回す。どのテストにも <headless> <wasm の dir> <Luau の dir> を渡す。 .mjs は node で、.luau は build/luau で luau -O2 で回す。tests/luau_<名前>.luau は build/luau/<名前>.luau に写しておく (driver など。Luau に変換したゲームと engine/roblox の Text・Pool の隣に置く)。
 - `verify`: Roblox の host (ゲームの roblox/src と engine/roblox/src) を luau-lsp で検査する。問題が 1 つでもあれば失敗する。 engine/roblox の Studio 無しで確かめられる所 (保存の Save.luau) も luau CLI で回す。 変更の後に流す検査。どれかが落ちても残りも流し、落ちた所をまとめて見せる。
