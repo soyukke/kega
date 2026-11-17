@@ -92,6 +92,7 @@ host からロジックへの入力。host は毎フレーム、起きた入力�
 - `event_pad_down`・`event_pad_up`: ゲームパッドのボタンを押した・離した (a はボタンの番号: pad_*、b はパッドの番号 0..3)。
 - `event_pad_axis`: スティックの軸が変わった (a は軸: `pad_left_x`・`pad_left_y`・`pad_right_x`・`pad_right_y`、b は -1000..1000 で右と下が +、c はパッドの番号)。中心の 200 (半径) は 0、値は 50 ずつに丸める (変わった時だけ渡すので、細かい揺れで event が溢れない)。
 - `event_language`: 今の言語 (a は `language_ja` 1 か `language_en` 2)。host は始めた時と、知らせ `note_language` で替えた後に送る (Mac・Windows は `mac_use_languages`・`win_use_languages` を呼んだ時だけ)。設定の画面で今の言語を見せるのに使う。
+- `event_fullscreen`: 全画面か (a = 1 全画面・0 ウィンドウ)。host は始めた時と、変わった時 (知らせ `note_fullscreen` でも、プレイヤーが OS の操作で替えても) に送る。設定の画面で今の形を見せるのに使う。
 - `event_pad_connect`: パッドをつないだ・外した (a はパッドの番号、b は 1 つないだ・0 外した、c は種類: `pad_kind_xbox`・`pad_kind_playstation`・`pad_kind_nintendo`・`pad_kind_unknown`。ボタンの案内の画像を選ぶため)。外れる時は、押していたボタンの up と 0 に戻った軸を先に渡す。
 - `event_is_pad`: パッドの event か (画面の案内を最後に触った入力 (キーかパッドか) に合わせる時に使う)。
 - `pad_a` ほか: ボタンの番号は Web の Gamepad API の standard mapping と同じ (位置で決まる: 0 は下の面のボタン (Xbox の A・PlayStation の ×・Nintendo の B)、1 右、2 左、3 上、4/5 肩、6/7 トリガー (半分より押したら押した)、8 select、9 start、10/11 スティックの押し込み、12..15 十字キーの上下左右、16 home)。
@@ -324,6 +325,7 @@ arm64 (AAPCS64) では、double 2〜4 個の構造体 (NSPoint・NSSize・NSRect
 - `note_share`: 共有の画面を開く (文は app の share_lines、URL は host が今の回から作る)。
   - Web の host は今の回の記号を URL の # にも書く (読み直すと同じ回が再生される)。書くのは 1 秒に 1 回まで (`link.js` の `hashKeeper`。Safari は `history.replaceState` を 10 秒に 100 回より多く呼ぶと投げる。見張りは `engine/tests/hash.mjs`)。`start` に `hash: false` を渡すと、# に書かず、開いた時の # も読まない (共有に操作列を使わないゲーム)。
 - `note_image`: 今の画面を画像にして保存する。
+- `note_fullscreen`: 全画面にする (a = 1) / ウィンドウに戻す (a = 0)。Mac は NSWindow の全画面 (`toggleFullScreen:`。動きの途中で届いた次の頼みは、終わるまで待たずに捨てる)、Windows は枠の無いウィンドウを今の画面いっぱいに広げ、戻す時は前の場所と大きさに戻す。Web はブラウザの全画面 (ブラウザが操作の中でしか許さない時は何も起きない)。Roblox と開発ウィンドウは対象外。何も頼まなければ今までどおりウィンドウで開く。
 - `note_language`: 言語を替える (a は `language_ja`・`language_en`。0 なら OS の言語に戻す)。host は次のフレームから文言の表と言語ごとの画像 (images/ja・images/en) をその言語で引き、`event_language` を送る。Web は両方の言語の画像を始める前に読んでおく。Mac・Windows は `mac_use_languages(&var mac, 日本語の表, 英語の表)`・`win_use_languages` を呼んだ時だけ替える (呼ばなければ今までどおり OS の言語のまま)。Roblox はまだ。起動時の言語をプレイヤーが選んだ物にするには、ゲームが選んだ言語を `note_save` で残し、`event_load` で受けた時に `note_language` を出す。headless の shot・layout は今までどおり `KEGA_LANG` で言語を決める。
 
 ## engine/kizu/engine/saves.kizu

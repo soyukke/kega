@@ -17,9 +17,9 @@ import { chooseLanguage, tableOf, textReceiver } from "./text.js";
 const M = 1 / 1000;
 const ASPECT = 1778; // 舞台は 16:9 (高さ 1000 とした幅)
 // engine/kizu/engine の入力・できること・知らせ。
-const EVENT = { key: 1, button: 2, pointerMove: 3, pointerDown: 4, pointerLeave: 5, load: 6, aspect: 8, feature: 10, keyUp: 11, look: 12, pointerUp: 13, wheel: 14, capture: 15, padDown: 16, padUp: 17, padAxis: 18, padConnect: 19, language: 20 };
+const EVENT = { key: 1, button: 2, pointerMove: 3, pointerDown: 4, pointerLeave: 5, load: 6, aspect: 8, feature: 10, keyUp: 11, look: 12, pointerUp: 13, wheel: 14, capture: 15, padDown: 16, padUp: 17, padAxis: 18, padConnect: 19, language: 20, fullscreen: 21 };
 const FEATURE = { share: 1, image: 2, capture: 4, mesh: 8, model: 16 };
-const NOTE = { save: 1001, share: 1002, image: 1003, capture: 1004, language: 1005 };
+const NOTE = { save: 1001, share: 1002, image: 1003, capture: 1004, language: 1005, fullscreen: 1006 };
 const LANGUAGE = { ja: 1, en: 2 };
 const RECT = 1;
 const IMAGE_WIDTH = 1200;
@@ -281,6 +281,9 @@ export async function start(config) {
   for (const [slot, value] of Object.entries(saved)) send(EVENT.load, Number(slot), value);
   // 今の言語。ゲームが note_language で替えると、次のフレームから文言の表と言語ごとの画像をその言語で引き、また送る。
   send(EVENT.language, LANGUAGE[lang]);
+  // 全画面: ブラウザの全画面にする (ブラウザが操作の中でしか許さない時は、何も起きない)。変わったら送る。
+  send(EVENT.fullscreen, document.fullscreenElement ? 1 : 0);
+  document.addEventListener("fullscreenchange", () => send(EVENT.fullscreen, document.fullscreenElement ? 1 : 0));
   function useLanguage(value) {
     const next = value === LANGUAGE.ja ? "ja" : value === LANGUAGE.en ? "en" : chooseLanguage();
     if (next !== lang) {
@@ -406,6 +409,9 @@ export async function start(config) {
         } catch {
           // 保存できなくても今回は続ける。
         }
+      } else if (n.kind === NOTE.fullscreen) {
+        if (n.a === 1 && !document.fullscreenElement) document.documentElement.requestFullscreen?.()?.catch?.(() => {});
+        else if (n.a !== 1 && document.fullscreenElement) document.exitFullscreen?.()?.catch?.(() => {});
       } else if (n.kind === NOTE.language) {
         useLanguage(n.a);
       } else if (n.kind === NOTE.capture) {
