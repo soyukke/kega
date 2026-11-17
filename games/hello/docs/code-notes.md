@@ -30,8 +30,9 @@ host (engine/web/host.js) は毎フレーム app_event / app_frame を呼び、a
 
 ## desktop/desktop.kizu
 
-- desktop binding (Mac と Windows)。ウィンドウを開いて App を回す: 毎フレーム、host (engine の mac_*・win_*) から入力と経過時間を受け取って App に渡し、 App のフレームを描かせる。文言はプレイヤーの言語 (システムの言語が日本語なら日本語、ほかは英語) の表から引かせる。 ここは host との受け渡しだけで、Luau には変換しない。新しいゲームでも、ほぼこのまま使える。
+- desktop binding (Mac と Windows)。ウィンドウを開いて App を回す: 毎フレーム、host (engine の mac_*・win_*) から入力と経過時間を受け取って App に渡し、 App のフレームを描かせる。文言はプレイヤーの言語 (システムの言語が日本語なら日本語、ほかは英語) の表から引かせる。 保存は `mac_use_save`・`win_use_save` にゲームの名前を渡して受けさせる。ここは host との受け渡しだけで、Luau には変換しない。新しいゲームでも、ほぼこのまま使える。
 - `bundled`: ウィンドウで遊ぶ起動か (Mac は .app の中から、Windows はエクスプローラーから開かれた)。
+- `saves`: dir の保存を読んで場所と値を出し、slot に value を書く (`tests/app.mjs` が開き直しを確かめる)。
 - `clip`: 入力列 log の回を first から last まで every 手ごとに描き、`mac_shots_*`・`win_shots_*` で続けて撮る (動画のコマ)。
 - `shot`: 入力列 log の回の、shown 手まで進めたボードを描き、ピクセル (1280x720 の BGRA) を path に書く (確かめ用)。
 - `play`: AI が止めた画面を見ながら遊ぶ (./kega play。engine の mac_play)。session は遊びの記録で、呼ぶたびに最初から流し直し、 引数 (first から) の動きを足す。ウィンドウの host と同じ入力を同じ順で渡すので、画面の流れもウィンドウで遊ぶのと同じになる。

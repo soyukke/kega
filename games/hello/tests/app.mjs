@@ -8,6 +8,9 @@
 // 新しいゲームでは、cases と「遊びの筋」をそのゲームに合わせて書き換える。
 
 import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { loadWasm } from "../../../engine/tests/wasm.mjs";
 import { checkHashRate } from "../../../engine/tests/hash.mjs";
 import { fillText } from "../../../engine/web/overlay.js";
@@ -180,6 +183,18 @@ for (const c of cases) {
 
 // URL の # を書く回数が Safari の上限を超えない (engine)。
 for (const problem of checkHashRate()) fail(problem);
+
+// Mac・Windows の保存 (engine の saves): 書いて開き直すと同じ値が返り、同じ場所は上書きする。
+{
+  const dir = mkdtempSync(join(tmpdir(), "kega-saves-"));
+  const save = (slot, value) => execFileSync(headless, ["saves", dir, `${slot}`, `${value}`], { encoding: "utf8" }).trim();
+  save(0, 12);
+  save(3, -5);
+  save(0, 9);
+  const back = save(1, 1);
+  if (back !== "0\n9\n3\n-5") fail(`saves: ${JSON.stringify(back)} (expect 0 9 / 3 -5)`);
+  rmSync(dir, { recursive: true, force: true });
+}
 
 // 判断の全組と、でたらめな入力の毎手の不変条件。
 for (const [at, line, lines] of execFileSync(headless, ["checks"], { encoding: "utf8" }).split("\n").map((line, at, lines) => [at, line, lines])) {
