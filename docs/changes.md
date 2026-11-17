@@ -2,6 +2,7 @@
 
 ゲームが使う kega のバージョンを上げる時に読む。engine・host・ツールの変更のうち、**今のゲームをそのままでは通らなくする物** (名前や引数の変更、消した物、既定の動きの変更) だけを、新しい順に 1 行ずつ書く: 入れた commit の日付・何が変わったか・ゲームの直し方。足しただけの変更は書かない (commit の履歴で足りる)。
 
+- 2026-11-17 仕様の検査を Quint から TLA+ (TLC) に替えた。`tools/quint.py` は `tools/tla.py` になった (`python3 tools/tla.py code <ゲーム> <headless> update` など、サブコマンドは同じ)。ゲームの docs や手順に `tools/quint.py` と書いていたら替える。Node と npx は要らなくなり、TLC は `PATH` の `tlc` か nixpkgs の `tlaplus` から取る。`states.json`・`mbt.json` の形は変えていないが、mbt の walks は別の乱数で列を作るので、流す入力の列は変わる (moves に全部の遷移が書いてあれば通る)。
 - 2026-11-17 `./kega build <ゲーム> win` は exe を 1 つだけ作る (audio・fonts・images・meshes は exe の末尾に入り、隣には licenses だけ)。API は変えていない。build/<ゲーム>-win の audio などを使っていた手順 (配る時に足す・写すなど) は exe だけを扱うように直す。
 - 2026-11-17 kizu を v0.6.0 に上げた (`./kega check` が v0.6.0 を求める)。release から取って `KIZU=` か PATH で指す。v0.6.0 は `unsafe` な struct の field を `&var` で貸す所に `unsafe` を求めるので、ゲームのコードで落ちたらその式に `unsafe` を足す。
 - 2026-11-15 three.js r160 を kega が同梱する (`engine/web/vendor/three`。build が `web/engine` に写す)。テンプレートの index.html の importmap は CDN をやめて `"three": "./engine/vendor/three/build/three.module.js"`・`"three/addons/": "./engine/vendor/three/examples/jsm/"` を指す。今のゲームは CDN のままでも動くが、同じに向け直す (ゲームが写した three の vendor は消せる。同梱に無い addons を使うゲームは importmap に `"three/addons/<dir>/"` の key を足してそこを指す)。3D を使わないゲームは `start` に `scene: false` を足すと three を読まない。
