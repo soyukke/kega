@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """games/<ゲーム>/states.json に、コードから読んだ機械 (games/<ゲーム>/machines.json) を重ねる。
 
-machines.json は headless の `machines` の出力を std::machine の JSON のまま残した物で、`python3 tools/quint.py code` が今のコードと比べる。
+machines.json は headless の `machines` の出力を std::machine の JSON のまま残した物で、`python3 tools/tla.py code` が今のコードと比べる。
 そこにある機械の initial・moves・ends は states.json に書かず、parent・unreached だけを書く。
 """
 
