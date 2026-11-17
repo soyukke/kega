@@ -74,7 +74,7 @@ buttons は前のフレームのボタンの場所。frame はこのフレーム
 - `new_app`: avatar は host が体 (アバター) を持っているなら true (このゲームは使わない)。
 - `level_count`: 面の数 (このゲームは 1 面。共有のリンクは #1:<入力列>)。
 - `app_event`: 入力
-- `press_key`: キー: 矢印 / WASD で動かす、R でやり直し、L で言語を替える (`note_language`。今の言語は `event_language` で受けて language に持つ)。
+- `press_key`: キー: 矢印 / WASD で動かす、R でやり直し、L で言語を替える (`note_language`。今の言語は `event_language` で受けて language に持つ)、F で全画面とウィンドウを替える (`note_fullscreen`。今の形は `event_fullscreen` で受けて fullscreen に持つ)。
 - `press_pad`: ゲームパッド: 十字キーで動かす、start でやり直し。
 - `stop_replay`: リプレイを止める (そこまで見せた手が入力列になる)。録画は止めない。
 - `press`: 1 手押す。入院した後は残さない。初めて入院した時と歩数を縮めた時は、最少の歩数を保存する。
