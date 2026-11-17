@@ -134,13 +134,14 @@ pub struct Canvas {
     tool_font: usize,
     from_context: usize,
     images: [64]usize,
+    japanese: bool,
 }
 pub fn new_canvas(o: &Objc) -> Canvas {
     // SAFETY: returns a new color space reference.
     let space = unsafe CGColorSpaceCreateDeviceRGB();
     let font_name = send0(o, cstring(o, c"HiraginoSans-W9"), c"retain");
     let yes = send0(o, send_bool(o, class(c"NSNumber"), c"numberWithBool:", true), c"retain");
-    return Canvas { texture: 0, buffer: 0, context: 0, space: space, width: 0, height: 0, font_name: font_name, tool_font: font_name, from_context: yes, images: [64]usize{} };
+    return Canvas { texture: 0, buffer: 0, context: 0, space: space, width: 0, height: 0, font_name: font_name, tool_font: font_name, from_context: yes, images: [64]usize{}, japanese: mac_japanese() };
 }
 
 pub fn canvas_use_font(o: &Objc, canvas: &var Canvas, font: &GameFont) -> void {
@@ -160,7 +161,7 @@ pub fn canvas_use_images(o: &Objc, canvas: &var Canvas, assets: &Assets) -> void
         if mem::len(name) == 0 or canvas.images[id] != 0 {
             continue;
         }
-        let url = send1(o, class(c"NSURL"), c"fileURLWithPath:", image_file(o, name));
+        let url = send1(o, class(c"NSURL"), c"fileURLWithPath:", image_file(o, name, canvas.japanese));
         // SAFETY: url is an NSURL (toll-free bridged to CFURL); the options may be null.
         let source = unsafe CGImageSourceCreateWithURL(url, 0);
         if source == 0 {
@@ -171,6 +172,21 @@ pub fn canvas_use_images(o: &Objc, canvas: &var Canvas, assets: &Assets) -> void
         // SAFETY: source came from CGImageSourceCreateWithURL.
         unsafe CFRelease(source);
     }
+}
+
+pub fn canvas_language(o: &Objc, canvas: &var Canvas, assets: &Assets, japanese: bool) -> void {
+    if canvas.japanese == japanese {
+        return;
+    }
+    canvas.japanese = japanese;
+    for 0..max_images() |id| {
+        if canvas.images[id] != 0 {
+            // SAFETY: the image came from CGImageSourceCreateImageAtIndex.
+            unsafe CGImageRelease(canvas.images[id]);
+            canvas.images[id] = 0;
+        }
+    }
+    canvas_use_images(o, canvas, assets);
 }
 
 pub fn clear_canvas(o: &Objc, device: usize, canvas: &var Canvas, width: i64, height: i64) -> void {

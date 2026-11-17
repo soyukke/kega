@@ -17,9 +17,10 @@ import { chooseLanguage, tableOf, textReceiver } from "./text.js";
 const M = 1 / 1000;
 const ASPECT = 1778; // 舞台は 16:9 (高さ 1000 とした幅)
 // engine/kizu/engine の入力・できること・知らせ。
-const EVENT = { key: 1, button: 2, pointerMove: 3, pointerDown: 4, pointerLeave: 5, load: 6, aspect: 8, feature: 10, keyUp: 11, look: 12, pointerUp: 13, wheel: 14, capture: 15, padDown: 16, padUp: 17, padAxis: 18, padConnect: 19 };
+const EVENT = { key: 1, button: 2, pointerMove: 3, pointerDown: 4, pointerLeave: 5, load: 6, aspect: 8, feature: 10, keyUp: 11, look: 12, pointerUp: 13, wheel: 14, capture: 15, padDown: 16, padUp: 17, padAxis: 18, padConnect: 19, language: 20 };
 const FEATURE = { share: 1, image: 2, capture: 4, mesh: 8, model: 16 };
-const NOTE = { save: 1001, share: 1002, image: 1003, capture: 1004 };
+const NOTE = { save: 1001, share: 1002, image: 1003, capture: 1004, language: 1005 };
+const LANGUAGE = { ja: 1, en: 2 };
 const RECT = 1;
 const IMAGE_WIDTH = 1200;
 const IMAGE_HEIGHT = 675;
@@ -214,9 +215,9 @@ export async function start(config) {
   exports.meshes?.();
   if (!exports.look) throw new Error("wasm に look が無い: browser の binding で engine::emit_look を呼ぶ export look を足す (docs/changes.md)");
   exports.look();
-  const lang = chooseLanguage();
+  let lang = chooseLanguage();
   document.documentElement.lang = lang;
-  const table = tableOf(texts.entries, lang);
+  let table = tableOf(texts.entries, lang);
   if (!exports.font) throw new Error("wasm に font が無い: browser の binding で engine::emit_font を呼ぶ export font を足す (docs/changes.md)");
   exports.font();
   const font = gameFont ? { family: `'${gameFont.family}'`, weight: DEFAULT_FONT.weight } : DEFAULT_FONT;
@@ -240,18 +241,27 @@ export async function start(config) {
           .catch(() => "")).split("\n"),
       )
     : new Set();
-  const images = await Promise.all(
-    names.images.map(async (name) => {
-      if (!name) return null;
-      const file = localized.has(`${lang}/${name}`) ? `${lang}/${name}` : name;
+  // 言語を替えた時にすぐ描けるよう、両方の言語の画像を始める前に読む (言語ごとの画像が無い物は同じ画像を使う)。
+  const loaded = new Map();
+  const loadImage = (file) => {
+    if (!loaded.has(file)) {
       const image = new Image();
       image.src = new URL(`./images/${file}`, document.baseURI).href;
-      await image.decode().catch(() => {
-        throw new Error(`素材が無い (読めない): images/${file}`);
-      });
-      return image;
-    }),
-  );
+      loaded.set(
+        file,
+        image.decode().then(
+          () => image,
+          () => {
+            throw new Error(`素材が無い (読めない): images/${file}`);
+          },
+        ),
+      );
+    }
+    return loaded.get(file);
+  };
+  const imagesOf = (language) => Promise.all(names.images.map((name) => (name ? loadImage(localized.has(`${language}/${name}`) ? `${language}/${name}` : name) : null)));
+  const imagesBy = { ja: await imagesOf("ja"), en: await imagesOf("en") };
+  let images = imagesBy[lang];
   const overlayStyle = () => ({ font, grid: grid > 0 ? layer.height / grid : 0, images });
   const app = exports.app_new(0);
   const send = (kind, a = 0, b = 0, c = 0) => exports.app_event(app, kind, a, b, c);
@@ -269,6 +279,18 @@ export async function start(config) {
     saved = {};
   }
   for (const [slot, value] of Object.entries(saved)) send(EVENT.load, Number(slot), value);
+  // 今の言語。ゲームが note_language で替えると、次のフレームから文言の表と言語ごとの画像をその言語で引き、また送る。
+  send(EVENT.language, LANGUAGE[lang]);
+  function useLanguage(value) {
+    const next = value === LANGUAGE.ja ? "ja" : value === LANGUAGE.en ? "en" : chooseLanguage();
+    if (next !== lang) {
+      lang = next;
+      document.documentElement.lang = lang;
+      table = tableOf(texts.entries, lang);
+      images = imagesBy[lang];
+    }
+    send(EVENT.language, LANGUAGE[lang]);
+  }
 
   let recording = false;
   const audioReady = config.audio ? sound.load(config.audio).catch((error) => console.error("audio", error)) : Promise.resolve();
@@ -384,6 +406,8 @@ export async function start(config) {
         } catch {
           // 保存できなくても今回は続ける。
         }
+      } else if (n.kind === NOTE.language) {
+        useLanguage(n.a);
       } else if (n.kind === NOTE.capture) {
         if (n.a === 1 && !captured) stage.requestPointerLock?.()?.catch?.(() => {});
         else if (n.a !== 1 && captured) document.exitPointerLock?.();

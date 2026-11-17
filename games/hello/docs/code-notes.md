@@ -30,7 +30,7 @@ host (engine/web/host.js) は毎フレーム app_event / app_frame を呼び、a
 
 ## desktop/desktop.kizu
 
-- desktop binding (Mac と Windows)。ウィンドウを開いて App を回す: 毎フレーム、host (engine の mac_*・win_*) から入力と経過時間を受け取って App に渡し、 App のフレームを描かせる。文言はプレイヤーの言語 (システムの言語が日本語なら日本語、ほかは英語) の表から引かせる。 保存は `mac_use_save`・`win_use_save` にゲームの名前を渡して受けさせる。ここは host との受け渡しだけで、Luau には変換しない。新しいゲームでも、ほぼこのまま使える。
+- desktop binding (Mac と Windows)。ウィンドウを開いて App を回す: 毎フレーム、host (engine の mac_*・win_*) から入力と経過時間を受け取って App に渡し、 App のフレームを描かせる。文言はプレイヤーの言語 (システムの言語が日本語なら日本語、ほかは英語) の表から引かせる。 保存は `mac_use_save`・`win_use_save` にゲームの名前を渡して受けさせる。言語を替えられるよう、`mac_use_languages`・`win_use_languages` に両方の文言の表を渡す。ここは host との受け渡しだけで、Luau には変換しない。新しいゲームでも、ほぼこのまま使える。
 - `bundled`: ウィンドウで遊ぶ起動か (Mac は .app の中から、Windows はエクスプローラーから開かれた)。
 - `saves`: dir の保存を読んで場所と値を出し、slot に value を書く (`tests/app.mjs` が開き直しを確かめる)。
 - `clip`: 入力列 log の回を first から last まで every 手ごとに描き、`mac_shots_*`・`win_shots_*` で続けて撮る (動画のコマ)。
@@ -74,7 +74,7 @@ buttons は前のフレームのボタンの場所。frame はこのフレーム
 - `new_app`: avatar は host が体 (アバター) を持っているなら true (このゲームは使わない)。
 - `level_count`: 面の数 (このゲームは 1 面。共有のリンクは #1:<入力列>)。
 - `app_event`: 入力
-- `press_key`: キー: 矢印 / WASD で動かす、R でやり直し。
+- `press_key`: キー: 矢印 / WASD で動かす、R でやり直し、L で言語を替える (`note_language`。今の言語は `event_language` で受けて language に持つ)。
 - `press_pad`: ゲームパッド: 十字キーで動かす、start でやり直し。
 - `stop_replay`: リプレイを止める (そこまで見せた手が入力列になる)。録画は止めない。
 - `press`: 1 手押す。入院した後は残さない。初めて入院した時と歩数を縮めた時は、最少の歩数を保存する。
