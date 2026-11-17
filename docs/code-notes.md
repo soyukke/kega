@@ -837,7 +837,7 @@ kega: ゲームを作る・配信する・確かめるコマンド。リポジ�
 - `build_roblox`: Roblox の place (build/<ゲーム>.rbxlx)。Roblox Studio で開いて Play する。
 - `build_win`: Windows 版: build/<ゲーム>-win に <ゲーム>.exe を置き、web/audio (.wav)・web/fonts・web/images と build/<ゲーム>-meshes を `tools/pack.py` で exe の末尾に付ける (Godot の 1 つの exe と同じ。exe だけを写せば遊べる)。web/licenses だけは隣に写す (プレイヤーが読めるように)。Mac・Linux から作るには llvm-mingw が要る (LLVM_MINGW=<llvm-mingw の dir>。無ければ build/toolchain/llvm-mingw-* か PATH の x86_64-w64-mingw32-clang)。
 - `build_mac`: Mac 版: build/<ゲーム>.app を作る。中身は native の binary (.app から起動されるとウィンドウを開く。ゲームの main と desktop binding) と Info.plist だけで、ad-hoc の署名をする (kizu が binary の隣に書く build の記録は、署名の邪魔なので消す)。macOS 13 から動く。名前は kega.json の title、バージョンは kizu.toml の version。
-- `test`: kega.json の tests を順に回す。どのテストにも <headless> <wasm の dir> <Luau の dir> を渡す。 .mjs は node で、.luau は build/luau で luau -O2 で回す。tests/luau_<名前>.luau は build/luau/<名前>.luau に写しておく (driver など。Luau に変換したゲームと engine/roblox の Text・Pool の隣に置く)。
+- `test`: kega.json の tests を順に回す。どのテストにも <headless> <wasm の dir> <Luau の dir> を渡す。 .mjs は node で、.luau は build/luau で luau -O2 で回す。tests/luau_<名前>.luau は build/luau/<名前>.luau に写しておく (driver など。Luau に変換したゲームと engine/roblox の Text・Pool の隣に置く)。 kega.json の targets (省略できる。has_roblox・targets_known) に roblox が無ければ Luau を作らず、.luau を飛ばし、Luau の dir は `-` にする。知らないターゲットの名前は落とす。
 - `verify`: Roblox の host (ゲームの roblox/src と engine/roblox/src) を luau-lsp で検査する。問題が 1 つでもあれば失敗する。 engine/roblox の Studio 無しで確かめられる所 (保存の Save.luau) も luau CLI で回す。 変更の後に流す検査。どれかが落ちても残りも流し、落ちた所をまとめて見せる。
 - `new_game`: 新しいゲーム
 - `new_game`: games/hello を games/<name> に写し、名前を置き換える (rename)。作った物 (web/dist と web/engine) は写さない。
