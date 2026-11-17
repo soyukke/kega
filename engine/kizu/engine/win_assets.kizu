@@ -23,26 +23,189 @@ pub fn win_asset_path(kind: []u8, name: []u8, extension: []u8) -> [1024]u16 {
     return path;
 }
 
-fn win_asset_head(path: &[1024]u16, want: i64) -> bool {
+@link_library("kernel32")
+extern "c" fn SetFilePointerEx(file: usize, distance: i64, position: usize, method: u32) -> i32
+fn win_exe_path() -> [1024]u16 {
+    var path = [1024]u16{};
+    let view = path.as_mut_slice();
+    // SAFETY: path has room for 1024 UTF-16 units.
+    unsafe GetModuleFileNameW(0, win_mut_address_u16(view), 1023);
+    return path;
+}
+fn win_read_at(file: usize, at: i64, size: i64) -> usize {
+    if size <= 0 or size >= 268435456 {
+        return 0;
+    }
+    // SAFETY: file is open; the new position is not wanted.
+    if unsafe SetFilePointerEx(file, at, 0, 0) == 0 {
+        return 0;
+    }
+    // SAFETY: plain call; returns zeroed memory or 0.
+    let data = unsafe VirtualAlloc(0, cast<usize>(size), 12288, 4);
+    if data == 0 {
+        return 0;
+    }
+    var read = WinOut { value: 0 };
+    // SAFETY: data holds size bytes.
+    unsafe ReadFile(file, data, cast<u32>(size), &var read, 0);
+    if cast<i64>(read.value % 4294967296) != size {
+        // SAFETY: data came from VirtualAlloc.
+        unsafe VirtualFree(data, 0, 32768);
+        return 0;
+    }
+    return data;
+}
+
+fn win_u64_at(bytes: []u8, at: i64) -> i64 {
+    return win_u32_at(bytes, at) + win_u32_at(bytes, at + 4) * 4294967296;
+}
+
+fn win_pack_entry(index: []u8, key: []u8) -> WinLoaded {
+    let count = win_u32_at(index, 0);
+    var at = 4;
+    for 0..count |k| {
+        if at + 4 > mem::len(index) {
+            break;
+        }
+        let length = win_u32_at(index, at);
+        let next = at + 4 + length + 16;
+        if next > mem::len(index) {
+            break;
+        }
+        if mem::equal_bytes(index[at + 4..at + 4 + length], key) {
+            return WinLoaded { data: cast<usize>(win_u64_at(index, at + 4 + length)), size: win_u64_at(index, at + 12 + length) };
+        }
+        at = next;
+    }
+    return WinLoaded { data: 0, size: 0 };
+}
+
+fn win_pack_read(file: usize, key: []u8) -> WinLoaded {
+    var size = WinCount { value: 0 };
+    // SAFETY: file is open.
+    unsafe GetFileSizeEx(file, &var size);
+    if size.value < 16 {
+        return WinLoaded { data: 0, size: 0 };
+    }
+    let tail = win_read_at(file, size.value - 16, 16);
+    if tail == 0 {
+        return WinLoaded { data: 0, size: 0 };
+    }
+    // SAFETY: tail holds 16 bytes until it is freed below.
+    let tail_bytes = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const u8>>(tail), 16);
+    var start: i64 = -1;
+    if mem::equal_bytes(tail_bytes[0..8], "KEGAPAK1") {
+        start = win_u64_at(tail_bytes, 8);
+    }
+    // SAFETY: tail came from VirtualAlloc.
+    unsafe VirtualFree(tail, 0, 32768);
+    if start < 0 or start >= size.value - 16 {
+        return WinLoaded { data: 0, size: 0 };
+    }
+    let index_size = size.value - 16 - start;
+    let index = win_read_at(file, start, index_size);
+    if index == 0 {
+        return WinLoaded { data: 0, size: 0 };
+    }
+    // SAFETY: index holds index_size bytes until it is freed below.
+    let index_bytes = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const u8>>(index), index_size);
+    let entry = win_pack_entry(index_bytes, key);
+    // SAFETY: index came from VirtualAlloc.
+    unsafe VirtualFree(index, 0, 32768);
+    let at = cast<i64>(entry.data);
+    if entry.size <= 0 or at < 0 or at + entry.size > start {
+        return WinLoaded { data: 0, size: 0 };
+    }
+    return WinLoaded { data: win_read_at(file, at, entry.size), size: entry.size };
+}
+
+fn win_pack_find(key: []u8) -> WinLoaded {
+    let path = win_exe_path();
     let view = path.as_slice();
     // SAFETY: path is NUL-terminated UTF-16.
     let file = unsafe CreateFileW(win_address_u16(view), 2147483648, 1, 0, 3, 0, 0);
     let none: i64 = -1;
     if file == cast<usize>(none) {
-        return false;
+        return WinLoaded { data: 0, size: 0 };
     }
-    var head = [8]u8{};
-    var read = WinOut { value: 0 };
-    let head_view = head.as_mut_bytes();
-    // SAFETY: head holds 8 bytes; file is open.
-    unsafe ReadFile(file, win_mut_address_u8(head_view), 8, &var read, 0);
+    let found = win_pack_read(file, key);
     // SAFETY: file came from CreateFileW.
     unsafe CloseHandle(file);
-    if want == 0 {
-        return true;
+    return found;
+}
+
+fn win_asset(kind: []u8, name: []u8, extension: []u8) -> WinLoaded {
+    let allocator = mem::page_allocator();
+    var key = std::string::new(allocator);
+    defer key.deinit(allocator);
+    key.append_bytes(allocator, kind) catch return WinLoaded { data: 0, size: 0 };
+    key.append_bytes(allocator, "/") catch return WinLoaded { data: 0, size: 0 };
+    key.append_bytes(allocator, name) catch return WinLoaded { data: 0, size: 0 };
+    key.append_bytes(allocator, extension) catch return WinLoaded { data: 0, size: 0 };
+    let key_bytes = key.as_bytes();
+    let packed = win_pack_find(key_bytes);
+    if packed.data != 0 {
+        return packed;
     }
-    let bytes = head.as_bytes();
-    return read.value == 8 and word(bytes, 0) == want and word(bytes, 4) == 1;
+    let path = win_asset_path(kind, name, extension);
+    return win_read_file(&path);
+}
+
+fn win_free(loaded: &WinLoaded) -> void {
+    if loaded.data != 0 {
+        // SAFETY: the data came from VirtualAlloc in win_read_at or win_read_file.
+        unsafe VirtualFree(loaded.data, 0, 32768);
+    }
+}
+
+fn win_asset_head(kind: []u8, name: []u8, extension: []u8, want: i64) -> bool {
+    let loaded = win_asset(kind, name, extension);
+    if loaded.data == 0 {
+        return false;
+    }
+    var ok = true;
+    if want != 0 {
+        ok = loaded.size >= 8;
+        if ok {
+            // SAFETY: loaded holds at least 8 bytes until it is freed below.
+            let bytes = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const u8>>(loaded.data), 8);
+            ok = word(bytes, 0) == want and word(bytes, 4) == 1;
+        }
+    }
+    win_free(&loaded);
+    return ok;
+}
+
+struct WinPicture {
+    bitmap: usize,
+    stream: usize,
+}
+
+fn win_picture(loaded: &WinLoaded) -> WinPicture {
+    if loaded.data == 0 {
+        return WinPicture { bitmap: 0, stream: 0 };
+    }
+    // SAFETY: loaded holds size bytes; the stream keeps its own copy.
+    let stream = unsafe SHCreateMemStream(loaded.data, cast<u32>(loaded.size));
+    if stream == 0 {
+        return WinPicture { bitmap: 0, stream: 0 };
+    }
+    var bitmap = WinOut { value: 0 };
+    // SAFETY: stream is an IStream that outlives the bitmap.
+    unsafe GdipCreateBitmapFromStream(stream, &var bitmap);
+    if bitmap.value == 0 {
+        win_release(stream);
+        return WinPicture { bitmap: 0, stream: 0 };
+    }
+    return WinPicture { bitmap: bitmap.value, stream: stream };
+}
+
+fn win_drop_picture(picture: &WinPicture) -> void {
+    if picture.bitmap != 0 {
+        // SAFETY: the bitmap came from GdipCreateBitmapFromStream.
+        unsafe GdipDisposeImage(picture.bitmap);
+    }
+    win_release(picture.stream);
 }
 
 fn win_asset_missing(kind: []u8, name: []u8, extension: []u8) -> void {
@@ -61,8 +224,7 @@ fn win_asset_missing(kind: []u8, name: []u8, extension: []u8) -> void {
 fn win_check(assets: &Assets, listed: bool) -> bool {
     var ok = true;
     if mem::len(assets.font.file) > 0 {
-        let path = win_asset_path("fonts", assets.font.file, "");
-        if !win_asset_head(&path, 0) {
+        if !win_asset_head("fonts", assets.font.file, "", 0) {
             win_asset_missing("fonts", assets.font.file, "");
             ok = false;
         }
@@ -73,8 +235,7 @@ fn win_check(assets: &Assets, listed: bool) -> bool {
         if mem::len(name) == 0 {
             continue;
         }
-        let path = win_asset_path("audio", name, ".wav");
-        if !win_asset_head(&path, 0) {
+        if !win_asset_head("audio", name, ".wav", 0) {
             win_asset_missing("audio", name, ".wav");
             ok = false;
         }
@@ -85,8 +246,7 @@ fn win_check(assets: &Assets, listed: bool) -> bool {
         if mem::len(name) == 0 {
             continue;
         }
-        let path = win_asset_path("meshes", name, ".mesh");
-        if !win_asset_head(&path, 1213418827) {
+        if !win_asset_head("meshes", name, ".mesh", 1213418827) {
             win_asset_missing("meshes", name, ".mesh");
             ok = false;
         }
@@ -130,28 +290,33 @@ fn win_image_in(japanese: bool, name: []u8) -> [1024]u16 {
     return path;
 }
 
-pub fn win_image_path(name: []u8, japanese: bool) -> [1024]u16 {
-    let local = win_image_in(japanese, name);
-    if win_asset_head(&local, 0) {
-        return local;
+fn win_image(name: []u8, japanese: bool) -> WinPicture {
+    let local = win_asset(win_image_kind(japanese), name, "");
+    if local.data != 0 {
+        let picture = win_picture(&local);
+        win_free(&local);
+        return picture;
     }
-    return win_asset_path("images", name, "");
+    let shared = win_asset("images", name, "");
+    let picture = win_picture(&shared);
+    win_free(&shared);
+    return picture;
 }
 
-fn win_image_readable(path: &[1024]u16) -> bool {
-    if !win_asset_head(path, 0) {
-        return false;
-    }
-    let view = path.as_slice();
-    var bitmap = WinOut { value: 0 };
-    // SAFETY: the path is NUL-terminated UTF-16 that outlives the call.
-    unsafe GdipCreateBitmapFromFile(win_address_u16(view), &var bitmap);
-    if bitmap.value == 0 {
-        return false;
-    }
-    // SAFETY: bitmap came from GdipCreateBitmapFromFile.
-    unsafe GdipDisposeImage(bitmap.value);
-    return true;
+fn win_image_readable(kind: []u8, name: []u8) -> bool {
+    let loaded = win_asset(kind, name, "");
+    let picture = win_picture(&loaded);
+    win_free(&loaded);
+    let ok = picture.bitmap != 0;
+    win_drop_picture(&picture);
+    return ok;
+}
+
+fn win_image_there(kind: []u8, name: []u8) -> bool {
+    let loaded = win_asset(kind, name, "");
+    let there = loaded.data != 0;
+    win_free(&loaded);
+    return there;
 }
 
 fn win_image_listed(assets: &Assets, found: &[296]u16) -> bool {
@@ -216,14 +381,12 @@ fn win_images_ok(assets: &Assets, listed: bool) -> bool {
         if mem::len(name) == 0 {
             continue;
         }
-        let path = win_asset_path("images", name, "");
-        if !win_image_readable(&path) {
+        if !win_image_readable("images", name) {
             win_asset_missing("images", name, "");
             ok = false;
         }
         for 0..2 |k| {
-            let local = win_image_in(k == 0, name);
-            if win_asset_head(&local, 0) and !win_image_readable(&local) {
+            if win_image_there(win_image_kind(k == 0), name) and !win_image_readable(win_image_kind(k == 0), name) {
                 win_asset_missing(win_image_kind(k == 0), name, "");
                 ok = false;
             }

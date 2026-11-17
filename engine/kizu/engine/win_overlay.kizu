@@ -99,7 +99,7 @@ extern "c" fn GdipGetEmHeight(family: usize, style: i32, height: &var WinOut) ->
 @link_library("gdiplus")
 extern "c" fn GdipNewPrivateFontCollection(collection: &var WinOut) -> i32
 @link_library("gdiplus")
-extern "c" fn GdipPrivateAddFontFile(collection: usize, path: usize) -> i32
+extern "c" fn GdipPrivateAddMemoryFont(collection: usize, memory: usize, length: i32) -> i32
 @link_library("gdiplus")
 extern "c" fn GdipStringFormatGetGenericTypographic(format: &var WinOut) -> i32
 @link_library("gdiplus")
@@ -110,8 +110,6 @@ extern "c" fn GdipGetStringFormatFlags(format: usize, flags: &var WinOut) -> i32
 extern "c" fn GdipSetStringFormatFlags(format: usize, flags: i32) -> i32
 @link_library("gdiplus")
 extern "c" fn GdipMeasureString(graphics: usize, text: usize, length: i32, font: usize, layout: usize, format: usize, bounds: usize, fitted: usize, lines: usize) -> i32
-@link_library("gdiplus")
-extern "c" fn GdipCreateBitmapFromFile(path: usize, bitmap: &var WinOut) -> i32
 @link_library("gdiplus")
 extern "c" fn GdipSetInterpolationMode(graphics: usize, mode: i32) -> i32
 @link_library("gdiplus")
@@ -144,6 +142,7 @@ pub struct WinCanvas {
     // WHY: 周りの暗がり (shade) を描いておいた絵。円の色の並びを毎フレーム塗ると遅いので、大きさと濃さが同じ間は使い回す。
     shade: WinShade,
     images: [64]usize,
+    streams: [64]usize,
     japanese: bool,
 }
 
@@ -193,7 +192,7 @@ pub fn new_win_canvas() -> WinCanvas {
     if em.value % 65536 > 0 {
         share = cast<f64>(ascent.value % 65536) / cast<f64>(em.value % 65536);
     }
-    return WinCanvas { pixels: 0, width: 0, height: 0, bitmap: 0, graphics: 0, family: family.value, format: format.value, ascent: share, cap: win_cap(family.value, win_bold(), format.value, share), style: win_bold(), embolden: 0.06, shade: WinShade { pixels: 0, bitmap: 0, graphics: 0, width: 0, height: 0, alpha: -1 }, images: [64]usize{}, japanese: win_japanese() };
+    return WinCanvas { pixels: 0, width: 0, height: 0, bitmap: 0, graphics: 0, family: family.value, format: format.value, ascent: share, cap: win_cap(family.value, win_bold(), format.value, share), style: win_bold(), embolden: 0.06, shade: WinShade { pixels: 0, bitmap: 0, graphics: 0, width: 0, height: 0, alpha: -1 }, images: [64]usize{}, streams: [64]usize{}, japanese: win_japanese() };
 }
 
 pub fn win_canvas_font(canvas: &var WinCanvas, font: &GameFont) -> void {
@@ -206,10 +205,13 @@ pub fn win_canvas_font(canvas: &var WinCanvas, font: &GameFont) -> void {
     if collection.value == 0 {
         return;
     }
-    let path = win_asset_path("fonts", font.file, "");
-    let path_view = path.as_slice();
-    // SAFETY: the path is NUL-terminated UTF-16 that outlives the call.
-    unsafe GdipPrivateAddFontFile(collection.value, win_address_u16(path_view));
+    let loaded = win_asset("fonts", font.file, "");
+    if loaded.data == 0 {
+        print("win: 同梱の書体を読めない");
+        return;
+    }
+    // SAFETY: loaded holds size bytes and is never freed, so the collection can keep reading it.
+    unsafe GdipPrivateAddMemoryFont(collection.value, loaded.data, cast<i32>(loaded.size));
     var family = WinOut { value: 0 };
     let name = wide(font.family);
     // SAFETY: name is NUL-terminated UTF-16 that outlives the call.
@@ -241,12 +243,9 @@ pub fn win_canvas_images(canvas: &var WinCanvas, assets: &Assets) -> void {
         if mem::len(name) == 0 or canvas.images[id] != 0 {
             continue;
         }
-        let path = win_image_path(name, canvas.japanese);
-        let path_view = path.as_slice();
-        var bitmap = WinOut { value: 0 };
-        // SAFETY: the path is NUL-terminated UTF-16 that outlives the call.
-        unsafe GdipCreateBitmapFromFile(win_address_u16(path_view), &var bitmap);
-        canvas.images[id] = bitmap.value;
+        let picture = win_image(name, canvas.japanese);
+        canvas.images[id] = picture.bitmap;
+        canvas.streams[id] = picture.stream;
     }
 }
 
@@ -256,11 +255,10 @@ pub fn win_canvas_language(canvas: &var WinCanvas, assets: &Assets, japanese: bo
     }
     canvas.japanese = japanese;
     for 0..max_images() |id| {
-        if canvas.images[id] != 0 {
-            // SAFETY: the image came from GdipCreateBitmapFromFile.
-            unsafe GdipDisposeImage(canvas.images[id]);
-            canvas.images[id] = 0;
-        }
+        let picture = WinPicture { bitmap: canvas.images[id], stream: canvas.streams[id] };
+        win_drop_picture(&picture);
+        canvas.images[id] = 0;
+        canvas.streams[id] = 0;
     }
     win_canvas_images(canvas, assets);
 }
