@@ -14,6 +14,7 @@ pub struct Win {
     swap_height: i64,
     last: f64,
     pads: WinPads,
+    saves: Saves,
 }
 
 fn win_hardware() -> u32 {
@@ -53,7 +54,7 @@ pub fn open_win(title: []u8, texts: fn(i64) -> []u8) -> Win {
         }
     }
     let gpu = win_open_gpu(device.value, context.value);
-    return Win { window: window, gpu: gpu, events: new_events(), canvas: new_win_canvas(), texts: texts, audio: new_win_audio(), swap: swap.value, target: 0, swap_width: 0, swap_height: 0, last: win_now(), pads: new_win_pads() };
+    return Win { window: window, gpu: gpu, events: new_events(), canvas: new_win_canvas(), texts: texts, audio: new_win_audio(), swap: swap.value, target: 0, swap_width: 0, swap_height: 0, last: win_now(), pads: new_win_pads(), saves: new_saves() };
 }
 
 pub fn win_running(win: &Win) -> bool {
@@ -81,6 +82,7 @@ pub fn win_begin(win: &var Win, shown: &Frame) -> i64 {
         }
     }
     win_poll_pads(&var win.pads, &var win.events);
+    saves_events(&var win.saves, &var win.events);
     let t = win_now();
     var micros = cast<i64>((t - win.last) * 1000000.0);
     win.last = t;
@@ -111,8 +113,16 @@ fn win_fit_swap(win: &var Win, width: i64, height: i64) -> void {
     win.swap_height = height;
 }
 
+pub fn win_use_save(win: &var Win, name: []u8) -> void {
+    var dir = saves_dir(name) catch return;
+    defer dir.deinit(mem::page_allocator());
+    let bytes = dir.as_bytes();
+    win.saves = saves_open(bytes, "\\");
+}
+
 pub fn win_draw(win: &var Win, frame: &Frame) -> void {
     win_play_sounds(&var win.audio, &frame.sound);
+    saves_notes(&var win.saves, &frame.notes);
     for 0..frame.notes.count |k| {
         if frame.notes.kind[k] == note_capture() {
             win_capture(&var win.window, frame.notes.a[k] == 1);

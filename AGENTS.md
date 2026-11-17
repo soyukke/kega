@@ -72,8 +72,8 @@ kizu で書くミニゲーム用エンジン。OSS として共有する見本: 
 | --- | --- | --- |
 | Web | `kizu build --target wasm32-browser --emit esm` + JS host | 最初 |
 | Roblox | `kizu ir` → Luau 変換 (このリポジトリの外部ツール) + Luau host | Web と同じに揃える |
-| Mac | `kizu build --target native` + kizu で書いた host (AppKit・Metal・CoreText を直接呼ぶ。外部のライブラリ無し) | 試作 (Web と同じ見た目。効果音は鳴る。BGM・保存はまだ) |
-| Windows | `kizu build --target native --triple x86_64-w64-windows-gnu` (llvm-mingw で link) + kizu で書いた host (Win32・Direct3D 11・GDI+ を直接呼ぶ。外部のライブラリ無し) | 試作 (Mac と同じ見た目。効果音は wav だけ鳴る。BGM・保存はまだ) |
+| Mac | `kizu build --target native` + kizu で書いた host (AppKit・Metal・CoreText を直接呼ぶ。外部のライブラリ無し) | 試作 (Web と同じ見た目。効果音は鳴る。保存は `mac_use_save`。BGM はまだ) |
+| Windows | `kizu build --target native --triple x86_64-w64-windows-gnu` (llvm-mingw で link) + kizu で書いた host (Win32・Direct3D 11・GDI+ を直接呼ぶ。外部のライブラリ無し) | 試作 (Mac と同じ見た目。効果音は wav だけ鳴る。保存は `win_use_save`。BGM はまだ) |
 
 ## アーキテクチャ
 

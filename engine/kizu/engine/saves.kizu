@@ -1,0 +1,184 @@
+import std;
+import std::mem;
+
+pub struct Saves {
+    pub count: i64,
+    pub slot: [64]i64,
+    pub value: [64]i64,
+    pub ready: bool,
+    sent: bool,
+    path: [1024]u8,
+    path_length: i64,
+}
+
+pub fn max_saves() -> i64 {
+    return 64;
+}
+
+pub fn new_saves() -> Saves {
+    return Saves { count: 0, slot: [64]i64{}, value: [64]i64{}, ready: false, sent: false, path: [1024]u8{}, path_length: 0 };
+}
+
+fn saves_append(saves: &var Saves, text: []u8) -> bool {
+    let n = mem::len(text);
+    if saves.path_length + n >= 1024 {
+        return false;
+    }
+    for 0..n |i| {
+        saves.path[saves.path_length + i] = text[i];
+    }
+    saves.path_length = saves.path_length + n;
+    return true;
+}
+
+fn saves_file(saves: &Saves) -> []u8 {
+    let bytes = saves.path.as_bytes();
+    return bytes[0..saves.path_length];
+}
+
+pub fn saves_open(dir: []u8, separator: []u8) -> Saves {
+    var saves = new_saves();
+    if mem::len(dir) == 0 {
+        return saves;
+    }
+    let io = std::io::blocking();
+    if !saves_folder(dir) or !saves_append(&var saves, dir) or !saves_append(&var saves, separator) or !saves_append(&var saves, "save.txt") {
+        return saves;
+    }
+    saves.ready = true;
+    let path = saves_file(&saves);
+    let had = std::fs::exists(io, &path) catch return saves;
+    if !had {
+        return saves;
+    }
+    let allocator = mem::page_allocator();
+    var text = std::fs::read_file(io, allocator, &path, mem::Limit::Unlimited) catch return saves;
+    defer text.deinit(allocator);
+    let bytes = text.as_bytes();
+    saves_read(&var saves, bytes);
+    return saves;
+}
+
+fn saves_folder(dir: []u8) -> bool {
+    let io = std::io::blocking();
+    let had = std::fs::exists(io, &dir) catch return false;
+    if had {
+        return true;
+    }
+    std::fs::create_dir(io, &dir) catch return false;
+    return true;
+}
+
+fn saves_read(saves: &var Saves, bytes: []u8) -> void {
+    var numbers = [2]i64{};
+    var found = 0;
+    var value = 0;
+    var negative = false;
+    var digits = false;
+    for 0..mem::len(bytes) + 1 |i| {
+        var c: u8 = 10;
+        if i < mem::len(bytes) {
+            c = bytes[i];
+        }
+        if c >= 48 and c <= 57 {
+            value = value * 10 + cast<i64>(c - 48);
+            digits = true;
+        } else if c == 45 and !digits {
+            negative = true;
+        } else {
+            if digits and found < 2 {
+                if negative {
+                    value = -value;
+                }
+                numbers[found] = value;
+                found = found + 1;
+            }
+            value = 0;
+            negative = false;
+            digits = false;
+            if c == 10 {
+                if found == 2 {
+                    saves_set(saves, numbers[0], numbers[1]);
+                }
+                found = 0;
+            }
+        }
+    }
+}
+
+fn saves_set(saves: &var Saves, slot: i64, value: i64) -> bool {
+    for 0..saves.count |k| {
+        if saves.slot[k] == slot {
+            saves.value[k] = value;
+            return true;
+        }
+    }
+    if saves.count >= max_saves() {
+        return false;
+    }
+    saves.slot[saves.count] = slot;
+    saves.value[saves.count] = value;
+    saves.count = saves.count + 1;
+    return true;
+}
+
+pub fn saves_put(saves: &var Saves, slot: i64, value: i64) -> bool {
+    if !saves.ready or !saves_set(saves, slot, value) {
+        return false;
+    }
+    let allocator = mem::page_allocator();
+    var text = std::string::new(allocator);
+    defer text.deinit(allocator);
+    for 0..saves.count |k| {
+        std::fmt::append_i64(allocator, &var text, saves.slot[k]) catch return false;
+        text.append_bytes(allocator, " ") catch return false;
+        std::fmt::append_i64(allocator, &var text, saves.value[k]) catch return false;
+        text.append_byte(allocator, 10) catch return false;
+    }
+    let bytes = text.as_bytes();
+    let path = saves_file(saves);
+    std::fs::write_file(std::io::blocking(), &path, &bytes) catch return false;
+    return true;
+}
+
+pub fn saves_events(saves: &var Saves, events: &var Events) -> void {
+    if saves.sent {
+        return;
+    }
+    saves.sent = true;
+    for 0..saves.count |k| {
+        push_event(events, event_load(), saves.slot[k], saves.value[k], 0);
+    }
+}
+
+pub fn saves_notes(saves: &var Saves, notes: &Notes) -> void {
+    for 0..notes.count |k| {
+        if notes.kind[k] == note_save() {
+            saves_put(saves, notes.a[k], notes.b[k]);
+        }
+    }
+}
+
+pub fn saves_dir(name: []u8) -> std::mem::Error!std::string::String {
+    let allocator = mem::page_allocator();
+    var dir = std::string::new(allocator);
+    errdefer dir.deinit(allocator);
+    if std::process::env("KEGA_SAVE") |forced| {
+        try dir.append_bytes(allocator, forced);
+        return move dir;
+    }
+    comptime if std::target::is_windows() {
+        if std::process::env("APPDATA") |base| {
+            try dir.append_bytes(allocator, base);
+            try dir.append_bytes(allocator, "\\");
+            try dir.append_bytes(allocator, name);
+        }
+    } else {
+        if std::process::env("HOME") |home| {
+            try dir.append_bytes(allocator, home);
+            try dir.append_bytes(allocator, "/Library/Application Support/");
+            try dir.append_bytes(allocator, name);
+        }
+    }
+    return move dir;
+}
