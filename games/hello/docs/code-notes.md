@@ -111,6 +111,14 @@ buttons は前のフレームのボタンの場所。frame はこのフレーム
 - ボタン (押されると host が event_button で番号を返す)。録画では出さない。
 - `button`: key と key + 1 を使うボタン (中心 x, y、幅 w)。
 
+## game/screens.kizu
+
+- 画面の段 (`screen`): タイトル・ゲーム・設定・終了の確認。`App.menu` (engine の `Menu`。ボタンの番号は 100 から) を段ごとに作り直す。`new_app` はタイトルで始まり、`app_open`・`app_still` (リンク・録画・リプレイ・画像) はゲームの段で始まる。
+- `open_title`: はじめる・設定と、host が `feature_quit` を送った時だけ終了。はじめるは今の盤面のまま遊び始める (作り直さない)。
+- `open_settings`: 言語 (`note_language`)・全画面 (`note_fullscreen`)・BGM・効果音 (0..100 を 10 ずつ。`music_volume`・`effects_volume` に入れ、保存の場所 1・2 に残す)・戻る。ゲームから開いた時 (Esc・パッドの Start。遊んでいる段だけ) はタイトルへも出し、後ろにゲームを描く。host から言語と全画面が返ったら `screens_sync` が値を合わせる。
+- 終了の確認: はいで `note_quit`。いいえと戻るはタイトルの終了にフォーカスを戻す。
+- headless の `states` のボットは、回ごとに設定・終了の確認・一時停止・タイトルへを通る (`screen` のステートマシンの遷移を全部通す)。
+
 ## game/text.kizu
 
 - `Text`: 画面に出す文言の表 (日本語と英語)。host は始めに text_entry を全部読んで、プレイヤーの言語の表を作り、 画面の文字 (overlay の text) を番号で引く。{0} は数で埋める。

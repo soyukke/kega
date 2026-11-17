@@ -1,0 +1,257 @@
+import hello::engine;
+import std::math;
+
+pub fn screen_title() -> i64 {
+    return 0;
+}
+
+pub fn screen_game() -> i64 {
+    return 1;
+}
+
+pub fn screen_settings() -> i64 {
+    return 2;
+}
+
+pub fn screen_confirm() -> i64 {
+    return 3;
+}
+
+fn menu_base() -> i64 {
+    return 100;
+}
+
+fn item_start() -> i64 {
+    return 1;
+}
+
+fn item_settings() -> i64 {
+    return 2;
+}
+
+fn item_quit() -> i64 {
+    return 3;
+}
+
+fn item_language() -> i64 {
+    return 4;
+}
+
+fn item_fullscreen() -> i64 {
+    return 5;
+}
+
+fn item_music() -> i64 {
+    return 6;
+}
+
+fn item_effects() -> i64 {
+    return 7;
+}
+
+fn item_to_title() -> i64 {
+    return 8;
+}
+
+fn item_back() -> i64 {
+    return 9;
+}
+
+fn item_yes() -> i64 {
+    return 10;
+}
+
+fn item_no() -> i64 {
+    return 11;
+}
+
+pub fn slot_music() -> i64 {
+    return 1;
+}
+
+pub fn slot_effects() -> i64 {
+    return 2;
+}
+
+pub fn new_screens_menu() -> engine::Menu {
+    return engine::new_menu(menu_base());
+}
+
+pub fn menu_style() -> engine::MenuStyle {
+    var style = engine::default_menu_style();
+    style.fill = 0x2E3657;
+    style.hover = 0x3F4A75;
+    style.focus = 0xFFD166;
+    return style;
+}
+
+fn can_quit(app: &App) -> bool {
+    return app.features % (engine::feature_quit() * 2) >= engine::feature_quit();
+}
+
+pub fn open_title(app: &var App) -> void {
+    app.screen = screen_title();
+    let quit = can_quit(app);
+    engine::menu_clear(&var app.menu);
+    engine::menu_button(&var app.menu, item_start(), text_start());
+    engine::menu_button(&var app.menu, item_settings(), text_settings());
+    if quit {
+        engine::menu_button(&var app.menu, item_quit(), text_quit());
+    }
+}
+
+fn language_choice(app: &App) -> i64 {
+    if app.language == engine::language_en() {
+        return 1;
+    }
+    return 0;
+}
+
+fn open_settings(app: &var App, from: i64) -> void {
+    app.screen = screen_settings();
+    app.settings_from = from;
+    let language = language_choice(app);
+    let fullscreen = app.fullscreen;
+    let music = app.music;
+    let effects = app.effects;
+    engine::menu_clear(&var app.menu);
+    engine::menu_choice(&var app.menu, item_language(), text_language(), language, 2, text_japanese());
+    engine::menu_toggle(&var app.menu, item_fullscreen(), text_fullscreen(), fullscreen, text_off());
+    engine::menu_number(&var app.menu, item_music(), text_music(), music, 0, 100, 10, text_percent());
+    engine::menu_number(&var app.menu, item_effects(), text_effects(), effects, 0, 100, 10, text_percent());
+    if from == screen_game() {
+        engine::menu_button(&var app.menu, item_to_title(), text_to_title());
+    }
+    engine::menu_button(&var app.menu, item_back(), text_back());
+}
+
+fn open_confirm(app: &var App) -> void {
+    app.screen = screen_confirm();
+    engine::confirm_menu(&var app.menu, item_yes(), text_yes(), item_no(), text_no());
+}
+
+pub fn open_pause(app: &var App) -> void {
+    open_settings(app, screen_game());
+}
+
+fn close_settings(app: &var App) -> void {
+    if app.settings_from == screen_game() {
+        app.screen = screen_game();
+        return;
+    }
+    open_title(app);
+    engine::menu_focus(&var app.menu, item_settings());
+}
+
+pub fn apply_volumes(app: &var App) -> void {
+    engine::music_volume(&var app.frame.sound, cast<f64>(app.music) / 100.0);
+    engine::effects_volume(&var app.frame.sound, cast<f64>(app.effects) / 100.0);
+}
+
+pub fn screens_event(app: &var App, kind: i64, a: i64, b: i64, c: i64) -> void {
+    let done = engine::menu_event(&var app.menu, kind, a, b, c);
+    screens_act(app, &done);
+}
+
+pub fn screens_frame(app: &var App, micros: i64) -> void {
+    let done = engine::menu_frame(&var app.menu, micros);
+    screens_act(app, &done);
+}
+
+fn screens_act(app: &var App, done: &engine::MenuAct) -> void {
+    let style = menu_style();
+    engine::menu_sound(&var app.frame.sound, &style, done);
+    let screen = app.screen;
+    if done.kind == engine::menu_back() {
+        if screen == screen_settings() {
+            close_settings(app);
+        } else if screen == screen_confirm() {
+            open_title(app);
+            engine::menu_focus(&var app.menu, item_quit());
+        }
+        return;
+    }
+    if done.kind == engine::menu_changed() {
+        changed(app, done.id, done.value);
+        return;
+    }
+    if done.kind != engine::menu_pressed() {
+        return;
+    }
+    let id = done.id;
+    if id == item_start() {
+        app.screen = screen_game();
+    } else if id == item_settings() {
+        open_settings(app, screen_title());
+    } else if id == item_quit() {
+        open_confirm(app);
+    } else if id == item_back() {
+        close_settings(app);
+    } else if id == item_to_title() {
+        open_title(app);
+    } else if id == item_yes() {
+        engine::note(&var app.frame.notes, engine::note_quit(), 0, 0, 0);
+    } else if id == item_no() {
+        open_title(app);
+        engine::menu_focus(&var app.menu, item_quit());
+    }
+}
+
+fn changed(app: &var App, id: i64, value: i64) -> void {
+    if id == item_language() {
+        var language = engine::language_ja();
+        if value == 1 {
+            language = engine::language_en();
+        }
+        engine::note(&var app.frame.notes, engine::note_language(), language, 0, 0);
+    } else if id == item_fullscreen() {
+        engine::note(&var app.frame.notes, engine::note_fullscreen(), value, 0, 0);
+    } else if id == item_music() {
+        app.music = value;
+        apply_volumes(app);
+        engine::note(&var app.frame.notes, engine::note_save(), slot_music(), value, 0);
+    } else if id == item_effects() {
+        app.effects = value;
+        apply_volumes(app);
+        engine::note(&var app.frame.notes, engine::note_save(), slot_effects(), value, 0);
+    }
+}
+
+pub fn screens_sync(app: &var App) -> void {
+    if app.screen != screen_settings() {
+        return;
+    }
+    let language = language_choice(app);
+    engine::menu_set(&var app.menu, item_language(), language);
+    var full = 0;
+    if app.fullscreen {
+        full = 1;
+    }
+    engine::menu_set(&var app.menu, item_fullscreen(), full);
+}
+
+pub fn draw_screens(app: &var App) -> void {
+    let style = menu_style();
+    let aspect = app.aspect;
+    let screen = app.screen;
+    var menu = app.menu;
+    let o = &var app.frame.overlay;
+    if screen == screen_title() or screen == screen_confirm() or (screen == screen_settings() and app.settings_from == screen_title()) {
+        engine::rect(o, 1, aspect / 2.0, 500.0, aspect, 1000.0, 0x14182B, 1.0);
+        let title = engine::text(o, 200, aspect / 2.0, 260.0, 110.0, text_title(), 0xF2F4FF, 1.0);
+        engine::set_stroke(o, title, 8.0, 0x14182B);
+        engine::set_width(o, title, math::min<f64>(aspect - 80.0, 1200.0));
+    }
+    if screen == screen_title() {
+        engine::menu_draw(o, &var menu, &style, 400, aspect / 2.0, 470.0);
+    } else if screen == screen_settings() {
+        let height = engine::menu_height(&menu, &style);
+        let top = engine::modal(o, &style, 600, aspect, 720.0, height + style.title_size * 2.0 + style.gap * 4.0, text_settings());
+        engine::menu_draw(o, &var menu, &style, 400, aspect / 2.0, top);
+    } else if screen == screen_confirm() {
+        let height = engine::menu_height(&menu, &style);
+        let top = engine::modal(o, &style, 600, aspect, 720.0, height + style.title_size * 2.0 + style.gap * 4.0, text_quit_ask());
+        engine::menu_draw(o, &var menu, &style, 400, aspect / 2.0, top);
+    }
+    app.menu = menu;
+}

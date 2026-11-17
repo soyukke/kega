@@ -21,6 +21,8 @@ pub struct Win {
     languages: bool,
     language_told: bool,
     fullscreen_told: i64,
+    features_told: bool,
+    quitting: bool,
 }
 
 fn win_hardware() -> u32 {
@@ -60,11 +62,11 @@ pub fn open_win(title: []u8, texts: fn(i64) -> []u8) -> Win {
         }
     }
     let gpu = win_open_gpu(device.value, context.value);
-    return Win { window: window, gpu: gpu, events: new_events(), canvas: new_win_canvas(), texts: texts, audio: new_win_audio(), swap: swap.value, target: 0, swap_width: 0, swap_height: 0, last: win_now(), pads: new_win_pads(), saves: new_saves(), assets: no_assets(), ja: texts, en: texts, languages: false, language_told: true, fullscreen_told: -1 };
+    return Win { window: window, gpu: gpu, events: new_events(), canvas: new_win_canvas(), texts: texts, audio: new_win_audio(), swap: swap.value, target: 0, swap_width: 0, swap_height: 0, last: win_now(), pads: new_win_pads(), saves: new_saves(), assets: no_assets(), ja: texts, en: texts, languages: false, language_told: true, fullscreen_told: -1, features_told: false, quitting: false };
 }
 
 pub fn win_running(win: &Win) -> bool {
-    return !win.gpu.failed and win.swap != 0 and win_alive(&win.window);
+    return !win.gpu.failed and !win.quitting and win.swap != 0 and win_alive(&win.window);
 }
 
 pub fn win_aspect() -> i64 {
@@ -86,6 +88,11 @@ pub fn win_begin(win: &var Win, shown: &Frame) -> i64 {
         } else {
             push_event(&var win.events, raw.kind[i], raw.a[i], raw.b[i], raw.c[i]);
         }
+    }
+    if !win.features_told {
+        win.features_told = true;
+        let features = win_features(win);
+        push_event(&var win.events, event_feature(), features, 0, 0);
     }
     win_poll_pads(&var win.pads, &var win.events);
     saves_events(&var win.saves, &var win.events);
@@ -173,6 +180,9 @@ pub fn win_draw(win: &var Win, frame: &Frame) -> void {
         if frame.notes.kind[k] == note_language() and win.languages {
             win_language(win, frame.notes.a[k]);
         }
+        if frame.notes.kind[k] == note_quit() {
+            win.quitting = true;
+        }
         if frame.notes.kind[k] == note_capture() {
             win_capture(&var win.window, frame.notes.a[k] == 1);
         }
@@ -201,7 +211,7 @@ pub fn win_use_look(win: &var Win, look: &Look) -> void {
 }
 
 pub fn win_features(win: &Win) -> i64 {
-    var features = feature_capture();
+    var features = feature_capture() + feature_quit();
     if win.gpu.meshes.loaded > 0 {
         features = features + feature_mesh();
     }

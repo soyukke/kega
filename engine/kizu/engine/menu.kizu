@@ -1,0 +1,627 @@
+import std::math;
+
+pub fn max_menu() -> i64 {
+    return 16;
+}
+
+pub fn menu_kind_button() -> i64 {
+    return 0;
+}
+
+pub fn menu_kind_choice() -> i64 {
+    return 1;
+}
+
+pub fn menu_kind_number() -> i64 {
+    return 2;
+}
+
+pub fn menu_kind_toggle() -> i64 {
+    return 3;
+}
+
+pub fn menu_none() -> i64 {
+    return 0;
+}
+
+pub fn menu_pressed() -> i64 {
+    return 1;
+}
+
+pub fn menu_changed() -> i64 {
+    return 2;
+}
+
+pub fn menu_back() -> i64 {
+    return 3;
+}
+
+pub fn menu_moved() -> i64 {
+    return 4;
+}
+
+pub fn menu_blocked() -> i64 {
+    return 5;
+}
+
+pub struct MenuAct {
+    pub kind: i64,
+    pub id: i64,
+    pub value: i64,
+}
+
+pub struct MenuStyle {
+    pub width: f64,
+    pub height: f64,
+    pub gap: f64,
+    pub text_size: f64,
+    pub round: f64,
+    pub depth: f64,
+    pub fill: i64,
+    pub hover: i64,
+    pub side: i64,
+    pub ink: i64,
+    pub value_ink: i64,
+    pub off_ink: i64,
+    pub off_fill: i64,
+    pub focus: i64,
+    pub focus_width: f64,
+    pub panel: i64,
+    pub panel_edge: i64,
+    pub dim: f64,
+    pub title_size: f64,
+    pub sound_move: i64,
+    pub sound_press: i64,
+    pub sound_back: i64,
+    pub sound_blocked: i64,
+}
+
+pub fn default_menu_style() -> MenuStyle {
+    return MenuStyle {
+        width: 520.0,
+        height: 84.0,
+        gap: 18.0,
+        text_size: 34.0,
+        round: 16.0,
+        depth: 8.0,
+        fill: 0x2E3657,
+        hover: 0x3F4A75,
+        side: 0x1A1F36,
+        ink: 0xF2F4FF,
+        value_ink: 0xFFD166,
+        off_ink: 0x7A809C,
+        off_fill: 0x262B42,
+        focus: 0xFFD166,
+        focus_width: 5.0,
+        panel: 0x1C2138,
+        panel_edge: 0x59607F,
+        dim: 0.6,
+        title_size: 52.0,
+        sound_move: -1,
+        sound_press: -1,
+        sound_back: -1,
+        sound_blocked: -1,
+    };
+}
+
+pub struct Menu {
+    pub base: i64,
+    pub count: i64,
+    pub focus: i64,
+    pub show_focus: bool,
+    pub hover: i64,
+    pub pressed: i64,
+    pub pressed_left: f64,
+    pub hold: i64,
+    pub hold_left: f64,
+    pub pointer_x: f64,
+    pub pointer_y: f64,
+    pub pointer_in: bool,
+    pub id: [16]i64,
+    pub kind: [16]i64,
+    pub label: [16]i64,
+    pub value: [16]i64,
+    pub low: [16]i64,
+    pub high: [16]i64,
+    pub step: [16]i64,
+    pub names: [16]i64,
+    pub enabled: [16]bool,
+    pub x: [16]f64,
+    pub y: [16]f64,
+    pub w: [16]f64,
+    pub h: [16]f64,
+}
+
+pub fn new_menu(base: i64) -> Menu {
+    return Menu {
+        base: base,
+        count: 0,
+        focus: 0,
+        show_focus: false,
+        hover: -1,
+        pressed: -1,
+        pressed_left: 0.0,
+        hold: 0,
+        hold_left: 0.0,
+        pointer_x: 0.0,
+        pointer_y: 0.0,
+        pointer_in: false,
+        id: [16]i64{},
+        kind: [16]i64{},
+        label: [16]i64{},
+        value: [16]i64{},
+        low: [16]i64{},
+        high: [16]i64{},
+        step: [16]i64{},
+        names: [16]i64{},
+        enabled: [16]bool{},
+        x: [16]f64{},
+        y: [16]f64{},
+        w: [16]f64{},
+        h: [16]f64{},
+    };
+}
+
+pub fn menu_clear(m: &var Menu) -> void {
+    m.count = 0;
+    m.focus = 0;
+    m.hover = -1;
+    m.pressed = -1;
+    m.pressed_left = 0.0;
+    m.hold = 0;
+}
+
+fn menu_add(m: &var Menu, id: i64, kind: i64, label: i64, value: i64, low: i64, high: i64, step: i64, names: i64) -> void {
+    let k = m.count;
+    if k >= max_menu() {
+        return;
+    }
+    m.id[k] = id;
+    m.kind[k] = kind;
+    m.label[k] = label;
+    m.value[k] = value;
+    m.low[k] = low;
+    m.high[k] = high;
+    m.step[k] = step;
+    m.names[k] = names;
+    m.enabled[k] = true;
+    m.count = k + 1;
+}
+
+pub fn menu_button(m: &var Menu, id: i64, label: i64) -> void {
+    menu_add(m, id, menu_kind_button(), label, 0, 0, 0, 1, -1);
+}
+
+pub fn menu_choice(m: &var Menu, id: i64, label: i64, value: i64, count: i64, first_name: i64) -> void {
+    menu_add(m, id, menu_kind_choice(), label, value, 0, count - 1, 1, first_name);
+}
+
+pub fn menu_number(m: &var Menu, id: i64, label: i64, value: i64, low: i64, high: i64, step: i64, shown: i64) -> void {
+    menu_add(m, id, menu_kind_number(), label, value, low, high, step, shown);
+}
+
+pub fn menu_toggle(m: &var Menu, id: i64, label: i64, on: bool, off_name: i64) -> void {
+    var value = 0;
+    if on {
+        value = 1;
+    }
+    menu_add(m, id, menu_kind_toggle(), label, value, 0, 1, 1, off_name);
+}
+
+fn menu_find(m: &Menu, id: i64) -> i64 {
+    var found = -1;
+    for 0..m.count |k| {
+        if m.id[k] == id {
+            found = k;
+        }
+    }
+    return found;
+}
+
+pub fn menu_enable(m: &var Menu, id: i64, on: bool) -> void {
+    let k = menu_find(m, id);
+    if k >= 0 {
+        m.enabled[k] = on;
+    }
+}
+
+pub fn menu_set(m: &var Menu, id: i64, value: i64) -> void {
+    let k = menu_find(m, id);
+    if k >= 0 {
+        m.value[k] = math::max<i64>(m.low[k], math::min<i64>(m.high[k], value));
+    }
+}
+
+pub fn menu_value(m: &Menu, id: i64) -> i64 {
+    let k = menu_find(m, id);
+    if k < 0 {
+        return 0;
+    }
+    return m.value[k];
+}
+
+pub fn menu_focus(m: &var Menu, id: i64) -> void {
+    let k = menu_find(m, id);
+    if k >= 0 {
+        m.focus = k;
+    }
+}
+
+pub fn menu_focused(m: &Menu) -> i64 {
+    if m.focus < 0 or m.focus >= m.count {
+        return -1;
+    }
+    return m.id[m.focus];
+}
+
+fn act(kind: i64, id: i64, value: i64) -> MenuAct {
+    return MenuAct { kind: kind, id: id, value: value };
+}
+
+fn no_act() -> MenuAct {
+    return act(menu_none(), -1, 0);
+}
+
+fn menu_move(m: &var Menu, by: i64) -> MenuAct {
+    m.show_focus = true;
+    if m.count == 0 {
+        return no_act();
+    }
+    var at = m.focus;
+    for 0..m.count |n| {
+        let next = at + by;
+        if next < 0 or next >= m.count {
+            return act(menu_blocked(), menu_focused(m), 0);
+        }
+        at = next;
+        if m.enabled[at] {
+            m.focus = at;
+            return act(menu_moved(), m.id[at], m.value[at]);
+        }
+    }
+    return act(menu_blocked(), menu_focused(m), 0);
+}
+
+fn menu_change(m: &var Menu, k: i64, by: i64) -> MenuAct {
+    if k < 0 or k >= m.count or !m.enabled[k] or m.kind[k] == menu_kind_button() {
+        return act(menu_blocked(), -1, 0);
+    }
+    var next = m.value[k] + by * m.step[k];
+    if m.kind[k] == menu_kind_number() {
+        next = math::max<i64>(m.low[k], math::min<i64>(m.high[k], next));
+    } else if next > m.high[k] {
+        next = m.low[k];
+    } else if next < m.low[k] {
+        next = m.high[k];
+    }
+    if next == m.value[k] {
+        return act(menu_blocked(), m.id[k], next);
+    }
+    m.value[k] = next;
+    m.pressed = k;
+    m.pressed_left = 0.12;
+    return act(menu_changed(), m.id[k], next);
+}
+
+fn menu_press(m: &var Menu, k: i64, by: i64) -> MenuAct {
+    if k < 0 or k >= m.count or !m.enabled[k] {
+        return act(menu_blocked(), -1, 0);
+    }
+    if m.kind[k] != menu_kind_button() {
+        return menu_change(m, k, by);
+    }
+    m.pressed = k;
+    m.pressed_left = 0.12;
+    return act(menu_pressed(), m.id[k], 0);
+}
+
+fn menu_index_at(m: &Menu, x: f64, y: f64) -> i64 {
+    var found = -1;
+    for 0..m.count |k| {
+        if math::abs<f64>(x - m.x[k]) <= m.w[k] / 2.0 and math::abs<f64>(y - m.y[k]) <= m.h[k] / 2.0 {
+            found = k;
+        }
+    }
+    return found;
+}
+
+fn menu_direction(m: &var Menu, way: i64) -> MenuAct {
+    if way == 1 {
+        return menu_move(m, -1);
+    }
+    if way == 2 {
+        return menu_move(m, 1);
+    }
+    m.show_focus = true;
+    var by = 1;
+    if way == 3 {
+        by = -1;
+    }
+    let focus = m.focus;
+    return menu_change(m, focus, by);
+}
+
+fn menu_hold_seconds() -> f64 {
+    return 0.38;
+}
+
+fn menu_repeat_seconds() -> f64 {
+    return 0.12;
+}
+
+fn menu_stick(m: &var Menu, axis: i64, value: i64) -> MenuAct {
+    var way = 0;
+    if axis == pad_left_y() and value <= -500 {
+        way = 1;
+    } else if axis == pad_left_y() and value >= 500 {
+        way = 2;
+    } else if axis == pad_left_x() and value <= -500 {
+        way = 3;
+    } else if axis == pad_left_x() and value >= 500 {
+        way = 4;
+    }
+    let vertical = m.hold == 1 or m.hold == 2;
+    if way == 0 {
+        if (axis == pad_left_y() and vertical) or (axis == pad_left_x() and !vertical) {
+            m.hold = 0;
+        }
+        return no_act();
+    }
+    if way == m.hold {
+        return no_act();
+    }
+    m.hold = way;
+    m.hold_left = menu_hold_seconds();
+    return menu_direction(m, way);
+}
+
+pub fn menu_event(m: &var Menu, kind: i64, a: i64, b: i64, c: i64) -> MenuAct {
+    if kind == event_key() {
+        if a == key_up() {
+            return menu_direction(m, 1);
+        }
+        if a == key_down() {
+            return menu_direction(m, 2);
+        }
+        if a == key_left() {
+            return menu_direction(m, 3);
+        }
+        if a == key_right() {
+            return menu_direction(m, 4);
+        }
+        if a == key_enter() or a == key_space() {
+            m.show_focus = true;
+            let focus = m.focus;
+            return menu_press(m, focus, 1);
+        }
+        if a == key_escape() or a == key_backspace() {
+            return act(menu_back(), -1, 0);
+        }
+        return no_act();
+    }
+    if kind == event_pad_down() {
+        if a == pad_up() {
+            return menu_direction(m, 1);
+        }
+        if a == pad_down() {
+            return menu_direction(m, 2);
+        }
+        if a == pad_left() {
+            return menu_direction(m, 3);
+        }
+        if a == pad_right() {
+            return menu_direction(m, 4);
+        }
+        if a == pad_a() {
+            m.show_focus = true;
+            let focus = m.focus;
+            return menu_press(m, focus, 1);
+        }
+        if a == pad_b() {
+            return act(menu_back(), -1, 0);
+        }
+        return no_act();
+    }
+    if kind == event_pad_axis() {
+        return menu_stick(m, a, b);
+    }
+    if kind == event_pointer_move() or kind == event_pointer_down() {
+        let moved = math::abs<f64>(cast<f64>(a) - m.pointer_x) + math::abs<f64>(cast<f64>(b) - m.pointer_y) > 0.5;
+        m.pointer_x = cast<f64>(a);
+        m.pointer_y = cast<f64>(b);
+        m.pointer_in = true;
+        if moved or kind == event_pointer_down() {
+            m.show_focus = false;
+        }
+        return no_act();
+    }
+    if kind == event_pointer_leave() {
+        m.pointer_in = false;
+        return no_act();
+    }
+    if kind == event_button() and a >= m.base and a < m.base + m.count {
+        let k = a - m.base;
+        m.show_focus = false;
+        if m.enabled[k] {
+            m.focus = k;
+        }
+        var by = 1;
+        if m.kind[k] == menu_kind_number() and m.pointer_in and m.pointer_x < m.x[k] {
+            by = -1;
+        }
+        return menu_press(m, k, by);
+    }
+    return no_act();
+}
+
+pub fn menu_frame(m: &var Menu, micros: i64) -> MenuAct {
+    let seconds = cast<f64>(math::max<i64>(micros, 0)) / 1000000.0;
+    m.pressed_left = math::max<f64>(0.0, m.pressed_left - seconds);
+    m.hover = -1;
+    if m.pointer_in {
+        let k = menu_index_at(m, m.pointer_x, m.pointer_y);
+        if k >= 0 and m.enabled[k] {
+            m.hover = k;
+        }
+    }
+    if m.hold == 0 {
+        return no_act();
+    }
+    m.hold_left = m.hold_left - seconds;
+    if m.hold_left > 0.0 {
+        return no_act();
+    }
+    m.hold_left = m.hold_left + menu_repeat_seconds();
+    let way = m.hold;
+    return menu_direction(m, way);
+}
+
+pub fn menu_owns(m: &Menu, kind: i64, a: i64) -> bool {
+    return kind == event_button() and a >= m.base and a < m.base + m.count;
+}
+
+pub fn menu_sound(sound: &var Sound, style: &MenuStyle, done: &MenuAct) -> void {
+    var id = -1;
+    if done.kind == menu_moved() {
+        id = style.sound_move;
+    } else if done.kind == menu_pressed() or done.kind == menu_changed() {
+        id = style.sound_press;
+    } else if done.kind == menu_back() {
+        id = style.sound_back;
+    } else if done.kind == menu_blocked() {
+        id = style.sound_blocked;
+    }
+    if id >= 0 {
+        play(sound, id, 1.0, 1.0);
+    }
+}
+
+pub fn menu_height(m: &Menu, style: &MenuStyle) -> f64 {
+    if m.count == 0 {
+        return 0.0;
+    }
+    return cast<f64>(m.count) * style.height + cast<f64>(m.count - 1) * style.gap;
+}
+
+pub fn menu_draw(o: &var Overlay, m: &var Menu, style: &MenuStyle, key: i64, x: f64, top: f64) -> void {
+    var stack = column(x, top, style.gap);
+    for 0..m.count |k| {
+        let y = next(&var stack, style.height);
+        m.x[k] = x;
+        m.y[k] = y;
+        m.w[k] = style.width;
+        m.h[k] = style.height;
+        menu_item(o, m, style, key + k * 10, k);
+    }
+}
+
+fn menu_item(o: &var Overlay, m: &Menu, style: &MenuStyle, key: i64, k: i64) -> void {
+    let on = m.enabled[k];
+    let down = m.pressed == k and m.pressed_left > 0.0;
+    var sink = 0.0;
+    if down {
+        sink = style.depth * 0.6;
+    }
+    let x = m.x[k];
+    let y = m.y[k] + sink;
+    let w = m.w[k];
+    let h = m.h[k];
+    var fill = style.fill;
+    var ink = style.ink;
+    if !on {
+        fill = style.off_fill;
+        ink = style.off_ink;
+    } else if m.hover == k or (m.show_focus and m.focus == k) {
+        fill = style.hover;
+    }
+    if style.depth > sink {
+        let side = rect(o, key, x, m.y[k] + style.depth / 2.0, w, h + style.depth - sink, style.side, 1.0);
+        set_round(o, side, style.round);
+    }
+    if m.show_focus and m.focus == k {
+        let ring = rect(o, key + 2, x, y, w + style.focus_width * 2.0, h + style.focus_width * 2.0, style.focus, 1.0);
+        set_round(o, ring, style.round + style.focus_width);
+        allow_overlap(o, ring);
+    }
+    let face = rect(o, key + 1, x, y, w, h, fill, 1.0);
+    set_round(o, face, style.round);
+    set_button(o, face, m.base + k);
+    allow_overlap(o, face);
+    let pad = h * 0.4;
+    if m.kind[k] == menu_kind_button() {
+        let label = text(o, key + 3, x, y, style.text_size, m.label[k], ink, 1.0);
+        set_width(o, label, w - pad);
+        return;
+    }
+    let label = text(o, key + 3, x - w / 2.0 + pad, y, style.text_size, m.label[k], ink, 1.0);
+    set_align(o, label, 0);
+    set_width(o, label, w * 0.5 - pad);
+    let right = x + w / 2.0 - pad;
+    let middle = right - w * 0.2;
+    var value_ink = style.value_ink;
+    if !on {
+        value_ink = style.off_ink;
+    }
+    var value_text = m.names[k];
+    if m.kind[k] != menu_kind_number() {
+        value_text = m.names[k] + m.value[k] - m.low[k];
+    }
+    let shown = text(o, key + 4, middle, y, style.text_size, value_text, value_ink, 1.0);
+    set_width(o, shown, w * 0.4 - h * 0.6);
+    set_args(o, shown, -1, m.value[k], 0, 0);
+    let reach = w * 0.2;
+    let size = style.text_size * 0.3;
+    var left_alpha = 1.0;
+    var right_alpha = 1.0;
+    if m.kind[k] == menu_kind_number() and m.value[k] <= m.low[k] {
+        left_alpha = 0.25;
+    }
+    if m.kind[k] == menu_kind_number() and m.value[k] >= m.high[k] {
+        right_alpha = 0.25;
+    }
+    menu_triangle(o, key + 5, middle - reach, y, -size, value_ink, left_alpha);
+    menu_triangle(o, key + 6, middle + reach, y, size, value_ink, right_alpha);
+}
+
+fn menu_triangle(o: &var Overlay, key: i64, x: f64, y: f64, size: f64, color: i64, alpha: f64) -> void {
+    let i = arrow(o, key, x - size, y, x + size, y, 0.0, math::abs<f64>(size) * 2.0, math::abs<f64>(size) * 2.2, color, alpha);
+    allow_overlap(o, i);
+}
+
+pub fn modal(o: &var Overlay, style: &MenuStyle, key: i64, aspect: f64, width: f64, height: f64, title: i64) -> f64 {
+    let dim = shade(o, key, style.dim);
+    allow_overlap(o, dim);
+    let x = aspect / 2.0;
+    let y = 500.0;
+    let panel = rect(o, key + 1, x, y, width, height, style.panel, 1.0);
+    set_round(o, panel, style.round * 1.5);
+    set_stroke(o, panel, 4.0, style.panel_edge);
+    let top = y - height / 2.0;
+    if title < 0 {
+        return top + style.gap * 2.0;
+    }
+    let heading = text(o, key + 2, x, top + style.title_size, style.title_size, title, style.ink, 1.0);
+    set_width(o, heading, width - style.gap * 4.0);
+    return top + style.title_size * 2.0 + style.gap;
+}
+
+pub fn confirm_menu(m: &var Menu, yes_id: i64, yes_label: i64, no_id: i64, no_label: i64) -> void {
+    menu_clear(m);
+    menu_button(m, yes_id, yes_label);
+    menu_button(m, no_id, no_label);
+    menu_focus(m, no_id);
+}
+
+pub fn menu_fingerprint(m: &Menu) -> i64 {
+    var hash = 17;
+    hash = (hash * 31 + m.count) % 1000000007;
+    hash = (hash * 31 + m.focus) % 1000000007;
+    for 0..m.count |k| {
+        hash = (hash * 31 + m.id[k]) % 1000000007;
+        hash = (hash * 31 + m.value[k] + 1000) % 1000000007;
+        if m.enabled[k] {
+            hash = (hash * 31 + 1) % 1000000007;
+        }
+    }
+    return hash;
+}

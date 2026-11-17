@@ -39,14 +39,19 @@ const STEPS = PATH.length;
 
 const group = (frames, micros, ...events) => [frames, micros, ...events].join(",");
 const typed = (inputs) => [...inputs].map((ch) => group(1, FRAME, KEY, KEYS[ch], 0, 0));
+// タイトルの「はじめる」(最初にフォーカスがある) を Enter で押して遊び始める。
+const ENTER = 13;
+const ESCAPE = 27;
+const START = group(1, FRAME, KEY, ENTER, 0, 0);
 
 const cases = [
-  { name: "no bruise, turned away at the hospital", inputs: "", script: [...typed(PATH), group(5, FRAME)], expect: { inputs: PATH, cleared: false }, say: "どこも悪くないですね" },
-  { name: "ouch", inputs: "", script: [...typed("L"), group(5, FRAME)], expect: { inputs: "L", cleared: false }, say: "いてっ" },
-  { name: "bump, then get admitted", inputs: "", script: [...typed(SOLUTION), group(30, FRAME)], expect: { inputs: SOLUTION, cleared: true }, say: "" },
-  { name: "bump into walls, restart", inputs: "", script: [...typed("DRUL"), group(1, FRAME, KEY, 82, 0, 0), group(2, FRAME), group(1, FRAME, BUTTON, BUTTON_RESTART, 0, 0), group(2, FRAME)], expect: { inputs: "", cleared: false } },
-  { name: "replay", inputs: "", script: [group(1, FRAME, LOAD, 0, 20, 0), ...typed(SOLUTION), group(1, FRAME, BUTTON, BUTTON_REPLAY, 0, 0), group(150, 33333)], expect: { inputs: SOLUTION, cleared: true } },
+  { name: "no bruise, turned away at the hospital", inputs: "", script: [START, ...typed(PATH), group(5, FRAME)], expect: { inputs: PATH, cleared: false }, say: "どこも悪くないですね" },
+  { name: "ouch", inputs: "", script: [START, ...typed("L"), group(5, FRAME)], expect: { inputs: "L", cleared: false }, say: "いてっ" },
+  { name: "bump, then get admitted", inputs: "", script: [START, ...typed(SOLUTION), group(30, FRAME)], expect: { inputs: SOLUTION, cleared: true }, say: "" },
+  { name: "bump into walls, restart", inputs: "", script: [START, ...typed("DRUL"), group(1, FRAME, KEY, 82, 0, 0), group(2, FRAME), group(1, FRAME, BUTTON, BUTTON_RESTART, 0, 0), group(2, FRAME)], expect: { inputs: "", cleared: false } },
+  { name: "replay", inputs: "", script: [group(1, FRAME, LOAD, 0, 20, 0), START, ...typed(SOLUTION), group(1, FRAME, BUTTON, BUTTON_REPLAY, 0, 0), group(150, 33333)], expect: { inputs: SOLUTION, cleared: true } },
   { name: "open a link, record", inputs: SOLUTION, script: [group(1, 33333, OPEN, 0, 1, 0), group(210, 33333)], expect: { inputs: SOLUTION, cleared: true, done: true } },
+  { name: "menus: settings, music, pause", inputs: "", script: [group(1, FRAME, KEY, KEYS.D, 0, 0), START, group(1, FRAME, KEY, KEYS.D, 0, 0), group(1, FRAME, KEY, KEYS.D, 0, 0), group(1, FRAME, KEY, KEYS.L, 0, 0), group(1, FRAME, KEY, ESCAPE, 0, 0), group(1, FRAME, KEY, KEYS.U, 0, 0), START, ...typed("R"), group(1, FRAME, KEY, ESCAPE, 0, 0), group(3, FRAME)], expect: { inputs: "R", cleared: false } },
   { name: "still frames", inputs: SOLUTION, script: [group(2, FRAME, STILL, 0, 4, 0), group(2, FRAME, STILL, 0, -1, 0)] },
 ];
 
@@ -159,6 +164,7 @@ for (const c of cases) {
 {
   const saves = (best) => {
     const app = wasm.app_new(0);
+    wasm.app_event(app, KEY, ENTER, 0, 0);
     notes = [];
     if (best > 0) wasm.app_event(app, LOAD, 0, best, 0);
     for (const ch of SOLUTION) {
@@ -172,9 +178,21 @@ for (const c of cases) {
   if (saves(STEPS) !== "") fail(`saves without a better record: ${saves(STEPS)}`);
 }
 
+// 設定: BGM を 1 段下げると場所 1 に 90 を保存し、終了の機能が無ければ終了の確認に入れない。
+{
+  const app = wasm.app_new(0);
+  notes = [];
+  for (const key of [KEYS.D, ENTER, KEYS.D, KEYS.D, KEYS.L]) wasm.app_event(app, KEY, key, 0, 0);
+  wasm.app_frame(app, FRAME);
+  wasm.app_emit(app);
+  const saved = notes.filter((n) => n[0] === NOTE_SAVE).map((n) => n.join(",")).join(";");
+  if (saved !== `${NOTE_SAVE},1,90,0`) fail(`settings save the music volume: ${saved}`);
+}
+
 // URL の hash の操作列 (#1:<UDLR の文字>)。
 {
   const app = wasm.app_new(0);
+  wasm.app_event(app, KEY, ENTER, 0, 0);
   for (const ch of "DDR") wasm.app_event(app, KEY, KEYS[ch], 0, 0);
   wasm.app_frame(app, FRAME);
   const level = wasm.app_link(app);

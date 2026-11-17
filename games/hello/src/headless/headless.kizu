@@ -244,6 +244,9 @@ fn state_names(machine: i64, value: i64) -> []u8 {
     if machine == 0 {
         return engine::nth_name("- play replay - still", value);
     }
+    if machine == 2 {
+        return engine::nth_name("title game settings confirm", value);
+    }
     return engine::nth_name("fine hurt cured", value);
 }
 
@@ -259,6 +262,7 @@ fn now_of(app: &game::App) -> engine::StatesNow {
     var now = engine::states_now();
     now.value[0] = app.phase;
     now.value[1] = body_of(&app.world);
+    now.value[2] = app.screen;
     return now;
 }
 
@@ -277,6 +281,11 @@ fn new_machines() -> engine::States {
     engine::states_state(&var s, body, 1, "怪我をした");
     engine::states_state(&var s, body, 2, "入院した");
     engine::states_parent(&var s, body, phase, game::phase_play(), true);
+    let screen = engine::states_machine(&var s, "screen", "画面の段");
+    engine::states_state(&var s, screen, game::screen_title(), "タイトル");
+    engine::states_state(&var s, screen, game::screen_game(), "ゲーム");
+    engine::states_state(&var s, screen, game::screen_settings(), "設定");
+    engine::states_state(&var s, screen, game::screen_confirm(), "終了の確認");
     return s;
 }
 
@@ -285,6 +294,7 @@ fn trace(inputs: []u8) -> void {
     var app = game::new_app(false);
     engine::states_begin(&var s, 0);
     watch(&var s, &app, 0);
+    press_key(&var s, &var app, engine::key_enter());
     let letters = "LURD";
     for 0..std::mem::len(inputs) |i| {
         for 0..4 |k| {
@@ -299,6 +309,47 @@ fn trace(inputs: []u8) -> void {
     print(game::fingerprint(&app.world));
 }
 
+fn press_key(s: &var engine::States, app: &var game::App, key: i64) -> void {
+    game::app_event(app, engine::event_key(), key, 0, 0);
+    watch(s, app, 0);
+    game::app_frame(app, 16667);
+    watch(s, app, 0);
+}
+
+fn visit_menus(s: &var engine::States, app: &var game::App, run: i64) -> void {
+    if run % 3 == 0 {
+        press_key(s, app, engine::key_down());
+        press_key(s, app, engine::key_enter());
+        press_key(s, app, engine::key_down());
+        press_key(s, app, engine::key_down());
+        press_key(s, app, engine::key_left());
+        press_key(s, app, engine::key_escape());
+        press_key(s, app, engine::key_up());
+    } else if run % 3 == 1 {
+        game::app_event(app, engine::event_feature(), engine::feature_quit(), 0, 0);
+        press_key(s, app, engine::key_down());
+        press_key(s, app, engine::key_down());
+        press_key(s, app, engine::key_enter());
+        press_key(s, app, engine::key_escape());
+        press_key(s, app, engine::key_up());
+        press_key(s, app, engine::key_up());
+    }
+    press_key(s, app, engine::key_enter());
+}
+
+fn pause_menus(s: &var engine::States, app: &var game::App, run: i64) -> void {
+    press_key(s, app, engine::key_escape());
+    if run % 2 == 0 {
+        press_key(s, app, engine::key_escape());
+        return;
+    }
+    for 0..4 |k| {
+        press_key(s, app, engine::key_down());
+    }
+    press_key(s, app, engine::key_enter());
+    press_key(s, app, engine::key_enter());
+}
+
 fn states(runs: i64) -> void {
     var s = new_machines();
     let letters = "LURD";
@@ -307,7 +358,11 @@ fn states(runs: i64) -> void {
         var rng = std::rand::new(run + 1);
         engine::states_begin(&var s, run);
         watch(&var s, &app, 0);
+        visit_menus(&var s, &var app, run);
         while app.world.body != game::Body::Cured and game::app_input_count(&app) < 200 {
+            if game::app_input_count(&app) == 3 + run % 4 and app.screen == game::screen_game() and app.phase == game::phase_play() {
+                pause_menus(&var s, &var app, run);
+            }
             let k = rng.below(4);
             game::app_event(&var app, engine::event_key(), engine::key_left() + k, 0, 0);
             watch(&var s, &app, cast<i64>(letters[k]));

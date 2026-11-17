@@ -177,6 +177,7 @@ sRGB のまま混ぜるため。
 - `open_mac`: ウィンドウを開いて描く用意をする。描けなければ gpu.failed。texts は文言の番号から文 (プレイヤーの言語。mac_japanese で選ぶ)。
 - `open_mac_studio`: 開発ウィンドウ (studio.kizu): 舞台の周りにツールパネルを置く。mac_begin_studio と mac_draw_studio で回す。
 - MTLPixelFormatBGRA8Unorm
+- `mac_features`: この host でできること (`feature_capture`・`feature_quit`、メッシュを読めたら `feature_mesh`)。最初の `mac_begin` で `event_feature` としてゲームに送る (Windows の `win_features` も同じ)。
 - `mac_japanese`: プレイヤーの言語が日本語か (システムの言語の一番目。環境変数 `KEGA_LANG` が `ja`・`en` ならそれ。headless の shot・layout・play の言語を決めるのに使う。Windows の `win_japanese` も同じ)。
 - `mac_bundled`: .app の中から起動されたか (./kega build <ゲーム> mac で作った物)。ゲームの main はこの時だけウィンドウを開く。
 - `mac_aspect`: 舞台の幅 (高さ 1000 とした単位)。始めに event_aspect で App に渡す。
@@ -317,6 +318,17 @@ arm64 (AAPCS64) では、double 2〜4 個の構造体 (NSPoint・NSSize・NSRect
 - `is_symbol`: キーの番号 (engine の key_*)。文字と数字は打った文字から、ほかは Mac のキーの番号から。 記号 (ASCII の 33..126 の英数字以外。矢印の番号と重なる 37..40 は除く)。
 - 記号は Shift も込みで打った文字から (キー配列によらない)。
 
+## engine/kizu/engine/menu.kizu
+
+- タイトル・設定・確認のようなメニュー。ロジック層なので Luau に変換できる (配列は 16 項目まで)。ゲームは `new_menu(base)` を App に持ち、画面を開く時に `menu_clear` してから項目を足す。項目の番号 (id) はゲームが決める。ボタンの番号は `base` + 項目の並びで、ゲームのボタンと重ならない base を選ぶ。
+- 項目: `menu_button` (押す)、`menu_choice` (値 0..count-1。名前は文言の番号 first_name + 値。端で回る)、`menu_number` (low..high を step ずつ。shown は `{0}` に値を入れる文言。端で止まる)、`menu_toggle` (オンとオフ。off_name の次の番号がオンの名前)。`menu_enable` で押せなくし、`menu_set`・`menu_value`・`menu_focus`・`menu_focused` で値とフォーカスを読み書きする。
+- `menu_event`: 入力を受けて `MenuAct` (`menu_pressed`・`menu_changed`・`menu_back`・`menu_moved`・`menu_blocked` と id・値) を返す。上下でフォーカスを移し (押せない項目は飛ばす)、左右で値を変え、Enter・Space・パッドの A で押し (値の項目は 1 つ進める)、Esc・Backspace・パッドの B で戻る。左のスティックは倒した時に 1 回、0.38 秒倒し続けると 0.12 秒ごとに繰り返す (`menu_frame` が数える)。マウスを動かすとフォーカスの枠を消し、キーかパッドを使うと出す。数の項目は、ボタンの左半分を押すと下げ、右半分で上げる。
+- `menu_frame`: 毎フレーム呼ぶ。押した時の沈み (0.12 秒) とスティックの繰り返しを進め、ポインタの下の項目を hover にする。
+- `menu_draw`: 項目を x を中心に top から縦に並べて描き、当たりの場所を覚える (次の `menu_event` のマウスと数の左右に使う)。ボタンは側面と上面の 2 枚で、押すと沈む。値の項目は左に名前、右に `◀ 値 ▶` (数が端なら矢印を薄く)。字が入らなければ縮める。見た目は `MenuStyle` (`default_menu_style` から替える所だけ変える)。
+- `menu_sound`: `MenuAct` に合わせて `MenuStyle` の音 (移る・押す・戻る・止まる。-1 なら鳴らさない) を鳴らす。
+- `modal`: 画面を暗くしてパネルと見出しを描き、中身を置き始める y を返す (title が -1 なら見出し無し)。`menu_height` でパネルの高さを決める。
+- `confirm_menu`: はい・いいえの 2 つにし、フォーカスはいいえに置く (誤って決定しても消えない側)。
+
 ## engine/kizu/engine/notes.kizu
 
 - `Notes`: ロジックから host への知らせ (このフレームに起きたこと)。描画コマンドに無い、host にしかできないこと (host の物理で体を飛ばす、共有の画面を開く…) を頼む。種類と数の意味はゲームが決める。
@@ -326,6 +338,7 @@ arm64 (AAPCS64) では、double 2〜4 個の構造体 (NSPoint・NSSize・NSRect
   - Web の host は今の回の記号を URL の # にも書く (読み直すと同じ回が再生される)。書くのは 1 秒に 1 回まで (`link.js` の `hashKeeper`。Safari は `history.replaceState` を 10 秒に 100 回より多く呼ぶと投げる。見張りは `engine/tests/hash.mjs`)。`start` に `hash: false` を渡すと、# に書かず、開いた時の # も読まない (共有に操作列を使わないゲーム)。
 - `note_image`: 今の画面を画像にして保存する。
 - `note_fullscreen`: 全画面にする (a = 1) / ウィンドウに戻す (a = 0)。Mac は NSWindow の全画面 (`toggleFullScreen:`。動きの途中で届いた次の頼みは、終わるまで待たずに捨てる)、Windows は枠の無いウィンドウを今の画面いっぱいに広げ、戻す時は前の場所と大きさに戻す。Web はブラウザの全画面 (ブラウザが操作の中でしか許さない時は何も起きない)。Roblox と開発ウィンドウは対象外。何も頼まなければ今までどおりウィンドウで開く。
+- `note_quit`: ゲームを終える。Mac・Windows は次の `mac_running`・`win_running` で false を返す (開発ウィンドウでは無視する)。Web と Roblox は何もしないので、ゲームは `feature_quit` が来た時だけ終了の項目を出す。
 - `note_language`: 言語を替える (a は `language_ja`・`language_en`。0 なら OS の言語に戻す)。host は次のフレームから文言の表と言語ごとの画像 (images/ja・images/en) をその言語で引き、`event_language` を送る。Web は両方の言語の画像を始める前に読んでおく。Mac・Windows は `mac_use_languages(&var mac, 日本語の表, 英語の表)`・`win_use_languages` を呼んだ時だけ替える (呼ばなければ今までどおり OS の言語のまま)。Roblox はまだ。起動時の言語をプレイヤーが選んだ物にするには、ゲームが選んだ言語を `note_save` で残し、`event_load` で受けた時に `note_language` を出す。headless の shot・layout は今までどおり `KEGA_LANG` で言語を決める。
 
 ## engine/kizu/engine/saves.kizu
@@ -461,7 +474,8 @@ level (1000 で 1) をどんな音にするかはゲームが host に渡す (We
 
 - `play`: 効果音を 1 つ鳴らす (gain と pitch は 1 が元のまま)。24 を超えた分は捨てる。
 - `music`: BGM を song にする。now なら すぐ、そうでなければ次の小節の頭で替える。同じ曲なら何もしない。
-- `music_volume`: BGM だけの大きさ (1 が元のまま。効果音は `play` の gain で変える)。今の状態として持つので、変えるまで続く。Web と Roblox の host はすぐ効かせる (Mac・Windows は BGM をまだ鳴らさない)。
+- `effects_volume`: 効果音全体の大きさ (1 が元のまま)。今の状態として持ち、それからの `play` の gain に掛ける (host は変えない。どの host も同じ数になる)。
+- `music_volume`: BGM だけの大きさ (1 が元のまま)。今の状態として持つので、変えるまで続く。Web と Roblox の host はすぐ効かせる (Mac・Windows は BGM をまだ鳴らさない)。
 - `cut_music`: BGM をテープが止まるように音程ごと落として止める。
 
 ## engine/kizu/engine/states.kizu

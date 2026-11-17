@@ -25,6 +25,8 @@ pub struct Mac {
     fullscreen_told: i64,
     fullscreen_asked: i64,
     fullscreen_wait: i64,
+    features_told: bool,
+    quitting: bool,
 }
 
 pub fn open_mac(title: []u8, texts: fn(i64) -> []u8) -> Mac {
@@ -44,7 +46,7 @@ fn open_mac_with(title: []u8, texts: fn(i64) -> []u8, studio: bool) -> Mac {
     send1(&o, layer, c"setPixelFormat:", 80);
     send1(&o, window.view, c"setLayer:", layer);
     let canvas = new_canvas(&o);
-    return Mac { o: o, window: window, gpu: gpu, events: new_events(), canvas: canvas, texts: texts, audio: new_mac_audio(), layer: layer, last: now(), pool: 0, pads: new_mac_pads(), saves: new_saves(), assets: no_assets(), ja: texts, en: texts, languages: false, language_told: true, fullscreen_told: -1, fullscreen_asked: -1, fullscreen_wait: 0 };
+    return Mac { o: o, window: window, gpu: gpu, events: new_events(), canvas: canvas, texts: texts, audio: new_mac_audio(), layer: layer, last: now(), pool: 0, pads: new_mac_pads(), saves: new_saves(), assets: no_assets(), ja: texts, en: texts, languages: false, language_told: true, fullscreen_told: -1, fullscreen_asked: -1, fullscreen_wait: 0, features_told: false, quitting: false };
 }
 
 pub fn mac_use_look(mac: &var Mac, look: &Look) -> void {
@@ -118,11 +120,11 @@ pub fn mac_bundled() -> bool {
 }
 
 pub fn mac_running(mac: &Mac) -> bool {
-    return !mac.gpu.failed and running(&mac.o, &mac.window);
+    return !mac.gpu.failed and !mac.quitting and running(&mac.o, &mac.window);
 }
 
 pub fn mac_features(mac: &Mac) -> i64 {
-    var features = feature_capture();
+    var features = feature_capture() + feature_quit();
     if mac.gpu.meshes.loaded > 0 {
         features = features + feature_mesh();
     }
@@ -165,6 +167,11 @@ fn begin_with(mac: &var Mac, shown: &Frame, top: &Overlay, with_top: bool) -> i6
         } else {
             push_event(&var mac.events, raw.kind[i], raw.a[i], raw.b[i], raw.c[i]);
         }
+    }
+    if !mac.features_told {
+        mac.features_told = true;
+        let features = mac_features(mac);
+        push_event(&var mac.events, event_feature(), features, 0, 0);
     }
     mac_poll_pads(&mac.o, &var mac.pads, &var mac.events);
     saves_events(&var mac.saves, &var mac.events);
@@ -258,6 +265,9 @@ fn present(mac: &var Mac, frame: &Frame, top: &Overlay, raw: &ViewerText, studio
         }
         if frame.notes.kind[k] == note_language() and mac.languages {
             mac_language(mac, frame.notes.a[k]);
+        }
+        if frame.notes.kind[k] == note_quit() and !mac.window.studio {
+            mac.quitting = true;
         }
         if frame.notes.kind[k] == note_capture() {
             capture_pointer(&mac.o, &var mac.window, frame.notes.a[k] == 1);
