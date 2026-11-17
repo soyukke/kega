@@ -447,6 +447,7 @@ level (1000 で 1) をどんな音にするかはゲームが host に渡す (We
 
 - `play`: 効果音を 1 つ鳴らす (gain と pitch は 1 が元のまま)。24 を超えた分は捨てる。
 - `music`: BGM を song にする。now なら すぐ、そうでなければ次の小節の頭で替える。同じ曲なら何もしない。
+- `music_volume`: BGM だけの大きさ (1 が元のまま。効果音は `play` の gain で変える)。今の状態として持つので、変えるまで続く。Web と Roblox の host はすぐ効かせる (Mac・Windows は BGM をまだ鳴らさない)。
 - `cut_music`: BGM をテープが止まるように音程ごと落として止める。
 
 ## engine/kizu/engine/states.kizu
