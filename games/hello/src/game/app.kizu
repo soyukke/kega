@@ -74,6 +74,12 @@ pub struct App {
     pub language: i64,
     pub fullscreen: bool,
     pub buttons: engine::Buttons,
+    pub screen: i64,
+    pub settings_from: i64,
+    pub menu: engine::Menu,
+    pub music: i64,
+    pub effects: i64,
+    pub features: i64,
     pub frame: engine::Frame,
 }
 
@@ -106,8 +112,15 @@ pub fn new_app(avatar: bool) -> App {
         language: 0,
         fullscreen: false,
         buttons: engine::new_buttons(),
+        screen: screen_title(),
+        settings_from: screen_title(),
+        menu: new_screens_menu(),
+        music: 100,
+        effects: 100,
+        features: 0,
         frame: engine::new_frame(),
     };
+    open_title(&var app);
     return app;
 }
 
@@ -117,13 +130,7 @@ pub fn level_count() -> i64 {
 
 pub fn app_event(app: &var App, kind: i64, a: i64, b: i64, c: i64) -> void {
     engine::open_frame(&var app.frame);
-    if kind == engine::event_key() {
-        press_key(app, a);
-    } else if kind == engine::event_pad_down() {
-        press_pad(app, a);
-    } else if kind == engine::event_button() {
-        press_button(app, a);
-    } else if kind == engine::event_pointer_move() or kind == engine::event_pointer_down() {
+    if kind == engine::event_pointer_move() or kind == engine::event_pointer_down() {
         app.pointer_x = cast<f64>(a);
         app.pointer_y = cast<f64>(b);
         app.pointer_in = true;
@@ -131,12 +138,49 @@ pub fn app_event(app: &var App, kind: i64, a: i64, b: i64, c: i64) -> void {
         app.pointer_in = false;
     } else if kind == engine::event_aspect() {
         app.aspect = math::max<f64>(cast<f64>(a), 100.0);
-    } else if kind == engine::event_load() and a == 0 {
-        app.best = b;
+        return;
+    } else if kind == engine::event_load() {
+        loaded(app, a, b);
+        return;
     } else if kind == engine::event_language() {
         app.language = a;
+        screens_sync(app);
+        return;
     } else if kind == engine::event_fullscreen() {
         app.fullscreen = a == 1;
+        screens_sync(app);
+        return;
+    } else if kind == engine::event_feature() {
+        app.features = a;
+        if app.screen == screen_title() {
+            let focus = engine::menu_focused(&app.menu);
+            open_title(app);
+            engine::menu_focus(&var app.menu, focus);
+        }
+        return;
+    }
+    if app.screen != screen_game() {
+        screens_event(app, kind, a, b, c);
+        return;
+    }
+    if kind == engine::event_key() {
+        press_key(app, a);
+    } else if kind == engine::event_pad_down() {
+        press_pad(app, a);
+    } else if kind == engine::event_button() {
+        press_button(app, a);
+    }
+}
+
+fn loaded(app: &var App, slot: i64, value: i64) -> void {
+    if slot == 0 {
+        app.best = value;
+    } else if slot == slot_music() {
+        app.music = math::max<i64>(0, math::min<i64>(100, value));
+        apply_volumes(app);
+    } else if slot == slot_effects() {
+        app.effects = math::max<i64>(0, math::min<i64>(100, value));
+        apply_volumes(app);
     }
 }
 
@@ -149,6 +193,8 @@ fn press_key(app: &var App, key: i64) -> void {
         press(app, input_left());
     } else if key == engine::key_right() or key == engine::key_letter(3) {
         press(app, input_right());
+    } else if key == engine::key_escape() {
+        pause(app);
     } else if key == engine::key_letter(17) {
         restart(app);
     } else if key == engine::key_letter(11) {
@@ -180,6 +226,8 @@ fn press_pad(app: &var App, button: i64) -> void {
     } else if button == engine::pad_right() {
         press(app, input_right());
     } else if button == engine::pad_start() {
+        pause(app);
+    } else if button == engine::pad_select() {
         restart(app);
     }
 }
@@ -190,6 +238,13 @@ fn press_button(app: &var App, id: i64) -> void {
     } else if id == button_replay() {
         start_replay(app, false);
     }
+}
+
+fn pause(app: &var App) -> void {
+    if app.recording or app.phase != phase_play() {
+        return;
+    }
+    open_pause(app);
 }
 
 fn stop_replay(app: &var App) -> void {
@@ -301,6 +356,7 @@ fn read_log(app: &var App, text: []u8) -> void {
 
 pub fn app_open(app: &var App, level: i64, text: []u8, record: bool) -> void {
     engine::open_frame(&var app.frame);
+    app.screen = screen_game();
     app.recording = false;
     app.phase = phase_play();
     read_log(app, text);
@@ -314,6 +370,7 @@ pub fn app_open(app: &var App, level: i64, text: []u8, record: bool) -> void {
 
 pub fn app_still(app: &var App, level: i64, text: []u8, shown: i64) -> void {
     engine::open_frame(&var app.frame);
+    app.screen = screen_game();
     app.recording = false;
     read_log(app, text);
     var n = app.count;
@@ -349,7 +406,9 @@ pub fn app_frame(app: &var App, micros: i64) -> void {
     engine::open_frame(&var app.frame);
     let dt = math::min<f64>(cast<f64>(math::max<i64>(micros, 0)) / 1000000.0, max_frame_seconds());
     app.clock = app.clock + dt;
-    if app.phase == phase_replay() {
+    if app.screen != screen_game() {
+        screens_frame(app, micros);
+    } else if app.phase == phase_replay() {
         advance_replay(app);
     }
     paint(app);
@@ -387,6 +446,14 @@ fn advance_replay(app: &var App) -> void {
 fn paint(app: &var App) -> void {
     engine::clear_frame(&var app.frame);
     app.hover_button = -1;
+    if app.screen != screen_game() {
+        if app.screen == screen_settings() and app.settings_from == screen_game() {
+            draw(app);
+        }
+        draw_screens(app);
+        engine::remember_buttons(&var app.buttons, &app.frame.overlay);
+        return;
+    }
     if app.pointer_in {
         app.hover_button = engine::button_at(&app.buttons, app.pointer_x, app.pointer_y);
     }
@@ -407,6 +474,7 @@ pub fn app_say(app: &App) -> i64 {
 pub fn app_fingerprint(app: &App) -> i64 {
     var hash = engine::frame_fingerprint(&app.frame);
     hash = (hash * 31 + app.phase) % 1000000007;
+    hash = (hash * 31 + app.screen) % 1000000007;
     hash = (hash * 31 + app.count) % 1000000007;
     hash = (hash * 31 + app.replay_shown) % 1000000007;
     hash = (hash * 31 + fingerprint(&app.world)) % 1000000007;

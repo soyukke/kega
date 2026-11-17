@@ -2,6 +2,8 @@
 
 最小のゲーム ハロー怪我 (`games/hello`。駒を病院まで歩かせる。怪我が無いと入れてもらえない) を写して、少しずつ変えていきます。
 
+タイトル画面 (はじめる・設定・終了)・設定 (言語・全画面・BGM・効果音)・遊んでいる時の Esc の一時停止・終了の確認も最初から入っています (`src/game/screens.kizu`。engine の `menu.kizu` を使う)。項目を足すには `open_title`・`open_settings` に項目を足し、`screens_act`・`changed` で受けます。BGM と効果音の大きさは保存の場所 1・2 に残します。
+
 ```sh
 ./kega new my-game      # games/hello を games/my-game に写し、名前を置き換える
 ./kega serve my-game    # Web 版を開く (ポートは games/my-game/kega.json の port)
