@@ -13,6 +13,7 @@ pub struct Config {
     pub port: i64,
     pub luau_roots: array::Array<string::String>,
     pub tests: array::Array<string::String>,
+    pub targets: ?array::Array<string::String>,
 }
 
 fn usage() -> void {
@@ -23,7 +24,7 @@ fn usage() -> void {
     print("  run <ゲーム> [引数...]               headless (native) で動かす (引数はゲームの headless へ)");
     print("  play <ゲーム> <記録> [動き...]      止めた画面を見ながら遊ぶ (AI 用。new・type・gap・wait・button・shot・text。engine の mac_play.kizu)");
     print("  serve <ゲーム>                       Web 版を http://localhost:<kega.json の port> で配信する");
-    print("  test <ゲーム>                        kega.json の tests を全部回す (native・wasm・Luau を作ってから)");
+    print("  test <ゲーム>                        kega.json の tests を全部回す (native・wasm と、targets に roblox があれば Luau を作ってから)");
     print("  verify <ゲーム>                      固定した版・ルール・test・予算・状態の遷移・固定リプレイ・釣り合い・素材・仕様・トレース・MBT を全部確かめる (engine/rules と games/<ゲーム>/rules、games/<ゲーム>/verify.json・states.json)");
     print("  lint <ゲーム>                        Roblox の host を luau-lsp で検査する (LUAU_LSP に luau-lsp の dir)");
     print("  video <ゲーム> <面> <入力列> <出力.mp4>  入力列からプレイ動画を作る");
@@ -574,8 +575,48 @@ fn test(allocator: Allocator, game: &Game) -> !bool {
     return try run_tests(allocator, game);
 }
 
+fn targets_known(game: &Game) -> bool {
+    var known = true;
+    if game.config.targets |targets| {
+        for 0..targets.len() |k| {
+            if targets.at(k) |entry| {
+                let target = entry.as_bytes();
+                if !(mem::equal_bytes(target, "web") or mem::equal_bytes(target, "roblox") or mem::equal_bytes(target, "mac") or mem::equal_bytes(target, "win")) {
+                    print("kega.json の targets に知らない名前がある (web・roblox・mac・win):");
+                    print(target);
+                    known = false;
+                }
+            }
+        }
+    }
+    return known;
+}
+
+fn has_roblox(game: &Game) -> bool {
+    var found = true;
+    if game.config.targets |targets| {
+        found = false;
+        for 0..targets.len() |k| {
+            if targets.at(k) |entry| {
+                let target = entry.as_bytes();
+                if mem::equal_bytes(target, "roblox") {
+                    found = true;
+                }
+            }
+        }
+    }
+    return found;
+}
+
 fn build_for_test(allocator: Allocator, game: &Game) -> !bool {
-    if !(try build_native(allocator, game)) or !(try build_web(allocator, game)) or !(try build_luau(allocator, game)) {
+    if !targets_known(game) or !(try build_native(allocator, game)) or !(try build_web(allocator, game)) {
+        return false;
+    }
+    if !has_roblox(game) {
+        print("test: kega.json の targets に roblox が無いので Luau は作らない");
+        return true;
+    }
+    if !(try build_luau(allocator, game)) {
         return false;
     }
     let io = std::io::blocking();
@@ -600,6 +641,9 @@ fn run_tests(allocator: Allocator, game: &Game) -> !bool {
             let test_name = entry.as_bytes();
             var shell = new_shell(allocator);
             defer shell.deinit(allocator);
+            if ends_with(test_name, ".luau") and !has_roblox(game) {
+                continue;
+            }
             if ends_with(test_name, ".luau") {
                 try shell.raw(allocator, "cd build/luau && luau -O2");
                 try shell.word(allocator, test_name);
@@ -609,7 +653,11 @@ fn run_tests(allocator: Allocator, game: &Game) -> !bool {
                 let headless = game.headless.as_bytes();
                 try shell.word(allocator, headless);
                 try shell.path(allocator, dir, "/web/dist", "");
-                try shell.raw(allocator, "build/luau");
+                if has_roblox(game) {
+                    try shell.raw(allocator, "build/luau");
+                } else {
+                    try shell.raw(allocator, "-");
+                }
             }
             if !(try shell.run(io)) {
                 failed = failed + 1;

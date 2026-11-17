@@ -1,6 +1,6 @@
 // App が headless (native)・browser (wasm)・Luau (Roblox 用) で同じに動くかを比べる。ブラウザも Roblox も使わない。
 //
-//   node tests/app.mjs <headless binary> <web/dist> <Luau のモジュールと driver.luau がある dir>   (./kega test hello が渡す)
+//   node tests/app.mjs <headless binary> <web/dist> <Luau のモジュールと driver.luau がある dir。kega.json の targets に roblox が無ければ "-">   (./kega test hello が渡す)
 //
 // 台本 (経過時間と入力の列。形は headless の app を参照) を流し、フレームごとの段階・入力の数・指紋と、最後の回の入力と
 // 盤面の指紋を比べる。最後のフレームの画面の文字は、Web (engine/web/overlay.js) と Roblox (engine/roblox/src/Text.luau) の
@@ -126,15 +126,15 @@ let frames = 0;
 for (const c of cases) {
   const n = native(c);
   const w = viaWasm(c);
-  const l = luau(c);
-  for (const [target, other] of [["wasm", w.lines], ["luau", l.lines]]) {
+  const l = luauDir === "-" ? null : luau(c);
+  for (const [target, other] of [["wasm", w.lines], ...(l ? [["luau", l.lines]] : [])]) {
     const at = n.findIndex((line, k) => line !== other[k]);
     if (at >= 0 || other.length !== n.length) {
       const k = at >= 0 ? at : Math.min(n.length, other.length);
       fail(`${c.name}: ${target} differs at line ${k} (frame ${Math.floor(k / 3)}): native=${n[k]} ${target}=${other[k]}`);
     }
   }
-  if (w.texts.join("\n") !== l.texts.join("\n")) {
+  if (l && w.texts.join("\n") !== l.texts.join("\n")) {
     const k = w.texts.findIndex((text, i) => text !== l.texts[i]);
     fail(`${c.name}: screen text differs: web=${w.texts[k]} roblox=${l.texts[k]}`);
   }
