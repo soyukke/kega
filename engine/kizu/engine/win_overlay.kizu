@@ -89,6 +89,10 @@ extern "c" fn GdipFillRectangle(graphics: usize, brush: usize, x: f32, y: f32, w
 @link_library("gdiplus")
 extern "c" fn GdipCreateFontFamilyFromName(name: usize, collection: usize, family: &var WinOut) -> i32
 @link_library("gdiplus")
+extern "c" fn GdipGetFontCollectionFamilyList(collection: usize, wanted: i32, families: &var WinOut, found: &var WinOut) -> i32
+@link_library("gdiplus")
+extern "c" fn GdipCloneFontFamily(family: usize, clone: &var WinOut) -> i32
+@link_library("gdiplus")
 extern "c" fn GdipCreateFont(family: usize, size: f32, style: i32, unit: i32, font: &var WinOut) -> i32
 @link_library("gdiplus")
 extern "c" fn GdipDeleteFont(font: usize) -> i32
@@ -212,10 +216,15 @@ pub fn win_canvas_font(canvas: &var WinCanvas, font: &GameFont) -> void {
     }
     // SAFETY: loaded holds size bytes and is never freed, so the collection can keep reading it.
     unsafe GdipPrivateAddMemoryFont(collection.value, loaded.data, cast<i32>(loaded.size));
+    var first = WinOut { value: 0 };
+    var found = WinOut { value: 0 };
+    // SAFETY: first has room for the one family asked for; found receives the count.
+    unsafe GdipGetFontCollectionFamilyList(collection.value, 1, &var first, &var found);
     var family = WinOut { value: 0 };
-    let name = wide(font.family);
-    // SAFETY: name is NUL-terminated UTF-16 that outlives the call.
-    unsafe GdipCreateFontFamilyFromName(wide_address(&name), collection.value, &var family);
+    if found.value % 4294967296 >= 1 and first.value != 0 {
+        // SAFETY: first is a family owned by the collection; the clone is ours to keep.
+        unsafe GdipCloneFontFamily(first.value, &var family);
+    }
     if family.value == 0 {
         print("win: 同梱の書体が無い");
         return;
