@@ -154,6 +154,8 @@ pub struct WinCanvas {
     shade: WinShade,
     images: [512]usize,
     streams: [512]usize,
+    image_names: fn(i64) -> []u8,
+    image_total: i64,
     language: i64,
     base_family: usize,
     base_ascent: f64,
@@ -208,7 +210,7 @@ pub fn new_win_canvas() -> WinCanvas {
     if em.value % 65536 > 0 {
         share = cast<f64>(ascent.value % 65536) / cast<f64>(em.value % 65536);
     }
-    return WinCanvas { pixels: 0, width: 0, height: 0, bitmap: 0, graphics: 0, family: family.value, format: format.value, ascent: share, cap: win_cap(family.value, win_bold(), format.value, share), style: win_bold(), embolden: 0.06, shade: WinShade { pixels: 0, bitmap: 0, graphics: 0, width: 0, height: 0, alpha: -1 }, images: [512]usize{}, streams: [512]usize{}, language: win_first_language(), base_family: family.value, base_ascent: share, base_cap: 0.0, base_style: win_bold(), base_embolden: 0.06 };
+    return WinCanvas { pixels: 0, width: 0, height: 0, bitmap: 0, graphics: 0, family: family.value, format: format.value, ascent: share, cap: win_cap(family.value, win_bold(), format.value, share), style: win_bold(), embolden: 0.06, shade: WinShade { pixels: 0, bitmap: 0, graphics: 0, width: 0, height: 0, alpha: -1 }, images: [512]usize{}, streams: [512]usize{}, image_names: win_no_icon_name, image_total: 0, language: win_first_language(), base_family: family.value, base_ascent: share, base_cap: 0.0, base_style: win_bold(), base_embolden: 0.06 };
 }
 
 fn win_first_language() -> i64 {
@@ -291,7 +293,13 @@ fn win_load_face(canvas: &var WinCanvas, font: &GameFont) -> void {
     canvas.embolden = 0.0;
 }
 
+fn win_no_icon_name(id: i64) -> []u8 {
+    return "";
+}
+
 pub fn win_canvas_images(canvas: &var WinCanvas, assets: &Assets) -> void {
+    canvas.image_names = assets.images;
+    canvas.image_total = math::min<i64>(assets.image_count, max_images());
     let image_name = assets.images;
     for 0..math::min<i64>(assets.image_count, max_images()) |id| {
         let name = image_name(id);
@@ -785,11 +793,80 @@ fn win_text_width(canvas: &WinCanvas, chars: usize, length: i32, size: f64) -> f
     return cast<f64>(bounds[2]);
 }
 
-fn win_line_width(canvas: &WinCanvas, bytes: []u8, size: f64) -> f64 {
+fn win_plain_width(canvas: &WinCanvas, bytes: []u8, size: f64) -> f64 {
     var part = [2048]u16{};
     let n = win_utf16(bytes, &var part);
     let view = part.as_slice();
     return win_text_width(canvas, win_address_u16(view), n, size);
+}
+
+fn win_icon_size(canvas: &WinCanvas, id: i64, size: f64) -> f64 {
+    if id < 0 or id >= max_images() or canvas.images[id] == 0 {
+        return 0.0;
+    }
+    var width = WinOut { value: 0 };
+    var height = WinOut { value: 0 };
+    // SAFETY: the image is a valid GDI+ image; the outputs live for the calls.
+    unsafe GdipGetImageWidth(canvas.images[id], &var width);
+    // SAFETY: as above.
+    unsafe GdipGetImageHeight(canvas.images[id], &var height);
+    let h = cast<f64>(height.value % 4294967296);
+    if h <= 0.0 {
+        return 0.0;
+    }
+    return size * cast<f64>(width.value % 4294967296) / h;
+}
+
+fn win_line_width(canvas: &WinCanvas, bytes: []u8, size: f64) -> f64 {
+    let n = mem::len(bytes);
+    var total = 0.0;
+    var at = 0;
+    while at < n {
+        let close = icon_end(bytes, at);
+        if close >= 0 {
+            total = total + win_icon_size(canvas, icon_named(canvas.image_names, canvas.image_total, bytes[at + 6..close]), size);
+            at = close + 1;
+        } else {
+            let next = next_icon(bytes, at);
+            total = total + win_plain_width(canvas, bytes[at..next], size);
+            at = next;
+        }
+    }
+    return total;
+}
+
+fn win_draw_icon(g: usize, canvas: &WinCanvas, id: i64, x: f64, middle: f64, w: f64, h: f64, alpha: f64, nearest: bool) -> void {
+    let image = canvas.images[id];
+    var width = WinOut { value: 0 };
+    var height = WinOut { value: 0 };
+    // SAFETY: image is a valid GDI+ image; the outputs live for the calls.
+    unsafe GdipGetImageWidth(image, &var width);
+    // SAFETY: as above.
+    unsafe GdipGetImageHeight(image, &var height);
+    var attributes = WinOut { value: 0 };
+    // SAFETY: attributes receives a new object, disposed below.
+    unsafe GdipCreateImageAttributes(&var attributes);
+    var matrix = [25]f32{};
+    matrix[0] = cast<f32>(1.0);
+    matrix[6] = cast<f32>(1.0);
+    matrix[12] = cast<f32>(1.0);
+    matrix[18] = cast<f32>(alpha);
+    matrix[24] = cast<f32>(1.0);
+    let matrix_view = matrix.as_slice();
+    // SAFETY: matrix holds the 5x5 color matrix and outlives the call.
+    unsafe GdipSetImageAttributesColorMatrix(attributes.value, 0, 1, win_address_f32(matrix_view), 0, 0);
+    // SAFETY: attributes is valid.
+    unsafe GdipSetImageAttributesWrapMode(attributes.value, 3, 0, 0);
+    var mode: i32 = 7;
+    if nearest {
+        mode = 5;
+    }
+    // SAFETY: g is valid.
+    unsafe GdipSetInterpolationMode(g, mode);
+    // SAFETY: g, image and attributes are valid GDI+ objects.
+    unsafe GdipDrawImageRectRect(g, image, cast<f32>(x), cast<f32>(middle - h / 2.0), cast<f32>(w), cast<f32>(h), cast<f32>(0.0), cast<f32>(0.0), cast<f32>(cast<f64>(width.value % 4294967296)), cast<f32>(cast<f64>(height.value % 4294967296)), 2, attributes.value, 0, 0);
+    // SAFETY: attributes came from GdipCreateImageAttributes.
+    unsafe GdipDisposeImageAttributes(attributes.value);
 }
 
 fn win_wrap_paragraph(canvas: &WinCanvas, all: []u8, start: i64, end: i64, size: f64, room: f64, starts: &var [32]i64, ends: &var [32]i64, count: i64) -> i64 {
@@ -882,7 +959,7 @@ fn win_draw_text(canvas: &WinCanvas, it: &Overlay, i: i64, s: f64, texts: &Words
     if it.w[i] > 0 and !wrap {
         var widest = 0.0;
         for 0..lines |k| {
-            widest = math::max<f64>(widest, win_text_width(canvas, base + cast<usize>(at[k] * 2), counts[k], size));
+            widest = math::max<f64>(widest, win_line_width(canvas, all[starts[k]..ends[k]], size));
         }
         let room = cast<f64>(it.w[i]) * s;
         if widest > room {
@@ -891,7 +968,7 @@ fn win_draw_text(canvas: &WinCanvas, it: &Overlay, i: i64, s: f64, texts: &Words
     }
     var widths = [32]f64{};
     for 0..lines |k| {
-        widths[k] = win_text_width(canvas, base + cast<usize>(at[k] * 2), counts[k], size);
+        widths[k] = win_line_width(canvas, all[starts[k]..ends[k]], size);
     }
     var at_x = cast<f64>(it.x[i]) * s;
     var at_y = cast<f64>(it.y[i]) * s;
@@ -903,6 +980,11 @@ fn win_draw_text(canvas: &WinCanvas, it: &Overlay, i: i64, s: f64, texts: &Words
     win_turn(g, it.rot[i]);
     let path = win_new_path();
     let top = -cast<f64>(lines - 1) * size * 1.1 / 2.0;
+    var icon_ids = [16]i64{};
+    var icon_xs = [16]f64{};
+    var icon_ws = [16]f64{};
+    var icon_ys = [16]f64{};
+    var icon_count = 0;
     for 0..lines |k| {
         var x = -widths[k] / 2.0;
         if it.align[i] == 0 {
@@ -915,10 +997,43 @@ fn win_draw_text(canvas: &WinCanvas, it: &Overlay, i: i64, s: f64, texts: &Words
         if cell > 0 {
             baseline = math::round<f64>(baseline);
         }
-        var layout = [4]f32{ cast<f32>(x), cast<f32>(baseline - size * canvas.ascent), cast<f32>(0.0), cast<f32>(0.0) };
-        let layout_view = layout.as_slice();
-        // SAFETY: the line's UTF-16 units live in chars; layout is a RectF.
-        unsafe GdipAddPathString(path, base + cast<usize>(at[k] * 2), counts[k], canvas.family, canvas.style, cast<f32>(size), win_address_f32(layout_view), canvas.format);
+        let line = all[starts[k]..ends[k]];
+        if next_icon(line, 0) >= mem::len(line) {
+            var layout = [4]f32{ cast<f32>(x), cast<f32>(baseline - size * canvas.ascent), cast<f32>(0.0), cast<f32>(0.0) };
+            let layout_view = layout.as_slice();
+            // SAFETY: the line's UTF-16 units live in chars; layout is a RectF.
+            unsafe GdipAddPathString(path, base + cast<usize>(at[k] * 2), counts[k], canvas.family, canvas.style, cast<f32>(size), win_address_f32(layout_view), canvas.format);
+        } else {
+            let middle = top + cast<f64>(k) * size * 1.1;
+            var from = 0;
+            while from < mem::len(line) {
+                let close = icon_end(line, from);
+                if close >= 0 {
+                    let id = icon_named(canvas.image_names, canvas.image_total, line[from + 6..close]);
+                    let w = win_icon_size(canvas, id, size);
+                    if w > 0.0 and icon_count < 16 {
+                        icon_ids[icon_count] = id;
+                        icon_xs[icon_count] = x;
+                        icon_ws[icon_count] = w;
+                        icon_ys[icon_count] = middle;
+                        icon_count = icon_count + 1;
+                    }
+                    x = x + w;
+                    from = close + 1;
+                } else {
+                    let next = next_icon(line, from);
+                    var piece = [2048]u16{};
+                    let piece_count = win_utf16(line[from..next], &var piece);
+                    let piece_view = piece.as_slice();
+                    var layout = [4]f32{ cast<f32>(x), cast<f32>(baseline - size * canvas.ascent), cast<f32>(0.0), cast<f32>(0.0) };
+                    let layout_view = layout.as_slice();
+                    // SAFETY: piece holds piece_count UTF-16 units for the call; layout is a RectF.
+                    unsafe GdipAddPathString(path, win_address_u16(piece_view), piece_count, canvas.family, canvas.style, cast<f32>(size), win_address_f32(layout_view), canvas.format);
+                    x = x + win_plain_width(canvas, line[from..next], size);
+                    from = next;
+                }
+            }
+        }
     }
     let alpha = cast<f64>(it.alpha[i]) / 1000.0;
     let bold = size * canvas.embolden;
@@ -950,6 +1065,9 @@ fn win_draw_text(canvas: &WinCanvas, it: &Overlay, i: i64, s: f64, texts: &Words
         win_drop_pen(bolder);
     }
     win_drop_path(path);
+    for 0..icon_count |k| {
+        win_draw_icon(g, canvas, icon_ids[k], icon_xs[k], icon_ys[k], icon_ws[k], size, alpha, it.dash[i] == -1 or it.text_cell > 0);
+    }
 }
 
 extern "c" struct WinIconInfo {

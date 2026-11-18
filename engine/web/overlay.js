@@ -117,7 +117,7 @@ export function drawOverlay(g, width, height, items, byId, style = {}) {
     if (it.kind === RECT) rect(g, it, s, grid);
     else if (it.kind === LINE) line(g, it, s);
     else if (it.kind === ARROW) arrow(g, it, s);
-    else if (it.kind === TEXT) text(g, it, s, byId, font, grid, style.textCell ?? 0, style.lang ?? 1);
+    else if (it.kind === TEXT) text(g, it, s, byId, font, grid, style.textCell ?? 0, style.lang ?? 1, style.images ?? [], style.imageNames ?? []);
     else if (it.kind === SHADE) shade(g, it, width, height);
     else if (it.kind === IMAGE) image(g, it, s, style.images ?? []);
     else if (it.kind === RING) ring(g, it, s);
@@ -271,16 +271,41 @@ export function wrapLine(line, room, measure) {
   return out;
 }
 
-function text(g, it, s, byId, font, grid, cell = 0, lang = 1) {
+// 文の中の小さな絵 {icon:<名前か番号>} (kizu の wrap.kizu の icon_end・icon_named と同じ)。字と絵の切れの列にする。
+const ICON = /\{icon:([^}]{1,63})\}/g;
+function pieces(line) {
+  const out = [];
+  let at = 0;
+  for (const m of line.matchAll(ICON)) {
+    if (m.index > at) out.push({ text: line.slice(at, m.index) });
+    out.push({ icon: m[1] });
+    at = m.index + m[0].length;
+  }
+  if (at < line.length) out.push({ text: line.slice(at) });
+  return out;
+}
+function iconOf(name, images, names) {
+  const id = /^\d+$/.test(name) ? Number(name) : names.findIndex((file) => file && (file === name || file.startsWith(`${name}.`)));
+  return id >= 0 ? images[id] ?? null : null;
+}
+
+function text(g, it, s, byId, font, grid, cell = 0, lang = 1, images = [], names = []) {
   let lines = fillText(byId, it, lang).split("\n");
   let size = cellSize(it.h * s, cell, false);
   g.font = `${font.weight} ${size}px ${font.family}`;
+  // 行の幅 (絵は字の大きさの高さで、絵の縦横比の幅)。
+  const measure = (line) =>
+    pieces(line).reduce((sum, p) => {
+      if (p.text !== undefined) return sum + g.measureText(p.text).width;
+      const picture = iconOf(p.icon, images, names);
+      return sum + (picture ? (size * picture.naturalWidth) / picture.naturalHeight : 0);
+    }, 0);
   const wrap = it.dash === 1 && it.w > 0;
   // 折り返す字 (set_wrap) は幅で行を分け、ほかは入る幅を超えるなら小さくする。
   if (wrap) {
-    lines = lines.flatMap((l) => wrapLine(l, it.w * s, (piece) => g.measureText(piece).width)).slice(0, 32);
+    lines = lines.flatMap((l) => wrapLine(l, it.w * s, measure)).slice(0, 32);
   } else if (it.w > 0) {
-    const widest = Math.max(...lines.map((l) => g.measureText(l).width));
+    const widest = Math.max(...lines.map(measure));
     if (widest > it.w * s) {
       size = cellSize((size * (it.w * s)) / widest, cell, true);
       g.font = `${font.weight} ${size}px ${font.family}`;
@@ -298,18 +323,53 @@ function text(g, it, s, byId, font, grid, cell = 0, lang = 1) {
   const top = (-(lines.length - 1) * size * 1.1) / 2;
   lines.forEach((l, k) => {
     const y = cell ? Math.round(top + k * size * 1.1 + cap / 2) : top + k * size * 1.1 + cap / 2;
-    // 影 (set_shadow): 字をずらして影の色で先に塗る (向きは単位の 1/10)。
-    if (it.shadowX || it.shadowY) {
-      g.fillStyle = rgba(it.shadow, it.alpha);
-      g.fillText(l, (it.shadowX / 10) * s, y + (it.shadowY / 10) * s);
+    const parts = pieces(l);
+    // 絵の無い行は今までどおり textAlign で置き、絵のある行は左から切れごとに置く。
+    if (!parts.some((p) => p.icon !== undefined)) {
+      // 影 (set_shadow): 字をずらして影の色で先に塗る (向きは単位の 1/10)。
+      if (it.shadowX || it.shadowY) {
+        g.fillStyle = rgba(it.shadow, it.alpha);
+        g.fillText(l, (it.shadowX / 10) * s, y + (it.shadowY / 10) * s);
+      }
+      if (it.line > 0) {
+        g.lineWidth = (it.line / 10) * s;
+        g.strokeStyle = rgba(it.stroke, it.alpha * 0.85);
+        g.strokeText(l, 0, y);
+      }
+      g.fillStyle = rgba(it.color, it.alpha);
+      g.fillText(l, 0, y);
+      return;
     }
-    if (it.line > 0) {
-      g.lineWidth = (it.line / 10) * s;
-      g.strokeStyle = rgba(it.stroke, it.alpha * 0.85);
-      g.strokeText(l, 0, y);
+    const width = measure(l);
+    let x = it.align === 0 ? 0 : it.align === 2 ? -width : -width / 2;
+    const middle = top + k * size * 1.1;
+    g.textAlign = "left";
+    for (const p of parts) {
+      if (p.text !== undefined) {
+        if (it.shadowX || it.shadowY) {
+          g.fillStyle = rgba(it.shadow, it.alpha);
+          g.fillText(p.text, x + (it.shadowX / 10) * s, y + (it.shadowY / 10) * s);
+        }
+        if (it.line > 0) {
+          g.lineWidth = (it.line / 10) * s;
+          g.strokeStyle = rgba(it.stroke, it.alpha * 0.85);
+          g.strokeText(p.text, x, y);
+        }
+        g.fillStyle = rgba(it.color, it.alpha);
+        g.fillText(p.text, x, y);
+        x += g.measureText(p.text).width;
+      } else {
+        const picture = iconOf(p.icon, images, names);
+        if (!picture) continue;
+        const w = (size * picture.naturalWidth) / picture.naturalHeight;
+        g.save();
+        g.globalAlpha = it.alpha / 1000;
+        g.imageSmoothingEnabled = !(it.dash === -1 || cell);
+        g.drawImage(picture, x, middle - size / 2, w, size);
+        g.restore();
+        x += w;
+      }
     }
-    g.fillStyle = rgba(it.color, it.alpha);
-    g.fillText(l, 0, y);
   });
 }
 

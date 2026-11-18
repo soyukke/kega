@@ -136,6 +136,8 @@ pub struct Canvas {
     tool_font: usize,
     from_context: usize,
     images: [512]usize,
+    image_names: fn(i64) -> []u8,
+    image_total: i64,
     language: i64,
 }
 pub fn new_canvas(o: &Objc) -> Canvas {
@@ -143,7 +145,7 @@ pub fn new_canvas(o: &Objc) -> Canvas {
     let space = unsafe CGColorSpaceCreateDeviceRGB();
     let font_name = send0(o, cstring(o, c"HiraginoSans-W9"), c"retain");
     let yes = send0(o, send_bool(o, class(c"NSNumber"), c"numberWithBool:", true), c"retain");
-    return Canvas { texture: 0, buffer: 0, context: 0, space: space, width: 0, height: 0, font_name: font_name, base_font: font_name, tool_font: font_name, from_context: yes, images: [512]usize{}, language: first_language() };
+    return Canvas { texture: 0, buffer: 0, context: 0, space: space, width: 0, height: 0, font_name: font_name, base_font: font_name, tool_font: font_name, from_context: yes, images: [512]usize{}, image_names: no_icon_name, image_total: 0, language: first_language() };
 }
 
 fn first_language() -> i64 {
@@ -176,7 +178,13 @@ pub fn canvas_language_font(o: &Objc, canvas: &var Canvas, font: &GameFont) -> v
     canvas.font_name = font_named(o, font);
 }
 
+fn no_icon_name(id: i64) -> []u8 {
+    return "";
+}
+
 pub fn canvas_use_images(o: &Objc, canvas: &var Canvas, assets: &Assets) -> void {
+    canvas.image_names = assets.images;
+    canvas.image_total = math::min<i64>(assets.image_count, max_images());
     let image_name = assets.images;
     for 0..math::min<i64>(assets.image_count, max_images()) |id| {
         let name = image_name(id);
@@ -769,10 +777,7 @@ fn address_of_words(words: []usize) -> usize {
 }
 
 fn line_width(o: &Objc, canvas: &Canvas, name: usize, bytes: []u8, size: f64) -> f64 {
-    let shaped = shape_line(o, canvas, name, bytes, size);
-    // SAFETY: shaped.line came from CTLineCreateWithAttributedString.
-    unsafe CFRelease(shaped.line);
-    return shaped.width;
+    return rich_width(o, canvas, name, bytes, size);
 }
 
 fn wrap_paragraph(o: &Objc, canvas: &Canvas, name: usize, all: []u8, start: i64, end: i64, size: f64, room: f64, starts: &var [32]i64, ends: &var [32]i64, count: i64) -> i64 {
@@ -851,10 +856,7 @@ fn draw_text(o: &Objc, canvas: &Canvas, it: &Overlay, i: i64, s: f64, texts: &Wo
     } else if it.w[i] > 0 {
         var widest = 0.0;
         for 0..lines |k| {
-            let shaped = shape_line(o, canvas, name, all[starts[k]..ends[k]], size);
-            widest = math::max<f64>(widest, shaped.width);
-            // SAFETY: shaped.line came from CTLineCreateWithAttributedString.
-            unsafe CFRelease(shaped.line);
+            widest = math::max<f64>(widest, rich_width(o, canvas, name, all[starts[k]..ends[k]], size));
         }
         let room = cast<f64>(it.w[i]) * s;
         if widest > room {
@@ -877,47 +879,132 @@ fn draw_text(o: &Objc, canvas: &Canvas, it: &Overlay, i: i64, s: f64, texts: &Wo
     unsafe CGContextSetLineJoin(g, 1);
     let top = -cast<f64>(lines - 1) * size * 1.1 / 2.0;
     for 0..lines |k| {
-        let shaped = shape_line(o, canvas, name, all[starts[k]..ends[k]], size);
-        var x = -shaped.width / 2.0;
+        let line = all[starts[k]..ends[k]];
+        let width = rich_width(o, canvas, name, line, size);
+        var x = -width / 2.0;
         if it.align[i] == 0 {
             x = 0.0;
         } else if it.align[i] == 2 {
-            x = -shaped.width;
+            x = -width;
         }
-        var y = top + cast<f64>(k) * size * 1.1 + shaped.cap / 2.0;
-        if cell > 0 {
-            y = math::round<f64>(y);
+        let middle = top + cast<f64>(k) * size * 1.1;
+        let n = mem::len(line);
+        var at = 0;
+        while at < n {
+            let close = icon_end(line, at);
+            if close >= 0 {
+                x = x + draw_icon(canvas, it, i, line[at + 6..close], x, middle, size);
+                at = close + 1;
+            } else {
+                let next = next_icon(line, at);
+                x = x + draw_piece(o, canvas, it, i, s, name, line[at..next], size, x, middle);
+                at = next;
+            }
         }
-        if it.shadow_x[i] != 0 or it.shadow_y[i] != 0 {
-            // SAFETY: g is a valid context (kCGTextFill 0).
-            unsafe CGContextSetTextDrawingMode(g, 0);
-            fill_color(g, it.shadow[i], it.alpha[i]);
-            // SAFETY: as above.
-            unsafe CGContextSetTextPosition(g, x + cast<f64>(it.shadow_x[i]) / 10.0 * s, y + cast<f64>(it.shadow_y[i]) / 10.0 * s);
-            // SAFETY: shaped.line and g are valid.
-            unsafe CTLineDraw(shaped.line, g);
+    }
+}
+
+fn icon_size(canvas: &Canvas, id: i64, size: f64) -> f64 {
+    if id < 0 or id >= max_images() or canvas.images[id] == 0 {
+        return 0.0;
+    }
+    // SAFETY: the image is a valid CGImage.
+    let w = cast<f64>(unsafe CGImageGetWidth(canvas.images[id]));
+    // SAFETY: as above.
+    let h = cast<f64>(unsafe CGImageGetHeight(canvas.images[id]));
+    if h <= 0.0 {
+        return 0.0;
+    }
+    return size * w / h;
+}
+
+fn rich_width(o: &Objc, canvas: &Canvas, name: usize, line: []u8, size: f64) -> f64 {
+    let n = mem::len(line);
+    var total = 0.0;
+    var at = 0;
+    while at < n {
+        let close = icon_end(line, at);
+        if close >= 0 {
+            total = total + icon_size(canvas, icon_named(canvas.image_names, canvas.image_total, line[at + 6..close]), size);
+            at = close + 1;
+        } else {
+            let next = next_icon(line, at);
+            let shaped = shape_line(o, canvas, name, line[at..next], size);
+            total = total + shaped.width;
+            // SAFETY: shaped.line came from CTLineCreateWithAttributedString.
+            unsafe CFRelease(shaped.line);
+            at = next;
         }
-        if it.line[i] > 0 {
-            // SAFETY: g is a valid context (kCGTextStroke 1).
-            unsafe CGContextSetTextDrawingMode(g, 1);
-            // SAFETY: as above.
-            unsafe CGContextSetLineWidth(g, cast<f64>(it.line[i]) / 10.0 * s);
-            stroke_color(g, it.stroke[i], cast<f64>(it.alpha[i]) * 0.85 / 1000.0);
-            // SAFETY: as above.
-            unsafe CGContextSetTextPosition(g, x, y);
-            // SAFETY: shaped.line and g are valid.
-            unsafe CTLineDraw(shaped.line, g);
-        }
+    }
+    return total;
+}
+
+fn draw_icon(canvas: &Canvas, it: &Overlay, i: i64, name: []u8, x: f64, middle: f64, size: f64) -> f64 {
+    let id = icon_named(canvas.image_names, canvas.image_total, name);
+    let w = icon_size(canvas, id, size);
+    if w <= 0.0 {
+        return 0.0;
+    }
+    let g = canvas.context;
+    // SAFETY: g is a valid context; the save is restored below.
+    unsafe CGContextSaveGState(g);
+    // SAFETY: as above.
+    unsafe CGContextTranslateCTM(g, x + w / 2.0, middle);
+    // SAFETY: as above.
+    unsafe CGContextScaleCTM(g, 1.0, -1.0);
+    var quality: i32 = 3;
+    if it.dash[i] == -1 or it.text_cell > 0 {
+        quality = 1;
+    }
+    // SAFETY: as above.
+    unsafe CGContextSetInterpolationQuality(g, quality);
+    // SAFETY: as above.
+    unsafe CGContextSetAlpha(g, cast<f64>(it.alpha[i]) / 1000.0);
+    // SAFETY: g is a valid context and the image a valid CGImage.
+    unsafe CGContextDrawImage(g, CGRect { x: -w / 2.0, y: -size / 2.0, width: w, height: size }, canvas.images[id]);
+    // SAFETY: pairs with the save above.
+    unsafe CGContextRestoreGState(g);
+    return w;
+}
+
+fn draw_piece(o: &Objc, canvas: &Canvas, it: &Overlay, i: i64, s: f64, name: usize, bytes: []u8, size: f64, x: f64, middle: f64) -> f64 {
+    let g = canvas.context;
+    let shaped = shape_line(o, canvas, name, bytes, size);
+    var y = middle + shaped.cap / 2.0;
+    if it.text_cell > 0 {
+        y = math::round<f64>(y);
+    }
+    if it.shadow_x[i] != 0 or it.shadow_y[i] != 0 {
         // SAFETY: g is a valid context (kCGTextFill 0).
         unsafe CGContextSetTextDrawingMode(g, 0);
-        fill_color(g, it.color[i], it.alpha[i]);
+        fill_color(g, it.shadow[i], it.alpha[i]);
+        // SAFETY: as above.
+        unsafe CGContextSetTextPosition(g, x + cast<f64>(it.shadow_x[i]) / 10.0 * s, y + cast<f64>(it.shadow_y[i]) / 10.0 * s);
+        // SAFETY: shaped.line and g are valid.
+        unsafe CTLineDraw(shaped.line, g);
+    }
+    if it.line[i] > 0 {
+        // SAFETY: g is a valid context (kCGTextStroke 1).
+        unsafe CGContextSetTextDrawingMode(g, 1);
+        // SAFETY: as above.
+        unsafe CGContextSetLineWidth(g, cast<f64>(it.line[i]) / 10.0 * s);
+        stroke_color(g, it.stroke[i], cast<f64>(it.alpha[i]) * 0.85 / 1000.0);
         // SAFETY: as above.
         unsafe CGContextSetTextPosition(g, x, y);
         // SAFETY: shaped.line and g are valid.
         unsafe CTLineDraw(shaped.line, g);
-        // SAFETY: shaped.line came from CTLineCreateWithAttributedString.
-        unsafe CFRelease(shaped.line);
     }
+    // SAFETY: g is a valid context (kCGTextFill 0).
+    unsafe CGContextSetTextDrawingMode(g, 0);
+    fill_color(g, it.color[i], it.alpha[i]);
+    // SAFETY: as above.
+    unsafe CGContextSetTextPosition(g, x, y);
+    // SAFETY: shaped.line and g are valid.
+    unsafe CTLineDraw(shaped.line, g);
+    let width = shaped.width;
+    // SAFETY: shaped.line came from CTLineCreateWithAttributedString.
+    unsafe CFRelease(shaped.line);
+    return width;
 }
 
 pub fn canvas_cursor(o: &Objc, canvas: &Canvas, id: i64, hot_x: i64, hot_y: i64, scale: i64, backing: f64) -> usize {
