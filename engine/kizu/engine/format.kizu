@@ -1,0 +1,262 @@
+import std::mem;
+
+pub fn arg_kind_number() -> i32 {
+    return 1;
+}
+
+pub fn arg_kind_text() -> i32 {
+    return 2;
+}
+
+pub fn arg_kind_digits() -> i32 {
+    return 3;
+}
+
+pub fn arg_kind_chunk() -> i32 {
+    return 4;
+}
+
+pub fn max_args() -> i64 {
+    return 4096;
+}
+
+pub struct FormatSpec {
+    pub group: bool,
+    pub width: i64,
+    pub science: i64,
+}
+
+pub fn no_spec() -> FormatSpec {
+    return FormatSpec { group: false, width: 0, science: 0 };
+}
+
+pub fn parse_spec(spec: []u8) -> FormatSpec {
+    var out = no_spec();
+    let n = mem::len(spec);
+    var k = 0;
+    while k < n {
+        let c = spec[k];
+        if c == 44 {
+            out.group = true;
+            k = k + 1;
+        } else if c == 101 {
+            k = k + 1;
+            var digits = 0;
+            while k < n and spec[k] >= 48 and spec[k] <= 57 {
+                digits = digits * 10 + cast<i64>(spec[k] - 48);
+                k = k + 1;
+            }
+            out.science = digits;
+            if digits < 1 {
+                out.science = 3;
+            }
+        } else if c == 48 {
+            k = k + 1;
+            var width = 0;
+            while k < n and spec[k] >= 48 and spec[k] <= 57 {
+                width = width * 10 + cast<i64>(spec[k] - 48);
+                k = k + 1;
+            }
+            out.width = width;
+        } else {
+            k = k + 1;
+        }
+    }
+    return out;
+}
+
+pub fn group_mark(language: i64) -> []u8 {
+    if language == 6 or language == 7 or language == 10 or language == 12 or language == 13 or language == 16 {
+        return ".";
+    }
+    if language == 8 or language == 9 or language == 11 or language == 14 {
+        return " ";
+    }
+    return ",";
+}
+
+pub fn decimal_mark(language: i64) -> []u8 {
+    if (language >= 6 and language <= 14) or language == 16 {
+        return ",";
+    }
+    return ".";
+}
+
+fn put_bytes(out: &var [2048]u8, at: i64, bytes: []u8) -> i64 {
+    var n = at;
+    for 0..mem::len(bytes) |k| {
+        if n < 2048 {
+            out[n] = bytes[k];
+            n = n + 1;
+        }
+    }
+    return n;
+}
+
+fn put_byte(out: &var [2048]u8, at: i64, c: u8) -> i64 {
+    if at < 2048 {
+        out[at] = c;
+        return at + 1;
+    }
+    return at;
+}
+
+pub fn format_plain_digits(digits: []u8, count: i64, negative: bool, decimals: i64, spec: &FormatSpec, language: i64, out: &var [2048]u8, at: i64) -> i64 {
+    var n = at;
+    if negative {
+        n = put_byte(out, n, 45);
+    }
+    if spec.science > 0 and count - decimals > spec.science {
+        let exponent = count - decimals - 1;
+        var kept = [32]u8{};
+        let want = spec.science;
+        for 0..want |k| {
+            kept[k] = digits[k];
+        }
+        var carry = count > want and digits[want] >= 53;
+        var k = want - 1;
+        while carry and k >= 0 {
+            if kept[k] == 57 {
+                kept[k] = 48;
+                k = k - 1;
+            } else {
+                kept[k] = kept[k] + 1;
+                carry = false;
+            }
+        }
+        var shift = 0;
+        if carry {
+            for 0..want |j| {
+                kept[want - j] = kept[want - j - 1];
+            }
+            kept[0] = 49;
+            shift = 1;
+        }
+        var last = want - 1;
+        while last > 0 and kept[last] == 48 {
+            last = last - 1;
+        }
+        n = put_byte(out, n, kept[0]);
+        if last > 0 {
+            n = put_bytes(out, n, decimal_mark(language));
+            for 1..last + 1 |j| {
+                n = put_byte(out, n, kept[j]);
+            }
+        }
+        n = put_byte(out, n, 101);
+        return put_number_plain(out, n, exponent + shift);
+    }
+    let whole = count - decimals;
+    var pad = spec.width - whole;
+    while pad > 0 {
+        n = put_byte(out, n, 48);
+        pad = pad - 1;
+    }
+    for 0..whole |k| {
+        if spec.group and k > 0 and (whole - k) % 3 == 0 {
+            n = put_bytes(out, n, group_mark(language));
+        }
+        n = put_byte(out, n, digits[k]);
+    }
+    if decimals > 0 {
+        n = put_bytes(out, n, decimal_mark(language));
+        for whole..count |k| {
+            n = put_byte(out, n, digits[k]);
+        }
+    }
+    return n;
+}
+
+fn put_number_plain(out: &var [2048]u8, at: i64, value: i64) -> i64 {
+    var digits = [24]u8{};
+    let count = number_digits(value, 0, &var digits);
+    var n = at;
+    if value < 0 {
+        n = put_byte(out, n, 45);
+    }
+    for 0..count |k| {
+        n = put_byte(out, n, digits[k]);
+    }
+    return n;
+}
+
+pub fn number_digits(value: i64, decimals: i64, out: &var [24]u8) -> i64 {
+    var v = value;
+    if v < 0 {
+        v = -v;
+    }
+    var reversed = [24]u8{};
+    var count = 0;
+    while (v > 0 or count <= decimals) and count < 24 {
+        reversed[count] = cast<u8>(48 + v % 10);
+        v = v / 10;
+        count = count + 1;
+    }
+    for 0..count |k| {
+        out[k] = reversed[count - 1 - k];
+    }
+    return count;
+}
+
+pub fn format_number(value: i64, decimals: i64, spec: &FormatSpec, language: i64, out: &var [2048]u8, at: i64) -> i64 {
+    var digits = [24]u8{};
+    let count = number_digits(value, decimals, &var digits);
+    let bytes = digits.as_bytes();
+    return format_plain_digits(bytes, count, value < 0, decimals, spec, language, out, at);
+}
+
+pub fn pool_digits(o: &Overlay, from: i64, count: i64, out: &var [2048]u8) -> i64 {
+    var n = 0;
+    for 0..count |k| {
+        var piece = [6]u8{};
+        var v = o.arg_value[from + k];
+        if v < 0 {
+            v = -v;
+        }
+        for 0..6 |j| {
+            piece[5 - j] = cast<u8>(48 + v % 10);
+            v = v / 10;
+        }
+        for 0..6 |j| {
+            if (n > 0 or piece[j] != 48 or (k == count - 1 and j == 5)) and n < 2048 {
+                out[n] = piece[j];
+                n = n + 1;
+            }
+        }
+    }
+    return n;
+}
+
+pub fn arg_slot(o: &Overlay, i: i64, which: i64) -> i64 {
+    if o.arg_from[i] < 0 {
+        return -1;
+    }
+    var at = cast<i64>(o.arg_from[i]);
+    var k = 0;
+    while k < cast<i64>(o.arg_count[i]) {
+        if k == which {
+            return at;
+        }
+        if o.arg_kind[at] == arg_kind_digits() {
+            at = at + 1 + o.arg_value[at];
+        } else {
+            at = at + 1;
+        }
+        k = k + 1;
+    }
+    return -1;
+}
+
+pub fn format_arg(o: &Overlay, at: i64, spec: &FormatSpec, language: i64, out: &var [2048]u8, n: i64) -> i64 {
+    let kind = o.arg_kind[at];
+    if kind == arg_kind_number() {
+        return format_number(o.arg_value[at], cast<i64>(o.arg_extra[at]), spec, language, out, n);
+    }
+    if kind == arg_kind_digits() {
+        var digits = [2048]u8{};
+        let count = pool_digits(o, at + 1, o.arg_value[at], &var digits);
+        let bytes = digits.as_bytes();
+        return format_plain_digits(bytes, count, o.arg_extra[at] == 1, 0, spec, language, out, n);
+    }
+    return n;
+}

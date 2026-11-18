@@ -56,6 +56,12 @@ pub struct Overlay {
     pub shadow: [1024]u32,
     pub shadow_x: [1024]i32,
     pub shadow_y: [1024]i32,
+    pub arg_from: [1024]i32,
+    pub arg_count: [1024]i32,
+    pub args_used: i64,
+    pub arg_kind: [4096]i32,
+    pub arg_value: [4096]i64,
+    pub arg_extra: [4096]i32,
     pub loose: [1024]bool,
 }
 
@@ -88,6 +94,12 @@ pub fn new_overlay() -> Overlay {
         shadow: [1024]u32{},
         shadow_x: [1024]i32{},
         shadow_y: [1024]i32{},
+        arg_from: [1024]i32{},
+        arg_count: [1024]i32{},
+        args_used: 0,
+        arg_kind: [4096]i32{},
+        arg_value: [4096]i64{},
+        arg_extra: [4096]i32{},
         loose: [1024]bool{},
     };
 }
@@ -140,6 +152,8 @@ fn push(o: &var Overlay, kind: i64, key: i64, x: f64, y: f64, w: f64, h: f64, co
     o.shadow[i] = 0;
     o.shadow_x[i] = 0;
     o.shadow_y[i] = 0;
+    o.arg_from[i] = -1;
+    o.arg_count[i] = 0;
     o.loose[i] = false;
     o.count = i + 1;
     return i;
@@ -245,6 +259,55 @@ pub fn set_shadow(o: &var Overlay, i: i64, dx: f64, dy: f64, color: i64) -> void
     o.shadow[i] = cast<u32>(color);
     o.shadow_x[i] = units(dx * 10.0);
     o.shadow_y[i] = units(dy * 10.0);
+}
+
+fn arg_push(o: &var Overlay, i: i64, kind: i32, value: i64, extra: i32, counted: bool) -> bool {
+    if i < 0 or o.args_used >= max_args() {
+        return false;
+    }
+    if o.arg_from[i] < 0 {
+        o.arg_from[i] = cast<i32>(o.args_used);
+    }
+    o.arg_kind[o.args_used] = kind;
+    o.arg_value[o.args_used] = value;
+    o.arg_extra[o.args_used] = extra;
+    o.args_used = o.args_used + 1;
+    if counted {
+        o.arg_count[i] = o.arg_count[i] + 1;
+    }
+    return true;
+}
+
+pub fn arg_number(o: &var Overlay, i: i64, value: i64) -> void {
+    arg_push(o, i, arg_kind_number(), value, 0, true);
+}
+
+pub fn arg_fixed(o: &var Overlay, i: i64, value: i64, decimals: i64) -> void {
+    arg_push(o, i, arg_kind_number(), value, cast<i32>(math::max<i64>(math::min<i64>(decimals, 15), 0)), true);
+}
+
+pub fn arg_text(o: &var Overlay, i: i64, text_id: i64) -> void {
+    arg_push(o, i, arg_kind_text(), text_id, 0, true);
+}
+
+pub fn arg_digits(o: &var Overlay, i: i64, negative: bool) -> void {
+    var sign: i32 = 0;
+    if negative {
+        sign = 1;
+    }
+    arg_push(o, i, arg_kind_digits(), 0, sign, true);
+}
+
+pub fn arg_chunk(o: &var Overlay, i: i64, chunk: i64) -> void {
+    if i < 0 or o.arg_from[i] < 0 or o.args_used >= max_args() {
+        return;
+    }
+    let head = arg_slot(o, i, cast<i64>(o.arg_count[i]) - 1);
+    if head < 0 or o.arg_kind[head] != arg_kind_digits() or head + 1 + o.arg_value[head] != o.args_used {
+        return;
+    }
+    o.arg_value[head] = o.arg_value[head] + 1;
+    arg_push(o, i, arg_kind_chunk(), chunk % 1000000, 0, false);
 }
 
 pub fn set_args(o: &var Overlay, i: i64, name: i64, a: i64, b: i64, c: i64) -> void {
@@ -356,6 +419,14 @@ pub fn overlay_fingerprint(o: &Overlay) -> i64 {
             hash = mix_overlay(hash, cast<i64>(o.shadow[i]));
             hash = mix_overlay(hash, cast<i64>(o.shadow_x[i]) * 20000 + cast<i64>(o.shadow_y[i]));
         }
+        if o.arg_from[i] >= 0 {
+            hash = mix_overlay(hash, cast<i64>(o.arg_count[i]) + 13);
+        }
+    }
+    for 0..o.args_used |k| {
+        hash = mix_overlay(hash, cast<i64>(o.arg_kind[k]));
+        hash = mix_overlay(hash, o.arg_value[k] % 1000000007);
+        hash = mix_overlay(hash, cast<i64>(o.arg_extra[k]));
     }
     return hash;
 }

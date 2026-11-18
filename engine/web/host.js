@@ -153,6 +153,17 @@ export async function start(config) {
     set_grid(host, dots) {
       grid = dots;
     },
+    draw_arg(host, kind, high, low, negative, extra) {
+      // 埋める値 (kizu の arg_number・arg_text・arg_digits・arg_chunk)。直前に積んだ字に付ける。値は 2^26 ずつに分けて来る (2^53 未満)。
+      const value = (negative ? -1 : 1) * (high * 67108864 + low);
+      const it = overlay[overlay.length - 1];
+      if (!it) return;
+      it.args ??= [];
+      if (kind === 4) {
+        const head = it.args[it.args.length - 1];
+        if (head?.kind === 3) head.chunks.push(value);
+      } else it.args.push({ kind, value, extra, chunks: [] });
+    },
     use_text_cell(host, pixels) {
       textCell = pixels;
     },
@@ -311,7 +322,7 @@ export async function start(config) {
     }
     return `url(${cursorUrls.get(key)}) ${picture.x * picture.scale} ${picture.y * picture.scale}, ${cursor === 1 ? "pointer" : "default"}`;
   }
-  const overlayStyle = () => ({ font, grid: grid > 0 ? layer.height / grid : 0, textCell, images });
+  const overlayStyle = () => ({ font, grid: grid > 0 ? layer.height / grid : 0, textCell, images, lang: LANGUAGE[lang] });
   const app = exports.app_new(0);
   const send = (kind, a = 0, b = 0, c = 0) => exports.app_event(app, kind, a, b, c);
   // 舞台の縦横比 (高さ 1000 とした幅)。舞台の大きさが変わるたびに送る (ゲームの CSS が 16:9 に固定していれば、いつも ASPECT)。
@@ -460,7 +471,7 @@ export async function start(config) {
   function shareText() {
     share = [];
     exports.app_share(app);
-    return share.map((line) => fillText(table.byId, line) + (line.newline ? "\n" : "")).join("");
+    return share.map((line) => fillText(table.byId, line, LANGUAGE[lang]) + (line.newline ? "\n" : "")).join("");
   }
 
   // 1 フレームの保存はまとめて 1 度に書く (途中で閉じても、そのフレームの分が半分だけ残ることは無い)。

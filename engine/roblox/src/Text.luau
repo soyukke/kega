@@ -113,15 +113,169 @@ function Text.load(logic: any, lang: string, overrides: Overrides?): (ById, Tabl
 	return byId, byKey
 end
 
--- 文言の番号 text を、name (別の文言の番号) と a b c で埋める。
-function Text.fill(byId: ById, text: number, name: number, a: number, b: number, c: number): string
-	local args = { a, b, c }
-	local out = string.gsub(byId[text] or "", "{name}", function()
-		return byId[name] or ""
+-- 数の書き方 (kizu の format.kizu と Web の overlay.js と同じ)。spec は「,」(3 桁区切り)・「0N」(0 埋め)・「eN」(短い表記)。
+local GROUP_DOT = { [6] = true, [7] = true, [10] = true, [12] = true, [13] = true, [16] = true }
+local GROUP_SPACE = { [8] = true, [9] = true, [11] = true, [14] = true }
+
+local function groupMark(lang: number): string
+	return if GROUP_DOT[lang] then "." elseif GROUP_SPACE[lang] then "\u{a0}" else ","
+end
+
+local function decimalMark(lang: number): string
+	return if (lang >= 6 and lang <= 14) or lang == 16 then "," else "."
+end
+
+function Text.parseSpec(spec: string?): { group: boolean, width: number, science: number }
+	local out = { group = false, width = 0, science = 0 }
+	local s = spec or ""
+	local k = 1
+	while k <= #s do
+		local c = string.sub(s, k, k)
+		if c == "," then
+			out.group = true
+			k += 1
+		elseif c == "e" or c == "0" then
+			local j = k + 1
+			while j <= #s and string.match(string.sub(s, j, j), "%d") do
+				j += 1
+			end
+			local value = tonumber(string.sub(s, k + 1, j - 1)) or 0
+			if c == "e" then
+				out.science = if value < 1 then 3 else value
+			else
+				out.width = value
+			end
+			k = j
+		else
+			k += 1
+		end
+	end
+	return out
+end
+
+function Text.formatDigits(digits: string, negative: boolean, decimals: number, spec, lang: number): string
+	local out = if negative then "-" else ""
+	local count = #digits
+	if spec.science > 0 and count - decimals > spec.science then
+		local want = spec.science
+		local exponent = count - decimals - 1
+		local kept = {}
+		for k = 1, want do
+			kept[k] = tonumber(string.sub(digits, k, k)) :: number
+		end
+		local carry = count > want and (tonumber(string.sub(digits, want + 1, want + 1)) :: number) >= 5
+		local k = want
+		while carry and k >= 1 do
+			if kept[k] == 9 then
+				kept[k] = 0
+				k -= 1
+			else
+				kept[k] += 1
+				carry = false
+			end
+		end
+		local shift = 0
+		if carry then
+			table.insert(kept, 1, 1)
+			kept[want + 1] = nil
+			shift = 1
+		end
+		local last = want
+		while last > 1 and kept[last] == 0 do
+			last -= 1
+		end
+		out ..= tostring(kept[1])
+		if last > 1 then
+			out ..= decimalMark(lang)
+			for j = 2, last do
+				out ..= tostring(kept[j])
+			end
+		end
+		return out .. "e" .. tostring(exponent + shift)
+	end
+	local whole = count - decimals
+	out ..= string.rep("0", math.max(spec.width - whole, 0))
+	for k = 1, whole do
+		if spec.group and k > 1 and (whole - k + 1) % 3 == 0 then
+			out ..= groupMark(lang)
+		end
+		out ..= string.sub(digits, k, k)
+	end
+	if decimals > 0 then
+		out ..= decimalMark(lang) .. string.sub(digits, whole + 1)
+	end
+	return out
+end
+
+function Text.formatNumber(value: number, decimals: number, spec, lang: number): string
+	local digits = string.format("%d", math.abs(value))
+	if #digits < decimals + 1 then
+		digits = string.rep("0", decimals + 1 - #digits) .. digits
+	end
+	return Text.formatDigits(digits, value < 0, decimals, spec, lang)
+end
+
+-- 文言の番号 text を埋める。{name} は別の文言 (name)、{0}..{4} は埋める値 (args があればそれ、無ければ {0}..{2} が a b c)。
+-- args は { kind, value, extra, chunks } の列 (kizu の arg_number・arg_text・arg_digits)。lang は言語の番号。
+function Text.fill(byId: ById, text: number, name: number, a: number, b: number, c: number, args: { any }?, lang: number?): string
+	local plain = { a, b, c }
+	local language = lang or 1
+	local template = byId[text] or ""
+	local out = string.gsub(template, "{(%w+):?([^}]*)}", function(key, spec)
+		if key == "name" then
+			return byId[name] or ""
+		end
+		local which = tonumber(key)
+		if not which or which > 4 or #key ~= 1 then
+			return nil
+		end
+		local parsed = Text.parseSpec(spec)
+		if args then
+			local arg = args[which + 1]
+			if not arg then
+				return nil
+			end
+			if arg.kind == 2 then
+				return byId[arg.value] or ""
+			end
+			if arg.kind == 3 then
+				local digits = ""
+				for k, chunk in arg.chunks do
+					digits ..= if k == 1 then string.format("%d", chunk) else string.format("%06d", chunk)
+				end
+				digits = string.gsub(digits, "^0+(%d)", "%1")
+				return Text.formatDigits(if digits == "" then "0" else digits, arg.extra == 1, 0, parsed, language)
+			end
+			return Text.formatNumber(arg.value, arg.extra, parsed, language)
+		end
+		if which > 2 then
+			return nil
+		end
+		return Text.formatNumber(plain[which + 1], 0, parsed, language)
 	end)
-	out = string.gsub(out, "{([0-2])}", function(k)
-		return tostring(args[tonumber(k) :: number + 1])
-	end)
+	return out
+end
+
+-- overlay の i 番目 (1 から) の字の埋める値を、kizu の arg の並び (0 から) から集める (無ければ nil)。
+function Text.args(o: any, i: number): { any }?
+	local from = o.arg_from[i]
+	if from == nil or from < 0 then
+		return nil
+	end
+	local out = {}
+	local at = from + 1
+	for _ = 1, o.arg_count[i] do
+		local kind = o.arg_kind[at]
+		local arg = { kind = kind, value = o.arg_value[at], extra = o.arg_extra[at], chunks = {} }
+		at += 1
+		if kind == 3 then
+			for _ = 1, arg.value do
+				table.insert(arg.chunks, o.arg_value[at])
+				at += 1
+			end
+		end
+		table.insert(out, arg)
+	end
 	return out
 end
 

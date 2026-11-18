@@ -222,6 +222,7 @@ function Host.run(logic: any, options: { [string]: any })
 		send(EVENT.pointerMove, units(UserInputService:GetMouseLocation()))
 		send(EVENT.button, id)
 	end, options.font)
+	host.overlay.lang = Text.number(lang)
 	-- Roblox は細かい飾り (線や小さな粒) を半分にする (GUI と Part の書き換えが重い)。共有と画像はまだ無い。
 	send(EVENT.detail, 1)
 	send(EVENT.feature, 0)
@@ -238,6 +239,7 @@ function Host.run(logic: any, options: { [string]: any })
 			byId, byKey = Text.load(logic, lang, options.texts)
 			host.texts = byKey
 			host.overlay.byId = byId
+			host.overlay.lang = Text.number(lang)
 		end
 		send(EVENT.language, Text.number(lang))
 	end

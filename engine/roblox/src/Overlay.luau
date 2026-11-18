@@ -217,7 +217,7 @@ local ALIGN = { [0] = Enum.TextXAlignment.Left, Enum.TextXAlignment.Center, Enum
 
 local function text(self, item, o, i: number, s: number, width: number, step: number)
 	local last, parts, cache, object = item.last, item.parts, item.cache, item.object
-	local value = Text.fill(self.byId, o.text[i], o.name[i], o.a[i], o.b[i], o.c[i])
+	local value = Text.fill(self.byId, o.text[i], o.name[i], o.a[i], o.b[i], o.c[i], Text.args(o, i), self.lang)
 	local _, breaks = string.gsub(value, "\n", "")
 	local wrap = o.dash[i] == 1
 	local lines = breaks + 1 + (if wrap then 1 else 0)
