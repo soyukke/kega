@@ -94,6 +94,7 @@ host からロジックへの入力。host は毎フレーム、起きた入力�
 - `event_pad_axis`: スティックの軸が変わった (a は軸: `pad_left_x`・`pad_left_y`・`pad_right_x`・`pad_right_y`、b は -1000..1000 で右と下が +、c はパッドの番号)。中心の 200 (半径) は 0、値は 50 ずつに丸める (変わった時だけ渡すので、細かい揺れで event が溢れない)。
 - `event_language`: 今の言語の番号 (`languages.kizu`。`language_ja` 1・`language_en` 2・`language_zh_cn` 3・`language_zh_tw` 4・`language_ko` 5・`language_de` 6・`language_es` 7・`language_fr` 8・`language_pl` 9・`language_pt_br` 10・`language_ru` 11・`language_it` 12・`language_tr` 13・`language_uk` 14・`language_th` 15・`language_vi` 16)。host は始めた時と、知らせ `note_language` で替えた後に送る (Mac・Windows は `mac_use_texts`・`win_use_texts` (か `*_use_languages`) を呼んだ時だけ。Roblox も送る)。設定の画面で今の言語を見せるのに使う。
 - `event_fullscreen`: 全画面か (a = 1 全画面・0 ウィンドウ)。host は始めた時と、変わった時 (知らせ `note_fullscreen` でも、プレイヤーが OS の操作で替えても) に送る。設定の画面で今の形を見せるのに使う。
+- `event_window_size`: ウィンドウの中の大きさ (a 幅・b 高さ。OS の論理の大きさ: Mac は point、Windows は 96 dpi の画素)。Mac・Windows は始めた時と、変わった時 (知らせ `note_window_size` でも、プレイヤーが端を引いても、全画面でも) に送る。
 - `event_pad_connect`: パッドをつないだ・外した (a はパッドの番号、b は 1 つないだ・0 外した、c は種類: `pad_kind_xbox`・`pad_kind_playstation`・`pad_kind_nintendo`・`pad_kind_unknown`。ボタンの案内の画像を選ぶため)。外れる時は、押していたボタンの up と 0 に戻った軸を先に渡す。
 - `event_is_pad`: パッドの event か (画面の案内を最後に触った入力 (キーかパッドか) に合わせる時に使う)。
 - `pad_a` ほか: ボタンの番号は Web の Gamepad API の standard mapping と同じ (位置で決まる: 0 は下の面のボタン (Xbox の A・PlayStation の ×・Nintendo の B)、1 右、2 左、3 上、4/5 肩、6/7 トリガー (半分より押したら押した)、8 select、9 start、10/11 スティックの押し込み、12..15 十字キーの上下左右、16 home)。
@@ -178,7 +179,7 @@ sRGB のまま混ぜるため。
 - `open_mac`: ウィンドウを開いて描く用意をする。描けなければ gpu.failed。texts は文言の番号から文 (プレイヤーの言語。mac_japanese で選ぶ)。
 - `open_mac_studio`: 開発ウィンドウ (studio.kizu): 舞台の周りにツールパネルを置く。mac_begin_studio と mac_draw_studio で回す。
 - MTLPixelFormatBGRA8Unorm
-- `mac_features`: この host でできること (`feature_capture`・`feature_quit`、メッシュを読めたら `feature_mesh`)。最初の `mac_begin` で `event_feature` としてゲームに送る (Windows の `win_features` も同じ)。
+- `mac_features`: この host でできること (`feature_capture`・`feature_quit`・`feature_window_size` (開発ウィンドウでは無い)、メッシュを読めたら `feature_mesh`)。最初の `mac_begin` で `event_feature` としてゲームに送る (Windows の `win_features` も同じ)。
 - `mac_japanese`: プレイヤーの言語が日本語か (システムの言語の一番目。環境変数 `KEGA_LANG` が `ja`・`en` ならそれ。headless の shot・layout・play の言語を決めるのに使う。Windows の `win_japanese` も同じ)。
 - `mac_bundled`: .app の中から起動されたか (./kega build <ゲーム> mac で作った物)。ゲームの main はこの時だけウィンドウを開く。
 - `mac_aspect`: 舞台の幅 (高さ 1000 とした単位)。始めに event_aspect で App に渡す。
@@ -340,6 +341,7 @@ arm64 (AAPCS64) では、double 2〜4 個の構造体 (NSPoint・NSSize・NSRect
 - `note_image`: 今の画面を画像にして保存する。
 - `note_fullscreen`: 全画面にする (a = 1) / ウィンドウに戻す (a = 0)。Mac は NSWindow の全画面 (`toggleFullScreen:`。動きの途中で届いた次の頼みは、終わるまで待たずに捨てる)、Windows は枠の無いウィンドウを今の画面いっぱいに広げ、戻す時は前の場所と大きさに戻す。Web はブラウザの全画面 (ブラウザが操作の中でしか許さない時は何も起きない)。Roblox と開発ウィンドウは対象外。何も頼まなければ今までどおりウィンドウで開く。
 - `note_quit`: ゲームを終える。Mac・Windows は次の `mac_running`・`win_running` で false を返す (開発ウィンドウでは無視する)。Web と Roblox は何もしないので、ゲームは `feature_quit` が来た時だけ終了の項目を出す。
+- `note_window_size`: ウィンドウの中の大きさを替える (a 幅・b 高さ。`event_window_size` と同じ単位。480×270 より小さい物と、全画面の間は無視する)。Mac は `setContentSize:` して画面のまん中へ、Windows は枠を足した大きさで `SetWindowPos` (左上はそのまま)。Web と Roblox は何もしないので、ゲームは `feature_window_size` が来た時だけ項目を出す (hello の設定の「ウィンドウ」が見本)。
 - `note_language`: 言語を替える (a は言語の番号。表の無い言語や 0 なら OS の言語に戻す)。host は文言の表・言語ごとの書体・言語ごとの画像 (images/<言語コード>) をその言語で引き、`event_language` を送る (Mac・Windows・Roblox は次のフレームから、Web は表と書体と画像を読み終えてから)。Mac・Windows は `mac_use_texts`・`win_use_texts` (2 言語の焼いた表だけなら `mac_use_languages(&var mac, 日本語の表, 英語の表)`) を呼んだ時だけ替える (呼ばなければ今までどおり OS の言語のまま)。
 - 文言の表 (`languages.kizu` の `GameTexts` と、Mac・Windows の `mac_words.kizu` の `Words`): 焼いた表は `GameTexts` の `key`・`ja`・`en` (番号 → 文)、3 つ目からの言語は `web/texts/<言語コード>.txt` (UTF-8 の「key=文」の行。# の行と空の行は飛ばし、文の中の `\n` は改行、`\\` は \)。host が言語を選ぶ順は、頼まれた言語 → OS の言語 → 英語 → 表のある最初の言語 (表があるのは、ファイルがある言語と、焼いた日本語・英語に空でない文がある言語)。文を引く順は、その言語のファイル → (日本語なら) 焼いた日本語 → 英語のファイル → 焼いた英語 → 焼いた日本語 (どの host も同じ。Web は `text.js`、Roblox は `Text.luau`)。Mac・Windows は今の言語と英語のファイルだけを `malloc` に読んで持ち (`Words`。描く時は 2048 byte の buffer に写す)、言語を替えると読み直す。build は texts/ を .app・exe (pack)・headless の素材の根に写し、Web は engine/texts.txt に一覧を書いて、今の言語と英語のファイルを始める前に、ほかは替える時に読む。Roblox は build (`kizu2luau.py --texts`) がゲームのモジュールの `text_files` に表を入れる。verify の assets の段はファイルの名前 (言語コード) と行の形を確かめる。言語ごとの書体は `GameTexts.font(言語)` (`same_font` ならゲームの `GameFont`。Mac は CoreText に登録し直し、Windows は GDI+ の private font、Web は FontFace で、その言語の表の字を先に読む。Roblox はまだ)。起動時の言語をプレイヤーが選んだ物にするには、ゲームが選んだ言語を `note_save` で残し、`event_load` で受けた時に `note_language` を出す。headless の shot・layout は今までどおり `KEGA_LANG` で言語を決める。
 
