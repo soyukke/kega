@@ -31,7 +31,7 @@ local Save = require(script.Parent.Save)
 
 local MM = Units.MM
 -- engine/kizu/engine の入力と知らせ。
-local EVENT = { key = 1, button = 2, pointerMove = 3, pointerDown = 4, load = 6, aspect = 8, detail = 9, feature = 10, padDown = 16, padUp = 17, padAxis = 18, padConnect = 19, language = 20 }
+local EVENT = { key = 1, button = 2, pointerMove = 3, pointerDown = 4, load = 6, pointerUp = 13, aspect = 8, detail = 9, feature = 10, padDown = 16, padUp = 17, padAxis = 18, padConnect = 19, language = 20 }
 local NOTE_SAVE = 1001
 local NOTE_LANGUAGE = 1005
 
@@ -212,7 +212,14 @@ function Host.run(logic: any, options: { [string]: any })
 		audio = Audio.new(sounds, songs),
 		send = send,
 	}
+	-- 画面の座標 (画面の高さを 1000 とした単位)。point は viewport の px。
+	local function units(point: Vector2): (number, number)
+		local height = camera.ViewportSize.Y
+		return math.floor(point.X / height * 1000 + 0.5), math.floor(point.Y / height * 1000 + 0.5)
+	end
+	-- ボタンを押した時も、ほかの host と同じく pointer_move を先に送る。
 	host.overlay = Overlay.new(gui, byId, function(id: number)
+		send(EVENT.pointerMove, units(UserInputService:GetMouseLocation()))
 		send(EVENT.button, id)
 	end, options.font)
 	-- Roblox は細かい飾り (線や小さな粒) を半分にする (GUI と Part の書き換えが重い)。共有と画像はまだ無い。
@@ -235,12 +242,6 @@ function Host.run(logic: any, options: { [string]: any })
 		send(EVENT.language, Text.number(lang))
 	end
 
-	-- 画面の座標 (画面の高さを 1000 とした単位)。point は viewport の px。
-	local function units(point: Vector2): (number, number)
-		local height = camera.ViewportSize.Y
-		return math.floor(point.X / height * 1000 + 0.5), math.floor(point.Y / height * 1000 + 0.5)
-	end
-
 	UserInputService.InputBegan:Connect(function(input, processed)
 		if processed then
 			return
@@ -258,6 +259,22 @@ function Host.run(logic: any, options: { [string]: any })
 			if code then
 				send(EVENT.key, code, if shift then 1 else 0)
 			end
+		end
+	end)
+	-- 離した合図と、押している間の動きは、GUI の上でも送る (ボタンの上で離しても、ドラッグの終わりが届くように)。
+	UserInputService.InputEnded:Connect(function(input)
+		local kind = input.UserInputType
+		if kind == Enum.UserInputType.MouseButton1 or kind == Enum.UserInputType.Touch then
+			local inset = GuiService:GetGuiInset()
+			local x, y = units(Vector2.new(input.Position.X, input.Position.Y) + inset)
+			send(EVENT.pointerUp, x, y, 0)
+		end
+	end)
+	UserInputService.InputChanged:Connect(function(input)
+		local kind = input.UserInputType
+		if kind == Enum.UserInputType.MouseMovement or kind == Enum.UserInputType.Touch then
+			local inset = GuiService:GetGuiInset()
+			send(EVENT.pointerMove, units(Vector2.new(input.Position.X, input.Position.Y) + inset))
 		end
 	end)
 
