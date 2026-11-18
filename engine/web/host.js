@@ -322,7 +322,7 @@ export async function start(config) {
     }
     return `url(${cursorUrls.get(key)}) ${picture.x * picture.scale} ${picture.y * picture.scale}, ${cursor === 1 ? "pointer" : "default"}`;
   }
-  const overlayStyle = () => ({ font, grid: grid > 0 ? layer.height / grid : 0, textCell, images, lang: LANGUAGE[lang] });
+  const overlayStyle = () => ({ font, grid: grid > 0 ? layer.height / grid : 0, textCell, images, imageNames: names.images, lang: LANGUAGE[lang] });
   const app = exports.app_new(0);
   const send = (kind, a = 0, b = 0, c = 0) => exports.app_event(app, kind, a, b, c);
   // 舞台の縦横比 (高さ 1000 とした幅)。舞台の大きさが変わるたびに送る (ゲームの CSS が 16:9 に固定していれば、いつも ASPECT)。
