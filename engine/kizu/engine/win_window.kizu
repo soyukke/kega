@@ -344,6 +344,31 @@ fn win_middle(w: &WinWindow) -> WinPoint {
     return at;
 }
 
+pub fn win_logical_size(w: &WinWindow) -> i64 {
+    // SAFETY: plain call.
+    let dpi = cast<f64>(unsafe GetDpiForSystem());
+    let width = cast<i64>(w.width * 96.0 / dpi + 0.5);
+    let height = cast<i64>(w.height * 96.0 / dpi + 0.5);
+    return width * 100000 + height;
+}
+
+pub fn win_resize(w: &var WinWindow, width: i64, height: i64) -> void {
+    if w.fullscreen or w.hwnd == 0 or width < 480 or height < 270 or width > 16384 or height > 16384 {
+        return;
+    }
+    // SAFETY: plain call.
+    let dpi = unsafe GetDpiForSystem();
+    var rect = WinRect { left: 0, top: 0, right: cast<i32>(width * cast<i64>(dpi) / 96), bottom: cast<i32>(height * cast<i64>(dpi) / 96) };
+    // SAFETY: rect is a RECT; the style is the one the window was made with.
+    unsafe AdjustWindowRectExForDpi(&var rect, 13565952, 0, 0, dpi);
+    var now = WinRect { left: 0, top: 0, right: 0, bottom: 0 };
+    // SAFETY: now is a RECT.
+    unsafe GetWindowRect(w.hwnd, &var now);
+    // SAFETY: plain call; SWP_NOZORDER | SWP_NOACTIVATE.
+    unsafe SetWindowPos(w.hwnd, 0, now.left, now.top, rect.right - rect.left, rect.bottom - rect.top, 20);
+    win_measure(w);
+}
+
 pub fn win_fullscreen(w: &var WinWindow, on: bool) -> void {
     if on == w.fullscreen or w.hwnd == 0 {
         return;

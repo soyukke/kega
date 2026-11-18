@@ -21,6 +21,7 @@ pub struct Win {
     fullscreen_told: i64,
     features_told: bool,
     quitting: bool,
+    size_told: i64,
 }
 
 fn win_hardware() -> u32 {
@@ -60,7 +61,7 @@ pub fn open_win(title: []u8, texts: fn(i64) -> []u8) -> Win {
         }
     }
     let gpu = win_open_gpu(device.value, context.value);
-    return Win { window: window, gpu: gpu, events: new_events(), canvas: new_win_canvas(), words: fixed_words(texts), audio: new_win_audio(), swap: swap.value, target: 0, swap_width: 0, swap_height: 0, last: win_now(), pads: new_win_pads(), saves: new_saves(), assets: no_assets(), languages: false, language_told: true, fullscreen_told: -1, features_told: false, quitting: false };
+    return Win { window: window, gpu: gpu, events: new_events(), canvas: new_win_canvas(), words: fixed_words(texts), audio: new_win_audio(), swap: swap.value, target: 0, swap_width: 0, swap_height: 0, last: win_now(), pads: new_win_pads(), saves: new_saves(), assets: no_assets(), languages: false, language_told: true, fullscreen_told: -1, features_told: false, quitting: false, size_told: -1 };
 }
 
 pub fn win_running(win: &Win) -> bool {
@@ -94,6 +95,11 @@ pub fn win_begin(win: &var Win, shown: &Frame) -> i64 {
     }
     win_poll_pads(&var win.pads, &var win.events);
     saves_events(&var win.saves, &var win.events);
+    let size = win_logical_size(&win.window);
+    if size != win.size_told {
+        win.size_told = size;
+        push_event(&var win.events, event_window_size(), size / 100000, size % 100000, 0);
+    }
     var full = 0;
     if win.window.fullscreen {
         full = 1;
@@ -177,6 +183,9 @@ pub fn win_draw(win: &var Win, frame: &Frame) -> void {
         if frame.notes.kind[k] == note_quit() {
             win.quitting = true;
         }
+        if frame.notes.kind[k] == note_window_size() {
+            win_resize(&var win.window, frame.notes.a[k], frame.notes.b[k]);
+        }
         if frame.notes.kind[k] == note_capture() {
             win_capture(&var win.window, frame.notes.a[k] == 1);
         }
@@ -205,7 +214,7 @@ pub fn win_use_look(win: &var Win, look: &Look) -> void {
 }
 
 pub fn win_features(win: &Win) -> i64 {
-    var features = feature_capture() + feature_quit();
+    var features = feature_capture() + feature_quit() + feature_window_size();
     if win.gpu.meshes.loaded > 0 {
         features = features + feature_mesh();
     }

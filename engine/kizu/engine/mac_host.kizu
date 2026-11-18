@@ -25,6 +25,7 @@ pub struct Mac {
     fullscreen_wait: i64,
     features_told: bool,
     quitting: bool,
+    size_told: i64,
 }
 
 pub fn open_mac(title: []u8, texts: fn(i64) -> []u8) -> Mac {
@@ -44,7 +45,7 @@ fn open_mac_with(title: []u8, texts: fn(i64) -> []u8, studio: bool) -> Mac {
     send1(&o, layer, c"setPixelFormat:", 80);
     send1(&o, window.view, c"setLayer:", layer);
     let canvas = new_canvas(&o);
-    return Mac { o: o, window: window, gpu: gpu, events: new_events(), canvas: canvas, words: fixed_words(texts), audio: new_mac_audio(), layer: layer, last: now(), pool: 0, pads: new_mac_pads(), saves: new_saves(), assets: no_assets(), languages: false, language_told: true, fullscreen_told: -1, fullscreen_asked: -1, fullscreen_wait: 0, features_told: false, quitting: false };
+    return Mac { o: o, window: window, gpu: gpu, events: new_events(), canvas: canvas, words: fixed_words(texts), audio: new_mac_audio(), layer: layer, last: now(), pool: 0, pads: new_mac_pads(), saves: new_saves(), assets: no_assets(), languages: false, language_told: true, fullscreen_told: -1, fullscreen_asked: -1, fullscreen_wait: 0, features_told: false, quitting: false, size_told: -1 };
 }
 
 pub fn mac_use_look(mac: &var Mac, look: &Look) -> void {
@@ -122,6 +123,9 @@ pub fn mac_running(mac: &Mac) -> bool {
 
 pub fn mac_features(mac: &Mac) -> i64 {
     var features = feature_capture() + feature_quit();
+    if !mac.window.studio {
+        features = features + feature_window_size();
+    }
     if mac.gpu.meshes.loaded > 0 {
         features = features + feature_mesh();
     }
@@ -172,6 +176,12 @@ fn begin_with(mac: &var Mac, shown: &Frame, top: &Overlay, with_top: bool) -> i6
     }
     mac_poll_pads(&mac.o, &var mac.pads, &var mac.events);
     saves_events(&var mac.saves, &var mac.events);
+    let width = cast<i64>(mac.window.width + 0.5);
+    let height = cast<i64>(mac.window.height + 0.5);
+    if width * 100000 + height != mac.size_told {
+        mac.size_told = width * 100000 + height;
+        push_event(&var mac.events, event_window_size(), width, height, 0);
+    }
     var full = 0;
     if window_fullscreen(&mac.o, &mac.window) {
         full = 1;
@@ -261,6 +271,9 @@ fn present(mac: &var Mac, frame: &Frame, top: &Overlay, raw: &ViewerText, studio
         }
         if frame.notes.kind[k] == note_quit() and !mac.window.studio {
             mac.quitting = true;
+        }
+        if frame.notes.kind[k] == note_window_size() and !mac.window.studio and !window_fullscreen(&mac.o, &mac.window) {
+            window_resize(&mac.o, &var mac.window, frame.notes.a[k], frame.notes.b[k]);
         }
         if frame.notes.kind[k] == note_capture() {
             capture_pointer(&mac.o, &var mac.window, frame.notes.a[k] == 1);
