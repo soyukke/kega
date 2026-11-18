@@ -225,6 +225,26 @@ for (const problem of checkHashRate()) fail(problem);
   rmSync(dir, { recursive: true, force: true });
 }
 
+// Windows の Raw Input のパッド: 機種ごとのレポートが標準の並びのボタンと軸になる。
+{
+  const fill = (length, values) => Array.from({ length }, (_, k) => values[k] ?? 0);
+  const center = [128, 128, 128, 128];
+  const cases = [
+    ["DualSense USB", 1356, 3302, fill(64, [1, 255, 0, ...center.slice(2), 0, 0, 0, 0x20, 1, 1]), "true 69649 1000 -1000 0 0"],
+    ["DualSense Bluetooth", 1356, 3302, fill(78, [49, 0, ...center, 0, 0, 0, 0x48, 2]), "true 34 0 0 0 0"],
+    ["DualSense simple", 1356, 3302, fill(10, [1, ...center, 0x88]), "true 8 0 0 0 0"],
+    ["DualShock 4 USB", 1356, 1476, fill(64, [1, ...center, 0x18, 0x20]), "true 516 0 0 0 0"],
+    ["DualShock 4 Bluetooth", 1356, 1476, fill(78, [17, 0, 0, ...center, 0x28, 0x10]), "true 257 0 0 0 0"],
+    ["Switch Pro", 1406, 8201, fill(12, [63, 2, 2, 8, 0, 128, 0, 128, 0, 128, 0, 128]), "true 514 0 0 0 0"],
+    ["Switch 2 Pro at rest (captured)", 1406, 8297, fill(64, [5, 253, 117, 9, 0, 0, 0, 0, 0, 0, 0, 175, 23, 135, 0, 105, 130]), "true 0 -54 -75 170 -25"],
+    ["other report", 1356, 3302, fill(64, [9]), "false 0 0 0 0 0"],
+  ];
+  for (const [name, vendor, product, bytes, expect] of cases) {
+    const got = execFileSync(headless, ["pad-report", `${vendor},${product},${bytes.length}`, bytes.join(",")], { encoding: "utf8" }).trim().split("\n").join(" ");
+    if (got !== expect) fail(`pad report ${name}: ${got} (expect ${expect})`);
+  }
+}
+
 // パニックの内容と直前のフレームが crash.log に残り、次に起動しても前の記録は crash-previous.log に残る。
 {
   const dir = mkdtempSync(join(tmpdir(), "kega-crash-"));

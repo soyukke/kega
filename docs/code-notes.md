@@ -375,6 +375,8 @@ arm64 (AAPCS64) では、double 2〜4 個の構造体 (NSPoint・NSSize・NSRect
 
 ## engine/kizu/engine/win_pads.kizu
 
+- Raw Input (`win_pads.kizu`): XInput に出ないパッドは `WM_INPUT` の HID レポートを `pad_read_report` (`pads.kizu`) で標準の並びに直す。読める機種は DualSense・DualShock 4 (USB と Bluetooth)・Switch の Pro コントローラー (Bluetooth)・Switch 2 の Pro コントローラー (USB)。XInput のパッドが 1 つでもあれば Raw Input の分は使わない (Steam Input は同じパッドを両方に見せるので、2 重に入る)。
+
 - XInput (`xinput1_4.dll`。Windows 8 から入っている。無ければ `xinput9_1_0.dll`) の `XInputGetState` で 4 つの番号を毎フレーム読む。つながっていない番号は呼ぶのが遅いので、外れた後は 60 フレームに 1 回だけ読む。種類はいつも `pad_kind_xbox` (XInput は種類を返さない。Steam Input が PlayStation などのパッドを XInput に変えて渡す時も同じ)。トリガーは 30/255 より押したら押した。
 
 ## engine/kizu/engine/overlay.kizu

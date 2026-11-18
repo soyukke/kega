@@ -183,6 +183,7 @@ pub fn win_address_u32(view: []u32) -> usize {
 
 pub struct WinWindow {
     pub hwnd: usize,
+    raw_pads: WinRawPads,
     pub width: f64,
     pub height: f64,
     pub stage_x: f64,
@@ -241,7 +242,8 @@ pub fn open_win_window(title: []u8) -> WinWindow {
     unsafe ImmAssociateContextEx(hwnd, 0, 0);
     // SAFETY: as above.
     unsafe ShowWindow(hwnd, 5);
-    var w = WinWindow { hwnd: hwnd, width: 1280.0, height: 720.0, stage_x: 0.0, stage_y: 0.0, stage_w: 1280.0, stage_h: 720.0, quit: hwnd == 0, captured: false, told: false, look_x: 0.0, look_y: 0.0, fullscreen: false, saved: WinRect { left: 0, top: 0, right: 0, bottom: 0 }, pointer_in: false };
+    win_raw_pads_listen(hwnd);
+    var w = WinWindow { hwnd: hwnd, raw_pads: new_win_raw_pads(), width: 1280.0, height: 720.0, stage_x: 0.0, stage_y: 0.0, stage_w: 1280.0, stage_h: 720.0, quit: hwnd == 0, captured: false, told: false, look_x: 0.0, look_y: 0.0, fullscreen: false, saved: WinRect { left: 0, top: 0, right: 0, bottom: 0 }, pointer_in: false };
     win_measure(&var w);
     return w;
 }
@@ -284,7 +286,11 @@ pub fn win_pump(w: &var WinWindow, events: &var Events) -> void {
     // SAFETY: msg is a MSG.
     while unsafe PeekMessageW(&var msg, 0, 0, 0, 1) != 0 {
         let kind = msg.message;
-        if kind == 256 {
+        if kind == 255 {
+            win_raw_pads_input(&var w.raw_pads, msg.lparam);
+        } else if kind == 254 and msg.wparam == 2 {
+            win_raw_pads_removed(&var w.raw_pads, cast<usize>(msg.lparam));
+        } else if kind == 256 {
             win_key_pressed(w, &msg, events);
         } else if kind == 257 {
             let key = win_key_of(&msg);
