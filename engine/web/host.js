@@ -89,6 +89,7 @@ export async function start(config) {
   let textCell = 0; // ドット絵の書体の格子 (画素。字の大きさをその倍数にする。0 なら揃えない)
   let notes = [];
   let cursor = 0;
+  let cursorPicture = { id: -1, x: 0, y: 0, scale: 1 }; // ゲームの絵のカーソル (画像の番号・熱い点・倍率)
   let lent = ""; // read_actions に渡す操作列
   let actions = []; // app_actions で受け取る操作
   let share = []; // app_share で受け取る文
@@ -175,6 +176,9 @@ export async function start(config) {
       config.level?.(level * M, sound.voice());
       sound.setMuted(muted === 1);
       sound.musicGain(gain * M);
+    },
+    set_cursor_picture(host, id, x, y, scale) {
+      cursorPicture = { id, x, y, scale };
     },
     set_cursor(host, value) {
       cursor = value;
@@ -289,6 +293,24 @@ export async function start(config) {
   };
   const imagesOf = (language) => Promise.all(names.images.map((name) => (name ? loadImage(localized.has(`${language}/${name}`) ? `${language}/${name}` : name) : null)));
   let images = await imagesOf(lang);
+  // カーソル: ゲームの絵 (set_cursor_image) なら、近い画素で倍にした絵を data URL にして CSS の cursor に (絵と倍率ごとに 1 度作る)。
+  const cursorUrls = new Map();
+  function cursorStyle() {
+    const picture = cursorPicture;
+    const source = picture.id >= 0 ? images[picture.id] : null;
+    if (!source) return cursor === 1 ? "pointer" : "default";
+    const key = `${picture.id}:${picture.scale}:${lang}`;
+    if (!cursorUrls.has(key)) {
+      const canvas = document.createElement("canvas");
+      canvas.width = source.naturalWidth * picture.scale;
+      canvas.height = source.naturalHeight * picture.scale;
+      const g = canvas.getContext("2d");
+      g.imageSmoothingEnabled = false;
+      g.drawImage(source, 0, 0, canvas.width, canvas.height);
+      cursorUrls.set(key, canvas.toDataURL());
+    }
+    return `url(${cursorUrls.get(key)}) ${picture.x * picture.scale} ${picture.y * picture.scale}, ${cursor === 1 ? "pointer" : "default"}`;
+  }
   const overlayStyle = () => ({ font, grid: grid > 0 ? layer.height / grid : 0, textCell, images });
   const app = exports.app_new(0);
   const send = (kind, a = 0, b = 0, c = 0) => exports.app_event(app, kind, a, b, c);
@@ -403,7 +425,7 @@ export async function start(config) {
     const g = overlayContext();
     g.clearRect(0, 0, layer.width, layer.height);
     drawOverlay(g, layer.width, layer.height, overlay, table.byId, overlayStyle());
-    stage.style.cursor = cursor === 1 ? "pointer" : "default";
+    stage.style.cursor = cursorStyle();
     return notes;
   }
 

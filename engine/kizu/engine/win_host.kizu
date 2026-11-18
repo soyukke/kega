@@ -22,6 +22,8 @@ pub struct Win {
     features_told: bool,
     quitting: bool,
     size_told: i64,
+    cursor_key: i64,
+    cursor_made: usize,
 }
 
 fn win_hardware() -> u32 {
@@ -61,7 +63,7 @@ pub fn open_win(title: []u8, texts: fn(i64) -> []u8) -> Win {
         }
     }
     let gpu = win_open_gpu(device.value, context.value);
-    return Win { window: window, gpu: gpu, events: new_events(), canvas: new_win_canvas(), words: fixed_words(texts), audio: new_win_audio(), swap: swap.value, target: 0, swap_width: 0, swap_height: 0, last: win_now(), pads: new_win_pads(), saves: new_saves(), assets: no_assets(), languages: false, language_told: true, fullscreen_told: -1, features_told: false, quitting: false, size_told: -1 };
+    return Win { window: window, gpu: gpu, events: new_events(), canvas: new_win_canvas(), words: fixed_words(texts), audio: new_win_audio(), swap: swap.value, target: 0, swap_width: 0, swap_height: 0, last: win_now(), pads: new_win_pads(), saves: new_saves(), assets: no_assets(), languages: false, language_told: true, fullscreen_told: -1, features_told: false, quitting: false, size_told: -1, cursor_key: 0, cursor_made: 0 };
 }
 
 pub fn win_running(win: &Win) -> bool {
@@ -170,7 +172,33 @@ pub fn win_use_save(win: &var Win, name: []u8) -> void {
     win.saves = saves_open(bytes, "\");
 }
 
+fn win_cursor(win: &var Win, frame: &Frame) -> void {
+    if win.window.captured {
+        return;
+    }
+    var key = frame.cursor;
+    if frame.cursor_image >= 0 {
+        key = 1000 + (((frame.cursor_image * 64 + frame.cursor_x) * 64 + frame.cursor_y) * 16 + frame.cursor_scale) * 2 + frame.cursor % 2;
+    }
+    if key == win.cursor_key {
+        return;
+    }
+    win.cursor_key = key;
+    let old = win.cursor_made;
+    win.cursor_made = 0;
+    if frame.cursor_image >= 0 {
+        win.cursor_made = win_canvas_cursor(&win.canvas, frame.cursor_image, frame.cursor_x, frame.cursor_y, frame.cursor_scale);
+    }
+    var cursor = win.cursor_made;
+    if cursor == 0 {
+        cursor = win_system_cursor(frame.cursor == 1);
+    }
+    win_use_cursor(win.window.hwnd, cursor, win.window.pointer_in);
+    win_drop_cursor(old);
+}
+
 pub fn win_draw(win: &var Win, frame: &Frame) -> void {
+    win_cursor(win, frame);
     win_play_sounds(&var win.audio, &frame.sound);
     saves_notes(&var win.saves, &frame.notes);
     for 0..frame.notes.count |k| {

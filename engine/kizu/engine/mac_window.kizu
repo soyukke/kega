@@ -54,6 +54,7 @@ pub struct Window {
     look_x: f64,
     look_y: f64,
     scroll: f64,
+    pub pointer_in: bool,
 }
 
 pub fn open_window(o: &Objc, title: []u8) -> Window {
@@ -93,7 +94,7 @@ pub fn open_window_with(o: &Objc, title: []u8, studio: bool) -> Window {
     send_bool(o, view, c"setWantsLayer:", true);
     let past = send0(o, class(c"NSDate"), c"distantPast");
     let mode = cstring(o, c"kCFRunLoopDefaultMode");
-    var w = Window { app: app, window: window, view: view, past: past, mode: mode, width: 1280.0, height: 720.0, scale: 1.0, stage_x: 0.0, stage_y: 0.0, stage_w: 1280.0, stage_h: 720.0, quit: false, studio: studio, captured: false, told: false, shift: false, look_x: 0.0, look_y: 0.0, scroll: 0.0 };
+    var w = Window { app: app, window: window, view: view, past: past, mode: mode, width: 1280.0, height: 720.0, scale: 1.0, stage_x: 0.0, stage_y: 0.0, stage_w: 1280.0, stage_h: 720.0, quit: false, studio: studio, captured: false, told: false, shift: false, look_x: 0.0, look_y: 0.0, scroll: 0.0, pointer_in: false };
     measure(o, &var w);
     return w;
 }
@@ -250,6 +251,7 @@ fn pointer(o: &Objc, w: &var Window, event: usize, events: &var Events, kind: us
     let x = (at.a - w.stage_x) / w.stage_h * 1000.0;
     let y = (w.stage_y + w.stage_h - at.b) / w.stage_h * 1000.0;
     if x < 0.0 or y < 0.0 or x > cast<f64>(stage_aspect()) or y > 1000.0 {
+        w.pointer_in = false;
         push_event(events, 5, 0, 0, 0);
         if up {
             push_event(events, 13, 0, 0, button);
@@ -267,6 +269,7 @@ fn pointer(o: &Objc, w: &var Window, event: usize, events: &var Events, kind: us
     }
     let ix = cast<i64>(math::round<f64>(x));
     let iy = cast<i64>(math::round<f64>(y));
+    w.pointer_in = true;
     push_event(events, 3, ix, iy, 0);
     if down {
         push_event(events, 4, ix, iy, button);

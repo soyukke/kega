@@ -1,14 +1,20 @@
+import std::math;
+
 pub struct Frame {
     pub scene: Scene,
     pub overlay: Overlay,
     pub sound: Sound,
     pub notes: Notes,
     pub cursor: i64,
+    pub cursor_image: i64,
+    pub cursor_x: i64,
+    pub cursor_y: i64,
+    pub cursor_scale: i64,
     pub sent: bool,
 }
 
 pub fn new_frame() -> Frame {
-    return Frame { scene: new_scene(), overlay: new_overlay(), sound: new_sound(), notes: new_notes(), cursor: 0, sent: false };
+    return Frame { scene: new_scene(), overlay: new_overlay(), sound: new_sound(), notes: new_notes(), cursor: 0, cursor_image: -1, cursor_x: 0, cursor_y: 0, cursor_scale: 1, sent: false };
 }
 
 pub fn open_frame(frame: &var Frame) -> void {
@@ -31,6 +37,14 @@ pub fn clear_frame(frame: &var Frame) -> void {
     frame.overlay.grid = 0;
     frame.overlay.text_cell = 0;
     frame.cursor = 0;
+    frame.cursor_image = -1;
+}
+
+pub fn set_cursor_image(frame: &var Frame, image_id: i64, hot_x: i64, hot_y: i64, scale: i64) -> void {
+    frame.cursor_image = image_id;
+    frame.cursor_x = math::max<i64>(hot_x, 0);
+    frame.cursor_y = math::max<i64>(hot_y, 0);
+    frame.cursor_scale = math::min<i64>(math::max<i64>(scale, 1), 8);
 }
 
 fn mix_frame(hash: i64, value: i64) -> i64 {
@@ -49,5 +63,10 @@ pub fn frame_fingerprint(frame: &Frame) -> i64 {
         hash = mix_frame(hash, frame.notes.c[k]);
     }
     hash = mix_frame(hash, frame.cursor);
+    if frame.cursor_image >= 0 {
+        hash = mix_frame(hash, frame.cursor_image + 3);
+        hash = mix_frame(hash, frame.cursor_x * 4096 + frame.cursor_y);
+        hash = mix_frame(hash, frame.cursor_scale);
+    }
     return hash;
 }

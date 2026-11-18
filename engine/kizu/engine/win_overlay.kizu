@@ -22,6 +22,13 @@ extern "c" fn GdipGetImageGraphicsContext(image: usize, graphics: &var WinOut) -
 extern "c" fn GdipDeleteGraphics(graphics: usize) -> i32
 @link_library("gdiplus")
 extern "c" fn GdipDisposeImage(image: usize) -> i32
+extern "c" fn GdipCreateHICONFromBitmap(bitmap: usize, icon: &var WinOut) -> i32
+extern "c" fn GetIconInfo(icon: usize, info: &var WinIconInfo) -> i32
+extern "c" fn CreateIconIndirect(info: &WinIconInfo) -> usize
+extern "c" fn DestroyIcon(icon: usize) -> i32
+extern "c" fn DeleteObject(object: usize) -> i32
+extern "c" fn SetClassLongPtrW(hwnd: usize, index: i32, value: usize) -> usize
+extern "c" fn SetCursor(cursor: usize) -> usize
 @link_library("gdiplus")
 extern "c" fn GdipSetSmoothingMode(graphics: usize, mode: i32) -> i32
 @link_library("gdiplus")
@@ -877,4 +884,100 @@ fn win_draw_text(canvas: &WinCanvas, it: &Overlay, i: i64, s: f64, texts: &Words
         win_drop_pen(bolder);
     }
     win_drop_path(path);
+}
+
+extern "c" struct WinIconInfo {
+    icon: i32,
+    x: u32,
+    y: u32,
+    pad: u32,
+    mask: usize,
+    color: usize,
+}
+
+pub fn win_canvas_cursor(canvas: &WinCanvas, id: i64, hot_x: i64, hot_y: i64, scale: i64) -> usize {
+    if id < 0 or id >= max_images() or canvas.images[id] == 0 {
+        return 0;
+    }
+    let image = canvas.images[id];
+    var width = WinOut { value: 0 };
+    var height = WinOut { value: 0 };
+    // SAFETY: image is a valid GDI+ image; the outputs live for the calls.
+    unsafe GdipGetImageWidth(image, &var width);
+    // SAFETY: as above.
+    unsafe GdipGetImageHeight(image, &var height);
+    let sw = width.value % 4294967296;
+    let sh = height.value % 4294967296;
+    let w = cast<i64>(sw) * scale;
+    let h = cast<i64>(sh) * scale;
+    if w <= 0 or h <= 0 or w > 256 or h > 256 {
+        return 0;
+    }
+    var bitmap = WinOut { value: 0 };
+    // SAFETY: GDI+ allocates the pixels (scan0 is null); PixelFormat32bppARGB.
+    unsafe GdipCreateBitmapFromScan0(cast<i32>(w), cast<i32>(h), 0, 2498570, 0, &var bitmap);
+    if bitmap.value == 0 {
+        return 0;
+    }
+    var graphics = WinOut { value: 0 };
+    // SAFETY: bitmap is valid; graphics is deleted below.
+    unsafe GdipGetImageGraphicsContext(bitmap.value, &var graphics);
+    if graphics.value != 0 {
+        // SAFETY: graphics is valid (NearestNeighbor, PixelOffsetModeHalf).
+        unsafe GdipSetInterpolationMode(graphics.value, 5);
+        // SAFETY: as above.
+        unsafe GdipSetPixelOffsetMode(graphics.value, 4);
+        // SAFETY: graphics and image are valid GDI+ objects.
+        unsafe GdipDrawImageRectRect(graphics.value, image, cast<f32>(0.0), cast<f32>(0.0), cast<f32>(cast<f64>(w)), cast<f32>(cast<f64>(h)), cast<f32>(0.0), cast<f32>(0.0), cast<f32>(cast<f64>(sw)), cast<f32>(cast<f64>(sh)), 2, 0, 0, 0);
+        // SAFETY: graphics came from GdipGetImageGraphicsContext.
+        unsafe GdipDeleteGraphics(graphics.value);
+    }
+    var icon = WinOut { value: 0 };
+    // SAFETY: bitmap is valid; the icon is destroyed below.
+    unsafe GdipCreateHICONFromBitmap(bitmap.value, &var icon);
+    // SAFETY: bitmap came from GdipCreateBitmapFromScan0.
+    unsafe GdipDisposeImage(bitmap.value);
+    if icon.value == 0 {
+        return 0;
+    }
+    var info = WinIconInfo { icon: 0, x: 0, y: 0, pad: 0, mask: 0, color: 0 };
+    // SAFETY: icon is valid; info receives two bitmaps that are deleted below.
+    unsafe GetIconInfo(icon.value, &var info);
+    info.icon = 0;
+    info.x = cast<u32>(math::min<i64>(hot_x * scale, w - 1));
+    info.y = cast<u32>(math::min<i64>(hot_y * scale, h - 1));
+    // SAFETY: info holds the icon's own mask and color bitmaps.
+    let cursor = unsafe CreateIconIndirect(&info);
+    // SAFETY: the bitmaps came from GetIconInfo and the icon from GdipCreateHICONFromBitmap.
+    unsafe DeleteObject(info.mask);
+    // SAFETY: as above.
+    unsafe DeleteObject(info.color);
+    // SAFETY: as above.
+    unsafe DestroyIcon(icon.value);
+    return cursor;
+}
+
+pub fn win_use_cursor(hwnd: usize, cursor: usize, inside: bool) -> void {
+    // SAFETY: GCLP_HCURSOR; the class cursor is shown by the default WM_SETCURSOR in the client area.
+    unsafe SetClassLongPtrW(hwnd, -12, cursor);
+    if inside {
+        // SAFETY: cursor is a valid cursor handle.
+        unsafe SetCursor(cursor);
+    }
+}
+
+pub fn win_drop_cursor(cursor: usize) -> void {
+    if cursor != 0 {
+        // SAFETY: cursor came from CreateIconIndirect.
+        unsafe DestroyIcon(cursor);
+    }
+}
+
+pub fn win_system_cursor(hand: bool) -> usize {
+    var id: usize = 32512;
+    if hand {
+        id = 32649;
+    }
+    // SAFETY: a shared system cursor (IDC_ARROW or IDC_HAND).
+    return unsafe LoadCursorW(0, id);
 }

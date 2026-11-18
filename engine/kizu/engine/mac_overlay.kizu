@@ -827,3 +827,46 @@ fn draw_text(o: &Objc, canvas: &Canvas, it: &Overlay, i: i64, s: f64, texts: &Wo
         unsafe CFRelease(shaped.line);
     }
 }
+
+pub fn canvas_cursor(o: &Objc, canvas: &Canvas, id: i64, hot_x: i64, hot_y: i64, scale: i64, backing: f64) -> usize {
+    if id < 0 or id >= max_images() or canvas.images[id] == 0 {
+        return 0;
+    }
+    let image = canvas.images[id];
+    // SAFETY: image is a valid CGImage.
+    let width = unsafe CGImageGetWidth(image) * cast<usize>(scale);
+    // SAFETY: as above.
+    let height = unsafe CGImageGetHeight(image) * cast<usize>(scale);
+    // SAFETY: the context allocates and owns its pixels (data is null).
+    let context = unsafe CGBitmapContextCreate(0, width, height, 8, width * 4, canvas.space, 8194);
+    if context == 0 {
+        return 0;
+    }
+    // SAFETY: context is valid (kCGInterpolationNone 1).
+    unsafe CGContextSetInterpolationQuality(context, 1);
+    // SAFETY: context and image are valid.
+    unsafe CGContextDrawImage(context, CGRect { x: 0.0, y: 0.0, width: cast<f64>(width), height: cast<f64>(height) }, image);
+    // SAFETY: context is valid.
+    let scaled = unsafe CGBitmapContextCreateImage(context);
+    // SAFETY: context came from CGBitmapContextCreate.
+    unsafe CGContextRelease(context);
+    if scaled == 0 {
+        return 0;
+    }
+    let points = math::max<f64>(backing, 1.0);
+    // SAFETY: initWithCGImage:size: takes an object and an NSSize (a 2-double HFA in d0..d1 on arm64).
+    let with_size = unsafe cast<extern "c" fn(usize, usize, usize, f64, f64) -> usize>(unsafe ptr_from_int<ptr<const u8>>(o.send));
+    // SAFETY: as above; the NSImage keeps its own reference to scaled.
+    let picture = unsafe with_size(send0(o, class(c"NSImage"), c"alloc"), sel(c"initWithCGImage:size:"), scaled, cast<f64>(width) / points, cast<f64>(height) / points);
+    // SAFETY: scaled came from CGBitmapContextCreateImage.
+    unsafe CGImageRelease(scaled);
+    if picture == 0 {
+        return 0;
+    }
+    // SAFETY: initWithImage:hotSpot: takes an object and an NSPoint (a 2-double HFA).
+    let with_spot = unsafe cast<extern "c" fn(usize, usize, usize, f64, f64) -> usize>(unsafe ptr_from_int<ptr<const u8>>(o.send));
+    // SAFETY: as above.
+    let cursor = unsafe with_spot(send0(o, class(c"NSCursor"), c"alloc"), sel(c"initWithImage:hotSpot:"), picture, cast<f64>(hot_x * scale) / points, cast<f64>(hot_y * scale) / points);
+    send0(o, picture, c"release");
+    return cursor;
+}
