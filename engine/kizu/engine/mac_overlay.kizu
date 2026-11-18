@@ -622,6 +622,20 @@ fn raw_line(raw: &ViewerText, k: i64, out: &var [2048]u8) -> i64 {
     return n;
 }
 
+fn put_words(texts: &Words, id: i64, out: &var [2048]u8, at: i64) -> i64 {
+    var buffer = [2048]u8{};
+    let length = words_get(texts, id, &var buffer);
+    let bytes = buffer.as_bytes();
+    var n = at;
+    for 0..length |j| {
+        if n < 2048 {
+            out[n] = bytes[j];
+            n = n + 1;
+        }
+    }
+    return n;
+}
+
 fn fill_text(it: &Overlay, i: i64, texts: &Words, out: &var [2048]u8) -> i64 {
     if it.text[i] < 0 {
         return 0;
@@ -633,34 +647,54 @@ fn fill_text(it: &Overlay, i: i64, texts: &Words, out: &var [2048]u8) -> i64 {
     var k = 0;
     while k < length {
         let ch = template[k];
-        var used = false;
-        if ch == 123 and k + 2 < length and template[k + 2] == 125 and template[k + 1] >= 48 and template[k + 1] <= 50 {
-            let which = cast<i64>(template[k + 1]) - 48;
-            var value = cast<i64>(it.a[i]);
-            if which == 1 {
-                value = cast<i64>(it.b[i]);
-            } else if which == 2 {
-                value = cast<i64>(it.c[i]);
+        var close = -1;
+        if ch == 123 {
+            var j = k + 1;
+            while j < length and j < k + 24 and close < 0 {
+                if template[j] == 125 {
+                    close = j;
+                }
+                j = j + 1;
             }
-            n = put_number(out, n, value);
-            k = k + 3;
-            used = true;
-        } else if ch == 123 and k + 5 < length and template[k + 1] == 110 and template[k + 2] == 97 and template[k + 3] == 109 and template[k + 4] == 101 and template[k + 5] == 125 {
-            if it.name[i] >= 0 {
-                var name_buffer = [2048]u8{};
-                let name_length = words_get(texts, cast<i64>(it.name[i]), &var name_buffer);
-                let name = name_buffer.as_bytes();
-                for 0..name_length |j| {
-                    if n < 2048 {
-                        out[n] = name[j];
-                        n = n + 1;
+        }
+        var used = false;
+        if close > k + 1 {
+            let inside = template[k + 1..close];
+            let first = inside[0];
+            if mem::equal_bytes(inside, "name") {
+                if it.name[i] >= 0 {
+                    n = put_words(texts, cast<i64>(it.name[i]), out, n);
+                }
+                used = true;
+            } else if first >= 48 and first <= 52 and (mem::len(inside) == 1 or inside[1] == 58) {
+                let which = cast<i64>(first) - 48;
+                var spec = no_spec();
+                if mem::len(inside) > 2 {
+                    spec = parse_spec(inside[2..mem::len(inside)]);
+                }
+                let at = arg_slot(it, i, which);
+                if at >= 0 {
+                    if it.arg_kind[at] == arg_kind_text() {
+                        n = put_words(texts, it.arg_value[at], out, n);
+                    } else {
+                        n = format_arg(it, at, &spec, texts.language, out, n);
                     }
+                    used = true;
+                } else if it.arg_from[i] < 0 and which <= 2 {
+                    var value = cast<i64>(it.a[i]);
+                    if which == 1 {
+                        value = cast<i64>(it.b[i]);
+                    } else if which == 2 {
+                        value = cast<i64>(it.c[i]);
+                    }
+                    n = format_number(value, 0, &spec, texts.language, out, n);
+                    used = true;
                 }
             }
-            k = k + 6;
-            used = true;
         }
-        if !used {
+        if used {
+            k = close + 1;
+        } else {
             if n < 2048 {
                 out[n] = ch;
                 n = n + 1;

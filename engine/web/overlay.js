@@ -15,12 +15,93 @@ function rgba(color, alpha) {
   return `rgba(${(color >>> 16) & 255}, ${(color >>> 8) & 255}, ${color & 255}, ${alpha / 1000})`;
 }
 
-// 文言の番号 text を name (別の文言の番号) と a b c で埋める。byId は番号 → 文言。
-export function fillText(byId, item) {
+// 数の書き方 (kizu の format.kizu と同じ)。spec は {0:,} の「,」(3 桁区切り)・「0N」(N 桁まで 0 埋め)・「eN」(N 桁の短い表記)。
+// 区切りと小数点は言語で決める (lang は言語の番号。ja 1・en 2 …)。
+const GROUP_DOT = new Set([6, 7, 10, 12, 13, 16]);
+const GROUP_SPACE = new Set([8, 9, 11, 14]);
+export const groupMark = (lang) => (GROUP_DOT.has(lang) ? "." : GROUP_SPACE.has(lang) ? "\u00a0" : ",");
+export const decimalMark = (lang) => ((lang >= 6 && lang <= 14) || lang === 16 ? "," : ".");
+export function parseSpec(spec = "") {
+  const out = { group: false, width: 0, science: 0 };
+  for (let k = 0; k < spec.length; ) {
+    const c = spec[k];
+    if (c === ",") {
+      out.group = true;
+      k += 1;
+    } else if (c === "e" || c === "0") {
+      let j = k + 1;
+      while (j < spec.length && spec[j] >= "0" && spec[j] <= "9") j += 1;
+      const value = Number(spec.slice(k + 1, j) || "0");
+      if (c === "e") out.science = value < 1 ? 3 : value;
+      else out.width = value;
+      k = j;
+    } else k += 1;
+  }
+  return out;
+}
+// digits は符号の無い 10 進の字の列 (小数の桁 decimals を含む)。
+export function formatDigits(digits, negative, decimals, spec, lang) {
+  let out = negative ? "-" : "";
+  const count = digits.length;
+  if (spec.science > 0 && count - decimals > spec.science) {
+    const want = spec.science;
+    const exponent = count - decimals - 1;
+    const kept = [...digits.slice(0, want)].map(Number);
+    let carry = count > want && Number(digits[want]) >= 5;
+    for (let k = want - 1; carry && k >= 0; k -= 1) {
+      if (kept[k] === 9) kept[k] = 0;
+      else {
+        kept[k] += 1;
+        carry = false;
+      }
+    }
+    let shift = 0;
+    if (carry) {
+      kept.unshift(1);
+      kept.length = want;
+      shift = 1;
+    }
+    let last = want - 1;
+    while (last > 0 && kept[last] === 0) last -= 1;
+    out += String(kept[0]);
+    if (last > 0) out += decimalMark(lang) + kept.slice(1, last + 1).join("");
+    return `${out}e${exponent + shift}`;
+  }
+  const whole = count - decimals;
+  out += "0".repeat(Math.max(spec.width - whole, 0));
+  for (let k = 0; k < whole; k += 1) {
+    if (spec.group && k > 0 && (whole - k) % 3 === 0) out += groupMark(lang);
+    out += digits[k];
+  }
+  if (decimals > 0) out += decimalMark(lang) + digits.slice(whole);
+  return out;
+}
+export function formatNumber(value, decimals, spec, lang) {
+  const digits = String(Math.abs(value)).padStart(decimals + 1, "0");
+  return formatDigits(digits, value < 0, decimals, spec, lang);
+}
+
+// 文言の番号 text を埋める。{name} は別の文言 (name)、{0}..{4} は埋める値 (args があればそれ、無ければ {0}..{2} が a b c)。
+// byId は番号 → 文言、lang は言語の番号 (数の区切りに使う)。
+export function fillText(byId, item, lang = 1) {
   const template = byId[item.text] ?? "";
-  return template
-    .replace(/\{name\}/g, () => byId[item.name] ?? "")
-    .replace(/\{([0-2])\}/g, (_, k) => String([item.a, item.b, item.c][Number(k)]));
+  return template.replace(/\{(name|[0-4])(?::([^}]*))?\}/g, (whole, key, spec) => {
+    if (key === "name") return byId[item.name] ?? "";
+    const which = Number(key);
+    const parsed = parseSpec(spec);
+    if (item.args) {
+      const arg = item.args[which];
+      if (!arg) return whole;
+      if (arg.kind === 2) return byId[arg.value] ?? "";
+      if (arg.kind === 3) {
+        const digits = arg.chunks.map((c, k) => (k === 0 ? String(c) : String(c).padStart(6, "0"))).join("").replace(/^0+(?=\d)/, "");
+        return formatDigits(digits || "0", arg.extra === 1, 0, parsed, lang);
+      }
+      return formatNumber(arg.value, arg.extra, parsed, lang);
+    }
+    if (which > 2) return whole;
+    return formatNumber([item.a, item.b, item.c][which], 0, parsed, lang);
+  });
 }
 
 // items を g (width x height の canvas) に出した順に描く。style.font は書体 ({ family, weight })。
@@ -36,7 +117,7 @@ export function drawOverlay(g, width, height, items, byId, style = {}) {
     if (it.kind === RECT) rect(g, it, s, grid);
     else if (it.kind === LINE) line(g, it, s);
     else if (it.kind === ARROW) arrow(g, it, s);
-    else if (it.kind === TEXT) text(g, it, s, byId, font, grid, style.textCell ?? 0);
+    else if (it.kind === TEXT) text(g, it, s, byId, font, grid, style.textCell ?? 0, style.lang ?? 1);
     else if (it.kind === SHADE) shade(g, it, width, height);
     else if (it.kind === IMAGE) image(g, it, s, style.images ?? []);
     else if (it.kind === RING) ring(g, it, s);
@@ -190,8 +271,8 @@ export function wrapLine(line, room, measure) {
   return out;
 }
 
-function text(g, it, s, byId, font, grid, cell = 0) {
-  let lines = fillText(byId, it).split("\n");
+function text(g, it, s, byId, font, grid, cell = 0, lang = 1) {
+  let lines = fillText(byId, it, lang).split("\n");
   let size = cellSize(it.h * s, cell, false);
   g.font = `${font.weight} ${size}px ${font.family}`;
   const wrap = it.dash === 1 && it.w > 0;

@@ -15,6 +15,7 @@ extern "browser" fn give_mesh(id: i32, name: []u8) -> void
 extern "browser" fn give_image(id: i32, name: []u8) -> void
 extern "browser" fn set_camera(ex: i32, ey: i32, ez: i32, tx: i32, ty: i32, tz: i32, fov: i32) -> void
 extern "browser" fn set_grid(dots: i32) -> void
+extern "browser" fn draw_arg(kind: i32, high: i32, low: i32, negative: i32, extra: i32) -> void
 extern "browser" fn use_text_cell(pixels: i32) -> void
 extern "browser" fn draw_overlay(kind: i32, key: i32, x: i32, y: i32, w: i32, h: i32, rot: i32, color: u32, alpha: i32, alpha2: i32, line: i32, line2: i32, stroke: u32, dash: i32, align: i32, text: i32, name: i32, a: i32, b: i32, c: i32, button: i32, shadow: u32, shadow_x: i32, shadow_y: i32) -> void
 extern "browser" fn play_sound(id: i32, gain: i32, pitch: i32) -> void
@@ -204,6 +205,17 @@ fn emit_puffs(scene: &Scene) -> void {
     }
 }
 
+fn emit_arg(o: &Overlay, at: i64) -> void {
+    var value = o.arg_value[at];
+    var negative: i32 = 0;
+    if value < 0 {
+        value = -value;
+        negative = 1;
+    }
+    // SAFETY: draw_arg receives scalars only (the value split into 2^26 parts, as i64 does not cross the browser boundary).
+    unsafe draw_arg(o.arg_kind[at], cast<i32>(value / 67108864), cast<i32>(value % 67108864), negative, o.arg_extra[at]);
+}
+
 fn emit_overlay(o: &Overlay) -> void {
     // SAFETY: set_grid receives a scalar only.
     unsafe set_grid(o.grid);
@@ -212,6 +224,21 @@ fn emit_overlay(o: &Overlay) -> void {
     for 0..o.count |i| {
         // SAFETY: draw_overlay receives scalars only.
         unsafe draw_overlay(o.kind[i], o.key[i], o.x[i], o.y[i], o.w[i], o.h[i], o.rot[i], o.color[i], o.alpha[i], o.alpha2[i], o.line[i], o.line2[i], o.stroke[i], o.dash[i], o.align[i], o.text[i], o.name[i], o.a[i], o.b[i], o.c[i], o.button[i], o.shadow[i], o.shadow_x[i], o.shadow_y[i]);
+        if o.arg_from[i] >= 0 {
+            var at = cast<i64>(o.arg_from[i]);
+            var left = cast<i64>(o.arg_count[i]);
+            while left > 0 and at < o.args_used {
+                emit_arg(o, at);
+                if o.arg_kind[at] != arg_kind_chunk() {
+                    left = left - 1;
+                }
+                at = at + 1;
+                while at < o.args_used and o.arg_kind[at] == arg_kind_chunk() {
+                    emit_arg(o, at);
+                    at = at + 1;
+                }
+            }
+        }
     }
 }
 

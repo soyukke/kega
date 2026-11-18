@@ -36,4 +36,17 @@ local have = Text.available(logic)
 assert(have.de and have.en and have.ja and not have.fr, "available languages")
 assert(Text.codeOf("zh-tw") == "zh-TW" and Text.codeOf("zh-cn") == "zh-CN" and Text.codeOf("pt-pt") == "pt-BR" and Text.codeOf("de-de") == "de", "locale codes")
 assert(Text.number("de") == 6 and Text.CODES[6] == "de", "language numbers")
+-- 数の書き方 (Web の overlay.js と kizu の format.kizu と同じ)。
+local by = { [0] = "所持金 {0:,} G", [1] = "{0:e3}", [2] = "{0:02}:{1:02}", [3] = "×{0}", [4] = "{0} を {1} に", [5] = "りんご", [6] = "みかん", [7] = "{0} {1} {2}" }
+local function fill(text, args, lang)
+	return Text.fill(by, text, -1, 0, 0, 0, args, lang)
+end
+assert(fill(0, { { kind = 1, value = 12345678901, extra = 0, chunks = {} } }) == "所持金 12,345,678,901 G", "group")
+assert(fill(0, { { kind = 1, value = 12345678901, extra = 0, chunks = {} } }, 6) == "所持金 12.345.678.901 G", "group de")
+assert(fill(0, { { kind = 3, value = 4, extra = 0, chunks = { 123, 456789, 0, 12 } } }) == "所持金 123,456,789,000,000,000,012 G", "digits")
+assert(fill(1, { { kind = 3, value = 8, extra = 0, chunks = { 341, 999999, 0, 0, 0, 0, 0, 0 } } }) == "3.42e44", "science")
+assert(fill(2, { { kind = 1, value = 1, extra = 0, chunks = {} }, { kind = 1, value = 5, extra = 0, chunks = {} } }) == "01:05", "pad")
+assert(fill(3, { { kind = 1, value = 15, extra = 1, chunks = {} } }) == "×1.5" and fill(3, { { kind = 1, value = 15, extra = 1, chunks = {} } }, 8) == "×1,5", "fixed")
+assert(fill(4, { { kind = 2, value = 5, extra = 0, chunks = {} }, { kind = 2, value = 6, extra = 0, chunks = {} } }) == "りんご を みかん に", "texts")
+assert(Text.fill(by, 7, -1, 1, -2, 3) == "1 -2 3", "plain abc")
 print("text: ok")
