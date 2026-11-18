@@ -17,7 +17,7 @@ import { CODES, LANGUAGE, chooseLanguage, languagesOf, parseTexts, tableOf, text
 const M = 1 / 1000;
 const ASPECT = 1778; // 舞台は 16:9 (高さ 1000 とした幅)
 // engine/kizu/engine の入力・できること・知らせ。
-const EVENT = { key: 1, button: 2, pointerMove: 3, pointerDown: 4, pointerLeave: 5, load: 6, aspect: 8, feature: 10, keyUp: 11, look: 12, pointerUp: 13, wheel: 14, capture: 15, padDown: 16, padUp: 17, padAxis: 18, padConnect: 19, language: 20, fullscreen: 21 };
+const EVENT = { key: 1, button: 2, pointerMove: 3, pointerDown: 4, pointerLeave: 5, load: 6, aspect: 8, feature: 10, keyUp: 11, look: 12, pointerUp: 13, wheel: 14, capture: 15, padDown: 16, padUp: 17, padAxis: 18, padConnect: 19, language: 20, fullscreen: 21, pointerKind: 23 };
 const FEATURE = { share: 1, image: 2, capture: 4, mesh: 8, model: 16 };
 const NOTE = { save: 1001, share: 1002, image: 1003, capture: 1004, language: 1005, fullscreen: 1006 };
 const RECT = 1;
@@ -595,22 +595,33 @@ export async function start(config) {
     captured = document.pointerLockElement === stage;
     send(EVENT.capture, captured ? 1 : 0);
   });
+  // 指・マウス・ペンのどれかが変わった時に知らせる。
+  let pointerKind = -1;
+  function tellPointerKind(event) {
+    const kind = event.pointerType === "touch" ? 1 : event.pointerType === "pen" ? 2 : 0;
+    if (kind === pointerKind) return;
+    pointerKind = kind;
+    send(EVENT.pointerKind, kind);
+  }
   stage.addEventListener("pointermove", (event) => {
-    if (!captured) return send(EVENT.pointerMove, ...at(event));
+    tellPointerKind(event);
+    if (!captured) return send(EVENT.pointerMove, ...at(event), event.buttons !== 0 ? 1 : 0);
     const scale = 1000 / stage.getBoundingClientRect().height;
     send(EVENT.look, Math.round(event.movementX * scale), Math.round(event.movementY * scale));
   });
   stage.addEventListener("pointerleave", () => send(EVENT.pointerLeave));
   stage.addEventListener("pointerdown", (event) => {
     sound.unlock();
+    tellPointerKind(event);
     if (captured) return send(EVENT.pointerDown, ...middle(), event.button);
     const [x, y] = at(event);
-    send(EVENT.pointerMove, x, y);
+    send(EVENT.pointerMove, x, y, 1);
     const button = buttonAt(x, y);
     if (button >= 0) send(EVENT.button, button);
     else send(EVENT.pointerDown, x, y, event.button);
   });
   stage.addEventListener("pointerup", (event) => {
+    tellPointerKind(event);
     const [x, y] = captured ? middle() : at(event);
     send(EVENT.pointerUp, x, y, event.button);
   });
