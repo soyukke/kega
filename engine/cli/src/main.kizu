@@ -209,11 +209,84 @@ fn has_game(io: Io, allocator: Allocator, given: []u8) -> !bool {
     return false;
 }
 
+fn trimmed(line: []u8) -> []u8 {
+    var from = 0;
+    var to = mem::len(line);
+    while from < to and (line[from] == 32 or line[from] == 9) {
+        from = from + 1;
+    }
+    while to > from and (line[to - 1] == 32 or line[to - 1] == 9 or line[to - 1] == 13) {
+        to = to - 1;
+    }
+    return line[from..to];
+}
+
+fn name_value(line: []u8) -> []u8 {
+    let n = mem::len(line);
+    if n < 4 or !mem::equal_bytes(line[0..4], "name") {
+        return "";
+    }
+    var k = 4;
+    while k < n and line[k] == 32 {
+        k = k + 1;
+    }
+    if k >= n or line[k] != 61 {
+        return "";
+    }
+    k = k + 1;
+    while k < n and line[k] == 32 {
+        k = k + 1;
+    }
+    if k >= n or line[k] != 34 {
+        return "";
+    }
+    let from = k + 1;
+    var to = from;
+    while to < n and line[to] != 34 {
+        to = to + 1;
+    }
+    if to >= n {
+        return "";
+    }
+    return line[from..to];
+}
+
+pub fn package_name(toml: []u8) -> []u8 {
+    var in_package = false;
+    var from = 0;
+    let n = mem::len(toml);
+    while from < n {
+        var to = from;
+        while to < n and toml[to] != 10 {
+            to = to + 1;
+        }
+        let line = trimmed(toml[from..to]);
+        if mem::len(line) > 0 and line[0] == 91 {
+            in_package = mem::equal_bytes(line, "[package]");
+        } else if in_package and mem::len(name_value(line)) > 0 {
+            return name_value(line);
+        }
+        from = to + 1;
+    }
+    return "";
+}
+
 fn open_game(io: Io, allocator: Allocator, given: []u8) -> !Game {
-    let name = given[name_start(given)..mem::len(given)];
     var dir = string::new(allocator);
     errdefer dir.deinit(allocator);
     try append_game_dir(allocator, &var dir, given);
+    var toml_path = string::new(allocator);
+    defer toml_path.deinit(allocator);
+    try toml_path.append_string(allocator, &dir);
+    try toml_path.append_bytes(allocator, "/kizu.toml");
+    let toml_bytes = toml_path.as_bytes();
+    var toml = try std::fs::read_file(io, allocator, toml_bytes, mem::Limit::Unlimited);
+    defer toml.deinit(allocator);
+    let toml_text = toml.as_bytes();
+    var name = package_name(toml_text);
+    if mem::len(name) == 0 {
+        name = given[name_start(given)..mem::len(given)];
+    }
     var path = string::new(allocator);
     defer path.deinit(allocator);
     try path.append_string(allocator, &dir);
