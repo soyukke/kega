@@ -2,6 +2,7 @@
 
 ゲームが使う kega のバージョンを上げる時に読む。engine・host・ツールの変更のうち、**今のゲームをそのままでは通らなくする物** (名前や引数の変更、消した物、既定の動きの変更) だけを、新しい順に 1 行ずつ書く: 入れた commit の日付・何が変わったか・ゲームの直し方。足しただけの変更は書かない (commit の履歴で足りる)。
 
+- 2026-11-18 ゲームの名前はフォルダ名ではなく `kizu.toml` のパッケージ名になった。フォルダ名とパッケージ名が違うゲームは、出来上がりの場所が `build/<パッケージ名>` に変わるので、`build/<フォルダ名>` を指している手順を直す。
 - 2026-11-18 効果音の `pitch` が Mac・Windows でも効く (今までは Web と Roblox だけ)。どの host も 0.5..2 に収める。1 以外を渡しているゲームは Mac・Windows で音の高さが変わるので聞き直す。0.5..2 の外を渡していたゲームは、その端の高さになる。
 - 2026-11-18 四角の縁取り (`set_stroke`) が、その四角の濃さ (alpha と alpha2 の濃い方) に従って薄くなる (4 つの host とも。今までは濃いまま残った)。消える間だけ縁取りを外していた回り道は要らない。
 - 2026-11-18 言語の番号を 16 まで増やし (`languages.kizu`)、文言を `web/texts/<言語コード>.txt` からも読めるようにした。今の API (`mac_use_languages`・`win_use_languages`・`fn(i64) -> []u8` の shot・play・layout・`emit_text`) はそのまま動く。変わったのは: `event_language` が 3 以上の番号を返すことがある (`language_ja` でなければ英語、と決め打ちしている所は直す)、Roblox も `note_language` で言語を替えて `event_language` を送る、Roblox の `options.texts` の上書きは `{ [key] = { [言語コード] = 文 } }` (ja・en はそのまま使える)。新しい形は hello が見本 (`game::texts()`・`mac_use_texts`・`system_words`・`emit_texts`)。
