@@ -132,27 +132,48 @@ pub struct Canvas {
     pub width: i64,
     pub height: i64,
     font_name: usize,
+    base_font: usize,
     tool_font: usize,
     from_context: usize,
     images: [512]usize,
-    japanese: bool,
+    language: i64,
 }
 pub fn new_canvas(o: &Objc) -> Canvas {
     // SAFETY: returns a new color space reference.
     let space = unsafe CGColorSpaceCreateDeviceRGB();
     let font_name = send0(o, cstring(o, c"HiraginoSans-W9"), c"retain");
     let yes = send0(o, send_bool(o, class(c"NSNumber"), c"numberWithBool:", true), c"retain");
-    return Canvas { texture: 0, buffer: 0, context: 0, space: space, width: 0, height: 0, font_name: font_name, tool_font: font_name, from_context: yes, images: [512]usize{}, japanese: mac_japanese() };
+    return Canvas { texture: 0, buffer: 0, context: 0, space: space, width: 0, height: 0, font_name: font_name, base_font: font_name, tool_font: font_name, from_context: yes, images: [512]usize{}, language: first_language() };
+}
+
+fn first_language() -> i64 {
+    if mac_japanese() {
+        return language_ja();
+    }
+    return language_en();
+}
+
+fn font_named(o: &Objc, font: &GameFont) -> usize {
+    let url = send1(o, class(c"NSURL"), c"fileURLWithPath:", asset_file(o, c"fonts", font.file));
+    // SAFETY: url is an NSURL (toll-free bridged to CFURL); errors may be null.
+    unsafe CTFontManagerRegisterFontsForURL(url, 1, 0);
+    return send0(o, string(o, font.mac_name), c"retain");
 }
 
 pub fn canvas_use_font(o: &Objc, canvas: &var Canvas, font: &GameFont) -> void {
     if mem::len(font.file) == 0 {
         return;
     }
-    let url = send1(o, class(c"NSURL"), c"fileURLWithPath:", asset_file(o, c"fonts", font.file));
-    // SAFETY: url is an NSURL (toll-free bridged to CFURL); errors may be null.
-    unsafe CTFontManagerRegisterFontsForURL(url, 1, 0);
-    canvas.font_name = send0(o, string(o, font.mac_name), c"retain");
+    canvas.font_name = font_named(o, font);
+    canvas.base_font = canvas.font_name;
+}
+
+pub fn canvas_language_font(o: &Objc, canvas: &var Canvas, font: &GameFont) -> void {
+    if mem::len(font.file) == 0 {
+        canvas.font_name = canvas.base_font;
+        return;
+    }
+    canvas.font_name = font_named(o, font);
 }
 
 pub fn canvas_use_images(o: &Objc, canvas: &var Canvas, assets: &Assets) -> void {
@@ -162,7 +183,7 @@ pub fn canvas_use_images(o: &Objc, canvas: &var Canvas, assets: &Assets) -> void
         if mem::len(name) == 0 or canvas.images[id] != 0 {
             continue;
         }
-        let url = send1(o, class(c"NSURL"), c"fileURLWithPath:", image_file(o, name, canvas.japanese));
+        let url = send1(o, class(c"NSURL"), c"fileURLWithPath:", image_file(o, name, canvas.language));
         // SAFETY: url is an NSURL (toll-free bridged to CFURL); the options may be null.
         let source = unsafe CGImageSourceCreateWithURL(url, 0);
         if source == 0 {
@@ -175,11 +196,11 @@ pub fn canvas_use_images(o: &Objc, canvas: &var Canvas, assets: &Assets) -> void
     }
 }
 
-pub fn canvas_language(o: &Objc, canvas: &var Canvas, assets: &Assets, japanese: bool) -> void {
-    if canvas.japanese == japanese {
+pub fn canvas_language(o: &Objc, canvas: &var Canvas, assets: &Assets, language: i64) -> void {
+    if canvas.language == language {
         return;
     }
-    canvas.japanese = japanese;
+    canvas.language = language;
     for 0..max_images() |id| {
         if canvas.images[id] != 0 {
             // SAFETY: the image came from CGImageSourceCreateImageAtIndex.
@@ -245,16 +266,16 @@ fn stroke_color(g: usize, color: u32, alpha: f64) -> void {
     unsafe CGContextSetRGBStrokeColor(g, red(color), green(color), blue(color), alpha);
 }
 
-pub fn paint_overlay(o: &Objc, canvas: &Canvas, overlay: &Overlay, texts: fn(i64) -> []u8) -> void {
+pub fn paint_overlay(o: &Objc, canvas: &Canvas, overlay: &Overlay, texts: &Words) -> void {
     let none = new_viewer_text();
     paint_overlay_raw(o, canvas, overlay, texts, &none);
 }
 
-pub fn paint_overlay_raw(o: &Objc, canvas: &Canvas, overlay: &Overlay, texts: fn(i64) -> []u8, raw: &ViewerText) -> void {
+pub fn paint_overlay_raw(o: &Objc, canvas: &Canvas, overlay: &Overlay, texts: &Words, raw: &ViewerText) -> void {
     paint_area(o, canvas, overlay, texts, raw, cast<f64>(canvas.width), cast<f64>(canvas.height));
 }
 
-pub fn paint_overlay_in(o: &Objc, canvas: &Canvas, overlay: &Overlay, texts: fn(i64) -> []u8, x: f64, y: f64, w: f64, h: f64) -> void {
+pub fn paint_overlay_in(o: &Objc, canvas: &Canvas, overlay: &Overlay, texts: &Words, x: f64, y: f64, w: f64, h: f64) -> void {
     let g = canvas.context;
     let none = new_viewer_text();
     // SAFETY: g is a valid context; the save is restored below.
@@ -268,7 +289,7 @@ pub fn paint_overlay_in(o: &Objc, canvas: &Canvas, overlay: &Overlay, texts: fn(
     unsafe CGContextRestoreGState(g);
 }
 
-fn paint_area(o: &Objc, canvas: &Canvas, overlay: &Overlay, texts: fn(i64) -> []u8, raw: &ViewerText, w: f64, h: f64) -> void {
+fn paint_area(o: &Objc, canvas: &Canvas, overlay: &Overlay, texts: &Words, raw: &ViewerText, w: f64, h: f64) -> void {
     let g = canvas.context;
     let s = h / 1000.0;
     for 0..overlay.count |i| {
@@ -601,12 +622,13 @@ fn raw_line(raw: &ViewerText, k: i64, out: &var [2048]u8) -> i64 {
     return n;
 }
 
-fn fill_text(it: &Overlay, i: i64, texts: fn(i64) -> []u8, out: &var [2048]u8) -> i64 {
+fn fill_text(it: &Overlay, i: i64, texts: &Words, out: &var [2048]u8) -> i64 {
     if it.text[i] < 0 {
         return 0;
     }
-    let template = texts(cast<i64>(it.text[i]));
-    let length = mem::len(template);
+    var found = [2048]u8{};
+    let length = words_get(texts, cast<i64>(it.text[i]), &var found);
+    let template = found.as_bytes();
     var n = 0;
     var k = 0;
     while k < length {
@@ -625,8 +647,10 @@ fn fill_text(it: &Overlay, i: i64, texts: fn(i64) -> []u8, out: &var [2048]u8) -
             used = true;
         } else if ch == 123 and k + 5 < length and template[k + 1] == 110 and template[k + 2] == 97 and template[k + 3] == 109 and template[k + 4] == 101 and template[k + 5] == 125 {
             if it.name[i] >= 0 {
-                let name = texts(cast<i64>(it.name[i]));
-                for 0..mem::len(name) |j| {
+                var name_buffer = [2048]u8{};
+                let name_length = words_get(texts, cast<i64>(it.name[i]), &var name_buffer);
+                let name = name_buffer.as_bytes();
+                for 0..name_length |j| {
                     if n < 2048 {
                         out[n] = name[j];
                         n = n + 1;
@@ -710,7 +734,7 @@ fn address_of_words(words: []usize) -> usize {
     return unsafe int_from_ptr<usize>(ptr_of(words));
 }
 
-fn draw_text(o: &Objc, canvas: &Canvas, it: &Overlay, i: i64, s: f64, texts: fn(i64) -> []u8, raw: &ViewerText) -> void {
+fn draw_text(o: &Objc, canvas: &Canvas, it: &Overlay, i: i64, s: f64, texts: &Words, raw: &ViewerText) -> void {
     let g = canvas.context;
     var buffer = [2048]u8{};
     var length = 0;

@@ -31,8 +31,9 @@ local Save = require(script.Parent.Save)
 
 local MM = Units.MM
 -- engine/kizu/engine の入力と知らせ。
-local EVENT = { key = 1, button = 2, pointerMove = 3, pointerDown = 4, load = 6, aspect = 8, detail = 9, feature = 10, padDown = 16, padUp = 17, padAxis = 18, padConnect = 19 }
+local EVENT = { key = 1, button = 2, pointerMove = 3, pointerDown = 4, load = 6, aspect = 8, detail = 9, feature = 10, padDown = 16, padUp = 17, padAxis = 18, padConnect = 19, language = 20 }
 local NOTE_SAVE = 1001
+local NOTE_LANGUAGE = 1005
 
 -- ゲームパッド (engine/kizu/engine/pads.kizu と同じ規則): ボタンの番号は Web の Gamepad API の standard mapping、
 -- 軸は -1000..1000 (下と右が +。中心の 200 は 0、50 ずつに丸める)。毎フレーム読み、変わった所だけを event にする。
@@ -184,7 +185,8 @@ function Host.run(logic: any, options: { [string]: any })
 	gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 	gui.Parent = player:WaitForChild("PlayerGui")
 
-	local lang = Text.language()
+	local available = Text.available(logic)
+	local lang = Text.language(available)
 	local byId, byKey = Text.load(logic, lang, options.texts)
 	local sounds, songs = {}, {}
 	for id = 0, logic.sound_count() - 1 do
@@ -218,6 +220,19 @@ function Host.run(logic: any, options: { [string]: any })
 	send(EVENT.feature, 0)
 	for slot, value in saved do
 		send(EVENT.load, slot, value)
+	end
+	send(EVENT.language, Text.number(lang))
+	-- 言語を替える (表の無い言語なら Roblox の言語に戻す)。次のフレームからその表で引き、event_language を送る。
+	local function useLanguage(value: number)
+		local wanted = Text.CODES[value] or ""
+		local next = if available[wanted] then wanted else Text.language(available)
+		if next ~= lang then
+			lang = next
+			byId, byKey = Text.load(logic, lang, options.texts)
+			host.texts = byKey
+			host.overlay.byId = byId
+		end
+		send(EVENT.language, Text.number(lang))
 	end
 
 	-- 画面の座標 (画面の高さを 1000 とした単位)。point は viewport の px。
@@ -340,6 +355,8 @@ function Host.run(logic: any, options: { [string]: any })
 			if kind == NOTE_SAVE then
 				changes = changes or {}
 				changes[notes.a[k]] = notes.b[k]
+			elseif kind == NOTE_LANGUAGE then
+				useLanguage(notes.a[k])
 			elseif kind < 1000 and options.onNote then
 				options.onNote(kind, notes.a[k], notes.b[k], notes.c[k], host)
 			end

@@ -10,7 +10,7 @@ pub struct Mac {
     pub gpu: Gpu,
     pub events: Events,
     canvas: Canvas,
-    texts: fn(i64) -> []u8,
+    words: Words,
     audio: MacAudio,
     layer: usize,
     last: f64,
@@ -18,8 +18,6 @@ pub struct Mac {
     pads: MacPads,
     saves: Saves,
     assets: Assets,
-    ja: fn(i64) -> []u8,
-    en: fn(i64) -> []u8,
     languages: bool,
     language_told: bool,
     fullscreen_told: i64,
@@ -46,7 +44,7 @@ fn open_mac_with(title: []u8, texts: fn(i64) -> []u8, studio: bool) -> Mac {
     send1(&o, layer, c"setPixelFormat:", 80);
     send1(&o, window.view, c"setLayer:", layer);
     let canvas = new_canvas(&o);
-    return Mac { o: o, window: window, gpu: gpu, events: new_events(), canvas: canvas, texts: texts, audio: new_mac_audio(), layer: layer, last: now(), pool: 0, pads: new_mac_pads(), saves: new_saves(), assets: no_assets(), ja: texts, en: texts, languages: false, language_told: true, fullscreen_told: -1, fullscreen_asked: -1, fullscreen_wait: 0, features_told: false, quitting: false };
+    return Mac { o: o, window: window, gpu: gpu, events: new_events(), canvas: canvas, words: fixed_words(texts), audio: new_mac_audio(), layer: layer, last: now(), pool: 0, pads: new_mac_pads(), saves: new_saves(), assets: no_assets(), languages: false, language_told: true, fullscreen_told: -1, fullscreen_asked: -1, fullscreen_wait: 0, features_told: false, quitting: false };
 }
 
 pub fn mac_use_look(mac: &var Mac, look: &Look) -> void {
@@ -61,24 +59,23 @@ pub fn mac_use_save(mac: &var Mac, name: []u8) -> void {
 }
 
 pub fn mac_use_languages(mac: &var Mac, ja: fn(i64) -> []u8, en: fn(i64) -> []u8) -> void {
-    mac.ja = ja;
-    mac.en = en;
+    let texts = baked_texts(ja, en);
+    mac_use_texts(mac, &texts);
+}
+
+pub fn mac_use_texts(mac: &var Mac, texts: &GameTexts) -> void {
+    close_words(&var mac.words);
+    mac.words = open_words(texts, 0);
     mac.languages = true;
-    mac.language_told = false;
     mac_language(mac, 0);
 }
 
 fn mac_language(mac: &var Mac, language: i64) -> void {
-    var japanese = language == language_ja();
-    if language != language_ja() and language != language_en() {
-        japanese = mac_japanese();
-    }
-    if japanese {
-        mac.texts = mac.ja;
-    } else {
-        mac.texts = mac.en;
-    }
-    canvas_language(&mac.o, &var mac.canvas, &mac.assets, japanese);
+    let chosen = words_pick(&mac.words.texts, language, mac_language_now());
+    words_switch(&var mac.words, chosen);
+    canvas_language(&mac.o, &var mac.canvas, &mac.assets, chosen);
+    let font = words_font(&mac.words);
+    canvas_language_font(&mac.o, &var mac.canvas, &font);
     mac.language_told = false;
 }
 
@@ -191,11 +188,7 @@ fn begin_with(mac: &var Mac, shown: &Frame, top: &Overlay, with_top: bool) -> i6
     }
     if !mac.language_told {
         mac.language_told = true;
-        var told = language_en();
-        if mac.canvas.japanese {
-            told = language_ja();
-        }
-        push_event(&var mac.events, event_language(), told, 0, 0);
+        push_event(&var mac.events, event_language(), mac.canvas.language, 0, 0);
     }
     let t = now();
     var micros = cast<i64>((t - mac.last) * 1000000.0);
@@ -246,11 +239,11 @@ fn present(mac: &var Mac, frame: &Frame, top: &Overlay, raw: &ViewerText, studio
     let stage = Viewport { x: w.stage_x * w.scale, y: (w.height - w.stage_y - w.stage_h) * w.scale, width: w.stage_w * w.scale, height: w.stage_h * w.scale, near: 0.0, far: 1.0 };
     if studio {
         clear_canvas(&mac.o, mac.gpu.device, &var mac.canvas, width, height);
-        paint_overlay_in(&mac.o, &mac.canvas, &frame.overlay, mac.texts, stage.x, stage.y, stage.width, stage.height);
-        paint_overlay_raw(&mac.o, &mac.canvas, top, mac.texts, raw);
+        paint_overlay_in(&mac.o, &mac.canvas, &frame.overlay, &mac.words, stage.x, stage.y, stage.width, stage.height);
+        paint_overlay_raw(&mac.o, &mac.canvas, top, &mac.words, raw);
     } else {
         clear_canvas(&mac.o, mac.gpu.device, &var mac.canvas, cast<i64>(stage.width + 0.5), cast<i64>(stage.height + 0.5));
-        paint_overlay(&mac.o, &mac.canvas, &frame.overlay, mac.texts);
+        paint_overlay(&mac.o, &mac.canvas, &frame.overlay, &mac.words);
     }
     let drawable = send0(&mac.o, mac.layer, c"nextDrawable");
     if drawable != 0 {
@@ -278,12 +271,18 @@ fn present(mac: &var Mac, frame: &Frame, top: &Overlay, raw: &ViewerText, studio
 }
 
 pub fn mac_shot(frame: &Frame, texts: fn(i64) -> []u8, assets: &Assets, look: &Look, width: i64, height: i64, path: []u8) -> bool {
+    let words = fixed_words(texts);
+    return mac_shot_words(frame, &words, assets, look, width, height, path);
+}
+
+pub fn mac_shot_words(frame: &Frame, words: &Words, assets: &Assets, look: &Look, width: i64, height: i64, path: []u8) -> bool {
     let none = new_viewer_text();
-    return shot_with(frame, texts, assets, &frame.overlay, &none, false, width, height, path, look);
+    return shot_with(frame, words, assets, &frame.overlay, &none, false, width, height, path, look);
 }
 
 pub fn mac_shot_studio(frame: &Frame, texts: fn(i64) -> []u8, assets: &Assets, look: &Look, viewer: &Viewer, width: i64, height: i64, path: []u8) -> bool {
-    return shot_with(frame, texts, assets, &viewer.overlay, &viewer.text, true, width, height, path, look);
+    let words = fixed_words(texts);
+    return shot_with(frame, &words, assets, &viewer.overlay, &viewer.text, true, width, height, path, look);
 }
 
 pub struct MacShots {
@@ -297,6 +296,9 @@ pub struct MacShots {
     width: i64,
     height: i64,
     pool: usize,
+    language: i64,
+    images: fn(i64) -> []u8,
+    image_count: i64,
     pub ready: bool,
 }
 
@@ -304,7 +306,7 @@ pub fn mac_shots_open(assets: &Assets, look: &Look, width: i64, height: i64) -> 
     let pool = pool_push();
     let o = objc();
     var gpu = open_gpu(&o, 80);
-    var shots = MacShots { o: o, gpu: gpu, canvas: new_canvas(&o), target: 0, bytes: 0, data: 0, stream: 0, width: width, height: height, pool: pool, ready: false };
+    var shots = MacShots { o: o, gpu: gpu, canvas: new_canvas(&o), target: 0, bytes: 0, data: 0, stream: 0, width: width, height: height, pool: pool, language: 0, images: assets.images, image_count: assets.image_count, ready: false };
     if gpu.failed or !mac_assets_ready(assets) or width <= 0 or height <= 0 {
         return shots;
     }
@@ -326,8 +328,20 @@ pub fn mac_shots_open(assets: &Assets, look: &Look, width: i64, height: i64) -> 
 }
 
 pub fn mac_shots_frame(shots: &var MacShots, frame: &Frame, texts: fn(i64) -> []u8, path: []u8) -> bool {
+    let words = fixed_words(texts);
+    return mac_shots_frame_words(shots, frame, &words, path);
+}
+
+pub fn mac_shots_frame_words(shots: &var MacShots, frame: &Frame, words: &Words, path: []u8) -> bool {
     let none = new_viewer_text();
-    return shots_paint(shots, frame, texts, &frame.overlay, &none, false, path);
+    if shots.language != words.language {
+        shots.language = words.language;
+        let font = words_font(words);
+        let images = shots_assets(shots.images, shots.image_count);
+        canvas_language(&shots.o, &var shots.canvas, &images, words.language);
+        canvas_language_font(&shots.o, &var shots.canvas, &font);
+    }
+    return shots_paint(shots, frame, words, &frame.overlay, &none, false, path);
 }
 
 pub fn mac_shots_close(shots: &var MacShots) -> bool {
@@ -354,7 +368,7 @@ pub fn mac_shots_close(shots: &var MacShots) -> bool {
     return done;
 }
 
-fn shots_paint(shots: &var MacShots, frame: &Frame, texts: fn(i64) -> []u8, top: &Overlay, raw: &ViewerText, studio: bool, path: []u8) -> bool {
+fn shots_paint(shots: &var MacShots, frame: &Frame, texts: &Words, top: &Overlay, raw: &ViewerText, studio: bool, path: []u8) -> bool {
     if !shots.ready {
         return false;
     }
@@ -410,8 +424,15 @@ fn shots_paint(shots: &var MacShots, frame: &Frame, texts: fn(i64) -> []u8, top:
     return done;
 }
 
-fn shot_with(frame: &Frame, texts: fn(i64) -> []u8, assets: &Assets, top: &Overlay, raw: &ViewerText, studio: bool, width: i64, height: i64, path: []u8, look: &Look) -> bool {
+fn shot_with(frame: &Frame, texts: &Words, assets: &Assets, top: &Overlay, raw: &ViewerText, studio: bool, width: i64, height: i64, path: []u8, look: &Look) -> bool {
     var shots = mac_shots_open(assets, look, width, height);
+    if !texts.one {
+        shots.language = texts.language;
+        let font = words_font(texts);
+        let images = shots_assets(shots.images, shots.image_count);
+        canvas_language(&shots.o, &var shots.canvas, &images, texts.language);
+        canvas_language_font(&shots.o, &var shots.canvas, &font);
+    }
     let done = shots_paint(&var shots, frame, texts, top, raw, studio, path);
     let closed = mac_shots_close(&var shots);
     return done and closed;

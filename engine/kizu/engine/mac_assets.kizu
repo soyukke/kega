@@ -1,3 +1,4 @@
+import std;
 import std::math;
 import std::mem;
 
@@ -95,15 +96,57 @@ pub fn mac_assets_ready(assets: &Assets) -> bool {
     return check_assets(assets, false);
 }
 
-fn image_kind(japanese: bool) -> ptr<const u8> {
-    if japanese {
+fn image_kind(language: i64) -> ptr<const u8> {
+    if language == 1 {
         return c"images/ja";
+    }
+    if language == 3 {
+        return c"images/zh-CN";
+    }
+    if language == 4 {
+        return c"images/zh-TW";
+    }
+    if language == 5 {
+        return c"images/ko";
+    }
+    if language == 6 {
+        return c"images/de";
+    }
+    if language == 7 {
+        return c"images/es";
+    }
+    if language == 8 {
+        return c"images/fr";
+    }
+    if language == 9 {
+        return c"images/pl";
+    }
+    if language == 10 {
+        return c"images/pt-BR";
+    }
+    if language == 11 {
+        return c"images/ru";
+    }
+    if language == 12 {
+        return c"images/it";
+    }
+    if language == 13 {
+        return c"images/tr";
+    }
+    if language == 14 {
+        return c"images/uk";
+    }
+    if language == 15 {
+        return c"images/th";
+    }
+    if language == 16 {
+        return c"images/vi";
     }
     return c"images/en";
 }
 
-pub fn image_file(o: &Objc, name: []u8, japanese: bool) -> usize {
-    let local = asset_file(o, image_kind(japanese), name);
+pub fn image_file(o: &Objc, name: []u8, language: i64) -> usize {
+    let local = asset_file(o, image_kind(language), name);
     if asset_there(o, local) {
         return local;
     }
@@ -156,8 +199,8 @@ fn images_ok(o: &Objc, assets: &Assets, listed: bool) -> bool {
             asset_missing(o, path);
             ok = false;
         }
-        for 0..2 |k| {
-            let local = asset_file(o, image_kind(k == 0), name);
+        for 1..max_language() + 1 |k| {
+            let local = asset_file(o, image_kind(k), name);
             if asset_there(o, local) and !image_readable(o, local) {
                 asset_missing(o, local);
                 ok = false;
@@ -168,8 +211,8 @@ fn images_ok(o: &Objc, assets: &Assets, listed: bool) -> bool {
         return ok;
     }
     let files = send0(o, class(c"NSFileManager"), c"defaultManager");
-    for 0..2 |k| {
-        let dir = assets_dir(o, image_kind(k == 0));
+    for 1..max_language() + 1 |k| {
+        let dir = assets_dir(o, image_kind(k));
         var error = Out { value: 0 };
         let entries = send1_error(o, files, c"contentsOfDirectoryAtPath:error:", dir, &var error);
         if entries == 0 {
@@ -201,4 +244,48 @@ pub fn mac_use_assets(mac: &var Mac, assets: &Assets) -> bool {
     load_meshes(&mac.o, &var mac.gpu, assets_dir(&mac.o, c"meshes"), assets.meshes, assets.mesh_count);
     pool_pop(pool);
     return true;
+}
+
+fn mac_text_there(name: []u8) -> bool {
+    let pool = pool_push();
+    let o = objc();
+    let there = asset_there(&o, asset_file(&o, c"texts", name));
+    pool_pop(pool);
+    return there;
+}
+
+fn mac_read_text(name: []u8) -> WordsTable {
+    let pool = pool_push();
+    let o = objc();
+    let data = send1(&o, class(c"NSData"), c"dataWithContentsOfFile:", asset_file(&o, c"texts", name));
+    var table = WordsTable { data: 0, size: 0, spans: 0, count: 0 };
+    if data != 0 {
+        table = copy_table(send0(&o, data, c"bytes"), cast<i64>(send0(&o, data, c"length")));
+    }
+    pool_pop(pool);
+    return table;
+}
+
+pub fn mac_language_now() -> i64 {
+    if std::process::env("KEGA_LANG") |forced| {
+        return language_from_locale(forced);
+    }
+    let pool = pool_push();
+    let o = objc();
+    let first = send0(&o, send0(&o, class(c"NSLocale"), c"preferredLanguages"), c"firstObject");
+    var language = 0;
+    if first != 0 {
+        let bytes = send0(&o, first, c"UTF8String");
+        if bytes != 0 {
+            // SAFETY: UTF8String returns a NUL-terminated buffer that lives until the pool is popped.
+            let p = unsafe ptr_from_int<ptr<const u8>>(bytes);
+            // SAFETY: as above.
+            let length = unsafe strlen(p);
+            // SAFETY: the buffer holds length bytes before the NUL.
+            let view = unsafe view_from_ptr(p, cast<i64>(length));
+            language = language_from_locale(view);
+        }
+    }
+    pool_pop(pool);
+    return language;
 }

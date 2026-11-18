@@ -6,7 +6,7 @@ pub struct Win {
     pub gpu: WinGpu,
     pub events: Events,
     canvas: WinCanvas,
-    texts: fn(i64) -> []u8,
+    words: Words,
     audio: WinAudio,
     swap: usize,
     target: usize,
@@ -16,8 +16,6 @@ pub struct Win {
     pads: WinPads,
     saves: Saves,
     assets: Assets,
-    ja: fn(i64) -> []u8,
-    en: fn(i64) -> []u8,
     languages: bool,
     language_told: bool,
     fullscreen_told: i64,
@@ -62,7 +60,7 @@ pub fn open_win(title: []u8, texts: fn(i64) -> []u8) -> Win {
         }
     }
     let gpu = win_open_gpu(device.value, context.value);
-    return Win { window: window, gpu: gpu, events: new_events(), canvas: new_win_canvas(), texts: texts, audio: new_win_audio(), swap: swap.value, target: 0, swap_width: 0, swap_height: 0, last: win_now(), pads: new_win_pads(), saves: new_saves(), assets: no_assets(), ja: texts, en: texts, languages: false, language_told: true, fullscreen_told: -1, features_told: false, quitting: false };
+    return Win { window: window, gpu: gpu, events: new_events(), canvas: new_win_canvas(), words: fixed_words(texts), audio: new_win_audio(), swap: swap.value, target: 0, swap_width: 0, swap_height: 0, last: win_now(), pads: new_win_pads(), saves: new_saves(), assets: no_assets(), languages: false, language_told: true, fullscreen_told: -1, features_told: false, quitting: false };
 }
 
 pub fn win_running(win: &Win) -> bool {
@@ -106,11 +104,7 @@ pub fn win_begin(win: &var Win, shown: &Frame) -> i64 {
     }
     if !win.language_told {
         win.language_told = true;
-        var told = language_en();
-        if win.canvas.japanese {
-            told = language_ja();
-        }
-        push_event(&var win.events, event_language(), told, 0, 0);
+        push_event(&var win.events, event_language(), win.canvas.language, 0, 0);
     }
     let t = win_now();
     var micros = cast<i64>((t - win.last) * 1000000.0);
@@ -143,23 +137,23 @@ fn win_fit_swap(win: &var Win, width: i64, height: i64) -> void {
 }
 
 pub fn win_use_languages(win: &var Win, ja: fn(i64) -> []u8, en: fn(i64) -> []u8) -> void {
-    win.ja = ja;
-    win.en = en;
+    let texts = baked_texts(ja, en);
+    win_use_texts(win, &texts);
+}
+
+pub fn win_use_texts(win: &var Win, texts: &GameTexts) -> void {
+    close_words(&var win.words);
+    win.words = open_words(texts, 0);
     win.languages = true;
     win_language(win, 0);
 }
 
 fn win_language(win: &var Win, language: i64) -> void {
-    var japanese = language == language_ja();
-    if language != language_ja() and language != language_en() {
-        japanese = win_japanese();
-    }
-    if japanese {
-        win.texts = win.ja;
-    } else {
-        win.texts = win.en;
-    }
-    win_canvas_language(&var win.canvas, &win.assets, japanese);
+    let chosen = words_pick(&win.words.texts, language, win_language_now());
+    words_switch(&var win.words, chosen);
+    win_canvas_language(&var win.canvas, &win.assets, chosen);
+    let font = words_font(&win.words);
+    win_canvas_language_font(&var win.canvas, &font);
     win.language_told = false;
 }
 
@@ -201,7 +195,7 @@ pub fn win_draw(win: &var Win, frame: &Frame) -> void {
         return;
     }
     win_clear_canvas(&var win.canvas, cast<i64>(stage.width + 0.5), cast<i64>(stage.height + 0.5));
-    win_paint_overlay(&var win.canvas, &frame.overlay, win.texts);
+    win_paint_overlay(&var win.canvas, &frame.overlay, &win.words);
     win_draw_scene(&var win.gpu, &frame.scene, &win.canvas, win.target, width, height, &stage);
     win_call2(win.swap, 8, 1, 0);
 }
@@ -227,12 +221,20 @@ pub struct WinShots {
     stream: usize,
     width: i64,
     height: i64,
+    language: i64,
+    images: fn(i64) -> []u8,
+    image_count: i64,
     pub ready: bool,
 }
 
 pub fn win_shot(frame: &Frame, texts: fn(i64) -> []u8, assets: &Assets, look: &Look, width: i64, height: i64, path: []u8) -> bool {
+    let words = fixed_words(texts);
+    return win_shot_words(frame, &words, assets, look, width, height, path);
+}
+
+pub fn win_shot_words(frame: &Frame, words: &Words, assets: &Assets, look: &Look, width: i64, height: i64, path: []u8) -> bool {
     var shots = win_shots_open(assets, look, width, height);
-    let done = win_shots_frame(&var shots, frame, texts, path);
+    let done = win_shots_frame_words(&var shots, frame, words, path);
     let closed = win_shots_close(&var shots);
     return done and closed;
 }
@@ -244,7 +246,7 @@ pub fn win_shots_open(assets: &Assets, look: &Look, width: i64, height: i64) -> 
     var context = WinOut { value: 0 };
     // SAFETY: levels holds 1 level; the outputs receive new objects.
     unsafe D3D11CreateDevice(0, win_warp(), 0, 0, win_address_u32(levels_view), 1, 7, &var device, 0, &var context);
-    var shots = WinShots { gpu: win_open_gpu(device.value, context.value), canvas: new_win_canvas(), texture: 0, target: 0, staging: 0, stream: 0, width: width, height: height, ready: false };
+    var shots = WinShots { gpu: win_open_gpu(device.value, context.value), canvas: new_win_canvas(), texture: 0, target: 0, staging: 0, stream: 0, width: width, height: height, language: 0, images: assets.images, image_count: assets.image_count, ready: false };
     if shots.gpu.failed or !win_assets_ready(assets) or width <= 0 or height <= 0 {
         return shots;
     }
@@ -260,8 +262,20 @@ pub fn win_shots_open(assets: &Assets, look: &Look, width: i64, height: i64) -> 
 }
 
 pub fn win_shots_frame(shots: &var WinShots, frame: &Frame, texts: fn(i64) -> []u8, path: []u8) -> bool {
+    let words = fixed_words(texts);
+    return win_shots_frame_words(shots, frame, &words, path);
+}
+
+pub fn win_shots_frame_words(shots: &var WinShots, frame: &Frame, texts: &Words, path: []u8) -> bool {
     if !shots.ready {
         return false;
+    }
+    if !texts.one and shots.language != texts.language {
+        shots.language = texts.language;
+        let images = shots_assets(shots.images, shots.image_count);
+        win_canvas_language(&var shots.canvas, &images, texts.language);
+        let font = words_font(texts);
+        win_canvas_language_font(&var shots.canvas, &font);
     }
     let width = shots.width;
     let height = shots.height;

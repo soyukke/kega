@@ -1205,7 +1205,35 @@ def reachable(functions, roots):
     return [n for n in functions if n in seen]
 
 
-def convert(text, roots, exports):
+def parse_texts(source):
+    """texts/<言語>.txt (「key=文」の行。# の行と空の行は飛ばす。\\n は改行、\\\\ は \\) を key → 文にする (engine/web/text.js と同じ)。"""
+    out = {}
+    for line in source.lstrip("\ufeff").split("\n"):
+        line = line[:-1] if line.endswith("\r") else line
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, text = line.partition("=")
+        out[key] = re.sub(r"\\(n|\\)", lambda m: "\n" if m.group(1) == "n" else "\\", text)
+    return out
+
+
+def luau_string(text):
+    return '"' + text.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\r", "\\r") + '"'
+
+
+def texts_table(folder):
+    """texts/ の言語ごとの表を Luau の表の式にする (Roblox の Text.luau が言語コードで引く)。"""
+    lines = ["{"]
+    for path in sorted(Path(folder).glob("*.txt")) if folder and Path(folder).is_dir() else []:
+        lines.append(f"    [{luau_string(path.stem)}] = {{")
+        for key, text in parse_texts(path.read_text(encoding="utf-8")).items():
+            lines.append(f"      [{luau_string(key)}] = {luau_string(text)},")
+        lines.append("    },")
+    lines.append("  }")
+    return "\n".join(lines)
+
+
+def convert(text, roots, exports, texts=None):
     functions = parse(text)
     names = reachable(functions, roots)
     keep = {n: functions[n] for n in names}
@@ -1222,6 +1250,7 @@ def convert(text, roots, exports):
     out.append("return {")
     for alias, name in exports:
         out.append(f"  {alias} = {mangle(name)},")
+    out.append(f"  text_files = {texts_table(texts)},")
     out.append("}")
     return "\n".join(out) + "\n"
 
@@ -1231,6 +1260,7 @@ def main():
     parser.add_argument("ir")
     parser.add_argument("--root", action="append", default=[], help="変換する関数 (export する名前=関数名 も可)")
     parser.add_argument("-o", "--output", required=True)
+    parser.add_argument("--texts", help="texts/<言語>.txt のフォルダ (Roblox の言語ごとの文言の表にする)")
     args = parser.parse_args()
     exports = []
     roots = []
@@ -1242,7 +1272,7 @@ def main():
         exports.append((alias, name))
         roots.append(name)
     try:
-        lua = convert(Path(args.ir).read_text(), roots, exports)
+        lua = convert(Path(args.ir).read_text(), roots, exports, args.texts)
     except Fail as error:
         print(f"kizu2luau: {error}", file=sys.stderr)
         sys.exit(1)

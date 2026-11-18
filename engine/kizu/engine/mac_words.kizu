@@ -1,0 +1,328 @@
+import std;
+import std::mem;
+
+extern "c" fn malloc(size: usize) -> usize
+extern "c" fn free(p: usize) -> void
+struct WordsTable {
+    data: usize,
+    size: i64,
+    spans: usize,
+    count: i64,
+}
+
+pub struct Words {
+    single: fn(i64) -> []u8,
+    one: bool,
+    pub texts: GameTexts,
+    pub language: i64,
+    main: WordsTable,
+    english: WordsTable,
+}
+
+fn no_table() -> WordsTable {
+    return WordsTable { data: 0, size: 0, spans: 0, count: 0 };
+}
+
+pub fn fixed_words(texts: fn(i64) -> []u8) -> Words {
+    return Words { single: texts, one: true, texts: baked_texts(texts, texts), language: language_ja(), main: no_table(), english: no_table() };
+}
+
+pub fn open_words(texts: &GameTexts, language: i64) -> Words {
+    var words = Words { single: no_text, one: false, texts: same_texts(texts), language: 0, main: no_table(), english: no_table() };
+    words.english = read_table(texts, language_en());
+    words_switch(&var words, language);
+    return words;
+}
+
+pub fn words_switch(words: &var Words, language: i64) -> void {
+    if words.one {
+        words.language = language;
+        return;
+    }
+    if language == words.language {
+        return;
+    }
+    drop_table(&words.main);
+    words.main = no_table();
+    words.language = language;
+    if language != language_en() {
+        words.main = read_table(&words.texts, language);
+    }
+}
+
+pub fn close_words(words: &var Words) -> void {
+    drop_table(&words.main);
+    drop_table(&words.english);
+    words.main = no_table();
+    words.english = no_table();
+}
+
+fn copy_text(text: []u8, out: &var [2048]u8) -> i64 {
+    let n = mem::len(text);
+    var k = 0;
+    while k < n and k < 2048 {
+        out[k] = text[k];
+        k = k + 1;
+    }
+    return k;
+}
+
+pub fn words_get(words: &Words, id: i64, out: &var [2048]u8) -> i64 {
+    if words.one {
+        let single = words.single;
+        return copy_text(single(id), out);
+    }
+    let ja = words.texts.ja;
+    let en = words.texts.en;
+    if words.language != language_en() and table_has(&words.main, id) {
+        return table_copy(&words.main, id, out);
+    }
+    if words.language == language_ja() {
+        let baked = ja(id);
+        if mem::len(baked) > 0 {
+            return copy_text(baked, out);
+        }
+    }
+    if table_has(&words.english, id) {
+        return table_copy(&words.english, id, out);
+    }
+    let english = en(id);
+    if mem::len(english) > 0 {
+        return copy_text(english, out);
+    }
+    return copy_text(ja(id), out);
+}
+
+pub fn words_font(words: &Words) -> GameFont {
+    let font = words.texts.font;
+    return font(words.language);
+}
+
+pub fn words_have(texts: &GameTexts, language: i64) -> bool {
+    if language < 1 or language > max_language() {
+        return false;
+    }
+    if texts.count == 0 and (language == language_ja() or language == language_en()) {
+        return true;
+    }
+    if language == language_ja() or language == language_en() {
+        let ja = texts.ja;
+        let en = texts.en;
+        for 0..texts.count |id| {
+            if language == language_ja() and mem::len(ja(id)) > 0 {
+                return true;
+            }
+            if language == language_en() and mem::len(en(id)) > 0 {
+                return true;
+            }
+        }
+    }
+    return words_file_there(language);
+}
+
+pub fn words_pick(texts: &GameTexts, wanted: i64, system: i64) -> i64 {
+    if words_have(texts, wanted) {
+        return wanted;
+    }
+    if words_have(texts, system) {
+        return system;
+    }
+    if words_have(texts, language_en()) {
+        return language_en();
+    }
+    for 1..max_language() + 1 |language| {
+        if words_have(texts, language) {
+            return language;
+        }
+    }
+    return language_en();
+}
+
+fn table_has(table: &WordsTable, id: i64) -> bool {
+    if table.spans == 0 or id < 0 or id >= table.count {
+        return false;
+    }
+    // SAFETY: spans holds count pairs of i64 until drop_table.
+    let at = unsafe ptr_from_int<ptr<const i64>>(table.spans);
+    // SAFETY: as above.
+    let spans = unsafe view_from_ptr(at, table.count * 2);
+    return spans[id * 2] >= 0;
+}
+
+fn table_copy(table: &WordsTable, id: i64, out: &var [2048]u8) -> i64 {
+    // SAFETY: spans holds count pairs of i64 until drop_table.
+    let at = unsafe ptr_from_int<ptr<const i64>>(table.spans);
+    // SAFETY: as above.
+    let spans = unsafe view_from_ptr(at, table.count * 2);
+    // SAFETY: data holds size bytes until drop_table; every span lies inside it.
+    let start = unsafe ptr_from_int<ptr<const u8>>(table.data);
+    // SAFETY: as above.
+    let bytes = unsafe view_from_ptr(start, table.size);
+    return copy_text(bytes[spans[id * 2]..spans[id * 2] + spans[id * 2 + 1]], out);
+}
+
+fn drop_table(table: &WordsTable) -> void {
+    if table.data != 0 {
+        // SAFETY: data came from malloc in read_table.
+        unsafe free(table.data);
+    }
+    if table.spans != 0 {
+        // SAFETY: spans came from malloc in read_table.
+        unsafe free(table.spans);
+    }
+}
+
+fn words_file_name(language: i64) -> std::mem::Error!std::string::String {
+    let allocator = mem::page_allocator();
+    var name = std::string::new(allocator);
+    errdefer name.deinit(allocator);
+    try name.append_bytes(allocator, language_code(language));
+    try name.append_bytes(allocator, ".txt");
+    return move name;
+}
+
+fn words_file_there(language: i64) -> bool {
+    let allocator = mem::page_allocator();
+    var name = words_file_name(language) catch return false;
+    defer name.deinit(allocator);
+    let bytes = name.as_bytes();
+    var there = false;
+    comptime if std::target::is_windows() {
+        there = win_text_there(bytes);
+    } else {
+        there = mac_text_there(bytes);
+    }
+    return there;
+}
+
+fn read_table(texts: &GameTexts, language: i64) -> WordsTable {
+    if texts.count <= 0 or language < 1 or language > max_language() {
+        return no_table();
+    }
+    let allocator = mem::page_allocator();
+    var name = words_file_name(language) catch return no_table();
+    defer name.deinit(allocator);
+    let file = name.as_bytes();
+    var table = no_table();
+    comptime if std::target::is_windows() {
+        table = win_read_text(file);
+    } else {
+        table = mac_read_text(file);
+    }
+    if table.data == 0 {
+        return table;
+    }
+    // SAFETY: plain call; the spans are freed in drop_table.
+    table.spans = unsafe malloc(cast<usize>(texts.count * 16));
+    if table.spans == 0 {
+        drop_table(&table);
+        return no_table();
+    }
+    table.count = texts.count;
+    parse_table(&var table, texts);
+    return table;
+}
+
+fn copy_table(source: usize, size: i64) -> WordsTable {
+    if source == 0 or size <= 0 {
+        return no_table();
+    }
+    // SAFETY: plain call; the data is freed in drop_table.
+    let data = unsafe malloc(cast<usize>(size));
+    if data == 0 {
+        return no_table();
+    }
+    // SAFETY: source holds size bytes for this call and data has room for them.
+    let from_at = unsafe ptr_from_int<ptr<const u8>>(source);
+    // SAFETY: as above.
+    let from = unsafe view_from_ptr(from_at, size);
+    // SAFETY: as above.
+    let to_at = unsafe ptr_from_int<ptr<u8>>(data);
+    // SAFETY: as above.
+    let to = unsafe mut_view_from_ptr(to_at, size);
+    for 0..size |k| {
+        to[k] = from[k];
+    }
+    return WordsTable { data: data, size: size, spans: 0, count: 0 };
+}
+
+fn parse_table(table: &var WordsTable, texts: &GameTexts) -> void {
+    // SAFETY: spans holds count pairs of i64 until drop_table.
+    let spans_at = unsafe ptr_from_int<ptr<i64>>(table.spans);
+    // SAFETY: as above.
+    let spans = unsafe mut_view_from_ptr(spans_at, table.count * 2);
+    for 0..table.count |id| {
+        spans[id * 2] = -1;
+        spans[id * 2 + 1] = 0;
+    }
+    // SAFETY: data holds size bytes until drop_table; the text is unescaped in place (it only shrinks).
+    let data_at = unsafe ptr_from_int<ptr<u8>>(table.data);
+    // SAFETY: as above.
+    let bytes = unsafe mut_view_from_ptr(data_at, table.size);
+    let key_name = texts.key;
+    var at = 0;
+    if table.size >= 3 and bytes[0] == 239 and bytes[1] == 187 and bytes[2] == 191 {
+        at = 3;
+    }
+    while at < table.size {
+        var end = at;
+        while end < table.size and bytes[end] != 10 {
+            end = end + 1;
+        }
+        var stop = end;
+        if stop > at and bytes[stop - 1] == 13 {
+            stop = stop - 1;
+        }
+        var equal = at;
+        while equal < stop and bytes[equal] != 61 {
+            equal = equal + 1;
+        }
+        if stop > at and bytes[at] != 35 and equal < stop {
+            let key = bytes[at..equal];
+            var found = -1;
+            for 0..table.count |id| {
+                if found < 0 and mem::equal_bytes(key_name(id), key) {
+                    found = id;
+                }
+            }
+            if found >= 0 {
+                var out = equal + 1;
+                var k = equal + 1;
+                while k < stop {
+                    var c = bytes[k];
+                    if c == 92 and k + 1 < stop {
+                        let next = bytes[k + 1];
+                        if next == 110 {
+                            c = 10;
+                            k = k + 1;
+                        } else if next == 92 {
+                            k = k + 1;
+                        }
+                    }
+                    bytes[out] = c;
+                    out = out + 1;
+                    k = k + 1;
+                }
+                spans[found * 2] = equal + 1;
+                spans[found * 2 + 1] = out - equal - 1;
+            }
+        }
+        at = end + 1;
+    }
+}
+
+pub fn system_language() -> i64 {
+    var language = 0;
+    comptime if std::target::is_windows() {
+        language = win_language_now();
+    } else {
+        language = mac_language_now();
+    }
+    return language;
+}
+
+pub fn system_words(texts: &GameTexts) -> Words {
+    var words = open_words(texts, 0);
+    words_switch(&var words, words_pick(texts, 0, system_language()));
+    return words;
+}

@@ -30,7 +30,7 @@ host (engine/web/host.js) は毎フレーム app_event / app_frame を呼び、a
 
 ## desktop/desktop.kizu
 
-- desktop binding (Mac と Windows)。ウィンドウを開いて App を回す: 毎フレーム、host (engine の mac_*・win_*) から入力と経過時間を受け取って App に渡し、 App のフレームを描かせる。文言はプレイヤーの言語 (システムの言語が日本語なら日本語、ほかは英語) の表から引かせる。 保存は `mac_use_save`・`win_use_save` にゲームの名前を渡して受けさせる。言語を替えられるよう、`mac_use_languages`・`win_use_languages` に両方の文言の表を渡す。ここは host との受け渡しだけで、Luau には変換しない。新しいゲームでも、ほぼこのまま使える。
+- desktop binding (Mac と Windows)。ウィンドウを開いて App を回す: 毎フレーム、host (engine の mac_*・win_*) から入力と経過時間を受け取って App に渡し、 App のフレームを描かせる。文言の表は `game::texts()` (`text.kizu`。key・日本語・英語と言語ごとの書体) を `mac_use_texts`・`win_use_texts` に渡し、host がプレイヤーの言語 (と `web/texts/<言語コード>.txt` があればその言語) から引く。shot・clip・layout・play は `system_words` で作った表を `*_words` の関数に渡す。 保存は `mac_use_save`・`win_use_save` にゲームの名前を渡して受けさせる。ここは host との受け渡しだけで、Luau には変換しない。新しいゲームでも、ほぼこのまま使える。
 - `bundled`: ウィンドウで遊ぶ起動か (Mac は .app の中から、Windows はエクスプローラーから開かれた)。
 - `saves`: dir の保存を読んで場所と値を出し、slot に value を書く (`tests/app.mjs` が開き直しを確かめる)。
 - `clip`: 入力列 log の回を first から last まで every 手ごとに描き、`mac_shots_*`・`win_shots_*` で続けて撮る (動画のコマ)。

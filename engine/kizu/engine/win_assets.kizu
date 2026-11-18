@@ -265,22 +265,25 @@ pub fn win_assets_ready(assets: &Assets) -> bool {
     return win_check(assets, false);
 }
 
-fn win_image_language(japanese: bool) -> []u8 {
-    if japanese {
-        return "ja";
+fn win_image_language(language: i64) -> []u8 {
+    let code = language_code(language);
+    if mem::len(code) == 0 {
+        return "en";
     }
-    return "en";
+    return code;
 }
 
-fn win_image_kind(japanese: bool) -> []u8 {
-    if japanese {
-        return "images/ja";
-    }
-    return "images/en";
+fn win_image_kind(language: i64) -> std::mem::Error!std::string::String {
+    let allocator = mem::page_allocator();
+    var kind = std::string::new(allocator);
+    errdefer kind.deinit(allocator);
+    try kind.append_bytes(allocator, "images/");
+    try kind.append_bytes(allocator, win_image_language(language));
+    return move kind;
 }
 
-fn win_image_in(japanese: bool, name: []u8) -> [1024]u16 {
-    var path = win_asset_path("images", win_image_language(japanese), "");
+fn win_image_in(language: i64, name: []u8) -> [1024]u16 {
+    var path = win_asset_path("images", win_image_language(language), "");
     var at = 0;
     while at < 1022 and path[at] != 0 {
         at = at + 1;
@@ -290,8 +293,12 @@ fn win_image_in(japanese: bool, name: []u8) -> [1024]u16 {
     return path;
 }
 
-fn win_image(name: []u8, japanese: bool) -> WinPicture {
-    let local = win_asset(win_image_kind(japanese), name, "");
+fn win_image(name: []u8, language: i64) -> WinPicture {
+    let allocator = mem::page_allocator();
+    var kind = win_image_kind(language) catch return WinPicture { bitmap: 0, stream: 0 };
+    defer kind.deinit(allocator);
+    let kind_bytes = kind.as_bytes();
+    let local = win_asset(kind_bytes, name, "");
     if local.data != 0 {
         let picture = win_picture(&local);
         win_free(&local);
@@ -340,7 +347,7 @@ fn win_image_listed(assets: &Assets, found: &[296]u16) -> bool {
     return false;
 }
 
-fn win_unlisted(japanese: bool, found: &[296]u16) -> void {
+fn win_unlisted(language: i64, found: &[296]u16) -> void {
     var name = [260]u8{};
     var length = 0;
     while length < 259 and found[22 + length] != 0 {
@@ -356,7 +363,7 @@ fn win_unlisted(japanese: bool, found: &[296]u16) -> void {
     var text = std::string::new(allocator);
     defer text.deinit(allocator);
     text.append_bytes(allocator, "一覧に無い絵: images/") catch return;
-    text.append_bytes(allocator, win_image_language(japanese)) catch return;
+    text.append_bytes(allocator, win_image_language(language)) catch return;
     text.append_bytes(allocator, "/") catch return;
     let bytes = name.as_bytes();
     text.append_bytes(allocator, bytes[0..length]) catch return;
@@ -385,18 +392,21 @@ fn win_images_ok(assets: &Assets, listed: bool) -> bool {
             win_asset_missing("images", name, "");
             ok = false;
         }
-        for 0..2 |k| {
-            if win_image_there(win_image_kind(k == 0), name) and !win_image_readable(win_image_kind(k == 0), name) {
-                win_asset_missing(win_image_kind(k == 0), name, "");
+        for 1..max_language() + 1 |k| {
+            var kind = win_image_kind(k) catch return false;
+            let kind_bytes = kind.as_bytes();
+            if win_image_there(kind_bytes, name) and !win_image_readable(kind_bytes, name) {
+                win_asset_missing(kind_bytes, name, "");
                 ok = false;
             }
+            kind.deinit(mem::page_allocator());
         }
     }
     if !listed {
         return ok;
     }
-    for 0..2 |k| {
-        let pattern = win_image_in(k == 0, "*");
+    for 1..max_language() + 1 |k| {
+        let pattern = win_image_in(k, "*");
         let pattern_view = pattern.as_slice();
         var found = [296]u16{};
         let found_address = win_found_address(&var found);
@@ -410,7 +420,7 @@ fn win_images_ok(assets: &Assets, listed: bool) -> bool {
         while more {
             let directory = cast<i64>(found[0]) % 32 >= 16;
             if !directory and cast<i64>(found[22]) != 46 and !win_image_listed(assets, &found) {
-                win_unlisted(k == 0, &found);
+                win_unlisted(k, &found);
                 ok = false;
             }
             // SAFETY: search came from FindFirstFileW; found is the same buffer.
@@ -433,4 +443,18 @@ pub fn win_use_assets(win: &var Win, assets: &Assets) -> bool {
     win_load_audio(&var win.audio, assets.sounds, assets.sound_count);
     win_load_models(&var win.gpu, assets.meshes, assets.mesh_count);
     return true;
+}
+
+fn win_text_there(name: []u8) -> bool {
+    let loaded = win_asset("texts", name, "");
+    let there = loaded.data != 0;
+    win_free(&loaded);
+    return there;
+}
+
+fn win_read_text(name: []u8) -> WordsTable {
+    let loaded = win_asset("texts", name, "");
+    let table = copy_table(loaded.data, loaded.size);
+    win_free(&loaded);
+    return table;
 }
