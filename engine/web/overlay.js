@@ -75,7 +75,7 @@ function rect(g, it, s, grid) {
   g.fill();
   if (it.line > 0) {
     g.lineWidth = (it.line / 10) * s;
-    g.strokeStyle = rgba(it.stroke, 1000);
+    g.strokeStyle = rgba(it.stroke, Math.max(it.alpha, it.alpha2));
     g.stroke();
   }
 }
