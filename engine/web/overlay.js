@@ -412,12 +412,13 @@ function shade(g, it, width, height) {
 }
 
 // 絵 (透明つきの PNG) を中心 x y・大きさ w h に置く。色 (白ならそのまま) を掛け、濃さ alpha で重ねる。
-// c > 0 ならシートの一部 (左上 a b・幅 c・高さ name の画素) だけを描く。dash が -1 なら近い画素で拡大する (ドット絵)。
+// c > 0 ならシートの一部 (左上 a b・幅 c・高さ name の画素) だけを描く。dash が -1 なら近い画素で拡大する (ドット絵)。flip の 1 は左右、2 は上下の反転。
 function image(g, it, s, images) {
   const source = images[it.text];
   if (!source) return;
   g.translate(it.x * s, it.y * s);
   if (it.rot) g.rotate(it.rot / 1000);
+  if (it.flip) g.scale(it.flip & 1 ? -1 : 1, it.flip & 2 ? -1 : 1);
   g.globalAlpha = it.alpha / 1000;
   g.imageSmoothingEnabled = it.dash !== -1;
   g.imageSmoothingQuality = "high";
