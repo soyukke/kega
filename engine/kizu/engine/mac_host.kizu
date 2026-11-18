@@ -24,6 +24,7 @@ pub struct Mac {
     fullscreen_asked: i64,
     fullscreen_wait: i64,
     features_told: bool,
+    meshes_lost_told: bool,
     quitting: bool,
     size_told: i64,
     cursor_key: i64,
@@ -47,7 +48,7 @@ fn open_mac_with(title: []u8, texts: fn(i64) -> []u8, studio: bool) -> Mac {
     send1(&o, layer, c"setPixelFormat:", 80);
     send1(&o, window.view, c"setLayer:", layer);
     let canvas = new_canvas(&o);
-    return Mac { o: o, window: window, gpu: gpu, events: new_events(), canvas: canvas, words: fixed_words(texts), audio: new_mac_audio(), layer: layer, last: now(), pool: 0, pads: new_mac_pads(), saves: new_saves(), assets: no_assets(), languages: false, language_told: true, fullscreen_told: -1, fullscreen_asked: -1, fullscreen_wait: 0, features_told: false, quitting: false, size_told: -1, cursor_key: 0, cursor_made: 0 };
+    return Mac { o: o, window: window, gpu: gpu, events: new_events(), canvas: canvas, words: fixed_words(texts), audio: new_mac_audio(), layer: layer, last: now(), pool: 0, pads: new_mac_pads(), saves: new_saves(), assets: no_assets(), languages: false, language_told: true, fullscreen_told: -1, fullscreen_asked: -1, fullscreen_wait: 0, features_told: false, meshes_lost_told: false, quitting: false, size_told: -1, cursor_key: 0, cursor_made: 0 };
 }
 
 pub fn mac_use_music(mac: &var Mac, songs: fn(i64) -> []u8, count: i64) -> void {
@@ -268,6 +269,10 @@ fn present(mac: &var Mac, frame: &Frame, top: &Overlay, raw: &ViewerText, studio
         draw_scene_with(&mac.o, &var mac.gpu, &frame.scene, mac.canvas.texture, target, width, height, &stage, drawable, studio);
     }
     mac_cursor(mac, frame);
+    if frame.scene.meshes_lost > 0 and !mac.meshes_lost_told {
+        mac.meshes_lost_told = true;
+        print("add_mesh: 上限 (512 個) を超えた分を描かない");
+    }
     play_sounds(&mac.o, &var mac.audio, &frame.sound);
     mac_music_frame(&mac.o, &var mac.audio.music, &frame.sound);
     saves_notes(&var mac.saves, &frame.notes);
