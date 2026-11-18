@@ -23,21 +23,28 @@ states.json は runs (headless に渡す引数) と machines で (コードか�
 unreached (状態 -> 遊び手が入らない理由)・parent ([親の機械, 親の状態])・reset (新しい回の状態。省くと initial) を書く。想定外の遷移・書いていない状態・理由なく入らない状態・入るようになったのに unreached に残っている状態で落ちる。
 balance.json は checks の列で、それぞれ name・runs (headless の引数の列。{seed} は seeds の数に置き換える)・seeds・match (正規表現)・min・max を書く。
 measure は rate (match に当たった回の割合) か mean (match の最初の組の数の平均)。
+verify.json の budgets は wasm_gzip_kb (wasm の gzip の大きさ)・overlay_items (画面の部品の数)・web_first_load_mb (Web 版を Chrome で開いて読んだファイルの合計。圧縮の前。超えたら大きい順に出す)。
 verify.json の exclude にルールの id ごとの除外を、limits にルールの id ごとの上限を足せる。
 git に入れない素材を道具で作るゲームは、verify.json の assets_make に作る命令を書く (assets の段が落ちた時に出す)。
 """
 
+import functools
 import gzip
+import http.server
 import json
+import os
 import re
 import subprocess
 import sys
+import tempfile
+import threading
 from pathlib import Path
 
 from games import game_dir, given, named, place, shown
 from machines import load_config
 
 ROOT = Path(__file__).resolve().parent.parent
+CHROME = os.environ.get("CHROME", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
 
 
 def split_comment(line):
@@ -281,9 +288,52 @@ def budgets(game, headless):
         fits = most <= items["limit"]
         ok = ok and fits
         print(f"budget: 画面の部品 {most} / {items['limit']}" + ("" if fits else " 部品を減らす (1 フレーム 1024 個まで。あふれると後から描く物が消える)"))
-    if wasm_limit is None and items is None:
+    load_limit = config.get("web_first_load_mb")
+    if load_limit is not None:
+        ok = first_load(game, load_limit) and ok
+    if wasm_limit is None and items is None and load_limit is None:
         print(f"budget: {shown(game)}/verify.json に budgets が無い")
     return ok
+
+
+def first_load(game, limit):
+    if not Path(CHROME).exists():
+        print("budget: Chrome が無いので Web 版が最初に読む量は飛ばす (CHROME=<Chrome の場所>)")
+        return True
+    web = game_dir(game) / "web"
+    served = {}
+
+    class Counting(http.server.SimpleHTTPRequestHandler):
+        def do_GET(self):
+            file = Path(self.translate_path(self.path))
+            if file.is_dir():
+                file = file / "index.html"
+            if file.is_file():
+                served[file.relative_to(web.resolve()).as_posix()] = file.stat().st_size
+            super().do_GET()
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Counting, directory=str(web.resolve())))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        with tempfile.TemporaryDirectory() as profile:
+            subprocess.run([CHROME, "--headless=new", "--window-size=1280,720", "--no-first-run", f"--user-data-dir={profile}",
+                            "--virtual-time-budget=15000", "--dump-dom", f"http://127.0.0.1:{server.server_address[1]}/?timer"],
+                           capture_output=True, text=True, timeout=180)
+    finally:
+        server.shutdown()
+    if "index.html" not in served:
+        print("budget: Web 版を開けなかったので、最初に読む量を測れない")
+        return False
+    size = sum(served.values()) / 1048576
+    fits = size <= limit
+    print(f"budget: Web 版が最初に読む量 {size:.1f}MB / {limit}MB (圧縮の前。{len(served)} ファイル)" + ("" if fits else f" [{shown(game)}/verify.json の budgets] 減らすか、理由があれば上限を上げる"))
+    if not fits:
+        for name, bytes_read in sorted(served.items(), key=lambda item: -item[1])[:8]:
+            print(f"  {bytes_read / 1048576:6.2f}MB  {name}")
+    return fits
 
 
 def read_states(lines):
