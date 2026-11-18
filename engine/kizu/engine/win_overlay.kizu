@@ -778,6 +778,45 @@ fn win_text_width(canvas: &WinCanvas, chars: usize, length: i32, size: f64) -> f
     return cast<f64>(bounds[2]);
 }
 
+fn win_line_width(canvas: &WinCanvas, bytes: []u8, size: f64) -> f64 {
+    var part = [2048]u16{};
+    let n = win_utf16(bytes, &var part);
+    let view = part.as_slice();
+    return win_text_width(canvas, win_address_u16(view), n, size);
+}
+
+fn win_wrap_paragraph(canvas: &WinCanvas, all: []u8, start: i64, end: i64, size: f64, room: f64, starts: &var [32]i64, ends: &var [32]i64, count: i64) -> i64 {
+    var n = count;
+    var breaks = [256]i64{};
+    let found = wrap_breaks(all[start..end], &var breaks);
+    var line = start;
+    var fit = -1;
+    var k = 0;
+    while k <= found and n < max_wrap_lines() {
+        var at = end;
+        if k < found {
+            at = start + breaks[k];
+        }
+        let stop = trim_end(all, line, at);
+        if fit < 0 or win_line_width(canvas, all[line..stop], size) <= room {
+            if k == found {
+                starts[n] = line;
+                ends[n] = stop;
+                n = n + 1;
+            }
+            fit = at;
+            k = k + 1;
+        } else {
+            starts[n] = line;
+            ends[n] = trim_end(all, line, fit);
+            n = n + 1;
+            line = fit;
+            fit = -1;
+        }
+    }
+    return n;
+}
+
 fn win_draw_text(canvas: &WinCanvas, it: &Overlay, i: i64, s: f64, texts: &Words) -> void {
     let g = canvas.graphics;
     var buffer = [2048]u8{};
@@ -787,19 +826,32 @@ fn win_draw_text(canvas: &WinCanvas, it: &Overlay, i: i64, s: f64, texts: &Words
     }
     let all = buffer.as_bytes();
     var chars = [2048]u16{};
-    var starts = [8]i64{};
-    var ends = [8]i64{};
+    var starts = [32]i64{};
+    var ends = [32]i64{};
     var lines = 1;
     for 0..length |k| {
-        if all[k] == 10 and lines < 8 {
+        if all[k] == 10 and lines < max_wrap_lines() {
             ends[lines - 1] = k;
             starts[lines] = k + 1;
             lines = lines + 1;
         }
     }
     ends[lines - 1] = length;
-    var at = [8]i64{};
-    var counts = [8]i32{};
+    let wrap = it.dash[i] == 1 and it.w[i] > 0;
+    if wrap {
+        let wrap_size = text_cell_size(cast<f64>(it.h[i]) * s, it.text_cell, false);
+        var wrapped_starts = [32]i64{};
+        var wrapped_ends = [32]i64{};
+        var wrapped = 0;
+        for 0..lines |k| {
+            wrapped = win_wrap_paragraph(canvas, all[0..length], starts[k], ends[k], wrap_size, cast<f64>(it.w[i]) * s, &var wrapped_starts, &var wrapped_ends, wrapped);
+        }
+        starts = wrapped_starts;
+        ends = wrapped_ends;
+        lines = math::max<i64>(wrapped, 1);
+    }
+    var at = [32]i64{};
+    var counts = [32]i32{};
     var used = 0;
     for 0..lines |k| {
         var part = [2048]u16{};
@@ -820,7 +872,7 @@ fn win_draw_text(canvas: &WinCanvas, it: &Overlay, i: i64, s: f64, texts: &Words
     if size <= 0.0 {
         return;
     }
-    if it.w[i] > 0 {
+    if it.w[i] > 0 and !wrap {
         var widest = 0.0;
         for 0..lines |k| {
             widest = math::max<f64>(widest, win_text_width(canvas, base + cast<usize>(at[k] * 2), counts[k], size));
@@ -830,7 +882,7 @@ fn win_draw_text(canvas: &WinCanvas, it: &Overlay, i: i64, s: f64, texts: &Words
             size = text_cell_size(size * room / widest, cell, true);
         }
     }
-    var widths = [8]f64{};
+    var widths = [32]f64{};
     for 0..lines |k| {
         widths[k] = win_text_width(canvas, base + cast<usize>(at[k] * 2), counts[k], size);
     }
@@ -863,6 +915,20 @@ fn win_draw_text(canvas: &WinCanvas, it: &Overlay, i: i64, s: f64, texts: &Words
     }
     let alpha = cast<f64>(it.alpha[i]) / 1000.0;
     let bold = size * canvas.embolden;
+    if it.shadow_x[i] != 0 or it.shadow_y[i] != 0 {
+        let dx = cast<f64>(it.shadow_x[i]) / 10.0 * s;
+        let dy = cast<f64>(it.shadow_y[i]) / 10.0 * s;
+        win_move(g, dx, dy);
+        let under = win_brush(it.shadow[i], alpha);
+        win_fill(g, under, path);
+        win_drop_brush(under);
+        if bold > 0.0 {
+            let under_bold = win_pen(it.shadow[i], alpha, bold, 2, 2);
+            win_stroke(g, under_bold, path);
+            win_drop_pen(under_bold);
+        }
+        win_move(g, -dx, -dy);
+    }
     if it.line[i] > 0 {
         let pen = win_pen(it.stroke[i], alpha * 0.85, cast<f64>(it.line[i]) / 10.0 * s + bold, 2, 2);
         win_stroke(g, pen, path);

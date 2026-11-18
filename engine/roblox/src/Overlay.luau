@@ -68,6 +68,9 @@ local function make(self, key: number, kind: number, button: boolean)
 	end
 	if item then
 		item.object:Destroy()
+		if item.shadow then
+			item.shadow:Destroy()
+		end
 	end
 	local object: GuiObject
 	local parts = {}
@@ -266,6 +269,38 @@ local function text(self, item, o, i: number, s: number, width: number, step: nu
 		put(cache.stroke, parts.stroke, "Color", color(o.stroke[i]))
 		put(cache.stroke, parts.stroke, "Transparency", 1 - alpha * 0.85)
 	end
+	-- 影 (set_shadow): 同じ字の影の色のラベルを、ずらして字の 1 つ下 (ZIndex) に置く。
+	local shadowed = (o.shadow_x[i] ~= 0 or o.shadow_y[i] ~= 0) and item.shadow ~= false
+	if shadowed then
+		if not item.shadow then
+			local under = Instance.new("TextLabel")
+			under.BackgroundTransparency = 1
+			under.FontFace = self.font
+			local underScale = Instance.new("UIScale")
+			underScale.Parent = under
+			under.Parent = self.layer
+			item.shadow = under
+			item.shadowLast = {}
+		end
+		local under, was = item.shadow, item.shadowLast
+		local position = object.Position
+		put(was, under, "Visible", true)
+		put(was, under, "ZIndex", object.ZIndex - 1)
+		put(was, under, "Text", value)
+		put(was, under, "TextWrapped", wrap)
+		put(was, under, "TextSize", object.TextSize)
+		put(was, under, "AnchorPoint", object.AnchorPoint)
+		put(was, under, "Position", UDim2.fromOffset(position.X.Offset + o.shadow_x[i] / 10 * s, position.Y.Offset + o.shadow_y[i] / 10 * s))
+		put(was, under, "Size", object.Size)
+		put(was, under, "TextXAlignment", object.TextXAlignment)
+		put(was, under, "Rotation", object.Rotation)
+		put(was, under, "TextColor3", color(o.shadow[i]))
+		put(was, under, "TextTransparency", 1 - alpha)
+		local underScale = under:FindFirstChildOfClass("UIScale") :: UIScale
+		underScale.Scale = k
+	elseif item.shadow then
+		put(item.shadowLast, item.shadow, "Visible", false)
+	end
 end
 
 -- 周りの暗がり: 上下へ濃くなる縦のグラデーション (Roblox には丸いグラデーションが無い)。
@@ -295,7 +330,7 @@ function Overlay:show(o, size: Vector2)
 		seen[key] = true
 		local item = make(self, key, kind, kind == RECT and o.button[i] >= 0)
 		put(item.last, item.object, "Visible", kind ~= IMAGE and kind ~= RING)
-		put(item.last, item.object, "ZIndex", i)
+		put(item.last, item.object, "ZIndex", i * 2)
 		if kind == RECT then
 			rect(item, o, i, s, step)
 		elseif kind == LINE then
@@ -311,6 +346,9 @@ function Overlay:show(o, size: Vector2)
 	for key, item in self.items do
 		if not seen[key] then
 			put(item.last, item.object, "Visible", false)
+			if item.shadow then
+				put(item.shadowLast, item.shadow, "Visible", false)
+			end
 		end
 	end
 end
