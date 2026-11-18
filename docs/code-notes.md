@@ -354,6 +354,8 @@ arm64 (AAPCS64) では、double 2〜4 個の構造体 (NSPoint・NSSize・NSRect
 
 ## engine/kizu/engine/saves.kizu
 
+- 異常終了の記録 (`diag.kizu`): kizu のパニックは文を stderr に出して abort するだけで、受け取る口が無い。そこで起動時に stderr (fd 2) を `crash.log` に向け、文がそのままファイルに入るようにする。ファイルの先頭 19 バイトはフレーム番号の行で、host が毎フレーム同じ場所に書き直す。正しく閉じたら `crash.log` は消す。フレーム番号の行だけが残っていれば、パニックではなく強制終了か、文を出さない落ち方 (不正なメモリの読み書きなど) で、中身は記録されない。
+
 - Mac・Windows の保存 (`note_save` と `event_load`)。場所ごとの値を `<dir>/save.txt` に「場所 値」の行で書く (8192 の場所まで)。Web の localStorage と同じく、ゲームから見た決まりは「書いた値が次の起動で event_load で返る」だけ。
 - `saves_dir`: ゲームの名前から置き場の dir を決める: Mac は `~/Library/Application Support/<名前>`、Windows は `%APPDATA%\<名前>`。環境変数 `KEGA_SAVE` があればその dir (確かめる時に使う)。
 - `saves_open`: dir を (無ければ作って) 読む。作れない・読めない時は ready が false か空で、ゲームは止まらない (書いても捨てる)。

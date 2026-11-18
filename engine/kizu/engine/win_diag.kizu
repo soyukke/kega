@@ -1,0 +1,53 @@
+import std::mem;
+
+extern "c" fn _wopen(path: usize, flags: i32) -> i32
+extern "c" fn _close(fd: i32) -> i32
+extern "c" fn _write(fd: i32, data: usize, count: u32) -> i32
+extern "c" fn _lseeki64(fd: i32, offset: i64, origin: i32) -> i64
+extern "c" fn _dup(fd: i32) -> i32
+extern "c" fn _dup2(from: i32, to: i32) -> i32
+extern "c" fn GetConsoleWindow() -> usize
+pub fn win_diag_fd(path: []u8, flags: i64) -> i32 {
+    var wide = [2048]u16{};
+    win_utf16(path, &var wide);
+    let view = wide.as_mut_slice();
+    // SAFETY: wide is NUL-terminated by its zeroed tail and outlives this call; 32768 is _O_BINARY.
+    return unsafe _wopen(win_mut_address_u16(view), cast<i32>(flags + 32768));
+}
+
+pub fn win_diag_put(fd: i32, bytes: []u8) -> void {
+    // SAFETY: reads exactly the length of bytes.
+    unsafe _write(fd, unsafe int_from_ptr<usize>(ptr_of(bytes)), cast<u32>(mem::len(bytes)));
+}
+
+pub fn win_diag_put_head(fd: i32, bytes: []u8) -> void {
+    // SAFETY: plain call on a descriptor the diagnostics opened.
+    unsafe _lseeki64(fd, 0, 0);
+    win_diag_put(fd, bytes);
+}
+
+pub fn win_diag_terminal() -> bool {
+    // SAFETY: plain call.
+    return unsafe GetConsoleWindow() != 0;
+}
+
+pub fn win_diag_redirect(tail: i32) -> i32 {
+    // SAFETY: plain calls on descriptors this process owns.
+    let saved = unsafe _dup(2);
+    // SAFETY: as above.
+    unsafe _dup2(tail, 2);
+    // SAFETY: as above.
+    unsafe _close(tail);
+    return saved;
+}
+
+pub fn win_diag_restore(saved: i32, head: i32, steps: i32) -> void {
+    // SAFETY: plain calls on descriptors the diagnostics opened.
+    unsafe _dup2(saved, 2);
+    // SAFETY: as above.
+    unsafe _close(saved);
+    // SAFETY: as above.
+    unsafe _close(head);
+    // SAFETY: as above.
+    unsafe _close(steps);
+}

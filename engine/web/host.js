@@ -225,6 +225,22 @@ export async function start(config) {
     ...texts.host,
   };
 
+  // 異常終了の記録: Mac・Windows の crash.log と startup.log に当たる内容をコンソールに出す (パニックの文は wasm が console.error に出す)。
+  let frames = 0;
+  let crashed = false;
+  let errorLine = "";
+  const startupStep = (name) => console.info(`startup: ${Math.round(performance.now())} ms ${name}`);
+  function reportCrash(thrown) {
+    if (crashed || !(thrown instanceof WebAssembly.RuntimeError)) return;
+    crashed = true;
+    if (errorLine) console.error(errorLine);
+    errorLine = "";
+    console.error(`crash: frame ${frames}: ${thrown.message}`);
+  }
+  window.addEventListener("error", (event) => reportCrash(event.error));
+  window.addEventListener("unhandledrejection", (event) => reportCrash(event.reason));
+  startupStep("start");
+
   // wasm を読み、export が呼ぶ host の関数をつなぐ (使わない関数は何もしない関数にする)。
   const { instantiateKizu } = await import(new URL("app.mjs", config.dist).href);
   const bytes = await (await fetch(new URL("app.wasm", config.dist))).arrayBuffer();
@@ -234,12 +250,21 @@ export async function start(config) {
   }
   const program = await instantiateKizu(bytes, {
     write(stream, out) {
-      (stream === 2 ? console.error : console.log)(decoder.decode(out));
+      if (stream !== 2) {
+        console.log(decoder.decode(out));
+        return true;
+      }
+      // WHY: a panic arrives in several writes, and one console line per write would split its message.
+      errorLine += decoder.decode(out);
+      const lines = errorLine.split("\n");
+      errorLine = lines.pop();
+      for (const line of lines) console.error(line);
       return true;
     },
     host,
   });
   program.start();
+  startupStep("wasm");
   const exports = program.exports;
   exports.texts();
   exports.sounds();
@@ -454,7 +479,14 @@ export async function start(config) {
   }
 
   function advance(micros) {
-    exports.app_frame(app, micros);
+    frames += 1;
+    if (frames === 1) startupStep("first frame");
+    try {
+      exports.app_frame(app, micros);
+    } catch (thrown) {
+      reportCrash(thrown);
+      throw thrown;
+    }
     return emit();
   }
 
