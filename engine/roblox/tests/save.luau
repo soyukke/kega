@@ -180,10 +180,24 @@ Save.put(1, 901)
 advance(10)
 check(writes == 1, "変わらなければ書かない")
 
+-- 2b. 1 フレームの分は 1 つの表でまとめて入れる。場所は 0..1023、値は |値| < 2^31。
+local frame = {}
+for slot = 100, 1023 do
+	frame[slot] = slot * 1000
+end
+frame[1024] = 1
+frame[50] = 2 ^ 31
+frame[51] = 2 ^ 31 - 1
+Save.putAll(frame)
+advance(10)
+check(writes == 2, "まとめた分も 1 回で書く: " .. writes)
+check(stored["42"]["1023"] == 1023000 and stored["42"]["100"] == 100000, "まとめて入れた値")
+check(stored["42"]["1024"] == nil and stored["42"]["50"] == nil and stored["42"]["51"] == 2 ^ 31 - 1, "範囲の外は捨てる")
+
 -- 3. 抜ける時と server が閉じる時に残りを書く。
 Save.put(3, 7)
 players.PlayerRemoving.fire(localPlayer)
-check(writes == 2 and stored["42"]["3"] == 7, "抜ける時に書く")
+check(writes == 3 and stored["42"]["3"] == 7, "抜ける時に書く")
 
 -- 4. 読めなかった人の分は書かない (残っている保存を消さない)。
 failRead = true

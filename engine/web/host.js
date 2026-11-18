@@ -270,15 +270,19 @@ export async function start(config) {
   send(EVENT.aspect, aspect);
   send(EVENT.feature, (config.share ? FEATURE.share : 0) | FEATURE.image | FEATURE.capture | (config.meshes ? FEATURE.mesh : 0) | (config.models ? FEATURE.model : 0));
 
-  // 保存: { 場所: 値 } を 1 つの key に入れる。始めに全部 App に返す。
+  // 保存: { 場所: 値 } を 1 つの key に入れる。始めに全部 App に返す。場所は 0..1023、値は |値| < 2^31 (どの host も同じ。kizu の save_ok)。
   const saveKey = `${config.name}.save`;
+  const saveOk = (slot, value) => Number.isInteger(slot) && slot >= 0 && slot < 1024 && Number.isInteger(value) && Math.abs(value) < 2 ** 31;
   let saved = {};
   try {
     saved = JSON.parse(localStorage.getItem(saveKey)) ?? {};
   } catch {
     saved = {};
   }
-  for (const [slot, value] of Object.entries(saved)) send(EVENT.load, Number(slot), value);
+  for (const [slot, value] of Object.entries(saved)) {
+    if (saveOk(Number(slot), value)) send(EVENT.load, Number(slot), value);
+    else delete saved[slot];
+  }
   // 今の言語。ゲームが note_language で替えると、次のフレームから文言の表と言語ごとの画像をその言語で引き、また送る。
   send(EVENT.language, LANGUAGE[lang]);
   // 全画面: ブラウザの全画面にする (ブラウザが操作の中でしか許さない時は、何も起きない)。変わったら送る。
@@ -400,15 +404,25 @@ export async function start(config) {
     return share.map((line) => fillText(table.byId, line) + (line.newline ? "\n" : "")).join("");
   }
 
+  // 1 フレームの保存はまとめて 1 度に書く (途中で閉じても、そのフレームの分が半分だけ残ることは無い)。
   function hear(list) {
+    let changed = false;
+    for (const n of list) {
+      if (n.kind === NOTE.save && saveOk(n.a, n.b)) {
+        changed = changed || saved[n.a] !== n.b;
+        saved[n.a] = n.b;
+      }
+    }
+    if (changed) {
+      try {
+        localStorage.setItem(saveKey, JSON.stringify(saved));
+      } catch {
+        // 保存できなくても今回は続ける。
+      }
+    }
     for (const n of list) {
       if (n.kind === NOTE.save) {
-        saved[n.a] = n.b;
-        try {
-          localStorage.setItem(saveKey, JSON.stringify(saved));
-        } catch {
-          // 保存できなくても今回は続ける。
-        }
+        continue;
       } else if (n.kind === NOTE.fullscreen) {
         if (n.a === 1 && !document.fullscreenElement) document.documentElement.requestFullscreen?.()?.catch?.(() => {});
         else if (n.a !== 1 && document.fullscreenElement) document.exitFullscreen?.()?.catch?.(() => {});

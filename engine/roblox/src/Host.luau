@@ -334,13 +334,18 @@ function Host.run(logic: any, options: { [string]: any })
 			camera.FieldOfView = math.deg(scene.fov / 1000)
 		end
 		local notes = frame.notes
+		local changes = nil
 		for k = 1, notes.count do
 			local kind = notes.kind[k]
 			if kind == NOTE_SAVE then
-				Save.put(notes.a[k], notes.b[k])
+				changes = changes or {}
+				changes[notes.a[k]] = notes.b[k]
 			elseif kind < 1000 and options.onNote then
 				options.onNote(kind, notes.a[k], notes.b[k], notes.c[k], host)
 			end
+		end
+		if changes then
+			Save.putAll(changes)
 		end
 		if options.afterFrame then
 			options.afterFrame(app, host)
