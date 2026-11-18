@@ -3,8 +3,9 @@ import std::mem;
 
 pub struct Saves {
     pub count: i64,
-    pub slot: [1024]i64,
-    pub value: [1024]i64,
+    pub slot: [8192]i64,
+    pub value: [8192]i64,
+    place: [8192]i32,
     pub ready: bool,
     sent: bool,
     path: [1024]u8,
@@ -12,7 +13,7 @@ pub struct Saves {
 }
 
 pub fn max_saves() -> i64 {
-    return 1024;
+    return 8192;
 }
 
 pub fn max_save_value() -> i64 {
@@ -24,7 +25,7 @@ pub fn save_ok(slot: i64, value: i64) -> bool {
 }
 
 pub fn new_saves() -> Saves {
-    return Saves { count: 0, slot: [1024]i64{}, value: [1024]i64{}, ready: false, sent: false, path: [1024]u8{}, path_length: 0 };
+    return Saves { count: 0, slot: [8192]i64{}, value: [8192]i64{}, place: [8192]i32{}, ready: false, sent: false, path: [1024]u8{}, path_length: 0 };
 }
 
 fn saves_append(saves: &var Saves, text: []u8) -> bool {
@@ -118,18 +119,15 @@ fn saves_set(saves: &var Saves, slot: i64, value: i64) -> bool {
     if !save_ok(slot, value) {
         return false;
     }
-    for 0..saves.count |k| {
-        if saves.slot[k] == slot {
-            saves.value[k] = value;
-            return true;
-        }
-    }
-    if saves.count >= max_saves() {
-        return false;
+    let at = cast<i64>(saves.place[slot]);
+    if at > 0 {
+        saves.value[at - 1] = value;
+        return true;
     }
     saves.slot[saves.count] = slot;
     saves.value[saves.count] = value;
     saves.count = saves.count + 1;
+    saves.place[slot] = cast<i32>(saves.count);
     return true;
 }
 

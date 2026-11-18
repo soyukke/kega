@@ -44,7 +44,7 @@
 
 - キーは `engine::key_*`、ボタンは draw.kizu で付けた番号で受けます。押した入力は `log` に 1 文字ずつ残し、リプレイと共有のリンク (`#1:<入力列>`) に使います。入力を増やす時は `world.kizu` の `input_*` に文字を足すだけで、リンクはその文字のまま書かれます。押した時刻が意味を持つゲームは、入力と一緒に tick も残します (`games/tilt` の `app_input_tick` が見本)。
 - 時間は `app_frame` に渡される経過時間だけで数えます。
-- 値を残すには `engine::note(&var app.frame.notes, engine::note_save(), 場所, 値, 0)` を出します。次に始めた時に `event_load` で返ってきます (Web は localStorage、Roblox は DataStore)。場所は 0..1023、値は |値| < 2^31 の整数で、1 フレームに出した分はまとめて書かれます。
+- 値を残すには `engine::note(&var app.frame.notes, engine::note_save(), 場所, 値, 0)` を出します。次に始めた時に `event_load` で返ってきます (Web は localStorage、Roblox は DataStore)。場所は 0..8191、値は |値| < 2^31 の整数で、1 フレームに出した分はまとめて書かれます。
 
 ## 4. 確かめる
 

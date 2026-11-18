@@ -5,6 +5,7 @@ pub struct Win {
     pub window: WinWindow,
     pub gpu: WinGpu,
     pub events: Events,
+    raw: Events,
     canvas: WinCanvas,
     words: Words,
     audio: WinAudio,
@@ -64,7 +65,7 @@ pub fn open_win(title: []u8, texts: fn(i64) -> []u8) -> Win {
         }
     }
     let gpu = win_open_gpu(device.value, context.value);
-    return Win { window: window, gpu: gpu, events: new_events(), canvas: new_win_canvas(), words: fixed_words(texts), audio: new_win_audio(), swap: swap.value, target: 0, swap_width: 0, swap_height: 0, last: win_now(), pads: new_win_pads(), saves: new_saves(), assets: no_assets(), languages: false, language_told: true, fullscreen_told: -1, features_told: false, meshes_lost_told: false, quitting: false, size_told: -1, cursor_key: 0, cursor_made: 0 };
+    return Win { window: window, gpu: gpu, events: new_events(), raw: new_events(), canvas: new_win_canvas(), words: fixed_words(texts), audio: new_win_audio(), swap: swap.value, target: 0, swap_width: 0, swap_height: 0, last: win_now(), pads: new_win_pads(), saves: new_saves(), assets: no_assets(), languages: false, language_told: true, fullscreen_told: -1, features_told: false, meshes_lost_told: false, quitting: false, size_told: -1, cursor_key: 0, cursor_made: 0 };
 }
 
 pub fn win_running(win: &Win) -> bool {
@@ -77,18 +78,18 @@ pub fn win_aspect() -> i64 {
 
 pub fn win_begin(win: &var Win, shown: &Frame) -> i64 {
     win.events.count = 0;
-    var raw = new_events();
-    win_pump(&var win.window, &var raw);
-    for 0..raw.count |i| {
-        if raw.kind[i] == event_pointer_down() and raw.c[i] == 0 and !win.window.captured {
-            let button = overlay_button_at(&shown.overlay, raw.a[i], raw.b[i]);
+    win.raw.count = 0;
+    win_pump(&var win.window, &var win.raw);
+    for 0..win.raw.count |i| {
+        if win.raw.kind[i] == event_pointer_down() and win.raw.c[i] == 0 and !win.window.captured {
+            let button = overlay_button_at(&shown.overlay, win.raw.a[i], win.raw.b[i]);
             if button >= 0 {
                 push_event(&var win.events, event_button(), button, 0, 0);
             } else {
-                push_event(&var win.events, raw.kind[i], raw.a[i], raw.b[i], raw.c[i]);
+                push_event(&var win.events, win.raw.kind[i], win.raw.a[i], win.raw.b[i], win.raw.c[i]);
             }
         } else {
-            push_event(&var win.events, raw.kind[i], raw.a[i], raw.b[i], raw.c[i]);
+            push_event(&var win.events, win.raw.kind[i], win.raw.a[i], win.raw.b[i], win.raw.c[i]);
         }
     }
     if !win.features_told {

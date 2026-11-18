@@ -14,7 +14,7 @@ local RunService = game:GetService("RunService")
 
 local FOLDER = "EngineSave"
 local FLUSH = 10
-local SLOTS = 1024
+local SLOTS = 8192
 local LIMIT = 2 ^ 31
 local WAIT = 10 -- client が server の用意を待つ秒数 (server が Save.serve を呼ばないゲームでは保存しない)
 
