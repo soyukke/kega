@@ -185,3 +185,95 @@ pub fn baked_texts(ja: fn(i64) -> []u8, en: fn(i64) -> []u8) -> GameTexts {
 pub fn same_texts(texts: &GameTexts) -> GameTexts {
     return GameTexts { count: texts.count, key: texts.key, ja: texts.ja, en: texts.en, font: texts.font };
 }
+
+fn hex_digit(v: u8) -> u8 {
+    if v < 10 {
+        return 48 + v;
+    }
+    return 87 + v;
+}
+
+fn put_text(line: &var [512]u8, at: i64, text: []u8) -> i64 {
+    var k = at;
+    for 0..mem::len(text) |j| {
+        if k < 512 {
+            line[k] = text[j];
+            k = k + 1;
+        }
+    }
+    return k;
+}
+
+fn put_tab(line: &var [512]u8, at: i64) -> i64 {
+    line[at] = 9;
+    return at + 1;
+}
+
+fn report_text(code: []u8, id: i64, key: []u8, text: []u8) -> void {
+    let n = mem::len(text);
+    var from = 0;
+    while from < n {
+        var line = [512]u8{};
+        var at = put_text(&var line, 0, "glyph-text");
+        at = put_tab(&var line, at);
+        at = put_text(&var line, at, code);
+        at = put_tab(&var line, at);
+        if mem::len(key) > 200 {
+            at = put_text(&var line, at, key[0..200]);
+        } else if mem::len(key) > 0 {
+            at = put_text(&var line, at, key);
+        } else {
+            var digits = [20]u8{};
+            var count = 0;
+            var rest = id;
+            while rest > 0 or count == 0 {
+                digits[count] = cast<u8>(48 + rest % 10);
+                rest = rest / 10;
+                count = count + 1;
+            }
+            for 0..count |k| {
+                line[at] = digits[count - 1 - k];
+                at = at + 1;
+            }
+        }
+        at = put_tab(&var line, at);
+        var used = 0;
+        while from + used < n and used < 120 {
+            let byte = text[from + used];
+            line[at] = hex_digit(byte / 16);
+            line[at + 1] = hex_digit(byte % 16);
+            at = at + 2;
+            used = used + 1;
+        }
+        from = from + used;
+        let bytes = line.as_bytes();
+        print(bytes[0..at]);
+    }
+}
+
+pub fn report_texts(texts: &GameTexts, font: &GameFont) -> void {
+    let font_of = texts.font;
+    let text_key_of = texts.key;
+    let ja_of = texts.ja;
+    let en_of = texts.en;
+    for 1..max_language() + 1 |language| {
+        let own = font_of(language);
+        var file = own.file;
+        if mem::len(file) == 0 {
+            file = font.file;
+        }
+        var line = [512]u8{};
+        var at = put_text(&var line, 0, "glyph-font");
+        at = put_tab(&var line, at);
+        at = put_text(&var line, at, language_code(language));
+        at = put_tab(&var line, at);
+        at = put_text(&var line, at, file);
+        let bytes = line.as_bytes();
+        print(bytes[0..at]);
+    }
+    for 0..texts.count |id| {
+        let key = text_key_of(id);
+        report_text("ja", id, key, ja_of(id));
+        report_text("en", id, key, en_of(id));
+    }
+}
