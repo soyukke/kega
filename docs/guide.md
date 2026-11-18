@@ -66,6 +66,8 @@
 LUAU_LSP=<luau-lsp の dir> ./kega lint my-game   # Roblox 側の型の検査
 ```
 
+Web 版を `?debug` を付けて開くと (`http://localhost:<ポート>/?debug`)、起きたエラー・0.25 秒以上のコマの止まり・WebGL の context が失われたか・最後のコマからの秒数を画面の上に出します。console を見られないスマホでは、この画面を撮ってもらいます。
+
 Roblox でテストが Luau の関数を呼ぶなら、その関数を `kega.json` の `luau_roots` に足します (Roblox の host が呼ぶ関数は kega が自分で足します)。
 
 Roblox に出さないなら、`kega.json` に `"targets": ["web", "mac", "win"]` のように書きます。`test` と `verify` は Luau を作らず、`tests/app.mjs` には Luau の dir の代わりに `-` が渡ります (テンプレートの `app.mjs` は Luau との比べを飛ばします)。
