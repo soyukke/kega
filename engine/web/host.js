@@ -83,6 +83,7 @@ export async function start(config) {
   let boxes = [];
   let lights = [];
   let meshes = [];
+  let meshesLostTold = false;
   let bursts = [];
   let puffs = [];
   let env = null;
@@ -122,6 +123,10 @@ export async function start(config) {
     },
     draw_spot(host, x, y, z, dx, dy, dz, color, power, range, cone, shadow) {
       lights.push({ x, y, z, dx, dy, dz, color: color >>> 0, power, range, cone, shadow });
+    },
+    meshes_lost(host, count) {
+      if (!meshesLostTold) console.warn(`add_mesh: 上限を超えた ${count} 個を描かない`);
+      meshesLostTold = true;
     },
     draw_mesh(host, id, x, y, z, b0, b1, b2, b3, b4, b5, b6, b7, b8, scale, color, glow) {
       meshes.push({ id, x, y, z, basis: [b0, b1, b2, b3, b4, b5, b6, b7, b8], scale, color: color >>> 0, glow });

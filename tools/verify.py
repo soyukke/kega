@@ -23,7 +23,7 @@ states.json は runs (headless に渡す引数) と machines で (コードか�
 unreached (状態 -> 遊び手が入らない理由)・parent ([親の機械, 親の状態])・reset (新しい回の状態。省くと initial) を書く。想定外の遷移・書いていない状態・理由なく入らない状態・入るようになったのに unreached に残っている状態で落ちる。
 balance.json は checks の列で、それぞれ name・runs (headless の引数の列。{seed} は seeds の数に置き換える)・seeds・match (正規表現)・min・max を書く。
 measure は rate (match に当たった回の割合) か mean (match の最初の組の数の平均)。
-verify.json の budgets は wasm_gzip_kb (wasm の gzip の大きさ)・overlay_items (画面の部品の数)・web_first_load_mb (Web 版を Chrome で開いて読んだファイルの合計。圧縮の前。超えたら大きい順に出す)。
+verify.json の budgets は wasm_gzip_kb (wasm の gzip の大きさ)・overlay_items (画面の部品の数)・web_first_load_mb (Web 版を Chrome で開いて読んだファイルの合計。圧縮の前。超えたら大きい順に出す)・meshes_lost (runs の headless の出力から match で scene.meshes_lost を読み、1 つでもあれば落とす)。
 verify.json の exclude にルールの id ごとの除外を、limits にルールの id ごとの上限を足せる。
 git に入れない素材を道具で作るゲームは、verify.json の assets_make に作る命令を書く (assets の段が落ちた時に出す)。
 """
@@ -289,6 +289,14 @@ def budgets(game, headless):
         fits = most <= items["limit"]
         ok = ok and fits
         print(f"budget: 画面の部品 {most} / {items['limit']}" + ("" if fits else " 部品を減らす (1 フレーム 1024 個まで。あふれると後から描く物が消える)"))
+    lost = config.get("meshes_lost")
+    if lost is not None:
+        most = 0
+        for args in lost["runs"]:
+            output = subprocess.run([headless, *args], capture_output=True, text=True, check=True).stdout
+            most = max([most, *(int(found) for found in re.findall(lost["match"], output))])
+        ok = ok and most == 0
+        print(f"budget: 上限を超えて消えたメッシュ {most} 個" + ("" if most == 0 else " 置く数を減らす (1 フレーム 512 個まで)"))
     load_limit = config.get("web_first_load_mb")
     if load_limit is not None:
         ok = first_load(game, load_limit) and ok
