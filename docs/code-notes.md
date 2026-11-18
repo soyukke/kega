@@ -354,7 +354,7 @@ arm64 (AAPCS64) では、double 2〜4 個の構造体 (NSPoint・NSSize・NSRect
 
 ## engine/kizu/engine/saves.kizu
 
-- Mac・Windows の保存 (`note_save` と `event_load`)。場所ごとの値を `<dir>/save.txt` に「場所 値」の行で書く (1024 の場所まで)。Web の localStorage と同じく、ゲームから見た決まりは「書いた値が次の起動で event_load で返る」だけ。
+- Mac・Windows の保存 (`note_save` と `event_load`)。場所ごとの値を `<dir>/save.txt` に「場所 値」の行で書く (8192 の場所まで)。Web の localStorage と同じく、ゲームから見た決まりは「書いた値が次の起動で event_load で返る」だけ。
 - `saves_dir`: ゲームの名前から置き場の dir を決める: Mac は `~/Library/Application Support/<名前>`、Windows は `%APPDATA%\<名前>`。環境変数 `KEGA_SAVE` があればその dir (確かめる時に使う)。
 - `saves_open`: dir を (無ければ作って) 読む。作れない・読めない時は ready が false か空で、ゲームは止まらない (書いても捨てる)。
 - `saves_put`: 1 つの場所を書き換え、ファイル全体を書き直す。

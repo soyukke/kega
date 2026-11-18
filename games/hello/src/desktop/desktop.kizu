@@ -183,12 +183,39 @@ pub fn clip(out: []u8, log: []u8, first: i64, last: i64, every: i64, width: i64,
     return done;
 }
 
-pub fn saves(dir: []u8, slot: i64, value: i64) -> bool {
-    var separator = "/";
+fn save_separator() -> []u8 {
     comptime if std::target::is_windows() {
-        separator = "\";
+        return "\";
+    } else {
+        return "/";
     }
-    var saves = engine::saves_open(dir, separator);
+}
+
+fn full_value(slot: i64) -> i64 {
+    return (slot * 262139 + 7) % engine::max_save_value() - slot % 2 * 1000000000;
+}
+
+pub fn saves_full(dir: []u8) -> i64 {
+    var notes = engine::new_notes();
+    for 0..engine::max_saves() |slot| {
+        engine::note(&var notes, engine::note_save(), slot, full_value(slot), 0);
+    }
+    var first = engine::saves_open(dir, save_separator());
+    engine::saves_notes(&var first, &notes);
+    var again = engine::saves_open(dir, save_separator());
+    var events = engine::new_events();
+    engine::saves_events(&var again, &var events);
+    var same = 0;
+    for 0..events.count |k| {
+        if events.kind[k] == engine::event_load() and events.b[k] == full_value(events.a[k]) {
+            same = same + 1;
+        }
+    }
+    return same;
+}
+
+pub fn saves(dir: []u8, slot: i64, value: i64) -> bool {
+    var saves = engine::saves_open(dir, save_separator());
     for 0..saves.count |k| {
         print(saves.slot[k]);
         print(saves.value[k]);

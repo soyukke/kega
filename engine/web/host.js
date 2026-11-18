@@ -343,9 +343,9 @@ export async function start(config) {
   send(EVENT.aspect, aspect);
   send(EVENT.feature, (config.share ? FEATURE.share : 0) | FEATURE.image | FEATURE.capture | (config.meshes ? FEATURE.mesh : 0) | (config.models ? FEATURE.model : 0));
 
-  // 保存: { 場所: 値 } を 1 つの key に入れる。始めに全部 App に返す。場所は 0..1023、値は |値| < 2^31 (どの host も同じ。kizu の save_ok)。
+  // 保存: { 場所: 値 } を 1 つの key に入れる。始めに全部 App に返す。場所は 0..8191、値は |値| < 2^31 (どの host も同じ。kizu の save_ok)。
   const saveKey = `${config.name}.save`;
-  const saveOk = (slot, value) => Number.isInteger(slot) && slot >= 0 && slot < 1024 && Number.isInteger(value) && Math.abs(value) < 2 ** 31;
+  const saveOk = (slot, value) => Number.isInteger(slot) && slot >= 0 && slot < 8192 && Number.isInteger(value) && Math.abs(value) < 2 ** 31;
   let saved = {};
   try {
     saved = JSON.parse(localStorage.getItem(saveKey)) ?? {};

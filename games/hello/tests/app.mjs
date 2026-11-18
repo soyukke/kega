@@ -8,7 +8,7 @@
 // 新しいゲームでは、cases と「遊びの筋」をそのゲームに合わせて書き換える。
 
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadWasm } from "../../../engine/tests/wasm.mjs";
@@ -211,6 +211,17 @@ for (const problem of checkHashRate()) fail(problem);
   save(0, 9);
   const back = save(1, 1);
   if (back !== "0\n9\n3\n-5") fail(`saves: ${JSON.stringify(back)} (expect 0 9 / 3 -5)`);
+  rmSync(dir, { recursive: true, force: true });
+}
+
+// 場所の全部 (8192) を 1 フレームで書いて開き直すと全部の値が返り、前の形のファイルもそのまま読める。
+{
+  const dir = mkdtempSync(join(tmpdir(), "kega-saves-"));
+  const same = execFileSync(headless, ["saves-full", dir], { encoding: "utf8" }).trim();
+  if (same !== "8192") fail(`saves-full: ${same} (expect 8192)`);
+  writeFileSync(join(dir, "save.txt"), "7 -3\n1023 2147483647\n");
+  const old = execFileSync(headless, ["saves", dir, "8191", "1"], { encoding: "utf8" }).trim();
+  if (old !== "7\n-3\n1023\n2147483647") fail(`saves: old file ${JSON.stringify(old)}`);
   rmSync(dir, { recursive: true, force: true });
 }
 
