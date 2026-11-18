@@ -123,11 +123,17 @@ function Save.serve(name: string)
 		local state = states[player]
 		return if state and state.ready then encode(state.values) else {}
 	end
-	put.OnServerEvent:Connect(function(player: Player, slot: any, value: any)
+	-- 1 フレームの分を 1 つの表で受けて、まとめて入れる (書く途中に半分だけ入ることが無い)。
+	put.OnServerEvent:Connect(function(player: Player, changes: any)
 		local state = states[player]
-		if state and state.ready and valid(slot, value) and state.values[slot] ~= value then
-			state.values[slot] = value
-			state.dirty = true
+		if not (state and state.ready and type(changes) == "table") then
+			return
+		end
+		for slot, value in decode(changes) do
+			if state.values[slot] ~= value then
+				state.values[slot] = value
+				state.dirty = true
+			end
 		end
 	end)
 
@@ -178,12 +184,17 @@ function Save.fetch(): Values
 	return if ok and type(values) == "table" then decode(values) else {}
 end
 
--- client: 1 つの slot を書く (server がまとめて DataStore に書く)。
-function Save.put(slot: number, value: number)
+-- client: 1 フレームに書いた slot をまとめて送る (server がまとめて DataStore に書く)。
+function Save.putAll(changes: Values)
 	local folder = ReplicatedStorage:FindFirstChild(FOLDER)
 	if folder then
-		(folder:WaitForChild("Put") :: RemoteEvent):FireServer(slot, value)
+		(folder:WaitForChild("Put") :: RemoteEvent):FireServer(encode(changes))
 	end
+end
+
+-- client: 1 つの slot を書く。
+function Save.put(slot: number, value: number)
+	Save.putAll({ [slot] = value })
 end
 
 return Save

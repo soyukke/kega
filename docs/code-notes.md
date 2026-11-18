@@ -333,7 +333,7 @@ arm64 (AAPCS64) では、double 2〜4 個の構造体 (NSPoint・NSSize・NSRect
 
 - `Notes`: ロジックから host への知らせ (このフレームに起きたこと)。描画コマンドに無い、host にしかできないこと (host の物理で体を飛ばす、共有の画面を開く…) を頼む。種類と数の意味はゲームが決める。
 - `note`: 容量を超えた分は捨てる (知らせが多すぎるフレームは、ゲームの側の誤り)。
-- `note_save`: engine が決める知らせ (どの host も同じ意味。ゲームの知らせは 1000 より小さい番号にする)。 値を保存する (a 場所、b 値)。host は次に始めた時に event_load で返す。Web は localStorage、Roblox は DataStore、Mac・Windows は `saves.kizu` のファイル。
+- `note_save`: engine が決める知らせ (どの host も同じ意味。ゲームの知らせは 1000 より小さい番号にする)。 値を保存する (a 場所、b 値)。host は次に始めた時に event_load で返す。Web は localStorage、Roblox は DataStore、Mac・Windows は `saves.kizu` のファイル。決まりはどの host も同じ: 場所は 0..1023 (`max_saves()`)、値は整数で |値| < 2^31 (`max_save_value()`。event の値が i32 なので)。外れた物は書かずに捨てる (`save_ok` で先に確かめられる)。1 フレームに出した note_save はまとめて 1 度に書く (Mac・Windows は `save.txt.new` に書いて置き換え、Web は localStorage の 1 回、Roblox は 1 つの表で server へ送る) ので、途中で閉じてもフレームの分が半分だけ残ることは無い。知らせは 1 フレーム 1024 (`max_notes()`) まで、Mac・Windows の入力は 1 フレーム 2048 まで (起動時の event_load が全部入る)。大きな数 (桁の多い数) は、ゲームが 10^9 などの塊に分けて場所を並べて書く。
 - `note_share`: 共有の画面を開く (文は app の share_lines、URL は host が今の回から作る)。
   - Web の host は今の回の記号を URL の # にも書く (読み直すと同じ回が再生される)。書くのは 1 秒に 1 回まで (`link.js` の `hashKeeper`。Safari は `history.replaceState` を 10 秒に 100 回より多く呼ぶと投げる。見張りは `engine/tests/hash.mjs`)。`start` に `hash: false` を渡すと、# に書かず、開いた時の # も読まない (共有に操作列を使わないゲーム)。
 - `note_image`: 今の画面を画像にして保存する。
@@ -343,12 +343,12 @@ arm64 (AAPCS64) では、double 2〜4 個の構造体 (NSPoint・NSSize・NSRect
 
 ## engine/kizu/engine/saves.kizu
 
-- Mac・Windows の保存 (`note_save` と `event_load`)。場所ごとの値を `<dir>/save.txt` に「場所 値」の行で書く (64 の場所まで)。Web の localStorage と同じく、ゲームから見た決まりは「書いた値が次の起動で event_load で返る」だけ。
+- Mac・Windows の保存 (`note_save` と `event_load`)。場所ごとの値を `<dir>/save.txt` に「場所 値」の行で書く (1024 の場所まで)。Web の localStorage と同じく、ゲームから見た決まりは「書いた値が次の起動で event_load で返る」だけ。
 - `saves_dir`: ゲームの名前から置き場の dir を決める: Mac は `~/Library/Application Support/<名前>`、Windows は `%APPDATA%\<名前>`。環境変数 `KEGA_SAVE` があればその dir (確かめる時に使う)。
 - `saves_open`: dir を (無ければ作って) 読む。作れない・読めない時は ready が false か空で、ゲームは止まらない (書いても捨てる)。
 - `saves_put`: 1 つの場所を書き換え、ファイル全体を書き直す。
 - `saves_events`: 読んだ値を最初の 1 回だけ event_load で入力に足す (host の begin が呼ぶ)。
-- `saves_notes`: フレームの note_save をファイルに書く (host の draw が呼ぶ)。
+- `saves_notes`: フレームの note_save をまとめてファイルに書く (host の draw が呼ぶ。`.new` に書いてから置き換える)。
 - host は `mac_use_save(&var mac, <名前>)`・`win_use_save(&var win, <名前>)` を呼ばれた時だけ保存する (呼ばないゲームは今までどおり捨てる)。名前は Web の `start` の `name` と同じにする。hello の desktop binding が見本で、headless の `saves <dir> <場所> <値>` (読めた値を出してから書く) を `tests/app.mjs` が 2 回流して、開き直すと同じ値が返るかを確かめる。
 
 ## engine/kizu/engine/pads.kizu
