@@ -324,7 +324,12 @@ def first_load(game, limit):
         def log_message(self, *args):
             pass
 
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Counting, directory=str(web.resolve())))
+    class Server(http.server.ThreadingHTTPServer):
+        # WHY: ES module を一度に何十本も読むと、既定の 5 本の待ち行列からあふれて読み込みが止まる。
+        request_queue_size = 128
+        daemon_threads = True
+
+    server = Server(("127.0.0.1", 0), functools.partial(Counting, directory=str(web.resolve())))
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
         with tempfile.TemporaryDirectory() as profile:
