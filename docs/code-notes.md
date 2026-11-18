@@ -81,6 +81,7 @@ host からロジックへの入力。host は毎フレーム、起きた入力�
 - `event_pointer_leave`: ポインタが舞台の外へ出た。
 - `event_key_up`: キーを離した (a はキーの番号)。押し続けるキーで遊ぶゲームが使う。
 - `event_pointer_up`: ポインタを離した (a, b は画面の座標、c はボタン: `pointer_main`・`pointer_second`)。`event_pointer_down` の c も同じ。
+- 押した・離した合図の順はどの host も同じ: 押した時に `event_pointer_move` (その位置) を送り、ボタンの上なら `event_button`、ほかは `event_pointer_down`。離した時は (ボタンの上でも) `event_pointer_up`。押している間の動きは `event_pointer_move`。Roblox はボタンを GUI の `MouseButton1Down` で受け (押した時)、離した合図と動きは `UserInputService` の `InputEnded`・`InputChanged` で、GUI の上でも送る。
 - `event_wheel`: ホイール (a は向き: 1 か -1)。
 - `event_look`: 捕捉している間のポインタの動いた量 (a 横・b 縦。高さ 1000 の単位)。
 - `event_capture`: ポインタを捕まえた (a = 1)・外れた (a = 0)。捕まえるのは知らせ `note_capture` で頼む (`feature_capture` のある host だけ)。

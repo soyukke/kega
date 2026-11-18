@@ -121,7 +121,8 @@ local function make(self, key: number, kind: number, button: boolean)
 		item.cache[name] = {}
 	end
 	if button then
-		(object :: TextButton).Activated:Connect(function()
+		-- 押した時に渡す (Web・Mac・Windows と同じ。離した合図は Host の InputEnded が送る)。
+		(object :: TextButton).MouseButton1Down:Connect(function()
 			if item.id >= 0 then
 				self.onButton(item.id)
 			end
