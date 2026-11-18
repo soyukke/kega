@@ -12,29 +12,20 @@
 <canvas id="card" width="1280" height="720"></canvas>
 <script type="module">
 // 字の置き方を確かめる絵 (kizu の engine::text_card と同じ並び) を、ゲームの書体だけで描く (tools/text_card.py)。
-// ゲームの main.js・three.js・模型・音は読まない。wasm は書体 (browser の binding の font) を聞くためだけに読む。
+// ゲームの main.js・three.js・模型・音・wasm は読まない。書体は ?file=<fonts の中の名前>&family=<名前> で受ける (無ければ既定の書体)。
 import { drawOverlay, DEFAULT_FONT } from "./overlay.js";
 
-const decoder = new TextDecoder();
+const query = new URLSearchParams(location.search);
+const gameFont = query.get("file") ? { file: query.get("file"), family: query.get("family") ?? "" } : null;
 try {
-  const { instantiateKizu } = await import(new URL("../dist/app.mjs", import.meta.url).href);
-  const bytes = await (await fetch(new URL("../dist/app.wasm", import.meta.url))).arrayBuffer();
-  let gameFont = null;
-  const host = {};
-  for (const { module, name } of WebAssembly.Module.imports(new WebAssembly.Module(bytes))) {
-    if (module === "host") host[name] = () => {};
-  }
-  host.give_font = (h, file, fileLength, family, familyLength) => {
-    const name = decoder.decode(h.readBytes(file, fileLength));
-    if (name) gameFont = { file: name, family: decoder.decode(h.readBytes(family, familyLength)) };
-  };
-  const program = await instantiateKizu(bytes, { write: () => true, host });
-  program.start();
-  program.exports.font?.();
   let font = DEFAULT_FONT;
   if (gameFont) {
     const face = new FontFace(gameFont.family, `url(${new URL(`../fonts/${gameFont.file}`, import.meta.url)})`, { weight: "1 1000" });
-    await face.load();
+    try {
+      await face.load();
+    } catch (error) {
+      throw new Error(`書体 fonts/${gameFont.file} が読めない: ${error}`);
+    }
     document.fonts.add(face);
     font = { family: `'${gameFont.family}'`, weight: DEFAULT_FONT.weight };
     await document.fonts.load(`${font.weight} 32px ${font.family}`, "0123456789");

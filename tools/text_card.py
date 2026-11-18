@@ -4,12 +4,13 @@
 
 text_card は暗い地に灰色の箱を 4 つ並べ、それぞれのまん中 (同じ y) に白い数字を置く。上の段には輪のゲージ (engine::gauge) を 3 つ置く。ここでは画素から箱 (輪) と数字の縦の範囲を
 探し、数字のまん中と箱 (輪) のまん中の差が字の大きさ (箱の高さ / 1.8) の TOLERANCE 倍 (小さい字では 1 画素) を超えたら落とす。
-host は headless の card (Mac か Windows の shot) と、Chrome があれば Web (engine/web/card.html。ゲームの main.js・three.js・模型は読まず、
-wasm から書体だけを聞いて overlay.js で描く) を見る。
+host は headless の card (Mac か Windows の shot) と、Chrome があれば Web (engine/web/card.html。ゲームの main.js・three.js・模型・wasm は読まず、
+書体は node で wasm から聞いて (engine/tests/web_font.mjs) URL で渡し、overlay.js で描く) を見る。
 ゲームが text_card を使っていなければ飛ばす。Chrome の場所は環境変数 CHROME (無ければ macOS の Google Chrome)。
 """
 
 import functools
+import json
 import http.server
 import os
 import re
@@ -18,6 +19,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import urllib.parse
 import zlib
 from pathlib import Path
 
@@ -170,19 +172,37 @@ def chrome(url, *extra):
     with tempfile.TemporaryDirectory() as profile:
         return subprocess.run(
             [CHROME, "--headless=new", "--window-size=1280,720", "--hide-scrollbars", "--no-first-run",
-             f"--user-data-dir={profile}", "--virtual-time-budget=20000", *extra, url],
+             f"--user-data-dir={profile}", "--virtual-time-budget=60000", *extra, url],
             capture_output=True, text=True, timeout=180,
         )
 
 
+def web_font(web):
+    probe = Path(__file__).resolve().parent.parent / "engine" / "tests" / "web_font.mjs"
+    done = subprocess.run(["node", str(probe), str(web / "dist")], capture_output=True, text=True, timeout=180)
+    if done.returncode != 0:
+        print(f"text: wasm から書体を聞けなかった: {done.stderr.strip()[-400:]}")
+        return None
+    return json.loads(done.stdout or "{}")
+
+
 def web_shot(web, out):
+    font = web_font(web)
+    if font is None:
+        return False
+    if font and not (web / "fonts" / font["file"]).exists():
+        print(f"text: ゲームの書体 {web / 'fonts' / font['file']} が無い")
+        return False
+    query = "?" + urllib.parse.urlencode(font) if font else ""
     handler = functools.partial(Quiet, directory=str(web))
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    url = f"http://127.0.0.1:{server.server_address[1]}/engine/card.html"
+    url = f"http://127.0.0.1:{server.server_address[1]}/engine/card.html{query}"
     try:
         found = re.search(r"<title>(.*?)</title>", chrome(url, "--dump-dom").stdout, re.S)
         title = found.group(1) if found else "(頁が開けない)"
+        if title == "card":
+            title = "頁の script が終わらなかった (書体を待ちきれないか、overlay.js が止まった)"
         if title != "card ok":
             print(f"text: Web の card.html が絵まで届かなかった: {title}")
             return False
