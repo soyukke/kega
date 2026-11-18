@@ -169,6 +169,7 @@ local function rect(item, o, i: number, s: number, step: number)
 	if o.line[i] > 0 then
 		put(cache.stroke, parts.stroke, "Thickness", o.line[i] / 10 * s)
 		put(cache.stroke, parts.stroke, "Color", color(o.stroke[i]))
+		put(cache.stroke, parts.stroke, "Transparency", 1 - math.max(o.alpha[i], o.alpha2[i]) / 1000)
 	end
 	item.id = o.button[i]
 end

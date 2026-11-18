@@ -2,6 +2,7 @@
 
 ゲームが使う kega のバージョンを上げる時に読む。engine・host・ツールの変更のうち、**今のゲームをそのままでは通らなくする物** (名前や引数の変更、消した物、既定の動きの変更) だけを、新しい順に 1 行ずつ書く: 入れた commit の日付・何が変わったか・ゲームの直し方。足しただけの変更は書かない (commit の履歴で足りる)。
 
+- 2026-11-18 四角の縁取り (`set_stroke`) が、その四角の濃さ (alpha と alpha2 の濃い方) に従って薄くなる (4 つの host とも。今までは濃いまま残った)。消える間だけ縁取りを外していた回り道は要らない。
 - 2026-11-18 言語の番号を 16 まで増やし (`languages.kizu`)、文言を `web/texts/<言語コード>.txt` からも読めるようにした。今の API (`mac_use_languages`・`win_use_languages`・`fn(i64) -> []u8` の shot・play・layout・`emit_text`) はそのまま動く。変わったのは: `event_language` が 3 以上の番号を返すことがある (`language_ja` でなければ英語、と決め打ちしている所は直す)、Roblox も `note_language` で言語を替えて `event_language` を送る、Roblox の `options.texts` の上書きは `{ [key] = { [言語コード] = 文 } }` (ja・en はそのまま使える)。新しい形は hello が見本 (`game::texts()`・`mac_use_texts`・`system_words`・`emit_texts`)。
 - 2026-11-18 保存の決まりをどの host も同じにした: 場所は 0..1023、値は |値| < 2^31 の整数で、外れた `note_save` は書かずに捨てる (今まで Mac・Windows と Web は何でも書いた)。範囲の外の値を残していたゲームは、10^9 などの塊に分けて場所を並べる。Roblox の `Save.put` は残し、host は 1 フレームの分を `Save.putAll` でまとめて送る。
 - 2026-11-18 Mac・Windows の host は最初の `mac_begin`・`win_begin` で `event_feature` (`mac_features`・`win_features`。今は `feature_capture` と新しい `feature_quit`、メッシュを読めたら `feature_mesh`) をゲームに送る。desktop の binding で自分で送っていたゲームは同じ値が 2 回届くだけで、直さなくてよい。`event_feature` が来ない前提で書いていた所 (Web でだけ届くと思って分けていた所) があれば確かめる。メニューの部品 (`menu.kizu`)・`effects_volume`・`note_quit` を足した (今の API は変えていない)。
