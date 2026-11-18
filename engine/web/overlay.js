@@ -36,7 +36,7 @@ export function drawOverlay(g, width, height, items, byId, style = {}) {
     if (it.kind === RECT) rect(g, it, s, grid);
     else if (it.kind === LINE) line(g, it, s);
     else if (it.kind === ARROW) arrow(g, it, s);
-    else if (it.kind === TEXT) text(g, it, s, byId, font, grid);
+    else if (it.kind === TEXT) text(g, it, s, byId, font, grid, style.textCell ?? 0);
     else if (it.kind === SHADE) shade(g, it, width, height);
     else if (it.kind === IMAGE) image(g, it, s, style.images ?? []);
     else if (it.kind === RING) ring(g, it, s);
@@ -139,19 +139,26 @@ function arrow(g, it, s) {
   g.fill();
 }
 
-function text(g, it, s, byId, font, grid) {
+// ドット絵の書体: 字の大きさを書体の格子 (cell 画素) の倍数にする (fit なら入る方へ切り下げる)。kizu の text_cell_size と同じ。
+export function cellSize(size, cell, fit) {
+  if (cell <= 0) return size;
+  return Math.max(fit ? Math.floor(size / cell) : Math.round(size / cell), 1) * cell;
+}
+
+function text(g, it, s, byId, font, grid, cell = 0) {
   const lines = fillText(byId, it).split("\n");
-  let size = it.h * s;
+  let size = cellSize(it.h * s, cell, false);
   g.font = `${font.weight} ${size}px ${font.family}`;
   // 入る幅を超えるなら小さくする。
   if (it.w > 0) {
     const widest = Math.max(...lines.map((l) => g.measureText(l).width));
     if (widest > it.w * s) {
-      size *= (it.w * s) / widest;
+      size = cellSize((size * (it.w * s)) / widest, cell, true);
       g.font = `${font.weight} ${size}px ${font.family}`;
     }
   }
   if (grid) g.translate(onGrid(it.x * s, grid), onGrid(it.y * s, grid));
+  else if (cell) g.translate(Math.round(it.x * s), Math.round(it.y * s));
   else g.translate(it.x * s, it.y * s);
   if (it.rot) g.rotate(it.rot / 1000);
   g.textAlign = ["left", "center", "right"][it.align] ?? "center";
@@ -161,7 +168,7 @@ function text(g, it, s, byId, font, grid) {
   g.lineJoin = "round";
   const top = (-(lines.length - 1) * size * 1.1) / 2;
   lines.forEach((l, k) => {
-    const y = top + k * size * 1.1 + cap / 2;
+    const y = cell ? Math.round(top + k * size * 1.1 + cap / 2) : top + k * size * 1.1 + cap / 2;
     if (it.line > 0) {
       g.lineWidth = (it.line / 10) * s;
       g.strokeStyle = rgba(it.stroke, it.alpha * 0.85);

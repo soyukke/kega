@@ -815,7 +815,8 @@ fn win_draw_text(canvas: &WinCanvas, it: &Overlay, i: i64, s: f64, texts: &Words
     }
     let char_view = chars.as_slice();
     let base = win_address_u16(char_view);
-    var size = cast<f64>(it.h[i]) * s;
+    let cell = it.text_cell;
+    var size = text_cell_size(cast<f64>(it.h[i]) * s, cell, false);
     if size <= 0.0 {
         return;
     }
@@ -826,14 +827,20 @@ fn win_draw_text(canvas: &WinCanvas, it: &Overlay, i: i64, s: f64, texts: &Words
         }
         let room = cast<f64>(it.w[i]) * s;
         if widest > room {
-            size = size * room / widest;
+            size = text_cell_size(size * room / widest, cell, true);
         }
     }
     var widths = [8]f64{};
     for 0..lines |k| {
         widths[k] = win_text_width(canvas, base + cast<usize>(at[k] * 2), counts[k], size);
     }
-    win_move(g, cast<f64>(it.x[i]) * s, cast<f64>(it.y[i]) * s);
+    var at_x = cast<f64>(it.x[i]) * s;
+    var at_y = cast<f64>(it.y[i]) * s;
+    if cell > 0 {
+        at_x = math::round<f64>(at_x);
+        at_y = math::round<f64>(at_y);
+    }
+    win_move(g, at_x, at_y);
     win_turn(g, it.rot[i]);
     let path = win_new_path();
     let top = -cast<f64>(lines - 1) * size * 1.1 / 2.0;
@@ -845,7 +852,10 @@ fn win_draw_text(canvas: &WinCanvas, it: &Overlay, i: i64, s: f64, texts: &Words
             x = -widths[k];
         }
         // WHY: GDI+ は行の上の端を受け取るので、基準線 (y を数字と大文字の高さのまん中にする所) から書体の上の高さを引く。
-        let baseline = top + cast<f64>(k) * size * 1.1 + size * canvas.cap / 2.0;
+        var baseline = top + cast<f64>(k) * size * 1.1 + size * canvas.cap / 2.0;
+        if cell > 0 {
+            baseline = math::round<f64>(baseline);
+        }
         var layout = [4]f32{ cast<f32>(x), cast<f32>(baseline - size * canvas.ascent), cast<f32>(0.0), cast<f32>(0.0) };
         let layout_view = layout.as_slice();
         // SAFETY: the line's UTF-16 units live in chars; layout is a RectF.

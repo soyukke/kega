@@ -86,6 +86,7 @@ export async function start(config) {
   let overlay = [];
   let camera = { eye: [0, 0, 0], target: [0, 0, 0], fov: 1 };
   let grid = 0; // 重ねる 2D のドットの格子 (画面の高さのドットの数。0 なら揃えない)
+  let textCell = 0; // ドット絵の書体の格子 (画素。字の大きさをその倍数にする。0 なら揃えない)
   let notes = [];
   let cursor = 0;
   let lent = ""; // read_actions に渡す操作列
@@ -150,6 +151,9 @@ export async function start(config) {
     },
     set_grid(host, dots) {
       grid = dots;
+    },
+    use_text_cell(host, pixels) {
+      textCell = pixels;
     },
     draw_overlay(host, kind, key, x, y, w, h, rot, color, alpha, alpha2, line, line2, stroke, dash, align, text, name, a, b, c, button) {
       overlay.push({ kind, key, x, y, w, h, rot, color: color >>> 0, alpha, alpha2, line, line2, stroke: stroke >>> 0, dash, align, text, name, a, b, c, button });
@@ -285,7 +289,7 @@ export async function start(config) {
   };
   const imagesOf = (language) => Promise.all(names.images.map((name) => (name ? loadImage(localized.has(`${language}/${name}`) ? `${language}/${name}` : name) : null)));
   let images = await imagesOf(lang);
-  const overlayStyle = () => ({ font, grid: grid > 0 ? layer.height / grid : 0, images });
+  const overlayStyle = () => ({ font, grid: grid > 0 ? layer.height / grid : 0, textCell, images });
   const app = exports.app_new(0);
   const send = (kind, a = 0, b = 0, c = 0) => exports.app_event(app, kind, a, b, c);
   // 舞台の縦横比 (高さ 1000 とした幅)。舞台の大きさが変わるたびに送る (ゲームの CSS が 16:9 に固定していれば、いつも ASPECT)。
