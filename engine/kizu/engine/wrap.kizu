@@ -1,0 +1,94 @@
+import std::mem;
+
+pub fn max_wrap_lines() -> i64 {
+    return 32;
+}
+
+fn char_at(text: []u8, at: i64) -> i64 {
+    let c = cast<i64>(text[at]);
+    let n = mem::len(text);
+    if c < 128 {
+        return c;
+    }
+    if c >= 240 and at + 3 < n {
+        return (c % 8) * 262144 + (cast<i64>(text[at + 1]) % 64) * 4096 + (cast<i64>(text[at + 2]) % 64) * 64 + cast<i64>(text[at + 3]) % 64;
+    }
+    if c >= 224 and at + 2 < n {
+        return (c % 16) * 4096 + (cast<i64>(text[at + 1]) % 64) * 64 + cast<i64>(text[at + 2]) % 64;
+    }
+    if c >= 192 and at + 1 < n {
+        return (c % 32) * 64 + cast<i64>(text[at + 1]) % 64;
+    }
+    return c;
+}
+
+fn char_length(text: []u8, at: i64) -> i64 {
+    let c = cast<i64>(text[at]);
+    if c >= 240 {
+        return 4;
+    }
+    if c >= 224 {
+        return 3;
+    }
+    if c >= 192 {
+        return 2;
+    }
+    return 1;
+}
+
+fn wide_char(c: i64) -> bool {
+    return (c >= 4352 and c <= 4607) or (c >= 11904 and c <= 42191) or (c >= 44032 and c <= 55215) or (c >= 63744 and c <= 64255) or (c >= 65040 and c <= 65135) or (c >= 65280 and c <= 65519) or c >= 131072;
+}
+
+fn no_start(c: i64) -> bool {
+    if c == 33 or c == 41 or c == 44 or c == 46 or c == 58 or c == 59 or c == 63 or c == 93 or c == 125 {
+        return true;
+    }
+    if c == 12289 or c == 12290 or c == 12297 or c == 12299 or c == 12301 or c == 12303 or c == 12305 or c == 12309 or c == 12540 or c == 12539 or c == 8230 or c == 8229 {
+        return true;
+    }
+    if c == 65281 or c == 65289 or c == 65292 or c == 65294 or c == 65306 or c == 65307 or c == 65311 or c == 65341 or c == 65373 {
+        return true;
+    }
+    return c == 12353 or c == 12355 or c == 12357 or c == 12359 or c == 12361 or c == 12387 or c == 12419 or c == 12421 or c == 12423 or c == 12430 or c == 12449 or c == 12451 or c == 12453 or c == 12455 or c == 12457 or c == 12483 or c == 12515 or c == 12517 or c == 12519 or c == 12526 or c == 12533 or c == 12534;
+}
+
+fn no_end(c: i64) -> bool {
+    return c == 40 or c == 91 or c == 123 or c == 12296 or c == 12298 or c == 12300 or c == 12302 or c == 12304 or c == 12308 or c == 65288 or c == 65339 or c == 65371;
+}
+
+pub fn wrap_breaks(text: []u8, out: &var [256]i64) -> i64 {
+    let n = mem::len(text);
+    var count = 0;
+    var at = 0;
+    var previous = -1;
+    while at < n {
+        let c = char_at(text, at);
+        if at > 0 and previous >= 0 and count < 256 {
+            var allowed = false;
+            if previous == 32 and c != 32 {
+                allowed = true;
+            } else if c != 32 and previous != 32 and (wide_char(previous) or wide_char(c)) {
+                allowed = true;
+            }
+            if allowed and (no_start(c) or no_end(previous)) {
+                allowed = false;
+            }
+            if allowed {
+                out[count] = at;
+                count = count + 1;
+            }
+        }
+        previous = c;
+        at = at + char_length(text, at);
+    }
+    return count;
+}
+
+pub fn trim_end(text: []u8, start: i64, end: i64) -> i64 {
+    var e = end;
+    while e > start and text[e - 1] == 32 {
+        e = e - 1;
+    }
+    return e;
+}

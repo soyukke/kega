@@ -145,12 +145,60 @@ export function cellSize(size, cell, fit) {
   return Math.max(fit ? Math.floor(size / cell) : Math.round(size / cell), 1) * cell;
 }
 
+// 折り返してよい所 (kizu の wrap.kizu の wrap_breaks と同じ規則): 空白の後と、全角の字の前後。行頭に来ない字 (、。」など) の前と、
+// 行末に来ない字 (「（など) の後では折らない。返すのは折った後の行の始まりの位置 (string の添字)。
+const isWide = (c) => (c >= 0x1100 && c <= 0x11ff) || (c >= 0x2e80 && c <= 0xa4cf) || (c >= 0xac00 && c <= 0xd7af) || (c >= 0xf900 && c <= 0xfaff) || (c >= 0xfe10 && c <= 0xfe6f) || (c >= 0xff00 && c <= 0xffef) || c >= 0x20000;
+const NO_START = new Set([..."!),.:;?]}、。〉》」』】〕ー・…‥！），．：；？］｝ぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮヵヶ"].map((ch) => ch.codePointAt(0)));
+const NO_END = new Set([..."([{〈《「『【〔（［｛"].map((ch) => ch.codePointAt(0)));
+export function wrapBreaks(line) {
+  const out = [];
+  let previous = -1;
+  let at = 0;
+  for (const ch of line) {
+    const c = ch.codePointAt(0);
+    if (at > 0 && previous >= 0) {
+      let allowed = (previous === 32 && c !== 32) || (c !== 32 && previous !== 32 && (isWide(previous) || isWide(c)));
+      if (allowed && (NO_START.has(c) || NO_END.has(previous))) allowed = false;
+      if (allowed) out.push(at);
+    }
+    previous = c;
+    at += ch.length;
+  }
+  return out;
+}
+
+// 1 つの段落を幅 room に入るよう、折ってよい所で詰めて折る (Mac・Windows の wrap_paragraph と同じ)。
+export function wrapLine(line, room, measure) {
+  const breaks = wrapBreaks(line);
+  const out = [];
+  let start = 0;
+  let fit = -1;
+  let k = 0;
+  while (k <= breaks.length && out.length < 32) {
+    const at = k < breaks.length ? breaks[k] : line.length;
+    const piece = line.slice(start, at).replace(/ +$/, "");
+    if (fit < 0 || measure(piece) <= room) {
+      if (k === breaks.length) out.push(piece);
+      fit = at;
+      k += 1;
+    } else {
+      out.push(line.slice(start, fit).replace(/ +$/, ""));
+      start = fit;
+      fit = -1;
+    }
+  }
+  return out;
+}
+
 function text(g, it, s, byId, font, grid, cell = 0) {
-  const lines = fillText(byId, it).split("\n");
+  let lines = fillText(byId, it).split("\n");
   let size = cellSize(it.h * s, cell, false);
   g.font = `${font.weight} ${size}px ${font.family}`;
-  // 入る幅を超えるなら小さくする。
-  if (it.w > 0) {
+  const wrap = it.dash === 1 && it.w > 0;
+  // 折り返す字 (set_wrap) は幅で行を分け、ほかは入る幅を超えるなら小さくする。
+  if (wrap) {
+    lines = lines.flatMap((l) => wrapLine(l, it.w * s, (piece) => g.measureText(piece).width)).slice(0, 32);
+  } else if (it.w > 0) {
     const widest = Math.max(...lines.map((l) => g.measureText(l).width));
     if (widest > it.w * s) {
       size = cellSize((size * (it.w * s)) / widest, cell, true);
@@ -169,6 +217,11 @@ function text(g, it, s, byId, font, grid, cell = 0) {
   const top = (-(lines.length - 1) * size * 1.1) / 2;
   lines.forEach((l, k) => {
     const y = cell ? Math.round(top + k * size * 1.1 + cap / 2) : top + k * size * 1.1 + cap / 2;
+    // 影 (set_shadow): 字をずらして影の色で先に塗る (向きは単位の 1/10)。
+    if (it.shadowX || it.shadowY) {
+      g.fillStyle = rgba(it.shadow, it.alpha);
+      g.fillText(l, (it.shadowX / 10) * s, y + (it.shadowY / 10) * s);
+    }
     if (it.line > 0) {
       g.lineWidth = (it.line / 10) * s;
       g.strokeStyle = rgba(it.stroke, it.alpha * 0.85);

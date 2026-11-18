@@ -156,8 +156,8 @@ export async function start(config) {
     use_text_cell(host, pixels) {
       textCell = pixels;
     },
-    draw_overlay(host, kind, key, x, y, w, h, rot, color, alpha, alpha2, line, line2, stroke, dash, align, text, name, a, b, c, button) {
-      overlay.push({ kind, key, x, y, w, h, rot, color: color >>> 0, alpha, alpha2, line, line2, stroke: stroke >>> 0, dash, align, text, name, a, b, c, button });
+    draw_overlay(host, kind, key, x, y, w, h, rot, color, alpha, alpha2, line, line2, stroke, dash, align, text, name, a, b, c, button, shadow, shadowX, shadowY) {
+      overlay.push({ kind, key, x, y, w, h, rot, color: color >>> 0, alpha, alpha2, line, line2, stroke: stroke >>> 0, dash, align, text, name, a, b, c, button , shadow: shadow >>> 0, shadowX, shadowY });
     },
     play_sound(host, id, gain, pitch) {
       sound.play(names.sounds[id], { gain: gain * M, pitch: pitch * M, jitter: 0 });
