@@ -118,7 +118,8 @@ host からロジックへの入力。host は毎フレーム、起きた入力�
 
 ```text
 Mac の効果音。アセットのルートの audio の <名前>.wav (無ければ <名前>.mp3) を NSSound で鳴らす (アセットのルートは mac_assets.kizu)。同じ音が重なってよいよう 1 つの音に 4 つの NSSound を持ち、順に使う。
-高さ (pitch) は変えない。BGM はまだ。binding 層なので Luau には変換しない。
+高さ (pitch) は変えない。binding 層なので Luau には変換しない。
+BGM (`MacMusic`): `mac_use_music(&var mac, 曲の名前の関数, 数)` で曲の表を受け、層ごとに AVAudioPlayer (mp3 も wav も) を作って無限に回す。層を同じ時刻 (`playAtTime:`) に始め、毎フレーム層ごとの大きさを入れる。曲を替える時は、今の曲が始まってから小節 (audio/manifest.json の bar) を数えた次の頭で始め、古い曲を bar/8 で消す (`now` ならすぐ)。rate は `setRate:` (音程も変わる)。
 ```
 
 - `load_sounds`: 音の表 (番号 0..count の名前を names で引く) を読む (`mac_use_assets` から)。
@@ -485,9 +486,19 @@ level (1000 で 1) をどんな音にするかはゲームが host に渡す (We
 
 - `play`: 効果音を 1 つ鳴らす (gain と pitch は 1 が元のまま)。24 を超えた分は捨てる。
 - `music`: BGM を song にする。now なら すぐ、そうでなければ次の小節の頭で替える。同じ曲なら何もしない。
+- `music_layer(sound, 層, 大きさ)`: 曲の層ごとの大きさ (0..1。層 0 は土台で既定 1、ほかは既定 0。8 層まで)。層のファイルは `bgm_<曲>` (層 0)・`bgm_<曲>_top` か `bgm_<曲>_1` (層 1)・`bgm_<曲>_2` … `_7`。どの層も同じ時刻に始めて回し、大きさだけで混ぜる (昼・夕・夜を時間で混ぜる、盛り上がりで重ねる)。前からの `sound.layer` は層 1 の大きさとして続けて効く (大きい方)。Web は `set_music_layers`、Mac・Windows は `layer_volume` を毎フレーム入れる。Roblox はまだ層 1 (`layer`) だけ。
 - `effects_volume`: 効果音全体の大きさ (1 が元のまま)。今の状態として持ち、それからの `play` の gain に掛ける (host は変えない。どの host も同じ数になる)。
-- `music_volume`: BGM だけの大きさ (1 が元のまま)。今の状態として持つので、変えるまで続く。Web と Roblox の host はすぐ効かせる (Mac・Windows は BGM をまだ鳴らさない)。
+- `music_volume`: BGM だけの大きさ (1 が元のまま)。今の状態として持つので、変えるまで続く。どの host もすぐ効かせる。
 - `cut_music`: BGM をテープが止まるように音程ごと落として止める。
+
+## engine/kizu/engine/win_music.kizu
+
+```text
+Windows の BGM (`WinMusic`)。`win_use_music(&var win, 曲の名前の関数, 数)` で曲の表を受け、曲の層を初めて鳴らす時に PCM にして持つ (wav はそのまま、
+mp3 は Media Foundation の source reader でメモリから 16 bit の PCM に直す。160 秒の層で約 28 MB)。層ごとに XAudio2 の source voice を作り、
+無限に回す buffer を入れ、同じ操作の組 (operation set) で同時に始める。曲を替える時は、層 0 の再生位置 (SamplesPlayed) で次の小節の頭を待って始め、
+古い曲を bar/8 で消す。exe には audio/bgm_* の mp3 だけを入れる (効果音の mp3 は入れない。tools/pack.py)。
+```
 
 ## engine/kizu/engine/states.kizu
 

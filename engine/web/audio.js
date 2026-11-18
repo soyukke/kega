@@ -1,8 +1,8 @@
 // 音。ゲームに依存しない。BGM・ジングル・効果音はゲームの audio/manifest.json にある mp3 を名前で鳴らす。
 // 何をいつ鳴らすかはロジックが決める。その場で合成する連続音はゲームが voice() の context と bus に足す (host の config.level)。
 //
-// - BGM の曲 name は bgm_<name> (と、あれば重ねる層 bgm_<name>_top)。全曲同じ拍で作り、切り替えは次の小節の頭まで待ち、
-//   古い曲を半拍で消す (拍がずれない)。層の大きさ (intensity) で盛り上げる。
+// - BGM の曲 name は bgm_<name> (層 0) と、あれば重ねる層 bgm_<name>_top (層 1)・bgm_<name>_2 … _7。全曲同じ拍で作り、切り替えは
+//   次の小節の頭まで待ち、古い曲を半拍で消す (拍がずれない)。層ごとの大きさ (layerVolumes。ロジックの music_layer) で混ぜる。
 // - ブラウザは最初の操作より前に音を出せないので、unlock を操作のたびに呼ぶ。
 
 const MASTER = 0.9;
@@ -34,7 +34,7 @@ export function capture(clock) {
 
 // 動画に重ねる時の、曲名 → ファイルと音量。
 export function songFiles(name) {
-  return layers(name).map((file, k) => ({ file: manifest.sounds[file].file, gain: k === 0 ? 1 : 0.8 }));
+  return layerFiles(name).map(({ file, layer }) => ({ file: manifest.sounds[file].file, gain: layer === 0 ? volumes[0] : volumes[layer] * 0.8 }));
 }
 let rate = 1;
 
@@ -100,11 +100,17 @@ export function musicGain(value) {
 
 // --- BGM ---------------------------------------------------------------------
 
-// 曲名 → 同時に流すファイル (土台と、あれば重ねる層)。
-function layers(name) {
+// 曲名 → 同時に流すファイル ({ file, layer }。層 0 の土台と、あれば重ねる層 1..7)。
+function layerFiles(name) {
   if (!manifest) return [];
-  return [`bgm_${name}`, `bgm_${name}_top`].filter((file) => manifest.sounds[file]);
+  const names = [`bgm_${name}`, manifest.sounds[`bgm_${name}_top`] ? `bgm_${name}_top` : `bgm_${name}_1`];
+  for (let k = 2; k < 8; k += 1) names.push(`bgm_${name}_${k}`);
+  return names.flatMap((file, layer) => (manifest.sounds[file] ? [{ file, layer }] : []));
 }
+function layers(name) {
+  return layerFiles(name).map((entry) => entry.file);
+}
+let volumes = [1, 0, 0, 0, 0, 0, 0, 0];
 
 function nextBar(now) {
   if (!current) return now;
@@ -136,8 +142,8 @@ export function music(name, at = "bar") {
   current = null;
   // まだ読めていない曲は鳴らさずに待つ (読めた時に load が鳴らす)。
   if (!name || !buffers.has(`bgm_${name}`)) return;
-  const files = layers(name).filter((file) => buffers.has(file));
-  const sources = files.map((file, k) => {
+  const files = layerFiles(name).filter(({ file }) => buffers.has(file));
+  const sources = files.map(({ file, layer }) => {
     const source = context.createBufferSource();
     source.buffer = buffers.get(file);
     source.loop = true;
@@ -145,18 +151,25 @@ export function music(name, at = "bar") {
     source.loopEnd = manifest.sounds[file].loop ?? source.buffer.duration;
     source.playbackRate.value = rate;
     const gain = context.createGain();
-    gain.gain.value = k === 0 ? 1 : 0;
+    gain.gain.value = volumes[layer];
     source.connect(gain).connect(bgmBus);
     source.start(start);
-    return { source, gain };
+    return { source, gain, layer };
   });
   current = { name, sources, startedAt: start };
 }
 
-// 重ねる層の大きさ (0..1)。
+// 層ごとの大きさ (0..1 の 8 つ。層 0 が土台)。
+export function layerVolumes(values) {
+  if (values.every((v, k) => v === volumes[k])) return;
+  volumes = values.map((v) => Math.max(0, Math.min(1, v)));
+  if (recorder || !current) return;
+  for (const { gain, layer } of current.sources) gain.gain.setTargetAtTime(volumes[layer], context.currentTime, 0.25);
+}
+
+// 重ねる層 1 の大きさ (0..1。layerVolumes の層 1 と同じ)。
 export function intensity(value) {
-  if (recorder || !current || current.sources.length < 2) return;
-  current.sources[1].gain.gain.setTargetAtTime(Math.max(0, Math.min(1, value)), context.currentTime, 0.25);
+  layerVolumes(volumes.map((v, k) => (k === 1 ? value : v)));
 }
 
 // スローの間は BGM も遅くする (テープを遅くしたように音程も下がる)。

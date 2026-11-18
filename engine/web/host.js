@@ -89,6 +89,7 @@ export async function start(config) {
   let textCell = 0; // ドット絵の書体の格子 (画素。字の大きさをその倍数にする。0 なら揃えない)
   let notes = [];
   let cursor = 0;
+  let layerOne = 0; // 層 1 の大きさ (set_music_layers。set_music の layer と大きい方)
   let cursorPicture = { id: -1, x: 0, y: 0, scale: 1 }; // ゲームの絵のカーソル (画像の番号・熱い点・倍率)
   let lent = ""; // read_actions に渡す操作列
   let actions = []; // app_actions で受け取る操作
@@ -173,6 +174,10 @@ export async function start(config) {
     play_sound(host, id, gain, pitch) {
       sound.play(names.sounds[id], { gain: gain * M, pitch: pitch * M, jitter: 0 });
     },
+    set_music_layers(host, ...values) {
+      layerOne = values[1] * M;
+      sound.layerVolumes(values.map((v) => v * M));
+    },
     set_music(host, next, now, layer, rate, cut, level, muted, gain = 1000) {
       if (cut === 1) {
         sound.tapeStop();
@@ -182,7 +187,7 @@ export async function start(config) {
         song = next;
         sound.music(next >= 0 ? names.songs[next] : null, now === 1 ? "now" : "bar");
       }
-      sound.intensity(layer * M);
+      sound.intensity(Math.max(layer * M, layerOne));
       sound.speed(rate * M);
       config.level?.(level * M, sound.voice());
       sound.setMuted(muted === 1);

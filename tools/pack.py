@@ -4,6 +4,7 @@
 usage: pack.py <exe> <dir> <kind>...
 
 Each <dir>/<kind> folder is packed under the key "<kind>/<relative path>" and removed.
+Effect mp3s are skipped (XAudio2 plays wav); BGM (audio/bgm_*) mp3s are kept (Media Foundation decodes them).
 Layout appended to the exe (little endian):
   file bytes ... | index | "KEGAPAK1" | index offset (u64)
   index = count (u32), then per file: key length (u32), key, offset (u64), size (u64)
@@ -16,6 +17,7 @@ import struct
 import sys
 
 SKIP = {"audio": (".mp3",)}
+KEEP = {"audio": ("bgm_",)}
 
 
 def files(root, kind):
@@ -23,7 +25,7 @@ def files(root, kind):
     for folder, dirs, names in os.walk(base):
         dirs.sort()
         for name in sorted(names):
-            if name.startswith(".") or name.endswith(SKIP.get(kind, ())):
+            if name.startswith(".") or (name.endswith(SKIP.get(kind, ())) and not name.startswith(KEEP.get(kind, ()))):
                 continue
             path = os.path.join(folder, name)
             yield kind + "/" + os.path.relpath(path, base).replace(os.sep, "/"), path
