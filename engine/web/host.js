@@ -11,6 +11,7 @@
 
 import { DEFAULT_FONT, drawOverlay, fillText } from "./overlay.js";
 import * as sound from "./audio.js";
+import { startDebug } from "./debug.js";
 import * as link from "./link.js";
 import { CODES, LANGUAGE, chooseLanguage, languagesOf, parseTexts, tableOf, textReceiver } from "./text.js";
 
@@ -71,6 +72,8 @@ function flatLook() {
 }
 
 export async function start(config) {
+  const params = new URLSearchParams(location.search);
+  const watch = startDebug(params.has("debug"));
   if (config.font) throw new Error("start の font は無くなった: 書体は kizu の GameFont に書き、wasm の font で渡す (docs/changes.md)");
   if (config.look) throw new Error("start の look は無くなった: 光と空は kizu の Look に書き、wasm の look で渡す (docs/changes.md)");
   const decoder = new TextDecoder();
@@ -603,14 +606,14 @@ export async function start(config) {
     pointerKind = kind;
     send(EVENT.pointerKind, kind);
   }
-  stage.addEventListener("pointermove", (event) => {
+  stage.addEventListener("pointermove", watch.guard("pointermove", (event) => {
     tellPointerKind(event);
     if (!captured) return send(EVENT.pointerMove, ...at(event), event.buttons !== 0 ? 1 : 0);
     const scale = 1000 / stage.getBoundingClientRect().height;
     send(EVENT.look, Math.round(event.movementX * scale), Math.round(event.movementY * scale));
-  });
+  }));
   stage.addEventListener("pointerleave", () => send(EVENT.pointerLeave));
-  stage.addEventListener("pointerdown", (event) => {
+  stage.addEventListener("pointerdown", watch.guard("pointerdown", (event) => {
     sound.unlock();
     tellPointerKind(event);
     if (captured) return send(EVENT.pointerDown, ...middle(), event.button);
@@ -619,12 +622,12 @@ export async function start(config) {
     const button = buttonAt(x, y);
     if (button >= 0) send(EVENT.button, button);
     else send(EVENT.pointerDown, x, y, event.button);
-  });
-  stage.addEventListener("pointerup", (event) => {
+  }));
+  stage.addEventListener("pointerup", watch.guard("pointerup", (event) => {
     tellPointerKind(event);
     const [x, y] = captured ? middle() : at(event);
     send(EVENT.pointerUp, x, y, event.button);
-  });
+  }));
   stage.addEventListener("contextmenu", (event) => event.preventDefault());
   stage.addEventListener("wheel", (event) => {
     event.preventDefault();
@@ -644,18 +647,18 @@ export async function start(config) {
     return 0;
   }
 
-  window.addEventListener("keydown", (event) => {
+  window.addEventListener("keydown", watch.guard("keydown", (event) => {
     if (event.repeat) return;
     const code = keyCode(event);
     if (code === 0) return;
     if (code === 32 || code === 13 || code === 9 || (code >= 37 && code <= 40)) event.preventDefault();
     sound.unlock();
     send(EVENT.key, code, event.shiftKey ? 1 : 0);
-  });
-  window.addEventListener("keyup", (event) => {
+  }));
+  window.addEventListener("keyup", watch.guard("keyup", (event) => {
     const code = keyCode(event);
     if (code !== 0) send(EVENT.keyUp, code);
-  });
+  }));
 
   // ゲームパッド (engine/kizu/engine/pads.kizu と同じ規則): 番号は Gamepad API の standard mapping、軸は -1000..1000
   // (下と右が +。中心の 200 は 0、50 ずつに丸める)。毎フレーム読み、変わった所だけを event にする。
@@ -708,12 +711,12 @@ export async function start(config) {
   // --- 毎フレーム -------------------------------------------------------
 
   // ?timer を付けると requestAnimationFrame の代わりにタイマーで回す (裏のタブでも進む。確認用)。
-  const params = new URLSearchParams(location.search);
   const nextFrame = params.has("timer") ? (callback) => setTimeout(() => callback(performance.now()), 16) : requestAnimationFrame;
   let last = performance.now();
   // 1 コマの中で投げても、次のコマは回す (エラーは console に出す)。
   function frame(now) {
     nextFrame(frame);
+    watch.frame(performance.now());
     try {
       const micros = Math.round(Math.min(now - last, 100) * 1000);
       last = now;
@@ -722,6 +725,7 @@ export async function start(config) {
       keepHash(now);
     } catch (error) {
       console.error("frame", error);
+      watch.error("frame", error);
     }
   }
 
