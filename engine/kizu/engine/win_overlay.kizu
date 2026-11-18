@@ -145,8 +145,8 @@ pub struct WinCanvas {
     embolden: f64,
     // WHY: 周りの暗がり (shade) を描いておいた絵。円の色の並びを毎フレーム塗ると遅いので、大きさと濃さが同じ間は使い回す。
     shade: WinShade,
-    images: [64]usize,
-    streams: [64]usize,
+    images: [512]usize,
+    streams: [512]usize,
     japanese: bool,
 }
 
@@ -196,7 +196,7 @@ pub fn new_win_canvas() -> WinCanvas {
     if em.value % 65536 > 0 {
         share = cast<f64>(ascent.value % 65536) / cast<f64>(em.value % 65536);
     }
-    return WinCanvas { pixels: 0, width: 0, height: 0, bitmap: 0, graphics: 0, family: family.value, format: format.value, ascent: share, cap: win_cap(family.value, win_bold(), format.value, share), style: win_bold(), embolden: 0.06, shade: WinShade { pixels: 0, bitmap: 0, graphics: 0, width: 0, height: 0, alpha: -1 }, images: [64]usize{}, streams: [64]usize{}, japanese: win_japanese() };
+    return WinCanvas { pixels: 0, width: 0, height: 0, bitmap: 0, graphics: 0, family: family.value, format: format.value, ascent: share, cap: win_cap(family.value, win_bold(), format.value, share), style: win_bold(), embolden: 0.06, shade: WinShade { pixels: 0, bitmap: 0, graphics: 0, width: 0, height: 0, alpha: -1 }, images: [512]usize{}, streams: [512]usize{}, japanese: win_japanese() };
 }
 
 pub fn win_canvas_font(canvas: &var WinCanvas, font: &GameFont) -> void {
@@ -516,12 +516,24 @@ fn win_draw_image(g: usize, canvas: &WinCanvas, it: &Overlay, i: i64, s: f64) ->
     let h = cast<f64>(it.h[i]) * s;
     win_move(g, cast<f64>(it.x[i]) * s, cast<f64>(it.y[i]) * s);
     win_turn(g, it.rot[i]);
+    var mode: i32 = 7;
+    if it.dash[i] == -1 {
+        mode = 5;
+    }
     // SAFETY: g is valid.
-    unsafe GdipSetInterpolationMode(g, 7);
-    let sw = cast<f32>(cast<f64>(width.value % 4294967296));
-    let sh = cast<f32>(cast<f64>(height.value % 4294967296));
+    unsafe GdipSetInterpolationMode(g, mode);
+    var sx = 0.0;
+    var sy = 0.0;
+    var sw = cast<f64>(width.value % 4294967296);
+    var sh = cast<f64>(height.value % 4294967296);
+    if it.c[i] > 0 {
+        sx = cast<f64>(it.a[i]);
+        sy = cast<f64>(it.b[i]);
+        sw = cast<f64>(it.c[i]);
+        sh = cast<f64>(it.name[i]);
+    }
     // SAFETY: g, image and attributes are valid GDI+ objects.
-    unsafe GdipDrawImageRectRect(g, image, cast<f32>(-w / 2.0), cast<f32>(-h / 2.0), cast<f32>(w), cast<f32>(h), cast<f32>(0.0), cast<f32>(0.0), sw, sh, 2, attributes.value, 0, 0);
+    unsafe GdipDrawImageRectRect(g, image, cast<f32>(-w / 2.0), cast<f32>(-h / 2.0), cast<f32>(w), cast<f32>(h), cast<f32>(sx), cast<f32>(sy), cast<f32>(sw), cast<f32>(sh), 2, attributes.value, 0, 0);
     // SAFETY: attributes came from GdipCreateImageAttributes.
     unsafe GdipDisposeImageAttributes(attributes.value);
 }

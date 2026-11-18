@@ -211,17 +211,20 @@ function shade(g, it, width, height) {
 }
 
 // 絵 (透明つきの PNG) を中心 x y・大きさ w h に置く。色 (白ならそのまま) を掛け、濃さ alpha で重ねる。
+// c > 0 ならシートの一部 (左上 a b・幅 c・高さ name の画素) だけを描く。dash が -1 なら近い画素で拡大する (ドット絵)。
 function image(g, it, s, images) {
   const source = images[it.text];
   if (!source) return;
   g.translate(it.x * s, it.y * s);
   if (it.rot) g.rotate(it.rot / 1000);
   g.globalAlpha = it.alpha / 1000;
-  g.imageSmoothingEnabled = true;
+  g.imageSmoothingEnabled = it.dash !== -1;
   g.imageSmoothingQuality = "high";
   const w = it.w * s;
   const h = it.h * s;
-  g.drawImage(tinted(source, it.color), -w / 2, -h / 2, w, h);
+  const picture = tinted(source, it.color);
+  if (it.c > 0) g.drawImage(picture, it.a, it.b, it.c, it.name, -w / 2, -h / 2, w, h);
+  else g.drawImage(picture, -w / 2, -h / 2, w, h);
 }
 
 // 色を掛けた絵 (色ごとに 1 度だけ作る)。色は透明を掛ける前の値に掛ける (縁が黒くにじまない)。
