@@ -427,11 +427,42 @@ def update_replays(game, headless):
         write_json(path, replay)
 
 
+TEXT_CODES = ("ja", "en", "zh-CN", "zh-TW", "ko", "de", "es", "fr", "pl", "pt-BR", "ru", "it", "tr", "uk", "th", "vi")
+
+
+def texts_ok(game):
+    """web/texts/<言語>.txt の名前が engine の言語コードで、行が「key=文」(# の行と空の行は飛ばす) になっているか。"""
+    ok = True
+    folder = game_dir(game) / "web" / "texts"
+    for path in sorted(folder.glob("*")) if folder.is_dir() else []:
+        if path.name.startswith("."):
+            continue
+        if path.suffix != ".txt" or path.stem not in TEXT_CODES:
+            print(f"assets: 文言のファイルの名前が言語コードでない: {path} (使えるのは {' '.join(TEXT_CODES)})")
+            ok = False
+            continue
+        keys = set()
+        for n, line in enumerate(path.read_text(encoding="utf-8").lstrip("\ufeff").splitlines(), 1):
+            if not line.strip() or line.startswith("#"):
+                continue
+            key, equal, _ = line.partition("=")
+            if not equal or not key:
+                print(f"assets: {path}:{n}: 「key=文」の形でない")
+                ok = False
+            elif key in keys:
+                print(f"assets: {path}:{n}: key {key} が 2 度ある")
+                ok = False
+            keys.add(key)
+    return ok
+
+
 def assets(game, headless):
     done = subprocess.run([headless, "assets"], capture_output=True, text=True)
     lines = [line for line in (done.stdout + done.stderr).splitlines() if line.strip()]
     for line in lines:
         print(line)
+    if not texts_ok(game):
+        return False
     if done.returncode == 0:
         print("assets: 素材は全部在る")
         return True

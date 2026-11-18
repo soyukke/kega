@@ -12,7 +12,7 @@
 import { DEFAULT_FONT, drawOverlay, fillText } from "./overlay.js";
 import * as sound from "./audio.js";
 import * as link from "./link.js";
-import { chooseLanguage, tableOf, textReceiver } from "./text.js";
+import { CODES, LANGUAGE, chooseLanguage, languagesOf, parseTexts, tableOf, textReceiver } from "./text.js";
 
 const M = 1 / 1000;
 const ASPECT = 1778; // 舞台は 16:9 (高さ 1000 とした幅)
@@ -20,7 +20,6 @@ const ASPECT = 1778; // 舞台は 16:9 (高さ 1000 とした幅)
 const EVENT = { key: 1, button: 2, pointerMove: 3, pointerDown: 4, pointerLeave: 5, load: 6, aspect: 8, feature: 10, keyUp: 11, look: 12, pointerUp: 13, wheel: 14, capture: 15, padDown: 16, padUp: 17, padAxis: 18, padConnect: 19, language: 20, fullscreen: 21 };
 const FEATURE = { share: 1, image: 2, capture: 4, mesh: 8, model: 16 };
 const NOTE = { save: 1001, share: 1002, image: 1003, capture: 1004, language: 1005, fullscreen: 1006 };
-const LANGUAGE = { ja: 1, en: 2 };
 const RECT = 1;
 const IMAGE_WIDTH = 1200;
 const IMAGE_HEIGHT = 675;
@@ -215,22 +214,47 @@ export async function start(config) {
   exports.meshes?.();
   if (!exports.look) throw new Error("wasm に look が無い: browser の binding で engine::emit_look を呼ぶ export look を足す (docs/changes.md)");
   exports.look();
-  let lang = chooseLanguage();
+  // 言語: 焼いた表 (日本語・英語) と texts/<言語>.txt (build が engine/texts.txt に一覧を書く) のある言語から選ぶ。
+  const listed = (await fetch(new URL("./texts.txt", import.meta.url))
+    .then((response) => (response.ok ? response.text() : ""))
+    .catch(() => "")).split("\n").filter(Boolean);
+  const available = languagesOf(texts.entries, listed);
+  const textFiles = {};
+  const loadTexts = async (code) => {
+    if (!listed.includes(code) || textFiles[code]) return;
+    const response = await fetch(new URL(`./texts/${code}.txt`, document.baseURI));
+    if (!response.ok) throw new Error(`素材が無い (読めない): texts/${code}.txt`);
+    textFiles[code] = parseTexts(await response.text());
+  };
+  let lang = chooseLanguage(available);
+  await Promise.all([loadTexts("en"), loadTexts(lang)]);
   document.documentElement.lang = lang;
-  let table = tableOf(texts.entries, lang);
+  let table = tableOf(texts.entries, lang, textFiles);
   if (!exports.font) throw new Error("wasm に font が無い: browser の binding で engine::emit_font を呼ぶ export font を足す (docs/changes.md)");
   exports.font();
-  const font = gameFont ? { family: `'${gameFont.family}'`, weight: DEFAULT_FONT.weight } : DEFAULT_FONT;
-  if (gameFont) {
-    // 1 つの書体の file を太さの全部に当てる (太さを合成させない)。読めなければ止める (既定の書体へ黙って落とさない)。
-    const face = new FontFace(gameFont.family, `url(${new URL(`./fonts/${gameFont.file}`, document.baseURI)})`, { weight: "1 1000" });
-    await face.load();
-    document.fonts.add(face);
-    // web font は使う字の分だけ読まれるので、文言の表の字を全部先に読む (録画の途中で書体が変わらないように)。
+  // 言語ごとの書体 (browser の binding の language_fonts が emit_language_fonts で渡す)。無い言語はゲームの書体。
+  exports.language_fonts?.();
+  const fontOf = (code) => {
+    const chosen = texts.fonts[code] ?? gameFont;
+    return chosen ? { family: `'${chosen.family}'`, weight: DEFAULT_FONT.weight, face: chosen } : DEFAULT_FONT;
+  };
+  const faces = new Map();
+  // 1 つの書体の file を太さの全部に当てる (太さを合成させない)。読めなければ止める (既定の書体へ黙って落とさない)。
+  // web font は使う字の分だけ読まれるので、その言語の表の字を全部先に読む (録画の途中で書体が変わらないように)。
+  const loadFont = async (code, byId) => {
+    const chosen = fontOf(code);
+    if (!chosen.face) return chosen;
+    if (!faces.has(chosen.face.file)) {
+      const face = new FontFace(chosen.face.family, `url(${new URL(`./fonts/${chosen.face.file}`, document.baseURI)})`, { weight: "1 1000" });
+      faces.set(chosen.face.file, face.load().then(() => document.fonts.add(face)));
+    }
+    await faces.get(chosen.face.file);
     const chars = new Set("0123456789/ ");
-    for (const e of texts.entries) for (const ch of e.ja + e.en) chars.add(ch);
-    await document.fonts.load(`${font.weight} 32px ${font.family}`, [...chars].join(""));
-  }
+    for (const text of byId) for (const ch of text ?? "") chars.add(ch);
+    await document.fonts.load(`${chosen.weight} 32px ${chosen.family}`, [...chars].join(""));
+    return chosen;
+  };
+  let font = await loadFont(lang, table.byId);
   // 画面に重ねる絵 (kizu の Assets の images と同じ一覧を browser の binding の images が渡す)。始める前に全部読み、読めなければ止める。
   // 言語ごとの絵 (images/<lang>/<名前>) があればそれを使う。どれがあるかは build が engine/images.txt に書く。
   exports.images?.();
@@ -241,7 +265,7 @@ export async function start(config) {
           .catch(() => "")).split("\n"),
       )
     : new Set();
-  // 言語を替えた時にすぐ描けるよう、両方の言語の画像を始める前に読む (言語ごとの画像が無い物は同じ画像を使う)。
+  // 言語ごとの画像が無い物は同じ画像を使う。今の言語の分を始める前に読み、ほかの言語の分は替える時に読む。
   const loaded = new Map();
   const loadImage = (file) => {
     if (!loaded.has(file)) {
@@ -260,8 +284,7 @@ export async function start(config) {
     return loaded.get(file);
   };
   const imagesOf = (language) => Promise.all(names.images.map((name) => (name ? loadImage(localized.has(`${language}/${name}`) ? `${language}/${name}` : name) : null)));
-  const imagesBy = { ja: await imagesOf("ja"), en: await imagesOf("en") };
-  let images = imagesBy[lang];
+  let images = await imagesOf(lang);
   const overlayStyle = () => ({ font, grid: grid > 0 ? layer.height / grid : 0, images });
   const app = exports.app_new(0);
   const send = (kind, a = 0, b = 0, c = 0) => exports.app_event(app, kind, a, b, c);
@@ -288,15 +311,25 @@ export async function start(config) {
   // 全画面: ブラウザの全画面にする (ブラウザが操作の中でしか許さない時は、何も起きない)。変わったら送る。
   send(EVENT.fullscreen, document.fullscreenElement ? 1 : 0);
   document.addEventListener("fullscreenchange", () => send(EVENT.fullscreen, document.fullscreenElement ? 1 : 0));
+  // 言語を替える (表・書体・画像を読み終えてから替え、event_language を送る)。表の無い言語なら OS の言語に戻す。
+  let switching = Promise.resolve();
   function useLanguage(value) {
-    const next = value === LANGUAGE.ja ? "ja" : value === LANGUAGE.en ? "en" : chooseLanguage();
-    if (next !== lang) {
-      lang = next;
-      document.documentElement.lang = lang;
-      table = tableOf(texts.entries, lang);
-      images = imagesBy[lang];
-    }
-    send(EVENT.language, LANGUAGE[lang]);
+    const wanted = CODES[value] ?? "";
+    const next = available.has(wanted) ? wanted : chooseLanguage(available);
+    switching = switching.then(async () => {
+      if (next !== lang) {
+        await Promise.all([loadTexts(next), loadTexts("en")]);
+        const nextTable = tableOf(texts.entries, next, textFiles);
+        const nextFont = await loadFont(next, nextTable.byId);
+        const nextImages = await imagesOf(next);
+        lang = next;
+        document.documentElement.lang = lang;
+        table = nextTable;
+        font = nextFont;
+        images = nextImages;
+      }
+      send(EVENT.language, LANGUAGE[lang]);
+    });
   }
 
   let recording = false;

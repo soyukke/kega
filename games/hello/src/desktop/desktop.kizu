@@ -3,25 +3,16 @@ import hello::game;
 import std;
 import std::math;
 
-fn text_ja(id: i64) -> []u8 {
-    return game::text_entry(id).ja;
+fn words() -> engine::Words {
+    let texts = game::texts();
+    return engine::system_words(&texts);
 }
 
-fn text_en(id: i64) -> []u8 {
-    return game::text_entry(id).en;
-}
-
-fn texts() -> fn(i64) -> []u8 {
-    var japanese = false;
-    comptime if std::target::is_windows() {
-        japanese = engine::win_japanese();
-    } else {
-        japanese = engine::mac_japanese();
+fn title() -> []u8 {
+    if engine::system_language() == engine::language_ja() {
+        return game::text_ja(game::text_title());
     }
-    if japanese {
-        return text_ja;
-    }
-    return text_en;
+    return game::text_en(game::text_title());
 }
 
 pub fn bundled() -> bool {
@@ -43,14 +34,14 @@ pub fn run() -> void {
 }
 
 fn run_win() -> void {
-    let pick = texts();
-    var win = engine::open_win(pick(game::text_title()), pick);
+    var win = engine::open_win(title(), game::text_en);
     let assets = assets();
     engine::win_use_assets(&var win, &assets);
     let look = game::look();
     engine::win_use_look(&var win, &look);
     engine::win_use_save(&var win, "hello");
-    engine::win_use_languages(&var win, text_ja, text_en);
+    let texts = game::texts();
+    engine::win_use_texts(&var win, &texts);
     var app = game::new_app(false);
     game::app_event(&var app, engine::event_aspect(), engine::win_aspect(), 0, 0);
     while engine::win_running(&win) {
@@ -64,14 +55,14 @@ fn run_win() -> void {
 }
 
 fn run_mac() -> void {
-    let pick = texts();
-    var mac = engine::open_mac(pick(game::text_title()), pick);
+    var mac = engine::open_mac(title(), game::text_en);
     let assets = assets();
     engine::mac_use_assets(&var mac, &assets);
     let look = game::look();
     engine::mac_use_look(&var mac, &look);
     engine::mac_use_save(&var mac, "hello");
-    engine::mac_use_languages(&var mac, text_ja, text_en);
+    let texts = game::texts();
+    engine::mac_use_texts(&var mac, &texts);
     var app = game::new_app(false);
     game::app_event(&var app, engine::event_aspect(), engine::mac_aspect(), 0, 0);
     while engine::mac_running(&mac) {
@@ -108,7 +99,9 @@ pub fn layout(log: []u8, shown: i64, aspect: i64) -> void {
     game::app_event(&var app, engine::event_aspect(), aspect, 0, 0);
     game::app_still(&var app, 0, log, shown);
     game::app_frame(&var app, 0);
-    engine::layout_report(&app.frame.overlay, cast<f64>(aspect), texts());
+    var texts = words();
+    engine::layout_report_words(&app.frame.overlay, cast<f64>(aspect), &texts);
+    engine::close_words(&var texts);
 }
 
 pub fn card(path: []u8) -> bool {
@@ -132,12 +125,14 @@ pub fn shot(path: []u8, log: []u8, shown: i64) -> bool {
     game::app_frame(&var app, 0);
     let look = game::look();
     let assets = assets();
+    var texts = words();
     var done = false;
     comptime if std::target::is_windows() {
-        done = engine::win_shot(&app.frame, texts(), &assets, &look, 1280, 720, path);
+        done = engine::win_shot_words(&app.frame, &texts, &assets, &look, 1280, 720, path);
     } else {
-        done = engine::mac_shot(&app.frame, texts(), &assets, &look, 1280, 720, path);
+        done = engine::mac_shot_words(&app.frame, &texts, &assets, &look, 1280, 720, path);
     }
+    engine::close_words(&var texts);
     return done;
 }
 
@@ -147,6 +142,7 @@ pub fn clip(out: []u8, log: []u8, first: i64, last: i64, every: i64, width: i64,
     var app = game::new_app(false);
     game::app_event(&var app, engine::event_aspect(), engine::stage_aspect(), 0, 0);
     var done = true;
+    var texts = words();
     comptime if std::target::is_windows() {
         var shots = engine::win_shots_open(&assets, &look, width, height);
         var shown = first;
@@ -156,7 +152,7 @@ pub fn clip(out: []u8, log: []u8, first: i64, last: i64, every: i64, width: i64,
             game::app_frame(&var app, 0);
             var name = engine::shots_name(out, n) catch return false;
             let path = name.as_bytes();
-            done = engine::win_shots_frame(&var shots, &app.frame, texts(), path);
+            done = engine::win_shots_frame_words(&var shots, &app.frame, &texts, path);
             name.deinit(std::mem::page_allocator());
             shown = shown + math::max<i64>(every, 1);
             n = n + 1;
@@ -171,13 +167,14 @@ pub fn clip(out: []u8, log: []u8, first: i64, last: i64, every: i64, width: i64,
             game::app_frame(&var app, 0);
             var name = engine::shots_name(out, n) catch return false;
             let path = name.as_bytes();
-            done = engine::mac_shots_frame(&var shots, &app.frame, texts(), path);
+            done = engine::mac_shots_frame_words(&var shots, &app.frame, &texts, path);
             name.deinit(std::mem::page_allocator());
             shown = shown + math::max<i64>(every, 1);
             n = n + 1;
         }
         done = engine::mac_shots_close(&var shots) and done;
     }
+    engine::close_words(&var texts);
     return done;
 }
 
@@ -195,7 +192,7 @@ pub fn saves(dir: []u8, slot: i64, value: i64) -> bool {
 }
 
 pub fn play(session: []u8, first: i64) -> !bool {
-    let pick = texts();
+    var texts = words();
     var play = try engine::play_begin(session, first);
     defer play.deinit();
     if play.failed {
@@ -224,7 +221,7 @@ pub fn play(session: []u8, first: i64) -> !bool {
         } else if step.kind == engine::play_event() {
             game::app_event(&var app, step.a, step.b, step.c, step.d);
         } else {
-            try engine::play_show(&play, &step, &app.frame, pick, frames, &var heard, game::sound_name);
+            try engine::play_show_words(&play, &step, &app.frame, &texts, frames, &var heard, game::sound_name);
         }
     }
     return true;

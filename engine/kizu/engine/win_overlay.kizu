@@ -147,7 +147,12 @@ pub struct WinCanvas {
     shade: WinShade,
     images: [512]usize,
     streams: [512]usize,
-    japanese: bool,
+    language: i64,
+    base_family: usize,
+    base_ascent: f64,
+    base_cap: f64,
+    base_style: i32,
+    base_embolden: f64,
 }
 
 struct WinShade {
@@ -196,13 +201,47 @@ pub fn new_win_canvas() -> WinCanvas {
     if em.value % 65536 > 0 {
         share = cast<f64>(ascent.value % 65536) / cast<f64>(em.value % 65536);
     }
-    return WinCanvas { pixels: 0, width: 0, height: 0, bitmap: 0, graphics: 0, family: family.value, format: format.value, ascent: share, cap: win_cap(family.value, win_bold(), format.value, share), style: win_bold(), embolden: 0.06, shade: WinShade { pixels: 0, bitmap: 0, graphics: 0, width: 0, height: 0, alpha: -1 }, images: [512]usize{}, streams: [512]usize{}, japanese: win_japanese() };
+    return WinCanvas { pixels: 0, width: 0, height: 0, bitmap: 0, graphics: 0, family: family.value, format: format.value, ascent: share, cap: win_cap(family.value, win_bold(), format.value, share), style: win_bold(), embolden: 0.06, shade: WinShade { pixels: 0, bitmap: 0, graphics: 0, width: 0, height: 0, alpha: -1 }, images: [512]usize{}, streams: [512]usize{}, language: win_first_language(), base_family: family.value, base_ascent: share, base_cap: 0.0, base_style: win_bold(), base_embolden: 0.06 };
+}
+
+fn win_first_language() -> i64 {
+    if win_japanese() {
+        return language_ja();
+    }
+    return language_en();
 }
 
 pub fn win_canvas_font(canvas: &var WinCanvas, font: &GameFont) -> void {
+    if canvas.base_cap == 0.0 {
+        canvas.base_cap = canvas.cap;
+    }
     if mem::len(font.file) == 0 {
         return;
     }
+    win_load_face(canvas, font);
+    canvas.base_family = canvas.family;
+    canvas.base_ascent = canvas.ascent;
+    canvas.base_cap = canvas.cap;
+    canvas.base_style = canvas.style;
+    canvas.base_embolden = canvas.embolden;
+}
+
+pub fn win_canvas_language_font(canvas: &var WinCanvas, font: &GameFont) -> void {
+    if canvas.base_cap == 0.0 {
+        canvas.base_cap = canvas.cap;
+    }
+    if mem::len(font.file) > 0 {
+        win_load_face(canvas, font);
+        return;
+    }
+    canvas.family = canvas.base_family;
+    canvas.ascent = canvas.base_ascent;
+    canvas.cap = canvas.base_cap;
+    canvas.style = canvas.base_style;
+    canvas.embolden = canvas.base_embolden;
+}
+
+fn win_load_face(canvas: &var WinCanvas, font: &GameFont) -> void {
     var collection = WinOut { value: 0 };
     // SAFETY: collection receives the new object; it stays alive as long as the family is used.
     unsafe GdipNewPrivateFontCollection(&var collection);
@@ -252,17 +291,17 @@ pub fn win_canvas_images(canvas: &var WinCanvas, assets: &Assets) -> void {
         if mem::len(name) == 0 or canvas.images[id] != 0 {
             continue;
         }
-        let picture = win_image(name, canvas.japanese);
+        let picture = win_image(name, canvas.language);
         canvas.images[id] = picture.bitmap;
         canvas.streams[id] = picture.stream;
     }
 }
 
-pub fn win_canvas_language(canvas: &var WinCanvas, assets: &Assets, japanese: bool) -> void {
-    if canvas.japanese == japanese {
+pub fn win_canvas_language(canvas: &var WinCanvas, assets: &Assets, language: i64) -> void {
+    if canvas.language == language {
         return;
     }
-    canvas.japanese = japanese;
+    canvas.language = language;
     for 0..max_images() |id| {
         let picture = WinPicture { bitmap: canvas.images[id], stream: canvas.streams[id] };
         win_drop_picture(&picture);
@@ -433,7 +472,7 @@ pub fn win_address_f32(view: []f32) -> usize {
     return unsafe int_from_ptr<usize>(ptr_of(view));
 }
 
-pub fn win_paint_overlay(canvas: &var WinCanvas, overlay: &Overlay, texts: fn(i64) -> []u8) -> void {
+pub fn win_paint_overlay(canvas: &var WinCanvas, overlay: &Overlay, texts: &Words) -> void {
     let g = canvas.graphics;
     let s = cast<f64>(canvas.height) / 1000.0;
     for 0..overlay.count |i| {
@@ -739,7 +778,7 @@ fn win_text_width(canvas: &WinCanvas, chars: usize, length: i32, size: f64) -> f
     return cast<f64>(bounds[2]);
 }
 
-fn win_draw_text(canvas: &WinCanvas, it: &Overlay, i: i64, s: f64, texts: fn(i64) -> []u8) -> void {
+fn win_draw_text(canvas: &WinCanvas, it: &Overlay, i: i64, s: f64, texts: &Words) -> void {
     let g = canvas.graphics;
     var buffer = [2048]u8{};
     let length = fill_text(it, i, texts, &var buffer);
