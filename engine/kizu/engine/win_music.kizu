@@ -1,0 +1,454 @@
+import std;
+import std::math;
+import std::mem;
+
+@link_library("mfplat")
+extern "c" fn MFStartup(version: u32, flags: u32) -> i32
+@link_library("mfplat")
+extern "c" fn MFCreateMediaType(out: &var WinOut) -> i32
+@link_library("mfplat")
+extern "c" fn MFCreateMFByteStreamOnStream(stream: usize, out: &var WinOut) -> i32
+@link_library("mfplat")
+extern "c" fn MFCreateWaveFormatExFromMFMediaType(kind: usize, format: &var WinOut, size: &var WinOut, flags: u32) -> i32
+@link_library("mfreadwrite")
+extern "c" fn MFCreateSourceReaderFromByteStream(stream: usize, attributes: usize, out: &var WinOut) -> i32
+@link_library("ole32")
+extern "c" fn CoTaskMemFree(p: usize) -> void
+pub struct WinMusic {
+    songs: fn(i64) -> []u8,
+    song_count: i64,
+    bar: f64,
+    song: i64,
+    wanted: i64,
+    voices: [8]usize,
+    rate_of: [8]f64,
+    old: [8]usize,
+    old_from: f64,
+    old_until: f64,
+    switch_at: f64,
+    pcm: [128]usize,
+    bytes: [128]i64,
+    format: [128]usize,
+    tried: [128]bool,
+    rate: f64,
+    started: bool,
+}
+fn win_no_song(id: i64) -> []u8 {
+    return "";
+}
+
+pub fn new_win_music() -> WinMusic {
+    return WinMusic { songs: win_no_song, song_count: 0, bar: 2.0, song: -1, wanted: -1, voices: [8]usize{}, rate_of: [8]f64{}, old: [8]usize{}, old_from: 0.0, old_until: 0.0, switch_at: 0.0, pcm: [128]usize{}, bytes: [128]i64{}, format: [128]usize{}, tried: [128]bool{}, rate: 1.0, started: false };
+}
+
+pub fn win_music_songs(music: &var WinMusic, songs: fn(i64) -> []u8, count: i64) -> void {
+    music.songs = songs;
+    music.song_count = math::min<i64>(count, 16);
+    let manifest = win_asset("audio", "manifest.json", "");
+    if manifest.data != 0 {
+        // SAFETY: manifest holds size bytes until win_free.
+        let at = unsafe ptr_from_int<ptr<const u8>>(manifest.data);
+        // SAFETY: as above.
+        let bytes = unsafe view_from_ptr(at, manifest.size);
+        music.bar = manifest_bar(bytes);
+        win_free(&manifest);
+    }
+}
+
+fn win_guid(a: u32, b: u32, c: u32, d: u32) -> [4]u32 {
+    return [4]u32{ a, b, c, d };
+}
+
+fn win_get_u32(object: usize, key: [4]u32, fallback: i64) -> i64 {
+    var out = WinOut { value: 0 };
+    let key_view = key.as_slice();
+    // SAFETY: GetUINT32 takes a key and the result's address (the low 32 bits are written).
+    let get = unsafe cast<extern "c" fn(usize, usize, &var WinOut) -> i32>(win_method(object, 7));
+    // SAFETY: as above.
+    if unsafe get(object, win_address_u32(key_view), &var out) < 0 {
+        return fallback;
+    }
+    return cast<i64>(out.value % 4294967296);
+}
+
+fn win_set_u32(object: usize, key: [4]u32, value: i64) -> i32 {
+    let key_view = key.as_slice();
+    return win_call2(object, 21, win_address_u32(key_view), cast<usize>(value));
+}
+
+fn win_set_guid(object: usize, key: [4]u32, value: [4]u32) -> i32 {
+    let key_view = key.as_slice();
+    let value_view = value.as_slice();
+    return win_call2(object, 24, win_address_u32(key_view), win_address_u32(value_view));
+}
+
+fn win_copy_out(source: usize, size: i64) -> usize {
+    if source == 0 or size <= 0 {
+        return 0;
+    }
+    // SAFETY: plain call; returns zeroed memory or 0 (kept for the rest of the process).
+    let data = unsafe VirtualAlloc(0, cast<usize>(size), 12288, 4);
+    if data == 0 {
+        return 0;
+    }
+    // SAFETY: source holds size bytes for this call and data has room for them.
+    let from_at = unsafe ptr_from_int<ptr<const u8>>(source);
+    // SAFETY: as above.
+    let from = unsafe view_from_ptr(from_at, size);
+    // SAFETY: as above.
+    let to_at = unsafe ptr_from_int<ptr<u8>>(data);
+    // SAFETY: as above.
+    let to = unsafe mut_view_from_ptr(to_at, size);
+    for 0..size |k| {
+        to[k] = from[k];
+    }
+    return data;
+}
+
+fn win_decode_wav(music: &var WinMusic, slot: i64, data: usize, size: i64) -> bool {
+    // SAFETY: data holds size bytes for this call.
+    let at = unsafe ptr_from_int<ptr<const u8>>(data);
+    // SAFETY: as above.
+    let bytes = unsafe view_from_ptr(at, size);
+    if size < 44 or !mem::equal_bytes(bytes[0..4], "RIFF") or !mem::equal_bytes(bytes[8..12], "WAVE") {
+        return false;
+    }
+    var format = 0;
+    var samples = 0;
+    var length = 0;
+    var k = 12;
+    while k + 8 <= size {
+        let chunk = win_u32_at(bytes, k + 4);
+        if mem::equal_bytes(bytes[k..k + 4], "fmt ") {
+            format = k + 8;
+        } else if mem::equal_bytes(bytes[k..k + 4], "data") {
+            samples = k + 8;
+            length = math::min<i64>(chunk, size - samples);
+        }
+        k = k + 8 + chunk + chunk % 2;
+    }
+    if format == 0 or samples == 0 or bytes[format] != 1 or bytes[format + 1] != 0 {
+        return false;
+    }
+    music.format[slot] = win_copy_out(data + cast<usize>(format), 18);
+    music.pcm[slot] = win_copy_out(data + cast<usize>(samples), length);
+    music.bytes[slot] = length;
+    return music.pcm[slot] != 0 and music.format[slot] != 0;
+}
+
+fn win_decode_media(music: &var WinMusic, slot: i64, data: usize, size: i64) -> bool {
+    // SAFETY: plain call; a second call on the thread only returns S_FALSE (the decoder is a COM object).
+    unsafe CoInitializeEx(0, 0);
+    // SAFETY: plain call (MF_VERSION, MFSTARTUP_FULL); a second call only counts up.
+    unsafe MFStartup(131184, 0);
+    // SAFETY: the stream copies the bytes.
+    let stream = unsafe SHCreateMemStream(data, cast<u32>(size));
+    if stream == 0 {
+        return false;
+    }
+    var bytestream = WinOut { value: 0 };
+    // SAFETY: stream is a valid IStream; the result is released below.
+    unsafe MFCreateMFByteStreamOnStream(stream, &var bytestream);
+    var reader = WinOut { value: 0 };
+    if bytestream.value != 0 {
+        // SAFETY: bytestream is a valid IMFByteStream; the result is released below.
+        unsafe MFCreateSourceReaderFromByteStream(bytestream.value, 0, &var reader);
+    }
+    var done = false;
+    if reader.value != 0 {
+        done = win_read_pcm(music, slot, reader.value);
+        win_release(reader.value);
+    }
+    if bytestream.value != 0 {
+        win_release(bytestream.value);
+    }
+    win_release(stream);
+    return done;
+}
+
+fn win_read_pcm(music: &var WinMusic, slot: i64, reader: usize) -> bool {
+    var kind = WinOut { value: 0 };
+    // SAFETY: kind receives a new media type, released below.
+    unsafe MFCreateMediaType(&var kind);
+    if kind.value == 0 {
+        return false;
+    }
+    let first_audio: usize = 4294967293;
+    var native = WinOut { value: 0 };
+    // SAFETY: GetNativeMediaType takes a stream index, a type index and the result's address.
+    let get_native = unsafe cast<extern "c" fn(usize, usize, usize, &var WinOut) -> i32>(win_method(reader, 5));
+    // SAFETY: as above.
+    unsafe get_native(reader, first_audio, 0, &var native);
+    var channels = 2;
+    var rate = 44100;
+    if native.value != 0 {
+        channels = win_get_u32(native.value, win_guid(937724917, 1281057886, 2846744201, 1785306082), 2);
+        rate = win_get_u32(native.value, win_guid(1605298919, 1278280336, 885361310, 3130887670), 44100);
+        win_release(native.value);
+    }
+    let major = win_guid(1223401870, 1183316169, 1946816959, 2406152649);
+    let audio = win_guid(1935963489, 1048576, 2852126848, 1905997824);
+    let subtype = win_guid(4158868634, 1192510184, 701189047, 3845467351);
+    let pcm = win_guid(1, 1048576, 2852126848, 1905997824);
+    win_set_guid(kind.value, major, audio);
+    win_set_guid(kind.value, subtype, pcm);
+    win_set_u32(kind.value, win_guid(937724917, 1281057886, 2846744201, 1785306082), channels);
+    win_set_u32(kind.value, win_guid(1605298919, 1278280336, 885361310, 3130887670), rate);
+    win_set_u32(kind.value, win_guid(4074681727, 1197752570, 1340945322, 1777737517), 16);
+    win_set_u32(kind.value, win_guid(841867824, 1136500459, 1107262123, 492065058), channels * 2);
+    win_set_u32(kind.value, win_guid(447444424, 1159516143, 61642155, 823627339), rate * channels * 2);
+    let chosen = win_call3(reader, 7, first_audio, 0, kind.value);
+    win_release(kind.value);
+    if chosen < 0 {
+        print("win: mp3 を PCM にできない");
+        return false;
+    }
+    var current = WinOut { value: 0 };
+    // SAFETY: GetCurrentMediaType takes a stream index and the result's address.
+    let get_type = unsafe cast<extern "c" fn(usize, usize, &var WinOut) -> i32>(win_method(reader, 6));
+    // SAFETY: as above.
+    unsafe get_type(reader, first_audio, &var current);
+    if current.value == 0 {
+        return false;
+    }
+    var wave = WinOut { value: 0 };
+    var wave_size = WinOut { value: 0 };
+    // SAFETY: current is a valid media type; wave is freed with CoTaskMemFree below.
+    unsafe MFCreateWaveFormatExFromMFMediaType(current.value, &var wave, &var wave_size, 0);
+    win_release(current.value);
+    if wave.value == 0 {
+        return false;
+    }
+    music.format[slot] = win_copy_out(wave.value, 18);
+    // SAFETY: wave came from MFCreateWaveFormatExFromMFMediaType.
+    unsafe CoTaskMemFree(wave.value);
+    let allocator = mem::page_allocator();
+    var all = std::string::new(allocator);
+    defer all.deinit(allocator);
+    // SAFETY: ReadSample takes 2 UINT32 and 4 output addresses.
+    let read = unsafe cast<extern "c" fn(usize, usize, usize, &var WinOut, &var WinOut, &var WinOut, &var WinOut) -> i32>(win_method(reader, 9));
+    var rounds = 0;
+    while rounds < 1000000 {
+        rounds = rounds + 1;
+        var actual = WinOut { value: 0 };
+        var flags = WinOut { value: 0 };
+        var stamp = WinOut { value: 0 };
+        var sample = WinOut { value: 0 };
+        // SAFETY: as above.
+        if unsafe read(reader, first_audio, 0, &var actual, &var flags, &var stamp, &var sample) < 0 {
+            break;
+        }
+        if sample.value != 0 {
+            var buffer = WinOut { value: 0 };
+            // SAFETY: ConvertToContiguousBuffer takes the result's address.
+            let contiguous = unsafe cast<extern "c" fn(usize, &var WinOut) -> i32>(win_method(sample.value, 41));
+            // SAFETY: as above.
+            unsafe contiguous(sample.value, &var buffer);
+            if buffer.value != 0 {
+                var bytes_at = WinOut { value: 0 };
+                var length = WinOut { value: 0 };
+                // SAFETY: Lock takes 3 output addresses (the max length may be null).
+                let lock = unsafe cast<extern "c" fn(usize, &var WinOut, usize, &var WinOut) -> i32>(win_method(buffer.value, 3));
+                // SAFETY: as above.
+                unsafe lock(buffer.value, &var bytes_at, 0, &var length);
+                let count = cast<i64>(length.value % 4294967296);
+                if bytes_at.value != 0 and count > 0 {
+                    // SAFETY: the locked buffer holds count bytes until Unlock.
+                    let p = unsafe ptr_from_int<ptr<const u8>>(bytes_at.value);
+                    // SAFETY: as above.
+                    let chunk = unsafe view_from_ptr(p, count);
+                    if all.append_bytes(allocator, chunk) {} else |err| {
+                        match err {
+                            OutOfMemory => {
+                                rounds = 1000000;
+                            },
+                        }
+                    }
+                }
+                win_call0(buffer.value, 4);
+                win_release(buffer.value);
+            }
+            win_release(sample.value);
+        }
+        if (flags.value % 4) >= 2 {
+            break;
+        }
+    }
+    let bytes = all.as_bytes();
+    let count = mem::len(bytes);
+    if count == 0 {
+        return false;
+    }
+    music.pcm[slot] = win_copy_out(win_address_u8(bytes), count);
+    music.bytes[slot] = count;
+    return music.pcm[slot] != 0 and music.format[slot] != 0;
+}
+
+fn win_layer_pcm(music: &var WinMusic, song: i64, layer: i64) -> bool {
+    let slot = song * 8 + layer;
+    if music.tried[slot] {
+        return music.pcm[slot] != 0;
+    }
+    music.tried[slot] = true;
+    let songs = music.songs;
+    let allocator = mem::page_allocator();
+    for 0..2 |pass| {
+        var name = layer_file(songs(song), layer, pass == 0) catch return false;
+        let bytes = name.as_bytes();
+        var loaded = win_asset("audio", bytes, ".wav");
+        var wav = true;
+        if loaded.data == 0 {
+            loaded = win_asset("audio", bytes, ".mp3");
+            wav = false;
+        }
+        name.deinit(allocator);
+        if loaded.data != 0 {
+            var done = false;
+            if wav {
+                done = win_decode_wav(music, slot, loaded.data, loaded.size);
+            } else {
+                done = win_decode_media(music, slot, loaded.data, loaded.size);
+            }
+            win_free(&loaded);
+            return done;
+        }
+        if layer != 1 {
+            return false;
+        }
+    }
+    return false;
+}
+
+fn win_voice_play(engine: usize, music: &WinMusic, slot: i64) -> usize {
+    var voice = WinOut { value: 0 };
+    // SAFETY: the method takes the result's address, a WAVEFORMATEX, a UINT32, a float and 3 pointers.
+    let make = unsafe cast<extern "c" fn(usize, &var WinOut, usize, usize, f32, usize, usize, usize) -> i32>(win_method(engine, 5));
+    // SAFETY: as above.
+    unsafe make(engine, &var voice, music.format[slot], 0, cast<f32>(2.0), 0, 0, 0);
+    if voice.value == 0 {
+        return 0;
+    }
+    var buffer = [12]u32{};
+    buffer[1] = cast<u32>(music.bytes[slot]);
+    buffer[2] = cast<u32>(music.pcm[slot] % 4294967296);
+    buffer[3] = cast<u32>(music.pcm[slot] / 4294967296);
+    buffer[8] = 255;
+    let buffer_view = buffer.as_slice();
+    win_call2(voice.value, 21, win_address_u32(buffer_view), 0);
+    win_voice_volume(voice.value, 0.0);
+    return voice.value;
+}
+
+fn win_voice_volume(voice: usize, volume: f64) -> void {
+    // SAFETY: SetVolume takes a float and a UINT32.
+    let set = unsafe cast<extern "c" fn(usize, f32, usize) -> i32>(win_method(voice, 12));
+    // SAFETY: as above.
+    unsafe set(voice, cast<f32>(volume), 0);
+}
+
+fn win_voice_rate(voice: usize, rate: f64) -> void {
+    // SAFETY: SetFrequencyRatio takes a float and a UINT32.
+    let set = unsafe cast<extern "c" fn(usize, f32, usize) -> i32>(win_method(voice, 26));
+    // SAFETY: as above.
+    unsafe set(voice, cast<f32>(rate), 0);
+}
+
+fn win_voice_seconds(voice: usize, music: &WinMusic, slot: i64) -> f64 {
+    var state = [3]usize{};
+    let view = state.as_mut_slice();
+    win_call2(voice, 25, win_mut_address_words(view), 0);
+    // SAFETY: format holds a WAVEFORMATEX (nSamplesPerSec at byte 4).
+    let at = unsafe ptr_from_int<ptr<const u8>>(music.format[slot]);
+    // SAFETY: as above.
+    let format = unsafe view_from_ptr(at, 18);
+    let rate = win_u32_at(format, 4);
+    if rate <= 0 {
+        return 0.0;
+    }
+    return cast<f64>(state[2]) / cast<f64>(rate);
+}
+
+fn win_drop_voices(voices: &var [8]usize) -> void {
+    for 0..8 |k| {
+        if voices[k] != 0 {
+            win_call0(voices[k], 18);
+            voices[k] = 0;
+        }
+    }
+}
+
+pub fn win_music_frame(engine: usize, music: &var WinMusic, sound: &Sound) -> void {
+    if engine == 0 or music.song_count == 0 {
+        return;
+    }
+    if sound.cut {
+        win_drop_voices(&var music.voices);
+        music.song = -1;
+    }
+    var wanted = sound.song;
+    if wanted >= music.song_count {
+        wanted = -1;
+    }
+    let rate = math::max<f64>(cast<f64>(sound.rate) / 1000.0, 0.5);
+    let now = win_now();
+    if wanted != music.song {
+        var ready = music.song < 0 or sound.song_now or music.voices[0] == 0;
+        if !ready {
+            let slot = music.song * 8;
+            let played = win_voice_seconds(music.voices[0], music, slot);
+            if music.wanted != wanted {
+                music.wanted = wanted;
+                music.switch_at = math::ceil<f64>((played + 0.02) / music.bar) * music.bar;
+            }
+            ready = played >= music.switch_at;
+        }
+        if ready {
+            win_drop_voices(&var music.old);
+            music.old = music.voices;
+            music.old_from = now;
+            music.old_until = now + music.bar / 8.0 / rate;
+            var fresh = [8]usize{};
+            if wanted >= 0 {
+                for 0..8 |k| {
+                    if win_layer_pcm(music, wanted, k) {
+                        fresh[k] = win_voice_play(engine, music, wanted * 8 + k);
+                        win_voice_rate(fresh[k], rate);
+                    }
+                }
+                for 0..8 |k| {
+                    if fresh[k] != 0 {
+                        win_call2(fresh[k], 19, 0, 1);
+                    }
+                }
+                win_call1(engine, 10, 1);
+            }
+            music.voices = fresh;
+            music.song = wanted;
+            music.wanted = -2;
+            music.rate = rate;
+        }
+    }
+    var master = cast<f64>(sound.music_gain) / 1000.0 * 0.495;
+    if sound.muted {
+        master = 0.0;
+    }
+    for 0..8 |k| {
+        if music.voices[k] != 0 {
+            win_voice_volume(music.voices[k], master * cast<f64>(layer_volume(sound, k)) / 1000.0);
+            if rate != music.rate {
+                win_voice_rate(music.voices[k], rate);
+            }
+        }
+    }
+    music.rate = rate;
+    if now >= music.old_until {
+        win_drop_voices(&var music.old);
+    } else {
+        let left = (music.old_until - now) / math::max<f64>(music.old_until - music.old_from, 0.001);
+        for 0..8 |k| {
+            if music.old[k] != 0 {
+                win_voice_volume(music.old[k], master * left * cast<f64>(layer_volume(sound, k)) / 1000.0);
+            }
+        }
+    }
+}

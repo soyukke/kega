@@ -1,3 +1,4 @@
+import std;
 import std::math;
 import std::mem;
 
@@ -5,10 +6,11 @@ pub struct MacAudio {
     players: [256]usize,
     next: [64]i64,
     count: i64,
+    music: MacMusic,
 }
 
 pub fn new_mac_audio() -> MacAudio {
-    return MacAudio { players: [256]usize{}, next: [64]i64{}, count: 0 };
+    return MacAudio { players: [256]usize{}, next: [64]i64{}, count: 0, music: new_mac_music() };
 }
 
 fn copies() -> i64 {
@@ -58,5 +60,221 @@ fn play_sounds(o: &Objc, audio: &var MacAudio, sound: &Sound) -> void {
         }
         send_f32(o, player, c"setVolume:", cast<f64>(sound.gain[k]) / 1000.0);
         send0(o, player, c"play");
+    }
+}
+
+pub struct MacMusic {
+    songs: fn(i64) -> []u8,
+    song_count: i64,
+    bar: f64,
+    song: i64,
+    players: [8]usize,
+    old: [8]usize,
+    old_from: f64,
+    old_until: f64,
+    started: f64,
+    rate: f64,
+    clock: usize,
+    ready: bool,
+}
+
+fn no_song(id: i64) -> []u8 {
+    return "";
+}
+
+pub fn new_mac_music() -> MacMusic {
+    return MacMusic { songs: no_song, song_count: 0, bar: 2.0, song: -1, players: [8]usize{}, old: [8]usize{}, old_from: 0.0, old_until: 0.0, started: 0.0, rate: 1.0, clock: 0, ready: false };
+}
+
+fn music_bar(o: &Objc) -> f64 {
+    let data = send1(o, class(c"NSData"), c"dataWithContentsOfFile:", asset_file(o, c"audio", "manifest.json"));
+    if data == 0 {
+        return 2.0;
+    }
+    let length = cast<i64>(send0(o, data, c"length"));
+    // SAFETY: data holds length bytes until the pool is popped.
+    let at = unsafe ptr_from_int<ptr<const u8>>(send0(o, data, c"bytes"));
+    // SAFETY: as above.
+    let bytes = unsafe view_from_ptr(at, length);
+    return manifest_bar(bytes);
+}
+
+pub fn manifest_bar(bytes: []u8) -> f64 {
+    let n = mem::len(bytes);
+    var k = 0;
+    while k + 5 < n {
+        if bytes[k] == 34 and bytes[k + 1] == 98 and bytes[k + 2] == 97 and bytes[k + 3] == 114 and bytes[k + 4] == 34 {
+            var j = k + 5;
+            while j < n and (bytes[j] == 58 or bytes[j] == 32) {
+                j = j + 1;
+            }
+            var whole = 0.0;
+            var scale = 0.0;
+            while j < n and ((bytes[j] >= 48 and bytes[j] <= 57) or bytes[j] == 46) {
+                if bytes[j] == 46 {
+                    scale = 1.0;
+                } else {
+                    let digit = cast<f64>(bytes[j] - 48);
+                    if scale > 0.0 {
+                        scale = scale / 10.0;
+                        whole = whole + digit * scale;
+                    } else {
+                        whole = whole * 10.0 + digit;
+                    }
+                }
+                j = j + 1;
+            }
+            if whole > 0.0 {
+                return whole;
+            }
+        }
+        k = k + 1;
+    }
+    return 2.0;
+}
+
+pub fn layer_file(song: []u8, layer: i64, top: bool) -> std::mem::Error!std::string::String {
+    let allocator = mem::page_allocator();
+    var name = std::string::new(allocator);
+    errdefer name.deinit(allocator);
+    try name.append_bytes(allocator, "bgm_");
+    try name.append_bytes(allocator, song);
+    if layer == 1 and top {
+        try name.append_bytes(allocator, "_top");
+    } else if layer > 0 {
+        try name.append_bytes(allocator, "_");
+        try name.append_byte(allocator, cast<u8>(48 + layer));
+    }
+    return move name;
+}
+
+fn music_player(o: &Objc, song: []u8, layer: i64) -> usize {
+    let files = send0(o, class(c"NSFileManager"), c"defaultManager");
+    let allocator = mem::page_allocator();
+    for 0..2 |pass| {
+        var name = layer_file(song, layer, pass == 0) catch return 0;
+        let bytes = name.as_bytes();
+        var path = asset_path(o, c"audio", bytes, c"mp3");
+        if !send1_bool(o, files, c"fileExistsAtPath:", path) {
+            path = asset_path(o, c"audio", bytes, c"wav");
+        }
+        name.deinit(allocator);
+        if send1_bool(o, files, c"fileExistsAtPath:", path) {
+            let url = send1(o, class(c"NSURL"), c"fileURLWithPath:", path);
+            let player = send2(o, send0(o, class(c"AVAudioPlayer"), c"alloc"), c"initWithContentsOfURL:error:", url, 0);
+            if player != 0 {
+                send1(o, player, c"setNumberOfLoops:", cast<usize>(cast<i64>(-1)));
+                send_bool(o, player, c"setEnableRate:", true);
+                send0(o, player, c"prepareToPlay");
+            }
+            return player;
+        }
+        if layer != 1 {
+            return 0;
+        }
+    }
+    return 0;
+}
+
+pub fn mac_music_songs(o: &Objc, music: &var MacMusic, songs: fn(i64) -> []u8, count: i64) -> void {
+    // SAFETY: loads a system framework by its path; 0 when it is missing.
+    music.ready = unsafe dlopen(c"/System/Library/Frameworks/AVFoundation.framework/AVFoundation", 2) != 0;
+    music.songs = songs;
+    music.song_count = count;
+    music.bar = music_bar(o);
+}
+
+fn music_now(o: &Objc, music: &MacMusic) -> f64 {
+    if music.clock == 0 {
+        return 0.0;
+    }
+    return get_float(o, music.clock, c"deviceCurrentTime");
+}
+
+fn stop_players(o: &Objc, players: &var [8]usize) -> void {
+    for 0..8 |k| {
+        if players[k] != 0 {
+            send0(o, players[k], c"stop");
+            send0(o, players[k], c"release");
+            players[k] = 0;
+        }
+    }
+}
+
+pub fn mac_music_frame(o: &Objc, music: &var MacMusic, sound: &Sound) -> void {
+    if !music.ready {
+        return;
+    }
+    if sound.cut {
+        stop_players(o, &var music.players);
+        music.song = -1;
+    }
+    var wanted = sound.song;
+    if wanted >= music.song_count {
+        wanted = -1;
+    }
+    let rate = math::max<f64>(cast<f64>(sound.rate) / 1000.0, 0.5);
+    if wanted != music.song {
+        let songs = music.songs;
+        var fresh = [8]usize{};
+        if wanted >= 0 {
+            for 0..8 |k| {
+                fresh[k] = music_player(o, songs(wanted), k);
+                if fresh[k] != 0 and music.clock == 0 {
+                    music.clock = send0(o, fresh[k], c"retain");
+                }
+            }
+        }
+        let now = music_now(o, music);
+        var start = now + 0.05;
+        let bar = music.bar / rate;
+        if music.song >= 0 and !sound.song_now and bar > 0.0 {
+            start = music.started + math::ceil<f64>((now - music.started + 0.05) / bar) * bar;
+        }
+        stop_players(o, &var music.old);
+        music.old = music.players;
+        music.old_from = start;
+        music.old_until = start + bar / 8.0;
+        for 0..8 |k| {
+            if fresh[k] != 0 {
+                send_f32(o, fresh[k], c"setRate:", rate);
+                send_f32(o, fresh[k], c"setVolume:", 0.0);
+                send_float(o, fresh[k], c"playAtTime:", start);
+            }
+        }
+        music.players = fresh;
+        music.song = wanted;
+        music.started = start;
+        music.rate = rate;
+    }
+    let now = music_now(o, music);
+    var master = cast<f64>(sound.music_gain) / 1000.0 * 0.495;
+    if sound.muted {
+        master = 0.0;
+    }
+    for 0..8 |k| {
+        if music.players[k] != 0 {
+            var volume = master * cast<f64>(layer_volume(sound, k)) / 1000.0;
+            if now < music.started {
+                volume = 0.0;
+            }
+            send_f32(o, music.players[k], c"setVolume:", volume);
+            if rate != music.rate {
+                send_f32(o, music.players[k], c"setRate:", rate);
+            }
+        }
+    }
+    music.rate = rate;
+    if music.old[0] != 0 or music.old[1] != 0 or music.old[2] != 0 {
+        if now >= music.old_until {
+            stop_players(o, &var music.old);
+        } else if now > music.old_from {
+            let left = (music.old_until - now) / math::max<f64>(music.old_until - music.old_from, 0.001);
+            for 0..8 |k| {
+                if music.old[k] != 0 {
+                    send_f32(o, music.old[k], c"setVolume:", master * left * cast<f64>(layer_volume(sound, k)) / 1000.0);
+                }
+            }
+        }
     }
 }
