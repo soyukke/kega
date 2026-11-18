@@ -2,24 +2,155 @@ import std;
 import std::math;
 import std::mem;
 
+@link_framework("AudioToolbox")
+extern "c" fn ExtAudioFileOpenURL(url: usize, file: &var Out) -> i32
+@link_framework("AudioToolbox")
+extern "c" fn ExtAudioFileSetProperty(file: usize, id: u32, size: u32, data: &AudioFormat) -> i32
+@link_framework("AudioToolbox")
+extern "c" fn ExtAudioFileRead(file: usize, frames: &var AudioFrames, list: &var AudioList) -> i32
+@link_framework("AudioToolbox")
+extern "c" fn ExtAudioFileDispose(file: usize) -> i32
+extern "c" struct AudioFormat {
+    rate: f64,
+    id: u32,
+    flags: u32,
+    packet_bytes: u32,
+    packet_frames: u32,
+    frame_bytes: u32,
+    channels: u32,
+    bits: u32,
+    reserved: u32,
+}
+extern "c" struct AudioFrames {
+    value: u32,
+}
+
+extern "c" struct AudioList {
+    count: u32,
+    pad: u32,
+    left_channels: u32,
+    left_size: u32,
+    left: usize,
+    right_channels: u32,
+    right_size: u32,
+    right: usize,
+}
+
 pub struct MacAudio {
-    players: [256]usize,
-    next: [64]i64,
+    engine: usize,
+    players: [32]usize,
+    speeds: [32]usize,
+    buffers: [64]usize,
+    next: i64,
     count: i64,
     music: MacMusic,
 }
 
 pub fn new_mac_audio() -> MacAudio {
-    return MacAudio { players: [256]usize{}, next: [64]i64{}, count: 0, music: new_mac_music() };
+    return MacAudio { engine: 0, players: [32]usize{}, speeds: [32]usize{}, buffers: [64]usize{}, next: 0, count: 0, music: new_mac_music() };
 }
 
-fn copies() -> i64 {
-    return 4;
+fn voices() -> i64 {
+    return 32;
+}
+
+fn mix_rate() -> f64 {
+    return 44100.0;
+}
+
+fn new_object(o: &Objc, name: ptr<const u8>) -> usize {
+    return send0(o, send0(o, class(name), c"alloc"), c"init");
+}
+
+// WHY: the varispeed unit resamples, so the pitch moves with the speed as on Web and Roblox; AVAudioPlayer's rate keeps the pitch.
+fn open_voices(o: &Objc, audio: &var MacAudio, format: usize) -> void {
+    let engine = new_object(o, c"AVAudioEngine");
+    if engine == 0 {
+        return;
+    }
+    let mixer = send0(o, engine, c"mainMixerNode");
+    for 0..voices() |k| {
+        let player = new_object(o, c"AVAudioPlayerNode");
+        let speed = new_object(o, c"AVAudioUnitVarispeed");
+        send1(o, engine, c"attachNode:", player);
+        send1(o, engine, c"attachNode:", speed);
+        send3(o, engine, c"connect:to:format:", player, speed, format);
+        send3(o, engine, c"connect:to:format:", speed, mixer, format);
+        audio.players[k] = player;
+        audio.speeds[k] = speed;
+    }
+    audio.engine = engine;
+}
+
+fn read_sound(o: &Objc, path: usize, format: usize) -> usize {
+    let url = send1(o, class(c"NSURL"), c"fileURLWithPath:", path);
+    let info = send2(o, send0(o, class(c"AVAudioFile"), c"alloc"), c"initForReading:error:", url, 0);
+    if info == 0 {
+        return 0;
+    }
+    let length = cast<f64>(cast<i64>(send0(o, info, c"length")));
+    let rate = get_float(o, send0(o, info, c"fileFormat"), c"sampleRate");
+    send0(o, info, c"release");
+    if rate <= 0.0 {
+        return 0;
+    }
+    var file = Out { value: 0 };
+    // SAFETY: url is a valid NSURL (toll-free CFURLRef) and file receives the new reader.
+    if unsafe ExtAudioFileOpenURL(url, &var file) != 0 {
+        return 0;
+    }
+    let wanted = AudioFormat { rate: mix_rate(), id: 1819304813, flags: 41, packet_bytes: 4, packet_frames: 1, frame_bytes: 4, channels: 2, bits: 32, reserved: 0 };
+    // SAFETY: file is open and wanted is a full AudioStreamBasicDescription.
+    unsafe ExtAudioFileSetProperty(file.value, 1667657076, 40, &wanted);
+    let capacity = cast<i64>(math::ceil<f64>(length * mix_rate() / rate)) + 1024;
+    let buffer = send2(o, send0(o, class(c"AVAudioPCMBuffer"), c"alloc"), c"initWithPCMFormat:frameCapacity:", format, cast<usize>(capacity));
+    var done = 0;
+    if buffer != 0 {
+        // SAFETY: the buffer owns two channel pointers for its lifetime.
+        let at = unsafe ptr_from_int<ptr<const usize>>(send0(o, buffer, c"floatChannelData"));
+        // SAFETY: as above.
+        let channels = unsafe view_from_ptr(at, 2);
+        while done < capacity {
+            let left = capacity - done;
+            let bytes = cast<u32>(left * 4);
+            let offset = cast<usize>(done * 4);
+            var list = AudioList { count: 2, pad: 0, left_channels: 1, left_size: bytes, left: channels[0] + offset, right_channels: 1, right_size: bytes, right: channels[1] + offset };
+            var frames = AudioFrames { value: cast<u32>(left) };
+            // SAFETY: both channels have room for left more frames.
+            if unsafe ExtAudioFileRead(file.value, &var frames, &var list) != 0 or frames.value == 0 {
+                break;
+            }
+            done = done + cast<i64>(frames.value);
+        }
+    }
+    // SAFETY: file came from ExtAudioFileOpenURL.
+    unsafe ExtAudioFileDispose(file.value);
+    if buffer == 0 {
+        return 0;
+    }
+    if done == 0 {
+        send0(o, buffer, c"release");
+        return 0;
+    }
+    send1(o, buffer, c"setFrameLength:", cast<usize>(done));
+    return buffer;
 }
 
 fn load_sounds(o: &Objc, audio: &var MacAudio, names: fn(i64) -> []u8, count: i64) -> void {
-    let files = send0(o, class(c"NSFileManager"), c"defaultManager");
     let n = math::min<i64>(count, 64);
+    if n <= 0 {
+        return;
+    }
+    // SAFETY: loads a system framework by its path; 0 when it is missing.
+    if unsafe dlopen(c"/System/Library/Frameworks/AVFoundation.framework/AVFoundation", 2) == 0 {
+        return;
+    }
+    let format = send_float_u32(o, send0(o, class(c"AVAudioFormat"), c"alloc"), c"initStandardFormatWithSampleRate:channels:", mix_rate(), 2);
+    if format == 0 {
+        return;
+    }
+    open_voices(o, audio, format);
+    let files = send0(o, class(c"NSFileManager"), c"defaultManager");
     for 0..n |id| {
         let name = names(id);
         if mem::len(name) == 0 {
@@ -32,33 +163,31 @@ fn load_sounds(o: &Objc, audio: &var MacAudio, names: fn(i64) -> []u8, count: i6
                 continue;
             }
         }
-        for 0..copies() |k| {
-            let sound = send2(o, send0(o, class(c"NSSound"), c"alloc"), c"initWithContentsOfFile:byReference:", path, 1);
-            audio.players[id * copies() + k] = sound;
-        }
+        audio.buffers[id] = read_sound(o, path, format);
     }
     audio.count = n;
 }
 
 fn play_sounds(o: &Objc, audio: &var MacAudio, sound: &Sound) -> void {
-    if sound.muted {
+    if sound.muted or sound.count == 0 or audio.engine == 0 {
+        return;
+    }
+    // WHY: the engine stops when the output device changes, and playing a node on a stopped engine raises an exception.
+    if !get_bool(o, audio.engine, c"isRunning") and !send1_bool(o, audio.engine, c"startAndReturnError:", 0) {
         return;
     }
     for 0..sound.count |k| {
         let id = cast<i64>(sound.id[k]);
-        if id < 0 or id >= audio.count {
+        if id < 0 or id >= audio.count or audio.buffers[id] == 0 {
             continue;
         }
-        let at = id * copies() + audio.next[id];
-        audio.next[id] = (audio.next[id] + 1) % copies();
+        let at = audio.next;
+        audio.next = (audio.next + 1) % voices();
         let player = audio.players[at];
-        if player == 0 {
-            continue;
-        }
-        if get_bool(o, player, c"isPlaying") {
-            send0(o, player, c"stop");
-        }
+        send0(o, player, c"stop");
+        send_f32(o, audio.speeds[at], c"setRate:", cast<f64>(sound.pitch[k]) / 1000.0);
         send_f32(o, player, c"setVolume:", cast<f64>(sound.gain[k]) / 1000.0);
+        send2(o, player, c"scheduleBuffer:completionHandler:", audio.buffers[id], 0);
         send0(o, player, c"play");
     }
 }

@@ -117,8 +117,8 @@ host からロジックへの入力。host は毎フレーム、起きた入力�
 -  次の説明
 
 ```text
-Mac の効果音。アセットのルートの audio の <名前>.wav (無ければ <名前>.mp3) を NSSound で鳴らす (アセットのルートは mac_assets.kizu)。同じ音が重なってよいよう 1 つの音に 4 つの NSSound を持ち、順に使う。
-高さ (pitch) は変えない。binding 層なので Luau には変換しない。
+Mac の効果音。アセットのルートの audio の <名前>.wav (無ければ <名前>.mp3) を ExtAudioFile で 44100Hz・2ch の PCM に読み (アセットのルートは mac_assets.kizu)、AVAudioEngine で鳴らす。声は全部の音で 32 (AVAudioPlayerNode → AVAudioUnitVarispeed → mixer) で、順に使う。
+高さ (pitch) は varispeed の rate (速さと一緒に高さが変わる。Web の playbackRate・Roblox の PlaybackSpeed と同じ)。出力の機器が変わると engine が止まるので、鳴らす前に動かし直す。binding 層なので Luau には変換しない。
 BGM (`MacMusic`): `mac_use_music(&var mac, 曲の名前の関数, 数)` で曲の表を受け、層ごとに AVAudioPlayer (mp3 も wav も) を作って無限に回す。層を同じ時刻 (`playAtTime:`) に始め、毎フレーム層ごとの大きさを入れる。曲を替える時は、今の曲が始まってから小節 (audio/manifest.json の bar) を数えた次の頭で始め、古い曲を bar/8 で消す (`now` ならすぐ)。rate は `setRate:` (音程も変わる)。
 ```
 
@@ -485,7 +485,7 @@ level (1000 で 1) をどんな音にするかはゲームが host に渡す (We
 大きさ (gain) と高さ (pitch: 再生の速さ) は 1000 が元のまま。muted なら host は全部の音を消す。
 ```
 
-- `play`: 効果音を 1 つ鳴らす (gain と pitch は 1 が元のまま)。24 を超えた分は捨てる。
+- `play`: 効果音を 1 つ鳴らす (gain と pitch は 1 が元のまま)。pitch はどの host も 0.5..2 に収める。24 を超えた分は捨てる。
 - `music`: BGM を song にする。now なら すぐ、そうでなければ次の小節の頭で替える。同じ曲なら何もしない。
 - `music_layer(sound, 層, 大きさ)`: 曲の層ごとの大きさ (0..1。層 0 は土台で既定 1、ほかは既定 0。8 層まで)。層のファイルは `bgm_<曲>` (層 0)・`bgm_<曲>_top` か `bgm_<曲>_1` (層 1)・`bgm_<曲>_2` … `_7`。どの層も同じ時刻に始めて回し、大きさだけで混ぜる (昼・夕・夜を時間で混ぜる、盛り上がりで重ねる)。前からの `sound.layer` は層 1 の大きさとして続けて効く (大きい方)。Web は `set_music_layers`、Mac・Windows は `layer_volume` を毎フレーム入れる。Roblox はまだ層 1 (`layer`) だけ。
 - `effects_volume`: 効果音全体の大きさ (1 が元のまま)。今の状態として持ち、それからの `play` の gain に掛ける (host は変えない。どの host も同じ数になる)。
@@ -645,7 +645,7 @@ Windows のアセットを読む。exe の末尾に付けた物 (tools/pack.py) 
 ```text
 Windows の効果音。audio の <名前>.wav (16 bit などの PCM。./kega build <ゲーム> win が web/audio を exe に入れる) を
 XAudio2 (Windows 10 から入っている xaudio2_9.dll) で鳴らす。Mac (mac_audio.kizu) と同じく、同じ音が重なってよいよう 1 つの音に 4 つの声を持ち、順に使う。
-高さ (pitch) は変えない。.mp3 は読まない。BGM はまだ。binding 層なので Luau には変換しない。
+高さ (pitch) は `SetFrequencyRatio`。.mp3 は読まない。binding 層なので Luau には変換しない。
 ```
 
 - 音ごとの PCM の番地と byte の数 (読んだ file の中。プロセスの終わりまで持つ)。
