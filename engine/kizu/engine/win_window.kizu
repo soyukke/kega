@@ -196,6 +196,7 @@ pub struct WinWindow {
     look_y: f64,
     pub fullscreen: bool,
     saved: WinRect,
+    pub pointer_in: bool,
 }
 
 pub fn open_win_window(title: []u8) -> WinWindow {
@@ -240,7 +241,7 @@ pub fn open_win_window(title: []u8) -> WinWindow {
     unsafe ImmAssociateContextEx(hwnd, 0, 0);
     // SAFETY: as above.
     unsafe ShowWindow(hwnd, 5);
-    var w = WinWindow { hwnd: hwnd, width: 1280.0, height: 720.0, stage_x: 0.0, stage_y: 0.0, stage_w: 1280.0, stage_h: 720.0, quit: hwnd == 0, captured: false, told: false, look_x: 0.0, look_y: 0.0, fullscreen: false, saved: WinRect { left: 0, top: 0, right: 0, bottom: 0 } };
+    var w = WinWindow { hwnd: hwnd, width: 1280.0, height: 720.0, stage_x: 0.0, stage_y: 0.0, stage_w: 1280.0, stage_h: 720.0, quit: hwnd == 0, captured: false, told: false, look_x: 0.0, look_y: 0.0, fullscreen: false, saved: WinRect { left: 0, top: 0, right: 0, bottom: 0 }, pointer_in: false };
     win_measure(&var w);
     return w;
 }
@@ -421,7 +422,7 @@ pub fn win_capture(w: &var WinWindow, on: bool) -> void {
     }
 }
 
-fn win_pointer(w: &WinWindow, msg: &WinMsg, events: &var Events, kind: u32) -> void {
+fn win_pointer(w: &var WinWindow, msg: &WinMsg, events: &var Events, kind: u32) -> void {
     let down = kind == 513 or kind == 516;
     let up = kind == 514 or kind == 517;
     var button = 0;
@@ -442,6 +443,7 @@ fn win_pointer(w: &WinWindow, msg: &WinMsg, events: &var Events, kind: u32) -> v
     let x = (px - w.stage_x) / w.stage_h * 1000.0;
     let y = (py - w.stage_y) / w.stage_h * 1000.0;
     if x < 0.0 or y < 0.0 or x > cast<f64>(stage_aspect()) or y > 1000.0 {
+        w.pointer_in = false;
         push_event(events, 5, 0, 0, 0);
         if up {
             push_event(events, 13, 0, 0, button);
@@ -450,6 +452,7 @@ fn win_pointer(w: &WinWindow, msg: &WinMsg, events: &var Events, kind: u32) -> v
     }
     let ix = cast<i64>(math::round<f64>(x));
     let iy = cast<i64>(math::round<f64>(y));
+    w.pointer_in = true;
     push_event(events, 3, ix, iy, 0);
     if down {
         push_event(events, 4, ix, iy, button);
