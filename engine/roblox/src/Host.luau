@@ -31,7 +31,7 @@ local Save = require(script.Parent.Save)
 
 local MM = Units.MM
 -- engine/kizu/engine の入力と知らせ。
-local EVENT = { key = 1, button = 2, pointerMove = 3, pointerDown = 4, load = 6, pointerUp = 13, aspect = 8, detail = 9, feature = 10, padDown = 16, padUp = 17, padAxis = 18, padConnect = 19, language = 20 }
+local EVENT = { key = 1, button = 2, pointerMove = 3, pointerDown = 4, load = 6, pointerUp = 13, aspect = 8, detail = 9, feature = 10, padDown = 16, padUp = 17, padAxis = 18, padConnect = 19, language = 20, pointerKind = 23 }
 local NOTE_SAVE = 1001
 local NOTE_LANGUAGE = 1005
 
@@ -244,6 +244,23 @@ function Host.run(logic: any, options: { [string]: any })
 		send(EVENT.language, Text.number(lang))
 	end
 
+	-- 指かマウスかが変わった時に知らせる (GUI の上の操作でも)。
+	local pointerKind = -1
+	local pressed = 0
+	local function tellPointerKind(kind)
+		local now = if kind == Enum.UserInputType.Touch then 1 else 0
+		if now ~= pointerKind then
+			pointerKind = now
+			send(EVENT.pointerKind, now)
+		end
+	end
+	UserInputService.InputBegan:Connect(function(input)
+		local kind = input.UserInputType
+		if kind == Enum.UserInputType.MouseButton1 or kind == Enum.UserInputType.Touch then
+			pressed = 1
+			tellPointerKind(kind)
+		end
+	end)
 	UserInputService.InputBegan:Connect(function(input, processed)
 		if processed then
 			return
@@ -253,7 +270,7 @@ function Host.run(logic: any, options: { [string]: any })
 			-- input.Position は画面の上の帯 (inset) を除いた座標。WorldToViewportPoint に合わせる。
 			local inset = GuiService:GetGuiInset()
 			local x, y = units(Vector2.new(input.Position.X, input.Position.Y) + inset)
-			send(EVENT.pointerMove, x, y)
+			send(EVENT.pointerMove, x, y, 1)
 			send(EVENT.pointerDown, x, y)
 		elseif kind == Enum.UserInputType.Keyboard then
 			local shift = UserInputService:IsKeyDown(Enum.KeyCode.LeftShift) or UserInputService:IsKeyDown(Enum.KeyCode.RightShift)
@@ -267,6 +284,8 @@ function Host.run(logic: any, options: { [string]: any })
 	UserInputService.InputEnded:Connect(function(input)
 		local kind = input.UserInputType
 		if kind == Enum.UserInputType.MouseButton1 or kind == Enum.UserInputType.Touch then
+			pressed = 0
+			tellPointerKind(kind)
 			local inset = GuiService:GetGuiInset()
 			local x, y = units(Vector2.new(input.Position.X, input.Position.Y) + inset)
 			send(EVENT.pointerUp, x, y, 0)
@@ -275,8 +294,10 @@ function Host.run(logic: any, options: { [string]: any })
 	UserInputService.InputChanged:Connect(function(input)
 		local kind = input.UserInputType
 		if kind == Enum.UserInputType.MouseMovement or kind == Enum.UserInputType.Touch then
+			tellPointerKind(kind)
 			local inset = GuiService:GetGuiInset()
-			send(EVENT.pointerMove, units(Vector2.new(input.Position.X, input.Position.Y) + inset))
+			local x, y = units(Vector2.new(input.Position.X, input.Position.Y) + inset)
+			send(EVENT.pointerMove, x, y, pressed)
 		end
 	end)
 
