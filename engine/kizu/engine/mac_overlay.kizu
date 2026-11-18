@@ -115,6 +115,7 @@ extern "c" fn CFRelease(object: usize) -> void
 extern "c" fn CGImageGetWidth(image: usize) -> usize
 extern "c" fn CGImageGetHeight(image: usize) -> usize
 extern "c" fn CGImageRelease(image: usize) -> void
+extern "c" fn CGImageCreateWithImageInRect(image: usize, rect: CGRect) -> usize
 extern "c" fn CGContextDrawImage(context: usize, rect: CGRect, image: usize) -> void
 extern "c" fn CGContextSetAlpha(context: usize, alpha: f64) -> void
 extern "c" fn CGContextSetInterpolationQuality(context: usize, quality: i32) -> void
@@ -133,7 +134,7 @@ pub struct Canvas {
     font_name: usize,
     tool_font: usize,
     from_context: usize,
-    images: [64]usize,
+    images: [512]usize,
     japanese: bool,
 }
 pub fn new_canvas(o: &Objc) -> Canvas {
@@ -141,7 +142,7 @@ pub fn new_canvas(o: &Objc) -> Canvas {
     let space = unsafe CGColorSpaceCreateDeviceRGB();
     let font_name = send0(o, cstring(o, c"HiraginoSans-W9"), c"retain");
     let yes = send0(o, send_bool(o, class(c"NSNumber"), c"numberWithBool:", true), c"retain");
-    return Canvas { texture: 0, buffer: 0, context: 0, space: space, width: 0, height: 0, font_name: font_name, tool_font: font_name, from_context: yes, images: [64]usize{}, japanese: mac_japanese() };
+    return Canvas { texture: 0, buffer: 0, context: 0, space: space, width: 0, height: 0, font_name: font_name, tool_font: font_name, from_context: yes, images: [512]usize{}, japanese: mac_japanese() };
 }
 
 pub fn canvas_use_font(o: &Objc, canvas: &var Canvas, font: &GameFont) -> void {
@@ -385,22 +386,41 @@ fn draw_image(canvas: &Canvas, it: &Overlay, i: i64, s: f64) -> void {
     }
     // SAFETY: as above.
     unsafe CGContextScaleCTM(g, 1.0, -1.0);
+    var quality: i32 = 3;
+    if it.dash[i] == -1 {
+        quality = 1;
+    }
     // SAFETY: as above.
-    unsafe CGContextSetInterpolationQuality(g, 3);
+    unsafe CGContextSetInterpolationQuality(g, quality);
     // SAFETY: as above.
     unsafe CGContextSetAlpha(g, cast<f64>(it.alpha[i]) / 1000.0);
     let box = CGRect { x: -w / 2.0, y: -h / 2.0, width: w, height: h };
+    var source = canvas.images[id];
+    var part: usize = 0;
+    if it.c[i] > 0 {
+        let rect = CGRect { x: cast<f64>(it.a[i]), y: cast<f64>(it.b[i]), width: cast<f64>(it.c[i]), height: cast<f64>(it.name[i]) };
+        // SAFETY: source is a valid CGImage; the result shares its pixels and is released below.
+        part = unsafe CGImageCreateWithImageInRect(source, rect);
+        if part == 0 {
+            return;
+        }
+        source = part;
+    }
     if it.color[i] == 16777215 {
         // SAFETY: g is a valid context and the image a valid CGImage.
-        unsafe CGContextDrawImage(g, box, canvas.images[id]);
-        return;
+        unsafe CGContextDrawImage(g, box, source);
+    } else {
+        let tinted = tint_image(canvas, source, it.color[i]);
+        if tinted != 0 {
+            // SAFETY: g is a valid context and tinted a valid CGImage.
+            unsafe CGContextDrawImage(g, box, tinted);
+            // SAFETY: tinted came from CGBitmapContextCreateImage.
+            unsafe CGImageRelease(tinted);
+        }
     }
-    let tinted = tint_image(canvas, canvas.images[id], it.color[i]);
-    if tinted != 0 {
-        // SAFETY: g is a valid context and tinted a valid CGImage.
-        unsafe CGContextDrawImage(g, box, tinted);
-        // SAFETY: tinted came from CGBitmapContextCreateImage.
-        unsafe CGImageRelease(tinted);
+    if part != 0 {
+        // SAFETY: part came from CGImageCreateWithImageInRect.
+        unsafe CGImageRelease(part);
     }
 }
 
