@@ -2,6 +2,10 @@
 
 コードから移したコメント。ファイルと関数ごとに、何をしているかの説明を残す。
 
+## engine/kizu/engine/languages.kizu
+
+- `report_texts(&texts, &font)`: 言語ごとの書体のファイルと焼いた文言を `glyph-font`・`glyph-text` の行で出す (文言は 16 進)。ゲームの desktop の `check` が呼ぶと、`verify` の assets の段が `web/texts` の文言も合わせて、同梱の書体の cmap に字が全部あるかを確かめる (`{0:,}`・`{icon:名前}` の印と空白は見ない。`system_font()` の言語は飛ばす)。
+
 ## engine/kizu/engine/buttons.kizu
 
 - 押せるボタンの場所 (前のフレームの overlay で set_button した四角)。ポインタの下のボタンを選ぶ (ポインタを乗せた ボタンを明るく描く、カーソルを指にする) のに使う。押されたかは host が event_button で知らせる。

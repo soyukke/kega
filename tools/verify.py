@@ -6,7 +6,7 @@
   python3 tools/verify.py states <ゲーム> <headless>  遊び手の結果を games/<ゲーム>/states.json と比べる
   python3 tools/verify.py replays <ゲーム> <headless>  固定リプレイ (games/<ゲーム>/replays/*.json) の出力を比べる
   python3 tools/verify.py balance <ゲーム> <headless>  自動の遊び手の結果を games/<ゲーム>/balance.json の目標の幅と比べる
-  python3 tools/verify.py assets <ゲーム> <headless>  ゲームの素材 (書体・効果音・メッシュ) が素材の根に在るかを headless の assets で確かめる
+  python3 tools/verify.py assets <ゲーム> <headless>  ゲームの素材 (書体・効果音・メッシュ) が素材の根に在るかを headless の assets で確かめる。desktop の check が engine::report_texts を呼ぶゲームは、同梱の書体に文言の字が全部あるかも見る
   python3 tools/verify.py record <ゲーム> <headless> <名前> <なぜ> <引数...>  固定リプレイを足す (引数は headless に渡す物)
   python3 tools/verify.py update-replays <ゲーム> <headless>  意図して動きを変えた時に、全部の expect を今の出力にする (差分を見て commit する)
   python3 tools/verify.py ratchet <ゲーム>          comments の上限を今の行数まで下げる (上げない)
@@ -34,6 +34,7 @@ import http.server
 import json
 import os
 import re
+import struct
 import subprocess
 import sys
 import tempfile
@@ -506,12 +507,109 @@ def texts_ok(game):
     return ok
 
 
+def font_chars(path):
+    """書体ファイル (ttf・otf・ttc) の cmap にある字の集合。読めない形なら None。"""
+    data = path.read_bytes()
+    base = struct.unpack(">I", data[12:16])[0] if data[:4] == b"ttcf" else 0
+    if data[base:base + 4] not in (b"\0\1\0\0", b"OTTO", b"true"):
+        return None
+    chars = set()
+    for k in range(struct.unpack(">H", data[base + 4:base + 6])[0]):
+        tag, _, table, _ = struct.unpack(">4sIII", data[base + 12 + k * 16:base + 28 + k * 16])
+        if tag != b"cmap":
+            continue
+        for s in range(struct.unpack(">H", data[table + 2:table + 4])[0]):
+            platform, encoding, offset = struct.unpack(">HHI", data[table + 4 + s * 8:table + 12 + s * 8])
+            if platform == 0 or (platform == 3 and encoding in (1, 10)):
+                chars |= cmap_chars(data, table + offset)
+    return chars
+
+
+def cmap_chars(data, at):
+    kind = struct.unpack(">H", data[at:at + 2])[0]
+    chars = set()
+    if kind == 4:
+        count = struct.unpack(">H", data[at + 6:at + 8])[0] // 2
+        ends = struct.unpack(f">{count}H", data[at + 14:at + 14 + count * 2])
+        starts = struct.unpack(f">{count}H", data[at + 16 + count * 2:at + 16 + count * 4])
+        deltas = struct.unpack(f">{count}H", data[at + 16 + count * 4:at + 16 + count * 6])
+        ranges_at = at + 16 + count * 6
+        ranges = struct.unpack(f">{count}H", data[ranges_at:ranges_at + count * 2])
+        for k in range(count):
+            for code in range(starts[k], ends[k] + 1):
+                if code == 0xFFFF:
+                    continue
+                glyph = code + deltas[k]
+                if ranges[k]:
+                    place_at = ranges_at + k * 2 + ranges[k] + (code - starts[k]) * 2
+                    glyph = struct.unpack(">H", data[place_at:place_at + 2])[0]
+                    glyph = glyph + deltas[k] if glyph else 0
+                if glyph & 0xFFFF:
+                    chars.add(code)
+    elif kind in (12, 13):
+        for k in range(struct.unpack(">I", data[at + 12:at + 16])[0]):
+            start, end, _ = struct.unpack(">III", data[at + 16 + k * 12:at + 28 + k * 12])
+            chars.update(range(start, end + 1))
+    elif kind == 6:
+        first, count = struct.unpack(">HH", data[at + 6:at + 10])
+        chars.update(range(first, first + count))
+    elif kind == 0:
+        chars.update(code for code in range(256) if data[at + 6 + code])
+    return chars
+
+
+def shown_chars(text):
+    """文言のうち、書体から字を引く物 ({0:,} や {icon:名前} の印と、空白・制御の字は除く)。"""
+    rest = re.sub(r"\{[^{}]*\}", "", text)
+    return {ch for ch in rest if not ch.isspace() and ord(ch) >= 32 and not 0xFE00 <= ord(ch) <= 0xFE0F and ch != "\u200d"}
+
+
+def glyphs_ok(game, lines):
+    """同梱の書体に、その言語の文言の字が全部あるか (headless の assets が report_texts で出す行と web/texts を見る)。"""
+    fonts, baked = {}, {}
+    for line in lines:
+        parts = line.split("\t")
+        if parts[0] == "glyph-font" and len(parts) == 3:
+            fonts[parts[1]] = parts[2]
+        elif parts[0] == "glyph-text" and len(parts) == 4:
+            baked.setdefault((parts[1], parts[2]), bytearray()).extend(bytes.fromhex(parts[3]))
+    folder = game_dir(game) / "web" / "fonts"
+    if not fonts:
+        if folder.is_dir() and any(folder.iterdir()):
+            print("assets: headless の assets が engine::report_texts を呼ばないので、書体の字は見ない")
+        return True
+    texts = {key: bytes(value).decode("utf-8", "replace") for key, value in baked.items()}
+    for path in sorted((game_dir(game) / "web" / "texts").glob("*.txt")):
+        for line in path.read_text(encoding="utf-8").lstrip("\ufeff").splitlines():
+            key, equal, value = line.partition("=")
+            if equal and key and not line.startswith("#"):
+                texts[(path.stem, key)] = value.replace("\\n", "\n").replace("\\\\", "\\")
+    ok, loaded = True, {}
+    for (code, key), text in sorted(texts.items()):
+        file = fonts.get(code)
+        if not file or not text:
+            continue
+        if file not in loaded:
+            path = folder / file
+            loaded[file] = font_chars(path) if path.is_file() else None
+            if loaded[file] is None:
+                print(f"assets: 書体 {path} の字の表を読めないので、字は見ない (ttf・otf・ttc だけ読む)")
+        if loaded[file] is None:
+            continue
+        missing = sorted(ch for ch in shown_chars(text) if ord(ch) not in loaded[file])
+        if missing:
+            ok = False
+            print(f"assets: 書体 {file} に無い字 {' '.join(missing[:12])} ({code} の {key})")
+    return ok
+
+
 def assets(game, headless):
     done = subprocess.run([headless, "assets"], capture_output=True, text=True)
     lines = [line for line in (done.stdout + done.stderr).splitlines() if line.strip()]
     for line in lines:
-        print(line)
-    if not texts_ok(game):
+        if not line.startswith("glyph-"):
+            print(line)
+    if not texts_ok(game) or not glyphs_ok(game, lines):
         return False
     if done.returncode == 0:
         print("assets: 素材は全部在る")
