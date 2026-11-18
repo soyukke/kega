@@ -760,7 +760,8 @@ fn draw_text(o: &Objc, canvas: &Canvas, it: &Overlay, i: i64, s: f64, texts: &Wo
         }
     }
     ends[lines - 1] = length;
-    var size = cast<f64>(it.h[i]) * s;
+    let cell = it.text_cell;
+    var size = text_cell_size(cast<f64>(it.h[i]) * s, cell, false);
     if size <= 0.0 {
         return;
     }
@@ -774,11 +775,17 @@ fn draw_text(o: &Objc, canvas: &Canvas, it: &Overlay, i: i64, s: f64, texts: &Wo
         }
         let room = cast<f64>(it.w[i]) * s;
         if widest > room {
-            size = size * room / widest;
+            size = text_cell_size(size * room / widest, cell, true);
         }
     }
+    var at_x = cast<f64>(it.x[i]) * s;
+    var at_y = cast<f64>(it.y[i]) * s;
+    if cell > 0 {
+        at_x = math::round<f64>(at_x);
+        at_y = math::round<f64>(at_y);
+    }
     // SAFETY: g is a valid context.
-    unsafe CGContextTranslateCTM(g, cast<f64>(it.x[i]) * s, cast<f64>(it.y[i]) * s);
+    unsafe CGContextTranslateCTM(g, at_x, at_y);
     if it.rot[i] != 0 {
         // SAFETY: as above.
         unsafe CGContextRotateCTM(g, cast<f64>(it.rot[i]) / 1000.0);
@@ -794,7 +801,10 @@ fn draw_text(o: &Objc, canvas: &Canvas, it: &Overlay, i: i64, s: f64, texts: &Wo
         } else if it.align[i] == 2 {
             x = -shaped.width;
         }
-        let y = top + cast<f64>(k) * size * 1.1 + shaped.cap / 2.0;
+        var y = top + cast<f64>(k) * size * 1.1 + shaped.cap / 2.0;
+        if cell > 0 {
+            y = math::round<f64>(y);
+        }
         if it.line[i] > 0 {
             // SAFETY: g is a valid context (kCGTextStroke 1).
             unsafe CGContextSetTextDrawingMode(g, 1);

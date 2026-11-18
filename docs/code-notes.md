@@ -401,6 +401,7 @@ grid はドットの格子 (画面の高さのドットの数。0 なら揃え�
 - `arrow`: 矢印。width は軸の太さ (0 なら頭だけ)、head は頭の長さ、spread は頭の幅。
 - `text`: 文字 (文言の番号 text を name と a で埋める)。size は文字の大きさ。番号を返す。
 - `image`: 画像 (Assets の images の番号 image_id) を中心 x y・大きさ w h に置く。color を掛け (白ならそのまま)、alpha の濃さで重ねる。番号を返すので `set_turn` で回せる。縮めて描いてもぎざぎざにならないよう、host は質の高い縮小で描く (Web は canvas の `imageSmoothingQuality = "high"`、Mac は CoreGraphics の高い補間、Windows は GDI+ の HighQualityBicubic)。色は Web と Mac は画像のピクセルに掛けた画像を作って (Web は色ごとに 1 度作って使い回す)、Windows は ColorMatrix で掛ける。縁は透明を掛けた色のまま重ねるので黒くにじまない。Roblox の host は描かない (画像を Roblox に上げて asset id にする仕組みが無いため)。
+  - (字) `set_text_cell(o, 画素)`: ドット絵の書体の格子 (例: 12px の書体なら 12)。その overlay の字の大きさを画面の画素でその倍数に丸め (幅に入れるために縮める時は切り下げ)、字の位置を画素にそろえる (`text_cell_size`。Web の `cellSize`・Roblox の `cellSize` も同じ)。毎フレーム `clear_frame` で 0 に戻るので、ゲームは描く時に毎回出す。字の線の太さが 1 ドットのままそろう (単位の整数のままでは 12 の倍数に当たる大きさがほとんど無く、にじんだ)。
   - `set_part(o, i, x, y, w, h)`: 1 枚のシート (atlas) の一部 (左上 x y・幅 w・高さ h の画素) だけを描く (a b c と name に入れる。c が 0 なら全体)。数百の小さな絵は 1 枚のシートにまとめ、番号の上限 (`max_images()`) はシートの数で数える。Web は `drawImage` の元の四角、Mac は `CGImageCreateWithImageInRect`、Windows は `GdipDrawImageRectRect` の元の四角。
   - `set_pixelated(o, i)`: 近い画素で拡大する (ドット絵の粒を保つ。dash に -1)。Web は `imageSmoothingEnabled = false`、Mac は補間なし、Windows は NearestNeighbor (画素の位置は Half のまま)。
 - `ring`: 輪のゲージ (中心・半径・割合 0..1・太さ・色・濃さ)。host は弧で描く (Web は canvas の arc、Mac は CGContextAddArc、Windows は GdipAddPathArc)。

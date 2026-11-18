@@ -218,7 +218,15 @@ local function text(self, item, o, i: number, s: number, width: number, step: nu
 	local _, breaks = string.gsub(value, "\n", "")
 	local wrap = o.dash[i] == 1
 	local lines = breaks + 1 + (if wrap then 1 else 0)
-	local size = o.h[i] * s
+	-- ドット絵の書体: 字の大きさを書体の格子 (o.text_cell 画素) の倍数にし、位置を画素にそろえる (Web の cellSize と同じ)。
+	local cell = o.text_cell or 0
+	local function cellSize(value: number, fit: boolean): number
+		if cell <= 0 then
+			return value
+		end
+		return math.max(if fit then math.floor(value / cell) else math.floor(value / cell + 0.5), 1) * cell
+	end
+	local size = cellSize(o.h[i] * s, false)
 	-- Web と同じく、指定された幅を超える文字だけ小さくする。計測は文言が変わったときだけ。
 	if o.w[i] > 0 and value ~= "" then
 		if item.measuredText ~= value or item.measuredWidth == 0 then
@@ -226,8 +234,8 @@ local function text(self, item, o, i: number, s: number, width: number, step: nu
 			item.measuredText = value
 			item.measuredWidth = self.measure.TextBounds.X
 		end
-		if item.measuredWidth > 0 then
-			size = math.min(size, o.w[i] * s * MAX_TEXT / item.measuredWidth)
+		if item.measuredWidth > 0 and size > o.w[i] * s * MAX_TEXT / item.measuredWidth then
+			size = cellSize(o.w[i] * s * MAX_TEXT / item.measuredWidth, true)
 		end
 	end
 	-- TextScaled は TextWrapped=false で無効になり、UITextSizeConstraint は UIScale の拡大も制限する。
@@ -241,6 +249,8 @@ local function text(self, item, o, i: number, s: number, width: number, step: nu
 	put(last, object, "AnchorPoint", Vector2.new(align / 2, 0.5))
 	if step > 0 then
 		put(last, object, "Position", UDim2.fromOffset(onGrid(o.x[i] * s, step), onGrid(o.y[i] * s, step)))
+	elseif cell > 0 then
+		put(last, object, "Position", UDim2.fromOffset(math.floor(o.x[i] * s + 0.5), math.floor(o.y[i] * s + 0.5)))
 	else
 		put(last, object, "Position", UDim2.fromOffset(o.x[i] * s, o.y[i] * s))
 	end
