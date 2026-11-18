@@ -144,3 +144,194 @@ pub fn pad_bit(button: i64) -> i64 {
     }
     return bit;
 }
+
+pub struct PadReport {
+    pub ok: bool,
+    pub buttons: i64,
+    pub axes: [4]i64,
+}
+
+fn no_pad_report() -> PadReport {
+    return PadReport { ok: false, buttons: 0, axes: [4]i64{} };
+}
+
+pub fn pad_kind_of_vendor(vendor: i64) -> i64 {
+    if vendor == 1356 {
+        return pad_kind_playstation();
+    }
+    if vendor == 1406 {
+        return pad_kind_nintendo();
+    }
+    return pad_kind_unknown();
+}
+
+fn pad_is_dualsense(vendor: i64, product: i64) -> bool {
+    return vendor == 1356 and (product == 3302 or product == 3570);
+}
+
+fn pad_is_dualshock(vendor: i64, product: i64) -> bool {
+    return vendor == 1356 and (product == 1476 or product == 2508);
+}
+
+fn pad_is_switch_pro(vendor: i64, product: i64) -> bool {
+    return vendor == 1406 and product == 8201;
+}
+
+fn pad_is_switch2_pro(vendor: i64, product: i64) -> bool {
+    return vendor == 1406 and product == 8297;
+}
+
+pub fn pad_report_known(vendor: i64, product: i64) -> bool {
+    return pad_is_dualsense(vendor, product) or pad_is_dualshock(vendor, product) or pad_is_switch_pro(vendor, product) or pad_is_switch2_pro(vendor, product);
+}
+
+fn pad_flag(value: u8, mask: i64) -> bool {
+    return (cast<i64>(value) / mask) % 2 == 1;
+}
+
+fn pad_add(buttons: i64, on: bool, button: i64) -> i64 {
+    if on {
+        return buttons + pad_bit(button);
+    }
+    return buttons;
+}
+
+fn pad_hat(buttons: i64, hat: i64) -> i64 {
+    var out = buttons;
+    out = pad_add(out, hat == 7 or hat == 0 or hat == 1, pad_up());
+    out = pad_add(out, hat == 1 or hat == 2 or hat == 3, pad_right());
+    out = pad_add(out, hat == 3 or hat == 4 or hat == 5, pad_down());
+    out = pad_add(out, hat == 5 or hat == 6 or hat == 7, pad_left());
+    return out;
+}
+
+fn pad_byte_axis(value: u8) -> i64 {
+    let v = (cast<i64>(value) - 128) * 1000 / 127;
+    if v < -1000 {
+        return -1000;
+    }
+    return v;
+}
+
+fn pad_sony_report(data: []u8, sticks: i64, keys: i64) -> PadReport {
+    let face = data[keys];
+    let side = data[keys + 1];
+    var b = pad_hat(0, cast<i64>(face) % 16);
+    b = pad_add(b, pad_flag(face, 16), pad_x());
+    b = pad_add(b, pad_flag(face, 32), pad_a());
+    b = pad_add(b, pad_flag(face, 64), pad_b());
+    b = pad_add(b, pad_flag(face, 128), pad_y());
+    b = pad_add(b, pad_flag(side, 1), pad_left_shoulder());
+    b = pad_add(b, pad_flag(side, 2), pad_right_shoulder());
+    b = pad_add(b, pad_flag(side, 4), pad_left_trigger());
+    b = pad_add(b, pad_flag(side, 8), pad_right_trigger());
+    b = pad_add(b, pad_flag(side, 16), pad_select());
+    b = pad_add(b, pad_flag(side, 32), pad_start());
+    b = pad_add(b, pad_flag(side, 64), pad_left_stick());
+    b = pad_add(b, pad_flag(side, 128), pad_right_stick());
+    b = pad_add(b, pad_flag(data[keys + 2], 1), pad_home());
+    let axes = [4]i64{ pad_byte_axis(data[sticks]), pad_byte_axis(data[sticks + 1]), pad_byte_axis(data[sticks + 2]), pad_byte_axis(data[sticks + 3]) };
+    return PadReport { ok: true, buttons: b, axes: axes };
+}
+
+fn pad_word_axis(data: []u8, at: i64) -> i64 {
+    let v = cast<i64>(data[at]) + cast<i64>(data[at + 1]) * 256;
+    return (v - 32768) * 1000 / 32768;
+}
+
+fn pad_switch_report(data: []u8) -> PadReport {
+    let first = data[1];
+    let second = data[2];
+    var b = pad_hat(0, cast<i64>(data[3]));
+    b = pad_add(b, pad_flag(first, 1), pad_a());
+    b = pad_add(b, pad_flag(first, 2), pad_b());
+    b = pad_add(b, pad_flag(first, 4), pad_x());
+    b = pad_add(b, pad_flag(first, 8), pad_y());
+    b = pad_add(b, pad_flag(first, 16), pad_left_shoulder());
+    b = pad_add(b, pad_flag(first, 32), pad_right_shoulder());
+    b = pad_add(b, pad_flag(first, 64), pad_left_trigger());
+    b = pad_add(b, pad_flag(first, 128), pad_right_trigger());
+    b = pad_add(b, pad_flag(second, 1), pad_select());
+    b = pad_add(b, pad_flag(second, 2), pad_start());
+    b = pad_add(b, pad_flag(second, 4), pad_left_stick());
+    b = pad_add(b, pad_flag(second, 8), pad_right_stick());
+    b = pad_add(b, pad_flag(second, 16), pad_home());
+    let axes = [4]i64{ pad_word_axis(data, 4), pad_word_axis(data, 6), pad_word_axis(data, 8), pad_word_axis(data, 10) };
+    return PadReport { ok: true, buttons: b, axes: axes };
+}
+
+fn pad_packed_axis(value: i64, sign: i64) -> i64 {
+    let v = (value - 2048) * sign * 1000 / 1500;
+    if v > 1000 {
+        return 1000;
+    }
+    if v < -1000 {
+        return -1000;
+    }
+    return v;
+}
+
+fn pad_packed_x(data: []u8, at: i64) -> i64 {
+    return cast<i64>(data[at]) + (cast<i64>(data[at + 1]) % 16) * 256;
+}
+
+fn pad_packed_y(data: []u8, at: i64) -> i64 {
+    return cast<i64>(data[at + 1]) / 16 + cast<i64>(data[at + 2]) * 16;
+}
+
+fn pad_switch2_report(data: []u8) -> PadReport {
+    let right = data[4];
+    let middle = data[5];
+    let left = data[6];
+    var b = 0;
+    b = pad_add(b, pad_flag(right, 4), pad_a());
+    b = pad_add(b, pad_flag(right, 8), pad_b());
+    b = pad_add(b, pad_flag(right, 1), pad_x());
+    b = pad_add(b, pad_flag(right, 2), pad_y());
+    b = pad_add(b, pad_flag(right, 64), pad_right_shoulder());
+    b = pad_add(b, pad_flag(right, 128), pad_right_trigger());
+    b = pad_add(b, pad_flag(middle, 1), pad_select());
+    b = pad_add(b, pad_flag(middle, 2), pad_start());
+    b = pad_add(b, pad_flag(middle, 4), pad_right_stick());
+    b = pad_add(b, pad_flag(middle, 8), pad_left_stick());
+    b = pad_add(b, pad_flag(middle, 16), pad_home());
+    b = pad_add(b, pad_flag(left, 1), pad_down());
+    b = pad_add(b, pad_flag(left, 2), pad_up());
+    b = pad_add(b, pad_flag(left, 4), pad_right());
+    b = pad_add(b, pad_flag(left, 8), pad_left());
+    b = pad_add(b, pad_flag(left, 64), pad_left_shoulder());
+    b = pad_add(b, pad_flag(left, 128), pad_left_trigger());
+    let axes = [4]i64{ pad_packed_axis(pad_packed_x(data, 11), 1), pad_packed_axis(pad_packed_y(data, 11), -1), pad_packed_axis(pad_packed_x(data, 14), 1), pad_packed_axis(pad_packed_y(data, 14), -1) };
+    return PadReport { ok: true, buttons: b, axes: axes };
+}
+
+pub fn pad_read_report(vendor: i64, product: i64, data: []u8) -> PadReport {
+    let n = mem::len(data);
+    if n < 10 {
+        return no_pad_report();
+    }
+    let id = cast<i64>(data[0]);
+    if pad_is_dualsense(vendor, product) {
+        if id == 1 and n >= 48 {
+            return pad_sony_report(data, 1, 8);
+        }
+        if id == 1 {
+            return pad_sony_report(data, 1, 5);
+        }
+        if id == 49 and n >= 12 {
+            return pad_sony_report(data, 2, 9);
+        }
+    } else if pad_is_dualshock(vendor, product) {
+        if id == 1 {
+            return pad_sony_report(data, 1, 5);
+        }
+        if id == 17 and n >= 12 {
+            return pad_sony_report(data, 3, 7);
+        }
+    } else if pad_is_switch_pro(vendor, product) and id == 63 and n >= 12 {
+        return pad_switch_report(data);
+    } else if pad_is_switch2_pro(vendor, product) and id == 5 and n >= 17 {
+        return pad_switch2_report(data);
+    }
+    return no_pad_report();
+}

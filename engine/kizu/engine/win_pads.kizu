@@ -9,6 +9,127 @@ pub extern "c" struct WinPadState {
     right_y: i16,
 }
 
+@link_library("user32")
+extern "c" fn RegisterRawInputDevices(list: usize, count: u32, size: u32) -> i32
+@link_library("user32")
+extern "c" fn GetRawInputData(input: i64, command: u32, data: usize, size: usize, header: u32) -> u32
+@link_library("user32")
+extern "c" fn GetRawInputDeviceInfoW(device: usize, command: u32, data: usize, size: usize) -> u32
+extern "c" struct WinRawDevice {
+    page: u16,
+    usage: u16,
+    flags: u32,
+    target: usize,
+}
+pub struct WinRawPads {
+    device: [4]usize,
+    vendor: [4]i64,
+    product: [4]i64,
+    buttons: [4]i64,
+    axes: [16]i64,
+    ignored: [8]usize,
+    ignored_next: i64,
+}
+
+pub fn new_win_raw_pads() -> WinRawPads {
+    return WinRawPads { device: [4]usize{}, vendor: [4]i64{}, product: [4]i64{}, buttons: [4]i64{}, axes: [16]i64{}, ignored: [8]usize{}, ignored_next: 0 };
+}
+
+pub fn win_raw_pads_listen(hwnd: usize) -> void {
+    if hwnd == 0 {
+        return;
+    }
+    let list = [2]WinRawDevice{ WinRawDevice { page: 1, usage: 4, flags: 8192, target: hwnd }, WinRawDevice { page: 1, usage: 5, flags: 8192, target: hwnd } };
+    let view = list.as_slice();
+    // SAFETY: list holds 2 RAWINPUTDEVICE records of 16 bytes for this call.
+    unsafe RegisterRawInputDevices(unsafe int_from_ptr<usize>(ptr_of(view)), 2, 16);
+}
+
+fn win_raw_u32(bytes: []u8, at: i64) -> i64 {
+    return cast<i64>(bytes[at]) + cast<i64>(bytes[at + 1]) * 256 + cast<i64>(bytes[at + 2]) * 65536 + cast<i64>(bytes[at + 3]) * 16777216;
+}
+
+fn win_raw_slot(raw: &var WinRawPads, device: usize) -> i64 {
+    for 0..pad_slots() |slot| {
+        if raw.device[slot] == device {
+            return slot;
+        }
+    }
+    for 0..8 |k| {
+        if raw.ignored[k] == device {
+            return -1;
+        }
+    }
+    var info = [32]u8{};
+    info[0] = 32;
+    var size = [1]u32{ 32 };
+    let size_view = size.as_mut_slice();
+    let view = info.as_mut_bytes();
+    // SAFETY: info is an RID_DEVICE_INFO of 32 bytes with cbSize set; 536870923 is RIDI_DEVICEINFO.
+    let got = unsafe GetRawInputDeviceInfoW(device, 536870923, win_mut_address_u8(view), win_mut_address_u32(size_view));
+    let vendor = win_raw_u32(view, 8);
+    let product = win_raw_u32(view, 12);
+    if got == 4294967295 or !pad_report_known(vendor, product) {
+        raw.ignored[raw.ignored_next] = device;
+        raw.ignored_next = (raw.ignored_next + 1) % 8;
+        return -1;
+    }
+    for 0..pad_slots() |slot| {
+        if raw.device[slot] == 0 {
+            raw.device[slot] = device;
+            raw.vendor[slot] = vendor;
+            raw.product[slot] = product;
+            return slot;
+        }
+    }
+    return -1;
+}
+
+pub fn win_raw_pads_input(raw: &var WinRawPads, input: i64) -> void {
+    var storage = [1024]u8{};
+    var size = [1]u32{ 1024 };
+    let size_view = size.as_mut_slice();
+    let view = storage.as_mut_bytes();
+    // SAFETY: view has size bytes; 268435459 is RID_INPUT and 24 is sizeof(RAWINPUTHEADER) on x64.
+    let got = cast<i64>(unsafe GetRawInputData(input, 268435459, win_mut_address_u8(view), win_mut_address_u32(size_view), 24));
+    if got < 32 or got > 1024 or win_raw_u32(view, 0) != 2 {
+        return;
+    }
+    let length = win_raw_u32(view, 24);
+    if length <= 0 or 32 + length > got {
+        return;
+    }
+    let device = cast<usize>(win_raw_u32(view, 8) + win_raw_u32(view, 12) * 4294967296);
+    let slot = win_raw_slot(raw, device);
+    if slot < 0 {
+        return;
+    }
+    let report = pad_read_report(raw.vendor[slot], raw.product[slot], view[32..32 + length]);
+    if !report.ok {
+        return;
+    }
+    raw.buttons[slot] = report.buttons;
+    for 0..pad_axis_count() |k| {
+        raw.axes[slot * pad_axis_count() + k] = report.axes[k];
+    }
+}
+
+fn win_raw_forget(raw: &var WinRawPads, slot: i64) -> void {
+    raw.device[slot] = 0;
+    raw.buttons[slot] = 0;
+    for 0..pad_axis_count() |k| {
+        raw.axes[slot * pad_axis_count() + k] = 0;
+    }
+}
+
+pub fn win_raw_pads_removed(raw: &var WinRawPads, device: usize) -> void {
+    for 0..pad_slots() |slot| {
+        if raw.device[slot] == device {
+            win_raw_forget(raw, slot);
+        }
+    }
+}
+
 pub struct WinPads {
     pads: Pads,
     get: usize,
@@ -74,21 +195,44 @@ pub fn win_pad_axes(state: &WinPadState) -> [4]i64 {
     return [4]i64{ win_pad_axis(state.left_x, 1), win_pad_axis(state.left_y, -1), win_pad_axis(state.right_x, 1), win_pad_axis(state.right_y, -1) };
 }
 
-pub fn win_poll_pads(pads: &var WinPads, events: &var Events) -> void {
-    if pads.get == 0 {
-        return;
-    }
+fn win_no_pad_state() -> WinPadState {
+    return WinPadState { packet: 0, buttons: 0, left_trigger: 0, right_trigger: 0, left_x: 0, left_y: 0, right_x: 0, right_y: 0 };
+}
+
+pub fn win_poll_pads(pads: &var WinPads, raw: &var WinRawPads, events: &var Events) -> void {
+    var live = [4]bool{};
+    var any = false;
+    var states = [4]WinPadState{ win_no_pad_state(), win_no_pad_state(), win_no_pad_state(), win_no_pad_state() };
     for 0..pad_slots() |slot| {
         if pads.wait[slot] > 0 {
             pads.wait[slot] = pads.wait[slot] - 1;
         } else {
-            var state = WinPadState { packet: 0, buttons: 0, left_trigger: 0, right_trigger: 0, left_x: 0, left_y: 0, right_x: 0, right_y: 0 };
+            var state = win_no_pad_state();
             if win_read_pad(pads, slot, &var state) {
-                pads_report(&var pads.pads, slot, true, pad_kind_xbox(), win_pad_buttons(&state), win_pad_axes(&state), events);
+                states[slot] = state;
+                live[slot] = true;
+                any = true;
             } else {
                 pads.wait[slot] = 60;
+            }
+        }
+    }
+    for 0..pad_slots() |slot| {
+        if any {
+            // WHY: Steam Input shows one pad both as XInput and as its raw device, so XInput wins to avoid double input.
+            win_raw_forget(raw, slot);
+            if live[slot] {
+                let state = states[slot];
+                pads_report(&var pads.pads, slot, true, pad_kind_xbox(), win_pad_buttons(&state), win_pad_axes(&state), events);
+            } else {
                 pads_report(&var pads.pads, slot, false, 0, 0, [4]i64{}, events);
             }
+        } else if raw.device[slot] != 0 {
+            let at = slot * pad_axis_count();
+            let axes = [4]i64{ raw.axes[at], raw.axes[at + 1], raw.axes[at + 2], raw.axes[at + 3] };
+            pads_report(&var pads.pads, slot, true, pad_kind_of_vendor(raw.vendor[slot]), raw.buttons[slot], axes, events);
+        } else {
+            pads_report(&var pads.pads, slot, false, 0, 0, [4]i64{}, events);
         }
     }
 }
