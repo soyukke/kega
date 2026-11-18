@@ -738,7 +738,19 @@ fn run_tests(allocator: Allocator, game: &Game) -> !bool {
                     try shell.raw(allocator, "-");
                 }
             }
-            if !(try shell.run(io)) {
+            var clock = std::process::monotonic_millis();
+            let passed = try shell.run(io);
+            let seconds = lap(&var clock);
+            var line = string::new(allocator);
+            defer line.deinit(allocator);
+            try line.append_bytes(allocator, "test: ");
+            try line.append_bytes(allocator, test_name);
+            try line.append_bytes(allocator, " (");
+            try std::fmt::append_i64(allocator, &var line, seconds);
+            try line.append_bytes(allocator, " s)");
+            let line_bytes = line.as_bytes();
+            print(line_bytes);
+            if !passed {
                 failed = failed + 1;
             }
         }
@@ -757,8 +769,10 @@ fn run_tests(allocator: Allocator, game: &Game) -> !bool {
 
 fn verify(allocator: Allocator, game: &Game) -> !bool {
     let io = std::io::blocking();
+    var clock = std::process::monotonic_millis();
     let name = game.given.as_bytes();
     let version = try check(allocator);
+    let version_seconds = lap(&var clock);
     var rules = new_shell(allocator);
     defer rules.deinit(allocator);
     try rules.assign(allocator, "k", kizu());
@@ -768,8 +782,10 @@ fn verify(allocator: Allocator, game: &Game) -> !bool {
     ;
     try rules.raw(allocator, rules_script);
     let rules_passed = try rules.run(io);
+    let rules_seconds = lap(&var clock);
     let built = try build_for_test(allocator, game);
     let tests = built and (try run_tests(allocator, game));
+    let tests_seconds = lap(&var clock);
     var budgets = new_shell(allocator);
     defer budgets.deinit(allocator);
     try budgets.raw(allocator, "python3 tools/verify.py budgets");
@@ -777,88 +793,115 @@ fn verify(allocator: Allocator, game: &Game) -> !bool {
     try budgets.word(allocator, name);
     try budgets.word(allocator, headless);
     let budgets_passed = built and (try budgets.run(io));
+    let budgets_seconds = lap(&var clock);
     var machines = new_shell(allocator);
     defer machines.deinit(allocator);
     try machines.raw(allocator, "python3 tools/verify.py states");
     try machines.word(allocator, name);
     try machines.word(allocator, headless);
     let states_passed = built and (try machines.run(io));
+    let states_seconds = lap(&var clock);
     var replays = new_shell(allocator);
     defer replays.deinit(allocator);
     try replays.raw(allocator, "python3 tools/verify.py replays");
     try replays.word(allocator, name);
     try replays.word(allocator, headless);
     let replays_passed = built and (try replays.run(io));
+    let replays_seconds = lap(&var clock);
     var fair = new_shell(allocator);
     defer fair.deinit(allocator);
     try fair.raw(allocator, "python3 tools/verify.py balance");
     try fair.word(allocator, name);
     try fair.word(allocator, headless);
     let fair_passed = built and (try fair.run(io));
+    let fair_seconds = lap(&var clock);
     var stuff = new_shell(allocator);
     defer stuff.deinit(allocator);
     try stuff.raw(allocator, "python3 tools/verify.py assets");
     try stuff.word(allocator, name);
     try stuff.word(allocator, headless);
     let stuff_passed = built and (try stuff.run(io));
+    let stuff_seconds = lap(&var clock);
     var placed = new_shell(allocator);
     defer placed.deinit(allocator);
     try placed.raw(allocator, "python3 tools/layout.py");
     try placed.word(allocator, name);
     try placed.word(allocator, headless);
     let placed_passed = built and (try placed.run(io));
+    let placed_seconds = lap(&var clock);
     var lettering = new_shell(allocator);
     defer lettering.deinit(allocator);
     try lettering.raw(allocator, "python3 tools/text_card.py");
     try lettering.word(allocator, name);
     try lettering.word(allocator, headless);
     let lettering_passed = stuff_passed and (try lettering.run(io));
+    let lettering_seconds = lap(&var clock);
     var spec = new_shell(allocator);
     defer spec.deinit(allocator);
     try spec.raw(allocator, "python3 tools/tla.py check");
     try spec.word(allocator, name);
     let spec_passed = try spec.run(io);
+    let spec_seconds = lap(&var clock);
     var traced = new_shell(allocator);
     defer traced.deinit(allocator);
     try traced.raw(allocator, "python3 tools/tla.py trace");
     try traced.word(allocator, name);
     try traced.word(allocator, headless);
     let traced_passed = built and (try traced.run(io));
+    let traced_seconds = lap(&var clock);
     var driven = new_shell(allocator);
     defer driven.deinit(allocator);
     try driven.raw(allocator, "python3 tools/tla.py mbt");
     try driven.word(allocator, name);
     try driven.word(allocator, headless);
     let driven_passed = built and (try driven.run(io));
+    let driven_seconds = lap(&var clock);
     var read = new_shell(allocator);
     defer read.deinit(allocator);
     try read.raw(allocator, "python3 tools/tla.py code");
     try read.word(allocator, name);
     try read.word(allocator, headless);
     let read_passed = built and (try read.run(io));
-    say_step(version, "verify: version ok", "verify: version FAIL");
-    say_step(rules_passed, "verify: rules ok", "verify: rules FAIL");
-    say_step(tests, "verify: test ok", "verify: test FAIL");
-    say_step(budgets_passed, "verify: budgets ok", "verify: budgets FAIL");
-    say_step(states_passed, "verify: states ok", "verify: states FAIL");
-    say_step(replays_passed, "verify: replays ok", "verify: replays FAIL");
-    say_step(fair_passed, "verify: balance ok", "verify: balance FAIL");
-    say_step(stuff_passed, "verify: assets ok", "verify: assets FAIL");
-    say_step(placed_passed, "verify: layout ok", "verify: layout FAIL");
-    say_step(lettering_passed, "verify: text ok", "verify: text FAIL");
-    say_step(spec_passed, "verify: spec ok", "verify: spec FAIL");
-    say_step(traced_passed, "verify: trace ok", "verify: trace FAIL");
-    say_step(driven_passed, "verify: mbt ok", "verify: mbt FAIL");
-    say_step(read_passed, "verify: code ok", "verify: code FAIL");
+    let read_seconds = lap(&var clock);
+    try say_step(allocator, version, "version", version_seconds);
+    try say_step(allocator, rules_passed, "rules", rules_seconds);
+    try say_step(allocator, tests, "test", tests_seconds);
+    try say_step(allocator, budgets_passed, "budgets", budgets_seconds);
+    try say_step(allocator, states_passed, "states", states_seconds);
+    try say_step(allocator, replays_passed, "replays", replays_seconds);
+    try say_step(allocator, fair_passed, "balance", fair_seconds);
+    try say_step(allocator, stuff_passed, "assets", stuff_seconds);
+    try say_step(allocator, placed_passed, "layout", placed_seconds);
+    try say_step(allocator, lettering_passed, "text", lettering_seconds);
+    try say_step(allocator, spec_passed, "spec", spec_seconds);
+    try say_step(allocator, traced_passed, "trace", traced_seconds);
+    try say_step(allocator, driven_passed, "mbt", driven_seconds);
+    try say_step(allocator, read_passed, "code", read_seconds);
     return read_passed and version and rules_passed and tests and budgets_passed and states_passed and replays_passed and fair_passed and stuff_passed and placed_passed and lettering_passed and spec_passed and traced_passed and driven_passed;
 }
 
-fn say_step(passed: bool, ok: []u8, failed: []u8) -> void {
+fn lap(clock: &var i64) -> i64 {
+    let now = std::process::monotonic_millis();
+    let seconds = (now - clock.* + 500) / 1000;
+    clock.* = now;
+    return seconds;
+}
+
+fn say_step(allocator: Allocator, passed: bool, step: []u8, seconds: i64) -> !void {
+    var line = string::new(allocator);
+    defer line.deinit(allocator);
+    try line.append_bytes(allocator, "verify: ");
+    try line.append_bytes(allocator, step);
     if passed {
-        print(ok);
+        try line.append_bytes(allocator, " ok (");
     } else {
-        print(failed);
+        try line.append_bytes(allocator, " FAIL (");
     }
+    try std::fmt::append_i64(allocator, &var line, seconds);
+    try line.append_bytes(allocator, " s)");
+    let bytes = line.as_bytes();
+    print(bytes);
+    return;
 }
 
 fn lint(allocator: Allocator, game: &Game) -> !bool {
