@@ -46,6 +46,8 @@
 - 時間は `app_frame` に渡される経過時間だけで数えます。
 - 値を残すには `engine::note(&var app.frame.notes, engine::note_save(), 場所, 値, 0)` を出します。次に始めた時に `event_load` で返ってきます (Web は localStorage、Roblox は DataStore)。場所は 0..8191、値は |値| < 2^31 の整数で、1 フレームに出した分はまとめて書かれます。
 
+- 配布した版の異常終了を記録するには、desktop の始めに `engine::diag_open(<保存と同じ名前>)` を呼び、起動の区切りで `engine::diag_step`、窓を開いたら `mac_use_diag`・`win_use_diag` で host に渡し、ループの後で `engine::diag_close` を呼びます (hello の `desktop.kizu` が見本)。保存の場所に `crash.log` (直前のフレーム番号とパニックの文) と `startup.log` (起動の各段階と経過時間) が残ります。次の起動で前の記録は `crash-previous.log` に移ります。端末から動かす時は記録せず、`KEGA_CRASH_LOG=1` で記録します。Web はコンソールに `startup:` と `crash: frame <番号>` の行で出ます。
+
 ## 4. 確かめる
 
 ```sh

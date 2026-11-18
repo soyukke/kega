@@ -1,0 +1,198 @@
+import std;
+import std::mem;
+
+pub struct Diag {
+    ready: bool,
+    head: i32,
+    steps: i32,
+    saved: i32,
+    began: i64,
+    pub frame: i64,
+    path: [1024]u8,
+    path_length: i64,
+}
+
+fn diag_head_length() -> i64 {
+    return 19;
+}
+
+pub fn new_diag() -> Diag {
+    return Diag { ready: false, head: -1, steps: -1, saved: -1, began: 0, frame: 0, path: [1024]u8{}, path_length: 0 };
+}
+
+fn diag_fd(path: []u8, append: bool) -> i32 {
+    var flags = 1;
+    if append {
+        flags = 9;
+    }
+    comptime if std::target::is_windows() {
+        return win_diag_fd(path, flags);
+    } else {
+        return mac_diag_fd(path, flags);
+    }
+}
+
+fn diag_put(fd: i32, bytes: []u8) -> void {
+    comptime if std::target::is_windows() {
+        win_diag_put(fd, bytes);
+    } else {
+        mac_diag_put(fd, bytes);
+    }
+}
+
+fn diag_put_head(fd: i32, bytes: []u8) -> void {
+    comptime if std::target::is_windows() {
+        win_diag_put_head(fd, bytes);
+    } else {
+        mac_diag_put_head(fd, bytes);
+    }
+}
+
+fn diag_head(frame: i64) -> [19]u8 {
+    var line = [19]u8{};
+    let word = "frame ";
+    for 0..6 |k| {
+        line[k] = word[k];
+    }
+    var rest = frame;
+    var k = 17;
+    while k >= 6 {
+        line[k] = cast<u8>(48 + rest % 10);
+        rest = rest / 10;
+        k = k - 1;
+    }
+    line[18] = 10;
+    return line;
+}
+
+fn diag_wanted() -> bool {
+    if std::process::env("KEGA_CRASH_LOG") |forced| {
+        return mem::len(forced) > 0;
+    }
+    comptime if std::target::is_windows() {
+        return !win_diag_terminal();
+    } else {
+        return !mac_diag_terminal();
+    }
+}
+
+pub fn diag_open(name: []u8) -> Diag {
+    if !diag_wanted() {
+        return new_diag();
+    }
+    var dir = saves_dir(name) catch return new_diag();
+    defer dir.deinit(mem::page_allocator());
+    let path = dir.as_bytes();
+    return diag_open_at(path);
+}
+
+fn diag_join(dir: []u8, file: []u8) -> std::mem::Error!std::string::String {
+    let allocator = mem::page_allocator();
+    var path = std::string::new(allocator);
+    errdefer path.deinit(allocator);
+    try path.append_bytes(allocator, dir);
+    comptime if std::target::is_windows() {
+        try path.append_bytes(allocator, "\");
+    } else {
+        try path.append_bytes(allocator, "/");
+    }
+    try path.append_bytes(allocator, file);
+    return move path;
+}
+
+fn diag_keep_last(crash: &[]u8, previous: &[]u8) -> void {
+    let io = std::io::blocking();
+    let had = std::fs::exists(io, crash) catch return;
+    if !had {
+        return;
+    }
+    let allocator = mem::page_allocator();
+    var text = std::fs::read_file(io, allocator, crash, mem::Limit::Unlimited) catch return;
+    defer text.deinit(allocator);
+    if text.len() > diag_head_length() {
+        std::fs::rename(io, crash, previous) catch return;
+    }
+}
+
+pub fn diag_open_at(dir: []u8) -> Diag {
+    var diag = new_diag();
+    if mem::len(dir) == 0 or mem::len(dir) > 900 or !saves_folder(dir) {
+        return diag;
+    }
+    let allocator = mem::page_allocator();
+    var crash = diag_join(dir, "crash.log") catch return diag;
+    defer crash.deinit(allocator);
+    var previous = diag_join(dir, "crash-previous.log") catch return diag;
+    defer previous.deinit(allocator);
+    var startup = diag_join(dir, "startup.log") catch return diag;
+    defer startup.deinit(allocator);
+    let crash_path = crash.as_bytes();
+    let previous_path = previous.as_bytes();
+    let startup_path = startup.as_bytes();
+    let io = std::io::blocking();
+    diag_keep_last(&crash_path, &previous_path);
+    let line = diag_head(0);
+    let head_bytes = line.as_bytes();
+    std::fs::write_file(io, &crash_path, &head_bytes) catch return diag;
+    let empty = "";
+    std::fs::write_file(io, &startup_path, &empty) catch return diag;
+    diag.head = diag_fd(crash_path, false);
+    diag.steps = diag_fd(startup_path, true);
+    let tail = diag_fd(crash_path, true);
+    if diag.head < 0 or diag.steps < 0 or tail < 0 {
+        return diag;
+    }
+    comptime if std::target::is_windows() {
+        diag.saved = win_diag_redirect(tail);
+    } else {
+        diag.saved = mac_diag_redirect(tail);
+    }
+    for 0..mem::len(crash_path) |k| {
+        diag.path[k] = crash_path[k];
+    }
+    diag.path_length = mem::len(crash_path);
+    diag.began = std::process::monotonic_millis();
+    diag.ready = true;
+    return diag;
+}
+
+pub fn diag_step(diag: &var Diag, name: []u8) -> void {
+    if !diag.ready {
+        return;
+    }
+    let allocator = mem::page_allocator();
+    var line = std::string::new(allocator);
+    defer line.deinit(allocator);
+    std::fmt::append_i64(allocator, &var line, std::process::monotonic_millis() - diag.began) catch return;
+    line.append_bytes(allocator, " ms ") catch return;
+    line.append_bytes(allocator, name) catch return;
+    line.append_byte(allocator, 10) catch return;
+    let bytes = line.as_bytes();
+    diag_put(diag.steps, bytes);
+}
+
+pub fn diag_frame(diag: &var Diag) -> void {
+    diag.frame = diag.frame + 1;
+    if !diag.ready {
+        return;
+    }
+    let line = diag_head(diag.frame);
+    let bytes = line.as_bytes();
+    diag_put_head(diag.head, bytes);
+}
+
+pub fn diag_close(diag: &var Diag) -> void {
+    if !diag.ready {
+        return;
+    }
+    diag.ready = false;
+    comptime if std::target::is_windows() {
+        win_diag_restore(diag.saved, diag.head, diag.steps);
+    } else {
+        mac_diag_restore(diag.saved, diag.head, diag.steps);
+    }
+    let bytes = diag.path.as_bytes();
+    let path = bytes[0..diag.path_length];
+    let io = std::io::blocking();
+    std::fs::remove_file(io, &path) catch return;
+}

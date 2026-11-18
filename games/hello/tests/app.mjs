@@ -7,8 +7,8 @@
 // 埋め方で日本語と英語にして比べる。遊びの筋 (怪我が無いと病院に断られる、入院すると最少の歩数を保存する、リンクの形) も確かめる。
 // 新しいゲームでは、cases と「遊びの筋」をそのゲームに合わせて書き換える。
 
-import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadWasm } from "../../../engine/tests/wasm.mjs";
@@ -222,6 +222,20 @@ for (const problem of checkHashRate()) fail(problem);
   writeFileSync(join(dir, "save.txt"), "7 -3\n1023 2147483647\n");
   const old = execFileSync(headless, ["saves", dir, "8191", "1"], { encoding: "utf8" }).trim();
   if (old !== "7\n-3\n1023\n2147483647") fail(`saves: old file ${JSON.stringify(old)}`);
+  rmSync(dir, { recursive: true, force: true });
+}
+
+// パニックの内容と直前のフレームが crash.log に残り、次に起動しても前の記録は crash-previous.log に残る。
+{
+  const dir = mkdtempSync(join(tmpdir(), "kega-crash-"));
+  const crash = (frames) => spawnSync(headless, ["crash", dir, `${frames}`], { encoding: "utf8" });
+  if (crash(120).status === 0) fail("crash: the panic did not stop the program");
+  const log = readFileSync(join(dir, "crash.log"), "utf8");
+  if (!log.startsWith("frame 000000000120\n") || !log.includes("index out of bounds")) fail(`crash.log: ${JSON.stringify(log)}`);
+  if (!readFileSync(join(dir, "startup.log"), "utf8").includes(" ms start\n")) fail("startup.log: no start step");
+  crash(7);
+  if (!readFileSync(join(dir, "crash-previous.log"), "utf8").startsWith("frame 000000000120\n")) fail("crash-previous.log: the earlier crash is gone");
+  if (!readFileSync(join(dir, "crash.log"), "utf8").startsWith("frame 000000000007\n")) fail("crash.log: not the latest crash");
   rmSync(dir, { recursive: true, force: true });
 }
 

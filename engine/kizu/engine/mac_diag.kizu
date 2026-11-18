@@ -1,0 +1,56 @@
+import std;
+import std::mem;
+
+extern "c" fn open(path: usize, flags: i32) -> i32
+extern "c" fn close(fd: i32) -> i32
+extern "c" fn write(fd: i32, data: usize, count: usize) -> i64
+extern "c" fn pwrite(fd: i32, data: usize, count: usize, offset: i64) -> i64
+extern "c" fn dup(fd: i32) -> i32
+extern "c" fn dup2(from: i32, to: i32) -> i32
+extern "c" fn isatty(fd: i32) -> i32
+pub fn mac_diag_fd(path: []u8, flags: i64) -> i32 {
+    let allocator = mem::page_allocator();
+    var name = std::string::new(allocator);
+    defer name.deinit(allocator);
+    name.append_bytes(allocator, path) catch return -1;
+    name.append_byte(allocator, 0) catch return -1;
+    let bytes = name.as_bytes();
+    // SAFETY: bytes is NUL-terminated and outlives this call.
+    return unsafe open(unsafe int_from_ptr<usize>(ptr_of(bytes)), cast<i32>(flags));
+}
+
+pub fn mac_diag_put(fd: i32, bytes: []u8) -> void {
+    // SAFETY: reads exactly the length of bytes.
+    unsafe write(fd, unsafe int_from_ptr<usize>(ptr_of(bytes)), cast<usize>(mem::len(bytes)));
+}
+
+pub fn mac_diag_put_head(fd: i32, bytes: []u8) -> void {
+    // SAFETY: reads exactly the length of bytes.
+    unsafe pwrite(fd, unsafe int_from_ptr<usize>(ptr_of(bytes)), cast<usize>(mem::len(bytes)), 0);
+}
+
+pub fn mac_diag_terminal() -> bool {
+    // SAFETY: plain call.
+    return unsafe isatty(2) != 0;
+}
+
+pub fn mac_diag_redirect(tail: i32) -> i32 {
+    // SAFETY: plain calls on descriptors this process owns.
+    let saved = unsafe dup(2);
+    // SAFETY: as above.
+    unsafe dup2(tail, 2);
+    // SAFETY: as above.
+    unsafe close(tail);
+    return saved;
+}
+
+pub fn mac_diag_restore(saved: i32, head: i32, steps: i32) -> void {
+    // SAFETY: plain calls on descriptors the diagnostics opened.
+    unsafe dup2(saved, 2);
+    // SAFETY: as above.
+    unsafe close(saved);
+    // SAFETY: as above.
+    unsafe close(head);
+    // SAFETY: as above.
+    unsafe close(steps);
+}
