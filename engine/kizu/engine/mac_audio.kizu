@@ -199,6 +199,8 @@ pub struct MacMusic {
     song: i64,
     players: [8]usize,
     old: [8]usize,
+    old_gain: f64,
+    fade_in: bool,
     old_from: f64,
     old_until: f64,
     started: f64,
@@ -212,7 +214,7 @@ fn no_song(id: i64) -> []u8 {
 }
 
 pub fn new_mac_music() -> MacMusic {
-    return MacMusic { songs: no_song, song_count: 0, bar: 2.0, song: -1, players: [8]usize{}, old: [8]usize{}, old_from: 0.0, old_until: 0.0, started: 0.0, rate: 1.0, clock: 0, ready: false };
+    return MacMusic { songs: no_song, song_count: 0, bar: 2.0, song: -1, players: [8]usize{}, old: [8]usize{}, old_gain: 1.0, fade_in: false, old_from: 0.0, old_until: 0.0, started: 0.0, rate: 1.0, clock: 0, ready: false };
 }
 
 fn music_bar(o: &Objc) -> f64 {
@@ -336,6 +338,7 @@ pub fn mac_music_frame(o: &Objc, music: &var MacMusic, sound: &Sound) -> void {
     }
     if sound.cut {
         stop_players(o, &var music.players);
+        stop_players(o, &var music.old);
         music.song = -1;
     }
     var wanted = sound.song;
@@ -362,8 +365,16 @@ pub fn mac_music_frame(o: &Objc, music: &var MacMusic, sound: &Sound) -> void {
         }
         stop_players(o, &var music.old);
         music.old = music.players;
+        music.old_gain = 1.0;
+        if music.fade_in {
+            music.old_gain = music_incoming(now, music.old_from, music.old_until);
+        }
         music.old_from = start;
         music.old_until = start + bar / 8.0;
+        music.fade_in = sound.fade_ms >= 0;
+        if music.fade_in {
+            music.old_until = music.old_from + cast<f64>(sound.fade_ms) / 1000.0;
+        }
         for 0..8 |k| {
             if fresh[k] != 0 {
                 send_f32(o, fresh[k], c"setRate:", rate);
@@ -384,6 +395,9 @@ pub fn mac_music_frame(o: &Objc, music: &var MacMusic, sound: &Sound) -> void {
     for 0..8 |k| {
         if music.players[k] != 0 {
             var volume = master * cast<f64>(layer_volume(sound, k)) / 1000.0;
+            if music.fade_in {
+                volume = volume * music_incoming(now, music.old_from, music.old_until);
+            }
             if now < music.started {
                 volume = 0.0;
             }
@@ -394,14 +408,16 @@ pub fn mac_music_frame(o: &Objc, music: &var MacMusic, sound: &Sound) -> void {
         }
     }
     music.rate = rate;
-    if music.old[0] != 0 or music.old[1] != 0 or music.old[2] != 0 {
+    if music.old_until > 0.0 {
         if now >= music.old_until {
             stop_players(o, &var music.old);
+            music.fade_in = false;
+            music.old_until = 0.0;
         } else if now > music.old_from {
             let left = (music.old_until - now) / math::max<f64>(music.old_until - music.old_from, 0.001);
             for 0..8 |k| {
                 if music.old[k] != 0 {
-                    send_f32(o, music.old[k], c"setVolume:", master * left * cast<f64>(layer_volume(sound, k)) / 1000.0);
+                    send_f32(o, music.old[k], c"setVolume:", master * music.old_gain * left * cast<f64>(layer_volume(sound, k)) / 1000.0);
                 }
             }
         }

@@ -89,3 +89,13 @@ binding でイベントを受けている間に、`engine::web_read_input(offset
 結果は受信が完了した後のフレームの `app_frame` の直前に、`app_event(address, engine::event_http_result(), id, status, byte_count)` として一度届く。HTTP 429 や 500 もステータスと本文をそのまま返す。通信切断、別オリジン、リダイレクトではステータス 0・本文 0 バイトになる。本文はイベントの中で `engine::web_read_input(offset, destination)` を使って読む。再送するかどうかはゲーム側で決める。再戦では新しい ID を発行し、今待っている ID と一致する結果だけを適用する。
 
 固定 tick の入力ログには、適用した tick、同じ tick 内の順序、要求 ID、ステータス、本文のバイト列を記録する。再生開始時に binding が `engine::web_http_live(false)` を呼ぶと、未配達の応答を破棄し、進行中の通信を中断する。記録した tick に、ゲームがライブ時と同じ結果処理を呼ぶ。新しく遊ぶときは `engine::web_http_live(true)` で再開する。`?record`、`?at`、`?verify` ではホストが通信を常に止める。HTTP の本文を共有 URL に含めるかはゲームが決める。
+
+Web・Mac・Windows の Overlay では、`set_clip(&var overlay, i, x, y, w, h)` で項目を舞台座標の左上 (x, y) と幅・高さの矩形に切り取れる。回転する項目でも枠は固定。幅か高さが 0 の枠は空になる。
+
+曲をすぐ 2 秒で混ぜ替えるには `music_fade(&var frame.sound, next_song, 2.0)` を呼ぶ。0 秒は即時、曲番号 -1 はフェードアウト。同じ曲を指定しても再開しない。Web・Mac・Windows と Web 録画で使える。
+
+Web・Mac・Windows の画像の破片は、輪郭に沿って並べた 3〜8 個の `image_vertex(x, y, u, v)` を `image_polygon(&var overlay, key, cx, cy, image_id, color, alpha, vertices.as_slice())` で描く。座標は中心からの舞台単位、UV は画像の左上 (0, 0) から右下 (1, 1)。単純な凹多角形も使える。返る項目番号に `set_turn` と `set_clip` が効く。
+
+Mac・Windows が `event_feature` に `feature_window_modes()` を含めたら、`note_window_mode()` の a で窓 (0)、枠なし窓 (1)、枠なし全画面 (2)、排他全画面 (3) を選べる。排他全画面の b・c は表示モードの幅・高さ（画素）。結果は `event_window_mode()` の a で受け取り、窓の実寸は従来の `event_window_size()` で受け取る。
+
+Overlay の項目数は既定で 1024。粒などを多く並べる画面は描画前に `set_overlay_limit(&var frame.overlay, 4096)` を呼ぶ。設定は Overlay を新しく作るまで有効。上限いっぱいなら追加関数は −1 を返す。描画数を継続して検査するにはゲームの `verify.json` に `budgets.overlay_items` を設定する。

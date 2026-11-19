@@ -1,0 +1,129 @@
+@link_framework("CoreGraphics")
+extern "c" fn CGDisplayCopyAllDisplayModes(id: u32, options: usize) -> usize
+@link_framework("CoreGraphics")
+extern "c" fn CGDisplayCopyDisplayMode(id: u32) -> usize
+@link_framework("CoreGraphics")
+extern "c" fn CGDisplayModeGetPixelWidth(mode: usize) -> usize
+@link_framework("CoreGraphics")
+extern "c" fn CGDisplayModeGetPixelHeight(mode: usize) -> usize
+@link_framework("CoreGraphics")
+extern "c" fn CGDisplayModeIsUsableForDesktopGUI(mode: usize) -> bool
+@link_framework("CoreGraphics")
+extern "c" fn CGDisplaySetDisplayMode(id: u32, mode: usize, options: usize) -> i32
+@link_framework("CoreGraphics")
+extern "c" fn CGDisplayCapture(id: u32) -> i32
+@link_framework("CoreGraphics")
+extern "c" fn CGDisplayRelease(id: u32) -> i32
+@link_framework("CoreGraphics")
+extern "c" fn CGShieldingWindowLevel() -> i32
+@link_framework("CoreFoundation")
+extern "c" fn CFArrayGetCount(array: usize) -> i64
+@link_framework("CoreFoundation")
+extern "c" fn CFArrayGetValueAtIndex(array: usize, index: i64) -> usize
+fn capture_resolution(w: &var Window, id: u32, width: i64, height: i64) -> bool {
+    // SAFETY: the display and mode are valid for the lifetime of their owning array or capture.
+    let modes = unsafe CGDisplayCopyAllDisplayModes(id, 0);
+    if modes == 0 {
+        return false;
+    }
+    // SAFETY: the display and mode are valid for the lifetime of their owning array or capture.
+    let count = unsafe CFArrayGetCount(modes);
+    var good = false;
+    for 0..count |k| {
+        // SAFETY: the display and mode are valid for the lifetime of their owning array or capture.
+        let mode = unsafe CFArrayGetValueAtIndex(modes, k);
+        // SAFETY: the display and mode are valid for the lifetime of their owning array or capture.
+        if unsafe CGDisplayModeGetPixelWidth(mode) == cast<usize>(width) and unsafe CGDisplayModeGetPixelHeight(mode) == cast<usize>(height) and unsafe CGDisplayModeIsUsableForDesktopGUI(mode) {
+            // SAFETY: the display and mode are valid for the lifetime of their owning array or capture.
+            let original = unsafe CGDisplayCopyDisplayMode(id);
+            if original != 0 {
+                // SAFETY: the display and mode are valid for the lifetime of their owning array or capture.
+                if unsafe CGDisplayCapture(id) == 0 {
+                    // SAFETY: the display and mode are valid for the lifetime of their owning array or capture.
+                    if unsafe CGDisplaySetDisplayMode(id, mode, 0) == 0 {
+                        w.original_mode = original;
+                        w.display_id = id;
+                        good = true;
+                    } else {
+                        // SAFETY: the display and mode are valid for the lifetime of their owning array or capture.
+                        unsafe CGDisplayRelease(id);
+                    }
+                }
+                if !good {
+                    // SAFETY: this releases the reference returned by a Copy call.
+                    unsafe CFRelease(original);
+                }
+            }
+            break;
+        }
+    }
+    // SAFETY: this releases the reference returned by a Copy call.
+    unsafe CFRelease(modes);
+    return good;
+}
+fn mac_restore_resolution(w: &var Window) -> void {
+    if w.original_mode != 0 {
+        // SAFETY: the display and mode are valid for the lifetime of their owning array or capture.
+        unsafe CGDisplaySetDisplayMode(w.display_id, w.original_mode, 0);
+        // SAFETY: the display and mode are valid for the lifetime of their owning array or capture.
+        unsafe CGDisplayRelease(w.display_id);
+        // SAFETY: this releases the reference returned by a Copy call.
+        unsafe CFRelease(w.original_mode);
+        w.original_mode = 0;
+    }
+}
+
+fn mac_set_frame(o: &Objc, window: usize, box: Quad) -> void {
+    // SAFETY: the selector accepts an NSRect by value and a BOOL on arm64.
+    let f = unsafe cast<extern "c" fn(usize, usize, f64, f64, f64, f64, bool) -> void>(unsafe ptr_from_int<ptr<const u8>>(o.send));
+    // SAFETY: the selector accepts an NSRect by value and a BOOL on arm64.
+    unsafe f(window, sel(c"setFrame:display:"), box.a, box.b, box.c, box.d, true);
+}
+
+fn mac_set_form(o: &Objc, w: &var Window, form: i64, width: i64, height: i64) -> void {
+    if form < 0 or form > 3 or (form == 3 and (width <= 0 or height <= 0)) {
+        return;
+    }
+    if w.form == form and form != 3 {
+        return;
+    }
+    if w.form == 0 {
+        w.saved_frame = get_quad(w.window, c"frame");
+        w.saved_style = send0(o, w.window, c"styleMask");
+        w.saved_level = send0(o, w.window, c"level");
+        w.saved_presentation = send0(o, w.app, c"presentationOptions");
+    }
+    mac_restore_resolution(w);
+    let screen = send0(o, w.window, c"screen");
+    var next = form;
+    if next == 3 {
+        let info = send0(o, screen, c"deviceDescription");
+        let number = send1(o, info, c"objectForKey:", cstring(o, c"NSScreenNumber"));
+        let id = cast<u32>(send0(o, number, c"unsignedIntValue"));
+        if id == 0 or !capture_resolution(w, id, width, height) {
+            next = 0;
+        }
+    }
+    var frame = w.saved_frame;
+    var style = w.saved_style;
+    var level = w.saved_level;
+    var presentation = w.saved_presentation;
+    if next > 0 {
+        style = 0;
+    }
+    if next >= 2 {
+        frame = get_quad(send0(o, w.window, c"screen"), c"frame");
+        presentation = 5;
+    }
+    if next == 3 {
+        // SAFETY: the display and mode are valid for the lifetime of their owning array or capture.
+        level = cast<usize>(unsafe CGShieldingWindowLevel() + 1);
+    }
+    send1(o, w.window, c"setStyleMask:", style);
+    send1(o, w.window, c"setLevel:", level);
+    send1(o, w.app, c"setPresentationOptions:", presentation);
+    mac_set_frame(o, w.window, frame);
+    send1(o, w.window, c"makeKeyAndOrderFront:", 0);
+    w.form = next;
+    measure(o, w);
+}

@@ -1,14 +1,62 @@
-// flake の Playwright で WebKit を窓なしで開き、止められるまで開いたままにする (tools/touch_run.py から呼ぶ)。
-const [core, url] = process.argv.slice(2);
-const { webkit } = require(core);
+const assert = require("node:assert/strict");
+const [core, url, channel] = process.argv.slice(2);
+const { webkit, chromium } = require(core);
 
 (async () => {
-  const browser = await webkit.launch({ headless: true, timeout: 60000 });
+  const browser = channel === "chrome"
+    ? await chromium.launch({ channel, headless: true, args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"] })
+    : await webkit.launch({ headless: true, timeout: 60000 });
   const stop = () => browser.close().finally(() => process.exit(0));
   process.on("SIGTERM", stop);
   const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+  await page.route("**/dist/app.mjs", async route => {
+    const response = await route.fetch();
+    const module = (await response.text()).replace("export async function instantiateKizu(", "async function original(");
+    await route.fulfill({response, body: module + `
+      export async function instantiateKizu(...args) {
+        const program = await original(...args);
+        window.gameEvents = [];
+        return {...program, exports: {...program.exports, app_event(app, kind, a, b, c) {
+          if ([13, 14, 27].includes(kind)) window.gameEvents.push([kind, a, b, c]);
+          return program.exports.app_event(app, kind, a, b, c);
+        }}};
+      }
+    `});
+  });
   await page.goto(url, { waitUntil: "commit" });
+  await page.waitForFunction(() => document.querySelector("#stage canvas") && window.gameEvents);
+  const point = await page.evaluate(() => {
+    const stage = document.querySelector("#stage");
+    Object.assign(stage.style, {position:"fixed", left:"0px", top:"0px"});
+    stage.style.setProperty("width", "600px", "important");
+    stage.style.setProperty("height", "400px", "important");
+    const box = stage.getBoundingClientRect();
+    stage.addEventListener("pointerup", (event) => {
+      if (event.isTrusted) window.dragReleasedOutside = event.clientX >= box.right && stage.hasPointerCapture(event.pointerId);
+    });
+    return {x: box.left + 30, y: box.top + 30, outside: box.right + 20};
+  });
+  await page.mouse.move(point.x, point.y);
+  await page.mouse.down();
+  await page.mouse.move(point.outside, point.y);
+  await page.mouse.up();
+  assert.equal(await page.evaluate(() => window.dragReleasedOutside), true);
+  const release = await page.evaluate(() => window.gameEvents.filter(e => e[0] === 13));
+  assert.deepEqual(release.at(-1), [13, 1550, 75, 0]);
+  const events = await page.evaluate(() => {
+    const stage = document.querySelector("#stage");
+    window.gameEvents.length = 0;
+    for (let n = 0; n < 2; n++) {
+      for (const [deltaMode,deltaY] of [[0,0.125], [1,-3], [2,1]]) {
+        stage.dispatchEvent(new WheelEvent("wheel", {deltaMode,deltaY,cancelable:true}));
+      }
+    }
+    return window.gameEvents;
+  });
+  const sequence = [[27,1,125,2], [14,1,125,2], [27,-1,-3000,1], [14,-1,-3000,1], [27,1,400000,2], [14,1,400000,2]];
+  assert.deepEqual(events, [...sequence,...sequence]);
+  if (channel === "chrome") await browser.close();
 })().catch((error) => {
-  console.error(String(error.message).split("\n").slice(0, 4).join("\n"));
+  console.error(error);
   process.exit(1);
 });

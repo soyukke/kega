@@ -35,12 +35,21 @@ def mix_inputs(log, web_dir):
     musics = [e for e in events if e["type"] == "music"]
     for k, e in enumerate(musics):
         end = musics[k + 1]["at"] if k + 1 < len(musics) else seconds
-        length = max(end - e["at"], 0)
+        fade_out = musics[k + 1].get("fade", -1) if k + 1 < len(musics) else -1
+        length = max(min(seconds, end + max(fade_out, 0)) - e["at"], 0)
+        fade_in = e.get("fade", -1)
+        filters = f"atrim=0:{length:.3f},"
+        if fade_in > 0:
+            filters += f"afade=t=in:st=0:d={fade_in:.3f},"
+        if fade_out < 0:
+            filters += f"afade=t=out:st={max(length - 0.3, 0):.3f}:d=0.3,"
+        elif fade_out > 0:
+            filters += f"afade=t=out:st={end - e['at']:.3f}:d={fade_out:.3f},"
         for f in e["files"]:
             index = len(inputs) // 4 + 1
             inputs += ["-stream_loop", "-1", "-i", str(web_dir / "audio" / f["file"])]
             delay = int(e["at"] * 1000)
-            parts.append((index, f"atrim=0:{length:.3f},afade=t=out:st={max(length - 0.3, 0):.3f}:d=0.3,"
+            parts.append((index, filters +
                                  f"volume={0.32 * f['gain']:.3f},adelay={delay}|{delay}"))
     for e in events:
         if e["type"] != "se":
