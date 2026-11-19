@@ -38,6 +38,22 @@ def run(work):
     subprocess.run([kizu, "build", "--target", "native", "--opt", "-o", str(exe), str(package)], check=True)
     subprocess.run([str(exe)], cwd=work, check=True)
     subprocess.run(["node", str(HERE / "check.mjs"), str(work / "overlay.bgra")], check=True)
+    if "--window-modes" in sys.argv:
+        shutil.copy(HERE / "window.kizu", src / "engine")
+        main = src / "main.kizu"
+        scene = main.read_text()
+        main.write_text(scene[:scene.index("pub fn main()")] + """pub fn main() -> !std::process::ExitStatus {
+    if engine::test_window_modes() {
+        return std::process::ExitStatus::Success;
+    }
+    return std::process::ExitStatus::Failure;
+}
+""")
+        window = work / ("window.exe" if os.name == "nt" else "window")
+        subprocess.run([kizu, "build", "--target", "native", "--opt", "-o", str(window), str(package)], check=True)
+        subprocess.run([str(window)], cwd=work, timeout=45, check=True)
+        main.write_text(scene)
+        (src / "engine/window.kizu").unlink()
     if "--web" in sys.argv:
         subprocess.run([kizu, "build", "--target", "wasm32-browser", "--emit", "esm", "-o", str(work / "dist"), str(package)], check=True)
         shutil.copy(ROOT / "engine/web/overlay.js", work)
@@ -52,12 +68,7 @@ def run(work):
         (work / "manifest.json").write_text(json.dumps({"sounds":sounds, "bar":2}))
         for name in ["browser.html", "check.mjs"]:
             shutil.copy(HERE / name, work)
-        chrome = os.environ.get("CHROME", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
-        page = subprocess.run([chrome, "--headless=new", "--allow-file-access-from-files", "--disable-gpu", "--no-first-run",
-                               "--user-data-dir=" + str(work / "profile"), "--virtual-time-budget=10000", "--dump-dom", (work / "browser.html").as_uri()],
-                              capture_output=True, text=True, timeout=60, check=True).stdout
-        if '<pre id="result">passed</pre>' not in page:
-            raise RuntimeError(page.split("<script")[0])
+        subprocess.run(["node", str(HERE / "browser.cjs"), (work / "browser.html").as_uri()], timeout=90, check=True)
 
 
 if __name__ == "__main__":
