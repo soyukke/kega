@@ -36,7 +36,12 @@ def run(work):
     kizu = os.environ.get("KIZU", "kizu")
     exe = work / ("probe.exe" if os.name == "nt" else "probe")
     subprocess.run([kizu, "build", "--target", "native", "--opt", "-o", str(exe), str(package)], check=True)
-    subprocess.run([str(exe)], cwd=work, check=True)
+    (package / "verify.json").write_text(json.dumps({"budgets":{"overlay_items":{"runs":[[]], "match":"^([0-9]+)$", "limit":4018}}}))
+    budget = subprocess.run([sys.executable, str(ROOT / "tools/verify.py"), "budgets", package.as_posix(), str(exe)], cwd=work,
+                            capture_output=True, encoding="utf-8", env={**os.environ, "PYTHONIOENCODING":"utf-8"}, check=True).stdout
+    if "4018 / 4018" not in budget:
+        raise RuntimeError(budget)
+    print("Overlay budget verified at 4018 / 4018")
     subprocess.run(["node", str(HERE / "check.mjs"), str(work / "overlay.bgra")], check=True)
     if "--window-modes" in sys.argv:
         shutil.copy(HERE / "window.kizu", src / "engine")
