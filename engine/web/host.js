@@ -186,6 +186,12 @@ export async function start(config) {
       const value = (negative ? -1 : 1) * (high * 67108864 + low);
       const it = overlay[overlay.length - 1];
       if (!it) return;
+      if (it.kind === 8) {
+        it.vertices ??= [];
+        if (kind === 5) it.vertices.push({x: value, y: extra});
+        if (kind === 6) Object.assign(it.vertices.at(-1), {u: value / 10000, v: extra / 10000});
+        return;
+      }
       it.args ??= [];
       if (kind === 4) {
         const head = it.args[it.args.length - 1];

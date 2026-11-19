@@ -37,6 +37,14 @@ extern "c" fn CGContextSaveGState(context: usize) -> void
 @link_framework("CoreGraphics")
 extern "c" fn CGContextRestoreGState(context: usize) -> void
 @link_framework("CoreGraphics")
+extern "c" fn CGContextSetBlendMode(context: usize, mode: i32) -> void
+@link_framework("CoreGraphics")
+extern "c" fn CGContextBeginTransparencyLayer(context: usize, info: usize) -> void
+@link_framework("CoreGraphics")
+extern "c" fn CGContextEndTransparencyLayer(context: usize) -> void
+@link_framework("CoreGraphics")
+extern "c" fn CGContextConcatCTM(context: usize, transform: CGAffine) -> void
+@link_framework("CoreGraphics")
 extern "c" fn CGContextTranslateCTM(context: usize, x: f64, y: f64) -> void
 @link_framework("CoreGraphics")
 extern "c" fn CGContextRotateCTM(context: usize, angle: f64) -> void
@@ -319,7 +327,7 @@ fn paint_area(o: &Objc, canvas: &Canvas, overlay: &Overlay, texts: &Words, raw: 
                 draw_text(o, canvas, overlay, i, s, texts, raw);
             } else if kind == 5 {
                 draw_shade(canvas, overlay, i, w, h);
-            } else if kind == 6 {
+            } else if kind == 6 or kind == 8 {
                 draw_image(canvas, overlay, i, s);
             } else if kind == 7 {
                 draw_ring(g, overlay, i, s);
@@ -426,6 +434,10 @@ fn draw_image(canvas: &Canvas, it: &Overlay, i: i64, s: f64) -> void {
         flip_y = 1.0;
     }
     // SAFETY: as above.
+    if it.kind[i] == 8 {
+        flip_y = -flip_y;
+    }
+    // SAFETY: the canvas owns the saved context and source image throughout this draw.
     unsafe CGContextScaleCTM(g, flip_x, flip_y);
     var quality: i32 = 3;
     if it.dash[i] == -1 {
@@ -449,12 +461,12 @@ fn draw_image(canvas: &Canvas, it: &Overlay, i: i64, s: f64) -> void {
     }
     if it.color[i] == 16777215 {
         // SAFETY: g is a valid context and the image a valid CGImage.
-        unsafe CGContextDrawImage(g, box, source);
+        paint_image_shape(g, it, i, s, box, source);
     } else {
         let tinted = tint_image(canvas, source, it.color[i]);
         if tinted != 0 {
             // SAFETY: g is a valid context and tinted a valid CGImage.
-            unsafe CGContextDrawImage(g, box, tinted);
+            paint_image_shape(g, it, i, s, box, tinted);
             // SAFETY: tinted came from CGBitmapContextCreateImage.
             unsafe CGImageRelease(tinted);
         }
@@ -463,6 +475,50 @@ fn draw_image(canvas: &Canvas, it: &Overlay, i: i64, s: f64) -> void {
         // SAFETY: part came from CGImageCreateWithImageInRect.
         unsafe CGImageRelease(part);
     }
+}
+
+fn paint_image_shape(g: usize, it: &Overlay, i: i64, s: f64, box: CGRect, source: usize) -> void {
+    if it.kind[i] != 8 {
+        // SAFETY: the canvas owns the saved context and source image throughout this draw.
+        unsafe CGContextDrawImage(g, box, source);
+        return;
+    }
+    // SAFETY: the layer inherits item opacity on compositing and contains all its triangle clips.
+    unsafe CGContextBeginTransparencyLayer(g, 0);
+    // SAFETY: additive coverage joins the two antialiased halves of each shared edge.
+    unsafe CGContextSetBlendMode(g, 27);
+    for 0..(cast<i64>(it.arg_count[i]) / 6) |k| {
+        let at = cast<i64>(it.arg_from[i]) + k * 6;
+        let p = read_vertex(it, at);
+        let q = read_vertex(it, at + 2);
+        let r = read_vertex(it, at + 4);
+        let m = texture_map(p, q, r, s);
+        if m.a == 0.0 and m.b == 0.0 {
+            continue;
+        }
+        // SAFETY: the canvas owns the saved context and source image throughout this draw.
+        unsafe CGContextSaveGState(g);
+        // SAFETY: the canvas owns the saved context and source image throughout this draw.
+        unsafe CGContextBeginPath(g);
+        // SAFETY: the canvas owns the saved context and source image throughout this draw.
+        unsafe CGContextMoveToPoint(g, cast<f64>(p.x) * s, cast<f64>(p.y) * s);
+        // SAFETY: the canvas owns the saved context and source image throughout this draw.
+        unsafe CGContextAddLineToPoint(g, cast<f64>(q.x) * s, cast<f64>(q.y) * s);
+        // SAFETY: the canvas owns the saved context and source image throughout this draw.
+        unsafe CGContextAddLineToPoint(g, cast<f64>(r.x) * s, cast<f64>(r.y) * s);
+        // SAFETY: the canvas owns the saved context and source image throughout this draw.
+        unsafe CGContextClosePath(g);
+        // SAFETY: the canvas owns the saved context and source image throughout this draw.
+        unsafe CGContextClip(g);
+        // SAFETY: the canvas owns the saved context and source image throughout this draw.
+        unsafe CGContextConcatCTM(g, CGAffine { a: m.a, b: m.b, c: -m.c, d: -m.d, tx: m.x + m.c, ty: m.y + m.d });
+        // SAFETY: the canvas owns the saved context and source image throughout this draw.
+        unsafe CGContextDrawImage(g, CGRect { x: 0.0, y: 0.0, width: 1.0, height: 1.0 }, source);
+        // SAFETY: the canvas owns the saved context and source image throughout this draw.
+        unsafe CGContextRestoreGState(g);
+    }
+    // SAFETY: balances the transparency layer opened above.
+    unsafe CGContextEndTransparencyLayer(g);
 }
 
 fn tint_image(canvas: &Canvas, image: usize, color: u32) -> usize {

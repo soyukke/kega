@@ -20,6 +20,6 @@
 - 2026-11-11 作業を終える時に検査を流す hook と `tools/verify_changed.py` を消した。ゲームの `.claude/settings.json` にこの hook があれば消す (検査は区切りで手で流す)。
 - 2026-11-11 ゲームは kega の外に置き、コマンドにフォルダを渡す (`./kega/kega verify .`)。engine を指す所 (`kizu.toml` の paths・テストの import・Roblox の project) は `kega/` を通す。
 
-- Overlay の上限を 4096 項目に拡張した。ゲームごとの描画予算は従来の `budgets.overlay_items.limit` で決める。
+- Overlay は既定の 1024 項目から `set_overlay_limit(&var overlay, 4096)` で拡張できる。設定はフレームをまたいで保持する。物理上限は `overlay_capacity()`、ゲームの検査用予算は `budgets.overlay_items.limit` で決める。
 
 - `event_wheel` の a は従来の向き、b は符号付き量の 1000 倍、c は `wheel_lines()` または `wheel_pixels()`。下向きが正。連続スクロールは `event_wheel_delta()` だけを記録・適用すると、Mac の従来の目盛り未満の移動も拾える。古いリプレイでは c=0 が単位未指定を表す。

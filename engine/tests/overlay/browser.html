@@ -1,0 +1,35 @@
+<!doctype html><meta charset="utf-8"><title>Overlay test</title><pre id="result">waiting</pre>
+<script type="module">
+import { drawOverlay } from "./overlay.js";
+import { instantiateKizu } from "./dist/app.mjs";
+import { checkPixels } from "./check.mjs";
+try {
+  const picture = new Image();
+  picture.src = "./images/checker.png";
+  await picture.decode();
+  const bytes = await (await fetch("./dist/app.wasm")).arrayBuffer();
+  const items = [];
+  const impl = {
+    draw_overlay(_, kind, key, x, y, w, h, rot, color, alpha, alpha2, line, line2, stroke, dash, align, text, name, a, b, c, button, shadow, shadowX, shadowY, flip, clipX, clipY, clipW, clipH) {
+      items.push({kind,key,x,y,w,h,rot,color,alpha,alpha2,line,line2,stroke,dash,align,text,name,a,b,c,button,shadow,shadowX,shadowY,flip,clipX,clipY,clipW,clipH});
+    },
+    draw_arg(_, kind, high, low, negative, extra) {
+      const value = (negative ? -1 : 1) * (high * 67108864 + low);
+      const vertices = (items.at(-1).vertices ??= []);
+      if (kind === 5) vertices.push({x:value, y:extra});
+      if (kind === 6) Object.assign(vertices.at(-1), {u:value/10000, v:extra/10000});
+    }
+  };
+  const host = Object.fromEntries(WebAssembly.Module.imports(new WebAssembly.Module(bytes)).filter(i => i.module === "host").map(i => [i.name, impl[i.name] ?? (() => {})]));
+  const program = await instantiateKizu(bytes, {host, write: () => true});
+  program.start();
+  if (!program.exports.draw() || items.length !== 4018) throw Error("wrong overlay count " + items.length);
+  const c = document.createElement("canvas");
+  c.width = 1280; c.height = 1000;
+  const g = c.getContext("2d", {willReadFrequently:true});
+  drawOverlay(g, 1280, 1000, items, ["H"], {images:[picture]});
+  const {data} = g.getImageData(0,0,1280,1000);
+  checkPixels((x,y) => data.subarray(4*(1280*y+x),4*(1280*y+x)+4));
+  result.textContent = "passed";
+} catch (error) { result.textContent = String(error.stack || error); }
+</script>

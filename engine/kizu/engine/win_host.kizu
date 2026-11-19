@@ -20,6 +20,8 @@ pub struct Win {
     assets: Assets,
     languages: bool,
     language_told: bool,
+    form: i64,
+    mode_told: i64,
     fullscreen_told: i64,
     features_told: bool,
     meshes_lost_told: bool,
@@ -52,6 +54,7 @@ pub fn open_win(title: []u8, texts: fn(i64) -> []u8) -> Win {
     desc[13] = cast<u32>(window.hwnd / 4294967296);
     desc[14] = 1;
     desc[15] = 4;
+    desc[16] = 2;
     let desc_view = desc.as_slice();
     var levels = win_levels();
     let levels_view = levels.as_slice();
@@ -66,7 +69,7 @@ pub fn open_win(title: []u8, texts: fn(i64) -> []u8) -> Win {
         }
     }
     let gpu = win_open_gpu(device.value, context.value);
-    return Win { window: window, gpu: gpu, events: new_events(), diag: new_diag(), raw: new_events(), canvas: new_win_canvas(), words: fixed_words(texts), audio: new_win_audio(), swap: swap.value, target: 0, swap_width: 0, swap_height: 0, last: win_now(), pads: new_win_pads(), saves: new_saves(), assets: no_assets(), languages: false, language_told: true, fullscreen_told: -1, features_told: false, meshes_lost_told: false, quitting: false, size_told: -1, cursor_key: 0, cursor_made: 0 };
+    return Win { window: window, gpu: gpu, events: new_events(), diag: new_diag(), raw: new_events(), canvas: new_win_canvas(), words: fixed_words(texts), audio: new_win_audio(), swap: swap.value, target: 0, swap_width: 0, swap_height: 0, last: win_now(), pads: new_win_pads(), saves: new_saves(), assets: no_assets(), languages: false, language_told: true, form: 0, mode_told: -1, fullscreen_told: -1, features_told: false, meshes_lost_told: false, quitting: false, size_told: -1, cursor_key: 0, cursor_made: 0 };
 }
 
 pub fn win_running(win: &Win) -> bool {
@@ -111,6 +114,20 @@ pub fn win_begin(win: &var Win, shown: &Frame) -> i64 {
         win.size_told = size;
         push_event(&var win.events, event_window_size(), size / 100000, size % 100000, 0);
     }
+    if win.form == 3 and win.window.quit {
+        win_set_form(win, 0, 0, 0);
+    }
+    if win.form == 3 {
+        var state = [1]u32{};
+        let view = state.as_mut_slice();
+        if win_call2(win.swap, 11, win_mut_address_u32(view), 0) == 0 and view[0] == 0 {
+            win_set_form(win, 0, 0, 0);
+        }
+    }
+    if win.form != win.mode_told {
+        win.mode_told = win.form;
+        push_event(&var win.events, event_window_mode(), win.form, 0, 0);
+    }
     var full = 0;
     if win.window.fullscreen {
         full = 1;
@@ -135,13 +152,43 @@ pub fn win_begin(win: &var Win, shown: &Frame) -> i64 {
     return micros;
 }
 
+fn win_set_form(win: &var Win, form: i64, width: i64, height: i64) -> void {
+    if form < 0 or form > 3 or (form == 3 and (width <= 0 or height <= 0 or width > 16384 or height > 16384)) {
+        return;
+    }
+    if form == win.form and form != 3 {
+        return;
+    }
+    if win.form == 3 and win_call2(win.swap, 10, 0, 0) != 0 {
+        return;
+    }
+    win_fullscreen(&var win.window, false);
+    win_borderless(&var win.window, form == 1);
+    win_fullscreen(&var win.window, form >= 2);
+    win.form = form;
+    if form == 3 {
+        var desc = [7]u32{};
+        desc[0] = cast<u32>(width);
+        desc[1] = cast<u32>(height);
+        desc[4] = 87;
+        let view = desc.as_slice();
+        if win_call2(win.swap, 10, 1, 0) != 0 or win_call1(win.swap, 14, win_address_u32(view)) != 0 {
+            win_call2(win.swap, 10, 0, 0);
+            win_fullscreen(&var win.window, false);
+            win.form = 0;
+        }
+    }
+    win.swap_width = 0;
+}
+
 fn win_fit_swap(win: &var Win, width: i64, height: i64) -> void {
     if win.target != 0 and win.swap_width == width and win.swap_height == height {
         return;
     }
+    win_call3(win.gpu.context, 33, 0, 0, 0);
     win_release(win.target);
     win.target = 0;
-    win_call5(win.swap, 13, 0, cast<usize>(width), cast<usize>(height), 0, 0);
+    win_call5(win.swap, 13, 0, cast<usize>(width), cast<usize>(height), 0, 2);
     var iid = [4]u32{ 1863690994, 1317655048, 2504570010, 2622477109 };
     let iid_view = iid.as_slice();
     let buffer = win_make2(win.swap, 9, 0, win_address_u32(iid_view));
@@ -216,13 +263,22 @@ pub fn win_draw(win: &var Win, frame: &Frame) -> void {
     win_music_frame(win.audio.engine, &var win.audio.music, &frame.sound);
     saves_notes(&var win.saves, &frame.notes);
     for 0..frame.notes.count |k| {
+        if frame.notes.kind[k] == note_window_mode() {
+            win_set_form(win, frame.notes.a[k], frame.notes.b[k], frame.notes.c[k]);
+            win.mode_told = -1;
+        }
         if frame.notes.kind[k] == note_fullscreen() {
-            win_fullscreen(&var win.window, frame.notes.a[k] == 1);
+            if frame.notes.a[k] == 1 and win.form < 2 {
+                win_set_form(win, 2, 0, 0);
+            } else if frame.notes.a[k] == 0 and win.form >= 2 {
+                win_set_form(win, 0, 0, 0);
+            }
         }
         if frame.notes.kind[k] == note_language() and win.languages {
             win_language(win, frame.notes.a[k]);
         }
         if frame.notes.kind[k] == note_quit() {
+            win_set_form(win, 0, 0, 0);
             win.quitting = true;
         }
         if frame.notes.kind[k] == note_window_size() {
@@ -260,7 +316,7 @@ pub fn win_use_look(win: &var Win, look: &Look) -> void {
 }
 
 pub fn win_features(win: &Win) -> i64 {
-    var features = feature_capture() + feature_quit() + feature_window_size();
+    var features = feature_capture() + feature_quit() + feature_window_size() + feature_window_modes();
     if win.gpu.meshes.loaded > 0 {
         features = features + feature_mesh();
     }
