@@ -13,6 +13,7 @@ import { DEFAULT_FONT, drawOverlay, fillText } from "./overlay.js";
 import * as sound from "./audio.js";
 import { startDebug } from "./debug.js";
 import * as link from "./link.js";
+import { httpInput } from "./http-input.js";
 import { byteInput } from "./byte-input.js";
 import { textInput } from "./text-input.js";
 import { CODES, LANGUAGE, chooseLanguage, languagesOf, parseTexts, tableOf, textReceiver } from "./text.js";
@@ -108,7 +109,14 @@ export async function start(config) {
   const incoming = byteInput((...args) => send(...args));
   const editor = textInput(incoming.deliver);
   const preview = params.has("at") || params.has("record") || params.has("verify");
+  const http = httpInput(incoming.deliver, preview);
   const known = {
+    post_web_json(host, id, path, pathLength, body, bodyLength) {
+      return Number(http.post(id, decoder.decode(host.readBytes(path, pathLength)), host.readBytes(body, bodyLength)));
+    },
+    set_web_http_live(host, enabled) {
+      http.setLive(enabled !== 0);
+    },
     read_web_input: incoming.read,
     open_text_input(host, id, initial, length, label, labelLength, submit, submitLength) {
       if (preview) return;
@@ -769,6 +777,7 @@ export async function start(config) {
     try {
       const micros = Math.round(Math.min(now - last, 100) * 1000);
       last = now;
+      http.drain();
       if (!recording) pollPads();
       hear(advance(micros));
       keepHash(now);
