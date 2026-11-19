@@ -114,6 +114,11 @@ export function drawOverlay(g, width, height, items, byId, style = {}) {
   for (const it of items) {
     if (it.alpha <= 0 && it.alpha2 <= 0) continue;
     g.save();
+    if (it.clipW >= 0) {
+      g.beginPath();
+      g.rect(it.clipX * s, it.clipY * s, it.clipW * s, it.clipH * s);
+      g.clip();
+    }
     if (it.kind === RECT) rect(g, it, s, grid);
     else if (it.kind === LINE) line(g, it, s);
     else if (it.kind === ARROW) arrow(g, it, s);

@@ -23,6 +23,7 @@ pub struct WinMusic {
     voices: [8]usize,
     rate_of: [8]f64,
     old: [8]usize,
+    fade_in: bool,
     old_from: f64,
     old_until: f64,
     switch_at: f64,
@@ -38,7 +39,7 @@ fn win_no_song(id: i64) -> []u8 {
 }
 
 pub fn new_win_music() -> WinMusic {
-    return WinMusic { songs: win_no_song, song_count: 0, bar: 2.0, song: -1, wanted: -1, voices: [8]usize{}, rate_of: [8]f64{}, old: [8]usize{}, old_from: 0.0, old_until: 0.0, switch_at: 0.0, pcm: [128]usize{}, bytes: [128]i64{}, format: [128]usize{}, tried: [128]bool{}, rate: 1.0, started: false };
+    return WinMusic { songs: win_no_song, song_count: 0, bar: 2.0, song: -1, wanted: -1, voices: [8]usize{}, rate_of: [8]f64{}, old: [8]usize{}, fade_in: false, old_from: 0.0, old_until: 0.0, switch_at: 0.0, pcm: [128]usize{}, bytes: [128]i64{}, format: [128]usize{}, tried: [128]bool{}, rate: 1.0, started: false };
 }
 
 pub fn win_music_songs(music: &var WinMusic, songs: fn(i64) -> []u8, count: i64) -> void {
@@ -383,6 +384,7 @@ pub fn win_music_frame(engine: usize, music: &var WinMusic, sound: &Sound) -> vo
     }
     if sound.cut {
         win_drop_voices(&var music.voices);
+        win_drop_voices(&var music.old);
         music.song = -1;
     }
     var wanted = sound.song;
@@ -407,12 +409,18 @@ pub fn win_music_frame(engine: usize, music: &var WinMusic, sound: &Sound) -> vo
             music.old = music.voices;
             music.old_from = now;
             music.old_until = now + music.bar / 8.0 / rate;
+            music.fade_in = sound.fade_ms >= 0;
+            if music.fade_in {
+                music.old_until = music.old_from + cast<f64>(sound.fade_ms) / 1000.0;
+            }
             var fresh = [8]usize{};
             if wanted >= 0 {
                 for 0..8 |k| {
                     if win_layer_pcm(music, wanted, k) {
                         fresh[k] = win_voice_play(engine, music, wanted * 8 + k);
-                        win_voice_rate(fresh[k], rate);
+                        if fresh[k] != 0 {
+                            win_voice_rate(fresh[k], rate);
+                        }
                     }
                 }
                 for 0..8 |k| {
@@ -434,7 +442,11 @@ pub fn win_music_frame(engine: usize, music: &var WinMusic, sound: &Sound) -> vo
     }
     for 0..8 |k| {
         if music.voices[k] != 0 {
-            win_voice_volume(music.voices[k], master * cast<f64>(layer_volume(sound, k)) / 1000.0);
+            var volume = master * cast<f64>(layer_volume(sound, k)) / 1000.0;
+            if music.fade_in {
+                volume = volume * music_incoming(now, music.old_from, music.old_until);
+            }
+            win_voice_volume(music.voices[k], volume);
             if rate != music.rate {
                 win_voice_rate(music.voices[k], rate);
             }

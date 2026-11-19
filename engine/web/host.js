@@ -21,7 +21,7 @@ import { CODES, LANGUAGE, chooseLanguage, languagesOf, parseTexts, tableOf, text
 const M = 1 / 1000;
 const ASPECT = 1778; // 舞台は 16:9 (高さ 1000 とした幅)
 // engine/kizu/engine の入力・できること・知らせ。
-const EVENT = { key: 1, button: 2, pointerMove: 3, pointerDown: 4, pointerLeave: 5, load: 6, aspect: 8, feature: 10, keyUp: 11, look: 12, pointerUp: 13, wheel: 14, capture: 15, padDown: 16, padUp: 17, padAxis: 18, padConnect: 19, language: 20, fullscreen: 21, pointerKind: 23 };
+const EVENT = { key: 1, button: 2, pointerMove: 3, pointerDown: 4, pointerLeave: 5, load: 6, aspect: 8, feature: 10, keyUp: 11, look: 12, pointerUp: 13, wheel: 14, wheelDelta: 27, capture: 15, padDown: 16, padUp: 17, padAxis: 18, padConnect: 19, language: 20, fullscreen: 21, pointerKind: 23 };
 const FEATURE = { share: 1, image: 2, capture: 4, mesh: 8, model: 16 };
 const NOTE = { save: 1001, share: 1002, image: 1003, capture: 1004, language: 1005, fullscreen: 1006 };
 const RECT = 1;
@@ -195,8 +195,8 @@ export async function start(config) {
     use_text_cell(host, pixels) {
       textCell = pixels;
     },
-    draw_overlay(host, kind, key, x, y, w, h, rot, color, alpha, alpha2, line, line2, stroke, dash, align, text, name, a, b, c, button, shadow, shadowX, shadowY, flip) {
-      overlay.push({ kind, key, x, y, w, h, rot, color: color >>> 0, alpha, alpha2, line, line2, stroke: stroke >>> 0, dash, align, text, name, a, b, c, button , shadow: shadow >>> 0, shadowX, shadowY, flip });
+    draw_overlay(host, kind, key, x, y, w, h, rot, color, alpha, alpha2, line, line2, stroke, dash, align, text, name, a, b, c, button, shadow, shadowX, shadowY, flip, clipX, clipY, clipW = -1, clipH) {
+      overlay.push({ kind, key, x, y, w, h, rot, color: color >>> 0, alpha, alpha2, line, line2, stroke: stroke >>> 0, dash, align, text, name, a, b, c, button , shadow: shadow >>> 0, shadowX, shadowY, flip, clipX, clipY, clipW, clipH });
     },
     play_sound(host, id, gain, pitch) {
       sound.play(names.sounds[id], { gain: gain * M, pitch: pitch * M, jitter: 0 });
@@ -205,14 +205,14 @@ export async function start(config) {
       layerOne = values[1] * M;
       sound.layerVolumes(values.map((v) => v * M));
     },
-    set_music(host, next, now, layer, rate, cut, level, muted, gain = 1000) {
+    set_music(host, next, now, layer, rate, cut, level, muted, gain = 1000, fadeMs = -1) {
       if (cut === 1) {
         sound.tapeStop();
         song = -1;
       }
       if (next !== song) {
         song = next;
-        sound.music(next >= 0 ? names.songs[next] : null, now === 1 ? "now" : "bar");
+        sound.music(next >= 0 ? names.songs[next] : null, now === 1 ? "now" : "bar", fadeMs / 1000);
       }
       sound.intensity(Math.max(layer * M, layerOne));
       sound.speed(rate * M);
@@ -641,6 +641,7 @@ export async function start(config) {
   function buttonAt(x, y) {
     for (let k = overlay.length - 1; k >= 0; k -= 1) {
       const it = overlay[k];
+      if (it.clipW >= 0 && (it.clipW === 0 || it.clipH === 0 || x < it.clipX || y < it.clipY || x >= it.clipX + it.clipW || y >= it.clipY + it.clipH)) continue;
       if (it.kind === RECT && it.button >= 0 && Math.abs(x - it.x) <= it.w / 2 && Math.abs(y - it.y) <= it.h / 2) return it.button;
     }
     return -1;
@@ -669,7 +670,10 @@ export async function start(config) {
     send(EVENT.look, Math.round(event.movementX * scale), Math.round(event.movementY * scale));
   }));
   stage.addEventListener("pointerleave", () => send(EVENT.pointerLeave));
+  const dragging = new Map();
   stage.addEventListener("pointerdown", watch.guard("pointerdown", (event) => {
+    dragging.set(event.pointerId, event.button);
+    if (event.isTrusted && !captured) stage.setPointerCapture(event.pointerId);
     sound.unlock();
     tellPointerKind(event);
     if (captured) return send(EVENT.pointerDown, ...middle(), event.button);
@@ -679,15 +683,27 @@ export async function start(config) {
     if (button >= 0) send(EVENT.button, button);
     else send(EVENT.pointerDown, x, y, event.button);
   }));
-  stage.addEventListener("pointerup", watch.guard("pointerup", (event) => {
+  function endDrag(event) {
+    const button = dragging.get(event.pointerId);
+    if (button === undefined) return;
+    dragging.delete(event.pointerId);
     tellPointerKind(event);
     const [x, y] = captured ? middle() : at(event);
-    send(EVENT.pointerUp, x, y, event.button);
-  }));
+    send(EVENT.pointerUp, x, y, event.type === "pointerup" ? event.button : button);
+  }
+  window.addEventListener("pointerup", watch.guard("pointerup", endDrag), true);
+  stage.addEventListener("pointercancel", watch.guard("pointercancel", endDrag));
+  stage.addEventListener("lostpointercapture", watch.guard("lostpointercapture", endDrag));
   stage.addEventListener("contextmenu", (event) => event.preventDefault());
   stage.addEventListener("wheel", (event) => {
     event.preventDefault();
-    send(EVENT.wheel, Math.sign(event.deltaY));
+    const mode = event.deltaMode;
+    const delta = event.deltaY * (mode === 2 ? stage.getBoundingClientRect().height : 1);
+    const direction = Math.sign(delta);
+    const amount = direction * Math.min(2147483647, Math.round(Math.abs(delta) * 1000));
+    const unit = mode === 1 ? 1 : 2;
+    send(EVENT.wheelDelta, direction, amount, unit);
+    send(EVENT.wheel, direction, amount, unit);
   }, { passive: false });
 
   // キーの番号 (engine/kizu/engine/input.kizu の key_*)。記号は打った文字の ASCII (キー配列によらない。矢印と重なる 37..40 は除く)。

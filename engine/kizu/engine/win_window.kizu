@@ -301,10 +301,23 @@ pub fn win_pump(w: &var WinWindow, events: &var Events) -> void {
             win_pointer(w, &msg, events, kind);
         } else if kind == 522 {
             let turned = signed16(cast<i64>((msg.wparam / 65536) % 65536));
-            if turned > 0 {
-                push_event(events, 14, -1, 0, 0);
-            } else if turned < 0 {
-                push_event(events, 14, 1, 0, 0);
+            if turned != 0 {
+                var settings = WinRect { left: 3, top: 0, right: 0, bottom: 0 };
+                // SAFETY: SPI_GETWHEELSCROLLLINES writes a UINT to the first four bytes.
+                unsafe SystemParametersInfoW(104, 0, &var settings, 0);
+                var unit = wheel_lines();
+                var per_notch = cast<i64>(settings.left);
+                if settings.left == -1 {
+                    unit = wheel_pixels();
+                    per_notch = cast<i64>(w.stage_h);
+                }
+                let amount = -turned * per_notch * 1000 / 120;
+                var direction = 1;
+                if turned > 0 {
+                    direction = -1;
+                }
+                push_event(events, event_wheel_delta(), direction, amount, unit);
+                push_event(events, event_wheel(), direction, amount, unit);
             }
         }
         // SAFETY: msg came from PeekMessageW.
