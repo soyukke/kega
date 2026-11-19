@@ -1,0 +1,63 @@
+import probe::engine;
+import std;
+
+fn words(id: i64) -> []u8 {
+    return "H";
+}
+
+fn image_name(id: i64) -> []u8 {
+    return "checker.png";
+}
+
+fn scene(o: &var engine::Overlay) -> bool {
+    if o.limit != engine::max_overlay() {
+        return false;
+    }
+    engine::set_overlay_limit(o, 4096);
+    for 0..4000 |i| {
+        if engine::rect(o, i, cast<f64>(10 + (i % 100) * 10), cast<f64>(10 + (i / 100) * 5), 4.0, 4.0, 65280, 1.0) != i {
+            return false;
+        }
+    }
+    for 0..2 |k| {
+        let y = 300.0 + cast<f64>(k) * 100.0;
+        let image = engine::image(o, 4000 + k, 150.0, y, 100.0, 80.0, 0, 16777215, 1.0);
+        let text = engine::text(o, 4010 + k, 300.0, y, 60.0, 0, 16777215, 1.0);
+        engine::text(o, 4020 + k, 500.0, y, 60.0, 0, 16777215, 1.0);
+        let top = y - 40.0 * cast<f64>(k);
+        engine::set_clip(o, image, 0.0, top, 600.0, 40.0);
+        engine::set_clip(o, text, 0.0, top, 600.0, 40.0);
+    }
+    for 0..12 |k| {
+        let col = cast<f64>(k % 4);
+        let row = cast<f64>(k / 4);
+        var vertices = [4]engine::ImageVertex { engine::image_vertex(-32.0, -20.0, col / 4.0, row / 3.0), engine::image_vertex(25.0, -24.0, (col + 1.0) / 4.0, row / 3.0), engine::image_vertex(30.0, 20.0, (col + 1.0) / 4.0, (row + 1.0) / 3.0), engine::image_vertex(-20.0, 27.0, col / 4.0, (row + 1.0) / 3.0) };
+        let view = vertices.as_slice();
+        let shape = engine::image_polygon(o, 4030 + k, 100.0 + 100.0 * col, 600.0 + 100.0 * row, 0, 16777215, 0.5, view);
+        if shape < 0 {
+            return false;
+        }
+        engine::set_turn(o, shape, cast<f64>(k) * 0.13);
+    }
+    return o.count == 4018;
+}
+
+export "browser" fn draw() -> i32 {
+    var frame = engine::new_frame();
+    if !scene(&var frame.overlay) {
+        return 0;
+    }
+    engine::emit_frame(&frame);
+    return 1;
+}
+
+pub fn main() -> !std::process::ExitStatus {
+    comptime if std::target::is_native() {
+        var overlay = engine::new_overlay();
+        if !scene(&var overlay) or !engine::test_bitmap(&overlay, words, image_name) {
+            return std::process::ExitStatus::Failure;
+        }
+        print(overlay.count);
+    }
+    return std::process::ExitStatus::Success;
+}

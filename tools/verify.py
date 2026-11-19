@@ -288,7 +288,7 @@ def budgets(game, headless):
             most = max(most, *(int(found) for found in re.findall(items["match"], output)))
         fits = most <= items["limit"]
         ok = ok and fits
-        print(f"budget: 画面の部品 {most} / {items['limit']}" + ("" if fits else " 部品を減らす (1 フレーム 1024 個まで。あふれると後から描く物が消える)"))
+        print(f"budget: 画面の部品 {most} / {items['limit']}" + ("" if fits else " 部品を減らす (あふれると後から描く物が消える)"))
     lost = config.get("meshes_lost")
     if lost is not None:
         most = 0

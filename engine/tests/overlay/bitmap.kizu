@@ -1,0 +1,36 @@
+import std;
+
+pub fn test_bitmap(overlay: &Overlay, word: fn(i64) -> []u8, name: fn(i64) -> []u8) -> bool {
+    var data: usize = 0;
+    comptime if std::target::is_darwin() {
+        let o = objc();
+        let words = fixed_words(word);
+        let assets = shots_assets(name, 1);
+        var canvas = new_canvas(&o);
+        clear_canvas(&o, 0, &var canvas, 1280, 1000);
+        canvas_use_images(&o, &var canvas, &assets);
+        paint_overlay(&o, &canvas, overlay, &words);
+        // SAFETY: the bitmap context remains live until the bytes are written.
+        data = unsafe CGBitmapContextGetData(canvas.context);
+    } else comptime if std::target::is_windows() {
+        let words = fixed_words(word);
+        let assets = shots_assets(name, 1);
+        var canvas = new_win_canvas();
+        win_clear_canvas(&var canvas, 1280, 1000);
+        win_canvas_images(&var canvas, &assets);
+        win_paint_overlay(&var canvas, overlay, &words);
+        data = canvas.pixels;
+    }
+    if data == 0 {
+        return false;
+    }
+    let file = open_for_writing("overlay.bgra");
+    if file == 0 {
+        return false;
+    }
+    // SAFETY: both bitmap hosts have a 5120-byte row at this width.
+    let n = unsafe fwrite(data, 5120, 1000, file);
+    // SAFETY: open_for_writing opened this file.
+    let done = unsafe fclose(file);
+    return n == 1000 and done == 0;
+}

@@ -1,0 +1,146 @@
+import std;
+
+extern "c" fn EnumDisplaySettingsW(device: usize, index: u32, mode: usize) -> i32
+fn mac_pixels(mode: usize) -> i64 {
+    if mode == 0 {
+        return 0;
+    }
+    // SAFETY: the current display handles and local output buffers are valid during this query.
+    let x = unsafe CGDisplayModeGetPixelWidth(mode);
+    // SAFETY: the current display handles and local output buffers are valid during this query.
+    let y = unsafe CGDisplayModeGetPixelHeight(mode);
+    return cast<i64>(x) * 100000 + cast<i64>(y);
+}
+
+fn mac_current(id: u32) -> i64 {
+    // SAFETY: the current display handles and local output buffers are valid during this query.
+    let mode = unsafe CGDisplayCopyDisplayMode(id);
+    let size = mac_pixels(mode);
+    if mode != 0 {
+        // SAFETY: the current display handles and local output buffers are valid during this query.
+        unsafe CFRelease(mode);
+    }
+    return size;
+}
+
+fn mac_window_test() -> bool {
+    let o = objc();
+    var w = open_window(&o, "Window mode check");
+    let screen = send0(&o, w.window, c"screen");
+    let info = send0(&o, screen, c"deviceDescription");
+    let number = send1(&o, info, c"objectForKey:", cstring(&o, c"NSScreenNumber"));
+    let id = cast<u32>(send0(&o, number, c"unsignedIntValue"));
+    let initial = get_quad(w.window, c"frame");
+    let style = send0(&o, w.window, c"styleMask");
+    let original = mac_current(id);
+    if screen == 0 or original == 0 {
+        print("window check: no display");
+        return true;
+    }
+    var good = true;
+    mac_set_form(&o, &var w, 1, 0, 0);
+    good = good and send0(&o, w.window, c"styleMask") % 2 == 0;
+    mac_set_form(&o, &var w, 2, 0, 0);
+    let full = get_quad(w.window, c"frame");
+    let desktop = get_quad(screen, c"frame");
+    good = good and full.c == desktop.c and full.d == desktop.d and mac_current(id) == original;
+    var alt = 0;
+    // SAFETY: the current display handles and local output buffers are valid during this query.
+    let modes = unsafe CGDisplayCopyAllDisplayModes(id, 0);
+    if modes != 0 {
+        // SAFETY: the current display handles and local output buffers are valid during this query.
+        let count = unsafe CFArrayGetCount(modes);
+        for 0..count |k| {
+            // SAFETY: the current display handles and local output buffers are valid during this query.
+            let mode = unsafe CFArrayGetValueAtIndex(modes, k);
+            let size = mac_pixels(mode);
+            // SAFETY: the current display handles and local output buffers are valid during this query.
+            if size != original and size / 100000 >= 640 and size % 100000 >= 480 and unsafe CGDisplayModeIsUsableForDesktopGUI(mode) {
+                alt = size;
+                break;
+            }
+        }
+        // SAFETY: the current display handles and local output buffers are valid during this query.
+        unsafe CFRelease(modes);
+    }
+    if alt != 0 {
+        mac_set_form(&o, &var w, 3, alt / 100000, alt % 100000);
+    }
+    if w.form == 3 {
+        good = good and mac_current(id) == alt;
+        print("exclusive resolution changed");
+    } else {
+        print("exclusive resolution unavailable on runner");
+    }
+    mac_set_form(&o, &var w, 0, 0, 0);
+    let back = get_quad(w.window, c"frame");
+    return good and original == mac_current(id) and back.a == initial.a and back.b == initial.b and back.c == initial.c and back.d == initial.d and send0(&o, w.window, c"styleMask") == style;
+}
+
+fn win_pixels(index: u32) -> i64 {
+    var mode = [55]u32{};
+    mode[17] = 220;
+    let data = mode.as_mut_slice();
+    // SAFETY: the current display handles and local output buffers are valid during this query.
+    if unsafe EnumDisplaySettingsW(0, index, win_mut_address_u32(data)) == 0 {
+        return 0;
+    }
+    return cast<i64>(data[43]) * 100000 + cast<i64>(data[44]);
+}
+
+fn win_window_test() -> bool {
+    var win = open_win("Window mode check", no_text);
+    let original = win_pixels(4294967295);
+    let hwnd = win.window.hwnd;
+    if hwnd == 0 or win.swap == 0 or original == 0 {
+        print("window check: no display");
+        return true;
+    }
+    // SAFETY: the current display handles and local output buffers are valid during this query.
+    let style = unsafe GetWindowLongPtrW(hwnd, -16);
+    var box = WinRect { left: 0, right: 0, top: 0, bottom: 0 };
+    // SAFETY: the current display handles and local output buffers are valid during this query.
+    unsafe GetWindowRect(hwnd, &var box);
+    win_set_form(&var win, 1, 0, 0);
+    // SAFETY: the current display handles and local output buffers are valid during this query.
+    let borderless = unsafe GetWindowLongPtrW(hwnd, -16);
+    var good = borderless != style;
+    win_set_form(&var win, 2, 0, 0);
+    good = good and win.window.fullscreen and win_pixels(4294967295) == original;
+    var alt = 0;
+    for 0..1024 |k| {
+        let size = win_pixels(cast<u32>(k));
+        if size == 0 {
+            break;
+        }
+        if size != original and size / 100000 >= 640 and size % 100000 >= 480 {
+            alt = size;
+            break;
+        }
+    }
+    if alt != 0 {
+        win_set_form(&var win, 3, alt / 100000, alt % 100000);
+    }
+    if win.form == 3 {
+        good = good and win_pixels(4294967295) == alt;
+        print("exclusive resolution changed");
+    } else {
+        print("exclusive resolution unavailable on runner");
+    }
+    win_set_form(&var win, 0, 0, 0);
+    var back = WinRect { left: 0, right: 0, top: 0, bottom: 0 };
+    // SAFETY: the current display handles and local output buffers are valid during this query.
+    unsafe GetWindowRect(hwnd, &var back);
+    // SAFETY: the current display handles and local output buffers are valid during this query.
+    let final_style = unsafe GetWindowLongPtrW(hwnd, -16);
+    return good and final_style == style and box.left == back.left and box.top == back.top and box.right == back.right and box.bottom == back.bottom and win_pixels(4294967295) == original;
+}
+
+pub fn test_window_modes() -> bool {
+    comptime if std::target::is_darwin() {
+        return mac_window_test();
+    } else comptime if std::target::is_windows() {
+        return win_window_test();
+    }
+    return false;
+}

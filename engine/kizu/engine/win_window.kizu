@@ -112,6 +112,7 @@ extern "c" struct WinMonitor {
     work: WinRect,
     flags: u32,
 }
+extern "c" fn GetWindowLongPtrW(hwnd: usize, field: i32) -> i64
 extern "c" fn SetWindowLongPtrW(hwnd: usize, index: i32, value: i64) -> i64
 extern "c" fn GetWindowRect(hwnd: usize, rect: &var WinRect) -> i32
 extern "c" fn MonitorFromWindow(hwnd: usize, flags: u32) -> usize
@@ -196,6 +197,8 @@ pub struct WinWindow {
     look_x: f64,
     look_y: f64,
     pub fullscreen: bool,
+    pub borderless: bool,
+    framed_style: i64,
     saved: WinRect,
     pub pointer_in: bool,
 }
@@ -243,7 +246,7 @@ pub fn open_win_window(title: []u8) -> WinWindow {
     // SAFETY: as above.
     unsafe ShowWindow(hwnd, 5);
     win_raw_pads_listen(hwnd);
-    var w = WinWindow { hwnd: hwnd, raw_pads: new_win_raw_pads(), width: 1280.0, height: 720.0, stage_x: 0.0, stage_y: 0.0, stage_w: 1280.0, stage_h: 720.0, quit: hwnd == 0, captured: false, told: false, look_x: 0.0, look_y: 0.0, fullscreen: false, saved: WinRect { left: 0, top: 0, right: 0, bottom: 0 }, pointer_in: false };
+    var w = WinWindow { hwnd: hwnd, raw_pads: new_win_raw_pads(), width: 1280.0, height: 720.0, stage_x: 0.0, stage_y: 0.0, stage_w: 1280.0, stage_h: 720.0, quit: hwnd == 0, captured: false, told: false, look_x: 0.0, look_y: 0.0, fullscreen: false, borderless: false, framed_style: 0, saved: WinRect { left: 0, top: 0, right: 0, bottom: 0 }, pointer_in: false };
     win_measure(&var w);
     return w;
 }
@@ -301,10 +304,23 @@ pub fn win_pump(w: &var WinWindow, events: &var Events) -> void {
             win_pointer(w, &msg, events, kind);
         } else if kind == 522 {
             let turned = signed16(cast<i64>((msg.wparam / 65536) % 65536));
-            if turned > 0 {
-                push_event(events, 14, -1, 0, 0);
-            } else if turned < 0 {
-                push_event(events, 14, 1, 0, 0);
+            if turned != 0 {
+                var settings = WinRect { left: 3, top: 0, right: 0, bottom: 0 };
+                // SAFETY: SPI_GETWHEELSCROLLLINES writes a UINT to the first four bytes.
+                unsafe SystemParametersInfoW(104, 0, &var settings, 0);
+                var unit = wheel_lines();
+                var per_notch = cast<i64>(settings.left);
+                if settings.left == -1 {
+                    unit = wheel_pixels();
+                    per_notch = cast<i64>(w.stage_h);
+                }
+                let amount = -turned * per_notch * 1000 / 120;
+                var direction = 1;
+                if turned > 0 {
+                    direction = -1;
+                }
+                push_event(events, event_wheel_delta(), direction, amount, unit);
+                push_event(events, event_wheel(), direction, amount, unit);
             }
         }
         // SAFETY: msg came from PeekMessageW.
@@ -367,7 +383,10 @@ pub fn win_resize(w: &var WinWindow, width: i64, height: i64) -> void {
     let dpi = unsafe GetDpiForSystem();
     var rect = WinRect { left: 0, top: 0, right: cast<i32>(width * cast<i64>(dpi) / 96), bottom: cast<i32>(height * cast<i64>(dpi) / 96) };
     // SAFETY: rect is a RECT; the style is the one the window was made with.
-    unsafe AdjustWindowRectExForDpi(&var rect, 13565952, 0, 0, dpi);
+    if !w.borderless {
+        // SAFETY: rect describes the requested client area of the framed window.
+        unsafe AdjustWindowRectExForDpi(&var rect, 13565952, 0, 0, dpi);
+    }
     var now = WinRect { left: 0, top: 0, right: 0, bottom: 0 };
     // SAFETY: now is a RECT.
     unsafe GetWindowRect(w.hwnd, &var now);
@@ -376,12 +395,33 @@ pub fn win_resize(w: &var WinWindow, width: i64, height: i64) -> void {
     win_measure(w);
 }
 
+fn win_borderless(w: &var WinWindow, enabled: bool) -> void {
+    if w.borderless == enabled {
+        return;
+    }
+    var style = w.framed_style;
+    if enabled {
+        // SAFETY: hwnd is the current top-level window; preserve style bits supplied by Windows.
+        w.framed_style = unsafe GetWindowLongPtrW(w.hwnd, -16);
+        style = 2415919104;
+    }
+    // SAFETY: the window owns hwnd; changing its style and refreshing its frame require no pointers.
+    unsafe SetWindowLongPtrW(w.hwnd, -16, style);
+    // SAFETY: the window owns hwnd; changing its style and refreshing its frame require no pointers.
+    unsafe SetWindowPos(w.hwnd, 0, 0, 0, 0, 0, 55);
+    w.borderless = enabled;
+}
+
 pub fn win_fullscreen(w: &var WinWindow, on: bool) -> void {
     if on == w.fullscreen or w.hwnd == 0 {
         return;
     }
     var rect = WinRect { left: 0, top: 0, right: 0, bottom: 0 };
     if on {
+        if !w.borderless {
+            // SAFETY: hwnd is the current window.
+            w.framed_style = unsafe GetWindowLongPtrW(w.hwnd, -16);
+        }
         // SAFETY: saved is a RECT.
         unsafe GetWindowRect(w.hwnd, &var w.saved);
         var info = WinMonitor { size: 40, monitor: WinRect { left: 0, top: 0, right: 0, bottom: 0 }, work: WinRect { left: 0, top: 0, right: 0, bottom: 0 }, flags: 0 };
@@ -397,7 +437,7 @@ pub fn win_fullscreen(w: &var WinWindow, on: bool) -> void {
     } else {
         rect = w.saved;
         // SAFETY: GWL_STYLE with WS_OVERLAPPEDWINDOW | WS_VISIBLE.
-        unsafe SetWindowLongPtrW(w.hwnd, -16, 281001472);
+        unsafe SetWindowLongPtrW(w.hwnd, -16, w.framed_style);
     }
     w.fullscreen = on;
     // SAFETY: plain call; SWP_NOOWNERZORDER | SWP_FRAMECHANGED | SWP_SHOWWINDOW.

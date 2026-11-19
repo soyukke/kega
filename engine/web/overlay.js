@@ -8,6 +8,7 @@ const TEXT = 4;
 const SHADE = 5;
 const IMAGE = 6;
 const RING = 7;
+const POLYGON = 8;
 // 既定の書体 (ゲームは kizu の GameFont で同梱の書体に替えられる。host.js)。
 export const DEFAULT_FONT = { family: "'Hiragino Sans', 'Hiragino Kaku Gothic ProN', system-ui, sans-serif", weight: 900 };
 
@@ -114,12 +115,17 @@ export function drawOverlay(g, width, height, items, byId, style = {}) {
   for (const it of items) {
     if (it.alpha <= 0 && it.alpha2 <= 0) continue;
     g.save();
+    if (it.clipW >= 0) {
+      g.beginPath();
+      g.rect(it.clipX * s, it.clipY * s, it.clipW * s, it.clipH * s);
+      g.clip();
+    }
     if (it.kind === RECT) rect(g, it, s, grid);
     else if (it.kind === LINE) line(g, it, s);
     else if (it.kind === ARROW) arrow(g, it, s);
     else if (it.kind === TEXT) text(g, it, s, byId, font, grid, style.textCell ?? 0, style.lang ?? 1, style.images ?? [], style.imageNames ?? []);
     else if (it.kind === SHADE) shade(g, it, width, height);
-    else if (it.kind === IMAGE) image(g, it, s, style.images ?? []);
+    else if (it.kind === IMAGE || it.kind === POLYGON) image(g, it, s, style.images ?? []);
     else if (it.kind === RING) ring(g, it, s);
     g.restore();
   }
@@ -425,8 +431,53 @@ function image(g, it, s, images) {
   const w = it.w * s;
   const h = it.h * s;
   const picture = tinted(source, it.color);
-  if (it.c > 0) g.drawImage(picture, it.a, it.b, it.c, it.name, -w / 2, -h / 2, w, h);
+  if (it.kind === POLYGON) {
+    polygonImage(g, it.vertices, s, picture);
+  } else if (it.c > 0) g.drawImage(picture, it.a, it.b, it.c, it.name, -w / 2, -h / 2, w, h);
   else g.drawImage(picture, -w / 2, -h / 2, w, h);
+}
+
+let polygonSurface;
+function polygonImage(g, vertices, s, picture) {
+  const transform = g.getTransform();
+  const corners = vertices.map(({x,y}) => transform.transformPoint({x:x*s, y:y*s}));
+  const left = Math.max(0, Math.floor(Math.min(...corners.map(p => p.x))));
+  const top = Math.max(0, Math.floor(Math.min(...corners.map(p => p.y))));
+  const right = Math.min(g.canvas.width, Math.ceil(Math.max(...corners.map(p => p.x))));
+  const bottom = Math.min(g.canvas.height, Math.ceil(Math.max(...corners.map(p => p.y))));
+  if (right <= left || bottom <= top) return;
+  polygonSurface ??= document.createElement("canvas");
+  if (polygonSurface.width < right-left) polygonSurface.width = right-left;
+  if (polygonSurface.height < bottom-top) polygonSurface.height = bottom-top;
+  const layer = polygonSurface.getContext("2d");
+  layer.resetTransform();
+  layer.clearRect(0, 0, right-left, bottom-top);
+  layer.setTransform(transform.a, transform.b, transform.c, transform.d, transform.e-left, transform.f-top);
+  layer.imageSmoothingEnabled = g.imageSmoothingEnabled;
+  layer.imageSmoothingQuality = g.imageSmoothingQuality;
+  layer.globalCompositeOperation = "lighter";
+  for (let k = 0; k < vertices.length; k += 3) {
+    const [p, q, r] = vertices.slice(k, k + 3);
+    const u1 = q.u - p.u, v1 = q.v - p.v, u2 = r.u - p.u, v2 = r.v - p.v;
+    const det = u1 * v2 - u2 * v1;
+    if (!det) continue;
+    const a = ((q.x - p.x) * v2 - (r.x - p.x) * v1) * s / det;
+    const b = ((q.y - p.y) * v2 - (r.y - p.y) * v1) * s / det;
+    const c = ((r.x - p.x) * u1 - (q.x - p.x) * u2) * s / det;
+    const d = ((r.y - p.y) * u1 - (q.y - p.y) * u2) * s / det;
+    layer.save();
+    layer.beginPath();
+    layer.moveTo(p.x * s, p.y * s);
+    layer.lineTo(q.x * s, q.y * s);
+    layer.lineTo(r.x * s, r.y * s);
+    layer.closePath();
+    layer.clip();
+    layer.transform(a, b, c, d, p.x * s - a * p.u - c * p.v, p.y * s - b * p.u - d * p.v);
+    layer.drawImage(picture, 0, 0, 1, 1);
+    layer.restore();
+  }
+  g.resetTransform();
+  g.drawImage(polygonSurface, 0, 0, right-left, bottom-top, left, top, right-left, bottom-top);
 }
 
 // 色を掛けた絵 (色ごとに 1 度だけ作る)。色は透明を掛ける前の値に掛ける (縁が黒くにじまない)。

@@ -7,6 +7,7 @@ pub struct Sound {
     pub pitch: [24]i32,
     pub song: i64,
     pub song_now: bool,
+    pub fade_ms: i32,
     pub layer: i32,
     pub rate: i32,
     pub cut: bool,
@@ -18,7 +19,7 @@ pub struct Sound {
 }
 
 pub fn new_sound() -> Sound {
-    return Sound { count: 0, id: [24]i32{}, gain: [24]i32{}, pitch: [24]i32{}, song: -1, song_now: false, layer: 0, rate: 1000, cut: false, level: 0, muted: false, music_gain: 1000, effects_gain: 1000, layers: [8]i32{ 1000, 0, 0, 0, 0, 0, 0, 0 } };
+    return Sound { count: 0, id: [24]i32{}, gain: [24]i32{}, pitch: [24]i32{}, song: -1, song_now: false, fade_ms: -1, layer: 0, rate: 1000, cut: false, level: 0, muted: false, music_gain: 1000, effects_gain: 1000, layers: [8]i32{ 1000, 0, 0, 0, 0, 0, 0, 0 } };
 }
 
 pub fn play(sound: &var Sound, id: i64, gain: f64, pitch: f64) -> void {
@@ -38,6 +39,24 @@ pub fn music(sound: &var Sound, song: i64, now: bool) -> void {
     }
     sound.song = song;
     sound.song_now = now;
+    sound.fade_ms = -1;
+}
+
+pub fn music_fade(sound: &var Sound, song: i64, seconds: f64) -> void {
+    if sound.song != song {
+        music(sound, song, true);
+        sound.fade_ms = cast<i32>(math::round<f64>(math::clamp<f64>(seconds, 0.0, 2147483.0) * 1000.0));
+    }
+}
+
+pub fn music_incoming(now: f64, start: f64, end: f64) -> f64 {
+    if now < start {
+        return 0.0;
+    }
+    if end <= start {
+        return 1.0;
+    }
+    return math::clamp<f64>((now - start) / (end - start), 0.0, 1.0);
 }
 
 pub fn max_music_layers() -> i64 {
@@ -83,6 +102,7 @@ pub fn effects_volume(sound: &var Sound, gain: f64) -> void {
 
 pub fn cut_music(sound: &var Sound) -> void {
     sound.cut = true;
+    sound.fade_ms = -1;
     sound.song = -1;
 }
 
@@ -99,6 +119,9 @@ pub fn sound_fingerprint(sound: &Sound) -> i64 {
         hash = mix_sound(hash, cast<i64>(sound.pitch[k]));
     }
     hash = mix_sound(hash, sound.song + 1);
+    if sound.fade_ms >= 0 {
+        hash = mix_sound(hash, cast<i64>(sound.fade_ms) + 9);
+    }
     if sound.song_now {
         hash = mix_sound(hash, 1);
     }

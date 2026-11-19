@@ -48,12 +48,20 @@ pub struct Window {
     pub stage_h: f64,
     pub quit: bool,
     pub studio: bool,
+    form: i64,
+    saved_frame: Quad,
+    saved_style: usize,
+    saved_level: usize,
+    saved_presentation: usize,
+    display_id: u32,
+    original_mode: usize,
     pub captured: bool,
     told: bool,
     shift: bool,
     look_x: f64,
     look_y: f64,
     scroll: f64,
+    scroll_pixels: i64,
     pub pointer_in: bool,
 }
 
@@ -94,14 +102,14 @@ pub fn open_window_with(o: &Objc, title: []u8, studio: bool) -> Window {
     send_bool(o, view, c"setWantsLayer:", true);
     let past = send0(o, class(c"NSDate"), c"distantPast");
     let mode = cstring(o, c"kCFRunLoopDefaultMode");
-    var w = Window { app: app, window: window, view: view, past: past, mode: mode, width: 1280.0, height: 720.0, scale: 1.0, stage_x: 0.0, stage_y: 0.0, stage_w: 1280.0, stage_h: 720.0, quit: false, studio: studio, captured: false, told: false, shift: false, look_x: 0.0, look_y: 0.0, scroll: 0.0, pointer_in: false };
+    var w = Window { app: app, window: window, view: view, past: past, mode: mode, width: 1280.0, height: 720.0, scale: 1.0, stage_x: 0.0, stage_y: 0.0, stage_w: 1280.0, stage_h: 720.0, quit: false, studio: studio, form: 0, saved_frame: Quad { a: 0.0, b: 0.0, c: 0.0, d: 0.0 }, saved_style: 0, saved_level: 0, saved_presentation: 0, display_id: 0, original_mode: 0, captured: false, told: false, shift: false, look_x: 0.0, look_y: 0.0, scroll: 0.0, scroll_pixels: 0, pointer_in: false };
     measure(o, &var w);
     return w;
 }
 
 pub fn window_fullscreen(o: &Objc, w: &Window) -> bool {
     let mask = send0(o, w.window, c"styleMask");
-    return (mask / 16384) % 2 == 1;
+    return w.form >= 2 or (mask / 16384) % 2 == 1;
 }
 
 pub fn window_resize(o: &Objc, w: &var Window, width: i64, height: i64) -> void {
@@ -284,22 +292,44 @@ fn pointer(o: &Objc, w: &var Window, event: usize, events: &var Events, kind: us
 }
 
 fn wheel(o: &Objc, w: &var Window, event: usize, events: &var Events) -> void {
-    let moved = get_float(o, event, c"deltaY");
-    if !get_bool(o, event, c"hasPreciseScrollingDeltas") {
-        if moved > 0.0 {
-            push_event(events, 14, -1, 0, 0);
-        } else if moved < 0.0 {
-            push_event(events, 14, 1, 0, 0);
+    let precise = get_bool(o, event, c"hasPreciseScrollingDeltas");
+    let amount = cast<i64>(math::round<f64>(-get_float(o, event, c"scrollingDeltaY") * 1000.0));
+    var unit = wheel_lines();
+    if precise {
+        unit = wheel_pixels();
+    }
+    let moved = -get_float(o, event, c"deltaY");
+    var direction = 0;
+    if moved > 0.0 {
+        direction = 1;
+    } else if moved < 0.0 {
+        direction = -1;
+    }
+    if amount != 0 {
+        var sign = 1;
+        if amount < 0 {
+            sign = -1;
+        }
+        push_event(events, event_wheel_delta(), sign, amount, unit);
+    }
+    if !precise {
+        w.scroll_pixels = 0;
+        if direction != 0 {
+            push_event(events, event_wheel(), direction, amount, unit);
         }
         return;
     }
     w.scroll = w.scroll + moved;
-    if w.scroll >= 3.0 {
+    w.scroll_pixels = w.scroll_pixels + amount;
+    if math::abs<f64>(w.scroll) >= 3.0 {
+        if w.scroll > 0.0 {
+            direction = 1;
+        } else {
+            direction = -1;
+        }
+        push_event(events, event_wheel(), direction, w.scroll_pixels, unit);
         w.scroll = 0.0;
-        push_event(events, 14, -1, 0, 0);
-    } else if w.scroll <= -3.0 {
-        w.scroll = 0.0;
-        push_event(events, 14, 1, 0, 0);
+        w.scroll_pixels = 0;
     }
 }
 
