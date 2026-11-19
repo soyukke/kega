@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
+import { once } from "node:events";
+import { createServer } from "node:http";
 import { test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { byteInput } from "../web/byte-input.js";
 import { HTTP_RESULT, httpInput } from "../web/http-input.js";
 
@@ -88,4 +91,54 @@ test("rendering a replay never enables live POST", (t) => {
   http.setLive(true);
   assert.equal(http.post(1, "/api", "{}"), false);
   assert.equal(requests.length, 0);
+});
+
+test("a delayed local API, an HTTP error and a broken connection feed the same game loop", async (t) => {
+  const attempts = [];
+  const server = createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    attempts.push([req.url, Buffer.concat(chunks).toString()]);
+    if (req.url === "/drop") return res.destroy();
+    if (req.url === "/slow") await delay(1000);
+    res.writeHead(req.url === "/slow" ? 200 : 429);
+    res.end("🍋");
+  });
+  try {
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+  } catch (error) {
+    if (error.code !== "EPERM" && error.code !== "EACCES") throw error;
+    return t.skip("loopback listener unavailable");
+  }
+  t.after(() => {
+    server.closeAllConnections();
+    return new Promise((resolve) => server.close(resolve));
+  });
+  const previous = { location, base: document.baseURI };
+  globalThis.location = new URL(`http://127.0.0.1:${server.address().port}`);
+  document.baseURI = location.href;
+  t.after(() => { globalThis.location = previous.location; document.baseURI = previous.base; });
+  let tick = 0;
+  const log = [];
+  const http = httpInput((kind, id, status, bytes) => {
+    log.push([tick, kind, id, status, new TextDecoder().decode(bytes)]);
+  }, false);
+  const body = '{"word":"唐揚げ"}';
+  for (const [id, path] of [[1, "/slow"], [2, "/limited"], [3, "/drop"]]) {
+    assert.ok(http.post(id, path, body));
+  }
+  const start = performance.now();
+  while (log.length < 3 && performance.now() - start < 5000) {
+    ++tick;
+    http.drain();
+    await delay(16);
+  }
+  http.drain();
+  assert.equal(log.length, 3);
+  assert.ok(log.at(-1)[0] > log[0][0]);
+  assert.deepEqual(log.map(event => event.slice(1)).sort((a, b) => a[1] - b[1]), [
+    [HTTP_RESULT, 1, 200, "🍋"], [HTTP_RESULT, 2, 429, "🍋"], [HTTP_RESULT, 3, 0, ""],
+  ]);
+  assert.deepEqual(attempts.sort(), [["/drop", body], ["/limited", body], ["/slow", body]]);
 });
