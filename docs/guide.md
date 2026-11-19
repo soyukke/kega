@@ -80,4 +80,4 @@ Roblox に出さないなら、`kega.json` に `"targets": ["web", "mac", "win"]
 
 ブラウザの `app_event(address, kind, a, b, c)` に、編集の確定は `engine::event_text_edit()`、送信ボタンまたは Cmd/Ctrl + Enter は `engine::event_text_submit()` として届く。どちらも `a` が欄の ID、`b` は 0、`c` がその時点の本文全体の UTF-8 バイト数。変換の確定や通常の改行だけで送信されることはない。
 
-binding でイベントを受けている間に、`engine::web_read_input(offset, destination)` で本文をコピーしてゲームの関数に渡す。戻り値はコピーしたバイト数。長い本文はオフセットを進めて分割して読める。次のフレームで使う場合はゲーム側にコピーを残す。空の本文も届く。文字数の数え方、上限、送信後に欄を閉じるかはゲームが決める。
+binding でイベントを受けている間に、`engine::web_read_input(offset, destination)` で本文をコピーしてゲームの関数に渡す。固定長配列を使うときは、先に `let destination = buffer.as_mut_bytes();` で書き込み先を借りる。戻り値はコピーしたバイト数。長い本文はオフセットを進めて分割して読める。次のフレームで使う場合はゲーム側にコピーを残す。空の本文も届く。文字数の数え方、上限、送信後に欄を閉じるかはゲームが決める。
