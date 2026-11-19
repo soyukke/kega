@@ -81,3 +81,11 @@ Roblox に出さないなら、`kega.json` に `"targets": ["web", "mac", "win"]
 ブラウザの `app_event(address, kind, a, b, c)` に、編集の確定は `engine::event_text_edit()`、送信ボタンまたは Cmd/Ctrl + Enter は `engine::event_text_submit()` として届く。どちらも `a` が欄の ID、`b` は 0、`c` がその時点の本文全体の UTF-8 バイト数。変換の確定や通常の改行だけで送信されることはない。
 
 binding でイベントを受けている間に、`engine::web_read_input(offset, destination)` で本文をコピーしてゲームの関数に渡す。固定長配列を使うときは、先に `let destination = buffer.as_mut_bytes();` で書き込み先を借りる。戻り値はコピーしたバイト数。長い本文はオフセットを進めて分割して読める。次のフレームで使う場合はゲーム側にコピーを残す。空の本文も届く。文字数の数え方、上限、送信後に欄を閉じるかはゲームが決める。
+
+## Web の JSON POST とリプレイ
+
+ブラウザ用 binding で `engine::web_post_json(id, "/api/turn", body)` を呼ぶ。body はエンコード済み JSON の UTF-8 バイト列。ID はゲームが発行する `i32` で、同じプレイ中に複数の要求を並行して出せる。リプレイ中、または同じ ID の応答がまだゲームに届いていない間は `false` が返る。受理した要求は `true` を返し、描画を続けながら同一オリジンに POST する。
+
+結果は受信が完了した後のフレームの `app_frame` の直前に、`app_event(address, engine::event_http_result(), id, status, byte_count)` として一度届く。HTTP 429 や 500 もステータスと本文をそのまま返す。通信切断、別オリジン、リダイレクトではステータス 0・本文 0 バイトになる。本文はイベントの中で `engine::web_read_input(offset, destination)` を使って読む。再送するかどうかはゲーム側で決める。再戦では新しい ID を発行し、今待っている ID と一致する結果だけを適用する。
+
+固定 tick の入力ログには、適用した tick、同じ tick 内の順序、要求 ID、ステータス、本文のバイト列を記録する。再生開始時に binding が `engine::web_http_live(false)` を呼ぶと、未配達の応答を破棄し、進行中の通信を中断する。記録した tick に、ゲームがライブ時と同じ結果処理を呼ぶ。新しく遊ぶときは `engine::web_http_live(true)` で再開する。`?record`、`?at`、`?verify` ではホストが通信を常に止める。HTTP の本文を共有 URL に含めるかはゲームが決める。
