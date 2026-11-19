@@ -30,6 +30,34 @@ try {
   drawOverlay(g, 1280, 1000, items, ["H"], {images:[picture]});
   const {data} = g.getImageData(0,0,1280,1000);
   checkPixels((x,y) => data.subarray(4*(1280*y+x),4*(1280*y+x)+4));
+  const audio = await import("./audio.js");
+  const offline = new OfflineAudioContext(1, 4 * 16000, 16000);
+  const sources = [];
+  const make = offline.createBufferSource.bind(offline);
+  offline.createBufferSource = () => {
+    const source = make();
+    source.addEventListener("ended", () => source.finished = true);
+    sources.push(source);
+    return source;
+  };
+  window.AudioContext = function() { return offline; };
+  await audio.load(new URL("./", location.href));
+  audio.music("a", "now");
+  audio.music("b", 1, 2);
+  const signal = (await offline.startRendering()).getChannelData(0);
+  function amplitude(t, hz) {
+    let re = 0, im = 0;
+    for (let k = 0; k < 1600; k++) {
+      const phi = 2 * Math.PI * hz * k / 16000;
+      const value = signal[Math.round(t * 16000) + k];
+      re += value * Math.cos(phi); im += value * Math.sin(phi);
+    }
+    return Math.hypot(re, im) / 1600;
+  }
+  const before = amplitude(0.5,220), after = amplitude(3.5,880);
+  if (!(before > 0.01 && after > 0.01 && amplitude(0.5,880) < 0.001 && amplitude(3.5,220) < 0.001 &&
+      amplitude(1.95,220) > before*0.4 && amplitude(1.95,880) > after*0.4)) throw Error("2 second audio crossfade");
+  if (sources.length !== 2 || !sources[0].finished) throw Error("old audio source did not end");
   result.textContent = "passed";
 } catch (error) { result.textContent = String(error.stack || error); }
 </script>
