@@ -23,6 +23,7 @@ let base = null;
 let current = null;
 // ロジックが最後に求めた曲 (null は止める)。読み込みが間に合わなかった曲は、読めた時にこれを鳴らす。
 let wanted = null;
+let wantedFade = -1;
 // 録画中は鳴らさずに記録する: { clock: () => 動画の秒, events: [] }。
 let recorder = null;
 
@@ -71,13 +72,13 @@ export async function load(dir) {
       } catch (error) {
         failed.push(`${name}: ${error.message}`);
       }
-      if (wanted && !current && layers(wanted).every((file) => buffers.has(file))) music(wanted, "now");
+      if (wanted && !current && layers(wanted).every((file) => buffers.has(file))) music(wanted, "now", wantedFade);
     }
   }
   await Promise.all([worker(), worker(), worker(), worker()]);
   if (failed.length > 0) console.error("audio failed to load", failed);
   // 層が読めなかった曲は、読めた層だけで鳴らす。
-  if (wanted && !current) music(wanted, "now");
+  if (wanted && !current) music(wanted, "now", wantedFade);
 }
 
 export function unlock() {
@@ -120,29 +121,39 @@ function nextBar(now) {
 }
 
 // 曲を変える。at: "now" すぐ、"bar" 次の小節の頭、または秒 (context の時刻)。
-export function music(name, at = "bar") {
+export function music(name, at = "bar", seconds = -1) {
   if (recorder) {
-    if (recorder.song !== name) recorder.events.push({ type: "music", at: recorder.clock(), files: songFiles(name) });
+    if (recorder.song !== name) recorder.events.push({ type: "music", at: recorder.clock(), files: songFiles(name), fade: seconds });
     recorder.song = name;
     return;
   }
   wanted = name;
+  wantedFade = seconds;
   if (!context || !manifest) return;
   if (current && current.name === name) return;
   const now = context.currentTime;
   const start = at === "now" || !current ? now + 0.02 : at === "bar" ? nextBar(now) : at;
-  const fade = (manifest.bar / 8) / rate;
+  const fade = seconds >= 0 ? seconds : (manifest.bar / 8) / rate;
   if (current) {
-    for (const { source, gain } of current.sources) {
-      gain.gain.setValueAtTime(gain.gain.value, start);
-      gain.gain.linearRampToValueAtTime(0, start + fade);
-      source.stop(start + fade + 0.05);
+    const envelope = current.envelope.gain;
+    if (start >= current.fullAt) envelope.setValueAtTime(1, start);
+    else {
+      const fraction = Math.max(0, (start - current.startedAt) / (current.fullAt - current.startedAt));
+      envelope.cancelScheduledValues(start);
+      envelope.linearRampToValueAtTime(fraction, start);
     }
+    envelope.linearRampToValueAtTime(0, start + fade);
+    for (const { source } of current.sources) source.stop(start + fade);
   }
   current = null;
   // まだ読めていない曲は鳴らさずに待つ (読めた時に load が鳴らす)。
   if (!name || !buffers.has(`bgm_${name}`)) return;
   const files = layerFiles(name).filter(({ file }) => buffers.has(file));
+  const envelope = context.createGain();
+  const fullAt = start + Math.max(0, seconds);
+  envelope.gain.setValueAtTime(seconds > 0 ? 0 : 1, start);
+  if (seconds > 0) envelope.gain.linearRampToValueAtTime(1, fullAt);
+  envelope.connect(bgmBus);
   const sources = files.map(({ file, layer }) => {
     const source = context.createBufferSource();
     source.buffer = buffers.get(file);
@@ -152,11 +163,11 @@ export function music(name, at = "bar") {
     source.playbackRate.value = rate;
     const gain = context.createGain();
     gain.gain.value = volumes[layer];
-    source.connect(gain).connect(bgmBus);
+    source.connect(gain).connect(envelope);
     source.start(start);
     return { source, gain, layer };
   });
-  current = { name, sources, startedAt: start };
+  current = { name, sources, envelope, startedAt: start, fullAt };
 }
 
 // 層ごとの大きさ (0..1 の 8 つ。層 0 が土台)。

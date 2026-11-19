@@ -19,3 +19,7 @@
 - 2026-11-11 光と空 (`Look`) は kizu の 1 か所に書き、Web も wasm から受け取る。`start` の `look` は消した (渡すと止まる)。ゲームは `src/game` に `pub fn look() -> engine::Look` (`default_look()` から替える項目だけ入れる) を置き、browser の binding に `export "browser" fn look() -> void { let look = game::look(); engine::emit_look(&look); }` を足し、desktop の binding の `mac_use_look`・`win_use_look` (shot は `*_shot_meshes`) にも同じ `game::look()` を渡す。JS の `look` の項目は `Look` の `sun_color`・`sun_power`・`ambient_sky`・`ambient_ground`・`ambient`・`sky_*`・`cloud_*`・`fog_color`・`exposure`・`shadow_size`・`shadow_far`・`lift` などへ移す (色は 0xRRGGBB の数、`finish: null` は既定の値、`occlusion: null` は `occlusion = 0.0`)。`Look { ... }` を全部の項目で組み立てているゲームは `default_look()` から始める。
 - 2026-11-11 作業を終える時に検査を流す hook と `tools/verify_changed.py` を消した。ゲームの `.claude/settings.json` にこの hook があれば消す (検査は区切りで手で流す)。
 - 2026-11-11 ゲームは kega の外に置き、コマンドにフォルダを渡す (`./kega/kega verify .`)。engine を指す所 (`kizu.toml` の paths・テストの import・Roblox の project) は `kega/` を通す。
+
+- Overlay の上限を 4096 項目に拡張した。ゲームごとの描画予算は従来の `budgets.overlay_items.limit` で決める。
+
+- `event_wheel` の a は従来の向き、b は符号付き量の 1000 倍、c は `wheel_lines()` または `wheel_pixels()`。下向きが正。連続スクロールは `event_wheel_delta()` だけを記録・適用すると、Mac の従来の目盛り未満の移動も拾える。古いリプレイでは c=0 が単位未指定を表す。
