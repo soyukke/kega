@@ -97,3 +97,5 @@ Web・Mac・Windows の Overlay では、`set_clip(&var overlay, i, x, y, w, h)`
 Web・Mac・Windows の画像の破片は、輪郭に沿って並べた 3〜8 個の `image_vertex(x, y, u, v)` を `image_polygon(&var overlay, key, cx, cy, image_id, color, alpha, vertices.as_slice())` で描く。座標は中心からの舞台単位、UV は画像の左上 (0, 0) から右下 (1, 1)。単純な凹多角形も使える。返る項目番号に `set_turn` と `set_clip` が効く。
 
 Mac・Windows が `event_feature` に `feature_window_modes()` を含めたら、`note_window_mode()` の a で窓 (0)、枠なし窓 (1)、枠なし全画面 (2)、排他全画面 (3) を選べる。排他全画面の b・c は表示モードの幅・高さ（画素）。結果は `event_window_mode()` の a で受け取り、窓の実寸は従来の `event_window_size()` で受け取る。
+
+Overlay の項目数は既定で 1024。粒などを多く並べる画面は描画前に `set_overlay_limit(&var frame.overlay, 4096)` を呼ぶ。設定は Overlay を新しく作るまで有効。上限いっぱいなら追加関数は −1 を返す。描画数を継続して検査するにはゲームの `verify.json` に `budgets.overlay_items` を設定する。
