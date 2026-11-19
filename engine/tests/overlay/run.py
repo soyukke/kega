@@ -1,5 +1,8 @@
 import binascii
+import json
+import math
 import os
+import wave
 from pathlib import Path
 import shutil
 import struct
@@ -38,6 +41,15 @@ def run(work):
     if "--web" in sys.argv:
         subprocess.run([kizu, "build", "--target", "wasm32-browser", "--emit", "esm", "-o", str(work / "dist"), str(package)], check=True)
         shutil.copy(ROOT / "engine/web/overlay.js", work)
+        shutil.copy(ROOT / "engine/web/audio.js", work)
+        sounds = {}
+        for name, hz in [("a", 220), ("b", 880)]:
+            dest = name + ".wav"
+            with wave.open(str(work / dest), "wb") as wav:
+                wav.setparams((1, 2, 16000, 0, "NONE", ""))
+                wav.writeframes(b"".join(struct.pack("<h", round(5000 * math.sin(2 * math.pi * hz * i / 16000))) for i in range(16000)))
+            sounds["bgm_" + name] = {"file": dest}
+        (work / "manifest.json").write_text(json.dumps({"sounds":sounds, "bar":2}))
         for name in ["browser.html", "check.mjs"]:
             shutil.copy(HERE / name, work)
         chrome = os.environ.get("CHROME", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")

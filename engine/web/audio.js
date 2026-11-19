@@ -72,13 +72,13 @@ export async function load(dir) {
       } catch (error) {
         failed.push(`${name}: ${error.message}`);
       }
-      if (wanted && !current && layers(wanted).every((file) => buffers.has(file))) music(wanted, "now", wantedFade);
+      if (wanted && current?.name !== wanted && layers(wanted).every((file) => buffers.has(file))) music(wanted, "now", wantedFade);
     }
   }
   await Promise.all([worker(), worker(), worker(), worker()]);
   if (failed.length > 0) console.error("audio failed to load", failed);
   // 層が読めなかった曲は、読めた層だけで鳴らす。
-  if (wanted && !current) music(wanted, "now", wantedFade);
+  if (wanted && current?.name !== wanted) music(wanted, "now", wantedFade);
 }
 
 export function unlock() {
@@ -131,6 +131,7 @@ export function music(name, at = "bar", seconds = -1) {
   wantedFade = seconds;
   if (!context || !manifest) return;
   if (current && current.name === name) return;
+  if (name && !buffers.has(`bgm_${name}`)) return;
   const now = context.currentTime;
   const start = at === "now" || !current ? now + 0.02 : at === "bar" ? nextBar(now) : at;
   const fade = seconds >= 0 ? seconds : (manifest.bar / 8) / rate;
@@ -147,7 +148,7 @@ export function music(name, at = "bar", seconds = -1) {
   }
   current = null;
   // まだ読めていない曲は鳴らさずに待つ (読めた時に load が鳴らす)。
-  if (!name || !buffers.has(`bgm_${name}`)) return;
+  if (!name) return;
   const files = layerFiles(name).filter(({ file }) => buffers.has(file));
   const envelope = context.createGain();
   const fullAt = start + Math.max(0, seconds);
