@@ -196,6 +196,7 @@ pub struct WinWindow {
     look_x: f64,
     look_y: f64,
     pub fullscreen: bool,
+    pub borderless: bool,
     saved: WinRect,
     pub pointer_in: bool,
 }
@@ -243,7 +244,7 @@ pub fn open_win_window(title: []u8) -> WinWindow {
     // SAFETY: as above.
     unsafe ShowWindow(hwnd, 5);
     win_raw_pads_listen(hwnd);
-    var w = WinWindow { hwnd: hwnd, raw_pads: new_win_raw_pads(), width: 1280.0, height: 720.0, stage_x: 0.0, stage_y: 0.0, stage_w: 1280.0, stage_h: 720.0, quit: hwnd == 0, captured: false, told: false, look_x: 0.0, look_y: 0.0, fullscreen: false, saved: WinRect { left: 0, top: 0, right: 0, bottom: 0 }, pointer_in: false };
+    var w = WinWindow { hwnd: hwnd, raw_pads: new_win_raw_pads(), width: 1280.0, height: 720.0, stage_x: 0.0, stage_y: 0.0, stage_w: 1280.0, stage_h: 720.0, quit: hwnd == 0, captured: false, told: false, look_x: 0.0, look_y: 0.0, fullscreen: false, borderless: false, saved: WinRect { left: 0, top: 0, right: 0, bottom: 0 }, pointer_in: false };
     win_measure(&var w);
     return w;
 }
@@ -380,13 +381,31 @@ pub fn win_resize(w: &var WinWindow, width: i64, height: i64) -> void {
     let dpi = unsafe GetDpiForSystem();
     var rect = WinRect { left: 0, top: 0, right: cast<i32>(width * cast<i64>(dpi) / 96), bottom: cast<i32>(height * cast<i64>(dpi) / 96) };
     // SAFETY: rect is a RECT; the style is the one the window was made with.
-    unsafe AdjustWindowRectExForDpi(&var rect, 13565952, 0, 0, dpi);
+    if !w.borderless {
+        // SAFETY: rect describes the requested client area of the framed window.
+        unsafe AdjustWindowRectExForDpi(&var rect, 13565952, 0, 0, dpi);
+    }
     var now = WinRect { left: 0, top: 0, right: 0, bottom: 0 };
     // SAFETY: now is a RECT.
     unsafe GetWindowRect(w.hwnd, &var now);
     // SAFETY: plain call; SWP_NOZORDER | SWP_NOACTIVATE.
     unsafe SetWindowPos(w.hwnd, 0, now.left, now.top, rect.right - rect.left, rect.bottom - rect.top, 20);
     win_measure(w);
+}
+
+fn win_borderless(w: &var WinWindow, enabled: bool) -> void {
+    if w.borderless == enabled {
+        return;
+    }
+    var style: i64 = 281001472;
+    if enabled {
+        style = 2415919104;
+    }
+    // SAFETY: the window owns hwnd; changing its style and refreshing its frame require no pointers.
+    unsafe SetWindowLongPtrW(w.hwnd, -16, style);
+    // SAFETY: the window owns hwnd; changing its style and refreshing its frame require no pointers.
+    unsafe SetWindowPos(w.hwnd, 0, 0, 0, 0, 0, 55);
+    w.borderless = enabled;
 }
 
 pub fn win_fullscreen(w: &var WinWindow, on: bool) -> void {
