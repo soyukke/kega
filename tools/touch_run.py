@@ -48,6 +48,8 @@ PROBE = """<script>
   setInterval(() => fetch("/touch-run-progress", { method: "POST", body: JSON.stringify({ phase, frames: seen.frames, errors: seen.errors.length }) }).catch(() => {}), 2000);
   async function run() {
     while (!document.querySelector("#stage") || seen.frames < 5) await wait(100);
+    const { checkTextInput } = await import("/_kega_tests/web_text_input.mjs");
+    checkTextInput();
     phase = "指でなぞる";
     const stage = document.querySelector("#stage");
     const box = stage.getBoundingClientRect();
@@ -93,6 +95,14 @@ def serve(web, results):
         def do_GET(self):
             PROGRESS["files"] = PROGRESS.get("files", 0) + 1
             PROGRESS["last_file"] = self.path
+            if self.path == "/_kega_tests/web_text_input.mjs":
+                body = (ROOT / "engine/tests/web_text_input.mjs").read_bytes()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/javascript")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
             if self.path.split("?")[0] not in ("/", "/index.html"):
                 return super().do_GET()
             page = (web / "index.html").read_text(encoding="utf-8")

@@ -13,6 +13,8 @@ import { DEFAULT_FONT, drawOverlay, fillText } from "./overlay.js";
 import * as sound from "./audio.js";
 import { startDebug } from "./debug.js";
 import * as link from "./link.js";
+import { byteInput } from "./byte-input.js";
+import { textInput } from "./text-input.js";
 import { CODES, LANGUAGE, chooseLanguage, languagesOf, parseTexts, tableOf, textReceiver } from "./text.js";
 
 const M = 1 / 1000;
@@ -103,7 +105,16 @@ export async function start(config) {
   let song = -1;
   const texts = textReceiver();
 
+  const incoming = byteInput((...args) => send(...args));
+  const editor = textInput(incoming.deliver);
+  const preview = params.has("at") || params.has("record") || params.has("verify");
   const known = {
+    read_web_input: incoming.read,
+    open_text_input(host, id, initial, length, label, labelLength, submit, submitLength) {
+      if (preview) return;
+      editor.open(id, decoder.decode(host.readBytes(initial, length)), decoder.decode(host.readBytes(label, labelLength)), decoder.decode(host.readBytes(submit, submitLength)));
+    },
+    close_text_input: editor.close,
     read_actions(host, pointer, capacity) {
       const bytes = new TextEncoder().encode(lent);
       if (bytes.length > (capacity >>> 0)) throw new Error(`actions are longer than ${capacity >>> 0} bytes`);
@@ -685,7 +696,7 @@ export async function start(config) {
   }
 
   window.addEventListener("keydown", watch.guard("keydown", (event) => {
-    if (event.repeat) return;
+    if (editor.takesKey(event, true) || event.repeat) return;
     const code = keyCode(event);
     if (code === 0) return;
     if (code === 32 || code === 13 || code === 9 || (code >= 37 && code <= 40)) event.preventDefault();
@@ -693,6 +704,7 @@ export async function start(config) {
     send(EVENT.key, code, event.shiftKey ? 1 : 0);
   }));
   window.addEventListener("keyup", watch.guard("keyup", (event) => {
+    if (editor.takesKey(event, false)) return;
     const code = keyCode(event);
     if (code !== 0) send(EVENT.keyUp, code);
   }));
