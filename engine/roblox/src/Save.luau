@@ -17,6 +17,8 @@ local FLUSH = 10
 local SLOTS = 8192
 local LIMIT = 2 ^ 31
 local WAIT = 10 -- client が server の用意を待つ秒数 (server が Save.serve を呼ばないゲームでは保存しない)
+local RESULT_OK = 0
+local RESULT_FAILED = 1
 
 export type Values = { [number]: number }
 
@@ -30,6 +32,10 @@ local function valid(slot: any, value: any): boolean
 		and slot < SLOTS
 		and value == math.floor(value)
 		and math.abs(value) < LIMIT
+end
+
+function Save.ok(slot: any, value: any): boolean
+	return valid(slot, value)
 end
 
 -- DataStore と RemoteFunction には文字列の key の表で渡す (数の key の表は配列とみなされ、0 や穴があると落ちる)。
@@ -66,6 +72,9 @@ function Save.serve(name: string)
 	local put = Instance.new("RemoteEvent")
 	put.Name = "Put"
 	put.Parent = folder
+	local result = Instance.new("RemoteEvent")
+	result.Name = "Result"
+	result.Parent = folder
 
 	local okStore, store = pcall(function()
 		return DataStoreService:GetDataStore(name .. ".save")
@@ -75,15 +84,19 @@ function Save.serve(name: string)
 		store = nil
 	end
 
-	-- プレイヤーごとの { values, loaded (読めたか), dirty (まだ書いていない変更があるか), ready (読み終えたか) }。
+	-- プレイヤーごとの { values, loaded (読めたか), dirty (まだ書いていない変更があるか), ready (読み終えたか), pendingSlot, pendingCount }。
 	local states: { [Player]: any } = {}
 
 	local function key(player: Player): string
 		return tostring(player.UserId)
 	end
 
+	local function report(player: Player, code: number, slot: number, count: number)
+		result:FireClient(player, code, slot, count)
+	end
+
 	local function read(player: Player)
-		local state = { values = {}, loaded = false, dirty = false, ready = false }
+		local state = { values = {}, loaded = false, dirty = false, ready = false, pendingSlot = nil, pendingCount = 0 }
 		states[player] = state
 		if store then
 			local ok, stored = pcall(function()
@@ -105,13 +118,24 @@ function Save.serve(name: string)
 			return
 		end
 		state.dirty = false
+		local slot = state.pendingSlot or 0
+		local count = state.pendingCount or 0
 		local values = encode(state.values)
 		local ok, err = pcall(function()
 			store:SetAsync(key(player), values, { player.UserId })
 		end)
-		if not ok then
+		if ok then
+			state.pendingSlot = nil
+			state.pendingCount = 0
+			if count > 0 then
+				report(player, RESULT_OK, slot, count)
+			end
+		else
 			state.dirty = true
 			warn("save: 書けなかった", player.UserId, err)
+			if count > 0 then
+				report(player, RESULT_FAILED, slot, count)
+			end
 		end
 	end
 
@@ -124,16 +148,42 @@ function Save.serve(name: string)
 		return if state and state.ready then encode(state.values) else {}
 	end
 	-- 1 フレームの分を 1 つの表で受けて、まとめて入れる (書く途中に半分だけ入ることが無い)。
-	put.OnServerEvent:Connect(function(player: Player, changes: any)
+	put.OnServerEvent:Connect(function(player: Player, changes: any, first: any, count: any)
 		local state = states[player]
 		if not (state and state.ready and type(changes) == "table") then
 			return
 		end
-		for slot, value in decode(changes) do
+		local decoded = decode(changes)
+		local n = 0
+		local minSlot: number? = nil
+		for slot, _ in decoded do
+			n += 1
+			if minSlot == nil or slot < minSlot then
+				minSlot = slot
+			end
+		end
+		if n == 0 then
+			return
+		end
+		local batchSlot = if type(first) == "number" and decoded[first] ~= nil then first else (minSlot :: number)
+		local batchCount = if type(count) == "number" and count == math.floor(count) and count >= n and count <= SLOTS then count else n
+		if not (store and state.loaded) then
+			report(player, RESULT_FAILED, batchSlot, batchCount)
+			return
+		end
+		for slot, value in decoded do
 			if state.values[slot] ~= value then
 				state.values[slot] = value
 				state.dirty = true
 			end
+		end
+		if not state.dirty then
+			report(player, RESULT_OK, batchSlot, batchCount)
+		else
+			if state.pendingSlot == nil then
+				state.pendingSlot = batchSlot
+			end
+			state.pendingCount += batchCount
 		end
 	end)
 
@@ -185,16 +235,25 @@ function Save.fetch(): Values
 end
 
 -- client: 1 フレームに書いた slot をまとめて送る (server がまとめて DataStore に書く)。
-function Save.putAll(changes: Values)
+function Save.putAll(changes: Values, first: number?, count: number?)
 	local folder = ReplicatedStorage:FindFirstChild(FOLDER)
 	if folder then
-		(folder:WaitForChild("Put") :: RemoteEvent):FireServer(encode(changes))
+		(folder:WaitForChild("Put") :: RemoteEvent):FireServer(encode(changes), first, count)
 	end
 end
 
 -- client: 1 つの slot を書く。
 function Save.put(slot: number, value: number)
-	Save.putAll({ [slot] = value })
+	Save.putAll({ [slot] = value }, slot, 1)
+end
+
+-- client: 保存の結果 (0 成功 / 1 失敗, 最初の slot, 件数) を受け取る。
+function Save.onResult(callback: (number, number, number) -> ())
+	local folder = ReplicatedStorage:FindFirstChild(FOLDER)
+	if folder then
+		local remote = folder:WaitForChild("Result") :: RemoteEvent
+		remote.OnClientEvent:Connect(callback)
+	end
 end
 
 return Save
