@@ -18,6 +18,7 @@ import { byteInput } from "./byte-input.js";
 import { textInput } from "./text-input.js";
 import { createSave } from "./save.js";
 import { CODES, LANGUAGE, chooseLanguage, languagesOf, parseTexts, tableOf, textReceiver } from "./text.js";
+import { createHostNotes, isStageOverlayTarget, isStageSurface } from "./host-notes.js";
 import { createUrlOpener } from "./url.js";
 
 const M = 1 / 1000;
@@ -38,6 +39,7 @@ const RECORD_MICROS = 33333; // 30 fps
 
 // config: { dist: wasm の dir の URL, audio?: 音の dir の URL (音を使わないゲームは無し), name: 保存と画像の名前,
 //   share?: ({ text, url, image }) => Promise (共有の画面を開く。image() は画像の Blob を返す),
+//   onNote?: (kind, a, b, c, host) => void (ゲームの知らせ (1000 より小さい番号)。?record・?at・?verify では呼ばない。host は { stage, lang, aspect, send }),
 //   level?: (value, voice) => void (毎フレーム、ロジックの連続音の強さ (sound.kizu の level) を受けて合成音を変える。
 //     voice は audio.js の voice() で、音を出せない間は null),
 //   materials?: { 番号: 作り方 } (ゲームが足す材質。look.js の createLook),
@@ -113,6 +115,11 @@ export async function start(config) {
   const preview = params.has("at") || params.has("record") || params.has("verify");
   const http = httpInput(incoming.deliver, preview);
   const urlOpener = createUrlOpener({ preview });
+  const hostNotes = createHostNotes({
+    onNote: config.onNote,
+    preview,
+    context: () => ({ stage, lang, aspect, send }),
+  });
   const known = {
     post_web_json(host, id, path, pathLength, body, bodyLength) {
       return Number(http.post(id, decoder.decode(host.readBytes(path, pathLength)), host.readBytes(body, bodyLength)));
@@ -398,7 +405,7 @@ export async function start(config) {
   // 舞台の縦横比 (高さ 1000 とした幅)。舞台の大きさが変わるたびに送る (ゲームの CSS が 16:9 に固定していれば、いつも ASPECT)。
   let aspect = ASPECT;
   send(EVENT.aspect, aspect);
-  send(EVENT.feature, (config.share ? FEATURE.share : 0) | FEATURE.image | FEATURE.capture | (config.meshes ? FEATURE.mesh : 0) | (config.models ? FEATURE.model : 0) | (urlOpener.hasAny() ? FEATURE.openUrl : 0));
+  send(EVENT.feature, (config.share ? FEATURE.share : 0) | FEATURE.image | FEATURE.capture | (config.meshes ? FEATURE.mesh : 0) | (config.models ? FEATURE.model : 0) | (urlOpener.hasAny() ? FEATURE.openUrl : 0) | hostNotes.featureBit());
 
   // 保存: { 場所: 値 } を 1 つの key に入れる。始めに全部 App に返す。場所は 0..8191、値は |値| < 2^31 (どの host も同じ。kizu の save_ok)。
   const save = createSave(localStorage, `${config.name}.save`);
@@ -570,6 +577,7 @@ export async function start(config) {
         });
       }
     }
+    hostNotes.deliver(list);
   }
 
   // --- URL の hash (今の回) ---------------------------------------------
@@ -656,7 +664,9 @@ export async function start(config) {
     pointerKind = kind;
     send(EVENT.pointerKind, kind);
   }
+  const onSurface = (event) => captured || isStageSurface(event.target, stage, look.renderer.domElement, layer);
   stage.addEventListener("pointermove", watch.guard("pointermove", (event) => {
+    if (!onSurface(event)) return;
     tellPointerKind(event);
     if (!captured) return send(EVENT.pointerMove, ...at(event), event.buttons !== 0 ? 1 : 0);
     const scale = 1000 / stage.getBoundingClientRect().height;
@@ -665,6 +675,7 @@ export async function start(config) {
   stage.addEventListener("pointerleave", () => send(EVENT.pointerLeave));
   const dragging = new Map();
   stage.addEventListener("pointerdown", watch.guard("pointerdown", (event) => {
+    if (!onSurface(event)) return;
     dragging.set(event.pointerId, event.button);
     if (event.isTrusted && !captured) stage.setPointerCapture(event.pointerId);
     sound.unlock();
@@ -687,8 +698,12 @@ export async function start(config) {
   window.addEventListener("pointerup", watch.guard("pointerup", endDrag), true);
   stage.addEventListener("pointercancel", watch.guard("pointercancel", endDrag));
   stage.addEventListener("lostpointercapture", watch.guard("lostpointercapture", endDrag));
-  stage.addEventListener("contextmenu", (event) => event.preventDefault());
+  stage.addEventListener("contextmenu", (event) => {
+    if (!onSurface(event)) return;
+    event.preventDefault();
+  });
   stage.addEventListener("wheel", (event) => {
+    if (!onSurface(event)) return;
     event.preventDefault();
     const mode = event.deltaMode;
     const delta = event.deltaY * (mode === 2 ? stage.getBoundingClientRect().height : 1);
@@ -713,7 +728,7 @@ export async function start(config) {
   }
 
   window.addEventListener("keydown", watch.guard("keydown", (event) => {
-    if (editor.takesKey(event, true) || event.repeat) return;
+    if (editor.takesKey(event, true) || (!captured && isStageOverlayTarget(event.target, stage, look.renderer.domElement, layer)) || event.repeat) return;
     const code = keyCode(event);
     if (code === 0) return;
     if (code === 32 || code === 13 || code === 9 || (code >= 37 && code <= 40)) event.preventDefault();
@@ -721,7 +736,7 @@ export async function start(config) {
     send(EVENT.key, code, event.shiftKey ? 1 : 0);
   }));
   window.addEventListener("keyup", watch.guard("keyup", (event) => {
-    if (editor.takesKey(event, false)) return;
+    if (editor.takesKey(event, false) || (!captured && isStageOverlayTarget(event.target, stage, look.renderer.domElement, layer))) return;
     const code = keyCode(event);
     if (code !== 0) send(EVENT.keyUp, code);
   }));
