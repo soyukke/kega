@@ -99,3 +99,7 @@ Web・Mac・Windows の画像の破片は、輪郭に沿って並べた 3〜8 �
 Mac・Windows が `event_feature` に `feature_window_modes()` を含めたら、`note_window_mode()` の a で窓 (0)、枠なし窓 (1)、枠なし全画面 (2)、排他全画面 (3) を選べる。排他全画面の b・c は表示モードの幅・高さ（画素）。結果は `event_window_mode()` の a で受け取り、窓の実寸は従来の `event_window_size()` で受け取る。
 
 Overlay の項目数は既定で 1024。粒などを多く並べる画面は描画前に `set_overlay_limit(&var frame.overlay, 4096)` を呼ぶ。設定は Overlay を新しく作るまで有効。上限いっぱいなら追加関数は −1 を返す。描画数を継続して検査するにはゲームの `verify.json` に `budgets.overlay_items` を設定する。
+
+## 外部 URL を開く
+
+ゲームから外部サイト (例: `https://example.com/`) を既定ブラウザで開くには、URL の表 (`fn(i64) -> []u8` と件数、最大 64 件) を各 host に渡す。Mac は `mac_use_urls(&var mac, urls, count)`、Windows は `win_use_urls(&var win, urls, count)`、Web は browser binding の `export "browser" fn urls() -> void` で `engine::emit_urls(urls, count)` を呼ぶ。有効な `http://`・`https://` の URL が 1 件以上あれば Web・Mac・Windows host は `event_feature` に `feature_open_url()` を含めて返す (Roblox と headless は含めない)。ゲームロジックは `engine::note(&var app.frame.notes, engine::note_open_url(), id, 0, 0)` で開く。`?record`・`?at`・`?verify` では Web host が自動で無視する。
