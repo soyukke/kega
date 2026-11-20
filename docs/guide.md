@@ -103,3 +103,7 @@ Overlay の項目数は既定で 1024。粒などを多く並べる画面は描�
 ## 外部 URL を開く
 
 ゲームから外部サイト (例: `https://example.com/`) を既定ブラウザで開くには、URL の表 (`fn(i64) -> []u8` と件数、最大 64 件) を各 host に渡す。Mac は `mac_use_urls(&var mac, urls, count)`、Windows は `win_use_urls(&var win, urls, count)`、Web は browser binding の `export "browser" fn urls() -> void` で `engine::emit_urls(urls, count)` を呼ぶ。有効な `http://`・`https://` の URL が 1 件以上あれば Web・Mac・Windows host は `event_feature` に `feature_open_url()` を含めて返す (Roblox と headless は含めない)。ゲームロジックは `engine::note(&var app.frame.notes, engine::note_open_url(), id, 0, 0)` で開く。`?record`・`?at`・`?verify` では Web host が自動で無視する。
+
+## Web でゲーム固有の知らせを受ける (`config.onNote`)
+
+結果画面などにポータル共通の DOM オーバーレイを重ねたい時は、ゲームロジックから 1000 未満の番号で `engine::note(&var app.frame.notes, kind, a, b, c)` を出し、`web/main.js` の `start({ ..., onNote(kind, a, b, c, { stage, lang, aspect, send }) { ... } })` で受ける。`config.onNote` が渡された時 (ただし `?record`・`?at`・`?verify` を除く) だけ Web host は `event_feature` に `feature_on_note()` を含めて返すので、ゲーム側はそのフラグがある時だけ結果画面を上に寄せて余白を空けられる。`#stage` の上に重ねた DOM 要素に対するクリック・ホイール・右クリックはキャンバスへ貫通しない。
