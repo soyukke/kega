@@ -6,7 +6,7 @@
 // 開いた人に同じ回を見せること、録画 (?record) と 1 コマだけ描く確かめ (?at)。
 //
 // ゲームの wasm (kizu の browser target) が出す export: app_new / app_event / app_frame / app_emit / app_open / app_still /
-// app_done / app_actions / app_snapshot / app_share / texts / sounds / look / font (あれば app_link)。
+// app_done / app_actions / app_snapshot / app_share / texts / sounds / look / font (あれば app_link / urls)。
 // 書体は wasm の font が渡す GameFont の file を、ページの隣の fonts/ から読む (file が空なら既定の書体、読めなければ止める)。
 
 import { DEFAULT_FONT, drawOverlay, fillText } from "./overlay.js";
@@ -18,13 +18,14 @@ import { byteInput } from "./byte-input.js";
 import { textInput } from "./text-input.js";
 import { createSave } from "./save.js";
 import { CODES, LANGUAGE, chooseLanguage, languagesOf, parseTexts, tableOf, textReceiver } from "./text.js";
+import { createUrlOpener } from "./url.js";
 
 const M = 1 / 1000;
 const ASPECT = 1778; // 舞台は 16:9 (高さ 1000 とした幅)
 // engine/kizu/engine の入力・できること・知らせ。
 const EVENT = { key: 1, button: 2, pointerMove: 3, pointerDown: 4, pointerLeave: 5, load: 6, aspect: 8, feature: 10, keyUp: 11, look: 12, pointerUp: 13, wheel: 14, wheelDelta: 27, capture: 15, padDown: 16, padUp: 17, padAxis: 18, padConnect: 19, language: 20, fullscreen: 21, pointerKind: 23, saveResult: 29 };
-const FEATURE = { share: 1, image: 2, capture: 4, mesh: 8, model: 16 };
-const NOTE = { save: 1001, share: 1002, image: 1003, capture: 1004, language: 1005, fullscreen: 1006 };
+const FEATURE = { share: 1, image: 2, capture: 4, mesh: 8, model: 16, openUrl: 256 };
+const NOTE = { save: 1001, share: 1002, image: 1003, capture: 1004, language: 1005, fullscreen: 1006, openUrl: 1010 };
 const RECT = 1;
 const IMAGE_WIDTH = 1200;
 const IMAGE_HEIGHT = 675;
@@ -111,6 +112,7 @@ export async function start(config) {
   const editor = textInput(incoming.deliver);
   const preview = params.has("at") || params.has("record") || params.has("verify");
   const http = httpInput(incoming.deliver, preview);
+  const urlOpener = createUrlOpener({ preview });
   const known = {
     post_web_json(host, id, path, pathLength, body, bodyLength) {
       return Number(http.post(id, decoder.decode(host.readBytes(path, pathLength)), host.readBytes(body, bodyLength)));
@@ -172,6 +174,9 @@ export async function start(config) {
     },
     give_image(host, id, pointer, length) {
       names.images[id] = decoder.decode(host.readBytes(pointer, length));
+    },
+    give_url(host, id, pointer, length) {
+      urlOpener.register(id, decoder.decode(host.readBytes(pointer, length)));
     },
     give_mesh(host, id, pointer, length) {
       names.meshes[id] = decoder.decode(host.readBytes(pointer, length));
@@ -294,6 +299,7 @@ export async function start(config) {
   const exports = program.exports;
   exports.texts();
   exports.sounds();
+  exports.urls?.();
   exports.meshes?.();
   if (!exports.look) throw new Error("wasm に look が無い: browser の binding で engine::emit_look を呼ぶ export look を足す (docs/changes.md)");
   exports.look();
@@ -392,7 +398,7 @@ export async function start(config) {
   // 舞台の縦横比 (高さ 1000 とした幅)。舞台の大きさが変わるたびに送る (ゲームの CSS が 16:9 に固定していれば、いつも ASPECT)。
   let aspect = ASPECT;
   send(EVENT.aspect, aspect);
-  send(EVENT.feature, (config.share ? FEATURE.share : 0) | FEATURE.image | FEATURE.capture | (config.meshes ? FEATURE.mesh : 0) | (config.models ? FEATURE.model : 0));
+  send(EVENT.feature, (config.share ? FEATURE.share : 0) | FEATURE.image | FEATURE.capture | (config.meshes ? FEATURE.mesh : 0) | (config.models ? FEATURE.model : 0) | (urlOpener.hasAny() ? FEATURE.openUrl : 0));
 
   // 保存: { 場所: 値 } を 1 つの key に入れる。始めに全部 App に返す。場所は 0..8191、値は |値| < 2^31 (どの host も同じ。kizu の save_ok)。
   const save = createSave(localStorage, `${config.name}.save`);
@@ -552,6 +558,8 @@ export async function start(config) {
         else if (n.a !== 1 && captured) document.exitPointerLock?.();
       } else if (n.kind === NOTE.share && config.share) {
         config.share({ text: shareText(), url: shareUrl(), image });
+      } else if (n.kind === NOTE.openUrl) {
+        urlOpener.open(n.a);
       } else if (n.kind === NOTE.image) {
         image().then((blob) => {
           const anchor = document.createElement("a");

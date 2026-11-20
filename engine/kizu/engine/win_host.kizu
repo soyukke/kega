@@ -29,6 +29,8 @@ pub struct Win {
     size_told: i64,
     cursor_key: i64,
     cursor_made: usize,
+    urls: fn(i64) -> []u8,
+    url_count: i64,
 }
 
 fn win_hardware() -> u32 {
@@ -69,7 +71,12 @@ pub fn open_win(title: []u8, texts: fn(i64) -> []u8) -> Win {
         }
     }
     let gpu = win_open_gpu(device.value, context.value);
-    return Win { window: window, gpu: gpu, events: new_events(), diag: new_diag(), raw: new_events(), canvas: new_win_canvas(), words: fixed_words(texts), audio: new_win_audio(), swap: swap.value, target: 0, swap_width: 0, swap_height: 0, last: win_now(), pads: new_win_pads(), saves: new_saves(), assets: no_assets(), languages: false, language_told: true, form: 0, mode_told: -1, fullscreen_told: -1, features_told: false, meshes_lost_told: false, quitting: false, size_told: -1, cursor_key: 0, cursor_made: 0 };
+    return Win { window: window, gpu: gpu, events: new_events(), diag: new_diag(), raw: new_events(), canvas: new_win_canvas(), words: fixed_words(texts), audio: new_win_audio(), swap: swap.value, target: 0, swap_width: 0, swap_height: 0, last: win_now(), pads: new_win_pads(), saves: new_saves(), assets: no_assets(), languages: false, language_told: true, form: 0, mode_told: -1, fullscreen_told: -1, features_told: false, meshes_lost_told: false, quitting: false, size_told: -1, cursor_key: 0, cursor_made: 0, urls: no_urls, url_count: 0 };
+}
+
+pub fn win_use_urls(win: &var Win, urls: fn(i64) -> []u8, count: i64) -> void {
+    win.urls = urls;
+    win.url_count = count;
 }
 
 pub fn win_running(win: &Win) -> bool {
@@ -288,6 +295,15 @@ pub fn win_draw(win: &var Win, frame: &Frame) -> void {
         if frame.notes.kind[k] == note_capture() {
             win_capture(&var win.window, frame.notes.a[k] == 1);
         }
+        if frame.notes.kind[k] == note_open_url() {
+            let target = url_at(win.urls, win.url_count, frame.notes.a[k]);
+            if mem::len(target) > 0 {
+                if win.form == 3 {
+                    win_set_form(win, 0, 0, 0);
+                }
+                let _ = win_open_url(win.window.hwnd, target);
+            }
+        }
     }
     win_measure(&var win.window);
     let w = &win.window;
@@ -320,6 +336,9 @@ pub fn win_features(win: &Win) -> i64 {
     var features = feature_capture() + feature_quit() + feature_window_size() + feature_window_modes();
     if win.gpu.meshes.loaded > 0 {
         features = features + feature_mesh();
+    }
+    if urls_available(win.urls, win.url_count) {
+        features = features + feature_open_url();
     }
     return features;
 }
