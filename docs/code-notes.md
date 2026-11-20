@@ -92,6 +92,7 @@ host からロジックへの入力。host は毎フレーム、起きた入力�
 - `event_look`: 捕捉している間のポインタの動いた量 (a 横・b 縦。高さ 1000 の単位)。
 - `event_capture`: ポインタを捕まえた (a = 1)・外れた (a = 0)。捕まえるのは知らせ `note_capture` で頼む (`feature_capture` のある host だけ)。
 - `event_load`: 保存してあった値を読んだ (a は場所の番号、b は値)。host は始めに全部渡す。
+- `event_save_result`: `note_save` の書き込み結果 (a は `save_result_ok()` = 0 成功 / `save_result_failed()` = 1 失敗、b はそのフレームで最初に出た有効な場所の番号、c は有効な `note_save` の件数)。失敗したフレームの値は host のメモリへ残さない (巻き戻す) ので、同じ値での再試行が効き、別の場所の保存に失敗した値が混ざらない。Mac・Windows・Web は書き込みの直後に返し、Roblox は DataStore へ書き出した時 (または読めず書き込めない時・値が変わらない時) に返す。
 - `event_body`: host の物理で動く体 (Roblox のアバターなど) のいまの位置。a, b, c は mm。
 - `event_aspect`: 舞台の幅 (a: 高さを 1000 とした単位)。大きさが変わった時に渡す。
 - `event_detail`: 細かい飾りの量 (a: 1 少なめ、2 全部)。重い host は始めに 1 を渡す。
@@ -358,10 +359,10 @@ arm64 (AAPCS64) では、double 2〜4 個の構造体 (NSPoint・NSSize・NSRect
 
 - Mac・Windows の保存 (`note_save` と `event_load`)。場所ごとの値を `<dir>/save.txt` に「場所 値」の行で書く (8192 の場所まで)。Web の localStorage と同じく、ゲームから見た決まりは「書いた値が次の起動で event_load で返る」だけ。
 - `saves_dir`: ゲームの名前から置き場の dir を決める: Mac は `~/Library/Application Support/<名前>`、Windows は `%APPDATA%\<名前>`。環境変数 `KEGA_SAVE` があればその dir (確かめる時に使う)。
-- `saves_open`: dir を (無ければ作って) 読む。作れない・読めない時は ready が false か空で、ゲームは止まらない (書いても捨てる)。
-- `saves_put`: 1 つの場所を書き換え、ファイル全体を書き直す。
-- `saves_events`: 読んだ値を最初の 1 回だけ event_load で入力に足す (host の begin が呼ぶ)。
-- `saves_notes`: フレームの note_save をまとめてファイルに書く (host の draw が呼ぶ。`.new` に書いてから置き換える)。
+- `saves_open`: dir を (無ければ作って) 読む。作れない・読めない時は ready が false か空で、ゲームは止まらない (`enabled` は true になり、後の `note_save` ではフォルダの作成を再試行し、できなければ `event_save_result` で失敗を返す)。
+- `saves_put`: 1 つの場所を書き換え、ファイル全体を書き直す。書き込みに失敗したらメモリ上の値を元に戻して false を返す。
+- `saves_events`: 読んだ値を最初の 1 回だけ `event_load` で入力に足し、直前の `saves_notes` の結果があれば `event_save_result` も足す (host の begin が呼ぶ)。
+- `saves_notes`: フレームの有効な `note_save` をまとめてファイルに書き、結果を覚える (host の draw が呼ぶ。`.new` に書いてから置き換え、失敗したらメモリ上の値を巻き戻す)。
 - host は `mac_use_save(&var mac, <名前>)`・`win_use_save(&var win, <名前>)` を呼ばれた時だけ保存する (呼ばないゲームは今までどおり捨てる)。名前は Web の `start` の `name` と同じにする。hello の desktop binding が見本で、headless の `saves <dir> <場所> <値>` (読めた値を出してから書く) を `tests/app.mjs` が 2 回流して、開き直すと同じ値が返るかを確かめる。
 
 ## engine/kizu/engine/pads.kizu

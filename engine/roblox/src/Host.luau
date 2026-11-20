@@ -31,7 +31,7 @@ local Save = require(script.Parent.Save)
 
 local MM = Units.MM
 -- engine/kizu/engine の入力と知らせ。
-local EVENT = { key = 1, button = 2, pointerMove = 3, pointerDown = 4, load = 6, pointerUp = 13, aspect = 8, detail = 9, feature = 10, padDown = 16, padUp = 17, padAxis = 18, padConnect = 19, language = 20, pointerKind = 23 }
+local EVENT = { key = 1, button = 2, pointerMove = 3, pointerDown = 4, load = 6, pointerUp = 13, aspect = 8, detail = 9, feature = 10, padDown = 16, padUp = 17, padAxis = 18, padConnect = 19, language = 20, pointerKind = 23, saveResult = 29 }
 local NOTE_SAVE = 1001
 local NOTE_LANGUAGE = 1005
 
@@ -229,6 +229,9 @@ function Host.run(logic: any, options: { [string]: any })
 	for slot, value in saved do
 		send(EVENT.load, slot, value)
 	end
+	Save.onResult(function(result: number, slot: number, count: number)
+		send(EVENT.saveResult, result, slot, count)
+	end)
 	send(EVENT.language, Text.number(lang))
 	-- 言語を替える (表の無い言語なら Roblox の言語に戻す)。次のフレームからその表で引き、event_language を送る。
 	local function useLanguage(value: number)
@@ -390,11 +393,19 @@ function Host.run(logic: any, options: { [string]: any })
 		end
 		local notes = frame.notes
 		local changes = nil
+		local firstSlot = -1
+		local saveCount = 0
 		for k = 1, notes.count do
 			local kind = notes.kind[k]
 			if kind == NOTE_SAVE then
-				changes = changes or {}
-				changes[notes.a[k]] = notes.b[k]
+				if Save.ok(notes.a[k], notes.b[k]) then
+					changes = changes or {}
+					changes[notes.a[k]] = notes.b[k]
+					if firstSlot < 0 then
+						firstSlot = notes.a[k]
+					end
+					saveCount += 1
+				end
 			elseif kind == NOTE_LANGUAGE then
 				useLanguage(notes.a[k])
 			elseif kind < 1000 and options.onNote then
@@ -402,7 +413,7 @@ function Host.run(logic: any, options: { [string]: any })
 			end
 		end
 		if changes then
-			Save.putAll(changes)
+			Save.putAll(changes, firstSlot, saveCount)
 		end
 		if options.afterFrame then
 			options.afterFrame(app, host)
