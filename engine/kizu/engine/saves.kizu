@@ -7,9 +7,15 @@ pub struct Saves {
     pub value: [8192]i64,
     place: [8192]i32,
     pub ready: bool,
+    enabled: bool,
     sent: bool,
+    result_pending: bool,
+    result_code: i64,
+    result_slot: i64,
+    result_count: i64,
     path: [1024]u8,
     path_length: i64,
+    dir_length: i64,
 }
 
 pub fn max_saves() -> i64 {
@@ -25,7 +31,7 @@ pub fn save_ok(slot: i64, value: i64) -> bool {
 }
 
 pub fn new_saves() -> Saves {
-    return Saves { count: 0, slot: [8192]i64{}, value: [8192]i64{}, place: [8192]i32{}, ready: false, sent: false, path: [1024]u8{}, path_length: 0 };
+    return Saves { count: 0, slot: [8192]i64{}, value: [8192]i64{}, place: [8192]i32{}, ready: false, enabled: false, sent: false, result_pending: false, result_code: 0, result_slot: 0, result_count: 0, path: [1024]u8{}, path_length: 0, dir_length: 0 };
 }
 
 fn saves_append(saves: &var Saves, text: []u8) -> bool {
@@ -47,14 +53,21 @@ fn saves_file(saves: &Saves) -> []u8 {
 
 pub fn saves_open(dir: []u8, separator: []u8) -> Saves {
     var saves = new_saves();
-    if mem::len(dir) == 0 {
+    saves.enabled = true;
+    let dir_length = mem::len(dir);
+    if dir_length == 0 {
         return saves;
     }
-    let io = std::io::blocking();
-    if !saves_folder(dir) or !saves_append(&var saves, dir) or !saves_append(&var saves, separator) or !saves_append(&var saves, "save.txt") {
+    if !saves_append(&var saves, dir) or !saves_append(&var saves, separator) or !saves_append(&var saves, "save.txt") {
+        saves.path_length = 0;
+        return saves;
+    }
+    saves.dir_length = dir_length;
+    if !saves_folder(dir) {
         return saves;
     }
     saves.ready = true;
+    let io = std::io::blocking();
     let path = saves_file(&saves);
     let had = std::fs::exists(io, &path) catch return saves;
     if !had {
@@ -132,10 +145,26 @@ fn saves_set(saves: &var Saves, slot: i64, value: i64) -> bool {
 }
 
 pub fn saves_put(saves: &var Saves, slot: i64, value: i64) -> bool {
-    if !saves.ready or !saves_set(saves, slot, value) {
+    if !saves.ready or !save_ok(slot, value) {
         return false;
     }
-    return saves_write(saves);
+    let old_count = saves.count;
+    let at = cast<i64>(saves.place[slot]);
+    var old_value = 0;
+    if at > 0 {
+        old_value = saves.value[at - 1];
+    }
+    saves_set(saves, slot, value);
+    if saves_write(saves) {
+        return true;
+    }
+    if at > 0 {
+        saves.value[at - 1] = old_value;
+    } else {
+        saves.place[slot] = 0;
+        saves.count = old_count;
+    }
+    return false;
 }
 
 fn saves_write(saves: &Saves) -> bool {
@@ -161,26 +190,75 @@ fn saves_write(saves: &Saves) -> bool {
     return true;
 }
 
-pub fn saves_events(saves: &var Saves, events: &var Events) -> void {
-    if saves.sent {
-        return;
+fn saves_apply_and_write(saves: &var Saves, notes: &Notes) -> bool {
+    var old_value = [8192]i64{};
+    let old_count = saves.count;
+    for 0..old_count |k| {
+        old_value[k] = saves.value[k];
     }
-    saves.sent = true;
-    for 0..saves.count |k| {
-        push_event(events, event_load(), saves.slot[k], saves.value[k], 0);
+    for 0..notes.count |k| {
+        if notes.kind[k] == note_save() {
+            saves_set(saves, notes.a[k], notes.b[k]);
+        }
+    }
+    if saves_write(saves) {
+        return true;
+    }
+    for old_count..saves.count |k| {
+        saves.place[saves.slot[k]] = 0;
+    }
+    saves.count = old_count;
+    for 0..old_count |k| {
+        saves.value[k] = old_value[k];
+    }
+    return false;
+}
+
+pub fn saves_events(saves: &var Saves, events: &var Events) -> void {
+    if !saves.sent {
+        saves.sent = true;
+        for 0..saves.count |k| {
+            push_event(events, event_load(), saves.slot[k], saves.value[k], 0);
+        }
+    }
+    if saves.result_pending {
+        saves.result_pending = false;
+        push_event(events, event_save_result(), saves.result_code, saves.result_slot, saves.result_count);
     }
 }
 
 pub fn saves_notes(saves: &var Saves, notes: &Notes) -> void {
-    var changed = false;
+    var first = -1;
+    var batch = 0;
     for 0..notes.count |k| {
-        if notes.kind[k] == note_save() and saves.ready {
-            changed = saves_set(saves, notes.a[k], notes.b[k]) or changed;
+        if notes.kind[k] == note_save() and save_ok(notes.a[k], notes.b[k]) {
+            if first < 0 {
+                first = notes.a[k];
+            }
+            batch = batch + 1;
         }
     }
-    if changed {
-        saves_write(saves);
+    if batch == 0 or !saves.enabled {
+        return;
     }
+    if !saves.ready and saves.dir_length > 0 {
+        let bytes = saves.path.as_bytes();
+        if saves_folder(bytes[0..saves.dir_length]) {
+            saves.ready = true;
+        }
+    }
+    var ok = false;
+    if saves.ready {
+        ok = saves_apply_and_write(saves, notes);
+    }
+    saves.result_pending = true;
+    if ok {
+        saves.result_code = save_result_ok();
+    } else {
+        saves.result_code = save_result_failed();
+    }
+    saves.result_slot = first;
+    saves.result_count = batch;
 }
 
 pub fn saves_dir(name: []u8) -> std::mem::Error!std::string::String {

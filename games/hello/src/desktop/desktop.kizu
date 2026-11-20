@@ -254,6 +254,64 @@ pub fn saves(dir: []u8, slot: i64, value: i64) -> bool {
     return engine::saves_put(&var saves, slot, value);
 }
 
+fn print_save_results(events: &engine::Events) -> void {
+    for 0..events.count |k| {
+        if events.kind[k] == engine::event_save_result() {
+            print(events.a[k]);
+            print(events.b[k]);
+            print(events.c[k]);
+        }
+    }
+}
+
+pub fn saves_result(dir: []u8, slot1: i64, value1: i64, slot2: i64, value2: i64) -> void {
+    var saves = engine::saves_open(dir, save_separator());
+    var notes = engine::new_notes();
+    engine::note(&var notes, engine::note_save(), slot1, value1, 0);
+    if slot2 >= 0 {
+        engine::note(&var notes, engine::note_save(), slot2, value2, 0);
+    }
+    engine::saves_notes(&var saves, &notes);
+    var events = engine::new_events();
+    engine::saves_events(&var saves, &var events);
+    print_save_results(&events);
+}
+
+pub fn saves_retry(dir: []u8, blocker: []u8, moved: []u8) -> void {
+    var saves = engine::saves_open(dir, save_separator());
+    var first = engine::new_events();
+    engine::saves_events(&var saves, &var first);
+    var fail_notes = engine::new_notes();
+    engine::note(&var fail_notes, engine::note_save(), 1, 99, 0);
+    engine::note(&var fail_notes, engine::note_save(), 2, 200, 0);
+    engine::saves_notes(&var saves, &fail_notes);
+    var fail_events = engine::new_events();
+    engine::saves_events(&var saves, &var fail_events);
+    print_save_results(&fail_events);
+    std::fs::rename(std::io::blocking(), &blocker, &moved) catch return;
+    var ok_notes = engine::new_notes();
+    engine::note(&var ok_notes, engine::note_save(), 3, 300, 0);
+    engine::saves_notes(&var saves, &ok_notes);
+    var ok_events = engine::new_events();
+    engine::saves_events(&var saves, &var ok_events);
+    print_save_results(&ok_events);
+}
+
+pub fn saves_recover(parent: []u8, dir: []u8) -> void {
+    var saves = engine::saves_open(dir, save_separator());
+    var notes = engine::new_notes();
+    engine::note(&var notes, engine::note_save(), 5, 77, 0);
+    engine::saves_notes(&var saves, &notes);
+    var fail_events = engine::new_events();
+    engine::saves_events(&var saves, &var fail_events);
+    print_save_results(&fail_events);
+    std::fs::create_dir(std::io::blocking(), &parent) catch return;
+    engine::saves_notes(&var saves, &notes);
+    var ok_events = engine::new_events();
+    engine::saves_events(&var saves, &var ok_events);
+    print_save_results(&ok_events);
+}
+
 pub fn play(session: []u8, first: i64) -> !bool {
     var texts = words();
     var play = try engine::play_begin(session, first);
