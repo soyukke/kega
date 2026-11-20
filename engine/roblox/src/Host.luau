@@ -225,7 +225,7 @@ function Host.run(logic: any, options: { [string]: any })
 	host.overlay.lang = Text.number(lang)
 	-- Roblox は細かい飾り (線や小さな粒) を半分にする (GUI と Part の書き換えが重い)。共有と画像はまだ無い。
 	send(EVENT.detail, 1)
-	send(EVENT.feature, 0)
+	send(EVENT.feature, if options.onNote then 512 else 0)
 	for slot, value in saved do
 		send(EVENT.load, slot, value)
 	end
