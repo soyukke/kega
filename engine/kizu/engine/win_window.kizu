@@ -106,6 +106,8 @@ extern "c" fn ClientToScreen(hwnd: usize, point: &var WinPoint) -> i32
 extern "c" fn ShowCursor(show: i32) -> i32
 @link_library("user32")
 extern "c" fn GetForegroundWindow() -> usize
+@link_library("shell32")
+extern "c" fn ShellExecuteW(hwnd: usize, operation: usize, file: usize, parameters: usize, directory: usize, show: i32) -> usize
 extern "c" struct WinMonitor {
     size: u32,
     monitor: WinRect,
@@ -140,6 +142,24 @@ pub fn wide(text: []u8) -> Wide {
 pub fn wide_address(w: &Wide) -> usize {
     let chars = w.chars.as_slice();
     return win_address_u16(chars);
+}
+
+pub fn win_open_url(hwnd: usize, url: []u8) -> bool {
+    if !url_allowed(url) {
+        return false;
+    }
+    let verb = wide("open");
+    var buf = [2049]u16{};
+    let chars = buf.as_mut_slice();
+    let n = cast<i32>(mem::len(url));
+    // SAFETY: url has n bytes <= 2048 and chars has 2049 UTF-16 units (room for NUL).
+    let written = unsafe MultiByteToWideChar(65001, 0, unsafe int_from_ptr<usize>(ptr_of(url)), n, win_mut_address_u16(chars), 2048);
+    if written <= 0 or written > 2048 {
+        return false;
+    }
+    chars[cast<i64>(written)] = 0;
+    // SAFETY: verb and chars are NUL-terminated UTF-16 strings; url was validated as http(s).
+    return unsafe ShellExecuteW(hwnd, wide_address(&verb), win_mut_address_u16(chars), 0, 0, 1) > 32;
 }
 
 pub fn win_address_u16(view: []u16) -> usize {

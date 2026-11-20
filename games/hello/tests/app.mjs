@@ -261,6 +261,14 @@ for (const problem of checkWebSave()) fail(problem);
   rmSync(root, { recursive: true, force: true });
 }
 
+// 外部 URL の検証 (kizu の urls.kizu と native の拒否確認) と browser export。
+{
+  const got = execFileSync(headless, ["url-check"], { encoding: "utf8" }).trim();
+  if (got !== "ok") fail(`url-check: ${JSON.stringify(got)} (expect "ok")`);
+  if (typeof wasm.urls !== "function") fail("wasm: missing urls export");
+  wasm.urls();
+}
+
 // 場所の全部 (8192) を 1 フレームで書いて開き直すと全部の値が返り、前の形のファイルもそのまま読める。
 {
   const dir = mkdtempSync(join(tmpdir(), "kega-saves-"));

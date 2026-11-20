@@ -44,6 +44,7 @@ fn run_win() -> void {
     engine::win_use_look(&var win, &look);
     engine::win_use_save(&var win, "hello");
     engine::win_use_music(&var win, game::song_name, game::song_count());
+    engine::win_use_urls(&var win, no_files, 0);
     let texts = game::texts();
     engine::win_use_texts(&var win, &texts);
     engine::diag_step(&var diag, "assets");
@@ -72,6 +73,7 @@ fn run_mac() -> void {
     engine::mac_use_look(&var mac, &look);
     engine::mac_use_save(&var mac, "hello");
     engine::mac_use_music(&var mac, game::song_name, game::song_count());
+    engine::mac_use_urls(&var mac, no_files, 0);
     let texts = game::texts();
     engine::mac_use_texts(&var mac, &texts);
     engine::diag_step(&var diag, "assets");
@@ -310,6 +312,70 @@ pub fn saves_recover(parent: []u8, dir: []u8) -> void {
     var ok_events = engine::new_events();
     engine::saves_events(&var saves, &var ok_events);
     print_save_results(&ok_events);
+}
+
+fn sample_urls(id: i64) -> []u8 {
+    if id == 0 {
+        return "javascript:alert(1)";
+    }
+    if id == 1 {
+        return "https://example.com/page?a=1&b=2#top";
+    }
+    return "";
+}
+
+fn bad_only_urls(id: i64) -> []u8 {
+    if id == 0 {
+        return "file:///etc/passwd";
+    }
+    return "";
+}
+
+pub fn url_check() -> bool {
+    var ok = true;
+    ok = ok and engine::feature_open_url() == 256 and engine::note_open_url() == 1010;
+    ok = ok and engine::url_allowed("https://example.com");
+    ok = ok and engine::url_allowed("http://localhost:8080/play");
+    ok = ok and !engine::url_allowed("");
+    ok = ok and !engine::url_allowed("javascript:alert(1)");
+    ok = ok and !engine::url_allowed("file:///etc/passwd");
+    ok = ok and !engine::url_allowed("HTTPS://example.com");
+    ok = ok and !engine::url_allowed("https://");
+    ok = ok and !engine::url_allowed("https:///path");
+    ok = ok and !engine::url_allowed("https://?q=1");
+    ok = ok and !engine::url_allowed("https://#h");
+    ok = ok and !engine::url_allowed("https://example.com/a b");
+    ok = ok and !engine::url_allowed("https://example.com/<x>");
+    var quote_url = [22]u8{ 104, 116, 116, 112, 115, 58, 47, 47, 101, 120, 97, 109, 112, 108, 101, 46, 99, 111, 109, 47, 34, 120 };
+    let quote_bytes = quote_url.as_bytes();
+    ok = ok and !engine::url_allowed(quote_bytes);
+    var over = [2049]u8{};
+    let prefix = "https://";
+    for 0..8 |k| {
+        over[k] = prefix[k];
+    }
+    for 8..2049 |k| {
+        over[k] = 97;
+    }
+    let over_bytes = over.as_bytes();
+    ok = ok and engine::url_allowed(over_bytes[0..2048]);
+    ok = ok and !engine::url_allowed(over_bytes);
+    ok = ok and !engine::urls_available(engine::no_urls, 0);
+    ok = ok and !engine::urls_available(bad_only_urls, 1);
+    ok = ok and engine::urls_available(sample_urls, 2);
+    ok = ok and std::mem::equal_bytes(engine::url_at(sample_urls, 2, -1), "");
+    ok = ok and std::mem::equal_bytes(engine::url_at(sample_urls, 2, 0), "");
+    ok = ok and std::mem::equal_bytes(engine::url_at(sample_urls, 2, 1), "https://example.com/page?a=1&b=2#top");
+    ok = ok and std::mem::equal_bytes(engine::url_at(sample_urls, 2, 2), "");
+    comptime if std::target::is_windows() {
+        ok = ok and !engine::win_open_url(0, "javascript:alert(1)");
+    } else {
+        comptime if std::target::is_darwin() {
+            let o = engine::objc();
+            ok = ok and !engine::mac_open_url(&o, "javascript:alert(1)");
+        }
+    }
+    return ok;
 }
 
 pub fn play(session: []u8, first: i64) -> !bool {
