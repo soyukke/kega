@@ -8,11 +8,12 @@
 // 新しいゲームでは、cases と「遊びの筋」をそのゲームに合わせて書き換える。
 
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadWasm } from "../../../engine/tests/wasm.mjs";
 import { checkHashRate } from "../../../engine/tests/hash.mjs";
+import { checkWebSave } from "../../../engine/tests/save.mjs";
 import { fillText } from "../../../engine/web/overlay.js";
 
 const [headless, dist, luauDir] = process.argv.slice(2);
@@ -202,6 +203,9 @@ for (const c of cases) {
 // URL の # を書く回数が Safari の上限を超えない (engine)。
 for (const problem of checkHashRate()) fail(problem);
 
+// Web の保存 (engine の save.js): 読み込み・書き込み結果・失敗時の巻き戻しと再試行。
+for (const problem of checkWebSave()) fail(problem);
+
 // Mac・Windows の保存 (engine の saves): 書いて開き直すと同じ値が返り、同じ場所は上書きする。
 {
   const dir = mkdtempSync(join(tmpdir(), "kega-saves-"));
@@ -212,6 +216,49 @@ for (const problem of checkHashRate()) fail(problem);
   const back = save(1, 1);
   if (back !== "0\n9\n3\n-5") fail(`saves: ${JSON.stringify(back)} (expect 0 9 / 3 -5)`);
   rmSync(dir, { recursive: true, force: true });
+}
+
+// 保存の結果イベント (event_save_result): 成功・読み取り専用・ファイル衝突・失敗時の巻き戻しと再試行・作成不能からの回復。
+{
+  const root = mkdtempSync(join(tmpdir(), "kega-save-res-"));
+  const writable = join(root, "ok");
+  const ok = execFileSync(headless, ["saves-result", writable, "5,100,6,200"], { encoding: "utf8" }).trim().split("\n").join(" ");
+  if (ok !== "0 5 2") fail(`saves-result ok: ${ok} (expect 0 5 2)`);
+
+  const ro = join(root, "ro");
+  mkdirSync(ro);
+  chmodSync(ro, 0o555);
+  try {
+    const failedRo = execFileSync(headless, ["saves-result", ro, "5,100"], { encoding: "utf8" }).trim().split("\n").join(" ");
+    if (failedRo !== "1 5 1") fail(`saves-result readonly: ${failedRo} (expect 1 5 1)`);
+  } finally {
+    chmodSync(ro, 0o755);
+  }
+
+  const conflict = join(root, "file");
+  writeFileSync(conflict, "x");
+  const failedConflict = execFileSync(headless, ["saves-result", conflict, "3,2"], { encoding: "utf8" }).trim().split("\n").join(" ");
+  if (failedConflict !== "1 3 1") fail(`saves-result conflict: ${failedConflict} (expect 1 3 1)`);
+
+  const retryDir = join(root, "retry");
+  mkdirSync(retryDir);
+  writeFileSync(join(retryDir, "save.txt"), "1 10\n");
+  const blocker = join(retryDir, "save.txt.new");
+  const moved = join(root, "moved-blocker");
+  mkdirSync(blocker);
+  const retried = execFileSync(headless, ["saves-retry", retryDir, blocker, moved], { encoding: "utf8" }).trim().split("\n").join(" ");
+  if (retried !== "1 1 2 0 3 1") fail(`saves-retry: ${retried} (expect 1 1 2 0 3 1)`);
+  const retryText = readFileSync(join(retryDir, "save.txt"), "utf8").trim();
+  if (retryText !== "1 10\n3 300") fail(`saves-retry file: ${JSON.stringify(retryText)} (expect 1 10 / 3 300)`);
+
+  const parent = join(root, "missing");
+  const sub = join(parent, "sub");
+  const recovered = execFileSync(headless, ["saves-recover", parent, sub], { encoding: "utf8" }).trim().split("\n").join(" ");
+  if (recovered !== "1 5 1 0 5 1") fail(`saves-recover: ${recovered} (expect 1 5 1 0 5 1)`);
+  const recoveredText = readFileSync(join(sub, "save.txt"), "utf8").trim();
+  if (recoveredText !== "5 77") fail(`saves-recover file: ${JSON.stringify(recoveredText)} (expect 5 77)`);
+
+  rmSync(root, { recursive: true, force: true });
 }
 
 // 場所の全部 (8192) を 1 フレームで書いて開き直すと全部の値が返り、前の形のファイルもそのまま読める。

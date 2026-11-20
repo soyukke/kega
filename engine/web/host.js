@@ -16,12 +16,13 @@ import * as link from "./link.js";
 import { httpInput } from "./http-input.js";
 import { byteInput } from "./byte-input.js";
 import { textInput } from "./text-input.js";
+import { createSave } from "./save.js";
 import { CODES, LANGUAGE, chooseLanguage, languagesOf, parseTexts, tableOf, textReceiver } from "./text.js";
 
 const M = 1 / 1000;
 const ASPECT = 1778; // 舞台は 16:9 (高さ 1000 とした幅)
 // engine/kizu/engine の入力・できること・知らせ。
-const EVENT = { key: 1, button: 2, pointerMove: 3, pointerDown: 4, pointerLeave: 5, load: 6, aspect: 8, feature: 10, keyUp: 11, look: 12, pointerUp: 13, wheel: 14, wheelDelta: 27, capture: 15, padDown: 16, padUp: 17, padAxis: 18, padConnect: 19, language: 20, fullscreen: 21, pointerKind: 23 };
+const EVENT = { key: 1, button: 2, pointerMove: 3, pointerDown: 4, pointerLeave: 5, load: 6, aspect: 8, feature: 10, keyUp: 11, look: 12, pointerUp: 13, wheel: 14, wheelDelta: 27, capture: 15, padDown: 16, padUp: 17, padAxis: 18, padConnect: 19, language: 20, fullscreen: 21, pointerKind: 23, saveResult: 29 };
 const FEATURE = { share: 1, image: 2, capture: 4, mesh: 8, model: 16 };
 const NOTE = { save: 1001, share: 1002, image: 1003, capture: 1004, language: 1005, fullscreen: 1006 };
 const RECT = 1;
@@ -394,18 +395,8 @@ export async function start(config) {
   send(EVENT.feature, (config.share ? FEATURE.share : 0) | FEATURE.image | FEATURE.capture | (config.meshes ? FEATURE.mesh : 0) | (config.models ? FEATURE.model : 0));
 
   // 保存: { 場所: 値 } を 1 つの key に入れる。始めに全部 App に返す。場所は 0..8191、値は |値| < 2^31 (どの host も同じ。kizu の save_ok)。
-  const saveKey = `${config.name}.save`;
-  const saveOk = (slot, value) => Number.isInteger(slot) && slot >= 0 && slot < 8192 && Number.isInteger(value) && Math.abs(value) < 2 ** 31;
-  let saved = {};
-  try {
-    saved = JSON.parse(localStorage.getItem(saveKey)) ?? {};
-  } catch {
-    saved = {};
-  }
-  for (const [slot, value] of Object.entries(saved)) {
-    if (saveOk(Number(slot), value)) send(EVENT.load, Number(slot), value);
-    else delete saved[slot];
-  }
+  const save = createSave(localStorage, `${config.name}.save`);
+  save.load((slot, value) => send(EVENT.load, slot, value));
   // 今の言語。ゲームが note_language で替えると、次のフレームから文言の表と言語ごとの画像をその言語で引き、また送る。
   send(EVENT.language, LANGUAGE[lang]);
   // 全画面: ブラウザの全画面にする (ブラウザが操作の中でしか許さない時は、何も起きない)。変わったら送る。
@@ -546,20 +537,8 @@ export async function start(config) {
 
   // 1 フレームの保存はまとめて 1 度に書く (途中で閉じても、そのフレームの分が半分だけ残ることは無い)。
   function hear(list) {
-    let changed = false;
-    for (const n of list) {
-      if (n.kind === NOTE.save && saveOk(n.a, n.b)) {
-        changed = changed || saved[n.a] !== n.b;
-        saved[n.a] = n.b;
-      }
-    }
-    if (changed) {
-      try {
-        localStorage.setItem(saveKey, JSON.stringify(saved));
-      } catch {
-        // 保存できなくても今回は続ける。
-      }
-    }
+    const savedResult = save.apply(list, NOTE.save);
+    if (savedResult) send(EVENT.saveResult, savedResult.result, savedResult.slot, savedResult.count);
     for (const n of list) {
       if (n.kind === NOTE.save) {
         continue;
