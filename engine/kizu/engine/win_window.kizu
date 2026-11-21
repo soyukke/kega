@@ -75,6 +75,12 @@ extern "c" fn GetClientRect(hwnd: usize, rect: &var WinRect) -> i32
 @link_library("user32")
 extern "c" fn LoadCursorW(instance: usize, name: usize) -> usize
 @link_library("user32")
+extern "c" fn LoadImageW(instance: usize, name: usize, kind: u32, cx: i32, cy: i32, flags: u32) -> usize
+@link_library("user32")
+extern "c" fn GetSystemMetrics(index: i32) -> i32
+@link_library("user32")
+extern "c" fn SendMessageW(hwnd: usize, message: u32, wparam: usize, lparam: usize) -> i64
+@link_library("user32")
 extern "c" fn GetKeyState(key: i32) -> i16
 @link_library("user32")
 extern "c" fn GetKeyboardState(state: usize) -> i32
@@ -223,6 +229,21 @@ pub struct WinWindow {
     pub pointer_in: bool,
 }
 
+fn win_app_icon(instance: usize, small: bool) -> usize {
+    var cx_metric: i32 = 11;
+    var cy_metric: i32 = 12;
+    if small {
+        cx_metric = 49;
+        cy_metric = 50;
+    }
+    // SAFETY: plain call.
+    let cx = unsafe GetSystemMetrics(cx_metric);
+    // SAFETY: plain call.
+    let cy = unsafe GetSystemMetrics(cy_metric);
+    // SAFETY: instance is the current module; name 1 is MAKEINTRESOURCEW(1), kind 1 is IMAGE_ICON, flags 32832 is LR_SHARED | LR_DEFAULTSIZE.
+    return unsafe LoadImageW(instance, 1, 1, cx, cy, 32832);
+}
+
 pub fn open_win_window(title: []u8) -> WinWindow {
     // SAFETY: plain call.
     unsafe SetProcessDpiAwarenessContext(-4);
@@ -237,7 +258,9 @@ pub fn open_win_window(title: []u8) -> WinWindow {
     let cursor = unsafe LoadCursorW(0, 32512);
     // SAFETY: plain call.
     let black = unsafe GetStockObject(4);
-    let class = WinClass { size: 80, style: 3, procedure: procedure, class_extra: 0, window_extra: 0, instance: instance, icon: 0, cursor: cursor, background: black, menu: 0, name: wide_address(&name), small_icon: 0 };
+    let icon = win_app_icon(instance, false);
+    let small_icon = win_app_icon(instance, true);
+    let class = WinClass { size: 80, style: 3, procedure: procedure, class_extra: 0, window_extra: 0, instance: instance, icon: icon, cursor: cursor, background: black, menu: 0, name: wide_address(&name), small_icon: small_icon };
     // SAFETY: class points at a filled WNDCLASSEXW whose strings outlive the call.
     unsafe RegisterClassExW(&class);
     let style: u32 = 13565952;
@@ -261,6 +284,16 @@ pub fn open_win_window(title: []u8) -> WinWindow {
     let anywhere: i32 = -2147483648;
     // SAFETY: the class name and title are NUL-terminated UTF-16 that outlive the call.
     let hwnd = unsafe CreateWindowExW(0, wide_address(&name), wide_address(&text), style, anywhere, anywhere, rect.right - rect.left, rect.bottom - rect.top, 0, 0, instance, 0);
+    if hwnd != 0 {
+        if icon != 0 {
+            // SAFETY: hwnd is the created window and icon is a shared HICON loaded from the executable resource.
+            unsafe SendMessageW(hwnd, 128, 1, icon);
+        }
+        if small_icon != 0 {
+            // SAFETY: hwnd is the created window and small_icon is a shared HICON loaded from the executable resource.
+            unsafe SendMessageW(hwnd, 128, 0, small_icon);
+        }
+    }
     // SAFETY: hwnd came from CreateWindowExW (0 is accepted too).
     unsafe ImmAssociateContextEx(hwnd, 0, 0);
     // SAFETY: as above.

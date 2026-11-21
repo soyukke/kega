@@ -31,3 +31,4 @@ kega で「AI が変更 → 検査 → 見つけたミスをルールにする�
 - [x] K26 Mac・Windows の窓、枠なし窓、枠なし全画面、排他全画面と元の解像度の復元を検査する (#57)
 - [x] K27 Web・Mac・Windows で外部 URL を既定ブラウザで開く (#70)
 - [x] K28 Web の config.onNote と feature_on_note でゲーム固有の note を DOM オーバーレイへ連携する (#71)
+- [x] K29 Mac・Windows の配布バイナリとウィンドウにアプリアイコンを組み込む (#72)
