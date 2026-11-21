@@ -309,13 +309,15 @@ fn overlay_button_at(o: &Overlay, x: i64, y: i64) -> i64 {
     return -1;
 }
 
-pub fn mac_draw(mac: &var Mac, frame: &Frame) -> void {
+pub fn mac_draw(mac: &var Mac, frame: &var Frame) -> void {
     let none = new_viewer_text();
     present(mac, frame, &frame.overlay, &none, false);
+    frame_delivered(frame);
 }
 
-pub fn mac_draw_studio(mac: &var Mac, frame: &Frame, viewer: &Viewer) -> void {
+pub fn mac_draw_studio(mac: &var Mac, frame: &var Frame, viewer: &Viewer) -> void {
     present(mac, frame, &viewer.overlay, &viewer.text, true);
+    frame_delivered(frame);
 }
 
 pub fn mac_studio_width(mac: &Mac) -> f64 {
@@ -349,36 +351,38 @@ fn present(mac: &var Mac, frame: &Frame, top: &Overlay, raw: &ViewerText, studio
     }
     play_sounds(&mac.o, &var mac.audio, &frame.sound);
     mac_music_frame(&mac.o, &var mac.audio.music, &frame.sound);
-    saves_notes(&var mac.saves, &frame.notes);
-    for 0..frame.notes.count |k| {
-        if frame.notes.kind[k] == note_window_mode() and !mac.window.studio {
-            mac.pending_mode = frame.notes.a[k];
-            mac.pending_width = frame.notes.b[k];
-            mac.pending_height = frame.notes.c[k];
-        }
-        if frame.notes.kind[k] == note_fullscreen() and !mac.window.studio {
-            mac_fullscreen(mac, frame.notes.a[k] == 1);
-        }
-        if frame.notes.kind[k] == note_language() and mac.languages {
-            mac_language(mac, frame.notes.a[k]);
-        }
-        if frame.notes.kind[k] == note_quit() and !mac.window.studio {
-            mac_restore_resolution(&var mac.window);
-            mac.quitting = true;
-        }
-        if frame.notes.kind[k] == note_window_size() and !mac.window.studio and !window_fullscreen(&mac.o, &mac.window) {
-            window_resize(&mac.o, &var mac.window, frame.notes.a[k], frame.notes.b[k]);
-        }
-        if frame.notes.kind[k] == note_capture() {
-            capture_pointer(&mac.o, &var mac.window, frame.notes.a[k] == 1);
-        }
-        if frame.notes.kind[k] == note_open_url() {
-            let target = url_at(mac.urls, mac.url_count, frame.notes.a[k]);
-            if mem::len(target) > 0 {
-                if mac.window.form == 3 {
-                    mac_set_form(&mac.o, &var mac.window, 0, 0, 0);
+    if notes_pending(&frame.notes) {
+        saves_notes(&var mac.saves, &frame.notes);
+        for 0..frame.notes.count |k| {
+            if frame.notes.kind[k] == note_window_mode() and !mac.window.studio {
+                mac.pending_mode = frame.notes.a[k];
+                mac.pending_width = frame.notes.b[k];
+                mac.pending_height = frame.notes.c[k];
+            }
+            if frame.notes.kind[k] == note_fullscreen() and !mac.window.studio {
+                mac_fullscreen(mac, frame.notes.a[k] == 1);
+            }
+            if frame.notes.kind[k] == note_language() and mac.languages {
+                mac_language(mac, frame.notes.a[k]);
+            }
+            if frame.notes.kind[k] == note_quit() and !mac.window.studio {
+                mac_restore_resolution(&var mac.window);
+                mac.quitting = true;
+            }
+            if frame.notes.kind[k] == note_window_size() and !mac.window.studio and !window_fullscreen(&mac.o, &mac.window) {
+                window_resize(&mac.o, &var mac.window, frame.notes.a[k], frame.notes.b[k]);
+            }
+            if frame.notes.kind[k] == note_capture() {
+                capture_pointer(&mac.o, &var mac.window, frame.notes.a[k] == 1);
+            }
+            if frame.notes.kind[k] == note_open_url() {
+                let target = url_at(mac.urls, mac.url_count, frame.notes.a[k]);
+                if mem::len(target) > 0 {
+                    if mac.window.form == 3 {
+                        mac_set_form(&mac.o, &var mac.window, 0, 0, 0);
+                    }
+                    let _ = mac_open_url(&mac.o, target);
                 }
-                let _ = mac_open_url(&mac.o, target);
             }
         }
     }

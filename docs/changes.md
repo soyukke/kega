@@ -2,6 +2,7 @@
 
 ゲームが使う kega のバージョンを上げる時に読む。engine・host・ツールの変更のうち、**今のゲームをそのままでは通らなくする物** (名前や引数の変更、消した物、既定の動きの変更) だけを、新しい順に 1 行ずつ書く: 入れた commit の日付・何が変わったか・ゲームの直し方。足しただけの変更は書かない (commit の履歴で足りる)。
 
+- 2026-11-21 Frame のワンショット出力（効果音 `sound.count`・`sound.cut`・通知 `notes.count`）が `open_frame` / `close_frame` の呼び忘れや `app_snapshot` で再送されない仕組みにした。送出境界の `emit_frame`・`mac_draw`・`mac_draw_studio`・`win_draw` は `frame: &var Frame`、`play_hear` は `sound: &var Sound` を受け取るように変更した。ゲーム側の移行: `src/browser/browser.kizu` の `app_emit` で `let app = unsafe &var p.*; engine::emit_frame(&var app.frame);` に、`src/desktop/desktop.kizu` の `mac_draw`・`mac_draw_studio`・`win_draw` で `&app.frame` を `&var app.frame` に、`play_hear` で `&app.frame.sound` を `&var app.frame.sound` に直す。ゲームロジック側の `open_frame` / `close_frame` / `clear_frame` はそのまま動く。
 - 2026-11-18 ゲームの名前はフォルダ名ではなく `kizu.toml` のパッケージ名になった。フォルダ名とパッケージ名が違うゲームは、出来上がりの場所が `build/<パッケージ名>` に変わるので、`build/<フォルダ名>` を指している手順を直す。
 - 2026-11-18 効果音の `pitch` が Mac・Windows でも効く (今までは Web と Roblox だけ)。どの host も 0.5..2 に収める。1 以外を渡しているゲームは Mac・Windows で音の高さが変わるので聞き直す。0.5..2 の外を渡していたゲームは、その端の高さになる。
 - 2026-11-18 四角の縁取り (`set_stroke`) が、その四角の濃さ (alpha と alpha2 の濃い方) に従って薄くなる (4 つの host とも。今までは濃いまま残った)。消える間だけ縁取りを外していた回り道は要らない。

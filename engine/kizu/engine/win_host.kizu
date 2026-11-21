@@ -261,7 +261,7 @@ fn win_cursor(win: &var Win, frame: &Frame) -> void {
     win_drop_cursor(old);
 }
 
-pub fn win_draw(win: &var Win, frame: &Frame) -> void {
+pub fn win_draw(win: &var Win, frame: &var Frame) -> void {
     win_cursor(win, frame);
     if frame.scene.meshes_lost > 0 and !win.meshes_lost_told {
         win.meshes_lost_told = true;
@@ -269,42 +269,45 @@ pub fn win_draw(win: &var Win, frame: &Frame) -> void {
     }
     win_play_sounds(&var win.audio, &frame.sound);
     win_music_frame(win.audio.engine, &var win.audio.music, &frame.sound);
-    saves_notes(&var win.saves, &frame.notes);
-    for 0..frame.notes.count |k| {
-        if frame.notes.kind[k] == note_window_mode() {
-            win_set_form(win, frame.notes.a[k], frame.notes.b[k], frame.notes.c[k]);
-            win.mode_told = -1;
-        }
-        if frame.notes.kind[k] == note_fullscreen() {
-            if frame.notes.a[k] == 1 and win.form < 2 {
-                win_set_form(win, 2, 0, 0);
-            } else if frame.notes.a[k] == 0 and win.form >= 2 {
-                win_set_form(win, 0, 0, 0);
+    if notes_pending(&frame.notes) {
+        saves_notes(&var win.saves, &frame.notes);
+        for 0..frame.notes.count |k| {
+            if frame.notes.kind[k] == note_window_mode() {
+                win_set_form(win, frame.notes.a[k], frame.notes.b[k], frame.notes.c[k]);
+                win.mode_told = -1;
             }
-        }
-        if frame.notes.kind[k] == note_language() and win.languages {
-            win_language(win, frame.notes.a[k]);
-        }
-        if frame.notes.kind[k] == note_quit() {
-            win_set_form(win, 0, 0, 0);
-            win.quitting = true;
-        }
-        if frame.notes.kind[k] == note_window_size() {
-            win_resize(&var win.window, frame.notes.a[k], frame.notes.b[k]);
-        }
-        if frame.notes.kind[k] == note_capture() {
-            win_capture(&var win.window, frame.notes.a[k] == 1);
-        }
-        if frame.notes.kind[k] == note_open_url() {
-            let target = url_at(win.urls, win.url_count, frame.notes.a[k]);
-            if mem::len(target) > 0 {
-                if win.form == 3 {
+            if frame.notes.kind[k] == note_fullscreen() {
+                if frame.notes.a[k] == 1 and win.form < 2 {
+                    win_set_form(win, 2, 0, 0);
+                } else if frame.notes.a[k] == 0 and win.form >= 2 {
                     win_set_form(win, 0, 0, 0);
                 }
-                let _ = win_open_url(win.window.hwnd, target);
+            }
+            if frame.notes.kind[k] == note_language() and win.languages {
+                win_language(win, frame.notes.a[k]);
+            }
+            if frame.notes.kind[k] == note_quit() {
+                win_set_form(win, 0, 0, 0);
+                win.quitting = true;
+            }
+            if frame.notes.kind[k] == note_window_size() {
+                win_resize(&var win.window, frame.notes.a[k], frame.notes.b[k]);
+            }
+            if frame.notes.kind[k] == note_capture() {
+                win_capture(&var win.window, frame.notes.a[k] == 1);
+            }
+            if frame.notes.kind[k] == note_open_url() {
+                let target = url_at(win.urls, win.url_count, frame.notes.a[k]);
+                if mem::len(target) > 0 {
+                    if win.form == 3 {
+                        win_set_form(win, 0, 0, 0);
+                    }
+                    let _ = win_open_url(win.window.hwnd, target);
+                }
             }
         }
     }
+    frame_delivered(frame);
     win_measure(&var win.window);
     let w = &win.window;
     let width = cast<i64>(w.width + 0.5);
