@@ -48,7 +48,7 @@ binding 層の物なので、Luau には変換しない。
 ## engine/kizu/engine/emit.kizu
 
 - browser binding の共通部分: 1 フレームの出力 (frame.kizu) を extern の呼び出しで Web の host (engine/web/host.js) に渡す。 ゲームの browser binding は app_emit でこれを呼ぶ。binding 層なので unsafe を使い、Luau には変換しない (Roblox の host は Frame の table をそのまま読む)。
-- `emit_frame`: 描画コマンドとカメラ (draw_* / set_camera)、重ね描き (set_grid / draw_overlay)、音 (play_sound / set_music)、ポインタの形 (set_cursor・set_cursor_picture)、知らせ (give_note) を渡す。
+- `emit_frame`: 描画コマンドとカメラ (draw_* / set_camera)、重ね描き (set_grid / draw_overlay)、音 (play_sound / set_music)、ポインタの形 (set_cursor・set_cursor_picture)、知らせ (give_note) を渡し、送出済み (`frame_delivered`) にする。すでに送出済みのフレームでは効果音・`cut`・知らせを再送しない (BGM の継続状態と描画はそのまま送る)。
 - ポインタの形 (`Frame.cursor`・`set_cursor_image`): `frame.cursor` は 0 ふつう・1 指。`set_cursor_image(&var frame, 画像の番号, 熱い点 x, y, 倍率)` はゲームの絵 (Assets の images) をカーソルにする (熱い点は絵の画素、倍率 1..8 は近い画素で拡大。`clear_frame` で戻るので毎フレーム出す)。Web は倍にした絵の data URL を CSS の `cursor: url(...) x y` に (絵と倍率ごとに 1 度作る)、Mac は `NSCursor` (`canvas_cursor`。ポインタが舞台の上にある間だけ set する。指も `pointingHandCursor`)、Windows は GDI+ で倍にした絵から `CreateIconIndirect` で作り、ウィンドウの class のカーソルにする (`win_canvas_cursor`。256 画素まで。指は IDC_HAND)。どちらも形が変わった時だけ作り直す。Roblox は画面に重ねる絵を描かないので、まだ。
 - `emit_text`: 文言の表の 1 つ (host が始めに番号の順に全部受け取り、言語ごとの表を作る)。
 - `emit_sound_name`: 音の名前の表の 1 つ (kind 0 は効果音、1 は BGM)。
@@ -64,9 +64,10 @@ binding 層の物なので、Luau には変換しない。
 フレームが来た時に空にする (open_frame)。scene と overlay はフレームごとに描き直す。
 ```
 
-- `open_frame`: 入力かフレームを受け取る前に呼ぶ。前のフレームを host に渡し終えていれば、効果音と知らせを空にする。
-- `close_frame`: フレームを作り終えた (host が読む)。
-- `clear_frame`: 描き直す前に、描画コマンドを空にする。
+- `open_frame`: 入力かフレームを受け取る前に呼ぶ。前のフレームが閉じているか送出済みであれば、効果音・`cut`・知らせを空にする (`open_sound`・`open_notes`)。
+- `close_frame`: フレームを作り終えた印 (`sent = true`) を Frame・Sound・Notes に付ける (host が読む)。
+- `frame_delivered`: host への送出が終わった印 (`sent = true`・`delivered = true`) を Frame・Sound・Notes に付ける。同じフレームが再び送出されてもワンショット出力を再送せず、次のフレームの `open_frame`・`clear_frame`・`play`・`cut_music`・`note` で自動的に空になる。
+- `clear_frame`: 描き直す前に `open_frame` で前フレームのワンショットを片付け、描画コマンドを空にする。
 
 ## engine/kizu/engine/input.kizu
 
@@ -194,8 +195,8 @@ sRGB のまま混ぜるため。
 - `mac_begin`: フレームの始め: 溜まった入力を events に入れ (前のフレームの画面のボタンの上で押したならボタンの番号にする)、 前のフレームからの経過時間 (マイクロ秒、最大 0.1 秒) を返す。
 - `mac_begin_studio`: 開発ウィンドウの mac_begin: ツールパネルのボタン (viewer の overlay) を押したら event_button の a を viewer_button_base() + 番号、 b c を押した位置 (ウィンドウの高さを 1000 とした単位) にする。timeline は引いても同じにする。
 - `overlay_button_at`: 押した所のボタン (後に描いた物が上)。無ければ -1。
-- `mac_draw`: フレームを描いて見せ、効果音を鳴らす。
-- `mac_draw_studio`: 開発ウィンドウの mac_draw: 舞台をツールパネルの間に描き、パネル (viewer の overlay。studio_paint で積んだ物) をウィンドウの全体に描く。
+- `mac_draw`: フレームを描いて見せ、未送出のワンショット出力 (効果音・`cut`・知らせ) を処理して `frame_delivered` にする。
+- `mac_draw_studio`: 開発ウィンドウの mac_draw: 舞台をツールパネルの間に描き、パネル (viewer の overlay。studio_paint で積んだ物) をウィンドウの全体に描き、`frame_delivered` にする。
 - `mac_studio_width`: ツールパネルの単位で見たウィンドウの幅 (ウィンドウの高さを 1000)。studio_paint に渡す。
 - `mac_shot`: ウィンドウを出さずに frame を width x height で、ゲームのアセット (Assets) と Look で描き、ピクセル (BGRA、上の行から) を path に書く (確かめ用)。path が .png なら PNG で。アセットが読めなければ描かずに false。
 - `mac_shots_open`・`mac_shots_frame`・`mac_shots_close`: 続けて何コマも撮る (動画のコマ)。open が GPU を開き、モデル・フォント・画像を 1 回だけ読み、描く先とピクセルのバッファを作る。frame は 1 コマを描いて path に書く: .png は PNG、.bgra は close まで 1 本のファイルに足していく (BGRA の生のピクセル。`ffmpeg -f rawvideo -pix_fmt bgra -s <幅>x<高さ> -r <fps> -i <file>` で動画にする。PNG の圧縮を省けて速い)、ほかは 1 コマの生のピクセル。アセットが読めない・GPU が無ければ ready が false で、frame は false。`mac_shot` も同じ道を 1 コマで通るので、画像は同じ。
@@ -291,7 +292,7 @@ arm64 (AAPCS64) では、double 2〜4 個の構造体 (NSPoint・NSSize・NSRect
 - shot で描くアセットと Look (play_use_assets)。
 - `play_use_assets`: shot の画面を、ゲームのアセット (フォント・メッシュ) と Look で描く。
 - `PlayHeard`: 前の shot / text から鳴った効果音 (音の番号ごとの回数)。
-- `play_hear`: フレームの効果音を覚える (app_event と app_frame の後に呼ぶ)。
+- `play_hear`: フレームの未送出の効果音を覚え、`sound_delivered` にする (app_frame の後に呼ぶ)。
 - `PlayStep`: 1 行: kind は play_*、a b c d は数、from to は shot の出力の場所 (text の中)、next は次の行。
 - `play_begin`: 記録 (path) を読み、引数 (first から) の動きを行にして足す。入力の行は記録にも書き足す。
 - gap は記録に残した最後の値を引き継ぐ (連打を試す時に毎回書かなくてよい)。
@@ -342,7 +343,8 @@ arm64 (AAPCS64) では、double 2〜4 個の構造体 (NSPoint・NSSize・NSRect
 ## engine/kizu/engine/notes.kizu
 
 - `Notes`: ロジックから host への知らせ (このフレームに起きたこと)。描画コマンドに無い、host にしかできないこと (host の物理で体を飛ばす、共有の画面を開く…) を頼む。種類と数の意味はゲームが決める。
-- `note`: 容量を超えた分は捨てる (知らせが多すぎるフレームは、ゲームの側の誤り)。
+- `note`: 容量を超えた分は捨てる (知らせが多すぎるフレームは、ゲームの側の誤り)。前フレーム分が `sent` または `delivered` なら先に `open_notes` で空にする。
+- `open_notes`・`notes_pending`・`notes_delivered`: 知らせのワンショット状態 (未送出か・送出済みか) を管理する。
 - `note_save`: engine が決める知らせ (どの host も同じ意味。ゲームの知らせは 1000 より小さい番号にする)。 値を保存する (a 場所、b 値)。host は次に始めた時に event_load で返す。Web は localStorage、Roblox は DataStore、Mac・Windows は `saves.kizu` のファイル。決まりはどの host も同じ: 場所は 0..1023 (`max_saves()`)、値は整数で |値| < 2^31 (`max_save_value()`。event の値が i32 なので)。外れた物は書かずに捨てる (`save_ok` で先に確かめられる)。1 フレームに出した note_save はまとめて 1 度に書く (Mac・Windows は `save.txt.new` に書いて置き換え、Web は localStorage の 1 回、Roblox は 1 つの表で server へ送る) ので、途中で閉じてもフレームの分が半分だけ残ることは無い。知らせは 1 フレーム 1024 (`max_notes()`) まで、Mac・Windows の入力は 1 フレーム 2048 まで (起動時の event_load が全部入る)。大きな数 (桁の多い数) は、ゲームが 10^9 などの塊に分けて場所を並べて書く。
 - `note_share`: 共有の画面を開く (文は app の share_lines、URL は host が今の回から作る)。
   - Web の host は今の回の記号を URL の # にも書く (読み直すと同じ回が再生される)。書くのは 1 秒に 1 回まで (`link.js` の `hashKeeper`。Safari は `history.replaceState` を 10 秒に 100 回より多く呼ぶと投げる。見張りは `engine/tests/hash.mjs`)。`start` に `hash: false` を渡すと、# に書かず、開いた時の # も読まない (共有に操作列を使わないゲーム)。
@@ -498,7 +500,8 @@ level (1000 で 1) をどんな音にするかはゲームが host に渡す (We
 大きさ (gain) と高さ (pitch: 再生の速さ) は 1000 が元のまま。muted なら host は全部の音を消す。
 ```
 
-- `play`: 効果音を 1 つ鳴らす (gain と pitch は 1 が元のまま)。pitch はどの host も 0.5..2 に収める。24 を超えた分は捨てる。
+- `play`: 効果音を 1 つ鳴らす (gain と pitch は 1 が元のまま)。pitch はどの host も 0.5..2 に収める。24 を超えた分は捨てる。前フレーム分が `sent` または `delivered` なら先に `open_sound` で空にする。
+- `open_sound`・`sound_pending`・`sound_delivered`: 効果音・`cut` のワンショット状態 (未送出か・送出済みか) を管理する (`sound_fingerprint` には含めない)。
 - `music`: BGM を song にする。now なら すぐ、そうでなければ次の小節の頭で替える。同じ曲なら何もしない。
 - `music_layer(sound, 層, 大きさ)`: 曲の層ごとの大きさ (0..1。層 0 は土台で既定 1、ほかは既定 0。8 層まで)。層のファイルは `bgm_<曲>` (層 0)・`bgm_<曲>_top` か `bgm_<曲>_1` (層 1)・`bgm_<曲>_2` … `_7`。どの層も同じ時刻に始めて回し、大きさだけで混ぜる (昼・夕・夜を時間で混ぜる、盛り上がりで重ねる)。前からの `sound.layer` は層 1 の大きさとして続けて効く (大きい方)。Web は `set_music_layers`、Mac・Windows は `layer_volume` を毎フレーム入れる。Roblox はまだ層 1 (`layer`) だけ。
 - `effects_volume`: 効果音全体の大きさ (1 が元のまま)。今の状態として持ち、それからの `play` の gain に掛ける (host は変えない。どの host も同じ数になる)。
@@ -755,7 +758,7 @@ binding 層なので unsafe を使い、Luau には変換しない。x64 の Win
 - IDXGISwapChain の ResizeBuffers 13 (枚数と形はそのまま)、GetBuffer 9。
 - ID3D11Texture2D の IID {6f15aaf2-d208-4e89-9ab4-489535d34f9c}。
 - ID3D11Device の CreateRenderTargetView 9。
-- `win_draw`: フレームを描いて見せ、効果音を鳴らす。
+- `win_draw`: フレームを描いて見せ、未送出のワンショット出力 (効果音・`cut`・知らせ) を処理して `frame_delivered` にする。
 - Present 8 (画面の書き換え 1 回を待つ)。
 - `win_shots_open`・`win_shots_frame`・`win_shots_close`: `mac_shots_*` と同じ形 (WARP の device とモデルを 1 回だけ作る)。
 - `win_shot`: ウィンドウを出さずに frame を width x height で、ゲームのアセット (Assets) と Look で描き、ピクセル (BGRA、上の行から) を path に書く (確かめ用)。path が .png なら PNG で。アセットが読めなければ描かずに false。

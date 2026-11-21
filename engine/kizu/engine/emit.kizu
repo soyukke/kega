@@ -36,7 +36,7 @@ extern "browser" fn give_sound(kind: i32, id: i32, name: []u8) -> void
 extern "browser" fn give_font(file: []u8, family: []u8) -> void
 extern "browser" fn give_language_font(language: i32, file: []u8, family: []u8) -> void
 extern "browser" fn give_look(at: i32, high: u32, low: u32) -> void
-pub fn emit_frame(frame: &Frame) -> void {
+pub fn emit_frame(frame: &var Frame) -> void {
     emit_scene(&frame.scene);
     emit_overlay(&frame.overlay);
     emit_sound(&frame.sound);
@@ -44,11 +44,13 @@ pub fn emit_frame(frame: &Frame) -> void {
     unsafe set_cursor(cast<i32>(frame.cursor));
     // SAFETY: set_cursor_picture receives scalars only.
     unsafe set_cursor_picture(cast<i32>(frame.cursor_image), cast<i32>(frame.cursor_x), cast<i32>(frame.cursor_y), cast<i32>(frame.cursor_scale));
-    let notes = &frame.notes;
-    for 0..notes.count |k| {
-        // SAFETY: give_note receives scalars only.
-        unsafe give_note(cast<i32>(notes.kind[k]), cast<i32>(notes.a[k]), cast<i32>(notes.b[k]), cast<i32>(notes.c[k]));
+    if notes_pending(&frame.notes) {
+        for 0..frame.notes.count |k| {
+            // SAFETY: give_note receives scalars only.
+            unsafe give_note(cast<i32>(frame.notes.kind[k]), cast<i32>(frame.notes.a[k]), cast<i32>(frame.notes.b[k]), cast<i32>(frame.notes.c[k]));
+        }
     }
+    frame_delivered(frame);
 }
 
 pub fn emit_text(key: []u8, ja: []u8, en: []u8) -> void {
@@ -262,16 +264,19 @@ fn emit_overlay(o: &Overlay) -> void {
 }
 
 fn emit_sound(sound: &Sound) -> void {
-    for 0..sound.count |k| {
-        // SAFETY: play_sound receives scalars only.
-        unsafe play_sound(sound.id[k], sound.gain[k], sound.pitch[k]);
+    let fresh = sound_pending(sound);
+    if fresh {
+        for 0..sound.count |k| {
+            // SAFETY: play_sound receives scalars only.
+            unsafe play_sound(sound.id[k], sound.gain[k], sound.pitch[k]);
+        }
     }
     var now: i32 = 0;
     if sound.song_now {
         now = 1;
     }
     var cut: i32 = 0;
-    if sound.cut {
+    if fresh and sound.cut {
         cut = 1;
     }
     var muted: i32 = 0;

@@ -32,7 +32,8 @@ end
 
 -- このフレームの音 (o はフレームの sound)。muted なら効果音は鳴らさず、BGM を消す。
 function Audio:play(o)
-	for k = 1, if o.muted then 0 else o.count do
+	local fresh = not o.delivered
+	for k = 1, if not fresh or o.muted then 0 else o.count do
 		local source = find(self.sounds[o.id[k]] or "")
 		if source then
 			local sound = source:Clone()
@@ -46,7 +47,7 @@ function Audio:play(o)
 			sound:Play()
 		end
 	end
-	if o.cut then
+	if fresh and o.cut then
 		-- テープが止まるように音程ごと落とす。
 		self:stopMusic(0.75)
 		self.song = -1
@@ -78,6 +79,8 @@ function Audio:play(o)
 		volume *= (o.music_gain or 1000) / 1000
 		sound.Volume = if o.muted then 0 else volume
 	end
+	o.sent = true
+	o.delivered = true
 end
 
 return Audio
