@@ -3,7 +3,7 @@
 
   python3 tools/touch_run.py <ゲーム>
 
-Chrome はいつも流す (無ければ飛ばす)。WebKit は flake.nix で版を固定した Playwright の物を窓なしでいつも流す (nix が無ければ飛ばす)。
+Chrome はいつも流す (無ければ飛ばす)。WebKit は kugi.toml / kugi.lock で版を固定した Playwright の物を窓なしでいつも流す (kugi が無ければ飛ばす)。
 本物の Safari は窓が出るので、KEGA_WEBKIT=1 の時だけ safaridriver で流す。使う前に 1 度だけ `sudo safaridriver --enable` が要る。
 """
 
@@ -163,27 +163,33 @@ def chrome(url, results):
             browser.wait(timeout=20)
 
 
-def webkit_tools():
-    if not shutil.which("nix"):
-        print("touch: nix が無いので WebKit は飛ばす")
+def webkit_sync():
+    kugi = shutil.which("kugi")
+    if not kugi:
+        print("touch: kugi が無いので WebKit は飛ばす")
         return None
-    link = ROOT / "build" / "touch-webkit"
-    done = subprocess.run(["nix", "build", "--out-link", str(link), f"{ROOT}#touch-webkit"], capture_output=True, text=True)
+    manifest = ROOT / "kugi.toml"
+    if not manifest.exists():
+        print("touch: kugi.toml が無いので WebKit は飛ばす")
+        return None
+    done = subprocess.run([kugi, "sync", "--manifest", str(manifest)], capture_output=True, text=True)
     if done.returncode != 0:
-        print(f"touch: flake の WebKit を用意できないので飛ばす: {done.stderr.strip()[-300:]}")
+        print(f"touch: kugi の WebKit を用意できないので飛ばす: {done.stderr.strip()[-300:]}")
         return None
-    return link
+    return kugi
 
 
 def webkit(url, results):
     PROGRESS.clear()
-    tools = webkit_tools()
-    if tools is None:
+    kugi = webkit_sync()
+    if kugi is None:
         return True
-    env = {**os.environ, "PLAYWRIGHT_BROWSERS_PATH": str(tools / "browsers")}
+    manifest = ROOT / "kugi.toml"
     with tempfile.TemporaryFile("w+", encoding="utf-8") as said:
-        browser = subprocess.Popen([str(tools / "node" / "bin" / "node"), str(ROOT / "tools" / "touch_webkit.cjs"), str(tools / "playwright-core"), url],
-                                   stdout=subprocess.DEVNULL, stderr=said, env=env)
+        browser = subprocess.Popen(
+            [kugi, "exec", "--manifest", str(manifest), "--", "node", str(ROOT / "tools" / "touch_webkit.cjs"), url],
+            stdout=subprocess.DEVNULL, stderr=said,
+        )
         try:
             good = judge("WebKit", results, lambda: browser.poll() is None)
         finally:

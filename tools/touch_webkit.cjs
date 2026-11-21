@@ -1,11 +1,18 @@
 const assert = require("node:assert/strict");
-const [core, url, channel] = process.argv.slice(2);
+const args = process.argv.slice(2);
+const [core, url, channel] = args[0] && args[0].startsWith("http")
+  ? [process.env.PLAYWRIGHT_CORE || "playwright-core", args[0], args[1]]
+  : args;
 const { webkit, chromium } = require(core);
 
 (async () => {
   const browser = channel === "chrome"
     ? await chromium.launch({ channel, headless: true, args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"] })
-    : await webkit.launch({ headless: true, timeout: 60000 });
+    : await webkit.launch({
+        headless: true,
+        timeout: 60000,
+        ...(process.env.KEGA_WEBKIT_EXECUTABLE ? { executablePath: process.env.KEGA_WEBKIT_EXECUTABLE } : {}),
+      });
   const stop = () => browser.close().finally(() => process.exit(0));
   process.on("SIGTERM", stop);
   const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
