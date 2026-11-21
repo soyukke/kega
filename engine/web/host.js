@@ -31,11 +31,40 @@ const RECT = 1;
 const IMAGE_WIDTH = 1200;
 const IMAGE_HEIGHT = 675;
 // 録画の大きさ。?size=<幅>x<高さ> で替えられる (縦の動画など)。舞台の形はその縦横比になる。
-const recordSize = /^(\d+)x(\d+)$/.exec(new URLSearchParams(location.search).get("size") ?? "");
+const recordSize = /^(\d+)x(\d+)$/.exec(new URLSearchParams(globalThis.location?.search ?? "").get("size") ?? "");
 const RECORD_WIDTH = recordSize ? Number(recordSize[1]) : 1280;
 const RECORD_HEIGHT = recordSize ? Number(recordSize[2]) : 720;
 const RECORD_ASPECT = Math.round((RECORD_WIDTH / RECORD_HEIGHT) * 1000);
 const RECORD_MICROS = 33333; // 30 fps
+
+// キーの番号 (engine/kizu/engine/input.kizu の key_*)。記号は打った文字の ASCII (キー配列によらない。矢印と重なる 37..40 は除く)。
+const isSymbol = (c) => c >= 33 && c <= 126 && !/[0-9A-Za-z]/.test(String.fromCharCode(c)) && !(c >= 37 && c <= 40);
+export function keyCode(event) {
+  const named = { Space: 32, Enter: 13, Escape: 27, Backspace: 8, Tab: 9, ShiftLeft: 16, ShiftRight: 16, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40 };
+  if (event.code in named) return named[event.code];
+  if (typeof event.key === "string" && event.key.length === 1 && isSymbol(event.key.charCodeAt(0))) return event.key.charCodeAt(0);
+  const letter = /^Key([A-Z])$/.exec(event.code);
+  if (letter) return letter[1].charCodeAt(0);
+  const digit = /^Digit([0-9])$/.exec(event.code);
+  if (digit) return 48 + Number(digit[1]);
+  return 0;
+}
+
+export function bindKeyboard({ targetWindow, editor, isCaptured, stage, canvas, layer, watch, unlock, send }) {
+  targetWindow.addEventListener("keydown", watch.guard("keydown", (event) => {
+    if (editor.takesKey(event, true) || (!isCaptured() && isStageOverlayTarget(event.target, stage, canvas, layer)) || event.repeat) return;
+    const code = keyCode(event);
+    if (code === 0) return;
+    if (code === 32 || code === 13 || code === 9 || (code >= 37 && code <= 40)) event.preventDefault();
+    unlock();
+    send(EVENT.key, code, event.shiftKey ? 1 : 0);
+  }));
+  targetWindow.addEventListener("keyup", watch.guard("keyup", (event) => {
+    if (editor.takesKey(event, false) || (!isCaptured() && isStageOverlayTarget(event.target, stage, canvas, layer))) return;
+    const code = keyCode(event);
+    if (code !== 0) send(EVENT.keyUp, code);
+  }));
+}
 
 // config: { dist: wasm の dir の URL, audio?: 音の dir の URL (音を使わないゲームは無し), name: 保存と画像の名前,
 //   share?: ({ text, url, image }) => Promise (共有の画面を開く。image() は画像の Blob を返す),
@@ -725,32 +754,17 @@ export async function start(config) {
     send(EVENT.wheel, direction, amount, unit);
   }, { passive: false });
 
-  // キーの番号 (engine/kizu/engine/input.kizu の key_*)。記号は打った文字の ASCII (キー配列によらない。矢印と重なる 37..40 は除く)。
-  const isSymbol = (c) => c >= 33 && c <= 126 && !/[0-9A-Za-z]/.test(String.fromCharCode(c)) && !(c >= 37 && c <= 40);
-  function keyCode(event) {
-    const named = { Space: 32, Enter: 13, Escape: 27, Backspace: 8, Tab: 9, ShiftLeft: 16, ShiftRight: 16, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40 };
-    if (event.code in named) return named[event.code];
-    if (event.key.length === 1 && isSymbol(event.key.charCodeAt(0))) return event.key.charCodeAt(0);
-    const letter = /^Key([A-Z])$/.exec(event.code);
-    if (letter) return letter[1].charCodeAt(0);
-    const digit = /^Digit([0-9])$/.exec(event.code);
-    if (digit) return 48 + Number(digit[1]);
-    return 0;
-  }
-
-  window.addEventListener("keydown", watch.guard("keydown", (event) => {
-    if (editor.takesKey(event, true) || (!captured && isStageOverlayTarget(event.target, stage, look.renderer.domElement, layer)) || event.repeat) return;
-    const code = keyCode(event);
-    if (code === 0) return;
-    if (code === 32 || code === 13 || code === 9 || (code >= 37 && code <= 40)) event.preventDefault();
-    sound.unlock();
-    send(EVENT.key, code, event.shiftKey ? 1 : 0);
-  }));
-  window.addEventListener("keyup", watch.guard("keyup", (event) => {
-    if (editor.takesKey(event, false) || (!captured && isStageOverlayTarget(event.target, stage, look.renderer.domElement, layer))) return;
-    const code = keyCode(event);
-    if (code !== 0) send(EVENT.keyUp, code);
-  }));
+  bindKeyboard({
+    targetWindow: window,
+    editor,
+    isCaptured: () => captured,
+    stage,
+    canvas: look.renderer.domElement,
+    layer,
+    watch,
+    unlock: sound.unlock,
+    send,
+  });
 
   // ゲームパッド (engine/kizu/engine/pads.kizu と同じ規則): 番号は Gamepad API の standard mapping、軸は -1000..1000
   // (下と右が +。中心の 200 は 0、50 ずつに丸める)。毎フレーム読み、変わった所だけを event にする。
