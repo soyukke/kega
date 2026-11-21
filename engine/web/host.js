@@ -108,6 +108,7 @@ export async function start(config) {
   let linkText = ""; // app_link で受け取る操作列
   const names = { sounds: [], songs: [], meshes: [], images: [] };
   let song = -1;
+  let snapshotting = false;
   const texts = textReceiver();
 
   const incoming = byteInput((...args) => send(...args));
@@ -218,13 +219,16 @@ export async function start(config) {
       overlay.push({ kind, key, x, y, w, h, rot, color: color >>> 0, alpha, alpha2, line, line2, stroke: stroke >>> 0, dash, align, text, name, a, b, c, button , shadow: shadow >>> 0, shadowX, shadowY, flip, clipX, clipY, clipW, clipH });
     },
     play_sound(host, id, gain, pitch) {
+      if (snapshotting) return;
       sound.play(names.sounds[id], { gain: gain * M, pitch: pitch * M, jitter: 0 });
     },
     set_music_layers(host, ...values) {
+      if (snapshotting) return;
       layerOne = values[1] * M;
       sound.layerVolumes(values.map((v) => v * M));
     },
     set_music(host, next, now, layer, rate, cut, level, muted, gain = 1000, fadeMs = -1) {
+      if (snapshotting) return;
       if (cut === 1) {
         sound.tapeStop();
         song = -1;
@@ -249,6 +253,7 @@ export async function start(config) {
       (kind === 0 ? names.sounds : names.songs)[id] = decoder.decode(host.readBytes(pointer, length));
     },
     give_note(host, kind, a, b, c) {
+      if (snapshotting) return;
       notes.push({ kind, a, b, c });
     },
     give_action(host, tick, object, dir) {
@@ -532,11 +537,17 @@ export async function start(config) {
 
   // 画像にする絵 (ボタンを出さない) を描いて Blob にし、元に戻す。
   async function image() {
-    exports.app_snapshot(app, 1);
-    emit();
-    const canvas = aspect >= ASPECT ? compose(IMAGE_WIDTH, Math.round((IMAGE_WIDTH * 1000) / aspect)) : compose(Math.round((IMAGE_HEIGHT * aspect) / 1000), IMAGE_HEIGHT);
-    exports.app_snapshot(app, 0);
-    emit();
+    let canvas;
+    snapshotting = true;
+    try {
+      exports.app_snapshot(app, 1);
+      emit();
+      canvas = aspect >= ASPECT ? compose(IMAGE_WIDTH, Math.round((IMAGE_WIDTH * 1000) / aspect)) : compose(Math.round((IMAGE_HEIGHT * aspect) / 1000), IMAGE_HEIGHT);
+      exports.app_snapshot(app, 0);
+      emit();
+    } finally {
+      snapshotting = false;
+    }
     return new Promise((done) => canvas.toBlob(done, "image/png"));
   }
 

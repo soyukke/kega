@@ -392,28 +392,40 @@ function Host.run(logic: any, options: { [string]: any })
 			camera.FieldOfView = math.deg(scene.fov / 1000)
 		end
 		local notes = frame.notes
-		local changes = nil
-		local firstSlot = -1
-		local saveCount = 0
-		for k = 1, notes.count do
-			local kind = notes.kind[k]
-			if kind == NOTE_SAVE then
-				if Save.ok(notes.a[k], notes.b[k]) then
-					changes = changes or {}
-					changes[notes.a[k]] = notes.b[k]
-					if firstSlot < 0 then
-						firstSlot = notes.a[k]
-					end
-					saveCount += 1
-				end
-			elseif kind == NOTE_LANGUAGE then
-				useLanguage(notes.a[k])
-			elseif kind < 1000 and options.onNote then
-				options.onNote(kind, notes.a[k], notes.b[k], notes.c[k], host)
+		if not notes.delivered then
+			local list = {}
+			for k = 1, notes.count do
+				list[k] = { notes.kind[k], notes.a[k], notes.b[k], notes.c[k] }
 			end
-		end
-		if changes then
-			Save.putAll(changes, firstSlot, saveCount)
+			notes.sent = true
+			notes.delivered = true
+			frame.sent = true
+			local changes = nil
+			local firstSlot = -1
+			local saveCount = 0
+			for k = 1, #list do
+				local item = list[k]
+				local kind = item[1]
+				if kind == NOTE_SAVE then
+					if Save.ok(item[2], item[3]) then
+						changes = changes or {}
+						changes[item[2]] = item[3]
+						if firstSlot < 0 then
+							firstSlot = item[2]
+						end
+						saveCount += 1
+					end
+				elseif kind == NOTE_LANGUAGE then
+					useLanguage(item[2])
+				elseif kind < 1000 and options.onNote then
+					options.onNote(kind, item[2], item[3], item[4], host)
+				end
+			end
+			if changes then
+				Save.putAll(changes, firstSlot, saveCount)
+			end
+		else
+			frame.sent = true
 		end
 		if options.afterFrame then
 			options.afterFrame(app, host)
