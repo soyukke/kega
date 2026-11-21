@@ -837,6 +837,7 @@ Yu Gothic UI は仮名の幅が狭く、Mac より文が短くなる)。ゲー�
 - SPI_GETWORKAREA は 48。
 - IME を外す (日本語の入力に切り替わっていてもキーがそのまま届く)。
 - SW_SHOW は 5。
+- `win_app_icon`: 実行ファイルに埋め込まれた PE アイコンリソース (`MAKEINTRESOURCEW(1)`) を `LoadImageW` (`IMAGE_ICON`, `LR_SHARED | LR_DEFAULTSIZE`) で大 (`SM_CXICON`/`SM_CYICON`)・小 (`SM_CXSMICON`/`SM_CYSMICON`) それぞれ読み、`WNDCLASSEXW` (`icon`・`small_icon`) と `WM_SETICON` (`ICON_BIG`・`ICON_SMALL`) に設定する。リソースが無ければ 0 のまま既定アイコンになる。
 - `win_hidden`: ウィンドウの中身の大きさと、舞台の置き場所を測り直す。 ウィンドウがしまわれている (最小化) か。描かずに少し待つ。
 - `win_alive`: ウィンドウが開いているか (閉じるボタンや Alt+F4 でウィンドウが壊れたら終わる)。
 - `win_pump`: 溜まったメッセージを全部取り出し、入力は engine の event にして events に足す。メッセージは全部ウィンドウの手続きへ回す (Alt+F4 やウィンドウの移動は DefWindowProcW が扱う)。
@@ -885,8 +886,8 @@ kega: ゲームを作る・配信する・確かめるコマンド。リポジ�
 - `build_luau`: Luau (Roblox 用): kizu ir を build/luau/<ゲーム>.luau に変換する。Roblox の host が呼ぶ関数 (host_root) と kega.json の luau_roots (テストが呼ぶ関数など。<module>::<関数>) から届く関数だけ。
 - Roblox の host (engine/roblox/src/Host.luau) がどのゲームでも呼ぶ関数。
 - `build_roblox`: Roblox の place (build/<ゲーム>.rbxlx)。Roblox Studio で開いて Play する。
-- `build_win`: Windows 版: build/<ゲーム>-win に <ゲーム>.exe を置き、web/audio (.wav)・web/fonts・web/images と build/<ゲーム>-meshes を `tools/pack.py` で exe の末尾に付ける (Godot の 1 つの exe と同じ。exe だけを写せば遊べる)。web/licenses だけは隣に写す (プレイヤーが読めるように)。Mac・Linux から作るには llvm-mingw が要る (LLVM_MINGW=<llvm-mingw の dir>。無ければ build/toolchain/llvm-mingw-* か PATH の x86_64-w64-mingw32-clang)。
-- `build_mac`: Mac 版: build/<ゲーム>.app を作る。中身は native の binary (.app から起動されるとウィンドウを開く。ゲームの main と desktop binding) と Info.plist だけで、ad-hoc の署名をする (kizu が binary の隣に書く build の記録は、署名の邪魔なので消す)。macOS 13 から動く。名前は kega.json の title、バージョンは kizu.toml の version。
+- `build_win`: Windows 版: build/<ゲーム>-win に <ゲーム>.exe を置き、web/audio (.wav)・web/fonts・web/images と build/<ゲーム>-meshes を `tools/pack.py` で exe の末尾に付ける (Godot の 1 つの exe と同じ。exe だけを写せば遊べる)。web/licenses だけは隣に写す (プレイヤーが読めるように)。`web/icon.ico` (または `web/icon.png` から生成した `.ico`) がある時だけ、`tools/icon.py` が `x86_64-w64-mingw32-windres` で COFF リソース (`LANGUAGE 0, 0`・ID `1`) を作り、最終リンク時に組み込んでから `pack.py` を流す (埋め込み後は `check-pe` で `RT_GROUP_ICON` #1 を確かめる)。Mac・Linux から作るには llvm-mingw が要る (LLVM_MINGW=<llvm-mingw の dir>。無ければ build/toolchain/llvm-mingw-* か PATH の x86_64-w64-mingw32-clang)。
+- `build_mac`: Mac 版: build/<ゲーム>.app を作る。中身は native の binary (.app から起動されるとウィンドウを開く。ゲームの main と desktop binding) と Info.plist、`web/icon.icns` (または `web/icon.png` から `tools/icon.py` で生成した `.icns`) がある時だけの `Contents/Resources/icon.icns` と `CFBundleIconFile` で、ad-hoc の署名をする (kizu が binary の隣に書く build の記録は、署名の邪魔なので消す)。macOS 13 から動く。名前は kega.json の title、バージョンは kizu.toml の version。
 - `test`: kega.json の tests を順に回す。どのテストにも <headless> <wasm の dir> <Luau の dir> を渡す。 .mjs は node で、.luau は build/luau で luau -O2 で回す。tests/luau_<名前>.luau は build/luau/<名前>.luau に写しておく (driver など。Luau に変換したゲームと engine/roblox の Text・Pool の隣に置く)。 kega.json の targets (省略できる。has_roblox・targets_known) に roblox が無ければ Luau を作らず、.luau を飛ばし、Luau の dir は `-` にする。知らないターゲットの名前は落とす。
 - `verify`: Roblox の host (ゲームの roblox/src と engine/roblox/src) を luau-lsp で検査する。問題が 1 つでもあれば失敗する。 engine/roblox の Studio 無しで確かめられる所 (保存の Save.luau) も luau CLI で回す。 変更の後に流す検査。どれかが落ちても残りも流し、落ちた所をまとめて見せる。
 - `new_game`: 新しいゲーム

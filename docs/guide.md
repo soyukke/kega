@@ -107,3 +107,10 @@ Overlay の項目数は既定で 1024。粒などを多く並べる画面は描�
 ## Web でゲーム固有の知らせを受ける (`config.onNote`)
 
 結果画面などにポータル共通の DOM オーバーレイを重ねたい時は、ゲームロジックから 1000 未満の番号で `engine::note(&var app.frame.notes, kind, a, b, c)` を出し、`web/main.js` の `start({ ..., onNote(kind, a, b, c, { stage, lang, aspect, send }) { ... } })` で受ける。`config.onNote` が渡された時 (ただし `?record`・`?at`・`?verify` を除く) だけ Web host は `event_feature` に `feature_on_note()` を含めて返すので、ゲーム側はそのフラグがある時だけ結果画面を上に寄せて余白を空けられる。`#stage` の上に重ねた DOM 要素に対するクリック・ホイール・右クリックはキャンバスへ貫通しない。
+
+## Mac・Windows のアプリアイコン
+
+`./kega build <ゲーム> mac` と `./kega build <ゲーム> win` は、ゲームの `web/` にアイコン素材がある時だけ自動でアプリアイコンを組み込む (無ければ今までどおり OS 既定アイコンのまま)。
+
+- 共通の元画像: `web/icon.png` (正方形の PNG、推奨 1024×1024 RGBA)。Mac 向けには複数解像度の `.icns` (`Contents/Resources/icon.icns` と `Info.plist` の `CFBundleIconFile`)、Windows 向けには複数解像度の `.ico` (16〜256px) を生成して PE リソース ID `1` に埋め込み、実行時のタイトルバー・タスクバーにも反映する。
+- OS ごとに差し替えたい場合は `web/icon.icns` (Mac 優先)・`web/icon.ico` (Windows 優先) を置くと、`web/icon.png` より優先してそのまま組み込まれる。
