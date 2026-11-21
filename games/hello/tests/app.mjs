@@ -188,6 +188,17 @@ for (const c of cases) {
   wasm.app_emit(app);
   const saved = notes.filter((n) => n[0] === NOTE_SAVE).map((n) => n.join(",")).join(";");
   if (saved !== `${NOTE_SAVE},1,90,0`) fail(`settings save the music volume: ${saved}`);
+  // 同じフレームの再送 (app_snapshot を含む) や無操作フレームでワンショットの知らせが再送されない。
+  notes = [];
+  wasm.app_snapshot(app, 1);
+  wasm.app_emit(app);
+  wasm.app_snapshot(app, 0);
+  wasm.app_emit(app);
+  for (let f = 0; f < 5; f += 1) {
+    wasm.app_frame(app, FRAME);
+    wasm.app_emit(app);
+  }
+  if (notes.length !== 0) fail(`notes re-emitted on snapshot or idle frames: ${JSON.stringify(notes)}`);
 }
 
 // URL の hash の操作列 (#1:<UDLR の文字>)。
