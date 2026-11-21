@@ -28,6 +28,19 @@ export function isStageSurface(target, stage, canvas, layer) {
   return !target || target === stage || target === canvas || target === layer;
 }
 
+function isContainableNode(target, stage) {
+  if (!target || typeof target !== "object") return false;
+  const stageNode = stage?.ownerDocument?.defaultView?.Node;
+  const NodeCtor = typeof stageNode === "function" ? stageNode : typeof Node === "function" ? Node : null;
+  if (NodeCtor) return target instanceof NodeCtor;
+  if (target.window === target) return false;
+  if (typeof EventTarget === "function" && target instanceof EventTarget && typeof target.nodeType !== "number") return false;
+  if (typeof stage?.nodeType === "number" && typeof target.nodeType !== "number") return false;
+  return true;
+}
+
 export function isStageOverlayTarget(target, stage, canvas, layer) {
-  return Boolean(target && stage?.contains?.(target) && !isStageSurface(target, stage, canvas, layer));
+  if (!target || isStageSurface(target, stage, canvas, layer) || typeof stage?.contains !== "function") return false;
+  if (!isContainableNode(target, stage)) return false;
+  return Boolean(stage.contains(target));
 }

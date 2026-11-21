@@ -9,6 +9,8 @@ const { webkit, chromium } = require(core);
   const stop = () => browser.close().finally(() => process.exit(0));
   process.on("SIGTERM", stop);
   const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+  const pageErrors = [];
+  page.on("pageerror", (error) => pageErrors.push(String(error)));
   await page.route("**/dist/app.mjs", async route => {
     const response = await route.fetch();
     const module = (await response.text()).replace("export async function instantiateKizu(", "async function original(");
@@ -17,7 +19,7 @@ const { webkit, chromium } = require(core);
         const program = await original(...args);
         window.gameEvents = [];
         return {...program, exports: {...program.exports, app_event(app, kind, a, b, c) {
-          if ([13, 14, 27].includes(kind)) window.gameEvents.push([kind, a, b, c]);
+          if ([1, 11, 13, 14, 27].includes(kind)) window.gameEvents.push([kind, a, b, c]);
           return program.exports.app_event(app, kind, a, b, c);
         }}};
       }
@@ -55,6 +57,23 @@ const { webkit, chromium } = require(core);
   });
   const sequence = [[27,1,125,2], [14,1,125,2], [27,-1,-3000,1], [14,-1,-3000,1], [27,1,400000,2], [14,1,400000,2]];
   assert.deepEqual(events, [...sequence,...sequence]);
+  const keys = await page.evaluate(() => {
+    const stage = document.querySelector("#stage");
+    const overlayButton = document.createElement("button");
+    stage.append(overlayButton);
+    window.gameEvents.length = 0;
+    try {
+      window.dispatchEvent(new KeyboardEvent("keydown", { code: "ArrowRight", key: "ArrowRight", bubbles: true, cancelable: true }));
+      window.dispatchEvent(new KeyboardEvent("keyup", { code: "ArrowRight", key: "ArrowRight", bubbles: true }));
+      overlayButton.dispatchEvent(new KeyboardEvent("keydown", { code: "ArrowLeft", key: "ArrowLeft", bubbles: true, cancelable: true }));
+      overlayButton.dispatchEvent(new KeyboardEvent("keyup", { code: "ArrowLeft", key: "ArrowLeft", bubbles: true }));
+    } finally {
+      overlayButton.remove();
+    }
+    return window.gameEvents.slice();
+  });
+  assert.deepEqual(keys, [[1, 39, 0, 0], [11, 39, 0, 0]]);
+  assert.deepEqual(pageErrors, []);
   if (channel === "chrome") await browser.close();
 })().catch((error) => {
   console.error(error);
