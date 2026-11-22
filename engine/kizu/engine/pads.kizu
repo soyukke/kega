@@ -5,10 +5,36 @@ pub struct Pads {
     kind: [4]i64,
     buttons: [4]i64,
     axes: [16]i64,
+    last: i64,
 }
 
 pub fn new_pads() -> Pads {
-    return Pads { connected: [4]bool{}, kind: [4]i64{}, buttons: [4]i64{}, axes: [16]i64{} };
+    return Pads { connected: [4]bool{}, kind: [4]i64{}, buttons: [4]i64{}, axes: [16]i64{}, last: -1 };
+}
+
+pub fn pads_connected(pads: &Pads, slot: i64) -> bool {
+    return slot >= 0 and slot < pad_slots() and pads.connected[slot];
+}
+
+pub fn pads_target(pads: &Pads, pad: i64) -> i64 {
+    if pad >= 0 {
+        if pads_connected(pads, pad) {
+            return pad;
+        }
+        return -1;
+    }
+    if pad != rumble_last_pad() {
+        return -1;
+    }
+    if pads_connected(pads, pads.last) {
+        return pads.last;
+    }
+    for 0..pad_slots() |slot| {
+        if pads.connected[slot] {
+            return slot;
+        }
+    }
+    return -1;
 }
 
 pub fn pad_dead_zone() -> i64 {
@@ -94,6 +120,7 @@ pub fn pads_report(pads: &var Pads, slot: i64, connected: bool, kind: i64, butto
     if !pads.connected[slot] {
         pads.connected[slot] = true;
         pads.kind[slot] = kind;
+        pads.last = slot;
         push_event(events, event_pad_connect(), slot, 1, kind);
     }
     let before = pads.buttons[slot];
@@ -102,6 +129,7 @@ pub fn pads_report(pads: &var Pads, slot: i64, connected: bool, kind: i64, butto
         let was = (before / bit) % 2 == 1;
         let now = (buttons / bit) % 2 == 1;
         if now and !was {
+            pads.last = slot;
             push_event(events, event_pad_down(), k, slot, 0);
         } else if was and !now {
             push_event(events, event_pad_up(), k, slot, 0);
@@ -115,6 +143,9 @@ pub fn pads_report(pads: &var Pads, slot: i64, connected: bool, kind: i64, butto
         let at = slot * pad_axis_count() + k;
         if pads.axes[at] != stepped[k] {
             pads.axes[at] = stepped[k];
+            if stepped[k] != 0 {
+                pads.last = slot;
+            }
             push_event(events, event_pad_axis(), k, stepped[k], slot);
         }
     }
