@@ -52,6 +52,7 @@ binding 層の物なので、Luau には変換しない。
 - ポインタの形 (`Frame.cursor`・`set_cursor_image`): `frame.cursor` は 0 ふつう・1 指。`set_cursor_image(&var frame, 画像の番号, 熱い点 x, y, 倍率)` はゲームの絵 (Assets の images) をカーソルにする (熱い点は絵の画素、倍率 1..8 は近い画素で拡大。`clear_frame` で戻るので毎フレーム出す)。Web は倍にした絵の data URL を CSS の `cursor: url(...) x y` に (絵と倍率ごとに 1 度作る)、Mac は `NSCursor` (`canvas_cursor`。ポインタが舞台の上にある間だけ set する。指も `pointingHandCursor`)、Windows は GDI+ で倍にした絵から `CreateIconIndirect` で作り、ウィンドウの class のカーソルにする (`win_canvas_cursor`。256 画素まで。指は IDC_HAND)。どちらも形が変わった時だけ作り直す。Roblox は画面に重ねる絵を描かないので、まだ。
 - `emit_text`: 文言の表の 1 つ (host が始めに番号の順に全部受け取り、言語ごとの表を作る)。
 - `emit_sound_name`: 音の名前の表の 1 つ (kind 0 は効果音、1 は BGM)。
+- `web_set_pcm`・`web_clear_pcm`: ステレオ PCM (`[]f64` インタリーブ) を `pcm_begin` / `pcm_chunk` / `pcm_end` (1024 float = 4096 byte ずつのチャンク) で Web host (`engine/web/pcm-audio.js`) の動的スロット (0..15) へ転送・解放する。`[]f64` は `-1.0..1.0` にクランプし NaN は `0.0` にする。
 
 ## engine/kizu/engine/frame.kizu
 
@@ -109,6 +110,8 @@ host からロジックへの入力。host は毎フレーム、起きた入力�
 - 再現性: パッドの入力も host が event で渡すだけなので、ゲームがキーと同じく入力の列に入れれば、リプレイで同じ結果になる。
 - `feature_share`: 共有の画面を開ける (Web の SNS への共有など)。
 - `feature_image`: 画面を画像にして渡せる (画像を保存)。
+- `feature_pcm_audio`: 動的 PCM バッファ再生 (1024) に対応している (Mac・Windows・Web。`?record`・`?at`・`?verify` と Roblox・headless では立てない)。
+- `event_pcm_state`: 動的 PCM スロットの再生状態 (a スロット番号 0..15、b 現在位置 ms、c 1 再生中・0 一時停止/停止)。再生中は毎フレーム、それ以外は位置や再生状態が変わった時だけ届く (未使用スロットは送らない)。
 - `key_backspace`: キーの番号。文字と数字のキーは ASCII の大文字・数字と同じ番号 (key_letter / key_digit)。
 - `key_digit`: 数字のキー (0..9)。
 - `key_letter`: 文字のキー ("A" なら 0)。
@@ -132,6 +135,7 @@ BGM (`MacMusic`): `mac_use_music(&var mac, 曲の名前の関数, 数)` で曲�
 - `load_sounds`: 音の表 (番号 0..count の名前を names で引く) を読む (`mac_use_assets` から)。
 - initWithContentsOfFile:byReference: (alloc で持つので解放しない)。
 - `play_sounds`: このフレームの効果音を鳴らす。
+- 動的 PCM (`MacPcm`・`mac_audio_set_pcm` ほか): 16 スロット分のステレオ PCM を `AVAudioEngine` 上の専用 `AVAudioPlayerNode` と `AVAudioPCMBuffer` で鳴らす (静的効果音が 0 件でも `ensure_audio_engine` が遅延起動する)。途中位置からのシーク再生は残り区間をスライスバッファに詰めてスケジュールし、ループ時は続けて全体バッファを `AVAudioPlayerNodeBufferLoops` で積むことで切れ目なく回す。同じスロットへ再登録すると古いプレイヤーを止めバッファを解放して差し替え、サンプルレートが変わった時はノードを付け直す。再生位置は `playerTimeForNodeTime:` と単調時計 (`now()`) のフォールバックで求める。
 
 ## engine/kizu/engine/mac_gpu.kizu
 
@@ -188,7 +192,8 @@ sRGB のまま混ぜるため。
 - `open_mac`: ウィンドウを開いて描く用意をする。描けなければ gpu.failed。texts は文言の番号から文 (プレイヤーの言語。mac_japanese で選ぶ)。
 - `open_mac_studio`: 開発ウィンドウ (studio.kizu): 舞台の周りにツールパネルを置く。mac_begin_studio と mac_draw_studio で回す。
 - MTLPixelFormatBGRA8Unorm
-- `mac_features`: この host でできること (`feature_capture`・`feature_quit`・`feature_window_size` (開発ウィンドウでは無い)、メッシュを読めたら `feature_mesh`)。最初の `mac_begin` で `event_feature` としてゲームに送る (Windows の `win_features` も同じ)。
+- `mac_features`: この host でできること (`feature_capture`・`feature_quit`・`feature_pcm_audio`・`feature_window_size` (開発ウィンドウでは無い)、メッシュを読めたら `feature_mesh`、URL があれば `feature_open_url`)。最初の `mac_begin` で `event_feature` としてゲームに送る (Windows の `win_features` も同じ)。
+- `mac_set_pcm`・`mac_clear_pcm`・`mac_pcm_*`: `MacAudio` の動的 PCM スロット操作の公開ラッパー。`mac_begin` が `mac_audio_pcm_poll` で `event_pcm_state` を流し、`mac_draw` がミュート連動と `note_pcm_*` のワンショット処理を行う。
 - `mac_japanese`: プレイヤーの言語が日本語か (システムの言語の一番目。環境変数 `KEGA_LANG` が `ja`・`en` ならそれ。headless の shot・layout・play の言語を決めるのに使う。Windows の `win_japanese` も同じ)。
 - `mac_bundled`: .app の中から起動されたか (./kega build <ゲーム> mac で作った物)。ゲームの main はこの時だけウィンドウを開く。
 - `mac_aspect`: 舞台の幅 (高さ 1000 とした単位)。始めに event_aspect で App に渡す。
@@ -353,6 +358,7 @@ arm64 (AAPCS64) では、double 2〜4 個の構造体 (NSPoint・NSSize・NSRect
 - `note_quit`: ゲームを終える。Mac・Windows は次の `mac_running`・`win_running` で false を返す (開発ウィンドウでは無視する)。Web と Roblox は何もしないので、ゲームは `feature_quit` が来た時だけ終了の項目を出す。
 - `note_window_size`: ウィンドウの中の大きさを替える (a 幅・b 高さ。`event_window_size` と同じ単位。480×270 より小さい物と、全画面の間は無視する)。Mac は `setContentSize:` して画面のまん中へ、Windows は枠を足した大きさで `SetWindowPos` (左上はそのまま)。Web と Roblox は何もしないので、ゲームは `feature_window_size` が来た時だけ項目を出す (hello の設定の「ウィンドウ」が見本)。
 - `note_open_url`: 登録した外部 URL (a 番号) を既定ブラウザで開く (`urls.kizu`・`engine/web/url.js`)。許可するのは ASCII の `http://`・`https://` (2048 byte・64 件まで、空白・制御文字・`"`・`<`・`>`・`\`・`` ` `` は不可)。Mac は `mac_use_urls` で表を渡し `NSWorkspace.sharedWorkspace.openURL:`、Windows は `win_use_urls` で表を渡し `shell32.dll` の `ShellExecuteW` (`open`)。排他全画面 (form 3) の間は窓へ戻してから開く。Web は browser binding の `urls` が `emit_urls` で表を渡し `window.open(..., "_blank", "noopener,noreferrer")` (`?record`・`?at`・`?verify` では開かない。`navigator.userActivation.isActive` が偽の時は次の `pointerup`・`touchend`・`click` で開く)。有効な URL が 1 件以上登録された Web・Mac・Windows host だけが `event_feature` に `feature_open_url` (256) を含める (Roblox と headless は含めない)。
+- `note_pcm_play`・`note_pcm_pause`・`note_pcm_stop`・`note_pcm_seek`・`note_pcm_volume` (`1011..1015`) と `pcm_play` ほか: 動的 PCM スロット (`0..15`) の再生制御をワンショットの `Notes` として host に送る。`start_ms < 0` は現在位置から再開 (`>= 0` はシークして再生)、`c = 1` はループ、`volume` の b はミリ単位の倍率 (`0..2000`)。`Notes` のワンショット管理を使うため未消費フレーム以外では再送されない。
 - ゲーム固有の知らせ (`kind < 1000`) と `feature_on_note` (512): Web は `start` の `config.onNote(kind, a, b, c, { stage, lang, aspect, send })`、Roblox は `Host.run` の `options.onNote(kind, a, b, c, host)` が受ける (`engine/web/host-notes.js`)。`onNote` が渡された Web (ただし `?record`・`?at`・`?verify` を除く) と Roblox は `event_feature` に `feature_on_note` (512) を含める。Web の `#stage` に DOM 要素を重ねた場合、ポインタロック中でなければキャンバス以外への `pointerdown`・`pointermove`・`wheel`・`contextmenu` を舞台の入力へ流さない (`isStageSurface`)。キーボード入力 (`keydown`・`keyup`) も `#stage` 内の重ねた DOM 要素からの分だけを分離し、`window.dispatchEvent(new KeyboardEvent(...))` のような非 `Node` の `EventTarget` は `stage.contains` を呼ばずに舞台へ通す (`isStageOverlayTarget`)。
 - `note_language`: 言語を替える (a は言語の番号。表の無い言語や 0 なら OS の言語に戻す)。host は文言の表・言語ごとの書体・言語ごとの画像 (images/<言語コード>) をその言語で引き、`event_language` を送る (Mac・Windows・Roblox は次のフレームから、Web は表と書体と画像を読み終えてから)。Mac・Windows は `mac_use_texts`・`win_use_texts` (2 言語の焼いた表だけなら `mac_use_languages(&var mac, 日本語の表, 英語の表)`) を呼んだ時だけ替える (呼ばなければ今までどおり OS の言語のまま)。
 - 文言の表 (`languages.kizu` の `GameTexts` と、Mac・Windows の `mac_words.kizu` の `Words`): 焼いた表は `GameTexts` の `key`・`ja`・`en` (番号 → 文)、3 つ目からの言語は `web/texts/<言語コード>.txt` (UTF-8 の「key=文」の行。# の行と空の行は飛ばし、文の中の `\n` は改行、`\\` は \)。host が言語を選ぶ順は、頼まれた言語 → OS の言語 → 英語 → 表のある最初の言語 (表があるのは、ファイルがある言語と、焼いた日本語・英語に空でない文がある言語)。文を引く順は、その言語のファイル → (日本語なら) 焼いた日本語 → 英語のファイル → 焼いた英語 → 焼いた日本語 (どの host も同じ。Web は `text.js`、Roblox は `Text.luau`)。Mac・Windows は今の言語と英語のファイルだけを `malloc` に読んで持ち (`Words`。描く時は 2048 byte の buffer に写す)、言語を替えると読み直す。build は texts/ を .app・exe (pack)・headless の素材の根に写し、Web は engine/texts.txt に一覧を書いて、今の言語と英語のファイルを始める前に、ほかは替える時に読む。Roblox は build (`kizu2luau.py --texts`) がゲームのモジュールの `text_files` に表を入れる。verify の assets の段はファイルの名前 (言語コード) と行の形を確かめる。言語ごとの書体は `GameTexts.font(言語)` (`same_font` ならゲームの `GameFont`。Mac は CoreText に登録し直し、Windows は GDI+ の private font、Web は FontFace で、その言語の表の字を先に読む。Roblox はまだ)。起動時の言語をプレイヤーが選んだ物にするには、ゲームが選んだ言語を `note_save` で残し、`event_load` で受けた時に `note_language` を出す。headless の shot・layout は今までどおり `KEGA_LANG` で言語を決める。
@@ -680,6 +686,7 @@ XAudio2 (Windows 10 から入っている xaudio2_9.dll) で鳴らす。Mac (mac
 - CreateSourceVoice 5 (flags 0、最大の速さ 2 倍、callback・送り先・効果は無し)。
 - `win_play_sounds`: このフレームの効果音を鳴らす。
 - IXAudio2SourceVoice (IUnknown ではない) の Stop 20、FlushSourceBuffers 22、SubmitSourceBuffer 21、SetVolume 12、 Start 19。XAUDIO2_BUFFER は flags (XAUDIO2_END_OF_STREAM 0x40)、byte の数、番地、残りは 0。
+- 動的 PCM (`WinPcm`・`win_audio_set_pcm` ほか): 16 スロット分のステレオ IEEE float (`WAVE_FORMAT_IEEE_FLOAT = 3`、2ch、32bit) PCM を `VirtualAlloc` に置き、XAudio2 のソースボイスで再生する (`win_ensure_audio_engine` で遅延初期化)。ループ時の途中シークは残り区間と先頭ループ区間を 2 本連続で `SubmitSourceBuffer` して XAudio2 の `LoopBegin >= PlayBegin` 制約を満たし、`GetState` (25、packed(1) の `BuffersQueued` と `SamplesPlayed`) から現在位置を求める。差し替え時は古いボイスを停止・解放し `VirtualFree` で解放する。
 
 ## engine/kizu/engine/win_gpu.kizu
 
@@ -760,6 +767,7 @@ binding 層なので unsafe を使い、Luau には変換しない。x64 の Win
 - ID3D11Texture2D の IID {6f15aaf2-d208-4e89-9ab4-489535d34f9c}。
 - ID3D11Device の CreateRenderTargetView 9。
 - `win_draw`: フレームを描いて見せ、未送出のワンショット出力 (効果音・`cut`・知らせ) を処理して `frame_delivered` にする。
+- `win_set_pcm`・`win_clear_pcm`・`win_pcm_*`: `WinAudio` の動的 PCM スロット操作の公開ラッパー。`win_begin` が `win_audio_pcm_poll` で `event_pcm_state` を流し、`win_draw` がミュート連動と `note_pcm_*` のワンショット処理を行う。
 - Present 8 (画面の書き換え 1 回を待つ)。
 - `win_shots_open`・`win_shots_frame`・`win_shots_close`: `mac_shots_*` と同じ形 (WARP の device とモデルを 1 回だけ作る)。
 - `win_shot`: ウィンドウを出さずに frame を width x height で、ゲームのアセット (Assets) と Look で描き、ピクセル (BGRA、上の行から) を path に書く (確かめ用)。path が .png なら PNG で。アセットが読めなければ描かずに false。
