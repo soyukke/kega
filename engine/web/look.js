@@ -28,6 +28,10 @@ const CYLINDER = 2;
 const RING = 3;
 const OPAQUE = 1000;
 
+// set_sky の映り込みを作り直す色の刻みと、覚えておく環境マップの数。
+const SKY_STEP = 0.02;
+const SKY_MAPS = 8;
+
 // 光と空。kizu の Look (engine/kizu/engine/look.kizu) を look_values の順の数の列で受け取る (wasm の look が give_look で渡す)。
 // sun: 太陽の高さと方角 (度)・色・強さ。ambient: 空と地面からの光。sky: 空の色 (天頂・地平線・地面)、太陽のにじみ (glow)、
 // 太陽の玉の強さ (disk)、地平線から天頂への色の移り方 (curve)、雲 (clouds。amount が 0 なら出さない)。fog: 霞。exposure: 露出。
@@ -619,9 +623,14 @@ export function createLook(canvasHost, materials = {}, values) {
   scene.add(sky);
   const pmrem = new THREE.PMREMGenerator(renderer);
   const skyScene = new THREE.Scene();
-  skyScene.add(makeSky(sun, dimmedSky(spec.sky, spec.skyLight)));
-  scene.environment = pmrem.fromScene(skyScene, 0.02).texture;
+  const envSky = makeSky(sun, dimmedSky(spec.sky, spec.skyLight));
+  skyScene.add(envSky);
+  const lookEnvironment = pmrem.fromScene(skyScene, 0.02).texture;
+  scene.environment = lookEnvironment;
   scene.fog = new THREE.Fog(spec.fog.color, spec.fog.near, spec.fog.far);
+  // set_sky の空から作った映り込みの環境マップ (色を SKY_STEP に丸めた鍵ごと。古い物から捨てる)。
+  const skyMaps = new Map();
+  let skyKey = "";
 
   const hemisphere = new THREE.HemisphereLight(spec.ambient.sky, spec.ambient.ground, spec.ambient.intensity);
   scene.add(hemisphere);
@@ -1030,6 +1039,37 @@ export function createLook(canvasHost, materials = {}, values) {
       light.color.setHex(env ? env.sunColor : spec.sun.color);
       light.intensity = env ? env.sunPower * M : spec.sun.intensity;
       renderer.toneMappingExposure = env ? env.exposure * M : spec.exposure;
+    },
+    // そのフレームの空と霞 (kizu の set_sky の引数。色は 1000 倍、距離は mm)。null なら Look のまま。
+    // 映り込みの環境マップは色を丸めた鍵が変わった時だけ作り直す (値だけで決まるので、同じ入力からは同じ絵)。
+    setSky(next) {
+      const zenith = next ? next.zenith.map((v) => v * M) : spec.sky.zenith;
+      const horizon = next ? next.horizon.map((v) => v * M) : spec.sky.horizon;
+      sky.material.uniforms.zenith.value.set(...zenith);
+      sky.material.uniforms.horizon.value.set(...horizon);
+      scene.fog.color.setHex(next ? next.fogColor : spec.fog.color);
+      scene.fog.near = next ? next.fogNear * M : spec.fog.near;
+      scene.fog.far = next ? next.fogFar * M : spec.fog.far;
+      const round = (c) => c.map((v) => Math.round(v / SKY_STEP));
+      const key = next ? [...round(zenith), ...round(horizon)].join(",") : "";
+      if (key === skyKey) return;
+      skyKey = key;
+      if (!next) {
+        scene.environment = lookEnvironment;
+        return;
+      }
+      if (!skyMaps.has(key)) {
+        const light = (c) => round(c).map((v) => v * SKY_STEP * spec.skyLight);
+        envSky.material.uniforms.zenith.value.set(...light(zenith));
+        envSky.material.uniforms.horizon.value.set(...light(horizon));
+        skyMaps.set(key, pmrem.fromScene(skyScene, 0.02));
+        if (skyMaps.size > SKY_MAPS) {
+          const [oldest, target] = skyMaps.entries().next().value;
+          target.dispose();
+          skyMaps.delete(oldest);
+        }
+      }
+      scene.environment = skyMaps.get(key).texture;
     },
     // 影の範囲を見ている所に合わせる。
     // 影の地図の 1 画素の刻みで動かす (見ている所が少し動くたびに影の縁が揺れないように)。
