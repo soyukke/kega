@@ -136,4 +136,13 @@ assert.deepEqual(pcm.pollStates(), [{ slot: 0, positionMs: 0, playing: 0 }]);
 wasm.probe_clear_pcm(0);
 assert.equal(pcm.isPlaying(0), false);
 
+// web_set_pcm_array uploads an Array<f64> cleanly.
+assert.equal(wasm.probe_upload_pcm_array(2, 600, 12000), 1);
+wasm.probe_play(app, 2, 0, 0);
+emitAndApply(app);
+assert.equal(pcm.isPlaying(2), true);
+assert.equal(createdBuffers.at(-1).length, 600);
+assert.equal(createdBuffers.at(-1).sampleRate, 12000);
+wasm.probe_clear_pcm(2);
+
 console.log("pcm-audio wasm ok");
