@@ -44,3 +44,4 @@ kega で「AI が変更 → 検査 → 見つけたミスをルールにする�
 - [x] K39 ほかのエンジンの画面に合わせる 3D の設定: 指数の霞 `fog_density`・空の霞 `fog_sky`・空の光と映り込みを分ける `sky_ambient`・`sky_ambient_color`・`sky_reflect`・表示の色に重ねるにじみ `glow_mode` (`glow_*`)・メッシュの鏡面反射 `set_mesh_specular` を Web・Mac・Windows に足す (#95。Roblox は無し)
 - [x] K40 overlay で書体を 2 つ以上使い分け、字の幅を測る (#97)
 - [ ] K41 Roblox で `set_font` の番号ごとの書体を選ぶ (今は 1 つの書体で描き、幅は見積もり)
+- [x] K42 3D の MSAA の倍率を `Look` の `msaa` で選ぶ (1・2・4・8。既定 4) を Mac・Windows・Web と headless の shot に足す (#99。Roblox は無し)
