@@ -111,6 +111,7 @@ host からロジックへの入力。host は毎フレーム、起きた入力�
 - `feature_share`: 共有の画面を開ける (Web の SNS への共有など)。
 - `feature_image`: 画面を画像にして渡せる (画像を保存)。
 - `feature_pcm_audio`: 動的 PCM バッファ再生 (1024) に対応している (Mac・Windows・Web。`?record`・`?at`・`?verify` と Roblox・headless では立てない)。
+- `feature_photo` (4096)・`event_photo` (31): 3D の画面の小さな絵を撮れる・撮れたか (`photos.kizu`)。
 - `feature_rumble`: コントローラーを振動させられる (2048。`note_rumble`)。host が振動の口を持つ時に立てる: Windows は `XInputSetState` が取れた時、Mac は GCController に `haptics` があり CoreHaptics を読めた時 (macOS 11 から)、Web は `Gamepad.prototype` に `vibrationActuator` がある時 (`?record`・`?at`・`?verify` を除く)、Roblox はいつも。headless は立てない。つないだパッド自体に振動が無いかは分からない (その時は host が何もしない) ので、ゲームはこれを見て設定の項目 (振動のオン・オフ) を出すかを決める。
 - `event_pcm_state`: 動的 PCM スロットの再生状態 (a スロット番号 0..15、b 現在位置 ms、c 1 再生中・0 一時停止/停止)。再生中は毎フレーム、それ以外は位置や再生状態が変わった時だけ届く (未使用スロットは送らない)。
 - `key_backspace`: キーの番号。文字と数字のキーは ASCII の大文字・数字と同じ番号 (key_letter / key_digit)。
@@ -397,6 +398,14 @@ arm64 (AAPCS64) では、double 2〜4 個の構造体 (NSPoint・NSSize・NSRect
 
 - 振動 (`win_rumble_frame`。win_draw が毎フレーム呼ぶ): `XInputSetState` で左 (強い・低い音) と右 (弱い・高い音) のモーターに 0..65535 を入れる。XInput のモーターは長さを持たないので、長さが切れたら host が 0 を入れる。ゲームを終える時 (`note_quit` と `win_running` が false を返す時) も 0 にする (止めずに終えるとパッドが揺れ続けることがある)。Raw Input で読むパッド (XInput に出ない DualSense など) は揺らさない (HID の出力レポートは機種ごとに違うので、まだ書いていない)。
 - XInput (`xinput1_4.dll`。Windows 8 から入っている。無ければ `xinput9_1_0.dll`) の `XInputGetState` で 4 つの番号を毎フレーム読む。つながっていない番号は呼ぶのが遅いので、外れた後は 60 フレームに 1 回だけ読む。種類はいつも `pad_kind_xbox` (XInput は種類を返さない。Steam Input が PlayStation などのパッドを XInput に変えて渡す時も同じ)。トリガーは 30/255 より押したら押した。
+
+## engine/kizu/engine/photos.kizu
+
+- `note_photo` (1017) と `photo(notes, slot, width, height)`: そのフレームの 3D の画面 (重ねる 2D を描く前の、舞台の中の絵) を width × height 画素の小さな絵にして、枠 slot (0..`max_photos()` - 1 = 7) に取っておく。大きさは 1..`photo_max_size()` (1024)。舞台と形が違えば、真ん中から width:height の形に切り抜いてから縮める (`photo_crop`。伸ばさない)。枠は起動の間だけ持ち (保存しない)、同じ枠に撮り直すと上書きする。同じフレームに同じ枠を 2 度頼むと、後の大きさで 1 度だけ撮る。
+- `photo_image(slot)`: 撮った絵を overlay の `image` で描く時の番号 (`photo_image_base()` (1000000) + 枠。範囲の外は -1)。ほかの image と同じく、色を掛ける・`set_part`・反転・回転・`dash` -1 (近い画素) が効く。まだ撮っていない枠は何も描かない (headless の shot・layout・clip (`mac_shots_*`・`win_shots_*`) は撮らずに、全部の枠を代わりの単色 `photo_stand_in_color()` で描く。並べ方を撮影で確かめるため)。撮った絵は次のフレームから描ける (撮るのは、そのフレームの 2D を重ねる前の 3D を描き終えた時)。
+- `event_photo` (31): 撮れたか (a 枠、b `photo_ok()` 0 撮れた・`photo_failed()` 1 撮れなかった)。撮った次のフレームの入力で届く。枠か大きさが範囲の外・撮れない host (Roblox、3D を描かない Web (`scene: false`)、ウィンドウが隠れていて描かなかった Windows) は失敗を返す。headless (host が無い) は何も返さない。撮れる host は `event_feature` に `feature_photo` (4096) を入れる (Mac・Windows・3D を描く Web)。ゲームは頼んだ枠を自分で覚えて描き、失敗が来た枠だけ描くのをやめる (tilt が見本)。
+- `photo_asks_hear`: 1 フレームの知らせから撮る物 (`PhotoAsks`) を選び、範囲の外は失敗として `PhotoResults` に入れる (Web の `photo.js` の `photoAsks` も同じ。`engine/tests/photo` が比べる)。`photo_results_send` は結果を `event_photo` にして入力に足す (Mac・Windows の begin が呼ぶ)。
+- 撮り方 (Mac `encode_photos`・Windows `win_take_photos`): 頼まれたフレームだけ、仕上げ (`join_fragment`) を舞台の大きさの絵にもう 1 度描き、そこから枠ごとに `photo_fragment` で縮める (出す 1 画素が覆う範囲を、線形の読み出しで最大 8x8 回読んで平均する)。縮めた絵は CPU に読み戻し (Mac は共有のテクスチャの `getBytes`、Windows は staging の Map)、重ねる 2D の絵 (Mac は CGImage、Windows は GDI+ の bitmap) にする。重ねる 2D は CPU で描くので、絵も CPU に置く。Mac は毎フレーム描き終わりを待っているので、待ちは増えない (Windows は Map で待つ)。Web (`photo.js`) は three.js の canvas を描いた直後に、2D の canvas へ `drawImage` で切り抜いて縮める。
 
 ## engine/kizu/engine/rumble.kizu
 

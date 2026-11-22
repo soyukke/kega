@@ -62,7 +62,7 @@ app_frame を呼ぶ。その後、app.frame (3D の描画コマンドとカメ�
 world はいまのボード、ticks / codes / count は入力の列 (傾きが変わった tick と番号)、pending は次の tick に使う傾きの番号。
 clock は始めからの秒、steps は 60 倍した経過時間のたまり (1000000 で 1 tick)。replay_next はリプレイで次に使う入力。
 recording は録画中 (結果を見せて少し止めたら done)、ended_at は結果になった時刻。best は持っていたボールの最多の最高 (-1 はまだ。
-保存する)、new_best は今の回で更新したか。popped は穴ごとに最後にボールが入った時刻、grew_at はボールが増えた時刻。
+保存する)、new_best は今の回で更新したか。popped は穴ごとに最後にボールが入った時刻、grew_at はボールが増えた時刻、photo_failed は撮れなかった絵の枠。
 aspect は画面の幅 (高さ 1000 とした単位)、center_* はボードの中心の画面の位置 (傾きをポインタから決める)、pointer_* は
 ポインタの位置、hover_button はポインタの下のボタン、buttons は前のフレームのボタンの場所。frame はこのフレームの出力。
 ```
@@ -79,6 +79,8 @@ aspect は画面の幅 (高さ 1000 とした単位)、center_* はボードの�
 - `app_frame`: 時間
 - `play_tick`: 遊んでいる時の 1 tick: 傾きが変わっていれば入力の列に残してから進める。終わったら結果へ。
 - `replay_tick`: リプレイの 1 tick: その tick の入力を当ててから進める。
+- `photo_count`: 撮る絵 (ボードが広がった時の画面) の数と大きさ。
+- `take_photo`: ボードが広がった tick に、その画面を枠 (広がった段 - 1。4 段まで) に撮る (`engine::photo`)。リプレイでも撮り直す。撮れなかった枠は `event_photo` で受けて `photo_failed` に覚え、描かない。
 - `notice`: ボールが入った穴を覚える (draw が穴ごとに倍率を浮かせる)。before はこの tick の前の、穴ごとに入ったボールの数。
 - `app_fingerprint`: フレームのハッシュ (段階・入力の列・ボード・描画コマンド・知らせ)。native・wasm・Luau で同じ App の動きになるかを比べる。
 - `sound_count`: 音の表 (転がる音 `roll` の 1 つ。素材は web/audio/roll.wav で、`tools/roll_sound.py` が作る。どの成分も 1 秒にちょうど整数回だけ振れるので、頭と終わりがつながる。host は始めに読む)。
@@ -118,6 +120,7 @@ aspect は画面の幅 (高さ 1000 とした単位)、center_* はボードの�
 - `dip`: (x, z) のボールがくぼみで沈む深さ (m、見た目だけ)。一番深いくぼみに合わせる。
 - `ball_color`: ボールの色 (値の桁で変える)。
 - `button`: key と key + 1 を使うボタン (中心 x, y、幅 w)。
+- `draw_photos`: 撮った絵 (ボードが広がった時の画面) を左下に上から縦に並べる (`engine::photo_image`。枠の場所は撮った数によらず決まっている)。結果では暗くする幕の下になる。
 
 ## game/text.kizu
 
