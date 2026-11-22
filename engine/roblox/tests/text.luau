@@ -49,4 +49,56 @@ assert(fill(2, { { kind = 1, value = 1, extra = 0, chunks = {} }, { kind = 1, va
 assert(fill(3, { { kind = 1, value = 15, extra = 1, chunks = {} } }) == "×1.5" and fill(3, { { kind = 1, value = 15, extra = 1, chunks = {} } }, 8) == "×1,5", "fixed")
 assert(fill(4, { { kind = 2, value = 5, extra = 0, chunks = {} }, { kind = 2, value = 6, extra = 0, chunks = {} } }) == "りんご を みかん に", "texts")
 assert(Text.fill(by, 7, -1, 1, -2, 3) == "1 -2 3", "plain abc")
+-- raw_text の生 UTF-8 読み出し (arg_kind == 7 に 8 バイトずつ詰めた形式)。
+local function packRaw(text: string): ({ number }, { number }, { number })
+	local kinds, vals, extras = {}, {}, {}
+	local at = 1
+	while at <= #text do
+		local chunk = math.min(#text - at + 1, 8)
+		local value, scale = 0, 1
+		for k = 0, math.min(chunk, 6) - 1 do
+			value += string.byte(text, at + k) * scale
+			scale *= 256
+		end
+		local extra = chunk
+		if chunk >= 7 then
+			extra += string.byte(text, at + 6) * 16
+		end
+		if chunk >= 8 then
+			extra += string.byte(text, at + 7) * 4096
+		end
+		table.insert(kinds, 7)
+		table.insert(vals, value)
+		table.insert(extras, extra)
+		at += chunk
+	end
+	return kinds, vals, extras
+end
+local k1, v1, e1 = packRaw("Track 01: {0}")
+local k2, v2, e2 = packRaw("トラック")
+local kinds, vals, extras = {}, {}, {}
+for i = 1, #k1 do
+	table.insert(kinds, k1[i])
+	table.insert(vals, v1[i])
+	table.insert(extras, e1[i])
+end
+local offset2 = #kinds
+for i = 1, #k2 do
+	table.insert(kinds, k2[i])
+	table.insert(vals, v2[i])
+	table.insert(extras, e2[i])
+end
+local overlay = {
+	text = { 0, -1, -1, -1 },
+	name = { -1, -2, -2, -2 },
+	arg_from = { -1, 0, offset2, -1 },
+	arg_count = { 0, #k1, #k2, 0 },
+	arg_kind = kinds,
+	arg_value = vals,
+	arg_extra = extras,
+}
+assert(Text.raw(overlay, 1) == nil, "normal text returns nil")
+assert(Text.raw(overlay, 2) == "Track 01: {0}", "ascii raw text")
+assert(Text.raw(overlay, 3) == "トラック", "utf8 raw text")
+assert(Text.raw(overlay, 4) == "", "empty raw text")
 print("text: ok")

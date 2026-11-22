@@ -33,3 +33,4 @@ kega で「AI が変更 → 検査 → 見つけたミスをルールにする�
 - [x] K28 Web の config.onNote と feature_on_note でゲーム固有の note を DOM オーバーレイへ連携する (#71)
 - [x] K29 Mac・Windows の配布バイナリとウィンドウにアプリアイコンを組み込む (#72)
 - [x] K30 Frame のワンショット出力（効果音・cut・notes）が open_frame / close_frame 呼び忘れで再送されない仕組みにする (#73)
+- [x] K31 Overlay に任意の動的文字列（生 UTF-8）を描く `raw_text` を追加する (#76)
