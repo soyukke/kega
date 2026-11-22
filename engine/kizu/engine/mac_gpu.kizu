@@ -13,7 +13,7 @@ fn instance_floats() -> i64 {
 }
 
 fn uniform_floats() -> i64 {
-    return 436;
+    return 448;
 }
 
 fn samples() -> usize {
@@ -77,6 +77,9 @@ fn shader_source() -> []u8 {
         \\  float4 cloud_dark;
         \\  float4 fog_tint;
         \\  float4 lift_tex;
+        \\  float4 haze;
+        \\  float4 glowset;
+        \\  float4 skylit;
         \\};
         \\struct Out { float4 pos [[position]]; float3 world; float3 normal; float4 color; float material; float receives; };
         \\struct MeshOut { float4 pos [[position]]; float3 world; float3 normal; float2 uv; };
@@ -151,13 +154,13 @@ fn shader_source() -> []u8 {
         \\  return saturate(c);
         \\}
         \\
-        \\float3 env_brdf(float3 spec, float rough, float nv) {
+        \\float3 env_brdf(float3 spec, float f90, float rough, float nv) {
         \\  const float4 c0 = float4(-1.0, -0.0275, -0.572, 0.022);
         \\  const float4 c1 = float4(1.0, 0.0425, 1.04, -0.04);
         \\  float4 r = rough * c0 + c1;
         \\  float a004 = min(r.x * r.x, exp2(-9.28 * nv)) * r.x + r.y;
         \\  float2 ab = float2(-1.04, 1.04) * a004 + r.zw;
-        \\  return spec * ab.x + ab.y;
+        \\  return spec * ab.x + f90 * ab.y;
         \\}
         \\
         \\float3 shape_point(Inst it, float3 p) {
@@ -227,7 +230,7 @@ fn shader_source() -> []u8 {
         \\  return sum / 9.0;
         \\}
         \\
-        \\float3 brdf(float3 n, float3 v, float3 l, float3 diffuse, float3 spec, float rough) {
+        \\float3 brdf(float3 n, float3 v, float3 l, float3 diffuse, float3 spec, float f90, float rough) {
         \\  float3 h = normalize(l + v);
         \\  float nv = max(dot(n, v), 0.001);
         \\  float nl = saturate(dot(n, l));
@@ -240,30 +243,31 @@ fn shader_source() -> []u8 {
         \\  float gv = nl * sqrt(a2 + (1.0 - a2) * nv * nv);
         \\  float gl = nv * sqrt(a2 + (1.0 - a2) * nl * nl);
         \\  float vis = 0.5 / max(gv + gl, 0.000001);
-        \\  float3 f = spec + (1.0 - spec) * pow(1.0 - vh, 5.0);
+        \\  float3 f = spec + (f90 - spec) * pow(1.0 - vh, 5.0);
         \\  return nl * (diffuse / M_PI_F + f * vis * d);
         \\}
         \\
-        \\float3 shade(float3 albedo, float metal, float rough, float coat, float3 normal, float3 world, float receives, constant Uni& u,
+        \\float3 shade(float3 albedo, float metal, float rough, float coat, float specular, float3 normal, float3 world, float receives, constant Uni& u,
         \\    depth2d<float> shadow, depth2d<float> spot0, depth2d<float> spot1, depth2d<float> spot2, depth2d<float> spot3) {
         \\  float3 n = normalize(normal);
         \\  float3 v = normalize(u.eye.xyz - world);
         \\  if (dot(n, v) < 0.0) { n = -n; }
         \\  float nv = max(dot(n, v), 0.001);
         \\  float3 diffuse = albedo * (1.0 - metal);
-        \\  float3 spec = mix(float3(0.04), albedo, metal);
+        \\  float3 spec = mix(float3(0.04) * specular, albedo, metal);
+        \\  float f90 = mix(specular, 1.0, metal);
         \\  float lit = receives > 0.5 ? reached(u.light * float4(world + n * 0.03, 1.0), shadow, u.lift_tex.w, 0.0004) : 1.0;
         \\  float3 none = float3(0.0);
         \\  float3 gloss = float3(0.04);
-        \\  float3 color = lit * u.sunc.rgb * (brdf(n, v, u.sun.xyz, diffuse, spec, rough) + coat * brdf(n, v, u.sun.xyz, none, gloss, 0.1));
+        \\  float3 color = lit * u.sunc.rgb * (brdf(n, v, u.sun.xyz, diffuse, spec, f90, rough) + coat * brdf(n, v, u.sun.xyz, none, gloss, 1.0, 0.1));
         \\  float3 hemi = mix(u.ground.rgb, u.sky.rgb, 0.5 + 0.5 * n.y) * u.sky.w;
         \\  color += hemi * diffuse / M_PI_F;
         \\  float outdoors = u.ground.w * u.tune.y;
-        \\  color += sky_irradiance(n) * diffuse * outdoors;
+        \\  color += sky_irradiance(n) * diffuse * outdoors * u.skylit.rgb;
         \\  float3 r = reflect(-v, n);
         \\  float3 seen = mix(sky_color(r, u.sun.xyz, u), sky_irradiance(r), saturate(rough * 0.8));
-        \\  color += seen * env_brdf(spec, rough, nv) * outdoors;
-        \\  color += coat * mix(sky_color(r, u.sun.xyz, u), sky_irradiance(r), 0.08) * env_brdf(gloss, 0.1, nv) * outdoors;
+        \\  color += seen * env_brdf(spec, f90, rough, nv) * outdoors * u.haze.z;
+        \\  color += coat * mix(sky_color(r, u.sun.xyz, u), sky_irradiance(r), 0.08) * env_brdf(gloss, 1.0, 0.1, nv) * outdoors * u.haze.z;
         \\  for (int i = 0; i < int(u.lens.z); i++) {
         \\    float3 lv = u.lpos[i].xyz - world;
         \\    float dist = length(lv);
@@ -282,7 +286,7 @@ fn shader_source() -> []u8 {
         \\        else { falloff *= reached(u.more[1] * at, spot3, 1.0 / 1024.0, 0.0006); }
         \\      }
         \\    }
-        \\    if (falloff > 0.0) { color += u.lcol[i].rgb * u.lpos[i].w * 500.0 * falloff * (brdf(n, v, ld, diffuse, spec, rough) + coat * brdf(n, v, ld, none, gloss, 0.1)); }
+        \\    if (falloff > 0.0) { color += u.lcol[i].rgb * u.lpos[i].w * 500.0 * falloff * (brdf(n, v, ld, diffuse, spec, f90, rough) + coat * brdf(n, v, ld, none, gloss, 1.0, 0.1)); }
         \\  }
         \\  return color;
         \\}
@@ -314,7 +318,8 @@ fn shader_source() -> []u8 {
         \\Lit finish(float3 color, float3 world, float alpha, float2 pos, constant Uni& u, texture2d<float> dim) {
         \\  float depth = dot(world - u.eye.xyz, u.front.xyz);
         \\  color *= open_at(pos, u, dim);
-        \\  color = mix(color, u.fog_tint.rgb, smoothstep(u.sun.w, u.eye.w, depth) * u.ground.w);
+        \\  float fogged = u.haze.x > 0.0 ? 1.0 - exp(-u.haze.x * length(world - u.eye.xyz)) : smoothstep(u.sun.w, u.eye.w, depth);
+        \\  color = mix(color, u.fog_tint.rgb, fogged * u.ground.w);
         \\  color = lifted(color, u);
         \\  float3 shown = graded(to_srgb(aces(color * rim(pos, u), u.lens.w)), u);
         \\  return both(float4(shown * alpha, alpha), float4(color * alpha, alpha));
@@ -332,7 +337,7 @@ fn shader_source() -> []u8 {
         \\    float metal = 0.0;
         \\    if (material == 1) { rough = 0.35; metal = 0.85; }
         \\    if (material == 2) { rough = 0.08; metal = 0.8; }
-        \\    color = shade(albedo, metal, rough, 0.0, in.normal, in.world, in.receives, u, shadow, spot0, spot1, spot2, spot3);
+        \\    color = shade(albedo, metal, rough, 0.0, 1.0, in.normal, in.world, in.receives, u, shadow, spot0, spot1, spot2, spot3);
         \\  }
         \\  Lit lit = finish(color, in.world, in.color.a, in.pos.xy, u, dim);
         \\  lit.color.a = in.color.a < 0.999 ? 0.0 : 1.0;
@@ -344,7 +349,7 @@ fn shader_source() -> []u8 {
         \\  constexpr sampler smooth(filter::linear, mip_filter::linear, address::repeat, max_anisotropy(4));
         \\  float4 base = part.color * skin.sample(smooth, in.uv);
         \\  if (part.p.w > 0.5) { return both(float4(to_srgb(base.rgb) * base.a, base.a), float4(base.rgb * base.a, base.a)); }
-        \\  float3 color = shade(base.rgb, part.p.x, part.p.y, part.p.z, in.normal, in.world, 1.0, u, shadow, spot0, spot1, spot2, spot3) + part.glow.rgb;
+        \\  float3 color = shade(base.rgb, part.p.x, part.p.y, part.p.z, part.q.x, in.normal, in.world, 1.0, u, shadow, spot0, spot1, spot2, spot3) + part.glow.rgb;
         \\  return finish(color, in.world, base.a, in.pos.xy, u, dim);
         \\}
         \\
@@ -451,7 +456,7 @@ fn shader_source() -> []u8 {
         \\
         \\fragment Lit sky_fragment(SkyOut in [[stage_in]], constant Uni& u [[buffer(0)]]) {
         \\  float3 d = normalize(u.front.xyz + in.ndc.x * u.lens.x * u.lens.y * u.right.xyz + in.ndc.y * u.lens.x * u.up.xyz);
-        \\  float3 color = lifted(sky_color(d, u.sun.xyz, u), u);
+        \\  float3 color = lifted(mix(sky_color(d, u.sun.xyz, u), u.fog_tint.rgb, u.haze.y), u);
         \\  return both(float4(to_srgb(aces(color * rim(in.pos.xy, u), u.lens.w)), 1.0), float4(color, 1.0));
         \\}
         \\
@@ -499,25 +504,38 @@ fn shader_source() -> []u8 {
         \\  return float4(open);
         \\}
         \\
-        \\// にじみの 1 段: 元の絵を 1 方向にぼかす (way: 1 画素の向きと大きさ・半径・しきい値。しきい値が 0 以上なら、それより明るい所だけを通す)。
-        \\float3 bright(float3 c, float threshold) {
+        \\// にじみの 1 段: 元の絵を 1 方向にぼかす (way: 1 画素の向きと大きさ・半径・しきい値。しきい値が 0 以上なら、明るい所だけを通す)。
+        \\float3 bright(float3 c, float threshold, constant Uni& u) {
         \\  if (threshold < 0.0) { return c; }
+        \\  if (u.haze.w > 0.5) { return min(c * max(smoothstep(u.glowset.z, u.glowset.z + u.glowset.w, max(c.r, max(c.g, c.b))), u.glowset.y), float3(12.0)); }
         \\  return c * smoothstep(threshold, threshold + 0.01, dot(c, float3(0.2126, 0.7152, 0.0722)));
         \\}
         \\
-        \\fragment float4 blur_fragment(SkyOut in [[stage_in]], constant float4& way [[buffer(1)]], texture2d<float> source_map [[texture(0)]]) {
+        \\fragment float4 blur_fragment(SkyOut in [[stage_in]], constant Uni& u [[buffer(0)]], constant float4& way [[buffer(1)]], texture2d<float> source_map [[texture(0)]]) {
         \\  constexpr sampler even(filter::linear, address::clamp_to_edge);
         \\  float2 uv = in.ndc * float2(0.5, -0.5) + 0.5;
         \\  float sigma = way.z;
         \\  float sum = 0.39894 / sigma;
-        \\  float3 color = bright(source_map.sample(even, uv).rgb, way.w) * sum;
+        \\  float3 color = bright(source_map.sample(even, uv).rgb, way.w, u) * sum;
         \\  for (int i = 1; i < int(way.z); i++) {
         \\    float x = float(i);
         \\    float w = 0.39894 * exp(-0.5 * x * x / (sigma * sigma)) / sigma;
-        \\    color += (bright(source_map.sample(even, uv + way.xy * x).rgb, way.w) + bright(source_map.sample(even, uv - way.xy * x).rgb, way.w)) * w;
+        \\    color += (bright(source_map.sample(even, uv + way.xy * x).rgb, way.w, u) + bright(source_map.sample(even, uv - way.xy * x).rgb, way.w, u)) * w;
         \\    sum += 2.0 * w;
         \\  }
         \\  return float4(color / sum, 1.0);
+        \\}
+        \\
+        \\// 表示の色 c に、表示の色にしたにじみ g を重ねる (mode 1 ソフトライト・2 スクリーン・3 足し算)。
+        \\float3 glow_over(float3 c, float3 g, float mode) {
+        \\  c = saturate(c);
+        \\  if (mode > 2.5) { return saturate(c + g); }
+        \\  if (mode > 1.5) { return max(c + g - c * g, float3(0.0)); }
+        \\  g = g * 0.5 + 0.5;
+        \\  float3 low = c - (1.0 - 2.0 * g) * c * (1.0 - c);
+        \\  float3 dark = c + (2.0 * g - 1.0) * (4.0 * c * (4.0 * c + 1.0) * (c - 1.0) + 7.0 * c);
+        \\  float3 light = c + (2.0 * g - 1.0) * (sqrt(c) - c);
+        \\  return select(select(light, dark, c <= 0.25), low, g <= 0.5);
         \\}
         \\
         \\// 仕上げ: 描いた絵に、にじみを足した分だけ明るくする (にじみが無ければ絵をそのまま出す)。
@@ -530,8 +548,9 @@ fn shader_source() -> []u8 {
         \\  float3 scene = hdr_map.read(uint2(pos)).rgb * rim(pos, u);
         \\  if (base.a < 1.0) { base.rgb = mix(graded(to_srgb(aces(scene, u.lens.w)), u), base.rgb, base.a); }
         \\  base.a = 1.0;
-        \\  if (u.flare.x <= 0.0 || pos.x < u.stage.x || pos.y < u.stage.y || pos.x >= u.stage.x + u.stage.z || pos.y >= u.stage.y + u.stage.w) { return base; }
+        \\  if ((u.haze.w > 0.5 ? u.glowset.x : u.flare.x) <= 0.0 || pos.x < u.stage.x || pos.y < u.stage.y || pos.x >= u.stage.x + u.stage.z || pos.y >= u.stage.y + u.stage.w) { return base; }
         \\  float2 uv = pos / float2(ldr_map.get_width(), ldr_map.get_height());
+        \\  if (u.haze.w > 0.5) { return float4(glow_over(base.rgb, to_srgb(aces(u.glowset.x * (glow2.sample(even, uv).rgb + glow4.sample(even, uv).rgb), u.lens.w)), u.haze.w), 1.0); }
         \\  float r = u.flare.y;
         \\  float3 glow = mix(1.0, 0.2, r) * glow0.sample(even, uv).rgb + mix(0.8, 0.4, r) * glow1.sample(even, uv).rgb + 0.6 * glow2.sample(even, uv).rgb;
         \\  glow += mix(0.4, 0.8, r) * glow3.sample(even, uv).rgb + mix(0.2, 1.0, r) * glow4.sample(even, uv).rgb;
@@ -780,6 +799,7 @@ fn part_fill(models: &Models, scene: &Scene, i: i64, k: i64, part: &var [32]f32)
     part[25] = models.value[v + 8];
     part[26] = models.value[v + 9];
     part[27] = cast<f32>((models.flags[k] / 4) % 2);
+    part[28] = cast<f32>(cast<f64>(scene.gspecular[i]) / 1000.0);
 }
 
 pub fn load_meshes(o: &Objc, gpu: &var Gpu, dir: usize, names: fn(i64) -> []u8, count: i64) -> void {
@@ -1225,7 +1245,7 @@ fn dot3(a: &[3]f64, b: &[3]f64) -> f64 {
     return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 }
 
-fn lens_matrix(eye: &[3]f64, front: &[3]f64, right: &[3]f64, up: &[3]f64, tan_half: f64, aspect: f64, near: f64, far: f64, out: &var [436]f32, at: i64) -> void {
+fn lens_matrix(eye: &[3]f64, front: &[3]f64, right: &[3]f64, up: &[3]f64, tan_half: f64, aspect: f64, near: f64, far: f64, out: &var [448]f32, at: i64) -> void {
     let f = 1.0 / tan_half;
     let tr = -dot3(right, eye);
     let tu = -dot3(up, eye);
@@ -1248,7 +1268,7 @@ fn lens_matrix(eye: &[3]f64, front: &[3]f64, right: &[3]f64, up: &[3]f64, tan_ha
     }
 }
 
-fn put_color(out: &var [436]f32, at: i64, color: i64, scale: f64) -> void {
+fn put_color(out: &var [448]f32, at: i64, color: i64, scale: f64) -> void {
     out[at] = cast<f32>(linear((color / 65536) % 256) * scale);
     out[at + 1] = cast<f32>(linear((color / 256) % 256) * scale);
     out[at + 2] = cast<f32>(linear(color % 256) * scale);
@@ -1260,7 +1280,7 @@ fn sun_of(look: &Look) -> [3]f64 {
     return [3]f64{ side * math::sin<f64>(look.sun_azimuth * rad), math::sin<f64>(look.sun_elevation * rad), side * math::cos<f64>(look.sun_azimuth * rad) };
 }
 
-fn uniforms(scene: &Scene, camera: &Camera, look: &Look, out: &var [436]f32) -> i64 {
+fn uniforms(scene: &Scene, camera: &Camera, look: &Look, out: &var [448]f32) -> i64 {
     lens_matrix(&camera.eye, &camera.front, &camera.right, &camera.up, camera.tan_half, camera.aspect, 0.1, 1500.0, out, 0);
     for 0..3 |k| {
         out[16 + k] = cast<f32>(camera.eye[k]);
@@ -1310,6 +1330,21 @@ fn uniforms(scene: &Scene, camera: &Camera, look: &Look, out: &var [436]f32) -> 
     out[419] = cast<f32>(look.cloud_amount);
     put_color(out, 428, look.fog_color, 1.0);
     out[435] = cast<f32>(1.0 / cast<f64>(math::max<i64>(look.shadow_size, 1)));
+    out[436] = cast<f32>(math::max<f64>(look.fog_density, 0.0));
+    out[437] = cast<f32>(math::min<f64>(math::max<f64>(look.fog_sky, 0.0), 1.0));
+    out[438] = cast<f32>(look.sky_reflect);
+    out[439] = cast<f32>(math::min<i64>(math::max<i64>(look.glow_mode, 0), 3));
+    out[440] = cast<f32>(look.glow_intensity);
+    out[441] = cast<f32>(look.glow_bloom);
+    out[442] = cast<f32>(look.glow_threshold);
+    out[443] = cast<f32>(math::max<f64>(look.glow_scale, 0.0001));
+    if look.sky_ambient_color == 16777215 {
+        for 0..3 |k| {
+            out[444 + k] = cast<f32>(look.sky_ambient);
+        }
+    } else {
+        put_color(out, 444, look.sky_ambient_color, look.sky_ambient);
+    }
     if scene.env {
         out[39] = cast<f32>(cast<f64>(scene.exposure) / 1000.0);
         put_color(out, 88, cast<i64>(scene.env_sky), 1.0);
@@ -1379,7 +1414,7 @@ fn spot_matrix(slot: i64) -> i64 {
     return 356 + (slot - 2) * 16;
 }
 
-fn light_matrix(scene: &Scene, look: &Look, out: &var [436]f32) -> void {
+fn light_matrix(scene: &Scene, look: &Look, out: &var [448]f32) -> void {
     let sun = sun_of(look);
     let wide = look.shadow_range;
     let deep = math::max<f64>(look.shadow_far - 1.0, 1.0);
@@ -1777,7 +1812,21 @@ fn cast_shadows(o: &Objc, gpu: &Gpu, scene: &Scene, buffer: usize, map: usize, m
     send0(o, caster, c"endEncoding");
 }
 
-fn blur_pass(o: &Objc, gpu: &Gpu, buffer: usize, from: usize, to: usize, x: f64, y: f64, radius: f64, threshold: f64) -> void {
+fn glowing(look: &Look) -> bool {
+    if look.glow_mode > 0 {
+        return look.glow_intensity > 0.0;
+    }
+    return look.bloom > 0.0;
+}
+
+fn glow_threshold_of(look: &Look) -> f64 {
+    if look.glow_mode > 0 {
+        return 0.0;
+    }
+    return look.bloom_threshold;
+}
+
+fn blur_pass(o: &Objc, gpu: &Gpu, buffer: usize, from: usize, to: usize, x: f64, y: f64, radius: f64, threshold: f64, uniform_at: usize, uniform_size: usize) -> void {
     let pass = send0(o, class(c"MTLRenderPassDescriptor"), c"renderPassDescriptor");
     let sheet = send1(o, send0(o, pass, c"colorAttachments"), c"objectAtIndexedSubscript:", 0);
     send1(o, sheet, c"setTexture:", to);
@@ -1787,6 +1836,7 @@ fn blur_pass(o: &Objc, gpu: &Gpu, buffer: usize, from: usize, to: usize, x: f64,
     var way = [4]f32{ cast<f32>(x), cast<f32>(y), cast<f32>(radius), cast<f32>(threshold) };
     let way_bytes = way.as_slice();
     send1(o, encoder, c"setRenderPipelineState:", gpu.blur);
+    send3(o, encoder, c"setFragmentBytes:length:atIndex:", uniform_at, uniform_size, 0);
     send3(o, encoder, c"setFragmentBytes:length:atIndex:", address_of_floats(way_bytes), 16, 1);
     send2(o, encoder, c"setFragmentTexture:atIndex:", from, 0);
     send3(o, encoder, c"drawPrimitives:vertexStart:vertexCount:", 3, 0, 3);
@@ -1796,7 +1846,7 @@ fn blur_pass(o: &Objc, gpu: &Gpu, buffer: usize, from: usize, to: usize, x: f64,
 pub fn draw_scene_with(o: &Objc, gpu: &var Gpu, scene: &Scene, layer: usize, target: usize, width: i64, height: i64, stage: &Viewport, then: usize, whole: bool) -> void {
     fit_depth(o, gpu, width, height);
     fit_shadow(o, gpu);
-    var uni = [436]f32{};
+    var uni = [448]f32{};
     let camera = camera_of(scene, stage.width / math::max<f64>(stage.height, 1.0));
     let slots = uniforms(scene, &camera, &gpu.look, &var uni);
     uni[388] = cast<f32>(stage.x);
@@ -1896,13 +1946,13 @@ pub fn draw_scene_with(o: &Objc, gpu: &var Gpu, scene: &Scene, layer: usize, tar
     draw_clear(o, gpu, scene, encoder, &batch, &puffs);
     send0(o, encoder, c"endEncoding");
 
-    if gpu.look.bloom > 0.0 {
+    if glowing(&gpu.look) {
         let reach = [5]f64{ 3.0, 5.0, 7.0, 9.0, 11.0 };
         var from = gpu.hdr;
-        var threshold = gpu.look.bloom_threshold;
+        var threshold = glow_threshold_of(&gpu.look);
         for 0..5 |i| {
-            blur_pass(o, gpu, buffer, from, gpu.glow_a[i], 1.0 / cast<f64>(gpu.glow_w[i]), 0.0, reach[i], threshold);
-            blur_pass(o, gpu, buffer, gpu.glow_a[i], gpu.glow_b[i], 0.0, 1.0 / cast<f64>(gpu.glow_h[i]), reach[i], -1.0);
+            blur_pass(o, gpu, buffer, from, gpu.glow_a[i], 1.0 / cast<f64>(gpu.glow_w[i]), 0.0, reach[i], threshold, uniform_at, uniform_size);
+            blur_pass(o, gpu, buffer, gpu.glow_a[i], gpu.glow_b[i], 0.0, 1.0 / cast<f64>(gpu.glow_h[i]), reach[i], -1.0, uniform_at, uniform_size);
             from = gpu.glow_b[i];
             threshold = -1.0;
         }

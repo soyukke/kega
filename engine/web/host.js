@@ -202,8 +202,8 @@ export async function start(config) {
       if (!meshesLostTold) console.warn(`add_mesh: 上限を超えた ${count} 個を描かない`);
       meshesLostTold = true;
     },
-    draw_mesh(host, id, x, y, z, b0, b1, b2, b3, b4, b5, b6, b7, b8, scale, color, glow) {
-      meshes.push({ id, x, y, z, basis: [b0, b1, b2, b3, b4, b5, b6, b7, b8], scale, color: color >>> 0, glow });
+    draw_mesh(host, id, x, y, z, b0, b1, b2, b3, b4, b5, b6, b7, b8, scale, color, glow, specular) {
+      meshes.push({ id, x, y, z, basis: [b0, b1, b2, b3, b4, b5, b6, b7, b8], scale, color: color >>> 0, glow, specular });
     },
     draw_burst(host, kind, x, y, z, dx, dy, dz, color, count, age, life, speed, size, seed) {
       bursts.push({ kind, x, y, z, dx, dy, dz, color: color >>> 0, count, age, life, speed, size, seed });

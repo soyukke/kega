@@ -37,6 +37,8 @@ const SKY_MAPS = 8;
 // 太陽の玉の強さ (disk)、地平線から天頂への色の移り方 (curve)、雲 (clouds。amount が 0 なら出さない)。fog: 霞。exposure: 露出。
 // bloom: 光のにじみ。shadow: 影の地図の大きさ・見ている所からの範囲 (m)・奥行き。
 // finish: 仕上げ (変えない値なら掛けない)。skyLight: 空から届く光と映り込みの割合。occlusion: 物が込み合った所を暗くする (0 なら掛けない)。
+// skyAmbient: 空から面に届く光に掛ける色 (線形。既定の白と 1 なら null)。skyReflect: 空の映り込みに掛ける強さ。
+// glow: にじみの重ね方 (mode 0 なら bloom を使い、1 ソフトライト・2 スクリーン・3 足し算は表示の色に重ねる)。
 export function lookOf(v) {
   const three = (at) => [v[at], v[at + 1], v[at + 2]];
   const finish = { vignette: v[38], saturation: v[36], contrast: v[37], lift: three(40) };
@@ -53,14 +55,144 @@ export function lookOf(v) {
       curve: v[20],
       clouds: { amount: v[21], color: three(23), shade: three(26), scale: v[22] },
     },
-    fog: { color: v[29], near: v[30], far: v[31] },
+    fog: { color: v[29], near: v[30], far: v[31], density: Math.max(v[48] ?? 0, 0), sky: Math.min(Math.max(v[49] ?? 0, 0), 1) },
     exposure: v[32],
     shadow: { size: v[33], range: v[34], far: v[35] },
     finish: plain ? null : finish,
     skyLight: v[39],
     occlusion: v[43] > 0 ? { strength: v[43], reach: v[44] } : null,
     bloom: { strength: v[45], radius: v[46], threshold: v[47] },
+    skyAmbient: (v[50] ?? 1) === 1 && (v[51] ?? 0xffffff) === 0xffffff ? null : new THREE.Color(v[51]).multiplyScalar(v[50]),
+    skyReflect: v[52] ?? 1,
+    glow: { mode: Math.min(Math.max(v[53] ?? 0, 0), 3), intensity: v[54] ?? 0.8, bloom: v[55] ?? 0, threshold: v[56] ?? 1, scale: Math.max(v[57] ?? 2, 0.0001) },
   };
+}
+
+// 霞: FogExp2 (Look の fog_density が 0 より大きい時) を「1 - exp(-濃さ × カメラからの距離)」にする (three.js の元は濃さと奥行きの 2 乗)。
+// 距離は画素ごとに出す (頂点の距離を補間すると、大きな板の真ん中が遠く出る)。
+const FOG_POSITION = "#if defined( USE_FOG ) && defined( FOG_EXP2 )\n\tvarying vec3 vFogPosition;\n#endif\n";
+THREE.ShaderChunk.fog_pars_vertex = FOG_POSITION + THREE.ShaderChunk.fog_pars_vertex;
+THREE.ShaderChunk.fog_pars_fragment = FOG_POSITION + THREE.ShaderChunk.fog_pars_fragment;
+THREE.ShaderChunk.fog_vertex = THREE.ShaderChunk.fog_vertex + "\n#if defined( USE_FOG ) && defined( FOG_EXP2 )\n\tvFogPosition = mvPosition.xyz;\n#endif";
+THREE.ShaderChunk.fog_fragment = THREE.ShaderChunk.fog_fragment.replace("fogDensity * fogDensity * vFogDepth * vFogDepth", "fogDensity * length( vFogPosition )");
+
+// 空から面に届く光 (環境マップの放射照度) と映り込み (環境マップの輝度) に、Look の sky_ambient・sky_reflect を掛ける。
+// 掛ける値は 1 ページで変わらないので、文字にして chunk に埋める (既定の値なら元の chunk のまま)。
+const LIGHTS_FRAGMENT_MAPS = THREE.ShaderChunk.lights_fragment_maps;
+function glslNumber(x) {
+  const text = Number(x).toPrecision(9);
+  return text.includes(".") || text.includes("e") ? text : `${text}.0`;
+}
+function skyLightChunk(ambient, reflect) {
+  let chunk = LIGHTS_FRAGMENT_MAPS;
+  if (ambient) chunk = chunk.replace("getIBLIrradiance( geometryNormal );", `getIBLIrradiance( geometryNormal ) * vec3( ${[ambient.r, ambient.g, ambient.b].map(glslNumber).join(", ")} );`);
+  if (reflect !== 1) {
+    const r = glslNumber(reflect);
+    chunk = chunk
+      .replace("material.anisotropyB, material.anisotropy );", `material.anisotropyB, material.anisotropy ) * ${r};`)
+      .replace("getIBLRadiance( geometryViewDir, geometryNormal, material.roughness );", `getIBLRadiance( geometryViewDir, geometryNormal, material.roughness ) * ${r};`)
+      .replace("material.clearcoatRoughness );", `material.clearcoatRoughness ) * ${r};`);
+  }
+  return chunk;
+}
+
+// メッシュの鏡面反射の強さ (kizu の set_mesh_specular): 金属でない所の反射 (F0 と F90) に掛ける。
+const SPECULAR_FRAGMENT = THREE.ShaderChunk.lights_physical_fragment
+  .replaceAll("material.specularF90 = 1.0;", "material.specularF90 = mix( kegaSpecular, 1.0, metalnessFactor );")
+  .replace("material.specularF90 = mix( specularIntensityFactor, 1.0, metalnessFactor );", "material.specularF90 = mix( specularIntensityFactor * kegaSpecular, 1.0, metalnessFactor );")
+  .replace("* specularIntensityFactor, diffuseColor.rgb, metalnessFactor );", "* specularIntensityFactor * kegaSpecular, diffuseColor.rgb, metalnessFactor );")
+  .replace("material.specularColor = mix( vec3( 0.04 ), diffuseColor.rgb, metalnessFactor );", "material.specularColor = mix( vec3( 0.04 ) * kegaSpecular, diffuseColor.rgb, metalnessFactor );");
+function withSpecular(material, specular) {
+  material.onBeforeCompile = (shader) => {
+    shader.uniforms.kegaSpecular = specular;
+    shader.fragmentShader = shader.fragmentShader
+      .replace("#include <common>", "#include <common>\nuniform float kegaSpecular;")
+      .replace("#include <lights_physical_fragment>", SPECULAR_FRAGMENT);
+  };
+  material.customProgramCacheKey = () => "kega-specular";
+  material.needsUpdate = true;
+}
+
+// にじみを表示の色に重ねる (Look の glow_mode が 1..3): UnrealBloomPass の明るい所を選ぶ所を
+// 「最も明るい成分がしきい値から幅 glow_scale で上がる割合と glow_bloom の大きい方」に替え、1/8 と 1/32 の段だけを足し、
+// 元の絵には足さずに取っておく。GlowOverPass が表示の色にしてから重ねる。
+function softGlow(bloom, glow) {
+  bloom.threshold = glow.threshold;
+  bloom.radius = 0;
+  bloom.materialHighPassFilter = new THREE.ShaderMaterial({
+    uniforms: Object.assign(bloom.highPassUniforms, { glowScale: { value: glow.scale }, glowBloom: { value: glow.bloom } }),
+    vertexShader: bloom.materialHighPassFilter.vertexShader,
+    fragmentShader: `
+      uniform sampler2D tDiffuse;
+      uniform float luminosityThreshold;
+      uniform float glowScale;
+      uniform float glowBloom;
+      varying vec2 vUv;
+      void main() {
+        vec3 c = texture2D(tDiffuse, vUv).rgb;
+        float picked = max(smoothstep(luminosityThreshold, luminosityThreshold + glowScale, max(c.r, max(c.g, c.b))), glowBloom);
+        gl_FragColor = vec4(min(c * picked, vec3(12.0)), 1.0);
+      }`,
+  });
+  bloom.compositeMaterial.uniforms.bloomFactors.value = [0, 0, 1, 0, 1];
+  bloom.blendMaterial.colorWrite = false;
+}
+
+class GlowOverPass extends Pass {
+  constructor(bloom, mode) {
+    super();
+    this.bloom = bloom;
+    this.material = new THREE.ShaderMaterial({
+      uniforms: { tDiffuse: { value: null }, tGlow: { value: null }, exposure: { value: 1 }, mode: { value: mode } },
+      vertexShader: `
+        varying vec2 vUv;
+        void main() {
+          vUv = uv;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }`,
+      fragmentShader: `
+        uniform sampler2D tDiffuse;
+        uniform sampler2D tGlow;
+        uniform float exposure;
+        uniform float mode;
+        varying vec2 vUv;
+        vec3 fit(vec3 v) {
+          vec3 a = v * (v + 0.0245786) - 0.000090537;
+          vec3 b = v * (0.983729 * v + 0.4329510) + 0.238081;
+          return a / b;
+        }
+        vec3 aces(vec3 c) {
+          const mat3 into = mat3(vec3(0.59719, 0.07600, 0.02840), vec3(0.35458, 0.90834, 0.13383), vec3(0.04823, 0.01566, 0.83777));
+          const mat3 back = mat3(vec3(1.60475, -0.10208, -0.00327), vec3(-0.53108, 1.10813, -0.07276), vec3(-0.07367, -0.00605, 1.07602));
+          return clamp(back * fit(into * (c * exposure / 0.6)), 0.0, 1.0);
+        }
+        vec3 toSrgb(vec3 c) {
+          return mix(1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, c * 12.92, vec3(lessThanEqual(c, vec3(0.0031308))));
+        }
+        vec3 over(vec3 c, vec3 g) {
+          c = clamp(c, 0.0, 1.0);
+          if (mode > 2.5) return clamp(c + g, 0.0, 1.0);
+          if (mode > 1.5) return max(c + g - c * g, 0.0);
+          g = g * 0.5 + 0.5;
+          vec3 low = c - (1.0 - 2.0 * g) * c * (1.0 - c);
+          vec3 dark = c + (2.0 * g - 1.0) * (4.0 * c * (4.0 * c + 1.0) * (c - 1.0) + 7.0 * c);
+          vec3 light = c + (2.0 * g - 1.0) * (sqrt(c) - c);
+          return mix(mix(light, dark, vec3(lessThanEqual(c, vec3(0.25)))), low, vec3(lessThanEqual(g, vec3(0.5))));
+        }
+        void main() {
+          vec4 base = texture2D(tDiffuse, vUv);
+          gl_FragColor = vec4(over(base.rgb, toSrgb(aces(texture2D(tGlow, vUv).rgb))), base.a);
+        }`,
+    });
+    this.fsQuad = new FullScreenQuad(this.material);
+  }
+  render(renderer, writeBuffer, readBuffer) {
+    this.material.uniforms.tDiffuse.value = readBuffer.texture;
+    this.material.uniforms.tGlow.value = this.bloom.renderTargetsHorizontal[0].texture;
+    this.material.uniforms.exposure.value = renderer.toneMappingExposure;
+    renderer.setRenderTarget(this.renderToScreen ? null : writeBuffer);
+    this.fsQuad.render(renderer);
+  }
 }
 
 // 世界の位置と法線を fragment へ渡し、pattern で色・粗さ・発光を変える。
@@ -123,7 +255,8 @@ function engineMaterials() {
 
 // 上は青、地平線は暖かい白、太陽の周りは明るくにじむ。カメラと一緒に動くので遠さは変わらない。
 // 雲は向きから決まる模様 (時間で動かない) なので、同じカメラからは毎回同じ空になる。
-function makeSky(sun, spec) {
+// fog: 空に霞を掛ける割合と霞の色 (映り込みの空には掛けない)。
+function makeSky(sun, spec, fog = null) {
   const clouds = spec.clouds;
   const material = new THREE.ShaderMaterial({
     side: THREE.BackSide,
@@ -141,6 +274,8 @@ function makeSky(sun, spec) {
       cloudColor: { value: new THREE.Vector3(...clouds.color) },
       cloudShade: { value: new THREE.Vector3(...clouds.shade) },
       cloudScale: { value: clouds.scale },
+      fogTint: { value: fog ? fog.color : new THREE.Color() },
+      fogSky: { value: fog ? fog.amount : 0 },
     },
     vertexShader: `
       varying vec3 vDirection;
@@ -161,6 +296,8 @@ function makeSky(sun, spec) {
       uniform vec3 cloudColor;
       uniform vec3 cloudShade;
       uniform float cloudScale;
+      uniform vec3 fogTint;
+      uniform float fogSky;
       varying vec3 vDirection;
       float hash12(vec2 p) {
         vec3 p3 = fract(vec3(p.xyx) * 0.1031);
@@ -201,6 +338,7 @@ function makeSky(sun, spec) {
           color = mix(color, cloud, cover * smoothstep(0.0, 0.16, up));
         }
         color += glowColor * pow(glow, 600.0) * disk;
+        color = mix(color, fogTint, fogSky);
         gl_FragColor = vec4(color, 1.0);
         #include <colorspace_fragment>
       }`,
@@ -619,7 +757,9 @@ export function createLook(canvasHost, materials = {}, values) {
     THREE.MathUtils.degToRad(90 - spec.sun.elevation),
     THREE.MathUtils.degToRad(spec.sun.azimuth),
   );
-  const sky = makeSky(sun, spec.sky);
+  THREE.ShaderChunk.lights_fragment_maps = skyLightChunk(spec.skyAmbient, spec.skyReflect);
+  scene.fog = spec.fog.density > 0 ? new THREE.FogExp2(spec.fog.color, spec.fog.density) : new THREE.Fog(spec.fog.color, spec.fog.near, spec.fog.far);
+  const sky = makeSky(sun, spec.sky, { color: scene.fog.color, amount: spec.fog.sky });
   scene.add(sky);
   const pmrem = new THREE.PMREMGenerator(renderer);
   const skyScene = new THREE.Scene();
@@ -627,7 +767,6 @@ export function createLook(canvasHost, materials = {}, values) {
   skyScene.add(envSky);
   const lookEnvironment = pmrem.fromScene(skyScene, 0.02).texture;
   scene.environment = lookEnvironment;
-  scene.fog = new THREE.Fog(spec.fog.color, spec.fog.near, spec.fog.far);
   // set_sky の空から作った映り込みの環境マップ (色を SKY_STEP に丸めた鍵ごと。古い物から捨てる)。
   const skyMaps = new Map();
   let skyKey = "";
@@ -667,10 +806,13 @@ export function createLook(canvasHost, materials = {}, values) {
   const composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 4 }));
   composer.addPass(new RenderPass(scene, view));
   if (spec.occlusion) composer.addPass(new OcclusionPass(scene, view, spec.occlusion));
-  const bloom = new UnrealBloomPass(new THREE.Vector2(1, 1), spec.bloom.strength, spec.bloom.radius, spec.bloom.threshold);
+  const soft = spec.glow.mode > 0;
+  const bloom = new UnrealBloomPass(new THREE.Vector2(1, 1), soft ? spec.glow.intensity : spec.bloom.strength, spec.bloom.radius, spec.bloom.threshold);
+  if (soft) softGlow(bloom, spec.glow);
   composer.addPass(bloom);
   if (spec.finish) composer.addPass(finishPass(spec.finish));
   composer.addPass(new OutputPass());
+  if (soft) composer.addPass(new GlowOverPass(bloom, spec.glow.mode));
 
   const matrix = new THREE.Matrix4();
   const position = new THREE.Vector3();
@@ -755,8 +897,8 @@ export function createLook(canvasHost, materials = {}, values) {
     copy.object.visible = true;
     return copy;
   }
-  function paint(copy, color$, glow) {
-    const key = glow > 0 || color$ !== 0xffffff ? color$ * 1024 + glow : 0;
+  function paint(copy, color$, glow, specular) {
+    const key = glow > 0 || color$ !== 0xffffff || specular !== 1000 ? `${color$}/${glow}/${specular}` : 0;
     if (copy.key === key) return;
     copy.key = key;
     if (!copy.materials) {
@@ -768,6 +910,12 @@ export function createLook(canvasHost, materials = {}, values) {
         copy.materials.push({ material: node.material, color: base.color.clone(), emissive: base.emissive?.clone(), intensity: base.emissiveIntensity });
       });
     }
+    // 鏡面反射の強さを変えるまでは元の shader のまま描く (既定の 1 で絵が変わらないように)。
+    if (specular !== 1000 && !copy.specular) {
+      copy.specular = { value: 1 };
+      for (const entry of copy.materials) withSpecular(entry.material, copy.specular);
+    }
+    if (copy.specular) copy.specular.value = specular / 1000;
     tint.setHex(color$);
     for (const entry of copy.materials) {
       if (glow > 0 && entry.emissive) {
@@ -953,7 +1101,7 @@ export function createLook(canvasHost, materials = {}, values) {
         const b = m.basis;
         copy.object.matrix.set(b[0] * s, b[1] * s, b[2] * s, m.x * M, b[3] * s, b[4] * s, b[5] * s, m.y * M, b[6] * s, b[7] * s, b[8] * s, m.z * M, 0, 0, 0, 1);
         copy.object.matrixWorldNeedsUpdate = true;
-        paint(copy, m.color, m.glow);
+        paint(copy, m.color, m.glow, m.specular ?? 1000);
       }
       copies.forEach((pool, id) => {
         for (let k = used[id] ?? 0; k < pool.length; k += 1) pool[k].object.visible = false;
