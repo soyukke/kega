@@ -81,7 +81,11 @@ pub fn win_use_urls(win: &var Win, urls: fn(i64) -> []u8, count: i64) -> void {
 }
 
 pub fn win_running(win: &Win) -> bool {
-    return !win.gpu.failed and !win.quitting and win.swap != 0 and win_alive(&win.window);
+    let running = !win.gpu.failed and !win.quitting and win.swap != 0 and win_alive(&win.window);
+    if !running {
+        win_rumble_off(&win.pads);
+    }
+    return running;
 }
 
 pub fn win_aspect() -> i64 {
@@ -272,7 +276,9 @@ pub fn win_draw(win: &var Win, frame: &var Frame) -> void {
     win_play_sounds(&var win.audio, &frame.sound);
     win_music_frame(win.audio.engine, &var win.audio.music, &frame.sound);
     win_audio_pcm_set_muted(&var win.audio, frame.sound.muted);
-    if notes_pending(&frame.notes) {
+    let heard = notes_pending(&frame.notes);
+    win_rumble_frame(&var win.pads, &frame.notes, heard, cast<i64>(win_now() * 1000.0));
+    if heard {
         saves_notes(&var win.saves, &frame.notes);
         for 0..frame.notes.count |k| {
             win_audio_pcm_note(&var win.audio, frame.notes.kind[k], frame.notes.a[k], frame.notes.b[k], frame.notes.c[k]);
@@ -292,6 +298,7 @@ pub fn win_draw(win: &var Win, frame: &var Frame) -> void {
             }
             if frame.notes.kind[k] == note_quit() {
                 win_set_form(win, 0, 0, 0);
+                win_rumble_off(&win.pads);
                 win.quitting = true;
             }
             if frame.notes.kind[k] == note_window_size() {
@@ -382,6 +389,9 @@ pub fn win_use_look(win: &var Win, look: &Look) -> void {
 
 pub fn win_features(win: &Win) -> i64 {
     var features = feature_capture() + feature_quit() + feature_window_size() + feature_window_modes() + feature_pcm_audio();
+    if win_pads_can_rumble(&win.pads) {
+        features = features + feature_rumble();
+    }
     if win.gpu.meshes.loaded > 0 {
         features = features + feature_mesh();
     }

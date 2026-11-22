@@ -111,6 +111,7 @@ host からロジックへの入力。host は毎フレーム、起きた入力�
 - `feature_share`: 共有の画面を開ける (Web の SNS への共有など)。
 - `feature_image`: 画面を画像にして渡せる (画像を保存)。
 - `feature_pcm_audio`: 動的 PCM バッファ再生 (1024) に対応している (Mac・Windows・Web。`?record`・`?at`・`?verify` と Roblox・headless では立てない)。
+- `feature_rumble`: コントローラーを振動させられる (2048。`note_rumble`)。host が振動の口を持つ時に立てる: Windows は `XInputSetState` が取れた時、Mac は GCController に `haptics` があり CoreHaptics を読めた時 (macOS 11 から)、Web は `Gamepad.prototype` に `vibrationActuator` がある時 (`?record`・`?at`・`?verify` を除く)、Roblox はいつも。headless は立てない。つないだパッド自体に振動が無いかは分からない (その時は host が何もしない) ので、ゲームはこれを見て設定の項目 (振動のオン・オフ) を出すかを決める。
 - `event_pcm_state`: 動的 PCM スロットの再生状態 (a スロット番号 0..15、b 現在位置 ms、c 1 再生中・0 一時停止/停止)。再生中は毎フレーム、それ以外は位置や再生状態が変わった時だけ届く (未使用スロットは送らない)。
 - `key_backspace`: キーの番号。文字と数字のキーは ASCII の大文字・数字と同じ番号 (key_letter / key_digit)。
 - `key_digit`: 数字のキー (0..9)。
@@ -359,6 +360,9 @@ arm64 (AAPCS64) では、double 2〜4 個の構造体 (NSPoint・NSSize・NSRect
 - `note_quit`: ゲームを終える。Mac・Windows は次の `mac_running`・`win_running` で false を返す (開発ウィンドウでは無視する)。Web と Roblox は何もしないので、ゲームは `feature_quit` が来た時だけ終了の項目を出す。
 - `note_window_size`: ウィンドウの中の大きさを替える (a 幅・b 高さ。`event_window_size` と同じ単位。480×270 より小さい物と、全画面の間は無視する)。Mac は `setContentSize:` して画面のまん中へ、Windows は枠を足した大きさで `SetWindowPos` (左上はそのまま)。Web と Roblox は何もしないので、ゲームは `feature_window_size` が来た時だけ項目を出す (hello の設定の「ウィンドウ」が見本)。
 - `note_open_url`: 登録した外部 URL (a 番号) を既定ブラウザで開く (`urls.kizu`・`engine/web/url.js`)。許可するのは ASCII の `http://`・`https://` (2048 byte・64 件まで、空白・制御文字・`"`・`<`・`>`・`\`・`` ` `` は不可)。Mac は `mac_use_urls` で表を渡し `NSWorkspace.sharedWorkspace.openURL:`、Windows は `win_use_urls` で表を渡し `shell32.dll` の `ShellExecuteW` (`open`)。排他全画面 (form 3) の間は窓へ戻してから開く。Web は browser binding の `urls` が `emit_urls` で表を渡し `window.open(..., "_blank", "noopener,noreferrer")` (`?record`・`?at`・`?verify` では開かない。`navigator.userActivation.isActive` が偽の時は次の `pointerup`・`touchend`・`click` で開く)。有効な URL が 1 件以上登録された Web・Mac・Windows host だけが `event_feature` に `feature_open_url` (256) を含める (Roblox と headless は含めない)。
+- `note_rumble` (1016) と `rumble`・`rumble_stop`: コントローラーを振動させる。a はパッドの番号 (`event_pad_connect` の a。`rumble_last_pad()` = -1 なら最後に使ったパッド (つないだ・ボタンを押した・スティックを倒した。それが外れていれば、つながっている最初のパッド))、b は 2 つのモーターの強さ (弱い (高い音の) モーター × 10000 + 強い (低い音の) モーター。どちらも 0..1000。`rumble_pack`・`rumble_weak`・`rumble_strong`)、c は長さ (ms。0..`rumble_max_ms()` = 5000)。`rumble(notes, pad, weak, strong, ms)` は 0..1 の強さを 1000 倍して丸め、範囲の外と NaN は端に寄せる。強さが両方 0 か長さ 0 で止める (`rumble_stop`)。長さが切れると host が止めるので、ずっと揺らす時 (砂利道を走っている間など) は短い長さ (100 ms ほど) で毎フレーム出し直し、出すのをやめると止まる。止める・揺らすのオン・オフの設定はゲームが持つ (ゲームが出さなければ揺れない)。
+  - 1 つのフレームに同じパッドへ何度出しても、最後の値だけを 1 回送る。同じ強さのまま出し直す間は送り直さず、終わりの時刻だけを延ばす (`rumble.kizu`)。
+  - 知らせは出力なので、入力の列とリプレイには影響しない (headless の記録にも、ほかの知らせと同じく残る)。振動を出す host は Windows (XInput)・Mac (GameController)・Web (Gamepad API)・Roblox (HapticService)。
 - `note_pcm_play`・`note_pcm_pause`・`note_pcm_stop`・`note_pcm_seek`・`note_pcm_volume` (`1011..1015`) と `pcm_play` ほか: 動的 PCM スロット (`0..15`) の再生制御をワンショットの `Notes` として host に送る。`start_ms < 0` は現在位置から再開 (`>= 0` はシークして再生)、`c = 1` はループ、`volume` の b はミリ単位の倍率 (`0..2000`)。`Notes` のワンショット管理を使うため未消費フレーム以外では再送されない。
 - ゲーム固有の知らせ (`kind < 1000`) と `feature_on_note` (512): Web は `start` の `config.onNote(kind, a, b, c, { stage, lang, aspect, send })`、Roblox は `Host.run` の `options.onNote(kind, a, b, c, host)` が受ける (`engine/web/host-notes.js`)。`onNote` が渡された Web (ただし `?record`・`?at`・`?verify` を除く) と Roblox は `event_feature` に `feature_on_note` (512) を含める。Web の `#stage` に DOM 要素を重ねた場合、ポインタロック中でなければキャンバス以外への `pointerdown`・`pointermove`・`wheel`・`contextmenu` を舞台の入力へ流さない (`isStageSurface`)。キーボード入力 (`keydown`・`keyup`) も `#stage` 内の重ねた DOM 要素からの分だけを分離し、`window.dispatchEvent(new KeyboardEvent(...))` のような非 `Node` の `EventTarget` は `stage.contains` を呼ばずに舞台へ通す (`isStageOverlayTarget`)。
 - `note_language`: 言語を替える (a は言語の番号。表の無い言語や 0 なら OS の言語に戻す)。host は文言の表・言語ごとの書体・言語ごとの画像 (images/<言語コード>) をその言語で引き、`event_language` を送る (Mac・Windows・Roblox は次のフレームから、Web は表と書体と画像を読み終えてから)。Mac・Windows は `mac_use_texts`・`win_use_texts` (2 言語の焼いた表だけなら `mac_use_languages(&var mac, 日本語の表, 英語の表)`) を呼んだ時だけ替える (呼ばなければ今までどおり OS の言語のまま)。
@@ -379,17 +383,27 @@ arm64 (AAPCS64) では、double 2〜4 個の構造体 (NSPoint・NSSize・NSRect
 ## engine/kizu/engine/pads.kizu
 
 - ゲームパッドの今の状態から event を作る (Mac・Windows の host が共有する。Web と Roblox は同じ規則を JS・Luau で書く)。host は毎フレーム、パッドの番号ごとに「つながっているか・種類・押しているボタン (pad_bit の和)・軸 4 つ (-1000..1000、右と下が +)」を `pads_report` に渡し、前のフレームから変わった所だけを event にする。
+- `pads_target`: `note_rumble` の a からパッドの番号を決める (番号ならつながっている時だけ、-1 なら最後に使ったパッド (`pads_report` で、つないだ・ボタンを押した・スティックを 0 でない所へ倒したパッド)。外れていれば、つながっている最初のパッド。無ければ -1)。Web (`rumble.js` の `rumbleTarget`) と Roblox (`Rumble.target`) も同じ規則。
 - `pad_kind_of_name`: 製品の名前 (Mac の productCategory・Web の Gamepad.id) から種類を見積もる (Xbox・DualShock/DualSense・Switch/Joy-Con と USB の vendor id)。
 
 ## engine/kizu/engine/mac_pads.kizu
 
 - GameController framework (dlopen で読む) の `GCController.controllers` を毎フレーム読む。パッドの番号は、つないだ順に空いている最小の番号 (外しても、ほかのパッドの番号は変わらない)。`extendedGamepad` の無いパッドは、つないだことだけを渡す。スティックの y は上が + なので反転する。
+- 振動 (`mac_rumble_frame`。present が毎フレーム呼ぶ): GCController の `haptics` (GCDeviceHaptics) から CHHapticEngine を作る。パッドが左右の握り (`GCHapticsLocalityLeftHandle`・`RightHandle`) を持てば 2 つ作り、左に強いモーター・右に弱いモーターの強さを入れる (Xbox のパッドの左右のモーターと同じ並び)。持たなければ `GCHapticsLocalityDefault` の 1 つに 2 つの大きい方を入れる。鳴らすたびに、強さ (`CHHapticEventParameterIDHapticIntensity`) と残りの長さの continuous の CHHapticEvent 1 つの pattern から player を作り直して始める (前の player は止めて放す)。止める時は player を止める。engine はパッドごとに持ち、パッドが替わったら作り直す。CoreHaptics は dlopen で読み、型と定数は objc_getClass・dlsym で引く。
 
 ## engine/kizu/engine/win_pads.kizu
 
 - Raw Input (`win_pads.kizu`): XInput に出ないパッドは `WM_INPUT` の HID レポートを `pad_read_report` (`pads.kizu`) で標準の並びに直す。読める機種は DualSense・DualShock 4 (USB と Bluetooth)・Switch の Pro コントローラー (Bluetooth)・Switch 2 の Pro コントローラー (USB)。XInput のパッドが 1 つでもあれば Raw Input の分は使わない (Steam Input は同じパッドを両方に見せるので、2 重に入る)。
 
+- 振動 (`win_rumble_frame`。win_draw が毎フレーム呼ぶ): `XInputSetState` で左 (強い・低い音) と右 (弱い・高い音) のモーターに 0..65535 を入れる。XInput のモーターは長さを持たないので、長さが切れたら host が 0 を入れる。ゲームを終える時 (`note_quit` と `win_running` が false を返す時) も 0 にする (止めずに終えるとパッドが揺れ続けることがある)。Raw Input で読むパッド (XInput に出ない DualSense など) は揺らさない (HID の出力レポートは機種ごとに違うので、まだ書いていない)。
 - XInput (`xinput1_4.dll`。Windows 8 から入っている。無ければ `xinput9_1_0.dll`) の `XInputGetState` で 4 つの番号を毎フレーム読む。つながっていない番号は呼ぶのが遅いので、外れた後は 60 フレームに 1 回だけ読む。種類はいつも `pad_kind_xbox` (XInput は種類を返さない。Steam Input が PlayStation などのパッドを XInput に変えて渡す時も同じ)。トリガーは 30/255 より押したら押した。
+
+## engine/kizu/engine/rumble.kizu
+
+- `Rumbles`: `note_rumble` をいつ送り、いつ止めるかを決める (Mac・Windows の host が使う。Web の `rumble.js` の `createRumblePlan` と Roblox の `Rumble.plan` は同じ規則を JS・Luau で書き、`engine/tests/rumble` が kizu と JS を同じ台本で比べる)。
+- `rumbles_hear`: 1 フレームの知らせを順に `rumbles_set` に渡す (後の知らせが前を上書きするので、同じパッドには最後の値だけが残る)。`rumbles_set` はパッドの欲しい強さと終わりの時刻 (host の時計の ms) を覚えるだけで、送るのは `rumbles_step`。
+- `rumbles_step`: パッドごとに毎フレーム呼ぶ。終わりの時刻を過ぎていて鳴らしていれば `rumble_halt`、強さが変わったか鳴らしていなければ `rumble_play`、それ以外は `rumble_none`。`new_rumbles(true)` (top up。効果に長さを付けて送る Mac と Web) は、同じ強さのまま終わりが送った効果の終わりより 50 ms 以上延びた時か、送った効果の終わりの 20 ms 前になった時にも `rumble_play` を返して、残りの長さで送り直す (毎フレーム出し直しても、送るのは数フレームに 1 回)。`new_rumbles(false)` (Windows・Roblox。モーターは止めるまで回る) は送り直さない。
+- `rumbles_left_ms`: 終わりまでの ms (送る効果の長さ)。
 
 ## engine/kizu/engine/overlay.kizu
 
