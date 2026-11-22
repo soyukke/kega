@@ -96,7 +96,7 @@ fn no_files(id: i64) -> []u8 {
 }
 
 fn assets() -> engine::Assets {
-    return engine::Assets { font: game::font(), sounds: game::sound_name, sound_count: game::sound_count(), meshes: no_files, mesh_count: 0, images: no_files, image_count: 0 };
+    return engine::Assets { font: game::font(), fonts: game::fonts, font_count: game::font_count(), sounds: game::sound_name, sound_count: game::sound_count(), meshes: no_files, mesh_count: 0, images: no_files, image_count: 0 };
 }
 
 pub fn check() -> bool {
@@ -115,11 +115,13 @@ pub fn check() -> bool {
 
 pub fn layout(log: []u8, shown: i64, aspect: i64) -> void {
     var app = game::new_app(false);
+    var texts = words();
+    let assets = assets();
+    engine::measure_widths(&var app.widths, &texts, &assets);
     game::app_event(&var app, engine::event_aspect(), aspect, 0, 0);
     game::app_still(&var app, 0, log, shown);
     game::app_frame(&var app, 0);
-    var texts = words();
-    engine::layout_report_words(&app.frame.overlay, cast<f64>(aspect), &texts);
+    engine::layout_report_widths(&app.frame.overlay, &app.widths, cast<f64>(aspect), &texts);
     engine::close_words(&var texts);
 }
 
@@ -139,12 +141,13 @@ pub fn card(path: []u8) -> bool {
 
 pub fn shot(path: []u8, log: []u8, shown: i64) -> bool {
     var app = game::new_app(false);
-    game::app_event(&var app, engine::event_aspect(), engine::stage_aspect(), 0, 0);
-    game::app_still(&var app, 0, log, shown);
-    game::app_frame(&var app, 0);
     let look = game::look();
     let assets = assets();
     var texts = words();
+    engine::measure_widths(&var app.widths, &texts, &assets);
+    game::app_event(&var app, engine::event_aspect(), engine::stage_aspect(), 0, 0);
+    game::app_still(&var app, 0, log, shown);
+    game::app_frame(&var app, 0);
     var done = false;
     comptime if std::target::is_windows() {
         done = engine::win_shot_words(&app.frame, &texts, &assets, &look, 1280, 720, path);
@@ -162,6 +165,7 @@ pub fn clip(out: []u8, log: []u8, first: i64, last: i64, every: i64, width: i64,
     game::app_event(&var app, engine::event_aspect(), engine::stage_aspect(), 0, 0);
     var done = true;
     var texts = words();
+    engine::measure_widths(&var app.widths, &texts, &assets);
     comptime if std::target::is_windows() {
         var shots = engine::win_shots_open(&assets, &look, width, height);
         var shown = first;
@@ -389,6 +393,7 @@ pub fn play(session: []u8, first: i64) -> !bool {
     let look = game::look();
     engine::play_use_assets(&var play, &assets, &look);
     var app = game::new_app(false);
+    engine::measure_widths(&var app.widths, &texts, &assets);
     game::app_event(&var app, engine::event_aspect(), engine::play_aspect(), 0, 0);
     var frames = 0;
     var heard = engine::new_play_heard();

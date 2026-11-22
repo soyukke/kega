@@ -78,6 +78,7 @@ pub struct Overlay {
     pub arg_value: [4096]i64,
     pub arg_extra: [4096]i32,
     pub loose: [4096]bool,
+    pub font: [4096]u8,
 }
 
 pub fn new_overlay() -> Overlay {
@@ -122,6 +123,7 @@ pub fn new_overlay() -> Overlay {
         arg_value: [4096]i64{},
         arg_extra: [4096]i32{},
         loose: [4096]bool{},
+        font: [4096]u8{},
     };
 }
 
@@ -189,6 +191,7 @@ fn push(o: &var Overlay, kind: i64, key: i64, x: f64, y: f64, w: f64, h: f64, co
     o.arg_from[i] = -1;
     o.arg_count[i] = 0;
     o.loose[i] = false;
+    o.font[i] = 0;
     o.clip_w[i] = -1;
     o.count = i + 1;
     return i;
@@ -538,6 +541,28 @@ pub fn allow_overlap(o: &var Overlay, i: i64) -> void {
     o.loose[i] = true;
 }
 
+pub fn set_font(o: &var Overlay, i: i64, font: i64) -> void {
+    if i < 0 or i >= o.count {
+        return;
+    }
+    o.font[i] = cast<u8>(math::clamp<i64>(font, 0, max_fonts() - 1));
+}
+
+pub fn set_xy(o: &var Overlay, i: i64, x: f64, y: f64) -> void {
+    if i < 0 or i >= o.count {
+        return;
+    }
+    o.x[i] = units(x);
+    o.y[i] = units(y);
+}
+
+pub fn set_size(o: &var Overlay, i: i64, size: f64) -> void {
+    if i < 0 or i >= o.count or o.kind[i] != cast<i32>(overlay_text()) {
+        return;
+    }
+    o.h[i] = units(size);
+}
+
 pub fn set_button(o: &var Overlay, i: i64, id: i64) -> void {
     if i < 0 {
         return;
@@ -588,6 +613,9 @@ pub fn overlay_fingerprint(o: &Overlay) -> i64 {
         }
         if o.flip[i] != 0 {
             hash = mix_overlay(hash, cast<i64>(o.flip[i]) + 29);
+        }
+        if o.font[i] != 0 {
+            hash = mix_overlay(hash, cast<i64>(o.font[i]) + 37);
         }
         if o.arg_from[i] >= 0 {
             hash = mix_overlay(hash, cast<i64>(o.arg_count[i]) + 13);

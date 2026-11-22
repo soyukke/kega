@@ -176,7 +176,22 @@ pub struct WinCanvas {
     photo_pixels: [8]usize,
     stand_in: usize,
     stand_in_pixels: usize,
+    system_face: WinFace,
+    more: [4]WinFace,
+    more_keys: [4]i64,
     pub painted: Painted,
+}
+
+struct WinFace {
+    family: usize,
+    ascent: f64,
+    cap: f64,
+    style: i32,
+    embolden: f64,
+}
+
+fn no_win_face() -> WinFace {
+    return WinFace { family: 0, ascent: 0.0, cap: 0.0, style: 0, embolden: 0.0 };
 }
 
 struct WinShade {
@@ -225,7 +240,8 @@ pub fn new_win_canvas() -> WinCanvas {
     if em.value % 65536 > 0 {
         share = cast<f64>(ascent.value % 65536) / cast<f64>(em.value % 65536);
     }
-    return WinCanvas { pixels: 0, width: 0, height: 0, bitmap: 0, graphics: 0, family: family.value, format: format.value, ascent: share, cap: win_cap(family.value, win_bold(), format.value, share), style: win_bold(), embolden: 0.06, shade: WinShade { pixels: 0, bitmap: 0, graphics: 0, width: 0, height: 0, alpha: -1 }, images: [512]usize{}, streams: [512]usize{}, image_names: win_no_icon_name, image_total: 0, language: win_first_language(), base_family: family.value, base_ascent: share, base_cap: 0.0, base_style: win_bold(), base_embolden: 0.06, photos: [8]usize{}, photo_pixels: [8]usize{}, stand_in: 0, stand_in_pixels: 0, painted: new_painted() };
+    let cap = win_cap(family.value, win_bold(), format.value, share);
+    return WinCanvas { pixels: 0, width: 0, height: 0, bitmap: 0, graphics: 0, family: family.value, format: format.value, ascent: share, cap: cap, style: win_bold(), embolden: 0.06, shade: WinShade { pixels: 0, bitmap: 0, graphics: 0, width: 0, height: 0, alpha: -1 }, images: [512]usize{}, streams: [512]usize{}, image_names: win_no_icon_name, image_total: 0, language: win_first_language(), base_family: family.value, base_ascent: share, base_cap: 0.0, base_style: win_bold(), base_embolden: 0.06, photos: [8]usize{}, photo_pixels: [8]usize{}, stand_in: 0, stand_in_pixels: 0, system_face: WinFace { family: family.value, ascent: share, cap: cap, style: win_bold(), embolden: 0.06 }, more: [4]WinFace{ no_win_face(), no_win_face(), no_win_face(), no_win_face() }, more_keys: [4]i64{}, painted: new_painted() };
 }
 
 fn win_first_language() -> i64 {
@@ -308,6 +324,55 @@ fn win_load_face(canvas: &var WinCanvas, font: &GameFont) -> void {
     canvas.family = family.value;
     canvas.style = 0;
     canvas.embolden = 0.0;
+}
+
+fn win_font_key(font: &GameFont) -> i64 {
+    var hash = 17;
+    for 0..mem::len(font.file) |k| {
+        hash = (hash * 31 + cast<i64>(font.file[k])) % 1000000007;
+    }
+    return hash + 1;
+}
+
+pub fn win_canvas_more_fonts(canvas: &var WinCanvas, fonts: fn(i64, i64) -> GameFont, count: i64, language: i64) -> void {
+    painted_forget(&var canvas.painted);
+    let keep = win_face_now(canvas);
+    for 1..max_fonts() |id| {
+        if id > count {
+            canvas.more[id] = no_win_face();
+            canvas.more_keys[id] = 0;
+            continue;
+        }
+        let font = fonts(id, language);
+        if mem::len(font.file) == 0 {
+            canvas.more[id] = canvas.system_face;
+            canvas.more_keys[id] = 0;
+            continue;
+        }
+        let key = win_font_key(&font);
+        if key == canvas.more_keys[id] and canvas.more[id].family != 0 {
+            continue;
+        }
+        canvas.family = 0;
+        win_load_face(canvas, &font);
+        if canvas.family != 0 {
+            canvas.more[id] = win_face_now(canvas);
+            canvas.more_keys[id] = key;
+        }
+        win_face_use(canvas, &keep);
+    }
+}
+
+fn win_face_now(canvas: &WinCanvas) -> WinFace {
+    return WinFace { family: canvas.family, ascent: canvas.ascent, cap: canvas.cap, style: canvas.style, embolden: canvas.embolden };
+}
+
+fn win_face_use(canvas: &var WinCanvas, face: &WinFace) -> void {
+    canvas.family = face.family;
+    canvas.ascent = face.ascent;
+    canvas.cap = face.cap;
+    canvas.style = face.style;
+    canvas.embolden = face.embolden;
 }
 
 fn win_no_icon_name(id: i64) -> []u8 {
@@ -401,7 +466,7 @@ fn win_find_patch(canvas: &var WinCanvas, overlay: &Overlay, texts: &Words) -> b
                 }
             }
             if i < overlay.count {
-                let fresh = win_item_box(canvas, overlay, i, texts);
+                let fresh = win_item_box_font(canvas, overlay, i, texts);
                 painted_set_box(&var canvas.painted, i, &fresh);
                 if !painted_add(&var canvas.painted, &fresh) {
                     return false;
@@ -568,7 +633,7 @@ fn win_paint_overlay(canvas: &var WinCanvas, overlay: &Overlay, texts: &Words) -
     let g = canvas.graphics;
     let s = cast<f64>(canvas.height) / 1000.0;
     for 0..overlay.count |i| {
-        let b = win_item_box(canvas, overlay, i, texts);
+        let b = win_item_box_font(canvas, overlay, i, texts);
         painted_set_box(&var canvas.painted, i, &b);
         win_paint_item(canvas, overlay, i, s, texts);
     }
@@ -596,7 +661,9 @@ fn win_paint_item(canvas: &var WinCanvas, overlay: &Overlay, i: i64, s: f64, tex
     } else if kind == 3 {
         win_draw_arrow(g, overlay, i, s);
     } else if kind == 4 {
+        let keep = win_item_font(canvas, overlay, i);
         win_draw_text(canvas, overlay, i, s, texts);
+        win_face_use(canvas, &keep);
     } else if kind == 5 {
         win_fit_shade(canvas, overlay.alpha[i]);
         // SAFETY: g and the shade's bitmap are valid; the bitmap is as large as the canvas.
@@ -1172,6 +1239,23 @@ fn win_wrap_paragraph(canvas: &WinCanvas, all: []u8, start: i64, end: i64, size:
         }
     }
     return n;
+}
+
+fn win_item_font(canvas: &var WinCanvas, it: &Overlay, i: i64) -> WinFace {
+    let keep = win_face_now(canvas);
+    let chosen = cast<i64>(it.font[i]);
+    if it.kind[i] == 4 and chosen > 0 and chosen < max_fonts() and canvas.more[chosen].family != 0 {
+        let face = canvas.more[chosen];
+        win_face_use(canvas, &face);
+    }
+    return keep;
+}
+
+fn win_item_box_font(canvas: &var WinCanvas, it: &Overlay, i: i64, texts: &Words) -> PaintBox {
+    let keep = win_item_font(canvas, it, i);
+    let b = win_item_box(canvas, it, i, texts);
+    win_face_use(canvas, &keep);
+    return b;
 }
 
 fn win_item_box(canvas: &WinCanvas, it: &Overlay, i: i64, texts: &Words) -> PaintBox {

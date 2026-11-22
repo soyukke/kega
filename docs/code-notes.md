@@ -54,6 +54,25 @@ binding 層の物なので、Luau には変換しない。
 - `emit_sound_name`: 音の名前の表の 1 つ (kind 0 は効果音、1 は BGM)。
 - `web_set_pcm`・`web_set_pcm_array`・`web_clear_pcm`: ステレオ PCM (`[]f64` インタリーブまたは `&array::Array<f64>`) を `pcm_begin` / `pcm_chunk` / `pcm_end` (1024 float = 4096 byte ずつのチャンク) で Web host (`engine/web/pcm-audio.js`) の動的スロット (0..15) へ転送・解放する。`[]f64` は `-1.0..1.0` にクランプし NaN は `0.0` にする。
 
+## engine/kizu/engine/measure.kizu (字の幅)
+
+字の幅をゲームのロジックから測る。文の中身は host だけが持つ (3 つ目からの言語はファイル) ので、host が書体のファイルの
+送り幅 (cmap と hmtx。字詰めと合字は見ない) から文言ごとの幅を作ってイベントで渡し、ゲームは `TextWidths` に貯めて引く。
+どの host も同じ整数を作る (Mac・Windows・headless は `font_widths.kizu`・`mac_measure.kizu`、Web は `engine/web/font-widths.js`、
+Roblox は `engine/roblox/src/Widths.luau`。`engine/tests/text_width.py` が同じ書体と文言で比べる)。
+
+- 使い方: ゲームは App に `widths: engine::TextWidths` (`new_text_widths()`) を持ち、`app_event` の始めで `measure_event(&var app.widths, ...)` に渡す (true なら使った)。headless の shot・layout・clip・play は `app_frame` の前に `measure_widths(&var app.widths, &words, &assets)` で同じ表を入れる (hello が見本)。使わないゲームは何もしなくてよい (host が送るイベントを捨てるだけ)。
+- `text_width(&w, 文言, 大きさ, 書体)`: 埋める印 (`{0}`・`{name}`) を除いた幅。`measure_text(&w, o, i)`: 積んだ字 i の、埋めた値・書体・大きさ込みの幅 (入る幅で縮める前)。`number_width`: 数だけの幅。`fit_size(幅, 大きさ, 入る幅)`: 入る幅に収める大きさ。幅は舞台の単位。
+- 表: `widths` は書体ごとに文言の番号 0..2047 (`max_measured_texts()`) の「大きさ 1000 の時の幅 + 1」(u16。0 は無い、65534 で頭打ち)、`glyphs` は書体ごとの ASCII 32..127 の幅 (埋める数と生の文字を測る)、`shapes` は文言ごとの埋める印 3 つまで (番号 0..4 か name・`,`・`0N`・`eN` を 14 bit ずつ)。送られていない書体の番号は番号 0 で測る。ASCII の外の生の字と、書体に無い字は見積もり (空白 0.3・U+0800 より前 0.6・ほか 1.0)。改行のある文言は一番広い行に埋めた値を足す (見積もり)。
+- 大きさを u16・2048 にしたのは、App が wasm の 8MB のスタックの上で何度も複写されて作られるため (hello の作り始めで約 7.9MB)。
+- イベント: `event_text_shape` (33) の a = -1 が表を空にする (b は言語の番号。数の区切りに使う)、a >= 0 は文言 a の印 (b に 1 つ目と 2 つ目、c に 3 つ目)。`event_text_width` (32) は a = 書体、b = 文言の番号 (負なら -字の番号)、c = 幅。host は始めと言語を替えた時に、全部の書体と文言の分を送る。
+- 同梱しない書体 (`system_font`) は見積もり (layout の検査と同じ)。どの host も同じ数になるが、host の既定の書体とは幅が違う。同梱の書体は送り幅どおりなので、Windows (GDI+ は字詰めしない) の描く幅と同じで、Mac・Web は字詰めの分だけ少し狭く描く。
+
+## engine/kizu/engine/font_widths.kizu・mac_measure.kizu
+
+- `read_metrics`: 書体のファイル (ttf・otf・ttc の 1 つ目) の head・hhea・hmtx・cmap (format 12 か 4) を探す。`font_advance` は字の送り幅 (書体の単位)、`template_width` は文言の幅 (埋める印を飛ばし、`{icon:}` は絵の縦横比、書体に無い字は見積もり。合計を書体の単位で足してから 1 度だけ丸める)。
+- `measure_words(&words, &assets, &var events)`: 今の言語の全部の書体と文言の幅のイベントを積む (書体のファイルはその時に読んで放す。`{icon:}` の絵の縦横比は PNG の頭から)。`mac_begin`・`win_begin` が始めと言語・アセットを替えた時に積み、`measure_widths` は App の表へ直に入れる。
+
 ## engine/kizu/engine/frame.kizu
 
 - `Frame`: 次の説明
@@ -68,7 +87,7 @@ binding 層の物なので、Luau には変換しない。
 - `open_frame`: 入力かフレームを受け取る前に呼ぶ。前のフレームが閉じているか送出済みであれば、効果音・`cut`・知らせを空にする (`open_sound`・`open_notes`)。
 - `close_frame`: フレームを作り終えた印 (`sent = true`) を Frame・Sound・Notes に付ける (host が読む)。
 - `frame_delivered`: host への送出が終わった印 (`sent = true`・`delivered = true`) を Frame・Sound・Notes に付ける。同じフレームが再び送出されてもワンショット出力を再送せず、次のフレームの `open_frame`・`clear_frame`・`play`・`cut_music`・`note` で自動的に空になる。
-- `clear_frame`: 描き直す前に `open_frame` で前フレームのワンショットを片付け、描画コマンドを空にする。
+- `clear_frame`: 描き直す前に `open_frame` で前フレームのワンショットを片付け、描画コマンドを空にする。overlay は `clear_overlay(&var frame.overlay)` で空にする (`frame.overlay.count = 0` と書くと、kizu は代入のたびに Overlay を丸ごとスタックへ複写し、wasm の 8MB のスタックを使い切りかけていた)。
 
 ## engine/kizu/engine/input.kizu
 
@@ -477,7 +496,7 @@ grid はドットの格子 (画面の高さのドットの数。0 なら揃え�
 - `polygon` (`polygon.kizu`): 画像不要の単色塗りつぶし＋枠線つき任意 2D 多角形 (`overlay_polygon()` = 9)。`PolygonPoint { x: i32, y: i32 }` (`polygon_point(x, y)`、動的頂点列用の 64 要素バッファ `new_polygon_points()`) を 3〜`max_polygon_points()` (64) 頂点受け取り、`Overlay` の構造体サイズを増やさず既存の `arg_*` プール (`arg_kind_point()` = 5、`arg_value = x`, `arg_extra = y`) に 1 頂点 1 スロットで積む (頂点数が範囲外または空きスロット不足なら `-1` を返し状態を変えない)。`emit_overlay` (`draw_arg`) と `overlay_fingerprint`・`clear_frame` をそのまま共有するため使わないゲームの wasm 大きさ・ハッシュに影響しない。`set_turn`・`set_clip`・`set_stroke`・`set_stroke_alpha` (枠線不透明度を `alpha2` に設定、`overlay_polygon()` のみに適用)・`set_dash` に対応し、`alpha == 0` の枠線のみ・半透明塗り＋不透明枠線も 1 項目で描ける。Web (Canvas2D)・Mac (CoreGraphics)・Windows (GDI+ の `FillModeWinding`) の 3 ターゲットで非ゼロ巻き規則・round join・butt cap を揃え、Roblox (`Overlay.luau`) は GUI 制約上無視する。
 - `allow_overlap`: 重なってよいフラグ (3D の物に付いて動く字・飛び出す演出の字・画像の上に重ねる数字など)。verify の layout のステップがこの物を重なりの検査から外す (画面の外へ出たかは外さない。3D の物に付く字は、その物が画面の外にある時はゲームが描かない)。描き方は変わらない。
 - 部品 (`ui.kizu`。engine のコマンドだけで組み、色・字・画像はゲームが渡す): `gauge` は下地の輪 (割合 1)・割合の輪・まん中の数字 (key・key+1・key+2。字の大きさは輪の内側の 0.42、入る幅は 0.82) を置いて数字の番号を返す。`column(x, top, gap)`・`row(left, y, gap)` が `Stack` を作り、`next(&var stack, 大きさ)` が次の物のまん中 (縦なら y、横なら x) を返して、大きさとすき間の分だけ進める (`stack.at` が今の端)。`icon_text` は画像 (高さ size の正方形) の右に数字 (左揃え、大きさ size の 0.8) を置いて数字の番号を返す。部品を別の module (`ui::`) にしないのは、kizu に相対 import が無く、engine の外の module からは `<ゲームの名前>::engine` と書くしかないため。
-- `layout_report` (`layout.kizu`): 画面に重ねる物のうち、字と画像 (濃さが 0 でなく、回していない物) の箱を出し、画面の外へ出た物と、字と字・字と画像の重なり (縦横とも 2 単位より深い物。`allow_overlap` の物は外す) を 1 行ずつ出して数を返す。字の幅は見積もり (ASCII 0.6・空白 0.3・3 byte 以上の UTF-8 の字 1.0 を字の大きさに掛け、入る幅で縮む)、高さは字の大きさの 0.9 (1 行増えるごとに 1.1)。画像は大きさのまま。ゲームの headless の `layout <入力列> <tick> <横の幅>` (desktop の `layout`。hello が見本) が使い、verify の layout のステップ (`tools/layout.py`) が状態ごとの初めの画面とタイトルで流す。横の幅はゲームの `verify.json` の `"layout": {"aspects": [...]}` (無ければ 1778)。
+- `layout_report` (`layout.kizu`): 画面に重ねる物のうち、字と画像 (濃さが 0 でなく、回していない物) の箱を出し、画面の外へ出た物と、字と字・字と画像の重なり (縦横とも 2 単位より深い物。`allow_overlap` の物は外す) を 1 行ずつ出して数を返す。字の幅は見積もり (ASCII 0.6・空白 0.3・3 byte 以上の UTF-8 の字 1.0 を字の大きさに掛け、入る幅で縮む。`layout_report_widths` に `TextWidths` を渡すと `measure_text` の幅)、高さは字の大きさの 0.9 (1 行増えるごとに 1.1)。画像は大きさのまま。ゲームの headless の `layout <入力列> <tick> <横の幅>` (desktop の `layout`。hello が見本) が使い、verify の layout のステップ (`tools/layout.py`) が状態ごとの初めの画面とタイトルで流す。横の幅はゲームの `verify.json` の `"layout": {"aspects": [...]}` (無ければ 1778)。
 - 字の縦の位置: Web・Mac・Windows とも y を数字と大文字の高さのまん中にする。フォントの cap height は、Web は canvas で "H" の高さをフォントごとに 1 度測り、Mac は CoreText の `CTFontGetCapHeight`、Windows は GDI+ で "H" の輪郭の上の端をフォントごとに 1 度測る。枠や輪のまん中と同じ y に置けば、数字は見た目のまん中に来る。Roblox は TextLabel の行の箱のまん中に置く (フォントの寸法を読めないため)。
 - `text_card` (`card.kizu`): 字の置き方を確かめる画像。暗い地に灰色の箱を 4 つ (字の大きさ 28・44・70・110) 並べ、箱のまん中に白い "80" (文言の番号 0 を `text_card_text` の "{0}" で埋める) を置き、上の行に輪のゲージ (`gauge`、半径 30・50・80、まん中に "80") を 3 つ置く。ゲームの headless の `card <出力.png>` (desktop の `card`。hello が見本) と Web の `engine/web/card.html` (同じ並びを JS で組む。ゲームの main.js・three.js・モデル・音・wasm は読まない。フォントは text_card.py が node で wasm の `font` export から聞き (`engine/tests/web_font.mjs`)、`?file=&family=` で渡す。Chrome の仮の時間の下で大きな wasm を読むと枠に収まらず落ちたため) がゲームのフォントで描き、verify の text のステップ (`tools/text_card.py`) が数字の縦のまん中と箱 (輪) のまん中の差を測る (字の大きさの 0.05 か 1 ピクセルまで)。ゲームが `text_card` を使っていなければ飛ばし (Web も一緒に)、Chrome が無ければ Web を飛ばす。card.html は結果を title に書き (`card ok` か `card error: ...`)、`card ok` にならなければ「画像まで届かなかった」で落とす。
 - `set_args`: 文字の埋める値。
@@ -491,6 +510,8 @@ grid はドットの格子 (画面の高さのドットの数。0 なら揃え�
 - `GameFont`: ゲームが同梱するフォント。ゲームは `game::font()` に 1 か所で書き、desktop は `Assets` で、Web は browser の `font` export (`emit_font`) で渡す。file はアセットのルートの fonts から読む (Web はページの隣の fonts/ を FontFace で)。mac_name は PostScript 名、family はフォントの名前 (Web の FontFace の名前。Windows は名前で探さず、足したファイルの先頭のファミリーを使う。GDI+ が探す名前は太さまで入った名前の表の 1 番で、ゲームが書く名前と食い違いやすいため)。読めなければ host は止まる (既定のフォントへ落とさない)。
 - `Assets` (`assets.kizu`): ゲームのアセットの表 (フォント・効果音の表・メッシュの表・画面に重ねる画像の表)。アセットの場所は書かず、host がアセットのルートで決める: .app は Contents/Resources、Windows は exe の末尾に付けた物 (無ければ exe の隣)、headless (build/<名前>) は build/<名前>-assets (native の build が fonts・audio・images を <ゲーム>/web から、meshes を build/<名前>-meshes から symlink で張る)。中は fonts/<file>・audio/<名前>.wav (Mac は .mp3 も)・meshes/<名前>.mesh・images/<file> (画像の表の名前はファイルの名前そのまま。例 `star.png`。番号は `max_images()` = 512 まで)。Web は browser の binding の `images` export が `emit_images(名前の関数, 数)` で同じ表を渡し、host がページの隣の images/ から始める前に全部読む (読めなければ止まる)。言語ごとの画像: images/ja/<file>・images/en/<file> があれば、host はプレイヤーの言語 (Mac は `mac_japanese`、Windows は `win_japanese`、Web は `chooseLanguage`) の物を images/<file> より先に使う (大きさは同じにする。Web はどれがあるかを build が engine/images.txt に書く)。`mac_use_assets`・`win_use_assets` (と shot) は `mac_assets_ready`・`win_assets_ready` で確かめてから読む。確かめるのは、在るか・メッシュの頭 8 byte・画像が読めるか (images/<file> と、在れば両方の言語の物)。`mac_check_assets`・`win_check_assets` (headless の `assets` と verify の assets のステップ) はそれに加えて、images/ja・images/en に表に無い名前のファイルが無いか (. で始まる物は見ない) を確かめ、悪い物を全部出す。BGM (songs) は対象にしない。
 - `system_font`: 同梱のフォントを使わない (host の既定のフォントで描く)。
+- 書体を 2 つ以上使う: `Assets` の `fonts(番号, 言語)` と `font_count` が 1..font_count の書体 (見出し用など) を返し、番号 0 は今までどおり `font` (言語ごとは `GameTexts.font`)。言語ごとに違う書体を返せば (中国語・韓国語は CJK の書体など) host はその言語の物を使い、空の file (`system_font()`) は host の既定の書体。字ごとに選ぶのは `set_font(o, i, 番号)` (overlay の `font` は u8、0..3。0 でない時だけハッシュに入る)。Mac は `canvas_more_fonts` が CoreText に登録した名前を、Windows は `win_canvas_more_fonts` が GDI+ の private font の face (family・ascent・cap・太さ) を番号ごとに持ち、字を描く間だけ入れ替える。Web は browser の `font` export が `emit_more_fonts(fonts, font_count)` で渡し (`give_more_font`。言語 0 は言語に依らない物、ほかは違う物だけ)、host が `style.fonts` にして overlay.js が `it.font` で選ぶ (`draw_font` は 0 でない字だけ)。Roblox は書体の番号を見ない (`options.font` の 1 つ)。`mac_check_assets`・`win_check_assets` は全部の言語の書体のファイルがあるかも確かめる。番号の上限は `max_fonts()` = 4。
+- `set_xy(o, i, x, y)`・`set_size(o, i, 大きさ)`: 積んだ後の物を動かす・字の大きさを替える (幅を測ってから並べ直す・縮める時に使う)。
 
 ## engine/kizu/engine/scene.kizu
 

@@ -57,6 +57,18 @@ fn check_assets(assets: &Assets, listed: bool) -> bool {
             ok = false;
         }
     }
+    for 1..asset_font_count(assets) |id| {
+        for 0..max_language() + 1 |language| {
+            let font = asset_font(assets, id, language);
+            if mem::len(font.file) > 0 {
+                let path = asset_file(&o, c"fonts", font.file);
+                if !asset_there(&o, path) {
+                    asset_missing(&o, path);
+                    ok = false;
+                }
+            }
+        }
+    }
     let sound_name = assets.sounds;
     for 0..math::min<i64>(assets.sound_count, 64) |id| {
         let name = sound_name(id);
@@ -238,8 +250,11 @@ pub fn mac_use_assets(mac: &var Mac, assets: &Assets) -> bool {
     }
     let pool = pool_push();
     canvas_use_font(&mac.o, &var mac.canvas, &assets.font);
+    let language = mac.canvas.language;
+    canvas_more_fonts(&mac.o, &var mac.canvas, assets.fonts, assets.font_count, language);
     canvas_use_images(&mac.o, &var mac.canvas, assets);
     mac.assets = same_assets(assets);
+    mac.widths_told = false;
     load_sounds(&mac.o, &var mac.audio, assets.sounds, assets.sound_count);
     load_meshes(&mac.o, &var mac.gpu, assets_dir(&mac.o, c"meshes"), assets.meshes, assets.mesh_count);
     pool_pop(pool);
