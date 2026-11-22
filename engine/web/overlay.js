@@ -82,9 +82,26 @@ export function formatNumber(value, decimals, spec, lang) {
   return formatDigits(digits, value < 0, decimals, spec, lang);
 }
 
+const rawDecoder = new TextDecoder();
+
+export function appendRawBytes(item, value, extra) {
+  item.rawBytes ??= [];
+  const count = Math.min(extra & 15, 8);
+  let v = value;
+  for (let k = 0; k < Math.min(count, 6); k += 1) {
+    item.rawBytes.push(v % 256);
+    v = Math.floor(v / 256);
+  }
+  if (count >= 7) item.rawBytes.push((extra >>> 4) & 255);
+  if (count >= 8) item.rawBytes.push((extra >>> 12) & 255);
+  item.rawText = undefined;
+}
+
 // 文言の番号 text を埋める。{name} は別の文言 (name)、{0}..{4} は埋める値 (args があればそれ、無ければ {0}..{2} が a b c)。
 // byId は番号 → 文言、lang は言語の番号 (数の区切りに使う)。
 export function fillText(byId, item, lang = 1) {
+  if (item.rawText !== undefined) return item.rawText;
+  if (item.rawBytes !== undefined) return (item.rawText = rawDecoder.decode(new Uint8Array(item.rawBytes)));
   const template = byId[item.text] ?? "";
   return template.replace(/\{(name|[0-4])(?::([^}]*))?\}/g, (whole, key, spec) => {
     if (key === "name") return byId[item.name] ?? "";

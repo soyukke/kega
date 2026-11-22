@@ -9,7 +9,7 @@
 // app_done / app_actions / app_snapshot / app_share / texts / sounds / look / font (あれば app_link / urls)。
 // 書体は wasm の font が渡す GameFont の file を、ページの隣の fonts/ から読む (file が空なら既定の書体、読めなければ止める)。
 
-import { DEFAULT_FONT, drawOverlay, fillText } from "./overlay.js";
+import { DEFAULT_FONT, appendRawBytes, drawOverlay, fillText } from "./overlay.js";
 import * as sound from "./audio.js";
 import { startDebug } from "./debug.js";
 import * as link from "./link.js";
@@ -28,6 +28,7 @@ const EVENT = { key: 1, button: 2, pointerMove: 3, pointerDown: 4, pointerLeave:
 const FEATURE = { share: 1, image: 2, capture: 4, mesh: 8, model: 16, openUrl: 256 };
 const NOTE = { save: 1001, share: 1002, image: 1003, capture: 1004, language: 1005, fullscreen: 1006, openUrl: 1010 };
 const RECT = 1;
+const TEXT = 4;
 const IMAGE_WIDTH = 1200;
 const IMAGE_HEIGHT = 675;
 // 録画の大きさ。?size=<幅>x<高さ> で替えられる (縦の動画など)。舞台の形はその縦横比になる。
@@ -235,6 +236,10 @@ export async function start(config) {
         if (kind === 6) Object.assign(it.vertices.at(-1), {u: value / 10000, v: extra / 10000});
         return;
       }
+      if (kind === 7) {
+        appendRawBytes(it, value, extra);
+        return;
+      }
       it.args ??= [];
       if (kind === 4) {
         const head = it.args[it.args.length - 1];
@@ -245,7 +250,9 @@ export async function start(config) {
       textCell = pixels;
     },
     draw_overlay(host, kind, key, x, y, w, h, rot, color, alpha, alpha2, line, line2, stroke, dash, align, text, name, a, b, c, button, shadow, shadowX, shadowY, flip, clipX, clipY, clipW = -1, clipH) {
-      overlay.push({ kind, key, x, y, w, h, rot, color: color >>> 0, alpha, alpha2, line, line2, stroke: stroke >>> 0, dash, align, text, name, a, b, c, button , shadow: shadow >>> 0, shadowX, shadowY, flip, clipX, clipY, clipW, clipH });
+      const item = { kind, key, x, y, w, h, rot, color: color >>> 0, alpha, alpha2, line, line2, stroke: stroke >>> 0, dash, align, text, name, a, b, c, button , shadow: shadow >>> 0, shadowX, shadowY, flip, clipX, clipY, clipW, clipH };
+      if (kind === TEXT && text === -1 && name === -2) item.rawBytes = [];
+      overlay.push(item);
     },
     play_sound(host, id, gain, pitch) {
       if (snapshotting) return;
@@ -682,8 +689,13 @@ export async function start(config) {
   function buttonAt(x, y) {
     for (let k = overlay.length - 1; k >= 0; k -= 1) {
       const it = overlay[k];
+      if (it.button < 0) continue;
       if (it.clipW >= 0 && (it.clipW === 0 || it.clipH === 0 || x < it.clipX || y < it.clipY || x >= it.clipX + it.clipW || y >= it.clipY + it.clipH)) continue;
-      if (it.kind === RECT && it.button >= 0 && Math.abs(x - it.x) <= it.w / 2 && Math.abs(y - it.y) <= it.h / 2) return it.button;
+      if (it.kind === RECT && Math.abs(x - it.x) <= it.w / 2 && Math.abs(y - it.y) <= it.h / 2) return it.button;
+      if (it.kind === TEXT && it.w > 0 && it.h > 0 && Math.abs(y - it.y) <= it.h / 2) {
+        const left = it.align === 0 ? it.x : it.align === 2 ? it.x - it.w : it.x - it.w / 2;
+        if (x >= left && x <= left + it.w) return it.button;
+      }
     }
     return -1;
   }
