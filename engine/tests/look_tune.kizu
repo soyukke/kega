@@ -1,0 +1,154 @@
+import probe::engine;
+import std;
+import std::array;
+import std::mem;
+
+pub struct ProbeApp {
+    pub frame: engine::Frame,
+}
+
+fn tuned_look() -> engine::Look {
+    var look = engine::default_look();
+    look.fog_density = 0.0125;
+    look.fog_sky = 0.375;
+    look.sky_ambient = 0.625;
+    look.sky_ambient_color = 0xFFC890;
+    look.sky_reflect = 0.25;
+    look.glow_mode = engine::glow_soft_light();
+    look.glow_intensity = 0.875;
+    look.glow_bloom = 0.0625;
+    look.glow_threshold = 1.125;
+    look.glow_scale = 1.5;
+    return look;
+}
+
+fn script_frames() -> i64 {
+    return 4;
+}
+
+fn script(frame: &var engine::Frame, i: i64) -> void {
+    engine::clear_frame(frame);
+    let basis = engine::basis_identity();
+    engine::add_mesh(&var frame.scene, 0, 0.0, 0.0, 0.0, &basis, 1.0, 0xFFFFFF, 0.0);
+    engine::add_mesh(&var frame.scene, 1, 1.0, 0.0, 0.0, &basis, 1.0, 0x336699, 0.0);
+    if i == 1 {
+        engine::set_mesh_specular(&var frame.scene, 0.25);
+    }
+    if i == 2 {
+        engine::set_mesh_specular(&var frame.scene, -1.0);
+    }
+    if i == 3 {
+        engine::set_mesh_specular(&var frame.scene, 1.0);
+    }
+}
+
+fn check_rules() -> bool {
+    var frame = engine::new_frame();
+    script(&var frame, 0);
+    let plain = engine::scene_fingerprint(&frame.scene);
+    var ok = frame.scene.gspecular[0] == 1000 and frame.scene.gspecular[1] == 1000;
+    script(&var frame, 1);
+    ok = ok and frame.scene.gspecular[0] == 1000 and frame.scene.gspecular[1] == 250 and engine::scene_fingerprint(&frame.scene) != plain;
+    script(&var frame, 2);
+    ok = ok and frame.scene.gspecular[1] == 0;
+    script(&var frame, 3);
+    ok = ok and engine::scene_fingerprint(&frame.scene) == plain;
+    engine::clear_frame(&var frame);
+    engine::set_mesh_specular(&var frame.scene, 0.5);
+    let basis = engine::basis_identity();
+    for 0..engine::max_meshes() + 1 |k| {
+        engine::add_mesh(&var frame.scene, 0, cast<f64>(k), 0.0, 0.0, &basis, 1.0, 0xFFFFFF, 0.0);
+    }
+    engine::set_mesh_specular(&var frame.scene, 0.5);
+    ok = ok and frame.scene.meshes_lost == 1 and frame.scene.gspecular[engine::max_meshes() - 1] == 1000;
+    let day = engine::default_look();
+    ok = ok and day.fog_density == 0.0 and day.fog_sky == 0.0 and day.sky_ambient == 1.0 and day.sky_ambient_color == 0xFFFFFF;
+    ok = ok and day.sky_reflect == 1.0 and day.glow_mode == engine::glow_bright();
+    let tuned = tuned_look();
+    let copy = engine::same_look(&tuned);
+    ok = ok and copy.fog_density == tuned.fog_density and copy.fog_sky == tuned.fog_sky and copy.sky_ambient == tuned.sky_ambient;
+    ok = ok and copy.sky_ambient_color == tuned.sky_ambient_color and copy.sky_reflect == tuned.sky_reflect and copy.glow_mode == tuned.glow_mode;
+    ok = ok and copy.glow_intensity == tuned.glow_intensity and copy.glow_bloom == tuned.glow_bloom;
+    return ok and copy.glow_threshold == tuned.glow_threshold and copy.glow_scale == tuned.glow_scale;
+}
+
+fn print_milli(value: f64) -> void {
+    print(cast<i64>(value * 1000000.0));
+}
+
+fn print_look() -> void {
+    let look = tuned_look();
+    print_milli(look.fog_density);
+    print_milli(look.fog_sky);
+    print_milli(look.sky_ambient);
+    print_milli(cast<f64>(look.sky_ambient_color));
+    print_milli(look.sky_reflect);
+    print_milli(cast<f64>(look.glow_mode));
+    print_milli(look.glow_intensity);
+    print_milli(look.glow_bloom);
+    print_milli(look.glow_threshold);
+    print_milli(look.glow_scale);
+}
+
+fn print_script() -> void {
+    var frame = engine::new_frame();
+    for 0..script_frames() |i| {
+        script(&var frame, i);
+        print(engine::frame_fingerprint(&frame));
+        for 0..frame.scene.meshes |k| {
+            print(frame.scene.gspecular[k]);
+        }
+    }
+}
+
+export "browser" fn probe_look() -> void {
+    let look = tuned_look();
+    engine::emit_look(&look);
+}
+
+export "browser" fn probe_new() -> usize {
+    let allocator = mem::page_allocator();
+    var store = array::new<ProbeApp>(allocator);
+    if store.append(allocator, ProbeApp { frame: engine::new_frame() }) {} else |err| {
+        match err {
+            OutOfMemory => print("probe_new: out of memory"),
+        }
+    }
+    var address: usize = 0;
+    if store.len() > 0 {
+        let slots = store.as_mut_slice();
+        // SAFETY: address is only passed back to probe_* exports while leaked store keeps it alive.
+        address = unsafe int_from_ptr<usize>(mut_ptr_of(slots));
+    }
+    mem::leak<array::Array<ProbeApp>>(move store);
+    return address;
+}
+
+export "browser" fn probe_script(address: usize, i: i32) -> i32 {
+    // SAFETY: address came from probe_new.
+    let p = unsafe ptr_from_int<ptr<ProbeApp>>(address);
+    // SAFETY: as above.
+    let app = unsafe &var p.*;
+    script(&var app.frame, cast<i64>(i));
+    return cast<i32>(engine::frame_fingerprint(&app.frame));
+}
+
+export "browser" fn probe_emit(address: usize) -> void {
+    // SAFETY: address came from probe_new.
+    let p = unsafe ptr_from_int<ptr<ProbeApp>>(address);
+    // SAFETY: as above.
+    let app = unsafe &var p.*;
+    engine::emit_frame(&var app.frame);
+}
+
+pub fn main() -> !std::process::ExitStatus {
+    comptime if std::target::is_native() {
+        if !check_rules() {
+            print("look-tune native failed");
+            return std::process::ExitStatus::Failure;
+        }
+        print_look();
+        print_script();
+    }
+    return std::process::ExitStatus::Success;
+}
