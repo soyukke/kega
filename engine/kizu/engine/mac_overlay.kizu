@@ -149,13 +149,14 @@ pub struct Canvas {
     language: i64,
     photos: [8]usize,
     stand_in: usize,
+    pub painted: Painted,
 }
 pub fn new_canvas(o: &Objc) -> Canvas {
     // SAFETY: returns a new color space reference.
     let space = unsafe CGColorSpaceCreateDeviceRGB();
     let font_name = send0(o, cstring(o, c"HiraginoSans-W9"), c"retain");
     let yes = send0(o, send_bool(o, class(c"NSNumber"), c"numberWithBool:", true), c"retain");
-    return Canvas { texture: 0, buffer: 0, context: 0, space: space, width: 0, height: 0, font_name: font_name, base_font: font_name, tool_font: font_name, from_context: yes, images: [512]usize{}, image_names: no_icon_name, image_total: 0, language: first_language(), photos: [8]usize{}, stand_in: 0 };
+    return Canvas { texture: 0, buffer: 0, context: 0, space: space, width: 0, height: 0, font_name: font_name, base_font: font_name, tool_font: font_name, from_context: yes, images: [512]usize{}, image_names: no_icon_name, image_total: 0, language: first_language(), photos: [8]usize{}, stand_in: 0, painted: new_painted() };
 }
 
 fn first_language() -> i64 {
@@ -173,6 +174,7 @@ fn font_named(o: &Objc, font: &GameFont) -> usize {
 }
 
 pub fn canvas_use_font(o: &Objc, canvas: &var Canvas, font: &GameFont) -> void {
+    painted_forget(&var canvas.painted);
     if mem::len(font.file) == 0 {
         return;
     }
@@ -181,6 +183,7 @@ pub fn canvas_use_font(o: &Objc, canvas: &var Canvas, font: &GameFont) -> void {
 }
 
 pub fn canvas_language_font(o: &Objc, canvas: &var Canvas, font: &GameFont) -> void {
+    painted_forget(&var canvas.painted);
     if mem::len(font.file) == 0 {
         canvas.font_name = canvas.base_font;
         return;
@@ -193,6 +196,7 @@ fn no_icon_name(id: i64) -> []u8 {
 }
 
 pub fn canvas_use_images(o: &Objc, canvas: &var Canvas, assets: &Assets) -> void {
+    painted_forget(&var canvas.painted);
     canvas.image_names = assets.images;
     canvas.image_total = math::min<i64>(assets.image_count, max_images());
     let image_name = assets.images;
@@ -229,7 +233,23 @@ pub fn canvas_language(o: &Objc, canvas: &var Canvas, assets: &Assets, language:
     canvas_use_images(o, canvas, assets);
 }
 
+pub fn paint_canvas(o: &Objc, device: usize, canvas: &var Canvas, width: i64, height: i64, overlay: &Overlay, texts: &Words) -> void {
+    if canvas.context != 0 and painted_same(&canvas.painted, overlay, texts, width, height) {
+        return;
+    }
+    painted_start(&var canvas.painted);
+    if canvas.context != 0 and painted_patchable(&canvas.painted, overlay, texts, width, height) and find_patch(o, canvas, overlay, texts) {
+        canvas.painted.whole = false;
+        paint_patch(o, canvas, overlay, texts);
+    } else {
+        clear_canvas(o, device, canvas, width, height);
+        paint_whole(o, canvas, overlay, texts);
+    }
+    painted_keep(&var canvas.painted, overlay, texts, width, height);
+}
+
 pub fn clear_canvas(o: &Objc, device: usize, canvas: &var Canvas, width: i64, height: i64) -> void {
+    painted_forget(&var canvas.painted);
     if canvas.context == 0 or canvas.width != width or canvas.height != height {
         if canvas.context != 0 {
             // SAFETY: the context came from CGBitmapContextCreate.
@@ -308,38 +328,105 @@ pub fn paint_overlay_in(o: &Objc, canvas: &Canvas, overlay: &Overlay, texts: &Wo
 }
 
 fn paint_area(o: &Objc, canvas: &Canvas, overlay: &Overlay, texts: &Words, raw: &ViewerText, w: f64, h: f64) -> void {
+    for 0..overlay.count |i| {
+        paint_item(o, canvas, overlay, i, texts, raw, w, h);
+    }
+}
+
+fn paint_item(o: &Objc, canvas: &Canvas, overlay: &Overlay, i: i64, texts: &Words, raw: &ViewerText, w: f64, h: f64) -> void {
+    if overlay.alpha[i] <= 0 and overlay.alpha2[i] <= 0 {
+        return;
+    }
     let g = canvas.context;
     let s = h / 1000.0;
-    for 0..overlay.count |i| {
-        if overlay.alpha[i] > 0 or overlay.alpha2[i] > 0 {
-            // SAFETY: g is a valid context; every save is restored below.
-            unsafe CGContextSaveGState(g);
-            if overlay.clip_w[i] >= 0 {
-                // SAFETY: g is saved for this item; clipping uses stage coordinates before its transform.
-                unsafe CGContextClipToRect(g, CGRect { x: cast<f64>(overlay.clip_x[i]) * s, y: cast<f64>(overlay.clip_y[i]) * s, width: cast<f64>(overlay.clip_w[i]) * s, height: cast<f64>(overlay.clip_h[i]) * s });
+    // SAFETY: g is a valid context; every save is restored below.
+    unsafe CGContextSaveGState(g);
+    if overlay.clip_w[i] >= 0 {
+        // SAFETY: g is saved for this item; clipping uses stage coordinates before its transform.
+        unsafe CGContextClipToRect(g, CGRect { x: cast<f64>(overlay.clip_x[i]) * s, y: cast<f64>(overlay.clip_y[i]) * s, width: cast<f64>(overlay.clip_w[i]) * s, height: cast<f64>(overlay.clip_h[i]) * s });
+    }
+    let kind = overlay.kind[i];
+    if kind == 1 {
+        draw_rect(canvas, overlay, i, s);
+    } else if kind == 2 {
+        draw_line(g, overlay, i, s);
+    } else if kind == 3 {
+        draw_arrow(g, overlay, i, s);
+    } else if kind == 4 {
+        draw_text(o, canvas, overlay, i, s, texts, raw);
+    } else if kind == 5 {
+        draw_shade(canvas, overlay, i, w, h);
+    } else if kind == 6 or kind == 8 {
+        draw_image(canvas, overlay, i, s);
+    } else if kind == 7 {
+        draw_ring(g, overlay, i, s);
+    } else if kind == 9 {
+        draw_polygon(g, overlay, i, s);
+    }
+    // SAFETY: pairs with the save above.
+    unsafe CGContextRestoreGState(g);
+}
+
+fn item_box(o: &Objc, canvas: &Canvas, it: &Overlay, i: i64, texts: &Words) -> PaintBox {
+    if it.kind[i] == 4 and (it.alpha[i] > 0 or it.alpha2[i] > 0) {
+        return text_box(o, canvas, it, i, cast<f64>(canvas.height) / 1000.0, texts);
+    }
+    return shape_box(it, i, canvas.width, canvas.height);
+}
+
+fn find_patch(o: &Objc, canvas: &var Canvas, overlay: &Overlay, texts: &Words) -> bool {
+    let old_count = painted_count(&canvas.painted);
+    for 0..math::max<i64>(old_count, overlay.count) |i| {
+        if painted_changed(&canvas.painted, overlay, i) {
+            if i < old_count {
+                let old = painted_box(&canvas.painted, i);
+                if !painted_add(&var canvas.painted, &old) {
+                    return false;
+                }
             }
-            let kind = overlay.kind[i];
-            if kind == 1 {
-                draw_rect(canvas, overlay, i, s);
-            } else if kind == 2 {
-                draw_line(g, overlay, i, s);
-            } else if kind == 3 {
-                draw_arrow(g, overlay, i, s);
-            } else if kind == 4 {
-                draw_text(o, canvas, overlay, i, s, texts, raw);
-            } else if kind == 5 {
-                draw_shade(canvas, overlay, i, w, h);
-            } else if kind == 6 or kind == 8 {
-                draw_image(canvas, overlay, i, s);
-            } else if kind == 7 {
-                draw_ring(g, overlay, i, s);
-            } else if kind == 9 {
-                draw_polygon(g, overlay, i, s);
+            if i < overlay.count {
+                let fresh = item_box(o, canvas, overlay, i, texts);
+                painted_set_box(&var canvas.painted, i, &fresh);
+                if !painted_add(&var canvas.painted, &fresh) {
+                    return false;
+                }
             }
-            // SAFETY: pairs with the save above.
-            unsafe CGContextRestoreGState(g);
         }
     }
+    return painted_cover(&var canvas.painted, overlay.count) and painted_small(&canvas.painted, canvas.width, canvas.height);
+}
+
+fn paint_patch(o: &Objc, canvas: &Canvas, overlay: &Overlay, texts: &Words) -> void {
+    let g = canvas.context;
+    let none = new_viewer_text();
+    let w = cast<f64>(canvas.width);
+    let h = cast<f64>(canvas.height);
+    for 0..canvas.painted.patches |k| {
+        let area = painted_patch(&canvas.painted, k);
+        let rect = CGRect { x: cast<f64>(area.x0), y: cast<f64>(area.y0), width: cast<f64>(area.x1 - area.x0), height: cast<f64>(area.y1 - area.y0) };
+        // SAFETY: g is a valid context; the save is restored below.
+        unsafe CGContextSaveGState(g);
+        // SAFETY: as above.
+        unsafe CGContextClipToRect(g, rect);
+        // SAFETY: as above.
+        unsafe CGContextClearRect(g, rect);
+        for 0..overlay.count |i| {
+            let b = painted_box(&canvas.painted, i);
+            if boxes_meet(&b, &area) {
+                paint_item(o, canvas, overlay, i, texts, &none, w, h);
+            }
+        }
+        // SAFETY: pairs with the save above.
+        unsafe CGContextRestoreGState(g);
+    }
+}
+
+fn paint_whole(o: &Objc, canvas: &var Canvas, overlay: &Overlay, texts: &Words) -> void {
+    for 0..overlay.count |i| {
+        let b = item_box(o, canvas, overlay, i, texts);
+        painted_set_box(&var canvas.painted, i, &b);
+    }
+    paint_overlay(o, canvas, overlay, texts);
 }
 
 fn draw_rect(canvas: &Canvas, it: &Overlay, i: i64, s: f64) -> void {
@@ -501,6 +588,7 @@ pub fn canvas_put_photo(o: &Objc, canvas: &var Canvas, slot: i64, texture: usize
     if image == 0 {
         return false;
     }
+    painted_forget(&var canvas.painted);
     if canvas.photos[slot] != 0 {
         // SAFETY: the photo came from CGBitmapContextCreateImage.
         unsafe CGImageRelease(canvas.photos[slot]);
@@ -525,6 +613,7 @@ pub fn canvas_photo_stand_in(canvas: &var Canvas) -> void {
     canvas.stand_in = unsafe CGBitmapContextCreateImage(context);
     // SAFETY: context came from CGBitmapContextCreate.
     unsafe CGContextRelease(context);
+    painted_forget(&var canvas.painted);
 }
 
 fn draw_image(canvas: &Canvas, it: &Overlay, i: i64, s: f64) -> void {
@@ -1000,8 +1089,8 @@ fn wrap_paragraph(o: &Objc, canvas: &Canvas, name: usize, all: []u8, start: i64,
     return n;
 }
 
-fn draw_text(o: &Objc, canvas: &Canvas, it: &Overlay, i: i64, s: f64, texts: &Words, raw: &ViewerText) -> void {
-    let g = canvas.context;
+fn text_layout(o: &Objc, canvas: &Canvas, it: &Overlay, i: i64, s: f64, texts: &Words, raw: &ViewerText) -> TextLayout {
+    var t = TextLayout { buffer: [2048]u8{}, length: 0, name: canvas.font_name, starts: [32]i64{}, ends: [32]i64{}, lines: 1, size: 0.0, at_x: 0.0, at_y: 0.0 };
     var buffer = [2048]u8{};
     var length = 0;
     var name = canvas.font_name;
@@ -1014,7 +1103,7 @@ fn draw_text(o: &Objc, canvas: &Canvas, it: &Overlay, i: i64, s: f64, texts: &Wo
         length = fill_text(it, i, texts, &var buffer);
     }
     if length == 0 {
-        return;
+        return t;
     }
     let all = buffer.as_bytes();
     var starts = [32]i64{};
@@ -1031,7 +1120,7 @@ fn draw_text(o: &Objc, canvas: &Canvas, it: &Overlay, i: i64, s: f64, texts: &Wo
     let cell = it.text_cell;
     var size = text_cell_size(cast<f64>(it.h[i]) * s, cell, false);
     if size <= 0.0 {
-        return;
+        return t;
     }
     if it.dash[i] == 1 and it.w[i] > 0 {
         var wrapped_starts = [32]i64{};
@@ -1059,6 +1148,78 @@ fn draw_text(o: &Objc, canvas: &Canvas, it: &Overlay, i: i64, s: f64, texts: &Wo
         at_x = math::round<f64>(at_x);
         at_y = math::round<f64>(at_y);
     }
+    t.buffer = buffer;
+    t.length = length;
+    t.name = name;
+    t.starts = starts;
+    t.ends = ends;
+    t.lines = lines;
+    t.size = size;
+    t.at_x = at_x;
+    t.at_y = at_y;
+    return t;
+}
+
+struct TextLayout {
+    buffer: [2048]u8,
+    length: i64,
+    name: usize,
+    starts: [32]i64,
+    ends: [32]i64,
+    lines: i64,
+    size: f64,
+    at_x: f64,
+    at_y: f64,
+}
+
+fn text_box(o: &Objc, canvas: &Canvas, it: &Overlay, i: i64, s: f64, texts: &Words) -> PaintBox {
+    let none = new_viewer_text();
+    let t = text_layout(o, canvas, it, i, s, texts, &none);
+    if t.length == 0 {
+        return empty_box();
+    }
+    let all = t.buffer.as_bytes();
+    var widest = 0.0;
+    for 0..t.lines |k| {
+        widest = math::max<f64>(widest, rich_width(o, canvas, t.name, all[t.starts[k]..t.ends[k]], t.size));
+    }
+    var x0 = -widest / 2.0;
+    if it.align[i] == 0 {
+        x0 = 0.0;
+    } else if it.align[i] == 2 {
+        x0 = -widest;
+    }
+    let top = -cast<f64>(t.lines - 1) * t.size * 1.1 / 2.0;
+    let grow = t.size + math::abs<f64>(cast<f64>(it.line[i]) / 10.0 * s);
+    var left = x0 - grow;
+    var right = x0 + widest + grow;
+    var up = top - t.size * 0.5 - grow;
+    var down = top + cast<f64>(t.lines - 1) * t.size * 1.1 + t.size * 0.5 + grow;
+    if it.shadow_x[i] != 0 or it.shadow_y[i] != 0 {
+        let dx = cast<f64>(it.shadow_x[i]) / 10.0 * s;
+        let dy = cast<f64>(it.shadow_y[i]) / 10.0 * s;
+        left = math::min<f64>(left, left + dx);
+        right = math::max<f64>(right, right + dx);
+        up = math::min<f64>(up, up + dy);
+        down = math::max<f64>(down, down + dy);
+    }
+    return turned_box(canvas.width, canvas.height, t.at_x, t.at_y, it.rot[i], left, up, right, down);
+}
+
+fn draw_text(o: &Objc, canvas: &Canvas, it: &Overlay, i: i64, s: f64, texts: &Words, raw: &ViewerText) -> void {
+    let g = canvas.context;
+    let t = text_layout(o, canvas, it, i, s, texts, raw);
+    if t.length == 0 {
+        return;
+    }
+    let all = t.buffer.as_bytes();
+    let name = t.name;
+    let starts = t.starts;
+    let ends = t.ends;
+    let lines = t.lines;
+    let size = t.size;
+    let at_x = t.at_x;
+    let at_y = t.at_y;
     // SAFETY: g is a valid context.
     unsafe CGContextTranslateCTM(g, at_x, at_y);
     if it.rot[i] != 0 {
