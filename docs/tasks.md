@@ -41,3 +41,4 @@ kega で「AI が変更 → 検査 → 見つけたミスをルールにする�
 - [x] K36 Overlay に画像不要の単色塗り＋枠線の任意 2D 多角形 `polygon` (`PolygonPoint`・`polygon_point`・`max_polygon_points`・`set_stroke_alpha`) を Web・Mac・Windows に足す (#87。Roblox は GUI 制約上無視)
 - [x] K37 3D の画面を小さな絵として撮り、overlay の image で描く `note_photo` (`photo`・`photo_image`・`event_photo`・`feature_photo`) を Mac (Metal)・Windows (Direct3D 11)・Web に足す (#88。Roblox は失敗を返す)
 - [x] K38 最大フレームレートをゲームから選ぶ `note_max_fps` (`max_fps`・`feature_max_fps`) を Mac・Windows・Web に足す (#92。Roblox は無し)
+- [x] K39 ほかのエンジンの画面に合わせる 3D の設定: 指数の霞 `fog_density`・空の霞 `fog_sky`・空の光と映り込みを分ける `sky_ambient`・`sky_ambient_color`・`sky_reflect`・表示の色に重ねるにじみ `glow_mode` (`glow_*`)・メッシュの鏡面反射 `set_mesh_specular` を Web・Mac・Windows に足す (#95。Roblox は無し)
