@@ -32,6 +32,7 @@ pub struct Win {
     cursor_made: usize,
     urls: fn(i64) -> []u8,
     url_count: i64,
+    photo_results: PhotoResults,
 }
 
 fn win_hardware() -> u32 {
@@ -72,7 +73,7 @@ pub fn open_win(title: []u8, texts: fn(i64) -> []u8) -> Win {
         }
     }
     let gpu = win_open_gpu(device.value, context.value);
-    return Win { window: window, gpu: gpu, events: new_events(), diag: new_diag(), raw: new_events(), canvas: new_win_canvas(), words: fixed_words(texts), audio: new_win_audio(), swap: swap.value, target: 0, swap_width: 0, swap_height: 0, last: win_now(), pads: new_win_pads(), saves: new_saves(), assets: no_assets(), languages: false, language_told: true, form: 0, mode_told: -1, fullscreen_told: -1, features_told: false, meshes_lost_told: false, quitting: false, size_told: -1, cursor_key: 0, cursor_made: 0, urls: no_urls, url_count: 0 };
+    return Win { window: window, gpu: gpu, events: new_events(), diag: new_diag(), raw: new_events(), canvas: new_win_canvas(), words: fixed_words(texts), audio: new_win_audio(), swap: swap.value, target: 0, swap_width: 0, swap_height: 0, last: win_now(), pads: new_win_pads(), saves: new_saves(), assets: no_assets(), languages: false, language_told: true, form: 0, mode_told: -1, fullscreen_told: -1, features_told: false, meshes_lost_told: false, quitting: false, size_told: -1, cursor_key: 0, cursor_made: 0, urls: no_urls, url_count: 0, photo_results: new_photo_results() };
 }
 
 pub fn win_use_urls(win: &var Win, urls: fn(i64) -> []u8, count: i64) -> void {
@@ -121,6 +122,7 @@ pub fn win_begin(win: &var Win, shown: &Frame) -> i64 {
     }
     win_poll_pads(&var win.pads, &var win.window.raw_pads, &var win.events);
     saves_events(&var win.saves, &var win.events);
+    photo_results_send(&var win.photo_results, &var win.events);
     win_audio_pcm_poll(&var win.audio, &var win.events);
     let size = win_logical_size(&win.window);
     if size != win.size_told {
@@ -279,6 +281,7 @@ pub fn win_draw(win: &var Win, frame: &var Frame) -> void {
     let heard = notes_pending(&frame.notes);
     win_rumble_frame(&var win.pads, &frame.notes, heard, cast<i64>(win_now() * 1000.0));
     if heard {
+        photo_asks_hear(&var win.gpu.photo_asks, &var win.photo_results, &frame.notes, true);
         saves_notes(&var win.saves, &frame.notes);
         for 0..frame.notes.count |k| {
             win_audio_pcm_note(&var win.audio, frame.notes.kind[k], frame.notes.a[k], frame.notes.b[k], frame.notes.c[k]);
@@ -323,18 +326,21 @@ pub fn win_draw(win: &var Win, frame: &var Frame) -> void {
     let w = &win.window;
     let width = cast<i64>(w.width + 0.5);
     let height = cast<i64>(w.height + 0.5);
+    let stage = WinStage { x: w.stage_x, y: w.stage_y, width: w.stage_w, height: w.stage_h };
     if win_hidden(w) or width < 8 or height < 8 {
+        win_take_photos(&var win.gpu, &var win.canvas, &var win.photo_results, width, height, &stage, false);
         win_sleep(16);
         return;
     }
-    let stage = WinStage { x: w.stage_x, y: w.stage_y, width: w.stage_w, height: w.stage_h };
     win_fit_swap(win, width, height);
     if win.target == 0 {
+        win_take_photos(&var win.gpu, &var win.canvas, &var win.photo_results, width, height, &stage, false);
         return;
     }
     win_clear_canvas(&var win.canvas, cast<i64>(stage.width + 0.5), cast<i64>(stage.height + 0.5));
     win_paint_overlay(&var win.canvas, &frame.overlay, &win.words);
     win_draw_scene(&var win.gpu, &frame.scene, &win.canvas, win.target, width, height, &stage);
+    win_take_photos(&var win.gpu, &var win.canvas, &var win.photo_results, width, height, &stage, true);
     win_call2(win.swap, 8, 1, 0);
 }
 
@@ -388,7 +394,7 @@ pub fn win_use_look(win: &var Win, look: &Look) -> void {
 }
 
 pub fn win_features(win: &Win) -> i64 {
-    var features = feature_capture() + feature_quit() + feature_window_size() + feature_window_modes() + feature_pcm_audio();
+    var features = feature_capture() + feature_quit() + feature_window_size() + feature_window_modes() + feature_pcm_audio() + feature_photo();
     if win_pads_can_rumble(&win.pads) {
         features = features + feature_rumble();
     }
@@ -413,6 +419,7 @@ pub struct WinShots {
     language: i64,
     images: fn(i64) -> []u8,
     image_count: i64,
+    photos: bool,
     pub ready: bool,
 }
 
@@ -435,7 +442,7 @@ pub fn win_shots_open(assets: &Assets, look: &Look, width: i64, height: i64) -> 
     var context = WinOut { value: 0 };
     // SAFETY: levels holds 1 level; the outputs receive new objects.
     unsafe D3D11CreateDevice(0, win_warp(), 0, 0, win_address_u32(levels_view), 1, 7, &var device, 0, &var context);
-    var shots = WinShots { gpu: win_open_gpu(device.value, context.value), canvas: new_win_canvas(), texture: 0, target: 0, staging: 0, stream: 0, width: width, height: height, language: 0, images: assets.images, image_count: assets.image_count, ready: false };
+    var shots = WinShots { gpu: win_open_gpu(device.value, context.value), canvas: new_win_canvas(), texture: 0, target: 0, staging: 0, stream: 0, width: width, height: height, language: 0, images: assets.images, image_count: assets.image_count, photos: false, ready: false };
     if shots.gpu.failed or !win_assets_ready(assets) or width <= 0 or height <= 0 {
         return shots;
     }
@@ -446,8 +453,13 @@ pub fn win_shots_open(assets: &Assets, look: &Look, width: i64, height: i64) -> 
     shots.staging = win_texture(shots.gpu.device, width, height, 87, 3, 0, 131072);
     win_canvas_font(&var shots.canvas, &assets.font);
     win_canvas_images(&var shots.canvas, assets);
+    win_canvas_photo_stand_in(&var shots.canvas);
     shots.ready = shots.texture != 0 and shots.target != 0 and shots.staging != 0;
     return shots;
+}
+
+pub fn win_shots_use_photos(shots: &var WinShots) -> void {
+    shots.photos = true;
 }
 
 pub fn win_shots_frame(shots: &var WinShots, frame: &Frame, texts: fn(i64) -> []u8, path: []u8) -> bool {
@@ -471,7 +483,12 @@ pub fn win_shots_frame_words(shots: &var WinShots, frame: &Frame, texts: &Words,
     let stage = WinStage { x: 0.0, y: 0.0, width: cast<f64>(width), height: cast<f64>(height) };
     win_clear_canvas(&var shots.canvas, width, height);
     win_paint_overlay(&var shots.canvas, &frame.overlay, texts);
+    var results = new_photo_results();
+    if shots.photos {
+        photo_asks_hear(&var shots.gpu.photo_asks, &var results, &frame.notes, true);
+    }
     win_draw_scene(&var shots.gpu, &frame.scene, &shots.canvas, shots.target, width, height, &stage);
+    win_take_photos(&var shots.gpu, &var shots.canvas, &var results, width, height, &stage, true);
     win_call2(shots.gpu.context, 47, shots.staging, shots.texture);
     var mapped = [2]usize{};
     let mapped_view = mapped.as_mut_slice();

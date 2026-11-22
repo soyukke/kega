@@ -39,3 +39,4 @@ kega で「AI が変更 → 検査 → 見つけたミスをルールにする�
 - [x] K34 コントローラーの振動 `note_rumble` (`rumble`・`rumble_stop`・`feature_rumble`) を Windows (XInput)・Mac (GameController)・Web (vibrationActuator)・Roblox (HapticService) に足す (#85。実機の振動は K35 で)
 - [ ] K35 振動を実機で確かめる: Windows の XInput のパッド、Mac の GameController (左右の握り)、Web (Chrome・Safari)、Roblox。Windows の Raw Input のパッド (DualSense など) は振動しない
 - [x] K36 Overlay に画像不要の単色塗り＋枠線の任意 2D 多角形 `polygon` (`PolygonPoint`・`polygon_point`・`max_polygon_points`・`set_stroke_alpha`) を Web・Mac・Windows に足す (#87。Roblox は GUI 制約上無視)
+- [x] K37 3D の画面を小さな絵として撮り、overlay の image で描く `note_photo` (`photo`・`photo_image`・`event_photo`・`feature_photo`) を Mac (Metal)・Windows (Direct3D 11)・Web に足す (#88。Roblox は失敗を返す)

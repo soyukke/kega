@@ -33,9 +33,11 @@ local Rumble = require(script.Parent.Rumble)
 
 local MM = Units.MM
 -- engine/kizu/engine の入力と知らせ。
-local EVENT = { key = 1, button = 2, pointerMove = 3, pointerDown = 4, load = 6, pointerUp = 13, aspect = 8, detail = 9, feature = 10, padDown = 16, padUp = 17, padAxis = 18, padConnect = 19, language = 20, pointerKind = 23, saveResult = 29 }
+local EVENT = { key = 1, button = 2, pointerMove = 3, pointerDown = 4, load = 6, pointerUp = 13, aspect = 8, detail = 9, feature = 10, padDown = 16, padUp = 17, padAxis = 18, padConnect = 19, language = 20, pointerKind = 23, saveResult = 29, photo = 31 }
 local NOTE_SAVE = 1001
 local NOTE_LANGUAGE = 1005
+-- 3D の画面の小さな絵 (note_photo)。Roblox は撮れないので、頼まれたら失敗 (1) を返す。
+local NOTE_PHOTO = 1017
 
 -- ゲームパッド (engine/kizu/engine/pads.kizu と同じ規則): ボタンの番号は Web の Gamepad API の standard mapping、
 -- 軸は -1000..1000 (下と右が +。中心の 200 は 0、50 ずつに丸める)。毎フレーム読み、変わった所だけを event にする。
@@ -429,6 +431,8 @@ function Host.run(logic: any, options: { [string]: any })
 					end
 				elseif kind == NOTE_LANGUAGE then
 					useLanguage(item[2])
+				elseif kind == NOTE_PHOTO then
+					send(EVENT.photo, item[2], 1)
 				elseif kind < 1000 and options.onNote then
 					options.onNote(kind, item[2], item[3], item[4], host)
 				end

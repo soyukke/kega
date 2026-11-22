@@ -22,6 +22,7 @@ import { createHostNotes, isStageOverlayTarget, isStageSurface } from "./host-no
 import { EVENT_PCM_STATE, createPcmAudio } from "./pcm-audio.js";
 import { createUrlOpener } from "./url.js";
 import { createRumble } from "./rumble.js";
+import { EVENT_PHOTO, createPhotos } from "./photo.js";
 
 const M = 1 / 1000;
 const ASPECT = 1778; // 舞台は 16:9 (高さ 1000 とした幅)
@@ -152,6 +153,11 @@ export async function start(config) {
   const pcm = createPcmAudio({ preview, getOutput: () => sound.ensureContext() });
   const urlOpener = createUrlOpener({ preview });
   const rumble = createRumble({ preview });
+  // 3D の画面の小さな絵 (note_photo)。3D を描かないゲーム (scene: false) は撮れない。
+  const photos = createPhotos({
+    enabled: config.scene !== false,
+    makeCanvas: (width, height) => Object.assign(document.createElement("canvas"), { width, height }),
+  });
   const hostNotes = createHostNotes({
     onNote: config.onNote,
     preview,
@@ -466,13 +472,13 @@ export async function start(config) {
     }
     return `url(${cursorUrls.get(key)}) ${picture.x * picture.scale} ${picture.y * picture.scale}, ${cursor === 1 ? "pointer" : "default"}`;
   }
-  const overlayStyle = () => ({ font, grid: grid > 0 ? layer.height / grid : 0, textCell, images, imageNames: names.images, lang: LANGUAGE[lang] });
+  const overlayStyle = () => ({ font, grid: grid > 0 ? layer.height / grid : 0, textCell, images, imageNames: names.images, lang: LANGUAGE[lang], photo: photos.picture });
   const app = exports.app_new(0);
   const send = (kind, a = 0, b = 0, c = 0) => exports.app_event(app, kind, a, b, c);
   // 舞台の縦横比 (高さ 1000 とした幅)。舞台の大きさが変わるたびに送る (ゲームの CSS が 16:9 に固定していれば、いつも ASPECT)。
   let aspect = ASPECT;
   send(EVENT.aspect, aspect);
-  send(EVENT.feature, (config.share ? FEATURE.share : 0) | FEATURE.image | FEATURE.capture | (config.meshes ? FEATURE.mesh : 0) | (config.models ? FEATURE.model : 0) | (urlOpener.hasAny() ? FEATURE.openUrl : 0) | hostNotes.featureBit() | pcm.featureBit() | rumble.featureBit());
+  send(EVENT.feature, (config.share ? FEATURE.share : 0) | FEATURE.image | FEATURE.capture | (config.meshes ? FEATURE.mesh : 0) | (config.models ? FEATURE.model : 0) | (urlOpener.hasAny() ? FEATURE.openUrl : 0) | hostNotes.featureBit() | pcm.featureBit() | rumble.featureBit() | photos.featureBit());
 
   // 保存: { 場所: 値 } を 1 つの key に入れる。始めに全部 App に返す。場所は 0..8191、値は |値| < 2^31 (どの host も同じ。kizu の save_ok)。
   const save = createSave(localStorage, `${config.name}.save`);
@@ -573,6 +579,8 @@ export async function start(config) {
     g.clearRect(0, 0, layer.width, layer.height);
     drawOverlay(g, layer.width, layer.height, overlay, table.byId, overlayStyle());
     stage.style.cursor = cursorStyle();
+    // WHY: 撮るのは重ね描きの後。撮った絵は次のフレームから描け、Mac・Windows と同じになる。
+    for (const [slot, result] of photos.take(look.renderer.domElement, notes)) send(EVENT_PHOTO, slot, result);
     return notes;
   }
 
