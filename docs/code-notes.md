@@ -48,7 +48,7 @@ binding 層の物なので、Luau には変換しない。
 ## engine/kizu/engine/emit.kizu
 
 - browser binding の共通部分: 1 フレームの出力 (frame.kizu) を extern の呼び出しで Web の host (engine/web/host.js) に渡す。 ゲームの browser binding は app_emit でこれを呼ぶ。binding 層なので unsafe を使い、Luau には変換しない (Roblox の host は Frame の table をそのまま読む)。
-- `emit_frame`: 描画コマンドとカメラ (draw_* / set_camera)、重ね描き (set_grid / draw_overlay)、音 (play_sound / set_music)、ポインタの形 (set_cursor・set_cursor_picture)、知らせ (give_note) を渡し、送出済み (`frame_delivered`) にする。すでに送出済みのフレームでは効果音・`cut`・知らせを再送しない (BGM の継続状態と描画はそのまま送る)。
+- `emit_frame`: 描画コマンドとカメラ (draw_* / set_camera)、重ね描き (set_grid / draw_overlay)、音 (play_sound / set_music / set_loop)、ポインタの形 (set_cursor・set_cursor_picture)、知らせ (give_note) を渡し、送出済み (`frame_delivered`) にする。すでに送出済みのフレームでは効果音・`cut`・知らせを再送しない (BGM の継続状態と描画はそのまま送る)。
 - ポインタの形 (`Frame.cursor`・`set_cursor_image`): `frame.cursor` は 0 ふつう・1 指。`set_cursor_image(&var frame, 画像の番号, 熱い点 x, y, 倍率)` はゲームの絵 (Assets の images) をカーソルにする (熱い点は絵の画素、倍率 1..8 は近い画素で拡大。`clear_frame` で戻るので毎フレーム出す)。Web は倍にした絵の data URL を CSS の `cursor: url(...) x y` に (絵と倍率ごとに 1 度作る)、Mac は `NSCursor` (`canvas_cursor`。ポインタが舞台の上にある間だけ set する。指も `pointingHandCursor`)、Windows は GDI+ で倍にした絵から `CreateIconIndirect` で作り、ウィンドウの class のカーソルにする (`win_canvas_cursor`。256 画素まで。指は IDC_HAND)。どちらも形が変わった時だけ作り直す。Roblox は画面に重ねる絵を描かないので、まだ。
 - `emit_text`: 文言の表の 1 つ (host が始めに番号の順に全部受け取り、言語ごとの表を作る)。
 - `emit_sound_name`: 音の名前の表の 1 つ (kind 0 は効果音、1 は BGM)。
@@ -134,7 +134,8 @@ BGM (`MacMusic`): `mac_use_music(&var mac, 曲の名前の関数, 数)` で曲�
 
 - `load_sounds`: 音の表 (番号 0..count の名前を names で引く) を読む (`mac_use_assets` から)。
 - initWithContentsOfFile:byReference: (alloc で持つので解放しない)。
-- `play_sounds`: このフレームの効果音を鳴らす。
+- `play_sounds`: このフレームの効果音を鳴らす。先に `play_loops` を呼ぶ。
+- `play_loops`: 繰り返しの効果音 (`loop_set`)。slot ごとに専用の声 (AVAudioPlayerNode → AVAudioUnitVarispeed、8 つ。`open_voices` が作る) を持ち、`sound_loops_step` の結果で始める (`scheduleBuffer:atTime:options:` に `AVAudioPlayerNodeBufferLoops`)・大きさと高さを入れる・止める。engine が止まっていて動かせない時は slot を忘れ、動いたら始め直す。
 - 動的 PCM (`MacPcm`・`mac_audio_set_pcm` ほか): 16 スロット分のステレオ PCM を `AVAudioEngine` 上の専用 `AVAudioPlayerNode` と `AVAudioPCMBuffer` で鳴らす (静的効果音が 0 件でも `ensure_audio_engine` が遅延起動する)。途中位置からのシーク再生は残り区間をスライスバッファに詰めてスケジュールし、ループ時は続けて全体バッファを `AVAudioPlayerNodeBufferLoops` で積むことで切れ目なく回す。同じスロットへ再登録すると古いプレイヤーを止めバッファを解放して差し替え、サンプルレートが変わった時はノードを付け直す。再生位置は `playerTimeForNodeTime:` と単調時計 (`now()`) のフォールバックで求める。
 
 ## engine/kizu/engine/mac_gpu.kizu
@@ -514,6 +515,14 @@ level (1000 で 1) をどんな音にするかはゲームが host に渡す (We
 - `effects_volume`: 効果音全体の大きさ (1 が元のまま)。今の状態として持ち、それからの `play` の gain に掛ける (host は変えない。どの host も同じ数になる)。
 - `music_volume`: BGM だけの大きさ (1 が元のまま)。今の状態として持つので、変えるまで続く。どの host もすぐ効かせる。
 - `cut_music`: BGM をテープが止まるように音程ごと落として止める。
+- `loop_set(sound, slot, id, gain, pitch)`: 繰り返しの効果音 (エンジン音・風の音・回るモーター音など)。slot (0..`max_loops()` - 1 = 7) で効果音の表の id を鳴らし続ける。gain は `play` と同じく `effects_volume` を掛けて持ち、pitch は 0.5..2 に収める。`loop_id`・`loop_gain`・`loop_pitch` は「このフレームに鳴っていてほしい状態」で、`open_sound` が空にする (-1) ので、鳴らし続ける間は毎フレーム (app_frame の描く所で) 呼ぶ。呼ばれなかった slot・gain 0・id が負の slot は止まる。状態なので、同じフレームを何度送っても二重には鳴らない。素材は頭と終わりをつなぐだけ (継ぎ目は素材の側で作る)。Web は emit の `set_loop` を毎フレーム 8 つ送り、audio.js の `loop` が `setTargetAtTime` (時定数 40 ms) で寄せる。Mac・Windows はフレームの Sound を直に読み `sound_loops_step` で寄せ、Roblox は Audio.luau の `loopFrame` が同じ寄せ方をする。どの host も `?record`・`?at`・`?verify`・画像の作成 (`app_snapshot`) の間は鳴らさない (Web の録画の動画にも入らない)。`sound_fingerprint` には鳴っている slot だけを足す (ループを使わないフレームは前と同じ値)。
+- `loop_stop(sound, slot)`: その slot を止める (このフレームの中で `loop_set` を取り消す)。
+
+## engine/kizu/engine/sound_loops.kizu
+
+- `SoundLoops`・`sound_loops_step`: Mac・Windows の host が繰り返しの効果音を滑らかに変える寄せ方 (Roblox の Audio.luau も同じ数で書く)。slot ごとに今鳴らしている id・大きさ・高さを持ち、毎フレーム目標へ差の 0.35 だけ寄せる (60 fps でおよそ 40 ms)。目標が無い・ミュート・別の id の時は、まず大きさを 0 へ寄せ、0.001 を切ったら止める (`loop_step_stop`)。別の id ならその次に 0 から始める (`loop_step_start`)。それ以外は `loop_step_keep` で、host は大きさと高さを入れるだけ。
+- `forget_loop`: host が鳴らせなくなった slot を忘れる (次に目標があれば始め直す)。
+- `sound_loops_busy`: 鳴っている slot か鳴らしたい slot があるか (無ければ Mac は engine を起こしに行かない)。
 
 ## engine/kizu/engine/win_music.kizu
 
@@ -684,7 +693,8 @@ XAudio2 (Windows 10 から入っている xaudio2_9.dll) で鳴らす。Mac (mac
 - `win_open_wav`: RIFF の WAVE から fmt と data を探し、音 id の声を作る。
 - PCM (WAVE_FORMAT_PCM 1) だけ。WAVEFORMATEX の cbSize は PCM では読まれない。
 - CreateSourceVoice 5 (flags 0、最大の速さ 2 倍、callback・送り先・効果は無し)。
-- `win_play_sounds`: このフレームの効果音を鳴らす。
+- `win_play_sounds`: このフレームの効果音を鳴らす。先に `win_play_loops` を呼ぶ。
+- `win_play_loops`: 繰り返しの効果音 (`loop_set`)。slot ごとに source voice を 1 つ持ち (その音の wav の形で作り、別の形の音に替える時は作り直す。`win_loop_voice`)、`sound_loops_step` の結果で、無限に回す buffer (LoopCount = XAUDIO2_LOOP_INFINITE) を入れて始める・大きさと高さを入れる・止める。
 - IXAudio2SourceVoice (IUnknown ではない) の Stop 20、FlushSourceBuffers 22、SubmitSourceBuffer 21、SetVolume 12、 Start 19。XAUDIO2_BUFFER は flags (XAUDIO2_END_OF_STREAM 0x40)、byte の数、番地、残りは 0。
 - 動的 PCM (`WinPcm`・`win_audio_set_pcm` ほか): 16 スロット分のステレオ IEEE float (`WAVE_FORMAT_IEEE_FLOAT = 3`、2ch、32bit) PCM を `VirtualAlloc` に置き、XAudio2 のソースボイスで再生する (`win_ensure_audio_engine` で遅延初期化)。ループ時の途中シークは残り区間と先頭ループ区間を 2 本連続で `SubmitSourceBuffer` して XAudio2 の `LoopBegin >= PlayBegin` 制約を満たし、`GetState` (25、packed(1) の `BuffersQueued` と `SamplesPlayed`) から現在位置を求める。差し替え時は古いボイスを停止・解放し `VirtualFree` で解放する。
 
