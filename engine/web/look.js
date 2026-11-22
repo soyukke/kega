@@ -65,6 +65,7 @@ export function lookOf(v) {
     skyAmbient: (v[50] ?? 1) === 1 && (v[51] ?? 0xffffff) === 0xffffff ? null : new THREE.Color(v[51]).multiplyScalar(v[50]),
     skyReflect: v[52] ?? 1,
     glow: { mode: Math.min(Math.max(v[53] ?? 0, 0), 3), intensity: v[54] ?? 0.8, bloom: v[55] ?? 0, threshold: v[56] ?? 1, scale: Math.max(v[57] ?? 2, 0.0001) },
+    msaa: v[58] ?? 4,
   };
 }
 
@@ -737,6 +738,18 @@ const PUFF_FRAGMENT = /* glsl */ `
   }
 `;
 
+// MSAA の倍率 (1・2・4・8) を、途中の描画先の形式 (光の強さの RGBA16F と奥行き) が持つ倍率まで半分ずつ下げる (1 なら MSAA を使わない 0)。
+// WHY: WebGL は持たない倍率を頼むと上の倍率で作る (SwiftShader は 4 だけを持ち、2 を頼むと 4 になる) ので、Mac・Windows と同じく下へ落とす。
+function msaaSamples(renderer, asked) {
+  const gl = renderer.getContext();
+  const has = (count) =>
+    typeof gl.getInternalformatParameter === "function" &&
+    [gl.RGBA16F, gl.DEPTH_COMPONENT24].every((format) => Array.from(gl.getInternalformatParameter(gl.RENDERBUFFER, format, gl.SAMPLES) ?? []).includes(count));
+  let count = asked;
+  while (count > 1 && !has(count)) count /= 2;
+  return count > 1 ? count : 0;
+}
+
 // values: 光と空 (kizu の Look の数の列。lookOf)。
 export function createLook(canvasHost, materials = {}, values) {
   const spec = lookOf(values);
@@ -806,8 +819,8 @@ export function createLook(canvasHost, materials = {}, values) {
     meshes[kind] = mesh;
   }
 
-  // 縁のギザギザをならす: 途中の描画先を 4 倍の MSAA にする (renderer の antialias は途中の描画先には効かない)。
-  const composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 4 }));
+  // 縁のギザギザをならす: 途中の描画先を Look の msaa 倍の MSAA にする (renderer の antialias は途中の描画先には効かない)。
+  const composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: msaaSamples(renderer, spec.msaa) }));
   composer.addPass(new RenderPass(scene, view));
   if (spec.occlusion) composer.addPass(new OcclusionPass(scene, view, spec.occlusion));
   const soft = spec.glow.mode > 0;
