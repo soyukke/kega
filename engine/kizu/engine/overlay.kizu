@@ -1,4 +1,5 @@
 import std::math;
+import std::mem;
 
 pub fn overlay_rect() -> i64 {
     return 1;
@@ -124,6 +125,10 @@ pub fn overlay_capacity() -> i64 {
     return 4096;
 }
 
+pub fn overlay_raw_capacity() -> i64 {
+    return max_args() * 8;
+}
+
 pub fn set_overlay_limit(o: &var Overlay, limit: i64) -> void {
     o.limit = math::clamp<i64>(limit, 0, overlay_capacity());
 }
@@ -210,6 +215,101 @@ pub fn text(o: &var Overlay, key: i64, x: f64, y: f64, size: f64, text_id: i64, 
         o.text[i] = cast<i32>(text_id);
     }
     return i;
+}
+
+pub fn is_raw_text(o: &Overlay, i: i64) -> bool {
+    return i >= 0 and i < o.count and o.kind[i] == cast<i32>(overlay_text()) and o.text[i] == -1 and o.name[i] == -2;
+}
+
+pub fn raw_text(o: &var Overlay, key: i64, x: f64, y: f64, size: f64, text: []u8, color: i64, alpha: f64) -> i64 {
+    let i = push(o, overlay_text(), key, x, y, 0.0, size, color, alpha);
+    if i < 0 {
+        return -1;
+    }
+    o.name[i] = -2;
+    let total = mem::len(text);
+    let room = (max_args() - o.args_used) * 8;
+    var limit = total;
+    if limit > room {
+        limit = room;
+    }
+    if limit > 2048 {
+        limit = 2048;
+    }
+    if limit < total {
+        while limit > 0 and text[limit] >= 128 and text[limit] < 192 {
+            limit = limit - 1;
+        }
+    }
+    var at = 0;
+    while at < limit {
+        var chunk = limit - at;
+        if chunk > 8 {
+            chunk = 8;
+        }
+        var value = 0;
+        var scale = 1;
+        var low = chunk;
+        if low > 6 {
+            low = 6;
+        }
+        for 0..low |k| {
+            value = value + cast<i64>(text[at + k]) * scale;
+            scale = scale * 256;
+        }
+        var extra = chunk;
+        if chunk >= 7 {
+            extra = extra + cast<i64>(text[at + 6]) * 16;
+        }
+        if chunk >= 8 {
+            extra = extra + cast<i64>(text[at + 7]) * 4096;
+        }
+        arg_push(o, i, arg_kind_raw(), value, cast<i32>(extra), true);
+        at = at + chunk;
+    }
+    return i;
+}
+
+pub fn copy_raw_text(o: &Overlay, i: i64, out: &var [2048]u8) -> i64 {
+    if !is_raw_text(o, i) or o.arg_from[i] < 0 {
+        return 0;
+    }
+    var at = cast<i64>(o.arg_from[i]);
+    let count = cast<i64>(o.arg_count[i]);
+    var n = 0;
+    var k = 0;
+    while k < count and at < o.args_used and n < 2048 {
+        if o.arg_kind[at] == arg_kind_raw() {
+            let extra = cast<i64>(o.arg_extra[at]);
+            var chunk = extra % 16;
+            if chunk > 8 {
+                chunk = 8;
+            }
+            var v = o.arg_value[at];
+            var low = chunk;
+            if low > 6 {
+                low = 6;
+            }
+            for 0..low |j| {
+                if n < 2048 {
+                    out[n] = cast<u8>(v % 256);
+                    n = n + 1;
+                }
+                v = v / 256;
+            }
+            if chunk >= 7 and n < 2048 {
+                out[n] = cast<u8>((extra / 16) % 256);
+                n = n + 1;
+            }
+            if chunk >= 8 and n < 2048 {
+                out[n] = cast<u8>((extra / 4096) % 256);
+                n = n + 1;
+            }
+        }
+        at = at + 1;
+        k = k + 1;
+    }
+    return n;
 }
 
 pub fn image(o: &var Overlay, key: i64, x: f64, y: f64, w: f64, h: f64, image_id: i64, color: i64, alpha: f64) -> i64 {

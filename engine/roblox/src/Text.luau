@@ -279,4 +279,38 @@ function Text.args(o: any, i: number): { any }?
 	return out
 end
 
+-- overlay の i 番目 (1 から) が raw_text なら生 UTF-8 文字列を返す (通常の文言なら nil)。
+function Text.raw(o: any, i: number): string?
+	if o.text[i] ~= -1 or o.name[i] ~= -2 then
+		return nil
+	end
+	local from = o.arg_from and o.arg_from[i]
+	local count = if o.arg_count then o.arg_count[i] or 0 else 0
+	if from == nil or from < 0 or count <= 0 then
+		return ""
+	end
+	local out = {}
+	local at = from + 1
+	for _ = 1, count do
+		if o.arg_kind[at] == 7 then
+			local v = o.arg_value[at]
+			local extra = o.arg_extra[at]
+			local n = math.min(extra % 16, 8)
+			local low = math.min(n, 6)
+			for _ = 1, low do
+				table.insert(out, string.char(v % 256))
+				v = math.floor(v / 256)
+			end
+			if n >= 7 then
+				table.insert(out, string.char(math.floor(extra / 16) % 256))
+			end
+			if n >= 8 then
+				table.insert(out, string.char(math.floor(extra / 4096) % 256))
+			end
+		end
+		at += 1
+	end
+	return table.concat(out)
+end
+
 return Text
