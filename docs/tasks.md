@@ -36,3 +36,5 @@ kega で「AI が変更 → 検査 → 見つけたミスをルールにする�
 - [x] K31 Overlay に任意の動的文字列（生 UTF-8）を描く `raw_text` を追加する (#76)
 - [x] K32 動的 PCM バッファの登録・再生・一時停止・停止・シーク・現在位置通知を追加する (#75)
 - [x] K33 効果音の表の音を繰り返し鳴らし続け、大きさと高さを毎フレーム変える `loop_set` を Web・Mac・Windows・Roblox に足す (#81。Windows は build まで、実機の耳では K14 で)
+- [x] K34 コントローラーの振動 `note_rumble` (`rumble`・`rumble_stop`・`feature_rumble`) を Windows (XInput)・Mac (GameController)・Web (vibrationActuator)・Roblox (HapticService) に足す (#85。実機の振動は K35 で)
+- [ ] K35 振動を実機で確かめる: Windows の XInput のパッド、Mac の GameController (左右の握り)、Web (Chrome・Safari)、Roblox。Windows の Raw Input のパッド (DualSense など) は振動しない

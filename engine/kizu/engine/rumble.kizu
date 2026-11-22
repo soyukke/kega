@@ -1,0 +1,87 @@
+pub struct Rumbles {
+    pub weak: [4]i64,
+    pub strong: [4]i64,
+    pub end: [4]i64,
+    pub playing: [4]bool,
+    pub play_weak: [4]i64,
+    pub play_strong: [4]i64,
+    pub issued: [4]i64,
+    top_up: bool,
+}
+
+pub fn new_rumbles(top_up: bool) -> Rumbles {
+    return Rumbles { weak: [4]i64{}, strong: [4]i64{}, end: [4]i64{}, playing: [4]bool{}, play_weak: [4]i64{}, play_strong: [4]i64{}, issued: [4]i64{}, top_up: top_up };
+}
+
+pub fn rumble_none() -> i64 {
+    return 0;
+}
+
+pub fn rumble_play() -> i64 {
+    return 1;
+}
+
+pub fn rumble_halt() -> i64 {
+    return 2;
+}
+
+pub fn rumble_top_up_ms() -> i64 {
+    return 50;
+}
+
+pub fn rumble_ending_ms() -> i64 {
+    return 20;
+}
+
+pub fn rumbles_set(r: &var Rumbles, slot: i64, packed: i64, ms: i64, now: i64) -> void {
+    if slot < 0 or slot >= pad_slots() {
+        return;
+    }
+    let weak = rumble_weak(packed);
+    let strong = rumble_strong(packed);
+    var length = ms;
+    if length > rumble_max_ms() {
+        length = rumble_max_ms();
+    }
+    r.weak[slot] = weak;
+    r.strong[slot] = strong;
+    if length <= 0 or weak + strong == 0 {
+        r.end[slot] = now;
+    } else {
+        r.end[slot] = now + length;
+    }
+}
+
+pub fn rumbles_hear(r: &var Rumbles, pads: &Pads, notes: &Notes, now: i64) -> void {
+    for 0..notes.count |k| {
+        if notes.kind[k] == note_rumble() {
+            rumbles_set(r, pads_target(pads, notes.a[k]), notes.b[k], notes.c[k], now);
+        }
+    }
+}
+
+pub fn rumbles_step(r: &var Rumbles, slot: i64, now: i64) -> i64 {
+    if r.end[slot] <= now {
+        if r.playing[slot] {
+            r.playing[slot] = false;
+            return rumble_halt();
+        }
+        return rumble_none();
+    }
+    if !r.playing[slot] or r.play_weak[slot] != r.weak[slot] or r.play_strong[slot] != r.strong[slot] {
+        r.playing[slot] = true;
+        r.play_weak[slot] = r.weak[slot];
+        r.play_strong[slot] = r.strong[slot];
+        r.issued[slot] = r.end[slot];
+        return rumble_play();
+    }
+    if r.top_up and r.end[slot] > r.issued[slot] and (r.end[slot] - r.issued[slot] >= rumble_top_up_ms() or r.issued[slot] - now <= rumble_ending_ms()) {
+        r.issued[slot] = r.end[slot];
+        return rumble_play();
+    }
+    return rumble_none();
+}
+
+pub fn rumbles_left_ms(r: &Rumbles, slot: i64, now: i64) -> i64 {
+    return r.end[slot] - now;
+}

@@ -21,6 +21,7 @@ local UserInputService = game:GetService("UserInputService")
 local GuiService = game:GetService("GuiService")
 local StarterGui = game:GetService("StarterGui")
 local Lighting = game:GetService("Lighting")
+local HapticService = game:GetService("HapticService")
 
 local Units = require(script.Parent.Units)
 local Stage = require(script.Parent.Stage)
@@ -28,6 +29,7 @@ local Overlay = require(script.Parent.Overlay)
 local Audio = require(script.Parent.Audio)
 local Text = require(script.Parent.Text)
 local Save = require(script.Parent.Save)
+local Rumble = require(script.Parent.Rumble)
 
 local MM = Units.MM
 -- engine/kizu/engine の入力と知らせ。
@@ -225,7 +227,7 @@ function Host.run(logic: any, options: { [string]: any })
 	host.overlay.lang = Text.number(lang)
 	-- Roblox は細かい飾り (線や小さな粒) を半分にする (GUI と Part の書き換えが重い)。共有と画像はまだ無い。
 	send(EVENT.detail, 1)
-	send(EVENT.feature, if options.onNote then 512 else 0)
+	send(EVENT.feature, (if options.onNote then 512 else 0) + Rumble.FEATURE)
 	for slot, value in saved do
 		send(EVENT.load, slot, value)
 	end
@@ -308,6 +310,9 @@ function Host.run(logic: any, options: { [string]: any })
 	for slot = 1, #PAD_SLOTS do
 		pads[slot] = { connected = false, kind = 0, down = {}, axes = { 0, 0, 0, 0 } }
 	end
+	local rumble = Rumble.new(HapticService, PAD_SLOTS, function(slot: number): boolean
+		return pads[slot + 1] ~= nil and pads[slot + 1].connected
+	end, os.clock)
 	local function pollPads()
 		for slot, gamepad in PAD_SLOTS do
 			local was = pads[slot]
@@ -334,12 +339,16 @@ function Host.run(logic: any, options: { [string]: any })
 			if not was.connected then
 				was.connected = true
 				was.kind = if UserInputService:GetStringForKeyCode(Enum.KeyCode.ButtonA) == "ButtonCross" then 2 else 1
+				rumble.used(index)
 				send(EVENT.padConnect, index, 1, was.kind)
 			end
 			for k, code in PAD_BUTTONS do
 				local down = UserInputService:IsGamepadButtonDown(gamepad, code)
 				if down ~= (was.down[k] == true) then
 					was.down[k] = down
+					if down then
+						rumble.used(index)
+					end
 					send(if down then EVENT.padDown else EVENT.padUp, k - 1, index)
 				end
 			end
@@ -353,6 +362,9 @@ function Host.run(logic: any, options: { [string]: any })
 			for k = 1, 4 do
 				if axes[k] ~= was.axes[k] then
 					was.axes[k] = axes[k]
+					if axes[k] ~= 0 then
+						rumble.used(index)
+					end
 					send(EVENT.padAxis, k - 1, axes[k], index)
 				end
 			end
@@ -424,8 +436,10 @@ function Host.run(logic: any, options: { [string]: any })
 			if changes then
 				Save.putAll(changes, firstSlot, saveCount)
 			end
+			rumble.frame(list)
 		else
 			frame.sent = true
+			rumble.frame(nil)
 		end
 		if options.afterFrame then
 			options.afterFrame(app, host)

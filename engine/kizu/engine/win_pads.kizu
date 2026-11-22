@@ -1,3 +1,5 @@
+import std::math;
+
 pub extern "c" struct WinPadState {
     packet: u32,
     buttons: u16,
@@ -133,7 +135,14 @@ pub fn win_raw_pads_removed(raw: &var WinRawPads, device: usize) -> void {
 pub struct WinPads {
     pads: Pads,
     get: usize,
+    set: usize,
     wait: [4]i64,
+    rumbles: Rumbles,
+}
+
+extern "c" struct WinVibration {
+    left: u16,
+    right: u16,
 }
 
 pub fn new_win_pads() -> WinPads {
@@ -144,11 +153,55 @@ pub fn new_win_pads() -> WinPads {
         dll = unsafe LoadLibraryA(c"xinput9_1_0.dll");
     }
     var get: usize = 0;
+    var set: usize = 0;
     if dll != 0 {
         // SAFETY: a NUL-terminated name; the DLL stays loaded.
         get = unsafe GetProcAddress(dll, c"XInputGetState");
+        // SAFETY: as above.
+        set = unsafe GetProcAddress(dll, c"XInputSetState");
     }
-    return WinPads { pads: new_pads(), get: get, wait: [4]i64{} };
+    return WinPads { pads: new_pads(), get: get, set: set, wait: [4]i64{}, rumbles: new_rumbles(false) };
+}
+
+pub fn win_pads_can_rumble(pads: &WinPads) -> bool {
+    return pads.set != 0;
+}
+
+fn win_motor(level: i64) -> u16 {
+    return cast<u16>(math::max<i64>(0, math::min<i64>(1000, level)) * 65535 / 1000);
+}
+
+fn win_set_motors(pads: &WinPads, slot: i64, weak: i64, strong: i64) -> void {
+    if pads.set == 0 {
+        return;
+    }
+    var vibration = WinVibration { left: win_motor(strong), right: win_motor(weak) };
+    // SAFETY: XInputSetState(DWORD, XINPUT_VIBRATION*) from the DLL loaded above; WinVibration has the XINPUT_VIBRATION layout.
+    let f = unsafe cast<extern "c" fn(u32, &var WinVibration) -> u32>(unsafe ptr_from_int<ptr<const u8>>(pads.set));
+    // SAFETY: as above.
+    unsafe f(cast<u32>(slot), &var vibration);
+}
+
+pub fn win_rumble_frame(pads: &var WinPads, notes: &Notes, heard: bool, now: i64) -> void {
+    if heard {
+        rumbles_hear(&var pads.rumbles, &pads.pads, notes, now);
+    }
+    for 0..pad_slots() |slot| {
+        let act = rumbles_step(&var pads.rumbles, slot, now);
+        if act == rumble_play() {
+            win_set_motors(pads, slot, pads.rumbles.weak[slot], pads.rumbles.strong[slot]);
+        } else if act == rumble_halt() {
+            win_set_motors(pads, slot, 0, 0);
+        }
+    }
+}
+
+pub fn win_rumble_off(pads: &WinPads) -> void {
+    for 0..pad_slots() |slot| {
+        if pads.rumbles.playing[slot] {
+            win_set_motors(pads, slot, 0, 0);
+        }
+    }
 }
 
 pub fn win_pads_ready(pads: &WinPads) -> bool {

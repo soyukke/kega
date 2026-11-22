@@ -96,6 +96,8 @@ Web・Mac・Windows の Overlay では、`set_clip(&var overlay, i, x, y, w, h)`
 
 エンジン音・風の音・回るモーター音のように、状態に合わせて大きさと高さが変わり続ける音は `loop_set(&var frame.sound, slot, id, gain, pitch)` で鳴らす。slot は 0〜7、id は効果音の表 (`sound_name`) の番号、gain と pitch は 1 が元のまま (pitch は 0.5〜2)。毎フレーム app_frame の描く所で呼ぶ。呼ばなかった slot と gain 0 の slot は止まり、`loop_stop(&var frame.sound, slot)` でも止まる。host は前のフレームから大きさと高さを滑らかに寄せ、止める時も消してから止める。`effects_volume` とミュートに従い、`?record`・`?at`・`?verify` と画像の作成の間は鳴らさない。素材は頭と終わりをそのままつないで回すので、継ぎ目は素材の側で作る。Web・Mac・Windows・Roblox で使える。
 
+コントローラーを振動させるには `engine::rumble(&var app.frame.notes, pad, weak, strong, ms)` を出す。pad は `event_pad_connect` の番号か `engine::rumble_last_pad()` (-1。最後に使ったパッド)、weak・strong は弱い (高い音の) モーターと強い (低い音の) モーターの強さ (0..1)、ms は長さ (5000 まで)。止めるのは `engine::rumble_stop(&var app.frame.notes, pad)`。ぶつかった時のように短く揺らすのは 1 回出すだけでよく、走っている間ずっと弱く揺らすような時は 100 ms ほどの長さで毎フレーム出し直す (やめると長さが切れて止まる)。同じフレームに何度出しても最後の値で 1 回だけ送る。host が振動を出せる時は `event_feature` に `feature_rumble()` が入るので、設定に振動のオン・オフを置くゲームは、それを見て項目を出し、オフなら出さない。Windows (XInput)・Mac (GameController)・Web (Gamepad API の `vibrationActuator`。`?record`・`?at`・`?verify` では揺らさない)・Roblox (HapticService) で使える (hello の壁にぶつかった時が見本)。
+
 Web・Mac・Windows の画像の破片は、輪郭に沿って並べた 3〜8 個の `image_vertex(x, y, u, v)` を `image_polygon(&var overlay, key, cx, cy, image_id, color, alpha, vertices.as_slice())` で描く。座標は中心からの舞台単位、UV は画像の左上 (0, 0) から右下 (1, 1)。単純な凹多角形も使える。返る項目番号に `set_turn` と `set_clip` が効く。
 
 Mac・Windows が `event_feature` に `feature_window_modes()` を含めたら、`note_window_mode()` の a で窓 (0)、枠なし窓 (1)、枠なし全画面 (2)、排他全画面 (3) を選べる。排他全画面の b・c は表示モードの幅・高さ（画素）。結果は `event_window_mode()` の a で受け取り、窓の実寸は従来の `event_window_size()` で受け取る。
