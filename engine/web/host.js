@@ -104,6 +104,7 @@ function flatLook() {
     setBursts: drawn,
     setEnv: none,
     setSky: none,
+    setFog: none,
     setPuffs: none,
     follow: none,
     setSize(width, height) {
@@ -133,6 +134,7 @@ export async function start(config) {
   let puffs = [];
   let env = null;
   let sky = null;
+  let fog = null;
   let overlay = [];
   let camera = { eye: [0, 0, 0], target: [0, 0, 0], fov: 1 };
   let grid = 0; // 重ねる 2D のドットの格子 (画面の高さのドットの数。0 なら揃えない)
@@ -219,6 +221,9 @@ export async function start(config) {
     },
     use_sky(host, zr, zg, zb, hr, hg, hb, fogColor, fogNear, fogFar) {
       sky = { zenith: [zr, zg, zb], horizon: [hr, hg, hb], fogColor: fogColor >>> 0, fogNear, fogFar };
+    },
+    use_fog(host, density) {
+      fog = density;
     },
     give_more_font(host, id, language, file, fileLength, family, familyLength) {
       const code = language === 0 ? 0 : CODES[language];
@@ -612,6 +617,7 @@ export async function start(config) {
     puffs = [];
     env = null;
     sky = null;
+    fog = null;
     overlay = [];
     notes = [];
     models.begin();
@@ -623,6 +629,7 @@ export async function start(config) {
     look.setBursts(bursts);
     look.setEnv(env);
     look.setSky(sky);
+    look.setFog(fog);
     look.setPuffs(puffs, camera);
     view.position.set(camera.eye[0] * M, camera.eye[1] * M, camera.eye[2] * M);
     view.lookAt(camera.target[0] * M, camera.target[1] * M, camera.target[2] * M);

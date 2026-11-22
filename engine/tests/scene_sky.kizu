@@ -25,6 +25,9 @@ fn script(frame: &var engine::Frame, i: i64) -> void {
     let horizon = engine::blend3(&day.sky_horizon, &dusk_horizon, t);
     let fog = engine::blend_color(day.fog_color, 0xC07A62, t);
     engine::set_sky(&var frame.scene, &zenith, &horizon, fog, day.fog_near - 100.0 * t, day.fog_far - 300.0 * t);
+    if i >= 4 {
+        engine::set_fog_density(&var frame.scene, 0.004 * cast<f64>(i - 4));
+    }
 }
 
 fn check_rules() -> bool {
@@ -37,11 +40,17 @@ fn check_rules() -> bool {
     ok = ok and frame.scene.sky and engine::scene_fingerprint(&frame.scene) != plain;
     ok = ok and frame.scene.sky_zenith[2] == engine::mm(day.sky_zenith[2]) and frame.scene.fog_color == cast<u32>(day.fog_color);
     ok = ok and frame.scene.fog_near == engine::mm(day.fog_near) and frame.scene.fog_far == engine::mm(day.fog_far);
+    ok = ok and !frame.scene.fog;
+    let sky_only = engine::scene_fingerprint(&frame.scene);
+    engine::set_fog_density(&var frame.scene, 0.0);
+    ok = ok and frame.scene.fog and frame.scene.fog_density == 0 and engine::scene_fingerprint(&frame.scene) != sky_only;
+    ok = ok and engine::fog_micro(0.0125) == 12500 and engine::fog_micro(-1.0) == 0 and engine::fog_micro(5000.0) == 1000000000;
     script(&var frame, 7);
+    ok = ok and frame.scene.fog and frame.scene.fog_density == 12000;
     ok = ok and frame.scene.fog_color == cast<u32>(0xC07A62) and frame.scene.sky_horizon[1] == 500;
     ok = ok and engine::blend_color(0x000000, 0xFF8000, 0.5) == 0x804000;
     script(&var frame, 3);
-    return ok and !frame.scene.sky and engine::scene_fingerprint(&frame.scene) == plain;
+    return ok and !frame.scene.sky and !frame.scene.fog and engine::scene_fingerprint(&frame.scene) == plain;
 }
 
 fn print_script() -> void {
@@ -61,6 +70,12 @@ fn print_script() -> void {
             print(s.fog_color);
             print(s.fog_near);
             print(s.fog_far);
+        } else {
+            print(0);
+        }
+        if s.fog {
+            print(1);
+            print(s.fog_density);
         } else {
             print(0);
         }
