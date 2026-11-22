@@ -1,0 +1,114 @@
+import probe::engine;
+import std;
+import std::array;
+import std::mem;
+
+pub struct ProbeApp {
+    pub frame: engine::Frame,
+}
+
+fn script_frames() -> i64 {
+    return 8;
+}
+
+fn script(frame: &var engine::Frame, i: i64) -> void {
+    engine::clear_frame(frame);
+    engine::add_shape(&var frame.scene, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0x336699, engine::material_plain(), engine::shape_block(), 1.0);
+    if i == 3 or i == 5 {
+        return;
+    }
+    let day = engine::default_look();
+    let dusk_zenith = [3]f64{ 0.17, 0.13, 0.32 };
+    let dusk_horizon = [3]f64{ 1.0, 0.5, 0.28 };
+    let t = cast<f64>(i) / cast<f64>(script_frames() - 1);
+    let zenith = engine::blend3(&day.sky_zenith, &dusk_zenith, t);
+    let horizon = engine::blend3(&day.sky_horizon, &dusk_horizon, t);
+    let fog = engine::blend_color(day.fog_color, 0xC07A62, t);
+    engine::set_sky(&var frame.scene, &zenith, &horizon, fog, day.fog_near - 100.0 * t, day.fog_far - 300.0 * t);
+}
+
+fn check_rules() -> bool {
+    var frame = engine::new_frame();
+    script(&var frame, 3);
+    let plain = engine::scene_fingerprint(&frame.scene);
+    var ok = !frame.scene.sky;
+    script(&var frame, 0);
+    let day = engine::default_look();
+    ok = ok and frame.scene.sky and engine::scene_fingerprint(&frame.scene) != plain;
+    ok = ok and frame.scene.sky_zenith[2] == engine::mm(day.sky_zenith[2]) and frame.scene.fog_color == cast<u32>(day.fog_color);
+    ok = ok and frame.scene.fog_near == engine::mm(day.fog_near) and frame.scene.fog_far == engine::mm(day.fog_far);
+    script(&var frame, 7);
+    ok = ok and frame.scene.fog_color == cast<u32>(0xC07A62) and frame.scene.sky_horizon[1] == 500;
+    ok = ok and engine::blend_color(0x000000, 0xFF8000, 0.5) == 0x804000;
+    script(&var frame, 3);
+    return ok and !frame.scene.sky and engine::scene_fingerprint(&frame.scene) == plain;
+}
+
+fn print_script() -> void {
+    var frame = engine::new_frame();
+    for 0..script_frames() |i| {
+        script(&var frame, i);
+        print(engine::frame_fingerprint(&frame));
+        let s = &frame.scene;
+        if s.sky {
+            print(1);
+            for 0..3 |k| {
+                print(s.sky_zenith[k]);
+            }
+            for 0..3 |k| {
+                print(s.sky_horizon[k]);
+            }
+            print(s.fog_color);
+            print(s.fog_near);
+            print(s.fog_far);
+        } else {
+            print(0);
+        }
+    }
+}
+
+export "browser" fn probe_new() -> usize {
+    let allocator = mem::page_allocator();
+    var store = array::new<ProbeApp>(allocator);
+    if store.append(allocator, ProbeApp { frame: engine::new_frame() }) {} else |err| {
+        match err {
+            OutOfMemory => print("probe_new: out of memory"),
+        }
+    }
+    var address: usize = 0;
+    if store.len() > 0 {
+        let slots = store.as_mut_slice();
+        // SAFETY: address is only passed back to probe_* exports while leaked store keeps it alive.
+        address = unsafe int_from_ptr<usize>(mut_ptr_of(slots));
+    }
+    mem::leak<array::Array<ProbeApp>>(move store);
+    return address;
+}
+
+export "browser" fn probe_script(address: usize, i: i32) -> i32 {
+    // SAFETY: address came from probe_new.
+    let p = unsafe ptr_from_int<ptr<ProbeApp>>(address);
+    // SAFETY: as above.
+    let app = unsafe &var p.*;
+    script(&var app.frame, cast<i64>(i));
+    return cast<i32>(engine::frame_fingerprint(&app.frame));
+}
+
+export "browser" fn probe_emit(address: usize) -> void {
+    // SAFETY: address came from probe_new.
+    let p = unsafe ptr_from_int<ptr<ProbeApp>>(address);
+    // SAFETY: as above.
+    let app = unsafe &var p.*;
+    engine::emit_frame(&var app.frame);
+}
+
+pub fn main() -> !std::process::ExitStatus {
+    comptime if std::target::is_native() {
+        if !check_rules() {
+            print("scene-sky native failed");
+            return std::process::ExitStatus::Failure;
+        }
+        print_script();
+    }
+    return std::process::ExitStatus::Success;
+}

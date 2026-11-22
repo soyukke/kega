@@ -81,6 +81,12 @@ pub struct Scene {
     pub sun_color: u32,
     pub sun_power: i32,
     pub exposure: i32,
+    pub sky: bool,
+    pub sky_zenith: [3]i32,
+    pub sky_horizon: [3]i32,
+    pub fog_color: u32,
+    pub fog_near: i32,
+    pub fog_far: i32,
 }
 
 pub fn material_plain() -> i64 {
@@ -207,6 +213,12 @@ pub fn new_scene() -> Scene {
         sun_color: 0,
         sun_power: 0,
         exposure: 0,
+        sky: false,
+        sky_zenith: [3]i32{},
+        sky_horizon: [3]i32{},
+        fog_color: 0,
+        fog_near: 0,
+        fog_far: 0,
     };
 }
 
@@ -220,6 +232,7 @@ pub fn clear_scene(scene: &var Scene) -> void {
     scene.bursts = 0;
     scene.puffs = 0;
     scene.env = false;
+    scene.sky = false;
 }
 
 pub fn mm(meters: f64) -> i32 {
@@ -509,6 +522,17 @@ pub fn set_env(scene: &var Scene, sky: i64, ground: i64, ambient: f64, sun_color
     scene.exposure = mm(exposure);
 }
 
+pub fn set_sky(scene: &var Scene, zenith: &[3]f64, horizon: &[3]f64, fog_color: i64, fog_near: f64, fog_far: f64) -> void {
+    scene.sky = true;
+    for 0..3 |k| {
+        scene.sky_zenith[k] = mm(zenith[k]);
+        scene.sky_horizon[k] = mm(horizon[k]);
+    }
+    scene.fog_color = cast<u32>(fog_color);
+    scene.fog_near = mm(fog_near);
+    scene.fog_far = mm(fog_far);
+}
+
 fn mix(hash: i64, value: i64) -> i64 {
     return (hash * 31 + value) % 1000000007;
 }
@@ -580,6 +604,15 @@ pub fn scene_fingerprint(scene: &Scene) -> i64 {
     }
     if scene.env {
         hash = mix(hash, cast<i64>(scene.env_ambient) + cast<i64>(scene.sun_power) * 7 + cast<i64>(scene.exposure) * 13);
+    }
+    if scene.sky {
+        for 0..3 |k| {
+            hash = mix(hash, cast<i64>(scene.sky_zenith[k]));
+            hash = mix(hash, cast<i64>(scene.sky_horizon[k]));
+        }
+        hash = mix(hash, cast<i64>(scene.fog_color));
+        hash = mix(hash, cast<i64>(scene.fog_near));
+        hash = mix(hash, cast<i64>(scene.fog_far));
     }
     return hash;
 }
