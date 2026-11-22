@@ -1,0 +1,40 @@
+// set_sky の空と霞が native と wasm で同じ指紋になり、呼んだフレームだけ emit が use_sky を 1 回送るかを確かめる。
+//   node engine/tests/scene_sky_wasm.mjs <dist> <native の出力>
+
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { loadWasm } from "./wasm.mjs";
+
+const [dist, nativeFile] = process.argv.slice(2);
+if (!dist || !nativeFile) {
+  console.error("usage: node engine/tests/scene_sky_wasm.mjs <dist> <native output>");
+  process.exit(2);
+}
+
+const native = readFileSync(nativeFile, "utf8").trim().split("\n").map(Number);
+let skies = [];
+const wasm = await loadWasm(dist, {
+  use_sky: (host, ...values) => skies.push(values.map((v, k) => (k === 6 ? v >>> 0 : v))),
+});
+
+const app = wasm.probe_new();
+let at = 0;
+let frames = 0;
+let called = 0;
+while (at < native.length) {
+  const fingerprint = wasm.probe_script(app, frames);
+  assert.equal(fingerprint, native[at], `frame ${frames}: fingerprint`);
+  skies = [];
+  wasm.probe_emit(app);
+  if (native[at + 1] === 1) {
+    assert.deepEqual(skies, [native.slice(at + 2, at + 11)], `frame ${frames}: use_sky`);
+    at += 11;
+    called += 1;
+  } else {
+    assert.deepEqual(skies, [], `frame ${frames}: no use_sky without set_sky`);
+    at += 2;
+  }
+  frames += 1;
+}
+assert.ok(called > 0 && called < frames, "script mixes frames with and without set_sky");
+console.log(`scene-sky wasm ok (${frames} frames)`);
