@@ -33,7 +33,7 @@ const { webkit, chromium } = require(core);
     `});
   });
   await page.goto(url, { waitUntil: "commit" });
-  await page.waitForFunction(() => document.querySelector("#stage canvas") && window.gameEvents);
+  await page.waitForFunction(() => window.kegaStarted && window.gameEvents, null, { timeout: 90000 });
   const point = await page.evaluate(() => {
     const stage = document.querySelector("#stage");
     Object.assign(stage.style, {position:"fixed", left:"0px", top:"0px"});
