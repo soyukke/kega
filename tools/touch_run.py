@@ -47,7 +47,7 @@ PROBE = """<script>
   let phase = "読み込み";
   setInterval(() => fetch("/touch-run-progress", { method: "POST", body: JSON.stringify({ phase, frames: seen.frames, errors: seen.errors.length }) }).catch(() => {}), 2000);
   async function run() {
-    while (!document.querySelector("#stage") || seen.frames < 5) await wait(100);
+    while (!window.kegaStarted || seen.frames < 5) await wait(100);
     const { checkTextInput } = await import("/_kega_tests/web_text_input.mjs");
     checkTextInput();
     phase = "指でなぞる";
