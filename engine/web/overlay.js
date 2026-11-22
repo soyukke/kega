@@ -124,7 +124,7 @@ export function fillText(byId, item, lang = 1) {
   });
 }
 
-// items を g (width x height の canvas) に出した順に描く。style.font は書体 ({ family, weight })。
+// items を g (width x height の canvas) に出した順に描く。style.font は書体 ({ family, weight })、style.fonts は set_font の番号ごとの書体 (無い番号は style.font)。
 // style.grid (1 ドットの canvas の画素。kizu の overlay.grid から) が 0 より大きければ、回していない四角の縁と文字の位置を
 // そのドットの格子の画素に合わせる (Roblox の Overlay.luau と同じ)。
 export function drawOverlay(g, width, height, items, byId, style = {}) {
@@ -142,7 +142,7 @@ export function drawOverlay(g, width, height, items, byId, style = {}) {
     if (it.kind === RECT) rect(g, it, s, grid);
     else if (it.kind === LINE) line(g, it, s);
     else if (it.kind === ARROW) arrow(g, it, s);
-    else if (it.kind === TEXT) text(g, it, s, byId, font, grid, style.textCell ?? 0, style.lang ?? 1, style.images ?? [], style.imageNames ?? []);
+    else if (it.kind === TEXT) text(g, it, s, byId, (it.font && style.fonts?.[it.font]) || font, grid, style.textCell ?? 0, style.lang ?? 1, style.images ?? [], style.imageNames ?? []);
     else if (it.kind === SHADE) shade(g, it, width, height);
     else if (it.kind === IMAGE || it.kind === IMAGE_POLYGON) image(g, it, s, style.images ?? [], style.photo);
     else if (it.kind === RING) ring(g, it, s);

@@ -25,6 +25,7 @@ pub struct Mac {
     assets: Assets,
     languages: bool,
     language_told: bool,
+    widths_told: bool,
     mode_told: i64,
     pending_mode: i64,
     pending_width: i64,
@@ -61,7 +62,7 @@ fn open_mac_with(title: []u8, texts: fn(i64) -> []u8, studio: bool) -> Mac {
     send1(&o, layer, c"setPixelFormat:", 80);
     send1(&o, window.view, c"setLayer:", layer);
     let canvas = new_canvas(&o);
-    return Mac { o: o, window: window, gpu: gpu, events: new_events(), diag: new_diag(), raw: new_events(), canvas: canvas, words: fixed_words(texts), audio: new_mac_audio(), layer: layer, last: now(), pool: 0, pads: new_mac_pads(), saves: new_saves(), assets: no_assets(), languages: false, language_told: true, mode_told: -1, pending_mode: -1, pending_width: 0, pending_height: 0, fullscreen_told: -1, fullscreen_asked: -1, fullscreen_wait: 0, features_told: false, meshes_lost_told: false, quitting: false, size_told: -1, cursor_key: 0, cursor_made: 0, urls: no_urls, url_count: 0, photo_results: new_photo_results(), pace: new_frame_pace() };
+    return Mac { o: o, window: window, gpu: gpu, events: new_events(), diag: new_diag(), raw: new_events(), canvas: canvas, words: fixed_words(texts), audio: new_mac_audio(), layer: layer, last: now(), pool: 0, pads: new_mac_pads(), saves: new_saves(), assets: no_assets(), languages: false, language_told: true, widths_told: false, mode_told: -1, pending_mode: -1, pending_width: 0, pending_height: 0, fullscreen_told: -1, fullscreen_asked: -1, fullscreen_wait: 0, features_told: false, meshes_lost_told: false, quitting: false, size_told: -1, cursor_key: 0, cursor_made: 0, urls: no_urls, url_count: 0, photo_results: new_photo_results(), pace: new_frame_pace() };
 }
 
 pub fn mac_use_urls(mac: &var Mac, urls: fn(i64) -> []u8, count: i64) -> void {
@@ -164,7 +165,9 @@ fn mac_language(mac: &var Mac, language: i64) -> void {
     canvas_language(&mac.o, &var mac.canvas, &mac.assets, chosen);
     let font = words_font(&mac.words);
     canvas_language_font(&mac.o, &var mac.canvas, &font);
+    canvas_more_fonts(&mac.o, &var mac.canvas, mac.assets.fonts, mac.assets.font_count, chosen);
     mac.language_told = false;
+    mac.widths_told = false;
 }
 
 fn mac_fullscreen(mac: &var Mac, on: bool) -> void {
@@ -333,6 +336,10 @@ fn begin_with(mac: &var Mac, shown: &Frame, top: &Overlay, with_top: bool) -> i6
     if !mac.language_told {
         mac.language_told = true;
         push_event(&var mac.events, event_language(), mac.canvas.language, 0, 0);
+    }
+    if !mac.widths_told {
+        mac.widths_told = true;
+        measure_words(&mac.words, &mac.assets, &var mac.events);
     }
     let t = now();
     var micros = cast<i64>((t - mac.last) * 1000000.0);
@@ -559,6 +566,8 @@ pub struct MacShots {
     language: i64,
     images: fn(i64) -> []u8,
     image_count: i64,
+    fonts: fn(i64, i64) -> GameFont,
+    font_count: i64,
     photos: bool,
     pub ready: bool,
 }
@@ -567,7 +576,7 @@ pub fn mac_shots_open(assets: &Assets, look: &Look, width: i64, height: i64) -> 
     let pool = pool_push();
     let o = objc();
     var gpu = open_gpu(&o, 80);
-    var shots = MacShots { o: o, gpu: gpu, canvas: new_canvas(&o), target: 0, bytes: 0, data: 0, stream: 0, width: width, height: height, pool: pool, language: 0, images: assets.images, image_count: assets.image_count, photos: false, ready: false };
+    var shots = MacShots { o: o, gpu: gpu, canvas: new_canvas(&o), target: 0, bytes: 0, data: 0, stream: 0, width: width, height: height, pool: pool, language: 0, images: assets.images, image_count: assets.image_count, fonts: assets.fonts, font_count: assets.font_count, photos: false, ready: false };
     if gpu.failed or !mac_assets_ready(assets) or width <= 0 or height <= 0 {
         return shots;
     }
@@ -581,6 +590,8 @@ pub fn mac_shots_open(assets: &Assets, look: &Look, width: i64, height: i64) -> 
     send1(&o, desc, c"setStorageMode:", 0);
     shots.target = send1(&o, shots.gpu.device, c"newTextureWithDescriptor:", desc);
     canvas_use_font(&o, &var shots.canvas, &assets.font);
+    let language = shots.canvas.language;
+    canvas_more_fonts(&o, &var shots.canvas, assets.fonts, assets.font_count, language);
     canvas_use_images(&o, &var shots.canvas, assets);
     canvas_photo_stand_in(&var shots.canvas);
     shots.bytes = send2(&o, send0(&o, class(c"NSMutableData"), c"alloc"), c"initWithLength:", cast<usize>(width * height * 4), 0);
@@ -610,6 +621,7 @@ pub fn mac_shots_frame_words(shots: &var MacShots, frame: &Frame, words: &Words,
         let images = shots_assets(shots.images, shots.image_count);
         canvas_language(&shots.o, &var shots.canvas, &images, words.language);
         canvas_language_font(&shots.o, &var shots.canvas, &font);
+        canvas_more_fonts(&shots.o, &var shots.canvas, shots.fonts, shots.font_count, words.language);
     }
     return shots_paint(shots, frame, words, &frame.overlay, &none, false, path);
 }
@@ -707,6 +719,7 @@ fn shot_with(frame: &Frame, texts: &Words, assets: &Assets, top: &Overlay, raw: 
         let images = shots_assets(shots.images, shots.image_count);
         canvas_language(&shots.o, &var shots.canvas, &images, texts.language);
         canvas_language_font(&shots.o, &var shots.canvas, &font);
+        canvas_more_fonts(&shots.o, &var shots.canvas, shots.fonts, shots.font_count, texts.language);
     }
     let done = shots_paint(&var shots, frame, texts, top, raw, studio, path);
     let closed = mac_shots_close(&var shots);

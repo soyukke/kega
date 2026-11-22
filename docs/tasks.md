@@ -42,3 +42,5 @@ kega で「AI が変更 → 検査 → 見つけたミスをルールにする�
 - [x] K37 3D の画面を小さな絵として撮り、overlay の image で描く `note_photo` (`photo`・`photo_image`・`event_photo`・`feature_photo`) を Mac (Metal)・Windows (Direct3D 11)・Web に足す (#88。Roblox は失敗を返す)
 - [x] K38 最大フレームレートをゲームから選ぶ `note_max_fps` (`max_fps`・`feature_max_fps`) を Mac・Windows・Web に足す (#92。Roblox は無し)
 - [x] K39 ほかのエンジンの画面に合わせる 3D の設定: 指数の霞 `fog_density`・空の霞 `fog_sky`・空の光と映り込みを分ける `sky_ambient`・`sky_ambient_color`・`sky_reflect`・表示の色に重ねるにじみ `glow_mode` (`glow_*`)・メッシュの鏡面反射 `set_mesh_specular` を Web・Mac・Windows に足す (#95。Roblox は無し)
+- [x] K40 overlay で書体を 2 つ以上使い分け、字の幅を測る (#97)
+- [ ] K41 Roblox で `set_font` の番号ごとの書体を選ぶ (今は 1 つの書体で描き、幅は見積もり)

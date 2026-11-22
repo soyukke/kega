@@ -1,0 +1,151 @@
+import std;
+import std::math;
+import std::mem;
+
+fn measure_text_count(words: &Words) -> i64 {
+    if words.texts.count > 0 {
+        return math::min<i64>(words.texts.count, max_measured_texts());
+    }
+    return max_measured_texts();
+}
+
+fn icon_ratio_file(name: []u8) -> i64 {
+    var ratio = 1000;
+    comptime if std::target::is_windows() {
+        let loaded = win_asset("images", name, "");
+        if loaded.data != 0 and loaded.size >= 24 {
+            // SAFETY: loaded holds size bytes until win_free.
+            let head = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const u8>>(loaded.data), 24);
+            ratio = png_ratio(head);
+        }
+        win_free(&loaded);
+    } else {
+        let pool = pool_push();
+        let o = objc();
+        let handle = send1(&o, class(c"NSFileHandle"), c"fileHandleForReadingAtPath:", asset_file(&o, c"images", name));
+        if handle != 0 {
+            let data = send1(&o, handle, c"readDataOfLength:", 24);
+            send0(&o, handle, c"closeFile");
+            if data != 0 and send0(&o, data, c"length") >= 24 {
+                // SAFETY: data holds at least 24 bytes until the pool is popped.
+                let head = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const u8>>(send0(&o, data, c"bytes")), 24);
+                ratio = png_ratio(head);
+            }
+        }
+        pool_pop(pool);
+    }
+    return ratio;
+}
+
+fn fill_icon_ratios(icons: &var IconRatios, template: []u8, length: i64) -> void {
+    let line = template[0..length];
+    var k = 0;
+    while k < length {
+        let close = icon_end(line, k);
+        if close >= 0 {
+            let id = icon_named(icons.names, icons.count, line[k + 6..close]);
+            if id >= 0 and id < icons.count and id < 512 and icons.ratio[id] == 0 {
+                let names = icons.names;
+                icons.ratio[id] = icon_ratio_file(names(id));
+            }
+            k = close + 1;
+        } else {
+            k = k + 1;
+        }
+    }
+}
+
+fn measure_with(words: &Words, metrics: &FontMetrics, icons: &var IconRatios, font: i64, count: i64, out: &var Events) -> void {
+    for 32..128 |code| {
+        push_event(out, event_text_width(), font, -code, char_width(metrics, code));
+    }
+    var buffer = [2048]u8{};
+    for 0..count |id| {
+        let length = words_get(words, id, &var buffer);
+        if length == 0 {
+            continue;
+        }
+        let template = buffer.as_bytes();
+        fill_icon_ratios(icons, template, length);
+        push_event(out, event_text_width(), font, id, template_width(metrics, icons, template, length));
+    }
+}
+
+fn measure_font(words: &Words, font: &GameFont, icons: &var IconRatios, id: i64, count: i64, out: &var Events) -> void {
+    if mem::len(font.file) == 0 {
+        let none = no_metrics();
+        measure_with(words, &none, icons, id, count, out);
+        return;
+    }
+    comptime if std::target::is_windows() {
+        let loaded = win_asset("fonts", font.file, "");
+        if loaded.data != 0 {
+            // SAFETY: loaded holds size bytes until win_free.
+            let bytes = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const u8>>(loaded.data), loaded.size);
+            let metrics = read_metrics(bytes);
+            measure_with(words, &metrics, icons, id, count, out);
+        } else {
+            let none = no_metrics();
+            measure_with(words, &none, icons, id, count, out);
+        }
+        win_free(&loaded);
+    } else {
+        let pool = pool_push();
+        let o = objc();
+        let data = send1(&o, class(c"NSData"), c"dataWithContentsOfFile:", asset_file(&o, c"fonts", font.file));
+        if data != 0 {
+            // SAFETY: data holds length bytes until the pool is popped.
+            let bytes = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const u8>>(send0(&o, data, c"bytes")), cast<i64>(send0(&o, data, c"length")));
+            let metrics = read_metrics(bytes);
+            measure_with(words, &metrics, icons, id, count, out);
+        } else {
+            let none = no_metrics();
+            measure_with(words, &none, icons, id, count, out);
+        }
+        pool_pop(pool);
+    }
+}
+
+pub fn measure_words(words: &Words, assets: &Assets, out: &var Events) -> void {
+    push_event(out, event_text_shape(), -1, words.language, 0);
+    let count = measure_text_count(words);
+    var icons = no_icon_ratios();
+    icons.names = assets.images;
+    icons.count = math::min<i64>(assets.image_count, 512);
+    var own_font = false;
+    if !words.one {
+        let own = words_font(words);
+        if mem::len(own.file) > 0 {
+            own_font = true;
+            measure_font(words, &own, &var icons, 0, count, out);
+        }
+    }
+    if !own_font {
+        measure_font(words, &assets.font, &var icons, 0, count, out);
+    }
+    for 1..asset_font_count(assets) |id| {
+        let font = asset_font(assets, id, words.language);
+        measure_font(words, &font, &var icons, id, count, out);
+    }
+    var buffer = [2048]u8{};
+    var codes = [4]i64{};
+    for 0..count |id| {
+        let length = words_get(words, id, &var buffer);
+        if length == 0 {
+            continue;
+        }
+        let template = buffer.as_bytes();
+        let found = template_shape(template, length, &var codes);
+        if found > 0 {
+            push_event(out, event_text_shape(), id, shape_pack(&codes, found, 0), shape_pack(&codes, found, 1));
+        }
+    }
+}
+
+pub fn measure_widths(widths: &var TextWidths, words: &Words, assets: &Assets) -> void {
+    var events = new_events();
+    measure_words(words, assets, &var events);
+    for 0..events.count |k| {
+        measure_event(widths, events.kind[k], events.a[k], events.b[k], events.c[k]);
+    }
+}

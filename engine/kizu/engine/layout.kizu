@@ -31,7 +31,7 @@ fn layout_glyph(lead: u8) -> f64 {
     return 0.0;
 }
 
-fn layout_box(o: &Overlay, i: i64, texts: &Words) -> LayoutBox {
+fn layout_box(o: &Overlay, i: i64, texts: &Words, widths: &TextWidths) -> LayoutBox {
     let x = cast<f64>(o.x[i]);
     let y = cast<f64>(o.y[i]);
     if cast<i64>(o.kind[i]) == overlay_image() {
@@ -57,6 +57,9 @@ fn layout_box(o: &Overlay, i: i64, texts: &Words) -> LayoutBox {
     widest = math::max<f64>(widest, line);
     var size = cast<f64>(o.h[i]);
     var width = widest * size;
+    if text_measured(widths) {
+        width = measure_text(widths, o, i);
+    }
     let room = cast<f64>(o.w[i]);
     if room > 0.0 and width > room {
         size = size * room / width;
@@ -115,12 +118,17 @@ pub fn layout_report(o: &Overlay, aspect: f64, texts: fn(i64) -> []u8) -> i64 {
 }
 
 pub fn layout_report_words(o: &Overlay, aspect: f64, texts: &Words) -> i64 {
+    let none = new_text_widths();
+    return layout_report_widths(o, &none, aspect, texts);
+}
+
+pub fn layout_report_widths(o: &Overlay, widths: &TextWidths, aspect: f64, texts: &Words) -> i64 {
     var found = 0;
     for 0..o.count |i| {
         if !layout_kind(o, i) {
             continue;
         }
-        let a = layout_box(o, i, texts);
+        let a = layout_box(o, i, texts, widths);
         if !a.shown {
             continue;
         }
@@ -138,7 +146,7 @@ pub fn layout_report_words(o: &Overlay, aspect: f64, texts: &Words) -> i64 {
             if o.kind[i] == o.kind[j] and cast<i64>(o.kind[i]) == overlay_image() {
                 continue;
             }
-            let b = layout_box(o, j, texts);
+            let b = layout_box(o, j, texts, widths);
             if !b.shown {
                 continue;
             }

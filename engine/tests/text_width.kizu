@@ -1,0 +1,252 @@
+import probe::engine;
+import std;
+import std::mem;
+
+fn put_line(head: []u8, a: i64, b: i64, c: i64) -> void {
+    let allocator = mem::page_allocator();
+    var line = std::string::new(allocator);
+    defer line.deinit(allocator);
+    line.append_bytes(allocator, head) catch return;
+    line.append_bytes(allocator, " ") catch return;
+    std::fmt::append_i64(allocator, &var line, a) catch return;
+    line.append_bytes(allocator, " ") catch return;
+    std::fmt::append_i64(allocator, &var line, b) catch return;
+    line.append_bytes(allocator, " ") catch return;
+    std::fmt::append_i64(allocator, &var line, c) catch return;
+    let bytes = line.as_bytes();
+    print(bytes);
+}
+
+fn icon_name(id: i64) -> []u8 {
+    if id == 0 {
+        return "star.png";
+    }
+    if id == 1 {
+        return "wide.png";
+    }
+    return "";
+}
+
+fn report(metrics: &engine::FontMetrics, templates: []u8) -> void {
+    var icons = engine::no_icon_ratios();
+    icons.names = icon_name;
+    icons.count = 2;
+    icons.ratio[0] = 1000;
+    icons.ratio[1] = 2500;
+    for 32..128 |code| {
+        put_line("char", code, engine::char_width(metrics, code), 0);
+    }
+    var start = 0;
+    var id = 0;
+    let n = mem::len(templates);
+    for 0..n + 1 |k| {
+        if k == n or templates[k] == 0 {
+            if k > start {
+                let template = templates[start..k];
+                put_line("text", id, engine::template_width(metrics, &icons, template, k - start), 0);
+                var codes = [4]i64{};
+                let found = engine::template_shape(template, k - start, &var codes);
+                if found > 0 {
+                    put_line("shape", id, engine::shape_pack(&codes, found, 0), engine::shape_pack(&codes, found, 1));
+                }
+            }
+            start = k + 1;
+            id = id + 1;
+        }
+    }
+}
+
+fn glyph_sum(bytes: []u8, n: i64) -> i64 {
+    var total = 0;
+    for 0..n |k| {
+        total = total + 500 + cast<i64>(bytes[k]);
+    }
+    return total;
+}
+
+fn check_format(language: i64, value: i64, decimals: i64, spec_text: []u8, big: bool) -> bool {
+    var o = engine::new_overlay();
+    var w = engine::new_text_widths();
+    engine::measure_event(&var w, engine::event_text_shape(), -1, language, 0);
+    for 32..128 |code| {
+        engine::measure_event(&var w, engine::event_text_width(), 0, -code, 500 + code);
+    }
+    let spec = engine::parse_spec(spec_text);
+    var codes = [4]i64{};
+    codes[0] = engine::shape_code(0, &spec);
+    engine::measure_event(&var w, engine::event_text_shape(), 0, engine::shape_pack(&codes, 1, 0), 0);
+    let t = engine::text(&var o, 1, 0.0, 0.0, 1000.0, 0, 0, 1.0);
+    if big {
+        engine::arg_digits(&var o, t, value < 0);
+        engine::arg_chunk(&var o, t, 12);
+        engine::arg_chunk(&var o, t, 345678);
+        engine::arg_chunk(&var o, t, 901234);
+    } else {
+        engine::arg_fixed(&var o, t, value, decimals);
+    }
+    var out = [2048]u8{};
+    let at = engine::arg_slot(&o, t, 0);
+    let n = engine::format_arg(&o, at, &spec, language, &var out, 0);
+    let bytes = out.as_bytes();
+    let want = cast<f64>(glyph_sum(bytes, n));
+    if engine::measure_text(&w, &o, t) != want {
+        put_line("format", language, value, cast<i64>(engine::measure_text(&w, &o, t)) - cast<i64>(want));
+        return false;
+    }
+    return true;
+}
+
+fn check_formats() -> bool {
+    var ok = true;
+    for 1..17 |language| {
+        ok = check_format(language, 1234567, 0, ",", false) and ok;
+        ok = check_format(language, -98765, 2, ",", false) and ok;
+        ok = check_format(language, 42, 0, "05", false) and ok;
+        ok = check_format(language, 9996000, 0, "e3", false) and ok;
+        ok = check_format(language, 123456789, 1, "e2", false) and ok;
+        ok = check_format(language, 7, 0, "e", false) and ok;
+        ok = check_format(language, 0, 3, "", false) and ok;
+        ok = check_format(language, 1, 0, ",", true) and ok;
+        ok = check_format(language, -1, 0, "e4", true) and ok;
+    }
+    return ok;
+}
+
+fn check_items() -> bool {
+    if !check_formats() {
+        return false;
+    }
+    var o = engine::new_overlay();
+    var w = engine::new_text_widths();
+    engine::measure_event(&var w, engine::event_text_shape(), -1, 2, 0);
+    for 32..128 |code| {
+        engine::measure_event(&var w, engine::event_text_width(), 0, -code, 500 + code);
+    }
+    engine::measure_event(&var w, engine::event_text_width(), 0, 0, 3000);
+    engine::measure_event(&var w, engine::event_text_width(), 0, 1, 1200);
+    engine::measure_event(&var w, engine::event_text_shape(), 0, 1 + 8 + 16384 * 2, 0);
+    engine::measure_event(&var w, engine::event_text_shape(), 1, 0, 0);
+    let plain = engine::text(&var o, 1, 0.0, 0.0, 50.0, 1, 0, 1.0);
+    if engine::measure_text(&w, &o, plain) != 60.0 or engine::text_width(&w, 1, 50.0, 0) != 60.0 {
+        return false;
+    }
+    let filled = engine::text(&var o, 2, 0.0, 0.0, 100.0, 0, 0, 1.0);
+    engine::arg_number(&var o, filled, 12345);
+    engine::arg_text(&var o, filled, 1);
+    engine::arg_text(&var o, filled, 9);
+    let digits = (500 + 49) + (500 + 50) + (500 + 44) + (500 + 51) + (500 + 52) + (500 + 53);
+    let want = cast<f64>(3000 + digits + 1200) * 100.0 / 1000.0;
+    if engine::measure_text(&w, &o, filled) != want {
+        return false;
+    }
+    engine::set_font(&var o, filled, 2);
+    if engine::measure_text(&w, &o, filled) != want {
+        return false;
+    }
+    engine::measure_event(&var w, engine::event_text_width(), 2, -32, 10);
+    engine::measure_event(&var w, engine::event_text_width(), 2, 0, 100);
+    for 33..128 |code| {
+        engine::measure_event(&var w, engine::event_text_width(), 2, -code, 10);
+    }
+    if engine::measure_text(&w, &o, filled) != cast<f64>(100 + 60) * 100.0 / 1000.0 {
+        return false;
+    }
+    let raw = engine::raw_text(&var o, 3, 0.0, 0.0, 10.0, "AB あ", 0, 1.0);
+    if engine::measure_text(&w, &o, raw) != cast<f64>(565 + 566 + 532 + 1000) / 100.0 {
+        return false;
+    }
+    if engine::fit_size(200.0, 40.0, 100.0) != 20.0 or engine::fit_size(50.0, 40.0, 100.0) != 40.0 {
+        return false;
+    }
+    let before = engine::overlay_fingerprint(&o);
+    engine::measure_event(&var w, engine::event_text_shape(), -1, 1, 0);
+    if before != engine::overlay_fingerprint(&o) or engine::measure_text(&w, &o, plain) != 0.0 {
+        return false;
+    }
+    return true;
+}
+
+pub fn measure_probe() -> i64 {
+    var o = engine::new_overlay();
+    var w = engine::new_text_widths();
+    engine::measure_event(&var w, engine::event_text_shape(), -1, 6, 0);
+    for 32..128 |code| {
+        engine::measure_event(&var w, engine::event_text_width(), 0, -code, 400 + code * 3);
+        engine::measure_event(&var w, engine::event_text_width(), 1, -code, 300 + code * 5);
+    }
+    engine::measure_event(&var w, engine::event_text_width(), 0, 0, 2345);
+    engine::measure_event(&var w, engine::event_text_width(), 1, 0, 3456);
+    engine::measure_event(&var w, engine::event_text_width(), 0, 1, 777);
+    engine::measure_event(&var w, engine::event_text_shape(), 0, 1 + 8 + 16384 * (2 + 512 * 3), 3 + 16 * 4);
+    let a = engine::text(&var o, 1, 0.0, 0.0, 37.0, 0, 0, 1.0);
+    engine::arg_number(&var o, a, -1234567);
+    engine::arg_fixed(&var o, a, 98765432, 2);
+    engine::arg_number(&var o, a, 42);
+    let b = engine::text(&var o, 2, 0.0, 0.0, 51.0, 0, 0, 1.0);
+    engine::set_font(&var o, b, 1);
+    engine::arg_digits(&var o, b, false);
+    engine::arg_chunk(&var o, b, 3);
+    engine::arg_chunk(&var o, b, 141592);
+    engine::arg_text(&var o, b, 1);
+    let c = engine::raw_text(&var o, 3, 0.0, 0.0, 23.0, "Raw {0} あ𠮷", 0, 1.0);
+    let d = engine::text(&var o, 4, 0.0, 0.0, 19.0, 0, 0, 1.0);
+    engine::set_args(&var o, d, -1, 5, 66, 777);
+    var total = engine::measure_text(&w, &o, a) * 1000.0 + engine::measure_text(&w, &o, b) * 100.0;
+    total = total + engine::measure_text(&w, &o, c) * 10.0 + engine::measure_text(&w, &o, d);
+    total = total + engine::text_width(&w, 1, 13.0, 2) + engine::number_width(&w, -5000001, 3, 29.0, 1);
+    return cast<i64>(total * 1000.0) % 1000000007;
+}
+
+export "browser" fn probe() -> i32 {
+    return cast<i32>(measure_probe());
+}
+
+pub fn main() -> !std::process::ExitStatus {
+    comptime if std::target::is_native() {
+        return run_native();
+    }
+    return std::process::ExitStatus::Success;
+}
+
+fn run_native() -> !std::process::ExitStatus {
+    let mode = try std::process::arg(0);
+    if mem::equal_bytes(mode, "probe") {
+        let allocator = mem::page_allocator();
+        var line = std::string::new(allocator);
+        defer line.deinit(allocator);
+        try std::fmt::append_i64(allocator, &var line, measure_probe());
+        let bytes = line.as_bytes();
+        print(bytes);
+        return std::process::ExitStatus::Success;
+    }
+    if mem::equal_bytes(mode, "items") {
+        if !check_items() {
+            print("text-width: items failed");
+            return std::process::ExitStatus::Failure;
+        }
+        print("text-width items ok");
+        return std::process::ExitStatus::Success;
+    }
+    let io = std::io::blocking();
+    let allocator = mem::page_allocator();
+    let path = try std::process::arg(2);
+    var templates = try std::fs::read_file(io, allocator, &path, mem::Limit::Unlimited);
+    defer templates.deinit(allocator);
+    let text_bytes = templates.as_bytes();
+    if mem::equal_bytes(mode, "system") {
+        let none = engine::no_metrics();
+        report(&none, text_bytes);
+        return std::process::ExitStatus::Success;
+    }
+    let font_path = try std::process::arg(1);
+    var font = try std::fs::read_file(io, allocator, &font_path, mem::Limit::Unlimited);
+    defer font.deinit(allocator);
+    let font_bytes = font.as_bytes();
+    let metrics = engine::read_metrics(font_bytes);
+    if !metrics.ok {
+        print("text-width: font not read");
+        return std::process::ExitStatus::Failure;
+    }
+    report(&metrics, text_bytes);
+    return std::process::ExitStatus::Success;
+}
