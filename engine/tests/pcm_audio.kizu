@@ -181,6 +181,67 @@ fn check_win_pcm_compile() -> bool {
     return true;
 }
 
+fn check_mac_host_borrow_compile(mac: &var engine::Mac) -> bool {
+    comptime if std::target::is_darwin() {
+        let allocator = mem::page_allocator();
+        var dynamic = array::new<f64>(allocator);
+        defer dynamic.deinit(allocator);
+        for 0..64 |i| {
+            let v = cast<f64>(i) * 0.005;
+            dynamic.append(allocator, v) catch return false;
+            dynamic.append(allocator, -v) catch return false;
+        }
+        var local_fixed = [16]f64{};
+        let ok_array = engine::mac_set_pcm_array(mac, 0, &dynamic, 44100);
+        let dyn_slice = dynamic.as_slice();
+        let ok_slice_dyn = engine::mac_audio_set_pcm(&mac.o, &var mac.audio, 0, dyn_slice, 44100);
+        let fixed_slice = local_fixed.as_slice();
+        let ok_slice_fixed = engine::mac_audio_set_pcm(&mac.o, &var mac.audio, 0, fixed_slice, 44100);
+        return ok_array and ok_slice_dyn and ok_slice_fixed;
+    }
+    return true;
+}
+
+fn check_win_host_borrow_compile(win: &var engine::Win) -> bool {
+    comptime if std::target::is_windows() {
+        let allocator = mem::page_allocator();
+        var dynamic = array::new<f64>(allocator);
+        defer dynamic.deinit(allocator);
+        for 0..64 |i| {
+            let v = cast<f64>(i) * 0.005;
+            dynamic.append(allocator, v) catch return false;
+            dynamic.append(allocator, -v) catch return false;
+        }
+        var local_fixed = [16]f64{};
+        let ok_array = engine::win_set_pcm_array(win, 0, &dynamic, 44100);
+        let dyn_slice = dynamic.as_slice();
+        let ok_slice_dyn = engine::win_audio_set_pcm(&var win.audio, 0, dyn_slice, 44100);
+        let fixed_slice = local_fixed.as_slice();
+        let ok_slice_fixed = engine::win_audio_set_pcm(&var win.audio, 0, fixed_slice, 44100);
+        return ok_array and ok_slice_dyn and ok_slice_fixed;
+    }
+    return true;
+}
+
+fn dummy_text(id: i64) -> []u8 {
+    return "";
+}
+
+fn check_host_borrow_paths(run_gui: bool) -> bool {
+    if !run_gui {
+        return true;
+    }
+    comptime if std::target::is_darwin() {
+        var mac = engine::open_mac("probe", dummy_text);
+        return check_mac_host_borrow_compile(&var mac);
+    }
+    comptime if std::target::is_windows() {
+        var win = engine::open_win("probe", dummy_text);
+        return check_win_host_borrow_compile(&var win);
+    }
+    return true;
+}
+
 export "browser" fn probe_new() -> usize {
     let allocator = mem::page_allocator();
     var store = array::new<ProbeApp>(allocator);
@@ -216,6 +277,22 @@ export "browser" fn probe_upload_pcm(slot: i32, frames: i32, sample_rate: i32) -
 
 export "browser" fn probe_clear_pcm(slot: i32) -> void {
     engine::web_clear_pcm(cast<i64>(slot));
+}
+
+export "browser" fn probe_upload_pcm_array(slot: i32, frames: i32, sample_rate: i32) -> i32 {
+    let allocator = mem::page_allocator();
+    var dynamic = array::new<f64>(allocator);
+    defer dynamic.deinit(allocator);
+    let count = math::min<i64>(cast<i64>(frames), 2000);
+    for 0..count |i| {
+        let v = cast<f64>(i % 100) * 0.005;
+        dynamic.append(allocator, v) catch return 0;
+        dynamic.append(allocator, -v) catch return 0;
+    }
+    if engine::web_set_pcm_array(cast<i64>(slot), &dynamic, cast<i64>(sample_rate)) {
+        return 1;
+    }
+    return 0;
 }
 
 export "browser" fn probe_play(address: usize, slot: i32, start_ms: i32, loop_flag: i32) -> void {
@@ -268,7 +345,7 @@ export "browser" fn probe_emit(address: usize) -> void {
 
 pub fn main() -> !std::process::ExitStatus {
     comptime if std::target::is_native() {
-        if !check_constants_and_notes() or !check_mac_pcm() or !check_win_pcm_compile() {
+        if !check_constants_and_notes() or !check_mac_pcm() or !check_win_pcm_compile() or !check_host_borrow_paths(false) {
             return std::process::ExitStatus::Failure;
         }
         print("pcm-audio native ok");
