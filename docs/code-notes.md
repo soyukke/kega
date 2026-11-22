@@ -52,7 +52,7 @@ binding 層の物なので、Luau には変換しない。
 - ポインタの形 (`Frame.cursor`・`set_cursor_image`): `frame.cursor` は 0 ふつう・1 指。`set_cursor_image(&var frame, 画像の番号, 熱い点 x, y, 倍率)` はゲームの絵 (Assets の images) をカーソルにする (熱い点は絵の画素、倍率 1..8 は近い画素で拡大。`clear_frame` で戻るので毎フレーム出す)。Web は倍にした絵の data URL を CSS の `cursor: url(...) x y` に (絵と倍率ごとに 1 度作る)、Mac は `NSCursor` (`canvas_cursor`。ポインタが舞台の上にある間だけ set する。指も `pointingHandCursor`)、Windows は GDI+ で倍にした絵から `CreateIconIndirect` で作り、ウィンドウの class のカーソルにする (`win_canvas_cursor`。256 画素まで。指は IDC_HAND)。どちらも形が変わった時だけ作り直す。Roblox は画面に重ねる絵を描かないので、まだ。
 - `emit_text`: 文言の表の 1 つ (host が始めに番号の順に全部受け取り、言語ごとの表を作る)。
 - `emit_sound_name`: 音の名前の表の 1 つ (kind 0 は効果音、1 は BGM)。
-- `web_set_pcm`・`web_clear_pcm`: ステレオ PCM (`[]f64` インタリーブ) を `pcm_begin` / `pcm_chunk` / `pcm_end` (1024 float = 4096 byte ずつのチャンク) で Web host (`engine/web/pcm-audio.js`) の動的スロット (0..15) へ転送・解放する。`[]f64` は `-1.0..1.0` にクランプし NaN は `0.0` にする。
+- `web_set_pcm`・`web_set_pcm_array`・`web_clear_pcm`: ステレオ PCM (`[]f64` インタリーブまたは `&array::Array<f64>`) を `pcm_begin` / `pcm_chunk` / `pcm_end` (1024 float = 4096 byte ずつのチャンク) で Web host (`engine/web/pcm-audio.js`) の動的スロット (0..15) へ転送・解放する。`[]f64` は `-1.0..1.0` にクランプし NaN は `0.0` にする。
 
 ## engine/kizu/engine/frame.kizu
 
@@ -193,7 +193,7 @@ sRGB のまま混ぜるため。
 - `open_mac_studio`: 開発ウィンドウ (studio.kizu): 舞台の周りにツールパネルを置く。mac_begin_studio と mac_draw_studio で回す。
 - MTLPixelFormatBGRA8Unorm
 - `mac_features`: この host でできること (`feature_capture`・`feature_quit`・`feature_pcm_audio`・`feature_window_size` (開発ウィンドウでは無い)、メッシュを読めたら `feature_mesh`、URL があれば `feature_open_url`)。最初の `mac_begin` で `event_feature` としてゲームに送る (Windows の `win_features` も同じ)。
-- `mac_set_pcm`・`mac_clear_pcm`・`mac_pcm_*`: `MacAudio` の動的 PCM スロット操作の公開ラッパー。`mac_begin` が `mac_audio_pcm_poll` で `event_pcm_state` を流し、`mac_draw` がミュート連動と `note_pcm_*` のワンショット処理を行う。
+- `mac_set_pcm`・`mac_set_pcm_array`・`mac_clear_pcm`・`mac_pcm_*` と `pub audio`: `MacAudio` の動的 PCM スロット操作の公開ラッパー。`Mac` は `Assets` 経由で view を内包するため、ローカル `[]f64` スライスを渡す場合は `pub audio` (`mac_audio_set_pcm(&mac.o, &var mac.audio, ...)`) または `mac_set_pcm_array(&var mac, ...)` を使う。`mac_begin` が `mac_audio_pcm_poll` で `event_pcm_state` を流し、`mac_draw` がミュート連動と `note_pcm_*` のワンショット処理を行う。
 - `mac_japanese`: プレイヤーの言語が日本語か (システムの言語の一番目。環境変数 `KEGA_LANG` が `ja`・`en` ならそれ。headless の shot・layout・play の言語を決めるのに使う。Windows の `win_japanese` も同じ)。
 - `mac_bundled`: .app の中から起動されたか (./kega build <ゲーム> mac で作った物)。ゲームの main はこの時だけウィンドウを開く。
 - `mac_aspect`: 舞台の幅 (高さ 1000 とした単位)。始めに event_aspect で App に渡す。
@@ -767,7 +767,7 @@ binding 層なので unsafe を使い、Luau には変換しない。x64 の Win
 - ID3D11Texture2D の IID {6f15aaf2-d208-4e89-9ab4-489535d34f9c}。
 - ID3D11Device の CreateRenderTargetView 9。
 - `win_draw`: フレームを描いて見せ、未送出のワンショット出力 (効果音・`cut`・知らせ) を処理して `frame_delivered` にする。
-- `win_set_pcm`・`win_clear_pcm`・`win_pcm_*`: `WinAudio` の動的 PCM スロット操作の公開ラッパー。`win_begin` が `win_audio_pcm_poll` で `event_pcm_state` を流し、`win_draw` がミュート連動と `note_pcm_*` のワンショット処理を行う。
+- `win_set_pcm`・`win_set_pcm_array`・`win_clear_pcm`・`win_pcm_*` と `pub audio`: `WinAudio` の動的 PCM スロット操作の公開ラッパー。`Win` は `Assets` 経由で view を内包するため、ローカル `[]f64` スライスを渡す場合は `pub audio` (`win_audio_set_pcm(&var win.audio, ...)`) または `win_set_pcm_array(&var win, ...)` を使う。`win_begin` が `win_audio_pcm_poll` で `event_pcm_state` を流し、`win_draw` がミュート連動と `note_pcm_*` のワンショット処理を行う。
 - Present 8 (画面の書き換え 1 回を待つ)。
 - `win_shots_open`・`win_shots_frame`・`win_shots_close`: `mac_shots_*` と同じ形 (WARP の device とモデルを 1 回だけ作る)。
 - `win_shot`: ウィンドウを出さずに frame を width x height で、ゲームのアセット (Assets) と Look で描き、ピクセル (BGRA、上の行から) を path に書く (確かめ用)。path が .png なら PNG で。アセットが読めなければ描かずに false。
