@@ -245,6 +245,11 @@ local services = {
 		SetCoreGuiEnabled = function() end,
 	},
 	Lighting = {},
+	HapticService = {
+		IsVibrationSupported = function()
+			return false
+		end,
+	},
 }
 local game = {
 	GetService = function(_, name: string)
@@ -253,6 +258,7 @@ local game = {
 }
 
 local Audio = require("../src/Audio")
+local Rumble = require("../src/Rumble")
 
 -- 1. Audio:play単体: delivered が立ったら同じ sound で再鳴動・再 cut しないが、BGM の rate・muted は更新される。
 do
@@ -311,6 +317,7 @@ local parentStubs = {
 		end,
 	},
 	Audio = Audio,
+	Rumble = Rumble,
 	Text = {
 		CODES = { [1] = "ja", [2] = "en" },
 		available = function()
@@ -342,7 +349,7 @@ local parentStubs = {
 local script = { Parent = parentStubs }
 local originalRequire = require
 local function require(target: any)
-	if target == parentStubs.Units or target == parentStubs.Stage or target == parentStubs.Overlay or target == parentStubs.Audio or target == parentStubs.Text or target == parentStubs.Save then
+	if target == parentStubs.Units or target == parentStubs.Stage or target == parentStubs.Overlay or target == parentStubs.Audio or target == parentStubs.Text or target == parentStubs.Save or target == parentStubs.Rumble then
 		return target
 	end
 	return originalRequire(target)

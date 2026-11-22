@@ -4,12 +4,188 @@ pub struct MacPads {
     pads: Pads,
     ids: [4]usize,
     loaded: bool,
+    kit: usize,
+    haptic: usize,
+    rumbles: Rumbles,
+    owner: [4]usize,
+    engines: [8]usize,
+    players: [8]usize,
 }
 
 pub fn new_mac_pads() -> MacPads {
     // SAFETY: dlopen reads the NUL-terminated path only; the class list then holds GCController.
     let kit = unsafe dlopen(c"/System/Library/Frameworks/GameController.framework/GameController", 2);
-    return MacPads { pads: new_pads(), ids: [4]usize{}, loaded: kit != 0 };
+    // SAFETY: as above; the class list then holds CHHapticEngine.
+    let haptic = unsafe dlopen(c"/System/Library/Frameworks/CoreHaptics.framework/CoreHaptics", 2);
+    return MacPads { pads: new_pads(), ids: [4]usize{}, loaded: kit != 0, kit: kit, haptic: haptic, rumbles: new_rumbles(true), owner: [4]usize{}, engines: [8]usize{}, players: [8]usize{} };
+}
+
+pub fn mac_pads_can_rumble(o: &Objc, pads: &MacPads) -> bool {
+    if !pads.loaded or pads.haptic == 0 {
+        return false;
+    }
+    let type = class(c"GCController");
+    return type != 0 and class(c"CHHapticPattern") != 0 and send1_bool(o, type, c"instancesRespondToSelector:", sel(c"haptics"));
+}
+
+fn mac_haptic_name(handle: usize, name: ptr<const u8>) -> usize {
+    if handle == 0 {
+        return 0;
+    }
+    // SAFETY: dlsym reads the NUL-terminated name only; the symbol is an NSString * constant.
+    return pointer_at(unsafe dlsym(handle, name));
+}
+
+fn mac_rumble_drop(o: &Objc, pads: &var MacPads, slot: i64) -> void {
+    for 0..2 |m| {
+        let at = slot * 2 + m;
+        if pads.players[at] != 0 {
+            var error = Out { value: 0 };
+            mac_player_stop(o, pads.players[at], &var error);
+            send0(o, pads.players[at], c"release");
+            pads.players[at] = 0;
+        }
+        if pads.engines[at] != 0 {
+            send1(o, pads.engines[at], c"stopWithCompletionHandler:", 0);
+            send0(o, pads.engines[at], c"release");
+            pads.engines[at] = 0;
+        }
+    }
+    pads.owner[slot] = 0;
+}
+
+fn mac_rumble_engine(o: &Objc, haptics: usize, locality: usize) -> usize {
+    if locality == 0 {
+        return 0;
+    }
+    let made = send1(o, haptics, c"createEngineWithLocality:", locality);
+    if made == 0 {
+        return 0;
+    }
+    return send0(o, made, c"retain");
+}
+
+fn mac_rumble_engines(o: &Objc, pads: &var MacPads, slot: i64) -> bool {
+    let controller = pads.ids[slot];
+    if controller == 0 {
+        mac_rumble_drop(o, pads, slot);
+        return false;
+    }
+    if pads.owner[slot] == controller {
+        return pads.engines[slot * 2] != 0;
+    }
+    mac_rumble_drop(o, pads, slot);
+    pads.owner[slot] = controller;
+    if !send1_bool(o, controller, c"respondsToSelector:", sel(c"haptics")) {
+        return false;
+    }
+    let haptics = send0(o, controller, c"haptics");
+    if haptics == 0 {
+        return false;
+    }
+    let left = mac_haptic_name(pads.kit, c"GCHapticsLocalityLeftHandle");
+    let right = mac_haptic_name(pads.kit, c"GCHapticsLocalityRightHandle");
+    let all = send0(o, haptics, c"supportedLocalities");
+    if all != 0 and left != 0 and right != 0 and send1_bool(o, all, c"containsObject:", left) and send1_bool(o, all, c"containsObject:", right) {
+        pads.engines[slot * 2] = mac_rumble_engine(o, haptics, left);
+        pads.engines[slot * 2 + 1] = mac_rumble_engine(o, haptics, right);
+    }
+    if pads.engines[slot * 2] == 0 or pads.engines[slot * 2 + 1] == 0 {
+        mac_rumble_drop(o, pads, slot);
+        pads.owner[slot] = controller;
+        pads.engines[slot * 2] = mac_rumble_engine(o, haptics, mac_haptic_name(pads.kit, c"GCHapticsLocalityDefault"));
+    }
+    return pads.engines[slot * 2] != 0;
+}
+
+fn mac_player_stop(o: &Objc, player: usize, error: &var Out) -> void {
+    // SAFETY: stopAtTime:error: takes a double and an NSError ** written during the call, and returns BOOL.
+    let f = unsafe cast<extern "c" fn(usize, usize, f64, &var Out) -> bool>(unsafe ptr_from_int<ptr<const u8>>(o.send));
+    // SAFETY: as above.
+    let _ = unsafe f(player, sel(c"stopAtTime:error:"), 0.0, error);
+}
+
+fn mac_rumble_pattern(o: &Objc, pads: &MacPads, level: i64, seconds: f64) -> usize {
+    let intensity_id = mac_haptic_name(pads.haptic, c"CHHapticEventParameterIDHapticIntensity");
+    let continuous = mac_haptic_name(pads.haptic, c"CHHapticEventTypeHapticContinuous");
+    if intensity_id == 0 or continuous == 0 or level <= 0 {
+        return 0;
+    }
+    // SAFETY: initWithParameterID:value: takes an NSString and a float in s0.
+    let make_parameter = unsafe cast<extern "c" fn(usize, usize, usize, f32) -> usize>(unsafe ptr_from_int<ptr<const u8>>(o.send));
+    // SAFETY: as above.
+    let parameter = unsafe make_parameter(send0(o, class(c"CHHapticEventParameter"), c"alloc"), sel(c"initWithParameterID:value:"), intensity_id, cast<f32>(cast<f64>(level) / 1000.0));
+    let parameters = send1(o, class(c"NSArray"), c"arrayWithObject:", parameter);
+    send0(o, parameter, c"release");
+    // SAFETY: initWithEventType:parameters:relativeTime:duration: takes two objects and two doubles in d0 and d1.
+    let make_event = unsafe cast<extern "c" fn(usize, usize, usize, usize, f64, f64) -> usize>(unsafe ptr_from_int<ptr<const u8>>(o.send));
+    // SAFETY: as above.
+    let event = unsafe make_event(send0(o, class(c"CHHapticEvent"), c"alloc"), sel(c"initWithEventType:parameters:relativeTime:duration:"), continuous, parameters, 0.0, seconds);
+    let events = send1(o, class(c"NSArray"), c"arrayWithObject:", event);
+    send0(o, event, c"release");
+    var error = Out { value: 0 };
+    return send2_error(o, send0(o, class(c"CHHapticPattern"), c"alloc"), c"initWithEvents:parameters:error:", events, send0(o, class(c"NSArray"), c"array"), &var error);
+}
+
+fn mac_rumble_player(o: &Objc, pads: &MacPads, engine: usize, level: i64, seconds: f64) -> usize {
+    let pattern = mac_rumble_pattern(o, pads, level, seconds);
+    if pattern == 0 {
+        return 0;
+    }
+    var error = Out { value: 0 };
+    // SAFETY: startAndReturnError: takes an NSError ** written during the call and returns BOOL.
+    let start_engine = unsafe cast<extern "c" fn(usize, usize, &var Out) -> bool>(unsafe ptr_from_int<ptr<const u8>>(o.send));
+    // SAFETY: as above.
+    let started = unsafe start_engine(engine, sel(c"startAndReturnError:"), &var error);
+    var player: usize = 0;
+    if started {
+        player = send1_error(o, engine, c"createPlayerWithPattern:error:", pattern, &var error);
+    }
+    send0(o, pattern, c"release");
+    if player == 0 {
+        return 0;
+    }
+    player = send0(o, player, c"retain");
+    // SAFETY: startAtTime:error: takes a double and an NSError ** written during the call, and returns BOOL.
+    let start_player = unsafe cast<extern "c" fn(usize, usize, f64, &var Out) -> bool>(unsafe ptr_from_int<ptr<const u8>>(o.send));
+    // SAFETY: as above.
+    let _ = unsafe start_player(player, sel(c"startAtTime:error:"), 0.0, &var error);
+    return player;
+}
+
+fn mac_rumble_motor(o: &Objc, pads: &var MacPads, at: i64, level: i64, seconds: f64) -> void {
+    if pads.players[at] != 0 {
+        var error = Out { value: 0 };
+        mac_player_stop(o, pads.players[at], &var error);
+        send0(o, pads.players[at], c"release");
+        pads.players[at] = 0;
+    }
+    if pads.engines[at] != 0 {
+        pads.players[at] = mac_rumble_player(o, pads, pads.engines[at], level, seconds);
+    }
+}
+
+pub fn mac_rumble_frame(o: &Objc, pads: &var MacPads, notes: &Notes, heard: bool, now: i64) -> void {
+    if heard {
+        rumbles_hear(&var pads.rumbles, &pads.pads, notes, now);
+    }
+    for 0..pad_slots() |slot| {
+        let act = rumbles_step(&var pads.rumbles, slot, now);
+        if act == rumble_play() and mac_rumble_engines(o, pads, slot) {
+            let seconds = cast<f64>(rumbles_left_ms(&pads.rumbles, slot, now)) / 1000.0;
+            let weak = pads.rumbles.weak[slot];
+            let strong = pads.rumbles.strong[slot];
+            if pads.engines[slot * 2 + 1] != 0 {
+                mac_rumble_motor(o, pads, slot * 2, strong, seconds);
+                mac_rumble_motor(o, pads, slot * 2 + 1, weak, seconds);
+            } else {
+                mac_rumble_motor(o, pads, slot * 2, math::max<i64>(weak, strong), seconds);
+            }
+        } else if act == rumble_halt() {
+            mac_rumble_motor(o, pads, slot * 2, 0, 0.0);
+            mac_rumble_motor(o, pads, slot * 2 + 1, 0, 0.0);
+        }
+    }
 }
 
 fn mac_pad_f32(o: &Objc, receiver: usize, name: ptr<const u8>) -> f64 {

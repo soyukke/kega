@@ -21,6 +21,7 @@ import { CODES, LANGUAGE, chooseLanguage, languagesOf, parseTexts, tableOf, text
 import { createHostNotes, isStageOverlayTarget, isStageSurface } from "./host-notes.js";
 import { EVENT_PCM_STATE, createPcmAudio } from "./pcm-audio.js";
 import { createUrlOpener } from "./url.js";
+import { createRumble } from "./rumble.js";
 
 const M = 1 / 1000;
 const ASPECT = 1778; // 舞台は 16:9 (高さ 1000 とした幅)
@@ -150,6 +151,7 @@ export async function start(config) {
   const http = httpInput(incoming.deliver, preview);
   const pcm = createPcmAudio({ preview, getOutput: () => sound.ensureContext() });
   const urlOpener = createUrlOpener({ preview });
+  const rumble = createRumble({ preview });
   const hostNotes = createHostNotes({
     onNote: config.onNote,
     preview,
@@ -470,7 +472,7 @@ export async function start(config) {
   // 舞台の縦横比 (高さ 1000 とした幅)。舞台の大きさが変わるたびに送る (ゲームの CSS が 16:9 に固定していれば、いつも ASPECT)。
   let aspect = ASPECT;
   send(EVENT.aspect, aspect);
-  send(EVENT.feature, (config.share ? FEATURE.share : 0) | FEATURE.image | FEATURE.capture | (config.meshes ? FEATURE.mesh : 0) | (config.models ? FEATURE.model : 0) | (urlOpener.hasAny() ? FEATURE.openUrl : 0) | hostNotes.featureBit() | pcm.featureBit());
+  send(EVENT.feature, (config.share ? FEATURE.share : 0) | FEATURE.image | FEATURE.capture | (config.meshes ? FEATURE.mesh : 0) | (config.models ? FEATURE.model : 0) | (urlOpener.hasAny() ? FEATURE.openUrl : 0) | hostNotes.featureBit() | pcm.featureBit() | rumble.featureBit());
 
   // 保存: { 場所: 値 } を 1 つの key に入れる。始めに全部 App に返す。場所は 0..8191、値は |値| < 2^31 (どの host も同じ。kizu の save_ok)。
   const save = createSave(localStorage, `${config.name}.save`);
@@ -831,6 +833,7 @@ export async function start(config) {
       if (!was.connected) {
         was.connected = true;
         was.kind = padKind(pad.id);
+        rumble.used(slot);
         send(EVENT.padConnect, slot, 1, was.kind);
       }
       let buttons = 0;
@@ -839,6 +842,7 @@ export async function start(config) {
         const bit = 1 << k;
         if (buttons & bit && !(was.buttons & bit)) {
           sound.unlock();
+          rumble.used(slot);
           send(EVENT.padDown, k, slot);
         } else if (was.buttons & bit && !(buttons & bit)) send(EVENT.padUp, k, slot);
       }
@@ -848,6 +852,7 @@ export async function start(config) {
       for (let k = 0; k < PAD.axes; k++) {
         if (axes[k] === was.axes[k]) continue;
         was.axes[k] = axes[k];
+        if (axes[k] !== 0) rumble.used(slot);
         send(EVENT.padAxis, k, axes[k], slot);
       }
     }
@@ -870,7 +875,9 @@ export async function start(config) {
         pollPads();
         for (const s of pcm.pollStates()) send(EVENT_PCM_STATE, s.slot, s.positionMs, s.playing);
       }
-      hear(advance(micros));
+      const heard = advance(micros);
+      hear(heard);
+      rumble.frame(heard);
       keepHash(now);
     } catch (error) {
       console.error("frame", error);
