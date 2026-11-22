@@ -88,6 +88,8 @@ pub struct Scene {
     pub fog_color: u32,
     pub fog_near: i32,
     pub fog_far: i32,
+    pub fog: bool,
+    pub fog_density: i32,
 }
 
 pub fn material_plain() -> i64 {
@@ -221,6 +223,8 @@ pub fn new_scene() -> Scene {
         fog_color: 0,
         fog_near: 0,
         fog_far: 0,
+        fog: false,
+        fog_density: 0,
     };
 }
 
@@ -235,6 +239,7 @@ pub fn clear_scene(scene: &var Scene) -> void {
     scene.puffs = 0;
     scene.env = false;
     scene.sky = false;
+    scene.fog = false;
 }
 
 pub fn mm(meters: f64) -> i32 {
@@ -547,6 +552,21 @@ pub fn set_sky(scene: &var Scene, zenith: &[3]f64, horizon: &[3]f64, fog_color: 
     scene.fog_far = mm(fog_far);
 }
 
+pub fn set_fog_density(scene: &var Scene, density: f64) -> void {
+    scene.fog = true;
+    scene.fog_density = fog_micro(density);
+}
+
+pub fn fog_micro(density: f64) -> i32 {
+    if !(density > 0.0) {
+        return 0;
+    }
+    if density > 1000.0 {
+        return 1000000000;
+    }
+    return cast<i32>(density * 1000000.0 + 0.5);
+}
+
 fn mix(hash: i64, value: i64) -> i64 {
     return (hash * 31 + value) % 1000000007;
 }
@@ -627,6 +647,9 @@ pub fn scene_fingerprint(scene: &Scene) -> i64 {
         hash = mix(hash, cast<i64>(scene.fog_color));
         hash = mix(hash, cast<i64>(scene.fog_near));
         hash = mix(hash, cast<i64>(scene.fog_far));
+    }
+    if scene.fog {
+        hash = mix(hash, cast<i64>(scene.fog_density) + 1);
     }
     return hash;
 }

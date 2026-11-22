@@ -758,7 +758,11 @@ export function createLook(canvasHost, materials = {}, values) {
     THREE.MathUtils.degToRad(spec.sun.azimuth),
   );
   THREE.ShaderChunk.lights_fragment_maps = skyLightChunk(spec.skyAmbient, spec.skyReflect);
-  scene.fog = spec.fog.density > 0 ? new THREE.FogExp2(spec.fog.color, spec.fog.density) : new THREE.Fog(spec.fog.color, spec.fog.near, spec.fog.far);
+  // 直線の霞と指数の霞は色を共有し、フレームごとの濃さ (kizu の set_fog_density) で scene.fog を差し替える。
+  const linearFog = new THREE.Fog(spec.fog.color, spec.fog.near, spec.fog.far);
+  const expFog = new THREE.FogExp2(spec.fog.color, spec.fog.density);
+  expFog.color = linearFog.color;
+  scene.fog = spec.fog.density > 0 ? expFog : linearFog;
   const sky = makeSky(sun, spec.sky, { color: scene.fog.color, amount: spec.fog.sky });
   scene.add(sky);
   const pmrem = new THREE.PMREMGenerator(renderer);
@@ -1195,9 +1199,9 @@ export function createLook(canvasHost, materials = {}, values) {
       const horizon = next ? next.horizon.map((v) => v * M) : spec.sky.horizon;
       sky.material.uniforms.zenith.value.set(...zenith);
       sky.material.uniforms.horizon.value.set(...horizon);
-      scene.fog.color.setHex(next ? next.fogColor : spec.fog.color);
-      scene.fog.near = next ? next.fogNear * M : spec.fog.near;
-      scene.fog.far = next ? next.fogFar * M : spec.fog.far;
+      linearFog.color.setHex(next ? next.fogColor : spec.fog.color);
+      linearFog.near = next ? next.fogNear * M : spec.fog.near;
+      linearFog.far = next ? next.fogFar * M : spec.fog.far;
       const round = (c) => c.map((v) => Math.round(v / SKY_STEP));
       const key = next ? [...round(zenith), ...round(horizon)].join(",") : "";
       if (key === skyKey) return;
@@ -1218,6 +1222,11 @@ export function createLook(canvasHost, materials = {}, values) {
         }
       }
       scene.environment = skyMaps.get(key).texture;
+    },
+    // そのフレームの指数の霞の濃さ (kizu の set_fog_density。1/m の 100 万倍)。null なら Look のまま。0 なら直線の霞。
+    setFog(density) {
+      expFog.density = density === null ? spec.fog.density : density / 1000000;
+      scene.fog = expFog.density > 0 ? expFog : linearFog;
     },
     // 影の範囲を見ている所に合わせる。
     // 影の地図の 1 画素の刻みで動かす (見ている所が少し動くたびに影の縁が揺れないように)。
