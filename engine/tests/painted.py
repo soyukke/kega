@@ -1,0 +1,90 @@
+#!/usr/bin/env python3
+"""Verify that the desktop hosts' overlay reuse (mac_painted.kizu) draws the same picture as drawing every frame anew:
+a run of frames that change a few items at a time is drawn by one long-lived shots (whole, patched or kept), and each
+frame again by a fresh shots (always whole). The bytes must match, and the run must use patches and kept frames.
+--win <out.exe> builds the Windows probe instead (run it as `probe.exe <dir>\\` and pass the dir to --check)."""
+
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+FRAME = 640 * 360 * 4
+
+
+def find_kizu():
+    env = os.environ.get("KIZU")
+    if env:
+        return env
+    found = shutil.which("kizu")
+    if found:
+        return found
+    for candidate in sorted((ROOT / "build/kizu").glob("kizu-*/bin/kizu"), reverse=True):
+        if candidate.is_file():
+            return str(candidate)
+    return "kizu"
+
+
+def check(dir_, report):
+    kept = (dir_ / "kept.bgra").read_bytes()
+    frames = len(kept) // FRAME
+    if frames != len(report) or frames == 0:
+        raise SystemExit(f"painted: 続けて描いた絵が {frames} 枚、知らせが {len(report)} 行")
+    differ = []
+    for k in range(frames):
+        fresh = (dir_ / f"fresh{100 + k}.raw").read_bytes()
+        if fresh != kept[k * FRAME : (k + 1) * FRAME]:
+            differ.append(k)
+    serials = [r // 100 for r in report]
+    shapes = [r % 100 for r in report]
+    kept_frames = sum(1 for k in range(1, frames) if serials[k] == serials[k - 1])
+    patched = sum(1 for k in range(1, frames) if serials[k] != serials[k - 1] and shapes[k] != 99)
+    whole = sum(1 for k in range(1, frames) if serials[k] != serials[k - 1] and shapes[k] == 99)
+    print(f"painted: {frames} 枚 (描き直さない {kept_frames}、範囲だけ {patched}、全体 {whole})、毎回描いた絵と違う枚 {len(differ)}")
+    if differ:
+        raise SystemExit(f"painted: 続けて描いた絵が毎回描いた絵と違う: {differ}")
+    if kept_frames < 2 or patched < 5 or whole < 1:
+        raise SystemExit("painted: 描き直さない・範囲だけ・全体の描き直しを全部通っていない")
+
+
+def main():
+    kizu = find_kizu()
+    if "--check" in sys.argv:
+        dir_ = Path(sys.argv[sys.argv.index("--check") + 1])
+        report = [int(x) for x in (dir_ / "report.txt").read_text().split()]
+        check(dir_, report)
+        return
+    with tempfile.TemporaryDirectory(prefix="kega-painted-") as tmp:
+        work = Path(tmp).resolve()
+        package = work / "package"
+        src = package / "src"
+        shutil.copytree(ROOT / "engine/kizu/engine", src / "engine")
+        shutil.copy(HERE / "painted.kizu", src / "main.kizu")
+        (package / "kizu.toml").write_text(
+            '[package]\nname = "probe"\nversion = "0.1.0"\n[modules]\npaths = ["src"]\n'
+        )
+        if "--win" in sys.argv:
+            exe = work / "painted.exe"
+            subprocess.run([kizu, "build", "--target", "native", "--triple", "x86_64-w64-windows-gnu", "-o", str(exe), str(package)], check=True)
+            shutil.copy(exe, sys.argv[sys.argv.index("--win") + 1])
+            return
+        if not (sys.platform == "darwin" or os.name == "nt"):
+            print("painted: Mac でも Windows でもないので飛ばした")
+            return
+        exe = work / ("probe.exe" if os.name == "nt" else "probe")
+        subprocess.run([kizu, "build", "--target", "native", "-o", str(exe), str(package)], check=True)
+        shots = work / "shots"
+        shots.mkdir()
+        done = subprocess.run([str(exe), str(shots) + os.sep], check=True, capture_output=True, text=True)
+        if "no GPU" in done.stdout:
+            print("painted: GPU が無いので飛ばした")
+            return
+        check(shots, [int(x) for x in done.stdout.split()])
+
+
+if __name__ == "__main__":
+    main()

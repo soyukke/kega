@@ -1171,8 +1171,16 @@ fn fit_shadow(o: &Objc, gpu: &var Gpu) -> void {
     }
 }
 
+fn dim_or_white(gpu: &Gpu) -> usize {
+    if gpu.dim != 0 {
+        return gpu.dim;
+    }
+    return gpu.white;
+}
+
 fn fit_depth(o: &Objc, gpu: &var Gpu, width: i64, height: i64) -> void {
-    if gpu.depth != 0 and gpu.depth_width == width and gpu.depth_height == height {
+    let dims = gpu.look.occlusion > 0.0;
+    if gpu.depth != 0 and gpu.depth_width == width and gpu.depth_height == height and dims == (gpu.seen != 0) {
         return;
     }
     if gpu.depth != 0 {
@@ -1190,8 +1198,12 @@ fn fit_depth(o: &Objc, gpu: &var Gpu, width: i64, height: i64) -> void {
     }
     gpu.depth = target_texture(o, gpu.device, 252, width, height, 4, samples());
     gpu.color = target_texture(o, gpu.device, gpu.pixels, width, height, 4, samples());
-    gpu.seen = depth_texture(o, gpu.device, width, height, 5);
-    gpu.dim = target_texture(o, gpu.device, 10, width, height, 5, 1);
+    gpu.seen = 0;
+    gpu.dim = 0;
+    if dims {
+        gpu.seen = depth_texture(o, gpu.device, width, height, 5);
+        gpu.dim = target_texture(o, gpu.device, 10, width, height, 5, 1);
+    }
     gpu.ldr = target_texture(o, gpu.device, gpu.pixels, width, height, 5, 1);
     gpu.hdr = target_texture(o, gpu.device, 115, width, height, 5, 1);
     gpu.hdr_many = target_texture(o, gpu.device, 115, width, height, 4, samples());
@@ -1937,7 +1949,7 @@ pub fn draw_scene_with(o: &Objc, gpu: &var Gpu, scene: &Scene, layer: usize, tar
     send2(o, encoder, c"setFragmentTexture:atIndex:", gpu.spots[1], 3);
     send2(o, encoder, c"setFragmentTexture:atIndex:", gpu.spots[2], 4);
     send2(o, encoder, c"setFragmentTexture:atIndex:", gpu.spots[3], 5);
-    send2(o, encoder, c"setFragmentTexture:atIndex:", gpu.dim, 6);
+    send2(o, encoder, c"setFragmentTexture:atIndex:", dim_or_white(gpu), 6);
     draw_shapes(o, gpu, encoder, &batch);
     if with_meshes {
         send1(o, encoder, c"setRenderPipelineState:", gpu.mesh);
@@ -2061,6 +2073,10 @@ pub fn photo_texture(gpu: &Gpu, k: i64) -> usize {
 }
 
 pub fn photos_done(o: &Objc, gpu: &var Gpu) -> void {
+    if gpu.photo_full != 0 {
+        send0(o, gpu.photo_full, c"release");
+        gpu.photo_full = 0;
+    }
     for 0..gpu.photo_asks.count |k| {
         if gpu.photo_textures[k] != 0 {
             send0(o, gpu.photo_textures[k], c"release");
