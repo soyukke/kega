@@ -35,3 +35,4 @@ kega で「AI が変更 → 検査 → 見つけたミスをルールにする�
 - [x] K30 Frame のワンショット出力（効果音・cut・notes）が open_frame / close_frame 呼び忘れで再送されない仕組みにする (#73)
 - [x] K31 Overlay に任意の動的文字列（生 UTF-8）を描く `raw_text` を追加する (#76)
 - [x] K32 動的 PCM バッファの登録・再生・一時停止・停止・シーク・現在位置通知を追加する (#75)
+- [x] K33 効果音の表の音を繰り返し鳴らし続け、大きさと高さを毎フレーム変える `loop_set` を Web・Mac・Windows・Roblox に足す (#81。Windows は build まで、実機の耳では K14 で)

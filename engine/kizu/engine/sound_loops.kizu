@@ -1,0 +1,79 @@
+import std::math;
+
+pub struct SoundLoops {
+    pub id: [8]i64,
+    pub gain: [8]f64,
+    pub pitch: [8]f64,
+    pub started: [8]bool,
+}
+
+pub fn new_sound_loops() -> SoundLoops {
+    return SoundLoops { id: [8]i64{ -1, -1, -1, -1, -1, -1, -1, -1 }, gain: [8]f64{}, pitch: [8]f64{ 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0 }, started: [8]bool{} };
+}
+
+pub fn loop_step_stop() -> i64 {
+    return 0;
+}
+
+pub fn loop_step_start() -> i64 {
+    return 1;
+}
+
+pub fn loop_step_keep() -> i64 {
+    return 2;
+}
+
+fn loop_glide() -> f64 {
+    return 0.35;
+}
+
+fn glide(from: f64, to: f64) -> f64 {
+    return from + (to - from) * loop_glide();
+}
+
+pub fn sound_loops_step(loops: &var SoundLoops, sound: &Sound, k: i64, count: i64) -> i64 {
+    let want = cast<i64>(sound.loop_id[k]);
+    var target = cast<f64>(sound.loop_gain[k]) / 1000.0;
+    if sound.muted or want < 0 or want >= count {
+        target = 0.0;
+    }
+    let pitch = cast<f64>(sound.loop_pitch[k]) / 1000.0;
+    let current = loops.id[k];
+    if target > 0.0 and current == want {
+        loops.gain[k] = glide(loops.gain[k], target);
+        loops.pitch[k] = glide(loops.pitch[k], pitch);
+        return loop_step_keep();
+    }
+    if current >= 0 {
+        loops.gain[k] = glide(loops.gain[k], 0.0);
+        if loops.gain[k] > 0.001 {
+            return loop_step_keep();
+        }
+        loops.id[k] = -1;
+        loops.gain[k] = 0.0;
+        if target <= 0.0 {
+            return loop_step_stop();
+        }
+    }
+    if target <= 0.0 {
+        return loop_step_stop();
+    }
+    loops.id[k] = want;
+    loops.gain[k] = glide(0.0, target);
+    loops.pitch[k] = math::clamp<f64>(pitch, 0.5, 2.0);
+    return loop_step_start();
+}
+
+pub fn forget_loop(loops: &var SoundLoops, k: i64) -> void {
+    loops.id[k] = -1;
+    loops.gain[k] = 0.0;
+}
+
+pub fn sound_loops_busy(loops: &SoundLoops, sound: &Sound) -> bool {
+    for 0..8 |k| {
+        if loops.id[k] >= 0 or loops.started[k] or sound.loop_id[k] >= 0 {
+            return true;
+        }
+    }
+    return false;
+}

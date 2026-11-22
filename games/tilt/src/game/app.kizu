@@ -357,7 +357,30 @@ fn paint(app: &var App) -> void {
         app.frame.cursor = 1;
     }
     draw(app);
+    roll_sound(app);
     engine::remember_buttons(&var app.buttons, &app.frame.overlay);
+}
+
+pub fn sound_roll() -> i64 {
+    return 0;
+}
+
+fn roll_sound(app: &var App) -> void {
+    if app.phase != phase_play() and app.phase != phase_replay() {
+        return;
+    }
+    var total = 0.0;
+    var fastest = 0.0;
+    for 0..ball_slots() |k| {
+        if app.world.state[k] == ball_rolling() {
+            let speed = math::hypot<f64>(app.world.vx[k], app.world.vz[k]);
+            total = total + speed;
+            fastest = math::max<f64>(fastest, speed);
+        }
+    }
+    let gain = math::min<f64>(total / 24.0, 1.0) * 0.5;
+    let pitch = 0.7 + math::min<f64>(fastest / 10.0, 1.0) * 0.8;
+    engine::loop_set(&var app.frame.sound, 0, sound_roll(), gain, pitch);
 }
 
 pub fn app_fingerprint(app: &App) -> i64 {
@@ -373,12 +396,12 @@ pub fn app_fingerprint(app: &App) -> i64 {
 }
 
 pub fn sound_count() -> i64 {
-    return 0;
+    return 1;
 }
 
 pub fn sound_name(id: i64) -> []u8 {
-    if id < 0 {
-        return "";
+    if id == sound_roll() {
+        return "roll";
     }
     return "";
 }

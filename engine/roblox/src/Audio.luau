@@ -11,7 +11,7 @@ Audio.__index = Audio
 
 -- sounds と songs は番号 → 名前。
 function Audio.new(sounds: { [number]: string }, songs: { [number]: string })
-	return setmetatable({ sounds = sounds, songs = songs, song = -1, playing = {} :: { Sound }, rate = 1 }, Audio)
+	return setmetatable({ sounds = sounds, songs = songs, song = -1, playing = {} :: { Sound }, rate = 1, loops = {} :: { [number]: any } }, Audio)
 end
 
 local function find(name: string): Sound?
@@ -28,6 +28,51 @@ function Audio:stopMusic(fade: number)
 		end)
 	end
 	self.playing = {}
+end
+
+-- 繰り返しの効果音 (loop_set)。slot ごとに Looped の Sound を 1 つ持ち、大きさと高さはフレームごとに少しずつ寄せ、
+-- 止める時は消えてから壊す。Mac・Windows の host (engine/kizu/engine/sound_loops.kizu) と同じ寄せ方。
+local GLIDE = 0.35
+
+function Audio:loopFrame(o)
+	local ids = o.loop_id
+	if not ids then
+		return
+	end
+	for slot = 1, 8 do
+		local playing = self.loops[slot]
+		local id = ids[slot]
+		local name = if id and id >= 0 then self.sounds[id] else nil
+		local source = if name then find(name) else nil
+		local target = if source and not o.muted then (o.loop_gain[slot] or 0) / 1000 else 0
+		local pitch = (o.loop_pitch[slot] or 1000) / 1000
+		if playing and (playing.id ~= id or target <= 0) then
+			playing.gain += (0 - playing.gain) * GLIDE
+			if playing.gain > 0.001 then
+				playing.sound.Volume = playing.base * playing.gain
+				continue
+			end
+			playing.sound:Destroy()
+			self.loops[slot] = nil
+			playing = nil
+		end
+		if target > 0 and source then
+			if not playing then
+				local sound = source:Clone()
+				sound.Looped = true
+				sound.Volume = 0
+				sound.PlaybackSpeed = pitch
+				sound.Parent = SoundService
+				sound:Play()
+				playing = { id = id, sound = sound, base = source.Volume, gain = 0, pitch = pitch }
+				self.loops[slot] = playing
+			end
+			playing.gain += (target - playing.gain) * GLIDE
+			playing.pitch += (pitch - playing.pitch) * GLIDE
+			playing.sound.Volume = playing.base * playing.gain
+			playing.sound.PlaybackSpeed = playing.pitch
+		end
+	end
 end
 
 -- このフレームの音 (o はフレームの sound)。muted なら効果音は鳴らさず、BGM を消す。
@@ -79,6 +124,7 @@ function Audio:play(o)
 		volume *= (o.music_gain or 1000) / 1000
 		sound.Volume = if o.muted then 0 else volume
 	end
+	self:loopFrame(o)
 	o.sent = true
 	o.delivered = true
 end

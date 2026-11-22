@@ -44,10 +44,14 @@ pub struct WinAudio {
     count: i64,
     music: WinMusic,
     pcm: WinPcm,
+    formats: [64]usize,
+    loops: SoundLoops,
+    loop_voices: [8]usize,
+    loop_formats: [8]i64,
 }
 
 pub fn new_win_audio() -> WinAudio {
-    return WinAudio { engine: 0, master: 0, voices: [256]usize{}, data: [64]usize{}, bytes: [64]i64{}, next: [64]i64{}, count: 0, music: new_win_music(), pcm: new_win_pcm() };
+    return WinAudio { engine: 0, master: 0, voices: [256]usize{}, data: [64]usize{}, bytes: [64]i64{}, next: [64]i64{}, count: 0, music: new_win_music(), pcm: new_win_pcm(), formats: [64]usize{}, loops: new_sound_loops(), loop_voices: [8]usize{}, loop_formats: [8]i64{ -1, -1, -1, -1, -1, -1, -1, -1 } };
 }
 
 fn win_copies() -> i64 {
@@ -180,6 +184,7 @@ fn win_open_wav(audio: &var WinAudio, id: i64, data: usize, size: i64) -> void {
     }
     audio.data[id] = data + cast<usize>(samples);
     audio.bytes[id] = length;
+    audio.formats[id] = data + cast<usize>(format);
     for 0..win_copies() |k| {
         var voice = WinOut { value: 0 };
         // SAFETY: the method takes the result's address, a WAVEFORMATEX, a UINT32, a float and 3 pointers.
@@ -190,7 +195,83 @@ fn win_open_wav(audio: &var WinAudio, id: i64, data: usize, size: i64) -> void {
     }
 }
 
+fn win_set_voice(voice: usize, gain: f64, pitch: f64) -> void {
+    // SAFETY: SetVolume takes a float and a UINT32.
+    let volume = unsafe cast<extern "c" fn(usize, f32, usize) -> i32>(win_method(voice, 12));
+    // SAFETY: as above.
+    unsafe volume(voice, cast<f32>(gain), 0);
+    // SAFETY: SetFrequencyRatio takes a float and a UINT32.
+    let frequency = unsafe cast<extern "c" fn(usize, f32, usize) -> i32>(win_method(voice, 26));
+    // SAFETY: as above; the loop keeps the ratio within the voice's maximum of 2.
+    unsafe frequency(voice, cast<f32>(pitch), 0);
+}
+
+fn win_loop_voice(audio: &var WinAudio, k: i64, id: i64) -> usize {
+    if audio.loop_voices[k] != 0 and audio.loop_formats[k] == id {
+        return audio.loop_voices[k];
+    }
+    if audio.loop_voices[k] != 0 {
+        win_call0(audio.loop_voices[k], 18);
+        audio.loop_voices[k] = 0;
+        audio.loop_formats[k] = -1;
+    }
+    if audio.formats[id] == 0 {
+        return 0;
+    }
+    var voice = WinOut { value: 0 };
+    // SAFETY: the method takes the result's address, a WAVEFORMATEX, a UINT32, a float and 3 pointers.
+    let make = unsafe cast<extern "c" fn(usize, &var WinOut, usize, usize, f32, usize, usize, usize) -> i32>(win_method(audio.engine, 5));
+    // SAFETY: as above.
+    unsafe make(audio.engine, &var voice, audio.formats[id], 0, cast<f32>(2.0), 0, 0, 0);
+    audio.loop_voices[k] = voice.value;
+    audio.loop_formats[k] = id;
+    return voice.value;
+}
+
+fn win_play_loops(audio: &var WinAudio, sound: &Sound) -> void {
+    if audio.engine == 0 {
+        return;
+    }
+    for 0..max_loops() |k| {
+        let step = sound_loops_step(&var audio.loops, sound, k, audio.count);
+        if step == loop_step_stop() {
+            if audio.loops.started[k] and audio.loop_voices[k] != 0 {
+                win_call2(audio.loop_voices[k], 20, 0, 0);
+                win_call0(audio.loop_voices[k], 22);
+            }
+            audio.loops.started[k] = false;
+            continue;
+        }
+        let id = audio.loops.id[k];
+        if step == loop_step_start() {
+            let voice = win_loop_voice(audio, k, id);
+            if voice == 0 or audio.data[id] == 0 {
+                forget_loop(&var audio.loops, k);
+                continue;
+            }
+            win_call2(voice, 20, 0, 0);
+            win_call0(voice, 22);
+            var buffer = [12]u32{};
+            buffer[0] = 64;
+            buffer[1] = cast<u32>(audio.bytes[id]);
+            buffer[2] = cast<u32>(audio.data[id] % 4294967296);
+            buffer[3] = cast<u32>(audio.data[id] / 4294967296);
+            buffer[8] = 255;
+            let buffer_view = buffer.as_slice();
+            win_call2(voice, 21, win_address_u32(buffer_view), 0);
+            win_set_voice(voice, audio.loops.gain[k], audio.loops.pitch[k]);
+            win_call2(voice, 19, 0, 0);
+            audio.loops.started[k] = true;
+            continue;
+        }
+        if audio.loop_voices[k] != 0 {
+            win_set_voice(audio.loop_voices[k], audio.loops.gain[k], audio.loops.pitch[k]);
+        }
+    }
+}
+
 fn win_play_sounds(audio: &var WinAudio, sound: &Sound) -> void {
+    win_play_loops(audio, sound);
     if !sound_pending(sound) or sound.muted {
         return;
     }
