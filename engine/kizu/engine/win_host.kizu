@@ -33,6 +33,8 @@ pub struct Win {
     urls: fn(i64) -> []u8,
     url_count: i64,
     photo_results: PhotoResults,
+    pace: FramePace,
+    timer: usize,
 }
 
 fn win_hardware() -> u32 {
@@ -73,7 +75,7 @@ pub fn open_win(title: []u8, texts: fn(i64) -> []u8) -> Win {
         }
     }
     let gpu = win_open_gpu(device.value, context.value);
-    return Win { window: window, gpu: gpu, events: new_events(), diag: new_diag(), raw: new_events(), canvas: new_win_canvas(), words: fixed_words(texts), audio: new_win_audio(), swap: swap.value, target: 0, swap_width: 0, swap_height: 0, last: win_now(), pads: new_win_pads(), saves: new_saves(), assets: no_assets(), languages: false, language_told: true, form: 0, mode_told: -1, fullscreen_told: -1, features_told: false, meshes_lost_told: false, quitting: false, size_told: -1, cursor_key: 0, cursor_made: 0, urls: no_urls, url_count: 0, photo_results: new_photo_results() };
+    return Win { window: window, gpu: gpu, events: new_events(), diag: new_diag(), raw: new_events(), canvas: new_win_canvas(), words: fixed_words(texts), audio: new_win_audio(), swap: swap.value, target: 0, swap_width: 0, swap_height: 0, last: win_now(), pads: new_win_pads(), saves: new_saves(), assets: no_assets(), languages: false, language_told: true, form: 0, mode_told: -1, fullscreen_told: -1, features_told: false, meshes_lost_told: false, quitting: false, size_told: -1, cursor_key: 0, cursor_made: 0, urls: no_urls, url_count: 0, photo_results: new_photo_results(), pace: new_frame_pace(), timer: win_open_timer() };
 }
 
 pub fn win_use_urls(win: &var Win, urls: fn(i64) -> []u8, count: i64) -> void {
@@ -98,6 +100,7 @@ pub fn win_use_diag(win: &var Win, diag: Diag) -> void {
 }
 
 pub fn win_begin(win: &var Win, shown: &Frame) -> i64 {
+    win_pace(&var win.pace, win.timer);
     diag_frame(&var win.diag);
     win.events.count = 0;
     win.raw.count = 0;
@@ -165,6 +168,14 @@ pub fn win_begin(win: &var Win, shown: &Frame) -> i64 {
         micros = 0;
     }
     return micros;
+}
+
+pub fn win_pace(pace: &var FramePace, timer: usize) -> void {
+    let wait = pace_wait(pace, win_now());
+    if wait > 0.0 {
+        win_wait(timer, wait);
+    }
+    pace_frame(pace, win_now());
 }
 
 fn win_set_form(win: &var Win, form: i64, width: i64, height: i64) -> void {
@@ -281,6 +292,7 @@ pub fn win_draw(win: &var Win, frame: &var Frame) -> void {
     let heard = notes_pending(&frame.notes);
     win_rumble_frame(&var win.pads, &frame.notes, heard, cast<i64>(win_now() * 1000.0));
     if heard {
+        pace_hear(&var win.pace, &frame.notes);
         photo_asks_hear(&var win.gpu.photo_asks, &var win.photo_results, &frame.notes, true);
         saves_notes(&var win.saves, &frame.notes);
         for 0..frame.notes.count |k| {
@@ -394,7 +406,7 @@ pub fn win_use_look(win: &var Win, look: &Look) -> void {
 }
 
 pub fn win_features(win: &Win) -> i64 {
-    var features = feature_capture() + feature_quit() + feature_window_size() + feature_window_modes() + feature_pcm_audio() + feature_photo();
+    var features = feature_capture() + feature_quit() + feature_window_size() + feature_window_modes() + feature_pcm_audio() + feature_photo() + feature_max_fps();
     if win_pads_can_rumble(&win.pads) {
         features = features + feature_rumble();
     }
