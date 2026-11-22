@@ -524,6 +524,8 @@ pub fn win_paint_overlay(canvas: &var WinCanvas, overlay: &Overlay, texts: &Word
                 win_draw_image(g, canvas, overlay, i, s);
             } else if kind == 7 {
                 win_draw_ring(g, overlay, i, s);
+            } else if kind == 9 {
+                win_draw_polygon(g, overlay, i, s);
             }
             // SAFETY: pairs with the save above.
             unsafe GdipRestoreGraphics(g, state.value);
@@ -531,6 +533,47 @@ pub fn win_paint_overlay(canvas: &var WinCanvas, overlay: &Overlay, texts: &Word
     }
     // SAFETY: g is valid.
     unsafe GdipFlush(g, 1);
+}
+
+fn win_draw_polygon(g: usize, it: &Overlay, i: i64, s: f64) -> void {
+    let from = cast<i64>(it.arg_from[i]);
+    let count = cast<i64>(it.arg_count[i]);
+    if from < 0 or count < 3 or count > max_polygon_points() or from + count > it.args_used {
+        return;
+    }
+    win_move(g, cast<f64>(it.x[i]) * s, cast<f64>(it.y[i]) * s);
+    win_turn(g, it.rot[i]);
+    var points = [128]f32{};
+    for 0..count |k| {
+        let at = from + k;
+        points[k * 2] = cast<f32>(cast<f64>(it.arg_value[at]) * s);
+        points[k * 2 + 1] = cast<f32>(cast<f64>(it.arg_extra[at]) * s);
+    }
+    var made = WinOut { value: 0 };
+    // SAFETY: plain call (FillModeWinding 1 matches Canvas2D and CoreGraphics).
+    unsafe GdipCreatePath(1, &var made);
+    let path = made.value;
+    if path == 0 {
+        return;
+    }
+    let view = points.as_slice();
+    // SAFETY: points holds count PointF values for the call.
+    unsafe GdipAddPathPolygon(path, win_address_f32(view), cast<i32>(count));
+    if it.alpha[i] > 0 {
+        let brush = win_brush(it.color[i], cast<f64>(it.alpha[i]) / 1000.0);
+        win_fill(g, brush, path);
+        win_drop_brush(brush);
+    }
+    if it.line[i] > 0 and it.alpha2[i] > 0 {
+        let width = cast<f64>(it.line[i]) / 10.0 * s;
+        let pen = win_pen(it.stroke[i], cast<f64>(it.alpha2[i]) / 1000.0, width, 0, 2);
+        if it.dash[i] > 0 {
+            win_dash(pen, cast<f64>(it.dash[i]) * s, width);
+        }
+        win_stroke(g, pen, path);
+        win_drop_pen(pen);
+    }
+    win_drop_path(path);
 }
 
 fn win_draw_ring(g: usize, it: &Overlay, i: i64, s: f64) -> void {

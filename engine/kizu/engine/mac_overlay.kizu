@@ -331,6 +331,8 @@ fn paint_area(o: &Objc, canvas: &Canvas, overlay: &Overlay, texts: &Words, raw: 
                 draw_image(canvas, overlay, i, s);
             } else if kind == 7 {
                 draw_ring(g, overlay, i, s);
+            } else if kind == 9 {
+                draw_polygon(g, overlay, i, s);
             }
             // SAFETY: pairs with the save above.
             unsafe CGContextRestoreGState(g);
@@ -389,6 +391,55 @@ fn draw_rect(canvas: &Canvas, it: &Overlay, i: i64, s: f64) -> void {
     if path != 0 {
         // SAFETY: path came from CGPathCreateWithRoundedRect.
         unsafe CGPathRelease(path);
+    }
+}
+
+fn add_polygon_path(g: usize, it: &Overlay, from: i64, count: i64, s: f64) -> void {
+    // SAFETY: g is a valid context; from and count are checked by the caller.
+    unsafe CGContextBeginPath(g);
+    // SAFETY: as above.
+    unsafe CGContextMoveToPoint(g, cast<f64>(it.arg_value[from]) * s, cast<f64>(it.arg_extra[from]) * s);
+    for 1..count |k| {
+        let at = from + k;
+        // SAFETY: as above.
+        unsafe CGContextAddLineToPoint(g, cast<f64>(it.arg_value[at]) * s, cast<f64>(it.arg_extra[at]) * s);
+    }
+    // SAFETY: as above.
+    unsafe CGContextClosePath(g);
+}
+
+fn draw_polygon(g: usize, it: &Overlay, i: i64, s: f64) -> void {
+    let from = cast<i64>(it.arg_from[i]);
+    let count = cast<i64>(it.arg_count[i]);
+    if from < 0 or count < 3 or from + count > it.args_used {
+        return;
+    }
+    // SAFETY: g is a valid context.
+    unsafe CGContextTranslateCTM(g, cast<f64>(it.x[i]) * s, cast<f64>(it.y[i]) * s);
+    if it.rot[i] != 0 {
+        // SAFETY: as above.
+        unsafe CGContextRotateCTM(g, cast<f64>(it.rot[i]) / 1000.0);
+    }
+    if it.alpha[i] > 0 {
+        fill_color(g, it.color[i], it.alpha[i]);
+        add_polygon_path(g, it, from, count, s);
+        // SAFETY: g is a valid context.
+        unsafe CGContextFillPath(g);
+    }
+    if it.line[i] > 0 and it.alpha2[i] > 0 {
+        // SAFETY: g is a valid context.
+        unsafe CGContextSetLineWidth(g, cast<f64>(it.line[i]) / 10.0 * s);
+        // SAFETY: as above (kCGLineCapButt 0, kCGLineJoinRound 1).
+        unsafe CGContextSetLineCap(g, 0);
+        // SAFETY: as above.
+        unsafe CGContextSetLineJoin(g, 1);
+        if it.dash[i] > 0 {
+            dash_line(g, cast<f64>(it.dash[i]) * s);
+        }
+        stroke_color(g, it.stroke[i], cast<f64>(it.alpha2[i]) / 1000.0);
+        add_polygon_path(g, it, from, count, s);
+        // SAFETY: g is a valid context.
+        unsafe CGContextStrokePath(g);
     }
 }
 

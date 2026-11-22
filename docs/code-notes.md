@@ -428,6 +428,8 @@ key はゲームが付ける番号で、フレームをまたいで同じ物に�
            (0xFFFFFF ならそのまま。透明を掛ける前の色に掛ける)、alpha は濃さ。Roblox は描かない。
   ring     輪のゲージ。(x, y) 中心、w 半径、line 太さ、a は描く割合 (0..10000)。上から時計回りに描き、rot は始めの向き (mrad)。
            端は切ったまま (丸めない)。Roblox は描かない。
+  image_polygon (8) 画像の破片。(x, y) 基準点、rot 回転、text 画像の番号。3〜8 頂点を耳切りで三角形に分けて arg_* (kind 5 が xy、6 が uv) に積む。Roblox は描かない。
+  polygon (9) 単色塗り＋枠線の任意 2D 多角形 (凸・凹対応)。(x, y) 基準点、rot 回転 (mrad)、color 塗り色、alpha 塗り不透明度、alpha2 枠線不透明度 (既定は alpha、`set_stroke_alpha` で独立指定)、line と stroke が枠線の太さと色、dash が破線の長さ。3〜64 頂点 (`max_polygon_points()`) を arg_* (kind 5 が xy) に 1 頂点 1 スロットで積む。Web (Canvas2D)・Mac (CoreGraphics)・Windows (GDI+、FillModeWinding) で非ゼロ巻き規則・round join・butt cap を揃えて描き、Roblox は無視する。
 太さ (line と、line の line2) は画面の単位の 1/10。
 grid はドットの格子 (画面の高さのドットの数。0 なら揃えない)。ドット絵のゲームが付けると、host は回していない四角の縁と
 文字の位置を、その格子 (画面の左上から、縦横同じ大きさのドット) のピクセルに揃える。並べた四角の間にすき間もにじみも出ない。
@@ -447,6 +449,7 @@ grid はドットの格子 (画面の高さのドットの数。0 なら揃え�
   - `set_pixelated(o, i)`: 近い画素で拡大する (ドット絵の粒を保つ。dash に -1)。Web は `imageSmoothingEnabled = false`、Mac は補間なし、Windows は NearestNeighbor (画素の位置は Half のまま)。
   - `set_flip(o, i, 左右, 上下)`: 絵を中心で反転する (flip の 1 が左右、2 が上下)。回転 (`set_turn`) の後に掛けるので、反転した絵が回る。`set_part`・`set_pixelated` と一緒に使える。反転しない絵はハッシュが変わらない。Web は `scale`、Mac は `CGContextScaleCTM`、Windows は `GdipScaleWorldTransform`。Roblox は絵を描かないので見ない。
 - `ring`: 輪のゲージ (中心・半径・割合 0..1・太さ・色・濃さ)。host は弧で描く (Web は canvas の arc、Mac は CGContextAddArc、Windows は GdipAddPathArc)。
+- `polygon` (`polygon.kizu`): 画像不要の単色塗りつぶし＋枠線つき任意 2D 多角形 (`overlay_polygon()` = 9)。`PolygonPoint { x: i32, y: i32 }` (`polygon_point(x, y)`、動的頂点列用の 64 要素バッファ `new_polygon_points()`) を 3〜`max_polygon_points()` (64) 頂点受け取り、`Overlay` の構造体サイズを増やさず既存の `arg_*` プール (`arg_kind_point()` = 5、`arg_value = x`, `arg_extra = y`) に 1 頂点 1 スロットで積む (頂点数が範囲外または空きスロット不足なら `-1` を返し状態を変えない)。`emit_overlay` (`draw_arg`) と `overlay_fingerprint`・`clear_frame` をそのまま共有するため使わないゲームの wasm 大きさ・ハッシュに影響しない。`set_turn`・`set_clip`・`set_stroke`・`set_stroke_alpha` (枠線不透明度を `alpha2` に設定、`overlay_polygon()` のみに適用)・`set_dash` に対応し、`alpha == 0` の枠線のみ・半透明塗り＋不透明枠線も 1 項目で描ける。Web (Canvas2D)・Mac (CoreGraphics)・Windows (GDI+ の `FillModeWinding`) の 3 ターゲットで非ゼロ巻き規則・round join・butt cap を揃え、Roblox (`Overlay.luau`) は GUI 制約上無視する。
 - `allow_overlap`: 重なってよいフラグ (3D の物に付いて動く字・飛び出す演出の字・画像の上に重ねる数字など)。verify の layout のステップがこの物を重なりの検査から外す (画面の外へ出たかは外さない。3D の物に付く字は、その物が画面の外にある時はゲームが描かない)。描き方は変わらない。
 - 部品 (`ui.kizu`。engine のコマンドだけで組み、色・字・画像はゲームが渡す): `gauge` は下地の輪 (割合 1)・割合の輪・まん中の数字 (key・key+1・key+2。字の大きさは輪の内側の 0.42、入る幅は 0.82) を置いて数字の番号を返す。`column(x, top, gap)`・`row(left, y, gap)` が `Stack` を作り、`next(&var stack, 大きさ)` が次の物のまん中 (縦なら y、横なら x) を返して、大きさとすき間の分だけ進める (`stack.at` が今の端)。`icon_text` は画像 (高さ size の正方形) の右に数字 (左揃え、大きさ size の 0.8) を置いて数字の番号を返す。部品を別の module (`ui::`) にしないのは、kizu に相対 import が無く、engine の外の module からは `<ゲームの名前>::engine` と書くしかないため。
 - `layout_report` (`layout.kizu`): 画面に重ねる物のうち、字と画像 (濃さが 0 でなく、回していない物) の箱を出し、画面の外へ出た物と、字と字・字と画像の重なり (縦横とも 2 単位より深い物。`allow_overlap` の物は外す) を 1 行ずつ出して数を返す。字の幅は見積もり (ASCII 0.6・空白 0.3・3 byte 以上の UTF-8 の字 1.0 を字の大きさに掛け、入る幅で縮む)、高さは字の大きさの 0.9 (1 行増えるごとに 1.1)。画像は大きさのまま。ゲームの headless の `layout <入力列> <tick> <横の幅>` (desktop の `layout`。hello が見本) が使い、verify の layout のステップ (`tools/layout.py`) が状態ごとの初めの画面とタイトルで流す。横の幅はゲームの `verify.json` の `"layout": {"aspects": [...]}` (無ければ 1778)。

@@ -38,3 +38,4 @@ kega で「AI が変更 → 検査 → 見つけたミスをルールにする�
 - [x] K33 効果音の表の音を繰り返し鳴らし続け、大きさと高さを毎フレーム変える `loop_set` を Web・Mac・Windows・Roblox に足す (#81。Windows は build まで、実機の耳では K14 で)
 - [x] K34 コントローラーの振動 `note_rumble` (`rumble`・`rumble_stop`・`feature_rumble`) を Windows (XInput)・Mac (GameController)・Web (vibrationActuator)・Roblox (HapticService) に足す (#85。実機の振動は K35 で)
 - [ ] K35 振動を実機で確かめる: Windows の XInput のパッド、Mac の GameController (左右の握り)、Web (Chrome・Safari)、Roblox。Windows の Raw Input のパッド (DualSense など) は振動しない
+- [x] K36 Overlay に画像不要の単色塗り＋枠線の任意 2D 多角形 `polygon` (`PolygonPoint`・`polygon_point`・`max_polygon_points`・`set_stroke_alpha`) を Web・Mac・Windows に足す (#87。Roblox は GUI 制約上無視)
