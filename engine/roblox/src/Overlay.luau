@@ -17,6 +17,9 @@ local SHADE = 5
 local IMAGE = 6
 -- 輪のゲージも Roblox では描かない (GUI に弧を描く物が無いため)。
 local RING = 7
+-- 画像の破片と多角形も Roblox では描かない (GUI に任意の多角形を描く物が無いため)。
+local IMAGE_POLYGON = 8
+local POLYGON = 9
 local FONT = Font.fromEnum(Enum.Font.GothamBlack)
 local MAX_TEXT = 100
 
@@ -340,9 +343,12 @@ function Overlay:show(o, size: Vector2)
 	local seen = {}
 	for i = 1, o.count do
 		local key, kind = o.key[i], o.kind[i]
+		if kind == IMAGE or kind == RING or kind == IMAGE_POLYGON or kind == POLYGON then
+			continue
+		end
 		seen[key] = true
 		local item = make(self, key, kind, (kind == RECT or kind == TEXT) and o.button[i] >= 0)
-		put(item.last, item.object, "Visible", kind ~= IMAGE and kind ~= RING)
+		put(item.last, item.object, "Visible", true)
 		put(item.last, item.object, "ZIndex", i * 2)
 		if kind == RECT then
 			rect(item, o, i, s, step)
