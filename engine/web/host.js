@@ -989,5 +989,7 @@ export async function start(config) {
     const found = useHash ? readHash() : null;
     if (found) open(found, false);
     nextFrame(frame);
+    // 入力の handler を付け終えた印。touch の検査 (tools/touch_run.py・touch_webkit.cjs) はこれを待ってから触る。
+    window.kegaStarted = true;
   }
 }
