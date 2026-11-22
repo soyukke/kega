@@ -1,0 +1,260 @@
+import probe::engine;
+import std;
+import std::math;
+import std::mem;
+
+fn sample_words(id: i64) -> []u8 {
+    return "";
+}
+
+fn check_limits_and_pool() -> bool {
+    var frame = engine::new_frame();
+    if engine::overlay_polygon() != 9 or engine::max_polygon_points() != 64 {
+        return false;
+    }
+    var one = [1]engine::PolygonPoint { engine::polygon_point(1.0, 2.0) };
+    let one_slice = one.as_slice();
+    var two = [2]engine::PolygonPoint { engine::polygon_point(1.0, 2.0), engine::polygon_point(3.0, 4.0) };
+    let two_slice = two.as_slice();
+    let z = engine::polygon_point(0.0, 0.0);
+    var over = [65]engine::PolygonPoint {
+        z, z, z, z, z, z, z, z,
+        z, z, z, z, z, z, z, z,
+        z, z, z, z, z, z, z, z,
+        z, z, z, z, z, z, z, z,
+        z, z, z, z, z, z, z, z,
+        z, z, z, z, z, z, z, z,
+        z, z, z, z, z, z, z, z,
+        z, z, z, z, z, z, z, z,
+        z,
+    };
+    let over_slice = over.as_slice();
+    if engine::polygon(&var frame.overlay, 1, 100.0, 100.0, 0xffffff, 1.0, one_slice[0..0]) != -1 {
+        return false;
+    }
+    if engine::polygon(&var frame.overlay, 2, 100.0, 100.0, 0xffffff, 1.0, one_slice) != -1 {
+        return false;
+    }
+    if engine::polygon(&var frame.overlay, 3, 100.0, 100.0, 0xffffff, 1.0, two_slice) != -1 {
+        return false;
+    }
+    if engine::polygon(&var frame.overlay, 4, 100.0, 100.0, 0xffffff, 1.0, over_slice) != -1 {
+        return false;
+    }
+    if frame.overlay.count != 0 or frame.overlay.args_used != 0 {
+        return false;
+    }
+    var pts64 = engine::new_polygon_points();
+    for 0..64 |k| {
+        pts64[k] = engine::polygon_point(cast<f64>(k - 32), cast<f64>(32 - k));
+    }
+    let slice64 = pts64.as_slice();
+    for 0..63 |k| {
+        if engine::polygon(&var frame.overlay, 100 + k, 100.0, 100.0, 0x112233, 1.0, slice64) != k {
+            return false;
+        }
+    }
+    if frame.overlay.args_used != 4032 {
+        return false;
+    }
+    let slice62 = slice64[0..62];
+    if engine::polygon(&var frame.overlay, 200, 100.0, 100.0, 0x112233, 1.0, slice62) < 0 {
+        return false;
+    }
+    if frame.overlay.args_used != 4094 {
+        return false;
+    }
+    let tri = slice64[0..3];
+    let count_before = frame.overlay.count;
+    if engine::polygon(&var frame.overlay, 201, 100.0, 100.0, 0x112233, 1.0, tri) != -1 {
+        return false;
+    }
+    if frame.overlay.count != count_before or frame.overlay.args_used != 4094 {
+        return false;
+    }
+    engine::clear_frame(&var frame);
+    if frame.overlay.count != 0 or frame.overlay.args_used != 0 {
+        return false;
+    }
+    engine::set_overlay_limit(&var frame.overlay, 1);
+    if engine::polygon(&var frame.overlay, 1, 50.0, 50.0, 0x336699, 1.0, tri) != 0 {
+        return false;
+    }
+    if engine::polygon(&var frame.overlay, 2, 50.0, 50.0, 0x336699, 1.0, tri) != -1 {
+        return false;
+    }
+    if frame.overlay.count != 1 or frame.overlay.args_used != 3 {
+        return false;
+    }
+    return true;
+}
+
+fn check_stroke_alpha_and_fingerprint() -> bool {
+    var frame = engine::new_frame();
+    let r = engine::rect(&var frame.overlay, 1, 100.0, 100.0, 40.0, 40.0, 0x224466, 0.5);
+    engine::set_stroke_alpha(&var frame.overlay, r, 1.0);
+    if frame.overlay.alpha2[r] != 500 {
+        return false;
+    }
+    var tri = [3]engine::PolygonPoint {
+        engine::polygon_point(-30.0, -20.0),
+        engine::polygon_point(40.0, -10.0),
+        engine::polygon_point(5.0, 35.0),
+    };
+    let tri_view = tri.as_slice();
+    let p = engine::polygon(&var frame.overlay, 2, 200.0, 200.0, 0x3388ff, 0.3, tri_view);
+    if p < 0 or frame.overlay.kind[p] != 9 or frame.overlay.alpha[p] != 300 or frame.overlay.alpha2[p] != 300 {
+        return false;
+    }
+    engine::set_stroke(&var frame.overlay, p, 4.0, 0xffffff);
+    engine::set_stroke_alpha(&var frame.overlay, p, 1.0);
+    if frame.overlay.alpha[p] != 300 or frame.overlay.alpha2[p] != 1000 or frame.overlay.line[p] != 40 {
+        return false;
+    }
+    let fp1 = engine::overlay_fingerprint(&frame.overlay);
+
+    engine::clear_frame(&var frame);
+    let r2 = engine::rect(&var frame.overlay, 1, 100.0, 100.0, 40.0, 40.0, 0x224466, 0.5);
+    engine::set_stroke_alpha(&var frame.overlay, r2, 1.0);
+    let p2 = engine::polygon(&var frame.overlay, 2, 200.0, 200.0, 0x3388ff, 0.3, tri_view);
+    engine::set_stroke(&var frame.overlay, p2, 4.0, 0xffffff);
+    engine::set_stroke_alpha(&var frame.overlay, p2, 1.0);
+    if fp1 != engine::overlay_fingerprint(&frame.overlay) {
+        return false;
+    }
+
+    engine::set_stroke_alpha(&var frame.overlay, p2, 0.8);
+    if fp1 == engine::overlay_fingerprint(&frame.overlay) {
+        return false;
+    }
+
+    engine::clear_frame(&var frame);
+    var tri2 = [3]engine::PolygonPoint {
+        engine::polygon_point(-30.0, -20.0),
+        engine::polygon_point(41.0, -10.0),
+        engine::polygon_point(5.0, 35.0),
+    };
+    let tri2_view = tri2.as_slice();
+    engine::rect(&var frame.overlay, 1, 100.0, 100.0, 40.0, 40.0, 0x224466, 0.5);
+    let p3 = engine::polygon(&var frame.overlay, 2, 200.0, 200.0, 0x3388ff, 0.3, tri2_view);
+    engine::set_stroke(&var frame.overlay, p3, 4.0, 0xffffff);
+    engine::set_stroke_alpha(&var frame.overlay, p3, 1.0);
+    if fp1 == engine::overlay_fingerprint(&frame.overlay) {
+        return false;
+    }
+    return true;
+}
+
+fn check_mac_shot() -> bool {
+    comptime if std::target::is_darwin() {
+        var frame = engine::new_frame();
+        engine::rect(&var frame.overlay, 1, 640.0, 500.0, 1400.0, 1000.0, 0x000000, 1.0);
+        var concave = [8]engine::PolygonPoint {
+            engine::polygon_point(-60.0, -60.0),
+            engine::polygon_point(60.0, -60.0),
+            engine::polygon_point(60.0, -25.0),
+            engine::polygon_point(-10.0, -25.0),
+            engine::polygon_point(-10.0, 25.0),
+            engine::polygon_point(60.0, 25.0),
+            engine::polygon_point(60.0, 60.0),
+            engine::polygon_point(-60.0, 60.0),
+        };
+        let concave_view = concave.as_slice();
+        let c = engine::polygon(&var frame.overlay, 2, 300.0, 300.0, 0x22aa44, 1.0, concave_view);
+        engine::set_stroke(&var frame.overlay, c, 8.0, 0xffcc00);
+
+        var sq = [4]engine::PolygonPoint {
+            engine::polygon_point(-50.0, -50.0),
+            engine::polygon_point(50.0, -50.0),
+            engine::polygon_point(50.0, 50.0),
+            engine::polygon_point(-50.0, 50.0),
+        };
+        let sq_view = sq.as_slice();
+        let outline = engine::polygon(&var frame.overlay, 3, 600.0, 300.0, 0xff0000, 0.0, sq_view);
+        engine::set_stroke(&var frame.overlay, outline, 8.0, 0x00ccff);
+        engine::set_stroke_alpha(&var frame.overlay, outline, 1.0);
+
+        let assets = engine::no_assets();
+        let look = engine::default_look();
+        let path: []u8 = "polygon_shot.raw";
+        if !engine::mac_shot(&frame, sample_words, &assets, &look, 1280, 1000, path) {
+            return false;
+        }
+        let allocator = mem::page_allocator();
+        let io = std::io::blocking();
+        var data = std::fs::read_file(io, allocator, &path, mem::Limit::Unlimited) catch return false;
+        defer data.deinit(allocator);
+        let pixels = data.as_bytes();
+        if mem::len(pixels) != 1280 * 1000 * 4 {
+            return false;
+        }
+        let spine = (300 * 1280 + 265) * 4;
+        if pixels[spine + 1] < 150 or pixels[spine + 2] > 60 {
+            return false;
+        }
+        let notch = (300 * 1280 + 325) * 4;
+        if pixels[notch] > 10 or pixels[notch + 1] > 10 or pixels[notch + 2] > 10 {
+            return false;
+        }
+        let inside_outline = (300 * 1280 + 600) * 4;
+        if pixels[inside_outline] > 10 or pixels[inside_outline + 1] > 10 or pixels[inside_outline + 2] > 10 {
+            return false;
+        }
+        let edge_outline = (300 * 1280 + 550) * 4;
+        if pixels[edge_outline] < 240 or pixels[edge_outline + 1] < 190 or pixels[edge_outline + 2] > 20 {
+            return false;
+        }
+    }
+    return true;
+}
+
+export "browser" fn probe_draw_polygons() -> i32 {
+    var frame = engine::new_frame();
+    var concave = [6]engine::PolygonPoint {
+        engine::polygon_point(-40.0, -30.0),
+        engine::polygon_point(40.0, -30.0),
+        engine::polygon_point(40.0, 30.0),
+        engine::polygon_point(0.0, 0.0),
+        engine::polygon_point(-40.0, 30.0),
+        engine::polygon_point(-20.0, 0.0),
+    };
+    let concave_view = concave.as_slice();
+    let p1 = engine::polygon(&var frame.overlay, 10, 200.0, 300.0, 0x3366ff, 0.4, concave_view);
+    engine::set_stroke(&var frame.overlay, p1, 3.5, 0xffffff);
+    engine::set_stroke_alpha(&var frame.overlay, p1, 1.0);
+    engine::set_turn(&var frame.overlay, p1, 0.5);
+    engine::set_clip(&var frame.overlay, p1, 150.0, 250.0, 100.0, 100.0);
+
+    var ring = engine::new_polygon_points();
+    for 0..32 |k| {
+        let a = cast<f64>(k) * 6.283185307179586 / 32.0;
+        ring[k] = engine::polygon_point(50.0 * math::cos<f64>(a), 50.0 * math::sin<f64>(a));
+    }
+    let ring_view = ring.as_slice();
+    let p2 = engine::polygon(&var frame.overlay, 11, 500.0, 400.0, 0, 0.0, ring_view[0..32]);
+    engine::set_stroke(&var frame.overlay, p2, 5.0, 0xffaa00);
+    engine::set_stroke_alpha(&var frame.overlay, p2, 0.75);
+    engine::set_dash(&var frame.overlay, p2, 12.0);
+
+    engine::emit_frame(&var frame);
+    return cast<i32>(engine::overlay_fingerprint(&frame.overlay) % 1000000);
+}
+
+pub fn main() -> !std::process::ExitStatus {
+    comptime if std::target::is_native() {
+        if !check_limits_and_pool() {
+            print("overlay-polygon: limits/pool failed");
+            return std::process::ExitStatus::Failure;
+        }
+        if !check_stroke_alpha_and_fingerprint() {
+            print("overlay-polygon: stroke_alpha/fingerprint failed");
+            return std::process::ExitStatus::Failure;
+        }
+        if !check_mac_shot() {
+            print("overlay-polygon: mac shot failed");
+            return std::process::ExitStatus::Failure;
+        }
+        print("overlay-polygon native ok");
+    }
+    return std::process::ExitStatus::Success;
+}
