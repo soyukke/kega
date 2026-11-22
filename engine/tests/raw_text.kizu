@@ -1,0 +1,290 @@
+import probe::engine;
+import std;
+import std::mem;
+
+fn sample_words(id: i64) -> []u8 {
+    if id == 0 {
+        return "Score: {0}";
+    }
+    return "";
+}
+
+fn raw_equals(o: &engine::Overlay, i: i64, expected: []u8) -> bool {
+    var buf = [2048]u8{};
+    let n = engine::copy_raw_text(o, i, &var buf);
+    let view = buf.as_bytes();
+    return n == mem::len(expected) and mem::equal_bytes(view[0..n], expected);
+}
+
+fn check_basic_and_fingerprint() -> bool {
+    var frame = engine::new_frame();
+    engine::rect(&var frame.overlay, 1, 100.0, 100.0, 80.0, 40.0, 0x336699, 1.0);
+    let t0 = engine::text(&var frame.overlay, 2, 200.0, 100.0, 32.0, 0, 0xffffff, 1.0);
+    engine::set_args(&var frame.overlay, t0, -1, 42, 0, 0);
+    let fp_plain_a = engine::overlay_fingerprint(&frame.overlay);
+
+    engine::clear_frame(&var frame);
+    engine::rect(&var frame.overlay, 1, 100.0, 100.0, 80.0, 40.0, 0x336699, 1.0);
+    let t1 = engine::text(&var frame.overlay, 2, 200.0, 100.0, 32.0, 0, 0xffffff, 1.0);
+    engine::set_args(&var frame.overlay, t1, -1, 42, 0, 0);
+    if fp_plain_a != engine::overlay_fingerprint(&frame.overlay) {
+        return false;
+    }
+
+    let r0 = engine::raw_text(&var frame.overlay, 10, 300.0, 200.0, 32.0, "Alpha {0} {name}", 0xffffff, 1.0);
+    if r0 < 0 or !engine::is_raw_text(&frame.overlay, r0) or frame.overlay.arg_count[r0] != 2 {
+        return false;
+    }
+    let fp_raw_a = engine::overlay_fingerprint(&frame.overlay);
+    var buf = [2048]u8{};
+    let n = engine::copy_raw_text(&frame.overlay, r0, &var buf);
+    let view = buf.as_bytes();
+    if n != 16 or !mem::equal_bytes(view[0..n], "Alpha {0} {name}") {
+        return false;
+    }
+
+    engine::clear_frame(&var frame);
+    engine::rect(&var frame.overlay, 1, 100.0, 100.0, 80.0, 40.0, 0x336699, 1.0);
+    let t2 = engine::text(&var frame.overlay, 2, 200.0, 100.0, 32.0, 0, 0xffffff, 1.0);
+    engine::set_args(&var frame.overlay, t2, -1, 42, 0, 0);
+    engine::raw_text(&var frame.overlay, 10, 300.0, 200.0, 32.0, "Alpha {0} {name}", 0xffffff, 1.0);
+    if fp_raw_a != engine::overlay_fingerprint(&frame.overlay) {
+        return false;
+    }
+
+    engine::clear_frame(&var frame);
+    engine::rect(&var frame.overlay, 1, 100.0, 100.0, 80.0, 40.0, 0x336699, 1.0);
+    let t3 = engine::text(&var frame.overlay, 2, 200.0, 100.0, 32.0, 0, 0xffffff, 1.0);
+    engine::set_args(&var frame.overlay, t3, -1, 42, 0, 0);
+    engine::raw_text(&var frame.overlay, 10, 300.0, 200.0, 32.0, "Alpha {0} {namf}", 0xffffff, 1.0);
+    if fp_raw_a == engine::overlay_fingerprint(&frame.overlay) {
+        return false;
+    }
+
+    engine::clear_frame(&var frame);
+    engine::raw_text(&var frame.overlay, 1, 100.0, 100.0, 24.0, "ab", 0xffffff, 1.0);
+    engine::raw_text(&var frame.overlay, 2, 100.0, 140.0, 24.0, "c", 0xffffff, 1.0);
+    let fp_split1 = engine::overlay_fingerprint(&frame.overlay);
+
+    engine::clear_frame(&var frame);
+    engine::raw_text(&var frame.overlay, 1, 100.0, 100.0, 24.0, "a", 0xffffff, 1.0);
+    engine::raw_text(&var frame.overlay, 2, 100.0, 140.0, 24.0, "bc", 0xffffff, 1.0);
+    if fp_split1 == engine::overlay_fingerprint(&frame.overlay) {
+        return false;
+    }
+    return true;
+}
+
+fn check_truncation_and_clear() -> bool {
+    var frame = engine::new_frame();
+    var chunk = [256]u8{};
+    for 0..256 |k| {
+        chunk[k] = 65;
+    }
+    let slice = chunk.as_bytes();
+    // 127 * 32 = 4064 slots; plus 31 slots (248 bytes) = 4095 slots used (1 slot = 8 bytes left).
+    for 0..127 |k| {
+        engine::raw_text(&var frame.overlay, k, 10.0, 10.0, 12.0, slice, 0xffffff, 1.0);
+    }
+    engine::raw_text(&var frame.overlay, 200, 10.0, 10.0, 12.0, slice[0..248], 0xffffff, 1.0);
+    if frame.overlay.args_used != 4095 {
+        return false;
+    }
+    // 8 bytes left: "あいう" is 9 UTF-8 bytes (3 per char), so only 2 chars (6 bytes) must fit cleanly!
+    let jp = engine::raw_text(&var frame.overlay, 201, 10.0, 10.0, 12.0, "あいう", 0xffffff, 1.0);
+    if jp < 0 or frame.overlay.args_used != 4096 or !raw_equals(&frame.overlay, jp, "あい") {
+        return false;
+    }
+    // 0 slots left: must safely produce empty string.
+    let jp2 = engine::raw_text(&var frame.overlay, 202, 10.0, 10.0, 12.0, "え", 0xffffff, 1.0);
+    if jp2 < 0 or !raw_equals(&frame.overlay, jp2, "") {
+        return false;
+    }
+    engine::clear_frame(&var frame);
+    if frame.overlay.args_used != 0 or frame.overlay.count != 0 {
+        return false;
+    }
+    let after = engine::raw_text(&var frame.overlay, 1, 100.0, 100.0, 24.0, "再生中", 0xffffff, 1.0);
+    if after != 0 or !raw_equals(&frame.overlay, after, "再生中") {
+        return false;
+    }
+    return true;
+}
+
+fn check_buttons_and_layout() -> bool {
+    var o = engine::new_overlay();
+    let left = engine::raw_text(&var o, 1, 100.0, 200.0, 40.0, "Left", 0xffffff, 1.0);
+    engine::set_align(&var o, left, 0);
+    engine::set_width(&var o, left, 200.0);
+    engine::set_button(&var o, left, 11);
+
+    let center = engine::raw_text(&var o, 2, 500.0, 200.0, 40.0, "Center", 0xffffff, 1.0);
+    engine::set_align(&var o, center, 1);
+    engine::set_width(&var o, center, 200.0);
+    engine::set_button(&var o, center, 12);
+
+    let right = engine::raw_text(&var o, 3, 900.0, 200.0, 40.0, "Right", 0xffffff, 1.0);
+    engine::set_align(&var o, right, 2);
+    engine::set_width(&var o, right, 200.0);
+    engine::set_button(&var o, right, 13);
+
+    let clipped = engine::raw_text(&var o, 4, 100.0, 320.0, 40.0, "Clipped", 0xffffff, 1.0);
+    engine::set_align(&var o, clipped, 0);
+    engine::set_width(&var o, clipped, 200.0);
+    engine::set_clip(&var o, clipped, 100.0, 300.0, 100.0, 40.0);
+    engine::set_button(&var o, clipped, 14);
+
+    var buttons = engine::new_buttons();
+    engine::remember_buttons(&var buttons, &o);
+    if engine::button_at(&buttons, 150.0, 200.0) != 11 or engine::button_at(&buttons, 90.0, 200.0) != -1 {
+        return false;
+    }
+    if engine::button_at(&buttons, 590.0, 200.0) != 12 or engine::button_at(&buttons, 610.0, 200.0) != -1 {
+        return false;
+    }
+    if engine::button_at(&buttons, 710.0, 200.0) != 13 or engine::button_at(&buttons, 910.0, 200.0) != -1 {
+        return false;
+    }
+    if engine::button_at(&buttons, 150.0, 320.0) != 14 or engine::button_at(&buttons, 250.0, 320.0) != -1 {
+        return false;
+    }
+
+    let words = engine::fixed_words(sample_words);
+    if engine::layout_report_words(&o, 1778.0, &words) != 0 {
+        return false;
+    }
+    engine::raw_text(&var o, 5, 500.0, 200.0, 40.0, "Overlap", 0xffffff, 1.0);
+    if engine::layout_report_words(&o, 1778.0, &words) == 0 {
+        return false;
+    }
+    return true;
+}
+
+fn check_mac_render() -> bool {
+    comptime if std::target::is_darwin() {
+        var frame = engine::new_frame();
+        engine::rect(&var frame.overlay, 1, 640.0, 500.0, 1400.0, 1000.0, 0x000000, 1.0);
+        let plain = engine::raw_text(&var frame.overlay, 2, 200.0, 200.0, 60.0, "Track 01: テスト", 0xffffff, 1.0);
+        engine::set_align(&var frame.overlay, plain, 0);
+        engine::set_shadow(&var frame.overlay, plain, 4.0, 4.0, 0x0000ff);
+
+        let clipped = engine::raw_text(&var frame.overlay, 3, 200.0, 400.0, 60.0, "HHHH", 0x00ff00, 1.0);
+        engine::set_align(&var frame.overlay, clipped, 0);
+        engine::set_clip(&var frame.overlay, clipped, 180.0, 400.0, 400.0, 50.0);
+
+        let wrapped = engine::raw_text(&var frame.overlay, 4, 200.0, 600.0, 36.0, "あいうえお かきくけこ", 0xff8800, 1.0);
+        engine::set_align(&var frame.overlay, wrapped, 0);
+        engine::set_wrap(&var frame.overlay, wrapped, 160.0);
+
+        let assets = engine::no_assets();
+        let look = engine::default_look();
+        let path: []u8 = "raw_text_shot.raw";
+        if !engine::mac_shot(&frame, sample_words, &assets, &look, 1280, 1000, path) {
+            return false;
+        }
+        let allocator = mem::page_allocator();
+        let io = std::io::blocking();
+        var data = std::fs::read_file(io, allocator, &path, mem::Limit::Unlimited) catch return false;
+        defer data.deinit(allocator);
+        let pixels = data.as_bytes();
+        if mem::len(pixels) != 1280 * 1000 * 4 {
+            return false;
+        }
+
+        var plain_lit = 0;
+        for 160..240 |y| {
+            for 190..700 |x| {
+                let at = (y * 1280 + x) * 4;
+                if pixels[at + 2] > 200 and pixels[at + 1] > 200 {
+                    plain_lit = plain_lit + 1;
+                }
+            }
+        }
+        var clip_above = 0;
+        var clip_below = 0;
+        for 360..400 |y| {
+            for 180..500 |x| {
+                let at = (y * 1280 + x) * 4;
+                if pixels[at + 1] > 10 {
+                    clip_above = clip_above + 1;
+                }
+            }
+        }
+        for 400..445 |y| {
+            for 180..500 |x| {
+                let at = (y * 1280 + x) * 4;
+                if pixels[at + 1] > 200 {
+                    clip_below = clip_below + 1;
+                }
+            }
+        }
+        var wrap_lit = 0;
+        for 550..660 |y| {
+            for 190..400 |x| {
+                let at = (y * 1280 + x) * 4;
+                if pixels[at + 2] > 200 {
+                    wrap_lit = wrap_lit + 1;
+                }
+            }
+        }
+        if plain_lit < 300 or clip_above != 0 or clip_below < 150 or wrap_lit < 150 {
+            return false;
+        }
+        if engine::overlay_button_at(&frame.overlay, 200, 200) != -1 {
+            return false;
+        }
+        let btn = engine::raw_text(&var frame.overlay, 9, 100.0, 800.0, 40.0, "Click", 0xffffff, 1.0);
+        engine::set_align(&var frame.overlay, btn, 0);
+        engine::set_width(&var frame.overlay, btn, 200.0);
+        engine::set_clip(&var frame.overlay, btn, 100.0, 780.0, 120.0, 40.0);
+        engine::set_button(&var frame.overlay, btn, 77);
+        if engine::overlay_button_at(&frame.overlay, 150, 800) != 77 or engine::overlay_button_at(&frame.overlay, 250, 800) != -1 {
+            return false;
+        }
+    }
+    return true;
+}
+
+export "browser" fn probe_draw_raw() -> i32 {
+    var frame = engine::new_frame();
+    let t = engine::text(&var frame.overlay, 1, 100.0, 100.0, 32.0, 0, 0xffffff, 1.0);
+    engine::set_args(&var frame.overlay, t, -1, 99, 0, 0);
+
+    let r1 = engine::raw_text(&var frame.overlay, 2, 100.0, 200.0, 32.0, "Track 01: Piano", 0xffffff, 1.0);
+    engine::set_align(&var frame.overlay, r1, 0);
+    engine::set_width(&var frame.overlay, r1, 300.0);
+    engine::set_shadow(&var frame.overlay, r1, 2.0, 2.0, 0x000000);
+    engine::set_clip(&var frame.overlay, r1, 90.0, 180.0, 200.0, 40.0);
+    engine::set_button(&var frame.overlay, r1, 41);
+
+    let r2 = engine::raw_text(&var frame.overlay, 3, 400.0, 300.0, 28.0, "トラック01: {0} {name}", 0x88ccff, 1.0);
+    engine::set_wrap(&var frame.overlay, r2, 240.0);
+    engine::set_turn(&var frame.overlay, r2, 0.25);
+
+    engine::raw_text(&var frame.overlay, 4, 400.0, 400.0, 24.0, "", 0xffffff, 1.0);
+    engine::emit_frame(&var frame);
+    return cast<i32>(engine::overlay_fingerprint(&frame.overlay) % 1000000);
+}
+
+pub fn main() -> !std::process::ExitStatus {
+    comptime if std::target::is_native() {
+        if !check_basic_and_fingerprint() {
+            print("raw-text: basic/fingerprint failed");
+            return std::process::ExitStatus::Failure;
+        }
+        if !check_truncation_and_clear() {
+            print("raw-text: truncation/clear failed");
+            return std::process::ExitStatus::Failure;
+        }
+        if !check_buttons_and_layout() {
+            print("raw-text: buttons/layout failed");
+            return std::process::ExitStatus::Failure;
+        }
+        if !check_mac_render() {
+            print("raw-text: mac render failed");
+            return std::process::ExitStatus::Failure;
+        }
+        print("raw-text native ok");
+    }
+    return std::process::ExitStatus::Success;
+}

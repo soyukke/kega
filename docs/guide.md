@@ -100,6 +100,8 @@ Mac・Windows が `event_feature` に `feature_window_modes()` を含めたら�
 
 Overlay の項目数は既定で 1024。粒などを多く並べる画面は描画前に `set_overlay_limit(&var frame.overlay, 4096)` を呼ぶ。設定は Overlay を新しく作るまで有効。上限いっぱいなら追加関数は −1 を返す。描画数を継続して検査するにはゲームの `verify.json` に `budgets.overlay_items` を設定する。
 
+実行時に決まる任意の UTF-8 文字列 (プレイヤー名、ファイル名、動的パラメータなど) を描くには `raw_text(&var overlay, key, x, y, size, bytes, color, alpha)` を使う。文言テーブルの `{0}` / `{name}` 置換を行わずそのまま描き、返る項目番号に対して `set_align`・`set_width`・`set_wrap`・`set_clip`・`set_shadow`・`set_turn`・`set_button` がそのまま効く (文字列プールの容量は `overlay_raw_capacity()` = 32768 バイト、1 項目あたり最大 2048 バイトで、超過分は UTF-8 文字境界で安全に切り捨てる)。Mac・Windows・Web・Roblox、`shot`、`layout`、`overlay_fingerprint` で共通に使える。
+
 ## 外部 URL を開く
 
 ゲームから外部サイト (例: `https://example.com/`) を既定ブラウザで開くには、URL の表 (`fn(i64) -> []u8` と件数、最大 64 件) を各 host に渡す。Mac は `mac_use_urls(&var mac, urls, count)`、Windows は `win_use_urls(&var win, urls, count)`、Web は browser binding の `export "browser" fn urls() -> void` で `engine::emit_urls(urls, count)` を呼ぶ。有効な `http://`・`https://` の URL が 1 件以上あれば Web・Mac・Windows host は `event_feature` に `feature_open_url()` を含めて返す (Roblox と headless は含めない)。ゲームロジックは `engine::note(&var app.frame.notes, engine::note_open_url(), id, 0, 0)` で開く。`?record`・`?at`・`?verify` では Web host が自動で無視する。

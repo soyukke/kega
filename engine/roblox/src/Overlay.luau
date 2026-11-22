@@ -75,9 +75,18 @@ local function make(self, key: number, kind: number, button: boolean)
 	local object: GuiObject
 	local parts = {}
 	if kind == TEXT then
-		local label = Instance.new("TextLabel")
+		local label: GuiObject
+		if button then
+			local b = Instance.new("TextButton")
+			b.AutoButtonColor = false
+			b.FontFace = self.font
+			label = b
+		else
+			local t = Instance.new("TextLabel")
+			t.FontFace = self.font
+			label = t
+		end
 		label.BackgroundTransparency = 1
-		label.FontFace = self.font
 		parts.scale = Instance.new("UIScale")
 		parts.scale.Parent = label
 		parts.stroke = Instance.new("UIStroke")
@@ -218,7 +227,9 @@ local ALIGN = { [0] = Enum.TextXAlignment.Left, Enum.TextXAlignment.Center, Enum
 local function text(self, item, o, i: number, s: number, width: number, step: number)
 	local last, parts, cache, object = item.last, item.parts, item.cache, item.object
 	-- 文の中の絵 {icon:...} は、Roblox では画面に重ねる絵を描かないので消す。
-	local value = string.gsub(Text.fill(self.byId, o.text[i], o.name[i], o.a[i], o.b[i], o.c[i], Text.args(o, i), self.lang), "{icon:[^}]*}", "")
+	local raw = Text.raw(o, i)
+	local source = if raw ~= nil then raw else Text.fill(self.byId, o.text[i], o.name[i], o.a[i], o.b[i], o.c[i], Text.args(o, i), self.lang)
+	local value = string.gsub(source, "{icon:[^}]*}", "")
 	local _, breaks = string.gsub(value, "\n", "")
 	local wrap = o.dash[i] == 1
 	local lines = breaks + 1 + (if wrap then 1 else 0)
@@ -302,6 +313,7 @@ local function text(self, item, o, i: number, s: number, width: number, step: nu
 	elseif item.shadow then
 		put(item.shadowLast, item.shadow, "Visible", false)
 	end
+	item.id = o.button[i]
 end
 
 -- 周りの暗がり: 上下へ濃くなる縦のグラデーション (Roblox には丸いグラデーションが無い)。
@@ -329,7 +341,7 @@ function Overlay:show(o, size: Vector2)
 	for i = 1, o.count do
 		local key, kind = o.key[i], o.kind[i]
 		seen[key] = true
-		local item = make(self, key, kind, kind == RECT and o.button[i] >= 0)
+		local item = make(self, key, kind, (kind == RECT or kind == TEXT) and o.button[i] >= 0)
 		put(item.last, item.object, "Visible", kind ~= IMAGE and kind ~= RING)
 		put(item.last, item.object, "ZIndex", i * 2)
 		if kind == RECT then
