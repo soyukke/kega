@@ -1,0 +1,141 @@
+import probe::engine;
+import std;
+
+fn texts(id: i64) -> []u8 {
+    if id == 0 {
+        return "SCORE {a}";
+    }
+    return "";
+}
+
+fn frames() -> i64 {
+    return 24;
+}
+
+fn moment(k: i64) -> i64 {
+    if k == 12 or k == 13 {
+        return 11;
+    }
+    return k;
+}
+
+fn overlay_frame(frame: &var engine::Frame, k: i64) -> void {
+    engine::clear_frame(frame);
+    let t = cast<f64>(moment(k));
+    let o = &var frame.overlay;
+    let panel = engine::rect(o, 1, 220.0, 120.0, 300.0, 120.0, 0x2040A0, 0.9);
+    engine::set_round(o, panel, 18.0);
+    engine::set_fade(o, panel, 0.4);
+    engine::set_stroke(o, panel, 4.0, 0xFFFFFF);
+    let hud = engine::raw_text(o, 2, 60.0, 60.0, 44.0, "STATIC HUD", 0xFFE070, 1.0);
+    engine::set_align(o, hud, 0);
+    engine::set_stroke(o, hud, 6.0, 0x101010);
+    engine::set_shadow(o, hud, 3.0, 4.0, 0x000000);
+    var score = 7;
+    if k >= 18 {
+        score = 1234;
+    }
+    let numbered = engine::text(o, 3, 1500.0, 80.0, 40.0, 0, 0xFFFFFF, 1.0);
+    engine::set_align(o, numbered, 2);
+    engine::arg_number(o, numbered, score);
+    let label = engine::raw_text(o, 10, 600.0 + t * 9.0, 420.0, 52.0, "move ×2", 0x80FFC0, 1.0);
+    engine::set_stroke(o, label, 8.0, 0x203020);
+    engine::set_turn(o, label, t * 0.07);
+    engine::line(o, 11, 1250.0, 640.0, 1330.0 + t * 4.0, 700.0, 9.0, 3.0, 0xFF8040, 1.0);
+    if k < 16 {
+        engine::arrow(o, 12, 300.0, 800.0, 420.0 + t * 6.0, 760.0, 5.0, 26.0, 22.0, 0x60C0FF, 1.0);
+    }
+    engine::ring(o, 13, 1600.0, 820.0, 60.0, (t + 1.0) / 25.0, 12.0, 0xFFFFFF, 0.8);
+    var points = [4]engine::PolygonPoint { engine::polygon_point(-50.0, -40.0), engine::polygon_point(60.0, -30.0), engine::polygon_point(20.0, 55.0), engine::polygon_point(-45.0, 30.0) };
+    let point_slice = points.as_slice();
+    let star = engine::polygon(o, 14, 900.0, 820.0, 0xC060FF, 0.85, point_slice);
+    engine::set_turn(o, star, t * 0.11);
+    engine::set_stroke(o, star, 4.0, 0xFFFFFF);
+    let photo = engine::image(o, 15, 1300.0 + t * 5.0, 300.0, 160.0, 90.0, engine::photo_image(0), 0xFFFFFF, 1.0);
+    engine::set_turn(o, photo, 0.2);
+    let near = engine::raw_text(o, 16, 640.0 + t * 9.0, 470.0, 30.0, "close", 0xFFFFFF, 1.0);
+    engine::set_stroke(o, near, 4.0, 0x000000);
+    if k == 8 {
+        engine::shade(o, 17, 0.5);
+    }
+    let wrapped = engine::raw_text(o, 18, 300.0, 520.0, 30.0, "a long line that wraps inside its width", 0xE0E0E0, 1.0);
+    engine::set_wrap(o, wrapped, 260.0);
+    let bottom = engine::raw_text(o, 19, 889.0, 960.0, 34.0, "bottom", 0xFFFFFF, 1.0);
+    if k >= 20 {
+        engine::set_shadow(o, bottom, 2.0, 2.0, 0x404040);
+    }
+}
+
+fn path_of(dir: []u8, name: []u8, k: i64) -> std::mem::Error!std::string::String {
+    let allocator = std::mem::page_allocator();
+    var out = try std::string::from_bytes(allocator, dir);
+    errdefer out.deinit(allocator);
+    try out.append_bytes(allocator, name);
+    if k >= 0 {
+        try std::fmt::append_i64(allocator, &var out, 100 + k);
+        try out.append_bytes(allocator, ".raw");
+    }
+    return move out;
+}
+
+fn run(dir: []u8) -> bool {
+    let assets = engine::no_assets();
+    let look = engine::default_look();
+    var done = true;
+    comptime if std::target::is_windows() {
+        var kept = engine::win_shots_open(&assets, &look, 640, 360);
+        if !kept.ready {
+            print("painted: no GPU");
+            return true;
+        }
+        var line = path_of(dir, "kept.bgra", -1) catch return false;
+        defer line.deinit(std::mem::page_allocator());
+        for 0..frames() |k| {
+            var frame = engine::new_frame();
+            overlay_frame(&var frame, k);
+            let name = line.as_bytes();
+            done = done and engine::win_shots_frame(&var kept, &frame, texts, name);
+            print(engine::win_shots_painted(&kept));
+            var fresh = engine::win_shots_open(&assets, &look, 640, 360);
+            var one = path_of(dir, "fresh", k) catch return false;
+            defer one.deinit(std::mem::page_allocator());
+            let one_name = one.as_bytes();
+            done = done and engine::win_shots_frame(&var fresh, &frame, texts, one_name);
+            done = engine::win_shots_close(&var fresh) and done;
+        }
+        done = engine::win_shots_close(&var kept) and done;
+    } else {
+        var kept = engine::mac_shots_open(&assets, &look, 640, 360);
+        if !kept.ready {
+            print("painted: no GPU");
+            return true;
+        }
+        var line = path_of(dir, "kept.bgra", -1) catch return false;
+        defer line.deinit(std::mem::page_allocator());
+        for 0..frames() |k| {
+            var frame = engine::new_frame();
+            overlay_frame(&var frame, k);
+            let name = line.as_bytes();
+            done = done and engine::mac_shots_frame(&var kept, &frame, texts, name);
+            print(engine::mac_shots_painted(&kept));
+            var fresh = engine::mac_shots_open(&assets, &look, 640, 360);
+            var one = path_of(dir, "fresh", k) catch return false;
+            defer one.deinit(std::mem::page_allocator());
+            let one_name = one.as_bytes();
+            done = done and engine::mac_shots_frame(&var fresh, &frame, texts, one_name);
+            done = engine::mac_shots_close(&var fresh) and done;
+        }
+        done = engine::mac_shots_close(&var kept) and done;
+    }
+    return done;
+}
+
+pub fn main() -> !std::process::ExitStatus {
+    comptime if std::target::is_native() {
+        if !run(try std::process::arg(0)) {
+            print("painted: failed");
+            return std::process::ExitStatus::Failure;
+        }
+    }
+    return std::process::ExitStatus::Success;
+}
