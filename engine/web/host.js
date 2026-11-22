@@ -10,6 +10,7 @@
 // 書体は wasm の font が渡す GameFont の file を、ページの隣の fonts/ から読む (file が空なら既定の書体、読めなければ止める)。
 
 import { DEFAULT_FONT, appendRawBytes, drawOverlay, fillText } from "./overlay.js";
+import { readMetrics, sendWidths } from "./font-widths.js";
 import * as sound from "./audio.js";
 import { startDebug } from "./debug.js";
 import * as link from "./link.js";
@@ -121,6 +122,8 @@ export async function start(config) {
   const decoder = new TextDecoder();
   const lookValues = [];
   let gameFont = null;
+  // set_font の番号 (1..) ごとの書体。moreFonts[番号][言語コード] (0 は言語に依らない物)。file が空なら既定の書体。
+  const moreFonts = [];
   // このフレームの出力。
   let boxes = [];
   let lights = [];
@@ -216,6 +219,16 @@ export async function start(config) {
     },
     use_sky(host, zr, zg, zb, hr, hg, hb, fogColor, fogNear, fogFar) {
       sky = { zenith: [zr, zg, zb], horizon: [hr, hg, hb], fogColor: fogColor >>> 0, fogNear, fogFar };
+    },
+    give_more_font(host, id, language, file, fileLength, family, familyLength) {
+      const code = language === 0 ? 0 : CODES[language];
+      if (code === undefined || code === "") return;
+      moreFonts[id] ??= {};
+      moreFonts[id][code] = { file: decoder.decode(host.readBytes(file, fileLength)), family: decoder.decode(host.readBytes(family, familyLength)) };
+    },
+    draw_font(host, font) {
+      const it = overlay[overlay.length - 1];
+      if (it) it.font = font;
     },
     give_font(host, file, fileLength, family, familyLength) {
       const name = decoder.decode(host.readBytes(file, fileLength));
@@ -410,22 +423,53 @@ export async function start(config) {
     return chosen ? { family: `'${chosen.family}'`, weight: DEFAULT_FONT.weight, face: chosen } : DEFAULT_FONT;
   };
   const faces = new Map();
+  const fontFiles = new Map();
+  // 書体のファイルは 1 度だけ読み、FontFace と字の幅の表 (font-widths.js) の両方に使う。
+  const fontBytes = (file) => {
+    if (!fontFiles.has(file)) {
+      fontFiles.set(
+        file,
+        fetch(new URL(`./fonts/${file}`, document.baseURI)).then(async (response) => {
+          if (!response.ok) throw new Error(`素材が無い (読めない): fonts/${file}`);
+          return new Uint8Array(await response.arrayBuffer());
+        }),
+      );
+    }
+    return fontFiles.get(file);
+  };
   // 1 つの書体の file を太さの全部に当てる (太さを合成させない)。読めなければ止める (既定の書体へ黙って落とさない)。
   // web font は使う字の分だけ読まれるので、その言語の表の字を全部先に読む (録画の途中で書体が変わらないように)。
-  const loadFont = async (code, byId) => {
-    const chosen = fontOf(code);
-    if (!chosen.face) return chosen;
+  const loadChosen = async (chosen, byId) => {
+    if (!chosen.face) return { font: chosen, metrics: null };
+    const bytes = await fontBytes(chosen.face.file);
     if (!faces.has(chosen.face.file)) {
-      const face = new FontFace(chosen.face.family, `url(${new URL(`./fonts/${chosen.face.file}`, document.baseURI)})`, { weight: "1 1000" });
+      const face = new FontFace(chosen.face.family, bytes, { weight: "1 1000" });
       faces.set(chosen.face.file, face.load().then(() => document.fonts.add(face)));
     }
     await faces.get(chosen.face.file);
     const chars = new Set("0123456789/ ");
     for (const text of byId) for (const ch of text ?? "") chars.add(ch);
     await document.fonts.load(`${chosen.weight} 32px ${chosen.family}`, [...chars].join(""));
-    return chosen;
+    return { font: chosen, metrics: readMetrics(bytes) };
   };
-  let font = await loadFont(lang, table.byId);
+  const moreOf = (id, code) => {
+    const chosen = moreFonts[id][code] ?? moreFonts[id][0];
+    return chosen?.file ? { family: `'${chosen.family}'`, weight: DEFAULT_FONT.weight, face: chosen } : DEFAULT_FONT;
+  };
+  // その言語の書体の全部 (fonts[番号]) と字の幅の表 (metrics[番号]。同梱しない書体は null)。番号は 0..3。
+  const loadFont = async (code, byId) => {
+    const ids = [0, ...moreFonts.flatMap((entry, id) => (entry && id > 0 && id < 4 ? [id] : []))];
+    const loaded = await Promise.all(ids.map((id) => loadChosen(id === 0 ? fontOf(code) : moreOf(id, code), byId)));
+    const fonts = [];
+    const metrics = [];
+    ids.forEach((id, k) => {
+      fonts[id] = loaded[k].font;
+      metrics[id] = loaded[k].metrics;
+    });
+    return { fonts, metrics };
+  };
+  let fontSet = await loadFont(lang, table.byId);
+  let font = fontSet.fonts[0];
   // 画面に重ねる絵 (kizu の Assets の images と同じ一覧を browser の binding の images が渡す)。始める前に全部読み、読めなければ止める。
   // 言語ごとの絵 (images/<lang>/<名前>) があればそれを使う。どれがあるかは build が engine/images.txt に書く。
   exports.images?.();
@@ -474,7 +518,7 @@ export async function start(config) {
     }
     return `url(${cursorUrls.get(key)}) ${picture.x * picture.scale} ${picture.y * picture.scale}, ${cursor === 1 ? "pointer" : "default"}`;
   }
-  const overlayStyle = () => ({ font, grid: grid > 0 ? layer.height / grid : 0, textCell, images, imageNames: names.images, lang: LANGUAGE[lang], photo: photos.picture });
+  const overlayStyle = () => ({ font, fonts: fontSet.fonts, grid: grid > 0 ? layer.height / grid : 0, textCell, images, imageNames: names.images, lang: LANGUAGE[lang], photo: photos.picture });
   const app = exports.app_new(0);
   const send = (kind, a = 0, b = 0, c = 0) => exports.app_event(app, kind, a, b, c);
   // 舞台の縦横比 (高さ 1000 とした幅)。舞台の大きさが変わるたびに送る (ゲームの CSS が 16:9 に固定していれば、いつも ASPECT)。
@@ -487,6 +531,13 @@ export async function start(config) {
   save.load((slot, value) => send(EVENT.load, slot, value));
   // 今の言語。ゲームが note_language で替えると、次のフレームから文言の表と言語ごとの画像をその言語で引き、また送る。
   send(EVENT.language, LANGUAGE[lang]);
+  // 字の幅の表 (ゲームの text_width・measure_text)。言語を替えるたびに送り直す。
+  const iconRatio = (id) => {
+    const picture = images[id];
+    return picture?.naturalHeight > 0 ? Math.floor((picture.naturalWidth * 2000 + picture.naturalHeight) / (picture.naturalHeight * 2)) : 0;
+  };
+  const sendFontWidths = () => sendWidths(send, LANGUAGE[lang], table.byId, fontSet.metrics, names.images, iconRatio);
+  sendFontWidths();
   // 全画面: ブラウザの全画面にする (ブラウザが操作の中でしか許さない時は、何も起きない)。変わったら送る。
   send(EVENT.fullscreen, document.fullscreenElement ? 1 : 0);
   document.addEventListener("fullscreenchange", () => send(EVENT.fullscreen, document.fullscreenElement ? 1 : 0));
@@ -499,13 +550,15 @@ export async function start(config) {
       if (next !== lang) {
         await Promise.all([loadTexts(next), loadTexts("en")]);
         const nextTable = tableOf(texts.entries, next, textFiles);
-        const nextFont = await loadFont(next, nextTable.byId);
+        const nextFonts = await loadFont(next, nextTable.byId);
         const nextImages = await imagesOf(next);
         lang = next;
         document.documentElement.lang = lang;
         table = nextTable;
-        font = nextFont;
+        fontSet = nextFonts;
+        font = nextFonts.fonts[0];
         images = nextImages;
+        sendFontWidths();
       }
       send(EVENT.language, LANGUAGE[lang]);
     });

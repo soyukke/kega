@@ -38,6 +38,8 @@ extern "browser" fn give_text(key: []u8, ja: []u8, en: []u8) -> void
 extern "browser" fn give_sound(kind: i32, id: i32, name: []u8) -> void
 extern "browser" fn give_font(file: []u8, family: []u8) -> void
 extern "browser" fn give_language_font(language: i32, file: []u8, family: []u8) -> void
+extern "browser" fn give_more_font(id: i32, language: i32, file: []u8, family: []u8) -> void
+extern "browser" fn draw_font(font: i32) -> void
 extern "browser" fn give_look(at: i32, high: u32, low: u32) -> void
 extern "browser" fn pcm_begin(slot: i32, sample_rate: i32, total_frames: i32) -> i32
 extern "browser" fn pcm_chunk(slot: i32, bytes: []u8) -> i32
@@ -87,6 +89,21 @@ pub fn emit_urls(urls: fn(i64) -> []u8, count: i64) -> void {
 pub fn emit_font(font: &GameFont) -> void {
     // SAFETY: give_font reads the two slices during this synchronous call only.
     unsafe give_font(font.file, font.family);
+}
+
+pub fn emit_more_fonts(fonts: fn(i64, i64) -> GameFont, count: i64) -> void {
+    for 1..math::min<i64>(count + 1, max_fonts()) |id| {
+        let base = fonts(id, 0);
+        // SAFETY: give_more_font reads the two slices during this synchronous call only.
+        unsafe give_more_font(cast<i32>(id), 0, base.file, base.family);
+        for 1..max_language() + 1 |language| {
+            let font = fonts(id, language);
+            if !mem::equal_bytes(font.file, base.file) or !mem::equal_bytes(font.family, base.family) {
+                // SAFETY: as above.
+                unsafe give_more_font(cast<i32>(id), cast<i32>(language), font.file, font.family);
+            }
+        }
+    }
 }
 
 pub fn emit_texts(texts: &GameTexts) -> void {
@@ -266,6 +283,10 @@ fn emit_overlay(o: &Overlay) -> void {
     for 0..o.count |i| {
         // SAFETY: draw_overlay receives scalars only.
         unsafe draw_overlay(o.kind[i], o.key[i], o.x[i], o.y[i], o.w[i], o.h[i], o.rot[i], o.color[i], o.alpha[i], o.alpha2[i], o.line[i], o.line2[i], o.stroke[i], o.dash[i], o.align[i], o.text[i], o.name[i], o.a[i], o.b[i], o.c[i], o.button[i], o.shadow[i], o.shadow_x[i], o.shadow_y[i], o.flip[i], o.clip_x[i], o.clip_y[i], o.clip_w[i], o.clip_h[i]);
+        if o.font[i] != 0 {
+            // SAFETY: draw_font receives a scalar only.
+            unsafe draw_font(cast<i32>(o.font[i]));
+        }
         if o.arg_from[i] >= 0 {
             var at = cast<i64>(o.arg_from[i]);
             var left = cast<i64>(o.arg_count[i]);

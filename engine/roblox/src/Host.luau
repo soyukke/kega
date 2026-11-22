@@ -30,6 +30,7 @@ local Audio = require(script.Parent.Audio)
 local Text = require(script.Parent.Text)
 local Save = require(script.Parent.Save)
 local Rumble = require(script.Parent.Rumble)
+local Widths = require(script.Parent.Widths)
 
 local MM = Units.MM
 -- engine/kizu/engine の入力と知らせ。
@@ -237,6 +238,7 @@ function Host.run(logic: any, options: { [string]: any })
 		send(EVENT.saveResult, result, slot, count)
 	end)
 	send(EVENT.language, Text.number(lang))
+	Widths.send(send, Text.number(lang), byId, logic.text_count())
 	-- 言語を替える (表の無い言語なら Roblox の言語に戻す)。次のフレームからその表で引き、event_language を送る。
 	local function useLanguage(value: number)
 		local wanted = Text.CODES[value] or ""
@@ -247,6 +249,7 @@ function Host.run(logic: any, options: { [string]: any })
 			host.texts = byKey
 			host.overlay.byId = byId
 			host.overlay.lang = Text.number(lang)
+			Widths.send(send, Text.number(lang), byId, logic.text_count())
 		end
 		send(EVENT.language, Text.number(lang))
 	end

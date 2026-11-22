@@ -259,6 +259,7 @@ local game = {
 
 local Audio = require("../src/Audio")
 local Rumble = require("../src/Rumble")
+local Widths = require("../src/Widths")
 
 -- 1. Audio:play単体: delivered が立ったら同じ sound で再鳴動・再 cut しないが、BGM の rate・muted は更新される。
 do
@@ -318,6 +319,7 @@ local parentStubs = {
 	},
 	Audio = Audio,
 	Rumble = Rumble,
+	Widths = Widths,
 	Text = {
 		CODES = { [1] = "ja", [2] = "en" },
 		available = function()
@@ -349,7 +351,7 @@ local parentStubs = {
 local script = { Parent = parentStubs }
 local originalRequire = require
 local function require(target: any)
-	if target == parentStubs.Units or target == parentStubs.Stage or target == parentStubs.Overlay or target == parentStubs.Audio or target == parentStubs.Text or target == parentStubs.Save or target == parentStubs.Rumble then
+	if target == parentStubs.Units or target == parentStubs.Stage or target == parentStubs.Overlay or target == parentStubs.Audio or target == parentStubs.Text or target == parentStubs.Save or target == parentStubs.Rumble or target == parentStubs.Widths then
 		return target
 	end
 	return originalRequire(target)
@@ -402,6 +404,9 @@ end
 local eventsSeen = 0
 local reentrantSent = false
 local logic = {
+	text_count = function()
+		return 0
+	end,
 	sound_count = function()
 		return 2
 	end,
