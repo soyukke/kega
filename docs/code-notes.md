@@ -270,6 +270,7 @@ arm64 (AAPCS64) では、double 2〜4 個の構造体 (NSPoint・NSSize・NSRect
 - 文字のフォントの名前 (NSString)、ツールパネルの文字のフォントの名前と、文字の色を描く時の設定 (CoreText に渡す)。
 - `canvas_use_font`: ゲームが同梱するフォントを、このプロセスで使えるようにして、画面の文字をそのフォントで描く。
 - kCTFontManagerScopeProcess は 1。2 度目は失敗を返すだけ。
+- `paint_canvas`: overlay が前と同じなら描かず、一部だけ変わったならその範囲だけ描き直す (mac_painted.kizu)。開発ウィンドウ (studio) は毎フレーム全体を描く。
 - `clear_canvas`: 大きさを合わせて、透明にする。
 - 1 行の byte は 256 の倍数 (Metal が buffer を画像として読む条件)。
 - texture2DDescriptorWithPixelFormat:width:height:mipmapped: (BGRA8Unorm)
@@ -426,6 +427,15 @@ arm64 (AAPCS64) では、double 2〜4 個の構造体 (NSPoint・NSSize・NSRect
 - `event_photo` (31): 撮れたか (a 枠、b `photo_ok()` 0 撮れた・`photo_failed()` 1 撮れなかった)。撮った次のフレームの入力で届く。枠か大きさが範囲の外・撮れない host (Roblox、3D を描かない Web (`scene: false`)、ウィンドウが隠れていて描かなかった Windows) は失敗を返す。headless (host が無い) は何も返さない。撮れる host は `event_feature` に `feature_photo` (4096) を入れる (Mac・Windows・3D を描く Web)。ゲームは頼んだ枠を自分で覚えて描き、失敗が来た枠だけ描くのをやめる (tilt が見本)。
 - `photo_asks_hear`: 1 フレームの知らせから撮る物 (`PhotoAsks`) を選び、範囲の外は失敗として `PhotoResults` に入れる (Web の `photo.js` の `photoAsks` も同じ。`engine/tests/photo` が比べる)。`photo_results_send` は結果を `event_photo` にして入力に足す (Mac・Windows の begin が呼ぶ)。
 - 撮り方 (Mac `encode_photos`・Windows `win_take_photos`): 頼まれたフレームだけ、仕上げ (`join_fragment`) を舞台の大きさの絵にもう 1 度描き、そこから枠ごとに `photo_fragment` で縮める (出す 1 画素が覆う範囲を、線形の読み出しで最大 8x8 回読んで平均する)。縮めた絵は CPU に読み戻し (Mac は共有のテクスチャの `getBytes`、Windows は staging の Map)、重ねる 2D の絵 (Mac は CGImage、Windows は GDI+ の bitmap) にする。重ねる 2D は CPU で描くので、絵も CPU に置く。Mac は毎フレーム描き終わりを待っているので、待ちは増えない (Windows は Map で待つ)。Web (`photo.js`) は three.js の canvas を描いた直後に、2D の canvas へ `drawImage` で切り抜いて縮める。
+
+## engine/kizu/engine/mac_painted.kizu
+
+- 重ねる 2D を CPU で描く host (Mac・Windows。名前は mac_ だが Windows も使う) が、描き直しを減らすための控え (`Painted`)。CPU で文字を形にして縁取りして塗るのは重く (文字 1 つで 0.4 ms ほど)、毎フレーム全部を描き直すと、文字の多い画面では描くだけで 1 コアを使い切っていた。
+- 前に描いた overlay の項目 (32 の値)・引数・言語の表 (`Words`)・大きさを控えておき (控えは `calloc` した領域。Overlay は 650 KB あり、値で持つと stack を圧迫する)、同じなら何も描かない (Windows は GPU にも写さない)。
+- 違えば、項目ごとに描いた範囲 (`PaintBox`。画素、余白 3) を持っておき、変わった項目の前と今の範囲を集める (近い物は 1 つにまとめる。32 を超えるか、面積が半分を超えたら全体を描き直す)。範囲に掛かる項目は丸ごと範囲に入れる (`painted_cover`。項目を範囲の縁で切らない。CoreGraphics は切ると 1 段階違う色を出すことがあった)。範囲ごとに切り取り枠を掛けて消し、範囲に掛かる項目を元の順に描き直す。ほかの画素は前のフレームのまま。
+- 範囲は、文字は host が測る (Windows は形の範囲、Mac は行の幅と字の大きさから広めに)。ほかの種類は `shape_box` が形から広めに出す。暗がり (shade) と知らない種類は全体。
+- canvas の状態 (書体・言語・画像・撮った絵) が変わったら `painted_forget` で全体を描き直す。
+- 描き直さない・範囲だけ・全体のどれを通っても、毎フレーム全部を描いた絵とバイトまで同じになる (`engine/tests/painted`。Mac の shots で流し、`--win` で Windows の probe を作る)。
 
 ## engine/kizu/engine/frame_pace.kizu
 
@@ -799,7 +809,8 @@ shader は起動の時に D3DCompile (Windows に入っている d3dcompiler_47.
 - `win_depth_state`: 深さの比べ方 (LESS 2・ALWAYS 8) と、書くか。stencil は使わない (KEEP 1、ALWAYS 8)。
 - CreateDepthStencilState 21。
 - `win_fit_depth`: 深さの画像を描く先の大きさに合わせる (D32_FLOAT 40、BIND_DEPTH_STENCIL 64)。
-- `win_upload_layer`: 重ねる 2D のピクセルを GPU へ写す (B8G8R8A8_UNORM 87、BIND_SHADER_RESOURCE 8)。
+- `win_upload_layer`: 重ねる 2D のピクセルを GPU へ写す (B8G8R8A8_UNORM 87、BIND_SHADER_RESOURCE 8)。前のフレームから描き直していなければ写さず、範囲だけ描き直したならその範囲だけ写す (UpdateSubresource の box)。
+- 遮蔽 (occlusion) を使わない時は、その深さと暗さの画像を作らない。撮った絵 (note_photo) のための舞台の大きさの画像は、撮り終えたら放す (Mac も同じ)。
 - UpdateSubresource 48。
 - RSSetViewports 44。
 - ClearDepthStencilView 53 (D3D11_CLEAR_DEPTH 1、深さ 1)。
@@ -853,7 +864,7 @@ binding 層なので unsafe を使い、Luau には変換しない。x64 の Win
 ```text
 画面に重ねる 2D (overlay.kizu の Overlay) を GDI+ (Windows に入っている gdiplus.dll の flat API) で描く。手順は Mac の
 host (mac_overlay.kizu) と同じで、色は sRGB のまま重ねる。描く先は自分で取った BGRA のピクセル (alpha は掛けてある) で、
-GPU へはフレームごとに写す。文字は形 (path) にして塗るので、回しても縁取りしても同じ形になる。フォントは游ゴシック
+GPU へは描き直した範囲だけを写す (mac_painted.kizu)。文字は形 (path) にして塗るので、回しても縁取りしても同じ形になる。フォントは游ゴシック
 (Yu Gothic) の Bold (無ければ Meiryo の Bold) を、同じ色の縁で太らせて Mac の Hiragino Sans W9 に近づける (UI 用の
 Yu Gothic UI は仮名の幅が狭く、Mac より文が短くなる)。ゲームがフォントを同梱していれば win_canvas_font で替える (そのままの太さで描く)。
 文言を埋める手順 (fill_text) は Mac と同じものを使う。
