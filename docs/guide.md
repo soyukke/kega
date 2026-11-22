@@ -100,7 +100,9 @@ Web・Mac・Windows の Overlay では、`set_clip(&var overlay, i, x, y, w, h)`
 
 3D の画面を小さな絵として取っておき、後で画面に並べる (周回ごとの画面を振り返りで見せるなど) には `engine::photo(&var app.frame.notes, slot, width, height)` を出す。slot は 0〜7 の枠、width・height は絵の画素 (1〜1024。例 320×180)。そのフレームの 3D の画面 (重ねる 2D を描く前) を、真ん中から width:height の形に切り抜いて縮め、枠に入れる。描くのは `engine::image(o, key, x, y, w, h, engine::photo_image(slot), 0xFFFFFF, 1.0)` で、撮った次のフレームから出る。枠は起動の間だけで (保存しない)、撮り直すと上書きする。撮れたかは `event_photo` (a 枠、b `photo_ok()` 0 / `photo_failed()` 1) で返るので、ゲームは頼んだ枠を覚えて描き、失敗が来た枠は描かない (撮れない Roblox などで、絵の無い枠を残さないため)。headless の shot・layout は撮らずに、どの枠も代わりの単色で描く (並べ方を確かめられる)。Mac・Windows・Web (3D を描くゲーム) で撮れる (tilt のボードが広がるたびに撮って左下に並べるのが見本)。
 
-Web・Mac・Windows の画像の破片は、輪郭に沿って並べた 3〜8 個の `image_vertex(x, y, u, v)` を `image_polygon(&var overlay, key, cx, cy, image_id, color, alpha, vertices.as_slice())` で描く。座標は中心からの舞台単位、UV は画像の左上 (0, 0) から右下 (1, 1)。単純な凹多角形も使える。返る項目番号に `set_turn` と `set_clip` が効く。
+Web・Mac・Windows の画像の破片は、輪郭に沿って並べた 3〜8 個の `image_vertex(x, y, u, v)` を `image_polygon(&var overlay, key, cx, cy, image_id, color, alpha, vertices.as_slice())` で描く。座標は中心からの舞台単位、UV は画像の左上 (0, 0) から右下 (1, 1)。単純な凹多角形も使える。返る項目番号に `set_turn` と `set_clip` が効く。Roblox は描かない。
+
+画像を使わない単色塗りつぶしと枠線の任意 2D 多角形（凸・凹多角形対応）は、輪郭に沿って並べた 3〜`max_polygon_points()` (64) 個の `polygon_point(x, y)` を `polygon(&var overlay, key, cx, cy, color, alpha, points)` で描く (動的な頂点列を詰める固定長配列は `new_polygon_points()` で用意し `let view = pts.as_slice();` の `view[0..n]` を渡せる)。座標 `(x, y)` は基準点 `(cx, cy)` からの舞台単位。返る項目番号に `set_turn`・`set_clip`・`set_stroke`・`set_stroke_alpha`・`set_dash` が効く。`alpha` が塗りの不透明度、`set_stroke_alpha` が枠線の不透明度 (既定は `alpha` と同じ) で、`alpha` を 0.0 にして `set_stroke` と `set_stroke_alpha` を指定すると塗りなしの枠線のみ、半透明の `alpha` と不透明の `set_stroke_alpha` で半透明塗り＋くっきりした枠線を描ける。Web・Mac・Windows で同じ見た目になり、Roblox は GUI の制約上無視する。
 
 Mac・Windows が `event_feature` に `feature_window_modes()` を含めたら、`note_window_mode()` の a で窓 (0)、枠なし窓 (1)、枠なし全画面 (2)、排他全画面 (3) を選べる。排他全画面の b・c は表示モードの幅・高さ（画素）。結果は `event_window_mode()` の a で受け取り、窓の実寸は従来の `event_window_size()` で受け取る。
 

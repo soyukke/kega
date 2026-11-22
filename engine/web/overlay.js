@@ -9,7 +9,8 @@ const TEXT = 4;
 const SHADE = 5;
 const IMAGE = 6;
 const RING = 7;
-const POLYGON = 8;
+const IMAGE_POLYGON = 8;
+const POLYGON = 9;
 // 既定の書体 (ゲームは kizu の GameFont で同梱の書体に替えられる。host.js)。
 export const DEFAULT_FONT = { family: "'Hiragino Sans', 'Hiragino Kaku Gothic ProN', system-ui, sans-serif", weight: 900 };
 
@@ -143,8 +144,9 @@ export function drawOverlay(g, width, height, items, byId, style = {}) {
     else if (it.kind === ARROW) arrow(g, it, s);
     else if (it.kind === TEXT) text(g, it, s, byId, font, grid, style.textCell ?? 0, style.lang ?? 1, style.images ?? [], style.imageNames ?? []);
     else if (it.kind === SHADE) shade(g, it, width, height);
-    else if (it.kind === IMAGE || it.kind === POLYGON) image(g, it, s, style.images ?? [], style.photo);
+    else if (it.kind === IMAGE || it.kind === IMAGE_POLYGON) image(g, it, s, style.images ?? [], style.photo);
     else if (it.kind === RING) ring(g, it, s);
+    else if (it.kind === POLYGON) polygon(g, it, s);
     g.restore();
   }
 }
@@ -397,6 +399,32 @@ function text(g, it, s, byId, font, grid, cell = 0, lang = 1, images = [], names
   });
 }
 
+// 単色塗りつぶしと枠線の任意 2D 多角形 (凸・凹多角形対応)。alpha が塗りの濃さ、alpha2 が枠線の濃さ。
+function polygon(g, it, s) {
+  const vertices = it.vertices;
+  if (!vertices || vertices.length < 3) return;
+  g.translate(it.x * s, it.y * s);
+  if (it.rot) g.rotate(it.rot / 1000);
+  g.beginPath();
+  g.moveTo(vertices[0].x * s, vertices[0].y * s);
+  for (let k = 1; k < vertices.length; k += 1) {
+    g.lineTo(vertices[k].x * s, vertices[k].y * s);
+  }
+  g.closePath();
+  if (it.alpha > 0) {
+    g.fillStyle = rgba(it.color, it.alpha);
+    g.fill();
+  }
+  if (it.line > 0 && it.alpha2 > 0) {
+    g.lineWidth = (it.line / 10) * s;
+    g.lineCap = "butt";
+    g.lineJoin = "round";
+    if (it.dash > 0) g.setLineDash([it.dash * s, it.dash * s * 0.8]);
+    g.strokeStyle = rgba(it.stroke, it.alpha2);
+    g.stroke();
+  }
+}
+
 // 輪のゲージ: 中心 x y・半径 w の円を、上から時計回りに share (a / 10000) だけ、太さ line / 10 で描く。rot は始めの向き。
 function ring(g, it, s) {
   const share = it.a / 10000;
@@ -450,7 +478,7 @@ function image(g, it, s, images, photo) {
   const w = it.w * s;
   const h = it.h * s;
   const picture = tinted(source, it.color);
-  if (it.kind === POLYGON) {
+  if (it.kind === IMAGE_POLYGON) {
     polygonImage(g, it.vertices, s, picture);
   } else if (it.c > 0) g.drawImage(picture, it.a, it.b, it.c, it.name, -w / 2, -h / 2, w, h);
   else g.drawImage(picture, -w / 2, -h / 2, w, h);
