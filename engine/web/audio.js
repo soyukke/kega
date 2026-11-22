@@ -242,6 +242,52 @@ export function play(name, { pitch = 1, gain = 1, jitter = 0.03 } = {}) {
   source.start();
 }
 
+// --- 繰り返しの効果音 (ループ) ----------------------------------------------------
+
+// slot ごとの鳴っている音: { name, source, gain }。ロジックの loop_set が毎フレーム送る状態に合わせる。
+const loops = new Map();
+// 大きさと高さを変える速さ (秒。setTargetAtTime の時定数)。止める時もこの速さで消してから止める。
+const LOOP_GLIDE = 0.04;
+
+function stopLoop(slot) {
+  const playing = loops.get(slot);
+  if (!playing) return;
+  loops.delete(slot);
+  const now = context.currentTime;
+  playing.gain.gain.cancelScheduledValues(now);
+  playing.gain.gain.setTargetAtTime(0, now, LOOP_GLIDE);
+  playing.source.stop(now + LOOP_GLIDE * 6);
+}
+
+// slot の繰り返しの音を name で鳴らし続ける (name が null か gain 0 なら止める)。録画の間は鳴らさない。
+export function loop(slot, name, gain, pitch) {
+  if (recorder || !context) return;
+  const playing = loops.get(slot);
+  if (!name || gain <= 0 || !buffers.has(name)) {
+    stopLoop(slot);
+    return;
+  }
+  const now = context.currentTime;
+  if (playing && playing.name === name) {
+    if (playing.level !== gain) playing.gain.gain.setTargetAtTime(gain, now, LOOP_GLIDE);
+    if (playing.pitch !== pitch) playing.source.playbackRate.setTargetAtTime(pitch, now, LOOP_GLIDE);
+    playing.level = gain;
+    playing.pitch = pitch;
+    return;
+  }
+  stopLoop(slot);
+  const source = context.createBufferSource();
+  source.buffer = buffers.get(name);
+  source.loop = true;
+  source.playbackRate.value = pitch;
+  const g = context.createGain();
+  g.gain.setValueAtTime(0, now);
+  g.gain.setTargetAtTime(gain, now, LOOP_GLIDE);
+  source.connect(g).connect(seBus);
+  source.start();
+  loops.set(slot, { name, source, gain: g, level: gain, pitch });
+}
+
 // ゲームがその場で合成する音をつなぐ所 ({ context, bus }。bus は効果音と同じ大きさ・消音に従う)。
 // 音を出せない間 (最初の操作の前) と録画の間は null。
 export function voice() {

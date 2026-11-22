@@ -260,6 +260,10 @@ export async function start(config) {
       if (snapshotting) return;
       sound.play(names.sounds[id], { gain: gain * M, pitch: pitch * M, jitter: 0 });
     },
+    set_loop(host, slot, id, gain, pitch) {
+      if (snapshotting || preview) return;
+      sound.loop(slot, id >= 0 ? names.sounds[id] : null, gain * M, pitch * M);
+    },
     set_music_layers(host, ...values) {
       if (snapshotting) return;
       layerOne = values[1] * M;

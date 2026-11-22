@@ -16,12 +16,15 @@ pub struct Sound {
     pub music_gain: i32,
     pub effects_gain: i32,
     pub layers: [8]i32,
+    pub loop_id: [8]i32,
+    pub loop_gain: [8]i32,
+    pub loop_pitch: [8]i32,
     pub sent: bool,
     pub delivered: bool,
 }
 
 pub fn new_sound() -> Sound {
-    return Sound { count: 0, id: [24]i32{}, gain: [24]i32{}, pitch: [24]i32{}, song: -1, song_now: false, fade_ms: -1, layer: 0, rate: 1000, cut: false, level: 0, muted: false, music_gain: 1000, effects_gain: 1000, layers: [8]i32{ 1000, 0, 0, 0, 0, 0, 0, 0 }, sent: false, delivered: false };
+    return Sound { count: 0, id: [24]i32{}, gain: [24]i32{}, pitch: [24]i32{}, song: -1, song_now: false, fade_ms: -1, layer: 0, rate: 1000, cut: false, level: 0, muted: false, music_gain: 1000, effects_gain: 1000, layers: [8]i32{ 1000, 0, 0, 0, 0, 0, 0, 0 }, loop_id: [8]i32{ -1, -1, -1, -1, -1, -1, -1, -1 }, loop_gain: [8]i32{}, loop_pitch: [8]i32{ 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000 }, sent: false, delivered: false };
 }
 
 pub fn open_sound(sound: &var Sound) -> void {
@@ -30,6 +33,10 @@ pub fn open_sound(sound: &var Sound) -> void {
     }
     sound.count = 0;
     sound.cut = false;
+    for 0..max_loops() |k| {
+        sound.loop_id[k] = -1;
+        sound.loop_gain[k] = 0;
+    }
     sound.sent = false;
     sound.delivered = false;
 }
@@ -53,6 +60,34 @@ pub fn play(sound: &var Sound, id: i64, gain: f64, pitch: f64) -> void {
     sound.gain[k] = cast<i32>(gain * cast<f64>(sound.effects_gain) + 0.5);
     sound.pitch[k] = cast<i32>(math::min<f64>(math::max<f64>(pitch, 0.5), 2.0) * 1000.0 + 0.5);
     sound.count = k + 1;
+}
+
+pub fn max_loops() -> i64 {
+    return 8;
+}
+
+pub fn loop_set(sound: &var Sound, slot: i64, id: i64, gain: f64, pitch: f64) -> void {
+    open_sound(sound);
+    if slot < 0 or slot >= max_loops() {
+        return;
+    }
+    let level = cast<i32>(math::max<f64>(gain, 0.0) * cast<f64>(sound.effects_gain) + 0.5);
+    if id < 0 or level <= 0 {
+        loop_stop(sound, slot);
+        return;
+    }
+    sound.loop_id[slot] = cast<i32>(id);
+    sound.loop_gain[slot] = level;
+    sound.loop_pitch[slot] = cast<i32>(math::min<f64>(math::max<f64>(pitch, 0.5), 2.0) * 1000.0 + 0.5);
+}
+
+pub fn loop_stop(sound: &var Sound, slot: i64) -> void {
+    open_sound(sound);
+    if slot < 0 or slot >= max_loops() {
+        return;
+    }
+    sound.loop_id[slot] = -1;
+    sound.loop_gain[slot] = 0;
 }
 
 pub fn music(sound: &var Sound, song: i64, now: bool) -> void {
@@ -162,6 +197,14 @@ pub fn sound_fingerprint(sound: &Sound) -> i64 {
     }
     for 0..max_music_layers() |k| {
         hash = mix_sound(hash, cast<i64>(sound.layers[k]));
+    }
+    for 0..max_loops() |k| {
+        if sound.loop_id[k] >= 0 {
+            hash = mix_sound(hash, 5 + k);
+            hash = mix_sound(hash, cast<i64>(sound.loop_id[k]));
+            hash = mix_sound(hash, cast<i64>(sound.loop_gain[k]));
+            hash = mix_sound(hash, cast<i64>(sound.loop_pitch[k]));
+        }
     }
     return hash;
 }
