@@ -1,0 +1,188 @@
+import probe::engine;
+import std;
+
+fn no_text(id: i64) -> []u8 {
+    return "";
+}
+
+fn step_fps(i: i64) -> i64 {
+    if i == 0 {
+        return 30;
+    }
+    if i == 9 {
+        return 3;
+    }
+    if i == 14 {
+        return 0;
+    }
+    if i == 17 {
+        return 60;
+    }
+    if i == 23 {
+        return 5000;
+    }
+    if i == 26 {
+        return -7;
+    }
+    return -1;
+}
+
+fn step_now(i: i64) -> i64 {
+    if i == 5 {
+        return 400000;
+    }
+    if i == 20 {
+        return 1200000;
+    }
+    if i < 5 {
+        return i * 16667;
+    }
+    if i < 20 {
+        return 400000 + (i - 5) * 33334;
+    }
+    return 1200000 + (i - 20) * 7000;
+}
+
+fn print_rules() -> void {
+    print(engine::note_max_fps());
+    print(engine::feature_max_fps());
+    let asks = [8]i64{ 0, -1, 1, 9, 10, 144, 1000, 1001 };
+    for 0..8 |k| {
+        print(asks[k]);
+        print(engine::max_fps_value(asks[k]));
+    }
+    var notes = engine::new_notes();
+    engine::max_fps(&var notes, 240);
+    engine::max_fps(&var notes, 2);
+    engine::max_fps(&var notes, 0);
+    print(notes.count);
+    for 0..notes.count |k| {
+        print(notes.kind[k]);
+        print(notes.a[k]);
+        print(notes.b[k]);
+        print(notes.c[k]);
+    }
+    var pace = engine::new_frame_pace();
+    let steps = 30;
+    print(steps);
+    for 0..steps |i| {
+        let fps = step_fps(i);
+        let now = cast<f64>(step_now(i)) / 1000000.0;
+        var heard = engine::new_notes();
+        if fps != -1 {
+            engine::note(&var heard, engine::note_max_fps(), fps, 0, 0);
+        }
+        engine::pace_hear(&var pace, &heard);
+        let wait = engine::pace_wait(&pace, now);
+        if wait <= 0.002 {
+            engine::pace_frame(&var pace, now);
+        }
+        print(fps);
+        print(step_now(i));
+        print(cast<i64>(wait * 1000000.0 + 0.5));
+        print(pace.fps);
+        print(cast<i64>(pace.next * 1000000.0 + 0.5));
+    }
+}
+
+fn clock(fps: i64) -> i64 {
+    var pace = engine::new_frame_pace();
+    var notes = engine::new_notes();
+    engine::max_fps(&var notes, fps);
+    engine::pace_hear(&var pace, &notes);
+    comptime if std::target::is_windows() {
+        let timer = engine::win_open_timer();
+        engine::win_pace(&var pace, timer);
+        let start = engine::win_now();
+        var count = 0;
+        while engine::win_now() - start < 1.0 {
+            engine::win_pace(&var pace, timer);
+            count = count + 1;
+        }
+        return count;
+    } else {
+        engine::mac_pace(&var pace);
+        let start = engine::now();
+        var count = 0;
+        while engine::now() - start < 1.0 {
+            engine::mac_pace(&var pace);
+            count = count + 1;
+        }
+        return count;
+    }
+}
+
+fn window_frame(frame: &var engine::Frame, k: i64, fps: i64, ask: bool) -> void {
+    engine::clear_frame(frame);
+    engine::rect(&var frame.overlay, 1, cast<f64>(k % 120) * 14.0 + 40.0, 500.0, 80.0, 80.0, 0xFFD166, 1.0);
+    if ask {
+        engine::max_fps(&var frame.notes, fps);
+    }
+    engine::close_frame(frame);
+}
+
+fn window() -> void {
+    let asks = [4]i64{ 0, 30, 60, 0 };
+    comptime if std::target::is_windows() {
+        var win = engine::open_win("frame pace", no_text);
+        var frame = engine::new_frame();
+        var k = 0;
+        for 0..4 |n| {
+            let start = engine::win_now();
+            var count = 0;
+            var asked = false;
+            while engine::win_running(&win) and engine::win_now() - start < 3.0 {
+                let _ = engine::win_begin(&var win, &frame);
+                window_frame(&var frame, k, asks[n], !asked);
+                asked = true;
+                engine::win_draw(&var win, &var frame);
+                if engine::win_now() - start >= 1.0 {
+                    count = count + 1;
+                }
+                k = k + 1;
+            }
+            print(asks[n]);
+            print(count / 2);
+        }
+    } else {
+        var mac = engine::open_mac("frame pace", no_text);
+        var frame = engine::new_frame();
+        var k = 0;
+        for 0..4 |n| {
+            let start = engine::now();
+            var count = 0;
+            var asked = false;
+            while engine::mac_running(&mac) and engine::now() - start < 3.0 {
+                let _ = engine::mac_begin(&var mac, &frame);
+                window_frame(&var frame, k, asks[n], !asked);
+                asked = true;
+                engine::mac_draw(&var mac, &var frame);
+                if engine::now() - start >= 1.0 {
+                    count = count + 1;
+                }
+                k = k + 1;
+            }
+            print(asks[n]);
+            print(count / 2);
+        }
+    }
+}
+
+pub fn main() -> !std::process::ExitStatus {
+    let first = std::process::arg(0) catch "";
+    if std::mem::equal_bytes(first, "clock") {
+        comptime if std::target::is_native() {
+            print(clock(30));
+            print(clock(60));
+        }
+        return std::process::ExitStatus::Success;
+    }
+    if std::mem::equal_bytes(first, "window") {
+        comptime if std::target::is_native() {
+            window();
+        }
+        return std::process::ExitStatus::Success;
+    }
+    print_rules();
+    return std::process::ExitStatus::Success;
+}
