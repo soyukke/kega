@@ -142,6 +142,7 @@ pub struct Canvas {
     font_name: usize,
     base_font: usize,
     tool_font: usize,
+    more_fonts: [4]usize,
     from_context: usize,
     images: [512]usize,
     image_names: fn(i64) -> []u8,
@@ -155,7 +156,7 @@ pub fn new_canvas(o: &Objc) -> Canvas {
     let space = unsafe CGColorSpaceCreateDeviceRGB();
     let font_name = send0(o, cstring(o, c"HiraginoSans-W9"), c"retain");
     let yes = send0(o, send_bool(o, class(c"NSNumber"), c"numberWithBool:", true), c"retain");
-    return Canvas { texture: 0, buffer: 0, context: 0, space: space, width: 0, height: 0, font_name: font_name, base_font: font_name, tool_font: font_name, from_context: yes, images: [512]usize{}, image_names: no_icon_name, image_total: 0, language: first_language(), photos: [8]usize{}, stand_in: 0 };
+    return Canvas { texture: 0, buffer: 0, context: 0, space: space, width: 0, height: 0, font_name: font_name, base_font: font_name, tool_font: font_name, more_fonts: [4]usize{}, from_context: yes, images: [512]usize{}, image_names: no_icon_name, image_total: 0, language: first_language(), photos: [8]usize{}, stand_in: 0 };
 }
 
 fn first_language() -> i64 {
@@ -186,6 +187,20 @@ pub fn canvas_language_font(o: &Objc, canvas: &var Canvas, font: &GameFont) -> v
         return;
     }
     canvas.font_name = font_named(o, font);
+}
+
+pub fn canvas_more_fonts(o: &Objc, canvas: &var Canvas, fonts: fn(i64, i64) -> GameFont, count: i64, language: i64) -> void {
+    for 1..max_fonts() |id| {
+        canvas.more_fonts[id] = 0;
+        if id <= count {
+            let font = fonts(id, language);
+            if mem::len(font.file) == 0 {
+                canvas.more_fonts[id] = canvas.tool_font;
+            } else {
+                canvas.more_fonts[id] = font_named(o, &font);
+            }
+        }
+    }
 }
 
 fn no_icon_name(id: i64) -> []u8 {
@@ -1005,6 +1020,10 @@ fn draw_text(o: &Objc, canvas: &Canvas, it: &Overlay, i: i64, s: f64, texts: &Wo
     var buffer = [2048]u8{};
     var length = 0;
     var name = canvas.font_name;
+    let chosen = cast<i64>(it.font[i]);
+    if chosen > 0 and chosen < max_fonts() and canvas.more_fonts[chosen] != 0 {
+        name = canvas.more_fonts[chosen];
+    }
     if is_raw_text(it, i) {
         length = copy_raw_text(it, i, &var buffer);
     } else if it.text[i] <= -2 {

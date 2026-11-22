@@ -21,6 +21,7 @@ pub struct Win {
     assets: Assets,
     languages: bool,
     language_told: bool,
+    widths_told: bool,
     form: i64,
     mode_told: i64,
     fullscreen_told: i64,
@@ -75,7 +76,7 @@ pub fn open_win(title: []u8, texts: fn(i64) -> []u8) -> Win {
         }
     }
     let gpu = win_open_gpu(device.value, context.value);
-    return Win { window: window, gpu: gpu, events: new_events(), diag: new_diag(), raw: new_events(), canvas: new_win_canvas(), words: fixed_words(texts), audio: new_win_audio(), swap: swap.value, target: 0, swap_width: 0, swap_height: 0, last: win_now(), pads: new_win_pads(), saves: new_saves(), assets: no_assets(), languages: false, language_told: true, form: 0, mode_told: -1, fullscreen_told: -1, features_told: false, meshes_lost_told: false, quitting: false, size_told: -1, cursor_key: 0, cursor_made: 0, urls: no_urls, url_count: 0, photo_results: new_photo_results(), pace: new_frame_pace(), timer: win_open_timer() };
+    return Win { window: window, gpu: gpu, events: new_events(), diag: new_diag(), raw: new_events(), canvas: new_win_canvas(), words: fixed_words(texts), audio: new_win_audio(), swap: swap.value, target: 0, swap_width: 0, swap_height: 0, last: win_now(), pads: new_win_pads(), saves: new_saves(), assets: no_assets(), languages: false, language_told: true, widths_told: false, form: 0, mode_told: -1, fullscreen_told: -1, features_told: false, meshes_lost_told: false, quitting: false, size_told: -1, cursor_key: 0, cursor_made: 0, urls: no_urls, url_count: 0, photo_results: new_photo_results(), pace: new_frame_pace(), timer: win_open_timer() };
 }
 
 pub fn win_use_urls(win: &var Win, urls: fn(i64) -> []u8, count: i64) -> void {
@@ -157,6 +158,10 @@ pub fn win_begin(win: &var Win, shown: &Frame) -> i64 {
     if !win.language_told {
         win.language_told = true;
         push_event(&var win.events, event_language(), win.canvas.language, 0, 0);
+    }
+    if !win.widths_told {
+        win.widths_told = true;
+        measure_words(&win.words, &win.assets, &var win.events);
     }
     let t = win_now();
     var micros = cast<i64>((t - win.last) * 1000000.0);
@@ -244,7 +249,9 @@ fn win_language(win: &var Win, language: i64) -> void {
     win_canvas_language(&var win.canvas, &win.assets, chosen);
     let font = words_font(&win.words);
     win_canvas_language_font(&var win.canvas, &font);
+    win_canvas_more_fonts(&var win.canvas, win.assets.fonts, win.assets.font_count, chosen);
     win.language_told = false;
+    win.widths_told = false;
 }
 
 pub fn win_use_save(win: &var Win, name: []u8) -> void {
@@ -431,6 +438,8 @@ pub struct WinShots {
     language: i64,
     images: fn(i64) -> []u8,
     image_count: i64,
+    fonts: fn(i64, i64) -> GameFont,
+    font_count: i64,
     photos: bool,
     pub ready: bool,
 }
@@ -454,7 +463,7 @@ pub fn win_shots_open(assets: &Assets, look: &Look, width: i64, height: i64) -> 
     var context = WinOut { value: 0 };
     // SAFETY: levels holds 1 level; the outputs receive new objects.
     unsafe D3D11CreateDevice(0, win_warp(), 0, 0, win_address_u32(levels_view), 1, 7, &var device, 0, &var context);
-    var shots = WinShots { gpu: win_open_gpu(device.value, context.value), canvas: new_win_canvas(), texture: 0, target: 0, staging: 0, stream: 0, width: width, height: height, language: 0, images: assets.images, image_count: assets.image_count, photos: false, ready: false };
+    var shots = WinShots { gpu: win_open_gpu(device.value, context.value), canvas: new_win_canvas(), texture: 0, target: 0, staging: 0, stream: 0, width: width, height: height, language: 0, images: assets.images, image_count: assets.image_count, fonts: assets.fonts, font_count: assets.font_count, photos: false, ready: false };
     if shots.gpu.failed or !win_assets_ready(assets) or width <= 0 or height <= 0 {
         return shots;
     }
@@ -464,6 +473,8 @@ pub fn win_shots_open(assets: &Assets, look: &Look, width: i64, height: i64) -> 
     shots.target = win_make2(shots.gpu.device, 9, shots.texture, 0);
     shots.staging = win_texture(shots.gpu.device, width, height, 87, 3, 0, 131072);
     win_canvas_font(&var shots.canvas, &assets.font);
+    let language = shots.canvas.language;
+    win_canvas_more_fonts(&var shots.canvas, assets.fonts, assets.font_count, language);
     win_canvas_images(&var shots.canvas, assets);
     win_canvas_photo_stand_in(&var shots.canvas);
     shots.ready = shots.texture != 0 and shots.target != 0 and shots.staging != 0;
@@ -489,6 +500,7 @@ pub fn win_shots_frame_words(shots: &var WinShots, frame: &Frame, texts: &Words,
         win_canvas_language(&var shots.canvas, &images, texts.language);
         let font = words_font(texts);
         win_canvas_language_font(&var shots.canvas, &font);
+        win_canvas_more_fonts(&var shots.canvas, shots.fonts, shots.font_count, texts.language);
     }
     let width = shots.width;
     let height = shots.height;

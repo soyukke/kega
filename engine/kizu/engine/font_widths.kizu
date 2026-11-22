@@ -1,0 +1,301 @@
+import std::math;
+import std::mem;
+
+pub struct FontMetrics {
+    pub data: []u8,
+    pub ok: bool,
+    pub units: i64,
+    pub hmtx: i64,
+    pub long_metrics: i64,
+    pub cmap: i64,
+    pub format: i64,
+}
+
+pub fn no_metrics() -> FontMetrics {
+    return FontMetrics { data: "", ok: false, units: 1, hmtx: 0, long_metrics: 0, cmap: 0, format: 0 };
+}
+
+fn u16_at(data: []u8, at: i64) -> i64 {
+    if at < 0 or at + 2 > mem::len(data) {
+        return 0;
+    }
+    return cast<i64>(data[at]) * 256 + cast<i64>(data[at + 1]);
+}
+
+fn u32_at(data: []u8, at: i64) -> i64 {
+    return u16_at(data, at) * 65536 + u16_at(data, at + 2);
+}
+
+fn table_at(data: []u8, base: i64, tag: []u8) -> i64 {
+    let count = u16_at(data, base + 4);
+    for 0..count |k| {
+        let record = base + 12 + k * 16;
+        if record + 16 > mem::len(data) {
+            return -1;
+        }
+        if data[record] == tag[0] and data[record + 1] == tag[1] and data[record + 2] == tag[2] and data[record + 3] == tag[3] {
+            return u32_at(data, record + 8);
+        }
+    }
+    return -1;
+}
+
+fn pick_cmap(data: []u8, cmap: i64) -> i64 {
+    let count = u16_at(data, cmap + 2);
+    var best = -1;
+    var rank = 0;
+    for 0..count |k| {
+        let record = cmap + 4 + k * 8;
+        let platform = u16_at(data, record);
+        let encoding = u16_at(data, record + 2);
+        let at = cmap + u32_at(data, record + 4);
+        let format = u16_at(data, at);
+        var score = 0;
+        if format == 12 and (platform == 0 or (platform == 3 and encoding == 10)) {
+            score = 3;
+        } else if format == 4 and (platform == 0 or (platform == 3 and (encoding == 1 or encoding == 0))) {
+            score = 2;
+        }
+        if score > rank {
+            rank = score;
+            best = at;
+        }
+    }
+    return best;
+}
+
+pub fn read_metrics(data: []u8) -> FontMetrics {
+    var out = no_metrics();
+    if mem::len(data) < 12 {
+        return move out;
+    }
+    var base = 0;
+    if data[0] == 116 and data[1] == 116 and data[2] == 99 and data[3] == 102 {
+        base = u32_at(data, 12);
+    }
+    let head = table_at(data, base, "head");
+    let hhea = table_at(data, base, "hhea");
+    let hmtx = table_at(data, base, "hmtx");
+    let cmap = table_at(data, base, "cmap");
+    if head < 0 or hhea < 0 or hmtx < 0 or cmap < 0 {
+        return move out;
+    }
+    let chosen = pick_cmap(data, cmap);
+    let units = u16_at(data, head + 18);
+    let long_metrics = u16_at(data, hhea + 34);
+    if chosen < 0 or units <= 0 or long_metrics <= 0 {
+        return move out;
+    }
+    out.data = data;
+    out.ok = true;
+    out.units = units;
+    out.hmtx = hmtx;
+    out.long_metrics = long_metrics;
+    out.cmap = chosen;
+    out.format = u16_at(data, chosen);
+    return move out;
+}
+
+fn glyph_of(m: &FontMetrics, code: i64) -> i64 {
+    let data = m.data;
+    let at = m.cmap;
+    if m.format == 12 {
+        var low = 0;
+        var high = u32_at(data, at + 12) - 1;
+        while low <= high {
+            let middle = (low + high) / 2;
+            let group = at + 16 + middle * 12;
+            let first = u32_at(data, group);
+            let last = u32_at(data, group + 4);
+            if code < first {
+                high = middle - 1;
+            } else if code > last {
+                low = middle + 1;
+            } else {
+                return u32_at(data, group + 8) + code - first;
+            }
+        }
+        return 0;
+    }
+    if m.format != 4 or code > 65535 {
+        return 0;
+    }
+    let segments = u16_at(data, at + 6) / 2;
+    let ends = at + 14;
+    let starts = ends + segments * 2 + 2;
+    let deltas = starts + segments * 2;
+    let offsets = deltas + segments * 2;
+    var low = 0;
+    var high = segments - 1;
+    while low <= high {
+        let middle = (low + high) / 2;
+        let end = u16_at(data, ends + middle * 2);
+        let start = u16_at(data, starts + middle * 2);
+        if code > end {
+            low = middle + 1;
+        } else if code < start {
+            high = middle - 1;
+        } else {
+            let delta = u16_at(data, deltas + middle * 2);
+            let offset = u16_at(data, offsets + middle * 2);
+            if offset == 0 {
+                return (code + delta) % 65536;
+            }
+            let glyph = u16_at(data, offsets + middle * 2 + offset + (code - start) * 2);
+            if glyph == 0 {
+                return 0;
+            }
+            return (glyph + delta) % 65536;
+        }
+    }
+    return 0;
+}
+
+pub fn font_advance(m: &FontMetrics, code: i64) -> i64 {
+    if !m.ok {
+        return -1;
+    }
+    let glyph = glyph_of(m, code);
+    if glyph <= 0 {
+        return -1;
+    }
+    var index = glyph;
+    if index >= m.long_metrics {
+        index = m.long_metrics - 1;
+    }
+    return u16_at(m.data, m.hmtx + index * 4);
+}
+
+pub struct IconRatios {
+    pub names: fn(i64) -> []u8,
+    pub count: i64,
+    pub ratio: [512]i64,
+}
+
+fn no_icon_names(id: i64) -> []u8 {
+    return "";
+}
+
+pub fn no_icon_ratios() -> IconRatios {
+    return IconRatios { names: no_icon_names, count: 0, ratio: [512]i64{} };
+}
+
+pub struct Widther {
+    total: i64,
+    widest: i64,
+}
+
+fn add_units(w: &var Widther, m: &FontMetrics, code: i64) -> void {
+    if code == 10 {
+        w.widest = math::max<i64>(w.widest, w.total);
+        w.total = 0;
+        return;
+    }
+    let advance = font_advance(m, code);
+    if advance >= 0 {
+        w.total = w.total + advance * 1000;
+    } else {
+        w.total = w.total + estimate_advance(code) * m.units;
+    }
+}
+
+fn units_to_width(sum: i64, units: i64) -> i64 {
+    return (sum * 2 + units) / (units * 2);
+}
+
+fn code_at(text: []u8, at: i64, length: i64) -> i64 {
+    let c = cast<i64>(text[at]);
+    if c >= 240 and at + 3 < length {
+        return (c % 8) * 262144 + (cast<i64>(text[at + 1]) % 64) * 4096 + (cast<i64>(text[at + 2]) % 64) * 64 + cast<i64>(text[at + 3]) % 64;
+    }
+    if c >= 224 and at + 2 < length {
+        return (c % 16) * 4096 + (cast<i64>(text[at + 1]) % 64) * 64 + cast<i64>(text[at + 2]) % 64;
+    }
+    if c >= 192 and at + 1 < length {
+        return (c % 32) * 64 + cast<i64>(text[at + 1]) % 64;
+    }
+    return c;
+}
+
+fn code_length(text: []u8, at: i64, length: i64) -> i64 {
+    let c = cast<i64>(text[at]);
+    if c >= 240 and at + 3 < length {
+        return 4;
+    }
+    if c >= 224 and at + 2 < length {
+        return 3;
+    }
+    if c >= 192 and at + 1 < length {
+        return 2;
+    }
+    return 1;
+}
+
+fn placeholder_end(template: []u8, k: i64, length: i64) -> i64 {
+    if template[k] != 123 {
+        return -1;
+    }
+    var close = -1;
+    var j = k + 1;
+    while j < length and j < k + 24 and close < 0 {
+        if template[j] == 125 {
+            close = j;
+        }
+        j = j + 1;
+    }
+    if close <= k + 1 {
+        return -1;
+    }
+    let inside = template[k + 1..close];
+    let first = inside[0];
+    if mem::equal_bytes(inside, "name") {
+        return close;
+    }
+    if first >= 48 and first <= 52 and (mem::len(inside) == 1 or inside[1] == 58) {
+        return close;
+    }
+    return -1;
+}
+
+pub fn template_width(m: &FontMetrics, icons: &IconRatios, template: []u8, length: i64) -> i64 {
+    var w = Widther { total: 0, widest: 0 };
+    let line = template[0..length];
+    var k = 0;
+    while k < length {
+        let close = placeholder_end(template, k, length);
+        if close >= 0 {
+            k = close + 1;
+        } else {
+            let icon = icon_end(line, k);
+            if icon >= 0 {
+                let id = icon_named(icons.names, icons.count, line[k + 6..icon]);
+                if id >= 0 and id < 512 {
+                    w.total = w.total + icons.ratio[id] * m.units;
+                }
+                k = icon + 1;
+            } else {
+                add_units(&var w, m, code_at(template, k, length));
+                k = k + code_length(template, k, length);
+            }
+        }
+    }
+    return units_to_width(math::max<i64>(w.widest, w.total), m.units);
+}
+
+pub fn char_width(m: &FontMetrics, code: i64) -> i64 {
+    var w = Widther { total: 0, widest: 0 };
+    add_units(&var w, m, code);
+    return units_to_width(w.total, m.units);
+}
+
+pub fn png_ratio(head: []u8) -> i64 {
+    if mem::len(head) < 24 or head[1] != 80 or head[2] != 78 or head[3] != 71 {
+        return 1000;
+    }
+    let width = u32_at(head, 16);
+    let height = u32_at(head, 20);
+    if height <= 0 {
+        return 1000;
+    }
+    return (width * 2000 + height) / (height * 2);
+}
