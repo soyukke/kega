@@ -36,6 +36,10 @@ extern "browser" fn give_sound(kind: i32, id: i32, name: []u8) -> void
 extern "browser" fn give_font(file: []u8, family: []u8) -> void
 extern "browser" fn give_language_font(language: i32, file: []u8, family: []u8) -> void
 extern "browser" fn give_look(at: i32, high: u32, low: u32) -> void
+extern "browser" fn pcm_begin(slot: i32, sample_rate: i32, total_frames: i32) -> i32
+extern "browser" fn pcm_chunk(slot: i32, bytes: []u8) -> i32
+extern "browser" fn pcm_end(slot: i32) -> i32
+extern "browser" fn pcm_clear(slot: i32) -> void
 pub fn emit_frame(frame: &var Frame) -> void {
     emit_scene(&frame.scene);
     emit_overlay(&frame.overlay);
@@ -316,4 +320,60 @@ pub fn web_http_live(enabled: bool) -> void {
     }
     // SAFETY: this import takes a scalar only.
     unsafe set_web_http_live(live);
+}
+
+fn clamp_pcm_sample(value: f64) -> f32 {
+    if value != value {
+        return cast<f32>(0.0);
+    }
+    if value < -1.0 {
+        return cast<f32>(-1.0);
+    }
+    if value > 1.0 {
+        return cast<f32>(1.0);
+    }
+    return cast<f32>(value);
+}
+
+pub fn web_set_pcm(slot: i64, stereo_samples: []f64, sample_rate: i64) -> bool {
+    let n = mem::count<f64>(stereo_samples);
+    if slot < 0 or slot >= max_pcm_slots() or sample_rate < pcm_min_sample_rate() or sample_rate > pcm_max_sample_rate() or n < 2 or n % 2 != 0 {
+        return false;
+    }
+    let frames = n / 2;
+    if frames > 2147483647 {
+        return false;
+    }
+    // SAFETY: pcm_begin receives scalars only.
+    if unsafe pcm_begin(cast<i32>(slot), cast<i32>(sample_rate), cast<i32>(frames)) == 0 {
+        return false;
+    }
+    var chunk = [1024]f32{};
+    var offset = 0;
+    while offset < n {
+        let take = math::min<i64>(1024, n - offset);
+        for 0..take |k| {
+            chunk[k] = clamp_pcm_sample(stereo_samples[offset + k]);
+        }
+        let floats = chunk.as_slice();
+        // SAFETY: floats holds take f32 values (take * 4 bytes) on little-endian wasm32; pcm_chunk copies synchronously.
+        let p = unsafe ptr_from_int<ptr<const u8>>(unsafe int_from_ptr<usize>(ptr_of(floats)));
+        // SAFETY: as above.
+        let bytes = unsafe view_from_ptr(p, take * 4);
+        // SAFETY: as above.
+        if unsafe pcm_chunk(cast<i32>(slot), bytes) == 0 {
+            return false;
+        }
+        offset = offset + take;
+    }
+    // SAFETY: pcm_end receives a scalar only.
+    return unsafe pcm_end(cast<i32>(slot)) != 0;
+}
+
+pub fn web_clear_pcm(slot: i64) -> void {
+    if slot < 0 or slot >= max_pcm_slots() {
+        return;
+    }
+    // SAFETY: pcm_clear receives a scalar only.
+    unsafe pcm_clear(cast<i32>(slot));
 }

@@ -116,3 +116,11 @@ Overlay の項目数は既定で 1024。粒などを多く並べる画面は描�
 
 - 共通の元画像: `web/icon.png` (正方形の PNG、推奨 1024×1024 RGBA)。Mac 向けには複数解像度の `.icns` (`Contents/Resources/icon.icns` と `Info.plist` の `CFBundleIconFile`)、Windows 向けには複数解像度の `.ico` (16〜256px) を生成して PE リソース ID `1` に埋め込み、実行時のタイトルバー・タスクバーにも反映する。
 - OS ごとに差し替えたい場合は `web/icon.icns` (Mac 優先)・`web/icon.ico` (Windows 優先) を置くと、`web/icon.png` より優先してそのまま組み込まれる。
+
+## 動的 PCM 音声の再生
+
+プロシージャル合成の効果音やリアルタイム合成したステレオ PCM 波形を鳴らすには、host の動的 PCM スロット (`0..max_pcm_slots() - 1`、最大 16 スロット) にインタリーブ済みのステレオ `[]f64` (`[L0, R0, L1, R1, ...]`) とサンプルレート (`8000..192000` Hz) を登録する。対応している host (Mac・Windows・Web。`?record`・`?at`・`?verify` と Roblox・headless を除く) は `event_feature` に `feature_pcm_audio()` を含めて返す。
+
+- **バッファ登録・差し替え・解放 (binding 層)**: Mac は `mac_set_pcm(&var mac, slot, samples, sample_rate)` / `mac_clear_pcm(&var mac, slot)`、Windows は `win_set_pcm(&var win, slot, samples, sample_rate)` / `win_clear_pcm(&var win, slot)`、Web は browser binding から `engine::web_set_pcm(slot, samples, sample_rate)` / `engine::web_clear_pcm(slot)` を呼ぶ。同じスロットへ再登録すると再生中の音を止めて古いバッファを解放し、新しい波形へ差し替える (音量は維持)。
+- **再生制御 (ロジック層・ワンショット送出対応)**: `engine::pcm_play(&var frame.notes, slot, start_ms, loop_audio)` (`start_ms < 0` で現在位置から再開、`>= 0` で指定ミリ秒から再生)、`engine::pcm_pause`、`engine::pcm_stop`、`engine::pcm_seek`、`engine::pcm_volume` (0.0〜2.0)。Mac・Windows は直接呼べる `mac_pcm_*` / `win_pcm_*` もある。ミュート (`frame.sound.muted`) にも連動する。
+- **再生位置の通知**: 再生中の毎フレームおよび状態変化時に `app_event` へ `event_pcm_state()` (`a = slot`, `b = position_ms`, `c = 1 再生中 / 0 停止・一時停止`) が届く。デスクトップでは `mac_pcm_position_ms` / `mac_pcm_playing`・`win_pcm_position_ms` / `win_pcm_playing` でも読める。`?record`・`?at`・`?verify` と headless では実時計イベントを出さず決定性を保つ。

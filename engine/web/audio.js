@@ -39,9 +39,8 @@ export function songFiles(name) {
 }
 let rate = 1;
 
-// dir はゲームの音の dir の URL (manifest.json と mp3 がある)。
-export async function load(dir) {
-  base = dir;
+function initContext() {
+  if (context) return;
   context = new AudioContext();
   master = context.createGain();
   master.gain.value = muted ? 0 : MASTER;
@@ -58,6 +57,19 @@ export async function load(dir) {
   seBus = context.createGain();
   seBus.gain.value = SE_GAIN;
   seBus.connect(master);
+}
+
+// 静的アセットを読まない場合でも動的 PCM 再生で共有する AudioContext と出力先を返す。
+export function ensureContext() {
+  if (recorder || typeof AudioContext !== "function") return null;
+  initContext();
+  return { context, destination: master };
+}
+
+// dir はゲームの音の dir の URL (manifest.json と mp3 がある)。
+export async function load(dir) {
+  base = dir;
+  initContext();
   manifest = await (await fetch(new URL("manifest.json", base))).json();
   // 1 つ読めなくても、ほかの音は鳴らす。
   // 一度に取りに行くのは 4 本まで (小さなサーバーは同時の接続を受けきれない)。
