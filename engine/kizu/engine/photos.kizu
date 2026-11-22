@@ -1,0 +1,137 @@
+import std::math;
+
+pub fn note_photo() -> i64 {
+    return 1017;
+}
+
+pub fn event_photo() -> i64 {
+    return 31;
+}
+
+pub fn feature_photo() -> i64 {
+    return 4096;
+}
+
+pub fn max_photos() -> i64 {
+    return 8;
+}
+
+pub fn photo_max_size() -> i64 {
+    return 1024;
+}
+
+pub fn photo_ok() -> i64 {
+    return 0;
+}
+
+pub fn photo_failed() -> i64 {
+    return 1;
+}
+
+pub fn photo_image_base() -> i64 {
+    return 1000000;
+}
+
+pub fn photo(notes: &var Notes, slot: i64, width: i64, height: i64) -> void {
+    note(notes, note_photo(), slot, width, height);
+}
+
+pub fn photo_image(slot: i64) -> i64 {
+    if slot < 0 or slot >= max_photos() {
+        return -1;
+    }
+    return photo_image_base() + slot;
+}
+
+pub fn photo_slot_of(image_id: i64) -> i64 {
+    let slot = image_id - photo_image_base();
+    if slot < 0 or slot >= max_photos() {
+        return -1;
+    }
+    return slot;
+}
+
+pub fn photo_valid(slot: i64, width: i64, height: i64) -> bool {
+    return slot >= 0 and slot < max_photos() and width >= 1 and height >= 1 and width <= photo_max_size() and height <= photo_max_size();
+}
+
+pub fn photo_crop(stage_width: f64, stage_height: f64, width: i64, height: i64) -> [4]f64 {
+    let want = cast<f64>(math::max<i64>(width, 1)) / cast<f64>(math::max<i64>(height, 1));
+    let sw = math::max<f64>(stage_width, 1.0);
+    let sh = math::max<f64>(stage_height, 1.0);
+    if sw / sh > want {
+        let w = sh * want;
+        return [4]f64{ (sw - w) / 2.0, 0.0, w, sh };
+    }
+    let h = sw / want;
+    return [4]f64{ 0.0, (sh - h) / 2.0, sw, h };
+}
+
+pub struct PhotoAsks {
+    pub count: i64,
+    pub slot: [8]i64,
+    pub width: [8]i64,
+    pub height: [8]i64,
+}
+
+pub fn new_photo_asks() -> PhotoAsks {
+    return PhotoAsks { count: 0, slot: [8]i64{}, width: [8]i64{}, height: [8]i64{} };
+}
+
+pub struct PhotoResults {
+    pub count: i64,
+    pub slot: [64]i64,
+    pub result: [64]i64,
+}
+
+pub fn new_photo_results() -> PhotoResults {
+    return PhotoResults { count: 0, slot: [64]i64{}, result: [64]i64{} };
+}
+
+pub fn photo_result(results: &var PhotoResults, slot: i64, result: i64) -> void {
+    if results.count >= 64 {
+        return;
+    }
+    results.slot[results.count] = slot;
+    results.result[results.count] = result;
+    results.count = results.count + 1;
+}
+
+pub fn photo_asks_hear(asks: &var PhotoAsks, results: &var PhotoResults, notes: &Notes, able: bool) -> void {
+    asks.count = 0;
+    for 0..notes.count |k| {
+        if notes.kind[k] != note_photo() {
+            continue;
+        }
+        let slot = notes.a[k];
+        let width = notes.b[k];
+        let height = notes.c[k];
+        if !able or !photo_valid(slot, width, height) {
+            photo_result(results, slot, photo_failed());
+            continue;
+        }
+        var at = asks.count;
+        for 0..asks.count |n| {
+            if asks.slot[n] == slot {
+                at = n;
+            }
+        }
+        if at == asks.count {
+            asks.count = asks.count + 1;
+        }
+        asks.slot[at] = slot;
+        asks.width[at] = width;
+        asks.height[at] = height;
+    }
+}
+
+pub fn photo_results_send(results: &var PhotoResults, events: &var Events) -> void {
+    for 0..results.count |k| {
+        push_event(events, event_photo(), results.slot[k], results.result[k], 0);
+    }
+    results.count = 0;
+}
+
+pub fn photo_stand_in_color() -> i64 {
+    return 0x7A8499;
+}

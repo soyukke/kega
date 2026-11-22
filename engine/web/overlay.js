@@ -1,4 +1,5 @@
 // 画面に重ねる 2D の描画コマンド (engine/kizu/engine/overlay.kizu) を canvas に描く。ゲームに依存しない。
+import { PHOTO_IMAGE_BASE } from "./photo.js";
 // 座標は「舞台の高さを 1000」にした単位。色は 0xRRGGBB、alpha は 0..1000、太さ (line) は単位の 1/10。
 
 const RECT = 1;
@@ -142,7 +143,7 @@ export function drawOverlay(g, width, height, items, byId, style = {}) {
     else if (it.kind === ARROW) arrow(g, it, s);
     else if (it.kind === TEXT) text(g, it, s, byId, font, grid, style.textCell ?? 0, style.lang ?? 1, style.images ?? [], style.imageNames ?? []);
     else if (it.kind === SHADE) shade(g, it, width, height);
-    else if (it.kind === IMAGE || it.kind === POLYGON) image(g, it, s, style.images ?? []);
+    else if (it.kind === IMAGE || it.kind === POLYGON) image(g, it, s, style.images ?? [], style.photo);
     else if (it.kind === RING) ring(g, it, s);
     g.restore();
   }
@@ -436,8 +437,9 @@ function shade(g, it, width, height) {
 
 // 絵 (透明つきの PNG) を中心 x y・大きさ w h に置く。色 (白ならそのまま) を掛け、濃さ alpha で重ねる。
 // c > 0 ならシートの一部 (左上 a b・幅 c・高さ name の画素) だけを描く。dash が -1 なら近い画素で拡大する (ドット絵)。flip の 1 は左右、2 は上下の反転。
-function image(g, it, s, images) {
-  const source = images[it.text];
+// 撮った 3D の画面 (photo.js) は番号 PHOTO_IMAGE_BASE + 枠 で、photo(番号) が返す。
+function image(g, it, s, images, photo) {
+  const source = it.text >= PHOTO_IMAGE_BASE ? (photo?.(it.text) ?? null) : images[it.text];
   if (!source) return;
   g.translate(it.x * s, it.y * s);
   if (it.rot) g.rotate(it.rot / 1000);
@@ -506,8 +508,8 @@ function tinted(source, color) {
   let canvas = byColor.get(color);
   if (canvas) return canvas;
   canvas = document.createElement("canvas");
-  canvas.width = source.naturalWidth;
-  canvas.height = source.naturalHeight;
+  canvas.width = source.naturalWidth ?? source.width;
+  canvas.height = source.naturalHeight ?? source.height;
   const g = canvas.getContext("2d", { willReadFrequently: true });
   g.drawImage(source, 0, 0);
   const data = g.getImageData(0, 0, canvas.width, canvas.height);
