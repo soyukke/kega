@@ -170,6 +170,10 @@ pub struct WinCanvas {
     base_cap: f64,
     base_style: i32,
     base_embolden: f64,
+    photos: [8]usize,
+    photo_pixels: [8]usize,
+    stand_in: usize,
+    stand_in_pixels: usize,
 }
 
 struct WinShade {
@@ -218,7 +222,7 @@ pub fn new_win_canvas() -> WinCanvas {
     if em.value % 65536 > 0 {
         share = cast<f64>(ascent.value % 65536) / cast<f64>(em.value % 65536);
     }
-    return WinCanvas { pixels: 0, width: 0, height: 0, bitmap: 0, graphics: 0, family: family.value, format: format.value, ascent: share, cap: win_cap(family.value, win_bold(), format.value, share), style: win_bold(), embolden: 0.06, shade: WinShade { pixels: 0, bitmap: 0, graphics: 0, width: 0, height: 0, alpha: -1 }, images: [512]usize{}, streams: [512]usize{}, image_names: win_no_icon_name, image_total: 0, language: win_first_language(), base_family: family.value, base_ascent: share, base_cap: 0.0, base_style: win_bold(), base_embolden: 0.06 };
+    return WinCanvas { pixels: 0, width: 0, height: 0, bitmap: 0, graphics: 0, family: family.value, format: format.value, ascent: share, cap: win_cap(family.value, win_bold(), format.value, share), style: win_bold(), embolden: 0.06, shade: WinShade { pixels: 0, bitmap: 0, graphics: 0, width: 0, height: 0, alpha: -1 }, images: [512]usize{}, streams: [512]usize{}, image_names: win_no_icon_name, image_total: 0, language: win_first_language(), base_family: family.value, base_ascent: share, base_cap: 0.0, base_style: win_bold(), base_embolden: 0.06, photos: [8]usize{}, photo_pixels: [8]usize{}, stand_in: 0, stand_in_pixels: 0 };
 }
 
 fn win_first_language() -> i64 {
@@ -594,12 +598,91 @@ fn win_draw_ring(g: usize, it: &Overlay, i: i64, s: f64) -> void {
     win_drop_path(path);
 }
 
-fn win_draw_image(g: usize, canvas: &WinCanvas, it: &Overlay, i: i64, s: f64) -> void {
-    let id = cast<i64>(it.text[i]);
-    if id < 0 or id >= max_images() or canvas.images[id] == 0 {
+fn win_picture_of(canvas: &WinCanvas, id: i64) -> usize {
+    let slot = photo_slot_of(id);
+    if slot >= 0 {
+        if canvas.photos[slot] != 0 {
+            return canvas.photos[slot];
+        }
+        return canvas.stand_in;
+    }
+    if id < 0 or id >= max_images() {
+        return 0;
+    }
+    return canvas.images[id];
+}
+
+fn win_photo_bitmap(pixels: usize, width: i64, height: i64) -> usize {
+    var bitmap = WinOut { value: 0 };
+    // SAFETY: pixels holds width * height * 4 bytes and outlives the bitmap (both are dropped together).
+    unsafe GdipCreateBitmapFromScan0(cast<i32>(width), cast<i32>(height), cast<i32>(width * 4), 925707, pixels, &var bitmap);
+    return bitmap.value;
+}
+
+pub fn win_canvas_put_photo(canvas: &var WinCanvas, slot: i64, data: usize, row: i64, width: i64, height: i64) -> bool {
+    if slot < 0 or slot >= max_photos() or data == 0 {
+        return false;
+    }
+    let size = width * height * 4;
+    // SAFETY: plain call; returns zeroed memory or 0.
+    let pixels = unsafe VirtualAlloc(0, cast<usize>(size), 12288, 4);
+    if pixels == 0 {
+        return false;
+    }
+    // SAFETY: data holds row * height bytes while the texture is mapped.
+    let from = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const u8>>(data), row * height);
+    // SAFETY: pixels holds size bytes until VirtualFree.
+    let to = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<u8>>(pixels), size);
+    for 0..height |y| {
+        for 0..width * 4 |x| {
+            to[y * width * 4 + x] = from[y * row + x];
+        }
+    }
+    let bitmap = win_photo_bitmap(pixels, width, height);
+    if bitmap == 0 {
+        // SAFETY: pixels came from VirtualAlloc.
+        unsafe VirtualFree(pixels, 0, 32768);
+        return false;
+    }
+    if canvas.photos[slot] != 0 {
+        // SAFETY: the bitmap came from GdipCreateBitmapFromScan0 and is dropped before its pixels.
+        unsafe GdipDisposeImage(canvas.photos[slot]);
+        // SAFETY: the pixels came from VirtualAlloc.
+        unsafe VirtualFree(canvas.photo_pixels[slot], 0, 32768);
+    }
+    canvas.photos[slot] = bitmap;
+    canvas.photo_pixels[slot] = pixels;
+    return true;
+}
+
+pub fn win_canvas_photo_stand_in(canvas: &var WinCanvas) -> void {
+    if canvas.stand_in != 0 {
         return;
     }
-    let image = canvas.images[id];
+    // SAFETY: plain call; returns zeroed memory or 0.
+    let pixels = unsafe VirtualAlloc(0, 576, 12288, 4);
+    if pixels == 0 {
+        return;
+    }
+    // SAFETY: pixels holds 16 * 9 * 4 bytes until VirtualFree.
+    let to = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<u8>>(pixels), 576);
+    let color = photo_stand_in_color();
+    for 0..144 |k| {
+        to[k * 4] = cast<u8>(color % 256);
+        to[k * 4 + 1] = cast<u8>((color / 256) % 256);
+        to[k * 4 + 2] = cast<u8>((color / 65536) % 256);
+        to[k * 4 + 3] = 255;
+    }
+    canvas.stand_in = win_photo_bitmap(pixels, 16, 9);
+    canvas.stand_in_pixels = pixels;
+}
+
+fn win_draw_image(g: usize, canvas: &WinCanvas, it: &Overlay, i: i64, s: f64) -> void {
+    let id = cast<i64>(it.text[i]);
+    let image = win_picture_of(canvas, id);
+    if image == 0 {
+        return;
+    }
     var width = WinOut { value: 0 };
     var height = WinOut { value: 0 };
     // SAFETY: image is a valid GDI+ image; the outputs live for the calls.

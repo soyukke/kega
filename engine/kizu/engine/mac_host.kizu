@@ -38,6 +38,7 @@ pub struct Mac {
     cursor_made: usize,
     urls: fn(i64) -> []u8,
     url_count: i64,
+    photo_results: PhotoResults,
 }
 
 pub fn open_mac(title: []u8, texts: fn(i64) -> []u8) -> Mac {
@@ -57,7 +58,7 @@ fn open_mac_with(title: []u8, texts: fn(i64) -> []u8, studio: bool) -> Mac {
     send1(&o, layer, c"setPixelFormat:", 80);
     send1(&o, window.view, c"setLayer:", layer);
     let canvas = new_canvas(&o);
-    return Mac { o: o, window: window, gpu: gpu, events: new_events(), diag: new_diag(), raw: new_events(), canvas: canvas, words: fixed_words(texts), audio: new_mac_audio(), layer: layer, last: now(), pool: 0, pads: new_mac_pads(), saves: new_saves(), assets: no_assets(), languages: false, language_told: true, mode_told: -1, pending_mode: -1, pending_width: 0, pending_height: 0, fullscreen_told: -1, fullscreen_asked: -1, fullscreen_wait: 0, features_told: false, meshes_lost_told: false, quitting: false, size_told: -1, cursor_key: 0, cursor_made: 0, urls: no_urls, url_count: 0 };
+    return Mac { o: o, window: window, gpu: gpu, events: new_events(), diag: new_diag(), raw: new_events(), canvas: canvas, words: fixed_words(texts), audio: new_mac_audio(), layer: layer, last: now(), pool: 0, pads: new_mac_pads(), saves: new_saves(), assets: no_assets(), languages: false, language_told: true, mode_told: -1, pending_mode: -1, pending_width: 0, pending_height: 0, fullscreen_told: -1, fullscreen_asked: -1, fullscreen_wait: 0, features_told: false, meshes_lost_told: false, quitting: false, size_told: -1, cursor_key: 0, cursor_made: 0, urls: no_urls, url_count: 0, photo_results: new_photo_results() };
 }
 
 pub fn mac_use_urls(mac: &var Mac, urls: fn(i64) -> []u8, count: i64) -> void {
@@ -217,7 +218,7 @@ pub fn mac_running(mac: &Mac) -> bool {
 }
 
 pub fn mac_features(mac: &Mac) -> i64 {
-    var features = feature_capture() + feature_quit() + feature_pcm_audio();
+    var features = feature_capture() + feature_quit() + feature_pcm_audio() + feature_photo();
     if !mac.window.studio {
         features = features + feature_window_size() + feature_window_modes();
     }
@@ -286,6 +287,7 @@ fn begin_with(mac: &var Mac, shown: &Frame, top: &Overlay, with_top: bool) -> i6
     }
     mac_poll_pads(&mac.o, &var mac.pads, &var mac.events);
     saves_events(&var mac.saves, &var mac.events);
+    photo_results_send(&var mac.photo_results, &var mac.events);
     mac_audio_pcm_poll(&mac.o, &var mac.audio, &var mac.events);
     let width = cast<i64>(mac.window.width + 0.5);
     let height = cast<i64>(mac.window.height + 0.5);
@@ -410,11 +412,15 @@ fn present(mac: &var Mac, frame: &Frame, top: &Overlay, raw: &ViewerText, studio
         clear_canvas(&mac.o, mac.gpu.device, &var mac.canvas, cast<i64>(stage.width + 0.5), cast<i64>(stage.height + 0.5));
         paint_overlay(&mac.o, &mac.canvas, &frame.overlay, &mac.words);
     }
+    if notes_pending(&frame.notes) {
+        photo_asks_hear(&var mac.gpu.photo_asks, &var mac.photo_results, &frame.notes, true);
+    }
     let drawable = send0(&mac.o, mac.layer, c"nextDrawable");
     if drawable != 0 {
         let target = send0(&mac.o, drawable, c"texture");
         draw_scene_with(&mac.o, &var mac.gpu, &frame.scene, mac.canvas.texture, target, width, height, &stage, drawable, studio);
     }
+    take_photos(&mac.o, &var mac.gpu, &var mac.canvas, &var mac.photo_results, drawable != 0);
     mac_cursor(mac, frame);
     if frame.scene.meshes_lost > 0 and !mac.meshes_lost_told {
         mac.meshes_lost_told = true;
@@ -462,6 +468,18 @@ fn present(mac: &var Mac, frame: &Frame, top: &Overlay, raw: &ViewerText, studio
     }
     pool_pop(mac.pool);
     mac.pool = 0;
+}
+
+fn take_photos(o: &Objc, gpu: &var Gpu, canvas: &var Canvas, results: &var PhotoResults, drawn: bool) -> void {
+    for 0..gpu.photo_asks.count |k| {
+        let slot = gpu.photo_asks.slot[k];
+        var result = photo_failed();
+        if drawn and canvas_put_photo(o, canvas, slot, photo_texture(gpu, k), gpu.photo_asks.width[k], gpu.photo_asks.height[k]) {
+            result = photo_ok();
+        }
+        photo_result(results, slot, result);
+    }
+    photos_done(o, gpu);
 }
 
 fn mac_cursor(mac: &var Mac, frame: &Frame) -> void {
@@ -528,6 +546,7 @@ pub struct MacShots {
     language: i64,
     images: fn(i64) -> []u8,
     image_count: i64,
+    photos: bool,
     pub ready: bool,
 }
 
@@ -535,7 +554,7 @@ pub fn mac_shots_open(assets: &Assets, look: &Look, width: i64, height: i64) -> 
     let pool = pool_push();
     let o = objc();
     var gpu = open_gpu(&o, 80);
-    var shots = MacShots { o: o, gpu: gpu, canvas: new_canvas(&o), target: 0, bytes: 0, data: 0, stream: 0, width: width, height: height, pool: pool, language: 0, images: assets.images, image_count: assets.image_count, ready: false };
+    var shots = MacShots { o: o, gpu: gpu, canvas: new_canvas(&o), target: 0, bytes: 0, data: 0, stream: 0, width: width, height: height, pool: pool, language: 0, images: assets.images, image_count: assets.image_count, photos: false, ready: false };
     if gpu.failed or !mac_assets_ready(assets) or width <= 0 or height <= 0 {
         return shots;
     }
@@ -550,10 +569,15 @@ pub fn mac_shots_open(assets: &Assets, look: &Look, width: i64, height: i64) -> 
     shots.target = send1(&o, shots.gpu.device, c"newTextureWithDescriptor:", desc);
     canvas_use_font(&o, &var shots.canvas, &assets.font);
     canvas_use_images(&o, &var shots.canvas, assets);
+    canvas_photo_stand_in(&var shots.canvas);
     shots.bytes = send2(&o, send0(&o, class(c"NSMutableData"), c"alloc"), c"initWithLength:", cast<usize>(width * height * 4), 0);
     shots.data = send0(&o, shots.bytes, c"mutableBytes");
     shots.ready = shots.target != 0 and shots.data != 0;
     return shots;
+}
+
+pub fn mac_shots_use_photos(shots: &var MacShots) -> void {
+    shots.photos = true;
 }
 
 pub fn mac_shots_frame(shots: &var MacShots, frame: &Frame, texts: fn(i64) -> []u8, path: []u8) -> bool {
@@ -615,7 +639,12 @@ fn shots_paint(shots: &var MacShots, frame: &Frame, texts: &Words, top: &Overlay
     } else {
         paint_overlay(&shots.o, &shots.canvas, &frame.overlay, texts);
     }
+    var results = new_photo_results();
+    if shots.photos {
+        photo_asks_hear(&var shots.gpu.photo_asks, &var results, &frame.notes, true);
+    }
     draw_scene_with(&shots.o, &var shots.gpu, &frame.scene, shots.canvas.texture, shots.target, width, height, &stage, 0, studio);
+    take_photos(&shots.o, &var shots.gpu, &var shots.canvas, &var results, true);
     let size = width * height * 4;
     let region = Region { x: 0, y: 0, z: 0, width: cast<usize>(width), height: cast<usize>(height), depth: 1 };
     // SAFETY: data holds width * height * 4 bytes; MTLRegion is passed by the address of a copy on arm64.

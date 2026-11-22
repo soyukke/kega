@@ -147,13 +147,15 @@ pub struct Canvas {
     image_names: fn(i64) -> []u8,
     image_total: i64,
     language: i64,
+    photos: [8]usize,
+    stand_in: usize,
 }
 pub fn new_canvas(o: &Objc) -> Canvas {
     // SAFETY: returns a new color space reference.
     let space = unsafe CGColorSpaceCreateDeviceRGB();
     let font_name = send0(o, cstring(o, c"HiraginoSans-W9"), c"retain");
     let yes = send0(o, send_bool(o, class(c"NSNumber"), c"numberWithBool:", true), c"retain");
-    return Canvas { texture: 0, buffer: 0, context: 0, space: space, width: 0, height: 0, font_name: font_name, base_font: font_name, tool_font: font_name, from_context: yes, images: [512]usize{}, image_names: no_icon_name, image_total: 0, language: first_language() };
+    return Canvas { texture: 0, buffer: 0, context: 0, space: space, width: 0, height: 0, font_name: font_name, base_font: font_name, tool_font: font_name, from_context: yes, images: [512]usize{}, image_names: no_icon_name, image_total: 0, language: first_language(), photos: [8]usize{}, stand_in: 0 };
 }
 
 fn first_language() -> i64 {
@@ -462,9 +464,73 @@ fn draw_ring(g: usize, it: &Overlay, i: i64, s: f64) -> void {
     unsafe CGContextStrokePath(g);
 }
 
+fn picture_of(canvas: &Canvas, id: i64) -> usize {
+    let slot = photo_slot_of(id);
+    if slot >= 0 {
+        if canvas.photos[slot] != 0 {
+            return canvas.photos[slot];
+        }
+        return canvas.stand_in;
+    }
+    if id < 0 or id >= max_images() {
+        return 0;
+    }
+    return canvas.images[id];
+}
+
+pub fn canvas_put_photo(o: &Objc, canvas: &var Canvas, slot: i64, texture: usize, width: i64, height: i64) -> bool {
+    if slot < 0 or slot >= max_photos() or texture == 0 {
+        return false;
+    }
+    // SAFETY: the context allocates and owns its pixels (data is null).
+    let context = unsafe CGBitmapContextCreate(0, cast<usize>(width), cast<usize>(height), 8, cast<usize>(width * 4), canvas.space, 8198);
+    if context == 0 {
+        return false;
+    }
+    // SAFETY: context is valid.
+    let data = unsafe CGBitmapContextGetData(context);
+    let region = Region { x: 0, y: 0, z: 0, width: cast<usize>(width), height: cast<usize>(height), depth: 1 };
+    // SAFETY: data holds width * height * 4 bytes; MTLRegion is passed by the address of a copy on arm64.
+    let g = unsafe cast<extern "c" fn(usize, usize, usize, usize, &Region, usize) -> void>(unsafe ptr_from_int<ptr<const u8>>(o.send));
+    // SAFETY: as above; the GPU finished writing the texture (the frame waited for its command buffer).
+    unsafe g(texture, sel(c"getBytes:bytesPerRow:fromRegion:mipmapLevel:"), data, cast<usize>(width * 4), &region, 0);
+    // SAFETY: context is valid; the image copies (or keeps) its pixels.
+    let image = unsafe CGBitmapContextCreateImage(context);
+    // SAFETY: context came from CGBitmapContextCreate.
+    unsafe CGContextRelease(context);
+    if image == 0 {
+        return false;
+    }
+    if canvas.photos[slot] != 0 {
+        // SAFETY: the photo came from CGBitmapContextCreateImage.
+        unsafe CGImageRelease(canvas.photos[slot]);
+    }
+    canvas.photos[slot] = image;
+    return true;
+}
+
+pub fn canvas_photo_stand_in(canvas: &var Canvas) -> void {
+    if canvas.stand_in != 0 {
+        return;
+    }
+    // SAFETY: the context allocates and owns its pixels (data is null).
+    let context = unsafe CGBitmapContextCreate(0, 16, 9, 8, 64, canvas.space, 8194);
+    if context == 0 {
+        return;
+    }
+    fill_color(context, cast<u32>(photo_stand_in_color()), 1000);
+    // SAFETY: context is valid.
+    unsafe CGContextFillRect(context, CGRect { x: 0.0, y: 0.0, width: 16.0, height: 9.0 });
+    // SAFETY: as above.
+    canvas.stand_in = unsafe CGBitmapContextCreateImage(context);
+    // SAFETY: context came from CGBitmapContextCreate.
+    unsafe CGContextRelease(context);
+}
+
 fn draw_image(canvas: &Canvas, it: &Overlay, i: i64, s: f64) -> void {
     let id = cast<i64>(it.text[i]);
-    if id < 0 or id >= max_images() or canvas.images[id] == 0 {
+    let picture = picture_of(canvas, id);
+    if picture == 0 {
         return;
     }
     let g = canvas.context;
@@ -499,7 +565,7 @@ fn draw_image(canvas: &Canvas, it: &Overlay, i: i64, s: f64) -> void {
     // SAFETY: as above.
     unsafe CGContextSetAlpha(g, cast<f64>(it.alpha[i]) / 1000.0);
     let box = CGRect { x: -w / 2.0, y: -h / 2.0, width: w, height: h };
-    var source = canvas.images[id];
+    var source = picture;
     var part: usize = 0;
     if it.c[i] > 0 {
         let rect = CGRect { x: cast<f64>(it.a[i]), y: cast<f64>(it.b[i]), width: cast<f64>(it.c[i]), height: cast<f64>(it.name[i]) };
