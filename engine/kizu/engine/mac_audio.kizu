@@ -67,10 +67,13 @@ pub struct MacAudio {
     count: i64,
     music: MacMusic,
     pcm: MacPcm,
+    loops: SoundLoops,
+    loop_players: [8]usize,
+    loop_speeds: [8]usize,
 }
 
 pub fn new_mac_audio() -> MacAudio {
-    return MacAudio { engine: 0, players: [32]usize{}, speeds: [32]usize{}, buffers: [64]usize{}, next: 0, count: 0, music: new_mac_music(), pcm: new_mac_pcm() };
+    return MacAudio { engine: 0, players: [32]usize{}, speeds: [32]usize{}, buffers: [64]usize{}, next: 0, count: 0, music: new_mac_music(), pcm: new_mac_pcm(), loops: new_sound_loops(), loop_players: [8]usize{}, loop_speeds: [8]usize{} };
 }
 
 fn voices() -> i64 {
@@ -113,6 +116,53 @@ fn open_voices(o: &Objc, audio: &var MacAudio, format: usize) -> void {
         send3(o, engine, c"connect:to:format:", speed, mixer, format);
         audio.players[k] = player;
         audio.speeds[k] = speed;
+    }
+    for 0..max_loops() |k| {
+        let player = new_object(o, c"AVAudioPlayerNode");
+        let speed = new_object(o, c"AVAudioUnitVarispeed");
+        send1(o, engine, c"attachNode:", player);
+        send1(o, engine, c"attachNode:", speed);
+        send3(o, engine, c"connect:to:format:", player, speed, format);
+        send3(o, engine, c"connect:to:format:", speed, mixer, format);
+        audio.loop_players[k] = player;
+        audio.loop_speeds[k] = speed;
+    }
+}
+
+fn play_loops(o: &Objc, audio: &var MacAudio, sound: &Sound) -> void {
+    if audio.engine == 0 or audio.loop_players[0] == 0 {
+        return;
+    }
+    if !sound_loops_busy(&audio.loops, sound) {
+        return;
+    }
+    let running = get_bool(o, audio.engine, c"isRunning") or send1_bool(o, audio.engine, c"startAndReturnError:", 0);
+    for 0..max_loops() |k| {
+        let step = sound_loops_step(&var audio.loops, sound, k, audio.count);
+        let player = audio.loop_players[k];
+        if step == loop_step_stop() or !running {
+            if !running {
+                forget_loop(&var audio.loops, k);
+            }
+            if audio.loops.started[k] {
+                send0(o, player, c"stop");
+                audio.loops.started[k] = false;
+            }
+            continue;
+        }
+        if step == loop_step_start() {
+            let buffer = audio.buffers[audio.loops.id[k]];
+            if buffer == 0 {
+                audio.loops.id[k] = -1;
+                continue;
+            }
+            send0(o, player, c"stop");
+            send4(o, player, c"scheduleBuffer:atTime:options:completionHandler:", buffer, 0, 1, 0);
+            send0(o, player, c"play");
+            audio.loops.started[k] = true;
+        }
+        send_f32(o, audio.loop_speeds[k], c"setRate:", audio.loops.pitch[k]);
+        send_f32(o, player, c"setVolume:", audio.loops.gain[k]);
     }
 }
 
@@ -202,6 +252,7 @@ fn load_sounds(o: &Objc, audio: &var MacAudio, names: fn(i64) -> []u8, count: i6
 }
 
 fn play_sounds(o: &Objc, audio: &var MacAudio, sound: &Sound) -> void {
+    play_loops(o, audio, sound);
     if !sound_pending(sound) or sound.muted or sound.count == 0 or audio.engine == 0 {
         return;
     }
