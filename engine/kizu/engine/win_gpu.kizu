@@ -665,6 +665,7 @@ pub struct WinGpu {
     photo_full_height: i64,
     pub photo_asks: PhotoAsks,
     pub failed: bool,
+    samples: i64,
 }
 
 pub struct WinStage {
@@ -782,7 +783,7 @@ pub fn win_address_words(view: []usize) -> usize {
 }
 
 pub fn win_open_gpu(device: usize, context: usize) -> WinGpu {
-    var gpu = WinGpu { device: device, context: context, shape_vs: 0, shape_ps: 0, shadow_vs: 0, mesh_vs: 0, mesh_ps: 0, glass_ps: 0, puff_vs: 0, puff_ps: 0, puffs: 0, puffs_view: 0, mark: 0, mesh_shadow_vs: 0, part: 0, caster: 0, spot_view: [4]usize{}, spot_target: [4]usize{}, seen_view: 0, seen_target: 0, dim_view: 0, dim_target: 0, dim_ps: 0, blur_ps: 0, join_ps: 0, even: 0, ldr: 0, ldr_view: 0, hdr: 0, hdr_view: 0, hdr_many: 0, hdr_target: 0, glow_a_target: [5]usize{}, glow_a_view: [5]usize{}, glow_b_target: [5]usize{}, glow_b_view: [5]usize{}, glow_w: [5]i64{}, glow_h: [5]i64{}, smooth: 0, depth_read: 0, white: 0, color: 0, color_target: 0, meshes: new_models(), look: default_look(), sky_vs: 0, sky_ps: 0, overlay_ps: 0, uniform: 0, batch: 0, place: 0, verts: 0, verts_view: 0, instances: 0, instances_view: 0, first: [5]i64{}, count: [5]i64{}, shadow_view: 0, shadow_target: 0, shadow_made: 0, compare: 0, solid: 0, depth_less: 0, depth_always: 0, blend: 0, depth_target: 0, depth_width: 0, depth_height: 0, layer: 0, layer_view: 0, layer_width: 0, layer_serial: -1, layer_height: 0, photo_ps: 0, photo_full: 0, photo_full_target: 0, photo_full_view: 0, photo_full_width: 0, photo_full_height: 0, photo_asks: new_photo_asks(), failed: false };
+    var gpu = WinGpu { device: device, context: context, shape_vs: 0, shape_ps: 0, shadow_vs: 0, mesh_vs: 0, mesh_ps: 0, glass_ps: 0, puff_vs: 0, puff_ps: 0, puffs: 0, puffs_view: 0, mark: 0, mesh_shadow_vs: 0, part: 0, caster: 0, spot_view: [4]usize{}, spot_target: [4]usize{}, seen_view: 0, seen_target: 0, dim_view: 0, dim_target: 0, dim_ps: 0, blur_ps: 0, join_ps: 0, even: 0, ldr: 0, ldr_view: 0, hdr: 0, hdr_view: 0, hdr_many: 0, hdr_target: 0, glow_a_target: [5]usize{}, glow_a_view: [5]usize{}, glow_b_target: [5]usize{}, glow_b_view: [5]usize{}, glow_w: [5]i64{}, glow_h: [5]i64{}, smooth: 0, depth_read: 0, white: 0, color: 0, color_target: 0, meshes: new_models(), look: default_look(), sky_vs: 0, sky_ps: 0, overlay_ps: 0, uniform: 0, batch: 0, place: 0, verts: 0, verts_view: 0, instances: 0, instances_view: 0, first: [5]i64{}, count: [5]i64{}, shadow_view: 0, shadow_target: 0, shadow_made: 0, compare: 0, solid: 0, depth_less: 0, depth_always: 0, blend: 0, depth_target: 0, depth_width: 0, depth_height: 0, layer: 0, layer_view: 0, layer_width: 0, layer_serial: -1, layer_height: 0, photo_ps: 0, photo_full: 0, photo_full_target: 0, photo_full_view: 0, photo_full_width: 0, photo_full_height: 0, photo_asks: new_photo_asks(), failed: false, samples: 0 };
     if device == 0 or context == 0 {
         print("win: no Direct3D 11 device");
         gpu.failed = true;
@@ -1000,8 +1001,22 @@ fn win_capacity() -> i64 {
     return 2048;
 }
 
-fn win_samples() -> u32 {
-    return 4;
+fn win_sample_formats(device: usize, count: i64) -> bool {
+    let formats = [3]u32{ 40, 87, 10 };
+    for 0..3 |k| {
+        if (win_make2(device, 30, cast<usize>(formats[k]), cast<usize>(count)) & 4294967295) == 0 {
+            return false;
+        }
+    }
+    return true;
+}
+
+fn win_msaa_count(gpu: &WinGpu) -> i64 {
+    var count = msaa_asked(&gpu.look);
+    while count > 1 and !win_sample_formats(gpu.device, count) {
+        count = msaa_below(count);
+    }
+    return count;
 }
 
 fn win_texture_with(device: usize, width: i64, height: i64, mips: u32, format: u32, count: u32, bind: u32, misc: u32) -> usize {
@@ -1012,7 +1027,8 @@ fn win_texture_with(device: usize, width: i64, height: i64, mips: u32, format: u
 
 fn win_fit_depth(gpu: &var WinGpu, width: i64, height: i64) -> void {
     let dims = gpu.look.occlusion > 0.0;
-    if gpu.depth_target != 0 and gpu.depth_width == width and gpu.depth_height == height and dims == (gpu.seen_target != 0) {
+    let count = win_msaa_count(gpu);
+    if gpu.depth_target != 0 and gpu.depth_width == width and gpu.depth_height == height and dims == (gpu.seen_target != 0) and gpu.samples == count {
         return;
     }
     win_release(gpu.depth_target);
@@ -1034,11 +1050,10 @@ fn win_fit_depth(gpu: &var WinGpu, width: i64, height: i64) -> void {
         win_release(gpu.glow_b_target[i]);
         win_release(gpu.glow_b_view[i]);
     }
-    let texture = win_texture_with(gpu.device, width, height, 1, 40, win_samples(), 64, 0);
+    gpu.samples = count;
+    let texture = win_texture_with(gpu.device, width, height, 1, 40, cast<u32>(count), 64, 0);
     gpu.depth_target = win_make2(gpu.device, 10, texture, 0);
     win_release(texture);
-    gpu.color = win_texture_with(gpu.device, width, height, 1, 87, win_samples(), 32, 0);
-    gpu.color_target = win_make2(gpu.device, 9, gpu.color, 0);
     gpu.seen_target = 0;
     gpu.seen_view = 0;
     gpu.dim_target = 0;
@@ -1057,12 +1072,23 @@ fn win_fit_depth(gpu: &var WinGpu, width: i64, height: i64) -> void {
         gpu.dim_view = win_make2(gpu.device, 7, dim, 0);
         win_release(dim);
     }
-    gpu.ldr = win_texture_with(gpu.device, width, height, 1, 87, 1, 8, 0);
+    if count > 1 {
+        gpu.ldr = win_texture_with(gpu.device, width, height, 1, 87, 1, 8, 0);
+        gpu.hdr = win_texture_with(gpu.device, width, height, 1, 10, 1, 8, 0);
+        gpu.color = win_texture_with(gpu.device, width, height, 1, 87, cast<u32>(count), 32, 0);
+        gpu.hdr_many = win_texture_with(gpu.device, width, height, 1, 10, cast<u32>(count), 32, 0);
+        gpu.color_target = win_make2(gpu.device, 9, gpu.color, 0);
+        gpu.hdr_target = win_make2(gpu.device, 9, gpu.hdr_many, 0);
+    } else {
+        gpu.ldr = win_texture_with(gpu.device, width, height, 1, 87, 1, 40, 0);
+        gpu.hdr = win_texture_with(gpu.device, width, height, 1, 10, 1, 40, 0);
+        gpu.color = 0;
+        gpu.hdr_many = 0;
+        gpu.color_target = win_make2(gpu.device, 9, gpu.ldr, 0);
+        gpu.hdr_target = win_make2(gpu.device, 9, gpu.hdr, 0);
+    }
     gpu.ldr_view = win_make2(gpu.device, 7, gpu.ldr, 0);
-    gpu.hdr = win_texture_with(gpu.device, width, height, 1, 10, 1, 8, 0);
     gpu.hdr_view = win_make2(gpu.device, 7, gpu.hdr, 0);
-    gpu.hdr_many = win_texture_with(gpu.device, width, height, 1, 10, win_samples(), 32, 0);
-    gpu.hdr_target = win_make2(gpu.device, 9, gpu.hdr_many, 0);
     var w = width;
     var h = height;
     for 0..5 |i| {
@@ -1501,8 +1527,10 @@ pub fn win_draw_scene(gpu: &var WinGpu, scene: &Scene, canvas: &WinCanvas, targe
         win_call3(c, 35, 0, 0, 4294967295);
     }
 
-    win_call5(c, 57, gpu.ldr, 0, gpu.color, 0, 87);
-    win_call5(c, 57, gpu.hdr, 0, gpu.hdr_many, 0, 10);
+    if gpu.samples > 1 {
+        win_call5(c, 57, gpu.ldr, 0, gpu.color, 0, 87);
+        win_call5(c, 57, gpu.hdr, 0, gpu.hdr_many, 0, 10);
+    }
     win_call3(c, 11, gpu.sky_vs, 0, 0);
     win_call2(c, 36, gpu.depth_always, 0);
     if glowing(&gpu.look) {

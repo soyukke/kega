@@ -45,3 +45,4 @@ kega で「AI が変更 → 検査 → 見つけたミスをルールにする�
 - [x] K40 overlay で書体を 2 つ以上使い分け、字の幅を測る (#97)
 - [ ] K41 Roblox で `set_font` の番号ごとの書体を選ぶ (今は 1 つの書体で描き、幅は見積もり)
 - [x] K42 指数の霞の濃さをフレームごとに替える `set_fog_density` を Web・Mac・Windows に足す (#102。Roblox は無し)
+- [x] K43 3D の MSAA の倍率を `Look` の `msaa` で選ぶ (1・2・4・8。既定 4) を Mac・Windows・Web と headless の shot に足す (#99。Roblox は無し)

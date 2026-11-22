@@ -16,10 +16,6 @@ fn uniform_floats() -> i64 {
     return 448;
 }
 
-fn samples() -> usize {
-    return 4;
-}
-
 fn spot_size() -> i64 {
     return 1024;
 }
@@ -635,6 +631,9 @@ pub struct Gpu {
     pub photo_asks: PhotoAsks,
     photo_textures: [8]usize,
     pub failed: bool,
+    library: usize,
+    samples: usize,
+    depth_samples: usize,
 }
 
 pub struct Models {
@@ -988,13 +987,16 @@ fn function(o: &Objc, library: usize, name: ptr<const u8>) -> usize {
     return send1(o, library, c"newFunctionWithName:", cstring(o, name));
 }
 
-fn pipeline(o: &Objc, device: usize, library: usize, vertex: ptr<const u8>, fragment: ptr<const u8>, pixels: usize, blend: bool) -> usize {
-    return pipeline_of(o, device, library, vertex, fragment, pixels, blend, false);
+fn pipeline(o: &Objc, gpu: &Gpu, vertex: ptr<const u8>, fragment: ptr<const u8>, blend: bool) -> usize {
+    return pipeline_of(o, gpu, vertex, fragment, blend, false);
 }
 
-fn pipeline_of(o: &Objc, device: usize, library: usize, vertex: ptr<const u8>, fragment: ptr<const u8>, pixels: usize, blend: bool, mark: bool) -> usize {
+fn pipeline_of(o: &Objc, gpu: &Gpu, vertex: ptr<const u8>, fragment: ptr<const u8>, blend: bool, mark: bool) -> usize {
+    let device = gpu.device;
+    let library = gpu.library;
+    let pixels = gpu.pixels;
     let desc = send0(o, send0(o, class(c"MTLRenderPipelineDescriptor"), c"alloc"), c"init");
-    send1(o, desc, c"setRasterSampleCount:", samples());
+    send1(o, desc, c"setRasterSampleCount:", gpu.samples);
     send1(o, desc, c"setVertexFunction:", function(o, library, vertex));
     send1(o, desc, c"setFragmentFunction:", function(o, library, fragment));
     let color = send1(o, send0(o, desc, c"colorAttachments"), c"objectAtIndexedSubscript:", 0);
@@ -1090,7 +1092,7 @@ fn depth_state(o: &Objc, device: usize, compare: usize, write: bool) -> usize {
 pub fn open_gpu(o: &Objc, pixels: usize) -> Gpu {
     // SAFETY: returns the default GPU, or 0 when there is none.
     let device = unsafe MTLCreateSystemDefaultDevice();
-    var gpu = Gpu { device: device, queue: 0, shapes: 0, sky: 0, layer: 0, caster: 0, shadow: 0, shadow_made: 0, mesh: 0, glass: 0, mesh_caster: 0, depth_read: 0, spots: [4]usize{}, seen: 0, dim: 0, dimmer: 0, blur: 0, join: 0, ldr: 0, hdr: 0, hdr_many: 0, glow_a: [5]usize{}, glow_b: [5]usize{}, glow_w: [5]i64{}, glow_h: [5]i64{}, white: 0, meshes: new_models(), look: default_look(), depth_less: 0, depth_always: 0, verts: 0, instances: 0, first: [5]i64{}, count: [5]i64{}, clear: 0, puff: 0, puff_buffer: 0, depth: 0, color: 0, pixels: pixels, depth_width: 0, depth_height: 0, photo: 0, photo_full: 0, photo_full_width: 0, photo_full_height: 0, photo_asks: new_photo_asks(), photo_textures: [8]usize{}, failed: false };
+    var gpu = Gpu { device: device, queue: 0, shapes: 0, sky: 0, layer: 0, caster: 0, shadow: 0, shadow_made: 0, mesh: 0, glass: 0, mesh_caster: 0, depth_read: 0, spots: [4]usize{}, seen: 0, dim: 0, dimmer: 0, blur: 0, join: 0, ldr: 0, hdr: 0, hdr_many: 0, glow_a: [5]usize{}, glow_b: [5]usize{}, glow_w: [5]i64{}, glow_h: [5]i64{}, white: 0, meshes: new_models(), look: default_look(), depth_less: 0, depth_always: 0, verts: 0, instances: 0, first: [5]i64{}, count: [5]i64{}, clear: 0, puff: 0, puff_buffer: 0, depth: 0, color: 0, pixels: pixels, depth_width: 0, depth_height: 0, photo: 0, photo_full: 0, photo_full_width: 0, photo_full_height: 0, photo_asks: new_photo_asks(), photo_textures: [8]usize{}, failed: false, library: 0, samples: 0, depth_samples: 0 };
     if device == 0 {
         print("mac: no Metal device");
         gpu.failed = true;
@@ -1105,14 +1107,11 @@ pub fn open_gpu(o: &Objc, pixels: usize) -> Gpu {
         gpu.failed = true;
         return gpu;
     }
-    gpu.shapes = pipeline(o, device, library, c"shape_vertex", c"shape_fragment", pixels, false);
-    gpu.clear = pipeline_of(o, device, library, c"shape_vertex", c"shape_fragment", pixels, true, true);
-    gpu.puff = pipeline_of(o, device, library, c"puff_vertex", c"puff_fragment", pixels, true, true);
-    gpu.sky = pipeline(o, device, library, c"sky_vertex", c"sky_fragment", pixels, false);
+    gpu.library = library;
+    gpu.samples = msaa_count(o, &gpu);
+    make_scene_pipelines(o, &var gpu);
     gpu.layer = flat_pipeline(o, device, library, c"sky_vertex", c"overlay_fragment", pixels, true);
     gpu.caster = shadow_pipeline(o, device, library, c"shadow_vertex");
-    gpu.mesh = pipeline(o, device, library, c"mesh_vertex", c"mesh_fragment", pixels, false);
-    gpu.glass = pipeline_of(o, device, library, c"mesh_vertex", c"glass_fragment", pixels, true, true);
     gpu.mesh_caster = shadow_pipeline(o, device, library, c"mesh_shadow_vertex");
     gpu.dimmer = flat_pipeline(o, device, library, c"sky_vertex", c"dim_fragment", 10, false);
     gpu.blur = flat_pipeline(o, device, library, c"sky_vertex", c"blur_fragment", 115, false);
@@ -1157,6 +1156,41 @@ pub fn open_gpu(o: &Objc, pixels: usize) -> Gpu {
     return gpu;
 }
 
+fn make_scene_pipelines(o: &Objc, gpu: &var Gpu) -> void {
+    gpu.shapes = pipeline(o, gpu, c"shape_vertex", c"shape_fragment", false);
+    gpu.clear = pipeline_of(o, gpu, c"shape_vertex", c"shape_fragment", true, true);
+    gpu.puff = pipeline_of(o, gpu, c"puff_vertex", c"puff_fragment", true, true);
+    gpu.sky = pipeline(o, gpu, c"sky_vertex", c"sky_fragment", false);
+    gpu.mesh = pipeline(o, gpu, c"mesh_vertex", c"mesh_fragment", false);
+    gpu.glass = pipeline_of(o, gpu, c"mesh_vertex", c"glass_fragment", true, true);
+}
+
+fn msaa_count(o: &Objc, gpu: &Gpu) -> usize {
+    var count = msaa_asked(&gpu.look);
+    while count > 1 and (send1(o, gpu.device, c"supportsTextureSampleCount:", cast<usize>(count)) & 255) == 0 {
+        count = msaa_below(count);
+    }
+    return cast<usize>(count);
+}
+
+fn fit_samples(o: &Objc, gpu: &var Gpu) -> void {
+    let count = msaa_count(o, gpu);
+    if count == gpu.samples {
+        return;
+    }
+    send0(o, gpu.shapes, c"release");
+    send0(o, gpu.clear, c"release");
+    send0(o, gpu.puff, c"release");
+    send0(o, gpu.sky, c"release");
+    send0(o, gpu.mesh, c"release");
+    send0(o, gpu.glass, c"release");
+    gpu.samples = count;
+    make_scene_pipelines(o, gpu);
+    if gpu.shapes == 0 or gpu.clear == 0 or gpu.puff == 0 or gpu.sky == 0 or gpu.mesh == 0 or gpu.glass == 0 {
+        gpu.failed = true;
+    }
+}
+
 fn address_of_floats(floats: []f32) -> usize {
     // SAFETY: only the address is taken.
     return unsafe int_from_ptr<usize>(ptr_of(floats));
@@ -1180,7 +1214,7 @@ fn dim_or_white(gpu: &Gpu) -> usize {
 
 fn fit_depth(o: &Objc, gpu: &var Gpu, width: i64, height: i64) -> void {
     let dims = gpu.look.occlusion > 0.0;
-    if gpu.depth != 0 and gpu.depth_width == width and gpu.depth_height == height and dims == (gpu.seen != 0) {
+    if gpu.depth != 0 and gpu.depth_width == width and gpu.depth_height == height and dims == (gpu.seen != 0) and gpu.depth_samples == gpu.samples {
         return;
     }
     if gpu.depth != 0 {
@@ -1196,8 +1230,14 @@ fn fit_depth(o: &Objc, gpu: &var Gpu, width: i64, height: i64) -> void {
             send0(o, gpu.glow_b[i], c"release");
         }
     }
-    gpu.depth = target_texture(o, gpu.device, 252, width, height, 4, samples());
-    gpu.color = target_texture(o, gpu.device, gpu.pixels, width, height, 4, samples());
+    gpu.depth = target_texture(o, gpu.device, 252, width, height, 4, gpu.samples);
+    gpu.color = 0;
+    gpu.hdr_many = 0;
+    if gpu.samples > 1 {
+        gpu.color = target_texture(o, gpu.device, gpu.pixels, width, height, 4, gpu.samples);
+        gpu.hdr_many = target_texture(o, gpu.device, 115, width, height, 4, gpu.samples);
+    }
+    gpu.depth_samples = gpu.samples;
     gpu.seen = 0;
     gpu.dim = 0;
     if dims {
@@ -1206,7 +1246,6 @@ fn fit_depth(o: &Objc, gpu: &var Gpu, width: i64, height: i64) -> void {
     }
     gpu.ldr = target_texture(o, gpu.device, gpu.pixels, width, height, 5, 1);
     gpu.hdr = target_texture(o, gpu.device, 115, width, height, 5, 1);
-    gpu.hdr_many = target_texture(o, gpu.device, 115, width, height, 4, samples());
     var w = width;
     var h = height;
     for 0..5 |i| {
@@ -1859,6 +1898,10 @@ fn blur_pass(o: &Objc, gpu: &Gpu, buffer: usize, from: usize, to: usize, x: f64,
 }
 
 pub fn draw_scene_with(o: &Objc, gpu: &var Gpu, scene: &Scene, layer: usize, target: usize, width: i64, height: i64, stage: &Viewport, then: usize, whole: bool) -> void {
+    fit_samples(o, gpu);
+    if gpu.failed {
+        return;
+    }
     fit_depth(o, gpu, width, height);
     fit_shadow(o, gpu);
     var uni = [448]f32{};
@@ -1915,16 +1958,23 @@ pub fn draw_scene_with(o: &Objc, gpu: &var Gpu, scene: &Scene, layer: usize, tar
 
     let pass = send0(o, class(c"MTLRenderPassDescriptor"), c"renderPassDescriptor");
     let color = send1(o, send0(o, pass, c"colorAttachments"), c"objectAtIndexedSubscript:", 0);
-    send1(o, color, c"setTexture:", gpu.color);
-    send1(o, color, c"setResolveTexture:", gpu.ldr);
-    send1(o, color, c"setLoadAction:", 2);
-    send1(o, color, c"setStoreAction:", 2);
-    send_quad(o, color, c"setClearColor:", 0.0, 0.0, 0.0, 1.0);
     let strong = send1(o, send0(o, pass, c"colorAttachments"), c"objectAtIndexedSubscript:", 1);
-    send1(o, strong, c"setTexture:", gpu.hdr_many);
-    send1(o, strong, c"setResolveTexture:", gpu.hdr);
+    if gpu.samples > 1 {
+        send1(o, color, c"setTexture:", gpu.color);
+        send1(o, color, c"setResolveTexture:", gpu.ldr);
+        send1(o, color, c"setStoreAction:", 2);
+        send1(o, strong, c"setTexture:", gpu.hdr_many);
+        send1(o, strong, c"setResolveTexture:", gpu.hdr);
+        send1(o, strong, c"setStoreAction:", 2);
+    } else {
+        send1(o, color, c"setTexture:", gpu.ldr);
+        send1(o, color, c"setStoreAction:", 1);
+        send1(o, strong, c"setTexture:", gpu.hdr);
+        send1(o, strong, c"setStoreAction:", 1);
+    }
+    send1(o, color, c"setLoadAction:", 2);
+    send_quad(o, color, c"setClearColor:", 0.0, 0.0, 0.0, 1.0);
     send1(o, strong, c"setLoadAction:", 2);
-    send1(o, strong, c"setStoreAction:", 2);
     send_quad(o, strong, c"setClearColor:", 0.0, 0.0, 0.0, 0.0);
     let depth = send0(o, pass, c"depthAttachment");
     send1(o, depth, c"setTexture:", gpu.depth);
