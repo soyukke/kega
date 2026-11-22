@@ -36,6 +36,28 @@ extern "c" struct AudioList {
     right: usize,
 }
 
+pub struct MacPcm {
+    data: [16]usize,
+    frames: [16]i64,
+    rate: [16]i64,
+    format: [16]usize,
+    player: [16]usize,
+    full_buf: [16]usize,
+    slice_buf: [16]usize,
+    playing: [16]bool,
+    looping: [16]bool,
+    volume: [16]f64,
+    pos_frame: [16]i64,
+    started_at: [16]f64,
+    reported_ms: [16]i64,
+    reported_playing: [16]i64,
+    muted: bool,
+}
+
+pub fn new_mac_pcm() -> MacPcm {
+    return MacPcm { data: [16]usize{}, frames: [16]i64{}, rate: [16]i64{}, format: [16]usize{}, player: [16]usize{}, full_buf: [16]usize{}, slice_buf: [16]usize{}, playing: [16]bool{}, looping: [16]bool{}, volume: [16]f64{ 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0 }, pos_frame: [16]i64{}, started_at: [16]f64{}, reported_ms: [16]i64{}, reported_playing: [16]i64{}, muted: false };
+}
+
 pub struct MacAudio {
     engine: usize,
     players: [32]usize,
@@ -44,10 +66,11 @@ pub struct MacAudio {
     next: i64,
     count: i64,
     music: MacMusic,
+    pcm: MacPcm,
 }
 
 pub fn new_mac_audio() -> MacAudio {
-    return MacAudio { engine: 0, players: [32]usize{}, speeds: [32]usize{}, buffers: [64]usize{}, next: 0, count: 0, music: new_mac_music() };
+    return MacAudio { engine: 0, players: [32]usize{}, speeds: [32]usize{}, buffers: [64]usize{}, next: 0, count: 0, music: new_mac_music(), pcm: new_mac_pcm() };
 }
 
 fn voices() -> i64 {
@@ -62,12 +85,24 @@ fn new_object(o: &Objc, name: ptr<const u8>) -> usize {
     return send0(o, send0(o, class(name), c"alloc"), c"init");
 }
 
+fn ensure_audio_engine(o: &Objc, audio: &var MacAudio) -> bool {
+    if audio.engine != 0 {
+        return true;
+    }
+    // SAFETY: loads a system framework by its path; 0 when it is missing.
+    if unsafe dlopen(c"/System/Library/Frameworks/AVFoundation.framework/AVFoundation", 2) == 0 {
+        return false;
+    }
+    audio.engine = new_object(o, c"AVAudioEngine");
+    return audio.engine != 0;
+}
+
 // WHY: the varispeed unit resamples, so the pitch moves with the speed as on Web and Roblox; AVAudioPlayer's rate keeps the pitch.
 fn open_voices(o: &Objc, audio: &var MacAudio, format: usize) -> void {
-    let engine = new_object(o, c"AVAudioEngine");
-    if engine == 0 {
+    if !ensure_audio_engine(o, audio) or audio.players[0] != 0 {
         return;
     }
+    let engine = audio.engine;
     let mixer = send0(o, engine, c"mainMixerNode");
     for 0..voices() |k| {
         let player = new_object(o, c"AVAudioPlayerNode");
@@ -79,7 +114,6 @@ fn open_voices(o: &Objc, audio: &var MacAudio, format: usize) -> void {
         audio.players[k] = player;
         audio.speeds[k] = speed;
     }
-    audio.engine = engine;
 }
 
 fn read_sound(o: &Objc, path: usize, format: usize) -> usize {
@@ -141,8 +175,7 @@ fn load_sounds(o: &Objc, audio: &var MacAudio, names: fn(i64) -> []u8, count: i6
     if n <= 0 {
         return;
     }
-    // SAFETY: loads a system framework by its path; 0 when it is missing.
-    if unsafe dlopen(c"/System/Library/Frameworks/AVFoundation.framework/AVFoundation", 2) == 0 {
+    if !ensure_audio_engine(o, audio) {
         return;
     }
     let format = send_float_u32(o, send0(o, class(c"AVAudioFormat"), c"alloc"), c"initStandardFormatWithSampleRate:channels:", mix_rate(), 2);
@@ -420,6 +453,445 @@ pub fn mac_music_frame(o: &Objc, music: &var MacMusic, sound: &Sound) -> void {
                     send_f32(o, music.old[k], c"setVolume:", master * music.old_gain * left * cast<f64>(layer_volume(sound, k)) / 1000.0);
                 }
             }
+        }
+    }
+}
+
+fn mac_clamp_pcm(value: f64) -> f32 {
+    if value != value {
+        return cast<f32>(0.0);
+    }
+    if value < -1.0 {
+        return cast<f32>(-1.0);
+    }
+    if value > 1.0 {
+        return cast<f32>(1.0);
+    }
+    return cast<f32>(value);
+}
+
+fn mac_pcm_frame_to_ms(frame: i64, rate: i64) -> i64 {
+    if rate <= 0 or frame <= 0 {
+        return 0;
+    }
+    return (frame * 1000) / rate;
+}
+
+fn mac_pcm_ms_to_frame(ms: i64, rate: i64, total: i64) -> i64 {
+    if ms <= 0 or rate <= 0 or total <= 0 {
+        return 0;
+    }
+    return math::min<i64>((ms * rate) / 1000, total);
+}
+
+fn mac_pcm_fill_buffer(o: &Objc, buffer: usize, data: usize, total: i64, start: i64, count: i64) -> bool {
+    if buffer == 0 or data == 0 or count <= 0 {
+        return false;
+    }
+    let ch_ptr = send0(o, buffer, c"floatChannelData");
+    if ch_ptr == 0 {
+        return false;
+    }
+    // SAFETY: AVAudioPCMBuffer owns two float channel pointers for count frames.
+    let at = unsafe ptr_from_int<ptr<const usize>>(ch_ptr);
+    // SAFETY: as above.
+    let channels = unsafe view_from_ptr(at, 2);
+    if channels[0] == 0 or channels[1] == 0 {
+        return false;
+    }
+    // SAFETY: data holds total * 2 planar f32 samples from malloc.
+    let src = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const f32>>(data), total * 2);
+    // SAFETY: channel pointers have room for count f32 samples.
+    let left = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<f32>>(channels[0]), count);
+    // SAFETY: as above.
+    let right = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<f32>>(channels[1]), count);
+    for 0..count |i| {
+        left[i] = src[start + i];
+        right[i] = src[total + start + i];
+    }
+    send1(o, buffer, c"setFrameLength:", cast<usize>(count));
+    return true;
+}
+
+fn mac_pcm_drop_slice(o: &Objc, pcm: &var MacPcm, slot: i64) -> void {
+    if pcm.slice_buf[slot] != 0 {
+        send0(o, pcm.slice_buf[slot], c"release");
+        pcm.slice_buf[slot] = 0;
+    }
+}
+
+fn mac_pcm_apply_volume(o: &Objc, pcm: &MacPcm, slot: i64) -> void {
+    if pcm.player[slot] == 0 {
+        return;
+    }
+    var gain = pcm.volume[slot];
+    if pcm.muted {
+        gain = 0.0;
+    }
+    send_f32(o, pcm.player[slot], c"setVolume:", gain);
+}
+
+fn mac_pcm_elapsed_frames(o: &Objc, audio: &MacAudio, slot: i64) -> i64 {
+    let player = audio.pcm.player[slot];
+    if audio.engine != 0 and player != 0 and get_bool(o, audio.engine, c"isRunning") {
+        let render = send0(o, player, c"lastRenderTime");
+        if render != 0 {
+            let pt = send1(o, player, c"playerTimeForNodeTime:", render);
+            if pt != 0 and get_bool(o, pt, c"isSampleTimeValid") {
+                let sample_time = cast<i64>(send0(o, pt, c"sampleTime"));
+                if sample_time >= 0 {
+                    return sample_time;
+                }
+            }
+        }
+    }
+    let elapsed = math::max<f64>(0.0, now() - audio.pcm.started_at[slot]);
+    return cast<i64>(elapsed * cast<f64>(audio.pcm.rate[slot]));
+}
+
+fn mac_pcm_current_frame(o: &Objc, audio: &MacAudio, slot: i64) -> i64 {
+    if slot < 0 or slot >= max_pcm_slots() or audio.pcm.frames[slot] <= 0 {
+        return 0;
+    }
+    if !audio.pcm.playing[slot] {
+        return math::clamp<i64>(audio.pcm.pos_frame[slot], 0, audio.pcm.frames[slot]);
+    }
+    let elapsed = mac_pcm_elapsed_frames(o, audio, slot);
+    let total = audio.pcm.frames[slot];
+    if audio.pcm.looping[slot] {
+        return (audio.pcm.pos_frame[slot] + elapsed) % total;
+    }
+    let cur = audio.pcm.pos_frame[slot] + elapsed;
+    if cur >= total {
+        return total;
+    }
+    return cur;
+}
+
+fn mac_pcm_is_active(o: &Objc, audio: &MacAudio, slot: i64) -> bool {
+    if slot < 0 or slot >= max_pcm_slots() or !audio.pcm.playing[slot] or audio.pcm.frames[slot] <= 0 {
+        return false;
+    }
+    if audio.pcm.looping[slot] {
+        return true;
+    }
+    return audio.pcm.pos_frame[slot] + mac_pcm_elapsed_frames(o, audio, slot) < audio.pcm.frames[slot];
+}
+
+pub fn mac_audio_set_pcm(o: &Objc, audio: &var MacAudio, slot: i64, stereo_samples: []f64, sample_rate: i64) -> bool {
+    let n = mem::count<f64>(stereo_samples);
+    if slot < 0 or slot >= max_pcm_slots() or sample_rate < pcm_min_sample_rate() or sample_rate > pcm_max_sample_rate() or n < 2 or n % 2 != 0 {
+        return false;
+    }
+    let frames = n / 2;
+    if frames > 268435455 {
+        return false;
+    }
+    let pool = pool_push();
+    if !ensure_audio_engine(o, audio) {
+        pool_pop(pool);
+        return false;
+    }
+    // SAFETY: allocates frames * 2 planar f32 samples; freed on replace or clear.
+    let raw = unsafe malloc(cast<usize>(frames * 8));
+    if raw == 0 {
+        pool_pop(pool);
+        return false;
+    }
+    // SAFETY: raw holds frames * 2 f32 values.
+    let dst = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<f32>>(raw), frames * 2);
+    for 0..frames |i| {
+        dst[i] = mac_clamp_pcm(stereo_samples[i * 2]);
+        dst[frames + i] = mac_clamp_pcm(stereo_samples[i * 2 + 1]);
+    }
+    var format = audio.pcm.format[slot];
+    let rate_changed = format == 0 or audio.pcm.rate[slot] != sample_rate;
+    if rate_changed {
+        format = send_float_u32(o, send0(o, class(c"AVAudioFormat"), c"alloc"), c"initStandardFormatWithSampleRate:channels:", cast<f64>(sample_rate), 2);
+        if format == 0 {
+            // SAFETY: raw came from malloc above.
+            unsafe free(raw);
+            pool_pop(pool);
+            return false;
+        }
+    }
+    let full = send2(o, send0(o, class(c"AVAudioPCMBuffer"), c"alloc"), c"initWithPCMFormat:frameCapacity:", format, cast<usize>(frames));
+    if full == 0 or !mac_pcm_fill_buffer(o, full, raw, frames, 0, frames) {
+        if full != 0 {
+            send0(o, full, c"release");
+        }
+        if rate_changed {
+            send0(o, format, c"release");
+        }
+        // SAFETY: raw came from malloc above.
+        unsafe free(raw);
+        pool_pop(pool);
+        return false;
+    }
+    if audio.pcm.player[slot] != 0 {
+        send0(o, audio.pcm.player[slot], c"stop");
+    }
+    mac_pcm_drop_slice(o, &var audio.pcm, slot);
+    if audio.pcm.full_buf[slot] != 0 {
+        send0(o, audio.pcm.full_buf[slot], c"release");
+        audio.pcm.full_buf[slot] = 0;
+    }
+    if audio.pcm.data[slot] != 0 {
+        // SAFETY: data came from malloc in mac_audio_set_pcm.
+        unsafe free(audio.pcm.data[slot]);
+        audio.pcm.data[slot] = 0;
+    }
+    if rate_changed {
+        if audio.pcm.player[slot] != 0 {
+            send1(o, audio.engine, c"detachNode:", audio.pcm.player[slot]);
+            send0(o, audio.pcm.player[slot], c"release");
+            audio.pcm.player[slot] = 0;
+        }
+        if audio.pcm.format[slot] != 0 {
+            send0(o, audio.pcm.format[slot], c"release");
+        }
+        audio.pcm.format[slot] = format;
+        let player = new_object(o, c"AVAudioPlayerNode");
+        if player != 0 {
+            let mixer = send0(o, audio.engine, c"mainMixerNode");
+            send1(o, audio.engine, c"attachNode:", player);
+            send3(o, audio.engine, c"connect:to:format:", player, mixer, format);
+            audio.pcm.player[slot] = player;
+        }
+    }
+    audio.pcm.data[slot] = raw;
+    audio.pcm.frames[slot] = frames;
+    audio.pcm.rate[slot] = sample_rate;
+    audio.pcm.full_buf[slot] = full;
+    audio.pcm.playing[slot] = false;
+    audio.pcm.looping[slot] = false;
+    audio.pcm.pos_frame[slot] = 0;
+    audio.pcm.started_at[slot] = 0.0;
+    mac_pcm_apply_volume(o, &audio.pcm, slot);
+    pool_pop(pool);
+    return audio.pcm.player[slot] != 0;
+}
+
+pub fn mac_audio_clear_pcm(o: &Objc, audio: &var MacAudio, slot: i64) -> void {
+    if slot < 0 or slot >= max_pcm_slots() {
+        return;
+    }
+    let pool = pool_push();
+    if audio.pcm.player[slot] != 0 {
+        send0(o, audio.pcm.player[slot], c"stop");
+    }
+    mac_pcm_drop_slice(o, &var audio.pcm, slot);
+    if audio.pcm.full_buf[slot] != 0 {
+        send0(o, audio.pcm.full_buf[slot], c"release");
+        audio.pcm.full_buf[slot] = 0;
+    }
+    if audio.pcm.data[slot] != 0 {
+        // SAFETY: data came from malloc in mac_audio_set_pcm.
+        unsafe free(audio.pcm.data[slot]);
+        audio.pcm.data[slot] = 0;
+    }
+    audio.pcm.frames[slot] = 0;
+    audio.pcm.playing[slot] = false;
+    audio.pcm.looping[slot] = false;
+    audio.pcm.pos_frame[slot] = 0;
+    audio.pcm.started_at[slot] = 0.0;
+    pool_pop(pool);
+}
+
+pub fn mac_audio_pcm_play(o: &Objc, audio: &var MacAudio, slot: i64, start_ms: i64, loop_audio: bool) -> void {
+    if slot < 0 or slot >= max_pcm_slots() or audio.pcm.frames[slot] <= 0 or audio.pcm.full_buf[slot] == 0 {
+        return;
+    }
+    let pool = pool_push();
+    let total = audio.pcm.frames[slot];
+    let rate = audio.pcm.rate[slot];
+    var start_frame = audio.pcm.pos_frame[slot];
+    if audio.pcm.playing[slot] and start_ms < 0 {
+        start_frame = mac_pcm_current_frame(o, audio, slot);
+    }
+    if start_ms >= 0 {
+        start_frame = mac_pcm_ms_to_frame(start_ms, rate, total);
+    } else if !loop_audio and start_frame >= total {
+        start_frame = 0;
+    }
+    if loop_audio and start_frame >= total {
+        start_frame = start_frame % total;
+    }
+    let player = audio.pcm.player[slot];
+    if player != 0 {
+        send0(o, player, c"stop");
+    }
+    mac_pcm_drop_slice(o, &var audio.pcm, slot);
+    if !loop_audio and start_frame >= total {
+        audio.pcm.pos_frame[slot] = total;
+        audio.pcm.playing[slot] = false;
+        audio.pcm.looping[slot] = false;
+        pool_pop(pool);
+        return;
+    }
+    audio.pcm.pos_frame[slot] = start_frame;
+    audio.pcm.looping[slot] = loop_audio;
+    audio.pcm.playing[slot] = true;
+    audio.pcm.started_at[slot] = now();
+    if audio.engine != 0 and player != 0 {
+        mac_pcm_apply_volume(o, &audio.pcm, slot);
+        var running_now = get_bool(o, audio.engine, c"isRunning");
+        if !running_now {
+            running_now = send1_bool(o, audio.engine, c"startAndReturnError:", 0);
+        }
+        if running_now {
+            if start_frame == 0 {
+                var options: usize = 0;
+                if loop_audio {
+                    options = 1;
+                }
+                send4(o, player, c"scheduleBuffer:atTime:options:completionHandler:", audio.pcm.full_buf[slot], 0, options, 0);
+            } else {
+                let tail = total - start_frame;
+                let slice = send2(o, send0(o, class(c"AVAudioPCMBuffer"), c"alloc"), c"initWithPCMFormat:frameCapacity:", audio.pcm.format[slot], cast<usize>(tail));
+                if slice != 0 and mac_pcm_fill_buffer(o, slice, audio.pcm.data[slot], total, start_frame, tail) {
+                    audio.pcm.slice_buf[slot] = slice;
+                    send4(o, player, c"scheduleBuffer:atTime:options:completionHandler:", slice, 0, 0, 0);
+                    if loop_audio {
+                        send4(o, player, c"scheduleBuffer:atTime:options:completionHandler:", audio.pcm.full_buf[slot], 0, 1, 0);
+                    }
+                } else if slice != 0 {
+                    send0(o, slice, c"release");
+                }
+            }
+            send0(o, player, c"play");
+            audio.pcm.started_at[slot] = now();
+        }
+    }
+    pool_pop(pool);
+}
+
+pub fn mac_audio_pcm_pause(o: &Objc, audio: &var MacAudio, slot: i64) -> void {
+    if slot < 0 or slot >= max_pcm_slots() or !audio.pcm.playing[slot] {
+        return;
+    }
+    let pool = pool_push();
+    let cur = mac_pcm_current_frame(o, audio, slot);
+    audio.pcm.pos_frame[slot] = cur;
+    audio.pcm.playing[slot] = false;
+    if audio.pcm.player[slot] != 0 {
+        send0(o, audio.pcm.player[slot], c"stop");
+    }
+    mac_pcm_drop_slice(o, &var audio.pcm, slot);
+    pool_pop(pool);
+}
+
+pub fn mac_audio_pcm_stop(o: &Objc, audio: &var MacAudio, slot: i64) -> void {
+    if slot < 0 or slot >= max_pcm_slots() {
+        return;
+    }
+    let pool = pool_push();
+    audio.pcm.playing[slot] = false;
+    audio.pcm.looping[slot] = false;
+    audio.pcm.pos_frame[slot] = 0;
+    if audio.pcm.player[slot] != 0 {
+        send0(o, audio.pcm.player[slot], c"stop");
+    }
+    mac_pcm_drop_slice(o, &var audio.pcm, slot);
+    pool_pop(pool);
+}
+
+pub fn mac_audio_pcm_seek(o: &Objc, audio: &var MacAudio, slot: i64, position_ms: i64) -> void {
+    if slot < 0 or slot >= max_pcm_slots() or audio.pcm.frames[slot] <= 0 {
+        return;
+    }
+    let target_ms = math::max<i64>(position_ms, 0);
+    if audio.pcm.playing[slot] {
+        let looping = audio.pcm.looping[slot];
+        mac_audio_pcm_play(o, audio, slot, target_ms, looping);
+    } else {
+        audio.pcm.pos_frame[slot] = mac_pcm_ms_to_frame(target_ms, audio.pcm.rate[slot], audio.pcm.frames[slot]);
+    }
+}
+
+pub fn mac_audio_pcm_volume(o: &Objc, audio: &var MacAudio, slot: i64, gain: f64) -> void {
+    if slot < 0 or slot >= max_pcm_slots() {
+        return;
+    }
+    var value = gain;
+    if value != value or value < 0.0 {
+        value = 0.0;
+    }
+    if value > 2.0 {
+        value = 2.0;
+    }
+    audio.pcm.volume[slot] = value;
+    let pool = pool_push();
+    mac_pcm_apply_volume(o, &audio.pcm, slot);
+    pool_pop(pool);
+}
+
+pub fn mac_audio_pcm_position_ms(o: &Objc, audio: &MacAudio, slot: i64) -> i64 {
+    if slot < 0 or slot >= max_pcm_slots() or audio.pcm.frames[slot] <= 0 {
+        return 0;
+    }
+    let pool = pool_push();
+    let frame = mac_pcm_current_frame(o, audio, slot);
+    pool_pop(pool);
+    return mac_pcm_frame_to_ms(frame, audio.pcm.rate[slot]);
+}
+
+pub fn mac_audio_pcm_playing(o: &Objc, audio: &MacAudio, slot: i64) -> bool {
+    if slot < 0 or slot >= max_pcm_slots() {
+        return false;
+    }
+    let pool = pool_push();
+    let active = mac_pcm_is_active(o, audio, slot);
+    pool_pop(pool);
+    return active;
+}
+
+pub fn mac_audio_pcm_set_muted(o: &Objc, audio: &var MacAudio, muted: bool) -> void {
+    if audio.pcm.muted == muted {
+        return;
+    }
+    audio.pcm.muted = muted;
+    for 0..max_pcm_slots() |slot| {
+        mac_pcm_apply_volume(o, &audio.pcm, slot);
+    }
+}
+
+pub fn mac_audio_pcm_note(o: &Objc, audio: &var MacAudio, kind: i64, a: i64, b: i64, c: i64) -> void {
+    if kind == note_pcm_play() {
+        mac_audio_pcm_play(o, audio, a, b, c != 0);
+    } else if kind == note_pcm_pause() {
+        mac_audio_pcm_pause(o, audio, a);
+    } else if kind == note_pcm_stop() {
+        mac_audio_pcm_stop(o, audio, a);
+    } else if kind == note_pcm_seek() {
+        mac_audio_pcm_seek(o, audio, a, b);
+    } else if kind == note_pcm_volume() {
+        mac_audio_pcm_volume(o, audio, a, cast<f64>(b) / 1000.0);
+    }
+}
+
+pub fn mac_audio_pcm_poll(o: &Objc, audio: &var MacAudio, events: &var Events) -> void {
+    for 0..max_pcm_slots() |slot| {
+        if audio.pcm.playing[slot] and !mac_pcm_is_active(o, audio, slot) {
+            audio.pcm.pos_frame[slot] = audio.pcm.frames[slot];
+            audio.pcm.playing[slot] = false;
+            if audio.pcm.player[slot] != 0 {
+                send0(o, audio.pcm.player[slot], c"stop");
+            }
+            mac_pcm_drop_slice(o, &var audio.pcm, slot);
+        }
+        var playing_flag = 0;
+        if audio.pcm.playing[slot] {
+            playing_flag = 1;
+        }
+        var pos_ms = 0;
+        if audio.pcm.frames[slot] > 0 {
+            pos_ms = mac_pcm_frame_to_ms(mac_pcm_current_frame(o, audio, slot), audio.pcm.rate[slot]);
+        }
+        if playing_flag == 1 or pos_ms != audio.pcm.reported_ms[slot] or playing_flag != audio.pcm.reported_playing[slot] {
+            audio.pcm.reported_ms[slot] = pos_ms;
+            audio.pcm.reported_playing[slot] = playing_flag;
+            push_event(events, event_pcm_state(), slot, pos_ms, playing_flag);
         }
     }
 }

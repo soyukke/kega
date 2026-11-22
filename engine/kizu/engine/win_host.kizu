@@ -116,6 +116,7 @@ pub fn win_begin(win: &var Win, shown: &Frame) -> i64 {
     }
     win_poll_pads(&var win.pads, &var win.window.raw_pads, &var win.events);
     saves_events(&var win.saves, &var win.events);
+    win_audio_pcm_poll(&var win.audio, &var win.events);
     let size = win_logical_size(&win.window);
     if size != win.size_told {
         win.size_told = size;
@@ -269,9 +270,11 @@ pub fn win_draw(win: &var Win, frame: &var Frame) -> void {
     }
     win_play_sounds(&var win.audio, &frame.sound);
     win_music_frame(win.audio.engine, &var win.audio.music, &frame.sound);
+    win_audio_pcm_set_muted(&var win.audio, frame.sound.muted);
     if notes_pending(&frame.notes) {
         saves_notes(&var win.saves, &frame.notes);
         for 0..frame.notes.count |k| {
+            win_audio_pcm_note(&var win.audio, frame.notes.kind[k], frame.notes.a[k], frame.notes.b[k], frame.notes.c[k]);
             if frame.notes.kind[k] == note_window_mode() {
                 win_set_form(win, frame.notes.a[k], frame.notes.b[k], frame.notes.c[k]);
                 win.mode_told = -1;
@@ -331,12 +334,48 @@ pub fn win_use_music(win: &var Win, songs: fn(i64) -> []u8, count: i64) -> void 
     win_music_songs(&var win.audio.music, songs, count);
 }
 
+pub fn win_set_pcm(win: &var Win, slot: i64, stereo_samples: []f64, sample_rate: i64) -> bool {
+    return win_audio_set_pcm(&var win.audio, slot, stereo_samples, sample_rate);
+}
+
+pub fn win_clear_pcm(win: &var Win, slot: i64) -> void {
+    win_audio_clear_pcm(&var win.audio, slot);
+}
+
+pub fn win_pcm_play(win: &var Win, slot: i64, start_ms: i64, loop_audio: bool) -> void {
+    win_audio_pcm_play(&var win.audio, slot, start_ms, loop_audio);
+}
+
+pub fn win_pcm_pause(win: &var Win, slot: i64) -> void {
+    win_audio_pcm_pause(&var win.audio, slot);
+}
+
+pub fn win_pcm_stop(win: &var Win, slot: i64) -> void {
+    win_audio_pcm_stop(&var win.audio, slot);
+}
+
+pub fn win_pcm_seek(win: &var Win, slot: i64, position_ms: i64) -> void {
+    win_audio_pcm_seek(&var win.audio, slot, position_ms);
+}
+
+pub fn win_pcm_volume(win: &var Win, slot: i64, gain: f64) -> void {
+    win_audio_pcm_volume(&var win.audio, slot, gain);
+}
+
+pub fn win_pcm_position_ms(win: &Win, slot: i64) -> i64 {
+    return win_audio_pcm_position_ms(&win.audio, slot);
+}
+
+pub fn win_pcm_playing(win: &Win, slot: i64) -> bool {
+    return win_audio_pcm_playing(&win.audio, slot);
+}
+
 pub fn win_use_look(win: &var Win, look: &Look) -> void {
     win.gpu.look = same_look(look);
 }
 
 pub fn win_features(win: &Win) -> i64 {
-    var features = feature_capture() + feature_quit() + feature_window_size() + feature_window_modes();
+    var features = feature_capture() + feature_quit() + feature_window_size() + feature_window_modes() + feature_pcm_audio();
     if win.gpu.meshes.loaded > 0 {
         features = features + feature_mesh();
     }

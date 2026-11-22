@@ -88,6 +88,42 @@ pub fn mac_use_music(mac: &var Mac, songs: fn(i64) -> []u8, count: i64) -> void 
     mac_music_songs(&mac.o, &var mac.audio.music, songs, count);
 }
 
+pub fn mac_set_pcm(mac: &var Mac, slot: i64, stereo_samples: []f64, sample_rate: i64) -> bool {
+    return mac_audio_set_pcm(&mac.o, &var mac.audio, slot, stereo_samples, sample_rate);
+}
+
+pub fn mac_clear_pcm(mac: &var Mac, slot: i64) -> void {
+    mac_audio_clear_pcm(&mac.o, &var mac.audio, slot);
+}
+
+pub fn mac_pcm_play(mac: &var Mac, slot: i64, start_ms: i64, loop_audio: bool) -> void {
+    mac_audio_pcm_play(&mac.o, &var mac.audio, slot, start_ms, loop_audio);
+}
+
+pub fn mac_pcm_pause(mac: &var Mac, slot: i64) -> void {
+    mac_audio_pcm_pause(&mac.o, &var mac.audio, slot);
+}
+
+pub fn mac_pcm_stop(mac: &var Mac, slot: i64) -> void {
+    mac_audio_pcm_stop(&mac.o, &var mac.audio, slot);
+}
+
+pub fn mac_pcm_seek(mac: &var Mac, slot: i64, position_ms: i64) -> void {
+    mac_audio_pcm_seek(&mac.o, &var mac.audio, slot, position_ms);
+}
+
+pub fn mac_pcm_volume(mac: &var Mac, slot: i64, gain: f64) -> void {
+    mac_audio_pcm_volume(&mac.o, &var mac.audio, slot, gain);
+}
+
+pub fn mac_pcm_position_ms(mac: &Mac, slot: i64) -> i64 {
+    return mac_audio_pcm_position_ms(&mac.o, &mac.audio, slot);
+}
+
+pub fn mac_pcm_playing(mac: &Mac, slot: i64) -> bool {
+    return mac_audio_pcm_playing(&mac.o, &mac.audio, slot);
+}
+
 pub fn mac_use_look(mac: &var Mac, look: &Look) -> void {
     mac.gpu.look = same_look(look);
 }
@@ -175,7 +211,7 @@ pub fn mac_running(mac: &Mac) -> bool {
 }
 
 pub fn mac_features(mac: &Mac) -> i64 {
-    var features = feature_capture() + feature_quit();
+    var features = feature_capture() + feature_quit() + feature_pcm_audio();
     if !mac.window.studio {
         features = features + feature_window_size() + feature_window_modes();
     }
@@ -241,6 +277,7 @@ fn begin_with(mac: &var Mac, shown: &Frame, top: &Overlay, with_top: bool) -> i6
     }
     mac_poll_pads(&mac.o, &var mac.pads, &var mac.events);
     saves_events(&var mac.saves, &var mac.events);
+    mac_audio_pcm_poll(&mac.o, &var mac.audio, &var mac.events);
     let width = cast<i64>(mac.window.width + 0.5);
     let height = cast<i64>(mac.window.height + 0.5);
     if width * 100000 + height != mac.size_told {
@@ -376,9 +413,11 @@ fn present(mac: &var Mac, frame: &Frame, top: &Overlay, raw: &ViewerText, studio
     }
     play_sounds(&mac.o, &var mac.audio, &frame.sound);
     mac_music_frame(&mac.o, &var mac.audio.music, &frame.sound);
+    mac_audio_pcm_set_muted(&mac.o, &var mac.audio, frame.sound.muted);
     if notes_pending(&frame.notes) {
         saves_notes(&var mac.saves, &frame.notes);
         for 0..frame.notes.count |k| {
+            mac_audio_pcm_note(&mac.o, &var mac.audio, frame.notes.kind[k], frame.notes.a[k], frame.notes.b[k], frame.notes.c[k]);
             if frame.notes.kind[k] == note_window_mode() and !mac.window.studio {
                 mac.pending_mode = frame.notes.a[k];
                 mac.pending_width = frame.notes.b[k];

@@ -19,6 +19,7 @@ import { textInput } from "./text-input.js";
 import { createSave } from "./save.js";
 import { CODES, LANGUAGE, chooseLanguage, languagesOf, parseTexts, tableOf, textReceiver } from "./text.js";
 import { createHostNotes, isStageOverlayTarget, isStageSurface } from "./host-notes.js";
+import { EVENT_PCM_STATE, createPcmAudio } from "./pcm-audio.js";
 import { createUrlOpener } from "./url.js";
 
 const M = 1 / 1000;
@@ -145,6 +146,7 @@ export async function start(config) {
   const editor = textInput(incoming.deliver);
   const preview = params.has("at") || params.has("record") || params.has("verify");
   const http = httpInput(incoming.deliver, preview);
+  const pcm = createPcmAudio({ preview, getOutput: () => sound.ensureContext() });
   const urlOpener = createUrlOpener({ preview });
   const hostNotes = createHostNotes({
     onNote: config.onNote,
@@ -277,6 +279,7 @@ export async function start(config) {
       sound.speed(rate * M);
       config.level?.(level * M, sound.voice());
       sound.setMuted(muted === 1);
+      pcm.setMuted(muted === 1);
       sound.musicGain(gain * M);
     },
     set_cursor_picture(host, id, x, y, scale) {
@@ -300,6 +303,18 @@ export async function start(config) {
     },
     give_share(host, text, name, a, b, c, newline) {
       share.push({ text, name, a, b, c, newline: newline === 1 });
+    },
+    pcm_begin(host, slot, sampleRate, totalFrames) {
+      return pcm.begin(slot, sampleRate, totalFrames);
+    },
+    pcm_chunk(host, slot, pointer, length) {
+      return pcm.chunk(slot, host.readBytes(pointer, length));
+    },
+    pcm_end(host, slot) {
+      return pcm.end(slot);
+    },
+    pcm_clear(host, slot) {
+      pcm.clear(slot);
     },
     ...texts.host,
   };
@@ -446,7 +461,7 @@ export async function start(config) {
   // 舞台の縦横比 (高さ 1000 とした幅)。舞台の大きさが変わるたびに送る (ゲームの CSS が 16:9 に固定していれば、いつも ASPECT)。
   let aspect = ASPECT;
   send(EVENT.aspect, aspect);
-  send(EVENT.feature, (config.share ? FEATURE.share : 0) | FEATURE.image | FEATURE.capture | (config.meshes ? FEATURE.mesh : 0) | (config.models ? FEATURE.model : 0) | (urlOpener.hasAny() ? FEATURE.openUrl : 0) | hostNotes.featureBit());
+  send(EVENT.feature, (config.share ? FEATURE.share : 0) | FEATURE.image | FEATURE.capture | (config.meshes ? FEATURE.mesh : 0) | (config.models ? FEATURE.model : 0) | (urlOpener.hasAny() ? FEATURE.openUrl : 0) | hostNotes.featureBit() | pcm.featureBit());
 
   // 保存: { 場所: 値 } を 1 つの key に入れる。始めに全部 App に返す。場所は 0..8191、値は |値| < 2^31 (どの host も同じ。kizu の save_ok)。
   const save = createSave(localStorage, `${config.name}.save`);
@@ -624,6 +639,7 @@ export async function start(config) {
         });
       }
     }
+    pcm.applyNotes(list);
     hostNotes.deliver(list);
   }
 
@@ -839,7 +855,10 @@ export async function start(config) {
       const micros = Math.round(Math.min(now - last, 100) * 1000);
       last = now;
       http.drain();
-      if (!recording) pollPads();
+      if (!recording) {
+        pollPads();
+        for (const s of pcm.pollStates()) send(EVENT_PCM_STATE, s.slot, s.positionMs, s.playing);
+      }
       hear(advance(micros));
       keepHash(now);
     } catch (error) {
