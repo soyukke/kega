@@ -112,6 +112,7 @@ host からロジックへの入力。host は毎フレーム、起きた入力�
 - `feature_image`: 画面を画像にして渡せる (画像を保存)。
 - `feature_pcm_audio`: 動的 PCM バッファ再生 (1024) に対応している (Mac・Windows・Web。`?record`・`?at`・`?verify` と Roblox・headless では立てない)。
 - `feature_photo` (4096)・`event_photo` (31): 3D の画面の小さな絵を撮れる・撮れたか (`photos.kizu`)。
+- `feature_max_fps` (8192): 最大フレームレートを守れる (`note_max_fps`。`frame_pace.kizu`)。Mac・Windows はいつも、Web は `?record`・`?at`・`?verify` を除いて立てる。Roblox と headless は立てない。ゲームはこれを見て設定の項目を出すかを決める。
 - `feature_rumble`: コントローラーを振動させられる (2048。`note_rumble`)。host が振動の口を持つ時に立てる: Windows は `XInputSetState` が取れた時、Mac は GCController に `haptics` があり CoreHaptics を読めた時 (macOS 11 から)、Web は `Gamepad.prototype` に `vibrationActuator` がある時 (`?record`・`?at`・`?verify` を除く)、Roblox はいつも。headless は立てない。つないだパッド自体に振動が無いかは分からない (その時は host が何もしない) ので、ゲームはこれを見て設定の項目 (振動のオン・オフ) を出すかを決める。
 - `event_pcm_state`: 動的 PCM スロットの再生状態 (a スロット番号 0..15、b 現在位置 ms、c 1 再生中・0 一時停止/停止)。再生中は毎フレーム、それ以外は位置や再生状態が変わった時だけ届く (未使用スロットは送らない)。
 - `key_backspace`: キーの番号。文字と数字のキーは ASCII の大文字・数字と同じ番号 (key_letter / key_digit)。
@@ -406,6 +407,11 @@ arm64 (AAPCS64) では、double 2〜4 個の構造体 (NSPoint・NSSize・NSRect
 - `event_photo` (31): 撮れたか (a 枠、b `photo_ok()` 0 撮れた・`photo_failed()` 1 撮れなかった)。撮った次のフレームの入力で届く。枠か大きさが範囲の外・撮れない host (Roblox、3D を描かない Web (`scene: false`)、ウィンドウが隠れていて描かなかった Windows) は失敗を返す。headless (host が無い) は何も返さない。撮れる host は `event_feature` に `feature_photo` (4096) を入れる (Mac・Windows・3D を描く Web)。ゲームは頼んだ枠を自分で覚えて描き、失敗が来た枠だけ描くのをやめる (tilt が見本)。
 - `photo_asks_hear`: 1 フレームの知らせから撮る物 (`PhotoAsks`) を選び、範囲の外は失敗として `PhotoResults` に入れる (Web の `photo.js` の `photoAsks` も同じ。`engine/tests/photo` が比べる)。`photo_results_send` は結果を `event_photo` にして入力に足す (Mac・Windows の begin が呼ぶ)。
 - 撮り方 (Mac `encode_photos`・Windows `win_take_photos`): 頼まれたフレームだけ、仕上げ (`join_fragment`) を舞台の大きさの絵にもう 1 度描き、そこから枠ごとに `photo_fragment` で縮める (出す 1 画素が覆う範囲を、線形の読み出しで最大 8x8 回読んで平均する)。縮めた絵は CPU に読み戻し (Mac は共有のテクスチャの `getBytes`、Windows は staging の Map)、重ねる 2D の絵 (Mac は CGImage、Windows は GDI+ の bitmap) にする。重ねる 2D は CPU で描くので、絵も CPU に置く。Mac は毎フレーム描き終わりを待っているので、待ちは増えない (Windows は Map で待つ)。Web (`photo.js`) は three.js の canvas を描いた直後に、2D の canvas へ `drawImage` で切り抜いて縮める。
+
+## engine/kizu/engine/frame_pace.kizu
+
+- `note_max_fps` (1018) と `max_fps(notes, fps)`: 最大フレームレートを替える。a は 1 秒に描く数の上限 (0 = 制限なし。`max_fps_value` で 0 以下は 0、それ以外は 10..1000 に寄せる。例 30・60・120・144・240)。host は最後に受けた値を覚えていて、替えるまでずっと守る (毎フレーム出さなくてよい)。何も頼まなければ制限なしで、今までと同じ。垂直同期はそのままなので、画面の更新頻度より速くはならない (上限が更新頻度より大きければ、制限なしと同じ)。ゲームの tick は時間で進むので、上限を下げてもゲームの速さは変わらない (1 コマで進む tick が増える)。
+- `FramePace` (`new_frame_pace`・`pace_hear`・`pace_wait`・`pace_frame`): 1 コマの最短の間隔を 1/上限 秒にする決まり。`pace_wait(now)` は次のコマまで待つ秒、`pace_frame(now)` はコマを始めた時に呼んで次の時刻を 1/上限 秒進める (前の時刻から足すので、平均がちょうど上限になる。1 間隔より遅れたら今から数え直す)。上限が替わると数え直す。Mac は `mac_pace` (`usleep`)、Windows は `win_pace` (高い分解能の waitable timer。取れなければ `Sleep`) で、`mac_begin`・`win_begin` の始め (入力を読む前) に待つ。待つのは 1 度に 0.1 秒まで。Web (`engine/web/frame-pace.js`) は眠れないので requestAnimationFrame を間引く: 待つ秒が 2 ms (`PACE_SLACK`) より長いコマは描かずに飛ばす (Roblox はしない)。kizu と JS の決まりは `engine/tests/frame_pace` が同じ台本で比べる。
 
 ## engine/kizu/engine/rumble.kizu
 

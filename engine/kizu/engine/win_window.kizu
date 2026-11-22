@@ -102,6 +102,12 @@ extern "c" fn GetStockObject(which: i32) -> usize
 extern "c" fn ImmAssociateContextEx(hwnd: usize, context: usize, flags: u32) -> i32
 @link_library("kernel32")
 extern "c" fn Sleep(milliseconds: u32) -> void
+@link_library("kernel32")
+extern "c" fn CreateWaitableTimerExW(attributes: usize, name: usize, flags: u32, access: u32) -> usize
+@link_library("kernel32")
+extern "c" fn SetWaitableTimer(timer: usize, due: &WinCount, period: i32, routine: usize, argument: usize, resume: i32) -> i32
+@link_library("kernel32")
+extern "c" fn WaitForSingleObject(handle: usize, milliseconds: u32) -> u32
 @link_library("user32")
 extern "c" fn GetCursorPos(point: &var WinPoint) -> i32
 @link_library("user32")
@@ -312,6 +318,30 @@ pub fn win_hidden(w: &WinWindow) -> bool {
 pub fn win_sleep(milliseconds: i64) -> void {
     // SAFETY: plain call.
     unsafe Sleep(cast<u32>(milliseconds));
+}
+
+pub fn win_open_timer() -> usize {
+    // SAFETY: no attributes or name; CREATE_WAITABLE_TIMER_HIGH_RESOLUTION with TIMER_ALL_ACCESS.
+    return unsafe CreateWaitableTimerExW(0, 0, 2, 0x1F0003);
+}
+
+pub fn win_wait(timer: usize, seconds: f64) -> void {
+    let ticks = cast<i64>(math::min<f64>(seconds, 0.1) * 10000000.0);
+    if ticks <= 0 {
+        return;
+    }
+    if timer == 0 {
+        win_sleep(ticks / 10000);
+        return;
+    }
+    let due = WinCount { value: -ticks };
+    // SAFETY: timer is a waitable timer handle and due is a LARGE_INTEGER (negative = relative, in 100 ns).
+    if unsafe SetWaitableTimer(timer, &due, 0, 0, 0, 0) == 0 {
+        win_sleep(ticks / 10000);
+        return;
+    }
+    // SAFETY: timer is a live handle.
+    unsafe WaitForSingleObject(timer, 1000);
 }
 
 pub fn win_measure(w: &var WinWindow) -> void {

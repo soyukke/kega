@@ -69,6 +69,26 @@ fn item_window() -> i64 {
     return 12;
 }
 
+fn item_fps() -> i64 {
+    return 13;
+}
+
+pub fn fps_choices() -> i64 {
+    return 6;
+}
+
+pub fn fps_of(choice: i64) -> i64 {
+    let rates = [6]i64{ 0, 30, 60, 120, 144, 240 };
+    if choice < 0 or choice >= fps_choices() {
+        return 0;
+    }
+    return rates[choice];
+}
+
+fn can_pace(app: &App) -> bool {
+    return app.features % (engine::feature_max_fps() * 2) >= engine::feature_max_fps();
+}
+
 fn window_width(choice: i64) -> i64 {
     if choice == 1 {
         return 1600;
@@ -89,6 +109,10 @@ pub fn slot_music() -> i64 {
 
 pub fn slot_effects() -> i64 {
     return 2;
+}
+
+pub fn slot_fps() -> i64 {
+    return 3;
 }
 
 pub fn new_screens_menu() -> engine::Menu {
@@ -139,6 +163,10 @@ fn open_settings(app: &var App, from: i64) -> void {
         let window = app.window;
         engine::menu_choice(&var app.menu, item_window(), text_window(), window, 3, text_window_small());
         engine::menu_enable(&var app.menu, item_window(), !fullscreen);
+    }
+    if can_pace(app) {
+        let fps = app.fps;
+        engine::menu_choice(&var app.menu, item_fps(), text_max_fps(), fps, fps_choices(), text_fps_none());
     }
     engine::menu_number(&var app.menu, item_music(), text_music(), music, 0, 100, 10, text_percent());
     engine::menu_number(&var app.menu, item_effects(), text_effects(), effects, 0, 100, 10, text_percent());
@@ -233,6 +261,10 @@ fn changed(app: &var App, id: i64, value: i64) -> void {
         app.window = value;
         let width = window_width(value);
         engine::note(&var app.frame.notes, engine::note_window_size(), width, width * 9 / 16, 0);
+    } else if id == item_fps() {
+        app.fps = value;
+        engine::max_fps(&var app.frame.notes, fps_of(value));
+        engine::note(&var app.frame.notes, engine::note_save(), slot_fps(), value, 0);
     } else if id == item_music() {
         app.music = value;
         apply_volumes(app);
