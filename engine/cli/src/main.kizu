@@ -452,16 +452,28 @@ fn build_native_when(allocator: Allocator, game: &Game, stale: bool) -> !bool {
     return try shell.run(io);
 }
 
+fn shrink_wasm() -> []u8 {
+    return
+        \\{ w="${WASM_OPT:-}"; if [ -z "$w" ] && command -v kugi >/dev/null && kugi sync --manifest kugi.toml >/dev/null 2>&1; then w="$(kugi exec --manifest kugi.toml -- sh -c 'command -v wasm-opt' 2>/dev/null || true)"; fi;
+        \\[ -n "$w" ] || w="$(command -v wasm-opt || true)";
+        \\if [ -n "$w" ]; then "$w" -Oz --enable-bulk-memory --enable-bulk-memory-opt --enable-sign-ext --enable-mutable-globals --enable-nontrapping-float-to-int "$d/web/dist/app.wasm" -o "$d/web/dist/app.wasm" >&2;
+        \\else echo "kega: wasm-opt が無いので web の wasm は kizu の --opt だけ (kugi を入れるか WASM_OPT=<wasm-opt の場所>)" >&2; fi; }
+    ;
+}
+
 fn build_web(allocator: Allocator, game: &Game) -> !bool {
     let io = std::io::blocking();
     let dir = game.dir.as_bytes();
     var shell = new_shell(allocator);
     defer shell.deinit(allocator);
+    try shell.assign(allocator, "d", dir);
     try shell.word(allocator, kizu());
-    try shell.raw(allocator, "build --target wasm32-browser --emit esm -o");
+    try shell.raw(allocator, "build --target wasm32-browser --emit esm --opt -o");
     try shell.path(allocator, dir, "/web/dist", "");
     try shell.word(allocator, dir);
-    try shell.raw(allocator, ">&2 && rm -rf");
+    try shell.raw(allocator, ">&2 &&");
+    try shell.raw(allocator, shrink_wasm());
+    try shell.raw(allocator, "&& rm -rf");
     try shell.path(allocator, dir, "/web/engine", "");
     try shell.raw(allocator, "&& cp -R engine/web");
     try shell.path(allocator, dir, "/web/engine", "");
