@@ -48,6 +48,7 @@ kega で「AI が変更 → 検査 → 見つけたミスをルールにする�
 - [x] K43 3D の MSAA の倍率を `Look` の `msaa` で選ぶ (1・2・4・8。既定 4) を Mac・Windows・Web と headless の shot に足す (#99。Roblox は無し)
 - [x] K44 空から面に届く光とぼけた映り込みを、その時の空の色から作る `Look` の `sky_source` (`sky_source_colors()`。既定は今の決め打ちの色) を Mac・Windows・Web に足す (#105。Roblox は無し)
 - [x] K45 メッシュごとに斜めから見た時の映り込みの強さ (フレネル) を渡す `set_mesh_fresnel` を Mac・Windows・Web に足す (#109。Roblox は無し)
+- [x] K46 大きな App を持つゲームの `--opt` の wasm が `app_new` で shadow stack を超えないようにする: App をその場で作る `init_app`・`reset_frame`・`heap_zeroed`、export ごとの stack の予算 `wasm_stack_kb` と、2MB の配列を持つ App を回す検査 `engine/tests/wasm_stack` (#120。値で作る時の一時領域は kizu の側)
 - [x] K46 今の日時を host から渡す `event_now` (34。`WallClock`・`civil_time`) を Mac・Windows・Web・Roblox に足す (#111。headless と録画・still・verify では送らない)
 - [x] K47 overlay の部品を加算で描く `set_blend` (`blend_add`・`blend_normal`) を Mac・Windows・Web と headless の shot に足す (#112。Roblox は普通に描く。スクリーン合成は無し)
 - [x] K48 にじみ (`glow_mode` 1..3) のぼかしの段ごとの重み `Look` の `glow_levels` (1/2..1/128 の 7 段) と正規化 `glow_normalize` を Mac・Windows・Web に足す (#113。Roblox は無し)

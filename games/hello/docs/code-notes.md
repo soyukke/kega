@@ -71,7 +71,8 @@ aspect は画面の幅 (高さ 1000 とした単位)、pointer_* はポインタ
 buttons は前のフレームのボタンの場所。frame はこのフレームの出力。
 ```
 
-- `new_app`: avatar は host が体 (アバター) を持っているなら true (このゲームは使わない)。
+- `new_app`: avatar は host が体 (アバター) を持っているなら true (このゲームは使わない)。0 の値で App を作って `init_app` を呼ぶ。
+- `init_app`: 置いてある App をその場で始めの値にする (field の値はここにだけ書く)。browser の `app_new` は `heap_zeroed` の領域にこれで App を作る (値で返すと wasm の stack を超える。docs/code-notes.md の「wasm の stack」)。
 - `level_count`: 面の数 (このゲームは 1 面。共有のリンクは #1:<入力列>)。
 - `app_event`: 入力
 - `press_key`: キー: 矢印 / WASD で動かす、R でやり直し、L で言語を替える (`note_language`。今の言語は `event_language` で受けて language に持つ)、F で全画面とウィンドウを替える (`note_fullscreen`。今の形は `event_fullscreen` で受けて fullscreen に持つ)。

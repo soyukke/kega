@@ -14,7 +14,7 @@
 | ファイル | 中身 |
 | --- | --- |
 | `src/game/world.kizu` | ゲームのルール。ボードと、1 手進めて起きたことを返す `step` |
-| `src/game/app.kizu` | 画面の流れと時間。入力 (`app_event`) と 1 フレーム (`app_frame`)、リプレイ・録画・保存 |
+| `src/game/app.kizu` | 画面の流れと時間。始めの値 (`init_app`)、入力 (`app_event`) と 1 フレーム (`app_frame`)、リプレイ・録画・保存 |
 | `src/game/draw.kizu` | 画面。四角と文字とボタンを並べる |
 | `src/game/text.kizu` | 画面に出す文言 (日本語と英語) |
 | `src/headless/headless.kizu` | ブラウザ無しで回す入口 (`./kega run my-game ...`) |
@@ -29,6 +29,8 @@
 - 時刻・乱数・ファイルは使いません。乱数が要るなら `World` の中に `std::rand` を持たせます。
   同じ入力列からは、どのターゲットでも同じ結果になります。これでリプレイも動画もテストも成り立ちます。
 - Roblox で動かすため、ロジックは Luau に変換できる範囲で書きます (整数は 2^53 未満、bit 演算に頼らない。詳しくは [AGENTS.md](../AGENTS.md) の「ロジックが使ってよい範囲」)。
+
+App に field を足したら、始めの値は `init_app` に書き (その場で書く。大きな配列は要素ごとに 0 を書く)、`new_app` の App には 0 の値を入れます。Web は App を値で返さずに `init_app` で作るので、大きな App でも wasm の stack (8MB) を超えません (`./kega verify` の予算 `wasm_stack_kb` が確かめる。[docs/code-notes.md](code-notes.md) の「wasm の stack」)。
 
 ## 2. 画面を変える (`draw.kizu`)
 
