@@ -67,7 +67,8 @@ aspect は画面の幅 (高さ 1000 とした単位)、center_* はボードの�
 ポインタの位置、hover_button はポインタの下のボタン、buttons は前のフレームのボタンの場所。frame はこのフレームの出力。
 ```
 
-- `new_app`: avatar は host が体 (アバター) を持っているなら true (このゲームは使わない)。
+- `new_app`: avatar は host が体 (アバター) を持っているなら true (このゲームは使わない)。0 の値で App を作って `init_app` を呼ぶ。
+- `init_app`: 置いてある App をその場で始めの値にする (field の値はここにだけ書く)。browser の `app_new` は `heap_zeroed` の領域にこれで App を作る。
 - `app_event`: 入力
 - `aim`: ポインタのある方へ傾ける (ボードの中心からのずれでレベルを決める。ボタンの上では変えない)。
 - `press_key`: キー: 矢印 / WASD で 1 レベルずつ傾ける、スペースで水平、R でやり直し。
