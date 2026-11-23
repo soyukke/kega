@@ -27,11 +27,38 @@ def find_kizu():
     return "kizu"
 
 
+EARLY_US = 500
+
+
 def check_clock(lines):
     got = [int(x) for x in lines.split()]
-    print(f"frame pace: 眠って 1 秒に回った数 上限 30 → {got[0]}、上限 60 → {got[1]}")
-    if not (27 <= got[0] <= 31 and 55 <= got[1] <= 61):
-        raise SystemExit("frame pace: 上限どおりに眠っていない")
+    frames, slept = {}, {}
+    for k in range(0, len(got), 4):
+        fps, kind, first, second = got[k:k + 4]
+        if kind == 0:
+            frames.setdefault(fps, []).append((first, second))
+        else:
+            slept.setdefault(fps, []).append(second - first)
+    bad = []
+    for fps in (30, 60):
+        rows = frames.get(fps, [])
+        base = sorted(slept.get(fps, []))
+        if len(rows) != fps + 1 or len(base) != fps or rows[0][0] >= 0 or any(target < 0 for target, _ in rows[1:]):
+            raise SystemExit(f"frame pace: 上限 {fps} の出力の形が違う: {rows} {base}")
+        late = sorted(at - target for target, at in rows[1:])
+        span = rows[-1][1] - rows[0][1]
+        middle = late[len(late) // 2]
+        os_middle = base[len(base) // 2]
+        allowed = os_middle + 1000000 // fps // 4
+        print(f"frame pace: 上限 {fps}、{fps} コマに {span / 1000:.1f} ms、狙いからの遅れ ms "
+              f"最小 {late[0] / 1000:.2f}・中央 {middle / 1000:.2f}・最大 {late[-1] / 1000:.2f}、"
+              f"OS が同じ間隔を眠った時の遅れ ms 中央 {os_middle / 1000:.2f}")
+        if late[0] < -EARLY_US or span < 1000000 - EARLY_US:
+            bad.append(f"上限 {fps} で狙いより早く戻った (上限より速く回る)")
+        if middle > allowed:
+            bad.append(f"上限 {fps} で遅れの中央値が OS の遅れ + 1 コマの 1/4 ({allowed / 1000:.2f} ms) を超えた (狙いより長く眠る)")
+    if bad:
+        raise SystemExit("frame pace: " + "、".join(bad))
 
 
 def main():
