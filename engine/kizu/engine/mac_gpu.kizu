@@ -80,7 +80,7 @@ fn shader_source() -> []u8 {
         \\  float4 glowlv;
         \\  float4 glowlv2;
         \\};
-        \\struct Out { float4 pos [[position]]; float3 world; float3 normal; float4 color; float material; float receives; };
+        \\struct Out { float4 pos [[position]]; float3 world; float3 normal; float4 color; float material; float receives; float3 surface [[flat]]; };
         \\struct MeshOut { float4 pos [[position]]; float3 world; float3 normal; float2 uv; };
         \\struct SkyOut { float4 pos [[position]]; float2 ndc; };
         \\// 画面に出す色と、にじみの元にする光の強さ (表示の色に直す前)。
@@ -189,6 +189,7 @@ fn shader_source() -> []u8 {
         \\  o.color = it.color;
         \\  o.material = it.p.x;
         \\  o.receives = it.p.w;
+        \\  o.surface = float3(it.c0.w, it.c1.w, it.c2.w);
         \\  return o;
         \\}
         \\
@@ -343,7 +344,8 @@ fn shader_source() -> []u8 {
         \\    float metal = 0.0;
         \\    if (material == 1) { rough = 0.35; metal = 0.85; }
         \\    if (material == 2) { rough = 0.08; metal = 0.8; }
-        \\    color = shade(albedo, metal, rough, 0.0, 1.0, 1.0, in.normal, in.world, in.receives, u, shadow, spot0, spot1, spot2, spot3);
+        \\    if (in.surface.x >= 0.0) { rough = in.surface.x; }
+        \\    color = shade(albedo, metal, rough, 0.0, in.surface.y, in.surface.z, in.normal, in.world, in.receives, u, shadow, spot0, spot1, spot2, spot3);
         \\  }
         \\  Lit lit = finish(color, in.world, in.color.a, in.pos.xy, u, dim);
         \\  lit.color.a = in.color.a < 0.999 ? 0.0 : 1.0;
@@ -647,6 +649,145 @@ fn shader_source() -> []u8 {
         \\  if (p.x < 0 || p.y < 0 || p.x >= int(layer.get_width()) || p.y >= int(layer.get_height())) { return float4(0.0); }
         \\  return layer.read(uint2(p));
         \\}
+        \\
+        \\struct OvShape { float4 box; float4 rot; float4 fill; float4 stroke; float4 clip; float4 meta; };
+        \\struct OvShapeOut { float4 pos [[position]]; float2 lp; float2 stage_pos; uint iid [[flat]]; };
+        \\vertex OvShapeOut ov_shape_vertex(uint vid [[vertex_id]], uint iid [[instance_id]], const device OvShape* shapes [[buffer(0)]], constant float4& view [[buffer(1)]]) {
+        \\  const float2 corners[6] = { float2(-1.0, -1.0), float2(1.0, -1.0), float2(1.0, 1.0), float2(-1.0, -1.0), float2(1.0, 1.0), float2(-1.0, 1.0) };
+        \\  OvShape s = shapes[iid];
+        \\  int kind = int(s.meta.x + 0.5);
+        \\  float bx = s.box.z + 2.0;
+        \\  float by = s.box.w + 2.0;
+        \\  if (kind == 0) { float pad = s.rot.w * 0.5 + 2.0; bx = s.box.z + pad; by = s.box.w + pad; }
+        \\  else if (kind == 1) { bx = s.box.z + s.box.w + 2.0; by = s.box.w + 2.0; }
+        \\  else if (kind == 2) { bx = s.box.z + 2.0; by = max(s.box.w, s.meta.y) + 2.0; }
+        \\  else if (kind == 3) { bx = s.box.z + s.rot.w * 0.5 + 2.0; by = bx; }
+        \\  else if (kind == 4) { bx = s.box.z; by = s.box.w; }
+        \\  float2 lp = corners[vid] * float2(bx, by);
+        \\  float2 sp = s.box.xy + float2(lp.x * s.rot.x - lp.y * s.rot.y, lp.x * s.rot.y + lp.y * s.rot.x);
+        \\  OvShapeOut o;
+        \\  o.pos = float4(sp.x / view.x * 2.0 - 1.0, 1.0 - sp.y / view.y * 2.0, 0.0, 1.0);
+        \\  o.lp = lp;
+        \\  o.stage_pos = sp;
+        \\  o.iid = iid;
+        \\  return o;
+        \\}
+        \\fragment float4 ov_shape_fragment(OvShapeOut in [[stage_in]], const device OvShape* shapes [[buffer(0)]]) {
+        \\  OvShape s = shapes[in.iid];
+        \\  if (s.clip.z >= 0.0 && (in.stage_pos.x < s.clip.x || in.stage_pos.y < s.clip.y || in.stage_pos.x >= s.clip.z || in.stage_pos.y >= s.clip.w)) { discard_fragment(); }
+        \\  int kind = int(s.meta.x + 0.5);
+        \\  if (kind == 0) {
+        \\    float2 hs = s.box.zw;
+        \\    float r = min(s.rot.z, min(hs.x, hs.y));
+        \\    float2 q = abs(in.lp) - (hs - r);
+        \\    float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+        \\    float cov = clamp(0.5 - d, 0.0, 1.0);
+        \\    float fy = clamp(in.lp.y / max(2.0 * hs.y, 1.0) + 0.5, 0.0, 1.0);
+        \\    float fa = mix(s.fill.a, s.meta.y, fy) * cov;
+        \\    float4 out = float4(s.fill.rgb * fa, fa);
+        \\    if (s.rot.w > 0.0) {
+        \\      float sd = abs(d) - s.rot.w * 0.5;
+        \\      float scov = clamp(0.5 - sd, 0.0, 1.0);
+        \\      float sa = s.stroke.a * scov;
+        \\      out = float4(s.stroke.rgb * sa, sa) + out * (1.0 - sa);
+        \\    }
+        \\    return out;
+        \\  }
+        \\  if (kind == 1) {
+        \\    float2 q = float2(max(abs(in.lp.x) - s.box.z, 0.0), in.lp.y);
+        \\    float d = length(q) - s.box.w;
+        \\    float a = s.fill.a * clamp(0.5 - d, 0.0, 1.0);
+        \\    return float4(s.fill.rgb * a, a);
+        \\  }
+        \\  if (kind == 2) {
+        \\    float hx = s.box.z;
+        \\    float w0 = s.box.w;
+        \\    float w1 = s.meta.y;
+        \\    float dl = -hx - in.lp.x;
+        \\    float dr = in.lp.x - hx;
+        \\    float2 n = normalize(float2(w0 - w1, 2.0 * max(hx, 0.001)));
+        \\    float ds = dot(float2(in.lp.x + hx, abs(in.lp.y) - w0), n);
+        \\    float d = max(max(dl, dr), ds);
+        \\    float a = s.fill.a * clamp(0.5 - d, 0.0, 1.0);
+        \\    return float4(s.fill.rgb * a, a);
+        \\  }
+        \\  if (kind == 3) {
+        \\    float r = s.box.z;
+        \\    float hw = s.rot.w * 0.5;
+        \\    float sweep = s.meta.y;
+        \\    float rad = abs(length(in.lp) - r) - hw;
+        \\    float d = rad;
+        \\    if (sweep < 6.2830) {
+        \\      float ha = sweep * 0.5;
+        \\      float ch = cos(ha);
+        \\      float sh = sin(ha);
+        \\      float2 p = float2(in.lp.x * ch + in.lp.y * sh, abs(-in.lp.x * sh + in.lp.y * ch));
+        \\      float2 dir = float2(ch, sh);
+        \\      float2 cn = float2(-sh, ch);
+        \\      float cdot = dot(p, cn);
+        \\      if (cdot <= 0.0) { d = max(rad, cdot); }
+        \\      else { float t = clamp(dot(p, dir), max(r - hw, 0.0), r + hw); d = length(p - dir * t); }
+        \\    }
+        \\    float a = s.fill.a * clamp(0.5 - d, 0.0, 1.0);
+        \\    return float4(s.fill.rgb * a, a);
+        \\  }
+        \\  if (kind == 4) {
+        \\    float dist = length(in.stage_pos - s.box.xy);
+        \\    float t = clamp((dist - s.rot.z) / max(s.rot.w - s.rot.z, 1.0), 0.0, 1.0);
+        \\    float a = t * s.fill.a;
+        \\    return float4(0.0, 0.0, 0.0, a);
+        \\  }
+        \\  float hx = s.box.z;
+        \\  float hy = s.box.w;
+        \\  float db = -hx - in.lp.x;
+        \\  float2 n = normalize(float2(hy, 2.0 * max(hx, 0.001)));
+        \\  float ds = dot(float2(in.lp.x - hx, abs(in.lp.y)), n);
+        \\  float d = max(db, ds);
+        \\  float a = s.fill.a * clamp(0.5 - d, 0.0, 1.0);
+        \\  return float4(s.fill.rgb * a, a);
+        \\}
+        \\struct OvVert { float4 pos_uv; float4 tint; float4 clip; };
+        \\struct OvQuadOut { float4 pos [[position]]; float2 uv; float2 stage_pos; float4 tint; float4 clip; };
+        \\vertex OvQuadOut ov_quad_vertex(uint vid [[vertex_id]], const device OvVert* verts [[buffer(0)]], constant float4& view [[buffer(1)]]) {
+        \\  OvVert v = verts[vid];
+        \\  OvQuadOut o;
+        \\  o.pos = float4(v.pos_uv.x / view.x * 2.0 - 1.0, 1.0 - v.pos_uv.y / view.y * 2.0, 0.0, 1.0);
+        \\  o.uv = v.pos_uv.zw;
+        \\  o.stage_pos = v.pos_uv.xy;
+        \\  o.tint = v.tint;
+        \\  o.clip = v.clip;
+        \\  return o;
+        \\}
+        \\fragment float4 ov_quad_fragment(OvQuadOut in [[stage_in]], constant float4& mode [[buffer(0)]], texture2d<float> layer [[texture(0)]]) {
+        \\  constexpr sampler lin(filter::linear, address::clamp_to_edge);
+        \\  constexpr sampler near(filter::nearest, address::clamp_to_edge);
+        \\  if (in.clip.z >= 0.0 && (in.stage_pos.x < in.clip.x || in.stage_pos.y < in.clip.y || in.stage_pos.x >= in.clip.z || in.stage_pos.y >= in.clip.w)) { discard_fragment(); }
+        \\  float4 tex = mode.z > 0.5 ? layer.sample(near, in.uv) : layer.sample(lin, in.uv);
+        \\  return float4(tex.rgb * in.tint.rgb * in.tint.a, tex.a * in.tint.a);
+        \\}
+        \\kernel void bgra_to_i420(texture2d<float, access::read> src [[texture(0)]], device uchar* dst [[buffer(0)]], constant float4& dims [[buffer(1)]], uint2 gid [[thread_position_in_grid]]) {
+        \\  uint w = uint(dims.x);
+        \\  uint h = uint(dims.y);
+        \\  uint x = gid.x * 2;
+        \\  uint y = gid.y * 2;
+        \\  if (x + 1 >= w || y + 1 >= h) { return; }
+        \\  float3 c00 = src.read(uint2(x, y)).rgb;
+        \\  float3 c10 = src.read(uint2(x + 1, y)).rgb;
+        \\  float3 c01 = src.read(uint2(x, y + 1)).rgb;
+        \\  float3 c11 = src.read(uint2(x + 1, y + 1)).rgb;
+        \\  float3 ky = float3(46.5594, 156.6288, 15.8118);
+        \\  dst[y * w + x] = uchar(clamp(16.5 + dot(c00, ky), 16.0, 235.0));
+        \\  dst[y * w + x + 1] = uchar(clamp(16.5 + dot(c10, ky), 16.0, 235.0));
+        \\  dst[(y + 1) * w + x] = uchar(clamp(16.5 + dot(c01, ky), 16.0, 235.0));
+        \\  dst[(y + 1) * w + x + 1] = uchar(clamp(16.5 + dot(c11, ky), 16.0, 235.0));
+        \\  float3 avg = (c00 + c10 + c01 + c11) * 0.25;
+        \\  float u = 128.5 + dot(avg, float3(-25.6642, -86.3358, 112.0));
+        \\  float v = 128.5 + dot(avg, float3(112.0, -101.7303, -10.2697));
+        \\  uint uv_idx = gid.y * (w / 2) + gid.x;
+        \\  uint y_size = w * h;
+        \\  dst[y_size + uv_idx] = uchar(clamp(u, 16.0, 240.0));
+        \\  dst[y_size + (y_size / 4) + uv_idx] = uchar(clamp(v, 16.0, 240.0));
+        \\}
     ;
 }
 
@@ -659,12 +800,20 @@ pub struct Gpu {
     depth_less: usize,
     depth_always: usize,
     verts: usize,
-    instances: usize,
+    instances: [4]usize,
     first: [5]i64,
     count: [5]i64,
     clear: usize,
     puff: usize,
-    puff_buffer: usize,
+    puff_buffer: [4]usize,
+    ov_shape: usize,
+    ov_shape_add: usize,
+    ov_quad: usize,
+    ov_quad_add: usize,
+    i420_pipe: usize,
+    ov_shapes: [4]usize,
+    ov_quads: [4]usize,
+    ring_slot: i64,
     caster: usize,
     shadow: usize,
     shadow_made: i64,
@@ -1103,14 +1252,24 @@ fn blend_over(o: &Objc, color: usize) -> void {
     send1(o, color, c"setDestinationAlphaBlendFactor:", 5);
 }
 
-fn flat_pipeline(o: &Objc, device: usize, library: usize, vertex: ptr<const u8>, fragment: ptr<const u8>, pixels: usize, blend: bool) -> usize {
+fn blend_add_rgb(o: &Objc, color: usize) -> void {
+    send_bool(o, color, c"setBlendingEnabled:", true);
+    send1(o, color, c"setSourceRGBBlendFactor:", 1);
+    send1(o, color, c"setSourceAlphaBlendFactor:", 0);
+    send1(o, color, c"setDestinationRGBBlendFactor:", 1);
+    send1(o, color, c"setDestinationAlphaBlendFactor:", 1);
+}
+
+fn flat_pipeline_mode(o: &Objc, device: usize, library: usize, vertex: ptr<const u8>, fragment: ptr<const u8>, pixels: usize, mode: i64) -> usize {
     let desc = send0(o, send0(o, class(c"MTLRenderPipelineDescriptor"), c"alloc"), c"init");
     send1(o, desc, c"setVertexFunction:", function(o, library, vertex));
     send1(o, desc, c"setFragmentFunction:", function(o, library, fragment));
     let color = send1(o, send0(o, desc, c"colorAttachments"), c"objectAtIndexedSubscript:", 0);
     send1(o, color, c"setPixelFormat:", pixels);
-    if blend {
+    if mode == 1 {
         blend_over(o, color);
+    } else if mode == 2 {
+        blend_add_rgb(o, color);
     }
     var error = Out { value: 0 };
     let made = send1_error(o, device, c"newRenderPipelineStateWithDescriptor:error:", desc, &var error);
@@ -1120,6 +1279,13 @@ fn flat_pipeline(o: &Objc, device: usize, library: usize, vertex: ptr<const u8>,
     }
     send0(o, desc, c"release");
     return made;
+}
+
+fn flat_pipeline(o: &Objc, device: usize, library: usize, vertex: ptr<const u8>, fragment: ptr<const u8>, pixels: usize, blend: bool) -> usize {
+    if blend {
+        return flat_pipeline_mode(o, device, library, vertex, fragment, pixels, 1);
+    }
+    return flat_pipeline_mode(o, device, library, vertex, fragment, pixels, 0);
 }
 
 fn shadow_pipeline(o: &Objc, device: usize, library: usize, vertex: ptr<const u8>) -> usize {
@@ -1166,7 +1332,7 @@ fn depth_state(o: &Objc, device: usize, compare: usize, write: bool) -> usize {
 pub fn open_gpu(o: &Objc, pixels: usize) -> Gpu {
     // SAFETY: returns the default GPU, or 0 when there is none.
     let device = unsafe MTLCreateSystemDefaultDevice();
-    var gpu = Gpu { device: device, queue: 0, shapes: 0, sky: 0, layer: 0, caster: 0, shadow: 0, shadow_made: 0, mesh: 0, glass: 0, mesh_caster: 0, depth_read: 0, spots: [4]usize{}, seen: 0, dim: 0, dimmer: 0, blur: 0, chain: 0, join: 0, ldr: 0, hdr: 0, hdr_many: 0, glow_a: [7]usize{}, glow_b: [7]usize{}, glow_w: [7]i64{}, glow_h: [7]i64{}, white: 0, meshes: new_models(), look: default_look(), depth_less: 0, depth_always: 0, verts: 0, instances: 0, first: [5]i64{}, count: [5]i64{}, clear: 0, puff: 0, puff_buffer: 0, depth: 0, color: 0, pixels: pixels, depth_width: 0, depth_height: 0, photo: 0, photo_full: 0, photo_full_width: 0, photo_full_height: 0, photo_asks: new_photo_asks(), photo_textures: [8]usize{}, view_full: 0, view_full_width: 0, view_full_height: 0, failed: false, library: 0, samples: 0, depth_samples: 0 };
+    var gpu = Gpu { device: device, queue: 0, shapes: 0, sky: 0, layer: 0, caster: 0, shadow: 0, shadow_made: 0, mesh: 0, glass: 0, mesh_caster: 0, depth_read: 0, spots: [4]usize{}, seen: 0, dim: 0, dimmer: 0, blur: 0, chain: 0, join: 0, ldr: 0, hdr: 0, hdr_many: 0, glow_a: [7]usize{}, glow_b: [7]usize{}, glow_w: [7]i64{}, glow_h: [7]i64{}, white: 0, meshes: new_models(), look: default_look(), depth_less: 0, depth_always: 0, verts: 0, instances: [4]usize{}, first: [5]i64{}, count: [5]i64{}, clear: 0, puff: 0, puff_buffer: [4]usize{}, ov_shape: 0, ov_shape_add: 0, ov_quad: 0, ov_quad_add: 0, i420_pipe: 0, ov_shapes: [4]usize{}, ov_quads: [4]usize{}, ring_slot: 0, depth: 0, color: 0, pixels: pixels, depth_width: 0, depth_height: 0, photo: 0, photo_full: 0, photo_full_width: 0, photo_full_height: 0, photo_asks: new_photo_asks(), photo_textures: [8]usize{}, view_full: 0, view_full_width: 0, view_full_height: 0, failed: false, library: 0, samples: 0, depth_samples: 0 };
     if device == 0 {
         print("mac: no Metal device");
         gpu.failed = true;
@@ -1192,7 +1358,13 @@ pub fn open_gpu(o: &Objc, pixels: usize) -> Gpu {
     gpu.chain = flat_pipeline(o, device, library, c"sky_vertex", c"chain_fragment", 115, false);
     gpu.join = flat_pipeline(o, device, library, c"sky_vertex", c"join_fragment", pixels, false);
     gpu.photo = flat_pipeline(o, device, library, c"sky_vertex", c"photo_fragment", 80, false);
-    if gpu.blur == 0 or gpu.chain == 0 or gpu.join == 0 or gpu.photo == 0 or gpu.dimmer == 0 or gpu.shapes == 0 or gpu.clear == 0 or gpu.puff == 0 or gpu.sky == 0 or gpu.layer == 0 or gpu.caster == 0 or gpu.mesh == 0 or gpu.glass == 0 or gpu.mesh_caster == 0 {
+    gpu.ov_shape = flat_pipeline_mode(o, device, library, c"ov_shape_vertex", c"ov_shape_fragment", 80, 1);
+    gpu.ov_shape_add = flat_pipeline_mode(o, device, library, c"ov_shape_vertex", c"ov_shape_fragment", 80, 2);
+    gpu.ov_quad = flat_pipeline_mode(o, device, library, c"ov_quad_vertex", c"ov_quad_fragment", 80, 1);
+    gpu.ov_quad_add = flat_pipeline_mode(o, device, library, c"ov_quad_vertex", c"ov_quad_fragment", 80, 2);
+    var compute_err = Out { value: 0 };
+    gpu.i420_pipe = send1_error(o, device, c"newComputePipelineStateWithFunction:error:", function(o, library, c"bgra_to_i420"), &var compute_err);
+    if gpu.blur == 0 or gpu.chain == 0 or gpu.join == 0 or gpu.photo == 0 or gpu.ov_shape == 0 or gpu.ov_shape_add == 0 or gpu.ov_quad == 0 or gpu.ov_quad_add == 0 or gpu.i420_pipe == 0 or gpu.dimmer == 0 or gpu.shapes == 0 or gpu.clear == 0 or gpu.puff == 0 or gpu.sky == 0 or gpu.layer == 0 or gpu.caster == 0 or gpu.mesh == 0 or gpu.glass == 0 or gpu.mesh_caster == 0 {
         gpu.failed = true;
         return gpu;
     }
@@ -1224,8 +1396,12 @@ pub fn open_gpu(o: &Objc, pixels: usize) -> Gpu {
     let all = v.as_slice();
     let floats = all[0..k * vertex_floats()];
     gpu.verts = send3(o, device, c"newBufferWithBytes:length:options:", address_of_floats(floats), cast<usize>(k * vertex_floats() * 4), 0);
-    gpu.instances = send2(o, device, c"newBufferWithLength:options:", cast<usize>(capacity() * instance_floats() * 4), 0);
-    gpu.puff_buffer = send2(o, device, c"newBufferWithLength:options:", cast<usize>(puff_total() * puff_floats() * 4), 0);
+    for 0..4 |s| {
+        gpu.instances[s] = send2(o, device, c"newBufferWithLength:options:", cast<usize>(capacity() * instance_floats() * 4), 0);
+        gpu.puff_buffer[s] = send2(o, device, c"newBufferWithLength:options:", cast<usize>(puff_total() * puff_floats() * 4), 0);
+        gpu.ov_shapes[s] = send2(o, device, c"newBufferWithLength:options:", cast<usize>(ov_shape_capacity() * ov_shape_floats() * 4), 0);
+        gpu.ov_quads[s] = send2(o, device, c"newBufferWithLength:options:", cast<usize>(ov_vert_capacity() * ov_vert_floats() * 4), 0);
+    }
     gpu.shadow = depth_texture(o, device, shadow_size(), shadow_size(), 5);
     gpu.shadow_made = shadow_size();
     return gpu;
@@ -1624,6 +1800,14 @@ fn instance(scene: &Scene, i: i64) -> [28]f32 {
     for 0..12 |j| {
         out[base + j] = cast<f32>(columns[j]);
     }
+    out[base + 3] = cast<f32>(-1.0);
+    out[base + 7] = cast<f32>(1.0);
+    out[base + 11] = cast<f32>(1.0);
+    if shape_surfaced(scene, i) {
+        out[base + 3] = cast<f32>(cast<f64>(scene.srough[i]) / 1000.0);
+        out[base + 7] = cast<f32>(cast<f64>(scene.sspecular[i]) / 1000.0);
+        out[base + 11] = cast<f32>(cast<f64>(shape_fresnel(scene, i)) / 1000.0);
+    }
     let shape = cast<i64>(scene.shape[i]);
     var w = math::max<f64>(cast<f64>(scene.w[i]) / 1000.0, 0.001);
     var h = math::max<f64>(cast<f64>(scene.h[i]) / 1000.0, 0.001);
@@ -1666,7 +1850,7 @@ pub fn new_batch() -> Batch {
     return Batch { starts: [5]i64{}, counts: [5]i64{}, clear: [1024]i64{}, clear_shape: [1024]i64{}, clear_kind: [1024]i64{}, clear_part: [1024]i64{}, clears: 0 };
 }
 
-pub fn fill_batch(scene: &Scene, models: &Models, eye: &[3]f64, front: &[3]f64, puffs: &PuffFrame, data: &var [143360]f32) -> Batch {
+fn fill_batch_into(scene: &Scene, models: &Models, eye: &[3]f64, front: &[3]f64, puffs: &PuffFrame, data: &var []f32) -> Batch {
     var batch = new_batch();
     var k = 0;
     for 0..4 |shape| {
@@ -1674,7 +1858,7 @@ pub fn fill_batch(scene: &Scene, models: &Models, eye: &[3]f64, front: &[3]f64, 
         for 0..scene.count |i| {
             if cast<i64>(scene.shape[i]) == shape and k < shapes_capacity() and shape_alpha(scene, i) >= 1.0 {
                 let one = instance(scene, i);
-                k = put_instance(data, k, &one);
+                k = put_instance_into(data, k, &one);
             }
         }
         batch.counts[shape] = k - batch.starts[shape];
@@ -1686,13 +1870,18 @@ pub fn fill_batch(scene: &Scene, models: &Models, eye: &[3]f64, front: &[3]f64, 
             batch.clear[n] = k;
             batch.clear_shape[n] = cast<i64>(scene.shape[i]);
             let one = instance(scene, i);
-            k = put_instance(data, k, &one);
+            k = put_instance_into(data, k, &one);
         }
     }
     batch.starts[4] = k;
-    k = particles(scene, data, k);
+    k = particles_into(scene, data, k);
     batch.counts[4] = k - batch.starts[4];
     return batch;
+}
+
+pub fn fill_batch(scene: &Scene, models: &Models, eye: &[3]f64, front: &[3]f64, puffs: &PuffFrame, data: &var [143360]f32) -> Batch {
+    var view = data.as_mut_slice();
+    return fill_batch_into(scene, models, eye, front, puffs, &var view);
 }
 
 pub fn sort_clear(scene: &Scene, models: &Models, eye: &[3]f64, front: &[3]f64, puffs: &PuffFrame, batch: &var Batch) -> void {
@@ -1765,21 +1954,21 @@ fn add_clear(batch: &var Batch, far: &var [1024]f64, kind: i64, i: i64, k: i64, 
     batch.clears = batch.clears + 1;
 }
 
-fn put_instance(data: &var [143360]f32, k: i64, one: &[28]f32) -> i64 {
+fn put_instance_into(data: &var []f32, k: i64, one: &[28]f32) -> i64 {
     for 0..instance_floats() |j| {
         data[k * instance_floats() + j] = one[j];
     }
     return k + 1;
 }
 
-fn draw_clear(o: &Objc, gpu: &Gpu, scene: &Scene, encoder: usize, batch: &Batch, puffs: &PuffFrame) -> void {
+fn draw_clear(o: &Objc, gpu: &Gpu, scene: &Scene, encoder: usize, batch: &Batch, puffs: &PuffFrame, slot: i64) -> void {
     send1(o, encoder, c"setDepthStencilState:", gpu.depth_read);
     for 0..batch.clears |n| {
         let kind = batch.clear_kind[n];
         if kind == 3 {
             let g = batch.clear[n];
             send1(o, encoder, c"setRenderPipelineState:", gpu.puff);
-            send3(o, encoder, c"setVertexBuffer:offset:atIndex:", gpu.puff_buffer, cast<usize>(puffs.start[g] * puff_floats() * 4), 1);
+            send3(o, encoder, c"setVertexBuffer:offset:atIndex:", gpu.puff_buffer[slot], cast<usize>(puffs.start[g] * puff_floats() * 4), 1);
             send5(o, encoder, c"drawPrimitives:vertexStart:vertexCount:instanceCount:baseInstance:", 3, 0, 6, cast<usize>(puffs.count[g]), 0);
         } else if kind == 1 {
             send1(o, encoder, c"setRenderPipelineState:", gpu.glass);
@@ -1787,7 +1976,7 @@ fn draw_clear(o: &Objc, gpu: &Gpu, scene: &Scene, encoder: usize, batch: &Batch,
         } else {
             send1(o, encoder, c"setRenderPipelineState:", gpu.clear);
             send3(o, encoder, c"setVertexBuffer:offset:atIndex:", gpu.verts, 0, 0);
-            send3(o, encoder, c"setVertexBuffer:offset:atIndex:", gpu.instances, 0, 1);
+            send3(o, encoder, c"setVertexBuffer:offset:atIndex:", gpu.instances[slot], 0, 1);
             if kind == 0 {
                 let shape = batch.clear_shape[n];
                 send5(o, encoder, c"drawPrimitives:vertexStart:vertexCount:instanceCount:baseInstance:", 3, cast<usize>(gpu.first[shape]), cast<usize>(gpu.count[shape]), 1, cast<usize>(batch.clear[n]));
@@ -1863,7 +2052,7 @@ pub fn particle(scene: &Scene, b: i64, i: i64) -> [28]f32 {
     return out;
 }
 
-fn particles(scene: &Scene, out: &var [143360]f32, from: i64) -> i64 {
+fn particles_into(scene: &Scene, out: &var []f32, from: i64) -> i64 {
     var k = from;
     for 0..scene.bursts |b| {
         for 0..cast<i64>(scene.bcount[b]) |i| {
@@ -1935,7 +2124,7 @@ fn draw_shapes(o: &Objc, gpu: &Gpu, encoder: usize, batch: &Batch) -> void {
     }
 }
 
-fn cast_shadows(o: &Objc, gpu: &Gpu, scene: &Scene, buffer: usize, map: usize, matrix: usize, batch: &Batch, stage: &Viewport, mode: i64) -> void {
+fn cast_shadows(o: &Objc, gpu: &Gpu, scene: &Scene, buffer: usize, map: usize, matrix: usize, batch: &Batch, stage: &Viewport, mode: i64, slot: i64) -> void {
     let pass = send0(o, class(c"MTLRenderPassDescriptor"), c"renderPassDescriptor");
     let depth = send0(o, pass, c"depthAttachment");
     send1(o, depth, c"setTexture:", map);
@@ -1949,7 +2138,7 @@ fn cast_shadows(o: &Objc, gpu: &Gpu, scene: &Scene, buffer: usize, map: usize, m
     send1(o, caster, c"setRenderPipelineState:", gpu.caster);
     send1(o, caster, c"setDepthStencilState:", gpu.depth_less);
     send3(o, caster, c"setVertexBuffer:offset:atIndex:", gpu.verts, 0, 0);
-    send3(o, caster, c"setVertexBuffer:offset:atIndex:", gpu.instances, 0, 1);
+    send3(o, caster, c"setVertexBuffer:offset:atIndex:", gpu.instances[slot], 0, 1);
     send3(o, caster, c"setVertexBytes:length:atIndex:", matrix, 64, 3);
     draw_shapes(o, gpu, caster, batch);
     if scene.meshes > 0 and gpu.meshes.loaded > 0 {
@@ -1991,12 +2180,21 @@ fn blur_pass(o: &Objc, gpu: &Gpu, pipeline: usize, buffer: usize, from: usize, t
 }
 
 pub fn draw_scene_with(o: &Objc, gpu: &var Gpu, scene: &Scene, layer: usize, target: usize, width: i64, height: i64, stage: &Viewport, then: usize, whole: bool) -> void {
+    var dummy_canvas = new_canvas(o);
+    let dummy_overlay = new_overlay();
+    let dummy_words = fixed_words(no_text);
+    let _ = draw_scene_full(o, gpu, scene, &var dummy_canvas, &dummy_overlay, &dummy_words, layer, false, false, target, width, height, stage, then, whole, 0, false, true);
+}
+
+pub fn draw_scene_full(o: &Objc, gpu: &var Gpu, scene: &Scene, canvas: &var Canvas, overlay: &Overlay, texts: &Words, layer_in: usize, use_gpu_overlay: bool, overlay_dirty: bool, target: usize, width: i64, height: i64, stage: &Viewport, then: usize, whole: bool, readback_buf: usize, readback_i420: bool, wait_gpu: bool) -> usize {
     fit_samples(o, gpu);
     if gpu.failed {
-        return;
+        return 0;
     }
     fit_depth(o, gpu, width, height);
     fit_shadow(o, gpu);
+    let slot = gpu.ring_slot;
+    gpu.ring_slot = (slot + 1) % 4;
     var uni = [460]f32{};
     let camera = camera_of(scene, stage.width / math::max<f64>(stage.height, 1.0));
     let slots = uniforms(scene, &camera, &gpu.look, &var uni);
@@ -2005,48 +2203,46 @@ pub fn draw_scene_with(o: &Objc, gpu: &var Gpu, scene: &Scene, layer: usize, tar
     uni[390] = cast<f32>(stage.width);
     uni[391] = cast<f32>(stage.height);
 
-    var data = [143360]f32{};
     var puffs = new_puff_frame();
     puff_frame_fill(scene, &camera.eye, &camera.front, &var puffs);
-    var batch = fill_batch(scene, &gpu.meshes, &camera.eye, &camera.front, &puffs, &var data);
+    // SAFETY: instances[slot] holds capacity() * instance_floats() f32s and is not in flight.
+    var inst_view = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<f32>>(send0(o, gpu.instances[slot], c"contents")), capacity() * instance_floats());
+    var batch = fill_batch_into(scene, &gpu.meshes, &camera.eye, &camera.front, &puffs, &var inst_view);
     if puffs.total > 0 {
         let flat = puffs.data.as_slice();
         let given = flat[0..puffs.total * puff_floats()];
-        // SAFETY: the puff buffer holds puff_total() puffs and the GPU finished reading it last frame.
-        unsafe memcpy(send0(o, gpu.puff_buffer, c"contents"), address_of_floats(given), cast<usize>(puffs.total * puff_floats() * 4));
+        // SAFETY: puff_buffer[slot] holds puff_total() puffs and is not in flight.
+        unsafe memcpy(send0(o, gpu.puff_buffer[slot], c"contents"), address_of_floats(given), cast<usize>(puffs.total * puff_floats() * 4));
     }
-    let k = batch.starts[4] + batch.counts[4];
-    let contents = send0(o, gpu.instances, c"contents");
-    let all = data.as_slice();
-    let used = all[0..k * instance_floats()];
-    // SAFETY: the instance buffer holds capacity() instances and the GPU finished reading it last frame.
-    unsafe memcpy(contents, address_of_floats(used), cast<usize>(k * instance_floats() * 4));
 
     let buffer = send0(o, gpu.queue, c"commandBuffer");
     let uniform_bytes = uni.as_slice();
     let uniform_at = address_of_floats(uniform_bytes);
     let uniform_size = cast<usize>(uniform_floats() * 4);
     let with_meshes = scene.meshes > 0 and gpu.meshes.loaded > 0;
+    let has_geometry = scene.count > 0 or with_meshes;
 
-    cast_shadows(o, gpu, scene, buffer, gpu.shadow, uniform_at + 160, &batch, stage, 1);
-    for 0..slots |slot| {
-        cast_shadows(o, gpu, scene, buffer, gpu.spots[slot], uniform_at + cast<usize>(spot_matrix(slot) * 4), &batch, stage, 1);
-    }
-    if gpu.look.occlusion > 0.0 {
-        cast_shadows(o, gpu, scene, buffer, gpu.seen, uniform_at, &batch, stage, 2);
-        let flat = send0(o, class(c"MTLRenderPassDescriptor"), c"renderPassDescriptor");
-        let sheet = send1(o, send0(o, flat, c"colorAttachments"), c"objectAtIndexedSubscript:", 0);
-        send1(o, sheet, c"setTexture:", gpu.dim);
-        send1(o, sheet, c"setLoadAction:", 2);
-        send1(o, sheet, c"setStoreAction:", 1);
-        send_quad(o, sheet, c"setClearColor:", 1.0, 1.0, 1.0, 1.0);
-        let dimmer = send1(o, buffer, c"renderCommandEncoderWithDescriptor:", flat);
-        send_viewport(o, dimmer, c"setViewport:", stage);
-        send1(o, dimmer, c"setRenderPipelineState:", gpu.dimmer);
-        send3(o, dimmer, c"setFragmentBytes:length:atIndex:", uniform_at, uniform_size, 0);
-        send2(o, dimmer, c"setFragmentTexture:atIndex:", gpu.seen, 0);
-        send3(o, dimmer, c"drawPrimitives:vertexStart:vertexCount:", 3, 0, 3);
-        send0(o, dimmer, c"endEncoding");
+    if has_geometry {
+        cast_shadows(o, gpu, scene, buffer, gpu.shadow, uniform_at + 160, &batch, stage, 1, slot);
+        for 0..slots |sp| {
+            cast_shadows(o, gpu, scene, buffer, gpu.spots[sp], uniform_at + cast<usize>(spot_matrix(sp) * 4), &batch, stage, 1, slot);
+        }
+        if gpu.look.occlusion > 0.0 {
+            cast_shadows(o, gpu, scene, buffer, gpu.seen, uniform_at, &batch, stage, 2, slot);
+            let flat = send0(o, class(c"MTLRenderPassDescriptor"), c"renderPassDescriptor");
+            let sheet = send1(o, send0(o, flat, c"colorAttachments"), c"objectAtIndexedSubscript:", 0);
+            send1(o, sheet, c"setTexture:", gpu.dim);
+            send1(o, sheet, c"setLoadAction:", 2);
+            send1(o, sheet, c"setStoreAction:", 1);
+            send_quad(o, sheet, c"setClearColor:", 1.0, 1.0, 1.0, 1.0);
+            let dimmer = send1(o, buffer, c"renderCommandEncoderWithDescriptor:", flat);
+            send_viewport(o, dimmer, c"setViewport:", stage);
+            send1(o, dimmer, c"setRenderPipelineState:", gpu.dimmer);
+            send3(o, dimmer, c"setFragmentBytes:length:atIndex:", uniform_at, uniform_size, 0);
+            send2(o, dimmer, c"setFragmentTexture:atIndex:", gpu.seen, 0);
+            send3(o, dimmer, c"drawPrimitives:vertexStart:vertexCount:", 3, 0, 3);
+            send0(o, dimmer, c"endEncoding");
+        }
     }
 
     let pass = send0(o, class(c"MTLRenderPassDescriptor"), c"renderPassDescriptor");
@@ -2083,25 +2279,27 @@ pub fn draw_scene_with(o: &Objc, gpu: &var Gpu, scene: &Scene, layer: usize, tar
     send3(o, encoder, c"setFragmentBytes:length:atIndex:", uniform_at, uniform_size, 0);
     send3(o, encoder, c"drawPrimitives:vertexStart:vertexCount:", 3, 0, 3);
 
-    send1(o, encoder, c"setRenderPipelineState:", gpu.shapes);
-    send1(o, encoder, c"setDepthStencilState:", gpu.depth_less);
-    send3(o, encoder, c"setVertexBuffer:offset:atIndex:", gpu.verts, 0, 0);
-    send3(o, encoder, c"setVertexBuffer:offset:atIndex:", gpu.instances, 0, 1);
-    send3(o, encoder, c"setVertexBytes:length:atIndex:", uniform_at, uniform_size, 2);
-    send3(o, encoder, c"setFragmentBytes:length:atIndex:", uniform_at, uniform_size, 0);
-    send2(o, encoder, c"setFragmentTexture:atIndex:", gpu.shadow, 0);
-    send2(o, encoder, c"setFragmentTexture:atIndex:", gpu.white, 1);
-    send2(o, encoder, c"setFragmentTexture:atIndex:", gpu.spots[0], 2);
-    send2(o, encoder, c"setFragmentTexture:atIndex:", gpu.spots[1], 3);
-    send2(o, encoder, c"setFragmentTexture:atIndex:", gpu.spots[2], 4);
-    send2(o, encoder, c"setFragmentTexture:atIndex:", gpu.spots[3], 5);
-    send2(o, encoder, c"setFragmentTexture:atIndex:", dim_or_white(gpu), 6);
-    draw_shapes(o, gpu, encoder, &batch);
-    if with_meshes {
-        send1(o, encoder, c"setRenderPipelineState:", gpu.mesh);
-        draw_meshes(o, gpu, scene, encoder, false, 0);
+    if has_geometry or batch.clears > 0 {
+        send1(o, encoder, c"setRenderPipelineState:", gpu.shapes);
+        send1(o, encoder, c"setDepthStencilState:", gpu.depth_less);
+        send3(o, encoder, c"setVertexBuffer:offset:atIndex:", gpu.verts, 0, 0);
+        send3(o, encoder, c"setVertexBuffer:offset:atIndex:", gpu.instances[slot], 0, 1);
+        send3(o, encoder, c"setVertexBytes:length:atIndex:", uniform_at, uniform_size, 2);
+        send3(o, encoder, c"setFragmentBytes:length:atIndex:", uniform_at, uniform_size, 0);
+        send2(o, encoder, c"setFragmentTexture:atIndex:", gpu.shadow, 0);
+        send2(o, encoder, c"setFragmentTexture:atIndex:", gpu.white, 1);
+        send2(o, encoder, c"setFragmentTexture:atIndex:", gpu.spots[0], 2);
+        send2(o, encoder, c"setFragmentTexture:atIndex:", gpu.spots[1], 3);
+        send2(o, encoder, c"setFragmentTexture:atIndex:", gpu.spots[2], 4);
+        send2(o, encoder, c"setFragmentTexture:atIndex:", gpu.spots[3], 5);
+        send2(o, encoder, c"setFragmentTexture:atIndex:", dim_or_white(gpu), 6);
+        draw_shapes(o, gpu, encoder, &batch);
+        if with_meshes {
+            send1(o, encoder, c"setRenderPipelineState:", gpu.mesh);
+            draw_meshes(o, gpu, scene, encoder, false, 0);
+        }
+        draw_clear(o, gpu, scene, encoder, &batch, &puffs, slot);
     }
-    draw_clear(o, gpu, scene, encoder, &batch, &puffs);
     send0(o, encoder, c"endEncoding");
 
     if glowing(&gpu.look) and glow_godot(&gpu.look) {
@@ -2128,6 +2326,15 @@ pub fn draw_scene_with(o: &Objc, gpu: &var Gpu, scene: &Scene, layer: usize, tar
             threshold = -1.0;
         }
     }
+
+    if use_gpu_overlay and overlay_dirty {
+        encode_overlay_gpu(o, gpu, canvas, buffer, overlay, texts, slot);
+    }
+    var layer = layer_in;
+    if use_gpu_overlay {
+        layer = canvas.texture;
+    }
+
     let last = send0(o, class(c"MTLRenderPassDescriptor"), c"renderPassDescriptor");
     let shown = send1(o, send0(o, last, c"colorAttachments"), c"objectAtIndexedSubscript:", 0);
     send1(o, shown, c"setTexture:", target);
@@ -2161,11 +2368,39 @@ pub fn draw_scene_with(o: &Objc, gpu: &var Gpu, scene: &Scene, layer: usize, tar
     if gpu.photo_asks.count > 0 {
         encode_photos(o, gpu, buffer, uniform_at, uniform_size, width, height, stage);
     }
+    if readback_buf != 0 {
+        if readback_i420 and gpu.i420_pipe != 0 and (width % 2 == 0) and (height % 2 == 0) {
+            let comp = send0(o, buffer, c"computeCommandEncoder");
+            send1(o, comp, c"setComputePipelineState:", gpu.i420_pipe);
+            send2(o, comp, c"setTexture:atIndex:", target, 0);
+            send3(o, comp, c"setBuffer:offset:atIndex:", readback_buf, 0, 0);
+            var dims = [4]f32{ cast<f32>(width), cast<f32>(height), cast<f32>(0.0), cast<f32>(0.0) };
+            let dims_slice = dims.as_slice();
+            send3(o, comp, c"setBytes:length:atIndex:", address_of_floats(dims_slice), 16, 1);
+            let grid = Origin3 { x: cast<usize>(width / 2), y: cast<usize>(height / 2), z: 1 };
+            let group = Origin3 { x: 16, y: 16, z: 1 };
+            send_dispatch_threads(o, comp, &grid, &group);
+            send0(o, comp, c"endEncoding");
+        } else {
+            let blit = send0(o, buffer, c"blitCommandEncoder");
+            let zero = Origin3 { x: 0, y: 0, z: 0 };
+            let extent = Origin3 { x: cast<usize>(width), y: cast<usize>(height), z: 1 };
+            send_blit_copy(o, blit, target, &zero, &extent, readback_buf, cast<usize>(width * 4), cast<usize>(width * height * 4));
+            send0(o, blit, c"endEncoding");
+        }
+    }
     if then != 0 {
         send1(o, buffer, c"presentDrawable:", then);
     }
+    if !wait_gpu {
+        send0(o, buffer, c"retain");
+    }
     send0(o, buffer, c"commit");
-    send0(o, buffer, c"waitUntilCompleted");
+    if wait_gpu {
+        send0(o, buffer, c"waitUntilCompleted");
+        return 0;
+    }
+    return buffer;
 }
 
 fn encode_photos(o: &Objc, gpu: &var Gpu, buffer: usize, uniform_at: usize, uniform_size: usize, width: i64, height: i64, stage: &Viewport) -> void {
@@ -2206,7 +2441,7 @@ fn shrink_texture(o: &Objc, gpu: &Gpu, buffer: usize, source: usize, w: i64, h: 
     let f = unsafe cast<extern "c" fn(usize, usize, usize, usize, usize, bool) -> usize>(unsafe ptr_from_int<ptr<const u8>>(o.send));
     // SAFETY: as above.
     let desc = unsafe f(class(c"MTLTextureDescriptor"), sel(c"texture2DDescriptorWithPixelFormat:width:height:mipmapped:"), 80, cast<usize>(w), cast<usize>(h), false);
-    send1(o, desc, c"setUsage:", 4);
+    send1(o, desc, c"setUsage:", 5);
     send1(o, desc, c"setStorageMode:", 0);
     let small = send1(o, gpu.device, c"newTextureWithDescriptor:", desc);
     if small == 0 {
@@ -2236,7 +2471,7 @@ pub fn views_done(o: &Objc, gpu: &var Gpu) -> void {
     }
 }
 
-pub fn render_view(o: &Objc, gpu: &var Gpu, scene: &Scene, k: i64, width: i64, height: i64, stage: &Viewport) -> usize {
+pub fn render_view(o: &Objc, gpu: &var Gpu, canvas: &var Canvas, overlay: &Overlay, texts: &Words, scene: &Scene, k: i64, width: i64, height: i64, stage: &Viewport) -> usize {
     if gpu.failed {
         return 0;
     }
@@ -2253,7 +2488,7 @@ pub fn render_view(o: &Objc, gpu: &var Gpu, scene: &Scene, k: i64, width: i64, h
     let asks = gpu.photo_asks.count;
     gpu.photo_asks.count = 0;
     let full = gpu.view_full;
-    draw_scene_with(o, gpu, &seen, 0, full, width, height, stage, 0, false);
+    let _ = draw_scene_full(o, gpu, &seen, canvas, overlay, texts, 0, false, false, full, width, height, stage, 0, false, 0, false, true);
     gpu.photo_asks.count = asks;
     let buffer = send0(o, gpu.queue, c"commandBuffer");
     let small = shrink_texture(o, gpu, buffer, gpu.view_full, cast<i64>(scene.view_width[k]), cast<i64>(scene.view_height[k]), stage);

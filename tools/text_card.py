@@ -171,7 +171,7 @@ class Quiet(http.server.SimpleHTTPRequestHandler):
 def chrome(url, *extra):
     with tempfile.TemporaryDirectory() as profile:
         return subprocess.run(
-            [CHROME, "--headless=new", "--window-size=1280,720", "--hide-scrollbars", "--no-first-run",
+            [CHROME, "--headless=new", "--mute-audio", "--window-size=1280,720", "--hide-scrollbars", "--no-first-run",
              f"--user-data-dir={profile}", "--virtual-time-budget=60000", *extra, url],
             capture_output=True, text=True, timeout=180,
         )

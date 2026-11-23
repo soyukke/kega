@@ -6,6 +6,18 @@ import std::mem;
 extern "c" fn fopen(path: ptr<const u8>, mode: ptr<const u8>) -> usize
 extern "c" fn fwrite(data: usize, size: usize, count: usize, file: usize) -> usize
 extern "c" fn fclose(file: usize) -> i32
+extern "c" fn fileno(file: usize) -> i32
+extern "c" fn __error() -> ptr<i32>
+extern "c" fn pthread_create(thread: &var Out, attr: usize, start: extern "c" fn(usize) -> usize, arg: usize) -> i32
+extern "c" fn pthread_join(thread: usize, ret: usize) -> i32
+extern "c" fn pthread_mutex_init(mu: usize, attr: usize) -> i32
+extern "c" fn pthread_mutex_destroy(mu: usize) -> i32
+extern "c" fn pthread_mutex_lock(mu: usize) -> i32
+extern "c" fn pthread_mutex_unlock(mu: usize) -> i32
+extern "c" fn pthread_cond_init(cond: usize, attr: usize) -> i32
+extern "c" fn pthread_cond_destroy(cond: usize) -> i32
+extern "c" fn pthread_cond_wait(cond: usize, mu: usize) -> i32
+extern "c" fn pthread_cond_signal(cond: usize) -> i32
 extern "c" fn usleep(micros: u32) -> i32
 extern "c" fn time(out: usize) -> i64
 extern "c" fn localtime_r(clock: &var MacSeconds, out: &var MacCivil) -> usize
@@ -461,13 +473,16 @@ fn present(mac: &var Mac, frame: &Frame, top: &Overlay, raw: &ViewerText, studio
     let height = cast<i64>(w.height * w.scale + 0.5);
     send_pair(&mac.o, mac.layer, c"setDrawableSize:", cast<f64>(width), cast<f64>(height));
     let stage = Viewport { x: w.stage_x * w.scale, y: (w.height - w.stage_y - w.stage_h) * w.scale, width: w.stage_w * w.scale, height: w.stage_h * w.scale, near: 0.0, far: 1.0 };
-    take_views(&mac.o, &var mac.gpu, &var mac.canvas, &frame.scene, width, height, &stage);
+    take_views(&mac.o, &var mac.gpu, &var mac.canvas, &frame.scene, &frame.overlay, &mac.words, width, height, &stage, studio);
+    var gpu_overlay = false;
+    var overlay_dirty = false;
     if studio {
         clear_canvas(&mac.o, mac.gpu.device, &var mac.canvas, width, height);
         paint_overlay_in(&mac.o, &mac.canvas, &frame.overlay, &mac.words, stage.x, stage.y, stage.width, stage.height);
         paint_overlay_raw(&mac.o, &mac.canvas, top, &mac.words, raw);
     } else {
-        paint_canvas(&mac.o, mac.gpu.device, &var mac.canvas, cast<i64>(stage.width + 0.5), cast<i64>(stage.height + 0.5), &frame.overlay, &mac.words);
+        gpu_overlay = true;
+        overlay_dirty = prepare_gpu_canvas(&mac.o, mac.gpu.device, &var mac.canvas, cast<i64>(stage.width + 0.5), cast<i64>(stage.height + 0.5), &frame.overlay, &mac.words);
     }
     if notes_pending(&frame.notes) {
         photo_asks_hear(&var mac.gpu.photo_asks, &var mac.photo_results, &frame.notes, true);
@@ -475,7 +490,8 @@ fn present(mac: &var Mac, frame: &Frame, top: &Overlay, raw: &ViewerText, studio
     let drawable = send0(&mac.o, mac.layer, c"nextDrawable");
     if drawable != 0 {
         let target = send0(&mac.o, drawable, c"texture");
-        draw_scene_with(&mac.o, &var mac.gpu, &frame.scene, mac.canvas.texture, target, width, height, &stage, drawable, studio);
+        let overlay_tex = mac.canvas.texture;
+        let _ = draw_scene_full(&mac.o, &var mac.gpu, &frame.scene, &var mac.canvas, &frame.overlay, &mac.words, overlay_tex, gpu_overlay, overlay_dirty, target, width, height, &stage, drawable, studio, 0, false, true);
     }
     take_photos(&mac.o, &var mac.gpu, &var mac.canvas, &var mac.photo_results, drawable != 0);
     mac_cursor(mac, frame);
@@ -528,16 +544,16 @@ fn present(mac: &var Mac, frame: &Frame, top: &Overlay, raw: &ViewerText, studio
     mac.pool = 0;
 }
 
-fn take_views(o: &Objc, gpu: &var Gpu, canvas: &var Canvas, scene: &Scene, width: i64, height: i64, stage: &Viewport) -> void {
-    canvas_drop_views(canvas);
+fn take_views(o: &Objc, gpu: &var Gpu, canvas: &var Canvas, scene: &Scene, overlay: &Overlay, texts: &Words, width: i64, height: i64, stage: &Viewport, picture: bool) -> void {
+    canvas_drop_views(o, canvas);
     if scene.views == 0 {
         views_done(o, gpu);
         return;
     }
     for 0..scene.views |k| {
-        let small = render_view(o, gpu, scene, k, width, height, stage);
+        let small = render_view(o, gpu, canvas, overlay, texts, scene, k, width, height, stage);
         if small != 0 {
-            canvas_put_view(o, canvas, cast<i64>(scene.view_slot[k]), small, cast<i64>(scene.view_width[k]), cast<i64>(scene.view_height[k]));
+            canvas_put_view(o, canvas, cast<i64>(scene.view_slot[k]), small, cast<i64>(scene.view_width[k]), cast<i64>(scene.view_height[k]), picture);
             send0(o, small, c"release");
         }
     }
@@ -605,13 +621,301 @@ pub fn mac_shot_studio(frame: &Frame, texts: fn(i64) -> []u8, assets: &Assets, l
     return shot_with(frame, &words, assets, &viewer.overlay, &viewer.text, true, width, height, path, look);
 }
 
+struct ShotQueue {
+    mu: usize,
+    not_empty: usize,
+    not_full: usize,
+    thread: Out,
+    fd: i32,
+    started: i32,
+    stop: i32,
+    ok: i32,
+    head: i64,
+    tail: i64,
+    count: i64,
+    size: i64,
+    objc_send: usize,
+    sel_wait: usize,
+    sel_release: usize,
+    cmd: [4]usize,
+    ptr: [4]usize,
+}
+
+fn write_all_fd(fd: i32, data: usize, size: i64) -> bool {
+    var written: i64 = 0;
+    while written < size {
+        // SAFETY: data + written points into a valid readback buffer of length size.
+        let n = unsafe write(fd, data + cast<usize>(written), cast<usize>(size - written));
+        if n > 0 {
+            written = written + n;
+        } else if n < 0 {
+            // SAFETY: __error returns a valid thread-local errno pointer.
+            let err = unsafe view_from_ptr(unsafe __error(), 1);
+            if err[0] == 4 {
+                continue;
+            }
+            return false;
+        } else {
+            return false;
+        }
+    }
+    return true;
+}
+
+export "c" fn mac_shot_writer(arg: usize) -> usize {
+    comptime if std::target::is_darwin() {
+        // SAFETY: arg is a heap-allocated ShotQueue that outlives this thread until pthread_join.
+        var q = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<ShotQueue>>(arg), 1);
+        let mu = q[0].mu;
+        let not_empty = q[0].not_empty;
+        let not_full = q[0].not_full;
+        // SAFETY: objc_send is the address of objc_msgSend taking (id, SEL) -> void.
+        let send = unsafe cast<extern "c" fn(usize, usize) -> void>(unsafe ptr_from_int<ptr<const u8>>(q[0].objc_send));
+        while true {
+            // SAFETY: mu was initialized before starting this thread.
+            unsafe pthread_mutex_lock(mu);
+            while q[0].count == 0 and q[0].stop == 0 {
+                // SAFETY: not_empty and mu are valid and locked.
+                unsafe pthread_cond_wait(not_empty, mu);
+            }
+            if q[0].count == 0 and q[0].stop != 0 {
+                // SAFETY: mu is locked by this thread.
+                unsafe pthread_mutex_unlock(mu);
+                return 0;
+            }
+            let slot = q[0].head;
+            let cmd = q[0].cmd[slot];
+            let data = q[0].ptr[slot];
+            let size = q[0].size;
+            let fd = q[0].fd;
+            let still_ok = q[0].ok != 0;
+            // SAFETY: mu is locked by this thread.
+            unsafe pthread_mutex_unlock(mu);
+            if cmd != 0 {
+                // SAFETY: cmd is a retained MTLCommandBuffer.
+                unsafe send(cmd, q[0].sel_wait);
+                // SAFETY: matches the retain taken before commit.
+                unsafe send(cmd, q[0].sel_release);
+            }
+            var wrote = still_ok;
+            if wrote {
+                wrote = write_all_fd(fd, data, size);
+            }
+            // SAFETY: mu is valid.
+            unsafe pthread_mutex_lock(mu);
+            if !wrote {
+                q[0].ok = 0;
+            }
+            q[0].cmd[slot] = 0;
+            q[0].ptr[slot] = 0;
+            q[0].head = (slot + 1) % 4;
+            q[0].count = q[0].count - 1;
+            // SAFETY: not_full is valid.
+            unsafe pthread_cond_signal(not_full);
+            // SAFETY: mu is locked by this thread.
+            unsafe pthread_mutex_unlock(mu);
+        }
+    }
+    return 0;
+}
+
+fn shot_writer_open(shots: &var MacShots, path: []u8, frame_size: i64) -> bool {
+    if shots.writer != 0 {
+        return true;
+    }
+    let fp = open_for_writing(path);
+    if fp == 0 {
+        return false;
+    }
+    // SAFETY: fp came from fopen.
+    let raw_fd = unsafe fileno(fp);
+    // SAFETY: dup duplicates raw_fd so we can close the FILE* cleanly.
+    let fd = unsafe dup(raw_fd);
+    // SAFETY: fp came from fopen.
+    let _ = unsafe fclose(fp);
+    if fd < 0 {
+        return false;
+    }
+    // SAFETY: allocates one zeroed ShotQueue on the heap with stable address across moves.
+    let addr = unsafe calloc(1, mem::size_of<ShotQueue>());
+    if addr == 0 {
+        // SAFETY: fd came from dup.
+        let _ = unsafe close(fd);
+        return false;
+    }
+    // SAFETY: addr holds one ShotQueue.
+    var q = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<ShotQueue>>(addr), 1);
+    // SAFETY: allocates 64-byte pthread_mutex_t storage.
+    let mu = unsafe calloc(8, 8);
+    // SAFETY: allocates 48-byte pthread_cond_t storage.
+    let not_empty = unsafe calloc(6, 8);
+    // SAFETY: allocates 48-byte pthread_cond_t storage.
+    let not_full = unsafe calloc(6, 8);
+    if mu == 0 or not_empty == 0 or not_full == 0 {
+        if mu != 0 {
+            // SAFETY: mu came from calloc.
+            unsafe free(mu);
+        }
+        if not_empty != 0 {
+            // SAFETY: not_empty came from calloc.
+            unsafe free(not_empty);
+        }
+        if not_full != 0 {
+            // SAFETY: not_full came from calloc.
+            unsafe free(not_full);
+        }
+        // SAFETY: fd came from dup.
+        let _ = unsafe close(fd);
+        // SAFETY: addr came from calloc.
+        unsafe free(addr);
+        return false;
+    }
+    q[0].mu = mu;
+    q[0].not_empty = not_empty;
+    q[0].not_full = not_full;
+    // SAFETY: mu is 64-byte aligned storage.
+    unsafe pthread_mutex_init(mu, 0);
+    // SAFETY: not_empty is 48-byte aligned storage.
+    unsafe pthread_cond_init(not_empty, 0);
+    // SAFETY: not_full is 48-byte aligned storage.
+    unsafe pthread_cond_init(not_full, 0);
+    q[0].fd = fd;
+    q[0].ok = 1;
+    q[0].size = frame_size;
+    q[0].objc_send = shots.o.send;
+    q[0].sel_wait = sel(c"waitUntilCompleted");
+    q[0].sel_release = sel(c"release");
+    var th = Out { value: 0 };
+    // SAFETY: mac_shot_writer is export "c" and addr outlives the worker until shot_writer_close.
+    if unsafe pthread_create(&var th, 0, mac_shot_writer, addr) != 0 {
+        // SAFETY: cond and mutex were initialized above.
+        unsafe pthread_cond_destroy(not_full);
+        // SAFETY: as above.
+        unsafe pthread_cond_destroy(not_empty);
+        // SAFETY: as above.
+        unsafe pthread_mutex_destroy(mu);
+        // SAFETY: allocations came from calloc.
+        unsafe free(not_full);
+        // SAFETY: as above.
+        unsafe free(not_empty);
+        // SAFETY: as above.
+        unsafe free(mu);
+        // SAFETY: fd came from dup.
+        let _ = unsafe close(fd);
+        // SAFETY: addr came from calloc.
+        unsafe free(addr);
+        return false;
+    }
+    q[0].thread = th;
+    q[0].started = 1;
+    shots.writer = addr;
+    return true;
+}
+
+fn shot_writer_acquire(addr: usize) -> i64 {
+    // SAFETY: addr holds one initialized ShotQueue.
+    var q = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<ShotQueue>>(addr), 1);
+    let mu = q[0].mu;
+    let not_full = q[0].not_full;
+    // SAFETY: mu is valid.
+    unsafe pthread_mutex_lock(mu);
+    while q[0].count >= 4 {
+        // SAFETY: not_full and mu are valid and locked.
+        unsafe pthread_cond_wait(not_full, mu);
+    }
+    let slot = q[0].tail;
+    // SAFETY: mu is locked.
+    unsafe pthread_mutex_unlock(mu);
+    return slot;
+}
+
+fn shot_writer_push(addr: usize, slot: i64, cmd: usize, data: usize) -> bool {
+    // SAFETY: addr holds one initialized ShotQueue.
+    var q = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<ShotQueue>>(addr), 1);
+    let mu = q[0].mu;
+    let not_empty = q[0].not_empty;
+    // SAFETY: mu is valid.
+    unsafe pthread_mutex_lock(mu);
+    q[0].cmd[slot] = cmd;
+    q[0].ptr[slot] = data;
+    q[0].tail = (slot + 1) % 4;
+    q[0].count = q[0].count + 1;
+    let ok = q[0].ok != 0;
+    // SAFETY: not_empty is valid.
+    unsafe pthread_cond_signal(not_empty);
+    // SAFETY: mu is locked.
+    unsafe pthread_mutex_unlock(mu);
+    return ok;
+}
+
+fn shot_writer_drain(addr: usize) -> void {
+    if addr == 0 {
+        return;
+    }
+    // SAFETY: addr holds one initialized ShotQueue.
+    var q = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<ShotQueue>>(addr), 1);
+    let mu = q[0].mu;
+    let not_full = q[0].not_full;
+    // SAFETY: mu is valid.
+    unsafe pthread_mutex_lock(mu);
+    while q[0].count > 0 {
+        // SAFETY: not_full and mu are valid and locked.
+        unsafe pthread_cond_wait(not_full, mu);
+    }
+    // SAFETY: mu is locked.
+    unsafe pthread_mutex_unlock(mu);
+}
+
+fn shot_writer_close(shots: &var MacShots) -> bool {
+    let addr = shots.writer;
+    if addr == 0 {
+        return true;
+    }
+    shots.writer = 0;
+    // SAFETY: addr holds one initialized ShotQueue.
+    var q = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<ShotQueue>>(addr), 1);
+    let mu = q[0].mu;
+    let not_empty = q[0].not_empty;
+    let not_full = q[0].not_full;
+    // SAFETY: mu is valid.
+    unsafe pthread_mutex_lock(mu);
+    q[0].stop = 1;
+    // SAFETY: not_empty is valid.
+    unsafe pthread_cond_signal(not_empty);
+    // SAFETY: mu is locked.
+    unsafe pthread_mutex_unlock(mu);
+    if q[0].started != 0 {
+        // SAFETY: thread came from pthread_create.
+        unsafe pthread_join(q[0].thread.value, 0);
+    }
+    let ok = q[0].ok != 0;
+    // SAFETY: fd came from dup.
+    let closed = unsafe close(q[0].fd) == 0;
+    // SAFETY: cond and mutex are no longer in use after pthread_join.
+    unsafe pthread_cond_destroy(not_full);
+    // SAFETY: as above.
+    unsafe pthread_cond_destroy(not_empty);
+    // SAFETY: as above.
+    unsafe pthread_mutex_destroy(mu);
+    // SAFETY: allocations came from calloc.
+    unsafe free(not_full);
+    // SAFETY: as above.
+    unsafe free(not_empty);
+    // SAFETY: as above.
+    unsafe free(mu);
+    // SAFETY: addr came from calloc.
+    unsafe free(addr);
+    return ok and closed;
+}
+
 pub struct MacShots {
     o: Objc,
     gpu: Gpu,
     canvas: Canvas,
     target: usize,
-    bytes: usize,
-    data: usize,
+    readback_buf: [4]usize,
+    readback_ptr: [4]usize,
+    writer: usize,
     stream: usize,
     width: i64,
     height: i64,
@@ -629,7 +933,7 @@ pub fn mac_shots_open(assets: &Assets, look: &Look, width: i64, height: i64) -> 
     let pool = pool_push();
     let o = objc();
     var gpu = open_gpu(&o, 80);
-    var shots = MacShots { o: o, gpu: gpu, canvas: new_canvas(&o), target: 0, bytes: 0, data: 0, stream: 0, width: width, height: height, pool: pool, language: 0, images: assets.images, image_count: assets.image_count, fonts: assets.fonts, font_count: assets.font_count, photos: false, ready: false };
+    var shots = MacShots { o: o, gpu: gpu, canvas: new_canvas(&o), target: 0, readback_buf: [4]usize{}, readback_ptr: [4]usize{}, writer: 0, stream: 0, width: width, height: height, pool: pool, language: 0, images: assets.images, image_count: assets.image_count, fonts: assets.fonts, font_count: assets.font_count, photos: false, ready: false };
     if gpu.failed or !mac_assets_ready(assets) or width <= 0 or height <= 0 {
         return shots;
     }
@@ -639,17 +943,24 @@ pub fn mac_shots_open(assets: &Assets, look: &Look, width: i64, height: i64) -> 
     let f = unsafe cast<extern "c" fn(usize, usize, usize, usize, usize, bool) -> usize>(unsafe ptr_from_int<ptr<const u8>>(o.send));
     // SAFETY: as above.
     let desc = unsafe f(class(c"MTLTextureDescriptor"), sel(c"texture2DDescriptorWithPixelFormat:width:height:mipmapped:"), 80, cast<usize>(width), cast<usize>(height), false);
-    send1(&o, desc, c"setUsage:", 4);
-    send1(&o, desc, c"setStorageMode:", 0);
+    send1(&o, desc, c"setUsage:", 5);
+    send1(&o, desc, c"setStorageMode:", 2);
     shots.target = send1(&o, shots.gpu.device, c"newTextureWithDescriptor:", desc);
     canvas_use_font(&o, &var shots.canvas, &assets.font);
     let language = shots.canvas.language;
     canvas_more_fonts(&o, &var shots.canvas, assets.fonts, assets.font_count, language);
     canvas_use_images(&o, &var shots.canvas, assets);
     canvas_photo_stand_in(&var shots.canvas);
-    shots.bytes = send2(&o, send0(&o, class(c"NSMutableData"), c"alloc"), c"initWithLength:", cast<usize>(width * height * 4), 0);
-    shots.data = send0(&o, shots.bytes, c"mutableBytes");
-    shots.ready = shots.target != 0 and shots.data != 0;
+    let frame_bytes = cast<usize>(width * height * 4);
+    var all_bufs = shots.target != 0;
+    for 0..4 |k| {
+        shots.readback_buf[k] = send2(&o, shots.gpu.device, c"newBufferWithLength:options:", frame_bytes, 0);
+        if shots.readback_buf[k] != 0 {
+            shots.readback_ptr[k] = send0(&o, shots.readback_buf[k], c"contents");
+        }
+        all_bufs = all_bufs and shots.readback_ptr[k] != 0;
+    }
+    shots.ready = all_bufs;
     return shots;
 }
 
@@ -680,21 +991,24 @@ pub fn mac_shots_frame_words(shots: &var MacShots, frame: &Frame, words: &Words,
 }
 
 pub fn mac_shots_close(shots: &var MacShots) -> bool {
-    var done = true;
+    var done = shot_writer_close(shots);
     if shots.stream != 0 {
         // SAFETY: stream came from fopen.
-        done = unsafe fclose(shots.stream) == 0;
+        done = (unsafe fclose(shots.stream) == 0) and done;
         shots.stream = 0;
     }
-    if shots.bytes != 0 {
-        send0(&shots.o, shots.bytes, c"release");
-        shots.bytes = 0;
-        shots.data = 0;
+    for 0..4 |k| {
+        if shots.readback_buf[k] != 0 {
+            send0(&shots.o, shots.readback_buf[k], c"release");
+            shots.readback_buf[k] = 0;
+            shots.readback_ptr[k] = 0;
+        }
     }
     if shots.target != 0 {
         send0(&shots.o, shots.target, c"release");
         shots.target = 0;
     }
+    canvas_gpu_close(&shots.o, &var shots.canvas);
     shots.ready = false;
     if shots.pool != 0 {
         pool_pop(shots.pool);
@@ -709,56 +1023,75 @@ fn shots_paint(shots: &var MacShots, frame: &Frame, texts: &Words, top: &Overlay
     }
     let width = shots.width;
     let height = shots.height;
+    let size = width * height * 4;
     let pool = pool_push();
     var stage = Viewport { x: 0.0, y: 0.0, width: cast<f64>(width), height: cast<f64>(height), near: 0.0, far: 1.0 };
+    var gpu_overlay = false;
+    var overlay_dirty = false;
     if studio {
         clear_canvas(&shots.o, shots.gpu.device, &var shots.canvas, width, height);
         let unit = cast<f64>(height) / 1000.0;
         let layout = studio_layout(cast<f64>(width) / unit);
         stage = Viewport { x: layout.stage_x * unit, y: layout.stage_y * unit, width: layout.stage_w * unit, height: layout.stage_h * unit, near: 0.0, far: 1.0 };
-        take_views(&shots.o, &var shots.gpu, &var shots.canvas, &frame.scene, width, height, &stage);
+        take_views(&shots.o, &var shots.gpu, &var shots.canvas, &frame.scene, &frame.overlay, texts, width, height, &stage, true);
         paint_overlay_in(&shots.o, &shots.canvas, &frame.overlay, texts, stage.x, stage.y, stage.width, stage.height);
         paint_overlay_raw(&shots.o, &shots.canvas, top, texts, raw);
     } else {
-        take_views(&shots.o, &var shots.gpu, &var shots.canvas, &frame.scene, width, height, &stage);
-        paint_canvas(&shots.o, shots.gpu.device, &var shots.canvas, width, height, &frame.overlay, texts);
+        take_views(&shots.o, &var shots.gpu, &var shots.canvas, &frame.scene, &frame.overlay, texts, width, height, &stage, false);
+        gpu_overlay = true;
+        overlay_dirty = prepare_gpu_canvas(&shots.o, shots.gpu.device, &var shots.canvas, width, height, &frame.overlay, texts);
     }
     var results = new_photo_results();
     if shots.photos {
         photo_asks_hear(&var shots.gpu.photo_asks, &var results, &frame.notes, true);
     }
-    draw_scene_with(&shots.o, &var shots.gpu, &frame.scene, shots.canvas.texture, shots.target, width, height, &stage, 0, studio);
+    let is_bgra = ends_with(path, ".bgra");
+    let is_i420 = ends_with(path, ".i420") and (width % 2 == 0) and (height % 2 == 0);
+    let is_stream = is_bgra or is_i420;
+    var stream_size = size;
+    if is_i420 {
+        stream_size = width * height * 3 / 2;
+    }
+    if is_stream and !studio and !shots.photos {
+        if !shot_writer_open(shots, path, stream_size) {
+            pool_pop(pool);
+            return false;
+        }
+        let slot = shot_writer_acquire(shots.writer);
+        let overlay_tex = shots.canvas.texture;
+        let cmd = draw_scene_full(&shots.o, &var shots.gpu, &frame.scene, &var shots.canvas, &frame.overlay, texts, overlay_tex, gpu_overlay, overlay_dirty, shots.target, width, height, &stage, 0, studio, shots.readback_buf[slot], is_i420, false);
+        pool_pop(pool);
+        return shot_writer_push(shots.writer, slot, cmd, shots.readback_ptr[slot]);
+    }
+    shot_writer_drain(shots.writer);
+    let overlay_tex = shots.canvas.texture;
+    let _ = draw_scene_full(&shots.o, &var shots.gpu, &frame.scene, &var shots.canvas, &frame.overlay, texts, overlay_tex, gpu_overlay, overlay_dirty, shots.target, width, height, &stage, 0, studio, shots.readback_buf[0], is_i420, true);
     take_photos(&shots.o, &var shots.gpu, &var shots.canvas, &var results, true);
-    let size = width * height * 4;
-    let region = Region { x: 0, y: 0, z: 0, width: cast<usize>(width), height: cast<usize>(height), depth: 1 };
-    // SAFETY: data holds width * height * 4 bytes; MTLRegion is passed by the address of a copy on arm64.
-    let g = unsafe cast<extern "c" fn(usize, usize, usize, usize, &Region, usize) -> void>(unsafe ptr_from_int<ptr<const u8>>(shots.o.send));
-    // SAFETY: as above.
-    unsafe g(shots.target, sel(c"getBytes:bytesPerRow:fromRegion:mipmapLevel:"), shots.data, cast<usize>(width * 4), &region, 0);
     pool_pop(pool);
+    let data = shots.readback_ptr[0];
     if ends_with(path, ".png") {
         // SAFETY: data holds size bytes until the shots are closed.
-        let p = unsafe ptr_from_int<ptr<const u8>>(shots.data);
+        let p = unsafe ptr_from_int<ptr<const u8>>(data);
         // SAFETY: as above.
         let pixels = unsafe view_from_ptr(p, size);
         return write_png(path, pixels, width, height);
     }
-    if ends_with(path, ".bgra") {
+    if is_stream {
         if shots.stream == 0 {
             shots.stream = open_for_writing(path);
             if shots.stream == 0 {
                 return false;
             }
         }
-        // SAFETY: data holds size bytes and the stream is open for writing.
-        return unsafe fwrite(shots.data, 1, cast<usize>(size), shots.stream) == cast<usize>(size);
+        // SAFETY: data holds stream_size bytes and the stream is open for writing.
+        return unsafe fwrite(data, 1, cast<usize>(stream_size), shots.stream) == cast<usize>(stream_size);
     }
     let file = open_for_writing(path);
     if file == 0 {
         return false;
     }
     // SAFETY: data holds size bytes and file is open for writing.
-    var done = unsafe fwrite(shots.data, 1, cast<usize>(size), file) == cast<usize>(size);
+    var done = unsafe fwrite(data, 1, cast<usize>(size), file) == cast<usize>(size);
     // SAFETY: file came from fopen.
     if unsafe fclose(file) != 0 {
         done = false;
