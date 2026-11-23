@@ -7,6 +7,27 @@ extern "c" fn fopen(path: ptr<const u8>, mode: ptr<const u8>) -> usize
 extern "c" fn fwrite(data: usize, size: usize, count: usize, file: usize) -> usize
 extern "c" fn fclose(file: usize) -> i32
 extern "c" fn usleep(micros: u32) -> i32
+extern "c" fn time(out: usize) -> i64
+extern "c" fn localtime_r(clock: &var MacSeconds, out: &var MacCivil) -> usize
+extern "c" struct MacSeconds {
+    value: i64,
+}
+
+extern "c" struct MacCivil {
+    second: i32,
+    minute: i32,
+    hour: i32,
+    day: i32,
+    month: i32,
+    year: i32,
+    weekday: i32,
+    yearday: i32,
+    daylight: i32,
+    pad: i32,
+    offset: i64,
+    zone: usize,
+}
+
 pub struct Mac {
     pub o: Objc,
     pub window: Window,
@@ -43,6 +64,7 @@ pub struct Mac {
     url_count: i64,
     photo_results: PhotoResults,
     pace: FramePace,
+    now_told: i64,
 }
 
 pub fn open_mac(title: []u8, texts: fn(i64) -> []u8) -> Mac {
@@ -62,7 +84,7 @@ fn open_mac_with(title: []u8, texts: fn(i64) -> []u8, studio: bool) -> Mac {
     send1(&o, layer, c"setPixelFormat:", 80);
     send1(&o, window.view, c"setLayer:", layer);
     let canvas = new_canvas(&o);
-    return Mac { o: o, window: window, gpu: gpu, events: new_events(), diag: new_diag(), raw: new_events(), canvas: canvas, words: fixed_words(texts), audio: new_mac_audio(), layer: layer, last: now(), pool: 0, pads: new_mac_pads(), saves: new_saves(), assets: no_assets(), languages: false, language_told: true, widths_told: false, mode_told: -1, pending_mode: -1, pending_width: 0, pending_height: 0, fullscreen_told: -1, fullscreen_asked: -1, fullscreen_wait: 0, features_told: false, meshes_lost_told: false, quitting: false, size_told: -1, cursor_key: 0, cursor_made: 0, urls: no_urls, url_count: 0, photo_results: new_photo_results(), pace: new_frame_pace() };
+    return Mac { o: o, window: window, gpu: gpu, events: new_events(), diag: new_diag(), raw: new_events(), canvas: canvas, words: fixed_words(texts), audio: new_mac_audio(), layer: layer, last: now(), pool: 0, pads: new_mac_pads(), saves: new_saves(), assets: no_assets(), languages: false, language_told: true, widths_told: false, mode_told: -1, pending_mode: -1, pending_width: 0, pending_height: 0, fullscreen_told: -1, fullscreen_asked: -1, fullscreen_wait: 0, features_told: false, meshes_lost_told: false, quitting: false, size_told: -1, cursor_key: 0, cursor_made: 0, urls: no_urls, url_count: 0, photo_results: new_photo_results(), pace: new_frame_pace(), now_told: -1 };
 }
 
 pub fn mac_use_urls(mac: &var Mac, urls: fn(i64) -> []u8, count: i64) -> void {
@@ -341,6 +363,7 @@ fn begin_with(mac: &var Mac, shown: &Frame, top: &Overlay, with_top: bool) -> i6
         mac.widths_told = true;
         measure_words(&mac.words, &mac.assets, &var mac.events);
     }
+    mac.now_told = mac_tell_now(mac.now_told, &var mac.events);
     let t = now();
     var micros = cast<i64>((t - mac.last) * 1000000.0);
     mac.last = t;
@@ -351,6 +374,20 @@ fn begin_with(mac: &var Mac, shown: &Frame, top: &Overlay, with_top: bool) -> i6
         micros = 0;
     }
     return micros;
+}
+
+fn mac_tell_now(told: i64, events: &var Events) -> i64 {
+    // SAFETY: plain call; a null pointer asks only for the result.
+    let seconds = unsafe time(0);
+    if seconds == told {
+        return told;
+    }
+    var clock = MacSeconds { value: seconds };
+    var civil = MacCivil { second: 0, minute: 0, hour: 0, day: 0, month: 0, year: 0, weekday: 0, yearday: 0, daylight: 0, pad: 0, offset: 0, zone: 0 };
+    // SAFETY: both pointers are live locals of the C layout localtime_r writes.
+    unsafe localtime_r(&var clock, &var civil);
+    push_event(events, event_now(), seconds, civil.offset / 60, 0);
+    return seconds;
 }
 
 pub fn mac_pace(pace: &var FramePace) -> void {
