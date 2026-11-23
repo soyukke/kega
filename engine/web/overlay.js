@@ -11,6 +11,8 @@ const IMAGE = 6;
 const RING = 7;
 const IMAGE_POLYGON = 8;
 const POLYGON = 9;
+// set_blend の番号 (overlay.kizu の blend_add)。
+export const BLEND_ADD = 1;
 // 既定の書体 (ゲームは kizu の GameFont で同梱の書体に替えられる。host.js)。
 export const DEFAULT_FONT = { family: "'Hiragino Sans', 'Hiragino Kaku Gothic ProN', system-ui, sans-serif", weight: 900 };
 
@@ -127,28 +129,44 @@ export function fillText(byId, item, lang = 1) {
 // items を g (width x height の canvas) に出した順に描く。style.font は書体 ({ family, weight })、style.fonts は set_font の番号ごとの書体 (無い番号は style.font)。
 // style.grid (1 ドットの canvas の画素。kizu の overlay.grid から) が 0 より大きければ、回していない四角の縁と文字の位置を
 // そのドットの格子の画素に合わせる (Roblox の Overlay.luau と同じ)。
+// style.light (g と同じ大きさの、光だけの canvas の 2D) があれば、加算 (set_blend の blend_add) の項目はそこへ足し、
+// 後に描く普通の項目はそこから同じ形を消す (destination-out)。host は light を下の全部に plus-lighter で足して見せる
+// (重ねる 2D と 3D の画面の両方に光が足され、Mac・Windows と同じ絵)。無ければ g の中だけで足す。光を描いたかを返す。
 export function drawOverlay(g, width, height, items, byId, style = {}) {
   const s = height / 1000;
   const font = style.font ?? DEFAULT_FONT;
   const grid = style.grid ?? 0;
+  const light = style.light ?? null;
+  let lit = false;
+  const draw = (target, it, operation) => {
+    target.save();
+    if (operation) target.globalCompositeOperation = operation;
+    if (it.clipW >= 0) {
+      target.beginPath();
+      target.rect(it.clipX * s, it.clipY * s, it.clipW * s, it.clipH * s);
+      target.clip();
+    }
+    if (it.kind === RECT) rect(target, it, s, grid);
+    else if (it.kind === LINE) line(target, it, s);
+    else if (it.kind === ARROW) arrow(target, it, s);
+    else if (it.kind === TEXT) text(target, it, s, byId, (it.font && style.fonts?.[it.font]) || font, grid, style.textCell ?? 0, style.lang ?? 1, style.images ?? [], style.imageNames ?? []);
+    else if (it.kind === SHADE) shade(target, it, width, height);
+    else if (it.kind === IMAGE || it.kind === IMAGE_POLYGON) image(target, it, s, style.images ?? [], style.photo);
+    else if (it.kind === RING) ring(target, it, s);
+    else if (it.kind === POLYGON) polygon(target, it, s);
+    target.restore();
+  };
   for (const it of items) {
     if (it.alpha <= 0 && it.alpha2 <= 0) continue;
-    g.save();
-    if (it.clipW >= 0) {
-      g.beginPath();
-      g.rect(it.clipX * s, it.clipY * s, it.clipW * s, it.clipH * s);
-      g.clip();
+    if (it.blend === BLEND_ADD && light) {
+      draw(light, it, "lighter");
+      lit = true;
+    } else {
+      draw(g, it, it.blend === BLEND_ADD ? "lighter" : null);
+      if (lit) draw(light, it, "destination-out");
     }
-    if (it.kind === RECT) rect(g, it, s, grid);
-    else if (it.kind === LINE) line(g, it, s);
-    else if (it.kind === ARROW) arrow(g, it, s);
-    else if (it.kind === TEXT) text(g, it, s, byId, (it.font && style.fonts?.[it.font]) || font, grid, style.textCell ?? 0, style.lang ?? 1, style.images ?? [], style.imageNames ?? []);
-    else if (it.kind === SHADE) shade(g, it, width, height);
-    else if (it.kind === IMAGE || it.kind === IMAGE_POLYGON) image(g, it, s, style.images ?? [], style.photo);
-    else if (it.kind === RING) ring(g, it, s);
-    else if (it.kind === POLYGON) polygon(g, it, s);
-    g.restore();
   }
+  return lit;
 }
 
 // v (canvas の画素) をドットの格子の画素に (step は 1 ドットの画素。並べた四角の縁が同じ画素に来る)。

@@ -150,6 +150,8 @@ pub struct Canvas {
     language: i64,
     photos: [8]usize,
     stand_in: usize,
+    alphas: usize,
+    data: usize,
     pub painted: Painted,
 }
 pub fn new_canvas(o: &Objc) -> Canvas {
@@ -157,7 +159,7 @@ pub fn new_canvas(o: &Objc) -> Canvas {
     let space = unsafe CGColorSpaceCreateDeviceRGB();
     let font_name = send0(o, cstring(o, c"HiraginoSans-W9"), c"retain");
     let yes = send0(o, send_bool(o, class(c"NSNumber"), c"numberWithBool:", true), c"retain");
-    return Canvas { texture: 0, buffer: 0, context: 0, space: space, width: 0, height: 0, font_name: font_name, base_font: font_name, tool_font: font_name, more_fonts: [4]usize{}, from_context: yes, images: [512]usize{}, image_names: no_icon_name, image_total: 0, language: first_language(), photos: [8]usize{}, stand_in: 0, painted: new_painted() };
+    return Canvas { texture: 0, buffer: 0, context: 0, space: space, width: 0, height: 0, font_name: font_name, base_font: font_name, tool_font: font_name, more_fonts: [4]usize{}, from_context: yes, images: [512]usize{}, image_names: no_icon_name, image_total: 0, language: first_language(), photos: [8]usize{}, stand_in: 0, alphas: 0, data: 0, painted: new_painted() };
 }
 
 fn first_language() -> i64 {
@@ -273,6 +275,11 @@ pub fn clear_canvas(o: &Objc, device: usize, canvas: &var Canvas, width: i64, he
             send0(o, canvas.texture, c"release");
             send0(o, canvas.buffer, c"release");
         }
+        if canvas.alphas != 0 {
+            // SAFETY: alphas came from calloc and nothing else holds it.
+            unsafe free(canvas.alphas);
+            canvas.alphas = 0;
+        }
         let row = (width * 4 + 255) / 256 * 256;
         canvas.buffer = send2(o, device, c"newBufferWithLength:options:", cast<usize>(row * height), 0);
         // SAFETY: NSUInteger x3 and a BOOL.
@@ -287,6 +294,10 @@ pub fn clear_canvas(o: &Objc, device: usize, canvas: &var Canvas, width: i64, he
         canvas.context = unsafe CGBitmapContextCreate(data, cast<usize>(width), cast<usize>(height), 8, cast<usize>(row), canvas.space, 8194);
         canvas.width = width;
         canvas.height = height;
+        // SAFETY: plain call; the block is freed with the context above.
+        canvas.alphas = unsafe calloc(cast<usize>(width * height), 1);
+        // SAFETY: the context is valid; its bytes are the buffer above (or its own when there is no device).
+        canvas.data = unsafe CGBitmapContextGetData(canvas.context);
         // SAFETY: the context is valid.
         unsafe CGContextTranslateCTM(canvas.context, 0.0, cast<f64>(height));
         // SAFETY: as above.
@@ -326,7 +337,7 @@ pub fn paint_overlay(o: &Objc, canvas: &Canvas, overlay: &Overlay, texts: &Words
 }
 
 pub fn paint_overlay_raw(o: &Objc, canvas: &Canvas, overlay: &Overlay, texts: &Words, raw: &ViewerText) -> void {
-    paint_area(o, canvas, overlay, texts, raw, cast<f64>(canvas.width), cast<f64>(canvas.height));
+    paint_area(o, canvas, overlay, texts, raw, 0.0, 0.0, cast<f64>(canvas.width), cast<f64>(canvas.height));
 }
 
 pub fn paint_overlay_in(o: &Objc, canvas: &Canvas, overlay: &Overlay, texts: &Words, x: f64, y: f64, w: f64, h: f64) -> void {
@@ -338,25 +349,37 @@ pub fn paint_overlay_in(o: &Objc, canvas: &Canvas, overlay: &Overlay, texts: &Wo
     unsafe CGContextTranslateCTM(g, x, y);
     // SAFETY: as above.
     unsafe CGContextClipToRect(g, CGRect { x: 0.0, y: 0.0, width: w, height: h });
-    paint_area(o, canvas, overlay, texts, &none, w, h);
+    paint_area(o, canvas, overlay, texts, &none, x, y, w, h);
     // SAFETY: pairs with the save above.
     unsafe CGContextRestoreGState(g);
 }
 
-fn paint_area(o: &Objc, canvas: &Canvas, overlay: &Overlay, texts: &Words, raw: &ViewerText, w: f64, h: f64) -> void {
+fn paint_area(o: &Objc, canvas: &Canvas, overlay: &Overlay, texts: &Words, raw: &ViewerText, x: f64, y: f64, w: f64, h: f64) -> void {
     for 0..overlay.count |i| {
-        paint_item(o, canvas, overlay, i, texts, raw, w, h);
+        paint_item(o, canvas, overlay, i, texts, raw, x, y, w, h);
     }
 }
 
-fn paint_item(o: &Objc, canvas: &Canvas, overlay: &Overlay, i: i64, texts: &Words, raw: &ViewerText, w: f64, h: f64) -> void {
+fn paint_item(o: &Objc, canvas: &Canvas, overlay: &Overlay, i: i64, texts: &Words, raw: &ViewerText, x: f64, y: f64, w: f64, h: f64) -> void {
     if overlay.alpha[i] <= 0 and overlay.alpha2[i] <= 0 {
         return;
     }
     let g = canvas.context;
     let s = h / 1000.0;
+    let add = overlay.blend[i] == 1 and canvas.alphas != 0;
+    var lit = empty_box();
+    if add {
+        lit = blend_box(o, canvas, overlay, i, texts, x, y, w, h);
+        keep_alphas(canvas, &lit);
+    }
     // SAFETY: g is a valid context; every save is restored below.
     unsafe CGContextSaveGState(g);
+    if add {
+        // SAFETY: g is saved for this item; the clip keeps the item inside the alphas kept above.
+        unsafe CGContextClipToRect(g, CGRect { x: cast<f64>(lit.x0) - x, y: cast<f64>(lit.y0) - y, width: cast<f64>(lit.x1 - lit.x0), height: cast<f64>(lit.y1 - lit.y0) });
+        // SAFETY: as above; plus-lighter adds the premultiplied color and the alpha is put back below.
+        unsafe CGContextSetBlendMode(g, 27);
+    }
     if overlay.clip_w[i] >= 0 {
         // SAFETY: g is saved for this item; clipping uses stage coordinates before its transform.
         unsafe CGContextClipToRect(g, CGRect { x: cast<f64>(overlay.clip_x[i]) * s, y: cast<f64>(overlay.clip_y[i]) * s, width: cast<f64>(overlay.clip_w[i]) * s, height: cast<f64>(overlay.clip_h[i]) * s });
@@ -381,6 +404,33 @@ fn paint_item(o: &Objc, canvas: &Canvas, overlay: &Overlay, i: i64, texts: &Word
     }
     // SAFETY: pairs with the save above.
     unsafe CGContextRestoreGState(g);
+    if add {
+        put_alphas(canvas, &lit);
+    }
+}
+
+fn blend_box(o: &Objc, canvas: &Canvas, it: &Overlay, i: i64, texts: &Words, x: f64, y: f64, w: f64, h: f64) -> PaintBox {
+    var b = PaintBox { x0: 0, y0: 0, x1: cast<i64>(w + 0.5), y1: cast<i64>(h + 0.5) };
+    if it.kind[i] == 4 {
+        b = text_box(o, canvas, it, i, h / 1000.0, texts);
+    } else if it.kind[i] != 5 {
+        b = shape_box(it, i, cast<i64>(w + 0.5), cast<i64>(h + 0.5));
+    }
+    let dx = cast<i64>(math::floor<f64>(x));
+    let dy = cast<i64>(math::floor<f64>(y));
+    return PaintBox { x0: math::clamp<i64>(b.x0 + dx, 0, canvas.width), y0: math::clamp<i64>(b.y0 + dy, 0, canvas.height), x1: math::clamp<i64>(b.x1 + dx + 1, 0, canvas.width), y1: math::clamp<i64>(b.y1 + dy + 1, 0, canvas.height) };
+}
+
+fn canvas_row(canvas: &Canvas) -> i64 {
+    return (canvas.width * 4 + 255) / 256 * 256;
+}
+
+fn keep_alphas(canvas: &Canvas, b: &PaintBox) -> void {
+    keep_alpha_bytes(canvas.data, canvas_row(canvas), canvas.alphas, canvas.width, canvas.height, b);
+}
+
+fn put_alphas(canvas: &Canvas, b: &PaintBox) -> void {
+    put_alpha_bytes(canvas.data, canvas_row(canvas), canvas.alphas, canvas.width, canvas.height, b);
 }
 
 fn item_box(o: &Objc, canvas: &Canvas, it: &Overlay, i: i64, texts: &Words) -> PaintBox {
@@ -429,7 +479,7 @@ fn paint_patch(o: &Objc, canvas: &Canvas, overlay: &Overlay, texts: &Words) -> v
         for 0..overlay.count |i| {
             let b = painted_box(&canvas.painted, i);
             if boxes_meet(&b, &area) {
-                paint_item(o, canvas, overlay, i, texts, &none, w, h);
+                paint_item(o, canvas, overlay, i, texts, &none, 0.0, 0.0, w, h);
             }
         }
         // SAFETY: pairs with the save above.

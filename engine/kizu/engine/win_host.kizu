@@ -2,6 +2,10 @@ import std;
 import std::array;
 import std::mem;
 
+@link_library("kernel32")
+extern "c" fn GetSystemTimeAsFileTime(out: &var WinCount) -> void
+@link_library("kernel32")
+extern "c" fn FileTimeToLocalFileTime(time: &var WinCount, out: &var WinCount) -> i32
 pub struct Win {
     pub window: WinWindow,
     pub gpu: WinGpu,
@@ -36,8 +40,8 @@ pub struct Win {
     photo_results: PhotoResults,
     pace: FramePace,
     timer: usize,
+    now_told: i64,
 }
-
 fn win_hardware() -> u32 {
     return 1;
 }
@@ -76,7 +80,7 @@ pub fn open_win(title: []u8, texts: fn(i64) -> []u8) -> Win {
         }
     }
     let gpu = win_open_gpu(device.value, context.value);
-    return Win { window: window, gpu: gpu, events: new_events(), diag: new_diag(), raw: new_events(), canvas: new_win_canvas(), words: fixed_words(texts), audio: new_win_audio(), swap: swap.value, target: 0, swap_width: 0, swap_height: 0, last: win_now(), pads: new_win_pads(), saves: new_saves(), assets: no_assets(), languages: false, language_told: true, widths_told: false, form: 0, mode_told: -1, fullscreen_told: -1, features_told: false, meshes_lost_told: false, quitting: false, size_told: -1, cursor_key: 0, cursor_made: 0, urls: no_urls, url_count: 0, photo_results: new_photo_results(), pace: new_frame_pace(), timer: win_open_timer() };
+    return Win { window: window, gpu: gpu, events: new_events(), diag: new_diag(), raw: new_events(), canvas: new_win_canvas(), words: fixed_words(texts), audio: new_win_audio(), swap: swap.value, target: 0, swap_width: 0, swap_height: 0, last: win_now(), pads: new_win_pads(), saves: new_saves(), assets: no_assets(), languages: false, language_told: true, widths_told: false, form: 0, mode_told: -1, fullscreen_told: -1, features_told: false, meshes_lost_told: false, quitting: false, size_told: -1, cursor_key: 0, cursor_made: 0, urls: no_urls, url_count: 0, photo_results: new_photo_results(), pace: new_frame_pace(), timer: win_open_timer(), now_told: -1 };
 }
 
 pub fn win_use_urls(win: &var Win, urls: fn(i64) -> []u8, count: i64) -> void {
@@ -98,6 +102,22 @@ pub fn win_aspect() -> i64 {
 
 pub fn win_use_diag(win: &var Win, diag: Diag) -> void {
     win.diag = diag;
+}
+
+fn win_tell_now(told: i64, events: &var Events) -> i64 {
+    var utc = WinCount { value: 0 };
+    // SAFETY: utc is a live local the size of a FILETIME.
+    unsafe GetSystemTimeAsFileTime(&var utc);
+    let seconds = utc.value / 10000000 - 11644473600;
+    if seconds == told {
+        return told;
+    }
+    var local = WinCount { value: 0 };
+    // SAFETY: both are live locals the size of a FILETIME.
+    unsafe FileTimeToLocalFileTime(&var utc, &var local);
+    let minutes = (local.value - utc.value) / 600000000;
+    push_event(events, event_now(), seconds, minutes, 0);
+    return seconds;
 }
 
 pub fn win_begin(win: &var Win, shown: &Frame) -> i64 {
@@ -163,6 +183,7 @@ pub fn win_begin(win: &var Win, shown: &Frame) -> i64 {
         win.widths_told = true;
         measure_words(&win.words, &win.assets, &var win.events);
     }
+    win.now_told = win_tell_now(win.now_told, &var win.events);
     let t = win_now();
     var micros = cast<i64>((t - win.last) * 1000000.0);
     win.last = t;
