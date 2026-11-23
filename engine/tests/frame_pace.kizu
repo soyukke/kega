@@ -1,6 +1,18 @@
 import probe::engine;
 import std;
 
+extern "c" fn usleep(micros: u32) -> i32
+@link_library("kernel32")
+extern "c" fn CreateWaitableTimerExW(attributes: usize, name: usize, flags: u32, access: u32) -> usize
+@link_library("kernel32")
+extern "c" fn SetWaitableTimer(timer: usize, due: &Due, period: i32, routine: usize, argument: usize, resume: i32) -> i32
+@link_library("kernel32")
+extern "c" fn WaitForSingleObject(handle: usize, milliseconds: u32) -> u32
+
+extern "c" struct Due {
+    value: i64,
+}
+
 fn no_text(id: i64) -> []u8 {
     return "";
 }
@@ -85,28 +97,60 @@ fn print_rules() -> void {
     }
 }
 
-fn clock_frame(fps: i64, k: i64, target: f64, at: f64) -> void {
+fn clock_row(fps: i64, kind: i64, first: f64, second: f64) -> void {
     print(fps);
-    print(k);
-    print(cast<i64>(target * 1000000.0 + 0.5));
-    print(cast<i64>(at * 1000000.0 + 0.5));
+    print(kind);
+    print(cast<i64>(first * 1000000.0 + 0.5));
+    print(cast<i64>(second * 1000000.0 + 0.5));
+}
+
+fn os_sleep(timer: usize, seconds: f64) -> void {
+    comptime if std::target::is_windows() {
+        let due = Due { value: -cast<i64>(seconds * 10000000.0) };
+        // SAFETY: timer is a waitable timer handle and due is a LARGE_INTEGER (negative = relative, in 100 ns).
+        unsafe SetWaitableTimer(timer, &due, 0, 0, 0, 0);
+        // SAFETY: timer is a live handle.
+        unsafe WaitForSingleObject(timer, 1000);
+    } else {
+        // SAFETY: plain call.
+        unsafe usleep(cast<u32>(seconds * 1000000.0));
+    }
+}
+
+fn clock_now() -> f64 {
+    comptime if std::target::is_windows() {
+        return engine::win_now();
+    } else {
+        return engine::now();
+    }
 }
 
 fn clock(fps: i64) -> void {
+    let interval = 1.0 / cast<f64>(fps);
+    var timer: usize = 0;
+    comptime if std::target::is_windows() {
+        // SAFETY: no attributes or name; CREATE_WAITABLE_TIMER_HIGH_RESOLUTION with TIMER_ALL_ACCESS.
+        timer = unsafe CreateWaitableTimerExW(0, 0, 2, 0x1F0003);
+    }
+    for 0..fps |k| {
+        let before = clock_now();
+        os_sleep(timer, interval);
+        clock_row(fps, 1, interval, clock_now() - before);
+    }
     var pace = engine::new_frame_pace();
     var notes = engine::new_notes();
     engine::max_fps(&var notes, fps);
     engine::pace_hear(&var pace, &notes);
     comptime if std::target::is_windows() {
-        let timer = engine::win_open_timer();
+        let host_timer = engine::win_open_timer();
         let start = engine::win_now();
         for 0..fps + 1 |k| {
             var target = -1.0;
             if pace.started {
                 target = pace.next - start;
             }
-            engine::win_pace(&var pace, timer);
-            clock_frame(fps, k, target, engine::win_now() - start);
+            engine::win_pace(&var pace, host_timer);
+            clock_row(fps, 0, target, engine::win_now() - start);
         }
     } else {
         let start = engine::now();
@@ -116,7 +160,7 @@ fn clock(fps: i64) -> void {
                 target = pace.next - start;
             }
             engine::mac_pace(&var pace);
-            clock_frame(fps, k, target, engine::now() - start);
+            clock_row(fps, 0, target, engine::now() - start);
         }
     }
 }
