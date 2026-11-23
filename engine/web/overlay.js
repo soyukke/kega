@@ -316,6 +316,10 @@ function iconOf(name, images, names) {
 }
 
 function text(g, it, s, byId, font, grid, cell = 0, lang = 1, images = [], names = []) {
+  // set_text_scale: 字の line2 (0 なら等倍、ほかは 横 × 32768 + 縦 + 1、どちらも 1/1000) の倍率で、揃えの点を中心に描く。どちらかが 0 なら描かない。
+  const scaleX = it.line2 > 0 ? Math.floor((it.line2 - 1) / 32768) : 1000;
+  const scaleY = it.line2 > 0 ? (it.line2 - 1) % 32768 : 1000;
+  if (scaleX <= 0 || scaleY <= 0) return;
   let lines = fillText(byId, it, lang).split("\n");
   let size = cellSize(it.h * s, cell, false);
   g.font = `${font.weight} ${size}px ${font.family}`;
@@ -341,6 +345,7 @@ function text(g, it, s, byId, font, grid, cell = 0, lang = 1, images = [], names
   else if (cell) g.translate(Math.round(it.x * s), Math.round(it.y * s));
   else g.translate(it.x * s, it.y * s);
   if (it.rot) g.rotate(it.rot / 1000);
+  if (scaleX !== 1000 || scaleY !== 1000) g.scale(scaleX / 1000, scaleY / 1000);
   g.textAlign = ["left", "center", "right"][it.align] ?? "center";
   // y は数字と大文字の高さのまん中 (Mac・Windows と同じ)。基準線をそこから書体の cap height の半分だけ下に置く。
   g.textBaseline = "alphabetic";
