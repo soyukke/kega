@@ -39,7 +39,7 @@ const SKY_MAPS = 8;
 // finish: 仕上げ (変えない値なら掛けない)。skyLight: 空から届く光と映り込みの割合。occlusion: 物が込み合った所を暗くする (0 なら掛けない)。
 // skyAmbient: 空から面に届く光に掛ける色 (線形。既定の白と 1 なら null)。skyReflect: 空の映り込みに掛ける強さ。
 // skyFill: 空から面に届く光を空の色から作る重み (Look の sky_source が空の色の時。上・横の天頂・横の地面・下。決め打ちの色なら null)。
-// glow: にじみの重ね方 (mode 0 なら bloom を使い、1 ソフトライト・2 スクリーン・3 足し算は表示の色に重ねる)。
+// glow: にじみの重ね方 (mode 0 なら bloom を使い、1 ソフトライト・2 スクリーン・3 足し算は表示の色に重ねる)。levels は 1/2..1/128 の段の重み (正規化した後)。
 export function lookOf(v) {
   const three = (at) => [v[at], v[at + 1], v[at + 2]];
   const finish = { vignette: v[38], saturation: v[36], contrast: v[37], lift: three(40) };
@@ -65,7 +65,7 @@ export function lookOf(v) {
     bloom: { strength: v[45], radius: v[46], threshold: v[47] },
     skyAmbient: (v[50] ?? 1) === 1 && (v[51] ?? 0xffffff) === 0xffffff ? null : new THREE.Color(v[51]).multiplyScalar(v[50]),
     skyReflect: v[52] ?? 1,
-    glow: { mode: Math.min(Math.max(v[53] ?? 0, 0), 3), intensity: v[54] ?? 0.8, bloom: v[55] ?? 0, threshold: v[56] ?? 1, scale: Math.max(v[57] ?? 2, 0.0001) },
+    glow: { mode: Math.min(Math.max(v[53] ?? 0, 0), 3), intensity: v[54] ?? 0.8, bloom: v[55] ?? 0, threshold: v[56] ?? 1, scale: Math.max(v[57] ?? 2, 0.0001), levels: v[63] === undefined ? [0, 0, 1, 0, 1, 0, 0] : [0, 1, 2, 3, 4, 5, 6].map((k) => v[63 + k]) },
     msaa: v[58] ?? 4,
     skyFill: (v[59] ?? 0) > 0 ? [v[59], v[60], v[61], v[62]] : null,
   };
@@ -154,9 +154,11 @@ function withSpecular(material, specular) {
 }
 
 // にじみを表示の色に重ねる (Look の glow_mode が 1..3): UnrealBloomPass の明るい所を選ぶ所を
-// 「最も明るい成分がしきい値から幅 glow_scale で上がる割合と glow_bloom の大きい方」に替え、1/8 と 1/32 の段だけを足し、
-// 元の絵には足さずに取っておく。GlowOverPass が表示の色にしてから重ねる。
+// 「最も明るい成分がしきい値から幅 glow_scale で上がる割合と glow_bloom の大きい方」に替え、段を glow_levels の重みで足し
+// (1/64・1/128 の段は重みがある時だけ足す)、元の絵には足さずに取っておく。GlowOverPass が表示の色にしてから重ねる。
 function softGlow(bloom, glow) {
+  const stages = glow.levels[6] > 0 ? 7 : glow.levels[5] > 0 ? 6 : 5;
+  if (stages > bloom.nMips) widenGlow(bloom, stages);
   bloom.threshold = glow.threshold;
   bloom.radius = 0;
   bloom.materialHighPassFilter = new THREE.ShaderMaterial({
@@ -174,8 +176,38 @@ function softGlow(bloom, glow) {
         gl_FragColor = vec4(min(c * picked, vec3(12.0)), 1.0);
       }`,
   });
-  bloom.compositeMaterial.uniforms.bloomFactors.value = [0, 0, 1, 0, 1];
+  bloom.compositeMaterial.uniforms.bloomFactors.value = glow.levels.slice(0, bloom.nMips);
   bloom.blendMaterial.colorWrite = false;
+}
+
+// UnrealBloomPass の段を 5 から stages まで増やす (半径は 3, 5, .. と 2 ずつ。Mac と Windows の blur_pass と同じ)。大きさは addPass の setSize が決める。
+function widenGlow(bloom, stages) {
+  for (let i = bloom.nMips; i < stages; i += 1) {
+    for (const list of [bloom.renderTargetsHorizontal, bloom.renderTargetsVertical]) {
+      const target = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType });
+      target.texture.generateMipmaps = false;
+      list.push(target);
+    }
+    bloom.separableBlurMaterials.push(bloom.getSeperableBlurMaterial(3 + 2 * i));
+  }
+  bloom.nMips = stages;
+  const textures = bloom.renderTargetsVertical.map((_, k) => `uniform sampler2D blurTexture${k + 1};`).join("\n");
+  const sum = bloom.renderTargetsVertical.map((_, k) => `bloomFactors[${k}] * texture2D(blurTexture${k + 1}, vUv)`).join(" + ");
+  const uniforms = { bloomStrength: { value: 1 }, bloomFactors: { value: null }, bloomTintColors: { value: null }, bloomRadius: { value: 0 } };
+  bloom.renderTargetsVertical.forEach((target, k) => (uniforms[`blurTexture${k + 1}`] = { value: target.texture }));
+  bloom.compositeMaterial.dispose();
+  bloom.compositeMaterial = new THREE.ShaderMaterial({
+    uniforms,
+    vertexShader: bloom.compositeMaterial.vertexShader,
+    fragmentShader: `
+      varying vec2 vUv;
+      ${textures}
+      uniform float bloomStrength;
+      uniform float bloomFactors[${stages}];
+      void main() {
+        gl_FragColor = bloomStrength * (${sum});
+      }`,
+  });
 }
 
 class GlowOverPass extends Pass {

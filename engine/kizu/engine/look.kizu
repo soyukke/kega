@@ -45,6 +45,8 @@ pub struct Look {
     pub glow_bloom: f64,
     pub glow_threshold: f64,
     pub glow_scale: f64,
+    pub glow_levels: [7]f64,
+    pub glow_normalize: bool,
     pub msaa: i64,
     pub sky_source: i64,
 }
@@ -63,6 +65,34 @@ pub fn glow_screen() -> i64 {
 
 pub fn glow_additive() -> i64 {
     return 3;
+}
+
+pub fn glow_weights(look: &Look) -> [7]f64 {
+    var weights = [7]f64{};
+    var total = 0.0;
+    for 0..7 |k| {
+        weights[k] = math::max<f64>(look.glow_levels[k], 0.0);
+        total = total + weights[k];
+    }
+    if look.glow_normalize and total > 0.0 {
+        for 0..7 |k| {
+            weights[k] = weights[k] / total;
+        }
+    }
+    return weights;
+}
+
+pub fn glow_stages(look: &Look) -> i64 {
+    var stages = 5;
+    if look.glow_mode > 0 {
+        let weights = glow_weights(look);
+        for 5..7 |k| {
+            if weights[k] > 0.0 {
+                stages = k + 1;
+            }
+        }
+    }
+    return stages;
 }
 
 pub fn sky_source_fixed() -> i64 {
@@ -159,6 +189,8 @@ pub fn default_look() -> Look {
         glow_bloom: 0.0,
         glow_threshold: 1.0,
         glow_scale: 2.0,
+        glow_levels: [7]f64{ 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0 },
+        glow_normalize: false,
         msaa: 4,
         sky_source: 0,
     };
@@ -214,6 +246,8 @@ pub fn same_look(look: &Look) -> Look {
         glow_bloom: look.glow_bloom,
         glow_threshold: look.glow_threshold,
         glow_scale: look.glow_scale,
+        glow_levels: [7]f64{ look.glow_levels[0], look.glow_levels[1], look.glow_levels[2], look.glow_levels[3], look.glow_levels[4], look.glow_levels[5], look.glow_levels[6] },
+        glow_normalize: look.glow_normalize,
         msaa: look.msaa,
         sky_source: look.sky_source,
     };
