@@ -700,6 +700,9 @@ pub struct Gpu {
     photo_full_height: i64,
     pub photo_asks: PhotoAsks,
     photo_textures: [8]usize,
+    view_full: usize,
+    view_full_width: i64,
+    view_full_height: i64,
     pub failed: bool,
     library: usize,
     samples: usize,
@@ -1163,7 +1166,7 @@ fn depth_state(o: &Objc, device: usize, compare: usize, write: bool) -> usize {
 pub fn open_gpu(o: &Objc, pixels: usize) -> Gpu {
     // SAFETY: returns the default GPU, or 0 when there is none.
     let device = unsafe MTLCreateSystemDefaultDevice();
-    var gpu = Gpu { device: device, queue: 0, shapes: 0, sky: 0, layer: 0, caster: 0, shadow: 0, shadow_made: 0, mesh: 0, glass: 0, mesh_caster: 0, depth_read: 0, spots: [4]usize{}, seen: 0, dim: 0, dimmer: 0, blur: 0, chain: 0, join: 0, ldr: 0, hdr: 0, hdr_many: 0, glow_a: [7]usize{}, glow_b: [7]usize{}, glow_w: [7]i64{}, glow_h: [7]i64{}, white: 0, meshes: new_models(), look: default_look(), depth_less: 0, depth_always: 0, verts: 0, instances: 0, first: [5]i64{}, count: [5]i64{}, clear: 0, puff: 0, puff_buffer: 0, depth: 0, color: 0, pixels: pixels, depth_width: 0, depth_height: 0, photo: 0, photo_full: 0, photo_full_width: 0, photo_full_height: 0, photo_asks: new_photo_asks(), photo_textures: [8]usize{}, failed: false, library: 0, samples: 0, depth_samples: 0 };
+    var gpu = Gpu { device: device, queue: 0, shapes: 0, sky: 0, layer: 0, caster: 0, shadow: 0, shadow_made: 0, mesh: 0, glass: 0, mesh_caster: 0, depth_read: 0, spots: [4]usize{}, seen: 0, dim: 0, dimmer: 0, blur: 0, chain: 0, join: 0, ldr: 0, hdr: 0, hdr_many: 0, glow_a: [7]usize{}, glow_b: [7]usize{}, glow_w: [7]i64{}, glow_h: [7]i64{}, white: 0, meshes: new_models(), look: default_look(), depth_less: 0, depth_always: 0, verts: 0, instances: 0, first: [5]i64{}, count: [5]i64{}, clear: 0, puff: 0, puff_buffer: 0, depth: 0, color: 0, pixels: pixels, depth_width: 0, depth_height: 0, photo: 0, photo_full: 0, photo_full_width: 0, photo_full_height: 0, photo_asks: new_photo_asks(), photo_textures: [8]usize{}, view_full: 0, view_full_width: 0, view_full_height: 0, failed: false, library: 0, samples: 0, depth_samples: 0 };
     if device == 0 {
         print("mac: no Metal device");
         gpu.failed = true;
@@ -2193,35 +2196,70 @@ fn encode_photos(o: &Objc, gpu: &var Gpu, buffer: usize, uniform_at: usize, unif
     }
     send3(o, joiner, c"drawPrimitives:vertexStart:vertexCount:", 3, 0, 3);
     send0(o, joiner, c"endEncoding");
+    for 0..gpu.photo_asks.count |k| {
+        gpu.photo_textures[k] = shrink_texture(o, gpu, buffer, gpu.photo_full, gpu.photo_asks.width[k], gpu.photo_asks.height[k], stage);
+    }
+}
+
+fn shrink_texture(o: &Objc, gpu: &Gpu, buffer: usize, source: usize, w: i64, h: i64, stage: &Viewport) -> usize {
     // SAFETY: NSUInteger x3 and a BOOL.
     let f = unsafe cast<extern "c" fn(usize, usize, usize, usize, usize, bool) -> usize>(unsafe ptr_from_int<ptr<const u8>>(o.send));
-    for 0..gpu.photo_asks.count |k| {
-        let w = gpu.photo_asks.width[k];
-        let h = gpu.photo_asks.height[k];
-        // SAFETY: as above.
-        let desc = unsafe f(class(c"MTLTextureDescriptor"), sel(c"texture2DDescriptorWithPixelFormat:width:height:mipmapped:"), 80, cast<usize>(w), cast<usize>(h), false);
-        send1(o, desc, c"setUsage:", 4);
-        send1(o, desc, c"setStorageMode:", 0);
-        let small = send1(o, gpu.device, c"newTextureWithDescriptor:", desc);
-        gpu.photo_textures[k] = small;
-        if small == 0 {
-            continue;
-        }
-        let crop = photo_crop(stage.width, stage.height, w, h);
-        var box = [4]f32{ cast<f32>(stage.x + crop[0]), cast<f32>(stage.y + crop[1]), cast<f32>(crop[2]), cast<f32>(crop[3]) };
-        let box_bytes = box.as_slice();
-        let pass = send0(o, class(c"MTLRenderPassDescriptor"), c"renderPassDescriptor");
-        let color = send1(o, send0(o, pass, c"colorAttachments"), c"objectAtIndexedSubscript:", 0);
-        send1(o, color, c"setTexture:", small);
-        send1(o, color, c"setLoadAction:", 0);
-        send1(o, color, c"setStoreAction:", 1);
-        let shrink = send1(o, buffer, c"renderCommandEncoderWithDescriptor:", pass);
-        send1(o, shrink, c"setRenderPipelineState:", gpu.photo);
-        send3(o, shrink, c"setFragmentBytes:length:atIndex:", address_of_floats(box_bytes), 16, 0);
-        send2(o, shrink, c"setFragmentTexture:atIndex:", gpu.photo_full, 0);
-        send3(o, shrink, c"drawPrimitives:vertexStart:vertexCount:", 3, 0, 3);
-        send0(o, shrink, c"endEncoding");
+    // SAFETY: as above.
+    let desc = unsafe f(class(c"MTLTextureDescriptor"), sel(c"texture2DDescriptorWithPixelFormat:width:height:mipmapped:"), 80, cast<usize>(w), cast<usize>(h), false);
+    send1(o, desc, c"setUsage:", 4);
+    send1(o, desc, c"setStorageMode:", 0);
+    let small = send1(o, gpu.device, c"newTextureWithDescriptor:", desc);
+    if small == 0 {
+        return 0;
     }
+    let crop = photo_crop(stage.width, stage.height, w, h);
+    var box = [4]f32{ cast<f32>(stage.x + crop[0]), cast<f32>(stage.y + crop[1]), cast<f32>(crop[2]), cast<f32>(crop[3]) };
+    let box_bytes = box.as_slice();
+    let pass = send0(o, class(c"MTLRenderPassDescriptor"), c"renderPassDescriptor");
+    let color = send1(o, send0(o, pass, c"colorAttachments"), c"objectAtIndexedSubscript:", 0);
+    send1(o, color, c"setTexture:", small);
+    send1(o, color, c"setLoadAction:", 0);
+    send1(o, color, c"setStoreAction:", 1);
+    let shrink = send1(o, buffer, c"renderCommandEncoderWithDescriptor:", pass);
+    send1(o, shrink, c"setRenderPipelineState:", gpu.photo);
+    send3(o, shrink, c"setFragmentBytes:length:atIndex:", address_of_floats(box_bytes), 16, 0);
+    send2(o, shrink, c"setFragmentTexture:atIndex:", source, 0);
+    send3(o, shrink, c"drawPrimitives:vertexStart:vertexCount:", 3, 0, 3);
+    send0(o, shrink, c"endEncoding");
+    return small;
+}
+
+pub fn views_done(o: &Objc, gpu: &var Gpu) -> void {
+    if gpu.view_full != 0 {
+        send0(o, gpu.view_full, c"release");
+        gpu.view_full = 0;
+    }
+}
+
+pub fn render_view(o: &Objc, gpu: &var Gpu, scene: &Scene, k: i64, width: i64, height: i64, stage: &Viewport) -> usize {
+    if gpu.failed {
+        return 0;
+    }
+    if gpu.view_full == 0 or gpu.view_full_width != width or gpu.view_full_height != height {
+        views_done(o, gpu);
+        gpu.view_full = target_texture(o, gpu.device, gpu.pixels, width, height, 5, 1);
+        gpu.view_full_width = width;
+        gpu.view_full_height = height;
+    }
+    if gpu.view_full == 0 {
+        return 0;
+    }
+    let seen = view_scene(scene, k, stage.width, stage.height);
+    let asks = gpu.photo_asks.count;
+    gpu.photo_asks.count = 0;
+    let full = gpu.view_full;
+    draw_scene_with(o, gpu, &seen, 0, full, width, height, stage, 0, false);
+    gpu.photo_asks.count = asks;
+    let buffer = send0(o, gpu.queue, c"commandBuffer");
+    let small = shrink_texture(o, gpu, buffer, gpu.view_full, cast<i64>(scene.view_width[k]), cast<i64>(scene.view_height[k]), stage);
+    send0(o, buffer, c"commit");
+    send0(o, buffer, c"waitUntilCompleted");
+    return small;
 }
 
 pub fn photo_texture(gpu: &Gpu, k: i64) -> usize {

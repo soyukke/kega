@@ -246,7 +246,7 @@ pub fn mac_running(mac: &Mac) -> bool {
 }
 
 pub fn mac_features(mac: &Mac) -> i64 {
-    var features = feature_capture() + feature_quit() + feature_pcm_audio() + feature_photo() + feature_max_fps();
+    var features = feature_capture() + feature_quit() + feature_pcm_audio() + feature_photo() + feature_max_fps() + feature_view();
     if !mac.window.studio {
         features = features + feature_window_size() + feature_window_modes();
     }
@@ -461,6 +461,7 @@ fn present(mac: &var Mac, frame: &Frame, top: &Overlay, raw: &ViewerText, studio
     let height = cast<i64>(w.height * w.scale + 0.5);
     send_pair(&mac.o, mac.layer, c"setDrawableSize:", cast<f64>(width), cast<f64>(height));
     let stage = Viewport { x: w.stage_x * w.scale, y: (w.height - w.stage_y - w.stage_h) * w.scale, width: w.stage_w * w.scale, height: w.stage_h * w.scale, near: 0.0, far: 1.0 };
+    take_views(&mac.o, &var mac.gpu, &var mac.canvas, &frame.scene, width, height, &stage);
     if studio {
         clear_canvas(&mac.o, mac.gpu.device, &var mac.canvas, width, height);
         paint_overlay_in(&mac.o, &mac.canvas, &frame.overlay, &mac.words, stage.x, stage.y, stage.width, stage.height);
@@ -525,6 +526,21 @@ fn present(mac: &var Mac, frame: &Frame, top: &Overlay, raw: &ViewerText, studio
     }
     pool_pop(mac.pool);
     mac.pool = 0;
+}
+
+fn take_views(o: &Objc, gpu: &var Gpu, canvas: &var Canvas, scene: &Scene, width: i64, height: i64, stage: &Viewport) -> void {
+    canvas_drop_views(canvas);
+    if scene.views == 0 {
+        views_done(o, gpu);
+        return;
+    }
+    for 0..scene.views |k| {
+        let small = render_view(o, gpu, scene, k, width, height, stage);
+        if small != 0 {
+            canvas_put_view(o, canvas, cast<i64>(scene.view_slot[k]), small, cast<i64>(scene.view_width[k]), cast<i64>(scene.view_height[k]));
+            send0(o, small, c"release");
+        }
+    }
 }
 
 fn take_photos(o: &Objc, gpu: &var Gpu, canvas: &var Canvas, results: &var PhotoResults, drawn: bool) -> void {
@@ -700,9 +716,11 @@ fn shots_paint(shots: &var MacShots, frame: &Frame, texts: &Words, top: &Overlay
         let unit = cast<f64>(height) / 1000.0;
         let layout = studio_layout(cast<f64>(width) / unit);
         stage = Viewport { x: layout.stage_x * unit, y: layout.stage_y * unit, width: layout.stage_w * unit, height: layout.stage_h * unit, near: 0.0, far: 1.0 };
+        take_views(&shots.o, &var shots.gpu, &var shots.canvas, &frame.scene, width, height, &stage);
         paint_overlay_in(&shots.o, &shots.canvas, &frame.overlay, texts, stage.x, stage.y, stage.width, stage.height);
         paint_overlay_raw(&shots.o, &shots.canvas, top, texts, raw);
     } else {
+        take_views(&shots.o, &var shots.gpu, &var shots.canvas, &frame.scene, width, height, &stage);
         paint_canvas(&shots.o, shots.gpu.device, &var shots.canvas, width, height, &frame.overlay, texts);
     }
     var results = new_photo_results();

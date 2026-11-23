@@ -85,30 +85,11 @@ pub fn image_polygon(o: &var Overlay, key: i64, x: f64, y: f64, image_id: i64, c
     }
     o.text[i] = cast<i32>(image_id);
     while n >= 3 {
-        var ear = -1;
-        for 0..n |k| {
-            let a = vertices[order[(k + n - 1) % n]];
-            let b = vertices[order[k]];
-            let c = vertices[order[(k + 1) % n]];
-            if turn(a, b, c) * area <= 0.0 {
-                continue;
-            }
-            var clear = true;
-            for 0..n |j| {
-                if j != k and j != (k + n - 1) % n and j != (k + 1) % n {
-                    let v = vertices[order[j]];
-                    if turn(a, b, v) * area >= 0.0 and turn(b, c, v) * area >= 0.0 and turn(c, a, v) * area >= 0.0 {
-                        clear = false;
-                    }
-                }
-            }
-            if clear {
-                polygon_vertex(o, i, a);
-                polygon_vertex(o, i, b);
-                polygon_vertex(o, i, c);
-                ear = k;
-                break;
-            }
+        let ear = find_ear(vertices, &order, n, area);
+        if ear >= 0 {
+            polygon_vertex(o, i, vertices[order[(ear + n - 1) % n]]);
+            polygon_vertex(o, i, vertices[order[ear]]);
+            polygon_vertex(o, i, vertices[order[(ear + 1) % n]]);
         }
         if ear < 0 {
             o.count = i;
@@ -121,6 +102,34 @@ pub fn image_polygon(o: &var Overlay, key: i64, x: f64, y: f64, image_id: i64, c
         }
     }
     return i;
+}
+
+fn find_ear(vertices: []ImageVertex, order: &[8]i64, n: i64, area: f64) -> i64 {
+    for 0..n |k| {
+        let a = vertices[order[(k + n - 1) % n]];
+        let b = vertices[order[k]];
+        let c = vertices[order[(k + 1) % n]];
+        if turn(a, b, c) * area > 0.0 and ear_clear(vertices, order, n, k, area) {
+            return k;
+        }
+    }
+    return -1;
+}
+
+fn ear_clear(vertices: []ImageVertex, order: &[8]i64, n: i64, k: i64, area: f64) -> bool {
+    let a = vertices[order[(k + n - 1) % n]];
+    let b = vertices[order[k]];
+    let c = vertices[order[(k + 1) % n]];
+    var clear = true;
+    for 0..n |j| {
+        if j != k and j != (k + n - 1) % n and j != (k + 1) % n {
+            let v = vertices[order[j]];
+            if turn(a, b, v) * area >= 0.0 and turn(b, c, v) * area >= 0.0 and turn(c, a, v) * area >= 0.0 {
+                clear = false;
+            }
+        }
+    }
+    return clear;
 }
 
 fn read_vertex(o: &Overlay, at: i64) -> ImageVertex {

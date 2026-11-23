@@ -736,6 +736,11 @@ pub struct WinGpu {
     photo_full_width: i64,
     photo_full_height: i64,
     pub photo_asks: PhotoAsks,
+    view_full: usize,
+    view_full_target: usize,
+    view_full_view: usize,
+    view_full_width: i64,
+    view_full_height: i64,
     pub failed: bool,
     samples: i64,
 }
@@ -855,7 +860,7 @@ pub fn win_address_words(view: []usize) -> usize {
 }
 
 pub fn win_open_gpu(device: usize, context: usize) -> WinGpu {
-    var gpu = WinGpu { device: device, context: context, shape_vs: 0, shape_ps: 0, shadow_vs: 0, mesh_vs: 0, mesh_ps: 0, glass_ps: 0, puff_vs: 0, puff_ps: 0, puffs: 0, puffs_view: 0, mark: 0, mesh_shadow_vs: 0, part: 0, caster: 0, spot_view: [4]usize{}, spot_target: [4]usize{}, seen_view: 0, seen_target: 0, dim_view: 0, dim_target: 0, dim_ps: 0, blur_ps: 0, chain_ps: 0, join_ps: 0, even: 0, ldr: 0, ldr_view: 0, hdr: 0, hdr_view: 0, hdr_many: 0, hdr_target: 0, glow_a_target: [7]usize{}, glow_a_view: [7]usize{}, glow_b_target: [7]usize{}, glow_b_view: [7]usize{}, glow_w: [7]i64{}, glow_h: [7]i64{}, smooth: 0, depth_read: 0, white: 0, color: 0, color_target: 0, meshes: new_models(), look: default_look(), sky_vs: 0, sky_ps: 0, overlay_ps: 0, uniform: 0, batch: 0, place: 0, verts: 0, verts_view: 0, instances: 0, instances_view: 0, first: [5]i64{}, count: [5]i64{}, shadow_view: 0, shadow_target: 0, shadow_made: 0, compare: 0, solid: 0, depth_less: 0, depth_always: 0, blend: 0, depth_target: 0, depth_width: 0, depth_height: 0, layer: 0, layer_view: 0, layer_width: 0, layer_serial: -1, layer_height: 0, photo_ps: 0, photo_full: 0, photo_full_target: 0, photo_full_view: 0, photo_full_width: 0, photo_full_height: 0, photo_asks: new_photo_asks(), failed: false, samples: 0 };
+    var gpu = WinGpu { device: device, context: context, shape_vs: 0, shape_ps: 0, shadow_vs: 0, mesh_vs: 0, mesh_ps: 0, glass_ps: 0, puff_vs: 0, puff_ps: 0, puffs: 0, puffs_view: 0, mark: 0, mesh_shadow_vs: 0, part: 0, caster: 0, spot_view: [4]usize{}, spot_target: [4]usize{}, seen_view: 0, seen_target: 0, dim_view: 0, dim_target: 0, dim_ps: 0, blur_ps: 0, chain_ps: 0, join_ps: 0, even: 0, ldr: 0, ldr_view: 0, hdr: 0, hdr_view: 0, hdr_many: 0, hdr_target: 0, glow_a_target: [7]usize{}, glow_a_view: [7]usize{}, glow_b_target: [7]usize{}, glow_b_view: [7]usize{}, glow_w: [7]i64{}, glow_h: [7]i64{}, smooth: 0, depth_read: 0, white: 0, color: 0, color_target: 0, meshes: new_models(), look: default_look(), sky_vs: 0, sky_ps: 0, overlay_ps: 0, uniform: 0, batch: 0, place: 0, verts: 0, verts_view: 0, instances: 0, instances_view: 0, first: [5]i64{}, count: [5]i64{}, shadow_view: 0, shadow_target: 0, shadow_made: 0, compare: 0, solid: 0, depth_less: 0, depth_always: 0, blend: 0, depth_target: 0, depth_width: 0, depth_height: 0, layer: 0, layer_view: 0, layer_width: 0, layer_serial: -1, layer_height: 0, photo_ps: 0, photo_full: 0, photo_full_target: 0, photo_full_view: 0, photo_full_width: 0, photo_full_height: 0, photo_asks: new_photo_asks(), view_full: 0, view_full_target: 0, view_full_view: 0, view_full_width: 0, view_full_height: 0, failed: false, samples: 0 };
     if device == 0 or context == 0 {
         print("win: no Direct3D 11 device");
         gpu.failed = true;
@@ -1440,6 +1445,26 @@ fn win_blur_pass(gpu: &WinGpu, from: usize, to: usize, width: i64, height: i64, 
 }
 
 pub fn win_draw_scene(gpu: &var WinGpu, scene: &Scene, canvas: &WinCanvas, target: usize, width: i64, height: i64, stage: &WinStage) -> void {
+    win_draw_3d(gpu, scene, target, width, height, stage);
+    let c = gpu.context;
+    win_viewport(c, stage.x, stage.y, stage.width, stage.height);
+
+    win_upload_layer(gpu, canvas);
+    var origin = [4]f32{ cast<f32>(stage.x), cast<f32>(stage.y), cast<f32>(0.0), cast<f32>(0.0) };
+    let origin_view = origin.as_slice();
+    win_call6(c, 48, gpu.place, 0, 0, win_address_f32(origin_view), 0, 0);
+    var layers = [1]usize{ gpu.layer_view };
+    let layers_view = layers.as_slice();
+    win_call3(c, 8, 3, 1, win_address_words(layers_view));
+    win_call3(c, 11, gpu.sky_vs, 0, 0);
+    win_call3(c, 9, gpu.overlay_ps, 0, 0);
+    win_call2(c, 36, gpu.depth_always, 0);
+    win_call3(c, 35, gpu.blend, 0, 4294967295);
+    win_call2(c, 13, 3, 0);
+    win_call3(c, 35, 0, 0, 4294967295);
+}
+
+fn win_draw_3d(gpu: &var WinGpu, scene: &Scene, target: usize, width: i64, height: i64, stage: &WinStage) -> void {
     let c = gpu.context;
     win_fit_depth(gpu, width, height);
     win_fit_shadow(gpu);
@@ -1644,21 +1669,6 @@ pub fn win_draw_scene(gpu: &var WinGpu, scene: &Scene, canvas: &WinCanvas, targe
     win_call3(c, 8, 21, 2, win_address_words(wide_view));
     win_call3(c, 9, gpu.join_ps, 0, 0);
     win_call2(c, 13, 3, 0);
-    win_viewport(c, stage.x, stage.y, stage.width, stage.height);
-
-    win_upload_layer(gpu, canvas);
-    var origin = [4]f32{ cast<f32>(stage.x), cast<f32>(stage.y), cast<f32>(0.0), cast<f32>(0.0) };
-    let origin_view = origin.as_slice();
-    win_call6(c, 48, gpu.place, 0, 0, win_address_f32(origin_view), 0, 0);
-    var layers = [1]usize{ gpu.layer_view };
-    let layers_view = layers.as_slice();
-    win_call3(c, 8, 3, 1, win_address_words(layers_view));
-    win_call3(c, 11, gpu.sky_vs, 0, 0);
-    win_call3(c, 9, gpu.overlay_ps, 0, 0);
-    win_call2(c, 36, gpu.depth_always, 0);
-    win_call3(c, 35, gpu.blend, 0, 4294967295);
-    win_call2(c, 13, 3, 0);
-    win_call3(c, 35, 0, 0, 4294967295);
 }
 
 fn win_fit_photo_full(gpu: &var WinGpu, width: i64, height: i64) -> bool {
@@ -1709,7 +1719,8 @@ pub fn win_take_photos(gpu: &var WinGpu, canvas: &var WinCanvas, results: &var P
         let slot = asks.slot[k];
         var made = false;
         if ready {
-            made = win_take_photo(gpu, canvas, slot, asks.width[k], asks.height[k], stage);
+            let source = gpu.photo_full_view;
+            made = win_shrink_read(gpu, canvas, source, slot, asks.width[k], asks.height[k], stage, false);
         }
         var result = photo_failed();
         if made {
@@ -1725,7 +1736,7 @@ pub fn win_take_photos(gpu: &var WinGpu, canvas: &var WinCanvas, results: &var P
     gpu.photo_full = 0;
 }
 
-fn win_take_photo(gpu: &var WinGpu, canvas: &var WinCanvas, slot: i64, w: i64, h: i64, stage: &WinStage) -> bool {
+fn win_shrink_read(gpu: &var WinGpu, canvas: &var WinCanvas, source: usize, slot: i64, w: i64, h: i64, stage: &WinStage, view: bool) -> bool {
     let c = gpu.context;
     let small = win_texture(gpu.device, w, h, 87, 0, 32, 0);
     if small == 0 {
@@ -1743,7 +1754,7 @@ fn win_take_photo(gpu: &var WinGpu, canvas: &var WinCanvas, slot: i64, w: i64, h
         var box = [4]f32{ cast<f32>(stage.x + crop[0]), cast<f32>(stage.y + crop[1]), cast<f32>(crop[2]), cast<f32>(crop[3]) };
         let box_view = box.as_slice();
         win_call6(c, 48, gpu.place, 0, 0, win_address_f32(box_view), 0, 0);
-        var sources = [1]usize{ gpu.photo_full_view };
+        var sources = [1]usize{ source };
         let sources_view = sources.as_slice();
         win_call3(c, 8, 12, 1, win_address_words(sources_view));
         win_call3(c, 9, gpu.photo_ps, 0, 0);
@@ -1757,7 +1768,9 @@ fn win_take_photo(gpu: &var WinGpu, canvas: &var WinCanvas, slot: i64, w: i64, h
         let mapped_at = win_mut_address_words(mapped_view);
         if win_call5(c, 14, staging, 0, 1, 0, mapped_at) >= 0 {
             let row = cast<i64>(mapped[1] % 4294967296);
-            if row >= w * 4 {
+            if row >= w * 4 and view {
+                made = win_canvas_put_view(canvas, slot, mapped[0], row, w, h);
+            } else if row >= w * 4 {
                 made = win_canvas_put_photo(canvas, slot, mapped[0], row, w, h);
             }
             win_call2(c, 15, staging, 0);
@@ -1767,4 +1780,46 @@ fn win_take_photo(gpu: &var WinGpu, canvas: &var WinCanvas, slot: i64, w: i64, h
     win_release(target);
     win_release(small);
     return made;
+}
+
+fn win_views_done(gpu: &var WinGpu) -> void {
+    win_release(gpu.view_full_view);
+    win_release(gpu.view_full_target);
+    win_release(gpu.view_full);
+    gpu.view_full_view = 0;
+    gpu.view_full_target = 0;
+    gpu.view_full = 0;
+}
+
+fn win_fit_view_full(gpu: &var WinGpu, width: i64, height: i64) -> bool {
+    if gpu.view_full != 0 and gpu.view_full_width == width and gpu.view_full_height == height {
+        return gpu.view_full_target != 0 and gpu.view_full_view != 0;
+    }
+    win_views_done(gpu);
+    gpu.view_full = win_texture(gpu.device, width, height, 87, 0, 40, 0);
+    if gpu.view_full != 0 {
+        gpu.view_full_target = win_make2(gpu.device, 9, gpu.view_full, 0);
+        gpu.view_full_view = win_make2(gpu.device, 7, gpu.view_full, 0);
+    }
+    gpu.view_full_width = width;
+    gpu.view_full_height = height;
+    return gpu.view_full_target != 0 and gpu.view_full_view != 0;
+}
+
+pub fn win_take_views(gpu: &var WinGpu, canvas: &var WinCanvas, scene: &Scene, width: i64, height: i64, stage: &WinStage) -> void {
+    win_canvas_drop_views(canvas);
+    if scene.views == 0 or gpu.failed {
+        win_views_done(gpu);
+        return;
+    }
+    if !win_fit_view_full(gpu, width, height) {
+        return;
+    }
+    for 0..scene.views |k| {
+        let seen = view_scene(scene, k, stage.width, stage.height);
+        let full = gpu.view_full_target;
+        win_draw_3d(gpu, &seen, full, width, height, stage);
+        let source = gpu.view_full_view;
+        win_shrink_read(gpu, canvas, source, cast<i64>(scene.view_slot[k]), cast<i64>(scene.view_width[k]), cast<i64>(scene.view_height[k]), stage, true);
+    }
 }

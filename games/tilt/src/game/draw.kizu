@@ -87,6 +87,7 @@ pub fn draw(app: &var App) -> void {
     let popped = app.popped;
     let since_grew = app.clock - app.grew_at;
     let photo_failed = app.photo_failed;
+    let since_spread = app.clock - app.spread_at;
     let t = turn_of(&world);
     draw_scene(&var app.frame.scene, &world, &t);
     let view = engine::view_of(&app.frame.scene, aspect);
@@ -166,6 +167,7 @@ pub fn draw(app: &var App) -> void {
         engine::set_args(o, record, -1, best, 0, 0);
     }
     draw_photos(o, math::min<i64>(world.spread, photo_count()), &photo_failed);
+    draw_close_up(o, &var app.frame.scene, &world, &t, since_spread, aspect);
     if phase == phase_replay() and !recording {
         let badge = engine::rect(o, 220, aspect / 2.0, 60.0, 200.0, 56.0, 0xE04848, 1.0);
         engine::set_round(o, badge, 12.0);
@@ -197,6 +199,51 @@ pub fn draw(app: &var App) -> void {
             button(o, 400, aspect / 2.0, 62.0, 230.0, text_restart(), button_restart(), hover);
         }
     }
+}
+
+fn close_up_time() -> f64 {
+    return 1.6;
+}
+
+fn draw_close_up(o: &var engine::Overlay, scene: &var engine::Scene, world: &World, t: &Turn, since: f64, aspect: f64) -> void {
+    if since < 0.0 or since >= close_up_time() or world.holes <= 0 {
+        return;
+    }
+    let hole = world.holes - 1;
+    let s = world.scale;
+    let p = place(t, spot_x(world, hole), 0.0, spot_z(world, hole));
+    let eye = [3]f64{ p.x + 1.4 * s, p.y + 2.6 * s, p.z - 3.0 * s };
+    let target = [3]f64{ p.x, p.y, p.z };
+    engine::add_view(scene, 0, &eye, &target, 0.75, 384, 240);
+    let grow = 1.0 + 0.25 * math::max<f64>(0.0, 1.0 - since / 0.12);
+    let fade = math::min<f64>(1.0, (close_up_time() - since) / 0.25);
+    let w = 180.0 * grow;
+    let h = 112.5 * grow;
+    let cut = 36.0 * grow;
+    let x = aspect - 250.0;
+    let y = 360.0;
+    let border = 8.0;
+    var edge = engine::new_polygon_points();
+    edge[0] = engine::polygon_point(-w - border + cut, -h - border);
+    edge[1] = engine::polygon_point(w + border, -h - border);
+    edge[2] = engine::polygon_point(w + border, h + border - cut);
+    edge[3] = engine::polygon_point(w + border - cut, h + border);
+    edge[4] = engine::polygon_point(-w - border, h + border);
+    edge[5] = engine::polygon_point(-w - border, -h - border + cut);
+    let edge_all = edge.as_slice();
+    let frame = engine::polygon(o, 600, x, y, ink(), fade, edge_all[0..6]);
+    engine::set_turn(o, frame, -0.06);
+    var corners = [6]engine::ImageVertex {
+        engine::image_vertex(-w + cut, -h, cut / (2.0 * w), 0.0),
+        engine::image_vertex(w, -h, 1.0, 0.0),
+        engine::image_vertex(w, h - cut, 1.0, 1.0 - cut / (2.0 * h)),
+        engine::image_vertex(w - cut, h, 1.0 - cut / (2.0 * w), 1.0),
+        engine::image_vertex(-w, h, 0.0, 1.0),
+        engine::image_vertex(-w, -h + cut, 0.0, cut / (2.0 * h)),
+    };
+    let corners_view = corners.as_slice();
+    let picture = engine::image_polygon(o, 601, x, y, engine::view_image(0), 0xFFFFFF, fade, corners_view);
+    engine::set_turn(o, picture, -0.06);
 }
 
 fn draw_photos(o: &var engine::Overlay, shown: i64, failed: &[4]bool) -> void {
