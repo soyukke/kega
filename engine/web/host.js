@@ -103,6 +103,7 @@ function flatLook() {
     scene: null,
     view: { position: { set: none }, lookAt: none, updateProjectionMatrix: none, fov: 0 },
     async loadMeshes() {},
+    addMesh() {},
     setBoxes: drawn,
     setLights: drawn,
     setMeshes: drawn,
@@ -135,6 +136,8 @@ export async function start(config) {
   let lights = [];
   let meshes = [];
   let meshesLostTold = false;
+  // コードで作った形 (kizu の Look の mesh_data。emit_look が give_mesh_data で渡す)。
+  const madeMeshes = [];
   let burstsLostTold = false;
   let bursts = [];
   let puffs = [];
@@ -279,6 +282,9 @@ export async function start(config) {
     },
     give_url(host, id, pointer, length) {
       urlOpener.register(id, decoder.decode(host.readBytes(pointer, length)));
+    },
+    give_mesh_data(host, id, vertices, vertexCount, indices, indexCount, metallic, roughness, twoSided) {
+      madeMeshes.push({ id, vertices: new Float32Array(host.readBytes(vertices, vertexCount * 32).slice().buffer), indices: new Uint32Array(host.readBytes(indices, indexCount * 4).slice().buffer), metallic: metallic / 1000, roughness: roughness / 1000, twoSided: twoSided === 1 });
     },
     give_mesh(host, id, pointer, length) {
       names.meshes[id] = decoder.decode(host.readBytes(pointer, length));
@@ -561,7 +567,7 @@ export async function start(config) {
   // 舞台の縦横比 (高さ 1000 とした幅)。舞台の大きさが変わるたびに送る (ゲームの CSS が 16:9 に固定していれば、いつも ASPECT)。
   let aspect = ASPECT;
   send(EVENT.aspect, aspect);
-  send(EVENT.feature, (config.share ? FEATURE.share : 0) | FEATURE.image | FEATURE.capture | (config.meshes ? FEATURE.mesh : 0) | (config.models ? FEATURE.model : 0) | (urlOpener.hasAny() ? FEATURE.openUrl : 0) | hostNotes.featureBit() | pcm.featureBit() | rumble.featureBit() | photos.featureBit() | views.featureBit() | pace.featureBit());
+  send(EVENT.feature, (config.share ? FEATURE.share : 0) | FEATURE.image | FEATURE.capture | (config.meshes || (madeMeshes.length > 0 && config.scene !== false) ? FEATURE.mesh : 0) | (config.models ? FEATURE.model : 0) | (urlOpener.hasAny() ? FEATURE.openUrl : 0) | hostNotes.featureBit() | pcm.featureBit() | rumble.featureBit() | photos.featureBit() | views.featureBit() | pace.featureBit());
 
   // 保存: { 場所: 値 } を 1 つの key に入れる。始めに全部 App に返す。場所は 0..8191、値は |値| < 2^31 (どの host も同じ。kizu の save_ok)。
   const save = createSave(localStorage, `${config.name}.save`);
@@ -618,6 +624,7 @@ export async function start(config) {
   // メッシュは始める前に読む (first.meshes があればその分だけ。残りは loadLater)。
   const meshSplit = splitFirst(names.meshes.map((name) => (config.unusedMeshes?.includes(name) ? null : name)), config.meshes ? config.first?.meshes : undefined);
   if (config.meshes) await look.loadMeshes(config.meshes, meshSplit.now);
+  for (const made of madeMeshes) look.addMesh(made);
   // 裏で読む物を読む (1 回だけ)。読めなかった物の「名前: 理由」の列で終わる。録画・still・確かめは、これを待ってから始める。
   let later = null;
   function loadLater() {

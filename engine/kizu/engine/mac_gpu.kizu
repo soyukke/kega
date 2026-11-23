@@ -1229,6 +1229,29 @@ fn model_parts(models: &var Models, id: i64, bytes: []u8, skins: &[96]usize) -> 
     models.loaded = models.loaded + 1;
 }
 
+pub fn plain_part(models: &var Models, id: i64, m: &MeshData) -> void {
+    let k = models.total;
+    models.first[id] = k;
+    models.parts[id] = 1;
+    models.start[k] = 0;
+    models.count[k] = m.indices;
+    models.skin[k] = 0;
+    models.flags[k] = 0;
+    if m.two_sided {
+        models.flags[k] = 2;
+    }
+    for 0..10 |j| {
+        models.value[k * 10 + j] = cast<f32>(0.0);
+    }
+    for 0..4 |j| {
+        models.value[k * 10 + j] = cast<f32>(1.0);
+    }
+    models.value[k * 10 + 7] = cast<f32>(math::clamp<f64>(m.metallic, 0.0, 1.0));
+    models.value[k * 10 + 8] = cast<f32>(math::clamp<f64>(m.roughness, 0.0, 1.0));
+    models.total = models.total + 1;
+    models.loaded = models.loaded + 1;
+}
+
 fn part_center(models: &var Models, k: i64, bytes: []u8, vertices_at: i64) -> void {
     let indices_at = vertices_at + word(bytes, 16) * 32;
     var low = [3]f64{ 1.0e30, 1.0e30, 1.0e30 };
@@ -1374,6 +1397,40 @@ pub fn load_meshes(o: &Objc, gpu: &var Gpu, dir: usize, names: fn(i64) -> []u8, 
     }
     if loader != 0 {
         send0(o, loader, c"release");
+    }
+}
+
+pub fn make_meshes(o: &Objc, gpu: &var Gpu) -> void {
+    let count = math::min<i64>(gpu.look.mesh_data_count, 256);
+    if count <= 0 {
+        return;
+    }
+    let address = heap_zeroed(mem::size_of<MeshData>());
+    if address == 0 {
+        return;
+    }
+    // SAFETY: heap_zeroed handed back zeroed, leaked memory as large as a MeshData, and a MeshData holds only copy data.
+    let p = unsafe ptr_from_int<ptr<MeshData>>(address);
+    // SAFETY: as above; nothing else holds this memory.
+    let m = unsafe &var p.*;
+    let make = gpu.look.mesh_data;
+    for 0..count |id| {
+        if gpu.meshes.verts[id] != 0 or gpu.meshes.total >= 2048 {
+            continue;
+        }
+        mesh_reset(m);
+        make(id, m);
+        if m.lost > 0 {
+            print("mesh_data: 上限を超えた形を作らなかった");
+        }
+        if m.vertices < 3 or m.indices < 3 {
+            continue;
+        }
+        let points = m.v.as_slice();
+        let order = m.index.as_slice();
+        gpu.meshes.verts[id] = send3(o, gpu.device, c"newBufferWithBytes:length:options:", address_of_floats(points), cast<usize>(m.vertices * 32), 0);
+        gpu.meshes.index[id] = send3(o, gpu.device, c"newBufferWithBytes:length:options:", address_of_indices(order), cast<usize>(m.indices * 4), 0);
+        plain_part(&var gpu.meshes, id, m);
     }
 }
 
@@ -1737,6 +1794,11 @@ fn fit_samples(o: &Objc, gpu: &var Gpu) -> void {
     if gpu.shapes == 0 or gpu.clear == 0 or gpu.puff == 0 or gpu.sky == 0 or gpu.mesh == 0 or gpu.glass == 0 {
         gpu.failed = true;
     }
+}
+
+fn address_of_indices(indices: []u32) -> usize {
+    // SAFETY: only the address is taken.
+    return unsafe int_from_ptr<usize>(ptr_of(indices));
 }
 
 fn address_of_floats(floats: []f32) -> usize {

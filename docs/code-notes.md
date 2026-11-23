@@ -74,7 +74,7 @@ Roblox は `engine/roblox/src/Widths.luau`。`engine/tests/text_width.py` が同
 
 ## engine/kizu/engine/font_widths.kizu・mac_measure.kizu
 
-- `read_metrics`: 書体のファイル (ttf・otf・ttc の 1 つ目) の head・hhea・hmtx・cmap (format 12 か 4) と、字詰め (GPOS の kern の lookup か古い kern 表) と合字 (GSUB の liga・rlig の lookup) を探す。`font_advance` は字の送り幅 (書体の単位)、`template_width` は文言の幅 (埋める印を飛ばし、`{icon:}` は絵の縦横比、書体に無い字は見積もり。字の列 (`Widther`) を貯め、切れ目で合字と字詰めを入れて (`flush_run`) 書体の単位で足し、最後に 1 度だけ丸める)。`shaped_width` は埋めた後の 1 行の幅 (大きさ 1000 の時。書体に無い字か改行があれば -1)。
+- `read_metrics`: 書体のファイル (ttf・otf・ttc の 1 つ目) の head・hhea・hmtx・cmap (format 12 か 4) と、字詰め (GPOS の kern の lookup か古い kern 表) と合字 (GSUB の liga・rlig の lookup) を探す。`font_advance` は字の送り幅 (書体の単位)、`template_width` は文言の幅 (埋める印を飛ばし、`{icon:}` は絵の縦横比に倍率を掛けた幅、書体に無い字は見積もり。字の列 (`Widther`) を貯め、切れ目で合字と字詰めを入れて (`flush_run`) 書体の単位で足し、最後に 1 度だけ丸める)。`shaped_width` は埋めた後の 1 行の幅 (大きさ 1000 の時。書体に無い字か改行があれば -1)。
 - `measure_words(&words, &assets, &var events)`: 今の言語の全部の書体と文言の幅のイベントを積む (書体のファイルはその時に読んで放す。`{icon:}` の絵の縦横比は PNG の頭から)。`mac_begin`・`win_begin` が始めと言語・アセットを替えた時に積み、`measure_widths` は App の表へ直に入れる。
 
 ## engine/kizu/engine/frame.kizu
@@ -386,6 +386,26 @@ arm64 (AAPCS64) では、double 2〜4 個の構造体 (NSPoint・NSSize・NSRect
 - `modal`: 画面を暗くしてパネルと見出しを描き、中身を置き始める y を返す (title が -1 なら見出し無し)。`menu_height` でパネルの高さを決める。
 - `confirm_menu`: はい・いいえの 2 つにし、フォーカスはいいえに置く (誤って決定しても消えない側)。
 
+## engine/kizu/engine/mesh.kizu (コードで作る形)
+
+- 部品の形 (回転体・押し出し・先細りの角丸箱・管) を kizu のコードで作り、今の `add_mesh` の経路で描く。ゲームは `Look` の `mesh_data` (`fn(番号, &var MeshData)`) と `mesh_data_count` に登録する。
+- 決めたことと理由:
+  - 焼く段を置かない。host が始めに `mesh_data` を呼び、できた頂点をそのまま GPU の buffer にする (Mac `make_meshes`・Windows `win_make_models`・Web `emit_look` の `emit_mesh_data` → `give_mesh_data` → look.js の `addMesh`)。build のたびに headless を回して `.mesh` と `.glb` を書き出す案は、形を変えてから絵が出るまでに build の段が増え、Web と Mac で別のファイルを同じに保つ検査も要るので選ばなかった。形を作るのは始めの 1 回で、4 つの形で 1 ms に満たない。
+  - 登録の場所は `Look`。shot・play・ウィンドウのどの入口も Look を受け取り、ゲームは `default_look()` から作るので、field を足しても今のゲームは直さなくてよい (`Assets` はゲームが全部の field を書くので、足すと全部のゲームが直しになる)。
+  - `MeshData` は固定長の配列 (頂点 32768 個 × f32 8 個、番号 196608 個、作業用の格子) で約 2.2MB。値で返さず `&var` で受けて足していく (大きな値を返すと wasm の shadow stack を超える。#120 と同じ)。host は `heap_zeroed` で 1 つ取り、番号ごとに `mesh_reset` して使い回す。allocator も `unsafe` も使わないので、ゲームの module にそのまま書ける。
+  - 頂点の並びは `.mesh` と同じ (位置 3・法線 3・uv 2 の f32。uv は 0)。部分は 1 つで、色は白 (`add_mesh` の tint が掛かる)、金属と粗さは `MeshData` の値。Mac・Windows は `plain_part` が glb から読んだ時と同じ `Models` の表に入れ、Web は glb を読んだ時と同じ Group の下の Mesh にして同じ番号の表に入れるので、描く所 (`draw_meshes`・`setMeshes`) は変えていない。
+  - 同じ絵にする方法: 頂点は kizu の同じ関数が作る (`std::math` は native と wasm で bit まで同じ。`engine/tests/mesh_shapes` が頂点と番号の指紋を比べる)。面の式は glb のメッシュと同じ物を通る。`engine/tests/mesh_look` が Mac と Web (Chrome・WebKit) の絵を比べる。
+- 4 つの形はどれも 1 つの作り方 `mesh_loft` を通る: 段 (level) × 点 (point) の格子に位置を置き、隣の段と点を四角でつなぐ。回転体は断面の点が段で軸のまわりが点、押し出しと角丸箱は高さ (と縁の丸み) が段で輪郭が点、管は経路の点が段で断面が点。
+  - 法線は、その頂点を囲む四角の面の法線を面積の重みで足した物 (大きな平らな面の隣の小さな丸みの面が、平らな面の陰影を曲げない)。段と点のそれぞれに「滑らか」か「折り目」かを持ち、折り目では頂点を分けて面ごとの法線にする。滑らかかは折り目の角 (rad) と比べて決める (回転体は断面の折れ角、押し出しと管は輪郭・断面の折れ角と経路の曲がり角)。
+  - 1 点に潰れた段 (回転体の極・幅 0 の上面) は、三角だけを出す。極の法線は、まわり全部の面を足した向き (軸の向き) が面の向きと折り目の半分より近ければそれにする (ドームの頂点は軸の向き、円すいの先は面ごと)。
+  - 縁を丸めた時 (面取りの段が 2 以上) は、いちばん端の段の法線をふたの法線にそろえる (丸みがふたに接するので、ふたとの間に段が出ない)。
+  - ふた (`mesh_cap`) は輪郭を耳切りで三角に分ける (凹んだ輪郭でよい。穴は開けられない)。面積 0 の角は三角を出さずに落とす。
+  - 押し出しの面取りは、角の二等分の向きへ輪郭を内へずらす (留め継ぎ。鋭い角は伸びすぎないように止める)。輪郭の回る向きはどちらでもよい (面積の符号でそろえる)。
+  - 管の断面は、経路の向きに垂直な枠 (右・上) で運ぶ。枠は曲がり角ごとに曲がった分だけ回し (ねじれを足さない)、曲がり角の輪は 2 つの向きの二等分の面で切る (留め継ぎ。太さが変わらない)。始めの上は +y (経路が真上・真下に始まる時は +x)。
+- 向きの約束: 面は外から見て左回り (Web は裏の面を描かない。`two_sided` で両面)。輪郭 (x, y) は押し出しと角丸箱で (x, 高さ, -y) に置く (上から -z を上にして見ると、書いた輪郭のまま)。回転体は断面 (半径, 高さ) を +y の軸のまわりに回し、進む向きの右が外。
+- 上限: 輪郭・断面・経路は 256 点、1 つの部品の格子は 16384 マス、1 つの形は頂点 32768・番号 196608。超える部品は丸ごと足さず (途中までの頂点を残さない)、`lost` を 1 つ数える (host が始めに 1 行出す)。
+- `mesh_fingerprint`: 頂点 (65536 倍して切り捨てた整数) と番号を混ぜた指紋 (検査が native と wasm を比べる)。
+
 ## engine/kizu/engine/notes.kizu
 
 - `Notes`: ロジックから host への知らせ (このフレームに起きたこと)。描画コマンドに無い、host にしかできないこと (host の物理で体を飛ばす、共有の画面を開く…) を頼む。種類と数の意味はゲームが決める。
@@ -523,7 +543,7 @@ grid はドットの格子 (画面の高さのドットの数。0 なら揃え�
   - (字) `set_break_middle(o, i)`: 埋めた後の文を、真ん中にいちばん近い区切り (空白・「、」・「，」) で 2 行にする (dash に 2。`set_wrap` と一緒なら 3 で、分けた後の行をさらに幅で折る)。真ん中は字数で測る (幅の広い字と `{icon:}` は 2、ほかは 1) ので、どの host も書体に依らず同じ所で分ける。空白で分けたら続く空白ごと消し、読点で分けたら読点は 1 行目の終わりに残す。区切りの前か後ろに字が無い (端の) 区切りは使わず、使える区切りが無いか、埋めた文に改行があれば 1 行のまま。差が同じなら前の区切り。埋めた値 (`{0}`・`{name}`) の中 (数の桁の区切りの空白、名前の空白) では分けない。Mac・Windows・headless は `fill_broken_text` (`fill_text_spans` が埋めた値の位置を 16 個まで覚え、`break_middle_text` が改行を入れる)、Web は overlay.js の `brokenText` (同じ規則を UTF-8 のバイトで) で、描く・`layout`・`play` の text は分けた後の文を使う。`measure_text` は分けた後の長い方の行の幅 (上の measure.kizu)。Roblox は分けない (1 行で描き、測る)。`engine/tests/middle_break` が日本語・英語・ドイツ語の文と埋めた値・端・改行で、Mac の kizu と Web の JS の分けた文・`measure_text`・host が送る区切りが同じかを確かめる (`--windows` で Windows の exe も)。
   - (字) `set_wrap(o, i, 幅)`: 幅 (単位) で行を折る (dash に 1。縮めずに行を増やし、y を行の塊のまん中にする。行は 32 まで)。折ってよい所は `wrap.kizu` の `wrap_breaks` (空白の後と全角の字の前後。行頭に来ない字 (、。」ー・小さいかな など) の前と、行末に来ない字 (「（ など) の後では折らない) で、host がその書体で測って詰める (Mac の `wrap_paragraph`・Windows の `win_wrap_paragraph`・Web の `wrapLine` は同じ手順)。Roblox は TextWrapped (Roblox の折り方) に任せる。`\n` の改行もそのまま効く。
   - (字) `set_shadow(o, i, dx, dy, 色)`: 字を dx dy (単位) ずらした影を、その字の濃さで先に塗る (1 つの item のまま。`shadow`・`shadow_x`・`shadow_y`、ずれは単位の 1/10)。Roblox は影の色のラベルを字の 1 つ下 (ZIndex は item ごとに 2 つずつ) に置く。
-  - (字) 文の中の小さな絵: 文言に `{icon:<名前>}` (Assets の images の名前。拡張子は省ける) か `{icon:<番号>}` を書くと、host が字と同じ行に、高さを字の大きさ・幅を絵の縦横比にした絵を、行のまん中の高さで並べ、絵の幅だけ字を送る (幅に入れる縮小・折り返しの測りにも入る。字の濃さで描き、`set_pixelated` か `set_text_cell` の字なら近い画素で拡大)。Mac の `draw_piece`・`draw_icon`、Windows の `win_line_width`・`win_draw_icon`、Web の `pieces`・`iconOf` は同じ規則 (`wrap.kizu` の `icon_end`・`icon_named`)。Roblox は画面に重ねる絵を描かないので、印を消して字だけにする (検査は `engine/tests/inline_icon`。Mac・Web と、`--windows` で Windows の shot が同じ位置に描くかを撮って確かめる)。
+  - (字) 文の中の小さな絵: 文言に `{icon:<名前>}` (Assets の images の名前。拡張子は省ける) か `{icon:<番号>}` を書くと、host が字と同じ行に、高さを字の大きさ・幅を絵の縦横比にした絵を、行のまん中の高さで並べ、絵の幅だけ字を送る (幅に入れる縮小・折り返しの測りにも入る。字の濃さで描き、`set_pixelated` か `set_text_cell` の字なら近い画素で拡大)。`{icon:<名前か番号>:<倍率>}` (例 `{icon:pad_a:1.4}`。小数は 3 桁まで、0 より大きく `max_icon_scale()` = 8 まで) なら高さと幅に倍率を掛ける。行の高さと字の位置は変えず、絵は行のまん中を中心に上下へはみ出す (`measure_text`・幅に入れる縮小・折り返しは掛けた幅で数える)。最後の `:` の後が数でなければ全体を名前として読む。Mac の `draw_piece`・`draw_icon`、Windows の `win_line_width`・`win_draw_icon`、Web の `pieces`・`iconOf`・`iconParts` は同じ規則 (`wrap.kizu` の `icon_end`・`icon_named`・`icon_scale`。測った幅は `(縦横比 × 倍率 + 500) / 1000` の整数で、Web の `templateWidth` と同じ)。Roblox は画面に重ねる絵を描かないので、印を消して字だけにする (検査は `engine/tests/inline_icon`。Mac・Web と、`--windows` で Windows の shot が同じ位置に描くかを撮って確かめる)。
   - (字) `set_text_cell(o, 画素)`: ドット絵の書体の格子 (例: 12px の書体なら 12)。その overlay の字の大きさを画面の画素でその倍数に丸め (幅に入れるために縮める時は切り下げ)、字の位置を画素にそろえる (`text_cell_size`。Web の `cellSize`・Roblox の `cellSize` も同じ)。毎フレーム `clear_frame` で 0 に戻るので、ゲームは描く時に毎回出す。字の線の太さが 1 ドットのままそろう (単位の整数のままでは 12 の倍数に当たる大きさがほとんど無く、にじんだ)。
   - `set_part(o, i, x, y, w, h)`: 1 枚のシート (atlas) の一部 (左上 x y・幅 w・高さ h の画素) だけを描く (a b c と name に入れる。c が 0 なら全体)。数百の小さな絵は 1 枚のシートにまとめ、番号の上限 (`max_images()`) はシートの数で数える。Web は `drawImage` の元の四角、Mac は `CGImageCreateWithImageInRect`、Windows は `GdipDrawImageRectRect` の元の四角。
   - `set_pixelated(o, i)`: 近い画素で拡大する (ドット絵の粒を保つ。dash に -1)。Web は `imageSmoothingEnabled = false`、Mac は補間なし、Windows は NearestNeighbor (画素の位置は Half のまま)。
