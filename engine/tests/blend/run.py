@@ -74,6 +74,10 @@ def main():
             command = ["kugi", "exec", "--", "node", str(HERE / "browser.cjs"), str(dist)]
         else:
             command = ["node", str(HERE / "browser.cjs"), str(dist)]
+        probe = command[:command.index(str(HERE / "browser.cjs"))] + ["-e", "require(process.env.PLAYWRIGHT_CORE || 'playwright-core')"]
+        if subprocess.run(probe, cwd=ROOT, capture_output=True).returncode != 0:
+            print("blend: playwright-core が無い (kugi が無い) ので Web は飛ばした")
+            return
         subprocess.run(command, timeout=180, check=True, cwd=ROOT)
 
 
