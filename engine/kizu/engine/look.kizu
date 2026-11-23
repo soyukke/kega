@@ -46,6 +46,7 @@ pub struct Look {
     pub glow_threshold: f64,
     pub glow_scale: f64,
     pub msaa: i64,
+    pub sky_source: i64,
 }
 
 pub fn glow_bright() -> i64 {
@@ -62,6 +63,34 @@ pub fn glow_screen() -> i64 {
 
 pub fn glow_additive() -> i64 {
     return 3;
+}
+
+pub fn sky_source_fixed() -> i64 {
+    return 0;
+}
+
+pub fn sky_source_colors() -> i64 {
+    return 1;
+}
+
+fn sky_side_weight(curve: f64) -> f64 {
+    let steps = 256;
+    let half_pi = 1.5707963267948966;
+    var sum = 0.0;
+    for 0..steps |k| {
+        let angle = (cast<f64>(k) + 0.5) * half_pi / cast<f64>(steps);
+        let lean = math::sin<f64>(angle);
+        sum = sum + math::pow<f64>(math::cos<f64>(angle), curve) * lean * lean;
+    }
+    return sum * half_pi / cast<f64>(steps) * 2.0 / 3.141592653589793;
+}
+
+pub fn sky_fill_weights(look: &Look) -> [4]f64 {
+    if look.sky_source != sky_source_colors() {
+        return [4]f64{ 0.0, 0.0, 0.0, 0.0 };
+    }
+    let curve = math::max<f64>(look.sky_curve, 0.0);
+    return [4]f64{ 2.0 / (curve + 2.0), sky_side_weight(curve), sky_side_weight(0.4), 2.0 / 2.4 };
 }
 
 pub fn msaa_asked(look: &Look) -> i64 {
@@ -131,6 +160,7 @@ pub fn default_look() -> Look {
         glow_threshold: 1.0,
         glow_scale: 2.0,
         msaa: 4,
+        sky_source: 0,
     };
 }
 
@@ -185,6 +215,7 @@ pub fn same_look(look: &Look) -> Look {
         glow_threshold: look.glow_threshold,
         glow_scale: look.glow_scale,
         msaa: look.msaa,
+        sky_source: look.sky_source,
     };
 }
 
