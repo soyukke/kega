@@ -20,6 +20,7 @@ fn tuned_look() -> engine::Look {
     look.glow_threshold = 1.125;
     look.glow_scale = 1.5;
     look.msaa = 2;
+    look.sky_source = engine::sky_source_colors();
     return look;
 }
 
@@ -65,6 +66,13 @@ fn check_rules() -> bool {
     let day = engine::default_look();
     ok = ok and day.fog_density == 0.0 and day.fog_sky == 0.0 and day.sky_ambient == 1.0 and day.sky_ambient_color == 0xFFFFFF;
     ok = ok and day.sky_reflect == 1.0 and day.glow_mode == engine::glow_bright() and day.msaa == 4 and engine::msaa_asked(&day) == 4;
+    let fixed = engine::sky_fill_weights(&day);
+    ok = ok and day.sky_source == engine::sky_source_fixed() and fixed[0] == 0.0 and fixed[1] == 0.0 and fixed[2] == 0.0 and fixed[3] == 0.0;
+    var flat = engine::default_look();
+    flat.sky_source = engine::sky_source_colors();
+    flat.sky_curve = 0.0;
+    let even = engine::sky_fill_weights(&flat);
+    ok = ok and even[0] == 1.0 and even[1] > 0.4999 and even[1] < 0.5001 and even[2] > 0.33 and even[2] < 0.335 and even[3] == 2.0 / 2.4;
     var asked = engine::default_look();
     let wants = [10]i64{ -3, 0, 1, 2, 3, 4, 5, 7, 8, 16 };
     let gets = [10]i64{ 1, 1, 1, 2, 2, 4, 4, 4, 8, 8 };
@@ -78,7 +86,7 @@ fn check_rules() -> bool {
     ok = ok and copy.fog_density == tuned.fog_density and copy.fog_sky == tuned.fog_sky and copy.sky_ambient == tuned.sky_ambient;
     ok = ok and copy.sky_ambient_color == tuned.sky_ambient_color and copy.sky_reflect == tuned.sky_reflect and copy.glow_mode == tuned.glow_mode;
     ok = ok and copy.glow_intensity == tuned.glow_intensity and copy.glow_bloom == tuned.glow_bloom;
-    return ok and copy.glow_threshold == tuned.glow_threshold and copy.glow_scale == tuned.glow_scale and copy.msaa == tuned.msaa;
+    return ok and copy.glow_threshold == tuned.glow_threshold and copy.glow_scale == tuned.glow_scale and copy.msaa == tuned.msaa and copy.sky_source == tuned.sky_source;
 }
 
 fn print_milli(value: f64) -> void {
@@ -98,6 +106,10 @@ fn print_look() -> void {
     print_milli(look.glow_threshold);
     print_milli(look.glow_scale);
     print_milli(cast<f64>(look.msaa));
+    let fill = engine::sky_fill_weights(&look);
+    for 0..4 |k| {
+        print_milli(fill[k]);
+    }
 }
 
 fn print_script() -> void {
