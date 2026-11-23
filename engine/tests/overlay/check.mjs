@@ -68,6 +68,26 @@ export function checkPixels(pixel) {
   expectColor(760, 815, 0xee, 0x44, 0x22, 255, "rotated clipped polygon lower half");
   expect(pixel(760, 745)[3] === 0, "rotated clipped polygon upper half clipped");
   expect(pixel(810, 790)[3] === 0, "rotated clipped polygon unrotated wing empty");
+
+  function inked(x0, x1, y0, y1) {
+    let left = Infinity, right = -Infinity, top = Infinity, bottom = -Infinity;
+    for (let y = y0; y < y1; y++) {
+      for (let x = x0; x < x1; x++) {
+        if (pixel(x, y)[3] > 128) {
+          left = Math.min(left, x); right = Math.max(right, x + 1);
+          top = Math.min(top, y); bottom = Math.max(bottom, y + 1);
+        }
+      }
+    }
+    return { left, right, top, bottom, w: right - left, h: bottom - top, x: (left + right) / 2, y: (top + bottom) / 2 };
+  }
+  const plain = inked(940, 1060, 840, 960);
+  const scaled = inked(1080, 1280, 840, 960);
+  expect(plain.w > 20 && plain.h > 20, `text scale reference ${JSON.stringify(plain)}`);
+  expect(Math.abs(scaled.w - plain.w * 1.5) <= 3 && Math.abs(scaled.h - plain.h * 0.5) <= 3, `text scale size ${JSON.stringify([plain, scaled])}`);
+  expect(Math.abs((scaled.x - 1180) - (plain.x - 1000) * 1.5) <= 2 && Math.abs((scaled.y - 900) - (plain.y - 900) * 0.5) <= 2, `text scale anchor ${JSON.stringify([plain, scaled])}`);
+  const hidden = inked(1060, 1140, 930, 995);
+  expect(hidden.w === -Infinity, "text scale 0 must draw nothing");
 }
 if (typeof process !== "undefined" && process.argv[2]) {
   const { readFileSync } = await import("node:fs");
@@ -77,5 +97,5 @@ if (typeof process !== "undefined" && process.argv[2]) {
     const channel = (n) => a ? Math.min(255, Math.round(data[at+n] * 255 / a)) : 0;
     return [channel(2), channel(1), channel(0), a];
   });
-  console.log("4000 rectangles, clipped text and images, 12 textured polygons, 7 solid/stroked polygons passed");
+  console.log("4000 rectangles, clipped text and images, 12 textured polygons, 7 solid/stroked polygons, scaled text passed");
 }
