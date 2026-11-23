@@ -1,0 +1,198 @@
+import probe::engine;
+import std;
+import std::math;
+import std::mem;
+
+fn words(id: i64) -> []u8 {
+    if id == 0 {
+        return "敵を倒すと、次の部屋への扉が開く";
+    } else if id == 1 {
+        return "The quick brown fox jumps over the lazy dog";
+    } else if id == 2 {
+        return "Drücke die Leertaste, um das Spiel jetzt zu starten";
+    } else if id == 3 {
+        return "スコア {0:,} 点を超えると、ボーナス {1} 個";
+    } else if id == 4 {
+        return "Sammle {0} Münzen, um die {name} zu öffnen";
+    } else if id == 5 {
+        return "Collect {0} coins to open the {name}";
+    } else if id == 6 {
+        return "Golden Gate Door Of The North";
+    } else if id == 7 {
+        return "{0}、{1}";
+    } else if id == 8 {
+        return "、先頭だけ";
+    } else if id == 9 {
+        return "末尾だけ、";
+    } else if id == 10 {
+        return "nospacehere";
+    } else if id == 11 {
+        return "ein Satz mit vier Wörtern";
+    } else if id == 12 {
+        return "Größe {0} Meter，weiter {icon:star} gehen";
+    } else if id == 13 {
+        return "{0} {1}";
+    } else if id == 14 {
+        return " 前と後ろに空白 ";
+    } else if id == 15 {
+        return "あいう、えお かきくけこさしすせそ";
+    }
+    return "";
+}
+
+fn word_count() -> i64 {
+    return 16;
+}
+
+fn add(o: &var engine::Overlay, key: i64, word: i64) -> i64 {
+    let i = engine::text(o, key, 640.0, 40.0 + cast<f64>(key) * 40.0, 1000.0, word, 0xffffff, 1.0);
+    engine::set_break_middle(o, i);
+    return i;
+}
+
+fn scene(o: &var engine::Overlay) -> void {
+    add(o, 0, 0);
+    add(o, 1, 1);
+    add(o, 2, 2);
+    let score = add(o, 3, 3);
+    engine::arg_number(o, score, 1234567);
+    engine::arg_number(o, score, 3);
+    let coins = add(o, 4, 4);
+    engine::arg_number(o, coins, 12);
+    engine::set_args(o, coins, 6, 0, 0, 0);
+    let english = add(o, 5, 5);
+    engine::arg_number(o, english, 99999);
+    engine::set_args(o, english, 6, 0, 0, 0);
+    add(o, 6, 6);
+    let edge = add(o, 7, 7);
+    engine::arg_text(o, edge, 6);
+    engine::arg_text(o, edge, 1);
+    add(o, 8, 8);
+    add(o, 9, 9);
+    add(o, 10, 10);
+    add(o, 11, 11);
+    let icon = add(o, 12, 12);
+    engine::arg_number(o, icon, -42);
+    let two = add(o, 13, 13);
+    engine::arg_text(o, two, 6);
+    engine::arg_text(o, two, 0);
+    add(o, 14, 14);
+    add(o, 15, 15);
+    let raw = engine::raw_text(o, 16, 640.0, 700.0, 1000.0, "ゲームを始める、準備はいいか、それとも", 0xffffff, 1.0);
+    engine::set_break_middle(o, raw);
+    let wrapped = add(o, 17, 1);
+    engine::set_wrap(o, wrapped, 4000.0);
+    engine::text(o, 18, 640.0, 760.0, 1000.0, 1, 0xffffff, 1.0);
+    let missing = add(o, 19, 5);
+    engine::arg_number(o, missing, 7);
+    let lines = [17]u8{ 116, 119, 111, 10, 108, 105, 110, 101, 115, 32, 104, 101, 114, 101, 32, 97, 98 };
+    let view = lines.as_bytes();
+    let broken = engine::raw_text(o, 20, 640.0, 800.0, 1000.0, view, 0xffffff, 1.0);
+    engine::set_break_middle(o, broken);
+}
+
+export "browser" fn draw() -> i32 {
+    var frame = engine::new_frame();
+    scene(&var frame.overlay);
+    engine::emit_frame(&var frame);
+    return 1;
+}
+
+export "browser" fn tables() -> i32 {
+    for 0..word_count() |id| {
+        engine::emit_text("", words(id), words(id));
+    }
+    return 1;
+}
+
+fn shown(bytes: []u8) -> !void {
+    let allocator = mem::page_allocator();
+    var line = std::string::new(allocator);
+    defer line.deinit(allocator);
+    for 0..mem::len(bytes) |k| {
+        if bytes[k] == 10 {
+            try line.append_bytes(allocator, "|");
+        } else {
+            try line.append_bytes(allocator, bytes[k..k + 1]);
+        }
+    }
+    let text = line.as_bytes();
+    print(text);
+    return;
+}
+
+fn numbers(head: []u8, a: i64, b: i64, c: i64, d: i64) -> !void {
+    let allocator = mem::page_allocator();
+    var line = std::string::new(allocator);
+    defer line.deinit(allocator);
+    try line.append_bytes(allocator, head);
+    let values = [4]i64{ a, b, c, d };
+    for 0..4 |k| {
+        try line.append_bytes(allocator, " ");
+        try std::fmt::append_i64(allocator, &var line, values[k]);
+    }
+    let text = line.as_bytes();
+    print(text);
+    return;
+}
+
+fn widest_line(bytes: []u8) -> i64 {
+    let metrics = engine::no_metrics();
+    let icons = engine::no_icon_ratios();
+    let n = mem::len(bytes);
+    var widest = 0;
+    var start = 0;
+    for 0..n + 1 |k| {
+        if k == n or bytes[k] == 10 {
+            var line = [2048]u8{};
+            for start..k |j| {
+                line[j - start] = bytes[j];
+            }
+            let view = line.as_bytes();
+            widest = math::max<i64>(widest, engine::template_width(&metrics, &icons, view, k - start));
+            start = k + 1;
+        }
+    }
+    return widest;
+}
+
+fn report() -> !bool {
+    var frame = engine::new_frame();
+    scene(&var frame.overlay);
+    let texts = engine::fixed_words(words);
+    var events = engine::new_events();
+    let metrics = engine::no_metrics();
+    engine::measure_words_metrics(&texts, &metrics, &var events);
+    var widths = engine::new_text_widths();
+    for 0..events.count |k| {
+        engine::measure_event(&var widths, events.kind[k], events.a[k], events.b[k], events.c[k]);
+        if events.kind[k] == engine::event_text_break() or (events.kind[k] == engine::event_text_width() and events.b[k] >= 0) {
+            try numbers("event", events.kind[k], events.a[k], events.b[k], events.c[k]);
+        }
+    }
+    var ok = true;
+    let o = &frame.overlay;
+    for 0..o.count |i| {
+        var buffer = [2048]u8{};
+        let length = engine::fill_broken_text(o, i, &texts, &var buffer);
+        let all = buffer.as_bytes();
+        try shown(all[0..length]);
+        let measured = cast<i64>(math::round<f64>(engine::measure_text(&widths, o, i)));
+        let drawn = widest_line(all[0..length]);
+        try numbers("width", measured, drawn, 0, 0);
+        if measured != drawn {
+            ok = false;
+        }
+    }
+    return ok;
+}
+
+pub fn main() -> !std::process::ExitStatus {
+    comptime if std::target::is_native() {
+        if !(try report()) {
+            print("middle_break: measure_text と描いた行の幅が違う");
+            return std::process::ExitStatus::Failure;
+        }
+    }
+    return std::process::ExitStatus::Success;
+}
