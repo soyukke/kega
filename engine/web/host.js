@@ -967,6 +967,8 @@ export async function start(config) {
   // ?timer を付けると requestAnimationFrame の代わりにタイマーで回す (裏のタブでも進む。確認用)。
   const nextFrame = params.has("timer") ? (callback) => setTimeout(() => callback(performance.now()), 16) : requestAnimationFrame;
   let last = performance.now();
+  let firstDrawn;
+  const drawn = new Promise((done) => (firstDrawn = done));
   // 今の日時 (UNIX 秒と UTC からのずれの分) を、秒が変わるたびに送る。録画・still・確かめでは送らない (結果を変えない)。
   let nowTold = -1;
   function tellNow() {
@@ -995,6 +997,7 @@ export async function start(config) {
       hear(heard);
       rumble.frame(heard);
       keepHash(now);
+      firstDrawn();
     } catch (error) {
       console.error("frame", error);
       watch.error("frame", error);
@@ -1123,5 +1126,7 @@ export async function start(config) {
     nextFrame(frame);
     // 入力の handler を付け終えた印。touch の検査 (tools/touch_run.py・touch_webkit.cjs) はこれを待ってから触る。
     window.kegaStarted = true;
+    // 始めに読む物 (後ろで読む音も) を読み終え、最初のコマを描いた印。tools/verify.py の first_load はここまでに読んだ量を数える。
+    Promise.all([audioReady, drawn]).then(() => (window.kegaLoaded = true));
   }
 }
