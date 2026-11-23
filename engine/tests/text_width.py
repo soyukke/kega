@@ -31,7 +31,11 @@ TEMPLATES = [
     "LTTT office ffi fi ff",
     "A{0}V A{icon:star}V A\nV",
     "あいA あV",
+    "{0}/{1:02}/{2:02} {3:02}:{4:02}",
+    "{0}{1}{2}{3}{4}{0:,}{name}{1:05}{2:e2}{3}",
 ]
+
+DRAWN = ["{0}/{1:02}/{2:02} {3:02}:{4:02}", "{4}-{3:,}-{2:05}-{1}-{0}-{1:03}-{name}", "{0}-{1:02}-{2:02} {3:02}.{4:02} {name}", "Now"]
 
 CHARS = [32] + list(range(44, 47)) + list(range(48, 58)) + list(range(65, 91)) + list(range(97, 123)) + [123, 125, 0x3042, 0x3044, 0x20BB7]
 
@@ -367,6 +371,30 @@ def normalized(lines, drop_empty_text=False):
     return sorted(out, key=lambda line: (line.split()[0], int(line.split()[1])))
 
 
+def check_drawn(exe, work, paths):
+    drawn = work / "drawn.bin"
+    drawn.write_bytes(b"\0".join(t.encode() for t in DRAWN))
+    for name in ("format12", "layout"):
+        native = [l.split() for l in run([str(exe), "drawn", str(paths[name]), str(drawn)]).split("\n") if l.strip()]
+        web = {l.split()[1]: int(l.split()[2]) for l in run(["node", str(HERE / "text_width.mjs"), "drawn", str(paths[name]), str(drawn)]).split("\n") if l.strip()}
+        measured = {}
+        shaped = 0
+        for head, id, first, second in native:
+            if head == "lost" and id != "0":
+                raise SystemExit(f"text-width: {name}: 埋める印を {id} 個落とした")
+            if head == "drawn":
+                measured[id] = int(first)
+                if int(first) != int(second) or int(first) != web[id]:
+                    raise SystemExit(f"text-width: {name}: 文言 {DRAWN[int(id)]!r} を測った幅 {first} と埋めた文の幅 (Mac・Windows {second}、Web {web[id]}) が違う")
+            if head == "shaped" and int(first) >= 0:
+                shaped += 1
+                if int(first) != measured[id]:
+                    raise SystemExit(f"text-width: {name}: 文言 {DRAWN[int(id)]!r} を測った幅 {measured[id]} と Windows が描く幅 {first} が違う")
+        if shaped == 0:
+            raise SystemExit(f"text-width: {name}: shaped_width で比べた文言が無い")
+    print("text-width drawn: 埋める印 5 個以上の文言で測った幅 = 描く幅 (Mac・Windows・Web)")
+
+
 def main():
     kizu = find_kizu()
     with tempfile.TemporaryDirectory(prefix="kega-text-width-") as tmp:
@@ -412,9 +440,10 @@ def main():
                 want = reference(TEMPLATES[id], units, name == "format4")
                 if got[str(id)] != want:
                     raise SystemExit(f"text-width: {name} の文言 {id} の幅が {got[str(id)]} (書体から数えると {want})")
+        check_drawn(exe, work, paths)
         for name, units in (("layout", 1000), ("kern-table", 2048)):
             got = {l.split()[1]: int(l.split()[2]) for l in run([str(exe), "font", str(paths[name]), str(templates)]).split("\n") if l.startswith("text ")}
-            for id in range(len(TEMPLATES) - 4, len(TEMPLATES)):
+            for id in range(len(TEMPLATES) - 6, len(TEMPLATES) - 2):
                 want = kerned_reference(TEMPLATES[id], units, name == "kern-table")
                 if got[str(id)] != want:
                     raise SystemExit(f"text-width: {name} の文言 {id} の幅が {got[str(id)]} (合字と組の詰めを数えると {want})")
