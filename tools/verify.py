@@ -376,8 +376,8 @@ def first_load(game, limit):
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
         with tempfile.TemporaryDirectory() as profile:
-            subprocess.run([CHROME, "--headless=new", "--window-size=1280,720", "--no-first-run", f"--user-data-dir={profile}",
-                            "--virtual-time-budget=15000", "--dump-dom", f"http://127.0.0.1:{server.server_address[1]}/?timer"],
+            subprocess.run([CHROME, "--headless=new", "--mute-audio", "--window-size=1280,720", "--no-first-run", f"--user-data-dir={profile}",
+                            "--virtual-time-budget=15000", "--dump-dom", f"http://127.0.0.1:{server.server_address[1]}/?timer&mute=1"],
                            capture_output=True, text=True, timeout=180)
     finally:
         server.shutdown()
