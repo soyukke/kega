@@ -55,3 +55,4 @@ kega で「AI が変更 → 検査 → 見つけたミスをルールにする�
 - [x] K49 overlay の字を縦と横で別々に伸び縮みさせる `set_text_scale` を Mac・Windows・Web と headless の shot に足す (#114。Roblox は無し)
 - [x] K50 にじみ (`glow_mode` 1..3) を Godot 4 と同じ作り方にする `Look` の `glow_style` (`glow_style_godot()`) を Mac・Windows・Web に足す (#121。Roblox は無し。既定は今の絵)
 - [x] K51 形 (`add_shape`) の粗さ・鏡面反射・フレネルを足した後から指定する `set_shape_roughness`・`set_shape_specular`・`set_shape_fresnel` を Mac・Windows・Web に足す (#129。Roblox は無し。指定しなければ今の絵)
+- [x] K52 同じ 3D の場を 2 つ目のカメラで描き、overlay の枠 (傾き・角切り) に同じフレームで出す `add_view` (`view_image`・`feature_view`) を Mac・Windows・Web と headless の shot に足す (#127。Roblox は描かない)

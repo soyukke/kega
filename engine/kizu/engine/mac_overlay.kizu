@@ -156,6 +156,10 @@ pub struct Canvas {
     photos: [8]usize,
     photo_w: [8]i32,
     photo_h: [8]i32,
+    views: [4]usize,
+    view_textures: [4]usize,
+    view_w: [4]i32,
+    view_h: [4]i32,
     stand_in: usize,
     alphas: usize,
     data: usize,
@@ -170,7 +174,7 @@ pub fn new_canvas(o: &Objc) -> Canvas {
     let yes = send0(o, send_bool(o, class(c"NSNumber"), c"numberWithBool:", true), c"retain");
     let key_ns_font = send0(o, cstring(o, c"NSFont"), c"retain");
     let key_ct_fg = send0(o, cstring(o, c"CTForegroundColorFromContext"), c"retain");
-    return Canvas { texture: 0, buffer: 0, context: 0, space: space, width: 0, height: 0, font_name: font_name, base_font: font_name, tool_font: font_name, more_fonts: [4]usize{}, from_context: yes, key_ns_font: key_ns_font, key_ct_fg: key_ct_fg, images: [512]usize{}, image_w: [512]i32{}, image_h: [512]i32{}, image_names: no_icon_name, image_total: 0, image_epoch: 1, language: first_language(), photos: [8]usize{}, photo_w: [8]i32{}, photo_h: [8]i32{}, stand_in: 0, alphas: 0, data: 0, gpu_cache: 0, gpu_target: false, painted: new_painted() };
+    return Canvas { texture: 0, buffer: 0, context: 0, space: space, width: 0, height: 0, font_name: font_name, base_font: font_name, tool_font: font_name, more_fonts: [4]usize{}, from_context: yes, key_ns_font: key_ns_font, key_ct_fg: key_ct_fg, images: [512]usize{}, image_w: [512]i32{}, image_h: [512]i32{}, image_names: no_icon_name, image_total: 0, image_epoch: 1, language: first_language(), photos: [8]usize{}, photo_w: [8]i32{}, photo_h: [8]i32{}, views: [4]usize{}, view_textures: [4]usize{}, view_w: [4]i32{}, view_h: [4]i32{}, stand_in: 0, alphas: 0, data: 0, gpu_cache: 0, gpu_target: false, painted: new_painted() };
 }
 
 fn first_language() -> i64 {
@@ -680,6 +684,10 @@ fn draw_ring(g: usize, it: &Overlay, i: i64, s: f64) -> void {
 }
 
 fn picture_of(canvas: &Canvas, id: i64) -> usize {
+    let seen = view_slot_of(id);
+    if seen >= 0 {
+        return canvas.views[seen];
+    }
     let slot = photo_slot_of(id);
     if slot >= 0 {
         if canvas.photos[slot] != 0 {
@@ -693,14 +701,14 @@ fn picture_of(canvas: &Canvas, id: i64) -> usize {
     return canvas.images[id];
 }
 
-pub fn canvas_put_photo(o: &Objc, canvas: &var Canvas, slot: i64, texture: usize, width: i64, height: i64) -> bool {
-    if slot < 0 or slot >= max_photos() or texture == 0 {
-        return false;
+fn texture_picture(o: &Objc, canvas: &Canvas, texture: usize, width: i64, height: i64) -> usize {
+    if texture == 0 {
+        return 0;
     }
     // SAFETY: the context allocates and owns its pixels (data is null).
     let context = unsafe CGBitmapContextCreate(0, cast<usize>(width), cast<usize>(height), 8, cast<usize>(width * 4), canvas.space, 8198);
     if context == 0 {
-        return false;
+        return 0;
     }
     // SAFETY: context is valid.
     let data = unsafe CGBitmapContextGetData(context);
@@ -713,6 +721,14 @@ pub fn canvas_put_photo(o: &Objc, canvas: &var Canvas, slot: i64, texture: usize
     let image = unsafe CGBitmapContextCreateImage(context);
     // SAFETY: context came from CGBitmapContextCreate.
     unsafe CGContextRelease(context);
+    return image;
+}
+
+pub fn canvas_put_photo(o: &Objc, canvas: &var Canvas, slot: i64, texture: usize, width: i64, height: i64) -> bool {
+    if slot < 0 or slot >= max_photos() {
+        return false;
+    }
+    let image = texture_picture(o, canvas, texture, width, height);
     if image == 0 {
         return false;
     }
@@ -726,6 +742,34 @@ pub fn canvas_put_photo(o: &Objc, canvas: &var Canvas, slot: i64, texture: usize
     canvas.photo_w[slot] = cast<i32>(width);
     canvas.photo_h[slot] = cast<i32>(height);
     return true;
+}
+
+pub fn canvas_drop_views(o: &Objc, canvas: &var Canvas) -> void {
+    for 0..max_views() |slot| {
+        if canvas.views[slot] != 0 {
+            // SAFETY: the view came from CGBitmapContextCreateImage.
+            unsafe CGImageRelease(canvas.views[slot]);
+            canvas.views[slot] = 0;
+        }
+        if canvas.view_textures[slot] != 0 {
+            send0(o, canvas.view_textures[slot], c"release");
+            canvas.view_textures[slot] = 0;
+            painted_forget(&var canvas.painted);
+        }
+    }
+}
+
+pub fn canvas_put_view(o: &Objc, canvas: &var Canvas, slot: i64, texture: usize, width: i64, height: i64, picture: bool) -> void {
+    if slot < 0 or slot >= max_views() or texture == 0 {
+        return;
+    }
+    if picture {
+        canvas.views[slot] = texture_picture(o, canvas, texture, width, height);
+    }
+    canvas.view_textures[slot] = send0(o, texture, c"retain");
+    canvas.view_w[slot] = cast<i32>(width);
+    canvas.view_h[slot] = cast<i32>(height);
+    painted_forget(&var canvas.painted);
 }
 
 pub fn canvas_photo_stand_in(canvas: &var Canvas) -> void {
