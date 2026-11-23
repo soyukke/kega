@@ -34,6 +34,27 @@ SECONDS = 10
 
 PROBE = """<script>
 (() => {
+  window.__kegaMute = true;
+  if (typeof AudioNode === "function" && AudioNode.prototype && AudioNode.prototype.connect) {
+    const origConnect = AudioNode.prototype.connect;
+    AudioNode.prototype.connect = function(dest, ...rest) {
+      if (dest && dest.context && dest === dest.context.destination) {
+        const sink = dest.context.createGain();
+        sink.gain.value = 0;
+        origConnect.call(sink, dest);
+        return origConnect.call(this, sink, ...rest);
+      }
+      return origConnect.call(this, dest, ...rest);
+    };
+  }
+  if (typeof HTMLMediaElement === "function" && HTMLMediaElement.prototype) {
+    const origPlay = HTMLMediaElement.prototype.play;
+    HTMLMediaElement.prototype.play = function(...args) {
+      this.muted = true;
+      this.volume = 0;
+      return origPlay.apply(this, args);
+    };
+  }
   const seen = { errors: [], frames: 0, half: 0 };
   const note = (kind, value) => seen.errors.push(kind + ": " + String(value && value.stack || value).slice(0, 300));
   addEventListener("error", (e) => note("error", e.error || e.message));
@@ -154,7 +175,7 @@ def chrome(url, results):
         print("touch: Chrome が無いので飛ばす (CHROME=<Chrome の場所>)")
         return True
     with tempfile.TemporaryDirectory() as profile:
-        browser = subprocess.Popen([CHROME, "--headless=new", "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--window-size=1280,720", "--no-first-run",
+        browser = subprocess.Popen([CHROME, "--headless=new", "--mute-audio", "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--window-size=1280,720", "--no-first-run",
                                     f"--user-data-dir={profile}", url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
             return judge("Chrome", results)
@@ -256,7 +277,7 @@ def main():
         return True
     results = queue.Queue()
     server = serve(web, results)
-    url = f"http://127.0.0.1:{server.server_address[1]}/"
+    url = f"http://127.0.0.1:{server.server_address[1]}/?mute=1"
     try:
         first = chrome(url, results)
         second = webkit(url, results)
