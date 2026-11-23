@@ -363,15 +363,36 @@ const SPECULAR_FRAGMENT = THREE.ShaderChunk.lights_physical_fragment
   .replace("* specularIntensityFactor, diffuseColor.rgb, metalnessFactor );", "* specularIntensityFactor * kegaSpecular, diffuseColor.rgb, metalnessFactor );")
   .replace("material.specularColor = mix( vec3( 0.04 ), diffuseColor.rgb, metalnessFactor );", "material.specularColor = mix( vec3( 0.04 ) * kegaSpecular, diffuseColor.rgb, metalnessFactor );");
 function withSpecular(material, specular) {
+  const factors = material.userData.kegaFactors === true;
   material.onBeforeCompile = (shader) => {
+    if (factors) factorShader(shader);
     shader.uniforms.kegaSpecular = specular.f0;
     shader.uniforms.kegaFresnel = specular.f90;
     shader.fragmentShader = shader.fragmentShader
       .replace("#include <common>", "#include <common>\nuniform float kegaSpecular;\nuniform float kegaFresnel;")
       .replace("#include <lights_physical_fragment>", SPECULAR_FRAGMENT);
   };
-  material.customProgramCacheKey = () => "kega-specular";
+  material.customProgramCacheKey = () => (factors ? "kega-specular-factors" : "kega-specular");
   material.needsUpdate = true;
+}
+
+// コードで作った形の頂点の係数 (kizu の MeshData の頂点の 7・8 番目の数): 1 を足した値を、色 (地の色と光る色) と粗さに掛ける。
+// 0 でない係数を持つ形だけ shader を差し替える (clone は onBeforeCompile を写さないので、写しには userData の印から付け直す)。
+function factorShader(shader) {
+  shader.vertexShader = shader.vertexShader
+    .replace("#include <common>", "#include <common>\nattribute vec2 kegaFactor;\nvarying vec2 vKegaFactor;")
+    .replace("#include <begin_vertex>", "#include <begin_vertex>\nvKegaFactor = kegaFactor;");
+  shader.fragmentShader = shader.fragmentShader
+    .replace("#include <common>", "#include <common>\nvarying vec2 vKegaFactor;")
+    .replace("#include <color_fragment>", "#include <color_fragment>\ndiffuseColor.rgb *= max( 1.0 + vKegaFactor.x, 0.0 );")
+    .replace("#include <roughnessmap_fragment>", "#include <roughnessmap_fragment>\nroughnessFactor = clamp( roughnessFactor * max( 1.0 + vKegaFactor.y, 0.0 ), 0.0, 1.0 );")
+    .replace("#include <emissivemap_fragment>", "#include <emissivemap_fragment>\ntotalEmissiveRadiance *= max( 1.0 + vKegaFactor.x, 0.0 );");
+}
+function withFactors(material) {
+  material.userData.kegaFactors = true;
+  material.onBeforeCompile = factorShader;
+  material.customProgramCacheKey = () => "kega-factors";
+  return material;
 }
 
 // にじみを表示の色に重ねる (Look の glow_mode が 1..3): UnrealBloomPass の明るい所を選ぶ所を
@@ -1592,6 +1613,7 @@ export function createLook(canvasHost, materials = {}, values) {
         if (!node.isMesh) return;
         const base = node.material;
         node.material = base.clone();
+        if (base.userData.kegaFactors === true) withFactors(node.material);
         copy.materials.push({ material: node.material, color: base.color.clone(), emissive: base.emissive?.clone(), intensity: base.emissiveIntensity });
       });
     }
@@ -1794,16 +1816,21 @@ export function createLook(canvasHost, materials = {}, values) {
     async loadMeshes(dir, names) {
       await Promise.all(names.map((name, id) => (name ? loadMesh(dir, id, name) : null)));
     },
-    // コードで作った形 (kizu の mesh_data): 頂点は位置 3・法線 3・uv 2 の並び (tools/mesh.py の .mesh と同じ)、材質は 1 つ。
+    // コードで作った形 (kizu の mesh_data): 頂点は位置 3・法線 3・係数 2 (色・粗さ) の並び、材質は 1 つ (地の色は color)。
     // glb を読んだ時と同じ形 (Group の下の Mesh) にして、同じ番号の表に入れる (描き方は setMeshes のまま)。
-    addMesh({ id, vertices, indices, metallic, roughness, twoSided }) {
+    addMesh({ id, vertices, indices, metallic, roughness, twoSided, color: base }) {
       const packed = new THREE.InterleavedBuffer(vertices, 8);
       const geometry = new THREE.BufferGeometry();
       geometry.setAttribute("position", new THREE.InterleavedBufferAttribute(packed, 3, 0));
       geometry.setAttribute("normal", new THREE.InterleavedBufferAttribute(packed, 3, 3));
-      geometry.setAttribute("uv", new THREE.InterleavedBufferAttribute(packed, 2, 6));
+      geometry.setAttribute("kegaFactor", new THREE.InterleavedBufferAttribute(packed, 2, 6));
       geometry.setIndex(new THREE.BufferAttribute(indices, 1));
-      const node = new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({ metalness: metallic, roughness, side: twoSided ? THREE.DoubleSide : THREE.FrontSide }));
+      const material = new THREE.MeshStandardMaterial({ metalness: metallic, roughness, side: twoSided ? THREE.DoubleSide : THREE.FrontSide });
+      if (shade) godotTint(material.color, base ?? 0xffffff);
+      else material.color.setHex(base ?? 0xffffff);
+      let varied = false;
+      for (let k = 6; k < vertices.length && !varied; k += 8) varied = vertices[k] !== 0 || vertices[k + 1] !== 0;
+      const node = new THREE.Mesh(geometry, varied ? withFactors(material) : material);
       node.castShadow = true;
       node.receiveShadow = true;
       node.frustumCulled = false;

@@ -283,8 +283,8 @@ export async function start(config) {
     give_url(host, id, pointer, length) {
       urlOpener.register(id, decoder.decode(host.readBytes(pointer, length)));
     },
-    give_mesh_data(host, id, vertices, vertexCount, indices, indexCount, metallic, roughness, twoSided) {
-      madeMeshes.push({ id, vertices: new Float32Array(host.readBytes(vertices, vertexCount * 32).slice().buffer), indices: new Uint32Array(host.readBytes(indices, indexCount * 4).slice().buffer), metallic: metallic / 1000, roughness: roughness / 1000, twoSided: twoSided === 1 });
+    give_mesh_data(host, id, vertices, vertexCount, indices, indexCount, metallic, roughness, twoSided, color) {
+      madeMeshes.push({ id, vertices: new Float32Array(host.readBytes(vertices, vertexCount * 32).slice().buffer), indices: new Uint32Array(host.readBytes(indices, indexCount * 4).slice().buffer), metallic: metallic / 1000, roughness: roughness / 1000, twoSided: twoSided === 1, color: color >>> 0 });
     },
     give_mesh(host, id, pointer, length) {
       names.meshes[id] = decoder.decode(host.readBytes(pointer, length));
