@@ -5,9 +5,10 @@
 <script type="module">
 import * as THREE from "three";
 import { createLook } from "./engine/look.js";
-window.shoot = (spec) => {
+window.shoot = async (spec) => {
   const api = createLook(document.getElementById("host"), {}, spec.values);
   api.setSize(1280, 720, 1);
+  if (spec.meshes) return lit(api, spec);
   const distance = 3.6 / 1.000408;
   for (const r of spec.rects) {
     const near = (distance - r.z) / distance;
@@ -20,6 +21,21 @@ window.shoot = (spec) => {
   api.view.lookAt(0, 0, 0);
   api.view.updateProjectionMatrix();
   api.render();
+  return pixels();
+};
+// 光の当たる板: ゲームと同じく glb を読み、kizu の draw_mesh と同じ値で setMeshes に渡す。
+async function lit(api, spec) {
+  await api.loadMeshes(new URL("./meshes/", location.href), [null, "plate58", "plate100", "black"]);
+  api.setMeshes(spec.meshes.map((m) => ({ id: m.id, x: m.corner[0], y: m.corner[1], z: m.corner[2], basis: m.basis, scale: 1000, color: m.color, glow: 0, specular: m.specular })));
+  api.follow(0, 0);
+  api.view.fov = (1.571 * 180) / Math.PI;
+  api.view.position.set(0, 0, spec.eye);
+  api.view.lookAt(0, 0, 0);
+  api.view.updateProjectionMatrix();
+  api.render();
+  return pixels();
+}
+function pixels() {
   const canvas = document.querySelector("#host canvas");
   const out = Object.assign(document.createElement("canvas"), { width: 1280, height: 720 });
   const g = out.getContext("2d", { willReadFrequently: true });
@@ -28,6 +44,6 @@ window.shoot = (spec) => {
   let text = "";
   for (let k = 0; k < data.length; k += 32768) text += String.fromCharCode(...data.subarray(k, k + 32768));
   return btoa(text);
-};
+}
 document.title = "ready";
 </script>

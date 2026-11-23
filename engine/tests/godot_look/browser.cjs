@@ -4,7 +4,7 @@ const { chromium } = require(process.env.PLAYWRIGHT_CORE || "playwright-core");
 const http = require("node:http");
 const fs = require("node:fs");
 const path = require("node:path");
-const TYPES = { ".html": "text/html", ".mjs": "text/javascript", ".js": "text/javascript", ".wasm": "application/wasm" };
+const TYPES = { ".html": "text/html", ".mjs": "text/javascript", ".js": "text/javascript", ".wasm": "application/wasm", ".glb": "model/gltf-binary" };
 (async () => {
   const [root, looks, out] = process.argv.slice(2);
   const server = http.createServer((request, response) => {
@@ -25,7 +25,7 @@ const TYPES = { ".html": "text/html", ".mjs": "text/javascript", ".js": "text/ja
       page.on("pageerror", (error) => console.error(spec.name, error));
       await page.goto(`http://127.0.0.1:${server.address().port}/browser.html`);
       await page.waitForFunction(() => document.title === "ready");
-      const rgba = await page.evaluate((s) => window.shoot(s), spec);
+      const rgba = await page.evaluate(async (s) => await window.shoot(s), spec);
       fs.writeFileSync(path.join(out, `${spec.name}.rgba`), Buffer.from(rgba, "base64"));
       await page.close();
     }

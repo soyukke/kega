@@ -59,6 +59,7 @@ fn win_shader_source() -> []u8 {
         \\  float4 glowlv;
         \\  float4 glowlv2;
         \\  float4 post;
+        \\  float4 shading;
         \\};
         \\// 今描く形の頂点とインスタンスの始まり。
         \\cbuffer Batch : register(b1) { uint4 batch; };
@@ -331,6 +332,113 @@ fn win_shader_source() -> []u8 {
         \\  return color;
         \\}
         \\
+        \\#ifdef POST
+        \\// Look の shade_style_compatibility: Godot 4.6 の Compatibility の StandardMaterial3D と同じ式 (Mac の shade_godot と同じ)。
+        \\static const float godot_rings[8] = { 0.0638, 0.2419, 0.1941, 0.5833, 0.3588, 0.8869, 0.466, 1.055 };
+        \\static const float godot_turns[6] = { 0.2617994, 1.3089969, 2.3561945, 3.4033920, 4.4505896, 5.4977871 };
+        \\
+        \\float godot_schlick(float x) {
+        \\  float m = 1.0 - x;
+        \\  float m2 = m * m;
+        \\  return m2 * m2 * m;
+        \\}
+        \\
+        \\float3 godot_direct(float3 n, float3 v, float3 l, float3 diffuse, float3 f0, float rough, float amount) {
+        \\  float cndl = max(dot(n, l), 0.0);
+        \\  float cndv = max(dot(n, v), 0.0001);
+        \\  float3 h = normalize(v + l);
+        \\  float cndh = saturate(dot(n, h));
+        \\  float cldh = saturate(dot(l, h));
+        \\  float fd90 = 2.0 * cldh * cldh * rough - 0.5;
+        \\  float3 color = diffuse * ((1.0 / PI) * (1.0 + fd90 * godot_schlick(cndv)) * (1.0 + fd90 * godot_schlick(cndl)) * cndl);
+        \\  if (rough > 0.0) {
+        \\    float a = rough * rough;
+        \\    float ah = cndh * a;
+        \\    float k = a / (1.0 - cndh * cndh + ah * ah);
+        \\    float g = 0.5 / lerp(2.0 * cndl * cndv, cndl + cndv, a);
+        \\    float3 f = f0 + (saturate(50.0 * f0.g) - f0) * godot_schlick(cldh);
+        \\    color += cndl * (k * k / PI) * f * g * amount;
+        \\  }
+        \\  return color;
+        \\}
+        \\
+        \\float3 godot_sky(float3 d) {
+        \\  float upward = clamp(d.y, -1.0, 1.0);
+        \\  float3 color = upward > 0.0 ? lerp(sky_hor.rgb, sky_zen.rgb, pow(upward, sky_zen.w)) : lerp(sky_hor.rgb, sky_low.rgb, pow(-upward, 0.4));
+        \\  color += sky_glow.rgb * pow(max(dot(d, sun.xyz), 0.0), 8.0) * 0.35;
+        \\  return godot_linear(godot_srgb(aces_w(color, lens.w, post.x)));
+        \\}
+        \\
+        \\float3 godot_layer(float3 d, int layer) {
+        \\  if (layer < 3) { return godot_sky(d); }
+        \\  float3 side = abs(d.y) < 0.999 ? float3(0.0, 1.0, 0.0) : float3(1.0, 0.0, 0.0);
+        \\  float3 t0 = normalize(cross(side, d));
+        \\  float3 t1 = cross(d, t0);
+        \\  float3 sum = (0.0).xxx;
+        \\  [unroll] for (int k = 0; k < 2; k++) {
+        \\    float a = godot_rings[(layer - 3) * 2 + k];
+        \\    [unroll] for (int j = 0; j < 6; j++) {
+        \\      sum += godot_sky(d * cos(a) + (t0 * cos(godot_turns[j]) + t1 * sin(godot_turns[j])) * sin(a));
+        \\    }
+        \\  }
+        \\  return sum / 12.0;
+        \\}
+        \\
+        \\float3 godot_radiance(float3 d, float lod) {
+        \\  float at = clamp(lod, 0.0, 6.0);
+        \\  float low = floor(at);
+        \\  float3 c = godot_layer(d, int(low));
+        \\  if (at > low) { c = lerp(c, godot_layer(d, int(low) + 1), at - low); }
+        \\  return c;
+        \\}
+        \\
+        \\float3 shade_godot(float3 albedo, float metal, float rough, float coat, float specular, float3 normal, float3 world, float receives) {
+        \\  float3 n = normalize(normal);
+        \\  float3 v = normalize(eye.xyz - world);
+        \\  if (dot(n, v) < 0.0) { n = -n; }
+        \\  float3 diffuse = albedo * (1.0 - metal);
+        \\  float3 f0 = lerp((0.04).xxx * specular, albedo, metal);
+        \\  float3 none = (0.0).xxx;
+        \\  float3 gloss = (0.04).xxx;
+        \\  float lit = 1.0;
+        \\  if (receives > 0.5) { lit = reached(mul(light, float4(world + n * 0.03, 1.0)), shadow, lift_tex.w, 0.0004); }
+        \\  float3 color = lit * sunc.rgb * (godot_direct(n, v, sun.xyz, diffuse, f0, rough, shading.y) + coat * brdf(n, v, sun.xyz, none, gloss, 1.0, 0.1));
+        \\  float outdoors = ground.w * tune.y;
+        \\  float3 ambient = lerp(ground.rgb, sky.rgb, 0.5 + 0.5 * n.y) * sky.w / PI + sky_irradiance(n) * outdoors * skylit.rgb;
+        \\  color += ambient * diffuse;
+        \\  float occlusion = min(dot(ambient, float3(0.3, 0.59, 0.11)) * 8.0, 1.0);
+        \\  occlusion = max(min((1.0 - rough) * metal * occlusion * 10.0, 1.0), occlusion);
+        \\  float nv = saturate(dot(n, v));
+        \\  float3 r = reflect(-v, n);
+        \\  float3 toward = lerp(r, n, rough * rough);
+        \\  float horizon = min(1.0 + dot(toward, n), 1.0);
+        \\  float3 seen = godot_radiance(normalize(toward), sqrt(rough) * 5.0);
+        \\  color += seen * horizon * horizon * occlusion * env_brdf(f0, clamp(50.0 * f0.g, metal, 1.0), rough, nv) * outdoors * haze.z;
+        \\  color += coat * lerp(sky_color(r, sun.xyz), sky_irradiance(r), 0.08) * env_brdf(gloss, 1.0, 0.1, max(nv, 0.001)) * outdoors * haze.z;
+        \\  [loop] for (int k = 0; k < int(lens.z); k++) {
+        \\    float3 lv = lpos[k].xyz - world;
+        \\    float dist = length(lv);
+        \\    float3 ld = lv / max(dist, 0.0001);
+        \\    float4 meta = lmeta[k];
+        \\    float falloff = 1.0 / max(pow(max(dist, 0.0001), meta.w), 0.01);
+        \\    if (lcol[k].w > 0.0) { falloff *= pow(saturate(1.0 - pow(dist / lcol[k].w, 4.0)), 2.0); }
+        \\    if (meta.x > -1.5) {
+        \\      falloff *= smoothstep(meta.x, meta.y, dot(-ld, ldir[k].xyz));
+        \\      if (falloff > 0.0 && receives > 0.5 && meta.z > 0.5) {
+        \\        float wide = sqrt(max(1.0 - meta.x * meta.x, 0.0)) / max(meta.x, 0.05);
+        \\        float4 at = float4(world + n * (0.05 + dist * wide * 0.004), 1.0);
+        \\        if (meta.z < 1.5) { falloff *= reached(mul(spot[0], at), spot0, 1.0 / 1024.0, 0.0006); }
+        \\        else if (meta.z < 2.5) { falloff *= reached(mul(spot[1], at), spot1, 1.0 / 1024.0, 0.0006); }
+        \\        else if (meta.z < 3.5) { falloff *= reached(mul(more[0], at), spot2, 1.0 / 1024.0, 0.0006); }
+        \\        else { falloff *= reached(mul(more[1], at), spot3, 1.0 / 1024.0, 0.0006); }
+        \\      }
+        \\    }
+        \\    if (falloff > 0.0) { color += lcol[k].rgb * lpos[k].w * 500.0 * falloff * (godot_direct(n, v, ld, diffuse, f0, rough, 1.0) + coat * brdf(n, v, ld, none, gloss, 1.0, 0.1)); }
+        \\  }
+        \\  return color;
+        \\}
+        \\#endif
+        \\
         \\float rim(float2 pos) {
         \\  float2 q = (pos - stage.xy) / stage.zw - 0.5;
         \\  return 1.0 - tune.x * smoothstep(0.25, 0.85, dot(q, q) * 2.0);
@@ -378,6 +486,9 @@ fn win_shader_source() -> []u8 {
         \\  int material = int(i.material + 0.5);
         \\  if (i.color.a < 0.999 && dot(i.normal, eye.xyz - i.world) < 0.0) { discard; }
         \\  float3 albedo = to_linear(i.color.rgb);
+        \\#ifdef POST
+        \\  if (shading.x > 0.5) { albedo = godot_linear(i.color.rgb); }
+        \\#endif
         \\  float3 color = albedo;
         \\  if (material < 3) {
         \\    float rough = 0.6;
@@ -385,7 +496,12 @@ fn win_shader_source() -> []u8 {
         \\    if (material == 1) { rough = 0.35; metal = 0.85; }
         \\    if (material == 2) { rough = 0.08; metal = 0.8; }
         \\    if (i.surface.x >= 0.0) { rough = i.surface.x; }
+        \\#ifdef POST
+        \\    if (shading.x > 0.5) { color = shade_godot(albedo, metal, rough, 0.0, i.surface.y, i.normal, i.world, i.receives); }
+        \\    else { color = shade(albedo, metal, rough, 0.0, i.surface.y, i.surface.z, i.normal, i.world, i.receives); }
+        \\#else
         \\    color = shade(albedo, metal, rough, 0.0, i.surface.y, i.surface.z, i.normal, i.world, i.receives);
+        \\#endif
         \\  }
         \\  Lit lit = finish(color, i.world, i.color.a, i.pos.xy);
         \\  lit.color.a = i.color.a < 0.999 ? 0.0 : 1.0;
@@ -399,7 +515,11 @@ fn win_shader_source() -> []u8 {
         \\#else
         \\  if (pp.w > 0.5) { return both(float4(to_srgb(base.rgb) * base.a, base.a), float4(base.rgb * base.a, base.a)); }
         \\#endif
+        \\#ifdef POST
+        \\  float3 color = (shading.x > 0.5 ? shade_godot(base.rgb, pp.x, pp.y, pp.z, pq.x, i.normal, i.world, 1.0) : shade(base.rgb, pp.x, pp.y, pp.z, pq.x, pq.y, i.normal, i.world, 1.0)) + pglow.rgb;
+        \\#else
         \\  float3 color = shade(base.rgb, pp.x, pp.y, pp.z, pq.x, pq.y, i.normal, i.world, 1.0) + pglow.rgb;
+        \\#endif
         \\  return finish(color, i.world, base.a, i.pos.xy);
         \\}
         \\
@@ -1539,7 +1659,7 @@ fn win_draw_part(gpu: &WinGpu, scene: &Scene, i: i64, k: i64, mode: i64) -> void
     let points_view = points.as_slice();
     win_call3(c, 25, 4, 1, win_address_words(points_view));
     win_call3(c, 19, gpu.meshes.index[id], 42, 0);
-    part_fill(&gpu.meshes, scene, i, k, &var part);
+    part_fill(&gpu.meshes, scene, i, k, shade_compatibility(&gpu.look), &var part);
     let part_view = part.as_slice();
     win_call6(c, 48, gpu.part, 0, 0, win_address_f32(part_view), 0, 0);
     if mode == 0 {
@@ -1601,7 +1721,7 @@ fn win_swap_post(old: usize, made: usize) -> usize {
 }
 
 fn win_fit_post(gpu: &var WinGpu) -> void {
-    if gpu.post_made or (white_point(&gpu.look) <= 0.0 and !post_compatibility(&gpu.look)) {
+    if gpu.post_made or (white_point(&gpu.look) <= 0.0 and !post_compatibility(&gpu.look) and !shade_compatibility(&gpu.look)) {
         return;
     }
     gpu.post_made = true;
@@ -1658,7 +1778,7 @@ fn win_draw_3d(gpu: &var WinGpu, scene: &Scene, target: usize, width: i64, heigh
     win_fit_post(gpu);
     win_fit_depth(gpu, width, height);
     win_fit_shadow(gpu);
-    var uni = [464]f32{};
+    var uni = [468]f32{};
     let camera = camera_of(scene, stage.width / math::max<f64>(stage.height, 1.0));
     let slots = uniforms(scene, &camera, &gpu.look, &var uni);
     uni[388] = cast<f32>(stage.x);
