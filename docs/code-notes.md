@@ -57,7 +57,7 @@ binding 層の物なので、Luau には変換しない。
 ## engine/kizu/engine/measure.kizu (字の幅)
 
 字の幅をゲームのロジックから測る。文の中身は host だけが持つ (3 つ目からの言語はファイル) ので、host が書体のファイルの
-送り幅 (cmap と hmtx。字詰めと合字は見ない) から文言ごとの幅を作ってイベントで渡し、ゲームは `TextWidths` に貯めて引く。
+送り幅 (cmap と hmtx) に合字と字詰めを入れて (下の「合字と字詰め」) 文言ごとの幅を作ってイベントで渡し、ゲームは `TextWidths` に貯めて引く。
 どの host も同じ整数を作る (Mac・Windows・headless は `font_widths.kizu`・`mac_measure.kizu`、Web は `engine/web/font-widths.js`、
 Roblox は `engine/roblox/src/Widths.luau`。`engine/tests/text_width.py` が同じ書体と文言で比べる)。
 
@@ -66,11 +66,14 @@ Roblox は `engine/roblox/src/Widths.luau`。`engine/tests/text_width.py` が同
 - 表: `widths` は書体ごとに文言の番号 0..2047 (`max_measured_texts()`) の「大きさ 1000 の時の幅 + 1」(u16。0 は無い、65534 で頭打ち)、`glyphs` は書体ごとの ASCII 32..127 の幅 (埋める数と生の文字を測る)、`shapes` は文言ごとの埋める印 3 つまで (番号 0..4 か name・`,`・`0N`・`eN` を 14 bit ずつ)。送られていない書体の番号は番号 0 で測る。ASCII の外の生の字と、書体に無い字は見積もり (空白 0.3・U+0800 より前 0.6・ほか 1.0)。改行のある文言は一番広い行に埋めた値を足す (見積もり)。
 - 大きさを u16・2048 にしたのは、App が wasm の 8MB のスタックの上で何度も複写されて作られるため (hello の作り始めで約 7.9MB)。
 - イベント: `event_text_shape` (33) の a = -1 が表を空にする (b は言語の番号。数の区切りに使う)、a >= 0 は文言 a の印 (b に 1 つ目と 2 つ目、c に 3 つ目)。`event_text_width` (32) は a = 書体、b = 文言の番号 (負なら -字の番号)、c = 幅。host は始めと言語を替えた時に、全部の書体と文言の分を送る。
-- 同梱しない書体 (`system_font`) は見積もり (layout の検査と同じ)。どの host も同じ数になるが、host の既定の書体とは幅が違う。同梱の書体は送り幅どおりなので、Windows (GDI+ は字詰めしない) の描く幅と同じで、Mac・Web は字詰めの分だけ少し狭く描く。
+- 同梱しない書体 (`system_font`) は見積もり (layout の検査と同じ)。どの host も同じ数になるが、host の既定の書体とは幅が違う。
+- 合字と字詰め: 描く側 (Mac の CoreText・Web の canvas・Windows の GDI+ の `GdipAddPathString`) は合字と字詰めを入れて描くので、測る時も同じに数える。文言を「埋める印・`{icon:}`・改行・書体に無い字」で切った字の列ごとに、GSUB の `liga`・`rlig` の feature が指す lookup の合字 (type 4。extension の 7 も) を lookup の番号の順に前から入れ、そのあと隣り合う字の組に GPOS の `kern` の lookup (type 2 の PairPos の format 1・2。extension の 9 も) の値 (1 つ目と 2 つ目の字の XAdvance) を足す。GPOS に kern が無ければ古い `kern` 表 (format 0 の横の組) を引く。2 つ目の字に値がある組 (valueFormat2 が 0 でない) が当たると、その lookup では次の組を飛ばす (HarfBuzz と同じ)。feature はどの script の物も使い (lookup の番号で重ねない)、lookupFlag (印を飛ばす等) と、ほかの feature (`calt`・`ccmp` など) は見ない。どちらも 32 lookup まで。
+- CJK の字 (U+2E80 から) が入る組は詰めない。Chrome は文の中の日本語を詰めない (CoreText は、かなに字詰めのある書体 (Noto Sans CJK・ヒラギノなど) ではかなの組も詰める) ので、日本語の幅は今までどおり送り幅の和にする。Mac ではそういう書体の日本語を少し (組あたり 0.03〜0.04 em) 狭く描くが、はみ出す向きではない。
+- 埋める値 (`{0}` など) と ASCII の外の生の字は今までどおり字ごとの幅の和 (`glyphs` の表) で、字詰めは入れない。
 
 ## engine/kizu/engine/font_widths.kizu・mac_measure.kizu
 
-- `read_metrics`: 書体のファイル (ttf・otf・ttc の 1 つ目) の head・hhea・hmtx・cmap (format 12 か 4) を探す。`font_advance` は字の送り幅 (書体の単位)、`template_width` は文言の幅 (埋める印を飛ばし、`{icon:}` は絵の縦横比、書体に無い字は見積もり。合計を書体の単位で足してから 1 度だけ丸める)。
+- `read_metrics`: 書体のファイル (ttf・otf・ttc の 1 つ目) の head・hhea・hmtx・cmap (format 12 か 4) と、字詰め (GPOS の kern の lookup か古い kern 表) と合字 (GSUB の liga・rlig の lookup) を探す。`font_advance` は字の送り幅 (書体の単位)、`template_width` は文言の幅 (埋める印を飛ばし、`{icon:}` は絵の縦横比、書体に無い字は見積もり。字の列 (`Widther`) を貯め、切れ目で合字と字詰めを入れて (`flush_run`) 書体の単位で足し、最後に 1 度だけ丸める)。`shaped_width` は埋めた後の 1 行の幅 (大きさ 1000 の時。書体に無い字か改行があれば -1)。
 - `measure_words(&words, &assets, &var events)`: 今の言語の全部の書体と文言の幅のイベントを積む (書体のファイルはその時に読んで放す。`{icon:}` の絵の縦横比は PNG の頭から)。`mac_begin`・`win_begin` が始めと言語・アセットを替えた時に積み、`measure_widths` は App の表へ直に入れる。
 
 ## engine/kizu/engine/frame.kizu
@@ -904,7 +907,8 @@ Yu Gothic UI は仮名の幅が狭く、Mac より文が短くなる)。ゲー�
 - `win_fit_shade`: 周りを暗くして、真ん中へ目を集める (Mac と同じく、中心から高さの 0.35 倍までは透明、0.95 倍から外は alpha の黒)。 画面の隅まで覆う円の、中心へ向かう色の並びで、使い回す画像に描いておく。
 - 位置は縁が 0、中心が 1。
 - `win_utf16`: UTF-8 の文を UTF-16 に (終わりの 0 は付けない)。長さを返す。
-- `win_text_width`: 1 行の幅 (行の頭の余白を除き、終わりの空白は入れる)。
+- `win_text_width`: 1 行の幅 (行の頭の余白を除き、終わりの空白は入れる)。`GdipMeasureString` は字詰めを入れない (path は入れる) ので、同梱の書体で全部の字が書体にある行は `win_plain_width` が `shaped_width` (測る表と同じ数え方) で幅を出す。書体のファイルは `win_load_face` が放さずに持つ (`font_data`)。
+- 字の書式は GenericTypographic の複製 (`GdipCloneStringFormat` は書式と出力先の 2 つの引数)。既定の書式は字を画素に合わせて送るので、同じ書体でも Mac・Web より 3% ほど広く描く。
 - UnitPixel は 2。
 - 行に分ける (最大 8 行)。行ごとに UTF-16 にして、同じ buffer に並べる。
 - 入る幅を超えるなら小さくする。
