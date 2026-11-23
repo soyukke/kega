@@ -124,7 +124,81 @@ pub fn next_icon(text: []u8, at: i64) -> i64 {
     return n;
 }
 
-pub fn icon_named(names: fn(i64) -> []u8, count: i64, name: []u8) -> i64 {
+pub fn max_icon_scale() -> i64 {
+    return 8000;
+}
+
+fn scale_thousandths(text: []u8) -> i64 {
+    let n = mem::len(text);
+    var whole = 0;
+    var part = 0;
+    var place = 100;
+    var digits = 0;
+    var dot = false;
+    for 0..n |k| {
+        let c = text[k];
+        if c == 46 and !dot {
+            dot = true;
+        } else if c >= 48 and c <= 57 {
+            digits = digits + 1;
+            if dot {
+                part = part + cast<i64>(c - 48) * place;
+                place = place / 10;
+            } else {
+                whole = math::min<i64>(whole * 10 + cast<i64>(c - 48), 1000);
+            }
+        } else {
+            return 0;
+        }
+    }
+    if digits == 0 {
+        return 0;
+    }
+    return math::min<i64>(whole * 1000 + part, max_icon_scale());
+}
+
+fn icon_colon(inside: []u8) -> i64 {
+    let n = mem::len(inside);
+    var k = n - 1;
+    while k > 0 and inside[k] != 58 {
+        k = k - 1;
+    }
+    if k <= 0 or scale_thousandths(inside[k + 1..n]) <= 0 {
+        return -1;
+    }
+    return k;
+}
+
+pub fn icon_scale_milli(inside: []u8) -> i64 {
+    let colon = icon_colon(inside);
+    if colon < 0 {
+        return 1000;
+    }
+    return scale_thousandths(inside[colon + 1..mem::len(inside)]);
+}
+
+pub fn icon_scale(inside: []u8) -> f64 {
+    return cast<f64>(icon_scale_milli(inside)) / 1000.0;
+}
+
+pub fn tallest_icon(text: []u8) -> f64 {
+    let n = mem::len(text);
+    var tallest = 1.0;
+    var at = next_icon(text, 0);
+    while at < n {
+        let close = icon_end(text, at);
+        tallest = math::max<f64>(tallest, icon_scale(text[at + 6..close]));
+        at = next_icon(text, close + 1);
+    }
+    return tallest;
+}
+
+pub fn icon_named(names: fn(i64) -> []u8, count: i64, inside: []u8) -> i64 {
+    var name = inside;
+    let colon = icon_colon(inside);
+    if colon >= 0 {
+        name = inside[0..colon];
+    }
     let n = mem::len(name);
     var number = 0;
     var digits = n > 0;

@@ -7,7 +7,8 @@ root から呼ばれる関数だけを変換し、root を名前で引けるテ�
 値の持ち方:
 - 整数 (i64 など) と f64 は Luau の数。i64 は 2^53 未満で使う約束 (AGENTS.md)。割り算と余りは 0 方向へ切る。
 - u64 は上位 32 bit と下位 32 bit の 2 つの数に分け、計算は補助関数 (runtime.luau) で正確に行う。
-- bool は boolean、enum は番号、[]u8 は文字列 (読むだけ)。
+- bool は boolean、enum は番号、[]u8 は文字列 (読むだけ)。関数の値 (fn) はその関数の名前の文字列で、持ち運ぶだけ
+  (呼ぶ所は変換できずに止まる。その関数は変換しない)。
 - struct は名前付きの table、[N]T は 1 始まりの table。値として渡すので、書き換えられる場所 (local.slot、
   struct のフィールドへの代入、参照からの読み出し) へ入れる時だけ複製する。
 - 参照 (&var) は、struct と配列ならその table。数などへの参照は「table とキー」の式のまま使う。
@@ -21,6 +22,7 @@ Luau の local は 1 関数 200 個までなので、一度しか使わない計
 """
 
 import argparse
+import json
 import re
 import sys
 from collections import defaultdict
@@ -32,7 +34,7 @@ MAX_REGISTERS = 180
 INT_TYPES = {"i8", "i16", "i32", "i64", "u8", "u16", "u32", "usize", "isize"}
 SCALAR_TYPES = INT_TYPES | {"f32", "f64", "bool", "void"}
 
-TYPE = r"(?:&var |&)?(?:\[\d*\])*[A-Za-z_!][\w:<>!]*"
+TYPE = r"(?:&var |&)?(?:\[\d*\])*(?:fn\([^()]*\) -> (?:\[\d*\])*[A-Za-z_!][\w:<>!]*|[A-Za-z_!][\w:<>!]*)"
 OPERAND = re.compile(r'(%[\w.]+|"(?:[^"\\]|\\.)*"|[-\w.+]+): (' + TYPE + r")")
 
 
@@ -132,7 +134,7 @@ class Types:
 
     @staticmethod
     def named(t):
-        return not t.startswith(("[", "&")) and t not in SCALAR_TYPES and t not in ("u64",) and "!" not in t
+        return not t.startswith(("[", "&", "fn(")) and t not in SCALAR_TYPES and t not in ("u64",) and "!" not in t
 
     def is_aggregate(self, t):
         t = self.deref(t)
@@ -165,7 +167,7 @@ class Types:
             return "0"
         if t == "u64":
             raise Fail("u64 inside an aggregate zero value is not supported")
-        if t == "[]u8":
+        if t == "[]u8" or t.startswith("fn("):
             return '""'
         if t.startswith("[") and not t.startswith("[]"):
             n, e = self.element(t)
@@ -859,6 +861,8 @@ class FunctionWriter:
         if op == "float.from_bits":
             h, l = self.pair(ops[0][0])
             return f"kz_from_bits({h}, {l})"
+        if op.startswith("func.addr."):
+            return json.dumps(op[len("func.addr."):])
         if op == "struct.new":
             parts = []
             for name, value, t in re.findall(r"(\w+): (%[\w.]+|[-\w.+\"]+): (" + TYPE + ")", i.rest):

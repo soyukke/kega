@@ -70,6 +70,7 @@ def main():
             shutil.copy(HERE / name, dist)
         shutil.copy(ROOT / "engine/web/overlay.js", dist)
         shutil.copy(ROOT / "engine/web/photo.js", dist)
+        shutil.copy(ROOT / "engine/web/font-widths.js", dist)
         if not os.environ.get("PLAYWRIGHT_CORE") and shutil.which("kugi"):
             command = ["kugi", "exec", "--", "node", str(HERE / "browser.cjs"), str(dist)]
         else:

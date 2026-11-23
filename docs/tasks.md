@@ -65,3 +65,5 @@ kega で「AI が変更 → 検査 → 見つけたミスをルールにする�
 - [x] K59 粒のまとまり (`add_burst`) に重力・抵抗・床と跳ね返り・重ね方を直前のまとまりに掛ける `set_burst_motion`・`set_burst_floor`・`set_burst_blend` を Mac・Windows・Web に足し、上限を 256 まとまり・粒 4096 個に上げて超えた数を `bursts_lost` に出す (#144。Roblox は描かない。指定しなければ今の動き)
 - [x] K60 overlay の字を、埋めた後の文の真ん中にいちばん近い空白・読点で 2 行に分ける `set_break_middle` を Mac・Windows・Web と headless に足す (#146。measure_text も分けた後の幅)
 - [ ] K61 Roblox で `set_break_middle` の字を分ける (今は 1 行で描き、Widths.luau は区切りを送らないので測る幅も 1 行)
+- [x] K62 文の中の絵の大きさを字の高さに対する倍率で指定する `{icon:名前:倍率}` を Mac・Windows・Web と `measure_text` の幅に足し、`engine/tests/inline_icon` で倍率つきの絵の位置と大きさ・揃え・幅に入れる縮小を撮って確かめる (#152)
+- [x] K63 部品の形 (回転体 `mesh_lathe`・押し出し `mesh_extrude`・先細りの角丸箱 `mesh_taper_box`・管 `mesh_tube`) を kizu のコードで作り、`Look` の `mesh_data` に登録して `add_mesh` で描く (`engine/kizu/engine/mesh.kizu`) を Mac・Windows・Web と headless の shot に足す (#143。Roblox は描かない。焼く段は無い。Windows は `python3 engine/tests/mesh_look/run.py --windows` で実機の絵が Mac と同じ)
