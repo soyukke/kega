@@ -63,6 +63,7 @@ def run(work):
         subprocess.run([kizu, "build", "--target", "wasm32-browser", "--emit", "esm", "-o", str(work / "dist"), str(package)], check=True)
         shutil.copy(ROOT / "engine/web/overlay.js", work)
         shutil.copy(ROOT / "engine/web/photo.js", work)
+        shutil.copy(ROOT / "engine/web/font-widths.js", work)
         shutil.copy(ROOT / "engine/web/audio.js", work)
         sounds = {}
         for name, hz in [("a", 220), ("b", 880)]:

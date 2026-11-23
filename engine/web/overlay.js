@@ -1,5 +1,6 @@
 // 画面に重ねる 2D の描画コマンド (engine/kizu/engine/overlay.kizu) を canvas に描く。ゲームに依存しない。
 import { PHOTO_IMAGE_BASE } from "./photo.js";
+import { iconParts } from "./font-widths.js";
 // 座標は「舞台の高さを 1000」にした単位。色は 0xRRGGBB、alpha は 0..1000、太さ (line) は単位の 1/10。
 
 const RECT = 1;
@@ -315,14 +316,15 @@ export function wrapLine(line, room, measure) {
   return out;
 }
 
-// 文の中の小さな絵 {icon:<名前か番号>} (kizu の wrap.kizu の icon_end・icon_named と同じ)。字と絵の切れの列にする。
+// 文の中の小さな絵 {icon:<名前か番号>[:倍率]} (kizu の wrap.kizu の icon_end・icon_named・icon_scale と同じ)。字と絵の切れの列にする。
 const ICON = /\{icon:([^}]{1,63})\}/g;
 function pieces(line) {
   const out = [];
   let at = 0;
   for (const m of line.matchAll(ICON)) {
     if (m.index > at) out.push({ text: line.slice(at, m.index) });
-    out.push({ icon: m[1] });
+    const { name, scale } = iconParts(m[1]);
+    out.push({ icon: name, scale: scale / 1000 });
     at = m.index + m[0].length;
   }
   if (at < line.length) out.push({ text: line.slice(at) });
@@ -346,7 +348,7 @@ function text(g, it, s, byId, font, grid, cell = 0, lang = 1, images = [], names
     pieces(line).reduce((sum, p) => {
       if (p.text !== undefined) return sum + g.measureText(p.text).width;
       const picture = iconOf(p.icon, images, names);
-      return sum + (picture ? (size * picture.naturalWidth) / picture.naturalHeight : 0);
+      return sum + (picture ? (size * p.scale * picture.naturalWidth) / picture.naturalHeight : 0);
     }, 0);
   const wrap = it.dash === 1 && it.w > 0;
   // 折り返す字 (set_wrap) は幅で行を分け、ほかは入る幅を超えるなら小さくする。
@@ -410,11 +412,12 @@ function text(g, it, s, byId, font, grid, cell = 0, lang = 1, images = [], names
       } else {
         const picture = iconOf(p.icon, images, names);
         if (!picture) continue;
-        const w = (size * picture.naturalWidth) / picture.naturalHeight;
+        const tall = size * p.scale;
+        const w = (tall * picture.naturalWidth) / picture.naturalHeight;
         g.save();
         g.globalAlpha = it.alpha / 1000;
         g.imageSmoothingEnabled = !(it.dash === -1 || cell);
-        g.drawImage(picture, x, middle - size / 2, w, size);
+        g.drawImage(picture, x, middle - tall / 2, w, tall);
         g.restore();
         x += w;
       }

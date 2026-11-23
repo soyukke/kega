@@ -63,3 +63,4 @@ kega で「AI が変更 → 検査 → 見つけたミスをルールにする�
 - [x] K57 同時に走る kizu の native build が一時 dir と build cache を取り合い、成功で返ったのに出力が無い・NotFound で落ちる (#145、kizu-lang/kizu#2132)。`./kega` が KIZU を `tools/kizu` (呼ぶたびに別の TMPDIR、build は cache ごとに 1 本ずつ) に向け、`engine/tests/kizu_parallel.py` が同時の build を確かめる
 - [ ] K58 kizu が #2132 を直した release に上げたら `tools/kizu` の lock と TMPDIR を外す (`kizu-parallel-test` は残す)
 - [x] K59 粒のまとまり (`add_burst`) に重力・抵抗・床と跳ね返り・重ね方を直前のまとまりに掛ける `set_burst_motion`・`set_burst_floor`・`set_burst_blend` を Mac・Windows・Web に足し、上限を 256 まとまり・粒 4096 個に上げて超えた数を `bursts_lost` に出す (#144。Roblox は描かない。指定しなければ今の動き)
+- [x] K60 文の中の絵の大きさを字の高さに対する倍率で指定する `{icon:名前:倍率}` を Mac・Windows・Web と `measure_text` の幅に足し、`engine/tests/inline_icon` で倍率つきの絵の位置と大きさ・揃え・幅に入れる縮小を撮って確かめる (#152)
