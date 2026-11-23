@@ -9,10 +9,15 @@ pub struct FontMetrics {
     pub long_metrics: i64,
     pub cmap: i64,
     pub format: i64,
+    pub lookups: [32]i64,
+    pub lookup_count: i64,
+    pub kern: i64,
+    pub ligatures: [32]i64,
+    pub ligature_count: i64,
 }
 
 pub fn no_metrics() -> FontMetrics {
-    return FontMetrics { data: "", ok: false, units: 1, hmtx: 0, long_metrics: 0, cmap: 0, format: 0 };
+    return FontMetrics { data: "", ok: false, units: 1, hmtx: 0, long_metrics: 0, cmap: 0, format: 0, lookups: [32]i64{}, lookup_count: 0, kern: -1, ligatures: [32]i64{}, ligature_count: 0 };
 }
 
 fn u16_at(data: []u8, at: i64) -> i64 {
@@ -24,6 +29,14 @@ fn u16_at(data: []u8, at: i64) -> i64 {
 
 fn u32_at(data: []u8, at: i64) -> i64 {
     return u16_at(data, at) * 65536 + u16_at(data, at + 2);
+}
+
+fn i16_at(data: []u8, at: i64) -> i64 {
+    let value = u16_at(data, at);
+    if value >= 32768 {
+        return value - 65536;
+    }
+    return value;
 }
 
 fn table_at(data: []u8, base: i64, tag: []u8) -> i64 {
@@ -93,7 +106,277 @@ pub fn read_metrics(data: []u8) -> FontMetrics {
     out.long_metrics = long_metrics;
     out.cmap = chosen;
     out.format = u16_at(data, chosen);
+    let gpos = table_at(data, base, "GPOS");
+    if gpos >= 0 {
+        out.lookup_count = read_lookups(data, gpos, "kern", "kern", &var out.lookups);
+    }
+    if out.lookup_count == 0 {
+        out.kern = table_at(data, base, "kern");
+    }
+    let gsub = table_at(data, base, "GSUB");
+    if gsub >= 0 {
+        out.ligature_count = read_lookups(data, gsub, "liga", "rlig", &var out.ligatures);
+    }
     return move out;
+}
+
+fn tag_is(data: []u8, at: i64, tag: []u8) -> bool {
+    return data[at] == tag[0] and data[at + 1] == tag[1] and data[at + 2] == tag[2] and data[at + 3] == tag[3];
+}
+
+fn read_lookups(data: []u8, table: i64, tag: []u8, other: []u8, out: &var [32]i64) -> i64 {
+    if u16_at(data, table) != 1 {
+        return 0;
+    }
+    let features = table + u16_at(data, table + 6);
+    let lookups = table + u16_at(data, table + 8);
+    var chosen = [32]i64{};
+    var count = 0;
+    let feature_count = u16_at(data, features);
+    for 0..feature_count |k| {
+        let record = features + 2 + k * 6;
+        if record + 6 > mem::len(data) {
+            return 0;
+        }
+        if tag_is(data, record, tag) or tag_is(data, record, other) {
+            let feature = features + u16_at(data, record + 4);
+            let indices = u16_at(data, feature + 2);
+            for 0..indices |j| {
+                let index = u16_at(data, feature + 4 + j * 2);
+                var known = false;
+                for 0..count |n| {
+                    if chosen[n] == index {
+                        known = true;
+                    }
+                }
+                if !known and count < 32 {
+                    chosen[count] = index;
+                    count = count + 1;
+                }
+            }
+        }
+    }
+    for 1..count |k| {
+        var j = k;
+        while j > 0 and chosen[j - 1] > chosen[j] {
+            let swap = chosen[j];
+            chosen[j] = chosen[j - 1];
+            chosen[j - 1] = swap;
+            j = j - 1;
+        }
+    }
+    let lookup_total = u16_at(data, lookups);
+    var found = 0;
+    for 0..count |k| {
+        if chosen[k] < lookup_total {
+            out[found] = lookups + u16_at(data, lookups + 2 + chosen[k] * 2);
+            found = found + 1;
+        }
+    }
+    return found;
+}
+
+fn bit_set(bits: i64, bit: i64) -> bool {
+    var rest = bits;
+    for 0..bit |k| {
+        rest = rest / 2;
+    }
+    return rest % 2 == 1;
+}
+
+fn coverage_index(data: []u8, at: i64, glyph: i64) -> i64 {
+    let format = u16_at(data, at);
+    let count = u16_at(data, at + 2);
+    var low = 0;
+    var high = count - 1;
+    while low <= high {
+        let middle = (low + high) / 2;
+        if format == 1 {
+            let found = u16_at(data, at + 4 + middle * 2);
+            if glyph < found {
+                high = middle - 1;
+            } else if glyph > found {
+                low = middle + 1;
+            } else {
+                return middle;
+            }
+        } else if format == 2 {
+            let range = at + 4 + middle * 6;
+            if glyph < u16_at(data, range) {
+                high = middle - 1;
+            } else if glyph > u16_at(data, range + 2) {
+                low = middle + 1;
+            } else {
+                return u16_at(data, range + 4) + glyph - u16_at(data, range);
+            }
+        } else {
+            return -1;
+        }
+    }
+    return -1;
+}
+
+fn class_of(data: []u8, at: i64, glyph: i64) -> i64 {
+    let format = u16_at(data, at);
+    if format == 1 {
+        let start = u16_at(data, at + 2);
+        if glyph >= start and glyph < start + u16_at(data, at + 4) {
+            return u16_at(data, at + 6 + (glyph - start) * 2);
+        }
+        return 0;
+    }
+    if format != 2 {
+        return 0;
+    }
+    var low = 0;
+    var high = u16_at(data, at + 2) - 1;
+    while low <= high {
+        let middle = (low + high) / 2;
+        let range = at + 4 + middle * 6;
+        if glyph < u16_at(data, range) {
+            high = middle - 1;
+        } else if glyph > u16_at(data, range + 2) {
+            low = middle + 1;
+        } else {
+            return u16_at(data, range + 4);
+        }
+    }
+    return 0;
+}
+
+fn value_size(format: i64) -> i64 {
+    var size = 0;
+    for 0..8 |bit| {
+        if bit_set(format, bit) {
+            size = size + 2;
+        }
+    }
+    return size;
+}
+
+fn x_advance(data: []u8, at: i64, format: i64) -> i64 {
+    if !bit_set(format, 2) {
+        return 0;
+    }
+    return i16_at(data, at + value_size(format % 4));
+}
+
+pub struct PairHit {
+    pub found: bool,
+    pub amount: i64,
+    pub skip: bool,
+}
+
+fn pair_in(data: []u8, at: i64, left: i64, right: i64) -> PairHit {
+    var hit = PairHit { found: false, amount: 0, skip: false };
+    let format = u16_at(data, at);
+    let index = coverage_index(data, at + u16_at(data, at + 2), left);
+    if index < 0 {
+        return hit;
+    }
+    let first = u16_at(data, at + 4);
+    let second = u16_at(data, at + 6);
+    let size1 = value_size(first);
+    let size2 = value_size(second);
+    if format == 1 {
+        if index >= u16_at(data, at + 8) {
+            return hit;
+        }
+        let set = at + u16_at(data, at + 10 + index * 2);
+        let record = 2 + size1 + size2;
+        var low = 0;
+        var high = u16_at(data, set) - 1;
+        while low <= high {
+            let middle = (low + high) / 2;
+            let entry = set + 2 + middle * record;
+            let glyph = u16_at(data, entry);
+            if right < glyph {
+                high = middle - 1;
+            } else if right > glyph {
+                low = middle + 1;
+            } else {
+                hit.found = true;
+                hit.amount = x_advance(data, entry + 2, first) + x_advance(data, entry + 2 + size1, second);
+                hit.skip = size2 > 0;
+                return hit;
+            }
+        }
+        return hit;
+    }
+    if format != 2 {
+        return hit;
+    }
+    let class1 = class_of(data, at + u16_at(data, at + 8), left);
+    let class2 = class_of(data, at + u16_at(data, at + 10), right);
+    let class1_count = u16_at(data, at + 12);
+    let class2_count = u16_at(data, at + 14);
+    if class1 >= class1_count or class2 >= class2_count {
+        return hit;
+    }
+    let entry = at + 16 + (class1 * class2_count + class2) * (size1 + size2);
+    hit.found = true;
+    hit.amount = x_advance(data, entry, first) + x_advance(data, entry + size1, second);
+    hit.skip = size2 > 0;
+    return hit;
+}
+
+fn lookup_pair(m: &FontMetrics, lookup: i64, left: i64, right: i64) -> PairHit {
+    let data = m.data;
+    let kind = u16_at(data, lookup);
+    let count = u16_at(data, lookup + 4);
+    for 0..count |k| {
+        var sub = lookup + u16_at(data, lookup + 6 + k * 2);
+        var sub_kind = kind;
+        if kind == 9 and u16_at(data, sub) == 1 {
+            sub_kind = u16_at(data, sub + 2);
+            sub = sub + u32_at(data, sub + 4);
+        }
+        if sub_kind == 2 {
+            let hit = pair_in(data, sub, left, right);
+            if hit.found {
+                return hit;
+            }
+        }
+    }
+    return PairHit { found: false, amount: 0, skip: false };
+}
+
+fn kern_table_pair(m: &FontMetrics, left: i64, right: i64) -> i64 {
+    let data = m.data;
+    let at = m.kern;
+    if u16_at(data, at) != 0 {
+        return 0;
+    }
+    var total = 0;
+    var sub = at + 4;
+    let count = u16_at(data, at + 2);
+    for 0..count |k| {
+        let length = u16_at(data, sub + 2);
+        let coverage = u16_at(data, sub + 4);
+        if coverage / 256 == 0 and coverage % 16 == 1 {
+            var low = 0;
+            var high = u16_at(data, sub + 6) - 1;
+            let key = left * 65536 + right;
+            while low <= high {
+                let middle = (low + high) / 2;
+                let pair = sub + 14 + middle * 6;
+                let found = u32_at(data, pair);
+                if key < found {
+                    high = middle - 1;
+                } else if key > found {
+                    low = middle + 1;
+                } else {
+                    total = total + i16_at(data, pair + 4);
+                    low = high + 1;
+                }
+            }
+        }
+        if length <= 0 {
+            return total;
+        }
+        sub = sub + length;
+    }
+    return total;
 }
 
 fn glyph_of(m: &FontMetrics, code: i64) -> i64 {
@@ -155,7 +438,10 @@ pub fn font_advance(m: &FontMetrics, code: i64) -> i64 {
     if !m.ok {
         return -1;
     }
-    let glyph = glyph_of(m, code);
+    return glyph_advance(m, glyph_of(m, code));
+}
+
+fn glyph_advance(m: &FontMetrics, glyph: i64) -> i64 {
     if glyph <= 0 {
         return -1;
     }
@@ -183,18 +469,154 @@ pub fn no_icon_ratios() -> IconRatios {
 pub struct Widther {
     total: i64,
     widest: i64,
+    glyphs: [2048]i64,
+    codes: [2048]i64,
+    count: i64,
+}
+
+fn new_widther() -> Widther {
+    return Widther { total: 0, widest: 0, glyphs: [2048]i64{}, codes: [2048]i64{}, count: 0 };
+}
+
+pub struct Joined {
+    pub glyph: i64,
+    pub parts: i64,
+}
+
+fn ligature_at(m: &FontMetrics, w: &Widther, lookup: i64, at: i64) -> Joined {
+    let data = m.data;
+    let kind = u16_at(data, lookup);
+    let subtables = u16_at(data, lookup + 4);
+    for 0..subtables |k| {
+        var sub = lookup + u16_at(data, lookup + 6 + k * 2);
+        var sub_kind = kind;
+        if kind == 7 and u16_at(data, sub) == 1 {
+            sub_kind = u16_at(data, sub + 2);
+            sub = sub + u32_at(data, sub + 4);
+        }
+        if sub_kind == 4 and u16_at(data, sub) == 1 {
+            let index = coverage_index(data, sub + u16_at(data, sub + 2), w.glyphs[at]);
+            if index >= 0 and index < u16_at(data, sub + 4) {
+                let set = sub + u16_at(data, sub + 6 + index * 2);
+                let count = u16_at(data, set);
+                for 0..count |j| {
+                    let ligature = set + u16_at(data, set + 2 + j * 2);
+                    let parts = u16_at(data, ligature + 2);
+                    if parts >= 1 and at + parts <= w.count {
+                        var same = true;
+                        for 1..parts |n| {
+                            if w.glyphs[at + n] != u16_at(data, ligature + 2 + n * 2) {
+                                same = false;
+                            }
+                        }
+                        if same and u16_at(data, ligature) > 0 {
+                            return Joined { glyph: u16_at(data, ligature), parts: parts };
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return Joined { glyph: 0, parts: 0 };
+}
+
+fn join_ligatures(w: &var Widther, m: &FontMetrics) -> void {
+    for 0..m.ligature_count |k| {
+        var at = 0;
+        while at < w.count {
+            let joined = ligature_at(m, w, m.ligatures[k], at);
+            let parts = joined.parts;
+            if parts > 0 {
+                w.glyphs[at] = joined.glyph;
+                if parts > 1 {
+                    var from = at + parts;
+                    while from < w.count {
+                        w.glyphs[from - parts + 1] = w.glyphs[from];
+                        w.codes[from - parts + 1] = w.codes[from];
+                        from = from + 1;
+                    }
+                    w.count = w.count - parts + 1;
+                }
+            }
+            at = at + 1;
+        }
+    }
+}
+
+fn wide_code(code: i64) -> bool {
+    return code >= 11904;
+}
+
+pub struct Kerned {
+    pub amount: i64,
+    pub skips: i64,
+}
+
+fn pair_units(m: &FontMetrics, left: i64, right: i64, skips: i64) -> Kerned {
+    if m.lookup_count == 0 {
+        if m.kern < 0 {
+            return Kerned { amount: 0, skips: 0 };
+        }
+        return Kerned { amount: kern_table_pair(m, left, right), skips: 0 };
+    }
+    var total = 0;
+    var next = 0;
+    var bit = 1;
+    for 0..m.lookup_count |k| {
+        if !bit_set(skips, k) {
+            let hit = lookup_pair(m, m.lookups[k], left, right);
+            if hit.found {
+                total = total + hit.amount;
+                if hit.skip {
+                    next = next + bit;
+                }
+            }
+        }
+        bit = bit * 2;
+    }
+    return Kerned { amount: total, skips: next };
+}
+
+fn flush_run(w: &var Widther, m: &FontMetrics) -> void {
+    if w.count == 0 {
+        return;
+    }
+    join_ligatures(w, m);
+    var units = 0;
+    var skips = 0;
+    for 0..w.count |k| {
+        units = units + glyph_advance(m, w.glyphs[k]);
+        if k > 0 {
+            if wide_code(w.codes[k - 1]) or wide_code(w.codes[k]) {
+                skips = 0;
+            } else {
+                let kerned = pair_units(m, w.glyphs[k - 1], w.glyphs[k], skips);
+                units = units + kerned.amount;
+                skips = kerned.skips;
+            }
+        }
+    }
+    w.total = w.total + units * 1000;
+    w.count = 0;
 }
 
 fn add_units(w: &var Widther, m: &FontMetrics, code: i64) -> void {
     if code == 10 {
+        flush_run(w, m);
         w.widest = math::max<i64>(w.widest, w.total);
         w.total = 0;
         return;
     }
-    let advance = font_advance(m, code);
-    if advance >= 0 {
-        w.total = w.total + advance * 1000;
+    var glyph = 0;
+    if m.ok {
+        glyph = glyph_of(m, code);
+    }
+    if glyph_advance(m, glyph) >= 0 and w.count < 2048 {
+        w.glyphs[w.count] = glyph;
+        w.codes[w.count] = code;
+        w.count = w.count + 1;
     } else {
+        flush_run(w, m);
         w.total = w.total + estimate_advance(code) * m.units;
     }
 }
@@ -258,17 +680,19 @@ fn placeholder_end(template: []u8, k: i64, length: i64) -> i64 {
 }
 
 pub fn template_width(m: &FontMetrics, icons: &IconRatios, template: []u8, length: i64) -> i64 {
-    var w = Widther { total: 0, widest: 0 };
+    var w = new_widther();
     let line = template[0..length];
     var k = 0;
     while k < length {
         let close = placeholder_end(template, k, length);
         if close >= 0 {
             k = close + 1;
+            flush_run(&var w, m);
         } else {
             let icon = icon_end(line, k);
             if icon >= 0 {
                 let id = icon_named(icons.names, icons.count, line[k + 6..icon]);
+                flush_run(&var w, m);
                 if id >= 0 and id < 512 {
                     w.total = w.total + icons.ratio[id] * m.units;
                 }
@@ -279,12 +703,33 @@ pub fn template_width(m: &FontMetrics, icons: &IconRatios, template: []u8, lengt
             }
         }
     }
+    flush_run(&var w, m);
     return units_to_width(math::max<i64>(w.widest, w.total), m.units);
 }
 
+pub fn shaped_width(m: &FontMetrics, text: []u8) -> i64 {
+    if !m.ok {
+        return -1;
+    }
+    var w = new_widther();
+    let length = mem::len(text);
+    var k = 0;
+    while k < length {
+        let code = code_at(text, k, length);
+        if code == 10 or glyph_advance(m, glyph_of(m, code)) < 0 {
+            return -1;
+        }
+        add_units(&var w, m, code);
+        k = k + code_length(text, k, length);
+    }
+    flush_run(&var w, m);
+    return units_to_width(w.total, m.units);
+}
+
 pub fn char_width(m: &FontMetrics, code: i64) -> i64 {
-    var w = Widther { total: 0, widest: 0 };
+    var w = new_widther();
     add_units(&var w, m, code);
+    flush_run(&var w, m);
     return units_to_width(w.total, m.units);
 }
 

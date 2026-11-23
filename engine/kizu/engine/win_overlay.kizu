@@ -124,7 +124,7 @@ extern "c" fn GdipPrivateAddMemoryFont(collection: usize, memory: usize, length:
 @link_library("gdiplus")
 extern "c" fn GdipStringFormatGetGenericTypographic(format: &var WinOut) -> i32
 @link_library("gdiplus")
-extern "c" fn GdipCloneStringFormat(format: usize, language: i32, clone: &var WinOut) -> i32
+extern "c" fn GdipCloneStringFormat(format: usize, clone: &var WinOut) -> i32
 @link_library("gdiplus")
 extern "c" fn GdipGetStringFormatFlags(format: usize, flags: &var WinOut) -> i32
 @link_library("gdiplus")
@@ -160,6 +160,8 @@ pub struct WinCanvas {
     cap: f64,
     style: i32,
     embolden: f64,
+    font_data: usize,
+    font_bytes: i64,
     // WHY: 周りの暗がり (shade) を描いておいた絵。円の色の並びを毎フレーム塗ると遅いので、大きさと濃さが同じ間は使い回す。
     shade: WinShade,
     images: [512]usize,
@@ -172,6 +174,8 @@ pub struct WinCanvas {
     base_cap: f64,
     base_style: i32,
     base_embolden: f64,
+    base_font_data: usize,
+    base_font_bytes: i64,
     photos: [8]usize,
     photo_pixels: [8]usize,
     stand_in: usize,
@@ -188,10 +192,12 @@ struct WinFace {
     cap: f64,
     style: i32,
     embolden: f64,
+    data: usize,
+    bytes: i64,
 }
 
 fn no_win_face() -> WinFace {
-    return WinFace { family: 0, ascent: 0.0, cap: 0.0, style: 0, embolden: 0.0 };
+    return WinFace { family: 0, ascent: 0.0, cap: 0.0, style: 0, embolden: 0.0, data: 0, bytes: 0 };
 }
 
 struct WinShade {
@@ -224,7 +230,7 @@ pub fn new_win_canvas() -> WinCanvas {
     unsafe GdipStringFormatGetGenericTypographic(&var typographic);
     var format = WinOut { value: 0 };
     // SAFETY: typographic is a valid format.
-    unsafe GdipCloneStringFormat(typographic.value, 0, &var format);
+    unsafe GdipCloneStringFormat(typographic.value, &var format);
     var flags = WinOut { value: 0 };
     // SAFETY: format is a valid format.
     unsafe GdipGetStringFormatFlags(format.value, &var flags);
@@ -241,7 +247,7 @@ pub fn new_win_canvas() -> WinCanvas {
         share = cast<f64>(ascent.value % 65536) / cast<f64>(em.value % 65536);
     }
     let cap = win_cap(family.value, win_bold(), format.value, share);
-    return WinCanvas { pixels: 0, width: 0, height: 0, bitmap: 0, graphics: 0, family: family.value, format: format.value, ascent: share, cap: cap, style: win_bold(), embolden: 0.06, shade: WinShade { pixels: 0, bitmap: 0, graphics: 0, width: 0, height: 0, alpha: -1 }, images: [512]usize{}, streams: [512]usize{}, image_names: win_no_icon_name, image_total: 0, language: win_first_language(), base_family: family.value, base_ascent: share, base_cap: 0.0, base_style: win_bold(), base_embolden: 0.06, photos: [8]usize{}, photo_pixels: [8]usize{}, stand_in: 0, stand_in_pixels: 0, system_face: WinFace { family: family.value, ascent: share, cap: cap, style: win_bold(), embolden: 0.06 }, more: [4]WinFace{ no_win_face(), no_win_face(), no_win_face(), no_win_face() }, more_keys: [4]i64{}, painted: new_painted() };
+    return WinCanvas { pixels: 0, width: 0, height: 0, bitmap: 0, graphics: 0, family: family.value, format: format.value, ascent: share, cap: cap, style: win_bold(), embolden: 0.06, font_data: 0, font_bytes: 0, shade: WinShade { pixels: 0, bitmap: 0, graphics: 0, width: 0, height: 0, alpha: -1 }, images: [512]usize{}, streams: [512]usize{}, image_names: win_no_icon_name, image_total: 0, language: win_first_language(), base_family: family.value, base_ascent: share, base_cap: 0.0, base_style: win_bold(), base_embolden: 0.06, base_font_data: 0, base_font_bytes: 0, photos: [8]usize{}, photo_pixels: [8]usize{}, stand_in: 0, stand_in_pixels: 0, system_face: WinFace { family: family.value, ascent: share, cap: cap, style: win_bold(), embolden: 0.06, data: 0, bytes: 0 }, more: [4]WinFace{ no_win_face(), no_win_face(), no_win_face(), no_win_face() }, more_keys: [4]i64{}, painted: new_painted() };
 }
 
 fn win_first_language() -> i64 {
@@ -265,6 +271,8 @@ pub fn win_canvas_font(canvas: &var WinCanvas, font: &GameFont) -> void {
     canvas.base_cap = canvas.cap;
     canvas.base_style = canvas.style;
     canvas.base_embolden = canvas.embolden;
+    canvas.base_font_data = canvas.font_data;
+    canvas.base_font_bytes = canvas.font_bytes;
 }
 
 pub fn win_canvas_language_font(canvas: &var WinCanvas, font: &GameFont) -> void {
@@ -281,6 +289,8 @@ pub fn win_canvas_language_font(canvas: &var WinCanvas, font: &GameFont) -> void
     canvas.cap = canvas.base_cap;
     canvas.style = canvas.base_style;
     canvas.embolden = canvas.base_embolden;
+    canvas.font_data = canvas.base_font_data;
+    canvas.font_bytes = canvas.base_font_bytes;
 }
 
 fn win_load_face(canvas: &var WinCanvas, font: &GameFont) -> void {
@@ -324,6 +334,8 @@ fn win_load_face(canvas: &var WinCanvas, font: &GameFont) -> void {
     canvas.family = family.value;
     canvas.style = 0;
     canvas.embolden = 0.0;
+    canvas.font_data = loaded.data;
+    canvas.font_bytes = loaded.size;
 }
 
 fn win_font_key(font: &GameFont) -> i64 {
@@ -364,7 +376,7 @@ pub fn win_canvas_more_fonts(canvas: &var WinCanvas, fonts: fn(i64, i64) -> Game
 }
 
 fn win_face_now(canvas: &WinCanvas) -> WinFace {
-    return WinFace { family: canvas.family, ascent: canvas.ascent, cap: canvas.cap, style: canvas.style, embolden: canvas.embolden };
+    return WinFace { family: canvas.family, ascent: canvas.ascent, cap: canvas.cap, style: canvas.style, embolden: canvas.embolden, data: canvas.font_data, bytes: canvas.font_bytes };
 }
 
 fn win_face_use(canvas: &var WinCanvas, face: &WinFace) -> void {
@@ -373,6 +385,8 @@ fn win_face_use(canvas: &var WinCanvas, face: &WinFace) -> void {
     canvas.cap = face.cap;
     canvas.style = face.style;
     canvas.embolden = face.embolden;
+    canvas.font_data = face.data;
+    canvas.font_bytes = face.bytes;
 }
 
 fn win_no_icon_name(id: i64) -> []u8 {
@@ -1134,6 +1148,15 @@ fn win_text_width(canvas: &WinCanvas, chars: usize, length: i32, size: f64) -> f
 }
 
 fn win_plain_width(canvas: &WinCanvas, bytes: []u8, size: f64) -> f64 {
+    if canvas.font_data != 0 {
+        // SAFETY: font_data holds font_bytes bytes of the font, which win_load_face never frees.
+        let data = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const u8>>(canvas.font_data), canvas.font_bytes);
+        let metrics = read_metrics(data);
+        let width = shaped_width(&metrics, bytes);
+        if width >= 0 {
+            return cast<f64>(width) * size / 1000.0;
+        }
+    }
     var part = [2048]u16{};
     let n = win_utf16(bytes, &var part);
     let view = part.as_slice();
