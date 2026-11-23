@@ -21,7 +21,7 @@ TEMPLATES = [
     "Hello",
     "Score: {0:,} pts",
     "{name} has {1} / {2:05}",
-    "A {icon:star} B {icon:wide.png} {icon:9}",
+    "A {icon:star} B {icon:wide.png} {icon:9} {icon:star:1.25}{icon:wide.png:0.333}{icon:star:x}{icon:1:2.}",
     "two\nlines {0}",
     "あい 𠮷 xyz-",
     "{3} {0:e2} {nope} {0:",
@@ -29,7 +29,7 @@ TEMPLATES = [
     "Mixed {0}{1}{name}{0:,}{1:,}",
     "AVATAR To We Ya",
     "LTTT office ffi fi ff",
-    "A{0}V A{icon:star}V A\nV",
+    "A{0}V A{icon:star}V{icon:star:1.5} A\nV",
     "あいA あV",
     "{0}/{1:02}/{2:02} {3:02}:{4:02}",
     "{0}{1}{2}{3}{4}{0:,}{name}{1:05}{2:e2}{3}",
@@ -283,7 +283,8 @@ def kerned_reference(template, units, table_only):
     widest = 0
     for line in template.split("\n"):
         runs = re.split(r"\{[^}]*\}", line)
-        total = sum(shaped(run, table_only) for run in runs) * 1000 + 1000 * units * line.count("{icon:star}")
+        stars = sum((1000 * (round(float(k) * 1000) if k else 1000) + 500) // 1000 for k in re.findall(r"\{icon:star(?::([0-9.]+))?\}", line))
+        total = sum(shaped(run, table_only) for run in runs) * 1000 + stars * units
         widest = max(widest, total)
     return (widest * 2 + units) // (units * 2)
 
@@ -452,7 +453,7 @@ def main():
         if native != web:
             raise SystemExit("text-width: 見積もりの幅が kizu と js で違う")
         if shutil.which("luau"):
-            no_icons = [t.replace("{icon:star}", "").replace("{icon:wide.png}", "") for t in TEMPLATES]
+            no_icons = [re.sub(r"\{icon:(star|wide|1:)[^}]*\}", "", t) for t in TEMPLATES]
             plain = work / "plain.bin"
             plain.write_bytes(b"\0".join(t.encode() for t in no_icons))
             native = normalized(run([str(exe), "system", "-", str(plain)]).split("\n"), True)
