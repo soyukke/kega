@@ -1,0 +1,73 @@
+#!/usr/bin/env -S python3 -I -S
+"""Run the real kizu (KEGA_KIZU, else the kizu on PATH) so that builds started at the same time do not break each other.
+
+kizu (up to v0.8.0 at least) shares two things between processes without telling them apart (kizu-lang/kizu#2132):
+- the native build's temporary directory, named by the milliseconds since boot and a per-process count, so two builds
+  that start in the same millisecond write the same clang.args and one links to the other's output (exit 0, no file);
+- the build cache: a hit rewrites the entry's metadata in place, a build that reads it half-written takes it for a miss
+  and builds the artifact again, and two such builds in the same millisecond use the same scratch name, so the second
+  fails with std::fs::Error::NotFound.
+Every call gets a TMPDIR of its own, and the commands that use the build cache (build, run, test) take a lock next to
+that cache, so only one of them at a time uses it. ./kega points KIZU here.
+"""
+
+import fcntl
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+
+CACHE_COMMANDS = {"build", "run", "test"}
+
+
+def cache_dir():
+    given = os.environ.get("KIZU_CACHE_DIR", "")
+    if given:
+        return given
+    home = os.environ.get("HOME", "")
+    mac = os.path.join(home, "Library/Caches")
+    if home and os.path.isdir(mac):
+        return os.path.join(mac, "kizu")
+    xdg = os.environ.get("XDG_CACHE_HOME", "")
+    if xdg:
+        return os.path.join(xdg, "kizu")
+    return os.path.join(home, ".cache", "kizu")
+
+
+def run(command, env):
+    try:
+        code = subprocess.run(command, env=env).returncode
+    except FileNotFoundError:
+        print(f"tools/kizu: kizu が無い: {command[0]} (KIZU=<kizu の場所> ./kega ...)", file=sys.stderr)
+        return 127
+    return 128 - code if code < 0 else code
+
+
+def stop(signum, _frame):
+    raise SystemExit(128 + signum)
+
+
+def main():
+    real = os.environ.get("KEGA_KIZU", "kizu")
+    found = real if os.sep in real else shutil.which(real)
+    if found and os.path.realpath(found) == os.path.realpath(__file__):
+        print("tools/kizu: KEGA_KIZU に本物の kizu を入れる (今は tools/kizu 自身)", file=sys.stderr)
+        return 1
+    for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(signum, stop)
+    args = sys.argv[1:]
+    with tempfile.TemporaryDirectory(prefix="kizu.") as tmp:
+        env = {**os.environ, "TMPDIR": tmp}
+        if not args or args[0] not in CACHE_COMMANDS:
+            return run([real, *args], env)
+        cache = cache_dir()
+        os.makedirs(cache, exist_ok=True)
+        with open(os.path.join(cache, "kega-build.lock"), "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            return run([real, *args], env)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
