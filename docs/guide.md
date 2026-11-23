@@ -101,7 +101,11 @@ Web・Mac・Windows の Overlay では、`set_clip(&var overlay, i, x, y, w, h)`
 
 3D の画面を小さな絵として取っておき、後で画面に並べる (周回ごとの画面を振り返りで見せるなど) には `engine::photo(&var app.frame.notes, slot, width, height)` を出す。slot は 0〜7 の枠、width・height は絵の画素 (1〜1024。例 320×180)。そのフレームの 3D の画面 (重ねる 2D を描く前) を、真ん中から width:height の形に切り抜いて縮め、枠に入れる。描くのは `engine::image(o, key, x, y, w, h, engine::photo_image(slot), 0xFFFFFF, 1.0)` で、撮った次のフレームから出る。枠は起動の間だけで (保存しない)、撮り直すと上書きする。撮れたかは `event_photo` (a 枠、b `photo_ok()` 0 / `photo_failed()` 1) で返るので、ゲームは頼んだ枠を覚えて描き、失敗が来た枠は描かない (撮れない Roblox などで、絵の無い枠を残さないため)。headless の shot・layout は撮らずに、どの枠も代わりの単色で描く (並べ方を確かめられる)。Mac・Windows・Web (3D を描くゲーム) で撮れる (tilt のボードが広がるたびに撮って左下に並べるのが見本)。
 
+記録の画面に日時 (走った日など) を出すには、host が送る `engine::event_now()` (34) を受ける: a は UNIX 時刻の秒、b は地域の時差の分 (UTC からのずれ)。App に `engine::WallClock` を持ち、`app_event` の始めで `engine::wall_clock_event(&var app.now, kind, a, b)` が true なら戻る。描く時は `app.now.known` の時だけ `engine::civil_time(app.now.seconds, app.now.offset)` で年・月・日・時・分を出し、文言 (`"{0}/{1:02}/{2:02} {3:02}:{4:02}"` など) に `arg_number` で埋める。host は遊ぶ間だけ秒が変わるたびに送り、headless と Web の `?record`・`?at`・`?verify` では送らないので、日時を遊びの計算や入力の列に入れないこと (再生の結果が変わる)。残したい日時は、届いた値をゲームが保存する。Mac・Windows・Web・Roblox で届く (hello のタイトルの右下が見本)。
+
 最大フレームレート (ノート PC の電池や発熱を抑えたい人が下げる) を選ばせるには `engine::max_fps(&var app.frame.notes, fps)` を出す。fps は 1 秒に描く数の上限で、0 が制限なし (30・60・120・144・240 など。0 以下は 0、ほかは 10..1000 に寄せる)。host は替えるまで最後の値を守るので、選んだ時と保存から読んだ時に 1 回出せばよい。垂直同期はそのままで、画面の更新頻度より速くはならない。tick は時間で進むので、上限を下げてもゲームの速さは変わらない。host が守れる時は `event_feature` に `feature_max_fps()` (8192) が入るので、それを見て設定の項目を出す。Mac・Windows (次のコマまで眠る)・Web (requestAnimationFrame を間引く。`?record`・`?at`・`?verify` では間引かない) で効き、Roblox と headless は何もしない (hello の設定の「FPS 上限」が見本)。
+
+光るきらめき・粒・光の筋のように、下の色に足して明るく見せる部品は、返った項目番号に `engine::set_blend(o, i, engine::blend_add())` を付ける (既定は `engine::blend_normal()`)。部品の「色 × alpha」が、その下に見える色 (先に描いた 2D と 3D の画面) に足される (黒は何も変えない)。後に描いた普通の部品はその光も覆う。rect・line・text・image・ring・polygon などどれにも効き、Web・Mac・Windows と headless の shot で同じ絵になる。Roblox は普通に描く。
 
 Web・Mac・Windows の画像の破片は、輪郭に沿って並べた 3〜8 個の `image_vertex(x, y, u, v)` を `image_polygon(&var overlay, key, cx, cy, image_id, color, alpha, vertices.as_slice())` で描く。座標は中心からの舞台単位、UV は画像の左上 (0, 0) から右下 (1, 1)。単純な凹多角形も使える。返る項目番号に `set_turn` と `set_clip` が効く。Roblox は描かない。
 
