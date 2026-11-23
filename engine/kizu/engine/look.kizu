@@ -50,6 +50,8 @@ pub struct Look {
     pub glow_style: i64,
     pub msaa: i64,
     pub sky_source: i64,
+    pub tonemap_white: f64,
+    pub post_style: i64,
 }
 
 pub fn glow_bright() -> i64 {
@@ -74,6 +76,50 @@ pub fn glow_style_classic() -> i64 {
 
 pub fn glow_style_godot() -> i64 {
     return 1;
+}
+
+pub fn post_style_standard() -> i64 {
+    return 0;
+}
+
+pub fn post_style_compatibility() -> i64 {
+    return 1;
+}
+
+pub fn post_compatibility(look: &Look) -> bool {
+    return look.post_style == post_style_compatibility();
+}
+
+pub fn aces_curve(v: f64) -> f64 {
+    return (v * (v + 0.0245786) - 0.000090537) / (v * (0.983729 * v + 0.432951) + 0.238081);
+}
+
+pub fn white_point(look: &Look) -> f64 {
+    if look.tonemap_white > 0.0 {
+        return math::max<f64>(look.tonemap_white, 1.0);
+    }
+    return 0.0;
+}
+
+pub fn tonemap_divisor(look: &Look) -> f64 {
+    let white = white_point(look);
+    if white > 0.0 {
+        return aces_curve(1.8 * white);
+    }
+    return 1.0;
+}
+
+pub fn screen_white(look: &Look) -> f64 {
+    let white = white_point(look);
+    if white > 0.0 {
+        return white * 0.6 * 1.8;
+    }
+    return 1.0;
+}
+
+pub fn srgb_white(look: &Look) -> f64 {
+    let white = math::max<f64>(white_point(look), 1.0);
+    return 1.055 * math::pow<f64>(white, 1.0 / 2.4) - 0.055;
 }
 
 pub fn glow_godot(look: &Look) -> bool {
@@ -217,6 +263,8 @@ pub fn default_look() -> Look {
         glow_style: 0,
         msaa: 4,
         sky_source: 0,
+        tonemap_white: 0.0,
+        post_style: 0,
     };
 }
 
@@ -275,6 +323,8 @@ pub fn same_look(look: &Look) -> Look {
         glow_style: look.glow_style,
         msaa: look.msaa,
         sky_source: look.sky_source,
+        tonemap_white: look.tonemap_white,
+        post_style: look.post_style,
     };
 }
 
