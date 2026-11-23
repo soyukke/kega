@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Shoot the Godot references with Godot 4.6 on this Mac: the scene of scene.py in Forward+ (refs/forward_*.png) and in
 Compatibility (refs/compat_*.png, with the lit plates refs/compat_lit*.png). Godot shows a window while it draws, so each
-renderer is one launch for all the cases (--only lit: one Compatibility launch for the lit cases alone).
+renderer is one launch for all the cases (--only lit or --only field: one Compatibility launch for those cases alone).
 
-  [GODOT=<Godot の実行ファイル>] python3 engine/tests/godot_look/shoot_godot.py [--only forward|compat|lit]
+  [GODOT=<Godot の実行ファイル>] python3 engine/tests/godot_look/shoot_godot.py [--only forward|compat|lit|field]
 """
 
 import json
@@ -33,11 +33,13 @@ def main():
         }
         only = sys.argv[sys.argv.index("--only") + 1] if "--only" in sys.argv else ""
         for method, prefix in [("forward_plus", "forward"), ("gl_compatibility", "compat")]:
-            if only and only != prefix and not (only == "lit" and prefix == "compat"):
+            if only and only != prefix and not (only in ("lit", "field") and prefix == "compat"):
                 continue
-            cases = [] if only == "lit" else [{"name": name, **scene.case(prefix, name)} for name, _ in scene.CASES[prefix]]
-            if prefix == "compat":
+            cases = [] if only in ("lit", "field") else [{"name": name, **scene.case(prefix, name)} for name, _ in scene.CASES[prefix]]
+            if prefix == "compat" and only != "field":
                 cases += [lit(name) for name, _ in scene.LIT_CASES]
+            if prefix == "compat" and only != "lit":
+                cases += [{"name": name, **scene.field_case(name)} for name, _ in scene.FIELD_CASES]
             spec = work / f"{prefix}.json"
             spec.write_text(json.dumps({"scenes": scenes, "cases": cases}))
             shots = work / prefix

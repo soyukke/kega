@@ -28,6 +28,10 @@ fn tuned_look() -> engine::Look {
     look.post_style = engine::post_style_compatibility();
     look.shade_style = engine::shade_style_compatibility();
     look.sun_specular = 0.5;
+    look.shade_style = engine::shade_style_compatibility_shadow();
+    look.sky_style = engine::sky_style_procedural();
+    look.sky_ground_horizon = [3]f64{ 0.625, 0.5, 0.375 };
+    look.sky_ground_curve = 0.25;
     return look;
 }
 
@@ -154,7 +158,13 @@ fn check_rules() -> bool {
     ok = ok and copy.tonemap_white == tuned.tonemap_white and copy.post_style == tuned.post_style;
     ok = ok and copy.shade_style == tuned.shade_style and copy.sun_specular == tuned.sun_specular and engine::shade_compatibility(&tuned);
     ok = ok and day.shade_style == engine::shade_style_standard() and day.sun_specular == 1.0 and !engine::shade_compatibility(&day);
-    ok = ok and engine::shade_style_standard() == 0 and engine::shade_style_compatibility() == 1;
+    ok = ok and engine::shade_style_standard() == 0 and engine::shade_style_compatibility() == 1 and engine::shade_style_compatibility_shadow() == 2;
+    ok = ok and engine::sun_own_pass(&tuned) and !engine::sun_own_pass(&day) and engine::sky_procedural(&tuned) and !engine::sky_procedural(&day);
+    ok = ok and day.sky_style == engine::sky_style_standard() and engine::sky_style_procedural() == 1 and day.sky_ground_curve == 0.02;
+    ok = ok and copy.sky_style == tuned.sky_style and copy.sky_ground_curve == tuned.sky_ground_curve and copy.sky_ground_horizon[1] == 0.5;
+    var adjusted = engine::default_look();
+    adjusted.contrast = 1.02;
+    ok = ok and !engine::adjusts(&day) and engine::adjusts(&adjusted);
     ok = ok and engine::godot_linear(0.0) == 0.0 and engine::godot_linear(1.0) > 0.9999 and engine::godot_linear(1.0) < 1.0001;
     ok = ok and engine::godot_linear(0.5) > 0.21496 and engine::godot_linear(0.5) < 0.21497;
     ok = ok and day.tonemap_white == 0.0 and day.post_style == engine::post_style_standard() and !engine::post_compatibility(&day);
@@ -204,6 +214,11 @@ fn print_look() -> void {
     print_milli(cast<f64>(look.post_style));
     print_milli(cast<f64>(look.shade_style));
     print_milli(look.sun_specular);
+    print_milli(cast<f64>(look.sky_style));
+    for 0..3 |k| {
+        print_milli(look.sky_ground_horizon[k]);
+    }
+    print_milli(look.sky_ground_curve);
 }
 
 fn print_script() -> void {
