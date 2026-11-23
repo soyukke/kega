@@ -1571,6 +1571,50 @@ pub fn win_load_models(gpu: &var WinGpu, names: fn(i64) -> []u8, count: i64) -> 
     }
 }
 
+pub fn win_make_models(gpu: &var WinGpu) -> void {
+    let count = math::min<i64>(gpu.look.mesh_data_count, 256);
+    if count <= 0 {
+        return;
+    }
+    let address = heap_zeroed(mem::size_of<MeshData>());
+    if address == 0 {
+        return;
+    }
+    // SAFETY: heap_zeroed handed back zeroed, leaked memory as large as a MeshData, and a MeshData holds only copy data.
+    let p = unsafe ptr_from_int<ptr<MeshData>>(address);
+    // SAFETY: as above; nothing else holds this memory.
+    let m = unsafe &var p.*;
+    let make = gpu.look.mesh_data;
+    for 0..count |id| {
+        if gpu.meshes.verts[id] != 0 or gpu.meshes.total >= 2048 {
+            continue;
+        }
+        mesh_reset(m);
+        make(id, m);
+        if m.lost > 0 {
+            print("mesh_data: 上限を超えた形を作らなかった");
+        }
+        if m.vertices < 3 or m.indices < 3 {
+            continue;
+        }
+        let floats = m.v.as_slice();
+        let order = m.index.as_slice();
+        let points = win_structured(gpu.device, m.vertices * 8, 4, win_address_f32(floats));
+        gpu.meshes.verts[id] = win_buffer_view(gpu.device, points, m.vertices * 8);
+        win_release(points);
+        var desc = [6]u32{ cast<u32>(m.indices * 4), 0, 2, 0, 0, 0 };
+        let desc_view = desc.as_slice();
+        var initial = [2]usize{ win_address_u32(order), 0 };
+        let initial_view = initial.as_slice();
+        gpu.meshes.index[id] = win_make2(gpu.device, 3, win_address_u32(desc_view), win_address_words(initial_view));
+        if gpu.meshes.verts[id] == 0 or gpu.meshes.index[id] == 0 {
+            gpu.meshes.verts[id] = 0;
+            continue;
+        }
+        plain_part(&var gpu.meshes, id, m);
+    }
+}
+
 fn win_upload_layer(gpu: &var WinGpu, canvas: &WinCanvas) -> void {
     if gpu.layer == 0 or gpu.layer_width != canvas.width or gpu.layer_height != canvas.height {
         win_release(gpu.layer_view);
