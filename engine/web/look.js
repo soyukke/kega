@@ -1519,7 +1519,18 @@ export function createLook(canvasHost, materials = {}, values) {
 
   // 粒: 小さな玉をまとめて描く。位置は種・番号・経った時間だけで決まる (どの host でも同じ式。docs/code-notes.md)。
   const MAX_PARTICLES = 4096;
-  const particles = new THREE.InstancedMesh(new THREE.SphereGeometry(0.5, 6, 4), new THREE.MeshBasicMaterial({ toneMapped: false, transparent: true, opacity: 0.9, depthWrite: false }), MAX_PARTICLES);
+  // 足し算のまとまりの粒は、色に濃さを掛けた値を出して濃さを 0 にする (後ろの色を薄めずに足す。mac_gpu.kizu の material 5 と同じ)。
+  const particleGeometry = new THREE.SphereGeometry(0.5, 6, 4);
+  const particleAdds = new THREE.InstancedBufferAttribute(new Float32Array(MAX_PARTICLES), 1);
+  particleGeometry.setAttribute("burstAdd", particleAdds);
+  const particleMaterial = new THREE.MeshBasicMaterial({ toneMapped: false, transparent: true, opacity: 0.9, depthWrite: false, premultipliedAlpha: true });
+  particleMaterial.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader.replace("void main() {", "attribute float burstAdd;\nvarying float vBurstAdd;\nvoid main() {\n  vBurstAdd = burstAdd;");
+    shader.fragmentShader = shader.fragmentShader
+      .replace("void main() {", "varying float vBurstAdd;\nvoid main() {")
+      .replace("#include <premultiplied_alpha_fragment>", "#include <premultiplied_alpha_fragment>\n  gl_FragColor.a *= 1.0 - vBurstAdd;");
+  };
+  const particles = new THREE.InstancedMesh(particleGeometry, particleMaterial, MAX_PARTICLES);
   particles.frustumCulled = false;
   particles.count = 0;
   scene.add(particles);
@@ -1588,7 +1599,7 @@ export function createLook(canvasHost, materials = {}, values) {
     templates[id] = object;
   }
 
-  // 種類ごとの [広がり, 重力 (上が正), 大きくなる量]。0 火花、1 炎、2 しぶき、3 煙。
+  // 種類ごとの [広がり, 重力 (上が正), 大きくなる量]。0 火花、1 炎、2 しぶき、3 煙。重力は set_burst_motion で替わる。
   const BURSTS = [[1.0, -4.0, 0], [0.35, 0.8, 0.6], [0.3, -3.0, 0], [0.8, 0.2, 1.5]];
 
   return {
@@ -1702,7 +1713,11 @@ export function createLook(canvasHost, materials = {}, values) {
     setBursts(list$) {
       let n = 0;
       for (const b of list$) {
-        const [spread, gravity, grow] = BURSTS[b.kind] ?? BURSTS[0];
+        const [spread, fixedGravity, grow] = BURSTS[b.kind] ?? BURSTS[0];
+        const motion = b.motion ?? { gravity: 0, drag: 0, floor: 0, bounce: 0, flags: 0 };
+        const gravity = b.motion ? motion.gravity * M : fixedGravity;
+        const floor = (motion.flags & 1) !== 0;
+        const add = (motion.flags & 2) !== 0 ? 1 : 0;
         const t = b.age * M;
         const fade = Math.max(0, 1 - b.age / Math.max(b.life, 1));
         color.setHex(b.color);
@@ -1712,8 +1727,15 @@ export function createLook(canvasHost, materials = {}, values) {
           let dy = b.dy * M + (unit(h + 2) - 0.5) * 2 * spread;
           let dz = b.dz * M + (unit(h + 3) - 0.5) * 2 * spread;
           const length = Math.hypot(dx, dy, dz) || 1;
-          const reach = b.speed * M * (0.5 + 0.5 * unit(h + 4)) * t;
-          position.set(b.x * M + (dx / length) * reach, b.y * M + (dy / length) * reach + (gravity * t * t) / 2, b.z * M + (dz / length) * reach);
+          const pace = b.speed * M * (0.5 + 0.5 * unit(h + 4));
+          const reach = pace * t;
+          if (motion.drag !== 0 || floor) {
+            const path = puffPath([b.x * M, b.y * M, b.z * M], [(dx / length) * pace, (dy / length) * pace, (dz / length) * pace], motion.drag * M, gravity, t, floor, motion.floor * M, motion.bounce * M);
+            position.set(path[0], path[1], path[2]);
+          } else {
+            position.set(b.x * M + (dx / length) * reach, b.y * M + (dy / length) * reach + (gravity * t * t) / 2, b.z * M + (dz / length) * reach);
+          }
+          particleAdds.array[n] = add;
           const size = Math.max(b.size * M * (grow > 0 ? 1 + grow * (1 - fade) : fade), 1e-4);
           scale.set(size, size, size);
           matrix.compose(position, rotation.identity(), scale);
@@ -1724,6 +1746,7 @@ export function createLook(canvasHost, materials = {}, values) {
       }
       particles.count = n;
       particles.instanceMatrix.needsUpdate = true;
+      particleAdds.needsUpdate = true;
       if (particles.instanceColor) particles.instanceColor.needsUpdate = true;
     },
     // 板の粒 (kizu の draw_puff_value で受けた、まとまりごとの値の列) とカメラ (mm)。場面の光 (setEnv) の後に呼ぶ。

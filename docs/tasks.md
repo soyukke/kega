@@ -62,3 +62,4 @@ kega で「AI が変更 → 検査 → 見つけたミスをルールにする�
 - [x] K56 Web で最初の画面に要らない模型と音を、最初のコマの後に裏で読む `start` の `first` を足し、`web_first_load_mb` が裏の分を数えず全部読み終わるかを確かめる (#142)
 - [x] K57 同時に走る kizu の native build が一時 dir と build cache を取り合い、成功で返ったのに出力が無い・NotFound で落ちる (#145、kizu-lang/kizu#2132)。`./kega` が KIZU を `tools/kizu` (呼ぶたびに別の TMPDIR、build は cache ごとに 1 本ずつ) に向け、`engine/tests/kizu_parallel.py` が同時の build を確かめる
 - [ ] K58 kizu が #2132 を直した release に上げたら `tools/kizu` の lock と TMPDIR を外す (`kizu-parallel-test` は残す)
+- [x] K59 粒のまとまり (`add_burst`) に重力・抵抗・床と跳ね返り・重ね方を直前のまとまりに掛ける `set_burst_motion`・`set_burst_floor`・`set_burst_blend` を Mac・Windows・Web に足し、上限を 256 まとまり・粒 4096 個に上げて超えた数を `bursts_lost` に出す (#144。Roblox は描かない。指定しなければ今の動き)
