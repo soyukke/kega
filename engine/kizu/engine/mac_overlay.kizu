@@ -1243,6 +1243,9 @@ struct TextLayout {
 }
 
 fn text_box(o: &Objc, canvas: &Canvas, it: &Overlay, i: i64, s: f64, texts: &Words) -> PaintBox {
+    if text_hidden(it, i) {
+        return empty_box();
+    }
     let none = new_viewer_text();
     let t = text_layout(o, canvas, it, i, s, texts, &none);
     if t.length == 0 {
@@ -1273,10 +1276,15 @@ fn text_box(o: &Objc, canvas: &Canvas, it: &Overlay, i: i64, s: f64, texts: &Wor
         up = math::min<f64>(up, up + dy);
         down = math::max<f64>(down, down + dy);
     }
-    return turned_box(canvas.width, canvas.height, t.at_x, t.at_y, it.rot[i], left, up, right, down);
+    let sx = text_scale_x(it, i);
+    let sy = text_scale_y(it, i);
+    return turned_box(canvas.width, canvas.height, t.at_x, t.at_y, it.rot[i], left * sx, up * sy, right * sx, down * sy);
 }
 
 fn draw_text(o: &Objc, canvas: &Canvas, it: &Overlay, i: i64, s: f64, texts: &Words, raw: &ViewerText) -> void {
+    if text_hidden(it, i) {
+        return;
+    }
     let g = canvas.context;
     let t = text_layout(o, canvas, it, i, s, texts, raw);
     if t.length == 0 {
@@ -1295,6 +1303,10 @@ fn draw_text(o: &Objc, canvas: &Canvas, it: &Overlay, i: i64, s: f64, texts: &Wo
     if it.rot[i] != 0 {
         // SAFETY: as above.
         unsafe CGContextRotateCTM(g, cast<f64>(it.rot[i]) / 1000.0);
+    }
+    if text_scaled(it, i) {
+        // SAFETY: as above.
+        unsafe CGContextScaleCTM(g, text_scale_x(it, i), text_scale_y(it, i));
     }
     // SAFETY: as above (kCGLineJoinRound 1).
     unsafe CGContextSetLineJoin(g, 1);

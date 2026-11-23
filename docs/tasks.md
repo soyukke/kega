@@ -51,3 +51,4 @@ kega で「AI が変更 → 検査 → 見つけたミスをルールにする�
 - [x] K46 今の日時を host から渡す `event_now` (34。`WallClock`・`civil_time`) を Mac・Windows・Web・Roblox に足す (#111。headless と録画・still・verify では送らない)
 - [x] K47 overlay の部品を加算で描く `set_blend` (`blend_add`・`blend_normal`) を Mac・Windows・Web と headless の shot に足す (#112。Roblox は普通に描く。スクリーン合成は無し)
 - [x] K48 にじみ (`glow_mode` 1..3) のぼかしの段ごとの重み `Look` の `glow_levels` (1/2..1/128 の 7 段) と正規化 `glow_normalize` を Mac・Windows・Web に足す (#113。Roblox は無し)
+- [x] K49 overlay の字を縦と横で別々に伸び縮みさせる `set_text_scale` を Mac・Windows・Web と headless の shot に足す (#114。Roblox は無し)

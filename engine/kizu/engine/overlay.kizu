@@ -517,7 +517,7 @@ pub fn set_width(o: &var Overlay, i: i64, width: f64) -> void {
 }
 
 pub fn set_round(o: &var Overlay, i: i64, radius: f64) -> void {
-    if i < 0 {
+    if i < 0 or (i < o.count and o.kind[i] == cast<i32>(overlay_text())) {
         return;
     }
     o.line2[i] = units(radius);
@@ -549,6 +549,52 @@ pub fn set_font(o: &var Overlay, i: i64, font: i64) -> void {
         return;
     }
     o.font[i] = cast<u8>(math::clamp<i64>(font, 0, max_fonts() - 1));
+}
+
+pub fn set_text_scale(o: &var Overlay, i: i64, sx: f64, sy: f64) -> void {
+    if i < 0 or i >= o.count or o.kind[i] != cast<i32>(overlay_text()) {
+        return;
+    }
+    let x = scale_units(sx);
+    let y = scale_units(sy);
+    if x == 1000 and y == 1000 {
+        o.line2[i] = 0;
+        return;
+    }
+    o.line2[i] = x * 32768 + y + 1;
+}
+
+fn scale_units(v: f64) -> i32 {
+    if v > 0.0 {
+        return units(math::min<f64>(v, max_text_scale()) * 1000.0);
+    }
+    return 0;
+}
+
+pub fn max_text_scale() -> f64 {
+    return 30.0;
+}
+
+pub fn text_scaled(o: &Overlay, i: i64) -> bool {
+    return o.kind[i] == cast<i32>(overlay_text()) and o.line2[i] > 0;
+}
+
+pub fn text_scale_x(o: &Overlay, i: i64) -> f64 {
+    if !text_scaled(o, i) {
+        return 1.0;
+    }
+    return cast<f64>((o.line2[i] - 1) / 32768) / 1000.0;
+}
+
+pub fn text_scale_y(o: &Overlay, i: i64) -> f64 {
+    if !text_scaled(o, i) {
+        return 1.0;
+    }
+    return cast<f64>((o.line2[i] - 1) % 32768) / 1000.0;
+}
+
+pub fn text_hidden(o: &Overlay, i: i64) -> bool {
+    return text_scaled(o, i) and (o.line2[i] - 1 < 32768 or (o.line2[i] - 1) % 32768 == 0);
 }
 
 pub fn blend_normal() -> i64 {
