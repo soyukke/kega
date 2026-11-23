@@ -215,6 +215,7 @@ sRGB のまま混ぜるため。
 - R = Ry(yaw) Rx(pitch) Rz(roll) (three.js の Euler "YXZ")。
 - `draw_scene`: 描く先 (target: MTLTexture、width x height ピクセル) の、舞台の場所 (ピクセル、左上から) に scene を描き、layer (舞台の大きさの 重ねる 2D の MTLTexture。無ければ 0) を重ねる。外は黒。then (CAMetalDrawable。無ければ 0) があれば見せる。 描き終わるまで待つ (インスタンスと重ねる 2D の buffer を次のフレームで書き換えるため)。
 - `draw_scene_with`: draw_scene と同じだが、whole なら layer は描く先の全体の大きさ (開発ウィンドウ: 舞台の外のツールパネルも layer に描いてある)。
+- `draw_scene_full`・4 段リングバッファ (`instances[4]`・`puff_buffer[4]`・`ov_shapes[4]`・`ov_quads[4]`): インスタンスは `[buffer contents]` へ直接詰めてスタックゼロ埋めを避け、3D 形状・メッシュが無いフレームは影と AO パスを省く。Metal の 2D overlay パス (`ov_shape*`・`ov_quad*`) と readback (`MTLBlitCommandEncoder` による BGRA 複写、または `bgra_to_i420` コンピュートシェーダによる BT.709 YUV420p 変換) を同じコマンドバッファに載せ、連続書き出し時は `waitUntilCompleted` せずに retained なコマンドバッファを返す。
 - 形を種類ごとにまとめてインスタンスにする。
 - MTLLoadActionClear 2、MTLStoreActionStore 1、DontCare 0
 - drawPrimitives:vertexStart:vertexCount: (MTLPrimitiveTypeTriangle 3)
@@ -237,7 +238,7 @@ sRGB のまま混ぜるため。
 - `mac_draw_studio`: 開発ウィンドウの mac_draw: 舞台をツールパネルの間に描き、パネル (viewer の overlay。studio_paint で積んだ物) をウィンドウの全体に描き、`frame_delivered` にする。
 - `mac_studio_width`: ツールパネルの単位で見たウィンドウの幅 (ウィンドウの高さを 1000)。studio_paint に渡す。
 - `mac_shot`: ウィンドウを出さずに frame を width x height で、ゲームのアセット (Assets) と Look で描き、ピクセル (BGRA、上の行から) を path に書く (確かめ用)。path が .png なら PNG で。アセットが読めなければ描かずに false。
-- `mac_shots_open`・`mac_shots_frame`・`mac_shots_close`: 続けて何コマも撮る (動画のコマ)。open が GPU を開き、モデル・フォント・画像を 1 回だけ読み、描く先とピクセルのバッファを作る。frame は 1 コマを描いて path に書く: .png は PNG、.bgra は close まで 1 本のファイルに足していく (BGRA の生のピクセル。`ffmpeg -f rawvideo -pix_fmt bgra -s <幅>x<高さ> -r <fps> -i <file>` で動画にする。PNG の圧縮を省けて速い)、ほかは 1 コマの生のピクセル。アセットが読めない・GPU が無ければ ready が false で、frame は false。`mac_shot` も同じ道を 1 コマで通るので、画像は同じ。
+- `mac_shots_open`・`mac_shots_frame`・`mac_shots_close`: 続けて何コマも撮る (動画のコマ)。open が GPU を開き、モデル・フォント・画像を 1 回だけ読み、GPU 専用の描く先 (`MTLStorageModePrivate`) と 4 本の線形 readback バッファを作る。frame は 1 コマを描いて path に書く: .png は PNG、.bgra (BGRA 生ピクセル) と .i420 (GPU コンピュート変換済み BT.709 YUV420p 生ピクセル、`ffmpeg -f rawvideo -pix_fmt yuv420p -s <幅>x<高さ> -r <fps> -i <file>`) は `ShotQueue` と専用スレッド (`mac_shot_writer`) 経由で GPU 描画と非同期に書き出す。アセットが読めない・GPU が無ければ ready が false で、frame は false。`mac_shot` も同じ道を 1 コマで通るので、画像は同じ。
 - `mac_shot_studio`: 開発ウィンドウ (舞台とツールパネル) を width x height で撮る。viewer のパネルは studio_paint で width / height * 1000 の幅に積んでおく。
 - texture2DDescriptorWithPixelFormat:width:height:mipmapped: (BGRA8Unorm)
 - MTLTextureUsageRenderTarget 4、MTLStorageModeShared 0
@@ -301,6 +302,10 @@ arm64 (AAPCS64) では、double 2〜4 個の構造体 (NSPoint・NSSize・NSRect
 - 行に分ける (最大 8 行)。
 - 入る幅を超えるなら小さくする。
 - canvas の textBaseline "middle" と同じく、行の真ん中を y に合わせる。
+
+## engine/kizu/engine/mac_overlay_gpu.kizu
+
+- 通常描画 (開発ウィンドウ以外) の 2D overlay を Metal で直接描く。画像・写真・仮画像は初回だけ `MTLTexture` へ転送してキャッシュし、文字は 128 bit ハッシュの 256 枠 LRU キャッシュ (`CanvasGpuCache`) で CoreText の描画結果をテクスチャ再利用する (位置・回転・透明度・クリップ・加算合成は GPU クワッド側で適用)。角丸四角・線・矢印・円弧・ビネットは解析 SDF シェーダ (`ov_shape*`) でバッチ描画し、多角形や破線のみ小さな作業用 `CGBitmapContext` へ落として転送する。`prepare_gpu_canvas` が `mac_painted.kizu` の差分判定を保つため、フレーム間で変わらない overlay は再描画しない。
 
 ## engine/kizu/engine/mac_play.kizu
 
