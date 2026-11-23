@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """文字の幅の表 (font_widths.kizu・measure.kizu・engine/web/font-widths.js・engine/roblox/src/Widths.luau) が同じ数を出すか確かめる。
 
-小さな書体を作り (cmap の format 4・12、ttc、hmtx の後ろの省いた送り幅、2048 の em)、同じ文言を kizu (native)・node・luau で測って比べる。
+小さな書体を作り (cmap の format 4・12、ttc、hmtx の後ろの省いた送り幅、2048 の em、GSUB の合字、GPOS の組の詰め (PairPos の
+format 1・2、extension、2 つ目の字の値)、古い kern 表)、同じ文言を kizu (native)・node・luau で測って比べる。
 手元に Mac の書体があれば、それも kizu と node で比べる。
 """
 
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -25,6 +27,10 @@ TEMPLATES = [
     "{3} {0:e2} {nope} {0:",
     "",
     "Mixed {0}{1}{name}{0:,}{1:,}",
+    "AVATAR To We Ya",
+    "LTTT office ffi fi ff",
+    "A{0}V A{icon:star}V A\nV",
+    "あいA あV",
 ]
 
 CHARS = [32] + list(range(44, 47)) + list(range(48, 58)) + list(range(65, 91)) + list(range(97, 123)) + [123, 125, 0x3042, 0x3044, 0x20BB7]
@@ -87,7 +93,136 @@ def cmap12(glyph_of):
     return struct.pack(">HHHHI", 0, 1, 3, 10, 12) + sub
 
 
-def make_font(format, units):
+def glyph(ch):
+    return CHARS.index(ord(ch)) + 1
+
+
+LIGATURES = [("ffi", "Z"), ("ff", "Q"), ("fi", "X")]
+PAIRS = {("A", "V"): -80, ("T", "o"): -60, ("あ", "い"): -100, ("A", " "): -15}
+CLASS_PAIRS = {("W", "a"): -40, ("W", "e"): -40, ("Y", "a"): -45, ("Y", "e"): -45}
+SECOND_PAIRS = {("L", "T"): (-30, 10), ("T", "T"): (-5, 0)}
+KERN_TABLE = {("A", "V"): -50, ("T", "o"): -20}
+
+
+def coverage1(glyphs):
+    return struct.pack(">HH", 1, len(glyphs)) + b"".join(struct.pack(">H", g) for g in glyphs)
+
+
+def pair_format1(pairs, format2=0):
+    firsts = sorted({glyph(a) for a, _ in pairs})
+    size = 2 + 2 + (2 if format2 else 0)
+    sets = []
+    for first in firsts:
+        rows = sorted((glyph(b), v) for (a, b), v in pairs.items() if glyph(a) == first)
+        body = struct.pack(">H", len(rows))
+        for second, v in rows:
+            if format2:
+                body += struct.pack(">Hhh", second, v[0], v[1])
+            else:
+                body += struct.pack(">Hh", second, v)
+        sets.append(body)
+    head = 10 + 2 * len(firsts)
+    cov = coverage1(firsts)
+    offsets = []
+    at = head + len(cov)
+    for body in sets:
+        offsets.append(at)
+        at += len(body)
+    out = struct.pack(">HHHHH", 1, head, 4, 4 if format2 else 0, len(firsts)) + b"".join(struct.pack(">H", o) for o in offsets)
+    return out + cov + b"".join(sets)
+
+
+def pair_format2():
+    lefts = sorted({glyph("W"), glyph("Y")})
+    cov = struct.pack(">HHHHH", 2, 1, lefts[0], lefts[1], 0) if lefts[1] == lefts[0] + 2 else coverage1(lefts)
+    class1 = struct.pack(">HHH", 1, lefts[0], lefts[1] - lefts[0] + 1) + b"".join(struct.pack(">H", 1 if g == glyph("W") else 2 if g == glyph("Y") else 0) for g in range(lefts[0], lefts[1] + 1))
+    rights = sorted([(glyph("a"), 1), (glyph("e"), 2)])
+    class2 = struct.pack(">HH", 2, len(rights)) + b"".join(struct.pack(">HHH", g, g, c) for g, c in rights)
+    values = {(1, 1): -40, (1, 2): -40, (2, 1): -45, (2, 2): -45}
+    records = b"".join(struct.pack(">hh", 7, values.get((c1, c2), 0)) for c1 in range(3) for c2 in range(3))
+    head = 16
+    at_cov = head + len(records)
+    out = struct.pack(">HHHHHHHH", 2, at_cov, 5, 0, at_cov + len(cov), at_cov + len(cov) + len(class1), 3, 3)
+    return out + records + cov + class1 + class2
+
+
+def lookup(kind, subtables):
+    head = 6 + 2 * len(subtables)
+    offsets = []
+    at = head
+    for sub in subtables:
+        offsets.append(at)
+        at += len(sub)
+    return struct.pack(">HHH", kind, 0, len(subtables)) + b"".join(struct.pack(">H", o) for o in offsets) + b"".join(subtables)
+
+
+def extension(kind, sub):
+    return struct.pack(">HHI", 1, kind, 8) + sub
+
+
+def layout_table(features, lookups):
+    scripts = struct.pack(">H4sH", 1, b"DFLT", 8) + struct.pack(">HHHH", 4, 0, 0xFFFF, len(features)) + b"".join(struct.pack(">H", k) for k in range(len(features)))
+    feature_tables = []
+    for _, indices in features:
+        feature_tables.append(struct.pack(">HH", 0, len(indices)) + b"".join(struct.pack(">H", k) for k in indices))
+    feature_list = struct.pack(">H", len(features))
+    at = 2 + 6 * len(features)
+    bodies = b""
+    for (tag, _), body in zip(features, feature_tables):
+        feature_list += struct.pack(">4sH", tag.encode(), at + len(bodies))
+        bodies += body
+    feature_list += bodies
+    lookup_list = struct.pack(">H", len(lookups))
+    at = 2 + 2 * len(lookups)
+    bodies = b""
+    for body in lookups:
+        lookup_list += struct.pack(">H", at + len(bodies))
+        bodies += body
+    lookup_list += bodies
+    head = 10
+    return struct.pack(">HHHHH", 1, 0, head, head + len(scripts), head + len(scripts) + len(feature_list)) + scripts + feature_list + lookup_list
+
+
+def gpos():
+    lookups = [lookup(2, [pair_format1(PAIRS)]), lookup(9, [extension(2, pair_format2())]), lookup(2, [pair_format1(SECOND_PAIRS, True)])]
+    return layout_table([("kern", [0, 1, 2]), ("mark", [0])], lookups)
+
+
+def gsub():
+    sets = {}
+    for text, out in LIGATURES:
+        sets.setdefault(glyph(text[0]), []).append(struct.pack(">HH", glyph(out), len(text)) + b"".join(struct.pack(">H", glyph(c)) for c in text[1:]))
+    firsts = sorted(sets)
+    cov = coverage1(firsts)
+    head = 6 + 2 * len(firsts)
+    set_bodies = []
+    for first in firsts:
+        ligs = sets[first]
+        body = struct.pack(">H", len(ligs))
+        at = 2 + 2 * len(ligs)
+        offs = b""
+        for lig in ligs:
+            offs += struct.pack(">H", at)
+            at += len(lig)
+        set_bodies.append(body + offs + b"".join(ligs))
+    offsets = []
+    at = head + len(cov)
+    for body in set_bodies:
+        offsets.append(at)
+        at += len(body)
+    sub = struct.pack(">HHH", 1, head, len(firsts)) + b"".join(struct.pack(">H", o) for o in offsets) + cov + b"".join(set_bodies)
+    return layout_table([("liga", [1]), ("smcp", [0])], [lookup(1, [struct.pack(">HHh", 1, 6, 1) + coverage1([glyph("a")])]), lookup(7, [extension(4, sub)])])
+
+
+def kern_table():
+    rows = sorted((glyph(a) * 65536 + glyph(b), v) for (a, b), v in KERN_TABLE.items())
+    body = struct.pack(">HHHH", len(rows), 0, 0, 0) + b"".join(struct.pack(">Ih", key, v) for key, v in rows)
+    sub = struct.pack(">HHH", 0, 6 + len(body), 1) + body
+    ignored = struct.pack(">HHH", 0, 6 + len(body), 3) + body
+    return struct.pack(">HH", 0, 2) + sub + ignored
+
+
+def make_font(format, units, extra=None):
     glyph_of = {c: k + 1 for k, c in enumerate(CHARS)}
     if format == 4:
         del glyph_of[0x20BB7]
@@ -98,7 +233,55 @@ def make_font(format, units):
     head = struct.pack(">IIIIHH", 0x00010000, 0, 0, 0x5F0F3CF5, 0, units) + b"\0" * 34
     hhea = b"\0" * 34 + struct.pack(">H", long_metrics)
     cmap = cmap4(glyph_of) if format == 4 else cmap12(glyph_of)
-    return table_dir({"head": head, "hhea": hhea, "hmtx": hmtx, "cmap": cmap})
+    return table_dir({"head": head, "hhea": hhea, "hmtx": hmtx, "cmap": cmap, **(extra or {})})
+
+
+def advance_of(g):
+    long_metrics = len(CHARS) + 1 - 3
+    g = min(g, long_metrics - 1)
+    return 100 + ((g - 1) * 37) % 900
+
+
+def shaped(run, table_only):
+    glyphs = [glyph(c) for c in run]
+    codes = [ord(c) for c in run]
+    if not table_only:
+        at = 0
+        while at < len(glyphs):
+            for text, out in LIGATURES:
+                if glyphs[at:at + len(text)] == [glyph(c) for c in text]:
+                    glyphs[at:at + len(text)] = [glyph(out)]
+                    codes[at + 1:at + len(text)] = []
+                    break
+            at += 1
+    by_glyph = lambda table: {(glyph(a), glyph(b)): v for (a, b), v in table.items()}
+    total = sum(advance_of(g) for g in glyphs)
+    skips = 0
+    for k in range(1, len(glyphs)):
+        if codes[k - 1] >= 0x2E80 or codes[k] >= 0x2E80:
+            skips = 0
+            continue
+        pair = (glyphs[k - 1], glyphs[k])
+        if table_only:
+            total += by_glyph(KERN_TABLE).get(pair, 0)
+            continue
+        total += by_glyph(PAIRS).get(pair, 0) + by_glyph(CLASS_PAIRS).get(pair, 0)
+        if skips:
+            skips = 0
+        elif pair in by_glyph(SECOND_PAIRS):
+            v1, v2 = by_glyph(SECOND_PAIRS)[pair]
+            total += v1 + v2
+            skips = 1
+    return total
+
+
+def kerned_reference(template, units, table_only):
+    widest = 0
+    for line in template.split("\n"):
+        runs = re.split(r"\{[^}]*\}", line)
+        total = sum(shaped(run, table_only) for run in runs) * 1000 + 1000 * units * line.count("{icon:star}")
+        widest = max(widest, total)
+    return (widest * 2 + units) // (units * 2)
 
 
 def make_ttc(font):
@@ -204,13 +387,15 @@ def main():
             "format4": make_font(4, 2048),
             "format12": make_font(12, 1000),
             "ttc": make_ttc(make_font(12, 1000)),
+            "layout": make_font(12, 1000, {"GPOS": gpos(), "GSUB": gsub(), "kern": kern_table()}),
+            "kern-table": make_font(4, 2048, {"kern": kern_table()}),
         }
-        system = Path("/System/Library/Fonts/ヒラギノ角ゴシック W9.ttc")
         for name, data in fonts.items():
             (work / f"{name}.ttf").write_bytes(data)
         paths = {name: work / f"{name}.ttf" for name in fonts}
-        if system.is_file():
-            paths["mac-system"] = system
+        for name, system in (("mac-system", "/System/Library/Fonts/ヒラギノ角ゴシック W9.ttc"), ("mac-latin", "/System/Library/Fonts/Supplemental/Arial.ttf")):
+            if Path(system).is_file():
+                paths[name] = Path(system)
         icons = '{"0": 1000, "1": 2500}'
         for name, path in paths.items():
             native = normalized(run([str(exe), "font", str(path), str(templates)]).split("\n"))
@@ -227,6 +412,12 @@ def main():
                 want = reference(TEMPLATES[id], units, name == "format4")
                 if got[str(id)] != want:
                     raise SystemExit(f"text-width: {name} の文言 {id} の幅が {got[str(id)]} (書体から数えると {want})")
+        for name, units in (("layout", 1000), ("kern-table", 2048)):
+            got = {l.split()[1]: int(l.split()[2]) for l in run([str(exe), "font", str(paths[name]), str(templates)]).split("\n") if l.startswith("text ")}
+            for id in range(len(TEMPLATES) - 4, len(TEMPLATES)):
+                want = kerned_reference(TEMPLATES[id], units, name == "kern-table")
+                if got[str(id)] != want:
+                    raise SystemExit(f"text-width: {name} の文言 {id} の幅が {got[str(id)]} (合字と組の詰めを数えると {want})")
         native = normalized(run([str(exe), "system", "-", str(templates)]).split("\n"), True)
         web = normalized(run(["node", str(HERE / "text_width.mjs"), "-", str(templates), icons]).split("\n"), True)
         if native != web:
