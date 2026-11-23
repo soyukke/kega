@@ -7,7 +7,7 @@ const { webkit, chromium } = require(core);
 
 (async () => {
   const browser = channel === "chrome"
-    ? await chromium.launch({ channel, headless: true, args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"] })
+    ? await chromium.launch({ channel, headless: true, args: ["--mute-audio", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"] })
     : await webkit.launch({
         headless: true,
         timeout: 60000,
