@@ -532,6 +532,24 @@ fn win_shader_source() -> []u8 {
         \\  return float4(color / sum, 1.0);
         \\}
         \\
+        \\// にじみの 1 段 (glow_style_godot): 半分の大きさに縮めながら 9 タップの決まった核で 1 方向にぼかす (origin: 1 画素の向き・1 段目の横 1・縦 2)。
+        \\float4 chain_fragment(SkyOut i) : SV_Target {
+        \\  static const float taps[5] = { 0.2024, 0.1790, 0.1240, 0.0672, 0.0285 };
+        \\  const float3 luma = float3(0.299, 0.587, 0.114) / 12.0;
+        \\  float2 uv = i.ndc * float2(0.5, -0.5) + 0.5;
+        \\  float3 color = (0.0).xxx;
+        \\  [unroll] for (int k = -4; k <= 4; k++) {
+        \\    float3 c = source_map.SampleLevel(even, uv + origin.xy * float(k), 0.0).rgb;
+        \\    if (origin.z > 0.5 && origin.z < 1.5) { c /= 1.0 + dot(c, luma); }
+        \\    color += c * taps[abs(k)];
+        \\  }
+        \\  if (origin.z > 1.5) {
+        \\    color = color / (1.0 - dot(color, luma)) * lens.w;
+        \\    color = min(color * max(smoothstep(glowset.z, glowset.z + glowset.w, max(color.r, max(color.g, color.b))), glowset.y), (12.0).xxx);
+        \\  }
+        \\  return float4(color, 1.0);
+        \\}
+        \\
         \\// 表示の色 c に、表示の色にしたにじみ g を重ねる (mode 1 ソフトライト・2 スクリーン・3 足し算)。
         \\float3 glow_over(float3 c, float3 g, float mode) {
         \\  c = saturate(c);
@@ -549,6 +567,34 @@ fn win_shader_source() -> []u8 {
         \\  return (0.0).xxx;
         \\}
         \\
+        \\float3 glow_cubic(Texture2D<float4> map, float weight, float2 uv) {
+        \\  if (weight <= 0.0) { return (0.0).xxx; }
+        \\  uint mw;
+        \\  uint mh;
+        \\  map.GetDimensions(mw, mh);
+        \\  float2 size = float2(mw, mh);
+        \\  float2 st = uv * size + 0.5;
+        \\  float2 n = floor(st);
+        \\  float2 f = st - n;
+        \\  float2 w0 = (f * (f * (-f + 3.0) - 3.0) + 1.0) / 6.0;
+        \\  float2 w1 = (f * f * (3.0 * f - 6.0) + 4.0) / 6.0;
+        \\  float2 w2 = (f * (f * (-3.0 * f + 3.0) + 3.0) + 1.0) / 6.0;
+        \\  float2 w3 = f * f * f / 6.0;
+        \\  float2 g0 = w0 + w1;
+        \\  float2 g1 = w2 + w3;
+        \\  float2 p0 = (n - 1.0 + w1 / g0 - 0.5) / size;
+        \\  float2 p1 = (n + 1.0 + w3 / g1 - 0.5) / size;
+        \\  float3 top = g0.x * map.SampleLevel(even, p0, 0.0).rgb + g1.x * map.SampleLevel(even, float2(p1.x, p0.y), 0.0).rgb;
+        \\  float3 bottom = g0.x * map.SampleLevel(even, float2(p0.x, p1.y), 0.0).rgb + g1.x * map.SampleLevel(even, p1, 0.0).rgb;
+        \\  return weight * (g0.y * top + g1.y * bottom);
+        \\}
+        \\
+        \\float3 soft_light(float3 c, float3 g) {
+        \\  g = saturate(g);
+        \\  float3 d = c <= 0.25 ? ((16.0 * c - 12.0) * c + 4.0) * c : sqrt(c);
+        \\  return c > 1.0 ? c : c + g * (d - c);
+        \\}
+        \\
         \\// 仕上げ: 描いた絵に、にじみを足した分だけ明るくする (にじみが無ければ絵をそのまま出す)。
         \\float4 join_fragment(SkyOut i) : SV_Target {
         \\  float2 pos = i.pos.xy;
@@ -561,6 +607,13 @@ fn win_shader_source() -> []u8 {
         \\  uint h;
         \\  ldr_map.GetDimensions(w, h);
         \\  float2 uv = pos / float2(w, h);
+        \\  if (haze.w > 0.5 && glowlv2.w > 1.5) {
+        \\    float3 g = glowset.x * (glow_cubic(glow0, glowlv.x, uv) + glow_cubic(glow1, glowlv.y, uv) + glow_cubic(glow2, glowlv.z, uv) + glow_cubic(glow3, glowlv.w, uv) + glow_cubic(glow4, glowlv2.x, uv) + glow_cubic(glow5, glowlv2.y, uv) + glow_cubic(glow6, glowlv2.z, uv));
+        \\    if (haze.w < 1.5) { return float4(to_srgb(soft_light(to_linear(base.rgb), aces(g, 1.0))), 1.0); }
+        \\    float3 s = scene * lens.w;
+        \\    float3 m = haze.w > 2.5 ? s + g : s + saturate(g) - s * saturate(g);
+        \\    return float4(saturate(base.rgb + graded(to_srgb(aces(m, 1.0))) - graded(to_srgb(aces(s, 1.0)))), 1.0);
+        \\  }
         \\  if (haze.w > 0.5 && glowlv2.w > 0.5) { return float4(glow_over(base.rgb, to_srgb(aces(glowset.x * (glow2.SampleLevel(even, uv, 0.0).rgb + glow4.SampleLevel(even, uv, 0.0).rgb), lens.w)), haze.w), 1.0); }
         \\  if (haze.w > 0.5) { return float4(glow_over(base.rgb, to_srgb(aces(glowset.x * (glow_level(glow0, glowlv.x, uv) + glow_level(glow1, glowlv.y, uv) + glow_level(glow2, glowlv.z, uv) + glow_level(glow3, glowlv.w, uv) + glow_level(glow4, glowlv2.x, uv) + glow_level(glow5, glowlv2.y, uv) + glow_level(glow6, glowlv2.z, uv)), lens.w)), haze.w), 1.0); }
         \\  float r = flare.y;
@@ -626,6 +679,7 @@ pub struct WinGpu {
     dim_target: usize,
     dim_ps: usize,
     blur_ps: usize,
+    chain_ps: usize,
     join_ps: usize,
     even: usize,
     ldr: usize,
@@ -801,7 +855,7 @@ pub fn win_address_words(view: []usize) -> usize {
 }
 
 pub fn win_open_gpu(device: usize, context: usize) -> WinGpu {
-    var gpu = WinGpu { device: device, context: context, shape_vs: 0, shape_ps: 0, shadow_vs: 0, mesh_vs: 0, mesh_ps: 0, glass_ps: 0, puff_vs: 0, puff_ps: 0, puffs: 0, puffs_view: 0, mark: 0, mesh_shadow_vs: 0, part: 0, caster: 0, spot_view: [4]usize{}, spot_target: [4]usize{}, seen_view: 0, seen_target: 0, dim_view: 0, dim_target: 0, dim_ps: 0, blur_ps: 0, join_ps: 0, even: 0, ldr: 0, ldr_view: 0, hdr: 0, hdr_view: 0, hdr_many: 0, hdr_target: 0, glow_a_target: [7]usize{}, glow_a_view: [7]usize{}, glow_b_target: [7]usize{}, glow_b_view: [7]usize{}, glow_w: [7]i64{}, glow_h: [7]i64{}, smooth: 0, depth_read: 0, white: 0, color: 0, color_target: 0, meshes: new_models(), look: default_look(), sky_vs: 0, sky_ps: 0, overlay_ps: 0, uniform: 0, batch: 0, place: 0, verts: 0, verts_view: 0, instances: 0, instances_view: 0, first: [5]i64{}, count: [5]i64{}, shadow_view: 0, shadow_target: 0, shadow_made: 0, compare: 0, solid: 0, depth_less: 0, depth_always: 0, blend: 0, depth_target: 0, depth_width: 0, depth_height: 0, layer: 0, layer_view: 0, layer_width: 0, layer_serial: -1, layer_height: 0, photo_ps: 0, photo_full: 0, photo_full_target: 0, photo_full_view: 0, photo_full_width: 0, photo_full_height: 0, photo_asks: new_photo_asks(), failed: false, samples: 0 };
+    var gpu = WinGpu { device: device, context: context, shape_vs: 0, shape_ps: 0, shadow_vs: 0, mesh_vs: 0, mesh_ps: 0, glass_ps: 0, puff_vs: 0, puff_ps: 0, puffs: 0, puffs_view: 0, mark: 0, mesh_shadow_vs: 0, part: 0, caster: 0, spot_view: [4]usize{}, spot_target: [4]usize{}, seen_view: 0, seen_target: 0, dim_view: 0, dim_target: 0, dim_ps: 0, blur_ps: 0, chain_ps: 0, join_ps: 0, even: 0, ldr: 0, ldr_view: 0, hdr: 0, hdr_view: 0, hdr_many: 0, hdr_target: 0, glow_a_target: [7]usize{}, glow_a_view: [7]usize{}, glow_b_target: [7]usize{}, glow_b_view: [7]usize{}, glow_w: [7]i64{}, glow_h: [7]i64{}, smooth: 0, depth_read: 0, white: 0, color: 0, color_target: 0, meshes: new_models(), look: default_look(), sky_vs: 0, sky_ps: 0, overlay_ps: 0, uniform: 0, batch: 0, place: 0, verts: 0, verts_view: 0, instances: 0, instances_view: 0, first: [5]i64{}, count: [5]i64{}, shadow_view: 0, shadow_target: 0, shadow_made: 0, compare: 0, solid: 0, depth_less: 0, depth_always: 0, blend: 0, depth_target: 0, depth_width: 0, depth_height: 0, layer: 0, layer_view: 0, layer_width: 0, layer_serial: -1, layer_height: 0, photo_ps: 0, photo_full: 0, photo_full_target: 0, photo_full_view: 0, photo_full_width: 0, photo_full_height: 0, photo_asks: new_photo_asks(), failed: false, samples: 0 };
     if device == 0 or context == 0 {
         print("win: no Direct3D 11 device");
         gpu.failed = true;
@@ -821,9 +875,10 @@ pub fn win_open_gpu(device: usize, context: usize) -> WinGpu {
     gpu.puff_ps = win_shader(device, c"puff_fragment", c"ps_5_0", 15);
     gpu.dim_ps = win_shader(device, c"dim_fragment", c"ps_5_0", 15);
     gpu.blur_ps = win_shader(device, c"blur_fragment", c"ps_5_0", 15);
+    gpu.chain_ps = win_shader(device, c"chain_fragment", c"ps_5_0", 15);
     gpu.join_ps = win_shader(device, c"join_fragment", c"ps_5_0", 15);
     gpu.photo_ps = win_shader(device, c"photo_fragment", c"ps_5_0", 15);
-    if gpu.blur_ps == 0 or gpu.join_ps == 0 or gpu.photo_ps == 0 or gpu.dim_ps == 0 or gpu.shape_vs == 0 or gpu.shadow_vs == 0 or gpu.sky_vs == 0 or gpu.shape_ps == 0 or gpu.sky_ps == 0 or gpu.overlay_ps == 0 or gpu.mesh_vs == 0 or gpu.mesh_shadow_vs == 0 or gpu.mesh_ps == 0 or gpu.glass_ps == 0 or gpu.puff_vs == 0 or gpu.puff_ps == 0 {
+    if gpu.blur_ps == 0 or gpu.chain_ps == 0 or gpu.join_ps == 0 or gpu.photo_ps == 0 or gpu.dim_ps == 0 or gpu.shape_vs == 0 or gpu.shadow_vs == 0 or gpu.sky_vs == 0 or gpu.shape_ps == 0 or gpu.sky_ps == 0 or gpu.overlay_ps == 0 or gpu.mesh_vs == 0 or gpu.mesh_shadow_vs == 0 or gpu.mesh_ps == 0 or gpu.glass_ps == 0 or gpu.puff_vs == 0 or gpu.puff_ps == 0 {
         print("win: the shaders did not compile");
         gpu.failed = true;
         return gpu;
@@ -1551,7 +1606,21 @@ pub fn win_draw_scene(gpu: &var WinGpu, scene: &Scene, canvas: &WinCanvas, targe
     }
     win_call3(c, 11, gpu.sky_vs, 0, 0);
     win_call2(c, 36, gpu.depth_always, 0);
-    if glowing(&gpu.look) {
+    if glowing(&gpu.look) and glow_godot(&gpu.look) {
+        var from = gpu.hdr_view;
+        win_call3(c, 9, gpu.chain_ps, 0, 0);
+        for 0..glow_stages(&gpu.look) |i| {
+            var across = 0.0;
+            var down = 0.0;
+            if i == 0 {
+                across = 1.0;
+                down = 2.0;
+            }
+            win_blur_pass(gpu, from, gpu.glow_a_target[i], gpu.glow_w[i], gpu.glow_h[i], 1.0 / cast<f64>(gpu.glow_w[i]), 0.0, across, 0.0);
+            win_blur_pass(gpu, gpu.glow_a_view[i], gpu.glow_b_target[i], gpu.glow_w[i], gpu.glow_h[i], 0.0, 1.0 / cast<f64>(gpu.glow_h[i]), down, 0.0);
+            from = gpu.glow_b_view[i];
+        }
+    } else if glowing(&gpu.look) {
         let reach = [7]f64{ 3.0, 5.0, 7.0, 9.0, 11.0, 13.0, 15.0 };
         var from = gpu.hdr_view;
         var threshold = glow_threshold_of(&gpu.look);
