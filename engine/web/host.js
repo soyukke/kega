@@ -21,6 +21,7 @@ import { createSave } from "./save.js";
 import { CODES, LANGUAGE, chooseLanguage, languagesOf, parseTexts, tableOf, textReceiver } from "./text.js";
 import { createHostNotes, isStageOverlayTarget, isStageSurface } from "./host-notes.js";
 import { EVENT_PCM_STATE, createPcmAudio } from "./pcm-audio.js";
+import { splitFirst } from "./first-assets.js";
 import { createUrlOpener } from "./url.js";
 import { createRumble } from "./rumble.js";
 import { EVENT_PHOTO, createPhotos } from "./photo.js";
@@ -81,6 +82,9 @@ export function bindKeyboard({ targetWindow, editor, isCaptured, stage, canvas, 
 //   materials?: { 番号: 作り方 } (ゲームが足す材質。look.js の createLook),
 //   meshes?: メッシュの dir の URL (ロジックの mesh_name の <名前>.glb を始める前に全部読む。scene.kizu の add_mesh で描く),
 //   unusedMeshes?: 読まないメッシュの名前 (models で同じ物を自分で描くので要らない物),
+//   first?: { meshes?: [名前], sounds?: [名前] } (最初の画面で要るメッシュ・音。書いた種類は、この名前だけを読んでから始め、残りは
+//     最初のコマの後に裏で読む。音の名前は manifest の名前か曲の名前 (層を全部)。読み終わる前の物は描かない・鳴らさない。
+//     ?record・?at・?verify は全部を読んでから始める。書かない種類は今まで通り始める前に全部読む),
 //   models?: (scene) => 模型 (ゲームの模型を three.js の scene に置く物。毎フレーム begin → place / mark → finish の順に呼ぶ。
 //     place(id, kind, x, y, z, yaw, pitch, roll, color, bits, value)、mark(id, a, b, c, d, e)。数は scene.kizu と同じ単位),
 //   scene?: false なら 3D を描かない (three.js を読まず、画面に重ねる物 (overlay) だけで描く。materials・meshes・models は渡せない) }
@@ -589,7 +593,11 @@ export async function start(config) {
   }
 
   let recording = false;
-  const audioReady = config.audio ? sound.load(config.audio).catch((error) => console.error("audio", error)) : Promise.resolve();
+  // 音は始めるのを待たずに読む。first.sounds があれば、その音を読み終えたら audioFirst、残りは loadLater で読む。
+  const audioOpened = config.audio ? sound.open(config.audio) : Promise.resolve([]);
+  const audioSplit = audioOpened.then((all) => splitFirst(all, config.first?.sounds, sound.soundFiles));
+  // WHY: reportError はページの error として出す (書き間違いの名前で tools/verify.py の first_load が落ちる)。
+  const audioFirst = audioSplit.then(({ now }) => sound.fetchSounds(now.filter(Boolean))).catch((error) => reportError(error));
 
   // --- 描く -------------------------------------------------------------
 
@@ -598,8 +606,32 @@ export async function start(config) {
   if (config.scene === false && (config.materials || config.meshes || config.models)) throw new Error("start の scene: false では materials・meshes・models は渡せない");
   const look = config.scene === false ? flatLook() : (await import("./look.js")).createLook(stage, config.materials, lookValues);
   const { view } = look;
-  // メッシュは始める前に全部読む (録画の途中で絵が変わらないように)。
-  if (config.meshes) await look.loadMeshes(config.meshes, names.meshes.map((name) => (config.unusedMeshes?.includes(name) ? null : name)));
+  // メッシュは始める前に読む (first.meshes があればその分だけ。残りは loadLater)。
+  const meshSplit = splitFirst(names.meshes.map((name) => (config.unusedMeshes?.includes(name) ? null : name)), config.meshes ? config.first?.meshes : undefined);
+  if (config.meshes) await look.loadMeshes(config.meshes, meshSplit.now);
+  // 裏で読む物を読む (1 回だけ)。読めなかった物の「名前: 理由」の列で終わる。録画・still・確かめは、これを待ってから始める。
+  let later = null;
+  function loadLater() {
+    later ??= (async () => {
+      const failed = [];
+      const meshesDone = Promise.all(meshSplit.later.map((name, id) => name && look.loadMesh(config.meshes, id, name).catch((error) => failed.push(`${name}: ${error.message}`))));
+      const { later: sounds } = await audioSplit.catch(() => ({ later: [] }));
+      await audioFirst;
+      failed.push(...(await sound.fetchSounds(sounds.filter(Boolean))));
+      await meshesDone;
+      if (failed.length > 0) console.error("later assets failed to load", failed);
+      return failed;
+    })();
+    return later;
+  }
+  // 裏で読む物の URL (tools/verify.py の first_load が、最初に読む量から除き、全部読み終わるかを見る)。
+  async function laterUrls() {
+    const { later: sounds } = await audioSplit.catch(() => ({ later: [] }));
+    return [
+      ...meshSplit.later.filter(Boolean).map((name) => new URL(`${name}.glb`, config.meshes).href),
+      ...sounds.filter(Boolean).map((name) => sound.soundUrl(name)),
+    ];
+  }
   // 模型を使わないゲームでは何もしない。
   const models = config.models?.(look.scene) ?? { begin() {}, place() {}, mark() {}, finish() {} };
   const layer = document.createElement("canvas");
@@ -1034,7 +1066,7 @@ export async function start(config) {
   // ?record=<名前>#<面>:<操作列> で開くと、通しの再生から結果のリプレイ 1 周までを 1 コマずつ描いて
   // tools/record.py に送り、mp4 にする。App は渡した経過時間だけで進むので、何度でも同じ動画になる。
   async function record(name) {
-    await audioReady;
+    await loadLater();
     recording = true;
     look.setSize(RECORD_WIDTH, RECORD_HEIGHT, 1);
     layer.width = RECORD_WIDTH;
@@ -1076,6 +1108,7 @@ export async function start(config) {
   // ?verify#<面>:<操作列> で開くと、録画と同じ流れ (同じ大きさ・同じ経過時間) を画像を送らずに 2 回描き、コマごとの画素の
   // ハッシュを比べる。結果は document.title と window.verified ({ frames, differ: [コマの番号] }) に出す。録画が決定的かの確かめ用。
   async function verify() {
+    await loadLater();
     recording = true;
     look.setSize(RECORD_WIDTH, RECORD_HEIGHT, 1);
     layer.width = RECORD_WIDTH;
@@ -1137,7 +1170,7 @@ export async function start(config) {
   const recordName = params.get("record");
   if (params.has("at")) {
     resize();
-    still(Number(params.get("at")), Number(params.get("camera") ?? 1));
+    loadLater().then(() => still(Number(params.get("at")), Number(params.get("camera") ?? 1)));
   } else if (recordName) {
     record(recordName);
   } else if (params.has("verify")) {
@@ -1149,7 +1182,13 @@ export async function start(config) {
     nextFrame(frame);
     // 入力の handler を付け終えた印。touch の検査 (tools/touch_run.py・touch_webkit.cjs) はこれを待ってから触る。
     window.kegaStarted = true;
-    // 始めに読む物 (後ろで読む音も) を読み終え、最初のコマを描いた印。tools/verify.py の first_load はここまでに読んだ量を数える。
-    Promise.all([audioReady, drawn]).then(() => (window.kegaLoaded = true));
+    // 始めに読む物 (first の音も) を読み終え、最初のコマを描いた印。ここから裏で読む物を読む。tools/verify.py の first_load は
+    // kegaLater の URL を除いて読んだ量を数え、kegaLaterLoaded (読めなかった物の列) まで待つ。
+    Promise.all([audioFirst, drawn]).then(async () => {
+      window.kegaLater = await laterUrls();
+      window.kegaLoadedAt = performance.now();
+      window.kegaLoaded = true;
+      window.kegaLaterLoaded = await loadLater();
+    });
   }
 }
