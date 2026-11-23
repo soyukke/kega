@@ -17,7 +17,8 @@ const wasm = await loadWasm(dist, {
 const cases = JSON.parse(readFileSync(input, "utf8"));
 for (const c of cases) {
   values = [];
-  if (c.look.length > 16) wasm.probe_lit_look(...c.look);
+  if (c.look.length > 35) wasm.probe_field_look(...c.look);
+  else if (c.look.length > 16) wasm.probe_lit_look(...c.look);
   else wasm.probe_look(...c.look);
   c.values = values;
 }

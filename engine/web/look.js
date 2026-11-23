@@ -71,8 +71,10 @@ export function lookOf(v) {
     skyFill: (v[59] ?? 0) > 0 ? [v[59], v[60], v[61], v[62]] : null,
     white: (v[71] ?? 0) > 0 ? Math.max(v[71], 1) : 0,
     compat: (v[72] ?? 0) === 1,
-    shade: (v[73] ?? 0) === 1,
+    shade: (v[73] ?? 0) === 1 || v[73] === 2,
+    sunPass: v[73] === 2,
     sunSpecular: v[74] ?? 1,
+    procedural: (v[75] ?? 0) === 1 ? { groundHorizon: three(76), groundCurve: v[79] } : null,
   };
 }
 
@@ -90,6 +92,7 @@ THREE.ShaderChunk.fog_pars_vertex = FOG_POSITION + THREE.ShaderChunk.fog_pars_ve
 THREE.ShaderChunk.fog_pars_fragment = FOG_POSITION + THREE.ShaderChunk.fog_pars_fragment;
 THREE.ShaderChunk.fog_vertex = THREE.ShaderChunk.fog_vertex + "\n#if defined( USE_FOG ) && defined( FOG_EXP2 )\n\tvFogPosition = mvPosition.xyz;\n#endif";
 THREE.ShaderChunk.fog_fragment = THREE.ShaderChunk.fog_fragment.replace("fogDensity * fogDensity * vFogDepth * vFogDepth", "fogDensity * length( vFogPosition )");
+const FOG_FRAGMENT = THREE.ShaderChunk.fog_fragment;
 
 // 空から面に届く光 (環境マップの放射照度) と映り込み (環境マップの輝度) に、Look の sky_ambient・sky_reflect を掛ける。
 // 掛ける値は 1 ページで変わらないので、文字にして chunk に埋める (既定の値なら元の chunk のまま)。
@@ -155,9 +158,78 @@ const godotLinear = (c) => c * (c * (c * 0.305306011 + 0.682171111) + 0.01252287
 function godotTint(target, hex) {
   return target.setRGB(godotLinear(((hex >> 16) & 255) / 255), godotLinear(((hex >> 8) & 255) / 255), godotLinear((hex & 255) / 255));
 }
+// 影を落とす日 (Look の shade_style_compatibility_shadow): Godot の Compatibility は日を別の pass で描き、露出を掛けた sRGB の値で足す。
+// 方向の光 (日) の分を kegaSun に分けておき、霞の後で足した値を光の強さに戻す (Mac・Windows の joined と同じ)。仕上げの pass が無い
+// Compatibility (にじみも adjustment も無い) は pass ごとにトーンマップしてから足すので、足した表示の色を CompatPass が出すよう ACES を逆に解く。
+const INTO = [[0.59719, 0.35458, 0.04823], [0.076, 0.90834, 0.01566], [0.0284, 0.13383, 0.83777]];
+const BACK = [[1.60475, -0.53108, -0.07367], [-0.10208, 1.10813, -0.00605], [-0.00327, -0.07276, 1.07602]];
+function inverse3(m) {
+  const [[a, b, c], [d, e, f], [g, h, i]] = m;
+  const det = a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g);
+  return [[(e * i - f * h) / det, (c * h - b * i) / det, (b * f - c * e) / det], [(f * g - d * i) / det, (a * i - c * g) / det, (c * d - a * f) / det], [(d * h - e * g) / det, (b * g - a * h) / det, (a * e - b * d) / det]];
+}
+const glslMat3 = (m) => `mat3( ${[0, 1, 2].map((col) => `vec3( ${[0, 1, 2].map((row) => glslNumber(m[row][col])).join(", ")} )`).join(", ")} )`;
+function sunPassPars(spec) {
+  const join = !spec.compat ? 0 : spec.glow.mode > 0 && spec.glow.intensity > 0 ? 1 : compatAdjusts(spec) ? 1 : 2;
+  const limit = spec.compat ? (spec.glow.mode > 0 && spec.glow.intensity > 0 ? "4.0" : "1.0") : "1.0e9";
+  return `
+#define KEGA_SUN_PASS
+vec3 kegaSun = vec3( 0.0 );
+float kegaFogFactor = 0.0;
+vec3 kegaSrgb( vec3 c ) { return max( 1.055 * pow( max( c, 0.0 ), vec3( 0.416666667 ) ) - 0.055, 0.0 ); }
+vec3 kegaUnsrgb( vec3 s ) { return pow( ( max( s, 0.0 ) + 0.055 ) / 1.055, vec3( 2.4 ) ); }
+vec3 kegaTone( vec3 c ) {
+	vec3 v = ${glslMat3(INTO)} * ( c * 1.8 );
+	v = ( v * ( v + 0.0245786 ) - 0.000090537 ) / ( v * ( 0.983729 * v + 0.4329510 ) + 0.238081 );
+	return clamp( ${glslMat3(BACK)} * v / ${glslNumber(whiteDivisor(spec))}, 0.0, 1.0 );
+}
+vec3 kegaToneInverse( vec3 y ) {
+	vec3 t = ${glslMat3(inverse3(BACK))} * ( y * ${glslNumber(whiteDivisor(spec))} );
+	vec3 a = 1.0 - 0.983729 * t;
+	vec3 b = 0.0245786 - 0.4329510 * t;
+	vec3 c = - ( 0.000090537 + 0.238081 * t );
+	vec3 v = ( - b + sqrt( max( b * b - 4.0 * a * c, 0.0 ) ) ) / ( 2.0 * a );
+	return ${glslMat3(inverse3(INTO))} * v / 1.8;
+}
+vec3 kegaJoined( vec3 base, vec3 sun ) {
+	float e = max( lightProbe[ 7 ].x / 1.08, 0.000001 );
+#if ${join} == 2
+	vec3 d = kegaSrgb( kegaTone( base * e ) ) + kegaSrgb( kegaTone( sun * e ) );
+	return kegaToneInverse( kegaUnsrgb( min( d, 1.0 ) ) ) / e;
+#else
+	return kegaUnsrgb( min( kegaSrgb( base * e ) + kegaSrgb( sun * e ), ${limit} ) ) / e;
+#endif
+}
+`;
+}
+const compatAdjusts = (spec) => spec.compat && spec.finish !== null && (spec.finish.saturation !== 1 || spec.finish.contrast !== 1);
+const SUN_SPLIT_BEGIN = "#if ( NUM_DIR_LIGHTS > 0 ) && defined( RE_Direct )\n";
+const SUN_SPLIT_END = "\t\tRE_Direct( directLight, geometryPosition, geometryNormal, geometryViewDir, geometryClearcoatNormal, material, reflectedLight );\n\t}\n\t#pragma unroll_loop_end\n#endif\n#if ( NUM_RECT_AREA_LIGHTS > 0 )";
+// Look の sky_style_procedural: Godot 4.6 の Compatibility の ProceduralSkyMaterial (Mac・Windows の procedural_sky と同じ)。
+// 天頂と地平線は zenith・horizon、日の色 x 強さは sunSky (sRGB の値)、ほかは文字にして埋める。
+function proceduralSkyGlsl(spec, sun, zenith, horizon, sunSky) {
+  const v3 = (a) => `vec3( ${a.map(glslNumber).join(", ")} )`;
+  const p = spec.procedural;
+  return `
+	float kegaV = clamp( d.y, -1.0, 1.0 );
+	if ( kegaV < 0.0 ) {
+		color = mix( ${v3(spec.sky.ground)}, ${v3(p.groundHorizon)}, clamp( pow( 1.0 + kegaV, ${glslNumber(0.6 / Math.max(p.groundCurve, 0.0001))} ), 0.0, 1.0 ) );
+	} else {
+		color = mix( ${zenith}, ${horizon}, clamp( pow( 1.0 - kegaV, ${glslNumber(0.6 / Math.max(spec.sky.curve, 0.0001))} ), 0.0, 1.0 ) );
+		float kegaToward = dot( ${v3([sun.x, sun.y, sun.z])}, d );
+		if ( kegaToward > 0.8660254 ) color = mix( color, ${sunSky}, clamp( pow( ( kegaToward - 0.8660254 ) / ( 1.0 - 0.8660254 ), ${glslNumber(1.6 / Math.pow(0.15, 1.4))} ), 0.0, 1.0 ) );
+	}
+	color = color * ( color * ( color * 0.305306011 + 0.682171111 ) + 0.012522878 );`;
+}
+const s0 = (sun) => sun.clone().normalize();
+function sunSkyColor(color, power) {
+  const energy = power / Math.PI;
+  return [((color >> 16) & 255) / 255 * energy, ((color >> 8) & 255) / 255 * energy, (color & 255) / 255 * energy];
+}
 function godotShadePars(spec, sun) {
   const v3 = (a) => `vec3( ${a.map(glslNumber).join(", ")} )`;
   return `
+${spec.sunPass ? sunPassPars(spec) : ""}
 float kegaAmount = 1.0;
 float kegaMetal = 0.0;
 float godotSchlick( const in float x ) {
@@ -215,7 +287,7 @@ vec3 kegaGodotSky( vec3 d ) {
 	const mat3 back = mat3( vec3( 1.60475, -0.10208, -0.00327 ), vec3( -0.53108, 1.10813, -0.07276 ), vec3( -0.07367, -0.00605, 1.07602 ) );
 	float up = clamp( d.y, -1.0, 1.0 );
 	vec3 color = up > 0.0 ? mix( lightProbe[ 6 ], lightProbe[ 5 ], pow( up, ${glslNumber(spec.sky.curve)} ) ) : mix( lightProbe[ 6 ], ${v3(spec.sky.ground)}, pow( - up, 0.4 ) );
-	color += ${v3(spec.sky.glow)} * pow( max( dot( d, ${v3([sun.x, sun.y, sun.z])} ), 0.0 ), 8.0 ) * 0.35;
+	color += ${v3(spec.sky.glow)} * pow( max( dot( d, ${v3([sun.x, sun.y, sun.z])} ), 0.0 ), 8.0 ) * 0.35;${spec.procedural ? proceduralSkyGlsl(spec, sun, "lightProbe[ 5 ]", "lightProbe[ 6 ]", "lightProbe[ 8 ]") : ""}
 	vec3 c = clamp( back * kegaGodotFit( into * ( color * ( lightProbe[ 7 ].x / 0.6 ) ) ) / ${glslNumber(whiteDivisor(spec))}, 0.0, 1.0 );
 	c = max( 1.055 * pow( c, vec3( 0.416666667 ) ) - 0.055, 0.0 );
 	return c * ( c * ( c * 0.305306011 + 0.682171111 ) + 0.012522878 );
@@ -259,7 +331,15 @@ const GODOT_RADIANCE = `{
 	}`;
 function godotShadeChunks(spec, sun) {
   THREE.ShaderChunk.lights_physical_pars_fragment = spec.shade ? LIGHTS_PHYSICAL_PARS + godotShadePars(spec, sun) : LIGHTS_PHYSICAL_PARS;
+  THREE.ShaderChunk.fog_fragment = spec.shade && spec.sunPass
+    ? FOG_FRAGMENT.replace("\tgl_FragColor.rgb = mix( gl_FragColor.rgb, fogColor, fogFactor );\n#endif", "\tgl_FragColor.rgb = mix( gl_FragColor.rgb, fogColor, fogFactor );\n\t#ifdef KEGA_SUN_PASS\n\tkegaFogFactor = fogFactor;\n\t#endif\n#endif\n#ifdef KEGA_SUN_PASS\n\tgl_FragColor.rgb = kegaJoined( gl_FragColor.rgb, kegaSun * ( 1.0 - kegaFogFactor ) );\n#endif")
+    : FOG_FRAGMENT;
   if (!spec.shade) return;
+  if (spec.sunPass) {
+    THREE.ShaderChunk.lights_fragment_begin = THREE.ShaderChunk.lights_fragment_begin
+      .replace(SUN_SPLIT_BEGIN, `${SUN_SPLIT_BEGIN}\tvec3 kegaDiffuseBefore = reflectedLight.directDiffuse;\n\tvec3 kegaSpecularBefore = reflectedLight.directSpecular;\n`)
+      .replace(SUN_SPLIT_END, SUN_SPLIT_END.replace("\n#endif\n#if ( NUM_RECT", "\n\tkegaSun = reflectedLight.directDiffuse - kegaDiffuseBefore + reflectedLight.directSpecular - kegaSpecularBefore;\n\treflectedLight.directDiffuse = kegaDiffuseBefore;\n\treflectedLight.directSpecular = kegaSpecularBefore;\n#endif\n#if ( NUM_RECT"));
+  }
   THREE.ShaderChunk.lights_fragment_begin = THREE.ShaderChunk.lights_fragment_begin
     .replace("IncidentLight directLight;", "IncidentLight directLight;\n#ifdef STANDARD\n\tmaterial.roughness = clamp( roughnessFactor, 0.0, 1.0 );\n\tkegaMetal = metalnessFactor;\n#endif")
     .replace("#if ( NUM_DIR_LIGHTS > 0 ) && defined( RE_Direct )\n", `#if ( NUM_DIR_LIGHTS > 0 ) && defined( RE_Direct )\n\tkegaAmount = ${glslNumber(spec.sunSpecular)};\n`);
@@ -268,11 +348,12 @@ function godotShadeChunks(spec, sun) {
     GODOT_RADIANCE.replace("REFLECT", glslNumber(spec.skyLight * spec.skyReflect)),
   );
 }
-function setGodotSky(probe, zenith, horizon, exposure) {
+function setGodotSky(probe, zenith, horizon, exposure, sunSky = [0, 0, 0]) {
   const c = probe.sh.coefficients;
   c[5].set(...zenith);
   c[6].set(...horizon);
   c[7].set(exposure, 0, 0);
+  c[8].set(...sunSky);
 }
 
 // メッシュの鏡面反射の強さ (kizu の set_mesh_specular) を正面の反射 (F0) に、斜めの反射の強さ (set_mesh_fresnel) を F90 に掛ける。
@@ -619,6 +700,15 @@ const COMPAT_COMMON = /* glsl */ `
     const mat3 back = mat3(vec3(1.60475, -0.10208, -0.00327), vec3(-0.53108, 1.10813, -0.07276), vec3(-0.07367, -0.00605, 1.07602));
     return clamp(back * fit(into * (c * 1.8)) / WHITE, 0.0, 1.0);
   }
+  // Godot の Compatibility の adjustment: sRGB の値で明暗の差を 0.5 のまわりに、鮮やかさを 3 色の平均のまわりに広げる。
+  vec3 adjusted(vec3 c) {
+  #ifdef ADJUST
+    c = mix(vec3(0.5), c, CONTRAST);
+    return mix(vec3(dot(c, vec3(1.0)) * (1.0 / 3.0)), c, SATURATION);
+  #else
+    return c;
+  #endif
+  }
   vec3 up(sampler2D map, vec2 uv, vec2 h) {
     vec3 c = texture2D(map, uv + vec2(-2.0 * h.x, 0.0)).rgb + texture2D(map, uv + vec2(2.0 * h.x, 0.0)).rgb;
     c += texture2D(map, uv + vec2(0.0, 2.0 * h.y)).rgb + texture2D(map, uv + vec2(0.0, -2.0 * h.y)).rgb;
@@ -637,9 +727,10 @@ class CompatPass extends Pass {
       this.levels.push(new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType }));
       this.ups.push(new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType }));
     }
+    const adjust = compatAdjusts(spec);
     const material = (main, extra = {}) =>
       new THREE.ShaderMaterial({
-        defines: { WHITE: glslFloat(whiteDivisor(spec)) },
+        defines: Object.assign({ WHITE: glslFloat(whiteDivisor(spec)) }, adjust ? { ADJUST: 1, SATURATION: glslFloat(spec.finish.saturation), CONTRAST: glslFloat(spec.finish.contrast) } : {}),
         uniforms: Object.assign(
           { source: { value: null }, glow: { value: null }, pixel: { value: new THREE.Vector2() }, godotExposure: { value: 1 }, intensity: { value: spec.glow.intensity }, glowset: { value: new THREE.Vector3(spec.glow.bloom, spec.glow.threshold, spec.glow.scale) }, srgbWhite: { value: 1.055 * Math.pow(Math.max(spec.white, 1), 1 / 2.4) - 0.055 } },
           extra,
@@ -675,11 +766,15 @@ class CompatPass extends Pass {
     this.join = material(`
       vec2 size = vec2(textureSize(source, 0));
       vec3 scene = texelFetch(source, ivec2(gl_FragCoord.xy), 0).rgb;
+      #ifdef ADJUST
+      if (intensity <= 0.0) { gl_FragColor = vec4(tenBit(adjusted(godotSrgb(aces(godotLinear(tenBit(godotSrgb(scene * godotExposure))))))), 1.0); return; }
+      #else
       if (intensity <= 0.0) { gl_FragColor = vec4(tenBit(godotSrgb(aces(scene * godotExposure))), 1.0); return; }
+      #endif
       vec3 s = code(scene) / 255.75;
       vec3 g = clamp(up(glow, gl_FragCoord.xy / size, 0.5 / size) / 3069.0 * intensity, 0.0, srgbWhite);
       vec3 c = godotLinear(s + g - s * g / srgbWhite);
-      gl_FragColor = vec4(tenBit(godotSrgb(aces(max(c, 0.0)))), 1.0);`);
+      gl_FragColor = vec4(tenBit(adjusted(godotSrgb(aces(max(c, 0.0))))), 1.0);`);
     if (!this.glow) this.join.uniforms.intensity.value = 0;
     this.quad = new FullScreenQuad(this.filter);
   }
@@ -779,7 +874,8 @@ function engineMaterials() {
 // 上は青、地平線は暖かい白、太陽の周りは明るくにじむ。カメラと一緒に動くので遠さは変わらない。
 // 雲は向きから決まる模様 (時間で動かない) なので、同じカメラからは毎回同じ空になる。
 // fog: 空に霞を掛ける割合と霞の色 (映り込みの空には掛けない)。
-function makeSky(sun, spec, fog = null) {
+// procedural: Look の sky_style_procedural の時の地面の地平線と移り方 (sky_procedural の値。日の色 x 強さは sunSky)。
+function makeSky(sun, spec, fog = null, procedural = null) {
   const clouds = spec.clouds;
   const material = new THREE.ShaderMaterial({
     side: THREE.BackSide,
@@ -799,6 +895,7 @@ function makeSky(sun, spec, fog = null) {
       cloudScale: { value: clouds.scale },
       fogTint: { value: fog ? fog.color : new THREE.Color() },
       fogSky: { value: fog ? fog.amount : 0 },
+      sunSky: { value: new THREE.Vector3(...(procedural ? procedural.sunSky : [0, 0, 0])) },
     },
     vertexShader: `
       varying vec3 vDirection;
@@ -821,6 +918,7 @@ function makeSky(sun, spec, fog = null) {
       uniform float cloudScale;
       uniform vec3 fogTint;
       uniform float fogSky;
+      uniform vec3 sunSky;
       varying vec3 vDirection;
       float hash12(vec2 p) {
         vec3 p3 = fract(vec3(p.xyx) * 0.1031);
@@ -860,7 +958,10 @@ function makeSky(sun, spec, fog = null) {
           vec3 cloud = mix(cloudShade, cloudColor, lit) + glowColor * pow(glow, 5.0) * 0.5;
           color = mix(color, cloud, cover * smoothstep(0.0, 0.16, up));
         }
-        color += glowColor * pow(glow, 600.0) * disk;
+        color += glowColor * pow(glow, 600.0) * disk;${procedural ? `
+        {
+${proceduralSkyGlsl({ sky: { ...spec, curve: spec.curve }, procedural }, s0(sun), "zenith", "horizon", "sunSky").replace(/^/gm, "      ")}
+        }` : ""}
         color = mix(color, fogTint, fogSky);
         gl_FragColor = vec4(color, 1.0);
         #include <colorspace_fragment>
@@ -1306,11 +1407,13 @@ export function createLook(canvasHost, materials = {}, values) {
   const expFog = new THREE.FogExp2(spec.fog.color, spec.fog.density);
   expFog.color = linearFog.color;
   scene.fog = spec.fog.density > 0 ? expFog : linearFog;
-  const sky = makeSky(sun, spec.sky, { color: scene.fog.color, amount: spec.fog.sky });
+  const sunSky = (color, power) => (spec.procedural ? sunSkyColor(color, power) : [0, 0, 0]);
+  const procedural = spec.procedural ? { ...spec.procedural, sunSky: sunSky(spec.sun.color, spec.sun.intensity) } : null;
+  const sky = makeSky(sun, spec.sky, { color: scene.fog.color, amount: spec.fog.sky }, procedural);
   scene.add(sky);
   const skyProbe = new THREE.LightProbe();
   if (spec.skyFill) setSkyFill(skyProbe, spec.skyFill, spec.sky.zenith, spec.sky.horizon, spec.sky.ground, spec.skyLight);
-  if (spec.shade) setGodotSky(skyProbe, spec.sky.zenith, spec.sky.horizon, spec.exposure);
+  if (spec.shade) setGodotSky(skyProbe, spec.sky.zenith, spec.sky.horizon, spec.exposure, sunSky(spec.sun.color, spec.sun.intensity));
   if (spec.skyFill || spec.shade) scene.add(skyProbe);
   const pmrem = new THREE.PMREMGenerator(renderer);
   const skyScene = new THREE.Scene();
@@ -1360,7 +1463,8 @@ export function createLook(canvasHost, materials = {}, values) {
   composer.addPass(new RenderPass(scene, view));
   if (spec.occlusion) composer.addPass(new OcclusionPass(scene, view, spec.occlusion));
   if (spec.compat) {
-    if (spec.finish) composer.addPass(finishPass(spec.finish));
+    const finish = spec.finish && compatAdjusts(spec) ? { ...spec.finish, saturation: 1, contrast: 1 } : spec.finish;
+    if (finish && (finish.vignette !== 0 || finish.saturation !== 1 || finish.contrast !== 1 || finish.lift.some((x) => x !== 0))) composer.addPass(finishPass(finish));
     composer.addPass(new CompatPass(spec));
   }
   const soft = !spec.compat && spec.glow.mode > 0;
@@ -1802,6 +1906,11 @@ export function createLook(canvasHost, materials = {}, values) {
       light.intensity = env ? env.sunPower * M : spec.sun.intensity;
       renderer.toneMappingExposure = env ? env.exposure * M : spec.exposure;
       if (spec.shade) skyProbe.sh.coefficients[7].x = renderer.toneMappingExposure;
+      if (spec.procedural) {
+        const next = sunSky(light.color.getHex(), light.intensity);
+        sky.material.uniforms.sunSky.value.set(...next);
+        skyProbe.sh.coefficients[8].set(...next);
+      }
     },
     // そのフレームの空と霞 (kizu の set_sky の引数。色は 1000 倍、距離は mm)。null なら Look のまま。
     // 映り込みの環境マップは色を丸めた鍵が変わった時だけ作り直す (値だけで決まるので、同じ入力からは同じ絵)。
@@ -1814,7 +1923,7 @@ export function createLook(canvasHost, materials = {}, values) {
       linearFog.near = next ? next.fogNear * M : spec.fog.near;
       linearFog.far = next ? next.fogFar * M : spec.fog.far;
       if (spec.skyFill) setSkyFill(skyProbe, spec.skyFill, zenith, horizon, spec.sky.ground, spec.skyLight);
-      if (spec.shade) setGodotSky(skyProbe, zenith, horizon, renderer.toneMappingExposure);
+      if (spec.shade) setGodotSky(skyProbe, zenith, horizon, renderer.toneMappingExposure, skyProbe.sh.coefficients[8].toArray());
       const round = (c) => c.map((v) => Math.round(v / SKY_STEP));
       const key = next ? [...round(zenith), ...round(horizon)].join(",") : "";
       if (key === skyKey) return;

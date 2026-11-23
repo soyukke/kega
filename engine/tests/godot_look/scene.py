@@ -172,3 +172,61 @@ void sky() {{
 	COLOR = encode(color);
 }}
 """}
+
+
+# A field: Godot's ProceduralSkyMaterial, a colored ambient light, ACES, adjustments, glow with bloom, exponential fog, a
+# DirectionalLight3D (shadows on: Compatibility draws it in its own pass) over a rough ground seen at a grazing angle. Colors
+# that kega keeps in 8 bits are given in 8 bits. The camera's near and far are kega's. Godot's DirectionalLight3D has a
+# light_specular of 1 (kega's sun_specular 1).
+FIELD_PLAIN = {
+    "field": True,
+    "sky_top": [0.33, 0.57, 0.72],
+    "sky_horizon": [0.79, 0.87, 0.81],
+    "sky_curve": 0.15,
+    "ground_horizon": [0.62, 0.55, 0.45],
+    "ground_bottom": [0.2, 0.25, 0.2],
+    "ground_curve": 0.02,
+    "ambient": 0xADC2D4,
+    "ambient_energy": 0.55,
+    "exposure": 1.0,
+    "white": 1.0,
+    "adjust": True,
+    "saturation": 1.05,
+    "contrast": 1.02,
+    "glow": True,
+    "intensity": 0.9,
+    "bloom": 0.05,
+    "threshold": 0.95,
+    "fog": True,
+    "fog_density": 0.00004,
+    "fog_color": 0xB8D1BA,
+    "sun_rotation": [-52.0, -35.0, 0.0],
+    "sun_color": 0xFFEDD1,
+    "sun_energy": 0.95,
+    "shadow": True,
+    "ground_size": [400000.0, 120000.0],
+    "ground_color": 0x4A6E40,
+    "ground_rough": 1.0,
+    "eye": [0.0, 20.0, 0.0],
+    "target": [0.0, 0.0, -100.0],
+    "fov": 75.0,
+    "near": 0.1,
+    "far": 1500.0,
+    "limit": 1,
+}
+# With glow, Compatibility keeps the 3D picture in 10 bits at a quarter (one step moves the screen about 2 levels), so a
+# boundary between steps that kega places a pixel off differs by 2; kega's reflection of the rough ground (rings that
+# stand for Godot's filtered sky cubemap) is also about 1% off. Those cases allow 2.
+BARE = {"adjust": False, "glow": False, "fog": False}
+FIELD_CASES = [
+    ("field", {"limit": 2}),
+    ("field_red", {"ground_color": 0xFF0000, "limit": 2}),
+    ("field_bare", {**BARE}),
+    ("field_bare_unshadowed", {**BARE, "shadow": False}),
+    ("field_adjust", {**BARE, "adjust": True}),
+    ("field_fog", {**BARE, "fog": True}),
+]
+
+
+def field_case(name):
+    return {**FIELD_PLAIN, **dict(FIELD_CASES)[name]}

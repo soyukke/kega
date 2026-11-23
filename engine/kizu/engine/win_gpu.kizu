@@ -60,6 +60,8 @@ fn win_shader_source() -> []u8 {
         \\  float4 glowlv2;
         \\  float4 post;
         \\  float4 shading;
+        \\  float4 procsky;
+        \\  float4 sunsky;
         \\};
         \\// 今描く形の頂点とインスタンスの始まり。
         \\cbuffer Batch : register(b1) { uint4 batch; };
@@ -114,7 +116,22 @@ fn win_shader_source() -> []u8 {
         \\float3 shown_srgb(float3 c) { return post.y > 0.5 ? ten_bit(godot_srgb(c)) : to_srgb(c); }
         \\// Compatibility でにじみがある時の 2 枚目: 光の強さの代わりに、Godot の 10 bit (x0.25) の sRGB の値 (整数 0..1023)。
         \\float3 compat_code(float3 c) { return round(saturate(0.25 * godot_srgb(c * post.w)) * 1023.0); }
-        \\float3 strong(float3 c) { return post.y > 1.5 ? compat_code(c) : c; }
+        \\// にじみが無く adjustment がある時は、Godot の 10 bit の sRGB の値 (整数 0..1023) を持つ (仕上げの adjusted が読む)。
+        \\float3 strong(float3 c) {
+        \\  if (post.y > 1.5) { return compat_code(c); }
+        \\  if (shading.w > 0.5 && shading.w < 1.5) { return round(saturate(godot_srgb(c * post.w)) * 1023.0); }
+        \\  return c;
+        \\}
+        \\float3 godot_unsrgb(float3 s) { return pow((max(s, 0.0) + 0.055) / 1.055, 2.4); }
+        \\// Look の sky_style_procedural: Godot 4.6 の Compatibility の ProceduralSkyMaterial (Mac の procedural_sky と同じ)。
+        \\float3 procedural_sky(float3 d) {
+        \\  float v = clamp(d.y, -1.0, 1.0);
+        \\  if (v < 0.0) { return godot_linear(lerp(sky_low.rgb, procsky.rgb, saturate(pow(1.0 + v, procsky.w)))); }
+        \\  float3 color = lerp(sky_zen.rgb, sky_hor.rgb, saturate(pow(1.0 - v, sky_zen.w)));
+        \\  float toward = dot(sun.xyz, d);
+        \\  if (toward > 0.8660254) { color = lerp(color, sunsky.rgb, saturate(pow((toward - 0.8660254) / (1.0 - 0.8660254), sunsky.w))); }
+        \\  return godot_linear(color);
+        \\}
         \\#endif
         \\
         \\float sky_hash(float2 p) {
@@ -142,6 +159,9 @@ fn win_shader_source() -> []u8 {
         \\}
         \\
         \\float3 sky_color(float3 d, float3 s) {
+        \\#ifdef POST
+        \\  if (sunsky.w > 0.0) { return procedural_sky(d); }
+        \\#endif
         \\  float upward = clamp(d.y, -1.0, 1.0);
         \\  float3 color = upward > 0.0 ? lerp(sky_hor.rgb, sky_zen.rgb, pow(upward, sky_zen.w)) : lerp(sky_hor.rgb, sky_low.rgb, pow(-upward, 0.4));
         \\  float glow = max(dot(d, s), 0.0);
@@ -366,6 +386,7 @@ fn win_shader_source() -> []u8 {
         \\  float upward = clamp(d.y, -1.0, 1.0);
         \\  float3 color = upward > 0.0 ? lerp(sky_hor.rgb, sky_zen.rgb, pow(upward, sky_zen.w)) : lerp(sky_hor.rgb, sky_low.rgb, pow(-upward, 0.4));
         \\  color += sky_glow.rgb * pow(max(dot(d, sun.xyz), 0.0), 8.0) * 0.35;
+        \\  if (sunsky.w > 0.0) { color = procedural_sky(d); }
         \\  return godot_linear(godot_srgb(aces_w(color, lens.w, post.x)));
         \\}
         \\
@@ -392,7 +413,7 @@ fn win_shader_source() -> []u8 {
         \\  return c;
         \\}
         \\
-        \\float3 shade_godot(float3 albedo, float metal, float rough, float coat, float specular, float3 normal, float3 world, float receives) {
+        \\float3 shade_godot(float3 albedo, float metal, float rough, float coat, float specular, float3 normal, float3 world, float receives, inout float3 apart) {
         \\  float3 n = normalize(normal);
         \\  float3 v = normalize(eye.xyz - world);
         \\  if (dot(n, v) < 0.0) { n = -n; }
@@ -403,6 +424,7 @@ fn win_shader_source() -> []u8 {
         \\  float lit = 1.0;
         \\  if (receives > 0.5) { lit = reached(mul(light, float4(world + n * 0.03, 1.0)), shadow, lift_tex.w, 0.0004); }
         \\  float3 color = lit * sunc.rgb * (godot_direct(n, v, sun.xyz, diffuse, f0, rough, shading.y) + coat * brdf(n, v, sun.xyz, none, gloss, 1.0, 0.1));
+        \\  if (shading.z > 0.5) { apart = color; color = (0.0).xxx; }
         \\  float outdoors = ground.w * tune.y;
         \\  float3 ambient = lerp(ground.rgb, sky.rgb, 0.5 + 0.5 * n.y) * sky.w / PI + sky_irradiance(n) * outdoors * skylit.rgb;
         \\  color += ambient * diffuse;
@@ -467,6 +489,45 @@ fn win_shader_source() -> []u8 {
         \\  return saturate((color - 0.18) * right.w + 0.18);
         \\}
         \\
+        \\#ifdef POST
+        \\// Godot の Compatibility の adjustment (Mac の godot_bcs と同じ)。
+        \\float3 godot_bcs(float3 c) {
+        \\  c = lerp((0.5).xxx, c, right.w);
+        \\  return lerp((dot(c, float3(1.0, 1.0, 1.0)) * (1.0 / 3.0)).xxx, c, front.w);
+        \\}
+        \\
+        \\// 影を落とす日 (shade_style_compatibility_shadow): 日の外の光と日を、露出を掛けた sRGB の値で足して光の強さに戻す (Mac の joined と同じ)。
+        \\float3 joined(float3 base, float3 sunlight) {
+        \\  float e = max(post.y > 0.5 ? post.w : lens.w / 1.08, 0.000001);
+        \\  float3 s = godot_srgb(base * e) + godot_srgb(sunlight * e);
+        \\  if (post.y > 0.5) { s = min(s, post.y > 1.5 ? 4.0 : 1.0); }
+        \\  return godot_unsrgb(s) / e;
+        \\}
+        \\
+        \\// Compatibility でにじみが無く adjustment がある時の仕上げ (Mac の adjusted と同じ)。
+        \\float3 adjusted(float3 code) {
+        \\  return ten_bit(godot_bcs(godot_srgb(aces_w(godot_linear(round(code) / 1023.0), 1.08, post.x))));
+        \\}
+        \\
+        \\// finish の、日を別に持つ形 (Mac の finish_apart と同じ)。
+        \\Lit finish_apart(float3 color, float3 apart, float3 world, float alpha, float2 pos) {
+        \\  float depth = dot(world - eye.xyz, front.xyz);
+        \\  float open = open_at(pos);
+        \\  float fogged = haze.x > 0.0 ? 1.0 - exp(-haze.x * length(world - eye.xyz)) : smoothstep(sun.w, eye.w, depth);
+        \\  float f = fogged * ground.w;
+        \\  float3 base = lifted(lerp(color * open, fog_tint.rgb, f));
+        \\  float3 sunlight = apart * open * (1.0 - f);
+        \\  float edge = rim(pos);
+        \\  if (post.y > 0.5 && post.y < 1.5 && shading.w < 0.5) {
+        \\    float3 each = ten_bit(godot_srgb(aces_w(base * edge, lens.w, post.x)) + godot_srgb(aces_w(sunlight * edge, lens.w, post.x)));
+        \\    return both(float4(each * alpha, alpha), float4((base + sunlight) * alpha, alpha));
+        \\  }
+        \\  float3 c = joined(base, sunlight);
+        \\  float3 shown = graded(shown_srgb(aces_w(c * edge, lens.w, post.x)));
+        \\  return both(float4(shown * alpha, alpha), float4(strong(c) * alpha, alpha));
+        \\}
+        \\#endif
+        \\
         \\Lit finish(float3 color, float3 world, float alpha, float2 pos) {
         \\  float depth = dot(world - eye.xyz, front.xyz);
         \\  color *= open_at(pos);
@@ -490,6 +551,7 @@ fn win_shader_source() -> []u8 {
         \\  if (shading.x > 0.5) { albedo = godot_linear(i.color.rgb); }
         \\#endif
         \\  float3 color = albedo;
+        \\  float3 apart = (0.0).xxx;
         \\  if (material < 3) {
         \\    float rough = 0.6;
         \\    float metal = 0.0;
@@ -497,13 +559,19 @@ fn win_shader_source() -> []u8 {
         \\    if (material == 2) { rough = 0.08; metal = 0.8; }
         \\    if (i.surface.x >= 0.0) { rough = i.surface.x; }
         \\#ifdef POST
-        \\    if (shading.x > 0.5) { color = shade_godot(albedo, metal, rough, 0.0, i.surface.y, i.normal, i.world, i.receives); }
+        \\    if (shading.x > 0.5) { color = shade_godot(albedo, metal, rough, 0.0, i.surface.y, i.normal, i.world, i.receives, apart); }
         \\    else { color = shade(albedo, metal, rough, 0.0, i.surface.y, i.surface.z, i.normal, i.world, i.receives); }
         \\#else
         \\    color = shade(albedo, metal, rough, 0.0, i.surface.y, i.surface.z, i.normal, i.world, i.receives);
         \\#endif
         \\  }
+        \\#ifdef POST
+        \\  Lit lit;
+        \\  if (shading.z > 0.5 && material < 3) { lit = finish_apart(color, apart, i.world, i.color.a, i.pos.xy); }
+        \\  else { lit = finish(color, i.world, i.color.a, i.pos.xy); }
+        \\#else
         \\  Lit lit = finish(color, i.world, i.color.a, i.pos.xy);
+        \\#endif
         \\  lit.color.a = i.color.a < 0.999 ? 0.0 : 1.0;
         \\  if (material == 5) { lit.hdr.a = 0.0; }
         \\  return lit;
@@ -517,7 +585,9 @@ fn win_shader_source() -> []u8 {
         \\  if (pp.w > 0.5) { return both(float4(to_srgb(base.rgb) * base.a, base.a), float4(base.rgb * base.a, base.a)); }
         \\#endif
         \\#ifdef POST
-        \\  float3 color = (shading.x > 0.5 ? shade_godot(base.rgb, pp.x, pp.y, pp.z, pq.x, i.normal, i.world, 1.0) : shade(base.rgb, pp.x, pp.y, pp.z, pq.x, pq.y, i.normal, i.world, 1.0)) + pglow.rgb;
+        \\  float3 apart = (0.0).xxx;
+        \\  float3 color = (shading.x > 0.5 ? shade_godot(base.rgb, pp.x, pp.y, pp.z, pq.x, i.normal, i.world, 1.0, apart) : shade(base.rgb, pp.x, pp.y, pp.z, pq.x, pq.y, i.normal, i.world, 1.0)) + pglow.rgb;
+        \\  if (shading.z > 0.5) { return finish_apart(color, apart, i.world, base.a, i.pos.xy); }
         \\#else
         \\  float3 color = shade(base.rgb, pp.x, pp.y, pp.z, pq.x, pq.y, i.normal, i.world, 1.0) + pglow.rgb;
         \\#endif
@@ -813,7 +883,9 @@ fn win_shader_source() -> []u8 {
         \\  float3 s = round(code) / 255.75;
         \\  float3 g = clamp(compat_up(glow0, pos / size, 0.5 / size) / 3069.0 * glowset.x, 0.0, post.z);
         \\  float3 c = godot_linear(s + g - s * g / post.z);
-        \\  return ten_bit(godot_srgb(aces_w(max(c, 0.0), 1.08, post.x)));
+        \\  float3 t = godot_srgb(aces_w(max(c, 0.0), 1.08, post.x));
+        \\  if (shading.w > 1.5) { t = godot_bcs(t); }
+        \\  return ten_bit(t);
         \\}
         \\#endif
         \\
@@ -825,12 +897,17 @@ fn win_shader_source() -> []u8 {
         \\  float3 scene = hdr_map.Load(int3(int2(pos), 0)).rgb * rim(pos);
         \\  if (base.a < 1.0) { base.rgb = lerp(graded(shown_srgb(aces_w(scene, lens.w, post.x))), base.rgb, base.a); }
         \\  base.a = 1.0;
+        \\  bool inside = pos.x >= stage.x && pos.y >= stage.y && pos.x < stage.x + stage.z && pos.y < stage.y + stage.w;
+        \\  if (shading.w > 0.5 && shading.w < 1.5 && inside) { return float4(adjusted(hdr_map.Load(int3(int2(pos), 0)).rgb), 1.0); }
         \\  if ((haze.w > 0.5 ? glowset.x : flare.x) <= 0.0 || pos.x < stage.x || pos.y < stage.y || pos.x >= stage.x + stage.z || pos.y >= stage.y + stage.w) { return base; }
         \\  uint w;
         \\  uint h;
         \\  ldr_map.GetDimensions(w, h);
         \\  float2 uv = pos / float2(w, h);
-        \\  if (post.y > 0.5) { return haze.w > 0.5 ? float4(graded(compat_join(hdr_map.Load(int3(int2(pos), 0)).rgb, pos, float2(w, h))), 1.0) : base; }
+        \\  if (post.y > 0.5) {
+        \\    float3 joined_glow = compat_join(hdr_map.Load(int3(int2(pos), 0)).rgb, pos, float2(w, h));
+        \\    return haze.w > 0.5 ? float4(shading.w > 1.5 ? joined_glow : graded(joined_glow), 1.0) : base;
+        \\  }
         \\  if (haze.w > 0.5 && glowlv2.w > 1.5) {
         \\    float3 g = glowset.x * (glow_cubic(glow0, glowlv.x, uv) + glow_cubic(glow1, glowlv.y, uv) + glow_cubic(glow2, glowlv.z, uv) + glow_cubic(glow3, glowlv.w, uv) + glow_cubic(glow4, glowlv2.x, uv) + glow_cubic(glow5, glowlv2.y, uv) + glow_cubic(glow6, glowlv2.z, uv));
         \\    if (haze.w < 1.5) { return float4(to_srgb(soft_light(to_linear(unquantized(base.rgb, scene)), aces_w(g, 1.0, post.x))), 1.0); }
@@ -1757,7 +1834,7 @@ fn win_swap_post(old: usize, made: usize) -> usize {
 }
 
 fn win_fit_post(gpu: &var WinGpu) -> void {
-    if gpu.post_made or (white_point(&gpu.look) <= 0.0 and !post_compatibility(&gpu.look) and !shade_compatibility(&gpu.look)) {
+    if gpu.post_made or (white_point(&gpu.look) <= 0.0 and !post_compatibility(&gpu.look) and !shade_compatibility(&gpu.look) and !sky_procedural(&gpu.look)) {
         return;
     }
     gpu.post_made = true;
@@ -1814,7 +1891,7 @@ fn win_draw_3d(gpu: &var WinGpu, scene: &Scene, target: usize, width: i64, heigh
     win_fit_post(gpu);
     win_fit_depth(gpu, width, height);
     win_fit_shadow(gpu);
-    var uni = [468]f32{};
+    var uni = [476]f32{};
     let camera = camera_of(scene, stage.width / math::max<f64>(stage.height, 1.0));
     let slots = uniforms(scene, &camera, &gpu.look, &var uni);
     uni[388] = cast<f32>(stage.x);

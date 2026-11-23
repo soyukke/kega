@@ -13,7 +13,7 @@ fn instance_floats() -> i64 {
 }
 
 fn uniform_floats() -> i64 {
-    return 468;
+    return 476;
 }
 
 fn spot_size() -> i64 {
@@ -81,6 +81,8 @@ fn shader_source() -> []u8 {
         \\  float4 glowlv2;
         \\  float4 post;
         \\  float4 shading;
+        \\  float4 procsky;
+        \\  float4 sunsky;
         \\};
         \\struct Out { float4 pos [[position]]; float3 world; float3 normal; float4 color; float material; float receives; float3 surface [[flat]]; };
         \\struct MeshOut { float4 pos [[position]]; float3 world; float3 normal; float2 uv; };
@@ -95,6 +97,7 @@ fn shader_source() -> []u8 {
         \\float3 godot_srgb(float3 c) { return max(1.055 * precise::pow(max(c, 0.0), 0.416666667) - 0.055, 0.0); }
         \\float3 godot_linear(float3 c) { return c * (c * (c * 0.305306011 + 0.682171111) + 0.012522878); }
         \\float3 ten_bit(float3 c) { return rint(saturate(c) * 1023.0) / 1023.0; }
+        \\float3 godot_unsrgb(float3 s) { return precise::pow((max(s, 0.0) + 0.055) / 1.055, 2.4); }
         \\
         \\float sky_hash(float2 p) {
         \\  float3 p3 = fract(float3(p.x, p.y, p.x) * 0.1031);
@@ -120,7 +123,19 @@ fn shader_source() -> []u8 {
         \\  return v;
         \\}
         \\
+        \\// Look の sky_style_procedural: Godot 4.6 の Compatibility の ProceduralSkyMaterial。色を sRGB の値で混ぜて 3 次の式で線形にする。
+        \\// 太陽のまわり (30 度まで) は日の色 x 強さへ寄せる。
+        \\float3 procedural_sky(float3 d, constant Uni& u) {
+        \\  float v = clamp(d.y, -1.0, 1.0);
+        \\  if (v < 0.0) { return godot_linear(mix(u.sky_low.rgb, u.procsky.rgb, saturate(pow(1.0 + v, u.procsky.w)))); }
+        \\  float3 sky = mix(u.sky_zen.rgb, u.sky_hor.rgb, saturate(pow(1.0 - v, u.sky_zen.w)));
+        \\  float toward = dot(u.sun.xyz, d);
+        \\  if (toward > 0.8660254) { sky = mix(sky, u.sunsky.rgb, saturate(pow((toward - 0.8660254) / (1.0 - 0.8660254), u.sunsky.w))); }
+        \\  return godot_linear(sky);
+        \\}
+        \\
         \\float3 sky_color(float3 d, float3 s, constant Uni& u) {
+        \\  if (u.sunsky.w > 0.0) { return procedural_sky(d, u); }
         \\  float upward = clamp(d.y, -1.0, 1.0);
         \\  float3 color = upward > 0.0 ? mix(u.sky_hor.rgb, u.sky_zen.rgb, pow(upward, u.sky_zen.w)) : mix(u.sky_hor.rgb, u.sky_low.rgb, pow(-upward, 0.4));
         \\  float glow = max(dot(d, s), 0.0);
@@ -338,6 +353,7 @@ fn shader_source() -> []u8 {
         \\  float upward = clamp(d.y, -1.0, 1.0);
         \\  float3 color = upward > 0.0 ? mix(u.sky_hor.rgb, u.sky_zen.rgb, pow(upward, u.sky_zen.w)) : mix(u.sky_hor.rgb, u.sky_low.rgb, pow(-upward, 0.4));
         \\  color += u.sky_glow.rgb * pow(max(dot(d, u.sun.xyz), 0.0), 8.0) * 0.35;
+        \\  if (u.sunsky.w > 0.0) { color = procedural_sky(d, u); }
         \\  return godot_linear(godot_srgb(aces(color, u.lens.w, u.post.x)));
         \\}
         \\
@@ -368,7 +384,7 @@ fn shader_source() -> []u8 {
         \\}
         \\
         \\float3 shade_godot(float3 albedo, float metal, float rough, float coat, float specular, float3 normal, float3 world, float receives, constant Uni& u,
-        \\    depth2d<float> shadow, depth2d<float> spot0, depth2d<float> spot1, depth2d<float> spot2, depth2d<float> spot3) {
+        \\    depth2d<float> shadow, depth2d<float> spot0, depth2d<float> spot1, depth2d<float> spot2, depth2d<float> spot3, thread float3& apart) {
         \\  float3 n = normalize(normal);
         \\  float3 v = normalize(u.eye.xyz - world);
         \\  if (dot(n, v) < 0.0) { n = -n; }
@@ -378,6 +394,7 @@ fn shader_source() -> []u8 {
         \\  float3 none = float3(0.0);
         \\  float3 gloss = float3(0.04);
         \\  float3 color = lit * u.sunc.rgb * (godot_direct(n, v, u.sun.xyz, diffuse, f0, rough, u.shading.y) + coat * brdf(n, v, u.sun.xyz, none, gloss, 1.0, 0.1));
+        \\  if (u.shading.z > 0.5) { apart = color; color = float3(0.0); }
         \\  float outdoors = u.ground.w * u.tune.y;
         \\  float3 ambient = mix(u.ground.rgb, u.sky.rgb, 0.5 + 0.5 * n.y) * u.sky.w / M_PI_F + sky_irradiance(n, u) * outdoors * u.skylit.rgb;
         \\  color += ambient * diffuse;
@@ -436,7 +453,32 @@ fn shader_source() -> []u8 {
         \\
         \\// Compatibility でにじみがある時の 2 枚目: 光の強さの代わりに、Godot の 10 bit (x0.25) の sRGB の値 (整数 0..1023)。
         \\float3 compat_code(float3 c, constant Uni& u) { return rint(saturate(0.25 * godot_srgb(c * u.post.w)) * 1023.0); }
-        \\float3 strong(float3 c, constant Uni& u) { return u.post.y > 1.5 ? compat_code(c, u) : c; }
+        \\// にじみが無く adjustment がある時は、Godot の 10 bit の sRGB の値 (整数 0..1023) を持つ (仕上げの adjusted が読む)。
+        \\float3 strong(float3 c, constant Uni& u) {
+        \\  if (u.post.y > 1.5) { return compat_code(c, u); }
+        \\  if (u.shading.w > 0.5 && u.shading.w < 1.5) { return rint(saturate(godot_srgb(c * u.post.w)) * 1023.0); }
+        \\  return c;
+        \\}
+        \\
+        \\// Godot の Compatibility の adjustment: sRGB の値で明暗の差を 0.5 のまわりに、鮮やかさを 3 色の平均のまわりに広げる。
+        \\float3 godot_bcs(float3 c, constant Uni& u) {
+        \\  c = mix(float3(0.5), c, u.right.w);
+        \\  return mix(float3(dot(c, float3(1.0)) * (1.0 / 3.0)), c, u.front.w);
+        \\}
+        \\
+        \\// 影を落とす日 (shade_style_compatibility_shadow): Godot の Compatibility は日を別の pass で描き、露出を掛けた sRGB の値で足す。
+        \\// 足した値を光の強さに戻す (Compatibility の仕上げなら画面の上限で切る。にじみがあれば 4、無ければ 1)。
+        \\float3 joined(float3 base, float3 sun, constant Uni& u) {
+        \\  float e = max(u.post.y > 0.5 ? u.post.w : u.lens.w / 1.08, 0.000001);
+        \\  float3 s = godot_srgb(base * e) + godot_srgb(sun * e);
+        \\  if (u.post.y > 0.5) { s = min(s, u.post.y > 1.5 ? 4.0 : 1.0); }
+        \\  return godot_unsrgb(s) / e;
+        \\}
+        \\
+        \\// Compatibility でにじみが無く adjustment がある時の仕上げ: 2 枚目の 10 bit の sRGB の値を 3 次の式で線形に戻し、ACES と adjustment。
+        \\float3 adjusted(float3 code, constant Uni& u) {
+        \\  return ten_bit(godot_bcs(godot_srgb(aces(godot_linear(rint(code) / 1023.0), 1.08, u.post.x)), u));
+        \\}
         \\
         \\float3 graded(float3 color, constant Uni& u) {
         \\  color = mix(float3(dot(color, float3(0.2126, 0.7152, 0.0722))), color, u.front.w);
@@ -453,6 +495,26 @@ fn shader_source() -> []u8 {
         \\  return both(float4(shown * alpha, alpha), float4(strong(color, u) * alpha, alpha));
         \\}
         \\
+        \\// finish の、日を別に持つ形: 霞は日の外の光を霞の色へ寄せ、日は霞の分だけ弱める (Godot の日の pass と同じ)。
+        \\// Compatibility で仕上げの pass が無い時 (にじみも adjustment も無い) は、Godot と同じく pass ごとにトーンマップしてから足す。
+        \\// 足した値は 1 回だけ 10 bit に丸める (Mac の Godot の画面と同じ。先の pass の値を丸めずに足す)。
+        \\Lit finish_apart(float3 color, float3 apart, float3 world, float alpha, float2 pos, constant Uni& u, texture2d<float> dim) {
+        \\  float depth = dot(world - u.eye.xyz, u.front.xyz);
+        \\  float open = open_at(pos, u, dim);
+        \\  float fogged = u.haze.x > 0.0 ? 1.0 - exp(-u.haze.x * length(world - u.eye.xyz)) : smoothstep(u.sun.w, u.eye.w, depth);
+        \\  float f = fogged * u.ground.w;
+        \\  float3 base = lifted(mix(color * open, u.fog_tint.rgb, f), u);
+        \\  float3 sun = apart * open * (1.0 - f);
+        \\  float edge = rim(pos, u);
+        \\  if (u.post.y > 0.5 && u.post.y < 1.5 && u.shading.w < 0.5) {
+        \\    float3 each = ten_bit(godot_srgb(aces(base * edge, u.lens.w, u.post.x)) + godot_srgb(aces(sun * edge, u.lens.w, u.post.x)));
+        \\    return both(float4(each * alpha, alpha), float4((base + sun) * alpha, alpha));
+        \\  }
+        \\  float3 c = joined(base, sun, u);
+        \\  float3 shown = graded(shown_srgb(aces(c * edge, u.lens.w, u.post.x), u), u);
+        \\  return both(float4(shown * alpha, alpha), float4(strong(c, u) * alpha, alpha));
+        \\}
+        \\
         \\fragment Lit shape_fragment(Out in [[stage_in]], constant Uni& u [[buffer(0)]], depth2d<float> shadow [[texture(0)]],
         \\    depth2d<float> spot0 [[texture(2)]], depth2d<float> spot1 [[texture(3)]], depth2d<float> spot2 [[texture(4)]],
         \\    depth2d<float> spot3 [[texture(5)]], texture2d<float> dim [[texture(6)]]) {
@@ -460,16 +522,17 @@ fn shader_source() -> []u8 {
         \\  if (in.color.a < 0.999 && dot(in.normal, u.eye.xyz - in.world) < 0.0) { discard_fragment(); }
         \\  float3 albedo = u.shading.x > 0.5 ? godot_linear(in.color.rgb) : to_linear(in.color.rgb);
         \\  float3 color = albedo;
+        \\  float3 apart = float3(0.0);
         \\  if (material < 3) {
         \\    float rough = 0.6;
         \\    float metal = 0.0;
         \\    if (material == 1) { rough = 0.35; metal = 0.85; }
         \\    if (material == 2) { rough = 0.08; metal = 0.8; }
         \\    if (in.surface.x >= 0.0) { rough = in.surface.x; }
-        \\    if (u.shading.x > 0.5) { color = shade_godot(albedo, metal, rough, 0.0, in.surface.y, in.normal, in.world, in.receives, u, shadow, spot0, spot1, spot2, spot3); }
+        \\    if (u.shading.x > 0.5) { color = shade_godot(albedo, metal, rough, 0.0, in.surface.y, in.normal, in.world, in.receives, u, shadow, spot0, spot1, spot2, spot3, apart); }
         \\    else { color = shade(albedo, metal, rough, 0.0, in.surface.y, in.surface.z, in.normal, in.world, in.receives, u, shadow, spot0, spot1, spot2, spot3); }
         \\  }
-        \\  Lit lit = finish(color, in.world, in.color.a, in.pos.xy, u, dim);
+        \\  Lit lit = u.shading.z > 0.5 && material < 3 ? finish_apart(color, apart, in.world, in.color.a, in.pos.xy, u, dim) : finish(color, in.world, in.color.a, in.pos.xy, u, dim);
         \\  lit.color.a = in.color.a < 0.999 ? 0.0 : 1.0;
         \\  if (material == 5) { lit.hdr.a = 0.0; }
         \\  return lit;
@@ -480,8 +543,10 @@ fn shader_source() -> []u8 {
         \\  constexpr sampler smooth(filter::linear, mip_filter::linear, address::repeat, max_anisotropy(4));
         \\  float4 base = part.color * skin.sample(smooth, in.uv);
         \\  if (part.p.w > 0.5) { return both(float4(to_srgb(base.rgb) * base.a, base.a), float4(strong(base.rgb, u) * base.a, base.a)); }
-        \\  float3 color = u.shading.x > 0.5 ? shade_godot(base.rgb, part.p.x, part.p.y, part.p.z, part.q.x, in.normal, in.world, 1.0, u, shadow, spot0, spot1, spot2, spot3) : shade(base.rgb, part.p.x, part.p.y, part.p.z, part.q.x, part.q.y, in.normal, in.world, 1.0, u, shadow, spot0, spot1, spot2, spot3);
+        \\  float3 apart = float3(0.0);
+        \\  float3 color = u.shading.x > 0.5 ? shade_godot(base.rgb, part.p.x, part.p.y, part.p.z, part.q.x, in.normal, in.world, 1.0, u, shadow, spot0, spot1, spot2, spot3, apart) : shade(base.rgb, part.p.x, part.p.y, part.p.z, part.q.x, part.q.y, in.normal, in.world, 1.0, u, shadow, spot0, spot1, spot2, spot3);
         \\  color += part.glow.rgb;
+        \\  if (u.shading.z > 0.5) { return finish_apart(color, apart, in.world, base.a, in.pos.xy, u, dim); }
         \\  return finish(color, in.world, base.a, in.pos.xy, u, dim);
         \\}
         \\
@@ -721,7 +786,9 @@ fn shader_source() -> []u8 {
         \\  float3 s = rint(code) / 255.75;
         \\  float3 g = clamp(compat_up(glow, pos / size, 0.5 / size) / 3069.0 * u.glowset.x, 0.0, u.post.z);
         \\  float3 c = godot_linear(s + g - s * g / u.post.z);
-        \\  return ten_bit(godot_srgb(aces(max(c, 0.0), 1.08, u.post.x)));
+        \\  float3 t = godot_srgb(aces(max(c, 0.0), 1.08, u.post.x));
+        \\  if (u.shading.w > 1.5) { t = godot_bcs(t, u); }
+        \\  return ten_bit(t);
         \\}
         \\
         \\// 8 bit の表示の色 base を、光の強さ scene から小数のまま作り直す (8 bit に丸めた値と合わない所、光を受けない物などは base のまま)。
@@ -821,9 +888,14 @@ fn shader_source() -> []u8 {
         \\  float3 scene = hdr_map.read(uint2(pos)).rgb * rim(pos, u);
         \\  if (base.a < 1.0) { base.rgb = mix(graded(shown_srgb(aces(scene, u.lens.w, u.post.x), u), u), base.rgb, base.a); }
         \\  base.a = 1.0;
+        \\  bool inside = pos.x >= u.stage.x && pos.y >= u.stage.y && pos.x < u.stage.x + u.stage.z && pos.y < u.stage.y + u.stage.w;
+        \\  if (u.shading.w > 0.5 && u.shading.w < 1.5 && inside) { return float4(adjusted(hdr_map.read(uint2(pos)).rgb, u), 1.0); }
         \\  if ((u.haze.w > 0.5 ? u.glowset.x : u.flare.x) <= 0.0 || pos.x < u.stage.x || pos.y < u.stage.y || pos.x >= u.stage.x + u.stage.z || pos.y >= u.stage.y + u.stage.w) { return base; }
         \\  float2 uv = pos / float2(ldr_map.get_width(), ldr_map.get_height());
-        \\  if (u.post.y > 0.5) { return u.haze.w > 0.5 ? float4(graded(compat_join(hdr_map.read(uint2(pos)).rgb, pos, float2(ldr_map.get_width(), ldr_map.get_height()), glow0, u), u), 1.0) : base; }
+        \\  if (u.post.y > 0.5) {
+        \\    float3 joined_glow = compat_join(hdr_map.read(uint2(pos)).rgb, pos, float2(ldr_map.get_width(), ldr_map.get_height()), glow0, u);
+        \\    return u.haze.w > 0.5 ? float4(u.shading.w > 1.5 ? joined_glow : graded(joined_glow, u), 1.0) : base;
+        \\  }
         \\  if (u.haze.w > 0.5 && u.glowlv2.w > 1.5) {
         \\    float3 g = u.glowset.x * (glow_cubic(glow0, u.glowlv.x, uv) + glow_cubic(glow1, u.glowlv.y, uv) + glow_cubic(glow2, u.glowlv.z, uv) + glow_cubic(glow3, u.glowlv.w, uv) + glow_cubic(glow4, u.glowlv2.x, uv) + glow_cubic(glow5, u.glowlv2.y, uv) + glow_cubic(glow6, u.glowlv2.z, uv));
         \\    if (u.haze.w < 1.5) { return float4(to_srgb(soft_light(to_linear(unquantized(base.rgb, scene, u)), aces(g, 1.0, u.post.x))), 1.0); }
@@ -1772,7 +1844,7 @@ fn dot3(a: &[3]f64, b: &[3]f64) -> f64 {
     return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 }
 
-fn lens_matrix(eye: &[3]f64, front: &[3]f64, right: &[3]f64, up: &[3]f64, tan_half: f64, aspect: f64, near: f64, far: f64, out: &var [468]f32, at: i64) -> void {
+fn lens_matrix(eye: &[3]f64, front: &[3]f64, right: &[3]f64, up: &[3]f64, tan_half: f64, aspect: f64, near: f64, far: f64, out: &var [476]f32, at: i64) -> void {
     let f = 1.0 / tan_half;
     let tr = -dot3(right, eye);
     let tu = -dot3(up, eye);
@@ -1795,10 +1867,24 @@ fn lens_matrix(eye: &[3]f64, front: &[3]f64, right: &[3]f64, up: &[3]f64, tan_ha
     }
 }
 
-fn put_color(out: &var [468]f32, at: i64, color: i64, scale: f64) -> void {
+fn put_color(out: &var [476]f32, at: i64, color: i64, scale: f64) -> void {
     out[at] = cast<f32>(linear((color / 65536) % 256) * scale);
     out[at + 1] = cast<f32>(linear((color / 256) % 256) * scale);
     out[at + 2] = cast<f32>(linear(color % 256) * scale);
+}
+
+fn put_sun_sky(out: &var [476]f32, look: &Look, color: i64, power: f64) -> void {
+    for 0..4 |k| {
+        out[472 + k] = cast<f32>(0.0);
+    }
+    if sky_procedural(look) {
+        let energy = power / 3.141592653589793;
+        out[472] = cast<f32>(cast<f64>((color / 65536) % 256) / 255.0 * energy);
+        out[473] = cast<f32>(cast<f64>((color / 256) % 256) / 255.0 * energy);
+        out[474] = cast<f32>(cast<f64>(color % 256) / 255.0 * energy);
+        out[475] = cast<f32>(1.6 / math::pow<f64>(0.15, 1.4));
+        out[407] = cast<f32>(0.6 / math::max<f64>(look.sky_curve, 0.0001));
+    }
 }
 
 fn sun_of(look: &Look) -> [3]f64 {
@@ -1807,7 +1893,7 @@ fn sun_of(look: &Look) -> [3]f64 {
     return [3]f64{ side * math::sin<f64>(look.sun_azimuth * rad), math::sin<f64>(look.sun_elevation * rad), side * math::cos<f64>(look.sun_azimuth * rad) };
 }
 
-fn uniforms(scene: &Scene, camera: &Camera, look: &Look, out: &var [468]f32) -> i64 {
+fn uniforms(scene: &Scene, camera: &Camera, look: &Look, out: &var [476]f32) -> i64 {
     lens_matrix(&camera.eye, &camera.front, &camera.right, &camera.up, camera.tan_half, camera.aspect, 0.1, 1500.0, out, 0);
     for 0..3 |k| {
         out[16 + k] = cast<f32>(camera.eye[k]);
@@ -1908,12 +1994,29 @@ fn uniforms(scene: &Scene, camera: &Camera, look: &Look, out: &var [468]f32) -> 
         out[464] = cast<f32>(1.0);
     }
     out[465] = cast<f32>(look.sun_specular);
+    out[466] = cast<f32>(0.0);
+    if sun_own_pass(look) {
+        out[466] = cast<f32>(1.0);
+    }
+    out[467] = cast<f32>(0.0);
+    if post_compatibility(look) and adjusts(look) {
+        out[467] = cast<f32>(1.0);
+        if glowing(look) {
+            out[467] = cast<f32>(2.0);
+        }
+    }
+    for 0..3 |k| {
+        out[468 + k] = cast<f32>(look.sky_ground_horizon[k]);
+    }
+    out[471] = cast<f32>(0.6 / math::max<f64>(look.sky_ground_curve, 0.0001));
+    put_sun_sky(out, look, look.sun_color, look.sun_power);
     if scene.env {
         out[39] = cast<f32>(cast<f64>(scene.exposure) / 1000.0);
         put_color(out, 88, cast<i64>(scene.env_sky), 1.0);
         out[91] = cast<f32>(cast<f64>(scene.env_ambient) / 1000.0);
         put_color(out, 92, cast<i64>(scene.env_ground), 1.0);
         put_color(out, 96, cast<i64>(scene.sun_color), cast<f64>(scene.sun_power) / 1000.0);
+        put_sun_sky(out, look, cast<i64>(scene.sun_color), cast<f64>(scene.sun_power) / 1000.0);
     }
     if scene.sky {
         for 0..3 |k| {
@@ -1980,7 +2083,7 @@ fn spot_matrix(slot: i64) -> i64 {
     return 356 + (slot - 2) * 16;
 }
 
-fn light_matrix(scene: &Scene, look: &Look, out: &var [468]f32) -> void {
+fn light_matrix(scene: &Scene, look: &Look, out: &var [476]f32) -> void {
     let sun = sun_of(look);
     let wide = look.shadow_range;
     let deep = math::max<f64>(look.shadow_far - 1.0, 1.0);
@@ -2472,7 +2575,7 @@ pub fn draw_scene_full(o: &Objc, gpu: &var Gpu, scene: &Scene, canvas: &var Canv
     fit_shadow(o, gpu);
     let slot = gpu.ring_slot;
     gpu.ring_slot = (slot + 1) % 4;
-    var uni = [468]f32{};
+    var uni = [476]f32{};
     let camera = camera_of(scene, stage.width / math::max<f64>(stage.height, 1.0));
     let slots = uniforms(scene, &camera, &gpu.look, &var uni);
     uni[388] = cast<f32>(stage.x);
