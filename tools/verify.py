@@ -399,7 +399,8 @@ def first_load(game, limit):
     threading.Thread(target=server.serve_forever, daemon=True).start()
     reason = None
     try:
-        with tempfile.TemporaryDirectory() as profile:
+        # WHY: Chrome の子のプロセスが閉じた後も profile に書くことがあり、消しきれないと測った結果まで落ちた。
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as profile:
             browser = subprocess.Popen([CHROME, "--headless=new", "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--window-size=1280,720",
                                         "--no-first-run", f"--user-data-dir={profile}", f"http://127.0.0.1:{server.server_address[1]}/?timer"],
                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -420,8 +421,12 @@ def first_load(game, limit):
                                   else f"{FIRST_LOAD_WAIT} 秒待っても、始めの読み込みと最初のコマを終えた合図 (host.js の window.kegaLoaded) が来ない")
                         break
             finally:
-                browser.kill()
-                browser.wait()
+                browser.terminate()
+                try:
+                    browser.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    browser.kill()
+                    browser.wait()
     finally:
         server.shutdown()
     if "index.html" not in served:
