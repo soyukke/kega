@@ -1,4 +1,4 @@
-// Look の 48..62 番 (霞の濃さ・空の霞・空の光・映り込み・にじみの重ね方・MSAA の倍率・空の色から作る空の光の重み) が emit_look から native と同じ値で届き、
+// Look の 48..69 番 (霞の濃さ・空の霞・空の光・映り込み・にじみの重ね方・MSAA の倍率・空の色から作る空の光の重み・にじみの段の重み) が emit_look から native と同じ値で届き、
 // set_mesh_specular・set_mesh_fresnel の値が draw_mesh の最後の 2 つの引数と指紋で native と同じになるかを確かめる。
 //   node engine/tests/look_tune_wasm.mjs <dist> <native の出力>
 
@@ -26,12 +26,13 @@ const wasm = await loadWasm(dist, {
 });
 
 wasm.probe_look();
-assert.equal(values.length, 63, "emit_look sends 63 values");
+assert.equal(values.length, 70, "emit_look sends 70 values");
 assert.ok(values[59] > 0, "sky_source colors sends weights");
-for (let k = 0; k < 15; k += 1) assert.equal(Math.trunc(values[48 + k] * 1000000), native[k], `look value ${48 + k}`);
+assert.deepEqual(values.slice(63, 70), [0, 0.125, 0, 0, 0.5, 0, 0.375], "glow levels are normalized");
+for (let k = 0; k < 22; k += 1) assert.equal(Math.trunc(values[48 + k] * 1000000), native[k], `look value ${48 + k}`);
 
 const app = wasm.probe_new();
-let at = 15;
+let at = 22;
 for (let frame = 0; frame < 6; frame += 1) {
   assert.equal(wasm.probe_script(app, frame), native[at], `frame ${frame}: fingerprint`);
   specular = [];
