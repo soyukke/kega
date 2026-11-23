@@ -178,6 +178,8 @@ pub struct WinCanvas {
     base_font_bytes: i64,
     photos: [8]usize,
     photo_pixels: [8]usize,
+    views: [4]usize,
+    view_pixels: [4]usize,
     stand_in: usize,
     stand_in_pixels: usize,
     system_face: WinFace,
@@ -248,7 +250,7 @@ pub fn new_win_canvas() -> WinCanvas {
         share = cast<f64>(ascent.value % 65536) / cast<f64>(em.value % 65536);
     }
     let cap = win_cap(family.value, win_bold(), format.value, share);
-    return WinCanvas { pixels: 0, width: 0, height: 0, bitmap: 0, graphics: 0, family: family.value, format: format.value, ascent: share, cap: cap, style: win_bold(), embolden: 0.06, font_data: 0, font_bytes: 0, shade: WinShade { pixels: 0, bitmap: 0, graphics: 0, width: 0, height: 0, alpha: -1 }, images: [512]usize{}, streams: [512]usize{}, image_names: win_no_icon_name, image_total: 0, language: win_first_language(), base_family: family.value, base_ascent: share, base_cap: 0.0, base_style: win_bold(), base_embolden: 0.06, base_font_data: 0, base_font_bytes: 0, photos: [8]usize{}, photo_pixels: [8]usize{}, stand_in: 0, stand_in_pixels: 0, system_face: WinFace { family: family.value, ascent: share, cap: cap, style: win_bold(), embolden: 0.06, data: 0, bytes: 0 }, more: [4]WinFace{ no_win_face(), no_win_face(), no_win_face(), no_win_face() }, more_keys: [4]i64{}, light: WinSurface { pixels: 0, bitmap: 0, graphics: 0 }, painted: new_painted() };
+    return WinCanvas { pixels: 0, width: 0, height: 0, bitmap: 0, graphics: 0, family: family.value, format: format.value, ascent: share, cap: cap, style: win_bold(), embolden: 0.06, font_data: 0, font_bytes: 0, shade: WinShade { pixels: 0, bitmap: 0, graphics: 0, width: 0, height: 0, alpha: -1 }, images: [512]usize{}, streams: [512]usize{}, image_names: win_no_icon_name, image_total: 0, language: win_first_language(), base_family: family.value, base_ascent: share, base_cap: 0.0, base_style: win_bold(), base_embolden: 0.06, base_font_data: 0, base_font_bytes: 0, photos: [8]usize{}, photo_pixels: [8]usize{}, views: [4]usize{}, view_pixels: [4]usize{}, stand_in: 0, stand_in_pixels: 0, system_face: WinFace { family: family.value, ascent: share, cap: cap, style: win_bold(), embolden: 0.06, data: 0, bytes: 0 }, more: [4]WinFace{ no_win_face(), no_win_face(), no_win_face(), no_win_face() }, more_keys: [4]i64{}, light: WinSurface { pixels: 0, bitmap: 0, graphics: 0 }, painted: new_painted() };
 }
 
 fn win_first_language() -> i64 {
@@ -786,6 +788,10 @@ fn win_draw_ring(g: usize, it: &Overlay, i: i64, s: f64) -> void {
 }
 
 fn win_picture_of(canvas: &WinCanvas, id: i64) -> usize {
+    let seen = view_slot_of(id);
+    if seen >= 0 {
+        return canvas.views[seen];
+    }
     let slot = photo_slot_of(id);
     if slot >= 0 {
         if canvas.photos[slot] != 0 {
@@ -806,15 +812,21 @@ fn win_photo_bitmap(pixels: usize, width: i64, height: i64) -> usize {
     return bitmap.value;
 }
 
-pub fn win_canvas_put_photo(canvas: &var WinCanvas, slot: i64, data: usize, row: i64, width: i64, height: i64) -> bool {
-    if slot < 0 or slot >= max_photos() or data == 0 {
-        return false;
+struct WinShot {
+    bitmap: usize,
+    pixels: usize,
+}
+
+fn win_copy_shot(data: usize, row: i64, width: i64, height: i64) -> WinShot {
+    let none = WinShot { bitmap: 0, pixels: 0 };
+    if data == 0 {
+        return none;
     }
     let size = width * height * 4;
     // SAFETY: plain call; returns zeroed memory or 0.
     let pixels = unsafe VirtualAlloc(0, cast<usize>(size), 12288, 4);
     if pixels == 0 {
-        return false;
+        return none;
     }
     // SAFETY: data holds row * height bytes while the texture is mapped.
     let from = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const u8>>(data), row * height);
@@ -829,18 +841,59 @@ pub fn win_canvas_put_photo(canvas: &var WinCanvas, slot: i64, data: usize, row:
     if bitmap == 0 {
         // SAFETY: pixels came from VirtualAlloc.
         unsafe VirtualFree(pixels, 0, 32768);
+        return none;
+    }
+    return WinShot { bitmap: bitmap, pixels: pixels };
+}
+
+fn win_drop_shot(bitmap: usize, pixels: usize) -> void {
+    if bitmap != 0 {
+        // SAFETY: the bitmap came from GdipCreateBitmapFromScan0 and is dropped before its pixels.
+        unsafe GdipDisposeImage(bitmap);
+        // SAFETY: the pixels came from VirtualAlloc.
+        unsafe VirtualFree(pixels, 0, 32768);
+    }
+}
+
+pub fn win_canvas_put_photo(canvas: &var WinCanvas, slot: i64, data: usize, row: i64, width: i64, height: i64) -> bool {
+    if slot < 0 or slot >= max_photos() {
+        return false;
+    }
+    let made = win_copy_shot(data, row, width, height);
+    if made.bitmap == 0 {
         return false;
     }
     painted_forget(&var canvas.painted);
-    if canvas.photos[slot] != 0 {
-        // SAFETY: the bitmap came from GdipCreateBitmapFromScan0 and is dropped before its pixels.
-        unsafe GdipDisposeImage(canvas.photos[slot]);
-        // SAFETY: the pixels came from VirtualAlloc.
-        unsafe VirtualFree(canvas.photo_pixels[slot], 0, 32768);
-    }
-    canvas.photos[slot] = bitmap;
-    canvas.photo_pixels[slot] = pixels;
+    win_drop_shot(canvas.photos[slot], canvas.photo_pixels[slot]);
+    canvas.photos[slot] = made.bitmap;
+    canvas.photo_pixels[slot] = made.pixels;
     return true;
+}
+
+pub fn win_canvas_put_view(canvas: &var WinCanvas, slot: i64, data: usize, row: i64, width: i64, height: i64) -> bool {
+    if slot < 0 or slot >= max_views() {
+        return false;
+    }
+    let made = win_copy_shot(data, row, width, height);
+    if made.bitmap == 0 {
+        return false;
+    }
+    painted_forget(&var canvas.painted);
+    win_drop_shot(canvas.views[slot], canvas.view_pixels[slot]);
+    canvas.views[slot] = made.bitmap;
+    canvas.view_pixels[slot] = made.pixels;
+    return true;
+}
+
+pub fn win_canvas_drop_views(canvas: &var WinCanvas) -> void {
+    for 0..max_views() |slot| {
+        if canvas.views[slot] != 0 {
+            win_drop_shot(canvas.views[slot], canvas.view_pixels[slot]);
+            canvas.views[slot] = 0;
+            canvas.view_pixels[slot] = 0;
+            painted_forget(&var canvas.painted);
+        }
+    }
 }
 
 pub fn win_canvas_photo_stand_in(canvas: &var WinCanvas) -> void {

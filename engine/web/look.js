@@ -606,7 +606,11 @@ function makeSky(sun, spec, fog = null) {
   });
   const mesh = new THREE.Mesh(new THREE.SphereGeometry(1000, 32, 16), material);
   mesh.frustumCulled = false;
-  mesh.onBeforeRender = (renderer, scene, camera) => mesh.position.copy(camera.position);
+  // WHY: 行列はこの後の描画で読むので、ここで直す (直さないと 1 つ前に描いたカメラの位置の空になり、2 つ目のカメラ (add_view) の後の絵がずれる)。
+  mesh.onBeforeRender = (renderer, scene, camera) => {
+    mesh.position.copy(camera.position);
+    mesh.updateMatrixWorld();
+  };
   return mesh;
 }
 

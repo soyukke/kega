@@ -141,6 +141,7 @@ host からロジックへの入力。host は毎フレーム、起きた入力�
 - `feature_image`: 画面を画像にして渡せる (画像を保存)。
 - `feature_pcm_audio`: 動的 PCM バッファ再生 (1024) に対応している (Mac・Windows・Web。`?record`・`?at`・`?verify` と Roblox・headless では立てない)。
 - `feature_photo` (4096)・`event_photo` (31): 3D の画面の小さな絵を撮れる・撮れたか (`photos.kizu`)。
+- `feature_view` (16384): 2 つ目のカメラの絵を描ける (`views.kizu`。Mac・Windows・3D を描く Web)。
 - `feature_max_fps` (8192): 最大フレームレートを守れる (`note_max_fps`。`frame_pace.kizu`)。Mac・Windows はいつも、Web は `?record`・`?at`・`?verify` を除いて立てる。Roblox と headless は立てない。ゲームはこれを見て設定の項目を出すかを決める。
 - `feature_rumble`: コントローラーを振動させられる (2048。`note_rumble`)。host が振動の口を持つ時に立てる: Windows は `XInputSetState` が取れた時、Mac は GCController に `haptics` があり CoreHaptics を読めた時 (macOS 11 から)、Web は `Gamepad.prototype` に `vibrationActuator` がある時 (`?record`・`?at`・`?verify` を除く)、Roblox はいつも。headless は立てない。つないだパッド自体に振動が無いかは分からない (その時は host が何もしない) ので、ゲームはこれを見て設定の項目 (振動のオン・オフ) を出すかを決める。
 - `event_pcm_state`: 動的 PCM スロットの再生状態 (a スロット番号 0..15、b 現在位置 ms、c 1 再生中・0 一時停止/停止)。再生中は毎フレーム、それ以外は位置や再生状態が変わった時だけ届く (未使用スロットは送らない)。
@@ -450,6 +451,15 @@ arm64 (AAPCS64) では、double 2〜4 個の構造体 (NSPoint・NSSize・NSRect
 - `event_photo` (31): 撮れたか (a 枠、b `photo_ok()` 0 撮れた・`photo_failed()` 1 撮れなかった)。撮った次のフレームの入力で届く。枠か大きさが範囲の外・撮れない host (Roblox、3D を描かない Web (`scene: false`)、ウィンドウが隠れていて描かなかった Windows) は失敗を返す。headless (host が無い) は何も返さない。撮れる host は `event_feature` に `feature_photo` (4096) を入れる (Mac・Windows・3D を描く Web)。ゲームは頼んだ枠を自分で覚えて描き、失敗が来た枠だけ描くのをやめる (tilt が見本)。
 - `photo_asks_hear`: 1 フレームの知らせから撮る物 (`PhotoAsks`) を選び、範囲の外は失敗として `PhotoResults` に入れる (Web の `photo.js` の `photoAsks` も同じ。`engine/tests/photo` が比べる)。`photo_results_send` は結果を `event_photo` にして入力に足す (Mac・Windows の begin が呼ぶ)。
 - 撮り方 (Mac `encode_photos`・Windows `win_take_photos`): 頼まれたフレームだけ、仕上げ (`join_fragment`) を舞台の大きさの絵にもう 1 度描き、そこから枠ごとに `photo_fragment` で縮める (出す 1 画素が覆う範囲を、線形の読み出しで最大 8x8 回読んで平均する)。縮めた絵は CPU に読み戻し (Mac は共有のテクスチャの `getBytes`、Windows は staging の Map)、重ねる 2D の絵 (Mac は CGImage、Windows は GDI+ の bitmap) にする。重ねる 2D は CPU で描くので、絵も CPU に置く。Mac は毎フレーム描き終わりを待っているので、待ちは増えない (Windows は Map で待つ)。Web (`photo.js`) は three.js の canvas を描いた直後に、2D の canvas へ `drawImage` で切り抜いて縮める。
+
+## engine/kizu/engine/views.kizu
+
+- `add_view(scene, slot, eye, target, fov, width, height)`: そのフレームに、同じ場を別のカメラ (位置 eye・見る先 target (m)・縦の画角 fov (rad)) で描いた width × height 画素の絵を枠 slot (0..`max_views()` - 1 = 3) に頼む。大きさは 1..`view_max_size()` (1024)。範囲の外は何もしない。同じフレームに同じ枠を 2 度頼むと後の物になる。値は Scene の `views`・`view_*` に 1/1000 で持ち (`clear_scene` で消える)、頼んだフレームだけ指紋に混ぜる (使わないゲームの指紋を変えない)。上向きは主のカメラと同じく y で、ロールは無い。
+- `view_image(slot)`: 描いた絵を overlay の `image`・`image_polygon` で描く時の番号 (`view_image_base()` (2000000) + 枠。範囲の外は -1)。ほかの image と同じく、色を掛ける・`set_part`・反転・回転・切り取り枠が効く。頼んでいない枠と、描けない host (Roblox、3D を描かない Web) は何も描かない。写真 (`photo_image`) と違い、絵はそのフレームのうちに描く (次のフレームに残さない)。
+- 画角の決まり (`view_lens`): host は主と同じ描き方 (影・霞・にじみ・仕上げ) で舞台の大きさに描き、`photo_crop` と同じく真ん中から width:height に切り抜いて縮める。切り抜いた絵の縦の画角が fov になるよう、描く時の画角を `2 atan(tan(fov / 2) × 舞台の高さ / 切り抜く高さ)` にする (横長の枠は上下を切るので広げる)。主のカメラと同じ所と画角から見た絵を舞台の同じ場所に重ねると、主の絵とほぼ同じになる (`engine/tests/view` の same・wide)。絵の細かさは舞台の画素を超えない。
+- 描き方: Mac (`render_view`)・Windows (`win_take_views`) は、重ねる 2D を描く前に、枠ごとにカメラを替えた Scene の写し (`view_scene`) を舞台の大きさの絵に描き (主と同じ途中の絵を使い回すので、大きさが変わらない限り作り直さない)、`photo_fragment` で縮める。Mac は縮めた MTLTexture をそのまま GPU の overlay (`gpu_picture_of`) で描き、CPU で描く開発ウィンドウの時だけ CGImage に読み戻す。Windows は CPU に読み戻して GDI+ の bitmap にする。絵が変わったら重ねる 2D の控え (`Painted`) を捨てて描き直す。主の絵はその後に描くので、2 つ目のカメラは主の絵を変えない。描く間は写真 (`note_photo`) を撮らない。枠を使わなくなったら舞台の大きさの絵を捨てる。Web (`view.js`) は three.js のカメラを向け替えて (`aim`) 同じ composer で描き、2D の canvas に `drawImage` で切り抜いて縮めてから、主のカメラに戻して描く (色を掛けた写しは `untint` で捨てる)。空の球は描く直前に行列を直す (`makeSky`。直さないと 1 つ前に描いたカメラの位置の空になる)。
+- 速さ: 1 枠ごとに 3D をもう 1 度舞台の大きさで描き、読み戻す (Mac・Windows は GPU を待つ)。頼まないフレームは何もしない。
+- `engine/tests/view` が同じ probe を Mac の shot・Web (Chrome の three.js と `view.js`・`overlay.js`)・`--windows` で Windows の shot に撮らせ、どれにも同じことを確かめる (`check.mjs`): 頼んでも描かない時は主の絵が変わらない、絵は傾けて角を切った枠に出て前の部品を覆い後の部品に覆われる、カメラを替えると同じ overlay でも絵が替わる、主のカメラと同じ所から見た正方形と横長の絵が主の絵とほぼ同じ。Mac を基準に、host どうしの枠の中の差が主の絵どうしの差から大きく離れないことも比べる (`cross.mjs`)。
 
 ## engine/kizu/engine/mac_painted.kizu
 
