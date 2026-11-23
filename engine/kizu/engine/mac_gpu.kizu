@@ -80,7 +80,7 @@ fn shader_source() -> []u8 {
         \\  float4 glowlv;
         \\  float4 glowlv2;
         \\};
-        \\struct Out { float4 pos [[position]]; float3 world; float3 normal; float4 color; float material; float receives; };
+        \\struct Out { float4 pos [[position]]; float3 world; float3 normal; float4 color; float material; float receives; float3 surface [[flat]]; };
         \\struct MeshOut { float4 pos [[position]]; float3 world; float3 normal; float2 uv; };
         \\struct SkyOut { float4 pos [[position]]; float2 ndc; };
         \\// 画面に出す色と、にじみの元にする光の強さ (表示の色に直す前)。
@@ -189,6 +189,7 @@ fn shader_source() -> []u8 {
         \\  o.color = it.color;
         \\  o.material = it.p.x;
         \\  o.receives = it.p.w;
+        \\  o.surface = float3(it.c0.w, it.c1.w, it.c2.w);
         \\  return o;
         \\}
         \\
@@ -343,7 +344,8 @@ fn shader_source() -> []u8 {
         \\    float metal = 0.0;
         \\    if (material == 1) { rough = 0.35; metal = 0.85; }
         \\    if (material == 2) { rough = 0.08; metal = 0.8; }
-        \\    color = shade(albedo, metal, rough, 0.0, 1.0, 1.0, in.normal, in.world, in.receives, u, shadow, spot0, spot1, spot2, spot3);
+        \\    if (in.surface.x >= 0.0) { rough = in.surface.x; }
+        \\    color = shade(albedo, metal, rough, 0.0, in.surface.y, in.surface.z, in.normal, in.world, in.receives, u, shadow, spot0, spot1, spot2, spot3);
         \\  }
         \\  Lit lit = finish(color, in.world, in.color.a, in.pos.xy, u, dim);
         \\  lit.color.a = in.color.a < 0.999 ? 0.0 : 1.0;
@@ -1794,6 +1796,14 @@ fn instance(scene: &Scene, i: i64) -> [28]f32 {
     let columns = [12]f64{ r00, r10, r20, 0.0, r01, r11, r21, 0.0, r02, r12, r22, 0.0 };
     for 0..12 |j| {
         out[base + j] = cast<f32>(columns[j]);
+    }
+    out[base + 3] = cast<f32>(-1.0);
+    out[base + 7] = cast<f32>(1.0);
+    out[base + 11] = cast<f32>(1.0);
+    if shape_surfaced(scene, i) {
+        out[base + 3] = cast<f32>(cast<f64>(scene.srough[i]) / 1000.0);
+        out[base + 7] = cast<f32>(cast<f64>(scene.sspecular[i]) / 1000.0);
+        out[base + 11] = cast<f32>(cast<f64>(shape_fresnel(scene, i)) / 1000.0);
     }
     let shape = cast<i64>(scene.shape[i]);
     var w = math::max<f64>(cast<f64>(scene.w[i]) / 1000.0, 0.001);

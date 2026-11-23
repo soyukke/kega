@@ -1124,7 +1124,16 @@ export function createLook(canvasHost, materials = {}, values) {
     copy.customProgramCacheKey = material.customProgramCacheKey;
     return copy;
   }
-  function extra(k, kind) {
+  // surface: kizu の set_shape_roughness・set_shape_specular・set_shape_fresnel の値 (無ければ材質のまま)。
+  // 鏡面反射を変える形だけ shader を差し替えた材質にする (既定の 1 で絵が変わらないように)。
+  // 材質のままの値だけの指定は、指定しないのと同じに扱う (箱はまとめて描くまま)。
+  function surfaceOf(b) {
+    const s = b.surface;
+    if (s === undefined || !list[b.material]) return undefined;
+    const rough = s.rough < 0 || s.rough === Math.round(list[b.material].roughness * 1000);
+    return rough && s.specular === 1000 && s.fresnel === 1000 ? undefined : s;
+  }
+  function extra(k, kind, surface) {
     let mesh = extras[k];
     if (!mesh) {
       mesh = new THREE.Mesh(box, copyOf(list[kind]));
@@ -1132,12 +1141,23 @@ export function createLook(canvasHost, materials = {}, values) {
       scene.add(mesh);
       extras[k] = mesh;
     }
-    if (mesh.userData.kind !== kind) {
+    const shiny = surface !== undefined && (surface.specular !== 1000 || surface.fresnel !== 1000);
+    if (mesh.userData.kind !== kind || Boolean(mesh.userData.specular) !== shiny) {
       mesh.material.dispose();
       mesh.material = copyOf(list[kind]);
       mesh.renderOrder = specs[kind].top ? 10 : 0;
       mesh.userData.kind = kind;
+      mesh.userData.specular = null;
+      if (shiny) {
+        mesh.userData.specular = { f0: { value: 1 }, f90: { value: 1 } };
+        withSpecular(mesh.material, mesh.userData.specular);
+      }
     }
+    if (mesh.userData.specular) {
+      mesh.userData.specular.f0.value = surface.specular / 1000;
+      mesh.userData.specular.f90.value = surface.fresnel / 1000;
+    }
+    if ("roughness" in mesh.material) mesh.material.roughness = surface !== undefined && surface.rough >= 0 ? surface.rough / 1000 : list[kind].roughness;
     mesh.visible = true;
     return mesh;
   }
@@ -1287,7 +1307,9 @@ export function createLook(canvasHost, materials = {}, values) {
         position.set(b.x * M, b.y * M, b.z * M);
         rotation.setFromEuler(euler.set(b.pitch * M, b.yaw * M, b.roll * M, "YXZ"));
         scale.set(Math.max(b.w * M, 1e-3), Math.max(b.h * M, 1e-3), Math.max(b.d * M, 1e-3));
-        const instanced = b.shape === BLOCK && b.alpha >= OPAQUE && meshes[b.material];
+        const batched = b.shape === BLOCK && b.alpha >= OPAQUE && meshes[b.material];
+        const surface = surfaceOf(b);
+        const instanced = batched && surface === undefined;
         if (instanced) {
           const mesh = meshes[b.material];
           matrix.compose(position, rotation, scale);
@@ -1296,7 +1318,7 @@ export function createLook(canvasHost, materials = {}, values) {
           mesh.count += 1;
           continue;
         }
-        const mesh = extra(k, list[b.material] ? b.material : PLAIN);
+        const mesh = extra(k, list[b.material] ? b.material : PLAIN, surface);
         k += 1;
         if (b.shape === RING) {
           mesh.geometry = ringOf(b.d / Math.max(b.w, 1));
@@ -1317,8 +1339,8 @@ export function createLook(canvasHost, materials = {}, values) {
         }
         mesh.material.opacity = b.alpha / OPAQUE;
         const spec = specs[b.material] ?? specs[PLAIN];
-        mesh.castShadow = b.alpha >= OPAQUE && !spec.top && spec.lit !== false;
-        mesh.receiveShadow = b.alpha >= OPAQUE && spec.receives === true;
+        mesh.castShadow = batched ? spec.casts === true : b.alpha >= OPAQUE && !spec.top && spec.lit !== false;
+        mesh.receiveShadow = batched ? spec.receives !== false : b.alpha >= OPAQUE && spec.receives === true;
       }
       for (let i = k; i < extras.length; i += 1) extras[i].visible = false;
       for (const mesh of meshes) {
