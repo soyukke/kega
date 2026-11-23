@@ -65,6 +65,7 @@ def main():
         [
             CHROME,
             "--headless=new",
+            "--mute-audio",
             "--use-angle=swiftshader",
             "--enable-unsafe-swiftshader",
             f"--window-size={size.replace('x', ',')}",
