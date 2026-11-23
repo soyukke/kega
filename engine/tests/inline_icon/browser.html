@@ -1,0 +1,40 @@
+<!doctype html><meta charset="utf-8"><title>Inline icon test</title>
+<pre id="result">waiting</pre>
+<script type="module">
+import { drawOverlay } from "./overlay.js";
+import { instantiateKizu } from "./dist/app.mjs";
+import { checkIcons } from "./check.mjs";
+const W = 1280, H = 720;
+const decoder = new TextDecoder();
+try {
+  const bytes = await (await fetch("./dist/app.wasm")).arrayBuffer();
+  let items = [];
+  const words = [], names = [];
+  const impl = {
+    draw_overlay(_, kind, key, x, y, w, h, rot, color, alpha, alpha2, line, line2, stroke, dash, align, text, name, a, b, c, button, shadow, shadowX, shadowY, flip, clipX, clipY, clipW, clipH) {
+      items.push({kind,key,x,y,w,h,rot,color:color>>>0,alpha,alpha2,line,line2,stroke:stroke>>>0,dash,align,text,name,a,b,c,button,shadow:shadow>>>0,shadowX,shadowY,flip,clipX,clipY,clipW,clipH});
+    },
+    give_text(host, kp, kl, jp, jl) { words.push(decoder.decode(host.readBytes(jp, jl))); },
+    give_image(host, id, pointer, length) { names[id] = decoder.decode(host.readBytes(pointer, length)); },
+  };
+  const host = Object.fromEntries(WebAssembly.Module.imports(new WebAssembly.Module(bytes)).filter(i => i.module === "host").map(i => [i.name, impl[i.name] ?? (() => {})]));
+  const program = await instantiateKizu(bytes, {host, write: () => true});
+  program.start();
+  program.exports.tables();
+  const images = await Promise.all(names.map(async (name) => {
+    const picture = new Image();
+    picture.src = `./images/${name}`;
+    await picture.decode();
+    return picture;
+  }));
+  if (!program.exports.draw()) throw Error("draw");
+  const out = Object.assign(document.createElement("canvas"), {width: W, height: H});
+  const g = out.getContext("2d", {willReadFrequently: true});
+  drawOverlay(g, W, H, items, words, {images, imageNames: names});
+  const {data} = g.getImageData(0, 0, W, H);
+  let binary = "";
+  for (let k = 0; k < data.length; k += 32768) binary += String.fromCharCode(...data.subarray(k, k + 32768));
+  window.shotRaw = btoa(binary);
+  result.textContent = checkIcons((x, y) => [...data.subarray(4 * (W * y + x), 4 * (W * y + x) + 3)], "web overlay");
+} catch (error) { result.textContent = "error " + String(error.stack || error); }
+</script>
