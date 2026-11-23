@@ -542,10 +542,13 @@ fn shader_source() -> []u8 {
         \\    depth2d<float> spot0, depth2d<float> spot1, depth2d<float> spot2, depth2d<float> spot3, texture2d<float> dim) {
         \\  constexpr sampler smooth(filter::linear, mip_filter::linear, address::repeat, max_anisotropy(4));
         \\  float4 base = part.color * skin.sample(smooth, in.uv);
+        \\  float2 factor = part.q.z > 0.5 ? max(1.0 + in.uv, 0.0) : float2(1.0);
+        \\  base.rgb *= factor.x;
+        \\  float rough = clamp(part.p.y * factor.y, 0.0, 1.0);
         \\  if (part.p.w > 0.5) { return both(float4(to_srgb(base.rgb) * base.a, base.a), float4(strong(base.rgb, u) * base.a, base.a)); }
         \\  float3 apart = float3(0.0);
-        \\  float3 color = u.shading.x > 0.5 ? shade_godot(base.rgb, part.p.x, part.p.y, part.p.z, part.q.x, in.normal, in.world, 1.0, u, shadow, spot0, spot1, spot2, spot3, apart) : shade(base.rgb, part.p.x, part.p.y, part.p.z, part.q.x, part.q.y, in.normal, in.world, 1.0, u, shadow, spot0, spot1, spot2, spot3);
-        \\  color += part.glow.rgb;
+        \\  float3 color = u.shading.x > 0.5 ? shade_godot(base.rgb, part.p.x, rough, part.p.z, part.q.x, in.normal, in.world, 1.0, u, shadow, spot0, spot1, spot2, spot3, apart) : shade(base.rgb, part.p.x, rough, part.p.z, part.q.x, part.q.y, in.normal, in.world, 1.0, u, shadow, spot0, spot1, spot2, spot3);
+        \\  color += part.glow.rgb * factor.x;
         \\  if (u.shading.z > 0.5) { return finish_apart(color, apart, in.world, base.a, in.pos.xy, u, dim); }
         \\  return finish(color, in.world, base.a, in.pos.xy, u, dim);
         \\}
@@ -1229,23 +1232,29 @@ fn model_parts(models: &var Models, id: i64, bytes: []u8, skins: &[96]usize) -> 
     models.loaded = models.loaded + 1;
 }
 
-pub fn plain_part(models: &var Models, id: i64, m: &MeshData) -> void {
+pub fn plain_part(models: &var Models, id: i64, m: &MeshData, compat: bool) -> void {
     let k = models.total;
     models.first[id] = k;
     models.parts[id] = 1;
     models.start[k] = 0;
     models.count[k] = m.indices;
     models.skin[k] = 0;
-    models.flags[k] = 0;
+    models.flags[k] = 16;
     if m.two_sided {
-        models.flags[k] = 2;
+        models.flags[k] = 18;
     }
     for 0..10 |j| {
         models.value[k * 10 + j] = cast<f32>(0.0);
     }
-    for 0..4 |j| {
-        models.value[k * 10 + j] = cast<f32>(1.0);
+    for 0..3 |c| {
+        let channel = (math::clamp<i64>(m.color, 0, 16777215) >> (16 - c * 8)) % 256;
+        if compat {
+            models.value[k * 10 + c] = cast<f32>(godot_linear(cast<f64>(channel) / 255.0));
+        } else {
+            models.value[k * 10 + c] = cast<f32>(linear(channel));
+        }
     }
+    models.value[k * 10 + 3] = cast<f32>(1.0);
     models.value[k * 10 + 7] = cast<f32>(math::clamp<f64>(m.metallic, 0.0, 1.0));
     models.value[k * 10 + 8] = cast<f32>(math::clamp<f64>(m.roughness, 0.0, 1.0));
     models.total = models.total + 1;
@@ -1338,6 +1347,7 @@ fn part_fill(models: &Models, scene: &Scene, i: i64, k: i64, compat: bool, part:
     part[27] = cast<f32>((models.flags[k] / 4) % 2);
     part[28] = cast<f32>(cast<f64>(scene.gspecular[i]) / 1000.0);
     part[29] = cast<f32>(cast<f64>(mesh_fresnel(scene, i)) / 1000.0);
+    part[30] = cast<f32>((models.flags[k] / 16) % 2);
 }
 
 pub fn load_meshes(o: &Objc, gpu: &var Gpu, dir: usize, names: fn(i64) -> []u8, count: i64) -> void {
@@ -1430,7 +1440,7 @@ pub fn make_meshes(o: &Objc, gpu: &var Gpu) -> void {
         let order = m.index.as_slice();
         gpu.meshes.verts[id] = send3(o, gpu.device, c"newBufferWithBytes:length:options:", address_of_floats(points), cast<usize>(m.vertices * 32), 0);
         gpu.meshes.index[id] = send3(o, gpu.device, c"newBufferWithBytes:length:options:", address_of_indices(order), cast<usize>(m.indices * 4), 0);
-        plain_part(&var gpu.meshes, id, m);
+        plain_part(&var gpu.meshes, id, m, shade_compatibility(&gpu.look));
     }
 }
 

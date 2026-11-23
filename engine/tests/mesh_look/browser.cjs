@@ -3,7 +3,7 @@ const http = require("node:http");
 const fs = require("node:fs");
 const path = require("node:path");
 const TYPES = {".html": "text/html", ".mjs": "text/javascript", ".js": "text/javascript", ".wasm": "application/wasm"};
-const NAMES = ["shapes.raw"];
+const NAMES = ["shapes.raw", "factors.raw"];
 (async () => {
   const [root, outRoot] = process.argv.slice(2);
   const server = http.createServer((request, response) => {
@@ -28,9 +28,9 @@ const NAMES = ["shapes.raw"];
       const dir = path.join(outRoot, name);
       fs.mkdirSync(dir, {recursive: true});
       // 最初のコマは後のコマと 1 だけ違う絵になるので、1 回描いてから撮る。
-      await page.evaluate(() => shoot());
-      for (const file of NAMES) {
-        fs.writeFileSync(path.join(dir, file), Buffer.from(await page.evaluate(() => shoot()), "base64"));
+      await page.evaluate(() => shoot(0));
+      for (const [which, file] of NAMES.entries()) {
+        fs.writeFileSync(path.join(dir, file), Buffer.from(await page.evaluate((n) => shoot(n), which), "base64"));
       }
       console.log(`${name}: shot ${NAMES.length} pictures`);
     } finally {
