@@ -56,4 +56,5 @@ kega で「AI が変更 → 検査 → 見つけたミスをルールにする�
 - [x] K50 にじみ (`glow_mode` 1..3) を Godot 4 と同じ作り方にする `Look` の `glow_style` (`glow_style_godot()`) を Mac・Windows・Web に足す (#121。Roblox は無し。既定は今の絵)
 - [x] K51 形 (`add_shape`) の粗さ・鏡面反射・フレネルを足した後から指定する `set_shape_roughness`・`set_shape_specular`・`set_shape_fresnel` を Mac・Windows・Web に足す (#129。Roblox は無し。指定しなければ今の絵)
 - [x] K52 同じ 3D の場を 2 つ目のカメラで描き、overlay の枠 (傾き・角切り) に同じフレームで出す `add_view` (`view_image`・`feature_view`) を Mac・Windows・Web と headless の shot に足す (#127。Roblox は描かない)
-- [x] K53 Godot の ACES の白 `Look` の `tonemap_white` と、Godot 4 の Compatibility の描画と同じ仕上げ `post_style_compatibility()` を Mac・Windows・Web に足し、Godot 4.6 の Forward+ と Compatibility で撮った絵との撮り比べ (`engine/tests/godot_look`) を検査に入れる (#130。Roblox は無し。既定は今の絵)
+- [x] K53 文の中の絵 `{icon:名前}` が Mac・Windows・Web で同じ位置に描かれるか (高さ・縦横比・行のまん中・揃え・幅に入れる縮小・折り返し) を撮って確かめる `engine/tests/inline_icon` (#137)
+- [x] K54 Godot の ACES の白 `Look` の `tonemap_white` と、Godot 4 の Compatibility の描画と同じ仕上げ `post_style_compatibility()` を Mac・Windows・Web に足し、Godot 4.6 の Forward+ と Compatibility で撮った絵との撮り比べ (`engine/tests/godot_look`) を検査に入れる (#130。Roblox は無し。既定は今の絵)
