@@ -1273,7 +1273,7 @@ fn win_line_width(canvas: &WinCanvas, bytes: []u8, size: f64) -> f64 {
     while at < n {
         let close = icon_end(bytes, at);
         if close >= 0 {
-            total = total + win_icon_size(canvas, icon_named(canvas.image_names, canvas.image_total, bytes[at + 6..close]), size);
+            total = total + win_icon_size(canvas, icon_named(canvas.image_names, canvas.image_total, bytes[at + 6..close]), size * icon_scale(bytes[at + 6..close]));
             at = close + 1;
         } else {
             let next = next_icon(bytes, at);
@@ -1414,8 +1414,8 @@ fn win_text_box(canvas: &WinCanvas, it: &Overlay, i: i64, s: f64, texts: &Words)
     for 0..shape.icon_count |k| {
         x0 = math::min<f64>(x0, shape.icon_xs[k]);
         x1 = math::max<f64>(x1, shape.icon_xs[k] + shape.icon_ws[k]);
-        y0 = math::min<f64>(y0, shape.icon_ys[k] - shape.size / 2.0);
-        y1 = math::max<f64>(y1, shape.icon_ys[k] + shape.size / 2.0);
+        y0 = math::min<f64>(y0, shape.icon_ys[k] - shape.icon_hs[k] / 2.0);
+        y1 = math::max<f64>(y1, shape.icon_ys[k] + shape.icon_hs[k] / 2.0);
     }
     let sx = text_scale_x(it, i);
     let sy = text_scale_y(it, i);
@@ -1432,10 +1432,11 @@ struct WinTextShape {
     icon_xs: [16]f64,
     icon_ws: [16]f64,
     icon_ys: [16]f64,
+    icon_hs: [16]f64,
 }
 
 fn win_text_shape(canvas: &WinCanvas, it: &Overlay, i: i64, s: f64, texts: &Words) -> WinTextShape {
-    var shape = WinTextShape { path: 0, size: 0.0, at_x: 0.0, at_y: 0.0, icon_count: 0, icon_ids: [16]i64{}, icon_xs: [16]f64{}, icon_ws: [16]f64{}, icon_ys: [16]f64{} };
+    var shape = WinTextShape { path: 0, size: 0.0, at_x: 0.0, at_y: 0.0, icon_count: 0, icon_ids: [16]i64{}, icon_xs: [16]f64{}, icon_ws: [16]f64{}, icon_ys: [16]f64{}, icon_hs: [16]f64{} };
     let g = canvas.graphics;
     var buffer = [2048]u8{};
     let length = fill_text(it, i, texts, &var buffer);
@@ -1543,8 +1544,10 @@ fn win_text_shape(canvas: &WinCanvas, it: &Overlay, i: i64, s: f64, texts: &Word
                 let close = icon_end(line, from);
                 if close >= 0 {
                     let id = icon_named(canvas.image_names, canvas.image_total, line[from + 6..close]);
-                    let w = win_icon_size(canvas, id, size);
+                    let tall = size * icon_scale(line[from + 6..close]);
+                    let w = win_icon_size(canvas, id, tall);
                     if w > 0.0 and shape.icon_count < 16 {
+                        shape.icon_hs[shape.icon_count] = tall;
                         shape.icon_ids[shape.icon_count] = id;
                         shape.icon_xs[shape.icon_count] = x;
                         shape.icon_ws[shape.icon_count] = w;
@@ -1617,7 +1620,7 @@ fn win_draw_text(canvas: &WinCanvas, it: &Overlay, i: i64, s: f64, texts: &Words
     }
     win_drop_path(path);
     for 0..shape.icon_count |k| {
-        win_draw_icon(g, canvas, shape.icon_ids[k], shape.icon_xs[k], shape.icon_ys[k], shape.icon_ws[k], size, alpha, it.dash[i] == -1 or it.text_cell > 0);
+        win_draw_icon(g, canvas, shape.icon_ids[k], shape.icon_xs[k], shape.icon_ys[k], shape.icon_ws[k], shape.icon_hs[k], alpha, it.dash[i] == -1 or it.text_cell > 0);
     }
 }
 
