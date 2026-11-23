@@ -13,7 +13,7 @@ fn instance_floats() -> i64 {
 }
 
 fn uniform_floats() -> i64 {
-    return 452;
+    return 460;
 }
 
 fn spot_size() -> i64 {
@@ -77,6 +77,8 @@ fn shader_source() -> []u8 {
         \\  float4 glowset;
         \\  float4 skylit;
         \\  float4 skyfill;
+        \\  float4 glowlv;
+        \\  float4 glowlv2;
         \\};
         \\struct Out { float4 pos [[position]]; float3 world; float3 normal; float4 color; float material; float receives; };
         \\struct MeshOut { float4 pos [[position]]; float3 world; float3 normal; float2 uv; };
@@ -542,10 +544,16 @@ fn shader_source() -> []u8 {
         \\  return select(select(light, dark, c <= 0.25), low, g <= 0.5);
         \\}
         \\
+        \\float3 glow_level(texture2d<float> map, float weight, float2 uv) {
+        \\  constexpr sampler even(filter::linear, address::clamp_to_edge);
+        \\  return weight > 0.0 ? weight * map.sample(even, uv).rgb : float3(0.0);
+        \\}
+        \\
         \\// 仕上げ: 描いた絵に、にじみを足した分だけ明るくする (にじみが無ければ絵をそのまま出す)。
         \\fragment float4 join_fragment(SkyOut in [[stage_in]], constant Uni& u [[buffer(0)]], texture2d<float> ldr_map [[texture(0)]],
         \\    texture2d<float> hdr_map [[texture(1)]], texture2d<float> glow0 [[texture(2)]], texture2d<float> glow1 [[texture(3)]],
-        \\    texture2d<float> glow2 [[texture(4)]], texture2d<float> glow3 [[texture(5)]], texture2d<float> glow4 [[texture(6)]]) {
+        \\    texture2d<float> glow2 [[texture(4)]], texture2d<float> glow3 [[texture(5)]], texture2d<float> glow4 [[texture(6)]],
+        \\    texture2d<float> glow5 [[texture(7)]], texture2d<float> glow6 [[texture(8)]]) {
         \\  constexpr sampler even(filter::linear, address::clamp_to_edge);
         \\  float2 pos = in.pos.xy;
         \\  float4 base = ldr_map.read(uint2(pos));
@@ -554,7 +562,8 @@ fn shader_source() -> []u8 {
         \\  base.a = 1.0;
         \\  if ((u.haze.w > 0.5 ? u.glowset.x : u.flare.x) <= 0.0 || pos.x < u.stage.x || pos.y < u.stage.y || pos.x >= u.stage.x + u.stage.z || pos.y >= u.stage.y + u.stage.w) { return base; }
         \\  float2 uv = pos / float2(ldr_map.get_width(), ldr_map.get_height());
-        \\  if (u.haze.w > 0.5) { return float4(glow_over(base.rgb, to_srgb(aces(u.glowset.x * (glow2.sample(even, uv).rgb + glow4.sample(even, uv).rgb), u.lens.w)), u.haze.w), 1.0); }
+        \\  if (u.haze.w > 0.5 && u.glowlv2.w > 0.5) { return float4(glow_over(base.rgb, to_srgb(aces(u.glowset.x * (glow2.sample(even, uv).rgb + glow4.sample(even, uv).rgb), u.lens.w)), u.haze.w), 1.0); }
+        \\  if (u.haze.w > 0.5) { return float4(glow_over(base.rgb, to_srgb(aces(u.glowset.x * (glow_level(glow0, u.glowlv.x, uv) + glow_level(glow1, u.glowlv.y, uv) + glow_level(glow2, u.glowlv.z, uv) + glow_level(glow3, u.glowlv.w, uv) + glow_level(glow4, u.glowlv2.x, uv) + glow_level(glow5, u.glowlv2.y, uv) + glow_level(glow6, u.glowlv2.z, uv)), u.lens.w)), u.haze.w), 1.0); }
         \\  float r = u.flare.y;
         \\  float3 glow = mix(1.0, 0.2, r) * glow0.sample(even, uv).rgb + mix(0.8, 0.4, r) * glow1.sample(even, uv).rgb + 0.6 * glow2.sample(even, uv).rgb;
         \\  glow += mix(0.4, 0.8, r) * glow3.sample(even, uv).rgb + mix(0.2, 1.0, r) * glow4.sample(even, uv).rgb;
@@ -620,10 +629,10 @@ pub struct Gpu {
     ldr: usize,
     hdr: usize,
     hdr_many: usize,
-    glow_a: [5]usize,
-    glow_b: [5]usize,
-    glow_w: [5]i64,
-    glow_h: [5]i64,
+    glow_a: [7]usize,
+    glow_b: [7]usize,
+    glow_w: [7]i64,
+    glow_h: [7]i64,
     white: usize,
     pub meshes: Models,
     pub look: Look,
@@ -1101,7 +1110,7 @@ fn depth_state(o: &Objc, device: usize, compare: usize, write: bool) -> usize {
 pub fn open_gpu(o: &Objc, pixels: usize) -> Gpu {
     // SAFETY: returns the default GPU, or 0 when there is none.
     let device = unsafe MTLCreateSystemDefaultDevice();
-    var gpu = Gpu { device: device, queue: 0, shapes: 0, sky: 0, layer: 0, caster: 0, shadow: 0, shadow_made: 0, mesh: 0, glass: 0, mesh_caster: 0, depth_read: 0, spots: [4]usize{}, seen: 0, dim: 0, dimmer: 0, blur: 0, join: 0, ldr: 0, hdr: 0, hdr_many: 0, glow_a: [5]usize{}, glow_b: [5]usize{}, glow_w: [5]i64{}, glow_h: [5]i64{}, white: 0, meshes: new_models(), look: default_look(), depth_less: 0, depth_always: 0, verts: 0, instances: 0, first: [5]i64{}, count: [5]i64{}, clear: 0, puff: 0, puff_buffer: 0, depth: 0, color: 0, pixels: pixels, depth_width: 0, depth_height: 0, photo: 0, photo_full: 0, photo_full_width: 0, photo_full_height: 0, photo_asks: new_photo_asks(), photo_textures: [8]usize{}, failed: false, library: 0, samples: 0, depth_samples: 0 };
+    var gpu = Gpu { device: device, queue: 0, shapes: 0, sky: 0, layer: 0, caster: 0, shadow: 0, shadow_made: 0, mesh: 0, glass: 0, mesh_caster: 0, depth_read: 0, spots: [4]usize{}, seen: 0, dim: 0, dimmer: 0, blur: 0, join: 0, ldr: 0, hdr: 0, hdr_many: 0, glow_a: [7]usize{}, glow_b: [7]usize{}, glow_w: [7]i64{}, glow_h: [7]i64{}, white: 0, meshes: new_models(), look: default_look(), depth_less: 0, depth_always: 0, verts: 0, instances: 0, first: [5]i64{}, count: [5]i64{}, clear: 0, puff: 0, puff_buffer: 0, depth: 0, color: 0, pixels: pixels, depth_width: 0, depth_height: 0, photo: 0, photo_full: 0, photo_full_width: 0, photo_full_height: 0, photo_asks: new_photo_asks(), photo_textures: [8]usize{}, failed: false, library: 0, samples: 0, depth_samples: 0 };
     if device == 0 {
         print("mac: no Metal device");
         gpu.failed = true;
@@ -1234,7 +1243,7 @@ fn fit_depth(o: &Objc, gpu: &var Gpu, width: i64, height: i64) -> void {
         send0(o, gpu.ldr, c"release");
         send0(o, gpu.hdr, c"release");
         send0(o, gpu.hdr_many, c"release");
-        for 0..5 |i| {
+        for 0..7 |i| {
             send0(o, gpu.glow_a[i], c"release");
             send0(o, gpu.glow_b[i], c"release");
         }
@@ -1257,7 +1266,7 @@ fn fit_depth(o: &Objc, gpu: &var Gpu, width: i64, height: i64) -> void {
     gpu.hdr = target_texture(o, gpu.device, 115, width, height, 5, 1);
     var w = width;
     var h = height;
-    for 0..5 |i| {
+    for 0..7 |i| {
         w = math::max<i64>(w / 2, 1);
         h = math::max<i64>(h / 2, 1);
         gpu.glow_w[i] = w;
@@ -1305,7 +1314,7 @@ fn dot3(a: &[3]f64, b: &[3]f64) -> f64 {
     return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 }
 
-fn lens_matrix(eye: &[3]f64, front: &[3]f64, right: &[3]f64, up: &[3]f64, tan_half: f64, aspect: f64, near: f64, far: f64, out: &var [452]f32, at: i64) -> void {
+fn lens_matrix(eye: &[3]f64, front: &[3]f64, right: &[3]f64, up: &[3]f64, tan_half: f64, aspect: f64, near: f64, far: f64, out: &var [460]f32, at: i64) -> void {
     let f = 1.0 / tan_half;
     let tr = -dot3(right, eye);
     let tu = -dot3(up, eye);
@@ -1328,7 +1337,7 @@ fn lens_matrix(eye: &[3]f64, front: &[3]f64, right: &[3]f64, up: &[3]f64, tan_ha
     }
 }
 
-fn put_color(out: &var [452]f32, at: i64, color: i64, scale: f64) -> void {
+fn put_color(out: &var [460]f32, at: i64, color: i64, scale: f64) -> void {
     out[at] = cast<f32>(linear((color / 65536) % 256) * scale);
     out[at + 1] = cast<f32>(linear((color / 256) % 256) * scale);
     out[at + 2] = cast<f32>(linear(color % 256) * scale);
@@ -1340,7 +1349,7 @@ fn sun_of(look: &Look) -> [3]f64 {
     return [3]f64{ side * math::sin<f64>(look.sun_azimuth * rad), math::sin<f64>(look.sun_elevation * rad), side * math::cos<f64>(look.sun_azimuth * rad) };
 }
 
-fn uniforms(scene: &Scene, camera: &Camera, look: &Look, out: &var [452]f32) -> i64 {
+fn uniforms(scene: &Scene, camera: &Camera, look: &Look, out: &var [460]f32) -> i64 {
     lens_matrix(&camera.eye, &camera.front, &camera.right, &camera.up, camera.tan_half, camera.aspect, 0.1, 1500.0, out, 0);
     for 0..3 |k| {
         out[16 + k] = cast<f32>(camera.eye[k]);
@@ -1408,6 +1417,17 @@ fn uniforms(scene: &Scene, camera: &Camera, look: &Look, out: &var [452]f32) -> 
     let fill = sky_fill_weights(look);
     for 0..4 |k| {
         out[448 + k] = cast<f32>(fill[k]);
+    }
+    let levels = glow_weights(look);
+    let plain = default_look();
+    var same = true;
+    for 0..7 |k| {
+        out[452 + k] = cast<f32>(levels[k]);
+        same = same and levels[k] == plain.glow_levels[k];
+    }
+    out[459] = cast<f32>(0.0);
+    if same {
+        out[459] = cast<f32>(1.0);
     }
     if scene.env {
         out[39] = cast<f32>(cast<f64>(scene.exposure) / 1000.0);
@@ -1481,7 +1501,7 @@ fn spot_matrix(slot: i64) -> i64 {
     return 356 + (slot - 2) * 16;
 }
 
-fn light_matrix(scene: &Scene, look: &Look, out: &var [452]f32) -> void {
+fn light_matrix(scene: &Scene, look: &Look, out: &var [460]f32) -> void {
     let sun = sun_of(look);
     let wide = look.shadow_range;
     let deep = math::max<f64>(look.shadow_far - 1.0, 1.0);
@@ -1917,7 +1937,7 @@ pub fn draw_scene_with(o: &Objc, gpu: &var Gpu, scene: &Scene, layer: usize, tar
     }
     fit_depth(o, gpu, width, height);
     fit_shadow(o, gpu);
-    var uni = [452]f32{};
+    var uni = [460]f32{};
     let camera = camera_of(scene, stage.width / math::max<f64>(stage.height, 1.0));
     let slots = uniforms(scene, &camera, &gpu.look, &var uni);
     uni[388] = cast<f32>(stage.x);
@@ -2025,10 +2045,10 @@ pub fn draw_scene_with(o: &Objc, gpu: &var Gpu, scene: &Scene, layer: usize, tar
     send0(o, encoder, c"endEncoding");
 
     if glowing(&gpu.look) {
-        let reach = [5]f64{ 3.0, 5.0, 7.0, 9.0, 11.0 };
+        let reach = [7]f64{ 3.0, 5.0, 7.0, 9.0, 11.0, 13.0, 15.0 };
         var from = gpu.hdr;
         var threshold = glow_threshold_of(&gpu.look);
-        for 0..5 |i| {
+        for 0..glow_stages(&gpu.look) |i| {
             blur_pass(o, gpu, buffer, from, gpu.glow_a[i], 1.0 / cast<f64>(gpu.glow_w[i]), 0.0, reach[i], threshold, uniform_at, uniform_size);
             blur_pass(o, gpu, buffer, gpu.glow_a[i], gpu.glow_b[i], 0.0, 1.0 / cast<f64>(gpu.glow_h[i]), reach[i], -1.0, uniform_at, uniform_size);
             from = gpu.glow_b[i];
@@ -2045,7 +2065,7 @@ pub fn draw_scene_with(o: &Objc, gpu: &var Gpu, scene: &Scene, layer: usize, tar
     send3(o, closer, c"setFragmentBytes:length:atIndex:", uniform_at, uniform_size, 0);
     send2(o, closer, c"setFragmentTexture:atIndex:", gpu.ldr, 0);
     send2(o, closer, c"setFragmentTexture:atIndex:", gpu.hdr, 1);
-    for 0..5 |i| {
+    for 0..7 |i| {
         send2(o, closer, c"setFragmentTexture:atIndex:", gpu.glow_b[i], cast<usize>(2 + i));
     }
     send3(o, closer, c"drawPrimitives:vertexStart:vertexCount:", 3, 0, 3);
@@ -2098,7 +2118,7 @@ fn encode_photos(o: &Objc, gpu: &var Gpu, buffer: usize, uniform_at: usize, unif
     send3(o, joiner, c"setFragmentBytes:length:atIndex:", uniform_at, uniform_size, 0);
     send2(o, joiner, c"setFragmentTexture:atIndex:", gpu.ldr, 0);
     send2(o, joiner, c"setFragmentTexture:atIndex:", gpu.hdr, 1);
-    for 0..5 |i| {
+    for 0..7 |i| {
         send2(o, joiner, c"setFragmentTexture:atIndex:", gpu.glow_b[i], cast<usize>(2 + i));
     }
     send3(o, joiner, c"drawPrimitives:vertexStart:vertexCount:", 3, 0, 3);
