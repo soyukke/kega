@@ -1,0 +1,155 @@
+import probe::engine;
+import std;
+
+fn texts(id: i64) -> []u8 {
+    return "";
+}
+
+fn name_of(which: i64) -> []u8 {
+    if which == 0 {
+        return "base.raw";
+    }
+    if which == 1 {
+        return "same.raw";
+    }
+    return "tuned.raw";
+}
+
+fn scene(frame: &var engine::Frame, which: i64) -> void {
+    let s = &var frame.scene;
+    s.eye[0] = engine::mm(0.0);
+    s.eye[1] = engine::mm(1.1);
+    s.eye[2] = engine::mm(-9.0);
+    s.target[0] = engine::mm(0.0);
+    s.target[1] = engine::mm(0.4);
+    s.target[2] = engine::mm(8.0);
+    s.fov = engine::mm(0.8);
+    let block = engine::shape_block();
+    engine::add_shape(s, 0.0, -0.2, 6.0, 60.0, 0.4, 60.0, 0.0, 0.0, 0.0, 0x8A8078, engine::material_plain(), block, 1.0);
+    if which == 1 {
+        engine::set_shape_roughness(s, 0.6);
+        engine::set_shape_specular(s, 1.0);
+        engine::set_shape_fresnel(s, 1.0);
+    }
+    if which == 2 {
+        engine::set_shape_roughness(s, 1.0);
+        engine::set_shape_specular(s, 0.5);
+    }
+    engine::add_shape(s, -2.2, 0.7, 2.0, 1.4, 1.4, 1.4, 0.5, 0.0, 0.0, 0x9AA4C8, engine::material_metal(), block, 1.0);
+    if which == 2 {
+        engine::set_shape_specular(s, 0.2);
+        engine::set_shape_fresnel(s, 1.0);
+    }
+    engine::add_shape(s, 2.2, 0.7, 2.0, 1.4, 1.4, 1.4, -0.4, 0.0, 0.0, 0x70C0B0, engine::material_glass(), block, 1.0);
+    if which == 2 {
+        engine::set_shape_roughness(s, 0.5);
+    }
+    engine::add_shape(s, 0.0, 0.6, 5.0, 2.4, 1.2, 1.2, 0.2, 0.0, 0.0, 0x202020, engine::material_plain(), block, 1.0);
+    if which == 2 {
+        engine::set_shape_specular(s, 0.1);
+        engine::set_shape_fresnel(s, 0.0);
+    }
+}
+
+export "browser" fn draw(which: i32) -> i32 {
+    var frame = engine::new_frame();
+    scene(&var frame, cast<i64>(which));
+    engine::emit_frame(&var frame);
+    return 1;
+}
+
+export "browser" fn look() -> i32 {
+    let values = engine::default_look();
+    engine::emit_look(&values);
+    return 1;
+}
+
+fn rules_hold() -> bool {
+    var frame = engine::new_frame();
+    let s = &var frame.scene;
+    engine::set_shape_roughness(s, 0.5);
+    var ok = s.count == 0;
+    let block = engine::shape_block();
+    engine::add_shape(s, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0xFFFFFF, engine::material_plain(), block, 1.0);
+    let plain = engine::scene_fingerprint(s);
+    ok = ok and s.srough[0] == -1 and s.sspecular[0] == 1000 and s.sfresnel[0] == -1 and engine::shape_fresnel(s, 0) == 1000 and !engine::shape_surfaced(s, 0);
+    engine::set_shape_specular(s, 1.0);
+    engine::set_shape_fresnel(s, 1.0);
+    ok = ok and !engine::shape_surfaced(s, 0) and engine::scene_fingerprint(s) == plain;
+    engine::set_shape_roughness(s, 2.0);
+    ok = ok and s.srough[0] == 1000 and engine::shape_surfaced(s, 0) and engine::scene_fingerprint(s) != plain;
+    engine::set_shape_roughness(s, -1.0);
+    engine::set_shape_specular(s, -1.0);
+    engine::set_shape_fresnel(s, 2.0);
+    ok = ok and s.srough[0] == 0 and s.sspecular[0] == 0 and s.sfresnel[0] == 1000;
+    engine::add_shape(s, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0xFFFFFF, engine::material_metal(), block, 1.0);
+    engine::set_shape_specular(s, 0.25);
+    ok = ok and engine::shape_fresnel(s, 1) == 250 and engine::shape_surfaced(s, 1) and s.srough[0] == 0;
+    engine::set_shape_fresnel(s, -1.0);
+    ok = ok and engine::shape_fresnel(s, 1) == 0;
+    engine::add_shape(s, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0xFFFFFF, engine::material_glow(), block, 1.0);
+    engine::set_shape_roughness(s, 0.5);
+    ok = ok and !engine::shape_surfaced(s, 2);
+    engine::add_shape(s, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0xFFFFFF, engine::material_custom(0), block, 1.0);
+    engine::set_shape_specular(s, 0.5);
+    ok = ok and !engine::shape_surfaced(s, 3);
+    engine::clear_frame(&var frame);
+    engine::add_shape(&var frame.scene, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0xFFFFFF, engine::material_plain(), block, 1.0);
+    return ok and frame.scene.srough[0] == -1 and frame.scene.sspecular[0] == 1000 and frame.scene.sfresnel[0] == -1;
+}
+
+fn shoot(dir: []u8) -> bool {
+    let allocator = std::mem::page_allocator();
+    let assets = engine::no_assets();
+    let look = engine::default_look();
+    var done = true;
+    comptime if std::target::is_windows() {
+        var shots = engine::win_shots_open(&assets, &look, 640, 360);
+        if !shots.ready {
+            print("shape_surface: no GPU");
+            return true;
+        }
+        for 0..3 |which| {
+            var path = std::string::from_bytes(allocator, dir) catch return false;
+            defer path.deinit(allocator);
+            path.append_bytes(allocator, name_of(which)) catch return false;
+            var frame = engine::new_frame();
+            scene(&var frame, which);
+            let name = path.as_bytes();
+            done = engine::win_shots_frame(&var shots, &frame, texts, name) and done;
+        }
+        done = engine::win_shots_close(&var shots) and done;
+    } else {
+        var shots = engine::mac_shots_open(&assets, &look, 640, 360);
+        if !shots.ready {
+            print("shape_surface: no GPU");
+            return true;
+        }
+        for 0..3 |which| {
+            var path = std::string::from_bytes(allocator, dir) catch return false;
+            defer path.deinit(allocator);
+            path.append_bytes(allocator, name_of(which)) catch return false;
+            var frame = engine::new_frame();
+            scene(&var frame, which);
+            let name = path.as_bytes();
+            done = engine::mac_shots_frame(&var shots, &frame, texts, name) and done;
+        }
+        done = engine::mac_shots_close(&var shots) and done;
+    }
+    return done;
+}
+
+pub fn main() -> !std::process::ExitStatus {
+    comptime if std::target::is_native() {
+        if !rules_hold() {
+            print("shape_surface: rules failed");
+            return std::process::ExitStatus::Failure;
+        }
+        let dir = try std::process::arg(0);
+        if !shoot(dir) {
+            print("shape_surface: failed");
+            return std::process::ExitStatus::Failure;
+        }
+    }
+    return std::process::ExitStatus::Success;
+}
