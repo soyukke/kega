@@ -63,20 +63,28 @@ pub struct Scene {
     pub gspecular: [512]i32,
     pub gfresnel: [512]i32,
     pub bursts: i64,
-    pub bkind: [64]i32,
-    pub bx: [64]i32,
-    pub by: [64]i32,
-    pub bz: [64]i32,
-    pub bdx: [64]i32,
-    pub bdy: [64]i32,
-    pub bdz: [64]i32,
-    pub bcolor: [64]u32,
-    pub bcount: [64]i32,
-    pub bage: [64]i32,
-    pub blife: [64]i32,
-    pub bspeed: [64]i32,
-    pub bsize: [64]i32,
-    pub bseed: [64]i32,
+    pub bkind: [256]i32,
+    pub bx: [256]i32,
+    pub by: [256]i32,
+    pub bz: [256]i32,
+    pub bdx: [256]i32,
+    pub bdy: [256]i32,
+    pub bdz: [256]i32,
+    pub bcolor: [256]u32,
+    pub bcount: [256]i32,
+    pub bage: [256]i32,
+    pub blife: [256]i32,
+    pub bspeed: [256]i32,
+    pub bsize: [256]i32,
+    pub bseed: [256]i32,
+    pub bgravity: [256]i32,
+    pub bdrag: [256]i32,
+    pub bfloor: [256]i32,
+    pub bbounce: [256]i32,
+    pub bflags: [256]i32,
+    pub bursts_lost: i64,
+    pub burst_particles: i64,
+    pub burst_last: i64,
     pub puffs: i64,
     pub pf: [640]i32,
     pub env: bool,
@@ -209,20 +217,28 @@ pub fn new_scene() -> Scene {
         gspecular: [512]i32{},
         gfresnel: [512]i32{},
         bursts: 0,
-        bkind: [64]i32{},
-        bx: [64]i32{},
-        by: [64]i32{},
-        bz: [64]i32{},
-        bdx: [64]i32{},
-        bdy: [64]i32{},
-        bdz: [64]i32{},
-        bcolor: [64]u32{},
-        bcount: [64]i32{},
-        bage: [64]i32{},
-        blife: [64]i32{},
-        bspeed: [64]i32{},
-        bsize: [64]i32{},
-        bseed: [64]i32{},
+        bkind: [256]i32{},
+        bx: [256]i32{},
+        by: [256]i32{},
+        bz: [256]i32{},
+        bdx: [256]i32{},
+        bdy: [256]i32{},
+        bdz: [256]i32{},
+        bcolor: [256]u32{},
+        bcount: [256]i32{},
+        bage: [256]i32{},
+        blife: [256]i32{},
+        bspeed: [256]i32{},
+        bsize: [256]i32{},
+        bseed: [256]i32{},
+        bgravity: [256]i32{},
+        bdrag: [256]i32{},
+        bfloor: [256]i32{},
+        bbounce: [256]i32{},
+        bflags: [256]i32{},
+        bursts_lost: 0,
+        burst_particles: 0,
+        burst_last: -1,
         puffs: 0,
         pf: [640]i32{},
         env: false,
@@ -258,6 +274,9 @@ pub fn clear_scene(scene: &var Scene) -> void {
     scene.meshes = 0;
     scene.meshes_lost = 0;
     scene.bursts = 0;
+    scene.bursts_lost = 0;
+    scene.burst_particles = 0;
+    scene.burst_last = -1;
     scene.puffs = 0;
     scene.env = false;
     scene.sky = false;
@@ -394,7 +413,11 @@ pub fn max_meshes() -> i64 {
 }
 
 pub fn max_bursts() -> i64 {
-    return 64;
+    return 256;
+}
+
+pub fn max_burst_particles() -> i64 {
+    return 4096;
 }
 
 pub fn add_spot(scene: &var Scene, x: f64, y: f64, z: f64, dx: f64, dy: f64, dz: f64, color: i64, power: f64, range: f64, cone: f64, shadow: bool) -> void {
@@ -470,8 +493,17 @@ pub fn mesh_fresnel(scene: &Scene, i: i64) -> i64 {
 }
 
 pub fn add_burst(scene: &var Scene, kind: i64, x: f64, y: f64, z: f64, dx: f64, dy: f64, dz: f64, color: i64, count: i64, age: f64, life: f64, speed: f64, size: f64, seed: i64) -> void {
+    scene.burst_last = -1;
     let i = scene.bursts;
-    if i >= max_bursts() or age < 0.0 or age >= life {
+    if age < 0.0 or age >= life {
+        return;
+    }
+    var many = count;
+    if many < 0 {
+        many = 0;
+    }
+    if i >= max_bursts() or scene.burst_particles + many > max_burst_particles() {
+        scene.bursts_lost = scene.bursts_lost + 1;
         return;
     }
     scene.bkind[i] = cast<i32>(kind);
@@ -482,13 +514,90 @@ pub fn add_burst(scene: &var Scene, kind: i64, x: f64, y: f64, z: f64, dx: f64, 
     scene.bdy[i] = mm(dy);
     scene.bdz[i] = mm(dz);
     scene.bcolor[i] = cast<u32>(color);
-    scene.bcount[i] = cast<i32>(count);
+    scene.bcount[i] = cast<i32>(many);
     scene.bage[i] = mm(age);
     scene.blife[i] = mm(life);
     scene.bspeed[i] = mm(speed);
     scene.bsize[i] = mm(size);
     scene.bseed[i] = cast<i32>(seed % 1000000);
+    scene.bgravity[i] = cast<i32>(burst_gravity(kind));
+    scene.bdrag[i] = 0;
+    scene.bfloor[i] = 0;
+    scene.bbounce[i] = 0;
+    scene.bflags[i] = 0;
+    scene.burst_particles = scene.burst_particles + many;
+    scene.burst_last = i;
     scene.bursts = i + 1;
+}
+
+pub fn burst_gravity(kind: i64) -> i64 {
+    if kind == burst_flame() {
+        return 800;
+    }
+    if kind == burst_spray() {
+        return -3000;
+    }
+    if kind == burst_puff() {
+        return 200;
+    }
+    return -4000;
+}
+
+pub fn set_burst_motion(scene: &var Scene, gravity: f64, drag: f64) -> void {
+    let i = scene.burst_last;
+    if i < 0 {
+        return;
+    }
+    scene.bgravity[i] = mm(burst_clamp(gravity, -1000.0, 1000.0));
+    scene.bdrag[i] = mm(burst_clamp(drag, 0.0, 1000.0));
+}
+
+pub fn set_burst_floor(scene: &var Scene, floor: f64, bounce: f64) -> void {
+    let i = scene.burst_last;
+    if i < 0 {
+        return;
+    }
+    scene.bfloor[i] = mm(burst_clamp(floor, -1000000.0, 1000000.0));
+    scene.bbounce[i] = mm(burst_clamp(bounce, 0.0, 1.0));
+    if !burst_floored(scene, i) {
+        scene.bflags[i] = scene.bflags[i] + 1;
+    }
+}
+
+pub fn set_burst_blend(scene: &var Scene, blend: i64) -> void {
+    let i = scene.burst_last;
+    if i < 0 {
+        return;
+    }
+    if (blend == blend_add()) != burst_adding(scene, i) {
+        if blend == blend_add() {
+            scene.bflags[i] = scene.bflags[i] + 2;
+        } else {
+            scene.bflags[i] = scene.bflags[i] - 2;
+        }
+    }
+}
+
+fn burst_clamp(v: f64, low: f64, high: f64) -> f64 {
+    if v < low {
+        return low;
+    }
+    if v > high {
+        return high;
+    }
+    return v;
+}
+
+pub fn burst_floored(scene: &Scene, i: i64) -> bool {
+    return scene.bflags[i] % 2 == 1;
+}
+
+pub fn burst_adding(scene: &Scene, i: i64) -> bool {
+    return (scene.bflags[i] / 2) % 2 == 1;
+}
+
+pub fn burst_moved(scene: &Scene, i: i64) -> bool {
+    return scene.bdrag[i] != 0 or scene.bflags[i] != 0 or cast<i64>(scene.bgravity[i]) != burst_gravity(cast<i64>(scene.bkind[i]));
 }
 
 pub fn burst_spark() -> i64 {
@@ -803,6 +912,10 @@ fn mix_bursts(scene: &Scene, start: i64) -> i64 {
         hash = mix(hash, cast<i64>(scene.bz[i]));
         hash = mix(hash, cast<i64>(scene.bage[i]));
         hash = mix(hash, cast<i64>(scene.bseed[i]));
+        if burst_moved(scene, i) {
+            hash = mix(hash, cast<i64>(scene.bgravity[i]) * 3 + cast<i64>(scene.bdrag[i]) * 7 + cast<i64>(scene.bflags[i]));
+            hash = mix(hash, cast<i64>(scene.bfloor[i]) * 5 + cast<i64>(scene.bbounce[i]));
+        }
     }
     return hash;
 }

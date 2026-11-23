@@ -135,6 +135,7 @@ export async function start(config) {
   let lights = [];
   let meshes = [];
   let meshesLostTold = false;
+  let burstsLostTold = false;
   let bursts = [];
   let puffs = [];
   let env = null;
@@ -228,6 +229,14 @@ export async function start(config) {
     },
     draw_burst(host, kind, x, y, z, dx, dy, dz, color, count, age, life, speed, size, seed) {
       bursts.push({ kind, x, y, z, dx, dy, dz, color: color >>> 0, count, age, life, speed, size, seed });
+    },
+    draw_burst_motion(host, gravity, drag, floor, bounce, flags) {
+      const it = bursts[bursts.length - 1];
+      if (it) it.motion = { gravity, drag, floor, bounce, flags };
+    },
+    bursts_lost(host, count) {
+      if (!burstsLostTold) console.warn(`add_burst: 上限を超えた ${count} 個のまとまりを描かない`);
+      burstsLostTold = true;
     },
     draw_puff_value(host, group, at, value) {
       (puffs[group] ??= new Array(40).fill(0))[at] = value;
