@@ -443,3 +443,36 @@ pub fn web_set_pcm_array(slot: i64, stereo_samples: &array::Array<f64>, sample_r
     let slice = stereo_samples.as_slice();
     return web_set_pcm(slot, slice, sample_rate);
 }
+
+pub fn heap_zeroed(bytes: usize) -> usize {
+    let allocator = mem::page_allocator();
+    var store = array::new<u64>(allocator);
+    let words = cast<i64>((bytes + 7) / 8);
+    var ok = true;
+    if store.reserve(allocator, words) {} else |err| {
+        match err {
+            OutOfMemory => {
+                ok = false;
+            },
+        }
+    }
+    for 0..words |i| {
+        if ok {
+            if store.append(allocator, 0) {} else |err| {
+                match err {
+                    OutOfMemory => {
+                        ok = false;
+                    },
+                }
+            }
+        }
+    }
+    var address: usize = 0;
+    if ok and store.len() > 0 {
+        let slots = store.as_mut_slice();
+        // SAFETY: the address only leaves as an integer; the leaked array keeps the zeroed words alive until the program ends.
+        address = unsafe int_from_ptr<usize>(mut_ptr_of(slots));
+    }
+    mem::leak<array::Array<u64>>(move store);
+    return address;
+}
