@@ -48,3 +48,5 @@ kega で「AI が変更 → 検査 → 見つけたミスをルールにする�
 - [x] K43 3D の MSAA の倍率を `Look` の `msaa` で選ぶ (1・2・4・8。既定 4) を Mac・Windows・Web と headless の shot に足す (#99。Roblox は無し)
 - [x] K44 空から面に届く光とぼけた映り込みを、その時の空の色から作る `Look` の `sky_source` (`sky_source_colors()`。既定は今の決め打ちの色) を Mac・Windows・Web に足す (#105。Roblox は無し)
 - [x] K45 メッシュごとに斜めから見た時の映り込みの強さ (フレネル) を渡す `set_mesh_fresnel` を Mac・Windows・Web に足す (#109。Roblox は無し)
+- [x] K46 今の日時を host から渡す `event_now` (34。`WallClock`・`civil_time`) を Mac・Windows・Web・Roblox に足す (#111。headless と録画・still・verify では送らない)
+- [x] K47 overlay の部品を加算で描く `set_blend` (`blend_add`・`blend_normal`) を Mac・Windows・Web と headless の shot に足す (#112。Roblox は普通に描く。スクリーン合成は無し)

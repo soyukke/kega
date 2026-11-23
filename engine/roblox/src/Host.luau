@@ -34,7 +34,7 @@ local Widths = require(script.Parent.Widths)
 
 local MM = Units.MM
 -- engine/kizu/engine の入力と知らせ。
-local EVENT = { key = 1, button = 2, pointerMove = 3, pointerDown = 4, load = 6, pointerUp = 13, aspect = 8, detail = 9, feature = 10, padDown = 16, padUp = 17, padAxis = 18, padConnect = 19, language = 20, pointerKind = 23, saveResult = 29, photo = 31 }
+local EVENT = { key = 1, button = 2, pointerMove = 3, pointerDown = 4, load = 6, pointerUp = 13, aspect = 8, detail = 9, feature = 10, padDown = 16, padUp = 17, padAxis = 18, padConnect = 19, language = 20, pointerKind = 23, saveResult = 29, photo = 31, now = 34 }
 local NOTE_SAVE = 1001
 local NOTE_LANGUAGE = 1005
 -- 3D の画面の小さな絵 (note_photo)。Roblox は撮れないので、頼まれたら失敗 (1) を返す。
@@ -376,8 +376,22 @@ function Host.run(logic: any, options: { [string]: any })
 		end
 	end
 
+	local nowTold = -1
+	local function tellNow()
+		local now = DateTime.now()
+		local seconds = now.UnixTimestamp
+		if seconds == nowTold then
+			return
+		end
+		nowTold = seconds
+		local wall = now:ToLocalTime()
+		local shifted = DateTime.fromUniversalTime(wall.Year, wall.Month, wall.Day, wall.Hour, wall.Minute, wall.Second)
+		send(EVENT.now, seconds, math.floor((shifted.UnixTimestamp - seconds) / 60 + 0.5))
+	end
+
 	local aspect = -1
 	RunService.RenderStepped:Connect(function(frameDt)
+		tellNow()
 		pollPads()
 		local size = camera.ViewportSize
 		local wide = math.floor(size.X / size.Y * 1000 + 0.5)
