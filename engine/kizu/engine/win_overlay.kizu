@@ -1322,6 +1322,9 @@ fn win_item_box(canvas: &WinCanvas, it: &Overlay, i: i64, texts: &Words) -> Pain
 }
 
 fn win_text_box(canvas: &WinCanvas, it: &Overlay, i: i64, s: f64, texts: &Words) -> PaintBox {
+    if text_hidden(it, i) {
+        return empty_box();
+    }
     let g = canvas.graphics;
     var state = WinOut { value: 0 };
     // SAFETY: g is valid; the save is restored below so the shape's transform does not stay.
@@ -1361,7 +1364,9 @@ fn win_text_box(canvas: &WinCanvas, it: &Overlay, i: i64, s: f64, texts: &Words)
         y0 = math::min<f64>(y0, shape.icon_ys[k] - shape.size / 2.0);
         y1 = math::max<f64>(y1, shape.icon_ys[k] + shape.size / 2.0);
     }
-    return turned_box(canvas.width, canvas.height, shape.at_x, shape.at_y, it.rot[i], x0, y0, x1, y1);
+    let sx = text_scale_x(it, i);
+    let sy = text_scale_y(it, i);
+    return turned_box(canvas.width, canvas.height, shape.at_x, shape.at_y, it.rot[i], x0 * sx, y0 * sy, x1 * sx, y1 * sy);
 }
 
 struct WinTextShape {
@@ -1454,6 +1459,10 @@ fn win_text_shape(canvas: &WinCanvas, it: &Overlay, i: i64, s: f64, texts: &Word
     }
     win_move(g, at_x, at_y);
     win_turn(g, it.rot[i]);
+    if text_scaled(it, i) {
+        // SAFETY: g is valid (MatrixOrderPrepend, like win_move and win_turn).
+        unsafe GdipScaleWorldTransform(g, cast<f32>(text_scale_x(it, i)), cast<f32>(text_scale_y(it, i)), 0);
+    }
     let path = win_new_path();
     let top = -cast<f64>(lines - 1) * size * 1.1 / 2.0;
     for 0..lines |k| {
@@ -1514,6 +1523,9 @@ fn win_text_shape(canvas: &WinCanvas, it: &Overlay, i: i64, s: f64, texts: &Word
 }
 
 fn win_draw_text(canvas: &WinCanvas, it: &Overlay, i: i64, s: f64, texts: &Words) -> void {
+    if text_hidden(it, i) {
+        return;
+    }
     let g = canvas.graphics;
     let shape = win_text_shape(canvas, it, i, s, texts);
     if shape.path == 0 {
