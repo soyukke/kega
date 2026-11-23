@@ -579,6 +579,9 @@ fn win_shader_source() -> []u8 {
         \\
         \\Lit mesh_fragment(MeshOut i) {
         \\  float4 base = pcolor * skin.Sample(smooth, i.uv);
+        \\  float2 factor = pq.z > 0.5 ? max(1.0 + i.uv, 0.0) : (1.0).xx;
+        \\  base.rgb *= factor.x;
+        \\  float rough = clamp(pp.y * factor.y, 0.0, 1.0);
         \\#ifdef POST
         \\  if (pp.w > 0.5) { return both(float4(to_srgb(base.rgb) * base.a, base.a), float4(strong(base.rgb) * base.a, base.a)); }
         \\#else
@@ -586,10 +589,10 @@ fn win_shader_source() -> []u8 {
         \\#endif
         \\#ifdef POST
         \\  float3 apart = (0.0).xxx;
-        \\  float3 color = (shading.x > 0.5 ? shade_godot(base.rgb, pp.x, pp.y, pp.z, pq.x, i.normal, i.world, 1.0, apart) : shade(base.rgb, pp.x, pp.y, pp.z, pq.x, pq.y, i.normal, i.world, 1.0)) + pglow.rgb;
+        \\  float3 color = (shading.x > 0.5 ? shade_godot(base.rgb, pp.x, rough, pp.z, pq.x, i.normal, i.world, 1.0, apart) : shade(base.rgb, pp.x, rough, pp.z, pq.x, pq.y, i.normal, i.world, 1.0)) + pglow.rgb * factor.x;
         \\  if (shading.z > 0.5) { return finish_apart(color, apart, i.world, base.a, i.pos.xy); }
         \\#else
-        \\  float3 color = shade(base.rgb, pp.x, pp.y, pp.z, pq.x, pq.y, i.normal, i.world, 1.0) + pglow.rgb;
+        \\  float3 color = shade(base.rgb, pp.x, rough, pp.z, pq.x, pq.y, i.normal, i.world, 1.0) + pglow.rgb * factor.x;
         \\#endif
         \\  return finish(color, i.world, base.a, i.pos.xy);
         \\}
@@ -1688,7 +1691,7 @@ pub fn win_make_models(gpu: &var WinGpu) -> void {
             gpu.meshes.verts[id] = 0;
             continue;
         }
-        plain_part(&var gpu.meshes, id, m);
+        plain_part(&var gpu.meshes, id, m, shade_compatibility(&gpu.look));
     }
 }
 
