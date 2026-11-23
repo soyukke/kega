@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify the Look settings for other engines and set_mesh_specular: the same values on native and wasm32-browser."""
+"""Verify the Look settings for other engines set_mesh_specular and set_mesh_fresnel: the same values on native and wasm32-browser."""
 
 import os
 import shutil

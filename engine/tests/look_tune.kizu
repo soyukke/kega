@@ -25,7 +25,7 @@ fn tuned_look() -> engine::Look {
 }
 
 fn script_frames() -> i64 {
-    return 4;
+    return 6;
 }
 
 fn script(frame: &var engine::Frame, i: i64) -> void {
@@ -42,6 +42,14 @@ fn script(frame: &var engine::Frame, i: i64) -> void {
     if i == 3 {
         engine::set_mesh_specular(&var frame.scene, 1.0);
     }
+    if i == 4 {
+        engine::set_mesh_specular(&var frame.scene, 0.0625);
+        engine::set_mesh_fresnel(&var frame.scene, 1.0);
+    }
+    if i == 5 {
+        engine::set_mesh_fresnel(&var frame.scene, 2.0);
+        engine::set_mesh_fresnel(&var frame.scene, -1.0);
+    }
 }
 
 fn check_rules() -> bool {
@@ -55,6 +63,14 @@ fn check_rules() -> bool {
     ok = ok and frame.scene.gspecular[1] == 0;
     script(&var frame, 3);
     ok = ok and engine::scene_fingerprint(&frame.scene) == plain;
+    ok = ok and frame.scene.gfresnel[1] == -1 and engine::mesh_fresnel(&frame.scene, 1) == 1000;
+    script(&var frame, 4);
+    ok = ok and frame.scene.gspecular[1] == 62 and frame.scene.gfresnel[1] == 1000 and engine::mesh_fresnel(&frame.scene, 0) == 1000;
+    let shiny = engine::scene_fingerprint(&frame.scene);
+    script(&var frame, 5);
+    ok = ok and frame.scene.gfresnel[1] == 0 and engine::mesh_fresnel(&frame.scene, 1) == 0 and engine::scene_fingerprint(&frame.scene) != shiny;
+    engine::set_mesh_fresnel(&var frame.scene, 1.0);
+    ok = ok and frame.scene.gfresnel[1] == 1000 and engine::scene_fingerprint(&frame.scene) == plain;
     engine::clear_frame(&var frame);
     engine::set_mesh_specular(&var frame.scene, 0.5);
     let basis = engine::basis_identity();
@@ -62,7 +78,8 @@ fn check_rules() -> bool {
         engine::add_mesh(&var frame.scene, 0, cast<f64>(k), 0.0, 0.0, &basis, 1.0, 0xFFFFFF, 0.0);
     }
     engine::set_mesh_specular(&var frame.scene, 0.5);
-    ok = ok and frame.scene.meshes_lost == 1 and frame.scene.gspecular[engine::max_meshes() - 1] == 1000;
+    engine::set_mesh_fresnel(&var frame.scene, 0.5);
+    ok = ok and frame.scene.meshes_lost == 1 and frame.scene.gspecular[engine::max_meshes() - 1] == 1000 and frame.scene.gfresnel[engine::max_meshes() - 1] == -1;
     let day = engine::default_look();
     ok = ok and day.fog_density == 0.0 and day.fog_sky == 0.0 and day.sky_ambient == 1.0 and day.sky_ambient_color == 0xFFFFFF;
     ok = ok and day.sky_reflect == 1.0 and day.glow_mode == engine::glow_bright() and day.msaa == 4 and engine::msaa_asked(&day) == 4;
@@ -119,6 +136,7 @@ fn print_script() -> void {
         print(engine::frame_fingerprint(&frame));
         for 0..frame.scene.meshes |k| {
             print(frame.scene.gspecular[k]);
+            print(engine::mesh_fresnel(&frame.scene, k));
         }
     }
 }
