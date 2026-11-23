@@ -423,6 +423,14 @@ arm64 (AAPCS64) では、double 2〜4 個の構造体 (NSPoint・NSSize・NSRect
 - 振動 (`win_rumble_frame`。win_draw が毎フレーム呼ぶ): `XInputSetState` で左 (強い・低い音) と右 (弱い・高い音) のモーターに 0..65535 を入れる。XInput のモーターは長さを持たないので、長さが切れたら host が 0 を入れる。ゲームを終える時 (`note_quit` と `win_running` が false を返す時) も 0 にする (止めずに終えるとパッドが揺れ続けることがある)。Raw Input で読むパッド (XInput に出ない DualSense など) は揺らさない (HID の出力レポートは機種ごとに違うので、まだ書いていない)。
 - XInput (`xinput1_4.dll`。Windows 8 から入っている。無ければ `xinput9_1_0.dll`) の `XInputGetState` で 4 つの番号を毎フレーム読む。つながっていない番号は呼ぶのが遅いので、外れた後は 60 フレームに 1 回だけ読む。種類はいつも `pad_kind_xbox` (XInput は種類を返さない。Steam Input が PlayStation などのパッドを XInput に変えて渡す時も同じ)。トリガーは 30/255 より押したら押した。
 
+## engine/kizu/engine/clock.kizu
+
+- `event_now` (34): 今の日時 (a = UNIX 時刻の秒、b = 地域の時差の分 (UTC からのずれ。日本は 540)、c = 0)。host は遊ぶ間、秒が変わるたびに送る (始めた最初のフレームにも)。Mac は `time` と `localtime_r` の `tm_gmtoff`、Windows は `GetSystemTimeAsFileTime` と `FileTimeToLocalFileTime` の差、Web は `Date.now()` と `getTimezoneOffset()`、Roblox は `DateTime.now()` と `ToLocalTime()` の差。
+- 再生と検査で結果を変えないため、送らない所: headless (shot・layout・play・clip・`states`・テスト)、Web の `?record`・`?at`・`?verify`。ゲームは日時を遊びの計算と入力の列に入れず、画面に出すだけに使う。
+- `WallClock` と `wall_clock_event`: 最後に届いた日時を持つ (`known` は 1 度でも届いたか)。届いていない (headless など) 間は日時を描かない。
+- `civil_time(seconds, offset)`: 秒と時差の分から年・月・日・時・分・秒・曜日 (0 日曜 .. 6 土曜) を整数だけで出す (H. Hinnant の civil_from_days。Luau にもそのまま変換できる)。`engine/tests/clock.py` が Python の暦と比べ、Mac の host が送る値を OS の時計と比べる (`--windows` で Windows 機でも)。
+- Web の境界は i32 なので、UNIX 秒を渡せるのは 2038-01-19 まで。
+
 ## engine/kizu/engine/photos.kizu
 
 - `note_photo` (1017) と `photo(notes, slot, width, height)`: そのフレームの 3D の画面 (重ねる 2D を描く前の、舞台の中の絵) を width × height 画素の小さな絵にして、枠 slot (0..`max_photos()` - 1 = 7) に取っておく。大きさは 1..`photo_max_size()` (1024)。舞台と形が違えば、真ん中から width:height の形に切り抜いてから縮める (`photo_crop`。伸ばさない)。枠は起動の間だけ持ち (保存しない)、同じ枠に撮り直すと上書きする。同じフレームに同じ枠を 2 度頼むと、後の大きさで 1 度だけ撮る。

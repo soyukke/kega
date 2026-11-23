@@ -1,0 +1,65 @@
+pub fn event_now() -> i64 {
+    return 34;
+}
+
+pub struct WallClock {
+    pub known: bool,
+    pub seconds: i64,
+    pub offset: i64,
+}
+
+pub fn new_wall_clock() -> WallClock {
+    return WallClock { known: false, seconds: 0, offset: 0 };
+}
+
+pub fn wall_clock_event(clock: &var WallClock, kind: i64, a: i64, b: i64) -> bool {
+    if kind != event_now() {
+        return false;
+    }
+    clock.known = true;
+    clock.seconds = a;
+    clock.offset = b;
+    return true;
+}
+
+pub struct CivilTime {
+    pub year: i64,
+    pub month: i64,
+    pub day: i64,
+    pub hour: i64,
+    pub minute: i64,
+    pub second: i64,
+    pub weekday: i64,
+}
+
+fn floor_div(a: i64, b: i64) -> i64 {
+    let q = a / b;
+    if (a % b != 0) and ((a < 0) != (b < 0)) {
+        return q - 1;
+    }
+    return q;
+}
+
+pub fn civil_time(seconds: i64, offset_minutes: i64) -> CivilTime {
+    let local = seconds + offset_minutes * 60;
+    let days = floor_div(local, 86400);
+    let rest = local - days * 86400;
+    // WHY: days → 年月日は H. Hinnant の civil_from_days (3 月始まりの 400 年周期)。
+    let z = days + 719468;
+    let era = floor_div(z, 146097);
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    var month = mp + 3;
+    if mp >= 10 {
+        month = mp - 9;
+    }
+    var year = yoe + era * 400;
+    if month <= 2 {
+        year = year + 1;
+    }
+    let weekday = days + 4 - floor_div(days + 4, 7) * 7;
+    return CivilTime { year: year, month: month, day: day, hour: rest / 3600, minute: (rest / 60) % 60, second: rest % 60, weekday: weekday };
+}

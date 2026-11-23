@@ -29,7 +29,7 @@ import { createWebPace } from "./frame-pace.js";
 const M = 1 / 1000;
 const ASPECT = 1778; // 舞台は 16:9 (高さ 1000 とした幅)
 // engine/kizu/engine の入力・できること・知らせ。
-const EVENT = { key: 1, button: 2, pointerMove: 3, pointerDown: 4, pointerLeave: 5, load: 6, aspect: 8, feature: 10, keyUp: 11, look: 12, pointerUp: 13, wheel: 14, wheelDelta: 27, capture: 15, padDown: 16, padUp: 17, padAxis: 18, padConnect: 19, language: 20, fullscreen: 21, pointerKind: 23, saveResult: 29 };
+const EVENT = { key: 1, button: 2, pointerMove: 3, pointerDown: 4, pointerLeave: 5, load: 6, aspect: 8, feature: 10, keyUp: 11, look: 12, pointerUp: 13, wheel: 14, wheelDelta: 27, capture: 15, padDown: 16, padUp: 17, padAxis: 18, padConnect: 19, language: 20, fullscreen: 21, pointerKind: 23, saveResult: 29, now: 34 };
 const FEATURE = { share: 1, image: 2, capture: 4, mesh: 8, model: 16, openUrl: 256 };
 const NOTE = { save: 1001, share: 1002, image: 1003, capture: 1004, language: 1005, fullscreen: 1006, openUrl: 1010 };
 const RECT = 1;
@@ -934,6 +934,16 @@ export async function start(config) {
   // ?timer を付けると requestAnimationFrame の代わりにタイマーで回す (裏のタブでも進む。確認用)。
   const nextFrame = params.has("timer") ? (callback) => setTimeout(() => callback(performance.now()), 16) : requestAnimationFrame;
   let last = performance.now();
+  // 今の日時 (UNIX 秒と UTC からのずれの分) を、秒が変わるたびに送る。録画・still・確かめでは送らない (結果を変えない)。
+  let nowTold = -1;
+  function tellNow() {
+    const ms = Date.now();
+    const seconds = Math.floor(ms / 1000);
+    if (seconds === nowTold) return;
+    nowTold = seconds;
+    send(EVENT.now, seconds, -new Date(ms).getTimezoneOffset());
+  }
+
   // 1 コマの中で投げても、次のコマは回す (エラーは console に出す)。
   function frame(now) {
     nextFrame(frame);
@@ -944,6 +954,7 @@ export async function start(config) {
       last = now;
       http.drain();
       if (!recording) {
+        tellNow();
         pollPads();
         for (const s of pcm.pollStates()) send(EVENT_PCM_STATE, s.slot, s.positionMs, s.playing);
       }
