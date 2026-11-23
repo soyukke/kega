@@ -3,10 +3,14 @@
 // 埋める印の形 (番号と書き方) を event_text_width・event_text_shape でゲームに渡す。ゲームは measure.kizu の text_width・measure_text で使う。
 // 同梱しない書体 (system_font) は見積もり (layout の検査と同じ: 空白 0.3・U+0800 より前 0.6・ほか 1.0)。
 
+import { templateBreaks, textUnitsInfo } from "./overlay.js";
+
 const encoder = new TextEncoder();
 
 export const EVENT_TEXT_WIDTH = 32;
 export const EVENT_TEXT_SHAPE = 33;
+// 文言の本文の区切り (set_break_middle を測る)。a は文言 + 2048 × (区切りの番号 + 32 × 書体)、b は前と後ろの字数と前の埋める印の数、c は前の幅 + 65536 × 消す空白の数。
+export const EVENT_TEXT_BREAK = 35;
 
 export function estimateAdvance(code) {
   if (code === 32) return 300;
@@ -510,7 +514,14 @@ export function sendWidths(send, language, byId, metrics, iconNames = [], icons 
     for (let code = 32; code < 128; code += 1) send(EVENT_TEXT_WIDTH, font, -code, charWidth(m, code));
     for (let id = 0; id < count; id += 1) {
       const text = byId[id];
-      if (text) send(EVENT_TEXT_WIDTH, font, id, templateWidth(m, text, iconNames, icons));
+      if (!text) continue;
+      send(EVENT_TEXT_WIDTH, font, id, clamp(templateWidth(m, text, iconNames, icons), 0, 65534) + 65536 * textUnitsInfo(text));
+      const bytes = encoder.encode(text);
+      templateBreaks(text).forEach((b, k) => {
+        const prefix = clamp(templateWidth(m, new TextDecoder().decode(bytes.subarray(0, b.left)), iconNames, icons), 0, 65534);
+        const info = clamp(b.before, 0, 2047) + 2048 * clamp(b.after, 0, 2047) + 4194304 * Math.min(b.holes, 127);
+        send(EVENT_TEXT_BREAK, id + 2048 * (k + 32 * font), info, prefix + 65536 * Math.min(b.skip, 255));
+      });
     }
   });
   let shapes = 0;

@@ -60,6 +60,7 @@ fn measure_with(words: &Words, metrics: &FontMetrics, icons: &var IconRatios, fo
         push_event(out, event_text_width(), font, -code, char_width(metrics, code));
     }
     var buffer = [2048]u8{};
+    var breaks = no_template_breaks();
     for 0..count |id| {
         let length = words_get(words, id, &var buffer);
         if length == 0 {
@@ -67,7 +68,13 @@ fn measure_with(words: &Words, metrics: &FontMetrics, icons: &var IconRatios, fo
         }
         let template = buffer.as_bytes();
         fill_icon_ratios(icons, template, length);
-        push_event(out, event_text_width(), font, id, template_width(metrics, icons, template, length));
+        push_event(out, event_text_width(), font, id, math::clamp<i64>(template_width(metrics, icons, template, length), 0, 65534) + 65536 * text_units_info(&buffer, length));
+        template_breaks(template[0..length], &var breaks);
+        for 0..breaks.count |k| {
+            let info = math::clamp<i64>(breaks.before[k], 0, 2047) + 2048 * math::clamp<i64>(breaks.after[k], 0, 2047) + 4194304 * math::min<i64>(breaks.holes[k], 127);
+            let prefix = math::clamp<i64>(template_width(metrics, icons, template, breaks.left[k]), 0, 65534);
+            push_event(out, event_text_break(), id + max_measured_texts() * (k + 32 * font), info, prefix + 65536 * math::min<i64>(breaks.skip[k], 255));
+        }
     }
 }
 

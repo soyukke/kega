@@ -25,6 +25,14 @@ pub fn event_text_shape() -> i64 {
     return 33;
 }
 
+pub fn event_text_break() -> i64 {
+    return 35;
+}
+
+pub fn max_text_breaks() -> i64 {
+    return 2048;
+}
+
 pub struct TextWidths {
     pub widths: [8192]u16,
     pub shape_from: [2048]u16,
@@ -35,10 +43,18 @@ pub struct TextWidths {
     pub glyphs: [384]u16,
     pub measured: bool,
     pub language: i64,
+    pub units: [2048]u16,
+    pub break_from: [2048]u16,
+    pub break_count: [2048]u8,
+    pub break_info: [2048]u32,
+    pub break_skip: [2048]u8,
+    pub break_widths: [8192]u16,
+    pub break_used: i64,
+    pub break_lost: i64,
 }
 
 pub fn new_text_widths() -> TextWidths {
-    return TextWidths { widths: [8192]u16{}, shape_from: [2048]u16{}, shape_count: [2048]u16{}, shape_codes: [4096]u16{}, shape_used: 0, shape_lost: 0, glyphs: [384]u16{}, measured: false, language: 0 };
+    return TextWidths { widths: [8192]u16{}, shape_from: [2048]u16{}, shape_count: [2048]u16{}, shape_codes: [4096]u16{}, shape_used: 0, shape_lost: 0, glyphs: [384]u16{}, measured: false, language: 0, units: [2048]u16{}, break_from: [2048]u16{}, break_count: [2048]u8{}, break_info: [2048]u32{}, break_skip: [2048]u8{}, break_widths: [8192]u16{}, break_used: 0, break_lost: 0 };
 }
 
 fn stored_width(value: i64) -> u16 {
@@ -49,7 +65,8 @@ pub fn measure_event(w: &var TextWidths, kind: i64, a: i64, b: i64, c: i64) -> b
     if kind == event_text_width() {
         if a >= 0 and a < max_fonts() {
             if b >= 0 and b < max_measured_texts() {
-                w.widths[a * max_measured_texts() + b] = stored_width(c);
+                w.widths[a * max_measured_texts() + b] = stored_width(c % 65536);
+                w.units[b] = cast<u16>(32768 + math::clamp<i64>(c / 65536, 0, 32767));
             } else if b <= -32 and b > -128 {
                 w.glyphs[a * 96 - b - 32] = stored_width(c);
             }
@@ -69,6 +86,12 @@ pub fn measure_event(w: &var TextWidths, kind: i64, a: i64, b: i64, c: i64) -> b
             for 0..max_fonts() * 96 |k| {
                 w.glyphs[k] = 0;
             }
+            for 0..max_measured_texts() |k| {
+                w.units[k] = 0;
+                w.break_count[k] = 0;
+            }
+            w.break_used = 0;
+            w.break_lost = 0;
             w.measured = true;
             w.language = b;
         } else if a < max_measured_texts() {
@@ -78,7 +101,41 @@ pub fn measure_event(w: &var TextWidths, kind: i64, a: i64, b: i64, c: i64) -> b
         }
         return true;
     }
+    if kind == event_text_break() {
+        if a >= 0 {
+            keep_break(w, a % max_measured_texts(), (a / max_measured_texts()) % 32, a / (max_measured_texts() * 32), b, c);
+        }
+        return true;
+    }
     return false;
+}
+
+fn keep_break(w: &var TextWidths, id: i64, k: i64, font: i64, info: i64, c: i64) -> void {
+    if font >= max_fonts() {
+        return;
+    }
+    let count = cast<i64>(w.break_count[id]);
+    if k == count {
+        if count == 0 {
+            w.break_from[id] = cast<u16>(math::min<i64>(w.break_used, max_text_breaks() - 1));
+        }
+        if w.break_used >= max_text_breaks() or cast<i64>(w.break_from[id]) + count != w.break_used {
+            w.break_lost = w.break_lost + 1;
+            return;
+        }
+        w.break_count[id] = cast<u8>(count + 1);
+        w.break_used = w.break_used + 1;
+    } else if k > count {
+        return;
+    }
+    let at = cast<i64>(w.break_from[id]) + k;
+    w.break_info[at] = cast<u32>(info);
+    w.break_skip[at] = cast<u8>(math::min<i64>(c / 65536, 255));
+    w.break_widths[font * max_text_breaks() + at] = stored_width(c % 65536);
+}
+
+pub fn text_breaks_lost(w: &TextWidths) -> i64 {
+    return w.break_lost;
 }
 
 fn keep_shape(w: &var TextWidths, id: i64, code: i64) -> void {
@@ -170,10 +227,17 @@ fn raw_width(w: &TextWidths, slot: i64, text: &[2048]u8, length: i64) -> i64 {
     return math::max<i64>(widest, total);
 }
 
-fn digits_width(w: &TextWidths, slot: i64, digits: &[64]u8, count: i64, negative: bool, decimals: i64, spec: &FormatSpec) -> i64 {
+fn glyph_cost(w: &TextWidths, slot: i64, units: bool, code: i64) -> i64 {
+    if units {
+        return 1;
+    }
+    return glyph_width(w, slot, code);
+}
+
+fn digits_width(w: &TextWidths, slot: i64, units: bool, digits: &[64]u8, count: i64, negative: bool, decimals: i64, spec: &FormatSpec) -> i64 {
     var total = 0;
     if negative {
-        total = total + glyph_width(w, slot, 45);
+        total = total + glyph_cost(w, slot, units, 45);
     }
     if spec.science > 0 and count - decimals > spec.science {
         let exponent = count - decimals - 1;
@@ -205,53 +269,53 @@ fn digits_width(w: &TextWidths, slot: i64, digits: &[64]u8, count: i64, negative
         while last > 0 and kept[last] == 48 {
             last = last - 1;
         }
-        total = total + glyph_width(w, slot, cast<i64>(kept[0]));
+        total = total + glyph_cost(w, slot, units, cast<i64>(kept[0]));
         if last > 0 {
-            total = total + glyph_width(w, slot, decimal_code(w.language));
+            total = total + glyph_cost(w, slot, units, decimal_code(w.language));
             for 1..last + 1 |j| {
-                total = total + glyph_width(w, slot, cast<i64>(kept[j]));
+                total = total + glyph_cost(w, slot, units, cast<i64>(kept[j]));
             }
         }
-        total = total + glyph_width(w, slot, 101);
+        total = total + glyph_cost(w, slot, units, 101);
         var power = [24]u8{};
         let n = number_digits(exponent + shift, 0, &var power);
         for 0..n |j| {
-            total = total + glyph_width(w, slot, cast<i64>(power[j]));
+            total = total + glyph_cost(w, slot, units, cast<i64>(power[j]));
         }
         return total;
     }
     let whole = count - decimals;
     var pad = spec.width - whole;
     while pad > 0 {
-        total = total + glyph_width(w, slot, 48);
+        total = total + glyph_cost(w, slot, units, 48);
         pad = pad - 1;
     }
     for 0..whole |k| {
         if spec.group and k > 0 and (whole - k) % 3 == 0 {
-            total = total + glyph_width(w, slot, group_code(w.language));
+            total = total + glyph_cost(w, slot, units, group_code(w.language));
         }
-        total = total + glyph_width(w, slot, cast<i64>(digits[k]));
+        total = total + glyph_cost(w, slot, units, cast<i64>(digits[k]));
     }
     if decimals > 0 {
-        total = total + glyph_width(w, slot, decimal_code(w.language));
+        total = total + glyph_cost(w, slot, units, decimal_code(w.language));
         for whole..count |k| {
-            total = total + glyph_width(w, slot, cast<i64>(digits[k]));
+            total = total + glyph_cost(w, slot, units, cast<i64>(digits[k]));
         }
     }
     return total;
 }
 
-fn value_width(w: &TextWidths, slot: i64, value: i64, decimals: i64, spec: &FormatSpec) -> i64 {
+fn value_width(w: &TextWidths, slot: i64, units: bool, value: i64, decimals: i64, spec: &FormatSpec) -> i64 {
     var found = [24]u8{};
     let count = number_digits(value, decimals, &var found);
     var digits = [64]u8{};
     for 0..count |k| {
         digits[k] = found[k];
     }
-    return digits_width(w, slot, &digits, count, value < 0, decimals, spec);
+    return digits_width(w, slot, units, &digits, count, value < 0, decimals, spec);
 }
 
-fn pool_width(w: &TextWidths, slot: i64, o: &Overlay, at: i64, spec: &FormatSpec) -> i64 {
+fn pool_width(w: &TextWidths, slot: i64, units: bool, o: &Overlay, at: i64, spec: &FormatSpec) -> i64 {
     var digits = [64]u8{};
     var n = 0;
     let chunks = o.arg_value[at];
@@ -272,7 +336,7 @@ fn pool_width(w: &TextWidths, slot: i64, o: &Overlay, at: i64, spec: &FormatSpec
             }
         }
     }
-    return digits_width(w, slot, &digits, n, o.arg_extra[at] == 1, 0, spec);
+    return digits_width(w, slot, units, &digits, n, o.arg_extra[at] == 1, 0, spec);
 }
 
 pub fn text_width(w: &TextWidths, text_id: i64, size: f64, font: i64) -> f64 {
@@ -281,14 +345,31 @@ pub fn text_width(w: &TextWidths, text_id: i64, size: f64, font: i64) -> f64 {
 
 pub fn number_width(w: &TextWidths, value: i64, decimals: i64, size: f64, font: i64) -> f64 {
     let spec = no_spec();
-    return cast<f64>(value_width(w, font_slot(w, font), value, decimals, &spec)) * size / 1000.0;
+    return cast<f64>(value_width(w, font_slot(w, font), false, value, decimals, &spec)) * size / 1000.0;
 }
 
-fn placeholder_width(w: &TextWidths, o: &Overlay, i: i64, code: i64, slot: i64) -> i64 {
+fn text_units_of(w: &TextWidths, id: i64) -> i64 {
+    if id < 0 or id >= max_measured_texts() {
+        return 0;
+    }
+    let stored = cast<i64>(w.units[id]);
+    if stored < 32768 {
+        return 0;
+    }
+    if stored - 32768 >= 16384 {
+        return -1;
+    }
+    return stored - 32768;
+}
+
+fn placeholder_width(w: &TextWidths, o: &Overlay, i: i64, code: i64, slot: i64, units: bool) -> i64 {
     let which = code % 8;
     let font = cast<i64>(o.font[i]);
     if which == 5 {
         if o.name[i] >= 0 {
+            if units {
+                return text_units_of(w, cast<i64>(o.name[i]));
+            }
             return fixed_width(w, cast<i64>(o.name[i]), font);
         }
         return 0;
@@ -301,13 +382,16 @@ fn placeholder_width(w: &TextWidths, o: &Overlay, i: i64, code: i64, slot: i64) 
     if at >= 0 {
         let kind = o.arg_kind[at];
         if kind == arg_kind_text() {
+            if units {
+                return text_units_of(w, o.arg_value[at]);
+            }
             return fixed_width(w, o.arg_value[at], font);
         }
         if kind == arg_kind_number() {
-            return value_width(w, slot, o.arg_value[at], cast<i64>(o.arg_extra[at]), &spec);
+            return value_width(w, slot, units, o.arg_value[at], cast<i64>(o.arg_extra[at]), &spec);
         }
         if kind == arg_kind_digits() {
-            return pool_width(w, slot, o, at, &spec);
+            return pool_width(w, slot, units, o, at, &spec);
         }
         return 0;
     }
@@ -318,9 +402,9 @@ fn placeholder_width(w: &TextWidths, o: &Overlay, i: i64, code: i64, slot: i64) 
         } else if which == 2 {
             value = cast<i64>(o.c[i]);
         }
-        return value_width(w, slot, value, 0, &spec);
+        return value_width(w, slot, units, value, 0, &spec);
     }
-    return glyph_width(w, slot, 123) + glyph_width(w, slot, 48 + which) + glyph_width(w, slot, 125);
+    return glyph_cost(w, slot, units, 123) + glyph_cost(w, slot, units, 48 + which) + glyph_cost(w, slot, units, 125);
 }
 
 pub fn measure_text(w: &TextWidths, o: &Overlay, i: i64) -> f64 {
@@ -339,7 +423,11 @@ fn unscaled_text_width(w: &TextWidths, o: &Overlay, i: i64) -> f64 {
     var total = 0;
     if is_raw_text(o, i) {
         var raw = [2048]u8{};
-        let n = copy_raw_text(o, i, &var raw);
+        var n = copy_raw_text(o, i, &var raw);
+        if text_breaks_middle(o, i) {
+            let spans = no_text_spans();
+            n = break_middle_text(&var raw, n, &spans);
+        }
         total = raw_width(w, slot, &raw, n);
     } else if o.text[i] >= 0 {
         let id = cast<i64>(o.text[i]);
@@ -347,11 +435,66 @@ fn unscaled_text_width(w: &TextWidths, o: &Overlay, i: i64) -> f64 {
         if id < max_measured_texts() {
             let from = cast<i64>(w.shape_from[id]);
             for 0..cast<i64>(w.shape_count[id]) |k| {
-                total = total + placeholder_width(w, o, i, cast<i64>(w.shape_codes[from + k]) - 1, slot);
+                total = total + placeholder_width(w, o, i, cast<i64>(w.shape_codes[from + k]) - 1, slot, false);
+            }
+            if text_breaks_middle(o, i) {
+                let broken = broken_width(w, o, i, id, slot);
+                if broken >= 0 {
+                    total = broken;
+                }
             }
         }
     }
     return cast<f64>(total) * cast<f64>(o.h[i]) / 1000.0;
+}
+
+fn broken_width(w: &TextWidths, o: &Overlay, i: i64, id: i64, slot: i64) -> i64 {
+    let count = cast<i64>(w.break_count[id]);
+    if count == 0 {
+        return -1;
+    }
+    let holes = math::min<i64>(cast<i64>(w.shape_count[id]), 32);
+    let from = cast<i64>(w.shape_from[id]);
+    var units = [33]i64{};
+    var widths = [33]i64{};
+    for 0..holes |k| {
+        let code = cast<i64>(w.shape_codes[from + k]) - 1;
+        let u = placeholder_width(w, o, i, code, slot, true);
+        if u < 0 {
+            return -1;
+        }
+        units[k + 1] = units[k] + u;
+        widths[k + 1] = widths[k] + placeholder_width(w, o, i, code, slot, false);
+    }
+    let first = cast<i64>(w.break_from[id]);
+    var best = -1;
+    var gap = -1;
+    for 0..count |k| {
+        let info = cast<i64>(w.break_info[first + k]);
+        let hole = math::min<i64>(info / 4194304, holes);
+        let left = info % 2048 + units[hole];
+        let right = (info / 2048) % 2048 + units[holes] - units[hole];
+        var content = left;
+        if w.break_skip[first + k] == 0 {
+            content = left - 2;
+        }
+        let d = math::abs<i64>(left - right);
+        if content > 0 and right > 0 and (gap < 0 or d < gap) {
+            best = k;
+            gap = d;
+        }
+    }
+    if best < 0 {
+        return -1;
+    }
+    let at = first + best;
+    let hole = math::min<i64>(cast<i64>(w.break_info[at]) / 4194304, holes);
+    let prefix = math::max<i64>(cast<i64>(w.break_widths[slot * max_text_breaks() + at]) - 1, 0);
+    let fixed = fixed_width(w, id, cast<i64>(o.font[i]));
+    let space = glyph_width(w, slot, 32) * cast<i64>(w.break_skip[at]);
+    let line1 = prefix + widths[hole];
+    let line2 = math::max<i64>(fixed - prefix - space, 0) + widths[holes] - widths[hole];
+    return math::max<i64>(line1, line2);
 }
 
 pub fn fit_size(width: f64, size: f64, room: f64) -> f64 {

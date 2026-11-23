@@ -63,3 +63,5 @@ kega で「AI が変更 → 検査 → 見つけたミスをルールにする�
 - [x] K57 同時に走る kizu の native build が一時 dir と build cache を取り合い、成功で返ったのに出力が無い・NotFound で落ちる (#145、kizu-lang/kizu#2132)。`./kega` が KIZU を `tools/kizu` (呼ぶたびに別の TMPDIR、build は cache ごとに 1 本ずつ) に向け、`engine/tests/kizu_parallel.py` が同時の build を確かめる
 - [ ] K58 kizu が #2132 を直した release に上げたら `tools/kizu` の lock と TMPDIR を外す (`kizu-parallel-test` は残す)
 - [x] K59 粒のまとまり (`add_burst`) に重力・抵抗・床と跳ね返り・重ね方を直前のまとまりに掛ける `set_burst_motion`・`set_burst_floor`・`set_burst_blend` を Mac・Windows・Web に足し、上限を 256 まとまり・粒 4096 個に上げて超えた数を `bursts_lost` に出す (#144。Roblox は描かない。指定しなければ今の動き)
+- [x] K60 overlay の字を、埋めた後の文の真ん中にいちばん近い空白・読点で 2 行に分ける `set_break_middle` を Mac・Windows・Web と headless に足す (#146。measure_text も分けた後の幅)
+- [ ] K61 Roblox で `set_break_middle` の字を分ける (今は 1 行で描き、Widths.luau は区切りを送らないので測る幅も 1 行)
