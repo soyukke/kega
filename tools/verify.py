@@ -28,6 +28,7 @@ verify.json の exclude にルールの id ごとの除外を、limits にルー
 git に入れない素材を道具で作るゲームは、verify.json の assets_make に作る命令を書く (assets の段が落ちた時に出す)。
 """
 
+import concurrent.futures
 import functools
 import gzip
 import http.server
@@ -240,31 +241,54 @@ def rules(game, kizu):
     game_limits = config.get("limits", {})
     bad = []
 
-    def say(rule_id, message, path=None, line=None):
-        where = ""
-        if path is not None:
-            where = place(path) + (f":{line}" if line else "") + ": "
-        bad.append(f"{where}[{rule_id}] {message}")
-
     loaded = load_rules(game)
-    for path, rule in loaded:
+
+    def run_one(path, rule):
+        local_bad = []
+
+        def local_say(rule_id, message, p=None, line=None):
+            where = ""
+            if p is not None:
+                where = place(p) + (f":{line}" if line else "") + ": "
+            local_bad.append(f"{where}[{rule_id}] {message}")
+
         excluded = rule.get("exclude", []) + excludes.get(rule["id"], [])
         kind = rule.get("kind")
         if kind == "pattern":
-            check_pattern(rule, game, excluded, say)
+            check_pattern(rule, game, excluded, local_say)
         elif kind == "fmt":
-            check_fmt(rule, game, excluded, kizu, say)
+            check_fmt(rule, game, excluded, kizu, local_say)
         elif kind == "generated":
-            check_generated(rule, game, say)
+            check_generated(rule, game, local_say)
         elif kind == "command":
-            check_command(rule, game, say)
+            check_command(rule, game, local_say)
         elif kind == "ir-reach":
-            check_ir_reach(rule, game, kizu, say)
+            check_ir_reach(rule, game, kizu, local_say)
         elif kind == "comments":
             limits = {**rule.get("limits", {}), **game_limits.get(rule["id"], {})}
-            check_comments(rule, game, excluded, limits, say)
+            check_comments(rule, game, excluded, limits, local_say)
         else:
-            say(rule.get("id", path.name), f"kind が分からない: {kind}")
+            local_say(rule.get("id", path.name), f"kind が分からない: {kind}")
+        return local_bad
+
+    results = [None] * len(loaded)
+    serial_ids = {"frame-pace-test"}
+    workers = min(4, os.cpu_count() or 4)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+        futures = {}
+        for idx, (path, rule) in enumerate(loaded):
+            if rule.get("kind") != "generated" and rule.get("id") not in serial_ids:
+                futures[pool.submit(run_one, path, rule)] = idx
+        for idx, (path, rule) in enumerate(loaded):
+            if rule.get("kind") == "generated":
+                results[idx] = run_one(path, rule)
+        for fut, idx in futures.items():
+            results[idx] = fut.result()
+    for idx, (path, rule) in enumerate(loaded):
+        if rule.get("id") in serial_ids:
+            results[idx] = run_one(path, rule)
+    for items in results:
+        bad.extend(items or ())
     for line in bad:
         print(line)
     print(f"rules: {len(loaded)} 個、{len(bad)} 件")
