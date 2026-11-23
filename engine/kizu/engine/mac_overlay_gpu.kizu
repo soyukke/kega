@@ -1,0 +1,886 @@
+import std::float;
+import std::math;
+import std::mem;
+
+fn ov_shape_floats() -> i64 {
+    return 24;
+}
+
+fn ov_vert_floats() -> i64 {
+    return 12;
+}
+
+fn ov_shape_capacity() -> i64 {
+    return 8192;
+}
+
+fn ov_vert_capacity() -> i64 {
+    return 65536;
+}
+
+struct CanvasGpuCache {
+    mtl_images: [512]usize,
+    mtl_photos: [8]usize,
+    mtl_stand_in: usize,
+    font_name: [64]usize,
+    font_size: [64]u64,
+    font_ref: [64]usize,
+    font_next: i64,
+    text_h1: [256]u64,
+    text_h2: [256]u64,
+    text_tex: [256]usize,
+    text_ox: [256]f32,
+    text_oy: [256]f32,
+    text_w: [256]i32,
+    text_h: [256]i32,
+    text_stamp: [256]i64,
+    text_clock: i64,
+    scratch_ctx: usize,
+    scratch_data: usize,
+    scratch_w: i64,
+    scratch_h: i64,
+}
+
+fn ensure_gpu_cache(canvas: &var Canvas) -> usize {
+    if canvas.gpu_cache == 0 {
+        // SAFETY: calloc returns a zeroed block matching CanvasGpuCache size, freed by canvas_gpu_close.
+        canvas.gpu_cache = unsafe calloc(1, mem::size_of<CanvasGpuCache>());
+    }
+    return canvas.gpu_cache;
+}
+
+fn cached_ct_font(canvas: &Canvas, name: usize, size: f64) -> usize {
+    if canvas.gpu_cache == 0 {
+        // SAFETY: name is a retained NSString (toll-free bridged to CFString).
+        return unsafe CTFontCreateWithName(name, size, 0);
+    }
+    let bits = float::bits(size);
+    // SAFETY: gpu_cache was allocated for one CanvasGpuCache and outlives canvas.
+    var cache = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<CanvasGpuCache>>(canvas.gpu_cache), 1);
+    for 0..64 |k| {
+        if cache[0].font_ref[k] != 0 and cache[0].font_name[k] == name and cache[0].font_size[k] == bits {
+            return cache[0].font_ref[k];
+        }
+    }
+    // SAFETY: name is a retained NSString (toll-free bridged to CFString).
+    let made = unsafe CTFontCreateWithName(name, size, 0);
+    let slot = cache[0].font_next % 64;
+    cache[0].font_next = cache[0].font_next + 1;
+    if cache[0].font_ref[slot] != 0 {
+        // SAFETY: cached font came from CTFontCreateWithName.
+        unsafe CFRelease(cache[0].font_ref[slot]);
+    }
+    cache[0].font_name[slot] = name;
+    cache[0].font_size[slot] = bits;
+    cache[0].font_ref[slot] = made;
+    return made;
+}
+
+pub fn canvas_gpu_drop_images(o: &Objc, canvas: &var Canvas) -> void {
+    if canvas.gpu_cache == 0 {
+        return;
+    }
+    // SAFETY: gpu_cache was allocated for one CanvasGpuCache.
+    var cache = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<CanvasGpuCache>>(canvas.gpu_cache), 1);
+    for 0..512 |id| {
+        if cache[0].mtl_images[id] != 0 {
+            send0(o, cache[0].mtl_images[id], c"release");
+            cache[0].mtl_images[id] = 0;
+        }
+    }
+}
+
+pub fn canvas_gpu_drop_photo(o: &Objc, canvas: &var Canvas, slot: i64) -> void {
+    if canvas.gpu_cache == 0 or slot < 0 or slot >= max_photos() {
+        return;
+    }
+    // SAFETY: gpu_cache was allocated for one CanvasGpuCache.
+    var cache = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<CanvasGpuCache>>(canvas.gpu_cache), 1);
+    if cache[0].mtl_photos[slot] != 0 {
+        send0(o, cache[0].mtl_photos[slot], c"release");
+        cache[0].mtl_photos[slot] = 0;
+    }
+}
+
+pub fn canvas_gpu_close(o: &Objc, canvas: &var Canvas) -> void {
+    if canvas.gpu_cache != 0 {
+        // SAFETY: gpu_cache was allocated for one CanvasGpuCache.
+        var cache = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<CanvasGpuCache>>(canvas.gpu_cache), 1);
+        for 0..512 |id| {
+            if cache[0].mtl_images[id] != 0 {
+                send0(o, cache[0].mtl_images[id], c"release");
+                cache[0].mtl_images[id] = 0;
+            }
+        }
+        for 0..8 |k| {
+            if cache[0].mtl_photos[k] != 0 {
+                send0(o, cache[0].mtl_photos[k], c"release");
+                cache[0].mtl_photos[k] = 0;
+            }
+        }
+        if cache[0].mtl_stand_in != 0 {
+            send0(o, cache[0].mtl_stand_in, c"release");
+            cache[0].mtl_stand_in = 0;
+        }
+        for 0..64 |k| {
+            if cache[0].font_ref[k] != 0 {
+                // SAFETY: cached font came from CTFontCreateWithName.
+                unsafe CFRelease(cache[0].font_ref[k]);
+                cache[0].font_ref[k] = 0;
+            }
+        }
+        for 0..256 |k| {
+            if cache[0].text_tex[k] != 0 {
+                send0(o, cache[0].text_tex[k], c"release");
+                cache[0].text_tex[k] = 0;
+            }
+        }
+        if cache[0].scratch_ctx != 0 {
+            // SAFETY: scratch_ctx came from CGBitmapContextCreate.
+            unsafe CGContextRelease(cache[0].scratch_ctx);
+            cache[0].scratch_ctx = 0;
+            cache[0].scratch_data = 0;
+        }
+        // SAFETY: gpu_cache came from calloc.
+        unsafe free(canvas.gpu_cache);
+        canvas.gpu_cache = 0;
+    }
+    if canvas.gpu_target and canvas.texture != 0 {
+        send0(o, canvas.texture, c"release");
+        canvas.texture = 0;
+        canvas.gpu_target = false;
+    }
+}
+
+fn ensure_scratch(addr: usize, space: usize, width: i64, height: i64) -> bool {
+    if addr == 0 or width <= 0 or height <= 0 {
+        return false;
+    }
+    // SAFETY: addr points to one CanvasGpuCache.
+    var cache = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<CanvasGpuCache>>(addr), 1);
+    if cache[0].scratch_ctx != 0 and cache[0].scratch_w >= width and cache[0].scratch_h >= height {
+        // SAFETY: scratch_ctx is valid and covers at least width x height.
+        unsafe CGContextClearRect(cache[0].scratch_ctx, CGRect { x: 0.0, y: 0.0, width: cast<f64>(width), height: cast<f64>(height) });
+        return true;
+    }
+    if cache[0].scratch_ctx != 0 {
+        // SAFETY: scratch_ctx came from CGBitmapContextCreate.
+        unsafe CGContextRelease(cache[0].scratch_ctx);
+        cache[0].scratch_ctx = 0;
+        cache[0].scratch_data = 0;
+    }
+    let nw = math::max<i64>(width, math::max<i64>(cache[0].scratch_w, 512));
+    let nh = math::max<i64>(height, math::max<i64>(cache[0].scratch_h, 256));
+    // SAFETY: allocates a top-down premultiplied BGRA bitmap context owned by scratch_ctx.
+    let ctx = unsafe CGBitmapContextCreate(0, cast<usize>(nw), cast<usize>(nh), 8, cast<usize>(nw * 4), space, 8194);
+    if ctx == 0 {
+        return false;
+    }
+    // SAFETY: ctx is valid.
+    unsafe CGContextTranslateCTM(ctx, 0.0, cast<f64>(nh));
+    // SAFETY: as above.
+    unsafe CGContextScaleCTM(ctx, 1.0, -1.0);
+    // SAFETY: as above.
+    unsafe CGContextSetTextMatrix(ctx, CGAffine { a: 1.0, b: 0.0, c: 0.0, d: -1.0, tx: 0.0, ty: 0.0 });
+    cache[0].scratch_ctx = ctx;
+    // SAFETY: ctx is valid and owns its backing buffer.
+    cache[0].scratch_data = unsafe CGBitmapContextGetData(ctx);
+    cache[0].scratch_w = nw;
+    cache[0].scratch_h = nh;
+    // SAFETY: ctx is valid.
+    unsafe CGContextClearRect(ctx, CGRect { x: 0.0, y: 0.0, width: cast<f64>(width), height: cast<f64>(height) });
+    return true;
+}
+
+fn upload_bgra_texture(o: &Objc, device: usize, data: usize, row_bytes: i64, width: i64, height: i64) -> usize {
+    if width <= 0 or height <= 0 or data == 0 {
+        return 0;
+    }
+    // SAFETY: NSUInteger x3 and a BOOL.
+    let f = unsafe cast<extern "c" fn(usize, usize, usize, usize, usize, bool) -> usize>(unsafe ptr_from_int<ptr<const u8>>(o.send));
+    // SAFETY: as above.
+    let desc = unsafe f(class(c"MTLTextureDescriptor"), sel(c"texture2DDescriptorWithPixelFormat:width:height:mipmapped:"), 80, cast<usize>(width), cast<usize>(height), false);
+    send1(o, desc, c"setUsage:", 1);
+    send1(o, desc, c"setStorageMode:", 0);
+    let tex = send1(o, device, c"newTextureWithDescriptor:", desc);
+    if tex == 0 {
+        return 0;
+    }
+    let region = Region { x: 0, y: 0, z: 0, width: cast<usize>(width), height: cast<usize>(height), depth: 1 };
+    // SAFETY: MTLRegion is passed by reference on arm64; data holds at least height * row_bytes bytes.
+    let g = unsafe cast<extern "c" fn(usize, usize, &Region, usize, usize, usize) -> void>(unsafe ptr_from_int<ptr<const u8>>(o.send));
+    // SAFETY: as above.
+    unsafe g(tex, sel(c"replaceRegion:mipmapLevel:withBytes:bytesPerRow:"), &region, 0, data, cast<usize>(row_bytes));
+    return tex;
+}
+
+fn upload_cgimage_texture(o: &Objc, device: usize, space: usize, image: usize) -> usize {
+    if image == 0 {
+        return 0;
+    }
+    // SAFETY: image is a valid CGImage.
+    let w = cast<i64>(unsafe CGImageGetWidth(image));
+    // SAFETY: as above.
+    let h = cast<i64>(unsafe CGImageGetHeight(image));
+    if w <= 0 or h <= 0 {
+        return 0;
+    }
+    // SAFETY: allocates a premultiplied BGRA bitmap matching MTLPixelFormatBGRA8Unorm.
+    let ctx = unsafe CGBitmapContextCreate(0, cast<usize>(w), cast<usize>(h), 8, cast<usize>(w * 4), space, 8194);
+    if ctx == 0 {
+        return 0;
+    }
+    // SAFETY: ctx and image are valid.
+    unsafe CGContextDrawImage(ctx, CGRect { x: 0.0, y: 0.0, width: cast<f64>(w), height: cast<f64>(h) }, image);
+    // SAFETY: ctx owns w * h * 4 bytes until CGContextRelease below.
+    let data = unsafe CGBitmapContextGetData(ctx);
+    let tex = upload_bgra_texture(o, device, data, w * 4, w, h);
+    // SAFETY: ctx came from CGBitmapContextCreate.
+    unsafe CGContextRelease(ctx);
+    return tex;
+}
+
+fn gpu_picture_of(o: &Objc, device: usize, canvas: &var Canvas, id: i64, out_w: &var i64, out_h: &var i64) -> usize {
+    let addr = ensure_gpu_cache(canvas);
+    if addr == 0 {
+        return 0;
+    }
+    // SAFETY: addr points to one CanvasGpuCache owned by canvas.
+    var cache = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<CanvasGpuCache>>(addr), 1);
+    let slot = photo_slot_of(id);
+    if slot >= 0 {
+        if canvas.photos[slot] != 0 {
+            if cache[0].mtl_photos[slot] == 0 {
+                cache[0].mtl_photos[slot] = upload_cgimage_texture(o, device, canvas.space, canvas.photos[slot]);
+            }
+            out_w.* = cast<i64>(canvas.photo_w[slot]);
+            out_h.* = cast<i64>(canvas.photo_h[slot]);
+            return cache[0].mtl_photos[slot];
+        }
+        if canvas.stand_in != 0 {
+            if cache[0].mtl_stand_in == 0 {
+                cache[0].mtl_stand_in = upload_cgimage_texture(o, device, canvas.space, canvas.stand_in);
+            }
+            out_w.* = 16;
+            out_h.* = 9;
+            return cache[0].mtl_stand_in;
+        }
+        return 0;
+    }
+    if id < 0 or id >= max_images() or canvas.images[id] == 0 {
+        return 0;
+    }
+    if cache[0].mtl_images[id] == 0 {
+        cache[0].mtl_images[id] = upload_cgimage_texture(o, device, canvas.space, canvas.images[id]);
+    }
+    out_w.* = cast<i64>(canvas.image_w[id]);
+    out_h.* = cast<i64>(canvas.image_h[id]);
+    return cache[0].mtl_images[id];
+}
+
+pub fn prepare_gpu_canvas(o: &Objc, device: usize, canvas: &var Canvas, width: i64, height: i64, overlay: &Overlay, texts: &Words) -> bool {
+    let _ = ensure_gpu_cache(canvas);
+    if !canvas.gpu_target or canvas.texture == 0 or canvas.width != width or canvas.height != height {
+        painted_forget(&var canvas.painted);
+        if canvas.context != 0 {
+            // SAFETY: context came from CGBitmapContextCreate.
+            unsafe CGContextRelease(canvas.context);
+            canvas.context = 0;
+            canvas.data = 0;
+        }
+        if canvas.texture != 0 {
+            send0(o, canvas.texture, c"release");
+            canvas.texture = 0;
+        }
+        if canvas.buffer != 0 {
+            send0(o, canvas.buffer, c"release");
+            canvas.buffer = 0;
+        }
+        if canvas.alphas != 0 {
+            // SAFETY: alphas came from calloc.
+            unsafe free(canvas.alphas);
+            canvas.alphas = 0;
+        }
+        canvas.texture = target_texture(o, device, 80, width, height, 5, 1);
+        canvas.width = width;
+        canvas.height = height;
+        canvas.gpu_target = true;
+    }
+    if painted_same(&canvas.painted, overlay, texts, width, height) {
+        return false;
+    }
+    painted_start(&var canvas.painted);
+    if painted_patchable(&canvas.painted, overlay, texts, width, height) and find_patch(o, canvas, overlay, texts) {
+        canvas.painted.whole = false;
+    } else {
+        for 0..overlay.count |i| {
+            let b = item_box(o, canvas, overlay, i, texts);
+            painted_set_box(&var canvas.painted, i, &b);
+        }
+    }
+    painted_keep(&var canvas.painted, overlay, texts, width, height);
+    return true;
+}
+
+fn fnv_mix(h: u64, v: u64) -> u64 {
+    return (h ^ v) * 1099511628211;
+}
+
+fn fnv_bytes(seed: u64, data: []u8) -> u64 {
+    var h = seed;
+    for 0..mem::len(data) |k| {
+        h = (h ^ cast<u64>(data[k])) * 1099511628211;
+    }
+    return h;
+}
+
+struct TextQuad {
+    tex: usize,
+    ox: f64,
+    oy: f64,
+    w: i64,
+    h: i64,
+    at_x: f64,
+    at_y: f64,
+}
+
+fn cached_text_quad(o: &Objc, device: usize, canvas: &var Canvas, it: &Overlay, i: i64, s: f64, texts: &Words) -> TextQuad {
+    var empty = TextQuad { tex: 0, ox: 0.0, oy: 0.0, w: 0, h: 0, at_x: 0.0, at_y: 0.0 };
+    if text_hidden(it, i) {
+        return empty;
+    }
+    let none = new_viewer_text();
+    let t = text_layout(o, canvas, it, i, s, texts, &none);
+    if t.length == 0 {
+        return empty;
+    }
+    let all = t.buffer.as_bytes();
+    let slice = all[0..t.length];
+    let sx = text_scale_x(it, i);
+    let sy = text_scale_y(it, i);
+    let line_w = cast<f64>(it.line[i]) / 10.0 * s;
+    let sh_x = cast<f64>(it.shadow_x[i]) / 10.0 * s;
+    let sh_y = cast<f64>(it.shadow_y[i]) / 10.0 * s;
+    let wrap_w = cast<f64>(it.w[i]) * s;
+
+    var h1: u64 = 4695981039346656037;
+    var h2: u64 = 7099511628211000001;
+    h1 = fnv_bytes(h1, slice);
+    h2 = fnv_bytes(h2 ^ cast<u64>(t.length), slice);
+    let fields = [16]u64{
+        cast<u64>(t.name),
+        float::bits(t.size),
+        cast<u64>(it.color[i]),
+        float::bits(line_w),
+        cast<u64>(it.stroke[i]),
+        cast<u64>(it.shadow[i]),
+        float::bits(sh_x),
+        float::bits(sh_y),
+        cast<u64>(it.align[i]),
+        float::bits(wrap_w),
+        cast<u64>(it.dash[i]),
+        cast<u64>(it.text_cell),
+        float::bits(sx),
+        float::bits(sy),
+        cast<u64>(canvas.image_epoch),
+        cast<u64>(t.lines),
+    };
+    for 0..16 |k| {
+        h1 = fnv_mix(h1, fields[k]);
+        h2 = fnv_mix(h2, fields[k] ^ (cast<u64>(k) * 2654435761));
+    }
+
+    let addr = ensure_gpu_cache(canvas);
+    if addr == 0 {
+        return empty;
+    }
+    // SAFETY: addr points to one CanvasGpuCache owned by canvas.
+    var cache = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<CanvasGpuCache>>(addr), 1);
+    cache[0].text_clock = cache[0].text_clock + 1;
+    var victim = 0;
+    var oldest = cache[0].text_stamp[0];
+    for 0..256 |k| {
+        if cache[0].text_tex[k] != 0 and cache[0].text_h1[k] == h1 and cache[0].text_h2[k] == h2 {
+            cache[0].text_stamp[k] = cache[0].text_clock;
+            return TextQuad { tex: cache[0].text_tex[k], ox: cast<f64>(cache[0].text_ox[k]), oy: cast<f64>(cache[0].text_oy[k]), w: cast<i64>(cache[0].text_w[k]), h: cast<i64>(cache[0].text_h[k]), at_x: t.at_x, at_y: t.at_y };
+        }
+        if cache[0].text_tex[k] == 0 {
+            victim = k;
+            oldest = -1;
+        } else if oldest >= 0 and cache[0].text_stamp[k] < oldest {
+            oldest = cache[0].text_stamp[k];
+            victim = k;
+        }
+    }
+
+    var widest = 0.0;
+    for 0..t.lines |k| {
+        widest = math::max<f64>(widest, rich_width(o, canvas, t.name, all[t.starts[k]..t.ends[k]], t.size));
+    }
+    var x0 = -widest / 2.0;
+    if it.align[i] == 0 {
+        x0 = 0.0;
+    } else if it.align[i] == 2 {
+        x0 = -widest;
+    }
+    let top = -cast<f64>(t.lines - 1) * t.size * 1.1 / 2.0;
+    let grow = t.size * 0.65 + math::abs<f64>(line_w) + 4.0;
+    var left = x0 - grow;
+    var right = x0 + widest + grow;
+    var up = top - t.size * 0.55 - grow;
+    var down = top + cast<f64>(t.lines - 1) * t.size * 1.1 + t.size * 0.55 + grow;
+    if it.shadow_x[i] != 0 or it.shadow_y[i] != 0 {
+        left = math::min<f64>(left, left + sh_x);
+        right = math::max<f64>(right, right + sh_x);
+        up = math::min<f64>(up, up + sh_y);
+        down = math::max<f64>(down, down + sh_y);
+    }
+    let ox = math::floor<f64>(left * sx);
+    let oy = math::floor<f64>(up * sy);
+    let bw = math::clamp<i64>(cast<i64>(math::ceil<f64>(right * sx) - ox), 1, 4096);
+    let bh = math::clamp<i64>(cast<i64>(math::ceil<f64>(down * sy) - oy), 1, 4096);
+    if !ensure_scratch(addr, canvas.space, bw, bh) {
+        return empty;
+    }
+    let g = cache[0].scratch_ctx;
+    // SAFETY: g is a valid context; restored below.
+    unsafe CGContextSaveGState(g);
+    // SAFETY: as above.
+    unsafe CGContextTranslateCTM(g, -ox, -oy);
+    if text_scaled(it, i) {
+        // SAFETY: as above.
+        unsafe CGContextScaleCTM(g, sx, sy);
+    }
+    draw_text_lines(o, canvas, g, it, i, s, &t, 1000);
+    // SAFETY: pairs with the save above.
+    unsafe CGContextRestoreGState(g);
+
+    let tex = upload_bgra_texture(o, device, cache[0].scratch_data, cache[0].scratch_w * 4, bw, bh);
+    if tex == 0 {
+        return empty;
+    }
+    if cache[0].text_tex[victim] != 0 {
+        send0(o, cache[0].text_tex[victim], c"release");
+    }
+    cache[0].text_h1[victim] = h1;
+    cache[0].text_h2[victim] = h2;
+    cache[0].text_tex[victim] = tex;
+    cache[0].text_ox[victim] = cast<f32>(ox);
+    cache[0].text_oy[victim] = cast<f32>(oy);
+    cache[0].text_w[victim] = cast<i32>(bw);
+    cache[0].text_h[victim] = cast<i32>(bh);
+    cache[0].text_stamp[victim] = cache[0].text_clock;
+    return TextQuad { tex: tex, ox: ox, oy: oy, w: bw, h: bh, at_x: t.at_x, at_y: t.at_y };
+}
+
+fn fallback_item_texture(o: &Objc, device: usize, canvas: &var Canvas, it: &Overlay, i: i64, s: f64, b: &PaintBox) -> usize {
+    let bw = b.x1 - b.x0;
+    let bh = b.y1 - b.y0;
+    if bw <= 0 or bh <= 0 {
+        return 0;
+    }
+    let addr = ensure_gpu_cache(canvas);
+    if addr == 0 {
+        return 0;
+    }
+    if !ensure_scratch(addr, canvas.space, bw, bh) {
+        return 0;
+    }
+    // SAFETY: addr points to one CanvasGpuCache owned by canvas.
+    var cache = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<CanvasGpuCache>>(addr), 1);
+    let g = cache[0].scratch_ctx;
+    // SAFETY: g is valid; restored below.
+    unsafe CGContextSaveGState(g);
+    // SAFETY: as above.
+    unsafe CGContextTranslateCTM(g, -cast<f64>(b.x0), -cast<f64>(b.y0));
+    let kind = it.kind[i];
+    if kind == 9 {
+        draw_polygon(g, it, i, s);
+    } else if kind == 2 {
+        draw_line(g, it, i, s);
+    } else if kind == 3 {
+        draw_arrow(g, it, i, s);
+    }
+    // SAFETY: pairs with the save above.
+    unsafe CGContextRestoreGState(g);
+    return upload_bgra_texture(o, device, cache[0].scratch_data, cache[0].scratch_w * 4, bw, bh);
+}
+
+fn push_ov_shape(buf: &var []f32, count: &var i64, cx: f64, cy: f64, hx: f64, hy: f64, cos_a: f64, sin_a: f64, p0: f64, p1: f64, fill_col: u32, a0: f64, stroke_col: u32, sa: f64, clip: &[4]f32, kind: f64, a1: f64) -> bool {
+    let k = count.*;
+    if k >= ov_shape_capacity() {
+        return false;
+    }
+    let at = k * ov_shape_floats();
+    buf[at] = cast<f32>(cx);
+    buf[at + 1] = cast<f32>(cy);
+    buf[at + 2] = cast<f32>(hx);
+    buf[at + 3] = cast<f32>(hy);
+    buf[at + 4] = cast<f32>(cos_a);
+    buf[at + 5] = cast<f32>(sin_a);
+    buf[at + 6] = cast<f32>(p0);
+    buf[at + 7] = cast<f32>(p1);
+    buf[at + 8] = cast<f32>(red(fill_col));
+    buf[at + 9] = cast<f32>(green(fill_col));
+    buf[at + 10] = cast<f32>(blue(fill_col));
+    buf[at + 11] = cast<f32>(a0);
+    buf[at + 12] = cast<f32>(red(stroke_col));
+    buf[at + 13] = cast<f32>(green(stroke_col));
+    buf[at + 14] = cast<f32>(blue(stroke_col));
+    buf[at + 15] = cast<f32>(sa);
+    buf[at + 16] = clip[0];
+    buf[at + 17] = clip[1];
+    buf[at + 18] = clip[2];
+    buf[at + 19] = clip[3];
+    buf[at + 20] = cast<f32>(kind);
+    buf[at + 21] = cast<f32>(a1);
+    buf[at + 22] = cast<f32>(0.0);
+    buf[at + 23] = cast<f32>(0.0);
+    count.* = k + 1;
+    return true;
+}
+
+fn push_ov_vert(buf: &var []f32, count: &var i64, x: f64, y: f64, u: f64, v: f64, tr: f64, tg: f64, tb: f64, ta: f64, clip: &[4]f32) -> void {
+    let k = count.*;
+    if k >= ov_vert_capacity() {
+        return;
+    }
+    let at = k * ov_vert_floats();
+    buf[at] = cast<f32>(x);
+    buf[at + 1] = cast<f32>(y);
+    buf[at + 2] = cast<f32>(u);
+    buf[at + 3] = cast<f32>(v);
+    buf[at + 4] = cast<f32>(tr);
+    buf[at + 5] = cast<f32>(tg);
+    buf[at + 6] = cast<f32>(tb);
+    buf[at + 7] = cast<f32>(ta);
+    buf[at + 8] = clip[0];
+    buf[at + 9] = clip[1];
+    buf[at + 10] = clip[2];
+    buf[at + 11] = clip[3];
+    count.* = k + 1;
+}
+
+fn push_ov_quad(buf: &var []f32, count: &var i64, cx: f64, cy: f64, cos_a: f64, sin_a: f64, lx0: f64, ly0: f64, lx1: f64, ly1: f64, u0: f64, v0: f64, u1: f64, v1: f64, tr: f64, tg: f64, tb: f64, ta: f64, clip: &[4]f32) -> i64 {
+    let start = count.*;
+    if start + 6 > ov_vert_capacity() {
+        return 0;
+    }
+    let x0 = cx + lx0 * cos_a - ly0 * sin_a;
+    let y0 = cy + lx0 * sin_a + ly0 * cos_a;
+    let x1 = cx + lx1 * cos_a - ly0 * sin_a;
+    let y1 = cy + lx1 * sin_a + ly0 * cos_a;
+    let x2 = cx + lx1 * cos_a - ly1 * sin_a;
+    let y2 = cy + lx1 * sin_a + ly1 * cos_a;
+    let x3 = cx + lx0 * cos_a - ly1 * sin_a;
+    let y3 = cy + lx0 * sin_a + ly1 * cos_a;
+    push_ov_vert(buf, count, x0, y0, u0, v0, tr, tg, tb, ta, clip);
+    push_ov_vert(buf, count, x1, y1, u1, v0, tr, tg, tb, ta, clip);
+    push_ov_vert(buf, count, x2, y2, u1, v1, tr, tg, tb, ta, clip);
+    push_ov_vert(buf, count, x0, y0, u0, v0, tr, tg, tb, ta, clip);
+    push_ov_vert(buf, count, x2, y2, u1, v1, tr, tg, tb, ta, clip);
+    push_ov_vert(buf, count, x3, y3, u0, v1, tr, tg, tb, ta, clip);
+    return 6;
+}
+
+fn item_clip_rect(it: &Overlay, i: i64, s: f64) -> [4]f32 {
+    if it.clip_w[i] < 0 {
+        return [4]f32{ cast<f32>(0.0), cast<f32>(0.0), cast<f32>(-1.0), cast<f32>(-1.0) };
+    }
+    let x0 = cast<f64>(it.clip_x[i]) * s;
+    let y0 = cast<f64>(it.clip_y[i]) * s;
+    let x1 = x0 + cast<f64>(it.clip_w[i]) * s;
+    let y1 = y0 + cast<f64>(it.clip_h[i]) * s;
+    return [4]f32{ cast<f32>(x0), cast<f32>(y0), cast<f32>(x1), cast<f32>(y1) };
+}
+
+fn flush_ov_shapes(o: &Objc, gpu: &Gpu, encoder: usize, shape_buf: usize, view_at: usize, start: i64, end: i64, add: bool) -> void {
+    let n = end - start;
+    if n <= 0 {
+        return;
+    }
+    var pipe = gpu.ov_shape;
+    if add {
+        pipe = gpu.ov_shape_add;
+    }
+    send1(o, encoder, c"setRenderPipelineState:", pipe);
+    send3(o, encoder, c"setVertexBuffer:offset:atIndex:", shape_buf, 0, 0);
+    send3(o, encoder, c"setVertexBytes:length:atIndex:", view_at, 16, 1);
+    send3(o, encoder, c"setFragmentBuffer:offset:atIndex:", shape_buf, 0, 0);
+    send5(o, encoder, c"drawPrimitives:vertexStart:vertexCount:instanceCount:baseInstance:", 3, 0, 6, cast<usize>(n), cast<usize>(start));
+}
+
+fn draw_ov_verts(o: &Objc, gpu: &Gpu, encoder: usize, vert_buf: usize, view_at: usize, tex: usize, start: i64, count: i64, add: bool, pixelated: bool) -> void {
+    if count <= 0 or tex == 0 {
+        return;
+    }
+    var pipe = gpu.ov_quad;
+    if add {
+        pipe = gpu.ov_quad_add;
+    }
+    var mode = [4]f32{ cast<f32>(0.0), cast<f32>(0.0), cast<f32>(0.0), cast<f32>(0.0) };
+    if pixelated {
+        mode[2] = cast<f32>(1.0);
+    }
+    let mode_slice = mode.as_slice();
+    send1(o, encoder, c"setRenderPipelineState:", pipe);
+    send3(o, encoder, c"setVertexBuffer:offset:atIndex:", vert_buf, 0, 0);
+    send3(o, encoder, c"setVertexBytes:length:atIndex:", view_at, 16, 1);
+    send3(o, encoder, c"setFragmentBytes:length:atIndex:", address_of_floats(mode_slice), 16, 0);
+    send2(o, encoder, c"setFragmentTexture:atIndex:", tex, 0);
+    send3(o, encoder, c"drawPrimitives:vertexStart:vertexCount:", 3, cast<usize>(start), cast<usize>(count));
+}
+
+pub fn encode_overlay_gpu(o: &Objc, gpu: &Gpu, canvas: &var Canvas, buffer: usize, overlay: &Overlay, texts: &Words, slot: i64) -> void {
+    if canvas.texture == 0 or canvas.width <= 0 or canvas.height <= 0 {
+        return;
+    }
+    let shape_buf = gpu.ov_shapes[slot];
+    let vert_buf = gpu.ov_quads[slot];
+    // SAFETY: ov_shapes holds ov_shape_capacity() * ov_shape_floats() f32s in shared memory.
+    var shapes = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<f32>>(send0(o, shape_buf, c"contents")), ov_shape_capacity() * ov_shape_floats());
+    // SAFETY: ov_quads holds ov_vert_capacity() * ov_vert_floats() f32s in shared memory.
+    var verts = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<f32>>(send0(o, vert_buf, c"contents")), ov_vert_capacity() * ov_vert_floats());
+
+    let pass = send0(o, class(c"MTLRenderPassDescriptor"), c"renderPassDescriptor");
+    let sheet = send1(o, send0(o, pass, c"colorAttachments"), c"objectAtIndexedSubscript:", 0);
+    send1(o, sheet, c"setTexture:", canvas.texture);
+    send1(o, sheet, c"setLoadAction:", 2);
+    send1(o, sheet, c"setStoreAction:", 1);
+    send_quad(o, sheet, c"setClearColor:", 0.0, 0.0, 0.0, 0.0);
+    let encoder = send1(o, buffer, c"renderCommandEncoderWithDescriptor:", pass);
+
+    let cw = cast<f64>(canvas.width);
+    let ch = cast<f64>(canvas.height);
+    let s = ch / 1000.0;
+    var view_vec = [4]f32{ cast<f32>(cw), cast<f32>(ch), cast<f32>(0.0), cast<f32>(0.0) };
+    let view_slice = view_vec.as_slice();
+    let view_at = address_of_floats(view_slice);
+
+    var shape_count = 0;
+    var batch_start = 0;
+    var batch_add = false;
+    var vert_count = 0;
+
+    for 0..overlay.count |i| {
+        if overlay.alpha[i] <= 0 and overlay.alpha2[i] <= 0 {
+            continue;
+        }
+        let kind = overlay.kind[i];
+        let add = overlay.blend[i] == 1;
+        let clip = item_clip_rect(overlay, i, s);
+        let a0 = cast<f64>(overlay.alpha[i]) / 1000.0;
+        let a1 = cast<f64>(overlay.alpha2[i]) / 1000.0;
+
+        if kind == 1 {
+            if shape_count > batch_start and add != batch_add {
+                flush_ov_shapes(o, gpu, encoder, shape_buf, view_at, batch_start, shape_count, batch_add);
+                batch_start = shape_count;
+            }
+            batch_add = add;
+            let w = cast<f64>(overlay.w[i]) * s;
+            let h = cast<f64>(overlay.h[i]) * s;
+            if w <= 0.0 or h <= 0.0 {
+                continue;
+            }
+            let ang = cast<f64>(overlay.rot[i]) / 1000.0;
+            var r = 0.0;
+            if overlay.line2[i] > 0 {
+                r = math::min<f64>(cast<f64>(overlay.line2[i]) * s, math::min<f64>(w, h) * 0.5);
+            }
+            var sw = 0.0;
+            var sa = 0.0;
+            if overlay.line[i] > 0 {
+                sw = cast<f64>(overlay.line[i]) / 10.0 * s;
+                sa = math::max<f64>(a0, a1);
+            }
+            let _ = push_ov_shape(&var shapes, &var shape_count, cast<f64>(overlay.x[i]) * s, cast<f64>(overlay.y[i]) * s, w * 0.5, h * 0.5, math::cos<f64>(ang), math::sin<f64>(ang), r, sw, overlay.color[i], a0, overlay.stroke[i], sa, &clip, 0.0, a1);
+        } else if kind == 2 and overlay.dash[i] <= 0 {
+            if shape_count > batch_start and add != batch_add {
+                flush_ov_shapes(o, gpu, encoder, shape_buf, view_at, batch_start, shape_count, batch_add);
+                batch_start = shape_count;
+            }
+            batch_add = add;
+            let x0 = cast<f64>(overlay.x[i]) * s;
+            let y0 = cast<f64>(overlay.y[i]) * s;
+            let x1 = cast<f64>(overlay.w[i]) * s;
+            let y1 = cast<f64>(overlay.h[i]) * s;
+            let dx = x1 - x0;
+            let dy = y1 - y0;
+            var length = math::hypot<f64>(dx, dy);
+            var ca = 1.0;
+            var sa_dir = 0.0;
+            if length > 0.0001 {
+                ca = dx / length;
+                sa_dir = dy / length;
+            } else {
+                length = 0.0;
+            }
+            let w0 = cast<f64>(overlay.line[i]) / 10.0 * s;
+            let w1 = cast<f64>(overlay.line2[i]) / 10.0 * s;
+            if overlay.line[i] == overlay.line2[i] {
+                let _ = push_ov_shape(&var shapes, &var shape_count, (x0 + x1) * 0.5, (y0 + y1) * 0.5, length * 0.5, w0 * 0.5, ca, sa_dir, 0.0, 0.0, overlay.color[i], a0, 0, 0.0, &clip, 1.0, 0.0);
+            } else {
+                let _ = push_ov_shape(&var shapes, &var shape_count, (x0 + x1) * 0.5, (y0 + y1) * 0.5, length * 0.5, w0 * 0.5, ca, sa_dir, 0.0, 0.0, overlay.color[i], a0, 0, 0.0, &clip, 2.0, w1 * 0.5);
+            }
+        } else if kind == 3 and overlay.dash[i] <= 0 {
+            if shape_count > batch_start and add != batch_add {
+                flush_ov_shapes(o, gpu, encoder, shape_buf, view_at, batch_start, shape_count, batch_add);
+                batch_start = shape_count;
+            }
+            batch_add = add;
+            let x0 = cast<f64>(overlay.x[i]) * s;
+            let y0 = cast<f64>(overlay.y[i]) * s;
+            let x1 = cast<f64>(overlay.w[i]) * s;
+            let y1 = cast<f64>(overlay.h[i]) * s;
+            var length = math::hypot<f64>(x1 - x0, y1 - y0);
+            if length == 0.0 {
+                length = 1.0;
+            }
+            let dx = (x1 - x0) / length;
+            let dy = (y1 - y0) / length;
+            let head = cast<f64>(overlay.line2[i]) * s;
+            let spread = cast<f64>(overlay.rot[i]) * s;
+            if overlay.line[i] > 0 {
+                let ex = x1 - dx * head * 0.9;
+                let ey = y1 - dy * head * 0.9;
+                let slen = math::hypot<f64>(ex - x0, ey - y0);
+                let w0 = cast<f64>(overlay.line[i]) / 10.0 * s;
+                let _ = push_ov_shape(&var shapes, &var shape_count, (x0 + ex) * 0.5, (y0 + ey) * 0.5, slen * 0.5, w0 * 0.5, dx, dy, 0.0, 0.0, overlay.color[i], a0, 0, 0.0, &clip, 0.0, a0);
+            }
+            let hx_c = x1 - dx * head * 0.5;
+            let hy_c = y1 - dy * head * 0.5;
+            let _ = push_ov_shape(&var shapes, &var shape_count, hx_c, hy_c, head * 0.5, spread * 0.5, dx, dy, 0.0, 0.0, overlay.color[i], a0, 0, 0.0, &clip, 5.0, 0.0);
+        } else if kind == 5 {
+            if shape_count > batch_start and add != batch_add {
+                flush_ov_shapes(o, gpu, encoder, shape_buf, view_at, batch_start, shape_count, batch_add);
+                batch_start = shape_count;
+            }
+            batch_add = add;
+            let _ = push_ov_shape(&var shapes, &var shape_count, cw * 0.5, ch * 0.5, cw * 0.5, ch * 0.5, 1.0, 0.0, ch * 0.35, ch * 0.95, 0, a0, 0, 0.0, &clip, 4.0, 0.0);
+        } else if kind == 7 {
+            let share = math::min<f64>(cast<f64>(overlay.a[i]) / 10000.0, 1.0);
+            if share <= 0.0 {
+                continue;
+            }
+            if shape_count > batch_start and add != batch_add {
+                flush_ov_shapes(o, gpu, encoder, shape_buf, view_at, batch_start, shape_count, batch_add);
+                batch_start = shape_count;
+            }
+            batch_add = add;
+            let start = -1.5707963267948966 + cast<f64>(overlay.rot[i]) / 1000.0;
+            let sweep = 6.283185307179586 * share;
+            let sw = cast<f64>(overlay.line[i]) / 10.0 * s;
+            let rad = cast<f64>(overlay.w[i]) * s;
+            let _ = push_ov_shape(&var shapes, &var shape_count, cast<f64>(overlay.x[i]) * s, cast<f64>(overlay.y[i]) * s, rad, rad, math::cos<f64>(start), math::sin<f64>(start), start, sw, overlay.color[i], a0, 0, 0.0, &clip, 3.0, sweep);
+        } else {
+            flush_ov_shapes(o, gpu, encoder, shape_buf, view_at, batch_start, shape_count, batch_add);
+            batch_start = shape_count;
+
+            if kind == 6 {
+                var iw = 0;
+                var ih = 0;
+                let tex = gpu_picture_of(o, gpu.device, canvas, cast<i64>(overlay.text[i]), &var iw, &var ih);
+                if tex != 0 and iw > 0 and ih > 0 {
+                    var u0 = 0.0;
+                    var v0 = 0.0;
+                    var u1 = 1.0;
+                    var v1 = 1.0;
+                    if overlay.c[i] > 0 {
+                        let fw = cast<f64>(iw);
+                        let fh = cast<f64>(ih);
+                        u0 = cast<f64>(overlay.a[i]) / fw;
+                        v0 = cast<f64>(overlay.b[i]) / fh;
+                        u1 = cast<f64>(overlay.a[i] + overlay.c[i]) / fw;
+                        v1 = cast<f64>(overlay.b[i] + overlay.name[i]) / fh;
+                    }
+                    if overlay.flip[i] % 2 == 1 {
+                        let tmp = u0;
+                        u0 = u1;
+                        u1 = tmp;
+                    }
+                    if overlay.flip[i] >= 2 {
+                        let tmp = v0;
+                        v0 = v1;
+                        v1 = tmp;
+                    }
+                    let w = cast<f64>(overlay.w[i]) * s;
+                    let h = cast<f64>(overlay.h[i]) * s;
+                    let ang = cast<f64>(overlay.rot[i]) / 1000.0;
+                    let vstart = vert_count;
+                    let added = push_ov_quad(&var verts, &var vert_count, cast<f64>(overlay.x[i]) * s, cast<f64>(overlay.y[i]) * s, math::cos<f64>(ang), math::sin<f64>(ang), -w * 0.5, -h * 0.5, w * 0.5, h * 0.5, u0, v0, u1, v1, red(overlay.color[i]), green(overlay.color[i]), blue(overlay.color[i]), a0, &clip);
+                    draw_ov_verts(o, gpu, encoder, vert_buf, view_at, tex, vstart, added, add, overlay.dash[i] == -1);
+                }
+            } else if kind == 8 {
+                var iw = 0;
+                var ih = 0;
+                let tex = gpu_picture_of(o, gpu.device, canvas, cast<i64>(overlay.text[i]), &var iw, &var ih);
+                if tex != 0 and iw > 0 and ih > 0 {
+                    var cu0 = 0.0;
+                    var cv0 = 0.0;
+                    var cuw = 1.0;
+                    var cvh = 1.0;
+                    if overlay.c[i] > 0 {
+                        let fw = cast<f64>(iw);
+                        let fh = cast<f64>(ih);
+                        cu0 = cast<f64>(overlay.a[i]) / fw;
+                        cv0 = cast<f64>(overlay.b[i]) / fh;
+                        cuw = cast<f64>(overlay.c[i]) / fw;
+                        cvh = cast<f64>(overlay.name[i]) / fh;
+                    }
+                    var fx = 1.0;
+                    var fy = 1.0;
+                    if overlay.flip[i] % 2 == 1 {
+                        fx = -1.0;
+                    }
+                    if overlay.flip[i] >= 2 {
+                        fy = -1.0;
+                    }
+                    let cx = cast<f64>(overlay.x[i]) * s;
+                    let cy = cast<f64>(overlay.y[i]) * s;
+                    let ang = cast<f64>(overlay.rot[i]) / 1000.0;
+                    let ca = math::cos<f64>(ang);
+                    let sa_rot = math::sin<f64>(ang);
+                    let tr = red(overlay.color[i]);
+                    let tg = green(overlay.color[i]);
+                    let tb = blue(overlay.color[i]);
+                    let vstart = vert_count;
+                    let tris = cast<i64>(overlay.arg_count[i]) / 6;
+                    for 0..tris |k| {
+                        let base = cast<i64>(overlay.arg_from[i]) + k * 6;
+                        for 0..3 |corner| {
+                            let pt = read_vertex(overlay, base + corner * 2);
+                            let lx = cast<f64>(pt.x) * s * fx;
+                            let ly = cast<f64>(pt.y) * s * fy;
+                            let px = cx + lx * ca - ly * sa_rot;
+                            let py = cy + lx * sa_rot + ly * ca;
+                            let u = cu0 + (cast<f64>(pt.u) / 10000.0) * cuw;
+                            let v = cv0 + (cast<f64>(pt.v) / 10000.0) * cvh;
+                            push_ov_vert(&var verts, &var vert_count, px, py, u, v, tr, tg, tb, a0, &clip);
+                        }
+                    }
+                    draw_ov_verts(o, gpu, encoder, vert_buf, view_at, tex, vstart, vert_count - vstart, add, overlay.dash[i] == -1);
+                }
+            } else if kind == 4 {
+                let tq = cached_text_quad(o, gpu.device, canvas, overlay, i, s, texts);
+                if tq.tex != 0 {
+                    let ang = cast<f64>(overlay.rot[i]) / 1000.0;
+                    let vstart = vert_count;
+                    let added = push_ov_quad(&var verts, &var vert_count, tq.at_x, tq.at_y, math::cos<f64>(ang), math::sin<f64>(ang), tq.ox, tq.oy, tq.ox + cast<f64>(tq.w), tq.oy + cast<f64>(tq.h), 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0, a0, &clip);
+                    draw_ov_verts(o, gpu, encoder, vert_buf, view_at, tq.tex, vstart, added, add, overlay.text_cell > 0);
+                }
+            } else if kind == 9 or kind == 2 or kind == 3 {
+                let b = shape_box(overlay, i, canvas.width, canvas.height);
+                let tex = fallback_item_texture(o, gpu.device, canvas, overlay, i, s, &b);
+                if tex != 0 {
+                    let vstart = vert_count;
+                    let added = push_ov_quad(&var verts, &var vert_count, 0.0, 0.0, 1.0, 0.0, cast<f64>(b.x0), cast<f64>(b.y0), cast<f64>(b.x1), cast<f64>(b.y1), 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, &clip);
+                    draw_ov_verts(o, gpu, encoder, vert_buf, view_at, tex, vstart, added, add, false);
+                    send0(o, tex, c"release");
+                }
+            }
+        }
+    }
+    flush_ov_shapes(o, gpu, encoder, shape_buf, view_at, batch_start, shape_count, batch_add);
+    send0(o, encoder, c"endEncoding");
+}
