@@ -24,6 +24,8 @@ fn tuned_look() -> engine::Look {
     look.glow_style = engine::glow_style_godot();
     look.msaa = 2;
     look.sky_source = engine::sky_source_colors();
+    look.tonemap_white = 0.5;
+    look.post_style = engine::post_style_compatibility();
     return look;
 }
 
@@ -147,6 +149,18 @@ fn check_rules() -> bool {
         ok = ok and copy.glow_levels[k] == tuned.glow_levels[k];
     }
     ok = ok and copy.glow_normalize == tuned.glow_normalize and copy.glow_style == tuned.glow_style;
+    ok = ok and copy.tonemap_white == tuned.tonemap_white and copy.post_style == tuned.post_style;
+    ok = ok and day.tonemap_white == 0.0 and day.post_style == engine::post_style_standard() and !engine::post_compatibility(&day);
+    ok = ok and engine::white_point(&day) == 0.0 and engine::tonemap_divisor(&day) == 1.0 and engine::screen_white(&day) == 1.0 and engine::srgb_white(&day) == 1.0;
+    ok = ok and engine::post_style_standard() == 0 and engine::post_style_compatibility() == 1 and engine::post_compatibility(&tuned);
+    ok = ok and engine::white_point(&tuned) == 1.0 and engine::screen_white(&tuned) == 0.6 * 1.8;
+    var one = engine::default_look();
+    one.tonemap_white = 1.0;
+    let divisor = engine::tonemap_divisor(&one);
+    ok = ok and divisor > 0.781 and divisor < 0.782 and engine::tonemap_divisor(&tuned) == divisor;
+    one.tonemap_white = 4.0;
+    let bright = engine::srgb_white(&one);
+    ok = ok and bright > 1.82 and bright < 1.83 and engine::tonemap_divisor(&one) > 0.95 and engine::tonemap_divisor(&one) < 0.96;
     ok = ok and copy.fog_density == tuned.fog_density and copy.fog_sky == tuned.fog_sky and copy.sky_ambient == tuned.sky_ambient;
     ok = ok and copy.sky_ambient_color == tuned.sky_ambient_color and copy.sky_reflect == tuned.sky_reflect and copy.glow_mode == tuned.glow_mode;
     ok = ok and copy.glow_intensity == tuned.glow_intensity and copy.glow_bloom == tuned.glow_bloom;
@@ -179,6 +193,8 @@ fn print_look() -> void {
         print_milli(levels[k]);
     }
     print_milli(cast<f64>(look.glow_style));
+    print_milli(look.tonemap_white);
+    print_milli(cast<f64>(look.post_style));
 }
 
 fn print_script() -> void {
