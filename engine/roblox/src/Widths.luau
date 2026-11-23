@@ -155,7 +155,7 @@ function Widths.send(send: (number, number?, number?, number?) -> (), language: 
 	for id = 0, last do
 		local text = byId[id]
 		if text and text ~= "" then
-			send(Widths.EVENT_WIDTH, 0, id, Widths.template(text))
+			send(Widths.EVENT_WIDTH, 0, id, math.clamp(Widths.template(text), 0, 65534))
 		end
 	end
 	local shapes = 0

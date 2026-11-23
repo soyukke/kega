@@ -1094,6 +1094,20 @@ fn put_words(texts: &Words, id: i64, out: &var [2048]u8, at: i64) -> i64 {
 }
 
 pub fn fill_text(it: &Overlay, i: i64, texts: &Words, out: &var [2048]u8) -> i64 {
+    var spans = no_text_spans();
+    return fill_text_spans(it, i, texts, out, &var spans);
+}
+
+pub fn fill_broken_text(it: &Overlay, i: i64, texts: &Words, out: &var [2048]u8) -> i64 {
+    var spans = no_text_spans();
+    let length = fill_text_spans(it, i, texts, out, &var spans);
+    if text_breaks_middle(it, i) {
+        return break_middle_text(out, length, &spans);
+    }
+    return length;
+}
+
+pub fn fill_text_spans(it: &Overlay, i: i64, texts: &Words, out: &var [2048]u8, spans: &var TextSpans) -> i64 {
     if is_raw_text(it, i) {
         return copy_raw_text(it, i, out);
     }
@@ -1118,6 +1132,7 @@ pub fn fill_text(it: &Overlay, i: i64, texts: &Words, out: &var [2048]u8) -> i64
             }
         }
         var used = false;
+        let from = n;
         if close > k + 1 {
             let inside = template[k + 1..close];
             let first = inside[0];
@@ -1153,6 +1168,7 @@ pub fn fill_text(it: &Overlay, i: i64, texts: &Words, out: &var [2048]u8) -> i64
             }
         }
         if used {
+            keep_span(spans, from, n);
             k = close + 1;
         } else {
             if n < 2048 {
@@ -1274,13 +1290,17 @@ fn text_layout(o: &Objc, canvas: &Canvas, it: &Overlay, i: i64, s: f64, texts: &
     if chosen > 0 and chosen < max_fonts() and canvas.more_fonts[chosen] != 0 {
         name = canvas.more_fonts[chosen];
     }
+    var spans = no_text_spans();
     if is_raw_text(it, i) {
         length = copy_raw_text(it, i, &var buffer);
     } else if it.text[i] <= -2 {
         length = raw_line(raw, -2 - cast<i64>(it.text[i]), &var buffer);
         name = canvas.tool_font;
     } else {
-        length = fill_text(it, i, texts, &var buffer);
+        length = fill_text_spans(it, i, texts, &var buffer, &var spans);
+    }
+    if length > 0 and text_breaks_middle(it, i) {
+        length = break_middle_text(&var buffer, length, &spans);
     }
     if length == 0 {
         return t;
@@ -1302,7 +1322,7 @@ fn text_layout(o: &Objc, canvas: &Canvas, it: &Overlay, i: i64, s: f64, texts: &
     if size <= 0.0 {
         return t;
     }
-    if it.dash[i] == 1 and it.w[i] > 0 {
+    if text_wraps(it, i) {
         var wrapped_starts = [32]i64{};
         var wrapped_ends = [32]i64{};
         var wrapped = 0;

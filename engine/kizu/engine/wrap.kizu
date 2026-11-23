@@ -1,3 +1,4 @@
+import std::math;
 import std::mem;
 
 pub fn max_wrap_lines() -> i64 {
@@ -145,4 +146,298 @@ pub fn icon_named(names: fn(i64) -> []u8, count: i64, name: []u8) -> i64 {
         }
     }
     return -1;
+}
+
+pub struct TextSpans {
+    pub start: [16]i64,
+    pub end: [16]i64,
+    pub count: i64,
+}
+
+pub fn no_text_spans() -> TextSpans {
+    return TextSpans { start: [16]i64{}, end: [16]i64{}, count: 0 };
+}
+
+pub fn keep_span(spans: &var TextSpans, start: i64, end: i64) -> void {
+    if end > start and spans.count < 16 {
+        spans.start[spans.count] = start;
+        spans.end[spans.count] = end;
+        spans.count = spans.count + 1;
+    }
+}
+
+fn in_span(spans: &TextSpans, at: i64) -> bool {
+    for 0..spans.count |k| {
+        if at >= spans.start[k] and at < spans.end[k] {
+            return true;
+        }
+    }
+    return false;
+}
+
+pub struct MiddleBreak {
+    pub left: i64,
+    pub right: i64,
+}
+
+fn break_comma(c: i64) -> bool {
+    return c == 12289 or c == 65292;
+}
+
+fn code_units(c: i64) -> i64 {
+    if wide_char(c) {
+        return 2;
+    }
+    return 1;
+}
+
+fn byte_code(text: &[2048]u8, n: i64, at: i64) -> i64 {
+    let c = cast<i64>(text[at]);
+    if c < 128 {
+        return c;
+    }
+    if c >= 240 and at + 3 < n {
+        return (c % 8) * 262144 + (cast<i64>(text[at + 1]) % 64) * 4096 + (cast<i64>(text[at + 2]) % 64) * 64 + cast<i64>(text[at + 3]) % 64;
+    }
+    if c >= 224 and at + 2 < n {
+        return (c % 16) * 4096 + (cast<i64>(text[at + 1]) % 64) * 64 + cast<i64>(text[at + 2]) % 64;
+    }
+    if c >= 192 and at + 1 < n {
+        return (c % 32) * 64 + cast<i64>(text[at + 1]) % 64;
+    }
+    return c;
+}
+
+fn byte_length(text: &[2048]u8, at: i64) -> i64 {
+    let c = cast<i64>(text[at]);
+    if c >= 240 {
+        return 4;
+    }
+    if c >= 224 {
+        return 3;
+    }
+    if c >= 192 {
+        return 2;
+    }
+    return 1;
+}
+
+fn icon_close(text: &[2048]u8, n: i64, at: i64) -> i64 {
+    if at + 7 > n or text[at] != 123 or text[at + 1] != 105 or text[at + 2] != 99 or text[at + 3] != 111 or text[at + 4] != 110 or text[at + 5] != 58 {
+        return -1;
+    }
+    var k = at + 6;
+    while k < n and k < at + 70 {
+        if text[k] == 125 {
+            if k > at + 6 {
+                return k;
+            }
+            return -1;
+        }
+        k = k + 1;
+    }
+    return -1;
+}
+
+pub fn text_units(text: &[2048]u8, n: i64) -> i64 {
+    var units = 0;
+    var at = 0;
+    while at < n {
+        let close = icon_close(text, n, at);
+        if close >= 0 {
+            units = units + 2;
+            at = close + 1;
+        } else {
+            units = units + code_units(byte_code(text, n, at));
+            at = at + byte_length(text, at);
+        }
+    }
+    return units;
+}
+
+fn bytes_newline(text: &[2048]u8, n: i64) -> bool {
+    for 0..n |k| {
+        if text[k] == 10 {
+            return true;
+        }
+    }
+    return false;
+}
+
+pub fn text_units_info(text: &[2048]u8, n: i64) -> i64 {
+    var info = math::min<i64>(text_units(text, n), 16383);
+    if bytes_newline(text, n) {
+        info = info + 16384;
+    }
+    return info;
+}
+
+pub fn has_newline(text: []u8) -> bool {
+    for 0..mem::len(text) |k| {
+        if text[k] == 10 {
+            return true;
+        }
+    }
+    return false;
+}
+
+pub fn middle_break(text: &[2048]u8, n: i64, spans: &TextSpans) -> MiddleBreak {
+    var best = MiddleBreak { left: -1, right: -1 };
+    if bytes_newline(text, n) {
+        return best;
+    }
+    let total = text_units(text, n);
+    var gap = -1;
+    var units = 0;
+    var at = 0;
+    while at < n {
+        let close = icon_close(text, n, at);
+        let c = byte_code(text, n, at);
+        if close >= 0 {
+            units = units + 2;
+            at = close + 1;
+        } else if c == 32 and !in_span(spans, at) {
+            var end = at;
+            while end < n and text[end] == 32 and !in_span(spans, end) {
+                end = end + 1;
+            }
+            let right = total - units - (end - at);
+            let d = math::abs<i64>(units - right);
+            if units > 0 and right > 0 and (gap < 0 or d < gap) {
+                best = MiddleBreak { left: at, right: end };
+                gap = d;
+            }
+            units = units + end - at;
+            at = end;
+        } else {
+            let step = byte_length(text, at);
+            if break_comma(c) and !in_span(spans, at) {
+                let left = units + 2;
+                let right = total - left;
+                let d = math::abs<i64>(left - right);
+                if units > 0 and right > 0 and (gap < 0 or d < gap) {
+                    best = MiddleBreak { left: at + step, right: at + step };
+                    gap = d;
+                }
+            }
+            units = units + code_units(c);
+            at = at + step;
+        }
+    }
+    return best;
+}
+
+pub fn break_middle_text(buffer: &var [2048]u8, length: i64, spans: &TextSpans) -> i64 {
+    let found = middle_break(buffer, length, spans);
+    if found.left < 0 {
+        return length;
+    }
+    if found.left == found.right {
+        if length >= 2048 {
+            return length;
+        }
+        var k = length;
+        while k > found.left {
+            buffer[k] = buffer[k - 1];
+            k = k - 1;
+        }
+        buffer[found.left] = 10;
+        return length + 1;
+    }
+    buffer[found.left] = 10;
+    let cut = found.right - found.left - 1;
+    for found.right..length |k| {
+        buffer[k - cut] = buffer[k];
+    }
+    return length - cut;
+}
+
+pub struct TemplateBreaks {
+    pub left: [32]i64,
+    pub before: [32]i64,
+    pub after: [32]i64,
+    pub skip: [32]i64,
+    pub holes: [32]i64,
+    pub count: i64,
+}
+
+pub fn no_template_breaks() -> TemplateBreaks {
+    return TemplateBreaks { left: [32]i64{}, before: [32]i64{}, after: [32]i64{}, skip: [32]i64{}, holes: [32]i64{}, count: 0 };
+}
+
+fn add_template_break(out: &var TemplateBreaks, left: i64, before: i64, skip: i64, holes: i64) -> void {
+    if out.count < 32 {
+        out.left[out.count] = left;
+        out.before[out.count] = before;
+        out.skip[out.count] = skip;
+        out.holes[out.count] = holes;
+        out.count = out.count + 1;
+    }
+}
+
+pub fn template_breaks(template: []u8, out: &var TemplateBreaks) -> void {
+    out.count = 0;
+    let n = mem::len(template);
+    if has_newline(template) {
+        return;
+    }
+    var holes = 0;
+    var units = 0;
+    var at = 0;
+    while at < n {
+        let hole = placeholder_end(template, at, n);
+        let close = icon_end(template, at);
+        let c = char_at(template, at);
+        if hole >= 0 {
+            holes = holes + 1;
+            at = hole + 1;
+        } else if close >= 0 {
+            units = units + 2;
+            at = close + 1;
+        } else if c == 32 {
+            var end = at;
+            while end < n and template[end] == 32 {
+                end = end + 1;
+            }
+            add_template_break(out, at, units, end - at, holes);
+            units = units + end - at;
+            at = end;
+        } else {
+            let step = char_length(template, at);
+            units = units + code_units(c);
+            if break_comma(c) {
+                add_template_break(out, at + step, units, 0, holes);
+            }
+            at = at + step;
+        }
+    }
+    for 0..out.count |k| {
+        out.after[k] = units - out.before[k] - out.skip[k];
+    }
+    if holes > 0 {
+        return;
+    }
+    var best = -1;
+    var gap = -1;
+    for 0..out.count |k| {
+        var content = out.before[k];
+        if out.skip[k] == 0 {
+            content = content - 2;
+        }
+        let d = math::abs<i64>(out.before[k] - out.after[k]);
+        if content > 0 and out.after[k] > 0 and (gap < 0 or d < gap) {
+            best = k;
+            gap = d;
+        }
+    }
+    if best < 0 {
+        out.count = 0;
+        return;
+    }
+    out.left[0] = out.left[best];
+    out.before[0] = out.before[best];
+    out.after[0] = out.after[best];
+    out.skip[0] = out.skip[best];
+    out.holes[0] = 0;
+    out.count = 1;
 }
