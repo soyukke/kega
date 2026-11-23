@@ -6,15 +6,38 @@ fn texts(id: i64) -> []u8 {
     return "";
 }
 
+fn dome(m: &var engine::MeshData) -> void {
+    var profile = engine::new_outline();
+    engine::outline_point(&var profile, 0.0, 0.0);
+    engine::outline_point(&var profile, 0.9, 0.0);
+    engine::outline_point(&var profile, 0.9, 0.3);
+    engine::outline_arc(&var profile, 0.0, 0.3, 0.8, 0.0, math::pi<f64>() / 2.0, 16);
+    engine::mesh_lathe(m, &profile, 48, 0.6);
+}
+
+fn half(m: &var engine::MeshData, at: i64, factor: f64) -> void {
+    for 0..m.vertices |k| {
+        if cast<f64>(m.v[k * 8]) > 0.0 {
+            m.v[k * 8 + at] = cast<f32>(factor);
+        }
+    }
+}
+
 fn shapes(id: i64, m: &var engine::MeshData) -> void {
     let crease = 0.6;
     if id == 0 {
-        var profile = engine::new_outline();
-        engine::outline_point(&var profile, 0.0, 0.0);
-        engine::outline_point(&var profile, 0.9, 0.0);
-        engine::outline_point(&var profile, 0.9, 0.3);
-        engine::outline_arc(&var profile, 0.0, 0.3, 0.8, 0.0, math::pi<f64>() / 2.0, 16);
-        engine::mesh_lathe(m, &profile, 48, crease);
+        dome(m);
+    } else if id == 4 {
+        dome(m);
+        half(m, 6, -0.7);
+    } else if id == 5 {
+        dome(m);
+        m.metallic = 0.9;
+        m.roughness = 0.35;
+        half(m, 7, -0.7);
+    } else if id == 6 {
+        dome(m);
+        m.color = 0x000000;
     } else if id == 1 {
         var outline = engine::new_outline();
         engine::outline_point(&var outline, -0.9, -0.6);
@@ -49,11 +72,11 @@ fn shapes(id: i64, m: &var engine::MeshData) -> void {
 fn probe_look() -> engine::Look {
     var look = engine::default_look();
     look.mesh_data = shapes;
-    look.mesh_data_count = 4;
+    look.mesh_data_count = 7;
     return look;
 }
 
-fn scene(frame: &var engine::Frame) -> void {
+fn scene(frame: &var engine::Frame, which: i64) -> void {
     let s = &var frame.scene;
     s.eye[0] = engine::mm(0.0);
     s.eye[1] = engine::mm(3.4);
@@ -65,15 +88,22 @@ fn scene(frame: &var engine::Frame) -> void {
     engine::add_shape(s, 0.0, -0.2, 0.0, 60.0, 0.4, 60.0, 0.0, 0.0, 0.0, 0x8A8078, engine::material_plain(), engine::shape_block(), 1.0);
     let straight = engine::basis_identity();
     let turned = engine::basis_yaw(0.5);
+    if which == 1 {
+        engine::add_mesh(s, 4, 3.6, 0.0, 0.0, &straight, 1.0, 0xD9B25F, 0.0);
+        engine::add_mesh(s, 5, 1.2, 0.0, 0.0, &straight, 1.0, 0xE8ECF4, 0.0);
+        engine::add_mesh(s, 6, -1.2, 0.0, 0.0, &straight, 1.0, 0x0088CC, 0.45);
+        engine::add_mesh(s, 0, -3.6, 0.0, 0.0, &straight, 1.0, 0x0088CC, 0.45);
+        return;
+    }
     engine::add_mesh(s, 0, 3.6, 0.0, 0.0, &straight, 1.0, 0xD9B25F, 0.0);
     engine::add_mesh(s, 1, 1.2, 0.0, 0.0, &turned, 1.0, 0x5B8DEF, 0.0);
     engine::add_mesh(s, 2, -1.2, 0.0, 0.0, &turned, 1.0, 0xC8553D, 0.0);
     engine::add_mesh(s, 3, -3.6, 0.0, 0.0, &turned, 1.0, 0xE8ECF4, 0.0);
 }
 
-export "browser" fn draw() -> i32 {
+export "browser" fn draw(which: i32) -> i32 {
     var frame = engine::new_frame();
-    scene(&var frame);
+    scene(&var frame, cast<i64>(which));
     engine::emit_frame(&var frame);
     return 1;
 }
@@ -84,11 +114,11 @@ export "browser" fn look() -> i32 {
     return 1;
 }
 
-fn shoot(path: []u8) -> bool {
+fn shoot(path: []u8, factors: []u8) -> bool {
     let assets = engine::no_assets();
     let look = probe_look();
     var frame = engine::new_frame();
-    scene(&var frame);
+    scene(&var frame, 0);
     var done = true;
     comptime if std::target::is_windows() {
         var shots = engine::win_shots_open(&assets, &look, 640, 360);
@@ -97,6 +127,9 @@ fn shoot(path: []u8) -> bool {
             return true;
         }
         done = engine::win_shots_frame(&var shots, &frame, texts, path) and done;
+        engine::reset_frame(&var frame);
+        scene(&var frame, 1);
+        done = engine::win_shots_frame(&var shots, &frame, texts, factors) and done;
         done = engine::win_shots_close(&var shots) and done;
     } else {
         var shots = engine::mac_shots_open(&assets, &look, 640, 360);
@@ -105,6 +138,9 @@ fn shoot(path: []u8) -> bool {
             return true;
         }
         done = engine::mac_shots_frame(&var shots, &frame, texts, path) and done;
+        engine::reset_frame(&var frame);
+        scene(&var frame, 1);
+        done = engine::mac_shots_frame(&var shots, &frame, texts, factors) and done;
         done = engine::mac_shots_close(&var shots) and done;
     }
     return done;
@@ -112,7 +148,7 @@ fn shoot(path: []u8) -> bool {
 
 pub fn main() -> !std::process::ExitStatus {
     comptime if std::target::is_native() {
-        if !shoot(try std::process::arg(0)) {
+        if !shoot(try std::process::arg(0), try std::process::arg(1)) {
             print("mesh_look: shot failed");
             return std::process::ExitStatus::Failure;
         }

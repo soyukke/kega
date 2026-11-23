@@ -13,7 +13,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
-NAMES = ["shapes.raw"]
+NAMES = ["shapes.raw", "factors.raw"]
 
 
 def find_kizu():
@@ -43,7 +43,7 @@ def main():
             subprocess.run([kizu, "build", "--target", "native", "-o", str(exe), str(package)], check=True)
             mac = work / "mac"
             mac.mkdir()
-            done = subprocess.run([str(exe), str(mac / NAMES[0])], check=True, capture_output=True, text=True)
+            done = subprocess.run([str(exe), *[str(mac / name) for name in NAMES]], check=True, capture_output=True, text=True)
             if "no GPU" in done.stdout:
                 print("mesh_look: GPU が無いので Mac は飛ばした")
                 return
@@ -58,7 +58,7 @@ def main():
             subprocess.run([kizu, "build", "--target", "native", "--triple", "x86_64-w64-windows-gnu", "-o", str(exe), str(package)], check=True, env=env)
             host = os.environ.get("KEGA_WIN_HOST", "mywin")
             subprocess.run(["scp", "-q", str(exe), f"{host}:kega-mesh-look.exe"], check=True)
-            subprocess.run(["ssh", host, f"mkdir kega-mesh-look 2>nul & kega-mesh-look.exe kega-mesh-look\\{NAMES[0]}"], check=True)
+            subprocess.run(["ssh", host, f"mkdir kega-mesh-look 2>nul & kega-mesh-look.exe {" ".join("kega-mesh-look" + chr(92) + name for name in NAMES)}"], check=True)
             win = work / "win"
             win.mkdir()
             for name in NAMES:
@@ -80,7 +80,7 @@ def main():
         else:
             subprocess.run(command, timeout=180, check=True, cwd=ROOT)
             for name in ["chrome", "webkit"]:
-                if (work / "shots" / name / NAMES[0]).is_file():
+                if all((work / "shots" / name / file).is_file() for file in NAMES):
                     pictures += [str(work / "shots" / name), name]
         subprocess.run(["node", str(HERE / "check.mjs"), *pictures], check=True)
 
