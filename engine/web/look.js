@@ -71,6 +71,8 @@ export function lookOf(v) {
     skyFill: (v[59] ?? 0) > 0 ? [v[59], v[60], v[61], v[62]] : null,
     white: (v[71] ?? 0) > 0 ? Math.max(v[71], 1) : 0,
     compat: (v[72] ?? 0) === 1,
+    shade: (v[73] ?? 0) === 1,
+    sunSpecular: v[74] ?? 1,
   };
 }
 
@@ -143,6 +145,134 @@ function setSkyFill(probe, fill, zenith, horizon, ground, light) {
   c[2].set(...ground.map((v) => v * light));
   c[3].set(fill[0], fill[1], fill[2]);
   c[4].set(fill[3], 0, 0);
+}
+
+// Look の shade_style_compatibility: Godot 4.6 の Compatibility の StandardMaterial3D と同じ式 (Mac・Windows の shade_godot と同じ)。
+// 光は Burley の拡散と Godot の GGX、映り込みは Godot と同じく露出とトーンマップを掛けた空を cubemap の段の輪の平均で読む。
+// 空の天頂・地平線 (set_sky) と露出 (set_env) は LightProbe の係数の 5・6・7 番で渡す (係数としては使わない)。ほかは文字にして埋める。
+const LIGHTS_PHYSICAL_PARS = THREE.ShaderChunk.lights_physical_pars_fragment;
+const godotLinear = (c) => c * (c * (c * 0.305306011 + 0.682171111) + 0.012522878);
+function godotTint(target, hex) {
+  return target.setRGB(godotLinear(((hex >> 16) & 255) / 255), godotLinear(((hex >> 8) & 255) / 255), godotLinear((hex & 255) / 255));
+}
+function godotShadePars(spec, sun) {
+  const v3 = (a) => `vec3( ${a.map(glslNumber).join(", ")} )`;
+  return `
+float kegaAmount = 1.0;
+float kegaMetal = 0.0;
+float godotSchlick( const in float x ) {
+	float m = 1.0 - x;
+	float m2 = m * m;
+	return m2 * m2 * m;
+}
+void RE_Direct_Godot( const in IncidentLight directLight, const in vec3 geometryPosition, const in vec3 geometryNormal, const in vec3 geometryViewDir, const in vec3 geometryClearcoatNormal, const in PhysicalMaterial material, inout ReflectedLight reflectedLight ) {
+	vec3 n = geometryNormal;
+	vec3 v = geometryViewDir;
+	vec3 l = directLight.direction;
+	float cndl = max( dot( n, l ), 0.0 );
+	float cndv = max( dot( n, v ), 0.0001 );
+	vec3 h = normalize( v + l );
+	float cndh = saturate( dot( n, h ) );
+	float cldh = saturate( dot( l, h ) );
+	float rough = material.roughness;
+	float fd90 = 2.0 * cldh * cldh * rough - 0.5;
+	reflectedLight.directDiffuse += directLight.color * material.diffuseColor * ( RECIPROCAL_PI * ( 1.0 + fd90 * godotSchlick( cndv ) ) * ( 1.0 + fd90 * godotSchlick( cndl ) ) * cndl );
+	if ( rough > 0.0 ) {
+		float a = rough * rough;
+		float ah = cndh * a;
+		float k = a / ( 1.0 - cndh * cndh + ah * ah );
+		float g = 0.5 / mix( 2.0 * cndl * cndv, cndl + cndv, a );
+		vec3 f0 = material.specularColor;
+		vec3 f = f0 + ( saturate( 50.0 * f0.g ) - f0 ) * godotSchlick( cldh );
+		reflectedLight.directSpecular += directLight.color * cndl * ( k * k * RECIPROCAL_PI ) * f * g * kegaAmount;
+	}
+	#ifdef USE_CLEARCOAT
+		float dotNLcc = saturate( dot( geometryClearcoatNormal, l ) );
+		clearcoatSpecularDirect += dotNLcc * directLight.color * BRDF_GGX_Clearcoat( l, v, geometryClearcoatNormal, material );
+	#endif
+}
+void RE_IndirectSpecular_Godot( const in vec3 radiance, const in vec3 irradiance, const in vec3 clearcoatRadiance, const in vec3 geometryPosition, const in vec3 geometryNormal, const in vec3 geometryViewDir, const in vec3 geometryClearcoatNormal, const in PhysicalMaterial material, inout ReflectedLight reflectedLight ) {
+	#ifdef USE_CLEARCOAT
+		clearcoatSpecularIndirect += clearcoatRadiance * EnvironmentBRDF( geometryClearcoatNormal, geometryViewDir, material.clearcoatF0, material.clearcoatF90, material.clearcoatRoughness );
+	#endif
+	vec2 fab = DFGApprox( geometryNormal, geometryViewDir, material.roughness );
+	vec3 f0 = material.specularColor;
+	reflectedLight.indirectSpecular += radiance * ( f0 * fab.x + clamp( 50.0 * f0.g, kegaMetal, 1.0 ) * fab.y );
+	reflectedLight.indirectDiffuse += material.diffuseColor * irradiance * RECIPROCAL_PI;
+}
+#undef RE_Direct
+#define RE_Direct RE_Direct_Godot
+#undef RE_IndirectSpecular
+#define RE_IndirectSpecular RE_IndirectSpecular_Godot
+#if defined( USE_LIGHT_PROBES )
+vec3 kegaGodotFit( vec3 v ) {
+	vec3 a = v * ( v + 0.0245786 ) - 0.000090537;
+	vec3 b = v * ( 0.983729 * v + 0.4329510 ) + 0.238081;
+	return a / b;
+}
+vec3 kegaGodotSky( vec3 d ) {
+	const mat3 into = mat3( vec3( 0.59719, 0.07600, 0.02840 ), vec3( 0.35458, 0.90834, 0.13383 ), vec3( 0.04823, 0.01566, 0.83777 ) );
+	const mat3 back = mat3( vec3( 1.60475, -0.10208, -0.00327 ), vec3( -0.53108, 1.10813, -0.07276 ), vec3( -0.07367, -0.00605, 1.07602 ) );
+	float up = clamp( d.y, -1.0, 1.0 );
+	vec3 color = up > 0.0 ? mix( lightProbe[ 6 ], lightProbe[ 5 ], pow( up, ${glslNumber(spec.sky.curve)} ) ) : mix( lightProbe[ 6 ], ${v3(spec.sky.ground)}, pow( - up, 0.4 ) );
+	color += ${v3(spec.sky.glow)} * pow( max( dot( d, ${v3([sun.x, sun.y, sun.z])} ), 0.0 ), 8.0 ) * 0.35;
+	vec3 c = clamp( back * kegaGodotFit( into * ( color * ( lightProbe[ 7 ].x / 0.6 ) ) ) / ${glslNumber(whiteDivisor(spec))}, 0.0, 1.0 );
+	c = max( 1.055 * pow( c, vec3( 0.416666667 ) ) - 0.055, 0.0 );
+	return c * ( c * ( c * 0.305306011 + 0.682171111 ) + 0.012522878 );
+}
+vec3 kegaGodotLayer( vec3 d, int layer ) {
+	if ( layer < 3 ) return kegaGodotSky( d );
+	const float rings[ 8 ] = float[ 8 ]( 0.0638, 0.2419, 0.1941, 0.5833, 0.3588, 0.8869, 0.466, 1.055 );
+	const float turns[ 6 ] = float[ 6 ]( 0.2617994, 1.3089969, 2.3561945, 3.4033920, 4.4505896, 5.4977871 );
+	vec3 side = abs( d.y ) < 0.999 ? vec3( 0.0, 1.0, 0.0 ) : vec3( 1.0, 0.0, 0.0 );
+	vec3 t0 = normalize( cross( side, d ) );
+	vec3 t1 = cross( d, t0 );
+	vec3 sum = vec3( 0.0 );
+	for ( int k = 0; k < 2; k ++ ) {
+		float a = rings[ ( layer - 3 ) * 2 + k ];
+		for ( int j = 0; j < 6; j ++ ) {
+			sum += kegaGodotSky( d * cos( a ) + ( t0 * cos( turns[ j ] ) + t1 * sin( turns[ j ] ) ) * sin( a ) );
+		}
+	}
+	return sum / 12.0;
+}
+vec3 kegaGodotRadiance( vec3 d, float lod ) {
+	float at = clamp( lod, 0.0, 6.0 );
+	float low = floor( at );
+	vec3 c = kegaGodotLayer( d, int( low ) );
+	if ( at > low ) c = mix( c, kegaGodotLayer( d, int( low ) + 1 ), at - low );
+	return c;
+}
+#endif
+`;
+}
+const GODOT_RADIANCE = `{
+		vec3 kegaN = inverseTransformDirection( geometryNormal, viewMatrix );
+		vec3 kegaV = inverseTransformDirection( geometryViewDir, viewMatrix );
+		float kegaRough = material.roughness;
+		vec3 kegaAmbient = ( irradiance + iblIrradiance ) * RECIPROCAL_PI;
+		float kegaOcclusion = min( dot( kegaAmbient, vec3( 0.3, 0.59, 0.11 ) ) * 8.0, 1.0 );
+		kegaOcclusion = max( min( ( 1.0 - kegaRough ) * kegaMetal * kegaOcclusion * 10.0, 1.0 ), kegaOcclusion );
+		vec3 kegaToward = mix( reflect( - kegaV, kegaN ), kegaN, kegaRough * kegaRough );
+		float kegaHorizon = min( 1.0 + dot( kegaToward, kegaN ), 1.0 );
+		radiance += kegaGodotRadiance( normalize( kegaToward ), sqrt( kegaRough ) * 5.0 ) * ( kegaHorizon * kegaHorizon * kegaOcclusion * REFLECT );
+	}`;
+function godotShadeChunks(spec, sun) {
+  THREE.ShaderChunk.lights_physical_pars_fragment = spec.shade ? LIGHTS_PHYSICAL_PARS + godotShadePars(spec, sun) : LIGHTS_PHYSICAL_PARS;
+  if (!spec.shade) return;
+  THREE.ShaderChunk.lights_fragment_begin = THREE.ShaderChunk.lights_fragment_begin
+    .replace("IncidentLight directLight;", "IncidentLight directLight;\n#ifdef STANDARD\n\tmaterial.roughness = clamp( roughnessFactor, 0.0, 1.0 );\n\tkegaMetal = metalnessFactor;\n#endif")
+    .replace("#if ( NUM_DIR_LIGHTS > 0 ) && defined( RE_Direct )\n", `#if ( NUM_DIR_LIGHTS > 0 ) && defined( RE_Direct )\n\tkegaAmount = ${glslNumber(spec.sunSpecular)};\n`);
+  THREE.ShaderChunk.lights_fragment_maps = THREE.ShaderChunk.lights_fragment_maps.replace(
+    /radiance \+= getIBLRadiance\( geometryViewDir, geometryNormal, material\.roughness \)[^;]*;/,
+    GODOT_RADIANCE.replace("REFLECT", glslNumber(spec.skyLight * spec.skyReflect)),
+  );
+}
+function setGodotSky(probe, zenith, horizon, exposure) {
+  const c = probe.sh.coefficients;
+  c[5].set(...zenith);
+  c[6].set(...horizon);
+  c[7].set(exposure, 0, 0);
 }
 
 // メッシュの鏡面反射の強さ (kizu の set_mesh_specular) を正面の反射 (F0) に、斜めの反射の強さ (set_mesh_fresnel) を F90 に掛ける。
@@ -1149,6 +1279,7 @@ function msaaSamples(renderer, asked, full = false) {
 // values: 光と空 (kizu の Look の数の列。lookOf)。
 export function createLook(canvasHost, materials = {}, values) {
   const spec = lookOf(values);
+  const shade = spec.shade;
   const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true, powerPreference: "high-performance" });
   renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -1168,7 +1299,8 @@ export function createLook(canvasHost, materials = {}, values) {
   );
   THREE.ShaderChunk.lights_fragment_maps = skyLightChunk(spec.skyAmbient, spec.skyReflect, spec.skyFill);
   if (byWhite(spec)) THREE.ShaderChunk.tonemapping_pars_fragment = THREE.ShaderChunk.tonemapping_pars_fragment.replace("\tcolor = ACESOutputMat * color;\n\treturn saturate( color );", `\tcolor = ACESOutputMat * color;\n\treturn saturate( color${byWhite(spec)} );`);
-  skyFillChunks(spec.skyFill);
+  skyFillChunks(spec.skyFill || spec.shade);
+  godotShadeChunks(spec, sun);
   // 直線の霞と指数の霞は色を共有し、フレームごとの濃さ (kizu の set_fog_density) で scene.fog を差し替える。
   const linearFog = new THREE.Fog(spec.fog.color, spec.fog.near, spec.fog.far);
   const expFog = new THREE.FogExp2(spec.fog.color, spec.fog.density);
@@ -1177,10 +1309,9 @@ export function createLook(canvasHost, materials = {}, values) {
   const sky = makeSky(sun, spec.sky, { color: scene.fog.color, amount: spec.fog.sky });
   scene.add(sky);
   const skyProbe = new THREE.LightProbe();
-  if (spec.skyFill) {
-    setSkyFill(skyProbe, spec.skyFill, spec.sky.zenith, spec.sky.horizon, spec.sky.ground, spec.skyLight);
-    scene.add(skyProbe);
-  }
+  if (spec.skyFill) setSkyFill(skyProbe, spec.skyFill, spec.sky.zenith, spec.sky.horizon, spec.sky.ground, spec.skyLight);
+  if (spec.shade) setGodotSky(skyProbe, spec.sky.zenith, spec.sky.horizon, spec.exposure);
+  if (spec.skyFill || spec.shade) scene.add(skyProbe);
   const pmrem = new THREE.PMREMGenerator(renderer);
   const skyScene = new THREE.Scene();
   const envSky = makeSky(sun, dimmedSky(spec.sky, spec.skyLight));
@@ -1370,13 +1501,14 @@ export function createLook(canvasHost, materials = {}, values) {
       copy.specular.f90.value = fresnel / 1000;
     }
     tint.setHex(color$);
+    const lit = shade ? godotTint(new THREE.Color(), color$) : tint;
     for (const entry of copy.materials) {
       if (glow > 0 && entry.emissive) {
         entry.material.color.copy(entry.color);
         entry.material.emissive.copy(tint);
         entry.material.emissiveIntensity = glow / 1000;
       } else {
-        entry.material.color.copy(entry.color).multiply(tint);
+        entry.material.color.copy(entry.color).multiply(lit);
         if (entry.emissive) {
           entry.material.emissive.copy(entry.emissive);
           entry.material.emissiveIntensity = entry.intensity;
@@ -1459,7 +1591,7 @@ export function createLook(canvasHost, materials = {}, values) {
           const mesh = meshes[b.material];
           matrix.compose(position, rotation, scale);
           mesh.setMatrixAt(mesh.count, matrix);
-          mesh.setColorAt(mesh.count, color.setHex(b.color));
+          mesh.setColorAt(mesh.count, shade ? godotTint(color, b.color) : color.setHex(b.color));
           mesh.count += 1;
           continue;
         }
@@ -1474,7 +1606,8 @@ export function createLook(canvasHost, materials = {}, values) {
         mesh.position.copy(position);
         mesh.quaternion.copy(rotation);
         mesh.scale.copy(scale);
-        mesh.material.color.setHex(b.color);
+        if (shade) godotTint(mesh.material.color, b.color);
+        else mesh.material.color.setHex(b.color);
         const base = list[mesh.userData.kind];
         const clear = b.alpha < OPAQUE || base.transparent;
         if (mesh.material.transparent !== clear) {
@@ -1523,6 +1656,7 @@ export function createLook(canvasHost, materials = {}, values) {
       for (let i = s; i < spots.length; i += 1) spots[i].intensity = 0;
     },
     // メッシュを読む: dir の <名前>.glb を番号の順に。透過の材質は描き直しが重いので、薄い半透明に置き換える。
+    // 材質の extras の shadow が false の部分は影を落とさない (tools/mesh.py の旗 8 と同じ)。
     async loadMeshes(dir, names) {
       const loader = new GLTFLoader();
       await Promise.all(names.map(async (name, id) => {
@@ -1530,7 +1664,7 @@ export function createLook(canvasHost, materials = {}, values) {
         const object = (await loader.loadAsync(new URL(`${name}.glb`, dir).href)).scene;
         object.traverse((node) => {
           if (!node.isMesh) return;
-          node.castShadow = true;
+          node.castShadow = node.material.userData.shadow !== false;
           node.receiveShadow = true;
           node.frustumCulled = false;
           if (node.material.transmission > 0) {
@@ -1642,6 +1776,7 @@ export function createLook(canvasHost, materials = {}, values) {
       light.color.setHex(env ? env.sunColor : spec.sun.color);
       light.intensity = env ? env.sunPower * M : spec.sun.intensity;
       renderer.toneMappingExposure = env ? env.exposure * M : spec.exposure;
+      if (spec.shade) skyProbe.sh.coefficients[7].x = renderer.toneMappingExposure;
     },
     // そのフレームの空と霞 (kizu の set_sky の引数。色は 1000 倍、距離は mm)。null なら Look のまま。
     // 映り込みの環境マップは色を丸めた鍵が変わった時だけ作り直す (値だけで決まるので、同じ入力からは同じ絵)。
@@ -1654,6 +1789,7 @@ export function createLook(canvasHost, materials = {}, values) {
       linearFog.near = next ? next.fogNear * M : spec.fog.near;
       linearFog.far = next ? next.fogFar * M : spec.fog.far;
       if (spec.skyFill) setSkyFill(skyProbe, spec.skyFill, zenith, horizon, spec.sky.ground, spec.skyLight);
+      if (spec.shade) setGodotSky(skyProbe, zenith, horizon, renderer.toneMappingExposure);
       const round = (c) => c.map((v) => Math.round(v / SKY_STEP));
       const key = next ? [...round(zenith), ...round(horizon)].join(",") : "";
       if (key === skyKey) return;
