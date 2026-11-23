@@ -105,26 +105,198 @@ export function appendRawBytes(item, value, extra) {
 // 文言の番号 text を埋める。{name} は別の文言 (name)、{0}..{4} は埋める値 (args があればそれ、無ければ {0}..{2} が a b c)。
 // byId は番号 → 文言、lang は言語の番号 (数の区切りに使う)。
 export function fillText(byId, item, lang = 1) {
-  if (item.rawText !== undefined) return item.rawText;
-  if (item.rawBytes !== undefined) return (item.rawText = rawDecoder.decode(new Uint8Array(item.rawBytes)));
+  return fillParts(byId, item, lang)
+    .map((p) => p.text)
+    .join("");
+}
+
+// 埋めた文を、本文の切れ (fill: false) と埋めた値 (fill: true) の列で返す。
+function fillParts(byId, item, lang = 1) {
+  if (item.rawText !== undefined) return [{ text: item.rawText, fill: false }];
+  if (item.rawBytes !== undefined) return [{ text: (item.rawText = rawDecoder.decode(new Uint8Array(item.rawBytes))), fill: false }];
   const template = byId[item.text] ?? "";
-  return template.replace(/\{(name|[0-4])(?::([^}]*))?\}/g, (whole, key, spec) => {
-    if (key === "name") return byId[item.name] ?? "";
-    const which = Number(key);
-    const parsed = parseSpec(spec);
-    if (item.args) {
-      const arg = item.args[which];
-      if (!arg) return whole;
-      if (arg.kind === 2) return byId[arg.value] ?? "";
-      if (arg.kind === 3) {
-        const digits = arg.chunks.map((c, k) => (k === 0 ? String(c) : String(c).padStart(6, "0"))).join("").replace(/^0+(?=\d)/, "");
-        return formatDigits(digits || "0", arg.extra === 1, 0, parsed, lang);
-      }
-      return formatNumber(arg.value, arg.extra, parsed, lang);
+  const parts = [];
+  let last = 0;
+  for (const m of template.matchAll(/\{(name|[0-4])(?::([^}]*))?\}/g)) {
+    const [whole, key, spec] = m;
+    let filled = null;
+    if (key === "name") filled = byId[item.name] ?? "";
+    else {
+      const which = Number(key);
+      const parsed = parseSpec(spec);
+      if (item.args) {
+        const arg = item.args[which];
+        if (!arg) filled = null;
+        else if (arg.kind === 2) filled = byId[arg.value] ?? "";
+        else if (arg.kind === 3) {
+          const digits = arg.chunks.map((c, k) => (k === 0 ? String(c) : String(c).padStart(6, "0"))).join("").replace(/^0+(?=\d)/, "");
+          filled = formatDigits(digits || "0", arg.extra === 1, 0, parsed, lang);
+        } else filled = formatNumber(arg.value, arg.extra, parsed, lang);
+      } else if (which <= 2) filled = formatNumber([item.a, item.b, item.c][which], 0, parsed, lang);
     }
-    if (which > 2) return whole;
-    return formatNumber([item.a, item.b, item.c][which], 0, parsed, lang);
-  });
+    if (filled === null) continue;
+    parts.push({ text: template.slice(last, m.index), fill: false }, { text: filled, fill: true });
+    last = m.index + whole.length;
+  }
+  parts.push({ text: template.slice(last), fill: false });
+  return parts;
+}
+
+// set_break_middle: 埋めた文を、真ん中にいちばん近い区切り (空白・「、」・「，」) で 2 行にする (engine/kizu/engine/wrap.kizu の middle_break と同じ規則を UTF-8 のバイトで)。
+const utf8 = new TextEncoder();
+const codeAt = (t, at) => {
+  const c = t[at];
+  if (c < 128) return c;
+  if (c >= 240 && at + 3 < t.length) return (c % 8) * 262144 + (t[at + 1] % 64) * 4096 + (t[at + 2] % 64) * 64 + (t[at + 3] % 64);
+  if (c >= 224 && at + 2 < t.length) return (c % 16) * 4096 + (t[at + 1] % 64) * 64 + (t[at + 2] % 64);
+  if (c >= 192 && at + 1 < t.length) return (c % 32) * 64 + (t[at + 1] % 64);
+  return c;
+};
+const codeLength = (t, at) => (t[at] >= 240 ? 4 : t[at] >= 224 ? 3 : t[at] >= 192 ? 2 : 1);
+const wideCode = (c) =>
+  (c >= 4352 && c <= 4607) || (c >= 11904 && c <= 42191) || (c >= 44032 && c <= 55215) || (c >= 63744 && c <= 64255) || (c >= 65040 && c <= 65135) || (c >= 65280 && c <= 65519) || c >= 131072;
+const codeUnits = (c) => (wideCode(c) ? 2 : 1);
+const breakComma = (c) => c === 12289 || c === 65292;
+function iconAt(t, at) {
+  if (at + 7 > t.length || t[at] !== 123 || t[at + 1] !== 105 || t[at + 2] !== 99 || t[at + 3] !== 111 || t[at + 4] !== 110 || t[at + 5] !== 58) return -1;
+  for (let k = at + 6; k < t.length && k < at + 70; k += 1) if (t[k] === 125) return k > at + 6 ? k : -1;
+  return -1;
+}
+function holeAt(t, at) {
+  if (t[at] !== 123) return -1;
+  let close = -1;
+  for (let j = at + 1; j < t.length && j < at + 24 && close < 0; j += 1) if (t[j] === 125) close = j;
+  if (close <= at + 1) return -1;
+  const inside = t.subarray(at + 1, close);
+  const first = inside[0];
+  if (String.fromCharCode(...inside) === "name" || (first >= 48 && first <= 52 && (inside.length === 1 || inside[1] === 58))) return close;
+  return -1;
+}
+function bytesUnits(t) {
+  let units = 0;
+  for (let at = 0; at < t.length; ) {
+    const close = iconAt(t, at);
+    if (close >= 0) {
+      units += 2;
+      at = close + 1;
+    } else {
+      units += codeUnits(codeAt(t, at));
+      at += codeLength(t, at);
+    }
+  }
+  return units;
+}
+
+// 字数 (絵は 2、幅の広い字は 2、ほかは 1) と改行の有無を 1 つの数 (字数 + 改行なら 16384) にする。
+export function textUnitsInfo(text) {
+  const t = utf8.encode(text);
+  return Math.min(bytesUnits(t), 16383) + (t.includes(10) ? 16384 : 0);
+}
+
+// 分ける所 { left, right } (バイトの位置。left から right までを消して改行を入れる) か null。spans は埋めた値の [始め, 終わり) で、その中では分けない。
+export function middleBreak(t, spans = []) {
+  if (t.includes(10)) return null;
+  const inSpan = (at) => spans.some(([a, b]) => at >= a && at < b);
+  const total = bytesUnits(t);
+  let best = null;
+  let gap = -1;
+  let units = 0;
+  for (let at = 0; at < t.length; ) {
+    const close = iconAt(t, at);
+    const c = codeAt(t, at);
+    if (close >= 0) {
+      units += 2;
+      at = close + 1;
+    } else if (c === 32 && !inSpan(at)) {
+      let end = at;
+      while (end < t.length && t[end] === 32 && !inSpan(end)) end += 1;
+      const right = total - units - (end - at);
+      const d = Math.abs(units - right);
+      if (units > 0 && right > 0 && (gap < 0 || d < gap)) {
+        best = { left: at, right: end };
+        gap = d;
+      }
+      units += end - at;
+      at = end;
+    } else {
+      const step = codeLength(t, at);
+      if (breakComma(c) && !inSpan(at)) {
+        const left = units + 2;
+        const right = total - left;
+        const d = Math.abs(left - right);
+        if (units > 0 && right > 0 && (gap < 0 || d < gap)) {
+          best = { left: at + step, right: at + step };
+          gap = d;
+        }
+      }
+      units += codeUnits(c);
+      at += step;
+    }
+  }
+  return best;
+}
+
+// 埋めて、set_break_middle の部品なら真ん中の区切りで改行を入れた文。
+export function brokenText(byId, item, lang = 1) {
+  const parts = fillParts(byId, item, lang);
+  const text = parts.map((p) => p.text).join("");
+  if (!(item.dash === 2 || item.dash === 3)) return text;
+  const spans = [];
+  let at = 0;
+  for (const p of parts) {
+    const n = utf8.encode(p.text).length;
+    if (p.fill && n > 0 && spans.length < 16) spans.push([at, at + n]);
+    at += n;
+  }
+  const t = utf8.encode(text);
+  const found = middleBreak(t, spans);
+  if (!found || (found.left === found.right && t.length >= 2048)) return text;
+  return rawDecoder.decode(t.subarray(0, found.left)) + "\n" + rawDecoder.decode(t.subarray(found.right));
+}
+
+// 文言の本文の区切り (測る時に使う)。{ left, before, after, skip, holes } の列 (32 まで)。埋める印が無ければ、分ける 1 つだけ (無ければ空)。
+export function templateBreaks(template) {
+  const t = utf8.encode(template);
+  if (t.includes(10)) return [];
+  const out = [];
+  let holes = 0;
+  let units = 0;
+  for (let at = 0; at < t.length; ) {
+    const hole = holeAt(t, at);
+    const close = iconAt(t, at);
+    const c = codeAt(t, at);
+    if (hole >= 0) {
+      holes += 1;
+      at = hole + 1;
+    } else if (close >= 0) {
+      units += 2;
+      at = close + 1;
+    } else if (c === 32) {
+      let end = at;
+      while (end < t.length && t[end] === 32) end += 1;
+      if (out.length < 32) out.push({ left: at, before: units, skip: end - at, holes });
+      units += end - at;
+      at = end;
+    } else {
+      const step = codeLength(t, at);
+      units += codeUnits(c);
+      if (breakComma(c) && out.length < 32) out.push({ left: at + step, before: units, skip: 0, holes });
+      at += step;
+    }
+  }
+  for (const b of out) b.after = units - b.before - b.skip;
+  if (holes > 0) return out;
+  let best = null;
+  let gap = -1;
+  for (const b of out) {
+    const content = b.skip === 0 ? b.before - 2 : b.before;
+    const d = Math.abs(b.before - b.after);
+    if (content > 0 && b.after > 0 && (gap < 0 || d < gap)) {
+      best = b;
+      gap = d;
+    }
+  }
+  return best ? [{ ...best, holes: 0 }] : [];
 }
 
 // items を g (width x height の canvas) に出した順に描く。style.font は書体 ({ family, weight })、style.fonts は set_font の番号ごとの書体 (無い番号は style.font)。
@@ -340,7 +512,7 @@ function text(g, it, s, byId, font, grid, cell = 0, lang = 1, images = [], names
   const scaleX = it.line2 > 0 ? Math.floor((it.line2 - 1) / 32768) : 1000;
   const scaleY = it.line2 > 0 ? (it.line2 - 1) % 32768 : 1000;
   if (scaleX <= 0 || scaleY <= 0) return;
-  let lines = fillText(byId, it, lang).split("\n");
+  let lines = brokenText(byId, it, lang).split("\n");
   let size = cellSize(it.h * s, cell, false);
   g.font = `${font.weight} ${size}px ${font.family}`;
   // 行の幅 (絵は字の大きさの高さで、絵の縦横比の幅)。
@@ -350,7 +522,7 @@ function text(g, it, s, byId, font, grid, cell = 0, lang = 1, images = [], names
       const picture = iconOf(p.icon, images, names);
       return sum + (picture ? (size * p.scale * picture.naturalWidth) / picture.naturalHeight : 0);
     }, 0);
-  const wrap = it.dash === 1 && it.w > 0;
+  const wrap = (it.dash === 1 || it.dash === 3) && it.w > 0;
   // 折り返す字 (set_wrap) は幅で行を分け、ほかは入る幅を超えるなら小さくする。
   if (wrap) {
     lines = lines.flatMap((l) => wrapLine(l, it.w * s, measure)).slice(0, 32);
