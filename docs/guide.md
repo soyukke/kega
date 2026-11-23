@@ -105,6 +105,8 @@ Web・Mac・Windows の Overlay では、`set_clip(&var overlay, i, x, y, w, h)`
 
 最大フレームレート (ノート PC の電池や発熱を抑えたい人が下げる) を選ばせるには `engine::max_fps(&var app.frame.notes, fps)` を出す。fps は 1 秒に描く数の上限で、0 が制限なし (30・60・120・144・240 など。0 以下は 0、ほかは 10..1000 に寄せる)。host は替えるまで最後の値を守るので、選んだ時と保存から読んだ時に 1 回出せばよい。垂直同期はそのままで、画面の更新頻度より速くはならない。tick は時間で進むので、上限を下げてもゲームの速さは変わらない。host が守れる時は `event_feature` に `feature_max_fps()` (8192) が入るので、それを見て設定の項目を出す。Mac・Windows (次のコマまで眠る)・Web (requestAnimationFrame を間引く。`?record`・`?at`・`?verify` では間引かない) で効き、Roblox と headless は何もしない (hello の設定の「FPS 上限」が見本)。
 
+光るきらめき・粒・光の筋のように、下の色に足して明るく見せる部品は、返った項目番号に `engine::set_blend(o, i, engine::blend_add())` を付ける (既定は `engine::blend_normal()`)。部品の「色 × alpha」が、その下に見える色 (先に描いた 2D と 3D の画面) に足される (黒は何も変えない)。後に描いた普通の部品はその光も覆う。rect・line・text・image・ring・polygon などどれにも効き、Web・Mac・Windows と headless の shot で同じ絵になる。Roblox は普通に描く。
+
 Web・Mac・Windows の画像の破片は、輪郭に沿って並べた 3〜8 個の `image_vertex(x, y, u, v)` を `image_polygon(&var overlay, key, cx, cy, image_id, color, alpha, vertices.as_slice())` で描く。座標は中心からの舞台単位、UV は画像の左上 (0, 0) から右下 (1, 1)。単純な凹多角形も使える。返る項目番号に `set_turn` と `set_clip` が効く。Roblox は描かない。
 
 画像を使わない単色塗りつぶしと枠線の任意 2D 多角形（凸・凹多角形対応）は、輪郭に沿って並べた 3〜`max_polygon_points()` (64) 個の `polygon_point(x, y)` を `polygon(&var overlay, key, cx, cy, color, alpha, points)` で描く (動的な頂点列を詰める固定長配列は `new_polygon_points()` で用意し `let view = pts.as_slice();` の `view[0..n]` を渡せる)。座標 `(x, y)` は基準点 `(cx, cy)` からの舞台単位。返る項目番号に `set_turn`・`set_clip`・`set_stroke`・`set_stroke_alpha`・`set_dash` が効く。`alpha` が塗りの不透明度、`set_stroke_alpha` が枠線の不透明度 (既定は `alpha` と同じ) で、`alpha` を 0.0 にして `set_stroke` と `set_stroke_alpha` を指定すると塗りなしの枠線のみ、半透明の `alpha` と不透明の `set_stroke_alpha` で半透明塗り＋くっきりした枠線を描ける。Web・Mac・Windows で同じ見た目になり、Roblox は GUI の制約上無視する。

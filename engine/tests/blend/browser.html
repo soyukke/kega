@@ -1,0 +1,57 @@
+<!doctype html><meta charset="utf-8"><title>Blend test</title>
+<style>body { margin: 0; } #stage { position: relative; width: 640px; height: 360px; } #stage canvas { position: absolute; inset: 0; }</style>
+<div id="stage"></div><pre id="result">waiting</pre>
+<script type="module">
+import { drawOverlay } from "./overlay.js";
+import { instantiateKizu } from "./dist/app.mjs";
+import { checkBlend } from "./check.mjs";
+const W = 640, H = 360;
+try {
+  const bytes = await (await fetch("./dist/app.wasm")).arrayBuffer();
+  let items = [];
+  const impl = {
+    draw_overlay(_, kind, key, x, y, w, h, rot, color, alpha, alpha2, line, line2, stroke, dash, align, text, name, a, b, c, button, shadow, shadowX, shadowY, flip, clipX, clipY, clipW, clipH) {
+      items.push({kind,key,x,y,w,h,rot,color:color>>>0,alpha,alpha2,line,line2,stroke:stroke>>>0,dash,align,text,name,a,b,c,button,shadow:shadow>>>0,shadowX,shadowY,flip,clipX,clipY,clipW,clipH});
+    },
+    draw_blend(_, blend) { items.at(-1).blend = blend; },
+  };
+  const host = Object.fromEntries(WebAssembly.Module.imports(new WebAssembly.Module(bytes)).filter(i => i.module === "host").map(i => [i.name, impl[i.name] ?? (() => {})]));
+  const program = await instantiateKizu(bytes, {host, write: () => true});
+  program.start();
+  const sky = document.createElement("canvas");
+  sky.width = W; sky.height = H;
+  const s = sky.getContext("2d");
+  const fill = s.createLinearGradient(0, 0, 0, H);
+  fill.addColorStop(0, "#5a8ccc"); fill.addColorStop(1, "#c8d8e8");
+  s.fillStyle = fill; s.fillRect(0, 0, W, H);
+  const render = (lit) => {
+    items = [];
+    if (!program.exports.draw(lit)) throw Error("draw");
+    const layer = Object.assign(document.createElement("canvas"), {width: W, height: H});
+    const light = Object.assign(document.createElement("canvas"), {width: W, height: H});
+    const shown = drawOverlay(layer.getContext("2d"), W, H, items, ["H"], {light: light.getContext("2d")});
+    if (shown !== Boolean(lit)) throw Error("light drawn " + shown);
+    const out = Object.assign(document.createElement("canvas"), {width: W, height: H});
+    const g = out.getContext("2d", {willReadFrequently: true});
+    g.drawImage(sky, 0, 0); g.drawImage(layer, 0, 0);
+    if (shown) { g.globalCompositeOperation = "lighter"; g.drawImage(light, 0, 0); }
+    const {data} = g.getImageData(0, 0, W, H);
+    return {pixel: (x, y) => [...data.subarray(4 * (W * y + x), 4 * (W * y + x) + 3)], layer, light};
+  };
+  const base = render(0), lit = render(1);
+  const lines = [checkBlend(base.pixel, lit.pixel, "web compose")];
+  window.showDom = (which) => {
+    const stage = document.querySelector("#stage");
+    stage.replaceChildren(sky, which.layer, which.light);
+    which.light.style.mixBlendMode = "plus-lighter";
+  };
+  window.domCheck = async (pixelsOf) => {
+    showDom(base);
+    const a = await pixelsOf();
+    showDom(lit);
+    const b = await pixelsOf();
+    return checkBlend((x, y) => a[y * W + x], (x, y) => b[y * W + x], "web page (plus-lighter)");
+  };
+  result.textContent = lines.join("\n");
+} catch (error) { result.textContent = "error " + String(error.stack || error); }
+</script>
