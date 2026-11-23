@@ -29,7 +29,7 @@ fn shadow_size() -> i64 {
 }
 
 fn capacity() -> i64 {
-    return 5120;
+    return 6144;
 }
 
 fn vertex_floats() -> i64 {
@@ -471,6 +471,7 @@ fn shader_source() -> []u8 {
         \\  }
         \\  Lit lit = finish(color, in.world, in.color.a, in.pos.xy, u, dim);
         \\  lit.color.a = in.color.a < 0.999 ? 0.0 : 1.0;
+        \\  if (material == 5) { lit.hdr.a = 0.0; }
         \\  return lit;
         \\}
         \\
@@ -2243,17 +2244,17 @@ fn unit(n: i64) -> f64 {
     return cast<f64>(a) / 4294967296.0;
 }
 
-fn burst_shape(kind: i64) -> [3]f64 {
+fn burst_shape(kind: i64) -> [2]f64 {
     if kind == 1 {
-        return [3]f64{ 0.35, 0.8, 0.6 };
+        return [2]f64{ 0.35, 0.6 };
     }
     if kind == 2 {
-        return [3]f64{ 0.3, -3.0, 0.0 };
+        return [2]f64{ 0.3, 0.0 };
     }
     if kind == 3 {
-        return [3]f64{ 0.8, 0.2, 1.5 };
+        return [2]f64{ 0.8, 1.5 };
     }
-    return [3]f64{ 1.0, -4.0, 0.0 };
+    return [2]f64{ 1.0, 0.0 };
 }
 
 pub fn particle(scene: &Scene, b: i64, i: i64) -> [28]f32 {
@@ -2262,8 +2263,8 @@ pub fn particle(scene: &Scene, b: i64, i: i64) -> [28]f32 {
     let t = cast<f64>(scene.bage[b]) / 1000.0;
     let fade = math::max<f64>(0.0, 1.0 - cast<f64>(scene.bage[b]) / math::max<f64>(cast<f64>(scene.blife[b]), 1.0));
     var size = cast<f64>(scene.bsize[b]) / 1000.0 * fade;
-    if shape[2] > 0.0 {
-        size = cast<f64>(scene.bsize[b]) / 1000.0 * (1.0 + shape[2] * (1.0 - fade));
+    if shape[1] > 0.0 {
+        size = cast<f64>(scene.bsize[b]) / 1000.0 * (1.0 + shape[1] * (1.0 - fade));
     }
     size = math::max<f64>(size, 0.0001);
     let color = cast<i64>(scene.bcolor[b]);
@@ -2275,21 +2276,33 @@ pub fn particle(scene: &Scene, b: i64, i: i64) -> [28]f32 {
     if length == 0.0 {
         length = 1.0;
     }
-    let reach = cast<f64>(scene.bspeed[b]) / 1000.0 * (0.5 + 0.5 * unit(h + 4)) * t;
+    let pace = cast<f64>(scene.bspeed[b]) / 1000.0 * (0.5 + 0.5 * unit(h + 4));
+    let reach = pace * t;
+    let gravity = cast<f64>(scene.bgravity[b]) / 1000.0;
+    var at = [3]f64{ cast<f64>(scene.bx[b]) / 1000.0 + dx / length * reach, cast<f64>(scene.by[b]) / 1000.0 + dy / length * reach + gravity * t * t / 2.0, cast<f64>(scene.bz[b]) / 1000.0 + dz / length * reach };
+    if scene.bdrag[b] != 0 or burst_floored(scene, b) {
+        let start = [3]f64{ cast<f64>(scene.bx[b]) / 1000.0, cast<f64>(scene.by[b]) / 1000.0, cast<f64>(scene.bz[b]) / 1000.0 };
+        let v0 = [3]f64{ dx / length * pace, dy / length * pace, dz / length * pace };
+        let path = puff_path(&start, &v0, cast<f64>(scene.bdrag[b]) / 1000.0, gravity, t, burst_floored(scene, b), cast<f64>(scene.bfloor[b]) / 1000.0, cast<f64>(scene.bbounce[b]) / 1000.0);
+        at = [3]f64{ path[0], path[1], path[2] };
+    }
     out[0] = cast<f32>(1.0);
     out[5] = cast<f32>(1.0);
     out[10] = cast<f32>(1.0);
     out[12] = cast<f32>(size);
     out[13] = cast<f32>(size);
     out[14] = cast<f32>(size);
-    out[16] = cast<f32>(cast<f64>(scene.bx[b]) / 1000.0 + dx / length * reach);
-    out[17] = cast<f32>(cast<f64>(scene.by[b]) / 1000.0 + dy / length * reach + shape[1] * t * t / 2.0);
-    out[18] = cast<f32>(cast<f64>(scene.bz[b]) / 1000.0 + dz / length * reach);
+    out[16] = cast<f32>(at[0]);
+    out[17] = cast<f32>(at[1]);
+    out[18] = cast<f32>(at[2]);
     out[20] = cast<f32>(cast<f64>((color / 65536) % 256) / 255.0);
     out[21] = cast<f32>(cast<f64>((color / 256) % 256) / 255.0);
     out[22] = cast<f32>(cast<f64>(color % 256) / 255.0);
     out[23] = cast<f32>(0.9);
     out[24] = cast<f32>(4.0);
+    if burst_adding(scene, b) {
+        out[24] = cast<f32>(5.0);
+    }
     out[25] = cast<f32>(4.0);
     return out;
 }
