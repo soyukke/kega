@@ -91,6 +91,13 @@ Roblox は `engine/roblox/src/Widths.luau`。`engine/tests/text_width.py` が同
 - `close_frame`: フレームを作り終えた印 (`sent = true`) を Frame・Sound・Notes に付ける (host が読む)。
 - `frame_delivered`: host への送出が終わった印 (`sent = true`・`delivered = true`) を Frame・Sound・Notes に付ける。同じフレームが再び送出されてもワンショット出力を再送せず、次のフレームの `open_frame`・`clear_frame`・`play`・`cut_music`・`note` で自動的に空になる。
 - `clear_frame`: 描き直す前に `open_frame` で前フレームのワンショットを片付け、描画コマンドを空にする。overlay は `clear_overlay(&var frame.overlay)` で空にする (`frame.overlay.count = 0` と書くと、kizu は代入のたびに Overlay を丸ごとスタックへ複写し、wasm の 8MB のスタックを使い切りかけていた)。
+- `reset_frame`: 置いてある Frame を `new_frame()` と同じ値にその場で戻す。Overlay と Notes は `reset_overlay`・`reset_notes` が要素ごとに 0 を書き (配列のリテラルを作らないので stack を使わない)、Scene (約 100KB) と Sound は値で入れ直す。Overlay・Notes に field を足したら、`new_*` と `reset_*` の両方に書く (`engine/tests/wasm_stack` が同じ値かを比べる)。
+
+### wasm の stack (大きな App を作る)
+
+kizu の wasm (v0.6.0〜v0.8.0) は、値を返す関数の中で配列・struct のリテラルと呼んだ関数の返り値をそれぞれ別の一時領域に取り、`--opt` では呼ばれた関数の frame も足す。`new_overlay` は Overlay の 2 倍、`new_frame` は Frame の 2 倍を取り、App を値で作ると `app_new` → `new_app` → `new_frame` → `new_overlay` が重なって 8MB の shadow stack を超える (`unreachable` で止まる)。native でも同じ形で一時領域を取るので、大きな App を値で作ると 8MB の stack (Finder から開いた .app など) を超えることがある (desktop の binding は今も `new_app` で値を作る)。kizu の側は kizu-lang/kizu#2131 (返す値をその場に組み立てる)。直った版に上げても、`init_app` の形はそのまま使える。
+そこで App は値で作らずに、host の binding が `heap_zeroed(mem::size_of<game::App>())` (`emit.kizu`。0 で埋めた領域を取って返す) の上で `game::init_app(&var app, ...)` にその場で埋めさせる。`init_app` は全部の field を書き、大きな部品は `reset_frame` などで埋める (ゲームの大きな配列も `app.big = [N]T{}` ではなく要素ごとに 0 を書く)。`new_app` は 0 の値で App を作って `init_app` を呼ぶだけにし、値はいつも `init_app` の 1 か所に書く (Luau と headless は `new_app` を使う)。App は copy data だけを持つので、0 の byte を App として読んでよい。
+`verify` の予算 `wasm_stack_kb` (`tools/wasm_stack.py`) は、`--opt` の wat から関数ごとの frame と export からの最も深い経路を出し、上限 (既定は kizu の上限の 3/4) を超えたら経路を出して落とす。`python3 tools/wasm_stack.py <app.wat>` で export ごとの深さと frame の大きい関数を見る。
 
 ## engine/kizu/engine/input.kizu
 
