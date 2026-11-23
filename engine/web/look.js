@@ -1580,6 +1580,25 @@ export function createLook(canvasHost, materials = {}, values) {
     return mesh;
   };
 
+  // メッシュを 1 つ読む (読み終わるまで、その番号のメッシュは描かない)。
+  async function loadMesh(dir, id, name) {
+    const object = (await new GLTFLoader().loadAsync(new URL(`${name}.glb`, dir).href)).scene;
+    object.traverse((node) => {
+      if (!node.isMesh) return;
+      node.castShadow = node.material.userData.shadow !== false;
+      node.receiveShadow = true;
+      node.frustumCulled = false;
+      if (node.material.transmission > 0) {
+        node.material.opacity = 1 - 0.88 * node.material.transmission;
+        node.material.transmission = 0;
+        node.material.transparent = true;
+        node.material.depthWrite = false;
+        node.castShadow = false;
+      }
+    });
+    templates[id] = object;
+  }
+
   // 種類ごとの [広がり, 重力 (上が正), 大きくなる量]。0 火花、1 炎、2 しぶき、3 煙。重力は set_burst_motion で替わる。
   const BURSTS = [[1.0, -4.0, 0], [0.35, 0.8, 0.6], [0.3, -3.0, 0], [0.8, 0.2, 1.5]];
 
@@ -1669,26 +1688,9 @@ export function createLook(canvasHost, materials = {}, values) {
     // メッシュを読む: dir の <名前>.glb を番号の順に。透過の材質は描き直しが重いので、薄い半透明に置き換える。
     // 材質の extras の shadow が false の部分は影を落とさない (tools/mesh.py の旗 8 と同じ)。
     async loadMeshes(dir, names) {
-      const loader = new GLTFLoader();
-      await Promise.all(names.map(async (name, id) => {
-        if (!name) return;
-        const object = (await loader.loadAsync(new URL(`${name}.glb`, dir).href)).scene;
-        object.traverse((node) => {
-          if (!node.isMesh) return;
-          node.castShadow = node.material.userData.shadow !== false;
-          node.receiveShadow = true;
-          node.frustumCulled = false;
-          if (node.material.transmission > 0) {
-            node.material.opacity = 1 - 0.88 * node.material.transmission;
-            node.material.transmission = 0;
-            node.material.transparent = true;
-            node.material.depthWrite = false;
-            node.castShadow = false;
-          }
-        });
-        templates[id] = object;
-      }));
+      await Promise.all(names.map((name, id) => (name ? loadMesh(dir, id, name) : null)));
     },
+    loadMesh,
     // メッシュ (kizu の draw_mesh の引数)。basis は行優先の 3x3 (1/100000)、scale は 1/1000。
     setMeshes(list$) {
       const used = [];

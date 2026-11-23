@@ -8,4 +8,6 @@ start({
   dist: new URL("./dist/", import.meta.url),
   audio: new URL("./audio/", import.meta.url),
   name: "tilt",
+  // 転がる音は遊び始めてから鳴るので、最初の画面の前には読まない (最初のコマの後に裏で読む)。
+  first: { sounds: [] },
 });
