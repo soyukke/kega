@@ -216,6 +216,7 @@ sRGB のまま混ぜるため。
 - R = Ry(yaw) Rx(pitch) Rz(roll) (three.js の Euler "YXZ")。
 - `draw_scene`: 描く先 (target: MTLTexture、width x height ピクセル) の、舞台の場所 (ピクセル、左上から) に scene を描き、layer (舞台の大きさの 重ねる 2D の MTLTexture。無ければ 0) を重ねる。外は黒。then (CAMetalDrawable。無ければ 0) があれば見せる。 描き終わるまで待つ (インスタンスと重ねる 2D の buffer を次のフレームで書き換えるため)。
 - `draw_scene_with`: draw_scene と同じだが、whole なら layer は描く先の全体の大きさ (開発ウィンドウ: 舞台の外のツールパネルも layer に描いてある)。
+- `draw_scene_full`・4 段リングバッファ (`instances[4]`・`puff_buffer[4]`・`ov_shapes[4]`・`ov_quads[4]`): インスタンスは `[buffer contents]` へ直接詰めてスタックゼロ埋めを避け、3D 形状・メッシュが無いフレームは影と AO パスを省く。Metal の 2D overlay パス (`ov_shape*`・`ov_quad*`) と readback (`MTLBlitCommandEncoder` による BGRA 複写、または `bgra_to_i420` コンピュートシェーダによる BT.709 YUV420p 変換) を同じコマンドバッファに載せ、連続書き出し時は `waitUntilCompleted` せずに retained なコマンドバッファを返す。
 - 形を種類ごとにまとめてインスタンスにする。
 - MTLLoadActionClear 2、MTLStoreActionStore 1、DontCare 0
 - drawPrimitives:vertexStart:vertexCount: (MTLPrimitiveTypeTriangle 3)
@@ -238,7 +239,7 @@ sRGB のまま混ぜるため。
 - `mac_draw_studio`: 開発ウィンドウの mac_draw: 舞台をツールパネルの間に描き、パネル (viewer の overlay。studio_paint で積んだ物) をウィンドウの全体に描き、`frame_delivered` にする。
 - `mac_studio_width`: ツールパネルの単位で見たウィンドウの幅 (ウィンドウの高さを 1000)。studio_paint に渡す。
 - `mac_shot`: ウィンドウを出さずに frame を width x height で、ゲームのアセット (Assets) と Look で描き、ピクセル (BGRA、上の行から) を path に書く (確かめ用)。path が .png なら PNG で。アセットが読めなければ描かずに false。
-- `mac_shots_open`・`mac_shots_frame`・`mac_shots_close`: 続けて何コマも撮る (動画のコマ)。open が GPU を開き、モデル・フォント・画像を 1 回だけ読み、描く先とピクセルのバッファを作る。frame は 1 コマを描いて path に書く: .png は PNG、.bgra は close まで 1 本のファイルに足していく (BGRA の生のピクセル。`ffmpeg -f rawvideo -pix_fmt bgra -s <幅>x<高さ> -r <fps> -i <file>` で動画にする。PNG の圧縮を省けて速い)、ほかは 1 コマの生のピクセル。アセットが読めない・GPU が無ければ ready が false で、frame は false。`mac_shot` も同じ道を 1 コマで通るので、画像は同じ。
+- `mac_shots_open`・`mac_shots_frame`・`mac_shots_close`: 続けて何コマも撮る (動画のコマ)。open が GPU を開き、モデル・フォント・画像を 1 回だけ読み、GPU 専用の描く先 (`MTLStorageModePrivate`) と 4 本の線形 readback バッファを作る。frame は 1 コマを描いて path に書く: .png は PNG、.bgra (BGRA 生ピクセル) と .i420 (GPU コンピュート変換済み BT.709 YUV420p 生ピクセル、`ffmpeg -f rawvideo -pix_fmt yuv420p -s <幅>x<高さ> -r <fps> -i <file>`) は `ShotQueue` と専用スレッド (`mac_shot_writer`) 経由で GPU 描画と非同期に書き出す。アセットが読めない・GPU が無ければ ready が false で、frame は false。`mac_shot` も同じ道を 1 コマで通るので、画像は同じ。
 - `mac_shot_studio`: 開発ウィンドウ (舞台とツールパネル) を width x height で撮る。viewer のパネルは studio_paint で width / height * 1000 の幅に積んでおく。
 - texture2DDescriptorWithPixelFormat:width:height:mipmapped: (BGRA8Unorm)
 - MTLTextureUsageRenderTarget 4、MTLStorageModeShared 0
@@ -302,6 +303,10 @@ arm64 (AAPCS64) では、double 2〜4 個の構造体 (NSPoint・NSSize・NSRect
 - 行に分ける (最大 8 行)。
 - 入る幅を超えるなら小さくする。
 - canvas の textBaseline "middle" と同じく、行の真ん中を y に合わせる。
+
+## engine/kizu/engine/mac_overlay_gpu.kizu
+
+- 通常描画 (開発ウィンドウ以外) の 2D overlay を Metal で直接描く。画像・写真・仮画像は初回だけ `MTLTexture` へ転送してキャッシュし、文字は 128 bit ハッシュの 256 枠 LRU キャッシュ (`CanvasGpuCache`) で CoreText の描画結果をテクスチャ再利用する (位置・回転・透明度・クリップ・加算合成は GPU クワッド側で適用)。角丸四角・線・矢印・円弧・ビネットは解析 SDF シェーダ (`ov_shape*`) でバッチ描画し、多角形や破線のみ小さな作業用 `CGBitmapContext` へ落として転送する。`prepare_gpu_canvas` が `mac_painted.kizu` の差分判定を保つため、フレーム間で変わらない overlay は再描画しない。
 
 ## engine/kizu/engine/mac_play.kizu
 
@@ -452,7 +457,7 @@ arm64 (AAPCS64) では、double 2〜4 個の構造体 (NSPoint・NSSize・NSRect
 - `add_view(scene, slot, eye, target, fov, width, height)`: そのフレームに、同じ場を別のカメラ (位置 eye・見る先 target (m)・縦の画角 fov (rad)) で描いた width × height 画素の絵を枠 slot (0..`max_views()` - 1 = 3) に頼む。大きさは 1..`view_max_size()` (1024)。範囲の外は何もしない。同じフレームに同じ枠を 2 度頼むと後の物になる。値は Scene の `views`・`view_*` に 1/1000 で持ち (`clear_scene` で消える)、頼んだフレームだけ指紋に混ぜる (使わないゲームの指紋を変えない)。上向きは主のカメラと同じく y で、ロールは無い。
 - `view_image(slot)`: 描いた絵を overlay の `image`・`image_polygon` で描く時の番号 (`view_image_base()` (2000000) + 枠。範囲の外は -1)。ほかの image と同じく、色を掛ける・`set_part`・反転・回転・切り取り枠が効く。頼んでいない枠と、描けない host (Roblox、3D を描かない Web) は何も描かない。写真 (`photo_image`) と違い、絵はそのフレームのうちに描く (次のフレームに残さない)。
 - 画角の決まり (`view_lens`): host は主と同じ描き方 (影・霞・にじみ・仕上げ) で舞台の大きさに描き、`photo_crop` と同じく真ん中から width:height に切り抜いて縮める。切り抜いた絵の縦の画角が fov になるよう、描く時の画角を `2 atan(tan(fov / 2) × 舞台の高さ / 切り抜く高さ)` にする (横長の枠は上下を切るので広げる)。主のカメラと同じ所と画角から見た絵を舞台の同じ場所に重ねると、主の絵とほぼ同じになる (`engine/tests/view` の same・wide)。絵の細かさは舞台の画素を超えない。
-- 描き方: Mac (`render_view`)・Windows (`win_take_views`) は、重ねる 2D を描く前に、枠ごとにカメラを替えた Scene の写し (`view_scene`) を舞台の大きさの絵に描き (主と同じ途中の絵を使い回すので、大きさが変わらない限り作り直さない)、`photo_fragment` で縮めて CPU に読み戻し、重ねる 2D の絵 (Mac は CGImage、Windows は GDI+ の bitmap) にする。絵が変わったら重ねる 2D の控え (`Painted`) を捨てて描き直す。主の絵はその後に描くので、2 つ目のカメラは主の絵を変えない。描く間は写真 (`note_photo`) を撮らない。枠を使わなくなったら舞台の大きさの絵を捨てる。Web (`view.js`) は three.js のカメラを向け替えて (`aim`) 同じ composer で描き、2D の canvas に `drawImage` で切り抜いて縮めてから、主のカメラに戻して描く (色を掛けた写しは `untint` で捨てる)。空の球は描く直前に行列を直す (`makeSky`。直さないと 1 つ前に描いたカメラの位置の空になる)。
+- 描き方: Mac (`render_view`)・Windows (`win_take_views`) は、重ねる 2D を描く前に、枠ごとにカメラを替えた Scene の写し (`view_scene`) を舞台の大きさの絵に描き (主と同じ途中の絵を使い回すので、大きさが変わらない限り作り直さない)、`photo_fragment` で縮める。Mac は縮めた MTLTexture をそのまま GPU の overlay (`gpu_picture_of`) で描き、CPU で描く開発ウィンドウの時だけ CGImage に読み戻す。Windows は CPU に読み戻して GDI+ の bitmap にする。絵が変わったら重ねる 2D の控え (`Painted`) を捨てて描き直す。主の絵はその後に描くので、2 つ目のカメラは主の絵を変えない。描く間は写真 (`note_photo`) を撮らない。枠を使わなくなったら舞台の大きさの絵を捨てる。Web (`view.js`) は three.js のカメラを向け替えて (`aim`) 同じ composer で描き、2D の canvas に `drawImage` で切り抜いて縮めてから、主のカメラに戻して描く (色を掛けた写しは `untint` で捨てる)。空の球は描く直前に行列を直す (`makeSky`。直さないと 1 つ前に描いたカメラの位置の空になる)。
 - 速さ: 1 枠ごとに 3D をもう 1 度舞台の大きさで描き、読み戻す (Mac・Windows は GPU を待つ)。頼まないフレームは何もしない。
 - `engine/tests/view` が同じ probe を Mac の shot・Web (Chrome の three.js と `view.js`・`overlay.js`)・`--windows` で Windows の shot に撮らせ、どれにも同じことを確かめる (`check.mjs`): 頼んでも描かない時は主の絵が変わらない、絵は傾けて角を切った枠に出て前の部品を覆い後の部品に覆われる、カメラを替えると同じ overlay でも絵が替わる、主のカメラと同じ所から見た正方形と横長の絵が主の絵とほぼ同じ。Mac を基準に、host どうしの枠の中の差が主の絵どうしの差から大きく離れないことも比べる (`cross.mjs`)。
 
@@ -577,6 +582,7 @@ grid はドットの格子 (画面の高さのドットの数。0 なら揃え�
 - `add_mesh`: メッシュを 1 つ足す (番号・位置・3x3 の行列 (行の順)・大きさ・掛ける色・光り方 0..1)。512 個まで。番号ごとの名前はゲームが `emit_mesh_name` で始めに渡し、Web の host は `<名前>.glb` を読み、Mac と Windows の host は `tools/mesh.py` が glb から焼いた `<名前>.mesh` を読む (`feature_mesh` のある host だけ。無い host には箱やボールを出す)。上限を超えた分は描かず、`scene.meshes_lost` に数える (host は 1 度だけ console に出す。`verify.json` の budgets の `meshes_lost` で落とせる)。
 - `set_mesh_specular(scene, specular)`: 直前に足したメッシュの鏡面反射の強さ (0 以上。1 が既定で今までと同じ。上限を超えて足せなかった時は何もしない)。金属でない所の反射 (F0 の 0.04 と F90 の 1) に掛けるので、太陽や明かりのハイライトと空の映り込みが一緒に弱まり、金属の所は変わらない (three.js の `specularIntensity` と同じ式)。黒っぽい材質が明るく光りすぎる時に下げる。`draw_mesh` の最後の引数で Web に渡り、Mac と Windows は `part_fill` がメッシュの部分の値 (Part の q.x) に入れる。Web は 1 以外を受けた写しだけ材質の shader に `kegaSpecular` を足す (1 のままの写しは元の shader で描くので、使わないゲームの絵は変わらない)。1 以外の時だけハッシュに混ぜる。Roblox の host は読まない。
 - `set_mesh_fresnel(scene, fresnel)`: 直前に足したメッシュの、斜めから見た時の映り込みの強さ (0..1 に寄せる。上限を超えて足せなかった時は何もしない)。金属でない所の F90 (Schlick の式で面をかすめて見た時に近づく反射の値) をこの値にし、`set_mesh_specular` は F0 (正面の反射) だけに掛かる。呼ばないメッシュは `scene.gfresnel` が -1 で、F90 も specular の値のまま (今までと同じ絵)。host に渡す値は `mesh_fresnel(scene, i)` が 1 か所で決める (-1 なら specular の値)。黒っぽい材質で「正面は暗く、斜めに見える面は空を映す」には specular を小さく、fresnel を 1 にする。`draw_mesh` の最後の引数で Web に渡り (`kegaFresnel`。specular と fresnel のどちらかが 1 以外の写しだけ shader を替える)、Mac と Windows は `part_fill` がメッシュの部分の値 (Part の q.y) に入れ、`shade` の F90 に使う。specular と違う値の時だけハッシュに混ぜる。Roblox の host は読まない。
+- `set_shape_roughness(scene, roughness)`・`set_shape_specular(scene, specular)`・`set_shape_fresnel(scene, fresnel)`: 直前に足した形 (`add_shape`) の粗さ (0..1 に寄せる)・鏡面反射の強さ (0 以上)・斜めから見た時の映り込みの強さ (0..1 に寄せる)。形がまだ無い時は何もしない。鏡面反射とフレネルの意味はメッシュの `set_mesh_specular`・`set_mesh_fresnel` と同じ (specular は F0、fresnel は F90。fresnel を呼ばなければ F90 も specular の値)。効くのは材質が `material_plain`・`material_metal`・`material_glass` の形だけで、光る材質とゲームの材質 (`material_custom`) には効かない (`shape_surfaced` が 1 か所で決める)。呼ばない形は `srough` が -1 (材質の粗さ 0.6・0.35・0.08 のまま)・`sspecular` が 1000・`sfresnel` が -1 で、今までと同じ絵。指紋には効く形 (`shape_surfaced`) の値だけを足す。地面のような広い面を、カメラが面すれすれに見ても明るく出すぎないようにするには、粗さを 1 に、鏡面反射を 0.5 くらいにする。Mac・Windows は形のインスタンスの回転の列の空いている w (c0.w 粗さ・c1.w 鏡面反射・c2.w フレネル。粗さが負なら材質の値) を shape_fragment に補間せずに渡す。Web は `draw_box` の直後の `draw_box_surface` で値を受け、材質のままの値でない形は、まとめて描く箱でも 1 つずつの Mesh にして、粗さを材質の写しに入れ、鏡面反射とフレネルは `set_mesh_specular` と同じ shader の差し替え (`withSpecular`) で掛ける (影の落とし方と受け方はまとめて描く箱と同じ)。Roblox は読まない。検査は `engine/tests/shape_surface` (Mac・Web (Chrome・WebKit) と `--windows` で Windows を撮り、既定の値の指定で絵がバイトまで変わらないこと、指定で遠くの地面と黒い箱が暗くなること、地面と黒い箱の色と変わる量が Mac と揃うことを見る。Web の最初のコマは後のコマと 1 だけ違うので、1 回描いてから撮る)。
 - 3x3 の向きの決まり: 行が先 (行優先)、world = B·local、Y が上。`basis_identity`・`basis_yaw` (Y 軸)・`basis_axis` (軸と角度)・`basis_mul` (a·b。b を先に掛ける)・`basis_stretch` (物の軸に沿って伸ばす) で作る。`camera_basis(scene)` は画面の右・上・前の向きを返す (`view_of` と同じ計算)。
 - `add_burst`: 粒のまとまり (種類 `burst_spark`・`burst_flame`・`burst_spray`・`burst_puff`、位置・向き・色・数・経ってからの秒・寿命・速さ・大きさ・種)。粒 1 つずつの位置は host がこの値と粒の番号だけから決めるので、同じフレームは同じ画像になる。64 個まで。
 - `set_env`: シーンの光 (空と地面の色・半球の光の強さ・太陽の色と強さ・露出)。呼ばなければ host の始めの設定のまま。

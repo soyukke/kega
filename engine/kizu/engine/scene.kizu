@@ -13,6 +13,9 @@ pub struct Scene {
     pub material: [1024]i32,
     pub shape: [1024]i32,
     pub alpha: [1024]i32,
+    pub srough: [1024]i32,
+    pub sspecular: [1024]i32,
+    pub sfresnel: [1024]i32,
     pub models: i64,
     pub mid: [16]i32,
     pub mkind: [16]i32,
@@ -156,6 +159,9 @@ pub fn new_scene() -> Scene {
         material: [1024]i32{},
         shape: [1024]i32{},
         alpha: [1024]i32{},
+        srough: [1024]i32{},
+        sspecular: [1024]i32{},
+        sfresnel: [1024]i32{},
         models: 0,
         mid: [16]i32{},
         mkind: [16]i32{},
@@ -278,7 +284,59 @@ pub fn add_shape(scene: &var Scene, x: f64, y: f64, z: f64, w: f64, h: f64, d: f
     scene.material[i] = cast<i32>(material);
     scene.shape[i] = cast<i32>(shape);
     scene.alpha[i] = mm(alpha);
+    scene.srough[i] = -1;
+    scene.sspecular[i] = 1000;
+    scene.sfresnel[i] = -1;
     scene.count = i + 1;
+}
+
+pub fn set_shape_roughness(scene: &var Scene, roughness: f64) -> void {
+    if scene.count == 0 {
+        return;
+    }
+    scene.srough[scene.count - 1] = mm(shape_unit(roughness));
+}
+
+pub fn set_shape_specular(scene: &var Scene, specular: f64) -> void {
+    if scene.count == 0 {
+        return;
+    }
+    var value = specular;
+    if value < 0.0 {
+        value = 0.0;
+    }
+    scene.sspecular[scene.count - 1] = mm(value);
+}
+
+pub fn set_shape_fresnel(scene: &var Scene, fresnel: f64) -> void {
+    if scene.count == 0 {
+        return;
+    }
+    scene.sfresnel[scene.count - 1] = mm(shape_unit(fresnel));
+}
+
+pub fn shape_fresnel(scene: &Scene, i: i64) -> i64 {
+    if scene.sfresnel[i] < 0 {
+        return cast<i64>(scene.sspecular[i]);
+    }
+    return cast<i64>(scene.sfresnel[i]);
+}
+
+pub fn shape_surfaced(scene: &Scene, i: i64) -> bool {
+    if scene.material[i] < 0 or scene.material[i] > 2 {
+        return false;
+    }
+    return scene.srough[i] >= 0 or scene.sspecular[i] != 1000 or shape_fresnel(scene, i) != 1000;
+}
+
+fn shape_unit(value: f64) -> f64 {
+    if value < 0.0 {
+        return 0.0;
+    }
+    if value > 1.0 {
+        return 1.0;
+    }
+    return value;
 }
 
 pub fn add_model(scene: &var Scene, id: i64, kind: i64, x: f64, y: f64, z: f64, yaw: f64, pitch: f64, roll: f64, color: i64, bits: i64, value: i64) -> void {
@@ -627,6 +685,11 @@ pub fn scene_fingerprint(scene: &Scene) -> i64 {
         hash = mix(hash, cast<i64>(scene.material[i]));
         hash = mix(hash, cast<i64>(scene.shape[i]));
         hash = mix(hash, cast<i64>(scene.alpha[i]));
+        if shape_surfaced(scene, i) {
+            hash = mix(hash, cast<i64>(scene.srough[i]) + 104729);
+            hash = mix(hash, cast<i64>(scene.sspecular[i]));
+            hash = mix(hash, shape_fresnel(scene, i) + 7919);
+        }
     }
     hash = mix(hash, scene.models);
     for 0..scene.models |i| {
