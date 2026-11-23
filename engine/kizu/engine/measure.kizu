@@ -9,6 +9,14 @@ pub fn max_measured_texts() -> i64 {
     return 2048;
 }
 
+pub fn max_text_shapes() -> i64 {
+    return 4096;
+}
+
+pub fn max_template_shapes() -> i64 {
+    return 1024;
+}
+
 pub fn event_text_width() -> i64 {
     return 32;
 }
@@ -19,14 +27,18 @@ pub fn event_text_shape() -> i64 {
 
 pub struct TextWidths {
     pub widths: [8192]u16,
-    pub shapes: [2048]i64,
+    pub shape_from: [2048]u16,
+    pub shape_count: [2048]u16,
+    pub shape_codes: [4096]u16,
+    pub shape_used: i64,
+    pub shape_lost: i64,
     pub glyphs: [384]u16,
     pub measured: bool,
     pub language: i64,
 }
 
 pub fn new_text_widths() -> TextWidths {
-    return TextWidths { widths: [8192]u16{}, shapes: [2048]i64{}, glyphs: [384]u16{}, measured: false, language: 0 };
+    return TextWidths { widths: [8192]u16{}, shape_from: [2048]u16{}, shape_count: [2048]u16{}, shape_codes: [4096]u16{}, shape_used: 0, shape_lost: 0, glyphs: [384]u16{}, measured: false, language: 0 };
 }
 
 fn stored_width(value: i64) -> u16 {
@@ -50,19 +62,44 @@ pub fn measure_event(w: &var TextWidths, kind: i64, a: i64, b: i64, c: i64) -> b
                 w.widths[k] = 0;
             }
             for 0..max_measured_texts() |k| {
-                w.shapes[k] = 0;
+                w.shape_count[k] = 0;
             }
+            w.shape_used = 0;
+            w.shape_lost = 0;
             for 0..max_fonts() * 96 |k| {
                 w.glyphs[k] = 0;
             }
             w.measured = true;
             w.language = b;
         } else if a < max_measured_texts() {
-            w.shapes[a] = (b % 268435456) + (c % 16384) * 268435456;
+            keep_shape(w, a, b % 16384);
+            keep_shape(w, a, (b / 16384) % 16384);
+            keep_shape(w, a, c % 16384);
         }
         return true;
     }
     return false;
+}
+
+fn keep_shape(w: &var TextWidths, id: i64, code: i64) -> void {
+    if code <= 0 {
+        return;
+    }
+    let count = cast<i64>(w.shape_count[id]);
+    if count == 0 {
+        w.shape_from[id] = cast<u16>(w.shape_used);
+    }
+    if w.shape_used >= max_text_shapes() or cast<i64>(w.shape_from[id]) + count != w.shape_used {
+        w.shape_lost = w.shape_lost + 1;
+        return;
+    }
+    w.shape_codes[w.shape_used] = cast<u16>(code);
+    w.shape_count[id] = cast<u16>(count + 1);
+    w.shape_used = w.shape_used + 1;
+}
+
+pub fn text_shapes_lost(w: &TextWidths) -> i64 {
+    return w.shape_lost;
 }
 
 pub fn text_measured(w: &TextWidths) -> bool {
@@ -308,13 +345,9 @@ fn unscaled_text_width(w: &TextWidths, o: &Overlay, i: i64) -> f64 {
         let id = cast<i64>(o.text[i]);
         total = fixed_width(w, id, font);
         if id < max_measured_texts() {
-            var pack = w.shapes[id];
-            for 0..3 |k| {
-                let code = pack % 16384;
-                if code > 0 {
-                    total = total + placeholder_width(w, o, i, code - 1, slot);
-                }
-                pack = pack / 16384;
+            let from = cast<i64>(w.shape_from[id]);
+            for 0..cast<i64>(w.shape_count[id]) |k| {
+                total = total + placeholder_width(w, o, i, cast<i64>(w.shape_codes[from + k]) - 1, slot);
             }
         }
     }
@@ -338,25 +371,21 @@ pub fn shape_code(which: i64, spec: &FormatSpec) -> i64 {
     return code + 1;
 }
 
-pub fn shape_pack(codes: &[4]i64, count: i64, half: i64) -> i64 {
-    if half == 1 {
-        if count > 2 {
-            return codes[2];
-        }
-        return 0;
+fn shape_at(codes: &[1024]i64, count: i64, k: i64) -> i64 {
+    if k < count {
+        return codes[k];
     }
-    var first = 0;
-    var second = 0;
-    if count > 0 {
-        first = codes[0];
-    }
-    if count > 1 {
-        second = codes[1];
-    }
-    return first + second * 16384;
+    return 0;
 }
 
-pub fn template_shape(template: []u8, length: i64, codes: &var [4]i64) -> i64 {
+pub fn shape_pack(codes: &[1024]i64, count: i64, start: i64, half: i64) -> i64 {
+    if half == 1 {
+        return shape_at(codes, count, start + 2);
+    }
+    return shape_at(codes, count, start) + shape_at(codes, count, start + 1) * 16384;
+}
+
+pub fn template_shape(template: []u8, length: i64, codes: &var [1024]i64) -> i64 {
     var count = 0;
     var k = 0;
     while k < length {
@@ -385,15 +414,15 @@ pub fn template_shape(template: []u8, length: i64, codes: &var [4]i64) -> i64 {
                 code = shape_code(cast<i64>(first) - 48, &spec);
             }
             if code > 0 {
-                if count < 3 {
+                if count < max_template_shapes() {
                     codes[count] = code;
+                    count = count + 1;
                 }
-                count = count + 1;
                 k = close + 1;
                 continue;
             }
         }
         k = k + 1;
     }
-    return math::min<i64>(count, 3);
+    return count;
 }

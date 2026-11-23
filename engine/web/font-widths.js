@@ -477,7 +477,9 @@ function shapeCode(which, spec) {
   return clamp(which, 0, 7) + (spec.group ? 8 : 0) + clamp(spec.width, 0, 31) * 16 + clamp(spec.science, 0, 15) * 512 + 1;
 }
 
-// 埋める印の形 (3 つまで)。1 つ目と 2 つ目を b に、3 つ目を c に詰める (event_text_shape)。
+export const MAX_TEXT_SHAPES = 4096;
+
+// 埋める印の形 (全部、出てくる順)。
 export function templateShape(template) {
   const t = encoder.encode(template);
   const codes = [];
@@ -490,8 +492,14 @@ export function templateShape(template) {
       k = close + 1;
     } else k += 1;
   }
-  const kept = codes.slice(0, 3);
-  return [(kept[0] ?? 0) + (kept[1] ?? 0) * 16384, kept[2] ?? 0, kept.length];
+  return codes;
+}
+
+// 印を 3 つずつ event_text_shape の b (1 つ目と 2 つ目) と c (3 つ目) に詰める。
+export function shapeEvents(codes) {
+  const out = [];
+  for (let k = 0; k < codes.length; k += 3) out.push([(codes[k] ?? 0) + (codes[k + 1] ?? 0) * 16384, codes[k + 2] ?? 0]);
+  return out;
 }
 
 // 今の言語の表 (byId) と書体の寸法 (metrics[番号]。null は見積もり) から、ゲームへ渡す event を順に send に送る。
@@ -505,10 +513,13 @@ export function sendWidths(send, language, byId, metrics, iconNames = [], icons 
       if (text) send(EVENT_TEXT_WIDTH, font, id, templateWidth(m, text, iconNames, icons));
     }
   });
+  let shapes = 0;
   for (let id = 0; id < count; id += 1) {
     const text = byId[id];
     if (!text) continue;
-    const [first, second, found] = templateShape(text);
-    if (found > 0) send(EVENT_TEXT_SHAPE, id, first, second);
+    const codes = templateShape(text);
+    for (const [b, c] of shapeEvents(codes)) send(EVENT_TEXT_SHAPE, id, b, c);
+    shapes += codes.length;
   }
+  if (shapes > MAX_TEXT_SHAPES) console.warn(`measure_text: 埋める印が上限 (${MAX_TEXT_SHAPES} 個) を超え、超えた文言の幅を短く測る`);
 }
