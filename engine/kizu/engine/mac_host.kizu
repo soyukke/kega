@@ -258,7 +258,7 @@ pub fn mac_running(mac: &Mac) -> bool {
 }
 
 pub fn mac_features(mac: &Mac) -> i64 {
-    var features = feature_capture() + feature_quit() + feature_pcm_audio() + feature_photo() + feature_max_fps();
+    var features = feature_capture() + feature_quit() + feature_pcm_audio() + feature_photo() + feature_max_fps() + feature_view();
     if !mac.window.studio {
         features = features + feature_window_size() + feature_window_modes();
     }
@@ -473,6 +473,7 @@ fn present(mac: &var Mac, frame: &Frame, top: &Overlay, raw: &ViewerText, studio
     let height = cast<i64>(w.height * w.scale + 0.5);
     send_pair(&mac.o, mac.layer, c"setDrawableSize:", cast<f64>(width), cast<f64>(height));
     let stage = Viewport { x: w.stage_x * w.scale, y: (w.height - w.stage_y - w.stage_h) * w.scale, width: w.stage_w * w.scale, height: w.stage_h * w.scale, near: 0.0, far: 1.0 };
+    take_views(&mac.o, &var mac.gpu, &var mac.canvas, &frame.scene, &frame.overlay, &mac.words, width, height, &stage, studio);
     var gpu_overlay = false;
     var overlay_dirty = false;
     if studio {
@@ -541,6 +542,21 @@ fn present(mac: &var Mac, frame: &Frame, top: &Overlay, raw: &ViewerText, studio
     }
     pool_pop(mac.pool);
     mac.pool = 0;
+}
+
+fn take_views(o: &Objc, gpu: &var Gpu, canvas: &var Canvas, scene: &Scene, overlay: &Overlay, texts: &Words, width: i64, height: i64, stage: &Viewport, picture: bool) -> void {
+    canvas_drop_views(o, canvas);
+    if scene.views == 0 {
+        views_done(o, gpu);
+        return;
+    }
+    for 0..scene.views |k| {
+        let small = render_view(o, gpu, canvas, overlay, texts, scene, k, width, height, stage);
+        if small != 0 {
+            canvas_put_view(o, canvas, cast<i64>(scene.view_slot[k]), small, cast<i64>(scene.view_width[k]), cast<i64>(scene.view_height[k]), picture);
+            send0(o, small, c"release");
+        }
+    }
 }
 
 fn take_photos(o: &Objc, gpu: &var Gpu, canvas: &var Canvas, results: &var PhotoResults, drawn: bool) -> void {
@@ -647,56 +663,58 @@ fn write_all_fd(fd: i32, data: usize, size: i64) -> bool {
 }
 
 export "c" fn mac_shot_writer(arg: usize) -> usize {
-    // SAFETY: arg is a heap-allocated ShotQueue that outlives this thread until pthread_join.
-    var q = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<ShotQueue>>(arg), 1);
-    let mu = q[0].mu;
-    let not_empty = q[0].not_empty;
-    let not_full = q[0].not_full;
-    // SAFETY: objc_send is the address of objc_msgSend taking (id, SEL) -> void.
-    let send = unsafe cast<extern "c" fn(usize, usize) -> void>(unsafe ptr_from_int<ptr<const u8>>(q[0].objc_send));
-    while true {
-        // SAFETY: mu was initialized before starting this thread.
-        unsafe pthread_mutex_lock(mu);
-        while q[0].count == 0 and q[0].stop == 0 {
-            // SAFETY: not_empty and mu are valid and locked.
-            unsafe pthread_cond_wait(not_empty, mu);
-        }
-        if q[0].count == 0 and q[0].stop != 0 {
+    comptime if std::target::is_darwin() {
+        // SAFETY: arg is a heap-allocated ShotQueue that outlives this thread until pthread_join.
+        var q = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<ShotQueue>>(arg), 1);
+        let mu = q[0].mu;
+        let not_empty = q[0].not_empty;
+        let not_full = q[0].not_full;
+        // SAFETY: objc_send is the address of objc_msgSend taking (id, SEL) -> void.
+        let send = unsafe cast<extern "c" fn(usize, usize) -> void>(unsafe ptr_from_int<ptr<const u8>>(q[0].objc_send));
+        while true {
+            // SAFETY: mu was initialized before starting this thread.
+            unsafe pthread_mutex_lock(mu);
+            while q[0].count == 0 and q[0].stop == 0 {
+                // SAFETY: not_empty and mu are valid and locked.
+                unsafe pthread_cond_wait(not_empty, mu);
+            }
+            if q[0].count == 0 and q[0].stop != 0 {
+                // SAFETY: mu is locked by this thread.
+                unsafe pthread_mutex_unlock(mu);
+                return 0;
+            }
+            let slot = q[0].head;
+            let cmd = q[0].cmd[slot];
+            let data = q[0].ptr[slot];
+            let size = q[0].size;
+            let fd = q[0].fd;
+            let still_ok = q[0].ok != 0;
             // SAFETY: mu is locked by this thread.
             unsafe pthread_mutex_unlock(mu);
-            return 0;
+            if cmd != 0 {
+                // SAFETY: cmd is a retained MTLCommandBuffer.
+                unsafe send(cmd, q[0].sel_wait);
+                // SAFETY: matches the retain taken before commit.
+                unsafe send(cmd, q[0].sel_release);
+            }
+            var wrote = still_ok;
+            if wrote {
+                wrote = write_all_fd(fd, data, size);
+            }
+            // SAFETY: mu is valid.
+            unsafe pthread_mutex_lock(mu);
+            if !wrote {
+                q[0].ok = 0;
+            }
+            q[0].cmd[slot] = 0;
+            q[0].ptr[slot] = 0;
+            q[0].head = (slot + 1) % 4;
+            q[0].count = q[0].count - 1;
+            // SAFETY: not_full is valid.
+            unsafe pthread_cond_signal(not_full);
+            // SAFETY: mu is locked by this thread.
+            unsafe pthread_mutex_unlock(mu);
         }
-        let slot = q[0].head;
-        let cmd = q[0].cmd[slot];
-        let data = q[0].ptr[slot];
-        let size = q[0].size;
-        let fd = q[0].fd;
-        let still_ok = q[0].ok != 0;
-        // SAFETY: mu is locked by this thread.
-        unsafe pthread_mutex_unlock(mu);
-        if cmd != 0 {
-            // SAFETY: cmd is a retained MTLCommandBuffer.
-            unsafe send(cmd, q[0].sel_wait);
-            // SAFETY: matches the retain taken before commit.
-            unsafe send(cmd, q[0].sel_release);
-        }
-        var wrote = still_ok;
-        if wrote {
-            wrote = write_all_fd(fd, data, size);
-        }
-        // SAFETY: mu is valid.
-        unsafe pthread_mutex_lock(mu);
-        if !wrote {
-            q[0].ok = 0;
-        }
-        q[0].cmd[slot] = 0;
-        q[0].ptr[slot] = 0;
-        q[0].head = (slot + 1) % 4;
-        q[0].count = q[0].count - 1;
-        // SAFETY: not_full is valid.
-        unsafe pthread_cond_signal(not_full);
-        // SAFETY: mu is locked by this thread.
-        unsafe pthread_mutex_unlock(mu);
     }
     return 0;
 }
@@ -1015,9 +1033,11 @@ fn shots_paint(shots: &var MacShots, frame: &Frame, texts: &Words, top: &Overlay
         let unit = cast<f64>(height) / 1000.0;
         let layout = studio_layout(cast<f64>(width) / unit);
         stage = Viewport { x: layout.stage_x * unit, y: layout.stage_y * unit, width: layout.stage_w * unit, height: layout.stage_h * unit, near: 0.0, far: 1.0 };
+        take_views(&shots.o, &var shots.gpu, &var shots.canvas, &frame.scene, &frame.overlay, texts, width, height, &stage, true);
         paint_overlay_in(&shots.o, &shots.canvas, &frame.overlay, texts, stage.x, stage.y, stage.width, stage.height);
         paint_overlay_raw(&shots.o, &shots.canvas, top, texts, raw);
     } else {
+        take_views(&shots.o, &var shots.gpu, &var shots.canvas, &frame.scene, &frame.overlay, texts, width, height, &stage, false);
         gpu_overlay = true;
         overlay_dirty = prepare_gpu_canvas(&shots.o, shots.gpu.device, &var shots.canvas, width, height, &frame.overlay, texts);
     }
