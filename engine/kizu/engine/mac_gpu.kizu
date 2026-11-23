@@ -532,6 +532,25 @@ fn shader_source() -> []u8 {
         \\  return float4(color / sum, 1.0);
         \\}
         \\
+        \\// にじみの 1 段 (glow_style_godot): 半分の大きさに縮めながら 9 タップの決まった核で 1 方向にぼかす (way: 1 画素の向き・1 段目の横 1・縦 2)。
+        \\fragment float4 chain_fragment(SkyOut in [[stage_in]], constant Uni& u [[buffer(0)]], constant float4& way [[buffer(1)]], texture2d<float> source_map [[texture(0)]]) {
+        \\  constexpr sampler even(filter::linear, address::clamp_to_edge);
+        \\  const float taps[5] = { 0.2024, 0.1790, 0.1240, 0.0672, 0.0285 };
+        \\  const float3 luma = float3(0.299, 0.587, 0.114) / 12.0;
+        \\  float2 uv = in.ndc * float2(0.5, -0.5) + 0.5;
+        \\  float3 color = float3(0.0);
+        \\  for (int i = -4; i <= 4; i++) {
+        \\    float3 c = source_map.sample(even, uv + way.xy * float(i)).rgb;
+        \\    if (way.z > 0.5 && way.z < 1.5) { c /= 1.0 + dot(c, luma); }
+        \\    color += c * taps[abs(i)];
+        \\  }
+        \\  if (way.z > 1.5) {
+        \\    color = color / (1.0 - dot(color, luma)) * u.lens.w;
+        \\    color = min(color * max(smoothstep(u.glowset.z, u.glowset.z + u.glowset.w, max(color.r, max(color.g, color.b))), u.glowset.y), float3(12.0));
+        \\  }
+        \\  return float4(color, 1.0);
+        \\}
+        \\
         \\// 表示の色 c に、表示の色にしたにじみ g を重ねる (mode 1 ソフトライト・2 スクリーン・3 足し算)。
         \\float3 glow_over(float3 c, float3 g, float mode) {
         \\  c = saturate(c);
@@ -549,6 +568,32 @@ fn shader_source() -> []u8 {
         \\  return weight > 0.0 ? weight * map.sample(even, uv).rgb : float3(0.0);
         \\}
         \\
+        \\float3 glow_cubic(texture2d<float> map, float weight, float2 uv) {
+        \\  if (weight <= 0.0) { return float3(0.0); }
+        \\  constexpr sampler even(filter::linear, address::clamp_to_edge);
+        \\  float2 size = float2(map.get_width(), map.get_height());
+        \\  float2 st = uv * size + 0.5;
+        \\  float2 i = floor(st);
+        \\  float2 f = st - i;
+        \\  float2 w0 = (f * (f * (-f + 3.0) - 3.0) + 1.0) / 6.0;
+        \\  float2 w1 = (f * f * (3.0 * f - 6.0) + 4.0) / 6.0;
+        \\  float2 w2 = (f * (f * (-3.0 * f + 3.0) + 3.0) + 1.0) / 6.0;
+        \\  float2 w3 = f * f * f / 6.0;
+        \\  float2 g0 = w0 + w1;
+        \\  float2 g1 = w2 + w3;
+        \\  float2 p0 = (i - 1.0 + w1 / g0 - 0.5) / size;
+        \\  float2 p1 = (i + 1.0 + w3 / g1 - 0.5) / size;
+        \\  float3 top = g0.x * map.sample(even, p0).rgb + g1.x * map.sample(even, float2(p1.x, p0.y)).rgb;
+        \\  float3 bottom = g0.x * map.sample(even, float2(p0.x, p1.y)).rgb + g1.x * map.sample(even, p1).rgb;
+        \\  return weight * (g0.y * top + g1.y * bottom);
+        \\}
+        \\
+        \\float3 soft_light(float3 c, float3 g) {
+        \\  g = saturate(g);
+        \\  float3 d = select(sqrt(c), ((16.0 * c - 12.0) * c + 4.0) * c, c <= 0.25);
+        \\  return select(c + g * (d - c), c, c > 1.0);
+        \\}
+        \\
         \\// 仕上げ: 描いた絵に、にじみを足した分だけ明るくする (にじみが無ければ絵をそのまま出す)。
         \\fragment float4 join_fragment(SkyOut in [[stage_in]], constant Uni& u [[buffer(0)]], texture2d<float> ldr_map [[texture(0)]],
         \\    texture2d<float> hdr_map [[texture(1)]], texture2d<float> glow0 [[texture(2)]], texture2d<float> glow1 [[texture(3)]],
@@ -562,6 +607,13 @@ fn shader_source() -> []u8 {
         \\  base.a = 1.0;
         \\  if ((u.haze.w > 0.5 ? u.glowset.x : u.flare.x) <= 0.0 || pos.x < u.stage.x || pos.y < u.stage.y || pos.x >= u.stage.x + u.stage.z || pos.y >= u.stage.y + u.stage.w) { return base; }
         \\  float2 uv = pos / float2(ldr_map.get_width(), ldr_map.get_height());
+        \\  if (u.haze.w > 0.5 && u.glowlv2.w > 1.5) {
+        \\    float3 g = u.glowset.x * (glow_cubic(glow0, u.glowlv.x, uv) + glow_cubic(glow1, u.glowlv.y, uv) + glow_cubic(glow2, u.glowlv.z, uv) + glow_cubic(glow3, u.glowlv.w, uv) + glow_cubic(glow4, u.glowlv2.x, uv) + glow_cubic(glow5, u.glowlv2.y, uv) + glow_cubic(glow6, u.glowlv2.z, uv));
+        \\    if (u.haze.w < 1.5) { return float4(to_srgb(soft_light(to_linear(base.rgb), aces(g, 1.0))), 1.0); }
+        \\    float3 s = scene * u.lens.w;
+        \\    float3 m = u.haze.w > 2.5 ? s + g : s + saturate(g) - s * saturate(g);
+        \\    return float4(saturate(base.rgb + graded(to_srgb(aces(m, 1.0)), u) - graded(to_srgb(aces(s, 1.0)), u)), 1.0);
+        \\  }
         \\  if (u.haze.w > 0.5 && u.glowlv2.w > 0.5) { return float4(glow_over(base.rgb, to_srgb(aces(u.glowset.x * (glow2.sample(even, uv).rgb + glow4.sample(even, uv).rgb), u.lens.w)), u.haze.w), 1.0); }
         \\  if (u.haze.w > 0.5) { return float4(glow_over(base.rgb, to_srgb(aces(u.glowset.x * (glow_level(glow0, u.glowlv.x, uv) + glow_level(glow1, u.glowlv.y, uv) + glow_level(glow2, u.glowlv.z, uv) + glow_level(glow3, u.glowlv.w, uv) + glow_level(glow4, u.glowlv2.x, uv) + glow_level(glow5, u.glowlv2.y, uv) + glow_level(glow6, u.glowlv2.z, uv)), u.lens.w)), u.haze.w), 1.0); }
         \\  float r = u.flare.y;
@@ -625,6 +677,7 @@ pub struct Gpu {
     dim: usize,
     dimmer: usize,
     blur: usize,
+    chain: usize,
     join: usize,
     ldr: usize,
     hdr: usize,
@@ -1110,7 +1163,7 @@ fn depth_state(o: &Objc, device: usize, compare: usize, write: bool) -> usize {
 pub fn open_gpu(o: &Objc, pixels: usize) -> Gpu {
     // SAFETY: returns the default GPU, or 0 when there is none.
     let device = unsafe MTLCreateSystemDefaultDevice();
-    var gpu = Gpu { device: device, queue: 0, shapes: 0, sky: 0, layer: 0, caster: 0, shadow: 0, shadow_made: 0, mesh: 0, glass: 0, mesh_caster: 0, depth_read: 0, spots: [4]usize{}, seen: 0, dim: 0, dimmer: 0, blur: 0, join: 0, ldr: 0, hdr: 0, hdr_many: 0, glow_a: [7]usize{}, glow_b: [7]usize{}, glow_w: [7]i64{}, glow_h: [7]i64{}, white: 0, meshes: new_models(), look: default_look(), depth_less: 0, depth_always: 0, verts: 0, instances: 0, first: [5]i64{}, count: [5]i64{}, clear: 0, puff: 0, puff_buffer: 0, depth: 0, color: 0, pixels: pixels, depth_width: 0, depth_height: 0, photo: 0, photo_full: 0, photo_full_width: 0, photo_full_height: 0, photo_asks: new_photo_asks(), photo_textures: [8]usize{}, failed: false, library: 0, samples: 0, depth_samples: 0 };
+    var gpu = Gpu { device: device, queue: 0, shapes: 0, sky: 0, layer: 0, caster: 0, shadow: 0, shadow_made: 0, mesh: 0, glass: 0, mesh_caster: 0, depth_read: 0, spots: [4]usize{}, seen: 0, dim: 0, dimmer: 0, blur: 0, chain: 0, join: 0, ldr: 0, hdr: 0, hdr_many: 0, glow_a: [7]usize{}, glow_b: [7]usize{}, glow_w: [7]i64{}, glow_h: [7]i64{}, white: 0, meshes: new_models(), look: default_look(), depth_less: 0, depth_always: 0, verts: 0, instances: 0, first: [5]i64{}, count: [5]i64{}, clear: 0, puff: 0, puff_buffer: 0, depth: 0, color: 0, pixels: pixels, depth_width: 0, depth_height: 0, photo: 0, photo_full: 0, photo_full_width: 0, photo_full_height: 0, photo_asks: new_photo_asks(), photo_textures: [8]usize{}, failed: false, library: 0, samples: 0, depth_samples: 0 };
     if device == 0 {
         print("mac: no Metal device");
         gpu.failed = true;
@@ -1133,9 +1186,10 @@ pub fn open_gpu(o: &Objc, pixels: usize) -> Gpu {
     gpu.mesh_caster = shadow_pipeline(o, device, library, c"mesh_shadow_vertex");
     gpu.dimmer = flat_pipeline(o, device, library, c"sky_vertex", c"dim_fragment", 10, false);
     gpu.blur = flat_pipeline(o, device, library, c"sky_vertex", c"blur_fragment", 115, false);
+    gpu.chain = flat_pipeline(o, device, library, c"sky_vertex", c"chain_fragment", 115, false);
     gpu.join = flat_pipeline(o, device, library, c"sky_vertex", c"join_fragment", pixels, false);
     gpu.photo = flat_pipeline(o, device, library, c"sky_vertex", c"photo_fragment", 80, false);
-    if gpu.blur == 0 or gpu.join == 0 or gpu.photo == 0 or gpu.dimmer == 0 or gpu.shapes == 0 or gpu.clear == 0 or gpu.puff == 0 or gpu.sky == 0 or gpu.layer == 0 or gpu.caster == 0 or gpu.mesh == 0 or gpu.glass == 0 or gpu.mesh_caster == 0 {
+    if gpu.blur == 0 or gpu.chain == 0 or gpu.join == 0 or gpu.photo == 0 or gpu.dimmer == 0 or gpu.shapes == 0 or gpu.clear == 0 or gpu.puff == 0 or gpu.sky == 0 or gpu.layer == 0 or gpu.caster == 0 or gpu.mesh == 0 or gpu.glass == 0 or gpu.mesh_caster == 0 {
         gpu.failed = true;
         return gpu;
     }
@@ -1428,6 +1482,9 @@ fn uniforms(scene: &Scene, camera: &Camera, look: &Look, out: &var [460]f32) -> 
     out[459] = cast<f32>(0.0);
     if same {
         out[459] = cast<f32>(1.0);
+    }
+    if glow_godot(look) {
+        out[459] = cast<f32>(2.0);
     }
     if scene.env {
         out[39] = cast<f32>(cast<f64>(scene.exposure) / 1000.0);
@@ -1913,7 +1970,7 @@ fn glow_threshold_of(look: &Look) -> f64 {
     return look.bloom_threshold;
 }
 
-fn blur_pass(o: &Objc, gpu: &Gpu, buffer: usize, from: usize, to: usize, x: f64, y: f64, radius: f64, threshold: f64, uniform_at: usize, uniform_size: usize) -> void {
+fn blur_pass(o: &Objc, gpu: &Gpu, pipeline: usize, buffer: usize, from: usize, to: usize, x: f64, y: f64, radius: f64, threshold: f64, uniform_at: usize, uniform_size: usize) -> void {
     let pass = send0(o, class(c"MTLRenderPassDescriptor"), c"renderPassDescriptor");
     let sheet = send1(o, send0(o, pass, c"colorAttachments"), c"objectAtIndexedSubscript:", 0);
     send1(o, sheet, c"setTexture:", to);
@@ -1922,7 +1979,7 @@ fn blur_pass(o: &Objc, gpu: &Gpu, buffer: usize, from: usize, to: usize, x: f64,
     let encoder = send1(o, buffer, c"renderCommandEncoderWithDescriptor:", pass);
     var way = [4]f32{ cast<f32>(x), cast<f32>(y), cast<f32>(radius), cast<f32>(threshold) };
     let way_bytes = way.as_slice();
-    send1(o, encoder, c"setRenderPipelineState:", gpu.blur);
+    send1(o, encoder, c"setRenderPipelineState:", pipeline);
     send3(o, encoder, c"setFragmentBytes:length:atIndex:", uniform_at, uniform_size, 0);
     send3(o, encoder, c"setFragmentBytes:length:atIndex:", address_of_floats(way_bytes), 16, 1);
     send2(o, encoder, c"setFragmentTexture:atIndex:", from, 0);
@@ -2044,13 +2101,26 @@ pub fn draw_scene_with(o: &Objc, gpu: &var Gpu, scene: &Scene, layer: usize, tar
     draw_clear(o, gpu, scene, encoder, &batch, &puffs);
     send0(o, encoder, c"endEncoding");
 
-    if glowing(&gpu.look) {
+    if glowing(&gpu.look) and glow_godot(&gpu.look) {
+        var from = gpu.hdr;
+        for 0..glow_stages(&gpu.look) |i| {
+            var across = 0.0;
+            var down = 0.0;
+            if i == 0 {
+                across = 1.0;
+                down = 2.0;
+            }
+            blur_pass(o, gpu, gpu.chain, buffer, from, gpu.glow_a[i], 1.0 / cast<f64>(gpu.glow_w[i]), 0.0, across, 0.0, uniform_at, uniform_size);
+            blur_pass(o, gpu, gpu.chain, buffer, gpu.glow_a[i], gpu.glow_b[i], 0.0, 1.0 / cast<f64>(gpu.glow_h[i]), down, 0.0, uniform_at, uniform_size);
+            from = gpu.glow_b[i];
+        }
+    } else if glowing(&gpu.look) {
         let reach = [7]f64{ 3.0, 5.0, 7.0, 9.0, 11.0, 13.0, 15.0 };
         var from = gpu.hdr;
         var threshold = glow_threshold_of(&gpu.look);
         for 0..glow_stages(&gpu.look) |i| {
-            blur_pass(o, gpu, buffer, from, gpu.glow_a[i], 1.0 / cast<f64>(gpu.glow_w[i]), 0.0, reach[i], threshold, uniform_at, uniform_size);
-            blur_pass(o, gpu, buffer, gpu.glow_a[i], gpu.glow_b[i], 0.0, 1.0 / cast<f64>(gpu.glow_h[i]), reach[i], -1.0, uniform_at, uniform_size);
+            blur_pass(o, gpu, gpu.blur, buffer, from, gpu.glow_a[i], 1.0 / cast<f64>(gpu.glow_w[i]), 0.0, reach[i], threshold, uniform_at, uniform_size);
+            blur_pass(o, gpu, gpu.blur, buffer, gpu.glow_a[i], gpu.glow_b[i], 0.0, 1.0 / cast<f64>(gpu.glow_h[i]), reach[i], -1.0, uniform_at, uniform_size);
             from = gpu.glow_b[i];
             threshold = -1.0;
         }

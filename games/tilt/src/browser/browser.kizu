@@ -1,4 +1,3 @@
-import std::array;
 import std::mem;
 import tilt::engine;
 import tilt::game;
@@ -37,20 +36,16 @@ export "browser" fn texts() -> void {
 }
 
 export "browser" fn app_new(avatar: i32) -> usize {
-    let allocator = mem::page_allocator();
-    var store = array::new<game::App>(allocator);
-    if store.append(allocator, game::new_app(avatar == 1)) {} else |err| {
-        match err {
-            OutOfMemory => print("app_new: out of memory"),
-        }
+    let address = engine::heap_zeroed(mem::size_of<game::App>());
+    if address == 0 {
+        print("app_new: out of memory");
+        return 0;
     }
-    var address: usize = 0;
-    if store.len() > 0 {
-        let slots = store.as_mut_slice();
-        // SAFETY: the address is only handed back to the app_* exports while the leaked array keeps it alive.
-        address = unsafe int_from_ptr<usize>(mut_ptr_of(slots));
-    }
-    mem::leak<array::Array<game::App>>(move store);
+    // SAFETY: heap_zeroed handed back zeroed, leaked memory as large as an App, and an App holds only copy data.
+    let p = unsafe ptr_from_int<ptr<game::App>>(address);
+    // SAFETY: as above; init_app writes every field before anything reads the App.
+    let app = unsafe &var p.*;
+    game::init_app(app, avatar == 1);
     return address;
 }
 

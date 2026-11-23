@@ -23,7 +23,7 @@ states.json は runs (headless に渡す引数) と machines で (コードか�
 unreached (状態 -> 遊び手が入らない理由)・parent ([親の機械, 親の状態])・reset (新しい回の状態。省くと initial) を書く。想定外の遷移・書いていない状態・理由なく入らない状態・入るようになったのに unreached に残っている状態で落ちる。
 balance.json は checks の列で、それぞれ name・runs (headless の引数の列。{seed} は seeds の数に置き換える)・seeds・match (正規表現)・min・max を書く。
 measure は rate (match に当たった回の割合) か mean (match の最初の組の数の平均)。
-verify.json の budgets は wasm_gzip_kb (wasm の gzip の大きさ)・overlay_items (画面の部品の数)・web_first_load_mb (Web 版を Chrome で開き、host が始めの読み込み (後ろで読む音も) と最初のコマを終えた合図 (window.kegaLoaded) を出して、読み込みが 1 秒静かになるまでに読んだファイルの合計。圧縮の前。合図が来ない・静かにならなければ落とす。超えたら大きい順に出す)・meshes_lost (runs の headless の出力から match で scene.meshes_lost を読み、1 つでもあれば落とす)。
+verify.json の budgets は wasm_gzip_kb (wasm の gzip の大きさ)・wasm_stack_kb (--opt の wasm で export から最も深い shadow stack。無ければ kizu の上限の 3/4。超えたら経路を出す。tools/wasm_stack.py)・overlay_items (画面の部品の数)・web_first_load_mb (Web 版を Chrome で開き、host が始めの読み込み (後ろで読む音も) と最初のコマを終えた合図 (window.kegaLoaded) を出して、読み込みが 1 秒静かになるまでに読んだファイルの合計。圧縮の前。合図が来ない・静かにならなければ落とす。超えたら大きい順に出す)・meshes_lost (runs の headless の出力から match で scene.meshes_lost を読み、1 つでもあれば落とす)。
 verify.json の exclude にルールの id ごとの除外を、limits にルールの id ごとの上限を足せる。
 git に入れない素材を道具で作るゲームは、verify.json の assets_make に作る命令を書く (assets の段が落ちた時に出す)。
 """
@@ -44,6 +44,7 @@ from pathlib import Path
 
 from games import game_dir, given, named, place, shown
 from machines import load_config
+import wasm_stack as wasm_stack_tool
 
 ROOT = Path(__file__).resolve().parent.parent
 CHROME = os.environ.get("CHROME", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
@@ -281,6 +282,7 @@ def budgets(game, headless):
         fits = size <= wasm_limit
         ok = ok and fits
         print(f"budget: wasm gzip {size:.1f}KB / {wasm_limit}KB" + ("" if fits else f" [{shown(game)}/verify.json の budgets] 減らすか、理由があれば上限を上げる"))
+    ok = wasm_stack(game, config.get("wasm_stack_kb")) and ok
     items = config.get("overlay_items")
     if items is not None:
         most = 0
@@ -304,6 +306,23 @@ def budgets(game, headless):
     if wasm_limit is None and items is None and load_limit is None:
         print(f"budget: {shown(game)}/verify.json に budgets が無い")
     return ok
+
+
+def wasm_stack(game, limit):
+    kizu = os.environ.get("KIZU", "kizu")
+    with tempfile.TemporaryDirectory(prefix="kega-stack-") as tmp:
+        wat = Path(tmp) / "app.wat"
+        built = subprocess.run([kizu, "build", "--target", "wasm32-browser", "--emit", "wat", "--opt", "-o", str(wat), str(game_dir(game))], capture_output=True, text=True)
+        if built.returncode != 0:
+            print(f"budget: wasm の stack を測る wat を作れなかった\n{built.stderr}")
+            return False
+        if limit is None:
+            room = wasm_stack_tool.parse(wat)[3]
+            limit = room * 3 // 4 // 1024 if room else 6144
+        passed = wasm_stack_tool.main(["check", str(wat), str(limit)]) == 0
+    if not passed:
+        print(f"  上限は [{shown(game)}/verify.json の budgets の wasm_stack_kb]")
+    return passed
 
 
 FIRST_LOAD_PROBE = """<script>

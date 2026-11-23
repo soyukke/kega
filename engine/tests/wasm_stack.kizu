@@ -1,0 +1,151 @@
+import probe::engine;
+import std;
+import std::mem;
+
+pub struct ProbeApp {
+    pub tick: i64,
+    pub big: [262144]u64,
+    pub frame: engine::Frame,
+    pub total: i64,
+}
+
+fn init_probe(app: &var ProbeApp) -> void {
+    app.tick = 0;
+    for 0..262144 |i| {
+        app.big[i] = 0;
+    }
+    engine::reset_frame(&var app.frame);
+    app.total = 7;
+}
+
+fn step(app: &var ProbeApp) -> void {
+    engine::clear_frame(&var app.frame);
+    engine::set_overlay_limit(&var app.frame.overlay, engine::overlay_capacity());
+    for 0..300 |k| {
+        let i = engine::rect(&var app.frame.overlay, k, cast<f64>(k), cast<f64>(app.tick), 10.0, 10.0, 0x336699, 0.5);
+        engine::set_blend(&var app.frame.overlay, i, engine::blend_add());
+        engine::set_text_scale(&var app.frame.overlay, i, 1.5, 0.5);
+    }
+    engine::add_shape(&var app.frame.scene, 0.0, 1.0, 2.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0xff0000, 0, 0, 1.0);
+    engine::note(&var app.frame.notes, 1001, app.tick, 2, 3);
+    app.big[app.tick % 262144] = cast<u64>(app.tick + 1);
+    app.total = app.total + app.tick;
+    app.tick = app.tick + 1;
+    engine::close_frame(&var app.frame);
+}
+
+fn fingerprint(app: &var ProbeApp) -> i64 {
+    var hash = engine::frame_fingerprint(&app.frame);
+    hash = (hash * 31 + app.total) % 1000000007;
+    hash = (hash * 31 + cast<i64>(app.big[3])) % 1000000007;
+    return hash;
+}
+
+fn check_reset_frame() -> bool {
+    let address = engine::heap_zeroed(mem::size_of<engine::Frame>());
+    if address == 0 {
+        return false;
+    }
+    // SAFETY: heap_zeroed handed back zeroed, leaked memory as large as a Frame, which holds only copy data.
+    let p = unsafe ptr_from_int<ptr<engine::Frame>>(address);
+    // SAFETY: as above; reset_frame writes every field before the loop below reads it.
+    let dirty = unsafe &var p.*;
+    engine::reset_frame(dirty);
+    for 0..3 |t| {
+        engine::clear_frame(dirty);
+        engine::set_overlay_limit(&var dirty.overlay, engine::overlay_capacity());
+        for 0..engine::overlay_capacity() |k| {
+            let i = engine::rect(&var dirty.overlay, k, 1.0, 2.0, 3.0, 4.0, 0xffffff, 0.25);
+            engine::set_blend(&var dirty.overlay, i, engine::blend_add());
+            engine::set_text_scale(&var dirty.overlay, i, 2.0, 3.0);
+        }
+        engine::add_shape(&var dirty.scene, 0.0, 1.0, 2.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0xff0000, 0, 0, 1.0);
+        for 0..engine::max_notes() |k| {
+            engine::note(&var dirty.notes, 1001, k, t, 3);
+        }
+        engine::play(&var dirty.sound, 1, 0.5, 2.0);
+        engine::loop_set(&var dirty.sound, 2, 3, 0.5, 1.5);
+        dirty.cursor = 3;
+        dirty.cursor_image = 4;
+        engine::close_frame(dirty);
+    }
+    engine::reset_frame(dirty);
+    let fresh = engine::new_frame();
+    var same = engine::frame_fingerprint(&fresh) == engine::frame_fingerprint(dirty);
+    same = same and fresh.overlay.limit == dirty.overlay.limit and fresh.overlay.count == dirty.overlay.count and fresh.overlay.args_used == dirty.overlay.args_used;
+    same = same and fresh.overlay.grid == dirty.overlay.grid and fresh.overlay.text_cell == dirty.overlay.text_cell;
+    same = same and fresh.notes.count == dirty.notes.count and fresh.notes.sent == dirty.notes.sent and fresh.notes.delivered == dirty.notes.delivered;
+    same = same and fresh.sound.count == dirty.sound.count and fresh.sound.sent == dirty.sound.sent and fresh.sound.loop_id[2] == dirty.sound.loop_id[2];
+    same = same and fresh.scene.count == dirty.scene.count and fresh.cursor_image == dirty.cursor_image and fresh.cursor == dirty.cursor and fresh.sent == dirty.sent;
+    for 0..engine::overlay_capacity() |k| {
+        same = same and dirty.overlay.blend[k] == 0 and dirty.overlay.x[k] == 0 and dirty.overlay.arg_value[k] == 0;
+    }
+    return same;
+}
+
+fn place_probe() -> usize {
+    let address = engine::heap_zeroed(mem::size_of<ProbeApp>());
+    if address == 0 {
+        return 0;
+    }
+    // SAFETY: heap_zeroed handed back zeroed, leaked memory as large as a ProbeApp, which holds only copy data.
+    let p = unsafe ptr_from_int<ptr<ProbeApp>>(address);
+    // SAFETY: as above; init_probe writes every field before anything reads it.
+    let app = unsafe &var p.*;
+    init_probe(app);
+    return address;
+}
+
+fn run(frames: i64) -> i64 {
+    let address = place_probe();
+    if address == 0 {
+        return -1;
+    }
+    // SAFETY: address came from place_probe.
+    let p = unsafe ptr_from_int<ptr<ProbeApp>>(address);
+    // SAFETY: as above.
+    let app = unsafe &var p.*;
+    for 0..frames |f| {
+        step(app);
+    }
+    return fingerprint(app);
+}
+
+export "browser" fn probe_new() -> usize {
+    return place_probe();
+}
+
+export "browser" fn probe_step(address: usize) -> void {
+    // SAFETY: address came from probe_new.
+    let p = unsafe ptr_from_int<ptr<ProbeApp>>(address);
+    // SAFETY: as above.
+    let app = unsafe &var p.*;
+    step(app);
+}
+
+export "browser" fn probe_emit(address: usize) -> void {
+    // SAFETY: address came from probe_new.
+    let p = unsafe ptr_from_int<ptr<ProbeApp>>(address);
+    // SAFETY: as above.
+    let app = unsafe &var p.*;
+    engine::emit_frame(&var app.frame);
+}
+
+export "browser" fn probe_fingerprint(address: usize) -> i32 {
+    // SAFETY: address came from probe_new.
+    let p = unsafe ptr_from_int<ptr<ProbeApp>>(address);
+    // SAFETY: as above.
+    let app = unsafe &var p.*;
+    return cast<i32>(fingerprint(app));
+}
+
+pub fn main() -> !std::process::ExitStatus {
+    comptime if std::target::is_native() {
+        if !check_reset_frame() {
+            print("wasm-stack: reset_frame が new_frame と違う値を残した");
+            return std::process::ExitStatus::Failure;
+        }
+        print(run(5));
+    }
+    return std::process::ExitStatus::Success;
+}
