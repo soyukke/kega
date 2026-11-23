@@ -251,6 +251,21 @@ local services = {
 		end,
 	},
 }
+local nowSent: { number } = {}
+local DateTime = {
+	now = function()
+		return {
+			UnixTimestamp = 1795412700,
+			ToLocalTime = function()
+				return { Year = 2026, Month = 11, Day = 23, Hour = 14, Minute = 5, Second = 0 }
+			end,
+		}
+	end,
+	fromUniversalTime = function(year: number, month: number, day: number, hour: number, minute: number, second: number)
+		check(year == 2026 and month == 11 and day == 23 and hour == 14 and minute == 5 and second == 0, "Host: 地域の日時を UTC として読み直す")
+		return { UnixTimestamp = 1795412700 + 540 * 60 }
+	end,
+}
 local game = {
 	GetService = function(_, name: string)
 		return services[name]
@@ -432,6 +447,9 @@ local logic = {
 	end,
 	app_event = function(app, kind: number, a: number, _b: number, _c: number)
 		eventsSeen += 1
+		if kind == 34 then
+			table.insert(nowSent, a * 10000 + _b)
+		end
 		if kind == 99 then
 			-- open_frame を呼び忘れて直接 note / play を積む。
 			addSound(app.frame.sound, 1)
@@ -479,6 +497,7 @@ end
 check(#playedSfx == 2, "Host Frame 3..7: 効果音が再送されない (" .. #playedSfx .. ")")
 check(#savedBatches == 1, "Host Frame 3..7: NOTE_SAVE が再送されない")
 check(#noteCalls == 2, "Host Frame 3..7: onNote が再送されない (" .. #noteCalls .. ")")
+check(#nowSent == 1 and nowSent[1] == 1795412700 * 10000 + 540, "Host: event_now (34) は秒が変わった時だけ、UNIX 秒と時差の分で送る (" .. #nowSent .. ")")
 
 if failures > 0 then
 	error(failures .. " failures")

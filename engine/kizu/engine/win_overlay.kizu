@@ -183,6 +183,7 @@ pub struct WinCanvas {
     system_face: WinFace,
     more: [4]WinFace,
     more_keys: [4]i64,
+    light: WinSurface,
     pub painted: Painted,
 }
 
@@ -247,7 +248,7 @@ pub fn new_win_canvas() -> WinCanvas {
         share = cast<f64>(ascent.value % 65536) / cast<f64>(em.value % 65536);
     }
     let cap = win_cap(family.value, win_bold(), format.value, share);
-    return WinCanvas { pixels: 0, width: 0, height: 0, bitmap: 0, graphics: 0, family: family.value, format: format.value, ascent: share, cap: cap, style: win_bold(), embolden: 0.06, font_data: 0, font_bytes: 0, shade: WinShade { pixels: 0, bitmap: 0, graphics: 0, width: 0, height: 0, alpha: -1 }, images: [512]usize{}, streams: [512]usize{}, image_names: win_no_icon_name, image_total: 0, language: win_first_language(), base_family: family.value, base_ascent: share, base_cap: 0.0, base_style: win_bold(), base_embolden: 0.06, base_font_data: 0, base_font_bytes: 0, photos: [8]usize{}, photo_pixels: [8]usize{}, stand_in: 0, stand_in_pixels: 0, system_face: WinFace { family: family.value, ascent: share, cap: cap, style: win_bold(), embolden: 0.06, data: 0, bytes: 0 }, more: [4]WinFace{ no_win_face(), no_win_face(), no_win_face(), no_win_face() }, more_keys: [4]i64{}, painted: new_painted() };
+    return WinCanvas { pixels: 0, width: 0, height: 0, bitmap: 0, graphics: 0, family: family.value, format: format.value, ascent: share, cap: cap, style: win_bold(), embolden: 0.06, font_data: 0, font_bytes: 0, shade: WinShade { pixels: 0, bitmap: 0, graphics: 0, width: 0, height: 0, alpha: -1 }, images: [512]usize{}, streams: [512]usize{}, image_names: win_no_icon_name, image_total: 0, language: win_first_language(), base_family: family.value, base_ascent: share, base_cap: 0.0, base_style: win_bold(), base_embolden: 0.06, base_font_data: 0, base_font_bytes: 0, photos: [8]usize{}, photo_pixels: [8]usize{}, stand_in: 0, stand_in_pixels: 0, system_face: WinFace { family: family.value, ascent: share, cap: cap, style: win_bold(), embolden: 0.06, data: 0, bytes: 0 }, more: [4]WinFace{ no_win_face(), no_win_face(), no_win_face(), no_win_face() }, more_keys: [4]i64{}, light: WinSurface { pixels: 0, bitmap: 0, graphics: 0 }, painted: new_painted() };
 }
 
 fn win_first_language() -> i64 {
@@ -503,7 +504,7 @@ fn win_paint_patch(canvas: &var WinCanvas, overlay: &Overlay, texts: &Words) -> 
         for 0..overlay.count |i| {
             let b = painted_box(&canvas.painted, i);
             if boxes_meet(&b, &area) {
-                win_paint_item(canvas, overlay, i, s, texts);
+                win_paint_item(canvas, overlay, i, s, texts, &area);
             }
         }
     }
@@ -516,6 +517,8 @@ fn win_paint_patch(canvas: &var WinCanvas, overlay: &Overlay, texts: &Words) -> 
 fn win_clear_canvas(canvas: &var WinCanvas, width: i64, height: i64) -> void {
     if canvas.graphics == 0 or canvas.width != width or canvas.height != height {
         win_drop_surface(canvas.pixels, canvas.bitmap, canvas.graphics);
+        win_drop_surface(canvas.light.pixels, canvas.light.bitmap, canvas.light.graphics);
+        canvas.light = WinSurface { pixels: 0, bitmap: 0, graphics: 0 };
         let surface = win_surface(width, height);
         canvas.pixels = surface.pixels;
         canvas.bitmap = surface.bitmap;
@@ -646,20 +649,50 @@ pub fn win_address_f32(view: []f32) -> usize {
 fn win_paint_overlay(canvas: &var WinCanvas, overlay: &Overlay, texts: &Words) -> void {
     let g = canvas.graphics;
     let s = cast<f64>(canvas.height) / 1000.0;
+    let whole = PaintBox { x0: 0, y0: 0, x1: canvas.width, y1: canvas.height };
     for 0..overlay.count |i| {
         let b = win_item_box_font(canvas, overlay, i, texts);
         painted_set_box(&var canvas.painted, i, &b);
-        win_paint_item(canvas, overlay, i, s, texts);
+        win_paint_item(canvas, overlay, i, s, texts, &whole);
     }
     // SAFETY: g is valid.
     unsafe GdipFlush(g, 1);
 }
 
-fn win_paint_item(canvas: &var WinCanvas, overlay: &Overlay, i: i64, s: f64, texts: &Words) -> void {
-    let g = canvas.graphics;
+fn win_paint_item(canvas: &var WinCanvas, overlay: &Overlay, i: i64, s: f64, texts: &Words, area: &PaintBox) -> void {
     if overlay.alpha[i] <= 0 and overlay.alpha2[i] <= 0 {
         return;
     }
+    if overlay.blend[i] != 1 {
+        win_draw_item(canvas, overlay, i, s, texts);
+        return;
+    }
+    if canvas.light.graphics == 0 {
+        canvas.light = win_surface(canvas.width, canvas.height);
+    }
+    let b = painted_box(&canvas.painted, i);
+    let lit = PaintBox { x0: math::max<i64>(b.x0, area.x0), y0: math::max<i64>(b.y0, area.y0), x1: math::min<i64>(b.x1, area.x1), y1: math::min<i64>(b.y1, area.y1) };
+    if lit.x1 <= lit.x0 or lit.y1 <= lit.y0 {
+        return;
+    }
+    let main = canvas.graphics;
+    let light = canvas.light.graphics;
+    // SAFETY: light is valid; the clip keeps the item inside the pixels added and cleared below.
+    unsafe GdipSetClipRect(light, cast<f32>(lit.x0), cast<f32>(lit.y0), cast<f32>(lit.x1 - lit.x0), cast<f32>(lit.y1 - lit.y0), 0);
+    canvas.graphics = light;
+    win_draw_item(canvas, overlay, i, s, texts);
+    canvas.graphics = main;
+    // SAFETY: light is valid.
+    unsafe GdipResetClip(light);
+    // SAFETY: both graphics are valid; flushing makes their pixels readable.
+    unsafe GdipFlush(light, 1);
+    // SAFETY: as above.
+    unsafe GdipFlush(main, 1);
+    add_light_bytes(canvas.pixels, canvas.light.pixels, canvas.width * 4, canvas.height, &lit);
+}
+
+fn win_draw_item(canvas: &var WinCanvas, overlay: &Overlay, i: i64, s: f64, texts: &Words) -> void {
+    let g = canvas.graphics;
     var state = WinOut { value: 0 };
     // SAFETY: g is valid; every save is restored below.
     unsafe GdipSaveGraphics(g, &var state);
