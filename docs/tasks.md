@@ -59,5 +59,6 @@ kega で「AI が変更 → 検査 → 見つけたミスをルールにする�
 - [x] K53 文の中の絵 `{icon:名前}` が Mac・Windows・Web で同じ位置に描かれるか (高さ・縦横比・行のまん中・揃え・幅に入れる縮小・折り返し) を撮って確かめる `engine/tests/inline_icon` (#137)
 - [x] K54 Godot の ACES の白 `Look` の `tonemap_white` と、Godot 4 の Compatibility の描画と同じ仕上げ `post_style_compatibility()` を Mac・Windows・Web に足し、Godot 4.6 の Forward+ と Compatibility で撮った絵との撮り比べ (`engine/tests/godot_look`) を検査に入れる (#130。Roblox は無し。既定は今の絵)
 - [x] K55 形とメッシュの面を Godot 4.6 の Compatibility の StandardMaterial3D と同じ式で照らす `Look` の `shade_style` (`shade_style_compatibility()`) と日の鏡面反射 `sun_specular` を Mac・Windows・Web に足し、光の当たる板の撮り比べを `engine/tests/godot_look` に入れる (#140。Roblox は無し。既定は今の絵)
-- [x] K56 同時に走る kizu の native build が一時 dir と build cache を取り合い、成功で返ったのに出力が無い・NotFound で落ちる (#145、kizu-lang/kizu#2132)。`./kega` が KIZU を `tools/kizu` (呼ぶたびに別の TMPDIR、build は cache ごとに 1 本ずつ) に向け、`engine/tests/kizu_parallel.py` が同時の build を確かめる
-- [ ] K57 kizu が #2132 を直した release に上げたら `tools/kizu` の lock と TMPDIR を外す (`kizu-parallel-test` は残す)
+- [x] K56 Web で最初の画面に要らない模型と音を、最初のコマの後に裏で読む `start` の `first` を足し、`web_first_load_mb` が裏の分を数えず全部読み終わるかを確かめる (#142)
+- [x] K57 同時に走る kizu の native build が一時 dir と build cache を取り合い、成功で返ったのに出力が無い・NotFound で落ちる (#145、kizu-lang/kizu#2132)。`./kega` が KIZU を `tools/kizu` (呼ぶたびに別の TMPDIR、build は cache ごとに 1 本ずつ) に向け、`engine/tests/kizu_parallel.py` が同時の build を確かめる
+- [ ] K58 kizu が #2132 を直した release に上げたら `tools/kizu` の lock と TMPDIR を外す (`kizu-parallel-test` は残す)
