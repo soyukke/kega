@@ -1,0 +1,830 @@
+import std::math;
+
+pub fn max_mesh_vertices() -> i64 {
+    return 32768;
+}
+
+pub fn max_mesh_indices() -> i64 {
+    return 196608;
+}
+
+pub fn max_outline_points() -> i64 {
+    return 256;
+}
+
+fn mesh_max_grid_cells() -> i64 {
+    return 16384;
+}
+
+pub struct MeshData {
+    pub vertices: i64,
+    pub indices: i64,
+    pub lost: i64,
+    pub metallic: f64,
+    pub roughness: f64,
+    pub two_sided: bool,
+    pub v: [262144]f32,
+    pub index: [196608]u32,
+    grid: [49152]f64,
+}
+
+pub struct MeshMark {
+    pub vertex: i64,
+    pub index: i64,
+}
+
+pub struct MeshOutline {
+    pub count: i64,
+    pub x: [256]f64,
+    pub y: [256]f64,
+}
+
+pub struct MeshPath {
+    pub count: i64,
+    pub x: [256]f64,
+    pub y: [256]f64,
+    pub z: [256]f64,
+}
+
+pub struct TaperBox {
+    pub bottom_w: f64,
+    pub bottom_d: f64,
+    pub top_w: f64,
+    pub top_d: f64,
+    pub height: f64,
+    pub radius: f64,
+    pub edge: f64,
+    pub steps: i64,
+    pub shift_x: f64,
+    pub shift_z: f64,
+}
+
+struct MeshLoft {
+    levels: i64,
+    points: i64,
+    closed: bool,
+    level_smooth: [256]bool,
+    point_smooth: [256]bool,
+    first_fixed: bool,
+    last_fixed: bool,
+    first_normal: [3]f64,
+    last_normal: [3]f64,
+    crease: f64,
+}
+
+pub fn no_mesh_data(id: i64, m: &var MeshData) -> void {
+    return;
+}
+
+pub fn mesh_reset(m: &var MeshData) -> void {
+    m.vertices = 0;
+    m.indices = 0;
+    m.lost = 0;
+    m.metallic = 0.0;
+    m.roughness = 0.5;
+    m.two_sided = false;
+}
+
+pub fn mesh_mark(m: &MeshData) -> MeshMark {
+    return MeshMark { vertex: m.vertices, index: m.indices };
+}
+
+pub fn new_outline() -> MeshOutline {
+    return MeshOutline { count: 0, x: [256]f64{}, y: [256]f64{} };
+}
+
+pub fn outline_point(o: &var MeshOutline, x: f64, y: f64) -> void {
+    if o.count >= max_outline_points() {
+        return;
+    }
+    o.x[o.count] = x;
+    o.y[o.count] = y;
+    o.count = o.count + 1;
+}
+
+pub fn outline_arc(o: &var MeshOutline, cx: f64, cy: f64, radius: f64, from: f64, to: f64, steps: i64) -> void {
+    let n = math::max<i64>(steps, 1);
+    for 0..n + 1 |k| {
+        let a = from + (to - from) * cast<f64>(k) / cast<f64>(n);
+        outline_point(o, cx + radius * math::cos<f64>(a), cy + radius * math::sin<f64>(a));
+    }
+}
+
+pub fn outline_circle(radius: f64, sides: i64) -> MeshOutline {
+    var o = new_outline();
+    let n = math::clamp<i64>(sides, 3, max_outline_points());
+    for 0..n |k| {
+        let a = math::tau<f64>() * cast<f64>(k) / cast<f64>(n);
+        outline_point(&var o, radius * math::cos<f64>(a), radius * math::sin<f64>(a));
+    }
+    return o;
+}
+
+fn mesh_rect_ring(o: &var MeshOutline, w: f64, d: f64, radius: f64, steps: i64, cx: f64, cy: f64) -> void {
+    let hx = math::max<f64>(w, 0.0) / 2.0;
+    let hy = math::max<f64>(d, 0.0) / 2.0;
+    let r = math::clamp<f64>(radius, 0.0, math::min<f64>(hx, hy));
+    o.count = 0;
+    for 0..4 |corner| {
+        var sx = 1.0;
+        var sy = 1.0;
+        if corner == 1 or corner == 2 {
+            sx = -1.0;
+        }
+        if corner >= 2 {
+            sy = -1.0;
+        }
+        let start = math::pi<f64>() / 2.0 * cast<f64>(corner);
+        for 0..steps + 1 |k| {
+            var a = start;
+            if steps > 0 {
+                a = start + math::pi<f64>() / 2.0 * cast<f64>(k) / cast<f64>(steps);
+            }
+            var ox = r * math::cos<f64>(a);
+            var oy = r * math::sin<f64>(a);
+            if steps == 0 {
+                ox = r * sx;
+                oy = r * sy;
+            }
+            outline_point(o, cx + sx * (hx - r) + ox, cy + sy * (hy - r) + oy);
+        }
+    }
+}
+
+pub fn outline_rect(w: f64, d: f64, radius: f64, steps: i64) -> MeshOutline {
+    var o = new_outline();
+    var n = math::clamp<i64>(steps, 0, 63);
+    if radius <= 0.0 {
+        n = 0;
+    }
+    mesh_rect_ring(&var o, w, d, radius, n, 0.0, 0.0);
+    return o;
+}
+
+pub fn new_path() -> MeshPath {
+    return MeshPath { count: 0, x: [256]f64{}, y: [256]f64{}, z: [256]f64{} };
+}
+
+pub fn path_point(p: &var MeshPath, x: f64, y: f64, z: f64) -> void {
+    if p.count >= max_outline_points() {
+        return;
+    }
+    p.x[p.count] = x;
+    p.y[p.count] = y;
+    p.z[p.count] = z;
+    p.count = p.count + 1;
+}
+
+pub fn taper_box(w: f64, d: f64, height: f64) -> TaperBox {
+    return TaperBox { bottom_w: w, bottom_d: d, top_w: w, top_d: d, height: height, radius: 0.0, edge: 0.0, steps: 4, shift_x: 0.0, shift_z: 0.0 };
+}
+
+fn mesh_sub3(a: &[3]f64, b: &[3]f64) -> [3]f64 {
+    return [3]f64{ a[0] - b[0], a[1] - b[1], a[2] - b[2] };
+}
+
+fn mesh_cross3(a: &[3]f64, b: &[3]f64) -> [3]f64 {
+    return [3]f64{ a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0] };
+}
+
+fn mesh_dot3(a: &[3]f64, b: &[3]f64) -> f64 {
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}
+
+fn mesh_unit3(a: &[3]f64) -> [3]f64 {
+    let length = math::sqrt<f64>(mesh_dot3(a, a));
+    if length < 1.0e-30 {
+        return [3]f64{ 0.0, 1.0, 0.0 };
+    }
+    return [3]f64{ a[0] / length, a[1] / length, a[2] / length };
+}
+
+fn mesh_cell(m: &MeshData, at: i64) -> [3]f64 {
+    return [3]f64{ m.grid[at * 3], m.grid[at * 3 + 1], m.grid[at * 3 + 2] };
+}
+
+fn mesh_set_cell(m: &var MeshData, at: i64, x: f64, y: f64, z: f64) -> void {
+    m.grid[at * 3] = x;
+    m.grid[at * 3 + 1] = y;
+    m.grid[at * 3 + 2] = z;
+}
+
+fn mesh_same_cell(m: &MeshData, a: i64, b: i64) -> bool {
+    let p = mesh_cell(m, a);
+    let q = mesh_cell(m, b);
+    let d = mesh_sub3(&p, &q);
+    return mesh_dot3(&d, &d) < 1.0e-20;
+}
+
+fn mesh_put_vertex(m: &var MeshData, p: &[3]f64, n: &[3]f64) -> void {
+    let k = m.vertices * 8;
+    m.v[k] = cast<f32>(p[0]);
+    m.v[k + 1] = cast<f32>(p[1]);
+    m.v[k + 2] = cast<f32>(p[2]);
+    m.v[k + 3] = cast<f32>(n[0]);
+    m.v[k + 4] = cast<f32>(n[1]);
+    m.v[k + 5] = cast<f32>(n[2]);
+    m.v[k + 6] = cast<f32>(0.0);
+    m.v[k + 7] = cast<f32>(0.0);
+    m.vertices = m.vertices + 1;
+}
+
+fn mesh_put_triangle(m: &var MeshData, a: i64, b: i64, c: i64) -> void {
+    m.index[m.indices] = cast<u32>(a);
+    m.index[m.indices + 1] = cast<u32>(b);
+    m.index[m.indices + 2] = cast<u32>(c);
+    m.indices = m.indices + 3;
+}
+
+fn mesh_face(m: &MeshData, l: &MeshLoft, band: i64, edge: i64) -> [3]f64 {
+    let n = l.points;
+    let next = (edge + 1) % n;
+    let a = mesh_cell(m, band * n + edge);
+    let b = mesh_cell(m, band * n + next);
+    let c = mesh_cell(m, (band + 1) * n + next);
+    let d = mesh_cell(m, (band + 1) * n + edge);
+    let across = mesh_sub3(&c, &a);
+    let back = mesh_sub3(&d, &b);
+    return mesh_cross3(&across, &back);
+}
+
+fn mesh_edge_count(l: &MeshLoft) -> i64 {
+    if l.closed {
+        return l.points;
+    }
+    return l.points - 1;
+}
+
+fn mesh_add_face(m: &MeshData, l: &MeshLoft, band: i64, edge: i64, sum: &var [3]f64) -> void {
+    var e = edge;
+    if l.closed {
+        e = (edge + l.points) % l.points;
+    }
+    if band < 0 or band >= l.levels - 1 or e < 0 or e >= mesh_edge_count(l) {
+        return;
+    }
+    let f = mesh_face(m, l, band, e);
+    sum[0] = sum[0] + f[0];
+    sum[1] = sum[1] + f[1];
+    sum[2] = sum[2] + f[2];
+}
+
+fn mesh_loft_normal(m: &MeshData, l: &MeshLoft, level: i64, low_band: bool, high_band: bool, point: i64, low_edge: bool, high_edge: bool, around: &[3]f64, collapsed: bool) -> [3]f64 {
+    if level == 0 and l.first_fixed {
+        return [3]f64{ l.first_normal[0], l.first_normal[1], l.first_normal[2] };
+    }
+    if level == l.levels - 1 and l.last_fixed {
+        return [3]f64{ l.last_normal[0], l.last_normal[1], l.last_normal[2] };
+    }
+    var sum = [3]f64{};
+    for 0..2 |b| {
+        if (b == 0 and !low_band) or (b == 1 and !high_band) {
+            continue;
+        }
+        if low_edge {
+            mesh_add_face(m, l, level - 1 + b, point - 1, &var sum);
+        }
+        if high_edge {
+            mesh_add_face(m, l, level - 1 + b, point, &var sum);
+        }
+    }
+    let own = mesh_unit3(&sum);
+    if collapsed {
+        let all = mesh_unit3(around);
+        if mesh_dot3(&own, &all) >= math::cos<f64>(l.crease / 2.0) and mesh_dot3(around, around) > 1.0e-30 {
+            return all;
+        }
+    }
+    return own;
+}
+
+fn mesh_loft(m: &var MeshData, l: &MeshLoft) -> void {
+    let n = l.points;
+    let edges = mesh_edge_count(l);
+    let bands = l.levels - 1;
+    if bands < 1 or edges < 1 {
+        return;
+    }
+    var row_low = [256]i64{};
+    var row_high = [256]i64{};
+    var rows = 0;
+    for 0..l.levels |i| {
+        row_low[i] = rows;
+        if i > 0 and i < l.levels - 1 and !l.level_smooth[i] {
+            rows = rows + 1;
+        }
+        row_high[i] = rows;
+        rows = rows + 1;
+    }
+    var col_low = [256]i64{};
+    var col_high = [256]i64{};
+    var cols = 0;
+    for 0..n |p| {
+        col_low[p] = cols;
+        let end = !l.closed and (p == 0 or p == n - 1);
+        if !end and !l.point_smooth[p] {
+            cols = cols + 1;
+        }
+        col_high[p] = cols;
+        cols = cols + 1;
+    }
+    if m.vertices + rows * cols > max_mesh_vertices() or m.indices + bands * edges * 6 > max_mesh_indices() {
+        m.lost = m.lost + 1;
+        return;
+    }
+    let base = m.vertices;
+    for 0..l.levels |i| {
+        var collapsed = true;
+        for 1..n |p| {
+            if !mesh_same_cell(m, i * n, i * n + p) {
+                collapsed = false;
+            }
+        }
+        let split = row_low[i] != row_high[i];
+        for 0..2 |side| {
+            if side == 1 and !split {
+                continue;
+            }
+            let low_band = !split or side == 0;
+            let high_band = !split or side == 1;
+            var around = [3]f64{};
+            if collapsed {
+                for 0..edges |e| {
+                    if low_band {
+                        mesh_add_face(m, l, i - 1, e, &var around);
+                    }
+                    if high_band {
+                        mesh_add_face(m, l, i, e, &var around);
+                    }
+                }
+            }
+            for 0..n |p| {
+                let cut = col_low[p] != col_high[p];
+                let position = mesh_cell(m, i * n + p);
+                for 0..2 |turn| {
+                    if turn == 1 and !cut {
+                        continue;
+                    }
+                    let normal = mesh_loft_normal(m, l, i, low_band, high_band, p, !cut or turn == 0, !cut or turn == 1, &around, collapsed);
+                    mesh_put_vertex(m, &position, &normal);
+                }
+            }
+        }
+    }
+    for 0..bands |b| {
+        for 0..edges |e| {
+            let next = (e + 1) % n;
+            let a = base + row_high[b] * cols + col_high[e];
+            let c = base + row_low[b + 1] * cols + col_low[next];
+            let low_same = mesh_same_cell(m, b * n + e, b * n + next);
+            let high_same = mesh_same_cell(m, (b + 1) * n + e, (b + 1) * n + next);
+            let left_same = mesh_same_cell(m, b * n + e, (b + 1) * n + e);
+            let right_same = mesh_same_cell(m, b * n + next, (b + 1) * n + next);
+            if !low_same and !right_same and !mesh_same_cell(m, b * n + e, (b + 1) * n + next) {
+                mesh_put_triangle(m, a, base + row_high[b] * cols + col_low[next], c);
+            }
+            if !high_same and !left_same and !mesh_same_cell(m, b * n + e, (b + 1) * n + next) {
+                mesh_put_triangle(m, a, c, base + row_low[b + 1] * cols + col_high[e]);
+            }
+        }
+    }
+}
+
+fn mesh_turn2(o: &MeshOutline, a: i64, b: i64, c: i64) -> f64 {
+    return (o.x[b] - o.x[a]) * (o.y[c] - o.y[a]) - (o.y[b] - o.y[a]) * (o.x[c] - o.x[a]);
+}
+
+fn mesh_ear_free(o: &MeshOutline, order: &[256]i64, left: i64, k: i64) -> bool {
+    let a = order[(k + left - 1) % left];
+    let b = order[k];
+    let c = order[(k + 1) % left];
+    for 0..left |j| {
+        let p = order[j];
+        if p == a or p == b or p == c {
+            continue;
+        }
+        if mesh_turn2(o, a, b, p) > 0.0 and mesh_turn2(o, b, c, p) > 0.0 and mesh_turn2(o, c, a, p) > 0.0 {
+            return false;
+        }
+    }
+    return true;
+}
+
+fn mesh_cap(m: &var MeshData, level: i64, n: i64, flat: &MeshOutline, normal: &[3]f64, top: bool) -> void {
+    if n < 3 {
+        return;
+    }
+    if m.vertices + n > max_mesh_vertices() or m.indices + (n - 2) * 3 > max_mesh_indices() {
+        m.lost = m.lost + 1;
+        return;
+    }
+    let base = m.vertices;
+    for 0..n |p| {
+        let position = mesh_cell(m, level * n + p);
+        mesh_put_vertex(m, &position, normal);
+    }
+    var order = [256]i64{};
+    for 0..n |k| {
+        order[k] = k;
+    }
+    var left = n;
+    while left >= 3 {
+        var pick = -1;
+        var thin = -1;
+        for 0..left |k| {
+            if pick >= 0 {
+                continue;
+            }
+            let area = mesh_turn2(flat, order[(k + left - 1) % left], order[k], order[(k + 1) % left]);
+            if area > 1.0e-18 {
+                if mesh_ear_free(flat, &order, left, k) {
+                    pick = k;
+                }
+            } else if area > -1.0e-18 and thin < 0 {
+                thin = k;
+            }
+        }
+        var draw = pick >= 0;
+        if pick < 0 {
+            pick = math::max<i64>(thin, 0);
+            draw = thin < 0;
+        }
+        if draw {
+            let a = base + order[(pick + left - 1) % left];
+            let b = base + order[pick];
+            let c = base + order[(pick + 1) % left];
+            if top {
+                mesh_put_triangle(m, a, b, c);
+            } else {
+                mesh_put_triangle(m, a, c, b);
+            }
+        }
+        for pick..left - 1 |k| {
+            order[k] = order[k + 1];
+        }
+        left = left - 1;
+        if left == 2 {
+            left = 0;
+        }
+    }
+}
+
+fn mesh_settle(m: &var MeshData, from: &MeshMark, lost: i64) -> void {
+    if m.lost != lost {
+        m.vertices = from.vertex;
+        m.indices = from.index;
+        m.lost = lost + 1;
+    }
+}
+
+fn mesh_outline_area(o: &MeshOutline) -> f64 {
+    var area = 0.0;
+    for 0..o.count |k| {
+        let next = (k + 1) % o.count;
+        area = area + o.x[k] * o.y[next] - o.x[next] * o.y[k];
+    }
+    return area / 2.0;
+}
+
+fn mesh_facing_left(o: &MeshOutline) -> MeshOutline {
+    var out = new_outline();
+    let turned = mesh_outline_area(o) < 0.0;
+    for 0..o.count |k| {
+        var from = k;
+        if turned {
+            from = o.count - 1 - k;
+        }
+        outline_point(&var out, o.x[from], o.y[from]);
+    }
+    return out;
+}
+
+fn mesh_bend2(o: &MeshOutline, a: i64, b: i64, c: i64) -> f64 {
+    let ux = o.x[b] - o.x[a];
+    let uy = o.y[b] - o.y[a];
+    let vx = o.x[c] - o.x[b];
+    let vy = o.y[c] - o.y[b];
+    return math::abs<f64>(math::atan2<f64>(ux * vy - uy * vx, ux * vx + uy * vy));
+}
+
+fn mesh_smooth_points(o: &MeshOutline, crease: f64, out: &var [256]bool) -> void {
+    let n = o.count;
+    for 0..n |p| {
+        out[p] = mesh_bend2(o, (p + n - 1) % n, p, (p + 1) % n) < crease;
+    }
+}
+
+fn mesh_miter(o: &MeshOutline, p: i64) -> [2]f64 {
+    let n = o.count;
+    let a = (p + n - 1) % n;
+    let c = (p + 1) % n;
+    var ux = o.x[p] - o.x[a];
+    var uy = o.y[p] - o.y[a];
+    var vx = o.x[c] - o.x[p];
+    var vy = o.y[c] - o.y[p];
+    let ul = math::hypot<f64>(ux, uy);
+    let vl = math::hypot<f64>(vx, vy);
+    if ul < 1.0e-12 or vl < 1.0e-12 {
+        return [2]f64{ 0.0, 0.0 };
+    }
+    ux = ux / ul;
+    uy = uy / ul;
+    vx = vx / vl;
+    vy = vy / vl;
+    let scale = 1.0 / math::max<f64>(1.0 + ux * vx + uy * vy, 0.2);
+    return [2]f64{ (uy + vy) * scale, (0.0 - ux - vx) * scale };
+}
+
+fn mesh_rim_inset(edge: f64, steps: i64, k: i64, top: bool) -> f64 {
+    let a = math::pi<f64>() / 2.0 * cast<f64>(k) / cast<f64>(steps);
+    if top {
+        return edge * (1.0 - math::cos<f64>(a));
+    }
+    return edge * (1.0 - math::sin<f64>(a));
+}
+
+fn mesh_rim_height(edge: f64, steps: i64, k: i64, top: bool, height: f64) -> f64 {
+    let a = math::pi<f64>() / 2.0 * cast<f64>(k) / cast<f64>(steps);
+    if top {
+        return height - edge + edge * math::sin<f64>(a);
+    }
+    return edge * (1.0 - math::cos<f64>(a));
+}
+
+fn mesh_rim_levels(edge: f64, steps: i64) -> i64 {
+    if edge <= 0.0 {
+        return 2;
+    }
+    return 2 * (steps + 1);
+}
+
+fn mesh_rim_loft(levels: i64, points: i64, rounded: bool, crease: f64) -> MeshLoft {
+    var l = MeshLoft { levels: levels, points: points, closed: true, level_smooth: [256]bool{}, point_smooth: [256]bool{}, first_fixed: rounded, last_fixed: rounded, first_normal: [3]f64{ 0.0, -1.0, 0.0 }, last_normal: [3]f64{ 0.0, 1.0, 0.0 }, crease: crease };
+    for 0..levels |i| {
+        l.level_smooth[i] = rounded;
+    }
+    return l;
+}
+
+pub fn mesh_extrude(m: &var MeshData, outline: &MeshOutline, depth: f64, bevel: f64, steps: i64, crease: f64) -> void {
+    let n = outline.count;
+    if n < 3 or depth <= 0.0 {
+        return;
+    }
+    let o = mesh_facing_left(outline);
+    let edge = math::clamp<f64>(bevel, 0.0, depth / 2.0);
+    let s = math::clamp<i64>(steps, 1, 32);
+    let levels = mesh_rim_levels(edge, s);
+    if levels * n > mesh_max_grid_cells() {
+        m.lost = m.lost + 1;
+        return;
+    }
+    var l = mesh_rim_loft(levels, n, edge > 0.0 and s >= 2, crease);
+    mesh_smooth_points(&o, crease, &var l.point_smooth);
+    var low = new_outline();
+    for 0..n |p| {
+        let away = mesh_miter(&o, p);
+        outline_point(&var low, o.x[p] - away[0] * edge, o.y[p] - away[1] * edge);
+        for 0..levels |i| {
+            var inset = 0.0;
+            var y = depth * cast<f64>(i);
+            if edge > 0.0 {
+                let top = i > s;
+                var k = i;
+                if top {
+                    k = i - s - 1;
+                }
+                inset = mesh_rim_inset(edge, s, k, top);
+                y = mesh_rim_height(edge, s, k, top, depth);
+            }
+            mesh_set_cell(m, i * n + p, o.x[p] - away[0] * inset, y, 0.0 - (o.y[p] - away[1] * inset));
+        }
+    }
+    let from = mesh_mark(m);
+    let lost = m.lost;
+    mesh_loft(m, &l);
+    mesh_cap(m, 0, n, &low, &l.first_normal, false);
+    mesh_cap(m, levels - 1, n, &low, &l.last_normal, true);
+    mesh_settle(m, &from, lost);
+}
+
+pub fn mesh_taper_box(m: &var MeshData, box: &TaperBox) -> void {
+    if box.height <= 0.0 {
+        return;
+    }
+    let s = math::clamp<i64>(box.steps, 1, 32);
+    var corner = s;
+    if box.radius <= 0.0 {
+        corner = 0;
+    }
+    let n = 4 * (corner + 1);
+    let edge = math::clamp<f64>(box.edge, 0.0, box.height / 2.0);
+    let levels = mesh_rim_levels(edge, s);
+    var l = mesh_rim_loft(levels, n, edge > 0.0 and s >= 2, 0.0);
+    for 0..n |p| {
+        l.point_smooth[p] = corner >= 2;
+    }
+    var low = new_outline();
+    var high = new_outline();
+    var ring = new_outline();
+    for 0..levels |i| {
+        var inset = 0.0;
+        var y = box.height * cast<f64>(i);
+        if edge > 0.0 {
+            let top = i > s;
+            var k = i;
+            if top {
+                k = i - s - 1;
+            }
+            inset = mesh_rim_inset(edge, s, k, top);
+            y = mesh_rim_height(edge, s, k, top, box.height);
+        }
+        let t = y / box.height;
+        let w = box.bottom_w + (box.top_w - box.bottom_w) * t - inset * 2.0;
+        let d = box.bottom_d + (box.top_d - box.bottom_d) * t - inset * 2.0;
+        mesh_rect_ring(&var ring, w, d, box.radius - inset, corner, box.shift_x * t, 0.0 - box.shift_z * t);
+        for 0..n |p| {
+            mesh_set_cell(m, i * n + p, ring.x[p], y, 0.0 - ring.y[p]);
+            if i == 0 {
+                outline_point(&var low, ring.x[p], ring.y[p]);
+            }
+            if i == levels - 1 {
+                outline_point(&var high, ring.x[p], ring.y[p]);
+            }
+        }
+    }
+    let from = mesh_mark(m);
+    let lost = m.lost;
+    mesh_loft(m, &l);
+    mesh_cap(m, 0, n, &low, &l.first_normal, false);
+    mesh_cap(m, levels - 1, n, &high, &l.last_normal, true);
+    mesh_settle(m, &from, lost);
+}
+
+pub fn mesh_lathe(m: &var MeshData, profile: &MeshOutline, sides: i64, crease: f64) -> void {
+    let levels = profile.count;
+    let n = math::clamp<i64>(sides, 3, max_outline_points());
+    if levels < 2 or levels * n > mesh_max_grid_cells() {
+        if levels >= 2 {
+            m.lost = m.lost + 1;
+        }
+        return;
+    }
+    var l = MeshLoft { levels: levels, points: n, closed: true, level_smooth: [256]bool{}, point_smooth: [256]bool{}, first_fixed: false, last_fixed: false, first_normal: [3]f64{}, last_normal: [3]f64{}, crease: crease };
+    for 0..n |p| {
+        l.point_smooth[p] = true;
+    }
+    for 0..levels |i| {
+        if i > 0 and i < levels - 1 {
+            l.level_smooth[i] = mesh_bend2(profile, i - 1, i, i + 1) < crease;
+        }
+        var r = profile.x[i];
+        if math::abs<f64>(r) < 1.0e-9 {
+            r = 0.0;
+        }
+        for 0..n |p| {
+            let a = math::tau<f64>() * cast<f64>(p) / cast<f64>(n);
+            mesh_set_cell(m, i * n + p, r * math::cos<f64>(a), profile.y[i], 0.0 - r * math::sin<f64>(a));
+        }
+    }
+    mesh_loft(m, &l);
+}
+
+fn mesh_path_at(path: &MeshPath, i: i64) -> [3]f64 {
+    return [3]f64{ path.x[i], path.y[i], path.z[i] };
+}
+
+fn mesh_spin(v: &[3]f64, axis: &[3]f64, c: f64, s: f64) -> [3]f64 {
+    let side = mesh_cross3(axis, v);
+    let along = mesh_dot3(axis, v) * (1.0 - c);
+    return [3]f64{ v[0] * c + side[0] * s + axis[0] * along, v[1] * c + side[1] * s + axis[1] * along, v[2] * c + side[2] * s + axis[2] * along };
+}
+
+pub fn mesh_tube(m: &var MeshData, path: &MeshPath, section: &MeshOutline, crease: f64) -> void {
+    let levels = path.count;
+    let n = section.count;
+    if levels < 2 or n < 3 {
+        return;
+    }
+    if levels * n > mesh_max_grid_cells() {
+        m.lost = m.lost + 1;
+        return;
+    }
+    let o = mesh_facing_left(section);
+    var l = MeshLoft { levels: levels, points: n, closed: true, level_smooth: [256]bool{}, point_smooth: [256]bool{}, first_fixed: false, last_fixed: false, first_normal: [3]f64{}, last_normal: [3]f64{}, crease: crease };
+    mesh_smooth_points(&o, crease, &var l.point_smooth);
+    let start = mesh_path_at(path, 0);
+    let second = mesh_path_at(path, 1);
+    let first_step = mesh_sub3(&second, &start);
+    var forward = mesh_unit3(&first_step);
+    var hint = [3]f64{ 0.0, 1.0, 0.0 };
+    if math::abs<f64>(forward[1]) > 0.99 {
+        hint = [3]f64{ 1.0, 0.0, 0.0 };
+    }
+    let lean = mesh_dot3(&hint, &forward);
+    let upright = [3]f64{ hint[0] - forward[0] * lean, hint[1] - forward[1] * lean, hint[2] - forward[2] * lean };
+    var up = mesh_unit3(&upright);
+    var right = mesh_cross3(&up, &forward);
+    l.first_normal = [3]f64{ 0.0 - forward[0], 0.0 - forward[1], 0.0 - forward[2] };
+    for 0..levels |i| {
+        let here = mesh_path_at(path, i);
+        var next = [3]f64{ forward[0], forward[1], forward[2] };
+        if i < levels - 1 {
+            let ahead = mesh_path_at(path, i + 1);
+            let step = mesh_sub3(&ahead, &here);
+            if mesh_dot3(&step, &step) > 1.0e-24 {
+                next = mesh_unit3(&step);
+            }
+        }
+        let both = [3]f64{ forward[0] + next[0], forward[1] + next[1], forward[2] + next[2] };
+        let plane = mesh_unit3(&both);
+        let slope = math::max<f64>(mesh_dot3(&forward, &plane), 0.25);
+        for 0..n |p| {
+            let q = [3]f64{ right[0] * o.x[p] + up[0] * o.y[p], right[1] * o.x[p] + up[1] * o.y[p], right[2] * o.x[p] + up[2] * o.y[p] };
+            var slide = 0.0;
+            if i > 0 and i < levels - 1 {
+                slide = mesh_dot3(&q, &plane) / slope;
+            }
+            mesh_set_cell(m, i * n + p, here[0] + q[0] - forward[0] * slide, here[1] + q[1] - forward[1] * slide, here[2] + q[2] - forward[2] * slide);
+        }
+        let axis = mesh_cross3(&forward, &next);
+        let sine = math::sqrt<f64>(mesh_dot3(&axis, &axis));
+        let cosine = mesh_dot3(&forward, &next);
+        if i > 0 and i < levels - 1 {
+            l.level_smooth[i] = math::atan2<f64>(sine, cosine) < crease;
+        }
+        if sine > 1.0e-12 {
+            let pivot = mesh_unit3(&axis);
+            up = mesh_spin(&up, &pivot, cosine, sine);
+            right = mesh_spin(&right, &pivot, cosine, sine);
+        }
+        forward = next;
+    }
+    l.last_normal = [3]f64{ forward[0], forward[1], forward[2] };
+    let from = mesh_mark(m);
+    let lost = m.lost;
+    mesh_loft(m, &l);
+    mesh_cap(m, 0, n, &o, &l.first_normal, false);
+    mesh_cap(m, levels - 1, n, &o, &l.last_normal, true);
+    mesh_settle(m, &from, lost);
+}
+
+fn mesh_turn_vertex(m: &var MeshData, from: i64, to: i64, x: f64, y: f64, z: f64, basis: &[9]f64, scale: f64) -> void {
+    let p = [3]f64{ cast<f64>(m.v[from * 8]), cast<f64>(m.v[from * 8 + 1]), cast<f64>(m.v[from * 8 + 2]) };
+    let n = [3]f64{ cast<f64>(m.v[from * 8 + 3]), cast<f64>(m.v[from * 8 + 4]), cast<f64>(m.v[from * 8 + 5]) };
+    let offset = [3]f64{ x, y, z };
+    var position = [3]f64{};
+    var normal = [3]f64{};
+    for 0..3 |row| {
+        position[row] = offset[row] + (basis[row * 3] * p[0] + basis[row * 3 + 1] * p[1] + basis[row * 3 + 2] * p[2]) * scale;
+        normal[row] = basis[row * 3] * n[0] + basis[row * 3 + 1] * n[1] + basis[row * 3 + 2] * n[2];
+    }
+    let facing = mesh_unit3(&normal);
+    for 0..3 |c| {
+        m.v[to * 8 + c] = cast<f32>(position[c]);
+        m.v[to * 8 + 3 + c] = cast<f32>(facing[c]);
+    }
+    m.v[to * 8 + 6] = m.v[from * 8 + 6];
+    m.v[to * 8 + 7] = m.v[from * 8 + 7];
+}
+
+pub fn mesh_move(m: &var MeshData, from: &MeshMark, x: f64, y: f64, z: f64, basis: &[9]f64, scale: f64) -> void {
+    for math::max<i64>(from.vertex, 0)..m.vertices |i| {
+        mesh_turn_vertex(m, i, i, x, y, z, basis, scale);
+    }
+}
+
+pub fn mesh_copy(m: &var MeshData, from: &MeshMark, to: &MeshMark, x: f64, y: f64, z: f64, basis: &[9]f64, scale: f64) -> void {
+    let vertices = to.vertex - from.vertex;
+    let indices = to.index - from.index;
+    if from.vertex < 0 or from.index < 0 or vertices <= 0 or indices <= 0 or to.vertex > m.vertices or to.index > m.indices {
+        return;
+    }
+    if m.vertices + vertices > max_mesh_vertices() or m.indices + indices > max_mesh_indices() {
+        m.lost = m.lost + 1;
+        return;
+    }
+    let first = m.vertices;
+    let shift = first - from.vertex;
+    for 0..vertices |i| {
+        mesh_turn_vertex(m, from.vertex + i, first + i, x, y, z, basis, scale);
+    }
+    let start = m.indices;
+    for 0..indices |i| {
+        let moved = cast<i64>(m.index[from.index + i]) + shift;
+        m.index[start + i] = cast<u32>(moved);
+    }
+    m.vertices = m.vertices + vertices;
+    m.indices = m.indices + indices;
+}
+
+pub fn mesh_fingerprint(m: &MeshData) -> i64 {
+    var hash = 1469598103;
+    for 0..m.vertices * 8 |i| {
+        hash = (hash * 31 + cast<i64>(cast<f64>(m.v[i]) * 65536.0) + 140737488355328) % 4000000007;
+    }
+    for 0..m.indices |i| {
+        hash = (hash * 31 + cast<i64>(m.index[i])) % 4000000007;
+    }
+    return hash;
+}

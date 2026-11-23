@@ -23,6 +23,7 @@ extern "browser" fn use_sky(zr: i32, zg: i32, zb: i32, hr: i32, hg: i32, hb: i32
 extern "browser" fn use_fog(density: i32) -> void
 extern "browser" fn give_mesh(id: i32, name: []u8) -> void
 extern "browser" fn give_image(id: i32, name: []u8) -> void
+extern "browser" fn give_mesh_data(id: i32, vertices: usize, vertex_count: i32, indices: usize, index_count: i32, metallic: i32, roughness: i32, two_sided: i32) -> void
 extern "browser" fn give_url(id: i32, url: []u8) -> void
 extern "browser" fn set_camera(ex: i32, ey: i32, ez: i32, tx: i32, ty: i32, tz: i32, fov: i32) -> void
 extern "browser" fn draw_view(slot: i32, ex: i32, ey: i32, ez: i32, tx: i32, ty: i32, tz: i32, fov: i32, width: i32, height: i32) -> void
@@ -190,6 +191,42 @@ pub fn emit_look(look: &Look) -> void {
     give(72, cast<f64>(look.post_style));
     give(73, cast<f64>(look.shade_style));
     give(74, look.sun_specular);
+    emit_mesh_data(look);
+}
+
+fn emit_mesh_data(look: &Look) -> void {
+    let count = math::min<i64>(look.mesh_data_count, 256);
+    if count <= 0 {
+        return;
+    }
+    let address = heap_zeroed(mem::size_of<MeshData>());
+    if address == 0 {
+        print("mesh_data: out of memory");
+        return;
+    }
+    // SAFETY: heap_zeroed handed back zeroed, leaked memory as large as a MeshData, and a MeshData holds only copy data.
+    let p = unsafe ptr_from_int<ptr<MeshData>>(address);
+    // SAFETY: as above; nothing else holds this memory.
+    let m = unsafe &var p.*;
+    let make = look.mesh_data;
+    for 0..count |id| {
+        mesh_reset(m);
+        make(id, m);
+        if m.lost > 0 {
+            print("mesh_data: 上限を超えた形を作らなかった");
+        }
+        if m.vertices < 3 or m.indices < 3 {
+            continue;
+        }
+        let points = m.v.as_slice();
+        let order = m.index.as_slice();
+        var two_sided: i32 = 0;
+        if m.two_sided {
+            two_sided = 1;
+        }
+        // SAFETY: only the addresses are taken; give_mesh_data copies both ranges during this synchronous call only.
+        unsafe give_mesh_data(cast<i32>(id), unsafe int_from_ptr<usize>(ptr_of(points)), cast<i32>(m.vertices), unsafe int_from_ptr<usize>(ptr_of(order)), cast<i32>(m.indices), mm(math::clamp<f64>(m.metallic, 0.0, 1.0)), mm(math::clamp<f64>(m.roughness, 0.0, 1.0)), two_sided);
+    }
 }
 
 fn give3(at: i64, values: &[3]f64) -> void {
