@@ -38,6 +38,7 @@ const SKY_MAPS = 8;
 // bloom: 光のにじみ。shadow: 影の地図の大きさ・見ている所からの範囲 (m)・奥行き。
 // finish: 仕上げ (変えない値なら掛けない)。skyLight: 空から届く光と映り込みの割合。occlusion: 物が込み合った所を暗くする (0 なら掛けない)。
 // skyAmbient: 空から面に届く光に掛ける色 (線形。既定の白と 1 なら null)。skyReflect: 空の映り込みに掛ける強さ。
+// skyFill: 空から面に届く光を空の色から作る重み (Look の sky_source が空の色の時。上・横の天頂・横の地面・下。決め打ちの色なら null)。
 // glow: にじみの重ね方 (mode 0 なら bloom を使い、1 ソフトライト・2 スクリーン・3 足し算は表示の色に重ねる)。
 export function lookOf(v) {
   const three = (at) => [v[at], v[at + 1], v[at + 2]];
@@ -66,6 +67,7 @@ export function lookOf(v) {
     skyReflect: v[52] ?? 1,
     glow: { mode: Math.min(Math.max(v[53] ?? 0, 0), 3), intensity: v[54] ?? 0.8, bloom: v[55] ?? 0, threshold: v[56] ?? 1, scale: Math.max(v[57] ?? 2, 0.0001) },
     msaa: v[58] ?? 4,
+    skyFill: (v[59] ?? 0) > 0 ? [v[59], v[60], v[61], v[62]] : null,
   };
 }
 
@@ -80,13 +82,16 @@ THREE.ShaderChunk.fog_fragment = THREE.ShaderChunk.fog_fragment.replace("fogDens
 // 空から面に届く光 (環境マップの放射照度) と映り込み (環境マップの輝度) に、Look の sky_ambient・sky_reflect を掛ける。
 // 掛ける値は 1 ページで変わらないので、文字にして chunk に埋める (既定の値なら元の chunk のまま)。
 const LIGHTS_FRAGMENT_MAPS = THREE.ShaderChunk.lights_fragment_maps;
+const LIGHTS_FRAGMENT_BEGIN = THREE.ShaderChunk.lights_fragment_begin;
+const LIGHTS_PARS_BEGIN = THREE.ShaderChunk.lights_pars_begin;
 function glslNumber(x) {
   const text = Number(x).toPrecision(9);
   return text.includes(".") || text.includes("e") ? text : `${text}.0`;
 }
-function skyLightChunk(ambient, reflect) {
+function skyLightChunk(ambient, reflect, fill) {
   let chunk = LIGHTS_FRAGMENT_MAPS;
   if (ambient) chunk = chunk.replace("getIBLIrradiance( geometryNormal );", `getIBLIrradiance( geometryNormal ) * vec3( ${[ambient.r, ambient.g, ambient.b].map(glslNumber).join(", ")} );`);
+  if (fill) chunk = chunk.replace("getIBLIrradiance( geometryNormal )", "kegaSkyIrradiance( geometryNormal )");
   if (reflect !== 1) {
     const r = glslNumber(reflect);
     chunk = chunk
@@ -95,6 +100,39 @@ function skyLightChunk(ambient, reflect) {
       .replace("material.clearcoatRoughness );", `material.clearcoatRoughness ) * ${r};`);
   }
   return chunk;
+}
+
+// 空から面に届く光を空の色から作る (Look の sky_source が空の色の時): Mac・Windows の shader の sky_irradiance と同じ式。
+// 空の色 (天頂・地平線・地面、sky_light を掛けた物) と重みは、場面に足した LightProbe の係数の 0..4 番で渡す (係数としては使わない)。
+const SKY_FILL_PARS = `
+#if defined( USE_LIGHT_PROBES )
+vec3 kegaSkyIrradiance( const in vec3 normal ) {
+	vec3 n = inverseTransformDirection( normal, viewMatrix );
+	vec3 hor = lightProbe[ 1 ];
+	vec3 top = hor + ( lightProbe[ 0 ] - hor ) * lightProbe[ 3 ].x;
+	vec3 middle = hor + ( lightProbe[ 0 ] - hor ) * lightProbe[ 3 ].y + ( lightProbe[ 2 ] - hor ) * lightProbe[ 3 ].z;
+	vec3 bottom = hor + ( lightProbe[ 2 ] - hor ) * lightProbe[ 4 ].x;
+	return PI * ( n.y >= 0.0 ? mix( middle, top, n.y ) : mix( middle, bottom, - n.y ) );
+}
+#else
+vec3 kegaSkyIrradiance( const in vec3 normal ) {
+	return vec3( 0.0 );
+}
+#endif
+`;
+function skyFillChunks(fill) {
+  THREE.ShaderChunk.lights_pars_begin = fill ? LIGHTS_PARS_BEGIN + SKY_FILL_PARS : LIGHTS_PARS_BEGIN;
+  THREE.ShaderChunk.lights_fragment_begin = fill
+    ? LIGHTS_FRAGMENT_BEGIN.replace("irradiance += getLightProbeIrradiance( lightProbe, geometryNormal );", "")
+    : LIGHTS_FRAGMENT_BEGIN;
+}
+function setSkyFill(probe, fill, zenith, horizon, ground, light) {
+  const c = probe.sh.coefficients;
+  c[0].set(...zenith.map((v) => v * light));
+  c[1].set(...horizon.map((v) => v * light));
+  c[2].set(...ground.map((v) => v * light));
+  c[3].set(fill[0], fill[1], fill[2]);
+  c[4].set(fill[3], 0, 0);
 }
 
 // メッシュの鏡面反射の強さ (kizu の set_mesh_specular): 金属でない所の反射 (F0 と F90) に掛ける。
@@ -770,7 +808,8 @@ export function createLook(canvasHost, materials = {}, values) {
     THREE.MathUtils.degToRad(90 - spec.sun.elevation),
     THREE.MathUtils.degToRad(spec.sun.azimuth),
   );
-  THREE.ShaderChunk.lights_fragment_maps = skyLightChunk(spec.skyAmbient, spec.skyReflect);
+  THREE.ShaderChunk.lights_fragment_maps = skyLightChunk(spec.skyAmbient, spec.skyReflect, spec.skyFill);
+  skyFillChunks(spec.skyFill);
   // 直線の霞と指数の霞は色を共有し、フレームごとの濃さ (kizu の set_fog_density) で scene.fog を差し替える。
   const linearFog = new THREE.Fog(spec.fog.color, spec.fog.near, spec.fog.far);
   const expFog = new THREE.FogExp2(spec.fog.color, spec.fog.density);
@@ -778,6 +817,11 @@ export function createLook(canvasHost, materials = {}, values) {
   scene.fog = spec.fog.density > 0 ? expFog : linearFog;
   const sky = makeSky(sun, spec.sky, { color: scene.fog.color, amount: spec.fog.sky });
   scene.add(sky);
+  const skyProbe = new THREE.LightProbe();
+  if (spec.skyFill) {
+    setSkyFill(skyProbe, spec.skyFill, spec.sky.zenith, spec.sky.horizon, spec.sky.ground, spec.skyLight);
+    scene.add(skyProbe);
+  }
   const pmrem = new THREE.PMREMGenerator(renderer);
   const skyScene = new THREE.Scene();
   const envSky = makeSky(sun, dimmedSky(spec.sky, spec.skyLight));
@@ -1215,6 +1259,7 @@ export function createLook(canvasHost, materials = {}, values) {
       linearFog.color.setHex(next ? next.fogColor : spec.fog.color);
       linearFog.near = next ? next.fogNear * M : spec.fog.near;
       linearFog.far = next ? next.fogFar * M : spec.fog.far;
+      if (spec.skyFill) setSkyFill(skyProbe, spec.skyFill, zenith, horizon, spec.sky.ground, spec.skyLight);
       const round = (c) => c.map((v) => Math.round(v / SKY_STEP));
       const key = next ? [...round(zenith), ...round(horizon)].join(",") : "";
       if (key === skyKey) return;
