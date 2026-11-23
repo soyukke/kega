@@ -1,5 +1,5 @@
 // 文字の幅の表を作る (kizu の font_widths.kizu・measure.kizu・mac_measure.kizu と同じ手順。どの host も同じ数になる)。
-// 書体のファイルの cmap と hmtx から字の送り幅を読み、文言ごとに「埋める印を除いた幅」(字の大きさ 1000 の時の単位) と、
+// 書体のファイルの cmap と hmtx から字の送り幅を読み (合字は GSUB の liga・rlig、隣り合う字の組の詰めは GPOS の kern か古い kern 表から)、文言ごとに「埋める印を除いた幅」(字の大きさ 1000 の時の単位) と、
 // 埋める印の形 (番号と書き方) を event_text_width・event_text_shape でゲームに渡す。ゲームは measure.kizu の text_width・measure_text で使う。
 // 同梱しない書体 (system_font) は見積もり (layout の検査と同じ: 空白 0.3・U+0800 より前 0.6・ほか 1.0)。
 
@@ -16,6 +16,10 @@ export function estimateAdvance(code) {
 
 const u16 = (data, at) => (at < 0 || at + 2 > data.length ? 0 : data[at] * 256 + data[at + 1]);
 const u32 = (data, at) => u16(data, at) * 65536 + u16(data, at + 2);
+const i16 = (data, at) => {
+  const value = u16(data, at);
+  return value >= 32768 ? value - 65536 : value;
+};
 
 function tableAt(data, base, tag) {
   const count = u16(data, base + 4);
@@ -61,7 +65,165 @@ export function readMetrics(data) {
   const units = u16(data, head + 18);
   const longMetrics = u16(data, hhea + 34);
   if (chosen < 0 || units <= 0 || longMetrics <= 0) return null;
-  return { data, units, hmtx, longMetrics, cmap: chosen, format: u16(data, chosen) };
+  const gpos = tableAt(data, base, "GPOS");
+  const lookups = gpos >= 0 ? readLookups(data, gpos, ["kern"]) : [];
+  const kern = lookups.length === 0 ? tableAt(data, base, "kern") : -1;
+  const gsub = tableAt(data, base, "GSUB");
+  const ligatures = gsub >= 0 ? readLookups(data, gsub, ["liga", "rlig"]) : [];
+  return { data, units, hmtx, longMetrics, cmap: chosen, format: u16(data, chosen), lookups, kern, ligatures };
+}
+
+// GPOS・GSUB の tags の feature が指す lookup (番号の順、32 まで)。
+function readLookups(data, table, tags) {
+  if (u16(data, table) !== 1) return [];
+  const features = table + u16(data, table + 6);
+  const lookups = table + u16(data, table + 8);
+  const chosen = [];
+  const featureCount = u16(data, features);
+  for (let k = 0; k < featureCount; k += 1) {
+    const record = features + 2 + k * 6;
+    if (record + 6 > data.length) return [];
+    if (!tags.includes(String.fromCharCode(data[record], data[record + 1], data[record + 2], data[record + 3]))) continue;
+    const feature = features + u16(data, record + 4);
+    const indices = u16(data, feature + 2);
+    for (let j = 0; j < indices; j += 1) {
+      const index = u16(data, feature + 4 + j * 2);
+      if (!chosen.includes(index) && chosen.length < 32) chosen.push(index);
+    }
+  }
+  chosen.sort((a, b) => a - b);
+  const total = u16(data, lookups);
+  return chosen.filter((index) => index < total).map((index) => lookups + u16(data, lookups + 2 + index * 2));
+}
+
+function coverageIndex(data, at, glyph) {
+  const format = u16(data, at);
+  let low = 0;
+  let high = u16(data, at + 2) - 1;
+  while (low <= high) {
+    const middle = Math.floor((low + high) / 2);
+    if (format === 1) {
+      const found = u16(data, at + 4 + middle * 2);
+      if (glyph < found) high = middle - 1;
+      else if (glyph > found) low = middle + 1;
+      else return middle;
+    } else if (format === 2) {
+      const range = at + 4 + middle * 6;
+      if (glyph < u16(data, range)) high = middle - 1;
+      else if (glyph > u16(data, range + 2)) low = middle + 1;
+      else return u16(data, range + 4) + glyph - u16(data, range);
+    } else return -1;
+  }
+  return -1;
+}
+
+function classOf(data, at, glyph) {
+  const format = u16(data, at);
+  if (format === 1) {
+    const start = u16(data, at + 2);
+    return glyph >= start && glyph < start + u16(data, at + 4) ? u16(data, at + 6 + (glyph - start) * 2) : 0;
+  }
+  if (format !== 2) return 0;
+  let low = 0;
+  let high = u16(data, at + 2) - 1;
+  while (low <= high) {
+    const middle = Math.floor((low + high) / 2);
+    const range = at + 4 + middle * 6;
+    if (glyph < u16(data, range)) high = middle - 1;
+    else if (glyph > u16(data, range + 2)) low = middle + 1;
+    else return u16(data, range + 4);
+  }
+  return 0;
+}
+
+const bitSet = (bits, bit) => Math.floor(bits / 2 ** bit) % 2 === 1;
+const valueSize = (format) => {
+  let size = 0;
+  for (let bit = 0; bit < 8; bit += 1) if (bitSet(format, bit)) size += 2;
+  return size;
+};
+const xAdvance = (data, at, format) => (bitSet(format, 2) ? i16(data, at + valueSize(format % 4)) : 0);
+const MISS = { found: false, amount: 0, skip: false };
+
+function pairIn(data, at, left, right) {
+  const format = u16(data, at);
+  const index = coverageIndex(data, at + u16(data, at + 2), left);
+  if (index < 0) return MISS;
+  const first = u16(data, at + 4);
+  const second = u16(data, at + 6);
+  const size1 = valueSize(first);
+  const size2 = valueSize(second);
+  if (format === 1) {
+    if (index >= u16(data, at + 8)) return MISS;
+    const set = at + u16(data, at + 10 + index * 2);
+    const record = 2 + size1 + size2;
+    let low = 0;
+    let high = u16(data, set) - 1;
+    while (low <= high) {
+      const middle = Math.floor((low + high) / 2);
+      const entry = set + 2 + middle * record;
+      const glyph = u16(data, entry);
+      if (right < glyph) high = middle - 1;
+      else if (right > glyph) low = middle + 1;
+      else return { found: true, amount: xAdvance(data, entry + 2, first) + xAdvance(data, entry + 2 + size1, second), skip: size2 > 0 };
+    }
+    return MISS;
+  }
+  if (format !== 2) return MISS;
+  const class1 = classOf(data, at + u16(data, at + 8), left);
+  const class2 = classOf(data, at + u16(data, at + 10), right);
+  const class2Count = u16(data, at + 14);
+  if (class1 >= u16(data, at + 12) || class2 >= class2Count) return MISS;
+  const entry = at + 16 + (class1 * class2Count + class2) * (size1 + size2);
+  return { found: true, amount: xAdvance(data, entry, first) + xAdvance(data, entry + size1, second), skip: size2 > 0 };
+}
+
+function lookupPair(data, lookup, left, right) {
+  const kind = u16(data, lookup);
+  const count = u16(data, lookup + 4);
+  for (let k = 0; k < count; k += 1) {
+    let sub = lookup + u16(data, lookup + 6 + k * 2);
+    let subKind = kind;
+    if (kind === 9 && u16(data, sub) === 1) {
+      subKind = u16(data, sub + 2);
+      sub += u32(data, sub + 4);
+    }
+    if (subKind === 2) {
+      const hit = pairIn(data, sub, left, right);
+      if (hit.found) return hit;
+    }
+  }
+  return MISS;
+}
+
+function kernTablePair(data, at, left, right) {
+  if (u16(data, at) !== 0) return 0;
+  let total = 0;
+  let sub = at + 4;
+  const count = u16(data, at + 2);
+  for (let k = 0; k < count; k += 1) {
+    const length = u16(data, sub + 2);
+    const coverage = u16(data, sub + 4);
+    if (Math.floor(coverage / 256) === 0 && coverage % 16 === 1) {
+      let low = 0;
+      let high = u16(data, sub + 6) - 1;
+      const key = left * 65536 + right;
+      while (low <= high) {
+        const middle = Math.floor((low + high) / 2);
+        const pair = sub + 14 + middle * 6;
+        const found = u32(data, pair);
+        if (key < found) high = middle - 1;
+        else if (key > found) low = middle + 1;
+        else {
+          total += i16(data, pair + 4);
+          low = high + 1;
+        }
+      }
+    }
+    if (length <= 0) return total;
+    sub += length;
+  }
+  return total;
 }
 
 function glyphOf(m, code) {
@@ -105,24 +267,111 @@ function glyphOf(m, code) {
   return 0;
 }
 
+const glyphAdvance = (m, glyph) => (glyph <= 0 ? -1 : u16(m.data, m.hmtx + Math.min(glyph, m.longMetrics - 1) * 4));
+
 export function fontAdvance(m, code) {
-  if (!m) return -1;
-  const glyph = glyphOf(m, code);
-  if (glyph <= 0) return -1;
-  return u16(m.data, m.hmtx + Math.min(glyph, m.longMetrics - 1) * 4);
+  return m ? glyphAdvance(m, glyphOf(m, code)) : -1;
 }
 
 const unitsOf = (m) => (m ? m.units : 1);
 const toWidth = (sum, units) => Math.floor((sum * 2 + units) / (units * 2));
 
+const newWidther = () => ({ total: 0, widest: 0, glyphs: [], codes: [] });
+
+function ligatureAt(m, glyphs, lookup, at) {
+  const data = m.data;
+  const kind = u16(data, lookup);
+  const subtables = u16(data, lookup + 4);
+  for (let k = 0; k < subtables; k += 1) {
+    let sub = lookup + u16(data, lookup + 6 + k * 2);
+    let subKind = kind;
+    if (kind === 7 && u16(data, sub) === 1) {
+      subKind = u16(data, sub + 2);
+      sub += u32(data, sub + 4);
+    }
+    if (subKind !== 4 || u16(data, sub) !== 1) continue;
+    const index = coverageIndex(data, sub + u16(data, sub + 2), glyphs[at]);
+    if (index < 0 || index >= u16(data, sub + 4)) continue;
+    const set = sub + u16(data, sub + 6 + index * 2);
+    const count = u16(data, set);
+    for (let j = 0; j < count; j += 1) {
+      const ligature = set + u16(data, set + 2 + j * 2);
+      const parts = u16(data, ligature + 2);
+      if (parts < 1 || at + parts > glyphs.length) continue;
+      let same = true;
+      for (let n = 1; n < parts; n += 1) if (glyphs[at + n] !== u16(data, ligature + 2 + n * 2)) same = false;
+      if (same && u16(data, ligature) > 0) return { glyph: u16(data, ligature), parts };
+    }
+  }
+  return { glyph: 0, parts: 0 };
+}
+
+// GSUB の liga・rlig の合字 (lookup の順に、前から)。
+function joinLigatures(w, m) {
+  for (const lookup of m.ligatures) {
+    for (let at = 0; at < w.glyphs.length; at += 1) {
+      const { glyph, parts } = ligatureAt(m, w.glyphs, lookup, at);
+      if (parts === 0) continue;
+      w.glyphs.splice(at, parts, glyph);
+      w.codes.splice(at + 1, parts - 1);
+    }
+  }
+}
+
+// WHY: CJK の字 (U+2E80 から) が入る組は詰めない。Chrome は文の中の日本語を詰めず、測る幅を今と同じにするため。
+const wideCode = (code) => code >= 11904;
+
+// 隣り合う glyph の組の詰め (書体の単位)。GPOS の kern の lookup を順に引き、無ければ古い kern 表。
+function pairUnits(m, left, right, skips) {
+  if (m.lookups.length === 0) return { amount: m.kern < 0 ? 0 : kernTablePair(m.data, m.kern, left, right), skips: 0 };
+  let amount = 0;
+  let next = 0;
+  m.lookups.forEach((lookup, k) => {
+    if (bitSet(skips, k)) return;
+    const hit = lookupPair(m.data, lookup, left, right);
+    if (!hit.found) return;
+    amount += hit.amount;
+    if (hit.skip) next += 2 ** k;
+  });
+  return { amount, skips: next };
+}
+
+function flushRun(w, m) {
+  if (w.glyphs.length === 0) return;
+  joinLigatures(w, m);
+  let units = 0;
+  let skips = 0;
+  w.glyphs.forEach((glyph, k) => {
+    units += glyphAdvance(m, glyph);
+    if (k === 0) return;
+    if (wideCode(w.codes[k - 1]) || wideCode(w.codes[k])) {
+      skips = 0;
+      return;
+    }
+    const kerned = pairUnits(m, w.glyphs[k - 1], glyph, skips);
+    units += kerned.amount;
+    skips = kerned.skips;
+  });
+  w.total += units * 1000;
+  w.glyphs = [];
+  w.codes = [];
+}
+
 function addUnits(w, m, code) {
   if (code === 10) {
+    flushRun(w, m);
     w.widest = Math.max(w.widest, w.total);
     w.total = 0;
     return;
   }
-  const advance = fontAdvance(m, code);
-  w.total += advance >= 0 ? advance * 1000 : estimateAdvance(code) * unitsOf(m);
+  const glyph = m ? glyphOf(m, code) : 0;
+  if (m && glyphAdvance(m, glyph) >= 0 && w.glyphs.length < 2048) {
+    w.glyphs.push(glyph);
+    w.codes.push(code);
+  } else {
+    flushRun(w, m);
+    w.total += estimateAdvance(code) * unitsOf(m);
+  }
 }
 
 function codeAt(t, at) {
@@ -169,18 +418,20 @@ export function iconNamed(names, name) {
 // 1 つの文言の「埋める印を除いた幅」(字の大きさ 1000 の時)。icons(id) は絵の幅 ÷ 高さ × 1000 (整数)。
 export function templateWidth(m, template, iconNames = [], icons = () => 1000) {
   const t = encoder.encode(template);
-  const w = { total: 0, widest: 0 };
+  const w = newWidther();
   const units = unitsOf(m);
   let k = 0;
   while (k < t.length) {
     const close = placeholderEnd(t, k);
     if (close >= 0) {
       k = close + 1;
+      flushRun(w, m);
       continue;
     }
     const icon = iconEnd(t, k);
     if (icon >= 0) {
       const id = iconNamed(iconNames, new TextDecoder().decode(t.subarray(k + 6, icon)));
+      flushRun(w, m);
       if (id >= 0 && id < 512) w.total += icons(id) * units;
       k = icon + 1;
       continue;
@@ -188,12 +439,14 @@ export function templateWidth(m, template, iconNames = [], icons = () => 1000) {
     addUnits(w, m, codeAt(t, k));
     k += codeLength(t, k);
   }
+  flushRun(w, m);
   return toWidth(Math.max(w.widest, w.total), units);
 }
 
 export function charWidth(m, code) {
-  const w = { total: 0, widest: 0 };
+  const w = newWidther();
   addUnits(w, m, code);
+  flushRun(w, m);
   return toWidth(w.total, unitsOf(m));
 }
 
