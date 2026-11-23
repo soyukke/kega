@@ -505,6 +505,7 @@ fn win_shader_source() -> []u8 {
         \\  }
         \\  Lit lit = finish(color, i.world, i.color.a, i.pos.xy);
         \\  lit.color.a = i.color.a < 0.999 ? 0.0 : 1.0;
+        \\  if (material == 5) { lit.hdr.a = 0.0; }
         \\  return lit;
         \\}
         \\
@@ -1344,7 +1345,7 @@ fn win_fit_shadow(gpu: &var WinGpu) -> void {
 }
 
 fn win_capacity() -> i64 {
-    return 2048;
+    return 6144;
 }
 
 fn win_sample_formats(device: usize, count: i64) -> bool {
@@ -1660,6 +1661,41 @@ fn win_set_batch(gpu: &WinGpu, first: i64, start: i64) -> void {
     win_call6(gpu.context, 48, gpu.batch, 0, 0, win_address_u32(view), 0, 0);
 }
 
+fn win_upload_instances(c: usize, buffer: usize, from: i64, to: i64, data: []f32) -> void {
+    if to <= from {
+        return;
+    }
+    var place = [6]u32{ cast<u32>(from * instance_floats() * 4), 0, 0, cast<u32>(to * instance_floats() * 4), 1, 1 };
+    let place_view = place.as_slice();
+    win_call6(c, 48, buffer, 0, win_address_u32(place_view), win_address_f32(data), 0, 0);
+}
+
+fn win_put_particles(c: usize, buffer: usize, scene: &Scene, from: i64) -> i64 {
+    var chunk = [14336]f32{};
+    let room = 512;
+    var k = from;
+    var start = from;
+    for 0..scene.bursts |b| {
+        for 0..cast<i64>(scene.bcount[b]) |i| {
+            if k < win_capacity() {
+                let one = particle(scene, b, i);
+                for 0..instance_floats() |j| {
+                    chunk[(k - start) * instance_floats() + j] = one[j];
+                }
+                k = k + 1;
+                if k - start == room {
+                    let chunk_view = chunk.as_slice();
+                    win_upload_instances(c, buffer, start, k, chunk_view);
+                    start = k;
+                }
+            }
+        }
+    }
+    let chunk_view = chunk.as_slice();
+    win_upload_instances(c, buffer, start, k, chunk_view);
+    return k;
+}
+
 fn win_put_instance(data: &var [57344]f32, k: i64, one: &[28]f32) -> i64 {
     for 0..instance_floats() |j| {
         data[k * instance_floats() + j] = one[j];
@@ -1859,17 +1895,10 @@ fn win_draw_3d(gpu: &var WinGpu, scene: &Scene, target: usize, width: i64, heigh
         }
     }
     batch.starts[4] = k;
-    for 0..scene.bursts |b| {
-        for 0..cast<i64>(scene.bcount[b]) |i| {
-            if k < win_capacity() {
-                let one = particle(scene, b, i);
-                k = win_put_instance(&var data, k, &one);
-            }
-        }
-    }
-    batch.counts[4] = k - batch.starts[4];
     let data_view = data.as_slice();
-    win_call6(c, 48, gpu.instances, 0, 0, win_address_f32(data_view), 0, 0);
+    win_upload_instances(c, gpu.instances, 0, k, data_view);
+    k = win_put_particles(c, gpu.instances, scene, k);
+    batch.counts[4] = k - batch.starts[4];
     if puffs.total > 0 {
         let puff_view = puffs.data.as_slice();
         win_call6(c, 48, gpu.puffs, 0, 0, win_address_f32(puff_view), 0, 0);

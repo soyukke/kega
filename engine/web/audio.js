@@ -73,20 +73,42 @@ export function ensureContext() {
   return { context, destination: master };
 }
 
-// dir はゲームの音の dir の URL (manifest.json と mp3 がある)。
+// dir はゲームの音の dir の URL (manifest.json と mp3 がある)。全部の音を読む。
 export async function load(dir) {
+  await open(dir);
+  await fetchSounds(Object.keys(manifest.sounds));
+}
+
+// manifest.json だけを読み、音の名前 (manifest の sounds の名前) の列を返す。音は fetchSounds で読む。
+export async function open(dir) {
   base = dir;
   initContext();
   manifest = await (await fetch(new URL("manifest.json", base))).json();
-  // 1 つ読めなくても、ほかの音は鳴らす。
+  return Object.keys(manifest.sounds);
+}
+
+// 名前 (manifest の sounds の名前、または曲の名前) → 読むファイルの名前 (曲は層のファイル全部)。
+export function soundFiles(name) {
+  if (!manifest) return [];
+  return manifest.sounds[name] ? [name] : layers(name);
+}
+
+// 音の URL (manifest の名前から)。
+export function soundUrl(name) {
+  return new URL(manifest.sounds[name].file, base).href;
+}
+
+// 名前の音を読む。読めなかった音の「名前: 理由」の列を返す (1 つ読めなくても、ほかの音は鳴らす)。
+// 読み終わる前に鳴らそうとした音は鳴らさない (効果音は捨て、ループと曲は読めた時から鳴る)。
+export async function fetchSounds(names) {
+  if (names.length === 0) return [];
   // 一度に取りに行くのは 4 本まで (小さなサーバーは同時の接続を受けきれない)。
   const failed = [];
-  const queue = Object.entries(manifest.sounds);
+  const queue = names.slice();
   async function worker() {
-    for (let next = queue.shift(); next; next = queue.shift()) {
-      const [name, info] = next;
+    for (let name = queue.shift(); name; name = queue.shift()) {
       try {
-        const bytes = await (await fetch(new URL(info.file, base))).arrayBuffer();
+        const bytes = await (await fetch(soundUrl(name))).arrayBuffer();
         buffers.set(name, await context.decodeAudioData(bytes));
       } catch (error) {
         failed.push(`${name}: ${error.message}`);
@@ -98,6 +120,7 @@ export async function load(dir) {
   if (failed.length > 0) console.error("audio failed to load", failed);
   // 層が読めなかった曲は、読めた層だけで鳴らす。
   if (wanted && current?.name !== wanted) music(wanted, "now", wantedFade);
+  return failed;
 }
 
 export function unlock() {
