@@ -488,7 +488,7 @@ function shade(g, it, width, height) {
 
 // 絵 (透明つきの PNG) を中心 x y・大きさ w h に置く。色 (白ならそのまま) を掛け、濃さ alpha で重ねる。
 // c > 0 ならシートの一部 (左上 a b・幅 c・高さ name の画素) だけを描く。dash が -1 なら近い画素で拡大する (ドット絵)。flip の 1 は左右、2 は上下の反転。
-// 撮った 3D の画面 (photo.js) は番号 PHOTO_IMAGE_BASE + 枠 で、photo(番号) が返す。
+// 撮った 3D の画面 (photo.js) は番号 PHOTO_IMAGE_BASE + 枠、2 つ目のカメラの絵 (view.js) は VIEW_IMAGE_BASE + 枠 で、photo(番号) が返す。
 function image(g, it, s, images, photo) {
   const source = it.text >= PHOTO_IMAGE_BASE ? (photo?.(it.text) ?? null) : images[it.text];
   if (!source) return;
@@ -552,6 +552,10 @@ function polygonImage(g, vertices, s, picture) {
 
 // 色を掛けた絵 (色ごとに 1 度だけ作る)。色は透明を掛ける前の値に掛ける (縁が黒くにじまない)。
 const tints = new WeakMap();
+// 描き直した絵 (2 つ目のカメラの絵など) の、色を掛けた写しを捨てる。
+export function untint(source) {
+  tints.delete(source);
+}
 function tinted(source, color) {
   if (color === 0xffffff) return source;
   let byColor = tints.get(source);

@@ -29,6 +29,11 @@ local function kz_compare(a: string, b: string): number
 	return #a - #b
 end
 
+-- 文字列でない slice の一部 [start, end) (要素は共有する。slice は読むだけ)。
+local function kz_slice(items: { any }, start: number, finish: number): { any }
+	return table.move(items, start + 1, finish, 1, {})
+end
+
 local function kz_copy(value: any): any
 	if type(value) ~= "table" then
 		return value

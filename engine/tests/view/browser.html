@@ -1,0 +1,82 @@
+<!doctype html><meta charset="utf-8"><title>View test</title>
+<style>body { margin: 0; } #stage { position: relative; width: 640px; height: 360px; } #stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; }</style>
+<script type="importmap">{"imports": {"three": "./engine/vendor/three/build/three.module.js", "three/addons/": "./engine/vendor/three/examples/jsm/"}}</script>
+<div id="stage"></div><pre id="result">waiting</pre>
+<script type="module">
+import { drawOverlay, untint } from "./engine/overlay.js";
+import { createLook } from "./engine/look.js";
+import { createViews } from "./engine/view.js";
+import { instantiateKizu } from "./dist/app.mjs";
+import { checkViews } from "./check.mjs";
+const W = 640, H = 360, M = 1 / 1000;
+const NAMES = ["base", "unused", "shown", "moved", "same", "wide"];
+try {
+  const bytes = await (await fetch("./dist/app.wasm")).arrayBuffer();
+  let boxes = [], overlay = [], viewList = [], camera = null;
+  const lookValues = [];
+  const impl = {
+    draw_box(_, x, y, z, w, h, d, yaw, pitch, roll, color, material, shape, alpha) { boxes.push({ x, y, z, w, h, d, yaw, pitch, roll, color: color >>> 0, material, shape, alpha }); },
+    set_camera(_, ex, ey, ez, tx, ty, tz, fov) { camera = { eye: [ex, ey, ez], target: [tx, ty, tz], fov: fov * M }; },
+    draw_view(_, slot, ex, ey, ez, tx, ty, tz, fov, width, height) { viewList.push({ slot, eye: [ex, ey, ez], target: [tx, ty, tz], fov, width, height }); },
+    draw_overlay(_, kind, key, x, y, w, h, rot, color, alpha, alpha2, line, line2, stroke, dash, align, text, name, a, b, c, button, shadow, shadowX, shadowY, flip, clipX, clipY, clipW, clipH) {
+      overlay.push({ kind, key, x, y, w, h, rot, color: color >>> 0, alpha, alpha2, line, line2, stroke: stroke >>> 0, dash, align, text, name, a, b, c, button, shadow: shadow >>> 0, shadowX, shadowY, flip, clipX, clipY, clipW, clipH });
+    },
+    draw_arg(_, kind, high, low, negative, extra) {
+      const value = (negative ? -1 : 1) * (high * 67108864 + low);
+      const it = overlay.at(-1);
+      if (!it || (it.kind !== 8 && it.kind !== 9)) return;
+      it.vertices ??= [];
+      if (kind === 5) it.vertices.push({ x: value, y: extra });
+      if (kind === 6) Object.assign(it.vertices.at(-1), { u: value / 10000, v: extra / 10000 });
+    },
+    give_look(_, at, high, low) {
+      const bits = new DataView(new ArrayBuffer(8));
+      bits.setUint32(0, high >>> 0);
+      bits.setUint32(4, low >>> 0);
+      lookValues[at] = bits.getFloat64(0);
+    },
+  };
+  const host = Object.fromEntries(WebAssembly.Module.imports(new WebAssembly.Module(bytes)).filter(i => i.module === "host").map(i => [i.name, impl[i.name] ?? (() => {})]));
+  const program = await instantiateKizu(bytes, { host, write: () => true });
+  program.start();
+  program.exports.look();
+  const stage = document.querySelector("#stage");
+  const look = createLook(stage, {}, lookValues);
+  look.setSize(W, H, 1);
+  const { view } = look;
+  const aim = (at) => {
+    look.setPuffs([], at);
+    view.position.set(at.eye[0] * M, at.eye[1] * M, at.eye[2] * M);
+    view.lookAt(at.target[0] * M, at.target[1] * M, at.target[2] * M);
+    view.fov = at.fov * (180 / Math.PI);
+    view.updateProjectionMatrix();
+    look.follow(at.target[0] * M, at.target[2] * M);
+  };
+  const views = createViews({ makeCanvas: (width, height) => Object.assign(document.createElement("canvas"), { width, height }), forget: untint });
+  const shots = {};
+  boxes = []; overlay = []; viewList = [];
+  program.exports.draw(0);
+  look.setBoxes(boxes);
+  aim(camera);
+  look.render();
+  for (const [k, name] of NAMES.entries()) {
+    boxes = []; overlay = []; viewList = [];
+    if (!program.exports.draw(k)) throw Error("draw");
+    look.setBoxes(boxes); look.setLights([]); look.setMeshes([]); look.setBursts([]); look.setEnv(null); look.setSky(null); look.setFog(null);
+    views.take(viewList, { aim, render: () => look.render(), source: look.renderer.domElement });
+    aim(camera);
+    look.render();
+    const layer = Object.assign(document.createElement("canvas"), { width: W, height: H });
+    drawOverlay(layer.getContext("2d"), W, H, overlay, [], { photo: (id) => views.picture(id) });
+    const out = Object.assign(document.createElement("canvas"), { width: W, height: H });
+    const g = out.getContext("2d", { willReadFrequently: true });
+    g.drawImage(look.renderer.domElement, 0, 0, W, H);
+    g.drawImage(layer, 0, 0);
+    const { data } = g.getImageData(0, 0, W, H);
+    shots[name] = (x, y) => [...data.subarray(4 * (W * y + x), 4 * (W * y + x) + 3)];
+    window.shotRaw ??= {};
+    window.shotRaw[name] = btoa(Array.from(data, (b) => String.fromCharCode(b)).join(""));
+  }
+  result.textContent = checkViews((name) => shots[name], "web (three.js)");
+} catch (error) { result.textContent = "error " + String(error.stack || error); }
+</script>

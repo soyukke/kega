@@ -9,7 +9,7 @@
 // app_done / app_actions / app_snapshot / app_share / texts / sounds / look / font (あれば app_link / urls)。
 // 書体は wasm の font が渡す GameFont の file を、ページの隣の fonts/ から読む (file が空なら既定の書体、読めなければ止める)。
 
-import { BLEND_ADD, DEFAULT_FONT, appendRawBytes, drawOverlay, fillText } from "./overlay.js";
+import { BLEND_ADD, DEFAULT_FONT, appendRawBytes, drawOverlay, fillText, untint } from "./overlay.js";
 import { readMetrics, sendWidths } from "./font-widths.js";
 import * as sound from "./audio.js";
 import { startDebug } from "./debug.js";
@@ -24,6 +24,7 @@ import { EVENT_PCM_STATE, createPcmAudio } from "./pcm-audio.js";
 import { createUrlOpener } from "./url.js";
 import { createRumble } from "./rumble.js";
 import { EVENT_PHOTO, createPhotos } from "./photo.js";
+import { createViews } from "./view.js";
 import { createWebPace } from "./frame-pace.js";
 
 const M = 1 / 1000;
@@ -137,6 +138,7 @@ export async function start(config) {
   let fog = null;
   let overlay = [];
   let camera = { eye: [0, 0, 0], target: [0, 0, 0], fov: 1 };
+  let viewList = [];
   let grid = 0; // 重ねる 2D のドットの格子 (画面の高さのドットの数。0 なら揃えない)
   let textCell = 0; // ドット絵の書体の格子 (画素。字の大きさをその倍数にする。0 なら揃えない)
   let notes = [];
@@ -165,6 +167,12 @@ export async function start(config) {
     enabled: config.scene !== false,
     makeCanvas: (width, height) => Object.assign(document.createElement("canvas"), { width, height }),
   });
+  // 同じ場を 2 つ目のカメラで描いた絵 (add_view)。3D を描かないゲームは描かない。
+  const views = createViews({
+    enabled: config.scene !== false,
+    makeCanvas: (width, height) => Object.assign(document.createElement("canvas"), { width, height }),
+    forget: untint,
+  });
   const hostNotes = createHostNotes({
     onNote: config.onNote,
     preview,
@@ -190,6 +198,10 @@ export async function start(config) {
     },
     draw_box(host, x, y, z, w, h, d, yaw, pitch, roll, color, material, shape, alpha) {
       boxes.push({ x, y, z, w, h, d, yaw, pitch, roll, color: color >>> 0, material, shape, alpha });
+    },
+    draw_box_surface(host, rough, specular, fresnel) {
+      const it = boxes[boxes.length - 1];
+      if (it) it.surface = { rough, specular, fresnel };
     },
     draw_model(host, id, kind, x, y, z, yaw, pitch, roll, color, bits, value) {
       models.place(id, kind, x, y, z, yaw, pitch, roll, color >>> 0, bits, value);
@@ -260,6 +272,9 @@ export async function start(config) {
     },
     set_camera(host, ex, ey, ez, tx, ty, tz, fov) {
       camera = { eye: [ex, ey, ez], target: [tx, ty, tz], fov: fov * M };
+    },
+    draw_view(host, slot, ex, ey, ez, tx, ty, tz, fov, width, height) {
+      viewList.push({ slot, eye: [ex, ey, ez], target: [tx, ty, tz], fov, width, height });
     },
     set_grid(host, dots) {
       grid = dots;
@@ -527,13 +542,13 @@ export async function start(config) {
     }
     return `url(${cursorUrls.get(key)}) ${picture.x * picture.scale} ${picture.y * picture.scale}, ${cursor === 1 ? "pointer" : "default"}`;
   }
-  const overlayStyle = () => ({ font, fonts: fontSet.fonts, grid: grid > 0 ? layer.height / grid : 0, textCell, images, imageNames: names.images, lang: LANGUAGE[lang], photo: photos.picture });
+  const overlayStyle = () => ({ font, fonts: fontSet.fonts, grid: grid > 0 ? layer.height / grid : 0, textCell, images, imageNames: names.images, lang: LANGUAGE[lang], photo: (id) => views.picture(id) ?? photos.picture(id) });
   const app = exports.app_new(0);
   const send = (kind, a = 0, b = 0, c = 0) => exports.app_event(app, kind, a, b, c);
   // 舞台の縦横比 (高さ 1000 とした幅)。舞台の大きさが変わるたびに送る (ゲームの CSS が 16:9 に固定していれば、いつも ASPECT)。
   let aspect = ASPECT;
   send(EVENT.aspect, aspect);
-  send(EVENT.feature, (config.share ? FEATURE.share : 0) | FEATURE.image | FEATURE.capture | (config.meshes ? FEATURE.mesh : 0) | (config.models ? FEATURE.model : 0) | (urlOpener.hasAny() ? FEATURE.openUrl : 0) | hostNotes.featureBit() | pcm.featureBit() | rumble.featureBit() | photos.featureBit() | pace.featureBit());
+  send(EVENT.feature, (config.share ? FEATURE.share : 0) | FEATURE.image | FEATURE.capture | (config.meshes ? FEATURE.mesh : 0) | (config.models ? FEATURE.model : 0) | (urlOpener.hasAny() ? FEATURE.openUrl : 0) | hostNotes.featureBit() | pcm.featureBit() | rumble.featureBit() | photos.featureBit() | views.featureBit() | pace.featureBit());
 
   // 保存: { 場所: 値 } を 1 つの key に入れる。始めに全部 App に返す。場所は 0..8191、値は |値| < 2^31 (どの host も同じ。kizu の save_ok)。
   const save = createSave(localStorage, `${config.name}.save`);
@@ -639,6 +654,19 @@ export async function start(config) {
   }
   new ResizeObserver(resize).observe(stage);
 
+  // 3D のカメラを向ける (camera は set_camera と同じ形)。
+  function aim(at) {
+    look.setPuffs(puffs, at);
+    aimCamera(at);
+  }
+  function aimCamera(at) {
+    view.position.set(at.eye[0] * M, at.eye[1] * M, at.eye[2] * M);
+    view.lookAt(at.target[0] * M, at.target[1] * M, at.target[2] * M);
+    view.fov = at.fov * (180 / Math.PI);
+    view.updateProjectionMatrix();
+    look.follow(at.target[0] * M, at.target[2] * M);
+  }
+
   // いまのフレームを受け取って three.js と canvas に写す。知らせを返す。
   function emit() {
     boxes = [];
@@ -646,6 +674,7 @@ export async function start(config) {
     meshes = [];
     bursts = [];
     puffs = [];
+    viewList = [];
     env = null;
     sky = null;
     fog = null;
@@ -661,12 +690,8 @@ export async function start(config) {
     look.setEnv(env);
     look.setSky(sky);
     look.setFog(fog);
-    look.setPuffs(puffs, camera);
-    view.position.set(camera.eye[0] * M, camera.eye[1] * M, camera.eye[2] * M);
-    view.lookAt(camera.target[0] * M, camera.target[1] * M, camera.target[2] * M);
-    view.fov = camera.fov * (180 / Math.PI);
-    view.updateProjectionMatrix();
-    look.follow(camera.target[0] * M, camera.target[2] * M);
+    views.take(viewList, { aim, render: () => look.render(), source: look.renderer.domElement });
+    aim(camera);
     look.render();
     paintOverlay();
     stage.style.cursor = cursorStyle();
@@ -1067,6 +1092,7 @@ export async function start(config) {
         exports.app_frame(app$, RECORD_MICROS);
         boxes = [];
         lights = [];
+        viewList = [];
         overlay = [];
         notes = [];
         models.begin();
@@ -1074,11 +1100,8 @@ export async function start(config) {
         models.finish();
         look.setBoxes(boxes);
         look.setLights(lights);
-        view.position.set(camera.eye[0] * M, camera.eye[1] * M, camera.eye[2] * M);
-        view.lookAt(camera.target[0] * M, camera.target[1] * M, camera.target[2] * M);
-        view.fov = camera.fov * (180 / Math.PI);
-        view.updateProjectionMatrix();
-        look.follow(camera.target[0] * M, camera.target[2] * M);
+        views.take(viewList, { aim: aimCamera, render: () => look.render(), source: look.renderer.domElement });
+        aimCamera(camera);
         look.render();
         paintOverlay();
         const hashOf = (canvas) => {
