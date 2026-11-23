@@ -48,3 +48,4 @@ kega で「AI が変更 → 検査 → 見つけたミスをルールにする�
 - [x] K43 3D の MSAA の倍率を `Look` の `msaa` で選ぶ (1・2・4・8。既定 4) を Mac・Windows・Web と headless の shot に足す (#99。Roblox は無し)
 - [x] K44 空から面に届く光とぼけた映り込みを、その時の空の色から作る `Look` の `sky_source` (`sky_source_colors()`。既定は今の決め打ちの色) を Mac・Windows・Web に足す (#105。Roblox は無し)
 - [x] K45 メッシュごとに斜めから見た時の映り込みの強さ (フレネル) を渡す `set_mesh_fresnel` を Mac・Windows・Web に足す (#109。Roblox は無し)
+- [x] K46 にじみ (`glow_mode` 1..3) のぼかしの段ごとの重み `Look` の `glow_levels` (1/2..1/128 の 7 段) と正規化 `glow_normalize` を Mac・Windows・Web に足す (#113。Roblox は無し)

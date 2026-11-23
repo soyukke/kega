@@ -19,6 +19,8 @@ fn tuned_look() -> engine::Look {
     look.glow_bloom = 0.0625;
     look.glow_threshold = 1.125;
     look.glow_scale = 1.5;
+    look.glow_levels = [7]f64{ -1.0, 0.25, 0.0, 0.0, 1.0, 0.0, 0.75 };
+    look.glow_normalize = true;
     look.msaa = 2;
     look.sky_source = engine::sky_source_colors();
     return look;
@@ -98,8 +100,40 @@ fn check_rules() -> bool {
         ok = ok and engine::msaa_asked(&asked) == gets[k];
     }
     ok = ok and engine::msaa_below(8) == 4 and engine::msaa_below(4) == 2 and engine::msaa_below(2) == 1 and engine::msaa_below(1) == 1;
+    let plain_levels = engine::glow_weights(&day);
+    let plain_want = [7]f64{ 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0 };
+    for 0..7 |k| {
+        ok = ok and day.glow_levels[k] == plain_want[k] and plain_levels[k] == plain_want[k];
+    }
+    ok = ok and !day.glow_normalize and engine::glow_stages(&day) == 5;
+    var wide = engine::default_look();
+    wide.glow_levels[5] = 0.5;
+    ok = ok and engine::glow_stages(&wide) == 5;
+    wide.glow_mode = engine::glow_additive();
+    ok = ok and engine::glow_stages(&wide) == 6;
+    wide.glow_levels[6] = 0.5;
+    ok = ok and engine::glow_stages(&wide) == 7;
+    wide.glow_levels[5] = 0.0;
+    wide.glow_levels[6] = -1.0;
+    ok = ok and engine::glow_stages(&wide) == 5;
+    wide.glow_normalize = true;
+    wide.glow_levels = [7]f64{ 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
+    let none = engine::glow_weights(&wide);
+    for 0..7 |k| {
+        ok = ok and none[k] == 0.0;
+    }
     let tuned = tuned_look();
+    let shared = engine::glow_weights(&tuned);
+    let shared_want = [7]f64{ 0.0, 0.125, 0.0, 0.0, 0.5, 0.0, 0.375 };
+    for 0..7 |k| {
+        ok = ok and shared[k] == shared_want[k];
+    }
+    ok = ok and engine::glow_stages(&tuned) == 7;
     let copy = engine::same_look(&tuned);
+    for 0..7 |k| {
+        ok = ok and copy.glow_levels[k] == tuned.glow_levels[k];
+    }
+    ok = ok and copy.glow_normalize == tuned.glow_normalize;
     ok = ok and copy.fog_density == tuned.fog_density and copy.fog_sky == tuned.fog_sky and copy.sky_ambient == tuned.sky_ambient;
     ok = ok and copy.sky_ambient_color == tuned.sky_ambient_color and copy.sky_reflect == tuned.sky_reflect and copy.glow_mode == tuned.glow_mode;
     ok = ok and copy.glow_intensity == tuned.glow_intensity and copy.glow_bloom == tuned.glow_bloom;
@@ -126,6 +160,10 @@ fn print_look() -> void {
     let fill = engine::sky_fill_weights(&look);
     for 0..4 |k| {
         print_milli(fill[k]);
+    }
+    let levels = engine::glow_weights(&look);
+    for 0..7 |k| {
+        print_milli(levels[k]);
     }
 }
 
