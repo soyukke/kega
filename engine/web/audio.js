@@ -39,11 +39,18 @@ export function songFiles(name) {
 }
 let rate = 1;
 
+function isForcedMute(ctx = context) {
+  if (typeof OfflineAudioContext === "function" && ctx instanceof OfflineAudioContext) return false;
+  if (typeof globalThis !== "undefined" && globalThis.__kegaMute) return true;
+  if (typeof location !== "undefined" && new URLSearchParams(location.search).has("mute")) return true;
+  return false;
+}
+
 function initContext() {
   if (context) return;
   context = new AudioContext();
   master = context.createGain();
-  master.gain.value = muted ? 0 : MASTER;
+  master.gain.value = (muted || isForcedMute(context)) ? 0 : MASTER;
   // 重なっても割れないように、最後に軽く潰す。
   const limiter = context.createDynamicsCompressor();
   limiter.threshold.value = -6;
@@ -101,7 +108,7 @@ export function unlock() {
 export function setMuted(value) {
   if (muted === value) return;
   muted = value;
-  if (master) master.gain.setTargetAtTime(muted ? 0 : MASTER, context.currentTime, 0.02);
+  if (master) master.gain.setTargetAtTime((muted || isForcedMute()) ? 0 : MASTER, context.currentTime, 0.02);
 }
 
 // BGM だけの大きさ (1 が元の大きさ。ロジックの music_volume)。
