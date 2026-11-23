@@ -85,30 +85,39 @@ fn print_rules() -> void {
     }
 }
 
-fn clock(fps: i64) -> i64 {
+fn clock_frame(fps: i64, k: i64, target: f64, at: f64) -> void {
+    print(fps);
+    print(k);
+    print(cast<i64>(target * 1000000.0 + 0.5));
+    print(cast<i64>(at * 1000000.0 + 0.5));
+}
+
+fn clock(fps: i64) -> void {
     var pace = engine::new_frame_pace();
     var notes = engine::new_notes();
     engine::max_fps(&var notes, fps);
     engine::pace_hear(&var pace, &notes);
     comptime if std::target::is_windows() {
         let timer = engine::win_open_timer();
-        engine::win_pace(&var pace, timer);
         let start = engine::win_now();
-        var count = 0;
-        while engine::win_now() - start < 1.0 {
+        for 0..fps + 1 |k| {
+            var target = -1.0;
+            if pace.started {
+                target = pace.next - start;
+            }
             engine::win_pace(&var pace, timer);
-            count = count + 1;
+            clock_frame(fps, k, target, engine::win_now() - start);
         }
-        return count;
     } else {
-        engine::mac_pace(&var pace);
         let start = engine::now();
-        var count = 0;
-        while engine::now() - start < 1.0 {
+        for 0..fps + 1 |k| {
+            var target = -1.0;
+            if pace.started {
+                target = pace.next - start;
+            }
             engine::mac_pace(&var pace);
-            count = count + 1;
+            clock_frame(fps, k, target, engine::now() - start);
         }
-        return count;
     }
 }
 
@@ -172,8 +181,8 @@ pub fn main() -> !std::process::ExitStatus {
     let first = std::process::arg(0) catch "";
     if std::mem::equal_bytes(first, "clock") {
         comptime if std::target::is_native() {
-            print(clock(30));
-            print(clock(60));
+            clock(30);
+            clock(60);
         }
         return std::process::ExitStatus::Success;
     }
