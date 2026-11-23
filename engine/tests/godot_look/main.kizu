@@ -1,0 +1,127 @@
+import probe::engine;
+import std;
+import std::mem;
+
+fn mesh_name(id: i64) -> []u8 {
+    return "rect";
+}
+
+fn no_text(id: i64) -> []u8 {
+    return "";
+}
+
+fn numbers(text: []u8, out: &var [4096]i64) -> i64 {
+    var count = 0;
+    var value = 0;
+    var negative = false;
+    var digits = false;
+    for 0..std::mem::len(text) |k| {
+        let c = cast<i64>(text[k]);
+        if c == 45 {
+            negative = true;
+        } else if c >= 48 and c <= 57 {
+            value = value * 10 + c - 48;
+            digits = true;
+        } else if digits {
+            out[count] = value;
+            if negative {
+                out[count] = -value;
+            }
+            count = count + 1;
+            value = 0;
+            negative = false;
+            digits = false;
+        }
+    }
+    if digits {
+        out[count] = value;
+        if negative {
+            out[count] = -value;
+        }
+        count = count + 1;
+    }
+    return count;
+}
+
+fn millionth(v: i64) -> f64 {
+    return cast<f64>(v) / 1000000.0;
+}
+
+fn look_of(v: &[4096]i64) -> engine::Look {
+    var look = engine::default_look();
+    look.sun_power = 0.0;
+    look.ambient = 0.0;
+    look.sky_light = 0.0;
+    look.msaa = 1;
+    look.fog_near = 1000.0;
+    look.fog_far = 1400.0;
+    look.bloom = 0.0;
+    look.exposure = millionth(v[0]);
+    look.tonemap_white = millionth(v[1]);
+    look.post_style = v[2];
+    look.glow_mode = v[3];
+    look.glow_style = v[4];
+    look.glow_intensity = millionth(v[5]);
+    look.glow_bloom = millionth(v[6]);
+    look.glow_threshold = millionth(v[7]);
+    look.glow_scale = millionth(v[8]);
+    for 0..7 |k| {
+        look.glow_levels[k] = millionth(v[9 + k]);
+    }
+    return look;
+}
+
+fn place(frame: &var engine::Frame, v: &[4096]i64, count: i64) -> void {
+    engine::clear_frame(frame);
+    let distance = 3.6 / 1.000408;
+    frame.scene.eye[0] = engine::mm(0.0);
+    frame.scene.eye[1] = engine::mm(0.0);
+    frame.scene.eye[2] = engine::mm(distance);
+    frame.scene.target[0] = 0;
+    frame.scene.target[1] = 0;
+    frame.scene.target[2] = 0;
+    frame.scene.fov = 1571;
+    let identity = engine::basis_identity();
+    for 0..count / 7 |i| {
+        let x0 = cast<f64>(v[i * 7]);
+        let x1 = cast<f64>(v[i * 7 + 1]);
+        let y0 = cast<f64>(v[i * 7 + 2]);
+        let y1 = cast<f64>(v[i * 7 + 3]);
+        let z = cast<f64>(v[i * 7 + 4]) * 0.001;
+        let near = (distance - z) / distance;
+        let basis = engine::basis_stretch(&identity, (x1 - x0) / 100.0 * near, (y1 - y0) / 100.0 * near, 1.0);
+        engine::add_mesh(&var frame.scene, 0, (x0 - 640.0) / 100.0 * near, (360.0 - y1) / 100.0 * near, z, &basis, 1.0, v[i * 7 + 5], cast<f64>(v[i * 7 + 6]) / 1000.0);
+        engine::set_mesh_specular(&var frame.scene, 0.0);
+    }
+}
+
+pub fn main() -> !std::process::ExitStatus {
+    let path = try std::process::arg(0);
+    var values = [4096]i64{};
+    numbers(try std::process::arg(1), &var values);
+    let look = look_of(&values);
+    var rects = [4096]i64{};
+    let io = std::io::blocking();
+    let allocator = mem::page_allocator();
+    let file = try std::process::arg(2);
+    var text = try std::fs::read_file(io, allocator, &file, mem::Limit::Unlimited);
+    defer text.deinit(allocator);
+    let bytes = text.as_bytes();
+    let count = numbers(bytes, &var rects);
+    var assets = engine::no_assets();
+    assets.meshes = mesh_name;
+    assets.mesh_count = 1;
+    var frame = engine::new_frame();
+    place(&var frame, &rects, count);
+    var ok = false;
+    comptime if std::target::is_windows() {
+        ok = engine::win_shot(&frame, no_text, &assets, &look, 1280, 720, path);
+    } else {
+        ok = engine::mac_shot(&frame, no_text, &assets, &look, 1280, 720, path);
+    }
+    if !ok {
+        print("godot-look: shot failed");
+        return std::process::ExitStatus::Failure;
+    }
+    return std::process::ExitStatus::Success;
+}
