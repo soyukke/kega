@@ -59,3 +59,4 @@ kega で「AI が変更 → 検査 → 見つけたミスをルールにする�
 - [x] K53 文の中の絵 `{icon:名前}` が Mac・Windows・Web で同じ位置に描かれるか (高さ・縦横比・行のまん中・揃え・幅に入れる縮小・折り返し) を撮って確かめる `engine/tests/inline_icon` (#137)
 - [x] K54 Godot の ACES の白 `Look` の `tonemap_white` と、Godot 4 の Compatibility の描画と同じ仕上げ `post_style_compatibility()` を Mac・Windows・Web に足し、Godot 4.6 の Forward+ と Compatibility で撮った絵との撮り比べ (`engine/tests/godot_look`) を検査に入れる (#130。Roblox は無し。既定は今の絵)
 - [x] K55 形とメッシュの面を Godot 4.6 の Compatibility の StandardMaterial3D と同じ式で照らす `Look` の `shade_style` (`shade_style_compatibility()`) と日の鏡面反射 `sun_specular` を Mac・Windows・Web に足し、光の当たる板の撮り比べを `engine/tests/godot_look` に入れる (#140。Roblox は無し。既定は今の絵)
+- [x] K56 粒のまとまり (`add_burst`) に重力・抵抗・床と跳ね返り・重ね方を直前のまとまりに掛ける `set_burst_motion`・`set_burst_floor`・`set_burst_blend` を Mac・Windows・Web に足し、上限を 256 まとまり・粒 4096 個に上げて超えた数を `bursts_lost` に出す (#144。Roblox は描かない。指定しなければ今の動き)
