@@ -137,6 +137,70 @@ func lit_case(c: Dictionary) -> void:
 		plate(p)
 
 
+func field_environment(c: Dictionary) -> Environment:
+	var env := Environment.new()
+	env.background_mode = Environment.BG_SKY
+	var m := ProceduralSkyMaterial.new()
+	m.sky_top_color = Color(c["sky_top"][0], c["sky_top"][1], c["sky_top"][2])
+	m.sky_horizon_color = Color(c["sky_horizon"][0], c["sky_horizon"][1], c["sky_horizon"][2])
+	m.sky_curve = c["sky_curve"]
+	m.ground_horizon_color = Color(c["ground_horizon"][0], c["ground_horizon"][1], c["ground_horizon"][2])
+	m.ground_bottom_color = Color(c["ground_bottom"][0], c["ground_bottom"][1], c["ground_bottom"][2])
+	m.ground_curve = c["ground_curve"]
+	m.use_debanding = false
+	var sky := Sky.new()
+	sky.sky_material = m
+	sky.process_mode = Sky.PROCESS_MODE_QUALITY
+	env.sky = sky
+	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	env.ambient_light_color = rgb(c["ambient"])
+	env.ambient_light_energy = c["ambient_energy"]
+	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
+	env.tonemap_mode = Environment.TONE_MAPPER_ACES
+	env.tonemap_exposure = c["exposure"]
+	env.tonemap_white = c["white"]
+	env.adjustment_enabled = c["adjust"]
+	env.adjustment_saturation = c["saturation"]
+	env.adjustment_contrast = c["contrast"]
+	env.glow_enabled = c["glow"]
+	env.glow_intensity = c["intensity"]
+	env.glow_bloom = c["bloom"]
+	env.glow_hdr_threshold = c["threshold"]
+	env.fog_enabled = c["fog"]
+	env.fog_density = c["fog_density"]
+	env.fog_light_color = rgb(c["fog_color"])
+	env.fog_sky_affect = 0.0
+	return env
+
+
+func field_case(c: Dictionary) -> void:
+	var we := WorldEnvironment.new()
+	we.environment = field_environment(c)
+	holder.add_child(we)
+	var cam := Camera3D.new()
+	cam.fov = c["fov"]
+	cam.near = c["near"]
+	cam.far = c["far"]
+	holder.add_child(cam)
+	cam.look_at_from_position(vec(c["eye"]), vec(c["target"]), Vector3.UP)
+	cam.make_current()
+	var light := DirectionalLight3D.new()
+	light.rotation_degrees = vec(c["sun_rotation"])
+	light.light_color = rgb(c["sun_color"])
+	light.light_energy = c["sun_energy"]
+	light.shadow_enabled = c["shadow"]
+	holder.add_child(light)
+	var plane := PlaneMesh.new()
+	plane.size = Vector2(c["ground_size"][0], c["ground_size"][1])
+	var m := StandardMaterial3D.new()
+	m.albedo_color = rgb(c["ground_color"])
+	m.roughness = c["ground_rough"]
+	var mi := MeshInstance3D.new()
+	mi.mesh = plane
+	mi.material_override = m
+	holder.add_child(mi)
+
+
 func environment(c: Dictionary) -> Environment:
 	var env := Environment.new()
 	env.background_mode = Environment.BG_COLOR
@@ -176,6 +240,10 @@ func next_case() -> void:
 	add_child(holder)
 	if spec["cases"][at].has("plates"):
 		lit_case(spec["cases"][at])
+		start = Engine.get_frames_drawn()
+		return
+	if spec["cases"][at].has("field"):
+		field_case(spec["cases"][at])
 		start = Engine.get_frames_drawn()
 		return
 	var we := WorldEnvironment.new()
