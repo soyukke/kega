@@ -46,3 +46,4 @@ kega で「AI が変更 → 検査 → 見つけたミスをルールにする�
 - [ ] K41 Roblox で `set_font` の番号ごとの書体を選ぶ (今は 1 つの書体で描き、幅は見積もり)
 - [x] K42 指数の霞の濃さをフレームごとに替える `set_fog_density` を Web・Mac・Windows に足す (#102。Roblox は無し)
 - [x] K43 3D の MSAA の倍率を `Look` の `msaa` で選ぶ (1・2・4・8。既定 4) を Mac・Windows・Web と headless の shot に足す (#99。Roblox は無し)
+- [x] K44 空から面に届く光とぼけた映り込みを、その時の空の色から作る `Look` の `sky_source` (`sky_source_colors()`。既定は今の決め打ちの色) を Mac・Windows・Web に足す (#105。Roblox は無し)
