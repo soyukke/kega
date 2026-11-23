@@ -413,8 +413,23 @@ function iconEnd(t, at) {
   return -1;
 }
 
+// {icon:名前:倍率} の倍率 (1/1000。kizu の wrap.kizu の icon_scale_milli と同じ)。倍率の書けない時は名前の一部で 1000。
+const MAX_ICON_SCALE = 8000;
+function scaleThousandths(text) {
+  if (!/^(?:[0-9]+\.?[0-9]*|\.[0-9]+)$/.test(text)) return 0;
+  const [whole, part = ""] = text.split(".");
+  return Math.min(Math.min(Number(whole || 0), 1000) * 1000 + Number((part + "000").slice(0, 3)), MAX_ICON_SCALE);
+}
+export function iconParts(inside) {
+  const colon = inside.lastIndexOf(":");
+  if (colon <= 0) return { name: inside, scale: 1000 };
+  const scale = scaleThousandths(inside.slice(colon + 1));
+  return scale > 0 ? { name: inside.slice(0, colon), scale } : { name: inside, scale: 1000 };
+}
+
 // {icon:名前} の番号 (kizu の wrap.kizu の icon_named と同じ)。
-export function iconNamed(names, name) {
+export function iconNamed(names, inside) {
+  const { name } = iconParts(inside);
   if (/^[0-9]+$/.test(name)) return Number(name);
   return names.findIndex((file) => file === name || (file.length > name.length && file[name.length] === "." && file.startsWith(name)));
 }
@@ -434,9 +449,10 @@ export function templateWidth(m, template, iconNames = [], icons = () => 1000) {
     }
     const icon = iconEnd(t, k);
     if (icon >= 0) {
-      const id = iconNamed(iconNames, new TextDecoder().decode(t.subarray(k + 6, icon)));
+      const inside = new TextDecoder().decode(t.subarray(k + 6, icon));
+      const id = iconNamed(iconNames, inside);
       flushRun(w, m);
-      if (id >= 0 && id < 512) w.total += icons(id) * units;
+      if (id >= 0 && id < 512) w.total += Math.floor((icons(id) * iconParts(inside).scale + 500) / 1000) * units;
       k = icon + 1;
       continue;
     }

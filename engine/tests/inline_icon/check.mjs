@@ -1,5 +1,5 @@
 // 文の中の絵 ({icon:名前}) を撮った絵 (1280x720、舞台の 1 単位は 0.72 画素) で確かめる。pixel は (x, y) → [r, g, b]。
-// 絵は字の大きさの高さ・縦横比の幅で、行のまん中の高さに置き、揃え・幅に入れる縮小・折り返しは絵の幅も数える。
+// 絵は字の大きさ (倍率 {icon:名前:倍率} があれば掛けた) の高さ・縦横比の幅で、行のまん中の高さに置き、揃え・幅に入れる縮小・折り返しは絵の幅も数える。
 // 期待の位置は書体によらない形にしてあるので、どの host も同じ数で確かめる (同じ位置に描かれる)。
 const S = 0.72;
 const TOL = 1.5;
@@ -65,11 +65,17 @@ export function checkIcons(pixel, label) {
   for (const b of first) { near(b.top, 645 * S, "wrapped first line top"); near(b.bottom, 745 * S, "wrapped first line bottom"); near(b.right - b.left, 100 * S, "wrapped first line width"); }
   near((first[0].left + first[1].right) / 2, 400 * S, "wrapped first line center");
   if (first[1].left <= first[0].right) fail("wrapped first line has no space between the icons");
-  box(one(100, 540, 480, 700, "wrapped second line"), 350, 755, 450, 855, "wrapped second line");
-  const faint = one(480, 420, 800, 700, "half alpha icon", 64);
+  box(one(100, 540, 480, 622, "wrapped second line"), 350, 755, 450, 855, "wrapped second line");
+  const faint = one(480, 420, 800, 622, "half alpha icon", 64);
   box(faint, 850, 700, 950, 800, "half alpha icon");
   const [r, g, b] = pixel(648, 540);
   if (Math.abs(r - 128) > 10 || g > 10 || Math.abs(b - 128) > 10) fail(`half alpha icon color ${[r, g, b]}`);
-  if (blobs(pixel, 800, 420, 1280, 700, 64).length !== 0 || ink(pixel, 850, 500, 1050, 580) === 0) fail("plain AB changed");
-  return `${label}: icons placed, measured, shrunk and wrapped (AB ${ab.toFixed(1)} px)`;
+  if (blobs(pixel, 800, 420, 1280, 622, 64).length !== 0 || ink(pixel, 850, 500, 1050, 580) === 0) fail("plain AB changed");
+  box(one(0, 625, 200, 720, "scaled icon"), 100, 900, 170, 970, "scaled icon");
+  box(one(300, 625, 700, 720, "scaled icon after AB"), 800, 885, 900, 985, "scaled icon after AB");
+  if (ink(pixel, 450, 662, 574, 684) === 0) fail("AB is not on the middle line of the scaled icon after it");
+  if (ink(pixel, 450, 625, 574, 651) !== 0 || ink(pixel, 450, 695, 574, 720) !== 0) fail("AB moved with the scaled icon after it");
+  box(one(700, 625, 960, 720, "scaled icons centered"), 1062.5, 897.5, 1237.5, 972.5, "scaled icons centered");
+  box(one(960, 625, 1280, 720, "scaled icons shrunk to fit"), 1450, 910, 1550, 960, "scaled icons shrunk to fit");
+  return `${label}: icons placed, scaled, measured, shrunk and wrapped (AB ${ab.toFixed(1)} px)`;
 }
