@@ -191,6 +191,10 @@ export async function start(config) {
     draw_box(host, x, y, z, w, h, d, yaw, pitch, roll, color, material, shape, alpha) {
       boxes.push({ x, y, z, w, h, d, yaw, pitch, roll, color: color >>> 0, material, shape, alpha });
     },
+    draw_box_surface(host, rough, specular, fresnel) {
+      const it = boxes[boxes.length - 1];
+      if (it) it.surface = { rough, specular, fresnel };
+    },
     draw_model(host, id, kind, x, y, z, yaw, pitch, roll, color, bits, value) {
       models.place(id, kind, x, y, z, yaw, pitch, roll, color >>> 0, bits, value);
     },
