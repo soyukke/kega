@@ -67,3 +67,5 @@ kega で「AI が変更 → 検査 → 見つけたミスをルールにする�
 - [ ] K61 Roblox で `set_break_middle` の字を分ける (今は 1 行で描き、Widths.luau は区切りを送らないので測る幅も 1 行)
 - [x] K62 文の中の絵の大きさを字の高さに対する倍率で指定する `{icon:名前:倍率}` を Mac・Windows・Web と `measure_text` の幅に足し、`engine/tests/inline_icon` で倍率つきの絵の位置と大きさ・揃え・幅に入れる縮小を撮って確かめる (#152)
 - [x] K63 部品の形 (回転体 `mesh_lathe`・押し出し `mesh_extrude`・先細りの角丸箱 `mesh_taper_box`・管 `mesh_tube`) を kizu のコードで作り、`Look` の `mesh_data` に登録して `add_mesh` で描く (`engine/kizu/engine/mesh.kizu`) を Mac・Windows・Web と headless の shot に足す (#143。Roblox は描かない。焼く段は無い。Windows は `python3 engine/tests/mesh_look/run.py --windows` で実機の絵が Mac と同じ)
+- [x] K64 Godot 4.6 の Compatibility の場面全体 (ProceduralSky・にじみ・adjustment・霞・影を落とす日・すれすれの粗い地面) を合わせる: `Look` の `shade_style_compatibility_shadow` (日を別の pass で sRGB の値で足す)・`sky_style_procedural` (`sky_ground_horizon`・`sky_ground_curve`)・Compatibility の adjustment を Mac・Windows・Web に足し、野原の場面を `engine/tests/godot_look` に入れる (#153。にじみのある場面は許す差 2)
+- [ ] K65 Compatibility の粗い面の映り込みを Godot の radiance cubemap と同じ作り方にし、野原の場面の許す差を 1 に戻す (#156)
