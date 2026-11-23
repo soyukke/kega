@@ -2,6 +2,8 @@
 
 ゲームが使う kega のバージョンを上げる時に読む。engine・host・ツールの変更のうち、**今のゲームをそのままでは通らなくする物** (名前や引数の変更、消した物、既定の動きの変更) だけを、新しい順に 1 行ずつ書く: 入れた commit の日付・何が変わったか・ゲームの直し方。足しただけの変更は書かない (commit の履歴で足りる)。
 
+- 2026-11-24 `add_burst` のまとまりの上限を 64 から 256 に上げ、粒を全部で 4096 個までにした (超えたまとまりは丸ごと描かず `scene.bursts_lost` に数える。今までは 65 個目からを黙って捨て、Windows は形と合わせて 2048 個で粒を切った)。API は変えていない。65 個以上のまとまりを足していたゲームは、今まで消えていた粒が描かれるので画像を撮り直す。
+- 2026-11-24 `verify` の `web_first_load_mb` が、Web 版を開いた時のページのエラー (捕まえていない例外) でも落ちる。API は変えていない。落ちたら出たエラーを直す。
 - 2026-11-24 Web も glb の材質の extras の `shadow: false` を見て、その部分は影を落とさない (Mac・Windows の .mesh と同じ。今までは Web だけ影を落とした)。API は変えていない。そういう glb を使って Web の画像を残しているゲームは撮り直す。
 - 2026-11-23 `verify` の予算に wasm の stack (`wasm_stack_kb`。無ければ kizu の上限の 3/4) が増えた: `--opt` の wasm で export から最も深い呼び出しの経路が上限を超えると、経路と関数ごとの大きさを出して落ちる。App を値で作る `app_new` (`store.append(allocator, game::new_app(...))`) は、App・Frame・Overlay の一時領域が重なって大きな App では起動で止まる (`unreachable`) ので、hello の形に直す: `src/game` に `pub fn init_app(app: &var App, avatar: bool)` を置いて全部の field をその場で書き (`frame` は `engine::reset_frame(&var app.frame)`、大きな配列は要素ごとに 0 を書く)、`new_app` は 0 の値の App に `init_app` を呼ぶだけにし、browser の `app_new` は `engine::heap_zeroed(mem::size_of<game::App>())` の領域を `&var game::App` にして `game::init_app` を呼ぶ (hello の `browser.kizu` が見本。`import std::array` が要らなくなる)。
 - 2026-11-23 同梱の書体の字の幅 (`text_width`・`measure_text`) が合字 (GSUB の liga) と字詰め (GPOS の kern) を数える (CJK の字の組は詰めない)。字詰めのある書体のラテン文字の文言は多くの場合 1〜2% (詰める組が多い文は数 %) 狭く測られ、`fit_size` で縮めていた字が大きくなることがある。Windows は字の書式を直し (今まで GenericTypographic の複製に失敗していた)、同梱の書体の字を Mac・Web と同じ幅と位置で描く。API は変えていない。測った幅で並べているゲームは、固定リプレイ (`update-replays`) と残している画像を確かめて撮り直す。
