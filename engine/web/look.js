@@ -69,8 +69,17 @@ export function lookOf(v) {
     glow: { mode: Math.min(Math.max(v[53] ?? 0, 0), 3), intensity: v[54] ?? 0.8, bloom: v[55] ?? 0, threshold: v[56] ?? 1, scale: Math.max(v[57] ?? 2, 0.0001), levels: v[63] === undefined ? [0, 0, 1, 0, 1, 0, 0] : [0, 1, 2, 3, 4, 5, 6].map((k) => v[63 + k]), style: v[70] ?? 0 },
     msaa: v[58] ?? 4,
     skyFill: (v[59] ?? 0) > 0 ? [v[59], v[60], v[61], v[62]] : null,
+    white: (v[71] ?? 0) > 0 ? Math.max(v[71], 1) : 0,
+    compat: (v[72] ?? 0) === 1,
   };
 }
+
+// tonemap_white: ACES の後で割る ACES(1.8 x 白) (Godot の ACES と同じ)。白の指定が無ければ 1 (割らない)。
+const acesCurve = (v) => (v * (v + 0.0245786) - 0.000090537) / (v * (0.983729 * v + 0.432951) + 0.238081);
+const whiteDivisor = (spec) => (spec.white > 0 ? acesCurve(1.8 * spec.white) : 1);
+const glslFloat = (x) => (Number.isInteger(x) ? x.toFixed(1) : String(x));
+// 白の指定がある時だけ shader に足す割り算 (無ければ空にして、今までと同じ shader にする)。
+const byWhite = (spec) => (whiteDivisor(spec) === 1 ? "" : ` / ${glslFloat(whiteDivisor(spec))}`);
 
 // 霞: FogExp2 (Look の fog_density が 0 より大きい時) を「1 - exp(-濃さ × カメラからの距離)」にする (three.js の元は濃さと奥行きの 2 乗)。
 // 距離は画素ごとに出す (頂点の距離を補間すると、大きな板の真ん中が遠く出る)。
@@ -212,7 +221,7 @@ function widenGlow(bloom, stages) {
 }
 
 class GlowOverPass extends Pass {
-  constructor(bloom, mode) {
+  constructor(bloom, mode, white = "") {
     super();
     this.bloom = bloom;
     this.material = new THREE.ShaderMaterial({
@@ -237,7 +246,7 @@ class GlowOverPass extends Pass {
         vec3 aces(vec3 c) {
           const mat3 into = mat3(vec3(0.59719, 0.07600, 0.02840), vec3(0.35458, 0.90834, 0.13383), vec3(0.04823, 0.01566, 0.83777));
           const mat3 back = mat3(vec3(1.60475, -0.10208, -0.00327), vec3(-0.53108, 1.10813, -0.07276), vec3(-0.07367, -0.00605, 1.07602));
-          return clamp(back * fit(into * (c * exposure / 0.6)), 0.0, 1.0);
+          return clamp(back * fit(into * (c * exposure / 0.6))${white}, 0.0, 1.0);
         }
         vec3 toSrgb(vec3 c) {
           return mix(1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, c * 12.92, vec3(lessThanEqual(c, vec3(0.0031308))));
@@ -314,7 +323,7 @@ const GLOW_GATHER = /* glsl */ `
 // 1 段目は明るい点の重みを下げてぼかし、ぼかした後の色でしきい値を見る。スクリーンと足し算は、ここで露出を掛けた絵に重ねて
 // 次の pass (仕上げ・OutputPass) へ渡す。ソフトライトは GodotGlowOverPass が表示の色に重ねる。
 class GodotGlowPass extends Pass {
-  constructor(glow) {
+  constructor(glow, screenWhite = 1) {
     super();
     this.glow = glow;
     this.stages = Math.max(1, ...glow.levels.map((w, k) => (w > 0 ? k + 1 : 0)));
@@ -362,7 +371,7 @@ class GodotGlowPass extends Pass {
           vec4 texel = texture2D(tDiffuse, vUv);
           vec3 s = texel.rgb * exposure;
           vec3 g = gather(vUv);
-          vec3 m = mode > 2.5 ? s + g : s + clamp(g, 0.0, 1.0) - s * clamp(g, 0.0, 1.0);
+          ${screenWhite === 1 ? "vec3 m = mode > 2.5 ? s + g : s + clamp(g, 0.0, 1.0) - s * clamp(g, 0.0, 1.0);" : `vec3 m = mode > 2.5 ? s + g : s + clamp(g, 0.0, ${glslFloat(screenWhite)}) - s * clamp(g, 0.0, ${glslFloat(screenWhite)}) / ${glslFloat(screenWhite)};`}
           gl_FragColor = vec4(m / exposure, texel.a);
         }`,
     });
@@ -414,7 +423,7 @@ function godotGlowUniforms(pass) {
 
 // ソフトライト (glow_style_godot): 表示の色 (線形) に、トーンマップしたにじみを Godot 4 と同じ式で重ねる。
 class GodotGlowOverPass extends Pass {
-  constructor(chain) {
+  constructor(chain, white = "") {
     super();
     this.material = new THREE.ShaderMaterial({
       uniforms: Object.assign(godotGlowUniforms(chain), { tDiffuse: { value: null } }),
@@ -431,7 +440,7 @@ class GodotGlowOverPass extends Pass {
         vec3 aces(vec3 c) {
           const mat3 into = mat3(vec3(0.59719, 0.07600, 0.02840), vec3(0.35458, 0.90834, 0.13383), vec3(0.04823, 0.01566, 0.83777));
           const mat3 back = mat3(vec3(1.60475, -0.10208, -0.00327), vec3(-0.53108, 1.10813, -0.07276), vec3(-0.07367, -0.00605, 1.07602));
-          return clamp(back * fit(into * (c / 0.6)), 0.0, 1.0);
+          return clamp(back * fit(into * (c / 0.6))${white}, 0.0, 1.0);
         }
         vec3 toSrgb(vec3 c) {
           return mix(1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, c * 12.92, vec3(lessThanEqual(c, vec3(0.0031308))));
@@ -453,6 +462,129 @@ class GodotGlowOverPass extends Pass {
     this.material.uniforms.tDiffuse.value = readBuffer.texture;
     renderer.setRenderTarget(this.renderToScreen ? null : writeBuffer);
     this.fsQuad.render(renderer);
+  }
+}
+
+// Look の post_style_compatibility: Godot 4 の Compatibility の描画と同じ仕上げ (OutputPass の代わり)。
+// 3D の絵を Godot の 10 bit (x0.25) の sRGB の値 (整数 0..1023) にし、にじみがあれば 1/2 で明るい所を選び (4x4 の画素を Godot の
+// 5 タップと同じ重みで)、1/16 まで縮めて 1/2 まで戻し (段も 10 bit の整数)、スクリーンで重ねて (白の sRGB の値で切る) 3 次の式で
+// 線形に戻す。ACES (白で割る) で表示の色にし、Godot の sRGB の式で 10 bit にする。式は Mac と Windows の compat_* と同じ。
+const COMPAT_COMMON = /* glsl */ `
+  uniform float godotExposure;
+  uniform float intensity;
+  uniform vec3 glowset;
+  uniform float srgbWhite;
+  varying vec2 vUv;
+  vec3 godotSrgb(vec3 c) { return max(1.055 * pow(max(c, 0.0), vec3(0.416666667)) - 0.055, 0.0); }
+  vec3 godotLinear(vec3 c) { return c * (c * (c * 0.305306011 + 0.682171111) + 0.012522878); }
+  vec3 tenBit(vec3 c) { return roundEven(clamp(c, 0.0, 1.0) * 1023.0) / 1023.0; }
+  vec3 code(vec3 c) { return roundEven(clamp(0.25 * godotSrgb(c * godotExposure), 0.0, 1.0) * 1023.0); }
+  vec3 fit(vec3 v) {
+    vec3 a = v * (v + 0.0245786) - 0.000090537;
+    vec3 b = v * (0.983729 * v + 0.4329510) + 0.238081;
+    return a / b;
+  }
+  vec3 aces(vec3 c) {
+    const mat3 into = mat3(vec3(0.59719, 0.07600, 0.02840), vec3(0.35458, 0.90834, 0.13383), vec3(0.04823, 0.01566, 0.83777));
+    const mat3 back = mat3(vec3(1.60475, -0.10208, -0.00327), vec3(-0.53108, 1.10813, -0.07276), vec3(-0.07367, -0.00605, 1.07602));
+    return clamp(back * fit(into * (c * 1.8)) / WHITE, 0.0, 1.0);
+  }
+  vec3 up(sampler2D map, vec2 uv, vec2 h) {
+    vec3 c = texture2D(map, uv + vec2(-2.0 * h.x, 0.0)).rgb + texture2D(map, uv + vec2(2.0 * h.x, 0.0)).rgb;
+    c += texture2D(map, uv + vec2(0.0, 2.0 * h.y)).rgb + texture2D(map, uv + vec2(0.0, -2.0 * h.y)).rgb;
+    c += 2.0 * (texture2D(map, uv + h).rgb + texture2D(map, uv - h).rgb + texture2D(map, uv + vec2(h.x, -h.y)).rgb + texture2D(map, uv + vec2(-h.x, h.y)).rgb);
+    return c;
+  }
+`;
+
+class CompatPass extends Pass {
+  constructor(spec) {
+    super();
+    this.glow = spec.glow.mode > 0 && spec.glow.intensity > 0;
+    this.levels = [];
+    this.ups = [];
+    for (let i = 0; i < 4; i += 1) {
+      this.levels.push(new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType }));
+      this.ups.push(new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType }));
+    }
+    const material = (main, extra = {}) =>
+      new THREE.ShaderMaterial({
+        defines: { WHITE: glslFloat(whiteDivisor(spec)) },
+        uniforms: Object.assign(
+          { source: { value: null }, glow: { value: null }, pixel: { value: new THREE.Vector2() }, godotExposure: { value: 1 }, intensity: { value: spec.glow.intensity }, glowset: { value: new THREE.Vector3(spec.glow.bloom, spec.glow.threshold, spec.glow.scale) }, srgbWhite: { value: 1.055 * Math.pow(Math.max(spec.white, 1), 1 / 2.4) - 0.055 } },
+          extra,
+        ),
+        vertexShader: FULL_VERTEX,
+        fragmentShader: `
+          uniform sampler2D source;
+          uniform sampler2D glow;
+          uniform vec2 pixel;
+          ${COMPAT_COMMON}
+          void main() { ${main} }`,
+      });
+    this.filter = material(`
+      ivec2 last = textureSize(source, 0) - 1;
+      ivec2 at = ivec2(gl_FragCoord.xy) * 2;
+      vec3 sum = vec3(0.0);
+      for (int y = -1; y <= 2; y++) {
+        for (int x = -1; x <= 2; x++) {
+          float w = (x == 0 || x == 1) && (y == 0 || y == 1) ? 1.25 : 0.25;
+          sum += w * code(texelFetch(source, clamp(at + ivec2(x, y), ivec2(0), last), 0).rgb);
+        }
+      }
+      vec3 c = sum / 2046.0;
+      c = min(c * max(smoothstep(glowset.y, glowset.y + glowset.z, max(c.r, max(c.g, c.b))), glowset.x), vec3(12.0));
+      gl_FragColor = vec4(roundEven(clamp(0.25 * c, 0.0, 1.0) * 1023.0), 1.0);`);
+    this.down = material(`
+      vec2 uv = gl_FragCoord.xy * pixel;
+      vec2 h = pixel * 0.5;
+      vec3 c = texture2D(source, uv).rgb * 4.0 + texture2D(source, uv - h).rgb + texture2D(source, uv + h).rgb;
+      c += texture2D(source, uv + vec2(h.x, -h.y)).rgb + texture2D(source, uv + vec2(-h.x, h.y)).rgb;
+      gl_FragColor = vec4(roundEven(c / 8.0), 1.0);`);
+    this.upward = material(`gl_FragColor = vec4(roundEven(up(source, gl_FragCoord.xy * pixel, pixel * 0.5) / 12.0), 1.0);`);
+    this.join = material(`
+      vec2 size = vec2(textureSize(source, 0));
+      vec3 scene = texelFetch(source, ivec2(gl_FragCoord.xy), 0).rgb;
+      if (intensity <= 0.0) { gl_FragColor = vec4(tenBit(godotSrgb(aces(scene * godotExposure))), 1.0); return; }
+      vec3 s = code(scene) / 255.75;
+      vec3 g = clamp(up(glow, gl_FragCoord.xy / size, 0.5 / size) / 3069.0 * intensity, 0.0, srgbWhite);
+      vec3 c = godotLinear(s + g - s * g / srgbWhite);
+      gl_FragColor = vec4(tenBit(godotSrgb(aces(max(c, 0.0)))), 1.0);`);
+    if (!this.glow) this.join.uniforms.intensity.value = 0;
+    this.quad = new FullScreenQuad(this.filter);
+  }
+  setSize(width, height) {
+    let w = width;
+    let h = height;
+    for (let i = 0; i < 4; i += 1) {
+      w = Math.max(Math.floor(w / 2), 1);
+      h = Math.max(Math.floor(h / 2), 1);
+      this.levels[i].setSize(w, h);
+      this.ups[i].setSize(w, h);
+    }
+  }
+  step(renderer, material, source, target) {
+    material.uniforms.source.value = source;
+    material.uniforms.pixel.value.set(1 / target.width, 1 / target.height);
+    this.quad.material = material;
+    renderer.setRenderTarget(target);
+    this.quad.render(renderer);
+  }
+  render(renderer, writeBuffer, readBuffer) {
+    const exposure = renderer.toneMappingExposure / (0.6 * 1.8);
+    for (const material of [this.filter, this.join]) material.uniforms.godotExposure.value = exposure;
+    if (this.glow) {
+      this.step(renderer, this.filter, readBuffer.texture, this.levels[0]);
+      for (let i = 1; i < 4; i += 1) this.step(renderer, this.down, this.levels[i - 1].texture, this.levels[i]);
+      this.step(renderer, this.upward, this.levels[3].texture, this.ups[2]);
+      this.step(renderer, this.upward, this.ups[2].texture, this.ups[1]);
+      this.step(renderer, this.upward, this.ups[1].texture, this.levels[0]);
+    }
+    this.join.uniforms.source.value = readBuffer.texture;
+    this.join.uniforms.glow.value = this.levels[0].texture;
+    this.quad.material = this.join;
+    renderer.setRenderTarget(this.renderToScreen ? null : writeBuffer);
+    this.quad.render(renderer);
   }
 }
 
@@ -1004,11 +1136,11 @@ const PUFF_FRAGMENT = /* glsl */ `
 
 // MSAA の倍率 (1・2・4・8) を、途中の描画先の形式 (光の強さの RGBA16F と奥行き) が持つ倍率まで半分ずつ下げる (1 なら MSAA を使わない 0)。
 // WHY: WebGL は持たない倍率を頼むと上の倍率で作る (SwiftShader は 4 だけを持ち、2 を頼むと 4 になる) ので、Mac・Windows と同じく下へ落とす。
-function msaaSamples(renderer, asked) {
+function msaaSamples(renderer, asked, full = false) {
   const gl = renderer.getContext();
   const has = (count) =>
     typeof gl.getInternalformatParameter === "function" &&
-    [gl.RGBA16F, gl.DEPTH_COMPONENT24].every((format) => Array.from(gl.getInternalformatParameter(gl.RENDERBUFFER, format, gl.SAMPLES) ?? []).includes(count));
+    [full ? gl.RGBA32F : gl.RGBA16F, gl.DEPTH_COMPONENT24].every((format) => Array.from(gl.getInternalformatParameter(gl.RENDERBUFFER, format, gl.SAMPLES) ?? []).includes(count));
   let count = asked;
   while (count > 1 && !has(count)) count /= 2;
   return count > 1 ? count : 0;
@@ -1035,6 +1167,7 @@ export function createLook(canvasHost, materials = {}, values) {
     THREE.MathUtils.degToRad(spec.sun.azimuth),
   );
   THREE.ShaderChunk.lights_fragment_maps = skyLightChunk(spec.skyAmbient, spec.skyReflect, spec.skyFill);
+  if (byWhite(spec)) THREE.ShaderChunk.tonemapping_pars_fragment = THREE.ShaderChunk.tonemapping_pars_fragment.replace("\tcolor = ACESOutputMat * color;\n\treturn saturate( color );", `\tcolor = ACESOutputMat * color;\n\treturn saturate( color${byWhite(spec)} );`);
   skyFillChunks(spec.skyFill);
   // 直線の霞と指数の霞は色を共有し、フレームごとの濃さ (kizu の set_fog_density) で scene.fog を差し替える。
   const linearFog = new THREE.Fog(spec.fog.color, spec.fog.near, spec.fog.far);
@@ -1090,18 +1223,26 @@ export function createLook(canvasHost, materials = {}, values) {
   }
 
   // 縁のギザギザをならす: 途中の描画先を Look の msaa 倍の MSAA にする (renderer の antialias は途中の描画先には効かない)。
-  const composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: msaaSamples(renderer, spec.msaa) }));
+  // WHY: Compatibility は 3D の光の強さを 10 bit に丸めて使うので、半精度の小数で持つと丸めの境目の値が 1 つずれる (32 bit で持つ)。
+  const strong = spec.compat ? THREE.FloatType : THREE.HalfFloatType;
+  const composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(1, 1, { type: strong, samples: msaaSamples(renderer, spec.msaa, spec.compat) }));
   composer.addPass(new RenderPass(scene, view));
   if (spec.occlusion) composer.addPass(new OcclusionPass(scene, view, spec.occlusion));
-  const soft = spec.glow.mode > 0;
-  const godot = soft && spec.glow.style === 1 ? new GodotGlowPass(spec.glow) : null;
-  const bloom = godot ? null : new UnrealBloomPass(new THREE.Vector2(1, 1), soft ? spec.glow.intensity : spec.bloom.strength, spec.bloom.radius, spec.bloom.threshold);
+  if (spec.compat) {
+    if (spec.finish) composer.addPass(finishPass(spec.finish));
+    composer.addPass(new CompatPass(spec));
+  }
+  const soft = !spec.compat && spec.glow.mode > 0;
+  const godot = soft && spec.glow.style === 1 ? new GodotGlowPass(spec.glow, spec.white > 0 ? spec.white * 0.6 * 1.8 : 1) : null;
+  const bloom = spec.compat || godot ? null : new UnrealBloomPass(new THREE.Vector2(1, 1), soft ? spec.glow.intensity : spec.bloom.strength, spec.bloom.radius, spec.bloom.threshold);
   if (bloom && soft) softGlow(bloom, spec.glow);
-  composer.addPass(godot ?? bloom);
-  if (spec.finish) composer.addPass(finishPass(spec.finish));
-  composer.addPass(new OutputPass());
-  if (godot && spec.glow.mode === 1) composer.addPass(new GodotGlowOverPass(godot));
-  else if (soft && !godot) composer.addPass(new GlowOverPass(bloom, spec.glow.mode));
+  if (!spec.compat) {
+    composer.addPass(godot ?? bloom);
+    if (spec.finish) composer.addPass(finishPass(spec.finish));
+    composer.addPass(new OutputPass());
+  }
+  if (godot && spec.glow.mode === 1) composer.addPass(new GodotGlowOverPass(godot, byWhite(spec)));
+  else if (soft && !godot) composer.addPass(new GlowOverPass(bloom, spec.glow.mode, byWhite(spec)));
 
   const matrix = new THREE.Matrix4();
   const position = new THREE.Vector3();

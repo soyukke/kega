@@ -95,16 +95,36 @@ fn place(frame: &var engine::Frame, v: &[4096]i64, count: i64) -> void {
     }
 }
 
-pub fn main() -> !std::process::ExitStatus {
-    let path = try std::process::arg(0);
+export "browser" fn probe_look(exposure: i32, white: i32, post: i32, mode: i32, style: i32, intensity: i32, bloom: i32, threshold: i32, scale: i32, l0: i32, l1: i32, l2: i32, l3: i32, l4: i32, l5: i32, l6: i32) -> void {
     var values = [4096]i64{};
-    numbers(try std::process::arg(1), &var values);
+    let given = [16]i32{ exposure, white, post, mode, style, intensity, bloom, threshold, scale, l0, l1, l2, l3, l4, l5, l6 };
+    for 0..16 |k| {
+        values[k] = cast<i64>(given[k]);
+    }
+    let look = look_of(&values);
+    engine::emit_look(&look);
+}
+
+pub fn main() -> !std::process::ExitStatus {
+    comptime if std::target::is_native() {
+        if !shoot() {
+            print("godot-look: shot failed");
+            return std::process::ExitStatus::Failure;
+        }
+    }
+    return std::process::ExitStatus::Success;
+}
+
+fn shoot() -> bool {
+    let path = std::process::arg(0) catch return false;
+    var values = [4096]i64{};
+    numbers(std::process::arg(1) catch return false, &var values);
     let look = look_of(&values);
     var rects = [4096]i64{};
     let io = std::io::blocking();
     let allocator = mem::page_allocator();
-    let file = try std::process::arg(2);
-    var text = try std::fs::read_file(io, allocator, &file, mem::Limit::Unlimited);
+    let file = std::process::arg(2) catch return false;
+    var text = std::fs::read_file(io, allocator, &file, mem::Limit::Unlimited) catch return false;
     defer text.deinit(allocator);
     let bytes = text.as_bytes();
     let count = numbers(bytes, &var rects);
@@ -113,15 +133,9 @@ pub fn main() -> !std::process::ExitStatus {
     assets.mesh_count = 1;
     var frame = engine::new_frame();
     place(&var frame, &rects, count);
-    var ok = false;
     comptime if std::target::is_windows() {
-        ok = engine::win_shot(&frame, no_text, &assets, &look, 1280, 720, path);
+        return engine::win_shot(&frame, no_text, &assets, &look, 1280, 720, path);
     } else {
-        ok = engine::mac_shot(&frame, no_text, &assets, &look, 1280, 720, path);
+        return engine::mac_shot(&frame, no_text, &assets, &look, 1280, 720, path);
     }
-    if !ok {
-        print("godot-look: shot failed");
-        return std::process::ExitStatus::Failure;
-    }
-    return std::process::ExitStatus::Success;
 }
