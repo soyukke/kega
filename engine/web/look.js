@@ -1690,6 +1690,23 @@ export function createLook(canvasHost, materials = {}, values) {
     async loadMeshes(dir, names) {
       await Promise.all(names.map((name, id) => (name ? loadMesh(dir, id, name) : null)));
     },
+    // コードで作った形 (kizu の mesh_data): 頂点は位置 3・法線 3・uv 2 の並び (tools/mesh.py の .mesh と同じ)、材質は 1 つ。
+    // glb を読んだ時と同じ形 (Group の下の Mesh) にして、同じ番号の表に入れる (描き方は setMeshes のまま)。
+    addMesh({ id, vertices, indices, metallic, roughness, twoSided }) {
+      const packed = new THREE.InterleavedBuffer(vertices, 8);
+      const geometry = new THREE.BufferGeometry();
+      geometry.setAttribute("position", new THREE.InterleavedBufferAttribute(packed, 3, 0));
+      geometry.setAttribute("normal", new THREE.InterleavedBufferAttribute(packed, 3, 3));
+      geometry.setAttribute("uv", new THREE.InterleavedBufferAttribute(packed, 2, 6));
+      geometry.setIndex(new THREE.BufferAttribute(indices, 1));
+      const node = new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({ metalness: metallic, roughness, side: twoSided ? THREE.DoubleSide : THREE.FrontSide }));
+      node.castShadow = true;
+      node.receiveShadow = true;
+      node.frustumCulled = false;
+      const object = new THREE.Group();
+      object.add(node);
+      templates[id] = object;
+    },
     loadMesh,
     // メッシュ (kizu の draw_mesh の引数)。basis は行優先の 3x3 (1/100000)、scale は 1/1000。
     setMeshes(list$) {

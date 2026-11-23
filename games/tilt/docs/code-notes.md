@@ -31,7 +31,7 @@ host (engine/web/host.js) は毎フレーム app_event / app_frame を呼び、a
 
 - desktop binding (Mac と Windows)。ウィンドウを開いて App を回す: 毎フレーム、host (engine の mac_*・win_*) から入力と経過時間を受け取って App に渡し、 App のフレームを描かせる。文言はプレイヤーの言語 (システムの言語が日本語なら日本語、ほかは英語) の表から引かせる。 ここは host との受け渡しだけで、Luau には変換しない。新しいゲームでも、ほぼこのまま使える。
 - `bundled`: ウィンドウで遊ぶ起動か (Mac は .app の中から、Windows はエクスプローラーから開かれた)。
-- `shot`: 入力の列 log の回の、tick が shown まで進めたボードを描き、ピクセル (1280x720 の BGRA) を path に書く (確かめ用)。
+- `shot`: 入力の列 log の回の、tick が shown まで進めたボードを描き、ピクセル (1280x720 の BGRA) を path に書く (確かめ用)。ウィンドウの host と同じに、メッシュを描ける (`feature_mesh`) と App に知らせてから描く。
 
 ## game/app.kizu
 
@@ -123,6 +123,16 @@ aspect は画面の幅 (高さ 1000 とした単位)、center_* はボードの�
 - `button`: key と key + 1 を使うボタン (中心 x, y、幅 w)。
 - `draw_close_up`: ボードが広がってから `close_up_time` (1.6 秒) の間、最後の穴を斜め上から寄りで見た 2 つ目のカメラの絵 (`engine::add_view`) を右上に出す。角を 2 つ切って少し傾けた枠 (`image_polygon`) に、同じ形の縁 (`polygon`) を敷く。出始めは少し大きく、終わりは薄くなる。
 - `draw_photos`: 撮った絵 (ボードが広がった時の画面) を左下に上から縦に並べる (`engine::photo_image`。枠の場所は撮った数によらず決まっている)。結果では暗くする幕の下になる。
+
+- `draw_ornaments`: ボードの四隅の置物。host がメッシュを描ける (`event_feature` の `feature_mesh`。App の `features`) 時は、コードで作った 4 つの形 (`models.kizu`) を `add_mesh` で、ボードの傾きの行列で置く。描けない host (Roblox) では同じ所に代わりの形 (ボール・円柱・箱) を `add_shape` で置く。
+
+## game/models.kizu
+
+- コードで作る形の見本 (`engine/kizu/engine/mesh.kizu`)。`mesh_data(番号, &var MeshData)` が番号ごとの形を作り、`look()` が `Look` の `mesh_data`・`mesh_data_count` に登録する (host が始めに 1 回呼ぶ。Luau には変換しない)。
+- `finial` (0): 回転体。台座の折れ線と、玉の円弧 (`outline_arc`) をつないだ断面を回す。
+- `gear` (1): 押し出し。歯の輪郭 (凹んだ多角形) に平らな面取りを付け、丸い軸 (`outline_circle` の押し出し) を `mesh_mark`・`mesh_move` で上に載せる。
+- `post` (2): 先細りの角丸箱 (上が小さく、縦の辺と上下の縁を丸める)。
+- `arch` (3): 管。半円の経路に丸い断面を運ぶ。
 
 ## game/text.kizu
 

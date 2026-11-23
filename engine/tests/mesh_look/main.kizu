@@ -1,0 +1,121 @@
+import probe::engine;
+import std;
+import std::math;
+
+fn texts(id: i64) -> []u8 {
+    return "";
+}
+
+fn shapes(id: i64, m: &var engine::MeshData) -> void {
+    let crease = 0.6;
+    if id == 0 {
+        var profile = engine::new_outline();
+        engine::outline_point(&var profile, 0.0, 0.0);
+        engine::outline_point(&var profile, 0.9, 0.0);
+        engine::outline_point(&var profile, 0.9, 0.3);
+        engine::outline_arc(&var profile, 0.0, 0.3, 0.8, 0.0, math::pi<f64>() / 2.0, 16);
+        engine::mesh_lathe(m, &profile, 48, crease);
+    } else if id == 1 {
+        var outline = engine::new_outline();
+        engine::outline_point(&var outline, -0.9, -0.6);
+        engine::outline_point(&var outline, 0.9, -0.6);
+        engine::outline_point(&var outline, 0.9, 0.0);
+        engine::outline_point(&var outline, 0.2, 0.0);
+        engine::outline_point(&var outline, 0.2, 0.6);
+        engine::outline_point(&var outline, -0.9, 0.6);
+        engine::mesh_extrude(m, &outline, 0.5, 0.12, 4, crease);
+    } else if id == 2 {
+        var box = engine::taper_box(1.6, 1.2, 1.4);
+        box.top_w = 0.8;
+        box.top_d = 0.6;
+        box.radius = 0.25;
+        box.edge = 0.12;
+        engine::mesh_taper_box(m, &box);
+    } else if id == 3 {
+        var path = engine::new_path();
+        engine::path_point(&var path, -0.8, 0.0, 0.0);
+        for 0..17 |k| {
+            let a = math::pi<f64>() * (1.0 - cast<f64>(k) / 16.0);
+            engine::path_point(&var path, 0.8 * math::cos<f64>(a), 0.5 + 0.8 * math::sin<f64>(a), 0.0);
+        }
+        engine::path_point(&var path, 0.8, 0.0, 0.0);
+        let section = engine::outline_circle(0.18, 20);
+        engine::mesh_tube(m, &path, &section, crease);
+        m.metallic = 0.9;
+        m.roughness = 0.3;
+    }
+}
+
+fn probe_look() -> engine::Look {
+    var look = engine::default_look();
+    look.mesh_data = shapes;
+    look.mesh_data_count = 4;
+    return look;
+}
+
+fn scene(frame: &var engine::Frame) -> void {
+    let s = &var frame.scene;
+    s.eye[0] = engine::mm(0.0);
+    s.eye[1] = engine::mm(3.4);
+    s.eye[2] = engine::mm(-7.5);
+    s.target[0] = engine::mm(0.0);
+    s.target[1] = engine::mm(0.5);
+    s.target[2] = engine::mm(0.0);
+    s.fov = engine::mm(0.8);
+    engine::add_shape(s, 0.0, -0.2, 0.0, 60.0, 0.4, 60.0, 0.0, 0.0, 0.0, 0x8A8078, engine::material_plain(), engine::shape_block(), 1.0);
+    let straight = engine::basis_identity();
+    let turned = engine::basis_yaw(0.5);
+    engine::add_mesh(s, 0, 3.6, 0.0, 0.0, &straight, 1.0, 0xD9B25F, 0.0);
+    engine::add_mesh(s, 1, 1.2, 0.0, 0.0, &turned, 1.0, 0x5B8DEF, 0.0);
+    engine::add_mesh(s, 2, -1.2, 0.0, 0.0, &turned, 1.0, 0xC8553D, 0.0);
+    engine::add_mesh(s, 3, -3.6, 0.0, 0.0, &turned, 1.0, 0xE8ECF4, 0.0);
+}
+
+export "browser" fn draw() -> i32 {
+    var frame = engine::new_frame();
+    scene(&var frame);
+    engine::emit_frame(&var frame);
+    return 1;
+}
+
+export "browser" fn look() -> i32 {
+    let values = probe_look();
+    engine::emit_look(&values);
+    return 1;
+}
+
+fn shoot(path: []u8) -> bool {
+    let assets = engine::no_assets();
+    let look = probe_look();
+    var frame = engine::new_frame();
+    scene(&var frame);
+    var done = true;
+    comptime if std::target::is_windows() {
+        var shots = engine::win_shots_open(&assets, &look, 640, 360);
+        if !shots.ready {
+            print("mesh_look: no GPU");
+            return true;
+        }
+        done = engine::win_shots_frame(&var shots, &frame, texts, path) and done;
+        done = engine::win_shots_close(&var shots) and done;
+    } else {
+        var shots = engine::mac_shots_open(&assets, &look, 640, 360);
+        if !shots.ready {
+            print("mesh_look: no GPU");
+            return true;
+        }
+        done = engine::mac_shots_frame(&var shots, &frame, texts, path) and done;
+        done = engine::mac_shots_close(&var shots) and done;
+    }
+    return done;
+}
+
+pub fn main() -> !std::process::ExitStatus {
+    comptime if std::target::is_native() {
+        if !shoot(try std::process::arg(0)) {
+            print("mesh_look: shot failed");
+            return std::process::ExitStatus::Failure;
+        }
+    }
+    return std::process::ExitStatus::Success;
+}
