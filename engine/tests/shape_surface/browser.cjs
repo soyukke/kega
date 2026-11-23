@@ -14,7 +14,7 @@ const NAMES = ["base.raw", "same.raw", "tuned.raw"];
   });
   await new Promise(done => server.listen(0, "127.0.0.1", done));
   const url = `http://127.0.0.1:${server.address().port}/browser.html`;
-  const kinds = [["chrome", () => chromium.launch({channel: "chrome"})]];
+  const kinds = [["chrome", () => chromium.launch({channel: "chrome", args: ["--mute-audio"]})]];
   if (process.env.KEGA_WEBKIT_EXECUTABLE) kinds.push(["webkit", () => webkit.launch({executablePath: process.env.KEGA_WEBKIT_EXECUTABLE})]);
   for (const [name, launch] of kinds) {
     const browser = await launch();
