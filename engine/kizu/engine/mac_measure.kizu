@@ -127,8 +127,13 @@ pub fn measure_words(words: &Words, assets: &Assets, out: &var Events) -> void {
         let font = asset_font(assets, id, words.language);
         measure_font(words, &font, &var icons, id, count, out);
     }
+    push_shapes(words, count, out);
+}
+
+fn push_shapes(words: &Words, count: i64, out: &var Events) -> void {
     var buffer = [2048]u8{};
-    var codes = [4]i64{};
+    var codes = [1024]i64{};
+    var shapes = 0;
     for 0..count |id| {
         let length = words_get(words, id, &var buffer);
         if length == 0 {
@@ -136,10 +141,24 @@ pub fn measure_words(words: &Words, assets: &Assets, out: &var Events) -> void {
         }
         let template = buffer.as_bytes();
         let found = template_shape(template, length, &var codes);
-        if found > 0 {
-            push_event(out, event_text_shape(), id, shape_pack(&codes, found, 0), shape_pack(&codes, found, 1));
+        var start = 0;
+        while start < found {
+            push_event(out, event_text_shape(), id, shape_pack(&codes, found, start, 0), shape_pack(&codes, found, start, 1));
+            start = start + 3;
         }
+        shapes = shapes + found;
     }
+    if shapes > max_text_shapes() {
+        print("measure_text: 埋める印が上限 (4096 個) を超え、超えた文言の幅を短く測る");
+    }
+}
+
+pub fn measure_words_metrics(words: &Words, metrics: &FontMetrics, out: &var Events) -> void {
+    push_event(out, event_text_shape(), -1, words.language, 0);
+    let count = measure_text_count(words);
+    var icons = no_icon_ratios();
+    measure_with(words, metrics, &var icons, 0, count, out);
+    push_shapes(words, count, out);
 }
 
 pub fn measure_widths(widths: &var TextWidths, words: &Words, assets: &Assets) -> void {
