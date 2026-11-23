@@ -122,8 +122,10 @@ local function clamp(v: number, low: number, high: number): number
 	return math.min(math.max(v, low), high)
 end
 
--- 埋める印の形 (3 つまで。1 つ目と 2 つ目を 1 つの数に、3 つ目をもう 1 つの数に) と数。
-function Widths.shape(t: string): (number, number, number)
+Widths.MAX_SHAPES = 4096
+
+-- 埋める印の形 (全部、出てくる順)。
+function Widths.shape(t: string): { number }
 	local codes = {}
 	local k = 1
 	while k <= #t do
@@ -141,7 +143,7 @@ function Widths.shape(t: string): (number, number, number)
 			k += 1
 		end
 	end
-	return (codes[1] or 0) + (codes[2] or 0) * 16384, codes[3] or 0, math.min(#codes, 3)
+	return codes
 end
 
 function Widths.send(send: (number, number?, number?, number?) -> (), language: number, byId: { [number]: string }, count: number)
@@ -156,14 +158,19 @@ function Widths.send(send: (number, number?, number?, number?) -> (), language: 
 			send(Widths.EVENT_WIDTH, 0, id, Widths.template(text))
 		end
 	end
+	local shapes = 0
 	for id = 0, last do
 		local text = byId[id]
 		if text and text ~= "" then
-			local first, second, found = Widths.shape(text)
-			if found > 0 then
-				send(Widths.EVENT_SHAPE, id, first, second)
+			local codes = Widths.shape(text)
+			for k = 1, #codes, 3 do
+				send(Widths.EVENT_SHAPE, id, codes[k] + (codes[k + 1] or 0) * 16384, codes[k + 2] or 0)
 			end
+			shapes += #codes
 		end
+	end
+	if shapes > Widths.MAX_SHAPES then
+		warn(`measure_text: 埋める印が上限 ({Widths.MAX_SHAPES} 個) を超え、超えた文言の幅を短く測る`)
 	end
 end
 

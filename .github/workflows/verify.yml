@@ -23,6 +23,20 @@ jobs:
           mkdir -p build/kizu
           curl -fsSL "https://github.com/kizu-lang/kizu/releases/download/$version/kizu-$version-darwin-arm64.tar.gz" | tar xz -C build/kizu
           echo "KIZU=$PWD/build/kizu/kizu-$version-darwin-arm64/bin/kizu" >> "$GITHUB_ENV"
+      - name: Install kugi (wasm-opt and the other pinned tools in kugi.toml)
+        env:
+          KUGI_COMMIT: 6102de7a5f11863efdbc14ee1b993c745c0367ca
+          KUGI_KIZU: v0.8.0
+        run: |
+          mkdir -p "$RUNNER_TEMP/kugi-kizu" "$RUNNER_TEMP/kugi-bin"
+          curl -fsSL "https://github.com/kizu-lang/kizu/releases/download/$KUGI_KIZU/kizu-$KUGI_KIZU-darwin-arm64.tar.gz" | tar xz -C "$RUNNER_TEMP/kugi-kizu"
+          git init -q "$RUNNER_TEMP/kugi"
+          git -C "$RUNNER_TEMP/kugi" fetch -q --depth 1 https://github.com/soyukke/kugi.git "$KUGI_COMMIT"
+          git -C "$RUNNER_TEMP/kugi" checkout -q FETCH_HEAD
+          "$RUNNER_TEMP/kugi-kizu/kizu-$KUGI_KIZU-darwin-arm64/bin/kizu" build --target native --opt -o "$RUNNER_TEMP/kugi-bin/kugi" "$RUNNER_TEMP/kugi"
+          echo "$RUNNER_TEMP/kugi-bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/kugi-bin/kugi" sync --manifest kugi.toml
+          "$RUNNER_TEMP/kugi-bin/kugi" exec --manifest kugi.toml -- wasm-opt --version
       - run: ./kega verify ${{ matrix.game }}
       - name: Check overlay pixels on Mac and Web
         if: matrix.game == 'hello'
