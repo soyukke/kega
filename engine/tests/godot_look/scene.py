@@ -214,16 +214,17 @@ FIELD_PLAIN = {
     "far": 1500.0,
     "limit": 1,
 }
-# With glow, Compatibility keeps the 3D picture in 10 bits at a quarter (one step moves the screen about 2 levels), so a
-# boundary between steps that kega places a pixel off differs by 2; kega's reflection of the rough ground (rings that
-# stand for Godot's filtered sky cubemap) is also about 1% off. Those cases allow 2.
+# With glow or adjustments, Compatibility keeps the 3D picture in 10 bits before the tonemap (with glow at a quarter: one
+# step moves the screen about 2 levels), so a boundary between steps that kega places a pixel off differs by 2 (Windows'
+# WARP rounds some boundaries of the adjustments' case its own way); kega's reflection of the rough ground (rings that
+# stand for Godot's filtered sky cubemap) is also 1 to 13% off (#156). Those cases allow 2.
 BARE = {"adjust": False, "glow": False, "fog": False}
 FIELD_CASES = [
     ("field", {"limit": 2}),
     ("field_red", {"ground_color": 0xFF0000, "limit": 2}),
     ("field_bare", {**BARE}),
     ("field_bare_unshadowed", {**BARE, "shadow": False}),
-    ("field_adjust", {**BARE, "adjust": True}),
+    ("field_adjust", {**BARE, "adjust": True, "limit": 2}),
     ("field_fog", {**BARE, "fog": True}),
 ]
 
