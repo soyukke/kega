@@ -44,10 +44,12 @@ fn report(metrics: &engine::FontMetrics, templates: []u8) -> void {
             if k > start {
                 let template = templates[start..k];
                 put_line("text", id, engine::template_width(metrics, &icons, template, k - start), 0);
-                var codes = [4]i64{};
+                var codes = [1024]i64{};
                 let found = engine::template_shape(template, k - start, &var codes);
-                if found > 0 {
-                    put_line("shape", id, engine::shape_pack(&codes, found, 0), engine::shape_pack(&codes, found, 1));
+                var at = 0;
+                while at < found {
+                    put_line("shape", id, engine::shape_pack(&codes, found, at, 0), engine::shape_pack(&codes, found, at, 1));
+                    at = at + 3;
                 }
             }
             start = k + 1;
@@ -72,9 +74,9 @@ fn check_format(language: i64, value: i64, decimals: i64, spec_text: []u8, big: 
         engine::measure_event(&var w, engine::event_text_width(), 0, -code, 500 + code);
     }
     let spec = engine::parse_spec(spec_text);
-    var codes = [4]i64{};
+    var codes = [1024]i64{};
     codes[0] = engine::shape_code(0, &spec);
-    engine::measure_event(&var w, engine::event_text_shape(), 0, engine::shape_pack(&codes, 1, 0), 0);
+    engine::measure_event(&var w, engine::event_text_shape(), 0, engine::shape_pack(&codes, 1, 0, 0), 0);
     let t = engine::text(&var o, 1, 0.0, 0.0, 1000.0, 0, 0, 1.0);
     if big {
         engine::arg_digits(&var o, t, value < 0);
@@ -112,8 +114,47 @@ fn check_formats() -> bool {
     return ok;
 }
 
+fn check_shapes() -> bool {
+    var o = engine::new_overlay();
+    var w = engine::new_text_widths();
+    engine::measure_event(&var w, engine::event_text_shape(), -1, 2, 0);
+    for 32..128 |code| {
+        engine::measure_event(&var w, engine::event_text_width(), 0, -code, 500 + code);
+    }
+    engine::measure_event(&var w, engine::event_text_width(), 0, 0, 100);
+    let plain = engine::no_spec();
+    let one = engine::shape_code(0, &plain);
+    for 0..3 |k| {
+        engine::measure_event(&var w, engine::event_text_shape(), 0, one + one * 16384, one);
+    }
+    let t = engine::text(&var o, 1, 0.0, 0.0, 1000.0, 0, 0, 1.0);
+    engine::arg_number(&var o, t, 7);
+    if engine::measure_text(&w, &o, t) != cast<f64>(100 + 9 * (500 + 55)) or engine::text_shapes_lost(&w) != 0 {
+        return false;
+    }
+    for 1..engine::max_measured_texts() |id| {
+        engine::measure_event(&var w, engine::event_text_shape(), id, one, 0);
+    }
+    if engine::text_shapes_lost(&w) != 0 {
+        return false;
+    }
+    engine::measure_event(&var w, engine::event_text_shape(), 1, one, 0);
+    if engine::text_shapes_lost(&w) != 1 {
+        return false;
+    }
+    engine::measure_event(&var w, engine::event_text_shape(), -1, 2, 0);
+    for 0..engine::max_text_shapes() / 3 + 1 |k| {
+        engine::measure_event(&var w, engine::event_text_shape(), 5, one + one * 16384, one);
+    }
+    if engine::text_shapes_lost(&w) != 3 * (engine::max_text_shapes() / 3 + 1) - engine::max_text_shapes() {
+        return false;
+    }
+    engine::measure_event(&var w, engine::event_text_shape(), -1, 2, 0);
+    return engine::text_shapes_lost(&w) == 0;
+}
+
 fn check_items() -> bool {
-    if !check_formats() {
+    if !check_formats() or !check_shapes() {
         return false;
     }
     var o = engine::new_overlay();
@@ -197,6 +238,49 @@ pub fn measure_probe() -> i64 {
     return cast<i64>(total * 1000.0) % 1000000007;
 }
 
+fn drawn_texts(id: i64) -> []u8 {
+    if id == 0 {
+        return "{0}/{1:02}/{2:02} {3:02}:{4:02}";
+    }
+    if id == 1 {
+        return "{4}-{3:,}-{2:05}-{1}-{0}-{1:03}-{name}";
+    }
+    if id == 2 {
+        return "{0}-{1:02}-{2:02} {3:02}.{4:02} {name}";
+    }
+    if id == 3 {
+        return "Now";
+    }
+    return "";
+}
+
+fn report_drawn(metrics: &engine::FontMetrics) -> void {
+    let words = engine::fixed_words(drawn_texts);
+    var events = engine::new_events();
+    engine::measure_words_metrics(&words, metrics, &var events);
+    var w = engine::new_text_widths();
+    for 0..events.count |k| {
+        engine::measure_event(&var w, events.kind[k], events.a[k], events.b[k], events.c[k]);
+    }
+    var o = engine::new_overlay();
+    var icons = engine::no_icon_ratios();
+    for 0..3 |id| {
+        let t = engine::text(&var o, id + 1, 0.0, 0.0, 1000.0, id, 0, 1.0);
+        engine::set_args(&var o, t, 3, 0, 0, 0);
+        engine::arg_number(&var o, t, 2026);
+        engine::arg_number(&var o, t, 11);
+        engine::arg_number(&var o, t, 23);
+        engine::arg_number(&var o, t, 9);
+        engine::arg_number(&var o, t, 5);
+        var out = [2048]u8{};
+        let n = engine::fill_text(&o, t, &words, &var out);
+        let bytes = out.as_bytes();
+        put_line("drawn", id, cast<i64>(engine::measure_text(&w, &o, t)), engine::template_width(metrics, &icons, bytes, n));
+        put_line("shaped", id, engine::shaped_width(metrics, bytes[0..n]), 0);
+    }
+    put_line("lost", engine::text_shapes_lost(&w), 0, 0);
+}
+
 export "browser" fn probe() -> i32 {
     return cast<i32>(measure_probe());
 }
@@ -246,6 +330,10 @@ fn run_native() -> !std::process::ExitStatus {
     if !metrics.ok {
         print("text-width: font not read");
         return std::process::ExitStatus::Failure;
+    }
+    if mem::equal_bytes(mode, "drawn") {
+        report_drawn(&metrics);
+        return std::process::ExitStatus::Success;
     }
     report(&metrics, text_bytes);
     return std::process::ExitStatus::Success;
