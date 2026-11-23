@@ -9,7 +9,7 @@
 // app_done / app_actions / app_snapshot / app_share / texts / sounds / look / font (あれば app_link / urls)。
 // 書体は wasm の font が渡す GameFont の file を、ページの隣の fonts/ から読む (file が空なら既定の書体、読めなければ止める)。
 
-import { DEFAULT_FONT, appendRawBytes, drawOverlay, fillText } from "./overlay.js";
+import { BLEND_ADD, DEFAULT_FONT, appendRawBytes, drawOverlay, fillText } from "./overlay.js";
 import { readMetrics, sendWidths } from "./font-widths.js";
 import * as sound from "./audio.js";
 import { startDebug } from "./debug.js";
@@ -234,6 +234,10 @@ export async function start(config) {
     draw_font(host, font) {
       const it = overlay[overlay.length - 1];
       if (it) it.font = font;
+    },
+    draw_blend(host, blend) {
+      const it = overlay[overlay.length - 1];
+      if (it) it.blend = blend;
     },
     give_font(host, file, fileLength, family, familyLength) {
       const name = decoder.decode(host.readBytes(file, fileLength));
@@ -590,6 +594,33 @@ export async function start(config) {
   // 動きの多いコマの数十画素が 1 段階ずれ、録画が決定的にならなかった。CPU では一致した)。設定は最初に取った時に決まる。
   let layerContext = null;
   const overlayContext = () => (layerContext ??= layer.getContext("2d", { willReadFrequently: recording }));
+  // 加算 (set_blend の blend_add) の光だけを描く canvas。使うフレームが来てから作り、重ねる 2D の上に plus-lighter で
+  // 足して見せる (3D の画面にも光が足される)。録画・画像 (compose) も同じ順で足す。
+  let light = null;
+  let lightContext = null;
+  let lightShown = false;
+  function lightFor(items) {
+    if (!light) {
+      if (!items.some((it) => it.blend === BLEND_ADD)) return null;
+      light = document.createElement("canvas");
+      light.className = "overlay";
+      light.style.mixBlendMode = "plus-lighter";
+      light.style.pointerEvents = "none";
+      stage.append(light);
+    }
+    if (light.width !== layer.width || light.height !== layer.height) {
+      light.width = layer.width;
+      light.height = layer.height;
+    }
+    lightContext ??= light.getContext("2d", { willReadFrequently: recording });
+    lightContext.clearRect(0, 0, light.width, light.height);
+    return lightContext;
+  }
+  function paintOverlay() {
+    const g = overlayContext();
+    g.clearRect(0, 0, layer.width, layer.height);
+    lightShown = drawOverlay(g, layer.width, layer.height, overlay, table.byId, { ...overlayStyle(), light: lightFor(overlay) });
+  }
 
   function resize() {
     if (recording) return;
@@ -637,9 +668,7 @@ export async function start(config) {
     view.updateProjectionMatrix();
     look.follow(camera.target[0] * M, camera.target[2] * M);
     look.render();
-    const g = overlayContext();
-    g.clearRect(0, 0, layer.width, layer.height);
-    drawOverlay(g, layer.width, layer.height, overlay, table.byId, overlayStyle());
+    paintOverlay();
     stage.style.cursor = cursorStyle();
     // WHY: 撮るのは重ね描きの後。撮った絵は次のフレームから描け、Mac・Windows と同じになる。
     for (const [slot, result] of photos.take(look.renderer.domElement, notes)) send(EVENT_PHOTO, slot, result);
@@ -666,6 +695,10 @@ export async function start(config) {
     const g = canvas.getContext("2d");
     g.drawImage(look.renderer.domElement, 0, 0, width, height);
     g.drawImage(layer, 0, 0, width, height);
+    if (lightShown) {
+      g.globalCompositeOperation = "lighter";
+      g.drawImage(light, 0, 0, width, height);
+    }
     return canvas;
   }
 
@@ -1047,9 +1080,7 @@ export async function start(config) {
         view.updateProjectionMatrix();
         look.follow(camera.target[0] * M, camera.target[2] * M);
         look.render();
-        const g = overlayContext();
-        g.clearRect(0, 0, layer.width, layer.height);
-        drawOverlay(g, layer.width, layer.height, overlay, table.byId, overlayStyle());
+        paintOverlay();
         const hashOf = (canvas) => {
           const copy = document.createElement("canvas");
           copy.width = RECORD_WIDTH;
@@ -1061,7 +1092,7 @@ export async function start(config) {
           for (let i = 0; i < pixels.length; i += 1) hash = Math.imul(hash ^ pixels[i], 16777619);
           return hash >>> 0;
         };
-        hashes.push(`${hashOf(look.renderer.domElement)}/${hashOf(layer)}/${JSON.stringify(overlay).length}:${[...JSON.stringify(overlay)].reduce((h, ch) => Math.imul(h ^ ch.charCodeAt(0), 16777619), 2166136261) >>> 0}`);
+        hashes.push(`${hashOf(look.renderer.domElement)}/${hashOf(layer)}${lightShown ? `+${hashOf(light)}` : ""}/${JSON.stringify(overlay).length}:${[...JSON.stringify(overlay)].reduce((h, ch) => Math.imul(h ^ ch.charCodeAt(0), 16777619), 2166136261) >>> 0}`);
       }
       passes.push(hashes);
     }
