@@ -66,7 +66,7 @@ kizu で書くミニゲーム用エンジン。OSS として共有する見本: 
 - トレース検証: 同じ `verify` で、ボットの回と固定リプレイの実際の状態の列を仕様で 1 歩ずつ確かめる。列は engine の `states_watch` が出す `set`・`step` の行 (数えない子の変化も含む)。ゲームの headless には、固定リプレイと同じ引数を受ける `trace <引数...>` (同じ流れを `states_watch` に通し、最後にハッシュを出す) を用意する。
 - MBT: ボットと固定リプレイが通らない遷移は `games/<ゲーム>/mbt.json` で確かめる。`walks` は仕様から種ごとに作ったステートマシンの遷移の列を入力に写して流し、状態の列を比べる。`scenarios` はその遷移を起こす開始点と入力。`skip` は理由つきで流さない遷移。どこにも通らない遷移があると `verify` が落ちる (形は `tools/tla.py` の先頭)。
 - コメントは `SAFETY:` と `WHY:` だけ (1 行で。生成コードは先頭の行の `GENERATED:` で生成元を示す)。ほかは `verify` が落とす (`comments-*` のルール。上限の `limits` は `engine/rules/comments-engine.json` とゲームの `verify.json` にあり、今はどれも 0 行。コメントが残るゲームを足す時は今の行数を上限にして `python3 tools/verify.py ratchet <ゲーム>` で下げていく)。何をしているかの説明はコードに書かず `docs/code-notes.md` (engine) と `games/<ゲーム>/docs/code-notes.md` に書く。
-- 配線: 検査は作業の区切り (commit の前・バージョンを上げた後) に手で流して、結果を報告する。作業を終える時に自動で流す hook は置かない (作りかけでも数分の検査が走り、commit してから終えると素通りした)。CI は公開するゲームだけ (`.github/workflows/verify.yml`)。
+- 配線: 検査は作業の区切り (commit・merge の前、バージョンを上げた後) にローカルで `./kega verify hello` と `./kega verify tilt` を必ず通して結果を報告する。GitHub Actions の CI は置かず、ローカルの `verify` を唯一の必須ゲートにする。作業を終える時に自動で流す hook は置かない (作りかけでも数分の検査が走り、commit してから終えると素通りした)。
 - 漏れの検査: `verify` は `tools/leak_check.py` で、kega の git のファイルと全部の commit メッセージに非公開の語が無いかを確かめる (語の一覧は非公開の game-knowhow の `kega/leak-words.txt`)。
 - 整備の残りは `docs/tasks.md` で管理する。始める前に読み、進めたら同じ commit で更新する。
 

@@ -647,56 +647,58 @@ fn write_all_fd(fd: i32, data: usize, size: i64) -> bool {
 }
 
 export "c" fn mac_shot_writer(arg: usize) -> usize {
-    // SAFETY: arg is a heap-allocated ShotQueue that outlives this thread until pthread_join.
-    var q = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<ShotQueue>>(arg), 1);
-    let mu = q[0].mu;
-    let not_empty = q[0].not_empty;
-    let not_full = q[0].not_full;
-    // SAFETY: objc_send is the address of objc_msgSend taking (id, SEL) -> void.
-    let send = unsafe cast<extern "c" fn(usize, usize) -> void>(unsafe ptr_from_int<ptr<const u8>>(q[0].objc_send));
-    while true {
-        // SAFETY: mu was initialized before starting this thread.
-        unsafe pthread_mutex_lock(mu);
-        while q[0].count == 0 and q[0].stop == 0 {
-            // SAFETY: not_empty and mu are valid and locked.
-            unsafe pthread_cond_wait(not_empty, mu);
-        }
-        if q[0].count == 0 and q[0].stop != 0 {
+    comptime if std::target::is_darwin() {
+        // SAFETY: arg is a heap-allocated ShotQueue that outlives this thread until pthread_join.
+        var q = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<ShotQueue>>(arg), 1);
+        let mu = q[0].mu;
+        let not_empty = q[0].not_empty;
+        let not_full = q[0].not_full;
+        // SAFETY: objc_send is the address of objc_msgSend taking (id, SEL) -> void.
+        let send = unsafe cast<extern "c" fn(usize, usize) -> void>(unsafe ptr_from_int<ptr<const u8>>(q[0].objc_send));
+        while true {
+            // SAFETY: mu was initialized before starting this thread.
+            unsafe pthread_mutex_lock(mu);
+            while q[0].count == 0 and q[0].stop == 0 {
+                // SAFETY: not_empty and mu are valid and locked.
+                unsafe pthread_cond_wait(not_empty, mu);
+            }
+            if q[0].count == 0 and q[0].stop != 0 {
+                // SAFETY: mu is locked by this thread.
+                unsafe pthread_mutex_unlock(mu);
+                return 0;
+            }
+            let slot = q[0].head;
+            let cmd = q[0].cmd[slot];
+            let data = q[0].ptr[slot];
+            let size = q[0].size;
+            let fd = q[0].fd;
+            let still_ok = q[0].ok != 0;
             // SAFETY: mu is locked by this thread.
             unsafe pthread_mutex_unlock(mu);
-            return 0;
+            if cmd != 0 {
+                // SAFETY: cmd is a retained MTLCommandBuffer.
+                unsafe send(cmd, q[0].sel_wait);
+                // SAFETY: matches the retain taken before commit.
+                unsafe send(cmd, q[0].sel_release);
+            }
+            var wrote = still_ok;
+            if wrote {
+                wrote = write_all_fd(fd, data, size);
+            }
+            // SAFETY: mu is valid.
+            unsafe pthread_mutex_lock(mu);
+            if !wrote {
+                q[0].ok = 0;
+            }
+            q[0].cmd[slot] = 0;
+            q[0].ptr[slot] = 0;
+            q[0].head = (slot + 1) % 4;
+            q[0].count = q[0].count - 1;
+            // SAFETY: not_full is valid.
+            unsafe pthread_cond_signal(not_full);
+            // SAFETY: mu is locked by this thread.
+            unsafe pthread_mutex_unlock(mu);
         }
-        let slot = q[0].head;
-        let cmd = q[0].cmd[slot];
-        let data = q[0].ptr[slot];
-        let size = q[0].size;
-        let fd = q[0].fd;
-        let still_ok = q[0].ok != 0;
-        // SAFETY: mu is locked by this thread.
-        unsafe pthread_mutex_unlock(mu);
-        if cmd != 0 {
-            // SAFETY: cmd is a retained MTLCommandBuffer.
-            unsafe send(cmd, q[0].sel_wait);
-            // SAFETY: matches the retain taken before commit.
-            unsafe send(cmd, q[0].sel_release);
-        }
-        var wrote = still_ok;
-        if wrote {
-            wrote = write_all_fd(fd, data, size);
-        }
-        // SAFETY: mu is valid.
-        unsafe pthread_mutex_lock(mu);
-        if !wrote {
-            q[0].ok = 0;
-        }
-        q[0].cmd[slot] = 0;
-        q[0].ptr[slot] = 0;
-        q[0].head = (slot + 1) % 4;
-        q[0].count = q[0].count - 1;
-        // SAFETY: not_full is valid.
-        unsafe pthread_cond_signal(not_full);
-        // SAFETY: mu is locked by this thread.
-        unsafe pthread_mutex_unlock(mu);
     }
     return 0;
 }
