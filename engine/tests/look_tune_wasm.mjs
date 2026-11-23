@@ -1,4 +1,4 @@
-// Look の 48..72 番 (霞の濃さ・空の霞・空の光・映り込み・にじみの重ね方・MSAA の倍率・空の色から作る空の光の重み・にじみの段の重み・にじみの作り方・トーンマップの白・仕上げの作り方) が emit_look から native と同じ値で届き、
+// Look の 48..74 番 (霞の濃さ・空の霞・空の光・映り込み・にじみの重ね方・MSAA の倍率・空の色から作る空の光の重み・にじみの段の重み・にじみの作り方・トーンマップの白・仕上げの作り方・面の光の式・日の鏡面反射) が emit_look から native と同じ値で届き、
 // set_mesh_specular・set_mesh_fresnel の値が draw_mesh の最後の 2 つの引数と指紋で native と同じになるかを確かめる。
 //   node engine/tests/look_tune_wasm.mjs <dist> <native の出力>
 
@@ -26,16 +26,18 @@ const wasm = await loadWasm(dist, {
 });
 
 wasm.probe_look();
-assert.equal(values.length, 73, "emit_look sends 73 values");
+assert.equal(values.length, 75, "emit_look sends 75 values");
 assert.equal(values[70], 1, "glow style godot");
 assert.equal(values[71], 0.5, "tonemap white");
 assert.equal(values[72], 1, "post style compatibility");
+assert.equal(values[73], 1, "shade style compatibility");
+assert.equal(values[74], 0.5, "sun specular");
 assert.ok(values[59] > 0, "sky_source colors sends weights");
 assert.deepEqual(values.slice(63, 70), [0, 0.125, 0, 0, 0.5, 0, 0.375], "glow levels are normalized");
-for (let k = 0; k < 25; k += 1) assert.equal(Math.trunc(values[48 + k] * 1000000), native[k], `look value ${48 + k}`);
+for (let k = 0; k < 27; k += 1) assert.equal(Math.trunc(values[48 + k] * 1000000), native[k], `look value ${48 + k}`);
 
 const app = wasm.probe_new();
-let at = 25;
+let at = 27;
 for (let frame = 0; frame < 6; frame += 1) {
   assert.equal(wasm.probe_script(app, frame), native[at], `frame ${frame}: fingerprint`);
   specular = [];

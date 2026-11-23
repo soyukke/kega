@@ -77,3 +77,98 @@ def linear(channel):
 
 def light(color, glow):
     return [linear((color >> shift) & 255) * glow / 1000.0 for shift in (16, 8, 0)]
+
+
+# Lit plates: Godot's StandardMaterial3D in a DirectionalLight, a colored ambient light and the sky's reflection, against
+# kega's meshes with the same values. The camera is perspective (kega has no other) at EYE looking at -z with a vertical
+# fov of 90 degrees. Each plate's normal leans from the direction to the eye by its angle, toward up.
+EYE = 3.6
+PLATE_COLUMNS = [(0.58, 0.35, 0xA8C890), (0.58, 0.5, 0xB89A78), (1.0, 0.35, 0x90A8C8), (1.0, 0.5, 0xC4C0B8)]
+PLATE_ROWS = [(0.0, 1.6, 1.2, 2.0), (75.0, 1.6, 2.2, 0.25), (86.0, 1.5, 2.8, -1.75)]
+
+
+def unit(v):
+    n = math.sqrt(sum(c * c for c in v))
+    return [c / n for c in v]
+
+
+def cross(a, b):
+    return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+
+
+def plates():
+    out = []
+    for angle, width, height, y in PLATE_ROWS:
+        for i, (rough, specular, color) in enumerate(PLATE_COLUMNS):
+            x = -4.2 + 2.8 * i
+            v = unit([-x, -y, EYE])
+            up = [0.0, 1.0, 0.0]
+            side = unit([up[k] - v[1] * v[k] for k in range(3)])
+            a = math.radians(angle)
+            n = unit([math.cos(a) * v[k] + math.sin(a) * side[k] for k in range(3)])
+            e1 = unit(cross(up, n))
+            e2 = cross(n, e1)
+            basis = [[round(e1[k] * width * 100000), round(e2[k] * height * 100000), round(n[k] * 100000)] for k in range(3)]
+            columns = [[basis[k][c] / 100000 for k in range(3)] for c in range(3)]
+            corner = [round((p - columns[0][k] / 2 - columns[1][k] / 2) * 1000) for k, p in enumerate([x, y, 0.0])]
+            center = [corner[k] / 1000 + columns[0][k] / 2 + columns[1][k] / 2 for k in range(3)]
+            out.append({"corner": corner, "basis": basis, "center": center, "columns": columns, "color": color, "rough": rough, "specular": specular})
+    return out
+
+
+# One lit case: the sun (Godot's DirectionalLight3D: color, energy, specular and the direction toward it, kept out of the
+# sky), the ambient light (Godot's ambient source Color: color and energy), the sky and its reflection, and the tonemap
+# (ACES with white and exposure). Godot's ProceduralSkyMaterial blends its colors in sRGB with other curves than kega's sky,
+# so the sky is either kega's sky written as a Godot sky shader ("kega") or a ProceduralSkyMaterial of one color
+# ("procedural").
+SUN = {"color": 0xFFF2DC, "energy": 1.2, "specular": 0.5, "elevation": 48.0, "azimuth": 328.0}
+KEGA_SKY = {"zenith": [0.10, 0.24, 0.55], "horizon": [0.62, 0.66, 0.72], "ground": [0.20, 0.17, 0.13], "curve": 0.55}
+LIT_PLAIN = {"sun": SUN, "ambient": 0x6F86A0, "ambient_energy": 1.0, "sky": {"kega": KEGA_SKY}, "reflect": True, "white": 1.0, "exposure": 1.0}
+LIT_CASES = [
+    ("lit", {}),
+    ("lit_dim", {"ambient": 0x2A2F38, "ambient_energy": 0.8, "white": 1.5, "exposure": 1.3}),
+    ("lit_procedural", {"sky": {"procedural": 0x9DB2C8}, "exposure": 1.1}),
+]
+
+
+def lit_case(name):
+    return {**LIT_PLAIN, **dict(LIT_CASES)[name]}
+
+
+def godot_linear(c):
+    return c * (c * (c * 0.305306011 + 0.682171111) + 0.012522878)
+
+
+def sky_colors(sky):
+    if "kega" in sky:
+        k = sky["kega"]
+        return k["zenith"], k["horizon"], k["ground"], k["curve"]
+    rgb = [godot_linear(((sky["procedural"] >> shift) & 255) / 255) for shift in (16, 8, 0)]
+    return rgb, rgb, rgb, 1.0
+
+
+def godot_sky(sky):
+    """The sky for main.gd: a ProceduralSkyMaterial of one color, or kega's sky (Mac's sky_color without the sun's glow and
+    clouds) as a sky shader. Compatibility turns the sky's COLOR into light with the cubic curve, so the shader gives the
+    inverse of it."""
+    if "procedural" in sky:
+        c = sky["procedural"]
+        return {"top": c, "horizon": c, "curve": 0.15, "bottom": c, "ground_horizon": c, "ground_curve": 0.02}
+    zenith, horizon, ground, curve = sky_colors(sky)
+    vec = lambda v: "vec3(" + ", ".join(repr(float(x)) for x in v) + ")"
+    return {"code": f"""shader_type sky;
+vec3 encode(vec3 v) {{
+	vec3 c = pow(max(v, vec3(0.0)), vec3(1.0 / 2.4));
+	for (int i = 0; i < 8; i++) {{
+		vec3 f = c * (c * (c * 0.305306011 + 0.682171111) + 0.012522878) - v;
+		vec3 d = c * (c * 0.915918033 + 1.364342222) + 0.012522878;
+		c -= f / d;
+	}}
+	return c;
+}}
+void sky() {{
+	float up = clamp(EYEDIR.y, -1.0, 1.0);
+	vec3 color = up > 0.0 ? mix({vec(horizon)}, {vec(zenith)}, pow(up, {float(curve)!r})) : mix({vec(horizon)}, {vec(ground)}, pow(-up, 0.4));
+	COLOR = encode(color);
+}}
+"""}

@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Shoot the Godot references with Godot 4.6 on this Mac: the scene of scene.py in Forward+ (refs/forward_*.png) and in
-Compatibility (refs/compat_*.png). Godot shows a window while it draws, so each renderer is one launch for all the cases.
+Compatibility (refs/compat_*.png, with the lit plates refs/compat_lit*.png). Godot shows a window while it draws, so each
+renderer is one launch for all the cases (--only lit: one Compatibility launch for the lit cases alone).
 
-  [GODOT=<Godot の実行ファイル>] python3 engine/tests/godot_look/shoot_godot.py [--only forward|compat]
+  [GODOT=<Godot の実行ファイル>] python3 engine/tests/godot_look/shoot_godot.py [--only forward|compat|lit]
 """
 
 import json
@@ -32,16 +33,24 @@ def main():
         }
         only = sys.argv[sys.argv.index("--only") + 1] if "--only" in sys.argv else ""
         for method, prefix in [("forward_plus", "forward"), ("gl_compatibility", "compat")]:
-            if only and only != prefix:
+            if only and only != prefix and not (only == "lit" and prefix == "compat"):
                 continue
+            cases = [] if only == "lit" else [{"name": name, **scene.case(prefix, name)} for name, _ in scene.CASES[prefix]]
+            if prefix == "compat":
+                cases += [lit(name) for name, _ in scene.LIT_CASES]
             spec = work / f"{prefix}.json"
-            spec.write_text(json.dumps({"scenes": scenes, "cases": [{"name": name, **scene.case(prefix, name)} for name, _ in scene.CASES[prefix]]}))
+            spec.write_text(json.dumps({"scenes": scenes, "cases": cases}))
             shots = work / prefix
             shots.mkdir()
             subprocess.run([godot, "--always-on-top", "--path", str(work / "project"), "--rendering-method", method, "--", str(shots), str(spec)], check=True, capture_output=True)
-            for name, _ in scene.CASES[prefix]:
-                shutil.copy(shots / f"{name}.png", refs / f"{prefix}_{name}.png")
-                print(f"godot-look: refs/{prefix}_{name}.png")
+            for c in cases:
+                shutil.copy(shots / f"{c['name']}.png", refs / f"{prefix}_{c['name']}.png")
+                print(f"godot-look: refs/{prefix}_{c['name']}.png")
+
+
+def lit(name):
+    c = scene.lit_case(name)
+    return {**c, "name": name, "tonemap": "aces", "eye": scene.EYE, "sky": scene.godot_sky(c["sky"]), "plates": scene.plates()}
 
 
 if __name__ == "__main__":
