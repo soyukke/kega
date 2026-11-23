@@ -13,7 +13,7 @@ const TYPES = {".html": "text/html", ".mjs": "text/javascript", ".js": "text/jav
   });
   await new Promise(done => server.listen(0, "127.0.0.1", done));
   const url = `http://127.0.0.1:${server.address().port}/browser.html`;
-  const kinds = [["chrome", () => chromium.launch({channel: "chrome"})]];
+  const kinds = [["chrome", () => chromium.launch({channel: "chrome", args: ["--mute-audio"]})]];
   if (process.env.KEGA_WEBKIT_EXECUTABLE) kinds.push(["webkit", () => webkit.launch({executablePath: process.env.KEGA_WEBKIT_EXECUTABLE})]);
   for (const [name, launch] of kinds) {
     const browser = await launch();
@@ -25,22 +25,19 @@ const TYPES = {".html": "text/html", ".mjs": "text/javascript", ".js": "text/jav
       const result = await page.locator("#result").textContent();
       if (result.startsWith("error")) throw Error(`${name}: ${result}`);
       console.log(`${name}: ${result}`);
-      await page.exposeFunction("grabStage", async () => {
-        const shot = await page.locator("#stage").screenshot({type: "png"});
-        return await page.evaluate(async (b64) => {
-          const image = new Image();
-          image.src = "data:image/png;base64," + b64;
-          await image.decode();
-          const c = Object.assign(document.createElement("canvas"), {width: 640, height: 360});
-          const g = c.getContext("2d", {willReadFrequently: true});
-          g.drawImage(image, 0, 0);
-          const {data} = g.getImageData(0, 0, 640, 360);
-          const out = [];
-          for (let k = 0; k < 640 * 360; k++) out.push([data[4 * k], data[4 * k + 1], data[4 * k + 2]]);
-          return out;
-        }, shot.toString("base64"));
-      });
-      console.log(`${name}: ` + await page.evaluate(() => domCheck(() => grabStage())));
+      await page.exposeFunction("grabStagePng", async () => (await page.locator("#stage").screenshot({type: "png"})).toString("base64"));
+      console.log(`${name}: ` + await page.evaluate(() => domCheck(async () => {
+        const image = new Image();
+        image.src = "data:image/png;base64," + await grabStagePng();
+        await image.decode();
+        const c = Object.assign(document.createElement("canvas"), {width: 640, height: 360});
+        const g = c.getContext("2d", {willReadFrequently: true});
+        g.drawImage(image, 0, 0);
+        const {data} = g.getImageData(0, 0, 640, 360);
+        const out = new Array(640 * 360);
+        for (let k = 0; k < 640 * 360; k++) out[k] = [data[4 * k], data[4 * k + 1], data[4 * k + 2]];
+        return out;
+      })));
     } finally {
       await browser.close();
     }
