@@ -116,6 +116,7 @@ buttons は前のフレームのボタンの場所。frame はこのフレーム
 - 画面の段 (`screen`): タイトル・ゲーム・設定・終了の確認。`App.menu` (engine の `Menu`。ボタンの番号は 100 から) を段ごとに作り直す。`new_app` はタイトルで始まり、`app_open`・`app_still` (リンク・録画・リプレイ・画像) はゲームの段で始まる。
 - `open_title`: はじめる・設定と、host が `feature_quit` を送った時だけ終了。はじめるは今の盤面のまま遊び始める (作り直さない)。
 - `open_settings`: 言語 (`note_language`)・全画面 (`note_fullscreen`)・ウィンドウ (host が `feature_window_size` を送った時だけ。1280×720・1600×900・1920×1080 を `note_window_size` で頼み、全画面の間は押せない。`event_window_size` の幅で今の値を合わせる)・FPS 上限 (host が `feature_max_fps` を送った時だけ。制限なし・30・60・120・144・240 を `max_fps` で頼み、保存の場所 3 に選んだ番号を残す。読んだ時にも `max_fps` を出す)・BGM・効果音 (0..100 を 10 ずつ。`music_volume`・`effects_volume` に入れ、保存の場所 1・2 に残す)・戻る。ゲームから開いた時 (Esc・パッドの Start。遊んでいる段だけ) はタイトルへも出し、後ろにゲームを描く。host から言語と全画面が返ったら `screens_sync` が値を合わせる。
+- タイトルの右下の日時: host の `event_now` を `App.now` (`WallClock`) に持ち、届いている時だけ `civil_time` で「年/月/日 時:分」(文言 `now`) を描く。headless は届かないので、shot と検査の絵は変わらない。
 - 終了の確認: はいで `note_quit`。いいえと戻るはタイトルの終了にフォーカスを戻す。
 - headless の `states` のボットは、回ごとに設定・終了の確認・一時停止・タイトルへを通る (`screen` のステートマシンの遷移を全部通す)。
 
