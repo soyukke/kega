@@ -38,6 +38,12 @@ pub extern "c" struct Region {
     depth: usize,
 }
 
+pub extern "c" struct Origin3 {
+    x: usize,
+    y: usize,
+    z: usize,
+}
+
 pub extern "c" struct Out {
     value: usize,
 }
@@ -177,6 +183,20 @@ pub fn send_viewport(o: &Objc, receiver: usize, name: ptr<const u8>, viewport: &
     let f = unsafe cast<extern "c" fn(usize, usize, &Viewport) -> usize>(entry(o));
     // SAFETY: as above.
     return unsafe f(receiver, sel(name), viewport);
+}
+
+pub fn send_blit_copy(o: &Objc, encoder: usize, texture: usize, origin: &Origin3, size: &Origin3, buffer: usize, row_bytes: usize, image_bytes: usize) -> void {
+    // SAFETY: MTLOrigin and MTLSize are 24-byte structs passed by reference on arm64.
+    let f = unsafe cast<extern "c" fn(usize, usize, usize, usize, usize, &Origin3, &Origin3, usize, usize, usize, usize) -> void>(entry(o));
+    // SAFETY: as above; buffer holds at least image_bytes.
+    unsafe f(encoder, sel(c"copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toBuffer:destinationOffset:destinationBytesPerRow:destinationBytesPerImage:"), texture, 0, 0, origin, size, buffer, 0, row_bytes, image_bytes);
+}
+
+pub fn send_dispatch_threads(o: &Objc, encoder: usize, grid: &Origin3, group: &Origin3) -> void {
+    // SAFETY: MTLSize is a 24-byte struct passed by reference on arm64.
+    let f = unsafe cast<extern "c" fn(usize, usize, &Origin3, &Origin3) -> void>(entry(o));
+    // SAFETY: as above.
+    unsafe f(encoder, sel(c"dispatchThreads:threadsPerThreadgroup:"), grid, group);
 }
 
 // WHY: 戻り値が BOOL のメソッド (BOOL は 1 byte なので、usize で読むと上の bit が不定)。
