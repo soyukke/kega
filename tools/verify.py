@@ -23,7 +23,7 @@ states.json は runs (headless に渡す引数) と machines で (コードか�
 unreached (状態 -> 遊び手が入らない理由)・parent ([親の機械, 親の状態])・reset (新しい回の状態。省くと initial) を書く。想定外の遷移・書いていない状態・理由なく入らない状態・入るようになったのに unreached に残っている状態で落ちる。
 balance.json は checks の列で、それぞれ name・runs (headless の引数の列。{seed} は seeds の数に置き換える)・seeds・match (正規表現)・min・max を書く。
 measure は rate (match に当たった回の割合) か mean (match の最初の組の数の平均)。
-verify.json の budgets は wasm_gzip_kb (wasm の gzip の大きさ)・wasm_stack_kb (--opt の wasm で export から最も深い shadow stack。無ければ kizu の上限の 3/4。超えたら経路を出す。tools/wasm_stack.py)・overlay_items (画面の部品の数)・web_first_load_mb (Web 版を Chrome で開いて読んだファイルの合計。圧縮の前。超えたら大きい順に出す)・meshes_lost (runs の headless の出力から match で scene.meshes_lost を読み、1 つでもあれば落とす)。
+verify.json の budgets は wasm_gzip_kb (wasm の gzip の大きさ)・wasm_stack_kb (--opt の wasm で export から最も深い shadow stack。無ければ kizu の上限の 3/4。超えたら経路を出す。tools/wasm_stack.py)・overlay_items (画面の部品の数)・web_first_load_mb (Web 版を Chrome で開き、host が始めの読み込み (後ろで読む音も) と最初のコマを終えた合図 (window.kegaLoaded) を出して、読み込みが 1 秒静かになるまでに読んだファイルの合計。圧縮の前。合図が来ない・静かにならなければ落とす。超えたら大きい順に出す)・meshes_lost (runs の headless の出力から match で scene.meshes_lost を読み、1 つでもあれば落とす)。
 verify.json の exclude にルールの id ごとの除外を、limits にルールの id ごとの上限を足せる。
 git に入れない素材を道具で作るゲームは、verify.json の assets_make に作る命令を書く (assets の段が落ちた時に出す)。
 """
@@ -40,6 +40,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from pathlib import Path
 
 from games import game_dir, given, named, place, shown
@@ -348,21 +349,67 @@ def wasm_stack(game, limit):
     return passed
 
 
+FIRST_LOAD_PROBE = """<script>
+(() => {
+  const tell = (path, body) => fetch(path, { method: "POST", body: JSON.stringify(body) }).catch(() => {});
+  const said = (value) => String((value && value.stack) || value).slice(0, 300);
+  addEventListener("error", (e) => tell("/first-load-error", said(e.error || e.message)));
+  addEventListener("unhandledrejection", (e) => tell("/first-load-error", said(e.reason)));
+  const wait = () => (window.kegaLoaded ? tell("/first-load-mark", {}) : setTimeout(wait, 50));
+  wait();
+})();
+</script>"""
+FIRST_LOAD_WAIT = 120
+FIRST_LOAD_QUIET = 1.0
+
+
 def first_load(game, limit):
     if not Path(CHROME).exists():
         print("budget: Chrome が無いので Web 版が最初に読む量は飛ばす (CHROME=<Chrome の場所>)")
         return True
     web = game_dir(game) / "web"
     served = {}
+    seen = {"mark": False, "busy": 0, "last": time.monotonic(), "errors": []}
+    lock = threading.Lock()
 
     class Counting(http.server.SimpleHTTPRequestHandler):
+        def do_POST(self):
+            body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            with lock:
+                if self.path == "/first-load-mark":
+                    seen["mark"] = True
+                elif self.path == "/first-load-error":
+                    seen["errors"].append(json.loads(body))
+            self.send_response(204)
+            self.end_headers()
+
         def do_GET(self):
-            file = Path(self.translate_path(self.path))
-            if file.is_dir():
-                file = file / "index.html"
-            if file.is_file():
-                served[file.relative_to(web.resolve()).as_posix()] = file.stat().st_size
-            super().do_GET()
+            with lock:
+                seen["busy"] += 1
+                seen["last"] = time.monotonic()
+            try:
+                file = Path(self.translate_path(self.path))
+                if file.is_dir():
+                    file = file / "index.html"
+                if file.is_file():
+                    with lock:
+                        served[file.relative_to(web.resolve()).as_posix()] = file.stat().st_size
+                if self.path.split("?")[0] in ("/", "/index.html"):
+                    page = file.read_text(encoding="utf-8")
+                    head = re.search(r"<head[^>]*>", page)
+                    at = head.end() if head else 0
+                    body = (page[:at] + FIRST_LOAD_PROBE + page[at:]).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/html; charset=utf-8")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                else:
+                    super().do_GET()
+            finally:
+                with lock:
+                    seen["busy"] -= 1
+                    seen["last"] = time.monotonic()
 
         def log_message(self, *args):
             pass
@@ -374,15 +421,45 @@ def first_load(game, limit):
 
     server = Server(("127.0.0.1", 0), functools.partial(Counting, directory=str(web.resolve())))
     threading.Thread(target=server.serve_forever, daemon=True).start()
+    reason = None
     try:
-        with tempfile.TemporaryDirectory() as profile:
-            subprocess.run([CHROME, "--headless=new", "--mute-audio", "--window-size=1280,720", "--no-first-run", f"--user-data-dir={profile}",
-                            "--virtual-time-budget=15000", "--dump-dom", f"http://127.0.0.1:{server.server_address[1]}/?timer&mute=1"],
-                           capture_output=True, text=True, timeout=180)
+        # WHY: Chrome の子のプロセスが閉じた後も profile に書くことがあり、消しきれないと測った結果まで落ちた。
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as profile:
+            browser = subprocess.Popen([CHROME, "--headless=new", "--mute-audio", "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--window-size=1280,720",
+                                        "--no-first-run", f"--user-data-dir={profile}", f"http://127.0.0.1:{server.server_address[1]}/?timer&mute=1"],
+                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            try:
+                limit_at = time.monotonic() + FIRST_LOAD_WAIT
+                while True:
+                    time.sleep(0.1)
+                    with lock:
+                        done = seen["mark"] and seen["busy"] == 0 and time.monotonic() - seen["last"] >= FIRST_LOAD_QUIET
+                        mark = seen["mark"]
+                    if done:
+                        break
+                    if browser.poll() is not None:
+                        reason = "ブラウザが途中で終わった"
+                        break
+                    if time.monotonic() > limit_at:
+                        reason = (f"読み込みが {FIRST_LOAD_WAIT} 秒で静かにならない (合図の後も読み続けている)" if mark
+                                  else f"{FIRST_LOAD_WAIT} 秒待っても、始めの読み込みと最初のコマを終えた合図 (host.js の window.kegaLoaded) が来ない")
+                        break
+            finally:
+                browser.terminate()
+                try:
+                    browser.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    browser.kill()
+                    browser.wait()
     finally:
         server.shutdown()
     if "index.html" not in served:
         print("budget: Web 版を開けなかったので、最初に読む量を測れない")
+        return False
+    if reason:
+        print(f"budget: Web 版が最初に読む量を測れない: {reason} (読んだファイル {len(served)} 個)")
+        for error in seen["errors"][:5]:
+            print(f"  {error}")
         return False
     size = sum(served.values()) / 1048576
     fits = size <= limit
