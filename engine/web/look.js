@@ -135,17 +135,18 @@ function setSkyFill(probe, fill, zenith, horizon, ground, light) {
   c[4].set(fill[3], 0, 0);
 }
 
-// メッシュの鏡面反射の強さ (kizu の set_mesh_specular): 金属でない所の反射 (F0 と F90) に掛ける。
+// メッシュの鏡面反射の強さ (kizu の set_mesh_specular) を正面の反射 (F0) に、斜めの反射の強さ (set_mesh_fresnel) を F90 に掛ける。
 const SPECULAR_FRAGMENT = THREE.ShaderChunk.lights_physical_fragment
-  .replaceAll("material.specularF90 = 1.0;", "material.specularF90 = mix( kegaSpecular, 1.0, metalnessFactor );")
-  .replace("material.specularF90 = mix( specularIntensityFactor, 1.0, metalnessFactor );", "material.specularF90 = mix( specularIntensityFactor * kegaSpecular, 1.0, metalnessFactor );")
+  .replaceAll("material.specularF90 = 1.0;", "material.specularF90 = mix( kegaFresnel, 1.0, metalnessFactor );")
+  .replace("material.specularF90 = mix( specularIntensityFactor, 1.0, metalnessFactor );", "material.specularF90 = mix( specularIntensityFactor * kegaFresnel, 1.0, metalnessFactor );")
   .replace("* specularIntensityFactor, diffuseColor.rgb, metalnessFactor );", "* specularIntensityFactor * kegaSpecular, diffuseColor.rgb, metalnessFactor );")
   .replace("material.specularColor = mix( vec3( 0.04 ), diffuseColor.rgb, metalnessFactor );", "material.specularColor = mix( vec3( 0.04 ) * kegaSpecular, diffuseColor.rgb, metalnessFactor );");
 function withSpecular(material, specular) {
   material.onBeforeCompile = (shader) => {
-    shader.uniforms.kegaSpecular = specular;
+    shader.uniforms.kegaSpecular = specular.f0;
+    shader.uniforms.kegaFresnel = specular.f90;
     shader.fragmentShader = shader.fragmentShader
-      .replace("#include <common>", "#include <common>\nuniform float kegaSpecular;")
+      .replace("#include <common>", "#include <common>\nuniform float kegaSpecular;\nuniform float kegaFresnel;")
       .replace("#include <lights_physical_fragment>", SPECULAR_FRAGMENT);
   };
   material.customProgramCacheKey = () => "kega-specular";
@@ -958,8 +959,8 @@ export function createLook(canvasHost, materials = {}, values) {
     copy.object.visible = true;
     return copy;
   }
-  function paint(copy, color$, glow, specular) {
-    const key = glow > 0 || color$ !== 0xffffff || specular !== 1000 ? `${color$}/${glow}/${specular}` : 0;
+  function paint(copy, color$, glow, specular, fresnel) {
+    const key = glow > 0 || color$ !== 0xffffff || specular !== 1000 || fresnel !== 1000 ? `${color$}/${glow}/${specular}/${fresnel}` : 0;
     if (copy.key === key) return;
     copy.key = key;
     if (!copy.materials) {
@@ -972,11 +973,14 @@ export function createLook(canvasHost, materials = {}, values) {
       });
     }
     // 鏡面反射の強さを変えるまでは元の shader のまま描く (既定の 1 で絵が変わらないように)。
-    if (specular !== 1000 && !copy.specular) {
-      copy.specular = { value: 1 };
+    if ((specular !== 1000 || fresnel !== 1000) && !copy.specular) {
+      copy.specular = { f0: { value: 1 }, f90: { value: 1 } };
       for (const entry of copy.materials) withSpecular(entry.material, copy.specular);
     }
-    if (copy.specular) copy.specular.value = specular / 1000;
+    if (copy.specular) {
+      copy.specular.f0.value = specular / 1000;
+      copy.specular.f90.value = fresnel / 1000;
+    }
     tint.setHex(color$);
     for (const entry of copy.materials) {
       if (glow > 0 && entry.emissive) {
@@ -1162,7 +1166,7 @@ export function createLook(canvasHost, materials = {}, values) {
         const b = m.basis;
         copy.object.matrix.set(b[0] * s, b[1] * s, b[2] * s, m.x * M, b[3] * s, b[4] * s, b[5] * s, m.y * M, b[6] * s, b[7] * s, b[8] * s, m.z * M, 0, 0, 0, 1);
         copy.object.matrixWorldNeedsUpdate = true;
-        paint(copy, m.color, m.glow, m.specular ?? 1000);
+        paint(copy, m.color, m.glow, m.specular ?? 1000, m.fresnel ?? m.specular ?? 1000);
       }
       copies.forEach((pool, id) => {
         for (let k = used[id] ?? 0; k < pool.length; k += 1) pool[k].object.visible = false;

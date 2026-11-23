@@ -1,5 +1,5 @@
 // Look の 48..62 番 (霞の濃さ・空の霞・空の光・映り込み・にじみの重ね方・MSAA の倍率・空の色から作る空の光の重み) が emit_look から native と同じ値で届き、
-// set_mesh_specular の値が draw_mesh の最後の引数と指紋で native と同じになるかを確かめる。
+// set_mesh_specular・set_mesh_fresnel の値が draw_mesh の最後の 2 つの引数と指紋で native と同じになるかを確かめる。
 //   node engine/tests/look_tune_wasm.mjs <dist> <native の出力>
 
 import assert from "node:assert/strict";
@@ -22,7 +22,7 @@ const wasm = await loadWasm(dist, {
     bits.setUint32(4, low >>> 0);
     values[at] = bits.getFloat64(0);
   },
-  draw_mesh: (host, ...args) => specular.push(args[16]),
+  draw_mesh: (host, ...args) => specular.push(args[16], args[17]),
 });
 
 wasm.probe_look();
@@ -32,12 +32,12 @@ for (let k = 0; k < 15; k += 1) assert.equal(Math.trunc(values[48 + k] * 1000000
 
 const app = wasm.probe_new();
 let at = 15;
-for (let frame = 0; frame < 4; frame += 1) {
+for (let frame = 0; frame < 6; frame += 1) {
   assert.equal(wasm.probe_script(app, frame), native[at], `frame ${frame}: fingerprint`);
   specular = [];
   wasm.probe_emit(app);
-  assert.deepEqual(specular, native.slice(at + 1, at + 3), `frame ${frame}: draw_mesh specular`);
-  at += 3;
+  assert.deepEqual(specular, native.slice(at + 1, at + 5), `frame ${frame}: draw_mesh specular and fresnel`);
+  at += 5;
 }
 assert.equal(at, native.length, "native output fully read");
 console.log("look-tune wasm ok");
