@@ -45,13 +45,24 @@ try {
     stage.replaceChildren(sky, which.layer, which.light);
     which.light.style.mixBlendMode = "plus-lighter";
   };
-  window.domCheck = async (pixelsOf) => {
+  const decode = async (png) => {
+    const image = new Image();
+    image.src = "data:image/png;base64," + png;
+    await image.decode();
+    const c = Object.assign(document.createElement("canvas"), {width: W, height: H});
+    const g = c.getContext("2d", {willReadFrequently: true});
+    g.drawImage(image, 0, 0);
+    const {data} = g.getImageData(0, 0, W, H);
+    return (x, y) => [...data.subarray(4 * (W * y + x), 4 * (W * y + x) + 3)];
+  };
+  window.domCheck = async (shot) => {
     showDom(base);
-    const a = await pixelsOf();
+    const a = await decode(await shot());
     showDom(lit);
-    const b = await pixelsOf();
-    return checkBlend((x, y) => a[y * W + x], (x, y) => b[y * W + x], "web page (plus-lighter)");
+    const b = await decode(await shot());
+    return checkBlend(a, b, "web page (plus-lighter)");
   };
   result.textContent = lines.join("\n");
 } catch (error) { result.textContent = "error " + String(error.stack || error); }
+window.blendDone?.(result.textContent);
 </script>
