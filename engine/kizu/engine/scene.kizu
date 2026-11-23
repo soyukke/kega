@@ -91,6 +91,13 @@ pub struct Scene {
     pub fog_far: i32,
     pub fog: bool,
     pub fog_density: i32,
+    pub views: i64,
+    pub view_slot: [4]i32,
+    pub view_eye: [12]i32,
+    pub view_target: [12]i32,
+    pub view_fov: [4]i32,
+    pub view_width: [4]i32,
+    pub view_height: [4]i32,
 }
 
 pub fn material_plain() -> i64 {
@@ -227,6 +234,13 @@ pub fn new_scene() -> Scene {
         fog_far: 0,
         fog: false,
         fog_density: 0,
+        views: 0,
+        view_slot: [4]i32{},
+        view_eye: [12]i32{},
+        view_target: [12]i32{},
+        view_fov: [4]i32{},
+        view_width: [4]i32{},
+        view_height: [4]i32{},
     };
 }
 
@@ -242,6 +256,7 @@ pub fn clear_scene(scene: &var Scene) -> void {
     scene.env = false;
     scene.sky = false;
     scene.fog = false;
+    scene.views = 0;
 }
 
 pub fn mm(meters: f64) -> i32 {
@@ -675,6 +690,9 @@ pub fn scene_fingerprint(scene: &Scene) -> i64 {
     if scene.fog {
         hash = mix(hash, cast<i64>(scene.fog_density) + 1);
     }
+    if scene.views > 0 {
+        hash = mix_views(scene, hash);
+    }
     return hash;
 }
 
@@ -695,6 +713,20 @@ fn mix_meshes(scene: &Scene, start: i64) -> i64 {
         if scene.gfresnel[i] >= 0 and scene.gfresnel[i] != scene.gspecular[i] {
             hash = mix(hash, cast<i64>(scene.gfresnel[i]) + 7919);
         }
+    }
+    return hash;
+}
+
+fn mix_views(scene: &Scene, start: i64) -> i64 {
+    var hash = mix(start, scene.views);
+    for 0..scene.views |i| {
+        hash = mix(hash, cast<i64>(scene.view_slot[i]));
+        for 0..3 |k| {
+            hash = mix(hash, cast<i64>(scene.view_eye[i * 3 + k]));
+            hash = mix(hash, cast<i64>(scene.view_target[i * 3 + k]));
+        }
+        hash = mix(hash, cast<i64>(scene.view_fov[i]));
+        hash = mix(hash, cast<i64>(scene.view_width[i]) * 2048 + cast<i64>(scene.view_height[i]));
     }
     return hash;
 }

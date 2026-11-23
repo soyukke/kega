@@ -833,7 +833,19 @@ class FunctionWriter:
             return f"#{self.scalar(s, st)}"
         if op == "slice.index":
             (s, st), (index, it) = ops
+            if st != "[]u8":
+                # 文字列でない slice は配列の table そのもの (buffer.as_bytes)。
+                value = f"{self.scalar(s, st)}[{self.scalar(index, it)} + 1]"
+                if self.types.is_aggregate(i.dtype) and i.dest not in self.shared:
+                    return f"kz_copy({value})"
+                return value
             return f"string.byte({self.scalar(s, st)}, {self.scalar(index, it)} + 1)"
+        if op == "buffer.as_bytes" and i.dtype != "[]u8":
+            (a, ta), = ops
+            return self.scalar(a, ta)
+        if op == "slice.slice" and i.dtype != "[]u8":
+            (s, st), (start, at), (end, et) = ops
+            return f"kz_slice({self.scalar(s, st)}, {self.scalar(start, at)}, {self.scalar(end, et)})"
         if op == "float.sqrt":
             return f"math.sqrt({self.scalar(*ops[0])})"
         if op == "float.trunc":

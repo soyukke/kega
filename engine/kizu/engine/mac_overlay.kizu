@@ -149,6 +149,7 @@ pub struct Canvas {
     image_total: i64,
     language: i64,
     photos: [8]usize,
+    views: [4]usize,
     stand_in: usize,
     alphas: usize,
     data: usize,
@@ -159,7 +160,7 @@ pub fn new_canvas(o: &Objc) -> Canvas {
     let space = unsafe CGColorSpaceCreateDeviceRGB();
     let font_name = send0(o, cstring(o, c"HiraginoSans-W9"), c"retain");
     let yes = send0(o, send_bool(o, class(c"NSNumber"), c"numberWithBool:", true), c"retain");
-    return Canvas { texture: 0, buffer: 0, context: 0, space: space, width: 0, height: 0, font_name: font_name, base_font: font_name, tool_font: font_name, more_fonts: [4]usize{}, from_context: yes, images: [512]usize{}, image_names: no_icon_name, image_total: 0, language: first_language(), photos: [8]usize{}, stand_in: 0, alphas: 0, data: 0, painted: new_painted() };
+    return Canvas { texture: 0, buffer: 0, context: 0, space: space, width: 0, height: 0, font_name: font_name, base_font: font_name, tool_font: font_name, more_fonts: [4]usize{}, from_context: yes, images: [512]usize{}, image_names: no_icon_name, image_total: 0, language: first_language(), photos: [8]usize{}, views: [4]usize{}, stand_in: 0, alphas: 0, data: 0, painted: new_painted() };
 }
 
 fn first_language() -> i64 {
@@ -618,6 +619,10 @@ fn draw_ring(g: usize, it: &Overlay, i: i64, s: f64) -> void {
 }
 
 fn picture_of(canvas: &Canvas, id: i64) -> usize {
+    let seen = view_slot_of(id);
+    if seen >= 0 {
+        return canvas.views[seen];
+    }
     let slot = photo_slot_of(id);
     if slot >= 0 {
         if canvas.photos[slot] != 0 {
@@ -631,14 +636,14 @@ fn picture_of(canvas: &Canvas, id: i64) -> usize {
     return canvas.images[id];
 }
 
-pub fn canvas_put_photo(o: &Objc, canvas: &var Canvas, slot: i64, texture: usize, width: i64, height: i64) -> bool {
-    if slot < 0 or slot >= max_photos() or texture == 0 {
-        return false;
+fn texture_picture(o: &Objc, canvas: &Canvas, texture: usize, width: i64, height: i64) -> usize {
+    if texture == 0 {
+        return 0;
     }
     // SAFETY: the context allocates and owns its pixels (data is null).
     let context = unsafe CGBitmapContextCreate(0, cast<usize>(width), cast<usize>(height), 8, cast<usize>(width * 4), canvas.space, 8198);
     if context == 0 {
-        return false;
+        return 0;
     }
     // SAFETY: context is valid.
     let data = unsafe CGBitmapContextGetData(context);
@@ -651,6 +656,14 @@ pub fn canvas_put_photo(o: &Objc, canvas: &var Canvas, slot: i64, texture: usize
     let image = unsafe CGBitmapContextCreateImage(context);
     // SAFETY: context came from CGBitmapContextCreate.
     unsafe CGContextRelease(context);
+    return image;
+}
+
+pub fn canvas_put_photo(o: &Objc, canvas: &var Canvas, slot: i64, texture: usize, width: i64, height: i64) -> bool {
+    if slot < 0 or slot >= max_photos() {
+        return false;
+    }
+    let image = texture_picture(o, canvas, texture, width, height);
     if image == 0 {
         return false;
     }
@@ -661,6 +674,33 @@ pub fn canvas_put_photo(o: &Objc, canvas: &var Canvas, slot: i64, texture: usize
     }
     canvas.photos[slot] = image;
     return true;
+}
+
+pub fn canvas_drop_views(canvas: &var Canvas) -> void {
+    for 0..max_views() |slot| {
+        if canvas.views[slot] != 0 {
+            // SAFETY: the view came from CGBitmapContextCreateImage.
+            unsafe CGImageRelease(canvas.views[slot]);
+            canvas.views[slot] = 0;
+            painted_forget(&var canvas.painted);
+        }
+    }
+}
+
+pub fn canvas_put_view(o: &Objc, canvas: &var Canvas, slot: i64, texture: usize, width: i64, height: i64) -> void {
+    if slot < 0 or slot >= max_views() {
+        return;
+    }
+    let image = texture_picture(o, canvas, texture, width, height);
+    if image == 0 {
+        return;
+    }
+    painted_forget(&var canvas.painted);
+    if canvas.views[slot] != 0 {
+        // SAFETY: the view came from CGBitmapContextCreateImage.
+        unsafe CGImageRelease(canvas.views[slot]);
+    }
+    canvas.views[slot] = image;
 }
 
 pub fn canvas_photo_stand_in(canvas: &var Canvas) -> void {
