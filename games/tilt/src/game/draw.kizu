@@ -88,8 +88,10 @@ pub fn draw(app: &var App) -> void {
     let since_grew = app.clock - app.grew_at;
     let photo_failed = app.photo_failed;
     let since_spread = app.clock - app.spread_at;
+    let meshes = app.features % (engine::feature_mesh() * 2) >= engine::feature_mesh();
     let t = turn_of(&world);
     draw_scene(&var app.frame.scene, &world, &t);
+    draw_ornaments(&var app.frame.scene, &world, &t, meshes);
     let view = engine::view_of(&app.frame.scene, aspect);
     let center = engine::project(&view, 0.0, 0.0, 0.0);
     app.center_x = center.x;
@@ -372,6 +374,31 @@ fn draw_scene(scene: &var engine::Scene, world: &World, t: &Turn) -> void {
             on_board(scene, t, world.bx[k], y, world.bz[k], 2.0 * r, 2.0 * r, 2.0 * r, 0.0, ball_color(world.value[k]), metal, engine::shape_ball(), alpha);
         }
     }
+}
+
+fn draw_ornaments(scene: &var engine::Scene, world: &World, t: &Turn, meshes: bool) -> void {
+    let x = board_width() * world.scale / 2.0 + 0.2;
+    let z = board_depth() * world.scale / 2.0 + 0.2;
+    let top = 0.5;
+    let size = 1.6;
+    if !meshes {
+        let plain = engine::material_plain();
+        let metal = engine::material_metal();
+        on_board(scene, t, -x, top + 0.3 * size, z, 0.4 * size, 0.6 * size, 0.4 * size, 0.0, 0xD9B25F, metal, engine::shape_ball(), 1.0);
+        on_board(scene, t, x, top + 0.06 * size, z, 0.12 * size, 0.6 * size, 0.6 * size, math::pi<f64>() / 2.0, 0xB8C0D0, metal, engine::shape_cylinder(), 1.0);
+        on_board(scene, t, -x, top + 0.3 * size, -z, 0.34 * size, 0.6 * size, 0.34 * size, 0.0, 0xC8553D, plain, engine::shape_block(), 1.0);
+        on_board(scene, t, x, top + 0.2 * size, -z, 0.5 * size, 0.4 * size, 0.1 * size, 0.0, 0x5EEAD4, metal, engine::shape_block(), 1.0);
+        return;
+    }
+    let basis = [9]f64{ t.cz, 0.0 - t.sz, 0.0, t.sz * t.cx, t.cz * t.cx, 0.0 - t.sx, t.sz * t.sx, t.cz * t.sx, t.cx };
+    let finial = place(t, -x, top, z);
+    engine::add_mesh(scene, mesh_finial(), finial.x, finial.y, finial.z, &basis, size, 0xD9B25F, 0.0);
+    let gear = place(t, x, top, z);
+    engine::add_mesh(scene, mesh_gear(), gear.x, gear.y, gear.z, &basis, size, 0xB8C0D0, 0.0);
+    let post = place(t, -x, top, -z);
+    engine::add_mesh(scene, mesh_post(), post.x, post.y, post.z, &basis, size, 0xC8553D, 0.0);
+    let arch = place(t, x, top, -z);
+    engine::add_mesh(scene, mesh_arch(), arch.x, arch.y, arch.z, &basis, size, 0x5EEAD4, 0.0);
 }
 
 fn shade(color: i64, f: f64) -> i64 {
