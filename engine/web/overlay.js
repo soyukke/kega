@@ -512,10 +512,25 @@ function text(g, it, s, byId, font, grid, cell = 0, lang = 1, images = [], names
   const scaleX = it.line2 > 0 ? Math.floor((it.line2 - 1) / 32768) : 1000;
   const scaleY = it.line2 > 0 ? (it.line2 - 1) % 32768 : 1000;
   if (scaleX <= 0 || scaleY <= 0) return;
+  // set_text_picture: 字の flip が決めた大きさ。その大きさで一度塗った絵を拡大・縮小して写す (Mac・Windows と同じ作り)。
+  if (it.flip > 0) {
+    picture(g, it, s, byId, font, grid, cell, lang, images, names, scaleX / 1000, scaleY / 1000);
+    return;
+  }
+  const t = textLines(g, it, s, byId, font, cell, lang, images, names);
+  if (grid) g.translate(onGrid(it.x * s, grid), onGrid(it.y * s, grid));
+  else if (cell) g.translate(Math.round(it.x * s), Math.round(it.y * s));
+  else g.translate(it.x * s, it.y * s);
+  if (it.rot) g.rotate(it.rot / 1000);
+  if (scaleX !== 1000 || scaleY !== 1000) g.scale(scaleX / 1000, scaleY / 1000);
+  drawTextLines(g, it, s, t, font, cell, images, names);
+}
+
+// 字の行と大きさ (g.font もその大きさにする)。measure は 1 行の幅 (絵は字の大きさの高さで、絵の縦横比の幅)。
+function textLines(g, it, s, byId, font, cell, lang, images, names) {
   let lines = brokenText(byId, it, lang).split("\n");
   let size = cellSize(it.h * s, cell, false);
   g.font = `${font.weight} ${size}px ${font.family}`;
-  // 行の幅 (絵は字の大きさの高さで、絵の縦横比の幅)。
   const measure = (line) =>
     pieces(line).reduce((sum, p) => {
       if (p.text !== undefined) return sum + g.measureText(p.text).width;
@@ -533,11 +548,12 @@ function text(g, it, s, byId, font, grid, cell = 0, lang = 1, images = [], names
       g.font = `${font.weight} ${size}px ${font.family}`;
     }
   }
-  if (grid) g.translate(onGrid(it.x * s, grid), onGrid(it.y * s, grid));
-  else if (cell) g.translate(Math.round(it.x * s), Math.round(it.y * s));
-  else g.translate(it.x * s, it.y * s);
-  if (it.rot) g.rotate(it.rot / 1000);
-  if (scaleX !== 1000 || scaleY !== 1000) g.scale(scaleX / 1000, scaleY / 1000);
+  return { lines, size, measure };
+}
+
+// textLines の行を、揃えの点を原点に描く。
+function drawTextLines(g, it, s, t, font, cell, images, names) {
+  const { lines, size, measure } = t;
   g.textAlign = ["left", "center", "right"][it.align] ?? "center";
   // y は数字と大文字の高さのまん中 (Mac・Windows と同じ)。基準線をそこから書体の cap height の半分だけ下に置く。
   g.textBaseline = "alphabetic";
@@ -595,6 +611,162 @@ function text(g, it, s, byId, font, grid, cell = 0, lang = 1, images = [], names
       }
     }
   });
+}
+
+// set_text_picture の絵: 決めた大きさで一度塗った絵 (alpha を掛けない) と、2x2 の平均で縮めた段を覚える。
+// 鍵は埋めた後の文と、絵を変える値 (位置・回転・倍率・濃さは入れない)。古い物から捨てる。
+const pictures = new Map();
+const PICTURE_LIMIT = 256;
+const PICTURE_LEVELS = 8;
+
+// 縮める段: 絵の画素 1 つが画面の画素 1 つ以上になる中で最も小さい段 (engine/kizu/engine/text_picture.kizu と同じ)。
+export function pictureLevel(scale) {
+  let level = 0;
+  let step = 2;
+  while (level < PICTURE_LEVELS - 1 && scale * step <= 1.000001) {
+    level += 1;
+    step *= 2;
+  }
+  return level;
+}
+
+// 2x2 の平均で半分にする (alpha を掛けた BGRA/RGBA の 32 bit。外は透明。kizu の picture_halve と同じ丸め)。
+export function pictureHalve(from, fw, fh) {
+  const tw = (fw + 1) >> 1;
+  const th = (fh + 1) >> 1;
+  const into = new Uint32Array(tw * th);
+  for (let y = 0; y < th; y += 1) {
+    for (let x = 0; x < tw; x += 1) {
+      let rb = 0x00020002;
+      let ag = 0x00020002;
+      for (let dy = 0; dy < 2; dy += 1) {
+        const sy = y * 2 + dy;
+        if (sy >= fh) continue;
+        for (let dx = 0; dx < 2; dx += 1) {
+          const sx = x * 2 + dx;
+          if (sx >= fw) continue;
+          const v = from[sy * fw + sx];
+          rb += v & 0x00ff00ff;
+          ag += (v >>> 8) & 0x00ff00ff;
+        }
+      }
+      into[y * tw + x] = (((rb >>> 2) & 0x00ff00ff) | (((ag >>> 2) & 0x00ff00ff) << 8)) >>> 0;
+    }
+  }
+  return into;
+}
+
+function newCanvas(w, h) {
+  if (typeof OffscreenCanvas !== "undefined") return new OffscreenCanvas(w, h);
+  const c = document.createElement("canvas");
+  c.width = w;
+  c.height = h;
+  return c;
+}
+
+function picture(g, it, s, byId, font, grid, cell, lang, images, names, scaleX, scaleY) {
+  const base = { ...it, x: 0, y: 0, h: it.flip, rot: 0, line2: 0, alpha: 1000, alpha2: 1000, flip: 0, clipW: -1, blend: 0 };
+  const filled = brokenText(byId, base, lang);
+  if (!filled) return;
+  const ready = images.filter((p) => p && p.complete !== false).length;
+  const key = [filled, font.family, font.weight, s, cell, base.h, base.w, base.dash, base.align, base.color, base.line, base.stroke, base.shadow, base.shadowX, base.shadowY, ready].join("|");
+  let pic = pictures.get(key);
+  if (pic) pictures.delete(key);
+  else pic = makePicture(base, s, byId, font, cell, lang, images, names);
+  if (!pic) return;
+  pictures.set(key, pic);
+  while (pictures.size > PICTURE_LIMIT) pictures.delete(pictures.keys().next().value);
+  const k = it.h / it.flip;
+  const level = pictureLevel(k * Math.max(scaleX, scaleY));
+  const at = pictureLevelOf(pic, level);
+  const step = 2 ** level;
+  if (grid) g.translate(onGrid(it.x * s, grid), onGrid(it.y * s, grid));
+  else if (cell) g.translate(Math.round(it.x * s), Math.round(it.y * s));
+  else g.translate(it.x * s, it.y * s);
+  if (it.rot) g.rotate(it.rot / 1000);
+  g.scale(scaleX * k, scaleY * k);
+  g.globalAlpha = it.alpha / 1000;
+  g.imageSmoothingEnabled = true;
+  g.imageSmoothingQuality = "low";
+  g.drawImage(at.canvas, pic.ox - step, pic.oy - step, at.canvas.width * step, at.canvas.height * step);
+}
+
+// 決めた大きさで塗った絵 (段 0)。範囲は Mac の draw_text_scratch と同じ: 字の大きさの 0.65 倍と縁取りと 4 画素を足す。
+function makePicture(base, s, byId, font, cell, lang, images, names) {
+  const probe = newCanvas(1, 1).getContext("2d");
+  const t = textLines(probe, base, s, byId, font, cell, lang, images, names);
+  const widest = Math.max(0, ...t.lines.map(t.measure));
+  const x0 = base.align === 0 ? 0 : base.align === 2 ? -widest : -widest / 2;
+  const top = (-(t.lines.length - 1) * t.size * 1.1) / 2;
+  const grow = t.size * 0.65 + Math.abs((base.line / 10) * s) + 4;
+  let left = x0 - grow;
+  let right = x0 + widest + grow;
+  let up = top - t.size * 0.55 - grow;
+  let down = top + (t.lines.length - 1) * t.size * 1.1 + t.size * 0.55 + grow;
+  if (base.shadowX || base.shadowY) {
+    const dx = (base.shadowX / 10) * s;
+    const dy = (base.shadowY / 10) * s;
+    left = Math.min(left, left + dx);
+    right = Math.max(right, right + dx);
+    up = Math.min(up, up + dy);
+    down = Math.max(down, down + dy);
+  }
+  const ox = Math.floor(left);
+  const oy = Math.floor(up);
+  const w = Math.min(Math.max(Math.ceil(right) - ox, 1), 4096);
+  const h = Math.min(Math.max(Math.ceil(down) - oy, 1), 4096);
+  const canvas = newCanvas(w, h);
+  const c = canvas.getContext("2d", { willReadFrequently: true });
+  c.translate(-ox, -oy);
+  const drawn = textLines(c, base, s, byId, font, cell, lang, images, names);
+  drawTextLines(c, base, s, drawn, font, cell, images, names);
+  const rgba = c.getImageData(0, 0, w, h).data;
+  const level0 = new Uint32Array(w * h);
+  for (let k = 0; k < w * h; k += 1) {
+    const a = rgba[k * 4 + 3];
+    const r = Math.round((rgba[k * 4] * a) / 255);
+    const gg = Math.round((rgba[k * 4 + 1] * a) / 255);
+    const b = Math.round((rgba[k * 4 + 2] * a) / 255);
+    level0[k] = ((a << 24) | (b << 16) | (gg << 8) | r) >>> 0;
+  }
+  return { ox, oy, w, h, data: [level0], canvases: [] };
+}
+
+// 段 level の絵 (外に透明な 1 画素の枠を付けた canvas)。縮めた段は上の段から 2x2 の平均で作る。
+function pictureLevelOf(pic, level) {
+  for (let l = pic.data.length; l <= level; l += 1) {
+    const fw = levelSize(pic.w, l - 1);
+    const fh = levelSize(pic.h, l - 1);
+    pic.data.push(pictureHalve(pic.data[l - 1], fw, fh));
+  }
+  if (!pic.canvases[level]) {
+    const w = levelSize(pic.w, level);
+    const h = levelSize(pic.h, level);
+    const canvas = newCanvas(w + 2, h + 2);
+    const image = new ImageData(w + 2, h + 2);
+    const from = pic.data[level];
+    for (let y = 0; y < h; y += 1) {
+      for (let x = 0; x < w; x += 1) {
+        const v = from[y * w + x];
+        const a = v >>> 24;
+        if (a === 0) continue;
+        const at = ((y + 1) * (w + 2) + x + 1) * 4;
+        image.data[at] = Math.round(((v & 255) * 255) / a);
+        image.data[at + 1] = Math.round((((v >>> 8) & 255) * 255) / a);
+        image.data[at + 2] = Math.round((((v >>> 16) & 255) * 255) / a);
+        image.data[at + 3] = a;
+      }
+    }
+    canvas.getContext("2d").putImageData(image, 0, 0);
+    pic.canvases[level] = { canvas };
+  }
+  return pic.canvases[level];
+}
+
+function levelSize(size, level) {
+  let n = size;
+  for (let k = 0; k < level; k += 1) n = (n + 1) >> 1;
+  return n;
 }
 
 // 単色塗りつぶしと枠線の任意 2D 多角形 (凸・凹多角形対応)。alpha が塗りの濃さ、alpha2 が枠線の濃さ。

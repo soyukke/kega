@@ -308,6 +308,7 @@ arm64 (AAPCS64) では、double 2〜4 個の構造体 (NSPoint・NSSize・NSRect
 ## engine/kizu/engine/mac_overlay_gpu.kizu
 
 - 通常描画 (開発ウィンドウ以外) の 2D overlay を Metal で直接描く。画像・写真・仮画像は初回だけ `MTLTexture` へ転送してキャッシュし、文字は 128 bit ハッシュの 256 枠 LRU キャッシュ (`CanvasGpuCache`) で CoreText の描画結果をテクスチャ再利用する (位置・回転・透明度・クリップ・加算合成は GPU クワッド側で適用)。角丸四角・線・矢印・円弧・ビネットは解析 SDF シェーダ (`ov_shape*`) でバッチ描画し、多角形や破線のみ小さな作業用 `CGBitmapContext` へ落として転送する。`prepare_gpu_canvas` が `mac_painted.kizu` の差分判定を保つため、フレーム間で変わらない overlay は再描画しない。
+- `set_text_picture` の字 (上の text_picture.kizu): 絵にした部品 (`Canvas.picture`。1 つの部品の Overlay を `canvas_picture_ready` が取る) を今の字と同じ手順で作業用の `CGBitmapContext` に塗り (`draw_text_scratch`)、CPU で段を縮めて透明な枠を付けた texture を文字と同じ 256 枠に覚える (鍵は文字の鍵に段の番号を混ぜた物)。クワッドは揃えの点を中心に回転と `h / base`・`set_text_scale` の倍率を掛け、いつも bilinear で読む。開発ウィンドウ (CPU の canvas) は絵にせず、同じ大きさの字を倍率を掛けて描く (`draw_picture_text`)。
 
 ## engine/kizu/engine/mac_play.kizu
 
@@ -595,6 +596,48 @@ grid はドットの格子 (画面の高さのドットの数。0 なら揃え�
 - 書体を 2 つ以上使う: `Assets` の `fonts(番号, 言語)` と `font_count` が 1..font_count の書体 (見出し用など) を返し、番号 0 は今までどおり `font` (言語ごとは `GameTexts.font`)。言語ごとに違う書体を返せば (中国語・韓国語は CJK の書体など) host はその言語の物を使い、空の file (`system_font()`) は host の既定の書体。字ごとに選ぶのは `set_font(o, i, 番号)` (overlay の `font` は u8、0..3。0 でない時だけハッシュに入る)。Mac は `canvas_more_fonts` が CoreText に登録した名前を、Windows は `win_canvas_more_fonts` が GDI+ の private font の face (family・ascent・cap・太さ) を番号ごとに持ち、字を描く間だけ入れ替える。Web は browser の `font` export が `emit_more_fonts(fonts, font_count)` で渡し (`give_more_font`。言語 0 は言語に依らない物、ほかは違う物だけ)、host が `style.fonts` にして overlay.js が `it.font` で選ぶ (`draw_font` は 0 でない字だけ)。Roblox は書体の番号を見ない (`options.font` の 1 つ)。`mac_check_assets`・`win_check_assets` は全部の言語の書体のファイルがあるかも確かめる。番号の上限は `max_fonts()` = 4。
 - `set_xy(o, i, x, y)`・`set_size(o, i, 大きさ)`: 積んだ後の物を動かす・字の大きさを替える (幅を測ってから並べ直す・縮める時に使う)。
 - (字) `set_text_scale(o, i, 横, 縦)`: 字 (`text`・`raw_text`) を揃えの点 (x と、数字と大文字の高さのまん中の y) を中心に横・縦別々の倍率で描く (着地でつぶれる字・ばねで伸び縮みする見出し)。行の組み立て (入る幅で縮める・`set_wrap` の折り返し・絵の並び) は倍率を掛ける前の大きさで決め、出来上がった字の塊を、回転 (`set_turn`) の後に拡大するので、縁取り・影のずれ・文の中の絵も同じ倍率で伸び、回した字は字の向きに沿って伸びる。倍率は字では使っていない `line2` に `横 × 32768 + 縦 + 1` (どちらも 1/1000。0..`max_text_scale()` = 30。負の数と NaN は 0) で持ち (`text_scale_x`・`text_scale_y` で読む)、等倍は 0 のままにする。どちらかが 0 なら描かない (`text_hidden`)。欄を足さないのは、Overlay を大きくすると `--opt` の wasm で App を何度も積む関数のスタック (約 8MB) があふれるため (32KB 増やすと hello の wasm が落ちた)。既定 (1, 1) の字はハッシュ (`overlay_fingerprint`)・Web への出力・絵が今と同じ。字に `set_round` は効かない (`line2` を守る)。`measure_text` は横の倍率を掛けた幅を返す (`text_width`・`fit_size` は倍率を知らない)。`layout_report` の箱も揃えの点を中心に縮める。Web は overlay.js が `line2` を読んで canvas の `scale`、Mac は `CGContextScaleCTM`、Windows は `GdipScaleWorldTransform` (どれも回転の後)。Mac・Windows の描き直す範囲 (`text_box`・`win_text_box`) も同じ倍率を掛ける。押せる範囲 (`set_button` の w h) は倍率に従わない。Roblox は読まない (倍率 1 で描く)。`engine/tests/overlay` が Mac・Windows・Web で同じ画素の検査 (横 1.5・縦 0.5 の "H" の大きさと揃えの点、0 で描かないこと) を流す。hello はクリアの見出しがばねで伸び縮みするのが見本。
+- (字) `set_text_picture(o, i, base)` (#173): 字を決めた大きさ base (舞台の単位。1..`max_text_picture()` = 256、0 以下で戻す) で一度塗った絵にして、今の大きさ h へ `h / base` 倍 (`text_picture_scale`) に拡大・縮小して写す。下の text_picture.kizu。値は字では使っていない `flip` に持つ (`text_picture`。`set_flip` は字には効かなくした)。欄を足さないのは `set_text_scale` と同じ理由 (Overlay を大きくすると wasm の stack があふれる)。`flip` は今までも Web への出力・Luau・`overlay_fingerprint`・描き直しの控え (`item_values`) に入っているので、境界と hash は変わらず、使わない字の絵も今と同じ。意味は「同じ字を大きさ base・縁取り・影・幅もそのままで組んで描き、それを揃えの点を中心に `h / base` 倍した物」で、`set_text_scale(h / base)` を掛けた大きさ base の字と同じ形になる (`layout_report` の入る幅も `h / base` 倍。`measure_text` は字の幅が大きさに比例するので今のまま)。
+
+## engine/kizu/engine/text_picture.kizu
+
+-  次の説明
+
+```text
+set_text_picture の字を、決めた大きさで一度塗った絵を拡大・縮小して描く (#173)。3D の場所に付けた札の字は、カメラが寄ると
+大きさと縁取りの太さが毎コマ変わる。今の描き方は大きさごとに字の形と被覆を作り直すので、Windows では縁取りを GDI+ で毎コマ
+塗り直し、1 コマ 30〜43 ms 掛かることがあった。絵の拡大・縮小なら、大きさが変わっても塗るのは 1 回で、3D の札に絵を貼った時と
+同じ見え方になる。Web・Mac・Windows は同じ作りにする (host によって見え方を変えない):
+1. 字を、大きさ base・位置 (0, 0)・回転なし・濃さ 1 の部品として、今の字と同じ手順で塗る (picture_item が 1 つの部品の
+   Overlay に写す。縁取り・影・幅・文の中の値・書体はそのまま)。色は alpha を掛けた BGRA (RGBA)。
+2. 縮める段を 2x2 の平均で作る (picture_halve。段 n+1 の画素は段 n の 2x2 の和 + 2 を 4 で割る。外は透明。段 n の画素は
+   base の絵の 2^n 画素で、原点は同じ)。
+3. 段を選ぶ (picture_level): 絵の画素 1 つが画面の 1 画素以上になる中で最も小さい段 (倍率 × 2^n ≤ 1 を満たす最大の n、
+   倍率は h / base に set_text_scale の大きい方を掛けた物)。段の中では 0.5〜1 倍の縮小か、段 0 からの拡大。
+4. 段の絵を、外に透明な 1 画素の枠を付けて、揃えの点を中心に回転・倍率を掛けて bilinear で写し、部品の濃さを全体に掛けて
+   SourceOver で重ねる。
+```
+
+- 段を混ぜる (trilinear) のはやめた: Web の canvas は 2 つの段を混ぜて描けない (globalAlpha で重ねると、重ねの式が違う)。段は 0.5〜1 倍の範囲で切り替わるので、切り替わるコマの絵の差は小さい。GPU の mipmap と `imageSmoothingQuality` の段の選び方は host ごとに違う (Metal は四捨五入、Chrome は実装次第) ので使わず、段は自分で作って選ぶ。
+- 透明な枠を付けるのは、GPU と canvas の bilinear が端で端の画素を伸ばす (clamp to edge) ため。枠があれば、外を透明として読む CPU (Windows) と同じ絵になる。
+- 濃さは絵の全体に掛ける: 今の字は層ごと (影・縁取り 0.85・字) に濃さを掛けて重ねるので、濃さが 1 未満だと縁取りの下の字が透けるが、絵の字は透けない (3D の札に貼った絵を薄くしたのと同じ)。濃さを絵に入れると薄れる字のたびに塗り直すため。
+- 見え方の違い: 縮める時は段の平均と bilinear で、細い縁取りや字の角が今の字より少しにじむ (大きさ 16 で画素の差の平均が 8〜14。外形の端は 1 画素以内)。base より大きいと拡大でぼける (base の 1.25 倍で縁が少し柔らかい)。base と同じ大きさで回していなければ、今の字とほぼ同じ (Mac はバイトまで同じ、Web は 0.01、Windows は 1.4。Windows の今の字は位置を 1/4 画素に揃えるため)。
+- 検査 (`engine/tests/text_picture`): 4 つの字 (縁取り・影・回した字・左揃え) を大きさ 16・40・72・128・160 で、絵 (base 128) と、同じ字を大きさ 128 で組んで `set_text_scale` を掛けた字に描かせ、host ごとに外形の端・濃さの量・画素の差の平均を比べる (`check.mjs`)。Mac と Web (Chrome・WebKit)・Windows (`--windows`) の絵どうしの差は、字どうしの差 (書体と塗り方の違い) より大きくならない (`raw.mjs cross`)。
+
+## engine/kizu/engine/win_pictures.kizu
+
+-  次の説明
+
+```text
+Windows の set_text_picture の字 (text_picture.kizu)。絵は今の字と同じ GDI+ の手順 (win_draw_text_direct) で作業用の面に
+塗って写し、縮める段は使う時に作る。写すのは CPU で、変わった範囲 (WinCanvas.area) と切り取り枠の中だけ、
+画素ごとに段の 4 画素を 8 bit の重みで bilinear に混ぜ (2 つの色ずつ 32 bit で)、濃さを掛けて GDI+ の SourceOver と同じ式で重ねる。
+```
+
+- 引く鍵は、絵にした部品の文言の形の hash (`win_cached_shape`。文・大きさ base・幅・揃え・書体・舞台の高さ) に、色・縁取りの色と太さ・影の色とずれを足した物。256 の組 (8 way) で古い物から捨て、全部で 64 MB を超えたら古い順に捨てる。位置・大きさ・回転・濃さ・`set_text_scale` は鍵に入れないので、毎コマ大きさが変わっても絵は 1 回だけ塗る。
+- GDI+ の絵は色が alpha を 1 超えることがあるので、写す時に色を alpha までに切る (超えたまま重ねると隣の色へ繰り上がる)。
+- 段ごとに、行の中で 0 でない画素の左端と右端を持ち (`win_level_spans`)、回していない字は、列ごとの段の画素と重みを先に表にして、行ごとに字のある範囲だけを写す (`win_put_straight`)。回した字は画素ごとに段の座標を進めて写す (`win_put_picture`)。どちらも同じ画素になる。
+- 描き直す範囲 (`win_picture_box`) は、絵の範囲に段の画素 1 つと 1 画素を足して倍率を掛け、回した箱。`prepare_text` に渡した絵の字は、出す前に絵を作る。
+- 測った値 (`engine/tests/overlay_motion` の `--scene grow` と `--scene picture`。Windows 機の 1280x720 の窓、160 Hz、60 秒。縁取りした字 6 個が 1 秒で大きさ 8 → 160 に大きくなり、毎コマ横へ 1 単位ずれる): 今の描き方は平均 160 fps・CPU 102%・字の塗り 1.19 ms (6 個)・重いコマ (7.5 ms 超) 39・最大の間隔 16.5 ms。絵では 160 fps・CPU 36%・0.58 ms・重いコマ 2 (起動の 1 コマ目と次)・最大 14.4 ms (1 コマ目)。
 
 ## engine/kizu/engine/scene.kizu
 

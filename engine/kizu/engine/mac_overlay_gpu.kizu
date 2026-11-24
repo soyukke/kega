@@ -145,6 +145,11 @@ pub fn canvas_gpu_close(o: &Objc, canvas: &var Canvas) -> void {
         unsafe free(canvas.gpu_cache);
         canvas.gpu_cache = 0;
     }
+    if canvas.picture != 0 {
+        // SAFETY: picture came from calloc in canvas_picture_ready and nothing else holds it.
+        unsafe free(canvas.picture);
+        canvas.picture = 0;
+    }
     if canvas.gpu_target and canvas.texture != 0 {
         send0(o, canvas.texture, c"release");
         canvas.texture = 0;
@@ -286,6 +291,7 @@ fn gpu_picture_of(o: &Objc, device: usize, canvas: &var Canvas, id: i64, out_w: 
 
 pub fn prepare_gpu_canvas(o: &Objc, device: usize, canvas: &var Canvas, width: i64, height: i64, overlay: &Overlay, texts: &Words) -> bool {
     let _ = ensure_gpu_cache(canvas);
+    canvas_picture_ready(canvas);
     if !canvas.gpu_target or canvas.texture == 0 or canvas.width != width or canvas.height != height {
         painted_forget(&var canvas.painted);
         if canvas.context != 0 {
@@ -350,55 +356,49 @@ struct TextQuad {
     at_y: f64,
 }
 
-fn cached_text_quad(o: &Objc, device: usize, canvas: &var Canvas, it: &Overlay, i: i64, s: f64, texts: &Words) -> TextQuad {
-    var empty = TextQuad { tex: 0, ox: 0.0, oy: 0.0, w: 0, h: 0, at_x: 0.0, at_y: 0.0 };
-    if text_hidden(it, i) {
-        return empty;
-    }
-    let none = new_viewer_text();
-    let t = text_layout(o, canvas, it, i, s, texts, &none);
-    if t.length == 0 {
-        return empty;
-    }
+fn text_quad_keys(canvas: &Canvas, it: &Overlay, i: i64, s: f64, t: &TextLayout) -> [2]u64 {
     let all = t.buffer.as_bytes();
     let slice = all[0..t.length];
-    let sx = text_scale_x(it, i);
-    let sy = text_scale_y(it, i);
-    let line_w = cast<f64>(it.line[i]) / 10.0 * s;
-    let sh_x = cast<f64>(it.shadow_x[i]) / 10.0 * s;
-    let sh_y = cast<f64>(it.shadow_y[i]) / 10.0 * s;
-    let wrap_w = cast<f64>(it.w[i]) * s;
-
-    var h1: u64 = 4695981039346656037;
-    var h2: u64 = 7099511628211000001;
-    h1 = fnv_bytes(h1, slice);
-    h2 = fnv_bytes(h2 ^ cast<u64>(t.length), slice);
     let fields = [16]u64{
         cast<u64>(t.name),
         float::bits(t.size),
         cast<u64>(it.color[i]),
-        float::bits(line_w),
+        float::bits(cast<f64>(it.line[i]) / 10.0 * s),
         cast<u64>(it.stroke[i]),
         cast<u64>(it.shadow[i]),
-        float::bits(sh_x),
-        float::bits(sh_y),
+        float::bits(cast<f64>(it.shadow_x[i]) / 10.0 * s),
+        float::bits(cast<f64>(it.shadow_y[i]) / 10.0 * s),
         cast<u64>(it.align[i]),
-        float::bits(wrap_w),
+        float::bits(cast<f64>(it.w[i]) * s),
         cast<u64>(it.dash[i]),
         cast<u64>(it.text_cell),
-        float::bits(sx),
-        float::bits(sy),
+        float::bits(text_scale_x(it, i)),
+        float::bits(text_scale_y(it, i)),
         cast<u64>(canvas.image_epoch),
         cast<u64>(t.lines),
     };
+    var h1: u64 = 4695981039346656037;
+    var h2: u64 = 7099511628211000001;
+    h1 = fnv_bytes(h1, slice);
+    h2 = fnv_bytes(h2 ^ cast<u64>(t.length), slice);
     for 0..16 |k| {
         h1 = fnv_mix(h1, fields[k]);
         h2 = fnv_mix(h2, fields[k] ^ (cast<u64>(k) * 2654435761));
     }
+    return [2]u64{ h1, h2 };
+}
 
+struct TextCached {
+    quad: TextQuad,
+    victim: i64,
+    found: bool,
+}
+
+fn find_text_quad(canvas: &var Canvas, keys: &[2]u64) -> TextCached {
+    let none = TextQuad { tex: 0, ox: 0.0, oy: 0.0, w: 0, h: 0, at_x: 0.0, at_y: 0.0 };
     let addr = ensure_gpu_cache(canvas);
     if addr == 0 {
-        return empty;
+        return TextCached { quad: none, victim: -1, found: false };
     }
     // SAFETY: addr points to one CanvasGpuCache owned by canvas.
     var cache = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<CanvasGpuCache>>(addr), 1);
@@ -406,9 +406,10 @@ fn cached_text_quad(o: &Objc, device: usize, canvas: &var Canvas, it: &Overlay, 
     var victim = 0;
     var oldest = cache[0].text_stamp[0];
     for 0..256 |k| {
-        if cache[0].text_tex[k] != 0 and cache[0].text_h1[k] == h1 and cache[0].text_h2[k] == h2 {
+        if cache[0].text_tex[k] != 0 and cache[0].text_h1[k] == keys[0] and cache[0].text_h2[k] == keys[1] {
             cache[0].text_stamp[k] = cache[0].text_clock;
-            return TextQuad { tex: cache[0].text_tex[k], ox: cast<f64>(cache[0].text_ox[k]), oy: cast<f64>(cache[0].text_oy[k]), w: cast<i64>(cache[0].text_w[k]), h: cast<i64>(cache[0].text_h[k]), at_x: t.at_x, at_y: t.at_y };
+            let quad = TextQuad { tex: cache[0].text_tex[k], ox: cast<f64>(cache[0].text_ox[k]), oy: cast<f64>(cache[0].text_oy[k]), w: cast<i64>(cache[0].text_w[k]), h: cast<i64>(cache[0].text_h[k]), at_x: 0.0, at_y: 0.0 };
+            return TextCached { quad: quad, victim: k, found: true };
         }
         if cache[0].text_tex[k] == 0 {
             victim = k;
@@ -418,7 +419,41 @@ fn cached_text_quad(o: &Objc, device: usize, canvas: &var Canvas, it: &Overlay, 
             victim = k;
         }
     }
+    return TextCached { quad: none, victim: victim, found: false };
+}
 
+fn keep_text_quad(o: &Objc, canvas: &Canvas, keys: &[2]u64, victim: i64, quad: &TextQuad) -> void {
+    // SAFETY: gpu_cache points to one CanvasGpuCache owned by canvas (find_text_quad made it).
+    var cache = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<CanvasGpuCache>>(canvas.gpu_cache), 1);
+    if cache[0].text_tex[victim] != 0 {
+        send0(o, cache[0].text_tex[victim], c"release");
+    }
+    cache[0].text_h1[victim] = keys[0];
+    cache[0].text_h2[victim] = keys[1];
+    cache[0].text_tex[victim] = quad.tex;
+    cache[0].text_ox[victim] = cast<f32>(quad.ox);
+    cache[0].text_oy[victim] = cast<f32>(quad.oy);
+    cache[0].text_w[victim] = cast<i32>(quad.w);
+    cache[0].text_h[victim] = cast<i32>(quad.h);
+    cache[0].text_stamp[victim] = cache[0].text_clock;
+}
+
+struct TextScratch {
+    ox: f64,
+    oy: f64,
+    w: i64,
+    h: i64,
+    ok: bool,
+}
+
+fn draw_text_scratch(o: &Objc, canvas: &Canvas, it: &Overlay, i: i64, s: f64, t: &TextLayout) -> TextScratch {
+    let none = TextScratch { ox: 0.0, oy: 0.0, w: 0, h: 0, ok: false };
+    let all = t.buffer.as_bytes();
+    let sx = text_scale_x(it, i);
+    let sy = text_scale_y(it, i);
+    let line_w = cast<f64>(it.line[i]) / 10.0 * s;
+    let sh_x = cast<f64>(it.shadow_x[i]) / 10.0 * s;
+    let sh_y = cast<f64>(it.shadow_y[i]) / 10.0 * s;
     var widest = 0.0;
     for 0..t.lines |k| {
         widest = math::max<f64>(widest, rich_width(o, canvas, t.name, all[t.starts[k]..t.ends[k]], t.size));
@@ -445,9 +480,11 @@ fn cached_text_quad(o: &Objc, device: usize, canvas: &var Canvas, it: &Overlay, 
     let oy = math::floor<f64>(up * sy);
     let bw = math::clamp<i64>(cast<i64>(math::ceil<f64>(right * sx) - ox), 1, 4096);
     let bh = math::clamp<i64>(cast<i64>(math::ceil<f64>(down * sy) - oy), 1, 4096);
-    if !ensure_scratch(addr, canvas.space, bw, bh) {
-        return empty;
+    if !ensure_scratch(canvas.gpu_cache, canvas.space, bw, bh) {
+        return none;
     }
+    // SAFETY: gpu_cache points to one CanvasGpuCache owned by canvas.
+    let cache = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const CanvasGpuCache>>(canvas.gpu_cache), 1);
     let g = cache[0].scratch_ctx;
     // SAFETY: g is a valid context; restored below.
     unsafe CGContextSaveGState(g);
@@ -457,26 +494,131 @@ fn cached_text_quad(o: &Objc, device: usize, canvas: &var Canvas, it: &Overlay, 
         // SAFETY: as above.
         unsafe CGContextScaleCTM(g, sx, sy);
     }
-    draw_text_lines(o, canvas, g, it, i, s, &t, 1000);
+    draw_text_lines(o, canvas, g, it, i, s, t, 1000);
     // SAFETY: pairs with the save above.
     unsafe CGContextRestoreGState(g);
+    return TextScratch { ox: ox, oy: oy, w: bw, h: bh, ok: true };
+}
 
-    let tex = upload_bgra_texture(o, device, cache[0].scratch_data, cache[0].scratch_w * 4, bw, bh);
+fn cached_text_quad(o: &Objc, device: usize, canvas: &var Canvas, it: &Overlay, i: i64, s: f64, texts: &Words) -> TextQuad {
+    var empty = TextQuad { tex: 0, ox: 0.0, oy: 0.0, w: 0, h: 0, at_x: 0.0, at_y: 0.0 };
+    if text_hidden(it, i) {
+        return empty;
+    }
+    let none = new_viewer_text();
+    let t = text_layout(o, canvas, it, i, s, texts, &none);
+    if t.length == 0 {
+        return empty;
+    }
+    let keys = text_quad_keys(canvas, it, i, s, &t);
+    let cached = find_text_quad(canvas, &keys);
+    if cached.found {
+        return TextQuad { tex: cached.quad.tex, ox: cached.quad.ox, oy: cached.quad.oy, w: cached.quad.w, h: cached.quad.h, at_x: t.at_x, at_y: t.at_y };
+    }
+    if cached.victim < 0 {
+        return empty;
+    }
+    let drawn = draw_text_scratch(o, canvas, it, i, s, &t);
+    if !drawn.ok {
+        return empty;
+    }
+    // SAFETY: gpu_cache points to one CanvasGpuCache owned by canvas.
+    let cache = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const CanvasGpuCache>>(canvas.gpu_cache), 1);
+    let tex = upload_bgra_texture(o, device, cache[0].scratch_data, cache[0].scratch_w * 4, drawn.w, drawn.h);
     if tex == 0 {
         return empty;
     }
-    if cache[0].text_tex[victim] != 0 {
-        send0(o, cache[0].text_tex[victim], c"release");
+    let quad = TextQuad { tex: tex, ox: drawn.ox, oy: drawn.oy, w: drawn.w, h: drawn.h, at_x: t.at_x, at_y: t.at_y };
+    keep_text_quad(o, canvas, &keys, cached.victim, &quad);
+    return quad;
+}
+
+fn picture_text_quad(o: &Objc, device: usize, canvas: &var Canvas, it: &Overlay, i: i64, s: f64, texts: &Words) -> TextQuad {
+    var empty = TextQuad { tex: 0, ox: 0.0, oy: 0.0, w: 0, h: 0, at_x: 0.0, at_y: 0.0 };
+    if text_hidden(it, i) or !picture_fill(canvas, it, i) {
+        return empty;
     }
-    cache[0].text_h1[victim] = h1;
-    cache[0].text_h2[victim] = h2;
-    cache[0].text_tex[victim] = tex;
-    cache[0].text_ox[victim] = cast<f32>(ox);
-    cache[0].text_oy[victim] = cast<f32>(oy);
-    cache[0].text_w[victim] = cast<i32>(bw);
-    cache[0].text_h[victim] = cast<i32>(bh);
-    cache[0].text_stamp[victim] = cache[0].text_clock;
-    return TextQuad { tex: tex, ox: ox, oy: oy, w: bw, h: bh, at_x: t.at_x, at_y: t.at_y };
+    // SAFETY: picture_fill wrote one Overlay at picture.
+    let p = unsafe ptr_from_int<ptr<const Overlay>>(canvas.picture);
+    // SAFETY: as above.
+    let item = unsafe &p.*;
+    let none = new_viewer_text();
+    let t = text_layout(o, canvas, item, 0, s, texts, &none);
+    if t.length == 0 {
+        return empty;
+    }
+    let level = picture_level(picture_pixel_scale(it, i));
+    let step = picture_step(level);
+    let base = text_quad_keys(canvas, item, 0, s, &t);
+    let keys = [2]u64{ fnv_mix(base[0], 5784240706584592384 + cast<u64>(level)), fnv_mix(base[1], 8022916924116329800 + cast<u64>(level)) };
+    let at_x = picture_spot_x(it, i, s);
+    let at_y = picture_spot_y(it, i, s);
+    let cached = find_text_quad(canvas, &keys);
+    if cached.found {
+        return TextQuad { tex: cached.quad.tex, ox: cached.quad.ox, oy: cached.quad.oy, w: cached.quad.w, h: cached.quad.h, at_x: at_x, at_y: at_y };
+    }
+    if cached.victim < 0 {
+        return empty;
+    }
+    let drawn = draw_text_scratch(o, canvas, item, 0, s, &t);
+    if !drawn.ok {
+        return empty;
+    }
+    // SAFETY: gpu_cache points to one CanvasGpuCache owned by canvas.
+    let cache = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const CanvasGpuCache>>(canvas.gpu_cache), 1);
+    let tex = picture_level_texture(o, device, cache[0].scratch_data, cache[0].scratch_w, drawn.w, drawn.h, level);
+    if tex == 0 {
+        return empty;
+    }
+    let lw = picture_level_size(drawn.w, level) + 2;
+    let lh = picture_level_size(drawn.h, level) + 2;
+    let quad = TextQuad { tex: tex, ox: drawn.ox - cast<f64>(step), oy: drawn.oy - cast<f64>(step), w: lw * step, h: lh * step, at_x: at_x, at_y: at_y };
+    keep_text_quad(o, canvas, &keys, cached.victim, &quad);
+    return quad;
+}
+
+fn picture_level_size(size: i64, level: i64) -> i64 {
+    var n = size;
+    for 0..level |k| {
+        n = picture_half(n);
+    }
+    return n;
+}
+
+fn picture_level_texture(o: &Objc, device: usize, data: usize, row: i64, w: i64, h: i64, level: i64) -> usize {
+    // SAFETY: plain call; freed below.
+    let made = unsafe malloc(cast<usize>(w * h * 4 * 2 + (w + 2) * (h + 2) * 4 + 64));
+    if made == 0 {
+        return 0;
+    }
+    // SAFETY: data holds row * h pixels of the scratch context, which covers w x h.
+    let from = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const u32>>(data), row * h);
+    // SAFETY: made holds w * h pixels for the content, then as many again for halving, then the framed level.
+    var content = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<u32>>(made), w * h);
+    for 0..h |y| {
+        for 0..w |x| {
+            content[y * w + x] = from[y * row + x];
+        }
+    }
+    var cw = w;
+    var ch = h;
+    // SAFETY: the second w * h pixels of made; each halving fits in it.
+    var half = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<u32>>(made + cast<usize>(w * h * 4)), w * h);
+    for 0..level |k| {
+        picture_halve(content[0..cw * ch], cw, ch, &var half);
+        cw = picture_half(cw);
+        ch = picture_half(ch);
+        for 0..cw * ch |n| {
+            content[n] = half[n];
+        }
+    }
+    // SAFETY: the framed level after the two halves of made.
+    var framed = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<u32>>(made + cast<usize>(w * h * 8)), (cw + 2) * (ch + 2));
+    picture_frame(content[0..cw * ch], cw, ch, &var framed);
+    let tex = upload_bgra_texture(o, device, made + cast<usize>(w * h * 8), (cw + 2) * 4, cw + 2, ch + 2);
+    // SAFETY: made came from malloc above; the texture copied its bytes.
+    unsafe free(made);
+    return tex;
 }
 
 fn fallback_item_texture(o: &Objc, device: usize, canvas: &var Canvas, it: &Overlay, i: i64, s: f64, b: &PaintBox) -> usize {
@@ -866,6 +1008,17 @@ pub fn encode_overlay_gpu(o: &Objc, gpu: &Gpu, canvas: &var Canvas, buffer: usiz
                         }
                     }
                     draw_ov_verts(o, gpu, encoder, vert_buf, view_at, tex, vstart, vert_count - vstart, add, overlay.dash[i] == -1);
+                }
+            } else if kind == 4 and text_picture(overlay, i) > 0 {
+                let tq = picture_text_quad(o, gpu.device, canvas, overlay, i, s, texts);
+                if tq.tex != 0 {
+                    let ang = cast<f64>(overlay.rot[i]) / 1000.0;
+                    let k = text_picture_scale(overlay, i);
+                    let kx = text_scale_x(overlay, i) * k;
+                    let ky = text_scale_y(overlay, i) * k;
+                    let vstart = vert_count;
+                    let added = push_ov_quad(&var verts, &var vert_count, tq.at_x, tq.at_y, math::cos<f64>(ang), math::sin<f64>(ang), tq.ox * kx, tq.oy * ky, (tq.ox + cast<f64>(tq.w)) * kx, (tq.oy + cast<f64>(tq.h)) * ky, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0, a0, &clip);
+                    draw_ov_verts(o, gpu, encoder, vert_buf, view_at, tq.tex, vstart, added, add, false);
                 }
             } else if kind == 4 {
                 let tq = cached_text_quad(o, gpu.device, canvas, overlay, i, s, texts);
