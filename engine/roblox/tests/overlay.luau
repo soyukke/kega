@@ -145,4 +145,54 @@ local frame2 = {
 
 overlay:show(frame2, Vector2.new(1280, 1000))
 assert(overlay.items[10].object.Visible == false, "prior rect at same key must become hidden when replaced by polygon")
+-- set_text_picture (flip が決めた大きさ): 字は決めた大きさで組み、縁取り・影ごと UIScale で今の大きさにする。
+-- 大きさ 64・決めた大きさ 128・縁取り 8 の字は、決めた大きさ 128 の文字 (100 を超える分は UIScale) を 0.5 倍して、縁取りは 4 に見える。
+local overlayText = Overlay.new(makeInstance("ScreenGui"), { [0] = "GO" }, function() end)
+local function textFrame(flip: number)
+	return {
+		count = 1,
+		grid = 0,
+		text_cell = 0,
+		key = { 40 },
+		kind = { 4 },
+		x = { 500 },
+		y = { 500 },
+		w = { 0 },
+		h = { 64 },
+		rot = { 0 },
+		color = { 0xffffff },
+		alpha = { 1000 },
+		alpha2 = { 1000 },
+		line = { 80 },
+		line2 = { 0 },
+		stroke = { 0x000000 },
+		dash = { 0 },
+		align = { 1 },
+		text = { 0 },
+		name = { -1 },
+		a = { 0 },
+		b = { 0 },
+		c = { 0 },
+		button = { -1 },
+		shadow = { 0 },
+		shadow_x = { 30 },
+		shadow_y = { 40 },
+		flip = { flip },
+		arg_from = { -1 },
+		arg_count = { 0 },
+	}
+end
+local function shown(item)
+	local scale = item.parts.scale.Scale
+	local under = item.shadow:FindFirstChildOfClass("UIScale")
+	return item.object.TextSize * scale, item.parts.stroke.Thickness * scale, under.Scale, item.shadow.Position.X.Offset - item.object.Position.X.Offset
+end
+overlayText:show(textFrame(0), Vector2.new(1280, 1000))
+local plainSize, plainStroke, plainUnder, plainShift = shown(overlayText.items[40])
+assert(plainSize == 64 and plainStroke == 8 and plainUnder == 1 and plainShift == 3, "plain text: size 64, outline 8, shadow 3")
+overlayText:show(textFrame(128), Vector2.new(1280, 1000))
+local size, stroke, under, shift = shown(overlayText.items[40])
+assert(math.abs(size - 64) < 1e-9, "picture text: shown size " .. size)
+assert(math.abs(stroke - 4) < 1e-9, "picture text: outline scaled with the size " .. stroke)
+assert(math.abs(under - overlayText.items[40].parts.scale.Scale) < 1e-9 and math.abs(shift - 1.5) < 1e-9, "picture text: shadow scaled with the size")
 print("overlay: ok")

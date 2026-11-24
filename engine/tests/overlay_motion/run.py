@@ -10,7 +10,11 @@ that cross the screen every frame at the bottom of the overlay, about 100 still 
 a new screen of 30 texts in words not drawn before. --scene prepare: the same, and the next screen's texts are
 given to prepare_text 200 frames before they show. --scene changing: about 100 still items under 20 round tags
 whose place and alpha change every frame and 20 outlined texts whose value, place and size change every frame, over
-a full-screen rect whose alpha changes every frame and 4 edge rects that fade toward the middle. --times <file> also sets
+a full-screen rect whose alpha changes every frame and 4 edge rects that fade toward the middle. --scene grow: 6 outlined
+texts on 3 still plates grow from size 8 to 160 in one second (60 frames, then again) and slide 1 unit each frame (97
+frames, then back), so a size and place do not come again soon (like texts on 3D plates as the camera nears), drawn as
+today (the outline grows with the size). --scene picture: the same texts given to set_text_picture with base size 128, so each is painted
+once and scaled. --times <file> also sets
 KEGA_FRAME_TIMES for the window, fetches the per-frame times to <file> and sums them up with tools/frame_times.py."""
 
 import os
