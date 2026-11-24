@@ -38,6 +38,23 @@ fn shapes(id: i64, m: &var engine::MeshData) -> void {
     } else if id == 6 {
         dome(m);
         m.color = 0x000000;
+    } else if id >= 7 {
+        dome(m);
+        m.roughness = 0.25;
+        m.detail_bump = 0.5;
+        m.detail_rough = 0.2;
+        if id == 7 {
+            m.detail_scale = 8.0;
+        } else if id == 8 {
+            m.metallic = 0.9;
+            m.detail_scale = 12.0;
+            m.detail_kind = engine::detail_streak();
+        } else if id == 9 {
+            m.detail_scale = 10.0;
+            m.detail_bump = 3.0;
+            m.detail_rough = 1.0;
+            m.detail_kind = engine::detail_scratch();
+        }
     } else if id == 1 {
         var outline = engine::new_outline();
         engine::outline_point(&var outline, -0.9, -0.6);
@@ -72,7 +89,7 @@ fn shapes(id: i64, m: &var engine::MeshData) -> void {
 fn probe_look() -> engine::Look {
     var look = engine::default_look();
     look.mesh_data = shapes;
-    look.mesh_data_count = 7;
+    look.mesh_data_count = 11;
     return look;
 }
 
@@ -88,6 +105,13 @@ fn scene(frame: &var engine::Frame, which: i64) -> void {
     engine::add_shape(s, 0.0, -0.2, 0.0, 60.0, 0.4, 60.0, 0.0, 0.0, 0.0, 0x8A8078, engine::material_plain(), engine::shape_block(), 1.0);
     let straight = engine::basis_identity();
     let turned = engine::basis_yaw(0.5);
+    if which == 2 {
+        engine::add_mesh(s, 7, 3.6, 0.0, 0.0, &straight, 1.25, 0x3F6FA8, 0.0);
+        engine::add_mesh(s, 8, 1.2, 0.0, 0.0, &straight, 1.25, 0xE8ECF4, 0.0);
+        engine::add_mesh(s, 9, -1.2, 0.0, 0.0, &turned, 1.25, 0x3F6FA8, 0.0);
+        engine::add_mesh(s, 10, -3.6, 0.0, 0.0, &straight, 1.25, 0x3F6FA8, 0.0);
+        return;
+    }
     if which == 1 {
         engine::add_mesh(s, 4, 3.6, 0.0, 0.0, &straight, 1.0, 0xD9B25F, 0.0);
         engine::add_mesh(s, 5, 1.2, 0.0, 0.0, &straight, 1.0, 0xE8ECF4, 0.0);
@@ -114,7 +138,7 @@ export "browser" fn look() -> i32 {
     return 1;
 }
 
-fn shoot(path: []u8, factors: []u8) -> bool {
+fn shoot(path: []u8, factors: []u8, detail: []u8) -> bool {
     let assets = engine::no_assets();
     let look = probe_look();
     var frame = engine::new_frame();
@@ -130,6 +154,9 @@ fn shoot(path: []u8, factors: []u8) -> bool {
         engine::reset_frame(&var frame);
         scene(&var frame, 1);
         done = engine::win_shots_frame(&var shots, &frame, texts, factors) and done;
+        engine::reset_frame(&var frame);
+        scene(&var frame, 2);
+        done = engine::win_shots_frame(&var shots, &frame, texts, detail) and done;
         done = engine::win_shots_close(&var shots) and done;
     } else {
         var shots = engine::mac_shots_open(&assets, &look, 640, 360);
@@ -141,6 +168,9 @@ fn shoot(path: []u8, factors: []u8) -> bool {
         engine::reset_frame(&var frame);
         scene(&var frame, 1);
         done = engine::mac_shots_frame(&var shots, &frame, texts, factors) and done;
+        engine::reset_frame(&var frame);
+        scene(&var frame, 2);
+        done = engine::mac_shots_frame(&var shots, &frame, texts, detail) and done;
         done = engine::mac_shots_close(&var shots) and done;
     }
     return done;
@@ -148,7 +178,7 @@ fn shoot(path: []u8, factors: []u8) -> bool {
 
 pub fn main() -> !std::process::ExitStatus {
     comptime if std::target::is_native() {
-        if !shoot(try std::process::arg(0), try std::process::arg(1)) {
+        if !shoot(try std::process::arg(0), try std::process::arg(1), try std::process::arg(2)) {
             print("mesh_look: shot failed");
             return std::process::ExitStatus::Failure;
         }

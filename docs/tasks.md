@@ -70,3 +70,4 @@ kega で「AI が変更 → 検査 → 見つけたミスをルールにする�
 - [x] K64 Godot 4.6 の Compatibility の場面全体 (ProceduralSky・にじみ・adjustment・霞・影を落とす日・すれすれの粗い地面) を合わせる: `Look` の `shade_style_compatibility_shadow` (日を別の pass で sRGB の値で足す)・`sky_style_procedural` (`sky_ground_horizon`・`sky_ground_curve`)・Compatibility の adjustment を Mac・Windows・Web に足し、野原の場面を `engine/tests/godot_look` に入れる (#153。にじみのある場面は許す差 2)
 - [ ] K65 Compatibility の粗い面の映り込みを Godot の radiance cubemap と同じ作り方にし、野原の場面の許す差を 1 に戻す (#156)
 - [x] K66 コードで作る形 (`Look` の `mesh_data`) の地の色 `MeshData` の `color` (光らせる形の地を暗くできる。#158) と、頂点ごとの色・粗さの係数 (`m.v` の頂点ごとの 7・8 番目。0 が元のまま。#159) を Mac・Windows・Web に足し、`engine/tests/mesh_look` の 2 枚目で撮って確かめる (Roblox は描かない)
+- [x] K67 コードで作る形の画素ごとの細部 (`MeshData` の `detail_scale`・`detail_bump`・`detail_rough`・`detail_kind`・`detail_axis`。物体の座標の雑音で法線と粗さを揺らす粒・筋・傷。画像は持たない。#161) を Mac・Windows・Web に足し、`engine/tests/mesh_look` の 3 枚目で撮って確かめる (Roblox は描かない)
