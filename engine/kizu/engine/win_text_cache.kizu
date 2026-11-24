@@ -652,7 +652,16 @@ fn win_glyph_mask(c: &var WinTextCache, glyph: &WinGlyphSlot, bare: &WinLook, fx
     return made;
 }
 
-fn win_union(into: &WinMask, from: &WinMask, left: i64, top: i64, layer: i64, into_layer: i64) -> void {
+fn win_union_cover(a: u8, b: u8) -> u8 {
+    if a == 0 {
+        return b;
+    }
+    let x = cast<i64>(a);
+    let y = cast<i64>(b);
+    return cast<u8>(x + y - (x * y + 127) / 255);
+}
+
+fn win_union(into: &WinMask, from: &WinMask, left: i64, top: i64, shadow: bool) -> void {
     let x0 = math::max<i64>(left, 0);
     let y0 = math::max<i64>(top, 0);
     let x1 = math::min<i64>(left + from.w, into.w);
@@ -669,13 +678,29 @@ fn win_union(into: &WinMask, from: &WinMask, left: i64, top: i64, layer: i64, in
         let to_row = y * into.w;
         let from_row = (y - top) * from.w - left;
         for x0..x1 |x| {
-            let b = cast<i64>(source[(from_row + x) * n + layer]);
-            if b == 0 {
+            let f = (from_row + x) * n;
+            let at = (to_row + x) * n;
+            let b2 = source[f + 2];
+            let b3 = source[f + 3];
+            let b4 = source[f + 4];
+            if shadow {
+                if b3 != 0 {
+                    to[at] = win_union_cover(to[at], b3);
+                }
+                if b4 != 0 {
+                    to[at + 1] = win_union_cover(to[at + 1], b4);
+                }
                 continue;
             }
-            let at = (to_row + x) * n + into_layer;
-            let a = cast<i64>(to[at]);
-            to[at] = cast<u8>(a + b - (a * b + 127) / 255);
+            if b2 != 0 {
+                to[at + 2] = win_union_cover(to[at + 2], b2);
+            }
+            if b3 != 0 {
+                to[at + 3] = win_union_cover(to[at + 3], b3);
+            }
+            if b4 != 0 {
+                to[at + 4] = win_union_cover(to[at + 4], b4);
+            }
         }
     }
 }
@@ -795,9 +820,7 @@ fn win_compose_mask(canvas: &var WinCanvas, shape: &WinCachedShape, it: &Overlay
         if mask.data == 0 {
             return false;
         }
-        for 2..win_layers() |layer| {
-            win_union(made, &mask, cast<i64>(base_x) + mask.x, cast<i64>(base_y) + mask.y, layer, layer);
-        }
+        win_union(made, &mask, cast<i64>(base_x) + mask.x, cast<i64>(base_y) + mask.y, false);
         if win_shadowed(look) {
             let shift_x = look.shadow_x * look.sx;
             let shift_y = look.shadow_y * look.sy;
@@ -809,8 +832,7 @@ fn win_compose_mask(canvas: &var WinCanvas, shape: &WinCachedShape, it: &Overlay
             if under.data == 0 {
                 return false;
             }
-            win_union(made, &under, cast<i64>(under_x) + under.x, cast<i64>(under_y) + under.y, 3, 0);
-            win_union(made, &under, cast<i64>(under_x) + under.x, cast<i64>(under_y) + under.y, 4, 1);
+            win_union(made, &under, cast<i64>(under_x) + under.x, cast<i64>(under_y) + under.y, true);
         }
     }
     return at == count;
@@ -864,6 +886,25 @@ fn win_alpha_byte(alpha: f64) -> i64 {
     return cast<i64>(math::round<f64>(math::min<f64>(math::max<f64>(alpha, 0.0), 1.0) * 255.0));
 }
 
+fn win_mask_layer(d: u32, cover: u32, strength: u32, low: u32, high: u32) -> u32 {
+    if cover == 0 or strength == 0 {
+        return d;
+    }
+    let e = (strength * cover + 127) / 255;
+    let keep = 255 - e;
+    let rb = low * e + (d & 16711935) * keep + 8388736;
+    let ag = high * e + ((d >> 8) & 16711935) * keep + 8388736;
+    return (((rb + ((rb >> 8) & 16711935)) >> 8) & 16711935) | ((ag + ((ag >> 8) & 16711935)) & 4278255360);
+}
+
+fn win_mask_low(color: u32) -> u32 {
+    return (((color >> 16) & 255) << 16) | (color & 255);
+}
+
+fn win_mask_high(color: u32) -> u32 {
+    return 16711680 | ((color >> 8) & 255);
+}
+
 fn win_put_mask(pixels: usize, width: i64, height: i64, area: &PaintBox, left: i64, top: i64, mask: &WinMask, colors: &[5]u32, alphas: &[5]i64) -> void {
     let x0 = math::max<i64>(math::max<i64>(left, area.x0), 0);
     let y0 = math::max<i64>(math::max<i64>(top, area.y0), 0);
@@ -873,45 +914,48 @@ fn win_put_mask(pixels: usize, width: i64, height: i64, area: &PaintBox, left: i
         return;
     }
     let n = win_layers();
+    let s0 = cast<u32>(alphas[0]);
+    let s1 = cast<u32>(alphas[1]);
+    let s2 = cast<u32>(alphas[2]);
+    let s3 = cast<u32>(alphas[3]);
+    let s4 = cast<u32>(alphas[4]);
+    if s0 + s1 + s2 + s3 + s4 == 0 {
+        return;
+    }
+    let l0 = win_mask_low(colors[0]);
+    let l1 = win_mask_low(colors[1]);
+    let l2 = win_mask_low(colors[2]);
+    let l3 = win_mask_low(colors[3]);
+    let l4 = win_mask_low(colors[4]);
+    let h0 = win_mask_high(colors[0]);
+    let h1 = win_mask_high(colors[1]);
+    let h2 = win_mask_high(colors[2]);
+    let h3 = win_mask_high(colors[3]);
+    let h4 = win_mask_high(colors[4]);
     // SAFETY: pixels holds width * height BGRA pixels of the surface.
-    let into = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<u8>>(pixels), width * height * 4);
+    let into = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<u32>>(pixels), width * height);
     // SAFETY: mask.data holds mask.w * mask.h * win_layers() bytes.
     let from = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const u8>>(mask.data), mask.w * mask.h * n);
-    var rgb = [15]i64{};
-    for 0..n |l| {
-        let color = cast<i64>(colors[l]);
-        rgb[l * 3] = color % 256;
-        rgb[l * 3 + 1] = color / 256 % 256;
-        rgb[l * 3 + 2] = color / 65536 % 256;
-    }
     for y0..y1 |y| {
         let mask_row = (y - top) * mask.w - left;
+        let row = y * width;
         for x0..x1 |x| {
             let m = (mask_row + x) * n;
-            if from[m] == 0 and from[m + 1] == 0 and from[m + 2] == 0 and from[m + 3] == 0 and from[m + 4] == 0 {
+            let c0 = cast<u32>(from[m]);
+            let c1 = cast<u32>(from[m + 1]);
+            let c2 = cast<u32>(from[m + 2]);
+            let c3 = cast<u32>(from[m + 3]);
+            let c4 = cast<u32>(from[m + 4]);
+            if (c0 | c1 | c2 | c3 | c4) == 0 {
                 continue;
             }
-            let at = (y * width + x) * 4;
-            var b = cast<i64>(into[at]);
-            var g = cast<i64>(into[at + 1]);
-            var r = cast<i64>(into[at + 2]);
-            var a = cast<i64>(into[at + 3]);
-            for 0..n |l| {
-                let cover = cast<i64>(from[m + l]);
-                if cover == 0 or alphas[l] == 0 {
-                    continue;
-                }
-                let e = (alphas[l] * cover + 127) / 255;
-                let keep = 255 - e;
-                b = (rgb[l * 3] * e + b * keep + 127) / 255;
-                g = (rgb[l * 3 + 1] * e + g * keep + 127) / 255;
-                r = (rgb[l * 3 + 2] * e + r * keep + 127) / 255;
-                a = (255 * e + a * keep + 127) / 255;
-            }
-            into[at] = cast<u8>(b);
-            into[at + 1] = cast<u8>(g);
-            into[at + 2] = cast<u8>(r);
-            into[at + 3] = cast<u8>(a);
+            var d = into[row + x];
+            d = win_mask_layer(d, c0, s0, l0, h0);
+            d = win_mask_layer(d, c1, s1, l1, h1);
+            d = win_mask_layer(d, c2, s2, l2, h2);
+            d = win_mask_layer(d, c3, s3, l3, h3);
+            d = win_mask_layer(d, c4, s4, l4, h4);
+            into[row + x] = d;
         }
     }
 }
