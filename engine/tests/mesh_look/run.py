@@ -13,7 +13,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
-NAMES = ["shapes.raw", "factors.raw"]
+NAMES = ["shapes.raw", "factors.raw", "detail.raw"]
 
 
 def find_kizu():

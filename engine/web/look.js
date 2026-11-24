@@ -363,16 +363,15 @@ const SPECULAR_FRAGMENT = THREE.ShaderChunk.lights_physical_fragment
   .replace("* specularIntensityFactor, diffuseColor.rgb, metalnessFactor );", "* specularIntensityFactor * kegaSpecular, diffuseColor.rgb, metalnessFactor );")
   .replace("material.specularColor = mix( vec3( 0.04 ), diffuseColor.rgb, metalnessFactor );", "material.specularColor = mix( vec3( 0.04 ) * kegaSpecular, diffuseColor.rgb, metalnessFactor );");
 function withSpecular(material, specular) {
-  const factors = material.userData.kegaFactors === true;
   material.onBeforeCompile = (shader) => {
-    if (factors) factorShader(shader);
+    codeShader(material, shader);
     shader.uniforms.kegaSpecular = specular.f0;
     shader.uniforms.kegaFresnel = specular.f90;
     shader.fragmentShader = shader.fragmentShader
       .replace("#include <common>", "#include <common>\nuniform float kegaSpecular;\nuniform float kegaFresnel;")
       .replace("#include <lights_physical_fragment>", SPECULAR_FRAGMENT);
   };
-  material.customProgramCacheKey = () => (factors ? "kega-specular-factors" : "kega-specular");
+  material.customProgramCacheKey = () => `kega-specular${codeKey(material)}`;
   material.needsUpdate = true;
 }
 
@@ -388,10 +387,105 @@ function factorShader(shader) {
     .replace("#include <roughnessmap_fragment>", "#include <roughnessmap_fragment>\nroughnessFactor = clamp( roughnessFactor * max( 1.0 + vKegaFactor.y, 0.0 ), 0.0, 1.0 );")
     .replace("#include <emissivemap_fragment>", "#include <emissivemap_fragment>\ntotalEmissiveRadiance *= max( 1.0 + vKegaFactor.x, 0.0 );");
 }
-function withFactors(material) {
-  material.userData.kegaFactors = true;
-  material.onBeforeCompile = factorShader;
-  material.customProgramCacheKey = () => "kega-factors";
+
+// コードで作った形の画素ごとの細部 (kizu の MeshData の detail_*): 物体の座標の雑音の勾配で法線を傾け、値を粗さに足す。
+// 格子の値は整数のハッシュで作るので、Mac・Windows の shader (mac_gpu.kizu・win_gpu.kizu の detail) と同じ模様になる。
+// 模様が画素より細かくなる所は薄める (cells は 1 画素あたりの格子の数)。
+const DETAIL_PARS = `uniform vec4 kegaDetail;
+uniform mat3 normalMatrix;
+varying vec3 vKegaPlace;
+varying vec3 vKegaNormal;
+vec4 kegaDetailValue;
+float kegaHash( ivec3 i ) {
+  uint h = uint( i.x ) * 0x8da6b343u + uint( i.y ) * 0xd8163841u + uint( i.z ) * 0xcb1ab31fu;
+  h ^= h >> 15; h *= 0x2c1b3c6du; h ^= h >> 12; h *= 0x297a2d39u; h ^= h >> 15;
+  return float( h >> 8 ) * ( 1.0 / 16777216.0 );
+}
+vec4 kegaNoise( vec3 x ) {
+  vec3 cell = floor( x );
+  ivec3 i = ivec3( cell );
+  vec3 w = x - cell;
+  vec3 s = w * w * w * ( w * ( w * 6.0 - 15.0 ) + 10.0 );
+  vec3 ds = 30.0 * w * w * ( w * ( w - 2.0 ) + 1.0 );
+  float a = kegaHash( i );
+  float b = kegaHash( i + ivec3( 1, 0, 0 ) );
+  float c = kegaHash( i + ivec3( 0, 1, 0 ) );
+  float d = kegaHash( i + ivec3( 1, 1, 0 ) );
+  float e = kegaHash( i + ivec3( 0, 0, 1 ) );
+  float f = kegaHash( i + ivec3( 1, 0, 1 ) );
+  float g = kegaHash( i + ivec3( 0, 1, 1 ) );
+  float h = kegaHash( i + ivec3( 1, 1, 1 ) );
+  float k1 = b - a, k2 = c - a, k3 = e - a, k4 = a - b - c + d, k5 = a - c - e + g, k6 = a - b - e + f, k7 = b - a + c - d + e - f - g + h;
+  vec3 slope = ds * vec3( k1 + k4 * s.y + k6 * s.z + k7 * s.y * s.z, k2 + k5 * s.z + k4 * s.x + k7 * s.z * s.x, k3 + k6 * s.x + k5 * s.y + k7 * s.x * s.y );
+  return vec4( slope, a + k1 * s.x + k2 * s.y + k3 * s.z + k4 * s.x * s.y + k5 * s.y * s.z + k6 * s.z * s.x + k7 * s.x * s.y * s.z );
+}
+vec4 kegaScratch( vec3 q, vec3 n, float cells, vec3 along, vec3 side, vec3 up, float shift ) {
+  float la = dot( n, along );
+  float ls = dot( n, side );
+  float level = smoothstep( 0.35, 0.75, 1.0 - la * la ) * smoothstep( 0.35, 0.75, 1.0 - ls * ls );
+  vec3 c = vec3( dot( q, along ) / 12.0, dot( q, side ), dot( q, up ) * 0.25 ) + shift;
+  float row = floor( c.y );
+  float depth = floor( c.z );
+  float reach = c.x + kegaHash( ivec3( int( row ), int( depth ), 7 ) );
+  float part = floor( reach );
+  ivec3 id = ivec3( int( part ), int( row ), int( depth ) );
+  float ha = kegaHash( id );
+  float hb = kegaHash( id + ivec3( 101, 57, 23 ) );
+  float hc = kegaHash( id + ivec3( 211, 131, 71 ) );
+  float fu = reach - part;
+  float fw = c.z - depth;
+  float ends = smoothstep( 0.0, 0.08, fu - 0.45 * hc ) * smoothstep( 0.0, 0.08, 1.0 - 0.45 * fract( ha * 7.0 ) - fu ) * smoothstep( 0.0, 0.1, fw ) * smoothstep( 0.0, 0.1, 1.0 - fw );
+  float width = max( 0.05, cells * 0.75 );
+  float d = c.y - row - ( 0.15 + 0.7 * hb );
+  float t = min( abs( d ) / width, 1.0 );
+  float amount = ha < 0.4 ? level * ends * ( 1.0 - smoothstep( 0.2, 0.5, cells ) ) * 0.05 / width : 0.0;
+  return vec4( side * ( 6.0 * t * ( 1.0 - t ) * sign( d ) * amount ), ( 1.0 - t * t * ( 3.0 - 2.0 * t ) ) * amount );
+}
+vec4 kegaDetailAt( vec3 p, vec3 n, vec4 d, float cells ) {
+  float axis = floor( d.w * 0.25 + 0.125 );
+  float kind = d.w - axis * 4.0;
+  vec3 q = p * d.x;
+  vec4 o = vec4( 0.0 );
+  vec3 m0 = vec3( 2.0, 1.0, 2.0 ) / 3.0;
+  vec3 m1 = vec3( - 2.0, 2.0, 1.0 ) / 3.0;
+  vec3 m2 = vec3( 1.0, 2.0, - 2.0 ) / 3.0;
+  if ( kind < 1.5 ) {
+    vec3 stretch = vec3( 1.0 );
+    if ( kind > 0.5 ) { stretch = vec3( axis < 0.5 ? 1.0 / 48.0 : 1.0, abs( axis - 1.0 ) < 0.5 ? 1.0 / 48.0 : 1.0, axis > 1.5 ? 1.0 / 48.0 : 1.0 ); }
+    vec4 a = kegaNoise( q * stretch );
+    vec3 turned = q * stretch;
+    vec4 b = kegaNoise( vec3( dot( turned, m0 ), dot( turned, m1 ), dot( turned, m2 ) ) * 2.02 + 17.3 );
+    vec3 back = m0 * b.x + m1 * b.y + m2 * b.z;
+    float fa = 1.0 - smoothstep( 0.2, 0.5, cells );
+    float fb = 0.5 * ( 1.0 - smoothstep( 0.2, 0.5, cells * 2.02 ) );
+    o = vec4( ( a.xyz * fa + back * ( fb * 2.02 ) ) * stretch, ( ( a.w - 0.5 ) * fa + ( b.w - 0.5 ) * fb ) * ( 4.0 / 3.0 ) );
+  } else {
+    o = kegaScratch( q, n, cells, m0, m1, m2, 0.0 ) + kegaScratch( q, n, cells, m1, m2, m0, 5.3 ) + kegaScratch( q, n, cells, m2, m0, m1, 11.9 );
+  }
+  return vec4( o.xyz * d.y, o.w * d.z );
+}`;
+function detailShader(shader, detail) {
+  shader.uniforms.kegaDetail = { value: new THREE.Vector4(...detail) };
+  shader.vertexShader = shader.vertexShader
+    .replace("#include <common>", "#include <common>\nvarying vec3 vKegaPlace;\nvarying vec3 vKegaNormal;")
+    .replace("#include <begin_vertex>", "#include <begin_vertex>\nvKegaPlace = position;\nvKegaNormal = normal;");
+  shader.fragmentShader = shader.fragmentShader
+    .replace("#include <common>", `#include <common>\n${DETAIL_PARS}`)
+    .replace("#include <roughnessmap_fragment>", "#include <roughnessmap_fragment>\nvec3 kegaFlat = normalize( vKegaNormal );\nkegaDetailValue = kegaDetailAt( vKegaPlace, kegaFlat, kegaDetail, max( length( dFdx( vKegaPlace ) ), length( dFdy( vKegaPlace ) ) ) * kegaDetail.x );\nroughnessFactor = clamp( roughnessFactor + kegaDetailValue.w, 0.0, 1.0 );")
+    .replace("#include <normal_fragment_maps>", "#include <normal_fragment_maps>\nkegaFlat = normalize( kegaFlat - ( kegaDetailValue.xyz - kegaFlat * dot( kegaDetailValue.xyz, kegaFlat ) ) );\nnormal = normalize( normalMatrix * kegaFlat );\n#ifdef DOUBLE_SIDED\nnormal *= faceDirection;\n#endif");
+}
+// 細部を先に、係数を後に差し替える (粗さは係数を掛けてから細部を足す。Mac・Windows と同じ順)。
+function codeShader(material, shader) {
+  if (material.userData.kegaDetail) detailShader(shader, material.userData.kegaDetail);
+  if (material.userData.kegaFactors === true) factorShader(shader);
+}
+function codeKey(material) {
+  return `${material.userData.kegaDetail ? "-detail" : ""}${material.userData.kegaFactors === true ? "-factors" : ""}`;
+}
+function withCode(material) {
+  if (codeKey(material) === "") return material;
+  material.onBeforeCompile = (shader) => codeShader(material, shader);
+  material.customProgramCacheKey = () => `kega${codeKey(material)}`;
   return material;
 }
 
@@ -1613,7 +1707,7 @@ export function createLook(canvasHost, materials = {}, values) {
         if (!node.isMesh) return;
         const base = node.material;
         node.material = base.clone();
-        if (base.userData.kegaFactors === true) withFactors(node.material);
+        withCode(node.material);
         copy.materials.push({ material: node.material, color: base.color.clone(), emissive: base.emissive?.clone(), intensity: base.emissiveIntensity });
       });
     }
@@ -1816,9 +1910,9 @@ export function createLook(canvasHost, materials = {}, values) {
     async loadMeshes(dir, names) {
       await Promise.all(names.map((name, id) => (name ? loadMesh(dir, id, name) : null)));
     },
-    // コードで作った形 (kizu の mesh_data): 頂点は位置 3・法線 3・係数 2 (色・粗さ) の並び、材質は 1 つ (地の色は color)。
+    // コードで作った形 (kizu の mesh_data): 頂点は位置 3・法線 3・係数 2 (色・粗さ) の並び、材質は 1 つ (地の色は color、画素ごとの細部は detail)。
     // glb を読んだ時と同じ形 (Group の下の Mesh) にして、同じ番号の表に入れる (描き方は setMeshes のまま)。
-    addMesh({ id, vertices, indices, metallic, roughness, twoSided, color: base }) {
+    addMesh({ id, vertices, indices, metallic, roughness, twoSided, color: base, detail }) {
       const packed = new THREE.InterleavedBuffer(vertices, 8);
       const geometry = new THREE.BufferGeometry();
       geometry.setAttribute("position", new THREE.InterleavedBufferAttribute(packed, 3, 0));
@@ -1830,7 +1924,9 @@ export function createLook(canvasHost, materials = {}, values) {
       else material.color.setHex(base ?? 0xffffff);
       let varied = false;
       for (let k = 6; k < vertices.length && !varied; k += 8) varied = vertices[k] !== 0 || vertices[k + 1] !== 0;
-      const node = new THREE.Mesh(geometry, varied ? withFactors(material) : material);
+      if (varied) material.userData.kegaFactors = true;
+      if (detail && detail[0] > 0) material.userData.kegaDetail = [...detail];
+      const node = new THREE.Mesh(geometry, withCode(material));
       node.castShadow = true;
       node.receiveShadow = true;
       node.frustumCulled = false;
