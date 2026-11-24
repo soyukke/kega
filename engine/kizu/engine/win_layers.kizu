@@ -18,6 +18,8 @@ struct WinLayerPart {
     y0: i64,
     x1: i64,
     y1: i64,
+    inside: WinRectInside,
+    inside_value: u32,
 }
 
 struct WinLayerMade {
@@ -51,7 +53,7 @@ pub fn new_win_layers() -> WinLayers {
 }
 
 fn win_no_part() -> WinLayerPart {
-    return WinLayerPart { data: 0, runs: 0, run_count: 0, premultiplied: true, x0: 0, y0: 0, x1: 0, y1: 0 };
+    return WinLayerPart { data: 0, runs: 0, run_count: 0, premultiplied: true, x0: 0, y0: 0, x1: 0, y1: 0, inside: win_no_inside(), inside_value: 0 };
 }
 
 fn win_no_slot() -> WinLayerSlot {
@@ -235,7 +237,13 @@ fn win_layer_draw(canvas: &var WinCanvas, overlay: &Overlay, i: i64, s: f64, tex
         return WinLayerMade { part: win_no_part(), ok: true };
     }
     let w = x1 - x0;
-    let run_count = win_layer_runs(from, row, x0, y0, x1, y1, 0);
+    let inside = win_layer_inside(canvas, overlay, i, s, part, from, row);
+    var inside_value: u32 = 0;
+    if inside.count > 0 {
+        let first = inside.boxes[0];
+        inside_value = from[first.y0 * row + first.x0];
+    }
+    let run_count = win_layer_runs(from, row, x0, y0, x1, y1, &inside, 0);
     let bytes = w * (y1 - y0) * 4;
     // SAFETY: plain call; the block is freed by win_drop_part.
     let data = unsafe malloc(cast<usize>(bytes));
@@ -248,25 +256,33 @@ fn win_layer_draw(canvas: &var WinCanvas, overlay: &Overlay, i: i64, s: f64, tex
         unsafe free(runs);
         return WinLayerMade { part: win_no_part(), ok: false };
     }
-    win_layer_runs(from, row, x0, y0, x1, y1, runs);
+    win_layer_runs(from, row, x0, y0, x1, y1, &inside, runs);
     for y0..y1 |y| {
         // SAFETY: both rows hold w pixels: the scratch row from x0 and the block's row y - y0.
         unsafe memcpy(data + cast<usize>((y - y0) * w * 4), canvas.layers.scratch.pixels + cast<usize>((y * row + x0) * 4), cast<usize>(w * 4));
     }
     canvas.layers.bytes = canvas.layers.bytes + bytes + run_count * 12;
-    return WinLayerMade { part: WinLayerPart { data: data, runs: runs, run_count: run_count, premultiplied: premultiplied, x0: x0, y0: y0, x1: x1, y1: y1 }, ok: true };
+    return WinLayerMade { part: WinLayerPart { data: data, runs: runs, run_count: run_count, premultiplied: premultiplied, x0: x0, y0: y0, x1: x1, y1: y1, inside: inside, inside_value: inside_value }, ok: true };
 }
 
 fn win_layer_gap() -> i64 {
     return 8;
 }
 
-fn win_layer_runs(from: []u32, row: i64, x0: i64, y0: i64, x1: i64, y1: i64, out: usize) -> i64 {
+fn win_layer_runs(from: []u32, row: i64, x0: i64, y0: i64, x1: i64, y1: i64, inside: &WinRectInside, out: usize) -> i64 {
     var count = 0;
     for y0..y1 |y| {
         var start = -1;
         var end = -1;
         for x0..x1 |x| {
+            if inside.count > 0 and win_inside_has(inside, x, y) {
+                if start >= 0 {
+                    win_layer_run(out, count, y, start, end);
+                    count = count + 1;
+                    start = -1;
+                }
+                continue;
+            }
             if from[y * row + x] == 0 {
                 continue;
             }
@@ -376,6 +392,7 @@ fn win_layer_put(pixels: usize, width: i64, height: i64, part: &WinLayerPart, ar
             into[target + x] = (ca << 24) | (cr << 16) | (cg << 8) | cb;
         }
     }
+    win_put_inside(pixels, width, height, &part.inside, part.inside_value, area);
 }
 
 fn win_layer_paint(canvas: &var WinCanvas, overlay: &Overlay, i: i64, s: f64, texts: &Words, area: &PaintBox) -> bool {
