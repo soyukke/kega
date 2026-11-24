@@ -538,6 +538,78 @@ fn shader_source() -> []u8 {
         \\  return lit;
         \\}
         \\
+        \\float detail_hash(int3 i) {
+        \\  uint h = uint(i.x) * 0x8da6b343u + uint(i.y) * 0xd8163841u + uint(i.z) * 0xcb1ab31fu;
+        \\  h ^= h >> 15; h *= 0x2c1b3c6du; h ^= h >> 12; h *= 0x297a2d39u; h ^= h >> 15;
+        \\  return float(h >> 8) * (1.0 / 16777216.0);
+        \\}
+        \\
+        \\float4 detail_noise(float3 x) {
+        \\  float3 cell = floor(x);
+        \\  int3 i = int3(cell);
+        \\  float3 w = x - cell;
+        \\  float3 s = w * w * w * (w * (w * 6.0 - 15.0) + 10.0);
+        \\  float3 ds = 30.0 * w * w * (w * (w - 2.0) + 1.0);
+        \\  float a = detail_hash(i);
+        \\  float b = detail_hash(i + int3(1, 0, 0));
+        \\  float c = detail_hash(i + int3(0, 1, 0));
+        \\  float d = detail_hash(i + int3(1, 1, 0));
+        \\  float e = detail_hash(i + int3(0, 0, 1));
+        \\  float f = detail_hash(i + int3(1, 0, 1));
+        \\  float g = detail_hash(i + int3(0, 1, 1));
+        \\  float h = detail_hash(i + int3(1, 1, 1));
+        \\  float k1 = b - a, k2 = c - a, k3 = e - a, k4 = a - b - c + d, k5 = a - c - e + g, k6 = a - b - e + f, k7 = b - a + c - d + e - f - g + h;
+        \\  float3 slope = ds * float3(k1 + k4 * s.y + k6 * s.z + k7 * s.y * s.z, k2 + k5 * s.z + k4 * s.x + k7 * s.z * s.x, k3 + k6 * s.x + k5 * s.y + k7 * s.x * s.y);
+        \\  return float4(slope, a + k1 * s.x + k2 * s.y + k3 * s.z + k4 * s.x * s.y + k5 * s.y * s.z + k6 * s.z * s.x + k7 * s.x * s.y * s.z);
+        \\}
+        \\
+        \\float4 detail_scratch(float3 q, float3 n, float cells, float3 along, float3 side, float3 up, float shift) {
+        \\  float la = dot(n, along);
+        \\  float ls = dot(n, side);
+        \\  float level = smoothstep(0.35, 0.75, 1.0 - la * la) * smoothstep(0.35, 0.75, 1.0 - ls * ls);
+        \\  float3 c = float3(dot(q, along) / 12.0, dot(q, side), dot(q, up) * 0.25) + shift;
+        \\  float row = floor(c.y);
+        \\  float depth = floor(c.z);
+        \\  float reach = c.x + detail_hash(int3(int(row), int(depth), 7));
+        \\  float part = floor(reach);
+        \\  int3 id = int3(int(part), int(row), int(depth));
+        \\  float ha = detail_hash(id);
+        \\  float hb = detail_hash(id + int3(101, 57, 23));
+        \\  float hc = detail_hash(id + int3(211, 131, 71));
+        \\  float fu = reach - part;
+        \\  float fw = c.z - depth;
+        \\  float ends = smoothstep(0.0, 0.08, fu - 0.45 * hc) * smoothstep(0.0, 0.08, 1.0 - 0.45 * fract(ha * 7.0) - fu) * smoothstep(0.0, 0.1, fw) * smoothstep(0.0, 0.1, 1.0 - fw);
+        \\  float width = max(0.05, cells * 0.75);
+        \\  float d = c.y - row - (0.15 + 0.7 * hb);
+        \\  float t = min(abs(d) / width, 1.0);
+        \\  float amount = ha < 0.4 ? level * ends * (1.0 - smoothstep(0.2, 0.5, cells)) * 0.05 / width : 0.0;
+        \\  return float4(side * (6.0 * t * (1.0 - t) * sign(d) * amount), (1.0 - t * t * (3.0 - 2.0 * t)) * amount);
+        \\}
+        \\
+        \\float4 detail(float3 p, float3 n, float4 d, float cells) {
+        \\  float axis = floor(d.w * 0.25 + 0.125);
+        \\  float kind = d.w - axis * 4.0;
+        \\  float3 q = p * d.x;
+        \\  float4 o = float4(0.0);
+        \\  float3 m0 = float3(2.0, 1.0, 2.0) / 3.0;
+        \\  float3 m1 = float3(-2.0, 2.0, 1.0) / 3.0;
+        \\  float3 m2 = float3(1.0, 2.0, -2.0) / 3.0;
+        \\  if (kind < 1.5) {
+        \\    float3 stretch = float3(1.0);
+        \\    if (kind > 0.5) { stretch = float3(axis < 0.5 ? 1.0 / 48.0 : 1.0, abs(axis - 1.0) < 0.5 ? 1.0 / 48.0 : 1.0, axis > 1.5 ? 1.0 / 48.0 : 1.0); }
+        \\    float4 a = detail_noise(q * stretch);
+        \\    float3 turned = q * stretch;
+        \\    float4 b = detail_noise(float3(dot(turned, m0), dot(turned, m1), dot(turned, m2)) * 2.02 + 17.3);
+        \\    float3 back = m0 * b.x + m1 * b.y + m2 * b.z;
+        \\    float fa = 1.0 - smoothstep(0.2, 0.5, cells);
+        \\    float fb = 0.5 * (1.0 - smoothstep(0.2, 0.5, cells * 2.02));
+        \\    o = float4((a.xyz * fa + back * (fb * 2.02)) * stretch, ((a.w - 0.5) * fa + (b.w - 0.5) * fb) * (4.0 / 3.0));
+        \\  } else {
+        \\    o = detail_scratch(q, n, cells, m0, m1, m2, 0.0) + detail_scratch(q, n, cells, m1, m2, m0, 5.3) + detail_scratch(q, n, cells, m2, m0, m1, 11.9);
+        \\  }
+        \\  return float4(o.xyz * d.y, o.w * d.z);
+        \\}
+        \\
         \\Lit mesh_lit(MeshOut in, constant Uni& u, constant Part& part, depth2d<float> shadow, texture2d<float> skin,
         \\    depth2d<float> spot0, depth2d<float> spot1, depth2d<float> spot2, depth2d<float> spot3, texture2d<float> dim) {
         \\  constexpr sampler smooth(filter::linear, mip_filter::linear, address::repeat, max_anisotropy(4));
@@ -546,8 +618,20 @@ fn shader_source() -> []u8 {
         \\  base.rgb *= factor.x;
         \\  float rough = clamp(part.p.y * factor.y, 0.0, 1.0);
         \\  if (part.p.w > 0.5) { return both(float4(to_srgb(base.rgb) * base.a, base.a), float4(strong(base.rgb, u) * base.a, base.a)); }
+        \\  float3 normal = in.normal;
+        \\  float pixel = max(length(dfdx(in.world)), length(dfdy(in.world)));
+        \\  if (part.c0.w > 0.0) {
+        \\    float size = dot(part.c0.xyz, part.c0.xyz);
+        \\    float3 away = in.world - part.t.xyz;
+        \\    float3 p = float3(dot(part.c0.xyz, away), dot(part.c1.xyz, away), dot(part.c2.xyz, away)) / size;
+        \\    float3 n = normalize(float3(dot(part.c0.xyz, normal), dot(part.c1.xyz, normal), dot(part.c2.xyz, normal)));
+        \\    float4 d = detail(p, n, float4(part.c0.w, part.c1.w, part.c2.w, part.t.w), pixel / sqrt(size) * part.c0.w);
+        \\    n = normalize(n - (d.xyz - n * dot(d.xyz, n)));
+        \\    normal = normalize(part.c0.xyz * n.x + part.c1.xyz * n.y + part.c2.xyz * n.z);
+        \\    rough = clamp(rough + d.w, 0.0, 1.0);
+        \\  }
         \\  float3 apart = float3(0.0);
-        \\  float3 color = u.shading.x > 0.5 ? shade_godot(base.rgb, part.p.x, rough, part.p.z, part.q.x, in.normal, in.world, 1.0, u, shadow, spot0, spot1, spot2, spot3, apart) : shade(base.rgb, part.p.x, rough, part.p.z, part.q.x, part.q.y, in.normal, in.world, 1.0, u, shadow, spot0, spot1, spot2, spot3);
+        \\  float3 color = u.shading.x > 0.5 ? shade_godot(base.rgb, part.p.x, rough, part.p.z, part.q.x, normal, in.world, 1.0, u, shadow, spot0, spot1, spot2, spot3, apart) : shade(base.rgb, part.p.x, rough, part.p.z, part.q.x, part.q.y, normal, in.world, 1.0, u, shadow, spot0, spot1, spot2, spot3);
         \\  color += part.glow.rgb * factor.x;
         \\  if (u.shading.z > 0.5) { return finish_apart(color, apart, in.world, base.a, in.pos.xy, u, dim); }
         \\  return finish(color, in.world, base.a, in.pos.xy, u, dim);
@@ -1163,11 +1247,12 @@ pub struct Models {
     pub skin: [2048]usize,
     pub flags: [2048]i64,
     value: [20480]f32,
+    detail: [8192]f32,
     center: [6144]f64,
 }
 
 fn new_models() -> Models {
-    return Models { loaded: 0, verts: [256]usize{}, index: [256]usize{}, first: [256]i64{}, parts: [256]i64{}, total: 0, start: [2048]i64{}, count: [2048]i64{}, skin: [2048]usize{}, flags: [2048]i64{}, value: [20480]f32{}, center: [6144]f64{} };
+    return Models { loaded: 0, verts: [256]usize{}, index: [256]usize{}, first: [256]i64{}, parts: [256]i64{}, total: 0, start: [2048]i64{}, count: [2048]i64{}, skin: [2048]usize{}, flags: [2048]i64{}, value: [20480]f32{}, detail: [8192]f32{}, center: [6144]f64{} };
 }
 
 fn word(bytes: []u8, at: i64) -> i64 {
@@ -1257,6 +1342,10 @@ pub fn plain_part(models: &var Models, id: i64, m: &MeshData, compat: bool) -> v
     models.value[k * 10 + 3] = cast<f32>(1.0);
     models.value[k * 10 + 7] = cast<f32>(math::clamp<f64>(m.metallic, 0.0, 1.0));
     models.value[k * 10 + 8] = cast<f32>(math::clamp<f64>(m.roughness, 0.0, 1.0));
+    let detail = mesh_detail(m);
+    for 0..4 |j| {
+        models.detail[k * 4 + j] = cast<f32>(detail[j]);
+    }
     models.total = models.total + 1;
     models.loaded = models.loaded + 1;
 }
@@ -1348,6 +1437,11 @@ fn part_fill(models: &Models, scene: &Scene, i: i64, k: i64, compat: bool, part:
     part[28] = cast<f32>(cast<f64>(scene.gspecular[i]) / 1000.0);
     part[29] = cast<f32>(cast<f64>(mesh_fresnel(scene, i)) / 1000.0);
     part[30] = cast<f32>((models.flags[k] / 16) % 2);
+    if (models.flags[k] / 16) % 2 == 1 {
+        for 0..4 |j| {
+            part[j * 4 + 3] = models.detail[k * 4 + j];
+        }
+    }
 }
 
 pub fn load_meshes(o: &Objc, gpu: &var Gpu, dir: usize, names: fn(i64) -> []u8, count: i64) -> void {
