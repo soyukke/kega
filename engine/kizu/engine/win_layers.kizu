@@ -1,0 +1,404 @@
+import std::math;
+import std::mem;
+
+fn win_layer_slots() -> i64 {
+    return 2048;
+}
+
+fn win_layer_budget() -> i64 {
+    return 96 * 1024 * 1024;
+}
+
+struct WinLayerPart {
+    data: usize,
+    runs: usize,
+    run_count: i64,
+    premultiplied: bool,
+    x0: i64,
+    y0: i64,
+    x1: i64,
+    y1: i64,
+}
+
+struct WinLayerMade {
+    part: WinLayerPart,
+    ok: bool,
+}
+
+struct WinLayerSlot {
+    h1: u64,
+    h2: u64,
+    seen: i64,
+    used: bool,
+    kept: bool,
+    fill: WinLayerPart,
+    edge: WinLayerPart,
+}
+
+pub struct WinLayers {
+    slots: usize,
+    bytes: i64,
+    clock: i64,
+    capture: bool,
+    used: i64,
+    scratch: WinSurface,
+    scratch_w: i64,
+    scratch_h: i64,
+}
+
+pub fn new_win_layers() -> WinLayers {
+    return WinLayers { slots: 0, bytes: 0, clock: 0, capture: false, used: 0, scratch: WinSurface { pixels: 0, bitmap: 0, graphics: 0 }, scratch_w: 0, scratch_h: 0 };
+}
+
+fn win_no_part() -> WinLayerPart {
+    return WinLayerPart { data: 0, runs: 0, run_count: 0, premultiplied: true, x0: 0, y0: 0, x1: 0, y1: 0 };
+}
+
+fn win_no_slot() -> WinLayerSlot {
+    return WinLayerSlot { h1: 0, h2: 0, seen: 0, used: false, kept: false, fill: win_no_part(), edge: win_no_part() };
+}
+
+fn win_layer_kind(o: &Overlay, i: i64) -> bool {
+    let kind = o.kind[i];
+    return o.blend[i] != 1 and (kind == 1 or kind == 2 or kind == 3 or kind == 5 or kind == 6 or kind == 7 or kind == 9);
+}
+
+fn win_layer_parts(o: &Overlay, i: i64) -> i64 {
+    let kind = o.kind[i];
+    if kind == 1 or kind == 3 or kind == 9 {
+        return 2;
+    }
+    return 1;
+}
+
+fn win_layer_mix(h: u64, v: u64, k: i64, second: bool) -> u64 {
+    if second {
+        return win_mix(h, v ^ (cast<u64>(k + 1) * 2654435761));
+    }
+    return win_mix(h, v);
+}
+
+fn win_layer_hash(o: &Overlay, i: i64, width: i64, height: i64, second: bool) -> u64 {
+    let values = item_values(o, i);
+    var h = win_seed(second);
+    for 0..item_fields() |f| {
+        if f != 25 {
+            h = win_layer_mix(h, cast<u64>(values[f]), f, second);
+        }
+    }
+    let from = cast<i64>(o.arg_from[i]);
+    if from >= 0 {
+        for 0..cast<i64>(o.arg_count[i]) |k| {
+            let at = from + k;
+            if at < o.args_used {
+                h = win_layer_mix(h, cast<u64>(o.arg_kind[at]), 40 + k * 3, second);
+                h = win_layer_mix(h, cast<u64>(o.arg_value[at]), 41 + k * 3, second);
+                h = win_layer_mix(h, cast<u64>(o.arg_extra[at]), 42 + k * 3, second);
+            }
+        }
+    }
+    let shape = [4]u64{ cast<u64>(width), cast<u64>(height), cast<u64>(o.grid), cast<u64>(o.text_cell) };
+    let view = shape.as_slice();
+    return win_mix_all(h, view, second);
+}
+
+fn win_layers_ready(c: &var WinLayers) -> bool {
+    if c.slots == 0 {
+        // SAFETY: plain call; the zeroed block lives as long as the canvas.
+        c.slots = unsafe calloc(cast<usize>(win_layer_slots()), mem::size_of<WinLayerSlot>());
+    }
+    return c.slots != 0;
+}
+
+fn win_drop_part(c: &var WinLayers, part: &WinLayerPart) -> void {
+    if part.data != 0 {
+        // SAFETY: data came from malloc and is dropped once.
+        unsafe free(part.data);
+        // SAFETY: runs came from malloc with the data and is dropped once.
+        unsafe free(part.runs);
+        c.bytes = c.bytes - (part.x1 - part.x0) * (part.y1 - part.y0) * 4 - part.run_count * 12;
+    }
+}
+
+fn win_drop_slot(c: &var WinLayers, k: i64) -> void {
+    // SAFETY: slots holds win_layer_slots() slots from calloc.
+    let slots = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<WinLayerSlot>>(c.slots), win_layer_slots());
+    let fill = slots[k].fill;
+    let edge = slots[k].edge;
+    win_drop_part(c, &fill);
+    win_drop_part(c, &edge);
+    slots[k] = win_no_slot();
+}
+
+pub fn win_layers_forget(c: &var WinLayers) -> void {
+    if c.slots == 0 {
+        return;
+    }
+    // SAFETY: slots holds win_layer_slots() slots from calloc.
+    let slots = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const WinLayerSlot>>(c.slots), win_layer_slots());
+    for 0..win_layer_slots() |k| {
+        if slots[k].used {
+            win_drop_slot(c, k);
+        }
+    }
+}
+
+fn win_layer_slot(c: &var WinLayers, h1: u64, h2: u64) -> i64 {
+    // SAFETY: slots holds win_layer_slots() slots from calloc.
+    let slots = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<WinLayerSlot>>(c.slots), win_layer_slots());
+    let start = win_way_start(h1, win_layer_slots());
+    var victim = start;
+    for start..start + win_ways() |k| {
+        if slots[k].used and slots[k].h1 == h1 and slots[k].h2 == h2 {
+            return k;
+        }
+        if slots[victim].used and (!slots[k].used or slots[k].seen < slots[victim].seen) {
+            victim = k;
+        }
+    }
+    win_drop_slot(c, victim);
+    slots[victim] = WinLayerSlot { h1: h1, h2: h2, seen: -1, used: true, kept: false, fill: win_no_part(), edge: win_no_part() };
+    return victim;
+}
+
+fn win_layer_room(c: &var WinLayers, bytes: i64) -> bool {
+    // SAFETY: slots holds win_layer_slots() slots from calloc.
+    let slots = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const WinLayerSlot>>(c.slots), win_layer_slots());
+    while c.bytes + bytes > win_layer_budget() {
+        var drop = -1;
+        for 0..win_layer_slots() |k| {
+            if slots[k].kept and slots[k].seen < c.clock and (drop < 0 or slots[k].seen < slots[drop].seen) {
+                drop = k;
+            }
+        }
+        if drop < 0 {
+            return false;
+        }
+        win_drop_slot(c, drop);
+    }
+    return true;
+}
+
+fn win_layer_scratch(canvas: &var WinCanvas) -> bool {
+    let c = &var canvas.layers;
+    if c.scratch.graphics == 0 or c.scratch_w != canvas.width or c.scratch_h != canvas.height {
+        win_drop_surface(c.scratch.pixels, c.scratch.bitmap, c.scratch.graphics);
+        c.scratch = win_surface(canvas.width, canvas.height);
+        c.scratch_w = canvas.width;
+        c.scratch_h = canvas.height;
+    }
+    return c.scratch.graphics != 0 and c.scratch.pixels != 0;
+}
+
+fn win_layer_draw(canvas: &var WinCanvas, overlay: &Overlay, i: i64, s: f64, texts: &Words, b: &PaintBox, part: i64, parts: i64) -> WinLayerMade {
+    let g = canvas.layers.scratch.graphics;
+    // SAFETY: g is valid; the clip is reset below.
+    unsafe GdipSetClipRect(g, cast<f32>(b.x0), cast<f32>(b.y0), cast<f32>(b.x1 - b.x0), cast<f32>(b.y1 - b.y0), 0);
+    // SAFETY: g is valid; Clear fills only the clip.
+    unsafe GdipGraphicsClear(g, 0);
+    let main = canvas.graphics;
+    canvas.graphics = g;
+    if parts > 1 {
+        canvas.only = part;
+    }
+    win_draw_item(canvas, overlay, i, s, texts);
+    canvas.only = -1;
+    canvas.graphics = main;
+    // SAFETY: g is valid.
+    unsafe GdipResetClip(g);
+    // SAFETY: g is valid; flushing makes its pixels readable.
+    unsafe GdipFlush(g, 1);
+    let row = canvas.layers.scratch_w;
+    // SAFETY: the scratch holds scratch_w * scratch_h pixels and b lies inside it.
+    let from = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const u32>>(canvas.layers.scratch.pixels), row * canvas.layers.scratch_h);
+    var x0 = b.x1;
+    var y0 = b.y1;
+    var x1 = b.x0;
+    var y1 = b.y0;
+    var premultiplied = true;
+    for b.y0..b.y1 |y| {
+        for b.x0..b.x1 |x| {
+            let v = from[y * row + x];
+            if v != 0 {
+                let a = v >> 24;
+                if (v & 255) > a or ((v >> 8) & 255) > a or ((v >> 16) & 255) > a {
+                    premultiplied = false;
+                }
+                x0 = math::min<i64>(x0, x);
+                x1 = math::max<i64>(x1, x + 1);
+                y0 = math::min<i64>(y0, y);
+                y1 = y + 1;
+            }
+        }
+    }
+    if x1 <= x0 or y1 <= y0 {
+        return WinLayerMade { part: win_no_part(), ok: true };
+    }
+    let w = x1 - x0;
+    let run_count = win_layer_runs(from, row, x0, y0, x1, y1, 0);
+    let bytes = w * (y1 - y0) * 4;
+    // SAFETY: plain call; the block is freed by win_drop_part.
+    let data = unsafe malloc(cast<usize>(bytes));
+    // SAFETY: plain call; the block is freed by win_drop_part.
+    let runs = unsafe malloc(cast<usize>(run_count * 12));
+    if data == 0 or runs == 0 {
+        // SAFETY: free takes null.
+        unsafe free(data);
+        // SAFETY: as above.
+        unsafe free(runs);
+        return WinLayerMade { part: win_no_part(), ok: false };
+    }
+    win_layer_runs(from, row, x0, y0, x1, y1, runs);
+    for y0..y1 |y| {
+        // SAFETY: both rows hold w pixels: the scratch row from x0 and the block's row y - y0.
+        unsafe memcpy(data + cast<usize>((y - y0) * w * 4), canvas.layers.scratch.pixels + cast<usize>((y * row + x0) * 4), cast<usize>(w * 4));
+    }
+    canvas.layers.bytes = canvas.layers.bytes + bytes + run_count * 12;
+    return WinLayerMade { part: WinLayerPart { data: data, runs: runs, run_count: run_count, premultiplied: premultiplied, x0: x0, y0: y0, x1: x1, y1: y1 }, ok: true };
+}
+
+fn win_layer_gap() -> i64 {
+    return 8;
+}
+
+fn win_layer_runs(from: []u32, row: i64, x0: i64, y0: i64, x1: i64, y1: i64, out: usize) -> i64 {
+    var count = 0;
+    for y0..y1 |y| {
+        var start = -1;
+        var end = -1;
+        for x0..x1 |x| {
+            if from[y * row + x] == 0 {
+                continue;
+            }
+            if start >= 0 and x - end > win_layer_gap() {
+                win_layer_run(out, count, y, start, end);
+                count = count + 1;
+                start = -1;
+            }
+            if start < 0 {
+                start = x;
+            }
+            end = x + 1;
+        }
+        if start >= 0 {
+            win_layer_run(out, count, y, start, end);
+            count = count + 1;
+        }
+    }
+    return count;
+}
+
+fn win_layer_run(out: usize, k: i64, y: i64, start: i64, end: i64) -> void {
+    if out == 0 {
+        return;
+    }
+    // SAFETY: out holds three i32 for every run counted by the first pass, and k is below that count.
+    let runs = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<i32>>(out + cast<usize>(k * 12)), 3);
+    runs[0] = cast<i32>(y);
+    runs[1] = cast<i32>(start);
+    runs[2] = cast<i32>(end);
+}
+
+fn win_layer_capture(canvas: &var WinCanvas, overlay: &Overlay, i: i64, s: f64, texts: &Words, k: i64) -> bool {
+    let b = painted_box(&canvas.painted, i);
+    if b.x1 <= b.x0 or b.y1 <= b.y0 {
+        return false;
+    }
+    let parts = win_layer_parts(overlay, i);
+    if !win_layer_room(&var canvas.layers, (b.x1 - b.x0) * (b.y1 - b.y0) * 4 * parts) or !win_layer_scratch(canvas) {
+        return false;
+    }
+    let fill = win_layer_draw(canvas, overlay, i, s, texts, &b, 0, parts);
+    var edge = WinLayerMade { part: win_no_part(), ok: true };
+    if parts > 1 and fill.ok {
+        edge = win_layer_draw(canvas, overlay, i, s, texts, &b, 1, parts);
+    }
+    if !fill.ok or !edge.ok {
+        win_drop_part(&var canvas.layers, &fill.part);
+        win_drop_part(&var canvas.layers, &edge.part);
+        return false;
+    }
+    // SAFETY: slots holds win_layer_slots() slots from calloc.
+    let slots = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<WinLayerSlot>>(canvas.layers.slots), win_layer_slots());
+    slots[k].kept = true;
+    slots[k].fill = fill.part;
+    slots[k].edge = edge.part;
+    return true;
+}
+
+fn win_layer_put(pixels: usize, width: i64, height: i64, part: &WinLayerPart, area: &PaintBox) -> void {
+    if part.data == 0 {
+        return;
+    }
+    let x0 = math::max<i64>(math::max<i64>(part.x0, area.x0), 0);
+    let y0 = math::max<i64>(math::max<i64>(part.y0, area.y0), 0);
+    let x1 = math::min<i64>(math::min<i64>(part.x1, area.x1), width);
+    let y1 = math::min<i64>(math::min<i64>(part.y1, area.y1), height);
+    if x1 <= x0 or y1 <= y0 {
+        return;
+    }
+    let w = part.x1 - part.x0;
+    // SAFETY: pixels holds width * height BGRA pixels of the canvas.
+    let into = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<u32>>(pixels), width * height);
+    // SAFETY: data holds the part's w * h pixels from malloc.
+    let from = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const u32>>(part.data), w * (part.y1 - part.y0));
+    // SAFETY: runs holds run_count runs of three i32 from malloc.
+    let runs = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const i32>>(part.runs), part.run_count * 3);
+    for 0..part.run_count |r| {
+        let y = cast<i64>(runs[r * 3]);
+        if y < y0 or y >= y1 {
+            continue;
+        }
+        let source = (y - part.y0) * w - part.x0;
+        let target = y * width;
+        for math::max<i64>(cast<i64>(runs[r * 3 + 1]), x0)..math::min<i64>(cast<i64>(runs[r * 3 + 2]), x1) |x| {
+            let v = from[source + x];
+            if v == 0 {
+                continue;
+            }
+            let a = v >> 24;
+            if a == 255 {
+                into[target + x] = v;
+                continue;
+            }
+            let keep = 255 - a;
+            let d = into[target + x];
+            if part.premultiplied {
+                let rb = (d & 16711935) * keep + 8388736;
+                let ag = ((d >> 8) & 16711935) * keep + 8388736;
+                into[target + x] = v + (((rb + ((rb >> 8) & 16711935)) >> 8) & 16711935) + ((ag + ((ag >> 8) & 16711935)) & 4278255360);
+                continue;
+            }
+            let cb = math::min<u32>((v & 255) + ((d & 255) * keep + 127) / 255, 255);
+            let cg = math::min<u32>(((v >> 8) & 255) + (((d >> 8) & 255) * keep + 127) / 255, 255);
+            let cr = math::min<u32>(((v >> 16) & 255) + (((d >> 16) & 255) * keep + 127) / 255, 255);
+            let ca = math::min<u32>(a + ((d >> 24) * keep + 127) / 255, 255);
+            into[target + x] = (ca << 24) | (cr << 16) | (cg << 8) | cb;
+        }
+    }
+}
+
+fn win_layer_paint(canvas: &var WinCanvas, overlay: &Overlay, i: i64, s: f64, texts: &Words, area: &PaintBox) -> bool {
+    if !win_layer_kind(overlay, i) or !win_layers_ready(&var canvas.layers) {
+        return false;
+    }
+    let h1 = win_layer_hash(overlay, i, canvas.width, canvas.height, false);
+    let h2 = win_layer_hash(overlay, i, canvas.width, canvas.height, true);
+    let k = win_layer_slot(&var canvas.layers, h1, h2);
+    // SAFETY: slots holds win_layer_slots() slots from calloc.
+    let slots = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<WinLayerSlot>>(canvas.layers.slots), win_layer_slots());
+    let clock = canvas.layers.clock;
+    let before = slots[k].seen;
+    slots[k].seen = clock;
+    if !slots[k].kept and (!canvas.layers.capture or before != clock - 1 or !win_layer_capture(canvas, overlay, i, s, texts, k)) {
+        return false;
+    }
+    // SAFETY: graphics is valid; flushing finishes the items before this one so the pixels can be written.
+    unsafe GdipFlush(canvas.graphics, 1);
+    let fill = slots[k].fill;
+    let edge = slots[k].edge;
+    win_layer_put(canvas.pixels, canvas.width, canvas.height, &fill, area);
+    win_layer_put(canvas.pixels, canvas.width, canvas.height, &edge, area);
+    canvas.layers.used = canvas.layers.used + 1;
+    return true;
+}
