@@ -75,3 +75,4 @@ kega で「AI が変更 → 検査 → 見つけたミスをルールにする�
 - [x] K69 Windows の重ねる 2D を全体で描き直すフレームでも垂直同期の上限を保つ: 前から変わらない先頭の部品を塗った絵を覚え、その上だけを塗る (`WinCanvas.under`。#166。`engine/tests/overlay_motion` の `--scene cover` で測る)
 - [x] K70 Windows の host がコマごとの時間を所ごと (2D の塗りは部品の種類ごとの時間と数・塗り方、GPU へ写す所、3D の命令、表示を待つ所) にファイルへ出す口 `KEGA_FRAME_TIMES` と、重いコマの内訳をまとめる `tools/frame_times.py` を足す (#22。Mac と Web は OS の道具で見えるので足さない。`engine/tests/frame_times`)
 - [x] K71 Windows の重ねる 2D で、変わる部品の上にある変わらない部品も、部品ごとに覚えた絵を CPU で重ねる (`win_layers.kizu`)。字が初めて出るコマの重さは、出す前の字を `prepare_text` で渡すと Windows の host が先に作る (#169。`engine/tests/overlay_motion` の `--scene layers`・`--scene prepare` で測る)
+- [x] K72 Windows の重ねる 2D で、回っていない大きな矩形 (角丸・縦の薄れを含む) の内側を CPU で塗り、縁だけを GDI+ で塗る (`win_rects.kizu`)。覚えた矩形の絵は内側を 1 つの値で重ね、字の被覆は層を開いて 2 つの色ずつ重ねる (#171。`engine/tests/overlay_motion` の `--scene changing` で測る)
