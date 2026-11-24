@@ -2,6 +2,8 @@
 """Verify that the desktop hosts' overlay reuse (mac_painted.kizu) draws the same picture as drawing every frame anew:
 a run of frames that change a few items at a time is drawn by one long-lived shots (whole, patched or kept), and each
 frame again by a fresh shots (always whole). The bytes must match, and the run must use patches and kept frames.
+On Windows a whole frame may start from the kept picture of the unchanged leading items (report shape 98); the run must
+use that too.
 --win <out.exe> builds the Windows probe instead (run it as `probe.exe <dir>\\` and pass the dir to --check)."""
 
 import os
@@ -29,7 +31,7 @@ def find_kizu():
     return "kizu"
 
 
-def check(dir_, report):
+def check(dir_, report, windows):
     kept = (dir_ / "kept.bgra").read_bytes()
     frames = len(kept) // FRAME
     if frames != len(report) or frames == 0:
@@ -42,13 +44,16 @@ def check(dir_, report):
     serials = [r // 100 for r in report]
     shapes = [r % 100 for r in report]
     kept_frames = sum(1 for k in range(1, frames) if serials[k] == serials[k - 1])
-    patched = sum(1 for k in range(1, frames) if serials[k] != serials[k - 1] and shapes[k] != 99)
-    whole = sum(1 for k in range(1, frames) if serials[k] != serials[k - 1] and shapes[k] == 99)
-    print(f"painted: {frames} 枚 (描き直さない {kept_frames}、範囲だけ {patched}、全体 {whole})、毎回描いた絵と違う枚 {len(differ)}")
+    patched = sum(1 for k in range(1, frames) if serials[k] != serials[k - 1] and shapes[k] < 98)
+    whole = sum(1 for k in range(1, frames) if serials[k] != serials[k - 1] and shapes[k] >= 98)
+    under = sum(1 for k in range(1, frames) if serials[k] != serials[k - 1] and shapes[k] == 98)
+    print(f"painted: {frames} 枚 (描き直さない {kept_frames}、範囲だけ {patched}、全体 {whole} (うち変わらない下の層から {under}))、毎回描いた絵と違う枚 {len(differ)}")
     if differ:
         raise SystemExit(f"painted: 続けて描いた絵が毎回描いた絵と違う: {differ}")
     if kept_frames < 2 or patched < 5 or whole < 1:
         raise SystemExit("painted: 描き直さない・範囲だけ・全体の描き直しを全部通っていない")
+    if windows and under < 3:
+        raise SystemExit("painted: Windows で、変わらない下の層の上だけを描き直す全体の描き直しを通っていない")
 
 
 def main():
@@ -56,7 +61,7 @@ def main():
     if "--check" in sys.argv:
         dir_ = Path(sys.argv[sys.argv.index("--check") + 1])
         report = [int(x) for x in (dir_ / "report.txt").read_text().split()]
-        check(dir_, report)
+        check(dir_, report, True)
         return
     with tempfile.TemporaryDirectory(prefix="kega-painted-") as tmp:
         work = Path(tmp).resolve()
@@ -83,7 +88,7 @@ def main():
         if "no GPU" in done.stdout:
             print("painted: GPU が無いので飛ばした")
             return
-        check(shots, [int(x) for x in done.stdout.split()])
+        check(shots, [int(x) for x in done.stdout.split()], os.name == "nt")
 
 
 if __name__ == "__main__":

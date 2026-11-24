@@ -35,7 +35,38 @@ fn texts(id: i64) -> []u8 {
     if id == 3 {
         return "スコア {0}";
     }
+    if id == 4 {
+        return "ITEM {0}";
+    }
     return "";
+}
+
+fn cover(frame: &var engine::Frame, k: i64) -> void {
+    engine::clear_frame(frame);
+    if k == 0 {
+        engine::photo(&var frame.notes, 0, 320, 180);
+    }
+    let o = &var frame.overlay;
+    for 0..30 |c| {
+        let x = 150.0 + cast<f64>(c % 6) * 295.0;
+        let y = 110.0 + cast<f64>(c / 6) * 190.0;
+        let card = engine::rect(o, 1000 + c, x, y, 260.0, 150.0, 0x203050, 0.9);
+        engine::set_round(o, card, 18.0);
+        engine::set_stroke(o, card, 3.0, 0xFFFFFF);
+        engine::image(o, 1100 + c, x - 60.0, y, 120.0, 68.0, engine::photo_image(0), 0xFFE0C0, 0.95);
+        let label = engine::text(o, 1200 + c, x + 65.0, y, 30.0, 4, 0xFFFFFF, 1.0);
+        engine::arg_number(o, label, c + 1);
+        engine::set_stroke(o, label, 4.0, 0x101820);
+    }
+    for 0..10 |b| {
+        let badge = engine::rect(o, 1300 + b, 120.0 + cast<f64>(b) * 170.0, 965.0, 140.0, 40.0, 0x406080, 0.8);
+        engine::set_round(o, badge, 12.0);
+    }
+    engine::rect(o, 1400, 888.5, 500.0, 2000.0, 1100.0, 0x300818, 0.1 + 0.3 * cast<f64>(59 - k % 60) / 59.0);
+    for 0..60 |l| {
+        let y = cast<f64>((l * 37 + k * (3 + l % 4)) % 1200) - 100.0;
+        engine::line(o, 1500 + l, -50.0, y, 1830.0, y + 160.0 - cast<f64>(l % 5) * 80.0, 3.0, 3.0, 0xC0E0FF, 0.7);
+    }
 }
 
 fn scene(frame: &var engine::Frame, k: i64) -> void {
@@ -80,6 +111,14 @@ fn scene(frame: &var engine::Frame, k: i64) -> void {
     }
 }
 
+fn paint(frame: &var engine::Frame, k: i64, which: []u8) -> void {
+    if std::mem::equal_bytes(which, "cover") {
+        cover(frame, k);
+    } else {
+        scene(frame, k);
+    }
+}
+
 fn cpu_seconds() -> f64 {
     var created = Ticks { value: 0 };
     var ended = Ticks { value: 0 };
@@ -90,7 +129,7 @@ fn cpu_seconds() -> f64 {
     return cast<f64>(kernel.value + user.value) / 10000000.0;
 }
 
-fn window(seconds: i64) -> void {
+fn window(seconds: i64, which: []u8) -> void {
     comptime if std::target::is_windows() {
         var win = engine::open_win("overlay motion", texts);
         var area = Box { left: 0, top: 0, right: 1280, bottom: 720 };
@@ -107,7 +146,7 @@ fn window(seconds: i64) -> void {
         var n = 0;
         while engine::win_running(&win) and n < seconds {
             let _ = engine::win_begin(&var win, &frame);
-            scene(&var frame, k);
+            paint(&var frame, k, which);
             engine::close_frame(&var frame);
             engine::win_draw(&var win, &var frame);
             k = k + 1;
@@ -141,7 +180,7 @@ fn shot_path(dir: []u8, k: i64) -> std::mem::Error!std::string::String {
     return move out;
 }
 
-fn shots(dir: []u8) -> bool {
+fn shots(dir: []u8, which: []u8) -> bool {
     var done = true;
     comptime if std::target::is_windows() {
         let assets = engine::no_assets();
@@ -153,7 +192,7 @@ fn shots(dir: []u8) -> bool {
         }
         for 0..12 |n| {
             var frame = engine::new_frame();
-            scene(&var frame, n * 7);
+            paint(&var frame, n * 7, which);
             var name = shot_path(dir, n) catch return false;
             let path = name.as_bytes();
             done = done and engine::win_shots_frame(&var kept, &frame, texts, path);
@@ -173,11 +212,11 @@ pub fn main() -> !std::process::ExitStatus {
             for 0..std::mem::len(seconds) |c| {
                 n = n * 10 + cast<i64>(seconds[c]) - 48;
             }
-            window(n);
+            window(n, std::process::arg(2) catch "motion");
             return std::process::ExitStatus::Success;
         }
         if std::mem::equal_bytes(first, "shots") {
-            if !shots(try std::process::arg(1)) {
+            if !shots(try std::process::arg(1), std::process::arg(2) catch "motion") {
                 return std::process::ExitStatus::Failure;
             }
         }
