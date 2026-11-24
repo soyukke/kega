@@ -1,0 +1,36 @@
+<!doctype html><meta charset="utf-8"><title>Text picture test</title>
+<pre id="result">waiting</pre>
+<script type="module">
+import { drawOverlay } from "./engine/overlay.js";
+import { instantiateKizu } from "./dist/app.mjs";
+import { checkPictures, SIZES, W, H } from "./check.mjs";
+const TEXTS = ["ITEM 7", "スコア", "×3", "GO!"];
+try {
+  const bytes = await (await fetch("./dist/app.wasm")).arrayBuffer();
+  let items = [];
+  const impl = {
+    draw_overlay(_, kind, key, x, y, w, h, rot, color, alpha, alpha2, line, line2, stroke, dash, align, text, name, a, b, c, button, shadow, shadowX, shadowY, flip, clipX, clipY, clipW, clipH) {
+      items.push({ kind, key, x, y, w, h, rot, color: color >>> 0, alpha, alpha2, line, line2, stroke: stroke >>> 0, dash, align, text, name, a, b, c, button, shadow: shadow >>> 0, shadowX, shadowY, flip, clipX, clipY, clipW, clipH });
+    },
+  };
+  const host = Object.fromEntries(WebAssembly.Module.imports(new WebAssembly.Module(bytes)).filter((i) => i.module === "host").map((i) => [i.name, impl[i.name] ?? (() => {})]));
+  const program = await instantiateKizu(bytes, { host, write: () => true });
+  program.start();
+  const shots = {};
+  window.shotRaw = {};
+  for (const [n, size] of SIZES.entries()) {
+    for (const picture of [0, 1]) {
+      items = [];
+      if (!program.exports.draw(n, picture)) throw Error("draw");
+      const out = Object.assign(document.createElement("canvas"), { width: W, height: H });
+      const g = out.getContext("2d", { willReadFrequently: true });
+      drawOverlay(g, W, H, items, TEXTS);
+      const { data } = g.getImageData(0, 0, W, H);
+      const name = `${picture ? "pic" : "vec"}${size}`;
+      shots[name] = (x, y) => [...data.subarray(4 * (W * y + x), 4 * (W * y + x) + 3)];
+      window.shotRaw[name] = btoa(Array.from(data, (b) => String.fromCharCode(b)).join(""));
+    }
+  }
+  result.textContent = checkPictures((name) => shots[name], "web");
+} catch (error) { result.textContent = "error " + String(error.stack || error); }
+</script>
