@@ -3,7 +3,9 @@
 fps and CPU (1 core = 100%) each second in a real 1280x720 window on the Windows machine (KEGA_WIN_HOST, default
 mywin). The window runs on the signed-in desktop through a scheduled task; the probe quits by itself after the asked
 seconds and the task is stopped by Windows after seconds + 60. --seconds <n> (default 60), --exe <probe.exe> reuses a
-built probe, --shots <dir> also fetches 12 shots of the scene (motion100.raw ..) drawn by the Windows shots."""
+built probe, --shots <dir> also fetches 12 shots of the scene (motion100.raw ..) drawn by the Windows shots. --scene
+cover measures the other scene: about 100 still items under a full-screen rect whose alpha changes every frame and 60
+moving lines, so the overlay is repainted whole every frame (default motion: the moving texts)."""
 
 import os
 import shutil
@@ -54,9 +56,9 @@ def powershell(host, script):
     return ssh(host, "powershell -NoProfile -NonInteractive -Command \"" + script.replace('"', '\\"') + "\"")
 
 
-def measure(host, seconds):
+def measure(host, seconds, scene):
     task = "kega-overlay-motion"
-    action = f"$a = New-ScheduledTaskAction -Execute 'conhost.exe' -Argument '--headless cmd /c kega-motion\\motion.exe window {seconds} > kega-motion\\out.txt 2>&1' -WorkingDirectory $env:USERPROFILE"
+    action = f"$a = New-ScheduledTaskAction -Execute 'conhost.exe' -Argument '--headless cmd /c kega-motion\\motion.exe window {seconds} {scene} > kega-motion\\out.txt 2>&1' -WorkingDirectory $env:USERPROFILE"
     settings = f"$s = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Seconds {seconds + 60}) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries"
     principal = "$p = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive"
     powershell(host, f"{action}; {settings}; {principal}; Register-ScheduledTask -TaskName {task} -Action $a -Settings $s -Principal $p -Force | Out-Null; Start-ScheduledTask -TaskName {task}")
@@ -91,6 +93,7 @@ def report(out):
 def main():
     host = os.environ.get("KEGA_WIN_HOST", "mywin")
     seconds = int(option("--seconds", "60"))
+    scene = option("--scene", "motion")
     with tempfile.TemporaryDirectory(prefix="kega-overlay-motion-") as tmp:
         work = Path(tmp).resolve()
         exe = Path(option("--exe", "")) if "--exe" in sys.argv else build(work)
@@ -100,11 +103,11 @@ def main():
             if "--shots" in sys.argv:
                 dest = Path(option("--shots", ""))
                 dest.mkdir(parents=True, exist_ok=True)
-                ssh(host, "kega-motion\\motion.exe shots kega-motion\\")
+                ssh(host, f"kega-motion\\motion.exe shots kega-motion\\ {scene}")
                 for n in range(12):
                     subprocess.run(["scp", "-q", f"{host}:kega-motion/motion{100 + n}.raw", str(dest)], check=True)
             if seconds > 0:
-                report(measure(host, seconds))
+                report(measure(host, seconds, scene))
         finally:
             ssh(host, "rmdir /s /q kega-motion", check=False)
 
