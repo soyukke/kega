@@ -111,9 +111,67 @@ fn scene(frame: &var engine::Frame, k: i64) -> void {
     }
 }
 
+fn kanji(out: &var [12]u8, code: i64) -> void {
+    for 0..4 |j| {
+        let cp = 19968 + ((code * 4 + j) * 7919) % 20000;
+        out[j * 3] = cast<u8>(224 + cp / 4096);
+        out[j * 3 + 1] = cast<u8>(128 + (cp / 64) % 64);
+        out[j * 3 + 2] = cast<u8>(128 + cp % 64);
+    }
+}
+
+fn layers(frame: &var engine::Frame, k: i64, ahead: bool) -> void {
+    engine::clear_frame(frame);
+    if k == 0 {
+        engine::photo(&var frame.notes, 0, 320, 180);
+    }
+    let o = &var frame.overlay;
+    for 0..60 |l| {
+        let y = cast<f64>((l * 37 + k * (3 + l % 4)) % 1200) - 100.0;
+        engine::line(o, 1500 + l, -50.0, y, 1830.0, y + 160.0 - cast<f64>(l % 5) * 80.0, 3.0, 3.0, 0xC0E0FF, 0.7);
+    }
+    for 0..30 |c| {
+        let x = 150.0 + cast<f64>(c % 6) * 295.0;
+        let y = 110.0 + cast<f64>(c / 6) * 190.0;
+        let card = engine::rect(o, 1000 + c, x, y, 260.0, 150.0, 0x203050, 0.9);
+        engine::set_round(o, card, 18.0);
+        engine::set_stroke(o, card, 3.0, 0xFFFFFF);
+        engine::image(o, 1100 + c, x - 60.0, y, 120.0, 68.0, engine::photo_image(0), 0xFFE0C0, 0.95);
+        let label = engine::text(o, 1200 + c, x + 65.0, y - 40.0, 30.0, 4, 0xFFFFFF, 1.0);
+        engine::arg_number(o, label, c + 1);
+        engine::set_stroke(o, label, 4.0, 0x101820);
+    }
+    for 0..10 |b| {
+        let badge = engine::rect(o, 1300 + b, 120.0 + cast<f64>(b) * 170.0, 965.0, 140.0, 40.0, 0x406080, 0.8);
+        engine::set_round(o, badge, 12.0);
+    }
+    let screen = k / 400;
+    words(o, screen, 1600, false);
+    if ahead and k % 400 >= 200 {
+        words(o, screen + 1, 1700, true);
+    }
+}
+
+fn words(o: &var engine::Overlay, screen: i64, key: i64, ahead: bool) -> void {
+    for 0..30 |w| {
+        var word = [12]u8{};
+        kanji(&var word, screen * 30 + w);
+        let view = word.as_bytes();
+        let said = engine::raw_text(o, key + w, 150.0 + cast<f64>(w % 6) * 295.0, 150.0 + cast<f64>(w / 6) * 190.0, 34.0, view, 0xFFF0C0, 1.0);
+        engine::set_stroke(o, said, 4.0, 0x302010);
+        if ahead {
+            engine::prepare_text(o, said);
+        }
+    }
+}
+
 fn paint(frame: &var engine::Frame, k: i64, which: []u8) -> void {
     if std::mem::equal_bytes(which, "cover") {
         cover(frame, k);
+    } else if std::mem::equal_bytes(which, "layers") {
+        layers(frame, k, false);
+    } else if std::mem::equal_bytes(which, "prepare") {
+        layers(frame, k, true);
     } else {
         scene(frame, k);
     }

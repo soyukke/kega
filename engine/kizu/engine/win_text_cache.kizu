@@ -953,3 +953,35 @@ fn win_cached_draw_text(canvas: &var WinCanvas, it: &Overlay, i: i64, s: f64, te
         win_draw_text_icons(canvas, g, &shape, it, i);
     }
 }
+
+fn win_prepare_budget() -> f64 {
+    return 0.0005;
+}
+
+fn win_prepare_texts(canvas: &var WinCanvas, overlay: &Overlay, texts: &Words) -> void {
+    if canvas.graphics == 0 {
+        return;
+    }
+    let s = cast<f64>(canvas.height) / 1000.0;
+    let started = win_now();
+    var used = false;
+    for 0..overlay.count |i| {
+        if !text_prepared(overlay, i) or overlay.clip_w[i] >= 0 or text_hidden(overlay, i) {
+            continue;
+        }
+        if win_now() - started > win_prepare_budget() {
+            break;
+        }
+        used = true;
+        let keep = win_item_font(canvas, overlay, i);
+        let shape = win_cached_shape(canvas, overlay, i, s, texts);
+        if shape.slot >= 0 {
+            let at = win_text_spot(overlay, i, s);
+            let _ = win_cached_mask(canvas, &shape, overlay, i, s, &at, texts);
+        }
+        win_face_use(canvas, &keep);
+    }
+    if used and canvas.clock.on {
+        canvas.clock.prepare = canvas.clock.prepare + (win_now() - started);
+    }
+}
