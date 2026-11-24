@@ -1,0 +1,303 @@
+import std::math;
+
+fn win_rect_least() -> i64 {
+    return 16384;
+}
+
+fn win_premultiplied_slots() -> i64 {
+    return 64;
+}
+
+pub struct WinRects {
+    pub on: bool,
+    keys: [64]u32,
+    values: [64]u32,
+    known: [64]bool,
+    pub used: i64,
+}
+
+pub fn new_win_rects() -> WinRects {
+    return WinRects { on: true, keys: [64]u32{}, values: [64]u32{}, known: [64]bool{}, used: 0 };
+}
+
+struct WinRectInside {
+    boxes: [3]PaintBox,
+    count: i64,
+    area: i64,
+}
+
+fn win_box_and(a: &PaintBox, b: &PaintBox) -> PaintBox {
+    return PaintBox { x0: math::max<i64>(a.x0, b.x0), y0: math::max<i64>(a.y0, b.y0), x1: math::min<i64>(a.x1, b.x1), y1: math::min<i64>(a.y1, b.y1) };
+}
+
+fn win_box_empty(b: &PaintBox) -> bool {
+    return b.x1 <= b.x0 or b.y1 <= b.y0;
+}
+
+fn win_floor(v: f64) -> i64 {
+    return cast<i64>(math::floor<f64>(v));
+}
+
+fn win_ceil(v: f64) -> i64 {
+    return cast<i64>(math::ceil<f64>(v));
+}
+
+fn win_no_inside() -> WinRectInside {
+    return WinRectInside { boxes: [3]PaintBox{ empty_box(), empty_box(), empty_box() }, count: 0, area: 0 };
+}
+
+fn win_inside_has(inside: &WinRectInside, x: i64, y: i64) -> bool {
+    for 0..inside.count |k| {
+        let b = inside.boxes[k];
+        if x >= b.x0 and x < b.x1 and y >= b.y0 and y < b.y1 {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn win_rect_inside(canvas: &WinCanvas, it: &Overlay, i: i64, s: f64, room: &PaintBox) -> WinRectInside {
+    var inside = win_no_inside();
+    let w = cast<f64>(it.w[i]) * s;
+    let h = cast<f64>(it.h[i]) * s;
+    let cx = cast<f64>(it.x[i]) * s;
+    let cy = cast<f64>(it.y[i]) * s;
+    var r = 0.0;
+    if it.line2[i] > 0 {
+        r = math::min<f64>(cast<f64>(it.line2[i]) * s, math::min<f64>(w, h) / 2.0);
+    }
+    let left = cx - w / 2.0;
+    let right = cx + w / 2.0;
+    let top = cy - h / 2.0;
+    let bottom = cy + h / 2.0;
+    let wide = PaintBox { x0: win_ceil(left) + 1, y0: win_ceil(top + r) + 1, x1: win_floor(right) - 1, y1: win_floor(bottom - r) - 1 };
+    let tall = PaintBox { x0: win_ceil(left + r) + 1, y0: win_ceil(top) + 1, x1: win_floor(right - r) - 1, y1: win_floor(bottom) - 1 };
+    var parts = [3]PaintBox{ wide, empty_box(), empty_box() };
+    if win_box_empty(&wide) {
+        parts[0] = tall;
+    } else if r > 0.0 {
+        parts[1] = PaintBox { x0: tall.x0, y0: tall.y0, x1: tall.x1, y1: wide.y0 };
+        parts[2] = PaintBox { x0: tall.x0, y0: wide.y1, x1: tall.x1, y1: tall.y1 };
+    }
+    for 0..3 |k| {
+        let part = parts[k];
+        let b = win_box_and(&part, room);
+        if !win_box_empty(&b) {
+            inside.boxes[inside.count] = b;
+            inside.count = inside.count + 1;
+            inside.area = inside.area + (b.x1 - b.x0) * (b.y1 - b.y0);
+        }
+    }
+    return inside;
+}
+
+fn win_rect_shape_plain(it: &Overlay, i: i64) -> bool {
+    return it.kind[i] == 1 and it.rot[i] == 0 and it.clip_w[i] < 0 and it.blend[i] != 1 and it.w[i] > 0 and it.h[i] > 0;
+}
+
+fn win_rect_plain(canvas: &WinCanvas, it: &Overlay, i: i64) -> bool {
+    let g = canvas.graphics;
+    return canvas.rects.on and canvas.only < 0 and g != 0 and g != canvas.layers.scratch.graphics and g != canvas.light.graphics and win_rect_shape_plain(it, i);
+}
+
+fn win_rect_column(canvas: &var WinCanvas, it: &Overlay, i: i64, s: f64, x: i64, y0: i64, y1: i64) -> bool {
+    if !win_layer_scratch(canvas) {
+        return false;
+    }
+    let g = canvas.layers.scratch.graphics;
+    var state = WinOut { value: 0 };
+    // SAFETY: g is valid; the save is restored below.
+    unsafe GdipSaveGraphics(g, &var state);
+    // SAFETY: g is valid; the clip is one column inside the scratch, which is as large as the canvas.
+    unsafe GdipSetClipRect(g, cast<f32>(cast<f64>(x)), cast<f32>(cast<f64>(y0)), cast<f32>(1.0), cast<f32>(cast<f64>(y1 - y0)), 0);
+    // SAFETY: g is valid; Clear fills only the clip.
+    unsafe GdipGraphicsClear(g, 0);
+    win_draw_rect(g, it, i, s, 0);
+    // SAFETY: pairs with the save above.
+    unsafe GdipRestoreGraphics(g, state.value);
+    // SAFETY: g is valid; flushing makes its pixels readable.
+    unsafe GdipFlush(g, 1);
+    return true;
+}
+
+fn win_rect_solid(canvas: &var WinCanvas, it: &Overlay, i: i64, s: f64, at: &PaintBox) -> u32 {
+    let argb = win_argb(it.color[i], cast<f64>(it.alpha[i]) / 1000.0);
+    let k = cast<i64>((argb ^ (argb >> 7) ^ (argb >> 17)) % cast<u32>(win_premultiplied_slots()));
+    if canvas.rects.known[k] and canvas.rects.keys[k] == argb {
+        return canvas.rects.values[k];
+    }
+    if !win_rect_column(canvas, it, i, s, at.x0, at.y0, at.y0 + 1) {
+        return 0;
+    }
+    // SAFETY: the scratch holds width * height pixels and (x0, y0) lies on the canvas.
+    let from = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const u32>>(canvas.layers.scratch.pixels), canvas.width * canvas.height);
+    let v = from[at.y0 * canvas.width + at.x0];
+    canvas.rects.keys[k] = argb;
+    canvas.rects.values[k] = v;
+    canvas.rects.known[k] = true;
+    return v;
+}
+
+fn win_over(d: u32, v: u32) -> u32 {
+    let a = v >> 24;
+    if a == 255 {
+        return v;
+    }
+    let keep = 255 - a;
+    if (v & 255) > a or ((v >> 8) & 255) > a or ((v >> 16) & 255) > a {
+        let cb = math::min<u32>((v & 255) + ((d & 255) * keep + 127) / 255, 255);
+        let cg = math::min<u32>(((v >> 8) & 255) + (((d >> 8) & 255) * keep + 127) / 255, 255);
+        let cr = math::min<u32>(((v >> 16) & 255) + (((d >> 16) & 255) * keep + 127) / 255, 255);
+        let ca = math::min<u32>(a + ((d >> 24) * keep + 127) / 255, 255);
+        return (ca << 24) | (cr << 16) | (cg << 8) | cb;
+    }
+    let rb = (d & 16711935) * keep + 8388736;
+    let ag = ((d >> 8) & 16711935) * keep + 8388736;
+    return v + (((rb + ((rb >> 8) & 16711935)) >> 8) & 16711935) + ((ag + ((ag >> 8) & 16711935)) & 4278255360);
+}
+
+fn win_over_row(at: usize, count: i64, v: u32) -> void {
+    let a = v >> 24;
+    if v == 0 or count <= 0 {
+        return;
+    }
+    // SAFETY: at points at count pixels inside one row of the canvas.
+    let into = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<u32>>(at), count);
+    if a == 255 {
+        for 0..count |x| {
+            into[x] = v;
+        }
+        return;
+    }
+    if (v & 255) > a or ((v >> 8) & 255) > a or ((v >> 16) & 255) > a {
+        for 0..count |x| {
+            into[x] = win_over(into[x], v);
+        }
+        return;
+    }
+    let keep = 255 - a;
+    for 0..count |x| {
+        let d = into[x];
+        let rb = (d & 16711935) * keep + 8388736;
+        let ag = ((d >> 8) & 16711935) * keep + 8388736;
+        into[x] = v + (((rb + ((rb >> 8) & 16711935)) >> 8) & 16711935) + ((ag + ((ag >> 8) & 16711935)) & 4278255360);
+    }
+}
+
+fn win_rect_fill_inside(canvas: &var WinCanvas, it: &Overlay, i: i64, s: f64, inside: &WinRectInside) -> bool {
+    let fade = it.alpha2[i] != it.alpha[i];
+    var solid: u32 = 0;
+    var column = 0;
+    if fade {
+        var pick = 0;
+        if inside.count > 1 {
+            pick = 1;
+        }
+        column = inside.boxes[pick].x0;
+        var y0 = inside.boxes[0].y0;
+        var y1 = inside.boxes[0].y1;
+        for 0..inside.count |k| {
+            y0 = math::min<i64>(y0, inside.boxes[k].y0);
+            y1 = math::max<i64>(y1, inside.boxes[k].y1);
+        }
+        if !win_rect_column(canvas, it, i, s, column, y0, y1) {
+            return false;
+        }
+    } else {
+        let first = inside.boxes[0];
+        solid = win_rect_solid(canvas, it, i, s, &first);
+        if canvas.layers.scratch.graphics == 0 {
+            return false;
+        }
+    }
+    let g = canvas.graphics;
+    var state = WinOut { value: 0 };
+    // SAFETY: g is valid; the save is restored below.
+    unsafe GdipSaveGraphics(g, &var state);
+    for 0..inside.count |k| {
+        let b = inside.boxes[k];
+        // SAFETY: g is valid and has no transform yet; Exclude takes the box out of the clip until the restore below.
+        unsafe GdipSetClipRect(g, cast<f32>(cast<f64>(b.x0)), cast<f32>(cast<f64>(b.y0)), cast<f32>(cast<f64>(b.x1 - b.x0)), cast<f32>(cast<f64>(b.y1 - b.y0)), 4);
+    }
+    win_draw_rect(g, it, i, s, 0);
+    // SAFETY: pairs with the save above.
+    unsafe GdipRestoreGraphics(g, state.value);
+    // SAFETY: g is valid; flushing finishes the edges so the pixels can be written.
+    unsafe GdipFlush(g, 1);
+    let width = canvas.width;
+    // SAFETY: the scratch is as large as the canvas.
+    let rows = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const u32>>(canvas.layers.scratch.pixels), width * canvas.height);
+    for 0..inside.count |k| {
+        let b = inside.boxes[k];
+        for b.y0..b.y1 |y| {
+            var v = solid;
+            if fade {
+                v = rows[y * width + column];
+            }
+            win_over_row(canvas.pixels + cast<usize>((y * width + b.x0) * 4), b.x1 - b.x0, v);
+        }
+    }
+    return true;
+}
+
+fn win_plain_rect(canvas: &var WinCanvas, it: &Overlay, i: i64, s: f64) -> bool {
+    if !win_rect_plain(canvas, it, i) {
+        return false;
+    }
+    let screen = PaintBox { x0: 0, y0: 0, x1: canvas.width, y1: canvas.height };
+    let room = win_box_and(&canvas.area, &screen);
+    let inside = win_rect_inside(canvas, it, i, s, &room);
+    if inside.area < win_rect_least() {
+        return false;
+    }
+    if !win_rect_fill_inside(canvas, it, i, s, &inside) {
+        return false;
+    }
+    canvas.rects.used = canvas.rects.used + 1;
+    if it.line[i] > 0 {
+        let g = canvas.graphics;
+        var state = WinOut { value: 0 };
+        // SAFETY: g is valid; the save is restored below.
+        unsafe GdipSaveGraphics(g, &var state);
+        win_draw_rect(g, it, i, s, 1);
+        // SAFETY: pairs with the save above.
+        unsafe GdipRestoreGraphics(g, state.value);
+    }
+    return true;
+}
+
+fn win_layer_inside(canvas: &WinCanvas, it: &Overlay, i: i64, s: f64, part: i64, from: []u32, row: i64) -> WinRectInside {
+    if !canvas.rects.on or part != 0 or !win_rect_shape_plain(it, i) or it.alpha2[i] != it.alpha[i] {
+        return win_no_inside();
+    }
+    let screen = PaintBox { x0: 0, y0: 0, x1: canvas.width, y1: canvas.height };
+    let inside = win_rect_inside(canvas, it, i, s, &screen);
+    if inside.area < win_rect_least() {
+        return win_no_inside();
+    }
+    let first = inside.boxes[0];
+    let v = from[first.y0 * row + first.x0];
+    for 0..inside.count |k| {
+        let b = inside.boxes[k];
+        for b.y0..b.y1 |y| {
+            for b.x0..b.x1 |x| {
+                if from[y * row + x] != v {
+                    return win_no_inside();
+                }
+            }
+        }
+    }
+    return inside;
+}
+
+fn win_put_inside(pixels: usize, width: i64, height: i64, inside: &WinRectInside, v: u32, area: &PaintBox) -> void {
+    let screen = PaintBox { x0: 0, y0: 0, x1: width, y1: height };
+    let room = win_box_and(area, &screen);
+    for 0..inside.count |k| {
+        let part = inside.boxes[k];
+        let b = win_box_and(&part, &room);
+        for b.y0..b.y1 |y| {
+            win_over_row(pixels + cast<usize>((y * width + b.x0) * 4), b.x1 - b.x0, v);
+        }
+    }
+}

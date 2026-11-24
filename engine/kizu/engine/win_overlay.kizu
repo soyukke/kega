@@ -198,6 +198,8 @@ pub struct WinCanvas {
     // WHY: 変わらない矩形・線・画像などを、何も無い所に塗った絵として部品ごとに覚えて CPU で重ねる (win_layers.kizu)。毎コマ変わる部品が下にあっても、上の動かない部品を GDI+ で毎コマ塗り直さない。
     layers: WinLayers,
     only: i64,
+    // WHY: 回っていない矩形の内側を CPU で塗り、縁だけを GDI+ で塗る (win_rects.kizu)。全画面の幕や大きな札の濃さが毎コマ変わると、GDI+ の塗りが 1 枚 1.4 ms 掛かる。
+    pub rects: WinRects,
     pub clock: PaintClock,
 }
 
@@ -262,7 +264,7 @@ pub fn new_win_canvas() -> WinCanvas {
         share = cast<f64>(ascent.value % 65536) / cast<f64>(em.value % 65536);
     }
     let cap = win_cap(family.value, win_bold(), format.value, share);
-    return WinCanvas { pixels: 0, width: 0, height: 0, bitmap: 0, graphics: 0, family: family.value, format: format.value, ascent: share, cap: cap, style: win_bold(), embolden: 0.06, font_data: 0, font_bytes: 0, shade: WinShade { pixels: 0, bitmap: 0, graphics: 0, width: 0, height: 0, alpha: -1 }, images: [512]usize{}, streams: [512]usize{}, image_names: win_no_icon_name, image_total: 0, language: win_first_language(), base_family: family.value, base_ascent: share, base_cap: 0.0, base_style: win_bold(), base_embolden: 0.06, base_font_data: 0, base_font_bytes: 0, photos: [8]usize{}, photo_pixels: [8]usize{}, views: [4]usize{}, view_pixels: [4]usize{}, stand_in: 0, stand_in_pixels: 0, system_face: WinFace { family: family.value, ascent: share, cap: cap, style: win_bold(), embolden: 0.06, data: 0, bytes: 0 }, more: [4]WinFace{ no_win_face(), no_win_face(), no_win_face(), no_win_face() }, more_keys: [4]i64{}, light: WinSurface { pixels: 0, bitmap: 0, graphics: 0 }, painted: new_painted(), text_cache: new_win_text_cache(), text_epoch: 0, area: empty_box(), under: 0, under_count: 0, under_used: false, layers: new_win_layers(), only: -1, clock: new_paint_clock() };
+    return WinCanvas { pixels: 0, width: 0, height: 0, bitmap: 0, graphics: 0, family: family.value, format: format.value, ascent: share, cap: cap, style: win_bold(), embolden: 0.06, font_data: 0, font_bytes: 0, shade: WinShade { pixels: 0, bitmap: 0, graphics: 0, width: 0, height: 0, alpha: -1 }, images: [512]usize{}, streams: [512]usize{}, image_names: win_no_icon_name, image_total: 0, language: win_first_language(), base_family: family.value, base_ascent: share, base_cap: 0.0, base_style: win_bold(), base_embolden: 0.06, base_font_data: 0, base_font_bytes: 0, photos: [8]usize{}, photo_pixels: [8]usize{}, views: [4]usize{}, view_pixels: [4]usize{}, stand_in: 0, stand_in_pixels: 0, system_face: WinFace { family: family.value, ascent: share, cap: cap, style: win_bold(), embolden: 0.06, data: 0, bytes: 0 }, more: [4]WinFace{ no_win_face(), no_win_face(), no_win_face(), no_win_face() }, more_keys: [4]i64{}, light: WinSurface { pixels: 0, bitmap: 0, graphics: 0 }, painted: new_painted(), text_cache: new_win_text_cache(), text_epoch: 0, area: empty_box(), under: 0, under_count: 0, under_used: false, layers: new_win_layers(), only: -1, rects: new_win_rects(), clock: new_paint_clock() };
 }
 
 fn win_first_language() -> i64 {
@@ -864,7 +866,9 @@ fn win_draw_item(canvas: &var WinCanvas, overlay: &Overlay, i: i64, s: f64, text
     }
     let kind = overlay.kind[i];
     if kind == 1 {
-        win_draw_rect(g, overlay, i, s, canvas.only);
+        if !win_plain_rect(canvas, overlay, i, s) {
+            win_draw_rect(g, overlay, i, s, canvas.only);
+        }
     } else if kind == 2 {
         win_draw_line(g, overlay, i, s);
     } else if kind == 3 {

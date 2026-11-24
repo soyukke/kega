@@ -8,7 +8,9 @@ cover measures the other scene: about 100 still items under a full-screen rect w
 moving lines, so the overlay is repainted whole every frame (default motion: the moving texts). --scene layers: 60 lines
 that cross the screen every frame at the bottom of the overlay, about 100 still items above them, and every 400 frames
 a new screen of 30 texts in words not drawn before. --scene prepare: the same, and the next screen's texts are
-given to prepare_text 200 frames before they show. --times <file> also sets
+given to prepare_text 200 frames before they show. --scene changing: about 100 still items under 20 round tags
+whose place and alpha change every frame and 20 outlined texts whose value, place and size change every frame, over
+a full-screen rect whose alpha changes every frame and 4 edge rects that fade toward the middle. --times <file> also sets
 KEGA_FRAME_TIMES for the window, fetches the per-frame times to <file> and sums them up with tools/frame_times.py."""
 
 import os

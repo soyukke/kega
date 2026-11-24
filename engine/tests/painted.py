@@ -4,6 +4,8 @@ a run of frames that change a few items at a time is drawn by one long-lived sho
 frame again by a fresh shots (always whole). The bytes must match, and the run must use patches and kept frames.
 On Windows a whole frame may start from the kept picture of the unchanged leading items (report shape 98) and lay the
 kept pictures of unchanged items over the changed ones below them (96; 97 with both); the run must use both too.
+On Windows the always-whole side paints every rect with GDI+ alone (win_shots_gdiplus_rects), so rects whose inside
+is filled on the CPU (win_rects.kizu) are compared byte for byte with GDI+; the run must use them at least 20 times.
 --win <out.exe> builds the Windows probe instead (run it as `probe.exe <dir>\\` and pass the dir to --check)."""
 
 import os
@@ -32,6 +34,7 @@ def find_kizu():
 
 
 def check(dir_, report, windows):
+    rects = report.pop() if windows else 0
     kept = (dir_ / "kept.bgra").read_bytes()
     frames = len(kept) // FRAME
     if frames != len(report) or frames == 0:
@@ -57,6 +60,10 @@ def check(dir_, report, windows):
         raise SystemExit("painted: Windows で、変わらない下の層の上だけを描き直す全体の描き直しを通っていない")
     if windows and layers < 3:
         raise SystemExit("painted: Windows で、変わらない部品の覚えた絵を重ねる全体の描き直しを通っていない")
+    if windows:
+        print(f"painted: 内側を CPU で塗った矩形 {rects} 回")
+    if windows and rects < 20:
+        raise SystemExit("painted: Windows で、内側を CPU で塗る矩形を通っていない")
 
 
 def main():
