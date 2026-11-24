@@ -1,0 +1,186 @@
+import probe::engine;
+import std;
+import std::math;
+
+@link_library("kernel32")
+extern "c" fn GetCurrentProcess() -> usize
+@link_library("kernel32")
+extern "c" fn GetProcessTimes(process: usize, created: &var Ticks, ended: &var Ticks, kernel: &var Ticks, user: &var Ticks) -> i32
+@link_library("user32")
+extern "c" fn GetDpiForSystem() -> u32
+@link_library("user32")
+extern "c" fn AdjustWindowRectExForDpi(rect: &var Box, style: u32, menu: i32, extended: u32, dpi: u32) -> i32
+@link_library("user32")
+extern "c" fn SetWindowPos(hwnd: usize, after: usize, x: i32, y: i32, width: i32, height: i32, flags: u32) -> i32
+extern "c" struct Box {
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+}
+extern "c" struct Ticks {
+    value: i64,
+}
+
+fn texts(id: i64) -> []u8 {
+    if id == 0 {
+        return "{0}";
+    }
+    if id == 1 {
+        return "+{0}";
+    }
+    if id == 2 {
+        return "COMBO ×{0}";
+    }
+    if id == 3 {
+        return "スコア {0}";
+    }
+    return "";
+}
+
+fn scene(frame: &var engine::Frame, k: i64) -> void {
+    engine::clear_frame(frame);
+    let o = &var frame.overlay;
+    for 0..4 |p| {
+        let panel = engine::rect(o, 1 + p, 230.0 + cast<f64>(p) * 440.0, 200.0, 400.0, 300.0, 0x203050, 0.85);
+        engine::set_round(o, panel, 20.0);
+        engine::set_stroke(o, panel, 3.0, 0xFFFFFF);
+    }
+    for 0..40 |c| {
+        let col = c % 8;
+        let row = c / 8;
+        let value = (k * (c + 3) * 7) % 100000;
+        let counter = engine::text(o, 100 + c, 120.0 + cast<f64>(col) * 210.0, 100.0 + cast<f64>(row) * 60.0, 36.0, 0, 0xFFFFFF, 1.0);
+        engine::arg_number(o, counter, value);
+        engine::set_stroke(o, counter, 4.0, 0x101820);
+    }
+    for 0..30 |p| {
+        let life = (k + p * 11) % 90;
+        let born = (k + p * 11) / 90;
+        let x = 150.0 + cast<f64>((p * 397 + born * 151) % 1500);
+        let y = 900.0 - cast<f64>(life) * 4.5;
+        let alpha = math::min<f64>(1.0, cast<f64>(90 - life) / 30.0);
+        let pop = engine::text(o, 200 + p, x, y, 44.0, 1, 0xFFD040, alpha);
+        engine::arg_number(o, pop, 10 + (p * 37 + born * 13) % 990);
+        engine::set_stroke(o, pop, 6.0, 0x402000);
+        engine::set_shadow(o, pop, 3.0, 4.0, 0x000000);
+        let grow = 1.0 + 0.4 * math::max<f64>(0.0, 1.0 - cast<f64>(life) / 12.0);
+        engine::set_text_scale(o, pop, grow, grow);
+    }
+    for 0..10 |h| {
+        let head = engine::text(o, 300 + h, 200.0 + cast<f64>((k * (h + 2) * 3 + h * 170) % 1400), 560.0 + cast<f64>(h) * 40.0, 34.0, 2, 0x80FFC0, 0.9);
+        engine::arg_number(o, head, 2 + h);
+        engine::set_stroke(o, head, 5.0, 0x103020);
+        engine::set_turn(o, head, cast<f64>(h % 3 - 1) * 0.1);
+    }
+    for 0..8 |s| {
+        let label = engine::text(o, 400 + s, 120.0 + cast<f64>(s) * 210.0, 960.0, 30.0, 3, 0xE0E0E0, 1.0);
+        engine::arg_number(o, label, s * 1000);
+        engine::set_align(o, label, 0);
+    }
+}
+
+fn cpu_seconds() -> f64 {
+    var created = Ticks { value: 0 };
+    var ended = Ticks { value: 0 };
+    var kernel = Ticks { value: 0 };
+    var user = Ticks { value: 0 };
+    // SAFETY: plain call; the four outputs are live locals the size of a FILETIME.
+    unsafe GetProcessTimes(unsafe GetCurrentProcess(), &var created, &var ended, &var kernel, &var user);
+    return cast<f64>(kernel.value + user.value) / 10000000.0;
+}
+
+fn window(seconds: i64) -> void {
+    comptime if std::target::is_windows() {
+        var win = engine::open_win("overlay motion", texts);
+        var area = Box { left: 0, top: 0, right: 1280, bottom: 720 };
+        // SAFETY: area is a RECT; the style is the framed one open_win uses.
+        unsafe AdjustWindowRectExForDpi(&var area, 13565952, 0, 0, unsafe GetDpiForSystem());
+        // SAFETY: plain call on the window open_win made; SWP_NOMOVE | SWP_NOZORDER.
+        unsafe SetWindowPos(win.window.hwnd, 0, 0, 0, area.right - area.left, area.bottom - area.top, 6);
+        var frame = engine::new_frame();
+        var k = 0;
+        let start = engine::win_now();
+        var second_at = start;
+        var cpu_at = cpu_seconds();
+        var count = 0;
+        var n = 0;
+        while engine::win_running(&win) and n < seconds {
+            let _ = engine::win_begin(&var win, &frame);
+            scene(&var frame, k);
+            engine::close_frame(&var frame);
+            engine::win_draw(&var win, &var frame);
+            k = k + 1;
+            count = count + 1;
+            let now = engine::win_now();
+            if now - second_at >= 1.0 {
+                let cpu = cpu_seconds();
+                print("second");
+                print(n);
+                print(cast<i64>(math::round<f64>(cast<f64>(count) / (now - second_at) * 10.0)));
+                print(cast<i64>(math::round<f64>((cpu - cpu_at) / (now - second_at) * 1000.0)));
+                second_at = now;
+                cpu_at = cpu;
+                count = 0;
+                n = n + 1;
+            }
+        }
+        print("size");
+        print(cast<i64>(win.window.width + 0.5));
+        print(cast<i64>(win.window.height + 0.5));
+    }
+}
+
+fn shot_path(dir: []u8, k: i64) -> std::mem::Error!std::string::String {
+    let allocator = std::mem::page_allocator();
+    var out = try std::string::from_bytes(allocator, dir);
+    errdefer out.deinit(allocator);
+    try out.append_bytes(allocator, "motion");
+    try std::fmt::append_i64(allocator, &var out, 100 + k);
+    try out.append_bytes(allocator, ".raw");
+    return move out;
+}
+
+fn shots(dir: []u8) -> bool {
+    var done = true;
+    comptime if std::target::is_windows() {
+        let assets = engine::no_assets();
+        let look = engine::default_look();
+        var kept = engine::win_shots_open(&assets, &look, 1280, 720);
+        if !kept.ready {
+            print("overlay motion: no GPU");
+            return true;
+        }
+        for 0..12 |n| {
+            var frame = engine::new_frame();
+            scene(&var frame, n * 7);
+            var name = shot_path(dir, n) catch return false;
+            let path = name.as_bytes();
+            done = done and engine::win_shots_frame(&var kept, &frame, texts, path);
+            name.deinit(std::mem::page_allocator());
+        }
+        done = engine::win_shots_close(&var kept) and done;
+    }
+    return done;
+}
+
+pub fn main() -> !std::process::ExitStatus {
+    comptime if std::target::is_native() {
+        let first = std::process::arg(0) catch "";
+        if std::mem::equal_bytes(first, "window") {
+            let seconds = std::process::arg(1) catch "60";
+            var n = 0;
+            for 0..std::mem::len(seconds) |c| {
+                n = n * 10 + cast<i64>(seconds[c]) - 48;
+            }
+            window(n);
+            return std::process::ExitStatus::Success;
+        }
+        if std::mem::equal_bytes(first, "shots") {
+            if !shots(try std::process::arg(1)) {
+                return std::process::ExitStatus::Failure;
+            }
+        }
+    }
+    return std::process::ExitStatus::Success;
+}
