@@ -1,0 +1,77 @@
+import probe::engine;
+import std;
+
+struct Clock {
+    t: f64,
+}
+
+fn spend(times: &var engine::FrameTimes, clock: &var Clock, span: i64, micros: i64) -> void {
+    clock.t = clock.t + cast<f64>(micros) / 1000000.0;
+    engine::frame_times_mark(times, span, clock.t);
+}
+
+fn heavy(k: i64) -> bool {
+    return k == 3;
+}
+
+fn frame(times: &var engine::FrameTimes, paint: &var engine::PaintClock, clock: &var Clock, k: i64) -> void {
+    engine::frame_times_next(times, paint, clock.t);
+    spend(times, clock, engine::span_log(), 5);
+    spend(times, clock, engine::span_pace(), 100);
+    spend(times, clock, engine::span_events(), 50);
+    spend(times, clock, engine::span_game(), 300);
+    spend(times, clock, engine::span_host(), 20);
+    spend(times, clock, engine::span_views(), 0);
+    paint.items = 40 + k;
+    paint.mode = k % 5 - 1;
+    paint.patches = k;
+    paint.area = 1000 * k;
+    paint.boxes = 0.0001;
+    engine::paint_clock_add(paint, engine::overlay_rect(), 0.0002);
+    engine::paint_clock_add(paint, engine::overlay_rect(), 0.0001);
+    var text = 0.0006;
+    var present = 4000;
+    if heavy(k) {
+        text = 0.0080;
+        present = 0;
+    }
+    engine::paint_clock_add(paint, engine::overlay_text(), text);
+    engine::paint_clock_add(paint, engine::overlay_polygon(), 0.00005);
+    engine::paint_clock_add(paint, 10, 1.0);
+    spend(times, clock, engine::span_paint(), 1100 + cast<i64>((text - 0.0006) * 1000000.0 + 0.5));
+    spend(times, clock, engine::span_scene(), 300);
+    spend(times, clock, engine::span_upload(), 150);
+    spend(times, clock, engine::span_scene(), 100);
+    spend(times, clock, engine::span_photos(), 0);
+    spend(times, clock, engine::span_present(), present);
+    clock.t = clock.t + 0.00001;
+}
+
+pub fn main() -> !std::process::ExitStatus {
+    comptime if std::target::is_native() {
+        let path = try std::process::arg(0);
+        let off = engine::no_frame_times();
+        var unused = engine::new_paint_clock();
+        var quiet = off;
+        engine::frame_times_next(&var quiet, &var unused, 1.0);
+        engine::frame_times_mark(&var quiet, engine::span_paint(), 2.0);
+        if quiet.on or unused.mode != engine::paint_mode_none() {
+            print("frame times: 使わない時に動いた");
+            return std::process::ExitStatus::Failure;
+        }
+        var times = engine::frame_times_open(path);
+        if !times.on {
+            print("frame times: ファイルを開けない");
+            return std::process::ExitStatus::Failure;
+        }
+        var paint = engine::new_paint_clock();
+        paint.on = true;
+        var clock = Clock { t: 1000.0 };
+        engine::frame_times_mark(&var times, engine::span_game(), clock.t);
+        for 0..6 |k| {
+            frame(&var times, &var paint, &var clock, k);
+        }
+        engine::frame_times_next(&var times, &var paint, clock.t);
+    }
+    return std::process::ExitStatus::Success;
+}

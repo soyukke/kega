@@ -195,6 +195,7 @@ pub struct WinCanvas {
     under: usize,
     under_count: i64,
     under_used: bool,
+    pub clock: PaintClock,
 }
 
 struct WinFace {
@@ -258,7 +259,7 @@ pub fn new_win_canvas() -> WinCanvas {
         share = cast<f64>(ascent.value % 65536) / cast<f64>(em.value % 65536);
     }
     let cap = win_cap(family.value, win_bold(), format.value, share);
-    return WinCanvas { pixels: 0, width: 0, height: 0, bitmap: 0, graphics: 0, family: family.value, format: format.value, ascent: share, cap: cap, style: win_bold(), embolden: 0.06, font_data: 0, font_bytes: 0, shade: WinShade { pixels: 0, bitmap: 0, graphics: 0, width: 0, height: 0, alpha: -1 }, images: [512]usize{}, streams: [512]usize{}, image_names: win_no_icon_name, image_total: 0, language: win_first_language(), base_family: family.value, base_ascent: share, base_cap: 0.0, base_style: win_bold(), base_embolden: 0.06, base_font_data: 0, base_font_bytes: 0, photos: [8]usize{}, photo_pixels: [8]usize{}, views: [4]usize{}, view_pixels: [4]usize{}, stand_in: 0, stand_in_pixels: 0, system_face: WinFace { family: family.value, ascent: share, cap: cap, style: win_bold(), embolden: 0.06, data: 0, bytes: 0 }, more: [4]WinFace{ no_win_face(), no_win_face(), no_win_face(), no_win_face() }, more_keys: [4]i64{}, light: WinSurface { pixels: 0, bitmap: 0, graphics: 0 }, painted: new_painted(), text_cache: new_win_text_cache(), text_epoch: 0, area: empty_box(), under: 0, under_count: 0, under_used: false };
+    return WinCanvas { pixels: 0, width: 0, height: 0, bitmap: 0, graphics: 0, family: family.value, format: format.value, ascent: share, cap: cap, style: win_bold(), embolden: 0.06, font_data: 0, font_bytes: 0, shade: WinShade { pixels: 0, bitmap: 0, graphics: 0, width: 0, height: 0, alpha: -1 }, images: [512]usize{}, streams: [512]usize{}, image_names: win_no_icon_name, image_total: 0, language: win_first_language(), base_family: family.value, base_ascent: share, base_cap: 0.0, base_style: win_bold(), base_embolden: 0.06, base_font_data: 0, base_font_bytes: 0, photos: [8]usize{}, photo_pixels: [8]usize{}, views: [4]usize{}, view_pixels: [4]usize{}, stand_in: 0, stand_in_pixels: 0, system_face: WinFace { family: family.value, ascent: share, cap: cap, style: win_bold(), embolden: 0.06, data: 0, bytes: 0 }, more: [4]WinFace{ no_win_face(), no_win_face(), no_win_face(), no_win_face() }, more_keys: [4]i64{}, light: WinSurface { pixels: 0, bitmap: 0, graphics: 0 }, painted: new_painted(), text_cache: new_win_text_cache(), text_epoch: 0, area: empty_box(), under: 0, under_count: 0, under_used: false, clock: new_paint_clock() };
 }
 
 fn win_first_language() -> i64 {
@@ -470,7 +471,9 @@ fn win_family(name: []u8) -> WinOut {
 }
 
 pub fn win_paint_canvas(canvas: &var WinCanvas, width: i64, height: i64, overlay: &Overlay, texts: &Words) -> void {
+    canvas.clock.items = overlay.count;
     if canvas.graphics != 0 and painted_same(&canvas.painted, overlay, texts, width, height) {
+        canvas.clock.mode = paint_mode_kept();
         return;
     }
     painted_start(&var canvas.painted);
@@ -486,10 +489,43 @@ pub fn win_paint_canvas(canvas: &var WinCanvas, width: i64, height: i64, overlay
     if patchable and win_find_patch(canvas, overlay, texts) {
         canvas.painted.whole = false;
         win_paint_patch(canvas, overlay, texts);
+        canvas.clock.mode = paint_mode_patch();
+        canvas.clock.patches = canvas.painted.patches;
+        if canvas.clock.on {
+            canvas.clock.area = win_patch_area(&canvas.painted);
+        }
     } else {
         win_paint_overlay(canvas, width, height, overlay, texts, still);
+        canvas.clock.mode = paint_mode_whole();
+        if canvas.under_used {
+            canvas.clock.mode = paint_mode_under();
+        }
+        canvas.clock.patches = 1;
+        canvas.clock.area = canvas.width * canvas.height;
     }
     painted_keep(&var canvas.painted, overlay, texts, width, height);
+}
+
+fn win_patch_area(painted: &Painted) -> i64 {
+    var area = 0;
+    for 0..painted.patches |k| {
+        let b = painted_patch(painted, k);
+        area = area + (b.x1 - b.x0) * (b.y1 - b.y0);
+    }
+    return area;
+}
+
+fn win_clock_start(clock: &PaintClock) -> f64 {
+    if clock.on {
+        return win_now();
+    }
+    return 0.0;
+}
+
+fn win_clock_boxes(clock: &var PaintClock, started: f64) -> void {
+    if clock.on {
+        clock.boxes = clock.boxes + (win_now() - started);
+    }
 }
 
 fn win_still_count(painted: &Painted, overlay: &Overlay) -> i64 {
@@ -520,7 +556,9 @@ fn win_find_patch(canvas: &var WinCanvas, overlay: &Overlay, texts: &Words) -> b
                 }
             }
             if i < overlay.count {
+                let started = win_clock_start(&canvas.clock);
                 let fresh = win_item_box_font(canvas, overlay, i, texts);
+                win_clock_boxes(&var canvas.clock, started);
                 painted_set_box(&var canvas.painted, i, &fresh);
                 if !painted_add(&var canvas.painted, &fresh) {
                     return false;
@@ -710,7 +748,9 @@ fn win_paint_overlay(canvas: &var WinCanvas, width: i64, height: i64, overlay: &
         if i == still and still > from {
             win_keep_under(canvas, still);
         }
+        let started = win_clock_start(&canvas.clock);
         let b = win_item_box_font(canvas, overlay, i, texts);
+        win_clock_boxes(&var canvas.clock, started);
         painted_set_box(&var canvas.painted, i, &b);
         win_paint_item(canvas, overlay, i, s, texts, &whole);
     }
@@ -738,6 +778,19 @@ fn win_keep_under(canvas: &var WinCanvas, count: i64) -> void {
 }
 
 fn win_paint_item(canvas: &var WinCanvas, overlay: &Overlay, i: i64, s: f64, texts: &Words, area: &PaintBox) -> void {
+    if !canvas.clock.on {
+        win_paint_one(canvas, overlay, i, s, texts, area);
+        return;
+    }
+    if overlay.alpha[i] <= 0 and overlay.alpha2[i] <= 0 {
+        return;
+    }
+    let started = win_now();
+    win_paint_one(canvas, overlay, i, s, texts, area);
+    paint_clock_add(&var canvas.clock, cast<i64>(overlay.kind[i]), win_now() - started);
+}
+
+fn win_paint_one(canvas: &var WinCanvas, overlay: &Overlay, i: i64, s: f64, texts: &Words, area: &PaintBox) -> void {
     if overlay.alpha[i] <= 0 and overlay.alpha2[i] <= 0 {
         return;
     }
