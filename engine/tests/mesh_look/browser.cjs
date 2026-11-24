@@ -3,7 +3,7 @@ const http = require("node:http");
 const fs = require("node:fs");
 const path = require("node:path");
 const TYPES = {".html": "text/html", ".mjs": "text/javascript", ".js": "text/javascript", ".wasm": "application/wasm"};
-const NAMES = ["shapes.raw", "factors.raw"];
+const NAMES = ["shapes.raw", "factors.raw", "detail.raw"];
 (async () => {
   const [root, outRoot] = process.argv.slice(2);
   const server = http.createServer((request, response) => {

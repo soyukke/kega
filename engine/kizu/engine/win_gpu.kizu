@@ -577,11 +577,95 @@ fn win_shader_source() -> []u8 {
         \\  return lit;
         \\}
         \\
+        \\float detail_hash(int3 i) {
+        \\  uint h = (uint)i.x * 0x8da6b343u + (uint)i.y * 0xd8163841u + (uint)i.z * 0xcb1ab31fu;
+        \\  h ^= h >> 15; h *= 0x2c1b3c6du; h ^= h >> 12; h *= 0x297a2d39u; h ^= h >> 15;
+        \\  return (float)(h >> 8) * (1.0 / 16777216.0);
+        \\}
+        \\
+        \\float4 detail_noise(float3 x) {
+        \\  float3 cell = floor(x);
+        \\  int3 i = (int3)cell;
+        \\  float3 w = x - cell;
+        \\  float3 s = w * w * w * (w * (w * 6.0 - 15.0) + 10.0);
+        \\  float3 ds = 30.0 * w * w * (w * (w - 2.0) + 1.0);
+        \\  float a = detail_hash(i);
+        \\  float b = detail_hash(i + int3(1, 0, 0));
+        \\  float c = detail_hash(i + int3(0, 1, 0));
+        \\  float d = detail_hash(i + int3(1, 1, 0));
+        \\  float e = detail_hash(i + int3(0, 0, 1));
+        \\  float f = detail_hash(i + int3(1, 0, 1));
+        \\  float g = detail_hash(i + int3(0, 1, 1));
+        \\  float h = detail_hash(i + int3(1, 1, 1));
+        \\  float k1 = b - a, k2 = c - a, k3 = e - a, k4 = a - b - c + d, k5 = a - c - e + g, k6 = a - b - e + f, k7 = b - a + c - d + e - f - g + h;
+        \\  float3 slope = ds * float3(k1 + k4 * s.y + k6 * s.z + k7 * s.y * s.z, k2 + k5 * s.z + k4 * s.x + k7 * s.z * s.x, k3 + k6 * s.x + k5 * s.y + k7 * s.x * s.y);
+        \\  return float4(slope, a + k1 * s.x + k2 * s.y + k3 * s.z + k4 * s.x * s.y + k5 * s.y * s.z + k6 * s.z * s.x + k7 * s.x * s.y * s.z);
+        \\}
+        \\
+        \\float4 detail_scratch(float3 q, float3 n, float cells, float3 along, float3 side, float3 up, float shift) {
+        \\  float la = dot(n, along);
+        \\  float ls = dot(n, side);
+        \\  float level = smoothstep(0.35, 0.75, 1.0 - la * la) * smoothstep(0.35, 0.75, 1.0 - ls * ls);
+        \\  float3 c = float3(dot(q, along) / 12.0, dot(q, side), dot(q, up) * 0.25) + shift;
+        \\  float row = floor(c.y);
+        \\  float depth = floor(c.z);
+        \\  float reach = c.x + detail_hash(int3((int)row, (int)depth, 7));
+        \\  float part = floor(reach);
+        \\  int3 id = int3((int)part, (int)row, (int)depth);
+        \\  float ha = detail_hash(id);
+        \\  float hb = detail_hash(id + int3(101, 57, 23));
+        \\  float hc = detail_hash(id + int3(211, 131, 71));
+        \\  float fu = reach - part;
+        \\  float fw = c.z - depth;
+        \\  float ends = smoothstep(0.0, 0.08, fu - 0.45 * hc) * smoothstep(0.0, 0.08, 1.0 - 0.45 * frac(ha * 7.0) - fu) * smoothstep(0.0, 0.1, fw) * smoothstep(0.0, 0.1, 1.0 - fw);
+        \\  float width = max(0.05, cells * 0.75);
+        \\  float d = c.y - row - (0.15 + 0.7 * hb);
+        \\  float t = min(abs(d) / width, 1.0);
+        \\  float amount = ha < 0.4 ? level * ends * (1.0 - smoothstep(0.2, 0.5, cells)) * 0.05 / width : 0.0;
+        \\  return float4(side * (6.0 * t * (1.0 - t) * sign(d) * amount), (1.0 - t * t * (3.0 - 2.0 * t)) * amount);
+        \\}
+        \\
+        \\float4 detail(float3 p, float3 n, float4 d, float cells) {
+        \\  float axis = floor(d.w * 0.25 + 0.125);
+        \\  float kind = d.w - axis * 4.0;
+        \\  float3 q = p * d.x;
+        \\  float4 o = (0.0).xxxx;
+        \\  float3 m0 = float3(2.0, 1.0, 2.0) / 3.0;
+        \\  float3 m1 = float3(-2.0, 2.0, 1.0) / 3.0;
+        \\  float3 m2 = float3(1.0, 2.0, -2.0) / 3.0;
+        \\  if (kind < 1.5) {
+        \\    float3 stretch = (1.0).xxx;
+        \\    if (kind > 0.5) { stretch = float3(axis < 0.5 ? 1.0 / 48.0 : 1.0, abs(axis - 1.0) < 0.5 ? 1.0 / 48.0 : 1.0, axis > 1.5 ? 1.0 / 48.0 : 1.0); }
+        \\    float4 a = detail_noise(q * stretch);
+        \\    float3 turned = q * stretch;
+        \\    float4 b = detail_noise(float3(dot(turned, m0), dot(turned, m1), dot(turned, m2)) * 2.02 + 17.3);
+        \\    float3 back = m0 * b.x + m1 * b.y + m2 * b.z;
+        \\    float fa = 1.0 - smoothstep(0.2, 0.5, cells);
+        \\    float fb = 0.5 * (1.0 - smoothstep(0.2, 0.5, cells * 2.02));
+        \\    o = float4((a.xyz * fa + back * (fb * 2.02)) * stretch, ((a.w - 0.5) * fa + (b.w - 0.5) * fb) * (4.0 / 3.0));
+        \\  } else {
+        \\    o = detail_scratch(q, n, cells, m0, m1, m2, 0.0) + detail_scratch(q, n, cells, m1, m2, m0, 5.3) + detail_scratch(q, n, cells, m2, m0, m1, 11.9);
+        \\  }
+        \\  return float4(o.xyz * d.y, o.w * d.z);
+        \\}
+        \\
         \\Lit mesh_fragment(MeshOut i) {
         \\  float4 base = pcolor * skin.Sample(smooth, i.uv);
         \\  float2 factor = pq.z > 0.5 ? max(1.0 + i.uv, 0.0) : (1.0).xx;
         \\  base.rgb *= factor.x;
         \\  float rough = clamp(pp.y * factor.y, 0.0, 1.0);
+        \\  float3 normal = i.normal;
+        \\  float pixel = max(length(ddx(i.world)), length(ddy(i.world)));
+        \\  if (pc0.w > 0.0) {
+        \\    float size = dot(pc0.xyz, pc0.xyz);
+        \\    float3 away = i.world - pt.xyz;
+        \\    float3 p = float3(dot(pc0.xyz, away), dot(pc1.xyz, away), dot(pc2.xyz, away)) / size;
+        \\    float3 n = normalize(float3(dot(pc0.xyz, normal), dot(pc1.xyz, normal), dot(pc2.xyz, normal)));
+        \\    float4 d = detail(p, n, float4(pc0.w, pc1.w, pc2.w, pt.w), pixel / sqrt(size) * pc0.w);
+        \\    n = normalize(n - (d.xyz - n * dot(d.xyz, n)));
+        \\    normal = normalize(pc0.xyz * n.x + pc1.xyz * n.y + pc2.xyz * n.z);
+        \\    rough = clamp(rough + d.w, 0.0, 1.0);
+        \\  }
         \\#ifdef POST
         \\  if (pp.w > 0.5) { return both(float4(to_srgb(base.rgb) * base.a, base.a), float4(strong(base.rgb) * base.a, base.a)); }
         \\#else
@@ -589,10 +673,10 @@ fn win_shader_source() -> []u8 {
         \\#endif
         \\#ifdef POST
         \\  float3 apart = (0.0).xxx;
-        \\  float3 color = (shading.x > 0.5 ? shade_godot(base.rgb, pp.x, rough, pp.z, pq.x, i.normal, i.world, 1.0, apart) : shade(base.rgb, pp.x, rough, pp.z, pq.x, pq.y, i.normal, i.world, 1.0)) + pglow.rgb * factor.x;
+        \\  float3 color = (shading.x > 0.5 ? shade_godot(base.rgb, pp.x, rough, pp.z, pq.x, normal, i.world, 1.0, apart) : shade(base.rgb, pp.x, rough, pp.z, pq.x, pq.y, normal, i.world, 1.0)) + pglow.rgb * factor.x;
         \\  if (shading.z > 0.5) { return finish_apart(color, apart, i.world, base.a, i.pos.xy); }
         \\#else
-        \\  float3 color = shade(base.rgb, pp.x, rough, pp.z, pq.x, pq.y, i.normal, i.world, 1.0) + pglow.rgb * factor.x;
+        \\  float3 color = shade(base.rgb, pp.x, rough, pp.z, pq.x, pq.y, normal, i.world, 1.0) + pglow.rgb * factor.x;
         \\#endif
         \\  return finish(color, i.world, base.a, i.pos.xy);
         \\}
