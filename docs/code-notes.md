@@ -501,6 +501,19 @@ arm64 (AAPCS64) では、double 2〜4 個の構造体 (NSPoint・NSSize・NSRect
 - `FramePace` (`new_frame_pace`・`pace_hear`・`pace_wait`・`pace_frame`): 1 コマの最短の間隔を 1/上限 秒にする決まり。`pace_wait(now)` は次のコマまで待つ秒、`pace_frame(now)` はコマを始めた時に呼んで次の時刻を 1/上限 秒進める (前の時刻から足すので、平均がちょうど上限になる。1 間隔より遅れたら今から数え直す)。上限が替わると数え直す。Mac は `mac_pace` (`usleep`)、Windows は `win_pace` (高い分解能の waitable timer。取れなければ `Sleep`) で、`mac_begin`・`win_begin` の始め (入力を読む前) に待つ。待つのは 1 度に 0.1 秒まで。Web (`engine/web/frame-pace.js`) は眠れないので requestAnimationFrame を間引く: 待つ秒が 2 ms (`PACE_SLACK`) より長いコマは描かずに飛ばす (Roblox はしない)。kizu と JS の決まりは `engine/tests/frame_pace` が同じ台本で比べる。
 - `engine/tests/frame_pace.py` の眠る検査 (Mac・Windows の `clock`): 上限 30 と 60 で、まず OS に 1 コマの間隔を直に眠らせて (Mac は `usleep`、Windows は高い分解能の waitable timer。engine の `mac_pace`・`win_wait` を通さない) OS の遅れを測り、次に host の `mac_pace`・`win_pace` で 1 秒分のコマを回して、コマごとに「狙った時刻 (`pace.next`)」と「戻った時刻」を出す。判定は 2 つ: どのコマも狙いより 0.5 ms 以上早く戻らず、上限の数のコマに 1 秒以上かかる (上限より速く回らない)。遅れの中央値が「OS の遅れの中央値 + 1 コマの間隔の 1/4」以下 (狙いより長く眠らない)。機械が忙しくても OS は起こすのを遅らせるだけで早めないので、前の判定は負荷で揺れない。後の判定は同じ時の OS の遅れと比べるので、負荷と OS の眠りの粗さ (手元の Mac でも素の `usleep` は 3〜4 ms、CI の macOS の仮想機では 1 コマより長く遅れる) は両方に同じく乗り、host の寝すぎ (単位の間違い・粗い timer・余計に眠る) だけが差に残る。以前は「1 秒に回った数が 27..31・55..61」で、負荷と仮想機で落ちた。今の判定は、眠らない・単位を 1000 倍違える・3 倍眠るを前と同じく落とし、前は通った 1.6 倍眠る (1 秒に 30・59 回) も落とす。
 
+## engine/kizu/engine/frame_times.kizu (コマごとの時間)
+
+- 環境変数 `KEGA_FRAME_TIMES=<ファイル>` を付けて起動した時だけ、Windows の host (`open_win`) がコマごとの時間を所ごとにそのファイルへ書く (#22)。付けなければ `FrameTimes.on` と `WinCanvas.clock.on` が false のままで、測る所は分岐 1 つだけになり、動き・絵・速さは今までと同じ (`engine/tests/painted` と Windows の撮り比べ、`overlay_motion` の fps)。
+- 形: 1 行目は `# kega-frame-times 1 us`、2 行目は列の名前、3 行目から 1 コマ 1 行で、空白で区切った整数 (時間はマイクロ秒)。コマは `win_begin` に入った時から次の `win_begin` に入るまで。行は次のコマの始めに 1 回の `_write` で書き足す (buffer に溜めないので、落ちても書いた所までは残る。書く時間は次のコマの `log`)。
+  - `frame` (1 から)・`at` (最初のコマの始めからの時間)・`interval` (コマの長さ)。
+  - 所ごとの時間 (和がちょうど `interval`): `pace` 上限の fps まで待つ (`win_pace`)・`events` 入力を読む (`win_begin` の残り)・`game` `win_begin` を返してから `win_draw` に入るまで (ゲームの `app_event`・`app_frame`)・`host` 音・知らせ・カーソル・窓の大きさ・swap chain を合わせる (窓が隠れたコマは眠る 16 ms もここ)・`views` 2 つ目のカメラ (`win_take_views`)・`paint` 2D の塗り (`win_paint_canvas`)・`upload` 塗った絵を GPU へ写す (`win_upload_layer` の UpdateSubresource)・`scene` 3D の命令を作る (`win_draw_3d` と、重ねる絵を描く命令 `win_put_layer`)・`photos` 3D の絵を撮る (`win_take_photos`)・`present` 表示を待つ (Present。垂直同期と、GPU が追いつかず待たされる分)・`other` `win_draw` を出てから次のコマまで・`log` 前のコマの行を書く。
+  - 2D の塗りの内訳: `items` 部品の数・`mode` 塗り方 (-1 塗らない (窓が隠れた)・0 前のまま・1 範囲だけ・2 全体・3 全体 (覚えた下の層 `WinCanvas.under` から))・`patches` 描き直した範囲の数 (全体なら 1)・`area` 描き直した画素の数・`boxes` 部品の範囲を測る時間 (字の形を作る・引くのもここ)・部品の種類ごとの時間と数 `rect`・`rect_n`・`line`・`arrow`・`text`・`shade`・`image`・`ring`・`image_polygon`・`polygon` (それぞれ `_n` が数)。数は塗った回数で、範囲だけのコマでは 1 つの部品が範囲ごとに数えられる。`paint` から `boxes` と種類ごとの時間を引いた残りが、消す・覚えた絵を写す・GDI+ の flush・前と比べる時間。
+- 時間は CPU の時計 (QueryPerformanceCounter) で測る。Direct3D 11 は命令を溜めて後で GPU に渡すので、`scene` と `upload` は命令を作る CPU の時間で、GPU が描く時間は Present で待たされた分として `present` に出る。測る時は 1 つの所に QueryPerformanceCounter を 1 回、部品 1 つに 2 回 (範囲を測るのに 2 回) 呼ぶ。
+- 読む道具: `python3 tools/frame_times.py <ファイル> [--over <ms>] [--top <n>] [--from <秒>] [--to <秒>]`。コマ数と fps、間隔と「待ち (`pace`・`present`) を除いた時間」の中央・99%・最大、fps が落ちた秒、重いコマ (間隔が `--over` より長い。既定は間隔の中央値の 1.2 倍) とふつうのコマの所ごと・部品の種類ごとの 1 コマあたりの時間と差、塗り方の数、いちばん重いコマ (大きい所と、塗りならいちばん重い種類) を出す。
+- Windows 機で測るのは `python3 engine/tests/overlay_motion/run.py --scene cover --seconds 30 --times <手元のファイル>` (窓の process に `KEGA_FRAME_TIMES` を付け、終わったらファイルを持ってきて読む道具に掛ける)。ゲームの exe なら `set KEGA_FRAME_TIMES=times.txt` してから起動する。
+- 書く物の形と読む道具は `engine/tests/frame_times.py` が確かめる (決まった時間を 6 コマ分書き、全部の列を読み戻し、所の和が間隔になり、重いコマで増えた所に字の塗りが出る。付けない時は何もしない)。
+- Mac と Web には足していない。困っているのは Windows で (2D を GDI+ が CPU で塗り、どの部品の種類が重いかは OS の道具では見えない)、Mac は Instruments (Time Profiler・Metal System Trace)、Web は Chrome の Performance パネルで、コマごとの CPU と GPU の内訳が見えるため。要る時は、時刻を host が渡す形なので、同じ `FrameTimes`・`PaintClock` と列のまま足せる。
+
 ## engine/kizu/engine/rumble.kizu
 
 - `Rumbles`: `note_rumble` をいつ送り、いつ止めるかを決める (Mac・Windows の host が使う。Web の `rumble.js` の `createRumblePlan` と Roblox の `Rumble.plan` は同じ規則を JS・Luau で書き、`engine/tests/rumble` が kizu と JS を同じ台本で比べる)。
@@ -898,7 +911,7 @@ shader は起動の時に D3DCompile (Windows に入っている d3dcompiler_47.
 - UpdateSubresource 48。
 - RSSetViewports 44。
 - ClearDepthStencilView 53 (D3D11_CLEAR_DEPTH 1、深さ 1)。
-- `win_draw_scene`: 描く先 (target: 描く先の view、width x height ピクセル) の、舞台の場所に scene を描き、canvas (舞台の大きさの重ねる 2D) を 重ねる。外は黒。
+- `win_draw_scene`: 描く先 (target: 描く先の view、width x height ピクセル) の、舞台の場所に scene を描き、canvas (舞台の大きさの重ねる 2D) を 重ねる。外は黒。 3D (`win_draw_3d`)・GPU へ写す (`win_upload_layer`)・重ねる (`win_put_layer`) の順で、窓の host はコマごとの時間を測るために 3 つを別々に呼ぶ。
 - 形を種類ごとにまとめてインスタンスにする。
 - 影: 太陽から見た深さだけを描く。前のフレームで読んだ影の画像を外してから描く先にする。 PSSetShaderResources 8、OMSetRenderTargets 33。
 - RSSetState 43、IASetPrimitiveTopology 24 (TRIANGLELIST 4)、IASetInputLayout 17。

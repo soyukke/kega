@@ -42,6 +42,7 @@ pub struct Win {
     pace: FramePace,
     timer: usize,
     now_told: i64,
+    times: FrameTimes,
 }
 fn win_hardware() -> u32 {
     return 1;
@@ -81,7 +82,10 @@ pub fn open_win(title: []u8, texts: fn(i64) -> []u8) -> Win {
         }
     }
     let gpu = win_open_gpu(device.value, context.value);
-    return Win { window: window, gpu: gpu, events: new_events(), diag: new_diag(), raw: new_events(), canvas: new_win_canvas(), words: fixed_words(texts), audio: new_win_audio(), swap: swap.value, target: 0, swap_width: 0, swap_height: 0, last: win_now(), pads: new_win_pads(), saves: new_saves(), assets: no_assets(), languages: false, language_told: true, widths_told: false, form: 0, mode_told: -1, fullscreen_told: -1, features_told: false, meshes_lost_told: false, bursts_lost_told: false, quitting: false, size_told: -1, cursor_key: 0, cursor_made: 0, urls: no_urls, url_count: 0, photo_results: new_photo_results(), pace: new_frame_pace(), timer: win_open_timer(), now_told: -1 };
+    let times = frame_times_from_env();
+    var canvas = new_win_canvas();
+    canvas.clock.on = times.on;
+    return Win { window: window, gpu: gpu, events: new_events(), diag: new_diag(), raw: new_events(), canvas: canvas, words: fixed_words(texts), audio: new_win_audio(), swap: swap.value, target: 0, swap_width: 0, swap_height: 0, last: win_now(), pads: new_win_pads(), saves: new_saves(), assets: no_assets(), languages: false, language_told: true, widths_told: false, form: 0, mode_told: -1, fullscreen_told: -1, features_told: false, meshes_lost_told: false, bursts_lost_told: false, quitting: false, size_told: -1, cursor_key: 0, cursor_made: 0, urls: no_urls, url_count: 0, photo_results: new_photo_results(), pace: new_frame_pace(), timer: win_open_timer(), now_told: -1, times: times };
 }
 
 pub fn win_use_urls(win: &var Win, urls: fn(i64) -> []u8, count: i64) -> void {
@@ -121,8 +125,19 @@ fn win_tell_now(told: i64, events: &var Events) -> i64 {
     return seconds;
 }
 
+fn win_mark(times: &var FrameTimes, span: i64) -> void {
+    if times.on {
+        frame_times_mark(times, span, win_now());
+    }
+}
+
 pub fn win_begin(win: &var Win, shown: &Frame) -> i64 {
+    if win.times.on {
+        frame_times_next(&var win.times, &var win.canvas.clock, win_now());
+        win_mark(&var win.times, span_log());
+    }
     win_pace(&var win.pace, win.timer);
+    win_mark(&var win.times, span_pace());
     diag_frame(&var win.diag);
     win.events.count = 0;
     win.raw.count = 0;
@@ -194,6 +209,7 @@ pub fn win_begin(win: &var Win, shown: &Frame) -> i64 {
     if micros < 0 {
         micros = 0;
     }
+    win_mark(&var win.times, span_events());
     return micros;
 }
 
@@ -310,6 +326,7 @@ fn win_cursor(win: &var Win, frame: &Frame) -> void {
 }
 
 pub fn win_draw(win: &var Win, frame: &var Frame) -> void {
+    win_mark(&var win.times, span_game());
     win_cursor(win, frame);
     if frame.scene.meshes_lost > 0 and !win.meshes_lost_told {
         win.meshes_lost_told = true;
@@ -375,18 +392,30 @@ pub fn win_draw(win: &var Win, frame: &var Frame) -> void {
     if win_hidden(w) or width < 8 or height < 8 {
         win_take_photos(&var win.gpu, &var win.canvas, &var win.photo_results, width, height, &stage, false);
         win_sleep(16);
+        win_mark(&var win.times, span_host());
         return;
     }
     win_fit_swap(win, width, height);
     if win.target == 0 {
         win_take_photos(&var win.gpu, &var win.canvas, &var win.photo_results, width, height, &stage, false);
+        win_mark(&var win.times, span_host());
         return;
     }
+    win_mark(&var win.times, span_host());
     win_take_views(&var win.gpu, &var win.canvas, &frame.scene, width, height, &stage);
+    win_mark(&var win.times, span_views());
     win_paint_canvas(&var win.canvas, cast<i64>(stage.width + 0.5), cast<i64>(stage.height + 0.5), &frame.overlay, &win.words);
-    win_draw_scene(&var win.gpu, &frame.scene, &win.canvas, win.target, width, height, &stage);
+    win_mark(&var win.times, span_paint());
+    win_draw_3d(&var win.gpu, &frame.scene, win.target, width, height, &stage);
+    win_mark(&var win.times, span_scene());
+    win_upload_layer(&var win.gpu, &win.canvas);
+    win_mark(&var win.times, span_upload());
+    win_put_layer(&var win.gpu, &stage);
+    win_mark(&var win.times, span_scene());
     win_take_photos(&var win.gpu, &var win.canvas, &var win.photo_results, width, height, &stage, true);
+    win_mark(&var win.times, span_photos());
     win_call2(win.swap, 8, 1, 0);
+    win_mark(&var win.times, span_present());
 }
 
 pub fn win_use_music(win: &var Win, songs: fn(i64) -> []u8, count: i64) -> void {
