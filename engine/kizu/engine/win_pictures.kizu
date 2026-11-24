@@ -1,0 +1,504 @@
+import std::math;
+import std::mem;
+
+fn win_picture_slots() -> i64 {
+    return 256;
+}
+
+fn win_picture_budget() -> i64 {
+    return 64 * 1024 * 1024;
+}
+
+fn win_picture_largest() -> i64 {
+    return 4 * 1024 * 1024;
+}
+
+fn win_picture_columns() -> i64 {
+    return 8192;
+}
+
+fn win_level_bytes(w: i64, h: i64) -> i64 {
+    return w * h * 4 + h * 8;
+}
+
+fn win_level_spans(data: usize, w: i64, h: i64) -> void {
+    // SAFETY: data holds w * h pixels and then h pairs of i32 (win_level_bytes).
+    let from = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const u32>>(data), w * h);
+    // SAFETY: as above.
+    var spans = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<i32>>(data + cast<usize>(w * h * 4)), h * 2);
+    for 0..h |y| {
+        var first = w;
+        var last = -1;
+        for 0..w |x| {
+            if from[y * w + x] != 0 {
+                if first == w {
+                    first = x;
+                }
+                last = x;
+            }
+        }
+        spans[y * 2] = cast<i32>(first);
+        spans[y * 2 + 1] = cast<i32>(last);
+    }
+}
+
+struct WinPictureSlot {
+    h1: u64,
+    h2: u64,
+    stamp: i64,
+    ox: i64,
+    oy: i64,
+    w: i64,
+    h: i64,
+    bytes: i64,
+    data: [8]usize,
+}
+
+pub struct WinPictures {
+    slots: usize,
+    item: usize,
+    columns: usize,
+    bytes: i64,
+    clock: i64,
+}
+
+pub fn new_win_pictures() -> WinPictures {
+    return WinPictures { slots: 0, item: 0, columns: 0, bytes: 0, clock: 0 };
+}
+
+struct WinTextPicture {
+    slot: i64,
+    ox: i64,
+    oy: i64,
+    w: i64,
+    h: i64,
+}
+
+fn win_no_text_picture() -> WinTextPicture {
+    return WinTextPicture { slot: -1, ox: 0, oy: 0, w: 0, h: 0 };
+}
+
+fn win_pictures_ready(c: &var WinPictures) -> bool {
+    if c.slots == 0 {
+        // SAFETY: plain calls; the zeroed blocks live as long as the canvas.
+        c.slots = unsafe calloc(cast<usize>(win_picture_slots()), mem::size_of<WinPictureSlot>());
+        // SAFETY: as above.
+        c.item = unsafe calloc(1, mem::size_of<Overlay>());
+        // SAFETY: as above.
+        c.columns = unsafe calloc(cast<usize>(win_picture_columns() * 2), 4);
+    }
+    return c.slots != 0 and c.item != 0 and c.columns != 0;
+}
+
+fn win_picture_drop(c: &var WinPictures, k: i64) -> void {
+    // SAFETY: slots holds win_picture_slots() slots from calloc.
+    let slots = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<WinPictureSlot>>(c.slots), win_picture_slots());
+    for 0..picture_levels() |level| {
+        if slots[k].data[level] != 0 {
+            // SAFETY: each level came from malloc and is dropped once.
+            unsafe free(slots[k].data[level]);
+            slots[k].data[level] = 0;
+        }
+    }
+    c.bytes = c.bytes - slots[k].bytes;
+    slots[k].bytes = 0;
+}
+
+fn win_picture_room(c: &var WinPictures, bytes: i64) -> void {
+    // SAFETY: slots holds win_picture_slots() slots from calloc.
+    let slots = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const WinPictureSlot>>(c.slots), win_picture_slots());
+    while c.bytes + bytes > win_picture_budget() {
+        var drop = -1;
+        for 0..win_picture_slots() |k| {
+            if slots[k].data[0] != 0 and (drop < 0 or slots[k].stamp < slots[drop].stamp) {
+                drop = k;
+            }
+        }
+        if drop < 0 {
+            return;
+        }
+        win_picture_drop(c, drop);
+    }
+}
+
+fn win_picture_keys(shape: &WinCachedShape, it: &Overlay, second: bool) -> u64 {
+    let fields = [6]u64{ cast<u64>(it.color[0]), cast<u64>(it.stroke[0]), cast<u64>(it.shadow[0]), cast<u64>(it.line[0]), cast<u64>(it.shadow_x[0]), cast<u64>(it.shadow_y[0]) };
+    let view = fields.as_slice();
+    if second {
+        return win_mix_all(win_mix(shape.h2, 7), view, true);
+    }
+    return win_mix_all(win_mix(shape.h1, 7), view, false);
+}
+
+fn win_text_picture(canvas: &var WinCanvas, it: &Overlay, i: i64, s: f64, texts: &Words) -> WinTextPicture {
+    if !win_pictures_ready(&var canvas.pictures) {
+        return win_no_text_picture();
+    }
+    // SAFETY: item is one zeroed Overlay from calloc kept for the canvas's life; only the painting thread uses it.
+    let p = unsafe ptr_from_int<ptr<Overlay>>(canvas.pictures.item);
+    // SAFETY: as above; no other reference to it is live while it is filled.
+    let item = unsafe &var p.*;
+    picture_item(it, i, item);
+    let shape = win_cached_shape(canvas, item, 0, s, texts);
+    if shape.slot < 0 {
+        return win_no_text_picture();
+    }
+    let h1 = win_picture_keys(&shape, item, false);
+    let h2 = win_picture_keys(&shape, item, true);
+    canvas.pictures.clock = canvas.pictures.clock + 1;
+    let clock = canvas.pictures.clock;
+    // SAFETY: slots holds win_picture_slots() slots from calloc.
+    let slots = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<WinPictureSlot>>(canvas.pictures.slots), win_picture_slots());
+    let start = win_way_start(h1, win_picture_slots());
+    var victim = start;
+    for start..start + win_ways() |k| {
+        if slots[k].data[0] != 0 and slots[k].h1 == h1 and slots[k].h2 == h2 {
+            slots[k].stamp = clock;
+            return WinTextPicture { slot: k, ox: slots[k].ox, oy: slots[k].oy, w: slots[k].w, h: slots[k].h };
+        }
+        if slots[victim].data[0] != 0 and (slots[k].data[0] == 0 or slots[k].stamp < slots[victim].stamp) {
+            victim = k;
+        }
+    }
+    let r = win_text_reach(canvas, &shape, item, 0, s);
+    let ox = cast<i64>(math::floor<f64>(r.x0)) - 2;
+    let oy = cast<i64>(math::floor<f64>(r.y0)) - 2;
+    let w = cast<i64>(math::ceil<f64>(r.x1)) + 2 - ox;
+    let h = cast<i64>(math::ceil<f64>(r.y1)) + 2 - oy;
+    if w <= 0 or h <= 0 or w > 4096 or h > 4096 or w * h > win_picture_largest() or !win_fit_scratch(&var canvas.text_cache, w, h) {
+        return win_no_text_picture();
+    }
+    win_picture_drop(&var canvas.pictures, victim);
+    win_picture_room(&var canvas.pictures, win_level_bytes(w, h));
+    // SAFETY: plain call; the block is freed by win_picture_drop.
+    let data = unsafe malloc(cast<usize>(win_level_bytes(w, h)));
+    if data == 0 {
+        return win_no_text_picture();
+    }
+    let g = canvas.text_cache.scratch.graphics;
+    // SAFETY: g is valid.
+    unsafe GdipResetWorldTransform(g);
+    // SAFETY: g is valid; the clip is reset below.
+    unsafe GdipSetClipRect(g, cast<f32>(0.0), cast<f32>(0.0), cast<f32>(cast<f64>(w)), cast<f32>(cast<f64>(h)), 0);
+    // SAFETY: g is valid; Clear fills only the clip.
+    unsafe GdipGraphicsClear(g, 0);
+    let at = WinSpot { x: -cast<f64>(ox), y: -cast<f64>(oy) };
+    win_draw_text_direct(canvas, g, &shape, item, 0, s, &at);
+    // SAFETY: g is valid.
+    unsafe GdipResetWorldTransform(g);
+    // SAFETY: g is valid.
+    unsafe GdipResetClip(g);
+    // SAFETY: g is valid; flushing makes its pixels readable.
+    unsafe GdipFlush(g, 1);
+    let row = canvas.text_cache.scratch_w;
+    // SAFETY: the scratch holds scratch_w x scratch_h pixels and covers w x h.
+    let drawn = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const u32>>(canvas.text_cache.scratch.pixels), row * canvas.text_cache.scratch_h);
+    // SAFETY: data holds w * h pixels.
+    var kept = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<u32>>(data), w * h);
+    for 0..h |y| {
+        for 0..w |x| {
+            kept[y * w + x] = win_premultiplied(drawn[y * row + x]);
+        }
+    }
+    win_level_spans(data, w, h);
+    slots[victim] = WinPictureSlot { h1: h1, h2: h2, stamp: clock, ox: ox, oy: oy, w: w, h: h, bytes: win_level_bytes(w, h), data: [8]usize{} };
+    slots[victim].data[0] = data;
+    canvas.pictures.bytes = canvas.pictures.bytes + win_level_bytes(w, h);
+    return WinTextPicture { slot: victim, ox: ox, oy: oy, w: w, h: h };
+}
+
+fn win_premultiplied(v: u32) -> u32 {
+    let a = v >> 24;
+    let r = math::min<u32>((v >> 16) & 255, a);
+    let g = math::min<u32>((v >> 8) & 255, a);
+    let b = math::min<u32>(v & 255, a);
+    return (a << 24) | (r << 16) | (g << 8) | b;
+}
+
+fn win_level_size(size: i64, level: i64) -> i64 {
+    var n = size;
+    for 0..level |k| {
+        n = picture_half(n);
+    }
+    return n;
+}
+
+fn win_picture_level(c: &var WinPictures, pic: &WinTextPicture, level: i64) -> usize {
+    // SAFETY: slots holds win_picture_slots() slots from calloc.
+    let slots = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<WinPictureSlot>>(c.slots), win_picture_slots());
+    let k = pic.slot;
+    for 1..level + 1 |l| {
+        if slots[k].data[l] != 0 {
+            continue;
+        }
+        let fw = win_level_size(pic.w, l - 1);
+        let fh = win_level_size(pic.h, l - 1);
+        let tw = picture_half(fw);
+        let th = picture_half(fh);
+        // SAFETY: plain call; the block is freed by win_picture_drop.
+        let data = unsafe malloc(cast<usize>(win_level_bytes(tw, th)));
+        if data == 0 {
+            return 0;
+        }
+        // SAFETY: the level above holds fw * fh pixels from malloc.
+        let from = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const u32>>(slots[k].data[l - 1]), fw * fh);
+        // SAFETY: data holds tw * th pixels.
+        var into = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<u32>>(data), tw * th);
+        picture_halve(from, fw, fh, &var into);
+        win_level_spans(data, tw, th);
+        slots[k].data[l] = data;
+        slots[k].bytes = slots[k].bytes + win_level_bytes(tw, th);
+        c.bytes = c.bytes + win_level_bytes(tw, th);
+    }
+    return slots[k].data[level];
+}
+
+fn win_lerp(a: u32, b: u32, w: u32) -> u32 {
+    let keep = 256 - w;
+    let rb = ((a & 16711935) * keep + (b & 16711935) * w + 8388736) >> 8;
+    let ag = (((a >> 8) & 16711935) * keep + ((b >> 8) & 16711935) * w + 8388736) >> 8;
+    return (rb & 16711935) | ((ag & 16711935) << 8);
+}
+
+fn win_tap(from: []u32, w: i64, h: i64, x: i64, y: i64) -> u32 {
+    if x < 0 or y < 0 or x >= w or y >= h {
+        return 0;
+    }
+    return from[y * w + x];
+}
+
+struct WinPicturePlace {
+    ax: f64,
+    ay: f64,
+    kx: f64,
+    ky: f64,
+    turn: f64,
+    origin_x: f64,
+    origin_y: f64,
+    step: f64,
+    alpha: u32,
+}
+
+fn win_blend_over(into: &var []u32, k: i64, s: u32, alpha: u32) -> void {
+    var v = s;
+    if alpha < 255 {
+        let rb = (v & 16711935) * alpha + 8388736;
+        let ag = ((v >> 8) & 16711935) * alpha + 8388736;
+        v = (((rb + ((rb >> 8) & 16711935)) >> 8) & 16711935) | ((ag + ((ag >> 8) & 16711935)) & 4278255360);
+    }
+    let a = v >> 24;
+    if a == 0 {
+        return;
+    }
+    if a == 255 {
+        into[k] = v;
+        return;
+    }
+    let keep = 255 - a;
+    let d = into[k];
+    let rb = (d & 16711935) * keep + 8388736;
+    let ag = ((d >> 8) & 16711935) * keep + 8388736;
+    into[k] = v + (((rb + ((rb >> 8) & 16711935)) >> 8) & 16711935) + ((ag + ((ag >> 8) & 16711935)) & 4278255360);
+}
+
+fn win_put_straight(pixels: usize, width: i64, height: i64, bounds: &PaintBox, from: []u32, spans: []i32, lw: i64, lh: i64, at: &WinPicturePlace, columns: usize) -> void {
+    let fx = at.kx * at.step;
+    let fy = at.ky * at.step;
+    let ex = at.origin_x / at.step + 0.5;
+    let ey = at.origin_y / at.step + 0.5;
+    let count = bounds.x1 - bounds.x0;
+    // SAFETY: columns holds win_picture_columns() pairs of i32 from calloc, and count fits in it (checked by the caller).
+    var table = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<i32>>(columns), count * 2);
+    for 0..count |n| {
+        let cx = (cast<f64>(bounds.x0 + n) + 0.5 - at.ax) / fx - ex;
+        let floor = math::floor<f64>(cx);
+        table[n * 2] = cast<i32>(floor);
+        table[n * 2 + 1] = cast<i32>(math::round<f64>((cx - floor) * 256.0));
+    }
+    // SAFETY: pixels holds width * height BGRA pixels of the surface.
+    var into = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<u32>>(pixels), width * height);
+    let alpha = at.alpha;
+    for bounds.y0..bounds.y1 |y| {
+        let cy = (cast<f64>(y) + 0.5 - at.ay) / fy - ey;
+        let floor_y = math::floor<f64>(cy);
+        let sy = cast<i64>(floor_y);
+        if sy < -1 or sy >= lh {
+            continue;
+        }
+        let wy = cast<u32>(math::round<f64>((cy - floor_y) * 256.0));
+        var lo = lw;
+        var hi = -1;
+        if sy >= 0 and spans[sy * 2 + 1] >= 0 {
+            lo = math::min<i64>(lo, cast<i64>(spans[sy * 2]));
+            hi = math::max<i64>(hi, cast<i64>(spans[sy * 2 + 1]));
+        }
+        if sy + 1 < lh and spans[sy * 2 + 3] >= 0 {
+            lo = math::min<i64>(lo, cast<i64>(spans[sy * 2 + 2]));
+            hi = math::max<i64>(hi, cast<i64>(spans[sy * 2 + 3]));
+        }
+        if hi < lo {
+            continue;
+        }
+        let start = math::max<i64>(bounds.x0, cast<i64>(math::ceil<f64>((cast<f64>(lo - 1) + ex) * fx + at.ax - 0.5)) - 1);
+        let end = math::min<i64>(bounds.x1, cast<i64>(math::ceil<f64>((cast<f64>(hi + 1) + ex) * fx + at.ax - 0.5)) + 1);
+        let row = y * width;
+        let inside_y = sy >= 0 and sy + 1 < lh;
+        let top = sy * lw;
+        for start..end |x| {
+            let n = x - bounds.x0;
+            let sx = cast<i64>(table[n * 2]);
+            let wx = cast<u32>(table[n * 2 + 1]);
+            var p00: u32 = 0;
+            var p10: u32 = 0;
+            var p01: u32 = 0;
+            var p11: u32 = 0;
+            if inside_y and sx >= 0 and sx + 1 < lw {
+                p00 = from[top + sx];
+                p10 = from[top + sx + 1];
+                p01 = from[top + lw + sx];
+                p11 = from[top + lw + sx + 1];
+            } else {
+                p00 = win_tap(from, lw, lh, sx, sy);
+                p10 = win_tap(from, lw, lh, sx + 1, sy);
+                p01 = win_tap(from, lw, lh, sx, sy + 1);
+                p11 = win_tap(from, lw, lh, sx + 1, sy + 1);
+            }
+            if (p00 | p10 | p01 | p11) == 0 {
+                continue;
+            }
+            win_blend_over(&var into, row + x, win_lerp(win_lerp(p00, p10, wx), win_lerp(p01, p11, wx), wy), alpha);
+        }
+    }
+}
+
+fn win_put_picture(pixels: usize, width: i64, height: i64, bounds: &PaintBox, from: []u32, lw: i64, lh: i64, at: &WinPicturePlace) -> void {
+    if bounds.x1 <= bounds.x0 or bounds.y1 <= bounds.y0 or at.kx <= 0.0 or at.ky <= 0.0 {
+        return;
+    }
+    let c = math::cos<f64>(at.turn);
+    let n = math::sin<f64>(at.turn);
+    let ux = c / (at.kx * at.step);
+    let uy = -n / (at.ky * at.step);
+    let ex = at.origin_x / at.step + 0.5;
+    let ey = at.origin_y / at.step + 0.5;
+    let low_x = -1.0;
+    let low_y = -1.0;
+    let high_x = cast<f64>(lw);
+    let high_y = cast<f64>(lh);
+    // SAFETY: pixels holds width * height BGRA pixels of the surface.
+    var into = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<u32>>(pixels), width * height);
+    let alpha = at.alpha;
+    for bounds.y0..bounds.y1 |y| {
+        let dy = cast<f64>(y) + 0.5 - at.ay;
+        let dx0 = cast<f64>(bounds.x0) + 0.5 - at.ax;
+        var cx = (dx0 * c + dy * n) / (at.kx * at.step) - ex;
+        var cy = (-dx0 * n + dy * c) / (at.ky * at.step) - ey;
+        var x0 = bounds.x0;
+        var x1 = bounds.x1;
+        if ux > 0.000000001 {
+            x0 = math::max<i64>(x0, bounds.x0 + cast<i64>(math::ceil<f64>((low_x - cx) / ux)));
+            x1 = math::min<i64>(x1, bounds.x0 + cast<i64>(math::ceil<f64>((high_x - cx) / ux)));
+        } else if ux < -0.000000001 {
+            x0 = math::max<i64>(x0, bounds.x0 + cast<i64>(math::ceil<f64>((high_x - cx) / ux)));
+            x1 = math::min<i64>(x1, bounds.x0 + cast<i64>(math::ceil<f64>((low_x - cx) / ux)));
+        } else if cx <= low_x or cx >= high_x {
+            continue;
+        }
+        if uy > 0.000000001 {
+            x0 = math::max<i64>(x0, bounds.x0 + cast<i64>(math::ceil<f64>((low_y - cy) / uy)));
+            x1 = math::min<i64>(x1, bounds.x0 + cast<i64>(math::ceil<f64>((high_y - cy) / uy)));
+        } else if uy < -0.000000001 {
+            x0 = math::max<i64>(x0, bounds.x0 + cast<i64>(math::ceil<f64>((high_y - cy) / uy)));
+            x1 = math::min<i64>(x1, bounds.x0 + cast<i64>(math::ceil<f64>((low_y - cy) / uy)));
+        } else if cy <= low_y or cy >= high_y {
+            continue;
+        }
+        if x1 <= x0 {
+            continue;
+        }
+        let skip = cast<f64>(x0 - bounds.x0);
+        cx = cx + ux * skip;
+        cy = cy + uy * skip;
+        let row = y * width;
+        for x0..x1 |x| {
+            let fx = math::floor<f64>(cx);
+            let fy = math::floor<f64>(cy);
+            let sx = cast<i64>(fx);
+            let sy = cast<i64>(fy);
+            let wx = cast<u32>(math::round<f64>((cx - fx) * 256.0));
+            let wy = cast<u32>(math::round<f64>((cy - fy) * 256.0));
+            cx = cx + ux;
+            cy = cy + uy;
+            let p00 = win_tap(from, lw, lh, sx, sy);
+            let p10 = win_tap(from, lw, lh, sx + 1, sy);
+            let p01 = win_tap(from, lw, lh, sx, sy + 1);
+            let p11 = win_tap(from, lw, lh, sx + 1, sy + 1);
+            if (p00 | p10 | p01 | p11) == 0 {
+                continue;
+            }
+            win_blend_over(&var into, row + x, win_lerp(win_lerp(p00, p10, wx), win_lerp(p01, p11, wx), wy), alpha);
+        }
+    }
+}
+
+fn win_picture_box(canvas: &var WinCanvas, it: &Overlay, i: i64, s: f64, texts: &Words) -> PaintBox {
+    let pic = win_text_picture(canvas, it, i, s, texts);
+    if pic.slot < 0 {
+        return empty_box();
+    }
+    let k = text_picture_scale(it, i);
+    let kx = text_scale_x(it, i) * k;
+    let ky = text_scale_y(it, i) * k;
+    let pad = cast<f64>(picture_step(picture_level(picture_pixel_scale(it, i))) + 1);
+    let at = win_text_spot(it, i, s);
+    return turned_box(canvas.width, canvas.height, at.x, at.y, it.rot[i], (cast<f64>(pic.ox) - pad) * kx, (cast<f64>(pic.oy) - pad) * ky, (cast<f64>(pic.ox + pic.w) + pad) * kx, (cast<f64>(pic.oy + pic.h) + pad) * ky);
+}
+
+fn win_draw_picture(canvas: &var WinCanvas, it: &Overlay, i: i64, s: f64, texts: &Words) -> void {
+    let pic = win_text_picture(canvas, it, i, s, texts);
+    if pic.slot < 0 {
+        return;
+    }
+    let level = picture_level(picture_pixel_scale(it, i));
+    let data = win_picture_level(&var canvas.pictures, &pic, level);
+    if data == 0 {
+        return;
+    }
+    let step = picture_step(level);
+    let lw = win_level_size(pic.w, level);
+    let lh = win_level_size(pic.h, level);
+    let g = canvas.graphics;
+    // SAFETY: g is valid; flushing finishes the items before this one so the pixels can be written.
+    unsafe GdipFlush(g, 1);
+    var pixels = canvas.pixels;
+    if g == canvas.light.graphics {
+        pixels = canvas.light.pixels;
+    }
+    let k = text_picture_scale(it, i);
+    let spot = win_text_spot(it, i, s);
+    let place = WinPicturePlace { ax: spot.x, ay: spot.y, kx: text_scale_x(it, i) * k, ky: text_scale_y(it, i) * k, turn: cast<f64>(it.rot[i]) / 1000.0, origin_x: cast<f64>(pic.ox), origin_y: cast<f64>(pic.oy), step: cast<f64>(step), alpha: cast<u32>(win_alpha_byte(cast<f64>(it.alpha[i]) / 1000.0)) };
+    let pad = cast<f64>(step + 1);
+    let reach = turned_box(canvas.width, canvas.height, spot.x, spot.y, it.rot[i], (cast<f64>(pic.ox) - pad) * place.kx, (cast<f64>(pic.oy) - pad) * place.ky, (cast<f64>(pic.ox + pic.w) + pad) * place.kx, (cast<f64>(pic.oy + pic.h) + pad) * place.ky);
+    var bounds = PaintBox { x0: math::max<i64>(reach.x0, canvas.area.x0), y0: math::max<i64>(reach.y0, canvas.area.y0), x1: math::min<i64>(reach.x1, canvas.area.x1), y1: math::min<i64>(reach.y1, canvas.area.y1) };
+    if it.clip_w[i] >= 0 {
+        bounds.x0 = math::max<i64>(bounds.x0, cast<i64>(math::round<f64>(cast<f64>(it.clip_x[i]) * s)));
+        bounds.y0 = math::max<i64>(bounds.y0, cast<i64>(math::round<f64>(cast<f64>(it.clip_y[i]) * s)));
+        bounds.x1 = math::min<i64>(bounds.x1, cast<i64>(math::round<f64>(cast<f64>(it.clip_x[i] + it.clip_w[i]) * s)));
+        bounds.y1 = math::min<i64>(bounds.y1, cast<i64>(math::round<f64>(cast<f64>(it.clip_y[i] + it.clip_h[i]) * s)));
+    }
+    bounds.x0 = math::max<i64>(bounds.x0, 0);
+    bounds.y0 = math::max<i64>(bounds.y0, 0);
+    bounds.x1 = math::min<i64>(bounds.x1, canvas.width);
+    bounds.y1 = math::min<i64>(bounds.y1, canvas.height);
+    // SAFETY: data holds lw * lh pixels of the level and then lh pairs of i32 (win_level_bytes).
+    let from = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const u32>>(data), lw * lh);
+    if it.rot[i] == 0 and bounds.x1 - bounds.x0 <= win_picture_columns() {
+        if bounds.x1 > bounds.x0 and bounds.y1 > bounds.y0 {
+            // SAFETY: as above.
+            let spans = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const i32>>(data + cast<usize>(lw * lh * 4)), lh * 2);
+            win_put_straight(pixels, canvas.width, canvas.height, &bounds, from, spans, lw, lh, &place, canvas.pictures.columns);
+        }
+        return;
+    }
+    win_put_picture(pixels, canvas.width, canvas.height, &bounds, from, lw, lh, &place);
+}

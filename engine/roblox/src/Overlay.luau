@@ -244,7 +244,11 @@ local function text(self, item, o, i: number, s: number, width: number, step: nu
 		end
 		return math.max(if fit then math.floor(value / cell) else math.floor(value / cell + 0.5), 1) * cell
 	end
-	local size = cellSize(o.h[i] * s, false)
+	-- set_text_picture: 字の flip が決めた大きさ。字は決めた大きさで組み、縁取り・影・幅ごと UIScale で今の大きさへ拡大・縮小する
+	-- (Roblox では絵にしないが、形と縁取りの太さは Web・Mac・Windows と同じ)。
+	local picture = o.flip[i] or 0
+	local grow = if picture > 0 then o.h[i] / picture else 1
+	local size = cellSize((if picture > 0 then picture else o.h[i]) * s, false)
 	-- Web と同じく、指定された幅を超える文字だけ小さくする。計測は文言が変わったときだけ。
 	if o.w[i] > 0 and value ~= "" then
 		if item.measuredText ~= value or item.measuredWidth == 0 then
@@ -272,7 +276,7 @@ local function text(self, item, o, i: number, s: number, width: number, step: nu
 	else
 		put(last, object, "Position", UDim2.fromOffset(o.x[i] * s, o.y[i] * s))
 	end
-	put(cache.scale, parts.scale, "Scale", k)
+	put(cache.scale, parts.scale, "Scale", k * grow)
 	put(last, object, "Size", UDim2.fromOffset((if o.w[i] > 0 then o.w[i] * s else width * 2) / k, size * lines * 1.15 / k))
 	put(last, object, "TextXAlignment", ALIGN[align] or Enum.TextXAlignment.Center)
 	put(last, object, "Rotation", math.deg(o.rot[i] / 1000))
@@ -305,14 +309,14 @@ local function text(self, item, o, i: number, s: number, width: number, step: nu
 		put(was, under, "TextWrapped", wrap)
 		put(was, under, "TextSize", object.TextSize)
 		put(was, under, "AnchorPoint", object.AnchorPoint)
-		put(was, under, "Position", UDim2.fromOffset(position.X.Offset + o.shadow_x[i] / 10 * s, position.Y.Offset + o.shadow_y[i] / 10 * s))
+		put(was, under, "Position", UDim2.fromOffset(position.X.Offset + o.shadow_x[i] / 10 * s * grow, position.Y.Offset + o.shadow_y[i] / 10 * s * grow))
 		put(was, under, "Size", object.Size)
 		put(was, under, "TextXAlignment", object.TextXAlignment)
 		put(was, under, "Rotation", object.Rotation)
 		put(was, under, "TextColor3", color(o.shadow[i]))
 		put(was, under, "TextTransparency", 1 - alpha)
 		local underScale = under:FindFirstChildOfClass("UIScale") :: UIScale
-		underScale.Scale = k
+		underScale.Scale = k * grow
 	elseif item.shadow then
 		put(item.shadowLast, item.shadow, "Visible", false)
 	end

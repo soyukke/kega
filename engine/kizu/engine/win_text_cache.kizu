@@ -374,6 +374,9 @@ fn win_cached_text_box(canvas: &var WinCanvas, it: &Overlay, i: i64, s: f64, tex
     if text_hidden(it, i) {
         return empty_box();
     }
+    if text_picture(it, i) > 0 {
+        return win_picture_box(canvas, it, i, s, texts);
+    }
     let shape = win_cached_shape(canvas, it, i, s, texts);
     if shape.slot < 0 {
         return empty_box();
@@ -964,6 +967,10 @@ fn win_cached_draw_text(canvas: &var WinCanvas, it: &Overlay, i: i64, s: f64, te
     if text_hidden(it, i) {
         return;
     }
+    if text_picture(it, i) > 0 {
+        win_draw_picture(canvas, it, i, s, texts);
+        return;
+    }
     let shape = win_cached_shape(canvas, it, i, s, texts);
     if shape.slot < 0 {
         return;
@@ -1010,7 +1017,7 @@ fn win_prepare_texts(canvas: &var WinCanvas, overlay: &Overlay, texts: &Words) -
     let started = win_now();
     var used = false;
     for 0..overlay.count |i| {
-        if !text_prepared(overlay, i) or overlay.clip_w[i] >= 0 or text_hidden(overlay, i) {
+        if !text_prepared(overlay, i) or (overlay.clip_w[i] >= 0 and text_picture(overlay, i) == 0) or text_hidden(overlay, i) {
             continue;
         }
         if win_now() - started > win_prepare_budget() {
@@ -1018,6 +1025,11 @@ fn win_prepare_texts(canvas: &var WinCanvas, overlay: &Overlay, texts: &Words) -
         }
         used = true;
         let keep = win_item_font(canvas, overlay, i);
+        if text_picture(overlay, i) > 0 {
+            let _ = win_text_picture(canvas, overlay, i, s, texts);
+            win_face_use(canvas, &keep);
+            continue;
+        }
         let shape = win_cached_shape(canvas, overlay, i, s, texts);
         if shape.slot >= 0 {
             let at = win_text_spot(overlay, i, s);

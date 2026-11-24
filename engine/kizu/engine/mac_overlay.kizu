@@ -165,6 +165,7 @@ pub struct Canvas {
     data: usize,
     gpu_cache: usize,
     gpu_target: bool,
+    picture: usize,
     pub painted: Painted,
 }
 pub fn new_canvas(o: &Objc) -> Canvas {
@@ -174,7 +175,7 @@ pub fn new_canvas(o: &Objc) -> Canvas {
     let yes = send0(o, send_bool(o, class(c"NSNumber"), c"numberWithBool:", true), c"retain");
     let key_ns_font = send0(o, cstring(o, c"NSFont"), c"retain");
     let key_ct_fg = send0(o, cstring(o, c"CTForegroundColorFromContext"), c"retain");
-    return Canvas { texture: 0, buffer: 0, context: 0, space: space, width: 0, height: 0, font_name: font_name, base_font: font_name, tool_font: font_name, more_fonts: [4]usize{}, from_context: yes, key_ns_font: key_ns_font, key_ct_fg: key_ct_fg, images: [512]usize{}, image_w: [512]i32{}, image_h: [512]i32{}, image_names: no_icon_name, image_total: 0, image_epoch: 1, language: first_language(), photos: [8]usize{}, photo_w: [8]i32{}, photo_h: [8]i32{}, views: [4]usize{}, view_textures: [4]usize{}, view_w: [4]i32{}, view_h: [4]i32{}, stand_in: 0, alphas: 0, data: 0, gpu_cache: 0, gpu_target: false, painted: new_painted() };
+    return Canvas { texture: 0, buffer: 0, context: 0, space: space, width: 0, height: 0, font_name: font_name, base_font: font_name, tool_font: font_name, more_fonts: [4]usize{}, from_context: yes, key_ns_font: key_ns_font, key_ct_fg: key_ct_fg, images: [512]usize{}, image_w: [512]i32{}, image_h: [512]i32{}, image_names: no_icon_name, image_total: 0, image_epoch: 1, language: first_language(), photos: [8]usize{}, photo_w: [8]i32{}, photo_h: [8]i32{}, views: [4]usize{}, view_textures: [4]usize{}, view_w: [4]i32{}, view_h: [4]i32{}, stand_in: 0, alphas: 0, data: 0, gpu_cache: 0, gpu_target: false, picture: 0, painted: new_painted() };
 }
 
 fn first_language() -> i64 {
@@ -323,7 +324,15 @@ pub fn paint_canvas(o: &Objc, device: usize, canvas: &var Canvas, width: i64, he
     painted_keep(&var canvas.painted, overlay, texts, width, height);
 }
 
+pub fn canvas_picture_ready(canvas: &var Canvas) -> void {
+    if canvas.picture == 0 {
+        // SAFETY: plain call; the zeroed Overlay is freed by canvas_gpu_close.
+        canvas.picture = unsafe calloc(1, mem::size_of<Overlay>());
+    }
+}
+
 pub fn clear_canvas(o: &Objc, device: usize, canvas: &var Canvas, width: i64, height: i64) -> void {
+    canvas_picture_ready(canvas);
     painted_forget(&var canvas.painted);
     if canvas.gpu_target {
         if canvas.texture != 0 {
@@ -1372,14 +1381,21 @@ struct TextLayout {
     at_y: f64,
 }
 
-fn text_box(o: &Objc, canvas: &Canvas, it: &Overlay, i: i64, s: f64, texts: &Words) -> PaintBox {
-    if text_hidden(it, i) {
-        return empty_box();
-    }
+struct TextReach {
+    left: f64,
+    up: f64,
+    right: f64,
+    down: f64,
+    at_x: f64,
+    at_y: f64,
+    shown: bool,
+}
+
+fn text_reach(o: &Objc, canvas: &Canvas, it: &Overlay, i: i64, s: f64, texts: &Words) -> TextReach {
     let none = new_viewer_text();
     let t = text_layout(o, canvas, it, i, s, texts, &none);
     if t.length == 0 {
-        return empty_box();
+        return TextReach { left: 0.0, up: 0.0, right: 0.0, down: 0.0, at_x: 0.0, at_y: 0.0, shown: false };
     }
     let all = t.buffer.as_bytes();
     var widest = 0.0;
@@ -1406,9 +1422,70 @@ fn text_box(o: &Objc, canvas: &Canvas, it: &Overlay, i: i64, s: f64, texts: &Wor
         up = math::min<f64>(up, up + dy);
         down = math::max<f64>(down, down + dy);
     }
+    return TextReach { left: left, up: up, right: right, down: down, at_x: t.at_x, at_y: t.at_y, shown: true };
+}
+
+fn text_box(o: &Objc, canvas: &Canvas, it: &Overlay, i: i64, s: f64, texts: &Words) -> PaintBox {
+    if text_hidden(it, i) {
+        return empty_box();
+    }
+    if text_picture(it, i) > 0 {
+        return picture_box(o, canvas, it, i, s, texts);
+    }
+    let r = text_reach(o, canvas, it, i, s, texts);
+    if !r.shown {
+        return empty_box();
+    }
     let sx = text_scale_x(it, i);
     let sy = text_scale_y(it, i);
-    return turned_box(canvas.width, canvas.height, t.at_x, t.at_y, it.rot[i], left * sx, up * sy, right * sx, down * sy);
+    return turned_box(canvas.width, canvas.height, r.at_x, r.at_y, it.rot[i], r.left * sx, r.up * sy, r.right * sx, r.down * sy);
+}
+
+fn picture_spot_x(it: &Overlay, i: i64, s: f64) -> f64 {
+    let x = cast<f64>(it.x[i]) * s;
+    if it.text_cell > 0 {
+        return math::round<f64>(x);
+    }
+    return x;
+}
+
+fn picture_spot_y(it: &Overlay, i: i64, s: f64) -> f64 {
+    let y = cast<f64>(it.y[i]) * s;
+    if it.text_cell > 0 {
+        return math::round<f64>(y);
+    }
+    return y;
+}
+
+fn picture_fill(canvas: &Canvas, it: &Overlay, i: i64) -> bool {
+    if canvas.picture == 0 {
+        return false;
+    }
+    // SAFETY: picture is one zeroed Overlay from calloc kept for the canvas's life; only the drawing thread fills and reads it.
+    let p = unsafe ptr_from_int<ptr<Overlay>>(canvas.picture);
+    // SAFETY: as above; no other reference to it is live while it is filled.
+    let item = unsafe &var p.*;
+    picture_item(it, i, item);
+    return true;
+}
+
+fn picture_box(o: &Objc, canvas: &Canvas, it: &Overlay, i: i64, s: f64, texts: &Words) -> PaintBox {
+    if !picture_fill(canvas, it, i) {
+        return empty_box();
+    }
+    // SAFETY: picture_fill wrote one Overlay at picture.
+    let p = unsafe ptr_from_int<ptr<const Overlay>>(canvas.picture);
+    // SAFETY: as above.
+    let item = unsafe &p.*;
+    let r = text_reach(o, canvas, item, 0, s, texts);
+    if !r.shown {
+        return empty_box();
+    }
+    let k = text_picture_scale(it, i);
+    let pad = cast<f64>(picture_step(picture_level(picture_pixel_scale(it, i)))) + 1.0;
+    let sx = text_scale_x(it, i) * k;
+    let sy = text_scale_y(it, i) * k;
+    return turned_box(canvas.width, canvas.height, picture_spot_x(it, i, s), picture_spot_y(it, i, s), it.rot[i], (r.left - pad) * sx, (r.up - pad) * sy, (r.right + pad) * sx, (r.down + pad) * sy);
 }
 
 fn draw_text_lines(o: &Objc, canvas: &Canvas, g: usize, it: &Overlay, i: i64, s: f64, t: &TextLayout, draw_alpha: i32) -> void {
@@ -1451,6 +1528,10 @@ fn draw_text(o: &Objc, canvas: &Canvas, it: &Overlay, i: i64, s: f64, texts: &Wo
     if text_hidden(it, i) {
         return;
     }
+    if text_picture(it, i) > 0 {
+        draw_picture_text(o, canvas, it, i, s, texts, raw);
+        return;
+    }
     let g = canvas.context;
     let t = text_layout(o, canvas, it, i, s, texts, raw);
     if t.length == 0 {
@@ -1467,6 +1548,31 @@ fn draw_text(o: &Objc, canvas: &Canvas, it: &Overlay, i: i64, s: f64, texts: &Wo
         unsafe CGContextScaleCTM(g, text_scale_x(it, i), text_scale_y(it, i));
     }
     draw_text_lines(o, canvas, g, it, i, s, &t, it.alpha[i]);
+}
+
+fn draw_picture_text(o: &Objc, canvas: &Canvas, it: &Overlay, i: i64, s: f64, texts: &Words, raw: &ViewerText) -> void {
+    if !picture_fill(canvas, it, i) {
+        return;
+    }
+    // SAFETY: picture_fill wrote one Overlay at picture.
+    let p = unsafe ptr_from_int<ptr<const Overlay>>(canvas.picture);
+    // SAFETY: as above.
+    let item = unsafe &p.*;
+    let t = text_layout(o, canvas, item, 0, s, texts, raw);
+    if t.length == 0 {
+        return;
+    }
+    let g = canvas.context;
+    let k = text_picture_scale(it, i);
+    // SAFETY: g is a valid context; draw_text runs inside the item's save.
+    unsafe CGContextTranslateCTM(g, picture_spot_x(it, i, s), picture_spot_y(it, i, s));
+    if it.rot[i] != 0 {
+        // SAFETY: as above.
+        unsafe CGContextRotateCTM(g, cast<f64>(it.rot[i]) / 1000.0);
+    }
+    // SAFETY: as above.
+    unsafe CGContextScaleCTM(g, text_scale_x(it, i) * k, text_scale_y(it, i) * k);
+    draw_text_lines(o, canvas, g, item, 0, s, &t, it.alpha[i]);
 }
 
 fn icon_size(canvas: &Canvas, id: i64, size: f64) -> f64 {

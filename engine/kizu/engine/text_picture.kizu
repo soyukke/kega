@@ -1,0 +1,136 @@
+import std::math;
+
+pub fn picture_levels() -> i64 {
+    return 8;
+}
+
+pub fn picture_level(scale: f64) -> i64 {
+    var level = 0;
+    var step = 2.0;
+    while level < picture_levels() - 1 and scale * step <= 1.000001 {
+        level = level + 1;
+        step = step * 2.0;
+    }
+    return level;
+}
+
+pub fn picture_step(level: i64) -> i64 {
+    var step = 1;
+    for 0..level |k| {
+        step = step * 2;
+    }
+    return step;
+}
+
+pub fn picture_pixel_scale(o: &Overlay, i: i64) -> f64 {
+    return text_picture_scale(o, i) * math::max<f64>(text_scale_x(o, i), text_scale_y(o, i));
+}
+
+pub fn picture_half(size: i64) -> i64 {
+    return (size + 1) / 2;
+}
+
+pub fn picture_halve(from: []u32, fw: i64, fh: i64, into: &var []u32) -> void {
+    let tw = picture_half(fw);
+    let th = picture_half(fh);
+    for 0..th |y| {
+        for 0..tw |x| {
+            var rb: u32 = 131074;
+            var ag: u32 = 131074;
+            for 0..2 |dy| {
+                let sy = y * 2 + dy;
+                if sy < fh {
+                    for 0..2 |dx| {
+                        let sx = x * 2 + dx;
+                        if sx < fw {
+                            let v = from[sy * fw + sx];
+                            rb = rb + (v & 16711935);
+                            ag = ag + ((v >> 8) & 16711935);
+                        }
+                    }
+                }
+            }
+            into[y * tw + x] = ((rb >> 2) & 16711935) | (((ag >> 2) & 16711935) << 8);
+        }
+    }
+}
+
+pub fn picture_frame(from: []u32, w: i64, h: i64, into: &var []u32) -> void {
+    let row = w + 2;
+    for 0..row * (h + 2) |k| {
+        into[k] = 0;
+    }
+    for 0..h |y| {
+        for 0..w |x| {
+            into[(y + 1) * row + x + 1] = from[y * w + x];
+        }
+    }
+}
+
+pub fn picture_item(from: &Overlay, i: i64, into: &var Overlay) -> void {
+    into.count = 1;
+    into.limit = 1;
+    into.grid = from.grid;
+    into.text_cell = from.text_cell;
+    into.kind[0] = from.kind[i];
+    into.key[0] = from.key[i];
+    into.x[0] = 0;
+    into.y[0] = 0;
+    into.w[0] = from.w[i];
+    into.h[0] = cast<i32>(text_picture(from, i));
+    into.rot[0] = 0;
+    into.color[0] = from.color[i];
+    into.alpha[0] = 1000;
+    into.alpha2[0] = 1000;
+    into.line[0] = from.line[i];
+    into.line2[0] = 0;
+    into.stroke[0] = from.stroke[i];
+    into.dash[0] = from.dash[i];
+    into.align[0] = from.align[i];
+    into.text[0] = from.text[i];
+    into.name[0] = from.name[i];
+    into.a[0] = from.a[i];
+    into.b[0] = from.b[i];
+    into.c[0] = from.c[i];
+    into.button[0] = -1;
+    into.shadow[0] = from.shadow[i];
+    into.shadow_x[0] = from.shadow_x[i];
+    into.shadow_y[0] = from.shadow_y[i];
+    into.flip[0] = 0;
+    into.clip_x[0] = 0;
+    into.clip_y[0] = 0;
+    into.clip_w[0] = -1;
+    into.clip_h[0] = 0;
+    into.loose[0] = from.loose[i];
+    into.font[0] = from.font[i];
+    into.blend[0] = 0;
+    into.arg_from[0] = -1;
+    into.arg_count[0] = 0;
+    into.args_used = 0;
+    if from.arg_from[i] < 0 {
+        return;
+    }
+    var at = cast<i64>(from.arg_from[i]);
+    var left = cast<i64>(from.arg_count[i]);
+    var n = 0;
+    while left > 0 and at < from.args_used {
+        if from.arg_kind[at] != arg_kind_chunk() {
+            left = left - 1;
+        }
+        into.arg_kind[n] = from.arg_kind[at];
+        into.arg_value[n] = from.arg_value[at];
+        into.arg_extra[n] = from.arg_extra[at];
+        n = n + 1;
+        at = at + 1;
+        while at < from.args_used and from.arg_kind[at] == arg_kind_chunk() {
+            into.arg_kind[n] = from.arg_kind[at];
+            into.arg_value[n] = from.arg_value[at];
+            into.arg_extra[n] = from.arg_extra[at];
+            n = n + 1;
+            at = at + 1;
+        }
+    }
+    into.args_used = n;
+    into.arg_from[0] = 0;
+    into.arg_count[0] = from.arg_count[i];
+}
