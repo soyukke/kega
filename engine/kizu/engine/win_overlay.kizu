@@ -195,6 +195,9 @@ pub struct WinCanvas {
     under: usize,
     under_count: i64,
     under_used: bool,
+    // WHY: 変わらない矩形・線・画像などを、何も無い所に塗った絵として部品ごとに覚えて CPU で重ねる (win_layers.kizu)。毎コマ変わる部品が下にあっても、上の動かない部品を GDI+ で毎コマ塗り直さない。
+    layers: WinLayers,
+    only: i64,
     pub clock: PaintClock,
 }
 
@@ -259,7 +262,7 @@ pub fn new_win_canvas() -> WinCanvas {
         share = cast<f64>(ascent.value % 65536) / cast<f64>(em.value % 65536);
     }
     let cap = win_cap(family.value, win_bold(), format.value, share);
-    return WinCanvas { pixels: 0, width: 0, height: 0, bitmap: 0, graphics: 0, family: family.value, format: format.value, ascent: share, cap: cap, style: win_bold(), embolden: 0.06, font_data: 0, font_bytes: 0, shade: WinShade { pixels: 0, bitmap: 0, graphics: 0, width: 0, height: 0, alpha: -1 }, images: [512]usize{}, streams: [512]usize{}, image_names: win_no_icon_name, image_total: 0, language: win_first_language(), base_family: family.value, base_ascent: share, base_cap: 0.0, base_style: win_bold(), base_embolden: 0.06, base_font_data: 0, base_font_bytes: 0, photos: [8]usize{}, photo_pixels: [8]usize{}, views: [4]usize{}, view_pixels: [4]usize{}, stand_in: 0, stand_in_pixels: 0, system_face: WinFace { family: family.value, ascent: share, cap: cap, style: win_bold(), embolden: 0.06, data: 0, bytes: 0 }, more: [4]WinFace{ no_win_face(), no_win_face(), no_win_face(), no_win_face() }, more_keys: [4]i64{}, light: WinSurface { pixels: 0, bitmap: 0, graphics: 0 }, painted: new_painted(), text_cache: new_win_text_cache(), text_epoch: 0, area: empty_box(), under: 0, under_count: 0, under_used: false, clock: new_paint_clock() };
+    return WinCanvas { pixels: 0, width: 0, height: 0, bitmap: 0, graphics: 0, family: family.value, format: format.value, ascent: share, cap: cap, style: win_bold(), embolden: 0.06, font_data: 0, font_bytes: 0, shade: WinShade { pixels: 0, bitmap: 0, graphics: 0, width: 0, height: 0, alpha: -1 }, images: [512]usize{}, streams: [512]usize{}, image_names: win_no_icon_name, image_total: 0, language: win_first_language(), base_family: family.value, base_ascent: share, base_cap: 0.0, base_style: win_bold(), base_embolden: 0.06, base_font_data: 0, base_font_bytes: 0, photos: [8]usize{}, photo_pixels: [8]usize{}, views: [4]usize{}, view_pixels: [4]usize{}, stand_in: 0, stand_in_pixels: 0, system_face: WinFace { family: family.value, ascent: share, cap: cap, style: win_bold(), embolden: 0.06, data: 0, bytes: 0 }, more: [4]WinFace{ no_win_face(), no_win_face(), no_win_face(), no_win_face() }, more_keys: [4]i64{}, light: WinSurface { pixels: 0, bitmap: 0, graphics: 0 }, painted: new_painted(), text_cache: new_win_text_cache(), text_epoch: 0, area: empty_box(), under: 0, under_count: 0, under_used: false, layers: new_win_layers(), only: -1, clock: new_paint_clock() };
 }
 
 fn win_first_language() -> i64 {
@@ -472,13 +475,20 @@ fn win_family(name: []u8) -> WinOut {
 
 pub fn win_paint_canvas(canvas: &var WinCanvas, width: i64, height: i64, overlay: &Overlay, texts: &Words) -> void {
     canvas.clock.items = overlay.count;
+    if canvas.width == width and canvas.height == height {
+        win_prepare_texts(canvas, overlay, texts);
+    }
     if canvas.graphics != 0 and painted_same(&canvas.painted, overlay, texts, width, height) {
         canvas.clock.mode = paint_mode_kept();
         return;
     }
     painted_start(&var canvas.painted);
     canvas.under_used = false;
+    canvas.layers.used = 0;
     let patchable = canvas.graphics != 0 and painted_patchable(&canvas.painted, overlay, texts, width, height);
+    if !patchable {
+        win_layers_forget(&var canvas.layers);
+    }
     var still = 0;
     if patchable {
         still = win_still_count(&canvas.painted, overlay);
@@ -497,8 +507,12 @@ pub fn win_paint_canvas(canvas: &var WinCanvas, width: i64, height: i64, overlay
     } else {
         win_paint_overlay(canvas, width, height, overlay, texts, still);
         canvas.clock.mode = paint_mode_whole();
-        if canvas.under_used {
+        if canvas.under_used and canvas.layers.used > 0 {
+            canvas.clock.mode = paint_mode_under_layers();
+        } else if canvas.under_used {
             canvas.clock.mode = paint_mode_under();
+        } else if canvas.layers.used > 0 {
+            canvas.clock.mode = paint_mode_layers();
         }
         canvas.clock.patches = 1;
         canvas.clock.area = canvas.width * canvas.height;
@@ -539,8 +553,17 @@ fn win_still_count(painted: &Painted, overlay: &Overlay) -> i64 {
 
 pub fn win_canvas_painted_report(canvas: &WinCanvas) -> i64 {
     let report = painted_report(&canvas.painted);
-    if canvas.painted.whole and canvas.under_used {
+    if !canvas.painted.whole {
+        return report;
+    }
+    if canvas.under_used and canvas.layers.used > 0 {
+        return report - 2;
+    }
+    if canvas.under_used {
         return report - 1;
+    }
+    if canvas.layers.used > 0 {
+        return report - 3;
     }
     return report;
 }
@@ -570,6 +593,7 @@ fn win_find_patch(canvas: &var WinCanvas, overlay: &Overlay, texts: &Words) -> b
 }
 
 fn win_paint_patch(canvas: &var WinCanvas, overlay: &Overlay, texts: &Words) -> void {
+    canvas.layers.capture = false;
     let g = canvas.graphics;
     let s = cast<f64>(canvas.height) / 1000.0;
     for 0..canvas.painted.patches |k| {
@@ -731,6 +755,8 @@ pub fn win_address_f32(view: []f32) -> usize {
 }
 
 fn win_paint_overlay(canvas: &var WinCanvas, width: i64, height: i64, overlay: &Overlay, texts: &Words, still: i64) -> void {
+    canvas.layers.capture = true;
+    canvas.layers.clock = canvas.layers.clock + 1;
     var from = 0;
     if canvas.under_count > 0 {
         // SAFETY: under and pixels each hold width * height * 4 bytes (under_count is reset whenever the size changes).
@@ -795,7 +821,9 @@ fn win_paint_one(canvas: &var WinCanvas, overlay: &Overlay, i: i64, s: f64, text
         return;
     }
     if overlay.blend[i] != 1 {
-        win_draw_item(canvas, overlay, i, s, texts);
+        if !win_layer_paint(canvas, overlay, i, s, texts, area) {
+            win_draw_item(canvas, overlay, i, s, texts);
+        }
         return;
     }
     if canvas.light.graphics == 0 {
@@ -836,11 +864,11 @@ fn win_draw_item(canvas: &var WinCanvas, overlay: &Overlay, i: i64, s: f64, text
     }
     let kind = overlay.kind[i];
     if kind == 1 {
-        win_draw_rect(g, overlay, i, s);
+        win_draw_rect(g, overlay, i, s, canvas.only);
     } else if kind == 2 {
         win_draw_line(g, overlay, i, s);
     } else if kind == 3 {
-        win_draw_arrow(g, overlay, i, s);
+        win_draw_arrow(g, overlay, i, s, canvas.only);
     } else if kind == 4 {
         let keep = win_item_font(canvas, overlay, i);
         win_cached_draw_text(canvas, overlay, i, s, texts);
@@ -854,13 +882,13 @@ fn win_draw_item(canvas: &var WinCanvas, overlay: &Overlay, i: i64, s: f64, text
     } else if kind == 7 {
         win_draw_ring(g, overlay, i, s);
     } else if kind == 9 {
-        win_draw_polygon(g, overlay, i, s);
+        win_draw_polygon(g, overlay, i, s, canvas.only);
     }
     // SAFETY: pairs with the save above.
     unsafe GdipRestoreGraphics(g, state.value);
 }
 
-fn win_draw_polygon(g: usize, it: &Overlay, i: i64, s: f64) -> void {
+fn win_draw_polygon(g: usize, it: &Overlay, i: i64, s: f64, only: i64) -> void {
     let from = cast<i64>(it.arg_from[i]);
     let count = cast<i64>(it.arg_count[i]);
     if from < 0 or count < 3 or count > max_polygon_points() or from + count > it.args_used {
@@ -884,12 +912,12 @@ fn win_draw_polygon(g: usize, it: &Overlay, i: i64, s: f64) -> void {
     let view = points.as_slice();
     // SAFETY: points holds count PointF values for the call.
     unsafe GdipAddPathPolygon(path, win_address_f32(view), cast<i32>(count));
-    if it.alpha[i] > 0 {
+    if it.alpha[i] > 0 and only != 1 {
         let brush = win_brush(it.color[i], cast<f64>(it.alpha[i]) / 1000.0);
         win_fill(g, brush, path);
         win_drop_brush(brush);
     }
-    if it.line[i] > 0 and it.alpha2[i] > 0 {
+    if it.line[i] > 0 and it.alpha2[i] > 0 and only != 0 {
         let width = cast<f64>(it.line[i]) / 10.0 * s;
         let pen = win_pen(it.stroke[i], cast<f64>(it.alpha2[i]) / 1000.0, width, 0, 2);
         if it.dash[i] > 0 {
@@ -1189,7 +1217,7 @@ fn win_box_path(w: f64, h: f64, radius: f64) -> usize {
     return path;
 }
 
-fn win_draw_rect(g: usize, it: &Overlay, i: i64, s: f64) -> void {
+fn win_draw_rect(g: usize, it: &Overlay, i: i64, s: f64, only: i64) -> void {
     let w = cast<f64>(it.w[i]) * s;
     let h = cast<f64>(it.h[i]) * s;
     win_move(g, cast<f64>(it.x[i]) * s, cast<f64>(it.y[i]) * s);
@@ -1199,6 +1227,18 @@ fn win_draw_rect(g: usize, it: &Overlay, i: i64, s: f64) -> void {
         radius = math::min<f64>(cast<f64>(it.line2[i]) * s, math::min<f64>(w, h) / 2.0);
     }
     let path = win_box_path(w, h, radius);
+    if only != 1 {
+        win_fill_rect(g, it, i, h, path);
+    }
+    if it.line[i] > 0 and only != 0 {
+        let pen = win_pen(it.stroke[i], cast<f64>(math::max<i32>(it.alpha[i], it.alpha2[i])) / 1000.0, cast<f64>(it.line[i]) / 10.0 * s, 0, 0);
+        win_stroke(g, pen, path);
+        win_drop_pen(pen);
+    }
+    win_drop_path(path);
+}
+
+fn win_fill_rect(g: usize, it: &Overlay, i: i64, h: f64, path: usize) -> void {
     var brush: usize = 0;
     if it.alpha2[i] != it.alpha[i] {
         var from = [2]f32{ cast<f32>(0.0), cast<f32>(-h / 2.0) };
@@ -1214,12 +1254,6 @@ fn win_draw_rect(g: usize, it: &Overlay, i: i64, s: f64) -> void {
     }
     win_fill(g, brush, path);
     win_drop_brush(brush);
-    if it.line[i] > 0 {
-        let pen = win_pen(it.stroke[i], cast<f64>(math::max<i32>(it.alpha[i], it.alpha2[i])) / 1000.0, cast<f64>(it.line[i]) / 10.0 * s, 0, 0);
-        win_stroke(g, pen, path);
-        win_drop_pen(pen);
-    }
-    win_drop_path(path);
 }
 
 fn win_fill_points(g: usize, brush: usize, points: []f32, count: i64) -> void {
@@ -1264,7 +1298,7 @@ fn win_draw_line(g: usize, it: &Overlay, i: i64, s: f64) -> void {
     win_drop_brush(brush);
 }
 
-fn win_draw_arrow(g: usize, it: &Overlay, i: i64, s: f64) -> void {
+fn win_draw_arrow(g: usize, it: &Overlay, i: i64, s: f64, only: i64) -> void {
     let x0 = cast<f64>(it.x[i]) * s;
     let y0 = cast<f64>(it.y[i]) * s;
     let x1 = cast<f64>(it.w[i]) * s;
@@ -1278,7 +1312,7 @@ fn win_draw_arrow(g: usize, it: &Overlay, i: i64, s: f64) -> void {
     let head = cast<f64>(it.line2[i]) * s;
     let spread = cast<f64>(it.rot[i]) * s;
     let alpha = cast<f64>(it.alpha[i]) / 1000.0;
-    if it.line[i] > 0 {
+    if it.line[i] > 0 and only != 1 {
         let width = cast<f64>(it.line[i]) / 10.0 * s;
         let pen = win_pen(it.color[i], alpha, width, 0, 0);
         if it.dash[i] > 0 {
@@ -1290,6 +1324,9 @@ fn win_draw_arrow(g: usize, it: &Overlay, i: i64, s: f64) -> void {
         win_stroke(g, pen, path);
         win_drop_path(path);
         win_drop_pen(pen);
+    }
+    if only == 0 {
+        return;
     }
     let points = [6]f32{ cast<f32>(x1), cast<f32>(y1), cast<f32>(x1 - dx * head - dy * spread / 2.0), cast<f32>(y1 - dy * head + dx * spread / 2.0), cast<f32>(x1 - dx * head + dy * spread / 2.0), cast<f32>(y1 - dy * head - dx * spread / 2.0) };
     let view = points.as_slice();
