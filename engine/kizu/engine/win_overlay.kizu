@@ -191,6 +191,10 @@ pub struct WinCanvas {
     text_cache: WinTextCache,
     text_epoch: i64,
     area: PaintBox,
+    // WHY: 全体を塗り直すコマでも、前のコマから変わらない先頭の部品を塗った絵を覚えておき、その上だけを塗る。動かない部品が多いと GDI+ で毎コマ全部を塗り直すのが垂直同期に間に合わない。
+    under: usize,
+    under_count: i64,
+    under_used: bool,
 }
 
 struct WinFace {
@@ -254,7 +258,7 @@ pub fn new_win_canvas() -> WinCanvas {
         share = cast<f64>(ascent.value % 65536) / cast<f64>(em.value % 65536);
     }
     let cap = win_cap(family.value, win_bold(), format.value, share);
-    return WinCanvas { pixels: 0, width: 0, height: 0, bitmap: 0, graphics: 0, family: family.value, format: format.value, ascent: share, cap: cap, style: win_bold(), embolden: 0.06, font_data: 0, font_bytes: 0, shade: WinShade { pixels: 0, bitmap: 0, graphics: 0, width: 0, height: 0, alpha: -1 }, images: [512]usize{}, streams: [512]usize{}, image_names: win_no_icon_name, image_total: 0, language: win_first_language(), base_family: family.value, base_ascent: share, base_cap: 0.0, base_style: win_bold(), base_embolden: 0.06, base_font_data: 0, base_font_bytes: 0, photos: [8]usize{}, photo_pixels: [8]usize{}, views: [4]usize{}, view_pixels: [4]usize{}, stand_in: 0, stand_in_pixels: 0, system_face: WinFace { family: family.value, ascent: share, cap: cap, style: win_bold(), embolden: 0.06, data: 0, bytes: 0 }, more: [4]WinFace{ no_win_face(), no_win_face(), no_win_face(), no_win_face() }, more_keys: [4]i64{}, light: WinSurface { pixels: 0, bitmap: 0, graphics: 0 }, painted: new_painted(), text_cache: new_win_text_cache(), text_epoch: 0, area: empty_box() };
+    return WinCanvas { pixels: 0, width: 0, height: 0, bitmap: 0, graphics: 0, family: family.value, format: format.value, ascent: share, cap: cap, style: win_bold(), embolden: 0.06, font_data: 0, font_bytes: 0, shade: WinShade { pixels: 0, bitmap: 0, graphics: 0, width: 0, height: 0, alpha: -1 }, images: [512]usize{}, streams: [512]usize{}, image_names: win_no_icon_name, image_total: 0, language: win_first_language(), base_family: family.value, base_ascent: share, base_cap: 0.0, base_style: win_bold(), base_embolden: 0.06, base_font_data: 0, base_font_bytes: 0, photos: [8]usize{}, photo_pixels: [8]usize{}, views: [4]usize{}, view_pixels: [4]usize{}, stand_in: 0, stand_in_pixels: 0, system_face: WinFace { family: family.value, ascent: share, cap: cap, style: win_bold(), embolden: 0.06, data: 0, bytes: 0 }, more: [4]WinFace{ no_win_face(), no_win_face(), no_win_face(), no_win_face() }, more_keys: [4]i64{}, light: WinSurface { pixels: 0, bitmap: 0, graphics: 0 }, painted: new_painted(), text_cache: new_win_text_cache(), text_epoch: 0, area: empty_box(), under: 0, under_count: 0, under_used: false };
 }
 
 fn win_first_language() -> i64 {
@@ -470,14 +474,39 @@ pub fn win_paint_canvas(canvas: &var WinCanvas, width: i64, height: i64, overlay
         return;
     }
     painted_start(&var canvas.painted);
-    if canvas.graphics != 0 and painted_patchable(&canvas.painted, overlay, texts, width, height) and win_find_patch(canvas, overlay, texts) {
+    canvas.under_used = false;
+    let patchable = canvas.graphics != 0 and painted_patchable(&canvas.painted, overlay, texts, width, height);
+    var still = 0;
+    if patchable {
+        still = win_still_count(&canvas.painted, overlay);
+    }
+    if still < canvas.under_count {
+        canvas.under_count = 0;
+    }
+    if patchable and win_find_patch(canvas, overlay, texts) {
         canvas.painted.whole = false;
         win_paint_patch(canvas, overlay, texts);
     } else {
-        win_clear_canvas(canvas, width, height);
-        win_paint_overlay(canvas, overlay, texts);
+        win_paint_overlay(canvas, width, height, overlay, texts, still);
     }
     painted_keep(&var canvas.painted, overlay, texts, width, height);
+}
+
+fn win_still_count(painted: &Painted, overlay: &Overlay) -> i64 {
+    for 0..overlay.count |i| {
+        if painted_changed(painted, overlay, i) {
+            return i;
+        }
+    }
+    return overlay.count;
+}
+
+pub fn win_canvas_painted_report(canvas: &WinCanvas) -> i64 {
+    let report = painted_report(&canvas.painted);
+    if canvas.painted.whole and canvas.under_used {
+        return report - 1;
+    }
+    return report;
 }
 
 fn win_find_patch(canvas: &var WinCanvas, overlay: &Overlay, texts: &Words) -> bool {
@@ -530,6 +559,12 @@ fn win_clear_canvas(canvas: &var WinCanvas, width: i64, height: i64) -> void {
         win_drop_surface(canvas.pixels, canvas.bitmap, canvas.graphics);
         win_drop_surface(canvas.light.pixels, canvas.light.bitmap, canvas.light.graphics);
         canvas.light = WinSurface { pixels: 0, bitmap: 0, graphics: 0 };
+        if canvas.under != 0 {
+            // SAFETY: under came from VirtualAlloc and nothing else points into it.
+            unsafe VirtualFree(canvas.under, 0, 32768);
+        }
+        canvas.under = 0;
+        canvas.under_count = 0;
         let surface = win_surface(width, height);
         canvas.pixels = surface.pixels;
         canvas.bitmap = surface.bitmap;
@@ -657,18 +692,49 @@ pub fn win_address_f32(view: []f32) -> usize {
     return unsafe int_from_ptr<usize>(ptr_of(view));
 }
 
-fn win_paint_overlay(canvas: &var WinCanvas, overlay: &Overlay, texts: &Words) -> void {
+fn win_paint_overlay(canvas: &var WinCanvas, width: i64, height: i64, overlay: &Overlay, texts: &Words, still: i64) -> void {
+    var from = 0;
+    if canvas.under_count > 0 {
+        // SAFETY: under and pixels each hold width * height * 4 bytes (under_count is reset whenever the size changes).
+        unsafe memcpy(canvas.pixels, canvas.under, cast<usize>(canvas.width * canvas.height * 4));
+        from = canvas.under_count;
+        canvas.under_used = true;
+    } else {
+        win_clear_canvas(canvas, width, height);
+    }
     let g = canvas.graphics;
     let s = cast<f64>(canvas.height) / 1000.0;
     let whole = PaintBox { x0: 0, y0: 0, x1: canvas.width, y1: canvas.height };
     canvas.area = whole;
-    for 0..overlay.count |i| {
+    for from..overlay.count |i| {
+        if i == still and still > from {
+            win_keep_under(canvas, still);
+        }
         let b = win_item_box_font(canvas, overlay, i, texts);
         painted_set_box(&var canvas.painted, i, &b);
         win_paint_item(canvas, overlay, i, s, texts, &whole);
     }
+    if still == overlay.count and still > from {
+        win_keep_under(canvas, still);
+    }
     // SAFETY: g is valid.
     unsafe GdipFlush(g, 1);
+}
+
+fn win_keep_under(canvas: &var WinCanvas, count: i64) -> void {
+    let size = canvas.width * canvas.height * 4;
+    if canvas.under == 0 {
+        // SAFETY: plain call; returns zeroed memory or 0.
+        canvas.under = unsafe VirtualAlloc(0, cast<usize>(size), 12288, 4);
+    }
+    if canvas.under == 0 {
+        return;
+    }
+    // SAFETY: graphics is valid; flushing finishes the items painted so far so the pixels can be read.
+    unsafe GdipFlush(canvas.graphics, 1);
+    // SAFETY: under and pixels each hold width * height * 4 bytes.
+    unsafe memcpy(canvas.under, canvas.pixels, cast<usize>(size));
+    canvas.under_count = count;
 }
 
 fn win_paint_item(canvas: &var WinCanvas, overlay: &Overlay, i: i64, s: f64, texts: &Words, area: &PaintBox) -> void {

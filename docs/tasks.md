@@ -72,3 +72,4 @@ kega で「AI が変更 → 検査 → 見つけたミスをルールにする�
 - [x] K66 コードで作る形 (`Look` の `mesh_data`) の地の色 `MeshData` の `color` (光らせる形の地を暗くできる。#158) と、頂点ごとの色・粗さの係数 (`m.v` の頂点ごとの 7・8 番目。0 が元のまま。#159) を Mac・Windows・Web に足し、`engine/tests/mesh_look` の 2 枚目で撮って確かめる (Roblox は描かない)
 - [x] K67 コードで作る形の画素ごとの細部 (`MeshData` の `detail_scale`・`detail_bump`・`detail_rough`・`detail_kind`・`detail_axis`。物体の座標の雑音で法線と粗さを揺らす粒・筋・傷。画像は持たない。#161) を Mac・Windows・Web に足し、`engine/tests/mesh_look` の 3 枚目で撮って確かめる (Roblox は描かない)
 - [x] K68 Windows の重ねる 2D の字が毎コマ動く・値が変わる場面でも垂直同期の上限を保つ: 字の塗った被覆を文言と 1 字ごとに覚えて写す (`win_text_cache.kizu`。#164。`engine/tests/overlay_motion` で Windows 機の fps と CPU を測る)
+- [x] K69 Windows の重ねる 2D を全体で描き直すフレームでも垂直同期の上限を保つ: 前から変わらない先頭の部品を塗った絵を覚え、その上だけを塗る (`WinCanvas.under`。#166。`engine/tests/overlay_motion` の `--scene cover` で測る)
