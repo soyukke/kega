@@ -73,3 +73,4 @@ kega で「AI が変更 → 検査 → 見つけたミスをルールにする�
 - [x] K67 コードで作る形の画素ごとの細部 (`MeshData` の `detail_scale`・`detail_bump`・`detail_rough`・`detail_kind`・`detail_axis`。物体の座標の雑音で法線と粗さを揺らす粒・筋・傷。画像は持たない。#161) を Mac・Windows・Web に足し、`engine/tests/mesh_look` の 3 枚目で撮って確かめる (Roblox は描かない)
 - [x] K68 Windows の重ねる 2D の字が毎コマ動く・値が変わる場面でも垂直同期の上限を保つ: 字の塗った被覆を文言と 1 字ごとに覚えて写す (`win_text_cache.kizu`。#164。`engine/tests/overlay_motion` で Windows 機の fps と CPU を測る)
 - [x] K69 Windows の重ねる 2D を全体で描き直すフレームでも垂直同期の上限を保つ: 前から変わらない先頭の部品を塗った絵を覚え、その上だけを塗る (`WinCanvas.under`。#166。`engine/tests/overlay_motion` の `--scene cover` で測る)
+- [x] K70 Windows の host がコマごとの時間を所ごと (2D の塗りは部品の種類ごとの時間と数・塗り方、GPU へ写す所、3D の命令、表示を待つ所) にファイルへ出す口 `KEGA_FRAME_TIMES` と、重いコマの内訳をまとめる `tools/frame_times.py` を足す (#22。Mac と Web は OS の道具で見えるので足さない。`engine/tests/frame_times`)

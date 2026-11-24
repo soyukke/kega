@@ -5,7 +5,8 @@ mywin). The window runs on the signed-in desktop through a scheduled task; the p
 seconds and the task is stopped by Windows after seconds + 60. --seconds <n> (default 60), --exe <probe.exe> reuses a
 built probe, --shots <dir> also fetches 12 shots of the scene (motion100.raw ..) drawn by the Windows shots. --scene
 cover measures the other scene: about 100 still items under a full-screen rect whose alpha changes every frame and 60
-moving lines, so the overlay is repainted whole every frame (default motion: the moving texts)."""
+moving lines, so the overlay is repainted whole every frame (default motion: the moving texts). --times <file> also sets
+KEGA_FRAME_TIMES for the window, fetches the per-frame times to <file> and sums them up with tools/frame_times.py."""
 
 import os
 import shutil
@@ -56,9 +57,10 @@ def powershell(host, script):
     return ssh(host, "powershell -NoProfile -NonInteractive -Command \"" + script.replace('"', '\\"') + "\"")
 
 
-def measure(host, seconds, scene):
+def measure(host, seconds, scene, times):
     task = "kega-overlay-motion"
-    action = f"$a = New-ScheduledTaskAction -Execute 'conhost.exe' -Argument '--headless cmd /c kega-motion\\motion.exe window {seconds} {scene} > kega-motion\\out.txt 2>&1' -WorkingDirectory $env:USERPROFILE"
+    env = "set KEGA_FRAME_TIMES=kega-motion\\times.txt&& " if times else ""
+    action = f"$a = New-ScheduledTaskAction -Execute 'conhost.exe' -Argument '--headless cmd /c {env}kega-motion\\motion.exe window {seconds} {scene} > kega-motion\\out.txt 2>&1' -WorkingDirectory $env:USERPROFILE"
     settings = f"$s = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Seconds {seconds + 60}) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries"
     principal = "$p = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive"
     powershell(host, f"{action}; {settings}; {principal}; Register-ScheduledTask -TaskName {task} -Action $a -Settings $s -Principal $p -Force | Out-Null; Start-ScheduledTask -TaskName {task}")
@@ -107,7 +109,12 @@ def main():
                 for n in range(12):
                     subprocess.run(["scp", "-q", f"{host}:kega-motion/motion{100 + n}.raw", str(dest)], check=True)
             if seconds > 0:
-                report(measure(host, seconds, scene))
+                times = option("--times", "")
+                report(measure(host, seconds, scene, times))
+                if times:
+                    sys.stdout.flush()
+                    subprocess.run(["scp", "-q", f"{host}:kega-motion/times.txt", times], check=True)
+                    subprocess.run([sys.executable, str(ROOT / "tools/frame_times.py"), times], check=True)
         finally:
             ssh(host, "rmdir /s /q kega-motion", check=False)
 
