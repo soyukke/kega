@@ -15,7 +15,8 @@ VERSION = "# kega-frame-times 1 us"
 SPANS = ["pace", "events", "game", "host", "views", "paint", "upload", "scene", "photos", "present", "other", "log"]
 KINDS = ["rect", "line", "arrow", "text", "shade", "image", "ring", "image_polygon", "polygon"]
 WAITS = ["pace", "present"]
-MODES = {-1: "塗らない (窓が隠れた)", 0: "前のまま", 1: "範囲だけ", 2: "全体", 3: "全体 (覚えた下の層から)"}
+LATER = ["prepare"]
+MODES = {-1: "塗らない (窓が隠れた)", 0: "前のまま", 1: "範囲だけ", 2: "全体", 3: "全体 (覚えた下の層から)", 4: "全体 (覚えた部品の絵を重ねた)", 5: "全体 (覚えた下の層と部品の絵から)"}
 LABELS = {
     "pace": "上限の fps まで待つ",
     "events": "入力を読む",
@@ -44,7 +45,10 @@ def read(path):
             continue
         if len(values) != len(names):
             raise SystemExit(f"frame times: {path} の {number} 行目の列が {len(values)} 個 (見出しは {len(names)} 個)")
-        rows.append(dict(zip(names, (int(v) for v in values))))
+        row = dict(zip(names, (int(v) for v in values)))
+        for name in LATER:
+            row.setdefault(name, 0)
+        rows.append(row)
     return rows
 
 
@@ -53,7 +57,7 @@ def busy(row):
 
 
 def paint_other(row):
-    return row["paint"] - row["boxes"] - sum(row[k] for k in KINDS)
+    return row["paint"] - row["boxes"] - row["prepare"] - sum(row[k] for k in KINDS)
 
 
 def percentile(values, share):
@@ -74,7 +78,8 @@ def split(rows, over_us):
 def breakdown(heavy, calm):
     parts = [(s, LABELS[s], lambda r, s=s: r[s]) for s in SPANS]
     parts.insert(SPANS.index("paint") + 1, ("boxes", "  範囲を測る (字の大きさなど)", lambda r: r["boxes"]))
-    at = SPANS.index("paint") + 2
+    parts.insert(SPANS.index("paint") + 2, ("prepare", "  字を先に作る (prepare_text)", lambda r: r["prepare"]))
+    at = SPANS.index("paint") + 3
     for k, kind in enumerate(KINDS):
         parts.insert(at + k, (kind, f"  {kind}", lambda r, kind=kind: r[kind]))
     parts.insert(at + len(KINDS), ("paint_other", "  写す・消す・GDI+ の flush", paint_other))

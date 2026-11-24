@@ -5,7 +5,10 @@ mywin). The window runs on the signed-in desktop through a scheduled task; the p
 seconds and the task is stopped by Windows after seconds + 60. --seconds <n> (default 60), --exe <probe.exe> reuses a
 built probe, --shots <dir> also fetches 12 shots of the scene (motion100.raw ..) drawn by the Windows shots. --scene
 cover measures the other scene: about 100 still items under a full-screen rect whose alpha changes every frame and 60
-moving lines, so the overlay is repainted whole every frame (default motion: the moving texts). --times <file> also sets
+moving lines, so the overlay is repainted whole every frame (default motion: the moving texts). --scene layers: 60 lines
+that cross the screen every frame at the bottom of the overlay, about 100 still items above them, and every 400 frames
+a new screen of 30 texts in words not drawn before. --scene prepare: the same, and the next screen's texts are
+given to prepare_text 200 frames before they show. --times <file> also sets
 KEGA_FRAME_TIMES for the window, fetches the per-frame times to <file> and sums them up with tools/frame_times.py."""
 
 import os

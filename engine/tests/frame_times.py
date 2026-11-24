@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Verify the per-frame times file (engine/kizu/engine/frame_times.kizu) and its reader (tools/frame_times.py): a native
 probe feeds known spans and paint times for 6 frames (frame 4 spends 8 ms on text instead of waiting in present), and
-the reader must read every column back, the spans must add up to the interval, and the report must name the text paint
-as what grows in the heavy frame. Unused times (no KEGA_FRAME_TIMES) must stay off."""
+the reader must read every column back (and files of the older shape without the columns added later), the spans must
+add up to the interval, and the report must name the text paint as what grows in the heavy frame. Unused times (no
+KEGA_FRAME_TIMES) must stay off."""
 
 import contextlib
 import io
@@ -43,7 +44,7 @@ def expect(rows):
             "log": 5, "pace": 100, "events": 50, "game": 300, "host": 20, "views": 0,
             "paint": 8500 if heavy else 1100, "upload": 150, "scene": 400, "photos": 0,
             "present": 0 if heavy else 4000, "other": 10,
-            "items": 40 + k, "mode": k % 5 - 1, "patches": k, "area": 1000 * k, "boxes": 100,
+            "items": 40 + k, "mode": k % 5 - 1, "patches": k, "area": 1000 * k, "boxes": 100, "prepare": 30,
             "rect": 300, "rect_n": 2, "text": 8000 if heavy else 600, "text_n": 1, "polygon": 50, "polygon_n": 1,
             "line": 0, "line_n": 0, "image": 0, "image_n": 0,
         }
@@ -73,6 +74,17 @@ def check_report(rows):
     print(text.rstrip())
 
 
+def check_older(path, older):
+    lines = path.read_text(encoding="utf-8").splitlines()
+    names = lines[1].split()
+    drop = [names.index(name) for name in frame_times.LATER]
+    kept = [" ".join(v for k, v in enumerate(line.split()) if k not in drop) for line in lines[1:]]
+    older.write_text("\n".join([lines[0]] + kept) + "\n", encoding="utf-8")
+    rows = frame_times.read(older)
+    if any(r[name] != 0 for r in rows for name in frame_times.LATER) or [r["text"] for r in rows] != [r["text"] for r in frame_times.read(path)]:
+        raise SystemExit(f"frame times: 後から足した列 {frame_times.LATER} の無い前の形のファイルを読めない")
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix="kega-frame-times-") as tmp:
         work = Path(tmp).resolve()
@@ -87,6 +99,7 @@ def main():
         rows = frame_times.read(out)
         expect(rows)
         check_report(rows)
+        check_older(out, work / "older.txt")
         print("frame times: 6 コマの所ごとの時間・塗りの内訳を書いて読めた")
 
 
