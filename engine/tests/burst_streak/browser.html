@@ -1,0 +1,74 @@
+<!doctype html><meta charset="utf-8"><title>Burst streak test</title>
+<script type="importmap">{"imports": {"three": "./vendor/three/build/three.module.js", "three/addons/": "./vendor/three/examples/jsm/"}}</script>
+<style>body { margin: 0; } #stage { width: 640px; height: 360px; }</style>
+<div id="stage"></div><pre id="result">waiting</pre>
+<script type="module">
+import { createLook } from "./look.js";
+import { instantiateKizu } from "./dist/app.mjs";
+const W = 640, H = 360, M = 0.001;
+try {
+  const bytes = await (await fetch("./dist/app.wasm")).arrayBuffer();
+  let boxes = [];
+  let bursts = [];
+  let camera = null;
+  const values = [];
+  const impl = {
+    draw_box(_, x, y, z, w, h, d, yaw, pitch, roll, color, material, shape, alpha) {
+      boxes.push({ x, y, z, w, h, d, yaw, pitch, roll, color: color >>> 0, material, shape, alpha });
+    },
+    draw_burst(_, kind, x, y, z, dx, dy, dz, color, count, age, life, speed, size, seed) {
+      bursts.push({ kind, x, y, z, dx, dy, dz, color: color >>> 0, count, age, life, speed, size, seed });
+    },
+    draw_burst_motion(_, gravity, drag, floor, bounce, flags) { bursts.at(-1).motion = { gravity, drag, floor, bounce, flags }; },
+    draw_burst_streak(_, k, minLen, width, glow) { bursts.at(-1).streak = { k, minLen, width, glow }; },
+    set_camera(_, ex, ey, ez, tx, ty, tz, fov) { camera = { eye: [ex, ey, ez], target: [tx, ty, tz], fov: fov * M }; },
+    give_look(_, at, high, low) {
+      const bits = new DataView(new ArrayBuffer(8));
+      bits.setUint32(0, high >>> 0);
+      bits.setUint32(4, low >>> 0);
+      values[at] = bits.getFloat64(0);
+    },
+  };
+  const host = Object.fromEntries(WebAssembly.Module.imports(new WebAssembly.Module(bytes)).filter(i => i.module === "host").map(i => [i.name, impl[i.name] ?? (() => {})]));
+  const program = await instantiateKizu(bytes, {host, write: () => true});
+  program.start();
+  program.exports.look();
+  const look = createLook(document.querySelector("#stage"), {}, values);
+  look.setSize(W, H, 1);
+  const out = Object.assign(document.createElement("canvas"), {width: W, height: H});
+  const g = out.getContext("2d", {willReadFrequently: true});
+  window.shoot = (which) => {
+    boxes = [];
+    bursts = [];
+    if (!program.exports.draw(which)) throw Error("draw");
+    look.setBoxes(boxes);
+    look.setLights([]);
+    look.setMeshes([]);
+    look.setBursts(bursts);
+    look.setEnv(null);
+    look.setSky(null);
+    look.setFog(null);
+    look.setPuffs([], camera);
+    look.view.position.set(camera.eye[0] * M, camera.eye[1] * M, camera.eye[2] * M);
+    look.view.lookAt(camera.target[0] * M, camera.target[1] * M, camera.target[2] * M);
+    look.view.fov = camera.fov * (180 / Math.PI);
+    look.view.updateProjectionMatrix();
+    look.follow(camera.target[0] * M, camera.target[2] * M);
+    look.render();
+    g.clearRect(0, 0, W, H);
+    g.drawImage(look.renderer.domElement, 0, 0, W, H);
+    const { data } = g.getImageData(0, 0, W, H);
+    const bgra = new Uint8Array(W * H * 4);
+    for (let k = 0; k < W * H; k += 1) {
+      bgra[4 * k] = data[4 * k + 2];
+      bgra[4 * k + 1] = data[4 * k + 1];
+      bgra[4 * k + 2] = data[4 * k];
+      bgra[4 * k + 3] = 255;
+    }
+    let text = "";
+    for (let k = 0; k < bgra.length; k += 0x8000) text += String.fromCharCode(...bgra.subarray(k, k + 0x8000));
+    return btoa(text);
+  };
+  result.textContent = "ready";
+} catch (error) { result.textContent = "error " + String(error.stack || error); }
+</script>
