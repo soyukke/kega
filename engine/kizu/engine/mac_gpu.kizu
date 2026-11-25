@@ -654,7 +654,7 @@ fn shader_source() -> []u8 {
         \\}
         \\
         \\// メッシュの光の殻 (set_mesh_aura): 法線の向きへ膨らませ、視線の奥へずらした写しの裏の面だけを、光を受けずに重ねる。
-        \\// Part の color は線形の色と強さ、glow は幅 (m)・秒・模様・足し算。式は win_gpu.kizu の aura_* と look.js の AURA_* と同じ。
+        \\// Part の color は線形の色と強さ、glow は幅 (m)・秒・模様・足し算、p.x は add_mesh の scale (模様はメッシュの座標 × scale の m)。式は win_gpu.kizu の aura_* と look.js の AURA_* と同じ。
         \\struct AuraOut { float4 pos [[position]]; float3 world; float3 normal; float3 local; };
         \\
         \\vertex AuraOut aura_vertex(uint vid [[vertex_id]], const device float* verts [[buffer(0)]], constant Part& part [[buffer(1)]],
@@ -666,7 +666,8 @@ fn shader_source() -> []u8 {
         \\  float3 normal = r * n;
         \\  normal = length(normal) > 0.0 ? normalize(normal) : float3(0.0, 1.0, 0.0);
         \\  float reach = clamp(length(world - u.eye.xyz) / 15.0, 0.1, 1.5);
-        \\  float breath = 1.0 + 0.2 * sin(part.glow.y * 2.5 + p.y * 2.0);
+        \\  float3 m = p * part.p.x;
+        \\  float breath = 1.0 + 0.2 * sin(part.glow.y * 2.5 + m.y * 2.0);
         \\  world += normal * (part.glow.x * reach * breath);
         \\  float3 away = world - u.eye.xyz;
         \\  world += (length(away) > 0.0 ? normalize(away) : u.front.xyz) * 0.4;
@@ -674,7 +675,7 @@ fn shader_source() -> []u8 {
         \\  o.pos = u.view_proj * float4(world, 1.0);
         \\  o.world = world;
         \\  o.normal = normal;
-        \\  o.local = p;
+        \\  o.local = m;
         \\  return o;
         \\}
         \\
@@ -2700,6 +2701,7 @@ pub fn aura_part(scene: &Scene, a: i64) -> [32]f32 {
     part[21] = cast<f32>(cast<f64>(scene.atime[a]) / 1000.0);
     part[22] = cast<f32>(scene.amode[a]);
     part[23] = cast<f32>(scene.ablend[a]);
+    part[24] = cast<f32>(cast<f64>(scene.gscale[cast<i64>(scene.amesh[a])]) / 1000.0);
     return part;
 }
 
