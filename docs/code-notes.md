@@ -137,6 +137,10 @@ host からロジックへの入力。host は毎フレーム、起きた入力�
 - `event_language`: 今の言語の番号 (`languages.kizu`。`language_ja` 1・`language_en` 2・`language_zh_cn` 3・`language_zh_tw` 4・`language_ko` 5・`language_de` 6・`language_es` 7・`language_fr` 8・`language_pl` 9・`language_pt_br` 10・`language_ru` 11・`language_it` 12・`language_tr` 13・`language_uk` 14・`language_th` 15・`language_vi` 16)。host は始めた時と、知らせ `note_language` で替えた後に送る (Mac・Windows は `mac_use_texts`・`win_use_texts` (か `*_use_languages`) を呼んだ時だけ。Roblox も送る)。設定の画面で今の言語を見せるのに使う。
 - `event_fullscreen`: 全画面か (a = 1 全画面・0 ウィンドウ)。host は始めた時と、変わった時 (知らせ `note_fullscreen` でも、プレイヤーが OS の操作で替えても) に送る。設定の画面で今の形を見せるのに使う。
 - `event_window_size`: ウィンドウの中の大きさ (a 幅・b 高さ。OS の論理の大きさ: Mac は point、Windows は 96 dpi の画素)。Mac・Windows は始めた時と、変わった時 (知らせ `note_window_size` でも、プレイヤーが端を引いても、全画面でも) に送る。
+- `event_stage_pixels` (36): 舞台を描く画素 (a 幅・b 高さ。整数に丸める)。舞台の高さ 1000 の単位が b 画素に描かれる。host は始めた時と、変わった時 (端を引いた・全画面・画面の拡大率が変わった) に送り、同じ値は送らない。Mac は舞台の point × `backingScaleFactor`、Windows は DPI の拡大を掛けた物理の画素 (クライアントの中の舞台。最小化の間は送らない)、Web は重ねる 2D の canvas の大きさ (舞台の CSS の大きさ × `min(devicePixelRatio, 2)`。`?record`・`?verify` は録画の大きさ (既定 1280×720・`?size=`))、Roblox は `ViewportSize` (GUI の画素)。headless の shot・layout・play で使うゲームは、その大きさ (shot は `stage_pixels_width()`・`stage_pixels_height()` の 1280×720) をゲームの binding が送る。
+  - 窓ではなく舞台の画素にしたのは、Mac・Windows の舞台は 16:9 のまま窓の中に置き (余りは黒)、字を塗るのも舞台の大きさの canvas だから (同じ窓でも縦長なら舞台は窓より低い)。`event_window_size` は OS の論理の大きさのまま残す (窓の大きさを替える設定はこちらを使う)。
+  - 再現性: 入力の 1 つとして `app_event` に届くだけなので、ゲームが行の分け方などに使う時は、ほかの入力と同じく受けた値で決める (headless の `app` の台本・`./kega play` の `pixels <幅> <高さ>`・Web の録画は同じ値を流すので、native と wasm と Luau で同じ結果になる)。遊びの結果を変える使い方をするなら、ゲームの入力の列に残す。受けないゲームは何も変わらない。
+- `stage_pixels_width`・`stage_pixels_height`: headless (shot の 1280×720) の舞台の画素。
 - `event_pad_connect`: パッドをつないだ・外した (a はパッドの番号、b は 1 つないだ・0 外した、c は種類: `pad_kind_xbox`・`pad_kind_playstation`・`pad_kind_nintendo`・`pad_kind_unknown`。ボタンの案内の画像を選ぶため)。外れる時は、押していたボタンの up と 0 に戻った軸を先に渡す。
 - `event_is_pad`: パッドの event か (画面の案内を最後に触った入力 (キーかパッドか) に合わせる時に使う)。
 - `pad_a` ほか: ボタンの番号は Web の Gamepad API の standard mapping と同じ (位置で決まる: 0 は下の面のボタン (Xbox の A・PlayStation の ×・Nintendo の B)、1 右、2 左、3 上、4/5 肩、6/7 トリガー (半分より押したら押した)、8 select、9 start、10/11 スティックの押し込み、12..15 十字キーの上下左右、16 home)。
@@ -334,6 +338,7 @@ arm64 (AAPCS64) では、double 2〜4 個の構造体 (NSPoint・NSSize・NSRect
   wait <数>       フレームを進める (<数>s なら秒)
   button <番号>   画面のボタンを押す (text が出すボタンの番号)
   pad <番号>      ゲームパッド 0 のボタンを押して 1 フレーム後に離す (番号は input.kizu の pad_*)。gap フレーム進める
+  pixels <幅> <高さ>  舞台を描く画素が変わったことにする (event_stage_pixels。フレームは進めない)
   shot <出力.png> いまの画面を 1280x720 の PNG に描く
   text            いまの画面の文字を、上から順に「y x 文字」で出す (ボタンなら [button 番号] も)。前の出力から鳴った効果音も ♪ の行で
 ゲームの側 (desktop binding) は play_begin で記録を開き、play_step を順に読んで App に渡す。
@@ -363,6 +368,7 @@ arm64 (AAPCS64) では、double 2〜4 個の構造体 (NSPoint・NSSize・NSRect
 
 - ウィンドウと入力 (AppKit)。NSApplication を自分で回し (nextEventMatchingMask で溜まった入力を取り出す)、ウィンドウの中に 16:9 の 舞台を置く。入力は engine の event (engine/kizu/engine/input.kizu) にして溜め、host がフレームの前に App へ渡す。
 - `stage_aspect`: 舞台の幅 (高さ 1000 とした単位)。Web と同じ 16:9。
+- `tell_stage_pixels`: 舞台を描く画素 (幅・高さを丸めた物) が told と違えば `event_stage_pixels` を足し、今の値 (幅 × 100000 + 高さ) を返す (Mac・Windows の host が毎フレーム呼ぶ)。
 - ウィンドウの中身の大きさ (point) と、ピクセルへの倍率。
 - 舞台の位置と大きさ (point、左下から)。
 - 開発ウィンドウ (studio.kizu): 舞台の周りにツールパネルを置く。
