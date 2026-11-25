@@ -22,6 +22,22 @@ pub fn button_replay() -> i64 {
     return 2;
 }
 
+pub fn button_slow() -> i64 {
+    return 3;
+}
+
+pub fn sound_bump() -> i64 {
+    return 0;
+}
+
+pub fn song_theme() -> i64 {
+    return 0;
+}
+
+fn slow_sound_speed() -> f64 {
+    return 0.45;
+}
+
 pub fn max_inputs() -> i64 {
     return 256;
 }
@@ -73,6 +89,7 @@ pub struct App {
     pub hover_button: i64,
     pub language: i64,
     pub fullscreen: bool,
+    pub slow: bool,
     pub window: i64,
     pub buttons: engine::Buttons,
     pub screen: i64,
@@ -115,6 +132,7 @@ pub fn new_app(avatar: bool) -> App {
         hover_button: 0,
         language: 0,
         fullscreen: false,
+        slow: false,
         window: 0,
         buttons: engine::new_buttons(),
         screen: 0,
@@ -159,6 +177,7 @@ pub fn init_app(app: &var App, avatar: bool) -> void {
     app.hover_button = -1;
     app.language = 0;
     app.fullscreen = false;
+    app.slow = false;
     app.window = 0;
     app.buttons = engine::new_buttons();
     app.screen = screen_title();
@@ -268,6 +287,8 @@ fn press_key(app: &var App, key: i64) -> void {
         restart(app);
     } else if key == engine::key_letter(11) {
         switch_language(app);
+    } else if key == engine::key_letter(19) {
+        app.slow = !app.slow;
     } else if key == engine::key_letter(5) {
         var next = 1;
         if app.fullscreen {
@@ -298,6 +319,8 @@ fn press_pad(app: &var App, button: i64) -> void {
         pause(app);
     } else if button == engine::pad_select() {
         restart(app);
+    } else if button == engine::pad_y() {
+        app.slow = !app.slow;
     }
 }
 
@@ -306,6 +329,8 @@ fn press_button(app: &var App, id: i64) -> void {
         restart(app);
     } else if id == button_replay() {
         start_replay(app, false);
+    } else if id == button_slow() {
+        app.slow = !app.slow;
     }
 }
 
@@ -375,6 +400,11 @@ fn bump(app: &var App, input: u8, hurt: bool) -> void {
     }
     app.bump_hurt = hurt;
     app.bumped_at = app.clock;
+    var pitch = 1.0;
+    if !hurt {
+        pitch = 1.5;
+    }
+    engine::play(&var app.frame.sound, sound_bump(), 1.0, pitch);
     if hurt {
         engine::rumble(&var app.frame.notes, engine::rumble_last_pad(), 0.4, 0.9, 180);
     } else {
@@ -484,6 +514,12 @@ pub fn app_frame(app: &var App, micros: i64) -> void {
     engine::open_frame(&var app.frame);
     let dt = math::min<f64>(cast<f64>(math::max<i64>(micros, 0)) / 1000000.0, max_frame_seconds());
     app.clock = app.clock + dt;
+    engine::music(&var app.frame.sound, song_theme(), false);
+    var speed = 1.0;
+    if app.slow {
+        speed = slow_sound_speed();
+    }
+    engine::sound_speed(&var app.frame.sound, speed);
     if app.screen != screen_game() {
         screens_frame(app, micros);
     } else if app.phase == phase_replay() {
@@ -563,23 +599,23 @@ pub fn app_fingerprint(app: &App) -> i64 {
 }
 
 pub fn sound_count() -> i64 {
-    return 0;
+    return 1;
 }
 
 pub fn sound_name(id: i64) -> []u8 {
-    if id < 0 {
-        return "";
+    if id == sound_bump() {
+        return "bump";
     }
     return "";
 }
 
 pub fn song_count() -> i64 {
-    return 0;
+    return 1;
 }
 
 pub fn song_name(id: i64) -> []u8 {
-    if id < 0 {
-        return "";
+    if id == song_theme() {
+        return "theme";
     }
     return "";
 }
