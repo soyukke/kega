@@ -1395,7 +1395,7 @@ function puffFill(v, eye, front, out) {
 
 // 板の粒: カメラを向く板。pa: 位置・大きさ、pb: 伸ばす向き・模様のずれ、pc: 色 (線形)・濃さ、pd: 縁のぼけ・ちぎれ・経った秒・光を受ける割合。
 // メッシュの光の殻 (kizu の set_mesh_aura)。式は mac_gpu.kizu・win_gpu.kizu の aura_* と同じ。auraColor は線形の色と強さ、
-// auraGlow は幅 (m)・秒・模様・足し算、auraInverse はメッシュの置き方の逆 (模様はメッシュの座標で決める)。
+// auraGlow は幅 (m)・秒・模様・足し算、auraInverse はメッシュの置き方の逆に add_mesh の scale を掛けた物 (模様はメッシュの座標 × scale の m で決める)。
 const AURA_VERTEX = /* glsl */ `
 uniform vec4 auraGlow;
 uniform mat4 auraInverse;
@@ -1771,6 +1771,7 @@ export function createLook(canvasHost, materials = {}, values) {
   // 光の殻: メッシュの元の写しを殻の材質で描く (メッシュの写しと別に、殻の数だけ作って使い回す)。
   const auraCopies = [];
   const AURA_ORDER = 100000;
+  const auraScale = new THREE.Matrix4();
   const auraLinear = (c) => {
     const v = c / 255;
     return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
@@ -2073,7 +2074,7 @@ export function createLook(canvasHost, materials = {}, values) {
           const aura = auraCopy(m.id, j);
           aura.object.matrix.copy(copy.object.matrix);
           aura.object.matrixWorldNeedsUpdate = true;
-          aura.uniforms.auraInverse.value.copy(copy.object.matrix).invert();
+          aura.uniforms.auraInverse.value.copy(copy.object.matrix).invert().premultiply(auraScale.makeScale(m.scale * M, m.scale * M, m.scale * M));
           aura.uniforms.auraColor.value.set(auraLinear((a.color >>> 16) & 255), auraLinear((a.color >>> 8) & 255), auraLinear(a.color & 255), a.strength / 1000);
           aura.uniforms.auraGlow.value.set(a.width / 1000, a.time / 1000, a.mode, a.blend);
           aura.nodes.forEach((node, part) => {
