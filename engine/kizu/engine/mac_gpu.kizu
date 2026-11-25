@@ -522,6 +522,7 @@ fn shader_source() -> []u8 {
         \\  if (in.color.a < 0.999 && material != 6 && dot(in.normal, u.eye.xyz - in.world) < 0.0) { discard_fragment(); }
         \\  float3 albedo = u.shading.x > 0.5 ? godot_linear(in.color.rgb) : to_linear(in.color.rgb);
         \\  float3 color = albedo;
+        \\  if (material == 4 || material == 5) { color *= 1.0 + in.surface.x; }
         \\  float3 apart = float3(0.0);
         \\  if (material < 3) {
         \\    float rough = 0.6;
@@ -2627,11 +2628,13 @@ pub fn particle(scene: &Scene, b: i64, i: i64) -> [28]f32 {
     let reach = pace * t;
     let gravity = cast<f64>(scene.bgravity[b]) / 1000.0;
     var at = [3]f64{ cast<f64>(scene.bx[b]) / 1000.0 + dx / length * reach, cast<f64>(scene.by[b]) / 1000.0 + dy / length * reach + gravity * t * t / 2.0, cast<f64>(scene.bz[b]) / 1000.0 + dz / length * reach };
+    var v = [3]f64{ dx / length * pace, dy / length * pace + gravity * t, dz / length * pace };
     if scene.bdrag[b] != 0 or burst_floored(scene, b) {
         let start = [3]f64{ cast<f64>(scene.bx[b]) / 1000.0, cast<f64>(scene.by[b]) / 1000.0, cast<f64>(scene.bz[b]) / 1000.0 };
         let v0 = [3]f64{ dx / length * pace, dy / length * pace, dz / length * pace };
         let path = puff_path(&start, &v0, cast<f64>(scene.bdrag[b]) / 1000.0, gravity, t, burst_floored(scene, b), cast<f64>(scene.bfloor[b]) / 1000.0, cast<f64>(scene.bbounce[b]) / 1000.0);
         at = [3]f64{ path[0], path[1], path[2] };
+        v = [3]f64{ path[3], path[4], path[5] };
     }
     out[0] = cast<f32>(1.0);
     out[5] = cast<f32>(1.0);
@@ -2639,6 +2642,17 @@ pub fn particle(scene: &Scene, b: i64, i: i64) -> [28]f32 {
     out[12] = cast<f32>(size);
     out[13] = cast<f32>(size);
     out[14] = cast<f32>(size);
+    out[3] = cast<f32>(cast<f64>(scene.bglow[b]) / 1000.0);
+    if burst_streaked(scene, b) {
+        let launch = [3]f64{ dx / length, dy / length, dz / length };
+        let streak = streak_of(&v, &launch, cast<f64>(scene.bstreak[b]) / 1000.0, cast<f64>(scene.bstreak_min[b]) / 1000.0, cast<f64>(scene.bstreak_width[b]) / 1000.0);
+        for 0..3 |c| {
+            out[c] = cast<f32>(streak[c]);
+            out[4 + c] = cast<f32>(streak[3 + c]);
+            out[8 + c] = cast<f32>(streak[6 + c]);
+            out[12 + c] = cast<f32>(streak[9 + c]);
+        }
+    }
     out[16] = cast<f32>(at[0]);
     out[17] = cast<f32>(at[1]);
     out[18] = cast<f32>(at[2]);
@@ -2646,12 +2660,34 @@ pub fn particle(scene: &Scene, b: i64, i: i64) -> [28]f32 {
     out[21] = cast<f32>(cast<f64>((color / 256) % 256) / 255.0);
     out[22] = cast<f32>(cast<f64>(color % 256) / 255.0);
     out[23] = cast<f32>(0.9);
+    if burst_streaked(scene, b) {
+        out[23] = cast<f32>(math::min<f64>(fade, 0.998));
+    }
     out[24] = cast<f32>(4.0);
     if burst_adding(scene, b) {
         out[24] = cast<f32>(5.0);
     }
     out[25] = cast<f32>(4.0);
     return out;
+}
+
+pub fn streak_of(v: &[3]f64, launch: &[3]f64, k: f64, min_len: f64, width: f64) -> [12]f64 {
+    let speed = math::sqrt<f64>(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+    var d = [3]f64{ launch[0], launch[1], launch[2] };
+    if speed > 0.000001 {
+        d = [3]f64{ v[0] / speed, v[1] / speed, v[2] / speed };
+    }
+    var helper = [3]f64{ 0.0, 1.0, 0.0 };
+    if math::abs<f64>(d[1]) > 0.9 {
+        helper = [3]f64{ 1.0, 0.0, 0.0 };
+    }
+    var a = [3]f64{ helper[1] * d[2] - helper[2] * d[1], helper[2] * d[0] - helper[0] * d[2], helper[0] * d[1] - helper[1] * d[0] };
+    let size = math::sqrt<f64>(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]);
+    a = [3]f64{ a[0] / size, a[1] / size, a[2] / size };
+    let c = [3]f64{ d[1] * a[2] - d[2] * a[1], d[2] * a[0] - d[0] * a[2], d[0] * a[1] - d[1] * a[0] };
+    let long = math::max<f64>(math::max<f64>(min_len, speed * k), 0.0001);
+    let thin = math::max<f64>(width, 0.0001);
+    return [12]f64{ a[0], a[1], a[2], d[0], d[1], d[2], c[0], c[1], c[2], thin, long, thin };
 }
 
 fn particles_into(scene: &Scene, out: &var []f32, from: i64) -> i64 {
