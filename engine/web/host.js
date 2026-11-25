@@ -250,6 +250,10 @@ export async function start(config) {
       const it = bursts[bursts.length - 1];
       if (it) it.motion = { gravity, drag, floor, bounce, flags };
     },
+    draw_burst_streak(host, k, minLen, width, glow) {
+      const it = bursts[bursts.length - 1];
+      if (it) it.streak = { k, minLen, width, glow };
+    },
     bursts_lost(host, count) {
       if (!burstsLostTold) console.warn(`add_burst: 上限を超えた ${count} 個のまとまりを描かない`);
       burstsLostTold = true;

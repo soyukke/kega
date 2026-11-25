@@ -92,6 +92,10 @@ pub struct Scene {
     pub bfloor: [256]i32,
     pub bbounce: [256]i32,
     pub bflags: [256]i32,
+    pub bstreak: [256]i32,
+    pub bstreak_min: [256]i32,
+    pub bstreak_width: [256]i32,
+    pub bglow: [256]i32,
     pub bursts_lost: i64,
     pub burst_particles: i64,
     pub burst_last: i64,
@@ -256,6 +260,10 @@ pub fn new_scene() -> Scene {
         bfloor: [256]i32{},
         bbounce: [256]i32{},
         bflags: [256]i32{},
+        bstreak: [256]i32{},
+        bstreak_min: [256]i32{},
+        bstreak_width: [256]i32{},
+        bglow: [256]i32{},
         bursts_lost: 0,
         burst_particles: 0,
         burst_last: -1,
@@ -633,6 +641,10 @@ pub fn add_burst(scene: &var Scene, kind: i64, x: f64, y: f64, z: f64, dx: f64, 
     scene.bfloor[i] = 0;
     scene.bbounce[i] = 0;
     scene.bflags[i] = 0;
+    scene.bstreak[i] = 0;
+    scene.bstreak_min[i] = 0;
+    scene.bstreak_width[i] = 0;
+    scene.bglow[i] = 0;
     scene.burst_particles = scene.burst_particles + many;
     scene.burst_last = i;
     scene.bursts = i + 1;
@@ -684,6 +696,32 @@ pub fn set_burst_blend(scene: &var Scene, blend: i64) -> void {
             scene.bflags[i] = scene.bflags[i] - 2;
         }
     }
+}
+
+pub fn set_burst_streak(scene: &var Scene, k: f64, min_len: f64, width: f64) -> void {
+    let i = scene.burst_last;
+    if i < 0 {
+        return;
+    }
+    scene.bstreak[i] = mm(burst_clamp(k, 0.0, 10.0));
+    scene.bstreak_min[i] = mm(burst_clamp(min_len, 0.0, 100.0));
+    scene.bstreak_width[i] = mm(burst_clamp(width, 0.0, 10.0));
+}
+
+pub fn set_burst_glow(scene: &var Scene, glow: f64) -> void {
+    let i = scene.burst_last;
+    if i < 0 {
+        return;
+    }
+    scene.bglow[i] = mm(burst_clamp(glow, 0.0, 15.0));
+}
+
+pub fn burst_streaked(scene: &Scene, i: i64) -> bool {
+    return scene.bstreak_width[i] > 0;
+}
+
+pub fn burst_styled(scene: &Scene, i: i64) -> bool {
+    return burst_streaked(scene, i) or scene.bglow[i] > 0;
 }
 
 fn burst_clamp(v: f64, low: f64, high: f64) -> f64 {
@@ -1041,6 +1079,10 @@ fn mix_bursts(scene: &Scene, start: i64) -> i64 {
         if burst_moved(scene, i) {
             hash = mix(hash, cast<i64>(scene.bgravity[i]) * 3 + cast<i64>(scene.bdrag[i]) * 7 + cast<i64>(scene.bflags[i]));
             hash = mix(hash, cast<i64>(scene.bfloor[i]) * 5 + cast<i64>(scene.bbounce[i]));
+        }
+        if burst_styled(scene, i) {
+            hash = mix(hash, cast<i64>(scene.bstreak[i]) * 3 + cast<i64>(scene.bstreak_min[i]) * 7 + cast<i64>(scene.bstreak_width[i]));
+            hash = mix(hash, cast<i64>(scene.bglow[i]));
         }
     }
     return hash;
