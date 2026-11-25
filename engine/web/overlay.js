@@ -856,12 +856,38 @@ function image(g, it, s, images, photo) {
   const picture = tinted(source, it.color);
   if (it.kind === IMAGE_POLYGON) {
     polygonImage(g, it.vertices, s, picture);
+  } else if (it.warp) {
+    polygonImage(g, warpTriangles(it), s, picture, it.c > 0 ? [it.a, it.b, it.c, it.name] : null);
   } else if (it.c > 0) g.drawImage(picture, it.a, it.b, it.c, it.name, -w / 2, -h / 2, w, h);
   else g.drawImage(picture, -w / 2, -h / 2, w, h);
 }
 
+// 絵を網で歪める (kizu の set_warp)。知らせの列の 8 (cols・rows) と 9 (頂点ごとの dx・dy、1/100 単位) を絵に付け、使ったら true。
+export function addWarpArg(it, kind, value, extra) {
+  if (it.kind !== IMAGE || (kind !== 8 && kind !== 9)) return false;
+  if (kind === 8) it.warp = { cols: value, rows: extra, points: [] };
+  else it.warp?.points.push(value / 100, extra / 100);
+  return true;
+}
+
+// 升を 2 つの三角形 ((c,r)・(c+1,r)・(c+1,r+1) と (c,r)・(c+1,r+1)・(c,r+1)) に分け、頂点を回す前・反転する前の絵の中の位置 (中心が 0) にする。
+function warpTriangles(it) {
+  const { cols, rows, points } = it.warp;
+  const at = (c, r) => {
+    const k = (r * (cols + 1) + c) * 2;
+    return { x: -it.w / 2 + (it.w * c) / cols + points[k], y: -it.h / 2 + (it.h * r) / rows + points[k + 1], u: c / cols, v: r / rows };
+  };
+  const out = [];
+  for (let r = 0; r < rows; r += 1) {
+    for (let c = 0; c < cols; c += 1) {
+      out.push(at(c, r), at(c + 1, r), at(c + 1, r + 1), at(c, r), at(c + 1, r + 1), at(c, r + 1));
+    }
+  }
+  return out;
+}
+
 let polygonSurface;
-function polygonImage(g, vertices, s, picture) {
+function polygonImage(g, vertices, s, picture, part = null) {
   const transform = g.getTransform();
   const corners = vertices.map(({x,y}) => transform.transformPoint({x:x*s, y:y*s}));
   const left = Math.max(0, Math.floor(Math.min(...corners.map(p => p.x))));
@@ -896,7 +922,8 @@ function polygonImage(g, vertices, s, picture) {
     layer.closePath();
     layer.clip();
     layer.transform(a, b, c, d, p.x * s - a * p.u - c * p.v, p.y * s - b * p.u - d * p.v);
-    layer.drawImage(picture, 0, 0, 1, 1);
+    if (part) layer.drawImage(picture, part[0], part[1], part[2], part[3], 0, 0, 1, 1);
+    else layer.drawImage(picture, 0, 0, 1, 1);
     layer.restore();
   }
   g.resetTransform();
