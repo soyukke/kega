@@ -308,10 +308,10 @@ fn win_shader_source() -> []u8 {
         \\  return nl * (diffuse / PI + f * vis * d);
         \\}
         \\
-        \\float3 shade(float3 albedo, float metal, float rough, float coat, float specular, float fresnel, float3 normal, float3 world, float receives) {
+        \\float3 shade(float3 albedo, float metal, float rough, float coat, float specular, float fresnel, float3 normal, float3 world, float receives, bool turn) {
         \\  float3 n = normalize(normal);
         \\  float3 v = normalize(eye.xyz - world);
-        \\  if (dot(n, v) < 0.0) { n = -n; }
+        \\  if (turn && dot(n, v) < 0.0) { n = -n; }
         \\  float nv = max(dot(n, v), 0.001);
         \\  float3 diffuse = albedo * (1.0 - metal);
         \\  float3 spec = lerp((0.04).xxx * specular, albedo, metal);
@@ -413,10 +413,10 @@ fn win_shader_source() -> []u8 {
         \\  return c;
         \\}
         \\
-        \\float3 shade_godot(float3 albedo, float metal, float rough, float coat, float specular, float3 normal, float3 world, float receives, inout float3 apart) {
+        \\float3 shade_godot(float3 albedo, float metal, float rough, float coat, float specular, float3 normal, float3 world, float receives, bool turn, inout float3 apart) {
         \\  float3 n = normalize(normal);
         \\  float3 v = normalize(eye.xyz - world);
-        \\  if (dot(n, v) < 0.0) { n = -n; }
+        \\  if (turn && dot(n, v) < 0.0) { n = -n; }
         \\  float3 diffuse = albedo * (1.0 - metal);
         \\  float3 f0 = lerp((0.04).xxx * specular, albedo, metal);
         \\  float3 none = (0.0).xxx;
@@ -560,10 +560,10 @@ fn win_shader_source() -> []u8 {
         \\    if (material == 2) { rough = 0.08; metal = 0.8; }
         \\    if (i.surface.x >= 0.0) { rough = i.surface.x; }
         \\#ifdef POST
-        \\    if (shading.x > 0.5) { color = shade_godot(albedo, metal, rough, 0.0, i.surface.y, i.normal, i.world, i.receives, apart); }
-        \\    else { color = shade(albedo, metal, rough, 0.0, i.surface.y, i.surface.z, i.normal, i.world, i.receives); }
+        \\    if (shading.x > 0.5) { color = shade_godot(albedo, metal, rough, 0.0, i.surface.y, i.normal, i.world, i.receives, true, apart); }
+        \\    else { color = shade(albedo, metal, rough, 0.0, i.surface.y, i.surface.z, i.normal, i.world, i.receives, true); }
         \\#else
-        \\    color = shade(albedo, metal, rough, 0.0, i.surface.y, i.surface.z, i.normal, i.world, i.receives);
+        \\    color = shade(albedo, metal, rough, 0.0, i.surface.y, i.surface.z, i.normal, i.world, i.receives, true);
         \\#endif
         \\  }
         \\#ifdef POST
@@ -651,12 +651,12 @@ fn win_shader_source() -> []u8 {
         \\  return float4(o.xyz * d.y, o.w * d.z);
         \\}
         \\
-        \\Lit mesh_fragment(MeshOut i) {
+        \\Lit mesh_fragment(MeshOut i, bool front : SV_IsFrontFace) {
         \\  float4 base = pcolor * skin.Sample(smooth, i.uv);
         \\  float2 factor = pq.z > 0.5 ? max(1.0 + i.uv, 0.0) : (1.0).xx;
         \\  base.rgb *= factor.x;
         \\  float rough = clamp(pp.y * factor.y, 0.0, 1.0);
-        \\  float3 normal = i.normal;
+        \\  float3 normal = front ? i.normal : -i.normal;
         \\  float pixel = max(length(ddx(i.world)), length(ddy(i.world)));
         \\  if (pc0.w > 0.0) {
         \\    float size = dot(pc0.xyz, pc0.xyz);
@@ -675,16 +675,16 @@ fn win_shader_source() -> []u8 {
         \\#endif
         \\#ifdef POST
         \\  float3 apart = (0.0).xxx;
-        \\  float3 color = (shading.x > 0.5 ? shade_godot(base.rgb, pp.x, rough, pp.z, pq.x, normal, i.world, 1.0, apart) : shade(base.rgb, pp.x, rough, pp.z, pq.x, pq.y, normal, i.world, 1.0)) + pglow.rgb * factor.x;
+        \\  float3 color = (shading.x > 0.5 ? shade_godot(base.rgb, pp.x, rough, pp.z, pq.x, normal, i.world, 1.0, false, apart) : shade(base.rgb, pp.x, rough, pp.z, pq.x, pq.y, normal, i.world, 1.0, false)) + pglow.rgb * factor.x;
         \\  if (shading.z > 0.5) { return finish_apart(color, apart, i.world, base.a, i.pos.xy); }
         \\#else
-        \\  float3 color = shade(base.rgb, pp.x, rough, pp.z, pq.x, pq.y, normal, i.world, 1.0) + pglow.rgb * factor.x;
+        \\  float3 color = shade(base.rgb, pp.x, rough, pp.z, pq.x, pq.y, normal, i.world, 1.0, false) + pglow.rgb * factor.x;
         \\#endif
         \\  return finish(color, i.world, base.a, i.pos.xy);
         \\}
         \\
-        \\Lit glass_fragment(MeshOut i) {
-        \\  Lit lit = mesh_fragment(i);
+        \\Lit glass_fragment(MeshOut i, bool front : SV_IsFrontFace) {
+        \\  Lit lit = mesh_fragment(i, front);
         \\  lit.color.a = 0.0;
         \\  return lit;
         \\}
@@ -1199,6 +1199,7 @@ pub struct WinGpu {
     shadow_made: i64,
     compare: usize,
     solid: usize,
+    sides: [4]usize,
     depth_less: usize,
     depth_always: usize,
     blend: usize,
@@ -1341,7 +1342,7 @@ pub fn win_address_words(view: []usize) -> usize {
 }
 
 pub fn win_open_gpu(device: usize, context: usize) -> WinGpu {
-    var gpu = WinGpu { device: device, context: context, shape_vs: 0, shape_ps: 0, shadow_vs: 0, mesh_vs: 0, mesh_ps: 0, aura_vs: 0, aura_ps: 0, glass_ps: 0, puff_vs: 0, puff_ps: 0, puffs: 0, puffs_view: 0, mark: 0, mesh_shadow_vs: 0, part: 0, caster: 0, spot_view: [4]usize{}, spot_target: [4]usize{}, seen_view: 0, seen_target: 0, dim_view: 0, dim_target: 0, dim_ps: 0, blur_ps: 0, chain_ps: 0, join_ps: 0, compat_filter_ps: 0, compat_down_ps: 0, compat_up_ps: 0, post_made: false, even: 0, ldr: 0, ldr_view: 0, hdr: 0, hdr_view: 0, hdr_many: 0, hdr_target: 0, glow_a_target: [7]usize{}, glow_a_view: [7]usize{}, glow_b_target: [7]usize{}, glow_b_view: [7]usize{}, glow_w: [7]i64{}, glow_h: [7]i64{}, smooth: 0, depth_read: 0, white: 0, color: 0, color_target: 0, meshes: new_models(), look: default_look(), sky_vs: 0, sky_ps: 0, overlay_ps: 0, uniform: 0, batch: 0, place: 0, verts: 0, verts_view: 0, instances: 0, instances_view: 0, first: [5]i64{}, count: [5]i64{}, shadow_view: 0, shadow_target: 0, shadow_made: 0, compare: 0, solid: 0, depth_less: 0, depth_always: 0, blend: 0, depth_target: 0, depth_width: 0, depth_height: 0, layer: 0, layer_view: 0, layer_width: 0, layer_serial: -1, layer_height: 0, photo_ps: 0, photo_full: 0, photo_full_target: 0, photo_full_view: 0, photo_full_width: 0, photo_full_height: 0, photo_asks: new_photo_asks(), view_full: 0, view_full_target: 0, view_full_view: 0, view_full_width: 0, view_full_height: 0, failed: false, samples: 0 };
+    var gpu = WinGpu { device: device, context: context, shape_vs: 0, shape_ps: 0, shadow_vs: 0, mesh_vs: 0, mesh_ps: 0, aura_vs: 0, aura_ps: 0, glass_ps: 0, puff_vs: 0, puff_ps: 0, puffs: 0, puffs_view: 0, mark: 0, mesh_shadow_vs: 0, part: 0, caster: 0, spot_view: [4]usize{}, spot_target: [4]usize{}, seen_view: 0, seen_target: 0, dim_view: 0, dim_target: 0, dim_ps: 0, blur_ps: 0, chain_ps: 0, join_ps: 0, compat_filter_ps: 0, compat_down_ps: 0, compat_up_ps: 0, post_made: false, even: 0, ldr: 0, ldr_view: 0, hdr: 0, hdr_view: 0, hdr_many: 0, hdr_target: 0, glow_a_target: [7]usize{}, glow_a_view: [7]usize{}, glow_b_target: [7]usize{}, glow_b_view: [7]usize{}, glow_w: [7]i64{}, glow_h: [7]i64{}, smooth: 0, depth_read: 0, white: 0, color: 0, color_target: 0, meshes: new_models(), look: default_look(), sky_vs: 0, sky_ps: 0, overlay_ps: 0, uniform: 0, batch: 0, place: 0, verts: 0, verts_view: 0, instances: 0, instances_view: 0, first: [5]i64{}, count: [5]i64{}, shadow_view: 0, shadow_target: 0, shadow_made: 0, compare: 0, solid: 0, sides: [4]usize{}, depth_less: 0, depth_always: 0, blend: 0, depth_target: 0, depth_width: 0, depth_height: 0, layer: 0, layer_view: 0, layer_width: 0, layer_serial: -1, layer_height: 0, photo_ps: 0, photo_full: 0, photo_full_target: 0, photo_full_view: 0, photo_full_width: 0, photo_full_height: 0, photo_asks: new_photo_asks(), view_full: 0, view_full_target: 0, view_full_view: 0, view_full_width: 0, view_full_height: 0, failed: false, samples: 0 };
     if device == 0 or context == 0 {
         print("win: no Direct3D 11 device");
         gpu.failed = true;
@@ -1431,6 +1432,10 @@ pub fn win_open_gpu(device: usize, context: usize) -> WinGpu {
     var raster = [10]u32{ 3, 1, 0, 0, 0, 0, 1, 0, 1, 0 };
     let raster_view = raster.as_slice();
     gpu.solid = win_make1(device, 22, win_address_u32(raster_view));
+    gpu.sides[0] = win_raster(device, 1, false);
+    gpu.sides[1] = win_raster(device, 1, true);
+    gpu.sides[2] = win_raster(device, 3, false);
+    gpu.sides[3] = win_raster(device, 3, true);
     gpu.depth_less = win_depth_state(device, 2, true);
     gpu.depth_always = win_depth_state(device, 8, false);
     gpu.depth_read = win_depth_state(device, 2, false);
@@ -1461,7 +1466,7 @@ pub fn win_open_gpu(device: usize, context: usize) -> WinGpu {
     blend[15] = 6;
     let mark_view = blend.as_slice();
     gpu.mark = win_make1(device, 20, win_address_u32(mark_view));
-    if gpu.verts_view == 0 or gpu.instances_view == 0 or gpu.puffs_view == 0 or gpu.shadow_target == 0 or gpu.shadow_view == 0 or gpu.compare == 0 or gpu.solid == 0 or gpu.depth_less == 0 or gpu.depth_always == 0 or gpu.blend == 0 or gpu.mark == 0 or gpu.spot_target[0] == 0 or gpu.spot_target[1] == 0 or gpu.spot_target[2] == 0 or gpu.spot_target[3] == 0 or gpu.smooth == 0 or gpu.even == 0 or gpu.white == 0 or gpu.part == 0 or gpu.caster == 0 {
+    if gpu.verts_view == 0 or gpu.instances_view == 0 or gpu.puffs_view == 0 or gpu.shadow_target == 0 or gpu.shadow_view == 0 or gpu.compare == 0 or gpu.solid == 0 or gpu.sides[0] == 0 or gpu.sides[1] == 0 or gpu.sides[2] == 0 or gpu.sides[3] == 0 or gpu.depth_less == 0 or gpu.depth_always == 0 or gpu.blend == 0 or gpu.mark == 0 or gpu.spot_target[0] == 0 or gpu.spot_target[1] == 0 or gpu.spot_target[2] == 0 or gpu.spot_target[3] == 0 or gpu.smooth == 0 or gpu.even == 0 or gpu.white == 0 or gpu.part == 0 or gpu.caster == 0 {
         print("win: the Direct3D objects were not made");
         gpu.failed = true;
     }
@@ -1540,6 +1545,15 @@ pub fn win_texture(device: usize, width: i64, height: i64, format: u32, usage: u
     var desc = [11]u32{ cast<u32>(width), cast<u32>(height), 1, 1, format, 1, 0, usage, bind, access, 0 };
     let view = desc.as_slice();
     return win_make2(device, 5, win_address_u32(view), 0);
+}
+
+fn win_raster(device: usize, cull: u32, mirrored: bool) -> usize {
+    var desc = [10]u32{ 3, cull, 1, 0, 0, 0, 1, 0, 1, 0 };
+    if mirrored {
+        desc[2] = 0;
+    }
+    let view = desc.as_slice();
+    return win_make1(device, 22, win_address_u32(view));
 }
 
 fn win_depth_state(device: usize, compare: u32, write: bool) -> usize {
@@ -1979,7 +1993,13 @@ fn win_draw_part(gpu: &WinGpu, scene: &Scene, i: i64, k: i64, mode: i64) -> void
         let skin_view = skin.as_slice();
         win_call3(c, 8, 5, 1, win_address_words(skin_view));
     }
+    if mode == 0 {
+        win_call1(c, 43, gpu.sides[mesh_sides(&gpu.meshes, k, &part)]);
+    }
     win_call3(c, 12, cast<usize>(gpu.meshes.count[k]), cast<usize>(gpu.meshes.start[k]), 0);
+    if mode == 0 {
+        win_call1(c, 43, gpu.solid);
+    }
 }
 
 fn win_draw_auras(gpu: &WinGpu, scene: &Scene) -> void {

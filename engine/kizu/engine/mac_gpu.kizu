@@ -277,11 +277,11 @@ fn shader_source() -> []u8 {
         \\  return nl * (diffuse / M_PI_F + f * vis * d);
         \\}
         \\
-        \\float3 shade(float3 albedo, float metal, float rough, float coat, float specular, float fresnel, float3 normal, float3 world, float receives, constant Uni& u,
+        \\float3 shade(float3 albedo, float metal, float rough, float coat, float specular, float fresnel, float3 normal, float3 world, float receives, bool turn, constant Uni& u,
         \\    depth2d<float> shadow, depth2d<float> spot0, depth2d<float> spot1, depth2d<float> spot2, depth2d<float> spot3) {
         \\  float3 n = normalize(normal);
         \\  float3 v = normalize(u.eye.xyz - world);
-        \\  if (dot(n, v) < 0.0) { n = -n; }
+        \\  if (turn && dot(n, v) < 0.0) { n = -n; }
         \\  float nv = max(dot(n, v), 0.001);
         \\  float3 diffuse = albedo * (1.0 - metal);
         \\  float3 spec = mix(float3(0.04) * specular, albedo, metal);
@@ -383,11 +383,11 @@ fn shader_source() -> []u8 {
         \\  return c;
         \\}
         \\
-        \\float3 shade_godot(float3 albedo, float metal, float rough, float coat, float specular, float3 normal, float3 world, float receives, constant Uni& u,
+        \\float3 shade_godot(float3 albedo, float metal, float rough, float coat, float specular, float3 normal, float3 world, float receives, bool turn, constant Uni& u,
         \\    depth2d<float> shadow, depth2d<float> spot0, depth2d<float> spot1, depth2d<float> spot2, depth2d<float> spot3, thread float3& apart) {
         \\  float3 n = normalize(normal);
         \\  float3 v = normalize(u.eye.xyz - world);
-        \\  if (dot(n, v) < 0.0) { n = -n; }
+        \\  if (turn && dot(n, v) < 0.0) { n = -n; }
         \\  float3 diffuse = albedo * (1.0 - metal);
         \\  float3 f0 = mix(float3(0.04) * specular, albedo, metal);
         \\  float lit = receives > 0.5 ? reached(u.light * float4(world + n * 0.03, 1.0), shadow, u.lift_tex.w, 0.0004) : 1.0;
@@ -530,8 +530,8 @@ fn shader_source() -> []u8 {
         \\    if (material == 1) { rough = 0.35; metal = 0.85; }
         \\    if (material == 2) { rough = 0.08; metal = 0.8; }
         \\    if (in.surface.x >= 0.0) { rough = in.surface.x; }
-        \\    if (u.shading.x > 0.5) { color = shade_godot(albedo, metal, rough, 0.0, in.surface.y, in.normal, in.world, in.receives, u, shadow, spot0, spot1, spot2, spot3, apart); }
-        \\    else { color = shade(albedo, metal, rough, 0.0, in.surface.y, in.surface.z, in.normal, in.world, in.receives, u, shadow, spot0, spot1, spot2, spot3); }
+        \\    if (u.shading.x > 0.5) { color = shade_godot(albedo, metal, rough, 0.0, in.surface.y, in.normal, in.world, in.receives, true, u, shadow, spot0, spot1, spot2, spot3, apart); }
+        \\    else { color = shade(albedo, metal, rough, 0.0, in.surface.y, in.surface.z, in.normal, in.world, in.receives, true, u, shadow, spot0, spot1, spot2, spot3); }
         \\  }
         \\  Lit lit = u.shading.z > 0.5 && material < 3 ? finish_apart(color, apart, in.world, in.color.a, in.pos.xy, u, dim) : finish(color, in.world, in.color.a, in.pos.xy, u, dim);
         \\  lit.color.a = in.color.a < 0.999 ? 0.0 : 1.0;
@@ -613,14 +613,14 @@ fn shader_source() -> []u8 {
         \\}
         \\
         \\Lit mesh_lit(MeshOut in, constant Uni& u, constant Part& part, depth2d<float> shadow, texture2d<float> skin,
-        \\    depth2d<float> spot0, depth2d<float> spot1, depth2d<float> spot2, depth2d<float> spot3, texture2d<float> dim) {
+        \\    depth2d<float> spot0, depth2d<float> spot1, depth2d<float> spot2, depth2d<float> spot3, texture2d<float> dim, bool front) {
         \\  constexpr sampler smooth(filter::linear, mip_filter::linear, address::repeat, max_anisotropy(4));
         \\  float4 base = part.color * skin.sample(smooth, in.uv);
         \\  float2 factor = part.q.z > 0.5 ? max(1.0 + in.uv, 0.0) : float2(1.0);
         \\  base.rgb *= factor.x;
         \\  float rough = clamp(part.p.y * factor.y, 0.0, 1.0);
         \\  if (part.p.w > 0.5) { return both(float4(to_srgb(base.rgb) * base.a, base.a), float4(strong(base.rgb, u) * base.a, base.a)); }
-        \\  float3 normal = in.normal;
+        \\  float3 normal = front ? in.normal : -in.normal;
         \\  float pixel = max(length(dfdx(in.world)), length(dfdy(in.world)));
         \\  if (part.c0.w > 0.0) {
         \\    float size = dot(part.c0.xyz, part.c0.xyz);
@@ -633,7 +633,7 @@ fn shader_source() -> []u8 {
         \\    rough = clamp(rough + d.w, 0.0, 1.0);
         \\  }
         \\  float3 apart = float3(0.0);
-        \\  float3 color = u.shading.x > 0.5 ? shade_godot(base.rgb, part.p.x, rough, part.p.z, part.q.x, normal, in.world, 1.0, u, shadow, spot0, spot1, spot2, spot3, apart) : shade(base.rgb, part.p.x, rough, part.p.z, part.q.x, part.q.y, normal, in.world, 1.0, u, shadow, spot0, spot1, spot2, spot3);
+        \\  float3 color = u.shading.x > 0.5 ? shade_godot(base.rgb, part.p.x, rough, part.p.z, part.q.x, normal, in.world, 1.0, false, u, shadow, spot0, spot1, spot2, spot3, apart) : shade(base.rgb, part.p.x, rough, part.p.z, part.q.x, part.q.y, normal, in.world, 1.0, false, u, shadow, spot0, spot1, spot2, spot3);
         \\  color += part.glow.rgb * factor.x;
         \\  if (u.shading.z > 0.5) { return finish_apart(color, apart, in.world, base.a, in.pos.xy, u, dim); }
         \\  return finish(color, in.world, base.a, in.pos.xy, u, dim);
@@ -642,15 +642,15 @@ fn shader_source() -> []u8 {
         \\fragment Lit mesh_fragment(MeshOut in [[stage_in]], constant Uni& u [[buffer(0)]], constant Part& part [[buffer(1)]],
         \\    depth2d<float> shadow [[texture(0)]], texture2d<float> skin [[texture(1)]], depth2d<float> spot0 [[texture(2)]],
         \\    depth2d<float> spot1 [[texture(3)]], depth2d<float> spot2 [[texture(4)]], depth2d<float> spot3 [[texture(5)]],
-        \\    texture2d<float> dim [[texture(6)]]) {
-        \\  return mesh_lit(in, u, part, shadow, skin, spot0, spot1, spot2, spot3, dim);
+        \\    texture2d<float> dim [[texture(6)]], bool front [[front_facing]]) {
+        \\  return mesh_lit(in, u, part, shadow, skin, spot0, spot1, spot2, spot3, dim, front);
         \\}
         \\
         \\fragment Lit glass_fragment(MeshOut in [[stage_in]], constant Uni& u [[buffer(0)]], constant Part& part [[buffer(1)]],
         \\    depth2d<float> shadow [[texture(0)]], texture2d<float> skin [[texture(1)]], depth2d<float> spot0 [[texture(2)]],
         \\    depth2d<float> spot1 [[texture(3)]], depth2d<float> spot2 [[texture(4)]], depth2d<float> spot3 [[texture(5)]],
-        \\    texture2d<float> dim [[texture(6)]]) {
-        \\  Lit lit = mesh_lit(in, u, part, shadow, skin, spot0, spot1, spot2, spot3, dim);
+        \\    texture2d<float> dim [[texture(6)]], bool front [[front_facing]]) {
+        \\  Lit lit = mesh_lit(in, u, part, shadow, skin, spot0, spot1, spot2, spot3, dim, front);
         \\  lit.color.a = 0.0;
         \\  return lit;
         \\}
@@ -1470,6 +1470,20 @@ fn mesh_place(scene: &Scene, i: i64) -> [32]f32 {
     part[13] = cast<f32>(cast<f64>(scene.gy[i]) / 1000.0);
     part[14] = cast<f32>(cast<f64>(scene.gz[i]) / 1000.0);
     return part;
+}
+
+fn mesh_sides(models: &Models, k: i64, part: &[32]f32) -> i64 {
+    let a = cast<f64>(part[0]) * (cast<f64>(part[5]) * cast<f64>(part[10]) - cast<f64>(part[6]) * cast<f64>(part[9]));
+    let b = cast<f64>(part[1]) * (cast<f64>(part[4]) * cast<f64>(part[10]) - cast<f64>(part[6]) * cast<f64>(part[8]));
+    let d = cast<f64>(part[2]) * (cast<f64>(part[4]) * cast<f64>(part[9]) - cast<f64>(part[5]) * cast<f64>(part[8]));
+    var sides = 0;
+    if (models.flags[k] / 2) % 2 == 0 {
+        sides = 2;
+    }
+    if a - b + d < 0.0 {
+        sides = sides + 1;
+    }
+    return sides;
 }
 
 fn part_fill(models: &Models, scene: &Scene, i: i64, k: i64, compat: bool, part: &var [32]f32) -> void {
@@ -2727,7 +2741,16 @@ fn draw_part(o: &Objc, gpu: &Gpu, scene: &Scene, encoder: usize, i: i64, k: i64,
         }
         send2(o, encoder, c"setFragmentTexture:atIndex:", skin, 1);
     }
+    if mode == 0 {
+        let sides = mesh_sides(&gpu.meshes, k, &part);
+        send1(o, encoder, c"setCullMode:", cast<usize>(sides / 2 * 2));
+        send1(o, encoder, c"setFrontFacingWinding:", cast<usize>(1 - sides % 2));
+    }
     send5(o, encoder, c"drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:", 3, cast<usize>(gpu.meshes.count[k]), 1, gpu.meshes.index[id], cast<usize>(gpu.meshes.start[k] * 4));
+    if mode == 0 {
+        send1(o, encoder, c"setCullMode:", 0);
+        send1(o, encoder, c"setFrontFacingWinding:", 0);
+    }
 }
 
 pub fn aura_part(scene: &Scene, a: i64) -> [32]f32 {
