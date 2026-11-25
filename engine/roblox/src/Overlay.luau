@@ -234,7 +234,7 @@ local function text(self, item, o, i: number, s: number, width: number, step: nu
 	local source = if raw ~= nil then raw else Text.fill(self.byId, o.text[i], o.name[i], o.a[i], o.b[i], o.c[i], Text.args(o, i), self.lang)
 	local value = string.gsub(source, "{icon:[^}]*}", "")
 	local _, breaks = string.gsub(value, "\n", "")
-	local wrap = o.dash[i] == 1 or o.dash[i] == 3
+	local wrap = o.dash[i] > 0 and o.dash[i] % 2 == 1
 	local lines = breaks + 1 + (if wrap then 1 else 0)
 	-- ドット絵の書体: 字の大きさを書体の格子 (o.text_cell 画素) の倍数にし、位置を画素にそろえる (Web の cellSize と同じ)。
 	local cell = o.text_cell or 0

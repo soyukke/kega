@@ -4,6 +4,7 @@
 // 同梱しない書体 (system_font) は見積もり (layout の検査と同じ: 空白 0.3・U+0800 より前 0.6・ほか 1.0)。
 
 import { templateBreaks, textUnitsInfo } from "./overlay.js";
+import { EVENT_TEXT_PIECES, MAX_TEXT_PIECES, textPieces } from "./text-lines.js";
 
 const encoder = new TextEncoder();
 
@@ -544,14 +545,19 @@ export function sendWidths(post, language, byId, metrics, iconNames = [], icons 
     }
   });
   let shapes = 0;
+  let pieces = 0;
   for (let id = 0; id < count; id += 1) {
     const text = byId[id];
     if (!text) continue;
     const codes = templateShape(text);
     for (const [b, c] of shapeEvents(codes)) send(EVENT_TEXT_SHAPE, id, b, c);
     shapes += codes.length;
+    const tokens = textPieces(text, iconNames, icons);
+    for (let k = 0; k < tokens.length; k += 2) send(EVENT_TEXT_PIECES, id + MAX_MEASURED_TEXTS * k, tokens[k], tokens[k + 1] ?? 0);
+    pieces += tokens.length;
   }
   if (shapes > MAX_TEXT_SHAPES) console.warn(`measure_text: 埋める印が上限 (${MAX_TEXT_SHAPES} 個) を超え、超えた文言の幅を短く測る`);
+  if (pieces > MAX_TEXT_PIECES) console.warn(`measure_lines: 文の並びが上限 (${MAX_TEXT_PIECES} 個) を超え、超えた文言の行を見積もる`);
   post(EVENT_TEXT_SHAPE, -1, Math.min(Math.max(language, 0), 1023) + 1024 * queued.length, byId.length);
   for (const [kind, a, b, c] of queued) post(kind, a, b, c);
 }
