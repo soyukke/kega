@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Verify set_mesh_aura: four balls drawn with no aura, with plain added, dark and layered (flame inside, red
-outside) and rainbow auras, and with the moving patterns (sparkles, flashes, flame, rainbow) at two times, shot by the
+outside) and rainbow auras, and with the moving patterns (sparkles, flashes, flame, rainbow) at two times and on balls authored in centimeters
+placed at scale 0.01 (the patterns must match the meter balls), shot by the
 Mac shots, by the Web look (look.js in Chrome and, when kugi pins it, WebKit) and with --windows by the Windows shots
 on the Windows machine over ssh (KEGA_WIN_HOST, default mywin). check.mjs compares them (Mac is the reference)."""
 
@@ -13,7 +14,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
-NAMES = ["empty.raw", "base.raw", "aura.raw", "motion.raw", "later.raw"]
+NAMES = ["empty.raw", "base.raw", "aura.raw", "motion.raw", "later.raw", "centi.raw"]
 
 
 def find_kizu():

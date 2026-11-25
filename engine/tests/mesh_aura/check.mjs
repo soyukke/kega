@@ -2,11 +2,11 @@
 // 4 つのボール (左から +x 3.3・1.1・-1.1・-3.3) の、真ん中 (ボールの中) と、輪郭のすぐ外の上半分の輪 (殻が見える所) を見る。
 // どの host でも: 殻はボールに隠れて、ボールの中は殻の無い絵 (base) と変わらない。aura は水色の足し算 (明るくなる)・黒の普通の重ね
 // (暗くなる)・橙の炎と赤の 2 重 (赤くなる)・虹の足し算 (明るく、輪の場所で色が違う)。motion と later は同じ殻を別の秒で描くので
-// 輪が変わる。ほかの host は、殻で輪の色が変わる量 (14 まで。輪の後ろの地面は host で少し違うので色そのものは比べない) とボールの中の色 (10 まで) が基準 (Mac) と揃い、絵全体で大きく違う画素が少ない。
+// 輪が変わる。centi は motion と同じ殻を cm で作ったボール (scale 0.01) に掛けるので、模様が m で決まり motion と同じ絵になる。ほかの host は、殻で輪の色が変わる量 (14 まで。輪の後ろの地面は host で少し違うので色そのものは比べない) とボールの中の色 (10 まで) が基準 (Mac) と揃い、絵全体で大きく違う画素が少ない。
 import { readFileSync } from "node:fs";
 
 const W = 640, H = 360;
-const NAMES = ["empty", "base", "aura", "motion", "later"];
+const NAMES = ["empty", "base", "aura", "motion", "later", "centi"];
 const EYE = [0, 2.6, -8];
 const TARGET = [0, 1.1, 0];
 const FOV = 0.8;
@@ -72,7 +72,7 @@ for (const p of pictures) {
   for (const [n, { inside, ring }] of regions.entries()) {
     const ball = change(p.base, p.empty, inside);
     if (ball < 20) problems.push(`${p.label}: ボール ${n} が描かれていない (空の絵との差 ${ball.toFixed(1)})`);
-    for (const name of ["aura", "motion", "later"]) {
+    for (const name of ["aura", "motion", "later", "centi"]) {
       const moved = change(p[name], p.base, inside);
       if (moved > 2) problems.push(`${p.label}: ${name} のボール ${n} の中が殻の無い絵と ${moved.toFixed(1)} 違う (殻がボールの前に出ている)`);
     }
@@ -89,13 +89,16 @@ for (const p of pictures) {
     const moving = change(p.later, p.motion, ring);
     if (moving < 3) problems.push(`${p.label}: 動く模様のボール ${n} の輪が秒で変わらない (差 ${moving.toFixed(1)})`);
     seen.push(`動き ${moving.toFixed(1)}`);
+    const unit = Math.max(change(p.centi, p.motion, ring), change(p.centi, p.motion, inside));
+    if (unit > 2) problems.push(`${p.label}: cm で作り scale 0.01 で置いたボール ${n} の殻が m のボールの殻と ${unit.toFixed(1)} 違う (模様が scale で m にならない)`);
+    seen.push(`cm ${unit.toFixed(1)}`);
   }
   console.log(`${p.label}: 輪の色 ${seen.join("・")}`);
 }
 const [reference, ...others] = pictures;
 for (const p of others) {
   const worst = [];
-  for (const name of ["base", "aura", "motion", "later"]) {
+  for (const name of ["base", "aura", "motion", "later", "centi"]) {
     let ringOff = 0;
     let insideOff = 0;
     for (const { inside, ring } of regions) {
