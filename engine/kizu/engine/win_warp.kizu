@@ -1,0 +1,341 @@
+import std::math;
+
+pub struct WinWarps {
+    pixels: [512]usize,
+    widths: [512]i64,
+    heights: [512]i64,
+}
+
+pub fn new_win_warps() -> WinWarps {
+    return WinWarps { pixels: [512]usize{}, widths: [512]i64{}, heights: [512]i64{} };
+}
+
+pub fn win_warps_drop(warps: &var WinWarps) -> void {
+    for 0..512 |id| {
+        if warps.pixels[id] != 0 {
+            // SAFETY: the pixels came from VirtualAlloc in win_warp_copy.
+            unsafe VirtualFree(warps.pixels[id], 0, 32768);
+            warps.pixels[id] = 0;
+        }
+    }
+}
+
+struct WinWarpSource {
+    pixels: usize,
+    width: i64,
+    height: i64,
+}
+
+fn win_no_warp_source() -> WinWarpSource {
+    return WinWarpSource { pixels: 0, width: 0, height: 0 };
+}
+
+fn win_image_size(image: usize) -> WinWarpSource {
+    var width = WinOut { value: 0 };
+    var height = WinOut { value: 0 };
+    // SAFETY: image is a valid GDI+ image; the outputs live for the calls.
+    unsafe GdipGetImageWidth(image, &var width);
+    // SAFETY: as above.
+    unsafe GdipGetImageHeight(image, &var height);
+    return WinWarpSource { pixels: 0, width: cast<i64>(width.value % 4294967296), height: cast<i64>(height.value % 4294967296) };
+}
+
+fn win_warp_copy(image: usize) -> WinWarpSource {
+    let size = win_image_size(image);
+    if size.width <= 0 or size.height <= 0 {
+        return win_no_warp_source();
+    }
+    var rect = [4]u32{ 0, 0, cast<u32>(size.width), cast<u32>(size.height) };
+    let rect_view = rect.as_slice();
+    var data = [4]usize{};
+    var data_view = data.as_mut_slice();
+    let data_at = win_mut_address_words(&var data_view);
+    // SAFETY: rect is a GpRect and data a BitmapData (32 bytes); 925707 asks for premultiplied BGRA rows.
+    if unsafe GdipBitmapLockBits(image, win_address_u32(rect_view), 1, 925707, data_at) != 0 {
+        return win_no_warp_source();
+    }
+    let bytes = size.width * size.height * 4;
+    // SAFETY: plain call; returns zeroed memory or 0, freed by win_warps_drop.
+    let pixels = unsafe VirtualAlloc(0, cast<usize>(bytes), 12288, 4);
+    let stride = cast<i64>(data[1] % 4294967296);
+    if pixels != 0 and stride >= size.width * 4 {
+        // SAFETY: the locked rows hold stride * height bytes until the unlock below.
+        let from = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const u32>>(data[2]), stride / 4 * size.height);
+        // SAFETY: pixels holds width * height values until VirtualFree.
+        let to = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<u32>>(pixels), size.width * size.height);
+        for 0..size.height |y| {
+            for 0..size.width |x| {
+                to[y * size.width + x] = from[y * (stride / 4) + x];
+            }
+        }
+    }
+    // SAFETY: data came from GdipBitmapLockBits.
+    unsafe GdipBitmapUnlockBits(image, data_at);
+    if pixels == 0 or stride < size.width * 4 {
+        if pixels != 0 {
+            // SAFETY: pixels came from VirtualAlloc above.
+            unsafe VirtualFree(pixels, 0, 32768);
+        }
+        return win_no_warp_source();
+    }
+    return WinWarpSource { pixels: pixels, width: size.width, height: size.height };
+}
+
+fn win_warp_source(canvas: &var WinCanvas, id: i64, image: usize) -> WinWarpSource {
+    let seen = view_slot_of(id);
+    if seen >= 0 {
+        let size = win_image_size(image);
+        return WinWarpSource { pixels: canvas.view_pixels[seen], width: size.width, height: size.height };
+    }
+    let slot = photo_slot_of(id);
+    if slot >= 0 {
+        let size = win_image_size(image);
+        if canvas.photos[slot] != 0 {
+            return WinWarpSource { pixels: canvas.photo_pixels[slot], width: size.width, height: size.height };
+        }
+        return WinWarpSource { pixels: canvas.stand_in_pixels, width: size.width, height: size.height };
+    }
+    if id < 0 or id >= 512 {
+        return win_no_warp_source();
+    }
+    if canvas.warps.pixels[id] == 0 {
+        let made = win_warp_copy(image);
+        canvas.warps.pixels[id] = made.pixels;
+        canvas.warps.widths[id] = made.width;
+        canvas.warps.heights[id] = made.height;
+    }
+    return WinWarpSource { pixels: canvas.warps.pixels[id], width: canvas.warps.widths[id], height: canvas.warps.heights[id] };
+}
+
+struct WinWarpTarget {
+    pixels: usize,
+    clip: PaintBox,
+}
+
+fn win_warp_target(canvas: &WinCanvas, it: &Overlay, i: i64, s: f64) -> WinWarpTarget {
+    let g = canvas.graphics;
+    let screen = PaintBox { x0: 0, y0: 0, x1: canvas.width, y1: canvas.height };
+    var target = WinWarpTarget { pixels: 0, clip: screen };
+    if g == 0 or canvas.only >= 0 {
+        return target;
+    }
+    if g == canvas.layers.scratch.graphics {
+        if canvas.layers.scratch_w != canvas.width or canvas.layers.scratch_h != canvas.height {
+            return target;
+        }
+        target.pixels = canvas.layers.scratch.pixels;
+    } else if g == canvas.light.graphics {
+        target.pixels = canvas.light.pixels;
+        target.clip = win_box_and(&canvas.area, &screen);
+    } else {
+        target.pixels = canvas.pixels;
+        target.clip = win_box_and(&canvas.area, &screen);
+    }
+    if it.clip_w[i] >= 0 {
+        let x0 = cast<f64>(it.clip_x[i]) * s;
+        let y0 = cast<f64>(it.clip_y[i]) * s;
+        let item = PaintBox { x0: win_ceil(x0 - 0.5), y0: win_ceil(y0 - 0.5), x1: win_ceil(x0 + cast<f64>(it.clip_w[i]) * s - 0.5), y1: win_ceil(y0 + cast<f64>(it.clip_h[i]) * s - 0.5) };
+        target.clip = win_box_and(&target.clip, &item);
+    }
+    return target;
+}
+
+struct WinWarpPoint {
+    x: f64,
+    y: f64,
+    u: f64,
+    v: f64,
+}
+
+struct WinWarpPen {
+    pixels: usize,
+    row: i64,
+    clip: PaintBox,
+    from: usize,
+    width: i64,
+    height: i64,
+    x0: i64,
+    y0: i64,
+    x1: i64,
+    y1: i64,
+    blue: u32,
+    green: u32,
+    red: u32,
+    alpha: u32,
+    nearest: bool,
+}
+
+fn win_warp_factor(color: i64, alpha: i64) -> u32 {
+    return cast<u32>((color * alpha * 256 + 127500) / 255000);
+}
+
+pub fn win_warp_cpu(canvas: &var WinCanvas, image: usize, it: &Overlay, i: i64, s: f64) -> bool {
+    let target = win_warp_target(canvas, it, i, s);
+    if target.pixels == 0 {
+        return false;
+    }
+    let source = win_warp_source(canvas, cast<i64>(it.text[i]), image);
+    if source.pixels == 0 or source.width <= 0 or source.height <= 0 {
+        return false;
+    }
+    var sx = 0;
+    var sy = 0;
+    var sw = source.width;
+    var sh = source.height;
+    if it.c[i] > 0 {
+        sx = math::min<i64>(cast<i64>(it.a[i]), source.width - 1);
+        sy = math::min<i64>(cast<i64>(it.b[i]), source.height - 1);
+        sw = math::max<i64>(math::min<i64>(cast<i64>(it.c[i]), source.width - sx), 1);
+        sh = math::max<i64>(math::min<i64>(cast<i64>(it.name[i]), source.height - sy), 1);
+    }
+    let color = cast<i64>(it.color[i]);
+    let alpha = cast<i64>(it.alpha[i]);
+    let pen = WinWarpPen { pixels: target.pixels, row: canvas.width, clip: target.clip, from: source.pixels, width: source.width, height: source.height, x0: sx, y0: sy, x1: sx + sw - 1, y1: sy + sh - 1, blue: win_warp_factor(color % 256, alpha), green: win_warp_factor((color / 256) % 256, alpha), red: win_warp_factor((color / 65536) % 256, alpha), alpha: win_warp_factor(255, alpha), nearest: it.dash[i] == -1 };
+    // SAFETY: the graphics is valid; flushing finishes what GDI+ drew before so the pixels can be written.
+    unsafe GdipFlush(canvas.graphics, 1);
+    var fx = 1.0;
+    var fy = 1.0;
+    if it.flip[i] % 2 == 1 {
+        fx = -1.0;
+    }
+    if it.flip[i] >= 2 {
+        fy = -1.0;
+    }
+    let cx = cast<f64>(it.x[i]) * s;
+    let cy = cast<f64>(it.y[i]) * s;
+    let ang = cast<f64>(it.rot[i]) / 1000.0;
+    let ca = math::cos<f64>(ang);
+    let sa = math::sin<f64>(ang);
+    let cols = warp_cols(it, i);
+    let rows = warp_rows(it, i);
+    var corners = [3]WinWarpPoint{ WinWarpPoint { x: 0.0, y: 0.0, u: 0.0, v: 0.0 }, WinWarpPoint { x: 0.0, y: 0.0, u: 0.0, v: 0.0 }, WinWarpPoint { x: 0.0, y: 0.0, u: 0.0, v: 0.0 } };
+    for 0..warp_triangles(it, i) |k| {
+        for 0..3 |n| {
+            let at = warp_corner(cols, k, n);
+            let lx = warp_x(it, i, at.c, at.r) * s * fx;
+            let ly = warp_y(it, i, at.c, at.r) * s * fy;
+            corners[n] = WinWarpPoint { x: cx + lx * ca - ly * sa, y: cy + lx * sa + ly * ca, u: cast<f64>(sx) + cast<f64>(sw) * cast<f64>(at.c) / cast<f64>(cols), v: cast<f64>(sy) + cast<f64>(sh) * cast<f64>(at.r) / cast<f64>(rows) };
+        }
+        win_warp_triangle(&pen, &corners);
+    }
+    return true;
+}
+
+fn win_edge_x(a: WinWarpPoint, b: WinWarpPoint, y: f64) -> f64 {
+    if a.y > b.y {
+        return b.x + (y - b.y) * (a.x - b.x) / (a.y - b.y);
+    }
+    return a.x + (y - a.y) * (b.x - a.x) / (b.y - a.y);
+}
+
+fn win_edge_holds(a: WinWarpPoint, b: WinWarpPoint, y: f64) -> bool {
+    return (a.y <= y and y < b.y) or (b.y <= y and y < a.y);
+}
+
+fn win_warp_triangle(pen: &WinWarpPen, p: &[3]WinWarpPoint) -> void {
+    let a = p[0];
+    let b = p[1];
+    let c = p[2];
+    let det = (b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y);
+    if det == 0.0 {
+        return;
+    }
+    let ux = ((b.u - a.u) * (c.y - a.y) - (c.u - a.u) * (b.y - a.y)) / det;
+    let uy = ((c.u - a.u) * (b.x - a.x) - (b.u - a.u) * (c.x - a.x)) / det;
+    let vx = ((b.v - a.v) * (c.y - a.y) - (c.v - a.v) * (b.y - a.y)) / det;
+    let vy = ((c.v - a.v) * (b.x - a.x) - (b.v - a.v) * (c.x - a.x)) / det;
+    let low = math::min<f64>(a.y, math::min<f64>(b.y, c.y));
+    let high = math::max<f64>(a.y, math::max<f64>(b.y, c.y));
+    let first = math::max<i64>(win_ceil(low - 0.5), pen.clip.y0);
+    let last = math::min<i64>(win_ceil(high - 0.5), pen.clip.y1);
+    // SAFETY: the target holds row * clip.y1 pixels (the clip lies inside the canvas).
+    let into = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<u32>>(pen.pixels), pen.row * pen.clip.y1);
+    // SAFETY: the source holds width * height premultiplied pixels.
+    let from = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const u32>>(pen.from), pen.width * pen.height);
+    for first..last |y| {
+        let yc = cast<f64>(y) + 0.5;
+        var left = 0.0;
+        var right = 0.0;
+        var found = 0;
+        if win_edge_holds(a, b, yc) {
+            let x = win_edge_x(a, b, yc);
+            left = x;
+            right = x;
+            found = 1;
+        }
+        if win_edge_holds(b, c, yc) {
+            let x = win_edge_x(b, c, yc);
+            if found == 0 {
+                left = x;
+                right = x;
+            }
+            left = math::min<f64>(left, x);
+            right = math::max<f64>(right, x);
+            found = found + 1;
+        }
+        if win_edge_holds(c, a, yc) {
+            let x = win_edge_x(c, a, yc);
+            if found == 0 {
+                left = x;
+                right = x;
+            }
+            left = math::min<f64>(left, x);
+            right = math::max<f64>(right, x);
+            found = found + 1;
+        }
+        if found < 2 {
+            continue;
+        }
+        let x0 = math::max<i64>(win_ceil(left - 0.5), pen.clip.x0);
+        let x1 = math::min<i64>(win_ceil(right - 0.5), pen.clip.x1);
+        var u = a.u + (cast<f64>(x0) + 0.5 - a.x) * ux + (yc - a.y) * uy;
+        var v = a.v + (cast<f64>(x0) + 0.5 - a.x) * vx + (yc - a.y) * vy;
+        for x0..x1 |x| {
+            let at = y * pen.row + x;
+            into[at] = win_over(into[at], win_warp_sample(pen, from, u, v));
+            u = u + ux;
+            v = v + vx;
+        }
+    }
+}
+
+fn win_warp_sample(pen: &WinWarpPen, from: []u32, u: f64, v: f64) -> u32 {
+    var picked: u32 = 0;
+    if pen.nearest {
+        let x = math::clamp<i64>(win_floor(u), pen.x0, pen.x1);
+        let y = math::clamp<i64>(win_floor(v), pen.y0, pen.y1);
+        picked = from[y * pen.width + x];
+    } else {
+        let fx = u - 0.5;
+        let fy = v - 0.5;
+        let ix = win_floor(fx);
+        let iy = win_floor(fy);
+        let wx = cast<u32>((fx - cast<f64>(ix)) * 256.0);
+        let wy = cast<u32>((fy - cast<f64>(iy)) * 256.0);
+        let xa = math::clamp<i64>(ix, pen.x0, pen.x1);
+        let xb = math::clamp<i64>(ix + 1, pen.x0, pen.x1);
+        let ya = math::clamp<i64>(iy, pen.y0, pen.y1) * pen.width;
+        let yb = math::clamp<i64>(iy + 1, pen.y0, pen.y1) * pen.width;
+        let top = win_mix_pixels(from[ya + xa], from[ya + xb], wx);
+        let bottom = win_mix_pixels(from[yb + xa], from[yb + xb], wx);
+        picked = win_mix_pixels(top, bottom, wy);
+    }
+    if pen.blue == 256 and pen.green == 256 and pen.red == 256 and pen.alpha == 256 {
+        return picked;
+    }
+    let b = ((picked & 255) * pen.blue) >> 8;
+    let g = (((picked >> 8) & 255) * pen.green) >> 8;
+    let r = (((picked >> 16) & 255) * pen.red) >> 8;
+    let a = ((picked >> 24) * pen.alpha) >> 8;
+    return (a << 24) | (r << 16) | (g << 8) | b;
+}
+
+fn win_mix_pixels(p: u32, q: u32, w: u32) -> u32 {
+    if w == 0 {
+        return p;
+    }
+    let keep = 256 - w;
+    let rb = ((p & 16711935) * keep + (q & 16711935) * w) >> 8;
+    let ag = (((p >> 8) & 16711935) * keep + ((q >> 8) & 16711935) * w) >> 8;
+    return (rb & 16711935) | ((ag & 16711935) << 8);
+}

@@ -82,3 +82,4 @@ kega で「AI が変更 → 検査 → 見つけたミスをルールにする�
 - [x] K76 メッシュを膨らませた光の殻を重ねる `set_mesh_aura` (模様 5 つ・足し算か普通の重ね方・1 つのメッシュに 2 つまで) を Web・Mac・Windows に同じ式で足す (#180。撮り比べは `engine/tests/mesh_aura`、`--windows` で Windows 機も)
 - [x] K77 `set_mesh_aura` の模様と膨らみの揺れを、メッシュの座標に `add_mesh` の scale を掛けた m で決める (cm で作って scale 0.01 で置いたメッシュの模様が 100 倍細かくならない。Web・Mac・Windows で同じ。#182。`engine/tests/mesh_aura` の centi)
 - [x] K78 形 (`add_shape`) を光を受けず・奥行きを書かず・両面で、色 × alpha を足して描く `set_shape_blend` (`blend_normal()`・`blend_add()`) を Web・Mac・Windows に足す (#184。Roblox は無し。撮り比べは `engine/tests/shape_blend`、`--windows` で Windows 機も)
+- [x] K79 overlay の絵を格子の頂点ごとにずらして描く (網で歪める) `set_warp` を Mac・Windows・Web と headless の shot に足す (#188。Roblox は無し。Windows は CPU で三角形を塗る `win_warp.kizu`。検査は `engine/tests/image_warp`、`--windows` で Windows 機も)

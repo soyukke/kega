@@ -1,0 +1,172 @@
+import std::math;
+import std::mem;
+
+pub fn max_warp_cells() -> i64 {
+    return 16;
+}
+
+pub fn arg_kind_warp() -> i32 {
+    return 8;
+}
+
+pub fn arg_kind_warp_point() -> i32 {
+    return 9;
+}
+
+fn warp_units(v: f64) -> i64 {
+    return cast<i64>(math::round<f64>(math::clamp<f64>(v, -20000.0, 20000.0) * 100.0));
+}
+
+pub fn set_warp(o: &var Overlay, i: i64, cols: i64, rows: i64, offsets: []f64) -> void {
+    if i < 0 or i >= o.count or o.kind[i] != cast<i32>(overlay_image()) {
+        return;
+    }
+    if o.arg_from[i] >= 0 {
+        if cast<i64>(o.arg_from[i]) + cast<i64>(o.arg_count[i]) != o.args_used {
+            return;
+        }
+        o.args_used = cast<i64>(o.arg_from[i]);
+        o.arg_from[i] = -1;
+        o.arg_count[i] = 0;
+    }
+    if cols < 1 or rows < 1 or cols > max_warp_cells() or rows > max_warp_cells() {
+        return;
+    }
+    let points = (cols + 1) * (rows + 1);
+    if mem::count<f64>(offsets) < points * 2 {
+        return;
+    }
+    var moved = false;
+    for 0..points * 2 |k| {
+        if warp_units(offsets[k]) != 0 {
+            moved = true;
+        }
+    }
+    if !moved {
+        return;
+    }
+    if o.args_used + 1 + points > max_args() {
+        return;
+    }
+    arg_push(o, i, arg_kind_warp(), cols, cast<i32>(rows), true);
+    for 0..points |k| {
+        arg_push(o, i, arg_kind_warp_point(), warp_units(offsets[k * 2]), cast<i32>(warp_units(offsets[k * 2 + 1])), true);
+    }
+}
+
+pub fn image_warped(o: &Overlay, i: i64) -> bool {
+    if o.kind[i] != cast<i32>(overlay_image()) or o.arg_from[i] < 0 {
+        return false;
+    }
+    let at = cast<i64>(o.arg_from[i]);
+    if at >= o.args_used or o.arg_kind[at] != arg_kind_warp() {
+        return false;
+    }
+    let points = (o.arg_value[at] + 1) * (cast<i64>(o.arg_extra[at]) + 1);
+    return cast<i64>(o.arg_count[i]) == points + 1 and at + 1 + points <= o.args_used;
+}
+
+pub fn warp_cols(o: &Overlay, i: i64) -> i64 {
+    if !image_warped(o, i) {
+        return 0;
+    }
+    return o.arg_value[cast<i64>(o.arg_from[i])];
+}
+
+pub fn warp_rows(o: &Overlay, i: i64) -> i64 {
+    if !image_warped(o, i) {
+        return 0;
+    }
+    return cast<i64>(o.arg_extra[cast<i64>(o.arg_from[i])]);
+}
+
+fn warp_at(o: &Overlay, i: i64, c: i64, r: i64) -> i64 {
+    return cast<i64>(o.arg_from[i]) + 1 + r * (warp_cols(o, i) + 1) + c;
+}
+
+pub fn warp_x(o: &Overlay, i: i64, c: i64, r: i64) -> f64 {
+    let w = cast<f64>(o.w[i]);
+    let base = -w / 2.0 + w * cast<f64>(c) / cast<f64>(warp_cols(o, i));
+    return base + cast<f64>(o.arg_value[warp_at(o, i, c, r)]) / 100.0;
+}
+
+pub fn warp_y(o: &Overlay, i: i64, c: i64, r: i64) -> f64 {
+    let h = cast<f64>(o.h[i]);
+    let base = -h / 2.0 + h * cast<f64>(r) / cast<f64>(warp_rows(o, i));
+    return base + cast<f64>(o.arg_extra[warp_at(o, i, c, r)]) / 100.0;
+}
+
+pub fn warp_reach(o: &Overlay, i: i64) -> f64 {
+    if !image_warped(o, i) {
+        return 0.0;
+    }
+    let from = cast<i64>(o.arg_from[i]) + 1;
+    var reach = 0.0;
+    for 0..cast<i64>(o.arg_count[i]) - 1 |k| {
+        reach = math::max<f64>(reach, math::abs<f64>(cast<f64>(o.arg_value[from + k])) / 100.0);
+        reach = math::max<f64>(reach, math::abs<f64>(cast<f64>(o.arg_extra[from + k])) / 100.0);
+    }
+    return reach;
+}
+
+pub struct WarpCorner {
+    pub c: i64,
+    pub r: i64,
+}
+
+pub fn warp_corner(cols: i64, k: i64, corner: i64) -> WarpCorner {
+    let cell = k / 2;
+    let c = cell % cols;
+    let r = cell / cols;
+    let second = k % 2 == 1;
+    if corner == 0 {
+        return WarpCorner { c: c, r: r };
+    }
+    if corner == 1 {
+        if second {
+            return WarpCorner { c: c + 1, r: r + 1 };
+        }
+        return WarpCorner { c: c + 1, r: r };
+    }
+    if second {
+        return WarpCorner { c: c, r: r + 1 };
+    }
+    return WarpCorner { c: c + 1, r: r + 1 };
+}
+
+pub fn warp_triangles(o: &Overlay, i: i64) -> i64 {
+    return warp_cols(o, i) * warp_rows(o, i) * 2;
+}
+
+pub struct WarpMap {
+    pub a: f64,
+    pub b: f64,
+    pub c: f64,
+    pub d: f64,
+    pub x: f64,
+    pub y: f64,
+}
+
+pub fn warp_map(px: f64, py: f64, qx: f64, qy: f64, rx: f64, ry: f64, p: WarpCorner, q: WarpCorner, r: WarpCorner, cols: i64, rows: i64) -> WarpMap {
+    let fc = cast<f64>(cols);
+    let fr = cast<f64>(rows);
+    let u1 = cast<f64>(q.c - p.c) / fc;
+    let u2 = cast<f64>(r.c - p.c) / fc;
+    let v1 = cast<f64>(q.r - p.r) / fr;
+    let v2 = cast<f64>(r.r - p.r) / fr;
+    let det = u1 * v2 - u2 * v1;
+    if det == 0.0 {
+        return WarpMap { a: 0.0, b: 0.0, c: 0.0, d: 0.0, x: 0.0, y: 0.0 };
+    }
+    let x1 = qx - px;
+    let y1 = qy - py;
+    let x2 = rx - px;
+    let y2 = ry - py;
+    let a = (x1 * v2 - x2 * v1) / det;
+    let b = (y1 * v2 - y2 * v1) / det;
+    let c = (x2 * u1 - x1 * u2) / det;
+    let d = (y2 * u1 - y1 * u2) / det;
+    let u = cast<f64>(p.c) / fc;
+    let v = cast<f64>(p.r) / fr;
+    return WarpMap { a: a, b: b, c: c, d: d, x: px - a * u - c * v, y: py - b * u - d * v };
+}

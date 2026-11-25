@@ -823,8 +823,7 @@ fn draw_image(canvas: &Canvas, it: &Overlay, i: i64, s: f64) -> void {
     if it.flip[i] >= 2 {
         flip_y = 1.0;
     }
-    // SAFETY: as above.
-    if it.kind[i] == 8 {
+    if it.kind[i] == 8 or image_warped(it, i) {
         flip_y = -flip_y;
     }
     // SAFETY: the canvas owns the saved context and source image throughout this draw.
@@ -868,6 +867,10 @@ fn draw_image(canvas: &Canvas, it: &Overlay, i: i64, s: f64) -> void {
 }
 
 fn paint_image_shape(g: usize, it: &Overlay, i: i64, s: f64, box: CGRect, source: usize) -> void {
+    if image_warped(it, i) {
+        paint_warp_shape(g, it, i, s, source);
+        return;
+    }
     if it.kind[i] != 8 {
         // SAFETY: the canvas owns the saved context and source image throughout this draw.
         unsafe CGContextDrawImage(g, box, source);
@@ -905,6 +908,52 @@ fn paint_image_shape(g: usize, it: &Overlay, i: i64, s: f64, box: CGRect, source
         // SAFETY: the canvas owns the saved context and source image throughout this draw.
         unsafe CGContextDrawImage(g, CGRect { x: 0.0, y: 0.0, width: 1.0, height: 1.0 }, source);
         // SAFETY: the canvas owns the saved context and source image throughout this draw.
+        unsafe CGContextRestoreGState(g);
+    }
+    // SAFETY: balances the transparency layer opened above.
+    unsafe CGContextEndTransparencyLayer(g);
+}
+
+fn paint_warp_shape(g: usize, it: &Overlay, i: i64, s: f64, source: usize) -> void {
+    let cols = warp_cols(it, i);
+    let rows = warp_rows(it, i);
+    // SAFETY: the layer inherits item opacity on compositing and contains all its triangle clips.
+    unsafe CGContextBeginTransparencyLayer(g, 0);
+    // SAFETY: additive coverage joins the two antialiased halves of each shared edge.
+    unsafe CGContextSetBlendMode(g, 27);
+    for 0..warp_triangles(it, i) |k| {
+        let p = warp_corner(cols, k, 0);
+        let q = warp_corner(cols, k, 1);
+        let r = warp_corner(cols, k, 2);
+        let px = warp_x(it, i, p.c, p.r) * s;
+        let py = warp_y(it, i, p.c, p.r) * s;
+        let qx = warp_x(it, i, q.c, q.r) * s;
+        let qy = warp_y(it, i, q.c, q.r) * s;
+        let rx = warp_x(it, i, r.c, r.r) * s;
+        let ry = warp_y(it, i, r.c, r.r) * s;
+        let m = warp_map(px, py, qx, qy, rx, ry, p, q, r, cols, rows);
+        if m.a == 0.0 and m.b == 0.0 {
+            continue;
+        }
+        // SAFETY: the canvas owns the saved context and source image throughout this draw.
+        unsafe CGContextSaveGState(g);
+        // SAFETY: as above.
+        unsafe CGContextBeginPath(g);
+        // SAFETY: as above.
+        unsafe CGContextMoveToPoint(g, px, py);
+        // SAFETY: as above.
+        unsafe CGContextAddLineToPoint(g, qx, qy);
+        // SAFETY: as above.
+        unsafe CGContextAddLineToPoint(g, rx, ry);
+        // SAFETY: as above.
+        unsafe CGContextClosePath(g);
+        // SAFETY: as above.
+        unsafe CGContextClip(g);
+        // SAFETY: as above.
+        unsafe CGContextConcatCTM(g, CGAffine { a: m.a, b: m.b, c: -m.c, d: -m.d, tx: m.x + m.c, ty: m.y + m.d });
+        // SAFETY: as above.
+        unsafe CGContextDrawImage(g, CGRect { x: 0.0, y: 0.0, width: 1.0, height: 1.0 }, source);
+        // SAFETY: as above.
         unsafe CGContextRestoreGState(g);
     }
     // SAFETY: balances the transparency layer opened above.
