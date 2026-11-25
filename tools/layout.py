@@ -8,6 +8,7 @@
 
     layout overlap key=<番号> text='<字>' key=<番号> image=<絵の番号>   字と字・字と絵が重なった
     layout outside key=<番号> text='<字>'                                字か絵が画面の外へ出た
+    layout texts-over count=<文言の数> max=<上限>                         文言が字の幅の表 (max_measured_texts) より多く、後ろの幅を測れない
 
 横の幅は games/<ゲーム>/verify.json の "layout": {"aspects": [1778, 563]} (無ければ 1778 だけ。縦長の画面で遊べるゲームは足す)。
 言語は同じ所の "languages": ["ja", "en"] (headless を KEGA_LANG=<言語> で流す。字の幅と言語ごとの絵が変わる)。無ければ手元の言語だけ。
@@ -74,6 +75,8 @@ def main():
         print(f"    初めて出た所: {where[0]}" + (f" ほか {len(where) - 1} 画面" if len(where) > 1 else ""))
     if problems:
         print(f"layout: 画面は ./kega states {given(game)} の頁で見られる (同じ状態の初めの画面)")
+        if any(line.startswith("layout texts-over") for line in problems):
+            print("layout: 文言が engine の max_measured_texts() より多い。文言を減らすか、engine の上限を上げる (docs/code-notes.md の measure.kizu)")
         raise SystemExit("layout: 字か絵が重なっている・画面の外へ出ている。置き方を直すか、重ねてよい物は engine::allow_overlap で印を付ける")
 
 

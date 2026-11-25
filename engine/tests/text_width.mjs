@@ -2,8 +2,23 @@
 // 使い方: node engine/tests/text_width.mjs <書体 | -> <文言 (0 で区切る)> <絵の縦横比の JSON>
 //         node engine/tests/text_width.mjs drawn <書体> <文言 (0 で区切る)>  (Web の埋め方で埋めた文言の幅。text_width.kizu の drawn と同じ値を埋める)
 import { readFileSync } from "node:fs";
-import { charWidth, readMetrics, shapeEvents, templateShape, templateWidth } from "../web/font-widths.js";
+//         node engine/tests/text_width.mjs many <書体> <文言の数>  (sendWidths が送る event。text_width.kizu の many と同じ文言)
+import { charWidth, readMetrics, sendWidths, shapeEvents, templateShape, templateWidth } from "../web/font-widths.js";
 import { fillText } from "../web/overlay.js";
+
+if (process.argv[2] === "many") {
+  const metrics = readMetrics(new Uint8Array(readFileSync(process.argv[3])));
+  const count = Number(process.argv[4]);
+  const text = (id) => ([5, 2000, 2050].includes(id) ? "ABC {0} AVA" : [2010, 2060, 4000].includes(id) ? "Alpha beta, gamma {0}" : id === 4095 ? "Last" : "");
+  const byId = Array.from({ length: count }, (_, id) => text(id));
+  const lines = [];
+  const warn = console.warn;
+  console.warn = (message) => lines.push(`warn ${message}`);
+  sendWidths((kind, a, b, c) => lines.push(`event ${kind} ${a} ${BigInt(b) * 4294967296n + BigInt(c)}`), 1, byId, [metrics]);
+  console.warn = warn;
+  console.log(lines.join("\n"));
+  process.exit(0);
+}
 
 const drawn = process.argv[2] === "drawn";
 const [fontPath, templatesPath, iconsJson] = process.argv.slice(drawn ? 3 : 2);

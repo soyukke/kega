@@ -123,6 +123,7 @@ local function clamp(v: number, low: number, high: number): number
 end
 
 Widths.MAX_SHAPES = 4096
+Widths.MAX_TEXTS = 4096
 
 -- 埋める印の形 (全部、出てくる順)。
 function Widths.shape(t: string): { number }
@@ -147,11 +148,14 @@ function Widths.shape(t: string): { number }
 end
 
 function Widths.send(send: (number, number?, number?, number?) -> (), language: number, byId: { [number]: string }, count: number)
-	send(Widths.EVENT_SHAPE, -1, language, 0)
+	send(Widths.EVENT_SHAPE, -1, language, count)
+	if count > Widths.MAX_TEXTS then
+		warn(`measure_text: 文言が上限 ({Widths.MAX_TEXTS} 個) を超え、超えた文言の幅を測らない`)
+	end
 	for code = 32, 127 do
 		send(Widths.EVENT_WIDTH, 0, -code, estimate(code))
 	end
-	local last = math.min(count, 2048) - 1
+	local last = math.min(count, Widths.MAX_TEXTS) - 1
 	for id = 0, last do
 		local text = byId[id]
 		if text and text ~= "" then

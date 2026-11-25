@@ -4,6 +4,8 @@
 小さな書体を作り (cmap の format 4・12、ttc、hmtx の後ろの省いた送り幅、2048 の em、GSUB の合字、GPOS の組の詰め (PairPos の
 format 1・2、extension、2 つ目の字の値)、古い kern 表)、同じ文言を kizu (native)・node・luau で測って比べる。
 手元に Mac の書体があれば、それも kizu と node で比べる。
+文言が 2048 個より多い表 (2100 個・上限を超える 4100 個) を kizu と node で測り、event と後ろの文言の幅を比べる。
+--windows なら同じ probe を llvm-mingw で作り、Windows 機 (KEGA_WIN_HOST、既定 mywin) で ssh から流して Mac と比べる (窓は出さない)。
 """
 
 import os
@@ -11,6 +13,7 @@ import re
 import shutil
 import struct
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -396,6 +399,67 @@ def check_drawn(exe, work, paths):
     print("text-width drawn: 埋める印 5 個以上の文言で測った幅 = 描く幅 (Mac・Windows・Web)")
 
 
+MANY_COUNTS = (2100, 4100)
+
+
+def many_events(lines):
+    return sorted(line for line in lines if line.startswith("event "))
+
+
+def check_many(exe, path, work):
+    """文言が 2048 個より多い表: 2048 番より後ろの文言も幅を測り、上限を超えた数を数える (Mac・Windows の measure_words と Web の sendWidths が同じ event)。"""
+    outputs = {}
+    for count in MANY_COUNTS:
+        given = work / f"many-{count}.txt"
+        given.write_text(str(count))
+        done = subprocess.run([str(exe), "many", str(path), str(given)], capture_output=True, text=True)
+        native = done.stdout.split("\n")
+        if done.returncode != 0:
+            shown = [line for line in native if line.startswith(("width ", "lost "))]
+            raise SystemExit(f"text-width: 文言 {count} 個で 2048 番より後ろの文言の幅が前と違う・落とした数が違う ({' / '.join(shown)})")
+        web = run(["node", str(HERE / "text_width.mjs"), "many", str(path), str(count)]).split("\n")
+        if many_events(native) != many_events(web):
+            for a, b in zip(many_events(native), many_events(web)):
+                if a != b:
+                    print(f"text-width: many {count}: kizu '{a}' != js '{b}'")
+                    break
+            raise SystemExit(f"text-width: 文言 {count} 個の幅の event が kizu と js で違う")
+        warned = any(line.startswith("warn measure_text: 文言が上限") for line in web)
+        if warned != (count > 4096):
+            raise SystemExit(f"text-width: 文言 {count} 個で Web の上限の警告が {'出た' if warned else '出ない'}")
+        over = [line for line in native if line.startswith("layout texts-over")]
+        if over != ([f"layout texts-over count={count} max=4096"] if count > 4096 else []):
+            raise SystemExit(f"text-width: 文言 {count} 個で layout の検査が上限を超えたと {'言わない' if count > 4096 else '言う'} ({over})")
+        width = next(line for line in native if line.startswith("width "))
+        lost = next(line for line in native if line.startswith("lost "))
+        print(f"text-width many {count}: 2048 番より後ろの幅 = 前の幅 ({width[6:]})、落とした数 {lost[5:]}")
+        outputs[count] = [line for line in native if line.strip()]
+    return outputs
+
+
+def check_many_windows(kizu, package, work, path, outputs):
+    mingw = os.environ.get("LLVM_MINGW") or next((str(p) for p in sorted((ROOT / "build/toolchain").glob("llvm-mingw-*")) if p.is_dir()), "")
+    env = {**os.environ, "PATH": f"{mingw}/bin:{os.environ['PATH']}"} if mingw else os.environ
+    exe = work / "text-width.exe"
+    subprocess.run([kizu, "build", "--target", "native", "--opt", "--triple", "x86_64-w64-windows-gnu", "-o", str(exe), str(package)], check=True, env=env)
+    host = os.environ.get("KEGA_WIN_HOST", "mywin")
+    names = ["kega-text-width.exe", "kega-text-width.ttf"] + [f"kega-text-width-{count}.txt" for count in MANY_COUNTS]
+    for count in MANY_COUNTS:
+        (work / f"many-{count}.txt").write_text(str(count))
+    sources = [exe, path] + [work / f"many-{count}.txt" for count in MANY_COUNTS]
+    try:
+        for source, name in zip(sources, names):
+            subprocess.run(["scp", "-q", str(source), f"{host}:{name}"], check=True)
+        for count in MANY_COUNTS:
+            got = subprocess.run(["ssh", host, f"kega-text-width.exe many kega-text-width.ttf kega-text-width-{count}.txt"], check=True, capture_output=True, text=True).stdout
+            lines = [line.strip() for line in got.splitlines() if line.strip()]
+            if lines != outputs[count]:
+                raise SystemExit(f"text-width: 文言 {count} 個の event と幅が Windows と Mac で違う")
+            print(f"text-width many {count}: Windows ({host}) の event と幅 = Mac")
+    finally:
+        subprocess.run(["ssh", host, "del " + " ".join(names)], capture_output=True)
+
+
 def main():
     kizu = find_kizu()
     with tempfile.TemporaryDirectory(prefix="kega-text-width-") as tmp:
@@ -442,6 +506,9 @@ def main():
                 if got[str(id)] != want:
                     raise SystemExit(f"text-width: {name} の文言 {id} の幅が {got[str(id)]} (書体から数えると {want})")
         check_drawn(exe, work, paths)
+        many = check_many(exe, paths["layout"], work)
+        if "--windows" in sys.argv:
+            check_many_windows(kizu, package, work, paths["layout"], many)
         for name, units in (("layout", 1000), ("kern-table", 2048)):
             got = {l.split()[1]: int(l.split()[2]) for l in run([str(exe), "font", str(paths[name]), str(templates)]).split("\n") if l.startswith("text ")}
             for id in range(len(TEMPLATES) - 6, len(TEMPLATES) - 2):
