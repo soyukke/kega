@@ -524,8 +524,9 @@ export function shapeEvents(codes) {
 }
 
 // 今の言語の表 (byId) と書体の寸法 (metrics[番号]。null は見積もり) から、ゲームへ渡す event を順に send に送る。
-export function sendWidths(send, language, byId, metrics, iconNames = [], icons = () => 1000) {
-  send(EVENT_TEXT_SHAPE, -1, language, byId.length);
+export function sendWidths(post, language, byId, metrics, iconNames = [], icons = () => 1000) {
+  const queued = [];
+  const send = (kind, a, b, c) => queued.push([kind, a, b, c]);
   if (byId.length > MAX_MEASURED_TEXTS) console.warn(`measure_text: 文言が上限 (${MAX_MEASURED_TEXTS} 個) を超え、超えた文言の幅を測らない`);
   const count = Math.min(byId.length, MAX_MEASURED_TEXTS);
   metrics.forEach((m, font) => {
@@ -551,4 +552,6 @@ export function sendWidths(send, language, byId, metrics, iconNames = [], icons 
     shapes += codes.length;
   }
   if (shapes > MAX_TEXT_SHAPES) console.warn(`measure_text: 埋める印が上限 (${MAX_TEXT_SHAPES} 個) を超え、超えた文言の幅を短く測る`);
+  post(EVENT_TEXT_SHAPE, -1, Math.min(Math.max(language, 0), 1023) + 1024 * queued.length, byId.length);
+  for (const [kind, a, b, c] of queued) post(kind, a, b, c);
 }

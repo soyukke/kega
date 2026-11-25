@@ -3,6 +3,7 @@
 //         node engine/tests/text_width.mjs drawn <書体> <文言 (0 で区切る)>  (Web の埋め方で埋めた文言の幅。text_width.kizu の drawn と同じ値を埋める)
 import { readFileSync } from "node:fs";
 //         node engine/tests/text_width.mjs many <書体> <文言の数>  (sendWidths が送る event。text_width.kizu の many と同じ文言)
+//         node engine/tests/text_width.mjs crowded <書体 1> <書体 2> <書体 3> <文言の数>  (3 つの書体で、text_width.kizu の crowded と同じ文言)
 import { charWidth, readMetrics, sendWidths, shapeEvents, templateShape, templateWidth } from "../web/font-widths.js";
 import { fillText } from "../web/overlay.js";
 
@@ -17,6 +18,16 @@ if (process.argv[2] === "many") {
   sendWidths((kind, a, b, c) => lines.push(`event ${kind} ${a} ${BigInt(b) * 4294967296n + BigInt(c)}`), 1, byId, [metrics]);
   console.warn = warn;
   console.log(lines.join("\n"));
+  process.exit(0);
+}
+
+if (process.argv[2] === "crowded") {
+  const metrics = process.argv.slice(3, 6).map((path) => readMetrics(new Uint8Array(readFileSync(path))));
+  const count = Number(process.argv[6]);
+  const text = (id) => (id % 8 === 2 ? "Alpha beta, gamma {0}" : ["{0}", "{0} pts", "{0}個", "Plain"][id % 4]);
+  const lines = [];
+  sendWidths((kind, a, b, c) => lines.push(`event ${kind} ${a} ${BigInt(b) * 4294967296n + BigInt(c)}`), 1, Array.from({ length: count }, (_, id) => text(id)), metrics);
+  await new Promise((done) => process.stdout.write(lines.join("\n") + "\n", done));
   process.exit(0);
 }
 
