@@ -135,6 +135,10 @@ host からロジックへの入力。host は毎フレーム、起きた入力�
 - `event_language`: 今の言語の番号 (`languages.kizu`。`language_ja` 1・`language_en` 2・`language_zh_cn` 3・`language_zh_tw` 4・`language_ko` 5・`language_de` 6・`language_es` 7・`language_fr` 8・`language_pl` 9・`language_pt_br` 10・`language_ru` 11・`language_it` 12・`language_tr` 13・`language_uk` 14・`language_th` 15・`language_vi` 16)。host は始めた時と、知らせ `note_language` で替えた後に送る (Mac・Windows は `mac_use_texts`・`win_use_texts` (か `*_use_languages`) を呼んだ時だけ。Roblox も送る)。設定の画面で今の言語を見せるのに使う。
 - `event_fullscreen`: 全画面か (a = 1 全画面・0 ウィンドウ)。host は始めた時と、変わった時 (知らせ `note_fullscreen` でも、プレイヤーが OS の操作で替えても) に送る。設定の画面で今の形を見せるのに使う。
 - `event_window_size`: ウィンドウの中の大きさ (a 幅・b 高さ。OS の論理の大きさ: Mac は point、Windows は 96 dpi の画素)。Mac・Windows は始めた時と、変わった時 (知らせ `note_window_size` でも、プレイヤーが端を引いても、全画面でも) に送る。
+- `event_stage_pixels` (36): 舞台を描く画素 (a 幅・b 高さ。整数に丸める)。舞台の高さ 1000 の単位が b 画素に描かれる。host は始めた時と、変わった時 (端を引いた・全画面・画面の拡大率が変わった) に送り、同じ値は送らない。Mac は舞台の point × `backingScaleFactor`、Windows は DPI の拡大を掛けた物理の画素 (クライアントの中の舞台。最小化の間は送らない)、Web は重ねる 2D の canvas の大きさ (舞台の CSS の大きさ × `min(devicePixelRatio, 2)`。`?record`・`?verify` は録画の大きさ (既定 1280×720・`?size=`))、Roblox は `ViewportSize` (GUI の画素)。headless の shot・layout・play で使うゲームは、その大きさ (shot は `stage_pixels_width()`・`stage_pixels_height()` の 1280×720) をゲームの binding が送る。
+  - 窓ではなく舞台の画素にしたのは、Mac・Windows の舞台は 16:9 のまま窓の中に置き (余りは黒)、字を塗るのも舞台の大きさの canvas だから (同じ窓でも縦長なら舞台は窓より低い)。`event_window_size` は OS の論理の大きさのまま残す (窓の大きさを替える設定はこちらを使う)。
+  - 再現性: 入力の 1 つとして `app_event` に届くだけなので、ゲームが行の分け方などに使う時は、ほかの入力と同じく受けた値で決める (headless の `app` の台本・`./kega play` の `pixels <幅> <高さ>`・Web の録画は同じ値を流すので、native と wasm と Luau で同じ結果になる)。遊びの結果を変える使い方をするなら、ゲームの入力の列に残す。受けないゲームは何も変わらない。
+- `stage_pixels_width`・`stage_pixels_height`: headless (shot の 1280×720) の舞台の画素。
 - `event_pad_connect`: パッドをつないだ・外した (a はパッドの番号、b は 1 つないだ・0 外した、c は種類: `pad_kind_xbox`・`pad_kind_playstation`・`pad_kind_nintendo`・`pad_kind_unknown`。ボタンの案内の画像を選ぶため)。外れる時は、押していたボタンの up と 0 に戻った軸を先に渡す。
 - `event_is_pad`: パッドの event か (画面の案内を最後に触った入力 (キーかパッドか) に合わせる時に使う)。
 - `pad_a` ほか: ボタンの番号は Web の Gamepad API の standard mapping と同じ (位置で決まる: 0 は下の面のボタン (Xbox の A・PlayStation の ×・Nintendo の B)、1 右、2 左、3 上、4/5 肩、6/7 トリガー (半分より押したら押した)、8 select、9 start、10/11 スティックの押し込み、12..15 十字キーの上下左右、16 home)。
@@ -332,6 +336,7 @@ arm64 (AAPCS64) では、double 2〜4 個の構造体 (NSPoint・NSSize・NSRect
   wait <数>       フレームを進める (<数>s なら秒)
   button <番号>   画面のボタンを押す (text が出すボタンの番号)
   pad <番号>      ゲームパッド 0 のボタンを押して 1 フレーム後に離す (番号は input.kizu の pad_*)。gap フレーム進める
+  pixels <幅> <高さ>  舞台を描く画素が変わったことにする (event_stage_pixels。フレームは進めない)
   shot <出力.png> いまの画面を 1280x720 の PNG に描く
   text            いまの画面の文字を、上から順に「y x 文字」で出す (ボタンなら [button 番号] も)。前の出力から鳴った効果音も ♪ の行で
 ゲームの側 (desktop binding) は play_begin で記録を開き、play_step を順に読んで App に渡す。
@@ -361,6 +366,7 @@ arm64 (AAPCS64) では、double 2〜4 個の構造体 (NSPoint・NSSize・NSRect
 
 - ウィンドウと入力 (AppKit)。NSApplication を自分で回し (nextEventMatchingMask で溜まった入力を取り出す)、ウィンドウの中に 16:9 の 舞台を置く。入力は engine の event (engine/kizu/engine/input.kizu) にして溜め、host がフレームの前に App へ渡す。
 - `stage_aspect`: 舞台の幅 (高さ 1000 とした単位)。Web と同じ 16:9。
+- `tell_stage_pixels`: 舞台を描く画素 (幅・高さを丸めた物) が told と違えば `event_stage_pixels` を足し、今の値 (幅 × 100000 + 高さ) を返す (Mac・Windows の host が毎フレーム呼ぶ)。
 - ウィンドウの中身の大きさ (point) と、ピクセルへの倍率。
 - 舞台の位置と大きさ (point、左下から)。
 - 開発ウィンドウ (studio.kizu): 舞台の周りにツールパネルを置く。
@@ -605,6 +611,7 @@ grid はドットの格子 (画面の高さのドットの数。0 なら揃え�
 - `set_xy(o, i, x, y)`・`set_size(o, i, 大きさ)`: 積んだ後の物を動かす・字の大きさを替える (幅を測ってから並べ直す・縮める時に使う)。
 - (字) `set_text_scale(o, i, 横, 縦)`: 字 (`text`・`raw_text`) を揃えの点 (x と、数字と大文字の高さのまん中の y) を中心に横・縦別々の倍率で描く (着地でつぶれる字・ばねで伸び縮みする見出し)。行の組み立て (入る幅で縮める・`set_wrap` の折り返し・絵の並び) は倍率を掛ける前の大きさで決め、出来上がった字の塊を、回転 (`set_turn`) の後に拡大するので、縁取り・影のずれ・文の中の絵も同じ倍率で伸び、回した字は字の向きに沿って伸びる。倍率は字では使っていない `line2` に `横 × 32768 + 縦 + 1` (どちらも 1/1000。0..`max_text_scale()` = 30。負の数と NaN は 0) で持ち (`text_scale_x`・`text_scale_y` で読む)、等倍は 0 のままにする。どちらかが 0 なら描かない (`text_hidden`)。欄を足さないのは、Overlay を大きくすると `--opt` の wasm で App を何度も積む関数のスタック (約 8MB) があふれるため (32KB 増やすと hello の wasm が落ちた)。既定 (1, 1) の字はハッシュ (`overlay_fingerprint`)・Web への出力・絵が今と同じ。字に `set_round` は効かない (`line2` を守る)。`measure_text` は横の倍率を掛けた幅を返す (`text_width`・`fit_size` は倍率を知らない)。`layout_report` の箱も揃えの点を中心に縮める。Web は overlay.js が `line2` を読んで canvas の `scale`、Mac は `CGContextScaleCTM`、Windows は `GdipScaleWorldTransform` (どれも回転の後)。Mac・Windows の描き直す範囲 (`text_box`・`win_text_box`) も同じ倍率を掛ける。押せる範囲 (`set_button` の w h) は倍率に従わない。Roblox は読まない (倍率 1 で描く)。`engine/tests/overlay` が Mac・Windows・Web で同じ画素の検査 (横 1.5・縦 0.5 の "H" の大きさと揃えの点、0 で描かないこと) を流す。hello はクリアの見出しがばねで伸び縮みするのが見本。
 - (字) `set_text_picture(o, i, base)` (#173): 字を決めた大きさ base (舞台の単位。1..`max_text_picture()` = 256、0 以下で戻す) で一度塗った絵にして、今の大きさ h へ `h / base` 倍 (`text_picture_scale`) に拡大・縮小して写す。下の text_picture.kizu。値は字では使っていない `flip` に持つ (`text_picture`。`set_flip` は字には効かなくした)。欄を足さないのは `set_text_scale` と同じ理由 (Overlay を大きくすると wasm の stack があふれる)。`flip` は今までも Web への出力・Luau・`overlay_fingerprint`・描き直しの控え (`item_values`) に入っているので、境界と hash は変わらず、使わない字の絵も今と同じ。意味は「同じ字を大きさ base・縁取り・影・幅もそのままで組んで描き、それを揃えの点を中心に `h / base` 倍した物」で、`set_text_scale(h / base)` を掛けた大きさ base の字と同じ形になる (`layout_report` の入る幅も `h / base` 倍。`measure_text` は字の幅が大きさに比例するので今のまま)。
+- (字) `set_line_step(o, i, 送り)` (#186): 行の送り (1 行目の頭から 2 行目の頭までの距離。舞台の単位) を、そのときの大きさ h との比 (1/10000。0 は既定) にして `line_step` の欄に持つ (`text_line_step` が比を返し、既定は `default_line_step()` = 1.1、上限は `max_line_step()` = 20)。host は今まで `大きさ × 1.1` と書いていた所 (行の頭の位置・描き直す範囲・絵の範囲・`layout_report` の高さ) を `大きさ × text_line_step` にする。比で持つのは、host が行を並べる大きさが h のままとは限らない (入る幅で縮める・`text_cell` に揃える・`set_text_picture` は大きさ base で塗る) ため。既定の字は掛け算の順も今と同じなので絵は変わらない。欄を足したのは、使っていない欄が字に残っていないため (`line2` は `set_text_scale`、`flip` は `set_text_picture`、`dash` は折り返し・`set_break_middle`)。App は `heap_zeroed` の上で作る (#120) ので 16KB 増えても `wasm_stack_kb` の予算に収まる。Web へは `font`・`blend` と同じく 0 でない字だけ `draw_line_step` で送る。値は `overlay_fingerprint`・描き直しの控え (`item_values`)・Windows の字の形の鍵 (`win_shape_key`)・Mac の字の絵の鍵 (`text_quad_keys`)・Web の絵の鍵に入る。`engine/tests/line_step` は 3 行の字 (指定無し・送り 96・折り返して送り 80・送り 96 の絵) の大文字の帯の重心を測り、送り (2 つの平均は 0.5 画素、1 つずつは 1 画素。Mac と Web は基準線を画素に揃える)・塊の真ん中 (2 画素)・host どうしの行の距離 (1 画素) を比べる。
 
 ## engine/kizu/engine/text_picture.kizu
 

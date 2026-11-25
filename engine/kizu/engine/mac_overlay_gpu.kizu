@@ -359,7 +359,7 @@ struct TextQuad {
 fn text_quad_keys(canvas: &Canvas, it: &Overlay, i: i64, s: f64, t: &TextLayout) -> [2]u64 {
     let all = t.buffer.as_bytes();
     let slice = all[0..t.length];
-    let fields = [16]u64{
+    let fields = [17]u64{
         cast<u64>(t.name),
         float::bits(t.size),
         cast<u64>(it.color[i]),
@@ -376,12 +376,13 @@ fn text_quad_keys(canvas: &Canvas, it: &Overlay, i: i64, s: f64, t: &TextLayout)
         float::bits(text_scale_y(it, i)),
         cast<u64>(canvas.image_epoch),
         cast<u64>(t.lines),
+        cast<u64>(it.line_step[i]),
     };
     var h1: u64 = 4695981039346656037;
     var h2: u64 = 7099511628211000001;
     h1 = fnv_bytes(h1, slice);
     h2 = fnv_bytes(h2 ^ cast<u64>(t.length), slice);
-    for 0..16 |k| {
+    for 0..17 |k| {
         h1 = fnv_mix(h1, fields[k]);
         h2 = fnv_mix(h2, fields[k] ^ (cast<u64>(k) * 2654435761));
     }
@@ -464,12 +465,12 @@ fn draw_text_scratch(o: &Objc, canvas: &Canvas, it: &Overlay, i: i64, s: f64, t:
     } else if it.align[i] == 2 {
         x0 = -widest;
     }
-    let top = -cast<f64>(t.lines - 1) * t.size * 1.1 / 2.0;
+    let top = -cast<f64>(t.lines - 1) * t.size * text_line_step(it, i) / 2.0;
     let grow = t.size * 0.65 + math::abs<f64>(line_w) + 4.0;
     var left = x0 - grow;
     var right = x0 + widest + grow;
     var up = top - t.size * 0.55 - grow;
-    var down = top + cast<f64>(t.lines - 1) * t.size * 1.1 + t.size * 0.55 + grow;
+    var down = top + cast<f64>(t.lines - 1) * t.size * text_line_step(it, i) + t.size * 0.55 + grow;
     if it.shadow_x[i] != 0 or it.shadow_y[i] != 0 {
         left = math::min<f64>(left, left + sh_x);
         right = math::max<f64>(right, right + sh_x);
