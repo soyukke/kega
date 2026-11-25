@@ -117,6 +117,8 @@ Web・Mac・Windows の画像の破片は、輪郭に沿って並べた 3〜8 �
 
 Mac・Windows が `event_feature` に `feature_window_modes()` を含めたら、`note_window_mode()` の a で窓 (0)、枠なし窓 (1)、枠なし全画面 (2)、排他全画面 (3) を選べる。排他全画面の b・c は表示モードの幅・高さ（画素）。結果は `event_window_mode()` の a で受け取り、窓の実寸は従来の `event_window_size()` で受け取る。
 
+字の折り返しや行の分け方を、窓に描く画素の大きさで変えたい時 (大きな窓では 1 行に多く入れるなど) は、`app_event` で `engine::event_stage_pixels()` を受けて a (幅)・b (高さ) を App に持つ。舞台の高さ 1000 の単位が b 画素に描かれる (Retina や Windows の拡大も掛けた、実際に描く画素)。host は始めた時と大きさが変わった時に送る。headless の shot・layout・play の binding では、その大きさ (shot は `engine::stage_pixels_width()`・`engine::stage_pixels_height()` の 1280×720) を自分で送るか、App の始めの値をそれにしておく。受けないゲームは何も変わらない。
+
 Overlay の項目数は既定で 1024。粒などを多く並べる画面は描画前に `set_overlay_limit(&var frame.overlay, 4096)` を呼ぶ。設定は Overlay を新しく作るまで有効。上限いっぱいなら追加関数は −1 を返す。描画数を継続して検査するにはゲームの `verify.json` に `budgets.overlay_items` を設定する。
 
 実行時に決まる任意の UTF-8 文字列 (プレイヤー名、ファイル名、動的パラメータなど) を描くには `raw_text(&var overlay, key, x, y, size, bytes, color, alpha)` を使う。文言テーブルの `{0}` / `{name}` 置換を行わずそのまま描き、返る項目番号に対して `set_align`・`set_width`・`set_wrap`・`set_clip`・`set_shadow`・`set_turn`・`set_button` がそのまま効く (文字列プールの容量は `overlay_raw_capacity()` = 32768 バイト、1 項目あたり最大 2048 バイトで、超過分は UTF-8 文字境界で安全に切り捨てる)。Mac・Windows・Web・Roblox、`shot`、`layout`、`overlay_fingerprint` で共通に使える。

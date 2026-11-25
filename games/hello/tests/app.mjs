@@ -26,6 +26,7 @@ if (!headless || !dist || !luauDir) {
 const KEY = 1;
 const BUTTON = 2;
 const LOAD = 6;
+const STAGE_PIXELS = 36;
 const OPEN = 900;
 const STILL = 901;
 const BUTTON_RESTART = 1;
@@ -49,6 +50,8 @@ const cases = [
   { name: "no bruise, turned away at the hospital", inputs: "", script: [START, ...typed(PATH), group(5, FRAME)], expect: { inputs: PATH, cleared: false }, say: "どこも悪くないですね" },
   { name: "ouch", inputs: "", script: [START, ...typed("L"), group(5, FRAME)], expect: { inputs: "L", cleared: false }, say: "いてっ" },
   { name: "bump, then get admitted", inputs: "", script: [START, ...typed(SOLUTION), group(30, FRAME)], expect: { inputs: SOLUTION, cleared: true }, say: "" },
+  // 舞台を描く画素が途中で変わっても (受けないゲームなので) 上と同じ流れになる。
+  { name: "stage pixels change, same play", inputs: "", script: [group(1, FRAME, STAGE_PIXELS, 2560, 1440, 0, KEY, ENTER, 0, 0), ...typed(SOLUTION.slice(0, 5)), group(1, FRAME, STAGE_PIXELS, 1920, 1080, 0, KEY, KEYS[SOLUTION[5]], 0, 0), ...typed(SOLUTION.slice(6)), group(30, FRAME)], expect: { inputs: SOLUTION, cleared: true }, same: "bump, then get admitted" },
   { name: "bump into walls, restart", inputs: "", script: [START, ...typed("DRUL"), group(1, FRAME, KEY, 82, 0, 0), group(2, FRAME), group(1, FRAME, BUTTON, BUTTON_RESTART, 0, 0), group(2, FRAME)], expect: { inputs: "", cleared: false } },
   { name: "replay", inputs: "", script: [group(1, FRAME, LOAD, 0, 20, 0), START, ...typed(SOLUTION), group(1, FRAME, BUTTON, BUTTON_REPLAY, 0, 0), group(150, 33333)], expect: { inputs: SOLUTION, cleared: true } },
   { name: "open a link, record", inputs: SOLUTION, script: [group(1, 33333, OPEN, 0, 1, 0), group(210, 33333)], expect: { inputs: SOLUTION, cleared: true, done: true } },
@@ -129,8 +132,14 @@ const wasmTexts = entries.flatMap((e, id) => [String(id), e.key, e.ja, e.en]);
 if (nativeTexts.join("\n") !== wasmTexts.join("\n")) fail("text tables differ between native and wasm");
 
 let frames = 0;
+const nativeOf = new Map();
 for (const c of cases) {
   const n = native(c);
+  nativeOf.set(c.name, n);
+  if (c.same) {
+    const base = nativeOf.get(c.same);
+    if (n.join("\n") !== base.join("\n")) fail(`${c.name}: differs from "${c.same}"`);
+  }
   const w = viaWasm(c);
   const l = luauDir === "-" ? null : luau(c);
   for (const [target, other] of [["wasm", w.lines], ...(l ? [["luau", l.lines]] : [])]) {

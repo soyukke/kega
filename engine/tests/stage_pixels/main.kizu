@@ -1,0 +1,104 @@
+import probe::engine;
+import std;
+
+fn no_text(id: i64) -> []u8 {
+    return "";
+}
+
+fn show(events: &engine::Events) -> void {
+    for 0..events.count |i| {
+        print(events.kind[i]);
+        print(events.a[i]);
+        print(events.b[i]);
+    }
+}
+
+fn unit() -> void {
+    var events = engine::new_events();
+    var told = -1;
+    let sizes = [12]f64{ 1279.6, 719.5, 1280.2, 720.4, 2560.0, 1440.0, 2560.0, 1440.0, 2560.0, 1439.0, 1280.0, 720.0 };
+    for 0..6 |k| {
+        told = engine::tell_stage_pixels(told, sizes[k * 2], sizes[k * 2 + 1], &var events);
+    }
+    print("unit");
+    print(events.count);
+    show(&events);
+}
+
+fn asked(n: i64) -> i64 {
+    if n == 60 {
+        return 960;
+    }
+    if n == 150 {
+        return 1120;
+    }
+    return 0;
+}
+
+fn window() -> void {
+    var frame = engine::new_frame();
+    comptime if std::target::is_windows() {
+        var win = engine::open_win("stage pixels", no_text);
+        print("dpi");
+        print(engine::probe_win_dpi());
+        var n = 0;
+        while engine::win_running(&win) and n < 240 {
+            let _ = engine::win_begin(&var win, &frame);
+            for 0..win.events.count |i| {
+                if win.events.kind[i] == engine::event_stage_pixels() {
+                    print("pixels");
+                    print(n);
+                    print(win.events.a[i]);
+                    print(win.events.b[i]);
+                }
+            }
+            engine::open_frame(&var frame);
+            if asked(n) > 0 {
+                print("asked");
+                print(n);
+                print(asked(n));
+                engine::note(&var frame.notes, engine::note_window_size(), asked(n), asked(n) * 9 / 16, 0);
+            }
+            engine::close_frame(&var frame);
+            engine::win_draw(&var win, &var frame);
+            n = n + 1;
+        }
+    } else {
+        var mac = engine::open_mac("stage pixels", no_text);
+        print("scale");
+        print(cast<i64>(engine::probe_mac_scale(&mac) * 100.0 + 0.5));
+        var n = 0;
+        while engine::mac_running(&mac) and n < 240 {
+            let _ = engine::mac_begin(&var mac, &frame);
+            for 0..mac.events.count |i| {
+                if mac.events.kind[i] == engine::event_stage_pixels() {
+                    print("pixels");
+                    print(n);
+                    print(mac.events.a[i]);
+                    print(mac.events.b[i]);
+                }
+            }
+            engine::open_frame(&var frame);
+            if asked(n) > 0 {
+                print("asked");
+                print(n);
+                print(asked(n));
+                engine::note(&var frame.notes, engine::note_window_size(), asked(n), asked(n) * 9 / 16, 0);
+            }
+            engine::close_frame(&var frame);
+            engine::mac_draw(&var mac, &var frame);
+            n = n + 1;
+        }
+    }
+    print("end");
+}
+
+pub fn main() -> !std::process::ExitStatus {
+    let first = std::process::arg(0) catch "";
+    if std::mem::equal_bytes(first, "window") {
+        window();
+    } else {
+        unit();
+    }
+    return std::process::ExitStatus::Success;
+}
