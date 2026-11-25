@@ -31,7 +31,7 @@ import { createWebPace } from "./frame-pace.js";
 const M = 1 / 1000;
 const ASPECT = 1778; // 舞台は 16:9 (高さ 1000 とした幅)
 // engine/kizu/engine の入力・できること・知らせ。
-const EVENT = { key: 1, button: 2, pointerMove: 3, pointerDown: 4, pointerLeave: 5, load: 6, aspect: 8, feature: 10, keyUp: 11, look: 12, pointerUp: 13, wheel: 14, wheelDelta: 27, capture: 15, padDown: 16, padUp: 17, padAxis: 18, padConnect: 19, language: 20, fullscreen: 21, pointerKind: 23, saveResult: 29, now: 34 };
+const EVENT = { key: 1, button: 2, pointerMove: 3, pointerDown: 4, pointerLeave: 5, load: 6, aspect: 8, feature: 10, keyUp: 11, look: 12, pointerUp: 13, wheel: 14, wheelDelta: 27, capture: 15, padDown: 16, padUp: 17, padAxis: 18, padConnect: 19, language: 20, fullscreen: 21, pointerKind: 23, saveResult: 29, now: 34, stagePixels: 36 };
 const FEATURE = { share: 1, image: 2, capture: 4, mesh: 8, model: 16, openUrl: 256 };
 const NOTE = { save: 1001, share: 1002, image: 1003, capture: 1004, language: 1005, fullscreen: 1006, openUrl: 1010 };
 const RECT = 1;
@@ -702,6 +702,7 @@ export async function start(config) {
     lightShown = drawOverlay(g, layer.width, layer.height, overlay, table.byId, { ...overlayStyle(), light: lightFor(overlay) });
   }
 
+  let ratioUsed = 0;
   function resize() {
     if (recording) return;
     const { width, height } = stage.getBoundingClientRect();
@@ -713,9 +714,18 @@ export async function start(config) {
       }
     }
     const ratio = Math.min(devicePixelRatio, 2);
+    ratioUsed = ratio;
     look.setSize(width, height, ratio);
     layer.width = Math.round(width * ratio);
     layer.height = Math.round(height * ratio);
+    if (width > 0 && height > 0) tellPixels(layer.width, layer.height);
+  }
+  // 舞台を描く画素 (重ねる 2D の canvas の大きさ)。変わった時だけ送る。
+  let pixelsTold = "";
+  function tellPixels(width, height) {
+    if (`${width}x${height}` === pixelsTold) return;
+    pixelsTold = `${width}x${height}`;
+    send(EVENT.stagePixels, width, height);
   }
   new ResizeObserver(resize).observe(stage);
 
@@ -1079,6 +1089,8 @@ export async function start(config) {
       last = now;
       http.drain();
       if (!recording) {
+        // 窓を devicePixelRatio の違う画面へ動かしても舞台の CSS の大きさは変わらず ResizeObserver は呼ばれないので、比をコマごとに見る。
+        if (Math.min(devicePixelRatio, 2) !== ratioUsed) resize();
         tellNow();
         pollPads();
         for (const s of pcm.pollStates()) send(EVENT_PCM_STATE, s.slot, s.positionMs, s.playing);
@@ -1106,6 +1118,7 @@ export async function start(config) {
     layer.height = RECORD_HEIGHT;
     aspect = RECORD_ASPECT;
     send(EVENT.aspect, aspect);
+    tellPixels(RECORD_WIDTH, RECORD_HEIGHT);
     let n = 0;
     // 音は鳴らさずに、動画の何秒目に何が鳴るかを記録して、最後に tools/record.py が重ねる。
     const sounds = sound.capture(() => n / 30);
@@ -1153,6 +1166,7 @@ export async function start(config) {
     for (let pass = 0; pass < count; pass += 1) {
       const app$ = exports.app_new(0);
       exports.app_event(app$, EVENT.aspect, RECORD_ASPECT, 0, 0);
+      exports.app_event(app$, EVENT.stagePixels, RECORD_WIDTH, RECORD_HEIGHT, 0);
       lent = found.text;
       exports.app_open(app$, found.theme, 1);
       lent = "";
