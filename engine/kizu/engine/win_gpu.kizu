@@ -217,6 +217,18 @@ fn win_shader_source() -> []u8 {
         \\  if (white != 1.0) { c /= white; }
         \\  return saturate(c);
         \\}
+        \\
+        \\// aces_w を逆に解く (Mac の aces_back と同じ)。
+        \\float3 aces_back_w(float3 y, float exposure, float white) {
+        \\  float3x3 unback = float3x3(float3(0.643038249, 0.0592686904, 0.00596190125), float3(0.311186752, 0.931436487, 0.0639290157), float3(0.0457754574, 0.00929491568, 0.930118384));
+        \\  float3x3 uninto = float3x3(float3(1.76474097, -0.147027852, -0.0363368301), float3(-0.675777678, 1.16025151, -0.162436437), float3(-0.0889632938, -0.0132236597, 1.19877327));
+        \\  float3 t = mul(y * white, unback);
+        \\  float3 a = 1.0 - 0.983729 * t;
+        \\  float3 b = 0.0245786 - 0.4329510 * t;
+        \\  float3 c = -(0.000090537 + 0.238081 * t);
+        \\  float3 v = (-b + sqrt(max(b * b - 4.0 * a * c, 0.0))) / (2.0 * a);
+        \\  return mul(v, uninto) * (0.6 / exposure);
+        \\}
         \\#endif
         \\
         \\float3 env_brdf(float3 spec, float f90, float rough, float nv) {
@@ -520,7 +532,8 @@ fn win_shader_source() -> []u8 {
         \\  float edge = rim(pos);
         \\  if (post.y > 0.5 && post.y < 1.5 && shading.w < 0.5) {
         \\    float3 each = ten_bit(godot_srgb(aces_w(base * edge, lens.w, post.x)) + godot_srgb(aces_w(sunlight * edge, lens.w, post.x)));
-        \\    return both(float4(each * alpha, alpha), float4((base + sunlight) * alpha, alpha));
+        \\    float3 whole = aces_back_w(godot_unsrgb(min(godot_srgb(aces_w(base, lens.w, post.x)) + godot_srgb(aces_w(sunlight, lens.w, post.x)), 1.0)), lens.w, post.x);
+        \\    return both(float4(each * alpha, alpha), float4(whole * alpha, alpha));
         \\  }
         \\  float3 c = joined(base, sunlight);
         \\  float3 shown = graded(shown_srgb(aces_w(c * edge, lens.w, post.x)));
