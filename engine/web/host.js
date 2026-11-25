@@ -212,6 +212,10 @@ export async function start(config) {
       const it = boxes[boxes.length - 1];
       if (it) it.surface = { rough, specular, fresnel };
     },
+    draw_box_blend(host, blend) {
+      const it = boxes[boxes.length - 1];
+      if (it) it.add = blend === 1;
+    },
     draw_model(host, id, kind, x, y, z, yaw, pitch, roll, color, bits, value) {
       models.place(id, kind, x, y, z, yaw, pitch, roll, color >>> 0, bits, value);
     },

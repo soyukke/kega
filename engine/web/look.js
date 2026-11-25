@@ -1727,6 +1727,39 @@ export function createLook(canvasHost, materials = {}, values) {
     mesh.visible = true;
     return mesh;
   }
+  // 足し算の形 (kizu の set_shape_blend の blend_add): 光を受けず、奥行きを書かず、両面を描き、色 x 濃さを下の色に足す
+  // (色に濃さを掛けた値を出して濃さを 0 にする。mac_gpu.kizu の material 6 と同じ)。
+  const addMaterial = new THREE.MeshBasicMaterial({ toneMapped: false, transparent: true, depthWrite: false, premultipliedAlpha: true, side: THREE.DoubleSide });
+  addMaterial.onBeforeCompile = (shader) => {
+    shader.fragmentShader = shader.fragmentShader.replace("#include <premultiplied_alpha_fragment>", "#include <premultiplied_alpha_fragment>\n  gl_FragColor.a = 0.0;");
+  };
+  addMaterial.customProgramCacheKey = () => "shape-add";
+  const adds = [];
+  function added(k) {
+    let mesh = adds[k];
+    if (!mesh) {
+      mesh = new THREE.Mesh(box, copyOf(addMaterial));
+      mesh.frustumCulled = false;
+      mesh.castShadow = false;
+      mesh.receiveShadow = false;
+      scene.add(mesh);
+      adds[k] = mesh;
+    }
+    mesh.visible = true;
+    return mesh;
+  }
+  // 形と置き方 (position・rotation・scale は setBoxes がその形の値にしてから呼ぶ)。
+  function shapeOf(mesh, b) {
+    if (b.shape === RING) {
+      mesh.geometry = ringOf(b.d / Math.max(b.w, 1));
+      scale.set(b.w * M, 1, b.w * M);
+    } else {
+      mesh.geometry = b.shape === BALL ? ball : b.shape === CYLINDER ? cylinder : box;
+    }
+    mesh.position.copy(position);
+    mesh.quaternion.copy(rotation);
+    mesh.scale.copy(scale);
+  }
   // 明かりは使う数だけ作って使い回す (点とスポット)。影を落とすスポットは 4 つまで。
   const points = [];
   const spots = [];
@@ -1947,10 +1980,21 @@ export function createLook(canvasHost, materials = {}, values) {
     setBoxes(boxes) {
       for (const mesh of meshes) if (mesh) mesh.count = 0;
       let k = 0;
+      let a = 0;
       for (const b of boxes) {
         position.set(b.x * M, b.y * M, b.z * M);
         rotation.setFromEuler(euler.set(b.pitch * M, b.yaw * M, b.roll * M, "YXZ"));
         scale.set(Math.max(b.w * M, 1e-3), Math.max(b.h * M, 1e-3), Math.max(b.d * M, 1e-3));
+        if (b.add) {
+          if (b.alpha <= 0) continue;
+          const mesh = added(a);
+          a += 1;
+          shapeOf(mesh, b);
+          if (shade) godotTint(mesh.material.color, b.color);
+          else mesh.material.color.setHex(b.color);
+          mesh.material.opacity = Math.min(b.alpha / OPAQUE, 1);
+          continue;
+        }
         const batched = b.shape === BLOCK && b.alpha >= OPAQUE && meshes[b.material];
         const surface = surfaceOf(b);
         const instanced = batched && surface === undefined;
@@ -1964,15 +2008,7 @@ export function createLook(canvasHost, materials = {}, values) {
         }
         const mesh = extra(k, list[b.material] ? b.material : PLAIN, surface);
         k += 1;
-        if (b.shape === RING) {
-          mesh.geometry = ringOf(b.d / Math.max(b.w, 1));
-          scale.set(b.w * M, 1, b.w * M);
-        } else {
-          mesh.geometry = b.shape === BALL ? ball : b.shape === CYLINDER ? cylinder : box;
-        }
-        mesh.position.copy(position);
-        mesh.quaternion.copy(rotation);
-        mesh.scale.copy(scale);
+        shapeOf(mesh, b);
         if (shade) godotTint(mesh.material.color, b.color);
         else mesh.material.color.setHex(b.color);
         const base = list[mesh.userData.kind];
@@ -1988,6 +2024,7 @@ export function createLook(canvasHost, materials = {}, values) {
         mesh.receiveShadow = batched ? spec.receives !== false : b.alpha >= OPAQUE && spec.receives === true;
       }
       for (let i = k; i < extras.length; i += 1) extras[i].visible = false;
+      for (let i = a; i < adds.length; i += 1) adds[i].visible = false;
       for (const mesh of meshes) {
         if (!mesh) continue;
         mesh.instanceMatrix.needsUpdate = true;
