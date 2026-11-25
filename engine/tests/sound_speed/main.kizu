@@ -1,0 +1,134 @@
+import probe::engine;
+import std;
+import std::array;
+import std::mem;
+
+pub struct ProbeApp {
+    pub frame: engine::Frame,
+}
+
+fn script_frames() -> i64 {
+    return 12;
+}
+
+fn script(frame: &var engine::Frame, i: i64) -> void {
+    engine::open_frame(frame);
+    if i == 2 {
+        engine::play(&var frame.sound, 0, 1.0, 1.5);
+    }
+    if i >= 3 and i < 6 {
+        engine::sound_speed(&var frame.sound, 0.45);
+    }
+    if i == 6 {
+        engine::sound_speed(&var frame.sound, 0.1);
+    }
+    if i == 7 {
+        engine::sound_speed(&var frame.sound, 9.0);
+    }
+    if i == 8 {
+        engine::sound_speed(&var frame.sound, 0.0 / 0.0);
+    }
+    if i >= 9 {
+        engine::sound_speed(&var frame.sound, 1.0);
+        engine::loop_set(&var frame.sound, 1, 0, 0.5, 1.2);
+    }
+    engine::close_frame(frame);
+}
+
+fn check_set() -> bool {
+    var sound = engine::new_sound();
+    let plain = engine::sound_fingerprint(&sound);
+    var ok = sound.speed == 1000;
+    engine::sound_speed(&var sound, 1.0);
+    ok = ok and sound.speed == 1000 and engine::sound_fingerprint(&sound) == plain;
+    engine::sound_speed(&var sound, 0.45);
+    ok = ok and sound.speed == 450 and engine::sound_fingerprint(&sound) != plain;
+    engine::sound_speed(&var sound, 0.1);
+    ok = ok and sound.speed == 250;
+    engine::sound_speed(&var sound, 7.0);
+    ok = ok and sound.speed == 2000;
+    engine::sound_speed(&var sound, 0.0 / 0.0);
+    ok = ok and sound.speed == 1000 and engine::sound_fingerprint(&sound) == plain;
+    engine::sound_speed(&var sound, 0.45);
+    engine::open_sound(&var sound);
+    engine::sound_delivered(&var sound);
+    engine::open_sound(&var sound);
+    return ok and sound.speed == 450;
+}
+
+fn check_glide() -> bool {
+    var speed = engine::new_sound_speed();
+    var sound = engine::new_sound();
+    var ok = !engine::sound_speed_step(&var speed, &sound) and speed.now == 1.0;
+    engine::sound_speed(&var sound, 0.45);
+    var last = speed.now;
+    var steps = 0;
+    for 0..60 |n| {
+        if engine::sound_speed_step(&var speed, &sound) {
+            steps = steps + 1;
+            ok = ok and speed.now < last and last - speed.now <= 0.55 * 0.35 + 0.000001;
+            last = speed.now;
+        }
+    }
+    ok = ok and speed.now == 0.45 and steps > 5 and steps < 30;
+    ok = ok and !engine::sound_speed_step(&var speed, &sound);
+    ok = ok and engine::sound_rate(0.5, 0.25) == 0.125 and engine::sound_rate(2.0, 2.0) == 4.0 and engine::sound_rate(1.5, 0.5) == 0.75;
+    return ok;
+}
+
+fn print_script() -> void {
+    var frame = engine::new_frame();
+    for 0..script_frames() |i| {
+        script(&var frame, i);
+        print(engine::frame_fingerprint(&frame));
+        print(frame.sound.speed);
+        engine::frame_delivered(&var frame);
+    }
+}
+
+export "browser" fn probe_new() -> usize {
+    let allocator = mem::page_allocator();
+    var store = array::new<ProbeApp>(allocator);
+    if store.append(allocator, ProbeApp { frame: engine::new_frame() }) {} else |err| {
+        match err {
+            OutOfMemory => print("probe_new: out of memory"),
+        }
+    }
+    var address: usize = 0;
+    if store.len() > 0 {
+        let slots = store.as_mut_slice();
+        // SAFETY: address is only passed back to probe_* exports while leaked store keeps it alive.
+        address = unsafe int_from_ptr<usize>(mut_ptr_of(slots));
+    }
+    mem::leak<array::Array<ProbeApp>>(move store);
+    return address;
+}
+
+export "browser" fn probe_script(address: usize, i: i32) -> i32 {
+    // SAFETY: address came from probe_new.
+    let p = unsafe ptr_from_int<ptr<ProbeApp>>(address);
+    // SAFETY: as above.
+    let app = unsafe &var p.*;
+    script(&var app.frame, cast<i64>(i));
+    return cast<i32>(engine::frame_fingerprint(&app.frame));
+}
+
+export "browser" fn probe_emit(address: usize) -> void {
+    // SAFETY: address came from probe_new.
+    let p = unsafe ptr_from_int<ptr<ProbeApp>>(address);
+    // SAFETY: as above.
+    let app = unsafe &var p.*;
+    engine::emit_frame(&var app.frame);
+    engine::frame_delivered(&var app.frame);
+}
+
+pub fn main() -> !std::process::ExitStatus {
+    comptime if std::target::is_native() {
+        if !check_set() or !check_glide() {
+            print("sound-speed native failed");
+            return std::process::ExitStatus::Failure;
+        }
+        print_script();
+    }
+    return std::process::ExitStatus::Success;
+}
