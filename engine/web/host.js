@@ -280,6 +280,10 @@ export async function start(config) {
       const it = overlay[overlay.length - 1];
       if (it) it.blend = blend;
     },
+    draw_line_step(host, step) {
+      const it = overlay[overlay.length - 1];
+      if (it) it.lineStep = step;
+    },
     give_font(host, file, fileLength, family, familyLength) {
       const name = decoder.decode(host.readBytes(file, fileLength));
       if (name) gameFont = { file: name, family: decoder.decode(host.readBytes(family, familyLength)) };
