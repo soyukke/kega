@@ -70,10 +70,14 @@ pub struct MacAudio {
     loops: SoundLoops,
     loop_players: [8]usize,
     loop_speeds: [8]usize,
+    format: usize,
+    speed: SoundSpeed,
+    speed_mix: usize,
+    speed_unit: usize,
 }
 
 pub fn new_mac_audio() -> MacAudio {
-    return MacAudio { engine: 0, players: [32]usize{}, speeds: [32]usize{}, buffers: [64]usize{}, next: 0, count: 0, music: new_mac_music(), pcm: new_mac_pcm(), loops: new_sound_loops(), loop_players: [8]usize{}, loop_speeds: [8]usize{} };
+    return MacAudio { engine: 0, players: [32]usize{}, speeds: [32]usize{}, buffers: [64]usize{}, next: 0, count: 0, music: new_mac_music(), pcm: new_mac_pcm(), loops: new_sound_loops(), loop_players: [8]usize{}, loop_speeds: [8]usize{}, format: 0, speed: new_sound_speed(), speed_mix: 0, speed_unit: 0 };
 }
 
 fn voices() -> i64 {
@@ -100,13 +104,47 @@ fn ensure_audio_engine(o: &Objc, audio: &var MacAudio) -> bool {
     return audio.engine != 0;
 }
 
+fn attach(o: &Objc, engine: usize, name: ptr<const u8>) -> usize {
+    let node = new_object(o, name);
+    send1(o, engine, c"attachNode:", node);
+    return node;
+}
+
 // WHY: the varispeed unit resamples, so the pitch moves with the speed as on Web and Roblox; AVAudioPlayer's rate keeps the pitch.
-fn open_voices(o: &Objc, audio: &var MacAudio, format: usize) -> void {
-    if !ensure_audio_engine(o, audio) or audio.players[0] != 0 {
-        return;
+fn open_voices(o: &Objc, audio: &var MacAudio) -> bool {
+    if audio.players[0] != 0 {
+        return true;
     }
+    if !ensure_audio_engine(o, audio) {
+        return false;
+    }
+    if audio.format == 0 {
+        audio.format = send_float_u32(o, send0(o, class(c"AVAudioFormat"), c"alloc"), c"initStandardFormatWithSampleRate:channels:", mix_rate(), 2);
+        if audio.format == 0 {
+            return false;
+        }
+    }
+    let format = audio.format;
     let engine = audio.engine;
-    let mixer = send0(o, engine, c"mainMixerNode");
+    let main = send0(o, engine, c"mainMixerNode");
+    audio.speed_mix = attach(o, engine, c"AVAudioMixerNode");
+    audio.speed_unit = attach(o, engine, c"AVAudioUnitVarispeed");
+    send3(o, engine, c"connect:to:format:", audio.speed_unit, main, format);
+    send3(o, engine, c"connect:to:format:", audio.speed_mix, audio.speed_unit, format);
+    send_f32(o, audio.speed_unit, c"setRate:", audio.speed.now);
+    let mixer = audio.speed_mix;
+    let music_mix = attach(o, engine, c"AVAudioMixerNode");
+    let music_pitch = attach(o, engine, c"AVAudioUnitTimePitch");
+    send3(o, engine, c"connect:to:format:", music_pitch, mixer, format);
+    send3(o, engine, c"connect:to:format:", music_mix, music_pitch, format);
+    send_bool(o, music_pitch, c"setBypass:", true);
+    audio.music.pitch = music_pitch;
+    audio.music.mix = music_mix;
+    for 0..max_music_nodes() |k| {
+        let player = attach(o, engine, c"AVAudioPlayerNode");
+        send3(o, engine, c"connect:to:format:", player, music_mix, format);
+        audio.music.nodes[k] = player;
+    }
     for 0..voices() |k| {
         let player = new_object(o, c"AVAudioPlayerNode");
         let speed = new_object(o, c"AVAudioUnitVarispeed");
@@ -127,6 +165,7 @@ fn open_voices(o: &Objc, audio: &var MacAudio, format: usize) -> void {
         audio.loop_players[k] = player;
         audio.loop_speeds[k] = speed;
     }
+    return true;
 }
 
 fn play_loops(o: &Objc, audio: &var MacAudio, sound: &Sound) -> void {
@@ -225,14 +264,10 @@ fn load_sounds(o: &Objc, audio: &var MacAudio, names: fn(i64) -> []u8, count: i6
     if n <= 0 {
         return;
     }
-    if !ensure_audio_engine(o, audio) {
+    if !open_voices(o, audio) {
         return;
     }
-    let format = send_float_u32(o, send0(o, class(c"AVAudioFormat"), c"alloc"), c"initStandardFormatWithSampleRate:channels:", mix_rate(), 2);
-    if format == 0 {
-        return;
-    }
-    open_voices(o, audio, format);
+    let format = audio.format;
     let files = send0(o, class(c"NSFileManager"), c"defaultManager");
     for 0..n |id| {
         let name = names(id);
@@ -252,6 +287,9 @@ fn load_sounds(o: &Objc, audio: &var MacAudio, names: fn(i64) -> []u8, count: i6
 }
 
 fn play_sounds(o: &Objc, audio: &var MacAudio, sound: &Sound) -> void {
+    if sound_speed_step(&var audio.speed, sound) and audio.speed_unit != 0 {
+        send_f32(o, audio.speed_unit, c"setRate:", audio.speed.now);
+    }
     play_loops(o, audio, sound);
     if !sound_pending(sound) or sound.muted or sound.count == 0 or audio.engine == 0 {
         return;
@@ -281,6 +319,11 @@ pub struct MacMusic {
     song_count: i64,
     bar: f64,
     song: i64,
+    nodes: [16]usize,
+    mix: usize,
+    pitch: usize,
+    buffers: [512]usize,
+    tried: [512]bool,
     players: [8]usize,
     old: [8]usize,
     old_gain: f64,
@@ -289,7 +332,6 @@ pub struct MacMusic {
     old_until: f64,
     started: f64,
     rate: f64,
-    clock: usize,
     ready: bool,
 }
 
@@ -298,7 +340,11 @@ fn no_song(id: i64) -> []u8 {
 }
 
 pub fn new_mac_music() -> MacMusic {
-    return MacMusic { songs: no_song, song_count: 0, bar: 2.0, song: -1, players: [8]usize{}, old: [8]usize{}, old_gain: 1.0, fade_in: false, old_from: 0.0, old_until: 0.0, started: 0.0, rate: 1.0, clock: 0, ready: false };
+    return MacMusic { songs: no_song, song_count: 0, bar: 2.0, song: -1, nodes: [16]usize{}, mix: 0, pitch: 0, buffers: [512]usize{}, tried: [512]bool{}, players: [8]usize{}, old: [8]usize{}, old_gain: 1.0, fade_in: false, old_from: 0.0, old_until: 0.0, started: 0.0, rate: 1.0, ready: false };
+}
+
+fn max_music_nodes() -> i64 {
+    return 16;
 }
 
 fn music_bar(o: &Objc) -> f64 {
@@ -363,11 +409,17 @@ pub fn layer_file(song: []u8, layer: i64, top: bool) -> std::mem::Error!std::str
     return move name;
 }
 
-fn music_player(o: &Objc, song: []u8, layer: i64) -> usize {
+fn music_buffer(o: &Objc, audio: &var MacAudio, song: i64, layer: i64) -> usize {
+    let slot = song * 8 + layer;
+    if audio.music.tried[slot] {
+        return audio.music.buffers[slot];
+    }
+    audio.music.tried[slot] = true;
     let files = send0(o, class(c"NSFileManager"), c"defaultManager");
     let allocator = mem::page_allocator();
+    let songs = audio.music.songs;
     for 0..2 |pass| {
-        var name = layer_file(song, layer, pass == 0) catch return 0;
+        var name = layer_file(songs(song), layer, pass == 0) catch return 0;
         let bytes = name.as_bytes();
         var path = asset_path(o, c"audio", bytes, c"mp3");
         if !send1_bool(o, files, c"fileExistsAtPath:", path) {
@@ -375,14 +427,8 @@ fn music_player(o: &Objc, song: []u8, layer: i64) -> usize {
         }
         name.deinit(allocator);
         if send1_bool(o, files, c"fileExistsAtPath:", path) {
-            let url = send1(o, class(c"NSURL"), c"fileURLWithPath:", path);
-            let player = send2(o, send0(o, class(c"AVAudioPlayer"), c"alloc"), c"initWithContentsOfURL:error:", url, 0);
-            if player != 0 {
-                send1(o, player, c"setNumberOfLoops:", cast<usize>(cast<i64>(-1)));
-                send_bool(o, player, c"setEnableRate:", true);
-                send0(o, player, c"prepareToPlay");
-            }
-            return player;
+            audio.music.buffers[slot] = read_sound(o, path, audio.format);
+            return audio.music.buffers[slot];
         }
         if layer != 1 {
             return 0;
@@ -395,113 +441,173 @@ pub fn mac_music_songs(o: &Objc, music: &var MacMusic, songs: fn(i64) -> []u8, c
     // SAFETY: loads a system framework by its path; 0 when it is missing.
     music.ready = unsafe dlopen(c"/System/Library/Frameworks/AVFoundation.framework/AVFoundation", 2) != 0;
     music.songs = songs;
-    music.song_count = count;
+    music.song_count = math::min<i64>(count, 64);
     music.bar = music_bar(o);
 }
 
-fn music_now(o: &Objc, music: &MacMusic) -> f64 {
-    if music.clock == 0 {
+fn node_samples(o: &Objc, node: usize) -> i64 {
+    let render = send0(o, node, c"lastRenderTime");
+    if render == 0 or !get_bool(o, render, c"isSampleTimeValid") {
+        return -1;
+    }
+    return cast<i64>(send0(o, render, c"sampleTime"));
+}
+
+fn played_seconds(o: &Objc, player: usize) -> f64 {
+    let render = send0(o, player, c"lastRenderTime");
+    if render == 0 or !(get_bool(o, render, c"isSampleTimeValid") or get_bool(o, render, c"isHostTimeValid")) {
         return 0.0;
     }
-    return get_float(o, music.clock, c"deviceCurrentTime");
+    let time = send1(o, player, c"playerTimeForNodeTime:", render);
+    if time == 0 or !get_bool(o, time, c"isSampleTimeValid") {
+        return 0.0;
+    }
+    return math::max<f64>(cast<f64>(cast<i64>(send0(o, time, c"sampleTime"))) / mix_rate(), 0.0);
 }
 
 fn stop_players(o: &Objc, players: &var [8]usize) -> void {
     for 0..8 |k| {
         if players[k] != 0 {
             send0(o, players[k], c"stop");
-            send0(o, players[k], c"release");
             players[k] = 0;
         }
     }
 }
 
-pub fn mac_music_frame(o: &Objc, music: &var MacMusic, sound: &Sound) -> void {
-    if !music.ready {
+fn free_node(music: &MacMusic, taken: &[8]usize) -> usize {
+    for 0..max_music_nodes() |n| {
+        let node = music.nodes[n];
+        var used = false;
+        for 0..8 |k| {
+            if music.players[k] == node or taken[k] == node {
+                used = true;
+            }
+        }
+        if !used {
+            return node;
+        }
+    }
+    return 0;
+}
+
+fn forget_music(o: &Objc, music: &var MacMusic) -> void {
+    stop_players(o, &var music.players);
+    stop_players(o, &var music.old);
+    music.song = -1;
+    music.old_until = 0.0;
+    music.fade_in = false;
+}
+
+pub fn mac_music_frame(o: &Objc, audio: &var MacAudio, sound: &Sound) -> void {
+    if !audio.music.ready {
         return;
     }
     if sound_pending(sound) and sound.cut {
-        stop_players(o, &var music.players);
-        stop_players(o, &var music.old);
-        music.song = -1;
+        forget_music(o, &var audio.music);
     }
     var wanted = sound.song;
-    if wanted >= music.song_count {
+    if wanted >= audio.music.song_count {
         wanted = -1;
     }
+    if wanted < 0 and audio.music.song < 0 and audio.music.old_until <= 0.0 {
+        return;
+    }
+    if !open_voices(o, audio) {
+        return;
+    }
+    // WHY: the engine stops when the output device changes, and playing a node on a stopped engine raises an exception.
+    if !get_bool(o, audio.engine, c"isRunning") and !send1_bool(o, audio.engine, c"startAndReturnError:", 0) {
+        forget_music(o, &var audio.music);
+        return;
+    }
+    let wall = now();
+    if audio.music.song >= 0 and audio.music.players[0] != 0 and wall > audio.music.started + 0.5 and !get_bool(o, audio.music.players[0], c"isPlaying") {
+        forget_music(o, &var audio.music);
+    }
     let rate = math::max<f64>(cast<f64>(sound.rate) / 1000.0, 0.5);
-    if wanted != music.song {
-        let songs = music.songs;
+    let pace = rate * audio.speed.now;
+    if wanted != audio.music.song {
+        // WHY: stopping or scheduling a player makes the render times invalid until the next render, so read them first.
+        let at = node_samples(o, audio.music.mix);
+        var wait = 0.05;
+        if audio.music.song >= 0 and !sound.song_now and audio.music.players[0] != 0 {
+            if at < 0 {
+                return;
+            }
+            let played = played_seconds(o, audio.music.players[0]);
+            let bar = audio.music.bar;
+            wait = (math::ceil<f64>((played + 0.05 * pace) / bar) * bar - played) / pace;
+        }
+        stop_players(o, &var audio.music.old);
         var fresh = [8]usize{};
         if wanted >= 0 {
             for 0..8 |k| {
-                fresh[k] = music_player(o, songs(wanted), k);
-                if fresh[k] != 0 and music.clock == 0 {
-                    music.clock = send0(o, fresh[k], c"retain");
+                let buffer = music_buffer(o, audio, wanted, k);
+                if buffer != 0 {
+                    fresh[k] = free_node(&audio.music, &fresh);
+                    if fresh[k] != 0 {
+                        send0(o, fresh[k], c"stop");
+                        send4(o, fresh[k], c"scheduleBuffer:atTime:options:completionHandler:", buffer, 0, 1, 0);
+                        send_f32(o, fresh[k], c"setVolume:", 0.0);
+                    }
                 }
             }
         }
-        let now = music_now(o, music);
-        var start = now + 0.05;
-        let bar = music.bar / rate;
-        if music.song >= 0 and !sound.song_now and bar > 0.0 {
-            start = music.started + math::ceil<f64>((now - music.started + 0.05) / bar) * bar;
+        var start: usize = 0;
+        if at >= 0 {
+            start = send_i64_float(o, class(c"AVAudioTime"), c"timeWithSampleTime:atRate:", at + cast<i64>(wait * pace * mix_rate()), mix_rate());
         }
-        stop_players(o, &var music.old);
-        music.old = music.players;
-        music.old_gain = 1.0;
-        if music.fade_in {
-            music.old_gain = music_incoming(now, music.old_from, music.old_until);
+        audio.music.old = audio.music.players;
+        audio.music.old_gain = 1.0;
+        if audio.music.fade_in {
+            audio.music.old_gain = music_incoming(wall, audio.music.old_from, audio.music.old_until);
         }
-        music.old_from = start;
-        music.old_until = start + bar / 8.0;
-        music.fade_in = sound.fade_ms >= 0;
-        if music.fade_in {
-            music.old_until = music.old_from + cast<f64>(sound.fade_ms) / 1000.0;
+        audio.music.old_from = wall + wait;
+        audio.music.old_until = audio.music.old_from + audio.music.bar / 8.0 / pace;
+        audio.music.fade_in = sound.fade_ms >= 0;
+        if audio.music.fade_in {
+            audio.music.old_until = audio.music.old_from + cast<f64>(sound.fade_ms) / 1000.0;
         }
         for 0..8 |k| {
             if fresh[k] != 0 {
-                send_f32(o, fresh[k], c"setRate:", rate);
-                send_f32(o, fresh[k], c"setVolume:", 0.0);
-                send_float(o, fresh[k], c"playAtTime:", start);
+                send1(o, fresh[k], c"playAtTime:", start);
             }
         }
-        music.players = fresh;
-        music.song = wanted;
-        music.started = start;
-        music.rate = rate;
+        audio.music.players = fresh;
+        audio.music.song = wanted;
+        audio.music.started = wall + wait;
     }
-    let now = music_now(o, music);
+    if rate != audio.music.rate {
+        send_f32(o, audio.music.pitch, c"setRate:", rate);
+        send_bool(o, audio.music.pitch, c"setBypass:", rate == 1.0);
+        audio.music.rate = rate;
+    }
     var master = cast<f64>(sound.music_gain) / 1000.0 * 0.495;
     if sound.muted {
         master = 0.0;
     }
     for 0..8 |k| {
-        if music.players[k] != 0 {
+        if audio.music.players[k] != 0 {
             var volume = master * cast<f64>(layer_volume(sound, k)) / 1000.0;
-            if music.fade_in {
-                volume = volume * music_incoming(now, music.old_from, music.old_until);
+            if audio.music.fade_in {
+                volume = volume * music_incoming(wall, audio.music.old_from, audio.music.old_until);
             }
-            if now < music.started {
+            if wall < audio.music.started {
                 volume = 0.0;
             }
-            send_f32(o, music.players[k], c"setVolume:", volume);
-            if rate != music.rate {
-                send_f32(o, music.players[k], c"setRate:", rate);
-            }
+            send_f32(o, audio.music.players[k], c"setVolume:", volume);
         }
     }
-    music.rate = rate;
-    if music.old_until > 0.0 {
-        if now >= music.old_until {
-            stop_players(o, &var music.old);
-            music.fade_in = false;
-            music.old_until = 0.0;
-        } else if now > music.old_from {
-            let left = (music.old_until - now) / math::max<f64>(music.old_until - music.old_from, 0.001);
+    if audio.music.old_until > 0.0 {
+        if wall >= audio.music.old_until {
+            stop_players(o, &var audio.music.old);
+            audio.music.fade_in = false;
+            audio.music.old_until = 0.0;
+        } else if wall > audio.music.old_from {
+            let left = (audio.music.old_until - wall) / math::max<f64>(audio.music.old_until - audio.music.old_from, 0.001);
             for 0..8 |k| {
-                if music.old[k] != 0 {
-                    send_f32(o, music.old[k], c"setVolume:", master * music.old_gain * left * cast<f64>(layer_volume(sound, k)) / 1000.0);
+                if audio.music.old[k] != 0 {
+                    send_f32(o, audio.music.old[k], c"setVolume:", master * audio.music.old_gain * left * cast<f64>(layer_volume(sound, k)) / 1000.0);
                 }
             }
         }

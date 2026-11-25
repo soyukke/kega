@@ -33,6 +33,7 @@ pub struct WinMusic {
     format: [128]usize,
     tried: [128]bool,
     rate: f64,
+    speed: f64,
     started: bool,
 }
 fn win_no_song(id: i64) -> []u8 {
@@ -40,7 +41,7 @@ fn win_no_song(id: i64) -> []u8 {
 }
 
 pub fn new_win_music() -> WinMusic {
-    return WinMusic { songs: win_no_song, song_count: 0, bar: 2.0, song: -1, wanted: -1, voices: [8]usize{}, rate_of: [8]f64{}, old: [8]usize{}, old_gain: 1.0, fade_in: false, old_from: 0.0, old_until: 0.0, switch_at: 0.0, pcm: [128]usize{}, bytes: [128]i64{}, format: [128]usize{}, tried: [128]bool{}, rate: 1.0, started: false };
+    return WinMusic { songs: win_no_song, song_count: 0, bar: 2.0, song: -1, wanted: -1, voices: [8]usize{}, rate_of: [8]f64{}, old: [8]usize{}, old_gain: 1.0, fade_in: false, old_from: 0.0, old_until: 0.0, switch_at: 0.0, pcm: [128]usize{}, bytes: [128]i64{}, format: [128]usize{}, tried: [128]bool{}, rate: 1.0, speed: 1.0, started: false };
 }
 
 pub fn win_music_songs(music: &var WinMusic, songs: fn(i64) -> []u8, count: i64) -> void {
@@ -326,7 +327,7 @@ fn win_voice_play(engine: usize, music: &WinMusic, slot: i64) -> usize {
     // SAFETY: the method takes the result's address, a WAVEFORMATEX, a UINT32, a float and 3 pointers.
     let make = unsafe cast<extern "c" fn(usize, &var WinOut, usize, usize, f32, usize, usize, usize) -> i32>(win_method(engine, 5));
     // SAFETY: as above.
-    unsafe make(engine, &var voice, music.format[slot], 0, cast<f32>(2.0), 0, 0, 0);
+    unsafe make(engine, &var voice, music.format[slot], 0, cast<f32>(4.0), 0, 0, 0);
     if voice.value == 0 {
         return 0;
     }
@@ -356,9 +357,7 @@ fn win_voice_rate(voice: usize, rate: f64) -> void {
 }
 
 fn win_voice_seconds(voice: usize, music: &WinMusic, slot: i64) -> f64 {
-    var state = [3]usize{};
-    let view = state.as_mut_slice();
-    win_call2(voice, 25, win_mut_address_words(view), 0);
+    let played = win_pcm_voice_state(voice).played;
     // SAFETY: format holds a WAVEFORMATEX (nSamplesPerSec at byte 4).
     let at = unsafe ptr_from_int<ptr<const u8>>(music.format[slot]);
     // SAFETY: as above.
@@ -367,7 +366,7 @@ fn win_voice_seconds(voice: usize, music: &WinMusic, slot: i64) -> f64 {
     if rate <= 0 {
         return 0.0;
     }
-    return cast<f64>(state[2]) / cast<f64>(rate);
+    return cast<f64>(played) / cast<f64>(rate);
 }
 
 fn win_drop_voices(voices: &var [8]usize) -> void {
@@ -392,7 +391,8 @@ pub fn win_music_frame(engine: usize, music: &var WinMusic, sound: &Sound) -> vo
     if wanted >= music.song_count {
         wanted = -1;
     }
-    let rate = math::max<f64>(cast<f64>(sound.rate) / 1000.0, 0.5);
+    let pace = math::max<f64>(cast<f64>(sound.rate) / 1000.0, 0.5) * music.speed;
+    let rate = sound_rate(pace, 1.0);
     let now = win_now();
     if wanted != music.song {
         var ready = music.song < 0 or sound.song_now or music.voices[0] == 0;
@@ -413,7 +413,7 @@ pub fn win_music_frame(engine: usize, music: &var WinMusic, sound: &Sound) -> vo
                 music.old_gain = music_incoming(now, music.old_from, music.old_until);
             }
             music.old_from = now;
-            music.old_until = now + music.bar / 8.0 / rate;
+            music.old_until = now + music.bar / 8.0 / pace;
             music.fade_in = sound.fade_ms >= 0;
             if music.fade_in {
                 music.old_until = music.old_from + cast<f64>(sound.fade_ms) / 1000.0;

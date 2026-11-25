@@ -48,14 +48,20 @@ pub struct WinAudio {
     loops: SoundLoops,
     loop_voices: [8]usize,
     loop_formats: [8]i64,
+    speed: SoundSpeed,
+    voice_pitch: [256]f64,
 }
 
 pub fn new_win_audio() -> WinAudio {
-    return WinAudio { engine: 0, master: 0, voices: [256]usize{}, data: [64]usize{}, bytes: [64]i64{}, next: [64]i64{}, count: 0, music: new_win_music(), pcm: new_win_pcm(), formats: [64]usize{}, loops: new_sound_loops(), loop_voices: [8]usize{}, loop_formats: [8]i64{ -1, -1, -1, -1, -1, -1, -1, -1 } };
+    return WinAudio { engine: 0, master: 0, voices: [256]usize{}, data: [64]usize{}, bytes: [64]i64{}, next: [64]i64{}, count: 0, music: new_win_music(), pcm: new_win_pcm(), formats: [64]usize{}, loops: new_sound_loops(), loop_voices: [8]usize{}, loop_formats: [8]i64{ -1, -1, -1, -1, -1, -1, -1, -1 }, speed: new_sound_speed(), voice_pitch: [256]f64{} };
 }
 
 fn win_copies() -> i64 {
     return 4;
+}
+
+fn win_max_ratio() -> f32 {
+    return cast<f32>(4.0);
 }
 
 fn win_ensure_audio_engine(audio: &var WinAudio) -> bool {
@@ -190,7 +196,7 @@ fn win_open_wav(audio: &var WinAudio, id: i64, data: usize, size: i64) -> void {
         // SAFETY: the method takes the result's address, a WAVEFORMATEX, a UINT32, a float and 3 pointers.
         let make = unsafe cast<extern "c" fn(usize, &var WinOut, usize, usize, f32, usize, usize, usize) -> i32>(win_method(audio.engine, 5));
         // SAFETY: as above.
-        unsafe make(audio.engine, &var voice, data + cast<usize>(format), 0, cast<f32>(2.0), 0, 0, 0);
+        unsafe make(audio.engine, &var voice, data + cast<usize>(format), 0, win_max_ratio(), 0, 0, 0);
         audio.voices[id * win_copies() + k] = voice.value;
     }
 }
@@ -202,7 +208,7 @@ fn win_set_voice(voice: usize, gain: f64, pitch: f64) -> void {
     unsafe volume(voice, cast<f32>(gain), 0);
     // SAFETY: SetFrequencyRatio takes a float and a UINT32.
     let frequency = unsafe cast<extern "c" fn(usize, f32, usize) -> i32>(win_method(voice, 26));
-    // SAFETY: as above; the loop keeps the ratio within the voice's maximum of 2.
+    // SAFETY: as above; sound_rate keeps the ratio within the voice's maximum of 4.
     unsafe frequency(voice, cast<f32>(pitch), 0);
 }
 
@@ -222,7 +228,7 @@ fn win_loop_voice(audio: &var WinAudio, k: i64, id: i64) -> usize {
     // SAFETY: the method takes the result's address, a WAVEFORMATEX, a UINT32, a float and 3 pointers.
     let make = unsafe cast<extern "c" fn(usize, &var WinOut, usize, usize, f32, usize, usize, usize) -> i32>(win_method(audio.engine, 5));
     // SAFETY: as above.
-    unsafe make(audio.engine, &var voice, audio.formats[id], 0, cast<f32>(2.0), 0, 0, 0);
+    unsafe make(audio.engine, &var voice, audio.formats[id], 0, win_max_ratio(), 0, 0, 0);
     audio.loop_voices[k] = voice.value;
     audio.loop_formats[k] = id;
     return voice.value;
@@ -259,18 +265,33 @@ fn win_play_loops(audio: &var WinAudio, sound: &Sound) -> void {
             buffer[8] = 255;
             let buffer_view = buffer.as_slice();
             win_call2(voice, 21, win_address_u32(buffer_view), 0);
-            win_set_voice(voice, audio.loops.gain[k], audio.loops.pitch[k]);
+            win_set_voice(voice, audio.loops.gain[k], sound_rate(audio.loops.pitch[k], audio.speed.now));
             win_call2(voice, 19, 0, 0);
             audio.loops.started[k] = true;
             continue;
         }
         if audio.loop_voices[k] != 0 {
-            win_set_voice(audio.loop_voices[k], audio.loops.gain[k], audio.loops.pitch[k]);
+            win_set_voice(audio.loop_voices[k], audio.loops.gain[k], sound_rate(audio.loops.pitch[k], audio.speed.now));
         }
     }
 }
 
+fn win_voice_ratio(voice: usize, ratio: f64) -> void {
+    // SAFETY: SetFrequencyRatio takes a float and a UINT32.
+    let frequency = unsafe cast<extern "c" fn(usize, f32, usize) -> i32>(win_method(voice, 26));
+    // SAFETY: as above; sound_rate keeps the ratio within the voice's maximum of 4.
+    unsafe frequency(voice, cast<f32>(ratio), 0);
+}
+
 fn win_play_sounds(audio: &var WinAudio, sound: &Sound) -> void {
+    if sound_speed_step(&var audio.speed, sound) {
+        for 0..256 |v| {
+            if audio.voices[v] != 0 and audio.voice_pitch[v] > 0.0 {
+                win_voice_ratio(audio.voices[v], sound_rate(audio.voice_pitch[v], audio.speed.now));
+            }
+        }
+    }
+    audio.music.speed = audio.speed.now;
     win_play_loops(audio, sound);
     if !sound_pending(sound) or sound.muted {
         return;
@@ -299,10 +320,8 @@ fn win_play_sounds(audio: &var WinAudio, sound: &Sound) -> void {
         let volume = unsafe cast<extern "c" fn(usize, f32, usize) -> i32>(win_method(voice, 12));
         // SAFETY: as above.
         unsafe volume(voice, cast<f32>(cast<f64>(sound.gain[k]) / 1000.0), 0);
-        // SAFETY: SetFrequencyRatio takes a float and a UINT32.
-        let frequency = unsafe cast<extern "c" fn(usize, f32, usize) -> i32>(win_method(voice, 26));
-        // SAFETY: as above; play keeps the ratio within the voice's maximum of 2.
-        unsafe frequency(voice, cast<f32>(cast<f64>(sound.pitch[k]) / 1000.0), 0);
+        audio.voice_pitch[at] = cast<f64>(sound.pitch[k]) / 1000.0;
+        win_voice_ratio(voice, sound_rate(audio.voice_pitch[at], audio.speed.now));
         win_call2(voice, 19, 0, 0);
     }
 }

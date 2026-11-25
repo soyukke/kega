@@ -1,0 +1,144 @@
+import std;
+import std::math;
+import std::mem;
+
+fn probe_sound_name(id: i64) -> []u8 {
+    if id == 0 {
+        return "se";
+    }
+    if id == 1 {
+        return "loop";
+    }
+    return "";
+}
+
+fn probe_song_name(id: i64) -> []u8 {
+    if id == 0 {
+        return "tone";
+    }
+    if id == 1 {
+        return "alt";
+    }
+    return "";
+}
+
+pub fn sound_speed_scenes() -> i64 {
+    return 5;
+}
+
+pub fn sound_speed_scene_frames(scene: i64) -> i64 {
+    if scene == 4 {
+        return 360;
+    }
+    return 192;
+}
+
+fn probe_wobble(i: i64) -> f64 {
+    return 0.45 + 0.55 * cast<f64>((i * 7919) % 101) / 100.0;
+}
+
+pub fn sound_speed_script(frame: &var Frame, scene: i64, i: i64) -> void {
+    open_frame(frame);
+    let t = cast<f64>(i) / 60.0;
+    var speed = 1.0;
+    if scene < 3 and t >= 1.0 and t < 2.0 {
+        speed = 0.45;
+    }
+    if scene == 3 and t >= 0.3 {
+        speed = probe_wobble(i);
+    }
+    if scene == 4 {
+        speed = 0.45;
+    }
+    sound_speed(&var frame.sound, speed);
+    if scene == 0 and i == 0 {
+        play(&var frame.sound, 0, 0.5, 1.0);
+    }
+    if scene == 1 or scene == 3 {
+        loop_set(&var frame.sound, 0, 1, 0.5, 1.0);
+    }
+    if scene == 2 or scene == 3 or (scene == 4 and i < 30) {
+        music(&var frame.sound, 0, true);
+    }
+    if scene == 4 and i >= 30 {
+        music(&var frame.sound, 1, false);
+    }
+    close_frame(frame);
+}
+
+fn put_sample(out: &var std::string::String, value: f32) -> bool {
+    let allocator = mem::page_allocator();
+    var v = cast<i64>(math::round<f64>(math::clamp<f64>(cast<f64>(value), -1.0, 1.0) * 32767.0));
+    if v < 0 {
+        v = v + 65536;
+    }
+    out.append_byte(allocator, cast<u8>(v % 256)) catch return false;
+    out.append_byte(allocator, cast<u8>(v / 256)) catch return false;
+    return true;
+}
+
+fn probe_scene(o: &Objc, scene: i64, out: &var std::string::String) -> bool {
+    var audio = new_mac_audio();
+    if !ensure_audio_engine(o, &var audio) {
+        print("sound-speed mac: no AVAudioEngine");
+        return false;
+    }
+    let format = send_float_u32(o, send0(o, class(c"AVAudioFormat"), c"alloc"), c"initStandardFormatWithSampleRate:channels:", mix_rate(), 2);
+    if send4(o, audio.engine, c"enableManualRenderingMode:format:maximumFrameCount:error:", 0, format, 4096, 0) % 256 == 0 {
+        print("sound-speed mac: no manual rendering");
+        return false;
+    }
+    load_sounds(o, &var audio, probe_sound_name, 2);
+    mac_music_songs(o, &var audio.music, probe_song_name, 2);
+    if !send1_bool(o, audio.engine, c"startAndReturnError:", 0) {
+        print("sound-speed mac: the engine did not start");
+        return false;
+    }
+    let target = send2(o, send0(o, class(c"AVAudioPCMBuffer"), c"alloc"), c"initWithPCMFormat:frameCapacity:", send0(o, audio.engine, c"manualRenderingFormat"), 4096);
+    var frame = new_frame();
+    let start = now();
+    let paced = scene >= 2;
+    for 0..sound_speed_scene_frames(scene) |i| {
+        let pool = pool_push();
+        sound_speed_script(&var frame, scene, i);
+        play_sounds(o, &var audio, &frame.sound);
+        mac_music_frame(o, &var audio, &frame.sound);
+        frame_delivered(&var frame);
+        if send3(o, audio.engine, c"renderOffline:toBuffer:error:", 735, target, 0) != 0 {
+            print("sound-speed mac: render failed");
+            return false;
+        }
+        // SAFETY: the buffer owns its channel pointers for its lifetime.
+        let channels = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const usize>>(send0(o, target, c"floatChannelData")), 2);
+        // SAFETY: the render wrote 735 frames into the first channel.
+        let left = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const f32>>(channels[0]), 735);
+        for 0..735 |k| {
+            if !put_sample(out, left[k]) {
+                return false;
+            }
+        }
+        pool_pop(pool);
+        let wait = start + cast<f64>(i + 1) / 60.0 - now();
+        if paced and wait > 0.0 {
+            // SAFETY: plain sleep.
+            unsafe usleep(cast<u32>(wait * 1000000.0));
+        }
+    }
+    send0(o, audio.engine, c"stop");
+    return true;
+}
+
+pub fn mac_sound_speed_probe(path: []u8) -> bool {
+    let o = objc();
+    let allocator = mem::page_allocator();
+    var out = std::string::new(allocator);
+    defer out.deinit(allocator);
+    for 0..sound_speed_scenes() |scene| {
+        if !probe_scene(&o, scene, &var out) {
+            return false;
+        }
+    }
+    let bytes = out.as_bytes();
+    std::fs::write_file(std::io::blocking(), &path, &bytes) catch return false;
+    return true;
+}
