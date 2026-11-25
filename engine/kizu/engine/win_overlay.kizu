@@ -202,6 +202,8 @@ pub struct WinCanvas {
     pub rects: WinRects,
     // WHY: set_text_picture の字を、決めた大きさで一度塗った絵 (と縮めた段) として覚える (win_pictures.kizu)。毎コマ大きさが変わる字は覚えた被覆を使い回せず、縁取りを GDI+ で毎コマ塗り直すと 1 コマ 30 ms を超えた。
     pictures: WinPictures,
+    // WHY: set_warp の絵を CPU で三角形に塗るため、画像ごとに premultiplied の画素を写しておく (win_warp.kizu)。GDI+ で三角形ごとに塗ると全画面の絵で 1 コマ 60 ms を超えた。
+    warps: WinWarps,
     pub clock: PaintClock,
 }
 
@@ -266,7 +268,7 @@ pub fn new_win_canvas() -> WinCanvas {
         share = cast<f64>(ascent.value % 65536) / cast<f64>(em.value % 65536);
     }
     let cap = win_cap(family.value, win_bold(), format.value, share);
-    return WinCanvas { pixels: 0, width: 0, height: 0, bitmap: 0, graphics: 0, family: family.value, format: format.value, ascent: share, cap: cap, style: win_bold(), embolden: 0.06, font_data: 0, font_bytes: 0, shade: WinShade { pixels: 0, bitmap: 0, graphics: 0, width: 0, height: 0, alpha: -1 }, images: [512]usize{}, streams: [512]usize{}, image_names: win_no_icon_name, image_total: 0, language: win_first_language(), base_family: family.value, base_ascent: share, base_cap: 0.0, base_style: win_bold(), base_embolden: 0.06, base_font_data: 0, base_font_bytes: 0, photos: [8]usize{}, photo_pixels: [8]usize{}, views: [4]usize{}, view_pixels: [4]usize{}, stand_in: 0, stand_in_pixels: 0, system_face: WinFace { family: family.value, ascent: share, cap: cap, style: win_bold(), embolden: 0.06, data: 0, bytes: 0 }, more: [4]WinFace{ no_win_face(), no_win_face(), no_win_face(), no_win_face() }, more_keys: [4]i64{}, light: WinSurface { pixels: 0, bitmap: 0, graphics: 0 }, painted: new_painted(), text_cache: new_win_text_cache(), text_epoch: 0, area: empty_box(), under: 0, under_count: 0, under_used: false, layers: new_win_layers(), only: -1, rects: new_win_rects(), pictures: new_win_pictures(), clock: new_paint_clock() };
+    return WinCanvas { pixels: 0, width: 0, height: 0, bitmap: 0, graphics: 0, family: family.value, format: format.value, ascent: share, cap: cap, style: win_bold(), embolden: 0.06, font_data: 0, font_bytes: 0, shade: WinShade { pixels: 0, bitmap: 0, graphics: 0, width: 0, height: 0, alpha: -1 }, images: [512]usize{}, streams: [512]usize{}, image_names: win_no_icon_name, image_total: 0, language: win_first_language(), base_family: family.value, base_ascent: share, base_cap: 0.0, base_style: win_bold(), base_embolden: 0.06, base_font_data: 0, base_font_bytes: 0, photos: [8]usize{}, photo_pixels: [8]usize{}, views: [4]usize{}, view_pixels: [4]usize{}, stand_in: 0, stand_in_pixels: 0, system_face: WinFace { family: family.value, ascent: share, cap: cap, style: win_bold(), embolden: 0.06, data: 0, bytes: 0 }, more: [4]WinFace{ no_win_face(), no_win_face(), no_win_face(), no_win_face() }, more_keys: [4]i64{}, light: WinSurface { pixels: 0, bitmap: 0, graphics: 0 }, painted: new_painted(), text_cache: new_win_text_cache(), text_epoch: 0, area: empty_box(), under: 0, under_count: 0, under_used: false, layers: new_win_layers(), only: -1, rects: new_win_rects(), pictures: new_win_pictures(), warps: new_win_warps(), clock: new_paint_clock() };
 }
 
 fn win_first_language() -> i64 {
@@ -437,6 +439,7 @@ pub fn win_canvas_language(canvas: &var WinCanvas, assets: &Assets, language: i6
         return;
     }
     canvas.language = language;
+    win_warps_drop(&var canvas.warps);
     for 0..max_images() |id| {
         let picture = WinPicture { bitmap: canvas.images[id], stream: canvas.streams[id] };
         win_drop_picture(&picture);
@@ -1085,7 +1088,7 @@ pub fn win_canvas_photo_stand_in(canvas: &var WinCanvas) -> void {
     painted_forget(&var canvas.painted);
 }
 
-fn win_draw_image(g: usize, canvas: &WinCanvas, it: &Overlay, i: i64, s: f64) -> void {
+fn win_draw_image(g: usize, canvas: &var WinCanvas, it: &Overlay, i: i64, s: f64) -> void {
     let id = cast<i64>(it.text[i]);
     let image = win_picture_of(canvas, id);
     if image == 0 {
@@ -1147,7 +1150,7 @@ fn win_draw_image(g: usize, canvas: &WinCanvas, it: &Overlay, i: i64, s: f64) ->
     // SAFETY: g, image and attributes are valid GDI+ objects.
     if it.kind[i] == 8 {
         win_image_polygon(g, image, attributes.value, it, i, s, cast<f32>(sw), cast<f32>(sh));
-    } else {
+    } else if !(image_warped(it, i) and win_warp_cpu(canvas, image, it, i, s)) {
         // SAFETY: the live graphics, image and attributes belong to the current draw; local buffers outlive the call.
         unsafe GdipDrawImageRectRect(g, image, cast<f32>(-w / 2.0), cast<f32>(-h / 2.0), cast<f32>(w), cast<f32>(h), cast<f32>(sx), cast<f32>(sy), cast<f32>(sw), cast<f32>(sh), 2, attributes.value, 0, 0);
     }
