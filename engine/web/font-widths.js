@@ -9,7 +9,7 @@ const encoder = new TextEncoder();
 
 export const EVENT_TEXT_WIDTH = 32;
 export const EVENT_TEXT_SHAPE = 33;
-// 文言の本文の区切り (set_break_middle を測る)。a は文言 + 2048 × (区切りの番号 + 32 × 書体)、b は前と後ろの字数と前の埋める印の数、c は前の幅 + 65536 × 消す空白の数。
+// 文言の本文の区切り (set_break_middle を測る)。a は文言 + 4096 × (区切りの番号 + 32 × 書体)、b は前と後ろの字数と前の埋める印の数、c は前の幅 + 65536 × 消す空白の数。
 export const EVENT_TEXT_BREAK = 35;
 
 export function estimateAdvance(code) {
@@ -498,6 +498,7 @@ function shapeCode(which, spec) {
 }
 
 export const MAX_TEXT_SHAPES = 4096;
+export const MAX_MEASURED_TEXTS = 4096;
 
 // 埋める印の形 (全部、出てくる順)。
 export function templateShape(template) {
@@ -524,8 +525,9 @@ export function shapeEvents(codes) {
 
 // 今の言語の表 (byId) と書体の寸法 (metrics[番号]。null は見積もり) から、ゲームへ渡す event を順に send に送る。
 export function sendWidths(send, language, byId, metrics, iconNames = [], icons = () => 1000) {
-  send(EVENT_TEXT_SHAPE, -1, language, 0);
-  const count = Math.min(byId.length, 2048);
+  send(EVENT_TEXT_SHAPE, -1, language, byId.length);
+  if (byId.length > MAX_MEASURED_TEXTS) console.warn(`measure_text: 文言が上限 (${MAX_MEASURED_TEXTS} 個) を超え、超えた文言の幅を測らない`);
+  const count = Math.min(byId.length, MAX_MEASURED_TEXTS);
   metrics.forEach((m, font) => {
     for (let code = 32; code < 128; code += 1) send(EVENT_TEXT_WIDTH, font, -code, charWidth(m, code));
     for (let id = 0; id < count; id += 1) {
@@ -536,7 +538,7 @@ export function sendWidths(send, language, byId, metrics, iconNames = [], icons 
       templateBreaks(text).forEach((b, k) => {
         const prefix = clamp(templateWidth(m, new TextDecoder().decode(bytes.subarray(0, b.left)), iconNames, icons), 0, 65534);
         const info = clamp(b.before, 0, 2047) + 2048 * clamp(b.after, 0, 2047) + 4194304 * Math.min(b.holes, 127);
-        send(EVENT_TEXT_BREAK, id + 2048 * (k + 32 * font), info, prefix + 65536 * Math.min(b.skip, 255));
+        send(EVENT_TEXT_BREAK, id + MAX_MEASURED_TEXTS * (k + 32 * font), info, prefix + 65536 * Math.min(b.skip, 255));
       });
     }
   });
