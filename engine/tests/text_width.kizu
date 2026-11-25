@@ -290,8 +290,10 @@ fn drawn_texts(id: i64) -> []u8 {
 
 fn report_drawn(metrics: &engine::FontMetrics) -> void {
     let words = engine::fixed_words(drawn_texts);
+    var queue = engine::new_measure_queue();
+    engine::measure_words_metrics(&words, metrics, &var queue);
     var events = engine::new_events();
-    engine::measure_words_metrics(&words, metrics, &var events);
+    engine::measure_send(&var queue, &var events);
     var w = engine::new_text_widths();
     for 0..events.count |k| {
         engine::measure_event(&var w, events.kind[k], events.a[k], events.b[k], events.c[k]);
@@ -338,16 +340,33 @@ fn many_width(w: &engine::TextWidths, id: i64, middle: bool) -> f64 {
     return engine::measure_text(w, &o, t);
 }
 
+fn deliver(queue: &var engine::MeasureQueue, w: &var engine::TextWidths, events: &var engine::Events) -> i64 {
+    var frames = 0;
+    while engine::measure_queue_waiting(queue) {
+        events.count = 0;
+        engine::measure_send(queue, events);
+        for 0..events.count |k| {
+            put_line("event", events.kind[k], events.a[k], events.b[k] * 4294967296 + events.c[k]);
+            engine::measure_event(w, events.kind[k], events.a[k], events.b[k], events.c[k]);
+        }
+        frames = frames + 1;
+        if engine::measure_queue_waiting(queue) and engine::text_measured(w) {
+            put_line("early", frames, 0, 0);
+            return -1;
+        }
+    }
+    return frames;
+}
+
 fn report_many(metrics: &engine::FontMetrics, count: i64) -> bool {
     var words = engine::fixed_words(many_texts);
     words.texts.count = count;
-    var events = engine::new_events();
-    engine::measure_words_metrics(&words, metrics, &var events);
+    var queue = engine::new_measure_queue();
+    engine::measure_words_metrics(&words, metrics, &var queue);
     var w = engine::new_text_widths();
-    for 0..events.count |k| {
-        put_line("event", events.kind[k], events.a[k], events.b[k] * 4294967296 + events.c[k]);
-        engine::measure_event(&var w, events.kind[k], events.a[k], events.b[k], events.c[k]);
-    }
+    var events = engine::new_events();
+    let frames = deliver(&var queue, &var w, &var events);
+    engine::measure_queue_free(&var queue);
     let low = many_width(&w, 5, false);
     let split = many_width(&w, 2010, true);
     put_line("width", cast<i64>(low), cast<i64>(many_width(&w, 2050, false)), cast<i64>(split));
@@ -355,7 +374,7 @@ fn report_many(metrics: &engine::FontMetrics, count: i64) -> bool {
     let empty = engine::new_overlay();
     let found = engine::layout_report_widths(&empty, &w, 1778.0, &words);
     let whole = many_width(&w, 2010, false);
-    var ok = low > 0.0 and many_width(&w, 2000, false) == low and many_width(&w, 2050, false) == low;
+    var ok = frames == 1 and engine::text_measured(&w) and low > 0.0 and many_width(&w, 2000, false) == low and many_width(&w, 2050, false) == low;
     ok = ok and split > 0.0 and split < whole and many_width(&w, 2060, true) == split;
     if count > 4000 {
         ok = ok and many_width(&w, 4000, true) == split;
@@ -364,6 +383,87 @@ fn report_many(metrics: &engine::FontMetrics, count: i64) -> bool {
         return ok and found == 1 and engine::measured_texts_lost(&w) == count - engine::max_measured_texts() and engine::text_width(&w, 4095, 1000.0, 0) > 0.0;
     }
     return ok and found == 0 and engine::measured_texts_lost(&w) == 0;
+}
+
+fn number_in(text: []u8) -> i64 {
+    var count = 0;
+    for 0..mem::len(text) |k| {
+        let c = text[k];
+        if c >= 48 and c <= 57 {
+            count = count * 10 + cast<i64>(c) - 48;
+        }
+    }
+    return count;
+}
+
+fn crowded_texts(id: i64) -> []u8 {
+    if id % 4 == 0 {
+        return "{0}";
+    }
+    if id % 4 == 1 {
+        return "{0} pts";
+    }
+    if id % 8 == 2 {
+        return "Alpha beta, gamma {0}";
+    }
+    if id % 4 == 2 {
+        return "{0}個";
+    }
+    return "Plain";
+}
+
+fn crowded_width(w: &engine::TextWidths, id: i64, font: i64, middle: bool) -> f64 {
+    var o = engine::new_overlay();
+    let t = engine::text(&var o, 1, 0.0, 0.0, 1000.0, id, 0, 1.0);
+    engine::set_font(&var o, t, font);
+    if middle {
+        engine::set_break_middle(&var o, t);
+    }
+    engine::arg_number(&var o, t, 12345);
+    return engine::measure_text(w, &o, t);
+}
+
+fn report_crowded(first: &engine::FontMetrics, second: &engine::FontMetrics, third: &engine::FontMetrics, count: i64) -> bool {
+    var words = engine::fixed_words(crowded_texts);
+    words.texts.count = count;
+    var queue = engine::new_measure_queue();
+    engine::measure_begin(&words, &var queue);
+    engine::measure_font_metrics(&words, first, 0, &var queue);
+    engine::measure_font_metrics(&words, second, 1, &var queue);
+    engine::measure_font_metrics(&words, third, 2, &var queue);
+    engine::measure_end(&words, &var queue);
+    let sent = engine::measure_queue_count(&queue);
+    var w = engine::new_text_widths();
+    var events = engine::new_events();
+    let frames = deliver(&var queue, &var w, &var events);
+    var whole = engine::new_text_widths();
+    engine::measure_apply(&queue, &var whole);
+    put_line("crowded", sent, frames, engine::measure_queue_lost(&queue));
+    engine::measure_queue_free(&var queue);
+    put_line("lost", engine::measured_texts_lost(&w), engine::text_shapes_lost(&w), engine::text_breaks_lost(&w));
+    var ok = frames >= 2 and sent > engine::max_events() and engine::text_measured(&w);
+    ok = ok and engine::measured_texts_lost(&w) == 0 and engine::text_shapes_lost(&w) == 0 and engine::text_breaks_lost(&w) == 0;
+    for 0..3 |font| {
+        let number = engine::number_width(&w, 12345, 0, 1000.0, font);
+        let first = crowded_width(&w, 0, font, false);
+        let last = crowded_width(&w, count - 4, font, false);
+        let pts = crowded_width(&w, count - 3, font, false);
+        let alpha = ((count - 3) / 8) * 8 + 2;
+        let split = crowded_width(&w, alpha, font, true);
+        put_line("font", font, cast<i64>(number), cast<i64>(last));
+        let yen = crowded_width(&w, count - 2, font, false);
+        put_line("filled", cast<i64>(pts), cast<i64>(split), cast<i64>(yen));
+        ok = ok and number > 0.0 and first == number and last == number;
+        ok = ok and pts > number and pts == number + engine::text_width(&w, count - 3, 1000.0, font);
+        ok = ok and split > 0.0 and split < crowded_width(&w, alpha, font, false) and yen == number + engine::text_width(&w, count - 2, 1000.0, font);
+        for 0..count |id| {
+            if crowded_width(&w, id, font, id % 4 == 2) != crowded_width(&whole, id, font, id % 4 == 2) {
+                put_line("differs", font, id, 0);
+                ok = false;
+            }
+        }
+    }
+    return ok;
 }
 
 export "browser" fn probe() -> i32 {
@@ -420,15 +520,25 @@ fn run_native() -> !std::process::ExitStatus {
         report_drawn(&metrics);
         return std::process::ExitStatus::Success;
     }
-    if mem::equal_bytes(mode, "many") {
-        var count = 0;
-        for 0..mem::len(text_bytes) |k| {
-            let c = text_bytes[k];
-            if c >= 48 and c <= 57 {
-                count = count * 10 + cast<i64>(c) - 48;
-            }
+    if mem::equal_bytes(mode, "crowded") {
+        let second_path = try std::process::arg(3);
+        var second = try std::fs::read_file(io, allocator, &second_path, mem::Limit::Unlimited);
+        defer second.deinit(allocator);
+        let third_path = try std::process::arg(4);
+        var third = try std::fs::read_file(io, allocator, &third_path, mem::Limit::Unlimited);
+        defer third.deinit(allocator);
+        let second_bytes = second.as_bytes();
+        let second_metrics = engine::read_metrics(second_bytes);
+        let third_bytes = third.as_bytes();
+        let third_metrics = engine::read_metrics(third_bytes);
+        if !report_crowded(&metrics, &second_metrics, &third_metrics, number_in(text_bytes)) {
+            print("text-width: crowded failed");
+            return std::process::ExitStatus::Failure;
         }
-        if !report_many(&metrics, count) {
+        return std::process::ExitStatus::Success;
+    }
+    if mem::equal_bytes(mode, "many") {
+        if !report_many(&metrics, number_in(text_bytes)) {
             print("text-width: many failed");
             return std::process::ExitStatus::Failure;
         }
