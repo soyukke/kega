@@ -1,0 +1,64 @@
+import std::mem;
+
+pub struct HostWidths {
+    pub widths: TextWidths,
+    pub assets: Assets,
+    pub assets_set: bool,
+    pub language: i64,
+    pub count: i64,
+    pub ready: bool,
+}
+
+pub fn host_widths_open() -> usize {
+    // SAFETY: plain call; the zeroed HostWidths (ready is false) is freed by host_widths_close.
+    return unsafe calloc(1, mem::size_of<HostWidths>());
+}
+
+pub fn host_widths_close(at: usize) -> void {
+    if at != 0 {
+        // SAFETY: at came from calloc in host_widths_open and nothing else holds it.
+        unsafe free(at);
+    }
+}
+
+pub fn host_widths_use_assets(at: usize, assets: &Assets) -> void {
+    if at == 0 {
+        return;
+    }
+    // SAFETY: at is one HostWidths from host_widths_open kept for the canvas's life; only the drawing thread uses it. The names in assets are the game's static tables.
+    let p = unsafe ptr_from_int<ptr<HostWidths>>(at);
+    // SAFETY: as above; no other reference to it is live.
+    let host = unsafe &var p.*;
+    host.assets = Assets { font: GameFont { file: assets.font.file, mac_name: assets.font.mac_name, family: assets.font.family }, fonts: assets.fonts, font_count: assets.font_count, sounds: assets.sounds, sound_count: assets.sound_count, meshes: assets.meshes, mesh_count: assets.mesh_count, images: assets.images, image_count: assets.image_count };
+    host.assets_set = true;
+    host.ready = false;
+}
+
+pub fn host_text_lines(at: usize, texts: &Words, it: &Overlay, i: i64, all: &[2048]u8, length: i64, holes: &TextHoles, starts: &var [32]i64, ends: &var [32]i64) -> i64 {
+    // SAFETY: at is one HostWidths from host_widths_open kept for the canvas's life; only the drawing thread uses it.
+    let p = unsafe ptr_from_int<ptr<HostWidths>>(at);
+    // SAFETY: as above; no other reference to it is live.
+    let host = unsafe &var p.*;
+    if !host.ready or host.language != texts.language or host.count != texts.texts.count {
+        if !host.assets_set {
+            host.assets = no_assets();
+            host.assets_set = true;
+        }
+        measure_widths(&var host.widths, texts, &host.assets);
+        host.language = texts.language;
+        host.count = texts.texts.count;
+        host.ready = true;
+    }
+    return text_lines_with(&host.widths, it, i, all, length, holes, starts, ends);
+}
+
+pub fn text_lines_with(w: &TextWidths, it: &Overlay, i: i64, all: &[2048]u8, length: i64, holes: &TextHoles, starts: &var [32]i64, ends: &var [32]i64) -> i64 {
+    var u = new_line_units();
+    byte_line_units(w, it, i, all, length, holes, is_raw_text(it, i), &var u);
+    var r = no_line_ranges();
+    text_line_ranges(&var u, it, i, &var r);
+    for 0..r.count |n| {
+        line_range_bytes(&u, &r, n, length, starts, ends);
+    }
+    return r.count;
+}

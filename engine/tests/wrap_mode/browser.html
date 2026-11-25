@@ -1,0 +1,48 @@
+<!doctype html><meta charset="utf-8"><title>Wrap mode test</title>
+<pre id="result">waiting</pre>
+<script type="module">
+import { appendRawBytes, drawOverlay } from "./engine/overlay.js";
+import { sendWidths } from "./engine/font-widths.js";
+import { instantiateKizu } from "./dist/app.mjs";
+const W = 1280;
+const H = 720;
+try {
+  const bytes = await (await fetch("./dist/app.wasm")).arrayBuffer();
+  const items = [];
+  const words = [];
+  const decoder = new TextDecoder();
+  const impl = {
+    draw_overlay(_, kind, key, x, y, w, h, rot, color, alpha, alpha2, line, line2, stroke, dash, align, text, name, a, b, c, button, shadow, shadowX, shadowY, flip, clipX, clipY, clipW, clipH) {
+      items.push({ kind, key, x, y, w, h, rot, color: color >>> 0, alpha, alpha2, line, line2, stroke: stroke >>> 0, dash, align, text, name, a, b, c, button, shadow: shadow >>> 0, shadowX, shadowY, flip, clipX, clipY, clipW, clipH });
+    },
+    draw_line_step(_, step) {
+      items[items.length - 1].lineStep = step;
+    },
+    draw_arg(_, kind, high, low, negative, extra) {
+      const it = items[items.length - 1];
+      const value = (negative ? -1 : 1) * (high * 67108864 + low);
+      if (kind === 7) return appendRawBytes(it, value, extra);
+      it.args ??= [];
+      if (kind === 4) it.args.at(-1)?.chunks.push(value);
+      else it.args.push({ kind, value, extra, chunks: [] });
+    },
+    give_text(wasm, kp, kl, jp, jl) {
+      words.push(decoder.decode(wasm.readBytes(jp, jl)));
+    },
+  };
+  const host = Object.fromEntries(WebAssembly.Module.imports(new WebAssembly.Module(bytes)).filter((i) => i.module === "host").map((i) => [i.name, impl[i.name] ?? (() => {})]));
+  const program = await instantiateKizu(bytes, { host, write: () => true });
+  program.start();
+  program.exports.tables();
+  const at = program.exports.widths_new();
+  sendWidths((kind, a, b, c) => program.exports.measure(at, kind, a, b, c), 1, words, [null], [], () => 0);
+  if (!program.exports.draw()) throw Error("draw");
+  const out = Object.assign(document.createElement("canvas"), { width: W, height: H });
+  const g = out.getContext("2d", { willReadFrequently: true });
+  drawOverlay(g, W, H, items, words, { metrics: [null] });
+  const { data } = g.getImageData(0, 0, W, H);
+  window.shotRaw = btoa(Array.from(data, (b) => String.fromCharCode(b)).join(""));
+  const counted = items.map((it, i) => (it.kind === 4 ? `shot ${it.key} ${program.exports.shot_counted(at, i)}` : null)).filter(Boolean);
+  result.textContent = counted.join("\n");
+} catch (error) { result.textContent = "error " + String(error) + " " + String(error.stack ?? ""); }
+</script>
