@@ -687,6 +687,64 @@ fn win_shader_source() -> []u8 {
         \\  return lit;
         \\}
         \\
+        \\// メッシュの光の殻 (set_mesh_aura。mac_gpu.kizu の aura_* と同じ式)。
+        \\struct AuraOut { float4 pos : SV_Position; float3 world : WORLD; float3 normal : NORMAL; float3 local : LOCAL; };
+        \\
+        \\AuraOut aura_vertex(uint vid : SV_VertexID) {
+        \\  uint v = vid * 8;
+        \\  float3 p = float3(corners[v], corners[v + 1], corners[v + 2]);
+        \\  float3 n = float3(corners[v + 3], corners[v + 4], corners[v + 5]);
+        \\  float3x3 r = float3x3(pc0.xyz, pc1.xyz, pc2.xyz);
+        \\  float3 world = mul(p, r) + pt.xyz;
+        \\  float3 normal = mul(n, r);
+        \\  normal = length(normal) > 0.0 ? normalize(normal) : float3(0.0, 1.0, 0.0);
+        \\  float reach = clamp(length(world - eye.xyz) / 15.0, 0.1, 1.5);
+        \\  float breath = 1.0 + 0.2 * sin(pglow.y * 2.5 + p.y * 2.0);
+        \\  world += normal * (pglow.x * reach * breath);
+        \\  float3 away = world - eye.xyz;
+        \\  world += (length(away) > 0.0 ? normalize(away) : front.xyz) * 0.4;
+        \\  AuraOut o;
+        \\  o.pos = mul(view_proj, float4(world, 1.0));
+        \\  o.world = world;
+        \\  o.normal = normal;
+        \\  o.local = p;
+        \\  return o;
+        \\}
+        \\
+        \\float aura_pattern(float mode, float3 p, float t, inout float3 color) {
+        \\  if (mode < 0.5) { return 1.0; }
+        \\  if (mode < 1.5) {
+        \\    float3 q = (p - float3(0.0, 0.5 * t, 0.0)) / 0.33;
+        \\    float3 cell = floor(q);
+        \\    float lit = detail_hash(int3(cell)) < 0.12 ? 1.0 : 0.0;
+        \\    return 0.35 + 2.0 * lit * (1.0 - smoothstep(0.15, 0.45, length(q - cell - 0.5)));
+        \\  }
+        \\  if (mode < 2.5) { return 1.0 + 0.65 * sin(p.x * 6.0 + t * 2.3) * sin(p.y * 4.0 - t * 3.7) * sin(p.z * 6.0 + t * 3.1); }
+        \\  if (mode < 3.5) {
+        \\    int k = int(floor(t * 10.0));
+        \\    float on = detail_hash(int3(k, 3, 11)) < 0.5 ? 1.0 : 0.0;
+        \\    float v = frac(p.y * 1.5 - detail_hash(int3(k, 5, 13)));
+        \\    return 0.4 + 2.0 * on * (1.0 - smoothstep(0.0, 0.12, abs(v - 0.5)));
+        \\  }
+        \\  float h = frac(p.y * 0.8 - t * 0.5);
+        \\  color = to_linear(saturate(abs(frac(h + float3(0.0, 2.0 / 3.0, 1.0 / 3.0)) * 6.0 - 3.0) - 1.0));
+        \\  return 1.0;
+        \\}
+        \\
+        \\Lit aura_fragment(AuraOut i) {
+        \\  float facing = dot(normalize(i.normal), normalize(eye.xyz - i.world));
+        \\  if (facing > 0.0) { discard; }
+        \\  float3 color = pcolor.rgb;
+        \\  float shape = aura_pattern(pglow.z, i.local, pglow.y, color);
+        \\  float alpha = (facing < 0.0 ? pow(-facing, 1.6) : 0.0) * pcolor.w * max(shape, 0.0);
+        \\#ifdef POST
+        \\  color = strong(color);
+        \\#endif
+        \\  if (pglow.w > 0.5) { return both((0.0).xxxx, float4(color * min(alpha, 4.0), 0.0)); }
+        \\  alpha = saturate(alpha);
+        \\  return both((0.0).xxxx, float4(color * alpha, alpha));
+        \\}
+        \\
         \\// 板の粒: カメラを向く板 (5 つの float4: 位置と大きさ・伸ばす向きと模様のずれ・色と濃さ・ぼけ ちぎれ 秒 光・重ね方)。
         \\struct PuffOut { float4 pos : SV_Position; float3 world : WORLD; float2 uv : UV; float4 color : COLOR; float4 shape : SHAPE; float grain : GRAIN; float add : ADD; };
         \\
@@ -1076,6 +1134,8 @@ pub struct WinGpu {
     shadow_vs: usize,
     mesh_vs: usize,
     mesh_ps: usize,
+    aura_vs: usize,
+    aura_ps: usize,
     glass_ps: usize,
     puff_vs: usize,
     puff_ps: usize,
@@ -1278,7 +1338,7 @@ pub fn win_address_words(view: []usize) -> usize {
 }
 
 pub fn win_open_gpu(device: usize, context: usize) -> WinGpu {
-    var gpu = WinGpu { device: device, context: context, shape_vs: 0, shape_ps: 0, shadow_vs: 0, mesh_vs: 0, mesh_ps: 0, glass_ps: 0, puff_vs: 0, puff_ps: 0, puffs: 0, puffs_view: 0, mark: 0, mesh_shadow_vs: 0, part: 0, caster: 0, spot_view: [4]usize{}, spot_target: [4]usize{}, seen_view: 0, seen_target: 0, dim_view: 0, dim_target: 0, dim_ps: 0, blur_ps: 0, chain_ps: 0, join_ps: 0, compat_filter_ps: 0, compat_down_ps: 0, compat_up_ps: 0, post_made: false, even: 0, ldr: 0, ldr_view: 0, hdr: 0, hdr_view: 0, hdr_many: 0, hdr_target: 0, glow_a_target: [7]usize{}, glow_a_view: [7]usize{}, glow_b_target: [7]usize{}, glow_b_view: [7]usize{}, glow_w: [7]i64{}, glow_h: [7]i64{}, smooth: 0, depth_read: 0, white: 0, color: 0, color_target: 0, meshes: new_models(), look: default_look(), sky_vs: 0, sky_ps: 0, overlay_ps: 0, uniform: 0, batch: 0, place: 0, verts: 0, verts_view: 0, instances: 0, instances_view: 0, first: [5]i64{}, count: [5]i64{}, shadow_view: 0, shadow_target: 0, shadow_made: 0, compare: 0, solid: 0, depth_less: 0, depth_always: 0, blend: 0, depth_target: 0, depth_width: 0, depth_height: 0, layer: 0, layer_view: 0, layer_width: 0, layer_serial: -1, layer_height: 0, photo_ps: 0, photo_full: 0, photo_full_target: 0, photo_full_view: 0, photo_full_width: 0, photo_full_height: 0, photo_asks: new_photo_asks(), view_full: 0, view_full_target: 0, view_full_view: 0, view_full_width: 0, view_full_height: 0, failed: false, samples: 0 };
+    var gpu = WinGpu { device: device, context: context, shape_vs: 0, shape_ps: 0, shadow_vs: 0, mesh_vs: 0, mesh_ps: 0, aura_vs: 0, aura_ps: 0, glass_ps: 0, puff_vs: 0, puff_ps: 0, puffs: 0, puffs_view: 0, mark: 0, mesh_shadow_vs: 0, part: 0, caster: 0, spot_view: [4]usize{}, spot_target: [4]usize{}, seen_view: 0, seen_target: 0, dim_view: 0, dim_target: 0, dim_ps: 0, blur_ps: 0, chain_ps: 0, join_ps: 0, compat_filter_ps: 0, compat_down_ps: 0, compat_up_ps: 0, post_made: false, even: 0, ldr: 0, ldr_view: 0, hdr: 0, hdr_view: 0, hdr_many: 0, hdr_target: 0, glow_a_target: [7]usize{}, glow_a_view: [7]usize{}, glow_b_target: [7]usize{}, glow_b_view: [7]usize{}, glow_w: [7]i64{}, glow_h: [7]i64{}, smooth: 0, depth_read: 0, white: 0, color: 0, color_target: 0, meshes: new_models(), look: default_look(), sky_vs: 0, sky_ps: 0, overlay_ps: 0, uniform: 0, batch: 0, place: 0, verts: 0, verts_view: 0, instances: 0, instances_view: 0, first: [5]i64{}, count: [5]i64{}, shadow_view: 0, shadow_target: 0, shadow_made: 0, compare: 0, solid: 0, depth_less: 0, depth_always: 0, blend: 0, depth_target: 0, depth_width: 0, depth_height: 0, layer: 0, layer_view: 0, layer_width: 0, layer_serial: -1, layer_height: 0, photo_ps: 0, photo_full: 0, photo_full_target: 0, photo_full_view: 0, photo_full_width: 0, photo_full_height: 0, photo_asks: new_photo_asks(), view_full: 0, view_full_target: 0, view_full_view: 0, view_full_width: 0, view_full_height: 0, failed: false, samples: 0 };
     if device == 0 or context == 0 {
         print("win: no Direct3D 11 device");
         gpu.failed = true;
@@ -1294,6 +1354,8 @@ pub fn win_open_gpu(device: usize, context: usize) -> WinGpu {
     gpu.mesh_shadow_vs = win_shader(device, c"mesh_shadow_vertex", c"vs_5_0", 12);
     gpu.mesh_ps = win_shader(device, c"mesh_fragment", c"ps_5_0", 15);
     gpu.glass_ps = win_shader(device, c"glass_fragment", c"ps_5_0", 15);
+    gpu.aura_vs = win_shader(device, c"aura_vertex", c"vs_5_0", 12);
+    gpu.aura_ps = win_shader(device, c"aura_fragment", c"ps_5_0", 15);
     gpu.puff_vs = win_shader(device, c"puff_vertex", c"vs_5_0", 12);
     gpu.puff_ps = win_shader(device, c"puff_fragment", c"ps_5_0", 15);
     gpu.dim_ps = win_shader(device, c"dim_fragment", c"ps_5_0", 15);
@@ -1301,7 +1363,7 @@ pub fn win_open_gpu(device: usize, context: usize) -> WinGpu {
     gpu.chain_ps = win_shader(device, c"chain_fragment", c"ps_5_0", 15);
     gpu.join_ps = win_shader(device, c"join_fragment", c"ps_5_0", 15);
     gpu.photo_ps = win_shader(device, c"photo_fragment", c"ps_5_0", 15);
-    if gpu.blur_ps == 0 or gpu.chain_ps == 0 or gpu.join_ps == 0 or gpu.photo_ps == 0 or gpu.dim_ps == 0 or gpu.shape_vs == 0 or gpu.shadow_vs == 0 or gpu.sky_vs == 0 or gpu.shape_ps == 0 or gpu.sky_ps == 0 or gpu.overlay_ps == 0 or gpu.mesh_vs == 0 or gpu.mesh_shadow_vs == 0 or gpu.mesh_ps == 0 or gpu.glass_ps == 0 or gpu.puff_vs == 0 or gpu.puff_ps == 0 {
+    if gpu.blur_ps == 0 or gpu.chain_ps == 0 or gpu.join_ps == 0 or gpu.photo_ps == 0 or gpu.dim_ps == 0 or gpu.shape_vs == 0 or gpu.shadow_vs == 0 or gpu.sky_vs == 0 or gpu.shape_ps == 0 or gpu.sky_ps == 0 or gpu.overlay_ps == 0 or gpu.mesh_vs == 0 or gpu.mesh_shadow_vs == 0 or gpu.mesh_ps == 0 or gpu.glass_ps == 0 or gpu.aura_vs == 0 or gpu.aura_ps == 0 or gpu.puff_vs == 0 or gpu.puff_ps == 0 {
         print("win: the shaders did not compile");
         gpu.failed = true;
         return gpu;
@@ -1917,6 +1979,26 @@ fn win_draw_part(gpu: &WinGpu, scene: &Scene, i: i64, k: i64, mode: i64) -> void
     win_call3(c, 12, cast<usize>(gpu.meshes.count[k]), cast<usize>(gpu.meshes.start[k]), 0);
 }
 
+fn win_draw_auras(gpu: &WinGpu, scene: &Scene) -> void {
+    let c = gpu.context;
+    for 0..scene.auras |a| {
+        let id = cast<i64>(scene.gid[cast<i64>(scene.amesh[a])]);
+        if id >= 0 and id < 256 and gpu.meshes.verts[id] != 0 {
+            var points = [1]usize{ gpu.meshes.verts[id] };
+            let points_view = points.as_slice();
+            win_call3(c, 25, 4, 1, win_address_words(points_view));
+            win_call3(c, 19, gpu.meshes.index[id], 42, 0);
+            let part = aura_part(scene, a);
+            let part_view = part.as_slice();
+            win_call6(c, 48, gpu.part, 0, 0, win_address_f32(part_view), 0, 0);
+            for 0..gpu.meshes.parts[id] |n| {
+                let k = gpu.meshes.first[id] + n;
+                win_call3(c, 12, cast<usize>(gpu.meshes.count[k]), cast<usize>(gpu.meshes.start[k]), 0);
+            }
+        }
+    }
+}
+
 fn win_cast_shadows(gpu: &WinGpu, scene: &Scene, target: usize, size: i64, matrix: usize, batch: &Batch, stage: &WinStage, mode: i64) -> void {
     let c = gpu.context;
     win_call6(c, 48, gpu.caster, 0, 0, matrix, 0, 0);
@@ -1974,6 +2056,7 @@ fn win_fit_post(gpu: &var WinGpu) -> void {
     gpu.sky_ps = win_swap_post(gpu.sky_ps, win_post_shader(device, c"sky_fragment", 15));
     gpu.mesh_ps = win_swap_post(gpu.mesh_ps, win_post_shader(device, c"mesh_fragment", 15));
     gpu.glass_ps = win_swap_post(gpu.glass_ps, win_post_shader(device, c"glass_fragment", 15));
+    gpu.aura_ps = win_swap_post(gpu.aura_ps, win_post_shader(device, c"aura_fragment", 15));
     gpu.puff_ps = win_swap_post(gpu.puff_ps, win_post_shader(device, c"puff_fragment", 15));
     gpu.join_ps = win_swap_post(gpu.join_ps, win_post_shader(device, c"join_fragment", 15));
     gpu.compat_filter_ps = win_post_shader(device, c"compat_filter_fragment", 15);
@@ -2172,6 +2255,14 @@ fn win_draw_3d(gpu: &var WinGpu, scene: &Scene, target: usize, width: i64, heigh
                 }
             }
         }
+        win_call3(c, 35, 0, 0, 4294967295);
+    }
+    if scene.auras > 0 and scene.meshes > 0 and gpu.meshes.loaded > 0 {
+        win_call2(c, 36, gpu.depth_read, 0);
+        win_call3(c, 35, gpu.mark, 0, 4294967295);
+        win_call3(c, 11, gpu.aura_vs, 0, 0);
+        win_call3(c, 9, gpu.aura_ps, 0, 0);
+        win_draw_auras(gpu, scene);
         win_call3(c, 35, 0, 0, 4294967295);
     }
 

@@ -1394,6 +1394,77 @@ function puffFill(v, eye, front, out) {
 }
 
 // 板の粒: カメラを向く板。pa: 位置・大きさ、pb: 伸ばす向き・模様のずれ、pc: 色 (線形)・濃さ、pd: 縁のぼけ・ちぎれ・経った秒・光を受ける割合。
+// メッシュの光の殻 (kizu の set_mesh_aura)。式は mac_gpu.kizu・win_gpu.kizu の aura_* と同じ。auraColor は線形の色と強さ、
+// auraGlow は幅 (m)・秒・模様・足し算、auraInverse はメッシュの置き方の逆 (模様はメッシュの座標で決める)。
+const AURA_VERTEX = /* glsl */ `
+uniform vec4 auraGlow;
+uniform mat4 auraInverse;
+varying vec3 vAuraWorld;
+varying vec3 vAuraNormal;
+varying vec3 vAuraLocal;
+void main() {
+  vec3 world = ( modelMatrix * vec4( position, 1.0 ) ).xyz;
+  vec3 p = ( auraInverse * vec4( world, 1.0 ) ).xyz;
+  vec3 n = mat3( modelMatrix ) * normal;
+  n = length( n ) > 0.0 ? normalize( n ) : vec3( 0.0, 1.0, 0.0 );
+  float reach = clamp( length( world - cameraPosition ) / 15.0, 0.1, 1.5 );
+  float breath = 1.0 + 0.2 * sin( auraGlow.y * 2.5 + p.y * 2.0 );
+  world += n * ( auraGlow.x * reach * breath );
+  vec3 away = world - cameraPosition;
+  world += ( length( away ) > 0.0 ? normalize( away ) : vec3( 0.0, 0.0, -1.0 ) ) * 0.4;
+  vAuraWorld = world;
+  vAuraNormal = n;
+  vAuraLocal = p;
+  gl_Position = projectionMatrix * viewMatrix * vec4( world, 1.0 );
+}`;
+
+const AURA_FRAGMENT = /* glsl */ `
+uniform vec4 auraColor;
+uniform vec4 auraGlow;
+varying vec3 vAuraWorld;
+varying vec3 vAuraNormal;
+varying vec3 vAuraLocal;
+float auraHash( ivec3 i ) {
+  uint h = uint( i.x ) * 0x8da6b343u + uint( i.y ) * 0xd8163841u + uint( i.z ) * 0xcb1ab31fu;
+  h ^= h >> 15; h *= 0x2c1b3c6du; h ^= h >> 12; h *= 0x297a2d39u; h ^= h >> 15;
+  return float( h >> 8 ) * ( 1.0 / 16777216.0 );
+}
+vec3 auraLinear( vec3 c ) {
+  return mix( pow( ( c + 0.055 ) / 1.055, vec3( 2.4 ) ), c / 12.92, vec3( lessThanEqual( c, vec3( 0.04045 ) ) ) );
+}
+float auraPattern( float mode, vec3 p, float t, inout vec3 color ) {
+  if ( mode < 0.5 ) return 1.0;
+  if ( mode < 1.5 ) {
+    vec3 q = ( p - vec3( 0.0, 0.5 * t, 0.0 ) ) / 0.33;
+    vec3 cell = floor( q );
+    float lit = auraHash( ivec3( cell ) ) < 0.12 ? 1.0 : 0.0;
+    return 0.35 + 2.0 * lit * ( 1.0 - smoothstep( 0.15, 0.45, length( q - cell - 0.5 ) ) );
+  }
+  if ( mode < 2.5 ) return 1.0 + 0.65 * sin( p.x * 6.0 + t * 2.3 ) * sin( p.y * 4.0 - t * 3.7 ) * sin( p.z * 6.0 + t * 3.1 );
+  if ( mode < 3.5 ) {
+    int k = int( floor( t * 10.0 ) );
+    float on = auraHash( ivec3( k, 3, 11 ) ) < 0.5 ? 1.0 : 0.0;
+    float v = fract( p.y * 1.5 - auraHash( ivec3( k, 5, 13 ) ) );
+    return 0.4 + 2.0 * on * ( 1.0 - smoothstep( 0.0, 0.12, abs( v - 0.5 ) ) );
+  }
+  float h = fract( p.y * 0.8 - t * 0.5 );
+  color = auraLinear( clamp( abs( fract( h + vec3( 0.0, 2.0 / 3.0, 1.0 / 3.0 ) ) * 6.0 - 3.0 ) - 1.0, 0.0, 1.0 ) );
+  return 1.0;
+}
+void main() {
+  float facing = dot( normalize( vAuraNormal ), normalize( cameraPosition - vAuraWorld ) );
+  if ( facing > 0.0 ) discard;
+  vec3 color = auraColor.rgb;
+  float shape = auraPattern( auraGlow.z, vAuraLocal, auraGlow.y, color );
+  float alpha = ( facing < 0.0 ? pow( -facing, 1.6 ) : 0.0 ) * auraColor.w * max( shape, 0.0 );
+  if ( auraGlow.w > 0.5 ) {
+    gl_FragColor = vec4( color * min( alpha, 4.0 ), 0.0 );
+  } else {
+    alpha = clamp( alpha, 0.0, 1.0 );
+    gl_FragColor = vec4( color * alpha, alpha );
+  }
+}`;
+
 const PUFF_VERTEX = /* glsl */ `
   attribute vec4 pa;
   attribute vec4 pb;
@@ -1697,6 +1768,51 @@ export function createLook(canvasHost, materials = {}, values) {
     copy.object.visible = true;
     return copy;
   }
+  // 光の殻: メッシュの元の写しを殻の材質で描く (メッシュの写しと別に、殻の数だけ作って使い回す)。
+  const auraCopies = [];
+  const AURA_ORDER = 100000;
+  const auraLinear = (c) => {
+    const v = c / 255;
+    return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+  };
+  function auraCopy(id, k) {
+    auraCopies[id] ??= [];
+    let copy = auraCopies[id][k];
+    if (!copy) {
+      const object = templates[id].clone();
+      object.matrixAutoUpdate = false;
+      object.frustumCulled = false;
+      const uniforms = { auraColor: { value: new THREE.Vector4() }, auraGlow: { value: new THREE.Vector4() }, auraInverse: { value: new THREE.Matrix4() } };
+      const material = new THREE.ShaderMaterial({
+        uniforms,
+        vertexShader: AURA_VERTEX,
+        fragmentShader: AURA_FRAGMENT,
+        transparent: true,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        toneMapped: false,
+        blending: THREE.CustomBlending,
+        blendSrc: THREE.OneFactor,
+        blendDst: THREE.OneMinusSrcAlphaFactor,
+        blendSrcAlpha: THREE.OneFactor,
+        blendDstAlpha: THREE.OneMinusSrcAlphaFactor,
+      });
+      const nodes = [];
+      object.traverse((node) => {
+        if (!node.isMesh) return;
+        node.material = material;
+        node.castShadow = false;
+        node.receiveShadow = false;
+        node.frustumCulled = false;
+        nodes.push(node);
+      });
+      scene.add(object);
+      copy = { object, uniforms, nodes };
+      auraCopies[id][k] = copy;
+    }
+    copy.object.visible = true;
+    return copy;
+  }
   function paint(copy, color$, glow, specular, fresnel) {
     const key = glow > 0 || color$ !== 0xffffff || specular !== 1000 || fresnel !== 1000 ? `${color$}/${glow}/${specular}/${fresnel}` : 0;
     if (copy.key === key) return;
@@ -1936,8 +2052,11 @@ export function createLook(canvasHost, materials = {}, values) {
     },
     loadMesh,
     // メッシュ (kizu の draw_mesh の引数)。basis は行優先の 3x3 (1/100000)、scale は 1/1000。
+    // auras: その前の draw_mesh_aura (kizu の set_mesh_aura) の値 (色・強さ 1/1000・幅 mm・模様・足し算・秒 1/1000)。
     setMeshes(list$) {
       const used = [];
+      const auraUsed = [];
+      let auras = 0;
       for (const m of list$) {
         if (!templates[m.id]) continue;
         const k = used[m.id] ?? 0;
@@ -1948,9 +2067,26 @@ export function createLook(canvasHost, materials = {}, values) {
         copy.object.matrix.set(b[0] * s, b[1] * s, b[2] * s, m.x * M, b[3] * s, b[4] * s, b[5] * s, m.y * M, b[6] * s, b[7] * s, b[8] * s, m.z * M, 0, 0, 0, 1);
         copy.object.matrixWorldNeedsUpdate = true;
         paint(copy, m.color, m.glow, m.specular ?? 1000, m.fresnel ?? m.specular ?? 1000);
+        for (const a of m.auras ?? []) {
+          const j = auraUsed[m.id] ?? 0;
+          auraUsed[m.id] = j + 1;
+          const aura = auraCopy(m.id, j);
+          aura.object.matrix.copy(copy.object.matrix);
+          aura.object.matrixWorldNeedsUpdate = true;
+          aura.uniforms.auraInverse.value.copy(copy.object.matrix).invert();
+          aura.uniforms.auraColor.value.set(auraLinear((a.color >>> 16) & 255), auraLinear((a.color >>> 8) & 255), auraLinear(a.color & 255), a.strength / 1000);
+          aura.uniforms.auraGlow.value.set(a.width / 1000, a.time / 1000, a.mode, a.blend);
+          aura.nodes.forEach((node, part) => {
+            node.renderOrder = AURA_ORDER + auras * 64 + part;
+          });
+          auras += 1;
+        }
       }
       copies.forEach((pool, id) => {
         for (let k = used[id] ?? 0; k < pool.length; k += 1) pool[k].object.visible = false;
+      });
+      auraCopies.forEach((pool, id) => {
+        for (let k = auraUsed[id] ?? 0; k < pool.length; k += 1) pool[k].object.visible = false;
       });
     },
     // 粒 (kizu の draw_burst の引数)。
