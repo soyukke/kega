@@ -335,6 +335,10 @@ export async function start(config) {
       if (snapshotting || preview) return;
       sound.loop(slot, id >= 0 ? names.sounds[id] : null, gain * M, pitch * M);
     },
+    set_sound_speed(host, speed) {
+      if (snapshotting) return;
+      sound.soundSpeed(speed * M);
+    },
     set_music_layers(host, ...values) {
       if (snapshotting) return;
       layerOne = values[1] * M;
