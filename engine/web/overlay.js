@@ -1,6 +1,7 @@
 // 画面に重ねる 2D の描画コマンド (engine/kizu/engine/overlay.kizu) を canvas に描く。ゲームに依存しない。
 import { PHOTO_IMAGE_BASE } from "./photo.js";
 import { iconParts } from "./font-widths.js";
+import { lineRanges, lineUnits, lineWidths, rangeBytes } from "./text-lines.js";
 // 座標は「舞台の高さを 1000」にした単位。色は 0xRRGGBB、alpha は 0..1000、太さ (line) は単位の 1/10。
 
 const RECT = 1;
@@ -110,8 +111,8 @@ export function fillText(byId, item, lang = 1) {
     .join("");
 }
 
-// 埋めた文を、本文の切れ (fill: false) と埋めた値 (fill: true) の列で返す。
-function fillParts(byId, item, lang = 1) {
+// 埋めた文を、本文の切れ (fill: false) と埋めた値 (fill: true) の列で返す。holes なら埋めない印も切れにし、埋めた所に hole (幅を測る字か textId) を付ける。
+function fillParts(byId, item, lang = 1, holes = false) {
   if (item.rawText !== undefined) return [{ text: item.rawText, fill: false }];
   if (item.rawBytes !== undefined) return [{ text: (item.rawText = rawDecoder.decode(new Uint8Array(item.rawBytes))), fill: false }];
   const template = byId[item.text] ?? "";
@@ -120,26 +121,68 @@ function fillParts(byId, item, lang = 1) {
   for (const m of template.matchAll(/\{(name|[0-4])(?::([^}]*))?\}/g)) {
     const [whole, key, spec] = m;
     let filled = null;
-    if (key === "name") filled = byId[item.name] ?? "";
-    else {
+    let textId;
+    if (key === "name") {
+      filled = byId[item.name] ?? "";
+      textId = item.name;
+    } else {
       const which = Number(key);
       const parsed = parseSpec(spec);
       if (item.args) {
         const arg = item.args[which];
         if (!arg) filled = null;
-        else if (arg.kind === 2) filled = byId[arg.value] ?? "";
-        else if (arg.kind === 3) {
+        else if (arg.kind === 2) {
+          filled = byId[arg.value] ?? "";
+          textId = arg.value;
+        } else if (arg.kind === 3) {
           const digits = arg.chunks.map((c, k) => (k === 0 ? String(c) : String(c).padStart(6, "0"))).join("").replace(/^0+(?=\d)/, "");
           filled = formatDigits(digits || "0", arg.extra === 1, 0, parsed, lang);
         } else filled = formatNumber(arg.value, arg.extra, parsed, lang);
       } else if (which <= 2) filled = formatNumber([item.a, item.b, item.c][which], 0, parsed, lang);
     }
-    if (filled === null) continue;
-    parts.push({ text: template.slice(last, m.index), fill: false }, { text: filled, fill: true });
+    if (filled === null) {
+      if (!holes) continue;
+      parts.push({ text: template.slice(last, m.index), fill: false }, { text: whole, fill: false, hole: { text: `{${key}}` } });
+    } else parts.push({ text: template.slice(last, m.index), fill: false }, { text: filled, fill: true, hole: textId === undefined ? { text: filled } : { textId } });
     last = m.index + whole.length;
   }
   parts.push({ text: template.slice(last), fill: false });
   return parts;
+}
+
+// set_wrap_mode (1・2) か set_line_trim の字の行 (text-lines.js。Mac・Windows と measure_lines と同じ分け方)。style は { metrics, imageNames, iconRatio }。
+const COUNTED = (it) => it.dash > 0 && ((it.dash & 1 && (it.dash >> 2) & 3 && it.w > 0) || (it.dash & 16 && it.w > 0));
+export function countedLines(byId, item, lang = 1, style = {}) {
+  const raw = item.rawText !== undefined || item.rawBytes !== undefined;
+  const parts = fillParts(byId, item, lang, true);
+  const chunks = [];
+  const holes = [];
+  let at = 0;
+  for (const p of parts) {
+    const t = utf8.encode(p.text);
+    if (p.hole && !raw) holes.push({ ...p.hole, start: at, end: at + t.length });
+    chunks.push(t);
+    at += t.length;
+  }
+  const t = new Uint8Array(Math.min(at, 2048));
+  let put = 0;
+  for (const c of chunks) {
+    const room = t.length - put;
+    if (room <= 0) break;
+    t.set(c.subarray(0, room), put);
+    put += Math.min(c.length, room);
+  }
+  for (const h of holes) {
+    h.start = Math.min(h.start, t.length);
+    h.end = Math.min(h.end, t.length);
+  }
+  const widths = lineWidths(style.metrics ?? [], item.font ?? 0, byId, style.imageNames ?? [], style.iconRatio ?? (() => 1000));
+  const u = lineUnits(t, holes.slice(0, 32), widths, raw);
+  const size = item.flip > 0 ? item.flip : item.h;
+  return lineRanges(u, item.dash, size, item.w).map((r) => {
+    const [from, to] = rangeBytes(u, r, t.length);
+    return rawDecoder.decode(t.subarray(from, to));
+  });
 }
 
 // set_break_middle: 埋めた文を、真ん中にいちばん近い区切り (空白・「、」・「，」) で 2 行にする (engine/kizu/engine/wrap.kizu の middle_break と同じ規則を UTF-8 のバイトで)。
@@ -240,7 +283,7 @@ export function middleBreak(t, spans = []) {
 export function brokenText(byId, item, lang = 1) {
   const parts = fillParts(byId, item, lang);
   const text = parts.map((p) => p.text).join("");
-  if (!(item.dash === 2 || item.dash === 3)) return text;
+  if (!(item.dash > 0 && item.dash & 2)) return text;
   const spans = [];
   let at = 0;
   for (const p of parts) {
@@ -305,8 +348,11 @@ export function templateBreaks(template) {
 // style.light (g と同じ大きさの、光だけの canvas の 2D) があれば、加算 (set_blend の blend_add) の項目はそこへ足し、
 // 後に描く普通の項目はそこから同じ形を消す (destination-out)。host は light を下の全部に plus-lighter で足して見せる
 // (重ねる 2D と 3D の画面の両方に光が足され、Mac・Windows と同じ絵)。無ければ g の中だけで足す。光を描いたかを返す。
+// style.metrics (書体の番号ごとの font-widths.js の寸法。null は見積もり) と style.iconRatio (絵の番号 → 幅 ÷ 高さ × 1000) は set_wrap_mode・set_line_trim の字の行を分けるのに使う。
+let lineStyle = {};
 export function drawOverlay(g, width, height, items, byId, style = {}) {
   const s = height / 1000;
+  lineStyle = { metrics: style.metrics, iconRatio: style.iconRatio };
   const font = style.font ?? DEFAULT_FONT;
   const grid = style.grid ?? 0;
   const light = style.light ?? null;
@@ -527,8 +573,9 @@ function text(g, it, s, byId, font, grid, cell = 0, lang = 1, images = [], names
 }
 
 // 字の行と大きさ (g.font もその大きさにする)。measure は 1 行の幅 (絵は字の大きさの高さで、絵の縦横比の幅)。
-function textLines(g, it, s, byId, font, cell, lang, images, names) {
-  let lines = brokenText(byId, it, lang).split("\n");
+function textLines(g, it, s, byId, font, cell, lang, images, names, style = lineStyle) {
+  const counted = COUNTED(it);
+  let lines = counted ? countedLines(byId, it, lang, { ...style, imageNames: names }) : brokenText(byId, it, lang).split("\n");
   let size = cellSize(it.h * s, cell, false);
   g.font = `${font.weight} ${size}px ${font.family}`;
   const measure = (line) =>
@@ -537,9 +584,11 @@ function textLines(g, it, s, byId, font, cell, lang, images, names) {
       const picture = iconOf(p.icon, images, names);
       return sum + (picture ? (size * p.scale * picture.naturalWidth) / picture.naturalHeight : 0);
     }, 0);
-  const wrap = (it.dash === 1 || it.dash === 3) && it.w > 0;
-  // 折り返す字 (set_wrap) は幅で行を分け、ほかは入る幅を超えるなら小さくする。
-  if (wrap) {
+  const wrap = it.dash > 0 && it.dash & 1 && it.w > 0;
+  // 折り返す字 (set_wrap) は幅で行を分け、ほかは入る幅を超えるなら小さくする。set_wrap_mode・set_line_trim の字は countedLines が分けて切り、小さくしない。
+  if (counted) {
+    if (lines.length === 0) lines = [""];
+  } else if (wrap) {
     lines = lines.flatMap((l) => wrapLine(l, it.w * s, measure)).slice(0, 32);
   } else if (it.w > 0) {
     const widest = Math.max(...lines.map(measure));

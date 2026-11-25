@@ -205,6 +205,7 @@ pub struct WinCanvas {
     // WHY: set_warp の絵を CPU で三角形に塗るため、画像ごとに premultiplied の画素を写しておく (win_warp.kizu)。GDI+ で三角形ごとに塗ると全画面の絵で 1 コマ 60 ms を超えた。
     warps: WinWarps,
     pub clock: PaintClock,
+    line_widths: usize,
 }
 
 struct WinFace {
@@ -268,7 +269,7 @@ pub fn new_win_canvas() -> WinCanvas {
         share = cast<f64>(ascent.value % 65536) / cast<f64>(em.value % 65536);
     }
     let cap = win_cap(family.value, win_bold(), format.value, share);
-    return WinCanvas { pixels: 0, width: 0, height: 0, bitmap: 0, graphics: 0, family: family.value, format: format.value, ascent: share, cap: cap, style: win_bold(), embolden: 0.06, font_data: 0, font_bytes: 0, shade: WinShade { pixels: 0, bitmap: 0, graphics: 0, width: 0, height: 0, alpha: -1 }, images: [512]usize{}, streams: [512]usize{}, image_names: win_no_icon_name, image_total: 0, language: win_first_language(), base_family: family.value, base_ascent: share, base_cap: 0.0, base_style: win_bold(), base_embolden: 0.06, base_font_data: 0, base_font_bytes: 0, photos: [8]usize{}, photo_pixels: [8]usize{}, views: [4]usize{}, view_pixels: [4]usize{}, stand_in: 0, stand_in_pixels: 0, system_face: WinFace { family: family.value, ascent: share, cap: cap, style: win_bold(), embolden: 0.06, data: 0, bytes: 0 }, more: [4]WinFace{ no_win_face(), no_win_face(), no_win_face(), no_win_face() }, more_keys: [4]i64{}, light: WinSurface { pixels: 0, bitmap: 0, graphics: 0 }, painted: new_painted(), text_cache: new_win_text_cache(), text_epoch: 0, area: empty_box(), under: 0, under_count: 0, under_used: false, layers: new_win_layers(), only: -1, rects: new_win_rects(), pictures: new_win_pictures(), warps: new_win_warps(), clock: new_paint_clock() };
+    return WinCanvas { pixels: 0, width: 0, height: 0, bitmap: 0, graphics: 0, family: family.value, format: format.value, ascent: share, cap: cap, style: win_bold(), embolden: 0.06, font_data: 0, font_bytes: 0, shade: WinShade { pixels: 0, bitmap: 0, graphics: 0, width: 0, height: 0, alpha: -1 }, images: [512]usize{}, streams: [512]usize{}, image_names: win_no_icon_name, image_total: 0, language: win_first_language(), base_family: family.value, base_ascent: share, base_cap: 0.0, base_style: win_bold(), base_embolden: 0.06, base_font_data: 0, base_font_bytes: 0, photos: [8]usize{}, photo_pixels: [8]usize{}, views: [4]usize{}, view_pixels: [4]usize{}, stand_in: 0, stand_in_pixels: 0, system_face: WinFace { family: family.value, ascent: share, cap: cap, style: win_bold(), embolden: 0.06, data: 0, bytes: 0 }, more: [4]WinFace{ no_win_face(), no_win_face(), no_win_face(), no_win_face() }, more_keys: [4]i64{}, light: WinSurface { pixels: 0, bitmap: 0, graphics: 0 }, painted: new_painted(), text_cache: new_win_text_cache(), text_epoch: 0, area: empty_box(), under: 0, under_count: 0, under_used: false, layers: new_win_layers(), only: -1, rects: new_win_rects(), pictures: new_win_pictures(), warps: new_win_warps(), clock: new_paint_clock(), line_widths: host_widths_open() };
 }
 
 fn win_first_language() -> i64 {
@@ -415,6 +416,11 @@ fn win_face_use(canvas: &var WinCanvas, face: &WinFace) -> void {
 
 fn win_no_icon_name(id: i64) -> []u8 {
     return "";
+}
+
+pub fn win_canvas_assets(canvas: &var WinCanvas, assets: &Assets) -> void {
+    host_widths_use_assets(canvas.line_widths, assets);
+    win_canvas_images(canvas, assets);
 }
 
 pub fn win_canvas_images(canvas: &var WinCanvas, assets: &Assets) -> void {
@@ -1567,7 +1573,14 @@ struct WinTextShape {
 fn win_text_shape(canvas: &WinCanvas, it: &Overlay, i: i64, s: f64, texts: &Words) -> WinTextShape {
     var shape = WinTextShape { path: 0, size: 0.0, icon_count: 0, icon_ids: [16]i64{}, icon_xs: [16]f64{}, icon_ws: [16]f64{}, icon_ys: [16]f64{}, icon_hs: [16]f64{} };
     var buffer = [2048]u8{};
-    let length = fill_broken_text(it, i, texts, &var buffer);
+    var holes = no_text_holes();
+    let counted = text_counts_lines(it, i) and (is_raw_text(it, i) or it.text[i] >= 0) and canvas.line_widths != 0;
+    var length = 0;
+    if counted {
+        length = fill_text_holes(it, i, texts, &var buffer, &var holes);
+    } else {
+        length = fill_broken_text(it, i, texts, &var buffer);
+    }
     if length == 0 or canvas.family == 0 {
         return shape;
     }
@@ -1576,16 +1589,20 @@ fn win_text_shape(canvas: &WinCanvas, it: &Overlay, i: i64, s: f64, texts: &Word
     var starts = [32]i64{};
     var ends = [32]i64{};
     var lines = 1;
-    for 0..length |k| {
-        if all[k] == 10 and lines < max_wrap_lines() {
-            ends[lines - 1] = k;
-            starts[lines] = k + 1;
-            lines = lines + 1;
+    if counted {
+        lines = math::max<i64>(host_text_lines(canvas.line_widths, texts, it, i, &buffer, length, &holes, &var starts, &var ends), 1);
+    } else {
+        for 0..length |k| {
+            if all[k] == 10 and lines < max_wrap_lines() {
+                ends[lines - 1] = k;
+                starts[lines] = k + 1;
+                lines = lines + 1;
+            }
         }
+        ends[lines - 1] = length;
     }
-    ends[lines - 1] = length;
-    let wrap = text_wraps(it, i);
-    if wrap {
+    let wrap = text_wraps(it, i) or counted;
+    if wrap and !counted {
         let wrap_size = text_cell_size(cast<f64>(it.h[i]) * s, it.text_cell, false);
         var wrapped_starts = [32]i64{};
         var wrapped_ends = [32]i64{};

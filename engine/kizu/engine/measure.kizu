@@ -33,6 +33,14 @@ pub fn max_text_breaks() -> i64 {
     return 2048;
 }
 
+pub fn event_text_pieces() -> i64 {
+    return 37;
+}
+
+pub fn max_text_pieces() -> i64 {
+    return 32768;
+}
+
 pub fn measure_start_value(language: i64, following: i64) -> i64 {
     return math::clamp<i64>(language, 0, 1023) + 1024 * math::max<i64>(following, 0);
 }
@@ -57,10 +65,15 @@ pub struct TextWidths {
     pub break_lost: i64,
     pub texts_lost: i64,
     pub pending: i64,
+    pub pieces: [32768]u32,
+    pub piece_from: [4096]u16,
+    pub piece_count: [4096]u16,
+    pub pieces_used: i64,
+    pub pieces_lost: i64,
 }
 
 pub fn new_text_widths() -> TextWidths {
-    return TextWidths { widths: [16384]u16{}, shape_from: [4096]u16{}, shape_count: [4096]u16{}, shape_codes: [4096]u16{}, shape_used: 0, shape_lost: 0, glyphs: [384]u16{}, measured: false, language: 0, units: [4096]u16{}, break_from: [4096]u16{}, break_count: [4096]u8{}, break_info: [2048]u32{}, break_skip: [2048]u8{}, break_widths: [8192]u16{}, break_used: 0, break_lost: 0, texts_lost: 0, pending: 0 };
+    return TextWidths { widths: [16384]u16{}, shape_from: [4096]u16{}, shape_count: [4096]u16{}, shape_codes: [4096]u16{}, shape_used: 0, shape_lost: 0, glyphs: [384]u16{}, measured: false, language: 0, units: [4096]u16{}, break_from: [4096]u16{}, break_count: [4096]u8{}, break_info: [2048]u32{}, break_skip: [2048]u8{}, break_widths: [8192]u16{}, break_used: 0, break_lost: 0, texts_lost: 0, pending: 0, pieces: [32768]u32{}, piece_from: [4096]u16{}, piece_count: [4096]u16{}, pieces_used: 0, pieces_lost: 0 };
 }
 
 fn stored_width(value: i64) -> u16 {
@@ -68,7 +81,7 @@ fn stored_width(value: i64) -> u16 {
 }
 
 pub fn measure_event(w: &var TextWidths, kind: i64, a: i64, b: i64, c: i64) -> bool {
-    if kind == event_text_width() or kind == event_text_break() or (kind == event_text_shape() and a >= 0) {
+    if kind == event_text_width() or kind == event_text_break() or kind == event_text_pieces() or (kind == event_text_shape() and a >= 0) {
         measure_arrived(w);
     }
     if kind == event_text_width() {
@@ -98,9 +111,12 @@ pub fn measure_event(w: &var TextWidths, kind: i64, a: i64, b: i64, c: i64) -> b
             for 0..max_measured_texts() |k| {
                 w.units[k] = 0;
                 w.break_count[k] = 0;
+                w.piece_count[k] = 0;
             }
             w.break_used = 0;
             w.break_lost = 0;
+            w.pieces_used = 0;
+            w.pieces_lost = 0;
             w.texts_lost = math::max<i64>(c - max_measured_texts(), 0);
             w.pending = math::max<i64>(b / 1024, 0);
             w.measured = w.pending == 0;
@@ -118,7 +134,42 @@ pub fn measure_event(w: &var TextWidths, kind: i64, a: i64, b: i64, c: i64) -> b
         }
         return true;
     }
+    if kind == event_text_pieces() {
+        if a >= 0 {
+            let id = a % max_measured_texts();
+            let k = a / max_measured_texts();
+            keep_piece(w, id, k, b);
+            if c > 0 {
+                keep_piece(w, id, k + 1, c);
+            }
+        }
+        return true;
+    }
     return false;
+}
+
+fn keep_piece(w: &var TextWidths, id: i64, k: i64, token: i64) -> void {
+    let count = cast<i64>(w.piece_count[id]);
+    if k != count or token <= 0 {
+        return;
+    }
+    if count == 0 {
+        w.piece_from[id] = cast<u16>(math::min<i64>(w.pieces_used, 65535));
+    }
+    if w.pieces_used >= max_text_pieces() or cast<i64>(w.piece_from[id]) + count != w.pieces_used or count >= 65535 {
+        if count > 0 {
+            w.piece_count[id] = 0;
+        }
+        w.pieces_lost = w.pieces_lost + 1;
+        return;
+    }
+    w.pieces[w.pieces_used] = cast<u32>(token);
+    w.pieces_used = w.pieces_used + 1;
+    w.piece_count[id] = cast<u16>(count + 1);
+}
+
+pub fn text_pieces_lost(w: &TextWidths) -> i64 {
+    return w.pieces_lost;
 }
 
 fn measure_arrived(w: &var TextWidths) -> void {

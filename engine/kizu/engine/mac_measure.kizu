@@ -234,14 +234,16 @@ pub fn measure_words(words: &Words, assets: &Assets, out: &var MeasureQueue) -> 
         let font = asset_font(assets, id, words.language);
         measure_font(words, &font, &var icons, id, count, out);
     }
-    push_shapes(words, count, out);
+    push_shapes(words, count, &icons, out);
     measure_finish(words, out);
 }
 
-fn push_shapes(words: &Words, count: i64, out: &var MeasureQueue) -> void {
+fn push_shapes(words: &Words, count: i64, icons: &IconRatios, out: &var MeasureQueue) -> void {
     var buffer = [2048]u8{};
     var codes = [1024]i64{};
+    var pieces = [2048]u32{};
     var shapes = 0;
+    var used = 0;
     for 0..count |id| {
         let length = words_get(words, id, &var buffer);
         if length == 0 {
@@ -255,9 +257,23 @@ fn push_shapes(words: &Words, count: i64, out: &var MeasureQueue) -> void {
             start = start + 3;
         }
         shapes = shapes + found;
+        let made = text_pieces(icons, &buffer, length, &var pieces);
+        var k = 0;
+        while k < made {
+            var next = 0;
+            if k + 1 < made {
+                next = cast<i64>(pieces[k + 1]);
+            }
+            queue_push(out, event_text_pieces(), id + max_measured_texts() * k, cast<i64>(pieces[k]), next);
+            k = k + 2;
+        }
+        used = used + made;
     }
     if shapes > max_text_shapes() {
         print("measure_text: 埋める印が上限 (4096 個) を超え、超えた文言の幅を短く測る");
+    }
+    if used > max_text_pieces() {
+        print("measure_lines: 文の並びが上限 (32768 個) を超え、超えた文言の行を見積もる");
     }
 }
 
@@ -278,7 +294,8 @@ pub fn measure_font_metrics(words: &Words, metrics: &FontMetrics, font: i64, out
 }
 
 pub fn measure_end(words: &Words, out: &var MeasureQueue) -> void {
-    push_shapes(words, measure_text_count(words), out);
+    let icons = no_icon_ratios();
+    push_shapes(words, measure_text_count(words), &icons, out);
     measure_finish(words, out);
 }
 
