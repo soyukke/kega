@@ -1310,6 +1310,18 @@ function puffPath(start, v0, drag, gravity, t, floor, ground, bounce) {
   return [at[0], ground, at[2], 0, 0, 0];
 }
 
+// 筋の向きと大きさ: 今の速さの向き d (止まっていれば飛び出した向き) を縦の軸にし、横の 2 軸と、太さ・長さを返す (mac_gpu.kizu の streak_of と同じ式)。
+function streakOf(v, launch, k, minLen, width) {
+  const speed = Math.sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+  const d = speed > 0.000001 ? [v[0] / speed, v[1] / speed, v[2] / speed] : launch;
+  const helper = Math.abs(d[1]) > 0.9 ? [1, 0, 0] : [0, 1, 0];
+  let a = [helper[1] * d[2] - helper[2] * d[1], helper[2] * d[0] - helper[0] * d[2], helper[0] * d[1] - helper[1] * d[0]];
+  const size = Math.sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]);
+  a = [a[0] / size, a[1] / size, a[2] / size];
+  const c = [d[1] * a[2] - d[2] * a[1], d[2] * a[0] - d[0] * a[2], d[0] * a[1] - d[1] * a[0]];
+  return [...a, ...d, ...c, Math.max(width, 0.0001), Math.max(minLen, speed * k, 0.0001)];
+}
+
 function puffOne(v, i, out) {
   const value = (k) => v[k] / 1000;
   const count = v[1];
@@ -1890,15 +1902,17 @@ export function createLook(canvasHost, materials = {}, values) {
   // 粒: 小さな玉をまとめて描く。位置は種・番号・経った時間だけで決まる (どの host でも同じ式。docs/code-notes.md)。
   const MAX_PARTICLES = 4096;
   // 足し算のまとまりの粒は、色に濃さを掛けた値を出して濃さを 0 にする (後ろの色を薄めずに足す。mac_gpu.kizu の material 5 と同じ)。
+  // burstLook は (足し算か, 濃さ)。濃さは玉が 0.9、筋 (set_burst_streak) が残りの寿命の割合 (0.998 まで。Mac・Windows で透ける物として描くため)。
   const particleGeometry = new THREE.SphereGeometry(0.5, 6, 4);
-  const particleAdds = new THREE.InstancedBufferAttribute(new Float32Array(MAX_PARTICLES), 1);
-  particleGeometry.setAttribute("burstAdd", particleAdds);
+  const particleLooks = new THREE.InstancedBufferAttribute(new Float32Array(MAX_PARTICLES * 2), 2);
+  particleGeometry.setAttribute("burstLook", particleLooks);
   const particleMaterial = new THREE.MeshBasicMaterial({ toneMapped: false, transparent: true, opacity: 0.9, depthWrite: false, premultipliedAlpha: true });
   particleMaterial.onBeforeCompile = (shader) => {
-    shader.vertexShader = shader.vertexShader.replace("void main() {", "attribute float burstAdd;\nvarying float vBurstAdd;\nvoid main() {\n  vBurstAdd = burstAdd;");
+    shader.vertexShader = shader.vertexShader.replace("void main() {", "attribute vec2 burstLook;\nvarying vec2 vBurstLook;\nvoid main() {\n  vBurstLook = burstLook;");
     shader.fragmentShader = shader.fragmentShader
-      .replace("void main() {", "varying float vBurstAdd;\nvoid main() {")
-      .replace("#include <premultiplied_alpha_fragment>", "#include <premultiplied_alpha_fragment>\n  gl_FragColor.a *= 1.0 - vBurstAdd;");
+      .replace("void main() {", "varying vec2 vBurstLook;\nvoid main() {")
+      .replace("vec4 diffuseColor = vec4( diffuse, opacity );", "vec4 diffuseColor = vec4( diffuse, vBurstLook.y );")
+      .replace("#include <premultiplied_alpha_fragment>", "#include <premultiplied_alpha_fragment>\n  gl_FragColor.a *= 1.0 - vBurstLook.x;");
   };
   const particles = new THREE.InstancedMesh(particleGeometry, particleMaterial, MAX_PARTICLES);
   particles.frustumCulled = false;
@@ -2136,9 +2150,10 @@ export function createLook(canvasHost, materials = {}, values) {
         const gravity = b.motion ? motion.gravity * M : fixedGravity;
         const floor = (motion.flags & 1) !== 0;
         const add = (motion.flags & 2) !== 0 ? 1 : 0;
+        const streak = b.streak && b.streak.width > 0 ? b.streak : null;
         const t = b.age * M;
         const fade = Math.max(0, 1 - b.age / Math.max(b.life, 1));
-        color.setHex(b.color);
+        color.setHex(b.color).multiplyScalar(1 + (b.streak?.glow ?? 0) * M);
         for (let i = 0; i < b.count && n < MAX_PARTICLES; i += 1) {
           const h = b.seed * 131 + i * 7;
           let dx = b.dx * M + (unit(h + 1) - 0.5) * 2 * spread;
@@ -2147,16 +2162,24 @@ export function createLook(canvasHost, materials = {}, values) {
           const length = Math.hypot(dx, dy, dz) || 1;
           const pace = b.speed * M * (0.5 + 0.5 * unit(h + 4));
           const reach = pace * t;
+          let v = [(dx / length) * pace, (dy / length) * pace + gravity * t, (dz / length) * pace];
           if (motion.drag !== 0 || floor) {
             const path = puffPath([b.x * M, b.y * M, b.z * M], [(dx / length) * pace, (dy / length) * pace, (dz / length) * pace], motion.drag * M, gravity, t, floor, motion.floor * M, motion.bounce * M);
             position.set(path[0], path[1], path[2]);
+            v = [path[3], path[4], path[5]];
           } else {
             position.set(b.x * M + (dx / length) * reach, b.y * M + (dy / length) * reach + (gravity * t * t) / 2, b.z * M + (dz / length) * reach);
           }
-          particleAdds.array[n] = add;
-          const size = Math.max(b.size * M * (grow > 0 ? 1 + grow * (1 - fade) : fade), 1e-4);
-          scale.set(size, size, size);
-          matrix.compose(position, rotation.identity(), scale);
+          particleLooks.array[2 * n] = add;
+          particleLooks.array[2 * n + 1] = streak ? Math.min(fade, 0.998) : 0.9;
+          if (streak) {
+            const [a0, a1, a2, d0, d1, d2, c0, c1, c2, thin, long] = streakOf(v, [dx / length, dy / length, dz / length], streak.k * M, streak.minLen * M, streak.width * M);
+            matrix.set(a0 * thin, d0 * long, c0 * thin, position.x, a1 * thin, d1 * long, c1 * thin, position.y, a2 * thin, d2 * long, c2 * thin, position.z, 0, 0, 0, 1);
+          } else {
+            const size = Math.max(b.size * M * (grow > 0 ? 1 + grow * (1 - fade) : fade), 1e-4);
+            scale.set(size, size, size);
+            matrix.compose(position, rotation.identity(), scale);
+          }
           particles.setMatrixAt(n, matrix);
           particles.setColorAt(n, color);
           n += 1;
@@ -2164,7 +2187,7 @@ export function createLook(canvasHost, materials = {}, values) {
       }
       particles.count = n;
       particles.instanceMatrix.needsUpdate = true;
-      particleAdds.needsUpdate = true;
+      particleLooks.needsUpdate = true;
       if (particles.instanceColor) particles.instanceColor.needsUpdate = true;
     },
     // 板の粒 (kizu の draw_puff_value で受けた、まとまりごとの値の列) とカメラ (mm)。場面の光 (setEnv) の後に呼ぶ。
