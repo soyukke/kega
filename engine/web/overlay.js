@@ -551,6 +551,11 @@ function textLines(g, it, s, byId, font, cell, lang, images, names) {
   return { lines, size, measure };
 }
 
+// set_line_step: 字の大きさに掛ける行の送り (lineStep は 1/10000。無ければ 1.1。Mac・Windows の text_line_step と同じ)。
+function lineStep(it) {
+  return it.lineStep > 0 ? it.lineStep / 10000 : 1.1;
+}
+
 // textLines の行を、揃えの点を原点に描く。
 function drawTextLines(g, it, s, t, font, cell, images, names) {
   const { lines, size, measure } = t;
@@ -559,9 +564,10 @@ function drawTextLines(g, it, s, t, font, cell, images, names) {
   g.textBaseline = "alphabetic";
   const cap = capHeight(g, font) * size;
   g.lineJoin = "round";
-  const top = (-(lines.length - 1) * size * 1.1) / 2;
+  const f = lineStep(it);
+  const top = (-(lines.length - 1) * size * f) / 2;
   lines.forEach((l, k) => {
-    const y = cell ? Math.round(top + k * size * 1.1 + cap / 2) : top + k * size * 1.1 + cap / 2;
+    const y = cell ? Math.round(top + k * size * f + cap / 2) : top + k * size * f + cap / 2;
     const parts = pieces(l);
     // 絵の無い行は今までどおり textAlign で置き、絵のある行は左から切れごとに置く。
     if (!parts.some((p) => p.icon !== undefined)) {
@@ -581,7 +587,7 @@ function drawTextLines(g, it, s, t, font, cell, images, names) {
     }
     const width = measure(l);
     let x = it.align === 0 ? 0 : it.align === 2 ? -width : -width / 2;
-    const middle = top + k * size * 1.1;
+    const middle = top + k * size * f;
     g.textAlign = "left";
     for (const p of parts) {
       if (p.text !== undefined) {
@@ -669,7 +675,7 @@ function picture(g, it, s, byId, font, grid, cell, lang, images, names, scaleX, 
   const filled = brokenText(byId, base, lang);
   if (!filled) return;
   const ready = images.filter((p) => p && p.complete !== false).length;
-  const key = [filled, font.family, font.weight, s, cell, base.h, base.w, base.dash, base.align, base.color, base.line, base.stroke, base.shadow, base.shadowX, base.shadowY, ready].join("|");
+  const key = [filled, font.family, font.weight, s, cell, base.h, base.w, base.dash, base.align, base.color, base.line, base.stroke, base.shadow, base.shadowX, base.shadowY, base.lineStep, ready].join("|");
   let pic = pictures.get(key);
   if (pic) pictures.delete(key);
   else pic = makePicture(base, s, byId, font, cell, lang, images, names);
@@ -697,12 +703,12 @@ function makePicture(base, s, byId, font, cell, lang, images, names) {
   const t = textLines(probe, base, s, byId, font, cell, lang, images, names);
   const widest = Math.max(0, ...t.lines.map(t.measure));
   const x0 = base.align === 0 ? 0 : base.align === 2 ? -widest : -widest / 2;
-  const top = (-(t.lines.length - 1) * t.size * 1.1) / 2;
+  const top = (-(t.lines.length - 1) * t.size * lineStep(base)) / 2;
   const grow = t.size * 0.65 + Math.abs((base.line / 10) * s) + 4;
   let left = x0 - grow;
   let right = x0 + widest + grow;
   let up = top - t.size * 0.55 - grow;
-  let down = top + (t.lines.length - 1) * t.size * 1.1 + t.size * 0.55 + grow;
+  let down = top + (t.lines.length - 1) * t.size * lineStep(base) + t.size * 0.55 + grow;
   if (base.shadowX || base.shadowY) {
     const dx = (base.shadowX / 10) * s;
     const dy = (base.shadowY / 10) * s;
