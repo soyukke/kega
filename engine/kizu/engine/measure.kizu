@@ -33,6 +33,10 @@ pub fn max_text_breaks() -> i64 {
     return 2048;
 }
 
+pub fn measure_start_value(language: i64, following: i64) -> i64 {
+    return math::clamp<i64>(language, 0, 1023) + 1024 * math::max<i64>(following, 0);
+}
+
 pub struct TextWidths {
     pub widths: [16384]u16,
     pub shape_from: [4096]u16,
@@ -52,10 +56,11 @@ pub struct TextWidths {
     pub break_used: i64,
     pub break_lost: i64,
     pub texts_lost: i64,
+    pub pending: i64,
 }
 
 pub fn new_text_widths() -> TextWidths {
-    return TextWidths { widths: [16384]u16{}, shape_from: [4096]u16{}, shape_count: [4096]u16{}, shape_codes: [4096]u16{}, shape_used: 0, shape_lost: 0, glyphs: [384]u16{}, measured: false, language: 0, units: [4096]u16{}, break_from: [4096]u16{}, break_count: [4096]u8{}, break_info: [2048]u32{}, break_skip: [2048]u8{}, break_widths: [8192]u16{}, break_used: 0, break_lost: 0, texts_lost: 0 };
+    return TextWidths { widths: [16384]u16{}, shape_from: [4096]u16{}, shape_count: [4096]u16{}, shape_codes: [4096]u16{}, shape_used: 0, shape_lost: 0, glyphs: [384]u16{}, measured: false, language: 0, units: [4096]u16{}, break_from: [4096]u16{}, break_count: [4096]u8{}, break_info: [2048]u32{}, break_skip: [2048]u8{}, break_widths: [8192]u16{}, break_used: 0, break_lost: 0, texts_lost: 0, pending: 0 };
 }
 
 fn stored_width(value: i64) -> u16 {
@@ -63,6 +68,9 @@ fn stored_width(value: i64) -> u16 {
 }
 
 pub fn measure_event(w: &var TextWidths, kind: i64, a: i64, b: i64, c: i64) -> bool {
+    if kind == event_text_width() or kind == event_text_break() or (kind == event_text_shape() and a >= 0) {
+        measure_arrived(w);
+    }
     if kind == event_text_width() {
         if a >= 0 and a < max_fonts() {
             if b >= 0 and b < max_measured_texts() {
@@ -94,8 +102,9 @@ pub fn measure_event(w: &var TextWidths, kind: i64, a: i64, b: i64, c: i64) -> b
             w.break_used = 0;
             w.break_lost = 0;
             w.texts_lost = math::max<i64>(c - max_measured_texts(), 0);
-            w.measured = true;
-            w.language = b;
+            w.pending = math::max<i64>(b / 1024, 0);
+            w.measured = w.pending == 0;
+            w.language = b % 1024;
         } else if a < max_measured_texts() {
             keep_shape(w, a, b % 16384);
             keep_shape(w, a, (b / 16384) % 16384);
@@ -110,6 +119,15 @@ pub fn measure_event(w: &var TextWidths, kind: i64, a: i64, b: i64, c: i64) -> b
         return true;
     }
     return false;
+}
+
+fn measure_arrived(w: &var TextWidths) -> void {
+    if w.pending > 0 {
+        w.pending = w.pending - 1;
+        if w.pending == 0 {
+            w.measured = true;
+        }
+    }
 }
 
 fn keep_break(w: &var TextWidths, id: i64, k: i64, font: i64, info: i64, c: i64) -> void {
