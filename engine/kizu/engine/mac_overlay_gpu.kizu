@@ -732,6 +732,41 @@ fn push_ov_quad(buf: &var []f32, count: &var i64, cx: f64, cy: f64, cos_a: f64, 
     return 6;
 }
 
+fn push_warp_verts(buf: &var []f32, count: &var i64, it: &Overlay, i: i64, s: f64, u0: f64, v0: f64, u1: f64, v1: f64, alpha: f64, clip: &[4]f32) -> void {
+    let cols = warp_cols(it, i);
+    let rows = warp_rows(it, i);
+    let tris = warp_triangles(it, i);
+    if count.* + tris * 3 > ov_vert_capacity() {
+        return;
+    }
+    var fx = 1.0;
+    var fy = 1.0;
+    if it.flip[i] % 2 == 1 {
+        fx = -1.0;
+    }
+    if it.flip[i] >= 2 {
+        fy = -1.0;
+    }
+    let cx = cast<f64>(it.x[i]) * s;
+    let cy = cast<f64>(it.y[i]) * s;
+    let ang = cast<f64>(it.rot[i]) / 1000.0;
+    let ca = math::cos<f64>(ang);
+    let sa = math::sin<f64>(ang);
+    let tr = red(it.color[i]);
+    let tg = green(it.color[i]);
+    let tb = blue(it.color[i]);
+    for 0..tris |k| {
+        for 0..3 |corner| {
+            let at = warp_corner(cols, k, corner);
+            let lx = warp_x(it, i, at.c, at.r) * s * fx;
+            let ly = warp_y(it, i, at.c, at.r) * s * fy;
+            let u = u0 + (u1 - u0) * cast<f64>(at.c) / cast<f64>(cols);
+            let v = v0 + (v1 - v0) * cast<f64>(at.r) / cast<f64>(rows);
+            push_ov_vert(buf, count, cx + lx * ca - ly * sa, cy + lx * sa + ly * ca, u, v, tr, tg, tb, alpha, clip);
+        }
+    }
+}
+
 fn item_clip_rect(it: &Overlay, i: i64, s: f64) -> [4]f32 {
     if it.clip_w[i] < 0 {
         return [4]f32{ cast<f32>(0.0), cast<f32>(0.0), cast<f32>(-1.0), cast<f32>(-1.0) };
@@ -942,6 +977,12 @@ pub fn encode_overlay_gpu(o: &Objc, gpu: &Gpu, canvas: &var Canvas, buffer: usiz
                         v0 = cast<f64>(overlay.b[i]) / fh;
                         u1 = cast<f64>(overlay.a[i] + overlay.c[i]) / fw;
                         v1 = cast<f64>(overlay.b[i] + overlay.name[i]) / fh;
+                    }
+                    if image_warped(overlay, i) {
+                        let vstart = vert_count;
+                        push_warp_verts(&var verts, &var vert_count, overlay, i, s, u0, v0, u1, v1, a0, &clip);
+                        draw_ov_verts(o, gpu, encoder, vert_buf, view_at, tex, vstart, vert_count - vstart, add, overlay.dash[i] == -1);
+                        continue;
                     }
                     if overlay.flip[i] % 2 == 1 {
                         let tmp = u0;

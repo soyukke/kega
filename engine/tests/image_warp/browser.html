@@ -1,0 +1,47 @@
+<!doctype html><meta charset="utf-8"><title>Image warp test</title>
+<pre id="result">waiting</pre>
+<script type="module">
+import { addWarpArg, drawOverlay } from "./engine/overlay.js";
+import { instantiateKizu } from "./dist/app.mjs";
+import { checkHost, NAMES, W, H } from "./check.mjs";
+const decoder = new TextDecoder();
+try {
+  const bytes = await (await fetch("./dist/app.wasm")).arrayBuffer();
+  let items = [];
+  const names = [];
+  const impl = {
+    draw_overlay(_, kind, key, x, y, w, h, rot, color, alpha, alpha2, line, line2, stroke, dash, align, text, name, a, b, c, button, shadow, shadowX, shadowY, flip, clipX, clipY, clipW, clipH) {
+      items.push({ kind, key, x, y, w, h, rot, color: color >>> 0, alpha, alpha2, line, line2, stroke: stroke >>> 0, dash, align, text, name, a, b, c, button, shadow: shadow >>> 0, shadowX, shadowY, flip, clipX, clipY, clipW, clipH });
+    },
+    draw_arg(_, kind, high, low, negative, extra) {
+      addWarpArg(items[items.length - 1], kind, (negative ? -1 : 1) * (high * 67108864 + low), extra);
+    },
+    give_image(host, id, pointer, length) { names[id] = decoder.decode(host.readBytes(pointer, length)); },
+  };
+  const host = Object.fromEntries(WebAssembly.Module.imports(new WebAssembly.Module(bytes)).filter((i) => i.module === "host").map((i) => [i.name, impl[i.name] ?? (() => {})]));
+  const program = await instantiateKizu(bytes, { host, write: () => true });
+  program.start();
+  program.exports.tables();
+  const images = await Promise.all(names.map(async (name) => {
+    const picture = new Image();
+    picture.src = `./images/${name}`;
+    await picture.decode();
+    return picture;
+  }));
+  const shots = {};
+  window.shotRaw = {};
+  for (const [n, name] of NAMES.entries()) {
+    items = [];
+    if (!program.exports.draw(n)) throw Error("draw");
+    const out = Object.assign(document.createElement("canvas"), { width: W, height: H });
+    const g = out.getContext("2d", { willReadFrequently: true });
+    drawOverlay(g, W, H, items, [], { images, imageNames: names });
+    const { data } = g.getImageData(0, 0, W, H);
+    shots[name] = (x, y) => [...data.subarray(4 * (W * y + x), 4 * (W * y + x) + 3)];
+    let binary = "";
+    for (let k = 0; k < data.length; k += 32768) binary += String.fromCharCode(...data.subarray(k, k + 32768));
+    window.shotRaw[name] = btoa(binary);
+  }
+  result.textContent = checkHost((name) => shots[name], "web");
+} catch (error) { result.textContent = "error " + String(error.stack || error); }
+</script>
