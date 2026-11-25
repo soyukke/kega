@@ -1,0 +1,191 @@
+import probe::engine;
+import std;
+import std::math;
+
+fn texts(id: i64) -> []u8 {
+    return "";
+}
+
+fn ball(id: i64, m: &var engine::MeshData) -> void {
+    var profile = engine::new_outline();
+    engine::outline_arc(&var profile, 0.0, 0.0, 0.7, 0.0 - math::pi<f64>() / 2.0, math::pi<f64>() / 2.0, 24);
+    engine::mesh_lathe(m, &profile, 48, 1.0);
+    m.roughness = 0.5;
+}
+
+fn probe_look() -> engine::Look {
+    var look = engine::default_look();
+    look.mesh_data = ball;
+    look.mesh_data_count = 1;
+    look.bloom = 0.0;
+    return look;
+}
+
+fn name_of(which: i64) -> []u8 {
+    if which == 0 {
+        return "empty.raw";
+    }
+    if which == 1 {
+        return "base.raw";
+    }
+    if which == 2 {
+        return "aura.raw";
+    }
+    if which == 3 {
+        return "motion.raw";
+    }
+    return "later.raw";
+}
+
+fn place(s: &var engine::Scene) -> void {
+    s.eye[0] = engine::mm(0.0);
+    s.eye[1] = engine::mm(2.6);
+    s.eye[2] = engine::mm(-8.0);
+    s.target[0] = engine::mm(0.0);
+    s.target[1] = engine::mm(1.1);
+    s.target[2] = engine::mm(0.0);
+    s.fov = engine::mm(0.8);
+    engine::add_shape(s, 0.0, -0.2, 0.0, 400.0, 0.4, 400.0, 0.0, 0.0, 0.0, 0x3A3632, engine::material_plain(), engine::shape_block(), 1.0);
+}
+
+fn scene(frame: &var engine::Frame, which: i64) -> void {
+    let s = &var frame.scene;
+    place(s);
+    if which == 0 {
+        return;
+    }
+    let straight = engine::basis_identity();
+    let turned = engine::basis_yaw(0.6);
+    let xs = [4]f64{ 3.3, 1.1, -1.1, -3.3 };
+    let tints = [4]i64{ 0x5B8DEF, 0xE8D8B0, 0x6A9F58, 0xB04848 };
+    for 0..4 |k| {
+        engine::add_mesh(s, 0, xs[k], 1.3, 0.0, &turned, 1.0, tints[k], 0.0);
+        if which == 2 {
+            if k == 0 {
+                engine::set_mesh_aura(s, 0x30E0FF, 1.6, 0.45, engine::aura_plain(), engine::blend_add(), 0.0);
+            } else if k == 1 {
+                engine::set_mesh_aura(s, 0x000000, 1.8, 0.45, engine::aura_plain(), engine::blend_normal(), 0.0);
+            } else if k == 2 {
+                engine::set_mesh_aura(s, 0xFFB040, 1.2, 0.25, engine::aura_flame(), engine::blend_add(), 1.0);
+                engine::set_mesh_aura(s, 0xC02020, 1.4, 0.55, engine::aura_plain(), engine::blend_normal(), 1.0);
+            } else {
+                engine::set_mesh_aura(s, 0xFFFFFF, 1.6, 0.45, engine::aura_rainbow(), engine::blend_add(), 0.0);
+            }
+        } else if which >= 3 {
+            var t = 0.25;
+            if which == 4 {
+                t = 1.85;
+            }
+            if k == 0 {
+                engine::set_mesh_aura(s, 0xFFF0A0, 2.0, 0.45, engine::aura_sparkle(), engine::blend_add(), t);
+            } else if k == 1 {
+                engine::set_mesh_aura(s, 0x40FF80, 2.0, 0.45, engine::aura_flash(), engine::blend_add(), t + 0.05);
+            } else if k == 2 {
+                engine::set_mesh_aura(s, 0xFF8020, 1.6, 0.45, engine::aura_flame(), engine::blend_add(), t);
+            } else {
+                engine::set_mesh_aura(s, 0xFFFFFF, 1.6, 0.45, engine::aura_rainbow(), engine::blend_normal(), t);
+            }
+        }
+    }
+    let _ = straight;
+}
+
+fn rules_hold() -> bool {
+    var frame = engine::new_frame();
+    let s = &var frame.scene;
+    let straight = engine::basis_identity();
+    engine::set_mesh_aura(s, 0xFFFFFF, 1.0, 0.1, engine::aura_plain(), engine::blend_add(), 0.0);
+    var ok = s.auras == 0 and s.auras_lost == 0;
+    engine::add_mesh(s, 0, 0.0, 1.0, 0.0, &straight, 1.0, 0xFFFFFF, 0.0);
+    let plain = engine::scene_fingerprint(s);
+    engine::set_mesh_aura(s, 0xFFFFFF, 0.0, 0.1, engine::aura_plain(), engine::blend_add(), 0.0);
+    ok = ok and s.auras == 0 and engine::scene_fingerprint(s) == plain;
+    engine::set_mesh_aura(s, 0x123456, 9.0, 30.0, 17, 5, 2.5);
+    ok = ok and s.auras == 1 and s.amesh[0] == 0 and s.acolor[0] == 0x123456 and s.astrength[0] == 4000 and s.awidth[0] == 10000;
+    ok = ok and s.amode[0] == 0 and s.ablend[0] == 0 and s.atime[0] == 2500 and engine::scene_fingerprint(s) != plain;
+    let one = engine::scene_fingerprint(s);
+    engine::set_mesh_aura(s, 0xFFFFFF, 1.0, 0.1, engine::aura_flame(), engine::blend_add(), 0.0);
+    ok = ok and s.auras == 2 and s.amode[1] == 2 and s.ablend[1] == 1 and engine::scene_fingerprint(s) != one;
+    engine::set_mesh_aura(s, 0xFFFFFF, 1.0, 0.1, engine::aura_plain(), engine::blend_add(), 0.0);
+    ok = ok and s.auras == 2 and s.auras_lost == 1;
+    engine::add_mesh(s, 0, 1.0, 1.0, 0.0, &straight, 1.0, 0xFFFFFF, 0.0);
+    engine::set_mesh_aura(s, 0xFFFFFF, 1.0, 0.1, engine::aura_rainbow(), engine::blend_add(), 0.0);
+    ok = ok and s.auras == 3 and s.amesh[2] == 1;
+    engine::clear_frame(&var frame);
+    let t = &var frame.scene;
+    ok = ok and t.auras == 0 and t.auras_lost == 0;
+    for 0..300 |k| {
+        engine::add_mesh(t, 0, cast<f64>(k), 1.0, 0.0, &straight, 1.0, 0xFFFFFF, 0.0);
+        engine::set_mesh_aura(t, 0xFFFFFF, 1.0, 0.1, engine::aura_plain(), engine::blend_add(), 0.0);
+    }
+    return ok and t.auras == engine::max_auras() and t.auras_lost == 300 - engine::max_auras();
+}
+
+export "browser" fn draw(which: i32) -> i32 {
+    var frame = engine::new_frame();
+    scene(&var frame, cast<i64>(which));
+    engine::emit_frame(&var frame);
+    return 1;
+}
+
+export "browser" fn look() -> i32 {
+    let values = probe_look();
+    engine::emit_look(&values);
+    return 1;
+}
+
+fn shoot(dir: []u8) -> bool {
+    let allocator = std::mem::page_allocator();
+    let assets = engine::no_assets();
+    let look = probe_look();
+    var done = true;
+    comptime if std::target::is_windows() {
+        var shots = engine::win_shots_open(&assets, &look, 640, 360);
+        if !shots.ready {
+            print("mesh_aura: no GPU");
+            return true;
+        }
+        for 0..5 |which| {
+            var path = std::string::from_bytes(allocator, dir) catch return false;
+            defer path.deinit(allocator);
+            path.append_bytes(allocator, name_of(which)) catch return false;
+            var frame = engine::new_frame();
+            scene(&var frame, which);
+            let name = path.as_bytes();
+            done = engine::win_shots_frame(&var shots, &frame, texts, name) and done;
+        }
+        done = engine::win_shots_close(&var shots) and done;
+    } else {
+        var shots = engine::mac_shots_open(&assets, &look, 640, 360);
+        if !shots.ready {
+            print("mesh_aura: no GPU");
+            return true;
+        }
+        for 0..5 |which| {
+            var path = std::string::from_bytes(allocator, dir) catch return false;
+            defer path.deinit(allocator);
+            path.append_bytes(allocator, name_of(which)) catch return false;
+            var frame = engine::new_frame();
+            scene(&var frame, which);
+            let name = path.as_bytes();
+            done = engine::mac_shots_frame(&var shots, &frame, texts, name) and done;
+        }
+        done = engine::mac_shots_close(&var shots) and done;
+    }
+    return done;
+}
+
+pub fn main() -> !std::process::ExitStatus {
+    comptime if std::target::is_native() {
+        if !rules_hold() {
+            print("mesh_aura: rules failed");
+            return std::process::ExitStatus::Failure;
+        }
+        let dir = try std::process::arg(0);
+        if !shoot(dir) {
+            print("mesh_aura: failed");
+            return std::process::ExitStatus::Failure;
+        }
+    }
+    return std::process::ExitStatus::Success;
+}
