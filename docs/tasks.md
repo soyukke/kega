@@ -85,3 +85,4 @@ kega で「AI が変更 → 検査 → 見つけたミスをルールにする�
 - [x] K78 形 (`add_shape`) を光を受けず・奥行きを書かず・両面で、色 × alpha を足して描く `set_shape_blend` (`blend_normal()`・`blend_add()`) を Web・Mac・Windows に足す (#184。Roblox は無し。撮り比べは `engine/tests/shape_blend`、`--windows` で Windows 機も)
 - [x] K79 折り返す文 (`set_wrap`) と改行のある文の行の送りを文ごとに決める `set_line_step` を Web・Mac・Windows と headless に足す (#186。指定が無ければ今と同じ大きさ × 1.1。Roblox は無し。撮り比べは `engine/tests/line_step`、`--windows` で Windows 機も)
 - [x] K80 overlay の絵を格子の頂点ごとにずらして描く (網で歪める) `set_warp` を Mac・Windows・Web と headless の shot に足す (#188。Roblox は無し。Windows は CPU で三角形を塗る `win_warp.kizu`。検査は `engine/tests/image_warp`、`--windows` で Windows 機も)
+- [x] K81 折り返し方を選ぶ `set_wrap_mode` (空白でだけ・長い語だけ字で)、行を箱の幅で切る `set_line_trim`、行の数を測る `measure_lines` を Mac・Windows・Web と headless に足す (#194。分け方 1・2 と切り詰める字は、書体の ASCII の送り幅と見積もりの整数で行を決め、host と `measure_lines` が同じ数になる。Roblox は見積もり。検査は `engine/tests/wrap_mode`、`--windows` で Windows 機も)
