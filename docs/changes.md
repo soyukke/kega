@@ -32,3 +32,5 @@
 - Overlay は既定の 1024 項目から `set_overlay_limit(&var overlay, 4096)` で拡張できる。設定はフレームをまたいで保持する。物理上限は `overlay_capacity()`、ゲームの検査用予算は `budgets.overlay_items.limit` で決める。
 
 - `event_wheel` の a は従来の向き、b は符号付き量の 1000 倍、c は `wheel_lines()` または `wheel_pixels()`。下向きが正。連続スクロールは `event_wheel_delta()` だけを記録・適用すると、Mac の従来の目盛り未満の移動も拾える。古いリプレイでは c=0 が単位未指定を表す。
+
+- `set_mesh_aura` の模様 (火の粉・炎・光る筋・虹) と膨らみの揺れは、メッシュの座標に `add_mesh` の scale を掛けた m で決まる。scale が 1 でないメッシュに殻を付けているゲームは模様の細かさが変わるので、見た目を確かめる。
