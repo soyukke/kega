@@ -34,7 +34,7 @@ local Widths = require(script.Parent.Widths)
 
 local MM = Units.MM
 -- engine/kizu/engine の入力と知らせ。
-local EVENT = { key = 1, button = 2, pointerMove = 3, pointerDown = 4, load = 6, pointerUp = 13, aspect = 8, detail = 9, feature = 10, padDown = 16, padUp = 17, padAxis = 18, padConnect = 19, language = 20, pointerKind = 23, saveResult = 29, photo = 31, now = 34 }
+local EVENT = { key = 1, button = 2, pointerMove = 3, pointerDown = 4, load = 6, pointerUp = 13, aspect = 8, detail = 9, feature = 10, padDown = 16, padUp = 17, padAxis = 18, padConnect = 19, language = 20, pointerKind = 23, saveResult = 29, photo = 31, now = 34, stagePixels = 36 }
 local NOTE_SAVE = 1001
 local NOTE_LANGUAGE = 1005
 -- 3D の画面の小さな絵 (note_photo)。Roblox は撮れないので、頼まれたら失敗 (1) を返す。
@@ -390,6 +390,7 @@ function Host.run(logic: any, options: { [string]: any })
 	end
 
 	local aspect = -1
+	local pixelsTold = -1
 	RunService.RenderStepped:Connect(function(frameDt)
 		tellNow()
 		pollPads()
@@ -398,6 +399,12 @@ function Host.run(logic: any, options: { [string]: any })
 		if wide ~= aspect then
 			aspect = wide
 			send(EVENT.aspect, wide)
+		end
+		local pixelsWide = math.floor(size.X + 0.5)
+		local pixelsHigh = math.floor(size.Y + 0.5)
+		if pixelsWide * 100000 + pixelsHigh ~= pixelsTold and pixelsWide > 0 and pixelsHigh > 0 then
+			pixelsTold = pixelsWide * 100000 + pixelsHigh
+			send(EVENT.stagePixels, pixelsWide, pixelsHigh)
 		end
 		if UserInputService.MouseEnabled then
 			send(EVENT.pointerMove, units(UserInputService:GetMouseLocation()))
