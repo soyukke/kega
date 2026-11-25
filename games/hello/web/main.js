@@ -7,6 +7,9 @@ import { start } from "./engine/host.js";
 start({
   dist: new URL("./dist/", import.meta.url),
   name: "hello",
+  audio: new URL("./audio/", import.meta.url),
+  // 音は最初のコマの後に裏で読む (読めるまで鳴らないだけで、遊びは変わらない)。
+  first: { sounds: [] },
   // 3D (scene.kizu の add_box など) を使わないので three.js を読まない。3D を足す時はこの行を消す。
   scene: false,
 });
