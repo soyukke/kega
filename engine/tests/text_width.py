@@ -5,6 +5,8 @@
 format 1・2、extension、2 つ目の字の値)、古い kern 表)、同じ文言を kizu (native)・node・luau で測って比べる。
 手元に Mac の書体があれば、それも kizu と node で比べる。
 文言が 2048 個より多い表 (2100 個・上限を超える 4100 個) を kizu と node で測り、event と後ろの文言の幅を比べる。
+文言 2800 個・書体 3 つの表 (event が 1 フレームの Events (10240 個) に入らない) を、host と同じくフレームに分けて渡し、
+埋める印の形まで届くか・一度に入れた表と同じ幅か・event が node と同じかを確かめる。
 --windows なら同じ probe を llvm-mingw で作り、Windows 機 (KEGA_WIN_HOST、既定 mywin) で ssh から流して Mac と比べる (窓は出さない)。
 """
 
@@ -437,16 +439,52 @@ def check_many(exe, path, work):
     return outputs
 
 
-def check_many_windows(kizu, package, work, path, outputs):
+CROWDED_COUNT = 2800
+CROWDED_FONTS = ("layout", "format4", "format12")
+
+
+def check_crowded(exe, paths, work):
+    """文言 2800 個・書体 3 つ: event が Events に入らなくてもフレームに分けて全部届き、埋める印の形が引ける (#189)。"""
+    given = work / "crowded.txt"
+    given.write_text(str(CROWDED_COUNT))
+    fonts = [str(paths[name]) for name in CROWDED_FONTS]
+    done = subprocess.run([str(exe), "crowded", fonts[0], str(given), fonts[1], fonts[2]], capture_output=True, text=True)
+    native = [line for line in done.stdout.split("\n") if line.strip()]
+    shown = [line for line in native if not line.startswith("event ")]
+    if done.returncode != 0:
+        raise SystemExit(f"text-width: 文言 {CROWDED_COUNT} 個・書体 3 つで、分けて渡した幅が足りない・違う ({' / '.join(shown)})")
+    web = [line for line in run(["node", str(HERE / "text_width.mjs"), "crowded", *fonts, str(CROWDED_COUNT)]).split("\n") if line.strip()]
+    events = [line for line in native if line.startswith("event ")]
+    if events != web:
+        for a, b in zip(events, web):
+            if a != b:
+                print(f"text-width: crowded: kizu '{a}' != js '{b}'")
+                break
+        raise SystemExit(f"text-width: 文言 {CROWDED_COUNT} 個・書体 3 つの event が kizu と js で違う ({len(events)} と {len(web)} 個)")
+    print(f"text-width crowded {CROWDED_COUNT}: {' / '.join(shown)}")
+    return native
+
+
+def check_crowded_windows(host, outputs):
+    got = subprocess.run(["ssh", host, "kega-text-width.exe crowded kega-text-width.ttf kega-text-width-crowded.txt kega-text-width-2.ttf kega-text-width-3.ttf"], check=True, capture_output=True, text=True).stdout
+    lines = [line.strip() for line in got.splitlines() if line.strip()]
+    if lines != outputs:
+        raise SystemExit(f"text-width: 文言 {CROWDED_COUNT} 個・書体 3 つの event と幅が Windows と Mac で違う")
+    print(f"text-width crowded {CROWDED_COUNT}: Windows ({host}) の event と幅 = Mac")
+
+
+def check_many_windows(kizu, package, work, path, outputs, crowded, paths):
     mingw = os.environ.get("LLVM_MINGW") or next((str(p) for p in sorted((ROOT / "build/toolchain").glob("llvm-mingw-*")) if p.is_dir()), "")
     env = {**os.environ, "PATH": f"{mingw}/bin:{os.environ['PATH']}"} if mingw else os.environ
     exe = work / "text-width.exe"
     subprocess.run([kizu, "build", "--target", "native", "--opt", "--triple", "x86_64-w64-windows-gnu", "-o", str(exe), str(package)], check=True, env=env)
     host = os.environ.get("KEGA_WIN_HOST", "mywin")
     names = ["kega-text-width.exe", "kega-text-width.ttf"] + [f"kega-text-width-{count}.txt" for count in MANY_COUNTS]
+    names += ["kega-text-width-crowded.txt", "kega-text-width-2.ttf", "kega-text-width-3.ttf"]
     for count in MANY_COUNTS:
         (work / f"many-{count}.txt").write_text(str(count))
     sources = [exe, path] + [work / f"many-{count}.txt" for count in MANY_COUNTS]
+    sources += [work / "crowded.txt", paths[CROWDED_FONTS[1]], paths[CROWDED_FONTS[2]]]
     try:
         for source, name in zip(sources, names):
             subprocess.run(["scp", "-q", str(source), f"{host}:{name}"], check=True)
@@ -456,6 +494,7 @@ def check_many_windows(kizu, package, work, path, outputs):
             if lines != outputs[count]:
                 raise SystemExit(f"text-width: 文言 {count} 個の event と幅が Windows と Mac で違う")
             print(f"text-width many {count}: Windows ({host}) の event と幅 = Mac")
+        check_crowded_windows(host, crowded)
     finally:
         subprocess.run(["ssh", host, "del " + " ".join(names)], capture_output=True)
 
@@ -507,8 +546,9 @@ def main():
                     raise SystemExit(f"text-width: {name} の文言 {id} の幅が {got[str(id)]} (書体から数えると {want})")
         check_drawn(exe, work, paths)
         many = check_many(exe, paths["layout"], work)
+        crowded = check_crowded(exe, paths, work)
         if "--windows" in sys.argv:
-            check_many_windows(kizu, package, work, paths["layout"], many)
+            check_many_windows(kizu, package, work, paths["layout"], many, crowded, paths)
         for name, units in (("layout", 1000), ("kern-table", 2048)):
             got = {l.split()[1]: int(l.split()[2]) for l in run([str(exe), "font", str(paths[name]), str(templates)]).split("\n") if l.startswith("text ")}
             for id in range(len(TEMPLATES) - 6, len(TEMPLATES) - 2):
