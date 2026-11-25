@@ -519,7 +519,7 @@ fn shader_source() -> []u8 {
         \\    depth2d<float> spot0 [[texture(2)]], depth2d<float> spot1 [[texture(3)]], depth2d<float> spot2 [[texture(4)]],
         \\    depth2d<float> spot3 [[texture(5)]], texture2d<float> dim [[texture(6)]]) {
         \\  int material = int(in.material + 0.5);
-        \\  if (in.color.a < 0.999 && dot(in.normal, u.eye.xyz - in.world) < 0.0) { discard_fragment(); }
+        \\  if (in.color.a < 0.999 && material != 6 && dot(in.normal, u.eye.xyz - in.world) < 0.0) { discard_fragment(); }
         \\  float3 albedo = u.shading.x > 0.5 ? godot_linear(in.color.rgb) : to_linear(in.color.rgb);
         \\  float3 color = albedo;
         \\  float3 apart = float3(0.0);
@@ -535,6 +535,7 @@ fn shader_source() -> []u8 {
         \\  Lit lit = u.shading.z > 0.5 && material < 3 ? finish_apart(color, apart, in.world, in.color.a, in.pos.xy, u, dim) : finish(color, in.world, in.color.a, in.pos.xy, u, dim);
         \\  lit.color.a = in.color.a < 0.999 ? 0.0 : 1.0;
         \\  if (material == 5) { lit.hdr.a = 0.0; }
+        \\  if (material == 6) { lit.color.a = 0.0; lit.hdr.a = 0.0; }
         \\  return lit;
         \\}
         \\
@@ -2405,10 +2406,13 @@ fn instance(scene: &Scene, i: i64) -> [28]f32 {
     if material > 3 {
         material = 0;
     }
+    if shape_adding(scene, i) {
+        material = 6;
+    }
     out[base + 24] = cast<f32>(material);
     out[base + 25] = cast<f32>(shape);
     out[base + 26] = cast<f32>(inner);
-    if shape == 0 and shape_alpha(scene, i) >= 1.0 {
+    if shape == 0 and shape_alpha(scene, i) >= 1.0 and !shape_adding(scene, i) {
         out[base + 27] = cast<f32>(1.0);
     }
     return out;
@@ -2428,7 +2432,7 @@ fn fill_batch_into(scene: &Scene, models: &Models, eye: &[3]f64, front: &[3]f64,
     for 0..4 |shape| {
         batch.starts[shape] = k;
         for 0..scene.count |i| {
-            if cast<i64>(scene.shape[i]) == shape and k < shapes_capacity() and shape_alpha(scene, i) >= 1.0 {
+            if cast<i64>(scene.shape[i]) == shape and k < shapes_capacity() and shape_alpha(scene, i) >= 1.0 and !shape_adding(scene, i) {
                 let one = instance(scene, i);
                 k = put_instance_into(data, k, &one);
             }
@@ -2465,7 +2469,7 @@ pub fn sort_clear(scene: &Scene, models: &Models, eye: &[3]f64, front: &[3]f64, 
         }
     }
     for 0..scene.count |i| {
-        if shape_alpha(scene, i) < 1.0 and shape_alpha(scene, i) > 0.0 {
+        if (shape_alpha(scene, i) < 1.0 or shape_adding(scene, i)) and shape_alpha(scene, i) > 0.0 {
             let at = [3]f64{ cast<f64>(scene.x[i]) / 1000.0, cast<f64>(scene.y[i]) / 1000.0, cast<f64>(scene.z[i]) / 1000.0 };
             add_clear(batch, &var far, 0, i, 0, far_key(&at, eye, front));
         }

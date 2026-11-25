@@ -1,0 +1,141 @@
+import probe::engine;
+import std;
+
+fn texts(id: i64) -> []u8 {
+    return "";
+}
+
+fn name_of(which: i64) -> []u8 {
+    if which == 0 {
+        return "ground.raw";
+    }
+    if which == 1 {
+        return "one.raw";
+    }
+    if which == 2 {
+        return "two.raw";
+    }
+    if which == 3 {
+        return "plain.raw";
+    }
+    return "normal.raw";
+}
+
+fn scene(frame: &var engine::Frame, which: i64) -> void {
+    let s = &var frame.scene;
+    s.eye[0] = engine::mm(0.0);
+    s.eye[1] = engine::mm(2.4);
+    s.eye[2] = engine::mm(-6.0);
+    s.target[0] = engine::mm(0.0);
+    s.target[1] = engine::mm(0.2);
+    s.target[2] = engine::mm(2.0);
+    s.fov = engine::mm(0.8);
+    let ball = engine::shape_ball();
+    engine::add_shape(s, 0.0, -0.2, 6.0, 60.0, 0.4, 60.0, 0.0, 0.0, 0.0, 0x8CC878, engine::material_plain(), engine::shape_block(), 1.0);
+    if which == 0 {
+        return;
+    }
+    if which == 2 {
+        engine::add_shape(s, 1.1, 0.4, 3.6, 2.0, 2.0, 2.0, 0.0, 0.0, 0.0, 0x80B0FF, engine::material_glow(), ball, 0.3);
+        engine::set_shape_blend(s, engine::blend_add());
+    }
+    engine::add_shape(s, -0.3, 0.0, 2.0, 2.0, 2.0, 2.0, 0.0, 0.0, 0.0, 0xFFCC80, engine::material_glow(), ball, 0.3);
+    if which <= 2 {
+        engine::set_shape_blend(s, engine::blend_add());
+    }
+    if which == 4 {
+        engine::set_shape_blend(s, engine::blend_normal());
+    }
+}
+
+export "browser" fn draw(which: i32) -> i32 {
+    var frame = engine::new_frame();
+    scene(&var frame, cast<i64>(which));
+    engine::emit_frame(&var frame);
+    return 1;
+}
+
+export "browser" fn look() -> i32 {
+    let values = engine::default_look();
+    engine::emit_look(&values);
+    return 1;
+}
+
+fn rules_hold() -> bool {
+    var frame = engine::new_frame();
+    let s = &var frame.scene;
+    engine::set_shape_blend(s, engine::blend_add());
+    var ok = s.count == 0;
+    let ball = engine::shape_ball();
+    engine::add_shape(s, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0xFFFFFF, engine::material_glow(), ball, 1.0);
+    let plain = engine::scene_fingerprint(s);
+    ok = ok and s.sblend[0] == 0 and !engine::shape_adding(s, 0);
+    engine::set_shape_blend(s, engine::blend_normal());
+    ok = ok and !engine::shape_adding(s, 0) and engine::scene_fingerprint(s) == plain;
+    engine::set_shape_blend(s, engine::blend_add());
+    ok = ok and engine::shape_adding(s, 0) and engine::scene_fingerprint(s) != plain;
+    engine::set_shape_blend(s, 7);
+    ok = ok and !engine::shape_adding(s, 0) and engine::scene_fingerprint(s) == plain;
+    engine::set_shape_blend(s, engine::blend_add());
+    engine::add_shape(s, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0xFFFFFF, engine::material_plain(), ball, 1.0);
+    ok = ok and engine::shape_adding(s, 0) and !engine::shape_adding(s, 1);
+    engine::clear_frame(&var frame);
+    engine::add_shape(&var frame.scene, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0xFFFFFF, engine::material_plain(), ball, 1.0);
+    return ok and frame.scene.sblend[0] == 0;
+}
+
+fn shoot(dir: []u8) -> bool {
+    let allocator = std::mem::page_allocator();
+    let assets = engine::no_assets();
+    let look = engine::default_look();
+    var done = true;
+    comptime if std::target::is_windows() {
+        var shots = engine::win_shots_open(&assets, &look, 640, 360);
+        if !shots.ready {
+            print("shape_blend: no GPU");
+            return true;
+        }
+        for 0..5 |which| {
+            var path = std::string::from_bytes(allocator, dir) catch return false;
+            defer path.deinit(allocator);
+            path.append_bytes(allocator, name_of(which)) catch return false;
+            var frame = engine::new_frame();
+            scene(&var frame, which);
+            let name = path.as_bytes();
+            done = engine::win_shots_frame(&var shots, &frame, texts, name) and done;
+        }
+        done = engine::win_shots_close(&var shots) and done;
+    } else {
+        var shots = engine::mac_shots_open(&assets, &look, 640, 360);
+        if !shots.ready {
+            print("shape_blend: no GPU");
+            return true;
+        }
+        for 0..5 |which| {
+            var path = std::string::from_bytes(allocator, dir) catch return false;
+            defer path.deinit(allocator);
+            path.append_bytes(allocator, name_of(which)) catch return false;
+            var frame = engine::new_frame();
+            scene(&var frame, which);
+            let name = path.as_bytes();
+            done = engine::mac_shots_frame(&var shots, &frame, texts, name) and done;
+        }
+        done = engine::mac_shots_close(&var shots) and done;
+    }
+    return done;
+}
+
+pub fn main() -> !std::process::ExitStatus {
+    comptime if std::target::is_native() {
+        if !rules_hold() {
+            print("shape_blend: rules failed");
+            return std::process::ExitStatus::Failure;
+        }
+        let dir = try std::process::arg(0);
+        if !shoot(dir) {
+            print("shape_blend: failed");
+            return std::process::ExitStatus::Failure;
+        }
+    }
+    return std::process::ExitStatus::Success;
+}
