@@ -832,8 +832,55 @@ const COMPAT_COMMON = /* glsl */ `
   }
 `;
 
+// 足し算の形 (set_shape_blend の blend_add) を、Compatibility でにじみか adjustment がある時に Godot と同じ値で足す: Mac・Windows は
+// その時の 2 枚目に 10 bit の sRGB の値 (にじみがあれば x0.25) を持ち、足し算もその値で足す (Godot の Compatibility が足すのと同じ)。
+// Web の 3D の絵は線形の光なので、足し算の形だけを別の絵 (codes) に「濃さ x 形の色の値」で足し、CompatPass が絵の値に足す。
+// 奥は RenderPass の奥行きの絵と比べる (足し算の形は奥行きを書かない)。
+const ADD_LAYER = 1;
+class AddCodesPass extends Pass {
+  constructor(scene, view, scale, samples) {
+    super();
+    this.needsSwap = false;
+    this.scene = scene;
+    this.view = view;
+    this.codes = new THREE.WebGLRenderTarget(1, 1, { type: THREE.FloatType, depthBuffer: false, samples });
+    this.uniforms = { kegaDepth: { value: null }, kegaExposure: { value: 1 }, kegaScale: { value: scale } };
+    this.on = { value: 0 };
+    this.count = 0;
+    this.clearColor = new THREE.Color();
+  }
+  setSize(width, height) {
+    this.codes.setSize(width, height);
+  }
+  render(renderer, writeBuffer, readBuffer) {
+    this.on.value = this.count > 0 ? 1 : 0;
+    if (this.count === 0) return;
+    this.uniforms.kegaDepth.value = readBuffer.depthTexture;
+    this.uniforms.kegaExposure.value = renderer.toneMappingExposure / (0.6 * 1.8);
+    const { scene, view } = this;
+    const background = scene.background;
+    const shadows = renderer.shadowMap.autoUpdate;
+    const autoClear = renderer.autoClear;
+    renderer.getClearColor(this.clearColor);
+    const clearAlpha = renderer.getClearAlpha();
+    scene.background = null;
+    renderer.shadowMap.autoUpdate = false;
+    renderer.autoClear = false;
+    renderer.setRenderTarget(this.codes);
+    renderer.setClearColor(0x000000, 0);
+    renderer.clear(true, false, false);
+    const layers = view.layers.mask;
+    view.layers.set(ADD_LAYER);
+    renderer.render(scene, view);
+    view.layers.mask = layers;
+    renderer.setClearColor(this.clearColor, clearAlpha);
+    renderer.autoClear = autoClear;
+    renderer.shadowMap.autoUpdate = shadows;
+    scene.background = background;
+  }
+}
 class CompatPass extends Pass {
-  constructor(spec) {
+  constructor(spec, adds) {
     super();
     this.glow = spec.glow.mode > 0 && spec.glow.intensity > 0;
     this.levels = [];
@@ -847,15 +894,18 @@ class CompatPass extends Pass {
       new THREE.ShaderMaterial({
         defines: Object.assign({ WHITE: glslFloat(whiteDivisor(spec)) }, adjust ? { ADJUST: 1, SATURATION: glslFloat(spec.finish.saturation), CONTRAST: glslFloat(spec.finish.contrast) } : {}),
         uniforms: Object.assign(
-          { source: { value: null }, glow: { value: null }, pixel: { value: new THREE.Vector2() }, godotExposure: { value: 1 }, intensity: { value: spec.glow.intensity }, glowset: { value: new THREE.Vector3(spec.glow.bloom, spec.glow.threshold, spec.glow.scale) }, srgbWhite: { value: 1.055 * Math.pow(Math.max(spec.white, 1), 1 / 2.4) - 0.055 } },
+          { source: { value: null }, glow: { value: null }, adds: { value: adds.codes.texture }, addsOn: adds.on, pixel: { value: new THREE.Vector2() }, godotExposure: { value: 1 }, intensity: { value: spec.glow.intensity }, glowset: { value: new THREE.Vector3(spec.glow.bloom, spec.glow.threshold, spec.glow.scale) }, srgbWhite: { value: 1.055 * Math.pow(Math.max(spec.white, 1), 1 / 2.4) - 0.055 } },
           extra,
         ),
         vertexShader: FULL_VERTEX,
         fragmentShader: `
           uniform sampler2D source;
           uniform sampler2D glow;
+          uniform sampler2D adds;
+          uniform float addsOn;
           uniform vec2 pixel;
           ${COMPAT_COMMON}
+          vec3 codeAt(ivec2 at) { return roundEven(code(texelFetch(source, at, 0).rgb) + addsOn * texelFetch(adds, at, 0).rgb); }
           void main() { ${main} }`,
       });
     this.filter = material(`
@@ -865,7 +915,7 @@ class CompatPass extends Pass {
       for (int y = -1; y <= 2; y++) {
         for (int x = -1; x <= 2; x++) {
           float w = (x == 0 || x == 1) && (y == 0 || y == 1) ? 1.25 : 0.25;
-          sum += w * code(texelFetch(source, clamp(at + ivec2(x, y), ivec2(0), last), 0).rgb);
+          sum += w * codeAt(clamp(at + ivec2(x, y), ivec2(0), last));
         }
       }
       vec3 c = sum / 2046.0;
@@ -882,11 +932,11 @@ class CompatPass extends Pass {
       vec2 size = vec2(textureSize(source, 0));
       vec3 scene = texelFetch(source, ivec2(gl_FragCoord.xy), 0).rgb;
       #ifdef ADJUST
-      if (intensity <= 0.0) { gl_FragColor = vec4(tenBit(adjusted(godotSrgb(aces(godotLinear(tenBit(godotSrgb(scene * godotExposure))))))), 1.0); return; }
+      if (intensity <= 0.0) { gl_FragColor = vec4(tenBit(adjusted(godotSrgb(aces(godotLinear(roundEven(roundEven(clamp(godotSrgb(scene * godotExposure), 0.0, 1.0) * 1023.0) + addsOn * texelFetch(adds, ivec2(gl_FragCoord.xy), 0).rgb) / 1023.0))))), 1.0); return; }
       #else
       if (intensity <= 0.0) { gl_FragColor = vec4(tenBit(godotSrgb(aces(scene * godotExposure))), 1.0); return; }
       #endif
-      vec3 s = code(scene) / 255.75;
+      vec3 s = codeAt(ivec2(gl_FragCoord.xy)) / 255.75;
       vec3 g = clamp(up(glow, gl_FragCoord.xy / size, 0.5 / size) / 3069.0 * intensity, 0.0, srgbWhite);
       vec3 c = godotLinear(s + g - s * g / srgbWhite);
       gl_FragColor = vec4(tenBit(adjusted(godotSrgb(aces(max(c, 0.0))))), 1.0);`);
@@ -1657,13 +1707,17 @@ export function createLook(canvasHost, materials = {}, values) {
   // 縁のギザギザをならす: 途中の描画先を Look の msaa 倍の MSAA にする (renderer の antialias は途中の描画先には効かない)。
   // WHY: Compatibility は 3D の光の強さを 10 bit に丸めて使うので、半精度の小数で持つと丸めの境目の値が 1 つずれる (32 bit で持つ)。
   const strong = spec.compat ? THREE.FloatType : THREE.HalfFloatType;
-  const composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(1, 1, { type: strong, samples: msaaSamples(renderer, spec.msaa, spec.compat) }));
+  const samples = msaaSamples(renderer, spec.msaa, spec.compat);
+  const addScale = !spec.compat ? 0 : spec.glow.mode > 0 && spec.glow.intensity > 0 ? 0.25 : compatAdjusts(spec) ? 1 : 0;
+  const composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(1, 1, { type: strong, samples, depthTexture: addScale > 0 ? new THREE.DepthTexture(1, 1) : null }));
   composer.addPass(new RenderPass(scene, view));
+  const addCodes = new AddCodesPass(scene, view, addScale, samples);
+  if (addScale > 0) composer.addPass(addCodes);
   if (spec.occlusion) composer.addPass(new OcclusionPass(scene, view, spec.occlusion));
   if (spec.compat) {
     const finish = spec.finish && compatAdjusts(spec) ? { ...spec.finish, saturation: 1, contrast: 1 } : spec.finish;
     if (finish && (finish.vignette !== 0 || finish.saturation !== 1 || finish.contrast !== 1 || finish.lift.some((x) => x !== 0))) composer.addPass(finishPass(finish));
-    composer.addPass(new CompatPass(spec));
+    composer.addPass(new CompatPass(spec, addCodes));
   }
   const soft = !spec.compat && spec.glow.mode > 0;
   const godot = soft && spec.glow.style === 1 ? new GodotGlowPass(spec.glow, spec.white > 0 ? spec.white * 0.6 * 1.8 : 1) : null;
@@ -1746,11 +1800,26 @@ export function createLook(canvasHost, materials = {}, values) {
     shader.fragmentShader = shader.fragmentShader.replace("#include <premultiplied_alpha_fragment>", "#include <premultiplied_alpha_fragment>\n  gl_FragColor.a = 0.0;");
   };
   addMaterial.customProgramCacheKey = () => "shape-add";
+  // にじみか adjustment がある Compatibility では、AddCodesPass の絵へ「濃さ x 形の色の値」を足す (霞を掛けた後の色。値の式は CompatPass の code)。
+  const addCodeMaterial = new THREE.MeshBasicMaterial({ toneMapped: false, transparent: true, depthTest: false, depthWrite: false, side: THREE.DoubleSide, blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor, blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor });
+  addCodeMaterial.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, addCodes.uniforms);
+    shader.fragmentShader = shader.fragmentShader
+      .replace("#include <common>", "#include <common>\nuniform sampler2D kegaDepth;\nuniform float kegaExposure;\nuniform float kegaScale;")
+      .replace(
+        "#include <premultiplied_alpha_fragment>",
+        `if (gl_FragCoord.z > texelFetch(kegaDepth, ivec2(gl_FragCoord.xy), 0).r) discard;
+  vec3 kegaLit = max(gl_FragColor.rgb * kegaExposure, 0.0);
+  gl_FragColor = vec4(gl_FragColor.a * roundEven(clamp(kegaScale * max(1.055 * pow(kegaLit, vec3(0.416666667)) - 0.055, 0.0), 0.0, 1.0) * 1023.0), 0.0);`,
+      );
+  };
+  addCodeMaterial.customProgramCacheKey = () => "shape-add-code";
   const adds = [];
   function added(k) {
     let mesh = adds[k];
     if (!mesh) {
-      mesh = new THREE.Mesh(box, copyOf(addMaterial));
+      mesh = new THREE.Mesh(box, copyOf(addScale > 0 ? addCodeMaterial : addMaterial));
+      if (addScale > 0) mesh.layers.set(ADD_LAYER);
       mesh.frustumCulled = false;
       mesh.castShadow = false;
       mesh.receiveShadow = false;
@@ -2039,6 +2108,7 @@ export function createLook(canvasHost, materials = {}, values) {
       }
       for (let i = k; i < extras.length; i += 1) extras[i].visible = false;
       for (let i = a; i < adds.length; i += 1) adds[i].visible = false;
+      addCodes.count = a;
       for (const mesh of meshes) {
         if (!mesh) continue;
         mesh.instanceMatrix.needsUpdate = true;
