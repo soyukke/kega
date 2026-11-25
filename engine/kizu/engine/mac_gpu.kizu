@@ -183,6 +183,18 @@ fn shader_source() -> []u8 {
         \\  return saturate(c);
         \\}
         \\
+        \\// aces を逆に解く: 表示の色 y (0..1) から、aces(c, exposure, white) が y になる光の強さ c (Web の kegaToneInverse と同じ)。
+        \\float3 aces_back(float3 y, float exposure, float white) {
+        \\  const float3x3 unback = float3x3(float3(0.643038249, 0.0592686904, 0.00596190125), float3(0.311186752, 0.931436487, 0.0639290157), float3(0.0457754574, 0.00929491568, 0.930118384));
+        \\  const float3x3 uninto = float3x3(float3(1.76474097, -0.147027852, -0.0363368301), float3(-0.675777678, 1.16025151, -0.162436437), float3(-0.0889632938, -0.0132236597, 1.19877327));
+        \\  float3 t = unback * (y * white);
+        \\  float3 a = 1.0 - 0.983729 * t;
+        \\  float3 b = 0.0245786 - 0.4329510 * t;
+        \\  float3 c = -(0.000090537 + 0.238081 * t);
+        \\  float3 v = (-b + sqrt(max(b * b - 4.0 * a * c, 0.0))) / (2.0 * a);
+        \\  return (uninto * v) * (0.6 / exposure);
+        \\}
+        \\
         \\float3 env_brdf(float3 spec, float f90, float rough, float nv) {
         \\  const float4 c0 = float4(-1.0, -0.0275, -0.572, 0.022);
         \\  const float4 c1 = float4(1.0, 0.0425, 1.04, -0.04);
@@ -508,7 +520,8 @@ fn shader_source() -> []u8 {
         \\  float edge = rim(pos, u);
         \\  if (u.post.y > 0.5 && u.post.y < 1.5 && u.shading.w < 0.5) {
         \\    float3 each = ten_bit(godot_srgb(aces(base * edge, u.lens.w, u.post.x)) + godot_srgb(aces(sun * edge, u.lens.w, u.post.x)));
-        \\    return both(float4(each * alpha, alpha), float4((base + sun) * alpha, alpha));
+        \\    float3 whole = aces_back(godot_unsrgb(min(godot_srgb(aces(base, u.lens.w, u.post.x)) + godot_srgb(aces(sun, u.lens.w, u.post.x)), 1.0)), u.lens.w, u.post.x);
+        \\    return both(float4(each * alpha, alpha), float4(whole * alpha, alpha));
         \\  }
         \\  float3 c = joined(base, sun, u);
         \\  float3 shown = graded(shown_srgb(aces(c * edge, u.lens.w, u.post.x), u), u);
