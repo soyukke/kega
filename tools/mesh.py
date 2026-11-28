@@ -58,17 +58,48 @@ def accessor(doc, blob, index):
     spec = doc["accessors"][index]
     code = TYPES[spec["componentType"]]
     width = WIDTHS[spec["type"]]
-    view = doc["bufferViews"][spec["bufferView"]]
-    start = view.get("byteOffset", 0) + spec.get("byteOffset", 0)
     step = struct.calcsize(code) * width
-    stride = view.get("byteStride", step)
     count = spec["count"]
-    if stride == step:
-        raw = blob[start:start + step * count]
-    else:
-        raw = b"".join(blob[start + stride * k:start + stride * k + step] for k in range(count))
     values = array.array(code)
-    values.frombytes(raw)
+    if "bufferView" in spec:
+        view = doc["bufferViews"][spec["bufferView"]]
+        start = view.get("byteOffset", 0) + spec.get("byteOffset", 0)
+        stride = view.get("byteStride", step)
+        if stride == step:
+            raw = blob[start:start + step * count]
+        else:
+            raw = b"".join(blob[start + stride * k:start + stride * k + step] for k in range(count))
+        values.frombytes(raw)
+    else:
+        values.frombytes(b"\x00" * (step * count))
+    sparse = spec.get("sparse")
+    if sparse:
+        scount = sparse["count"]
+        ispec = sparse["indices"]
+        icode = TYPES[ispec["componentType"]]
+        istep = struct.calcsize(icode)
+        iview = doc["bufferViews"][ispec["bufferView"]]
+        istart = iview.get("byteOffset", 0) + ispec.get("byteOffset", 0)
+        istride = iview.get("byteStride", istep)
+        iraw = blob[istart:istart + istep * scount] if istride == istep else b"".join(
+            blob[istart + istride * k:istart + istride * k + istep] for k in range(scount)
+        )
+        indices = array.array(icode)
+        indices.frombytes(iraw)
+        vspec = sparse["values"]
+        vview = doc["bufferViews"][vspec["bufferView"]]
+        vstart = vview.get("byteOffset", 0) + vspec.get("byteOffset", 0)
+        vstride = vview.get("byteStride", step)
+        vraw = blob[vstart:vstart + step * scount] if vstride == step else b"".join(
+            blob[vstart + vstride * k:vstart + vstride * k + step] for k in range(scount)
+        )
+        svals = array.array(code)
+        svals.frombytes(vraw)
+        for k, idx in enumerate(indices):
+            dst = idx * width
+            src = k * width
+            for c in range(width):
+                values[dst + c] = svals[src + c]
     return values, width
 
 
