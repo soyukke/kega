@@ -1928,6 +1928,18 @@ export function createLook(canvasHost, materials = {}, values) {
     copy.object.visible = true;
     return copy;
   }
+  function applyMorphs(root, morphs) {
+    root.traverse((node) => {
+      if (!node.isMesh || !node.morphTargetInfluences || node.morphTargetInfluences.length === 0) return;
+      node.morphTargetInfluences.fill(0);
+      if (!morphs) return;
+      for (const item of morphs) {
+        if (item.target >= 0 && item.target < node.morphTargetInfluences.length) {
+          node.morphTargetInfluences[item.target] = item.weight / 1000;
+        }
+      }
+    });
+  }
   function paint(copy, color$, glow, specular, fresnel) {
     const key = glow > 0 || color$ !== 0xffffff || specular !== 1000 || fresnel !== 1000 ? `${color$}/${glow}/${specular}/${fresnel}` : 0;
     if (copy.key === key) return;
@@ -2189,6 +2201,7 @@ export function createLook(canvasHost, materials = {}, values) {
         copy.object.matrix.set(b[0] * s, b[1] * s, b[2] * s, m.x * M, b[3] * s, b[4] * s, b[5] * s, m.y * M, b[6] * s, b[7] * s, b[8] * s, m.z * M, 0, 0, 0, 1);
         copy.object.matrixWorldNeedsUpdate = true;
         paint(copy, m.color, m.glow, m.specular ?? 1000, m.fresnel ?? m.specular ?? 1000);
+        applyMorphs(copy.object, m.morphs);
         for (const a of m.auras ?? []) {
           const j = auraUsed[m.id] ?? 0;
           auraUsed[m.id] = j + 1;

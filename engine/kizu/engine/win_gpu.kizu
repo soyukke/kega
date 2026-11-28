@@ -67,8 +67,8 @@ fn win_shader_source() -> []u8 {
         \\cbuffer Batch : register(b1) { uint4 batch; };
         \\// 舞台の左上 (画素)。
         \\cbuffer Place : register(b2) { float4 origin; };
-        \\// 今描くメッシュの部分 (行列・色・光る色・金属と粗さと上塗り)。
-        \\cbuffer Part : register(b3) { float4 pc0; float4 pc1; float4 pc2; float4 pt; float4 pcolor; float4 pglow; float4 pp; float4 pq; };
+        \\// 今描くメッシュの部分 (行列・色・光る色・金属と粗さと上塗り・モーフ重み)。
+        \\cbuffer Part : register(b3) { float4 pc0; float4 pc1; float4 pc2; float4 pt; float4 pcolor; float4 pglow; float4 pp; float4 pq; float4 pmw0; float4 pmw1; float4 pmmeta; };
         \\// 影の地図を描く時の、明かりから見た行列。
         \\cbuffer Caster : register(b4) { float4x4 caster; };
         \\StructuredBuffer<float> verts : register(t0);
@@ -94,6 +94,7 @@ fn win_shader_source() -> []u8 {
         \\StructuredBuffer<float4> puffs : register(t20);
         \\Texture2D<float4> glow5 : register(t21);
         \\Texture2D<float4> glow6 : register(t22);
+        \\StructuredBuffer<float> morphs : register(t23);
         \\SamplerComparisonState compare : register(s0);
         \\SamplerState smooth : register(s1);
         \\SamplerState even : register(s2);
@@ -269,10 +270,26 @@ fn win_shader_source() -> []u8 {
         \\  return mul(caster, float4(place(it, float3(verts[v], verts[v + 1], verts[v + 2])), 1.0));
         \\}
         \\
+        \\void apply_morph(uint vid, inout float3 p, inout float3 n) {
+        \\  uint mcount = (uint)(pmmeta.x + 0.5);
+        \\  uint vcount = (uint)(pmmeta.y + 0.5);
+        \\  if (mcount == 0 || vcount == 0) { return; }
+        \\  float mw[8] = { pmw0.x, pmw0.y, pmw0.z, pmw0.w, pmw1.x, pmw1.y, pmw1.z, pmw1.w };
+        \\  [loop] for (uint k = 0; k < mcount && k < 8; k++) {
+        \\    float w = mw[k];
+        \\    if (w != 0.0) {
+        \\      uint mbase = (k * vcount + vid) * 6;
+        \\      p += float3(morphs[mbase], morphs[mbase + 1], morphs[mbase + 2]) * w;
+        \\      n += float3(morphs[mbase + 3], morphs[mbase + 4], morphs[mbase + 5]) * w;
+        \\    }
+        \\  }
+        \\}
+        \\
         \\MeshOut mesh_vertex(uint vid : SV_VertexID) {
         \\  uint v = vid * 8;
         \\  float3 p = float3(corners[v], corners[v + 1], corners[v + 2]);
         \\  float3 n = float3(corners[v + 3], corners[v + 4], corners[v + 5]);
+        \\  apply_morph(vid, p, n);
         \\  float3x3 r = float3x3(pc0.xyz, pc1.xyz, pc2.xyz);
         \\  MeshOut o;
         \\  o.world = mul(p, r) + pt.xyz;
@@ -285,6 +302,8 @@ fn win_shader_source() -> []u8 {
         \\float4 mesh_shadow_vertex(uint vid : SV_VertexID) : SV_Position {
         \\  uint v = vid * 8;
         \\  float3 p = float3(corners[v], corners[v + 1], corners[v + 2]);
+        \\  float3 n = float3(corners[v + 3], corners[v + 4], corners[v + 5]);
+        \\  apply_morph(vid, p, n);
         \\  return mul(caster, float4(mul(p, float3x3(pc0.xyz, pc1.xyz, pc2.xyz)) + pt.xyz, 1.0));
         \\}
         \\
@@ -709,6 +728,7 @@ fn win_shader_source() -> []u8 {
         \\  uint v = vid * 8;
         \\  float3 p = float3(corners[v], corners[v + 1], corners[v + 2]);
         \\  float3 n = float3(corners[v + 3], corners[v + 4], corners[v + 5]);
+        \\  apply_morph(vid, p, n);
         \\  float3x3 r = float3x3(pc0.xyz, pc1.xyz, pc2.xyz);
         \\  float3 world = mul(p, r) + pt.xyz;
         \\  float3 normal = mul(n, r);
@@ -1388,7 +1408,7 @@ pub fn win_open_gpu(device: usize, context: usize) -> WinGpu {
     gpu.uniform = win_constants(device, uniform_floats() * 4);
     gpu.batch = win_constants(device, 16);
     gpu.place = win_constants(device, 16);
-    gpu.part = win_constants(device, 128);
+    gpu.part = win_constants(device, 176);
     gpu.caster = win_constants(device, 64);
 
     var v = [12000]f32{};
@@ -1777,7 +1797,8 @@ fn win_open_model(gpu: &var WinGpu, id: i64, at: usize, length: i64) -> void {
     let vertices_at = 24 + parts * 64;
     let indices_at = vertices_at + vertices * 32;
     var image_at = indices_at + indices * 4;
-    if word(bytes, 0) != 1213418827 or word(bytes, 4) != 1 or image_at > length or vertices == 0 or indices == 0 or gpu.meshes.total + parts > 2048 {
+    let version = word(bytes, 4);
+    if word(bytes, 0) != 1213418827 or (version != 1 and version != 2) or image_at > length or vertices == 0 or indices == 0 or gpu.meshes.total + parts > 2048 {
         return;
     }
     var skins = [96]usize{};
@@ -1805,6 +1826,21 @@ fn win_open_model(gpu: &var WinGpu, id: i64, at: usize, length: i64) -> void {
     if gpu.meshes.verts[id] == 0 or gpu.meshes.index[id] == 0 {
         gpu.meshes.verts[id] = 0;
         return;
+    }
+    gpu.meshes.vert_count[id] = vertices;
+    gpu.meshes.morph_count[id] = 0;
+    gpu.meshes.morphs[id] = 0;
+    if version == 2 and image_at + 4 <= length {
+        let mcount = word(bytes, image_at);
+        let mfloats = mcount * vertices * 6;
+        if mcount > 0 and mcount <= 8 and image_at + 4 + mfloats * 4 <= length {
+            let mbuf = win_structured(gpu.device, mfloats, 4, at + cast<usize>(image_at + 4));
+            gpu.meshes.morphs[id] = win_buffer_view(gpu.device, mbuf, mfloats);
+            win_release(mbuf);
+            if gpu.meshes.morphs[id] != 0 {
+                gpu.meshes.morph_count[id] = mcount;
+            }
+        }
     }
     model_parts(&var gpu.meshes, id, bytes, &skins);
 }
@@ -1994,8 +2030,15 @@ fn win_draw_part(gpu: &WinGpu, scene: &Scene, i: i64, k: i64, mode: i64) -> void
     var points = [1]usize{ gpu.meshes.verts[id] };
     let points_view = points.as_slice();
     win_call3(c, 25, 4, 1, win_address_words(points_view));
+    var mbuf = [1]usize{ gpu.meshes.morphs[id] };
+    if mbuf[0] == 0 {
+        mbuf[0] = gpu.meshes.verts[id];
+    }
+    let mbuf_view = mbuf.as_slice();
+    win_call3(c, 25, 23, 1, win_address_words(mbuf_view));
     win_call3(c, 19, gpu.meshes.index[id], 42, 0);
     part_fill(&gpu.meshes, scene, i, k, shade_compatibility(&gpu.look), &var part);
+    fill_morph_part(&gpu.meshes, scene, i, id, &var part);
     let part_view = part.as_slice();
     win_call6(c, 48, gpu.part, 0, 0, win_address_f32(part_view), 0, 0);
     if mode == 0 {
@@ -2018,13 +2061,21 @@ fn win_draw_part(gpu: &WinGpu, scene: &Scene, i: i64, k: i64, mode: i64) -> void
 fn win_draw_auras(gpu: &WinGpu, scene: &Scene) -> void {
     let c = gpu.context;
     for 0..scene.auras |a| {
-        let id = cast<i64>(scene.gid[cast<i64>(scene.amesh[a])]);
+        let mesh_i = cast<i64>(scene.amesh[a]);
+        let id = cast<i64>(scene.gid[mesh_i]);
         if id >= 0 and id < 256 and gpu.meshes.verts[id] != 0 {
             var points = [1]usize{ gpu.meshes.verts[id] };
             let points_view = points.as_slice();
             win_call3(c, 25, 4, 1, win_address_words(points_view));
+            var mbuf = [1]usize{ gpu.meshes.morphs[id] };
+            if mbuf[0] == 0 {
+                mbuf[0] = gpu.meshes.verts[id];
+            }
+            let mbuf_view = mbuf.as_slice();
+            win_call3(c, 25, 23, 1, win_address_words(mbuf_view));
             win_call3(c, 19, gpu.meshes.index[id], 42, 0);
-            let part = aura_part(scene, a);
+            var part = aura_part(scene, a);
+            fill_morph_part(&gpu.meshes, scene, mesh_i, id, &var part);
             let part_view = part.as_slice();
             win_call6(c, 48, gpu.part, 0, 0, win_address_f32(part_view), 0, 0);
             for 0..gpu.meshes.parts[id] |n| {
