@@ -137,6 +137,7 @@ export async function start(config) {
   let meshes = [];
   let meshesLostTold = false;
   let aurasLostTold = false;
+  let morphsLostTold = false;
   // コードで作った形 (kizu の Look の mesh_data。emit_look が give_mesh_data で渡す)。
   const madeMeshes = [];
   let burstsLostTold = false;
@@ -242,6 +243,14 @@ export async function start(config) {
     auras_lost(host, count) {
       if (!aurasLostTold) console.warn(`set_mesh_aura: 上限を超えた ${count} 個の殻を描かない`);
       aurasLostTold = true;
+    },
+    draw_mesh_morph(host, mesh, target, weight) {
+      const it = meshes[mesh];
+      if (it) (it.morphs ??= []).push({ target, weight });
+    },
+    morphs_lost(host, count) {
+      if (!morphsLostTold) console.warn(`set_mesh_morph: 上限を超えた ${count} 個の変形を掛けない`);
+      morphsLostTold = true;
     },
     draw_burst(host, kind, x, y, z, dx, dy, dz, color, count, age, life, speed, size, seed) {
       bursts.push({ kind, x, y, z, dx, dy, dz, color: color >>> 0, count, age, life, speed, size, seed });

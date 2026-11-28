@@ -6,12 +6,13 @@
 dir の下の <名前>.glb を <出力>/<名前>.mesh にする (元より新しければ飛ばす)。Web は glb をそのまま読むので要らない。
 
 .mesh (どれも little endian の 4 バイト):
-  先頭 6 語: "KMSH"・版 (1)・部分の数・画像の数・頂点の数・番号の数
+  先頭 6 語: "KMSH"・版 (1、またはモーフ付きは 2)・部分の数・画像の数・頂点の数・番号の数
   部分ごとに 16 語: 番号の始め・番号の数・画像 (1 始まり。0 は無し)・旗 (1: 透ける、2: 両面、4: 光を受けない、8: 影を落とさない)・
     色 4 (線形。百万倍)・光る色 3 (強さを掛けた物。百万倍)・金属・粗さ・上塗り (百万倍)・予備 2
   頂点: f32 を 8 個 (位置 3・法線 3・uv 2) ずつ。節の変換は掛けてある。
   番号: u32 (頂点の通し番号)。3 つで 1 枚の三角。
   画像ごとに: 長さ (バイト)・PNG か JPEG の中身 (4 の倍数まで 0 で埋める)。色の画像だけを使う。
+  版 2 のみ (画像の後ろ): モーフ数 (u32, 1..8) + モーフごとに全頂点 × 6 f32 (位置差分 3・法線差分 3)。
 
 透過 (KHR_materials_transmission) は薄い半透明に置き換える (Web の読み方と同じ)。
 材質の extras の shadow が false なら、その部分は影を落とさない。
@@ -221,13 +222,49 @@ def shrink(raw, limit, mime):
         return open(target, "rb").read()
 
 
+MAX_MORPHS = 8
+
+
+def transform_deltas(pos_d, norm_d, count, world):
+    """Transform morph target POSITION / NORMAL deltas by node world linear 3x3 into packed 6-float/vert array."""
+    out = array.array("f", bytes(count * 24))
+    if pos_d is not None:
+        xs, ys, zs = pos_d[0::3], pos_d[1::3], pos_d[2::3]
+        if world == IDENTITY:
+            out[0::6], out[1::6], out[2::6] = xs, ys, zs
+        else:
+            m = world
+            out[0::6] = array.array("f", [m[0] * x + m[1] * y + m[2] * z for x, y, z in zip(xs, ys, zs)])
+            out[1::6] = array.array("f", [m[4] * x + m[5] * y + m[6] * z for x, y, z in zip(xs, ys, zs)])
+            out[2::6] = array.array("f", [m[8] * x + m[9] * y + m[10] * z for x, y, z in zip(xs, ys, zs)])
+    if norm_d is not None:
+        xs, ys, zs = norm_d[0::3], norm_d[1::3], norm_d[2::3]
+        if world == IDENTITY:
+            out[3::6], out[4::6], out[5::6] = xs, ys, zs
+        else:
+            n = normal_matrix(world)
+            out[3::6] = array.array("f", [n[0] * x + n[1] * y + n[2] * z for x, y, z in zip(xs, ys, zs)])
+            out[4::6] = array.array("f", [n[3] * x + n[4] * y + n[5] * z for x, y, z in zip(xs, ys, zs)])
+            out[5::6] = array.array("f", [n[6] * x + n[7] * y + n[8] * z for x, y, z in zip(xs, ys, zs)])
+    return out
+
+
 def bake(source, target, limit):
     doc, blob = read_glb(source)
     vertices = array.array("f")
     indices = array.array("I")
     parts = []
     images = {}
-    for mesh_index, world in placed(doc):
+    placed_nodes = placed(doc)
+    morph_count = 0
+    for mesh_index, _world in placed_nodes:
+        for primitive in doc["meshes"][mesh_index]["primitives"]:
+            if primitive.get("mode", 4) != 4:
+                continue
+            morph_count = max(morph_count, min(MAX_MORPHS, len(primitive.get("targets", []))))
+    morph_buffers = [array.array("f") for _ in range(morph_count)]
+
+    for mesh_index, world in placed_nodes:
         for primitive in doc["meshes"][mesh_index]["primitives"]:
             if primitive.get("mode", 4) != 4:
                 continue
@@ -241,19 +278,40 @@ def bake(source, target, limit):
                     scale = {"B": 255.0, "H": 65535.0}[uv.typecode]
                     uv = array.array("f", [v / scale for v in uv])
             packed = interleave(position, normal, uv, world)
-            count = len(packed) // 8
+            raw_count = len(packed) // 8
             if "indices" in primitive:
                 picked = array.array("I", accessor(doc, blob, primitive["indices"])[0])
             else:
-                picked = array.array("I", range(count))
+                picked = array.array("I", range(raw_count))
+            orig_picked = picked
             if normal is None:
                 packed, picked = flat_normals(packed, picked)
+            final_count = len(packed) // 8
             base = len(vertices) // 8
             image, flags, values = material_words(doc, primitive.get("material"), images)
             parts.append([len(indices), len(picked), image, flags] + values + [0, 0])
             vertices.extend(packed)
             indices.extend(array.array("I", [i + base for i in picked]) if base else picked)
-    out = bytearray(struct.pack("<6I", MAGIC, 1, len(parts), len(images), len(vertices) // 8, len(indices)))
+            if morph_count > 0:
+                prim_targets = primitive.get("targets", [])
+                for t_idx in range(morph_count):
+                    if t_idx < len(prim_targets):
+                        tspec = prim_targets[t_idx]
+                        pos_d = accessor(doc, blob, tspec["POSITION"])[0] if "POSITION" in tspec else None
+                        norm_d = accessor(doc, blob, tspec["NORMAL"])[0] if "NORMAL" in tspec else None
+                        deltas = transform_deltas(pos_d, norm_d, raw_count, world)
+                        if normal is None:
+                            # Expand morph deltas to match flat_normals unindexed vertices
+                            exp_d = array.array("f", bytes(final_count * 24))
+                            for out_i, src_i in enumerate(orig_picked):
+                                exp_d[out_i * 6:out_i * 6 + 6] = deltas[src_i * 6:src_i * 6 + 6]
+                            deltas = exp_d
+                        morph_buffers[t_idx].extend(deltas)
+                    else:
+                        morph_buffers[t_idx].extend(array.array("f", bytes(final_count * 24)))
+
+    version = 2 if morph_count > 0 else 1
+    out = bytearray(struct.pack("<6I", MAGIC, version, len(parts), len(images), len(vertices) // 8, len(indices)))
     for part in parts:
         out += struct.pack("<4I12i", *part)
     if sys.byteorder != "little":
@@ -265,6 +323,12 @@ def bake(source, target, limit):
         spec = doc["images"][index]
         raw = shrink(bytes(view_bytes(doc, blob, spec["bufferView"])), limit, spec.get("mimeType", "image/png"))
         out += struct.pack("<I", len(raw)) + raw + b"\0" * (-len(raw) % 4)
+    if morph_count > 0:
+        out += struct.pack("<I", morph_count)
+        for mb in morph_buffers:
+            if sys.byteorder != "little":
+                mb.byteswap()
+            out += mb.tobytes()
     os.makedirs(os.path.dirname(target), exist_ok=True)
     open(target, "wb").write(out)
 
