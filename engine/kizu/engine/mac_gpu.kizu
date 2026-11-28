@@ -42,7 +42,7 @@ fn shader_source() -> []u8 {
         \\using namespace metal;
         \\
         \\struct Inst { float4 c0; float4 c1; float4 c2; float4 s; float4 t; float4 color; float4 p; };
-        \\struct Part { float4 c0; float4 c1; float4 c2; float4 t; float4 color; float4 glow; float4 p; float4 q; };
+        \\struct Part { float4 c0; float4 c1; float4 c2; float4 t; float4 color; float4 glow; float4 p; float4 q; float4 mw0; float4 mw1; float4 mmeta; };
         \\struct Uni {
         \\  float4x4 view_proj;
         \\  float4 eye;
@@ -236,10 +236,26 @@ fn shader_source() -> []u8 {
         \\  return caster * float4(shape_point(it, p), 1.0);
         \\}
         \\
+        \\void apply_morph(uint vid, const device float* morphs, constant Part& part, thread float3& p, thread float3& n) {
+        \\  uint mcount = uint(part.mmeta.x + 0.5);
+        \\  uint vcount = uint(part.mmeta.y + 0.5);
+        \\  if (mcount == 0 || vcount == 0) { return; }
+        \\  float mw[8] = { part.mw0.x, part.mw0.y, part.mw0.z, part.mw0.w, part.mw1.x, part.mw1.y, part.mw1.z, part.mw1.w };
+        \\  for (uint k = 0; k < mcount && k < 8; k++) {
+        \\    float w = mw[k];
+        \\    if (w != 0.0) {
+        \\      uint mbase = (k * vcount + vid) * 6;
+        \\      p += float3(morphs[mbase], morphs[mbase + 1], morphs[mbase + 2]) * w;
+        \\      n += float3(morphs[mbase + 3], morphs[mbase + 4], morphs[mbase + 5]) * w;
+        \\    }
+        \\  }
+        \\}
+        \\
         \\vertex MeshOut mesh_vertex(uint vid [[vertex_id]], const device float* verts [[buffer(0)]], constant Part& part [[buffer(1)]],
-        \\    constant Uni& u [[buffer(2)]]) {
+        \\    constant Uni& u [[buffer(2)]], const device float* morphs [[buffer(4)]]) {
         \\  float3 p = float3(verts[vid * 8], verts[vid * 8 + 1], verts[vid * 8 + 2]);
         \\  float3 n = float3(verts[vid * 8 + 3], verts[vid * 8 + 4], verts[vid * 8 + 5]);
+        \\  apply_morph(vid, morphs, part, p, n);
         \\  float3x3 r = float3x3(part.c0.xyz, part.c1.xyz, part.c2.xyz);
         \\  MeshOut o;
         \\  o.world = r * p + part.t.xyz;
@@ -250,8 +266,10 @@ fn shader_source() -> []u8 {
         \\}
         \\
         \\vertex float4 mesh_shadow_vertex(uint vid [[vertex_id]], const device float* verts [[buffer(0)]], constant Part& part [[buffer(1)]],
-        \\    constant float4x4& caster [[buffer(3)]]) {
+        \\    constant float4x4& caster [[buffer(3)]], const device float* morphs [[buffer(4)]]) {
         \\  float3 p = float3(verts[vid * 8], verts[vid * 8 + 1], verts[vid * 8 + 2]);
+        \\  float3 n = float3(verts[vid * 8 + 3], verts[vid * 8 + 4], verts[vid * 8 + 5]);
+        \\  apply_morph(vid, morphs, part, p, n);
         \\  float3x3 r = float3x3(part.c0.xyz, part.c1.xyz, part.c2.xyz);
         \\  return caster * float4(r * p + part.t.xyz, 1.0);
         \\}
@@ -673,9 +691,10 @@ fn shader_source() -> []u8 {
         \\struct AuraOut { float4 pos [[position]]; float3 world; float3 normal; float3 local; };
         \\
         \\vertex AuraOut aura_vertex(uint vid [[vertex_id]], const device float* verts [[buffer(0)]], constant Part& part [[buffer(1)]],
-        \\    constant Uni& u [[buffer(2)]]) {
+        \\    constant Uni& u [[buffer(2)]], const device float* morphs [[buffer(4)]]) {
         \\  float3 p = float3(verts[vid * 8], verts[vid * 8 + 1], verts[vid * 8 + 2]);
         \\  float3 n = float3(verts[vid * 8 + 3], verts[vid * 8 + 4], verts[vid * 8 + 5]);
+        \\  apply_morph(vid, morphs, part, p, n);
         \\  float3x3 r = float3x3(part.c0.xyz, part.c1.xyz, part.c2.xyz);
         \\  float3 world = r * p + part.t.xyz;
         \\  float3 normal = r * n;
@@ -1312,6 +1331,9 @@ pub struct Models {
     pub loaded: i64,
     pub verts: [256]usize,
     pub index: [256]usize,
+    pub morphs: [256]usize,
+    pub morph_count: [256]i64,
+    pub vert_count: [256]i64,
     pub first: [256]i64,
     pub parts: [256]i64,
     pub total: i64,
@@ -1325,7 +1347,7 @@ pub struct Models {
 }
 
 fn new_models() -> Models {
-    return Models { loaded: 0, verts: [256]usize{}, index: [256]usize{}, first: [256]i64{}, parts: [256]i64{}, total: 0, start: [2048]i64{}, count: [2048]i64{}, skin: [2048]usize{}, flags: [2048]i64{}, value: [20480]f32{}, detail: [8192]f32{}, center: [6144]f64{} };
+    return Models { loaded: 0, verts: [256]usize{}, index: [256]usize{}, morphs: [256]usize{}, morph_count: [256]i64{}, vert_count: [256]i64{}, first: [256]i64{}, parts: [256]i64{}, total: 0, start: [2048]i64{}, count: [2048]i64{}, skin: [2048]usize{}, flags: [2048]i64{}, value: [20480]f32{}, detail: [8192]f32{}, center: [6144]f64{} };
 }
 
 fn word(bytes: []u8, at: i64) -> i64 {
@@ -1471,8 +1493,8 @@ pub fn part_world(models: &Models, scene: &Scene, i: i64, k: i64) -> [3]f64 {
     return out;
 }
 
-fn mesh_place(scene: &Scene, i: i64) -> [32]f32 {
-    var part = [32]f32{};
+fn mesh_place(scene: &Scene, i: i64) -> [44]f32 {
+    var part = [44]f32{};
     let s = cast<f64>(scene.gscale[i]) / 100000000.0;
     for 0..3 |col| {
         for 0..3 |row| {
@@ -1485,7 +1507,31 @@ fn mesh_place(scene: &Scene, i: i64) -> [32]f32 {
     return part;
 }
 
-fn mesh_sides(models: &Models, k: i64, part: &[32]f32) -> i64 {
+fn fill_morph_part(models: &Models, scene: &Scene, mesh_i: i64, id: i64, part: &var [44]f32) -> void {
+    let mcount = models.morph_count[id];
+    if mcount <= 0 or models.morphs[id] == 0 {
+        return;
+    }
+    var any_active = false;
+    for 0..scene.morphs |k| {
+        if cast<i64>(scene.mph_mesh[k]) == mesh_i {
+            let t = cast<i64>(scene.mph_target[k]);
+            if t >= 0 and t < mcount and t < 8 {
+                let w = cast<f64>(scene.mph_weight[k]) / 1000.0;
+                part[32 + t] = cast<f32>(w);
+                if scene.mph_weight[k] != 0 {
+                    any_active = true;
+                }
+            }
+        }
+    }
+    if any_active {
+        part[40] = cast<f32>(mcount);
+        part[41] = cast<f32>(models.vert_count[id]);
+    }
+}
+
+fn mesh_sides(models: &Models, k: i64, part: &[44]f32) -> i64 {
     let a = cast<f64>(part[0]) * (cast<f64>(part[5]) * cast<f64>(part[10]) - cast<f64>(part[6]) * cast<f64>(part[9]));
     let b = cast<f64>(part[1]) * (cast<f64>(part[4]) * cast<f64>(part[10]) - cast<f64>(part[6]) * cast<f64>(part[8]));
     let d = cast<f64>(part[2]) * (cast<f64>(part[4]) * cast<f64>(part[9]) - cast<f64>(part[5]) * cast<f64>(part[8]));
@@ -1499,7 +1545,7 @@ fn mesh_sides(models: &Models, k: i64, part: &[32]f32) -> i64 {
     return sides;
 }
 
-fn part_fill(models: &Models, scene: &Scene, i: i64, k: i64, compat: bool, part: &var [32]f32) -> void {
+fn part_fill(models: &Models, scene: &Scene, i: i64, k: i64, compat: bool, part: &var [44]f32) -> void {
     let color = cast<i64>(scene.gcolor[i]);
     var tint = [3]f64{ linear((color / 65536) % 256), linear((color / 256) % 256), linear(color % 256) };
     if compat {
@@ -1564,7 +1610,8 @@ pub fn load_meshes(o: &Objc, gpu: &var Gpu, dir: usize, names: fn(i64) -> []u8, 
         let vertices_at = 24 + parts * 64;
         let indices_at = vertices_at + vertices * 32;
         var image_at = indices_at + indices * 4;
-        if word(bytes, 0) != 1213418827 or word(bytes, 4) != 1 or image_at > length or vertices == 0 or indices == 0 or gpu.meshes.total + parts > 2048 {
+        let version = word(bytes, 4);
+        if word(bytes, 0) != 1213418827 or (version != 1 and version != 2) or image_at > length or vertices == 0 or indices == 0 or gpu.meshes.total + parts > 2048 {
             continue;
         }
         var skins = [96]usize{};
@@ -1584,6 +1631,17 @@ pub fn load_meshes(o: &Objc, gpu: &var Gpu, dir: usize, names: fn(i64) -> []u8, 
         }
         gpu.meshes.verts[id] = send3(o, gpu.device, c"newBufferWithBytes:length:options:", at + cast<usize>(vertices_at), cast<usize>(vertices * 32), 0);
         gpu.meshes.index[id] = send3(o, gpu.device, c"newBufferWithBytes:length:options:", at + cast<usize>(indices_at), cast<usize>(indices * 4), 0);
+        gpu.meshes.vert_count[id] = vertices;
+        gpu.meshes.morph_count[id] = 0;
+        gpu.meshes.morphs[id] = 0;
+        if version == 2 and image_at + 4 <= length {
+            let mcount = word(bytes, image_at);
+            let mbytes = mcount * vertices * 24;
+            if mcount > 0 and mcount <= 8 and image_at + 4 + mbytes <= length {
+                gpu.meshes.morphs[id] = send3(o, gpu.device, c"newBufferWithBytes:length:options:", at + cast<usize>(image_at + 4), cast<usize>(mbytes), 0);
+                gpu.meshes.morph_count[id] = mcount;
+            }
+        }
         model_parts(&var gpu.meshes, id, bytes, &skins);
     }
     if loader != 0 {
@@ -2743,11 +2801,17 @@ fn draw_part(o: &Objc, gpu: &Gpu, scene: &Scene, encoder: usize, i: i64, k: i64,
     let id = cast<i64>(scene.gid[i]);
     var part = mesh_place(scene, i);
     send3(o, encoder, c"setVertexBuffer:offset:atIndex:", gpu.meshes.verts[id], 0, 0);
+    var mbuf = gpu.meshes.morphs[id];
+    if mbuf == 0 {
+        mbuf = gpu.meshes.verts[id];
+    }
+    send3(o, encoder, c"setVertexBuffer:offset:atIndex:", mbuf, 0, 4);
     part_fill(&gpu.meshes, scene, i, k, shade_compatibility(&gpu.look), &var part);
+    fill_morph_part(&gpu.meshes, scene, i, id, &var part);
     let bytes = part.as_slice();
-    send3(o, encoder, c"setVertexBytes:length:atIndex:", address_of_floats(bytes), 128, 1);
+    send3(o, encoder, c"setVertexBytes:length:atIndex:", address_of_floats(bytes), 176, 1);
     if mode == 0 {
-        send3(o, encoder, c"setFragmentBytes:length:atIndex:", address_of_floats(bytes), 128, 1);
+        send3(o, encoder, c"setFragmentBytes:length:atIndex:", address_of_floats(bytes), 176, 1);
         var skin = gpu.meshes.skin[k];
         if skin == 0 {
             skin = gpu.white;
@@ -2766,7 +2830,7 @@ fn draw_part(o: &Objc, gpu: &Gpu, scene: &Scene, encoder: usize, i: i64, k: i64,
     }
 }
 
-pub fn aura_part(scene: &Scene, a: i64) -> [32]f32 {
+pub fn aura_part(scene: &Scene, a: i64) -> [44]f32 {
     var part = mesh_place(scene, cast<i64>(scene.amesh[a]));
     let color = cast<i64>(scene.acolor[a]);
     part[16] = cast<f32>(linear((color / 65536) % 256));
@@ -2785,13 +2849,20 @@ fn draw_auras(o: &Objc, gpu: &Gpu, scene: &Scene, encoder: usize) -> void {
     send1(o, encoder, c"setRenderPipelineState:", gpu.aura);
     send1(o, encoder, c"setDepthStencilState:", gpu.depth_read);
     for 0..scene.auras |a| {
-        let id = cast<i64>(scene.gid[cast<i64>(scene.amesh[a])]);
+        let mesh_i = cast<i64>(scene.amesh[a]);
+        let id = cast<i64>(scene.gid[mesh_i]);
         if id >= 0 and id < 256 and gpu.meshes.verts[id] != 0 {
-            let part = aura_part(scene, a);
+            var part = aura_part(scene, a);
+            fill_morph_part(&gpu.meshes, scene, mesh_i, id, &var part);
             let bytes = part.as_slice();
             send3(o, encoder, c"setVertexBuffer:offset:atIndex:", gpu.meshes.verts[id], 0, 0);
-            send3(o, encoder, c"setVertexBytes:length:atIndex:", address_of_floats(bytes), 128, 1);
-            send3(o, encoder, c"setFragmentBytes:length:atIndex:", address_of_floats(bytes), 128, 1);
+            var mbuf = gpu.meshes.morphs[id];
+            if mbuf == 0 {
+                mbuf = gpu.meshes.verts[id];
+            }
+            send3(o, encoder, c"setVertexBuffer:offset:atIndex:", mbuf, 0, 4);
+            send3(o, encoder, c"setVertexBytes:length:atIndex:", address_of_floats(bytes), 176, 1);
+            send3(o, encoder, c"setFragmentBytes:length:atIndex:", address_of_floats(bytes), 176, 1);
             for 0..gpu.meshes.parts[id] |n| {
                 let k = gpu.meshes.first[id] + n;
                 send5(o, encoder, c"drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:", 3, cast<usize>(gpu.meshes.count[k]), 1, gpu.meshes.index[id], cast<usize>(gpu.meshes.start[k] * 4));
