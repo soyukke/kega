@@ -68,7 +68,7 @@ fn win_shader_source() -> []u8 {
         \\// 舞台の左上 (画素)。
         \\cbuffer Place : register(b2) { float4 origin; };
         \\// 今描くメッシュの部分 (行列・色・光る色・金属と粗さと上塗り・モーフ重み)。
-        \\cbuffer Part : register(b3) { float4 pc0; float4 pc1; float4 pc2; float4 pt; float4 pcolor; float4 pglow; float4 pp; float4 pq; float4 pmw0; float4 pmw1; float4 pmmeta; };
+        \\cbuffer Part : register(b3) { float4 pc0; float4 pc1; float4 pc2; float4 pt; float4 pcolor; float4 pglow; float4 pp; float4 pq; float4 pmw0; float4 pmw1; float4 pmmeta; float4 pbr; float4 maps; float4 maps_more; };
         \\// 影の地図を描く時の、明かりから見た行列。
         \\cbuffer Caster : register(b4) { float4x4 caster; };
         \\StructuredBuffer<float> verts : register(t0);
@@ -339,7 +339,7 @@ fn win_shader_source() -> []u8 {
         \\  return nl * (diffuse / PI + f * vis * d);
         \\}
         \\
-        \\float3 shade(float3 albedo, float metal, float rough, float coat, float specular, float fresnel, float3 normal, float3 world, float receives, bool turn) {
+        \\float3 shade(float3 albedo, float metal, float rough, float coat, float specular, float fresnel, float3 normal, float3 world, float receives, float ao, bool turn) {
         \\  float3 n = normalize(normal);
         \\  float3 v = normalize(eye.xyz - world);
         \\  if (turn && dot(n, v) < 0.0) { n = -n; }
@@ -353,13 +353,13 @@ fn win_shader_source() -> []u8 {
         \\  if (receives > 0.5) { lit = reached(mul(light, float4(world + n * 0.03, 1.0)), shadow, lift_tex.w, 0.0004); }
         \\  float3 color = lit * sunc.rgb * (brdf(n, v, sun.xyz, diffuse, spec, f90, rough) + coat * brdf(n, v, sun.xyz, none, gloss, 1.0, 0.1));
         \\  float3 hemi = lerp(ground.rgb, sky.rgb, 0.5 + 0.5 * n.y) * sky.w;
-        \\  color += hemi * diffuse / PI;
+        \\  color += ao * hemi * diffuse / PI;
         \\  float outdoors = ground.w * tune.y;
-        \\  color += sky_irradiance(n) * diffuse * outdoors * skylit.rgb;
+        \\  color += ao * sky_irradiance(n) * diffuse * outdoors * skylit.rgb;
         \\  float3 r = reflect(-v, n);
         \\  float3 seen = lerp(sky_color(r, sun.xyz), sky_irradiance(r), saturate(rough * 0.8));
-        \\  color += seen * env_brdf(spec, f90, rough, nv) * outdoors * haze.z;
-        \\  color += coat * lerp(sky_color(r, sun.xyz), sky_irradiance(r), 0.08) * env_brdf(gloss, 1.0, 0.1, nv) * outdoors * haze.z;
+        \\  color += ao * seen * env_brdf(spec, f90, rough, nv) * outdoors * haze.z;
+        \\  color += ao * coat * lerp(sky_color(r, sun.xyz), sky_irradiance(r), 0.08) * env_brdf(gloss, 1.0, 0.1, nv) * outdoors * haze.z;
         \\  [loop] for (int k = 0; k < int(lens.z); k++) {
         \\    float3 lv = lpos[k].xyz - world;
         \\    float dist = length(lv);
@@ -444,7 +444,7 @@ fn win_shader_source() -> []u8 {
         \\  return c;
         \\}
         \\
-        \\float3 shade_godot(float3 albedo, float metal, float rough, float coat, float specular, float3 normal, float3 world, float receives, bool turn, inout float3 apart) {
+        \\float3 shade_godot(float3 albedo, float metal, float rough, float coat, float specular, float3 normal, float3 world, float receives, float ao, bool turn, inout float3 apart) {
         \\  float3 n = normalize(normal);
         \\  float3 v = normalize(eye.xyz - world);
         \\  if (turn && dot(n, v) < 0.0) { n = -n; }
@@ -458,7 +458,7 @@ fn win_shader_source() -> []u8 {
         \\  if (shading.z > 0.5) { apart = color; color = (0.0).xxx; }
         \\  float outdoors = ground.w * tune.y;
         \\  float3 ambient = lerp(ground.rgb, sky.rgb, 0.5 + 0.5 * n.y) * sky.w / PI + sky_irradiance(n) * outdoors * skylit.rgb;
-        \\  color += ambient * diffuse;
+        \\  color += ao * ambient * diffuse;
         \\  float occlusion = min(dot(ambient, float3(0.3, 0.59, 0.11)) * 8.0, 1.0);
         \\  occlusion = max(min((1.0 - rough) * metal * occlusion * 10.0, 1.0), occlusion);
         \\  float nv = saturate(dot(n, v));
@@ -466,8 +466,8 @@ fn win_shader_source() -> []u8 {
         \\  float3 toward = lerp(r, n, rough * rough);
         \\  float horizon = min(1.0 + dot(toward, n), 1.0);
         \\  float3 seen = godot_radiance(normalize(toward), sqrt(rough) * 5.0);
-        \\  color += seen * horizon * horizon * occlusion * env_brdf(f0, clamp(50.0 * f0.g, metal, 1.0), rough, nv) * outdoors * haze.z;
-        \\  color += coat * lerp(sky_color(r, sun.xyz), sky_irradiance(r), 0.08) * env_brdf(gloss, 1.0, 0.1, max(nv, 0.001)) * outdoors * haze.z;
+        \\  color += ao * seen * horizon * horizon * occlusion * env_brdf(f0, clamp(50.0 * f0.g, metal, 1.0), rough, nv) * outdoors * haze.z;
+        \\  color += ao * coat * lerp(sky_color(r, sun.xyz), sky_irradiance(r), 0.08) * env_brdf(gloss, 1.0, 0.1, max(nv, 0.001)) * outdoors * haze.z;
         \\  [loop] for (int k = 0; k < int(lens.z); k++) {
         \\    float3 lv = lpos[k].xyz - world;
         \\    float dist = length(lv);
@@ -592,10 +592,10 @@ fn win_shader_source() -> []u8 {
         \\    if (material == 2) { rough = 0.08; metal = 0.8; }
         \\    if (i.surface.x >= 0.0) { rough = i.surface.x; }
         \\#ifdef POST
-        \\    if (shading.x > 0.5) { color = shade_godot(albedo, metal, rough, 0.0, i.surface.y, i.normal, i.world, i.receives, true, apart); }
-        \\    else { color = shade(albedo, metal, rough, 0.0, i.surface.y, i.surface.z, i.normal, i.world, i.receives, true); }
+        \\    if (shading.x > 0.5) { color = shade_godot(albedo, metal, rough, 0.0, i.surface.y, i.normal, i.world, i.receives, 1.0, true, apart); }
+        \\    else { color = shade(albedo, metal, rough, 0.0, i.surface.y, i.surface.z, i.normal, i.world, i.receives, 1.0, true); }
         \\#else
-        \\    color = shade(albedo, metal, rough, 0.0, i.surface.y, i.surface.z, i.normal, i.world, i.receives, true);
+        \\    color = shade(albedo, metal, rough, 0.0, i.surface.y, i.surface.z, i.normal, i.world, i.receives, 1.0, true);
         \\#endif
         \\  }
         \\#ifdef POST
@@ -683,6 +683,41 @@ fn win_shader_source() -> []u8 {
         \\  return float4(o.xyz * d.y, o.w * d.z);
         \\}
         \\
+        \\float4 pbr_panel(float3 p, float3 n, float cells, float width) {
+        \\  float3 offset = frac(p + 0.5) - 0.5;
+        \\  float3 distance = abs(offset);
+        \\  float3 t = clamp(distance / width, 0.0, 1.0);
+        \\  float3 weight = max(1.0 - n * n, 0.0) * (1.0 - smoothstep(width * 0.5, width * 2.0, cells));
+        \\  float3 mask = (1.0 - t * t * (3.0 - 2.0 * t)) * weight;
+        \\  float3 slope = 6.0 * t * (1.0 - t) * sign(offset) * weight;
+        \\  return float4(slope, clamp(mask.x + mask.y + mask.z, 0.0, 1.0));
+        \\}
+        \\
+        \\float pbr_ao(float3 dx, float3 dy, float3 nx, float3 ny, float groove, float strength) {
+        \\  float curvature = -(dot(dx, nx) + dot(dy, ny)) / max(dot(dx, dx) + dot(dy, dy), 0.00000001);
+        \\  return 1.0 - strength * max(groove, 0.65 * smoothstep(0.5, 8.0, curvature));
+        \\}
+        \\
+        \\float pbr_softbox(float3 ray, float3 direction, float size, float blur) {
+        \\  float spread = size + blur;
+        \\  return (size / spread) * exp((clamp(dot(ray, normalize(direction)), -1.0, 1.0) - 1.0) / spread);
+        \\}
+        \\
+        \\float3 pbr_reflection(float3 ray, float rough) {
+        \\  float blur = rough * rough * 0.36;
+        \\  float key = pbr_softbox(ray, float3(-0.65, 0.80, -0.45), 0.09, blur);
+        \\  float strip = pbr_softbox(ray, float3(0.77, 0.20, -0.55), 0.022, blur);
+        \\  float rim = pbr_softbox(ray, float3(0.15, 0.45, 0.88), 0.045, blur);
+        \\  return float3(0.045, 0.052, 0.065)
+        \\       + key * float3(2.8, 2.55, 2.23)
+        \\       + strip * float3(1.45, 1.72, 2.25)
+        \\       + rim * float3(2.5, 2.65, 2.95);
+        \\}
+        \\
+        \\float3 pbr_hemi(float3 normal) {
+        \\  return lerp(float3(0.028, 0.024, 0.022), float3(0.24, 0.26, 0.30), 0.5 + 0.5 * normal.y);
+        \\}
+        \\
         \\Lit mesh_fragment(MeshOut i, bool front : SV_IsFrontFace) {
         \\  float4 base = pcolor * skin.Sample(smooth, i.uv);
         \\  float2 factor = pq.z > 0.5 ? max(1.0 + i.uv, 0.0) : (1.0).xx;
@@ -705,12 +740,40 @@ fn win_shader_source() -> []u8 {
         \\#else
         \\  if (pp.w > 0.5) { return both(float4(to_srgb(base.rgb) * base.a, base.a), float4(base.rgb * base.a, base.a)); }
         \\#endif
+        \\  float metal = pp.x;
+        \\  float ao = 1.0;
+        \\  float3 studio = float3(0.0, 0.0, 0.0);
+        \\  if (pbr.x > 0.5) {
+        \\    float3 away = i.world - pt.xyz;
+        \\    float size = max(dot(pc0.xyz, pc0.xyz), 0.00000001);
+        \\    float3 p = float3(dot(pc0.xyz, away), dot(pc1.xyz, away), dot(pc2.xyz, away)) / size;
+        \\    float3 geometric = normalize(front ? i.normal : -i.normal);
+        \\    float3 n = normalize(float3(dot(pc0.xyz, geometric), dot(pc1.xyz, geometric), dot(pc2.xyz, geometric)));
+        \\    float3 dpdx = ddx(p);
+        \\    float3 dpdy = ddy(p);
+        \\    float cells = max(length(dpdx), length(dpdy)) * pbr.w;
+        \\    float4 panel = float4(0.0, 0.0, 0.0, 0.0);
+        \\    if (pbr.w > 0.0) {
+        \\      panel = pbr_panel(p * pbr.w, n, cells, maps.x);
+        \\    }
+        \\    ao = pbr_ao(dpdx, dpdy, ddx(n), ddy(n), panel.w, pbr.z);
+        \\    base.rgb *= 1.0 - panel.w * maps.y;
+        \\    rough = clamp(rough + panel.w * maps.w, 0.06, 1.0);
+        \\    metal = clamp(metal + panel.w * maps_more.x, 0.0, 1.0);
+        \\    float3 slope = (pc0.xyz * panel.x + pc1.xyz * panel.y + pc2.xyz * panel.z) / sqrt(size);
+        \\    normal = normalize(normal - maps.z * (slope - geometric * dot(geometric, slope)));
+        \\    float3 view = normalize(eye.xyz - i.world);
+        \\    float3 f0 = lerp(float3(0.04, 0.04, 0.04) * pq.x, base.rgb, metal);
+        \\    float f90 = lerp(pq.y, 1.0, metal);
+        \\    studio = ao * pbr.y * (pbr_hemi(normal) * base.rgb * (1.0 - metal)
+        \\           + pbr_reflection(reflect(-view, normal), rough) * env_brdf(f0, f90, rough, clamp(dot(view, normal), 0.0, 1.0)));
+        \\  }
         \\#ifdef POST
         \\  float3 apart = (0.0).xxx;
-        \\  float3 color = (shading.x > 0.5 ? shade_godot(base.rgb, pp.x, rough, pp.z, pq.x, normal, i.world, 1.0, false, apart) : shade(base.rgb, pp.x, rough, pp.z, pq.x, pq.y, normal, i.world, 1.0, false)) + pglow.rgb * factor.x;
+        \\  float3 color = (shading.x > 0.5 ? shade_godot(base.rgb, metal, rough, pp.z, pq.x, normal, i.world, 1.0, ao, false, apart) : shade(base.rgb, metal, rough, pp.z, pq.x, pq.y, normal, i.world, 1.0, ao, false)) + studio + pglow.rgb * factor.x;
         \\  if (shading.z > 0.5) { return finish_apart(color, apart, i.world, base.a, i.pos.xy); }
         \\#else
-        \\  float3 color = shade(base.rgb, pp.x, rough, pp.z, pq.x, pq.y, normal, i.world, 1.0, false) + pglow.rgb * factor.x;
+        \\  float3 color = shade(base.rgb, metal, rough, pp.z, pq.x, pq.y, normal, i.world, 1.0, ao, false) + studio + pglow.rgb * factor.x;
         \\#endif
         \\  return finish(color, i.world, base.a, i.pos.xy);
         \\}
@@ -1408,7 +1471,7 @@ pub fn win_open_gpu(device: usize, context: usize) -> WinGpu {
     gpu.uniform = win_constants(device, uniform_floats() * 4);
     gpu.batch = win_constants(device, 16);
     gpu.place = win_constants(device, 16);
-    gpu.part = win_constants(device, 176);
+    gpu.part = win_constants(device, 224);
     gpu.caster = win_constants(device, 64);
 
     var v = [12000]f32{};
@@ -1890,6 +1953,10 @@ pub fn win_make_models(var gpu: WinGpu) -> void {
                 print("mesh_data: 上限を超えた形を作らなかった");
             }
             if m.vertices < 3 or m.indices < 3 {
+                continue;
+            }
+            if gpu.meshes.total + mesh_legacy_prefix(m) + mesh_pbr_count(m) > 2048 {
+                print("mesh_data: 材質スロットの上限を超えた形を作らなかった");
                 continue;
             }
             let floats = m.v.as_slice();

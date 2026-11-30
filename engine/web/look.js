@@ -364,7 +364,7 @@ const SPECULAR_FRAGMENT = THREE.ShaderChunk.lights_physical_fragment
   .replace("material.specularColor = mix( vec3( 0.04 ), diffuseColor.rgb, metalnessFactor );", "material.specularColor = mix( vec3( 0.04 ) * kegaSpecular, diffuseColor.rgb, metalnessFactor );");
 function withSpecular(material, specular) {
   material.onBeforeCompile = (shader) => {
-    codeShader(material, shader);
+    codeShader(material, shader, specular);
     shader.uniforms.kegaSpecular = specular.f0;
     shader.uniforms.kegaFresnel = specular.f90;
     shader.fragmentShader = shader.fragmentShader
@@ -475,12 +475,89 @@ function detailShader(shader, detail) {
     .replace("#include <normal_fragment_maps>", "#include <normal_fragment_maps>\nkegaFlat = normalize( kegaFlat - ( kegaDetailValue.xyz - kegaFlat * dot( kegaDetailValue.xyz, kegaFlat ) ) );\nnormal = normalize( normalMatrix * kegaFlat );\n#ifdef DOUBLE_SIDED\nnormal *= faceDirection;\n#endif");
 }
 // 細部を先に、係数を後に差し替える (粗さは係数を掛けてから細部を足す。Mac・Windows と同じ順)。
-function codeShader(material, shader) {
+const PBR_PARS = `
+vec4 pbr_panel(vec3 p, vec3 n, float cells, float width) {
+  vec3 offset = fract(p + 0.5) - 0.5;
+  vec3 distance = abs(offset);
+  vec3 t = clamp(distance / width, 0.0, 1.0);
+  vec3 weight = max(1.0 - n * n, 0.0) * (1.0 - smoothstep(width * 0.5, width * 2.0, cells));
+  vec3 mask = (1.0 - t * t * (3.0 - 2.0 * t)) * weight;
+  vec3 slope = 6.0 * t * (1.0 - t) * sign(offset) * weight;
+  return vec4(slope, clamp(mask.x + mask.y + mask.z, 0.0, 1.0));
+}
+
+float pbr_ao(vec3 dx, vec3 dy, vec3 nx, vec3 ny, float groove, float strength) {
+  float curvature = -(dot(dx, nx) + dot(dy, ny)) / max(dot(dx, dx) + dot(dy, dy), 0.00000001);
+  return 1.0 - strength * max(groove, 0.65 * smoothstep(0.5, 8.0, curvature));
+}
+
+float pbr_softbox(vec3 ray, vec3 direction, float size, float blur) {
+  float spread = size + blur;
+  return (size / spread) * exp((clamp(dot(ray, normalize(direction)), -1.0, 1.0) - 1.0) / spread);
+}
+
+vec3 pbr_reflection(vec3 ray, float rough) {
+  float blur = rough * rough * 0.36;
+  float key = pbr_softbox(ray, vec3(-0.65, 0.80, -0.45), 0.09, blur);
+  float strip = pbr_softbox(ray, vec3(0.77, 0.20, -0.55), 0.022, blur);
+  float rim = pbr_softbox(ray, vec3(0.15, 0.45, 0.88), 0.045, blur);
+  return vec3(0.045, 0.052, 0.065)
+       + key * vec3(2.8, 2.55, 2.23)
+       + strip * vec3(1.45, 1.72, 2.25)
+       + rim * vec3(2.5, 2.65, 2.95);
+}
+
+vec3 pbr_hemi(vec3 normal) {
+  return mix(vec3(0.028, 0.024, 0.022), vec3(0.24, 0.26, 0.30), 0.5 + 0.5 * normal.y);
+}
+`;
+
+function pbrShader(shader, material, specular) {
+  const { kegaPbr: pbr, kegaDetail: detail } = material.userData;
+  shader.uniforms.kegaPbr = { value: new THREE.Vector4(...pbr.slice(5, 9)) };
+  shader.uniforms.kegaMaps = { value: new THREE.Vector4(...pbr.slice(9, 13)) };
+  const varyings = "varying vec3 vPbrPosition;\nvarying vec3 vPbrNormal;";
+  shader.vertexShader = shader.vertexShader
+    .replace("#include <common>", `#include <common>\n${varyings}`)
+    .replace("#include <begin_vertex>", "#include <begin_vertex>\nvPbrPosition = position;\nvPbrNormal = normal;");
+  shader.fragmentShader = shader.fragmentShader
+    .replace("#include <common>", `#include <common>
+${varyings}
+${detail ? "" : "uniform mat3 normalMatrix;"}
+uniform vec4 kegaPbr;
+uniform vec4 kegaMaps;
+${PBR_PARS}`)
+    .replace("#include <metalnessmap_fragment>", `#include <metalnessmap_fragment>
+vec3 pbrNormal = normalize(vPbrNormal) * (gl_FrontFacing ? 1.0 : -1.0);
+vec3 pbrDx = dFdx(vPbrPosition);
+vec3 pbrDy = dFdy(vPbrPosition);
+float pbrCells = max(length(pbrDx), length(pbrDy)) * kegaPbr.z;
+vec4 panel = kegaPbr.z > 0.0 ? pbr_panel(vPbrPosition * kegaPbr.z, pbrNormal, pbrCells, kegaPbr.w) : vec4(0.0);
+float pbrAo = pbr_ao(pbrDx, pbrDy, dFdx(pbrNormal), dFdy(pbrNormal), panel.w, kegaPbr.y);
+diffuseColor.rgb *= 1.0 - panel.w * kegaMaps.x;
+roughnessFactor = clamp(roughnessFactor + panel.w * kegaMaps.z, 0.06, 1.0);
+metalnessFactor = clamp(metalnessFactor + panel.w * kegaMaps.w, 0.0, 1.0);`)
+    .replace("#include <clearcoat_normal_fragment_begin>", `vec3 pbrSlope = panel.xyz - pbrNormal * dot(pbrNormal, panel.xyz);
+normal = normalize(normal - kegaMaps.y * (normalMatrix * pbrSlope) / length(normalMatrix * pbrNormal));
+#include <clearcoat_normal_fragment_begin>`)
+    .replace("#include <aomap_fragment>", `#include <aomap_fragment>
+vec3 pbrWorldNormal = inverseTransformDirection(normal, viewMatrix);
+vec3 pbrRay = inverseTransformDirection(reflect(-geometryViewDir, normal), viewMatrix);
+vec3 pbrF0 = mix(vec3(0.04) * ${specular ? "kegaSpecular" : "1.0"}, diffuseColor.rgb, metalnessFactor);
+float pbrF90 = mix(${specular ? "kegaFresnel" : "1.0"}, 1.0, metalnessFactor);
+vec3 pbrReflection = pbr_reflection(pbrRay, roughnessFactor) * EnvironmentBRDF(normal, geometryViewDir, pbrF0, pbrF90, roughnessFactor);
+vec3 pbrFill = pbr_hemi(pbrWorldNormal) * diffuseColor.rgb * (1.0 - metalnessFactor);
+reflectedLight.indirectDiffuse = pbrAo * (reflectedLight.indirectDiffuse + kegaPbr.x * pbrFill);
+reflectedLight.indirectSpecular = pbrAo * (reflectedLight.indirectSpecular + kegaPbr.x * pbrReflection);`);
+}
+
+function codeShader(material, shader, specular) {
+  if (material.userData.kegaPbr) pbrShader(shader, material, specular);
   if (material.userData.kegaDetail) detailShader(shader, material.userData.kegaDetail);
   if (material.userData.kegaFactors === true) factorShader(shader);
 }
 function codeKey(material) {
-  return `${material.userData.kegaDetail ? "-detail" : ""}${material.userData.kegaFactors === true ? "-factors" : ""}`;
+  return `${material.userData.kegaPbr ? "-pbr" : ""}${material.userData.kegaDetail ? "-detail" : ""}${material.userData.kegaFactors === true ? "-factors" : ""}`;
 }
 function withCode(material) {
   if (codeKey(material) === "") return material;
@@ -2160,28 +2237,50 @@ export function createLook(canvasHost, materials = {}, values) {
     async loadMeshes(dir, names) {
       await Promise.all(names.map((name, id) => (name ? loadMesh(dir, id, name) : null)));
     },
-    // コードで作った形 (kizu の mesh_data): 頂点は位置 3・法線 3・係数 2 (色・粗さ) の並び、材質は 1 つ (地の色は color、画素ごとの細部は detail)。
-    // glb を読んだ時と同じ形 (Group の下の Mesh) にして、同じ番号の表に入れる (描き方は setMeshes のまま)。
     addMesh({ id, vertices, indices, metallic, roughness, twoSided, color: base, detail }) {
       const packed = new THREE.InterleavedBuffer(vertices, 8);
-      const geometry = new THREE.BufferGeometry();
-      geometry.setAttribute("position", new THREE.InterleavedBufferAttribute(packed, 3, 0));
-      geometry.setAttribute("normal", new THREE.InterleavedBufferAttribute(packed, 3, 3));
-      geometry.setAttribute("kegaFactor", new THREE.InterleavedBufferAttribute(packed, 2, 6));
-      geometry.setIndex(new THREE.BufferAttribute(indices, 1));
-      const material = new THREE.MeshStandardMaterial({ metalness: metallic, roughness, side: twoSided ? THREE.DoubleSide : THREE.FrontSide });
-      if (shade) godotTint(material.color, base ?? 0xffffff);
-      else material.color.setHex(base ?? 0xffffff);
+      const position = new THREE.InterleavedBufferAttribute(packed, 3, 0);
+      const normal = new THREE.InterleavedBufferAttribute(packed, 3, 3);
+      const factors = new THREE.InterleavedBufferAttribute(packed, 2, 6);
+      const index = new THREE.BufferAttribute(indices, 1);
       let varied = false;
       for (let k = 6; k < vertices.length && !varied; k += 8) varied = vertices[k] !== 0 || vertices[k + 1] !== 0;
-      if (varied) material.userData.kegaFactors = true;
-      if (detail && detail[0] > 0) material.userData.kegaDetail = [...detail];
-      const node = new THREE.Mesh(geometry, withCode(material));
-      node.castShadow = true;
-      node.receiveShadow = true;
-      node.frustumCulled = false;
       const object = new THREE.Group();
-      object.add(node);
+      function addPart(start, end, pbr) {
+        const geometry = new THREE.BufferGeometry();
+        geometry.setAttribute("position", position);
+        geometry.setAttribute("normal", normal);
+        geometry.setAttribute("kegaFactor", factors);
+        geometry.setIndex(index);
+        geometry.setDrawRange(start, end - start);
+        const material = new THREE.MeshStandardMaterial({
+          metalness: pbr?.[1] ?? metallic,
+          roughness: pbr?.[2] ?? roughness,
+          side: twoSided ? THREE.DoubleSide : THREE.FrontSide,
+        });
+        const albedo = pbr?.[0] ?? base ?? 0xffffff;
+        if (shade) godotTint(material.color, albedo);
+        else material.color.setHex(albedo);
+        if (pbr) {
+          material.emissive.setHex(pbr[3]);
+          material.emissiveIntensity = pbr[4];
+          material.userData.kegaPbr = pbr;
+        }
+        if (varied) material.userData.kegaFactors = true;
+        if (detail && detail[0] > 0) material.userData.kegaDetail = [...detail];
+        const node = new THREE.Mesh(geometry, withCode(material));
+        node.castShadow = true;
+        node.receiveShadow = true;
+        node.frustumCulled = false;
+        object.add(node);
+      }
+      const first = 128 + id * 128;
+      const legacyEnd = values?.[first] ?? indices.length;
+      if (legacyEnd > 0) addPart(0, legacyEnd);
+      for (let at = first; at < first + 128 && values?.[at] !== undefined; at += 16) {
+        const end = at + 16 < first + 128 ? values[at + 16] ?? indices.length : indices.length;
+        addPart(values[at], end, values.slice(at + 1, at + 14));
+      }
       templates[id] = object;
     },
     loadMesh,

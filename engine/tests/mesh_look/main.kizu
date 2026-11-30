@@ -23,9 +23,77 @@ fn half(var m: engine::MeshData, at: i64, factor: f64) -> void {
     }
 }
 
+fn material_sample(var m: engine::MeshData, part: i64, enhanced: bool, emissive: bool) -> void {
+    let start = engine::mesh_mark(m);
+    let straight = engine::basis_identity();
+    if part == 0 {
+        var brass = engine::pbr_material(0xD7A557, 0.96, 0.22);
+        brass.ao_strength = 0.5;
+        if enhanced and !engine::mesh_set_pbr(var m, brass) {
+            m.lost = m.lost + 1;
+        }
+        var profile = engine::new_outline();
+        engine::outline_point(var profile, 0.0, 0.0);
+        engine::outline_point(var profile, 0.78, 0.0);
+        engine::outline_point(var profile, 0.97, 0.15);
+        engine::outline_point(var profile, 0.97, 0.30);
+        engine::outline_point(var profile, 0.84, 0.40);
+        engine::outline_point(var profile, 0.81, 0.92);
+        engine::outline_arc(var profile, 0.52, 0.92, 0.29, 0.0, math::pi<f64>() / 2.0, 16);
+        engine::outline_point(var profile, 0.0, 1.21);
+        engine::mesh_lathe(var m, profile, 96, 0.72);
+        engine::mesh_move(var m, start, 1.45, 0.0, 0.0, straight, 1.0);
+        m.color = brass.albedo;
+    } else if part == 1 {
+        var ceramic = engine::pbr_material(0xD8D5CE, 0.0, 0.24);
+        ceramic.ao_strength = 0.78;
+        ceramic.map = engine::pbr_panels(1.75, 0.082);
+        ceramic.map.albedo = 0.38;
+        ceramic.map.normal = 0.7;
+        ceramic.map.roughness = 0.33;
+        ceramic.map.metallic = 0.08;
+        if enhanced and !engine::mesh_set_pbr(var m, ceramic) {
+            m.lost = m.lost + 1;
+        }
+        var box = engine::taper_box(2.22, 1.65, 1.43);
+        box.top_w = 1.91;
+        box.top_d = 1.39;
+        box.radius = 0.27;
+        box.edge = 0.14;
+        engine::mesh_taper_box(var m, box);
+        engine::mesh_move(var m, start, -1.1, 0.0, 0.08, straight, 1.0);
+        m.color = ceramic.albedo;
+    } else {
+        var lens = engine::pbr_material(0x0A3050, 0.0, 0.21);
+        lens.emissive = 0x0074FF;
+        if emissive {
+            lens.emission = 5.3;
+        }
+        if enhanced and !engine::mesh_set_pbr(var m, lens) {
+            m.lost = m.lost + 1;
+        }
+        let section = engine::outline_circle(0.29, 48);
+        engine::mesh_extrude(var m, section, 0.12, 0.035, 4, 0.7);
+        let toward = [9]f64{ 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, -1.0, 0.0 };
+        engine::mesh_move(var m, start, -1.1, 0.74, -0.66, toward, 1.0);
+        m.color = lens.albedo;
+    }
+}
+
 fn shapes(id: i64, var m: engine::MeshData) -> void {
     let crease = 0.6;
-    if id == 0 {
+    if id >= 14 {
+        for 0..3 |part| {
+            material_sample(var m, part, true, id == 14);
+        }
+        m.detail_scale = 20.0;
+        m.detail_bump = 0.10;
+        m.detail_rough = 0.09;
+        m.detail_kind = engine::detail_scratch();
+    } else if id >= 11 {
+        material_sample(var m, id - 11, false, false);
+        m.roughness = 0.42;
+    } else if id == 0 {
         dome(var m);
     } else if id == 4 {
         dome(var m);
@@ -89,7 +157,7 @@ fn shapes(id: i64, var m: engine::MeshData) -> void {
 fn probe_look() -> engine::Look {
     var look = engine::default_look();
     look.mesh_data = shapes;
-    look.mesh_data_count = 11;
+    look.mesh_data_count = 16;
     return look;
 }
 
@@ -104,6 +172,23 @@ fn scene(var frame: engine::Frame, which: i64) -> void {
     engine::add_shape(var frame.scene, 0.0, -0.2, 0.0, 60.0, 0.4, 60.0, 0.0, 0.0, 0.0, 0x8A8078, engine::material_plain(), engine::shape_block(), 1.0);
     let straight = engine::basis_identity();
     let turned = engine::basis_yaw(0.5);
+    if which >= 3 {
+        frame.scene.color[0] = 0x343A43;
+        frame.scene.w[0] = engine::mm(120.0);
+        frame.scene.d[0] = engine::mm(120.0);
+        frame.scene.eye = [3]i32{ engine::mm(0.1), engine::mm(2.6), engine::mm(-5.8) };
+        frame.scene.target = [3]i32{ 0, engine::mm(0.70), 0 };
+        frame.scene.fov = engine::mm(0.57);
+        if which == 3 {
+            for 11..14 |id| {
+                engine::add_mesh(var frame.scene, id, 0.0, 0.0, 0.0, straight, 1.0, 0xFFFFFF, 0.0);
+            }
+        } else {
+            engine::add_mesh(var frame.scene, 10 + which, 0.0, 0.0, 0.0, straight, 1.0, 0xFFFFFF, 0.0);
+            engine::set_mesh_specular(var frame.scene, 0.9);
+        }
+        return;
+    }
     if which == 2 {
         engine::add_mesh(var frame.scene, 7, 3.6, 0.0, 0.0, straight, 1.25, 0x3F6FA8, 0.0);
         engine::add_mesh(var frame.scene, 8, 1.2, 0.0, 0.0, straight, 1.25, 0xE8ECF4, 0.0);
@@ -137,11 +222,10 @@ export "browser" fn look() -> i32 {
     return 1;
 }
 
-fn shoot(path: []u8, factors: []u8, detail: []u8) -> bool {
+fn shoot() -> std::process::Error!bool {
     let assets = engine::no_assets();
     let look = probe_look();
     var frame = engine::new_frame();
-    scene(var frame, 0);
     var done = true;
     comptime if std::target::is_windows() {
         var shots = engine::win_shots_open(assets, look, 640, 360);
@@ -149,13 +233,11 @@ fn shoot(path: []u8, factors: []u8, detail: []u8) -> bool {
             print("mesh_look: no GPU");
             return true;
         }
-        done = engine::win_shots_frame(var shots, frame, texts, path) and done;
-        engine::reset_frame(var frame);
-        scene(var frame, 1);
-        done = engine::win_shots_frame(var shots, frame, texts, factors) and done;
-        engine::reset_frame(var frame);
-        scene(var frame, 2);
-        done = engine::win_shots_frame(var shots, frame, texts, detail) and done;
+        for 0..6 |which| {
+            engine::reset_frame(var frame);
+            scene(var frame, which);
+            done = engine::win_shots_frame(var shots, frame, texts, try std::process::arg(which)) and done;
+        }
         done = engine::win_shots_close(var shots) and done;
     } else {
         var shots = engine::mac_shots_open(assets, look, 640, 360);
@@ -163,13 +245,11 @@ fn shoot(path: []u8, factors: []u8, detail: []u8) -> bool {
             print("mesh_look: no GPU");
             return true;
         }
-        done = engine::mac_shots_frame(var shots, frame, texts, path) and done;
-        engine::reset_frame(var frame);
-        scene(var frame, 1);
-        done = engine::mac_shots_frame(var shots, frame, texts, factors) and done;
-        engine::reset_frame(var frame);
-        scene(var frame, 2);
-        done = engine::mac_shots_frame(var shots, frame, texts, detail) and done;
+        for 0..6 |which| {
+            engine::reset_frame(var frame);
+            scene(var frame, which);
+            done = engine::mac_shots_frame(var shots, frame, texts, try std::process::arg(which)) and done;
+        }
         done = engine::mac_shots_close(var shots) and done;
     }
     return done;
@@ -177,7 +257,7 @@ fn shoot(path: []u8, factors: []u8, detail: []u8) -> bool {
 
 pub fn main() -> std::process::Error!std::process::ExitStatus {
     comptime if std::target::is_native() {
-        if !shoot(try std::process::arg(0), try std::process::arg(1), try std::process::arg(2)) {
+        if !(try shoot()) {
             print("mesh_look: shot failed");
             return std::process::ExitStatus::Failure;
         }
