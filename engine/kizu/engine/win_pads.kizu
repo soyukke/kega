@@ -51,7 +51,7 @@ fn win_raw_u32(bytes: []u8, at: i64) -> i64 {
     return cast<i64>(bytes[at]) + cast<i64>(bytes[at + 1]) * 256 + cast<i64>(bytes[at + 2]) * 65536 + cast<i64>(bytes[at + 3]) * 16777216;
 }
 
-fn win_raw_slot(raw: &var WinRawPads, device: usize) -> i64 {
+fn win_raw_slot(var raw: WinRawPads, device: usize) -> i64 {
     for 0..pad_slots() |slot| {
         if raw.device[slot] == device {
             return slot;
@@ -68,7 +68,7 @@ fn win_raw_slot(raw: &var WinRawPads, device: usize) -> i64 {
     let size_view = size.as_mut_slice();
     let view = info.as_mut_bytes();
     // SAFETY: info is an RID_DEVICE_INFO of 32 bytes with cbSize set; 536870923 is RIDI_DEVICEINFO.
-    let got = unsafe GetRawInputDeviceInfoW(device, 536870923, win_mut_address_u8(view), win_mut_address_u32(size_view));
+    let got = unsafe GetRawInputDeviceInfoW(device, 536870923, win_mut_address_u8(var view), win_mut_address_u32(var size_view));
     let vendor = win_raw_u32(view, 8);
     let product = win_raw_u32(view, 12);
     if got == 4294967295 or !pad_report_known(vendor, product) {
@@ -87,13 +87,13 @@ fn win_raw_slot(raw: &var WinRawPads, device: usize) -> i64 {
     return -1;
 }
 
-pub fn win_raw_pads_input(raw: &var WinRawPads, input: i64) -> void {
+pub fn win_raw_pads_input(var raw: WinRawPads, input: i64) -> void {
     var storage = [1024]u8{};
     var size = [1]u32{ 1024 };
     let size_view = size.as_mut_slice();
     let view = storage.as_mut_bytes();
     // SAFETY: view has size bytes; 268435459 is RID_INPUT and 24 is sizeof(RAWINPUTHEADER) on x64.
-    let got = cast<i64>(unsafe GetRawInputData(input, 268435459, win_mut_address_u8(view), win_mut_address_u32(size_view), 24));
+    let got = cast<i64>(unsafe GetRawInputData(input, 268435459, win_mut_address_u8(var view), win_mut_address_u32(var size_view), 24));
     if got < 32 or got > 1024 or win_raw_u32(view, 0) != 2 {
         return;
     }
@@ -102,7 +102,7 @@ pub fn win_raw_pads_input(raw: &var WinRawPads, input: i64) -> void {
         return;
     }
     let device = cast<usize>(win_raw_u32(view, 8) + win_raw_u32(view, 12) * 4294967296);
-    let slot = win_raw_slot(raw, device);
+    let slot = win_raw_slot(var raw, device);
     if slot < 0 {
         return;
     }
@@ -116,7 +116,7 @@ pub fn win_raw_pads_input(raw: &var WinRawPads, input: i64) -> void {
     }
 }
 
-fn win_raw_forget(raw: &var WinRawPads, slot: i64) -> void {
+fn win_raw_forget(var raw: WinRawPads, slot: i64) -> void {
     raw.device[slot] = 0;
     raw.buttons[slot] = 0;
     for 0..pad_axis_count() |k| {
@@ -124,10 +124,10 @@ fn win_raw_forget(raw: &var WinRawPads, slot: i64) -> void {
     }
 }
 
-pub fn win_raw_pads_removed(raw: &var WinRawPads, device: usize) -> void {
+pub fn win_raw_pads_removed(var raw: WinRawPads, device: usize) -> void {
     for 0..pad_slots() |slot| {
         if raw.device[slot] == device {
-            win_raw_forget(raw, slot);
+            win_raw_forget(var raw, slot);
         }
     }
 }
@@ -163,7 +163,7 @@ pub fn new_win_pads() -> WinPads {
     return WinPads { pads: new_pads(), get: get, set: set, wait: [4]i64{}, rumbles: new_rumbles(false) };
 }
 
-pub fn win_pads_can_rumble(pads: &WinPads) -> bool {
+pub fn win_pads_can_rumble(pads: WinPads) -> bool {
     return pads.set != 0;
 }
 
@@ -171,23 +171,23 @@ fn win_motor(level: i64) -> u16 {
     return cast<u16>(math::max<i64>(0, math::min<i64>(1000, level)) * 65535 / 1000);
 }
 
-fn win_set_motors(pads: &WinPads, slot: i64, weak: i64, strong: i64) -> void {
+fn win_set_motors(pads: WinPads, slot: i64, weak: i64, strong: i64) -> void {
     if pads.set == 0 {
         return;
     }
-    var vibration = WinVibration { left: win_motor(strong), right: win_motor(weak) };
+    var vibration = [1]WinVibration{ WinVibration { left: win_motor(strong), right: win_motor(weak) } };
     // SAFETY: XInputSetState(DWORD, XINPUT_VIBRATION*) from the DLL loaded above; WinVibration has the XINPUT_VIBRATION layout.
-    let f = unsafe cast<extern "c" fn(u32, &var WinVibration) -> u32>(unsafe ptr_from_int<ptr<const u8>>(pads.set));
+    let f = unsafe cast<extern "c" fn(u32, ptr<WinVibration>) -> u32>(unsafe ptr_from_int<ptr<const u8>>(pads.set));
     // SAFETY: as above.
-    unsafe f(cast<u32>(slot), &var vibration);
+    unsafe f(cast<u32>(slot), ffi_mut_slot_ptr<WinVibration>(var vibration));
 }
 
-pub fn win_rumble_frame(pads: &var WinPads, notes: &Notes, heard: bool, now: i64) -> void {
+pub fn win_rumble_frame(var pads: WinPads, notes: Notes, heard: bool, now: i64) -> void {
     if heard {
-        rumbles_hear(&var pads.rumbles, &pads.pads, notes, now);
+        rumbles_hear(var pads.rumbles, pads.pads, notes, now);
     }
     for 0..pad_slots() |slot| {
-        let act = rumbles_step(&var pads.rumbles, slot, now);
+        let act = rumbles_step(var pads.rumbles, slot, now);
         if act == rumble_play() {
             win_set_motors(pads, slot, pads.rumbles.weak[slot], pads.rumbles.strong[slot]);
         } else if act == rumble_halt() {
@@ -196,7 +196,7 @@ pub fn win_rumble_frame(pads: &var WinPads, notes: &Notes, heard: bool, now: i64
     }
 }
 
-pub fn win_rumble_off(pads: &WinPads) -> void {
+pub fn win_rumble_off(pads: WinPads) -> void {
     for 0..pad_slots() |slot| {
         if pads.rumbles.playing[slot] {
             win_set_motors(pads, slot, 0, 0);
@@ -204,18 +204,21 @@ pub fn win_rumble_off(pads: &WinPads) -> void {
     }
 }
 
-pub fn win_pads_ready(pads: &WinPads) -> bool {
+pub fn win_pads_ready(pads: WinPads) -> bool {
     return pads.get != 0;
 }
 
-pub fn win_read_pad(pads: &WinPads, slot: i64, state: &var WinPadState) -> bool {
+pub fn win_read_pad(pads: WinPads, slot: i64, var state: WinPadState) -> bool {
     if pads.get == 0 {
         return false;
     }
     // SAFETY: XInputGetState(DWORD, XINPUT_STATE*) from the DLL loaded above; WinPadState has the XINPUT_STATE layout.
-    let f = unsafe cast<extern "c" fn(u32, &var WinPadState) -> u32>(unsafe ptr_from_int<ptr<const u8>>(pads.get));
+    let f = unsafe cast<extern "c" fn(u32, ptr<WinPadState>) -> u32>(unsafe ptr_from_int<ptr<const u8>>(pads.get));
     // SAFETY: as above.
-    return unsafe f(cast<u32>(slot), state) == 0;
+    var state_slot = [1]WinPadState{ state };
+    let result = unsafe f(cast<u32>(slot), ffi_mut_slot_ptr<WinPadState>(var state_slot)) == 0;
+    state = state_slot[0];
+    return result;
 }
 
 fn win_pad_has(buttons: i64, mask: i64) -> bool {
@@ -226,7 +229,7 @@ fn win_pad_axis(value: i16, sign: i64) -> i64 {
     return cast<i64>(value) * sign * 1000 / 32767;
 }
 
-pub fn win_pad_buttons(state: &WinPadState) -> i64 {
+pub fn win_pad_buttons(state: WinPadState) -> i64 {
     let raw = cast<i64>(state.buttons);
     let masks = [16]i64{ 4096, 8192, 16384, 32768, 256, 512, 0, 0, 32, 16, 64, 128, 1, 2, 4, 8 };
     var buttons = 0;
@@ -244,7 +247,7 @@ pub fn win_pad_buttons(state: &WinPadState) -> i64 {
     return buttons;
 }
 
-pub fn win_pad_axes(state: &WinPadState) -> [4]i64 {
+pub fn win_pad_axes(state: WinPadState) -> [4]i64 {
     return [4]i64{ win_pad_axis(state.left_x, 1), win_pad_axis(state.left_y, -1), win_pad_axis(state.right_x, 1), win_pad_axis(state.right_y, -1) };
 }
 
@@ -252,7 +255,7 @@ fn win_no_pad_state() -> WinPadState {
     return WinPadState { packet: 0, buttons: 0, left_trigger: 0, right_trigger: 0, left_x: 0, left_y: 0, right_x: 0, right_y: 0 };
 }
 
-pub fn win_poll_pads(pads: &var WinPads, raw: &var WinRawPads, events: &var Events) -> void {
+pub fn win_poll_pads(var pads: WinPads, var raw: WinRawPads, var events: Events) -> void {
     var live = [4]bool{};
     var any = false;
     var states = [4]WinPadState{ win_no_pad_state(), win_no_pad_state(), win_no_pad_state(), win_no_pad_state() };
@@ -261,7 +264,7 @@ pub fn win_poll_pads(pads: &var WinPads, raw: &var WinRawPads, events: &var Even
             pads.wait[slot] = pads.wait[slot] - 1;
         } else {
             var state = win_no_pad_state();
-            if win_read_pad(pads, slot, &var state) {
+            if win_read_pad(pads, slot, var state) {
                 states[slot] = state;
                 live[slot] = true;
                 any = true;
@@ -273,19 +276,19 @@ pub fn win_poll_pads(pads: &var WinPads, raw: &var WinRawPads, events: &var Even
     for 0..pad_slots() |slot| {
         if any {
             // WHY: Steam Input shows one pad both as XInput and as its raw device, so XInput wins to avoid double input.
-            win_raw_forget(raw, slot);
+            win_raw_forget(var raw, slot);
             if live[slot] {
                 let state = states[slot];
-                pads_report(&var pads.pads, slot, true, pad_kind_xbox(), win_pad_buttons(&state), win_pad_axes(&state), events);
+                pads_report(var pads.pads, slot, true, pad_kind_xbox(), win_pad_buttons(state), win_pad_axes(state), var events);
             } else {
-                pads_report(&var pads.pads, slot, false, 0, 0, [4]i64{}, events);
+                pads_report(var pads.pads, slot, false, 0, 0, [4]i64{}, var events);
             }
         } else if raw.device[slot] != 0 {
             let at = slot * pad_axis_count();
             let axes = [4]i64{ raw.axes[at], raw.axes[at + 1], raw.axes[at + 2], raw.axes[at + 3] };
-            pads_report(&var pads.pads, slot, true, pad_kind_of_vendor(raw.vendor[slot]), raw.buttons[slot], axes, events);
+            pads_report(var pads.pads, slot, true, pad_kind_of_vendor(raw.vendor[slot]), raw.buttons[slot], axes, var events);
         } else {
-            pads_report(&var pads.pads, slot, false, 0, 0, [4]i64{}, events);
+            pads_report(var pads.pads, slot, false, 0, 0, [4]i64{}, var events);
         }
     }
 }

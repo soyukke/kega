@@ -27,30 +27,30 @@ pub fn fixed_words(texts: fn(i64) -> []u8) -> Words {
     return Words { single: texts, one: true, texts: baked_texts(texts, texts), language: language_ja(), main: no_table(), english: no_table() };
 }
 
-pub fn copy_words(words: &Words) -> Words {
+pub fn copy_words(words: Words) -> Words {
     return Words { single: words.single, one: words.one, texts: words.texts, language: words.language, main: words.main, english: words.english };
 }
 
-pub fn same_words(a: &Words, b: &Words) -> bool {
-    return a.single == b.single and a.one == b.one and a.language == b.language and words_texts_equal(&a.texts, &b.texts) and words_table_equal(&a.main, &b.main) and words_table_equal(&a.english, &b.english);
+pub fn same_words(a: Words, b: Words) -> bool {
+    return a.single == b.single and a.one == b.one and a.language == b.language and words_texts_equal(a.texts, b.texts) and words_table_equal(a.main, b.main) and words_table_equal(a.english, b.english);
 }
 
-fn words_texts_equal(a: &GameTexts, b: &GameTexts) -> bool {
+fn words_texts_equal(a: GameTexts, b: GameTexts) -> bool {
     return a.count == b.count and a.key == b.key and a.ja == b.ja and a.en == b.en and a.font == b.font;
 }
 
-fn words_table_equal(a: &WordsTable, b: &WordsTable) -> bool {
+fn words_table_equal(a: WordsTable, b: WordsTable) -> bool {
     return a.data == b.data and a.size == b.size and a.spans == b.spans and a.count == b.count;
 }
 
-pub fn open_words(texts: &GameTexts, language: i64) -> Words {
+pub fn open_words(texts: GameTexts, language: i64) -> Words {
     var words = Words { single: no_text, one: false, texts: same_texts(texts), language: 0, main: no_table(), english: no_table() };
     words.english = read_table(texts, language_en());
-    words_switch(&var words, language);
+    words_switch(var words, language);
     return words;
 }
 
-pub fn words_switch(words: &var Words, language: i64) -> void {
+pub fn words_switch(var words: Words, language: i64) -> void {
     if words.one {
         words.language = language;
         return;
@@ -58,22 +58,22 @@ pub fn words_switch(words: &var Words, language: i64) -> void {
     if language == words.language {
         return;
     }
-    drop_table(&words.main);
+    drop_table(words.main);
     words.main = no_table();
     words.language = language;
     if language != language_en() {
-        words.main = read_table(&words.texts, language);
+        words.main = read_table(words.texts, language);
     }
 }
 
-pub fn close_words(words: &var Words) -> void {
-    drop_table(&words.main);
-    drop_table(&words.english);
+pub fn close_words(var words: Words) -> void {
+    drop_table(words.main);
+    drop_table(words.english);
     words.main = no_table();
     words.english = no_table();
 }
 
-fn copy_text(text: []u8, out: &var [2048]u8) -> i64 {
+fn copy_text(text: []u8, var out: [2048]u8) -> i64 {
     let n = mem::len(text);
     var k = 0;
     while k < n and k < 2048 {
@@ -83,38 +83,38 @@ fn copy_text(text: []u8, out: &var [2048]u8) -> i64 {
     return k;
 }
 
-pub fn words_get(words: &Words, id: i64, out: &var [2048]u8) -> i64 {
+pub fn words_get(words: Words, id: i64, var out: [2048]u8) -> i64 {
     if words.one {
         let single = words.single;
-        return copy_text(single(id), out);
+        return copy_text(single(id), var out);
     }
     let ja = words.texts.ja;
     let en = words.texts.en;
-    if words.language != language_en() and table_has(&words.main, id) {
-        return table_copy(&words.main, id, out);
+    if words.language != language_en() and table_has(words.main, id) {
+        return table_copy(words.main, id, var out);
     }
     if words.language == language_ja() {
         let baked = ja(id);
         if mem::len(baked) > 0 {
-            return copy_text(baked, out);
+            return copy_text(baked, var out);
         }
     }
-    if table_has(&words.english, id) {
-        return table_copy(&words.english, id, out);
+    if table_has(words.english, id) {
+        return table_copy(words.english, id, var out);
     }
     let english = en(id);
     if mem::len(english) > 0 {
-        return copy_text(english, out);
+        return copy_text(english, var out);
     }
-    return copy_text(ja(id), out);
+    return copy_text(ja(id), var out);
 }
 
-pub fn words_font(words: &Words) -> GameFont {
+pub fn words_font(words: Words) -> GameFont {
     let font = words.texts.font;
     return font(words.language);
 }
 
-pub fn words_have(texts: &GameTexts, language: i64) -> bool {
+pub fn words_have(texts: GameTexts, language: i64) -> bool {
     if language < 1 or language > max_language() {
         return false;
     }
@@ -136,7 +136,7 @@ pub fn words_have(texts: &GameTexts, language: i64) -> bool {
     return words_file_there(language);
 }
 
-pub fn words_pick(texts: &GameTexts, wanted: i64, system: i64) -> i64 {
+pub fn words_pick(texts: GameTexts, wanted: i64, system: i64) -> i64 {
     if words_have(texts, wanted) {
         return wanted;
     }
@@ -154,7 +154,7 @@ pub fn words_pick(texts: &GameTexts, wanted: i64, system: i64) -> i64 {
     return language_en();
 }
 
-fn table_has(table: &WordsTable, id: i64) -> bool {
+fn table_has(table: WordsTable, id: i64) -> bool {
     if table.spans == 0 or id < 0 or id >= table.count {
         return false;
     }
@@ -165,7 +165,7 @@ fn table_has(table: &WordsTable, id: i64) -> bool {
     return spans[id * 2] >= 0;
 }
 
-fn table_copy(table: &WordsTable, id: i64, out: &var [2048]u8) -> i64 {
+fn table_copy(table: WordsTable, id: i64, var out: [2048]u8) -> i64 {
     // SAFETY: spans holds count pairs of i64 until drop_table.
     let at = unsafe ptr_from_int<ptr<const i64>>(table.spans);
     // SAFETY: as above.
@@ -174,10 +174,10 @@ fn table_copy(table: &WordsTable, id: i64, out: &var [2048]u8) -> i64 {
     let start = unsafe ptr_from_int<ptr<const u8>>(table.data);
     // SAFETY: as above.
     let bytes = unsafe view_from_ptr(start, table.size);
-    return copy_text(bytes[spans[id * 2]..spans[id * 2] + spans[id * 2 + 1]], out);
+    return copy_text(bytes[spans[id * 2]..spans[id * 2] + spans[id * 2 + 1]], var out);
 }
 
-fn drop_table(table: &WordsTable) -> void {
+fn drop_table(table: WordsTable) -> void {
     if table.data != 0 {
         // SAFETY: data came from malloc in read_table.
         unsafe free(table.data);
@@ -190,10 +190,10 @@ fn drop_table(table: &WordsTable) -> void {
 
 fn words_file_name(language: i64) -> std::mem::Error!std::string::String {
     let allocator = mem::page_allocator();
-    var name = std::string::new(allocator);
+    var name = std::string::new_alloc(allocator);
     errdefer name.deinit(allocator);
-    try name.append_bytes(allocator, language_code(language));
-    try name.append_bytes(allocator, ".txt");
+    try name.append_bytes_alloc(allocator, language_code(language));
+    try name.append_bytes_alloc(allocator, ".txt");
     return move name;
 }
 
@@ -211,7 +211,7 @@ fn words_file_there(language: i64) -> bool {
     return there;
 }
 
-fn read_table(texts: &GameTexts, language: i64) -> WordsTable {
+fn read_table(texts: GameTexts, language: i64) -> WordsTable {
     if texts.count <= 0 or language < 1 or language > max_language() {
         return no_table();
     }
@@ -231,11 +231,11 @@ fn read_table(texts: &GameTexts, language: i64) -> WordsTable {
     // SAFETY: plain call; the spans are freed in drop_table.
     table.spans = unsafe malloc(cast<usize>(texts.count * 16));
     if table.spans == 0 {
-        drop_table(&table);
+        drop_table(table);
         return no_table();
     }
     table.count = texts.count;
-    parse_table(&var table, texts);
+    parse_table(var table, texts);
     return table;
 }
 
@@ -262,7 +262,7 @@ fn copy_table(source: usize, size: i64) -> WordsTable {
     return WordsTable { data: data, size: size, spans: 0, count: 0 };
 }
 
-fn parse_table(table: &var WordsTable, texts: &GameTexts) -> void {
+fn parse_table(var table: WordsTable, texts: GameTexts) -> void {
     // SAFETY: spans holds count pairs of i64 until drop_table.
     let spans_at = unsafe ptr_from_int<ptr<i64>>(table.spans);
     // SAFETY: as above.
@@ -337,8 +337,8 @@ pub fn system_language() -> i64 {
     return language;
 }
 
-pub fn system_words(texts: &GameTexts) -> Words {
+pub fn system_words(texts: GameTexts) -> Words {
     var words = open_words(texts, 0);
-    words_switch(&var words, words_pick(texts, 0, system_language()));
+    words_switch(var words, words_pick(texts, 0, system_language()));
     return words;
 }

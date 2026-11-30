@@ -45,22 +45,22 @@ fn assets() -> engine::Assets {
     return engine::Assets { font: engine::GameFont { file: "a.ttf", mac_name: "", family: "" }, fonts: font_of, font_count: 2, sounds: no_name, sound_count: 0, meshes: no_name, mesh_count: 0, images: no_name, image_count: 0 };
 }
 
-fn width_of(w: &engine::TextWidths, o: &var engine::Overlay, id: i64, font: i64) -> i64 {
-    engine::reset_overlay(o);
-    let t = engine::text(o, 1, 0.0, 0.0, 1000.0, id, 0, 1.0);
-    engine::set_font(o, t, font);
+fn width_of(w: engine::TextWidths, var o: engine::Overlay, id: i64, font: i64) -> i64 {
+    engine::reset_overlay(var o);
+    let t = engine::text(var o, 1, 0.0, 0.0, 1000.0, id, 0, 1.0);
+    engine::set_font(var o, t, font);
     if id % 8 == 2 {
-        engine::set_break_middle(o, t);
+        engine::set_break_middle(var o, t);
     }
-    engine::arg_number(o, t, 12345);
+    engine::arg_number(var o, t, 12345);
     return cast<i64>(engine::measure_text(w, o, t));
 }
 
 fn line(label: []u8, a: i64, b: i64, c: i64) -> void {
     let allocator = mem::page_allocator();
-    var out = std::string::new(allocator);
+    var out = std::string::new_alloc(allocator);
     defer out.deinit(allocator);
-    out.append_bytes(allocator, label) catch return;
+    out.append_bytes_alloc(allocator, label) catch return;
     for 0..3 |k| {
         var value = a;
         if k == 1 {
@@ -68,27 +68,27 @@ fn line(label: []u8, a: i64, b: i64, c: i64) -> void {
         } else if k == 2 {
             value = c;
         }
-        out.append_bytes(allocator, " ") catch return;
-        std::fmt::append_i64(allocator, &var out, value) catch return;
+        out.append_bytes_alloc(allocator, " ") catch return;
+        std::fmt::append_i64_alloc(allocator, var out, value) catch return;
     }
     let bytes = out.as_bytes();
     print(bytes);
 }
 
-fn report(w: &engine::TextWidths, o: &var engine::Overlay) -> void {
+fn report(w: engine::TextWidths, var o: engine::Overlay) -> void {
     line("lost", engine::measured_texts_lost(w), engine::text_shapes_lost(w), engine::text_breaks_lost(w));
     for 0..3 |font| {
         var sum = 0;
         var mixed = 0;
         for 0..text_count() |id| {
-            let width = width_of(w, o, id, font);
+            let width = width_of(w, var o, id, font);
             sum = sum + width;
             mixed = (mixed * 31 + width) % 1000000007;
         }
         line("font", font, sum, mixed);
-        let a = width_of(w, o, text_count() - 4, font);
-        let b = width_of(w, o, text_count() - 3, font);
-        let c = width_of(w, o, text_count() - 2, font);
+        let a = width_of(w, var o, text_count() - 4, font);
+        let b = width_of(w, var o, text_count() - 3, font);
+        let c = width_of(w, var o, text_count() - 2, font);
         line("last", a, b, c);
     }
 }
@@ -96,29 +96,29 @@ fn report(w: &engine::TextWidths, o: &var engine::Overlay) -> void {
 fn run_window() -> bool {
     var win = engine::open_win("measure", crowded);
     let given = assets();
-    engine::win_use_assets(&var win, &given);
+    engine::win_use_assets(var win, given);
     let table = texts();
-    engine::win_use_texts(&var win, &table);
+    engine::win_use_texts(var win, table);
     var widths = engine::new_text_widths();
     var frame = engine::new_frame();
     var frames = 0;
     var waited = -1;
-    while engine::win_running(&win) and frames < 600 {
-        let _ = engine::win_begin(&var win, &frame);
+    while engine::win_running(win) and frames < 600 {
+        let _ = engine::win_begin(var win, frame);
         for 0..win.events.count |i| {
-            let _ = engine::measure_event(&var widths, win.events.kind[i], win.events.a[i], win.events.b[i], win.events.c[i]);
+            let _ = engine::measure_event(var widths, win.events.kind[i], win.events.a[i], win.events.b[i], win.events.c[i]);
         }
         frames = frames + 1;
-        if waited < 0 and engine::text_measured(&widths) {
+        if waited < 0 and engine::text_measured(widths) {
             waited = frames;
         }
-        engine::open_frame(&var frame);
-        engine::clear_frame(&var frame);
-        engine::close_frame(&var frame);
-        engine::win_draw(&var win, &var frame);
+        engine::open_frame(var frame);
+        engine::clear_frame(var frame);
+        engine::close_frame(var frame);
+        engine::win_draw(var win, var frame);
         if waited > 0 and frames >= waited + 30 {
             line("frames", waited, 0, 0);
-            report(&widths, &var frame.overlay);
+            report(widths, var frame.overlay);
             return true;
         }
     }
@@ -128,16 +128,16 @@ fn run_window() -> bool {
 
 fn run_headless() -> void {
     let table = texts();
-    var words = engine::system_words(&table);
+    var words = engine::system_words(table);
     let given = assets();
     var widths = engine::new_text_widths();
-    engine::measure_widths(&var widths, &words, &given);
-    engine::close_words(&var words);
+    engine::measure_widths(var widths, words, given);
+    engine::close_words(var words);
     var o = engine::new_overlay();
-    report(&widths, &var o);
+    report(widths, var o);
 }
 
-pub fn main() -> !std::process::ExitStatus {
+pub fn main() -> std::process::Error!std::process::ExitStatus {
     comptime if std::target::is_windows() {
         if !run_window() {
             return std::process::ExitStatus::Failure;
@@ -147,7 +147,7 @@ pub fn main() -> !std::process::ExitStatus {
     comptime if std::target::is_native() {
         if std::process::arg_count() > 0 {
             let mac = engine::open_mac("measure", crowded);
-            if engine::mac_running(&mac) {
+            if engine::mac_running(mac) {
                 print("measure-host: 窓は使わない");
             }
             return std::process::ExitStatus::Failure;

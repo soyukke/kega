@@ -193,6 +193,10 @@ def webkit_sync():
     if not manifest.exists():
         print("touch: kugi.toml が無いので WebKit は飛ばす")
         return None
+    core = os.environ.get("PLAYWRIGHT_CORE")
+    webkit = os.environ.get("KEGA_WEBKIT_EXECUTABLE")
+    if core and webkit and Path(core).is_dir() and Path(webkit).is_file():
+        return kugi
     done = subprocess.run([kugi, "sync", "--manifest", str(manifest)], capture_output=True, text=True)
     if done.returncode != 0:
         print(f"touch: kugi の WebKit を用意できないので飛ばす: {done.stderr.strip()[-300:]}")

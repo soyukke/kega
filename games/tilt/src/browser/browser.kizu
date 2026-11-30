@@ -19,13 +19,13 @@ export "browser" fn sounds() -> void {
 
 export "browser" fn font() -> void {
     let font = game::font();
-    engine::emit_font(&font);
+    engine::emit_font(font);
     engine::emit_more_fonts(game::fonts, game::font_count());
 }
 
 export "browser" fn look() -> void {
     let look = game::look();
-    engine::emit_look(&look);
+    engine::emit_look(look);
 }
 
 export "browser" fn texts() -> void {
@@ -44,25 +44,34 @@ export "browser" fn app_new(avatar: i32) -> usize {
     // SAFETY: heap_zeroed handed back zeroed, leaked memory as large as an App, and an App holds only copy data.
     let p = unsafe ptr_from_int<ptr<game::App>>(address);
     // SAFETY: as above; init_app writes every field before anything reads the App.
-    let app = unsafe &var p.*;
-    game::init_app(app, avatar == 1);
-    return address;
+    {
+        var app = unsafe p.*;
+        game::init_app(var app, avatar == 1);
+        unsafe p.* = app;
+        return address;
+    }
 }
 
 export "browser" fn app_event(address: usize, kind: i32, a: i32, b: i32, c: i32) -> void {
     // SAFETY: address came from app_new; the App lives until the page closes and nothing else touches it during this call.
     let p = unsafe ptr_from_int<ptr<game::App>>(address);
     // SAFETY: as above.
-    let app = unsafe &var p.*;
-    game::app_event(app, cast<i64>(kind), cast<i64>(a), cast<i64>(b), cast<i64>(c));
+    {
+        var app = unsafe p.*;
+        game::app_event(var app, cast<i64>(kind), cast<i64>(a), cast<i64>(b), cast<i64>(c));
+        unsafe p.* = app;
+    }
 }
 
 export "browser" fn app_frame(address: usize, micros: i32) -> void {
     // SAFETY: address came from app_new; the App lives until the page closes and nothing else touches it during this call.
     let p = unsafe ptr_from_int<ptr<game::App>>(address);
     // SAFETY: as above.
-    let app = unsafe &var p.*;
-    game::app_frame(app, cast<i64>(micros));
+    {
+        var app = unsafe p.*;
+        game::app_frame(var app, cast<i64>(micros));
+        unsafe p.* = app;
+    }
 }
 
 export "browser" fn app_open(address: usize, level: i32, record: i32) -> void {
@@ -73,8 +82,11 @@ export "browser" fn app_open(address: usize, level: i32, record: i32) -> void {
     // SAFETY: address came from app_new; the App lives until the page closes and nothing else touches it during this call.
     let p = unsafe ptr_from_int<ptr<game::App>>(address);
     // SAFETY: as above.
-    let app = unsafe &var p.*;
-    game::app_open(app, cast<i64>(level), writable[0..cast<i64>(length)], record == 1);
+    {
+        var app = unsafe p.*;
+        game::app_open(var app, cast<i64>(level), writable[0..cast<i64>(length)], record == 1);
+        unsafe p.* = app;
+    }
 }
 
 export "browser" fn app_still(address: usize, level: i32, shown: i32, camera: i32) -> void {
@@ -85,9 +97,12 @@ export "browser" fn app_still(address: usize, level: i32, shown: i32, camera: i3
     // SAFETY: address came from app_new; the App lives until the page closes and nothing else touches it during this call.
     let p = unsafe ptr_from_int<ptr<game::App>>(address);
     // SAFETY: as above.
-    let app = unsafe &var p.*;
-    if camera >= 0 {
-        game::app_still(app, cast<i64>(level), writable[0..cast<i64>(length)], cast<i64>(shown));
+    {
+        var app = unsafe p.*;
+        if camera >= 0 {
+            game::app_still(var app, cast<i64>(level), writable[0..cast<i64>(length)], cast<i64>(shown));
+        }
+        unsafe p.* = app;
     }
 }
 
@@ -95,63 +110,78 @@ export "browser" fn app_fingerprint(address: usize) -> i32 {
     // SAFETY: address came from app_new; the App lives until the page closes and nothing else touches it during this call.
     let p = unsafe ptr_from_int<ptr<game::App>>(address);
     // SAFETY: as above.
-    let app = unsafe &p.*;
-    return cast<i32>(game::app_fingerprint(app));
+    let app_storage = unsafe view_from_ptr(p, 1);
+    with app_storage[0] |app| {
+        return cast<i32>(game::app_fingerprint(app));
+    }
 }
 
 export "browser" fn app_phase(address: usize) -> i32 {
     // SAFETY: address came from app_new; the App lives until the page closes and nothing else touches it during this call.
     let p = unsafe ptr_from_int<ptr<game::App>>(address);
     // SAFETY: as above.
-    let app = unsafe &p.*;
-    return cast<i32>(app.phase);
+    let app_storage = unsafe view_from_ptr(p, 1);
+    with app_storage[0] |app| {
+        return cast<i32>(app.phase);
+    }
 }
 
 export "browser" fn app_tick(address: usize) -> i32 {
     // SAFETY: address came from app_new; the App lives until the page closes and nothing else touches it during this call.
     let p = unsafe ptr_from_int<ptr<game::App>>(address);
     // SAFETY: as above.
-    let app = unsafe &p.*;
-    return cast<i32>(app.count);
+    let app_storage = unsafe view_from_ptr(p, 1);
+    with app_storage[0] |app| {
+        return cast<i32>(app.count);
+    }
 }
 
 export "browser" fn app_world(address: usize) -> i32 {
     // SAFETY: address came from app_new; the App lives until the page closes and nothing else touches it during this call.
     let p = unsafe ptr_from_int<ptr<game::App>>(address);
     // SAFETY: as above.
-    let app = unsafe &p.*;
-    return cast<i32>(game::fingerprint(&app.world));
+    let app_storage = unsafe view_from_ptr(p, 1);
+    with app_storage[0] |app| {
+        return cast<i32>(game::fingerprint(app.world));
+    }
 }
 
 export "browser" fn app_done(address: usize) -> i32 {
     // SAFETY: address came from app_new; the App lives until the page closes and nothing else touches it during this call.
     let p = unsafe ptr_from_int<ptr<game::App>>(address);
     // SAFETY: as above.
-    let app = unsafe &p.*;
-    if app.done {
-        return 1;
+    let app_storage = unsafe view_from_ptr(p, 1);
+    with app_storage[0] |app| {
+        if app.done {
+            return 1;
+        }
+        return 0;
     }
-    return 0;
 }
 
 export "browser" fn app_emit(address: usize) -> void {
     // SAFETY: address came from app_new; the App lives until the page closes and nothing else touches it during this call.
     let p = unsafe ptr_from_int<ptr<game::App>>(address);
     // SAFETY: as above.
-    let app = unsafe &var p.*;
-    engine::emit_frame(&var app.frame);
+    {
+        var app = unsafe p.*;
+        engine::emit_frame(var app.frame);
+        unsafe p.* = app;
+    }
 }
 
 export "browser" fn app_actions(address: usize) -> i32 {
     // SAFETY: address came from app_new; the App lives until the page closes and nothing else touches it during this call.
     let p = unsafe ptr_from_int<ptr<game::App>>(address);
     // SAFETY: as above.
-    let app = unsafe &p.*;
-    for 0..game::app_input_count(app) |i| {
-        // SAFETY: give_action receives scalars only.
-        unsafe give_action(cast<i32>(game::app_input_tick(app, i)), cast<i32>(game::app_input(app, i)), 0);
+    let app_storage = unsafe view_from_ptr(p, 1);
+    with app_storage[0] |app| {
+        for 0..game::app_input_count(app) |i| {
+            // SAFETY: give_action receives scalars only.
+            unsafe give_action(cast<i32>(game::app_input_tick(app, i)), cast<i32>(game::app_input(app, i)), 0);
+        }
+        return 0;
     }
-    return 0;
 }
 
 export "browser" fn app_snapshot(address: usize, on: i32) -> void {

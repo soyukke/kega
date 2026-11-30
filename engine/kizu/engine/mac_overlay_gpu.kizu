@@ -41,7 +41,7 @@ struct CanvasGpuCache {
     scratch_h: i64,
 }
 
-fn ensure_gpu_cache(canvas: &var Canvas) -> usize {
+fn ensure_gpu_cache(var canvas: Canvas) -> usize {
     if canvas.gpu_cache == 0 {
         // SAFETY: calloc returns a zeroed block matching CanvasGpuCache size, freed by canvas_gpu_close.
         canvas.gpu_cache = unsafe calloc(1, mem::size_of<CanvasGpuCache>());
@@ -49,7 +49,7 @@ fn ensure_gpu_cache(canvas: &var Canvas) -> usize {
     return canvas.gpu_cache;
 }
 
-fn cached_ct_font(canvas: &Canvas, name: usize, size: f64) -> usize {
+fn cached_ct_font(canvas: Canvas, name: usize, size: f64) -> usize {
     if canvas.gpu_cache == 0 {
         // SAFETY: name is a retained NSString (toll-free bridged to CFString).
         return unsafe CTFontCreateWithName(name, size, 0);
@@ -76,7 +76,7 @@ fn cached_ct_font(canvas: &Canvas, name: usize, size: f64) -> usize {
     return made;
 }
 
-pub fn canvas_gpu_drop_images(o: &Objc, canvas: &var Canvas) -> void {
+pub fn canvas_gpu_drop_images(o: Objc, var canvas: Canvas) -> void {
     if canvas.gpu_cache == 0 {
         return;
     }
@@ -90,7 +90,7 @@ pub fn canvas_gpu_drop_images(o: &Objc, canvas: &var Canvas) -> void {
     }
 }
 
-pub fn canvas_gpu_drop_photo(o: &Objc, canvas: &var Canvas, slot: i64) -> void {
+pub fn canvas_gpu_drop_photo(o: Objc, var canvas: Canvas, slot: i64) -> void {
     if canvas.gpu_cache == 0 or slot < 0 or slot >= max_photos() {
         return;
     }
@@ -102,7 +102,7 @@ pub fn canvas_gpu_drop_photo(o: &Objc, canvas: &var Canvas, slot: i64) -> void {
     }
 }
 
-pub fn canvas_gpu_close(o: &Objc, canvas: &var Canvas) -> void {
+pub fn canvas_gpu_close(o: Objc, var canvas: Canvas) -> void {
     if canvas.gpu_cache != 0 {
         // SAFETY: gpu_cache was allocated for one CanvasGpuCache.
         var cache = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<CanvasGpuCache>>(canvas.gpu_cache), 1);
@@ -199,7 +199,7 @@ fn ensure_scratch(addr: usize, space: usize, width: i64, height: i64) -> bool {
     return true;
 }
 
-fn upload_bgra_texture(o: &Objc, device: usize, data: usize, row_bytes: i64, width: i64, height: i64) -> usize {
+fn upload_bgra_texture(o: Objc, device: usize, data: usize, row_bytes: i64, width: i64, height: i64) -> usize {
     if width <= 0 or height <= 0 or data == 0 {
         return 0;
     }
@@ -215,13 +215,13 @@ fn upload_bgra_texture(o: &Objc, device: usize, data: usize, row_bytes: i64, wid
     }
     let region = Region { x: 0, y: 0, z: 0, width: cast<usize>(width), height: cast<usize>(height), depth: 1 };
     // SAFETY: MTLRegion is passed by reference on arm64; data holds at least height * row_bytes bytes.
-    let g = unsafe cast<extern "c" fn(usize, usize, &Region, usize, usize, usize) -> void>(unsafe ptr_from_int<ptr<const u8>>(o.send));
+    let g = unsafe cast<extern "c" fn(usize, usize, Region, usize, usize, usize) -> void>(unsafe ptr_from_int<ptr<const u8>>(o.send));
     // SAFETY: as above.
-    unsafe g(tex, sel(c"replaceRegion:mipmapLevel:withBytes:bytesPerRow:"), &region, 0, data, cast<usize>(row_bytes));
+    unsafe g(tex, sel(c"replaceRegion:mipmapLevel:withBytes:bytesPerRow:"), region, 0, data, cast<usize>(row_bytes));
     return tex;
 }
 
-fn upload_cgimage_texture(o: &Objc, device: usize, space: usize, image: usize) -> usize {
+fn upload_cgimage_texture(o: Objc, device: usize, space: usize, image: usize) -> usize {
     if image == 0 {
         return 0;
     }
@@ -247,8 +247,8 @@ fn upload_cgimage_texture(o: &Objc, device: usize, space: usize, image: usize) -
     return tex;
 }
 
-fn gpu_picture_of(o: &Objc, device: usize, canvas: &var Canvas, id: i64, out_w: &var i64, out_h: &var i64) -> usize {
-    let addr = ensure_gpu_cache(canvas);
+fn gpu_picture_of(o: Objc, device: usize, var canvas: Canvas, id: i64, var out_w: i64, var out_h: i64) -> usize {
+    let addr = ensure_gpu_cache(var canvas);
     if addr == 0 {
         return 0;
     }
@@ -256,8 +256,8 @@ fn gpu_picture_of(o: &Objc, device: usize, canvas: &var Canvas, id: i64, out_w: 
     var cache = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<CanvasGpuCache>>(addr), 1);
     let seen = view_slot_of(id);
     if seen >= 0 {
-        out_w.* = cast<i64>(canvas.view_w[seen]);
-        out_h.* = cast<i64>(canvas.view_h[seen]);
+        out_w = cast<i64>(canvas.view_w[seen]);
+        out_h = cast<i64>(canvas.view_h[seen]);
         return canvas.view_textures[seen];
     }
     let slot = photo_slot_of(id);
@@ -266,16 +266,16 @@ fn gpu_picture_of(o: &Objc, device: usize, canvas: &var Canvas, id: i64, out_w: 
             if cache[0].mtl_photos[slot] == 0 {
                 cache[0].mtl_photos[slot] = upload_cgimage_texture(o, device, canvas.space, canvas.photos[slot]);
             }
-            out_w.* = cast<i64>(canvas.photo_w[slot]);
-            out_h.* = cast<i64>(canvas.photo_h[slot]);
+            out_w = cast<i64>(canvas.photo_w[slot]);
+            out_h = cast<i64>(canvas.photo_h[slot]);
             return cache[0].mtl_photos[slot];
         }
         if canvas.stand_in != 0 {
             if cache[0].mtl_stand_in == 0 {
                 cache[0].mtl_stand_in = upload_cgimage_texture(o, device, canvas.space, canvas.stand_in);
             }
-            out_w.* = 16;
-            out_h.* = 9;
+            out_w = 16;
+            out_h = 9;
             return cache[0].mtl_stand_in;
         }
         return 0;
@@ -286,16 +286,16 @@ fn gpu_picture_of(o: &Objc, device: usize, canvas: &var Canvas, id: i64, out_w: 
     if cache[0].mtl_images[id] == 0 {
         cache[0].mtl_images[id] = upload_cgimage_texture(o, device, canvas.space, canvas.images[id]);
     }
-    out_w.* = cast<i64>(canvas.image_w[id]);
-    out_h.* = cast<i64>(canvas.image_h[id]);
+    out_w = cast<i64>(canvas.image_w[id]);
+    out_h = cast<i64>(canvas.image_h[id]);
     return cache[0].mtl_images[id];
 }
 
-pub fn prepare_gpu_canvas(o: &Objc, device: usize, canvas: &var Canvas, width: i64, height: i64, overlay: &Overlay, texts: &Words) -> bool {
-    let _ = ensure_gpu_cache(canvas);
-    canvas_picture_ready(canvas);
+pub fn prepare_gpu_canvas(o: Objc, device: usize, var canvas: Canvas, width: i64, height: i64, overlay: Overlay, texts: Words) -> bool {
+    let _ = ensure_gpu_cache(var canvas);
+    canvas_picture_ready(var canvas);
     if !canvas.gpu_target or canvas.texture == 0 or canvas.width != width or canvas.height != height {
-        painted_forget(&var canvas.painted);
+        painted_forget(var canvas.painted);
         if canvas.context != 0 {
             // SAFETY: context came from CGBitmapContextCreate.
             unsafe CGContextRelease(canvas.context);
@@ -320,19 +320,19 @@ pub fn prepare_gpu_canvas(o: &Objc, device: usize, canvas: &var Canvas, width: i
         canvas.height = height;
         canvas.gpu_target = true;
     }
-    if painted_same(&canvas.painted, overlay, texts, width, height) {
+    if painted_same(canvas.painted, overlay, texts, width, height) {
         return false;
     }
-    painted_start(&var canvas.painted);
-    if painted_patchable(&canvas.painted, overlay, texts, width, height) and find_patch(o, canvas, overlay, texts) {
+    painted_start(var canvas.painted);
+    if painted_patchable(canvas.painted, overlay, texts, width, height) and find_patch(o, var canvas, overlay, texts) {
         canvas.painted.whole = false;
     } else {
         for 0..overlay.count |i| {
             let b = item_box(o, canvas, overlay, i, texts);
-            painted_set_box(&var canvas.painted, i, &b);
+            painted_set_box(var canvas.painted, i, b);
         }
     }
-    painted_keep(&var canvas.painted, overlay, texts, width, height);
+    painted_keep(var canvas.painted, overlay, texts, width, height);
     return true;
 }
 
@@ -358,7 +358,7 @@ struct TextQuad {
     at_y: f64,
 }
 
-fn text_quad_keys(canvas: &Canvas, it: &Overlay, i: i64, s: f64, t: &TextLayout) -> [2]u64 {
+fn text_quad_keys(canvas: Canvas, it: Overlay, i: i64, s: f64, t: TextLayout) -> [2]u64 {
     let all = t.buffer.as_bytes();
     let slice = all[0..t.length];
     let fields = [17]u64{
@@ -397,9 +397,9 @@ struct TextCached {
     found: bool,
 }
 
-fn find_text_quad(canvas: &var Canvas, keys: &[2]u64) -> TextCached {
+fn find_text_quad(var canvas: Canvas, keys: [2]u64) -> TextCached {
     let none = TextQuad { tex: 0, ox: 0.0, oy: 0.0, w: 0, h: 0, at_x: 0.0, at_y: 0.0 };
-    let addr = ensure_gpu_cache(canvas);
+    let addr = ensure_gpu_cache(var canvas);
     if addr == 0 {
         return TextCached { quad: none, victim: -1, found: false };
     }
@@ -425,7 +425,7 @@ fn find_text_quad(canvas: &var Canvas, keys: &[2]u64) -> TextCached {
     return TextCached { quad: none, victim: victim, found: false };
 }
 
-fn keep_text_quad(o: &Objc, canvas: &Canvas, keys: &[2]u64, victim: i64, quad: &TextQuad) -> void {
+fn keep_text_quad(o: Objc, canvas: Canvas, keys: [2]u64, victim: i64, quad: TextQuad) -> void {
     // SAFETY: gpu_cache points to one CanvasGpuCache owned by canvas (find_text_quad made it).
     var cache = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<CanvasGpuCache>>(canvas.gpu_cache), 1);
     if cache[0].text_tex[victim] != 0 {
@@ -449,7 +449,7 @@ struct TextScratch {
     ok: bool,
 }
 
-fn draw_text_scratch(o: &Objc, canvas: &Canvas, it: &Overlay, i: i64, s: f64, t: &TextLayout) -> TextScratch {
+fn draw_text_scratch(o: Objc, canvas: Canvas, it: Overlay, i: i64, s: f64, t: TextLayout) -> TextScratch {
     let none = TextScratch { ox: 0.0, oy: 0.0, w: 0, h: 0, ok: false };
     let all = t.buffer.as_bytes();
     let sx = text_scale_x(it, i);
@@ -503,25 +503,25 @@ fn draw_text_scratch(o: &Objc, canvas: &Canvas, it: &Overlay, i: i64, s: f64, t:
     return TextScratch { ox: ox, oy: oy, w: bw, h: bh, ok: true };
 }
 
-fn cached_text_quad(o: &Objc, device: usize, canvas: &var Canvas, it: &Overlay, i: i64, s: f64, texts: &Words) -> TextQuad {
+fn cached_text_quad(o: Objc, device: usize, var canvas: Canvas, it: Overlay, i: i64, s: f64, texts: Words) -> TextQuad {
     var empty = TextQuad { tex: 0, ox: 0.0, oy: 0.0, w: 0, h: 0, at_x: 0.0, at_y: 0.0 };
     if text_hidden(it, i) {
         return empty;
     }
     let none = new_viewer_text();
-    let t = text_layout(o, canvas, it, i, s, texts, &none);
+    let t = text_layout(o, canvas, it, i, s, texts, none);
     if t.length == 0 {
         return empty;
     }
-    let keys = text_quad_keys(canvas, it, i, s, &t);
-    let cached = find_text_quad(canvas, &keys);
+    let keys = text_quad_keys(canvas, it, i, s, t);
+    let cached = find_text_quad(var canvas, keys);
     if cached.found {
         return TextQuad { tex: cached.quad.tex, ox: cached.quad.ox, oy: cached.quad.oy, w: cached.quad.w, h: cached.quad.h, at_x: t.at_x, at_y: t.at_y };
     }
     if cached.victim < 0 {
         return empty;
     }
-    let drawn = draw_text_scratch(o, canvas, it, i, s, &t);
+    let drawn = draw_text_scratch(o, canvas, it, i, s, t);
     if !drawn.ok {
         return empty;
     }
@@ -532,11 +532,11 @@ fn cached_text_quad(o: &Objc, device: usize, canvas: &var Canvas, it: &Overlay, 
         return empty;
     }
     let quad = TextQuad { tex: tex, ox: drawn.ox, oy: drawn.oy, w: drawn.w, h: drawn.h, at_x: t.at_x, at_y: t.at_y };
-    keep_text_quad(o, canvas, &keys, cached.victim, &quad);
+    keep_text_quad(o, canvas, keys, cached.victim, quad);
     return quad;
 }
 
-fn picture_text_quad(o: &Objc, device: usize, canvas: &var Canvas, it: &Overlay, i: i64, s: f64, texts: &Words) -> TextQuad {
+fn picture_text_quad(o: Objc, device: usize, var canvas: Canvas, it: Overlay, i: i64, s: f64, texts: Words) -> TextQuad {
     var empty = TextQuad { tex: 0, ox: 0.0, oy: 0.0, w: 0, h: 0, at_x: 0.0, at_y: 0.0 };
     if text_hidden(it, i) or !picture_fill(canvas, it, i) {
         return empty;
@@ -544,40 +544,42 @@ fn picture_text_quad(o: &Objc, device: usize, canvas: &var Canvas, it: &Overlay,
     // SAFETY: picture_fill wrote one Overlay at picture.
     let p = unsafe ptr_from_int<ptr<const Overlay>>(canvas.picture);
     // SAFETY: as above.
-    let item = unsafe &p.*;
-    let none = new_viewer_text();
-    let t = text_layout(o, canvas, item, 0, s, texts, &none);
-    if t.length == 0 {
-        return empty;
+    let item_storage = unsafe view_from_ptr(p, 1);
+    with item_storage[0] |item| {
+        let none = new_viewer_text();
+        let t = text_layout(o, canvas, item, 0, s, texts, none);
+        if t.length == 0 {
+            return empty;
+        }
+        let level = picture_level(picture_pixel_scale(it, i));
+        let step = picture_step(level);
+        let base = text_quad_keys(canvas, item, 0, s, t);
+        let keys = [2]u64{ fnv_mix(base[0], 5784240706584592384 + cast<u64>(level)), fnv_mix(base[1], 8022916924116329800 + cast<u64>(level)) };
+        let at_x = picture_spot_x(it, i, s);
+        let at_y = picture_spot_y(it, i, s);
+        let cached = find_text_quad(var canvas, keys);
+        if cached.found {
+            return TextQuad { tex: cached.quad.tex, ox: cached.quad.ox, oy: cached.quad.oy, w: cached.quad.w, h: cached.quad.h, at_x: at_x, at_y: at_y };
+        }
+        if cached.victim < 0 {
+            return empty;
+        }
+        let drawn = draw_text_scratch(o, canvas, item, 0, s, t);
+        if !drawn.ok {
+            return empty;
+        }
+        // SAFETY: gpu_cache points to one CanvasGpuCache owned by canvas.
+        let cache = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const CanvasGpuCache>>(canvas.gpu_cache), 1);
+        let tex = picture_level_texture(o, device, cache[0].scratch_data, cache[0].scratch_w, drawn.w, drawn.h, level);
+        if tex == 0 {
+            return empty;
+        }
+        let lw = picture_level_size(drawn.w, level) + 2;
+        let lh = picture_level_size(drawn.h, level) + 2;
+        let quad = TextQuad { tex: tex, ox: drawn.ox - cast<f64>(step), oy: drawn.oy - cast<f64>(step), w: lw * step, h: lh * step, at_x: at_x, at_y: at_y };
+        keep_text_quad(o, canvas, keys, cached.victim, quad);
+        return quad;
     }
-    let level = picture_level(picture_pixel_scale(it, i));
-    let step = picture_step(level);
-    let base = text_quad_keys(canvas, item, 0, s, &t);
-    let keys = [2]u64{ fnv_mix(base[0], 5784240706584592384 + cast<u64>(level)), fnv_mix(base[1], 8022916924116329800 + cast<u64>(level)) };
-    let at_x = picture_spot_x(it, i, s);
-    let at_y = picture_spot_y(it, i, s);
-    let cached = find_text_quad(canvas, &keys);
-    if cached.found {
-        return TextQuad { tex: cached.quad.tex, ox: cached.quad.ox, oy: cached.quad.oy, w: cached.quad.w, h: cached.quad.h, at_x: at_x, at_y: at_y };
-    }
-    if cached.victim < 0 {
-        return empty;
-    }
-    let drawn = draw_text_scratch(o, canvas, item, 0, s, &t);
-    if !drawn.ok {
-        return empty;
-    }
-    // SAFETY: gpu_cache points to one CanvasGpuCache owned by canvas.
-    let cache = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const CanvasGpuCache>>(canvas.gpu_cache), 1);
-    let tex = picture_level_texture(o, device, cache[0].scratch_data, cache[0].scratch_w, drawn.w, drawn.h, level);
-    if tex == 0 {
-        return empty;
-    }
-    let lw = picture_level_size(drawn.w, level) + 2;
-    let lh = picture_level_size(drawn.h, level) + 2;
-    let quad = TextQuad { tex: tex, ox: drawn.ox - cast<f64>(step), oy: drawn.oy - cast<f64>(step), w: lw * step, h: lh * step, at_x: at_x, at_y: at_y };
-    keep_text_quad(o, canvas, &keys, cached.victim, &quad);
-    return quad;
 }
 
 fn picture_level_size(size: i64, level: i64) -> i64 {
@@ -588,7 +590,7 @@ fn picture_level_size(size: i64, level: i64) -> i64 {
     return n;
 }
 
-fn picture_level_texture(o: &Objc, device: usize, data: usize, row: i64, w: i64, h: i64, level: i64) -> usize {
+fn picture_level_texture(o: Objc, device: usize, data: usize, row: i64, w: i64, h: i64, level: i64) -> usize {
     // SAFETY: plain call; freed below.
     let made = unsafe malloc(cast<usize>(w * h * 4 * 2 + (w + 2) * (h + 2) * 4 + 64));
     if made == 0 {
@@ -608,7 +610,7 @@ fn picture_level_texture(o: &Objc, device: usize, data: usize, row: i64, w: i64,
     // SAFETY: the second w * h pixels of made; each halving fits in it.
     var half = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<u32>>(made + cast<usize>(w * h * 4)), w * h);
     for 0..level |k| {
-        picture_halve(content[0..cw * ch], cw, ch, &var half);
+        picture_halve(content[0..cw * ch], cw, ch, var half);
         cw = picture_half(cw);
         ch = picture_half(ch);
         for 0..cw * ch |n| {
@@ -617,20 +619,20 @@ fn picture_level_texture(o: &Objc, device: usize, data: usize, row: i64, w: i64,
     }
     // SAFETY: the framed level after the two halves of made.
     var framed = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<u32>>(made + cast<usize>(w * h * 8)), (cw + 2) * (ch + 2));
-    picture_frame(content[0..cw * ch], cw, ch, &var framed);
+    picture_frame(content[0..cw * ch], cw, ch, var framed);
     let tex = upload_bgra_texture(o, device, made + cast<usize>(w * h * 8), (cw + 2) * 4, cw + 2, ch + 2);
     // SAFETY: made came from malloc above; the texture copied its bytes.
     unsafe free(made);
     return tex;
 }
 
-fn fallback_item_texture(o: &Objc, device: usize, canvas: &var Canvas, it: &Overlay, i: i64, s: f64, b: &PaintBox) -> usize {
+fn fallback_item_texture(o: Objc, device: usize, var canvas: Canvas, it: Overlay, i: i64, s: f64, b: PaintBox) -> usize {
     let bw = b.x1 - b.x0;
     let bh = b.y1 - b.y0;
     if bw <= 0 or bh <= 0 {
         return 0;
     }
-    let addr = ensure_gpu_cache(canvas);
+    let addr = ensure_gpu_cache(var canvas);
     if addr == 0 {
         return 0;
     }
@@ -657,8 +659,8 @@ fn fallback_item_texture(o: &Objc, device: usize, canvas: &var Canvas, it: &Over
     return upload_bgra_texture(o, device, cache[0].scratch_data, cache[0].scratch_w * 4, bw, bh);
 }
 
-fn push_ov_shape(buf: &var []f32, count: &var i64, cx: f64, cy: f64, hx: f64, hy: f64, cos_a: f64, sin_a: f64, p0: f64, p1: f64, fill_col: u32, a0: f64, stroke_col: u32, sa: f64, clip: &[4]f32, kind: f64, a1: f64) -> bool {
-    let k = count.*;
+fn push_ov_shape(var buf: []f32, var count: i64, cx: f64, cy: f64, hx: f64, hy: f64, cos_a: f64, sin_a: f64, p0: f64, p1: f64, fill_col: u32, a0: f64, stroke_col: u32, sa: f64, clip: [4]f32, kind: f64, a1: f64) -> bool {
+    let k = count;
     if k >= ov_shape_capacity() {
         return false;
     }
@@ -687,12 +689,12 @@ fn push_ov_shape(buf: &var []f32, count: &var i64, cx: f64, cy: f64, hx: f64, hy
     buf[at + 21] = cast<f32>(a1);
     buf[at + 22] = cast<f32>(0.0);
     buf[at + 23] = cast<f32>(0.0);
-    count.* = k + 1;
+    count = k + 1;
     return true;
 }
 
-fn push_ov_vert(buf: &var []f32, count: &var i64, x: f64, y: f64, u: f64, v: f64, tr: f64, tg: f64, tb: f64, ta: f64, clip: &[4]f32) -> void {
-    let k = count.*;
+fn push_ov_vert(var buf: []f32, var count: i64, x: f64, y: f64, u: f64, v: f64, tr: f64, tg: f64, tb: f64, ta: f64, clip: [4]f32) -> void {
+    let k = count;
     if k >= ov_vert_capacity() {
         return;
     }
@@ -709,11 +711,11 @@ fn push_ov_vert(buf: &var []f32, count: &var i64, x: f64, y: f64, u: f64, v: f64
     buf[at + 9] = clip[1];
     buf[at + 10] = clip[2];
     buf[at + 11] = clip[3];
-    count.* = k + 1;
+    count = k + 1;
 }
 
-fn push_ov_quad(buf: &var []f32, count: &var i64, cx: f64, cy: f64, cos_a: f64, sin_a: f64, lx0: f64, ly0: f64, lx1: f64, ly1: f64, u0: f64, v0: f64, u1: f64, v1: f64, tr: f64, tg: f64, tb: f64, ta: f64, clip: &[4]f32) -> i64 {
-    let start = count.*;
+fn push_ov_quad(var buf: []f32, var count: i64, cx: f64, cy: f64, cos_a: f64, sin_a: f64, lx0: f64, ly0: f64, lx1: f64, ly1: f64, u0: f64, v0: f64, u1: f64, v1: f64, tr: f64, tg: f64, tb: f64, ta: f64, clip: [4]f32) -> i64 {
+    let start = count;
     if start + 6 > ov_vert_capacity() {
         return 0;
     }
@@ -725,20 +727,20 @@ fn push_ov_quad(buf: &var []f32, count: &var i64, cx: f64, cy: f64, cos_a: f64, 
     let y2 = cy + lx1 * sin_a + ly1 * cos_a;
     let x3 = cx + lx0 * cos_a - ly1 * sin_a;
     let y3 = cy + lx0 * sin_a + ly1 * cos_a;
-    push_ov_vert(buf, count, x0, y0, u0, v0, tr, tg, tb, ta, clip);
-    push_ov_vert(buf, count, x1, y1, u1, v0, tr, tg, tb, ta, clip);
-    push_ov_vert(buf, count, x2, y2, u1, v1, tr, tg, tb, ta, clip);
-    push_ov_vert(buf, count, x0, y0, u0, v0, tr, tg, tb, ta, clip);
-    push_ov_vert(buf, count, x2, y2, u1, v1, tr, tg, tb, ta, clip);
-    push_ov_vert(buf, count, x3, y3, u0, v1, tr, tg, tb, ta, clip);
+    push_ov_vert(var buf, var count, x0, y0, u0, v0, tr, tg, tb, ta, clip);
+    push_ov_vert(var buf, var count, x1, y1, u1, v0, tr, tg, tb, ta, clip);
+    push_ov_vert(var buf, var count, x2, y2, u1, v1, tr, tg, tb, ta, clip);
+    push_ov_vert(var buf, var count, x0, y0, u0, v0, tr, tg, tb, ta, clip);
+    push_ov_vert(var buf, var count, x2, y2, u1, v1, tr, tg, tb, ta, clip);
+    push_ov_vert(var buf, var count, x3, y3, u0, v1, tr, tg, tb, ta, clip);
     return 6;
 }
 
-fn push_warp_verts(buf: &var []f32, count: &var i64, it: &Overlay, i: i64, s: f64, u0: f64, v0: f64, u1: f64, v1: f64, alpha: f64, clip: &[4]f32) -> void {
+fn push_warp_verts(var buf: []f32, var count: i64, it: Overlay, i: i64, s: f64, u0: f64, v0: f64, u1: f64, v1: f64, alpha: f64, clip: [4]f32) -> void {
     let cols = warp_cols(it, i);
     let rows = warp_rows(it, i);
     let tris = warp_triangles(it, i);
-    if count.* + tris * 3 > ov_vert_capacity() {
+    if count + tris * 3 > ov_vert_capacity() {
         return;
     }
     var fx = 1.0;
@@ -764,12 +766,12 @@ fn push_warp_verts(buf: &var []f32, count: &var i64, it: &Overlay, i: i64, s: f6
             let ly = warp_y(it, i, at.c, at.r) * s * fy;
             let u = u0 + (u1 - u0) * cast<f64>(at.c) / cast<f64>(cols);
             let v = v0 + (v1 - v0) * cast<f64>(at.r) / cast<f64>(rows);
-            push_ov_vert(buf, count, cx + lx * ca - ly * sa, cy + lx * sa + ly * ca, u, v, tr, tg, tb, alpha, clip);
+            push_ov_vert(var buf, var count, cx + lx * ca - ly * sa, cy + lx * sa + ly * ca, u, v, tr, tg, tb, alpha, clip);
         }
     }
 }
 
-fn item_clip_rect(it: &Overlay, i: i64, s: f64) -> [4]f32 {
+fn item_clip_rect(it: Overlay, i: i64, s: f64) -> [4]f32 {
     if it.clip_w[i] < 0 {
         return [4]f32{ cast<f32>(0.0), cast<f32>(0.0), cast<f32>(-1.0), cast<f32>(-1.0) };
     }
@@ -780,7 +782,7 @@ fn item_clip_rect(it: &Overlay, i: i64, s: f64) -> [4]f32 {
     return [4]f32{ cast<f32>(x0), cast<f32>(y0), cast<f32>(x1), cast<f32>(y1) };
 }
 
-fn flush_ov_shapes(o: &Objc, gpu: &Gpu, encoder: usize, shape_buf: usize, view_at: usize, start: i64, end: i64, add: bool) -> void {
+fn flush_ov_shapes(o: Objc, gpu: Gpu, encoder: usize, shape_buf: usize, view_at: usize, start: i64, end: i64, add: bool) -> void {
     let n = end - start;
     if n <= 0 {
         return;
@@ -796,7 +798,7 @@ fn flush_ov_shapes(o: &Objc, gpu: &Gpu, encoder: usize, shape_buf: usize, view_a
     send5(o, encoder, c"drawPrimitives:vertexStart:vertexCount:instanceCount:baseInstance:", 3, 0, 6, cast<usize>(n), cast<usize>(start));
 }
 
-fn draw_ov_verts(o: &Objc, gpu: &Gpu, encoder: usize, vert_buf: usize, view_at: usize, tex: usize, start: i64, count: i64, add: bool, pixelated: bool) -> void {
+fn draw_ov_verts(o: Objc, gpu: Gpu, encoder: usize, vert_buf: usize, view_at: usize, tex: usize, start: i64, count: i64, add: bool, pixelated: bool) -> void {
     if count <= 0 or tex == 0 {
         return;
     }
@@ -817,7 +819,7 @@ fn draw_ov_verts(o: &Objc, gpu: &Gpu, encoder: usize, vert_buf: usize, view_at: 
     send3(o, encoder, c"drawPrimitives:vertexStart:vertexCount:", 3, cast<usize>(start), cast<usize>(count));
 }
 
-pub fn encode_overlay_gpu(o: &Objc, gpu: &Gpu, canvas: &var Canvas, buffer: usize, overlay: &Overlay, texts: &Words, slot: i64) -> void {
+pub fn encode_overlay_gpu(o: Objc, gpu: Gpu, var canvas: Canvas, buffer: usize, overlay: Overlay, texts: Words, slot: i64) -> void {
     if canvas.texture == 0 or canvas.width <= 0 or canvas.height <= 0 {
         return;
     }
@@ -880,7 +882,7 @@ pub fn encode_overlay_gpu(o: &Objc, gpu: &Gpu, canvas: &var Canvas, buffer: usiz
                 sw = cast<f64>(overlay.line[i]) / 10.0 * s;
                 sa = math::max<f64>(a0, a1);
             }
-            let _ = push_ov_shape(&var shapes, &var shape_count, cast<f64>(overlay.x[i]) * s, cast<f64>(overlay.y[i]) * s, w * 0.5, h * 0.5, math::cos<f64>(ang), math::sin<f64>(ang), r, sw, overlay.color[i], a0, overlay.stroke[i], sa, &clip, 0.0, a1);
+            let _ = push_ov_shape(var shapes, var shape_count, cast<f64>(overlay.x[i]) * s, cast<f64>(overlay.y[i]) * s, w * 0.5, h * 0.5, math::cos<f64>(ang), math::sin<f64>(ang), r, sw, overlay.color[i], a0, overlay.stroke[i], sa, clip, 0.0, a1);
         } else if kind == 2 and overlay.dash[i] <= 0 {
             if shape_count > batch_start and add != batch_add {
                 flush_ov_shapes(o, gpu, encoder, shape_buf, view_at, batch_start, shape_count, batch_add);
@@ -905,9 +907,9 @@ pub fn encode_overlay_gpu(o: &Objc, gpu: &Gpu, canvas: &var Canvas, buffer: usiz
             let w0 = cast<f64>(overlay.line[i]) / 10.0 * s;
             let w1 = cast<f64>(overlay.line2[i]) / 10.0 * s;
             if overlay.line[i] == overlay.line2[i] {
-                let _ = push_ov_shape(&var shapes, &var shape_count, (x0 + x1) * 0.5, (y0 + y1) * 0.5, length * 0.5, w0 * 0.5, ca, sa_dir, 0.0, 0.0, overlay.color[i], a0, 0, 0.0, &clip, 1.0, 0.0);
+                let _ = push_ov_shape(var shapes, var shape_count, (x0 + x1) * 0.5, (y0 + y1) * 0.5, length * 0.5, w0 * 0.5, ca, sa_dir, 0.0, 0.0, overlay.color[i], a0, 0, 0.0, clip, 1.0, 0.0);
             } else {
-                let _ = push_ov_shape(&var shapes, &var shape_count, (x0 + x1) * 0.5, (y0 + y1) * 0.5, length * 0.5, w0 * 0.5, ca, sa_dir, 0.0, 0.0, overlay.color[i], a0, 0, 0.0, &clip, 2.0, w1 * 0.5);
+                let _ = push_ov_shape(var shapes, var shape_count, (x0 + x1) * 0.5, (y0 + y1) * 0.5, length * 0.5, w0 * 0.5, ca, sa_dir, 0.0, 0.0, overlay.color[i], a0, 0, 0.0, clip, 2.0, w1 * 0.5);
             }
         } else if kind == 3 and overlay.dash[i] <= 0 {
             if shape_count > batch_start and add != batch_add {
@@ -932,18 +934,18 @@ pub fn encode_overlay_gpu(o: &Objc, gpu: &Gpu, canvas: &var Canvas, buffer: usiz
                 let ey = y1 - dy * head * 0.9;
                 let slen = math::hypot<f64>(ex - x0, ey - y0);
                 let w0 = cast<f64>(overlay.line[i]) / 10.0 * s;
-                let _ = push_ov_shape(&var shapes, &var shape_count, (x0 + ex) * 0.5, (y0 + ey) * 0.5, slen * 0.5, w0 * 0.5, dx, dy, 0.0, 0.0, overlay.color[i], a0, 0, 0.0, &clip, 0.0, a0);
+                let _ = push_ov_shape(var shapes, var shape_count, (x0 + ex) * 0.5, (y0 + ey) * 0.5, slen * 0.5, w0 * 0.5, dx, dy, 0.0, 0.0, overlay.color[i], a0, 0, 0.0, clip, 0.0, a0);
             }
             let hx_c = x1 - dx * head * 0.5;
             let hy_c = y1 - dy * head * 0.5;
-            let _ = push_ov_shape(&var shapes, &var shape_count, hx_c, hy_c, head * 0.5, spread * 0.5, dx, dy, 0.0, 0.0, overlay.color[i], a0, 0, 0.0, &clip, 5.0, 0.0);
+            let _ = push_ov_shape(var shapes, var shape_count, hx_c, hy_c, head * 0.5, spread * 0.5, dx, dy, 0.0, 0.0, overlay.color[i], a0, 0, 0.0, clip, 5.0, 0.0);
         } else if kind == 5 {
             if shape_count > batch_start and add != batch_add {
                 flush_ov_shapes(o, gpu, encoder, shape_buf, view_at, batch_start, shape_count, batch_add);
                 batch_start = shape_count;
             }
             batch_add = add;
-            let _ = push_ov_shape(&var shapes, &var shape_count, cw * 0.5, ch * 0.5, cw * 0.5, ch * 0.5, 1.0, 0.0, ch * 0.35, ch * 0.95, 0, a0, 0, 0.0, &clip, 4.0, 0.0);
+            let _ = push_ov_shape(var shapes, var shape_count, cw * 0.5, ch * 0.5, cw * 0.5, ch * 0.5, 1.0, 0.0, ch * 0.35, ch * 0.95, 0, a0, 0, 0.0, clip, 4.0, 0.0);
         } else if kind == 7 {
             let share = math::min<f64>(cast<f64>(overlay.a[i]) / 10000.0, 1.0);
             if share <= 0.0 {
@@ -958,7 +960,7 @@ pub fn encode_overlay_gpu(o: &Objc, gpu: &Gpu, canvas: &var Canvas, buffer: usiz
             let sweep = 6.283185307179586 * share;
             let sw = cast<f64>(overlay.line[i]) / 10.0 * s;
             let rad = cast<f64>(overlay.w[i]) * s;
-            let _ = push_ov_shape(&var shapes, &var shape_count, cast<f64>(overlay.x[i]) * s, cast<f64>(overlay.y[i]) * s, rad, rad, math::cos<f64>(start), math::sin<f64>(start), start, sw, overlay.color[i], a0, 0, 0.0, &clip, 3.0, sweep);
+            let _ = push_ov_shape(var shapes, var shape_count, cast<f64>(overlay.x[i]) * s, cast<f64>(overlay.y[i]) * s, rad, rad, math::cos<f64>(start), math::sin<f64>(start), start, sw, overlay.color[i], a0, 0, 0.0, clip, 3.0, sweep);
         } else {
             flush_ov_shapes(o, gpu, encoder, shape_buf, view_at, batch_start, shape_count, batch_add);
             batch_start = shape_count;
@@ -966,7 +968,7 @@ pub fn encode_overlay_gpu(o: &Objc, gpu: &Gpu, canvas: &var Canvas, buffer: usiz
             if kind == 6 {
                 var iw = 0;
                 var ih = 0;
-                let tex = gpu_picture_of(o, gpu.device, canvas, cast<i64>(overlay.text[i]), &var iw, &var ih);
+                let tex = gpu_picture_of(o, gpu.device, var canvas, cast<i64>(overlay.text[i]), var iw, var ih);
                 if tex != 0 and iw > 0 and ih > 0 {
                     var u0 = 0.0;
                     var v0 = 0.0;
@@ -982,7 +984,7 @@ pub fn encode_overlay_gpu(o: &Objc, gpu: &Gpu, canvas: &var Canvas, buffer: usiz
                     }
                     if image_warped(overlay, i) {
                         let vstart = vert_count;
-                        push_warp_verts(&var verts, &var vert_count, overlay, i, s, u0, v0, u1, v1, a0, &clip);
+                        push_warp_verts(var verts, var vert_count, overlay, i, s, u0, v0, u1, v1, a0, clip);
                         draw_ov_verts(o, gpu, encoder, vert_buf, view_at, tex, vstart, vert_count - vstart, add, overlay.dash[i] == -1);
                         continue;
                     }
@@ -1000,13 +1002,13 @@ pub fn encode_overlay_gpu(o: &Objc, gpu: &Gpu, canvas: &var Canvas, buffer: usiz
                     let h = cast<f64>(overlay.h[i]) * s;
                     let ang = cast<f64>(overlay.rot[i]) / 1000.0;
                     let vstart = vert_count;
-                    let added = push_ov_quad(&var verts, &var vert_count, cast<f64>(overlay.x[i]) * s, cast<f64>(overlay.y[i]) * s, math::cos<f64>(ang), math::sin<f64>(ang), -w * 0.5, -h * 0.5, w * 0.5, h * 0.5, u0, v0, u1, v1, red(overlay.color[i]), green(overlay.color[i]), blue(overlay.color[i]), a0, &clip);
+                    let added = push_ov_quad(var verts, var vert_count, cast<f64>(overlay.x[i]) * s, cast<f64>(overlay.y[i]) * s, math::cos<f64>(ang), math::sin<f64>(ang), -w * 0.5, -h * 0.5, w * 0.5, h * 0.5, u0, v0, u1, v1, red(overlay.color[i]), green(overlay.color[i]), blue(overlay.color[i]), a0, clip);
                     draw_ov_verts(o, gpu, encoder, vert_buf, view_at, tex, vstart, added, add, overlay.dash[i] == -1);
                 }
             } else if kind == 8 {
                 var iw = 0;
                 var ih = 0;
-                let tex = gpu_picture_of(o, gpu.device, canvas, cast<i64>(overlay.text[i]), &var iw, &var ih);
+                let tex = gpu_picture_of(o, gpu.device, var canvas, cast<i64>(overlay.text[i]), var iw, var ih);
                 if tex != 0 and iw > 0 and ih > 0 {
                     var cu0 = 0.0;
                     var cv0 = 0.0;
@@ -1048,36 +1050,36 @@ pub fn encode_overlay_gpu(o: &Objc, gpu: &Gpu, canvas: &var Canvas, buffer: usiz
                             let py = cy + lx * sa_rot + ly * ca;
                             let u = cu0 + (cast<f64>(pt.u) / 10000.0) * cuw;
                             let v = cv0 + (cast<f64>(pt.v) / 10000.0) * cvh;
-                            push_ov_vert(&var verts, &var vert_count, px, py, u, v, tr, tg, tb, a0, &clip);
+                            push_ov_vert(var verts, var vert_count, px, py, u, v, tr, tg, tb, a0, clip);
                         }
                     }
                     draw_ov_verts(o, gpu, encoder, vert_buf, view_at, tex, vstart, vert_count - vstart, add, overlay.dash[i] == -1);
                 }
             } else if kind == 4 and text_picture(overlay, i) > 0 {
-                let tq = picture_text_quad(o, gpu.device, canvas, overlay, i, s, texts);
+                let tq = picture_text_quad(o, gpu.device, var canvas, overlay, i, s, texts);
                 if tq.tex != 0 {
                     let ang = cast<f64>(overlay.rot[i]) / 1000.0;
                     let k = text_picture_scale(overlay, i);
                     let kx = text_scale_x(overlay, i) * k;
                     let ky = text_scale_y(overlay, i) * k;
                     let vstart = vert_count;
-                    let added = push_ov_quad(&var verts, &var vert_count, tq.at_x, tq.at_y, math::cos<f64>(ang), math::sin<f64>(ang), tq.ox * kx, tq.oy * ky, (tq.ox + cast<f64>(tq.w)) * kx, (tq.oy + cast<f64>(tq.h)) * ky, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0, a0, &clip);
+                    let added = push_ov_quad(var verts, var vert_count, tq.at_x, tq.at_y, math::cos<f64>(ang), math::sin<f64>(ang), tq.ox * kx, tq.oy * ky, (tq.ox + cast<f64>(tq.w)) * kx, (tq.oy + cast<f64>(tq.h)) * ky, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0, a0, clip);
                     draw_ov_verts(o, gpu, encoder, vert_buf, view_at, tq.tex, vstart, added, add, false);
                 }
             } else if kind == 4 {
-                let tq = cached_text_quad(o, gpu.device, canvas, overlay, i, s, texts);
+                let tq = cached_text_quad(o, gpu.device, var canvas, overlay, i, s, texts);
                 if tq.tex != 0 {
                     let ang = cast<f64>(overlay.rot[i]) / 1000.0;
                     let vstart = vert_count;
-                    let added = push_ov_quad(&var verts, &var vert_count, tq.at_x, tq.at_y, math::cos<f64>(ang), math::sin<f64>(ang), tq.ox, tq.oy, tq.ox + cast<f64>(tq.w), tq.oy + cast<f64>(tq.h), 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0, a0, &clip);
+                    let added = push_ov_quad(var verts, var vert_count, tq.at_x, tq.at_y, math::cos<f64>(ang), math::sin<f64>(ang), tq.ox, tq.oy, tq.ox + cast<f64>(tq.w), tq.oy + cast<f64>(tq.h), 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0, a0, clip);
                     draw_ov_verts(o, gpu, encoder, vert_buf, view_at, tq.tex, vstart, added, add, overlay.text_cell > 0);
                 }
             } else if kind == 9 or kind == 2 or kind == 3 {
                 let b = shape_box(overlay, i, canvas.width, canvas.height);
-                let tex = fallback_item_texture(o, gpu.device, canvas, overlay, i, s, &b);
+                let tex = fallback_item_texture(o, gpu.device, var canvas, overlay, i, s, b);
                 if tex != 0 {
                     let vstart = vert_count;
-                    let added = push_ov_quad(&var verts, &var vert_count, 0.0, 0.0, 1.0, 0.0, cast<f64>(b.x0), cast<f64>(b.y0), cast<f64>(b.x1), cast<f64>(b.y1), 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, &clip);
+                    let added = push_ov_quad(var verts, var vert_count, 0.0, 0.0, 1.0, 0.0, cast<f64>(b.x0), cast<f64>(b.y0), cast<f64>(b.x1), cast<f64>(b.y1), 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, clip);
                     draw_ov_verts(o, gpu, encoder, vert_buf, view_at, tex, vstart, added, add, false);
                     send0(o, tex, c"release");
                 }

@@ -47,7 +47,7 @@ def run(work):
         shutil.copy(HERE / "window.kizu", src / "engine")
         main = src / "main.kizu"
         scene = main.read_text()
-        main.write_text(scene[:scene.index("pub fn main()")] + """pub fn main() -> !std::process::ExitStatus {
+        main.write_text(scene[:scene.index("pub fn main()")] + """pub fn main() -> std::process::Error!std::process::ExitStatus {
     if engine::test_window_modes() {
         return std::process::ExitStatus::Success;
     }

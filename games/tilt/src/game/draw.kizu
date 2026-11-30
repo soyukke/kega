@@ -52,7 +52,7 @@ struct Point {
     z: f64,
 }
 
-fn turn_of(world: &World) -> Turn {
+fn turn_of(world: World) -> Turn {
     return Turn {
         cx: math::cos<f64>(world.tilt_x),
         sx: math::sin<f64>(world.tilt_x),
@@ -63,18 +63,18 @@ fn turn_of(world: &World) -> Turn {
     };
 }
 
-fn place(t: &Turn, x: f64, y: f64, z: f64) -> Point {
+fn place(t: Turn, x: f64, y: f64, z: f64) -> Point {
     let x1 = x * t.cz - y * t.sz;
     let y1 = x * t.sz + y * t.cz;
     return Point { x: x1, y: y1 * t.cx - z * t.sx, z: y1 * t.sx + z * t.cx };
 }
 
-fn on_board(scene: &var engine::Scene, t: &Turn, x: f64, y: f64, z: f64, w: f64, h: f64, d: f64, roll: f64, color: i64, material: i64, shape: i64, alpha: f64) -> void {
+fn on_board(var scene: engine::Scene, t: Turn, x: f64, y: f64, z: f64, w: f64, h: f64, d: f64, roll: f64, color: i64, material: i64, shape: i64, alpha: f64) -> void {
     let p = place(t, x, y, z);
-    engine::add_shape(scene, p.x, p.y, p.z, w, h, d, 0.0, t.pitch, t.roll + roll, color, material, shape, alpha);
+    engine::add_shape(var scene, p.x, p.y, p.z, w, h, d, 0.0, t.pitch, t.roll + roll, color, material, shape, alpha);
 }
 
-pub fn draw(app: &var App) -> void {
+pub fn draw(var app: App) -> void {
     // WHY: 描く間は app.frame を借りるので、使う値は先に取り出しておく。
     let aspect = app.aspect;
     let world = app.world;
@@ -89,23 +89,22 @@ pub fn draw(app: &var App) -> void {
     let photo_failed = app.photo_failed;
     let since_spread = app.clock - app.spread_at;
     let meshes = app.features % (engine::feature_mesh() * 2) >= engine::feature_mesh();
-    let t = turn_of(&world);
-    draw_scene(&var app.frame.scene, &world, &t);
-    draw_ornaments(&var app.frame.scene, &world, &t, meshes);
-    let view = engine::view_of(&app.frame.scene, aspect);
-    let center = engine::project(&view, 0.0, 0.0, 0.0);
+    let t = turn_of(world);
+    draw_scene(var app.frame.scene, world, t);
+    draw_ornaments(var app.frame.scene, world, t, meshes);
+    let view = engine::view_of(app.frame.scene, aspect);
+    let center = engine::project(view, 0.0, 0.0, 0.0);
     app.center_x = center.x;
     app.center_y = center.y;
 
-    let o = &var app.frame.overlay;
     let small = 1.0 / (0.4 + 0.6 * world.scale);
     for 0..world.holes |i| {
-        let p = place(&t, spot_x(&world, i), 0.0, spot_z(&world, i) - hole_radius(&world, i) - 0.25);
-        let spot = engine::project(&view, p.x, p.y, p.z);
-        let times = hole_times(&world, i);
-        let label = engine::text(o, 1000 + i, spot.x, spot.y, 34.0 * small, text_times(times), times_color(times), 1.0);
-        engine::set_stroke(o, label, 6.0 * small, back_color());
-        engine::allow_overlap(o, label);
+        let p = place(t, spot_x(world, i), 0.0, spot_z(world, i) - hole_radius(world, i) - 0.25);
+        let spot = engine::project(view, p.x, p.y, p.z);
+        let times = hole_times(world, i);
+        let label = engine::text(var app.frame.overlay, 1000 + i, spot.x, spot.y, 34.0 * small, text_times(times), times_color(times), 1.0);
+        engine::set_stroke(var app.frame.overlay, label, 6.0 * small, back_color());
+        engine::allow_overlap(var app.frame.overlay, label);
     }
     var shown = 0;
     for 0..ball_slots() |k| {
@@ -113,12 +112,12 @@ pub fn draw(app: &var App) -> void {
             continue;
         }
         shown = shown + 1;
-        let p = place(&t, world.bx[k], 0.9, world.bz[k]);
-        let spot = engine::project(&view, p.x, p.y, p.z);
-        let number = engine::text(o, 1100 + k, spot.x, spot.y, 26.0 * small, text_number(), value_color(world.value[k]), 1.0);
-        engine::set_stroke(o, number, 5.0 * small, back_color());
-        engine::set_args(o, number, -1, world.value[k], 0, 0);
-        engine::allow_overlap(o, number);
+        let p = place(t, world.bx[k], 0.9, world.bz[k]);
+        let spot = engine::project(view, p.x, p.y, p.z);
+        let number = engine::text(var app.frame.overlay, 1100 + k, spot.x, spot.y, 26.0 * small, text_number(), value_color(world.value[k]), 1.0);
+        engine::set_stroke(var app.frame.overlay, number, 5.0 * small, back_color());
+        engine::set_args(var app.frame.overlay, number, -1, world.value[k], 0, 0);
+        engine::allow_overlap(var app.frame.overlay, number);
     }
     for 0..world.holes |i| {
         let since_pop = clock_now - popped[i];
@@ -127,78 +126,78 @@ pub fn draw(app: &var App) -> void {
         }
         let f = since_pop / 1.0;
         let fade = math::min<f64>(1.0, (1.0 - f) * 3.0);
-        let p = place(&t, spot_x(&world, i), 0.0, spot_z(&world, i));
-        let spot = engine::project(&view, p.x, p.y, p.z);
-        let times = hole_times(&world, i);
+        let p = place(t, spot_x(world, i), 0.0, spot_z(world, i));
+        let spot = engine::project(view, p.x, p.y, p.z);
+        let times = hole_times(world, i);
         let grow = 1.0 + 0.4 * math::max<f64>(0.0, 1.0 - since_pop / 0.15);
-        let big = engine::text(o, 1200 + i, spot.x, spot.y - 50.0 - 100.0 * f, 80.0 * grow * math::max<f64>(small, 0.6), text_times(times), times_color(times), fade);
-        engine::set_stroke(o, big, 9.0, back_color());
-        engine::allow_overlap(o, big);
+        let big = engine::text(var app.frame.overlay, 1200 + i, spot.x, spot.y - 50.0 - 100.0 * f, 80.0 * grow * math::max<f64>(small, 0.6), text_times(times), times_color(times), fade);
+        engine::set_stroke(var app.frame.overlay, big, 9.0, back_color());
+        engine::allow_overlap(var app.frame.overlay, big);
     }
 
-    let title = engine::text(o, 200, 40.0, 60.0, 52.0, text_title(), ink(), 1.0);
-    engine::set_align(o, title, 0);
-    engine::set_stroke(o, title, 6.0, back_color());
-    let how = engine::text(o, 201, 40.0, 112.0, 26.0, text_how(), 0xC9D0EE, 1.0);
-    engine::set_align(o, how, 0);
-    engine::set_stroke(o, how, 4.0, back_color());
-    let keys = engine::text(o, 202, 40.0, 150.0, 22.0, text_keys(), 0xAEB6D9, 1.0);
-    engine::set_align(o, keys, 0);
-    engine::set_stroke(o, keys, 4.0, back_color());
+    let title = engine::text(var app.frame.overlay, 200, 40.0, 60.0, 52.0, text_title(), ink(), 1.0);
+    engine::set_align(var app.frame.overlay, title, 0);
+    engine::set_stroke(var app.frame.overlay, title, 6.0, back_color());
+    let how = engine::text(var app.frame.overlay, 201, 40.0, 112.0, 26.0, text_how(), 0xC9D0EE, 1.0);
+    engine::set_align(var app.frame.overlay, how, 0);
+    engine::set_stroke(var app.frame.overlay, how, 4.0, back_color());
+    let keys = engine::text(var app.frame.overlay, 202, 40.0, 150.0, 22.0, text_keys(), 0xAEB6D9, 1.0);
+    engine::set_align(var app.frame.overlay, keys, 0);
+    engine::set_stroke(var app.frame.overlay, keys, 4.0, back_color());
     var charge_size = 60.0;
     if since_grew < 0.4 {
         charge_size = 60.0 * (1.0 + 0.35 * (1.0 - since_grew / 0.4));
     }
-    let stock = waiting(&world);
-    let charge = engine::text(o, 210, aspect - 40.0, 64.0, charge_size, text_charge(), value_color(stock), 1.0);
-    engine::set_align(o, charge, 2);
-    engine::set_stroke(o, charge, 8.0, back_color());
-    engine::set_args(o, charge, -1, stock, 0, 0);
-    let peak = engine::text(o, 211, aspect - 40.0, 124.0, 30.0, text_peak(), ink(), 1.0);
-    engine::set_align(o, peak, 2);
-    engine::set_stroke(o, peak, 4.0, back_color());
-    engine::set_args(o, peak, -1, world.peak, 0, 0);
-    let clock = engine::text(o, 213, aspect - 40.0, 166.0, 30.0, text_time(), ink(), 1.0);
-    engine::set_align(o, clock, 2);
-    engine::set_stroke(o, clock, 4.0, back_color());
-    engine::set_args(o, clock, -1, seconds_left(&world), 0, 0);
+    let stock = waiting(world);
+    let charge = engine::text(var app.frame.overlay, 210, aspect - 40.0, 64.0, charge_size, text_charge(), value_color(stock), 1.0);
+    engine::set_align(var app.frame.overlay, charge, 2);
+    engine::set_stroke(var app.frame.overlay, charge, 8.0, back_color());
+    engine::set_args(var app.frame.overlay, charge, -1, stock, 0, 0);
+    let peak = engine::text(var app.frame.overlay, 211, aspect - 40.0, 124.0, 30.0, text_peak(), ink(), 1.0);
+    engine::set_align(var app.frame.overlay, peak, 2);
+    engine::set_stroke(var app.frame.overlay, peak, 4.0, back_color());
+    engine::set_args(var app.frame.overlay, peak, -1, world.peak, 0, 0);
+    let clock = engine::text(var app.frame.overlay, 213, aspect - 40.0, 166.0, 30.0, text_time(), ink(), 1.0);
+    engine::set_align(var app.frame.overlay, clock, 2);
+    engine::set_stroke(var app.frame.overlay, clock, 4.0, back_color());
+    engine::set_args(var app.frame.overlay, clock, -1, seconds_left(world), 0, 0);
     if best >= 0 {
-        let record = engine::text(o, 212, aspect - 40.0, 206.0, 24.0, text_best(), 0xAEB6D9, 1.0);
-        engine::set_align(o, record, 2);
-        engine::set_stroke(o, record, 4.0, back_color());
-        engine::set_args(o, record, -1, best, 0, 0);
+        let record = engine::text(var app.frame.overlay, 212, aspect - 40.0, 206.0, 24.0, text_best(), 0xAEB6D9, 1.0);
+        engine::set_align(var app.frame.overlay, record, 2);
+        engine::set_stroke(var app.frame.overlay, record, 4.0, back_color());
+        engine::set_args(var app.frame.overlay, record, -1, best, 0, 0);
     }
-    draw_photos(o, math::min<i64>(world.spread, photo_count()), &photo_failed);
-    draw_close_up(o, &var app.frame.scene, &world, &t, since_spread, aspect);
+    draw_photos(var app.frame.overlay, math::min<i64>(world.spread, photo_count()), photo_failed);
+    draw_close_up(var app.frame.overlay, var app.frame.scene, world, t, since_spread, aspect);
     if phase == phase_replay() and !recording {
-        let badge = engine::rect(o, 220, aspect / 2.0, 60.0, 200.0, 56.0, 0xE04848, 1.0);
-        engine::set_round(o, badge, 12.0);
-        engine::text(o, 221, aspect / 2.0, 60.0, 30.0, text_replay(), ink(), 1.0);
+        let badge = engine::rect(var app.frame.overlay, 220, aspect / 2.0, 60.0, 200.0, 56.0, 0xE04848, 1.0);
+        engine::set_round(var app.frame.overlay, badge, 12.0);
+        engine::text(var app.frame.overlay, 221, aspect / 2.0, 60.0, 30.0, text_replay(), ink(), 1.0);
     }
 
     if phase == phase_result() {
-        engine::shade(o, 300, 0.75);
-        let panel = engine::rect(o, 301, aspect / 2.0, 470.0, 720.0, 420.0, 0x1A1F33, 0.92);
-        engine::set_round(o, panel, 28.0);
-        engine::text(o, 302, aspect / 2.0, 330.0, 44.0, text_result(), 0xC9D0EE, 1.0);
-        let total = engine::text(o, 303, aspect / 2.0, 450.0, 150.0, text_final(), value_color(world.peak), 1.0);
-        engine::set_stroke(o, total, 12.0, back_color());
-        engine::set_args(o, total, -1, world.peak, 0, 0);
+        engine::shade(var app.frame.overlay, 300, 0.75);
+        let panel = engine::rect(var app.frame.overlay, 301, aspect / 2.0, 470.0, 720.0, 420.0, 0x1A1F33, 0.92);
+        engine::set_round(var app.frame.overlay, panel, 28.0);
+        engine::text(var app.frame.overlay, 302, aspect / 2.0, 330.0, 44.0, text_result(), 0xC9D0EE, 1.0);
+        let total = engine::text(var app.frame.overlay, 303, aspect / 2.0, 450.0, 150.0, text_final(), value_color(world.peak), 1.0);
+        engine::set_stroke(var app.frame.overlay, total, 12.0, back_color());
+        engine::set_args(var app.frame.overlay, total, -1, world.peak, 0, 0);
         if world.peak >= charge_max() {
-            let full = engine::text(o, 305, aspect / 2.0, 570.0, 52.0, text_maxed(), 0xFF5DA2, 1.0);
-            engine::set_stroke(o, full, 8.0, back_color());
+            let full = engine::text(var app.frame.overlay, 305, aspect / 2.0, 570.0, 52.0, text_maxed(), 0xFF5DA2, 1.0);
+            engine::set_stroke(var app.frame.overlay, full, 8.0, back_color());
         }
         if new_best {
-            engine::text(o, 304, aspect / 2.0, 635.0, 36.0, text_new_best(), accent(), 1.0);
+            engine::text(var app.frame.overlay, 304, aspect / 2.0, 635.0, 36.0, text_new_best(), accent(), 1.0);
         }
     }
 
     if !recording and (phase == phase_result() or phase == phase_play()) {
         if phase == phase_result() {
-            button(o, 400, aspect / 2.0 - 140.0, 760.0, 250.0, text_restart(), button_restart(), hover);
-            button(o, 410, aspect / 2.0 + 140.0, 760.0, 250.0, text_replay(), button_replay(), hover);
+            button(var app.frame.overlay, 400, aspect / 2.0 - 140.0, 760.0, 250.0, text_restart(), button_restart(), hover);
+            button(var app.frame.overlay, 410, aspect / 2.0 + 140.0, 760.0, 250.0, text_replay(), button_replay(), hover);
         } else {
-            button(o, 400, aspect / 2.0, 62.0, 230.0, text_restart(), button_restart(), hover);
+            button(var app.frame.overlay, 400, aspect / 2.0, 62.0, 230.0, text_restart(), button_restart(), hover);
         }
     }
 }
@@ -207,7 +206,7 @@ fn close_up_time() -> f64 {
     return 1.6;
 }
 
-fn draw_close_up(o: &var engine::Overlay, scene: &var engine::Scene, world: &World, t: &Turn, since: f64, aspect: f64) -> void {
+fn draw_close_up(var o: engine::Overlay, var scene: engine::Scene, world: World, t: Turn, since: f64, aspect: f64) -> void {
     if since < 0.0 or since >= close_up_time() or world.holes <= 0 {
         return;
     }
@@ -216,7 +215,7 @@ fn draw_close_up(o: &var engine::Overlay, scene: &var engine::Scene, world: &Wor
     let p = place(t, spot_x(world, hole), 0.0, spot_z(world, hole));
     let eye = [3]f64{ p.x + 1.4 * s, p.y + 2.6 * s, p.z - 3.0 * s };
     let target = [3]f64{ p.x, p.y, p.z };
-    engine::add_view(scene, 0, &eye, &target, 0.75, 384, 240);
+    engine::add_view(var scene, 0, eye, target, 0.75, 384, 240);
     let grow = 1.0 + 0.25 * math::max<f64>(0.0, 1.0 - since / 0.12);
     let fade = math::min<f64>(1.0, (close_up_time() - since) / 0.25);
     let w = 180.0 * grow;
@@ -233,8 +232,8 @@ fn draw_close_up(o: &var engine::Overlay, scene: &var engine::Scene, world: &Wor
     edge[4] = engine::polygon_point(-w - border, h + border);
     edge[5] = engine::polygon_point(-w - border, -h - border + cut);
     let edge_all = edge.as_slice();
-    let frame = engine::polygon(o, 600, x, y, ink(), fade, edge_all[0..6]);
-    engine::set_turn(o, frame, -0.06);
+    let frame = engine::polygon(var o, 600, x, y, ink(), fade, edge_all[0..6]);
+    engine::set_turn(var o, frame, -0.06);
     var corners = [6]engine::ImageVertex {
         engine::image_vertex(-w + cut, -h, cut / (2.0 * w), 0.0),
         engine::image_vertex(w, -h, 1.0, 0.0),
@@ -244,11 +243,11 @@ fn draw_close_up(o: &var engine::Overlay, scene: &var engine::Scene, world: &Wor
         engine::image_vertex(-w, -h + cut, 0.0, cut / (2.0 * h)),
     };
     let corners_view = corners.as_slice();
-    let picture = engine::image_polygon(o, 601, x, y, engine::view_image(0), 0xFFFFFF, fade, corners_view);
-    engine::set_turn(o, picture, -0.06);
+    let picture = engine::image_polygon(var o, 601, x, y, engine::view_image(0), 0xFFFFFF, fade, corners_view);
+    engine::set_turn(var o, picture, -0.06);
 }
 
-fn draw_photos(o: &var engine::Overlay, shown: i64, failed: &[4]bool) -> void {
+fn draw_photos(var o: engine::Overlay, shown: i64, failed: [4]bool) -> void {
     let w = 176.0;
     let h = w * cast<f64>(photo_height()) / cast<f64>(photo_width());
     let gap = 14.0;
@@ -258,9 +257,9 @@ fn draw_photos(o: &var engine::Overlay, shown: i64, failed: &[4]bool) -> void {
             continue;
         }
         let y = top + h / 2.0 + cast<f64>(k) * (h + gap);
-        let edge = engine::rect(o, 500 + k * 2, 36.0 + w / 2.0, y, w + 8.0, h + 8.0, 0x0F1222, 0.9);
-        engine::set_round(o, edge, 8.0);
-        engine::image(o, 501 + k * 2, 36.0 + w / 2.0, y, w, h, engine::photo_image(k), 0xFFFFFF, 1.0);
+        let edge = engine::rect(var o, 500 + k * 2, 36.0 + w / 2.0, y, w + 8.0, h + 8.0, 0x0F1222, 0.9);
+        engine::set_round(var o, edge, 8.0);
+        engine::image(var o, 501 + k * 2, 36.0 + w / 2.0, y, w, h, engine::photo_image(k), 0xFFFFFF, 1.0);
     }
 }
 
@@ -283,7 +282,7 @@ fn value_color(value: i64) -> i64 {
     return 0xC084FC;
 }
 
-fn dusk_sky(scene: &var engine::Scene, world: &World) -> void {
+fn dusk_sky(var scene: engine::Scene, world: World) -> void {
     let t = math::min<f64>((world.scale - 1.0) / (scale_of(spread_max()) - 1.0), 1.0);
     if t <= 0.0 {
         return;
@@ -291,15 +290,15 @@ fn dusk_sky(scene: &var engine::Scene, world: &World) -> void {
     let day = look();
     let dusk_zenith = [3]f64{ 0.17, 0.13, 0.32 };
     let dusk_horizon = [3]f64{ 1.0, 0.5, 0.28 };
-    let zenith = engine::blend3(&day.sky_zenith, &dusk_zenith, t);
-    let horizon = engine::blend3(&day.sky_horizon, &dusk_horizon, t);
+    let zenith = engine::blend3(day.sky_zenith, dusk_zenith, t);
+    let horizon = engine::blend3(day.sky_horizon, dusk_horizon, t);
     let fog = engine::blend_color(day.fog_color, 0xC07A62, t);
     let near = day.fog_near + (30.0 - day.fog_near) * t;
     let far = day.fog_far + (170.0 - day.fog_far) * t;
-    engine::set_sky(scene, &zenith, &horizon, fog, near, far);
+    engine::set_sky(var scene, zenith, horizon, fog, near, far);
 }
 
-fn draw_scene(scene: &var engine::Scene, world: &World, t: &Turn) -> void {
+fn draw_scene(var scene: engine::Scene, world: World, t: Turn) -> void {
     let s = world.scale;
     let width = board_width() * s;
     let depth = board_depth() * s;
@@ -310,22 +309,22 @@ fn draw_scene(scene: &var engine::Scene, world: &World, t: &Turn) -> void {
     scene.target[1] = engine::mm(-0.6);
     scene.target[2] = engine::mm(0.8 * s);
     scene.fov = engine::mm(0.8);
-    engine::add_light(scene, 0.0, 7.0 * s, -1.0 * s, 0xFFF1D6, 0.1, 30.0 * s);
-    dusk_sky(scene, world);
+    engine::add_light(var scene, 0.0, 7.0 * s, -1.0 * s, 0xFFF1D6, 0.1, 30.0 * s);
+    dusk_sky(var scene, world);
 
     let plain = engine::material_plain();
     let metal = engine::material_metal();
     let block = engine::shape_block();
-    engine::add_shape(scene, 0.0, -8.2, 0.0, 160.0, 0.4, 160.0, 0.0, 0.0, 0.0, 0x2A2320, plain, block, 1.0);
-    engine::add_shape(scene, 0.0, -4.2, 0.0, 1.2, 7.6, 1.2, 0.0, 0.0, 0.0, 0x59607F, metal, block, 1.0);
+    engine::add_shape(var scene, 0.0, -8.2, 0.0, 160.0, 0.4, 160.0, 0.0, 0.0, 0.0, 0x2A2320, plain, block, 1.0);
+    engine::add_shape(var scene, 0.0, -4.2, 0.0, 1.2, 7.6, 1.2, 0.0, 0.0, 0.0, 0x59607F, metal, block, 1.0);
 
     let w = width;
     let d = depth;
-    on_board(scene, t, 0.0, -0.2, 0.0, w + 0.8, 0.4, d + 0.8, 0.0, felt_color(), plain, block, 1.0);
-    on_board(scene, t, w / 2.0 + 0.2, 0.25, 0.0, 0.4, 0.5, d + 0.8, 0.0, rail_color(), plain, block, 1.0);
-    on_board(scene, t, -w / 2.0 - 0.2, 0.25, 0.0, 0.4, 0.5, d + 0.8, 0.0, rail_color(), plain, block, 1.0);
-    on_board(scene, t, 0.0, 0.25, d / 2.0 + 0.2, w + 0.8, 0.5, 0.4, 0.0, rail_color(), plain, block, 1.0);
-    on_board(scene, t, 0.0, 0.25, -d / 2.0 - 0.2, w + 0.8, 0.5, 0.4, 0.0, rail_color(), plain, block, 1.0);
+    on_board(var scene, t, 0.0, -0.2, 0.0, w + 0.8, 0.4, d + 0.8, 0.0, felt_color(), plain, block, 1.0);
+    on_board(var scene, t, w / 2.0 + 0.2, 0.25, 0.0, 0.4, 0.5, d + 0.8, 0.0, rail_color(), plain, block, 1.0);
+    on_board(var scene, t, -w / 2.0 - 0.2, 0.25, 0.0, 0.4, 0.5, d + 0.8, 0.0, rail_color(), plain, block, 1.0);
+    on_board(var scene, t, 0.0, 0.25, d / 2.0 + 0.2, w + 0.8, 0.5, 0.4, 0.0, rail_color(), plain, block, 1.0);
+    on_board(var scene, t, 0.0, 0.25, -d / 2.0 - 0.2, w + 0.8, 0.5, 0.4, 0.0, rail_color(), plain, block, 1.0);
 
     let up = math::pi<f64>() / 2.0;
     let cylinder = engine::shape_cylinder();
@@ -341,19 +340,19 @@ fn draw_scene(scene: &var engine::Scene, world: &World, t: &Turn) -> void {
         for 0..4 |k| {
             let size = 2.0 * (r + well_reach() * (1.0 - cast<f64>(k) / 4.0));
             let dark = shade(felt_color(), 1.0 - deep * cast<f64>(k + 1));
-            on_board(scene, t, x, 0.001 + 0.002 * cast<f64>(k) + lift, z, 0.002, size, size, up, dark, plain, cylinder, 1.0);
+            on_board(var scene, t, x, 0.001 + 0.002 * cast<f64>(k) + lift, z, 0.002, size, size, up, dark, plain, cylinder, 1.0);
         }
-        on_board(scene, t, x, 0.016 + lift, z, 0.004, 2.0 * r + 0.2, 2.0 * r + 0.2, up, times_color(hole_times(world, i)), plain, cylinder, 1.0);
-        on_board(scene, t, x, 0.022 + lift, z, 0.004, 2.0 * r, 2.0 * r, up, 0x050608, plain, cylinder, 1.0);
+        on_board(var scene, t, x, 0.016 + lift, z, 0.004, 2.0 * r + 0.2, 2.0 * r + 0.2, up, times_color(hole_times(world, i)), plain, cylinder, 1.0);
+        on_board(var scene, t, x, 0.022 + lift, z, 0.004, 2.0 * r, 2.0 * r, up, 0x050608, plain, cylinder, 1.0);
     }
 
     let z = launch_z(world) - 0.3;
-    on_board(scene, t, 0.0, 0.15, z, 1.0, 0.3, 0.9, 0.0, 0x59607F, metal, block, 1.0);
-    on_board(scene, t, 0.0, 0.31, z, 0.7, 0.03, 0.2, 0.0, value_color(waiting(world)), engine::material_glow(), block, 1.0);
+    on_board(var scene, t, 0.0, 0.15, z, 1.0, 0.3, 0.9, 0.0, 0x59607F, metal, block, 1.0);
+    on_board(var scene, t, 0.0, 0.31, z, 0.7, 0.03, 0.2, 0.0, value_color(waiting(world)), engine::material_glow(), block, 1.0);
 
     let r = ball_radius();
     if waiting(world) > 0 and !world.done {
-        on_board(scene, t, 0.0, r, launch_z(world), 2.0 * r, 2.0 * r, 2.0 * r, 0.0, 0xE8ECF4, metal, engine::shape_ball(), 1.0);
+        on_board(var scene, t, 0.0, r, launch_z(world), 2.0 * r, 2.0 * r, 2.0 * r, 0.0, 0xE8ECF4, metal, engine::shape_ball(), 1.0);
     }
     for 0..ball_slots() |k| {
         let state = world.state[k];
@@ -371,28 +370,28 @@ fn draw_scene(scene: &var engine::Scene, world: &World, t: &Turn) -> void {
             }
         }
         if alpha > 0.0 {
-            on_board(scene, t, world.bx[k], y, world.bz[k], 2.0 * r, 2.0 * r, 2.0 * r, 0.0, ball_color(world.value[k]), metal, engine::shape_ball(), alpha);
+            on_board(var scene, t, world.bx[k], y, world.bz[k], 2.0 * r, 2.0 * r, 2.0 * r, 0.0, ball_color(world.value[k]), metal, engine::shape_ball(), alpha);
         }
         if state == ball_sinking() and world.hole[k] >= 0 {
-            draw_sparks(scene, world, t, k);
+            draw_sparks(var scene, world, t, k);
         }
     }
 }
 
-fn draw_sparks(scene: &var engine::Scene, world: &World, t: &Turn, k: i64) -> void {
+fn draw_sparks(var scene: engine::Scene, world: World, t: Turn, k: i64) -> void {
     let age = cast<f64>(world.tick - world.since[k]) / cast<f64>(ticks_per_second());
     let at = place(t, world.bx[k], 0.05, world.bz[k]);
     let up = place(t, 0.0, 1.0, 0.0);
     let color = times_color(hole_times(world, world.hole[k]));
-    engine::add_burst(scene, engine::burst_spark(), at.x, at.y, at.z, up.x, up.y, up.z, color, 20, age, 0.5, 7.0, 0.12, k * 131 + world.since[k]);
-    engine::set_burst_motion(scene, -14.0, 1.5);
-    engine::set_burst_floor(scene, at.y - 0.05, 0.35);
-    engine::set_burst_blend(scene, engine::blend_add());
-    engine::set_burst_streak(scene, 0.08, 0.15, 0.12);
-    engine::set_burst_glow(scene, 3.0);
+    engine::add_burst(var scene, engine::burst_spark(), at.x, at.y, at.z, up.x, up.y, up.z, color, 20, age, 0.5, 7.0, 0.12, k * 131 + world.since[k]);
+    engine::set_burst_motion(var scene, -14.0, 1.5);
+    engine::set_burst_floor(var scene, at.y - 0.05, 0.35);
+    engine::set_burst_blend(var scene, engine::blend_add());
+    engine::set_burst_streak(var scene, 0.08, 0.15, 0.12);
+    engine::set_burst_glow(var scene, 3.0);
 }
 
-fn draw_ornaments(scene: &var engine::Scene, world: &World, t: &Turn, meshes: bool) -> void {
+fn draw_ornaments(var scene: engine::Scene, world: World, t: Turn, meshes: bool) -> void {
     let x = board_width() * world.scale / 2.0 + 0.2;
     let z = board_depth() * world.scale / 2.0 + 0.2;
     let top = 0.5;
@@ -400,21 +399,21 @@ fn draw_ornaments(scene: &var engine::Scene, world: &World, t: &Turn, meshes: bo
     if !meshes {
         let plain = engine::material_plain();
         let metal = engine::material_metal();
-        on_board(scene, t, -x, top + 0.3 * size, z, 0.4 * size, 0.6 * size, 0.4 * size, 0.0, 0xD9B25F, metal, engine::shape_ball(), 1.0);
-        on_board(scene, t, x, top + 0.06 * size, z, 0.12 * size, 0.6 * size, 0.6 * size, math::pi<f64>() / 2.0, 0xB8C0D0, metal, engine::shape_cylinder(), 1.0);
-        on_board(scene, t, -x, top + 0.3 * size, -z, 0.34 * size, 0.6 * size, 0.34 * size, 0.0, 0xC8553D, plain, engine::shape_block(), 1.0);
-        on_board(scene, t, x, top + 0.2 * size, -z, 0.5 * size, 0.4 * size, 0.1 * size, 0.0, 0x5EEAD4, metal, engine::shape_block(), 1.0);
+        on_board(var scene, t, -x, top + 0.3 * size, z, 0.4 * size, 0.6 * size, 0.4 * size, 0.0, 0xD9B25F, metal, engine::shape_ball(), 1.0);
+        on_board(var scene, t, x, top + 0.06 * size, z, 0.12 * size, 0.6 * size, 0.6 * size, math::pi<f64>() / 2.0, 0xB8C0D0, metal, engine::shape_cylinder(), 1.0);
+        on_board(var scene, t, -x, top + 0.3 * size, -z, 0.34 * size, 0.6 * size, 0.34 * size, 0.0, 0xC8553D, plain, engine::shape_block(), 1.0);
+        on_board(var scene, t, x, top + 0.2 * size, -z, 0.5 * size, 0.4 * size, 0.1 * size, 0.0, 0x5EEAD4, metal, engine::shape_block(), 1.0);
         return;
     }
     let basis = [9]f64{ t.cz, 0.0 - t.sz, 0.0, t.sz * t.cx, t.cz * t.cx, 0.0 - t.sx, t.sz * t.sx, t.cz * t.sx, t.cx };
     let finial = place(t, -x, top, z);
-    engine::add_mesh(scene, mesh_finial(), finial.x, finial.y, finial.z, &basis, size, 0xD9B25F, 0.0);
+    engine::add_mesh(var scene, mesh_finial(), finial.x, finial.y, finial.z, basis, size, 0xD9B25F, 0.0);
     let gear = place(t, x, top, z);
-    engine::add_mesh(scene, mesh_gear(), gear.x, gear.y, gear.z, &basis, size, 0xB8C0D0, 0.0);
+    engine::add_mesh(var scene, mesh_gear(), gear.x, gear.y, gear.z, basis, size, 0xB8C0D0, 0.0);
     let post = place(t, -x, top, -z);
-    engine::add_mesh(scene, mesh_post(), post.x, post.y, post.z, &basis, size, 0xC8553D, 0.0);
+    engine::add_mesh(var scene, mesh_post(), post.x, post.y, post.z, basis, size, 0xC8553D, 0.0);
     let arch = place(t, x, top, -z);
-    engine::add_mesh(scene, mesh_arch(), arch.x, arch.y, arch.z, &basis, size, 0x5EEAD4, 0.0);
+    engine::add_mesh(var scene, mesh_arch(), arch.x, arch.y, arch.z, basis, size, 0x5EEAD4, 0.0);
 }
 
 fn shade(color: i64, f: f64) -> i64 {
@@ -424,7 +423,7 @@ fn shade(color: i64, f: f64) -> i64 {
     return red * 65536 + green * 256 + blue;
 }
 
-fn dip(world: &World, x: f64, z: f64) -> f64 {
+fn dip(world: World, x: f64, z: f64) -> f64 {
     var deepest = 0.0;
     for 0..world.holes |i| {
         let reach = hole_radius(world, i) + well_reach();
@@ -447,14 +446,14 @@ fn ball_color(value: i64) -> i64 {
     return value_color(value);
 }
 
-fn button(o: &var engine::Overlay, key: i64, x: f64, y: f64, w: f64, label: i64, id: i64, hover: i64) -> void {
+fn button(var o: engine::Overlay, key: i64, x: f64, y: f64, w: f64, label: i64, id: i64, hover: i64) -> void {
     var fill = 0x2E3657;
     if hover == id {
         fill = 0x3F4A75;
     }
-    let back = engine::rect(o, key, x, y, w, 76.0, fill, 1.0);
-    engine::set_round(o, back, 16.0);
-    engine::set_button(o, back, id);
-    let t = engine::text(o, key + 1, x, y, 32.0, label, ink(), 1.0);
-    engine::set_width(o, t, w - 24.0);
+    let back = engine::rect(var o, key, x, y, w, 76.0, fill, 1.0);
+    engine::set_round(var o, back, 16.0);
+    engine::set_button(var o, back, id);
+    let t = engine::text(var o, key + 1, x, y, 32.0, label, ink(), 1.0);
+    engine::set_width(var o, t, w - 24.0);
 }

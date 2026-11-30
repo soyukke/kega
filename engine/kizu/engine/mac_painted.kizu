@@ -44,7 +44,7 @@ pub fn new_painted() -> Painted {
     return Painted { items: 0, args: 0, count: 0, grid: 0, text_cell: 0, args_used: 0, words: fixed_words(no_text), width: 0, height: 0, valid: false, serial: 0, whole: true, patches: 0, box_x0: [4096]i32{}, box_y0: [4096]i32{}, box_x1: [4096]i32{}, box_y1: [4096]i32{}, patch_x0: [32]i64{}, patch_y0: [32]i64{}, patch_x1: [32]i64{}, patch_y1: [32]i64{} };
 }
 
-fn item_values(o: &Overlay, i: i64) -> [35]i64 {
+fn item_values(o: Overlay, i: i64) -> [35]i64 {
     return [35]i64{ cast<i64>(o.kind[i]), cast<i64>(o.key[i]), cast<i64>(o.x[i]), cast<i64>(o.y[i]), cast<i64>(o.w[i]), cast<i64>(o.h[i]), cast<i64>(o.rot[i]), cast<i64>(o.color[i]), cast<i64>(o.alpha[i]), cast<i64>(o.alpha2[i]), cast<i64>(o.line[i]), cast<i64>(o.line2[i]), cast<i64>(o.stroke[i]), cast<i64>(o.dash[i]), cast<i64>(o.align[i]), cast<i64>(o.text[i]), cast<i64>(o.name[i]), cast<i64>(o.a[i]), cast<i64>(o.b[i]), cast<i64>(o.c[i]), cast<i64>(o.button[i]), cast<i64>(o.shadow[i]), cast<i64>(o.shadow_x[i]), cast<i64>(o.shadow_y[i]), cast<i64>(o.flip[i]), cast<i64>(o.arg_from[i]), cast<i64>(o.arg_count[i]), cast<i64>(o.clip_x[i]), cast<i64>(o.clip_y[i]), cast<i64>(o.clip_w[i]), cast<i64>(o.clip_h[i]), bool_value(o.loose[i]), cast<i64>(o.font[i]), cast<i64>(o.blend[i]), cast<i64>(o.line_step[i]) };
 }
 
@@ -55,7 +55,7 @@ fn bool_value(b: bool) -> i64 {
     return 0;
 }
 
-fn kept_item(painted: &Painted, o: &Overlay, i: i64) -> bool {
+fn kept_item(painted: Painted, o: Overlay, i: i64) -> bool {
     // SAFETY: items holds overlay_capacity() * item_fields() values from calloc, never freed.
     let kept = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const i64>>(painted.items), overlay_capacity() * item_fields());
     let values = item_values(o, i);
@@ -68,14 +68,14 @@ fn kept_item(painted: &Painted, o: &Overlay, i: i64) -> bool {
     return true;
 }
 
-fn kept_arg(painted: &Painted, o: &Overlay, k: i64) -> bool {
+fn kept_arg(painted: Painted, o: Overlay, k: i64) -> bool {
     // SAFETY: args holds overlay_capacity() * arg_fields() values from calloc, never freed.
     let kept = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const i64>>(painted.args), overlay_capacity() * arg_fields());
     let base = k * arg_fields();
     return kept[base] == cast<i64>(o.arg_kind[k]) and kept[base + 1] == o.arg_value[k] and kept[base + 2] == cast<i64>(o.arg_extra[k]);
 }
 
-fn kept_item_args(painted: &Painted, o: &Overlay, i: i64) -> bool {
+fn kept_item_args(painted: Painted, o: Overlay, i: i64) -> bool {
     let from = cast<i64>(o.arg_from[i]);
     if from < 0 {
         return true;
@@ -89,15 +89,15 @@ fn kept_item_args(painted: &Painted, o: &Overlay, i: i64) -> bool {
     return true;
 }
 
-pub fn painted_forget(painted: &var Painted) -> void {
+pub fn painted_forget(var painted: Painted) -> void {
     painted.valid = false;
 }
 
-pub fn painted_count(painted: &Painted) -> i64 {
+pub fn painted_count(painted: Painted) -> i64 {
     return painted.count;
 }
 
-pub fn painted_same(painted: &Painted, overlay: &Overlay, words: &Words, width: i64, height: i64) -> bool {
+pub fn painted_same(painted: Painted, overlay: Overlay, words: Words, width: i64, height: i64) -> bool {
     if !painted_patchable(painted, overlay, words, width, height) or painted.count != overlay.count or painted.args_used != overlay.args_used {
         return false;
     }
@@ -114,11 +114,11 @@ pub fn painted_same(painted: &Painted, overlay: &Overlay, words: &Words, width: 
     return true;
 }
 
-pub fn painted_patchable(painted: &Painted, overlay: &Overlay, words: &Words, width: i64, height: i64) -> bool {
-    return painted.valid and painted.width == width and painted.height == height and painted.grid == overlay.grid and painted.text_cell == overlay.text_cell and same_words(&painted.words, words);
+pub fn painted_patchable(painted: Painted, overlay: Overlay, words: Words, width: i64, height: i64) -> bool {
+    return painted.valid and painted.width == width and painted.height == height and painted.grid == overlay.grid and painted.text_cell == overlay.text_cell and same_words(painted.words, words);
 }
 
-pub fn painted_keep(painted: &var Painted, overlay: &Overlay, words: &Words, width: i64, height: i64) -> void {
+pub fn painted_keep(var painted: Painted, overlay: Overlay, words: Words, width: i64, height: i64) -> void {
     if painted.items == 0 {
         // SAFETY: plain calls; the blocks live as long as the process.
         painted.items = unsafe calloc(cast<usize>(overlay_capacity() * item_fields()), 8);
@@ -155,7 +155,7 @@ pub fn painted_keep(painted: &var Painted, overlay: &Overlay, words: &Words, wid
     painted.serial = painted.serial + 1;
 }
 
-pub fn painted_report(painted: &Painted) -> i64 {
+pub fn painted_report(painted: Painted) -> i64 {
     var shape = painted.patches;
     if painted.whole {
         shape = 99;
@@ -163,34 +163,34 @@ pub fn painted_report(painted: &Painted) -> i64 {
     return painted.serial * 100 + shape;
 }
 
-pub fn painted_start(painted: &var Painted) -> void {
+pub fn painted_start(var painted: Painted) -> void {
     painted.whole = true;
     painted.patches = 0;
 }
 
-pub fn painted_changed(painted: &Painted, overlay: &Overlay, i: i64) -> bool {
+pub fn painted_changed(painted: Painted, overlay: Overlay, i: i64) -> bool {
     if i >= painted.count or i >= overlay.count {
         return true;
     }
     return !kept_item(painted, overlay, i) or !kept_item_args(painted, overlay, i);
 }
 
-pub fn painted_box(painted: &Painted, i: i64) -> PaintBox {
+pub fn painted_box(painted: Painted, i: i64) -> PaintBox {
     return PaintBox { x0: cast<i64>(painted.box_x0[i]), y0: cast<i64>(painted.box_y0[i]), x1: cast<i64>(painted.box_x1[i]), y1: cast<i64>(painted.box_y1[i]) };
 }
 
-pub fn painted_set_box(painted: &var Painted, i: i64, b: &PaintBox) -> void {
+pub fn painted_set_box(var painted: Painted, i: i64, b: PaintBox) -> void {
     painted.box_x0[i] = cast<i32>(b.x0);
     painted.box_y0[i] = cast<i32>(b.y0);
     painted.box_x1[i] = cast<i32>(b.x1);
     painted.box_y1[i] = cast<i32>(b.y1);
 }
 
-pub fn painted_patch(painted: &Painted, k: i64) -> PaintBox {
+pub fn painted_patch(painted: Painted, k: i64) -> PaintBox {
     return PaintBox { x0: painted.patch_x0[k], y0: painted.patch_y0[k], x1: painted.patch_x1[k], y1: painted.patch_y1[k] };
 }
 
-pub fn painted_add(painted: &var Painted, b: &PaintBox) -> bool {
+pub fn painted_add(var painted: Painted, b: PaintBox) -> bool {
     if b.x1 <= b.x0 or b.y1 <= b.y0 {
         return true;
     }
@@ -201,7 +201,7 @@ pub fn painted_add(painted: &var Painted, b: &PaintBox) -> bool {
         var k = 0;
         while k < painted.patches {
             let near = PaintBox { x0: painted.patch_x0[k] - 8, y0: painted.patch_y0[k] - 8, x1: painted.patch_x1[k] + 8, y1: painted.patch_y1[k] + 8 };
-            if boxes_meet(&near, &grown) {
+            if boxes_meet(near, grown) {
                 grown.x0 = math::min<i64>(grown.x0, painted.patch_x0[k]);
                 grown.y0 = math::min<i64>(grown.y0, painted.patch_y0[k]);
                 grown.x1 = math::max<i64>(grown.x1, painted.patch_x1[k]);
@@ -229,7 +229,7 @@ pub fn painted_add(painted: &var Painted, b: &PaintBox) -> bool {
     return true;
 }
 
-pub fn painted_cover(painted: &var Painted, count: i64) -> bool {
+pub fn painted_cover(var painted: Painted, count: i64) -> bool {
     var grew = true;
     while grew {
         grew = false;
@@ -242,7 +242,7 @@ pub fn painted_cover(painted: &var Painted, count: i64) -> bool {
             var inside = false;
             for 0..painted.patches |k| {
                 let area = painted_patch(painted, k);
-                if boxes_meet(&b, &area) {
+                if boxes_meet(b, area) {
                     meets = true;
                     if area.x0 <= b.x0 and area.y0 <= b.y0 and b.x1 <= area.x1 and b.y1 <= area.y1 {
                         inside = true;
@@ -250,7 +250,7 @@ pub fn painted_cover(painted: &var Painted, count: i64) -> bool {
                 }
             }
             if meets and !inside {
-                if !painted_add(painted, &b) {
+                if !painted_add(var painted, b) {
                     return false;
                 }
                 grew = true;
@@ -260,7 +260,7 @@ pub fn painted_cover(painted: &var Painted, count: i64) -> bool {
     return true;
 }
 
-pub fn painted_small(painted: &Painted, width: i64, height: i64) -> bool {
+pub fn painted_small(painted: Painted, width: i64, height: i64) -> bool {
     var area = 0;
     for 0..painted.patches |k| {
         area = area + (painted.patch_x1[k] - painted.patch_x0[k]) * (painted.patch_y1[k] - painted.patch_y0[k]);
@@ -268,7 +268,7 @@ pub fn painted_small(painted: &Painted, width: i64, height: i64) -> bool {
     return area * 2 < width * height;
 }
 
-pub fn boxes_meet(a: &PaintBox, b: &PaintBox) -> bool {
+pub fn boxes_meet(a: PaintBox, b: PaintBox) -> bool {
     return a.x0 < b.x1 and b.x0 < a.x1 and a.y0 < b.y1 and b.y0 < a.y1;
 }
 
@@ -313,7 +313,7 @@ pub fn turned_box(width: i64, height: i64, cx: f64, cy: f64, rot: i32, x0: f64, 
     return clamp_box(width, height, lo_x, lo_y, hi_x, hi_y);
 }
 
-pub fn shape_box(it: &Overlay, i: i64, width: i64, height: i64) -> PaintBox {
+pub fn shape_box(it: Overlay, i: i64, width: i64, height: i64) -> PaintBox {
     if it.alpha[i] <= 0 and it.alpha2[i] <= 0 {
         return empty_box();
     }
@@ -367,7 +367,7 @@ pub fn shape_box(it: &Overlay, i: i64, width: i64, height: i64) -> PaintBox {
     return PaintBox { x0: 0, y0: 0, x1: width, y1: height };
 }
 
-pub fn keep_alpha_bytes(pixels: usize, row: i64, alphas: usize, width: i64, height: i64, b: &PaintBox) -> void {
+pub fn keep_alpha_bytes(pixels: usize, row: i64, alphas: usize, width: i64, height: i64, b: PaintBox) -> void {
     if pixels == 0 or alphas == 0 or b.x1 <= b.x0 or b.y1 <= b.y0 {
         return;
     }
@@ -382,7 +382,7 @@ pub fn keep_alpha_bytes(pixels: usize, row: i64, alphas: usize, width: i64, heig
     }
 }
 
-pub fn put_alpha_bytes(pixels: usize, row: i64, alphas: usize, width: i64, height: i64, b: &PaintBox) -> void {
+pub fn put_alpha_bytes(pixels: usize, row: i64, alphas: usize, width: i64, height: i64, b: PaintBox) -> void {
     if pixels == 0 or alphas == 0 or b.x1 <= b.x0 or b.y1 <= b.y0 {
         return;
     }
@@ -397,7 +397,7 @@ pub fn put_alpha_bytes(pixels: usize, row: i64, alphas: usize, width: i64, heigh
     }
 }
 
-pub fn add_light_bytes(pixels: usize, light: usize, row: i64, height: i64, b: &PaintBox) -> void {
+pub fn add_light_bytes(pixels: usize, light: usize, row: i64, height: i64, b: PaintBox) -> void {
     if pixels == 0 or light == 0 or b.x1 <= b.x0 or b.y1 <= b.y0 {
         return;
     }

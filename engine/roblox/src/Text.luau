@@ -107,8 +107,10 @@ function Text.load(logic: any, lang: string, overrides: Overrides?): (ById, Tabl
 			byKey[entry.key] = value
 		end
 	end
-	for key in overrides or {} do
-		assert(byKey[key] ~= nil, "options.texts: no such text: " .. key)
+	if overrides then
+		for key in overrides do
+			assert(byKey[key] ~= nil, "options.texts: no such text: " .. key)
+		end
 	end
 	return byId, byKey
 end
