@@ -89,3 +89,4 @@ kega で「AI が変更 → 検査 → 見つけたミスをルールにする�
 - [x] K82 粒のまとまり (`add_burst`) を今の速さの向きに伸ばした筋で描く `set_burst_streak` と、色を 1 を越えて明るくする `set_burst_glow` を Mac・Windows・Web に足す (#196。Roblox は描かない。指定しなければ今の絵。検査は `engine/tests/burst_streak`、`--windows` で Windows 機も。tilt の穴の火花が見本)
 - [x] K83 Mac・Windows で、片面の模型の裏の面を描かず、両面の模型は面の向きで法線を裏返す (Web と同じ。法線を視線で裏返していたので、遠くの粗い丘の輪郭に暗い線が出た。#197。検査は `engine/tests/far_hill`、`--windows` で Windows 機も)
 - [x] K84 Compatibility でにじみか adjustment がある Look の足し算の形を、Web も Mac・Windows と同じく Godot の 10 bit の sRGB の値で足し、日を別に持つ Compatibility で透ける物の下の地面が Mac・Windows で暗くなるのを直す (#200。撮り比べは `engine/tests/shape_add_look`、`--windows` で Windows 機も)
+- [x] K85 コードで作るメッシュに PBR 材質スロットと物体座標の溝マップ・曲率 AO・スタジオ反射・HDR 発光を足す (Metal・WebGL・D3D11。撮り比べは `engine/tests/mesh_look`)

@@ -1,0 +1,81 @@
+import std::math;
+
+pub struct PbrMap {
+    pub scale: f64,
+    pub width: f64,
+    pub albedo: f64,
+    pub normal: f64,
+    pub roughness: f64,
+    pub metallic: f64,
+}
+
+pub struct PbrMaterial {
+    pub albedo: i64,
+    pub metallic: f64,
+    pub roughness: f64,
+    pub emissive: i64,
+    pub emission: f64,
+    pub ao_strength: f64,
+    pub studio: f64,
+    pub map: PbrMap,
+}
+
+pub fn pbr_panels(scale: f64, width: f64) -> PbrMap {
+    return PbrMap { scale: scale, width: width, albedo: 0.0, normal: 0.0, roughness: 0.0, metallic: 0.0 };
+}
+
+pub fn pbr_material(albedo: i64, metallic: f64, roughness: f64) -> PbrMaterial {
+    return PbrMaterial { albedo: albedo, metallic: metallic, roughness: roughness, emissive: 0, emission: 0.0, ao_strength: 0.0, studio: 1.0, map: pbr_panels(0.0, 0.04) };
+}
+
+pub fn mesh_set_pbr(var m: MeshData, material: PbrMaterial) -> bool {
+    var slot = m.pbr_count;
+    if slot > 0 and m.pbr_start[slot - 1] == m.indices {
+        slot = slot - 1;
+    } else if slot + mesh_legacy_prefix(m) >= 8 {
+        return false;
+    }
+    m.pbr_start[slot] = m.indices;
+    m.pbr_material[slot] = material;
+    m.pbr_count = slot + 1;
+    return true;
+}
+
+fn mesh_legacy_prefix(m: MeshData) -> i64 {
+    if m.pbr_count > 0 and m.pbr_start[0] == 0 {
+        return 0;
+    }
+    return 1;
+}
+
+fn mesh_pbr_count(m: MeshData) -> i64 {
+    if m.pbr_count > 0 and m.pbr_start[m.pbr_count - 1] == m.indices {
+        return m.pbr_count - 1;
+    }
+    return m.pbr_count;
+}
+
+fn pbr_clamp(value: f64, low: f64, high: f64) -> f64 {
+    if value != value {
+        return low;
+    }
+    return math::clamp<f64>(value, low, high);
+}
+
+fn pbr_values(p: PbrMaterial) -> [13]f64 {
+    return [13]f64{
+        cast<f64>(math::clamp<i64>(p.albedo, 0, 0xFFFFFF)),
+        pbr_clamp(p.metallic, 0.0, 1.0),
+        pbr_clamp(p.roughness, 0.06, 1.0),
+        cast<f64>(math::clamp<i64>(p.emissive, 0, 0xFFFFFF)),
+        pbr_clamp(p.emission, 0.0, 32.0),
+        pbr_clamp(p.studio, 0.0, 4.0),
+        pbr_clamp(p.ao_strength, 0.0, 1.0),
+        pbr_clamp(p.map.scale, 0.0, 100000.0),
+        pbr_clamp(p.map.width, 0.005, 0.25),
+        pbr_clamp(p.map.albedo, 0.0, 1.0),
+        pbr_clamp(p.map.normal, 0.0, 2.0),
+        pbr_clamp(p.map.roughness, -1.0, 1.0),
+        pbr_clamp(p.map.metallic, -1.0, 1.0),
+    };
+}

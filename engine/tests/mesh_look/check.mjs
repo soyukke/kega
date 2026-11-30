@@ -47,7 +47,18 @@ const apart = (a, b) => Math.max(...a.map((v, c) => Math.abs(v - b[c])));
 const problems = [];
 const args = process.argv.slice(2);
 const pictures = [];
-for (let i = 0; i < args.length; i += 2) pictures.push({ label: args[i + 1], shot: read(args[i]), factors: read(args[i], "factors"), detail: read(args[i], "detail") });
+for (let i = 0; i < args.length; i += 2) {
+  const dir = args[i];
+  pictures.push({
+    label: args[i + 1],
+    shot: read(dir),
+    factors: read(dir, "factors"),
+    detail: read(dir, "detail"),
+    before: read(dir, "before"),
+    pbr: read(dir, "pbr"),
+    emissionOff: read(dir, "emission-off"),
+  });
+}
 for (const { label, shot } of pictures) {
   const ground = mean(shot, REGIONS.ground);
   const seen = [];
@@ -144,6 +155,29 @@ for (const { label, shot } of others) {
   const share = (far / (W * H)) * 100;
   if (share > 0.5) problems.push(`${label}: ${reference.label} と大きく違う画素が ${share.toFixed(2)}% ある`);
   console.log(`${label} と ${reference.label}: 色の差 ${worst.join("・")}、大きく違う画素 ${share.toFixed(2)}%`);
+}
+const brassKey = [176, 154, 205, 182];
+const brassShade = [107, 194, 137, 214];
+const ceramicFace = [345, 151, 414, 250];
+const eye = [432, 186, 461, 211];
+const nearEye = [485, 188, 502, 211];
+const spread = (shot) => brightness(mean(shot, brassKey)) - brightness(mean(shot, brassShade));
+for (const { label, before, pbr, emissionOff } of pictures) {
+  const reflection = spread(pbr) - spread(before);
+  const panel = rough(pbr, ceramicFace).reduce((a, b) => a + b);
+  const smoothPanel = rough(before, ceramicFace).reduce((a, b) => a + b);
+  const grooves = panel / Math.max(smoothPanel, 0.1);
+  const [blue, , red] = mean(pbr, eye);
+  const halo = mean(pbr, nearEye)[0] - mean(emissionOff, nearEye)[0];
+  console.log(`${label}: PBR 反射差 ${reflection.toFixed(1)}、溝の明るさの差の比 ${grooves.toFixed(2)}、発光の青 - 赤 ${(blue - red).toFixed(1)}、周囲の青の増分 ${halo.toFixed(1)}`);
+  if (reflection < 9) problems.push(`${label}: 真鍮にスタジオ反射の明暗が出ない`);
+  if (grooves < 1.8) problems.push(`${label}: セラミックの溝が見えない`);
+  if (blue - red < 15) problems.push(`${label}: レンズが青く光らない`);
+  if (halo < 3) problems.push(`${label}: 発光した青が周囲ににじまない`);
+  for (const region of [brassKey, brassShade, ceramicFace, eye, nearEye]) {
+    const off = apart(mean(pbr, region), mean(reference.pbr, region));
+    if (off > 18) problems.push(`${label}: PBR の領域 ${region.join(",")} が ${reference.label} と ${off.toFixed(1)} 違う`);
+  }
 }
 if (problems.length > 0) {
   for (const p of problems) console.error(`mesh_look: ${p}`);

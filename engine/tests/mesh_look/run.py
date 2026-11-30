@@ -13,7 +13,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
-NAMES = ["shapes.raw", "factors.raw", "detail.raw"]
+NAMES = ["shapes.raw", "factors.raw", "detail.raw", "before.raw", "pbr.raw", "emission-off.raw"]
 
 
 def find_kizu():
@@ -45,6 +45,8 @@ def main():
             mac.mkdir()
             done = subprocess.run([str(exe), *[str(mac / name) for name in NAMES]], check=True, capture_output=True, text=True)
             if "no GPU" in done.stdout:
+                if "no Metal device" not in done.stdout:
+                    raise RuntimeError(done.stdout + done.stderr)
                 print("mesh_look: GPU が無いので Mac は飛ばした")
                 return
             pictures += [str(mac), "mac"]
@@ -57,13 +59,17 @@ def main():
             exe = work / "mesh-look.exe"
             subprocess.run([kizu, "build", "--target", "native", "--triple", "x86_64-w64-windows-gnu", "-o", str(exe), str(package)], check=True, env=env)
             host = os.environ.get("KEGA_WIN_HOST", "mywin")
-            subprocess.run(["scp", "-q", str(exe), f"{host}:kega-mesh-look.exe"], check=True)
-            subprocess.run(["ssh", host, f"mkdir kega-mesh-look 2>nul & kega-mesh-look.exe {" ".join("kega-mesh-look" + chr(92) + name for name in NAMES)}"], check=True)
+            remote = work.name
+            subprocess.run(["ssh", host, f"mkdir {remote}"], check=True)
             win = work / "win"
             win.mkdir()
-            for name in NAMES:
-                subprocess.run(["scp", "-q", f"{host}:kega-mesh-look/{name}", str(win / name)], check=True)
-            subprocess.run(["ssh", host, "del kega-mesh-look.exe & rmdir /s /q kega-mesh-look"], check=True)
+            try:
+                subprocess.run(["scp", "-q", str(exe), f"{host}:{remote}/probe.exe"], check=True)
+                subprocess.run(["ssh", host, f"cd {remote} && probe.exe {' '.join(NAMES)}"], check=True)
+                for name in NAMES:
+                    subprocess.run(["scp", "-q", f"{host}:{remote}/{name}", str(win / name)], check=True)
+            finally:
+                subprocess.run(["ssh", host, f"rmdir /s /q {remote}"], check=True)
             pictures += [str(win), "windows"]
         web = work / "web"
         subprocess.run([kizu, "build", "--target", "wasm32-browser", "--emit", "esm", "-o", str(web / "dist"), str(package)], check=True)
@@ -82,6 +88,16 @@ def main():
             for name in ["chrome", "webkit"]:
                 if all((work / "shots" / name / file).is_file() for file in NAMES):
                     pictures += [str(work / "shots" / name), name]
+        if "--png-dir" in sys.argv:
+            out = Path(sys.argv[sys.argv.index("--png-dir") + 1]).resolve()
+            out.mkdir(parents=True, exist_ok=True)
+            for directory, label in zip(pictures[::2], pictures[1::2], strict=True):
+                for name in ("before", "pbr", "emission-off"):
+                    subprocess.run([
+                        "ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pixel_format", "bgra",
+                        "-video_size", "640x360", "-i", str(Path(directory) / f"{name}.raw"),
+                        "-frames:v", "1", "-update", "1", str(out / f"{label}-{name}.png"),
+                    ], check=True)
         subprocess.run(["node", str(HERE / "check.mjs"), *pictures], check=True)
 
 

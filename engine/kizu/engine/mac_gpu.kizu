@@ -42,7 +42,7 @@ fn shader_source() -> []u8 {
         \\using namespace metal;
         \\
         \\struct Inst { float4 c0; float4 c1; float4 c2; float4 s; float4 t; float4 color; float4 p; };
-        \\struct Part { float4 c0; float4 c1; float4 c2; float4 t; float4 color; float4 glow; float4 p; float4 q; float4 mw0; float4 mw1; float4 mmeta; };
+        \\struct Part { float4 c0; float4 c1; float4 c2; float4 t; float4 color; float4 glow; float4 p; float4 q; float4 mw0; float4 mw1; float4 mmeta; float4 pbr; float4 maps; float4 maps_more; };
         \\struct Uni {
         \\  float4x4 view_proj;
         \\  float4 eye;
@@ -307,7 +307,7 @@ fn shader_source() -> []u8 {
         \\  return nl * (diffuse / M_PI_F + f * vis * d);
         \\}
         \\
-        \\float3 shade(float3 albedo, float metal, float rough, float coat, float specular, float fresnel, float3 normal, float3 world, float receives, bool turn, constant Uni& u,
+        \\float3 shade(float3 albedo, float metal, float rough, float coat, float specular, float fresnel, float3 normal, float3 world, float receives, float ao, bool turn, constant Uni& u,
         \\    depth2d<float> shadow, depth2d<float> spot0, depth2d<float> spot1, depth2d<float> spot2, depth2d<float> spot3) {
         \\  float3 n = normalize(normal);
         \\  float3 v = normalize(u.eye.xyz - world);
@@ -321,13 +321,13 @@ fn shader_source() -> []u8 {
         \\  float3 gloss = float3(0.04);
         \\  float3 color = lit * u.sunc.rgb * (brdf(n, v, u.sun.xyz, diffuse, spec, f90, rough) + coat * brdf(n, v, u.sun.xyz, none, gloss, 1.0, 0.1));
         \\  float3 hemi = mix(u.ground.rgb, u.sky.rgb, 0.5 + 0.5 * n.y) * u.sky.w;
-        \\  color += hemi * diffuse / M_PI_F;
+        \\  color += ao * hemi * diffuse / M_PI_F;
         \\  float outdoors = u.ground.w * u.tune.y;
-        \\  color += sky_irradiance(n, u) * diffuse * outdoors * u.skylit.rgb;
+        \\  color += ao * sky_irradiance(n, u) * diffuse * outdoors * u.skylit.rgb;
         \\  float3 r = reflect(-v, n);
         \\  float3 seen = mix(sky_color(r, u.sun.xyz, u), sky_irradiance(r, u), saturate(rough * 0.8));
-        \\  color += seen * env_brdf(spec, f90, rough, nv) * outdoors * u.haze.z;
-        \\  color += coat * mix(sky_color(r, u.sun.xyz, u), sky_irradiance(r, u), 0.08) * env_brdf(gloss, 1.0, 0.1, nv) * outdoors * u.haze.z;
+        \\  color += ao * seen * env_brdf(spec, f90, rough, nv) * outdoors * u.haze.z;
+        \\  color += ao * coat * mix(sky_color(r, u.sun.xyz, u), sky_irradiance(r, u), 0.08) * env_brdf(gloss, 1.0, 0.1, nv) * outdoors * u.haze.z;
         \\  for (int i = 0; i < int(u.lens.z); i++) {
         \\    float3 lv = u.lpos[i].xyz - world;
         \\    float dist = length(lv);
@@ -413,7 +413,7 @@ fn shader_source() -> []u8 {
         \\  return c;
         \\}
         \\
-        \\float3 shade_godot(float3 albedo, float metal, float rough, float coat, float specular, float3 normal, float3 world, float receives, bool turn, constant Uni& u,
+        \\float3 shade_godot(float3 albedo, float metal, float rough, float coat, float specular, float3 normal, float3 world, float receives, float ao, bool turn, constant Uni& u,
         \\    depth2d<float> shadow, depth2d<float> spot0, depth2d<float> spot1, depth2d<float> spot2, depth2d<float> spot3, thread float3& apart) {
         \\  float3 n = normalize(normal);
         \\  float3 v = normalize(u.eye.xyz - world);
@@ -427,7 +427,7 @@ fn shader_source() -> []u8 {
         \\  if (u.shading.z > 0.5) { apart = color; color = float3(0.0); }
         \\  float outdoors = u.ground.w * u.tune.y;
         \\  float3 ambient = mix(u.ground.rgb, u.sky.rgb, 0.5 + 0.5 * n.y) * u.sky.w / M_PI_F + sky_irradiance(n, u) * outdoors * u.skylit.rgb;
-        \\  color += ambient * diffuse;
+        \\  color += ao * ambient * diffuse;
         \\  float occlusion = min(dot(ambient, float3(0.3, 0.59, 0.11)) * 8.0, 1.0);
         \\  occlusion = max(min((1.0 - rough) * metal * occlusion * 10.0, 1.0), occlusion);
         \\  float nv = saturate(dot(n, v));
@@ -435,8 +435,8 @@ fn shader_source() -> []u8 {
         \\  float3 toward = mix(r, n, rough * rough);
         \\  float horizon = min(1.0 + dot(toward, n), 1.0);
         \\  float3 seen = godot_radiance(normalize(toward), sqrt(rough) * 5.0, u);
-        \\  color += seen * horizon * horizon * occlusion * env_brdf(f0, clamp(50.0 * f0.g, metal, 1.0), rough, nv) * outdoors * u.haze.z;
-        \\  color += coat * mix(sky_color(r, u.sun.xyz, u), sky_irradiance(r, u), 0.08) * env_brdf(gloss, 1.0, 0.1, max(nv, 0.001)) * outdoors * u.haze.z;
+        \\  color += ao * seen * horizon * horizon * occlusion * env_brdf(f0, clamp(50.0 * f0.g, metal, 1.0), rough, nv) * outdoors * u.haze.z;
+        \\  color += ao * coat * mix(sky_color(r, u.sun.xyz, u), sky_irradiance(r, u), 0.08) * env_brdf(gloss, 1.0, 0.1, max(nv, 0.001)) * outdoors * u.haze.z;
         \\  for (int i = 0; i < int(u.lens.z); i++) {
         \\    float3 lv = u.lpos[i].xyz - world;
         \\    float dist = length(lv);
@@ -561,8 +561,8 @@ fn shader_source() -> []u8 {
         \\    if (material == 1) { rough = 0.35; metal = 0.85; }
         \\    if (material == 2) { rough = 0.08; metal = 0.8; }
         \\    if (in.surface.x >= 0.0) { rough = in.surface.x; }
-        \\    if (u.shading.x > 0.5) { color = shade_godot(albedo, metal, rough, 0.0, in.surface.y, in.normal, in.world, in.receives, true, u, shadow, spot0, spot1, spot2, spot3, apart); }
-        \\    else { color = shade(albedo, metal, rough, 0.0, in.surface.y, in.surface.z, in.normal, in.world, in.receives, true, u, shadow, spot0, spot1, spot2, spot3); }
+        \\    if (u.shading.x > 0.5) { color = shade_godot(albedo, metal, rough, 0.0, in.surface.y, in.normal, in.world, in.receives, 1.0, true, u, shadow, spot0, spot1, spot2, spot3, apart); }
+        \\    else { color = shade(albedo, metal, rough, 0.0, in.surface.y, in.surface.z, in.normal, in.world, in.receives, 1.0, true, u, shadow, spot0, spot1, spot2, spot3); }
         \\  }
         \\  Lit lit = u.shading.z > 0.5 && material < 3 ? finish_apart(color, apart, in.world, in.color.a, in.pos.xy, u, dim) : finish(color, in.world, in.color.a, in.pos.xy, u, dim);
         \\  lit.color.a = in.color.a < 0.999 ? 0.0 : 1.0;
@@ -643,6 +643,41 @@ fn shader_source() -> []u8 {
         \\  return float4(o.xyz * d.y, o.w * d.z);
         \\}
         \\
+        \\float4 pbr_panel(float3 p, float3 n, float cells, float width) {
+        \\  float3 offset = fract(p + 0.5) - 0.5;
+        \\  float3 distance = abs(offset);
+        \\  float3 t = clamp(distance / width, 0.0, 1.0);
+        \\  float3 weight = max(1.0 - n * n, 0.0) * (1.0 - smoothstep(width * 0.5, width * 2.0, cells));
+        \\  float3 mask = (1.0 - t * t * (3.0 - 2.0 * t)) * weight;
+        \\  float3 slope = 6.0 * t * (1.0 - t) * sign(offset) * weight;
+        \\  return float4(slope, clamp(mask.x + mask.y + mask.z, 0.0, 1.0));
+        \\}
+        \\
+        \\float pbr_ao(float3 dx, float3 dy, float3 nx, float3 ny, float groove, float strength) {
+        \\  float curvature = -(dot(dx, nx) + dot(dy, ny)) / max(dot(dx, dx) + dot(dy, dy), 0.00000001);
+        \\  return 1.0 - strength * max(groove, 0.65 * smoothstep(0.5, 8.0, curvature));
+        \\}
+        \\
+        \\float pbr_softbox(float3 ray, float3 direction, float size, float blur) {
+        \\  float spread = size + blur;
+        \\  return (size / spread) * exp((clamp(dot(ray, normalize(direction)), -1.0, 1.0) - 1.0) / spread);
+        \\}
+        \\
+        \\float3 pbr_reflection(float3 ray, float rough) {
+        \\  float blur = rough * rough * 0.36;
+        \\  float key = pbr_softbox(ray, float3(-0.65, 0.80, -0.45), 0.09, blur);
+        \\  float strip = pbr_softbox(ray, float3(0.77, 0.20, -0.55), 0.022, blur);
+        \\  float rim = pbr_softbox(ray, float3(0.15, 0.45, 0.88), 0.045, blur);
+        \\  return float3(0.045, 0.052, 0.065)
+        \\       + key * float3(2.8, 2.55, 2.23)
+        \\       + strip * float3(1.45, 1.72, 2.25)
+        \\       + rim * float3(2.5, 2.65, 2.95);
+        \\}
+        \\
+        \\float3 pbr_hemi(float3 normal) {
+        \\  return mix(float3(0.028, 0.024, 0.022), float3(0.24, 0.26, 0.30), 0.5 + 0.5 * normal.y);
+        \\}
+        \\
         \\Lit mesh_lit(MeshOut in, constant Uni& u, constant Part& part, depth2d<float> shadow, texture2d<float> skin,
         \\    depth2d<float> spot0, depth2d<float> spot1, depth2d<float> spot2, depth2d<float> spot3, texture2d<float> dim, bool front) {
         \\  constexpr sampler smooth(filter::linear, mip_filter::linear, address::repeat, max_anisotropy(4));
@@ -663,9 +698,37 @@ fn shader_source() -> []u8 {
         \\    normal = normalize(part.c0.xyz * n.x + part.c1.xyz * n.y + part.c2.xyz * n.z);
         \\    rough = clamp(rough + d.w, 0.0, 1.0);
         \\  }
+        \\  float metal = part.p.x;
+        \\  float ao = 1.0;
+        \\  float3 studio = float3(0.0, 0.0, 0.0);
+        \\  if (part.pbr.x > 0.5) {
+        \\    float3 away = in.world - part.t.xyz;
+        \\    float size = max(dot(part.c0.xyz, part.c0.xyz), 0.00000001);
+        \\    float3 p = float3(dot(part.c0.xyz, away), dot(part.c1.xyz, away), dot(part.c2.xyz, away)) / size;
+        \\    float3 geometric = normalize(front ? in.normal : -in.normal);
+        \\    float3 n = normalize(float3(dot(part.c0.xyz, geometric), dot(part.c1.xyz, geometric), dot(part.c2.xyz, geometric)));
+        \\    float3 dpdx = dfdx(p);
+        \\    float3 dpdy = dfdy(p);
+        \\    float cells = max(length(dpdx), length(dpdy)) * part.pbr.w;
+        \\    float4 panel = float4(0.0, 0.0, 0.0, 0.0);
+        \\    if (part.pbr.w > 0.0) {
+        \\      panel = pbr_panel(p * part.pbr.w, n, cells, part.maps.x);
+        \\    }
+        \\    ao = pbr_ao(dpdx, dpdy, dfdx(n), dfdy(n), panel.w, part.pbr.z);
+        \\    base.rgb *= 1.0 - panel.w * part.maps.y;
+        \\    rough = clamp(rough + panel.w * part.maps.w, 0.06, 1.0);
+        \\    metal = clamp(metal + panel.w * part.maps_more.x, 0.0, 1.0);
+        \\    float3 slope = (part.c0.xyz * panel.x + part.c1.xyz * panel.y + part.c2.xyz * panel.z) / sqrt(size);
+        \\    normal = normalize(normal - part.maps.z * (slope - geometric * dot(geometric, slope)));
+        \\    float3 view = normalize(u.eye.xyz - in.world);
+        \\    float3 f0 = mix(float3(0.04, 0.04, 0.04) * part.q.x, base.rgb, metal);
+        \\    float f90 = mix(part.q.y, 1.0, metal);
+        \\    studio = ao * part.pbr.y * (pbr_hemi(normal) * base.rgb * (1.0 - metal)
+        \\           + pbr_reflection(reflect(-view, normal), rough) * env_brdf(f0, f90, rough, clamp(dot(view, normal), 0.0, 1.0)));
+        \\  }
         \\  float3 apart = float3(0.0);
-        \\  float3 color = u.shading.x > 0.5 ? shade_godot(base.rgb, part.p.x, rough, part.p.z, part.q.x, normal, in.world, 1.0, false, u, shadow, spot0, spot1, spot2, spot3, apart) : shade(base.rgb, part.p.x, rough, part.p.z, part.q.x, part.q.y, normal, in.world, 1.0, false, u, shadow, spot0, spot1, spot2, spot3);
-        \\  color += part.glow.rgb * factor.x;
+        \\  float3 color = u.shading.x > 0.5 ? shade_godot(base.rgb, metal, rough, part.p.z, part.q.x, normal, in.world, 1.0, ao, false, u, shadow, spot0, spot1, spot2, spot3, apart) : shade(base.rgb, metal, rough, part.p.z, part.q.x, part.q.y, normal, in.world, 1.0, ao, false, u, shadow, spot0, spot1, spot2, spot3);
+        \\  color += studio + part.glow.rgb * factor.x;
         \\  if (u.shading.z > 0.5) { return finish_apart(color, apart, in.world, base.a, in.pos.xy, u, dim); }
         \\  return finish(color, in.world, base.a, in.pos.xy, u, dim);
         \\}
@@ -1343,11 +1406,12 @@ pub struct Models {
     pub flags: [2048]i64,
     value: [20480]f32,
     detail: [8192]f32,
+    pbr: [24576]f32,
     center: [6144]f64,
 }
 
 fn new_models() -> Models {
-    return Models { loaded: 0, verts: [256]usize{}, index: [256]usize{}, morphs: [256]usize{}, morph_count: [256]i64{}, vert_count: [256]i64{}, first: [256]i64{}, parts: [256]i64{}, total: 0, start: [2048]i64{}, count: [2048]i64{}, skin: [2048]usize{}, flags: [2048]i64{}, value: [20480]f32{}, detail: [8192]f32{}, center: [6144]f64{} };
+    return Models { loaded: 0, verts: [256]usize{}, index: [256]usize{}, morphs: [256]usize{}, morph_count: [256]i64{}, vert_count: [256]i64{}, first: [256]i64{}, parts: [256]i64{}, total: 0, start: [2048]i64{}, count: [2048]i64{}, skin: [2048]usize{}, flags: [2048]i64{}, value: [20480]f32{}, detail: [8192]f32{}, pbr: [24576]f32{}, center: [6144]f64{} };
 }
 
 fn word(bytes: []u8, at: i64) -> i64 {
@@ -1413,35 +1477,68 @@ fn model_parts(var models: Models, id: i64, bytes: []u8, skins: [96]usize) -> vo
 }
 
 pub fn plain_part(var models: Models, id: i64, m: MeshData, compat: bool) -> void {
-    let k = models.total;
-    models.first[id] = k;
-    models.parts[id] = 1;
-    models.start[k] = 0;
-    models.count[k] = m.indices;
-    models.skin[k] = 0;
-    models.flags[k] = 16;
-    if m.two_sided {
-        models.flags[k] = 18;
-    }
-    for 0..10 |j| {
-        models.value[k * 10 + j] = cast<f32>(0.0);
-    }
-    for 0..3 |c| {
-        let channel = (math::clamp<i64>(m.color, 0, 16777215) >> (16 - c * 8)) % 256;
-        if compat {
-            models.value[k * 10 + c] = cast<f32>(godot_linear(cast<f64>(channel) / 255.0));
-        } else {
-            models.value[k * 10 + c] = cast<f32>(linear(channel));
+    let prefix = mesh_legacy_prefix(m);
+    let pbr_count = mesh_pbr_count(m);
+    let parts = prefix + pbr_count;
+    models.first[id] = models.total;
+    models.parts[id] = parts;
+    let detail = mesh_detail(m);
+    for 0..parts |offset| {
+        let k = models.total + offset;
+        let slot = offset - prefix;
+        var start = 0;
+        var end = m.indices;
+        if slot >= 0 {
+            start = m.pbr_start[slot];
+        }
+        if slot + 1 < pbr_count {
+            end = m.pbr_start[slot + 1];
+        }
+        models.start[k] = start;
+        models.count[k] = end - start;
+        models.skin[k] = 0;
+        models.flags[k] = 16;
+        if m.two_sided {
+            models.flags[k] = 18;
+        }
+        var albedo = math::clamp<i64>(m.color, 0, 0xFFFFFF);
+        var metallic = math::clamp<f64>(m.metallic, 0.0, 1.0);
+        var roughness = math::clamp<f64>(m.roughness, 0.0, 1.0);
+        var emissive = 0;
+        var emission = 0.0;
+        if slot >= 0 {
+            let material = pbr_values(m.pbr_material[slot]);
+            albedo = cast<i64>(material[0]);
+            metallic = material[1];
+            roughness = material[2];
+            emissive = cast<i64>(material[3]);
+            emission = material[4];
+            models.pbr[k * 12] = cast<f32>(1.0);
+            for 0..8 |j| {
+                models.pbr[k * 12 + 1 + j] = cast<f32>(material[5 + j]);
+            }
+        }
+        for 0..10 |j| {
+            models.value[k * 10 + j] = cast<f32>(0.0);
+        }
+        for 0..3 |c| {
+            let channel = (albedo >> (16 - c * 8)) % 256;
+            let glow = (emissive >> (16 - c * 8)) % 256;
+            var base = linear(channel);
+            if compat {
+                base = godot_linear(cast<f64>(channel) / 255.0);
+            }
+            models.value[k * 10 + c] = cast<f32>(base);
+            models.value[k * 10 + 4 + c] = cast<f32>(linear(glow) * emission);
+        }
+        models.value[k * 10 + 3] = cast<f32>(1.0);
+        models.value[k * 10 + 7] = cast<f32>(metallic);
+        models.value[k * 10 + 8] = cast<f32>(roughness);
+        for 0..4 |j| {
+            models.detail[k * 4 + j] = cast<f32>(detail[j]);
         }
     }
-    models.value[k * 10 + 3] = cast<f32>(1.0);
-    models.value[k * 10 + 7] = cast<f32>(math::clamp<f64>(m.metallic, 0.0, 1.0));
-    models.value[k * 10 + 8] = cast<f32>(math::clamp<f64>(m.roughness, 0.0, 1.0));
-    let detail = mesh_detail(m);
-    for 0..4 |j| {
-        models.detail[k * 4 + j] = cast<f32>(detail[j]);
-    }
-    models.total = models.total + 1;
+    models.total = models.total + parts;
     models.loaded = models.loaded + 1;
 }
 
@@ -1493,8 +1590,8 @@ pub fn part_world(models: Models, scene: Scene, i: i64, k: i64) -> [3]f64 {
     return out;
 }
 
-fn mesh_place(scene: Scene, i: i64) -> [44]f32 {
-    var part = [44]f32{};
+fn mesh_place(scene: Scene, i: i64) -> [56]f32 {
+    var part = [56]f32{};
     let s = cast<f64>(scene.gscale[i]) / 100000000.0;
     for 0..3 |col| {
         for 0..3 |row| {
@@ -1507,7 +1604,7 @@ fn mesh_place(scene: Scene, i: i64) -> [44]f32 {
     return part;
 }
 
-fn fill_morph_part(models: Models, scene: Scene, mesh_i: i64, id: i64, var part: [44]f32) -> void {
+fn fill_morph_part(models: Models, scene: Scene, mesh_i: i64, id: i64, var part: [56]f32) -> void {
     let mcount = models.morph_count[id];
     if mcount <= 0 or models.morphs[id] == 0 {
         return;
@@ -1531,7 +1628,7 @@ fn fill_morph_part(models: Models, scene: Scene, mesh_i: i64, id: i64, var part:
     }
 }
 
-fn mesh_sides(models: Models, k: i64, part: [44]f32) -> i64 {
+fn mesh_sides(models: Models, k: i64, part: [56]f32) -> i64 {
     let a = cast<f64>(part[0]) * (cast<f64>(part[5]) * cast<f64>(part[10]) - cast<f64>(part[6]) * cast<f64>(part[9]));
     let b = cast<f64>(part[1]) * (cast<f64>(part[4]) * cast<f64>(part[10]) - cast<f64>(part[6]) * cast<f64>(part[8]));
     let d = cast<f64>(part[2]) * (cast<f64>(part[4]) * cast<f64>(part[9]) - cast<f64>(part[5]) * cast<f64>(part[8]));
@@ -1545,7 +1642,7 @@ fn mesh_sides(models: Models, k: i64, part: [44]f32) -> i64 {
     return sides;
 }
 
-fn part_fill(models: Models, scene: Scene, i: i64, k: i64, compat: bool, var part: [44]f32) -> void {
+fn part_fill(models: Models, scene: Scene, i: i64, k: i64, compat: bool, var part: [56]f32) -> void {
     let color = cast<i64>(scene.gcolor[i]);
     var tint = [3]f64{ linear((color / 65536) % 256), linear((color / 256) % 256), linear(color % 256) };
     if compat {
@@ -1570,6 +1667,11 @@ fn part_fill(models: Models, scene: Scene, i: i64, k: i64, compat: bool, var par
     part[28] = cast<f32>(cast<f64>(scene.gspecular[i]) / 1000.0);
     part[29] = cast<f32>(cast<f64>(mesh_fresnel(scene, i)) / 1000.0);
     part[30] = cast<f32>((models.flags[k] / 16) % 2);
+    if models.pbr[k * 12] > cast<f32>(0.0) {
+        for 0..12 |j| {
+            part[44 + j] = models.pbr[k * 12 + j];
+        }
+    }
     if (models.flags[k] / 16) % 2 == 1 {
         for 0..4 |j| {
             part[j * 4 + 3] = models.detail[k * 4 + j];
@@ -1674,6 +1776,10 @@ pub fn make_meshes(o: Objc, var gpu: Gpu) -> void {
                 print("mesh_data: 上限を超えた形を作らなかった");
             }
             if m.vertices < 3 or m.indices < 3 {
+                continue;
+            }
+            if gpu.meshes.total + mesh_legacy_prefix(m) + mesh_pbr_count(m) > 2048 {
+                print("mesh_data: 材質スロットの上限を超えた形を作らなかった");
                 continue;
             }
             let points = m.v.as_slice();
@@ -2811,9 +2917,9 @@ fn draw_part(o: Objc, gpu: Gpu, scene: Scene, encoder: usize, i: i64, k: i64, mo
     part_fill(gpu.meshes, scene, i, k, shade_compatibility(gpu.look), var part);
     fill_morph_part(gpu.meshes, scene, i, id, var part);
     let bytes = part.as_slice();
-    send3(o, encoder, c"setVertexBytes:length:atIndex:", address_of_floats(bytes), 176, 1);
+    send3(o, encoder, c"setVertexBytes:length:atIndex:", address_of_floats(bytes), 224, 1);
     if mode == 0 {
-        send3(o, encoder, c"setFragmentBytes:length:atIndex:", address_of_floats(bytes), 176, 1);
+        send3(o, encoder, c"setFragmentBytes:length:atIndex:", address_of_floats(bytes), 224, 1);
         var skin = gpu.meshes.skin[k];
         if skin == 0 {
             skin = gpu.white;
@@ -2832,7 +2938,7 @@ fn draw_part(o: Objc, gpu: Gpu, scene: Scene, encoder: usize, i: i64, k: i64, mo
     }
 }
 
-pub fn aura_part(scene: Scene, a: i64) -> [44]f32 {
+pub fn aura_part(scene: Scene, a: i64) -> [56]f32 {
     var part = mesh_place(scene, cast<i64>(scene.amesh[a]));
     let color = cast<i64>(scene.acolor[a]);
     part[16] = cast<f32>(linear((color / 65536) % 256));
@@ -2863,8 +2969,8 @@ fn draw_auras(o: Objc, gpu: Gpu, scene: Scene, encoder: usize) -> void {
                 mbuf = gpu.meshes.verts[id];
             }
             send3(o, encoder, c"setVertexBuffer:offset:atIndex:", mbuf, 0, 4);
-            send3(o, encoder, c"setVertexBytes:length:atIndex:", address_of_floats(bytes), 176, 1);
-            send3(o, encoder, c"setFragmentBytes:length:atIndex:", address_of_floats(bytes), 176, 1);
+            send3(o, encoder, c"setVertexBytes:length:atIndex:", address_of_floats(bytes), 224, 1);
+            send3(o, encoder, c"setFragmentBytes:length:atIndex:", address_of_floats(bytes), 224, 1);
             for 0..gpu.meshes.parts[id] |n| {
                 let k = gpu.meshes.first[id] + n;
                 send5(o, encoder, c"drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:", 3, cast<usize>(gpu.meshes.count[k]), 1, gpu.meshes.index[id], cast<usize>(gpu.meshes.start[k] * 4));

@@ -3,7 +3,7 @@ const http = require("node:http");
 const fs = require("node:fs");
 const path = require("node:path");
 const TYPES = {".html": "text/html", ".mjs": "text/javascript", ".js": "text/javascript", ".wasm": "application/wasm"};
-const NAMES = ["shapes.raw", "factors.raw", "detail.raw"];
+const NAMES = ["shapes.raw", "factors.raw", "detail.raw", "before.raw", "pbr.raw", "emission-off.raw"];
 (async () => {
   const [root, outRoot] = process.argv.slice(2);
   const server = http.createServer((request, response) => {
@@ -20,7 +20,11 @@ const NAMES = ["shapes.raw", "factors.raw", "detail.raw"];
     const browser = await launch();
     try {
       const page = await browser.newPage({viewport: {width: 640, height: 400}, deviceScaleFactor: 1});
+      const shaderErrors = [];
       page.on("pageerror", error => console.error(name, error));
+      page.on("console", message => {
+        if (message.type() === "error" && message.text().includes("Shader Error")) shaderErrors.push(message.text());
+      });
       await page.goto(url);
       await page.waitForFunction(() => document.querySelector("#result").textContent !== "waiting", null, {timeout: 60000});
       const result = await page.locator("#result").textContent();
@@ -32,6 +36,7 @@ const NAMES = ["shapes.raw", "factors.raw", "detail.raw"];
       for (const [which, file] of NAMES.entries()) {
         fs.writeFileSync(path.join(dir, file), Buffer.from(await page.evaluate((n) => shoot(n), which), "base64"));
       }
+      if (shaderErrors.length) throw Error(`${name}: ${shaderErrors.join("\n")}`);
       console.log(`${name}: shot ${NAMES.length} pictures`);
     } finally {
       await browser.close();
