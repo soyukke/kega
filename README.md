@@ -17,7 +17,7 @@
 
 用意するもの:
 
-- kizu v0.6.0 ([release](https://github.com/kizu-lang/kizu/releases/tag/v0.6.0) から macOS arm64 / Linux / Windows 版を取れます)
+- kizu v0.15.1（`kugi sync` で導入し、`./kega check` で確認）
 - Python 3
 - Node.js (テストを回す場合)
 

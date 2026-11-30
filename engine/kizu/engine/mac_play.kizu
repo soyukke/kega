@@ -29,6 +29,8 @@ pub fn play_aspect() -> i64 {
     return 1778;
 }
 
+pub error PlayError = std::process::Error or std::io::Error or std::fs::Error or std::mem::Error or std::string::GrowError;
+
 pub struct Play {
     pub text: std::string::String,
     pub saved: i64,
@@ -37,12 +39,12 @@ pub struct Play {
     look: Look,
 }
 
-pub fn play_use_assets(play: &var Play, assets: &Assets, look: &Look) -> void {
+pub fn play_use_assets(var play: Play, assets: Assets, look: Look) -> void {
     play.assets = same_assets(assets);
     play.look = same_look(look);
 }
 
-fn (self: Play) deinit() -> void {
+fn (move self: Play) deinit() -> void {
     self.text.deinit(mem::page_allocator());
     return;
 }
@@ -55,7 +57,7 @@ pub fn new_play_heard() -> PlayHeard {
     return PlayHeard { count: [64]i64{} };
 }
 
-pub fn play_hear(heard: &var PlayHeard, sound: &var Sound) -> void {
+pub fn play_hear(var heard: PlayHeard, var sound: Sound) -> void {
     if !sound_pending(sound) {
         return;
     }
@@ -65,7 +67,7 @@ pub fn play_hear(heard: &var PlayHeard, sound: &var Sound) -> void {
             heard.count[id] = heard.count[id] + 1;
         }
     }
-    sound_delivered(sound);
+    sound_delivered(var sound);
     return;
 }
 
@@ -80,18 +82,18 @@ pub struct PlayStep {
     pub next: i64,
 }
 
-pub fn play_begin(path: []u8, first: i64) -> !Play {
+pub fn play_begin(path: []u8, first: i64) -> PlayError!Play {
     let allocator = mem::page_allocator();
     let io = std::io::blocking();
-    var text = std::string::new(allocator);
+    var text = std::string::new_alloc(allocator);
     errdefer text.deinit(allocator);
     var failed = false;
     var fresh = first < std::process::arg_count() and mem::equal_bytes(try std::process::arg(first), "new");
-    if !fresh and try std::fs::exists(io, &path) {
-        var old = try std::fs::read_file(io, allocator, &path, mem::Limit::Unlimited);
+    if !fresh and try std::fs::exists(io, path) {
+        var old = try std::fs::read_file_alloc(io, allocator, path, mem::Limit::Unlimited);
         defer old.deinit(allocator);
         let old_bytes = old.as_bytes();
-        try text.append_bytes(allocator, old_bytes);
+        try text.append_bytes_alloc(allocator, old_bytes);
     }
     var last: u8 = 10;
     if text.len() > 0 {
@@ -99,7 +101,7 @@ pub fn play_begin(path: []u8, first: i64) -> !Play {
         last = read[text.len() - 1];
     }
     if last != 10 {
-        try text.append_byte(allocator, 10);
+        try text.append_byte_alloc(allocator, 10);
     }
     let saved_at = text.len();
     var gap = 6;
@@ -118,7 +120,7 @@ pub fn play_begin(path: []u8, first: i64) -> !Play {
             value = try std::process::arg(k + 1);
         }
         if mem::equal_bytes(word, "type") {
-            if !(try type_keys(&var text, value, gap)) {
+            if !(try type_keys(var text, value, gap)) {
                 print("play: 読めないキー:");
                 print(value);
                 failed = true;
@@ -126,7 +128,7 @@ pub fn play_begin(path: []u8, first: i64) -> !Play {
             k = k + 2;
         } else if mem::equal_bytes(word, "gap") {
             gap = play_number(value);
-            try play_line(&var text, "gap", gap, -1, -1, -1);
+            try play_line(var text, "gap", gap, -1, -1, -1);
             k = k + 2;
         } else if mem::equal_bytes(word, "wait") {
             var frames = play_number(value);
@@ -134,33 +136,33 @@ pub fn play_begin(path: []u8, first: i64) -> !Play {
             if length > 0 and value[length - 1] == 115 {
                 frames = frames * 60;
             }
-            try play_line(&var text, "frames", frames, -1, -1, -1);
+            try play_line(var text, "frames", frames, -1, -1, -1);
             k = k + 2;
         } else if mem::equal_bytes(word, "button") {
-            try play_line(&var text, "event", event_button(), play_number(value), 0, 0);
-            try play_line(&var text, "frames", gap, -1, -1, -1);
+            try play_line(var text, "event", event_button(), play_number(value), 0, 0);
+            try play_line(var text, "frames", gap, -1, -1, -1);
             k = k + 2;
         } else if mem::equal_bytes(word, "pixels") {
             var high: []u8 = "";
             if k + 2 < std::process::arg_count() {
                 high = try std::process::arg(k + 2);
             }
-            try play_line(&var text, "event", event_stage_pixels(), play_number(value), play_number(high), 0);
+            try play_line(var text, "event", event_stage_pixels(), play_number(value), play_number(high), 0);
             k = k + 3;
         } else if mem::equal_bytes(word, "pad") {
-            try play_line(&var text, "event", event_pad_down(), play_number(value), 0, 0);
-            try play_line(&var text, "frames", 1, -1, -1, -1);
-            try play_line(&var text, "event", event_pad_up(), play_number(value), 0, 0);
-            try play_line(&var text, "frames", gap, -1, -1, -1);
+            try play_line(var text, "event", event_pad_down(), play_number(value), 0, 0);
+            try play_line(var text, "frames", 1, -1, -1, -1);
+            try play_line(var text, "event", event_pad_up(), play_number(value), 0, 0);
+            try play_line(var text, "frames", gap, -1, -1, -1);
             k = k + 2;
         } else if mem::equal_bytes(word, "shot") {
-            try text.append_bytes(allocator, "shot ");
-            try text.append_bytes(allocator, value);
-            try text.append_byte(allocator, 10);
+            try text.append_bytes_alloc(allocator, "shot ");
+            try text.append_bytes_alloc(allocator, value);
+            try text.append_byte_alloc(allocator, 10);
             k = k + 2;
         } else if mem::equal_bytes(word, "text") {
-            try text.append_bytes(allocator, "text");
-            try text.append_byte(allocator, 10);
+            try text.append_bytes_alloc(allocator, "text");
+            try text.append_byte_alloc(allocator, 10);
             k = k + 1;
         } else {
             print("play: 知らない動き:");
@@ -197,7 +199,7 @@ fn play_last_gap(all: []u8, gap: i64) -> i64 {
 
 fn play_save(path: []u8, all: []u8) -> bool {
     let allocator = mem::page_allocator();
-    var keep = std::string::new(allocator);
+    var keep = std::string::new_alloc(allocator);
     defer keep.deinit(allocator);
     var start = 0;
     let length = mem::len(all);
@@ -208,37 +210,37 @@ fn play_save(path: []u8, all: []u8) -> bool {
         }
         let row = all[start..end];
         if !play_starts(row, "shot ") and !mem::equal_bytes(row, "text") {
-            keep.append_bytes(allocator, row) catch return false;
-            keep.append_byte(allocator, 10) catch return false;
+            keep.append_bytes_alloc(allocator, row) catch return false;
+            keep.append_byte_alloc(allocator, 10) catch return false;
         }
         start = end + 1;
     }
     let bytes = keep.as_bytes();
-    std::fs::write_file(std::io::blocking(), &path, &bytes) catch return false;
+    std::fs::write_file(std::io::blocking(), path, bytes) catch return false;
     return true;
 }
 
-fn play_line(text: &var std::string::String, name: []u8, a: i64, b: i64, c: i64, d: i64) -> !void {
+fn play_line(var text: std::string::String, name: []u8, a: i64, b: i64, c: i64, d: i64) -> PlayError!void {
     let allocator = mem::page_allocator();
-    try text.append_bytes(allocator, name);
+    try text.append_bytes_alloc(allocator, name);
     let values = [4]i64{ a, b, c, d };
     for 0..4 |n| {
         if values[n] >= 0 {
-            try text.append_byte(allocator, 32);
-            try append_number(text, values[n]);
+            try text.append_byte_alloc(allocator, 32);
+            try append_number(var text, values[n]);
         }
     }
-    try text.append_byte(allocator, 10);
+    try text.append_byte_alloc(allocator, 10);
     return;
 }
 
-fn append_number(text: &var std::string::String, value: i64) -> !void {
+fn append_number(var text: std::string::String, value: i64) -> PlayError!void {
     let allocator = mem::page_allocator();
     var digits = [24]u8{};
     var n = 0;
     var v = value;
     if v < 0 {
-        try text.append_byte(allocator, 45);
+        try text.append_byte_alloc(allocator, 45);
         v = 0 - v;
     }
     while v >= 10 or n == 0 {
@@ -255,7 +257,7 @@ fn append_number(text: &var std::string::String, value: i64) -> !void {
     }
     var i = n - 1;
     while i >= 0 {
-        try text.append_byte(allocator, digits[i]);
+        try text.append_byte_alloc(allocator, digits[i]);
         i = i - 1;
     }
     return;
@@ -271,7 +273,7 @@ fn play_number(text: []u8) -> i64 {
     return v;
 }
 
-fn type_keys(text: &var std::string::String, keys: []u8, gap: i64) -> !bool {
+fn type_keys(var text: std::string::String, keys: []u8, gap: i64) -> PlayError!bool {
     let length = mem::len(keys);
     var k = 0;
     while k < length {
@@ -309,9 +311,9 @@ fn type_keys(text: &var std::string::String, keys: []u8, gap: i64) -> !bool {
         } else {
             return false;
         }
-        try play_line(text, "event", event_key(), code, shift, 0);
+        try play_line(var text, "event", event_key(), code, shift, 0);
         if gap > 0 {
-            try play_line(text, "frames", gap, -1, -1, -1);
+            try play_line(var text, "frames", gap, -1, -1, -1);
         }
         k = k + used;
     }
@@ -362,7 +364,7 @@ fn named_key(name: []u8) -> i64 {
     return 0;
 }
 
-pub fn play_step(play: &Play, at: i64) -> PlayStep {
+pub fn play_step(play: Play, at: i64) -> PlayStep {
     let all = play.text.as_bytes();
     let length = play.text.len();
     var start = at;
@@ -423,36 +425,36 @@ fn play_starts(row: []u8, prefix: []u8) -> bool {
     return mem::len(row) >= n and mem::equal_bytes(row[0..n], prefix);
 }
 
-pub fn play_show(play: &Play, step: &PlayStep, frame: &Frame, texts: fn(i64) -> []u8, frames: i64, heard: &var PlayHeard, sounds: fn(i64) -> []u8) -> !void {
+pub fn play_show(play: Play, step: PlayStep, frame: Frame, texts: fn(i64) -> []u8, frames: i64, var heard: PlayHeard, sounds: fn(i64) -> []u8) -> PlayError!void {
     let words = fixed_words(texts);
-    return play_show_words(play, step, frame, &words, frames, heard, sounds);
+    return play_show_words(play, step, frame, words, frames, var heard, sounds);
 }
 
-pub fn play_show_words(play: &Play, step: &PlayStep, frame: &Frame, texts: &Words, frames: i64, heard: &var PlayHeard, sounds: fn(i64) -> []u8) -> !void {
+pub fn play_show_words(play: Play, step: PlayStep, frame: Frame, texts: Words, frames: i64, var heard: PlayHeard, sounds: fn(i64) -> []u8) -> PlayError!void {
     if step.kind == play_shot() {
         let all = play.text.as_bytes();
         let path = all[step.from..step.to];
-        if mac_shot_words(frame, texts, &play.assets, &play.look, 1280, 720, path) {
+        if mac_shot_words(frame, texts, play.assets, play.look, 1280, 720, path) {
             print(path);
         } else {
             print("play: shot に失敗");
         }
         return;
     }
-    try show_text(&frame.overlay, texts, frames);
+    try show_text(frame.overlay, texts, frames);
     let allocator = mem::page_allocator();
-    var row = std::string::new(allocator);
+    var row = std::string::new_alloc(allocator);
     defer row.deinit(allocator);
     for 0..64 |id| {
         if heard.count[id] > 0 {
             if row.len() == 0 {
-                try row.append_bytes(allocator, "♪");
+                try row.append_bytes_alloc(allocator, "♪");
             }
-            try row.append_byte(allocator, 32);
-            try row.append_bytes(allocator, sounds(id));
+            try row.append_byte_alloc(allocator, 32);
+            try row.append_bytes_alloc(allocator, sounds(id));
             if heard.count[id] > 1 {
-                try row.append_bytes(allocator, " x");
-                try append_number(&var row, heard.count[id]);
+                try row.append_bytes_alloc(allocator, " x");
+                try append_number(var row, heard.count[id]);
             }
             heard.count[id] = 0;
         }
@@ -464,7 +466,7 @@ pub fn play_show_words(play: &Play, step: &PlayStep, frame: &Frame, texts: &Word
     return;
 }
 
-fn show_text(it: &Overlay, texts: &Words, frames: i64) -> !void {
+fn show_text(it: Overlay, texts: Words, frames: i64) -> PlayError!void {
     let allocator = mem::page_allocator();
     var order = [4096]i64{};
     var n = 0;
@@ -480,13 +482,13 @@ fn show_text(it: &Overlay, texts: &Words, frames: i64) -> !void {
             n = n + 1;
         }
     }
-    var head = std::string::new(allocator);
+    var head = std::string::new_alloc(allocator);
     defer head.deinit(allocator);
-    try head.append_bytes(allocator, "-- frame ");
-    try append_number(&var head, frames);
-    try head.append_bytes(allocator, " (");
-    try append_number(&var head, frames / 60);
-    try head.append_bytes(allocator, "s)");
+    try head.append_bytes_alloc(allocator, "-- frame ");
+    try append_number(var head, frames);
+    try head.append_bytes_alloc(allocator, " (");
+    try append_number(var head, frames / 60);
+    try head.append_bytes_alloc(allocator, "s)");
     let head_bytes = head.as_bytes();
     print(head_bytes);
     var buffer = [2048]u8{};
@@ -494,29 +496,29 @@ fn show_text(it: &Overlay, texts: &Words, frames: i64) -> !void {
         let i = order[k];
         var length = 0;
         if it.kind[i] == cast<i32>(overlay_text()) {
-            length = fill_broken_text(it, i, texts, &var buffer);
+            length = fill_broken_text(it, i, texts, var buffer);
         }
         if length == 0 and it.button[i] < 0 {
             continue;
         }
-        var row = std::string::new(allocator);
+        var row = std::string::new_alloc(allocator);
         defer row.deinit(allocator);
-        try append_number(&var row, cast<i64>(it.y[i]));
-        try row.append_byte(allocator, 32);
-        try append_number(&var row, cast<i64>(it.x[i]));
-        try row.append_byte(allocator, 32);
+        try append_number(var row, cast<i64>(it.y[i]));
+        try row.append_byte_alloc(allocator, 32);
+        try append_number(var row, cast<i64>(it.x[i]));
+        try row.append_byte_alloc(allocator, 32);
         let bytes = buffer.as_bytes();
         for 0..length |j| {
             var c = bytes[j];
             if c == 10 {
                 c = 32;
             }
-            try row.append_byte(allocator, c);
+            try row.append_byte_alloc(allocator, c);
         }
         if it.button[i] >= 0 {
-            try row.append_bytes(allocator, " [button ");
-            try append_number(&var row, cast<i64>(it.button[i]));
-            try row.append_byte(allocator, 93);
+            try row.append_bytes_alloc(allocator, " [button ");
+            try append_number(var row, cast<i64>(it.button[i]));
+            try row.append_byte_alloc(allocator, 93);
         }
         let row_bytes = row.as_bytes();
         print(row_bytes);
@@ -524,7 +526,7 @@ fn show_text(it: &Overlay, texts: &Words, frames: i64) -> !void {
     return;
 }
 
-fn play_later(it: &Overlay, a: i64, b: i64) -> bool {
+fn play_later(it: Overlay, a: i64, b: i64) -> bool {
     if it.y[a] != it.y[b] {
         return it.y[a] > it.y[b];
     }

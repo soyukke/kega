@@ -37,7 +37,7 @@ def package(work, host):
     (src / "engine/clock_probe.kizu").write_text(
         "pub fn probe_host_now() -> Events {\n"
         "    var events = new_events();\n"
-        f"    {host}_tell_now(-1, &var events);\n"
+        f"    {host}_tell_now(-1, var events);\n"
         "    return events;\n"
         "}\n"
     )

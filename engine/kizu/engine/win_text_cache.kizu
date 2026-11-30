@@ -5,7 +5,7 @@ import std::mem;
 @link_library("gdiplus")
 extern "c" fn GdipResetWorldTransform(graphics: usize) -> i32
 @link_library("gdiplus")
-extern "c" fn GdipGetPointCount(path: usize, count: &var WinCount32) -> i32
+extern "c" fn GdipGetPointCount(path: usize, count: ptr<WinCount32>) -> i32
 @link_library("gdiplus")
 extern "c" fn GdipGetPathPoints(path: usize, points: usize, count: i32) -> i32
 extern "c" struct WinCount32 {
@@ -157,25 +157,24 @@ struct WinLook {
     sy: f64,
 }
 
-fn win_text_cache(canvas: &var WinCanvas) -> bool {
-    let c = &var canvas.text_cache;
-    if c.shapes == 0 {
+fn win_text_cache(var canvas: WinCanvas) -> bool {
+    if canvas.text_cache.shapes == 0 {
         // SAFETY: plain calls; the zeroed blocks live as long as the canvas.
-        c.shapes = unsafe calloc(cast<usize>(win_shape_slots()), mem::size_of<WinShapeSlot>());
+        canvas.text_cache.shapes = unsafe calloc(cast<usize>(win_shape_slots()), mem::size_of<WinShapeSlot>());
         // SAFETY: as above.
-        c.icons = unsafe calloc(cast<usize>(win_shape_slots() * 16), mem::size_of<WinIconSlot>());
+        canvas.text_cache.icons = unsafe calloc(cast<usize>(win_shape_slots() * 16), mem::size_of<WinIconSlot>());
         // SAFETY: as above.
-        c.glyphs = unsafe calloc(cast<usize>(win_glyph_slots()), mem::size_of<WinGlyphSlot>());
+        canvas.text_cache.glyphs = unsafe calloc(cast<usize>(win_glyph_slots()), mem::size_of<WinGlyphSlot>());
         // SAFETY: as above.
-        c.masks.slots = unsafe calloc(cast<usize>(win_mask_slots()), mem::size_of<WinMaskSlot>());
+        canvas.text_cache.masks.slots = unsafe calloc(cast<usize>(win_mask_slots()), mem::size_of<WinMaskSlot>());
         // SAFETY: as above.
-        c.glyph_masks.slots = unsafe calloc(cast<usize>(win_mask_slots()), mem::size_of<WinMaskSlot>());
+        canvas.text_cache.glyph_masks.slots = unsafe calloc(cast<usize>(win_mask_slots()), mem::size_of<WinMaskSlot>());
         // SAFETY: as above.
-        c.points = unsafe calloc(cast<usize>(win_points_room()), 4);
+        canvas.text_cache.points = unsafe calloc(cast<usize>(win_points_room()), 4);
         // SAFETY: as above.
-        c.glyph_points = unsafe calloc(cast<usize>(win_points_room()), 4);
+        canvas.text_cache.glyph_points = unsafe calloc(cast<usize>(win_points_room()), 4);
     }
-    return c.shapes != 0 and c.icons != 0 and c.glyphs != 0 and c.masks.slots != 0 and c.glyph_masks.slots != 0 and c.points != 0 and c.glyph_points != 0;
+    return canvas.text_cache.shapes != 0 and canvas.text_cache.icons != 0 and canvas.text_cache.glyphs != 0 and canvas.text_cache.masks.slots != 0 and canvas.text_cache.glyph_masks.slots != 0 and canvas.text_cache.points != 0 and canvas.text_cache.glyph_points != 0;
 }
 
 fn win_mix(h: u64, v: u64) -> u64 {
@@ -209,7 +208,7 @@ fn win_seed(second: bool) -> u64 {
     return 4695981039346656037;
 }
 
-fn win_face_fields(canvas: &WinCanvas, s: f64) -> [10]u64 {
+fn win_face_fields(canvas: WinCanvas, s: f64) -> [10]u64 {
     return [10]u64{
         cast<u64>(canvas.family),
         cast<u64>(canvas.style),
@@ -224,7 +223,7 @@ fn win_face_fields(canvas: &WinCanvas, s: f64) -> [10]u64 {
     };
 }
 
-fn win_shape_key(canvas: &WinCanvas, it: &Overlay, i: i64, s: f64, bytes: []u8, second: bool) -> u64 {
+fn win_shape_key(canvas: WinCanvas, it: Overlay, i: i64, s: f64, bytes: []u8, second: bool) -> u64 {
     let face = win_face_fields(canvas, s);
     let item = [7]u64{ cast<u64>(mem::len(bytes)), cast<u64>(it.h[i]), cast<u64>(it.w[i]), cast<u64>(it.align[i]), cast<u64>(it.dash[i]), cast<u64>(it.text_cell), cast<u64>(it.line_step[i]) };
     let h = win_mix_bytes(win_seed(second), bytes);
@@ -249,10 +248,10 @@ fn win_has_newline(bytes: []u8) -> bool {
     return false;
 }
 
-fn win_cached_shape(canvas: &var WinCanvas, it: &Overlay, i: i64, s: f64, texts: &Words) -> WinCachedShape {
+fn win_cached_shape(var canvas: WinCanvas, it: Overlay, i: i64, s: f64, texts: Words) -> WinCachedShape {
     var buffer = [2048]u8{};
-    let length = fill_broken_text(it, i, texts, &var buffer);
-    if length == 0 or canvas.family == 0 or !win_text_cache(canvas) {
+    let length = fill_broken_text(it, i, texts, var buffer);
+    if length == 0 or canvas.family == 0 or !win_text_cache(var canvas) {
         return win_no_shape();
     }
     let all = buffer.as_bytes();
@@ -282,9 +281,11 @@ fn win_cached_shape(canvas: &var WinCanvas, it: &Overlay, i: i64, s: f64, texts:
         win_drop_path(shapes[victim].path);
     }
     var bounds = [4]f32{};
-    let bounds_view = bounds.as_mut_slice();
-    // SAFETY: bounds is a RectF; no matrix or pen.
-    unsafe GdipGetPathWorldBounds(shape.path, win_mut_address_f32(bounds_view), 0, 0);
+    {
+        let bounds_view = bounds.as_mut_slice();
+        // SAFETY: bounds is a RectF; no matrix or pen.
+        unsafe GdipGetPathWorldBounds(shape.path, win_mut_address_f32(var bounds_view), 0, 0);
+    }
     let plain = shape.icon_count == 0 and !text_wraps(it, i) and !text_trims(it, i) and !win_has_newline(bytes);
     shapes[victim] = WinShapeSlot { h1: h1, h2: h2, stamp: clock, path: shape.path, size: shape.size, x: cast<f64>(bounds[0]), y: cast<f64>(bounds[1]), w: cast<f64>(bounds[2]), h: cast<f64>(bounds[3]), icons: shape.icon_count, plain: plain };
     // SAFETY: icons holds 16 slots for each shape slot, from calloc.
@@ -295,7 +296,7 @@ fn win_cached_shape(canvas: &var WinCanvas, it: &Overlay, i: i64, s: f64, texts:
     return WinCachedShape { slot: victim, path: shape.path, size: shape.size, h1: h1, h2: h2 };
 }
 
-fn win_text_spot(it: &Overlay, i: i64, s: f64) -> WinSpot {
+fn win_text_spot(it: Overlay, i: i64, s: f64) -> WinSpot {
     var x = cast<f64>(it.x[i]) * s;
     var y = cast<f64>(it.y[i]) * s;
     if it.text_cell > 0 {
@@ -305,7 +306,7 @@ fn win_text_spot(it: &Overlay, i: i64, s: f64) -> WinSpot {
     return WinSpot { x: x, y: y };
 }
 
-fn win_text_look(canvas: &WinCanvas, size: f64, it: &Overlay, i: i64, s: f64) -> WinLook {
+fn win_text_look(canvas: WinCanvas, size: f64, it: Overlay, i: i64, s: f64) -> WinLook {
     var line = 0.0;
     if it.line[i] > 0 {
         line = cast<f64>(it.line[i]) / 10.0 * s;
@@ -319,15 +320,15 @@ fn win_text_look(canvas: &WinCanvas, size: f64, it: &Overlay, i: i64, s: f64) ->
     return WinLook { bold: size * canvas.embolden, line: line, shadow_x: shadow_x, shadow_y: shadow_y, turn: cast<f64>(it.rot[i]) / 1000.0, sx: text_scale_x(it, i), sy: text_scale_y(it, i) };
 }
 
-fn win_bare(look: &WinLook) -> WinLook {
+fn win_bare(look: WinLook) -> WinLook {
     return WinLook { bold: look.bold, line: look.line, shadow_x: 0.0, shadow_y: 0.0, turn: look.turn, sx: look.sx, sy: look.sy };
 }
 
-fn win_shadowed(look: &WinLook) -> bool {
+fn win_shadowed(look: WinLook) -> bool {
     return look.shadow_x != 0.0 or look.shadow_y != 0.0;
 }
 
-fn win_reach(x: f64, y: f64, w: f64, h: f64, look: &WinLook) -> WinReach {
+fn win_reach(x: f64, y: f64, w: f64, h: f64, look: WinLook) -> WinReach {
     var pen = look.bold;
     if look.line > 0.0 {
         pen = math::max<f64>(pen, look.line + look.bold);
@@ -346,12 +347,12 @@ fn win_reach(x: f64, y: f64, w: f64, h: f64, look: &WinLook) -> WinReach {
     return WinReach { x0: x0, y0: y0, x1: x1, y1: y1 };
 }
 
-fn win_text_reach(canvas: &WinCanvas, shape: &WinCachedShape, it: &Overlay, i: i64, s: f64) -> WinReach {
+fn win_text_reach(canvas: WinCanvas, shape: WinCachedShape, it: Overlay, i: i64, s: f64) -> WinReach {
     // SAFETY: shapes holds win_shape_slots() slots from calloc.
     let shapes = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const WinShapeSlot>>(canvas.text_cache.shapes), win_shape_slots());
     let slot = shapes[shape.slot];
     let look = win_text_look(canvas, shape.size, it, i, s);
-    let r = win_reach(slot.x, slot.y, slot.w, slot.h, &look);
+    let r = win_reach(slot.x, slot.y, slot.w, slot.h, look);
     var x0 = r.x0;
     var y0 = r.y0;
     var x1 = r.x1;
@@ -370,23 +371,23 @@ fn win_text_reach(canvas: &WinCanvas, shape: &WinCachedShape, it: &Overlay, i: i
     return WinReach { x0: x0 * look.sx, y0: y0 * look.sy, x1: x1 * look.sx, y1: y1 * look.sy };
 }
 
-fn win_cached_text_box(canvas: &var WinCanvas, it: &Overlay, i: i64, s: f64, texts: &Words) -> PaintBox {
+fn win_cached_text_box(var canvas: WinCanvas, it: Overlay, i: i64, s: f64, texts: Words) -> PaintBox {
     if text_hidden(it, i) {
         return empty_box();
     }
     if text_picture(it, i) > 0 {
-        return win_picture_box(canvas, it, i, s, texts);
+        return win_picture_box(var canvas, it, i, s, texts);
     }
-    let shape = win_cached_shape(canvas, it, i, s, texts);
+    let shape = win_cached_shape(var canvas, it, i, s, texts);
     if shape.slot < 0 {
         return empty_box();
     }
-    let r = win_text_reach(canvas, &shape, it, i, s);
+    let r = win_text_reach(canvas, shape, it, i, s);
     let at = win_text_spot(it, i, s);
     return turned_box(canvas.width, canvas.height, at.x, at.y, it.rot[i], r.x0, r.y0, r.x1, r.y1);
 }
 
-fn win_place(g: usize, x: f64, y: f64, look: &WinLook) -> void {
+fn win_place(g: usize, x: f64, y: f64, look: WinLook) -> void {
     win_move(g, x, y);
     if look.turn != 0.0 {
         // SAFETY: g is valid.
@@ -402,7 +403,7 @@ fn win_layer_shadowed(layer: i64) -> bool {
     return layer < 2;
 }
 
-fn win_layer_used(look: &WinLook, layer: i64) -> bool {
+fn win_layer_used(look: WinLook, layer: i64) -> bool {
     if win_layer_shadowed(layer) and !win_shadowed(look) {
         return false;
     }
@@ -415,7 +416,7 @@ fn win_layer_used(look: &WinLook, layer: i64) -> bool {
     return true;
 }
 
-fn win_paint_layer(g: usize, path: usize, look: &WinLook, layer: i64, color: u32, alpha: f64) -> void {
+fn win_paint_layer(g: usize, path: usize, look: WinLook, layer: i64, color: u32, alpha: f64) -> void {
     if layer == 0 or layer == 3 {
         let brush = win_brush(color, alpha);
         win_fill(g, brush, path);
@@ -431,21 +432,21 @@ fn win_paint_layer(g: usize, path: usize, look: &WinLook, layer: i64, color: u32
     }
 }
 
-fn win_draw_text_direct(canvas: &WinCanvas, g: usize, shape: &WinCachedShape, it: &Overlay, i: i64, s: f64, at: &WinSpot) -> void {
+fn win_draw_text_direct(canvas: WinCanvas, g: usize, shape: WinCachedShape, it: Overlay, i: i64, s: f64, at: WinSpot) -> void {
     let look = win_text_look(canvas, shape.size, it, i, s);
     let alpha = cast<f64>(it.alpha[i]) / 1000.0;
     let colors = [5]u32{ it.shadow[i], it.shadow[i], it.stroke[i], it.color[i], it.color[i] };
     let alphas = [5]f64{ alpha, alpha, alpha * 0.85, alpha, alpha };
-    win_place(g, at.x, at.y, &look);
+    win_place(g, at.x, at.y, look);
     for 0..win_layers() |layer| {
-        if !win_layer_used(&look, layer) {
+        if !win_layer_used(look, layer) {
             continue;
         }
         let shadowed = win_layer_shadowed(layer);
         if shadowed {
             win_move(g, look.shadow_x, look.shadow_y);
         }
-        win_paint_layer(g, shape.path, &look, layer, colors[layer], alphas[layer]);
+        win_paint_layer(g, shape.path, look, layer, colors[layer], alphas[layer]);
         if shadowed {
             win_move(g, -look.shadow_x, -look.shadow_y);
         }
@@ -453,13 +454,13 @@ fn win_draw_text_direct(canvas: &WinCanvas, g: usize, shape: &WinCachedShape, it
     win_draw_text_icons(canvas, g, shape, it, i);
 }
 
-fn win_text_icon_count(canvas: &WinCanvas, shape: &WinCachedShape) -> i64 {
+fn win_text_icon_count(canvas: WinCanvas, shape: WinCachedShape) -> i64 {
     // SAFETY: shapes holds win_shape_slots() slots from calloc.
     let shapes = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const WinShapeSlot>>(canvas.text_cache.shapes), win_shape_slots());
     return shapes[shape.slot].icons;
 }
 
-fn win_draw_text_icons(canvas: &WinCanvas, g: usize, shape: &WinCachedShape, it: &Overlay, i: i64) -> void {
+fn win_draw_text_icons(canvas: WinCanvas, g: usize, shape: WinCachedShape, it: Overlay, i: i64) -> void {
     let count = win_text_icon_count(canvas, shape);
     if count == 0 {
         return;
@@ -477,24 +478,24 @@ fn win_quarter(v: f64) -> f64 {
     return math::round<f64>(v * 4.0) / 4.0;
 }
 
-fn win_shape_plain(canvas: &WinCanvas, shape: &WinCachedShape) -> bool {
+fn win_shape_plain(canvas: WinCanvas, shape: WinCachedShape) -> bool {
     // SAFETY: shapes holds win_shape_slots() slots from calloc.
     let shapes = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const WinShapeSlot>>(canvas.text_cache.shapes), win_shape_slots());
     return shapes[shape.slot].plain;
 }
 
-fn win_mask_spot(at: &WinSpot, plain: bool) -> WinSpot {
+fn win_mask_spot(at: WinSpot, plain: bool) -> WinSpot {
     if plain {
         return WinSpot { x: at.x, y: at.y };
     }
     return WinSpot { x: win_quarter(at.x), y: win_quarter(at.y) };
 }
 
-fn win_look_fields(look: &WinLook, fx: f64, fy: f64) -> [9]u64 {
+fn win_look_fields(look: WinLook, fx: f64, fy: f64) -> [9]u64 {
     return [9]u64{ float::bits(look.bold), float::bits(look.line), float::bits(look.shadow_x), float::bits(look.shadow_y), float::bits(look.turn), float::bits(look.sx), float::bits(look.sy), float::bits(fx), float::bits(fy) };
 }
 
-fn win_find_mask(c: &var WinMasks, clock: i64, h1: u64, h2: u64) -> WinMask {
+fn win_find_mask(var c: WinMasks, clock: i64, h1: u64, h2: u64) -> WinMask {
     // SAFETY: slots holds win_mask_slots() slots from calloc.
     let masks = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<WinMaskSlot>>(c.slots), win_mask_slots());
     let start = win_way_start(h1, win_mask_slots());
@@ -507,7 +508,7 @@ fn win_find_mask(c: &var WinMasks, clock: i64, h1: u64, h2: u64) -> WinMask {
     return win_no_mask();
 }
 
-fn win_drop_mask(c: &var WinMasks, k: i64) -> void {
+fn win_drop_mask(var c: WinMasks, k: i64) -> void {
     // SAFETY: slots holds win_mask_slots() slots from calloc.
     let masks = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<WinMaskSlot>>(c.slots), win_mask_slots());
     if masks[k].data != 0 {
@@ -518,7 +519,7 @@ fn win_drop_mask(c: &var WinMasks, k: i64) -> void {
     masks[k].data = 0;
 }
 
-fn win_keep_mask(c: &var WinMasks, clock: i64, h1: u64, h2: u64, b: &PaintBox) -> WinMask {
+fn win_keep_mask(var c: WinMasks, clock: i64, h1: u64, h2: u64, b: PaintBox) -> WinMask {
     // SAFETY: slots holds win_mask_slots() slots from calloc.
     let masks = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<WinMaskSlot>>(c.slots), win_mask_slots());
     let start = win_way_start(h1, win_mask_slots());
@@ -528,7 +529,7 @@ fn win_keep_mask(c: &var WinMasks, clock: i64, h1: u64, h2: u64, b: &PaintBox) -
             victim = k;
         }
     }
-    win_drop_mask(c, victim);
+    win_drop_mask(var c, victim);
     let w = b.x1 - b.x0;
     let h = b.y1 - b.y0;
     let bytes = w * h * win_layers();
@@ -542,7 +543,7 @@ fn win_keep_mask(c: &var WinMasks, clock: i64, h1: u64, h2: u64, b: &PaintBox) -
         if drop < 0 {
             break;
         }
-        win_drop_mask(c, drop);
+        win_drop_mask(var c, drop);
     }
     // SAFETY: plain call; the zeroed block is freed by win_drop_mask.
     let data = unsafe calloc(cast<usize>(bytes), 1);
@@ -554,7 +555,7 @@ fn win_keep_mask(c: &var WinMasks, clock: i64, h1: u64, h2: u64, b: &PaintBox) -
     return WinMask { data: data, x: b.x0, y: b.y0, w: w, h: h };
 }
 
-fn win_fit_scratch(c: &var WinTextCache, w: i64, h: i64) -> bool {
+fn win_fit_scratch(var c: WinTextCache, w: i64, h: i64) -> bool {
     if c.scratch.graphics != 0 and c.scratch_w >= w and c.scratch_h >= h {
         return true;
     }
@@ -567,7 +568,7 @@ fn win_fit_scratch(c: &var WinTextCache, w: i64, h: i64) -> bool {
     return c.scratch.graphics != 0;
 }
 
-fn win_mask_box(fx: f64, fy: f64, r: &WinReach, look: &WinLook) -> PaintBox {
+fn win_mask_box(fx: f64, fy: f64, r: WinReach, look: WinLook) -> PaintBox {
     let c = math::cos<f64>(look.turn);
     let n = math::sin<f64>(look.turn);
     var lo_x = fx;
@@ -591,13 +592,13 @@ fn win_mask_box(fx: f64, fy: f64, r: &WinReach, look: &WinLook) -> PaintBox {
     return PaintBox { x0: x0, y0: y0, x1: cast<i64>(math::ceil<f64>(hi_x)) + 2, y1: cast<i64>(math::ceil<f64>(hi_y)) + 2 };
 }
 
-fn win_mask_fits(b: &PaintBox) -> bool {
+fn win_mask_fits(b: PaintBox) -> bool {
     let w = b.x1 - b.x0;
     let h = b.y1 - b.y0;
     return w > 0 and h > 0 and w <= 4096 and h <= 4096 and w * h <= win_mask_largest();
 }
 
-fn win_render_layer(c: &var WinTextCache, path: usize, look: &WinLook, x: f64, y: f64, made: &WinMask, layer: i64) -> void {
+fn win_render_layer(var c: WinTextCache, path: usize, look: WinLook, x: f64, y: f64, made: WinMask, layer: i64) -> void {
     let g = c.scratch.graphics;
     // SAFETY: g is valid.
     unsafe GdipResetWorldTransform(g);
@@ -627,21 +628,21 @@ fn win_render_layer(c: &var WinTextCache, path: usize, look: &WinLook, x: f64, y
     }
 }
 
-fn win_glyph_mask(c: &var WinTextCache, glyph: &WinGlyphSlot, bare: &WinLook, fx: f64, fy: f64) -> WinMask {
+fn win_glyph_mask(var c: WinTextCache, glyph: WinGlyphSlot, bare: WinLook, fx: f64, fy: f64) -> WinMask {
     let fields = win_look_fields(bare, fx, fy);
     let fields_view = fields.as_slice();
     let h1 = win_mix_all(win_mix(glyph.h1, 1), fields_view, false);
     let h2 = win_mix_all(win_mix(glyph.h2, 1), fields_view, true);
-    let found = win_find_mask(&var c.glyph_masks, c.clock, h1, h2);
+    let found = win_find_mask(var c.glyph_masks, c.clock, h1, h2);
     if found.data != 0 {
         return found;
     }
     let r = win_reach(glyph.x, glyph.y, glyph.w, glyph.h, bare);
-    let b = win_mask_box(fx, fy, &r, bare);
-    if !win_mask_fits(&b) or !win_fit_scratch(c, b.x1 - b.x0, b.y1 - b.y0) {
+    let b = win_mask_box(fx, fy, r, bare);
+    if !win_mask_fits(b) or !win_fit_scratch(var c, b.x1 - b.x0, b.y1 - b.y0) {
         return win_no_mask();
     }
-    let made = win_keep_mask(&var c.glyph_masks, c.clock, h1, h2, &b);
+    let made = win_keep_mask(var c.glyph_masks, c.clock, h1, h2, b);
     if made.data == 0 {
         return made;
     }
@@ -649,7 +650,7 @@ fn win_glyph_mask(c: &var WinTextCache, glyph: &WinGlyphSlot, bare: &WinLook, fx
     let py = fy - cast<f64>(b.y0);
     for 2..win_layers() |layer| {
         if win_layer_used(bare, layer) {
-            win_render_layer(c, glyph.path, bare, px, py, &made, layer);
+            win_render_layer(var c, glyph.path, bare, px, py, made, layer);
         }
     }
     return made;
@@ -664,7 +665,7 @@ fn win_union_cover(a: u8, b: u8) -> u8 {
     return cast<u8>(x + y - (x * y + 127) / 255);
 }
 
-fn win_union(into: &WinMask, from: &WinMask, left: i64, top: i64, shadow: bool) -> void {
+fn win_union(into: WinMask, from: WinMask, left: i64, top: i64, shadow: bool) -> void {
     let x0 = math::max<i64>(left, 0);
     let y0 = math::max<i64>(top, 0);
     let x1 = math::min<i64>(left + from.w, into.w);
@@ -708,7 +709,7 @@ fn win_union(into: &WinMask, from: &WinMask, left: i64, top: i64, shadow: bool) 
     }
 }
 
-fn win_glyph_key(canvas: &WinCanvas, size: f64, s: f64, units: []u16, second: bool) -> u64 {
+fn win_glyph_key(canvas: WinCanvas, size: f64, s: f64, units: []u16, second: bool) -> u64 {
     var h = win_seed(second);
     for 0..mem::count<u16>(units) |k| {
         h = win_mix(h, cast<u64>(units[k]) + 1);
@@ -718,7 +719,7 @@ fn win_glyph_key(canvas: &WinCanvas, size: f64, s: f64, units: []u16, second: bo
     return win_mix_all(win_mix(h, float::bits(size)), face_view, second);
 }
 
-fn win_cached_glyph(canvas: &var WinCanvas, units: []u16, size: f64, s: f64) -> WinGlyphSlot {
+fn win_cached_glyph(var canvas: WinCanvas, units: []u16, size: f64, s: f64) -> WinGlyphSlot {
     let none = WinGlyphSlot { h1: 0, h2: 0, stamp: 0, path: 0, count: -1, x: 0.0, y: 0.0, w: 0.0, h: 0.0 };
     let h1 = win_glyph_key(canvas, size, s, units, false);
     let h2 = win_glyph_key(canvas, size, s, units, true);
@@ -740,21 +741,23 @@ fn win_cached_glyph(canvas: &var WinCanvas, units: []u16, size: f64, s: f64) -> 
     let layout_view = layout.as_slice();
     // SAFETY: units holds the UTF-16 units for the call; layout is a RectF.
     unsafe GdipAddPathString(path, win_address_u16(units), cast<i32>(mem::count<u16>(units)), canvas.family, canvas.style, cast<f32>(size), win_address_f32(layout_view), canvas.format);
-    var count = WinCount32 { value: 0 };
+    var count = [1]WinCount32{ WinCount32 { value: 0 } };
     // SAFETY: path is valid.
-    unsafe GdipGetPointCount(path, &var count);
+    unsafe GdipGetPointCount(path, ffi_mut_slot_ptr<WinCount32>(var count));
     var bounds = [4]f32{};
-    let bounds_view = bounds.as_mut_slice();
-    // SAFETY: bounds is a RectF; no matrix or pen.
-    unsafe GdipGetPathWorldBounds(path, win_mut_address_f32(bounds_view), 0, 0);
-    if cast<i64>(count.value) * 2 > win_points_room() {
+    {
+        let bounds_view = bounds.as_mut_slice();
+        // SAFETY: bounds is a RectF; no matrix or pen.
+        unsafe GdipGetPathWorldBounds(path, win_mut_address_f32(var bounds_view), 0, 0);
+    }
+    if cast<i64>(count[0].value) * 2 > win_points_room() {
         win_drop_path(path);
         return none;
     }
     if glyphs[victim].path != 0 {
         win_drop_path(glyphs[victim].path);
     }
-    glyphs[victim] = WinGlyphSlot { h1: h1, h2: h2, stamp: canvas.text_cache.clock, path: path, count: cast<i64>(count.value), x: cast<f64>(bounds[0]), y: cast<f64>(bounds[1]), w: cast<f64>(bounds[2]), h: cast<f64>(bounds[3]) };
+    glyphs[victim] = WinGlyphSlot { h1: h1, h2: h2, stamp: canvas.text_cache.clock, path: path, count: cast<i64>(count[0].value), x: cast<f64>(bounds[0]), y: cast<f64>(bounds[1]), w: cast<f64>(bounds[2]), h: cast<f64>(bounds[3]) };
     return glyphs[victim];
 }
 
@@ -765,17 +768,17 @@ fn win_unit_count(units: []u16, k: i64) -> i64 {
     return 1;
 }
 
-fn win_compose_mask(canvas: &var WinCanvas, shape: &WinCachedShape, it: &Overlay, i: i64, look: &WinLook, made: &WinMask, px: f64, py: f64, texts: &Words) -> bool {
+fn win_compose_mask(var canvas: WinCanvas, shape: WinCachedShape, it: Overlay, i: i64, look: WinLook, made: WinMask, px: f64, py: f64, texts: Words) -> bool {
     var buffer = [2048]u8{};
-    let length = fill_broken_text(it, i, texts, &var buffer);
+    let length = fill_broken_text(it, i, texts, var buffer);
     let all = buffer.as_bytes();
     var chars = [2048]u16{};
-    let n = cast<i64>(win_utf16(all[0..length], &var chars));
+    let n = cast<i64>(win_utf16(all[0..length], var chars));
     let units = chars.as_slice();
-    var total = WinCount32 { value: 0 };
+    var total = [1]WinCount32{ WinCount32 { value: 0 } };
     // SAFETY: path is valid.
-    unsafe GdipGetPointCount(shape.path, &var total);
-    let count = cast<i64>(total.value);
+    unsafe GdipGetPointCount(shape.path, ffi_mut_slot_ptr<WinCount32>(var total));
+    let count = cast<i64>(total[0].value);
     if n == 0 or count * 2 > win_points_room() {
         return false;
     }
@@ -791,7 +794,7 @@ fn win_compose_mask(canvas: &var WinCanvas, shape: &WinCachedShape, it: &Overlay
     var k = 0;
     while k < n {
         let step = win_unit_count(units, k);
-        let glyph = win_cached_glyph(canvas, units[k..k + step], shape.size, s);
+        let glyph = win_cached_glyph(var canvas, units[k..k + step], shape.size, s);
         k = k + step;
         if glyph.count < 0 or at + glyph.count > count {
             return false;
@@ -819,11 +822,11 @@ fn win_compose_mask(canvas: &var WinCanvas, shape: &WinCachedShape, it: &Overlay
         let gy = win_quarter(py + sin * ox + cos * oy);
         let base_x = math::floor<f64>(gx);
         let base_y = math::floor<f64>(gy);
-        let mask = win_glyph_mask(&var canvas.text_cache, &glyph, &bare, gx - base_x, gy - base_y);
+        let mask = win_glyph_mask(var canvas.text_cache, glyph, bare, gx - base_x, gy - base_y);
         if mask.data == 0 {
             return false;
         }
-        win_union(made, &mask, cast<i64>(base_x) + mask.x, cast<i64>(base_y) + mask.y, false);
+        win_union(made, mask, cast<i64>(base_x) + mask.x, cast<i64>(base_y) + mask.y, false);
         if win_shadowed(look) {
             let shift_x = look.shadow_x * look.sx;
             let shift_y = look.shadow_y * look.sy;
@@ -831,45 +834,45 @@ fn win_compose_mask(canvas: &var WinCanvas, shape: &WinCachedShape, it: &Overlay
             let hy = win_quarter(py + sin * (ox + shift_x) + cos * (oy + shift_y));
             let under_x = math::floor<f64>(hx);
             let under_y = math::floor<f64>(hy);
-            let under = win_glyph_mask(&var canvas.text_cache, &glyph, &bare, hx - under_x, hy - under_y);
+            let under = win_glyph_mask(var canvas.text_cache, glyph, bare, hx - under_x, hy - under_y);
             if under.data == 0 {
                 return false;
             }
-            win_union(made, &under, cast<i64>(under_x) + under.x, cast<i64>(under_y) + under.y, true);
+            win_union(made, under, cast<i64>(under_x) + under.x, cast<i64>(under_y) + under.y, true);
         }
     }
     return at == count;
 }
 
-fn win_cached_mask(canvas: &var WinCanvas, shape: &WinCachedShape, it: &Overlay, i: i64, s: f64, at: &WinSpot, texts: &Words) -> WinMask {
+fn win_cached_mask(var canvas: WinCanvas, shape: WinCachedShape, it: Overlay, i: i64, s: f64, at: WinSpot, texts: Words) -> WinMask {
     let look = win_text_look(canvas, shape.size, it, i, s);
     let q = win_mask_spot(at, win_shape_plain(canvas, shape));
     let fx = q.x - math::floor<f64>(q.x);
     let fy = q.y - math::floor<f64>(q.y);
-    let fields = win_look_fields(&look, fx, fy);
+    let fields = win_look_fields(look, fx, fy);
     let fields_view = fields.as_slice();
     let h1 = win_mix_all(shape.h1, fields_view, false);
     let h2 = win_mix_all(shape.h2, fields_view, true);
     let clock = canvas.text_cache.clock;
-    let found = win_find_mask(&var canvas.text_cache.masks, clock, h1, h2);
+    let found = win_find_mask(var canvas.text_cache.masks, clock, h1, h2);
     if found.data != 0 {
         return found;
     }
     // SAFETY: shapes holds win_shape_slots() slots from calloc.
     let shapes = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const WinShapeSlot>>(canvas.text_cache.shapes), win_shape_slots());
     let slot = shapes[shape.slot];
-    let r = win_reach(slot.x, slot.y, slot.w, slot.h, &look);
-    let b = win_mask_box(fx, fy, &r, &look);
-    if !win_mask_fits(&b) or !win_fit_scratch(&var canvas.text_cache, b.x1 - b.x0, b.y1 - b.y0) {
+    let r = win_reach(slot.x, slot.y, slot.w, slot.h, look);
+    let b = win_mask_box(fx, fy, r, look);
+    if !win_mask_fits(b) or !win_fit_scratch(var canvas.text_cache, b.x1 - b.x0, b.y1 - b.y0) {
         return win_no_mask();
     }
-    let made = win_keep_mask(&var canvas.text_cache.masks, clock, h1, h2, &b);
+    let made = win_keep_mask(var canvas.text_cache.masks, clock, h1, h2, b);
     if made.data == 0 {
         return made;
     }
     let px = fx - cast<f64>(b.x0);
     let py = fy - cast<f64>(b.y0);
-    if slot.plain and win_compose_mask(canvas, shape, it, i, &look, &made, px, py, texts) {
+    if slot.plain and win_compose_mask(var canvas, shape, it, i, look, made, px, py, texts) {
         return made;
     }
     // SAFETY: made.data holds made.w * made.h * win_layers() bytes.
@@ -878,8 +881,8 @@ fn win_cached_mask(canvas: &var WinCanvas, shape: &WinCachedShape, it: &Overlay,
         clear[k] = 0;
     }
     for 0..win_layers() |layer| {
-        if win_layer_used(&look, layer) {
-            win_render_layer(&var canvas.text_cache, shape.path, &look, px, py, &made, layer);
+        if win_layer_used(look, layer) {
+            win_render_layer(var canvas.text_cache, shape.path, look, px, py, made, layer);
         }
     }
     return made;
@@ -908,7 +911,7 @@ fn win_mask_high(color: u32) -> u32 {
     return 16711680 | ((color >> 8) & 255);
 }
 
-fn win_put_mask(pixels: usize, width: i64, height: i64, area: &PaintBox, left: i64, top: i64, mask: &WinMask, colors: &[5]u32, alphas: &[5]i64) -> void {
+fn win_put_mask(pixels: usize, width: i64, height: i64, area: PaintBox, left: i64, top: i64, mask: WinMask, colors: [5]u32, alphas: [5]i64) -> void {
     let x0 = math::max<i64>(math::max<i64>(left, area.x0), 0);
     let y0 = math::max<i64>(math::max<i64>(top, area.y0), 0);
     let x1 = math::min<i64>(math::min<i64>(left + mask.w, area.x1), width);
@@ -963,15 +966,15 @@ fn win_put_mask(pixels: usize, width: i64, height: i64, area: &PaintBox, left: i
     }
 }
 
-fn win_cached_draw_text(canvas: &var WinCanvas, it: &Overlay, i: i64, s: f64, texts: &Words) -> void {
+fn win_cached_draw_text(var canvas: WinCanvas, it: Overlay, i: i64, s: f64, texts: Words) -> void {
     if text_hidden(it, i) {
         return;
     }
     if text_picture(it, i) > 0 {
-        win_draw_picture(canvas, it, i, s, texts);
+        win_draw_picture(var canvas, it, i, s, texts);
         return;
     }
-    let shape = win_cached_shape(canvas, it, i, s, texts);
+    let shape = win_cached_shape(var canvas, it, i, s, texts);
     if shape.slot < 0 {
         return;
     }
@@ -979,10 +982,10 @@ fn win_cached_draw_text(canvas: &var WinCanvas, it: &Overlay, i: i64, s: f64, te
     let at = win_text_spot(it, i, s);
     var mask = win_no_mask();
     if it.clip_w[i] < 0 {
-        mask = win_cached_mask(canvas, &shape, it, i, s, &at, texts);
+        mask = win_cached_mask(var canvas, shape, it, i, s, at, texts);
     }
     if mask.data == 0 {
-        win_draw_text_direct(canvas, g, &shape, it, i, s, &at);
+        win_draw_text_direct(canvas, g, shape, it, i, s, at);
         return;
     }
     // SAFETY: g is valid; flushing finishes the items before this one so the pixels can be written.
@@ -994,14 +997,14 @@ fn win_cached_draw_text(canvas: &var WinCanvas, it: &Overlay, i: i64, s: f64, te
     let alpha = cast<f64>(it.alpha[i]) / 1000.0;
     let colors = [5]u32{ it.shadow[i], it.shadow[i], it.stroke[i], it.color[i], it.color[i] };
     let alphas = [5]i64{ win_alpha_byte(alpha), win_alpha_byte(alpha), win_alpha_byte(alpha * 0.85), win_alpha_byte(alpha), win_alpha_byte(alpha) };
-    let q = win_mask_spot(&at, win_shape_plain(canvas, &shape));
+    let q = win_mask_spot(at, win_shape_plain(canvas, shape));
     let left = cast<i64>(math::floor<f64>(q.x)) + mask.x;
     let top = cast<i64>(math::floor<f64>(q.y)) + mask.y;
-    win_put_mask(pixels, canvas.width, canvas.height, &canvas.area, left, top, &mask, &colors, &alphas);
-    if win_text_icon_count(canvas, &shape) > 0 {
+    win_put_mask(pixels, canvas.width, canvas.height, canvas.area, left, top, mask, colors, alphas);
+    if win_text_icon_count(canvas, shape) > 0 {
         let look = win_text_look(canvas, shape.size, it, i, s);
-        win_place(g, at.x, at.y, &look);
-        win_draw_text_icons(canvas, g, &shape, it, i);
+        win_place(g, at.x, at.y, look);
+        win_draw_text_icons(canvas, g, shape, it, i);
     }
 }
 
@@ -1009,7 +1012,7 @@ fn win_prepare_budget() -> f64 {
     return 0.0005;
 }
 
-fn win_prepare_texts(canvas: &var WinCanvas, overlay: &Overlay, texts: &Words) -> void {
+fn win_prepare_texts(var canvas: WinCanvas, overlay: Overlay, texts: Words) -> void {
     if canvas.graphics == 0 {
         return;
     }
@@ -1024,18 +1027,18 @@ fn win_prepare_texts(canvas: &var WinCanvas, overlay: &Overlay, texts: &Words) -
             break;
         }
         used = true;
-        let keep = win_item_font(canvas, overlay, i);
+        let keep = win_item_font(var canvas, overlay, i);
         if text_picture(overlay, i) > 0 {
-            let _ = win_text_picture(canvas, overlay, i, s, texts);
-            win_face_use(canvas, &keep);
+            let _ = win_text_picture(var canvas, overlay, i, s, texts);
+            win_face_use(var canvas, keep);
             continue;
         }
-        let shape = win_cached_shape(canvas, overlay, i, s, texts);
+        let shape = win_cached_shape(var canvas, overlay, i, s, texts);
         if shape.slot >= 0 {
             let at = win_text_spot(overlay, i, s);
-            let _ = win_cached_mask(canvas, &shape, overlay, i, s, &at, texts);
+            let _ = win_cached_mask(var canvas, shape, overlay, i, s, at, texts);
         }
-        win_face_use(canvas, &keep);
+        win_face_use(var canvas, keep);
     }
     if used and canvas.clock.on {
         canvas.clock.prepare = canvas.clock.prepare + (win_now() - started);

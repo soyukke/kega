@@ -57,7 +57,7 @@ pub struct Look {
     pub sky_style: i64,
     pub sky_ground_horizon: [3]f64,
     pub sky_ground_curve: f64,
-    pub mesh_data: fn(i64, &var MeshData) -> void,
+    pub mesh_data: fn(i64, var MeshData) -> void,
     pub mesh_data_count: i64,
 }
 
@@ -93,7 +93,7 @@ pub fn post_style_compatibility() -> i64 {
     return 1;
 }
 
-pub fn post_compatibility(look: &Look) -> bool {
+pub fn post_compatibility(look: Look) -> bool {
     return look.post_style == post_style_compatibility();
 }
 
@@ -109,11 +109,11 @@ pub fn shade_style_compatibility_shadow() -> i64 {
     return 2;
 }
 
-pub fn shade_compatibility(look: &Look) -> bool {
+pub fn shade_compatibility(look: Look) -> bool {
     return look.shade_style == shade_style_compatibility() or look.shade_style == shade_style_compatibility_shadow();
 }
 
-pub fn sun_own_pass(look: &Look) -> bool {
+pub fn sun_own_pass(look: Look) -> bool {
     return look.shade_style == shade_style_compatibility_shadow();
 }
 
@@ -125,11 +125,11 @@ pub fn sky_style_procedural() -> i64 {
     return 1;
 }
 
-pub fn sky_procedural(look: &Look) -> bool {
+pub fn sky_procedural(look: Look) -> bool {
     return look.sky_style == sky_style_procedural();
 }
 
-pub fn adjusts(look: &Look) -> bool {
+pub fn adjusts(look: Look) -> bool {
     return look.saturation != 1.0 or look.contrast != 1.0;
 }
 
@@ -141,14 +141,14 @@ pub fn aces_curve(v: f64) -> f64 {
     return (v * (v + 0.0245786) - 0.000090537) / (v * (0.983729 * v + 0.432951) + 0.238081);
 }
 
-pub fn white_point(look: &Look) -> f64 {
+pub fn white_point(look: Look) -> f64 {
     if look.tonemap_white > 0.0 {
         return math::max<f64>(look.tonemap_white, 1.0);
     }
     return 0.0;
 }
 
-pub fn tonemap_divisor(look: &Look) -> f64 {
+pub fn tonemap_divisor(look: Look) -> f64 {
     let white = white_point(look);
     if white > 0.0 {
         return aces_curve(1.8 * white);
@@ -156,7 +156,7 @@ pub fn tonemap_divisor(look: &Look) -> f64 {
     return 1.0;
 }
 
-pub fn screen_white(look: &Look) -> f64 {
+pub fn screen_white(look: Look) -> f64 {
     let white = white_point(look);
     if white > 0.0 {
         return white * 0.6 * 1.8;
@@ -164,7 +164,7 @@ pub fn screen_white(look: &Look) -> f64 {
     return 1.0;
 }
 
-pub fn srgb_white(look: &Look) -> f64 {
+pub fn srgb_white(look: Look) -> f64 {
     let white = white_point(look);
     if white <= 1.0 {
         return 1.0;
@@ -172,11 +172,11 @@ pub fn srgb_white(look: &Look) -> f64 {
     return 1.055 * math::pow<f64>(white, 1.0 / 2.4) - 0.055;
 }
 
-pub fn glow_godot(look: &Look) -> bool {
+pub fn glow_godot(look: Look) -> bool {
     return look.glow_mode > 0 and look.glow_style == glow_style_godot();
 }
 
-pub fn glow_weights(look: &Look) -> [7]f64 {
+pub fn glow_weights(look: Look) -> [7]f64 {
     var weights = [7]f64{};
     var total = 0.0;
     for 0..7 |k| {
@@ -191,7 +191,7 @@ pub fn glow_weights(look: &Look) -> [7]f64 {
     return weights;
 }
 
-pub fn glow_stages(look: &Look) -> i64 {
+pub fn glow_stages(look: Look) -> i64 {
     if glow_godot(look) {
         let weights = glow_weights(look);
         var last = 1;
@@ -234,7 +234,7 @@ fn sky_side_weight(curve: f64) -> f64 {
     return sum * half_pi / cast<f64>(steps) * 2.0 / 3.141592653589793;
 }
 
-pub fn sky_fill_weights(look: &Look) -> [4]f64 {
+pub fn sky_fill_weights(look: Look) -> [4]f64 {
     if look.sky_source != sky_source_colors() {
         return [4]f64{ 0.0, 0.0, 0.0, 0.0 };
     }
@@ -242,7 +242,7 @@ pub fn sky_fill_weights(look: &Look) -> [4]f64 {
     return [4]f64{ 2.0 / (curve + 2.0), sky_side_weight(curve), sky_side_weight(0.4), 2.0 / 2.4 };
 }
 
-pub fn msaa_asked(look: &Look) -> i64 {
+pub fn msaa_asked(look: Look) -> i64 {
     if look.msaa >= 8 {
         return 8;
     }
@@ -325,11 +325,11 @@ pub fn default_look() -> Look {
     };
 }
 
-fn same3(v: &[3]f64) -> [3]f64 {
+fn same3(v: [3]f64) -> [3]f64 {
     return [3]f64{ v[0], v[1], v[2] };
 }
 
-pub fn same_look(look: &Look) -> Look {
+pub fn same_look(look: Look) -> Look {
     return Look {
         sun_elevation: look.sun_elevation,
         sun_azimuth: look.sun_azimuth,
@@ -338,15 +338,15 @@ pub fn same_look(look: &Look) -> Look {
         ambient_sky: look.ambient_sky,
         ambient_ground: look.ambient_ground,
         ambient: look.ambient,
-        sky_zenith: same3(&look.sky_zenith),
-        sky_horizon: same3(&look.sky_horizon),
-        sky_ground: same3(&look.sky_ground),
-        sky_glow: same3(&look.sky_glow),
+        sky_zenith: same3(look.sky_zenith),
+        sky_horizon: same3(look.sky_horizon),
+        sky_ground: same3(look.sky_ground),
+        sky_glow: same3(look.sky_glow),
         sky_disk: look.sky_disk,
         sky_curve: look.sky_curve,
         cloud_amount: look.cloud_amount,
-        cloud_color: same3(&look.cloud_color),
-        cloud_shade: same3(&look.cloud_shade),
+        cloud_color: same3(look.cloud_color),
+        cloud_shade: same3(look.cloud_shade),
         cloud_scale: look.cloud_scale,
         fog_color: look.fog_color,
         fog_near: look.fog_near,
@@ -358,7 +358,7 @@ pub fn same_look(look: &Look) -> Look {
         saturation: look.saturation,
         contrast: look.contrast,
         vignette: look.vignette,
-        lift: same3(&look.lift),
+        lift: same3(look.lift),
         sky_light: look.sky_light,
         occlusion: look.occlusion,
         occlusion_reach: look.occlusion_reach,
@@ -385,14 +385,14 @@ pub fn same_look(look: &Look) -> Look {
         shade_style: look.shade_style,
         sun_specular: look.sun_specular,
         sky_style: look.sky_style,
-        sky_ground_horizon: same3(&look.sky_ground_horizon),
+        sky_ground_horizon: same3(look.sky_ground_horizon),
         sky_ground_curve: look.sky_ground_curve,
         mesh_data: look.mesh_data,
         mesh_data_count: look.mesh_data_count,
     };
 }
 
-pub fn blend3(a: &[3]f64, b: &[3]f64, t: f64) -> [3]f64 {
+pub fn blend3(a: [3]f64, b: [3]f64, t: f64) -> [3]f64 {
     return [3]f64{ a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t };
 }
 

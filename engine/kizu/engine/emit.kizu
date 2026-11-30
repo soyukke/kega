@@ -60,21 +60,21 @@ extern "browser" fn pcm_begin(slot: i32, sample_rate: i32, total_frames: i32) ->
 extern "browser" fn pcm_chunk(slot: i32, bytes: []u8) -> i32
 extern "browser" fn pcm_end(slot: i32) -> i32
 extern "browser" fn pcm_clear(slot: i32) -> void
-pub fn emit_frame(frame: &var Frame) -> void {
-    emit_scene(&frame.scene);
-    emit_overlay(&frame.overlay);
-    emit_sound(&frame.sound);
+pub fn emit_frame(var frame: Frame) -> void {
+    emit_scene(frame.scene);
+    emit_overlay(frame.overlay);
+    emit_sound(frame.sound);
     // SAFETY: set_cursor receives scalars only.
     unsafe set_cursor(cast<i32>(frame.cursor));
     // SAFETY: set_cursor_picture receives scalars only.
     unsafe set_cursor_picture(cast<i32>(frame.cursor_image), cast<i32>(frame.cursor_x), cast<i32>(frame.cursor_y), cast<i32>(frame.cursor_scale));
-    if notes_pending(&frame.notes) {
+    if notes_pending(frame.notes) {
         for 0..frame.notes.count |k| {
             // SAFETY: give_note receives scalars only.
             unsafe give_note(cast<i32>(frame.notes.kind[k]), cast<i32>(frame.notes.a[k]), cast<i32>(frame.notes.b[k]), cast<i32>(frame.notes.c[k]));
         }
     }
-    frame_delivered(frame);
+    frame_delivered(var frame);
 }
 
 pub fn emit_text(key: []u8, ja: []u8, en: []u8) -> void {
@@ -101,7 +101,7 @@ pub fn emit_urls(urls: fn(i64) -> []u8, count: i64) -> void {
     }
 }
 
-pub fn emit_font(font: &GameFont) -> void {
+pub fn emit_font(font: GameFont) -> void {
     // SAFETY: give_font reads the two slices during this synchronous call only.
     unsafe give_font(font.file, font.family);
 }
@@ -121,7 +121,7 @@ pub fn emit_more_fonts(fonts: fn(i64, i64) -> GameFont, count: i64) -> void {
     }
 }
 
-pub fn emit_texts(texts: &GameTexts) -> void {
+pub fn emit_texts(texts: GameTexts) -> void {
     let key = texts.key;
     let ja = texts.ja;
     let en = texts.en;
@@ -131,7 +131,7 @@ pub fn emit_texts(texts: &GameTexts) -> void {
     }
 }
 
-pub fn emit_language_fonts(texts: &GameTexts) -> void {
+pub fn emit_language_fonts(texts: GameTexts) -> void {
     let font_of = texts.font;
     for 1..max_language() + 1 |language| {
         let font = font_of(language);
@@ -142,7 +142,7 @@ pub fn emit_language_fonts(texts: &GameTexts) -> void {
     }
 }
 
-pub fn emit_look(look: &Look) -> void {
+pub fn emit_look(look: Look) -> void {
     give(0, look.sun_elevation);
     give(1, look.sun_azimuth);
     give(2, cast<f64>(look.sun_color));
@@ -150,16 +150,16 @@ pub fn emit_look(look: &Look) -> void {
     give(4, cast<f64>(look.ambient_sky));
     give(5, cast<f64>(look.ambient_ground));
     give(6, look.ambient);
-    give3(7, &look.sky_zenith);
-    give3(10, &look.sky_horizon);
-    give3(13, &look.sky_ground);
-    give3(16, &look.sky_glow);
+    give3(7, look.sky_zenith);
+    give3(10, look.sky_horizon);
+    give3(13, look.sky_ground);
+    give3(16, look.sky_glow);
     give(19, look.sky_disk);
     give(20, look.sky_curve);
     give(21, look.cloud_amount);
     give(22, look.cloud_scale);
-    give3(23, &look.cloud_color);
-    give3(26, &look.cloud_shade);
+    give3(23, look.cloud_color);
+    give3(26, look.cloud_shade);
     give(29, cast<f64>(look.fog_color));
     give(30, look.fog_near);
     give(31, look.fog_far);
@@ -171,7 +171,7 @@ pub fn emit_look(look: &Look) -> void {
     give(37, look.contrast);
     give(38, look.vignette);
     give(39, look.sky_light);
-    give3(40, &look.lift);
+    give3(40, look.lift);
     give(43, look.occlusion);
     give(44, look.occlusion_reach);
     give(45, look.bloom);
@@ -202,12 +202,12 @@ pub fn emit_look(look: &Look) -> void {
     give(73, cast<f64>(look.shade_style));
     give(74, look.sun_specular);
     give(75, cast<f64>(look.sky_style));
-    give3(76, &look.sky_ground_horizon);
+    give3(76, look.sky_ground_horizon);
     give(79, look.sky_ground_curve);
     emit_mesh_data(look);
 }
 
-fn emit_mesh_data(look: &Look) -> void {
+fn emit_mesh_data(look: Look) -> void {
     let count = math::min<i64>(look.mesh_data_count, 256);
     if count <= 0 {
         return;
@@ -220,11 +220,11 @@ fn emit_mesh_data(look: &Look) -> void {
     // SAFETY: heap_zeroed handed back zeroed, leaked memory as large as a MeshData, and a MeshData holds only copy data.
     let p = unsafe ptr_from_int<ptr<MeshData>>(address);
     // SAFETY: as above; nothing else holds this memory.
-    let m = unsafe &var p.*;
+    var m = unsafe p.*;
     let make = look.mesh_data;
     for 0..count |id| {
-        mesh_reset(m);
-        make(id, m);
+        mesh_reset(var m);
+        make(id, var m);
         if m.lost > 0 {
             print("mesh_data: 上限を超えた形を作らなかった");
         }
@@ -243,7 +243,7 @@ fn emit_mesh_data(look: &Look) -> void {
     }
 }
 
-fn give3(at: i64, values: &[3]f64) -> void {
+fn give3(at: i64, values: [3]f64) -> void {
     for 0..3 |k| {
         give(at + k, values[k]);
     }
@@ -260,7 +260,7 @@ pub fn emit_sound_name(kind: i64, id: i64, name: []u8) -> void {
     unsafe give_sound(cast<i32>(kind), cast<i32>(id), name);
 }
 
-fn emit_scene(scene: &Scene) -> void {
+fn emit_scene(scene: Scene) -> void {
     for 0..scene.count |i| {
         // SAFETY: draw_box receives scalars only and retains no guest memory.
         unsafe draw_box(
@@ -368,7 +368,7 @@ fn emit_scene(scene: &Scene) -> void {
     }
 }
 
-fn emit_puffs(scene: &Scene) -> void {
+fn emit_puffs(scene: Scene) -> void {
     for 0..scene.puffs |g| {
         for 0..puff_stride() |k| {
             // SAFETY: draw_puff_value receives scalars only.
@@ -377,7 +377,7 @@ fn emit_puffs(scene: &Scene) -> void {
     }
 }
 
-fn emit_arg(o: &Overlay, at: i64) -> void {
+fn emit_arg(o: Overlay, at: i64) -> void {
     var value = o.arg_value[at];
     var negative: i32 = 0;
     if value < 0 {
@@ -388,7 +388,7 @@ fn emit_arg(o: &Overlay, at: i64) -> void {
     unsafe draw_arg(o.arg_kind[at], cast<i32>(value / 67108864), cast<i32>(value % 67108864), negative, o.arg_extra[at]);
 }
 
-fn emit_overlay(o: &Overlay) -> void {
+fn emit_overlay(o: Overlay) -> void {
     // SAFETY: set_grid receives a scalar only.
     unsafe set_grid(o.grid);
     // SAFETY: use_text_cell receives a scalar only.
@@ -426,7 +426,7 @@ fn emit_overlay(o: &Overlay) -> void {
     }
 }
 
-fn emit_sound(sound: &Sound) -> void {
+fn emit_sound(sound: Sound) -> void {
     let fresh = sound_pending(sound);
     if fresh {
         for 0..sound.count |k| {
@@ -468,7 +468,7 @@ pub fn web_close_text() -> void {
     unsafe close_text_input();
 }
 
-pub fn web_read_input(offset: i32, destination: &var []u8) -> usize {
+pub fn web_read_input(offset: i32, var destination: []u8) -> usize {
     // SAFETY: the host writes at most destination.len bytes during this call.
     return unsafe read_web_input(offset, destination);
 }
@@ -543,17 +543,17 @@ pub fn web_clear_pcm(slot: i64) -> void {
     unsafe pcm_clear(cast<i32>(slot));
 }
 
-pub fn web_set_pcm_array(slot: i64, stereo_samples: &array::Array<f64>, sample_rate: i64) -> bool {
+pub fn web_set_pcm_array(slot: i64, stereo_samples: array::Array<f64>, sample_rate: i64) -> bool {
     let slice = stereo_samples.as_slice();
     return web_set_pcm(slot, slice, sample_rate);
 }
 
 pub fn heap_zeroed(bytes: usize) -> usize {
     let allocator = mem::page_allocator();
-    var store = array::new<u64>(allocator);
+    var store = array::new_alloc<u64>(allocator);
     let words = cast<i64>((bytes + 7) / 8);
     var ok = true;
-    if store.reserve(allocator, words) {} else |err| {
+    if store.reserve_alloc(allocator, words) {} else |err| {
         match err {
             OutOfMemory => {
                 ok = false;
@@ -562,7 +562,7 @@ pub fn heap_zeroed(bytes: usize) -> usize {
     }
     for 0..words |i| {
         if ok {
-            if store.append(allocator, 0) {} else |err| {
+            if store.append_alloc(allocator, 0) {} else |err| {
                 match err {
                     OutOfMemory => {
                         ok = false;

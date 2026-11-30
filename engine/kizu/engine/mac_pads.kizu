@@ -20,7 +20,7 @@ pub fn new_mac_pads() -> MacPads {
     return MacPads { pads: new_pads(), ids: [4]usize{}, loaded: kit != 0, kit: kit, haptic: haptic, rumbles: new_rumbles(true), owner: [4]usize{}, engines: [8]usize{}, players: [8]usize{} };
 }
 
-pub fn mac_pads_can_rumble(o: &Objc, pads: &MacPads) -> bool {
+pub fn mac_pads_can_rumble(o: Objc, pads: MacPads) -> bool {
     if !pads.loaded or pads.haptic == 0 {
         return false;
     }
@@ -36,12 +36,12 @@ fn mac_haptic_name(handle: usize, name: ptr<const u8>) -> usize {
     return pointer_at(unsafe dlsym(handle, name));
 }
 
-fn mac_rumble_drop(o: &Objc, pads: &var MacPads, slot: i64) -> void {
+fn mac_rumble_drop(o: Objc, var pads: MacPads, slot: i64) -> void {
     for 0..2 |m| {
         let at = slot * 2 + m;
         if pads.players[at] != 0 {
             var error = Out { value: 0 };
-            mac_player_stop(o, pads.players[at], &var error);
+            mac_player_stop(o, pads.players[at], var error);
             send0(o, pads.players[at], c"release");
             pads.players[at] = 0;
         }
@@ -54,7 +54,7 @@ fn mac_rumble_drop(o: &Objc, pads: &var MacPads, slot: i64) -> void {
     pads.owner[slot] = 0;
 }
 
-fn mac_rumble_engine(o: &Objc, haptics: usize, locality: usize) -> usize {
+fn mac_rumble_engine(o: Objc, haptics: usize, locality: usize) -> usize {
     if locality == 0 {
         return 0;
     }
@@ -65,16 +65,16 @@ fn mac_rumble_engine(o: &Objc, haptics: usize, locality: usize) -> usize {
     return send0(o, made, c"retain");
 }
 
-fn mac_rumble_engines(o: &Objc, pads: &var MacPads, slot: i64) -> bool {
+fn mac_rumble_engines(o: Objc, var pads: MacPads, slot: i64) -> bool {
     let controller = pads.ids[slot];
     if controller == 0 {
-        mac_rumble_drop(o, pads, slot);
+        mac_rumble_drop(o, var pads, slot);
         return false;
     }
     if pads.owner[slot] == controller {
         return pads.engines[slot * 2] != 0;
     }
-    mac_rumble_drop(o, pads, slot);
+    mac_rumble_drop(o, var pads, slot);
     pads.owner[slot] = controller;
     if !send1_bool(o, controller, c"respondsToSelector:", sel(c"haptics")) {
         return false;
@@ -91,21 +91,23 @@ fn mac_rumble_engines(o: &Objc, pads: &var MacPads, slot: i64) -> bool {
         pads.engines[slot * 2 + 1] = mac_rumble_engine(o, haptics, right);
     }
     if pads.engines[slot * 2] == 0 or pads.engines[slot * 2 + 1] == 0 {
-        mac_rumble_drop(o, pads, slot);
+        mac_rumble_drop(o, var pads, slot);
         pads.owner[slot] = controller;
         pads.engines[slot * 2] = mac_rumble_engine(o, haptics, mac_haptic_name(pads.kit, c"GCHapticsLocalityDefault"));
     }
     return pads.engines[slot * 2] != 0;
 }
 
-fn mac_player_stop(o: &Objc, player: usize, error: &var Out) -> void {
+fn mac_player_stop(o: Objc, player: usize, var error: Out) -> void {
     // SAFETY: stopAtTime:error: takes a double and an NSError ** written during the call, and returns BOOL.
-    let f = unsafe cast<extern "c" fn(usize, usize, f64, &var Out) -> bool>(unsafe ptr_from_int<ptr<const u8>>(o.send));
+    let f = unsafe cast<extern "c" fn(usize, usize, f64, ptr<Out>) -> bool>(unsafe ptr_from_int<ptr<const u8>>(o.send));
     // SAFETY: as above.
-    let _ = unsafe f(player, sel(c"stopAtTime:error:"), 0.0, error);
+    var error_slot = [1]Out{ error };
+    let _ = unsafe f(player, sel(c"stopAtTime:error:"), 0.0, ffi_mut_slot_ptr<Out>(var error_slot));
+    error = error_slot[0];
 }
 
-fn mac_rumble_pattern(o: &Objc, pads: &MacPads, level: i64, seconds: f64) -> usize {
+fn mac_rumble_pattern(o: Objc, pads: MacPads, level: i64, seconds: f64) -> usize {
     let intensity_id = mac_haptic_name(pads.haptic, c"CHHapticEventParameterIDHapticIntensity");
     let continuous = mac_haptic_name(pads.haptic, c"CHHapticEventTypeHapticContinuous");
     if intensity_id == 0 or continuous == 0 or level <= 0 {
@@ -124,22 +126,24 @@ fn mac_rumble_pattern(o: &Objc, pads: &MacPads, level: i64, seconds: f64) -> usi
     let events = send1(o, class(c"NSArray"), c"arrayWithObject:", event);
     send0(o, event, c"release");
     var error = Out { value: 0 };
-    return send2_error(o, send0(o, class(c"CHHapticPattern"), c"alloc"), c"initWithEvents:parameters:error:", events, send0(o, class(c"NSArray"), c"array"), &var error);
+    return send2_error(o, send0(o, class(c"CHHapticPattern"), c"alloc"), c"initWithEvents:parameters:error:", events, send0(o, class(c"NSArray"), c"array"), var error);
 }
 
-fn mac_rumble_player(o: &Objc, pads: &MacPads, engine: usize, level: i64, seconds: f64) -> usize {
+fn mac_rumble_player(o: Objc, pads: MacPads, engine: usize, level: i64, seconds: f64) -> usize {
     let pattern = mac_rumble_pattern(o, pads, level, seconds);
     if pattern == 0 {
         return 0;
     }
-    var error = Out { value: 0 };
+    var error = [1]Out{ Out { value: 0 } };
     // SAFETY: startAndReturnError: takes an NSError ** written during the call and returns BOOL.
-    let start_engine = unsafe cast<extern "c" fn(usize, usize, &var Out) -> bool>(unsafe ptr_from_int<ptr<const u8>>(o.send));
+    let start_engine = unsafe cast<extern "c" fn(usize, usize, ptr<Out>) -> bool>(unsafe ptr_from_int<ptr<const u8>>(o.send));
     // SAFETY: as above.
-    let started = unsafe start_engine(engine, sel(c"startAndReturnError:"), &var error);
+    let started = unsafe start_engine(engine, sel(c"startAndReturnError:"), ffi_mut_slot_ptr<Out>(var error));
     var player: usize = 0;
     if started {
-        player = send1_error(o, engine, c"createPlayerWithPattern:error:", pattern, &var error);
+        with error[0] |var out| {
+            player = send1_error(o, engine, c"createPlayerWithPattern:error:", pattern, var out);
+        }
     }
     send0(o, pattern, c"release");
     if player == 0 {
@@ -147,16 +151,16 @@ fn mac_rumble_player(o: &Objc, pads: &MacPads, engine: usize, level: i64, second
     }
     player = send0(o, player, c"retain");
     // SAFETY: startAtTime:error: takes a double and an NSError ** written during the call, and returns BOOL.
-    let start_player = unsafe cast<extern "c" fn(usize, usize, f64, &var Out) -> bool>(unsafe ptr_from_int<ptr<const u8>>(o.send));
+    let start_player = unsafe cast<extern "c" fn(usize, usize, f64, ptr<Out>) -> bool>(unsafe ptr_from_int<ptr<const u8>>(o.send));
     // SAFETY: as above.
-    let _ = unsafe start_player(player, sel(c"startAtTime:error:"), 0.0, &var error);
+    let _ = unsafe start_player(player, sel(c"startAtTime:error:"), 0.0, ffi_mut_slot_ptr<Out>(var error));
     return player;
 }
 
-fn mac_rumble_motor(o: &Objc, pads: &var MacPads, at: i64, level: i64, seconds: f64) -> void {
+fn mac_rumble_motor(o: Objc, var pads: MacPads, at: i64, level: i64, seconds: f64) -> void {
     if pads.players[at] != 0 {
         var error = Out { value: 0 };
-        mac_player_stop(o, pads.players[at], &var error);
+        mac_player_stop(o, pads.players[at], var error);
         send0(o, pads.players[at], c"release");
         pads.players[at] = 0;
     }
@@ -165,30 +169,30 @@ fn mac_rumble_motor(o: &Objc, pads: &var MacPads, at: i64, level: i64, seconds: 
     }
 }
 
-pub fn mac_rumble_frame(o: &Objc, pads: &var MacPads, notes: &Notes, heard: bool, now: i64) -> void {
+pub fn mac_rumble_frame(o: Objc, var pads: MacPads, notes: Notes, heard: bool, now: i64) -> void {
     if heard {
-        rumbles_hear(&var pads.rumbles, &pads.pads, notes, now);
+        rumbles_hear(var pads.rumbles, pads.pads, notes, now);
     }
     for 0..pad_slots() |slot| {
-        let act = rumbles_step(&var pads.rumbles, slot, now);
-        if act == rumble_play() and mac_rumble_engines(o, pads, slot) {
-            let seconds = cast<f64>(rumbles_left_ms(&pads.rumbles, slot, now)) / 1000.0;
+        let act = rumbles_step(var pads.rumbles, slot, now);
+        if act == rumble_play() and mac_rumble_engines(o, var pads, slot) {
+            let seconds = cast<f64>(rumbles_left_ms(pads.rumbles, slot, now)) / 1000.0;
             let weak = pads.rumbles.weak[slot];
             let strong = pads.rumbles.strong[slot];
             if pads.engines[slot * 2 + 1] != 0 {
-                mac_rumble_motor(o, pads, slot * 2, strong, seconds);
-                mac_rumble_motor(o, pads, slot * 2 + 1, weak, seconds);
+                mac_rumble_motor(o, var pads, slot * 2, strong, seconds);
+                mac_rumble_motor(o, var pads, slot * 2 + 1, weak, seconds);
             } else {
-                mac_rumble_motor(o, pads, slot * 2, math::max<i64>(weak, strong), seconds);
+                mac_rumble_motor(o, var pads, slot * 2, math::max<i64>(weak, strong), seconds);
             }
         } else if act == rumble_halt() {
-            mac_rumble_motor(o, pads, slot * 2, 0, 0.0);
-            mac_rumble_motor(o, pads, slot * 2 + 1, 0, 0.0);
+            mac_rumble_motor(o, var pads, slot * 2, 0, 0.0);
+            mac_rumble_motor(o, var pads, slot * 2 + 1, 0, 0.0);
         }
     }
 }
 
-fn mac_pad_f32(o: &Objc, receiver: usize, name: ptr<const u8>) -> f64 {
+fn mac_pad_f32(o: Objc, receiver: usize, name: ptr<const u8>) -> f64 {
     if receiver == 0 {
         return 0.0;
     }
@@ -198,25 +202,25 @@ fn mac_pad_f32(o: &Objc, receiver: usize, name: ptr<const u8>) -> f64 {
     return cast<f64>(unsafe f(receiver, sel(name)));
 }
 
-fn mac_pad_pressed(o: &Objc, element: usize) -> bool {
+fn mac_pad_pressed(o: Objc, element: usize) -> bool {
     return element != 0 and get_bool(o, element, c"isPressed");
 }
 
-fn mac_pad_bit(o: &Objc, element: usize, button: i64) -> i64 {
+fn mac_pad_bit(o: Objc, element: usize, button: i64) -> i64 {
     if mac_pad_pressed(o, element) {
         return pad_bit(button);
     }
     return 0;
 }
 
-fn mac_pad_axis(o: &Objc, stick: usize, axis: ptr<const u8>, sign: f64) -> i64 {
+fn mac_pad_axis(o: Objc, stick: usize, axis: ptr<const u8>, sign: f64) -> i64 {
     if stick == 0 {
         return 0;
     }
     return cast<i64>(math::round<f64>(mac_pad_f32(o, send0(o, stick, axis), c"value") * sign * 1000.0));
 }
 
-fn mac_pad_kind(o: &Objc, controller: usize) -> i64 {
+fn mac_pad_kind(o: Objc, controller: usize) -> i64 {
     let name = send0(o, controller, c"productCategory");
     if name == 0 {
         return pad_kind_unknown();
@@ -234,7 +238,7 @@ fn mac_pad_kind(o: &Objc, controller: usize) -> i64 {
     return pad_kind_of_name(view);
 }
 
-fn mac_pad_listed(o: &Objc, list: usize, count: i64, id: usize) -> bool {
+fn mac_pad_listed(o: Objc, list: usize, count: i64, id: usize) -> bool {
     for 0..count |i| {
         if send1(o, list, c"objectAtIndex:", cast<usize>(i)) == id {
             return true;
@@ -243,7 +247,7 @@ fn mac_pad_listed(o: &Objc, list: usize, count: i64, id: usize) -> bool {
     return false;
 }
 
-pub fn mac_poll_pads(o: &Objc, pads: &var MacPads, events: &var Events) -> void {
+pub fn mac_poll_pads(o: Objc, var pads: MacPads, var events: Events) -> void {
     if !pads.loaded {
         return;
     }
@@ -259,7 +263,7 @@ pub fn mac_poll_pads(o: &Objc, pads: &var MacPads, events: &var Events) -> void 
     for 0..pad_slots() |slot| {
         if pads.ids[slot] != 0 and !mac_pad_listed(o, list, count, pads.ids[slot]) {
             pads.ids[slot] = 0;
-            pads_report(&var pads.pads, slot, false, 0, 0, [4]i64{}, events);
+            pads_report(var pads.pads, slot, false, 0, 0, [4]i64{}, var events);
         }
     }
     for 0..count |i| {
@@ -283,16 +287,16 @@ pub fn mac_poll_pads(o: &Objc, pads: &var MacPads, events: &var Events) -> void 
             }
         }
         if slot >= 0 {
-            mac_read_pad(o, &var pads.pads, slot, id, events);
+            mac_read_pad(o, var pads.pads, slot, id, var events);
         }
     }
 }
 
-fn mac_read_pad(o: &Objc, pads: &var Pads, slot: i64, controller: usize, events: &var Events) -> void {
+fn mac_read_pad(o: Objc, var pads: Pads, slot: i64, controller: usize, var events: Events) -> void {
     let kind = mac_pad_kind(o, controller);
     let pad = send0(o, controller, c"extendedGamepad");
     if pad == 0 {
-        pads_report(pads, slot, true, kind, 0, [4]i64{}, events);
+        pads_report(var pads, slot, true, kind, 0, [4]i64{}, var events);
         return;
     }
     var buttons = 0;
@@ -319,5 +323,5 @@ fn mac_read_pad(o: &Objc, pads: &var Pads, slot: i64, controller: usize, events:
     let left = send0(o, pad, c"leftThumbstick");
     let right = send0(o, pad, c"rightThumbstick");
     let axes = [4]i64{ mac_pad_axis(o, left, c"xAxis", 1.0), mac_pad_axis(o, left, c"yAxis", -1.0), mac_pad_axis(o, right, c"xAxis", 1.0), mac_pad_axis(o, right, c"yAxis", -1.0) };
-    pads_report(pads, slot, true, kind, buttons, axes, events);
+    pads_report(var pads, slot, true, kind, buttons, axes, var events);
 }

@@ -2,7 +2,7 @@ import std;
 import std::math;
 import std::mem;
 
-pub fn assets_dir(o: &Objc, kind: ptr<const u8>) -> usize {
+pub fn assets_dir(o: Objc, kind: ptr<const u8>) -> usize {
     let bundle = send0(o, class(c"NSBundle"), c"mainBundle");
     var base: usize = 0;
     if mac_bundled() {
@@ -13,25 +13,25 @@ pub fn assets_dir(o: &Objc, kind: ptr<const u8>) -> usize {
     return send1(o, base, c"stringByAppendingPathComponent:", cstring(o, kind));
 }
 
-pub fn asset_file(o: &Objc, kind: ptr<const u8>, name: []u8) -> usize {
+pub fn asset_file(o: Objc, kind: ptr<const u8>, name: []u8) -> usize {
     return send1(o, assets_dir(o, kind), c"stringByAppendingPathComponent:", string(o, name));
 }
 
-pub fn asset_path(o: &Objc, kind: ptr<const u8>, name: []u8, extension: ptr<const u8>) -> usize {
+pub fn asset_path(o: Objc, kind: ptr<const u8>, name: []u8, extension: ptr<const u8>) -> usize {
     return send1(o, asset_file(o, kind, name), c"stringByAppendingPathExtension:", cstring(o, extension));
 }
 
-fn asset_there(o: &Objc, path: usize) -> bool {
+fn asset_there(o: Objc, path: usize) -> bool {
     let files = send0(o, class(c"NSFileManager"), c"defaultManager");
     return send1_bool(o, files, c"fileExistsAtPath:", path);
 }
 
-fn asset_missing(o: &Objc, path: usize) -> void {
+fn asset_missing(o: Objc, path: usize) -> void {
     print("素材が無い (読めない):");
     print_string(o, path);
 }
 
-fn mesh_head_ok(o: &Objc, path: usize) -> bool {
+fn mesh_head_ok(o: Objc, path: usize) -> bool {
     let handle = send1(o, class(c"NSFileHandle"), c"fileHandleForReadingAtPath:", path);
     if handle == 0 {
         return false;
@@ -47,14 +47,14 @@ fn mesh_head_ok(o: &Objc, path: usize) -> bool {
     return word(bytes, 0) == 1213418827 and (version == 1 or version == 2);
 }
 
-fn check_assets(assets: &Assets, listed: bool) -> bool {
+fn check_assets(assets: Assets, listed: bool) -> bool {
     let pool = pool_push();
     let o = objc();
     var ok = true;
     if mem::len(assets.font.file) > 0 {
-        let path = asset_file(&o, c"fonts", assets.font.file);
-        if !asset_there(&o, path) {
-            asset_missing(&o, path);
+        let path = asset_file(o, c"fonts", assets.font.file);
+        if !asset_there(o, path) {
+            asset_missing(o, path);
             ok = false;
         }
     }
@@ -62,9 +62,9 @@ fn check_assets(assets: &Assets, listed: bool) -> bool {
         for 0..max_language() + 1 |language| {
             let font = asset_font(assets, id, language);
             if mem::len(font.file) > 0 {
-                let path = asset_file(&o, c"fonts", font.file);
-                if !asset_there(&o, path) {
-                    asset_missing(&o, path);
+                let path = asset_file(o, c"fonts", font.file);
+                if !asset_there(o, path) {
+                    asset_missing(o, path);
                     ok = false;
                 }
             }
@@ -76,9 +76,9 @@ fn check_assets(assets: &Assets, listed: bool) -> bool {
         if mem::len(name) == 0 {
             continue;
         }
-        let wav = asset_path(&o, c"audio", name, c"wav");
-        if !asset_there(&o, wav) and !asset_there(&o, asset_path(&o, c"audio", name, c"mp3")) {
-            asset_missing(&o, wav);
+        let wav = asset_path(o, c"audio", name, c"wav");
+        if !asset_there(o, wav) and !asset_there(o, asset_path(o, c"audio", name, c"mp3")) {
+            asset_missing(o, wav);
             ok = false;
         }
     }
@@ -88,24 +88,24 @@ fn check_assets(assets: &Assets, listed: bool) -> bool {
         if mem::len(name) == 0 {
             continue;
         }
-        let path = asset_path(&o, c"meshes", name, c"mesh");
-        if !mesh_head_ok(&o, path) {
-            asset_missing(&o, path);
+        let path = asset_path(o, c"meshes", name, c"mesh");
+        if !mesh_head_ok(o, path) {
+            asset_missing(o, path);
             ok = false;
         }
     }
-    if !images_ok(&o, assets, listed) {
+    if !images_ok(o, assets, listed) {
         ok = false;
     }
     pool_pop(pool);
     return ok;
 }
 
-pub fn mac_check_assets(assets: &Assets) -> bool {
+pub fn mac_check_assets(assets: Assets) -> bool {
     return check_assets(assets, true);
 }
 
-pub fn mac_assets_ready(assets: &Assets) -> bool {
+pub fn mac_assets_ready(assets: Assets) -> bool {
     return check_assets(assets, false);
 }
 
@@ -158,7 +158,7 @@ fn image_kind(language: i64) -> ptr<const u8> {
     return c"images/en";
 }
 
-pub fn image_file(o: &Objc, name: []u8, language: i64) -> usize {
+pub fn image_file(o: Objc, name: []u8, language: i64) -> usize {
     let local = asset_file(o, image_kind(language), name);
     if asset_there(o, local) {
         return local;
@@ -166,7 +166,7 @@ pub fn image_file(o: &Objc, name: []u8, language: i64) -> usize {
     return asset_file(o, c"images", name);
 }
 
-fn image_readable(o: &Objc, path: usize) -> bool {
+fn image_readable(o: Objc, path: usize) -> bool {
     if !asset_there(o, path) {
         return false;
     }
@@ -188,7 +188,7 @@ fn image_readable(o: &Objc, path: usize) -> bool {
     return true;
 }
 
-fn image_listed(o: &Objc, assets: &Assets, file: usize) -> bool {
+fn image_listed(o: Objc, assets: Assets, file: usize) -> bool {
     let image_name = assets.images;
     for 0..math::min<i64>(assets.image_count, max_images()) |id| {
         let name = image_name(id);
@@ -199,7 +199,7 @@ fn image_listed(o: &Objc, assets: &Assets, file: usize) -> bool {
     return false;
 }
 
-fn images_ok(o: &Objc, assets: &Assets, listed: bool) -> bool {
+fn images_ok(o: Objc, assets: Assets, listed: bool) -> bool {
     var ok = true;
     let image_name = assets.images;
     for 0..math::min<i64>(assets.image_count, max_images()) |id| {
@@ -227,7 +227,7 @@ fn images_ok(o: &Objc, assets: &Assets, listed: bool) -> bool {
     for 1..max_language() + 1 |k| {
         let dir = assets_dir(o, image_kind(k));
         var error = Out { value: 0 };
-        let entries = send1_error(o, files, c"contentsOfDirectoryAtPath:error:", dir, &var error);
+        let entries = send1_error(o, files, c"contentsOfDirectoryAtPath:error:", dir, var error);
         if entries == 0 {
             continue;
         }
@@ -244,20 +244,20 @@ fn images_ok(o: &Objc, assets: &Assets, listed: bool) -> bool {
     return ok;
 }
 
-pub fn mac_use_assets(mac: &var Mac, assets: &Assets) -> bool {
+pub fn mac_use_assets(var mac: Mac, assets: Assets) -> bool {
     if !mac_assets_ready(assets) {
         mac.gpu.failed = true;
         return false;
     }
     let pool = pool_push();
-    canvas_use_font(&mac.o, &var mac.canvas, &assets.font);
+    canvas_use_font(mac.o, var mac.canvas, assets.font);
     let language = mac.canvas.language;
-    canvas_more_fonts(&mac.o, &var mac.canvas, assets.fonts, assets.font_count, language);
-    canvas_use_assets(&mac.o, &var mac.canvas, assets);
+    canvas_more_fonts(mac.o, var mac.canvas, assets.fonts, assets.font_count, language);
+    canvas_use_assets(mac.o, var mac.canvas, assets);
     mac.assets = same_assets(assets);
     mac.widths_told = false;
-    load_sounds(&mac.o, &var mac.audio, assets.sounds, assets.sound_count);
-    load_meshes(&mac.o, &var mac.gpu, assets_dir(&mac.o, c"meshes"), assets.meshes, assets.mesh_count);
+    load_sounds(mac.o, var mac.audio, assets.sounds, assets.sound_count);
+    load_meshes(mac.o, var mac.gpu, assets_dir(mac.o, c"meshes"), assets.meshes, assets.mesh_count);
     pool_pop(pool);
     return true;
 }
@@ -265,7 +265,7 @@ pub fn mac_use_assets(mac: &var Mac, assets: &Assets) -> bool {
 fn mac_text_there(name: []u8) -> bool {
     let pool = pool_push();
     let o = objc();
-    let there = asset_there(&o, asset_file(&o, c"texts", name));
+    let there = asset_there(o, asset_file(o, c"texts", name));
     pool_pop(pool);
     return there;
 }
@@ -273,10 +273,10 @@ fn mac_text_there(name: []u8) -> bool {
 fn mac_read_text(name: []u8) -> WordsTable {
     let pool = pool_push();
     let o = objc();
-    let data = send1(&o, class(c"NSData"), c"dataWithContentsOfFile:", asset_file(&o, c"texts", name));
+    let data = send1(o, class(c"NSData"), c"dataWithContentsOfFile:", asset_file(o, c"texts", name));
     var table = WordsTable { data: 0, size: 0, spans: 0, count: 0 };
     if data != 0 {
-        table = copy_table(send0(&o, data, c"bytes"), cast<i64>(send0(&o, data, c"length")));
+        table = copy_table(send0(o, data, c"bytes"), cast<i64>(send0(o, data, c"length")));
     }
     pool_pop(pool);
     return table;
@@ -288,10 +288,10 @@ pub fn mac_language_now() -> i64 {
     }
     let pool = pool_push();
     let o = objc();
-    let first = send0(&o, send0(&o, class(c"NSLocale"), c"preferredLanguages"), c"firstObject");
+    let first = send0(o, send0(o, class(c"NSLocale"), c"preferredLanguages"), c"firstObject");
     var language = 0;
     if first != 0 {
-        let bytes = send0(&o, first, c"UTF8String");
+        let bytes = send0(o, first, c"UTF8String");
         if bytes != 0 {
             // SAFETY: UTF8String returns a NUL-terminated buffer that lives until the pool is popped.
             let p = unsafe ptr_from_int<ptr<const u8>>(bytes);

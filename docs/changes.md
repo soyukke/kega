@@ -2,6 +2,7 @@
 
 ゲームが使う kega のバージョンを上げる時に読む。engine・host・ツールの変更のうち、**今のゲームをそのままでは通らなくする物** (名前や引数の変更、消した物、既定の動きの変更) だけを、新しい順に 1 行ずつ書く: 入れた commit の日付・何が変わったか・ゲームの直し方。足しただけの変更は書かない (commit の履歴で足りる)。
 
+- 2026-11-30 kizu を v0.15.1 に上げた。 `kugi sync` と `./kega verify <ゲーム>` を使う。読み取り引数は `x: T` と `f(x)`、書き換える引数は `var x: T` と `f(var x)` に替え、`!T` にはエラー集合を明記する。ブラウザの App 更新は hello のように、生のポインターからローカルに読み込み、更新後に書き戻す。
 - 2026-11-26 Mac・Windows も、片面の模型 (glb の材質が doubleSided でない部分と、`two_sided` でないコードで作る形) の裏の面を描かない (Web と同じ。今までは裏の面も描き、法線が視線と逆を向く画素は表の面でも法線を裏返して照らしたので、粗い形の輪郭に暗い線が出た)。両面の模型の裏の面は、面の向き (表か裏か) で法線を裏返す。API は変えていない。裏から見える片面の模型 (板・口の開いた形) を Mac・Windows で見せていたゲームは、glb の材質を doubleSided にするか `m.two_sided = true` にする。模型を使うゲームは画像を撮り直す。
 - 2026-11-25 `measure_words`・`measure_words_metrics` は `Events` ではなく `MeasureQueue` (`new_measure_queue()`) に積む (Mac・Windows の host はそれを毎フレーム `Events` の空きの分ずつ渡す。今までは `Events` の 10240 個を超えた分を黙って捨てた)。表を空にする `event_text_shape` の b は「言語 + 1024 × 続くイベントの数」になった。`measure_widths` と `measure_event` で受けるゲームは直さなくてよい。`measure_words` を直に呼ぶゲームは `MeasureQueue` に積んで `measure_apply(&queue, &var widths)` か `measure_send(&var queue, &var events)` で渡す。
 - 2026-11-25 Mac・Windows・Web・Roblox の host が、始めた時と舞台を描く画素が変わった時に `event_stage_pixels` (36。a 幅・b 高さ) を送るようになった。API は変えていない。知らないイベントを入力として数えているゲームは、36 を外す。

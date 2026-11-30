@@ -5,72 +5,72 @@ fn texts(id: i64) -> []u8 {
     return "H";
 }
 
-fn add_rect(o: &var engine::Overlay, key: i64, x: f64, y: f64, w: f64, h: f64, color: i64, alpha: f64) -> void {
-    let i = engine::rect(o, key, x, y, w, h, color, alpha);
-    engine::set_blend(o, i, engine::blend_add());
+fn add_rect(var o: engine::Overlay, key: i64, x: f64, y: f64, w: f64, h: f64, color: i64, alpha: f64) -> void {
+    let i = engine::rect(var o, key, x, y, w, h, color, alpha);
+    engine::set_blend(var o, i, engine::blend_add());
 }
 
-fn scene(o: &var engine::Overlay, lit: bool) -> void {
-    engine::rect(o, 1, 400.0, 300.0, 300.0, 300.0, 0x202060, 1.0);
+fn scene(var o: engine::Overlay, lit: bool) -> void {
+    engine::rect(var o, 1, 400.0, 300.0, 300.0, 300.0, 0x202060, 1.0);
     if lit {
-        add_rect(o, 2, 400.0, 300.0, 160.0, 160.0, 0xff0000, 0.5);
-        add_rect(o, 3, 900.0, 300.0, 200.0, 200.0, 0x00ff00, 1.0);
-        add_rect(o, 4, 1300.0, 300.0, 240.0, 240.0, 0x400000, 1.0);
+        add_rect(var o, 2, 400.0, 300.0, 160.0, 160.0, 0xff0000, 0.5);
+        add_rect(var o, 3, 900.0, 300.0, 200.0, 200.0, 0x00ff00, 1.0);
+        add_rect(var o, 4, 1300.0, 300.0, 240.0, 240.0, 0x400000, 1.0);
     }
-    engine::rect(o, 5, 1300.0, 300.0, 120.0, 120.0, 0xffffff, 0.5);
+    engine::rect(var o, 5, 1300.0, 300.0, 120.0, 120.0, 0xffffff, 0.5);
     if lit {
-        let word = engine::text(o, 6, 400.0, 750.0, 160.0, 0, 0x00ff00, 1.0);
-        engine::set_blend(o, word, engine::blend_add());
-        let ring = engine::ring(o, 7, 900.0, 750.0, 80.0, 1.0, 30.0, 0x0000ff, 0.5);
-        engine::set_blend(o, ring, engine::blend_add());
-        let plain = engine::rect(o, 8, 1300.0, 750.0, 100.0, 100.0, 0x00ff00, 1.0);
-        engine::set_blend(o, plain, engine::blend_normal());
+        let word = engine::text(var o, 6, 400.0, 750.0, 160.0, 0, 0x00ff00, 1.0);
+        engine::set_blend(var o, word, engine::blend_add());
+        let ring = engine::ring(var o, 7, 900.0, 750.0, 80.0, 1.0, 30.0, 0x0000ff, 0.5);
+        engine::set_blend(var o, ring, engine::blend_add());
+        let plain = engine::rect(var o, 8, 1300.0, 750.0, 100.0, 100.0, 0x00ff00, 1.0);
+        engine::set_blend(var o, plain, engine::blend_normal());
     }
 }
 
 export "browser" fn draw(lit: i32) -> i32 {
     var frame = engine::new_frame();
-    scene(&var frame.overlay, lit != 0);
-    engine::emit_frame(&var frame);
+    scene(var frame.overlay, lit != 0);
+    engine::emit_frame(var frame);
     return 1;
 }
 
 fn shoot(dir: []u8, lit: bool) -> bool {
     let allocator = std::mem::page_allocator();
-    var path = std::string::from_bytes(allocator, dir) catch return false;
+    var path = std::string::from_bytes_alloc(allocator, dir) catch return false;
     defer path.deinit(allocator);
     if lit {
-        path.append_bytes(allocator, "lit.raw") catch return false;
+        path.append_bytes_alloc(allocator, "lit.raw") catch return false;
     } else {
-        path.append_bytes(allocator, "base.raw") catch return false;
+        path.append_bytes_alloc(allocator, "base.raw") catch return false;
     }
     let name = path.as_bytes();
     var frame = engine::new_frame();
-    scene(&var frame.overlay, lit);
+    scene(var frame.overlay, lit);
     let assets = engine::no_assets();
     let look = engine::default_look();
     var done = false;
     comptime if std::target::is_windows() {
-        var shots = engine::win_shots_open(&assets, &look, 640, 360);
+        var shots = engine::win_shots_open(assets, look, 640, 360);
         if !shots.ready {
             print("blend: no GPU");
             return true;
         }
-        done = engine::win_shots_frame(&var shots, &frame, texts, name);
-        done = engine::win_shots_close(&var shots) and done;
+        done = engine::win_shots_frame(var shots, frame, texts, name);
+        done = engine::win_shots_close(var shots) and done;
     } else {
-        var shots = engine::mac_shots_open(&assets, &look, 640, 360);
+        var shots = engine::mac_shots_open(assets, look, 640, 360);
         if !shots.ready {
             print("blend: no GPU");
             return true;
         }
-        done = engine::mac_shots_frame(&var shots, &frame, texts, name);
-        done = engine::mac_shots_close(&var shots) and done;
+        done = engine::mac_shots_frame(var shots, frame, texts, name);
+        done = engine::mac_shots_close(var shots) and done;
     }
     return done;
 }
 
-pub fn main() -> !std::process::ExitStatus {
+pub fn main() -> std::process::Error!std::process::ExitStatus {
     comptime if std::target::is_native() {
         let dir = try std::process::arg(0);
         if !shoot(dir, false) or !shoot(dir, true) {

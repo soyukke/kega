@@ -55,23 +55,23 @@ extern "c" fn GetConsoleProcessList(list: usize, count: u32) -> u32
 @link_library("kernel32")
 extern "c" fn FreeConsole() -> i32
 @link_library("kernel32")
-extern "c" fn QueryPerformanceCounter(out: &var WinCount) -> i32
+extern "c" fn QueryPerformanceCounter(out: ptr<WinCount>) -> i32
 @link_library("kernel32")
-extern "c" fn QueryPerformanceFrequency(out: &var WinCount) -> i32
+extern "c" fn QueryPerformanceFrequency(out: ptr<WinCount>) -> i32
 @link_library("user32")
-extern "c" fn RegisterClassExW(class: &WinClass) -> u16
+extern "c" fn RegisterClassExW(class: ptr<const WinClass>) -> u16
 @link_library("user32")
 extern "c" fn CreateWindowExW(ex: u32, class: usize, title: usize, style: u32, x: i32, y: i32, w: i32, h: i32, parent: usize, menu: usize, instance: usize, param: usize) -> usize
 @link_library("user32")
 extern "c" fn ShowWindow(hwnd: usize, command: i32) -> i32
 @link_library("user32")
-extern "c" fn PeekMessageW(msg: &var WinMsg, hwnd: usize, min: u32, max: u32, remove: u32) -> i32
+extern "c" fn PeekMessageW(msg: ptr<WinMsg>, hwnd: usize, min: u32, max: u32, remove: u32) -> i32
 @link_library("user32")
-extern "c" fn DispatchMessageW(msg: &WinMsg) -> i64
+extern "c" fn DispatchMessageW(msg: ptr<const WinMsg>) -> i64
 @link_library("user32")
 extern "c" fn IsWindow(hwnd: usize) -> i32
 @link_library("user32")
-extern "c" fn GetClientRect(hwnd: usize, rect: &var WinRect) -> i32
+extern "c" fn GetClientRect(hwnd: usize, rect: ptr<WinRect>) -> i32
 @link_library("user32")
 extern "c" fn LoadCursorW(instance: usize, name: usize) -> usize
 @link_library("user32")
@@ -91,9 +91,9 @@ extern "c" fn SetProcessDpiAwarenessContext(context: i64) -> i32
 @link_library("user32")
 extern "c" fn GetDpiForSystem() -> u32
 @link_library("user32")
-extern "c" fn AdjustWindowRectExForDpi(rect: &var WinRect, style: u32, menu: i32, ex: u32, dpi: u32) -> i32
+extern "c" fn AdjustWindowRectExForDpi(rect: ptr<WinRect>, style: u32, menu: i32, ex: u32, dpi: u32) -> i32
 @link_library("user32")
-extern "c" fn SystemParametersInfoW(action: u32, value: u32, out: &var WinRect, update: u32) -> i32
+extern "c" fn SystemParametersInfoW(action: u32, value: u32, out: ptr<WinRect>, update: u32) -> i32
 @link_library("user32")
 extern "c" fn IsIconic(hwnd: usize) -> i32
 @link_library("gdi32")
@@ -105,15 +105,15 @@ extern "c" fn Sleep(milliseconds: u32) -> void
 @link_library("kernel32")
 extern "c" fn CreateWaitableTimerExW(attributes: usize, name: usize, flags: u32, access: u32) -> usize
 @link_library("kernel32")
-extern "c" fn SetWaitableTimer(timer: usize, due: &WinCount, period: i32, routine: usize, argument: usize, resume: i32) -> i32
+extern "c" fn SetWaitableTimer(timer: usize, due: ptr<const WinCount>, period: i32, routine: usize, argument: usize, resume: i32) -> i32
 @link_library("kernel32")
 extern "c" fn WaitForSingleObject(handle: usize, milliseconds: u32) -> u32
 @link_library("user32")
-extern "c" fn GetCursorPos(point: &var WinPoint) -> i32
+extern "c" fn GetCursorPos(point: ptr<WinPoint>) -> i32
 @link_library("user32")
 extern "c" fn SetCursorPos(x: i32, y: i32) -> i32
 @link_library("user32")
-extern "c" fn ClientToScreen(hwnd: usize, point: &var WinPoint) -> i32
+extern "c" fn ClientToScreen(hwnd: usize, point: ptr<WinPoint>) -> i32
 @link_library("user32")
 extern "c" fn ShowCursor(show: i32) -> i32
 @link_library("user32")
@@ -128,9 +128,9 @@ extern "c" struct WinMonitor {
 }
 extern "c" fn GetWindowLongPtrW(hwnd: usize, field: i32) -> i64
 extern "c" fn SetWindowLongPtrW(hwnd: usize, index: i32, value: i64) -> i64
-extern "c" fn GetWindowRect(hwnd: usize, rect: &var WinRect) -> i32
+extern "c" fn GetWindowRect(hwnd: usize, rect: ptr<WinRect>) -> i32
 extern "c" fn MonitorFromWindow(hwnd: usize, flags: u32) -> usize
-extern "c" fn GetMonitorInfoW(monitor: usize, info: &var WinMonitor) -> i32
+extern "c" fn GetMonitorInfoW(monitor: usize, info: ptr<WinMonitor>) -> i32
 extern "c" fn SetWindowPos(hwnd: usize, after: usize, x: i32, y: i32, w: i32, h: i32, flags: u32) -> i32
 pub extern "c" struct WinCount {
     value: i64,
@@ -146,12 +146,12 @@ pub fn wide(text: []u8) -> Wide {
     if n > 0 {
         let chars = out.chars.as_mut_slice();
         // SAFETY: reads n bytes of text and writes at most 511 UTF-16 units into out.chars.
-        unsafe MultiByteToWideChar(65001, 0, unsafe int_from_ptr<usize>(ptr_of(text)), n, win_mut_address_u16(chars), 511);
+        unsafe MultiByteToWideChar(65001, 0, unsafe int_from_ptr<usize>(ptr_of(text)), n, win_mut_address_u16(var chars), 511);
     }
     return out;
 }
 
-pub fn wide_address(w: &Wide) -> usize {
+pub fn wide_address(w: Wide) -> usize {
     let chars = w.chars.as_slice();
     return win_address_u16(chars);
 }
@@ -165,13 +165,13 @@ pub fn win_open_url(hwnd: usize, url: []u8) -> bool {
     let chars = buf.as_mut_slice();
     let n = cast<i32>(mem::len(url));
     // SAFETY: url has n bytes <= 2048 and chars has 2049 UTF-16 units (room for NUL).
-    let written = unsafe MultiByteToWideChar(65001, 0, unsafe int_from_ptr<usize>(ptr_of(url)), n, win_mut_address_u16(chars), 2048);
+    let written = unsafe MultiByteToWideChar(65001, 0, unsafe int_from_ptr<usize>(ptr_of(url)), n, win_mut_address_u16(var chars), 2048);
     if written <= 0 or written > 2048 {
         return false;
     }
     chars[cast<i64>(written)] = 0;
     // SAFETY: verb and chars are NUL-terminated UTF-16 strings; url was validated as http(s).
-    return unsafe ShellExecuteW(hwnd, wide_address(&verb), win_mut_address_u16(chars), 0, 0, 1) > 32;
+    return unsafe ShellExecuteW(hwnd, wide_address(verb), win_mut_address_u16(var chars), 0, 0, 1) > 32;
 }
 
 pub fn win_address_u16(view: []u16) -> usize {
@@ -179,27 +179,27 @@ pub fn win_address_u16(view: []u16) -> usize {
     return unsafe int_from_ptr<usize>(ptr_of(view));
 }
 
-pub fn win_mut_address_u16(view: &var []u16) -> usize {
+pub fn win_mut_address_u16(var view: []u16) -> usize {
     // SAFETY: only the address is taken.
     return unsafe int_from_ptr<usize>(mut_ptr_of(view));
 }
 
-pub fn win_mut_address_u8(view: &var []u8) -> usize {
+pub fn win_mut_address_u8(var view: []u8) -> usize {
     // SAFETY: only the address is taken.
     return unsafe int_from_ptr<usize>(mut_ptr_of(view));
 }
 
-pub fn win_mut_address_u32(view: &var []u32) -> usize {
+pub fn win_mut_address_u32(var view: []u32) -> usize {
     // SAFETY: only the address is taken.
     return unsafe int_from_ptr<usize>(mut_ptr_of(view));
 }
 
-pub fn win_mut_address_f32(view: &var []f32) -> usize {
+pub fn win_mut_address_f32(var view: []f32) -> usize {
     // SAFETY: only the address is taken.
     return unsafe int_from_ptr<usize>(mut_ptr_of(view));
 }
 
-pub fn win_mut_address_words(view: &var []usize) -> usize {
+pub fn win_mut_address_words(var view: []usize) -> usize {
     // SAFETY: only the address is taken.
     return unsafe int_from_ptr<usize>(mut_ptr_of(view));
 }
@@ -266,30 +266,30 @@ pub fn open_win_window(title: []u8) -> WinWindow {
     let black = unsafe GetStockObject(4);
     let icon = win_app_icon(instance, false);
     let small_icon = win_app_icon(instance, true);
-    let class = WinClass { size: 80, style: 3, procedure: procedure, class_extra: 0, window_extra: 0, instance: instance, icon: icon, cursor: cursor, background: black, menu: 0, name: wide_address(&name), small_icon: small_icon };
+    let class = [1]WinClass{ WinClass { size: 80, style: 3, procedure: procedure, class_extra: 0, window_extra: 0, instance: instance, icon: icon, cursor: cursor, background: black, menu: 0, name: wide_address(name), small_icon: small_icon } };
     // SAFETY: class points at a filled WNDCLASSEXW whose strings outlive the call.
-    unsafe RegisterClassExW(&class);
+    unsafe RegisterClassExW(ffi_slot_ptr<WinClass>(class));
     let style: u32 = 13565952;
     // SAFETY: plain call.
     let dpi = unsafe GetDpiForSystem();
     var width = 1280.0 * cast<f64>(dpi) / 96.0;
     var height = 720.0 * cast<f64>(dpi) / 96.0;
-    var area = WinRect { left: 0, top: 0, right: 0, bottom: 0 };
+    var area = [1]WinRect{ WinRect { left: 0, top: 0, right: 0, bottom: 0 } };
     // SAFETY: area is a RECT.
-    if unsafe SystemParametersInfoW(48, 0, &var area, 0) != 0 {
-        let room_w = cast<f64>(area.right - area.left) * 0.9;
-        let room_h = cast<f64>(area.bottom - area.top) * 0.9;
+    if unsafe SystemParametersInfoW(48, 0, ffi_mut_slot_ptr<WinRect>(var area), 0) != 0 {
+        let room_w = cast<f64>(area[0].right - area[0].left) * 0.9;
+        let room_h = cast<f64>(area[0].bottom - area[0].top) * 0.9;
         let fit = math::min<f64>(1.0, math::min<f64>(room_w / width, room_h / height));
         width = width * fit;
         height = height * fit;
     }
-    var rect = WinRect { left: 0, top: 0, right: cast<i32>(width), bottom: cast<i32>(height) };
+    var rect = [1]WinRect{ WinRect { left: 0, top: 0, right: cast<i32>(width), bottom: cast<i32>(height) } };
     // SAFETY: rect is a RECT.
-    unsafe AdjustWindowRectExForDpi(&var rect, style, 0, 0, dpi);
+    unsafe AdjustWindowRectExForDpi(ffi_mut_slot_ptr<WinRect>(var rect), style, 0, 0, dpi);
     let text = wide(title);
     let anywhere: i32 = -2147483648;
     // SAFETY: the class name and title are NUL-terminated UTF-16 that outlive the call.
-    let hwnd = unsafe CreateWindowExW(0, wide_address(&name), wide_address(&text), style, anywhere, anywhere, rect.right - rect.left, rect.bottom - rect.top, 0, 0, instance, 0);
+    let hwnd = unsafe CreateWindowExW(0, wide_address(name), wide_address(text), style, anywhere, anywhere, rect[0].right - rect[0].left, rect[0].bottom - rect[0].top, 0, 0, instance, 0);
     if hwnd != 0 {
         if icon != 0 {
             // SAFETY: hwnd is the created window and icon is a shared HICON loaded from the executable resource.
@@ -306,11 +306,11 @@ pub fn open_win_window(title: []u8) -> WinWindow {
     unsafe ShowWindow(hwnd, 5);
     win_raw_pads_listen(hwnd);
     var w = WinWindow { hwnd: hwnd, raw_pads: new_win_raw_pads(), width: 1280.0, height: 720.0, stage_x: 0.0, stage_y: 0.0, stage_w: 1280.0, stage_h: 720.0, quit: hwnd == 0, captured: false, told: false, look_x: 0.0, look_y: 0.0, fullscreen: false, borderless: false, framed_style: 0, saved: WinRect { left: 0, top: 0, right: 0, bottom: 0 }, pointer_in: false };
-    win_measure(&var w);
+    win_measure(var w);
     return w;
 }
 
-pub fn win_hidden(w: &WinWindow) -> bool {
+pub fn win_hidden(w: WinWindow) -> bool {
     // SAFETY: IsIconic accepts any handle value.
     return unsafe IsIconic(w.hwnd) != 0;
 }
@@ -334,9 +334,9 @@ pub fn win_wait(timer: usize, seconds: f64) -> void {
         win_sleep(ticks / 10000);
         return;
     }
-    let due = WinCount { value: -ticks };
+    let due = [1]WinCount{ WinCount { value: -ticks } };
     // SAFETY: timer is a waitable timer handle and due is a LARGE_INTEGER (negative = relative, in 100 ns).
-    if unsafe SetWaitableTimer(timer, &due, 0, 0, 0, 0) == 0 {
+    if unsafe SetWaitableTimer(timer, ffi_slot_ptr<WinCount>(due), 0, 0, 0, 0) == 0 {
         win_sleep(ticks / 10000);
         return;
     }
@@ -344,12 +344,12 @@ pub fn win_wait(timer: usize, seconds: f64) -> void {
     unsafe WaitForSingleObject(timer, 1000);
 }
 
-pub fn win_measure(w: &var WinWindow) -> void {
-    var rect = WinRect { left: 0, top: 0, right: 0, bottom: 0 };
+pub fn win_measure(var w: WinWindow) -> void {
+    var rect = [1]WinRect{ WinRect { left: 0, top: 0, right: 0, bottom: 0 } };
     // SAFETY: rect is a RECT.
-    unsafe GetClientRect(w.hwnd, &var rect);
-    w.width = math::max<f64>(cast<f64>(rect.right - rect.left), 1.0);
-    w.height = math::max<f64>(cast<f64>(rect.bottom - rect.top), 1.0);
+    unsafe GetClientRect(w.hwnd, ffi_mut_slot_ptr<WinRect>(var rect));
+    w.width = math::max<f64>(cast<f64>(rect[0].right - rect[0].left), 1.0);
+    w.height = math::max<f64>(cast<f64>(rect[0].bottom - rect[0].top), 1.0);
     let wide_stage = w.height * cast<f64>(stage_aspect()) / 1000.0;
     if wide_stage <= w.width {
         w.stage_h = w.height;
@@ -362,38 +362,38 @@ pub fn win_measure(w: &var WinWindow) -> void {
     w.stage_y = (w.height - w.stage_h) / 2.0;
 }
 
-pub fn win_alive(w: &WinWindow) -> bool {
+pub fn win_alive(w: WinWindow) -> bool {
     // SAFETY: IsWindow accepts any handle value.
     return !w.quit and unsafe IsWindow(w.hwnd) != 0;
 }
 
-pub fn win_pump(w: &var WinWindow, events: &var Events) -> void {
-    var msg = WinMsg { hwnd: 0, message: 0, wparam: 0, lparam: 0, time: 0, x: 0, y: 0, private: 0 };
+pub fn win_pump(var w: WinWindow, var events: Events) -> void {
+    var msg = [1]WinMsg{ WinMsg { hwnd: 0, message: 0, wparam: 0, lparam: 0, time: 0, x: 0, y: 0, private: 0 } };
     // SAFETY: msg is a MSG.
-    while unsafe PeekMessageW(&var msg, 0, 0, 0, 1) != 0 {
-        let kind = msg.message;
+    while unsafe PeekMessageW(ffi_mut_slot_ptr<WinMsg>(var msg), 0, 0, 0, 1) != 0 {
+        let kind = msg[0].message;
         if kind == 255 {
-            win_raw_pads_input(&var w.raw_pads, msg.lparam);
-        } else if kind == 254 and msg.wparam == 2 {
-            win_raw_pads_removed(&var w.raw_pads, cast<usize>(msg.lparam));
+            win_raw_pads_input(var w.raw_pads, msg[0].lparam);
+        } else if kind == 254 and msg[0].wparam == 2 {
+            win_raw_pads_removed(var w.raw_pads, cast<usize>(msg[0].lparam));
         } else if kind == 256 {
-            win_key_pressed(w, &msg, events);
+            win_key_pressed(var w, msg[0], var events);
         } else if kind == 257 {
-            let key = win_key_of(&msg);
+            let key = win_key_of(msg[0]);
             if key != 0 {
-                push_event(events, 11, key, 0, 0);
+                push_event(var events, 11, key, 0, 0);
             }
         } else if kind == 512 or kind == 513 or kind == 514 or kind == 516 or kind == 517 {
-            win_pointer(w, &msg, events, kind);
+            win_pointer(var w, msg[0], var events, kind);
         } else if kind == 522 {
-            let turned = signed16(cast<i64>((msg.wparam / 65536) % 65536));
+            let turned = signed16(cast<i64>((msg[0].wparam / 65536) % 65536));
             if turned != 0 {
-                var settings = WinRect { left: 3, top: 0, right: 0, bottom: 0 };
+                var settings = [1]WinRect{ WinRect { left: 3, top: 0, right: 0, bottom: 0 } };
                 // SAFETY: SPI_GETWHEELSCROLLLINES writes a UINT to the first four bytes.
-                unsafe SystemParametersInfoW(104, 0, &var settings, 0);
+                unsafe SystemParametersInfoW(104, 0, ffi_mut_slot_ptr<WinRect>(var settings), 0);
                 var unit = wheel_lines();
-                var per_notch = cast<i64>(settings.left);
-                if settings.left == -1 {
+                var per_notch = cast<i64>(settings[0].left);
+                if settings[0].left == -1 {
                     unit = wheel_pixels();
                     per_notch = cast<i64>(w.stage_h);
                 }
@@ -402,25 +402,25 @@ pub fn win_pump(w: &var WinWindow, events: &var Events) -> void {
                 if turned > 0 {
                     direction = -1;
                 }
-                push_event(events, event_wheel_delta(), direction, amount, unit);
-                push_event(events, event_wheel(), direction, amount, unit);
+                push_event(var events, event_wheel_delta(), direction, amount, unit);
+                push_event(var events, event_wheel(), direction, amount, unit);
             }
         }
         // SAFETY: msg came from PeekMessageW.
-        unsafe DispatchMessageW(&msg);
+        unsafe DispatchMessageW(ffi_slot_ptr<WinMsg>(msg));
     }
-    win_measure(w);
+    win_measure(var w);
     if w.captured {
         // SAFETY: plain call.
         if unsafe GetForegroundWindow() != w.hwnd {
-            win_capture(w, false);
+            win_capture(var w, false);
         } else {
             let middle = win_middle(w);
-            var at = WinPoint { x: 0, y: 0 };
+            var at = [1]WinPoint{ WinPoint { x: 0, y: 0 } };
             // SAFETY: at is a POINT.
-            if unsafe GetCursorPos(&var at) != 0 {
-                w.look_x = w.look_x + cast<f64>(at.x - middle.x) / w.stage_h * 1000.0;
-                w.look_y = w.look_y + cast<f64>(at.y - middle.y) / w.stage_h * 1000.0;
+            if unsafe GetCursorPos(ffi_mut_slot_ptr<WinPoint>(var at)) != 0 {
+                w.look_x = w.look_x + cast<f64>(at[0].x - middle.x) / w.stage_h * 1000.0;
+                w.look_y = w.look_y + cast<f64>(at[0].y - middle.y) / w.stage_h * 1000.0;
                 // SAFETY: plain call.
                 unsafe SetCursorPos(middle.x, middle.y);
             }
@@ -432,25 +432,25 @@ pub fn win_pump(w: &var WinWindow, events: &var Events) -> void {
         if w.captured {
             value = 1;
         }
-        push_event(events, 15, value, 0, 0);
+        push_event(var events, 15, value, 0, 0);
     }
     let lx = math::round<f64>(w.look_x);
     let ly = math::round<f64>(w.look_y);
     if lx != 0.0 or ly != 0.0 {
         w.look_x = w.look_x - lx;
         w.look_y = w.look_y - ly;
-        push_event(events, 12, cast<i64>(lx), cast<i64>(ly), 0);
+        push_event(var events, 12, cast<i64>(lx), cast<i64>(ly), 0);
     }
 }
 
-fn win_middle(w: &WinWindow) -> WinPoint {
-    var at = WinPoint { x: cast<i32>(w.stage_x + w.stage_w / 2.0), y: cast<i32>(w.stage_y + w.stage_h / 2.0) };
+fn win_middle(w: WinWindow) -> WinPoint {
+    var at = [1]WinPoint{ WinPoint { x: cast<i32>(w.stage_x + w.stage_w / 2.0), y: cast<i32>(w.stage_y + w.stage_h / 2.0) } };
     // SAFETY: at is a POINT in the window's client area.
-    unsafe ClientToScreen(w.hwnd, &var at);
-    return at;
+    unsafe ClientToScreen(w.hwnd, ffi_mut_slot_ptr<WinPoint>(var at));
+    return at[0];
 }
 
-pub fn win_logical_size(w: &WinWindow) -> i64 {
+pub fn win_logical_size(w: WinWindow) -> i64 {
     // SAFETY: plain call.
     let dpi = cast<f64>(unsafe GetDpiForSystem());
     let width = cast<i64>(w.width * 96.0 / dpi + 0.5);
@@ -458,27 +458,27 @@ pub fn win_logical_size(w: &WinWindow) -> i64 {
     return width * 100000 + height;
 }
 
-pub fn win_resize(w: &var WinWindow, width: i64, height: i64) -> void {
+pub fn win_resize(var w: WinWindow, width: i64, height: i64) -> void {
     if w.fullscreen or w.hwnd == 0 or width < 480 or height < 270 or width > 16384 or height > 16384 {
         return;
     }
     // SAFETY: plain call.
     let dpi = unsafe GetDpiForSystem();
-    var rect = WinRect { left: 0, top: 0, right: cast<i32>(width * cast<i64>(dpi) / 96), bottom: cast<i32>(height * cast<i64>(dpi) / 96) };
+    var rect = [1]WinRect{ WinRect { left: 0, top: 0, right: cast<i32>(width * cast<i64>(dpi) / 96), bottom: cast<i32>(height * cast<i64>(dpi) / 96) } };
     // SAFETY: rect is a RECT; the style is the one the window was made with.
     if !w.borderless {
         // SAFETY: rect describes the requested client area of the framed window.
-        unsafe AdjustWindowRectExForDpi(&var rect, 13565952, 0, 0, dpi);
+        unsafe AdjustWindowRectExForDpi(ffi_mut_slot_ptr<WinRect>(var rect), 13565952, 0, 0, dpi);
     }
-    var now = WinRect { left: 0, top: 0, right: 0, bottom: 0 };
+    var now = [1]WinRect{ WinRect { left: 0, top: 0, right: 0, bottom: 0 } };
     // SAFETY: now is a RECT.
-    unsafe GetWindowRect(w.hwnd, &var now);
+    unsafe GetWindowRect(w.hwnd, ffi_mut_slot_ptr<WinRect>(var now));
     // SAFETY: plain call; SWP_NOZORDER | SWP_NOACTIVATE.
-    unsafe SetWindowPos(w.hwnd, 0, now.left, now.top, rect.right - rect.left, rect.bottom - rect.top, 20);
-    win_measure(w);
+    unsafe SetWindowPos(w.hwnd, 0, now[0].left, now[0].top, rect[0].right - rect[0].left, rect[0].bottom - rect[0].top, 20);
+    win_measure(var w);
 }
 
-fn win_borderless(w: &var WinWindow, enabled: bool) -> void {
+fn win_borderless(var w: WinWindow, enabled: bool) -> void {
     if w.borderless == enabled {
         return;
     }
@@ -495,7 +495,7 @@ fn win_borderless(w: &var WinWindow, enabled: bool) -> void {
     w.borderless = enabled;
 }
 
-pub fn win_fullscreen(w: &var WinWindow, on: bool) -> void {
+pub fn win_fullscreen(var w: WinWindow, on: bool) -> void {
     if on == w.fullscreen or w.hwnd == 0 {
         return;
     }
@@ -506,15 +506,17 @@ pub fn win_fullscreen(w: &var WinWindow, on: bool) -> void {
             w.framed_style = unsafe GetWindowLongPtrW(w.hwnd, -16);
         }
         // SAFETY: saved is a RECT.
-        unsafe GetWindowRect(w.hwnd, &var w.saved);
-        var info = WinMonitor { size: 40, monitor: WinRect { left: 0, top: 0, right: 0, bottom: 0 }, work: WinRect { left: 0, top: 0, right: 0, bottom: 0 }, flags: 0 };
+        var saved = [1]WinRect{ w.saved };
+        unsafe GetWindowRect(w.hwnd, ffi_mut_slot_ptr<WinRect>(var saved));
+        w.saved = saved[0];
+        var info = [1]WinMonitor{ WinMonitor { size: 40, monitor: WinRect { left: 0, top: 0, right: 0, bottom: 0 }, work: WinRect { left: 0, top: 0, right: 0, bottom: 0 }, flags: 0 } };
         // SAFETY: plain call; MONITOR_DEFAULTTONEAREST.
         let monitor = unsafe MonitorFromWindow(w.hwnd, 2);
         // SAFETY: info is a MONITORINFO with its size set.
-        if unsafe GetMonitorInfoW(monitor, &var info) == 0 {
+        if unsafe GetMonitorInfoW(monitor, ffi_mut_slot_ptr<WinMonitor>(var info)) == 0 {
             return;
         }
-        rect = info.monitor;
+        rect = info[0].monitor;
         // SAFETY: GWL_STYLE with WS_POPUP | WS_VISIBLE.
         unsafe SetWindowLongPtrW(w.hwnd, -16, 2415919104);
     } else {
@@ -525,10 +527,10 @@ pub fn win_fullscreen(w: &var WinWindow, on: bool) -> void {
     w.fullscreen = on;
     // SAFETY: plain call; SWP_NOOWNERZORDER | SWP_FRAMECHANGED | SWP_SHOWWINDOW.
     unsafe SetWindowPos(w.hwnd, 0, rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top, 608);
-    win_measure(w);
+    win_measure(var w);
 }
 
-pub fn win_capture(w: &var WinWindow, on: bool) -> void {
+pub fn win_capture(var w: WinWindow, on: bool) -> void {
     if on == w.captured {
         return;
     }
@@ -551,7 +553,7 @@ pub fn win_capture(w: &var WinWindow, on: bool) -> void {
     }
 }
 
-fn win_pointer(w: &var WinWindow, msg: &WinMsg, events: &var Events, kind: u32) -> void {
+fn win_pointer(var w: WinWindow, msg: WinMsg, var events: Events, kind: u32) -> void {
     let down = kind == 513 or kind == 516;
     let up = kind == 514 or kind == 517;
     var button = 0;
@@ -560,10 +562,10 @@ fn win_pointer(w: &var WinWindow, msg: &WinMsg, events: &var Events, kind: u32) 
     }
     if w.captured {
         if down {
-            push_event(events, 4, stage_aspect() / 2, 500, button);
+            push_event(var events, 4, stage_aspect() / 2, 500, button);
         }
         if up {
-            push_event(events, 13, stage_aspect() / 2, 500, button);
+            push_event(var events, 13, stage_aspect() / 2, 500, button);
         }
         return;
     }
@@ -573,9 +575,9 @@ fn win_pointer(w: &var WinWindow, msg: &WinMsg, events: &var Events, kind: u32) 
     let y = (py - w.stage_y) / w.stage_h * 1000.0;
     if x < 0.0 or y < 0.0 or x > cast<f64>(stage_aspect()) or y > 1000.0 {
         w.pointer_in = false;
-        push_event(events, 5, 0, 0, 0);
+        push_event(var events, 5, 0, 0, 0);
         if up {
-            push_event(events, 13, 0, 0, button);
+            push_event(var events, 13, 0, 0, button);
         }
         return;
     }
@@ -586,12 +588,12 @@ fn win_pointer(w: &var WinWindow, msg: &WinMsg, events: &var Events, kind: u32) 
     if cast<i64>(msg.wparam) % 4 != 0 {
         pressed = 1;
     }
-    push_event(events, 3, ix, iy, pressed);
+    push_event(var events, 3, ix, iy, pressed);
     if down {
-        push_event(events, 4, ix, iy, button);
+        push_event(var events, 4, ix, iy, button);
     }
     if up {
-        push_event(events, 13, ix, iy, button);
+        push_event(var events, 13, ix, iy, button);
     }
 }
 
@@ -607,12 +609,12 @@ fn key_down_now(key: i32) -> bool {
     return unsafe GetKeyState(key) < 0;
 }
 
-fn win_key_pressed(w: &var WinWindow, msg: &WinMsg, events: &var Events) -> void {
+fn win_key_pressed(var w: WinWindow, msg: WinMsg, var events: Events) -> void {
     if (msg.lparam / 1073741824) % 2 == 1 {
         return;
     }
     if w.captured and msg.wparam == 27 {
-        win_capture(w, false);
+        win_capture(var w, false);
         return;
     }
     if key_down_now(17) {
@@ -624,11 +626,11 @@ fn win_key_pressed(w: &var WinWindow, msg: &WinMsg, events: &var Events) -> void
         if key_down_now(16) {
             shift = 1;
         }
-        push_event(events, 1, key, shift, 0);
+        push_event(var events, 1, key, shift, 0);
     }
 }
 
-fn win_key_of(msg: &WinMsg) -> i64 {
+fn win_key_of(msg: WinMsg) -> i64 {
     let vk = cast<i64>(msg.wparam);
     if vk == 32 {
         return 32;
@@ -649,14 +651,14 @@ fn win_key_of(msg: &WinMsg) -> i64 {
     var typed = [4]u16{};
     let state_view = state.as_mut_bytes();
     let typed_view = typed.as_mut_slice();
-    let state_at = win_mut_address_u8(state_view);
+    let state_at = win_mut_address_u8(var state_view);
     // SAFETY: state is 256 bytes.
     unsafe GetKeyboardState(state_at);
     let scan = cast<u32>((msg.lparam / 65536) % 256);
     // SAFETY: state is 256 bytes; typed has room for 4 UTF-16 units. flags 4 keeps the keyboard state unchanged.
-    let n = unsafe ToUnicode(cast<u32>(vk), scan, state_at, win_mut_address_u16(typed_view), 4, 4);
-    if n == 1 and is_symbol(cast<i64>(typed[0])) {
-        return cast<i64>(typed[0]);
+    let n = unsafe ToUnicode(cast<u32>(vk), scan, state_at, win_mut_address_u16(var typed_view), 4, 4);
+    if n == 1 and is_symbol(cast<i64>(typed_view[0])) {
+        return cast<i64>(typed_view[0]);
     }
     if (vk >= 65 and vk <= 90) or (vk >= 48 and vk <= 57) {
         return vk;
@@ -739,7 +741,7 @@ pub fn win_bundled() -> bool {
     var list = [4]u32{};
     let view = list.as_mut_slice();
     // SAFETY: list has room for 4 process ids.
-    let count = unsafe GetConsoleProcessList(win_mut_address_u32(view), 4);
+    let count = unsafe GetConsoleProcessList(win_mut_address_u32(var view), 4);
     if count != 1 {
         return false;
     }
@@ -749,11 +751,11 @@ pub fn win_bundled() -> bool {
 }
 
 pub fn win_now() -> f64 {
-    var count = WinCount { value: 0 };
-    var rate = WinCount { value: 1 };
+    var count = [1]WinCount{ WinCount { value: 0 } };
+    var rate = [1]WinCount{ WinCount { value: 1 } };
     // SAFETY: both are LARGE_INTEGER.
-    unsafe QueryPerformanceCounter(&var count);
+    unsafe QueryPerformanceCounter(ffi_mut_slot_ptr<WinCount>(var count));
     // SAFETY: a Win32 call with valid arguments (addresses point at live buffers of the stated size).
-    unsafe QueryPerformanceFrequency(&var rate);
-    return cast<f64>(count.value) / cast<f64>(rate.value);
+    unsafe QueryPerformanceFrequency(ffi_mut_slot_ptr<WinCount>(var rate));
+    return cast<f64>(count[0].value) / cast<f64>(rate[0].value);
 }

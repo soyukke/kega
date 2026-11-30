@@ -4,15 +4,15 @@ import std::mem;
 @link_library("ole32")
 extern "c" fn CoInitializeEx(reserved: usize, model: u32) -> i32
 @link_library("xaudio2_9")
-extern "c" fn XAudio2Create(engine: &var WinOut, flags: u32, processor: u32) -> i32
+extern "c" fn XAudio2Create(engine: ptr<WinOut>, flags: u32, processor: u32) -> i32
 @link_library("kernel32")
 extern "c" fn GetModuleFileNameW(module: usize, path: usize, size: u32) -> u32
 @link_library("kernel32")
 extern "c" fn CreateFileW(path: usize, access: u32, share: u32, security: usize, disposition: u32, flags: u32, template: usize) -> usize
 @link_library("kernel32")
-extern "c" fn GetFileSizeEx(file: usize, size: &var WinCount) -> i32
+extern "c" fn GetFileSizeEx(file: usize, size: ptr<WinCount>) -> i32
 @link_library("kernel32")
-extern "c" fn ReadFile(file: usize, buffer: usize, size: u32, read: &var WinOut, overlapped: usize) -> i32
+extern "c" fn ReadFile(file: usize, buffer: usize, size: u32, read: ptr<WinOut>, overlapped: usize) -> i32
 @link_library("kernel32")
 extern "c" fn CloseHandle(handle: usize) -> i32
 pub struct WinPcm {
@@ -64,39 +64,39 @@ fn win_max_ratio() -> f32 {
     return cast<f32>(4.0);
 }
 
-fn win_ensure_audio_engine(audio: &var WinAudio) -> bool {
+fn win_ensure_audio_engine(var audio: WinAudio) -> bool {
     if audio.engine != 0 and audio.master != 0 {
         return true;
     }
     // SAFETY: plain call; a second call on the thread only returns S_FALSE.
     unsafe CoInitializeEx(0, 0);
     if audio.engine == 0 {
-        var engine = WinOut { value: 0 };
+        var engine = [1]WinOut{ WinOut { value: 0 } };
         // SAFETY: engine receives the new object.
-        unsafe XAudio2Create(&var engine, 0, 1);
-        if engine.value == 0 {
+        unsafe XAudio2Create(ffi_mut_slot_ptr<WinOut>(var engine), 0, 1);
+        if engine[0].value == 0 {
             print("win: no XAudio2");
             return false;
         }
-        audio.engine = engine.value;
+        audio.engine = engine[0].value;
     }
     if audio.master == 0 {
-        var master = WinOut { value: 0 };
+        var master = [1]WinOut{ WinOut { value: 0 } };
         // SAFETY: the method takes the result's address, 3 UINT32, a device id, an effect chain and a category.
-        let make_master = unsafe cast<extern "c" fn(usize, &var WinOut, usize, usize, usize, usize, usize, usize) -> i32>(win_method(audio.engine, 7));
+        let make_master = unsafe cast<extern "c" fn(usize, ptr<WinOut>, usize, usize, usize, usize, usize, usize) -> i32>(win_method(audio.engine, 7));
         // SAFETY: as above.
-        unsafe make_master(audio.engine, &var master, 0, 0, 0, 0, 0, 6);
-        if master.value == 0 {
+        unsafe make_master(audio.engine, ffi_mut_slot_ptr<WinOut>(var master), 0, 0, 0, 0, 0, 6);
+        if master[0].value == 0 {
             print("win: no audio device");
             return false;
         }
-        audio.master = master.value;
+        audio.master = master[0].value;
     }
     return true;
 }
 
-fn win_load_audio(audio: &var WinAudio, names: fn(i64) -> []u8, count: i64) -> void {
-    if !win_ensure_audio_engine(audio) {
+fn win_load_audio(var audio: WinAudio, names: fn(i64) -> []u8, count: i64) -> void {
+    if !win_ensure_audio_engine(var audio) {
         return;
     }
     let n = math::min<i64>(count, 64);
@@ -107,13 +107,13 @@ fn win_load_audio(audio: &var WinAudio, names: fn(i64) -> []u8, count: i64) -> v
         }
         let loaded = win_asset("audio", name, ".wav");
         if loaded.data != 0 {
-            win_open_wav(audio, id, loaded.data, loaded.size);
+            win_open_wav(var audio, id, loaded.data, loaded.size);
         }
     }
     audio.count = n;
 }
 
-fn win_append(path: &var [1024]u16, at: i64, text: []u8) -> i64 {
+fn win_append(var path: [1024]u16, at: i64, text: []u8) -> i64 {
     var k = at;
     for 0..mem::len(text) |j| {
         if k < 1023 {
@@ -130,7 +130,7 @@ struct WinLoaded {
     size: i64,
 }
 
-fn win_read_file(path: &[1024]u16) -> WinLoaded {
+fn win_read_file(path: [1024]u16) -> WinLoaded {
     let view = path.as_slice();
     // SAFETY: path is NUL-terminated UTF-16.
     let file = unsafe CreateFileW(win_address_u16(view), 2147483648, 1, 0, 3, 0, 0);
@@ -138,32 +138,32 @@ fn win_read_file(path: &[1024]u16) -> WinLoaded {
     if file == cast<usize>(none) {
         return WinLoaded { data: 0, size: 0 };
     }
-    var size = WinCount { value: 0 };
+    var size = [1]WinCount{ WinCount { value: 0 } };
     // SAFETY: file is open.
-    unsafe GetFileSizeEx(file, &var size);
+    unsafe GetFileSizeEx(file, ffi_mut_slot_ptr<WinCount>(var size));
     var data: usize = 0;
-    if size.value > 0 and size.value < 268435456 {
+    if size[0].value > 0 and size[0].value < 268435456 {
         // SAFETY: plain call; returns zeroed memory or 0.
-        data = unsafe VirtualAlloc(0, cast<usize>(size.value), 12288, 4);
+        data = unsafe VirtualAlloc(0, cast<usize>(size[0].value), 12288, 4);
     }
     if data != 0 {
-        var read = WinOut { value: 0 };
+        var read = [1]WinOut{ WinOut { value: 0 } };
         // SAFETY: data holds size bytes.
-        unsafe ReadFile(file, data, cast<u32>(size.value), &var read, 0);
-        if cast<i64>(read.value % 4294967296) != size.value {
+        unsafe ReadFile(file, data, cast<u32>(size[0].value), ffi_mut_slot_ptr<WinOut>(var read), 0);
+        if cast<i64>(read[0].value % 4294967296) != size[0].value {
             data = 0;
         }
     }
     // SAFETY: file came from CreateFileW.
     unsafe CloseHandle(file);
-    return WinLoaded { data: data, size: size.value };
+    return WinLoaded { data: data, size: size[0].value };
 }
 
 fn win_u32_at(bytes: []u8, at: i64) -> i64 {
     return cast<i64>(bytes[at]) + cast<i64>(bytes[at + 1]) * 256 + cast<i64>(bytes[at + 2]) * 65536 + cast<i64>(bytes[at + 3]) * 16777216;
 }
 
-fn win_open_wav(audio: &var WinAudio, id: i64, data: usize, size: i64) -> void {
+fn win_open_wav(var audio: WinAudio, id: i64, data: usize, size: i64) -> void {
     // SAFETY: data holds size bytes for the rest of the process.
     let p = unsafe ptr_from_int<ptr<const u8>>(data);
     // SAFETY: as above.
@@ -192,12 +192,12 @@ fn win_open_wav(audio: &var WinAudio, id: i64, data: usize, size: i64) -> void {
     audio.bytes[id] = length;
     audio.formats[id] = data + cast<usize>(format);
     for 0..win_copies() |k| {
-        var voice = WinOut { value: 0 };
+        var voice = [1]WinOut{ WinOut { value: 0 } };
         // SAFETY: the method takes the result's address, a WAVEFORMATEX, a UINT32, a float and 3 pointers.
-        let make = unsafe cast<extern "c" fn(usize, &var WinOut, usize, usize, f32, usize, usize, usize) -> i32>(win_method(audio.engine, 5));
+        let make = unsafe cast<extern "c" fn(usize, ptr<WinOut>, usize, usize, f32, usize, usize, usize) -> i32>(win_method(audio.engine, 5));
         // SAFETY: as above.
-        unsafe make(audio.engine, &var voice, data + cast<usize>(format), 0, win_max_ratio(), 0, 0, 0);
-        audio.voices[id * win_copies() + k] = voice.value;
+        unsafe make(audio.engine, ffi_mut_slot_ptr<WinOut>(var voice), data + cast<usize>(format), 0, win_max_ratio(), 0, 0, 0);
+        audio.voices[id * win_copies() + k] = voice[0].value;
     }
 }
 
@@ -212,7 +212,7 @@ fn win_set_voice(voice: usize, gain: f64, pitch: f64) -> void {
     unsafe frequency(voice, cast<f32>(pitch), 0);
 }
 
-fn win_loop_voice(audio: &var WinAudio, k: i64, id: i64) -> usize {
+fn win_loop_voice(var audio: WinAudio, k: i64, id: i64) -> usize {
     if audio.loop_voices[k] != 0 and audio.loop_formats[k] == id {
         return audio.loop_voices[k];
     }
@@ -224,22 +224,22 @@ fn win_loop_voice(audio: &var WinAudio, k: i64, id: i64) -> usize {
     if audio.formats[id] == 0 {
         return 0;
     }
-    var voice = WinOut { value: 0 };
+    var voice = [1]WinOut{ WinOut { value: 0 } };
     // SAFETY: the method takes the result's address, a WAVEFORMATEX, a UINT32, a float and 3 pointers.
-    let make = unsafe cast<extern "c" fn(usize, &var WinOut, usize, usize, f32, usize, usize, usize) -> i32>(win_method(audio.engine, 5));
+    let make = unsafe cast<extern "c" fn(usize, ptr<WinOut>, usize, usize, f32, usize, usize, usize) -> i32>(win_method(audio.engine, 5));
     // SAFETY: as above.
-    unsafe make(audio.engine, &var voice, audio.formats[id], 0, win_max_ratio(), 0, 0, 0);
-    audio.loop_voices[k] = voice.value;
+    unsafe make(audio.engine, ffi_mut_slot_ptr<WinOut>(var voice), audio.formats[id], 0, win_max_ratio(), 0, 0, 0);
+    audio.loop_voices[k] = voice[0].value;
     audio.loop_formats[k] = id;
-    return voice.value;
+    return voice[0].value;
 }
 
-fn win_play_loops(audio: &var WinAudio, sound: &Sound) -> void {
+fn win_play_loops(var audio: WinAudio, sound: Sound) -> void {
     if audio.engine == 0 {
         return;
     }
     for 0..max_loops() |k| {
-        let step = sound_loops_step(&var audio.loops, sound, k, audio.count);
+        let step = sound_loops_step(var audio.loops, sound, k, audio.count);
         if step == loop_step_stop() {
             if audio.loops.started[k] and audio.loop_voices[k] != 0 {
                 win_call2(audio.loop_voices[k], 20, 0, 0);
@@ -250,9 +250,9 @@ fn win_play_loops(audio: &var WinAudio, sound: &Sound) -> void {
         }
         let id = audio.loops.id[k];
         if step == loop_step_start() {
-            let voice = win_loop_voice(audio, k, id);
+            let voice = win_loop_voice(var audio, k, id);
             if voice == 0 or audio.data[id] == 0 {
-                forget_loop(&var audio.loops, k);
+                forget_loop(var audio.loops, k);
                 continue;
             }
             win_call2(voice, 20, 0, 0);
@@ -283,8 +283,8 @@ fn win_voice_ratio(voice: usize, ratio: f64) -> void {
     unsafe frequency(voice, cast<f32>(ratio), 0);
 }
 
-fn win_play_sounds(audio: &var WinAudio, sound: &Sound) -> void {
-    if sound_speed_step(&var audio.speed, sound) {
+fn win_play_sounds(var audio: WinAudio, sound: Sound) -> void {
+    if sound_speed_step(var audio.speed, sound) {
         for 0..256 |v| {
             if audio.voices[v] != 0 and audio.voice_pitch[v] > 0.0 {
                 win_voice_ratio(audio.voices[v], sound_rate(audio.voice_pitch[v], audio.speed.now));
@@ -292,7 +292,7 @@ fn win_play_sounds(audio: &var WinAudio, sound: &Sound) -> void {
         }
     }
     audio.music.speed = audio.speed.now;
-    win_play_loops(audio, sound);
+    win_play_loops(var audio, sound);
     if !sound_pending(sound) or sound.muted {
         return;
     }
@@ -363,13 +363,15 @@ fn win_pcm_voice_state(voice: usize) -> WinVoiceState {
         return WinVoiceState { queued: 0, played: 0 };
     }
     var state = [6]u32{};
-    let view = state.as_mut_slice();
-    // WHY: XAUDIO2_VOICE_STATE is packed(1): pCurrentBufferContext (0..7), BuffersQueued (8..11), SamplesPlayed (12..19).
-    win_call2(voice, 25, win_mut_address_u32(view), 0);
+    {
+        let view = state.as_mut_slice();
+        // WHY: XAUDIO2_VOICE_STATE is packed(1): pCurrentBufferContext (0..7), BuffersQueued (8..11), SamplesPlayed (12..19).
+        win_call2(voice, 25, win_mut_address_u32(var view), 0);
+    }
     return WinVoiceState { queued: cast<i64>(state[2]), played: cast<i64>(state[3]) + cast<i64>(state[4]) * 4294967296 };
 }
 
-fn win_pcm_apply_volume(pcm: &WinPcm, slot: i64) -> void {
+fn win_pcm_apply_volume(pcm: WinPcm, slot: i64) -> void {
     if pcm.voice[slot] == 0 {
         return;
     }
@@ -395,7 +397,7 @@ fn win_pcm_submit(voice: usize, data: usize, bytes: i64, flags: u32, play_begin:
     win_call2(voice, 21, win_address_u32(view), 0);
 }
 
-fn win_pcm_current_frame(audio: &WinAudio, slot: i64) -> i64 {
+fn win_pcm_current_frame(audio: WinAudio, slot: i64) -> i64 {
     if slot < 0 or slot >= max_pcm_slots() or audio.pcm.frames[slot] <= 0 {
         return 0;
     }
@@ -426,7 +428,7 @@ fn win_pcm_current_frame(audio: &WinAudio, slot: i64) -> i64 {
     return cur;
 }
 
-fn win_pcm_is_active(audio: &WinAudio, slot: i64) -> bool {
+fn win_pcm_is_active(audio: WinAudio, slot: i64) -> bool {
     if slot < 0 or slot >= max_pcm_slots() or !audio.pcm.playing[slot] or audio.pcm.frames[slot] <= 0 {
         return false;
     }
@@ -446,7 +448,7 @@ fn win_pcm_is_active(audio: &WinAudio, slot: i64) -> bool {
     return audio.pcm.pos_frame[slot] + elapsed < audio.pcm.frames[slot];
 }
 
-pub fn win_audio_set_pcm(audio: &var WinAudio, slot: i64, stereo_samples: []f64, sample_rate: i64) -> bool {
+pub fn win_audio_set_pcm(var audio: WinAudio, slot: i64, stereo_samples: []f64, sample_rate: i64) -> bool {
     let n = mem::count<f64>(stereo_samples);
     if slot < 0 or slot >= max_pcm_slots() or sample_rate < pcm_min_sample_rate() or sample_rate > pcm_max_sample_rate() or n < 2 or n % 2 != 0 {
         return false;
@@ -456,7 +458,7 @@ pub fn win_audio_set_pcm(audio: &var WinAudio, slot: i64, stereo_samples: []f64,
     if bytes <= 0 or bytes >= 2147483647 {
         return false;
     }
-    let ready = win_ensure_audio_engine(audio);
+    let ready = win_ensure_audio_engine(var audio);
     // SAFETY: plain call; returns zeroed memory or 0, freed with VirtualFree on replace or clear.
     let raw = unsafe VirtualAlloc(0, cast<usize>(bytes), 12288, 4);
     if raw == 0 {
@@ -489,12 +491,12 @@ pub fn win_audio_set_pcm(audio: &var WinAudio, slot: i64, stereo_samples: []f64,
         fmt[3] = 2097160;
         fmt[4] = 0;
         let fmt_view = fmt.as_slice();
-        var voice = WinOut { value: 0 };
+        var voice = [1]WinOut{ WinOut { value: 0 } };
         // SAFETY: CreateSourceVoice takes the result's address, a WAVEFORMATEX, a UINT32, a float and 3 pointers.
-        let make = unsafe cast<extern "c" fn(usize, &var WinOut, usize, usize, f32, usize, usize, usize) -> i32>(win_method(audio.engine, 5));
+        let make = unsafe cast<extern "c" fn(usize, ptr<WinOut>, usize, usize, f32, usize, usize, usize) -> i32>(win_method(audio.engine, 5));
         // SAFETY: as above.
-        unsafe make(audio.engine, &var voice, win_address_u32(fmt_view), 0, cast<f32>(2.0), 0, 0, 0);
-        audio.pcm.voice[slot] = voice.value;
+        unsafe make(audio.engine, ffi_mut_slot_ptr<WinOut>(var voice), win_address_u32(fmt_view), 0, cast<f32>(2.0), 0, 0, 0);
+        audio.pcm.voice[slot] = voice[0].value;
     }
     audio.pcm.data[slot] = raw;
     audio.pcm.frames[slot] = frames;
@@ -504,11 +506,11 @@ pub fn win_audio_set_pcm(audio: &var WinAudio, slot: i64, stereo_samples: []f64,
     audio.pcm.pos_frame[slot] = 0;
     audio.pcm.base_samples[slot] = 0;
     audio.pcm.started_at[slot] = 0.0;
-    win_pcm_apply_volume(&audio.pcm, slot);
+    win_pcm_apply_volume(audio.pcm, slot);
     return !ready or audio.pcm.voice[slot] != 0;
 }
 
-pub fn win_audio_clear_pcm(audio: &var WinAudio, slot: i64) -> void {
+pub fn win_audio_clear_pcm(var audio: WinAudio, slot: i64) -> void {
     if slot < 0 or slot >= max_pcm_slots() {
         return;
     }
@@ -529,7 +531,7 @@ pub fn win_audio_clear_pcm(audio: &var WinAudio, slot: i64) -> void {
     audio.pcm.started_at[slot] = 0.0;
 }
 
-pub fn win_audio_pcm_play(audio: &var WinAudio, slot: i64, start_ms: i64, loop_audio: bool) -> void {
+pub fn win_audio_pcm_play(var audio: WinAudio, slot: i64, start_ms: i64, loop_audio: bool) -> void {
     if slot < 0 or slot >= max_pcm_slots() or audio.pcm.frames[slot] <= 0 or audio.pcm.data[slot] == 0 {
         return;
     }
@@ -574,12 +576,12 @@ pub fn win_audio_pcm_play(audio: &var WinAudio, slot: i64, start_ms: i64, loop_a
         } else {
             win_pcm_submit(voice, audio.pcm.data[slot], bytes, 64, start_frame, total - start_frame, 0);
         }
-        win_pcm_apply_volume(&audio.pcm, slot);
+        win_pcm_apply_volume(audio.pcm, slot);
         win_call2(voice, 19, 0, 0);
     }
 }
 
-pub fn win_audio_pcm_pause(audio: &var WinAudio, slot: i64) -> void {
+pub fn win_audio_pcm_pause(var audio: WinAudio, slot: i64) -> void {
     if slot < 0 or slot >= max_pcm_slots() or !audio.pcm.playing[slot] {
         return;
     }
@@ -592,7 +594,7 @@ pub fn win_audio_pcm_pause(audio: &var WinAudio, slot: i64) -> void {
     }
 }
 
-pub fn win_audio_pcm_stop(audio: &var WinAudio, slot: i64) -> void {
+pub fn win_audio_pcm_stop(var audio: WinAudio, slot: i64) -> void {
     if slot < 0 or slot >= max_pcm_slots() {
         return;
     }
@@ -605,20 +607,20 @@ pub fn win_audio_pcm_stop(audio: &var WinAudio, slot: i64) -> void {
     }
 }
 
-pub fn win_audio_pcm_seek(audio: &var WinAudio, slot: i64, position_ms: i64) -> void {
+pub fn win_audio_pcm_seek(var audio: WinAudio, slot: i64, position_ms: i64) -> void {
     if slot < 0 or slot >= max_pcm_slots() or audio.pcm.frames[slot] <= 0 {
         return;
     }
     let target_ms = math::max<i64>(position_ms, 0);
     if audio.pcm.playing[slot] {
         let looping = audio.pcm.looping[slot];
-        win_audio_pcm_play(audio, slot, target_ms, looping);
+        win_audio_pcm_play(var audio, slot, target_ms, looping);
     } else {
         audio.pcm.pos_frame[slot] = win_pcm_ms_to_frame(target_ms, audio.pcm.rate[slot], audio.pcm.frames[slot]);
     }
 }
 
-pub fn win_audio_pcm_volume(audio: &var WinAudio, slot: i64, gain: f64) -> void {
+pub fn win_audio_pcm_volume(var audio: WinAudio, slot: i64, gain: f64) -> void {
     if slot < 0 or slot >= max_pcm_slots() {
         return;
     }
@@ -630,45 +632,45 @@ pub fn win_audio_pcm_volume(audio: &var WinAudio, slot: i64, gain: f64) -> void 
         value = 2.0;
     }
     audio.pcm.volume[slot] = value;
-    win_pcm_apply_volume(&audio.pcm, slot);
+    win_pcm_apply_volume(audio.pcm, slot);
 }
 
-pub fn win_audio_pcm_position_ms(audio: &WinAudio, slot: i64) -> i64 {
+pub fn win_audio_pcm_position_ms(audio: WinAudio, slot: i64) -> i64 {
     if slot < 0 or slot >= max_pcm_slots() or audio.pcm.frames[slot] <= 0 {
         return 0;
     }
     return win_pcm_frame_to_ms(win_pcm_current_frame(audio, slot), audio.pcm.rate[slot]);
 }
 
-pub fn win_audio_pcm_playing(audio: &WinAudio, slot: i64) -> bool {
+pub fn win_audio_pcm_playing(audio: WinAudio, slot: i64) -> bool {
     return win_pcm_is_active(audio, slot);
 }
 
-pub fn win_audio_pcm_set_muted(audio: &var WinAudio, muted: bool) -> void {
+pub fn win_audio_pcm_set_muted(var audio: WinAudio, muted: bool) -> void {
     if audio.pcm.muted == muted {
         return;
     }
     audio.pcm.muted = muted;
     for 0..max_pcm_slots() |slot| {
-        win_pcm_apply_volume(&audio.pcm, slot);
+        win_pcm_apply_volume(audio.pcm, slot);
     }
 }
 
-pub fn win_audio_pcm_note(audio: &var WinAudio, kind: i64, a: i64, b: i64, c: i64) -> void {
+pub fn win_audio_pcm_note(var audio: WinAudio, kind: i64, a: i64, b: i64, c: i64) -> void {
     if kind == note_pcm_play() {
-        win_audio_pcm_play(audio, a, b, c != 0);
+        win_audio_pcm_play(var audio, a, b, c != 0);
     } else if kind == note_pcm_pause() {
-        win_audio_pcm_pause(audio, a);
+        win_audio_pcm_pause(var audio, a);
     } else if kind == note_pcm_stop() {
-        win_audio_pcm_stop(audio, a);
+        win_audio_pcm_stop(var audio, a);
     } else if kind == note_pcm_seek() {
-        win_audio_pcm_seek(audio, a, b);
+        win_audio_pcm_seek(var audio, a, b);
     } else if kind == note_pcm_volume() {
-        win_audio_pcm_volume(audio, a, cast<f64>(b) / 1000.0);
+        win_audio_pcm_volume(var audio, a, cast<f64>(b) / 1000.0);
     }
 }
 
-pub fn win_audio_pcm_poll(audio: &var WinAudio, events: &var Events) -> void {
+pub fn win_audio_pcm_poll(var audio: WinAudio, var events: Events) -> void {
     for 0..max_pcm_slots() |slot| {
         if audio.pcm.playing[slot] and !win_pcm_is_active(audio, slot) {
             audio.pcm.pos_frame[slot] = audio.pcm.frames[slot];
@@ -689,7 +691,7 @@ pub fn win_audio_pcm_poll(audio: &var WinAudio, events: &var Events) -> void {
         if playing_flag == 1 or pos_ms != audio.pcm.reported_ms[slot] or playing_flag != audio.pcm.reported_playing[slot] {
             audio.pcm.reported_ms[slot] = pos_ms;
             audio.pcm.reported_playing[slot] = playing_flag;
-            push_event(events, event_pcm_state(), slot, pos_ms, playing_flag);
+            push_event(var events, event_pcm_state(), slot, pos_ms, playing_flag);
         }
     }
 }

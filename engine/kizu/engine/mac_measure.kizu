@@ -15,13 +15,13 @@ pub fn new_measure_queue() -> MeasureQueue {
     return MeasureQueue { data: 0, capacity: 0, count: 0, sent: 0, lost: 0 };
 }
 
-fn queue_clear(q: &var MeasureQueue) -> void {
+fn queue_clear(var q: MeasureQueue) -> void {
     q.count = 0;
     q.sent = 0;
     q.lost = 0;
 }
 
-fn queue_push(q: &var MeasureQueue, kind: i64, a: i64, b: i64, c: i64) -> void {
+fn queue_push(var q: MeasureQueue, kind: i64, a: i64, b: i64, c: i64) -> void {
     if q.count >= q.capacity {
         let wanted = math::max<i64>(16384, q.capacity * 2);
         // SAFETY: data is 0 or an earlier realloc block; realloc keeps the old block when it fails.
@@ -43,58 +43,58 @@ fn queue_push(q: &var MeasureQueue, kind: i64, a: i64, b: i64, c: i64) -> void {
     q.count = q.count + 1;
 }
 
-fn queue_value(q: &MeasureQueue, k: i64, field: i64) -> i64 {
+fn queue_value(q: MeasureQueue, k: i64, field: i64) -> i64 {
     // SAFETY: data holds capacity * 4 values from realloc and k < count <= capacity.
     let all = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const i64>>(q.data), q.capacity * 4);
     return all[k * 4 + field];
 }
 
-fn queue_set(q: &var MeasureQueue, k: i64, field: i64, value: i64) -> void {
+fn queue_set(var q: MeasureQueue, k: i64, field: i64, value: i64) -> void {
     // SAFETY: data holds capacity * 4 values from realloc and k < count <= capacity.
     let all = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<i64>>(q.data), q.capacity * 4);
     all[k * 4 + field] = value;
 }
 
-pub fn measure_queue_count(q: &MeasureQueue) -> i64 {
+pub fn measure_queue_count(q: MeasureQueue) -> i64 {
     return q.count;
 }
 
-pub fn measure_queue_lost(q: &MeasureQueue) -> i64 {
+pub fn measure_queue_lost(q: MeasureQueue) -> i64 {
     return q.lost;
 }
 
-pub fn measure_queue_waiting(q: &MeasureQueue) -> bool {
+pub fn measure_queue_waiting(q: MeasureQueue) -> bool {
     return q.sent < q.count;
 }
 
-pub fn measure_send(q: &var MeasureQueue, out: &var Events) -> void {
+pub fn measure_send(var q: MeasureQueue, var out: Events) -> void {
     while q.sent < q.count and out.count < max_events() {
-        push_event(out, queue_value(q, q.sent, 0), queue_value(q, q.sent, 1), queue_value(q, q.sent, 2), queue_value(q, q.sent, 3));
+        push_event(var out, queue_value(q, q.sent, 0), queue_value(q, q.sent, 1), queue_value(q, q.sent, 2), queue_value(q, q.sent, 3));
         q.sent = q.sent + 1;
     }
 }
 
-pub fn measure_queue_free(q: &var MeasureQueue) -> void {
+pub fn measure_queue_free(var q: MeasureQueue) -> void {
     if q.data != 0 {
         // SAFETY: data came from realloc and nothing reads it after this.
         unsafe free(q.data);
     }
     q.data = 0;
     q.capacity = 0;
-    queue_clear(q);
+    queue_clear(var q);
 }
 
-fn measure_finish(words: &Words, q: &var MeasureQueue) -> void {
+fn measure_finish(words: Words, var q: MeasureQueue) -> void {
     if q.count > 0 {
         let start = measure_start_value(words.language, q.count - 1);
-        queue_set(q, 0, 2, start);
+        queue_set(var q, 0, 2, start);
     }
     if q.lost > 0 {
         print("measure_text: 幅の表を積む領域が取れず、幅の一部を送らない");
     }
 }
 
-fn measure_text_count(words: &Words) -> i64 {
+fn measure_text_count(words: Words) -> i64 {
     if words.texts.count > 0 {
         return math::min<i64>(words.texts.count, max_measured_texts());
     }
@@ -110,17 +110,17 @@ fn icon_ratio_file(name: []u8) -> i64 {
             let head = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const u8>>(loaded.data), 24);
             ratio = png_ratio(head);
         }
-        win_free(&loaded);
+        win_free(loaded);
     } else {
         let pool = pool_push();
         let o = objc();
-        let handle = send1(&o, class(c"NSFileHandle"), c"fileHandleForReadingAtPath:", asset_file(&o, c"images", name));
+        let handle = send1(o, class(c"NSFileHandle"), c"fileHandleForReadingAtPath:", asset_file(o, c"images", name));
         if handle != 0 {
-            let data = send1(&o, handle, c"readDataOfLength:", 24);
-            send0(&o, handle, c"closeFile");
-            if data != 0 and send0(&o, data, c"length") >= 24 {
+            let data = send1(o, handle, c"readDataOfLength:", 24);
+            send0(o, handle, c"closeFile");
+            if data != 0 and send0(o, data, c"length") >= 24 {
                 // SAFETY: data holds at least 24 bytes until the pool is popped.
-                let head = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const u8>>(send0(&o, data, c"bytes")), 24);
+                let head = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const u8>>(send0(o, data, c"bytes")), 24);
                 ratio = png_ratio(head);
             }
         }
@@ -129,7 +129,7 @@ fn icon_ratio_file(name: []u8) -> i64 {
     return ratio;
 }
 
-fn fill_icon_ratios(icons: &var IconRatios, template: []u8, length: i64) -> void {
+fn fill_icon_ratios(var icons: IconRatios, template: []u8, length: i64) -> void {
     let line = template[0..length];
     var k = 0;
     while k < length {
@@ -147,33 +147,33 @@ fn fill_icon_ratios(icons: &var IconRatios, template: []u8, length: i64) -> void
     }
 }
 
-fn measure_with(words: &Words, metrics: &FontMetrics, icons: &var IconRatios, font: i64, count: i64, out: &var MeasureQueue) -> void {
+fn measure_with(words: Words, metrics: FontMetrics, var icons: IconRatios, font: i64, count: i64, var out: MeasureQueue) -> void {
     for 32..128 |code| {
-        queue_push(out, event_text_width(), font, -code, char_width(metrics, code));
+        queue_push(var out, event_text_width(), font, -code, char_width(metrics, code));
     }
     var buffer = [2048]u8{};
     var breaks = no_template_breaks();
     for 0..count |id| {
-        let length = words_get(words, id, &var buffer);
+        let length = words_get(words, id, var buffer);
         if length == 0 {
             continue;
         }
         let template = buffer.as_bytes();
-        fill_icon_ratios(icons, template, length);
-        queue_push(out, event_text_width(), font, id, math::clamp<i64>(template_width(metrics, icons, template, length), 0, 65534) + 65536 * text_units_info(&buffer, length));
-        template_breaks(template[0..length], &var breaks);
+        fill_icon_ratios(var icons, template, length);
+        queue_push(var out, event_text_width(), font, id, math::clamp<i64>(template_width(metrics, icons, template, length), 0, 65534) + 65536 * text_units_info(buffer, length));
+        template_breaks(template[0..length], var breaks);
         for 0..breaks.count |k| {
             let info = math::clamp<i64>(breaks.before[k], 0, 2047) + 2048 * math::clamp<i64>(breaks.after[k], 0, 2047) + 4194304 * math::min<i64>(breaks.holes[k], 127);
             let prefix = math::clamp<i64>(template_width(metrics, icons, template, breaks.left[k]), 0, 65534);
-            queue_push(out, event_text_break(), id + max_measured_texts() * (k + 32 * font), info, prefix + 65536 * math::min<i64>(breaks.skip[k], 255));
+            queue_push(var out, event_text_break(), id + max_measured_texts() * (k + 32 * font), info, prefix + 65536 * math::min<i64>(breaks.skip[k], 255));
         }
     }
 }
 
-fn measure_font(words: &Words, font: &GameFont, icons: &var IconRatios, id: i64, count: i64, out: &var MeasureQueue) -> void {
+fn measure_font(words: Words, font: GameFont, var icons: IconRatios, id: i64, count: i64, var out: MeasureQueue) -> void {
     if mem::len(font.file) == 0 {
         let none = no_metrics();
-        measure_with(words, &none, icons, id, count, out);
+        measure_with(words, none, var icons, id, count, var out);
         return;
     }
     comptime if std::target::is_windows() {
@@ -182,39 +182,39 @@ fn measure_font(words: &Words, font: &GameFont, icons: &var IconRatios, id: i64,
             // SAFETY: loaded holds size bytes until win_free.
             let bytes = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const u8>>(loaded.data), loaded.size);
             let metrics = read_metrics(bytes);
-            measure_with(words, &metrics, icons, id, count, out);
+            measure_with(words, metrics, var icons, id, count, var out);
         } else {
             let none = no_metrics();
-            measure_with(words, &none, icons, id, count, out);
+            measure_with(words, none, var icons, id, count, var out);
         }
-        win_free(&loaded);
+        win_free(loaded);
     } else {
         let pool = pool_push();
         let o = objc();
-        let data = send1(&o, class(c"NSData"), c"dataWithContentsOfFile:", asset_file(&o, c"fonts", font.file));
+        let data = send1(o, class(c"NSData"), c"dataWithContentsOfFile:", asset_file(o, c"fonts", font.file));
         if data != 0 {
             // SAFETY: data holds length bytes until the pool is popped.
-            let bytes = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const u8>>(send0(&o, data, c"bytes")), cast<i64>(send0(&o, data, c"length")));
+            let bytes = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const u8>>(send0(o, data, c"bytes")), cast<i64>(send0(o, data, c"length")));
             let metrics = read_metrics(bytes);
-            measure_with(words, &metrics, icons, id, count, out);
+            measure_with(words, metrics, var icons, id, count, var out);
         } else {
             let none = no_metrics();
-            measure_with(words, &none, icons, id, count, out);
+            measure_with(words, none, var icons, id, count, var out);
         }
         pool_pop(pool);
     }
 }
 
-fn push_measure_start(words: &Words, out: &var MeasureQueue) -> void {
-    queue_push(out, event_text_shape(), -1, words.language, words.texts.count);
+fn push_measure_start(words: Words, var out: MeasureQueue) -> void {
+    queue_push(var out, event_text_shape(), -1, words.language, words.texts.count);
     if words.texts.count > max_measured_texts() {
         print("measure_text: 文言が上限 (4096 個) を超え、超えた文言の幅を測らない");
     }
 }
 
-pub fn measure_words(words: &Words, assets: &Assets, out: &var MeasureQueue) -> void {
-    queue_clear(out);
-    push_measure_start(words, out);
+pub fn measure_words(words: Words, assets: Assets, var out: MeasureQueue) -> void {
+    queue_clear(var out);
+    push_measure_start(words, var out);
     let count = measure_text_count(words);
     var icons = no_icon_ratios();
     icons.names = assets.images;
@@ -224,47 +224,47 @@ pub fn measure_words(words: &Words, assets: &Assets, out: &var MeasureQueue) -> 
         let own = words_font(words);
         if mem::len(own.file) > 0 {
             own_font = true;
-            measure_font(words, &own, &var icons, 0, count, out);
+            measure_font(words, own, var icons, 0, count, var out);
         }
     }
     if !own_font {
-        measure_font(words, &assets.font, &var icons, 0, count, out);
+        measure_font(words, assets.font, var icons, 0, count, var out);
     }
     for 1..asset_font_count(assets) |id| {
         let font = asset_font(assets, id, words.language);
-        measure_font(words, &font, &var icons, id, count, out);
+        measure_font(words, font, var icons, id, count, var out);
     }
-    push_shapes(words, count, &icons, out);
-    measure_finish(words, out);
+    push_shapes(words, count, icons, var out);
+    measure_finish(words, var out);
 }
 
-fn push_shapes(words: &Words, count: i64, icons: &IconRatios, out: &var MeasureQueue) -> void {
+fn push_shapes(words: Words, count: i64, icons: IconRatios, var out: MeasureQueue) -> void {
     var buffer = [2048]u8{};
     var codes = [1024]i64{};
     var pieces = [2048]u32{};
     var shapes = 0;
     var used = 0;
     for 0..count |id| {
-        let length = words_get(words, id, &var buffer);
+        let length = words_get(words, id, var buffer);
         if length == 0 {
             continue;
         }
         let template = buffer.as_bytes();
-        let found = template_shape(template, length, &var codes);
+        let found = template_shape(template, length, var codes);
         var start = 0;
         while start < found {
-            queue_push(out, event_text_shape(), id, shape_pack(&codes, found, start, 0), shape_pack(&codes, found, start, 1));
+            queue_push(var out, event_text_shape(), id, shape_pack(codes, found, start, 0), shape_pack(codes, found, start, 1));
             start = start + 3;
         }
         shapes = shapes + found;
-        let made = text_pieces(icons, &buffer, length, &var pieces);
+        let made = text_pieces(icons, buffer, length, var pieces);
         var k = 0;
         while k < made {
             var next = 0;
             if k + 1 < made {
                 next = cast<i64>(pieces[k + 1]);
             }
-            queue_push(out, event_text_pieces(), id + max_measured_texts() * k, cast<i64>(pieces[k]), next);
+            queue_push(var out, event_text_pieces(), id + max_measured_texts() * k, cast<i64>(pieces[k]), next);
             k = k + 2;
         }
         used = used + made;
@@ -277,37 +277,37 @@ fn push_shapes(words: &Words, count: i64, icons: &IconRatios, out: &var MeasureQ
     }
 }
 
-pub fn measure_words_metrics(words: &Words, metrics: &FontMetrics, out: &var MeasureQueue) -> void {
-    measure_begin(words, out);
-    measure_font_metrics(words, metrics, 0, out);
-    measure_end(words, out);
+pub fn measure_words_metrics(words: Words, metrics: FontMetrics, var out: MeasureQueue) -> void {
+    measure_begin(words, var out);
+    measure_font_metrics(words, metrics, 0, var out);
+    measure_end(words, var out);
 }
 
-pub fn measure_begin(words: &Words, out: &var MeasureQueue) -> void {
-    queue_clear(out);
-    push_measure_start(words, out);
+pub fn measure_begin(words: Words, var out: MeasureQueue) -> void {
+    queue_clear(var out);
+    push_measure_start(words, var out);
 }
 
-pub fn measure_font_metrics(words: &Words, metrics: &FontMetrics, font: i64, out: &var MeasureQueue) -> void {
+pub fn measure_font_metrics(words: Words, metrics: FontMetrics, font: i64, var out: MeasureQueue) -> void {
     var icons = no_icon_ratios();
-    measure_with(words, metrics, &var icons, font, measure_text_count(words), out);
+    measure_with(words, metrics, var icons, font, measure_text_count(words), var out);
 }
 
-pub fn measure_end(words: &Words, out: &var MeasureQueue) -> void {
+pub fn measure_end(words: Words, var out: MeasureQueue) -> void {
     let icons = no_icon_ratios();
-    push_shapes(words, measure_text_count(words), &icons, out);
-    measure_finish(words, out);
+    push_shapes(words, measure_text_count(words), icons, var out);
+    measure_finish(words, var out);
 }
 
-pub fn measure_widths(widths: &var TextWidths, words: &Words, assets: &Assets) -> void {
+pub fn measure_widths(var widths: TextWidths, words: Words, assets: Assets) -> void {
     var queue = new_measure_queue();
-    measure_words(words, assets, &var queue);
-    measure_apply(&queue, widths);
-    measure_queue_free(&var queue);
+    measure_words(words, assets, var queue);
+    measure_apply(queue, var widths);
+    measure_queue_free(var queue);
 }
 
-pub fn measure_apply(q: &MeasureQueue, widths: &var TextWidths) -> void {
+pub fn measure_apply(q: MeasureQueue, var widths: TextWidths) -> void {
     for 0..q.count |k| {
-        measure_event(widths, queue_value(q, k, 0), queue_value(q, k, 1), queue_value(q, k, 2), queue_value(q, k, 3));
+        measure_event(var widths, queue_value(q, k, 0), queue_value(q, k, 1), queue_value(q, k, 2), queue_value(q, k, 3));
     }
 }

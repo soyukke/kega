@@ -37,8 +37,8 @@ fn probe_wobble(i: i64) -> f64 {
     return 0.45 + 0.55 * cast<f64>((i * 7919) % 101) / 100.0;
 }
 
-pub fn sound_speed_script(frame: &var Frame, scene: i64, i: i64) -> void {
-    open_frame(frame);
+pub fn sound_speed_script(var frame: Frame, scene: i64, i: i64) -> void {
+    open_frame(var frame);
     let t = cast<f64>(i) / 60.0;
     var speed = 1.0;
     if scene < 3 and t >= 1.0 and t < 2.0 {
@@ -50,36 +50,36 @@ pub fn sound_speed_script(frame: &var Frame, scene: i64, i: i64) -> void {
     if scene == 4 {
         speed = 0.45;
     }
-    sound_speed(&var frame.sound, speed);
+    sound_speed(var frame.sound, speed);
     if scene == 0 and i == 0 {
-        play(&var frame.sound, 0, 0.5, 1.0);
+        play(var frame.sound, 0, 0.5, 1.0);
     }
     if scene == 1 or scene == 3 {
-        loop_set(&var frame.sound, 0, 1, 0.5, 1.0);
+        loop_set(var frame.sound, 0, 1, 0.5, 1.0);
     }
     if scene == 2 or scene == 3 or (scene == 4 and i < 30) {
-        music(&var frame.sound, 0, true);
+        music(var frame.sound, 0, true);
     }
     if scene == 4 and i >= 30 {
-        music(&var frame.sound, 1, false);
+        music(var frame.sound, 1, false);
     }
-    close_frame(frame);
+    close_frame(var frame);
 }
 
-fn put_sample(out: &var std::string::String, value: f32) -> bool {
+fn put_sample(var out: std::string::String, value: f32) -> bool {
     let allocator = mem::page_allocator();
     var v = cast<i64>(math::round<f64>(math::clamp<f64>(cast<f64>(value), -1.0, 1.0) * 32767.0));
     if v < 0 {
         v = v + 65536;
     }
-    out.append_byte(allocator, cast<u8>(v % 256)) catch return false;
-    out.append_byte(allocator, cast<u8>(v / 256)) catch return false;
+    out.append_byte_alloc(allocator, cast<u8>(v % 256)) catch return false;
+    out.append_byte_alloc(allocator, cast<u8>(v / 256)) catch return false;
     return true;
 }
 
-fn probe_scene(o: &Objc, scene: i64, out: &var std::string::String) -> bool {
+fn probe_scene(o: Objc, scene: i64, var out: std::string::String) -> bool {
     var audio = new_mac_audio();
-    if !ensure_audio_engine(o, &var audio) {
+    if !ensure_audio_engine(o, var audio) {
         print("sound-speed mac: no AVAudioEngine");
         return false;
     }
@@ -88,8 +88,8 @@ fn probe_scene(o: &Objc, scene: i64, out: &var std::string::String) -> bool {
         print("sound-speed mac: no manual rendering");
         return false;
     }
-    load_sounds(o, &var audio, probe_sound_name, 2);
-    mac_music_songs(o, &var audio.music, probe_song_name, 2);
+    load_sounds(o, var audio, probe_sound_name, 2);
+    mac_music_songs(o, var audio.music, probe_song_name, 2);
     if !send1_bool(o, audio.engine, c"startAndReturnError:", 0) {
         print("sound-speed mac: the engine did not start");
         return false;
@@ -100,10 +100,10 @@ fn probe_scene(o: &Objc, scene: i64, out: &var std::string::String) -> bool {
     let paced = scene >= 2;
     for 0..sound_speed_scene_frames(scene) |i| {
         let pool = pool_push();
-        sound_speed_script(&var frame, scene, i);
-        play_sounds(o, &var audio, &frame.sound);
-        mac_music_frame(o, &var audio, &frame.sound);
-        frame_delivered(&var frame);
+        sound_speed_script(var frame, scene, i);
+        play_sounds(o, var audio, frame.sound);
+        mac_music_frame(o, var audio, frame.sound);
+        frame_delivered(var frame);
         if send3(o, audio.engine, c"renderOffline:toBuffer:error:", 735, target, 0) != 0 {
             print("sound-speed mac: render failed");
             return false;
@@ -113,7 +113,7 @@ fn probe_scene(o: &Objc, scene: i64, out: &var std::string::String) -> bool {
         // SAFETY: the render wrote 735 frames into the first channel.
         let left = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const f32>>(channels[0]), 735);
         for 0..735 |k| {
-            if !put_sample(out, left[k]) {
+            if !put_sample(var out, left[k]) {
                 return false;
             }
         }
@@ -131,14 +131,14 @@ fn probe_scene(o: &Objc, scene: i64, out: &var std::string::String) -> bool {
 pub fn mac_sound_speed_probe(path: []u8) -> bool {
     let o = objc();
     let allocator = mem::page_allocator();
-    var out = std::string::new(allocator);
+    var out = std::string::new_alloc(allocator);
     defer out.deinit(allocator);
     for 0..sound_speed_scenes() |scene| {
-        if !probe_scene(&o, scene, &var out) {
+        if !probe_scene(o, scene, var out) {
             return false;
         }
     }
     let bytes = out.as_bytes();
-    std::fs::write_file(std::io::blocking(), &path, &bytes) catch return false;
+    std::fs::write_file(std::io::blocking(), path, bytes) catch return false;
     return true;
 }

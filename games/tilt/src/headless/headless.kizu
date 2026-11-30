@@ -4,7 +4,7 @@ import tilt::desktop;
 import tilt::engine;
 import tilt::game;
 
-pub fn run() -> !bool {
+pub fn run() -> std::process::Error!bool {
     var first: []u8 = "";
     if std::process::arg_count() > 0 {
         first = try std::process::arg(0);
@@ -48,9 +48,9 @@ pub fn run() -> !bool {
         }
         if std::mem::equal_bytes(first, "layout") {
             var numbers = [128]i64{};
-            read_numbers(try std::process::arg(2), &var numbers);
+            read_numbers(try std::process::arg(2), var numbers);
             var aspect = [128]i64{};
-            read_numbers(try std::process::arg(3), &var aspect);
+            read_numbers(try std::process::arg(3), var aspect);
             desktop::layout(try std::process::arg(1), numbers[0], aspect[0]);
             return true;
         }
@@ -59,7 +59,7 @@ pub fn run() -> !bool {
         }
         if std::mem::equal_bytes(first, "shot") {
             var numbers = [128]i64{};
-            read_numbers(try std::process::arg(3), &var numbers);
+            read_numbers(try std::process::arg(3), var numbers);
             if !desktop::shot(try std::process::arg(1), try std::process::arg(2), numbers[0]) {
                 print("shot: failed");
                 return false;
@@ -77,9 +77,9 @@ pub fn run() -> !bool {
         }
         if std::mem::equal_bytes(first, "layout") {
             var numbers = [128]i64{};
-            read_numbers(try std::process::arg(2), &var numbers);
+            read_numbers(try std::process::arg(2), var numbers);
             var aspect = [128]i64{};
-            read_numbers(try std::process::arg(3), &var aspect);
+            read_numbers(try std::process::arg(3), var aspect);
             desktop::layout(try std::process::arg(1), numbers[0], aspect[0]);
             return true;
         }
@@ -88,7 +88,7 @@ pub fn run() -> !bool {
         }
         if std::mem::equal_bytes(first, "shot") {
             var numbers = [128]i64{};
-            read_numbers(try std::process::arg(3), &var numbers);
+            read_numbers(try std::process::arg(3), var numbers);
             if !desktop::shot(try std::process::arg(1), try std::process::arg(2), numbers[0]) {
                 print("shot: failed");
                 return false;
@@ -104,7 +104,7 @@ pub fn run() -> !bool {
         var runs = 6;
         if std::process::arg_count() > 1 {
             var numbers = [128]i64{};
-            if read_numbers(try std::process::arg(1), &var numbers) > 0 {
+            if read_numbers(try std::process::arg(1), var numbers) > 0 {
                 runs = numbers[0];
             }
         }
@@ -115,7 +115,7 @@ pub fn run() -> !bool {
         var aim = 2;
         if std::process::arg_count() > 1 {
             var numbers = [128]i64{};
-            if read_numbers(try std::process::arg(1), &var numbers) > 0 {
+            if read_numbers(try std::process::arg(1), var numbers) > 0 {
                 aim = numbers[0];
             }
         }
@@ -123,12 +123,12 @@ pub fn run() -> !bool {
         return true;
     }
     var app = game::new_app(false);
-    game::app_still(&var app, 0, first, -1);
-    report(&app.world);
+    game::app_still(var app, 0, first, -1);
+    report(app.world);
     return true;
 }
 
-fn report(world: &game::World) -> void {
+fn report(world: game::World) -> void {
     if game::finished(world) {
         print("finished");
     } else {
@@ -147,10 +147,10 @@ fn report(world: &game::World) -> void {
 fn bot(aim: i64) -> void {
     var s = engine::new_states(state_names);
     var line = [16384]u8{};
-    let world = bot_play(aim, &var s, false, &var line);
+    let world = bot_play(aim, var s, false, var line);
     let bytes = line.as_bytes();
     print(bytes[0..world.length]);
-    report(&world.world);
+    report(world.world);
 }
 
 struct BotRun {
@@ -158,14 +158,14 @@ struct BotRun {
     length: i64,
 }
 
-fn bot_play(aim: i64, s: &var engine::States, watching: bool, line: &var [16384]u8) -> BotRun {
+fn bot_play(aim: i64, var s: engine::States, watching: bool, var line: [16384]u8) -> BotRun {
     var world = game::new_world();
     var length = 0;
     var last = game::tilt_code(0, 0);
     if watching {
-        watch(s, &world);
+        watch(var s, world);
     }
-    while !game::finished(&world) and world.tick < 9000 {
+    while !game::finished(world) and world.tick < 9000 {
         var ball = -1;
         for 0..game::ball_slots() |k| {
             if ball < 0 and world.state[k] == game::ball_rolling() {
@@ -176,25 +176,25 @@ fn bot_play(aim: i64, s: &var engine::States, watching: bool, line: &var [16384]
             var target = -1;
             var near = 1000.0;
             for 0..world.holes |i| {
-                let d = math::hypot<f64>(game::spot_x(&world, i) - world.bx[ball], game::spot_z(&world, i) - world.bz[ball]);
-                if game::hole_times(&world, i) >= aim and d < near {
+                let d = math::hypot<f64>(game::spot_x(world, i) - world.bx[ball], game::spot_z(world, i) - world.bz[ball]);
+                if game::hole_times(world, i) >= aim and d < near {
                     near = d;
                     target = i;
                 }
             }
             if target >= 0 {
                 let limit = cast<f64>(game::level_max());
-                let wx = (game::spot_x(&world, target) - world.bx[ball]) * 1.2 - world.vx[ball] * 1.4;
-                let wz = (game::spot_z(&world, target) - world.bz[ball]) * 1.2 - world.vz[ball] * 1.4;
+                let wx = (game::spot_x(world, target) - world.bx[ball]) * 1.2 - world.vx[ball] * 1.4;
+                let wz = (game::spot_z(world, target) - world.bz[ball]) * 1.2 - world.vz[ball] * 1.4;
                 let level_x = cast<i64>(math::round<f64>(math::clamp<f64>(-wx, -limit, limit)));
                 let level_z = cast<i64>(math::round<f64>(math::clamp<f64>(wz, -limit, limit)));
                 let code = game::tilt_code(level_x, level_z);
                 if code != last {
                     last = code;
-                    game::set_tilt(&var world, code);
-                    length = put_number(line, length, world.tick);
+                    game::set_tilt(var world, code);
+                    length = put_number(var line, length, world.tick);
                     line[length] = 44;
-                    length = put_number(line, length + 1, code);
+                    length = put_number(var line, length + 1, code);
                     line[length] = 44;
                     line[length + 1] = 48;
                     line[length + 2] = 59;
@@ -202,9 +202,9 @@ fn bot_play(aim: i64, s: &var engine::States, watching: bool, line: &var [16384]
                 }
             }
         }
-        game::step(&var world);
+        game::step(var world);
         if watching {
-            watch(s, &world);
+            watch(var s, world);
         }
     }
     return BotRun { world: world, length: length };
@@ -217,41 +217,41 @@ fn state_names(machine: i64, value: i64) -> []u8 {
     return engine::nth_name("s0 s1 s2 s3 s4 s5 s6 s7", value);
 }
 
-fn watch(s: &var engine::States, world: &game::World) -> void {
+fn watch(var s: engine::States, world: game::World) -> void {
     var now = engine::states_now();
     if game::finished(world) {
         now.value[0] = 1;
     }
     now.value[1] = world.spread;
-    engine::states_watch(s, &now, 0, world.tick);
+    engine::states_watch(var s, now, 0, world.tick);
 }
 
 fn new_machines() -> engine::States {
     var s = engine::new_states(state_names);
-    let game_state = engine::states_machine(&var s, "game", "決着");
-    engine::states_state(&var s, game_state, 0, "遊んでいる");
-    engine::states_state(&var s, game_state, 1, "終わった");
-    let board = engine::states_machine(&var s, "board", "盤の広がり");
-    engine::states_state(&var s, board, 0, "広がる前");
+    let game_state = engine::states_machine(var s, "game", "決着");
+    engine::states_state(var s, game_state, 0, "遊んでいる");
+    engine::states_state(var s, game_state, 1, "終わった");
+    let board = engine::states_machine(var s, "board", "盤の広がり");
+    engine::states_state(var s, board, 0, "広がる前");
     for 1..game::spread_max() + 1 |k| {
         var title = engine::viewer_line();
-        engine::line_int(&var title, k);
-        engine::line_text(&var title, " 段");
+        engine::line_int(var title, k);
+        engine::line_text(var title, " 段");
         let bytes = title.bytes.as_bytes();
-        engine::states_state(&var s, board, k, bytes[0..title.length]);
+        engine::states_state(var s, board, k, bytes[0..title.length]);
     }
-    engine::states_parent(&var s, board, game_state, 0, true);
+    engine::states_parent(var s, board, game_state, 0, true);
     return s;
 }
 
 fn trace(log: []u8) -> void {
     var s = new_machines();
     var world = game::new_world();
-    engine::states_begin(&var s, 0);
-    watch(&var s, &world);
+    engine::states_begin(var s, 0);
+    watch(var s, world);
     var at = 0;
     let length = std::mem::len(log);
-    while !game::finished(&world) and world.tick < 9000 {
+    while !game::finished(world) and world.tick < 9000 {
         var numbers = [3]i64{};
         var k = 0;
         var from = at;
@@ -264,29 +264,29 @@ fn trace(log: []u8) -> void {
             from = from + 1;
         }
         if at < length and numbers[0] == world.tick {
-            game::set_tilt(&var world, numbers[1]);
+            game::set_tilt(var world, numbers[1]);
             at = from + 1;
         }
-        game::step(&var world);
-        watch(&var s, &world);
+        game::step(var world);
+        watch(var s, world);
     }
-    print(game::fingerprint(&world));
+    print(game::fingerprint(world));
 }
 
 fn states(runs: i64) -> void {
     var s = new_machines();
     let aims = [3]i64{ 2, 4, 10 };
     for 0..runs |run| {
-        engine::states_begin(&var s, run);
+        engine::states_begin(var s, run);
         var line = [16384]u8{};
-        let played = bot_play(aims[run % 3], &var s, true, &var line);
-        engine::states_end(&s);
+        let played = bot_play(aims[run % 3], var s, true, var line);
+        engine::states_end(s);
         let bytes = line.as_bytes();
         print(bytes[0..played.length]);
     }
 }
 
-fn put_number(line: &var [16384]u8, at: i64, value: i64) -> i64 {
+fn put_number(var line: [16384]u8, at: i64, value: i64) -> i64 {
     var digits = 1;
     var rest = value / 10;
     while rest > 0 {
@@ -313,35 +313,35 @@ fn run_script(script: []u8, inputs: []u8) -> void {
             end = end + 1;
         }
         var numbers = [128]i64{};
-        let count = read_numbers(script[start..end], &var numbers);
+        let count = read_numbers(script[start..end], var numbers);
         var k = 2;
         while k + 3 < count {
             if numbers[k] == 900 {
-                game::app_open(&var app, numbers[k + 1], inputs, numbers[k + 2] == 1);
+                game::app_open(var app, numbers[k + 1], inputs, numbers[k + 2] == 1);
             } else if numbers[k] == 901 {
-                game::app_still(&var app, numbers[k + 1], inputs, numbers[k + 2]);
+                game::app_still(var app, numbers[k + 1], inputs, numbers[k + 2]);
             } else {
-                game::app_event(&var app, numbers[k], numbers[k + 1], numbers[k + 2], numbers[k + 3]);
+                game::app_event(var app, numbers[k], numbers[k + 1], numbers[k + 2], numbers[k + 3]);
             }
             k = k + 4;
         }
         for 0..numbers[0] |f| {
-            game::app_frame(&var app, numbers[1]);
+            game::app_frame(var app, numbers[1]);
             print(app.phase);
             print(app.count);
-            print(game::app_fingerprint(&app));
+            print(game::app_fingerprint(app));
         }
         start = end + 1;
     }
-    print(game::app_input_count(&app));
-    for 0..game::app_input_count(&app) |i| {
-        print(game::app_input_tick(&app, i));
-        print(game::app_input(&app, i));
+    print(game::app_input_count(app));
+    for 0..game::app_input_count(app) |i| {
+        print(game::app_input_tick(app, i));
+        print(game::app_input(app, i));
     }
-    print(game::fingerprint(&app.world));
+    print(game::fingerprint(app.world));
 }
 
-fn read_numbers(text: []u8, out: &var [128]i64) -> i64 {
+fn read_numbers(text: []u8, var out: [128]i64) -> i64 {
     var count = 0;
     var value = 0;
     var negative = false;

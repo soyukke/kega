@@ -8,15 +8,15 @@ pub fn puff_total() -> i64 {
     return 4096;
 }
 
-fn puff_value(scene: &Scene, g: i64, k: i64) -> f64 {
+fn puff_value(scene: Scene, g: i64, k: i64) -> f64 {
     return cast<f64>(scene.pf[g * puff_stride() + k]) / 1000.0;
 }
 
-fn puff_int(scene: &Scene, g: i64, k: i64) -> i64 {
+fn puff_int(scene: Scene, g: i64, k: i64) -> i64 {
     return cast<i64>(scene.pf[g * puff_stride() + k]);
 }
 
-pub fn puff_blend(scene: &Scene, g: i64) -> i64 {
+pub fn puff_blend(scene: Scene, g: i64) -> i64 {
     return puff_int(scene, g, 0);
 }
 
@@ -46,7 +46,7 @@ fn puff_clamp(v: f64) -> f64 {
     return math::min<f64>(math::max<f64>(v, 0.0), 1.0);
 }
 
-fn puff_fly(v: &[3]f64, drag: f64, gravity: f64, t: f64) -> [6]f64 {
+fn puff_fly(v: [3]f64, drag: f64, gravity: f64, t: f64) -> [6]f64 {
     var out = [6]f64{};
     if drag > 0.0001 {
         let e = math::exp<f64>(-drag * t);
@@ -68,12 +68,12 @@ fn puff_fly(v: &[3]f64, drag: f64, gravity: f64, t: f64) -> [6]f64 {
     return out;
 }
 
-pub fn puff_path(start: &[3]f64, v0: &[3]f64, drag: f64, gravity: f64, t: f64, floor: bool, ground: f64, bounce: f64) -> [6]f64 {
+pub fn puff_path(start: [3]f64, v0: [3]f64, drag: f64, gravity: f64, t: f64, floor: bool, ground: f64, bounce: f64) -> [6]f64 {
     var at = [3]f64{ start[0], start[1], start[2] };
     var v = [3]f64{ v0[0], v0[1], v0[2] };
     var left = t;
     for 0..5 |hop| {
-        let step = puff_fly(&v, drag, gravity, left);
+        let step = puff_fly(v, drag, gravity, left);
         if !floor or at[1] < ground or at[1] + step[1] >= ground {
             return [6]f64{ at[0] + step[0], at[1] + step[1], at[2] + step[2], step[3], step[4], step[5] };
         }
@@ -81,14 +81,14 @@ pub fn puff_path(start: &[3]f64, v0: &[3]f64, drag: f64, gravity: f64, t: f64, f
         var high = left;
         for 0..24 |n| {
             let mid = (low + high) / 2.0;
-            let probe = puff_fly(&v, drag, gravity, mid);
+            let probe = puff_fly(v, drag, gravity, mid);
             if at[1] + probe[1] >= ground {
                 low = mid;
             } else {
                 high = mid;
             }
         }
-        let hit = puff_fly(&v, drag, gravity, low);
+        let hit = puff_fly(v, drag, gravity, low);
         at = [3]f64{ at[0] + hit[0], ground, at[2] + hit[2] };
         left = left - low;
         let up = -hit[4] * bounce;
@@ -100,7 +100,7 @@ pub fn puff_path(start: &[3]f64, v0: &[3]f64, drag: f64, gravity: f64, t: f64, f
     return [6]f64{ at[0], ground, at[2], 0.0, 0.0, 0.0 };
 }
 
-pub fn puff_one(scene: &Scene, g: i64, i: i64, out: &var [20]f64) -> bool {
+pub fn puff_one(scene: Scene, g: i64, i: i64, var out: [20]f64) -> bool {
     let count = puff_int(scene, g, 1);
     let life = puff_value(scene, g, 2);
     let emit = puff_value(scene, g, 3);
@@ -133,7 +133,7 @@ pub fn puff_one(scene: &Scene, g: i64, i: i64, out: &var [20]f64) -> bool {
     let speed = puff_value(scene, g, 5) * (0.6 + 0.4 * puff_unit(h + 4));
     let v0 = [3]f64{ dir[0] / length * speed, dir[1] / length * speed, dir[2] / length * speed };
     let start = [3]f64{ puff_value(scene, g, 25), puff_value(scene, g, 26), puff_value(scene, g, 27) };
-    let path = puff_path(&start, &v0, puff_value(scene, g, 18), puff_value(scene, g, 17), a, (flags / 2) % 2 == 1, puff_value(scene, g, 20), puff_value(scene, g, 21));
+    let path = puff_path(start, v0, puff_value(scene, g, 18), puff_value(scene, g, 17), a, (flags / 2) % 2 == 1, puff_value(scene, g, 20), puff_value(scene, g, 21));
     let swirl = puff_value(scene, g, 19) * math::min<f64>(a, 1.0);
     let turn = 6.283185307179586 * puff_unit(h + 7);
     let f = a / span;
@@ -178,13 +178,13 @@ pub fn puff_one(scene: &Scene, g: i64, i: i64, out: &var [20]f64) -> bool {
     return alpha > 0.0;
 }
 
-pub fn puff_fill(scene: &Scene, g: i64, eye: &[3]f64, front: &[3]f64, out: &var [10240]f64) -> i64 {
+pub fn puff_fill(scene: Scene, g: i64, eye: [3]f64, front: [3]f64, var out: [10240]f64) -> i64 {
     var n = 0;
     var far = [512]f64{};
     let sorted = puff_blend(scene, g) == puff_soft();
     var one = [20]f64{};
     for 0..puff_int(scene, g, 1) |i| {
-        if puff_one(scene, g, i, &var one) {
+        if puff_one(scene, g, i, var one) {
             let key = (one[0] - eye[0]) * front[0] + (one[1] - eye[1]) * front[1] + (one[2] - eye[2]) * front[2];
             var at = n;
             if sorted {
@@ -206,7 +206,7 @@ pub fn puff_fill(scene: &Scene, g: i64, eye: &[3]f64, front: &[3]f64, out: &var 
     return n;
 }
 
-pub fn puff_center(out: &[10240]f64, n: i64) -> [3]f64 {
+pub fn puff_center(out: [10240]f64, n: i64) -> [3]f64 {
     var low = [3]f64{ 1.0e30, 1.0e30, 1.0e30 };
     var high = [3]f64{ -1.0e30, -1.0e30, -1.0e30 };
     for 0..n |j| {
@@ -218,7 +218,7 @@ pub fn puff_center(out: &[10240]f64, n: i64) -> [3]f64 {
     return [3]f64{ (low[0] + high[0]) / 2.0, (low[1] + high[1]) / 2.0, (low[2] + high[2]) / 2.0 };
 }
 
-pub fn puff_view(scene: &Scene) -> [6]f64 {
+pub fn puff_view(scene: Scene) -> [6]f64 {
     var eye = [3]f64{};
     var front = [3]f64{};
     for 0..3 |k| {
@@ -242,13 +242,13 @@ pub fn new_puff_frame() -> PuffFrame {
     return PuffFrame { data: [81920]f32{}, start: [16]i64{}, count: [16]i64{}, center: [48]f64{}, groups: 0, total: 0 };
 }
 
-pub fn puff_frame_fill(scene: &Scene, eye: &[3]f64, front: &[3]f64, frame: &var PuffFrame) -> void {
+pub fn puff_frame_fill(scene: Scene, eye: [3]f64, front: [3]f64, var frame: PuffFrame) -> void {
     var one = [10240]f64{};
     frame.groups = 0;
     frame.total = 0;
     for 0..scene.puffs |g| {
-        let n = math::min<i64>(puff_fill(scene, g, eye, front, &var one), puff_total() - frame.total);
-        let center = puff_center(&one, n);
+        let n = math::min<i64>(puff_fill(scene, g, eye, front, var one), puff_total() - frame.total);
+        let center = puff_center(one, n);
         frame.start[g] = frame.total;
         frame.count[g] = n;
         for 0..3 |c| {

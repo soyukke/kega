@@ -12,7 +12,7 @@ fn new_probe() -> ProbeApp {
     return ProbeApp { frame: engine::new_frame() };
 }
 
-fn fill_sine(buf: &var [4096]f64, frames: i64, sample_rate: i64, freq: f64) -> void {
+fn fill_sine(var buf: [4096]f64, frames: i64, sample_rate: i64, freq: f64) -> void {
     let pi2 = 6.283185307179586;
     for 0..frames |i| {
         let phase = pi2 * freq * cast<f64>(i) / cast<f64>(sample_rate);
@@ -36,13 +36,13 @@ fn check_constants_and_notes() -> bool {
     ok = ok and engine::note_pcm_volume() == 1015;
 
     var frame = engine::new_frame();
-    engine::pcm_volume(&var frame.notes, 0, 0.75);
-    engine::pcm_play(&var frame.notes, 0, 250, true);
-    engine::pcm_seek(&var frame.notes, 0, 500);
-    engine::pcm_pause(&var frame.notes, 0);
-    engine::pcm_stop(&var frame.notes, 0);
-    engine::clear_frame(&var frame);
-    engine::close_frame(&var frame);
+    engine::pcm_volume(var frame.notes, 0, 0.75);
+    engine::pcm_play(var frame.notes, 0, 250, true);
+    engine::pcm_seek(var frame.notes, 0, 500);
+    engine::pcm_pause(var frame.notes, 0);
+    engine::pcm_stop(var frame.notes, 0);
+    engine::clear_frame(var frame);
+    engine::close_frame(var frame);
 
     ok = ok and frame.notes.count == 5;
     ok = ok and frame.notes.kind[0] == 1015 and frame.notes.a[0] == 0 and frame.notes.b[0] == 750;
@@ -52,13 +52,13 @@ fn check_constants_and_notes() -> bool {
     ok = ok and frame.notes.kind[4] == 1013 and frame.notes.a[4] == 0;
 
     // Delivering the frame prevents oneshot re-emission on the next idle frame.
-    let fp1 = engine::frame_fingerprint(&frame);
-    engine::frame_delivered(&var frame);
-    ok = ok and engine::frame_fingerprint(&frame) == fp1;
-    ok = ok and !engine::notes_pending(&frame.notes);
+    let fp1 = engine::frame_fingerprint(frame);
+    engine::frame_delivered(var frame);
+    ok = ok and engine::frame_fingerprint(frame) == fp1;
+    ok = ok and !engine::notes_pending(frame.notes);
 
-    engine::clear_frame(&var frame);
-    engine::close_frame(&var frame);
+    engine::clear_frame(var frame);
+    engine::close_frame(var frame);
     ok = ok and frame.notes.count == 0;
     return ok;
 }
@@ -71,89 +71,91 @@ fn check_mac_pcm() -> bool {
         var events = engine::new_events();
 
         // Unused slots emit no pcm state events.
-        engine::mac_audio_pcm_poll(&o, &var audio, &var events);
+        engine::mac_audio_pcm_poll(o, var audio, var events);
         ok = ok and events.count == 0;
 
         // Invalid parameters are rejected cleanly.
         var samples = [4096]f64{};
-        fill_sine(&var samples, 2000, 10000, 440.0);
-        let view = samples.as_slice();
-        ok = ok and !engine::mac_audio_set_pcm(&o, &var audio, -1, view[0..4000], 10000);
-        ok = ok and !engine::mac_audio_set_pcm(&o, &var audio, 16, view[0..4000], 10000);
-        ok = ok and !engine::mac_audio_set_pcm(&o, &var audio, 0, view[0..4000], 4000);
-        ok = ok and !engine::mac_audio_set_pcm(&o, &var audio, 0, view[0..3], 10000);
+        fill_sine(var samples, 2000, 10000, 440.0);
+        {
+            let view = samples.as_slice();
+            ok = ok and !engine::mac_audio_set_pcm(o, var audio, -1, view[0..4000], 10000);
+            ok = ok and !engine::mac_audio_set_pcm(o, var audio, 16, view[0..4000], 10000);
+            ok = ok and !engine::mac_audio_set_pcm(o, var audio, 0, view[0..4000], 4000);
+            ok = ok and !engine::mac_audio_set_pcm(o, var audio, 0, view[0..3], 10000);
 
-        // Register 200ms stereo PCM at 10 kHz in slot 0.
-        ok = ok and engine::mac_audio_set_pcm(&o, &var audio, 0, view[0..4000], 10000);
-        ok = ok and !engine::mac_audio_pcm_playing(&o, &audio, 0);
-        ok = ok and engine::mac_audio_pcm_position_ms(&o, &audio, 0) == 0;
+            // Register 200ms stereo PCM at 10 kHz in slot 0.
+            ok = ok and engine::mac_audio_set_pcm(o, var audio, 0, view[0..4000], 10000);
+        }
+        ok = ok and !engine::mac_audio_pcm_playing(o, audio, 0);
+        ok = ok and engine::mac_audio_pcm_position_ms(o, audio, 0) == 0;
 
         // Seek while paused moves position without playing, and poll reports the change once.
-        engine::mac_audio_pcm_note(&o, &var audio, engine::note_pcm_seek(), 0, 120, 0);
-        ok = ok and !engine::mac_audio_pcm_playing(&o, &audio, 0);
-        ok = ok and engine::mac_audio_pcm_position_ms(&o, &audio, 0) == 120;
+        engine::mac_audio_pcm_note(o, var audio, engine::note_pcm_seek(), 0, 120, 0);
+        ok = ok and !engine::mac_audio_pcm_playing(o, audio, 0);
+        ok = ok and engine::mac_audio_pcm_position_ms(o, audio, 0) == 120;
         events.count = 0;
-        engine::mac_audio_pcm_poll(&o, &var audio, &var events);
+        engine::mac_audio_pcm_poll(o, var audio, var events);
         ok = ok and events.count == 1 and events.kind[0] == engine::event_pcm_state() and events.a[0] == 0 and events.b[0] == 120 and events.c[0] == 0;
         events.count = 0;
-        engine::mac_audio_pcm_poll(&o, &var audio, &var events);
+        engine::mac_audio_pcm_poll(o, var audio, var events);
         ok = ok and events.count == 0;
 
         // Mute before play so tests never produce loud audio output.
-        engine::mac_audio_pcm_set_muted(&o, &var audio, true);
-        engine::mac_audio_pcm_volume(&o, &var audio, 0, 0.5);
-        engine::mac_audio_pcm_note(&o, &var audio, engine::note_pcm_play(), 0, 50, 1);
-        ok = ok and engine::mac_audio_pcm_playing(&o, &audio, 0);
-        ok = ok and engine::mac_audio_pcm_position_ms(&o, &audio, 0) >= 50;
+        engine::mac_audio_pcm_set_muted(o, var audio, true);
+        engine::mac_audio_pcm_volume(o, var audio, 0, 0.5);
+        engine::mac_audio_pcm_note(o, var audio, engine::note_pcm_play(), 0, 50, 1);
+        ok = ok and engine::mac_audio_pcm_playing(o, audio, 0);
+        ok = ok and engine::mac_audio_pcm_position_ms(o, audio, 0) >= 50;
 
         // Poll while playing emits an event.
         events.count = 0;
-        engine::mac_audio_pcm_poll(&o, &var audio, &var events);
+        engine::mac_audio_pcm_poll(o, var audio, var events);
         ok = ok and events.count == 1 and events.kind[0] == engine::event_pcm_state() and events.a[0] == 0 and events.c[0] == 1;
 
         // Wait ~60ms and confirm real-time advancement on AVAudioEngine / monotonic clock.
         let wait1 = engine::now() + 0.06;
         while engine::now() < wait1 {}
-        let advanced = engine::mac_audio_pcm_position_ms(&o, &audio, 0);
+        let advanced = engine::mac_audio_pcm_position_ms(o, audio, 0);
         ok = ok and advanced > 50;
 
         // Seek while playing keeps playing and moves cleanly near target without stale render time.
-        engine::mac_audio_pcm_seek(&o, &var audio, 0, 100);
-        ok = ok and engine::mac_audio_pcm_playing(&o, &audio, 0);
-        let after_seek = engine::mac_audio_pcm_position_ms(&o, &audio, 0);
+        engine::mac_audio_pcm_seek(o, var audio, 0, 100);
+        ok = ok and engine::mac_audio_pcm_playing(o, audio, 0);
+        let after_seek = engine::mac_audio_pcm_position_ms(o, audio, 0);
         ok = ok and after_seek >= 100 and after_seek < 150;
 
         // Pause freezes position across elapsed wall time.
-        engine::mac_audio_pcm_pause(&o, &var audio, 0);
-        ok = ok and !engine::mac_audio_pcm_playing(&o, &audio, 0);
-        let paused_pos = engine::mac_audio_pcm_position_ms(&o, &audio, 0);
+        engine::mac_audio_pcm_pause(o, var audio, 0);
+        ok = ok and !engine::mac_audio_pcm_playing(o, audio, 0);
+        let paused_pos = engine::mac_audio_pcm_position_ms(o, audio, 0);
         let wait2 = engine::now() + 0.03;
         while engine::now() < wait2 {}
-        ok = ok and engine::mac_audio_pcm_position_ms(&o, &audio, 0) == paused_pos;
+        ok = ok and engine::mac_audio_pcm_position_ms(o, audio, 0) == paused_pos;
 
         // Non-looping playback from 140ms (60ms remaining) completes at 200ms and reports playing=0.
-        engine::mac_audio_pcm_play(&o, &var audio, 0, 140, false);
-        ok = ok and engine::mac_audio_pcm_playing(&o, &audio, 0);
+        engine::mac_audio_pcm_play(o, var audio, 0, 140, false);
+        ok = ok and engine::mac_audio_pcm_playing(o, audio, 0);
         let wait3 = engine::now() + 0.11;
         while engine::now() < wait3 {}
-        ok = ok and !engine::mac_audio_pcm_playing(&o, &audio, 0);
-        ok = ok and engine::mac_audio_pcm_position_ms(&o, &audio, 0) == 200;
+        ok = ok and !engine::mac_audio_pcm_playing(o, audio, 0);
+        ok = ok and engine::mac_audio_pcm_position_ms(o, audio, 0) == 200;
         events.count = 0;
-        engine::mac_audio_pcm_poll(&o, &var audio, &var events);
+        engine::mac_audio_pcm_poll(o, var audio, var events);
         ok = ok and events.count == 1 and events.kind[0] == engine::event_pcm_state() and events.a[0] == 0 and events.b[0] == 200 and events.c[0] == 0;
 
         // Replace slot 0 with a different sample rate (48 kHz) safely.
-        fill_sine(&var samples, 1200, 48000, 880.0);
+        fill_sine(var samples, 1200, 48000, 880.0);
         let view2 = samples.as_slice();
-        ok = ok and engine::mac_audio_set_pcm(&o, &var audio, 0, view2[0..2400], 48000);
-        ok = ok and !engine::mac_audio_pcm_playing(&o, &audio, 0);
-        ok = ok and engine::mac_audio_pcm_position_ms(&o, &audio, 0) == 0;
+        ok = ok and engine::mac_audio_set_pcm(o, var audio, 0, view2[0..2400], 48000);
+        ok = ok and !engine::mac_audio_pcm_playing(o, audio, 0);
+        ok = ok and engine::mac_audio_pcm_position_ms(o, audio, 0) == 0;
 
         // Stop and clear cleanly.
-        engine::mac_audio_pcm_stop(&o, &var audio, 0);
-        engine::mac_audio_clear_pcm(&o, &var audio, 0);
-        ok = ok and !engine::mac_audio_pcm_playing(&o, &audio, 0);
-        ok = ok and engine::mac_audio_pcm_position_ms(&o, &audio, 0) == 0;
+        engine::mac_audio_pcm_stop(o, var audio, 0);
+        engine::mac_audio_clear_pcm(o, var audio, 0);
+        ok = ok and !engine::mac_audio_pcm_playing(o, audio, 0);
+        ok = ok and engine::mac_audio_pcm_position_ms(o, audio, 0) == 0;
         return ok;
     }
     return true;
@@ -164,60 +166,60 @@ fn check_win_pcm_compile() -> bool {
         var audio = engine::new_win_audio();
         var events = engine::new_events();
         var samples = [4096]f64{};
-        fill_sine(&var samples, 1000, 44100, 440.0);
+        fill_sine(var samples, 1000, 44100, 440.0);
         let view = samples.as_slice();
-        let _ = engine::win_audio_set_pcm(&var audio, 0, view[0..2000], 44100);
-        engine::win_audio_pcm_set_muted(&var audio, true);
-        engine::win_audio_pcm_volume(&var audio, 0, 0.5);
-        engine::win_audio_pcm_play(&var audio, 0, 10, true);
-        engine::win_audio_pcm_seek(&var audio, 0, 20);
-        engine::win_audio_pcm_pause(&var audio, 0);
-        engine::win_audio_pcm_note(&var audio, engine::note_pcm_stop(), 0, 0, 0);
-        let _ = engine::win_audio_pcm_position_ms(&audio, 0);
-        let _ = engine::win_audio_pcm_playing(&audio, 0);
-        engine::win_audio_pcm_poll(&var audio, &var events);
-        engine::win_audio_clear_pcm(&var audio, 0);
+        let _ = engine::win_audio_set_pcm(var audio, 0, view[0..2000], 44100);
+        engine::win_audio_pcm_set_muted(var audio, true);
+        engine::win_audio_pcm_volume(var audio, 0, 0.5);
+        engine::win_audio_pcm_play(var audio, 0, 10, true);
+        engine::win_audio_pcm_seek(var audio, 0, 20);
+        engine::win_audio_pcm_pause(var audio, 0);
+        engine::win_audio_pcm_note(var audio, engine::note_pcm_stop(), 0, 0, 0);
+        let _ = engine::win_audio_pcm_position_ms(audio, 0);
+        let _ = engine::win_audio_pcm_playing(audio, 0);
+        engine::win_audio_pcm_poll(var audio, var events);
+        engine::win_audio_clear_pcm(var audio, 0);
     }
     return true;
 }
 
-fn check_mac_host_borrow_compile(mac: &var engine::Mac) -> bool {
+fn check_mac_host_borrow_compile(var mac: engine::Mac) -> bool {
     comptime if std::target::is_darwin() {
         let allocator = mem::page_allocator();
-        var dynamic = array::new<f64>(allocator);
+        var dynamic = array::new_alloc<f64>(allocator);
         defer dynamic.deinit(allocator);
         for 0..64 |i| {
             let v = cast<f64>(i) * 0.005;
-            dynamic.append(allocator, v) catch return false;
-            dynamic.append(allocator, -v) catch return false;
+            dynamic.append_alloc(allocator, v) catch return false;
+            dynamic.append_alloc(allocator, -v) catch return false;
         }
         var local_fixed = [16]f64{};
-        let ok_array = engine::mac_set_pcm_array(mac, 0, &dynamic, 44100);
+        let ok_array = engine::mac_set_pcm_array(var mac, 0, dynamic, 44100);
         let dyn_slice = dynamic.as_slice();
-        let ok_slice_dyn = engine::mac_audio_set_pcm(&mac.o, &var mac.audio, 0, dyn_slice, 44100);
+        let ok_slice_dyn = engine::mac_audio_set_pcm(mac.o, var mac.audio, 0, dyn_slice, 44100);
         let fixed_slice = local_fixed.as_slice();
-        let ok_slice_fixed = engine::mac_audio_set_pcm(&mac.o, &var mac.audio, 0, fixed_slice, 44100);
+        let ok_slice_fixed = engine::mac_audio_set_pcm(mac.o, var mac.audio, 0, fixed_slice, 44100);
         return ok_array and ok_slice_dyn and ok_slice_fixed;
     }
     return true;
 }
 
-fn check_win_host_borrow_compile(win: &var engine::Win) -> bool {
+fn check_win_host_borrow_compile(var win: engine::Win) -> bool {
     comptime if std::target::is_windows() {
         let allocator = mem::page_allocator();
-        var dynamic = array::new<f64>(allocator);
+        var dynamic = array::new_alloc<f64>(allocator);
         defer dynamic.deinit(allocator);
         for 0..64 |i| {
             let v = cast<f64>(i) * 0.005;
-            dynamic.append(allocator, v) catch return false;
-            dynamic.append(allocator, -v) catch return false;
+            dynamic.append_alloc(allocator, v) catch return false;
+            dynamic.append_alloc(allocator, -v) catch return false;
         }
         var local_fixed = [16]f64{};
-        let ok_array = engine::win_set_pcm_array(win, 0, &dynamic, 44100);
+        let ok_array = engine::win_set_pcm_array(var win, 0, dynamic, 44100);
         let dyn_slice = dynamic.as_slice();
-        let ok_slice_dyn = engine::win_audio_set_pcm(&var win.audio, 0, dyn_slice, 44100);
+        let ok_slice_dyn = engine::win_audio_set_pcm(var win.audio, 0, dyn_slice, 44100);
         let fixed_slice = local_fixed.as_slice();
-        let ok_slice_fixed = engine::win_audio_set_pcm(&var win.audio, 0, fixed_slice, 44100);
+        let ok_slice_fixed = engine::win_audio_set_pcm(var win.audio, 0, fixed_slice, 44100);
         return ok_array and ok_slice_dyn and ok_slice_fixed;
     }
     return true;
@@ -233,19 +235,19 @@ fn check_host_borrow_paths(run_gui: bool) -> bool {
     }
     comptime if std::target::is_darwin() {
         var mac = engine::open_mac("probe", dummy_text);
-        return check_mac_host_borrow_compile(&var mac);
+        return check_mac_host_borrow_compile(var mac);
     }
     comptime if std::target::is_windows() {
         var win = engine::open_win("probe", dummy_text);
-        return check_win_host_borrow_compile(&var win);
+        return check_win_host_borrow_compile(var win);
     }
     return true;
 }
 
 export "browser" fn probe_new() -> usize {
     let allocator = mem::page_allocator();
-    var store = array::new<ProbeApp>(allocator);
-    if store.append(allocator, new_probe()) {} else |err| {
+    var store = array::new_alloc<ProbeApp>(allocator);
+    if store.append_alloc(allocator, new_probe()) {} else |err| {
         match err {
             OutOfMemory => print("probe_new: out of memory"),
         }
@@ -263,7 +265,7 @@ export "browser" fn probe_new() -> usize {
 export "browser" fn probe_upload_pcm(slot: i32, frames: i32, sample_rate: i32) -> i32 {
     var buf = [4096]f64{};
     let count = math::min<i64>(cast<i64>(frames), 2000);
-    fill_sine(&var buf, count, cast<i64>(sample_rate), 440.0);
+    fill_sine(var buf, count, cast<i64>(sample_rate), 440.0);
     if count >= 2 {
         buf[0] = 2.0;
         buf[1] = -2.0;
@@ -281,15 +283,15 @@ export "browser" fn probe_clear_pcm(slot: i32) -> void {
 
 export "browser" fn probe_upload_pcm_array(slot: i32, frames: i32, sample_rate: i32) -> i32 {
     let allocator = mem::page_allocator();
-    var dynamic = array::new<f64>(allocator);
+    var dynamic = array::new_alloc<f64>(allocator);
     defer dynamic.deinit(allocator);
     let count = math::min<i64>(cast<i64>(frames), 2000);
     for 0..count |i| {
         let v = cast<f64>(i % 100) * 0.005;
-        dynamic.append(allocator, v) catch return 0;
-        dynamic.append(allocator, -v) catch return 0;
+        dynamic.append_alloc(allocator, v) catch return 0;
+        dynamic.append_alloc(allocator, -v) catch return 0;
     }
-    if engine::web_set_pcm_array(cast<i64>(slot), &dynamic, cast<i64>(sample_rate)) {
+    if engine::web_set_pcm_array(cast<i64>(slot), dynamic, cast<i64>(sample_rate)) {
         return 1;
     }
     return 0;
@@ -299,51 +301,69 @@ export "browser" fn probe_play(address: usize, slot: i32, start_ms: i32, loop_fl
     // SAFETY: address came from probe_new.
     let p = unsafe ptr_from_int<ptr<ProbeApp>>(address);
     // SAFETY: as above.
-    let app = unsafe &var p.*;
-    engine::pcm_play(&var app.frame.notes, cast<i64>(slot), cast<i64>(start_ms), loop_flag != 0);
+    {
+        var app = unsafe p.*;
+        engine::pcm_play(var app.frame.notes, cast<i64>(slot), cast<i64>(start_ms), loop_flag != 0);
+        unsafe p.* = app;
+    }
 }
 
 export "browser" fn probe_seek(address: usize, slot: i32, pos_ms: i32) -> void {
     // SAFETY: address came from probe_new.
     let p = unsafe ptr_from_int<ptr<ProbeApp>>(address);
     // SAFETY: as above.
-    let app = unsafe &var p.*;
-    engine::pcm_seek(&var app.frame.notes, cast<i64>(slot), cast<i64>(pos_ms));
+    {
+        var app = unsafe p.*;
+        engine::pcm_seek(var app.frame.notes, cast<i64>(slot), cast<i64>(pos_ms));
+        unsafe p.* = app;
+    }
 }
 
 export "browser" fn probe_pause(address: usize, slot: i32) -> void {
     // SAFETY: address came from probe_new.
     let p = unsafe ptr_from_int<ptr<ProbeApp>>(address);
     // SAFETY: as above.
-    let app = unsafe &var p.*;
-    engine::pcm_pause(&var app.frame.notes, cast<i64>(slot));
+    {
+        var app = unsafe p.*;
+        engine::pcm_pause(var app.frame.notes, cast<i64>(slot));
+        unsafe p.* = app;
+    }
 }
 
 export "browser" fn probe_stop(address: usize, slot: i32) -> void {
     // SAFETY: address came from probe_new.
     let p = unsafe ptr_from_int<ptr<ProbeApp>>(address);
     // SAFETY: as above.
-    let app = unsafe &var p.*;
-    engine::pcm_stop(&var app.frame.notes, cast<i64>(slot));
+    {
+        var app = unsafe p.*;
+        engine::pcm_stop(var app.frame.notes, cast<i64>(slot));
+        unsafe p.* = app;
+    }
 }
 
 export "browser" fn probe_volume(address: usize, slot: i32, gain_milli: i32) -> void {
     // SAFETY: address came from probe_new.
     let p = unsafe ptr_from_int<ptr<ProbeApp>>(address);
     // SAFETY: as above.
-    let app = unsafe &var p.*;
-    engine::pcm_volume(&var app.frame.notes, cast<i64>(slot), cast<f64>(gain_milli) / 1000.0);
+    {
+        var app = unsafe p.*;
+        engine::pcm_volume(var app.frame.notes, cast<i64>(slot), cast<f64>(gain_milli) / 1000.0);
+        unsafe p.* = app;
+    }
 }
 
 export "browser" fn probe_emit(address: usize) -> void {
     // SAFETY: address came from probe_new.
     let p = unsafe ptr_from_int<ptr<ProbeApp>>(address);
     // SAFETY: as above.
-    let app = unsafe &var p.*;
-    engine::emit_frame(&var app.frame);
+    {
+        var app = unsafe p.*;
+        engine::emit_frame(var app.frame);
+        unsafe p.* = app;
+    }
 }
 
-pub fn main() -> !std::process::ExitStatus {
+pub fn main() -> std::process::Error!std::process::ExitStatus {
     comptime if std::target::is_native() {
         if !check_constants_and_notes() or !check_mac_pcm() or !check_win_pcm_compile() or !check_host_borrow_paths(false) {
             return std::process::ExitStatus::Failure;

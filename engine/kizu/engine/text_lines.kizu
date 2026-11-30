@@ -52,7 +52,7 @@ pub fn no_text_holes() -> TextHoles {
     return TextHoles { start: [32]i64{}, end: [32]i64{}, count: 0 };
 }
 
-pub fn keep_hole(holes: &var TextHoles, start: i64, end: i64) -> void {
+pub fn keep_hole(var holes: TextHoles, start: i64, end: i64) -> void {
     if holes.count < 32 {
         holes.start[holes.count] = start;
         holes.end[holes.count] = end;
@@ -71,7 +71,7 @@ fn regional_flag(c: i64) -> bool {
     return c >= 127462 and c <= 127487;
 }
 
-pub fn grapheme_end(text: &[2048]u8, at: i64, end: i64) -> i64 {
+pub fn grapheme_end(text: [2048]u8, at: i64, end: i64) -> i64 {
     let limit = math::min<i64>(end, 2048);
     let base = byte_code(text, limit, at);
     var k = math::min<i64>(at + byte_length(text, at), limit);
@@ -99,7 +99,7 @@ pub fn grapheme_end(text: &[2048]u8, at: i64, end: i64) -> i64 {
     return k;
 }
 
-fn thousandths_at(text: &[2048]u8, from: i64, to: i64) -> i64 {
+fn thousandths_at(text: [2048]u8, from: i64, to: i64) -> i64 {
     var whole = 0;
     var part = 0;
     var place = 100;
@@ -127,7 +127,7 @@ fn thousandths_at(text: &[2048]u8, from: i64, to: i64) -> i64 {
     return math::min<i64>(whole * 1000 + part, max_icon_scale());
 }
 
-fn icon_scale_at(text: &[2048]u8, from: i64, to: i64) -> i64 {
+fn icon_scale_at(text: [2048]u8, from: i64, to: i64) -> i64 {
     var k = to - 1;
     while k > from and text[k] != 58 {
         k = k - 1;
@@ -217,40 +217,40 @@ struct PieceWriter {
     run_count: i64,
 }
 
-fn put_line_piece(p: &var PieceWriter, out: &var [2048]u32, token: i64) -> void {
+fn put_line_piece(var p: PieceWriter, var out: [2048]u32, token: i64) -> void {
     if p.count < 2048 {
         out[p.count] = cast<u32>(token);
         p.count = p.count + 1;
     }
 }
 
-fn flush_piece_chars(p: &var PieceWriter, out: &var [2048]u32) -> void {
+fn flush_piece_chars(var p: PieceWriter, var out: [2048]u32) -> void {
     if p.chars > 0 {
         let token = piece_ascii() * 268435456 + p.held;
-        put_line_piece(p, out, token);
+        put_line_piece(var p, var out, token);
         p.chars = 0;
         p.held = 0;
     }
 }
 
-fn flush_piece_run(p: &var PieceWriter, out: &var [2048]u32) -> void {
+fn flush_piece_run(var p: PieceWriter, var out: [2048]u32) -> void {
     if p.run_count > 0 {
         let token = piece_run() * 268435456 + p.run_class * 8388608 + p.run_count;
-        put_line_piece(p, out, token);
+        put_line_piece(var p, var out, token);
         p.run_count = 0;
     }
 }
 
-fn flush_piece_all(p: &var PieceWriter, out: &var [2048]u32) -> void {
-    flush_piece_chars(p, out);
-    flush_piece_run(p, out);
+fn flush_piece_all(var p: PieceWriter, var out: [2048]u32) -> void {
+    flush_piece_chars(var p, var out);
+    flush_piece_run(var p, var out);
 }
 
 pub fn icon_piece_width(ratio: i64, inside: []u8) -> i64 {
     return (ratio * icon_scale_milli(inside) + 500) / 1000;
 }
 
-pub fn text_pieces(icons: &IconRatios, buffer: &[2048]u8, length: i64, out: &var [2048]u32) -> i64 {
+pub fn text_pieces(icons: IconRatios, buffer: [2048]u8, length: i64, var out: [2048]u32) -> i64 {
     var p = PieceWriter { count: 0, chars: 0, held: 0, run_class: 0, run_count: 0 };
     let line = buffer.as_bytes();
     var k = 0;
@@ -258,23 +258,23 @@ pub fn text_pieces(icons: &IconRatios, buffer: &[2048]u8, length: i64, out: &var
         let close = placeholder_end(line, k, length);
         let icon = icon_close(buffer, length, k);
         if close >= 0 {
-            flush_piece_all(&var p, out);
-            put_line_piece(&var p, out, piece_hole() * 268435456);
+            flush_piece_all(var p, var out);
+            put_line_piece(var p, var out, piece_hole() * 268435456);
             k = close + 1;
         } else if icon >= 0 {
-            flush_piece_all(&var p, out);
+            flush_piece_all(var p, var out);
             let id = icon_named(icons.names, icons.count, line[k + 6..icon]);
             var width = 0;
             if id >= 0 and id < 512 {
                 width = icon_piece_width(icons.ratio[id], line[k + 6..icon]);
             }
-            put_line_piece(&var p, out, piece_icon() * 268435456 + math::clamp<i64>(width, 0, 268435455));
+            put_line_piece(var p, var out, piece_icon() * 268435456 + math::clamp<i64>(width, 0, 268435455));
             k = icon + 1;
         } else {
             let base = byte_code(buffer, length, k);
             let next = grapheme_end(buffer, k, length);
             if base > 0 and base < 128 {
-                flush_piece_run(&var p, out);
+                flush_piece_run(var p, var out);
                 var place = 1;
                 for 0..p.chars |j| {
                     place = place * 128;
@@ -282,13 +282,13 @@ pub fn text_pieces(icons: &IconRatios, buffer: &[2048]u8, length: i64, out: &var
                 p.held = p.held + base * place;
                 p.chars = p.chars + 1;
                 if p.chars == 4 {
-                    flush_piece_chars(&var p, out);
+                    flush_piece_chars(var p, var out);
                 }
             } else {
-                flush_piece_chars(&var p, out);
+                flush_piece_chars(var p, var out);
                 let class = line_piece_class(base);
                 if p.run_count > 0 and (p.run_class != class or p.run_count >= 8388607) {
-                    flush_piece_run(&var p, out);
+                    flush_piece_run(var p, var out);
                 }
                 p.run_class = class;
                 p.run_count = p.run_count + 1;
@@ -296,11 +296,11 @@ pub fn text_pieces(icons: &IconRatios, buffer: &[2048]u8, length: i64, out: &var
             k = math::max<i64>(next, k + 1);
         }
     }
-    flush_piece_all(&var p, out);
+    flush_piece_all(var p, var out);
     return p.count;
 }
 
-fn add_line_unit(u: &var LineUnits, width: i64, kind: i64, units: i64, start: i64, end: i64) -> void {
+fn add_line_unit(var u: LineUnits, width: i64, kind: i64, units: i64, start: i64, end: i64) -> void {
     if u.count >= max_line_units() {
         return;
     }
@@ -312,7 +312,7 @@ fn add_line_unit(u: &var LineUnits, width: i64, kind: i64, units: i64, start: i6
     u.count = u.count + 1;
 }
 
-fn add_line_hole(u: &var LineUnits, w: &TextWidths, o: &Overlay, i: i64, slot: i64, k: i64, start: i64, end: i64) -> void {
+fn add_line_hole(var u: LineUnits, w: TextWidths, o: Overlay, i: i64, slot: i64, k: i64, start: i64, end: i64) -> void {
     let id = cast<i64>(o.text[i]);
     var width = 0;
     var units = 0;
@@ -325,21 +325,21 @@ fn add_line_hole(u: &var LineUnits, w: &TextWidths, o: &Overlay, i: i64, slot: i
         u.open = false;
         units = 0;
     }
-    add_line_unit(u, width, 0, units, start, end);
+    add_line_unit(var u, width, 0, units, start, end);
 }
 
-fn line_grapheme_width(w: &TextWidths, slot: i64, base: i64) -> i64 {
+fn line_grapheme_width(w: TextWidths, slot: i64, base: i64) -> i64 {
     if base < 128 {
         return glyph_width(w, slot, base);
     }
     return estimate_advance(base);
 }
 
-fn add_line_grapheme(u: &var LineUnits, w: &TextWidths, slot: i64, base: i64, start: i64, end: i64) -> void {
-    add_line_unit(u, line_grapheme_width(w, slot, base), line_code_kind(base), code_units(base), start, end);
+fn add_line_grapheme(var u: LineUnits, w: TextWidths, slot: i64, base: i64, start: i64, end: i64) -> void {
+    add_line_unit(var u, line_grapheme_width(w, slot, base), line_code_kind(base), code_units(base), start, end);
 }
 
-fn stream_icon_width(w: &TextWidths, id: i64, k: i64) -> i64 {
+fn stream_icon_width(w: TextWidths, id: i64, k: i64) -> i64 {
     if id < 0 or id >= max_measured_texts() {
         return 0;
     }
@@ -357,7 +357,7 @@ fn stream_icon_width(w: &TextWidths, id: i64, k: i64) -> i64 {
     return 0;
 }
 
-pub fn byte_line_units(w: &TextWidths, o: &Overlay, i: i64, text: &[2048]u8, length: i64, holes: &TextHoles, raw: bool, u: &var LineUnits) -> void {
+pub fn byte_line_units(w: TextWidths, o: Overlay, i: i64, text: [2048]u8, length: i64, holes: TextHoles, raw: bool, var u: LineUnits) -> void {
     u.count = 0;
     u.open = true;
     let slot = font_slot(w, cast<i64>(o.font[i]));
@@ -367,7 +367,7 @@ pub fn byte_line_units(w: &TextWidths, o: &Overlay, i: i64, text: &[2048]u8, len
     while k < length {
         if !raw and hole < holes.count and holes.start[hole] <= k {
             let end = math::max<i64>(holes.end[hole], k);
-            add_line_hole(u, w, o, i, slot, hole, k, end);
+            add_line_hole(var u, w, o, i, slot, hole, k, end);
             hole = hole + 1;
             if end > k {
                 k = end;
@@ -384,23 +384,23 @@ pub fn byte_line_units(w: &TextWidths, o: &Overlay, i: i64, text: &[2048]u8, len
                     width = stream_icon_width(w, cast<i64>(o.text[i]), icons);
                 }
                 icons = icons + 1;
-                add_line_unit(u, width, 0, 2, k, icon + 1);
+                add_line_unit(var u, width, 0, 2, k, icon + 1);
                 k = icon + 1;
             } else {
                 let base = byte_code(text, limit, k);
                 let next = math::max<i64>(grapheme_end(text, k, limit), k + 1);
-                add_line_grapheme(u, w, slot, base, k, next);
+                add_line_grapheme(var u, w, slot, base, k, next);
                 k = next;
             }
         }
     }
     while !raw and hole < holes.count and holes.start[hole] <= length {
-        add_line_hole(u, w, o, i, slot, hole, length, length);
+        add_line_hole(var u, w, o, i, slot, hole, length, length);
         hole = hole + 1;
     }
 }
 
-fn stream_line_units(w: &TextWidths, o: &Overlay, i: i64, id: i64, u: &var LineUnits) -> void {
+fn stream_line_units(w: TextWidths, o: Overlay, i: i64, id: i64, var u: LineUnits) -> void {
     u.count = 0;
     u.open = true;
     let slot = font_slot(w, cast<i64>(o.font[i]));
@@ -414,7 +414,7 @@ fn stream_line_units(w: &TextWidths, o: &Overlay, i: i64, id: i64, u: &var LineU
             var rest = value;
             while rest > 0 {
                 let base = rest % 128;
-                add_line_grapheme(u, w, slot, base, 0, 0);
+                add_line_grapheme(var u, w, slot, base, 0, 0);
                 rest = rest / 128;
             }
         } else if kind == piece_run() {
@@ -440,22 +440,22 @@ fn stream_line_units(w: &TextWidths, o: &Overlay, i: i64, id: i64, u: &var LineU
                 unit_kind = unit_kind + unit_comma();
             }
             for 0..math::min<i64>(count, max_line_units()) |n| {
-                add_line_unit(u, width, unit_kind, units, 0, 0);
+                add_line_unit(var u, width, unit_kind, units, 0, 0);
             }
         } else if kind == piece_hole() {
-            add_line_hole(u, w, o, i, slot, hole, 0, 0);
+            add_line_hole(var u, w, o, i, slot, hole, 0, 0);
             hole = hole + 1;
         } else if kind == piece_icon() {
-            add_line_unit(u, value, 0, 2, 0, 0);
+            add_line_unit(var u, value, 0, 2, 0, 0);
         }
     }
 }
 
-fn line_unit_is(u: &LineUnits, k: i64, kind: i64) -> bool {
+fn line_unit_is(u: LineUnits, k: i64, kind: i64) -> bool {
     return (cast<i64>(u.kind[k]) / kind) % 2 == 1;
 }
 
-fn remove_line_units(u: &var LineUnits, at: i64, count: i64) -> void {
+fn remove_line_units(var u: LineUnits, at: i64, count: i64) -> void {
     for at..u.count - count |k| {
         u.width[k] = u.width[k + count];
         u.kind[k] = u.kind[k + count];
@@ -466,7 +466,7 @@ fn remove_line_units(u: &var LineUnits, at: i64, count: i64) -> void {
     u.count = u.count - count;
 }
 
-fn insert_line_newline(u: &var LineUnits, at: i64, byte: i64) -> void {
+fn insert_line_newline(var u: LineUnits, at: i64, byte: i64) -> void {
     if u.count >= max_line_units() {
         return;
     }
@@ -487,7 +487,7 @@ fn insert_line_newline(u: &var LineUnits, at: i64, byte: i64) -> void {
     u.count = u.count + 1;
 }
 
-fn break_units_middle(u: &var LineUnits) -> void {
+fn break_units_middle(var u: LineUnits) -> void {
     if !u.open {
         return;
     }
@@ -538,12 +538,12 @@ fn break_units_middle(u: &var LineUnits) -> void {
     }
     if best_left == best_right {
         let byte = cast<i64>(u.end[best_left - 1]);
-        insert_line_newline(u, best_left, byte);
+        insert_line_newline(var u, best_left, byte);
         return;
     }
     let first = cast<i64>(u.start[best_left]);
     let last = cast<i64>(u.end[best_right - 1]);
-    remove_line_units(u, best_left + 1, best_right - best_left - 1);
+    remove_line_units(var u, best_left + 1, best_right - best_left - 1);
     u.width[best_left] = 0;
     u.kind[best_left] = cast<u8>(unit_newline());
     u.units[best_left] = 0;
@@ -561,7 +561,7 @@ pub fn no_line_ranges() -> LineRanges {
     return LineRanges { count: 0, from: [32]i64{}, to: [32]i64{} };
 }
 
-fn emit_line_range(r: &var LineRanges, from: i64, to: i64) -> void {
+fn emit_line_range(var r: LineRanges, from: i64, to: i64) -> void {
     if r.count < max_wrap_lines() {
         r.from[r.count] = from;
         r.to[r.count] = to;
@@ -575,11 +575,11 @@ struct LineRoom {
     room: i64,
 }
 
-fn line_fits(room: &LineRoom, from: i64, to: i64) -> bool {
+fn line_fits(room: LineRoom, from: i64, to: i64) -> bool {
     return (room.prefix[to] - room.prefix[from]) * room.size <= room.room * 1000;
 }
 
-fn trim_line_units(u: &LineUnits, line: i64, at: i64) -> i64 {
+fn trim_line_units(u: LineUnits, line: i64, at: i64) -> i64 {
     var e = at;
     while e > line and line_unit_is(u, e - 1, unit_space()) {
         e = e - 1;
@@ -587,7 +587,7 @@ fn trim_line_units(u: &LineUnits, line: i64, at: i64) -> i64 {
     return e;
 }
 
-fn line_breaks_before(u: &LineUnits, p: i64, mode: i64) -> bool {
+fn line_breaks_before(u: LineUnits, p: i64, mode: i64) -> bool {
     let space_before = line_unit_is(u, p - 1, unit_space());
     let space_here = line_unit_is(u, p, unit_space());
     if mode > 0 {
@@ -603,7 +603,7 @@ fn line_breaks_before(u: &LineUnits, p: i64, mode: i64) -> bool {
     return allowed;
 }
 
-fn next_line_break(u: &LineUnits, p: i64, end: i64, mode: i64) -> i64 {
+fn next_line_break(u: LineUnits, p: i64, end: i64, mode: i64) -> i64 {
     var q = p + 1;
     while q < end {
         if line_breaks_before(u, q, mode) {
@@ -614,7 +614,7 @@ fn next_line_break(u: &LineUnits, p: i64, end: i64, mode: i64) -> i64 {
     return end;
 }
 
-fn wrap_line_units(u: &LineUnits, room: &LineRoom, start: i64, end: i64, mode: i64, r: &var LineRanges) -> void {
+fn wrap_line_units(u: LineUnits, room: LineRoom, start: i64, end: i64, mode: i64, var r: LineRanges) -> void {
     var line = start;
     var done = false;
     while !done and r.count < max_wrap_lines() {
@@ -632,10 +632,10 @@ fn wrap_line_units(u: &LineUnits, room: &LineRoom, start: i64, end: i64, mode: i
                 }
             }
             if split >= 0 {
-                emit_line_range(r, line, split);
+                emit_line_range(var r, line, split);
                 line = split;
             } else {
-                emit_line_range(r, line, stop);
+                emit_line_range(var r, line, stop);
                 done = at >= end;
                 line = at;
             }
@@ -650,14 +650,14 @@ fn wrap_line_units(u: &LineUnits, room: &LineRoom, start: i64, end: i64, mode: i
                     growing = false;
                 }
             }
-            emit_line_range(r, line, trim_line_units(u, line, fit));
+            emit_line_range(var r, line, trim_line_units(u, line, fit));
             done = fit >= end;
             line = fit;
         }
     }
 }
 
-fn line_text_size(o: &Overlay, i: i64) -> i64 {
+fn line_text_size(o: Overlay, i: i64) -> i64 {
     let base = text_picture(o, i);
     if base > 0 {
         return base;
@@ -665,13 +665,13 @@ fn line_text_size(o: &Overlay, i: i64) -> i64 {
     return cast<i64>(o.h[i]);
 }
 
-pub fn text_line_ranges(u: &var LineUnits, o: &Overlay, i: i64, r: &var LineRanges) -> void {
+pub fn text_line_ranges(var u: LineUnits, o: Overlay, i: i64, var r: LineRanges) -> void {
     r.count = 0;
     if u.count == 0 {
         return;
     }
     if text_breaks_middle(o, i) {
-        break_units_middle(u);
+        break_units_middle(var u);
     }
     var room = LineRoom { prefix: [2049]i64{}, size: math::max<i64>(line_text_size(o, i), 0), room: cast<i64>(o.w[i]) };
     for 0..u.count |k| {
@@ -684,9 +684,9 @@ pub fn text_line_ranges(u: &var LineUnits, o: &Overlay, i: i64, r: &var LineRang
     while k <= u.count and r.count < max_wrap_lines() {
         if k == u.count or line_unit_is(u, k, unit_newline()) {
             if wraps {
-                wrap_line_units(u, &room, start, k, mode, r);
+                wrap_line_units(u, room, start, k, mode, var r);
             } else {
-                emit_line_range(r, start, k);
+                emit_line_range(var r, start, k);
             }
             start = k + 1;
         }
@@ -695,9 +695,9 @@ pub fn text_line_ranges(u: &var LineUnits, o: &Overlay, i: i64, r: &var LineRang
     if text_trims(o, i) {
         for 0..r.count |n| {
             let from = r.from[n];
-            if !line_fits(&room, from, r.to[n]) {
+            if !line_fits(room, from, r.to[n]) {
                 var cut = from;
-                while cut < r.to[n] and line_fits(&room, from, cut + 1) {
+                while cut < r.to[n] and line_fits(room, from, cut + 1) {
                     cut = cut + 1;
                 }
                 r.to[n] = trim_line_units(u, from, cut);
@@ -706,7 +706,7 @@ pub fn text_line_ranges(u: &var LineUnits, o: &Overlay, i: i64, r: &var LineRang
     }
 }
 
-pub fn line_range_bytes(u: &LineUnits, r: &LineRanges, n: i64, length: i64, starts: &var [32]i64, ends: &var [32]i64) -> void {
+pub fn line_range_bytes(u: LineUnits, r: LineRanges, n: i64, length: i64, var starts: [32]i64, var ends: [32]i64) -> void {
     let from = r.from[n];
     let to = r.to[n];
     var first = length;
@@ -723,7 +723,7 @@ pub fn line_range_bytes(u: &LineUnits, r: &LineRanges, n: i64, length: i64, star
     ends[n] = math::clamp<i64>(last, starts[n], length);
 }
 
-pub fn line_range_width(u: &LineUnits, r: &LineRanges, n: i64) -> i64 {
+pub fn line_range_width(u: LineUnits, r: LineRanges, n: i64) -> i64 {
     var total = 0;
     for r.from[n]..r.to[n] |k| {
         total = total + cast<i64>(u.width[k]);
@@ -731,28 +731,28 @@ pub fn line_range_width(u: &LineUnits, r: &LineRanges, n: i64) -> i64 {
     return total;
 }
 
-pub fn text_line_units(w: &TextWidths, o: &Overlay, i: i64, u: &var LineUnits) -> bool {
+pub fn text_line_units(w: TextWidths, o: Overlay, i: i64, var u: LineUnits) -> bool {
     if is_raw_text(o, i) {
         var raw = [2048]u8{};
-        let n = copy_raw_text(o, i, &var raw);
+        let n = copy_raw_text(o, i, var raw);
         let holes = no_text_holes();
-        byte_line_units(w, o, i, &raw, n, &holes, true, u);
+        byte_line_units(w, o, i, raw, n, holes, true, var u);
         return true;
     }
     let id = cast<i64>(o.text[i]);
     if id < 0 or id >= max_measured_texts() or w.piece_count[id] == 0 {
         return false;
     }
-    stream_line_units(w, o, i, id, u);
+    stream_line_units(w, o, i, id, var u);
     return true;
 }
 
-pub fn measure_lines(w: &TextWidths, o: &Overlay, i: i64) -> i64 {
+pub fn measure_lines(w: TextWidths, o: Overlay, i: i64) -> i64 {
     if i < 0 or i >= o.count or o.kind[i] != cast<i32>(overlay_text()) or !text_measured(w) {
         return 0;
     }
     var u = new_line_units();
-    if !text_line_units(w, o, i, &var u) {
+    if !text_line_units(w, o, i, var u) {
         let width = unscaled_text_width(w, o, i);
         if width <= 0.0 {
             return 0;
@@ -763,7 +763,7 @@ pub fn measure_lines(w: &TextWidths, o: &Overlay, i: i64) -> i64 {
         return math::clamp<i64>(cast<i64>(math::ceil<f64>(width / cast<f64>(o.w[i]))), 1, max_wrap_lines());
     }
     var r = no_line_ranges();
-    text_line_ranges(&var u, o, i, &var r);
+    text_line_ranges(var u, o, i, var r);
     return r.count;
 }
 
@@ -773,21 +773,21 @@ pub struct CountedBox {
     pub known: bool,
 }
 
-pub fn counted_text_box(w: &TextWidths, o: &Overlay, i: i64) -> CountedBox {
+pub fn counted_text_box(w: TextWidths, o: Overlay, i: i64) -> CountedBox {
     var found = CountedBox { lines: 0, widest: 0, known: false };
     if i < 0 or i >= o.count or o.kind[i] != cast<i32>(overlay_text()) or !text_measured(w) {
         return found;
     }
     var u = new_line_units();
-    if !text_line_units(w, o, i, &var u) {
+    if !text_line_units(w, o, i, var u) {
         return found;
     }
     var r = no_line_ranges();
-    text_line_ranges(&var u, o, i, &var r);
+    text_line_ranges(var u, o, i, var r);
     found.lines = r.count;
     found.known = true;
     for 0..r.count |n| {
-        found.widest = math::max<i64>(found.widest, line_range_width(&u, &r, n));
+        found.widest = math::max<i64>(found.widest, line_range_width(u, r, n));
     }
     return found;
 }

@@ -78,9 +78,8 @@ fn pick_cmap(data: []u8, cmap: i64) -> i64 {
 }
 
 pub fn read_metrics(data: []u8) -> FontMetrics {
-    var out = no_metrics();
     if mem::len(data) < 12 {
-        return move out;
+        return no_metrics();
     }
     var base = 0;
     if data[0] == 116 and data[1] == 116 and data[2] == 99 and data[3] == 102 {
@@ -91,40 +90,42 @@ pub fn read_metrics(data: []u8) -> FontMetrics {
     let hmtx = table_at(data, base, "hmtx");
     let cmap = table_at(data, base, "cmap");
     if head < 0 or hhea < 0 or hmtx < 0 or cmap < 0 {
-        return move out;
+        return no_metrics();
     }
     let chosen = pick_cmap(data, cmap);
     let units = u16_at(data, head + 18);
     let long_metrics = u16_at(data, hhea + 34);
     if chosen < 0 or units <= 0 or long_metrics <= 0 {
-        return move out;
+        return no_metrics();
     }
-    out.data = data;
-    out.ok = true;
-    out.units = units;
-    out.hmtx = hmtx;
-    out.long_metrics = long_metrics;
-    out.cmap = chosen;
-    out.format = u16_at(data, chosen);
     let gpos = table_at(data, base, "GPOS");
+    var lookups = [32]i64{};
+    var lookup_count = 0;
     if gpos >= 0 {
-        out.lookup_count = read_lookups(data, gpos, "kern", "kern", &var out.lookups);
+        lookup_count = read_lookups(data, gpos, "kern", "kern", var lookups);
     }
-    if out.lookup_count == 0 {
-        out.kern = table_at(data, base, "kern");
+    var kern = -1;
+    if lookup_count == 0 {
+        kern = table_at(data, base, "kern");
     }
     let gsub = table_at(data, base, "GSUB");
+    var ligatures = [32]i64{};
+    var ligature_count = 0;
     if gsub >= 0 {
-        out.ligature_count = read_lookups(data, gsub, "liga", "rlig", &var out.ligatures);
+        ligature_count = read_lookups(data, gsub, "liga", "rlig", var ligatures);
     }
-    return move out;
+    return FontMetrics {
+        data: data, ok: true, units: units, hmtx: hmtx, long_metrics: long_metrics,
+        cmap: chosen, format: u16_at(data, chosen), lookups: lookups, lookup_count: lookup_count,
+        kern: kern, ligatures: ligatures, ligature_count: ligature_count,
+    };
 }
 
 fn tag_is(data: []u8, at: i64, tag: []u8) -> bool {
     return data[at] == tag[0] and data[at + 1] == tag[1] and data[at + 2] == tag[2] and data[at + 3] == tag[3];
 }
 
-fn read_lookups(data: []u8, table: i64, tag: []u8, other: []u8, out: &var [32]i64) -> i64 {
+fn read_lookups(data: []u8, table: i64, tag: []u8, other: []u8, var out: [32]i64) -> i64 {
     if u16_at(data, table) != 1 {
         return 0;
     }
@@ -320,7 +321,7 @@ fn pair_in(data: []u8, at: i64, left: i64, right: i64) -> PairHit {
     return hit;
 }
 
-fn lookup_pair(m: &FontMetrics, lookup: i64, left: i64, right: i64) -> PairHit {
+fn lookup_pair(m: FontMetrics, lookup: i64, left: i64, right: i64) -> PairHit {
     let data = m.data;
     let kind = u16_at(data, lookup);
     let count = u16_at(data, lookup + 4);
@@ -341,7 +342,7 @@ fn lookup_pair(m: &FontMetrics, lookup: i64, left: i64, right: i64) -> PairHit {
     return PairHit { found: false, amount: 0, skip: false };
 }
 
-fn kern_table_pair(m: &FontMetrics, left: i64, right: i64) -> i64 {
+fn kern_table_pair(m: FontMetrics, left: i64, right: i64) -> i64 {
     let data = m.data;
     let at = m.kern;
     if u16_at(data, at) != 0 {
@@ -379,7 +380,7 @@ fn kern_table_pair(m: &FontMetrics, left: i64, right: i64) -> i64 {
     return total;
 }
 
-fn glyph_of(m: &FontMetrics, code: i64) -> i64 {
+fn glyph_of(m: FontMetrics, code: i64) -> i64 {
     let data = m.data;
     let at = m.cmap;
     if m.format == 12 {
@@ -434,14 +435,14 @@ fn glyph_of(m: &FontMetrics, code: i64) -> i64 {
     return 0;
 }
 
-pub fn font_advance(m: &FontMetrics, code: i64) -> i64 {
+pub fn font_advance(m: FontMetrics, code: i64) -> i64 {
     if !m.ok {
         return -1;
     }
     return glyph_advance(m, glyph_of(m, code));
 }
 
-fn glyph_advance(m: &FontMetrics, glyph: i64) -> i64 {
+fn glyph_advance(m: FontMetrics, glyph: i64) -> i64 {
     if glyph <= 0 {
         return -1;
     }
@@ -483,7 +484,7 @@ pub struct Joined {
     pub parts: i64,
 }
 
-fn ligature_at(m: &FontMetrics, w: &Widther, lookup: i64, at: i64) -> Joined {
+fn ligature_at(m: FontMetrics, w: Widther, lookup: i64, at: i64) -> Joined {
     let data = m.data;
     let kind = u16_at(data, lookup);
     let subtables = u16_at(data, lookup + 4);
@@ -520,7 +521,7 @@ fn ligature_at(m: &FontMetrics, w: &Widther, lookup: i64, at: i64) -> Joined {
     return Joined { glyph: 0, parts: 0 };
 }
 
-fn join_ligatures(w: &var Widther, m: &FontMetrics) -> void {
+fn join_ligatures(var w: Widther, m: FontMetrics) -> void {
     for 0..m.ligature_count |k| {
         var at = 0;
         while at < w.count {
@@ -552,7 +553,7 @@ pub struct Kerned {
     pub skips: i64,
 }
 
-fn pair_units(m: &FontMetrics, left: i64, right: i64, skips: i64) -> Kerned {
+fn pair_units(m: FontMetrics, left: i64, right: i64, skips: i64) -> Kerned {
     if m.lookup_count == 0 {
         if m.kern < 0 {
             return Kerned { amount: 0, skips: 0 };
@@ -577,11 +578,11 @@ fn pair_units(m: &FontMetrics, left: i64, right: i64, skips: i64) -> Kerned {
     return Kerned { amount: total, skips: next };
 }
 
-fn flush_run(w: &var Widther, m: &FontMetrics) -> void {
+fn flush_run(var w: Widther, m: FontMetrics) -> void {
     if w.count == 0 {
         return;
     }
-    join_ligatures(w, m);
+    join_ligatures(var w, m);
     var units = 0;
     var skips = 0;
     for 0..w.count |k| {
@@ -600,9 +601,9 @@ fn flush_run(w: &var Widther, m: &FontMetrics) -> void {
     w.count = 0;
 }
 
-fn add_units(w: &var Widther, m: &FontMetrics, code: i64) -> void {
+fn add_units(var w: Widther, m: FontMetrics, code: i64) -> void {
     if code == 10 {
-        flush_run(w, m);
+        flush_run(var w, m);
         w.widest = math::max<i64>(w.widest, w.total);
         w.total = 0;
         return;
@@ -616,7 +617,7 @@ fn add_units(w: &var Widther, m: &FontMetrics, code: i64) -> void {
         w.codes[w.count] = code;
         w.count = w.count + 1;
     } else {
-        flush_run(w, m);
+        flush_run(var w, m);
         w.total = w.total + estimate_advance(code) * m.units;
     }
 }
@@ -679,7 +680,7 @@ fn placeholder_end(template: []u8, k: i64, length: i64) -> i64 {
     return -1;
 }
 
-pub fn template_width(m: &FontMetrics, icons: &IconRatios, template: []u8, length: i64) -> i64 {
+pub fn template_width(m: FontMetrics, icons: IconRatios, template: []u8, length: i64) -> i64 {
     var w = new_widther();
     let line = template[0..length];
     var k = 0;
@@ -687,27 +688,27 @@ pub fn template_width(m: &FontMetrics, icons: &IconRatios, template: []u8, lengt
         let close = placeholder_end(template, k, length);
         if close >= 0 {
             k = close + 1;
-            flush_run(&var w, m);
+            flush_run(var w, m);
         } else {
             let icon = icon_end(line, k);
             if icon >= 0 {
                 let id = icon_named(icons.names, icons.count, line[k + 6..icon]);
-                flush_run(&var w, m);
+                flush_run(var w, m);
                 if id >= 0 and id < 512 {
                     w.total = w.total + (icons.ratio[id] * icon_scale_milli(line[k + 6..icon]) + 500) / 1000 * m.units;
                 }
                 k = icon + 1;
             } else {
-                add_units(&var w, m, code_at(template, k, length));
+                add_units(var w, m, code_at(template, k, length));
                 k = k + code_length(template, k, length);
             }
         }
     }
-    flush_run(&var w, m);
+    flush_run(var w, m);
     return units_to_width(math::max<i64>(w.widest, w.total), m.units);
 }
 
-pub fn shaped_width(m: &FontMetrics, text: []u8) -> i64 {
+pub fn shaped_width(m: FontMetrics, text: []u8) -> i64 {
     if !m.ok {
         return -1;
     }
@@ -719,17 +720,17 @@ pub fn shaped_width(m: &FontMetrics, text: []u8) -> i64 {
         if code == 10 or glyph_advance(m, glyph_of(m, code)) < 0 {
             return -1;
         }
-        add_units(&var w, m, code);
+        add_units(var w, m, code);
         k = k + code_length(text, k, length);
     }
-    flush_run(&var w, m);
+    flush_run(var w, m);
     return units_to_width(w.total, m.units);
 }
 
-pub fn char_width(m: &FontMetrics, code: i64) -> i64 {
+pub fn char_width(m: FontMetrics, code: i64) -> i64 {
     var w = new_widther();
-    add_units(&var w, m, code);
-    flush_run(&var w, m);
+    add_units(var w, m, code);
+    flush_run(var w, m);
     return units_to_width(w.total, m.units);
 }
 

@@ -10,7 +10,7 @@ pub fn new_win_warps() -> WinWarps {
     return WinWarps { pixels: [512]usize{}, widths: [512]i64{}, heights: [512]i64{} };
 }
 
-pub fn win_warps_drop(warps: &var WinWarps) -> void {
+pub fn win_warps_drop(var warps: WinWarps) -> void {
     for 0..512 |id| {
         if warps.pixels[id] != 0 {
             // SAFETY: the pixels came from VirtualAlloc in win_warp_copy.
@@ -31,13 +31,13 @@ fn win_no_warp_source() -> WinWarpSource {
 }
 
 fn win_image_size(image: usize) -> WinWarpSource {
-    var width = WinOut { value: 0 };
-    var height = WinOut { value: 0 };
+    var width = [1]WinOut{ WinOut { value: 0 } };
+    var height = [1]WinOut{ WinOut { value: 0 } };
     // SAFETY: image is a valid GDI+ image; the outputs live for the calls.
-    unsafe GdipGetImageWidth(image, &var width);
+    unsafe GdipGetImageWidth(image, ffi_mut_slot_ptr<WinOut>(var width));
     // SAFETY: as above.
-    unsafe GdipGetImageHeight(image, &var height);
-    return WinWarpSource { pixels: 0, width: cast<i64>(width.value % 4294967296), height: cast<i64>(height.value % 4294967296) };
+    unsafe GdipGetImageHeight(image, ffi_mut_slot_ptr<WinOut>(var height));
+    return WinWarpSource { pixels: 0, width: cast<i64>(width[0].value % 4294967296), height: cast<i64>(height[0].value % 4294967296) };
 }
 
 fn win_warp_copy(image: usize) -> WinWarpSource {
@@ -49,7 +49,7 @@ fn win_warp_copy(image: usize) -> WinWarpSource {
     let rect_view = rect.as_slice();
     var data = [4]usize{};
     var data_view = data.as_mut_slice();
-    let data_at = win_mut_address_words(&var data_view);
+    let data_at = win_mut_address_words(var data_view);
     // SAFETY: rect is a GpRect and data a BitmapData (32 bytes); 925707 asks for premultiplied BGRA rows.
     if unsafe GdipBitmapLockBits(image, win_address_u32(rect_view), 1, 925707, data_at) != 0 {
         return win_no_warp_source();
@@ -57,10 +57,10 @@ fn win_warp_copy(image: usize) -> WinWarpSource {
     let bytes = size.width * size.height * 4;
     // SAFETY: plain call; returns zeroed memory or 0, freed by win_warps_drop.
     let pixels = unsafe VirtualAlloc(0, cast<usize>(bytes), 12288, 4);
-    let stride = cast<i64>(data[1] % 4294967296);
+    let stride = cast<i64>(data_view[1] % 4294967296);
     if pixels != 0 and stride >= size.width * 4 {
         // SAFETY: the locked rows hold stride * height bytes until the unlock below.
-        let from = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const u32>>(data[2]), stride / 4 * size.height);
+        let from = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const u32>>(data_view[2]), stride / 4 * size.height);
         // SAFETY: pixels holds width * height values until VirtualFree.
         let to = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<u32>>(pixels), size.width * size.height);
         for 0..size.height |y| {
@@ -81,7 +81,7 @@ fn win_warp_copy(image: usize) -> WinWarpSource {
     return WinWarpSource { pixels: pixels, width: size.width, height: size.height };
 }
 
-fn win_warp_source(canvas: &var WinCanvas, id: i64, image: usize) -> WinWarpSource {
+fn win_warp_source(var canvas: WinCanvas, id: i64, image: usize) -> WinWarpSource {
     let seen = view_slot_of(id);
     if seen >= 0 {
         let size = win_image_size(image);
@@ -112,7 +112,7 @@ struct WinWarpTarget {
     clip: PaintBox,
 }
 
-fn win_warp_target(canvas: &WinCanvas, it: &Overlay, i: i64, s: f64) -> WinWarpTarget {
+fn win_warp_target(canvas: WinCanvas, it: Overlay, i: i64, s: f64) -> WinWarpTarget {
     let g = canvas.graphics;
     let screen = PaintBox { x0: 0, y0: 0, x1: canvas.width, y1: canvas.height };
     var target = WinWarpTarget { pixels: 0, clip: screen };
@@ -126,16 +126,16 @@ fn win_warp_target(canvas: &WinCanvas, it: &Overlay, i: i64, s: f64) -> WinWarpT
         target.pixels = canvas.layers.scratch.pixels;
     } else if g == canvas.light.graphics {
         target.pixels = canvas.light.pixels;
-        target.clip = win_box_and(&canvas.area, &screen);
+        target.clip = win_box_and(canvas.area, screen);
     } else {
         target.pixels = canvas.pixels;
-        target.clip = win_box_and(&canvas.area, &screen);
+        target.clip = win_box_and(canvas.area, screen);
     }
     if it.clip_w[i] >= 0 {
         let x0 = cast<f64>(it.clip_x[i]) * s;
         let y0 = cast<f64>(it.clip_y[i]) * s;
         let item = PaintBox { x0: win_ceil(x0 - 0.5), y0: win_ceil(y0 - 0.5), x1: win_ceil(x0 + cast<f64>(it.clip_w[i]) * s - 0.5), y1: win_ceil(y0 + cast<f64>(it.clip_h[i]) * s - 0.5) };
-        target.clip = win_box_and(&target.clip, &item);
+        target.clip = win_box_and(target.clip, item);
     }
     return target;
 }
@@ -169,12 +169,12 @@ fn win_warp_factor(color: i64, alpha: i64) -> u32 {
     return cast<u32>((color * alpha * 256 + 127500) / 255000);
 }
 
-pub fn win_warp_cpu(canvas: &var WinCanvas, image: usize, it: &Overlay, i: i64, s: f64) -> bool {
+pub fn win_warp_cpu(var canvas: WinCanvas, image: usize, it: Overlay, i: i64, s: f64) -> bool {
     let target = win_warp_target(canvas, it, i, s);
     if target.pixels == 0 {
         return false;
     }
-    let source = win_warp_source(canvas, cast<i64>(it.text[i]), image);
+    let source = win_warp_source(var canvas, cast<i64>(it.text[i]), image);
     if source.pixels == 0 or source.width <= 0 or source.height <= 0 {
         return false;
     }
@@ -216,7 +216,7 @@ pub fn win_warp_cpu(canvas: &var WinCanvas, image: usize, it: &Overlay, i: i64, 
             let ly = warp_y(it, i, at.c, at.r) * s * fy;
             corners[n] = WinWarpPoint { x: cx + lx * ca - ly * sa, y: cy + lx * sa + ly * ca, u: cast<f64>(sx) + cast<f64>(sw) * cast<f64>(at.c) / cast<f64>(cols), v: cast<f64>(sy) + cast<f64>(sh) * cast<f64>(at.r) / cast<f64>(rows) };
         }
-        win_warp_triangle(&pen, &corners);
+        win_warp_triangle(pen, corners);
     }
     return true;
 }
@@ -232,7 +232,7 @@ fn win_edge_holds(a: WinWarpPoint, b: WinWarpPoint, y: f64) -> bool {
     return (a.y <= y and y < b.y) or (b.y <= y and y < a.y);
 }
 
-fn win_warp_triangle(pen: &WinWarpPen, p: &[3]WinWarpPoint) -> void {
+fn win_warp_triangle(pen: WinWarpPen, p: [3]WinWarpPoint) -> void {
     let a = p[0];
     let b = p[1];
     let c = p[2];
@@ -299,7 +299,7 @@ fn win_warp_triangle(pen: &WinWarpPen, p: &[3]WinWarpPoint) -> void {
     }
 }
 
-fn win_warp_sample(pen: &WinWarpPen, from: []u32, u: f64, v: f64) -> u32 {
+fn win_warp_sample(pen: WinWarpPen, from: []u32, u: f64, v: f64) -> u32 {
     var picked: u32 = 0;
     if pen.nearest {
         let x = math::clamp<i64>(win_floor(u), pen.x0, pen.x1);

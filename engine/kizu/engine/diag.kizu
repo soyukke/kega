@@ -88,26 +88,26 @@ pub fn diag_open(name: []u8) -> Diag {
 
 fn diag_join(dir: []u8, file: []u8) -> std::mem::Error!std::string::String {
     let allocator = mem::page_allocator();
-    var path = std::string::new(allocator);
+    var path = std::string::new_alloc(allocator);
     errdefer path.deinit(allocator);
-    try path.append_bytes(allocator, dir);
+    try path.append_bytes_alloc(allocator, dir);
     comptime if std::target::is_windows() {
-        try path.append_bytes(allocator, "\");
+        try path.append_bytes_alloc(allocator, "\");
     } else {
-        try path.append_bytes(allocator, "/");
+        try path.append_bytes_alloc(allocator, "/");
     }
-    try path.append_bytes(allocator, file);
+    try path.append_bytes_alloc(allocator, file);
     return move path;
 }
 
-fn diag_keep_last(crash: &[]u8, previous: &[]u8) -> void {
+fn diag_keep_last(crash: []u8, previous: []u8) -> void {
     let io = std::io::blocking();
     let had = std::fs::exists(io, crash) catch return;
     if !had {
         return;
     }
     let allocator = mem::page_allocator();
-    var text = std::fs::read_file(io, allocator, crash, mem::Limit::Unlimited) catch return;
+    var text = std::fs::read_file_alloc(io, allocator, crash, mem::Limit::Unlimited) catch return;
     defer text.deinit(allocator);
     if text.len() > diag_head_length() {
         std::fs::rename(io, crash, previous) catch return;
@@ -130,12 +130,12 @@ pub fn diag_open_at(dir: []u8) -> Diag {
     let previous_path = previous.as_bytes();
     let startup_path = startup.as_bytes();
     let io = std::io::blocking();
-    diag_keep_last(&crash_path, &previous_path);
+    diag_keep_last(crash_path, previous_path);
     let line = diag_head(0);
     let head_bytes = line.as_bytes();
-    std::fs::write_file(io, &crash_path, &head_bytes) catch return diag;
+    std::fs::write_file(io, crash_path, head_bytes) catch return diag;
     let empty = "";
-    std::fs::write_file(io, &startup_path, &empty) catch return diag;
+    std::fs::write_file(io, startup_path, empty) catch return diag;
     diag.head = diag_fd(crash_path, false);
     diag.steps = diag_fd(startup_path, true);
     let tail = diag_fd(crash_path, true);
@@ -156,22 +156,22 @@ pub fn diag_open_at(dir: []u8) -> Diag {
     return diag;
 }
 
-pub fn diag_step(diag: &var Diag, name: []u8) -> void {
+pub fn diag_step(var diag: Diag, name: []u8) -> void {
     if !diag.ready {
         return;
     }
     let allocator = mem::page_allocator();
-    var line = std::string::new(allocator);
+    var line = std::string::new_alloc(allocator);
     defer line.deinit(allocator);
-    std::fmt::append_i64(allocator, &var line, std::process::monotonic_millis() - diag.began) catch return;
-    line.append_bytes(allocator, " ms ") catch return;
-    line.append_bytes(allocator, name) catch return;
-    line.append_byte(allocator, 10) catch return;
+    std::fmt::append_i64_alloc(allocator, var line, std::process::monotonic_millis() - diag.began) catch return;
+    line.append_bytes_alloc(allocator, " ms ") catch return;
+    line.append_bytes_alloc(allocator, name) catch return;
+    line.append_byte_alloc(allocator, 10) catch return;
     let bytes = line.as_bytes();
     diag_put(diag.steps, bytes);
 }
 
-pub fn diag_frame(diag: &var Diag) -> void {
+pub fn diag_frame(var diag: Diag) -> void {
     diag.frame = diag.frame + 1;
     if !diag.ready {
         return;
@@ -181,7 +181,7 @@ pub fn diag_frame(diag: &var Diag) -> void {
     diag_put_head(diag.head, bytes);
 }
 
-pub fn diag_close(diag: &var Diag) -> void {
+pub fn diag_close(var diag: Diag) -> void {
     if !diag.ready {
         return;
     }
@@ -194,5 +194,5 @@ pub fn diag_close(diag: &var Diag) -> void {
     let bytes = diag.path.as_bytes();
     let path = bytes[0..diag.path_length];
     let io = std::io::blocking();
-    std::fs::remove_file(io, &path) catch return;
+    std::fs::remove_file(io, path) catch return;
 }

@@ -20,7 +20,7 @@ extern "c" fn CGShieldingWindowLevel() -> i32
 extern "c" fn CFArrayGetCount(array: usize) -> i64
 @link_framework("CoreFoundation")
 extern "c" fn CFArrayGetValueAtIndex(array: usize, index: i64) -> usize
-fn capture_resolution(w: &var Window, id: u32, width: i64, height: i64) -> bool {
+fn capture_resolution(var w: Window, id: u32, width: i64, height: i64) -> bool {
     // SAFETY: the display and mode are valid for the lifetime of their owning array or capture.
     let modes = unsafe CGDisplayCopyAllDisplayModes(id, 0);
     if modes == 0 {
@@ -61,7 +61,7 @@ fn capture_resolution(w: &var Window, id: u32, width: i64, height: i64) -> bool 
     unsafe CFRelease(modes);
     return good;
 }
-fn mac_restore_resolution(w: &var Window) -> void {
+fn mac_restore_resolution(var w: Window) -> void {
     if w.original_mode != 0 {
         // SAFETY: the display and mode are valid for the lifetime of their owning array or capture.
         unsafe CGDisplaySetDisplayMode(w.display_id, w.original_mode, 0);
@@ -73,14 +73,14 @@ fn mac_restore_resolution(w: &var Window) -> void {
     }
 }
 
-fn mac_set_frame(o: &Objc, window: usize, box: Quad) -> void {
+fn mac_set_frame(o: Objc, window: usize, box: Quad) -> void {
     // SAFETY: the selector accepts an NSRect by value and a BOOL on arm64.
     let f = unsafe cast<extern "c" fn(usize, usize, f64, f64, f64, f64, bool) -> void>(unsafe ptr_from_int<ptr<const u8>>(o.send));
     // SAFETY: the selector accepts an NSRect by value and a BOOL on arm64.
     unsafe f(window, sel(c"setFrame:display:"), box.a, box.b, box.c, box.d, true);
 }
 
-fn mac_set_form(o: &Objc, w: &var Window, form: i64, width: i64, height: i64) -> void {
+fn mac_set_form(o: Objc, var w: Window, form: i64, width: i64, height: i64) -> void {
     if form < 0 or form > 3 or (form == 3 and (width <= 0 or height <= 0)) {
         return;
     }
@@ -93,14 +93,14 @@ fn mac_set_form(o: &Objc, w: &var Window, form: i64, width: i64, height: i64) ->
         w.saved_level = send0(o, w.window, c"level");
         w.saved_presentation = send0(o, w.app, c"presentationOptions");
     }
-    mac_restore_resolution(w);
+    mac_restore_resolution(var w);
     let screen = send0(o, w.window, c"screen");
     var next = form;
     if next == 3 {
         let info = send0(o, screen, c"deviceDescription");
         let number = send1(o, info, c"objectForKey:", cstring(o, c"NSScreenNumber"));
         let id = cast<u32>(send0(o, number, c"unsignedIntValue"));
-        if id == 0 or !capture_resolution(w, id, width, height) {
+        if id == 0 or !capture_resolution(var w, id, width, height) {
             next = 0;
         }
     }
@@ -125,5 +125,5 @@ fn mac_set_form(o: &Objc, w: &var Window, form: i64, width: i64, height: i64) ->
     mac_set_frame(o, w.window, frame);
     send1(o, w.window, c"makeKeyAndOrderFront:", 0);
     w.form = next;
-    measure(o, w);
+    measure(o, var w);
 }

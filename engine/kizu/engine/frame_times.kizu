@@ -110,7 +110,7 @@ pub fn new_paint_clock() -> PaintClock {
     return PaintClock { on: false, items: 0, mode: paint_mode_none(), patches: 0, area: 0, boxes: 0.0, prepare: 0.0, kind: [10]f64{}, count: [10]i64{} };
 }
 
-pub fn paint_clock_add(clock: &var PaintClock, kind: i64, seconds: f64) -> void {
+pub fn paint_clock_add(var clock: PaintClock, kind: i64, seconds: f64) -> void {
     if kind < 0 or kind >= paint_kinds() {
         return;
     }
@@ -118,7 +118,7 @@ pub fn paint_clock_add(clock: &var PaintClock, kind: i64, seconds: f64) -> void 
     clock.count[kind] = clock.count[kind] + 1;
 }
 
-fn paint_clock_reset(clock: &var PaintClock) -> void {
+fn paint_clock_reset(var clock: PaintClock) -> void {
     clock.items = 0;
     clock.mode = paint_mode_none();
     clock.patches = 0;
@@ -152,28 +152,28 @@ fn new_times_line() -> TimesLine {
     return TimesLine { bytes: [1024]u8{}, length: 0 };
 }
 
-fn times_byte(line: &var TimesLine, byte: u8) -> void {
+fn times_byte(var line: TimesLine, byte: u8) -> void {
     if line.length < 1024 {
         line.bytes[line.length] = byte;
         line.length = line.length + 1;
     }
 }
 
-fn times_text(line: &var TimesLine, text: []u8) -> void {
+fn times_text(var line: TimesLine, text: []u8) -> void {
     for 0..mem::len(text) |k| {
-        times_byte(line, text[k]);
+        times_byte(var line, text[k]);
     }
 }
 
-fn times_number(line: &var TimesLine, value: i64) -> void {
-    times_byte(line, 32);
-    times_digits(line, value);
+fn times_number(var line: TimesLine, value: i64) -> void {
+    times_byte(var line, 32);
+    times_digits(var line, value);
 }
 
-fn times_digits(line: &var TimesLine, value: i64) -> void {
+fn times_digits(var line: TimesLine, value: i64) -> void {
     var rest = value;
     if rest < 0 {
-        times_byte(line, 45);
+        times_byte(var line, 45);
         rest = 0 - rest;
     }
     var digits = [20]u8{};
@@ -187,12 +187,12 @@ fn times_digits(line: &var TimesLine, value: i64) -> void {
     }
     while n > 0 {
         n = n - 1;
-        times_byte(line, digits[n]);
+        times_byte(var line, digits[n]);
     }
 }
 
-fn times_micros(line: &var TimesLine, seconds: f64) -> void {
-    times_number(line, cast<i64>(math::round<f64>(seconds * 1000000.0)));
+fn times_micros(var line: TimesLine, seconds: f64) -> void {
+    times_number(var line, cast<i64>(math::round<f64>(seconds * 1000000.0)));
 }
 
 fn times_fd(path: []u8) -> i32 {
@@ -224,20 +224,20 @@ pub fn frame_times_open(path: []u8) -> FrameTimes {
         return times;
     }
     var line = new_times_line();
-    times_text(&var line, "# kega-frame-times 1 us");
-    times_byte(&var line, 10);
-    times_text(&var line, frame_times_columns());
-    times_byte(&var line, 10);
+    times_text(var line, "# kega-frame-times 1 us");
+    times_byte(var line, 10);
+    times_text(var line, frame_times_columns());
+    times_byte(var line, 10);
     let all = line.bytes.as_bytes();
     let head = all[0..line.length];
     let io = std::io::blocking();
-    std::fs::write_file(io, &path, &head) catch return times;
+    std::fs::write_file(io, path, head) catch return times;
     times.fd = times_fd(path);
     times.on = times.fd >= 0;
     return times;
 }
 
-pub fn frame_times_mark(times: &var FrameTimes, span: i64, now: f64) -> void {
+pub fn frame_times_mark(var times: FrameTimes, span: i64, now: f64) -> void {
     if !times.on or times.frame == 0 or span < 0 or span >= span_count() {
         return;
     }
@@ -245,42 +245,42 @@ pub fn frame_times_mark(times: &var FrameTimes, span: i64, now: f64) -> void {
     times.mark = now;
 }
 
-pub fn frame_times_next(times: &var FrameTimes, paint: &var PaintClock, now: f64) -> void {
+pub fn frame_times_next(var times: FrameTimes, var paint: PaintClock, now: f64) -> void {
     if !times.on {
         return;
     }
     if times.frame == 0 {
         times.first = now;
     } else {
-        frame_times_mark(times, span_other(), now);
+        frame_times_mark(var times, span_other(), now);
         frame_times_write(times, paint, now);
     }
     times.frame = times.frame + 1;
     times.began = now;
     times.mark = now;
     times.spans = [12]f64{};
-    paint_clock_reset(paint);
+    paint_clock_reset(var paint);
 }
 
-fn frame_times_write(times: &FrameTimes, paint: &PaintClock, now: f64) -> void {
+fn frame_times_write(times: FrameTimes, paint: PaintClock, now: f64) -> void {
     var line = new_times_line();
-    times_digits(&var line, times.frame);
-    times_micros(&var line, times.began - times.first);
-    times_micros(&var line, now - times.began);
+    times_digits(var line, times.frame);
+    times_micros(var line, times.began - times.first);
+    times_micros(var line, now - times.began);
     for 0..span_count() |k| {
-        times_micros(&var line, times.spans[k]);
+        times_micros(var line, times.spans[k]);
     }
-    times_number(&var line, paint.items);
-    times_number(&var line, paint.mode);
-    times_number(&var line, paint.patches);
-    times_number(&var line, paint.area);
-    times_micros(&var line, paint.boxes);
-    times_micros(&var line, paint.prepare);
+    times_number(var line, paint.items);
+    times_number(var line, paint.mode);
+    times_number(var line, paint.patches);
+    times_number(var line, paint.area);
+    times_micros(var line, paint.boxes);
+    times_micros(var line, paint.prepare);
     for 1..paint_kinds() |k| {
-        times_micros(&var line, paint.kind[k]);
-        times_number(&var line, paint.count[k]);
+        times_micros(var line, paint.kind[k]);
+        times_number(var line, paint.count[k]);
     }
-    times_byte(&var line, 10);
+    times_byte(var line, 10);
     let all = line.bytes.as_bytes();
     times_put(times.fd, all[0..line.length]);
 }

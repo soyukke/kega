@@ -10,7 +10,7 @@ struct LayoutBox {
     shown: bool,
 }
 
-fn layout_kind(o: &Overlay, i: i64) -> bool {
+fn layout_kind(o: Overlay, i: i64) -> bool {
     let kind = cast<i64>(o.kind[i]);
     return (kind == overlay_text() or kind == overlay_image()) and o.alpha[i] > 0 and o.rot[i] == 0;
 }
@@ -31,7 +31,7 @@ fn layout_glyph(lead: u8) -> f64 {
     return 0.0;
 }
 
-fn layout_box(o: &Overlay, i: i64, texts: &Words, widths: &TextWidths) -> LayoutBox {
+fn layout_box(o: Overlay, i: i64, texts: Words, widths: TextWidths) -> LayoutBox {
     let x = cast<f64>(o.x[i]);
     let y = cast<f64>(o.y[i]);
     if cast<i64>(o.kind[i]) == overlay_image() {
@@ -40,7 +40,7 @@ fn layout_box(o: &Overlay, i: i64, texts: &Words, widths: &TextWidths) -> Layout
         return LayoutBox { left: x - w / 2.0, top: y - h / 2.0, right: x + w / 2.0, bottom: y + h / 2.0, shown: w > 0.0 and h > 0.0 };
     }
     var buffer = [2048]u8{};
-    let length = fill_broken_text(o, i, texts, &var buffer);
+    let length = fill_broken_text(o, i, texts, var buffer);
     let all = buffer.as_bytes();
     var lines = 1;
     var widest = 0.0;
@@ -88,66 +88,66 @@ fn layout_box(o: &Overlay, i: i64, texts: &Words, widths: &TextWidths) -> Layout
     return LayoutBox { left: left, top: y - half * sy, right: right, bottom: y + half * sy, shown: length > 0 and right > left and sy > 0.0 };
 }
 
-fn layout_name(o: &Overlay, i: i64, texts: &Words, out: &var std::string::String) -> void {
+fn layout_name(o: Overlay, i: i64, texts: Words, var out: std::string::String) -> void {
     let allocator = mem::page_allocator();
-    out.append_bytes(allocator, " key=") catch return;
-    std::fmt::append_i64(allocator, out, cast<i64>(o.key[i])) catch return;
+    out.append_bytes_alloc(allocator, " key=") catch return;
+    std::fmt::append_i64_alloc(allocator, var out, cast<i64>(o.key[i])) catch return;
     if cast<i64>(o.kind[i]) == overlay_image() {
-        out.append_bytes(allocator, " image=") catch return;
-        std::fmt::append_i64(allocator, out, cast<i64>(o.text[i])) catch return;
+        out.append_bytes_alloc(allocator, " image=") catch return;
+        std::fmt::append_i64_alloc(allocator, var out, cast<i64>(o.text[i])) catch return;
         return;
     }
     var buffer = [2048]u8{};
-    let length = fill_broken_text(o, i, texts, &var buffer);
+    let length = fill_broken_text(o, i, texts, var buffer);
     let all = buffer.as_bytes();
-    out.append_bytes(allocator, " text='") catch return;
+    out.append_bytes_alloc(allocator, " text='") catch return;
     for 0..length |k| {
         if all[k] == 10 {
-            out.append_bytes(allocator, "/") catch return;
+            out.append_bytes_alloc(allocator, "/") catch return;
         } else {
-            out.append_bytes(allocator, all[k..k + 1]) catch return;
+            out.append_bytes_alloc(allocator, all[k..k + 1]) catch return;
         }
     }
-    out.append_bytes(allocator, "'") catch return;
+    out.append_bytes_alloc(allocator, "'") catch return;
     return;
 }
 
-fn layout_line(head: []u8, o: &Overlay, i: i64, j: i64, texts: &Words) -> void {
+fn layout_line(head: []u8, o: Overlay, i: i64, j: i64, texts: Words) -> void {
     let allocator = mem::page_allocator();
-    var line = std::string::new(allocator);
+    var line = std::string::new_alloc(allocator);
     defer line.deinit(allocator);
-    line.append_bytes(allocator, head) catch return;
-    layout_name(o, i, texts, &var line);
+    line.append_bytes_alloc(allocator, head) catch return;
+    layout_name(o, i, texts, var line);
     if j >= 0 {
-        layout_name(o, j, texts, &var line);
+        layout_name(o, j, texts, var line);
     }
     let bytes = line.as_bytes();
     print(bytes);
 }
 
-pub fn layout_report(o: &Overlay, aspect: f64, texts: fn(i64) -> []u8) -> i64 {
+pub fn layout_report(o: Overlay, aspect: f64, texts: fn(i64) -> []u8) -> i64 {
     let words = fixed_words(texts);
-    return layout_report_words(o, aspect, &words);
+    return layout_report_words(o, aspect, words);
 }
 
-pub fn layout_report_words(o: &Overlay, aspect: f64, texts: &Words) -> i64 {
+pub fn layout_report_words(o: Overlay, aspect: f64, texts: Words) -> i64 {
     let none = new_text_widths();
-    return layout_report_widths(o, &none, aspect, texts);
+    return layout_report_widths(o, none, aspect, texts);
 }
 
-fn layout_texts_over(widths: &TextWidths) -> void {
+fn layout_texts_over(widths: TextWidths) -> void {
     let allocator = mem::page_allocator();
-    var line = std::string::new(allocator);
+    var line = std::string::new_alloc(allocator);
     defer line.deinit(allocator);
-    line.append_bytes(allocator, "layout texts-over count=") catch return;
-    std::fmt::append_i64(allocator, &var line, max_measured_texts() + measured_texts_lost(widths)) catch return;
-    line.append_bytes(allocator, " max=") catch return;
-    std::fmt::append_i64(allocator, &var line, max_measured_texts()) catch return;
+    line.append_bytes_alloc(allocator, "layout texts-over count=") catch return;
+    std::fmt::append_i64_alloc(allocator, var line, max_measured_texts() + measured_texts_lost(widths)) catch return;
+    line.append_bytes_alloc(allocator, " max=") catch return;
+    std::fmt::append_i64_alloc(allocator, var line, max_measured_texts()) catch return;
     let bytes = line.as_bytes();
     print(bytes);
 }
 
-pub fn layout_report_widths(o: &Overlay, widths: &TextWidths, aspect: f64, texts: &Words) -> i64 {
+pub fn layout_report_widths(o: Overlay, widths: TextWidths, aspect: f64, texts: Words) -> i64 {
     var found = 0;
     if measured_texts_lost(widths) > 0 {
         layout_texts_over(widths);

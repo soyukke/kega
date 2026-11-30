@@ -4,8 +4,10 @@ import std::json;
 import std::mem;
 import std::string;
 
+pub error CliError = std::process::Error or std::io::Error or std::fs::Error or std::mem::Error or std::string::GrowError or std::json::DecodeError;
+
 fn kizu_version() -> []u8 {
-    return "v0.6.0";
+    return "v0.15.1";
 }
 
 pub struct Config {
@@ -32,7 +34,7 @@ fn usage() -> void {
     return;
 }
 
-pub fn main() -> !std::process::ExitStatus {
+pub fn main() -> CliError!std::process::ExitStatus {
     let allocator = mem::page_allocator();
     let io = std::io::blocking();
     if std::process::arg_count() < 1 {
@@ -62,29 +64,29 @@ pub fn main() -> !std::process::ExitStatus {
             target = try std::process::arg(2);
         }
         if mem::equal_bytes(target, "web") {
-            return status(try build_web(allocator, &game));
+            return status(try build_web(allocator, game));
         }
         if mem::equal_bytes(target, "native") {
-            return status(try build_native(allocator, &game));
+            return status(try build_native(allocator, game));
         }
         if mem::equal_bytes(target, "luau") {
-            return status(try build_luau(allocator, &game));
+            return status(try build_luau(allocator, game));
         }
         if mem::equal_bytes(target, "roblox") {
-            return status(try build_roblox(allocator, &game));
+            return status(try build_roblox(allocator, game));
         }
         if mem::equal_bytes(target, "mac") {
-            return status(try build_mac(allocator, &game));
+            return status(try build_mac(allocator, game));
         }
         if mem::equal_bytes(target, "win") {
-            return status(try build_win(allocator, &game));
+            return status(try build_win(allocator, game));
         }
         usage();
         return std::process::ExitStatus::Failure;
     }
     if mem::equal_bytes(command, "run") or mem::equal_bytes(command, "play") {
         // WHY: play は何度も呼ぶので、kizu のコードが headless より新しい時だけ作り直す。
-        if !(try build_native_when(allocator, &game, mem::equal_bytes(command, "play"))) {
+        if !(try build_native_when(allocator, game, mem::equal_bytes(command, "play"))) {
             return std::process::ExitStatus::Failure;
         }
         var shell = new_shell(allocator);
@@ -102,19 +104,19 @@ pub fn main() -> !std::process::ExitStatus {
         return status(try shell.run(io));
     }
     if mem::equal_bytes(command, "serve") {
-        return status(try serve(allocator, &game));
+        return status(try serve(allocator, game));
     }
     if mem::equal_bytes(command, "test") {
-        return status(try test(allocator, &game));
+        return status(try test(allocator, game));
     }
     if mem::equal_bytes(command, "verify") {
-        return status(try verify(allocator, &game));
+        return status(try verify(allocator, game));
     }
     if mem::equal_bytes(command, "lint") {
-        return status(try lint(allocator, &game));
+        return status(try lint(allocator, game));
     }
     if mem::equal_bytes(command, "states") {
-        if !(try build_native(allocator, &game)) {
+        if !(try build_native(allocator, game)) {
             return std::process::ExitStatus::Failure;
         }
         var shell = new_shell(allocator);
@@ -135,7 +137,7 @@ pub fn main() -> !std::process::ExitStatus {
             usage();
             return std::process::ExitStatus::Failure;
         }
-        return status(try video(allocator, &game, try std::process::arg(2), try std::process::arg(3), try std::process::arg(4)));
+        return status(try video(allocator, game, try std::process::arg(2), try std::process::arg(3), try std::process::arg(4)));
     }
     usage();
     return std::process::ExitStatus::Failure;
@@ -157,7 +159,7 @@ pub struct Game {
     pub config: Config,
 }
 
-fn (self: Game) deinit(allocator: Allocator) -> void {
+fn (move self: Game) deinit(allocator: Allocator) -> void {
     self.name.deinit(allocator);
     self.given.deinit(allocator);
     self.package.deinit(allocator);
@@ -186,24 +188,26 @@ fn name_start(given: []u8) -> i64 {
     return start;
 }
 
-fn append_game_dir(allocator: Allocator, dir: &var string::String, given: []u8) -> !void {
+fn append_game_dir(allocator: Allocator, var dir: string::String, given: []u8) -> CliError!void {
     if !is_folder(given) {
-        try dir.append_bytes(allocator, "games/");
+        try dir.append_bytes_alloc(allocator, "games/");
     }
-    try dir.append_bytes(allocator, given);
+    try dir.append_bytes_alloc(allocator, given);
     return;
 }
 
-fn has_game(io: Io, allocator: Allocator, given: []u8) -> !bool {
-    var path = string::new(allocator);
+fn has_game(io: Io, allocator: Allocator, given: []u8) -> CliError!bool {
+    var path = string::new_alloc(allocator);
     defer path.deinit(allocator);
-    try append_game_dir(allocator, &var path, given);
-    try path.append_bytes(allocator, "/kega.json");
-    let path_bytes = path.as_bytes();
-    if try std::fs::exists(io, path_bytes) {
-        return true;
+    try append_game_dir(allocator, var path, given);
+    try path.append_bytes_alloc(allocator, "/kega.json");
+    {
+        let path_bytes = path.as_bytes();
+        if try std::fs::exists(io, path_bytes) {
+            return true;
+        }
     }
-    try path.append_bytes(allocator, " が無い (ゲームは games/ の下の名前か、外に置いたゲームのフォルダで指す)");
+    try path.append_bytes_alloc(allocator, " が無い (ゲームは games/ の下の名前か、外に置いたゲームのフォルダで指す)");
     let message = path.as_bytes();
     try std::io::write_stderr_line(io, message);
     return false;
@@ -271,48 +275,47 @@ pub fn package_name(toml: []u8) -> []u8 {
     return "";
 }
 
-fn open_game(io: Io, allocator: Allocator, given: []u8) -> !Game {
-    var dir = string::new(allocator);
+fn open_game(io: Io, allocator: Allocator, given: []u8) -> CliError!Game {
+    var dir = string::new_alloc(allocator);
     errdefer dir.deinit(allocator);
-    try append_game_dir(allocator, &var dir, given);
-    var toml_path = string::new(allocator);
+    try append_game_dir(allocator, var dir, given);
+    var toml_path = string::new_alloc(allocator);
     defer toml_path.deinit(allocator);
-    try toml_path.append_string(allocator, &dir);
-    try toml_path.append_bytes(allocator, "/kizu.toml");
+    try toml_path.append_string_alloc(allocator, dir);
+    try toml_path.append_bytes_alloc(allocator, "/kizu.toml");
     let toml_bytes = toml_path.as_bytes();
-    var toml = try std::fs::read_file(io, allocator, toml_bytes, mem::Limit::Unlimited);
+    var toml = try std::fs::read_file_alloc(io, allocator, toml_bytes, mem::Limit::Unlimited);
     defer toml.deinit(allocator);
     let toml_text = toml.as_bytes();
-    var name = package_name(toml_text);
-    if mem::len(name) == 0 {
-        name = given[name_start(given)..mem::len(given)];
-    }
-    var path = string::new(allocator);
+    let declared = package_name(toml_text);
+    let fallback = given[name_start(given)..mem::len(given)];
+    let name = if mem::len(declared) == 0 { fallback } else { declared };
+    var path = string::new_alloc(allocator);
     defer path.deinit(allocator);
-    try path.append_string(allocator, &dir);
-    try path.append_bytes(allocator, "/kega.json");
+    try path.append_string_alloc(allocator, dir);
+    try path.append_bytes_alloc(allocator, "/kega.json");
     let path_bytes = path.as_bytes();
-    var text = try std::fs::read_file(io, allocator, path_bytes, mem::Limit::Unlimited);
+    var text = try std::fs::read_file_alloc(io, allocator, path_bytes, mem::Limit::Unlimited);
     defer text.deinit(allocator);
     let json_text = text.as_bytes();
-    let config = try json::decode<Config>(allocator, json_text);
+    let config = try json::decode_alloc<Config>(allocator, json_text);
     errdefer config.deinit(allocator);
-    var package = string::new(allocator);
+    var package = string::new_alloc(allocator);
     errdefer package.deinit(allocator);
     for 0..mem::len(name) |k| {
         if name[k] == 45 {
-            try package.append_byte(allocator, 95);
+            try package.append_byte_alloc(allocator, 95);
         } else {
-            try package.append_byte(allocator, name[k]);
+            try package.append_byte_alloc(allocator, name[k]);
         }
     }
-    var headless = string::new(allocator);
+    var headless = string::new_alloc(allocator);
     errdefer headless.deinit(allocator);
-    try headless.append_bytes(allocator, "build/");
-    try headless.append_bytes(allocator, name);
-    let owned_name = try string::from_bytes(allocator, name);
+    try headless.append_bytes_alloc(allocator, "build/");
+    try headless.append_bytes_alloc(allocator, name);
+    let owned_name = try string::from_bytes_alloc(allocator, name);
     errdefer owned_name.deinit(allocator);
-    let owned_given = try string::from_bytes(allocator, given);
+    let owned_given = try string::from_bytes_alloc(allocator, given);
     return Game {
         name: move owned_name,
         given: move owned_given,
@@ -328,62 +331,62 @@ pub struct Shell {
 }
 
 fn new_shell(allocator: Allocator) -> Shell {
-    return Shell { text: string::new(allocator) };
+    return Shell { text: string::new_alloc(allocator) };
 }
 
-fn (self: Shell) deinit(allocator: Allocator) -> void {
+fn (move self: Shell) deinit(allocator: Allocator) -> void {
     self.text.deinit(allocator);
     return;
 }
 
-fn (self: &var Shell) word(allocator: Allocator, bytes: []u8) -> !void {
+fn (var self: Shell) word(allocator: Allocator, bytes: []u8) -> CliError!void {
     if self.text.len() > 0 {
-        try self.text.append_byte(allocator, 32);
+        try self.text.append_byte_alloc(allocator, 32);
     }
-    try self.text.append_byte(allocator, 39);
+    try self.text.append_byte_alloc(allocator, 39);
     for 0..mem::len(bytes) |k| {
         if bytes[k] == 39 {
-            try self.text.append_bytes(allocator, "'\''");
+            try self.text.append_bytes_alloc(allocator, "'\''");
         } else {
-            try self.text.append_byte(allocator, bytes[k]);
+            try self.text.append_byte_alloc(allocator, bytes[k]);
         }
     }
-    try self.text.append_byte(allocator, 39);
+    try self.text.append_byte_alloc(allocator, 39);
     return;
 }
 
-fn (self: &var Shell) path(allocator: Allocator, a: []u8, b: []u8, c: []u8) -> !void {
-    var joined = string::new(allocator);
+fn (var self: Shell) path(allocator: Allocator, a: []u8, b: []u8, c: []u8) -> CliError!void {
+    var joined = string::new_alloc(allocator);
     defer joined.deinit(allocator);
-    try joined.append_bytes(allocator, a);
-    try joined.append_bytes(allocator, b);
-    try joined.append_bytes(allocator, c);
+    try joined.append_bytes_alloc(allocator, a);
+    try joined.append_bytes_alloc(allocator, b);
+    try joined.append_bytes_alloc(allocator, c);
     let joined_bytes = joined.as_bytes();
     try self.word(allocator, joined_bytes);
     return;
 }
 
-fn (self: &var Shell) raw(allocator: Allocator, bytes: []u8) -> !void {
+fn (var self: Shell) raw(allocator: Allocator, bytes: []u8) -> CliError!void {
     if self.text.len() > 0 {
-        try self.text.append_byte(allocator, 32);
+        try self.text.append_byte_alloc(allocator, 32);
     }
-    try self.text.append_bytes(allocator, bytes);
+    try self.text.append_bytes_alloc(allocator, bytes);
     return;
 }
 
 // WHY: sh の変数に値を入れる (name='value';)。" を含む sh の書き方は kizu の文字列に書けないので、値は変数で渡し、 書き方は複数行の literal で足す。
-fn (self: &var Shell) assign(allocator: Allocator, name: []u8, value: []u8) -> !void {
+fn (var self: Shell) assign(allocator: Allocator, name: []u8, value: []u8) -> CliError!void {
     try self.raw(allocator, name);
-    try self.text.append_byte(allocator, 61);
+    try self.text.append_byte_alloc(allocator, 61);
     var quoted = new_shell(allocator);
     defer quoted.deinit(allocator);
     try quoted.word(allocator, value);
-    try self.text.append_string(allocator, &quoted.text);
-    try self.text.append_byte(allocator, 59);
+    try self.text.append_string_alloc(allocator, quoted.text);
+    try self.text.append_byte_alloc(allocator, 59);
     return;
 }
 
-fn (self: &Shell) run(io: Io) -> !bool {
+fn (self: Shell) run(io: Io) -> CliError!bool {
     let command = self.text.as_bytes();
     try std::io::write_stderr_line(io, command);
     let code = try std::process::spawn_wait8(3, "/bin/sh", "-c", command, "", "", "", "", "");
@@ -397,7 +400,7 @@ fn kizu() -> []u8 {
     return "kizu";
 }
 
-fn check(allocator: Allocator) -> !bool {
+fn check(allocator: Allocator) -> CliError!bool {
     let io = std::io::blocking();
     var shell = new_shell(allocator);
     defer shell.deinit(allocator);
@@ -417,11 +420,11 @@ fn bake_meshes() -> []u8 {
     ;
 }
 
-fn build_native(allocator: Allocator, game: &Game) -> !bool {
+fn build_native(allocator: Allocator, game: Game) -> CliError!bool {
     return try build_native_when(allocator, game, false);
 }
 
-fn build_native_when(allocator: Allocator, game: &Game, stale: bool) -> !bool {
+fn build_native_when(allocator: Allocator, game: Game, stale: bool) -> CliError!bool {
     let io = std::io::blocking();
     var shell = new_shell(allocator);
     defer shell.deinit(allocator);
@@ -454,14 +457,14 @@ fn build_native_when(allocator: Allocator, game: &Game, stale: bool) -> !bool {
 
 fn shrink_wasm() -> []u8 {
     return
-        \\{ w="${WASM_OPT:-}"; if [ -z "$w" ] && command -v kugi >/dev/null && kugi sync --manifest kugi.toml >/dev/null 2>&1; then w="$(kugi exec --manifest kugi.toml -- sh -c 'command -v wasm-opt' 2>/dev/null || true)"; fi;
+        \\{ w="${WASM_OPT:-$(command -v wasm-opt || true)}"; if [ -z "$w" ] && command -v kugi >/dev/null && kugi sync --manifest kugi.toml >/dev/null 2>&1; then w="$(kugi exec --manifest kugi.toml -- sh -c 'command -v wasm-opt' 2>/dev/null || true)"; fi;
         \\[ -n "$w" ] || w="$(command -v wasm-opt || true)";
         \\if [ -n "$w" ]; then "$w" -Oz --enable-bulk-memory --enable-bulk-memory-opt --enable-sign-ext --enable-mutable-globals --enable-nontrapping-float-to-int "$d/web/dist/app.wasm" -o "$d/web/dist/app.wasm" >&2;
         \\else echo "kega: wasm-opt が無いので web の wasm は kizu の --opt だけ (kugi を入れるか WASM_OPT=<wasm-opt の場所>)" >&2; fi; }
     ;
 }
 
-fn build_web(allocator: Allocator, game: &Game) -> !bool {
+fn build_web(allocator: Allocator, game: Game) -> CliError!bool {
     let io = std::io::blocking();
     let dir = game.dir.as_bytes();
     var shell = new_shell(allocator);
@@ -488,7 +491,7 @@ fn build_web(allocator: Allocator, game: &Game) -> !bool {
     return try shell.run(io);
 }
 
-fn build_luau(allocator: Allocator, game: &Game) -> !bool {
+fn build_luau(allocator: Allocator, game: Game) -> CliError!bool {
     let io = std::io::blocking();
     let name = game.name.as_bytes();
     var shell = new_shell(allocator);
@@ -554,7 +557,7 @@ fn host_root(k: i64) -> []u8 {
     return "song_name";
 }
 
-fn build_roblox(allocator: Allocator, game: &Game) -> !bool {
+fn build_roblox(allocator: Allocator, game: Game) -> CliError!bool {
     if !(try build_luau(allocator, game)) {
         return false;
     }
@@ -570,7 +573,7 @@ fn build_roblox(allocator: Allocator, game: &Game) -> !bool {
     return try shell.run(io);
 }
 
-fn build_win(allocator: Allocator, game: &Game) -> !bool {
+fn build_win(allocator: Allocator, game: Game) -> CliError!bool {
     let io = std::io::blocking();
     var shell = new_shell(allocator);
     defer shell.deinit(allocator);
@@ -597,7 +600,7 @@ fn build_win(allocator: Allocator, game: &Game) -> !bool {
     return try shell.run(io);
 }
 
-fn build_mac(allocator: Allocator, game: &Game) -> !bool {
+fn build_mac(allocator: Allocator, game: Game) -> CliError!bool {
     let io = std::io::blocking();
     var shell = new_shell(allocator);
     defer shell.deinit(allocator);
@@ -647,14 +650,14 @@ fn build_mac(allocator: Allocator, game: &Game) -> !bool {
     return try shell.run(io);
 }
 
-fn serve(allocator: Allocator, game: &Game) -> !bool {
+fn serve(allocator: Allocator, game: Game) -> CliError!bool {
     if !(try build_web(allocator, game)) {
         return false;
     }
     let io = std::io::blocking();
-    var port = string::new(allocator);
+    var port = string::new_alloc(allocator);
     defer port.deinit(allocator);
-    try std::fmt::append_i64(allocator, &var port, game.config.port);
+    try std::fmt::append_i64_alloc(allocator, var port, game.config.port);
     var shell = new_shell(allocator);
     defer shell.deinit(allocator);
     try shell.raw(allocator, "python3 tools/serve.py");
@@ -665,14 +668,14 @@ fn serve(allocator: Allocator, game: &Game) -> !bool {
     return try shell.run(io);
 }
 
-fn test(allocator: Allocator, game: &Game) -> !bool {
+fn test(allocator: Allocator, game: Game) -> CliError!bool {
     if !(try build_for_test(allocator, game)) {
         return false;
     }
     return try run_tests(allocator, game);
 }
 
-fn targets_known(game: &Game) -> bool {
+fn targets_known(game: Game) -> bool {
     var known = true;
     if game.config.targets |targets| {
         for 0..targets.len() |k| {
@@ -689,7 +692,7 @@ fn targets_known(game: &Game) -> bool {
     return known;
 }
 
-fn has_roblox(game: &Game) -> bool {
+fn has_roblox(game: Game) -> bool {
     var found = true;
     if game.config.targets |targets| {
         found = false;
@@ -705,7 +708,7 @@ fn has_roblox(game: &Game) -> bool {
     return found;
 }
 
-fn build_for_test(allocator: Allocator, game: &Game) -> !bool {
+fn build_for_test(allocator: Allocator, game: Game) -> CliError!bool {
     if !targets_known(game) or !(try build_native(allocator, game)) or !(try build_web(allocator, game)) {
         return false;
     }
@@ -729,7 +732,7 @@ fn build_for_test(allocator: Allocator, game: &Game) -> !bool {
     return try copy.run(io);
 }
 
-fn run_tests(allocator: Allocator, game: &Game) -> !bool {
+fn run_tests(allocator: Allocator, game: Game) -> CliError!bool {
     let io = std::io::blocking();
     let dir = game.dir.as_bytes();
     var failed = 0;
@@ -758,14 +761,14 @@ fn run_tests(allocator: Allocator, game: &Game) -> !bool {
             }
             var clock = std::process::monotonic_millis();
             let passed = try shell.run(io);
-            let seconds = lap(&var clock);
-            var line = string::new(allocator);
+            let seconds = lap(var clock);
+            var line = string::new_alloc(allocator);
             defer line.deinit(allocator);
-            try line.append_bytes(allocator, "test: ");
-            try line.append_bytes(allocator, test_name);
-            try line.append_bytes(allocator, " (");
-            try std::fmt::append_i64(allocator, &var line, seconds);
-            try line.append_bytes(allocator, " s)");
+            try line.append_bytes_alloc(allocator, "test: ");
+            try line.append_bytes_alloc(allocator, test_name);
+            try line.append_bytes_alloc(allocator, " (");
+            try std::fmt::append_i64_alloc(allocator, var line, seconds);
+            try line.append_bytes_alloc(allocator, " s)");
             let line_bytes = line.as_bytes();
             print(line_bytes);
             if !passed {
@@ -774,10 +777,10 @@ fn run_tests(allocator: Allocator, game: &Game) -> !bool {
         }
     }
     if failed > 0 {
-        var message = string::new(allocator);
+        var message = string::new_alloc(allocator);
         defer message.deinit(allocator);
-        try std::fmt::append_i64(allocator, &var message, failed);
-        try message.append_bytes(allocator, " 個のテストが失敗した");
+        try std::fmt::append_i64_alloc(allocator, var message, failed);
+        try message.append_bytes_alloc(allocator, " 個のテストが失敗した");
         let message_bytes = message.as_bytes();
         try std::io::write_stderr_line(io, message_bytes);
         return false;
@@ -785,12 +788,12 @@ fn run_tests(allocator: Allocator, game: &Game) -> !bool {
     return true;
 }
 
-fn verify(allocator: Allocator, game: &Game) -> !bool {
+fn verify(allocator: Allocator, game: Game) -> CliError!bool {
     let io = std::io::blocking();
     var clock = std::process::monotonic_millis();
     let name = game.given.as_bytes();
     let version = try check(allocator);
-    let version_seconds = lap(&var clock);
+    let version_seconds = lap(var clock);
     var rules = new_shell(allocator);
     defer rules.deinit(allocator);
     try rules.assign(allocator, "k", kizu());
@@ -800,10 +803,10 @@ fn verify(allocator: Allocator, game: &Game) -> !bool {
     ;
     try rules.raw(allocator, rules_script);
     let rules_passed = try rules.run(io);
-    let rules_seconds = lap(&var clock);
+    let rules_seconds = lap(var clock);
     let built = try build_for_test(allocator, game);
     let tests = built and (try run_tests(allocator, game));
-    let tests_seconds = lap(&var clock);
+    let tests_seconds = lap(var clock);
     var budgets = new_shell(allocator);
     defer budgets.deinit(allocator);
     try budgets.raw(allocator, "python3 tools/verify.py budgets");
@@ -811,82 +814,82 @@ fn verify(allocator: Allocator, game: &Game) -> !bool {
     try budgets.word(allocator, name);
     try budgets.word(allocator, headless);
     let budgets_passed = built and (try budgets.run(io));
-    let budgets_seconds = lap(&var clock);
+    let budgets_seconds = lap(var clock);
     var machines = new_shell(allocator);
     defer machines.deinit(allocator);
     try machines.raw(allocator, "python3 tools/verify.py states");
     try machines.word(allocator, name);
     try machines.word(allocator, headless);
     let states_passed = built and (try machines.run(io));
-    let states_seconds = lap(&var clock);
+    let states_seconds = lap(var clock);
     var replays = new_shell(allocator);
     defer replays.deinit(allocator);
     try replays.raw(allocator, "python3 tools/verify.py replays");
     try replays.word(allocator, name);
     try replays.word(allocator, headless);
     let replays_passed = built and (try replays.run(io));
-    let replays_seconds = lap(&var clock);
+    let replays_seconds = lap(var clock);
     var fair = new_shell(allocator);
     defer fair.deinit(allocator);
     try fair.raw(allocator, "python3 tools/verify.py balance");
     try fair.word(allocator, name);
     try fair.word(allocator, headless);
     let fair_passed = built and (try fair.run(io));
-    let fair_seconds = lap(&var clock);
+    let fair_seconds = lap(var clock);
     var stuff = new_shell(allocator);
     defer stuff.deinit(allocator);
     try stuff.raw(allocator, "python3 tools/verify.py assets");
     try stuff.word(allocator, name);
     try stuff.word(allocator, headless);
     let stuff_passed = built and (try stuff.run(io));
-    let stuff_seconds = lap(&var clock);
+    let stuff_seconds = lap(var clock);
     var placed = new_shell(allocator);
     defer placed.deinit(allocator);
     try placed.raw(allocator, "python3 tools/layout.py");
     try placed.word(allocator, name);
     try placed.word(allocator, headless);
     let placed_passed = built and (try placed.run(io));
-    let placed_seconds = lap(&var clock);
+    let placed_seconds = lap(var clock);
     var lettering = new_shell(allocator);
     defer lettering.deinit(allocator);
     try lettering.raw(allocator, "python3 tools/text_card.py");
     try lettering.word(allocator, name);
     try lettering.word(allocator, headless);
     let lettering_passed = stuff_passed and (try lettering.run(io));
-    let lettering_seconds = lap(&var clock);
+    let lettering_seconds = lap(var clock);
     var touched = new_shell(allocator);
     defer touched.deinit(allocator);
     try touched.raw(allocator, "python3 tools/touch_run.py");
     try touched.word(allocator, name);
     let touched_passed = built and (try touched.run(io));
-    let touched_seconds = lap(&var clock);
+    let touched_seconds = lap(var clock);
     var spec = new_shell(allocator);
     defer spec.deinit(allocator);
     try spec.raw(allocator, "python3 tools/tla.py check");
     try spec.word(allocator, name);
     let spec_passed = try spec.run(io);
-    let spec_seconds = lap(&var clock);
+    let spec_seconds = lap(var clock);
     var traced = new_shell(allocator);
     defer traced.deinit(allocator);
     try traced.raw(allocator, "python3 tools/tla.py trace");
     try traced.word(allocator, name);
     try traced.word(allocator, headless);
     let traced_passed = built and (try traced.run(io));
-    let traced_seconds = lap(&var clock);
+    let traced_seconds = lap(var clock);
     var driven = new_shell(allocator);
     defer driven.deinit(allocator);
     try driven.raw(allocator, "python3 tools/tla.py mbt");
     try driven.word(allocator, name);
     try driven.word(allocator, headless);
     let driven_passed = built and (try driven.run(io));
-    let driven_seconds = lap(&var clock);
+    let driven_seconds = lap(var clock);
     var read = new_shell(allocator);
     defer read.deinit(allocator);
     try read.raw(allocator, "python3 tools/tla.py code");
     try read.word(allocator, name);
     try read.word(allocator, headless);
     let read_passed = built and (try read.run(io));
-    let read_seconds = lap(&var clock);
+    let read_seconds = lap(var clock);
     try say_step(allocator, version, "version", version_seconds);
     try say_step(allocator, rules_passed, "rules", rules_seconds);
     try say_step(allocator, tests, "test", tests_seconds);
@@ -905,31 +908,31 @@ fn verify(allocator: Allocator, game: &Game) -> !bool {
     return read_passed and version and rules_passed and tests and budgets_passed and states_passed and replays_passed and fair_passed and stuff_passed and placed_passed and lettering_passed and touched_passed and spec_passed and traced_passed and driven_passed;
 }
 
-fn lap(clock: &var i64) -> i64 {
+fn lap(var clock: i64) -> i64 {
     let now = std::process::monotonic_millis();
-    let seconds = (now - clock.* + 500) / 1000;
-    clock.* = now;
+    let seconds = (now - clock + 500) / 1000;
+    clock = now;
     return seconds;
 }
 
-fn say_step(allocator: Allocator, passed: bool, step: []u8, seconds: i64) -> !void {
-    var line = string::new(allocator);
+fn say_step(allocator: Allocator, passed: bool, step: []u8, seconds: i64) -> CliError!void {
+    var line = string::new_alloc(allocator);
     defer line.deinit(allocator);
-    try line.append_bytes(allocator, "verify: ");
-    try line.append_bytes(allocator, step);
+    try line.append_bytes_alloc(allocator, "verify: ");
+    try line.append_bytes_alloc(allocator, step);
     if passed {
-        try line.append_bytes(allocator, " ok (");
+        try line.append_bytes_alloc(allocator, " ok (");
     } else {
-        try line.append_bytes(allocator, " FAIL (");
+        try line.append_bytes_alloc(allocator, " FAIL (");
     }
-    try std::fmt::append_i64(allocator, &var line, seconds);
-    try line.append_bytes(allocator, " s)");
+    try std::fmt::append_i64_alloc(allocator, var line, seconds);
+    try line.append_bytes_alloc(allocator, " s)");
     let bytes = line.as_bytes();
     print(bytes);
     return;
 }
 
-fn lint(allocator: Allocator, game: &Game) -> !bool {
+fn lint(allocator: Allocator, game: Game) -> CliError!bool {
     let io = std::io::blocking();
     if std::process::env("LUAU_LSP") |_| {} else {
         try std::io::write_stderr_line(io, "LUAU_LSP に luau-lsp と globalTypes.d.luau がある dir を渡す");
@@ -960,7 +963,7 @@ fn lint(allocator: Allocator, game: &Game) -> !bool {
     return try shell.run(io);
 }
 
-fn video(allocator: Allocator, game: &Game, level: []u8, inputs: []u8, out: []u8) -> !bool {
+fn video(allocator: Allocator, game: Game, level: []u8, inputs: []u8, out: []u8) -> CliError!bool {
     if !(try build_web(allocator, game)) {
         return false;
     }
@@ -985,28 +988,28 @@ fn ends_with(bytes: []u8, tail: []u8) -> bool {
     return mem::equal_bytes(bytes[n - m..n], tail);
 }
 
-fn new_game(io: Io, allocator: Allocator, name: []u8) -> !bool {
+fn new_game(io: Io, allocator: Allocator, name: []u8) -> CliError!bool {
     if !valid_name(name) {
         try std::io::write_stderr_line(io, "名前は小文字の英字で始め、小文字の英字・数字・- だけにする (例: my-game)");
         return false;
     }
-    var to = string::new(allocator);
+    var to = string::new_alloc(allocator);
     defer to.deinit(allocator);
-    try to.append_bytes(allocator, "games/");
-    try to.append_bytes(allocator, name);
+    try to.append_bytes_alloc(allocator, "games/");
+    try to.append_bytes_alloc(allocator, name);
     let to_bytes = to.as_bytes();
     if try std::fs::exists(io, to_bytes) {
-        var message = string::new(allocator);
+        var message = string::new_alloc(allocator);
         defer message.deinit(allocator);
-        try message.append_bytes(allocator, to_bytes);
-        try message.append_bytes(allocator, " はもうある");
+        try message.append_bytes_alloc(allocator, to_bytes);
+        try message.append_bytes_alloc(allocator, " はもうある");
         let message_bytes = message.as_bytes();
         try std::io::write_stderr_line(io, message_bytes);
         return false;
     }
     var names = try new_names(allocator, name);
     defer names.deinit(allocator);
-    try copy_tree(io, allocator, "games/hello", to_bytes, &names);
+    try copy_tree(io, allocator, "games/hello", to_bytes, names);
     var tidy = new_shell(allocator);
     defer tidy.deinit(allocator);
     try tidy.assign(allocator, "k", kizu());
@@ -1018,24 +1021,24 @@ fn new_game(io: Io, allocator: Allocator, name: []u8) -> !bool {
     if !(try tidy.run(io)) {
         return false;
     }
-    var done = string::new(allocator);
+    var done = string::new_alloc(allocator);
     defer done.deinit(allocator);
-    try done.append_bytes(allocator, to_bytes);
-    try done.append_bytes(allocator, " を作った (games/hello の写し)。ルールは src/game/world.kizu、画面は draw.kizu、文言は text.kizu、流れは app.kizu。次は:");
+    try done.append_bytes_alloc(allocator, to_bytes);
+    try done.append_bytes_alloc(allocator, " を作った (games/hello の写し)。ルールは src/game/world.kizu、画面は draw.kizu、文言は text.kizu、流れは app.kizu。次は:");
     let done_bytes = done.as_bytes();
     print(done_bytes);
-    var serve_line = string::new(allocator);
+    var serve_line = string::new_alloc(allocator);
     defer serve_line.deinit(allocator);
-    try serve_line.append_bytes(allocator, "  ./kega serve ");
-    try serve_line.append_bytes(allocator, name);
-    try serve_line.append_bytes(allocator, "   Web 版を開く (ポートは kega.json の port)");
+    try serve_line.append_bytes_alloc(allocator, "  ./kega serve ");
+    try serve_line.append_bytes_alloc(allocator, name);
+    try serve_line.append_bytes_alloc(allocator, "   Web 版を開く (ポートは kega.json の port)");
     let serve_bytes = serve_line.as_bytes();
     print(serve_bytes);
-    var test_line = string::new(allocator);
+    var test_line = string::new_alloc(allocator);
     defer test_line.deinit(allocator);
-    try test_line.append_bytes(allocator, "  ./kega test ");
-    try test_line.append_bytes(allocator, name);
-    try test_line.append_bytes(allocator, "    native・Web・Roblox (Luau) で同じに動くか確かめる");
+    try test_line.append_bytes_alloc(allocator, "  ./kega test ");
+    try test_line.append_bytes_alloc(allocator, name);
+    try test_line.append_bytes_alloc(allocator, "    native・Web・Roblox (Luau) で同じに動くか確かめる");
     let test_bytes = test_line.as_bytes();
     print(test_bytes);
     return true;
@@ -1063,32 +1066,32 @@ pub struct Names {
     pub pascal: string::String,
 }
 
-fn (self: Names) deinit(allocator: Allocator) -> void {
+fn (move self: Names) deinit(allocator: Allocator) -> void {
     self.kebab.deinit(allocator);
     self.package.deinit(allocator);
     self.pascal.deinit(allocator);
     return;
 }
 
-fn new_names(allocator: Allocator, name: []u8) -> !Names {
-    var kebab = try string::from_bytes(allocator, name);
+fn new_names(allocator: Allocator, name: []u8) -> CliError!Names {
+    var kebab = try string::from_bytes_alloc(allocator, name);
     errdefer kebab.deinit(allocator);
-    var package = string::new(allocator);
+    var package = string::new_alloc(allocator);
     errdefer package.deinit(allocator);
-    var pascal = string::new(allocator);
+    var pascal = string::new_alloc(allocator);
     errdefer pascal.deinit(allocator);
     var upper = true;
     for 0..mem::len(name) |k| {
         let ch = name[k];
         if ch == 45 {
-            try package.append_byte(allocator, 95);
+            try package.append_byte_alloc(allocator, 95);
             upper = true;
         } else {
-            try package.append_byte(allocator, ch);
+            try package.append_byte_alloc(allocator, ch);
             if upper and ch >= 97 and ch <= 122 {
-                try pascal.append_byte(allocator, ch - 32);
+                try pascal.append_byte_alloc(allocator, ch - 32);
             } else {
-                try pascal.append_byte(allocator, ch);
+                try pascal.append_byte_alloc(allocator, ch);
             }
             upper = false;
         }
@@ -1096,29 +1099,30 @@ fn new_names(allocator: Allocator, name: []u8) -> !Names {
     return Names { kebab: move kebab, package: move package, pascal: move pascal };
 }
 
-fn copy_tree(io: Io, allocator: Allocator, from: []u8, to: []u8, names: &Names) -> !void {
+fn copy_tree(io: Io, allocator: Allocator, from: []u8, to: []u8, names: Names) -> CliError!void {
     try std::fs::create_dir(io, to);
-    var entries = try std::fs::read_dir(io, allocator, from);
+    var entries = try std::fs::read_dir_alloc(io, allocator, from);
     defer entries.deinit(allocator);
     for 0..entries.len() |k| {
         if entries.at(k) |entry| {
             let base = entry.name.as_bytes();
             let source = entry.path.as_bytes();
-            var target = string::new(allocator);
+            var target = string::new_alloc(allocator);
             defer target.deinit(allocator);
-            try target.append_bytes(allocator, to);
-            try target.append_byte(allocator, 47);
-            try target.append_bytes(allocator, base);
+            try target.append_bytes_alloc(allocator, to);
+            try target.append_byte_alloc(allocator, 47);
+            try target.append_bytes_alloc(allocator, base);
             let target_bytes = target.as_bytes();
             if entry.is_dir {
                 if !mem::equal_bytes(base, "dist") and !mem::equal_bytes(base, "engine") {
                     try copy_tree(io, allocator, source, target_bytes, names);
                 }
             } else {
-                var text = try std::fs::read_file(io, allocator, source, mem::Limit::Unlimited);
+                var text = try std::fs::read_file_alloc(io, allocator, source, mem::Limit::Unlimited);
                 defer text.deinit(allocator);
                 let original = text.as_bytes();
-                var renamed = try rename(allocator, original, names, mem::equal_bytes(base, "kizu.toml"));
+                let use_package = mem::equal_bytes(base, "kizu.toml") or mem::equal_bytes(base, "luau_driver.luau");
+                var renamed = try rename(allocator, original, names, use_package);
                 defer renamed.deinit(allocator);
                 let renamed_bytes = renamed.as_bytes();
                 try std::fs::write_file(io, target_bytes, renamed_bytes);
@@ -1128,31 +1132,31 @@ fn copy_tree(io: Io, allocator: Allocator, from: []u8, to: []u8, names: &Names) 
     return;
 }
 
-fn rename(allocator: Allocator, text: []u8, names: &Names, toml: bool) -> !string::String {
+fn rename(allocator: Allocator, text: []u8, names: Names, use_package: bool) -> CliError!string::String {
     let package = names.package.as_bytes();
     let pascal = names.pascal.as_bytes();
     let kebab = names.kebab.as_bytes();
-    var out = string::new(allocator);
+    var out = string::new_alloc(allocator);
     errdefer out.deinit(allocator);
     let n = mem::len(text);
     var k = 0;
     while k < n {
         if starts_at(text, k, "hello::") {
-            try out.append_bytes(allocator, package);
-            try out.append_bytes(allocator, "::");
+            try out.append_bytes_alloc(allocator, package);
+            try out.append_bytes_alloc(allocator, "::");
             k = k + 7;
         } else if starts_at(text, k, "Hello") and !word_goes_on(text, k + 5) {
-            try out.append_bytes(allocator, pascal);
+            try out.append_bytes_alloc(allocator, pascal);
             k = k + 5;
         } else if starts_at(text, k, "hello") {
-            if toml {
-                try out.append_bytes(allocator, package);
+            if use_package or starts_at(text, k, "hello.luau") {
+                try out.append_bytes_alloc(allocator, package);
             } else {
-                try out.append_bytes(allocator, kebab);
+                try out.append_bytes_alloc(allocator, kebab);
             }
             k = k + 5;
         } else {
-            try out.append_byte(allocator, text[k]);
+            try out.append_byte_alloc(allocator, text[k]);
             k = k + 1;
         }
     }

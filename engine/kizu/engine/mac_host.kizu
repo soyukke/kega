@@ -8,7 +8,7 @@ extern "c" fn fwrite(data: usize, size: usize, count: usize, file: usize) -> usi
 extern "c" fn fclose(file: usize) -> i32
 extern "c" fn fileno(file: usize) -> i32
 extern "c" fn __error() -> ptr<i32>
-extern "c" fn pthread_create(thread: &var Out, attr: usize, start: extern "c" fn(usize) -> usize, arg: usize) -> i32
+extern "c" fn pthread_create(thread: ptr<Out>, attr: usize, start: extern "c" fn(usize) -> usize, arg: usize) -> i32
 extern "c" fn pthread_join(thread: usize, ret: usize) -> i32
 extern "c" fn pthread_mutex_init(mu: usize, attr: usize) -> i32
 extern "c" fn pthread_mutex_destroy(mu: usize) -> i32
@@ -20,7 +20,7 @@ extern "c" fn pthread_cond_wait(cond: usize, mu: usize) -> i32
 extern "c" fn pthread_cond_signal(cond: usize) -> i32
 extern "c" fn usleep(micros: u32) -> i32
 extern "c" fn time(out: usize) -> i64
-extern "c" fn localtime_r(clock: &var MacSeconds, out: &var MacCivil) -> usize
+extern "c" fn localtime_r(clock: ptr<MacSeconds>, out: ptr<MacCivil>) -> usize
 extern "c" struct MacSeconds {
     value: i64,
 }
@@ -92,22 +92,22 @@ pub fn open_mac_studio(title: []u8, texts: fn(i64) -> []u8) -> Mac {
 
 fn open_mac_with(title: []u8, texts: fn(i64) -> []u8, studio: bool) -> Mac {
     let o = objc();
-    let window = open_window_with(&o, title, studio);
-    let gpu = open_gpu(&o, 80);
-    let layer = send0(&o, class(c"CAMetalLayer"), c"layer");
-    send1(&o, layer, c"setDevice:", gpu.device);
-    send1(&o, layer, c"setPixelFormat:", 80);
-    send1(&o, window.view, c"setLayer:", layer);
-    let canvas = new_canvas(&o);
+    let window = open_window_with(o, title, studio);
+    let gpu = open_gpu(o, 80);
+    let layer = send0(o, class(c"CAMetalLayer"), c"layer");
+    send1(o, layer, c"setDevice:", gpu.device);
+    send1(o, layer, c"setPixelFormat:", 80);
+    send1(o, window.view, c"setLayer:", layer);
+    let canvas = new_canvas(o);
     return Mac { o: o, window: window, gpu: gpu, events: new_events(), diag: new_diag(), raw: new_events(), canvas: canvas, words: fixed_words(texts), audio: new_mac_audio(), layer: layer, last: now(), pool: 0, pads: new_mac_pads(), saves: new_saves(), assets: no_assets(), languages: false, language_told: true, widths_told: false, measure: new_measure_queue(), mode_told: -1, pending_mode: -1, pending_width: 0, pending_height: 0, fullscreen_told: -1, fullscreen_asked: -1, fullscreen_wait: 0, features_told: false, meshes_lost_told: false, bursts_lost_told: false, quitting: false, size_told: -1, pixels_told: -1, cursor_key: 0, cursor_made: 0, urls: no_urls, url_count: 0, photo_results: new_photo_results(), pace: new_frame_pace(), now_told: -1 };
 }
 
-pub fn mac_use_urls(mac: &var Mac, urls: fn(i64) -> []u8, count: i64) -> void {
+pub fn mac_use_urls(var mac: Mac, urls: fn(i64) -> []u8, count: i64) -> void {
     mac.urls = urls;
     mac.url_count = count;
 }
 
-pub fn mac_open_url(o: &Objc, url: []u8) -> bool {
+pub fn mac_open_url(o: Objc, url: []u8) -> bool {
     if !url_allowed(url) {
         return false;
     }
@@ -127,59 +127,59 @@ pub fn mac_open_url(o: &Objc, url: []u8) -> bool {
     return ok;
 }
 
-pub fn mac_use_music(mac: &var Mac, songs: fn(i64) -> []u8, count: i64) -> void {
-    mac_music_songs(&mac.o, &var mac.audio.music, songs, count);
+pub fn mac_use_music(var mac: Mac, songs: fn(i64) -> []u8, count: i64) -> void {
+    mac_music_songs(mac.o, var mac.audio.music, songs, count);
 }
 
-pub fn mac_set_pcm(mac: &var Mac, slot: i64, stereo_samples: []f64, sample_rate: i64) -> bool {
-    return mac_audio_set_pcm(&mac.o, &var mac.audio, slot, stereo_samples, sample_rate);
+pub fn mac_set_pcm(var mac: Mac, slot: i64, stereo_samples: []f64, sample_rate: i64) -> bool {
+    return mac_audio_set_pcm(mac.o, var mac.audio, slot, stereo_samples, sample_rate);
 }
 
-pub fn mac_set_pcm_array(mac: &var Mac, slot: i64, stereo_samples: &array::Array<f64>, sample_rate: i64) -> bool {
+pub fn mac_set_pcm_array(var mac: Mac, slot: i64, stereo_samples: array::Array<f64>, sample_rate: i64) -> bool {
     let slice = stereo_samples.as_slice();
-    return mac_audio_set_pcm(&mac.o, &var mac.audio, slot, slice, sample_rate);
+    return mac_audio_set_pcm(mac.o, var mac.audio, slot, slice, sample_rate);
 }
 
-pub fn mac_clear_pcm(mac: &var Mac, slot: i64) -> void {
-    mac_audio_clear_pcm(&mac.o, &var mac.audio, slot);
+pub fn mac_clear_pcm(var mac: Mac, slot: i64) -> void {
+    mac_audio_clear_pcm(mac.o, var mac.audio, slot);
 }
 
-pub fn mac_pcm_play(mac: &var Mac, slot: i64, start_ms: i64, loop_audio: bool) -> void {
-    mac_audio_pcm_play(&mac.o, &var mac.audio, slot, start_ms, loop_audio);
+pub fn mac_pcm_play(var mac: Mac, slot: i64, start_ms: i64, loop_audio: bool) -> void {
+    mac_audio_pcm_play(mac.o, var mac.audio, slot, start_ms, loop_audio);
 }
 
-pub fn mac_pcm_pause(mac: &var Mac, slot: i64) -> void {
-    mac_audio_pcm_pause(&mac.o, &var mac.audio, slot);
+pub fn mac_pcm_pause(var mac: Mac, slot: i64) -> void {
+    mac_audio_pcm_pause(mac.o, var mac.audio, slot);
 }
 
-pub fn mac_pcm_stop(mac: &var Mac, slot: i64) -> void {
-    mac_audio_pcm_stop(&mac.o, &var mac.audio, slot);
+pub fn mac_pcm_stop(var mac: Mac, slot: i64) -> void {
+    mac_audio_pcm_stop(mac.o, var mac.audio, slot);
 }
 
-pub fn mac_pcm_seek(mac: &var Mac, slot: i64, position_ms: i64) -> void {
-    mac_audio_pcm_seek(&mac.o, &var mac.audio, slot, position_ms);
+pub fn mac_pcm_seek(var mac: Mac, slot: i64, position_ms: i64) -> void {
+    mac_audio_pcm_seek(mac.o, var mac.audio, slot, position_ms);
 }
 
-pub fn mac_pcm_volume(mac: &var Mac, slot: i64, gain: f64) -> void {
-    mac_audio_pcm_volume(&mac.o, &var mac.audio, slot, gain);
+pub fn mac_pcm_volume(var mac: Mac, slot: i64, gain: f64) -> void {
+    mac_audio_pcm_volume(mac.o, var mac.audio, slot, gain);
 }
 
-pub fn mac_pcm_position_ms(mac: &Mac, slot: i64) -> i64 {
-    return mac_audio_pcm_position_ms(&mac.o, &mac.audio, slot);
+pub fn mac_pcm_position_ms(mac: Mac, slot: i64) -> i64 {
+    return mac_audio_pcm_position_ms(mac.o, mac.audio, slot);
 }
 
-pub fn mac_pcm_playing(mac: &Mac, slot: i64) -> bool {
-    return mac_audio_pcm_playing(&mac.o, &mac.audio, slot);
+pub fn mac_pcm_playing(mac: Mac, slot: i64) -> bool {
+    return mac_audio_pcm_playing(mac.o, mac.audio, slot);
 }
 
-pub fn mac_use_look(mac: &var Mac, look: &Look) -> void {
+pub fn mac_use_look(var mac: Mac, look: Look) -> void {
     mac.gpu.look = same_look(look);
     let pool = pool_push();
-    make_meshes(&mac.o, &var mac.gpu);
+    make_meshes(mac.o, var mac.gpu);
     pool_pop(pool);
 }
 
-pub fn mac_use_save(mac: &var Mac, name: []u8) -> void {
+pub fn mac_use_save(var mac: Mac, name: []u8) -> void {
     mac.saves = saves_open("", "/");
     var dir = saves_dir(name) catch return;
     defer dir.deinit(mem::page_allocator());
@@ -187,35 +187,35 @@ pub fn mac_use_save(mac: &var Mac, name: []u8) -> void {
     mac.saves = saves_open(bytes, "/");
 }
 
-pub fn mac_use_languages(mac: &var Mac, ja: fn(i64) -> []u8, en: fn(i64) -> []u8) -> void {
+pub fn mac_use_languages(var mac: Mac, ja: fn(i64) -> []u8, en: fn(i64) -> []u8) -> void {
     let texts = baked_texts(ja, en);
-    mac_use_texts(mac, &texts);
+    mac_use_texts(var mac, texts);
 }
 
-pub fn mac_use_texts(mac: &var Mac, texts: &GameTexts) -> void {
-    close_words(&var mac.words);
+pub fn mac_use_texts(var mac: Mac, texts: GameTexts) -> void {
+    close_words(var mac.words);
     mac.words = open_words(texts, 0);
     mac.languages = true;
-    mac_language(mac, 0);
+    mac_language(var mac, 0);
 }
 
-fn mac_language(mac: &var Mac, language: i64) -> void {
-    let chosen = words_pick(&mac.words.texts, language, mac_language_now());
-    words_switch(&var mac.words, chosen);
-    canvas_language(&mac.o, &var mac.canvas, &mac.assets, chosen);
-    let font = words_font(&mac.words);
-    canvas_language_font(&mac.o, &var mac.canvas, &font);
-    canvas_more_fonts(&mac.o, &var mac.canvas, mac.assets.fonts, mac.assets.font_count, chosen);
+fn mac_language(var mac: Mac, language: i64) -> void {
+    let chosen = words_pick(mac.words.texts, language, mac_language_now());
+    words_switch(var mac.words, chosen);
+    canvas_language(mac.o, var mac.canvas, mac.assets, chosen);
+    let font = words_font(mac.words);
+    canvas_language_font(mac.o, var mac.canvas, font);
+    canvas_more_fonts(mac.o, var mac.canvas, mac.assets.fonts, mac.assets.font_count, chosen);
     mac.language_told = false;
     mac.widths_told = false;
 }
 
-fn mac_fullscreen(mac: &var Mac, on: bool) -> void {
+fn mac_fullscreen(var mac: Mac, on: bool) -> void {
     if mac.window.form > 0 {
         if on and mac.window.form < 2 {
-            mac_set_form(&mac.o, &var mac.window, 2, 0, 0);
+            mac_set_form(mac.o, var mac.window, 2, 0, 0);
         } else if !on and mac.window.form >= 2 {
-            mac_set_form(&mac.o, &var mac.window, 0, 0, 0);
+            mac_set_form(mac.o, var mac.window, 0, 0, 0);
         }
         return;
     }
@@ -223,12 +223,12 @@ fn mac_fullscreen(mac: &var Mac, on: bool) -> void {
     if on {
         want = 1;
     }
-    if mac.fullscreen_asked >= 0 or window_fullscreen(&mac.o, &mac.window) == on {
+    if mac.fullscreen_asked >= 0 or window_fullscreen(mac.o, mac.window) == on {
         return;
     }
     mac.fullscreen_asked = want;
     mac.fullscreen_wait = 0;
-    window_toggle_fullscreen(&mac.o, &mac.window);
+    window_toggle_fullscreen(mac.o, mac.window);
 }
 
 pub fn mac_japanese() -> bool {
@@ -237,10 +237,10 @@ pub fn mac_japanese() -> bool {
     }
     let pool = pool_push();
     let o = objc();
-    let first = send0(&o, send0(&o, class(c"NSLocale"), c"preferredLanguages"), c"firstObject");
+    let first = send0(o, send0(o, class(c"NSLocale"), c"preferredLanguages"), c"firstObject");
     var japanese = false;
     if first != 0 {
-        japanese = send1_bool(&o, first, c"hasPrefix:", cstring(&o, c"ja"));
+        japanese = send1_bool(o, first, c"hasPrefix:", cstring(o, c"ja"));
     }
     pool_pop(pool);
     return japanese;
@@ -249,21 +249,21 @@ pub fn mac_japanese() -> bool {
 pub fn mac_bundled() -> bool {
     let pool = pool_push();
     let o = objc();
-    let path = send0(&o, send0(&o, class(c"NSBundle"), c"mainBundle"), c"bundlePath");
-    let bundled = path != 0 and send1_bool(&o, path, c"hasSuffix:", cstring(&o, c".app"));
+    let path = send0(o, send0(o, class(c"NSBundle"), c"mainBundle"), c"bundlePath");
+    let bundled = path != 0 and send1_bool(o, path, c"hasSuffix:", cstring(o, c".app"));
     pool_pop(pool);
     return bundled;
 }
 
-pub fn mac_use_diag(mac: &var Mac, diag: Diag) -> void {
+pub fn mac_use_diag(var mac: Mac, diag: Diag) -> void {
     mac.diag = diag;
 }
 
-pub fn mac_running(mac: &Mac) -> bool {
-    return !mac.gpu.failed and !mac.quitting and running(&mac.o, &mac.window);
+pub fn mac_running(mac: Mac) -> bool {
+    return !mac.gpu.failed and !mac.quitting and running(mac.o, mac.window);
 }
 
-pub fn mac_features(mac: &Mac) -> i64 {
+pub fn mac_features(mac: Mac) -> i64 {
     var features = feature_capture() + feature_quit() + feature_pcm_audio() + feature_photo() + feature_max_fps() + feature_view();
     if !mac.window.studio {
         features = features + feature_window_size() + feature_window_modes();
@@ -274,7 +274,7 @@ pub fn mac_features(mac: &Mac) -> i64 {
     if urls_available(mac.urls, mac.url_count) {
         features = features + feature_open_url();
     }
-    if mac_pads_can_rumble(&mac.o, &mac.pads) {
+    if mac_pads_can_rumble(mac.o, mac.pads) {
         features = features + feature_rumble();
     }
     return features;
@@ -284,26 +284,26 @@ pub fn mac_aspect() -> i64 {
     return stage_aspect();
 }
 
-pub fn mac_begin(mac: &var Mac, shown: &Frame) -> i64 {
-    return begin_with(mac, shown, &shown.overlay, false);
+pub fn mac_begin(var mac: Mac, shown: Frame) -> i64 {
+    return begin_with(var mac, shown, shown.overlay, false);
 }
 
-pub fn mac_begin_studio(mac: &var Mac, shown: &Frame, viewer: &Viewer) -> i64 {
-    return begin_with(mac, shown, &viewer.overlay, true);
+pub fn mac_begin_studio(var mac: Mac, shown: Frame, viewer: Viewer) -> i64 {
+    return begin_with(var mac, shown, viewer.overlay, true);
 }
 
-fn begin_with(mac: &var Mac, shown: &Frame, top: &Overlay, with_top: bool) -> i64 {
-    mac_pace(&var mac.pace);
+fn begin_with(var mac: Mac, shown: Frame, top: Overlay, with_top: bool) -> i64 {
+    mac_pace(var mac.pace);
     mac.pool = pool_push();
-    diag_frame(&var mac.diag);
+    diag_frame(var mac.diag);
     mac.events.count = 0;
     mac.raw.count = 0;
-    pump(&mac.o, &var mac.window, &var mac.raw);
-    if mac.window.form == 3 and (!running(&mac.o, &mac.window) or !get_bool(&mac.o, mac.window.app, c"isActive")) {
-        if running(&mac.o, &mac.window) {
-            mac_set_form(&mac.o, &var mac.window, 0, 0, 0);
+    pump(mac.o, var mac.window, var mac.raw);
+    if mac.window.form == 3 and (!running(mac.o, mac.window) or !get_bool(mac.o, mac.window.app, c"isActive")) {
+        if running(mac.o, mac.window) {
+            mac_set_form(mac.o, var mac.window, 0, 0, 0);
         } else {
-            mac_restore_resolution(&var mac.window);
+            mac_restore_resolution(var mac.window);
         }
     }
     for 0..mac.raw.count |i| {
@@ -312,56 +312,56 @@ fn begin_with(mac: &var Mac, shown: &Frame, top: &Overlay, with_top: bool) -> i6
             if with_top {
                 let mine = overlay_button_at(top, mac.raw.a[i], mac.raw.b[i]);
                 if mine >= 0 and (kind == studio_down() or mine == 30) {
-                    push_event(&var mac.events, event_button(), viewer_button_base() + mine, mac.raw.a[i], mac.raw.b[i]);
+                    push_event(var mac.events, event_button(), viewer_button_base() + mine, mac.raw.a[i], mac.raw.b[i]);
                 }
             }
         } else if kind == event_pointer_down() and mac.raw.c[i] == 0 and !mac.window.captured {
-            let button = overlay_button_at(&shown.overlay, mac.raw.a[i], mac.raw.b[i]);
+            let button = overlay_button_at(shown.overlay, mac.raw.a[i], mac.raw.b[i]);
             if button >= 0 {
-                push_event(&var mac.events, event_button(), button, 0, 0);
+                push_event(var mac.events, event_button(), button, 0, 0);
             } else {
-                push_event(&var mac.events, mac.raw.kind[i], mac.raw.a[i], mac.raw.b[i], mac.raw.c[i]);
+                push_event(var mac.events, mac.raw.kind[i], mac.raw.a[i], mac.raw.b[i], mac.raw.c[i]);
             }
         } else {
-            push_event(&var mac.events, mac.raw.kind[i], mac.raw.a[i], mac.raw.b[i], mac.raw.c[i]);
+            push_event(var mac.events, mac.raw.kind[i], mac.raw.a[i], mac.raw.b[i], mac.raw.c[i]);
         }
     }
     if !mac.features_told {
         mac.features_told = true;
-        push_event(&var mac.events, event_pointer_kind(), pointer_kind_mouse(), 0, 0);
+        push_event(var mac.events, event_pointer_kind(), pointer_kind_mouse(), 0, 0);
         let features = mac_features(mac);
-        push_event(&var mac.events, event_feature(), features, 0, 0);
+        push_event(var mac.events, event_feature(), features, 0, 0);
     }
-    mac_poll_pads(&mac.o, &var mac.pads, &var mac.events);
-    saves_events(&var mac.saves, &var mac.events);
-    photo_results_send(&var mac.photo_results, &var mac.events);
-    mac_audio_pcm_poll(&mac.o, &var mac.audio, &var mac.events);
+    mac_poll_pads(mac.o, var mac.pads, var mac.events);
+    saves_events(var mac.saves, var mac.events);
+    photo_results_send(var mac.photo_results, var mac.events);
+    mac_audio_pcm_poll(mac.o, var mac.audio, var mac.events);
     let width = cast<i64>(mac.window.width + 0.5);
     let height = cast<i64>(mac.window.height + 0.5);
     if width * 100000 + height != mac.size_told {
         mac.size_told = width * 100000 + height;
-        push_event(&var mac.events, event_window_size(), width, height, 0);
+        push_event(var mac.events, event_window_size(), width, height, 0);
     }
-    mac.pixels_told = tell_stage_pixels(mac.pixels_told, mac.window.stage_w * mac.window.scale, mac.window.stage_h * mac.window.scale, &var mac.events);
+    mac.pixels_told = tell_stage_pixels(mac.pixels_told, mac.window.stage_w * mac.window.scale, mac.window.stage_h * mac.window.scale, var mac.events);
     if mac.pending_mode >= 0 and mac.fullscreen_asked < 0 {
-        if mac.window.form == 0 and window_fullscreen(&mac.o, &mac.window) {
-            mac_fullscreen(mac, false);
+        if mac.window.form == 0 and window_fullscreen(mac.o, mac.window) {
+            mac_fullscreen(var mac, false);
         } else {
-            mac_set_form(&mac.o, &var mac.window, mac.pending_mode, mac.pending_width, mac.pending_height);
+            mac_set_form(mac.o, var mac.window, mac.pending_mode, mac.pending_width, mac.pending_height);
             mac.pending_mode = -1;
             mac.mode_told = -1;
         }
     }
     var mode = mac.window.form;
-    if mode == 0 and window_fullscreen(&mac.o, &mac.window) {
+    if mode == 0 and window_fullscreen(mac.o, mac.window) {
         mode = 2;
     }
     if !mac.window.studio and mode != mac.mode_told {
         mac.mode_told = mode;
-        push_event(&var mac.events, event_window_mode(), mode, 0, 0);
+        push_event(var mac.events, event_window_mode(), mode, 0, 0);
     }
     var full = 0;
-    if window_fullscreen(&mac.o, &mac.window) {
+    if window_fullscreen(mac.o, mac.window) {
         full = 1;
     }
     if mac.fullscreen_asked >= 0 {
@@ -372,18 +372,18 @@ fn begin_with(mac: &var Mac, shown: &Frame, top: &Overlay, with_top: bool) -> i6
     }
     if full != mac.fullscreen_told and mac.fullscreen_asked < 0 {
         mac.fullscreen_told = full;
-        push_event(&var mac.events, event_fullscreen(), full, 0, 0);
+        push_event(var mac.events, event_fullscreen(), full, 0, 0);
     }
     if !mac.language_told {
         mac.language_told = true;
-        push_event(&var mac.events, event_language(), mac.canvas.language, 0, 0);
+        push_event(var mac.events, event_language(), mac.canvas.language, 0, 0);
     }
     if !mac.widths_told {
         mac.widths_told = true;
-        measure_words(&mac.words, &mac.assets, &var mac.measure);
+        measure_words(mac.words, mac.assets, var mac.measure);
     }
-    mac.now_told = mac_tell_now(mac.now_told, &var mac.events);
-    measure_send(&var mac.measure, &var mac.events);
+    mac.now_told = mac_tell_now(mac.now_told, var mac.events);
+    measure_send(var mac.measure, var mac.events);
     let t = now();
     var micros = cast<i64>((t - mac.last) * 1000000.0);
     mac.last = t;
@@ -396,30 +396,30 @@ fn begin_with(mac: &var Mac, shown: &Frame, top: &Overlay, with_top: bool) -> i6
     return micros;
 }
 
-fn mac_tell_now(told: i64, events: &var Events) -> i64 {
+fn mac_tell_now(told: i64, var events: Events) -> i64 {
     // SAFETY: plain call; a null pointer asks only for the result.
     let seconds = unsafe time(0);
     if seconds == told {
         return told;
     }
-    var clock = MacSeconds { value: seconds };
-    var civil = MacCivil { second: 0, minute: 0, hour: 0, day: 0, month: 0, year: 0, weekday: 0, yearday: 0, daylight: 0, pad: 0, offset: 0, zone: 0 };
+    var clock = [1]MacSeconds{ MacSeconds { value: seconds } };
+    var civil = [1]MacCivil{ MacCivil { second: 0, minute: 0, hour: 0, day: 0, month: 0, year: 0, weekday: 0, yearday: 0, daylight: 0, pad: 0, offset: 0, zone: 0 } };
     // SAFETY: both pointers are live locals of the C layout localtime_r writes.
-    unsafe localtime_r(&var clock, &var civil);
-    push_event(events, event_now(), seconds, civil.offset / 60, 0);
+    unsafe localtime_r(ffi_mut_slot_ptr<MacSeconds>(var clock), ffi_mut_slot_ptr<MacCivil>(var civil));
+    push_event(var events, event_now(), seconds, civil[0].offset / 60, 0);
     return seconds;
 }
 
-pub fn mac_pace(pace: &var FramePace) -> void {
+pub fn mac_pace(var pace: FramePace) -> void {
     let wait = pace_wait(pace, now());
     if wait > 0.0 {
         // SAFETY: plain call.
         unsafe usleep(cast<u32>(math::min<f64>(wait, 0.1) * 1000000.0));
     }
-    pace_frame(pace, now());
+    pace_frame(var pace, now());
 }
 
-pub fn overlay_button_at(o: &Overlay, x: i64, y: i64) -> i64 {
+pub fn overlay_button_at(o: Overlay, x: i64, y: i64) -> i64 {
     var k = o.count - 1;
     while k >= 0 {
         if o.button[k] >= 0 {
@@ -459,50 +459,49 @@ pub fn overlay_button_at(o: &Overlay, x: i64, y: i64) -> i64 {
     return -1;
 }
 
-pub fn mac_draw(mac: &var Mac, frame: &var Frame) -> void {
+pub fn mac_draw(var mac: Mac, var frame: Frame) -> void {
     let none = new_viewer_text();
-    present(mac, frame, &frame.overlay, &none, false);
-    frame_delivered(frame);
+    present(var mac, frame, frame.overlay, none, false);
+    frame_delivered(var frame);
 }
 
-pub fn mac_draw_studio(mac: &var Mac, frame: &var Frame, viewer: &Viewer) -> void {
-    present(mac, frame, &viewer.overlay, &viewer.text, true);
-    frame_delivered(frame);
+pub fn mac_draw_studio(var mac: Mac, var frame: Frame, viewer: Viewer) -> void {
+    present(var mac, frame, viewer.overlay, viewer.text, true);
+    frame_delivered(var frame);
 }
 
-pub fn mac_studio_width(mac: &Mac) -> f64 {
+pub fn mac_studio_width(mac: Mac) -> f64 {
     return mac.window.width / mac.window.height * 1000.0;
 }
 
-fn present(mac: &var Mac, frame: &Frame, top: &Overlay, raw: &ViewerText, studio: bool) -> void {
-    measure(&mac.o, &var mac.window);
-    let w = &mac.window;
-    let width = cast<i64>(w.width * w.scale + 0.5);
-    let height = cast<i64>(w.height * w.scale + 0.5);
-    send_pair(&mac.o, mac.layer, c"setDrawableSize:", cast<f64>(width), cast<f64>(height));
-    let stage = Viewport { x: w.stage_x * w.scale, y: (w.height - w.stage_y - w.stage_h) * w.scale, width: w.stage_w * w.scale, height: w.stage_h * w.scale, near: 0.0, far: 1.0 };
-    take_views(&mac.o, &var mac.gpu, &var mac.canvas, &frame.scene, &frame.overlay, &mac.words, width, height, &stage, studio);
+fn present(var mac: Mac, frame: Frame, top: Overlay, raw: ViewerText, studio: bool) -> void {
+    measure(mac.o, var mac.window);
+    let width = cast<i64>(mac.window.width * mac.window.scale + 0.5);
+    let height = cast<i64>(mac.window.height * mac.window.scale + 0.5);
+    send_pair(mac.o, mac.layer, c"setDrawableSize:", cast<f64>(width), cast<f64>(height));
+    let stage = Viewport { x: mac.window.stage_x * mac.window.scale, y: (mac.window.height - mac.window.stage_y - mac.window.stage_h) * mac.window.scale, width: mac.window.stage_w * mac.window.scale, height: mac.window.stage_h * mac.window.scale, near: 0.0, far: 1.0 };
+    take_views(mac.o, var mac.gpu, var mac.canvas, frame.scene, frame.overlay, mac.words, width, height, stage, studio);
     var gpu_overlay = false;
     var overlay_dirty = false;
     if studio {
-        clear_canvas(&mac.o, mac.gpu.device, &var mac.canvas, width, height);
-        paint_overlay_in(&mac.o, &mac.canvas, &frame.overlay, &mac.words, stage.x, stage.y, stage.width, stage.height);
-        paint_overlay_raw(&mac.o, &mac.canvas, top, &mac.words, raw);
+        clear_canvas(mac.o, mac.gpu.device, var mac.canvas, width, height);
+        paint_overlay_in(mac.o, mac.canvas, frame.overlay, mac.words, stage.x, stage.y, stage.width, stage.height);
+        paint_overlay_raw(mac.o, mac.canvas, top, mac.words, raw);
     } else {
         gpu_overlay = true;
-        overlay_dirty = prepare_gpu_canvas(&mac.o, mac.gpu.device, &var mac.canvas, cast<i64>(stage.width + 0.5), cast<i64>(stage.height + 0.5), &frame.overlay, &mac.words);
+        overlay_dirty = prepare_gpu_canvas(mac.o, mac.gpu.device, var mac.canvas, cast<i64>(stage.width + 0.5), cast<i64>(stage.height + 0.5), frame.overlay, mac.words);
     }
-    if notes_pending(&frame.notes) {
-        photo_asks_hear(&var mac.gpu.photo_asks, &var mac.photo_results, &frame.notes, true);
+    if notes_pending(frame.notes) {
+        photo_asks_hear(var mac.gpu.photo_asks, var mac.photo_results, frame.notes, true);
     }
-    let drawable = send0(&mac.o, mac.layer, c"nextDrawable");
+    let drawable = send0(mac.o, mac.layer, c"nextDrawable");
     if drawable != 0 {
-        let target = send0(&mac.o, drawable, c"texture");
+        let target = send0(mac.o, drawable, c"texture");
         let overlay_tex = mac.canvas.texture;
-        let _ = draw_scene_full(&mac.o, &var mac.gpu, &frame.scene, &var mac.canvas, &frame.overlay, &mac.words, overlay_tex, gpu_overlay, overlay_dirty, target, width, height, &stage, drawable, studio, 0, false, true);
+        let _ = draw_scene_full(mac.o, var mac.gpu, frame.scene, var mac.canvas, frame.overlay, mac.words, overlay_tex, gpu_overlay, overlay_dirty, target, width, height, stage, drawable, studio, 0, false, true);
     }
-    take_photos(&mac.o, &var mac.gpu, &var mac.canvas, &var mac.photo_results, drawable != 0);
-    mac_cursor(mac, frame);
+    take_photos(mac.o, var mac.gpu, var mac.canvas, var mac.photo_results, drawable != 0);
+    mac_cursor(var mac, frame);
     if frame.scene.meshes_lost > 0 and !mac.meshes_lost_told {
         mac.meshes_lost_told = true;
         print("add_mesh: 上限 (512 個) を超えた分を描かない");
@@ -511,43 +510,43 @@ fn present(mac: &var Mac, frame: &Frame, top: &Overlay, raw: &ViewerText, studio
         mac.bursts_lost_told = true;
         print("add_burst: 上限 (256 まとまり・粒 4096 個) を超えた分を描かない");
     }
-    play_sounds(&mac.o, &var mac.audio, &frame.sound);
-    mac_music_frame(&mac.o, &var mac.audio, &frame.sound);
-    mac_audio_pcm_set_muted(&mac.o, &var mac.audio, frame.sound.muted);
-    mac_rumble_frame(&mac.o, &var mac.pads, &frame.notes, notes_pending(&frame.notes), cast<i64>(now() * 1000.0));
-    if notes_pending(&frame.notes) {
-        pace_hear(&var mac.pace, &frame.notes);
-        saves_notes(&var mac.saves, &frame.notes);
+    play_sounds(mac.o, var mac.audio, frame.sound);
+    mac_music_frame(mac.o, var mac.audio, frame.sound);
+    mac_audio_pcm_set_muted(mac.o, var mac.audio, frame.sound.muted);
+    mac_rumble_frame(mac.o, var mac.pads, frame.notes, notes_pending(frame.notes), cast<i64>(now() * 1000.0));
+    if notes_pending(frame.notes) {
+        pace_hear(var mac.pace, frame.notes);
+        saves_notes(var mac.saves, frame.notes);
         for 0..frame.notes.count |k| {
-            mac_audio_pcm_note(&mac.o, &var mac.audio, frame.notes.kind[k], frame.notes.a[k], frame.notes.b[k], frame.notes.c[k]);
+            mac_audio_pcm_note(mac.o, var mac.audio, frame.notes.kind[k], frame.notes.a[k], frame.notes.b[k], frame.notes.c[k]);
             if frame.notes.kind[k] == note_window_mode() and !mac.window.studio {
                 mac.pending_mode = frame.notes.a[k];
                 mac.pending_width = frame.notes.b[k];
                 mac.pending_height = frame.notes.c[k];
             }
             if frame.notes.kind[k] == note_fullscreen() and !mac.window.studio {
-                mac_fullscreen(mac, frame.notes.a[k] == 1);
+                mac_fullscreen(var mac, frame.notes.a[k] == 1);
             }
             if frame.notes.kind[k] == note_language() and mac.languages {
-                mac_language(mac, frame.notes.a[k]);
+                mac_language(var mac, frame.notes.a[k]);
             }
             if frame.notes.kind[k] == note_quit() and !mac.window.studio {
-                mac_restore_resolution(&var mac.window);
+                mac_restore_resolution(var mac.window);
                 mac.quitting = true;
             }
-            if frame.notes.kind[k] == note_window_size() and !mac.window.studio and !window_fullscreen(&mac.o, &mac.window) {
-                window_resize(&mac.o, &var mac.window, frame.notes.a[k], frame.notes.b[k]);
+            if frame.notes.kind[k] == note_window_size() and !mac.window.studio and !window_fullscreen(mac.o, mac.window) {
+                window_resize(mac.o, var mac.window, frame.notes.a[k], frame.notes.b[k]);
             }
             if frame.notes.kind[k] == note_capture() {
-                capture_pointer(&mac.o, &var mac.window, frame.notes.a[k] == 1);
+                capture_pointer(mac.o, var mac.window, frame.notes.a[k] == 1);
             }
             if frame.notes.kind[k] == note_open_url() {
                 let target = url_at(mac.urls, mac.url_count, frame.notes.a[k]);
                 if mem::len(target) > 0 {
                     if mac.window.form == 3 {
-                        mac_set_form(&mac.o, &var mac.window, 0, 0, 0);
+                        mac_set_form(mac.o, var mac.window, 0, 0, 0);
                     }
-                    let _ = mac_open_url(&mac.o, target);
+                    let _ = mac_open_url(mac.o, target);
                 }
             }
         }
@@ -556,41 +555,41 @@ fn present(mac: &var Mac, frame: &Frame, top: &Overlay, raw: &ViewerText, studio
     mac.pool = 0;
 }
 
-fn take_views(o: &Objc, gpu: &var Gpu, canvas: &var Canvas, scene: &Scene, overlay: &Overlay, texts: &Words, width: i64, height: i64, stage: &Viewport, picture: bool) -> void {
-    canvas_drop_views(o, canvas);
+fn take_views(o: Objc, var gpu: Gpu, var canvas: Canvas, scene: Scene, overlay: Overlay, texts: Words, width: i64, height: i64, stage: Viewport, picture: bool) -> void {
+    canvas_drop_views(o, var canvas);
     if scene.views == 0 {
-        views_done(o, gpu);
+        views_done(o, var gpu);
         return;
     }
     for 0..scene.views |k| {
-        let small = render_view(o, gpu, canvas, overlay, texts, scene, k, width, height, stage);
+        let small = render_view(o, var gpu, var canvas, overlay, texts, scene, k, width, height, stage);
         if small != 0 {
-            canvas_put_view(o, canvas, cast<i64>(scene.view_slot[k]), small, cast<i64>(scene.view_width[k]), cast<i64>(scene.view_height[k]), picture);
+            canvas_put_view(o, var canvas, cast<i64>(scene.view_slot[k]), small, cast<i64>(scene.view_width[k]), cast<i64>(scene.view_height[k]), picture);
             send0(o, small, c"release");
         }
     }
 }
 
-fn take_photos(o: &Objc, gpu: &var Gpu, canvas: &var Canvas, results: &var PhotoResults, drawn: bool) -> void {
+fn take_photos(o: Objc, var gpu: Gpu, var canvas: Canvas, var results: PhotoResults, drawn: bool) -> void {
     for 0..gpu.photo_asks.count |k| {
         let slot = gpu.photo_asks.slot[k];
         var result = photo_failed();
-        if drawn and canvas_put_photo(o, canvas, slot, photo_texture(gpu, k), gpu.photo_asks.width[k], gpu.photo_asks.height[k]) {
+        if drawn and canvas_put_photo(o, var canvas, slot, photo_texture(gpu, k), gpu.photo_asks.width[k], gpu.photo_asks.height[k]) {
             result = photo_ok();
         }
-        photo_result(results, slot, result);
+        photo_result(var results, slot, result);
     }
-    photos_done(o, gpu);
+    photos_done(o, var gpu);
 }
 
-fn mac_cursor(mac: &var Mac, frame: &Frame) -> void {
+fn mac_cursor(var mac: Mac, frame: Frame) -> void {
     if mac.window.captured or mac.window.studio {
         return;
     }
     if !mac.window.pointer_in {
         if mac.cursor_key != 0 {
             mac.cursor_key = 0;
-            send0(&mac.o, send0(&mac.o, class(c"NSCursor"), c"arrowCursor"), c"set");
+            send0(mac.o, send0(mac.o, class(c"NSCursor"), c"arrowCursor"), c"set");
         }
         return;
     }
@@ -601,36 +600,36 @@ fn mac_cursor(mac: &var Mac, frame: &Frame) -> void {
     if key != mac.cursor_key {
         mac.cursor_key = key;
         if mac.cursor_made != 0 {
-            send0(&mac.o, mac.cursor_made, c"release");
+            send0(mac.o, mac.cursor_made, c"release");
             mac.cursor_made = 0;
         }
         if frame.cursor_image >= 0 {
-            mac.cursor_made = canvas_cursor(&mac.o, &mac.canvas, frame.cursor_image, frame.cursor_x, frame.cursor_y, frame.cursor_scale, mac.window.scale);
+            mac.cursor_made = canvas_cursor(mac.o, mac.canvas, frame.cursor_image, frame.cursor_x, frame.cursor_y, frame.cursor_scale, mac.window.scale);
         }
     }
     var cursor = mac.cursor_made;
     if cursor == 0 and frame.cursor == 1 {
-        cursor = send0(&mac.o, class(c"NSCursor"), c"pointingHandCursor");
+        cursor = send0(mac.o, class(c"NSCursor"), c"pointingHandCursor");
     }
     if cursor == 0 {
-        cursor = send0(&mac.o, class(c"NSCursor"), c"arrowCursor");
+        cursor = send0(mac.o, class(c"NSCursor"), c"arrowCursor");
     }
-    send0(&mac.o, cursor, c"set");
+    send0(mac.o, cursor, c"set");
 }
 
-pub fn mac_shot(frame: &Frame, texts: fn(i64) -> []u8, assets: &Assets, look: &Look, width: i64, height: i64, path: []u8) -> bool {
+pub fn mac_shot(frame: Frame, texts: fn(i64) -> []u8, assets: Assets, look: Look, width: i64, height: i64, path: []u8) -> bool {
     let words = fixed_words(texts);
-    return mac_shot_words(frame, &words, assets, look, width, height, path);
+    return mac_shot_words(frame, words, assets, look, width, height, path);
 }
 
-pub fn mac_shot_words(frame: &Frame, words: &Words, assets: &Assets, look: &Look, width: i64, height: i64, path: []u8) -> bool {
+pub fn mac_shot_words(frame: Frame, words: Words, assets: Assets, look: Look, width: i64, height: i64, path: []u8) -> bool {
     let none = new_viewer_text();
-    return shot_with(frame, words, assets, &frame.overlay, &none, false, width, height, path, look);
+    return shot_with(frame, words, assets, frame.overlay, none, false, width, height, path, look);
 }
 
-pub fn mac_shot_studio(frame: &Frame, texts: fn(i64) -> []u8, assets: &Assets, look: &Look, viewer: &Viewer, width: i64, height: i64, path: []u8) -> bool {
+pub fn mac_shot_studio(frame: Frame, texts: fn(i64) -> []u8, assets: Assets, look: Look, viewer: Viewer, width: i64, height: i64, path: []u8) -> bool {
     let words = fixed_words(texts);
-    return shot_with(frame, &words, assets, &viewer.overlay, &viewer.text, true, width, height, path, look);
+    return shot_with(frame, words, assets, viewer.overlay, viewer.text, true, width, height, path, look);
 }
 
 struct ShotQueue {
@@ -731,7 +730,7 @@ export "c" fn mac_shot_writer(arg: usize) -> usize {
     return 0;
 }
 
-fn shot_writer_open(shots: &var MacShots, path: []u8, frame_size: i64) -> bool {
+fn shot_writer_open(var shots: MacShots, path: []u8, frame_size: i64) -> bool {
     if shots.writer != 0 {
         return true;
     }
@@ -797,9 +796,9 @@ fn shot_writer_open(shots: &var MacShots, path: []u8, frame_size: i64) -> bool {
     q[0].objc_send = shots.o.send;
     q[0].sel_wait = sel(c"waitUntilCompleted");
     q[0].sel_release = sel(c"release");
-    var th = Out { value: 0 };
+    var th = [1]Out{ Out { value: 0 } };
     // SAFETY: mac_shot_writer is export "c" and addr outlives the worker until shot_writer_close.
-    if unsafe pthread_create(&var th, 0, mac_shot_writer, addr) != 0 {
+    if unsafe pthread_create(ffi_mut_slot_ptr<Out>(var th), 0, mac_shot_writer, addr) != 0 {
         // SAFETY: cond and mutex were initialized above.
         unsafe pthread_cond_destroy(not_full);
         // SAFETY: as above.
@@ -818,7 +817,7 @@ fn shot_writer_open(shots: &var MacShots, path: []u8, frame_size: i64) -> bool {
         unsafe free(addr);
         return false;
     }
-    q[0].thread = th;
+    q[0].thread = th[0];
     q[0].started = 1;
     shots.writer = addr;
     return true;
@@ -878,7 +877,7 @@ fn shot_writer_drain(addr: usize) -> void {
     unsafe pthread_mutex_unlock(mu);
 }
 
-fn shot_writer_close(shots: &var MacShots) -> bool {
+fn shot_writer_close(var shots: MacShots) -> bool {
     let addr = shots.writer;
     if addr == 0 {
         return true;
@@ -941,35 +940,35 @@ pub struct MacShots {
     pub ready: bool,
 }
 
-pub fn mac_shots_open(assets: &Assets, look: &Look, width: i64, height: i64) -> MacShots {
+pub fn mac_shots_open(assets: Assets, look: Look, width: i64, height: i64) -> MacShots {
     let pool = pool_push();
     let o = objc();
-    var gpu = open_gpu(&o, 80);
-    var shots = MacShots { o: o, gpu: gpu, canvas: new_canvas(&o), target: 0, readback_buf: [4]usize{}, readback_ptr: [4]usize{}, writer: 0, stream: 0, width: width, height: height, pool: pool, language: 0, images: assets.images, image_count: assets.image_count, fonts: assets.fonts, font_count: assets.font_count, photos: false, ready: false };
+    var gpu = open_gpu(o, 80);
+    var shots = MacShots { o: o, gpu: gpu, canvas: new_canvas(o), target: 0, readback_buf: [4]usize{}, readback_ptr: [4]usize{}, writer: 0, stream: 0, width: width, height: height, pool: pool, language: 0, images: assets.images, image_count: assets.image_count, fonts: assets.fonts, font_count: assets.font_count, photos: false, ready: false };
     if gpu.failed or !mac_assets_ready(assets) or width <= 0 or height <= 0 {
         return shots;
     }
-    load_meshes(&o, &var shots.gpu, assets_dir(&o, c"meshes"), assets.meshes, assets.mesh_count);
+    load_meshes(o, var shots.gpu, assets_dir(o, c"meshes"), assets.meshes, assets.mesh_count);
     shots.gpu.look = same_look(look);
-    make_meshes(&o, &var shots.gpu);
+    make_meshes(o, var shots.gpu);
     // SAFETY: NSUInteger x3 and a BOOL.
     let f = unsafe cast<extern "c" fn(usize, usize, usize, usize, usize, bool) -> usize>(unsafe ptr_from_int<ptr<const u8>>(o.send));
     // SAFETY: as above.
     let desc = unsafe f(class(c"MTLTextureDescriptor"), sel(c"texture2DDescriptorWithPixelFormat:width:height:mipmapped:"), 80, cast<usize>(width), cast<usize>(height), false);
-    send1(&o, desc, c"setUsage:", 5);
-    send1(&o, desc, c"setStorageMode:", 2);
-    shots.target = send1(&o, shots.gpu.device, c"newTextureWithDescriptor:", desc);
-    canvas_use_font(&o, &var shots.canvas, &assets.font);
+    send1(o, desc, c"setUsage:", 5);
+    send1(o, desc, c"setStorageMode:", 2);
+    shots.target = send1(o, shots.gpu.device, c"newTextureWithDescriptor:", desc);
+    canvas_use_font(o, var shots.canvas, assets.font);
     let language = shots.canvas.language;
-    canvas_more_fonts(&o, &var shots.canvas, assets.fonts, assets.font_count, language);
-    canvas_use_assets(&o, &var shots.canvas, assets);
-    canvas_photo_stand_in(&var shots.canvas);
+    canvas_more_fonts(o, var shots.canvas, assets.fonts, assets.font_count, language);
+    canvas_use_assets(o, var shots.canvas, assets);
+    canvas_photo_stand_in(var shots.canvas);
     let frame_bytes = cast<usize>(width * height * 4);
     var all_bufs = shots.target != 0;
     for 0..4 |k| {
-        shots.readback_buf[k] = send2(&o, shots.gpu.device, c"newBufferWithLength:options:", frame_bytes, 0);
+        shots.readback_buf[k] = send2(o, shots.gpu.device, c"newBufferWithLength:options:", frame_bytes, 0);
         if shots.readback_buf[k] != 0 {
-            shots.readback_ptr[k] = send0(&o, shots.readback_buf[k], c"contents");
+            shots.readback_ptr[k] = send0(o, shots.readback_buf[k], c"contents");
         }
         all_bufs = all_bufs and shots.readback_ptr[k] != 0;
     }
@@ -977,34 +976,34 @@ pub fn mac_shots_open(assets: &Assets, look: &Look, width: i64, height: i64) -> 
     return shots;
 }
 
-pub fn mac_shots_painted(shots: &MacShots) -> i64 {
-    return painted_report(&shots.canvas.painted);
+pub fn mac_shots_painted(shots: MacShots) -> i64 {
+    return painted_report(shots.canvas.painted);
 }
 
-pub fn mac_shots_use_photos(shots: &var MacShots) -> void {
+pub fn mac_shots_use_photos(var shots: MacShots) -> void {
     shots.photos = true;
 }
 
-pub fn mac_shots_frame(shots: &var MacShots, frame: &Frame, texts: fn(i64) -> []u8, path: []u8) -> bool {
+pub fn mac_shots_frame(var shots: MacShots, frame: Frame, texts: fn(i64) -> []u8, path: []u8) -> bool {
     let words = fixed_words(texts);
-    return mac_shots_frame_words(shots, frame, &words, path);
+    return mac_shots_frame_words(var shots, frame, words, path);
 }
 
-pub fn mac_shots_frame_words(shots: &var MacShots, frame: &Frame, words: &Words, path: []u8) -> bool {
+pub fn mac_shots_frame_words(var shots: MacShots, frame: Frame, words: Words, path: []u8) -> bool {
     let none = new_viewer_text();
     if shots.language != words.language {
         shots.language = words.language;
         let font = words_font(words);
         let images = shots_assets(shots.images, shots.image_count);
-        canvas_language(&shots.o, &var shots.canvas, &images, words.language);
-        canvas_language_font(&shots.o, &var shots.canvas, &font);
-        canvas_more_fonts(&shots.o, &var shots.canvas, shots.fonts, shots.font_count, words.language);
+        canvas_language(shots.o, var shots.canvas, images, words.language);
+        canvas_language_font(shots.o, var shots.canvas, font);
+        canvas_more_fonts(shots.o, var shots.canvas, shots.fonts, shots.font_count, words.language);
     }
-    return shots_paint(shots, frame, words, &frame.overlay, &none, false, path);
+    return shots_paint(var shots, frame, words, frame.overlay, none, false, path);
 }
 
-pub fn mac_shots_close(shots: &var MacShots) -> bool {
-    var done = shot_writer_close(shots);
+pub fn mac_shots_close(var shots: MacShots) -> bool {
+    var done = shot_writer_close(var shots);
     if shots.stream != 0 {
         // SAFETY: stream came from fopen.
         done = (unsafe fclose(shots.stream) == 0) and done;
@@ -1012,16 +1011,16 @@ pub fn mac_shots_close(shots: &var MacShots) -> bool {
     }
     for 0..4 |k| {
         if shots.readback_buf[k] != 0 {
-            send0(&shots.o, shots.readback_buf[k], c"release");
+            send0(shots.o, shots.readback_buf[k], c"release");
             shots.readback_buf[k] = 0;
             shots.readback_ptr[k] = 0;
         }
     }
     if shots.target != 0 {
-        send0(&shots.o, shots.target, c"release");
+        send0(shots.o, shots.target, c"release");
         shots.target = 0;
     }
-    canvas_gpu_close(&shots.o, &var shots.canvas);
+    canvas_gpu_close(shots.o, var shots.canvas);
     shots.ready = false;
     if shots.pool != 0 {
         pool_pop(shots.pool);
@@ -1030,7 +1029,7 @@ pub fn mac_shots_close(shots: &var MacShots) -> bool {
     return done;
 }
 
-fn shots_paint(shots: &var MacShots, frame: &Frame, texts: &Words, top: &Overlay, raw: &ViewerText, studio: bool, path: []u8) -> bool {
+fn shots_paint(var shots: MacShots, frame: Frame, texts: Words, top: Overlay, raw: ViewerText, studio: bool, path: []u8) -> bool {
     if !shots.ready {
         return false;
     }
@@ -1042,21 +1041,21 @@ fn shots_paint(shots: &var MacShots, frame: &Frame, texts: &Words, top: &Overlay
     var gpu_overlay = false;
     var overlay_dirty = false;
     if studio {
-        clear_canvas(&shots.o, shots.gpu.device, &var shots.canvas, width, height);
+        clear_canvas(shots.o, shots.gpu.device, var shots.canvas, width, height);
         let unit = cast<f64>(height) / 1000.0;
         let layout = studio_layout(cast<f64>(width) / unit);
         stage = Viewport { x: layout.stage_x * unit, y: layout.stage_y * unit, width: layout.stage_w * unit, height: layout.stage_h * unit, near: 0.0, far: 1.0 };
-        take_views(&shots.o, &var shots.gpu, &var shots.canvas, &frame.scene, &frame.overlay, texts, width, height, &stage, true);
-        paint_overlay_in(&shots.o, &shots.canvas, &frame.overlay, texts, stage.x, stage.y, stage.width, stage.height);
-        paint_overlay_raw(&shots.o, &shots.canvas, top, texts, raw);
+        take_views(shots.o, var shots.gpu, var shots.canvas, frame.scene, frame.overlay, texts, width, height, stage, true);
+        paint_overlay_in(shots.o, shots.canvas, frame.overlay, texts, stage.x, stage.y, stage.width, stage.height);
+        paint_overlay_raw(shots.o, shots.canvas, top, texts, raw);
     } else {
-        take_views(&shots.o, &var shots.gpu, &var shots.canvas, &frame.scene, &frame.overlay, texts, width, height, &stage, false);
+        take_views(shots.o, var shots.gpu, var shots.canvas, frame.scene, frame.overlay, texts, width, height, stage, false);
         gpu_overlay = true;
-        overlay_dirty = prepare_gpu_canvas(&shots.o, shots.gpu.device, &var shots.canvas, width, height, &frame.overlay, texts);
+        overlay_dirty = prepare_gpu_canvas(shots.o, shots.gpu.device, var shots.canvas, width, height, frame.overlay, texts);
     }
     var results = new_photo_results();
     if shots.photos {
-        photo_asks_hear(&var shots.gpu.photo_asks, &var results, &frame.notes, true);
+        photo_asks_hear(var shots.gpu.photo_asks, var results, frame.notes, true);
     }
     let is_bgra = ends_with(path, ".bgra");
     let is_i420 = ends_with(path, ".i420") and (width % 2 == 0) and (height % 2 == 0);
@@ -1066,20 +1065,20 @@ fn shots_paint(shots: &var MacShots, frame: &Frame, texts: &Words, top: &Overlay
         stream_size = width * height * 3 / 2;
     }
     if is_stream and !studio and !shots.photos {
-        if !shot_writer_open(shots, path, stream_size) {
+        if !shot_writer_open(var shots, path, stream_size) {
             pool_pop(pool);
             return false;
         }
         let slot = shot_writer_acquire(shots.writer);
         let overlay_tex = shots.canvas.texture;
-        let cmd = draw_scene_full(&shots.o, &var shots.gpu, &frame.scene, &var shots.canvas, &frame.overlay, texts, overlay_tex, gpu_overlay, overlay_dirty, shots.target, width, height, &stage, 0, studio, shots.readback_buf[slot], is_i420, false);
+        let cmd = draw_scene_full(shots.o, var shots.gpu, frame.scene, var shots.canvas, frame.overlay, texts, overlay_tex, gpu_overlay, overlay_dirty, shots.target, width, height, stage, 0, studio, shots.readback_buf[slot], is_i420, false);
         pool_pop(pool);
         return shot_writer_push(shots.writer, slot, cmd, shots.readback_ptr[slot]);
     }
     shot_writer_drain(shots.writer);
     let overlay_tex = shots.canvas.texture;
-    let _ = draw_scene_full(&shots.o, &var shots.gpu, &frame.scene, &var shots.canvas, &frame.overlay, texts, overlay_tex, gpu_overlay, overlay_dirty, shots.target, width, height, &stage, 0, studio, shots.readback_buf[0], is_i420, true);
-    take_photos(&shots.o, &var shots.gpu, &var shots.canvas, &var results, true);
+    let _ = draw_scene_full(shots.o, var shots.gpu, frame.scene, var shots.canvas, frame.overlay, texts, overlay_tex, gpu_overlay, overlay_dirty, shots.target, width, height, stage, 0, studio, shots.readback_buf[0], is_i420, true);
+    take_photos(shots.o, var shots.gpu, var shots.canvas, var results, true);
     pool_pop(pool);
     let data = shots.readback_ptr[0];
     if ends_with(path, ".png") {
@@ -1112,18 +1111,18 @@ fn shots_paint(shots: &var MacShots, frame: &Frame, texts: &Words, top: &Overlay
     return done;
 }
 
-fn shot_with(frame: &Frame, texts: &Words, assets: &Assets, top: &Overlay, raw: &ViewerText, studio: bool, width: i64, height: i64, path: []u8, look: &Look) -> bool {
+fn shot_with(frame: Frame, texts: Words, assets: Assets, top: Overlay, raw: ViewerText, studio: bool, width: i64, height: i64, path: []u8, look: Look) -> bool {
     var shots = mac_shots_open(assets, look, width, height);
     if !texts.one {
         shots.language = texts.language;
         let font = words_font(texts);
         let images = shots_assets(shots.images, shots.image_count);
-        canvas_language(&shots.o, &var shots.canvas, &images, texts.language);
-        canvas_language_font(&shots.o, &var shots.canvas, &font);
-        canvas_more_fonts(&shots.o, &var shots.canvas, shots.fonts, shots.font_count, texts.language);
+        canvas_language(shots.o, var shots.canvas, images, texts.language);
+        canvas_language_font(shots.o, var shots.canvas, font);
+        canvas_more_fonts(shots.o, var shots.canvas, shots.fonts, shots.font_count, texts.language);
     }
-    let done = shots_paint(&var shots, frame, texts, top, raw, studio, path);
-    let closed = mac_shots_close(&var shots);
+    let done = shots_paint(var shots, frame, texts, top, raw, studio, path);
+    let closed = mac_shots_close(var shots);
     return done and closed;
 }
 
@@ -1150,49 +1149,49 @@ fn ends_with(text: []u8, suffix: []u8) -> bool {
 
 fn write_png(path: []u8, bgra: []u8, width: i64, height: i64) -> bool {
     let allocator = mem::page_allocator();
-    var raw = std::string::new(allocator);
+    var raw = std::string::new_alloc(allocator);
     defer raw.deinit(allocator);
-    raw.reserve(allocator, (width * 3 + 1) * height) catch return false;
+    raw.reserve_alloc(allocator, (width * 3 + 1) * height) catch return false;
     for 0..height |y| {
-        raw.append_byte(allocator, 0) catch return false;
+        raw.append_byte_alloc(allocator, 0) catch return false;
         for 0..width |x| {
             let at = (y * width + x) * 4;
-            raw.append_byte(allocator, bgra[at + 2]) catch return false;
-            raw.append_byte(allocator, bgra[at + 1]) catch return false;
-            raw.append_byte(allocator, bgra[at]) catch return false;
+            raw.append_byte_alloc(allocator, bgra[at + 2]) catch return false;
+            raw.append_byte_alloc(allocator, bgra[at + 1]) catch return false;
+            raw.append_byte_alloc(allocator, bgra[at]) catch return false;
         }
     }
     let raw_bytes = raw.as_bytes();
     var packed = std::compress::zlib(allocator, raw_bytes) catch return false;
     defer packed.deinit(allocator);
-    var out = std::string::new(allocator);
+    var out = std::string::new_alloc(allocator);
     defer out.deinit(allocator);
     let signature = [8]u8{ 137, 80, 78, 71, 13, 10, 26, 10 };
     let signature_bytes = signature.as_bytes();
-    out.append_bytes(allocator, signature_bytes) catch return false;
+    out.append_bytes_alloc(allocator, signature_bytes) catch return false;
     var head = [13]u8{};
-    put32(&var head, 0, width);
-    put32(&var head, 4, height);
+    put32(var head, 0, width);
+    put32(var head, 4, height);
     head[8] = 8;
     head[9] = 2;
     let head_bytes = head.as_bytes();
     let packed_bytes = packed.as_bytes();
-    if !chunk(&var out, "IHDR", head_bytes) or !chunk(&var out, "IDAT", packed_bytes) or !chunk(&var out, "IEND", "") {
+    if !chunk(var out, "IHDR", head_bytes) or !chunk(var out, "IDAT", packed_bytes) or !chunk(var out, "IEND", "") {
         return false;
     }
     let out_bytes = out.as_bytes();
-    std::fs::write_file(std::io::blocking(), &path, &out_bytes) catch return false;
+    std::fs::write_file(std::io::blocking(), path, out_bytes) catch return false;
     return true;
 }
 
-fn put32(out: &var [13]u8, at: i64, v: i64) -> void {
+fn put32(var out: [13]u8, at: i64, v: i64) -> void {
     out[at] = cast<u8>((v >> 24) & 255);
     out[at + 1] = cast<u8>((v >> 16) & 255);
     out[at + 2] = cast<u8>((v >> 8) & 255);
     out[at + 3] = cast<u8>(v & 255);
 }
 
-fn chunk(out: &var std::string::String, name: []u8, data: []u8) -> bool {
+fn chunk(var out: std::string::String, name: []u8, data: []u8) -> bool {
     let allocator = mem::page_allocator();
     let length = mem::len(data);
     var crc = 4294967295;
@@ -1209,10 +1208,10 @@ fn chunk(out: &var std::string::String, name: []u8, data: []u8) -> bool {
         table[n] = c;
     }
     for 0..4 |k| {
-        out.append_byte(allocator, cast<u8>((length >> (24 - k * 8)) & 255)) catch return false;
+        out.append_byte_alloc(allocator, cast<u8>((length >> (24 - k * 8)) & 255)) catch return false;
     }
-    out.append_bytes(allocator, name) catch return false;
-    out.append_bytes(allocator, data) catch return false;
+    out.append_bytes_alloc(allocator, name) catch return false;
+    out.append_bytes_alloc(allocator, data) catch return false;
     for 0..4 |k| {
         crc = table[(crc ^ cast<i64>(name[k])) & 255] ^ (crc >> 8);
     }
@@ -1221,7 +1220,7 @@ fn chunk(out: &var std::string::String, name: []u8, data: []u8) -> bool {
     }
     crc = crc ^ 4294967295;
     for 0..4 |k| {
-        out.append_byte(allocator, cast<u8>((crc >> (24 - k * 8)) & 255)) catch return false;
+        out.append_byte_alloc(allocator, cast<u8>((crc >> (24 - k * 8)) & 255)) catch return false;
     }
     return true;
 }
