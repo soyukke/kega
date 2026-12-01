@@ -60,7 +60,8 @@ def main():
             subprocess.run([kizu, "build", "--target", "native", "--triple", "x86_64-w64-windows-gnu", "-o", str(exe), str(package)], check=True, env=env)
             host = os.environ.get("KEGA_WIN_HOST", "mywin")
             subprocess.run(["scp", "-q", str(exe), f"{host}:kega-far-hill.exe"], check=True)
-            subprocess.run(["ssh", host, f"mkdir kega-far-hill 2>nul & kega-far-hill.exe {" ".join("kega-far-hill" + chr(92) + name for name in NAMES)}"], check=True)
+            win_args = " ".join("kega-far-hill\\" + name for name in NAMES)
+            subprocess.run(["ssh", host, f"mkdir kega-far-hill 2>nul & kega-far-hill.exe {win_args}"], check=True)
             win = work / "win"
             win.mkdir()
             for name in NAMES:
