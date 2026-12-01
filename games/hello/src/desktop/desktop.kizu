@@ -158,6 +158,101 @@ pub fn shot(path: []u8, log: []u8, shown: i64) -> bool {
     return done;
 }
 
+pub fn shots(start_arg: i64) -> engine::PlayError!bool {
+    var size = engine::shots_default_size();
+    var idx = start_arg;
+    let total = std::process::arg_count();
+    if idx + 1 < total and std::mem::equal_bytes(try std::process::arg(idx), "--size") {
+        size = engine::shots_parse_size(try std::process::arg(idx + 1));
+        idx = idx + 2;
+    }
+    if idx >= total {
+        return false;
+    }
+    let look = game::look();
+    let assets = assets();
+    var app = game::new_app(false);
+    var texts = words();
+    engine::measure_widths(var app.widths, texts, assets);
+    let measured = app.widths;
+    let first = try std::process::arg(idx);
+    let is_list = std::mem::len(first) > 1 and first[0] == 64;
+    var done = true;
+    comptime if std::target::is_windows() {
+        var batch = engine::win_shots_open(assets, look, size.width, size.height);
+        if is_list {
+            var content = try std::fs::read_file_alloc(std::io::blocking(), std::mem::page_allocator(), first[1..std::mem::len(first)], std::mem::Limit::Unlimited);
+            defer content.deinit(std::mem::page_allocator());
+            let body = content.as_bytes();
+            var pos = 0;
+            while done {
+                let job = engine::shots_next_job(body, pos, "");
+                if !job.ok {
+                    break;
+                }
+                pos = job.next;
+                game::init_app(var app, false);
+                app.widths = measured;
+                game::app_event(var app, engine::event_aspect(), engine::stage_aspect(), 0, 0);
+                game::app_still(var app, 0, job.log, job.tick);
+                game::app_frame(var app, 0);
+                done = engine::win_shots_frame_words(var batch, app.frame, texts, job.path);
+            }
+        } else {
+            var k = idx + 1;
+            while done and k + 1 < total {
+                let out_path = try std::process::arg(k);
+                let tick = engine::shots_parse_int(try std::process::arg(k + 1));
+                game::init_app(var app, false);
+                app.widths = measured;
+                game::app_event(var app, engine::event_aspect(), engine::stage_aspect(), 0, 0);
+                game::app_still(var app, 0, first, tick);
+                game::app_frame(var app, 0);
+                done = engine::win_shots_frame_words(var batch, app.frame, texts, out_path);
+                k = k + 2;
+            }
+        }
+        done = engine::win_shots_close(var batch) and done;
+    } else {
+        var batch = engine::mac_shots_open(assets, look, size.width, size.height);
+        if is_list {
+            var content = try std::fs::read_file_alloc(std::io::blocking(), std::mem::page_allocator(), first[1..std::mem::len(first)], std::mem::Limit::Unlimited);
+            defer content.deinit(std::mem::page_allocator());
+            let body = content.as_bytes();
+            var pos = 0;
+            while done {
+                let job = engine::shots_next_job(body, pos, "");
+                if !job.ok {
+                    break;
+                }
+                pos = job.next;
+                game::init_app(var app, false);
+                app.widths = measured;
+                game::app_event(var app, engine::event_aspect(), engine::stage_aspect(), 0, 0);
+                game::app_still(var app, 0, job.log, job.tick);
+                game::app_frame(var app, 0);
+                done = engine::mac_shots_frame_words(var batch, app.frame, texts, job.path);
+            }
+        } else {
+            var k = idx + 1;
+            while done and k + 1 < total {
+                let out_path = try std::process::arg(k);
+                let tick = engine::shots_parse_int(try std::process::arg(k + 1));
+                game::init_app(var app, false);
+                app.widths = measured;
+                game::app_event(var app, engine::event_aspect(), engine::stage_aspect(), 0, 0);
+                game::app_still(var app, 0, first, tick);
+                game::app_frame(var app, 0);
+                done = engine::mac_shots_frame_words(var batch, app.frame, texts, out_path);
+                k = k + 2;
+            }
+        }
+        done = engine::mac_shots_close(var batch) and done;
+    }
+    engine::close_words(var texts);
+    return done;
+}
+
 pub fn clip(out: []u8, log: []u8, first: i64, last: i64, every: i64, width: i64, height: i64) -> bool {
     let look = game::look();
     let assets = assets();

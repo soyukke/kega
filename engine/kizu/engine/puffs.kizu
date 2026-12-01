@@ -229,6 +229,41 @@ pub fn puff_view(scene: Scene) -> [6]f64 {
     return [6]f64{ eye[0], eye[1], eye[2], front[0] / length, front[1] / length, front[2] / length };
 }
 
+pub struct PuffMeta {
+    pub start: [16]i64,
+    pub count: [16]i64,
+    pub center: [48]f64,
+    pub groups: i64,
+    pub total: i64,
+}
+
+pub fn new_puff_meta() -> PuffMeta {
+    return PuffMeta { start: [16]i64{}, count: [16]i64{}, center: [48]f64{}, groups: 0, total: 0 };
+}
+
+pub fn puff_fill_into(scene: Scene, eye: [3]f64, front: [3]f64, var out_data: []f32) -> PuffMeta {
+    var meta = new_puff_meta();
+    if scene.puffs <= 0 {
+        return meta;
+    }
+    var one = [10240]f64{};
+    for 0..scene.puffs |g| {
+        let n = math::min<i64>(puff_fill(scene, g, eye, front, var one), puff_total() - meta.total);
+        let center = puff_center(one, n);
+        meta.start[g] = meta.total;
+        meta.count[g] = n;
+        for 0..3 |c| {
+            meta.center[g * 3 + c] = center[c];
+        }
+        for 0..n * puff_floats() |k| {
+            out_data[meta.total * puff_floats() + k] = cast<f32>(one[k]);
+        }
+        meta.total = meta.total + n;
+        meta.groups = g + 1;
+    }
+    return meta;
+}
+
 pub struct PuffFrame {
     pub data: [81920]f32,
     pub start: [16]i64,

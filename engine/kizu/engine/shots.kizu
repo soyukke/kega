@@ -1,6 +1,19 @@
 import std;
 import std::mem;
 
+pub struct ShotSize {
+    pub width: i64,
+    pub height: i64,
+}
+
+pub struct ShotJob {
+    pub path: []u8,
+    pub log: []u8,
+    pub tick: i64,
+    pub next: i64,
+    pub ok: bool,
+}
+
 pub fn shots_name(out: []u8, n: i64) -> std::mem::Error!std::string::String {
     let allocator = mem::page_allocator();
     var name = std::string::new_alloc(allocator);
@@ -12,4 +25,94 @@ pub fn shots_name(out: []u8, n: i64) -> std::mem::Error!std::string::String {
     try std::fmt::append_i64_alloc(allocator, var name, 100000 + n);
     try name.append_bytes_alloc(allocator, ".png");
     return move name;
+}
+
+pub fn shots_parse_int(text: []u8) -> i64 {
+    var value = 0;
+    var neg = false;
+    var seen = false;
+    for 0..mem::len(text) |i| {
+        let ch = text[i];
+        if ch == 45 and !seen {
+            neg = true;
+        } else if ch >= 48 and ch <= 57 {
+            value = value * 10 + cast<i64>(ch) - 48;
+            seen = true;
+        } else if seen {
+            break;
+        }
+    }
+    if neg {
+        return -value;
+    }
+    return value;
+}
+
+pub fn shots_parse_size(text: []u8) -> ShotSize {
+    let n = mem::len(text);
+    var sep = -1;
+    for 0..n |i| {
+        if text[i] == 120 or text[i] == 88 {
+            sep = i;
+            break;
+        }
+    }
+    if sep <= 0 or sep + 1 >= n {
+        return ShotSize { width: 1280, height: 720 };
+    }
+    let w = shots_parse_int(text[0..sep]);
+    let h = shots_parse_int(text[sep + 1..n]);
+    if w <= 0 or h <= 0 {
+        return ShotSize { width: 1280, height: 720 };
+    }
+    return ShotSize { width: w, height: h };
+}
+
+pub fn shots_default_size() -> ShotSize {
+    if std::process::env("KEGA_SHOT_SIZE") |env_size| {
+        return shots_parse_size(env_size);
+    }
+    return ShotSize { width: 1280, height: 720 };
+}
+
+pub fn shots_next_job(text: []u8, from: i64, fallback_log: []u8) -> ShotJob {
+    let n = mem::len(text);
+    var at = from;
+    while at < n {
+        var end = at;
+        while end < n and text[end] != 10 {
+            end = end + 1;
+        }
+        var line_end = end;
+        if line_end > at and text[line_end - 1] == 13 {
+            line_end = line_end - 1;
+        }
+        let next = end + 1;
+        if line_end > at {
+            var tab1 = -1;
+            var tab2 = -1;
+            for at..line_end |k| {
+                if text[k] == 9 {
+                    if tab1 < 0 {
+                        tab1 = k;
+                    } else if tab2 < 0 {
+                        tab2 = k;
+                        break;
+                    }
+                }
+            }
+            if tab1 > at {
+                let path = text[at..tab1];
+                if tab2 >= 0 {
+                    let log = text[tab1 + 1..tab2];
+                    let tick = shots_parse_int(text[tab2 + 1..line_end]);
+                    return ShotJob { path: path, log: log, tick: tick, next: next, ok: true };
+                }
+                let tick = shots_parse_int(text[tab1 + 1..line_end]);
+                return ShotJob { path: path, log: fallback_log, tick: tick, next: next, ok: true };
+            }
+        }
+        at = next;
+    }
+    return ShotJob { path: "", log: "", tick: 0, next: n, ok: false };
 }

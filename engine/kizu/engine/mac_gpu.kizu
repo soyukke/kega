@@ -2620,7 +2620,11 @@ pub fn new_batch() -> Batch {
     return Batch { starts: [5]i64{}, counts: [5]i64{}, clear: [1024]i64{}, clear_shape: [1024]i64{}, clear_kind: [1024]i64{}, clear_part: [1024]i64{}, clears: 0 };
 }
 
-fn fill_batch_into(scene: Scene, models: Models, eye: [3]f64, front: [3]f64, puffs: PuffFrame, var data: []f32) -> Batch {
+fn puff_meta_of(puffs: PuffFrame) -> PuffMeta {
+    return PuffMeta { start: puffs.start, count: puffs.count, center: puffs.center, groups: puffs.groups, total: puffs.total };
+}
+
+fn fill_batch_into(scene: Scene, models: Models, eye: [3]f64, front: [3]f64, puffs: PuffMeta, var data: []f32) -> Batch {
     var batch = new_batch();
     var k = 0;
     for 0..4 |shape| {
@@ -2633,7 +2637,7 @@ fn fill_batch_into(scene: Scene, models: Models, eye: [3]f64, front: [3]f64, puf
         }
         batch.counts[shape] = k - batch.starts[shape];
     }
-    sort_clear(scene, models, eye, front, puffs, var batch);
+    sort_clear_meta(scene, models, eye, front, puffs, var batch);
     for 0..batch.clears |n| {
         if batch.clear_kind[n] == 0 {
             let i = batch.clear[n];
@@ -2651,10 +2655,14 @@ fn fill_batch_into(scene: Scene, models: Models, eye: [3]f64, front: [3]f64, puf
 
 pub fn fill_batch(scene: Scene, models: Models, eye: [3]f64, front: [3]f64, puffs: PuffFrame, var data: [143360]f32) -> Batch {
     var view = data.as_mut_slice();
-    return fill_batch_into(scene, models, eye, front, puffs, var view);
+    return fill_batch_into(scene, models, eye, front, puff_meta_of(puffs), var view);
 }
 
 pub fn sort_clear(scene: Scene, models: Models, eye: [3]f64, front: [3]f64, puffs: PuffFrame, var batch: Batch) -> void {
+    sort_clear_meta(scene, models, eye, front, puff_meta_of(puffs), var batch);
+}
+
+fn sort_clear_meta(scene: Scene, models: Models, eye: [3]f64, front: [3]f64, puffs: PuffMeta, var batch: Batch) -> void {
     var far = [1024]f64{};
     for 0..puffs.groups |g| {
         if puffs.count[g] > 0 {
@@ -2731,7 +2739,7 @@ fn put_instance_into(var data: []f32, k: i64, one: [28]f32) -> i64 {
     return k + 1;
 }
 
-fn draw_clear(o: Objc, gpu: Gpu, scene: Scene, encoder: usize, batch: Batch, puffs: PuffFrame, slot: i64) -> void {
+fn draw_clear(o: Objc, gpu: Gpu, scene: Scene, encoder: usize, batch: Batch, puffs: PuffMeta, slot: i64) -> void {
     send1(o, encoder, c"setDepthStencilState:", gpu.depth_read);
     for 0..batch.clears |n| {
         let kind = batch.clear_kind[n];
@@ -3098,17 +3106,15 @@ pub fn draw_scene_full(o: Objc, var gpu: Gpu, scene: Scene, var canvas: Canvas, 
     uni[390] = cast<f32>(stage.width);
     uni[391] = cast<f32>(stage.height);
 
-    var puffs = new_puff_frame();
-    puff_frame_fill(scene, camera.eye, camera.front, var puffs);
+    var puffs = new_puff_meta();
+    if scene.puffs > 0 {
+        // SAFETY: puff_buffer[slot] holds puff_total() * puff_floats() f32s and is not in flight.
+        var puff_view = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<f32>>(send0(o, gpu.puff_buffer[slot], c"contents")), puff_total() * puff_floats());
+        puffs = puff_fill_into(scene, camera.eye, camera.front, var puff_view);
+    }
     // SAFETY: instances[slot] holds capacity() * instance_floats() f32s and is not in flight.
     var inst_view = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<f32>>(send0(o, gpu.instances[slot], c"contents")), capacity() * instance_floats());
     var batch = fill_batch_into(scene, gpu.meshes, camera.eye, camera.front, puffs, var inst_view);
-    if puffs.total > 0 {
-        let flat = puffs.data.as_slice();
-        let given = flat[0..puffs.total * puff_floats()];
-        // SAFETY: puff_buffer[slot] holds puff_total() puffs and is not in flight.
-        unsafe memcpy(send0(o, gpu.puff_buffer[slot], c"contents"), address_of_floats(given), cast<usize>(puffs.total * puff_floats() * 4));
-    }
 
     let buffer = send0(o, gpu.queue, c"commandBuffer");
     let uniform_bytes = uni.as_slice();

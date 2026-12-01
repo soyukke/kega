@@ -645,11 +645,16 @@ struct ShotQueue {
     tail: i64,
     count: i64,
     size: i64,
+    width: i64,
+    height: i64,
     objc_send: usize,
     sel_wait: usize,
     sel_release: usize,
     cmd: [4]usize,
     ptr: [4]usize,
+    is_png: [4]i32,
+    path_len: [4]i64,
+    paths: [4096]u8,
 }
 
 fn write_all_fd(fd: i32, data: usize, size: i64) -> bool {
@@ -698,7 +703,18 @@ export "c" fn mac_shot_writer(arg: usize) -> usize {
             let cmd = q[0].cmd[slot];
             let data = q[0].ptr[slot];
             let size = q[0].size;
+            let width = q[0].width;
+            let height = q[0].height;
             let fd = q[0].fd;
+            let png = q[0].is_png[slot] != 0;
+            let plen = q[0].path_len[slot];
+            var path_buf = [1024]u8{};
+            if png and plen > 0 and plen < 1024 {
+                let base = slot * 1024;
+                for 0..plen |k| {
+                    path_buf[k] = q[0].paths[base + k];
+                }
+            }
             let still_ok = q[0].ok != 0;
             // SAFETY: mu is locked by this thread.
             unsafe pthread_mutex_unlock(mu);
@@ -710,7 +726,16 @@ export "c" fn mac_shot_writer(arg: usize) -> usize {
             }
             var wrote = still_ok;
             if wrote {
-                wrote = write_all_fd(fd, data, size);
+                if png {
+                    // SAFETY: data holds width * height * 4 bytes until this slot is released below.
+                    let p = unsafe ptr_from_int<ptr<const u8>>(data);
+                    // SAFETY: as above.
+                    let pixels = unsafe view_from_ptr(p, width * height * 4);
+                    let path_all = path_buf.as_bytes();
+                    wrote = write_png(path_all[0..plen], pixels, width, height);
+                } else {
+                    wrote = write_all_fd(fd, data, size);
+                }
             }
             // SAFETY: mu is valid.
             unsafe pthread_mutex_lock(mu);
@@ -719,6 +744,8 @@ export "c" fn mac_shot_writer(arg: usize) -> usize {
             }
             q[0].cmd[slot] = 0;
             q[0].ptr[slot] = 0;
+            q[0].is_png[slot] = 0;
+            q[0].path_len[slot] = 0;
             q[0].head = (slot + 1) % 4;
             q[0].count = q[0].count - 1;
             // SAFETY: not_full is valid.
@@ -730,28 +757,54 @@ export "c" fn mac_shot_writer(arg: usize) -> usize {
     return 0;
 }
 
-fn shot_writer_open(var shots: MacShots, path: []u8, frame_size: i64) -> bool {
+fn shot_writer_open(var shots: MacShots, path: []u8, frame_size: i64, open_fd: bool) -> bool {
     if shots.writer != 0 {
+        if open_fd {
+            // SAFETY: shots.writer holds one initialized ShotQueue.
+            var q = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<ShotQueue>>(shots.writer), 1);
+            if q[0].fd < 0 {
+                let fp = open_for_writing(path);
+                if fp == 0 {
+                    return false;
+                }
+                // SAFETY: fp came from fopen.
+                let raw_fd = unsafe fileno(fp);
+                // SAFETY: dup duplicates raw_fd so we can close the FILE* cleanly.
+                let fd = unsafe dup(raw_fd);
+                // SAFETY: fp came from fopen.
+                let _ = unsafe fclose(fp);
+                if fd < 0 {
+                    return false;
+                }
+                q[0].fd = fd;
+                q[0].size = frame_size;
+            }
+        }
         return true;
     }
-    let fp = open_for_writing(path);
-    if fp == 0 {
-        return false;
-    }
-    // SAFETY: fp came from fopen.
-    let raw_fd = unsafe fileno(fp);
-    // SAFETY: dup duplicates raw_fd so we can close the FILE* cleanly.
-    let fd = unsafe dup(raw_fd);
-    // SAFETY: fp came from fopen.
-    let _ = unsafe fclose(fp);
-    if fd < 0 {
-        return false;
+    var fd: i32 = -1;
+    if open_fd {
+        let fp = open_for_writing(path);
+        if fp == 0 {
+            return false;
+        }
+        // SAFETY: fp came from fopen.
+        let raw_fd = unsafe fileno(fp);
+        // SAFETY: dup duplicates raw_fd so we can close the FILE* cleanly.
+        fd = unsafe dup(raw_fd);
+        // SAFETY: fp came from fopen.
+        let _ = unsafe fclose(fp);
+        if fd < 0 {
+            return false;
+        }
     }
     // SAFETY: allocates one zeroed ShotQueue on the heap with stable address across moves.
     let addr = unsafe calloc(1, mem::size_of<ShotQueue>());
     if addr == 0 {
-        // SAFETY: fd came from dup.
-        let _ = unsafe close(fd);
+        if fd >= 0 {
+            // SAFETY: fd came from dup.
+            let _ = unsafe close(fd);
+        }
         return false;
     }
     // SAFETY: addr holds one ShotQueue.
@@ -775,8 +828,10 @@ fn shot_writer_open(var shots: MacShots, path: []u8, frame_size: i64) -> bool {
             // SAFETY: not_full came from calloc.
             unsafe free(not_full);
         }
-        // SAFETY: fd came from dup.
-        let _ = unsafe close(fd);
+        if fd >= 0 {
+            // SAFETY: fd came from dup.
+            let _ = unsafe close(fd);
+        }
         // SAFETY: addr came from calloc.
         unsafe free(addr);
         return false;
@@ -793,6 +848,8 @@ fn shot_writer_open(var shots: MacShots, path: []u8, frame_size: i64) -> bool {
     q[0].fd = fd;
     q[0].ok = 1;
     q[0].size = frame_size;
+    q[0].width = shots.width;
+    q[0].height = shots.height;
     q[0].objc_send = shots.o.send;
     q[0].sel_wait = sel(c"waitUntilCompleted");
     q[0].sel_release = sel(c"release");
@@ -811,8 +868,10 @@ fn shot_writer_open(var shots: MacShots, path: []u8, frame_size: i64) -> bool {
         unsafe free(not_empty);
         // SAFETY: as above.
         unsafe free(mu);
-        // SAFETY: fd came from dup.
-        let _ = unsafe close(fd);
+        if fd >= 0 {
+            // SAFETY: fd came from dup.
+            let _ = unsafe close(fd);
+        }
         // SAFETY: addr came from calloc.
         unsafe free(addr);
         return false;
@@ -840,7 +899,7 @@ fn shot_writer_acquire(addr: usize) -> i64 {
     return slot;
 }
 
-fn shot_writer_push(addr: usize, slot: i64, cmd: usize, data: usize) -> bool {
+fn shot_writer_push(addr: usize, slot: i64, cmd: usize, data: usize, png: bool, path: []u8) -> bool {
     // SAFETY: addr holds one initialized ShotQueue.
     var q = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<ShotQueue>>(addr), 1);
     let mu = q[0].mu;
@@ -849,6 +908,18 @@ fn shot_writer_push(addr: usize, slot: i64, cmd: usize, data: usize) -> bool {
     unsafe pthread_mutex_lock(mu);
     q[0].cmd[slot] = cmd;
     q[0].ptr[slot] = data;
+    if png {
+        let plen = mem::len(path);
+        q[0].is_png[slot] = 1;
+        q[0].path_len[slot] = plen;
+        let base = slot * 1024;
+        for 0..plen |k| {
+            q[0].paths[base + k] = path[k];
+        }
+    } else {
+        q[0].is_png[slot] = 0;
+        q[0].path_len[slot] = 0;
+    }
     q[0].tail = (slot + 1) % 4;
     q[0].count = q[0].count + 1;
     let ok = q[0].ok != 0;
@@ -900,8 +971,11 @@ fn shot_writer_close(var shots: MacShots) -> bool {
         unsafe pthread_join(q[0].thread.value, 0);
     }
     let ok = q[0].ok != 0;
-    // SAFETY: fd came from dup.
-    let closed = unsafe close(q[0].fd) == 0;
+    var closed = true;
+    if q[0].fd >= 0 {
+        // SAFETY: fd came from dup.
+        closed = unsafe close(q[0].fd) == 0;
+    }
     // SAFETY: cond and mutex are no longer in use after pthread_join.
     unsafe pthread_cond_destroy(not_full);
     // SAFETY: as above.
@@ -937,14 +1011,19 @@ pub struct MacShots {
     fonts: fn(i64, i64) -> GameFont,
     font_count: i64,
     photos: bool,
+    single: bool,
     pub ready: bool,
 }
 
 pub fn mac_shots_open(assets: Assets, look: Look, width: i64, height: i64) -> MacShots {
+    return mac_shots_open_mode(assets, look, width, height, false);
+}
+
+fn mac_shots_open_mode(assets: Assets, look: Look, width: i64, height: i64, single: bool) -> MacShots {
     let pool = pool_push();
     let o = objc();
     var gpu = open_gpu(o, 80);
-    var shots = MacShots { o: o, gpu: gpu, canvas: new_canvas(o), target: 0, readback_buf: [4]usize{}, readback_ptr: [4]usize{}, writer: 0, stream: 0, width: width, height: height, pool: pool, language: 0, images: assets.images, image_count: assets.image_count, fonts: assets.fonts, font_count: assets.font_count, photos: false, ready: false };
+    var shots = MacShots { o: o, gpu: gpu, canvas: new_canvas(o), target: 0, readback_buf: [4]usize{}, readback_ptr: [4]usize{}, writer: 0, stream: 0, width: width, height: height, pool: pool, language: 0, images: assets.images, image_count: assets.image_count, fonts: assets.fonts, font_count: assets.font_count, photos: false, single: single, ready: false };
     if gpu.failed or !mac_assets_ready(assets) or width <= 0 or height <= 0 {
         return shots;
     }
@@ -965,7 +1044,11 @@ pub fn mac_shots_open(assets: Assets, look: Look, width: i64, height: i64) -> Ma
     canvas_photo_stand_in(var shots.canvas);
     let frame_bytes = cast<usize>(width * height * 4);
     var all_bufs = shots.target != 0;
-    for 0..4 |k| {
+    var buf_count = 4;
+    if single {
+        buf_count = 1;
+    }
+    for 0..buf_count |k| {
         shots.readback_buf[k] = send2(o, shots.gpu.device, c"newBufferWithLength:options:", frame_bytes, 0);
         if shots.readback_buf[k] != 0 {
             shots.readback_ptr[k] = send0(o, shots.readback_buf[k], c"contents");
@@ -1060,12 +1143,13 @@ fn shots_paint(var shots: MacShots, frame: Frame, texts: Words, top: Overlay, ra
     let is_bgra = ends_with(path, ".bgra");
     let is_i420 = ends_with(path, ".i420") and (width % 2 == 0) and (height % 2 == 0);
     let is_stream = is_bgra or is_i420;
+    let is_png = ends_with(path, ".png");
     var stream_size = size;
     if is_i420 {
         stream_size = width * height * 3 / 2;
     }
-    if is_stream and !studio and !shots.photos {
-        if !shot_writer_open(var shots, path, stream_size) {
+    if is_stream and !shots.single and !studio and !shots.photos {
+        if !shot_writer_open(var shots, path, stream_size, true) {
             pool_pop(pool);
             return false;
         }
@@ -1073,7 +1157,18 @@ fn shots_paint(var shots: MacShots, frame: Frame, texts: Words, top: Overlay, ra
         let overlay_tex = shots.canvas.texture;
         let cmd = draw_scene_full(shots.o, var shots.gpu, frame.scene, var shots.canvas, frame.overlay, texts, overlay_tex, gpu_overlay, overlay_dirty, shots.target, width, height, stage, 0, studio, shots.readback_buf[slot], is_i420, false);
         pool_pop(pool);
-        return shot_writer_push(shots.writer, slot, cmd, shots.readback_ptr[slot]);
+        return shot_writer_push(shots.writer, slot, cmd, shots.readback_ptr[slot], false, "");
+    }
+    if is_png and !shots.single and !studio and !shots.photos and mem::len(path) < 1024 {
+        if !shot_writer_open(var shots, path, size, false) {
+            pool_pop(pool);
+            return false;
+        }
+        let slot = shot_writer_acquire(shots.writer);
+        let overlay_tex = shots.canvas.texture;
+        let cmd = draw_scene_full(shots.o, var shots.gpu, frame.scene, var shots.canvas, frame.overlay, texts, overlay_tex, gpu_overlay, overlay_dirty, shots.target, width, height, stage, 0, studio, shots.readback_buf[slot], false, false);
+        pool_pop(pool);
+        return shot_writer_push(shots.writer, slot, cmd, shots.readback_ptr[slot], true, path);
     }
     shot_writer_drain(shots.writer);
     let overlay_tex = shots.canvas.texture;
@@ -1081,7 +1176,7 @@ fn shots_paint(var shots: MacShots, frame: Frame, texts: Words, top: Overlay, ra
     take_photos(shots.o, var shots.gpu, var shots.canvas, var results, true);
     pool_pop(pool);
     let data = shots.readback_ptr[0];
-    if ends_with(path, ".png") {
+    if is_png {
         // SAFETY: data holds size bytes until the shots are closed.
         let p = unsafe ptr_from_int<ptr<const u8>>(data);
         // SAFETY: as above.
@@ -1112,7 +1207,7 @@ fn shots_paint(var shots: MacShots, frame: Frame, texts: Words, top: Overlay, ra
 }
 
 fn shot_with(frame: Frame, texts: Words, assets: Assets, top: Overlay, raw: ViewerText, studio: bool, width: i64, height: i64, path: []u8, look: Look) -> bool {
-    var shots = mac_shots_open(assets, look, width, height);
+    var shots = mac_shots_open_mode(assets, look, width, height, true);
     if !texts.one {
         shots.language = texts.language;
         let font = words_font(texts);
@@ -1147,7 +1242,153 @@ fn ends_with(text: []u8, suffix: []u8) -> bool {
     return length >= n and mem::equal_bytes(text[length - n..length], suffix);
 }
 
+fn put32_slice(var out: []u8, at: i64, v: i64) -> void {
+    out[at] = cast<u8>((v >> 24) & 255);
+    out[at + 1] = cast<u8>((v >> 16) & 255);
+    out[at + 2] = cast<u8>((v >> 8) & 255);
+    out[at + 3] = cast<u8>(v & 255);
+}
+
+fn write_png_darwin(path: []u8, bgra: []u8, width: i64, height: i64) -> bool {
+    comptime if std::target::is_darwin() {
+        // SAFETY: dlopen reads the NUL-terminated system library path.
+        let lib = unsafe dlopen(c"/usr/lib/libz.1.dylib", 2);
+        if lib == 0 {
+            return false;
+        }
+        // SAFETY: dlsym resolves standard libz symbols.
+        let bound_sym = unsafe dlsym(lib, c"compressBound");
+        // SAFETY: as above.
+        let comp_sym = unsafe dlsym(lib, c"compress2");
+        // SAFETY: as above.
+        let crc_sym = unsafe dlsym(lib, c"crc32");
+        if bound_sym == 0 or comp_sym == 0 or crc_sym == 0 {
+            return false;
+        }
+        let raw_len = (width * 3 + 1) * height;
+        // SAFETY: allocates raw_len bytes freed before returning.
+        let raw_addr = unsafe malloc(cast<usize>(raw_len));
+        if raw_addr == 0 {
+            return false;
+        }
+        // SAFETY: raw_addr points to raw_len writable bytes.
+        var raw = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<u8>>(raw_addr), raw_len);
+        var dst = 0;
+        for 0..height |y| {
+            raw[dst] = 0;
+            dst = dst + 1;
+            var at = y * width * 4;
+            for 0..width |x| {
+                raw[dst] = bgra[at + 2];
+                raw[dst + 1] = bgra[at + 1];
+                raw[dst + 2] = bgra[at];
+                dst = dst + 3;
+                at = at + 4;
+            }
+        }
+        // SAFETY: bound_sym is libz compressBound(uLong) -> uLong.
+        let bound_fn = unsafe cast<extern "c" fn(usize) -> usize>(unsafe ptr_from_int<ptr<const u8>>(bound_sym));
+        // SAFETY: comp_sym is libz compress2(Bytef*, uLongf*, const Bytef*, uLong, int) -> int.
+        let comp_fn = unsafe cast<extern "c" fn(usize, ptr<Out>, usize, usize, i32) -> i32>(unsafe ptr_from_int<ptr<const u8>>(comp_sym));
+        // SAFETY: crc_sym is libz crc32(uLong, const Bytef*, uInt) -> uLong.
+        let crc_fn = unsafe cast<extern "c" fn(usize, usize, u32) -> usize>(unsafe ptr_from_int<ptr<const u8>>(crc_sym));
+        // SAFETY: plain call.
+        let bound = unsafe bound_fn(cast<usize>(raw_len));
+        // SAFETY: allocates bound bytes freed before returning.
+        let zbuf = unsafe malloc(bound);
+        if zbuf == 0 {
+            // SAFETY: raw_addr came from malloc.
+            unsafe free(raw_addr);
+            return false;
+        }
+        var zlen = [1]Out{ Out { value: bound } };
+        // SAFETY: zbuf holds bound bytes and raw_addr holds raw_len bytes.
+        let rc = unsafe comp_fn(zbuf, ffi_mut_slot_ptr<Out>(var zlen), raw_addr, cast<usize>(raw_len), 1);
+        // SAFETY: raw_addr is no longer needed.
+        unsafe free(raw_addr);
+        if rc != 0 {
+            // SAFETY: zbuf came from malloc.
+            unsafe free(zbuf);
+            return false;
+        }
+        let packed_len = cast<i64>(zlen[0].value);
+        let total = 8 + 25 + 12 + packed_len + 12;
+        // SAFETY: allocates total bytes freed before returning.
+        let out_addr = unsafe malloc(cast<usize>(total));
+        if out_addr == 0 {
+            // SAFETY: zbuf came from malloc.
+            unsafe free(zbuf);
+            return false;
+        }
+        // SAFETY: out_addr points to total writable bytes.
+        var out = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<u8>>(out_addr), total);
+        out[0] = 137;
+        out[1] = 80;
+        out[2] = 78;
+        out[3] = 71;
+        out[4] = 13;
+        out[5] = 10;
+        out[6] = 26;
+        out[7] = 10;
+        put32_slice(var out, 8, 13);
+        out[12] = 73;
+        out[13] = 72;
+        out[14] = 68;
+        out[15] = 82;
+        put32_slice(var out, 16, width);
+        put32_slice(var out, 20, height);
+        out[24] = 8;
+        out[25] = 2;
+        out[26] = 0;
+        out[27] = 0;
+        out[28] = 0;
+        // SAFETY: out_addr + 12 holds 17 bytes (IHDR type + 13-byte body).
+        let ihdr_crc = unsafe crc_fn(0, out_addr + 12, 17);
+        put32_slice(var out, 29, cast<i64>(ihdr_crc));
+        put32_slice(var out, 33, packed_len);
+        out[37] = 73;
+        out[38] = 68;
+        out[39] = 65;
+        out[40] = 84;
+        // SAFETY: out_addr + 41 has room for packed_len bytes from zbuf.
+        unsafe memcpy(out_addr + 41, zbuf, cast<usize>(packed_len));
+        // SAFETY: zbuf is no longer needed.
+        unsafe free(zbuf);
+        // SAFETY: out_addr + 37 holds 4 + packed_len bytes.
+        let idat_crc = unsafe crc_fn(0, out_addr + 37, cast<u32>(4 + packed_len));
+        let end_at = 41 + packed_len;
+        put32_slice(var out, end_at, cast<i64>(idat_crc));
+        put32_slice(var out, end_at + 4, 0);
+        out[end_at + 8] = 73;
+        out[end_at + 9] = 69;
+        out[end_at + 10] = 78;
+        out[end_at + 11] = 68;
+        // SAFETY: out_addr + end_at + 8 holds 4 bytes ("IEND").
+        let iend_crc = unsafe crc_fn(0, out_addr + cast<usize>(end_at + 8), 4);
+        put32_slice(var out, end_at + 12, cast<i64>(iend_crc));
+        let file = open_for_writing(path);
+        var ok = false;
+        if file != 0 {
+            // SAFETY: out_addr holds total bytes and file came from fopen.
+            ok = unsafe fwrite(out_addr, 1, cast<usize>(total), file) == cast<usize>(total);
+            // SAFETY: file came from fopen.
+            if unsafe fclose(file) != 0 {
+                ok = false;
+            }
+        }
+        // SAFETY: out_addr came from malloc.
+        unsafe free(out_addr);
+        return ok;
+    }
+    return false;
+}
+
 fn write_png(path: []u8, bgra: []u8, width: i64, height: i64) -> bool {
+    comptime if std::target::is_darwin() {
+        if write_png_darwin(path, bgra, width, height) {
+            return true;
+        }
+    }
     let allocator = mem::page_allocator();
     var raw = std::string::new_alloc(allocator);
     defer raw.deinit(allocator);
