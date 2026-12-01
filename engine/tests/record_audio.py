@@ -7,6 +7,8 @@
 - 同じ 30fps コマ内の重複 SE が 1 コマ内に分散され、2 発の立ち上がりが残ること。
 """
 
+from __future__ import annotations
+
 import math
 import struct
 import subprocess

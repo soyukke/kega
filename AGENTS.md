@@ -5,15 +5,15 @@ kizu で書くミニゲーム用エンジン。OSS として共有する見本: 
 
 ## 開発の運用
 
-- kega は GitHub の private repo (`soyukke/kega`) で管理する。`main` がいつも検査の通る最新で、ルートのフォルダ (`/Volumes/Dev/work/kega`) は `main` を出したまま、未 commit の変更を置かない (ゲームや別の作業がここを参照する)。
-- kega を変える時は worktree を切る: `git worktree add ../kega-<話題> -b <話題> main` (kizu は `ln -s /Volumes/Dev/work/kega/build/kizu ../kega-<話題>/build/kizu` か `KIZU=` で指す)。そこで作業して `./kega verify hello` と `./kega verify tilt` (触った所を使う外のゲームがあれば `./kega verify <ゲームのフォルダ>` も) を通し、commit する。ルートのフォルダで `git merge --no-ff <話題>` して、`git worktree remove ../kega-<話題>` と `git branch -d <話題>` で片付ける。1 つの worktree には 1 つの話題だけを入れ、作業を未 commit のまま何日も置かない (別の作業と食い違って、まとめる時に壊れる)。
-- kega に入れるゲームは見本の hello と tilt だけ。ほかのゲームは kega の外 (`/Volumes/Dev/work/game/<名前>`) に、そのゲームの git をルートにして置く。kega は submodule で `<ゲーム>/kega` に置き、commit を固定する (kega を編集していても、ゲームは決めたバージョンで build される)。コマンドはゲームのルートで `./kega/kega <コマンド> .`。
+- kega は GitHub リポジトリ (`soyukke/kega`) で管理する。`main` がいつも検査の通る最新で、ルートのフォルダ (kega のルート) は `main` を出したまま、未 commit の変更を置かない (ゲームや別の作業がここを参照する)。
+- kega を変える時は worktree を切る: `git worktree add ../kega-<話題> -b <話題> main` (kizu は `kugi sync` か、必要なら `ln -s ../kega/build/kizu ../kega-<話題>/build/kizu`・`KIZU=` で指す)。そこで作業して `./kega verify hello` と `./kega verify tilt` (触った所を使う外のゲームがあれば `./kega verify <ゲームのフォルダ>` も) を通し、commit する。ルートのフォルダで `git merge --no-ff <話題>` して、`git worktree remove ../kega-<話題>` と `git branch -d <話題>` で片付ける。1 つの worktree には 1 つの話題だけを入れ、作業を未 commit のまま何日も置かない (別の作業と食い違って、まとめる時に壊れる)。
+- kega に入れるゲームは見本の hello と tilt だけ。ほかのゲームは kega の外 (例: `../game/<名前>`) に、そのゲームの git をルートにして置く。kega は submodule で `<ゲーム>/kega` に置き、commit を固定する (kega を編集していても、ゲームは決めたバージョンで build される)。コマンドはゲームのルートで `./kega/kega <コマンド> .`。
 - ゲームが使う kega を上げるのは、新しい機能か修正が要る時: `git -C kega fetch origin && git -C kega checkout --detach origin/main` → `docs/changes.md` (ゲームの直しが要る変更) を前のバージョンから読む → `./kega/kega verify .` → `git add kega` して commit する (バージョンはゲームの commit に残る)。上げて落ちたら、ゲームを直すか、kega の側の問題なら issue にして、バージョンは元に戻す (`git submodule update`)。ほかのゲームは自分で上げるまで前のバージョンのままなので、1 つのゲームのための変更でほかのゲームは壊れない。
-- 役割を分ける: ゲームを作るセッション (ゲームのフォルダで開く) は kega を直さず、issue を立てる。kega を作るセッション (`/Volumes/Dev/work/kega` で開く) が issue を読んで作る。ゲームの事情を engine に混ぜないため (kega の側は issue だけを見て、ほかのゲームでも使える形にする) と、kega のルール (この AGENTS.md) が読まれるのは kega のフォルダで開いた時だけだから。下の手順の 1・3・5 がゲームの側、2・4 が kega の側。
+- 役割を分ける: ゲームを作るセッション (ゲームのフォルダで開く) は kega を直さず、issue を立てる。kega を作るセッション (kega のルートフォルダで開く) が issue を読んで作る。ゲームの事情を engine に混ぜないため (kega の側は issue だけを見て、ほかのゲームでも使える形にする) と、kega のルール (この AGENTS.md) が読まれるのは kega のフォルダで開いた時だけだから。下の手順の 1・3・5 がゲームの側、2・4 が kega の側。
 - ゲームを作っていて kega に足りない物・直したい所が出た時の手順 (ゲームの側で回避しない。ゲームの中の `kega/` を直に編集しない):
   1. issue にする: `gh issue create -R soyukke/kega` (形は `.github/ISSUE_TEMPLATE/request.md`。何をしたいか・今どう困るか・ゲームに依存しない形の案・今の API を変えるか)。issue には頼んだゲームの名前を書いてよいが、kega のコード・docs・commit メッセージには中立な例で書く (engine はゲームに依存しない。`leak-check` が見る)。
   2. kega 本体で worktree を切って作る (上の手順)。今の API を変える・消す時は `docs/changes.md` に 1 行書く。`./kega verify hello` と `./kega verify tilt` を通して commit する。
-  3. main に入れる前にゲームで試す: ゲームのルートで `git -C kega fetch /Volumes/Dev/work/kega-<話題> <話題> && git -C kega checkout --detach FETCH_HEAD` → `./kega/kega verify .`。この間、rules のステップの `kega-pin` だけは「main に無いバージョン」で落ちる (正しい。ほかが通ればよい)。足りなければ worktree で直して commit し、もう一度 fetch する。このバージョンのままゲームを commit しない。
+  3. main に入れる前にゲームで試す: ゲームのルートで `git -C kega fetch <kega worktree のパス> <話題> && git -C kega checkout --detach FETCH_HEAD` → `./kega/kega verify .`。この間、rules のステップの `kega-pin` だけは「main に無いバージョン」で落ちる (正しい。ほかが通ればよい)。足りなければ worktree で直して commit し、もう一度 fetch する。このバージョンのままゲームを commit しない。
   4. kega 本体で `git merge --no-ff <話題>` → `git push origin main` → worktree とブランチを片付け、issue を閉じる。
   5. ゲームで main のバージョンに固定し直す: `git -C kega fetch origin && git -C kega checkout --detach origin/main` → `./kega/kega verify .` が全部通る → `git add kega` とゲームの変更を commit する。
 - `./kega verify` は、ゲームの中の kega が安全なバージョンかも確かめる (ルール `kega-pin`。`tools/pin_check.py`): 中の kega に未 commit の変更が無いこと、固定した commit が `origin/main` に入っていること。kega 本体と worktree では何もしない。
@@ -84,7 +84,7 @@ kizu で書くミニゲーム用エンジン。OSS として共有する見本: 
 - MBT: ボットと固定リプレイが通らない遷移は `games/<ゲーム>/mbt.json` で確かめる。`walks` は仕様から種ごとに作ったステートマシンの遷移の列を入力に写して流し、状態の列を比べる。`scenarios` はその遷移を起こす開始点と入力。`skip` は理由つきで流さない遷移。どこにも通らない遷移があると `verify` が落ちる (形は `tools/tla.py` の先頭)。
 - コメントは `SAFETY:` と `WHY:` だけ (1 行で。生成コードは先頭の行の `GENERATED:` で生成元を示す)。ほかは `verify` が落とす (`comments-*` のルール。上限の `limits` は `engine/rules/comments-engine.json` とゲームの `verify.json` にあり、今はどれも 0 行。コメントが残るゲームを足す時は今の行数を上限にして `python3 tools/verify.py ratchet <ゲーム>` で下げていく)。何をしているかの説明はコードに書かず `docs/code-notes.md` (engine) と `games/<ゲーム>/docs/code-notes.md` に書く。
 - 配線: 検査は作業の区切り (commit・merge の前、バージョンを上げた後) にローカルで `./kega verify hello` と `./kega verify tilt` を必ず通して結果を報告する。GitHub Actions の CI は置かず、ローカルの `verify` を唯一の必須ゲートにする。作業を終える時に自動で流す hook は置かない (作りかけでも数分の検査が走り、commit してから終えると素通りした)。
-- 漏れの検査: `verify` は `tools/leak_check.py` で、kega の git のファイルと全部の commit メッセージに非公開の語が無いかを確かめる (語の一覧は非公開の game-knowhow の `kega/leak-words.txt`)。
+- 漏れの検査: `verify` は `tools/leak_check.py` で、kega の git のファイルと全部の commit メッセージに非公開の語が無いかを確かめる (語の一覧は手元に `docs/knowhow/kega/leak-words.txt` または `../game-knowhow/kega/leak-words.txt` がある時だけ使い、無い環境では自動で飛ばす)。
 - 整備の残りは `docs/tasks.md` で管理する。始める前に読み、進めたら同じ commit で更新する。
 
 ## 最優先の価値: 再現性
