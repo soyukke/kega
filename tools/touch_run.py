@@ -7,6 +7,7 @@ Chrome はいつも流す (無ければ飛ばす)。WebKit は kugi.toml / kugi.
 本物の Safari は窓が出るので、KEGA_WEBKIT=1 の時だけ safaridriver で流す。使う前に 1 度だけ `sudo safaridriver --enable` が要る。
 """
 
+import concurrent.futures
 import functools
 import http.server
 import json
@@ -29,7 +30,6 @@ from games import game_dir, named, shown
 ROOT = Path(__file__).resolve().parent.parent
 CHROME = os.environ.get("CHROME", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
 WAIT = 90
-PROGRESS = {}
 SECONDS = 10
 
 PROBE = """<script>
@@ -102,20 +102,20 @@ class Server(http.server.ThreadingHTTPServer):
     daemon_threads = True
 
 
-def serve(web, results):
+def serve(web, results, progress):
     class Probed(http.server.SimpleHTTPRequestHandler):
         def do_POST(self):
             sent = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
             if self.path == "/touch-run-progress":
-                PROGRESS.update(sent, at=time.monotonic())
+                progress.update(sent, at=time.monotonic())
             else:
                 results.put(sent)
             self.send_response(204)
             self.end_headers()
 
         def do_GET(self):
-            PROGRESS["files"] = PROGRESS.get("files", 0) + 1
-            PROGRESS["last_file"] = self.path
+            progress["files"] = progress.get("files", 0) + 1
+            progress["last_file"] = self.path
             if self.path == "/_kega_tests/web_text_input.mjs":
                 body = (ROOT / "engine/tests/web_text_input.mjs").read_bytes()
                 self.send_response(200)
@@ -145,7 +145,7 @@ def serve(web, results):
     return server
 
 
-def judge(name, results, alive=lambda: True):
+def judge(name, results, progress, alive=lambda: True):
     limit = time.monotonic() + WAIT
     seen = None
     while seen is None:
@@ -156,8 +156,8 @@ def judge(name, results, alive=lambda: True):
                 print(f"touch: {name}: ブラウザが途中で終わった")
                 return False
             if time.monotonic() > limit:
-                quiet = f"{time.monotonic() - PROGRESS['at']:.0f} 秒前" if "at" in PROGRESS else "一度も無し"
-                print(f"touch: {name}: 台本が {WAIT} 秒で終わらなかった (段階 {PROGRESS.get('phase', 'ページが動かない')}、コマ {PROGRESS.get('frames', 0)}、最後の知らせ {quiet}、読んだファイル {PROGRESS.get('files', 0)} 個、最後 {PROGRESS.get('last_file', '-')})")
+                quiet = f"{time.monotonic() - progress['at']:.0f} 秒前" if "at" in progress else "一度も無し"
+                print(f"touch: {name}: 台本が {WAIT} 秒で終わらなかった (段階 {progress.get('phase', 'ページが動かない')}、コマ {progress.get('frames', 0)}、最後の知らせ {quiet}、読んだファイル {progress.get('files', 0)} 個、最後 {progress.get('last_file', '-')})")
                 return False
     moved = seen["frames"] > seen["half"] > 0
     for line in seen["errors"][:8]:
@@ -169,19 +169,25 @@ def judge(name, results, alive=lambda: True):
     return good
 
 
-def chrome(url, results):
-    PROGRESS.clear()
+def chrome(web):
     if not Path(CHROME).exists():
         print("touch: Chrome が無いので飛ばす (CHROME=<Chrome の場所>)")
         return True
-    with tempfile.TemporaryDirectory() as profile:
-        browser = subprocess.Popen([CHROME, "--headless=new", "--mute-audio", "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--window-size=1280,720", "--no-first-run",
-                                    f"--user-data-dir={profile}", url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        try:
-            return judge("Chrome", results)
-        finally:
-            browser.terminate()
-            browser.wait(timeout=20)
+    results = queue.Queue()
+    progress = {}
+    server = serve(web, results, progress)
+    url = f"http://127.0.0.1:{server.server_address[1]}/?mute=1"
+    try:
+        with tempfile.TemporaryDirectory() as profile:
+            browser = subprocess.Popen([CHROME, "--headless=new", "--mute-audio", "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--window-size=1280,720", "--no-first-run",
+                                        f"--user-data-dir={profile}", url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            try:
+                return judge("Chrome", results, progress)
+            finally:
+                browser.terminate()
+                browser.wait(timeout=20)
+    finally:
+        server.shutdown()
 
 
 def webkit_sync():
@@ -204,31 +210,37 @@ def webkit_sync():
     return kugi
 
 
-def webkit(url, results):
-    PROGRESS.clear()
+def webkit(web):
     kugi = webkit_sync()
     if kugi is None:
         return True
+    results = queue.Queue()
+    progress = {}
+    server = serve(web, results, progress)
+    url = f"http://127.0.0.1:{server.server_address[1]}/?mute=1"
     manifest = ROOT / "kugi.toml"
-    with tempfile.TemporaryFile("w+", encoding="utf-8") as said:
-        browser = subprocess.Popen(
-            [kugi, "exec", "--manifest", str(manifest), "--", "node", str(ROOT / "tools" / "touch_webkit.cjs"), url],
-            stdout=subprocess.DEVNULL, stderr=said,
-        )
-        try:
-            good = judge("WebKit", results, lambda: browser.poll() is None)
-        finally:
-            browser.terminate()
+    try:
+        with tempfile.TemporaryFile("w+", encoding="utf-8") as said:
+            browser = subprocess.Popen(
+                [kugi, "exec", "--manifest", str(manifest), "--", "node", str(ROOT / "tools" / "touch_webkit.cjs"), url],
+                stdout=subprocess.DEVNULL, stderr=said,
+            )
             try:
-                browser.wait(timeout=20)
-            except subprocess.TimeoutExpired:
-                browser.kill()
-                browser.wait()
-        said.seek(0)
-        text = said.read().strip()
-        if not good and text:
-            print(f"touch: WebKit: {text[:400]}")
-    return good
+                good = judge("WebKit", results, progress, lambda: browser.poll() is None)
+            finally:
+                browser.terminate()
+                try:
+                    browser.wait(timeout=20)
+                except subprocess.TimeoutExpired:
+                    browser.kill()
+                    browser.wait()
+            said.seek(0)
+            text = said.read().strip()
+            if not good and text:
+                print(f"touch: WebKit: {text[:400]}")
+        return good
+    finally:
+        server.shutdown()
 
 
 def call(port, method, path, body=None):
@@ -238,12 +250,16 @@ def call(port, method, path, body=None):
         return json.loads(answer.read() or b"{}").get("value")
 
 
-def safari(url, results):
+def safari(web):
     if os.environ.get("KEGA_WEBKIT") != "1":
         return True
     if not shutil.which("safaridriver"):
         print("touch: safaridriver が無いので Safari は飛ばす")
         return True
+    results = queue.Queue()
+    progress = {}
+    server = serve(web, results, progress)
+    url = f"http://127.0.0.1:{server.server_address[1]}/?mute=1"
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
@@ -262,7 +278,7 @@ def safari(url, results):
             print(f"touch: Safari を動かせないので飛ばす (1 度だけ sudo safaridriver --enable が要る): {error.read().decode('utf-8', 'replace')[:200]}")
             return True
         call(port, "POST", f"/session/{session}/url", {"url": url})
-        return judge("Safari", results)
+        return judge("Safari", results, progress)
     finally:
         if session:
             try:
@@ -271,6 +287,7 @@ def safari(url, results):
                 pass
         driver.terminate()
         driver.wait(timeout=10)
+        server.shutdown()
 
 
 def main():
@@ -279,15 +296,12 @@ def main():
     if not (web / "index.html").exists():
         print(f"touch: {shown(game)}/web/index.html が無いので飛ばす")
         return True
-    results = queue.Queue()
-    server = serve(web, results)
-    url = f"http://127.0.0.1:{server.server_address[1]}/?mute=1"
-    try:
-        first = chrome(url, results)
-        second = webkit(url, results)
-        third = safari(url, results)
-    finally:
-        server.shutdown()
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        f_chrome = pool.submit(chrome, web)
+        f_webkit = pool.submit(webkit, web)
+        first = f_chrome.result()
+        second = f_webkit.result()
+    third = safari(web)
     return first and second and third
 
 

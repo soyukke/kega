@@ -7,7 +7,9 @@
 // 埋め方で日本語と英語にして比べる。遊びの筋 (持っていた玉の最多は上限を超えず、上手に遊ぶと増える、録画した回は
 // headless で流した回と同じ、結果で最高を保存する、共有の記号で入力の列が戻る) も確かめる。
 
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
+import { promisify } from "node:util";
+const execFileAsync = promisify(execFile);
 import { loadWasm } from "../../../engine/tests/wasm.mjs";
 import { fillText } from "../../../engine/web/overlay.js";
 import * as link from "../../../engine/web/link.js";
@@ -52,11 +54,11 @@ const cases = [
 
 // --- native と Luau -------------------------------------------------------
 
-const native = (c) => execFileSync(headless, ["app", c.script.join(";"), c.inputs], { encoding: "utf8", maxBuffer: 1 << 26 }).trim().split("\n");
+const nativeAsync = async (c) => (await execFileAsync(headless, ["app", c.script.join(";"), c.inputs], { encoding: "utf8", maxBuffer: 1 << 26 })).stdout.trim().split("\n");
 
 // 最後に「--- overlay」の後へ、最後のフレームの画面の文字を Roblox の埋め方で日本語・英語の順に出す。
-function luau(c) {
-  const lines = execFileSync("luau", ["driver.luau", "-a", "app", c.script.join(";"), c.inputs || "-"], { cwd: luauDir, encoding: "utf8", maxBuffer: 1 << 26 }).split("\n");
+async function luauAsync(c) {
+  const lines = (await execFileAsync("luau", ["-O2", "driver.luau", "-a", "app", c.script.join(";"), c.inputs || "-"], { cwd: luauDir, encoding: "utf8", maxBuffer: 1 << 26 })).stdout.split("\n");
   const cut = lines.indexOf("--- overlay");
   return { lines: lines.slice(0, cut), texts: lines.slice(cut + 1, -1) };
 }
@@ -125,10 +127,14 @@ if (nativeTexts.join("\n") !== wasmTexts.join("\n")) fail("text tables differ be
 const result = (log) => execFileSync(headless, [log], { encoding: "utf8" }).trim().split("\n");
 
 let frames = 0;
-for (const c of cases) {
-  const n = native(c);
+const caseResults = await Promise.all(
+  cases.map(async (c) => {
+    const [n, l] = await Promise.all([nativeAsync(c), luauDir === "-" ? Promise.resolve(null) : luauAsync(c)]);
+    return { c, n, l };
+  }),
+);
+for (const { c, n, l } of caseResults) {
   const w = viaWasm(c);
-  const l = luauDir === "-" ? null : luau(c);
   for (const [target, other] of [["wasm", w.lines], ...(l ? [["luau", l.lines]] : [])]) {
     const at = n.findIndex((line, k) => line !== other[k]);
     if (at >= 0 || other.length !== n.length) {

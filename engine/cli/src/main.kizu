@@ -85,8 +85,8 @@ pub fn main() -> CliError!std::process::ExitStatus {
         return std::process::ExitStatus::Failure;
     }
     if mem::equal_bytes(command, "run") or mem::equal_bytes(command, "play") {
-        // WHY: play は何度も呼ぶので、kizu のコードが headless より新しい時だけ作り直す。
-        if !(try build_native_when(allocator, game, mem::equal_bytes(command, "play"))) {
+        // WHY: 入力ソース・アセットが未変更なら再ビルドを飛ばして即実行する。
+        if !(try build_native_if(allocator, game, false)) {
             return std::process::ExitStatus::Failure;
         }
         var shell = new_shell(allocator);
@@ -116,7 +116,7 @@ pub fn main() -> CliError!std::process::ExitStatus {
         return status(try lint(allocator, game));
     }
     if mem::equal_bytes(command, "states") {
-        if !(try build_native(allocator, game)) {
+        if !(try build_native_if(allocator, game, false)) {
             return std::process::ExitStatus::Failure;
         }
         var shell = new_shell(allocator);
@@ -420,39 +420,66 @@ fn bake_meshes() -> []u8 {
     ;
 }
 
-fn build_native(allocator: Allocator, game: Game) -> CliError!bool {
-    return try build_native_when(allocator, game, false);
-}
-
-fn build_native_when(allocator: Allocator, game: Game, stale: bool) -> CliError!bool {
+fn ensure_meshes(allocator: Allocator, game: Game, force: bool) -> CliError!bool {
     let io = std::io::blocking();
+    let name = game.name.as_bytes();
+    var mpath = try manifest_path(allocator, name, "meshes");
+    defer mpath.deinit(allocator);
+    let mpath_bytes = mpath.as_bytes();
+    var digest = try meshes_digest(io, allocator, game);
+    defer digest.deinit(allocator);
+    let digest_bytes = digest.as_bytes();
+    if !force and !force_build() and (try meshes_outputs_ok(io, allocator, game)) and (try manifest_matches(io, allocator, mpath_bytes, digest_bytes)) {
+        return true;
+    }
+    manifest_clear(io, mpath_bytes);
     var shell = new_shell(allocator);
     defer shell.deinit(allocator);
-    let headless = game.headless.as_bytes();
     let dir = game.dir.as_bytes();
     try shell.assign(allocator, "d", dir);
-    let name = game.name.as_bytes();
     try shell.assign(allocator, "n", name);
     try shell.raw(allocator, bake_meshes());
-    try shell.raw(allocator, "&&");
-    if stale {
-        try shell.raw(allocator, "if [ ! -x");
-        try shell.word(allocator, headless);
-        try shell.raw(allocator, "] || find");
-        try shell.path(allocator, dir, "/src", "");
-        try shell.raw(allocator, "engine/kizu -name '*.kizu' -newer");
-        try shell.word(allocator, headless);
-        try shell.raw(allocator, "| grep -q .; then");
+    if !(try shell.run(io)) {
+        return false;
     }
+    try manifest_write(io, mpath_bytes, digest_bytes);
+    return true;
+}
+
+fn build_native(allocator: Allocator, game: Game) -> CliError!bool {
+    return try build_native_if(allocator, game, true);
+}
+
+fn build_native_if(allocator: Allocator, game: Game, force: bool) -> CliError!bool {
+    if !(try ensure_meshes(allocator, game, force)) {
+        return false;
+    }
+    let io = std::io::blocking();
+    let name = game.name.as_bytes();
+    let headless = game.headless.as_bytes();
+    var mpath = try manifest_path(allocator, name, "native");
+    defer mpath.deinit(allocator);
+    let mpath_bytes = mpath.as_bytes();
+    var digest = try native_digest(io, allocator, game);
+    defer digest.deinit(allocator);
+    let digest_bytes = digest.as_bytes();
+    if !force and !force_build() and (try file_nonempty(io, headless)) and (try manifest_matches(io, allocator, mpath_bytes, digest_bytes)) {
+        return true;
+    }
+    manifest_clear(io, mpath_bytes);
+    var shell = new_shell(allocator);
+    defer shell.deinit(allocator);
+    let dir = game.dir.as_bytes();
     try shell.word(allocator, kizu());
     try shell.raw(allocator, "build --target native --opt -o");
     try shell.word(allocator, headless);
     try shell.word(allocator, dir);
     try shell.raw(allocator, ">&2");
-    if stale {
-        try shell.raw(allocator, "; fi");
+    if !(try shell.run(io)) {
+        return false;
     }
-    return try shell.run(io);
+    try manifest_write(io, mpath_bytes, digest_bytes);
+    return true;
 }
 
 fn shrink_wasm() -> []u8 {
@@ -465,48 +492,148 @@ fn shrink_wasm() -> []u8 {
 }
 
 fn build_web(allocator: Allocator, game: Game) -> CliError!bool {
+    return try build_web_if(allocator, game, true);
+}
+
+fn build_web_if(allocator: Allocator, game: Game, force: bool) -> CliError!bool {
     let io = std::io::blocking();
     let dir = game.dir.as_bytes();
+    let name = game.name.as_bytes();
+    let forced = force or force_build();
+    var wasm_mpath = try manifest_path(allocator, name, "web-wasm");
+    defer wasm_mpath.deinit(allocator);
+    let wasm_mpath_bytes = wasm_mpath.as_bytes();
+    var wasm_digest = try web_wasm_digest(io, allocator, game);
+    defer wasm_digest.deinit(allocator);
+    let wasm_digest_bytes = wasm_digest.as_bytes();
+    var wasm_out = try join2(allocator, dir, "/web/dist/app.wasm");
+    defer wasm_out.deinit(allocator);
+    var mjs_out = try join2(allocator, dir, "/web/dist/app.mjs");
+    defer mjs_out.deinit(allocator);
+    let wasm_out_bytes = wasm_out.as_bytes();
+    let mjs_out_bytes = mjs_out.as_bytes();
+    let need_wasm = forced or !(try file_nonempty(io, wasm_out_bytes)) or !(try file_nonempty(io, mjs_out_bytes)) or !(try manifest_matches(io, allocator, wasm_mpath_bytes, wasm_digest_bytes));
+    if need_wasm {
+        manifest_clear(io, wasm_mpath_bytes);
+        var shell = new_shell(allocator);
+        defer shell.deinit(allocator);
+        try shell.assign(allocator, "d", dir);
+        try shell.word(allocator, kizu());
+        try shell.raw(allocator, "build --target wasm32-browser --emit esm --opt -o");
+        try shell.path(allocator, dir, "/web/dist", "");
+        try shell.word(allocator, dir);
+        try shell.raw(allocator, ">&2 &&");
+        try shell.raw(allocator, shrink_wasm());
+        if !(try shell.run(io)) {
+            return false;
+        }
+        try manifest_write(io, wasm_mpath_bytes, wasm_digest_bytes);
+    }
+    var eng_mpath = try manifest_path(allocator, name, "web-engine");
+    defer eng_mpath.deinit(allocator);
+    let eng_mpath_bytes = eng_mpath.as_bytes();
+    var eng_digest = try web_engine_digest(io, allocator, game);
+    defer eng_digest.deinit(allocator);
+    let eng_digest_bytes = eng_digest.as_bytes();
+    var host_out = try join2(allocator, dir, "/web/engine/host.js");
+    defer host_out.deinit(allocator);
+    var imgs_txt = try join2(allocator, dir, "/web/engine/images.txt");
+    defer imgs_txt.deinit(allocator);
+    var txts_txt = try join2(allocator, dir, "/web/engine/texts.txt");
+    defer txts_txt.deinit(allocator);
+    let host_out_bytes = host_out.as_bytes();
+    let imgs_txt_bytes = imgs_txt.as_bytes();
+    let txts_txt_bytes = txts_txt.as_bytes();
+    let need_eng = forced or !(try file_nonempty(io, host_out_bytes)) or !(try std::fs::exists(io, imgs_txt_bytes)) or !(try std::fs::exists(io, txts_txt_bytes)) or !(try manifest_matches(io, allocator, eng_mpath_bytes, eng_digest_bytes));
+    if need_eng {
+        manifest_clear(io, eng_mpath_bytes);
+        var shell = new_shell(allocator);
+        defer shell.deinit(allocator);
+        try shell.raw(allocator, "rm -rf");
+        try shell.path(allocator, dir, "/web/engine", "");
+        try shell.raw(allocator, "&& cp -R engine/web");
+        try shell.path(allocator, dir, "/web/engine", "");
+        try shell.raw(allocator, "&& ( cd");
+        try shell.path(allocator, dir, "/web/images", "");
+        try shell.raw(allocator, "2>/dev/null && find ja en zh-CN zh-TW ko de es fr pl pt-BR ru it tr uk th vi -type f ! -name '.*' 2>/dev/null | sort; true ) >");
+        try shell.path(allocator, dir, "/web/engine/images.txt", "");
+        try shell.raw(allocator, "&& ( cd");
+        try shell.path(allocator, dir, "/web/texts", "");
+        try shell.raw(allocator, "2>/dev/null && ls *.txt 2>/dev/null | sed 's/[.]txt$//' | sort; true ) >");
+        try shell.path(allocator, dir, "/web/engine/texts.txt", "");
+        if !(try shell.run(io)) {
+            return false;
+        }
+        try manifest_write(io, eng_mpath_bytes, eng_digest_bytes);
+    }
+    return true;
+}
+
+fn build_ir_if(allocator: Allocator, game: Game, force: bool) -> CliError!bool {
+    let io = std::io::blocking();
+    let name = game.name.as_bytes();
+    let dir = game.dir.as_bytes();
+    var mpath = try manifest_path(allocator, name, "ir");
+    defer mpath.deinit(allocator);
+    let mpath_bytes = mpath.as_bytes();
+    var digest = try ir_digest(io, allocator, game);
+    defer digest.deinit(allocator);
+    let digest_bytes = digest.as_bytes();
+    var ir_out = try join3(allocator, "build/", name, ".ir");
+    defer ir_out.deinit(allocator);
+    let ir_out_bytes = ir_out.as_bytes();
+    if !force and !force_build() and (try file_nonempty(io, ir_out_bytes)) and (try manifest_matches(io, allocator, mpath_bytes, digest_bytes)) {
+        return true;
+    }
+    manifest_clear(io, mpath_bytes);
     var shell = new_shell(allocator);
     defer shell.deinit(allocator);
-    try shell.assign(allocator, "d", dir);
+    try shell.raw(allocator, "mkdir -p build &&");
     try shell.word(allocator, kizu());
-    try shell.raw(allocator, "build --target wasm32-browser --emit esm --opt -o");
-    try shell.path(allocator, dir, "/web/dist", "");
+    try shell.raw(allocator, "ir");
     try shell.word(allocator, dir);
-    try shell.raw(allocator, ">&2 &&");
-    try shell.raw(allocator, shrink_wasm());
-    try shell.raw(allocator, "&& rm -rf");
-    try shell.path(allocator, dir, "/web/engine", "");
-    try shell.raw(allocator, "&& cp -R engine/web");
-    try shell.path(allocator, dir, "/web/engine", "");
-    try shell.raw(allocator, "&& ( cd");
-    try shell.path(allocator, dir, "/web/images", "");
-    try shell.raw(allocator, "2>/dev/null && find ja en zh-CN zh-TW ko de es fr pl pt-BR ru it tr uk th vi -type f ! -name '.*' 2>/dev/null | sort; true ) >");
-    try shell.path(allocator, dir, "/web/engine/images.txt", "");
-    try shell.raw(allocator, "&& ( cd");
-    try shell.path(allocator, dir, "/web/texts", "");
-    try shell.raw(allocator, "2>/dev/null && ls *.txt 2>/dev/null | sed 's/[.]txt$//' | sort; true ) >");
-    try shell.path(allocator, dir, "/web/engine/texts.txt", "");
-    return try shell.run(io);
+    try shell.raw(allocator, ">");
+    try shell.word(allocator, ir_out_bytes);
+    if !(try shell.run(io)) {
+        return false;
+    }
+    try manifest_write(io, mpath_bytes, digest_bytes);
+    return true;
 }
 
 fn build_luau(allocator: Allocator, game: Game) -> CliError!bool {
+    return try build_luau_if(allocator, game, true);
+}
+
+fn build_luau_if(allocator: Allocator, game: Game, force: bool) -> CliError!bool {
+    if !(try build_ir_if(allocator, game, force)) {
+        return false;
+    }
     let io = std::io::blocking();
     let name = game.name.as_bytes();
+    let dir = game.dir.as_bytes();
+    var ir_hash = try ir_digest(io, allocator, game);
+    defer ir_hash.deinit(allocator);
+    let ir_hash_bytes = ir_hash.as_bytes();
+    var mpath = try manifest_path(allocator, name, "luau");
+    defer mpath.deinit(allocator);
+    let mpath_bytes = mpath.as_bytes();
+    var digest = try luau_digest(io, allocator, game, ir_hash_bytes);
+    defer digest.deinit(allocator);
+    let digest_bytes = digest.as_bytes();
+    var luau_out = try join3(allocator, "build/luau/", name, ".luau");
+    defer luau_out.deinit(allocator);
+    let luau_out_bytes = luau_out.as_bytes();
+    if !force and !force_build() and (try file_nonempty(io, luau_out_bytes)) and (try manifest_matches(io, allocator, mpath_bytes, digest_bytes)) {
+        return true;
+    }
+    manifest_clear(io, mpath_bytes);
     var shell = new_shell(allocator);
     defer shell.deinit(allocator);
-    try shell.raw(allocator, "mkdir -p build/luau &&");
-    try shell.word(allocator, kizu());
-    try shell.raw(allocator, "ir");
-    let dir = game.dir.as_bytes();
-    try shell.word(allocator, dir);
-    try shell.raw(allocator, ">");
-    try shell.path(allocator, "build/", name, ".ir");
-    try shell.raw(allocator, "&& python3 tools/luau/kizu2luau.py");
+    try shell.raw(allocator, "mkdir -p build/luau && python3 tools/luau/kizu2luau.py");
     try shell.path(allocator, "build/", name, ".ir");
     try shell.raw(allocator, "-o");
-    try shell.path(allocator, "build/luau/", name, ".luau");
+    try shell.word(allocator, luau_out_bytes);
     try shell.raw(allocator, "--texts");
     try shell.path(allocator, dir, "/web/texts", "");
     for 0..host_root_count() |k| {
@@ -522,7 +649,11 @@ fn build_luau(allocator: Allocator, game: Game) -> CliError!bool {
             try shell.path(allocator, package, "::", root_bytes);
         }
     }
-    return try shell.run(io);
+    if !(try shell.run(io)) {
+        return false;
+    }
+    try manifest_write(io, mpath_bytes, digest_bytes);
+    return true;
 }
 
 fn host_root_count() -> i64 {
@@ -651,7 +782,7 @@ fn build_mac(allocator: Allocator, game: Game) -> CliError!bool {
 }
 
 fn serve(allocator: Allocator, game: Game) -> CliError!bool {
-    if !(try build_web(allocator, game)) {
+    if !(try build_web_if(allocator, game, false)) {
         return false;
     }
     let io = std::io::blocking();
@@ -709,14 +840,14 @@ fn has_roblox(game: Game) -> bool {
 }
 
 fn build_for_test(allocator: Allocator, game: Game) -> CliError!bool {
-    if !targets_known(game) or !(try build_native(allocator, game)) or !(try build_web(allocator, game)) {
+    if !targets_known(game) or !(try build_native_if(allocator, game, false)) or !(try build_web_if(allocator, game, false)) {
         return false;
     }
     if !has_roblox(game) {
         print("test: kega.json の targets に roblox が無いので Luau は作らない");
         return true;
     }
-    if !(try build_luau(allocator, game)) {
+    if !(try build_luau_if(allocator, game, false)) {
         return false;
     }
     let io = std::io::blocking();
@@ -794,118 +925,36 @@ fn verify(allocator: Allocator, game: Game) -> CliError!bool {
     let name = game.given.as_bytes();
     let version = try check(allocator);
     let version_seconds = lap(var clock);
-    var rules = new_shell(allocator);
-    defer rules.deinit(allocator);
-    try rules.assign(allocator, "k", kizu());
-    try rules.assign(allocator, "n", name);
-    let rules_script =
-        \\python3 tools/verify.py rules "$n" "$k"
-    ;
-    try rules.raw(allocator, rules_script);
-    let rules_passed = try rules.run(io);
-    let rules_seconds = lap(var clock);
     let built = try build_for_test(allocator, game);
-    let tests = built and (try run_tests(allocator, game));
-    let tests_seconds = lap(var clock);
-    var budgets = new_shell(allocator);
-    defer budgets.deinit(allocator);
-    try budgets.raw(allocator, "python3 tools/verify.py budgets");
+    var all = new_shell(allocator);
+    defer all.deinit(allocator);
+    try all.raw(allocator, "python3 tools/verify.py all");
+    try all.word(allocator, name);
     let headless = game.headless.as_bytes();
-    try budgets.word(allocator, name);
-    try budgets.word(allocator, headless);
-    let budgets_passed = built and (try budgets.run(io));
-    let budgets_seconds = lap(var clock);
-    var machines = new_shell(allocator);
-    defer machines.deinit(allocator);
-    try machines.raw(allocator, "python3 tools/verify.py states");
-    try machines.word(allocator, name);
-    try machines.word(allocator, headless);
-    let states_passed = built and (try machines.run(io));
-    let states_seconds = lap(var clock);
-    var replays = new_shell(allocator);
-    defer replays.deinit(allocator);
-    try replays.raw(allocator, "python3 tools/verify.py replays");
-    try replays.word(allocator, name);
-    try replays.word(allocator, headless);
-    let replays_passed = built and (try replays.run(io));
-    let replays_seconds = lap(var clock);
-    var fair = new_shell(allocator);
-    defer fair.deinit(allocator);
-    try fair.raw(allocator, "python3 tools/verify.py balance");
-    try fair.word(allocator, name);
-    try fair.word(allocator, headless);
-    let fair_passed = built and (try fair.run(io));
-    let fair_seconds = lap(var clock);
-    var stuff = new_shell(allocator);
-    defer stuff.deinit(allocator);
-    try stuff.raw(allocator, "python3 tools/verify.py assets");
-    try stuff.word(allocator, name);
-    try stuff.word(allocator, headless);
-    let stuff_passed = built and (try stuff.run(io));
-    let stuff_seconds = lap(var clock);
-    var placed = new_shell(allocator);
-    defer placed.deinit(allocator);
-    try placed.raw(allocator, "python3 tools/layout.py");
-    try placed.word(allocator, name);
-    try placed.word(allocator, headless);
-    let placed_passed = built and (try placed.run(io));
-    let placed_seconds = lap(var clock);
-    var lettering = new_shell(allocator);
-    defer lettering.deinit(allocator);
-    try lettering.raw(allocator, "python3 tools/text_card.py");
-    try lettering.word(allocator, name);
-    try lettering.word(allocator, headless);
-    let lettering_passed = stuff_passed and (try lettering.run(io));
-    let lettering_seconds = lap(var clock);
-    var touched = new_shell(allocator);
-    defer touched.deinit(allocator);
-    try touched.raw(allocator, "python3 tools/touch_run.py");
-    try touched.word(allocator, name);
-    let touched_passed = built and (try touched.run(io));
-    let touched_seconds = lap(var clock);
-    var spec = new_shell(allocator);
-    defer spec.deinit(allocator);
-    try spec.raw(allocator, "python3 tools/tla.py check");
-    try spec.word(allocator, name);
-    let spec_passed = try spec.run(io);
-    let spec_seconds = lap(var clock);
-    var traced = new_shell(allocator);
-    defer traced.deinit(allocator);
-    try traced.raw(allocator, "python3 tools/tla.py trace");
-    try traced.word(allocator, name);
-    try traced.word(allocator, headless);
-    let traced_passed = built and (try traced.run(io));
-    let traced_seconds = lap(var clock);
-    var driven = new_shell(allocator);
-    defer driven.deinit(allocator);
-    try driven.raw(allocator, "python3 tools/tla.py mbt");
-    try driven.word(allocator, name);
-    try driven.word(allocator, headless);
-    let driven_passed = built and (try driven.run(io));
-    let driven_seconds = lap(var clock);
-    var read = new_shell(allocator);
-    defer read.deinit(allocator);
-    try read.raw(allocator, "python3 tools/tla.py code");
-    try read.word(allocator, name);
-    try read.word(allocator, headless);
-    let read_passed = built and (try read.run(io));
-    let read_seconds = lap(var clock);
-    try say_step(allocator, version, "version", version_seconds);
-    try say_step(allocator, rules_passed, "rules", rules_seconds);
-    try say_step(allocator, tests, "test", tests_seconds);
-    try say_step(allocator, budgets_passed, "budgets", budgets_seconds);
-    try say_step(allocator, states_passed, "states", states_seconds);
-    try say_step(allocator, replays_passed, "replays", replays_seconds);
-    try say_step(allocator, fair_passed, "balance", fair_seconds);
-    try say_step(allocator, stuff_passed, "assets", stuff_seconds);
-    try say_step(allocator, placed_passed, "layout", placed_seconds);
-    try say_step(allocator, lettering_passed, "text", lettering_seconds);
-    try say_step(allocator, touched_passed, "touch", touched_seconds);
-    try say_step(allocator, spec_passed, "spec", spec_seconds);
-    try say_step(allocator, traced_passed, "trace", traced_seconds);
-    try say_step(allocator, driven_passed, "mbt", driven_seconds);
-    try say_step(allocator, read_passed, "code", read_seconds);
-    return read_passed and version and rules_passed and tests and budgets_passed and states_passed and replays_passed and fair_passed and stuff_passed and placed_passed and lettering_passed and touched_passed and spec_passed and traced_passed and driven_passed;
+    try all.word(allocator, headless);
+    try all.word(allocator, kizu());
+    if version {
+        try all.raw(allocator, "1");
+    } else {
+        try all.raw(allocator, "0");
+    }
+    var vs = string::new_alloc(allocator);
+    defer vs.deinit(allocator);
+    try std::fmt::append_i64_alloc(allocator, var vs, version_seconds);
+    let vs_bytes = vs.as_bytes();
+    try all.word(allocator, vs_bytes);
+    if built {
+        try all.raw(allocator, "1");
+    } else {
+        try all.raw(allocator, "0");
+    }
+    if built and has_roblox(game) {
+        let gname = game.name.as_bytes();
+        try all.path(allocator, "build/", gname, ".ir");
+    } else {
+        try all.raw(allocator, "-");
+    }
+    return try all.run(io);
 }
 
 fn lap(var clock: i64) -> i64 {
@@ -913,23 +962,6 @@ fn lap(var clock: i64) -> i64 {
     let seconds = (now - clock + 500) / 1000;
     clock = now;
     return seconds;
-}
-
-fn say_step(allocator: Allocator, passed: bool, step: []u8, seconds: i64) -> CliError!void {
-    var line = string::new_alloc(allocator);
-    defer line.deinit(allocator);
-    try line.append_bytes_alloc(allocator, "verify: ");
-    try line.append_bytes_alloc(allocator, step);
-    if passed {
-        try line.append_bytes_alloc(allocator, " ok (");
-    } else {
-        try line.append_bytes_alloc(allocator, " FAIL (");
-    }
-    try std::fmt::append_i64_alloc(allocator, var line, seconds);
-    try line.append_bytes_alloc(allocator, " s)");
-    let bytes = line.as_bytes();
-    print(bytes);
-    return;
 }
 
 fn lint(allocator: Allocator, game: Game) -> CliError!bool {
@@ -964,7 +996,7 @@ fn lint(allocator: Allocator, game: Game) -> CliError!bool {
 }
 
 fn video(allocator: Allocator, game: Game, level: []u8, inputs: []u8, out: []u8) -> CliError!bool {
-    if !(try build_web(allocator, game)) {
+    if !(try build_web_if(allocator, game, false)) {
         return false;
     }
     let io = std::io::blocking();

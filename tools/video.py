@@ -3,8 +3,9 @@
     python3 tools/video.py <web dir> <面 (1 始まり)> <操作列> <出力.mp4> [<幅>x<高さ>]
 
 tools/record.py の受け取り口を別の thread で立て、ヘッドレスの Chrome で ?record=<名前>#<面>:<操作列> を開く。
-ページ (engine/web/host.js の録画) が 1 コマずつ描いて送り、record.py が mp4 にしたら Chrome を閉じる。
-コマは渡した経過時間だけで決まり、3D はソフトウェアの GL (SwiftShader) で描くので、何度作っても同じ動画になる。
+ページ (engine/web/host.js の録画) が生 RGBA コマ列をチャンク転送し、record.py が ffmpeg パイプ直結で mp4 にしたら Chrome を閉じる。
+macOS 実機では既定 (VIDEO_GL=auto) でハードウェア GPU (Metal ANGLE) を使い高速描画する (失敗時は SwiftShader へフォールバック)。
+クロス環境での完全ソフトウェア決定論が要る時は環境変数 VIDEO_GL=swiftshader を指定する。
 Chrome の場所は環境変数 CHROME (無ければ macOS の Google Chrome)。待つ上限は環境変数 VIDEO_TIMEOUT (秒。無ければ 600)。
 """
 
@@ -26,6 +27,7 @@ import record  # noqa: E402
 
 CHROME = os.environ.get("CHROME", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
 TIMEOUT = float(os.environ.get("VIDEO_TIMEOUT", "600"))
+VIDEO_GL = os.environ.get("VIDEO_GL", "auto").strip().lower()
 
 
 def free_port():
@@ -49,25 +51,20 @@ class Handler(record.Handler):
         pass
 
 
-def main():
-    web, level, inputs, out = Path(sys.argv[1]), sys.argv[2], sys.argv[3], Path(sys.argv[4])
-    size = sys.argv[5] if len(sys.argv) > 5 else "1280x720"
-    work = Path(tempfile.mkdtemp(prefix="video-"))
-    Handler.frames_root = work / "frames"
-    Handler.out_dir = work
-    Handler.web_dir = web
-    port = free_port()
-    server = ThreadingHTTPServer(("127.0.0.1", port), partial(Handler, directory=str(web)))
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    profile = work / "profile"
-    url = f"http://127.0.0.1:{port}/?record=clip&size={size}#{level}:{quote(inputs)}"
+def gl_flags(backend: str):
+    if backend == "metal":
+        return ["--use-angle=metal", "--ignore-gpu-blocklist"]
+    return ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"]
+
+
+def run_chrome_once(url: str, size: str, profile: Path, backend: str) -> bool:
+    finished.clear()
     chrome = subprocess.Popen(
         [
             CHROME,
             "--headless=new",
             "--mute-audio",
-            "--use-angle=swiftshader",
-            "--enable-unsafe-swiftshader",
+            *gl_flags(backend),
             f"--window-size={size.replace('x', ',')}",
             "--no-first-run",
             "--no-default-browser-check",
@@ -77,21 +74,59 @@ def main():
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
-    clip = work / "clip.mp4"
     started = time.time()
     try:
-        while not finished.wait(0.5):
+        while not finished.wait(0.2):
             if time.time() - started > TIMEOUT:
                 raise SystemExit(f"timed out after {TIMEOUT}s: {url}")
             if chrome.poll() is not None:
-                raise SystemExit("chrome exited before the video was written")
+                return False
+        return True
     finally:
         chrome.terminate()
-        chrome.wait()
+        try:
+            chrome.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            chrome.kill()
+            chrome.wait()
+
+
+def main():
+    web, level, inputs, out = Path(sys.argv[1]), sys.argv[2], sys.argv[3], Path(sys.argv[4])
+    size = sys.argv[5] if len(sys.argv) > 5 else "1280x720"
+    work = Path(tempfile.mkdtemp(prefix="video-"))
+    Handler.reset_state()
+    Handler.frames_root = work / "frames"
+    Handler.out_dir = work
+    Handler.web_dir = web
+    port = free_port()
+    server = ThreadingHTTPServer(("127.0.0.1", port), partial(Handler, directory=str(web)))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{port}/?record=clip&size={size}#{level}:{quote(inputs)}"
+    clip = work / "clip.mp4"
+    backends = (
+        ["metal", "swiftshader"]
+        if (VIDEO_GL == "auto" and sys.platform == "darwin")
+        else [VIDEO_GL if VIDEO_GL in ("metal", "swiftshader") else "swiftshader"]
+    )
+    try:
+        ok = False
+        for idx, backend in enumerate(backends):
+            profile = work / f"profile-{backend}"
+            ok = run_chrome_once(url, size, profile, backend)
+            if ok and clip.is_file():
+                break
+            Handler.reset_state()
+            if idx + 1 < len(backends):
+                print(f"video: {backend} failed, falling back to {backends[idx + 1]}", file=sys.stderr)
+        if not ok or not clip.is_file():
+            raise SystemExit("chrome exited before the video was written")
+    finally:
+        frames = Handler.frame_counts.get("clip", 0)
+        Handler.reset_state()
         server.shutdown()
     out.parent.mkdir(parents=True, exist_ok=True)
     shutil.move(str(clip), out)
-    frames = len(list((work / "frames" / "clip").glob("*.png")))
     shutil.rmtree(work, ignore_errors=True)
     print(f"{out}: {frames} frames, {frames / record.FPS:.1f}s")
 

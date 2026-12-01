@@ -1143,12 +1143,60 @@ export async function start(config) {
     const found = readHash();
     if (!found) throw new Error("record needs #<theme>:<actions>");
     open(found, true);
+    const frameBytes = RECORD_WIDTH * RECORD_HEIGHT * 4;
+    const batchMax = Math.max(1, Math.min(8, Math.floor((16 * 1024 * 1024) / frameBytes)));
+    const canvas = document.createElement("canvas");
+    canvas.width = RECORD_WIDTH;
+    canvas.height = RECORD_HEIGHT;
+    const g = canvas.getContext("2d", { willReadFrequently: true });
+    const buffers = [new Uint8Array(frameBytes * batchMax), new Uint8Array(frameBytes * batchMax)];
+    let cur = 0;
+    let buffered = 0;
+    let batchStart = 0;
+    let inflight = Promise.resolve();
+    const flush = () => {
+      if (buffered === 0) return;
+      const body = buffers[cur].subarray(0, buffered * frameBytes);
+      const start = batchStart;
+      const count = buffered;
+      cur = 1 - cur;
+      buffered = 0;
+      inflight = inflight.then(async () => {
+        const res = await fetch(`/frames?name=${name}&n=${start}&w=${RECORD_WIDTH}&h=${RECORD_HEIGHT}&count=${count}`, {
+          method: "POST",
+          body,
+        });
+        if (!res.ok) throw new Error(`frame upload failed: ${res.status}`);
+      });
+    };
     while (exports.app_done(app) === 0) {
       advance(RECORD_MICROS);
-      const blob = await new Promise((done) => compose(RECORD_WIDTH, RECORD_HEIGHT).toBlob(done, "image/png"));
-      await fetch(`/frame?name=${name}&n=${n}`, { method: "POST", body: blob });
+      let pixels;
+      if (config.scene === false && !lightShown) {
+        pixels = overlayContext().getImageData(0, 0, RECORD_WIDTH, RECORD_HEIGHT).data;
+      } else {
+        if (config.scene === false) g.clearRect(0, 0, RECORD_WIDTH, RECORD_HEIGHT);
+        g.globalCompositeOperation = "source-over";
+        if (config.scene !== false) g.drawImage(look.renderer.domElement, 0, 0, RECORD_WIDTH, RECORD_HEIGHT);
+        g.drawImage(layer, 0, 0, RECORD_WIDTH, RECORD_HEIGHT);
+        if (lightShown) {
+          g.globalCompositeOperation = "lighter";
+          g.drawImage(light, 0, 0, RECORD_WIDTH, RECORD_HEIGHT);
+        }
+        pixels = g.getImageData(0, 0, RECORD_WIDTH, RECORD_HEIGHT).data;
+      }
+      if (buffered === 0) batchStart = n;
+      buffers[cur].set(pixels, buffered * frameBytes);
+      buffered += 1;
       n += 1;
+      if (buffered >= batchMax) {
+        await inflight;
+        flush();
+      }
     }
+    await inflight;
+    flush();
+    await inflight;
     await fetch(`/audio?name=${name}`, { method: "POST", body: JSON.stringify({ seconds: n / 30, events: sounds }) });
     await fetch(`/done?name=${name}`, { method: "POST" });
     document.title = `recorded ${name}`;
