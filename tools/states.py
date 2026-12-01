@@ -145,6 +145,29 @@ def shoot(headless, out, log, tick):
     return r.returncode == 0 and out.exists() and "failed" not in r.stdout
 
 
+def shoot_batch(headless, jobs):
+    """複数の静止画を 1 回の `shots @<一覧>` 起動でまとめて撮る。未対応のゲームは 1 枚ずつ shot に落とす。"""
+    if not jobs:
+        return set()
+    for out, _, _ in jobs:
+        out.unlink(missing_ok=True)
+    list_file = jobs[0][0].parent / ".shots-list.txt"
+    list_file.write_text("".join(f"{out}\t{log}\t{tick}\n" for out, log, tick in jobs), encoding="utf-8")
+    try:
+        r = subprocess.run([headless, "shots", f"@{list_file}"], capture_output=True, text=True, timeout=max(120, 10 * len(jobs)))
+        if r.returncode == 0 and "failed" not in r.stdout and all(out.exists() for out, _, _ in jobs):
+            return {out for out, _, _ in jobs}
+    except subprocess.TimeoutExpired:
+        pass
+    finally:
+        list_file.unlink(missing_ok=True)
+    ok = set()
+    for out, log, tick in jobs:
+        if out.exists() or shoot(headless, out, log, tick):
+            ok.add(out)
+    return ok
+
+
 def main():
     if len(sys.argv) < 3:
         print(__doc__)
@@ -171,10 +194,13 @@ def main():
             f'<p class="lead">箱の中は、その状態の間だけ動く機械 ({html.escape("・".join(t for m, t in machines if m in nested))})。</p>'
             f'<pre class="mermaid">{html.escape(diagram(roots, states, labels, moves, parents, 1))}</pre></section>'
         )
+    # 先に撮る一覧を集めて 1 回の shots 起動で一括撮影する。
+    jobs = []
+    machine_info = []
     for machine, title in machines:
         mine = [m for m in moves if m[1] == machine]
         if not mine and machine not in parents and machine not in roots:
-            sections.append(f'<section class="quiet" id="{machine}"><h2>{html.escape(title)}</h2><p class="count">一度も動かなかった</p></section>')
+            machine_info.append((machine, title, mine, None, None, None, None, None))
             continue
         edges = defaultdict(lambda: defaultdict(int))
         entered = defaultdict(int)
@@ -186,6 +212,20 @@ def main():
                 first[after] = (run, tick)
         own = dict(states[machine])
         order = [s for s, _ in states[machine]] + sorted({m[3] for m in mine} - {s for s, _ in states[machine]})
+        for s in order:
+            if s in first and first[s][1] >= 0 and first[s][0] in runs:
+                run, tick = first[s]
+                jobs.append((out_dir / f"{machine}-{s}.png", runs[run], tick + options["shot_delay"]))
+            elif s == "title":
+                jobs.append((out_dir / f"{machine}-{s}.png", "title", 0))
+        machine_info.append((machine, title, mine, edges, entered, first, own, order))
+
+    shot_ok = shoot_batch(headless, jobs)
+
+    for machine, title, mine, edges, entered, first, own, order in machine_info:
+        if edges is None:
+            sections.append(f'<section class="quiet" id="{machine}"><h2>{html.escape(title)}</h2><p class="count">一度も動かなかった</p></section>')
+            continue
         cards = []
         for s in order:
             label = own.get(s, labels.get(s, s))
@@ -195,7 +235,7 @@ def main():
                 text = runs[run]
                 at = tick + options["shot_delay"]
                 png = out_dir / f"{machine}-{s}.png"
-                if shoot(headless, png, text, at):
+                if png in shot_ok:
                     body += f'<img src="{png.name}" alt="{html.escape(label)}">'
                     shots.append((f"{title} / {label}", png.name))
                 command = f"./kega run {given(game)} shot <出力.png> '{text}' {at}"
@@ -205,7 +245,7 @@ def main():
                 )
             elif s == "title":
                 png = out_dir / f"{machine}-{s}.png"
-                if shoot(headless, png, "title", 0):
+                if png in shot_ok:
                     body += f'<img src="{png.name}" alt="{html.escape(label)}">'
                     shots.append((f"{title} / {label}", png.name))
             count = entered.get(s, 0)

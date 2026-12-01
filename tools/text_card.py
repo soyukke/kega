@@ -9,6 +9,7 @@ host は headless の card (Mac か Windows の shot) と、Chrome があれば 
 ゲームが text_card を使っていなければ飛ばす。Chrome の場所は環境変数 CHROME (無ければ macOS の Google Chrome)。
 """
 
+import concurrent.futures
 import functools
 import json
 import http.server
@@ -226,27 +227,34 @@ def main():
         return
     out = Path(f"{headless}-card")
     out.mkdir(parents=True, exist_ok=True)
-    ok = True
     native = out / "native.png"
     native.unlink(missing_ok=True)
-    subprocess.run([headless, "card", str(native)], capture_output=True)
-    if native.exists():
-        ok = judge("native", native) and ok
-    else:
-        print(f"text: headless の card が絵を書かなかった ({headless} card {native})")
-        ok = False
     web = root / "web"
-    if not (web / "dist" / "app.wasm").exists() or not (web / "engine" / "card.html").exists():
-        print("text: Web は build されていないので飛ばす")
-    elif not Path(CHROME).exists():
-        print("text: Chrome が無いので Web は飛ばす (CHROME=<Chrome の場所>)")
-    else:
+
+    def run_native():
+        subprocess.run([headless, "card", str(native)], capture_output=True)
+        if native.exists():
+            return judge("native", native)
+        print(f"text: headless の card が絵を書かなかった ({headless} card {native})")
+        return False
+
+    def run_web():
+        if not (web / "dist" / "app.wasm").exists() or not (web / "engine" / "card.html").exists():
+            print("text: Web は build されていないので飛ばす")
+            return True
+        if not Path(CHROME).exists():
+            print("text: Chrome が無いので Web は飛ばす (CHROME=<Chrome の場所>)")
+            return True
         shot = out / "web.png"
         shot.unlink(missing_ok=True)
         if web_shot(web, shot):
-            ok = judge("web", shot) and ok
-        else:
-            ok = False
+            return judge("web", shot)
+        return False
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        f_nat = pool.submit(run_native)
+        f_web = pool.submit(run_web)
+        ok = f_nat.result() and f_web.result()
     if not ok:
         raise SystemExit(f"text: 落ちた (理由は上の行。絵は {out})。y は数字と大文字の高さのまん中に来るはず")
 

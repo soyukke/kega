@@ -32,6 +32,7 @@ code はコードから読むステートマシン (games/<ゲーム>/machines.j
 """
 
 import json
+import os
 import random
 import re
 import subprocess
@@ -413,13 +414,20 @@ def check_trace(model, lines, about):
     return count, bad
 
 
+def states_lines(headless, config):
+    cached = os.environ.get("KEGA_STATES_FILE")
+    if cached and Path(cached).is_file():
+        return Path(cached).read_text(encoding="utf-8").splitlines()
+    done = subprocess.run([headless, *config["runs"]], capture_output=True, text=True, check=True)
+    return done.stdout.splitlines()
+
+
 def trace(game, headless):
     machines = load(game)
     model = Model(machines)
     config = load_config(game)
     bad = []
-    done = subprocess.run([headless, *config["runs"]], capture_output=True, text=True, check=True)
-    lines = done.stdout.splitlines()
+    lines = states_lines(headless, config)
     inputs = {lines[i].split(" ")[1]: lines[i + 1] for i, line in enumerate(lines[:-1]) if line.startswith("run ")}
     total, problems = check_trace(model, lines, lambda run: f"ボットの回 {run} (入力列 {inputs.get(run, '?')[:200]})")
     bad += problems
@@ -496,8 +504,7 @@ def mbt(game, headless):
     plan_path = game_dir(game) / "mbt.json"
     plan = json.loads(plan_path.read_text()) if plan_path.exists() else {}
     bad = []
-    done = subprocess.run([headless, *config["runs"]], capture_output=True, text=True, check=True)
-    covered = transitions(done.stdout.splitlines(), machines)
+    covered = transitions(states_lines(headless, config), machines)
     for replay_path in sorted((game_dir(game) / "replays").glob("*.json")):
         replay = json.loads(replay_path.read_text())
         done = subprocess.run([headless, "trace", *replay["args"]], capture_output=True, text=True, check=True)

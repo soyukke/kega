@@ -29,12 +29,15 @@ git に入れない素材を道具で作るゲームは、verify.json の assets
 """
 
 import concurrent.futures
+import contextlib
 import functools
 import gzip
+import hashlib
 import http.server
 import json
 import os
 import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -50,6 +53,38 @@ import wasm_stack as wasm_stack_tool
 
 ROOT = Path(__file__).resolve().parent.parent
 CHROME = os.environ.get("CHROME", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
+SERIAL_RULE_IDS = {"frame-pace-test"}
+HEAVY_RULE_ORDER = {
+    "godot-look-test": 0,
+    "stage-pixels-web-test": 1,
+    "sound-speed-mac-test": 2,
+    "image-warp-test": 3,
+    "view-test": 4,
+    "text-picture-test": 5,
+    "mesh-look-test": 6,
+    "kizu-parallel-test": 7,
+    "desktop-icon-test": 8,
+    "mesh-aura-test": 9,
+    "build-cache-test": 10,
+    "batch-shots-test": 11,
+    "wrap-mode-test": 12,
+    "inline-icon-test": 13,
+    "line-step-test": 14,
+    "shape-add-look-test": 15,
+    "far-hill-test": 16,
+    "burst-streak-test": 17,
+    "shape-blend-test": 18,
+    "fmt-engine": 19,
+}
+
+
+@contextlib.contextmanager
+def temp_dir(prefix=None):
+    path = tempfile.mkdtemp(prefix=prefix)
+    try:
+        yield path
+    finally:
+        shutil.rmtree(path, ignore_errors=True)
 
 
 def split_comment(line):
@@ -108,9 +143,21 @@ def check_fmt(rule, game, excluded, kizu, say):
     base, found, skip = targets(rule, game, excluded)
     if not found:
         say(rule["id"], f"当たるファイルが無い: {rule['files']}")
-    for path in found:
-        done = subprocess.run([kizu, "fmt", str(path)], capture_output=True)
-        same = done.returncode == 0 and done.stdout == path.read_bytes()
+        return
+    # WHY: kizu fmt は build cache を使わないため、tools/kizu のラッパを通さず直に並列実行する。
+    real_kizu = os.environ.get("KEGA_KIZU") or kizu
+
+    def one(path):
+        done = subprocess.run([real_kizu, "fmt", str(path)], capture_output=True)
+        return path, (done.returncode == 0 and done.stdout == path.read_bytes())
+
+    workers = min(8, max(1, len(found)))
+    if workers == 1:
+        checked = [one(found[0])]
+    else:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+            checked = list(pool.map(one, found))
+    for path, same in checked:
         if path in skip and same:
             say(rule["id"], "整っているので exclude から消す", path)
         elif path not in skip and not same:
@@ -140,12 +187,17 @@ def check_command(rule, game, say):
 def check_ir_reach(rule, game, kizu, say):
     package = re.sub(r"\W", "_", game)
     prefix = rule["prefix"].replace("<game>", package)
-    done = subprocess.run([kizu, "ir", str(game_dir(game))], capture_output=True, text=True)
-    if done.returncode != 0:
-        say(rule["id"], f"kizu ir が失敗: {done.stderr.strip()[-200:]}")
-        return
+    ir_file = os.environ.get("KEGA_IR_FILE")
+    if ir_file and ir_file != "-" and Path(ir_file).is_file():
+        ir_text = Path(ir_file).read_text(encoding="utf-8")
+    else:
+        done = subprocess.run([kizu, "ir", str(game_dir(game))], capture_output=True, text=True)
+        if done.returncode != 0:
+            say(rule["id"], f"kizu ir が失敗: {done.stderr.strip()[-200:]}")
+            return
+        ir_text = done.stdout
     calls, marked, current = {}, set(), None
-    for line in done.stdout.splitlines():
+    for line in ir_text.splitlines():
         head = re.match(r"fn (\S+?)\(", line)
         if head:
             current = head.group(1)
@@ -241,6 +293,7 @@ def rules(game, kizu):
     config = config_of(game)
     excludes = config.get("exclude", {})
     game_limits = config.get("limits", {})
+    mode = os.environ.get("KEGA_RULES_MODE", "all")
     bad = []
 
     loaded = load_rules(game)
@@ -274,26 +327,41 @@ def rules(game, kizu):
         return local_bad
 
     results = [None] * len(loaded)
-    serial_ids = {"frame-pace-test"}
-    workers = min(4, os.cpu_count() or 4)
-    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
-        futures = {}
+    if mode in ("all", "parallel"):
+        cpu = os.cpu_count() or 4
+        workers = min(8, max(4, cpu // 2)) if mode == "parallel" else min(10, max(4, cpu))
+        par_items = [
+            (idx, path, rule)
+            for idx, (path, rule) in enumerate(loaded)
+            if rule.get("kind") != "generated" and rule.get("id") not in SERIAL_RULE_IDS
+        ]
+        par_items.sort(key=lambda item: (HEAVY_RULE_ORDER.get(item[2].get("id"), 999), item[0]))
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = {pool.submit(run_one, path, rule): idx for idx, path, rule in par_items}
+            if mode == "all":
+                for idx, (path, rule) in enumerate(loaded):
+                    if rule.get("kind") == "generated":
+                        results[idx] = run_one(path, rule)
+            for fut, idx in futures.items():
+                results[idx] = fut.result()
+    if mode in ("all", "generated"):
+        if mode == "generated":
+            for idx, (path, rule) in enumerate(loaded):
+                if rule.get("kind") == "generated":
+                    results[idx] = run_one(path, rule)
+    if mode in ("all", "serial"):
         for idx, (path, rule) in enumerate(loaded):
-            if rule.get("kind") != "generated" and rule.get("id") not in serial_ids:
-                futures[pool.submit(run_one, path, rule)] = idx
-        for idx, (path, rule) in enumerate(loaded):
-            if rule.get("kind") == "generated":
+            if rule.get("id") in SERIAL_RULE_IDS:
                 results[idx] = run_one(path, rule)
-        for fut, idx in futures.items():
-            results[idx] = fut.result()
-    for idx, (path, rule) in enumerate(loaded):
-        if rule.get("id") in serial_ids:
-            results[idx] = run_one(path, rule)
     for items in results:
         bad.extend(items or ())
     for line in bad:
         print(line)
-    print(f"rules: {len(loaded)} 個、{len(bad)} 件")
+    meta = os.environ.get("KEGA_RULES_META")
+    if meta:
+        Path(meta).write_text(json.dumps({"total": len(loaded), "bad": len(bad)}), encoding="utf-8")
+    if mode == "all":
+        print(f"rules: {len(loaded)} 個、{len(bad)} 件")
     return not bad
 
 
@@ -333,18 +401,78 @@ def budgets(game, headless):
     return ok
 
 
+def _wat_digest(game, kizu):
+    h = hashlib.sha256()
+    gdir = game_dir(game).resolve()
+    real_kizu = os.environ.get("KEGA_KIZU") or kizu
+    for key in ("KEGA_KIZU", "KIZU", "KIZU_LIB_DIR", "KEGA_BUILD_FLAGS"):
+        h.update(f"{key}={os.environ.get(key, '')}\0".encode("utf-8"))
+    rk = Path(real_kizu)
+    if rk.is_file():
+        st = rk.stat()
+        h.update(f"bin:{rk.resolve()}:{st.st_size}:{st.st_mtime_ns}\0".encode("utf-8"))
+    for extra in (ROOT / "tools" / "kizu", ROOT / "kugi.lock", gdir / "kizu.toml", gdir / "kega.json"):
+        if extra.is_file():
+            h.update(f"file:{extra}\0".encode("utf-8"))
+            h.update(extra.read_bytes())
+            h.update(b"\0")
+    mod_paths = []
+    toml_path = gdir / "kizu.toml"
+    if toml_path.is_file():
+        in_modules = False
+        for line in toml_path.read_text(encoding="utf-8").splitlines():
+            s = line.strip()
+            if s.startswith("["):
+                in_modules = s == "[modules]"
+            elif in_modules and s.startswith("paths"):
+                mod_paths.extend(re.findall(r'"([^"]+)"', s))
+    if not mod_paths:
+        mod_paths = ["src"]
+    seen_dirs = set()
+    for rel in mod_paths:
+        d = (gdir / rel).resolve()
+        if d in seen_dirs or not d.is_dir():
+            continue
+        seen_dirs.add(d)
+        for p in sorted(d.rglob("*.kizu")):
+            h.update(f"kizu:{p.relative_to(d).as_posix()}\0".encode("utf-8"))
+            h.update(p.read_bytes())
+            h.update(b"\0")
+    return h.hexdigest()
+
+
 def wasm_stack(game, limit):
     kizu = os.environ.get("KIZU", "kizu")
-    with tempfile.TemporaryDirectory(prefix="kega-stack-") as tmp:
-        wat = Path(tmp) / "app.wat"
-        built = subprocess.run([kizu, "build", "--target", "wasm32-browser", "--emit", "wat", "--opt", "-o", str(wat), str(game_dir(game))], capture_output=True, text=True)
-        if built.returncode != 0:
-            print(f"budget: wasm の stack を測る wat を作れなかった\n{built.stderr}")
-            return False
-        if limit is None:
-            room = wasm_stack_tool.parse(wat)[3]
-            limit = room * 3 // 4 // 1024 if room else 6144
-        passed = wasm_stack_tool.main(["check", str(wat), str(limit)]) == 0
+    forced = os.environ.get("KEGA_FORCE_BUILD") in ("1", "true", "yes")
+    manifest_dir = ROOT / "build" / ".manifest"
+    wat = ROOT / "build" / f"{game}.wat"
+    manifest = manifest_dir / f"{game}.wat"
+    digest = _wat_digest(game, kizu)
+    fresh = (
+        not forced
+        and wat.is_file()
+        and wat.stat().st_size > 0
+        and manifest.is_file()
+        and manifest.read_text(encoding="utf-8").strip() == digest
+    )
+    if not fresh:
+        (ROOT / "build").mkdir(parents=True, exist_ok=True)
+        manifest_dir.mkdir(parents=True, exist_ok=True)
+        manifest.unlink(missing_ok=True)
+        tmp_wat = ROOT / "build" / f".{game}.{os.getpid()}.wat.tmp"
+        try:
+            built = subprocess.run([kizu, "build", "--target", "wasm32-browser", "--emit", "wat", "--opt", "-o", str(tmp_wat), str(game_dir(game))], capture_output=True, text=True)
+            if built.returncode != 0:
+                print(f"budget: wasm の stack を測る wat を作れなかった\n{built.stderr}")
+                return False
+            os.replace(tmp_wat, wat)
+            manifest.write_text(digest + "\n", encoding="utf-8")
+        finally:
+            tmp_wat.unlink(missing_ok=True)
+    if limit is None:
+        room = wasm_stack_tool.parse(wat)[3]
+        limit = room * 3 // 4 // 1024 if room else 6144
+    passed = wasm_stack_tool.main(["check", str(wat), str(limit)]) == 0
     if not passed:
         print(f"  上限は [{shown(game)}/verify.json の budgets の wasm_stack_kb]")
     return passed
@@ -436,7 +564,7 @@ def first_load(game, limit):
     reason = None
     try:
         # WHY: Chrome の子のプロセスが閉じた後も profile に書くことがあり、消しきれないと測った結果まで落ちた。
-        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as profile:
+        with temp_dir(prefix="kega-first-load-") as profile:
             browser = subprocess.Popen([CHROME, "--headless=new", "--mute-audio", "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--window-size=1280,720",
                                         "--no-first-run", f"--user-data-dir={profile}", f"http://127.0.0.1:{server.server_address[1]}/?timer&mute=1"],
                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -537,8 +665,13 @@ def states(game, headless):
         print(f"states: {shown(game)}/states.json が無い")
         return False
     config = load_config(game)
-    done = subprocess.run([headless, *config["runs"]], capture_output=True, text=True, check=True)
-    declared, moves, parents = read_states(done.stdout.splitlines())
+    cached = os.environ.get("KEGA_STATES_FILE")
+    if cached and Path(cached).is_file():
+        lines = Path(cached).read_text(encoding="utf-8").splitlines()
+    else:
+        done = subprocess.run([headless, *config["runs"]], capture_output=True, text=True, check=True)
+        lines = done.stdout.splitlines()
+    declared, moves, parents = read_states(lines)
     bad = []
     machines = config["machines"]
     for name in sorted(declared.keys() ^ machines.keys()):
@@ -585,12 +718,22 @@ def balance(game, headless):
         print(f"balance: {shown(game)}/balance.json が無いので飛ばす")
         return True
     ok = True
-    for check in json.loads(path.read_text())["checks"]:
-        outputs = []
+    checks = json.loads(path.read_text())["checks"]
+    all_jobs = []
+    slices = []
+    for check in checks:
+        start = len(all_jobs)
         for seed in check.get("seeds", [0]):
             for args in check["runs"]:
-                filled = [arg.replace("{seed}", str(seed)) for arg in args]
-                outputs.append(subprocess.run([headless, *filled], capture_output=True, text=True, check=True).stdout)
+                all_jobs.append([arg.replace("{seed}", str(seed)) for arg in args])
+        slices.append((start, len(all_jobs)))
+    if len(all_jobs) <= 1:
+        all_outputs = [subprocess.run([headless, *args], capture_output=True, text=True, check=True).stdout for args in all_jobs]
+    else:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(all_jobs))) as pool:
+            all_outputs = list(pool.map(lambda args: subprocess.run([headless, *args], capture_output=True, text=True, check=True).stdout, all_jobs))
+    for check, (start, end) in zip(checks, slices):
+        outputs = all_outputs[start:end]
         found = [re.search(check["match"], output, re.M) for output in outputs]
         if check["measure"] == "rate":
             value = sum(1 for one in found if one) / len(outputs)
@@ -619,9 +762,13 @@ def replay_output(headless, replay):
 def replays(game, headless):
     bad = 0
     files = replay_files(game)
-    for path in files:
-        replay = json.loads(path.read_text())
-        output = replay_output(headless, replay)
+    loaded = [(path, json.loads(path.read_text())) for path in files]
+    if len(loaded) <= 1:
+        outputs = [replay_output(headless, replay) for _, replay in loaded]
+    else:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(loaded))) as pool:
+            outputs = list(pool.map(lambda item: replay_output(headless, item[1]), loaded))
+    for (path, replay), output in zip(loaded, outputs):
         if output == replay["expect"]:
             continue
         bad += 1
@@ -795,6 +942,189 @@ def assets(game, headless):
     return False
 
 
+def _run_captured(cmd, env=None, cwd=ROOT):
+    t0 = time.monotonic()
+    done = subprocess.run(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    return done.returncode == 0, time.monotonic() - t0, done.stdout
+
+
+def _run_game_tests(game, headless):
+    t0 = time.monotonic()
+    gdir = game_dir(game)
+    cfg = json.loads((gdir / "kega.json").read_text(encoding="utf-8"))
+    targets = cfg.get("targets")
+    has_roblox = targets is None or "roblox" in targets
+    tests = cfg.get("tests", [])
+
+    def run_one(test_name):
+        if test_name.endswith(".luau") and not has_roblox:
+            return True, ""
+        s0 = time.monotonic()
+        if test_name.endswith(".luau"):
+            done = subprocess.run(["luau", "-O2", test_name], cwd=ROOT / "build" / "luau", stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        else:
+            luau_dir = "build/luau" if has_roblox else "-"
+            done = subprocess.run(
+                ["node", str(gdir / "tests" / test_name), headless, str(gdir / "web" / "dist"), luau_dir],
+                cwd=ROOT,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+            )
+        secs = int(time.monotonic() - s0 + 0.5)
+        out = done.stdout
+        if out and not out.endswith("\n"):
+            out += "\n"
+        out += f"test: {test_name} ({secs} s)\n"
+        return done.returncode == 0, out
+
+    if len(tests) <= 1:
+        ran = [run_one(name) for name in tests]
+    else:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(4, len(tests))) as pool:
+            ran = list(pool.map(run_one, tests))
+    failed = sum(1 for ok, _ in ran if not ok)
+    out = "".join(text for _, text in ran)
+    if failed:
+        out += f"{failed} 個のテストが失敗した\n"
+    return failed == 0, time.monotonic() - t0, out
+
+
+def verify_all(raw_game, headless, kizu, version_ok, version_s, built_ok, ir_file):
+    game = named(raw_game)
+    py = sys.executable
+    verify_py = str(ROOT / "tools" / "verify.py")
+    base_env = os.environ.copy()
+    loaded_rules = load_rules(game)
+    has_generated = any(r.get("kind") == "generated" for _, r in loaded_rules)
+    has_serial = any(r.get("id") in SERIAL_RULE_IDS for _, r in loaded_rules)
+
+    with temp_dir(prefix="kega-verify-") as tmp:
+        tmp_path = Path(tmp)
+        gen_ok, gen_dt, gen_out, gen_bad = True, 0.0, "", 0
+        if has_generated:
+            meta_gen = tmp_path / "rules-gen.json"
+            env_gen = {**base_env, "KEGA_RULES_MODE": "generated", "KEGA_RULES_META": str(meta_gen)}
+            gen_ok, gen_dt, gen_out = _run_captured([py, verify_py, "rules", raw_game, kizu], env=env_gen)
+            if meta_gen.is_file():
+                gen_bad = json.loads(meta_gen.read_text(encoding="utf-8")).get("bad", 0)
+
+        meta_par = tmp_path / "rules-par.json"
+        env_par = {**base_env, "KEGA_RULES_MODE": "parallel", "KEGA_RULES_META": str(meta_par)}
+        if ir_file and ir_file != "-" and Path(ir_file).is_file():
+            env_par["KEGA_IR_FILE"] = ir_file
+
+        states_file = tmp_path / "states.txt"
+        states_ready = threading.Event()
+        states_cache_ok = [False]
+        states_cache_dt = [0.0]
+
+        def prepare_states():
+            if not built_ok or not (game_dir(game) / "states.json").exists():
+                states_ready.set()
+                return
+            t0 = time.monotonic()
+            try:
+                cfg = load_config(game)
+                done = subprocess.run([headless, *cfg["runs"]], capture_output=True, text=True)
+                if done.returncode == 0:
+                    states_file.write_text(done.stdout, encoding="utf-8")
+                    states_cache_ok[0] = True
+            finally:
+                states_cache_dt[0] = time.monotonic() - t0
+                states_ready.set()
+
+        def run_with_states(cmd):
+            states_ready.wait()
+            env = {**base_env, "KEGA_STATES_FILE": str(states_file)} if states_cache_ok[0] else base_env
+            return _run_captured(cmd, env=env)
+
+        results = {}
+        with concurrent.futures.ThreadPoolExecutor(max_workers=12) as pool:
+            futs = {}
+            futs["rules_par"] = pool.submit(_run_captured, [py, verify_py, "rules", raw_game, kizu], env_par)
+            futs["spec"] = pool.submit(_run_captured, [py, str(ROOT / "tools" / "tla.py"), "check", raw_game], base_env)
+
+            if built_ok:
+                pool.submit(prepare_states)
+                futs["test"] = pool.submit(_run_game_tests, game, headless)
+                futs["budgets"] = pool.submit(_run_captured, [py, verify_py, "budgets", raw_game, headless], base_env)
+                futs["states"] = pool.submit(run_with_states, [py, verify_py, "states", raw_game, headless])
+                futs["replays"] = pool.submit(_run_captured, [py, verify_py, "replays", raw_game, headless], base_env)
+                futs["balance"] = pool.submit(_run_captured, [py, verify_py, "balance", raw_game, headless], base_env)
+                futs["layout"] = pool.submit(run_with_states, [py, str(ROOT / "tools" / "layout.py"), raw_game, headless])
+                futs["touch"] = pool.submit(_run_captured, [py, str(ROOT / "tools" / "touch_run.py"), raw_game], base_env)
+                futs["trace"] = pool.submit(run_with_states, [py, str(ROOT / "tools" / "tla.py"), "trace", raw_game, headless])
+                futs["mbt"] = pool.submit(run_with_states, [py, str(ROOT / "tools" / "tla.py"), "mbt", raw_game, headless])
+                futs["code"] = pool.submit(_run_captured, [py, str(ROOT / "tools" / "tla.py"), "code", raw_game, headless], base_env)
+
+                def assets_then_text():
+                    a_ok, a_dt, a_out = _run_captured([py, verify_py, "assets", raw_game, headless], base_env)
+                    if a_ok:
+                        t_ok, t_dt, t_out = _run_captured([py, str(ROOT / "tools" / "text_card.py"), raw_game, headless], base_env)
+                    else:
+                        t_ok, t_dt, t_out = False, 0.0, ""
+                    return (a_ok, a_dt, a_out), (t_ok, t_dt, t_out)
+
+                futs["assets_text"] = pool.submit(assets_then_text)
+            else:
+                for step in ("test", "budgets", "states", "replays", "balance", "assets", "layout", "text", "touch", "trace", "mbt", "code"):
+                    results[step] = (False, 0.0, "")
+
+            for key, fut in futs.items():
+                if key == "assets_text":
+                    results["assets"], results["text"] = fut.result()
+                else:
+                    results[key] = fut.result()
+
+        ser_ok, ser_dt, ser_out, ser_bad = True, 0.0, "", 0
+        if has_serial:
+            meta_ser = tmp_path / "rules-ser.json"
+            env_ser = {**base_env, "KEGA_RULES_MODE": "serial", "KEGA_RULES_META": str(meta_ser)}
+            ser_ok, ser_dt, ser_out = _run_captured([py, verify_py, "rules", raw_game, kizu], env=env_ser)
+            if meta_ser.is_file():
+                ser_bad = json.loads(meta_ser.read_text(encoding="utf-8")).get("bad", 0)
+
+        par_ok, par_dt, par_out = results["rules_par"]
+        par_bad = json.loads(meta_par.read_text(encoding="utf-8")).get("bad", 0) if meta_par.is_file() else (0 if par_ok else 1)
+        rules_bad = gen_bad + par_bad + ser_bad
+        rules_out = gen_out + par_out + ser_out + f"rules: {len(loaded_rules)} 個、{rules_bad} 件\n"
+        results["rules"] = (gen_ok and par_ok and ser_ok, gen_dt + par_dt + ser_dt, rules_out)
+        results["version"] = (version_ok, float(version_s), "")
+
+    order = [
+        "version",
+        "rules",
+        "test",
+        "budgets",
+        "states",
+        "replays",
+        "balance",
+        "assets",
+        "layout",
+        "text",
+        "touch",
+        "spec",
+        "trace",
+        "mbt",
+        "code",
+    ]
+    for step in order:
+        out = results[step][2]
+        if out:
+            sys.stdout.write(out)
+            if not out.endswith("\n"):
+                sys.stdout.write("\n")
+    all_ok = True
+    for step in order:
+        ok, dt, _ = results[step]
+        all_ok = all_ok and ok
+        secs = int(dt + 0.5)
+        status = "ok" if ok else "FAIL"
+        print(f"verify: {step} {status} ({secs} s)")
+    return all_ok
+
+
 def main():
     if len(sys.argv) >= 6 and sys.argv[1] == "record":
         record(named(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5], sys.argv[6:])
@@ -805,6 +1135,17 @@ def main():
     if len(sys.argv) == 3 and sys.argv[1] == "ratchet":
         ratchet(named(sys.argv[2]))
         return
+    if len(sys.argv) == 9 and sys.argv[1] == "all":
+        done = verify_all(
+            sys.argv[2],
+            sys.argv[3],
+            sys.argv[4],
+            sys.argv[5] == "1",
+            int(sys.argv[6]),
+            sys.argv[7] == "1",
+            sys.argv[8],
+        )
+        sys.exit(0 if done else 1)
     if len(sys.argv) != 4 or sys.argv[1] not in ("rules", "budgets", "states", "replays", "balance", "assets"):
         sys.exit(__doc__)
     done = {"rules": rules, "budgets": budgets, "states": states, "replays": replays, "balance": balance, "assets": assets}[sys.argv[1]](named(sys.argv[2]), sys.argv[3])

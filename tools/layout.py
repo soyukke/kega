@@ -15,6 +15,7 @@
 重ねてよい物は、ゲームが engine::allow_overlap で印を付ける。ゲームが layout_report を使っていなければ飛ばす。
 """
 
+import concurrent.futures
 import json
 import os
 import subprocess
@@ -28,9 +29,14 @@ from states import read  # noqa: E402
 
 
 def places(game, headless):
-    config = load_config(game)
-    done = subprocess.run([headless, *config["runs"]], capture_output=True, text=True, check=True)
-    machines, _, moves, runs, _, _, options = read(done.stdout.splitlines())
+    cached = os.environ.get("KEGA_STATES_FILE")
+    if cached and Path(cached).is_file():
+        lines = Path(cached).read_text(encoding="utf-8").splitlines()
+    else:
+        config = load_config(game)
+        done = subprocess.run([headless, *config["runs"]], capture_output=True, text=True, check=True)
+        lines = done.stdout.splitlines()
+    machines, _, moves, runs, _, _, options = read(lines)
     found = {("title", 0): "title"}
     for machine, _ in machines:
         first = {}
@@ -60,15 +66,20 @@ def main():
     languages = layout.get("languages", [None])
     problems = {}
     seen = places(game, headless)
-    for (log, tick), name in seen.items():
-        for language in languages:
-            env = {**os.environ, "KEGA_LANG": language} if language else None
-            said = f"{language}、" if language else ""
-            for aspect in aspects:
-                done = subprocess.run([headless, "layout", log, str(tick), str(aspect)], capture_output=True, text=True, timeout=120, env=env)
-                for line in done.stdout.splitlines():
-                    if line.startswith("layout "):
-                        problems.setdefault(line, []).append(f"{name} ({said}幅 {aspect}、tick {tick})")
+    jobs = [(log, tick, name, language, aspect) for (log, tick), name in seen.items() for language in languages for aspect in aspects]
+
+    def run_job(job):
+        log, tick, name, language, aspect = job
+        env = {**os.environ, "KEGA_LANG": language} if language else None
+        said = f"{language}、" if language else ""
+        done = subprocess.run([headless, "layout", log, str(tick), str(aspect)], capture_output=True, text=True, timeout=120, env=env)
+        found = [line for line in done.stdout.splitlines() if line.startswith("layout ")]
+        return found, f"{name} ({said}幅 {aspect}、tick {tick})"
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, max(1, len(jobs)))) as pool:
+        for found, where in pool.map(run_job, jobs):
+            for line in found:
+                problems.setdefault(line, []).append(where)
     print(f"layout: {len(seen)} 画面 x 幅 {len(aspects)} 通り x 言語 {len(languages)} 通り、{len(problems)} 件")
     for line, where in problems.items():
         print(f"  {line[7:]}")
