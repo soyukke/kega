@@ -1,0 +1,455 @@
+import std;
+import std::fs;
+import std::mem;
+import std::string;
+
+struct Hasher {
+    h1: u64,
+    h2: u64,
+}
+
+struct TreeAcc {
+    sum1: u64,
+    sum2: u64,
+    xor1: u64,
+    xor2: u64,
+    count: u64,
+}
+
+fn new_hasher() -> Hasher {
+    return Hasher { h1: 7046029254386353131, h2: 5508657834319549949 };
+}
+
+fn splitmix64(x: u64) -> u64 {
+    var z = x + 7046029254386353131;
+    z = (z ^ (z >> 30)) * 6364136223846793005;
+    z = (z ^ (z >> 27)) * 2862933555777941757;
+    return z ^ (z >> 31);
+}
+
+fn hash_u64(var h: Hasher, v: u64) -> void {
+    h.h1 = (h.h1 ^ v) * 1099511628211;
+    h.h2 = (h.h2 ^ splitmix64(v)) * 3202034522624059733;
+}
+
+fn hash_bytes(var h: Hasher, data: []u8) -> void {
+    let n = mem::len(data);
+    hash_u64(var h, cast<u64>(n));
+    var a = h.h1;
+    var b = h.h2;
+    for 0..n |k| {
+        let byte = cast<u64>(data[k]);
+        a = (a ^ byte) * 1099511628211;
+        b = (b ^ (byte + cast<u64>(k) * 131)) * 3202034522624059733;
+    }
+    h.h1 = a;
+    h.h2 = b;
+}
+
+fn hash_hex(allocator: Allocator, h: Hasher) -> CliError!string::String {
+    let hex = "0123456789abcdef";
+    var out = string::new_alloc(allocator);
+    errdefer out.deinit(allocator);
+    let a = splitmix64(h.h1);
+    let b = splitmix64(h.h2);
+    var shift: i64 = 60;
+    while shift >= 0 {
+        let nibble = cast<i64>((a >> cast<u64>(shift)) & 15);
+        try out.append_byte_alloc(allocator, hex[nibble]);
+        shift = shift - 4;
+    }
+    shift = 60;
+    while shift >= 0 {
+        let nibble = cast<i64>((b >> cast<u64>(shift)) & 15);
+        try out.append_byte_alloc(allocator, hex[nibble]);
+        shift = shift - 4;
+    }
+    return move out;
+}
+
+fn hash_file(io: Io, allocator: Allocator, var h: Hasher, path: []u8) -> CliError!void {
+    hash_bytes(var h, path);
+    if !(try fs::exists(io, path)) {
+        hash_u64(var h, 0);
+        return;
+    }
+    hash_u64(var h, 1);
+    var data = try fs::read_file_alloc(io, allocator, path, mem::Limit::Unlimited);
+    defer data.deinit(allocator);
+    let bytes = data.as_bytes();
+    hash_bytes(var h, bytes);
+    return;
+}
+
+fn walk_tree(io: Io, allocator: Allocator, dir: []u8, prefix: []u8, ext: []u8, names_only: bool, var acc: TreeAcc) -> CliError!void {
+    var entries = try fs::read_dir_alloc(io, allocator, dir);
+    defer entries.deinit(allocator);
+    for 0..entries.len() |k| {
+        if entries.at(k) |entry| {
+            let base = entry.name.as_bytes();
+            if mem::len(base) == 0 or base[0] == 46 {
+                continue;
+            }
+            var rel = string::new_alloc(allocator);
+            defer rel.deinit(allocator);
+            if mem::len(prefix) > 0 {
+                try rel.append_bytes_alloc(allocator, prefix);
+                try rel.append_byte_alloc(allocator, 47);
+            }
+            try rel.append_bytes_alloc(allocator, base);
+            let rel_bytes = rel.as_bytes();
+            let full = entry.path.as_bytes();
+            if entry.is_dir {
+                try walk_tree(io, allocator, full, rel_bytes, ext, names_only, var acc);
+            } else if mem::len(ext) == 0 or ends_with(base, ext) {
+                var fh = new_hasher();
+                hash_bytes(var fh, rel_bytes);
+                if !names_only {
+                    var data = try fs::read_file_alloc(io, allocator, full, mem::Limit::Unlimited);
+                    defer data.deinit(allocator);
+                    let bytes = data.as_bytes();
+                    hash_bytes(var fh, bytes);
+                }
+                let f1 = splitmix64(fh.h1);
+                let f2 = splitmix64(fh.h2);
+                acc.sum1 = acc.sum1 + f1;
+                acc.sum2 = acc.sum2 + f2;
+                acc.xor1 = acc.xor1 ^ f1;
+                acc.xor2 = acc.xor2 ^ f2;
+                acc.count = acc.count + 1;
+            }
+        }
+    }
+    return;
+}
+
+fn hash_tree(io: Io, allocator: Allocator, var h: Hasher, root: []u8, ext: []u8, names_only: bool) -> CliError!void {
+    hash_bytes(var h, root);
+    hash_bytes(var h, ext);
+    if !(try fs::exists(io, root)) {
+        hash_u64(var h, 0);
+        return;
+    }
+    var acc = TreeAcc { sum1: 0, sum2: 0, xor1: 0, xor2: 0, count: 0 };
+    try walk_tree(io, allocator, root, "", ext, names_only, var acc);
+    hash_u64(var h, 1);
+    hash_u64(var h, acc.count);
+    hash_u64(var h, acc.sum1);
+    hash_u64(var h, acc.sum2);
+    hash_u64(var h, acc.xor1);
+    hash_u64(var h, acc.xor2);
+    return;
+}
+
+fn hash_env(var h: Hasher, name: []u8) -> void {
+    hash_bytes(var h, name);
+    if std::process::env(name) |val| {
+        hash_u64(var h, 1);
+        hash_bytes(var h, val);
+    } else {
+        hash_u64(var h, 0);
+    }
+}
+
+fn hash_module_paths(io: Io, allocator: Allocator, var h: Hasher, game_dir: []u8, toml: []u8) -> CliError!void {
+    var in_modules = false;
+    var from = 0;
+    let n = mem::len(toml);
+    while from < n {
+        var to = from;
+        while to < n and toml[to] != 10 {
+            to = to + 1;
+        }
+        let line = trimmed(toml[from..to]);
+        if mem::len(line) > 0 and line[0] == 91 {
+            in_modules = mem::equal_bytes(line, "[modules]");
+        } else if in_modules and starts_at(line, 0, "paths") {
+            var k = 5;
+            let m = mem::len(line);
+            while k < m {
+                if line[k] == 34 {
+                    let s = k + 1;
+                    var e = s;
+                    while e < m and line[e] != 34 {
+                        e = e + 1;
+                    }
+                    if e > s and e < m {
+                        let rel = line[s..e];
+                        var joined = string::new_alloc(allocator);
+                        defer joined.deinit(allocator);
+                        if rel[0] != 47 {
+                            try joined.append_bytes_alloc(allocator, game_dir);
+                            try joined.append_byte_alloc(allocator, 47);
+                        }
+                        try joined.append_bytes_alloc(allocator, rel);
+                        let joined_bytes = joined.as_bytes();
+                        try hash_tree(io, allocator, var h, joined_bytes, ".kizu", false);
+                    }
+                    k = e + 1;
+                } else {
+                    k = k + 1;
+                }
+            }
+        }
+        from = to + 1;
+    }
+    return;
+}
+
+fn hash_kizu_inputs(io: Io, allocator: Allocator, var h: Hasher, game: Game) -> CliError!void {
+    hash_bytes(var h, kizu_version());
+    hash_env(var h, "KEGA_KIZU");
+    hash_env(var h, "KIZU");
+    hash_env(var h, "KIZU_LIB_DIR");
+    hash_env(var h, "KEGA_BUILD_FLAGS");
+    if std::process::env("KEGA_KIZU") |kp| {
+        if try fs::exists(io, kp) {
+            let meta = fs::metadata(io, kp) catch fs::Metadata { size: 0, is_dir: false };
+            hash_u64(var h, cast<u64>(meta.size));
+        }
+    }
+    try hash_file(io, allocator, var h, "tools/kizu");
+    try hash_file(io, allocator, var h, "kugi.lock");
+    let dir = game.dir.as_bytes();
+    var toml_path = string::new_alloc(allocator);
+    defer toml_path.deinit(allocator);
+    try toml_path.append_bytes_alloc(allocator, dir);
+    try toml_path.append_bytes_alloc(allocator, "/kizu.toml");
+    let toml_path_bytes = toml_path.as_bytes();
+    try hash_file(io, allocator, var h, toml_path_bytes);
+    var json_path = string::new_alloc(allocator);
+    defer json_path.deinit(allocator);
+    try json_path.append_bytes_alloc(allocator, dir);
+    try json_path.append_bytes_alloc(allocator, "/kega.json");
+    let json_path_bytes = json_path.as_bytes();
+    try hash_file(io, allocator, var h, json_path_bytes);
+    var toml_data = try fs::read_file_alloc(io, allocator, toml_path_bytes, mem::Limit::Unlimited);
+    defer toml_data.deinit(allocator);
+    let toml_bytes = toml_data.as_bytes();
+    try hash_module_paths(io, allocator, var h, dir, toml_bytes);
+    var src_dir = string::new_alloc(allocator);
+    defer src_dir.deinit(allocator);
+    try src_dir.append_bytes_alloc(allocator, dir);
+    try src_dir.append_bytes_alloc(allocator, "/src");
+    let src_bytes = src_dir.as_bytes();
+    try hash_tree(io, allocator, var h, src_bytes, ".kizu", false);
+    try hash_tree(io, allocator, var h, "engine/kizu", ".kizu", false);
+    return;
+}
+
+fn force_build() -> bool {
+    if std::process::env("KEGA_FORCE_BUILD") |val| {
+        return mem::equal_bytes(val, "1");
+    }
+    return false;
+}
+
+fn manifest_path(allocator: Allocator, name: []u8, kind: []u8) -> CliError!string::String {
+    var out = string::new_alloc(allocator);
+    errdefer out.deinit(allocator);
+    try out.append_bytes_alloc(allocator, "build/.manifest/");
+    try out.append_bytes_alloc(allocator, name);
+    try out.append_byte_alloc(allocator, 46);
+    try out.append_bytes_alloc(allocator, kind);
+    return move out;
+}
+
+fn manifest_matches(io: Io, allocator: Allocator, path: []u8, digest: []u8) -> CliError!bool {
+    if !(try fs::exists(io, path)) {
+        return false;
+    }
+    var saved = fs::read_file_alloc(io, allocator, path, mem::Limit::Unlimited) catch return false;
+    defer saved.deinit(allocator);
+    let bytes = saved.as_bytes();
+    return mem::equal_bytes(bytes, digest);
+}
+
+fn ensure_dir_if_missing(io: Io, path: []u8) -> CliError!void {
+    if !(try fs::exists(io, path)) {
+        fs::create_dir(io, path) catch return;
+    }
+    return;
+}
+
+fn manifest_write(io: Io, path: []u8, digest: []u8) -> CliError!void {
+    try ensure_dir_if_missing(io, "build");
+    try ensure_dir_if_missing(io, "build/.manifest");
+    try fs::write_file(io, path, digest);
+    return;
+}
+
+fn manifest_clear(io: Io, path: []u8) -> void {
+    if fs::exists(io, path) catch false {
+        fs::remove_file(io, path) catch return;
+    }
+}
+
+fn file_nonempty(io: Io, path: []u8) -> CliError!bool {
+    if !(try fs::exists(io, path)) {
+        return false;
+    }
+    let meta = fs::metadata(io, path) catch return false;
+    return !meta.is_dir and meta.size > 0;
+}
+
+fn join2(allocator: Allocator, a: []u8, b: []u8) -> CliError!string::String {
+    var out = string::new_alloc(allocator);
+    errdefer out.deinit(allocator);
+    try out.append_bytes_alloc(allocator, a);
+    try out.append_bytes_alloc(allocator, b);
+    return move out;
+}
+
+fn join3(allocator: Allocator, a: []u8, b: []u8, c: []u8) -> CliError!string::String {
+    var out = string::new_alloc(allocator);
+    errdefer out.deinit(allocator);
+    try out.append_bytes_alloc(allocator, a);
+    try out.append_bytes_alloc(allocator, b);
+    try out.append_bytes_alloc(allocator, c);
+    return move out;
+}
+
+fn asset_dir_name(k: i64) -> []u8 {
+    if k == 0 {
+        return "fonts";
+    }
+    if k == 1 {
+        return "audio";
+    }
+    if k == 2 {
+        return "images";
+    }
+    if k == 3 {
+        return "texts";
+    }
+    return "models";
+}
+
+fn meshes_digest(io: Io, allocator: Allocator, game: Game) -> CliError!string::String {
+    var h = new_hasher();
+    hash_bytes(var h, "v1:meshes");
+    let dir = game.dir.as_bytes();
+    var real = try fs::real_path_alloc(io, allocator, dir);
+    defer real.deinit(allocator);
+    let real_bytes = real.as_bytes();
+    hash_bytes(var h, real_bytes);
+    try hash_file(io, allocator, var h, "tools/mesh.py");
+    for 0..5 |k| {
+        var sub = try join3(allocator, dir, "/web/", asset_dir_name(k));
+        defer sub.deinit(allocator);
+        let sub_bytes = sub.as_bytes();
+        if try fs::exists(io, sub_bytes) {
+            hash_u64(var h, 1);
+        } else {
+            hash_u64(var h, 0);
+        }
+    }
+    var models = try join2(allocator, dir, "/web/models");
+    defer models.deinit(allocator);
+    let models_bytes = models.as_bytes();
+    try hash_tree(io, allocator, var h, models_bytes, ".glb", false);
+    return try hash_hex(allocator, h);
+}
+
+fn meshes_outputs_ok(io: Io, allocator: Allocator, game: Game) -> CliError!bool {
+    let dir = game.dir.as_bytes();
+    let name = game.name.as_bytes();
+    var assets_dir = try join3(allocator, "build/", name, "-assets");
+    defer assets_dir.deinit(allocator);
+    let assets_bytes = assets_dir.as_bytes();
+    if !(try fs::exists(io, assets_bytes)) {
+        return false;
+    }
+    for 0..4 |k| {
+        let sub = asset_dir_name(k);
+        var src = try join3(allocator, dir, "/web/", sub);
+        defer src.deinit(allocator);
+        let src_bytes = src.as_bytes();
+        if try fs::exists(io, src_bytes) {
+            var dst = try join3(allocator, assets_bytes, "/", sub);
+            defer dst.deinit(allocator);
+            let dst_bytes = dst.as_bytes();
+            if !(try fs::exists(io, dst_bytes)) {
+                return false;
+            }
+        }
+    }
+    var models = try join2(allocator, dir, "/web/models");
+    defer models.deinit(allocator);
+    let models_bytes = models.as_bytes();
+    if try fs::exists(io, models_bytes) {
+        var mdir = try join3(allocator, "build/", name, "-meshes");
+        defer mdir.deinit(allocator);
+        let mdir_bytes = mdir.as_bytes();
+        var mlink = try join2(allocator, assets_bytes, "/meshes");
+        defer mlink.deinit(allocator);
+        let mlink_bytes = mlink.as_bytes();
+        if !(try fs::exists(io, mdir_bytes)) or !(try fs::exists(io, mlink_bytes)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+fn native_digest(io: Io, allocator: Allocator, game: Game) -> CliError!string::String {
+    var h = new_hasher();
+    hash_bytes(var h, "v1:native:--opt");
+    try hash_kizu_inputs(io, allocator, var h, game);
+    return try hash_hex(allocator, h);
+}
+
+fn web_wasm_digest(io: Io, allocator: Allocator, game: Game) -> CliError!string::String {
+    var h = new_hasher();
+    hash_bytes(var h, "v1:web-wasm:--opt");
+    try hash_kizu_inputs(io, allocator, var h, game);
+    hash_env(var h, "WASM_OPT");
+    return try hash_hex(allocator, h);
+}
+
+fn web_engine_digest(io: Io, allocator: Allocator, game: Game) -> CliError!string::String {
+    var h = new_hasher();
+    hash_bytes(var h, "v1:web-engine");
+    try hash_tree(io, allocator, var h, "engine/web", "", false);
+    let dir = game.dir.as_bytes();
+    var imgs = try join2(allocator, dir, "/web/images");
+    defer imgs.deinit(allocator);
+    let imgs_bytes = imgs.as_bytes();
+    try hash_tree(io, allocator, var h, imgs_bytes, "", true);
+    var txts = try join2(allocator, dir, "/web/texts");
+    defer txts.deinit(allocator);
+    let txts_bytes = txts.as_bytes();
+    try hash_tree(io, allocator, var h, txts_bytes, ".txt", true);
+    return try hash_hex(allocator, h);
+}
+
+fn ir_digest(io: Io, allocator: Allocator, game: Game) -> CliError!string::String {
+    var h = new_hasher();
+    hash_bytes(var h, "v1:ir");
+    try hash_kizu_inputs(io, allocator, var h, game);
+    return try hash_hex(allocator, h);
+}
+
+fn luau_digest(io: Io, allocator: Allocator, game: Game, ir_hash: []u8) -> CliError!string::String {
+    var h = new_hasher();
+    hash_bytes(var h, "v1:luau");
+    hash_bytes(var h, ir_hash);
+    try hash_file(io, allocator, var h, "tools/luau/kizu2luau.py");
+    try hash_file(io, allocator, var h, "tools/luau/runtime.luau");
+    let dir = game.dir.as_bytes();
+    var txts = try join2(allocator, dir, "/web/texts");
+    defer txts.deinit(allocator);
+    let txts_bytes = txts.as_bytes();
+    try hash_tree(io, allocator, var h, txts_bytes, ".txt", false);
+    let package = game.package.as_bytes();
+    hash_bytes(var h, package);
+    for 0..host_root_count() |k| {
+        hash_bytes(var h, host_root(k));
+    }
+    for 0..game.config.luau_roots.len() |k| {
+        if game.config.luau_roots.at(k) |root| {
+            let rb = root.as_bytes();
+            hash_bytes(var h, rb);
+        }
+    }
+    return try hash_hex(allocator, h);
+}

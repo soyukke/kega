@@ -16,12 +16,16 @@ the Windows shot on the Windows machine over ssh (KEGA_WIN_HOST, default mywin).
   python3 engine/tests/godot_look/run.py [--windows] [--no-web] [--keep <dir>] [--only <名前の一部>]
 """
 
+import concurrent.futures
+import ctypes
+import hashlib
 import os
 import shutil
 import struct
 import subprocess
 import sys
 import tempfile
+import threading
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -211,25 +215,215 @@ def rect_args(name):
     return ";".join(",".join(str(v) for v in r) for r in scene.SCENES[name])
 
 
-def compare(label, got, ref_png, order=(2, 1, 0)):
+_CMP_C = r"""
+#include <stdint.h>
+#include <stdlib.h>
+
+void compare_rgb(const uint8_t *rgba, const uint8_t *got, int64_t npix,
+                 int32_t o0, int32_t o1, int32_t o2, int32_t *out_worst, int64_t *out_over) {
+    int32_t worst = 0;
+    int64_t over = 0;
+    int32_t ord[3] = {o0, o1, o2};
+    for (int64_t p = 0; p < npix; p++) {
+        int64_t k = p * 4;
+        for (int c = 0; c < 3; c++) {
+            int32_t d = (int32_t)rgba[k + c] - (int32_t)got[k + ord[c]];
+            if (d < 0) d = -d;
+            if (d > worst) worst = d;
+            if (d > 1) over++;
+        }
+    }
+    *out_worst = worst;
+    *out_over = over;
+}
+
+void compute_inside(const uint8_t *rgba, int32_t width, int32_t height, uint8_t *out_mask) {
+    int64_t npix = (int64_t)width * (int64_t)height;
+    uint8_t *step = (uint8_t *)calloc((size_t)npix, 1);
+    uint8_t *near_x = (uint8_t *)calloc((size_t)npix, 1);
+    if (!step || !near_x) { free(step); free(near_x); return; }
+    for (int32_t y = 0; y < height; y++) {
+        for (int32_t x = 0; x < width; x++) {
+            int64_t p = (int64_t)y * width + x;
+            int64_t k = p * 4;
+            if (x + 1 < width) {
+                int64_t j = (p + 1) * 4;
+                int32_t m = 0;
+                for (int c = 0; c < 3; c++) {
+                    int32_t d = (int32_t)rgba[k + c] - (int32_t)rgba[j + c];
+                    if (d < 0) d = -d;
+                    if (d > m) m = d;
+                }
+                if (m > 8) { step[p] = 1; step[p + 1] = 1; }
+            }
+            if (y + 1 < height) {
+                int64_t j = (p + width) * 4;
+                int32_t m = 0;
+                for (int c = 0; c < 3; c++) {
+                    int32_t d = (int32_t)rgba[k + c] - (int32_t)rgba[j + c];
+                    if (d < 0) d = -d;
+                    if (d > m) m = d;
+                }
+                if (m > 8) { step[p] = 1; step[p + width] = 1; }
+            }
+        }
+    }
+    for (int32_t y = 0; y < height; y++) {
+        int64_t row = (int64_t)y * width;
+        for (int32_t x = 0; x < width; x++) {
+            int32_t x0 = x > 2 ? x - 2 : 0;
+            int32_t x1 = x + 3 < width ? x + 3 : width;
+            uint8_t hit = 0;
+            for (int32_t xx = x0; xx < x1; xx++) {
+                if (step[row + xx]) { hit = 1; break; }
+            }
+            near_x[row + x] = hit;
+        }
+    }
+    for (int32_t y = 0; y < height; y++) {
+        int32_t y0 = y > 2 ? y - 2 : 0;
+        int32_t y1 = y + 3 < height ? y + 3 : height;
+        int64_t row = (int64_t)y * width;
+        for (int32_t x = 0; x < width; x++) {
+            uint8_t hit = 0;
+            for (int32_t yy = y0; yy < y1; yy++) {
+                if (near_x[(int64_t)yy * width + x]) { hit = 1; break; }
+            }
+            out_mask[row + x] = hit ? 0 : 1;
+        }
+    }
+    free(step);
+    free(near_x);
+}
+
+void compare_lit_rgb(const uint8_t *rgba, const uint8_t *got, const uint8_t *mask, int64_t npix,
+                     int32_t o0, int32_t o1, int32_t o2, int32_t limit,
+                     int32_t *out_worst, int64_t *out_over, int64_t *out_seen) {
+    int32_t worst = 0;
+    int64_t over = 0;
+    int64_t seen = 0;
+    int32_t ord[3] = {o0, o1, o2};
+    for (int64_t p = 0; p < npix; p++) {
+        if (!mask[p]) continue;
+        seen++;
+        int64_t k = p * 4;
+        for (int c = 0; c < 3; c++) {
+            int32_t d = (int32_t)rgba[k + c] - (int32_t)got[k + ord[c]];
+            if (d < 0) d = -d;
+            if (d > worst) worst = d;
+            if (d > limit) over++;
+        }
+    }
+    *out_worst = worst;
+    *out_over = over;
+    *out_seen = seen;
+}
+"""
+
+_CMP_LIB = None
+_CMP_TRIED = False
+_CMP_LOCK = threading.Lock()
+_REFS = {}
+_REFS_LOCK = threading.Lock()
+
+
+def _load_cmp_lib():
+    global _CMP_LIB, _CMP_TRIED
+    if _CMP_TRIED:
+        return _CMP_LIB
+    with _CMP_LOCK:
+        if _CMP_TRIED:
+            return _CMP_LIB
+        _CMP_TRIED = True
+        cc = shutil.which("cc") or shutil.which("clang") or shutil.which("gcc")
+        if not cc:
+            return None
+        digest = hashlib.sha256(_CMP_C.encode("utf-8")).hexdigest()[:16]
+        ext = ".dylib" if sys.platform == "darwin" else ".so"
+        cache_dir = ROOT / "build" / ".cache"
+        try:
+            cache_dir.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            cache_dir = Path(tempfile.gettempdir()) / "kega-cache"
+            cache_dir.mkdir(parents=True, exist_ok=True)
+        lib_path = cache_dir / f"godot_cmp_{digest}{ext}"
+        if not lib_path.is_file():
+            tmp_c = cache_dir / f"godot_cmp_{digest}_{os.getpid()}.c"
+            tmp_so = cache_dir / f"godot_cmp_{digest}_{os.getpid()}{ext}"
+            try:
+                tmp_c.write_text(_CMP_C, encoding="utf-8")
+                res = subprocess.run([cc, "-O3", "-shared", "-fPIC", str(tmp_c), "-o", str(tmp_so)], capture_output=True)
+                if res.returncode == 0 and tmp_so.is_file():
+                    os.replace(tmp_so, lib_path)
+            except OSError:
+                return None
+            finally:
+                tmp_c.unlink(missing_ok=True)
+                tmp_so.unlink(missing_ok=True)
+        if not lib_path.is_file():
+            return None
+        try:
+            lib = ctypes.CDLL(str(lib_path))
+            lib.compare_rgb.argtypes = [
+                ctypes.c_char_p, ctypes.c_char_p, ctypes.c_int64,
+                ctypes.c_int32, ctypes.c_int32, ctypes.c_int32,
+                ctypes.POINTER(ctypes.c_int32), ctypes.POINTER(ctypes.c_int64),
+            ]
+            lib.compute_inside.argtypes = [ctypes.c_char_p, ctypes.c_int32, ctypes.c_int32, ctypes.c_char_p]
+            lib.compare_lit_rgb.argtypes = [
+                ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_int64,
+                ctypes.c_int32, ctypes.c_int32, ctypes.c_int32, ctypes.c_int32,
+                ctypes.POINTER(ctypes.c_int32), ctypes.POINTER(ctypes.c_int64), ctypes.POINTER(ctypes.c_int64),
+            ]
+            _CMP_LIB = lib
+        except OSError:
+            _CMP_LIB = None
+        return _CMP_LIB
+
+
+def _decode_ref(ref_png):
+    with _REFS_LOCK:
+        cached = _REFS.get(ref_png)
+    if cached is not None:
+        return cached
     width, height, rgba = icon.decode_png(ref_png.read_bytes())
+    raw = bytes(rgba)
+    with _REFS_LOCK:
+        _REFS[ref_png] = (width, height, raw)
+    return width, height, raw
+
+
+def compare(label, got, ref_png, order=(2, 1, 0)):
+    width, height, rgba = _decode_ref(ref_png)
     if (width, height) != (scene.WIDTH, scene.HEIGHT) or len(got) != width * height * 4:
         raise SystemExit(f"godot-look: {label}: 大きさが違う")
-    worst = 0
-    over = 0
-    for k in range(0, len(rgba), 4):
-        for c in range(3):
-            d = abs(rgba[k + c] - got[k + order[c]])
-            if d > worst:
-                worst = d
-            if d > 1:
-                over += 1
+    lib = _load_cmp_lib()
+    if lib is not None:
+        w_out = ctypes.c_int32(0)
+        o_out = ctypes.c_int64(0)
+        lib.compare_rgb(rgba, got, width * height, order[0], order[1], order[2], ctypes.byref(w_out), ctypes.byref(o_out))
+        worst, over = w_out.value, o_out.value
+    else:
+        worst = 0
+        over = 0
+        for k in range(0, len(rgba), 4):
+            for c in range(3):
+                d = abs(rgba[k + c] - got[k + order[c]])
+                if d > worst:
+                    worst = d
+                if d > 1:
+                    over += 1
     print(f"godot-look: {label}: 最大の差 {worst}、差が 2 以上の値 {over}")
     return worst <= 1
 
 
 def inside(rgba, width, height):
     """Pixels away from sharp steps: no pixel within two of it differs from its neighbor by more than 8 in a channel."""
+    lib = _load_cmp_lib()
+    if lib is not None:
+        buf = ctypes.create_string_buffer(width * height)
+        lib.compute_inside(rgba, width, height, buf)
+        return buf.raw
     step = [False] * (width * height)
     for y in range(height):
         for x in range(width):
@@ -256,50 +450,75 @@ MASKS = {}
 
 
 def compare_lit(label, got, ref_png, order=(2, 1, 0), limit=1):
-    width, height, rgba = icon.decode_png(ref_png.read_bytes())
+    width, height, rgba = _decode_ref(ref_png)
     if (width, height) != (scene.WIDTH, scene.HEIGHT) or len(got) != width * height * 4:
         raise SystemExit(f"godot-look: {label}: 大きさが違う")
-    if ref_png not in MASKS:
-        MASKS[ref_png] = inside(rgba, width, height)
-    mask = MASKS[ref_png]
-    worst = 0
-    over = 0
-    seen = 0
-    for p, keep in enumerate(mask):
-        if not keep:
-            continue
-        seen += 1
-        k = p * 4
-        for c in range(3):
-            d = abs(rgba[k + c] - got[k + order[c]])
-            if d > worst:
-                worst = d
-            if d > limit:
-                over += 1
+    with _REFS_LOCK:
+        mask = MASKS.get(ref_png)
+    if mask is None:
+        mask = inside(rgba, width, height)
+        with _REFS_LOCK:
+            MASKS[ref_png] = mask
+    lib = _load_cmp_lib()
+    if lib is not None and isinstance(mask, bytes):
+        w_out = ctypes.c_int32(0)
+        o_out = ctypes.c_int64(0)
+        s_out = ctypes.c_int64(0)
+        lib.compare_lit_rgb(rgba, got, mask, width * height, order[0], order[1], order[2], limit, ctypes.byref(w_out), ctypes.byref(o_out), ctypes.byref(s_out))
+        worst, over, seen = w_out.value, o_out.value, s_out.value
+    else:
+        worst = 0
+        over = 0
+        seen = 0
+        for p, keep in enumerate(mask):
+            if not keep:
+                continue
+            seen += 1
+            k = p * 4
+            for c in range(3):
+                d = abs(rgba[k + c] - got[k + order[c]])
+                if d > worst:
+                    worst = d
+                if d > limit:
+                    over += 1
     print(f"godot-look: {label}: 最大の差 {worst}、差が {limit + 1} 以上の値 {over} (縁を除いた {seen} 画素)")
     return worst <= limit
 
 
-def shots(run_case, out):
-    ok = True
+def shots(run_case, out, parallel=False):
+    tasks = []
+    written = set()
     for renderer, name, c in cases():
         raw = out / f"{renderer}_{name}.raw"
         rects = out / f"{c['scene']}.txt"
-        rects.write_text(rect_args(c["scene"]))
-        run_case(raw, look_args(renderer, c), rects)
-        ok = compare(f"{renderer} {name}", raw.read_bytes(), HERE / "refs" / f"{renderer}_{name}.png") and ok
+        if rects not in written:
+            rects.write_text(rect_args(c["scene"]))
+            written.add(rects)
+        tasks.append(("plain", f"{renderer} {name}", raw, look_args(renderer, c), rects, HERE / "refs" / f"{renderer}_{name}.png", 1))
     plates = out / "plates.txt"
     plates.write_text(lit_args())
     for name, c in lit_cases():
         raw = out / f"compat_{name}.raw"
-        run_case(raw, lit_look_args(c), plates)
-        ok = compare_lit(f"compat {name}", raw.read_bytes(), HERE / "refs" / f"compat_{name}.png") and ok
+        tasks.append(("lit", f"compat {name}", raw, lit_look_args(c), plates, HERE / "refs" / f"compat_{name}.png", 1))
     for name, c in field_cases():
         raw = out / f"compat_{name}.raw"
         ground = out / f"{name}.txt"
         ground.write_text(field_args(c))
-        run_case(raw, field_look_args(c), ground)
-        ok = compare_lit(f"compat {name}", raw.read_bytes(), HERE / "refs" / f"compat_{name}.png", limit=c["limit"]) and ok
+        tasks.append(("lit", f"compat {name}", raw, field_look_args(c), ground, HERE / "refs" / f"compat_{name}.png", c["limit"]))
+    if parallel and len(tasks) > 1:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 4)) as pool:
+            futs = [pool.submit(run_case, raw, largs, rfile) for _, _, raw, largs, rfile, _, _ in tasks]
+            for fut in futs:
+                fut.result()
+    else:
+        for _, _, raw, largs, rfile, _, _ in tasks:
+            run_case(raw, largs, rfile)
+    ok = True
+    for kind, label, raw, _, _, ref_png, limit in tasks:
+        if kind == "plain":
+            ok = compare(label, raw.read_bytes(), ref_png) and ok
+        else:
+            ok = compare_lit(label, raw.read_bytes(), ref_png, limit=limit) and ok
     return ok
 
 
@@ -364,7 +583,7 @@ def main():
         shutil.copy(HERE / "main.kizu", package / "src/main.kizu")
         (package / "kizu.toml").write_text('[package]\nname = "probe"\nversion = "0.1.0"\n[modules]\npaths = ["src"]\n')
         ok = True
-        if sys.platform == "darwin":
+        def run_mac():
             exe = work / "probe"
             subprocess.run([kizu, "build", "--target", "native", "-o", str(exe), str(package)], check=True)
             write_meshes(work / "glb", work / "probe-assets/meshes")
@@ -374,9 +593,20 @@ def main():
             first = subprocess.run([str(exe), str(mac / "probe.raw"), "1080000", str(mac / "none.txt")], capture_output=True, text=True)
             if "no GPU" in first.stdout or "shot failed" in first.stdout:
                 print("godot-look: GPU が無いので Mac は飛ばした")
-            else:
-                ok = shots(lambda raw, look, rects: subprocess.run([str(exe), str(raw), look, rects], check=True), mac) and ok
-        if "--no-web" not in sys.argv:
+                return True
+            return shots(lambda raw, look, rects: subprocess.run([str(exe), str(raw), look, rects], check=True), mac, parallel=True)
+
+        do_mac = sys.platform == "darwin"
+        do_web = "--no-web" not in sys.argv
+        if do_mac and do_web:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+                f_mac = pool.submit(run_mac)
+                f_web = pool.submit(web, kizu, package, keep or work)
+                ok = f_mac.result() and ok
+                ok = f_web.result() and ok
+        elif do_mac:
+            ok = run_mac() and ok
+        elif do_web:
             ok = web(kizu, package, keep or work) and ok
         if "--windows" in sys.argv:
             mingw = os.environ.get("LLVM_MINGW") or next((str(p) for p in sorted((ROOT / "build/toolchain").glob("llvm-mingw-*")) if p.is_dir()), "")
