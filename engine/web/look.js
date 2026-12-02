@@ -1621,16 +1621,109 @@ function streakOf(v, launch, k, minLen, width) {
   return [...a, ...d, ...c, Math.max(width, 0.0001), Math.max(minLen, speed * k, 0.0001)];
 }
 
+function puffRingRise(speed, drag, gravity, scaleR, vortex, t) {
+  const tt = Math.max(t, 0.0);
+  const risePath = puffFly([0, speed * 0.16, 0], drag * 0.85, Math.max(gravity, 0.0) * 0.44, tt);
+  const vRise = vortex * 0.28 * scaleR * Math.pow(Math.min(tt, 4.5), 0.74);
+  return Math.max(risePath[1], 0.0) + vRise;
+}
+
+function puffRingRadius(scaleR, t) {
+  const tt = Math.max(t, 0.0);
+  return scaleR * (0.46 + 0.80 * (1.0 - Math.exp(-1.85 * tt)) + 0.18 * Math.min(tt, 4.0));
+}
+
+function puffCurlVel(px, py, pz, t, invLen, amp, phase) {
+  const qx = px * invLen;
+  const qy = py * invLen;
+  const qz = pz * invLen;
+  const p0 = 0.6666666667 * qx + 0.3333333333 * qy + 0.6666666667 * qz + 1.15 * t + phase;
+  const s0 = Math.sin(p0);
+  const c0 = Math.cos(p0);
+  const p1 = -1.2333333333 * qx + 1.2333333333 * qy + 0.6166666667 * qz - 1.75 * t + phase * 1.31 + 1.7;
+  const s1 = Math.sin(p1);
+  const c1 = Math.cos(p1);
+  const vx = amp * (0.58 * (-0.4472135955 * s0 - 0.5962847940 * c0) + 0.42 * (0.7071067812 * s1 - 0.2357022604 * c1));
+  const vy = amp * (0.58 * (0.8944271910 * s0 - 0.2981423970 * c0) + 0.42 * (0.7071067812 * s1 + 0.2357022604 * c1));
+  const vz = amp * (0.58 * (0.7453559925 * c0) + 0.42 * (-0.9428090416 * c1));
+  const vort = amp * invLen * (0.58 * (c0 - s0) + 0.56 * (c1 + s1));
+  return [vx, vy, vz, vort];
+}
+
+function puffVortexVel(px, py, pz, sx, sy, sz, tGlob, speed, drag, gravity, scaleR, vortex, repeat, phase) {
+  const dx = px - sx;
+  const dz = pz - sz;
+  const rho2 = dx * dx + dz * dz;
+  const rho = Math.sqrt(rho2);
+  let ux = 0.0;
+  let uy = 0.0;
+  let uz = 0.0;
+  let omega = 0.0;
+  if (!repeat) {
+    const cy = sy + puffRingRise(speed, drag, gravity, scaleR, vortex, tGlob);
+    const ringR = puffRingRadius(scaleR, tGlob);
+    const rh = ringR * 0.7071067812;
+    const rh2 = Math.max(rh * rh, 0.04);
+    const hh = rh * 0.70;
+    const hh2 = Math.max(hh * hh, 0.03);
+    const dy = py - cy;
+    const ee = Math.exp(-rho2 / (2.0 * rh2) - (dy * dy) / (2.0 * hh2));
+    const gamma = vortex * scaleR * (1.38 / (1.0 + 0.30 * Math.max(tGlob, 0.0)));
+    const uRad = gamma * (0.5 / hh2) * rho * dy * ee;
+    const uUp = gamma * ee * (1.0 - rho2 / (2.0 * rh2));
+    if (rho > 0.0001) {
+      ux = (dx / rho) * uRad;
+      uz = (dz / rho) * uRad;
+    }
+    uy = uUp;
+    omega = gamma * rho * (3.0 / hh2 + 2.0 / rh2 - rho2 / (rh2 * rh2) - (dy * dy) / (hh2 * hh2)) * 0.25 * ee;
+    const curlAmp = (vortex * scaleR * (0.44 + 0.32 * Math.min(tGlob, 1.5))) / (1.0 + 0.24 * Math.max(tGlob, 0.0));
+    const cv = puffCurlVel(dx, py - sy, dz, tGlob, 1.05 / scaleR, curlAmp, phase);
+    return [ux + cv[0], uy + cv[1], uz + cv[2], omega + cv[3]];
+  }
+  const colR = Math.max(scaleR * 0.72, 0.35);
+  const colH = Math.max(py - sy, 0.0);
+  const rh = colR * (0.72 + (0.16 * colH) / Math.max(scaleR, 0.5));
+  const rh2 = Math.max(rh * rh, 0.04);
+  const cellH = colR * 2.15;
+  const shiftY = colH - tGlob * (0.72 * Math.max(speed, 0.6) + 0.42 * Math.max(gravity, 0.4));
+  const cellOff = shiftY - Math.floor(shiftY / cellH + 0.5) * cellH;
+  const ee = Math.exp(-(rho2 + cellOff * cellOff) / (2.0 * rh2));
+  const gamma = vortex * scaleR * 1.15;
+  const uRad = gamma * (0.52 / rh2) * rho * cellOff * ee;
+  const uUp = gamma * ee * (0.55 - rho2 / (2.0 * rh2));
+  if (rho > 0.0001) {
+    ux = (dx / rho) * uRad;
+    uz = (dz / rho) * uRad;
+  }
+  uy = uUp;
+  omega = (gamma * rho * (4.0 * rh2 - rho2 - cellOff * cellOff) / (2.0 * rh2 * rh2)) * ee;
+  const grow = 0.45 + 0.34 * Math.min(colH / Math.max(scaleR, 0.5), 4.0);
+  const cv = puffCurlVel(dx, colH, dz, tGlob, 0.95 / scaleR, vortex * scaleR * grow, phase);
+  return [ux + cv[0], uy + cv[1], uz + cv[2], omega + cv[3]];
+}
+
+function puffBalVel(v0, drag, gravity, t) {
+  if (drag > 0.0001) {
+    const e = Math.exp(-drag * t);
+    return [v0[0] * e, v0[1] * e + (gravity / drag) * (1.0 - e), v0[2] * e];
+  }
+  return [v0[0], v0[1] + gravity * t, v0[2]];
+}
+
 function puffOne(v, i, out) {
   const value = (k) => (v[k] ?? 0) / 1000;
   const count = v[1];
   const life = value(2);
   const flags = v[4];
   const age = value(31);
-  let h = v[32] * 131 + i * 7;
+  const seed = v[32];
+  const repeat = flags % 2 === 1;
+  const hasFloor = Math.trunc(flags / 2) % 2 === 1;
+  let h = seed * 131 + i * 7;
   const span = life * (0.75 + 0.25 * puffUnit(h + 5));
   let a;
-  if (flags % 2 === 1) {
+  if (repeat) {
     const local = age + (span * (i + puffUnit(h + 6))) / count;
     const cycle = Math.floor(local / span);
     a = local - cycle * span;
@@ -1642,10 +1735,14 @@ function puffOne(v, i, out) {
   const spread = value(6);
   const dir = [0, 1, 2].map((c) => value(28 + c) + (puffUnit(h + 1 + c) - 0.5) * 2 * spread);
   const length = Math.sqrt(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]) || 1;
-  const speed = value(5) * (0.6 + 0.4 * puffUnit(h + 4));
+  const speedBase = value(5);
+  const speed = speedBase * (0.6 + 0.4 * puffUnit(h + 4));
   const v0 = dir.map((d) => (d / length) * speed);
   const start = [value(25), value(26), value(27)];
-  const path = puffPath(start, v0, value(18), value(17), a, Math.trunc(flags / 2) % 2 === 1, value(20), value(21));
+  const gravity = value(17);
+  const drag = value(18);
+  const floorY = value(20);
+  const bounce = value(21);
   const swirl = value(19) * Math.min(a, 1);
   const turn = 6.283185307179586 * puffUnit(h + 7);
   const f = a / span;
@@ -1670,39 +1767,120 @@ function puffOne(v, i, out) {
   const corePower = value(37);
   const coreRadius = value(38);
   const vortex = value(39);
-  let px = path[0] + swirl * Math.sin(2.1 * a + turn);
-  let py = path[1];
-  let pz = path[2] + swirl * Math.cos(1.7 * a + turn);
-  const relX = path[0] - start[0];
-  const relZ = path[2] - start[2];
-  const rXz = Math.sqrt(relX * relX + relZ * relZ);
-  const riseScale = Math.max(coreRadius, 1.0);
-  const rn = rXz / Math.max(riseScale * 1.15, 0.25);
+  const scaleR = Math.max(coreRadius, 0.5);
+  let px = 0.0;
+  let py = 0.0;
+  let pz = 0.0;
+  let vxOut = 0.0;
+  let vyOut = 0.0;
+  let vzOut = 0.0;
+  let vortRot = 0.0;
   if (vortex > 0) {
-    const aCap = Math.min(a, 4.0);
-    const chimney = vortex * 0.55 * Math.exp(-rn * rn * 0.9) * Math.pow(aCap, 1.25);
-    const ringPhase = Math.min(f * 3.141592653589793 * 1.15, 3.6);
-    const toroidRad = vortex * 0.34 * riseScale * Math.sin(ringPhase) * Math.min(rn, 1.4);
-    const toroidY = vortex * 0.28 * riseScale * (Math.cos(ringPhase) - 1.0) * Math.min(rn * rn, 1.5) * 0.35;
-    if (rXz > 0.0001) {
-      px += (relX / rXz) * toroidRad;
-      pz += (relZ / rXz) * toroidRad;
+    const seedPhase = puffUnit(seed * 97 + 13) * 6.283185307179586;
+    const role = puffUnit(h + 13);
+    const az = 6.283185307179586 * puffUnit(h + 14);
+    let radInit = 0.0;
+    let yInit = 0.0;
+    let vInit = [v0[0], v0[1], v0[2]];
+    if (repeat) {
+      radInit = scaleR * 0.24 * Math.sqrt(puffUnit(h + 15));
+      yInit = scaleR * 0.18 * puffUnit(h + 16);
+    } else if (role < 0.28) {
+      radInit = scaleR * 0.26 * Math.sqrt(puffUnit(h + 15));
+      yInit = scaleR * 0.20 * puffUnit(h + 16);
+      vInit = [v0[0] * 0.38, Math.max(v0[1] * 0.68, speedBase * 0.24), v0[2] * 0.38];
+    } else if (role < 0.78) {
+      radInit = scaleR * (0.20 + 0.30 * puffUnit(h + 15));
+      yInit = scaleR * (0.06 + 0.32 * puffUnit(h + 16));
+      vInit = [v0[0] * 0.96, v0[1] * 0.78, v0[2] * 0.96];
+    } else {
+      radInit = scaleR * (0.26 + 0.26 * puffUnit(h + 15));
+      yInit = scaleR * (0.06 + 0.28 * puffUnit(h + 16));
+      vInit = [v0[0] * 1.18, v0[1] * 0.88, v0[2] * 1.18];
     }
-    const curlW = Math.min(a, 1.0);
-    px += vortex * 0.16 * riseScale * Math.sin(1.9 * a + turn * 1.3) * curlW;
-    pz += vortex * 0.16 * riseScale * Math.cos(1.6 * a - turn * 0.9) * curlW;
-    py += chimney + toroidY;
-    if (Math.trunc(flags / 2) % 2 === 1) {
-      const floorMin = value(20) + size * 0.12;
+    px = start[0] + Math.cos(az) * radInit;
+    py = start[1] + yInit;
+    pz = start[2] + Math.sin(az) * radInit;
+    const tBirth = age - a;
+    const dt = a / 5.0;
+    let lastVx = vInit[0];
+    let lastVy = vInit[1];
+    let lastVz = vInit[2];
+    for (let step = 0; step < 5; step += 1) {
+      const tm = (step + 0.5) * dt;
+      const tgm = Math.max(tBirth + tm, 0.0);
+      const bvm = puffBalVel(vInit, drag, gravity, tm);
+      const fvm = puffVortexVel(px, py, pz, start[0], start[1], start[2], tgm, speedBase, drag, gravity, scaleR, vortex, repeat, seedPhase);
+      let vxm = bvm[0] + fvm[0];
+      let vym = bvm[1] + fvm[1];
+      let vzm = bvm[2] + fvm[2];
+      if (hasFloor) {
+        const floorLim = floorY + size * 0.15;
+        if (py + dt * vym < floorLim) {
+          const rdx = px - start[0];
+          const rdz = pz - start[2];
+          const rr = Math.sqrt(rdx * rdx + rdz * rdz);
+          const push = Math.max(-vym, 0.0) * 0.65;
+          if (rr > 0.001) {
+            vxm += (rdx / rr) * push;
+            vzm += (rdz / rr) * push;
+          }
+          vym = Math.max((floorLim - py) / Math.max(dt, 0.001), 0.0);
+        }
+      }
+      px += dt * vxm;
+      py += dt * vym;
+      pz += dt * vzm;
+      vortRot += dt * fvm[3];
+      lastVx = vxm;
+      lastVy = vym;
+      lastVz = vzm;
+    }
+    px += swirl * 0.45 * Math.sin(2.1 * a + turn);
+    pz += swirl * 0.45 * Math.cos(1.7 * a + turn);
+    if (hasFloor) {
+      const floorMin = floorY + size * 0.14;
       if (py < floorMin) py = floorMin;
     }
+    if (stretch > 0.0) {
+      vxOut = lastVx * stretch;
+      vyOut = lastVy * stretch;
+      vzOut = lastVz * stretch;
+    } else {
+      const vlen = Math.sqrt(lastVx * lastVx + lastVy * lastVy + lastVz * lastVz);
+      const maxFrac = v[0] === 1 ? 0.34 : 0.22;
+      const shear = Math.min(vlen * 0.065 * (0.45 + 0.55 * vortex), size * maxFrac);
+      if (vlen > 0.001 && shear > 0.001) {
+        const sMul = shear / vlen;
+        vxOut = lastVx * sMul;
+        vyOut = lastVy * sMul;
+        vzOut = lastVz * sMul;
+        px += 0.5 * vxOut;
+        py += 0.5 * vyOut;
+        pz += 0.5 * vzOut;
+      }
+    }
+  } else {
+    const path = puffPath(start, v0, drag, gravity, a, hasFloor, floorY, bounce);
+    px = path[0] + swirl * Math.sin(2.1 * a + turn);
+    py = path[1];
+    pz = path[2] + swirl * Math.cos(1.7 * a + turn);
+    vxOut = path[3] * stretch;
+    vyOut = path[4] * stretch;
+    vzOut = path[5] * stretch;
   }
+  const relX = px - start[0];
+  const relZ = pz - start[2];
+  const rXz = Math.sqrt(relX * relX + relZ * relZ);
+  const rn = rXz / Math.max(scaleR * 1.15, 0.25);
   out[0] = px;
   out[1] = py;
   out[2] = pz;
   out[3] = Math.max(size, 0.001);
+  out[4] = vxOut;
+  out[5] = vyOut;
+  out[6] = vzOut;
   for (let c = 0; c < 3; c += 1) {
-    out[4 + c] = path[3 + c] * stretch;
     out[8 + c] = (from[c] + (to[c] - from[c]) * w) * glow;
   }
   out[7] = puffUnit(h + 10) * 37;
@@ -1714,15 +1892,15 @@ function puffOne(v, i, out) {
   out[16] = v[0];
   if (heat > 0) {
     const cRate = Math.max(cool, 0.1);
-    const radialKeep = 0.55 + 0.45 * Math.exp(-rn * rn * 0.55);
-    out[17] = heat * Math.pow(Math.max(1.0 - f, 0.0), cRate) * radialKeep * (0.82 + 0.36 * puffUnit(h + 11));
+    const radialKeep = 0.52 + 0.48 * Math.exp(-rn * rn * 0.52);
+    out[17] = heat * Math.pow(Math.max(1.0 - f, 0.0), cRate) * radialKeep * (0.85 + 0.30 * puffUnit(h + 11));
   } else {
     out[17] = 0;
   }
   if (vol > 0 || heat > 0 || corePower > 0 || vortex > 0) {
     out[18] = f;
     const spinDir = i % 2 === 1 ? -1.0 : 1.0;
-    out[19] = turn + spinDir * (0.45 + 0.65 * puffUnit(h + 12)) * a * (0.6 + 0.5 * vortex);
+    out[19] = turn + spinDir * (0.28 + 0.38 * puffUnit(h + 12)) * a + spinDir * 0.42 * vortRot;
   } else {
     out[18] = 0;
     out[19] = 0;
@@ -1735,21 +1913,30 @@ function puffGroupVol(v) {
   const vol = value(33);
   const softDepth = value(34);
   const heat = value(35);
-  const cool = value(36);
   const corePower = value(37);
   const coreRadius = value(38);
   const vortex = value(39);
   if (vol <= 0 && softDepth <= 0 && heat <= 0 && corePower <= 0) {
-    return [0, 0, 0, 0, 0, 0, 0, 0];
+    return [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
   }
-  const effRadius = Math.max(coreRadius, 0.1);
+  const flags = v[4];
+  const repeat = flags % 2 === 1;
+  const seed = v[32];
+  const effRadius = Math.max(coreRadius, 0.5);
   const age = Math.max(value(31), 0.0);
   const gravity = value(17);
   const drag = value(18);
   const speed = value(5);
-  const risePath = puffFly([0, speed * 0.18, 0], drag, Math.max(gravity, 0.0) * 0.55, age);
-  const coreRise = Math.min(Math.max(risePath[1], 0.0) + vortex * 0.28 * Math.pow(Math.min(age, 3.0), 1.15), effRadius * 2.2);
-  return [vol, softDepth, corePower, effRadius, value(25), value(26) + coreRise, value(27), Math.max(cool, 0.1)];
+  let coreRise = effRadius * 0.85;
+  let ringR = effRadius * 0.68;
+  let plumeMode = 1.0;
+  if (!repeat) {
+    coreRise = puffRingRise(speed, drag, gravity, effRadius, vortex, age);
+    ringR = puffRingRadius(effRadius, age);
+    plumeMode = 0.0;
+  }
+  const seedOff = puffUnit(seed * 193 + 29) * 31.0;
+  return [vol, softDepth, corePower, effRadius, value(25), value(26) + coreRise, value(27), age, vortex, ringR, plumeMode, seedOff];
 }
 
 // まとまりの見える粒を out に並べ、数を返す (ふつうの半透明なら奥から。puffs.kizu の puff_fill と同じ順)。
@@ -1896,6 +2083,7 @@ const PUFF_FRAGMENT = /* glsl */ `
   uniform float puffAdd;
   uniform vec4 puffVolA;
   uniform vec4 puffVolB;
+  uniform vec4 puffVolC;
   uniform vec3 puffSunDir;
   uniform vec3 puffSunCol;
   uniform vec3 puffSkyCol;
@@ -1945,12 +2133,55 @@ const PUFF_FRAGMENT = /* glsl */ `
     }
     return d;
   }
-  float puffBillow2(vec3 p) {
-    float n1 = puffNoise(p);
-    float b1 = 1.0 - abs(2.0 * n1 - 1.0);
-    float n2 = puffNoise(p * 2.13 + vec3(5.2, 1.3, 7.1));
-    float b2 = 1.0 - abs(2.0 * n2 - 1.0);
-    return 0.61 * mix(n1, b1, 0.62) + 0.39 * mix(n2, b2, 0.56);
+  vec4 puffNoiseGrad(vec3 p) {
+    vec3 i = floor(p);
+    vec3 f = p - i;
+    vec3 w = f * f * (3.0 - 2.0 * f);
+    vec3 dw = 6.0 * f * (1.0 - f);
+    float a000 = puffCorner(i);
+    float a100 = puffCorner(i + vec3(1.0, 0.0, 0.0));
+    float a010 = puffCorner(i + vec3(0.0, 1.0, 0.0));
+    float a110 = puffCorner(i + vec3(1.0, 1.0, 0.0));
+    float a001 = puffCorner(i + vec3(0.0, 0.0, 1.0));
+    float a101 = puffCorner(i + vec3(1.0, 0.0, 1.0));
+    float a011 = puffCorner(i + vec3(0.0, 1.0, 1.0));
+    float a111 = puffCorner(i + vec3(1.0, 1.0, 1.0));
+    float k0 = a000;
+    float k1 = a100 - a000;
+    float k2 = a010 - a000;
+    float k3 = a001 - a000;
+    float k4 = a000 - a100 - a010 + a110;
+    float k5 = a000 - a010 - a001 + a011;
+    float k6 = a000 - a100 - a001 + a101;
+    float k7 = -a000 + a100 + a010 - a110 + a001 - a101 - a011 + a111;
+    float val = k0 + k1 * w.x + k2 * w.y + k3 * w.z + k4 * w.x * w.y + k5 * w.y * w.z + k6 * w.z * w.x + k7 * w.x * w.y * w.z;
+    vec3 grad = dw * vec3(k1 + k4 * w.y + k6 * w.z + k7 * w.y * w.z, k2 + k5 * w.z + k4 * w.x + k7 * w.z * w.x, k3 + k6 * w.x + k5 * w.y + k7 * w.x * w.y);
+    return vec4(val, grad);
+  }
+  vec4 puffWorleyGrad(vec3 p) {
+    vec3 b = floor(p - 0.5);
+    float best = 0.0;
+    vec3 bestG = vec3(0.0);
+    float invR2 = 1.0 / (0.82 * 0.82);
+    for (int oz = 0; oz <= 1; oz += 1) {
+      for (int oy = 0; oy <= 1; oy += 1) {
+        for (int ox = 0; ox <= 1; ox += 1) {
+          vec3 cell = b + vec3(float(ox), float(oy), float(oz));
+          uint h = puffHash(uvec3(ivec3(cell)));
+          vec3 rnd = vec3(float(h & 255u), float((h >> 8u) & 255u), float((h >> 16u) & 255u)) * (1.0 / 255.0) - 0.5;
+          vec3 feat = cell + 0.5 + rnd * 0.35;
+          vec3 diff = p - feat;
+          float u = max(0.0, 1.0 - dot(diff, diff) * invR2);
+          float w = u * u;
+          vec3 gw = (-4.0 * invR2 * u) * diff;
+          float hh = max(0.16 - abs(best - w), 0.0) * (1.0 / 0.16);
+          float wb = w > best ? (1.0 - 0.5 * hh) : (0.5 * hh);
+          best = max(best, w) + 0.04 * hh * hh;
+          bestG = mix(bestG, gw, wb);
+        }
+      }
+    }
+    return vec4(best, bestG);
   }
   vec3 puffBlackbody(float heat) {
     float h = max(heat, 0.0);
@@ -1983,76 +2214,99 @@ const PUFF_FRAGMENT = /* glsl */ `
       gl_FragColor = vec4(gl_FragColor.rgb * a, a * (1.0 - puffAdd));
       return;
     }
-    float cRot = cos(vExtra.w);
-    float sRot = sin(vExtra.w);
-    vec2 ruv = vec2(vUv.x * cRot - vUv.y * sRot, vUv.x * sRot + vUv.y * cRot);
+    float R0 = max(puffVolA.w, 0.35);
+    vec3 rel = vWorld - puffVolB.xyz;
+    float gt = puffVolB.w;
+    float vort = puffVolC.x;
+    float ringR = max(puffVolC.y, 0.25);
+    bool isPlume = puffVolC.z > 0.5;
+    float rho = length(rel.xz);
+    vec2 radXz = rho > 0.001 ? rel.xz / rho : vec2(1.0, 0.0);
+    vec3 flowDir = vec3(0.0, 1.0, 0.0);
+    if (!isPlume) {
+      float rh = ringR * 0.70710678;
+      float rh2 = max(rh * rh, 0.04);
+      float hh = rh * 0.70;
+      float hh2 = max(hh * hh, 0.03);
+      float ee = exp(-rho * rho / (2.0 * rh2) - rel.y * rel.y / (2.0 * hh2));
+      float uRad = (0.5 / hh2) * rho * rel.y * ee;
+      float uUp = ee * (1.0 - (rho * rho) / (2.0 * rh2));
+      flowDir = vec3(radXz.x * uRad, uUp, radXz.y * uRad);
+    }
+    float tRoll = 1.10 * (1.0 - exp(-0.75 * gt)) + 0.14 * gt;
+    vec3 seedVec = vec3(puffVolC.w * 1.37, puffVolC.w * 0.73, puffVolC.w * 2.11);
+    float freq = 1.38 / R0;
+    vec3 wp0 = rel * freq - flowDir * (vort * 0.34 * tRoll) - vec3(0.0, gt * (isPlume ? 1.18 : 0.40), 0.0) + seedVec;
+    vec4 nA = puffNoiseGrad(wp0 * 0.90);
+    vec3 azAxis = vec3(-radXz.y, 0.35, radXz.x);
+    vec3 curl1 = cross(nA.yzw, azAxis);
     float r = sqrt(r2);
-    float zDom = sqrt(max(1.0 - r2, 0.0));
-    vec3 np = vec3(ruv * 1.95 + vGrain, zDom * 0.95 - vShape.z * 0.65 + vGrain);
-    float n1 = puffNoise(np);
-    float b1 = 1.0 - abs(2.0 * n1 - 1.0);
-    float n2 = puffNoise(np * 2.13 + vec3(5.2, 1.3, 7.1));
-    float b2 = 1.0 - abs(2.0 * n2 - 1.0);
-    float n3 = puffNoise(np * 4.37 + vec3(2.7, 8.1, 3.3));
-    float m1 = mix(n1, b1, 0.62);
-    float m2 = mix(n2, b2, 0.56);
-    float h0 = 0.50 * m1 + 0.32 * m2 + 0.18 * n3;
-    float hBase = 0.61 * m1 + 0.39 * m2;
-    float eps = 0.10;
-    float hx = puffBillow2(np + vec3(eps, 0.0, 0.0));
-    float hy = puffBillow2(np + vec3(0.0, eps, 0.0));
-    float soft = clamp(vShape.x, 0.08, 1.0);
-    float rWarp = max(r - 0.34 * (h0 - 0.44), 0.0);
-    float radial = 1.0 - smoothstep(max(0.92 - soft * 0.72, 0.05), 0.96, rWarp);
+    float warpFade = max(1.0 - r2, 0.0);
+    vec2 warpUv = vec2(dot(curl1, vRight), dot(curl1, vUp)) * (0.24 * warpFade);
+    float rDistort = length(vUv + warpUv);
+    float soft = clamp(vShape.x, 0.10, 1.0);
+    float carrier = (1.0 - smoothstep(max(0.68 - soft * 0.62, 0.02), 0.96, rDistort)) * (1.0 - smoothstep(0.64, 0.99, r));
+    if (carrier < 0.05) discard;
+    vec3 wp1 = wp0 + curl1 * 0.36 + flowDir * ((nA.x - 0.5) * 0.36 * min(vort, 2.0));
+    vec4 nB = puffNoiseGrad(wp1 * 2.15 + vec3(5.2, 1.3, 7.1) - vec3(0.0, gt * 0.62, 0.0));
+    vec3 curl2 = cross(nB.yzw, vec3(0.32, 0.88, -0.35));
+    vec3 wp2 = wp1 + curl2 * 0.20;
+    vec4 W1 = puffWorleyGrad(wp2 * 1.42);
+    float nC = puffNoise(wp2 * 5.45 + vec3(2.7, 8.1, 3.3) - vec3(0.0, gt * 1.35, 0.0));
+    float hCaul = clamp(W1.x * 1.12, 0.0, 1.0);
+    float bB = 1.0 - abs(2.0 * nB.x - 1.0);
+    float bC = 1.0 - abs(2.0 * nC - 1.0);
+    float hFbm = 0.54 * mix(nB.x, bB, 0.48) + 0.46 * mix(nC, bC, 0.46);
+    float hBillow = clamp(0.30 * hCaul + 0.70 * hFbm, 0.0, 1.0);
+    vec3 gBb = 4.0 * (1.0 - 2.0 * nB.x) * nB.yzw;
+    vec3 nCaul = -(W1.yzw * 0.28 + mix(nB.yzw, gBb, 0.46) * 0.56 + nA.yzw * 0.24);
     float tear = clamp(vShape.y, 0.0, 1.0);
-    float eroded = clamp((radial - tear * (0.86 - h0) * 0.88) / max(1.0 - 0.52 * tear, 0.10), 0.0, 1.0);
-    float density = smoothstep(0.0, 0.72, eroded);
+    float ageShred = vExtra.z * vExtra.z * 0.26;
+    float edgeTurb = mix(hFbm, hBillow, smoothstep(0.08, 0.65, carrier));
+    float carve = carrier - (tear * 0.84 + ageShred) * (0.94 - edgeTurb) + (edgeTurb - 0.44) * 0.38;
+    float eroded = clamp(carve / max(1.0 - 0.52 * tear, 0.12), 0.0, 1.0);
+    float density = smoothstep(0.0, 0.90, eroded) * (0.68 + 0.32 * smoothstep(0.16, 0.78, hFbm));
     float a = density * vColor.a;
     if (puffVolA.y > 0.0001) a *= puffSoftFade(puffVolA.y);
     if (a < 0.004) discard;
-    float gxR = (hx - hBase) / eps;
-    float gyR = (hy - hBase) / eps;
-    float gx = gxR * cRot + gyR * sRot;
-    float gy = -gxR * sRot + gyR * cRot;
-    float volStr = clamp(puffVolA.x, 0.0, 2.0);
-    float bump = 0.86 * volStr;
-    vec3 nCam = normalize(vec3(vUv.x * 0.78 - gx * bump, vUv.y * 0.78 - gy * bump, zDom * 0.88 + 0.35));
     vec3 toCam = normalize(cameraPosition - vWorld);
-    vec3 nLocal = normalize(vRight * nCam.x + vUp * nCam.y + toCam * nCam.z);
-    vec3 fromCore = vWorld - puffVolB.xyz;
-    float distCore = length(fromCore);
-    vec3 nMacro = distCore > 0.001 ? fromCore / distCore : vec3(0.0, 1.0, 0.0);
-    vec3 N = normalize(mix(nLocal, nMacro, clamp(0.45 * volStr, 0.0, 0.62)));
-    float creviceAo = mix(0.16, 1.0, smoothstep(0.14, 0.84, h0));
+    float distCore = length(rel);
+    vec3 macroVec = isPlume ? vec3(rel.x, 0.28 * R0, rel.z) : (rel + vec3(0.0, 0.22 * R0, 0.0));
+    vec3 nMacro = length(macroVec) > 0.001 ? normalize(macroVec) : vec3(0.0, 1.0, 0.0);
+    float volStr = clamp(puffVolA.x, 0.0, 2.0);
+    vec3 N = normalize(nMacro * 1.12 + nCaul * (0.64 * volStr) + toCam * 0.24);
+    float creviceAo = mix(0.32, 1.06, smoothstep(0.08, 0.86, hBillow));
     float macroSun = clamp(dot(nMacro, puffSunDir) * 0.5 + 0.5, 0.0, 1.0);
-    float macroShadow = mix(0.22, 1.0, macroSun);
-    float sunWrap = clamp((dot(N, puffSunDir) + 0.38) / 1.38, 0.0, 1.0);
-    float sunFwd = pow(max(dot(-toCam, puffSunDir), 0.0), 4.0) * (1.0 - density * 0.65) * 0.38;
-    vec3 sunLit = (puffSunCol / 3.14159265) * (sunWrap * macroShadow * 1.95 + sunFwd);
+    float macroShadow = mix(0.30, 1.05, smoothstep(0.06, 0.92, macroSun));
+    float sunWrap = clamp((dot(N, puffSunDir) + 0.65) / 1.65, 0.0, 1.0);
+    float powder = 1.0 - exp(-density * 2.1);
+    float sunFwd = pow(max(dot(-toCam, puffSunDir), 0.0), 3.0) * (1.0 - density * 0.55) * 0.55;
+    vec3 sunLit = (puffSunCol / 3.14159265) * (sunWrap * macroShadow * (1.62 + 0.68 * powder) + sunFwd);
     float hemiT = clamp(N.y * 0.5 + 0.5, 0.0, 1.0);
-    vec3 hemiLit = mix(puffGroundCol, puffSkyCol, hemiT) * (0.95 / 3.14159265);
+    vec3 hemiLit = mix(puffGroundCol, puffSkyCol, hemiT) * (1.12 / 3.14159265);
     vec3 smokeRgb = vColor.rgb * mix(vec3(1.0), (sunLit + hemiLit) * creviceAo, vShape.w);
-    float dn = distCore / max(puffVolA.w, 0.1);
-    float edgeDamp = smoothstep(0.05, 0.52, eroded);
+    float dn = distCore / R0;
+    float edgeDamp = smoothstep(0.05, 0.55, density);
     vec3 coreGlow = vec3(0.0);
     if (puffVolA.z > 0.001) {
-      vec3 toCore = distCore > 0.001 ? -fromCore / distCore : vec3(0.0, -1.0, 0.0);
-      float coreAtten = puffVolA.z / (1.0 + dn * dn * 1.75);
-      float tau = (0.32 + 1.55 * h0) * (0.48 + 0.52 * (1.0 - r));
-      float trans = exp(-tau * 2.35) * edgeDamp;
-      float coreNdl = clamp((dot(N, toCore) + 0.25) / 1.25, 0.0, 1.0);
-      float coreFwd = pow(max(dot(toCam, -toCore), 0.0), 2.6);
-      float energy = coreAtten * (trans * (0.42 + 1.55 * coreFwd) + coreNdl * (0.28 + 0.72 * trans) * 0.45 * edgeDamp);
-      vec3 coreTint = mix(vec3(1.0, 0.42, 0.06), vec3(1.0, 0.14, 0.01), clamp(dn * 0.75, 0.0, 1.0));
+      vec3 toCore = distCore > 0.001 ? -rel / distCore : vec3(0.0, -1.0, 0.0);
+      float throat = exp(-(rho * rho) / max(ringR * ringR * 0.85, 0.15)) * smoothstep(-1.2 * R0, 0.7 * R0, rel.y) * smoothstep(1.8 * R0, 0.2 * R0, rel.y);
+      float coreAtten = puffVolA.z * (1.0 / (1.0 + dn * dn * 1.75) + 0.30 * throat);
+      float tau = 0.28 + 2.55 * pow(max(hBillow, 0.0001), 1.18);
+      float trans = exp(-tau * 2.00) * edgeDamp;
+      float coreNdl = clamp((dot(N, toCore) + 0.22) / 1.22, 0.0, 1.0);
+      float coreFwd = pow(max(dot(toCam, -toCore), 0.0), 2.5);
+      float energy = coreAtten * (trans * (0.55 + 1.42 * coreFwd) + coreNdl * (0.20 + 0.80 * trans) * 0.36 * edgeDamp);
+      vec3 coreTint = mix(vec3(1.0, 0.48, 0.08), vec3(0.98, 0.15, 0.012), clamp(dn * 0.72, 0.0, 1.0));
       coreGlow = coreTint * energy;
     }
     vec3 fireEmit = vec3(0.0);
     if (vExtra.y > 0.001) {
-      float coreProx = exp(-dn * dn * 0.55);
-      float coreBias = pow(max(1.0 - r, 0.0), 1.35);
-      float fissure = pow(clamp(1.0 - h0 * 0.92, 0.0, 1.0), 1.35);
-      float sootCut = (1.0 - clamp(vExtra.y, 0.0, 1.0)) * 0.52 * h0;
-      float localHeat = max(vExtra.y * (0.20 + 0.85 * coreBias + 0.92 * fissure) * (0.35 + 0.65 * coreProx) - sootCut, 0.0);
+      float coreProx = exp(-dn * dn * 0.48);
+      float fissure = pow(clamp(1.0 - hBillow * 1.10, 0.0, 1.0), 1.78);
+      float lick = pow(smoothstep(0.34, 0.84, bB * 0.54 + bC * 0.46), 1.42) * smoothstep(0.08, 0.80, 1.0 - hCaul * 0.52);
+      float sootCrust = smoothstep(0.24, 0.76, hBillow) * (0.44 + 0.56 * (1.0 - clamp(vExtra.y, 0.0, 1.0)));
+      float localHeat = max(vExtra.y * (0.14 + 1.18 * fissure + 0.78 * lick) * (0.30 + 0.78 * coreProx) - sootCrust * 0.54, 0.0);
       fireEmit = puffBlackbody(localHeat) * edgeDamp;
     }
     vec3 finalRgb = puffAdd > 0.5 ? ((vExtra.y > 0.001 ? fireEmit : vColor.rgb) + coreGlow) : (smokeRgb + coreGlow + fireEmit);
@@ -3316,6 +3570,7 @@ export function createLook(canvasHost, materials = {}, values) {
         puffAdd: { value: 0 },
         puffVolA: { value: new THREE.Vector4() },
         puffVolB: { value: new THREE.Vector4() },
+        puffVolC: { value: new THREE.Vector4() },
       },
       vertexShader: PUFF_VERTEX,
       fragmentShader: PUFF_FRAGMENT,
@@ -3694,9 +3949,10 @@ export function createLook(canvasHost, materials = {}, values) {
         const mesh = puffGroups[usedGroups] ?? (puffGroups[usedGroups] = puffGroup());
         usedGroups += 1;
         mesh.material.uniforms.puffAdd.value = group[0] === 1 ? 1 : 0;
-        const gv = isMote ? [0, 0, 0, 0, 0, 0, 0, 0] : puffGroupVol(group);
+        const gv = isMote ? [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] : puffGroupVol(group);
         mesh.material.uniforms.puffVolA.value.set(gv[0], gv[1], gv[2], gv[3]);
         mesh.material.uniforms.puffVolB.value.set(gv[4], gv[5], gv[6], gv[7]);
+        mesh.material.uniforms.puffVolC.value.set(gv[8], gv[9], gv[10], gv[11]);
         const count = isMote ? moteFill(group, eye, front, resonance, puffValues) : puffFill(group, eye, front, puffValues);
         const n = Math.min(count, 4096 - total);
         total += n;
