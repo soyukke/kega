@@ -1690,6 +1690,364 @@ const PUFF_FRAGMENT = /* glsl */ `
   }
 `;
 
+// 解析水面 (kizu の add_water・set_water_ripples・add_water_obstacle): 6 層トロコイド/Gerstner 波 + 16 枠 O(1) 波紋リングバッファ +
+// Schlick フレネル反射 + Beer-Lambert 水深吸収 + Snell 水底屈折 + 2 層色分散コースティクス + GGX 太陽煌めき + 岸辺/障害物白泡。
+// 式は engine/kizu/engine/water.kizu・mac_gpu.kizu・win_gpu.kizu と同一。
+const WATER_COMMON = /* glsl */ `
+  uniform vec4 wPlace;
+  uniform vec4 wSize;
+  uniform vec4 wWave;
+  uniform vec4 wSlope;
+  uniform vec4 wOptics;
+  uniform vec4 wBed;
+  uniform vec4 wShallow;
+  uniform vec4 wDeep;
+  uniform vec4 wRippleA[16];
+  uniform vec4 wRippleB[16];
+  uniform vec4 wObstacle[16];
+
+  float waterDepthAt(vec2 xz) {
+    vec2 rel = xz - wPlace.xz;
+    float h = max(wSize.z, 0.05) - rel.x * wSlope.x - rel.y * wSlope.y;
+    if (abs(wSlope.x) > 0.0001 || abs(wSlope.y) > 0.0001 || wSize.w > 0.0001) {
+      h += 0.09 * sin(xz.x * 0.47 + xz.y * 0.29) + 0.05 * cos(xz.x * 0.91 - xz.y * 0.63);
+    }
+    if (wSize.w > 0.0001) {
+      float edgeX = max(0.0, wSize.x * 0.5 - abs(rel.x));
+      float edgeZ = max(0.0, wSize.y * 0.5 - abs(rel.y));
+      h *= smoothstep(0.0, wSize.w, min(edgeX, edgeZ));
+    }
+    int obsCount = int(wDeep.w + 0.5);
+    for (int i = 0; i < 16; i++) {
+      if (i >= obsCount) break;
+      vec4 o = wObstacle[i];
+      float od = length(xz - o.xy);
+      h *= smoothstep(-0.08, 1.0, (od - o.z) / max(o.w, 0.15));
+    }
+    return max(h, 0.0);
+  }
+
+  void evalWaterSurface(vec2 xz, float depth, out vec3 disp, out vec3 normal, out float crest, out float rippleFoam) {
+    const float lambdas[6] = float[6](9.2, 5.7, 3.55, 2.2, 1.38, 0.86);
+    const float weights[6] = float[6](0.34, 0.25, 0.17, 0.12, 0.075, 0.045);
+    const float angles[6] = float[6](0.0, 0.41, -0.36, 0.87, -0.79, 1.34);
+    const float phases[6] = float[6](0.0, 1.73, 3.91, 0.84, 5.12, 2.47);
+    float damp = 0.15 + 0.85 * smoothstep(0.0, 0.9, depth);
+    float hScale = wWave.x * damp;
+    float lScale = max(wWave.y, 0.2);
+    float chop = wWave.z;
+    float speed = wWave.w;
+    float wind = wSlope.z;
+    float t = wPlace.w;
+
+    disp = vec3(0.0);
+    vec3 T = vec3(1.0, 0.0, 0.0);
+    vec3 B = vec3(0.0, 0.0, 1.0);
+    crest = 0.0;
+    rippleFoam = 0.0;
+
+    for (int k = 0; k < 6; k++) {
+      float lam = lambdas[k] * lScale;
+      float wn = 6.28318530718 / lam;
+      float amp = hScale * weights[k];
+      float omega = sqrt(9.81 * wn) * speed;
+      float ang = wind + angles[k];
+      vec2 dir = vec2(cos(ang), sin(ang));
+      float theta = wn * dot(dir, xz) - omega * t + phases[k];
+      float s = sin(theta);
+      float c = cos(theta);
+      float ka = wn * amp;
+      float qka = chop * 0.12 * min(1.0, 4.5 * ka);
+      float qa = qka / max(wn, 0.001);
+      disp.x += qa * dir.x * c;
+      disp.z += qa * dir.y * c;
+      disp.y += amp * s;
+      T.x -= qka * dir.x * dir.x * s;
+      T.z -= qka * dir.x * dir.y * s;
+      B.z -= qka * dir.y * dir.y * s;
+      T.y += ka * dir.x * c;
+      B.y += ka * dir.y * c;
+      crest += qka * s;
+    }
+
+    int ripCount = int(wShallow.w + 0.5);
+    for (int i = 0; i < 16; i++) {
+      if (i >= ripCount) break;
+      vec4 ra = wRippleA[i];
+      vec4 rb = wRippleB[i];
+      float age = t - ra.z;
+      float amp = ra.w;
+      if (age > 0.0 && age < 6.5 && amp > 0.0001) {
+        vec2 dvec = xz - ra.xy;
+        float dist = length(dvec);
+        float front = rb.x * age;
+        float sigma = 0.28 + 0.14 * front;
+        float u = dist - front;
+        if (abs(u) < 3.5 * sigma) {
+          float env = amp * exp(-rb.z * age) / (1.0 + 0.55 * dist) * exp(-(u * u) / (2.0 * sigma * sigma)) * smoothstep(0.0, 0.06, age);
+          float kr = 6.28318530718 / max(rb.y, 0.08);
+          float psi = kr * u;
+          float sr = sin(psi);
+          float cr = cos(psi);
+          disp.y -= env * sr;
+          float slope = -env * (kr * cr - u / (sigma * sigma) * sr);
+          vec2 rdir = dvec / max(dist, 0.001);
+          T.y += slope * rdir.x;
+          B.y += slope * rdir.y;
+        }
+        if (age < 0.7) {
+          rippleFoam += amp * 3.5 * exp(-5.5 * age) * exp(-(dist * dist) / (0.18 + 0.4 * age));
+        }
+      }
+    }
+    B.x = T.z;
+    normal = normalize(cross(B, T));
+  }
+`;
+
+const WATER_VERTEX = /* glsl */ `
+  #include <common>
+  #include <fog_pars_vertex>
+  #include <shadowmap_pars_vertex>
+  ${WATER_COMMON}
+  varying vec3 vWorld;
+  varying vec2 vBaseXZ;
+  varying float vWaveY;
+  void main() {
+    vec2 baseXZ = vec2(wPlace.x + position.x * wSize.x, wPlace.z + position.z * wSize.y);
+    float depth = waterDepthAt(baseXZ);
+    vec3 disp;
+    vec3 nrm;
+    float crest;
+    float rFoam;
+    evalWaterSurface(baseXZ, depth, disp, nrm, crest, rFoam);
+    vec3 world = vec3(baseXZ.x + disp.x, wPlace.y + disp.y, baseXZ.y + disp.z);
+    vWorld = world;
+    vBaseXZ = baseXZ;
+    vWaveY = disp.y;
+    vec4 worldPosition = vec4(world, 1.0);
+    vec3 transformedNormal = mat3(viewMatrix) * nrm;
+    vec4 mvPosition = viewMatrix * worldPosition;
+    gl_Position = projectionMatrix * mvPosition;
+    #include <fog_vertex>
+    #include <shadowmap_vertex>
+  }
+`;
+
+const WATER_FRAGMENT = /* glsl */ `
+  #include <common>
+  #include <packing>
+  #include <fog_pars_fragment>
+  #include <bsdfs>
+  #include <lights_pars_begin>
+  #include <shadowmap_pars_fragment>
+  #include <shadowmask_pars_fragment>
+  ${WATER_COMMON}
+  uniform vec3 wSunDir;
+  uniform vec3 wSunCol;
+  uniform vec3 wHemiSky;
+  uniform vec3 wHemiGround;
+  uniform vec3 wSkyZen;
+  uniform vec3 wSkyHor;
+  uniform vec3 wSkyLow;
+  uniform vec3 wSkyGlow;
+  uniform vec3 wCloudLit;
+  uniform vec3 wCloudDark;
+  uniform vec4 wSkyMeta;
+  uniform vec4 wSkyExtra;
+  varying vec3 vWorld;
+  varying vec2 vBaseXZ;
+  varying float vWaveY;
+
+  float wHash(vec2 p) {
+    vec3 p3 = fract(vec3(p.x, p.y, p.x) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.x + p3.y) * p3.z);
+  }
+  vec2 wHash2(vec2 p) {
+    return vec2(wHash(p), wHash(p + vec2(37.1, 17.3)));
+  }
+  float wNoise(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    vec2 w = f * f * (3.0 - 2.0 * f);
+    return mix(mix(wHash(i), wHash(i + vec2(1.0, 0.0)), w.x), mix(wHash(i + vec2(0.0, 1.0)), wHash(i + vec2(1.0, 1.0)), w.x), w.y);
+  }
+  vec3 wNoiseGrad(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    vec2 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+    vec2 du = 30.0 * f * f * (f * (f - 2.0) + 1.0);
+    float a = wHash(i);
+    float b = wHash(i + vec2(1.0, 0.0));
+    float c = wHash(i + vec2(0.0, 1.0));
+    float d = wHash(i + vec2(1.0, 1.0));
+    float k1 = b - a;
+    float k2 = c - a;
+    float k3 = a - b - c + d;
+    return vec3(du.x * (k1 + k3 * u.y), du.y * (k2 + k3 * u.x), a + k1 * u.x + k2 * u.y + k3 * u.x * u.y);
+  }
+  float wSkyFbm(vec2 p) {
+    float v = 0.0;
+    float a = 0.5;
+    for (int k = 0; k < 5; k++) {
+      v += a * wNoise(p);
+      p = p * 2.03 + vec2(17.3, 9.1);
+      a *= 0.5;
+    }
+    return v;
+  }
+  vec3 wSkyColor(vec3 d) {
+    float upward = clamp(d.y, -1.0, 1.0);
+    vec3 color = upward > 0.0 ? mix(wSkyHor, wSkyZen, pow(upward, wSkyMeta.x)) : mix(wSkyHor, wSkyLow, pow(-upward, 0.4));
+    float glow = max(dot(d, wSunDir), 0.0);
+    color += wSkyGlow * pow(glow, 8.0) * 0.35;
+    if (wSkyMeta.z > 0.0 && upward > 0.0) {
+      vec2 plane = d.xz / (upward + 0.12) * wSkyMeta.w;
+      float shape = wSkyFbm(plane * 0.9 + vec2(3.7, 1.9));
+      float edge = 0.72 - 0.42 * wSkyMeta.z;
+      float cover = smoothstep(edge, edge + 0.14, shape);
+      float toward = wSkyFbm(plane * 0.9 + vec2(3.7, 1.9) + wSunDir.xz * 0.22);
+      float lit = clamp(0.55 + (shape - toward) * 3.2, 0.0, 1.0);
+      vec3 cloud = mix(wCloudDark, wCloudLit, lit) + wSkyGlow * pow(glow, 5.0) * 0.5;
+      color = mix(color, cloud, cover * smoothstep(0.0, 0.16, upward));
+    }
+    color += wSkyGlow * pow(glow, 600.0) * wSkyMeta.y;
+    return color;
+  }
+  float wVoronoi(vec2 p, float t) {
+    vec2 cell = floor(p);
+    vec2 f = fract(p);
+    float d1 = 8.0;
+    for (int y = -1; y <= 1; y++) {
+      for (int x = -1; x <= 1; x++) {
+        vec2 g = vec2(float(x), float(y));
+        vec2 h = wHash2(cell + g);
+        vec2 o = 0.5 + 0.42 * sin(t + 6.2831853 * h);
+        vec2 r = g + o - f;
+        d1 = min(d1, dot(r, r));
+      }
+    }
+    return sqrt(d1);
+  }
+  float wCausticLayer(vec2 p, float t) {
+    float a = wVoronoi(p * 1.42, t * 1.18);
+    mat2 rot = mat2(0.8, -0.6, 0.6, 0.8);
+    float b = wVoronoi(rot * (p * 2.08) + vec2(3.1, 1.7), -t * 0.94 + 2.4);
+    float fa = pow(clamp(a * 1.15, 0.0, 1.0), 4.6);
+    float fb = pow(clamp(b * 1.15, 0.0, 1.0), 4.6);
+    return fa * 0.65 + fb * 0.55 + fa * fb * 2.4;
+  }
+  float wGgx(vec3 n, vec3 v, vec3 l, float rough) {
+    vec3 h = normalize(v + l);
+    float nv = max(dot(n, v), 0.001);
+    float nl = max(dot(n, l), 0.0);
+    float nh = max(dot(n, h), 0.0);
+    float vh = max(dot(v, h), 0.0);
+    float a = max(rough * rough, 0.0009);
+    float a2 = a * a;
+    float dd = nh * nh * (a2 - 1.0) + 1.0;
+    float d = a2 / (3.14159265 * dd * dd);
+    float gv = nl * sqrt(a2 + (1.0 - a2) * nv * nv);
+    float gl = nv * sqrt(a2 + (1.0 - a2) * nl * nl);
+    float vis = 0.5 / max(gv + gl, 0.000001);
+    float f = 0.02 + 0.98 * pow(1.0 - vh, 5.0);
+    return nl * f * vis * d;
+  }
+  void main() {
+    float depth = waterDepthAt(vBaseXZ);
+    float shoreAlpha = smoothstep(0.0, 0.055, depth);
+    if (shoreAlpha < 0.004) discard;
+    vec3 disp;
+    vec3 nrm;
+    float crest;
+    float rippleFoam;
+    evalWaterSurface(vBaseXZ, depth, disp, nrm, crest, rippleFoam);
+
+    float t = wPlace.w;
+    vec2 windDir = vec2(cos(wSlope.z), sin(wSlope.z));
+    vec2 crossDir = vec2(-windDir.y, windDir.x);
+    float pix = max(length(dFdx(vWorld)), length(dFdy(vWorld)));
+    float s1 = 1.85;
+    float s2 = 4.6;
+    float f1 = 1.0 - smoothstep(0.14, 0.52, pix * s1);
+    float f2 = 1.0 - smoothstep(0.14, 0.52, pix * s2);
+    vec3 g1 = wNoiseGrad(vWorld.xz * s1 - windDir * (t * 0.65 * wWave.w) + crossDir * (t * 0.18 * wWave.w));
+    vec3 g2 = wNoiseGrad(vWorld.xz * s2 + windDir * (t * 0.42 * wWave.w) - crossDir * (t * 0.58 * wWave.w) + vec2(11.3, 5.7));
+    float microAmp = (0.042 + 0.055 * min(wWave.x * 5.0, 1.0)) * (0.35 + 0.65 * smoothstep(0.0, 0.5, depth));
+    vec2 microSlope = (g1.xy * f1 * 0.68 + g2.xy * f2 * 0.42) * microAmp;
+    vec3 N = normalize(vec3(nrm.x - microSlope.x, nrm.y, nrm.z - microSlope.y));
+
+    vec3 V = normalize(cameraPosition - vWorld);
+    if (dot(N, V) < 0.0) N = normalize(vec3(N.x, abs(N.y), N.z));
+    float nv = max(dot(N, V), 0.001);
+    float fresnel = 0.02 + 0.98 * pow(1.0 - nv, 5.0);
+
+    float sunLit = getShadowMask();
+    vec3 refrDir = refract(-V, N, 0.75);
+    float pathLen = depth / max(-refrDir.y, 0.25);
+    vec2 bedXZ = vWorld.xz + N.xz * min(depth, 2.4) * wOptics.x;
+
+    float sandRipple = sin(bedXZ.x * 4.8 + sin(bedXZ.y * 1.9) * 1.3 + wNoise(bedXZ * 0.9) * 2.2);
+    float pebble = wNoise(bedXZ * 6.5) * 0.55 + wNoise(bedXZ * 17.0) * 0.45;
+    vec3 bedAlbedo = wBed.rgb * (0.86 + 0.09 * sandRipple + 0.14 * (pebble - 0.5));
+
+    vec2 cPos = bedXZ - wSunDir.xz / max(wSunDir.y, 0.28) * depth + N.xz * 0.42;
+    vec2 cDisp = wSunDir.xz * (0.022 * min(depth, 1.8));
+    float cG = wCausticLayer(cPos, t * max(wWave.w, 0.25));
+    float cR = wCausticLayer(cPos + cDisp, t * max(wWave.w, 0.25));
+    float cB = wCausticLayer(cPos - cDisp, t * max(wWave.w, 0.25));
+    float cAtten = exp(-depth * 0.26) * smoothstep(0.015, 0.18, depth) * sunLit * wOptics.z;
+    vec3 causticRgb = vec3(cR, cG, cB) * cAtten;
+
+    vec3 hemiAvg = mix(wHemiGround, wHemiSky, 0.72);
+    vec3 skyIrr = mix(vec3(0.62, 0.64, 0.68), vec3(0.36, 0.48, 0.72), 0.75) * wSkyExtra.x;
+    vec3 bedLit = bedAlbedo * (sunLit * wSunCol * max(wSunDir.y, 0.08) / 3.14159265 + (hemiAvg + skyIrr) / 3.14159265) + causticRgb * wSunCol * 0.78;
+
+    float clarity = max(wSlope.w, 0.15);
+    vec3 sigma = vec3(0.54, 0.175, 0.072) * (2.6 / clarity);
+    vec3 transmittance = exp(-pathLen * sigma);
+    vec3 bodyCol = mix(wDeep.rgb, wShallow.rgb, exp(-depth * 0.68));
+    vec3 volLight = (wSunCol * max(wSunDir.y, 0.12) * 0.44 + hemiAvg * 0.55 + skyIrr * 0.45) / 3.14159265;
+    vec3 underwater = bedLit * transmittance + bodyCol * (1.0 - transmittance) * volLight * 2.35;
+
+    float backSun = pow(clamp(dot(V, normalize(-wSunDir + N * 0.48)), 0.0, 1.0), 4.0);
+    float crestThin = smoothstep(0.01, 0.20, vWaveY + crest * 0.28) * smoothstep(0.18, 1.2, depth);
+    underwater += wShallow.rgb * wSunCol * (0.42 * backSun * crestThin + 0.10 * crestThin) * (0.4 + 0.6 * sunLit);
+
+    vec3 R = reflect(-V, N);
+    R.y = max(R.y, 0.012);
+    R = normalize(R);
+    vec3 skyRefl = wSkyColor(R) * mix(wSkyExtra.x, 1.0, 0.72) * wSkyExtra.y;
+    float reflWeight = clamp(fresnel * wOptics.y, 0.0, 0.98);
+    vec3 color = mix(underwater, skyRefl, reflWeight);
+
+    float rawGlint = wGgx(N, V, wSunDir, 0.032) * 0.85 + wGgx(N, V, wSunDir, 0.095) * 0.24;
+    float glint = (5.5 * rawGlint) / (5.5 + rawGlint);
+    color += sunLit * wSunCol * glint;
+
+    float foamN = 0.55 * wNoise(vWorld.xz * 3.4 + N.xz * 0.45 - windDir * (t * 0.42))
+                + 0.30 * wNoise(vWorld.xz * 7.8 - N.xz * 0.30 + windDir * (t * 0.25))
+                + 0.15 * wNoise(vWorld.xz * 16.5 + vec2(t * 0.15, -t * 0.11));
+    float shoreBand = 1.0 - smoothstep(0.0, 0.68, depth);
+    float lap = 0.5 + 0.5 * sin(depth * 14.0 - t * 2.6 + foamN * 4.4);
+    float edgeKiss = 1.0 - smoothstep(0.0, 0.14, depth);
+    float shoreFoam = clamp(shoreBand * smoothstep(0.30, 0.72, lap * 0.56 + foamN * 0.74) + edgeKiss * smoothstep(0.16, 0.56, foamN + 0.42), 0.0, 1.0);
+    float crestFoam = smoothstep(0.28, 0.62, crest + (foamN - 0.5) * 0.38) * smoothstep(0.35, 1.35, depth) * wWave.z;
+    float foamAmt = clamp((shoreFoam + crestFoam * 0.72 + rippleFoam) * wOptics.w, 0.0, 1.0);
+    vec3 foamLit = vec3(0.96, 0.98, 1.0) * (sunLit * wSunCol * max(dot(N, wSunDir), 0.14) / 3.14159265 + (hemiAvg + skyIrr) / 3.14159265);
+    color = mix(color, foamLit, foamAmt);
+
+    float beerOp = 1.0 - exp(-pathLen * (0.65 / clarity));
+    float physAlpha = clamp(max(max(reflWeight, foamAmt), beerOp), 0.08, 1.0);
+    float alpha = mix(1.0, physAlpha, wBed.w) * shoreAlpha;
+
+    gl_FragColor = vec4(color, 1.0);
+    #include <fog_fragment>
+    gl_FragColor = vec4(gl_FragColor.rgb * alpha, alpha);
+  }
+`;
+
 // MSAA の倍率 (1・2・4・8) を、途中の描画先の形式 (光の強さの RGBA16F と奥行き) が持つ倍率まで半分ずつ下げる (1 なら MSAA を使わない 0)。
 // WHY: WebGL は持たない倍率を頼むと上の倍率で作る (SwiftShader は 4 だけを持ち、2 を頼むと 4 になる) ので、Mac・Windows と同じく下へ落とす。
 function msaaSamples(renderer, asked, full = false) {
@@ -2103,6 +2461,64 @@ export function createLook(canvasHost, materials = {}, values) {
       blendDstAlpha: THREE.OneMinusSrcAlphaFactor,
     });
   const puffMaterials = [puffMaterial(0), puffMaterial(1)];
+  const waterGeometry = new THREE.PlaneGeometry(1, 1, 96, 96).rotateX(-Math.PI / 2);
+  waterGeometry.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 1e6);
+  const waterMeshes = [];
+  const waterMesh = () => {
+    const rippleA = Array.from({ length: 16 }, () => new THREE.Vector4());
+    const rippleB = Array.from({ length: 16 }, () => new THREE.Vector4());
+    const obstacle = Array.from({ length: 16 }, () => new THREE.Vector4());
+    const uniforms = {
+      ...THREE.UniformsUtils.clone(THREE.UniformsLib.fog),
+      ...THREE.UniformsUtils.clone(THREE.UniformsLib.lights),
+      wPlace: { value: new THREE.Vector4() },
+      wSize: { value: new THREE.Vector4() },
+      wWave: { value: new THREE.Vector4() },
+      wSlope: { value: new THREE.Vector4() },
+      wOptics: { value: new THREE.Vector4() },
+      wBed: { value: new THREE.Vector4() },
+      wShallow: { value: new THREE.Vector4() },
+      wDeep: { value: new THREE.Vector4() },
+      wRippleA: { value: rippleA },
+      wRippleB: { value: rippleB },
+      wObstacle: { value: obstacle },
+      wSunDir: { value: sun.clone() },
+      wSunCol: { value: new THREE.Vector3() },
+      wHemiSky: { value: new THREE.Vector3() },
+      wHemiGround: { value: new THREE.Vector3() },
+      wSkyZen: { value: new THREE.Vector3(...spec.sky.zenith) },
+      wSkyHor: { value: new THREE.Vector3(...spec.sky.horizon) },
+      wSkyLow: { value: new THREE.Vector3(...spec.sky.ground) },
+      wSkyGlow: { value: new THREE.Vector3(...spec.sky.glow) },
+      wCloudLit: { value: new THREE.Vector3(...spec.sky.clouds.color) },
+      wCloudDark: { value: new THREE.Vector3(...spec.sky.clouds.shade) },
+      wSkyMeta: { value: new THREE.Vector4(spec.sky.curve, spec.sky.disk, spec.sky.clouds.amount, spec.sky.clouds.scale) },
+      wSkyExtra: { value: new THREE.Vector4(spec.skyLight, spec.skyReflect, 0, 0) },
+    };
+    const material = new THREE.ShaderMaterial({
+      uniforms,
+      vertexShader: WATER_VERTEX,
+      fragmentShader: WATER_FRAGMENT,
+      fog: true,
+      lights: true,
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      blending: THREE.CustomBlending,
+      blendSrc: THREE.OneFactor,
+      blendDst: THREE.OneMinusSrcAlphaFactor,
+      blendSrcAlpha: THREE.OneFactor,
+      blendDstAlpha: THREE.OneMinusSrcAlphaFactor,
+    });
+    const mesh = new THREE.Mesh(waterGeometry, material);
+    mesh.frustumCulled = false;
+    mesh.castShadow = false;
+    mesh.receiveShadow = true;
+    mesh.renderOrder = 2;
+    mesh.visible = false;
+    scene.add(mesh);
+    return mesh;
+  };
   const puffValues = new Float64Array(512 * 20);
   const PUFF_COUNT = 512;
   const puffGroups = [];
@@ -2415,6 +2831,47 @@ export function createLook(canvasHost, materials = {}, values) {
         mesh.visible = n > 0;
       });
       for (let g = groups.length; g < puffGroups.length; g += 1) puffGroups[g].visible = false;
+    },
+    // 解析水面 (kizu の draw_water_value・draw_water_ripple・draw_water_obstacle)。
+    setWaters(waters = [], ripples = [], obstacles = []) {
+      const sunCol = [light.color.r * light.intensity, light.color.g * light.intensity, light.color.b * light.intensity];
+      const hemiSky = [hemisphere.color.r * hemisphere.intensity, hemisphere.color.g * hemisphere.intensity, hemisphere.color.b * hemisphere.intensity];
+      const hemiGround = [hemisphere.groundColor.r * hemisphere.intensity, hemisphere.groundColor.g * hemisphere.intensity, hemisphere.groundColor.b * hemisphere.intensity];
+      const zen = sky.material.uniforms.zenith.value;
+      const hor = sky.material.uniforms.horizon.value;
+      const ripCount = Math.min(ripples.length, 16);
+      const obsCount = Math.min(obstacles.length, 16);
+      waters.forEach((w, g) => {
+        const mesh = waterMeshes[g] ?? (waterMeshes[g] = waterMesh());
+        const u = mesh.material.uniforms;
+        u.wPlace.value.set(w[0] * M, w[1] * M, w[2] * M, w[5] * M);
+        u.wSize.value.set(w[3] * M, w[4] * M, w[11] * M, w[14] * M);
+        u.wWave.value.set(w[6] * M, w[7] * M, w[8] * M, w[9] * M);
+        u.wSlope.value.set(w[12] * M, w[13] * M, w[10] * M, w[18] * M);
+        u.wOptics.value.set(w[19] * M, w[20] * M, w[21] * M, w[22] * M);
+        const bed = puffRgb(w[15]);
+        const shallow = puffRgb(w[16]);
+        const deep = puffRgb(w[17]);
+        u.wBed.value.set(bed[0], bed[1], bed[2], w[23] * M);
+        u.wShallow.value.set(shallow[0], shallow[1], shallow[2], ripCount);
+        u.wDeep.value.set(deep[0], deep[1], deep[2], obsCount);
+        for (let i = 0; i < ripCount; i += 1) {
+          const r = ripples[i];
+          u.wRippleA.value[i].set(r.x * M, r.z * M, r.birth * M, r.strength * M);
+          u.wRippleB.value[i].set(r.speed * M, r.wavelength * M, r.decay * M, 0);
+        }
+        for (let i = 0; i < obsCount; i += 1) {
+          const o = obstacles[i];
+          u.wObstacle.value[i].set(o.x * M, o.z * M, o.radius * M, o.slope * M);
+        }
+        u.wSunCol.value.set(sunCol[0], sunCol[1], sunCol[2]);
+        u.wHemiSky.value.set(hemiSky[0], hemiSky[1], hemiSky[2]);
+        u.wHemiGround.value.set(hemiGround[0], hemiGround[1], hemiGround[2]);
+        u.wSkyZen.value.copy(zen);
+        u.wSkyHor.value.copy(hor);
+        mesh.visible = true;
+      });
+      for (let g = waters.length; g < waterMeshes.length; g += 1) waterMeshes[g].visible = false;
     },
     // 場面の光 (kizu の set_env の引数)。null なら始めの設定のまま。
     setEnv(env) {

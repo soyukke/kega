@@ -71,6 +71,19 @@ fn win_shader_source() -> []u8 {
         \\cbuffer Part : register(b3) { float4 pc0; float4 pc1; float4 pc2; float4 pt; float4 pcolor; float4 pglow; float4 pp; float4 pq; float4 pmw0; float4 pmw1; float4 pmmeta; float4 pbr; float4 maps; float4 maps_more; };
         \\// 影の地図を描く時の、明かりから見た行列。
         \\cbuffer Caster : register(b4) { float4x4 caster; };
+        \\cbuffer WaterUni : register(b5) {
+        \\  float4 wplace;
+        \\  float4 wsize;
+        \\  float4 wwave;
+        \\  float4 wslope;
+        \\  float4 woptics;
+        \\  float4 wbed;
+        \\  float4 wshallow;
+        \\  float4 wdeep;
+        \\  float4 wripple_a[16];
+        \\  float4 wripple_b[16];
+        \\  float4 wobstacle[16];
+        \\};
         \\StructuredBuffer<float> verts : register(t0);
         \\StructuredBuffer<Inst> insts : register(t1);
         \\Texture2D<float> shadow : register(t2);
@@ -922,6 +935,281 @@ fn win_shader_source() -> []u8 {
         \\  return lit;
         \\}
         \\
+        \\struct WaterOut { float4 pos : SV_Position; float3 world : WORLD; float2 base_xz : BASEXZ; float wave_y : WAVEY; };
+        \\
+        \\float water_depth_at(float2 xz) {
+        \\  float2 rel = xz - wplace.xz;
+        \\  float h = max(wsize.z, 0.05) - rel.x * wslope.x - rel.y * wslope.y;
+        \\  if (abs(wslope.x) > 0.0001 || abs(wslope.y) > 0.0001 || wsize.w > 0.0001) {
+        \\    h += 0.09 * sin(xz.x * 0.47 + xz.y * 0.29) + 0.05 * cos(xz.x * 0.91 - xz.y * 0.63);
+        \\  }
+        \\  if (wsize.w > 0.0001) {
+        \\    float edge_x = max(0.0, wsize.x * 0.5 - abs(rel.x));
+        \\    float edge_z = max(0.0, wsize.y * 0.5 - abs(rel.y));
+        \\    h *= smoothstep(0.0, wsize.w, min(edge_x, edge_z));
+        \\  }
+        \\  int obs_count = (int)(wdeep.w + 0.5);
+        \\  [loop] for (int i = 0; i < 16; i++) {
+        \\    if (i >= obs_count) { break; }
+        \\    float4 o = wobstacle[i];
+        \\    float od = length(xz - o.xy);
+        \\    h *= smoothstep(-0.08, 1.0, (od - o.z) / max(o.w, 0.15));
+        \\  }
+        \\  return max(h, 0.0);
+        \\}
+        \\
+        \\void eval_water_surface(float2 xz, float depth, out float3 disp, out float3 normal, out float crest, out float ripple_foam) {
+        \\  static const float lambdas[6] = { 9.2, 5.7, 3.55, 2.2, 1.38, 0.86 };
+        \\  static const float weights[6] = { 0.34, 0.25, 0.17, 0.12, 0.075, 0.045 };
+        \\  static const float angles[6] = { 0.0, 0.41, -0.36, 0.87, -0.79, 1.34 };
+        \\  static const float phases[6] = { 0.0, 1.73, 3.91, 0.84, 5.12, 2.47 };
+        \\  float damp = 0.15 + 0.85 * smoothstep(0.0, 0.9, depth);
+        \\  float h_scale = wwave.x * damp;
+        \\  float l_scale = max(wwave.y, 0.2);
+        \\  float chop = wwave.z;
+        \\  float speed = wwave.w;
+        \\  float wind = wslope.z;
+        \\  float t = wplace.w;
+        \\  disp = float3(0.0, 0.0, 0.0);
+        \\  float3 T = float3(1.0, 0.0, 0.0);
+        \\  float3 B = float3(0.0, 0.0, 1.0);
+        \\  crest = 0.0;
+        \\  ripple_foam = 0.0;
+        \\  [unroll] for (int k = 0; k < 6; k++) {
+        \\    float lam = lambdas[k] * l_scale;
+        \\    float wn = 6.28318530718 / lam;
+        \\    float amp = h_scale * weights[k];
+        \\    float omega = sqrt(9.81 * wn) * speed;
+        \\    float ang = wind + angles[k];
+        \\    float2 dir = float2(cos(ang), sin(ang));
+        \\    float theta = wn * dot(dir, xz) - omega * t + phases[k];
+        \\    float s = sin(theta);
+        \\    float c = cos(theta);
+        \\    float ka = wn * amp;
+        \\    float qka = chop * 0.12 * min(1.0, 4.5 * ka);
+        \\    float qa = qka / max(wn, 0.001);
+        \\    disp.x += qa * dir.x * c;
+        \\    disp.z += qa * dir.y * c;
+        \\    disp.y += amp * s;
+        \\    T.x -= qka * dir.x * dir.x * s;
+        \\    T.z -= qka * dir.x * dir.y * s;
+        \\    B.z -= qka * dir.y * dir.y * s;
+        \\    T.y += ka * dir.x * c;
+        \\    B.y += ka * dir.y * c;
+        \\    crest += qka * s;
+        \\  }
+        \\  int rip_count = (int)(wshallow.w + 0.5);
+        \\  [loop] for (int i = 0; i < 16; i++) {
+        \\    if (i >= rip_count) { break; }
+        \\    float4 ra = wripple_a[i];
+        \\    float4 rb = wripple_b[i];
+        \\    float age = t - ra.z;
+        \\    float amp = ra.w;
+        \\    if (age > 0.0 && age < 6.5 && amp > 0.0001) {
+        \\      float2 dvec = xz - ra.xy;
+        \\      float dist = length(dvec);
+        \\      float front_r = rb.x * age;
+        \\      float sigma = 0.28 + 0.14 * front_r;
+        \\      float du = dist - front_r;
+        \\      if (abs(du) < 3.5 * sigma) {
+        \\        float env = amp * exp(-rb.z * age) / (1.0 + 0.55 * dist) * exp(-(du * du) / (2.0 * sigma * sigma)) * smoothstep(0.0, 0.06, age);
+        \\        float kr = 6.28318530718 / max(rb.y, 0.08);
+        \\        float psi = kr * du;
+        \\        float sr = sin(psi);
+        \\        float cr = cos(psi);
+        \\        disp.y -= env * sr;
+        \\        float slope = -env * (kr * cr - du / (sigma * sigma) * sr);
+        \\        float2 rdir = dvec / max(dist, 0.001);
+        \\        T.y += slope * rdir.x;
+        \\        B.y += slope * rdir.y;
+        \\      }
+        \\      if (age < 0.7) {
+        \\        ripple_foam += amp * 3.5 * exp(-5.5 * age) * exp(-(dist * dist) / (0.18 + 0.4 * age));
+        \\      }
+        \\    }
+        \\  }
+        \\  B.x = T.z;
+        \\  normal = normalize(cross(B, T));
+        \\}
+        \\
+        \\WaterOut water_vertex(uint vid : SV_VertexID) {
+        \\  uint quad = vid / 6u;
+        \\  uint corner = vid % 6u;
+        \\  uint cx = quad % 96u;
+        \\  uint cz = quad / 96u;
+        \\  uint ox = (corner == 1u || corner == 2u || corner == 4u) ? 1u : 0u;
+        \\  uint oz = (corner == 2u || corner == 4u || corner == 5u) ? 1u : 0u;
+        \\  float gu = float(cx + ox) / 96.0 - 0.5;
+        \\  float gv = float(cz + oz) / 96.0 - 0.5;
+        \\  float2 base_xz = float2(wplace.x + gu * wsize.x, wplace.z + gv * wsize.y);
+        \\  float depth = water_depth_at(base_xz);
+        \\  float3 disp;
+        \\  float3 nrm;
+        \\  float crest;
+        \\  float rfoam;
+        \\  eval_water_surface(base_xz, depth, disp, nrm, crest, rfoam);
+        \\  float3 world = float3(base_xz.x + disp.x, wplace.y + disp.y, base_xz.y + disp.z);
+        \\  WaterOut o;
+        \\  o.pos = mul(view_proj, float4(world, 1.0));
+        \\  o.world = world;
+        \\  o.base_xz = base_xz;
+        \\  o.wave_y = disp.y;
+        \\  return o;
+        \\}
+        \\
+        \\float2 water_hash2(float2 p) { return float2(sky_hash(p), sky_hash(p + float2(37.1, 17.3))); }
+        \\
+        \\float3 water_noise_grad(float2 p) {
+        \\  float2 i = floor(p);
+        \\  float2 f = frac(p);
+        \\  float2 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+        \\  float2 du = 30.0 * f * f * (f * (f - 2.0) + 1.0);
+        \\  float a = sky_hash(i);
+        \\  float b = sky_hash(i + float2(1.0, 0.0));
+        \\  float c = sky_hash(i + float2(0.0, 1.0));
+        \\  float d = sky_hash(i + float2(1.0, 1.0));
+        \\  float k1 = b - a;
+        \\  float k2 = c - a;
+        \\  float k3 = a - b - c + d;
+        \\  return float3(du.x * (k1 + k3 * u.y), du.y * (k2 + k3 * u.x), a + k1 * u.x + k2 * u.y + k3 * u.x * u.y);
+        \\}
+        \\
+        \\float water_voronoi(float2 p, float t) {
+        \\  float2 cell = floor(p);
+        \\  float2 f = frac(p);
+        \\  float d1 = 8.0;
+        \\  [unroll] for (int y = -1; y <= 1; y++) {
+        \\    [unroll] for (int x = -1; x <= 1; x++) {
+        \\      float2 g = float2((float)x, (float)y);
+        \\      float2 h = water_hash2(cell + g);
+        \\      float2 o = 0.5 + 0.42 * sin(t + 6.2831853 * h);
+        \\      float2 r = g + o - f;
+        \\      d1 = min(d1, dot(r, r));
+        \\    }
+        \\  }
+        \\  return sqrt(d1);
+        \\}
+        \\
+        \\float water_caustic_layer(float2 p, float t) {
+        \\  float a = water_voronoi(p * 1.42, t * 1.18);
+        \\  float2 rp = float2(0.8 * p.x + 0.6 * p.y, -0.6 * p.x + 0.8 * p.y);
+        \\  float b = water_voronoi(rp * 2.08 + float2(3.1, 1.7), -t * 0.94 + 2.4);
+        \\  float fa = pow(saturate(a * 1.15), 4.6);
+        \\  float fb = pow(saturate(b * 1.15), 4.6);
+        \\  return fa * 0.65 + fb * 0.55 + fa * fb * 2.4;
+        \\}
+        \\
+        \\float water_ggx(float3 n, float3 v, float3 l, float rough) {
+        \\  float3 h = normalize(v + l);
+        \\  float nv = max(dot(n, v), 0.001);
+        \\  float nl = max(dot(n, l), 0.0);
+        \\  float nh = max(dot(n, h), 0.0);
+        \\  float vh = max(dot(v, h), 0.0);
+        \\  float a = max(rough * rough, 0.0009);
+        \\  float a2 = a * a;
+        \\  float dd = nh * nh * (a2 - 1.0) + 1.0;
+        \\  float d = a2 / (PI * dd * dd);
+        \\  float gv = nl * sqrt(a2 + (1.0 - a2) * nv * nv);
+        \\  float gl = nv * sqrt(a2 + (1.0 - a2) * nl * nl);
+        \\  float vis = 0.5 / max(gv + gl, 0.000001);
+        \\  float f = 0.02 + 0.98 * pow(1.0 - vh, 5.0);
+        \\  return nl * f * vis * d;
+        \\}
+        \\
+        \\Lit water_fragment(WaterOut i) {
+        \\  float depth = water_depth_at(i.base_xz);
+        \\  float shore_alpha = smoothstep(0.0, 0.055, depth);
+        \\  if (shore_alpha < 0.004) { discard; }
+        \\  float3 disp;
+        \\  float3 nrm;
+        \\  float crest;
+        \\  float ripple_foam;
+        \\  eval_water_surface(i.base_xz, depth, disp, nrm, crest, ripple_foam);
+        \\
+        \\  float t = wplace.w;
+        \\  float2 wind_dir = float2(cos(wslope.z), sin(wslope.z));
+        \\  float2 cross_dir = float2(-wind_dir.y, wind_dir.x);
+        \\  float pix = max(length(ddx(i.world)), length(ddy(i.world)));
+        \\  float s1 = 1.85;
+        \\  float s2 = 4.6;
+        \\  float f1 = 1.0 - smoothstep(0.14, 0.52, pix * s1);
+        \\  float f2 = 1.0 - smoothstep(0.14, 0.52, pix * s2);
+        \\  float3 g1 = water_noise_grad(i.world.xz * s1 - wind_dir * (t * 0.65 * wwave.w) + cross_dir * (t * 0.18 * wwave.w));
+        \\  float3 g2 = water_noise_grad(i.world.xz * s2 + wind_dir * (t * 0.42 * wwave.w) - cross_dir * (t * 0.58 * wwave.w) + float2(11.3, 5.7));
+        \\  float micro_amp = (0.042 + 0.055 * min(wwave.x * 5.0, 1.0)) * (0.35 + 0.65 * smoothstep(0.0, 0.5, depth));
+        \\  float2 micro_slope = (g1.xy * f1 * 0.68 + g2.xy * f2 * 0.42) * micro_amp;
+        \\  float3 N = normalize(float3(nrm.x - micro_slope.x, nrm.y, nrm.z - micro_slope.y));
+        \\
+        \\  float3 V = normalize(eye.xyz - i.world);
+        \\  if (dot(N, V) < 0.0) { N = normalize(float3(N.x, abs(N.y), N.z)); }
+        \\  float nv = max(dot(N, V), 0.001);
+        \\  float fresnel = 0.02 + 0.98 * pow(1.0 - nv, 5.0);
+        \\
+        \\  float sun_lit = reached(mul(light, float4(i.world + N * 0.03, 1.0)), shadow, lift_tex.w, 0.0004);
+        \\  float3 refr_dir = refract(-V, N, 0.75);
+        \\  float path_len = depth / max(-refr_dir.y, 0.25);
+        \\  float2 bed_xz = i.world.xz + N.xz * min(depth, 2.4) * woptics.x;
+        \\
+        \\  float sand_ripple = sin(bed_xz.x * 4.8 + sin(bed_xz.y * 1.9) * 1.3 + sky_noise(bed_xz * 0.9) * 2.2);
+        \\  float pebble = sky_noise(bed_xz * 6.5) * 0.55 + sky_noise(bed_xz * 17.0) * 0.45;
+        \\  float3 bed_albedo = wbed.rgb * (0.86 + 0.09 * sand_ripple + 0.14 * (pebble - 0.5));
+        \\
+        \\  float2 c_pos = bed_xz - sun.xz / max(sun.y, 0.28) * depth + N.xz * 0.42;
+        \\  float2 c_disp = sun.xz * (0.022 * min(depth, 1.8));
+        \\  float c_time = t * max(wwave.w, 0.25);
+        \\  float c_g = water_caustic_layer(c_pos, c_time);
+        \\  float c_r = water_caustic_layer(c_pos + c_disp, c_time);
+        \\  float c_b = water_caustic_layer(c_pos - c_disp, c_time);
+        \\  float c_atten = exp(-depth * 0.26) * smoothstep(0.015, 0.18, depth) * sun_lit * woptics.z;
+        \\  float3 caustic_rgb = float3(c_r, c_g, c_b) * c_atten;
+        \\
+        \\  float3 hemi_avg = lerp(ground.rgb, sky.rgb, 0.72) * sky.w;
+        \\  float3 sky_irr = lerp(float3(0.62, 0.64, 0.68), float3(0.36, 0.48, 0.72), 0.75) * tune.y;
+        \\  float3 bed_lit = bed_albedo * (sun_lit * sunc.rgb * max(sun.y, 0.08) / PI + (hemi_avg + sky_irr) / PI) + caustic_rgb * sunc.rgb * 0.78;
+        \\
+        \\  float clarity = max(wslope.w, 0.15);
+        \\  float3 sigma = float3(0.54, 0.175, 0.072) * (2.6 / clarity);
+        \\  float3 transmittance = exp(-path_len * sigma);
+        \\  float3 body_col = lerp(wdeep.rgb, wshallow.rgb, exp(-depth * 0.68));
+        \\  float3 vol_light = (sunc.rgb * max(sun.y, 0.12) * 0.44 + hemi_avg * 0.55 + sky_irr * 0.45) / PI;
+        \\  float3 underwater = bed_lit * transmittance + body_col * (1.0 - transmittance) * vol_light * 2.35;
+        \\
+        \\  float back_sun = pow(saturate(dot(V, normalize(-sun.xyz + N * 0.48))), 4.0);
+        \\  float crest_thin = smoothstep(0.01, 0.20, i.wave_y + crest * 0.28) * smoothstep(0.18, 1.2, depth);
+        \\  underwater += wshallow.rgb * sunc.rgb * (0.42 * back_sun * crest_thin + 0.10 * crest_thin) * (0.4 + 0.6 * sun_lit);
+        \\
+        \\  float3 R = reflect(-V, N);
+        \\  R.y = max(R.y, 0.012);
+        \\  R = normalize(R);
+        \\  float3 sky_refl = sky_color(R, sun.xyz) * lerp(tune.y, 1.0, 0.72) * haze.z;
+        \\  float refl_weight = saturate(fresnel * woptics.y);
+        \\  refl_weight = min(refl_weight, 0.98);
+        \\  float3 color = lerp(underwater, sky_refl, refl_weight);
+        \\
+        \\  float raw_glint = water_ggx(N, V, sun.xyz, 0.032) * 0.85 + water_ggx(N, V, sun.xyz, 0.095) * 0.24;
+        \\  float glint = (5.5 * raw_glint) / (5.5 + raw_glint);
+        \\  color += sun_lit * sunc.rgb * glint;
+        \\
+        \\  float foam_n = 0.55 * sky_noise(i.world.xz * 3.4 + N.xz * 0.45 - wind_dir * (t * 0.42))
+        \\               + 0.30 * sky_noise(i.world.xz * 7.8 - N.xz * 0.30 + wind_dir * (t * 0.25))
+        \\               + 0.15 * sky_noise(i.world.xz * 16.5 + float2(t * 0.15, -t * 0.11));
+        \\  float shore_band = 1.0 - smoothstep(0.0, 0.68, depth);
+        \\  float lap = 0.5 + 0.5 * sin(depth * 14.0 - t * 2.6 + foam_n * 4.4);
+        \\  float edge_kiss = 1.0 - smoothstep(0.0, 0.14, depth);
+        \\  float shore_foam = saturate(shore_band * smoothstep(0.30, 0.72, lap * 0.56 + foam_n * 0.74) + edge_kiss * smoothstep(0.16, 0.56, foam_n + 0.42));
+        \\  float crest_foam = smoothstep(0.28, 0.62, crest + (foam_n - 0.5) * 0.38) * smoothstep(0.35, 1.35, depth) * wwave.z;
+        \\  float foam_amt = saturate((shore_foam + crest_foam * 0.72 + ripple_foam) * woptics.w);
+        \\  float3 foam_lit = float3(0.96, 0.98, 1.0) * (sun_lit * sunc.rgb * max(dot(N, sun.xyz), 0.14) / PI + (hemi_avg + sky_irr) / PI);
+        \\  color = lerp(color, foam_lit, foam_amt);
+        \\
+        \\  float beer_op = 1.0 - exp(-path_len * (0.65 / clarity));
+        \\  float phys_alpha = clamp(max(max(refl_weight, foam_amt), beer_op), 0.08, 1.0);
+        \\  float alpha = lerp(1.0, phys_alpha, wbed.w) * shore_alpha;
+        \\  Lit lit = finish(color, i.world, alpha, i.pos.xy);
+        \\  lit.color.a = 0.0;
+        \\  return lit;
+        \\}
+        \\
         \\SkyOut sky_vertex(uint vid : SV_VertexID) {
         \\  float2 p = float2(vid == 1 ? 3.0 : -1.0, vid == 2 ? 3.0 : -1.0);
         \\  SkyOut o;
@@ -1238,6 +1526,9 @@ pub struct WinGpu {
     glass_ps: usize,
     puff_vs: usize,
     puff_ps: usize,
+    water_vs: usize,
+    water_ps: usize,
+    water_cb: usize,
     puffs: usize,
     puffs_view: usize,
     mark: usize,
@@ -1438,7 +1729,7 @@ pub fn win_address_words(view: []usize) -> usize {
 }
 
 pub fn win_open_gpu(device: usize, context: usize) -> WinGpu {
-    var gpu = WinGpu { device: device, context: context, shape_vs: 0, shape_ps: 0, shadow_vs: 0, mesh_vs: 0, mesh_ps: 0, aura_vs: 0, aura_ps: 0, glass_ps: 0, puff_vs: 0, puff_ps: 0, puffs: 0, puffs_view: 0, mark: 0, mesh_shadow_vs: 0, part: 0, caster: 0, spot_view: [4]usize{}, spot_target: [4]usize{}, seen_view: 0, seen_target: 0, dim_view: 0, dim_target: 0, dim_ps: 0, blur_ps: 0, chain_ps: 0, join_ps: 0, compat_filter_ps: 0, compat_down_ps: 0, compat_up_ps: 0, post_made: false, even: 0, ldr: 0, ldr_view: 0, hdr: 0, hdr_view: 0, hdr_many: 0, hdr_target: 0, glow_a_target: [7]usize{}, glow_a_view: [7]usize{}, glow_b_target: [7]usize{}, glow_b_view: [7]usize{}, glow_w: [7]i64{}, glow_h: [7]i64{}, smooth: 0, depth_read: 0, white: 0, color: 0, color_target: 0, meshes: new_models(), look: default_look(), sky_vs: 0, sky_ps: 0, overlay_ps: 0, uniform: 0, batch: 0, place: 0, verts: 0, verts_view: 0, instances: 0, instances_view: 0, first: [5]i64{}, count: [5]i64{}, shadow_view: 0, shadow_target: 0, shadow_made: 0, compare: 0, solid: 0, sides: [4]usize{}, depth_less: 0, depth_always: 0, blend: 0, depth_target: 0, depth_width: 0, depth_height: 0, layer: 0, layer_view: 0, layer_width: 0, layer_serial: -1, layer_height: 0, photo_ps: 0, photo_full: 0, photo_full_target: 0, photo_full_view: 0, photo_full_width: 0, photo_full_height: 0, photo_asks: new_photo_asks(), view_full: 0, view_full_target: 0, view_full_view: 0, view_full_width: 0, view_full_height: 0, failed: false, samples: 0 };
+    var gpu = WinGpu { device: device, context: context, shape_vs: 0, shape_ps: 0, shadow_vs: 0, mesh_vs: 0, mesh_ps: 0, aura_vs: 0, aura_ps: 0, glass_ps: 0, puff_vs: 0, puff_ps: 0, water_vs: 0, water_ps: 0, water_cb: 0, puffs: 0, puffs_view: 0, mark: 0, mesh_shadow_vs: 0, part: 0, caster: 0, spot_view: [4]usize{}, spot_target: [4]usize{}, seen_view: 0, seen_target: 0, dim_view: 0, dim_target: 0, dim_ps: 0, blur_ps: 0, chain_ps: 0, join_ps: 0, compat_filter_ps: 0, compat_down_ps: 0, compat_up_ps: 0, post_made: false, even: 0, ldr: 0, ldr_view: 0, hdr: 0, hdr_view: 0, hdr_many: 0, hdr_target: 0, glow_a_target: [7]usize{}, glow_a_view: [7]usize{}, glow_b_target: [7]usize{}, glow_b_view: [7]usize{}, glow_w: [7]i64{}, glow_h: [7]i64{}, smooth: 0, depth_read: 0, white: 0, color: 0, color_target: 0, meshes: new_models(), look: default_look(), sky_vs: 0, sky_ps: 0, overlay_ps: 0, uniform: 0, batch: 0, place: 0, verts: 0, verts_view: 0, instances: 0, instances_view: 0, first: [5]i64{}, count: [5]i64{}, shadow_view: 0, shadow_target: 0, shadow_made: 0, compare: 0, solid: 0, sides: [4]usize{}, depth_less: 0, depth_always: 0, blend: 0, depth_target: 0, depth_width: 0, depth_height: 0, layer: 0, layer_view: 0, layer_width: 0, layer_serial: -1, layer_height: 0, photo_ps: 0, photo_full: 0, photo_full_target: 0, photo_full_view: 0, photo_full_width: 0, photo_full_height: 0, photo_asks: new_photo_asks(), view_full: 0, view_full_target: 0, view_full_view: 0, view_full_width: 0, view_full_height: 0, failed: false, samples: 0 };
     if device == 0 or context == 0 {
         print("win: no Direct3D 11 device");
         gpu.failed = true;
@@ -1458,12 +1749,14 @@ pub fn win_open_gpu(device: usize, context: usize) -> WinGpu {
     gpu.aura_ps = win_shader(device, c"aura_fragment", c"ps_5_0", 15);
     gpu.puff_vs = win_shader(device, c"puff_vertex", c"vs_5_0", 12);
     gpu.puff_ps = win_shader(device, c"puff_fragment", c"ps_5_0", 15);
+    gpu.water_vs = win_shader(device, c"water_vertex", c"vs_5_0", 12);
+    gpu.water_ps = win_shader(device, c"water_fragment", c"ps_5_0", 15);
     gpu.dim_ps = win_shader(device, c"dim_fragment", c"ps_5_0", 15);
     gpu.blur_ps = win_shader(device, c"blur_fragment", c"ps_5_0", 15);
     gpu.chain_ps = win_shader(device, c"chain_fragment", c"ps_5_0", 15);
     gpu.join_ps = win_shader(device, c"join_fragment", c"ps_5_0", 15);
     gpu.photo_ps = win_shader(device, c"photo_fragment", c"ps_5_0", 15);
-    if gpu.blur_ps == 0 or gpu.chain_ps == 0 or gpu.join_ps == 0 or gpu.photo_ps == 0 or gpu.dim_ps == 0 or gpu.shape_vs == 0 or gpu.shadow_vs == 0 or gpu.sky_vs == 0 or gpu.shape_ps == 0 or gpu.sky_ps == 0 or gpu.overlay_ps == 0 or gpu.mesh_vs == 0 or gpu.mesh_shadow_vs == 0 or gpu.mesh_ps == 0 or gpu.glass_ps == 0 or gpu.aura_vs == 0 or gpu.aura_ps == 0 or gpu.puff_vs == 0 or gpu.puff_ps == 0 {
+    if gpu.blur_ps == 0 or gpu.chain_ps == 0 or gpu.join_ps == 0 or gpu.photo_ps == 0 or gpu.dim_ps == 0 or gpu.shape_vs == 0 or gpu.shadow_vs == 0 or gpu.sky_vs == 0 or gpu.shape_ps == 0 or gpu.sky_ps == 0 or gpu.overlay_ps == 0 or gpu.mesh_vs == 0 or gpu.mesh_shadow_vs == 0 or gpu.mesh_ps == 0 or gpu.glass_ps == 0 or gpu.aura_vs == 0 or gpu.aura_ps == 0 or gpu.puff_vs == 0 or gpu.puff_ps == 0 or gpu.water_vs == 0 or gpu.water_ps == 0 {
         print("win: the shaders did not compile");
         gpu.failed = true;
         return gpu;
@@ -1473,6 +1766,7 @@ pub fn win_open_gpu(device: usize, context: usize) -> WinGpu {
     gpu.place = win_constants(device, 16);
     gpu.part = win_constants(device, 224);
     gpu.caster = win_constants(device, 64);
+    gpu.water_cb = win_constants(device, 896);
 
     var v = [12000]f32{};
     var k = 0;
@@ -1564,7 +1858,7 @@ pub fn win_open_gpu(device: usize, context: usize) -> WinGpu {
     blend[15] = 6;
     let mark_view = blend.as_slice();
     gpu.mark = win_make1(device, 20, win_address_u32(mark_view));
-    if gpu.verts_view == 0 or gpu.instances_view == 0 or gpu.puffs_view == 0 or gpu.shadow_target == 0 or gpu.shadow_view == 0 or gpu.compare == 0 or gpu.solid == 0 or gpu.sides[0] == 0 or gpu.sides[1] == 0 or gpu.sides[2] == 0 or gpu.sides[3] == 0 or gpu.depth_less == 0 or gpu.depth_always == 0 or gpu.blend == 0 or gpu.mark == 0 or gpu.spot_target[0] == 0 or gpu.spot_target[1] == 0 or gpu.spot_target[2] == 0 or gpu.spot_target[3] == 0 or gpu.smooth == 0 or gpu.even == 0 or gpu.white == 0 or gpu.part == 0 or gpu.caster == 0 {
+    if gpu.verts_view == 0 or gpu.instances_view == 0 or gpu.puffs_view == 0 or gpu.shadow_target == 0 or gpu.shadow_view == 0 or gpu.compare == 0 or gpu.solid == 0 or gpu.sides[0] == 0 or gpu.sides[1] == 0 or gpu.sides[2] == 0 or gpu.sides[3] == 0 or gpu.depth_less == 0 or gpu.depth_always == 0 or gpu.blend == 0 or gpu.mark == 0 or gpu.spot_target[0] == 0 or gpu.spot_target[1] == 0 or gpu.spot_target[2] == 0 or gpu.spot_target[3] == 0 or gpu.smooth == 0 or gpu.even == 0 or gpu.white == 0 or gpu.part == 0 or gpu.caster == 0 or gpu.water_cb == 0 {
         print("win: the Direct3D objects were not made");
         gpu.failed = true;
     }
@@ -2216,6 +2510,7 @@ fn win_fit_post(var gpu: WinGpu) -> void {
     gpu.glass_ps = win_swap_post(gpu.glass_ps, win_post_shader(device, c"glass_fragment", 15));
     gpu.aura_ps = win_swap_post(gpu.aura_ps, win_post_shader(device, c"aura_fragment", 15));
     gpu.puff_ps = win_swap_post(gpu.puff_ps, win_post_shader(device, c"puff_fragment", 15));
+    gpu.water_ps = win_swap_post(gpu.water_ps, win_post_shader(device, c"water_fragment", 15));
     gpu.join_ps = win_swap_post(gpu.join_ps, win_post_shader(device, c"join_fragment", 15));
     gpu.compat_filter_ps = win_post_shader(device, c"compat_filter_fragment", 15);
     gpu.compat_down_ps = win_post_shader(device, c"compat_down_fragment", 15);
@@ -2314,7 +2609,7 @@ fn win_draw_3d(var gpu: WinGpu, scene: Scene, target: usize, width: i64, height:
 
     var nothing = [18]usize{};
     let nothing_view = nothing.as_slice();
-    var buffers = [5]usize{ gpu.uniform, gpu.batch, gpu.place, gpu.part, gpu.caster };
+    var buffers = [6]usize{ gpu.uniform, gpu.batch, gpu.place, gpu.part, gpu.caster, gpu.water_cb };
     let buffers_view = buffers.as_slice();
     var reads = [2]usize{ gpu.verts_view, gpu.instances_view };
     let reads_view = reads.as_slice();
@@ -2322,8 +2617,8 @@ fn win_draw_3d(var gpu: WinGpu, scene: Scene, target: usize, width: i64, height:
     win_call1(c, 43, gpu.solid);
     win_call1(c, 24, 4);
     win_call1(c, 17, 0);
-    win_call3(c, 7, 0, 5, win_address_words(buffers_view));
-    win_call3(c, 16, 0, 5, win_address_words(buffers_view));
+    win_call3(c, 7, 0, 6, win_address_words(buffers_view));
+    win_call3(c, 16, 0, 6, win_address_words(buffers_view));
     win_call3(c, 25, 0, 2, win_address_words(reads_view));
     var puff_reads = [1]usize{ gpu.puffs_view };
     let puff_reads_view = puff_reads.as_slice();
@@ -2384,6 +2679,19 @@ fn win_draw_3d(var gpu: WinGpu, scene: Scene, target: usize, width: i64, height:
         win_call3(c, 11, gpu.mesh_vs, 0, 0);
         win_call3(c, 9, gpu.mesh_ps, 0, 0);
         win_draw_meshes(gpu, scene, false, 0);
+    }
+    if scene.waters > 0 {
+        win_call2(c, 36, gpu.depth_read, 0);
+        win_call3(c, 35, gpu.mark, 0, 4294967295);
+        win_call3(c, 11, gpu.water_vs, 0, 0);
+        win_call3(c, 9, gpu.water_ps, 0, 0);
+        for 0..scene.waters |g| {
+            var wuni = water_uniforms(scene, g);
+            let wview = wuni.as_slice();
+            win_call6(c, 48, gpu.water_cb, 0, 0, win_address_f32(wview), 0, 0);
+            win_call2(c, 13, 55296, 0);
+        }
+        win_call3(c, 35, 0, 0, 4294967295);
     }
     if batch.clears > 0 {
         win_call2(c, 36, gpu.depth_read, 0);

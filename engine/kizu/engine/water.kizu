@@ -1,0 +1,524 @@
+import std::math;
+
+pub struct Water {
+    pub x: f64,
+    pub y: f64,
+    pub z: f64,
+    pub w: f64,
+    pub d: f64,
+    pub time: f64,
+    pub wave_height: f64,
+    pub wave_length: f64,
+    pub wave_chop: f64,
+    pub wave_speed: f64,
+    pub wind_angle: f64,
+    pub depth: f64,
+    pub bed_slope_x: f64,
+    pub bed_slope_z: f64,
+    pub shore_width: f64,
+    pub bed_color: i64,
+    pub shallow_color: i64,
+    pub deep_color: i64,
+    pub clarity: f64,
+    pub refract: f64,
+    pub reflect: f64,
+    pub caustics: f64,
+    pub foam: f64,
+    pub transparency: f64,
+}
+
+pub struct WaterRipples {
+    pub head: i64,
+    pub count: i64,
+    pub x: [16]f64,
+    pub z: [16]f64,
+    pub birth: [16]f64,
+    pub strength: [16]f64,
+    pub speed: [16]f64,
+    pub wavelength: [16]f64,
+    pub decay: [16]f64,
+}
+
+pub struct WaterSample {
+    pub height: f64,
+    pub nx: f64,
+    pub ny: f64,
+    pub nz: f64,
+    pub depth: f64,
+    pub foam: f64,
+}
+
+pub fn max_waters() -> i64 {
+    return 4;
+}
+
+pub fn water_stride() -> i64 {
+    return 24;
+}
+
+pub fn max_water_ripples() -> i64 {
+    return 16;
+}
+
+pub fn water_ripple_stride() -> i64 {
+    return 8;
+}
+
+pub fn max_water_obstacles() -> i64 {
+    return 16;
+}
+
+pub fn water_obstacle_stride() -> i64 {
+    return 4;
+}
+
+pub fn water_lagoon() -> Water {
+    return Water {
+        x: 0.0,
+        y: 0.0,
+        z: 0.0,
+        w: 40.0,
+        d: 40.0,
+        time: 0.0,
+        wave_height: 0.14,
+        wave_length: 1.0,
+        wave_chop: 0.62,
+        wave_speed: 1.0,
+        wind_angle: 0.45,
+        depth: 3.4,
+        bed_slope_x: 0.0,
+        bed_slope_z: 0.0,
+        shore_width: 0.0,
+        bed_color: 0xD8C49B,
+        shallow_color: 0x16B5AE,
+        deep_color: 0x052442,
+        clarity: 2.8,
+        refract: 0.40,
+        reflect: 1.0,
+        caustics: 1.15,
+        foam: 1.0,
+        transparency: 0.0,
+    };
+}
+
+pub fn water_ocean() -> Water {
+    return Water {
+        x: 0.0,
+        y: 0.0,
+        z: 0.0,
+        w: 80.0,
+        d: 80.0,
+        time: 0.0,
+        wave_height: 0.32,
+        wave_length: 1.45,
+        wave_chop: 0.78,
+        wave_speed: 1.1,
+        wind_angle: 0.6,
+        depth: 9.0,
+        bed_slope_x: 0.0,
+        bed_slope_z: 0.0,
+        shore_width: 0.0,
+        bed_color: 0x9C9482,
+        shallow_color: 0x0E8999,
+        deep_color: 0x031830,
+        clarity: 3.6,
+        refract: 0.35,
+        reflect: 1.05,
+        caustics: 0.85,
+        foam: 1.15,
+        transparency: 0.0,
+    };
+}
+
+pub fn water_river() -> Water {
+    return Water {
+        x: 0.0,
+        y: 0.0,
+        z: 0.0,
+        w: 16.0,
+        d: 48.0,
+        time: 0.0,
+        wave_height: 0.075,
+        wave_length: 0.65,
+        wave_chop: 0.55,
+        wave_speed: 1.55,
+        wind_angle: 1.57,
+        depth: 1.5,
+        bed_slope_x: 0.0,
+        bed_slope_z: 0.0,
+        shore_width: 2.2,
+        bed_color: 0x8F836E,
+        shallow_color: 0x1EA69A,
+        deep_color: 0x0A3945,
+        clarity: 2.2,
+        refract: 0.45,
+        reflect: 0.95,
+        caustics: 1.25,
+        foam: 0.95,
+        transparency: 0.0,
+    };
+}
+
+pub fn water_pond() -> Water {
+    return Water {
+        x: 0.0,
+        y: 0.0,
+        z: 0.0,
+        w: 18.0,
+        d: 18.0,
+        time: 0.0,
+        wave_height: 0.035,
+        wave_length: 0.75,
+        wave_chop: 0.35,
+        wave_speed: 0.75,
+        wind_angle: 0.3,
+        depth: 2.0,
+        bed_slope_x: 0.0,
+        bed_slope_z: 0.0,
+        shore_width: 3.0,
+        bed_color: 0x9C8D73,
+        shallow_color: 0x269E8E,
+        deep_color: 0x092F3D,
+        clarity: 2.4,
+        refract: 0.36,
+        reflect: 1.15,
+        caustics: 0.95,
+        foam: 0.7,
+        transparency: 0.0,
+    };
+}
+
+pub fn new_water_ripples() -> WaterRipples {
+    return WaterRipples {
+        head: 0,
+        count: 0,
+        x: [16]f64{},
+        z: [16]f64{},
+        birth: [16]f64{},
+        strength: [16]f64{},
+        speed: [16]f64{},
+        wavelength: [16]f64{},
+        decay: [16]f64{},
+    };
+}
+
+pub fn reset_water_ripples(var ripples: WaterRipples) -> void {
+    ripples.head = 0;
+    ripples.count = 0;
+    for 0..16 |i| {
+        ripples.x[i] = 0.0;
+        ripples.z[i] = 0.0;
+        ripples.birth[i] = 0.0;
+        ripples.strength[i] = 0.0;
+        ripples.speed[i] = 0.0;
+        ripples.wavelength[i] = 0.0;
+        ripples.decay[i] = 0.0;
+    }
+}
+
+pub fn add_water_ripple(var ripples: WaterRipples, x: f64, z: f64, time: f64, strength: f64) -> void {
+    add_water_ripple_ex(var ripples, x, z, time, strength, 2.7, 0.68, 1.15);
+}
+
+pub fn add_water_ripple_ex(var ripples: WaterRipples, x: f64, z: f64, time: f64, strength: f64, speed: f64, wavelength: f64, decay: f64) -> void {
+    let slot = ripples.head % max_water_ripples();
+    ripples.x[slot] = x;
+    ripples.z[slot] = z;
+    ripples.birth[slot] = time;
+    ripples.strength[slot] = water_clamp(strength, 0.0, 2.0);
+    ripples.speed[slot] = water_clamp(speed, 0.2, 20.0);
+    ripples.wavelength[slot] = water_clamp(wavelength, 0.08, 10.0);
+    ripples.decay[slot] = water_clamp(decay, 0.05, 10.0);
+    ripples.head = (slot + 1) % max_water_ripples();
+    if ripples.count < max_water_ripples() {
+        ripples.count = ripples.count + 1;
+    }
+}
+
+fn water_clamp(value: f64, low: f64, high: f64) -> f64 {
+    if value != value {
+        return low;
+    }
+    if value < low {
+        return low;
+    }
+    if value > high {
+        return high;
+    }
+    return value;
+}
+
+fn water_smoothstep(edge0: f64, edge1: f64, x: f64) -> f64 {
+    let t = water_clamp((x - edge0) / math::max<f64>(edge1 - edge0, 0.000001), 0.0, 1.0);
+    return t * t * (3.0 - 2.0 * t);
+}
+
+pub fn water_depth_at(water: Water, x: f64, z: f64) -> f64 {
+    let dx = x - water.x;
+    let dz = z - water.z;
+    var h = water_clamp(water.depth, 0.05, 40.0) - dx * water.bed_slope_x - dz * water.bed_slope_z;
+    if math::abs<f64>(water.bed_slope_x) > 0.0001 or math::abs<f64>(water.bed_slope_z) > 0.0001 or water.shore_width > 0.0001 {
+        h = h + 0.09 * math::sin<f64>(x * 0.47 + z * 0.29) + 0.05 * math::cos<f64>(x * 0.91 - z * 0.63);
+    }
+    if water.shore_width > 0.0001 {
+        let edge_x = math::max<f64>(0.0, water.w * 0.5 - math::abs<f64>(dx));
+        let edge_z = math::max<f64>(0.0, water.d * 0.5 - math::abs<f64>(dz));
+        let edge = math::min<f64>(edge_x, edge_z);
+        h = h * water_smoothstep(0.0, water.shore_width, edge);
+    }
+    return math::max<f64>(h, 0.0);
+}
+
+pub fn water_depth_with_obstacles(water: Water, scene: Scene, x: f64, z: f64) -> f64 {
+    var h = water_depth_at(water, x, z);
+    for 0..scene.water_obstacles |i| {
+        let at = i * water_obstacle_stride();
+        let ox = cast<f64>(scene.wo[at]) / 1000.0;
+        let oz = cast<f64>(scene.wo[at + 1]) / 1000.0;
+        let radius = cast<f64>(scene.wo[at + 2]) / 1000.0;
+        let slope = math::max<f64>(cast<f64>(scene.wo[at + 3]) / 1000.0, 0.15);
+        let od = math::sqrt<f64>((x - ox) * (x - ox) + (z - oz) * (z - oz));
+        let mound = water_smoothstep(-0.08, 1.0, (od - radius) / slope);
+        h = h * mound;
+    }
+    return math::max<f64>(h, 0.0);
+}
+
+fn water_wave_lambda(k: i64) -> f64 {
+    if k == 0 {
+        return 9.2;
+    }
+    if k == 1 {
+        return 5.7;
+    }
+    if k == 2 {
+        return 3.55;
+    }
+    if k == 3 {
+        return 2.2;
+    }
+    if k == 4 {
+        return 1.38;
+    }
+    return 0.86;
+}
+
+fn water_wave_weight(k: i64) -> f64 {
+    if k == 0 {
+        return 0.34;
+    }
+    if k == 1 {
+        return 0.25;
+    }
+    if k == 2 {
+        return 0.17;
+    }
+    if k == 3 {
+        return 0.12;
+    }
+    if k == 4 {
+        return 0.075;
+    }
+    return 0.045;
+}
+
+fn water_wave_angle(k: i64) -> f64 {
+    if k == 0 {
+        return 0.0;
+    }
+    if k == 1 {
+        return 0.41;
+    }
+    if k == 2 {
+        return -0.36;
+    }
+    if k == 3 {
+        return 0.87;
+    }
+    if k == 4 {
+        return -0.79;
+    }
+    return 1.34;
+}
+
+fn water_wave_phase(k: i64) -> f64 {
+    if k == 0 {
+        return 0.0;
+    }
+    if k == 1 {
+        return 1.73;
+    }
+    if k == 2 {
+        return 3.91;
+    }
+    if k == 3 {
+        return 0.84;
+    }
+    if k == 4 {
+        return 5.12;
+    }
+    return 2.47;
+}
+
+pub fn water_sample(water: Water, ripples: WaterRipples, x: f64, z: f64) -> WaterSample {
+    let depth = water_depth_at(water, x, z);
+    let damp = 0.15 + 0.85 * water_smoothstep(0.0, 0.9, depth);
+    let height_scale = water_clamp(water.wave_height, 0.0, 2.0) * damp;
+    let length_scale = water_clamp(water.wave_length, 0.2, 8.0);
+    let chop = water_clamp(water.wave_chop, 0.0, 1.0);
+    let speed = water_clamp(water.wave_speed, 0.0, 4.0);
+    let two_pi = 6.283185307179586;
+
+    var dy = 0.0;
+    var tx = 1.0;
+    var ty = 0.0;
+    var tz = 0.0;
+    var by = 0.0;
+    var bz = 1.0;
+    var crest = 0.0;
+
+    for 0..6 |k| {
+        let lam = water_wave_lambda(k) * length_scale;
+        let wn = two_pi / lam;
+        let amp = height_scale * water_wave_weight(k);
+        let omega = math::sqrt<f64>(9.81 * wn) * speed;
+        let ang = water.wind_angle + water_wave_angle(k);
+        let dx = math::cos<f64>(ang);
+        let dz = math::sin<f64>(ang);
+        let theta = wn * (dx * x + dz * z) - omega * water.time + water_wave_phase(k);
+        let s = math::sin<f64>(theta);
+        let c = math::cos<f64>(theta);
+        let ka = wn * amp;
+        let qka = chop * 0.12 * math::min<f64>(1.0, 4.5 * ka);
+        dy = dy + amp * s;
+        tx = tx - qka * dx * dx * s;
+        tz = tz - qka * dx * dz * s;
+        bz = bz - qka * dz * dz * s;
+        ty = ty + ka * dx * c;
+        by = by + ka * dz * c;
+        crest = crest + qka * s;
+    }
+
+    var ripple_foam = 0.0;
+    for 0..ripples.count |i| {
+        let age = water.time - ripples.birth[i];
+        let amp = ripples.strength[i];
+        if age > 0.0 and age < 6.5 and amp > 0.0001 {
+            let rx = x - ripples.x[i];
+            let rz = z - ripples.z[i];
+            let dist = math::sqrt<f64>(rx * rx + rz * rz);
+            let front = ripples.speed[i] * age;
+            let sigma = 0.28 + 0.14 * front;
+            let u = dist - front;
+            if math::abs<f64>(u) < 3.5 * sigma {
+                let env = amp * math::exp<f64>(-ripples.decay[i] * age) / (1.0 + 0.55 * dist) * math::exp<f64>(-(u * u) / (2.0 * sigma * sigma)) * water_smoothstep(0.0, 0.06, age);
+                let kr = two_pi / math::max<f64>(ripples.wavelength[i], 0.08);
+                let psi = kr * u;
+                let sr = math::sin<f64>(psi);
+                let cr = math::cos<f64>(psi);
+                dy = dy - env * sr;
+                let slope = -env * (kr * cr - u / (sigma * sigma) * sr);
+                let inv = 1.0 / math::max<f64>(dist, 0.001);
+                ty = ty + slope * rx * inv;
+                by = by + slope * rz * inv;
+            }
+            if age < 0.7 {
+                ripple_foam = ripple_foam + amp * 3.5 * math::exp<f64>(-5.5 * age) * math::exp<f64>(-(dist * dist) / (0.18 + 0.4 * age));
+            }
+        }
+    }
+
+    let bx = tz;
+    var nx = by * tz - bz * ty;
+    var ny = bz * tx - bx * tz;
+    var nz = bx * ty - by * tx;
+    let len = math::max<f64>(math::sqrt<f64>(nx * nx + ny * ny + nz * nz), 0.000001);
+    nx = nx / len;
+    ny = ny / len;
+    nz = nz / len;
+
+    let shore = 1.0 - water_smoothstep(0.0, 0.52, depth);
+    let crest_f = water_smoothstep(0.32, 0.68, crest) * water_smoothstep(0.4, 1.4, depth) * chop;
+    let foam = water_clamp((shore + crest_f * 0.65 + ripple_foam) * water_clamp(water.foam, 0.0, 3.0), 0.0, 1.0);
+    return WaterSample { height: water.y + dy, nx: nx, ny: ny, nz: nz, depth: depth, foam: foam };
+}
+
+pub fn water_height(water: Water, ripples: WaterRipples, x: f64, z: f64) -> f64 {
+    return water_sample(water, ripples, x, z).height;
+}
+
+pub fn water_normal(water: Water, ripples: WaterRipples, x: f64, z: f64) -> [3]f64 {
+    let s = water_sample(water, ripples, x, z);
+    return [3]f64{ s.nx, s.ny, s.nz };
+}
+
+pub fn add_water(var scene: Scene, water: Water) -> void {
+    let g = scene.waters;
+    if g >= max_waters() or water.w <= 0.0 or water.d <= 0.0 {
+        return;
+    }
+    let at = g * water_stride();
+    scene.wt[at] = mm(water.x);
+    scene.wt[at + 1] = mm(water.y);
+    scene.wt[at + 2] = mm(water.z);
+    scene.wt[at + 3] = mm(water.w);
+    scene.wt[at + 4] = mm(water.d);
+    scene.wt[at + 5] = mm(water_clamp(water.time, -2000000.0, 2000000.0));
+    scene.wt[at + 6] = mm(water_clamp(water.wave_height, 0.0, 2.0));
+    scene.wt[at + 7] = mm(water_clamp(water.wave_length, 0.2, 8.0));
+    scene.wt[at + 8] = mm(water_clamp(water.wave_chop, 0.0, 1.0));
+    scene.wt[at + 9] = mm(water_clamp(water.wave_speed, 0.0, 4.0));
+    scene.wt[at + 10] = mm(water.wind_angle);
+    scene.wt[at + 11] = mm(water_clamp(water.depth, 0.05, 40.0));
+    scene.wt[at + 12] = mm(water_clamp(water.bed_slope_x, -2.0, 2.0));
+    scene.wt[at + 13] = mm(water_clamp(water.bed_slope_z, -2.0, 2.0));
+    scene.wt[at + 14] = mm(water_clamp(water.shore_width, 0.0, 50.0));
+    scene.wt[at + 15] = cast<i32>(math::clamp<i64>(water.bed_color, 0, 16777215));
+    scene.wt[at + 16] = cast<i32>(math::clamp<i64>(water.shallow_color, 0, 16777215));
+    scene.wt[at + 17] = cast<i32>(math::clamp<i64>(water.deep_color, 0, 16777215));
+    scene.wt[at + 18] = mm(water_clamp(water.clarity, 0.15, 30.0));
+    scene.wt[at + 19] = mm(water_clamp(water.refract, 0.0, 1.5));
+    scene.wt[at + 20] = mm(water_clamp(water.reflect, 0.0, 2.0));
+    scene.wt[at + 21] = mm(water_clamp(water.caustics, 0.0, 3.0));
+    scene.wt[at + 22] = mm(water_clamp(water.foam, 0.0, 3.0));
+    scene.wt[at + 23] = mm(water_clamp(water.transparency, 0.0, 1.0));
+    scene.waters = g + 1;
+}
+
+pub fn set_water_ripples(var scene: Scene, ripples: WaterRipples) -> void {
+    scene.water_ripples = 0;
+    let total = math::min<i64>(ripples.count, max_water_ripples());
+    for 0..total |i| {
+        add_water_ripple_to_scene(var scene, ripples.x[i], ripples.z[i], ripples.birth[i], ripples.strength[i], ripples.speed[i], ripples.wavelength[i], ripples.decay[i]);
+    }
+}
+
+pub fn add_water_ripple_to_scene(var scene: Scene, x: f64, z: f64, birth: f64, strength: f64, speed: f64, wavelength: f64, decay: f64) -> void {
+    let i = scene.water_ripples;
+    if i >= max_water_ripples() {
+        return;
+    }
+    let at = i * water_ripple_stride();
+    scene.wr[at] = mm(x);
+    scene.wr[at + 1] = mm(z);
+    scene.wr[at + 2] = mm(water_clamp(birth, -2000000.0, 2000000.0));
+    scene.wr[at + 3] = mm(water_clamp(strength, 0.0, 2.0));
+    scene.wr[at + 4] = mm(water_clamp(speed, 0.2, 20.0));
+    scene.wr[at + 5] = mm(water_clamp(wavelength, 0.08, 10.0));
+    scene.wr[at + 6] = mm(water_clamp(decay, 0.05, 10.0));
+    scene.wr[at + 7] = 0;
+    scene.water_ripples = i + 1;
+}
+
+pub fn add_water_obstacle(var scene: Scene, x: f64, z: f64, radius: f64, slope: f64) -> void {
+    let i = scene.water_obstacles;
+    if i >= max_water_obstacles() or radius <= 0.0 {
+        return;
+    }
+    let at = i * water_obstacle_stride();
+    scene.wo[at] = mm(x);
+    scene.wo[at + 1] = mm(z);
+    scene.wo[at + 2] = mm(water_clamp(radius, 0.05, 200.0));
+    scene.wo[at + 3] = mm(water_clamp(slope, 0.15, 50.0));
+    scene.water_obstacles = i + 1;
+}
