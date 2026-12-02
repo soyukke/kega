@@ -1,0 +1,97 @@
+<!doctype html><meta charset="utf-8"><title>Water look test</title>
+<script type="importmap">{"imports": {"three": "./vendor/three/build/three.module.js", "three/addons/": "./vendor/three/examples/jsm/"}}</script>
+<style>body { margin: 0; } #stage { width: 640px; height: 360px; }</style>
+<div id="stage"></div><pre id="result">waiting</pre>
+<script type="module">
+import { createLook } from "./look.js";
+import { instantiateKizu } from "./dist/app.mjs";
+const W = 640, H = 360, M = 0.001;
+try {
+  const bytes = await (await fetch("./dist/app.wasm")).arrayBuffer();
+  let boxes = [];
+  let meshes = [];
+  let waters = [];
+  let waterRipples = [];
+  let waterObstacles = [];
+  let camera = null;
+  const made = [];
+  const values = [];
+  const impl = {
+    draw_box(_, x, y, z, w, h, d, yaw, pitch, roll, color, material, shape, alpha) {
+      boxes.push({ x, y, z, w, h, d, yaw, pitch, roll, color: color >>> 0, material, shape, alpha });
+    },
+    draw_box_surface(_, rough, specular, fresnel) {
+      const it = boxes[boxes.length - 1];
+      if (it) it.surface = { rough, specular, fresnel };
+    },
+    draw_mesh(_, id, x, y, z, b0, b1, b2, b3, b4, b5, b6, b7, b8, scale, color, glow, specular, fresnel) {
+      meshes.push({ id, x, y, z, basis: [b0, b1, b2, b3, b4, b5, b6, b7, b8], scale, color: color >>> 0, glow, specular, fresnel });
+    },
+    draw_water_value(_, water, at, value) {
+      (waters[water] ??= new Array(24).fill(0))[at] = value;
+    },
+    draw_water_ripple(_, slot, x, z, birth, strength, speed, wavelength, decay) {
+      waterRipples[slot] = { x, z, birth, strength, speed, wavelength, decay };
+    },
+    draw_water_obstacle(_, slot, x, z, radius, slope) {
+      waterObstacles[slot] = { x, z, radius, slope };
+    },
+    give_mesh_data(host, id, vertices, vertexCount, indices, indexCount, metallic, roughness, twoSided, color, detailScale, detailBump, detailRough, detailKind) {
+      made.push({ id, vertices: new Float32Array(host.readBytes(vertices, vertexCount * 32).slice().buffer), indices: new Uint32Array(host.readBytes(indices, indexCount * 4).slice().buffer), metallic: metallic / 1000, roughness: roughness / 1000, twoSided: twoSided === 1, color: color >>> 0, detail: [detailScale / 1000, detailBump / 1000000, detailRough / 1000000, detailKind] });
+    },
+    set_camera(_, ex, ey, ez, tx, ty, tz, fov) { camera = { eye: [ex, ey, ez], target: [tx, ty, tz], fov: fov * M }; },
+    give_look(_, at, high, low) {
+      const bits = new DataView(new ArrayBuffer(8));
+      bits.setUint32(0, high >>> 0);
+      bits.setUint32(4, low >>> 0);
+      values[at] = bits.getFloat64(0);
+    },
+  };
+  const host = Object.fromEntries(WebAssembly.Module.imports(new WebAssembly.Module(bytes)).filter(i => i.module === "host").map(i => [i.name, impl[i.name] ?? (() => {})]));
+  const program = await instantiateKizu(bytes, {host, write: () => true});
+  program.start();
+  program.exports.look();
+  const look = createLook(document.querySelector("#stage"), {}, values);
+  for (const mesh of made) look.addMesh(mesh);
+  look.setSize(W, H, 1);
+  const out = Object.assign(document.createElement("canvas"), {width: W, height: H});
+  const g = out.getContext("2d", {willReadFrequently: true});
+  window.shoot = (which) => {
+    boxes = [];
+    meshes = [];
+    waters = [];
+    waterRipples = [];
+    waterObstacles = [];
+    if (!program.exports.draw(which)) throw Error("draw");
+    look.setBoxes(boxes);
+    look.setLights([]);
+    look.setMeshes(meshes);
+    look.setBursts([]);
+    look.setEnv(null);
+    look.setSky(null);
+    look.setFog(null);
+    look.setPuffs([], camera);
+    look.setWaters(waters, waterRipples, waterObstacles);
+    look.view.position.set(camera.eye[0] * M, camera.eye[1] * M, camera.eye[2] * M);
+    look.view.lookAt(camera.target[0] * M, camera.target[1] * M, camera.target[2] * M);
+    look.view.fov = camera.fov * (180 / Math.PI);
+    look.view.updateProjectionMatrix();
+    look.follow(camera.target[0] * M, camera.target[2] * M);
+    look.render();
+    g.clearRect(0, 0, W, H);
+    g.drawImage(look.renderer.domElement, 0, 0, W, H);
+    const { data } = g.getImageData(0, 0, W, H);
+    const bgra = new Uint8Array(W * H * 4);
+    for (let k = 0; k < W * H; k += 1) {
+      bgra[4 * k] = data[4 * k + 2];
+      bgra[4 * k + 1] = data[4 * k + 1];
+      bgra[4 * k + 2] = data[4 * k];
+      bgra[4 * k + 3] = 255;
+    }
+    let text = "";
+    for (let k = 0; k < bgra.length; k += 0x8000) text += String.fromCharCode(...bgra.subarray(k, k + 0x8000));
+    return btoa(text);
+  };
+  result.textContent = "ready";
+} catch (error) { result.textContent = "error " + String(error.stack || error); }
+</script>

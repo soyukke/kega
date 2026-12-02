@@ -26,6 +26,9 @@ extern "browser" fn draw_burst_motion(gravity: i32, drag: i32, floor: i32, bounc
 extern "browser" fn draw_burst_streak(k: i32, min_len: i32, width: i32, glow: i32) -> void
 extern "browser" fn bursts_lost(count: i32) -> void
 extern "browser" fn draw_puff_value(group: i32, at: i32, value: i32) -> void
+extern "browser" fn draw_water_value(water: i32, at: i32, value: i32) -> void
+extern "browser" fn draw_water_ripple(slot: i32, x: i32, z: i32, birth: i32, strength: i32, speed: i32, wavelength: i32, decay: i32) -> void
+extern "browser" fn draw_water_obstacle(slot: i32, x: i32, z: i32, radius: i32, slope: i32) -> void
 extern "browser" fn use_env(sky: u32, ground: u32, ambient: i32, sun_color: u32, sun_power: i32, exposure: i32) -> void
 extern "browser" fn use_sky(zr: i32, zg: i32, zb: i32, hr: i32, hg: i32, hb: i32, fog_color: u32, fog_near: i32, fog_far: i32) -> void
 extern "browser" fn use_fog(density: i32) -> void
@@ -357,6 +360,9 @@ fn emit_scene(scene: Scene) -> void {
     if scene.puffs > 0 {
         emit_puffs(scene);
     }
+    if scene.waters > 0 {
+        emit_waters(scene);
+    }
     if scene.env {
         // SAFETY: use_env receives scalars only.
         unsafe use_env(scene.env_sky, scene.env_ground, scene.env_ambient, scene.sun_color, scene.sun_power, scene.exposure);
@@ -386,6 +392,25 @@ fn emit_puffs(scene: Scene) -> void {
             // SAFETY: draw_puff_value receives scalars only.
             unsafe draw_puff_value(cast<i32>(g), cast<i32>(k), scene.pf[g * puff_stride() + k]);
         }
+    }
+}
+
+fn emit_waters(scene: Scene) -> void {
+    for 0..scene.waters |g| {
+        for 0..water_stride() |k| {
+            // SAFETY: draw_water_value receives scalars only.
+            unsafe draw_water_value(cast<i32>(g), cast<i32>(k), scene.wt[g * water_stride() + k]);
+        }
+    }
+    for 0..scene.water_ripples |i| {
+        let at = i * water_ripple_stride();
+        // SAFETY: draw_water_ripple receives scalars only.
+        unsafe draw_water_ripple(cast<i32>(i), scene.wr[at], scene.wr[at + 1], scene.wr[at + 2], scene.wr[at + 3], scene.wr[at + 4], scene.wr[at + 5], scene.wr[at + 6]);
+    }
+    for 0..scene.water_obstacles |i| {
+        let at = i * water_obstacle_stride();
+        // SAFETY: draw_water_obstacle receives scalars only.
+        unsafe draw_water_obstacle(cast<i32>(i), scene.wo[at], scene.wo[at + 1], scene.wo[at + 2], scene.wo[at + 3]);
     }
 }
 
