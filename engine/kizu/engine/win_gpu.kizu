@@ -1058,12 +1058,59 @@ fn win_shader_source() -> []u8 {
         \\  return d;
         \\}
         \\
-        \\float puff_billow_2(float3 p) {
-        \\  float n1 = puff_noise(p);
-        \\  float b1 = 1.0 - abs(2.0 * n1 - 1.0);
-        \\  float n2 = puff_noise(p * 2.13 + float3(5.2, 1.3, 7.1));
-        \\  float b2 = 1.0 - abs(2.0 * n2 - 1.0);
-        \\  return 0.61 * lerp(n1, b1, 0.62) + 0.39 * lerp(n2, b2, 0.56);
+        \\float4 puff_noise_grad(float3 p) {
+        \\  float3 i = floor(p);
+        \\  float3 f = p - i;
+        \\  float3 w = f * f * (3.0 - 2.0 * f);
+        \\  float3 dw = 6.0 * f * (1.0 - f);
+        \\  float a000 = puff_corner(i);
+        \\  float a100 = puff_corner(i + float3(1.0, 0.0, 0.0));
+        \\  float a010 = puff_corner(i + float3(0.0, 1.0, 0.0));
+        \\  float a110 = puff_corner(i + float3(1.0, 1.0, 0.0));
+        \\  float a001 = puff_corner(i + float3(0.0, 0.0, 1.0));
+        \\  float a101 = puff_corner(i + float3(1.0, 0.0, 1.0));
+        \\  float a011 = puff_corner(i + float3(0.0, 1.0, 1.0));
+        \\  float a111 = puff_corner(i + float3(1.0, 1.0, 1.0));
+        \\  float k0 = a000;
+        \\  float k1 = a100 - a000;
+        \\  float k2 = a010 - a000;
+        \\  float k3 = a001 - a000;
+        \\  float k4 = a000 - a100 - a010 + a110;
+        \\  float k5 = a000 - a010 - a001 + a011;
+        \\  float k6 = a000 - a100 - a001 + a101;
+        \\  float k7 = -a000 + a100 + a010 - a110 + a001 - a101 - a011 + a111;
+        \\  float val = k0 + k1 * w.x + k2 * w.y + k3 * w.z + k4 * w.x * w.y + k5 * w.y * w.z + k6 * w.z * w.x + k7 * w.x * w.y * w.z;
+        \\  float3 grad = dw * float3(k1 + k4 * w.y + k6 * w.z + k7 * w.y * w.z, k2 + k5 * w.z + k4 * w.x + k7 * w.z * w.x, k3 + k6 * w.x + k5 * w.y + k7 * w.x * w.y);
+        \\  return float4(val, grad);
+        \\}
+        \\
+        \\float4 puff_worley_grad(float3 p) {
+        \\  float3 b = floor(p - 0.5);
+        \\  float best = 0.0;
+        \\  float3 best_g = (0.0).xxx;
+        \\  float inv_r2 = 1.0 / (0.82 * 0.82);
+        \\  [unroll]
+        \\  for (int oz = 0; oz <= 1; oz += 1) {
+        \\    [unroll]
+        \\    for (int oy = 0; oy <= 1; oy += 1) {
+        \\      [unroll]
+        \\      for (int ox = 0; ox <= 1; ox += 1) {
+        \\        float3 cell = b + float3(float(ox), float(oy), float(oz));
+        \\        uint h = puff_hash(uint3(int3(cell)));
+        \\        float3 rnd = float3(float(h & 255u), float((h >> 8u) & 255u), float((h >> 16u) & 255u)) * (1.0 / 255.0) - 0.5;
+        \\        float3 feat = cell + 0.5 + rnd * 0.35;
+        \\        float3 diff = p - feat;
+        \\        float u = max(0.0, 1.0 - dot(diff, diff) * inv_r2);
+        \\        float w = u * u;
+        \\        float3 gw = (-4.0 * inv_r2 * u) * diff;
+        \\        float hh = max(0.16 - abs(best - w), 0.0) * (1.0 / 0.16);
+        \\        float wb = w > best ? (1.0 - 0.5 * hh) : (0.5 * hh);
+        \\        best = max(best, w) + 0.04 * hh * hh;
+        \\        best_g = lerp(best_g, gw, wb);
+        \\      }
+        \\    }
+        \\  }
+        \\  return float4(best, best_g);
         \\}
         \\
         \\float3 puff_blackbody(float heat) {
@@ -1095,6 +1142,7 @@ fn win_shader_source() -> []u8 {
         \\  if (r2 >= 1.0) { discard; }
         \\  float4 vol_a = pc0;
         \\  float4 vol_b = pc1;
+        \\  float4 vol_c = pc2;
         \\  bool is_vol = vol_a.x > 0.0001 || vol_a.z > 0.0001 || i.extra.y > 0.0001;
         \\  if (!is_vol) {
         \\    float a = puff_density(i.uv, i.shape, i.grain) * i.color.a;
@@ -1106,76 +1154,99 @@ fn win_shader_source() -> []u8 {
         \\    if (i.extra.x > 0.5) { lit.hdr.a = 0.0; }
         \\    return lit;
         \\  }
-        \\  float c_rot = cos(i.extra.w);
-        \\  float s_rot = sin(i.extra.w);
-        \\  float2 ruv = float2(i.uv.x * c_rot - i.uv.y * s_rot, i.uv.x * s_rot + i.uv.y * c_rot);
+        \\  float R0 = max(vol_a.w, 0.35);
+        \\  float3 rel = i.world - vol_b.xyz;
+        \\  float gt = vol_b.w;
+        \\  float vort = vol_c.x;
+        \\  float ring_r = max(vol_c.y, 0.25);
+        \\  bool is_plume = vol_c.z > 0.5;
+        \\  float rho = length(rel.xz);
+        \\  float2 rad_xz = rho > 0.001 ? rel.xz / rho : float2(1.0, 0.0);
+        \\  float3 flow_dir = float3(0.0, 1.0, 0.0);
+        \\  if (!is_plume) {
+        \\    float rh = ring_r * 0.70710678;
+        \\    float rh2 = max(rh * rh, 0.04);
+        \\    float hh = rh * 0.70;
+        \\    float hh2 = max(hh * hh, 0.03);
+        \\    float ee = exp(-rho * rho / (2.0 * rh2) - rel.y * rel.y / (2.0 * hh2));
+        \\    float u_rad = (0.5 / hh2) * rho * rel.y * ee;
+        \\    float u_up = ee * (1.0 - (rho * rho) / (2.0 * rh2));
+        \\    flow_dir = float3(rad_xz.x * u_rad, u_up, rad_xz.y * u_rad);
+        \\  }
+        \\  float t_roll = 1.10 * (1.0 - exp(-0.75 * gt)) + 0.14 * gt;
+        \\  float3 seed_vec = float3(vol_c.w * 1.37, vol_c.w * 0.73, vol_c.w * 2.11);
+        \\  float freq = 1.38 / R0;
+        \\  float3 wp0 = rel * freq - flow_dir * (vort * 0.34 * t_roll) - float3(0.0, gt * (is_plume ? 1.18 : 0.40), 0.0) + seed_vec;
+        \\  float4 nA = puff_noise_grad(wp0 * 0.90);
+        \\  float3 az_axis = float3(-rad_xz.y, 0.35, rad_xz.x);
+        \\  float3 curl1 = cross(nA.yzw, az_axis);
         \\  float r = sqrt(r2);
-        \\  float z_dom = sqrt(max(1.0 - r2, 0.0));
-        \\  float3 np = float3(ruv * 1.95 + i.grain, z_dom * 0.95 - i.shape.z * 0.65 + i.grain);
-        \\  float n1 = puff_noise(np);
-        \\  float b1 = 1.0 - abs(2.0 * n1 - 1.0);
-        \\  float n2 = puff_noise(np * 2.13 + float3(5.2, 1.3, 7.1));
-        \\  float b2 = 1.0 - abs(2.0 * n2 - 1.0);
-        \\  float n3 = puff_noise(np * 4.37 + float3(2.7, 8.1, 3.3));
-        \\  float m1 = lerp(n1, b1, 0.62);
-        \\  float m2 = lerp(n2, b2, 0.56);
-        \\  float h0 = 0.50 * m1 + 0.32 * m2 + 0.18 * n3;
-        \\  float h_base = 0.61 * m1 + 0.39 * m2;
-        \\  float eps = 0.10;
-        \\  float hx = puff_billow_2(np + float3(eps, 0.0, 0.0));
-        \\  float hy = puff_billow_2(np + float3(0.0, eps, 0.0));
-        \\  float soft = clamp(i.shape.x, 0.08, 1.0);
-        \\  float r_warp = max(r - 0.34 * (h0 - 0.44), 0.0);
-        \\  float radial = 1.0 - smoothstep(max(0.92 - soft * 0.72, 0.05), 0.96, r_warp);
+        \\  float warp_fade = max(1.0 - r2, 0.0);
+        \\  float2 warp_uv = float2(dot(curl1, right.xyz), dot(curl1, up.xyz)) * (0.24 * warp_fade);
+        \\  float r_distort = length(i.uv + warp_uv);
+        \\  float soft = clamp(i.shape.x, 0.10, 1.0);
+        \\  float carrier = (1.0 - smoothstep(max(0.68 - soft * 0.62, 0.02), 0.96, r_distort)) * (1.0 - smoothstep(0.64, 0.99, r));
+        \\  if (carrier < 0.05) { discard; }
+        \\  float3 wp1 = wp0 + curl1 * 0.36 + flow_dir * ((nA.x - 0.5) * 0.36 * min(vort, 2.0));
+        \\  float4 nB = puff_noise_grad(wp1 * 2.15 + float3(5.2, 1.3, 7.1) - float3(0.0, gt * 0.62, 0.0));
+        \\  float3 curl2 = cross(nB.yzw, float3(0.32, 0.88, -0.35));
+        \\  float3 wp2 = wp1 + curl2 * 0.20;
+        \\  float4 W1 = puff_worley_grad(wp2 * 1.42);
+        \\  float nC = puff_noise(wp2 * 5.45 + float3(2.7, 8.1, 3.3) - float3(0.0, gt * 1.35, 0.0));
+        \\  float h_caul = clamp(W1.x * 1.12, 0.0, 1.0);
+        \\  float bB = 1.0 - abs(2.0 * nB.x - 1.0);
+        \\  float bC = 1.0 - abs(2.0 * nC - 1.0);
+        \\  float h_fbm = 0.54 * lerp(nB.x, bB, 0.48) + 0.46 * lerp(nC, bC, 0.46);
+        \\  float h_billow = clamp(0.30 * h_caul + 0.70 * h_fbm, 0.0, 1.0);
+        \\  float3 g_bB = 4.0 * (1.0 - 2.0 * nB.x) * nB.yzw;
+        \\  float3 n_caul = -(W1.yzw * 0.28 + lerp(nB.yzw, g_bB, 0.46) * 0.56 + nA.yzw * 0.24);
         \\  float tear = clamp(i.shape.y, 0.0, 1.0);
-        \\  float eroded = clamp((radial - tear * (0.86 - h0) * 0.88) / max(1.0 - 0.52 * tear, 0.10), 0.0, 1.0);
-        \\  float density = smoothstep(0.0, 0.72, eroded);
+        \\  float age_shred = i.extra.z * i.extra.z * 0.26;
+        \\  float edge_turb = lerp(h_fbm, h_billow, smoothstep(0.08, 0.65, carrier));
+        \\  float carve = carrier - (tear * 0.84 + age_shred) * (0.94 - edge_turb) + (edge_turb - 0.44) * 0.38;
+        \\  float eroded = clamp(carve / max(1.0 - 0.52 * tear, 0.12), 0.0, 1.0);
+        \\  float density = smoothstep(0.0, 0.90, eroded) * (0.68 + 0.32 * smoothstep(0.16, 0.78, h_fbm));
         \\  float a = density * i.color.a;
         \\  if (vol_a.y > 0.0001) { a *= puff_soft_fade(i.pos.xy, i.pos.z, vol_a.y); }
         \\  if (a < 0.004) { discard; }
-        \\  float gx_r = (hx - h_base) / eps;
-        \\  float gy_r = (hy - h_base) / eps;
-        \\  float gx = gx_r * c_rot + gy_r * s_rot;
-        \\  float gy = -gx_r * s_rot + gy_r * c_rot;
-        \\  float vol_str = clamp(vol_a.x, 0.0, 2.0);
-        \\  float bump = 0.86 * vol_str;
-        \\  float3 n_cam = normalize(float3(i.uv.x * 0.78 - gx * bump, i.uv.y * 0.78 - gy * bump, z_dom * 0.88 + 0.35));
         \\  float3 to_cam = normalize(eye.xyz - i.world);
-        \\  float3 n_local = normalize(right.xyz * n_cam.x + up.xyz * n_cam.y + to_cam * n_cam.z);
-        \\  float3 from_core = i.world - vol_b.xyz;
-        \\  float dist_core = length(from_core);
-        \\  float3 n_macro = dist_core > 0.001 ? from_core / dist_core : float3(0.0, 1.0, 0.0);
-        \\  float3 N = normalize(lerp(n_local, n_macro, clamp(0.45 * vol_str, 0.0, 0.62)));
-        \\  float crevice_ao = lerp(0.16, 1.0, smoothstep(0.14, 0.84, h0));
+        \\  float dist_core = length(rel);
+        \\  float3 macro_vec = is_plume ? float3(rel.x, 0.28 * R0, rel.z) : (rel + float3(0.0, 0.22 * R0, 0.0));
+        \\  float3 n_macro = length(macro_vec) > 0.001 ? normalize(macro_vec) : float3(0.0, 1.0, 0.0);
+        \\  float vol_str = clamp(vol_a.x, 0.0, 2.0);
+        \\  float3 N = normalize(n_macro * 1.12 + n_caul * (0.64 * vol_str) + to_cam * 0.24);
+        \\  float crevice_ao = lerp(0.32, 1.06, smoothstep(0.08, 0.86, h_billow));
         \\  float macro_sun = clamp(dot(n_macro, sun.xyz) * 0.5 + 0.5, 0.0, 1.0);
-        \\  float macro_shadow = lerp(0.22, 1.0, macro_sun);
-        \\  float sun_wrap = clamp((dot(N, sun.xyz) + 0.38) / 1.38, 0.0, 1.0);
-        \\  float sun_fwd = pow(max(dot(-to_cam, sun.xyz), 0.0), 4.0) * (1.0 - density * 0.65) * 0.38;
-        \\  float3 sun_lit = (sunc.rgb / PI) * (sun_wrap * macro_shadow * 1.95 + sun_fwd);
+        \\  float macro_shadow = lerp(0.30, 1.05, smoothstep(0.06, 0.92, macro_sun));
+        \\  float sun_wrap = clamp((dot(N, sun.xyz) + 0.65) / 1.65, 0.0, 1.0);
+        \\  float powder = 1.0 - exp(-density * 2.1);
+        \\  float sun_fwd = pow(max(dot(-to_cam, sun.xyz), 0.0), 3.0) * (1.0 - density * 0.55) * 0.55;
+        \\  float3 sun_lit = (sunc.rgb / PI) * (sun_wrap * macro_shadow * (1.62 + 0.68 * powder) + sun_fwd);
         \\  float hemi_t = clamp(N.y * 0.5 + 0.5, 0.0, 1.0);
-        \\  float3 hemi_lit = lerp(ground.rgb, sky.rgb, hemi_t) * (sky.w * 0.95 / PI);
+        \\  float3 hemi_lit = lerp(ground.rgb, sky.rgb, hemi_t) * (sky.w * 1.12 / PI);
         \\  float3 smoke_rgb = i.color.rgb * lerp(float3(1.0, 1.0, 1.0), (sun_lit + hemi_lit) * crevice_ao, i.shape.w);
-        \\  float dn = dist_core / max(vol_a.w, 0.1);
-        \\  float edge_damp = smoothstep(0.05, 0.52, eroded);
+        \\  float dn = dist_core / R0;
+        \\  float edge_damp = smoothstep(0.05, 0.55, density);
         \\  float3 core_glow = (0.0).xxx;
         \\  if (vol_a.z > 0.001) {
-        \\    float3 to_core = dist_core > 0.001 ? -from_core / dist_core : float3(0.0, -1.0, 0.0);
-        \\    float core_atten = vol_a.z / (1.0 + dn * dn * 1.75);
-        \\    float tau = (0.32 + 1.55 * h0) * (0.48 + 0.52 * (1.0 - r));
-        \\    float trans = exp(-tau * 2.35) * edge_damp;
-        \\    float core_ndl = clamp((dot(N, to_core) + 0.25) / 1.25, 0.0, 1.0);
-        \\    float core_fwd = pow(max(dot(to_cam, -to_core), 0.0), 2.6);
-        \\    float energy = core_atten * (trans * (0.42 + 1.55 * core_fwd) + core_ndl * (0.28 + 0.72 * trans) * 0.45 * edge_damp);
-        \\    float3 core_tint = lerp(float3(1.0, 0.42, 0.06), float3(1.0, 0.14, 0.01), clamp(dn * 0.75, 0.0, 1.0));
+        \\    float3 to_core = dist_core > 0.001 ? -rel / dist_core : float3(0.0, -1.0, 0.0);
+        \\    float throat = exp(-(rho * rho) / max(ring_r * ring_r * 0.85, 0.15)) * smoothstep(-1.2 * R0, 0.7 * R0, rel.y) * smoothstep(1.8 * R0, 0.2 * R0, rel.y);
+        \\    float core_atten = vol_a.z * (1.0 / (1.0 + dn * dn * 1.75) + 0.30 * throat);
+        \\    float tau = 0.28 + 2.55 * pow(max(h_billow, 0.0001), 1.18);
+        \\    float trans = exp(-tau * 2.00) * edge_damp;
+        \\    float core_ndl = clamp((dot(N, to_core) + 0.22) / 1.22, 0.0, 1.0);
+        \\    float core_fwd = pow(max(dot(to_cam, -to_core), 0.0), 2.5);
+        \\    float energy = core_atten * (trans * (0.55 + 1.42 * core_fwd) + core_ndl * (0.20 + 0.80 * trans) * 0.36 * edge_damp);
+        \\    float3 core_tint = lerp(float3(1.0, 0.48, 0.08), float3(0.98, 0.15, 0.012), clamp(dn * 0.72, 0.0, 1.0));
         \\    core_glow = core_tint * energy;
         \\  }
         \\  float3 fire_emit = (0.0).xxx;
         \\  if (i.extra.y > 0.001) {
-        \\    float core_prox = exp(-dn * dn * 0.55);
-        \\    float core_bias = pow(max(1.0 - r, 0.0), 1.35);
-        \\    float fissure = pow(clamp(1.0 - h0 * 0.92, 0.0, 1.0), 1.35);
-        \\    float soot_cut = (1.0 - clamp(i.extra.y, 0.0, 1.0)) * 0.52 * h0;
-        \\    float local_heat = max(i.extra.y * (0.20 + 0.85 * core_bias + 0.92 * fissure) * (0.35 + 0.65 * core_prox) - soot_cut, 0.0);
+        \\    float core_prox = exp(-dn * dn * 0.48);
+        \\    float fissure = pow(clamp(1.0 - h_billow * 1.10, 0.0, 1.0), 1.78);
+        \\    float lick = pow(smoothstep(0.34, 0.84, bB * 0.54 + bC * 0.46), 1.42) * smoothstep(0.08, 0.80, 1.0 - h_caul * 0.52);
+        \\    float soot_crust = smoothstep(0.24, 0.76, h_billow) * (0.44 + 0.56 * (1.0 - clamp(i.extra.y, 0.0, 1.0)));
+        \\    float local_heat = max(i.extra.y * (0.14 + 1.18 * fissure + 0.78 * lick) * (0.30 + 0.78 * core_prox) - soot_crust * 0.54, 0.0);
         \\    fire_emit = puff_blackbody(local_heat) * edge_damp;
         \\  }
         \\  float3 final_rgb = i.extra.x > 0.5 ? ((i.extra.y > 0.001 ? fire_emit : i.color.rgb) + core_glow) : (smoke_rgb + core_glow + fire_emit);
@@ -3108,8 +3179,8 @@ fn win_draw_3d(var gpu: WinGpu, scene: Scene, target: usize, width: i64, height:
             if kind == 3 {
                 let g = batch.clear[n];
                 var pvol = [68]f32{};
-                for 0..8 |m| {
-                    pvol[m] = puffs.vol[g * 8 + m];
+                for 0..12 |m| {
+                    pvol[m] = puffs.vol[g * 12 + m];
                 }
                 let pvol_view = pvol.as_slice();
                 win_call6(c, 48, gpu.part, 0, 0, win_address_f32(pvol_view), 0, 0);

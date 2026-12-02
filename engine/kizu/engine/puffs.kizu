@@ -100,6 +100,100 @@ pub fn puff_path(start: [3]f64, v0: [3]f64, drag: f64, gravity: f64, t: f64, flo
     return [6]f64{ at[0], ground, at[2], 0.0, 0.0, 0.0 };
 }
 
+pub fn puff_vol_floats() -> i64 {
+    return 12;
+}
+
+fn puff_ring_rise(speed: f64, drag: f64, gravity: f64, scale_r: f64, vortex: f64, t: f64) -> f64 {
+    let tt = math::max<f64>(t, 0.0);
+    let rise_path = puff_fly([3]f64{ 0.0, speed * 0.16, 0.0 }, drag * 0.85, math::max<f64>(gravity, 0.0) * 0.44, tt);
+    let v_rise = vortex * 0.28 * scale_r * math::pow<f64>(math::min<f64>(tt, 4.5), 0.74);
+    return math::max<f64>(rise_path[1], 0.0) + v_rise;
+}
+
+fn puff_ring_radius(scale_r: f64, t: f64) -> f64 {
+    let tt = math::max<f64>(t, 0.0);
+    return scale_r * (0.46 + 0.80 * (1.0 - math::exp<f64>(-1.85 * tt)) + 0.18 * math::min<f64>(tt, 4.0));
+}
+
+fn puff_curl_vel(px: f64, py: f64, pz: f64, t: f64, inv_len: f64, amp: f64, phase: f64) -> [4]f64 {
+    let qx = px * inv_len;
+    let qy = py * inv_len;
+    let qz = pz * inv_len;
+    let p0 = 0.6666666667 * qx + 0.3333333333 * qy + 0.6666666667 * qz + 1.15 * t + phase;
+    let s0 = math::sin<f64>(p0);
+    let c0 = math::cos<f64>(p0);
+    let p1 = -1.2333333333 * qx + 1.2333333333 * qy + 0.6166666667 * qz - 1.75 * t + phase * 1.31 + 1.7;
+    let s1 = math::sin<f64>(p1);
+    let c1 = math::cos<f64>(p1);
+    let vx = amp * (0.58 * (-0.4472135955 * s0 - 0.5962847940 * c0) + 0.42 * (0.7071067812 * s1 - 0.2357022604 * c1));
+    let vy = amp * (0.58 * (0.8944271910 * s0 - 0.2981423970 * c0) + 0.42 * (0.7071067812 * s1 + 0.2357022604 * c1));
+    let vz = amp * (0.58 * (0.7453559925 * c0) + 0.42 * (-0.9428090416 * c1));
+    let vort = amp * inv_len * (0.58 * (c0 - s0) + 0.56 * (c1 + s1));
+    return [4]f64{ vx, vy, vz, vort };
+}
+
+fn puff_vortex_vel(px: f64, py: f64, pz: f64, sx: f64, sy: f64, sz: f64, t_glob: f64, speed: f64, drag: f64, gravity: f64, scale_r: f64, vortex: f64, repeat: bool, phase: f64) -> [4]f64 {
+    let dx = px - sx;
+    let dz = pz - sz;
+    let rho2 = dx * dx + dz * dz;
+    let rho = math::sqrt<f64>(rho2);
+    var ux = 0.0;
+    var uy = 0.0;
+    var uz = 0.0;
+    var omega = 0.0;
+    if !repeat {
+        let cy = sy + puff_ring_rise(speed, drag, gravity, scale_r, vortex, t_glob);
+        let ring_r = puff_ring_radius(scale_r, t_glob);
+        let rh = ring_r * 0.7071067812;
+        let rh2 = math::max<f64>(rh * rh, 0.04);
+        let hh = rh * 0.70;
+        let hh2 = math::max<f64>(hh * hh, 0.03);
+        let dy = py - cy;
+        let ee = math::exp<f64>(-rho2 / (2.0 * rh2) - dy * dy / (2.0 * hh2));
+        let gamma = vortex * scale_r * (1.38 / (1.0 + 0.30 * math::max<f64>(t_glob, 0.0)));
+        let u_rad = gamma * (0.5 / hh2) * rho * dy * ee;
+        let u_up = gamma * ee * (1.0 - rho2 / (2.0 * rh2));
+        if rho > 0.0001 {
+            ux = (dx / rho) * u_rad;
+            uz = (dz / rho) * u_rad;
+        }
+        uy = u_up;
+        omega = gamma * rho * (3.0 / hh2 + 2.0 / rh2 - rho2 / (rh2 * rh2) - dy * dy / (hh2 * hh2)) * 0.25 * ee;
+        let curl_amp = vortex * scale_r * (0.44 + 0.32 * math::min<f64>(t_glob, 1.5)) / (1.0 + 0.24 * math::max<f64>(t_glob, 0.0));
+        let cv = puff_curl_vel(dx, py - sy, dz, t_glob, 1.05 / scale_r, curl_amp, phase);
+        return [4]f64{ ux + cv[0], uy + cv[1], uz + cv[2], omega + cv[3] };
+    }
+    let col_r = math::max<f64>(scale_r * 0.72, 0.35);
+    let col_h = math::max<f64>(py - sy, 0.0);
+    let rh = col_r * (0.72 + 0.16 * col_h / math::max<f64>(scale_r, 0.5));
+    let rh2 = math::max<f64>(rh * rh, 0.04);
+    let cell_h = col_r * 2.15;
+    let shift_y = col_h - t_glob * (0.72 * math::max<f64>(speed, 0.6) + 0.42 * math::max<f64>(gravity, 0.4));
+    let cell_off = shift_y - math::floor<f64>(shift_y / cell_h + 0.5) * cell_h;
+    let ee = math::exp<f64>(-(rho2 + cell_off * cell_off) / (2.0 * rh2));
+    let gamma = vortex * scale_r * 1.15;
+    let u_rad = gamma * (0.52 / rh2) * rho * cell_off * ee;
+    let u_up = gamma * ee * (0.55 - rho2 / (2.0 * rh2));
+    if rho > 0.0001 {
+        ux = (dx / rho) * u_rad;
+        uz = (dz / rho) * u_rad;
+    }
+    uy = u_up;
+    omega = gamma * rho * (4.0 * rh2 - rho2 - cell_off * cell_off) / (2.0 * rh2 * rh2) * ee;
+    let grow = 0.45 + 0.34 * math::min<f64>(col_h / math::max<f64>(scale_r, 0.5), 4.0);
+    let cv = puff_curl_vel(dx, col_h, dz, t_glob, 0.95 / scale_r, vortex * scale_r * grow, phase);
+    return [4]f64{ ux + cv[0], uy + cv[1], uz + cv[2], omega + cv[3] };
+}
+
+fn puff_bal_vel(v0: [3]f64, drag: f64, gravity: f64, t: f64) -> [3]f64 {
+    if drag > 0.0001 {
+        let e = math::exp<f64>(-drag * t);
+        return [3]f64{ v0[0] * e, v0[1] * e + gravity / drag * (1.0 - e), v0[2] * e };
+    }
+    return [3]f64{ v0[0], v0[1] + gravity * t, v0[2] };
+}
+
 pub fn puff_one(scene: Scene, g: i64, i: i64, var out: [20]f64) -> bool {
     let count = puff_int(scene, g, 1);
     let life = puff_value(scene, g, 2);
@@ -107,10 +201,12 @@ pub fn puff_one(scene: Scene, g: i64, i: i64, var out: [20]f64) -> bool {
     let flags = puff_int(scene, g, 4);
     let age = puff_value(scene, g, 31);
     let seed = puff_int(scene, g, 32);
+    let repeat = flags % 2 == 1;
+    let has_floor = (flags / 2) % 2 == 1;
     var h = seed * 131 + i * 7;
     let span = life * (0.75 + 0.25 * puff_unit(h + 5));
     var a = 0.0;
-    if flags % 2 == 1 {
+    if repeat {
         let local = age + span * (cast<f64>(i) + puff_unit(h + 6)) / cast<f64>(count);
         let cycle = math::floor<f64>(local / span);
         a = local - cycle * span;
@@ -130,10 +226,14 @@ pub fn puff_one(scene: Scene, g: i64, i: i64, var out: [20]f64) -> bool {
     if length == 0.0 {
         length = 1.0;
     }
-    let speed = puff_value(scene, g, 5) * (0.6 + 0.4 * puff_unit(h + 4));
+    let speed_base = puff_value(scene, g, 5);
+    let speed = speed_base * (0.6 + 0.4 * puff_unit(h + 4));
     let v0 = [3]f64{ dir[0] / length * speed, dir[1] / length * speed, dir[2] / length * speed };
     let start = [3]f64{ puff_value(scene, g, 25), puff_value(scene, g, 26), puff_value(scene, g, 27) };
-    let path = puff_path(start, v0, puff_value(scene, g, 18), puff_value(scene, g, 17), a, (flags / 2) % 2 == 1, puff_value(scene, g, 20), puff_value(scene, g, 21));
+    let gravity = puff_value(scene, g, 17);
+    let drag = puff_value(scene, g, 18);
+    let floor_y = puff_value(scene, g, 20);
+    let bounce = puff_value(scene, g, 21);
     let swirl = puff_value(scene, g, 19) * math::min<f64>(a, 1.0);
     let turn = 6.283185307179586 * puff_unit(h + 7);
     let f = a / span;
@@ -163,41 +263,125 @@ pub fn puff_one(scene: Scene, g: i64, i: i64, var out: [20]f64) -> bool {
     let core_power = puff_value(scene, g, 37);
     let core_radius = puff_value(scene, g, 38);
     let vortex = puff_value(scene, g, 39);
-    var px = path[0] + swirl * math::sin<f64>(2.1 * a + turn);
-    var py = path[1];
-    var pz = path[2] + swirl * math::cos<f64>(1.7 * a + turn);
-    let rel_x = path[0] - start[0];
-    let rel_z = path[2] - start[2];
-    let r_xz = math::sqrt<f64>(rel_x * rel_x + rel_z * rel_z);
-    let rise_scale = math::max<f64>(core_radius, 1.0);
-    let rn = r_xz / math::max<f64>(rise_scale * 1.15, 0.25);
+    let scale_r = math::max<f64>(core_radius, 0.5);
+    var px = 0.0;
+    var py = 0.0;
+    var pz = 0.0;
+    var vx_out = 0.0;
+    var vy_out = 0.0;
+    var vz_out = 0.0;
+    var vort_rot = 0.0;
     if vortex > 0.0 {
-        let a_cap = math::min<f64>(a, 4.0);
-        let chimney = vortex * 0.55 * math::exp<f64>(-rn * rn * 0.9) * math::pow<f64>(a_cap, 1.25);
-        let ring_phase = math::min<f64>(f * 3.141592653589793 * 1.15, 3.6);
-        let toroid_rad = vortex * 0.34 * rise_scale * math::sin<f64>(ring_phase) * math::min<f64>(rn, 1.4);
-        let toroid_y = vortex * 0.28 * rise_scale * (math::cos<f64>(ring_phase) - 1.0) * math::min<f64>(rn * rn, 1.5) * 0.35;
-        if r_xz > 0.0001 {
-            px = px + (rel_x / r_xz) * toroid_rad;
-            pz = pz + (rel_z / r_xz) * toroid_rad;
+        let seed_phase = puff_unit(seed * 97 + 13) * 6.283185307179586;
+        let role = puff_unit(h + 13);
+        let az = 6.283185307179586 * puff_unit(h + 14);
+        var rad_init = 0.0;
+        var y_init = 0.0;
+        var v_init = [3]f64{ v0[0], v0[1], v0[2] };
+        if repeat {
+            rad_init = scale_r * 0.24 * math::sqrt<f64>(puff_unit(h + 15));
+            y_init = scale_r * 0.18 * puff_unit(h + 16);
+        } else if role < 0.28 {
+            rad_init = scale_r * 0.26 * math::sqrt<f64>(puff_unit(h + 15));
+            y_init = scale_r * 0.20 * puff_unit(h + 16);
+            v_init = [3]f64{ v0[0] * 0.38, math::max<f64>(v0[1] * 0.68, speed_base * 0.24), v0[2] * 0.38 };
+        } else if role < 0.78 {
+            rad_init = scale_r * (0.20 + 0.30 * puff_unit(h + 15));
+            y_init = scale_r * (0.06 + 0.32 * puff_unit(h + 16));
+            v_init = [3]f64{ v0[0] * 0.96, v0[1] * 0.78, v0[2] * 0.96 };
+        } else {
+            rad_init = scale_r * (0.26 + 0.26 * puff_unit(h + 15));
+            y_init = scale_r * (0.06 + 0.28 * puff_unit(h + 16));
+            v_init = [3]f64{ v0[0] * 1.18, v0[1] * 0.88, v0[2] * 1.18 };
         }
-        let curl_w = math::min<f64>(a, 1.0);
-        px = px + vortex * 0.16 * rise_scale * math::sin<f64>(1.9 * a + turn * 1.3) * curl_w;
-        pz = pz + vortex * 0.16 * rise_scale * math::cos<f64>(1.6 * a - turn * 0.9) * curl_w;
-        py = py + chimney + toroid_y;
-        if (flags / 2) % 2 == 1 {
-            let floor_min = puff_value(scene, g, 20) + size * 0.12;
+        px = start[0] + math::cos<f64>(az) * rad_init;
+        py = start[1] + y_init;
+        pz = start[2] + math::sin<f64>(az) * rad_init;
+        let t_birth = age - a;
+        let dt = a / 5.0;
+        var last_vx = v_init[0];
+        var last_vy = v_init[1];
+        var last_vz = v_init[2];
+        for 0..5 |step| {
+            let tm = (cast<f64>(step) + 0.5) * dt;
+            let tgm = math::max<f64>(t_birth + tm, 0.0);
+            let bvm = puff_bal_vel(v_init, drag, gravity, tm);
+            let fvm = puff_vortex_vel(px, py, pz, start[0], start[1], start[2], tgm, speed_base, drag, gravity, scale_r, vortex, repeat, seed_phase);
+            var vxm = bvm[0] + fvm[0];
+            var vym = bvm[1] + fvm[1];
+            var vzm = bvm[2] + fvm[2];
+            if has_floor {
+                let floor_lim = floor_y + size * 0.15;
+                if py + dt * vym < floor_lim {
+                    let rdx = px - start[0];
+                    let rdz = pz - start[2];
+                    let rr = math::sqrt<f64>(rdx * rdx + rdz * rdz);
+                    let push = math::max<f64>(-vym, 0.0) * 0.65;
+                    if rr > 0.001 {
+                        vxm = vxm + (rdx / rr) * push;
+                        vzm = vzm + (rdz / rr) * push;
+                    }
+                    vym = math::max<f64>((floor_lim - py) / math::max<f64>(dt, 0.001), 0.0);
+                }
+            }
+            px = px + dt * vxm;
+            py = py + dt * vym;
+            pz = pz + dt * vzm;
+            vort_rot = vort_rot + dt * fvm[3];
+            last_vx = vxm;
+            last_vy = vym;
+            last_vz = vzm;
+        }
+        px = px + swirl * 0.45 * math::sin<f64>(2.1 * a + turn);
+        pz = pz + swirl * 0.45 * math::cos<f64>(1.7 * a + turn);
+        if has_floor {
+            let floor_min = floor_y + size * 0.14;
             if py < floor_min {
                 py = floor_min;
             }
         }
+        if stretch > 0.0 {
+            vx_out = last_vx * stretch;
+            vy_out = last_vy * stretch;
+            vz_out = last_vz * stretch;
+        } else {
+            let vlen = math::sqrt<f64>(last_vx * last_vx + last_vy * last_vy + last_vz * last_vz);
+            var max_frac = 0.22;
+            if puff_int(scene, g, 0) == puff_add() {
+                max_frac = 0.34;
+            }
+            let shear = math::min<f64>(vlen * 0.065 * (0.45 + 0.55 * vortex), size * max_frac);
+            if vlen > 0.001 and shear > 0.001 {
+                let s_mul = shear / vlen;
+                vx_out = last_vx * s_mul;
+                vy_out = last_vy * s_mul;
+                vz_out = last_vz * s_mul;
+                px = px + 0.5 * vx_out;
+                py = py + 0.5 * vy_out;
+                pz = pz + 0.5 * vz_out;
+            }
+        }
+    } else {
+        let path = puff_path(start, v0, drag, gravity, a, has_floor, floor_y, bounce);
+        px = path[0] + swirl * math::sin<f64>(2.1 * a + turn);
+        py = path[1];
+        pz = path[2] + swirl * math::cos<f64>(1.7 * a + turn);
+        vx_out = path[3] * stretch;
+        vy_out = path[4] * stretch;
+        vz_out = path[5] * stretch;
     }
+    let rel_x = px - start[0];
+    let rel_z = pz - start[2];
+    let r_xz = math::sqrt<f64>(rel_x * rel_x + rel_z * rel_z);
+    let rn = r_xz / math::max<f64>(scale_r * 1.15, 0.25);
     out[0] = px;
     out[1] = py;
     out[2] = pz;
     out[3] = math::max<f64>(size, 0.001);
+    out[4] = vx_out;
+    out[5] = vy_out;
+    out[6] = vz_out;
     for 0..3 |c| {
-        out[4 + c] = path[3 + c] * stretch;
         out[8 + c] = (from[c] + (to[c] - from[c]) * w) * glow;
     }
     out[7] = puff_unit(h + 10) * 37.0;
@@ -209,8 +393,8 @@ pub fn puff_one(scene: Scene, g: i64, i: i64, var out: [20]f64) -> bool {
     out[16] = cast<f64>(puff_int(scene, g, 0));
     if heat > 0.0 {
         let c_rate = math::max<f64>(cool, 0.1);
-        let radial_keep = 0.55 + 0.45 * math::exp<f64>(-rn * rn * 0.55);
-        out[17] = heat * math::pow<f64>(math::max<f64>(1.0 - f, 0.0), c_rate) * radial_keep * (0.82 + 0.36 * puff_unit(h + 11));
+        let radial_keep = 0.52 + 0.48 * math::exp<f64>(-rn * rn * 0.52);
+        out[17] = heat * math::pow<f64>(math::max<f64>(1.0 - f, 0.0), c_rate) * radial_keep * (0.85 + 0.30 * puff_unit(h + 11));
     } else {
         out[17] = 0.0;
     }
@@ -220,7 +404,7 @@ pub fn puff_one(scene: Scene, g: i64, i: i64, var out: [20]f64) -> bool {
         if i % 2 == 1 {
             spin_dir = -1.0;
         }
-        out[19] = turn + spin_dir * (0.45 + 0.65 * puff_unit(h + 12)) * a * (0.6 + 0.5 * vortex);
+        out[19] = turn + spin_dir * (0.28 + 0.38 * puff_unit(h + 12)) * a + spin_dir * 0.42 * vort_rot;
     } else {
         out[18] = 0.0;
         out[19] = 0.0;
@@ -228,25 +412,34 @@ pub fn puff_one(scene: Scene, g: i64, i: i64, var out: [20]f64) -> bool {
     return alpha > 0.0;
 }
 
-pub fn puff_group_vol(scene: Scene, g: i64) -> [8]f32 {
-    var out = [8]f32{};
+pub fn puff_group_vol(scene: Scene, g: i64) -> [12]f32 {
+    var out = [12]f32{};
     let vol = puff_value(scene, g, 33);
     let soft_depth = puff_value(scene, g, 34);
     let heat = puff_value(scene, g, 35);
-    let cool = puff_value(scene, g, 36);
     let core_power = puff_value(scene, g, 37);
     let core_radius = puff_value(scene, g, 38);
     let vortex = puff_value(scene, g, 39);
     if vol <= 0.0 and soft_depth <= 0.0 and heat <= 0.0 and core_power <= 0.0 {
         return out;
     }
-    let eff_radius = math::max<f64>(core_radius, 0.1);
+    let flags = puff_int(scene, g, 4);
+    let repeat = flags % 2 == 1;
+    let seed = puff_int(scene, g, 32);
+    let eff_radius = math::max<f64>(core_radius, 0.5);
     let age = math::max<f64>(puff_value(scene, g, 31), 0.0);
     let gravity = puff_value(scene, g, 17);
     let drag = puff_value(scene, g, 18);
     let speed = puff_value(scene, g, 5);
-    let rise_path = puff_fly([3]f64{ 0.0, speed * 0.18, 0.0 }, drag, math::max<f64>(gravity, 0.0) * 0.55, age);
-    let core_rise = math::min<f64>(math::max<f64>(rise_path[1], 0.0) + vortex * 0.28 * math::pow<f64>(math::min<f64>(age, 3.0), 1.15), eff_radius * 2.2);
+    var core_rise = eff_radius * 0.85;
+    var ring_r = eff_radius * 0.68;
+    var plume_mode = 1.0;
+    if !repeat {
+        core_rise = puff_ring_rise(speed, drag, gravity, eff_radius, vortex, age);
+        ring_r = puff_ring_radius(eff_radius, age);
+        plume_mode = 0.0;
+    }
+    let seed_off = puff_unit(seed * 193 + 29) * 31.0;
     out[0] = cast<f32>(vol);
     out[1] = cast<f32>(soft_depth);
     out[2] = cast<f32>(core_power);
@@ -254,7 +447,11 @@ pub fn puff_group_vol(scene: Scene, g: i64) -> [8]f32 {
     out[4] = cast<f32>(puff_value(scene, g, 25));
     out[5] = cast<f32>(puff_value(scene, g, 26) + core_rise);
     out[6] = cast<f32>(puff_value(scene, g, 27));
-    out[7] = cast<f32>(math::max<f64>(cool, 0.1));
+    out[7] = cast<f32>(age);
+    out[8] = cast<f32>(vortex);
+    out[9] = cast<f32>(ring_r);
+    out[10] = cast<f32>(plume_mode);
+    out[11] = cast<f32>(seed_off);
     return out;
 }
 
@@ -314,13 +511,13 @@ pub struct PuffMeta {
     pub count: [24]i64,
     pub blend: [24]i64,
     pub center: [72]f64,
-    pub vol: [192]f32,
+    pub vol: [288]f32,
     pub groups: i64,
     pub total: i64,
 }
 
 pub fn new_puff_meta() -> PuffMeta {
-    return PuffMeta { start: [24]i64{}, count: [24]i64{}, blend: [24]i64{}, center: [72]f64{}, vol: [192]f32{}, groups: 0, total: 0 };
+    return PuffMeta { start: [24]i64{}, count: [24]i64{}, blend: [24]i64{}, center: [72]f64{}, vol: [288]f32{}, groups: 0, total: 0 };
 }
 
 pub fn puff_fill_into(scene: Scene, eye: [3]f64, front: [3]f64, var out_data: []f32) -> PuffMeta {
@@ -339,8 +536,8 @@ pub fn puff_fill_into(scene: Scene, eye: [3]f64, front: [3]f64, var out_data: []
         for 0..3 |c| {
             meta.center[g * 3 + c] = center[c];
         }
-        for 0..8 |c| {
-            meta.vol[g * 8 + c] = gv[c];
+        for 0..12 |c| {
+            meta.vol[g * 12 + c] = gv[c];
         }
         for 0..n * puff_floats() |k| {
             out_data[meta.total * puff_floats() + k] = cast<f32>(one[k]);
@@ -357,13 +554,13 @@ pub struct PuffFrame {
     pub count: [24]i64,
     pub blend: [24]i64,
     pub center: [72]f64,
-    pub vol: [192]f32,
+    pub vol: [288]f32,
     pub groups: i64,
     pub total: i64,
 }
 
 pub fn new_puff_frame() -> PuffFrame {
-    return PuffFrame { data: [81920]f32{}, start: [24]i64{}, count: [24]i64{}, blend: [24]i64{}, center: [72]f64{}, vol: [192]f32{}, groups: 0, total: 0 };
+    return PuffFrame { data: [81920]f32{}, start: [24]i64{}, count: [24]i64{}, blend: [24]i64{}, center: [72]f64{}, vol: [288]f32{}, groups: 0, total: 0 };
 }
 
 pub fn puff_frame_fill(scene: Scene, eye: [3]f64, front: [3]f64, var frame: PuffFrame) -> void {
@@ -380,8 +577,8 @@ pub fn puff_frame_fill(scene: Scene, eye: [3]f64, front: [3]f64, var frame: Puff
         for 0..3 |c| {
             frame.center[g * 3 + c] = center[c];
         }
-        for 0..8 |c| {
-            frame.vol[g * 8 + c] = gv[c];
+        for 0..12 |c| {
+            frame.vol[g * 12 + c] = gv[c];
         }
         for 0..n * puff_floats() |k| {
             frame.data[frame.total * puff_floats() + k] = cast<f32>(one[k]);
