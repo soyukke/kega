@@ -17,6 +17,10 @@ pub struct PbrMaterial {
     pub emission: f64,
     pub ao_strength: f64,
     pub studio: f64,
+    pub clearcoat: f64,
+    pub clearcoat_roughness: f64,
+    pub subsurface: f64,
+    pub subsurface_color: i64,
     pub map: PbrMap,
 }
 
@@ -25,7 +29,25 @@ pub fn pbr_panels(scale: f64, width: f64) -> PbrMap {
 }
 
 pub fn pbr_material(albedo: i64, metallic: f64, roughness: f64) -> PbrMaterial {
-    return PbrMaterial { albedo: albedo, metallic: metallic, roughness: roughness, emissive: 0, emission: 0.0, ao_strength: 0.0, studio: 1.0, map: pbr_panels(0.0, 0.04) };
+    return PbrMaterial { albedo: albedo, metallic: metallic, roughness: roughness, emissive: 0, emission: 0.0, ao_strength: 0.0, studio: 1.0, clearcoat: 0.0, clearcoat_roughness: 0.08, subsurface: 0.0, subsurface_color: 0xFF9860, map: pbr_panels(0.0, 0.04) };
+}
+
+pub fn pbr_lacquer(albedo: i64, roughness: f64, clearcoat: f64) -> PbrMaterial {
+    var m = pbr_material(albedo, 0.0, roughness);
+    m.clearcoat = clearcoat;
+    m.clearcoat_roughness = 0.06;
+    m.ao_strength = 0.55;
+    return m;
+}
+
+pub fn pbr_wood_miniature(albedo: i64, roughness: f64, subsurface: f64) -> PbrMaterial {
+    var m = pbr_material(albedo, 0.0, roughness);
+    m.clearcoat = 0.35;
+    m.clearcoat_roughness = 0.16;
+    m.subsurface = subsurface;
+    m.subsurface_color = 0xFF9858;
+    m.ao_strength = 0.5;
+    return m;
 }
 
 pub fn mesh_set_pbr(var m: MeshData, material: PbrMaterial) -> bool {
@@ -62,8 +84,12 @@ fn pbr_clamp(value: f64, low: f64, high: f64) -> f64 {
     return math::clamp<f64>(value, low, high);
 }
 
-fn pbr_values(p: PbrMaterial) -> [13]f64 {
-    return [13]f64{
+fn pbr_values(p: PbrMaterial) -> [15]f64 {
+    let cc = math::floor<f64>(pbr_clamp(p.clearcoat, 0.0, 1.0) * 1000.0 + 0.5);
+    let cr = math::floor<f64>(pbr_clamp(p.clearcoat_roughness, 0.04, 1.0) * 1000.0 + 0.5);
+    let ss = math::floor<f64>(pbr_clamp(p.subsurface, 0.0, 1.0) * 1000.0 + 0.5);
+    let sc = cast<f64>(math::clamp<i64>(p.subsurface_color, 0, 0xFFFFFF));
+    return [15]f64{
         cast<f64>(math::clamp<i64>(p.albedo, 0, 0xFFFFFF)),
         pbr_clamp(p.metallic, 0.0, 1.0),
         pbr_clamp(p.roughness, 0.06, 1.0),
@@ -77,5 +103,7 @@ fn pbr_values(p: PbrMaterial) -> [13]f64 {
         pbr_clamp(p.map.normal, 0.0, 2.0),
         pbr_clamp(p.map.roughness, -1.0, 1.0),
         pbr_clamp(p.map.metallic, -1.0, 1.0),
+        cc * 10000.0 + cr,
+        ss * 16777216.0 + sc,
     };
 }
