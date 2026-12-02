@@ -1,0 +1,256 @@
+import probe::engine;
+import std;
+import std::math;
+
+fn texts(id: i64) -> []u8 {
+    return "";
+}
+
+fn diorama_meshes(id: i64, var m: engine::MeshData) -> void {
+    if id == 0 {
+        var pottery = engine::pbr_lacquer(0xD84B3E, 0.24, 0.92);
+        pottery.subsurface = 0.45;
+        pottery.subsurface_color = 0xFF9052;
+        if !engine::mesh_set_pbr(var m, pottery) {
+            m.lost = m.lost + 1;
+        }
+        var profile = engine::new_outline();
+        engine::outline_point(var profile, 0.0, 0.0);
+        engine::outline_point(var profile, 0.48, 0.0);
+        engine::outline_point(var profile, 0.62, 0.35);
+        engine::outline_point(var profile, 0.56, 0.95);
+        engine::outline_point(var profile, 0.32, 1.35);
+        engine::outline_arc(var profile, 0.0, 1.62, 0.32, -math::pi<f64>() / 2.0, math::pi<f64>() / 2.0, 14);
+        engine::mesh_lathe(var m, profile, 48, 0.7);
+    } else if id == 1 {
+        var wood = engine::pbr_wood_miniature(0xC88A52, 0.38, 0.55);
+        if !engine::mesh_set_pbr(var m, wood) {
+            m.lost = m.lost + 1;
+        }
+        var box = engine::taper_box(1.5, 1.3, 1.15);
+        box.top_w = 1.28;
+        box.top_d = 1.12;
+        box.radius = 0.16;
+        box.edge = 0.08;
+        engine::mesh_taper_box(var m, box);
+    } else if id == 2 {
+        var foliage = engine::pbr_material(0x3D8A4E, 0.0, 0.52);
+        foliage.subsurface = 0.75;
+        foliage.subsurface_color = 0xB8F058;
+        foliage.clearcoat = 0.2;
+        foliage.clearcoat_roughness = 0.28;
+        if !engine::mesh_set_pbr(var m, foliage) {
+            m.lost = m.lost + 1;
+        }
+        var profile = engine::new_outline();
+        engine::outline_point(var profile, 0.0, 0.0);
+        engine::outline_point(var profile, 0.75, 0.0);
+        engine::outline_point(var profile, 0.62, 0.55);
+        engine::outline_point(var profile, 0.46, 1.15);
+        engine::outline_point(var profile, 0.25, 1.75);
+        engine::outline_point(var profile, 0.0, 2.25);
+        engine::mesh_lathe(var m, profile, 32, 0.8);
+    }
+}
+
+fn probe_look() -> engine::Look {
+    var look = engine::default_look();
+    look.sun_elevation = 22.0;
+    look.sun_azimuth = 32.0;
+    look.sun_color = 0xFFE3B3;
+    look.sun_power = 2.2;
+    look.ambient = 0.42;
+    look.exposure = 0.88;
+    look.bloom = 0.28;
+    look.sky_zenith = [3]f64{ 0.16, 0.34, 0.66 };
+    look.sky_horizon = [3]f64{ 0.92, 0.78, 0.60 };
+    look.fog_color = 0xDFC4A0;
+    look.fog_near = 18.0;
+    look.fog_far = 65.0;
+    look.mesh_data = diorama_meshes;
+    look.mesh_data_count = 3;
+    return look;
+}
+
+fn build_scene(var frame: engine::Frame, which: i64) -> void {
+    let enhanced = which > 0;
+    var time = 1.25;
+    if which == 2 {
+        time = 3.75;
+    }
+    frame.scene.eye = [3]i32{ engine::mm(-1.8), engine::mm(4.2), engine::mm(-9.4) };
+    frame.scene.target = [3]i32{ engine::mm(0.2), engine::mm(1.0), engine::mm(0.5) };
+    frame.scene.fov = engine::mm(0.62);
+
+    engine::add_shape(var frame.scene, 0.0, -0.25, 0.0, 48.0, 0.5, 48.0, 0.0, 0.0, 0.0, 0x4E5F42, engine::material_plain(), engine::shape_block(), 1.0);
+    engine::add_shape(var frame.scene, 0.0, 0.12, 0.0, 7.6, 0.24, 6.2, 0.0, 0.0, 0.0, 0x9C8970, engine::material_plain(), engine::shape_block(), 1.0);
+
+    let straight = engine::basis_identity();
+    engine::add_mesh(var frame.scene, 0, -1.65, 0.24, -0.2, straight, 1.0, 0xFFFFFF, 0.0);
+    engine::add_mesh(var frame.scene, 1, 0.55, 0.24, 0.25, engine::basis_yaw(0.25), 1.0, 0xFFFFFF, 0.0);
+    engine::add_mesh(var frame.scene, 2, 2.35, 0.24, 0.85, straight, 1.0, 0xFFFFFF, 0.0);
+    if enhanced {
+        engine::set_mesh_resonance(var frame.scene, 0.15, 0.0, 0.24);
+    }
+
+    engine::add_shape(var frame.scene, -0.35, 0.72, -1.6, 0.78, 0.96, 0.78, 0.35, 0.0, 0.0, 0x2F7E9B, engine::material_plain(), engine::shape_ball(), 1.0);
+    if enhanced {
+        engine::set_shape_coat(var frame.scene, 0.9, 0.07, 0.5, 0x78E0FF);
+    }
+    engine::add_shape(var frame.scene, 1.85, 0.95, -1.2, 0.36, 1.4, 0.36, 0.0, 0.0, 0.0, 0xE8B24A, engine::material_glow(), engine::shape_ball(), 1.0);
+    if enhanced {
+        engine::set_shape_resonance(var frame.scene, 0.12, 0.95, 0.24);
+    }
+    engine::add_light(var frame.scene, 1.85, 1.35, -1.2, 0xFFBB55, 0.018, 6.0);
+
+    engine::add_shape(var frame.scene, -3.5, 0.6, 5.5, 1.4, 1.2, 1.4, 0.4, 0.0, 0.0, 0x7D5B44, engine::material_plain(), engine::shape_block(), 1.0);
+    engine::add_shape(var frame.scene, 3.8, 0.8, 6.2, 1.5, 1.6, 1.5, -0.3, 0.0, 0.0, 0x4E6846, engine::material_plain(), engine::shape_block(), 1.0);
+    engine::add_shape(var frame.scene, -2.8, 0.45, -4.8, 1.0, 0.9, 1.0, 0.2, 0.0, 0.0, 0x9B7050, engine::material_plain(), engine::shape_block(), 1.0);
+
+    if enhanced {
+        var res = engine::resonance_auto(time, 96.0);
+        res.wind_x = 1.6;
+        res.wind_z = 0.5;
+        res.sway_amp = 1.4;
+        res.light_pulse = 0.6;
+        engine::set_resonance(var frame.scene, res);
+
+        var opt = engine::optics_sunlit_diorama(10.2);
+        opt.dof_strength = 0.92;
+        opt.dof_band = 0.14;
+        opt.dof_radius = 9.0;
+        opt.dof_focus_range = 4.2;
+        opt.contact_strength = 0.78;
+        opt.contact_floor = 0.24;
+        opt.rays_strength = 0.45;
+        engine::set_optics(var frame.scene, opt);
+
+        engine::add_contact(var frame.scene, -1.65, 0.24, -0.2, 0.78, 0.78, 0.82, 0.55);
+        engine::add_contact(var frame.scene, 0.55, 0.24, 0.25, 1.15, 1.05, 0.80, 0.65);
+        engine::add_contact(var frame.scene, 2.35, 0.24, 0.85, 0.95, 0.95, 0.78, 0.6);
+        engine::add_contact(var frame.scene, -0.35, 0.24, -1.6, 0.65, 0.65, 0.82, 0.48);
+
+        var beam = engine::shaft_sunbeam();
+        beam.strength = 0.34;
+        beam.radius_top = 0.55;
+        beam.radius_bottom = 1.6;
+        engine::add_shaft(var frame.scene, 2.2, 6.2, 3.8, -0.45, -0.78, -0.42, 7.6, beam);
+        var komo = engine::shaft_komorebi();
+        komo.strength = 0.28;
+        komo.phase = 1.7;
+        engine::add_shaft(var frame.scene, -0.5, 5.8, 3.0, -0.42, -0.80, -0.42, 7.0, komo);
+
+        var dust = engine::motes_dust();
+        dust.count = 96;
+        engine::add_motes(var frame.scene, dust, 0.2, 2.2, 0.4, 4.5, 2.0, 4.0, time, 42);
+        var flies = engine::motes_fireflies();
+        flies.count = 40;
+        engine::add_motes(var frame.scene, flies, 0.6, 1.4, 0.2, 3.4, 1.1, 2.8, time, 99);
+    }
+}
+
+export "browser" fn draw(which: i32) -> i32 {
+    var frame = engine::new_frame();
+    build_scene(var frame, cast<i64>(which));
+    engine::emit_frame(var frame);
+    return 1;
+}
+
+export "browser" fn look() -> i32 {
+    let values = probe_look();
+    engine::emit_look(values);
+    return 1;
+}
+
+fn mote_sample(t_ms: i32) -> i32 {
+    var frame = engine::new_frame();
+    let t = cast<f64>(t_ms) / 1000.0;
+    engine::set_resonance(var frame.scene, engine::resonance_auto(t, 96.0));
+    engine::add_motes(var frame.scene, engine::motes_fireflies(), 0.5, 1.5, 0.5, 3.0, 1.2, 3.0, t, 77);
+    var one = [20]f64{};
+    var acc: i64 = 17;
+    for 0..16 |i| {
+        if engine::mote_one(frame.scene, 0, i, var one) {
+            for 0..4 |c| {
+                acc = (acc * 31 + cast<i64>(math::round<f64>(one[c] * 1000.0))) % 1000000007;
+            }
+        }
+    }
+    return cast<i32>(acc);
+}
+
+export "browser" fn probe_fingerprint(which: i32) -> i32 {
+    var frame = engine::new_frame();
+    var mode = cast<i64>(which);
+    if mode == 3 {
+        mode = 1;
+    }
+    build_scene(var frame, mode);
+    return cast<i32>(engine::scene_fingerprint(frame.scene));
+}
+
+export "browser" fn probe_mote_sample(t_ms: i32) -> i32 {
+    return mote_sample(t_ms);
+}
+
+fn shoot() -> std::process::Error!bool {
+    let assets = engine::no_assets();
+    let look = probe_look();
+    var frame = engine::new_frame();
+    for 0..4 |w| {
+        engine::reset_frame(var frame);
+        var mode = w;
+        if w == 3 {
+            mode = 1;
+        }
+        build_scene(var frame, mode);
+        print(engine::scene_fingerprint(frame.scene));
+    }
+    print(mote_sample(1250));
+    print(mote_sample(3750));
+    var done = true;
+    comptime if std::target::is_windows() {
+        var shots = engine::win_shots_open(assets, look, 640, 360);
+        if !shots.ready {
+            print("optics: no GPU");
+            return true;
+        }
+        for 0..4 |which| {
+            engine::reset_frame(var frame);
+            var mode = which;
+            if which == 3 {
+                mode = 1;
+            }
+            build_scene(var frame, mode);
+            done = engine::win_shots_frame(var shots, frame, texts, try std::process::arg(which)) and done;
+        }
+        done = engine::win_shots_close(var shots) and done;
+    } else {
+        var shots = engine::mac_shots_open(assets, look, 640, 360);
+        if !shots.ready {
+            print("optics: no GPU");
+            return true;
+        }
+        for 0..4 |which| {
+            engine::reset_frame(var frame);
+            var mode = which;
+            if which == 3 {
+                mode = 1;
+            }
+            build_scene(var frame, mode);
+            done = engine::mac_shots_frame(var shots, frame, texts, try std::process::arg(which)) and done;
+        }
+        done = engine::mac_shots_close(var shots) and done;
+    }
+    return done;
+}
+
+pub fn main() -> std::process::Error!std::process::ExitStatus {
+    comptime if std::target::is_native() {
+        if !(try shoot()) {
+            print("optics: shot failed");
+            return std::process::ExitStatus::Failure;
+        }
+    }
+    return std::process::ExitStatus::Success;
+}

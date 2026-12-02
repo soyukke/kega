@@ -21,7 +21,7 @@ extern "c" fn GdipBitmapUnlockBits(bitmap: usize, data: usize) -> i32
 extern "c" fn D3DCompile(data: usize, size: usize, name: usize, defines: usize, include: usize, entry: ptr<const u8>, target: ptr<const u8>, flags: u32, effect: u32, code: ptr<WinOut>, errors: ptr<WinOut>) -> i32
 fn win_shader_source() -> []u8 {
     return
-        \\struct Inst { float4 c0; float4 c1; float4 c2; float4 s; float4 t; float4 color; float4 p; };
+        \\struct Inst { float4 c0; float4 c1; float4 c2; float4 s; float4 t; float4 color; float4 p; float4 coat; float4 subc; float4 sway; };
         \\cbuffer Uni : register(b0) {
         \\  float4x4 view_proj;
         \\  float4 eye;
@@ -62,15 +62,26 @@ fn win_shader_source() -> []u8 {
         \\  float4 shading;
         \\  float4 procsky;
         \\  float4 sunsky;
+        \\  float4 opt_dof;
+        \\  float4 opt_dof2;
+        \\  float4 opt_rays;
+        \\  float4 opt_contact;
+        \\  float4 res_a;
+        \\  float4 res_b;
+        \\  float4 res_c;
+        \\  float4 sun_screen;
+        \\  float4 contact_pos[32];
+        \\  float4 contact_meta[32];
         \\};
         \\// 今描く形の頂点とインスタンスの始まり。
         \\cbuffer Batch : register(b1) { uint4 batch; };
         \\// 舞台の左上 (画素)。
         \\cbuffer Place : register(b2) { float4 origin; };
         \\// 今描くメッシュの部分 (行列・色・光る色・金属と粗さと上塗り・モーフ重み)。
-        \\cbuffer Part : register(b3) { float4 pc0; float4 pc1; float4 pc2; float4 pt; float4 pcolor; float4 pglow; float4 pp; float4 pq; float4 pmw0; float4 pmw1; float4 pmmeta; float4 pbr; float4 maps; float4 maps_more; };
+        \\cbuffer Part : register(b3) { float4 pc0; float4 pc1; float4 pc2; float4 pt; float4 pcolor; float4 pglow; float4 pp; float4 pq; float4 pmw0; float4 pmw1; float4 pmmeta; float4 pbr; float4 maps; float4 maps_more; float4 pcoat; float4 psubc; float4 psway; };
         \\// 影の地図を描く時の、明かりから見た行列。
         \\cbuffer Caster : register(b4) { float4x4 caster; };
+        \\cbuffer Shafts : register(b5) { float4 shaft_data[96]; };
         \\StructuredBuffer<float> verts : register(t0);
         \\StructuredBuffer<Inst> insts : register(t1);
         \\Texture2D<float> shadow : register(t2);
@@ -100,7 +111,7 @@ fn win_shader_source() -> []u8 {
         \\SamplerState even : register(s2);
         \\
         \\static const float PI = 3.14159265358979;
-        \\struct ShapeOut { float4 pos : SV_Position; float3 world : WORLD; float3 normal : NORMAL; float4 color : COLOR; float material : MATERIAL; float receives : RECEIVES; nointerpolation float3 surface : SURFACE; };
+        \\struct ShapeOut { float4 pos : SV_Position; float3 world : WORLD; float3 normal : NORMAL; float4 color : COLOR; float material : MATERIAL; float receives : RECEIVES; nointerpolation float3 surface : SURFACE; nointerpolation float4 coat : COAT; nointerpolation float3 subc : SUBC; nointerpolation float pulse : PULSE; };
         \\struct MeshOut { float4 pos : SV_Position; float3 world : WORLD; float3 normal : NORMAL; float2 uv : UV; };
         \\struct SkyOut { float4 pos : SV_Position; float2 ndc : NDC; };
         \\// 画面に出す色と、にじみの元にする光の強さ (表示の色に直す前)。
@@ -241,6 +252,97 @@ fn win_shader_source() -> []u8 {
         \\  return spec * ab.x + f90 * ab.y;
         \\}
         \\
+        \\float3 sway_offset(float3 wp, float3 sway) {
+        \\  if (res_c.z < 0.5 || sway.x <= 0.0001) { return (0.0).xxx; }
+        \\  float h = max(wp.y - sway.z, 0.0);
+        \\  if (h <= 0.0001) { return (0.0).xxx; }
+        \\  float bend = sway.x * res_c.x * h * min(h * 0.55 + 0.45, 1.8);
+        \\  float t = res_a.x;
+        \\  float phase = res_a.y * 6.2831853;
+        \\  float freq = res_b.w;
+        \\  float w1 = sin(t * freq + wp.x * 0.72 + wp.z * 0.58);
+        \\  float w2 = sin(t * freq * 2.17 - wp.x * 1.15 + phase);
+        \\  float gust = 1.0 + 0.45 * res_a.z + 0.25 * res_a.w;
+        \\  float dx = (res_b.y * 0.35 + 0.65) * (w1 * 0.7 + w2 * 0.3) * bend * gust;
+        \\  float dz = (res_b.z * 0.35 + 0.45) * (w1 * 0.5 - w2 * 0.5) * bend * gust;
+        \\  float dy = -0.12 * abs(w1) * bend;
+        \\  return float3(dx, dy, dz);
+        \\}
+        \\
+        \\float contact_ao(float3 wp, float3 wn) {
+        \\  float ao = 1.0;
+        \\  if (opt_contact.x > 0.001) {
+        \\    float dy = wp.y - opt_contact.z;
+        \\    float crevice = exp(-max(dy, 0.0) / max(opt_contact.y, 0.05)) * smoothstep(-0.05, 0.02, dy);
+        \\    float side = 1.0 - max(wn.y, 0.0);
+        \\    ao *= 1.0 - opt_contact.x * 0.55 * crevice * (0.35 + 0.65 * side);
+        \\  }
+        \\  float up_mask = smoothstep(0.1, 0.5, wn.y);
+        \\  int count = (int)(res_c.w + 0.5);
+        \\  if (count > 0 && up_mask > 0.001) {
+        \\    [loop] for (int i = 0; i < 32; i++) {
+        \\      if (i >= count) { break; }
+        \\      float4 cp = contact_pos[i];
+        \\      float4 cm = contact_meta[i];
+        \\      float dy = wp.y - cp.y;
+        \\      if (dy < -0.08 || dy > cm.z * 1.6) { continue; }
+        \\      float2 d = float2((wp.x - cp.x) * cp.w, (wp.z - cp.z) * cm.x);
+        \\      float d2 = dot(d, d);
+        \\      if (d2 > 3.2) { continue; }
+        \\      float radial = exp(-d2 * 1.35) * smoothstep(3.2, 0.0, d2);
+        \\      float vert = exp(-max(dy, 0.0) / max(cm.z * 0.45, 0.02)) * smoothstep(-0.08, 0.01, dy);
+        \\      ao *= 1.0 - cm.y * radial * vert * up_mask;
+        \\    }
+        \\  }
+        \\  return clamp(ao, 0.12, 1.0);
+        \\}
+        \\
+        \\float coat_softbox(float3 ray, float3 direction, float size, float blur) {
+        \\  float spread = size + blur;
+        \\  return (size / spread) * exp((clamp(dot(ray, normalize(direction)), -1.0, 1.0) - 1.0) / spread);
+        \\}
+        \\
+        \\float3 coat_env(float3 ray, float rough) {
+        \\  float blur = rough * rough * 0.36;
+        \\  float key = coat_softbox(ray, float3(-0.65, 0.80, -0.45), 0.09, blur);
+        \\  float strip = coat_softbox(ray, float3(0.77, 0.20, -0.55), 0.022, blur);
+        \\  float rim = coat_softbox(ray, float3(0.15, 0.45, 0.88), 0.045, blur);
+        \\  return float3(0.045, 0.052, 0.065) + key * float3(2.8, 2.55, 2.23) + strip * float3(1.45, 1.72, 2.25) + rim * float3(2.5, 2.65, 2.95);
+        \\}
+        \\
+        \\float3 coat_and_sub(float3 base_rgb, float3 n, float3 v, float3 l, float3 sun_col, float4 coat, float3 sub_col) {
+        \\  float3 add = (0.0).xxx;
+        \\  float ndv = max(dot(n, v), 0.001);
+        \\  float ndl = max(dot(n, l), 0.0);
+        \\  if (coat.x > 0.001) {
+        \\    float rc = clamp(coat.y, 0.04, 1.0);
+        \\    float a = rc * rc;
+        \\    float a2 = a * a;
+        \\    float3 h = normalize(v + l);
+        \\    float ndh = max(dot(n, h), 0.0);
+        \\    float vdh = max(dot(v, h), 0.0);
+        \\    float denom = ndh * ndh * (a2 - 1.0) + 1.0;
+        \\    float d = a2 / (PI * denom * denom + 0.0001);
+        \\    float k = (rc + 1.0) * (rc + 1.0) * 0.125;
+        \\    float gv = ndv / (ndv * (1.0 - k) + k);
+        \\    float gl = ndl / (ndl * (1.0 - k) + k);
+        \\    float fch = 0.04 + 0.96 * pow(1.0 - vdh, 5.0);
+        \\    float fcv = 0.04 + 0.96 * pow(1.0 - ndv, 5.0);
+        \\    float3 spec_direct = sun_col * (d * gv * gl * fch / (4.0 * ndv * max(ndl, 0.001) + 0.001)) * ndl;
+        \\    float3 r = reflect(-v, n);
+        \\    float3 env_c = coat_env(r, rc) * 0.45 + lerp(float3(0.08, 0.09, 0.11), float3(0.55, 0.65, 0.82), clamp(r.y * 0.5 + 0.5, 0.0, 1.0)) * 0.45;
+        \\    add += coat.x * (spec_direct + env_c * fcv);
+        \\  }
+        \\  if (coat.z > 0.001) {
+        \\    float raw_ndl = dot(n, l);
+        \\    float wrap = max((raw_ndl + 0.5) / 1.5, 0.0) - ndl;
+        \\    float back = pow(clamp(dot(v, -l + n * 0.45), 0.0, 1.0), 3.0) * 0.7;
+        \\    float rim = pow(1.0 - ndv, 2.6) * (0.3 + 0.7 * clamp(raw_ndl * 0.5 + 0.5, 0.0, 1.0));
+        \\    add += coat.z * sub_col * (0.35 + 0.65 * base_rgb) * (sun_col * (wrap * 0.65 + back * 0.65) + float3(0.45, 0.38, 0.30) * rim * 0.65);
+        \\  }
+        \\  return add;
+        \\}
+        \\
         \\float3 place(Inst it, float3 p) {
         \\  if (it.p.y > 2.5 && it.p.y < 3.5 && p.y > 0.5) { p = float3(p.x * it.p.z, 0.0, p.z * it.p.z); }
         \\  return mul(p * it.s.xyz, float3x3(it.c0.xyz, it.c1.xyz, it.c2.xyz)) + it.t.xyz;
@@ -252,6 +354,7 @@ fn win_shader_source() -> []u8 {
         \\  float3 p = float3(verts[v], verts[v + 1], verts[v + 2]);
         \\  float3 n = float3(verts[v + 3], verts[v + 4], verts[v + 5]);
         \\  float3 world = place(it, p);
+        \\  world += sway_offset(world, it.sway.xyz);
         \\  ShapeOut o;
         \\  o.pos = mul(view_proj, float4(world, 1.0));
         \\  o.world = world;
@@ -260,6 +363,9 @@ fn win_shader_source() -> []u8 {
         \\  o.material = it.p.x;
         \\  o.receives = it.p.w;
         \\  o.surface = float3(it.c0.w, it.c1.w, it.c2.w);
+        \\  o.coat = it.coat;
+        \\  o.subc = it.subc.rgb;
+        \\  o.pulse = it.sway.y;
         \\  return o;
         \\}
         \\
@@ -293,6 +399,7 @@ fn win_shader_source() -> []u8 {
         \\  float3x3 r = float3x3(pc0.xyz, pc1.xyz, pc2.xyz);
         \\  MeshOut o;
         \\  o.world = mul(p, r) + pt.xyz;
+        \\  o.world += sway_offset(o.world, psway.xyz);
         \\  o.pos = mul(view_proj, float4(o.world, 1.0));
         \\  o.normal = mul(n, r);
         \\  o.uv = float2(corners[v + 6], corners[v + 7]);
@@ -583,6 +690,9 @@ fn win_shader_source() -> []u8 {
         \\  if (shading.x > 0.5) { albedo = godot_linear(i.color.rgb); }
         \\#endif
         \\  float3 color = albedo;
+        \\  if (material == 3 && i.pulse > 0.001 && res_c.z > 0.5) {
+        \\    color *= 1.0 + i.pulse * (0.55 * res_a.z + 0.35 * res_a.w + 0.22 * res_b.x);
+        \\  }
         \\  if (material == 4 || material == 5) { color *= 1.0 + i.surface.x; }
         \\  float3 apart = (0.0).xxx;
         \\  if (material < 3) {
@@ -591,12 +701,22 @@ fn win_shader_source() -> []u8 {
         \\    if (material == 1) { rough = 0.35; metal = 0.85; }
         \\    if (material == 2) { rough = 0.08; metal = 0.8; }
         \\    if (i.surface.x >= 0.0) { rough = i.surface.x; }
+        \\    float3 sn = normalize(i.normal);
+        \\    float3 sv = normalize(eye.xyz - i.world);
+        \\    if (dot(sn, sv) < 0.0) { sn = -sn; }
+        \\    float cao = contact_ao(i.world, sn);
         \\#ifdef POST
-        \\    if (shading.x > 0.5) { color = shade_godot(albedo, metal, rough, 0.0, i.surface.y, i.normal, i.world, i.receives, 1.0, true, apart); }
-        \\    else { color = shade(albedo, metal, rough, 0.0, i.surface.y, i.surface.z, i.normal, i.world, i.receives, 1.0, true); }
+        \\    if (shading.x > 0.5) { color = shade_godot(albedo, metal, rough, 0.0, i.surface.y, i.normal, i.world, i.receives, cao, true, apart); }
+        \\    else { color = shade(albedo, metal, rough, 0.0, i.surface.y, i.surface.z, i.normal, i.world, i.receives, cao, true); }
         \\#else
-        \\    color = shade(albedo, metal, rough, 0.0, i.surface.y, i.surface.z, i.normal, i.world, i.receives, 1.0, true);
+        \\    color = shade(albedo, metal, rough, 0.0, i.surface.y, i.surface.z, i.normal, i.world, i.receives, cao, true);
         \\#endif
+        \\    color *= lerp(0.55, 1.0, cao);
+        \\    if (i.coat.x > 0.001 || i.coat.z > 0.001) {
+        \\      float fcv = 0.04 + 0.96 * pow(1.0 - max(dot(sn, sv), 0.001), 5.0);
+        \\      color *= 1.0 - 0.22 * i.coat.x * fcv;
+        \\      color += coat_and_sub(albedo, sn, sv, normalize(sun.xyz), sunc.rgb, i.coat, i.subc) * cao;
+        \\    }
         \\  }
         \\#ifdef POST
         \\  Lit lit;
@@ -768,12 +888,26 @@ fn win_shader_source() -> []u8 {
         \\    studio = ao * pbr.y * (pbr_hemi(normal) * base.rgb * (1.0 - metal)
         \\           + pbr_reflection(reflect(-view, normal), rough) * env_brdf(f0, f90, rough, clamp(dot(view, normal), 0.0, 1.0)));
         \\  }
+        \\  float3 mn = normalize(normal);
+        \\  float3 mv = normalize(eye.xyz - i.world);
+        \\  float cao = contact_ao(i.world, mn);
+        \\  float total_ao = ao * cao;
+        \\  float pulse_mul = 1.0 + psway.y * res_c.z * (0.55 * res_a.z + 0.35 * res_a.w + 0.22 * res_b.x);
         \\#ifdef POST
         \\  float3 apart = (0.0).xxx;
-        \\  float3 color = (shading.x > 0.5 ? shade_godot(base.rgb, metal, rough, pp.z, pq.x, normal, i.world, 1.0, ao, false, apart) : shade(base.rgb, metal, rough, pp.z, pq.x, pq.y, normal, i.world, 1.0, ao, false)) + studio + pglow.rgb * factor.x;
-        \\  if (shading.z > 0.5) { return finish_apart(color, apart, i.world, base.a, i.pos.xy); }
+        \\  float3 color = (shading.x > 0.5 ? shade_godot(base.rgb, metal, rough, pp.z, pq.x, normal, i.world, 1.0, total_ao, false, apart) : shade(base.rgb, metal, rough, pp.z, pq.x, pq.y, normal, i.world, 1.0, total_ao, false));
         \\#else
-        \\  float3 color = shade(base.rgb, metal, rough, pp.z, pq.x, pq.y, normal, i.world, 1.0, ao, false) + studio + pglow.rgb * factor.x;
+        \\  float3 color = shade(base.rgb, metal, rough, pp.z, pq.x, pq.y, normal, i.world, 1.0, total_ao, false);
+        \\#endif
+        \\  color = (color + studio * cao) * lerp(0.55, 1.0, cao);
+        \\  if (pcoat.x > 0.001 || pcoat.z > 0.001) {
+        \\    float fcv = 0.04 + 0.96 * pow(1.0 - max(dot(mn, mv), 0.001), 5.0);
+        \\    color *= 1.0 - 0.22 * pcoat.x * fcv;
+        \\    color += coat_and_sub(base.rgb, mn, mv, normalize(sun.xyz), sunc.rgb, pcoat, psubc.rgb) * total_ao;
+        \\  }
+        \\  color += pglow.rgb * factor.x * pulse_mul;
+        \\#ifdef POST
+        \\  if (shading.z > 0.5) { return finish_apart(color, apart, i.world, base.a, i.pos.xy); }
         \\#endif
         \\  return finish(color, i.world, base.a, i.pos.xy);
         \\}
@@ -920,6 +1054,123 @@ fn win_shader_source() -> []u8 {
         \\  lit.color.a = 0.0;
         \\  if (i.add > 0.5) { lit.hdr.a = 0.0; }
         \\  return lit;
+        \\}
+        \\
+        \\struct ShaftOut { float4 pos : SV_Position; float2 uv : UV; float4 color : COLOR; float4 meta : META; float grazing : GRAZING; };
+        \\
+        \\ShaftOut shaft_vertex(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
+        \\  uint b = iid * 4;
+        \\  float4 sa = shaft_data[b];
+        \\  float4 sb = shaft_data[b + 1];
+        \\  float4 sc = shaft_data[b + 2];
+        \\  float4 sd = shaft_data[b + 3];
+        \\  float2 corner = float2((vid == 1 || vid == 2 || vid == 4) ? 1.0 : -1.0, (vid == 2 || vid == 4 || vid == 5) ? 1.0 : -1.0);
+        \\  float3 origin_p = sa.xyz;
+        \\  float3 dir = normalize(sb.xyz);
+        \\  float len = sa.w;
+        \\  float v = corner.y * 0.5 + 0.5;
+        \\  float r = lerp(sb.w, sd.x, v);
+        \\  float3 spine = origin_p + dir * (len * v);
+        \\  float3 to_cam = normalize(eye.xyz - spine);
+        \\  float3 side = cross(dir, to_cam);
+        \\  float side_len = length(side);
+        \\  float grazing = smoothstep(0.08, 0.38, side_len);
+        \\  side = side_len > 0.0001 ? side / side_len : float3(1.0, 0.0, 0.0);
+        \\  float3 world = spine + side * (corner.x * r);
+        \\  ShaftOut o;
+        \\  o.pos = mul(view_proj, float4(world, 1.0));
+        \\  o.uv = float2(corner.x, v);
+        \\  o.color = sc;
+        \\  o.meta = sd;
+        \\  o.grazing = grazing;
+        \\  return o;
+        \\}
+        \\
+        \\Lit shaft_fragment(ShaftOut i) {
+        \\  float u_coord = i.uv.x;
+        \\  float v_coord = i.uv.y;
+        \\  float radial = pow(max(1.0 - u_coord * u_coord, 0.0), 1.3 + i.meta.y * 1.4);
+        \\  float along = smoothstep(0.0, 0.18, v_coord) * smoothstep(1.0, 0.14, v_coord) * (1.0 - 0.32 * v_coord);
+        \\  float t = res_a.x;
+        \\  float rays = i.meta.z;
+        \\  float phase = i.meta.w;
+        \\  float s1 = sin(u_coord * 9.0 + phase + t * 0.45);
+        \\  float s2 = cos(u_coord * 4.7 - v_coord * 2.5 - phase * 0.7 - t * 0.28);
+        \\  float striation = 1.0 - rays * 0.48 + rays * 0.48 * (0.5 + 0.5 * s1 * s2);
+        \\  float breath = 1.0 + res_c.y * res_c.z * (0.28 * res_a.z + 0.16 * sin(res_a.y * 6.2831853));
+        \\  float intensity = radial * along * i.grazing * striation * i.color.a * breath;
+        \\  if (intensity < 0.001) { discard; }
+        \\  float3 c = i.color.rgb * intensity;
+        \\#ifdef POST
+        \\  c = strong(c);
+        \\#endif
+        \\  return both((0.0).xxxx, float4(c, 0.0));
+        \\}
+        \\
+        \\float4 optics_fragment(SkyOut i) : SV_Target {
+        \\  uint sw;
+        \\  uint sh;
+        \\  source_map.GetDimensions(sw, sh);
+        \\  float2 size = float2(sw, sh);
+        \\  float2 uv = i.pos.xy / size;
+        \\  float4 base = source_map.SampleLevel(even, uv, 0.0);
+        \\  float3 col = base.rgb;
+        \\  if (i.pos.x < stage.x || i.pos.y < stage.y || i.pos.x >= stage.x + stage.z || i.pos.y >= stage.y + stage.w) { return base; }
+        \\  float2 suv_stage = (i.pos.xy - stage.xy) / max(stage.zw, float2(1.0, 1.0));
+        \\  if (opt_dof.x > 0.001 && opt_dof2.x > 0.05) {
+        \\    float2 p = float2(suv_stage.x - 0.5, suv_stage.y - opt_dof.y);
+        \\    float dist_band = abs(p.y * cos(opt_dof.w) - p.x * sin(opt_dof.w));
+        \\    float coc = smoothstep(opt_dof.z, opt_dof.z + 0.28, dist_band);
+        \\    if (opt_dof2.y > 0.001) {
+        \\      int2 px = clamp((int2)i.pos.xy, int2(0, 0), int2(sw, sh) - 1);
+        \\      float d = ahead.Load(int3(px, 0));
+        \\      float z = d >= 0.99999 ? planes.y : planes.x * planes.y / (planes.y - d * (planes.y - planes.x));
+        \\      float coc_depth = clamp(abs(z - opt_dof2.y) / max(opt_dof2.z, 0.25), 0.0, 1.0);
+        \\      coc = lerp(coc, max(coc * 0.6, coc_depth), 0.58);
+        \\    }
+        \\    coc = clamp(coc * opt_dof.x, 0.0, 1.0);
+        \\    if (coc > 0.015) {
+        \\      float radius = coc * opt_dof2.x * (stage.w / 720.0);
+        \\      float2 inv_size = 1.0 / max(size, float2(1.0, 1.0));
+        \\      float3 acc = col;
+        \\      float w_sum = 1.0;
+        \\      [loop] for (int k = 0; k < 16; k++) {
+        \\        float fi = (float)k + 0.5;
+        \\        float r = sqrt(fi / 16.0) * radius;
+        \\        float a = fi * 2.39996323;
+        \\        float2 q = clamp(uv + float2(cos(a), sin(a)) * r * inv_size, float2(0.001, 0.001), float2(0.999, 0.999));
+        \\        float3 sc = source_map.SampleLevel(even, q, 0.0).rgb;
+        \\        float luma = dot(sc, float3(0.2126, 0.7152, 0.0722));
+        \\        float w = 1.0 + 0.75 * luma * luma;
+        \\        acc += sc * w;
+        \\        w_sum += w;
+        \\      }
+        \\      col = acc / w_sum;
+        \\    }
+        \\  }
+        \\  if (opt_dof2.w > 0.001 && sun_screen.z > 0.001) {
+        \\    float2 sun_uv = (stage.xy + sun_screen.xy * stage.zw) / size;
+        \\    float2 delta = (uv - sun_uv) * (opt_rays.w / 12.0);
+        \\    float2 cur = uv;
+        \\    float decay = 1.0;
+        \\    float3 scatter = (0.0).xxx;
+        \\    [loop] for (int k = 0; k < 12; k++) {
+        \\      cur -= delta;
+        \\      float2 q = clamp(cur, float2(0.001, 0.001), float2(0.999, 0.999));
+        \\      float3 sc = source_map.SampleLevel(even, q, 0.0).rgb;
+        \\      int2 px = clamp((int2)(q * size), int2(0, 0), int2(sw, sh) - 1);
+        \\      float d = ahead.Load(int3(px, 0));
+        \\      float sky_w = smoothstep(0.92, 0.9995, d);
+        \\      float hi = max(dot(sc, float3(0.299, 0.587, 0.114)) - 0.55, 0.0);
+        \\      scatter += (sc * (hi * 0.95 + sky_w * 0.26)) * decay;
+        \\      decay *= opt_contact.w;
+        \\    }
+        \\    float sun_dist = length((suv_stage - sun_screen.xy) * float2(stage.z / max(stage.w, 1.0), 1.0));
+        \\    float halo = exp(-sun_dist * 2.2) * 0.18;
+        \\    float3 rays = (scatter * (1.0 / 12.0) + halo.xxx) * opt_rays.rgb * opt_dof2.w * sun_screen.z * sun_screen.w;
+        \\    col = clamp(col + rays * (1.0 - col * 0.55), 0.0, 1.0);
+        \\  }
+        \\  return float4(col, base.a);
         \\}
         \\
         \\SkyOut sky_vertex(uint vid : SV_VertexID) {
@@ -1238,6 +1489,13 @@ pub struct WinGpu {
     glass_ps: usize,
     puff_vs: usize,
     puff_ps: usize,
+    shaft_vs: usize,
+    shaft_ps: usize,
+    shaft_buf: usize,
+    optics_ps: usize,
+    opt_tex: usize,
+    opt_target: usize,
+    opt_view: usize,
     puffs: usize,
     puffs_view: usize,
     mark: usize,
@@ -1438,7 +1696,7 @@ pub fn win_address_words(view: []usize) -> usize {
 }
 
 pub fn win_open_gpu(device: usize, context: usize) -> WinGpu {
-    var gpu = WinGpu { device: device, context: context, shape_vs: 0, shape_ps: 0, shadow_vs: 0, mesh_vs: 0, mesh_ps: 0, aura_vs: 0, aura_ps: 0, glass_ps: 0, puff_vs: 0, puff_ps: 0, puffs: 0, puffs_view: 0, mark: 0, mesh_shadow_vs: 0, part: 0, caster: 0, spot_view: [4]usize{}, spot_target: [4]usize{}, seen_view: 0, seen_target: 0, dim_view: 0, dim_target: 0, dim_ps: 0, blur_ps: 0, chain_ps: 0, join_ps: 0, compat_filter_ps: 0, compat_down_ps: 0, compat_up_ps: 0, post_made: false, even: 0, ldr: 0, ldr_view: 0, hdr: 0, hdr_view: 0, hdr_many: 0, hdr_target: 0, glow_a_target: [7]usize{}, glow_a_view: [7]usize{}, glow_b_target: [7]usize{}, glow_b_view: [7]usize{}, glow_w: [7]i64{}, glow_h: [7]i64{}, smooth: 0, depth_read: 0, white: 0, color: 0, color_target: 0, meshes: new_models(), look: default_look(), sky_vs: 0, sky_ps: 0, overlay_ps: 0, uniform: 0, batch: 0, place: 0, verts: 0, verts_view: 0, instances: 0, instances_view: 0, first: [5]i64{}, count: [5]i64{}, shadow_view: 0, shadow_target: 0, shadow_made: 0, compare: 0, solid: 0, sides: [4]usize{}, depth_less: 0, depth_always: 0, blend: 0, depth_target: 0, depth_width: 0, depth_height: 0, layer: 0, layer_view: 0, layer_width: 0, layer_serial: -1, layer_height: 0, photo_ps: 0, photo_full: 0, photo_full_target: 0, photo_full_view: 0, photo_full_width: 0, photo_full_height: 0, photo_asks: new_photo_asks(), view_full: 0, view_full_target: 0, view_full_view: 0, view_full_width: 0, view_full_height: 0, failed: false, samples: 0 };
+    var gpu = WinGpu { device: device, context: context, shape_vs: 0, shape_ps: 0, shadow_vs: 0, mesh_vs: 0, mesh_ps: 0, aura_vs: 0, aura_ps: 0, glass_ps: 0, puff_vs: 0, puff_ps: 0, shaft_vs: 0, shaft_ps: 0, shaft_buf: 0, optics_ps: 0, opt_tex: 0, opt_target: 0, opt_view: 0, puffs: 0, puffs_view: 0, mark: 0, mesh_shadow_vs: 0, part: 0, caster: 0, spot_view: [4]usize{}, spot_target: [4]usize{}, seen_view: 0, seen_target: 0, dim_view: 0, dim_target: 0, dim_ps: 0, blur_ps: 0, chain_ps: 0, join_ps: 0, compat_filter_ps: 0, compat_down_ps: 0, compat_up_ps: 0, post_made: false, even: 0, ldr: 0, ldr_view: 0, hdr: 0, hdr_view: 0, hdr_many: 0, hdr_target: 0, glow_a_target: [7]usize{}, glow_a_view: [7]usize{}, glow_b_target: [7]usize{}, glow_b_view: [7]usize{}, glow_w: [7]i64{}, glow_h: [7]i64{}, smooth: 0, depth_read: 0, white: 0, color: 0, color_target: 0, meshes: new_models(), look: default_look(), sky_vs: 0, sky_ps: 0, overlay_ps: 0, uniform: 0, batch: 0, place: 0, verts: 0, verts_view: 0, instances: 0, instances_view: 0, first: [5]i64{}, count: [5]i64{}, shadow_view: 0, shadow_target: 0, shadow_made: 0, compare: 0, solid: 0, sides: [4]usize{}, depth_less: 0, depth_always: 0, blend: 0, depth_target: 0, depth_width: 0, depth_height: 0, layer: 0, layer_view: 0, layer_width: 0, layer_serial: -1, layer_height: 0, photo_ps: 0, photo_full: 0, photo_full_target: 0, photo_full_view: 0, photo_full_width: 0, photo_full_height: 0, photo_asks: new_photo_asks(), view_full: 0, view_full_target: 0, view_full_view: 0, view_full_width: 0, view_full_height: 0, failed: false, samples: 0 };
     if device == 0 or context == 0 {
         print("win: no Direct3D 11 device");
         gpu.failed = true;
@@ -1458,12 +1716,15 @@ pub fn win_open_gpu(device: usize, context: usize) -> WinGpu {
     gpu.aura_ps = win_shader(device, c"aura_fragment", c"ps_5_0", 15);
     gpu.puff_vs = win_shader(device, c"puff_vertex", c"vs_5_0", 12);
     gpu.puff_ps = win_shader(device, c"puff_fragment", c"ps_5_0", 15);
+    gpu.shaft_vs = win_shader(device, c"shaft_vertex", c"vs_5_0", 12);
+    gpu.shaft_ps = win_shader(device, c"shaft_fragment", c"ps_5_0", 15);
+    gpu.optics_ps = win_shader(device, c"optics_fragment", c"ps_5_0", 15);
     gpu.dim_ps = win_shader(device, c"dim_fragment", c"ps_5_0", 15);
     gpu.blur_ps = win_shader(device, c"blur_fragment", c"ps_5_0", 15);
     gpu.chain_ps = win_shader(device, c"chain_fragment", c"ps_5_0", 15);
     gpu.join_ps = win_shader(device, c"join_fragment", c"ps_5_0", 15);
     gpu.photo_ps = win_shader(device, c"photo_fragment", c"ps_5_0", 15);
-    if gpu.blur_ps == 0 or gpu.chain_ps == 0 or gpu.join_ps == 0 or gpu.photo_ps == 0 or gpu.dim_ps == 0 or gpu.shape_vs == 0 or gpu.shadow_vs == 0 or gpu.sky_vs == 0 or gpu.shape_ps == 0 or gpu.sky_ps == 0 or gpu.overlay_ps == 0 or gpu.mesh_vs == 0 or gpu.mesh_shadow_vs == 0 or gpu.mesh_ps == 0 or gpu.glass_ps == 0 or gpu.aura_vs == 0 or gpu.aura_ps == 0 or gpu.puff_vs == 0 or gpu.puff_ps == 0 {
+    if gpu.blur_ps == 0 or gpu.chain_ps == 0 or gpu.join_ps == 0 or gpu.optics_ps == 0 or gpu.shaft_vs == 0 or gpu.shaft_ps == 0 or gpu.photo_ps == 0 or gpu.dim_ps == 0 or gpu.shape_vs == 0 or gpu.shadow_vs == 0 or gpu.sky_vs == 0 or gpu.shape_ps == 0 or gpu.sky_ps == 0 or gpu.overlay_ps == 0 or gpu.mesh_vs == 0 or gpu.mesh_shadow_vs == 0 or gpu.mesh_ps == 0 or gpu.glass_ps == 0 or gpu.aura_vs == 0 or gpu.aura_ps == 0 or gpu.puff_vs == 0 or gpu.puff_ps == 0 {
         print("win: the shaders did not compile");
         gpu.failed = true;
         return gpu;
@@ -1471,8 +1732,9 @@ pub fn win_open_gpu(device: usize, context: usize) -> WinGpu {
     gpu.uniform = win_constants(device, uniform_floats() * 4);
     gpu.batch = win_constants(device, 16);
     gpu.place = win_constants(device, 16);
-    gpu.part = win_constants(device, 224);
+    gpu.part = win_constants(device, 272);
     gpu.caster = win_constants(device, 64);
+    gpu.shaft_buf = win_constants(device, 1536);
 
     var v = [12000]f32{};
     var k = 0;
@@ -1713,10 +1975,11 @@ fn win_texture_with(device: usize, width: i64, height: i64, mips: u32, format: u
     return win_make2(device, 5, win_address_u32(view), 0);
 }
 
-fn win_fit_depth(var gpu: WinGpu, width: i64, height: i64) -> void {
+fn win_fit_depth(var gpu: WinGpu, width: i64, height: i64, want_seen: bool, want_opt: bool) -> void {
     let dims = gpu.look.occlusion > 0.0;
+    let need_seen = dims or want_seen;
     let count = win_msaa_count(gpu);
-    if gpu.depth_target != 0 and gpu.depth_width == width and gpu.depth_height == height and dims == (gpu.seen_target != 0) and gpu.samples == count {
+    if gpu.depth_target != 0 and gpu.depth_width == width and gpu.depth_height == height and (!need_seen or gpu.seen_target != 0) and (!dims or gpu.dim_target != 0) and (!want_opt or gpu.opt_target != 0) and gpu.samples == count {
         return;
     }
     win_release(gpu.depth_target);
@@ -1726,6 +1989,9 @@ fn win_fit_depth(var gpu: WinGpu, width: i64, height: i64) -> void {
     win_release(gpu.seen_view);
     win_release(gpu.dim_target);
     win_release(gpu.dim_view);
+    win_release(gpu.opt_target);
+    win_release(gpu.opt_view);
+    win_release(gpu.opt_tex);
     win_release(gpu.ldr);
     win_release(gpu.ldr_view);
     win_release(gpu.hdr);
@@ -1746,7 +2012,10 @@ fn win_fit_depth(var gpu: WinGpu, width: i64, height: i64) -> void {
     gpu.seen_view = 0;
     gpu.dim_target = 0;
     gpu.dim_view = 0;
-    if dims {
+    gpu.opt_tex = 0;
+    gpu.opt_target = 0;
+    gpu.opt_view = 0;
+    if need_seen {
         let seen = win_texture(gpu.device, width, height, 39, 0, 72, 0);
         var depth_desc = [6]u32{ 40, 3, 0, 0, 0, 0 };
         let depth_view = depth_desc.as_slice();
@@ -1755,10 +2024,17 @@ fn win_fit_depth(var gpu: WinGpu, width: i64, height: i64) -> void {
         let read_view = read_desc.as_slice();
         gpu.seen_view = win_make2(gpu.device, 7, seen, win_address_u32(read_view));
         win_release(seen);
+    }
+    if dims {
         let dim = win_texture(gpu.device, width, height, 61, 0, 40, 0);
         gpu.dim_target = win_make2(gpu.device, 9, dim, 0);
         gpu.dim_view = win_make2(gpu.device, 7, dim, 0);
         win_release(dim);
+    }
+    if want_opt {
+        gpu.opt_tex = win_texture(gpu.device, width, height, 87, 0, 40, 0);
+        gpu.opt_target = win_make2(gpu.device, 9, gpu.opt_tex, 0);
+        gpu.opt_view = win_make2(gpu.device, 7, gpu.opt_tex, 0);
     }
     if count > 1 {
         gpu.ldr = win_texture_with(gpu.device, width, height, 1, 87, 1, 8, 0);
@@ -2034,7 +2310,7 @@ fn win_upload_instances(c: usize, buffer: usize, from: i64, to: i64, data: []f32
 }
 
 fn win_put_particles(c: usize, buffer: usize, scene: Scene, from: i64) -> i64 {
-    var chunk = [14336]f32{};
+    var chunk = [20480]f32{};
     let room = 512;
     var k = from;
     var start = from;
@@ -2059,7 +2335,7 @@ fn win_put_particles(c: usize, buffer: usize, scene: Scene, from: i64) -> i64 {
     return k;
 }
 
-fn win_put_instance(var data: [57344]f32, k: i64, one: [28]f32) -> i64 {
+fn win_put_instance(var data: [81920]f32, k: i64, one: [40]f32) -> i64 {
     for 0..instance_floats() |j| {
         data[k * instance_floats() + j] = one[j];
     }
@@ -2263,10 +2539,12 @@ fn win_put_layer(var gpu: WinGpu, stage: WinStage) -> void {
 
 fn win_draw_3d(var gpu: WinGpu, scene: Scene, target: usize, width: i64, height: i64, stage: WinStage) -> void {
     let c = gpu.context;
+    let need_opt_depth = optics_depth_needed(scene);
+    let run_optics = optics_post_active(scene);
     win_fit_post(var gpu);
-    win_fit_depth(var gpu, width, height);
+    win_fit_depth(var gpu, width, height, need_opt_depth, run_optics);
     win_fit_shadow(var gpu);
-    var uni = [476]f32{};
+    var uni = [764]f32{};
     let camera = camera_of(scene, stage.width / math::max<f64>(stage.height, 1.0));
     let slots = uniforms(scene, camera, gpu.look, var uni);
     uni[388] = cast<f32>(stage.x);
@@ -2277,7 +2555,7 @@ fn win_draw_3d(var gpu: WinGpu, scene: Scene, target: usize, width: i64, height:
     let uniform_at = win_address_f32(uniform_view);
     win_call6(c, 48, gpu.uniform, 0, 0, uniform_at, 0, 0);
 
-    var data = [57344]f32{};
+    var data = [81920]f32{};
     var batch = new_batch();
     var k = 0;
     for 0..4 |shape| {
@@ -2292,6 +2570,9 @@ fn win_draw_3d(var gpu: WinGpu, scene: Scene, target: usize, width: i64, height:
     }
     var puffs = new_puff_frame();
     puff_frame_fill(scene, camera.eye, camera.front, var puffs);
+    if scene.motes > 0 {
+        motes_frame_fill(scene, camera.eye, camera.front, var puffs);
+    }
     sort_clear(scene, gpu.meshes, camera.eye, camera.front, puffs, var batch);
     for 0..batch.clears |n| {
         if batch.clear_kind[n] == 0 {
@@ -2314,7 +2595,7 @@ fn win_draw_3d(var gpu: WinGpu, scene: Scene, target: usize, width: i64, height:
 
     var nothing = [18]usize{};
     let nothing_view = nothing.as_slice();
-    var buffers = [5]usize{ gpu.uniform, gpu.batch, gpu.place, gpu.part, gpu.caster };
+    var buffers = [6]usize{ gpu.uniform, gpu.batch, gpu.place, gpu.part, gpu.caster, gpu.shaft_buf };
     let buffers_view = buffers.as_slice();
     var reads = [2]usize{ gpu.verts_view, gpu.instances_view };
     let reads_view = reads.as_slice();
@@ -2322,8 +2603,8 @@ fn win_draw_3d(var gpu: WinGpu, scene: Scene, target: usize, width: i64, height:
     win_call1(c, 43, gpu.solid);
     win_call1(c, 24, 4);
     win_call1(c, 17, 0);
-    win_call3(c, 7, 0, 5, win_address_words(buffers_view));
-    win_call3(c, 16, 0, 5, win_address_words(buffers_view));
+    win_call3(c, 7, 0, 6, win_address_words(buffers_view));
+    win_call3(c, 16, 0, 6, win_address_words(buffers_view));
     win_call3(c, 25, 0, 2, win_address_words(reads_view));
     var puff_reads = [1]usize{ gpu.puffs_view };
     let puff_reads_view = puff_reads.as_slice();
@@ -2333,8 +2614,10 @@ fn win_draw_3d(var gpu: WinGpu, scene: Scene, target: usize, width: i64, height:
         win_cast_shadows(gpu, scene, gpu.spot_target[slot], spot_size(), uniform_at + cast<usize>(spot_matrix(slot) * 4), batch, stage, 1);
     }
     var dims = [1]usize{ gpu.white };
-    if gpu.look.occlusion > 0.0 {
+    if gpu.look.occlusion > 0.0 or need_opt_depth {
         win_cast_shadows(gpu, scene, gpu.seen_target, 0, uniform_at, batch, stage, 2);
+    }
+    if gpu.look.occlusion > 0.0 {
         var sheets = [1]usize{ gpu.dim_target };
         let sheets_view = sheets.as_slice();
         win_call3(c, 33, 1, win_address_words(sheets_view), 0);
@@ -2423,6 +2706,20 @@ fn win_draw_3d(var gpu: WinGpu, scene: Scene, target: usize, width: i64, height:
         win_draw_auras(gpu, scene);
         win_call3(c, 35, 0, 0, 4294967295);
     }
+    if scene.shafts > 0 {
+        var shaft_floats = [384]f32{};
+        let shaft_n = fill_shaft_floats(scene, var shaft_floats);
+        if shaft_n > 0 {
+            let shaft_view = shaft_floats.as_slice();
+            win_call6(c, 48, gpu.shaft_buf, 0, 0, win_address_f32(shaft_view), 0, 0);
+            win_call2(c, 36, gpu.depth_read, 0);
+            win_call3(c, 35, gpu.mark, 0, 4294967295);
+            win_call3(c, 11, gpu.shaft_vs, 0, 0);
+            win_call3(c, 9, gpu.shaft_ps, 0, 0);
+            win_call4(c, 21, 6, cast<usize>(shaft_n), 0, 0);
+            win_call3(c, 35, 0, 0, 4294967295);
+        }
+    }
 
     if gpu.samples > 1 {
         win_call5(c, 57, gpu.ldr, 0, gpu.color, 0, 87);
@@ -2458,18 +2755,45 @@ fn win_draw_3d(var gpu: WinGpu, scene: Scene, target: usize, width: i64, height:
             threshold = -1.0;
         }
     }
-    var finals = [1]usize{ target };
-    let finals_view = finals.as_slice();
-    win_call3(c, 33, 1, win_address_words(finals_view), 0);
-    win_viewport(c, 0.0, 0.0, cast<f64>(width), cast<f64>(height));
     var joined = [7]usize{ gpu.ldr_view, gpu.hdr_view, gpu.glow_b_view[0], gpu.glow_b_view[1], gpu.glow_b_view[2], gpu.glow_b_view[3], gpu.glow_b_view[4] };
     let joined_view = joined.as_slice();
-    win_call3(c, 8, 13, 7, win_address_words(joined_view));
     var wide = [2]usize{ gpu.glow_b_view[5], gpu.glow_b_view[6] };
     let wide_view = wide.as_slice();
-    win_call3(c, 8, 21, 2, win_address_words(wide_view));
-    win_call3(c, 9, gpu.join_ps, 0, 0);
-    win_call2(c, 13, 3, 0);
+    if run_optics and gpu.opt_target != 0 {
+        var opt_out = [1]usize{ gpu.opt_target };
+        let opt_out_view = opt_out.as_slice();
+        win_call3(c, 33, 1, win_address_words(opt_out_view), 0);
+        win_viewport(c, 0.0, 0.0, cast<f64>(width), cast<f64>(height));
+        win_call3(c, 8, 13, 7, win_address_words(joined_view));
+        win_call3(c, 8, 21, 2, win_address_words(wide_view));
+        win_call3(c, 9, gpu.join_ps, 0, 0);
+        win_call2(c, 13, 3, 0);
+        var finals = [1]usize{ target };
+        let finals_view = finals.as_slice();
+        win_call3(c, 33, 1, win_address_words(finals_view), 0);
+        win_viewport(c, 0.0, 0.0, cast<f64>(width), cast<f64>(height));
+        var src = [1]usize{ gpu.opt_view };
+        let src_view = src.as_slice();
+        win_call3(c, 8, 12, 1, win_address_words(src_view));
+        var dep = [1]usize{ gpu.seen_view };
+        if dep[0] == 0 {
+            dep[0] = gpu.shadow_view;
+        }
+        let dep_view = dep.as_slice();
+        win_call3(c, 8, 11, 1, win_address_words(dep_view));
+        win_call3(c, 9, gpu.optics_ps, 0, 0);
+        win_call2(c, 13, 3, 0);
+        win_call3(c, 8, 11, 2, win_address_words(nothing_view));
+    } else {
+        var finals = [1]usize{ target };
+        let finals_view = finals.as_slice();
+        win_call3(c, 33, 1, win_address_words(finals_view), 0);
+        win_viewport(c, 0.0, 0.0, cast<f64>(width), cast<f64>(height));
+        win_call3(c, 8, 13, 7, win_address_words(joined_view));
+        win_call3(c, 8, 21, 2, win_address_words(wide_view));
+        win_call3(c, 9, gpu.join_ps, 0, 0);
+        win_call2(c, 13, 3, 0);
+    }
 }
 
 fn win_fit_photo_full(var gpu: WinGpu, width: i64, height: i64) -> bool {

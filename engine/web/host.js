@@ -112,6 +112,10 @@ function flatLook() {
     setSky: none,
     setFog: none,
     setPuffs: none,
+    setOptics: none,
+    setContacts: none,
+    setShafts: none,
+    setResonance: none,
     follow: none,
     setSize(width, height) {
       canvas.width = width;
@@ -143,6 +147,15 @@ export async function start(config) {
   let burstsLostTold = false;
   let bursts = [];
   let puffs = [];
+  let optics = null;
+  let contacts = [];
+  let shafts = [];
+  let motes = [];
+  let resonance = null;
+  let coats = new Map();
+  let sways = new Map();
+  let coatRows = [];
+  let swayRows = [];
   let env = null;
   let sky = null;
   let fog = null;
@@ -278,6 +291,30 @@ export async function start(config) {
     },
     use_fog(host, density) {
       fog = density;
+    },
+    draw_opt(host, kind, slot, at, value) {
+      if (kind === 0) (optics ??= new Array(16).fill(0))[at] = value;
+      else if (kind === 1) {
+        const c = (contacts[slot] ??= { x: 0, y: 0, z: 0, rx: 0, rz: 0, strength: 0, softness: 0 });
+        if (at === 0) c.x = value;
+        else if (at === 1) c.y = value;
+        else if (at === 2) c.z = value;
+        else if (at === 3) c.rx = value;
+        else if (at === 4) c.rz = value;
+        else if (at === 5) c.strength = value;
+        else if (at === 6) c.softness = value;
+      } else if (kind === 2) (shafts[slot] ??= new Array(16).fill(0))[at] = value;
+      else if (kind === 3) (motes[slot] ??= new Array(32).fill(0))[at] = value;
+      else if (kind === 4) (resonance ??= new Array(12).fill(0))[at] = value;
+      else if (kind === 5) {
+        const r = (coatRows[slot] ??= [0, 0, 0, 0, 0]);
+        r[at] = at === 4 ? value >>> 0 : value;
+        if (at === 4) coats.set(r[0], { clearcoat: r[1], rough: r[2], subsurface: r[3], color: r[4] });
+      } else if (kind === 6) {
+        const r = (swayRows[slot] ??= [0, 0, 0, 0]);
+        r[at] = value;
+        if (at === 3) sways.set(r[0], { sway: r[1], pulse: r[2], anchor: r[3] });
+      }
     },
     give_more_font(host, id, language, file, fileLength, family, familyLength) {
       const code = language === 0 ? 0 : CODES[language];
@@ -749,7 +786,7 @@ export async function start(config) {
 
   // 3D のカメラを向ける (camera は set_camera と同じ形)。
   function aim(at) {
-    look.setPuffs(puffs, at);
+    look.setPuffs(puffs, at, motes, resonance);
     aimCamera(at);
   }
   function aimCamera(at) {
@@ -767,6 +804,15 @@ export async function start(config) {
     meshes = [];
     bursts = [];
     puffs = [];
+    optics = null;
+    contacts = [];
+    shafts = [];
+    motes = [];
+    resonance = null;
+    coats.clear();
+    sways.clear();
+    coatRows = [];
+    swayRows = [];
     viewList = [];
     env = null;
     sky = null;
@@ -776,6 +822,28 @@ export async function start(config) {
     models.begin();
     exports.app_emit(app);
     models.finish();
+    for (const [target, coat] of coats) {
+      if (target >= 65536) {
+        const it = meshes[target - 65536];
+        if (it) it.coat = coat;
+      } else {
+        const it = boxes[target];
+        if (it) it.coat = coat;
+      }
+    }
+    for (const [target, sway] of sways) {
+      if (target >= 65536) {
+        const it = meshes[target - 65536];
+        if (it) it.sway = sway;
+      } else {
+        const it = boxes[target];
+        if (it) it.sway = sway;
+      }
+    }
+    look.setResonance(resonance);
+    look.setOptics(optics);
+    look.setContacts(contacts);
+    look.setShafts(shafts);
     look.setBoxes(boxes);
     look.setLights(lights);
     look.setMeshes(meshes);
