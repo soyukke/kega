@@ -11,7 +11,7 @@ kizu で書くミニゲーム用エンジン。OSS として共有する見本: 
 - ゲームが使う kega を上げるのは、新しい機能か修正が要る時: `git -C kega fetch origin && git -C kega checkout --detach origin/main` → `docs/changes.md` (ゲームの直しが要る変更) を前のバージョンから読む → `./kega/kega verify .` → `git add kega` して commit する (バージョンはゲームの commit に残る)。上げて落ちたら、ゲームを直すか、kega の側の問題なら issue にして、バージョンは元に戻す (`git submodule update`)。ほかのゲームは自分で上げるまで前のバージョンのままなので、1 つのゲームのための変更でほかのゲームは壊れない。
 - 役割を分ける: ゲームを作るセッション (ゲームのフォルダで開く) は kega を直さず、issue を立てる。kega を作るセッション (kega のルートフォルダで開く) が issue を読んで作る。ゲームの事情を engine に混ぜないため (kega の側は issue だけを見て、ほかのゲームでも使える形にする) と、kega のルール (この AGENTS.md) が読まれるのは kega のフォルダで開いた時だけだから。下の手順の 1・3・5 がゲームの側、2・4 が kega の側。
 - ゲームを作っていて kega に足りない物・直したい所が出た時の手順 (ゲームの側で回避しない。ゲームの中の `kega/` を直に編集しない):
-  1. issue にする: `gh issue create -R soyukke/kega` (形は `.github/ISSUE_TEMPLATE/request.md`。何をしたいか・今どう困るか・ゲームに依存しない形の案・今の API を変えるか)。issue には頼んだゲームの名前を書いてよいが、kega のコード・docs・commit メッセージには中立な例で書く (engine はゲームに依存しない。`leak-check` が見る)。
+  1. issue にする: `gh issue create -R soyukke/kega` (形は `.github/ISSUE_TEMPLATE/request.md`。何をしたいか・今どう困るか・ゲームに依存しない形の案・今の API を変えるか)。kega は公開リポジトリなので、issue・PR・kega のコード・docs・commit メッセージのどれにも未公開ゲームの名前やローカルの絶対パスを書かず、中立な例で書く (engine はゲームに依存しない。`leak-check` が見る)。
   2. kega 本体で worktree を切って作る (上の手順)。今の API を変える・消す時は `docs/changes.md` に 1 行書く。`./kega verify hello` と `./kega verify tilt` を通して commit する。
   3. main に入れる前にゲームで試す: ゲームのルートで `git -C kega fetch <kega worktree のパス> <話題> && git -C kega checkout --detach FETCH_HEAD` → `./kega/kega verify .`。この間、rules のステップの `kega-pin` だけは「main に無いバージョン」で落ちる (正しい。ほかが通ればよい)。足りなければ worktree で直して commit し、もう一度 fetch する。このバージョンのままゲームを commit しない。
   4. kega 本体で `git merge --no-ff <話題>` → `git push origin main` → worktree とブランチを片付け、issue を閉じる。
