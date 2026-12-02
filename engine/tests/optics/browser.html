@@ -1,0 +1,150 @@
+<!doctype html><meta charset="utf-8"><title>Optics test</title>
+<script type="importmap">{"imports": {"three": "./vendor/three/build/three.module.js", "three/addons/": "./vendor/three/examples/jsm/"}}</script>
+<style>body { margin: 0; } #stage { width: 640px; height: 360px; }</style>
+<div id="stage"></div><pre id="result">waiting</pre>
+<script type="module">
+import { createLook } from "./look.js";
+import { instantiateKizu } from "./dist/app.mjs";
+const W = 640, H = 360, M = 0.001;
+try {
+  const bytes = await (await fetch("./dist/app.wasm")).arrayBuffer();
+  let boxes = [];
+  let lights = [];
+  let meshes = [];
+  let optics = null;
+  let contacts = [];
+  let shafts = [];
+  let motes = [];
+  let resonance = null;
+  let coats = new Map();
+  let sways = new Map();
+  let coatRows = [];
+  let swayRows = [];
+  let camera = null;
+  const made = [];
+  const values = [];
+  const impl = {
+    draw_box(_, x, y, z, w, h, d, yaw, pitch, roll, color, material, shape, alpha) {
+      boxes.push({ x, y, z, w, h, d, yaw, pitch, roll, color: color >>> 0, material, shape, alpha });
+    },
+    draw_light(_, x, y, z, color, power, range) {
+      lights.push({ x, y, z, color: color >>> 0, power, range, cone: 0 });
+    },
+    draw_mesh(_, id, x, y, z, b0, b1, b2, b3, b4, b5, b6, b7, b8, scale, color, glow, specular, fresnel) {
+      meshes.push({ id, x, y, z, basis: [b0, b1, b2, b3, b4, b5, b6, b7, b8], scale, color: color >>> 0, glow, specular, fresnel });
+    },
+    draw_opt(_, kind, slot, at, value) {
+      if (kind === 0) (optics ??= new Array(16).fill(0))[at] = value;
+      else if (kind === 1) {
+        const c = (contacts[slot] ??= { x: 0, y: 0, z: 0, rx: 0, rz: 0, strength: 0, softness: 0 });
+        if (at === 0) c.x = value;
+        else if (at === 1) c.y = value;
+        else if (at === 2) c.z = value;
+        else if (at === 3) c.rx = value;
+        else if (at === 4) c.rz = value;
+        else if (at === 5) c.strength = value;
+        else if (at === 6) c.softness = value;
+      } else if (kind === 2) (shafts[slot] ??= new Array(16).fill(0))[at] = value;
+      else if (kind === 3) (motes[slot] ??= new Array(32).fill(0))[at] = value;
+      else if (kind === 4) (resonance ??= new Array(12).fill(0))[at] = value;
+      else if (kind === 5) {
+        const r = (coatRows[slot] ??= [0, 0, 0, 0, 0]);
+        r[at] = at === 4 ? value >>> 0 : value;
+        if (at === 4) coats.set(r[0], { clearcoat: r[1], rough: r[2], subsurface: r[3], color: r[4] });
+      } else if (kind === 6) {
+        const r = (swayRows[slot] ??= [0, 0, 0, 0]);
+        r[at] = value;
+        if (at === 3) sways.set(r[0], { sway: r[1], pulse: r[2], anchor: r[3] });
+      }
+    },
+    give_mesh_data(host, id, vertices, vertexCount, indices, indexCount, metallic, roughness, twoSided, color, detailScale, detailBump, detailRough, detailKind) {
+      made.push({ id, vertices: new Float32Array(host.readBytes(vertices, vertexCount * 32).slice().buffer), indices: new Uint32Array(host.readBytes(indices, indexCount * 4).slice().buffer), metallic: metallic / 1000, roughness: roughness / 1000, twoSided: twoSided === 1, color: color >>> 0, detail: [detailScale / 1000, detailBump / 1000000, detailRough / 1000000, detailKind] });
+    },
+    set_camera(_, ex, ey, ez, tx, ty, tz, fov) { camera = { eye: [ex, ey, ez], target: [tx, ty, tz], fov: fov * M }; },
+    give_look(_, at, high, low) {
+      const bits = new DataView(new ArrayBuffer(8));
+      bits.setUint32(0, high >>> 0);
+      bits.setUint32(4, low >>> 0);
+      values[at] = bits.getFloat64(0);
+    },
+  };
+  const host = Object.fromEntries(WebAssembly.Module.imports(new WebAssembly.Module(bytes)).filter(i => i.module === "host").map(i => [i.name, impl[i.name] ?? (() => {})]));
+  const program = await instantiateKizu(bytes, { host, write: () => true });
+  program.start();
+  program.exports.look();
+  const look = createLook(document.querySelector("#stage"), {}, values);
+  for (const mesh of made) look.addMesh(mesh);
+  look.setSize(W, H, 1);
+  const out = Object.assign(document.createElement("canvas"), { width: W, height: H });
+  const g = out.getContext("2d", { willReadFrequently: true });
+  window.probeDeterminism = () => ({
+    fps: [0, 1, 2, 3].map((w) => program.exports.probe_fingerprint(w)),
+    motes: [program.exports.probe_mote_sample(1250), program.exports.probe_mote_sample(3750)],
+  });
+  window.shoot = (which) => {
+    boxes = [];
+    lights = [];
+    meshes = [];
+    optics = null;
+    contacts = [];
+    shafts = [];
+    motes = [];
+    resonance = null;
+    coats.clear();
+    sways.clear();
+    coatRows = [];
+    swayRows = [];
+    if (!program.exports.draw(which)) throw Error("draw");
+    for (const [target, coat] of coats) {
+      if (target >= 65536) {
+        const it = meshes[target - 65536];
+        if (it) it.coat = coat;
+      } else {
+        const it = boxes[target];
+        if (it) it.coat = coat;
+      }
+    }
+    for (const [target, sway] of sways) {
+      if (target >= 65536) {
+        const it = meshes[target - 65536];
+        if (it) it.sway = sway;
+      } else {
+        const it = boxes[target];
+        if (it) it.sway = sway;
+      }
+    }
+    look.setResonance(resonance);
+    look.setOptics(optics);
+    look.setContacts(contacts);
+    look.setShafts(shafts);
+    look.setBoxes(boxes);
+    look.setLights(lights);
+    look.setMeshes(meshes);
+    look.setBursts([]);
+    look.setEnv(null);
+    look.setSky(null);
+    look.setFog(null);
+    look.setPuffs([], camera, motes, resonance);
+    look.view.position.set(camera.eye[0] * M, camera.eye[1] * M, camera.eye[2] * M);
+    look.view.lookAt(camera.target[0] * M, camera.target[1] * M, camera.target[2] * M);
+    look.view.fov = camera.fov * (180 / Math.PI);
+    look.view.updateProjectionMatrix();
+    look.follow(camera.target[0] * M, camera.target[2] * M);
+    look.render();
+    g.clearRect(0, 0, W, H);
+    g.drawImage(look.renderer.domElement, 0, 0, W, H);
+    const { data } = g.getImageData(0, 0, W, H);
+    const bgra = new Uint8Array(W * H * 4);
+    for (let k = 0; k < W * H; k += 1) {
+      bgra[4 * k] = data[4 * k + 2];
+      bgra[4 * k + 1] = data[4 * k + 1];
+      bgra[4 * k + 2] = data[4 * k];
+      bgra[4 * k + 3] = 255;
+    }
+    let text = "";
+    for (let k = 0; k < bgra.length; k += 0x8000) text += String.fromCharCode(...bgra.subarray(k, k + 0x8000));
+    return btoa(text);
+  };
+  result.textContent = "ready";
+} catch (error) { result.textContent = "error " + String(error.stack || error); }
+</script>

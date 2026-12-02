@@ -1250,3 +1250,13 @@ kega: ゲームを作る・配信する・確かめるコマンド。リポジ�
 - O(1) インタラクティブ波紋: `WaterRipples` は固定 16 枠のリングバッファ (`head = (slot + 1) % 16`)。各波紋は伝播波面 $R = v \tau$ まわりの分散ガウス包絡 $\sigma = 0.28 + 0.14 R$ と解析動径勾配を持ち、着水直後の白泡・表面法線リング・水底コースティクス屈折に効く。
 - 単一パス光学: 水深場 (`depth` + `bed_slope_x/z` + `shore_width` + `add_water_obstacle`) から Snell 屈折の水底座標と光路長を求め、手続き的砂紋と 2 層色分散 Voronoi コースティクス、Beer-Lambert RGB 吸収 ($\sigma = (0.54, 0.175, 0.072) \times 2.6 / \text{clarity}$)、波峰 SSS、Schlick フレネル ($F_0 = 0.02$) による `sky_color` 鏡面反射、ブルーム破綻を防ぐソフトクランプ付き 2 層 GGX 太陽煌めき、岸辺・障害物・波峰の白泡を Web (Three.js/GLSL)・Mac (Metal)・Windows (Direct3D 11) で同一の式で計算する (Metal/D3D11 は 96×96 格子を `vertex_id` から直接生成し頂点バッファ消費 0、uniform は 896 B)。
 
+## optics.kizu / motes.kizu / resonance.kizu (ミニチュア光学・解析ボリューム光・決定論風場微粒子・音響位相共鳴)
+
+- `optics.kizu`: 特撮ミニチュア光学 (`Optics`・`LightShaft`・`add_contact`・`add_shaft`・`set_shape_coat`・`set_mesh_coat`)。
+  - `set_optics`: チルトシフト被写界深度 (画面帯と深度の両方を合成する 16 タップ Vogel スパイラルボケ。2D overlay より前に掛けるので UI は滲まない)、接地コンタクトシャドウ (`contact_strength`・`contact_floor`・最大 32 個の楕円接地 AO `add_contact`)、画面空間の解析薄明光線 (`rays_strength`・`rays_decay`・`rays_density`・`rays_color`、12 タップの放射散乱 + 太陽ハロー)。どれも未指定時は `optics_post_active` が false になり既存の描画パスと画素を変えない。
+  - `add_shaft`: レイマーチングを使わない円柱ビルボード型の空間光筋 (木漏れ日・薄明光線、最大 24 本)。視線とのかすめ角減衰、放射・軸方向プロファイル、時間位相の縞模様、音響共鳴の呼吸を掛ける。
+  - `set_shape_coat`・`set_mesh_coat` および `pbr.kizu` の `clearcoat`・`clearcoat_roughness`・`subsurface`・`subsurface_color` (`pbr_lacquer`・`pbr_wood_miniature`): 二重ローブの塗膜クリアコート鏡面反射と、逆光透過・ラップ拡散・暖色リムによるサブサーフェス温かみを PBR スロット (16 float stride の空き枠 13・14 へパックして既存の `emit_look` 長さを維持) およびインスタンス単位で与える。
+- `motes.kizu`: 決定論的カール／サイン合成 3D ベクトル風場パーティクル (`Motes`・`motes_dust`・`motes_fireflies`・`motes_embers`・`motes_petals`・`add_motes`・`mote_one`)。各粒の座標・速度筋・点滅は `puff_unit` と同じ 32-bit 整数ハッシュと閉形式三角関数のみで決まり、native と Wasm/JS でビット単位に一致する。描画は既存の `PuffFrame` (24 グループへ拡張) のビルボード経路を再利用するため追加のドローコールを増やさない。
+- `resonance.kizu`: フレーム決定論的な音響・位相共鳴 (`Resonance`・`resonance_clock`・`resonance_auto`・`set_resonance`・`set_shape_resonance`・`set_mesh_resonance`)。ゲーム内時刻・BPM・拍位相・低中高域エネルギー (`bass`/`mid`/`high`)・風ベクトルを GPU uniform へ渡し、草木や布の頂点風揺れ (`sway_offset`)、発光脈動、点光源・光筋の呼吸、風場微粒子の揺らぎを一貫して同期させる。
+- 検査: `engine/tests/optics/run.py` (`engine/rules/optics-test.json`) が native と Wasm の指紋・微粒子サンプルのビット一致、再実行決定論、ON/OFF 差分、時間経過アニメーション差分、Mac (Metal) と Web (Chrome・WebKit) の絵の一致を確かめる。
+

@@ -1,0 +1,246 @@
+import std::math;
+
+pub struct Optics {
+    pub dof_strength: f64,
+    pub dof_focus_y: f64,
+    pub dof_band: f64,
+    pub dof_tilt: f64,
+    pub dof_radius: f64,
+    pub dof_focus_depth: f64,
+    pub dof_focus_range: f64,
+    pub contact_strength: f64,
+    pub contact_height: f64,
+    pub contact_floor: f64,
+    pub rays_strength: f64,
+    pub rays_density: f64,
+    pub rays_decay: f64,
+    pub rays_color: i64,
+}
+
+pub struct LightShaft {
+    pub color: i64,
+    pub strength: f64,
+    pub radius_top: f64,
+    pub radius_bottom: f64,
+    pub softness: f64,
+    pub rays: f64,
+    pub phase: f64,
+}
+
+pub fn max_contacts() -> i64 {
+    return 32;
+}
+
+pub fn contact_stride() -> i64 {
+    return 8;
+}
+
+pub fn max_shafts() -> i64 {
+    return 24;
+}
+
+pub fn shaft_stride() -> i64 {
+    return 16;
+}
+
+pub fn max_coats() -> i64 {
+    return 64;
+}
+
+pub fn coat_stride() -> i64 {
+    return 6;
+}
+
+pub fn max_sways() -> i64 {
+    return 128;
+}
+
+pub fn sway_stride() -> i64 {
+    return 4;
+}
+
+pub fn default_optics() -> Optics {
+    return Optics {
+        dof_strength: 0.0,
+        dof_focus_y: 0.52,
+        dof_band: 0.16,
+        dof_tilt: 0.0,
+        dof_radius: 7.5,
+        dof_focus_depth: 0.0,
+        dof_focus_range: 6.0,
+        contact_strength: 0.0,
+        contact_height: 0.45,
+        contact_floor: 0.0,
+        rays_strength: 0.0,
+        rays_density: 0.85,
+        rays_decay: 0.94,
+        rays_color: 0xFFE6B0,
+    };
+}
+
+pub fn optics_miniature(focus_depth: f64) -> Optics {
+    var o = default_optics();
+    o.dof_strength = 0.85;
+    o.dof_focus_y = 0.52;
+    o.dof_band = 0.15;
+    o.dof_radius = 8.0;
+    o.dof_focus_depth = focus_depth;
+    o.dof_focus_range = 5.5;
+    o.contact_strength = 0.65;
+    o.contact_height = 0.42;
+    o.contact_floor = 0.0;
+    return o;
+}
+
+pub fn optics_sunlit_diorama(focus_depth: f64) -> Optics {
+    var o = optics_miniature(focus_depth);
+    o.rays_strength = 0.55;
+    o.rays_density = 0.9;
+    o.rays_decay = 0.94;
+    o.rays_color = 0xFFE4A8;
+    return o;
+}
+
+pub fn shaft_sunbeam() -> LightShaft {
+    return LightShaft { color: 0xFFE4A6, strength: 0.36, radius_top: 0.55, radius_bottom: 1.55, softness: 0.7, rays: 0.65, phase: 0.0 };
+}
+
+pub fn shaft_komorebi() -> LightShaft {
+    return LightShaft { color: 0xFFF0C2, strength: 0.28, radius_top: 0.35, radius_bottom: 1.15, softness: 0.85, rays: 0.85, phase: 0.0 };
+}
+
+fn optics_clamp(v: f64, low: f64, high: f64) -> f64 {
+    if v != v {
+        return low;
+    }
+    return math::clamp<f64>(v, low, high);
+}
+
+pub fn set_optics(var scene: Scene, optics: Optics) -> void {
+    scene.optics = true;
+    scene.opt[0] = mm(optics_clamp(optics.dof_strength, 0.0, 1.0));
+    scene.opt[1] = mm(optics_clamp(optics.dof_focus_y, 0.0, 1.0));
+    scene.opt[2] = mm(optics_clamp(optics.dof_band, 0.02, 0.8));
+    scene.opt[3] = mm(optics_clamp(optics.dof_tilt, -0.78, 0.78));
+    scene.opt[4] = mm(optics_clamp(optics.dof_radius, 0.0, 24.0));
+    scene.opt[5] = mm(optics_clamp(optics.dof_focus_depth, 0.0, 500.0));
+    scene.opt[6] = mm(optics_clamp(optics.dof_focus_range, 0.25, 200.0));
+    scene.opt[7] = mm(optics_clamp(optics.contact_strength, 0.0, 1.0));
+    scene.opt[8] = mm(optics_clamp(optics.contact_height, 0.05, 10.0));
+    scene.opt[9] = mm(optics_clamp(optics.contact_floor, -1000.0, 1000.0));
+    scene.opt[10] = mm(optics_clamp(optics.rays_strength, 0.0, 2.0));
+    scene.opt[11] = mm(optics_clamp(optics.rays_density, 0.1, 2.0));
+    scene.opt[12] = mm(optics_clamp(optics.rays_decay, 0.5, 0.99));
+    scene.opt[13] = cast<i32>(math::clamp<i64>(optics.rays_color, 0, 0xFFFFFF));
+    scene.opt[14] = 0;
+    scene.opt[15] = 0;
+}
+
+pub fn optics_post_active(scene: Scene) -> bool {
+    if !scene.optics {
+        return false;
+    }
+    return scene.opt[0] > 0 or scene.opt[10] > 0;
+}
+
+pub fn optics_depth_needed(scene: Scene) -> bool {
+    if !scene.optics {
+        return false;
+    }
+    return (scene.opt[0] > 0 and scene.opt[5] > 0) or scene.opt[10] > 0;
+}
+
+pub fn add_contact(var scene: Scene, x: f64, y: f64, z: f64, rx: f64, rz: f64, strength: f64, softness: f64) -> void {
+    let i = scene.contacts;
+    if i >= max_contacts() or strength <= 0.0 or rx <= 0.0 or rz <= 0.0 {
+        return;
+    }
+    let at = i * contact_stride();
+    scene.ct[at] = mm(x);
+    scene.ct[at + 1] = mm(y);
+    scene.ct[at + 2] = mm(z);
+    scene.ct[at + 3] = mm(optics_clamp(rx, 0.05, 50.0));
+    scene.ct[at + 4] = mm(optics_clamp(rz, 0.05, 50.0));
+    scene.ct[at + 5] = mm(optics_clamp(strength, 0.0, 1.0));
+    scene.ct[at + 6] = mm(optics_clamp(softness, 0.05, 10.0));
+    scene.ct[at + 7] = 0;
+    scene.contacts = i + 1;
+}
+
+pub fn add_shaft(var scene: Scene, x: f64, y: f64, z: f64, dx: f64, dy: f64, dz: f64, length: f64, shaft: LightShaft) -> void {
+    let i = scene.shafts;
+    if i >= max_shafts() or length <= 0.0 or shaft.strength <= 0.0 {
+        return;
+    }
+    let norm = math::sqrt<f64>(dx * dx + dy * dy + dz * dz);
+    if norm < 0.000001 {
+        return;
+    }
+    let at = i * shaft_stride();
+    scene.sh[at] = mm(x);
+    scene.sh[at + 1] = mm(y);
+    scene.sh[at + 2] = mm(z);
+    scene.sh[at + 3] = mm(dx / norm);
+    scene.sh[at + 4] = mm(dy / norm);
+    scene.sh[at + 5] = mm(dz / norm);
+    scene.sh[at + 6] = mm(optics_clamp(length, 0.1, 200.0));
+    scene.sh[at + 7] = mm(optics_clamp(shaft.radius_top, 0.02, 40.0));
+    scene.sh[at + 8] = mm(optics_clamp(shaft.radius_bottom, 0.02, 40.0));
+    scene.sh[at + 9] = cast<i32>(math::clamp<i64>(shaft.color, 0, 0xFFFFFF));
+    scene.sh[at + 10] = mm(optics_clamp(shaft.strength, 0.0, 4.0));
+    scene.sh[at + 11] = mm(optics_clamp(shaft.softness, 0.0, 2.0));
+    scene.sh[at + 12] = mm(optics_clamp(shaft.rays, 0.0, 1.0));
+    scene.sh[at + 13] = mm(optics_clamp(shaft.phase, -1000.0, 1000.0));
+    scene.sh[at + 14] = 0;
+    scene.sh[at + 15] = 0;
+    scene.shafts = i + 1;
+}
+
+fn push_coat(var scene: Scene, encoded_target: i64, clearcoat: f64, clearcoat_roughness: f64, subsurface: f64, subsurface_color: i64) -> void {
+    let cc = optics_clamp(clearcoat, 0.0, 1.0);
+    let ss = optics_clamp(subsurface, 0.0, 1.0);
+    if cc <= 0.0 and ss <= 0.0 {
+        return;
+    }
+    let cr = optics_clamp(clearcoat_roughness, 0.04, 1.0);
+    let col = math::clamp<i64>(subsurface_color, 0, 0xFFFFFF);
+    for 0..scene.coats |k| {
+        let at = k * coat_stride();
+        if cast<i64>(scene.coat_data[at]) == encoded_target {
+            scene.coat_data[at + 1] = mm(cc);
+            scene.coat_data[at + 2] = mm(cr);
+            scene.coat_data[at + 3] = mm(ss);
+            scene.coat_data[at + 4] = cast<i32>(col);
+            scene.coat_data[at + 5] = 0;
+            return;
+        }
+    }
+    let i = scene.coats;
+    if i >= max_coats() {
+        return;
+    }
+    let at = i * coat_stride();
+    scene.coat_data[at] = cast<i32>(encoded_target);
+    scene.coat_data[at + 1] = mm(cc);
+    scene.coat_data[at + 2] = mm(cr);
+    scene.coat_data[at + 3] = mm(ss);
+    scene.coat_data[at + 4] = cast<i32>(col);
+    scene.coat_data[at + 5] = 0;
+    scene.coats = i + 1;
+}
+
+pub fn set_shape_coat(var scene: Scene, clearcoat: f64, clearcoat_roughness: f64, subsurface: f64, subsurface_color: i64) -> void {
+    if scene.count <= 0 {
+        return;
+    }
+    let target = scene.count - 1;
+    push_coat(var scene, target, clearcoat, clearcoat_roughness, subsurface, subsurface_color);
+}
+
+pub fn set_mesh_coat(var scene: Scene, clearcoat: f64, clearcoat_roughness: f64, subsurface: f64, subsurface_color: i64) -> void {
+    if scene.meshes <= 0 or scene.meshes_lost > 0 {
+        return;
+    }
+    let target = 65536 + (scene.meshes - 1);
+    push_coat(var scene, target, clearcoat, clearcoat_roughness, subsurface, subsurface_color);
+}
