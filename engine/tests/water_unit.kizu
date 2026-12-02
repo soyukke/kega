@@ -1,0 +1,169 @@
+import probe::engine;
+import std;
+import std::math;
+
+fn mix(hash: i64, value: i64) -> i64 {
+    return (hash * 31 + value) % 1000000007;
+}
+
+fn q(value: f64) -> i64 {
+    return cast<i64>(math::round<f64>(value * 10000.0));
+}
+
+fn check(ok: bool, label: []u8) -> bool {
+    if !ok {
+        print("water_unit failed:");
+        print(label);
+        return false;
+    }
+    return true;
+}
+
+fn build_probe_scene(var frame: engine::Frame) -> void {
+    var w = engine::water_lagoon();
+    w.x = 0.0;
+    w.y = 0.0;
+    w.z = 0.0;
+    w.w = 32.0;
+    w.d = 32.0;
+    w.time = 2.5;
+    w.depth = 3.2;
+    w.bed_slope_z = 0.16;
+    w.shore_width = 1.5;
+    engine::add_water(var frame.scene, w);
+
+    var ripples = engine::new_water_ripples();
+    for 0..20 |i| {
+        engine::add_water_ripple(var ripples, cast<f64>(i - 10) * 0.5, cast<f64>(i % 5) * 0.4, cast<f64>(i) * 0.12, 0.08);
+    }
+    engine::set_water_ripples(var frame.scene, ripples);
+    engine::add_water_obstacle(var frame.scene, 2.0, 4.0, 1.4, 1.8);
+    engine::add_water_obstacle(var frame.scene, -3.5, -2.0, 2.0, 2.2);
+}
+
+fn run_checks(var probe: engine::Frame) -> i64 {
+    var ok = true;
+
+    engine::reset_frame(var probe);
+    let fp_empty = engine::scene_fingerprint(probe.scene);
+    engine::clear_scene(var probe.scene);
+    ok = check(engine::scene_fingerprint(probe.scene) == fp_empty, "empty scene fingerprint stable") and ok;
+
+    var w = engine::water_lagoon();
+    w.w = 30.0;
+    w.d = 30.0;
+    w.depth = 3.0;
+    w.bed_slope_z = 0.2;
+    w.shore_width = 2.0;
+    w.time = 1.75;
+
+    let d_deep = engine::water_depth_at(w, 0.0, -8.0);
+    let d_mid = engine::water_depth_at(w, 0.0, 0.0);
+    let d_shallow = engine::water_depth_at(w, 0.0, 12.0);
+    let d_edge = engine::water_depth_at(w, 15.0, 0.0);
+    ok = check(d_deep > d_mid and d_mid > d_shallow, "bathymetry slope deep > mid > shallow") and ok;
+    ok = check(d_edge < 0.001, "shore_width zeroes edge depth") and ok;
+
+    var ripples = engine::new_water_ripples();
+    let s0 = engine::water_sample(w, ripples, 1.5, -2.0);
+    let s0_again = engine::water_sample(w, ripples, 1.5, -2.0);
+    ok = check(s0.height == s0_again.height and s0.nx == s0_again.nx and s0.ny == s0_again.ny and s0.nz == s0_again.nz, "deterministic wave sample") and ok;
+    let nlen = math::sqrt<f64>(s0.nx * s0.nx + s0.ny * s0.ny + s0.nz * s0.nz);
+    ok = check(math::abs<f64>(nlen - 1.0) < 0.0001 and s0.ny > 0.5, "unit upward normal") and ok;
+
+    var w_later = w;
+    w_later.time = 2.45;
+    let s1 = engine::water_sample(w_later, ripples, 1.5, -2.0);
+    ok = check(math::abs<f64>(s1.height - s0.height) > 0.001, "wave evolves over time") and ok;
+
+    for 0..40 |i| {
+        engine::add_water_ripple(var ripples, cast<f64>(i) * 0.25, -cast<f64>(i) * 0.15, cast<f64>(i) * 0.1, 0.06);
+    }
+    ok = check(ripples.count == engine::max_water_ripples(), "ripple ring buffer caps at 16") and ok;
+    ok = check(ripples.head == 40 % engine::max_water_ripples(), "ripple ring buffer head wraps O(1)") and ok;
+
+    var calm = engine::water_pond();
+    calm.wave_height = 0.0;
+    calm.time = 1.0;
+    var single = engine::new_water_ripples();
+    engine::add_water_ripple_ex(var single, 0.0, 0.0, 0.5, 0.12, 2.0, 0.6, 0.8);
+    let at_front = engine::water_sample(calm, single, 1.15, 0.0);
+    let far_away = engine::water_sample(calm, single, 12.0, 0.0);
+    ok = check(math::abs<f64>(at_front.height - calm.y) > 0.005 or math::abs<f64>(at_front.nx) > 0.02, "ripple perturbs wavefront") and ok;
+    ok = check(math::abs<f64>(far_away.height - calm.y) < 0.0001 and math::abs<f64>(far_away.nx) < 0.0001, "ripple decays away from front") and ok;
+
+    var before = calm;
+    before.time = 0.25;
+    let s_before = engine::water_sample(before, single, 1.0, 0.0);
+    ok = check(math::abs<f64>(s_before.height - before.y) < 0.0001, "ripple inactive before birth") and ok;
+
+    var after = calm;
+    after.time = 8.0;
+    let s_after = engine::water_sample(after, single, 15.0, 0.0);
+    ok = check(math::abs<f64>(s_after.height - after.y) < 0.0001, "ripple expires after lifetime") and ok;
+
+    engine::clear_scene(var probe.scene);
+    build_probe_scene(var probe);
+    let d_obs_center = engine::water_depth_with_obstacles(w, probe.scene, 2.0, 4.0);
+    let d_obs_far = engine::water_depth_with_obstacles(w, probe.scene, -8.0, -8.0);
+    ok = check(d_obs_center < 0.001 and d_obs_far > 1.0, "obstacle zeroes depth at core") and ok;
+    let fp_water = engine::scene_fingerprint(probe.scene);
+    ok = check(fp_water != fp_empty, "water changes scene fingerprint") and ok;
+
+    var hash = 17;
+    hash = mix(hash, fp_water);
+    for 0..12 |k| {
+        let px = cast<f64>(k - 6) * 1.1;
+        let pz = cast<f64>((k * 3) % 7 - 3) * 1.3;
+        let sample = engine::water_sample(w, ripples, px, pz);
+        hash = mix(hash, q(sample.height));
+        hash = mix(hash, q(sample.nx));
+        hash = mix(hash, q(sample.ny));
+        hash = mix(hash, q(sample.nz));
+        hash = mix(hash, q(sample.depth));
+        hash = mix(hash, q(sample.foam));
+    }
+    if !ok {
+        return -1;
+    }
+    return hash;
+}
+
+export "browser" fn probe_hash() -> i32 {
+    var frame = engine::new_frame();
+    return cast<i32>(run_checks(var frame));
+}
+
+export "browser" fn probe_emit() -> i32 {
+    var frame = engine::new_frame();
+    build_probe_scene(var frame);
+    engine::emit_frame(var frame);
+    return cast<i32>(engine::scene_fingerprint(frame.scene));
+}
+
+pub fn main() -> std::process::Error!std::process::ExitStatus {
+    comptime if std::target::is_native() {
+        var probe = engine::new_frame();
+        let hash = run_checks(var probe);
+        if hash < 0 {
+            return std::process::ExitStatus::Failure;
+        }
+        var bench_w = engine::water_lagoon();
+        bench_w.time = 3.2;
+        var bench_r = engine::new_water_ripples();
+        for 0..16 |i| {
+            engine::add_water_ripple(var bench_r, cast<f64>(i - 8) * 0.6, cast<f64>(i % 4) * 0.5, 2.5, 0.08);
+        }
+        var acc = 0.0;
+        for 0..2000 |i| {
+            let s = engine::water_sample(bench_w, bench_r, cast<f64>(i % 50) * 0.25, cast<f64>(i / 50) * 0.25);
+            acc = acc + s.height + s.ny;
+        }
+        if acc == -999999.0 {
+            print("never");
+        }
+        print(hash);
+        print(engine::scene_fingerprint(probe.scene));
+    }
+    return std::process::ExitStatus::Success;
+}
