@@ -105,6 +105,7 @@ pub struct Scene {
     pub burst_particles: i64,
     pub burst_last: i64,
     pub puffs: i64,
+    pub puff_last: i64,
     pub pf: [640]i32,
     pub env: bool,
     pub env_sky: u32,
@@ -298,6 +299,7 @@ pub fn new_scene() -> Scene {
         burst_particles: 0,
         burst_last: -1,
         puffs: 0,
+        puff_last: -1,
         pf: [640]i32{},
         env: false,
         env_sky: 0,
@@ -360,6 +362,7 @@ pub fn clear_scene(var scene: Scene) -> void {
     scene.burst_particles = 0;
     scene.burst_last = -1;
     scene.puffs = 0;
+    scene.puff_last = -1;
     scene.env = false;
     scene.sky = false;
     scene.fog = false;
@@ -924,6 +927,7 @@ pub fn puffs_sparks() -> Puffs {
 }
 
 pub fn add_puffs(var scene: Scene, puffs: Puffs, x: f64, y: f64, z: f64, dx: f64, dy: f64, dz: f64, age: f64, seed: i64) -> void {
+    scene.puff_last = -1;
     let g = scene.puffs;
     if g >= max_puffs() or age < 0.0 or puffs.count <= 0 or puffs.life <= 0.0 {
         return;
@@ -976,7 +980,51 @@ pub fn add_puffs(var scene: Scene, puffs: Puffs, x: f64, y: f64, z: f64, dx: f64
     scene.pf[at + 30] = mm(dz);
     scene.pf[at + 31] = mm(age);
     scene.pf[at + 32] = cast<i32>(seed % 1000000);
+    for 33..40 |k| {
+        scene.pf[at + k] = 0;
+    }
+    scene.puff_last = g;
     scene.puffs = g + 1;
+}
+
+pub fn set_puff_volumetric(var scene: Scene, strength: f64, soft_depth: f64) -> void {
+    let g = scene.puff_last;
+    if g < 0 {
+        return;
+    }
+    let at = g * puff_stride();
+    scene.pf[at + 33] = mm(clamp_f64(strength, 0.0, 2.0));
+    scene.pf[at + 34] = mm(clamp_f64(soft_depth, 0.0, 25.0));
+}
+
+pub fn set_puff_fireball(var scene: Scene, heat: f64, cool: f64, core_power: f64, core_radius: f64) -> void {
+    let g = scene.puff_last;
+    if g < 0 {
+        return;
+    }
+    let at = g * puff_stride();
+    scene.pf[at + 35] = mm(clamp_f64(heat, 0.0, 4.0));
+    scene.pf[at + 36] = mm(clamp_f64(cool, 0.1, 8.0));
+    scene.pf[at + 37] = mm(clamp_f64(core_power, 0.0, 30.0));
+    scene.pf[at + 38] = mm(clamp_f64(core_radius, 0.1, 60.0));
+}
+
+pub fn set_puff_vortex(var scene: Scene, vortex: f64) -> void {
+    let g = scene.puff_last;
+    if g < 0 {
+        return;
+    }
+    let at = g * puff_stride();
+    scene.pf[at + 39] = mm(clamp_f64(vortex, 0.0, 5.0));
+}
+
+pub fn puff_depth_needed(scene: Scene) -> bool {
+    for 0..scene.puffs |g| {
+        if scene.pf[g * puff_stride() + 34] > 0 {
+            return true;
+        }
+    }
+    return false;
 }
 
 pub fn set_env(var scene: Scene, sky: i64, ground: i64, ambient: f64, sun_color: i64, sun_power: f64, exposure: f64) -> void {
