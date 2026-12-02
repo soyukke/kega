@@ -1122,6 +1122,294 @@ fn shader_source() -> []u8 {
         \\  return float4(col, base.a);
         \\}
         \\
+        \\struct WaterUni {
+        \\  float4 place;
+        \\  float4 size;
+        \\  float4 wave;
+        \\  float4 slope;
+        \\  float4 optics;
+        \\  float4 bed;
+        \\  float4 shallow;
+        \\  float4 deep;
+        \\  float4 ripple_a[16];
+        \\  float4 ripple_b[16];
+        \\  float4 obstacle[16];
+        \\};
+        \\struct WaterOut { float4 pos [[position]]; float3 world; float2 base_xz; float wave_y; };
+        \\
+        \\float water_depth_at(float2 xz, constant WaterUni& w) {
+        \\  float2 rel = xz - w.place.xz;
+        \\  float h = max(w.size.z, 0.05) - rel.x * w.slope.x - rel.y * w.slope.y;
+        \\  if (abs(w.slope.x) > 0.0001 || abs(w.slope.y) > 0.0001 || w.size.w > 0.0001) {
+        \\    h += 0.09 * sin(xz.x * 0.47 + xz.y * 0.29) + 0.05 * cos(xz.x * 0.91 - xz.y * 0.63);
+        \\  }
+        \\  if (w.size.w > 0.0001) {
+        \\    float edge_x = max(0.0, w.size.x * 0.5 - abs(rel.x));
+        \\    float edge_z = max(0.0, w.size.y * 0.5 - abs(rel.y));
+        \\    h *= smoothstep(0.0, w.size.w, min(edge_x, edge_z));
+        \\  }
+        \\  int obs_count = int(w.deep.w + 0.5);
+        \\  for (int i = 0; i < 16; i++) {
+        \\    if (i >= obs_count) { break; }
+        \\    float4 o = w.obstacle[i];
+        \\    float od = length(xz - o.xy);
+        \\    h *= smoothstep(-0.08, 1.0, (od - o.z) / max(o.w, 0.15));
+        \\  }
+        \\  return max(h, 0.0);
+        \\}
+        \\
+        \\void eval_water_surface(float2 xz, float depth, constant WaterUni& w, thread float3& disp, thread float3& normal, thread float& crest, thread float& ripple_foam) {
+        \\  const float lambdas[6] = { 9.2, 5.7, 3.55, 2.2, 1.38, 0.86 };
+        \\  const float weights[6] = { 0.34, 0.25, 0.17, 0.12, 0.075, 0.045 };
+        \\  const float angles[6] = { 0.0, 0.41, -0.36, 0.87, -0.79, 1.34 };
+        \\  const float phases[6] = { 0.0, 1.73, 3.91, 0.84, 5.12, 2.47 };
+        \\  float damp = 0.15 + 0.85 * smoothstep(0.0, 0.9, depth);
+        \\  float h_scale = w.wave.x * damp;
+        \\  float l_scale = max(w.wave.y, 0.2);
+        \\  float chop = w.wave.z;
+        \\  float speed = w.wave.w;
+        \\  float wind = w.slope.z;
+        \\  float t = w.place.w;
+        \\  disp = float3(0.0);
+        \\  float3 T = float3(1.0, 0.0, 0.0);
+        \\  float3 B = float3(0.0, 0.0, 1.0);
+        \\  crest = 0.0;
+        \\  ripple_foam = 0.0;
+        \\  for (int k = 0; k < 6; k++) {
+        \\    float lam = lambdas[k] * l_scale;
+        \\    float wn = 6.28318530718 / lam;
+        \\    float amp = h_scale * weights[k];
+        \\    float omega = sqrt(9.81 * wn) * speed;
+        \\    float ang = wind + angles[k];
+        \\    float2 dir = float2(cos(ang), sin(ang));
+        \\    float theta = wn * dot(dir, xz) - omega * t + phases[k];
+        \\    float s = sin(theta);
+        \\    float c = cos(theta);
+        \\    float ka = wn * amp;
+        \\    float qka = chop * 0.12 * min(1.0, 4.5 * ka);
+        \\    float qa = qka / max(wn, 0.001);
+        \\    disp.x += qa * dir.x * c;
+        \\    disp.z += qa * dir.y * c;
+        \\    disp.y += amp * s;
+        \\    T.x -= qka * dir.x * dir.x * s;
+        \\    T.z -= qka * dir.x * dir.y * s;
+        \\    B.z -= qka * dir.y * dir.y * s;
+        \\    T.y += ka * dir.x * c;
+        \\    B.y += ka * dir.y * c;
+        \\    crest += qka * s;
+        \\  }
+        \\  int rip_count = int(w.shallow.w + 0.5);
+        \\  for (int i = 0; i < 16; i++) {
+        \\    if (i >= rip_count) { break; }
+        \\    float4 ra = w.ripple_a[i];
+        \\    float4 rb = w.ripple_b[i];
+        \\    float age = t - ra.z;
+        \\    float amp = ra.w;
+        \\    if (age > 0.0 && age < 6.5 && amp > 0.0001) {
+        \\      float2 dvec = xz - ra.xy;
+        \\      float dist = length(dvec);
+        \\      float front = rb.x * age;
+        \\      float sigma = 0.28 + 0.14 * front;
+        \\      float du = dist - front;
+        \\      if (abs(du) < 3.5 * sigma) {
+        \\        float env = amp * exp(-rb.z * age) / (1.0 + 0.55 * dist) * exp(-(du * du) / (2.0 * sigma * sigma)) * smoothstep(0.0, 0.06, age);
+        \\        float kr = 6.28318530718 / max(rb.y, 0.08);
+        \\        float psi = kr * du;
+        \\        float sr = sin(psi);
+        \\        float cr = cos(psi);
+        \\        disp.y -= env * sr;
+        \\        float slope = -env * (kr * cr - du / (sigma * sigma) * sr);
+        \\        float2 rdir = dvec / max(dist, 0.001);
+        \\        T.y += slope * rdir.x;
+        \\        B.y += slope * rdir.y;
+        \\      }
+        \\      if (age < 0.7) {
+        \\        ripple_foam += amp * 3.5 * exp(-5.5 * age) * exp(-(dist * dist) / (0.18 + 0.4 * age));
+        \\      }
+        \\    }
+        \\  }
+        \\  B.x = T.z;
+        \\  normal = normalize(cross(B, T));
+        \\}
+        \\
+        \\vertex WaterOut water_vertex(uint vid [[vertex_id]], constant WaterUni& w [[buffer(1)]], constant Uni& u [[buffer(2)]]) {
+        \\  uint quad = vid / 6u;
+        \\  uint corner = vid % 6u;
+        \\  uint cx = quad % 96u;
+        \\  uint cz = quad / 96u;
+        \\  uint ox = (corner == 1u || corner == 2u || corner == 4u) ? 1u : 0u;
+        \\  uint oz = (corner == 2u || corner == 4u || corner == 5u) ? 1u : 0u;
+        \\  float gu = float(cx + ox) / 96.0 - 0.5;
+        \\  float gv = float(cz + oz) / 96.0 - 0.5;
+        \\  float2 base_xz = float2(w.place.x + gu * w.size.x, w.place.z + gv * w.size.y);
+        \\  float depth = water_depth_at(base_xz, w);
+        \\  float3 disp;
+        \\  float3 nrm;
+        \\  float crest;
+        \\  float rfoam;
+        \\  eval_water_surface(base_xz, depth, w, disp, nrm, crest, rfoam);
+        \\  float3 world = float3(base_xz.x + disp.x, w.place.y + disp.y, base_xz.y + disp.z);
+        \\  WaterOut o;
+        \\  o.pos = u.view_proj * float4(world, 1.0);
+        \\  o.world = world;
+        \\  o.base_xz = base_xz;
+        \\  o.wave_y = disp.y;
+        \\  return o;
+        \\}
+        \\
+        \\float2 water_hash2(float2 p) { return float2(sky_hash(p), sky_hash(p + float2(37.1, 17.3))); }
+        \\
+        \\float3 water_noise_grad(float2 p) {
+        \\  float2 i = floor(p);
+        \\  float2 f = fract(p);
+        \\  float2 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+        \\  float2 du = 30.0 * f * f * (f * (f - 2.0) + 1.0);
+        \\  float a = sky_hash(i);
+        \\  float b = sky_hash(i + float2(1.0, 0.0));
+        \\  float c = sky_hash(i + float2(0.0, 1.0));
+        \\  float d = sky_hash(i + float2(1.0, 1.0));
+        \\  float k1 = b - a;
+        \\  float k2 = c - a;
+        \\  float k3 = a - b - c + d;
+        \\  return float3(du.x * (k1 + k3 * u.y), du.y * (k2 + k3 * u.x), a + k1 * u.x + k2 * u.y + k3 * u.x * u.y);
+        \\}
+        \\
+        \\float water_voronoi(float2 p, float t) {
+        \\  float2 cell = floor(p);
+        \\  float2 f = fract(p);
+        \\  float d1 = 8.0;
+        \\  for (int y = -1; y <= 1; y++) {
+        \\    for (int x = -1; x <= 1; x++) {
+        \\      float2 g = float2(float(x), float(y));
+        \\      float2 h = water_hash2(cell + g);
+        \\      float2 o = 0.5 + 0.42 * sin(t + 6.2831853 * h);
+        \\      float2 r = g + o - f;
+        \\      d1 = min(d1, dot(r, r));
+        \\    }
+        \\  }
+        \\  return sqrt(d1);
+        \\}
+        \\
+        \\float water_caustic_layer(float2 p, float t) {
+        \\  float a = water_voronoi(p * 1.42, t * 1.18);
+        \\  float2 rp = float2(0.8 * p.x + 0.6 * p.y, -0.6 * p.x + 0.8 * p.y);
+        \\  float b = water_voronoi(rp * 2.08 + float2(3.1, 1.7), -t * 0.94 + 2.4);
+        \\  float fa = pow(clamp(a * 1.15, 0.0, 1.0), 4.6);
+        \\  float fb = pow(clamp(b * 1.15, 0.0, 1.0), 4.6);
+        \\  return fa * 0.65 + fb * 0.55 + fa * fb * 2.4;
+        \\}
+        \\
+        \\float water_ggx(float3 n, float3 v, float3 l, float rough) {
+        \\  float3 h = normalize(v + l);
+        \\  float nv = max(dot(n, v), 0.001);
+        \\  float nl = max(dot(n, l), 0.0);
+        \\  float nh = max(dot(n, h), 0.0);
+        \\  float vh = max(dot(v, h), 0.0);
+        \\  float a = max(rough * rough, 0.0009);
+        \\  float a2 = a * a;
+        \\  float dd = nh * nh * (a2 - 1.0) + 1.0;
+        \\  float d = a2 / (M_PI_F * dd * dd);
+        \\  float gv = nl * sqrt(a2 + (1.0 - a2) * nv * nv);
+        \\  float gl = nv * sqrt(a2 + (1.0 - a2) * nl * nl);
+        \\  float vis = 0.5 / max(gv + gl, 0.000001);
+        \\  float f = 0.02 + 0.98 * pow(1.0 - vh, 5.0);
+        \\  return nl * f * vis * d;
+        \\}
+        \\
+        \\fragment Lit water_fragment(WaterOut in [[stage_in]], constant Uni& u [[buffer(0)]], constant WaterUni& w [[buffer(1)]],
+        \\    depth2d<float> shadow [[texture(0)]], texture2d<float> dim [[texture(6)]]) {
+        \\  float depth = water_depth_at(in.base_xz, w);
+        \\  float shore_alpha = smoothstep(0.0, 0.055, depth);
+        \\  if (shore_alpha < 0.004) { discard_fragment(); }
+        \\  float3 disp;
+        \\  float3 nrm;
+        \\  float crest;
+        \\  float ripple_foam;
+        \\  eval_water_surface(in.base_xz, depth, w, disp, nrm, crest, ripple_foam);
+        \\
+        \\  float t = w.place.w;
+        \\  float2 wind_dir = float2(cos(w.slope.z), sin(w.slope.z));
+        \\  float2 cross_dir = float2(-wind_dir.y, wind_dir.x);
+        \\  float pix = max(length(dfdx(in.world)), length(dfdy(in.world)));
+        \\  float s1 = 1.85;
+        \\  float s2 = 4.6;
+        \\  float f1 = 1.0 - smoothstep(0.14, 0.52, pix * s1);
+        \\  float f2 = 1.0 - smoothstep(0.14, 0.52, pix * s2);
+        \\  float3 g1 = water_noise_grad(in.world.xz * s1 - wind_dir * (t * 0.65 * w.wave.w) + cross_dir * (t * 0.18 * w.wave.w));
+        \\  float3 g2 = water_noise_grad(in.world.xz * s2 + wind_dir * (t * 0.42 * w.wave.w) - cross_dir * (t * 0.58 * w.wave.w) + float2(11.3, 5.7));
+        \\  float micro_amp = (0.042 + 0.055 * min(w.wave.x * 5.0, 1.0)) * (0.35 + 0.65 * smoothstep(0.0, 0.5, depth));
+        \\  float2 micro_slope = (g1.xy * f1 * 0.68 + g2.xy * f2 * 0.42) * micro_amp;
+        \\  float3 N = normalize(float3(nrm.x - micro_slope.x, nrm.y, nrm.z - micro_slope.y));
+        \\
+        \\  float3 V = normalize(u.eye.xyz - in.world);
+        \\  if (dot(N, V) < 0.0) { N = normalize(float3(N.x, abs(N.y), N.z)); }
+        \\  float nv = max(dot(N, V), 0.001);
+        \\  float fresnel = 0.02 + 0.98 * pow(1.0 - nv, 5.0);
+        \\
+        \\  float sun_lit = reached(u.light * float4(in.world + N * 0.03, 1.0), shadow, u.lift_tex.w, 0.0004);
+        \\  float3 refr_dir = refract(-V, N, 0.75);
+        \\  float path_len = depth / max(-refr_dir.y, 0.25);
+        \\  float2 bed_xz = in.world.xz + N.xz * min(depth, 2.4) * w.optics.x;
+        \\
+        \\  float sand_ripple = sin(bed_xz.x * 4.8 + sin(bed_xz.y * 1.9) * 1.3 + sky_noise(bed_xz * 0.9) * 2.2);
+        \\  float pebble = sky_noise(bed_xz * 6.5) * 0.55 + sky_noise(bed_xz * 17.0) * 0.45;
+        \\  float3 bed_albedo = w.bed.rgb * (0.86 + 0.09 * sand_ripple + 0.14 * (pebble - 0.5));
+        \\
+        \\  float2 c_pos = bed_xz - u.sun.xz / max(u.sun.y, 0.28) * depth + N.xz * 0.42;
+        \\  float2 c_disp = u.sun.xz * (0.022 * min(depth, 1.8));
+        \\  float c_time = t * max(w.wave.w, 0.25);
+        \\  float c_g = water_caustic_layer(c_pos, c_time);
+        \\  float c_r = water_caustic_layer(c_pos + c_disp, c_time);
+        \\  float c_b = water_caustic_layer(c_pos - c_disp, c_time);
+        \\  float c_atten = exp(-depth * 0.26) * smoothstep(0.015, 0.18, depth) * sun_lit * w.optics.z;
+        \\  float3 caustic_rgb = float3(c_r, c_g, c_b) * c_atten;
+        \\
+        \\  float3 hemi_avg = mix(u.ground.rgb, u.sky.rgb, 0.72) * u.sky.w;
+        \\  float3 sky_irr = mix(float3(0.62, 0.64, 0.68), float3(0.36, 0.48, 0.72), 0.75) * u.tune.y;
+        \\  float3 bed_lit = bed_albedo * (sun_lit * u.sunc.rgb * max(u.sun.y, 0.08) / M_PI_F + (hemi_avg + sky_irr) / M_PI_F) + caustic_rgb * u.sunc.rgb * 0.78;
+        \\
+        \\  float clarity = max(w.slope.w, 0.15);
+        \\  float3 sigma = float3(0.54, 0.175, 0.072) * (2.6 / clarity);
+        \\  float3 transmittance = exp(-path_len * sigma);
+        \\  float3 body_col = mix(w.deep.rgb, w.shallow.rgb, exp(-depth * 0.68));
+        \\  float3 vol_light = (u.sunc.rgb * max(u.sun.y, 0.12) * 0.44 + hemi_avg * 0.55 + sky_irr * 0.45) / M_PI_F;
+        \\  float3 underwater = bed_lit * transmittance + body_col * (1.0 - transmittance) * vol_light * 2.35;
+        \\
+        \\  float back_sun = pow(clamp(dot(V, normalize(-u.sun.xyz + N * 0.48)), 0.0, 1.0), 4.0);
+        \\  float crest_thin = smoothstep(0.01, 0.20, in.wave_y + crest * 0.28) * smoothstep(0.18, 1.2, depth);
+        \\  underwater += w.shallow.rgb * u.sunc.rgb * (0.42 * back_sun * crest_thin + 0.10 * crest_thin) * (0.4 + 0.6 * sun_lit);
+        \\
+        \\  float3 R = reflect(-V, N);
+        \\  R.y = max(R.y, 0.012);
+        \\  R = normalize(R);
+        \\  float3 sky_refl = sky_color(R, u.sun.xyz, u) * mix(u.tune.y, 1.0, 0.72) * u.haze.z;
+        \\  float refl_weight = clamp(fresnel * w.optics.y, 0.0, 0.98);
+        \\  float3 color = mix(underwater, sky_refl, refl_weight);
+        \\
+        \\  float raw_glint = water_ggx(N, V, u.sun.xyz, 0.032) * 0.85 + water_ggx(N, V, u.sun.xyz, 0.095) * 0.24;
+        \\  float glint = (5.5 * raw_glint) / (5.5 + raw_glint);
+        \\  color += sun_lit * u.sunc.rgb * glint;
+        \\
+        \\  float foam_n = 0.55 * sky_noise(in.world.xz * 3.4 + N.xz * 0.45 - wind_dir * (t * 0.42))
+        \\               + 0.30 * sky_noise(in.world.xz * 7.8 - N.xz * 0.30 + wind_dir * (t * 0.25))
+        \\               + 0.15 * sky_noise(in.world.xz * 16.5 + float2(t * 0.15, -t * 0.11));
+        \\  float shore_band = 1.0 - smoothstep(0.0, 0.68, depth);
+        \\  float lap = 0.5 + 0.5 * sin(depth * 14.0 - t * 2.6 + foam_n * 4.4);
+        \\  float edge_kiss = 1.0 - smoothstep(0.0, 0.14, depth);
+        \\  float shore_foam = clamp(shore_band * smoothstep(0.30, 0.72, lap * 0.56 + foam_n * 0.74) + edge_kiss * smoothstep(0.16, 0.56, foam_n + 0.42), 0.0, 1.0);
+        \\  float crest_foam = smoothstep(0.28, 0.62, crest + (foam_n - 0.5) * 0.38) * smoothstep(0.35, 1.35, depth) * w.wave.z;
+        \\  float foam_amt = clamp((shore_foam + crest_foam * 0.72 + ripple_foam) * w.optics.w, 0.0, 1.0);
+        \\  float3 foam_lit = float3(0.96, 0.98, 1.0) * (sun_lit * u.sunc.rgb * max(dot(N, u.sun.xyz), 0.14) / M_PI_F + (hemi_avg + sky_irr) / M_PI_F);
+        \\  color = mix(color, foam_lit, foam_amt);
+        \\
+        \\  float beer_op = 1.0 - exp(-path_len * (0.65 / clarity));
+        \\  float phys_alpha = clamp(max(max(refl_weight, foam_amt), beer_op), 0.08, 1.0);
+        \\  float alpha = mix(1.0, phys_alpha, w.bed.w) * shore_alpha;
+        \\  Lit lit = finish(color, in.world, alpha, in.pos.xy, u, dim);
+        \\  lit.color.a = 0.0;
+        \\  return lit;
+        \\}
+        \\
         \\vertex SkyOut sky_vertex(uint vid [[vertex_id]]) {
         \\  float2 p = float2(vid == 1 ? 3.0 : -1.0, vid == 2 ? 3.0 : -1.0);
         \\  SkyOut o;
@@ -1570,6 +1858,7 @@ pub struct Gpu {
     count: [5]i64,
     clear: usize,
     puff: usize,
+    water: usize,
     shaft: usize,
     optics_pipe: usize,
     opt_tex: usize,
@@ -2315,7 +2604,7 @@ fn depth_state(o: Objc, device: usize, compare: usize, write: bool) -> usize {
 pub fn open_gpu(o: Objc, pixels: usize) -> Gpu {
     // SAFETY: returns the default GPU, or 0 when there is none.
     let device = unsafe MTLCreateSystemDefaultDevice();
-    var gpu = Gpu { device: device, queue: 0, shapes: 0, sky: 0, layer: 0, caster: 0, shadow: 0, shadow_made: 0, mesh: 0, glass: 0, aura: 0, mesh_caster: 0, depth_read: 0, spots: [4]usize{}, seen: 0, dim: 0, dimmer: 0, blur: 0, chain: 0, compat_filter: 0, compat_down: 0, compat_up: 0, join: 0, join_post: 0, ldr: 0, hdr: 0, hdr_many: 0, glow_a: [7]usize{}, glow_b: [7]usize{}, glow_w: [7]i64{}, glow_h: [7]i64{}, white: 0, meshes: new_models(), look: default_look(), depth_less: 0, depth_always: 0, verts: 0, instances: [4]usize{}, first: [5]i64{}, count: [5]i64{}, clear: 0, puff: 0, shaft: 0, optics_pipe: 0, opt_tex: 0, puff_buffer: [4]usize{}, ov_shape: 0, ov_shape_add: 0, ov_quad: 0, ov_quad_add: 0, i420_pipe: 0, ov_shapes: [4]usize{}, ov_quads: [4]usize{}, ring_slot: 0, depth: 0, color: 0, pixels: pixels, depth_width: 0, depth_height: 0, photo: 0, photo_full: 0, photo_full_width: 0, photo_full_height: 0, photo_asks: new_photo_asks(), photo_textures: [8]usize{}, view_full: 0, view_full_width: 0, view_full_height: 0, failed: false, library: 0, samples: 0, depth_samples: 0 };
+    var gpu = Gpu { device: device, queue: 0, shapes: 0, sky: 0, layer: 0, caster: 0, shadow: 0, shadow_made: 0, mesh: 0, glass: 0, aura: 0, mesh_caster: 0, depth_read: 0, spots: [4]usize{}, seen: 0, dim: 0, dimmer: 0, blur: 0, chain: 0, compat_filter: 0, compat_down: 0, compat_up: 0, join: 0, join_post: 0, ldr: 0, hdr: 0, hdr_many: 0, glow_a: [7]usize{}, glow_b: [7]usize{}, glow_w: [7]i64{}, glow_h: [7]i64{}, white: 0, meshes: new_models(), look: default_look(), depth_less: 0, depth_always: 0, verts: 0, instances: [4]usize{}, first: [5]i64{}, count: [5]i64{}, clear: 0, puff: 0, water: 0, shaft: 0, optics_pipe: 0, opt_tex: 0, puff_buffer: [4]usize{}, ov_shape: 0, ov_shape_add: 0, ov_quad: 0, ov_quad_add: 0, i420_pipe: 0, ov_shapes: [4]usize{}, ov_quads: [4]usize{}, ring_slot: 0, depth: 0, color: 0, pixels: pixels, depth_width: 0, depth_height: 0, photo: 0, photo_full: 0, photo_full_width: 0, photo_full_height: 0, photo_asks: new_photo_asks(), photo_textures: [8]usize{}, view_full: 0, view_full_width: 0, view_full_height: 0, failed: false, library: 0, samples: 0, depth_samples: 0 };
     if device == 0 {
         print("mac: no Metal device");
         gpu.failed = true;
@@ -2352,7 +2641,7 @@ pub fn open_gpu(o: Objc, pixels: usize) -> Gpu {
     gpu.ov_quad_add = flat_pipeline_mode(o, device, library, c"ov_quad_vertex", c"ov_quad_fragment", 80, 2);
     var compute_err = Out { value: 0 };
     gpu.i420_pipe = send1_error(o, device, c"newComputePipelineStateWithFunction:error:", function(o, library, c"bgra_to_i420"), var compute_err);
-    if gpu.blur == 0 or gpu.chain == 0 or gpu.compat_filter == 0 or gpu.compat_down == 0 or gpu.compat_up == 0 or gpu.join == 0 or gpu.join_post == 0 or gpu.optics_pipe == 0 or gpu.shaft == 0 or gpu.photo == 0 or gpu.ov_shape == 0 or gpu.ov_shape_add == 0 or gpu.ov_quad == 0 or gpu.ov_quad_add == 0 or gpu.i420_pipe == 0 or gpu.dimmer == 0 or gpu.shapes == 0 or gpu.clear == 0 or gpu.puff == 0 or gpu.sky == 0 or gpu.layer == 0 or gpu.caster == 0 or gpu.mesh == 0 or gpu.glass == 0 or gpu.mesh_caster == 0 {
+    if gpu.blur == 0 or gpu.chain == 0 or gpu.compat_filter == 0 or gpu.compat_down == 0 or gpu.compat_up == 0 or gpu.join == 0 or gpu.join_post == 0 or gpu.optics_pipe == 0 or gpu.shaft == 0 or gpu.water == 0 or gpu.photo == 0 or gpu.ov_shape == 0 or gpu.ov_shape_add == 0 or gpu.ov_quad == 0 or gpu.ov_quad_add == 0 or gpu.i420_pipe == 0 or gpu.dimmer == 0 or gpu.shapes == 0 or gpu.clear == 0 or gpu.puff == 0 or gpu.sky == 0 or gpu.layer == 0 or gpu.caster == 0 or gpu.mesh == 0 or gpu.glass == 0 or gpu.mesh_caster == 0 {
         gpu.failed = true;
         return gpu;
     }
@@ -2399,6 +2688,7 @@ fn make_scene_pipelines(o: Objc, var gpu: Gpu) -> void {
     gpu.shapes = pipeline(o, gpu, c"shape_vertex", c"shape_fragment", false);
     gpu.clear = pipeline_of(o, gpu, c"shape_vertex", c"shape_fragment", true, true);
     gpu.puff = pipeline_of(o, gpu, c"puff_vertex", c"puff_fragment", true, true);
+    gpu.water = pipeline_of(o, gpu, c"water_vertex", c"water_fragment", true, true);
     gpu.shaft = pipeline_of(o, gpu, c"shaft_vertex", c"shaft_fragment", true, true);
     gpu.sky = pipeline(o, gpu, c"sky_vertex", c"sky_fragment", false);
     gpu.mesh = pipeline(o, gpu, c"mesh_vertex", c"mesh_fragment", false);
@@ -2422,6 +2712,7 @@ fn fit_samples(o: Objc, var gpu: Gpu) -> void {
     send0(o, gpu.shapes, c"release");
     send0(o, gpu.clear, c"release");
     send0(o, gpu.puff, c"release");
+    send0(o, gpu.water, c"release");
     send0(o, gpu.shaft, c"release");
     send0(o, gpu.sky, c"release");
     send0(o, gpu.mesh, c"release");
@@ -2429,7 +2720,7 @@ fn fit_samples(o: Objc, var gpu: Gpu) -> void {
     send0(o, gpu.aura, c"release");
     gpu.samples = count;
     make_scene_pipelines(o, var gpu);
-    if gpu.shapes == 0 or gpu.clear == 0 or gpu.puff == 0 or gpu.shaft == 0 or gpu.sky == 0 or gpu.mesh == 0 or gpu.glass == 0 or gpu.aura == 0 {
+    if gpu.shapes == 0 or gpu.clear == 0 or gpu.puff == 0 or gpu.water == 0 or gpu.shaft == 0 or gpu.sky == 0 or gpu.mesh == 0 or gpu.glass == 0 or gpu.aura == 0 {
         gpu.failed = true;
     }
 }
@@ -3355,6 +3646,80 @@ pub fn aura_part(scene: Scene, a: i64) -> [68]f32 {
     return part;
 }
 
+pub fn water_uniforms(scene: Scene, g: i64) -> [224]f32 {
+    var out = [224]f32{};
+    let at = g * water_stride();
+    out[0] = cast<f32>(cast<f64>(scene.wt[at]) / 1000.0);
+    out[1] = cast<f32>(cast<f64>(scene.wt[at + 1]) / 1000.0);
+    out[2] = cast<f32>(cast<f64>(scene.wt[at + 2]) / 1000.0);
+    out[3] = cast<f32>(cast<f64>(scene.wt[at + 5]) / 1000.0);
+    out[4] = cast<f32>(cast<f64>(scene.wt[at + 3]) / 1000.0);
+    out[5] = cast<f32>(cast<f64>(scene.wt[at + 4]) / 1000.0);
+    out[6] = cast<f32>(cast<f64>(scene.wt[at + 11]) / 1000.0);
+    out[7] = cast<f32>(cast<f64>(scene.wt[at + 14]) / 1000.0);
+    out[8] = cast<f32>(cast<f64>(scene.wt[at + 6]) / 1000.0);
+    out[9] = cast<f32>(cast<f64>(scene.wt[at + 7]) / 1000.0);
+    out[10] = cast<f32>(cast<f64>(scene.wt[at + 8]) / 1000.0);
+    out[11] = cast<f32>(cast<f64>(scene.wt[at + 9]) / 1000.0);
+    out[12] = cast<f32>(cast<f64>(scene.wt[at + 12]) / 1000.0);
+    out[13] = cast<f32>(cast<f64>(scene.wt[at + 13]) / 1000.0);
+    out[14] = cast<f32>(cast<f64>(scene.wt[at + 10]) / 1000.0);
+    out[15] = cast<f32>(cast<f64>(scene.wt[at + 18]) / 1000.0);
+    out[16] = cast<f32>(cast<f64>(scene.wt[at + 19]) / 1000.0);
+    out[17] = cast<f32>(cast<f64>(scene.wt[at + 20]) / 1000.0);
+    out[18] = cast<f32>(cast<f64>(scene.wt[at + 21]) / 1000.0);
+    out[19] = cast<f32>(cast<f64>(scene.wt[at + 22]) / 1000.0);
+    let bed = cast<i64>(scene.wt[at + 15]);
+    out[20] = cast<f32>(linear((bed / 65536) % 256));
+    out[21] = cast<f32>(linear((bed / 256) % 256));
+    out[22] = cast<f32>(linear(bed % 256));
+    out[23] = cast<f32>(cast<f64>(scene.wt[at + 23]) / 1000.0);
+    let shallow = cast<i64>(scene.wt[at + 16]);
+    out[24] = cast<f32>(linear((shallow / 65536) % 256));
+    out[25] = cast<f32>(linear((shallow / 256) % 256));
+    out[26] = cast<f32>(linear(shallow % 256));
+    let rip_count = math::min<i64>(scene.water_ripples, max_water_ripples());
+    out[27] = cast<f32>(rip_count);
+    let deep = cast<i64>(scene.wt[at + 17]);
+    out[28] = cast<f32>(linear((deep / 65536) % 256));
+    out[29] = cast<f32>(linear((deep / 256) % 256));
+    out[30] = cast<f32>(linear(deep % 256));
+    let obs_count = math::min<i64>(scene.water_obstacles, max_water_obstacles());
+    out[31] = cast<f32>(obs_count);
+    for 0..rip_count |i| {
+        let r = i * water_ripple_stride();
+        out[32 + i * 4] = cast<f32>(cast<f64>(scene.wr[r]) / 1000.0);
+        out[32 + i * 4 + 1] = cast<f32>(cast<f64>(scene.wr[r + 1]) / 1000.0);
+        out[32 + i * 4 + 2] = cast<f32>(cast<f64>(scene.wr[r + 2]) / 1000.0);
+        out[32 + i * 4 + 3] = cast<f32>(cast<f64>(scene.wr[r + 3]) / 1000.0);
+        out[96 + i * 4] = cast<f32>(cast<f64>(scene.wr[r + 4]) / 1000.0);
+        out[96 + i * 4 + 1] = cast<f32>(cast<f64>(scene.wr[r + 5]) / 1000.0);
+        out[96 + i * 4 + 2] = cast<f32>(cast<f64>(scene.wr[r + 6]) / 1000.0);
+        out[96 + i * 4 + 3] = cast<f32>(0.0);
+    }
+    for 0..obs_count |i| {
+        let o = i * water_obstacle_stride();
+        out[160 + i * 4] = cast<f32>(cast<f64>(scene.wo[o]) / 1000.0);
+        out[160 + i * 4 + 1] = cast<f32>(cast<f64>(scene.wo[o + 1]) / 1000.0);
+        out[160 + i * 4 + 2] = cast<f32>(cast<f64>(scene.wo[o + 2]) / 1000.0);
+        out[160 + i * 4 + 3] = cast<f32>(cast<f64>(scene.wo[o + 3]) / 1000.0);
+    }
+    return out;
+}
+
+fn draw_waters(o: Objc, gpu: Gpu, scene: Scene, encoder: usize) -> void {
+    send1(o, encoder, c"setRenderPipelineState:", gpu.water);
+    send1(o, encoder, c"setDepthStencilState:", gpu.depth_read);
+    for 0..scene.waters |g| {
+        var uni = water_uniforms(scene, g);
+        let bytes = uni.as_slice();
+        let addr = address_of_floats(bytes);
+        send3(o, encoder, c"setVertexBytes:length:atIndex:", addr, 896, 1);
+        send3(o, encoder, c"setFragmentBytes:length:atIndex:", addr, 896, 1);
+        send3(o, encoder, c"drawPrimitives:vertexStart:vertexCount:", 3, 0, 55296);
+    }
+}
+
 fn draw_auras(o: Objc, gpu: Gpu, scene: Scene, encoder: usize) -> void {
     send1(o, encoder, c"setRenderPipelineState:", gpu.aura);
     send1(o, encoder, c"setDepthStencilState:", gpu.depth_read);
@@ -3563,7 +3928,7 @@ pub fn draw_scene_full(o: Objc, var gpu: Gpu, scene: Scene, var canvas: Canvas, 
     let with_meshes = scene.meshes > 0 and gpu.meshes.loaded > 0;
     let has_geometry = scene.count > 0 or with_meshes;
 
-    if has_geometry {
+    if has_geometry or scene.waters > 0 {
         cast_shadows(o, gpu, scene, buffer, gpu.shadow, uniform_at + 160, batch, stage, 1, slot);
         for 0..slots |sp| {
             cast_shadows(o, gpu, scene, buffer, gpu.spots[sp], uniform_at + cast<usize>(spot_matrix(sp) * 4), batch, stage, 1, slot);
@@ -3622,7 +3987,7 @@ pub fn draw_scene_full(o: Objc, var gpu: Gpu, scene: Scene, var canvas: Canvas, 
     send3(o, encoder, c"setFragmentBytes:length:atIndex:", uniform_at, uniform_size, 0);
     send3(o, encoder, c"drawPrimitives:vertexStart:vertexCount:", 3, 0, 3);
 
-    if has_geometry or batch.clears > 0 {
+    if has_geometry or batch.clears > 0 or scene.waters > 0 {
         send1(o, encoder, c"setRenderPipelineState:", gpu.shapes);
         send1(o, encoder, c"setDepthStencilState:", gpu.depth_less);
         send3(o, encoder, c"setVertexBuffer:offset:atIndex:", gpu.verts, 0, 0);
@@ -3640,6 +4005,9 @@ pub fn draw_scene_full(o: Objc, var gpu: Gpu, scene: Scene, var canvas: Canvas, 
         if with_meshes {
             send1(o, encoder, c"setRenderPipelineState:", gpu.mesh);
             draw_meshes(o, gpu, scene, encoder, false, 0);
+        }
+        if scene.waters > 0 {
+            draw_waters(o, gpu, scene, encoder);
         }
         draw_clear(o, gpu, scene, encoder, batch, puffs, slot);
         if with_meshes and scene.auras > 0 {
