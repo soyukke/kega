@@ -134,6 +134,20 @@ pub struct Scene {
     pub wr: [128]i32,
     pub water_obstacles: i64,
     pub wo: [64]i32,
+    pub optics: bool,
+    pub opt: [16]i32,
+    pub contacts: i64,
+    pub ct: [256]i32,
+    pub shafts: i64,
+    pub sh: [384]i32,
+    pub motes: i64,
+    pub mt: [256]i32,
+    pub resonance: bool,
+    pub res: [12]i32,
+    pub coats: i64,
+    pub coat_data: [384]i32,
+    pub sways: i64,
+    pub sway_data: [512]i32,
 }
 
 pub fn material_plain() -> i64 {
@@ -313,6 +327,20 @@ pub fn new_scene() -> Scene {
         wr: [128]i32{},
         water_obstacles: 0,
         wo: [64]i32{},
+        optics: false,
+        opt: [16]i32{},
+        contacts: 0,
+        ct: [256]i32{},
+        shafts: 0,
+        sh: [384]i32{},
+        motes: 0,
+        mt: [256]i32{},
+        resonance: false,
+        res: [12]i32{},
+        coats: 0,
+        coat_data: [384]i32{},
+        sways: 0,
+        sway_data: [512]i32{},
     };
 }
 
@@ -339,6 +367,13 @@ pub fn clear_scene(var scene: Scene) -> void {
     scene.waters = 0;
     scene.water_ripples = 0;
     scene.water_obstacles = 0;
+    scene.optics = false;
+    scene.contacts = 0;
+    scene.shafts = 0;
+    scene.motes = 0;
+    scene.resonance = false;
+    scene.coats = 0;
+    scene.sways = 0;
 }
 
 pub fn mm(meters: f64) -> i32 {
@@ -1080,6 +1115,93 @@ pub fn scene_fingerprint(scene: Scene) -> i64 {
     }
     if scene.waters > 0 {
         hash = mix_waters(scene, hash);
+    }
+    if scene.optics or scene.contacts > 0 or scene.shafts > 0 or scene.motes > 0 or scene.resonance or scene.coats > 0 or scene.sways > 0 {
+        hash = mix_optics(scene, hash);
+    }
+    return hash;
+}
+
+pub fn opt_count(scene: Scene, kind: i64) -> i64 {
+    if kind == 0 {
+        if scene.optics {
+            return 1;
+        }
+        return 0;
+    }
+    if kind == 1 {
+        return scene.contacts;
+    }
+    if kind == 2 {
+        return scene.shafts;
+    }
+    if kind == 3 {
+        return scene.motes;
+    }
+    if kind == 4 {
+        if scene.resonance {
+            return 1;
+        }
+        return 0;
+    }
+    if kind == 5 {
+        return scene.coats;
+    }
+    return scene.sways;
+}
+
+pub fn opt_stride(kind: i64) -> i64 {
+    if kind == 0 or kind == 2 {
+        return 16;
+    }
+    if kind == 1 {
+        return 8;
+    }
+    if kind == 3 {
+        return 32;
+    }
+    if kind == 4 {
+        return 12;
+    }
+    if kind == 5 {
+        return 6;
+    }
+    return 4;
+}
+
+pub fn opt_at(scene: Scene, kind: i64, idx: i64) -> i32 {
+    if kind == 0 {
+        return scene.opt[idx];
+    }
+    if kind == 1 {
+        return scene.ct[idx];
+    }
+    if kind == 2 {
+        return scene.sh[idx];
+    }
+    if kind == 3 {
+        return scene.mt[idx];
+    }
+    if kind == 4 {
+        return scene.res[idx];
+    }
+    if kind == 5 {
+        return scene.coat_data[idx];
+    }
+    return scene.sway_data[idx];
+}
+
+fn mix_optics(scene: Scene, start: i64) -> i64 {
+    var hash = start;
+    for 0..7 |kind| {
+        let count = opt_count(scene, kind);
+        if count > 0 {
+            hash = mix(hash, count + 13001 + kind * 7);
+            let n = count * opt_stride(kind);
+            for 0..n |k| {
+                hash = mix(hash, cast<i64>(opt_at(scene, kind, k)));
+            }
+        }
     }
     return hash;
 }

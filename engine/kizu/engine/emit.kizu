@@ -32,6 +32,7 @@ extern "browser" fn draw_water_obstacle(slot: i32, x: i32, z: i32, radius: i32, 
 extern "browser" fn use_env(sky: u32, ground: u32, ambient: i32, sun_color: u32, sun_power: i32, exposure: i32) -> void
 extern "browser" fn use_sky(zr: i32, zg: i32, zb: i32, hr: i32, hg: i32, hb: i32, fog_color: u32, fog_near: i32, fog_far: i32) -> void
 extern "browser" fn use_fog(density: i32) -> void
+extern "browser" fn draw_opt(kind: i32, slot: i32, at: i32, value: i32) -> void
 extern "browser" fn give_mesh(id: i32, name: []u8) -> void
 extern "browser" fn give_image(id: i32, name: []u8) -> void
 extern "browser" fn give_mesh_data(id: i32, vertices: usize, vertex_count: i32, indices: usize, index_count: i32, metallic: i32, roughness: i32, two_sided: i32, color: i32, detail_scale: i32, detail_bump: i32, detail_rough: i32, detail_kind: i32) -> void
@@ -238,7 +239,7 @@ fn emit_mesh_data(look: Look) -> void {
             let at = 128 + id * 128 + slot * 16;
             give(at, cast<f64>(m.pbr_start[slot]));
             let material = pbr_values(m.pbr_material[slot]);
-            for 0..13 |k| {
+            for 0..15 |k| {
                 give(at + 1 + k, material[k]);
             }
         }
@@ -374,6 +375,9 @@ fn emit_scene(scene: Scene) -> void {
         // SAFETY: use_fog receives scalars only.
         unsafe use_fog(scene.fog_density);
     }
+    if scene.optics or scene.contacts > 0 or scene.shafts > 0 or scene.motes > 0 or scene.resonance or scene.coats > 0 or scene.sways > 0 {
+        emit_optics(scene);
+    }
     // SAFETY: set_camera receives scalars only.
     unsafe set_camera(scene.eye[0], scene.eye[1], scene.eye[2], scene.target[0], scene.target[1], scene.target[2], scene.fov);
     for 0..scene.views |k| {
@@ -407,6 +411,19 @@ fn emit_waters(scene: Scene) -> void {
         let at = i * water_obstacle_stride();
         // SAFETY: draw_water_obstacle receives scalars only.
         unsafe draw_water_obstacle(cast<i32>(i), scene.wo[at], scene.wo[at + 1], scene.wo[at + 2], scene.wo[at + 3]);
+    }
+}
+
+fn emit_optics(scene: Scene) -> void {
+    for 0..7 |kind| {
+        let count = opt_count(scene, kind);
+        let stride = opt_stride(kind);
+        for 0..count |i| {
+            for 0..stride |k| {
+                // SAFETY: draw_opt receives scalars only.
+                unsafe draw_opt(cast<i32>(kind), cast<i32>(i), cast<i32>(k), opt_at(scene, kind, i * stride + k));
+            }
+        }
     }
 }
 

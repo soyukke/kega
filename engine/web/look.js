@@ -551,13 +551,185 @@ reflectedLight.indirectDiffuse = pbrAo * (reflectedLight.indirectDiffuse + kegaP
 reflectedLight.indirectSpecular = pbrAo * (reflectedLight.indirectSpecular + kegaPbr.x * pbrReflection);`);
 }
 
+const DIORAMA_VERTEX_PARS = /* glsl */ `
+uniform vec4 kegaResA;
+uniform vec4 kegaResB;
+uniform vec4 kegaResC;
+uniform vec3 kegaSway;
+varying vec3 vKegaWorldPos;
+vec3 kegaSwayOffset(vec3 wp, vec3 sway) {
+  if (kegaResC.z < 0.5 || sway.x <= 0.0001) return vec3(0.0);
+  float h = max(wp.y - sway.z, 0.0);
+  if (h <= 0.0001) return vec3(0.0);
+  float bend = sway.x * kegaResC.x * h * min(h * 0.55 + 0.45, 1.8);
+  float t = kegaResA.x;
+  float phase = kegaResA.y * 6.2831853;
+  float freq = kegaResB.w;
+  float w1 = sin(t * freq + wp.x * 0.72 + wp.z * 0.58);
+  float w2 = sin(t * freq * 2.17 - wp.x * 1.15 + phase);
+  float gust = 1.0 + 0.45 * kegaResA.z + 0.25 * kegaResA.w;
+  float dx = (kegaResB.y * 0.35 + 0.65) * (w1 * 0.7 + w2 * 0.3) * bend * gust;
+  float dz = (kegaResB.z * 0.35 + 0.45) * (w1 * 0.5 - w2 * 0.5) * bend * gust;
+  float dy = -0.12 * abs(w1) * bend;
+  return vec3(dx, dy, dz);
+}
+`;
+
+const DIORAMA_FRAGMENT_PARS = /* glsl */ `
+uniform vec4 kegaOptContact;
+uniform int kegaContactCount;
+uniform vec4 kegaContactPos[32];
+uniform vec4 kegaContactMeta[32];
+uniform vec4 kegaResA;
+uniform vec4 kegaResB;
+uniform vec4 kegaResC;
+uniform vec3 kegaSunDir;
+uniform vec3 kegaSunColor;
+uniform vec4 kegaCoat;
+uniform vec3 kegaSubColor;
+uniform vec3 kegaSway;
+varying vec3 vKegaWorldPos;
+float kegaCoatSoftbox(vec3 ray, vec3 direction, float size, float blur) {
+  float spread = size + blur;
+  return (size / spread) * exp((clamp(dot(ray, normalize(direction)), -1.0, 1.0) - 1.0) / spread);
+}
+vec3 kegaCoatEnv(vec3 ray, float rough) {
+  float blur = rough * rough * 0.36;
+  float key = kegaCoatSoftbox(ray, vec3(-0.65, 0.80, -0.45), 0.09, blur);
+  float strip = kegaCoatSoftbox(ray, vec3(0.77, 0.20, -0.55), 0.022, blur);
+  float rim = kegaCoatSoftbox(ray, vec3(0.15, 0.45, 0.88), 0.045, blur);
+  return vec3(0.045, 0.052, 0.065)
+       + key * vec3(2.8, 2.55, 2.23)
+       + strip * vec3(1.45, 1.72, 2.25)
+       + rim * vec3(2.5, 2.65, 2.95);
+}
+float kegaContactAo(vec3 wp, vec3 wn) {
+  float ao = 1.0;
+  if (kegaOptContact.x > 0.001) {
+    float dy = wp.y - kegaOptContact.z;
+    float crevice = exp(-max(dy, 0.0) / max(kegaOptContact.y, 0.05)) * smoothstep(-0.05, 0.02, dy);
+    float side = 1.0 - max(wn.y, 0.0);
+    ao *= 1.0 - kegaOptContact.x * 0.55 * crevice * (0.35 + 0.65 * side);
+  }
+  float upMask = smoothstep(0.1, 0.5, wn.y);
+  if (kegaContactCount > 0 && upMask > 0.001) {
+    for (int i = 0; i < 32; i++) {
+      if (i >= kegaContactCount) break;
+      vec4 cp = kegaContactPos[i];
+      vec4 cm = kegaContactMeta[i];
+      float dy = wp.y - cp.y;
+      if (dy < -0.08 || dy > cm.z * 1.6) continue;
+      vec2 d = vec2((wp.x - cp.x) * cp.w, (wp.z - cp.z) * cm.x);
+      float d2 = dot(d, d);
+      if (d2 > 3.2) continue;
+      float radial = exp(-d2 * 1.35) * smoothstep(3.2, 0.0, d2);
+      float vert = exp(-max(dy, 0.0) / max(cm.z * 0.45, 0.02)) * smoothstep(-0.08, 0.01, dy);
+      ao *= 1.0 - cm.y * radial * vert * upMask;
+    }
+  }
+  return clamp(ao, 0.12, 1.0);
+}
+vec3 kegaCoatAndSub(vec3 baseRgb, vec3 N, vec3 V, vec3 L, vec3 sunCol, vec4 coat, vec3 subCol) {
+  vec3 add = vec3(0.0);
+  float ndv = max(dot(N, V), 0.001);
+  float ndl = max(dot(N, L), 0.0);
+  if (coat.x > 0.001) {
+    float rc = clamp(coat.y, 0.04, 1.0);
+    float a = rc * rc;
+    float a2 = a * a;
+    vec3 H = normalize(V + L);
+    float ndh = max(dot(N, H), 0.0);
+    float vdh = max(dot(V, H), 0.0);
+    float denom = ndh * ndh * (a2 - 1.0) + 1.0;
+    float D = a2 / (3.14159265 * denom * denom + 0.0001);
+    float k = (rc + 1.0) * (rc + 1.0) * 0.125;
+    float gv = ndv / (ndv * (1.0 - k) + k);
+    float gl = ndl / (ndl * (1.0 - k) + k);
+    float fcH = 0.04 + 0.96 * pow(1.0 - vdh, 5.0);
+    float fcV = 0.04 + 0.96 * pow(1.0 - ndv, 5.0);
+    vec3 specDirect = sunCol * (D * gv * gl * fcH / (4.0 * ndv * max(ndl, 0.001) + 0.001)) * ndl;
+    vec3 R = reflect(-V, N);
+    vec3 envCoat = kegaCoatEnv(R, rc) * 0.45 + mix(vec3(0.08, 0.09, 0.11), vec3(0.55, 0.65, 0.82), clamp(R.y * 0.5 + 0.5, 0.0, 1.0)) * 0.45;
+    add += coat.x * (specDirect + envCoat * fcV);
+  }
+  if (coat.z > 0.001) {
+    float rawNdl = dot(N, L);
+    float wrap = max((rawNdl + 0.5) / 1.5, 0.0) - ndl;
+    float back = pow(clamp(dot(V, -L + N * 0.45), 0.0, 1.0), 3.0) * 0.7;
+    float rim = pow(1.0 - ndv, 2.6) * (0.3 + 0.7 * clamp(rawNdl * 0.5 + 0.5, 0.0, 1.0));
+    add += coat.z * subCol * (0.35 + 0.65 * baseRgb) * (sunCol * (wrap * 0.65 + back * 0.65) + vec3(0.45, 0.38, 0.30) * rim * 0.65);
+  }
+  return add;
+}
+`;
+
+function dioramaShader(shader, diorama) {
+  Object.assign(shader.uniforms, diorama.shared, {
+    kegaCoat: diorama.coat,
+    kegaSubColor: diorama.subColor,
+    kegaSway: diorama.sway,
+  });
+  shader.vertexShader = shader.vertexShader
+    .replace("#include <common>", `#include <common>\n${DIORAMA_VERTEX_PARS}`)
+    .replace(
+      "#include <project_vertex>",
+      `vec4 mvPosition = vec4( transformed, 1.0 );
+#ifdef USE_BATCHING
+  mvPosition = batchingMatrix * mvPosition;
+#endif
+#ifdef USE_INSTANCING
+  mvPosition = instanceMatrix * mvPosition;
+#endif
+vec4 kegaWp = modelMatrix * mvPosition;
+kegaWp.xyz += kegaSwayOffset( kegaWp.xyz, kegaSway );
+vKegaWorldPos = kegaWp.xyz;
+mvPosition = viewMatrix * kegaWp;
+gl_Position = projectionMatrix * mvPosition;`,
+    );
+  if (diorama.lit) {
+    shader.fragmentShader = shader.fragmentShader
+      .replace("#include <common>", `#include <common>\n${DIORAMA_FRAGMENT_PARS}`)
+      .replace(
+        "#include <emissivemap_fragment>",
+        `#include <emissivemap_fragment>
+totalEmissiveRadiance *= (1.0 + kegaSway.y * kegaResC.z * (0.55 * kegaResA.z + 0.35 * kegaResA.w + 0.22 * kegaResB.x));`,
+      )
+      .replace(
+        "#include <aomap_fragment>",
+        `#include <aomap_fragment>
+vec3 kegaWn = normalize(inverseTransformDirection(normal, viewMatrix));
+vec3 kegaWv = normalize(inverseTransformDirection(geometryViewDir, viewMatrix));
+float kegaCao = kegaContactAo(vKegaWorldPos, kegaWn);
+reflectedLight.indirectDiffuse *= kegaCao;
+reflectedLight.indirectSpecular *= kegaCao;
+reflectedLight.directDiffuse *= mix(0.42, 1.0, kegaCao);
+if (kegaCoat.x > 0.001 || kegaCoat.z > 0.001) {
+  vec3 kegaCoatAdd = kegaCoatAndSub(diffuseColor.rgb, kegaWn, kegaWv, kegaSunDir, kegaSunColor, kegaCoat, kegaSubColor);
+  float kegaFcV = 0.04 + 0.96 * pow(1.0 - max(dot(kegaWn, kegaWv), 0.001), 5.0);
+  reflectedLight.directDiffuse *= (1.0 - 0.22 * kegaCoat.x * kegaFcV);
+  reflectedLight.indirectDiffuse *= (1.0 - 0.22 * kegaCoat.x * kegaFcV);
+  reflectedLight.directSpecular += kegaCoatAdd * kegaCao;
+}`,
+      );
+  } else {
+    shader.fragmentShader = shader.fragmentShader
+      .replace("#include <common>", `#include <common>\nuniform vec4 kegaResA;\nuniform vec4 kegaResB;\nuniform vec4 kegaResC;\nuniform vec3 kegaSway;\nvarying vec3 vKegaWorldPos;`)
+      .replace(
+        "#include <dithering_fragment>",
+        `gl_FragColor.rgb *= (1.0 + kegaSway.y * kegaResC.z * (0.55 * kegaResA.z + 0.35 * kegaResA.w + 0.22 * kegaResB.x));\n#include <dithering_fragment>`,
+      );
+  }
+}
+
 function codeShader(material, shader, specular) {
   if (material.userData.kegaPbr) pbrShader(shader, material, specular);
   if (material.userData.kegaDetail) detailShader(shader, material.userData.kegaDetail);
   if (material.userData.kegaFactors === true) factorShader(shader);
+  if (material.userData.kegaDiorama) dioramaShader(shader, material.userData.kegaDiorama);
 }
 function codeKey(material) {
-  return `${material.userData.kegaPbr ? "-pbr" : ""}${material.userData.kegaDetail ? "-detail" : ""}${material.userData.kegaFactors === true ? "-factors" : ""}`;
+  const d = material.userData.kegaDiorama;
+  return `${material.userData.kegaPbr ? "-pbr" : ""}${material.userData.kegaDetail ? "-detail" : ""}${material.userData.kegaFactors === true ? "-factors" : ""}${d ? (d.lit ? "-dio-lit" : "-dio-basic") : ""}`;
 }
 function withCode(material) {
   if (codeKey(material) === "") return material;
@@ -1690,6 +1862,324 @@ const PUFF_FRAGMENT = /* glsl */ `
   }
 `;
 
+// 決定論ベクトル風場パーティクル (motes.kizu の mote_one / motes_fill と同じ式)。
+function moteWrap(v) {
+  return v - Math.floor(v);
+}
+function moteEdgeFade(u) {
+  const d = Math.min(u, 1 - u);
+  const t = Math.min(Math.max(d / 0.12, 0), 1);
+  return t * t * (3 - 2 * t);
+}
+function moteOne(v, i, res, out) {
+  const val = (k) => v[k] / 1000;
+  const blend = v[0];
+  const colorA = v[2];
+  const colorB = v[3];
+  const sizeBase = val(4);
+  const alphaBase = val(5);
+  const glow = val(6);
+  let wx = val(7);
+  const wy = val(8);
+  let wz = val(9);
+  const amp = val(10);
+  const freq = val(11);
+  const speed = val(12);
+  const twinkle = val(13);
+  const streak = val(14);
+  const soft = val(15);
+  const cx = val(16);
+  const cy = val(17);
+  const cz = val(18);
+  const ex = val(19);
+  const ey = val(20);
+  const ez = val(21);
+  const t = val(22);
+  const seed = v[23];
+  let resBeat = 0;
+  let resBass = 0;
+  let resHigh = 0;
+  if (res) {
+    resBeat = res[2] / 1000;
+    resBass = res[3] / 1000;
+    resHigh = res[5] / 1000;
+    wx += (res[6] / 1000) * 0.25;
+    wz += (res[7] / 1000) * 0.25;
+  }
+  const h = seed * 131 + i * 17 + 1;
+  const u0 = puffUnit(h + 1);
+  const u1 = puffUnit(h + 2);
+  const u2 = puffUnit(h + 3);
+  const u3 = puffUnit(h + 4);
+  const u4 = puffUnit(h + 5);
+  const u5 = puffUnit(h + 6);
+  const pace = 0.7 + 0.6 * u3;
+  const ux = moteWrap(u0 + (wx * pace * t) / (2 * ex));
+  const uy = moteWrap(u1 + (wy * pace * t) / (2 * ey));
+  const uz = moteWrap(u2 + (wz * pace * t) / (2 * ez));
+  const bx = cx + (ux - 0.5) * 2 * ex;
+  const by = cy + (uy - 0.5) * 2 * ey;
+  const bz = cz + (uz - 0.5) * 2 * ez;
+  const phase = 6.283185307179586 * u4;
+  const wt = t * speed;
+  const gust = 1 + 0.35 * resBass;
+  const a1 = freq * by + wt + phase;
+  const a2 = freq * bz - wt * 0.83 + phase * 1.3;
+  const a3 = freq * bx + wt * 0.71 - phase * 0.7;
+  const dx = amp * gust * (Math.sin(a1) + 0.5 * Math.cos(a2));
+  const dy = amp * gust * (0.75 * Math.sin(a2 + 1.1) + 0.4 * Math.cos(a3));
+  const dz = amp * gust * (Math.sin(a3 + 2.2) + 0.5 * Math.cos(a1 - 0.9));
+  const vx = wx * pace + amp * speed * gust * (Math.cos(a1) + 0.415 * Math.sin(a2));
+  const vy = wy * pace + amp * speed * gust * (-0.6225 * Math.cos(a2 + 1.1) - 0.284 * Math.sin(a3));
+  const vz = wz * pace + amp * speed * gust * (0.71 * Math.cos(a3 + 2.2) - 0.5 * Math.sin(a1 - 0.9));
+  const fade = moteEdgeFade(ux) * moteEdgeFade(uy) * moteEdgeFade(uz);
+  const pulse = 0.5 + 0.5 * Math.sin(t * (2.2 + 2.8 * u5) + phase + resBeat * 6.283185307179586);
+  const shimmer = (1 - twinkle * 0.65 + twinkle * 0.65 * pulse) * (1 + 0.3 * resHigh * twinkle);
+  const alpha = Math.min(alphaBase * fade * shimmer, 1);
+  if (alpha <= 0.004) return false;
+  const c0 = puffRgb(colorA);
+  const c1 = puffRgb(colorB);
+  const glowNow = glow * (1 + 0.45 * resBass * twinkle + 0.35 * resHigh * pulse);
+  out[0] = bx + dx;
+  out[1] = by + dy;
+  out[2] = bz + dz;
+  out[3] = Math.max(sizeBase * (0.65 + 0.7 * u3) * (0.85 + 0.3 * pulse), 0.002);
+  out[4] = vx * streak;
+  out[5] = vy * streak;
+  out[6] = vz * streak;
+  out[7] = u4 * 37;
+  for (let c = 0; c < 3; c += 1) out[8 + c] = (c0[c] + (c1[c] - c0[c]) * u5) * glowNow;
+  out[11] = alpha;
+  out[12] = soft;
+  out[13] = 0;
+  out[14] = t;
+  out[15] = blend === 0 ? 0.85 : 0;
+  out[16] = blend;
+  return true;
+}
+function moteFill(v, eye, front, res, out) {
+  let n = 0;
+  const count = v[1];
+  const sorted = v[0] === 0;
+  const far = new Float64Array(256);
+  const one = new Float64Array(20);
+  for (let i = 0; i < count; i += 1) {
+    if (!moteOne(v, i, res, one)) continue;
+    const key = (one[0] - eye[0]) * front[0] + (one[1] - eye[1]) * front[1] + (one[2] - eye[2]) * front[2];
+    let at = n;
+    if (sorted) {
+      while (at > 0 && far[at - 1] < key) {
+        far[at] = far[at - 1];
+        out.copyWithin(at * 20, (at - 1) * 20, at * 20);
+        at -= 1;
+      }
+    }
+    far[at] = key;
+    out.set(one, at * 20);
+    n += 1;
+  }
+  return n;
+}
+
+// 解析ボリューム光シャフト (add_shaft): 円柱ビルボード + 木漏れ日条紋 + 共鳴呼吸。
+const SHAFT_VERTEX = /* glsl */ `
+  attribute vec4 sa;
+  attribute vec4 sb;
+  attribute vec4 sc;
+  attribute vec4 sd;
+  varying vec2 vUv;
+  varying vec4 vColor;
+  varying vec4 vMeta;
+  varying float vGrazing;
+  void main() {
+    vec3 origin = sa.xyz;
+    vec3 dir = normalize(sb.xyz);
+    float len = sa.w;
+    float v = position.y * 0.5 + 0.5;
+    float r = mix(sb.w, sd.x, v);
+    vec3 spine = origin + dir * (len * v);
+    vec3 toCam = normalize(cameraPosition - spine);
+    vec3 side = cross(dir, toCam);
+    float sideLen = length(side);
+    vGrazing = smoothstep(0.08, 0.38, sideLen);
+    side = sideLen > 0.0001 ? side / sideLen : vec3(1.0, 0.0, 0.0);
+    vec3 world = spine + side * (position.x * r);
+    gl_Position = projectionMatrix * viewMatrix * vec4(world, 1.0);
+    vUv = vec2(position.x, v);
+    vColor = sc;
+    vMeta = sd;
+  }
+`;
+
+const SHAFT_FRAGMENT = /* glsl */ `
+  uniform vec4 kegaResA;
+  uniform vec4 kegaResC;
+  varying vec2 vUv;
+  varying vec4 vColor;
+  varying vec4 vMeta;
+  varying float vGrazing;
+  void main() {
+    float u = vUv.x;
+    float v = vUv.y;
+    float radial = pow(max(1.0 - u * u, 0.0), 1.3 + vMeta.y * 1.4);
+    float along = smoothstep(0.0, 0.18, v) * smoothstep(1.0, 0.14, v) * (1.0 - 0.32 * v);
+    float t = kegaResA.x;
+    float rays = vMeta.z;
+    float phase = vMeta.w;
+    float s1 = sin(u * 9.0 + phase + t * 0.45);
+    float s2 = cos(u * 4.7 - v * 2.5 - phase * 0.7 - t * 0.28);
+    float striation = 1.0 - rays * 0.48 + rays * 0.48 * (0.5 + 0.5 * s1 * s2);
+    float breath = 1.0 + kegaResC.y * kegaResC.z * (0.28 * kegaResA.z + 0.16 * sin(kegaResA.y * 6.2831853));
+    float intensity = radial * along * vGrazing * striation * vColor.a * breath;
+    if (intensity < 0.001) discard;
+    gl_FragColor = vec4(vColor.rgb * intensity, 0.0);
+  }
+`;
+
+// チルトシフト被写界深度 + スクリーン空間薄明光線ポストパス (optics.kizu の Optics と同じ式)。
+class OpticsPass extends Pass {
+  constructor(scene, view, sunDir) {
+    super();
+    this.scene = scene;
+    this.view = view;
+    this.sunDir = sunDir;
+    this.enabled = false;
+    this.depthNeeded = false;
+    this.depth = new THREE.WebGLRenderTarget(1, 1, { minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter });
+    this.depth.depthTexture = new THREE.DepthTexture(1, 1, THREE.FloatType);
+    this.plain = new THREE.MeshBasicMaterial({ colorWrite: false });
+    this.hidden = [];
+    this.sunWorld = new THREE.Vector3();
+    this.sunClip = new THREE.Vector4();
+    this.front = new THREE.Vector3();
+    this.material = new THREE.ShaderMaterial({
+      uniforms: {
+        tDiffuse: { value: null },
+        tDepth: { value: this.depth.depthTexture },
+        size: { value: new THREE.Vector2(1, 1) },
+        planes: { value: new THREE.Vector2(0.1, 1500) },
+        dofA: { value: new THREE.Vector4(0, 0.52, 0.16, 0) },
+        dofB: { value: new THREE.Vector4(7.5, 0, 6.0, 0) },
+        raysA: { value: new THREE.Vector4(0, 0.85, 0.94, 0) },
+        raysColor: { value: new THREE.Vector3(1, 0.9, 0.69) },
+        sunScreen: { value: new THREE.Vector4(0.5, 0.8, 0, 1) },
+      },
+      vertexShader: FULL_VERTEX,
+      fragmentShader: /* glsl */ `
+        uniform sampler2D tDiffuse;
+        uniform sampler2D tDepth;
+        uniform vec2 size;
+        uniform vec2 planes;
+        uniform vec4 dofA;
+        uniform vec4 dofB;
+        uniform vec4 raysA;
+        uniform vec3 raysColor;
+        uniform vec4 sunScreen;
+        varying vec2 vUv;
+        float linearDepth(vec2 uv) {
+          float d = texture2D(tDepth, uv).r;
+          if (d >= 0.99999) return planes.y;
+          return planes.x * planes.y / (planes.y - d * (planes.y - planes.x));
+        }
+        void main() {
+          vec4 base = texture2D(tDiffuse, vUv);
+          vec3 col = base.rgb;
+          if (dofA.x > 0.001 && dofB.x > 0.05) {
+            float screenY = 1.0 - vUv.y;
+            vec2 p = vec2(vUv.x - 0.5, screenY - dofA.y);
+            float distBand = abs(p.y * cos(dofA.w) - p.x * sin(dofA.w));
+            float coc = smoothstep(dofA.z, dofA.z + 0.28, distBand);
+            if (dofB.y > 0.001) {
+              float z = linearDepth(vUv);
+              float cocDepth = clamp(abs(z - dofB.y) / max(dofB.z, 0.25), 0.0, 1.0);
+              coc = mix(coc, max(coc * 0.6, cocDepth), 0.58);
+            }
+            coc = clamp(coc * dofA.x, 0.0, 1.0);
+            if (coc > 0.015) {
+              float radius = coc * dofB.x * (size.y / 720.0);
+              vec2 invSize = 1.0 / max(size, vec2(1.0));
+              vec3 acc = col;
+              float wSum = 1.0;
+              for (int i = 0; i < 16; i++) {
+                float fi = float(i) + 0.5;
+                float r = sqrt(fi / 16.0) * radius;
+                float a = fi * 2.39996323;
+                vec2 suv = clamp(vUv + vec2(cos(a), sin(a)) * r * invSize, vec2(0.001), vec2(0.999));
+                vec3 sc = texture2D(tDiffuse, suv).rgb;
+                float luma = dot(sc, vec3(0.2126, 0.7152, 0.0722));
+                float w = 1.0 + 0.75 * luma * luma;
+                acc += sc * w;
+                wSum += w;
+              }
+              col = acc / wSum;
+            }
+          }
+          if (raysA.x > 0.001 && sunScreen.z > 0.001) {
+            vec2 delta = (vUv - sunScreen.xy) * (raysA.y / 12.0);
+            vec2 cur = vUv;
+            float decay = 1.0;
+            vec3 scatter = vec3(0.0);
+            for (int k = 0; k < 12; k++) {
+              cur -= delta;
+              vec2 suv = clamp(cur, vec2(0.001), vec2(0.999));
+              vec3 sc = texture2D(tDiffuse, suv).rgb;
+              float d = texture2D(tDepth, suv).r;
+              float skyW = smoothstep(0.92, 0.9995, d);
+              float hi = max(dot(sc, vec3(0.299, 0.587, 0.114)) - 0.55, 0.0);
+              scatter += (sc * (hi * 0.95 + skyW * 0.26)) * decay;
+              decay *= raysA.z;
+            }
+            float sunDist = length((vUv - sunScreen.xy) * vec2(size.x / max(size.y, 1.0), 1.0));
+            float halo = exp(-sunDist * 2.2) * 0.18;
+            vec3 rays = (scatter * (1.0 / 12.0) + vec3(halo)) * raysColor * raysA.x * sunScreen.z * sunScreen.w;
+            col = clamp(col + rays * (1.0 - col * 0.55), 0.0, 1.0);
+          }
+          gl_FragColor = vec4(col, base.a);
+        }
+      `,
+    });
+    this.fsQuad = new FullScreenQuad(this.material);
+  }
+  setSize(width, height) {
+    this.depth.setSize(width, height);
+    this.material.uniforms.size.value.set(width, height);
+  }
+  render(renderer, writeBuffer, readBuffer) {
+    const { scene, view, hidden } = this;
+    if (this.depthNeeded) {
+      hidden.length = 0;
+      scene.traverseVisible((node) => {
+        if ((node.isMesh || node.isPoints || node.isSprite || node.isLine) && node.material && (node.material.transparent || node.material.depthWrite === false)) hidden.push(node);
+      });
+      for (const node of hidden) node.visible = false;
+      const background = scene.background;
+      const shadows = renderer.shadowMap.autoUpdate;
+      scene.background = null;
+      scene.overrideMaterial = this.plain;
+      renderer.shadowMap.autoUpdate = false;
+      renderer.setRenderTarget(this.depth);
+      renderer.clear();
+      renderer.render(scene, view);
+      scene.overrideMaterial = null;
+      scene.background = background;
+      renderer.shadowMap.autoUpdate = shadows;
+      for (const node of hidden) node.visible = true;
+    }
+    this.material.uniforms.planes.value.set(view.near, view.far);
+    view.getWorldDirection(this.front);
+    const align = Math.max(0, Math.min(1, (this.front.dot(this.sunDir) + 0.25) / 0.95));
+    this.sunWorld.copy(view.position).addScaledVector(this.sunDir, 500);
+    this.sunClip.set(this.sunWorld.x, this.sunWorld.y, this.sunWorld.z, 1).applyMatrix4(view.matrixWorldInverse).applyMatrix4(view.projectionMatrix);
+    const w = Math.max(Math.abs(this.sunClip.w), 0.0001);
+    const sx = Math.max(-0.35, Math.min(1.35, (this.sunClip.x / w) * 0.5 + 0.5));
+    const sy = Math.max(-0.35, Math.min(1.35, (this.sunClip.y / w) * 0.5 + 0.5));
+    this.material.uniforms.sunScreen.value.set(sx, sy, align, this.material.uniforms.sunScreen.value.w);
+    this.material.uniforms.tDiffuse.value = readBuffer.texture;
+    renderer.setRenderTarget(this.renderToScreen ? null : writeBuffer);
+    this.fsQuad.render(renderer);
+  }
+}
+
 // 解析水面 (kizu の add_water・set_water_ripples・add_water_obstacle): 6 層トロコイド/Gerstner 波 + 16 枠 O(1) 波紋リングバッファ +
 // Schlick フレネル反射 + Beer-Lambert 水深吸収 + Snell 水底屈折 + 2 層色分散コースティクス + GGX 太陽煌めき + 岸辺/障害物白泡。
 // 式は engine/kizu/engine/water.kizu・mac_gpu.kizu・win_gpu.kizu と同一。
@@ -2165,6 +2655,113 @@ export function createLook(canvasHost, materials = {}, values) {
   }
   if (godot && spec.glow.mode === 1) composer.addPass(new GodotGlowOverPass(godot, byWhite(spec)));
   else if (soft && !godot) composer.addPass(new GlowOverPass(bloom, spec.glow.mode, byWhite(spec)));
+  const opticsPass = new OpticsPass(scene, view, sun.clone().normalize());
+  composer.addPass(opticsPass);
+
+  const dioramaShared = {
+    kegaOptContact: { value: new THREE.Vector4(0, 0.45, 0, 0) },
+    kegaContactCount: { value: 0 },
+    kegaContactPos: { value: Array.from({ length: 32 }, () => new THREE.Vector4()) },
+    kegaContactMeta: { value: Array.from({ length: 32 }, () => new THREE.Vector4()) },
+    kegaResA: { value: new THREE.Vector4(0, 0, 0, 0) },
+    kegaResB: { value: new THREE.Vector4(0, 0.6, 0.25, 2.2) },
+    kegaResC: { value: new THREE.Vector4(1, 0, 0, 0) },
+    kegaSunDir: { value: sun.clone().normalize() },
+    kegaSunColor: { value: new THREE.Vector3().set(...puffRgb(spec.sun.color)).multiplyScalar(spec.sun.intensity) },
+  };
+  let dioramaActive = false;
+  let lightBreath = 1;
+  function makeDiorama(material, baseCoat = null, baseSub = null) {
+    return {
+      shared: dioramaShared,
+      coat: { value: baseCoat ? baseCoat.clone() : new THREE.Vector4(0, 0.08, 0, 0) },
+      subColor: { value: baseSub ? baseSub.clone() : new THREE.Vector3(1.0, 0.31, 0.11) },
+      sway: { value: new THREE.Vector3(0, 0, 0) },
+      lit: Boolean(material.isMeshStandardMaterial || material.isMeshPhysicalMaterial),
+    };
+  }
+  function ensureDiorama(material, specular = null) {
+    if (material.userData.kegaDiorama) return material.userData.kegaDiorama;
+    const d = makeDiorama(material);
+    material.userData.kegaDiorama = d;
+    if (specular) withSpecular(material, specular);
+    else {
+      withCode(material);
+      material.needsUpdate = true;
+    }
+    return d;
+  }
+  function activateDiorama() {
+    if (dioramaActive) return;
+    dioramaActive = true;
+    for (const id of [PLAIN, METAL, GLASS]) {
+      if (list[id]) ensureDiorama(list[id]);
+    }
+    for (const mesh of extras) {
+      if (mesh) ensureDiorama(mesh.material, mesh.userData.specular);
+    }
+    for (const pool of copies) {
+      if (!pool) continue;
+      for (const copy of pool) {
+        if (!copy) continue;
+        copy.object.traverse((node) => {
+          if (node.isMesh && !node.material.userData.kegaDiorama) ensureDiorama(node.material, copy.specular);
+        });
+      }
+    }
+    for (const tpl of templates) {
+      if (!tpl) continue;
+      tpl.traverse((node) => {
+        if (node.isMesh && !node.material.userData.kegaDiorama) ensureDiorama(node.material);
+      });
+    }
+  }
+  function applyCoatUniform(diorama, coat, baseCoat, baseSub) {
+    if (coat) {
+      diorama.coat.value.set(coat.clearcoat * M, Math.max(coat.rough * M, 0.04), coat.subsurface * M, 0);
+      const rgb = puffRgb(coat.color);
+      diorama.subColor.value.set(rgb[0], rgb[1], rgb[2]);
+    } else if (baseCoat) {
+      diorama.coat.value.copy(baseCoat);
+      diorama.subColor.value.copy(baseSub);
+    } else {
+      diorama.coat.value.set(0, 0.08, 0, 0);
+    }
+  }
+  function applySwayUniform(diorama, sway) {
+    if (sway) diorama.sway.value.set(sway.sway * M, sway.pulse * M, sway.anchor * M);
+    else diorama.sway.value.set(0, 0, 0);
+  }
+
+  // 解析ボリューム光シャフト (add_shaft)。最大 24 本の円柱ビルボードクワッド。
+  const MAX_SHAFTS = 24;
+  const shaftGeometry = new THREE.InstancedBufferGeometry();
+  shaftGeometry.setAttribute("position", new THREE.Float32BufferAttribute([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, -1, 0, 1, 1, 0, -1, 1, 0], 3));
+  for (const name of ["sa", "sb", "sc", "sd"]) {
+    const attr = new THREE.InstancedBufferAttribute(new Float32Array(MAX_SHAFTS * 4), 4);
+    attr.setUsage(THREE.DynamicDrawUsage);
+    shaftGeometry.setAttribute(name, attr);
+  }
+  shaftGeometry.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 1e6);
+  const shaftMaterial = new THREE.ShaderMaterial({
+    uniforms: { kegaResA: dioramaShared.kegaResA, kegaResC: dioramaShared.kegaResC },
+    vertexShader: SHAFT_VERTEX,
+    fragmentShader: SHAFT_FRAGMENT,
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    toneMapped: false,
+    blending: THREE.CustomBlending,
+    blendSrc: THREE.OneFactor,
+    blendDst: THREE.OneMinusSrcAlphaFactor,
+    blendSrcAlpha: THREE.OneFactor,
+    blendDstAlpha: THREE.OneMinusSrcAlphaFactor,
+  });
+  const shaftMesh = new THREE.Mesh(shaftGeometry, shaftMaterial);
+  shaftMesh.frustumCulled = false;
+  shaftMesh.renderOrder = 95000;
+  shaftMesh.visible = false;
+  scene.add(shaftMesh);
 
   const matrix = new THREE.Matrix4();
   const position = new THREE.Vector3();
@@ -2200,7 +2797,7 @@ export function createLook(canvasHost, materials = {}, values) {
     const rough = s.rough < 0 || s.rough === Math.round(list[b.material].roughness * 1000);
     return rough && s.specular === 1000 && s.fresnel === 1000 ? undefined : s;
   }
-  function extra(k, kind, surface) {
+  function extra(k, kind, surface, coat, sway) {
     let mesh = extras[k];
     if (!mesh) {
       mesh = new THREE.Mesh(box, copyOf(list[kind]));
@@ -2209,20 +2806,33 @@ export function createLook(canvasHost, materials = {}, values) {
       extras[k] = mesh;
     }
     const shiny = surface !== undefined && (surface.specular !== 1000 || surface.fresnel !== 1000);
-    if (mesh.userData.kind !== kind || Boolean(mesh.userData.specular) !== shiny) {
+    const needsDiorama = dioramaActive || coat !== undefined || sway !== undefined;
+    if (mesh.userData.kind !== kind || Boolean(mesh.userData.specular) !== shiny || Boolean(mesh.userData.diorama) !== needsDiorama) {
       mesh.material.dispose();
       mesh.material = copyOf(list[kind]);
       mesh.renderOrder = specs[kind].top ? 10 : 0;
       mesh.userData.kind = kind;
       mesh.userData.specular = null;
+      mesh.userData.diorama = null;
+      if (needsDiorama) {
+        mesh.userData.diorama = makeDiorama(mesh.material);
+        mesh.material.userData.kegaDiorama = mesh.userData.diorama;
+      }
       if (shiny) {
         mesh.userData.specular = { f0: { value: 1 }, f90: { value: 1 } };
         withSpecular(mesh.material, mesh.userData.specular);
+      } else if (needsDiorama) {
+        withCode(mesh.material);
+        mesh.material.needsUpdate = true;
       }
     }
     if (mesh.userData.specular) {
       mesh.userData.specular.f0.value = surface.specular / 1000;
       mesh.userData.specular.f90.value = surface.fresnel / 1000;
+    }
+    if (mesh.userData.diorama) {
+      applyCoatUniform(mesh.userData.diorama, coat, null, null);
+      applySwayUniform(mesh.userData.diorama, sway);
     }
     if ("roughness" in mesh.material) mesh.material.roughness = surface !== undefined && surface.rough >= 0 ? surface.rough / 1000 : list[kind].roughness;
     mesh.visible = true;
@@ -2375,19 +2985,41 @@ export function createLook(canvasHost, materials = {}, values) {
       }
     });
   }
-  function paint(copy, color$, glow, specular, fresnel) {
-    const key = glow > 0 || color$ !== 0xffffff || specular !== 1000 || fresnel !== 1000 ? `${color$}/${glow}/${specular}/${fresnel}` : 0;
-    if (copy.key === key) return;
+  function paint(copy, color$, glow, specular, fresnel, coat, sway) {
+    const hasDio = dioramaActive || coat !== undefined || sway !== undefined;
+    const key = glow > 0 || color$ !== 0xffffff || specular !== 1000 || fresnel !== 1000 || coat !== undefined || sway !== undefined
+      ? `${color$}/${glow}/${specular}/${fresnel}/${coat ? `${coat.clearcoat}:${coat.rough}:${coat.subsurface}:${coat.color}` : ""}/${sway ? `${sway.sway}:${sway.pulse}:${sway.anchor}` : ""}`
+      : 0;
+    if (copy.key === key && (!hasDio || copy.dioramaReady)) return;
     copy.key = key;
     if (!copy.materials) {
       copy.materials = [];
       copy.object.traverse((node) => {
         if (!node.isMesh) return;
         const base = node.material;
+        const baseDio = base.userData.kegaDiorama;
         node.material = base.clone();
+        if (baseDio) {
+          node.material.userData.kegaDiorama = makeDiorama(node.material, baseDio.coat.value, baseDio.subColor.value);
+        }
         withCode(node.material);
-        copy.materials.push({ material: node.material, color: base.color.clone(), emissive: base.emissive?.clone(), intensity: base.emissiveIntensity });
+        copy.materials.push({
+          material: node.material,
+          color: base.color.clone(),
+          emissive: base.emissive?.clone(),
+          intensity: base.emissiveIntensity,
+          baseCoat: baseDio ? baseDio.coat.value.clone() : null,
+          baseSub: baseDio ? baseDio.subColor.value.clone() : null,
+        });
       });
+    }
+    if (hasDio) {
+      copy.dioramaReady = true;
+      for (const entry of copy.materials) {
+        const d = ensureDiorama(entry.material, copy.specular);
+        applyCoatUniform(d, coat, entry.baseCoat, entry.baseSub);
+        applySwayUniform(d, sway);
+      }
     }
     // 鏡面反射の強さを変えるまでは元の shader のまま描く (既定の 1 で絵が変わらないように)。
     if ((specular !== 1000 || fresnel !== 1000) && !copy.specular) {
@@ -2585,7 +3217,7 @@ export function createLook(canvasHost, materials = {}, values) {
         }
         const batched = b.shape === BLOCK && b.alpha >= OPAQUE && meshes[b.material];
         const surface = surfaceOf(b);
-        const instanced = batched && surface === undefined;
+        const instanced = batched && surface === undefined && b.coat === undefined && b.sway === undefined;
         if (instanced) {
           const mesh = meshes[b.material];
           matrix.compose(position, rotation, scale);
@@ -2594,7 +3226,7 @@ export function createLook(canvasHost, materials = {}, values) {
           mesh.count += 1;
           continue;
         }
-        const mesh = extra(k, list[b.material] ? b.material : PLAIN, surface);
+        const mesh = extra(k, list[b.material] ? b.material : PLAIN, surface, b.coat, b.sway);
         k += 1;
         shapeOf(mesh, b);
         if (shade) godotTint(mesh.material.color, b.color);
@@ -2627,7 +3259,7 @@ export function createLook(canvasHost, materials = {}, values) {
       for (const l of list$) {
         if (l.cone > 0) {
           const spot = spotAt(s);
-          spot.intensity = (l.power / 1000) * 500;
+          spot.intensity = (l.power / 1000) * 500 * lightBreath;
           spot.position.set(l.x * M, l.y * M, l.z * M);
           spot.target.position.set((l.x + l.dx) * M, (l.y + l.dy) * M, (l.z + l.dz) * M);
           spot.color.setHex(l.color);
@@ -2638,7 +3270,7 @@ export function createLook(canvasHost, materials = {}, values) {
           s += 1;
         } else {
           const point = pointAt(p);
-          point.intensity = (l.power / 1000) * 500;
+          point.intensity = (l.power / 1000) * 500 * lightBreath;
           point.position.set(l.x * M, l.y * M, l.z * M);
           point.color.setHex(l.color);
           point.distance = l.range * M;
@@ -2681,6 +3313,19 @@ export function createLook(canvasHost, materials = {}, values) {
           material.emissive.setHex(pbr[3]);
           material.emissiveIntensity = pbr[4];
           material.userData.kegaPbr = pbr;
+          const packedCoat = pbr[13] ?? 0;
+          const packedSub = pbr[14] ?? 0;
+          const cc = Math.floor(packedCoat / 10000) / 1000;
+          const cr = Math.max((packedCoat % 10000) / 1000, 0.04);
+          const ss = Math.floor(packedSub / 16777216) / 1000;
+          const sc = Math.floor(packedSub % 16777216);
+          if (cc > 0 || ss > 0) {
+            const subRgb = puffRgb(sc);
+            material.userData.kegaDiorama = makeDiorama(material, new THREE.Vector4(cc, cr, ss, 0), new THREE.Vector3(subRgb[0], subRgb[1], subRgb[2]));
+          }
+        }
+        if (dioramaActive && !material.userData.kegaDiorama) {
+          material.userData.kegaDiorama = makeDiorama(material);
         }
         if (varied) material.userData.kegaFactors = true;
         if (detail && detail[0] > 0) material.userData.kegaDetail = [...detail];
@@ -2695,7 +3340,7 @@ export function createLook(canvasHost, materials = {}, values) {
       if (legacyEnd > 0) addPart(0, legacyEnd);
       for (let at = first; at < first + 128 && values?.[at] !== undefined; at += 16) {
         const end = at + 16 < first + 128 ? values[at + 16] ?? indices.length : indices.length;
-        addPart(values[at], end, values.slice(at + 1, at + 14));
+        addPart(values[at], end, values.slice(at + 1, at + 16));
       }
       templates[id] = object;
     },
@@ -2715,7 +3360,7 @@ export function createLook(canvasHost, materials = {}, values) {
         const b = m.basis;
         copy.object.matrix.set(b[0] * s, b[1] * s, b[2] * s, m.x * M, b[3] * s, b[4] * s, b[5] * s, m.y * M, b[6] * s, b[7] * s, b[8] * s, m.z * M, 0, 0, 0, 1);
         copy.object.matrixWorldNeedsUpdate = true;
-        paint(copy, m.color, m.glow, m.specular ?? 1000, m.fresnel ?? m.specular ?? 1000);
+        paint(copy, m.color, m.glow, m.specular ?? 1000, m.fresnel ?? m.specular ?? 1000, m.coat, m.sway);
         applyMorphs(copy.object, m.morphs);
         for (const a of m.auras ?? []) {
           const j = auraUsed[m.id] ?? 0;
@@ -2788,8 +3433,8 @@ export function createLook(canvasHost, materials = {}, values) {
       particleLooks.needsUpdate = true;
       if (particles.instanceColor) particles.instanceColor.needsUpdate = true;
     },
-    // 板の粒 (kizu の draw_puff_value で受けた、まとまりごとの値の列) とカメラ (mm)。場面の光 (setEnv) の後に呼ぶ。
-    setPuffs(groups, camera) {
+    // 板の粒 (kizu の draw_puff_value / draw_mote_value) とカメラ (mm)。場面の光 (setEnv) の後に呼ぶ。
+    setPuffs(groups, camera, moteGroups = [], resonance = null) {
       const sky = hemisphere.color;
       const ground = hemisphere.groundColor;
       const a = hemisphere.intensity * 0.5;
@@ -2804,10 +3449,13 @@ export function createLook(canvasHost, materials = {}, values) {
       const length = Math.max(Math.hypot(front[0], front[1], front[2]), 0.000001);
       for (let k = 0; k < 3; k += 1) front[k] /= length;
       let total = 0;
-      groups.forEach((group, g) => {
-        const mesh = puffGroups[g] ?? (puffGroups[g] = puffGroup());
+      let usedGroups = 0;
+      const fillSlot = (isMote, group) => {
+        const mesh = puffGroups[usedGroups] ?? (puffGroups[usedGroups] = puffGroup());
+        usedGroups += 1;
         mesh.material = puffMaterials[group[0] === 1 ? 1 : 0];
-        const n = Math.min(puffFill(group, eye, front, puffValues), 4096 - total);
+        const count = isMote ? moteFill(group, eye, front, resonance, puffValues) : puffFill(group, eye, front, puffValues);
+        const n = Math.min(count, 4096 - total);
         total += n;
         const low = [1e30, 1e30, 1e30];
         const high = [-1e30, -1e30, -1e30];
@@ -2829,8 +3477,99 @@ export function createLook(canvasHost, materials = {}, values) {
         for (const attribute of [pa, pb, pc, pd]) attribute.needsUpdate = true;
         mesh.geometry.instanceCount = n;
         mesh.visible = n > 0;
-      });
-      for (let g = groups.length; g < puffGroups.length; g += 1) puffGroups[g].visible = false;
+      };
+      for (const group of groups) if (group) fillSlot(false, group);
+      for (const group of moteGroups) if (group) fillSlot(true, group);
+      for (let g = usedGroups; g < puffGroups.length; g += 1) puffGroups[g].visible = false;
+    },
+    setResonance(res) {
+      if (!res) {
+        dioramaShared.kegaResC.value.set(1, 0, 0, 0);
+        lightBreath = 1;
+        opticsPass.material.uniforms.sunScreen.value.w = 1;
+        return;
+      }
+      activateDiorama();
+      const t = res[0] * M;
+      const phase = res[2] * M;
+      const bass = res[3] * M;
+      const mid = res[4] * M;
+      const high = res[5] * M;
+      const wx = res[6] * M;
+      const wz = res[7] * M;
+      const freq = res[8] * M;
+      const amp = res[9] * M;
+      const pulse = res[10] * M;
+      dioramaShared.kegaResA.value.set(t, phase, bass, mid);
+      dioramaShared.kegaResB.value.set(high, wx, wz, freq);
+      dioramaShared.kegaResC.value.set(amp, pulse, 1, 0);
+      lightBreath = 1 + pulse * (0.35 * bass + 0.2 * Math.sin(phase * 6.2831853));
+      opticsPass.material.uniforms.sunScreen.value.w = 1 + pulse * (0.28 * bass + 0.16 * Math.sin(phase * 6.2831853));
+    },
+    setOptics(opt) {
+      if (!opt) {
+        dioramaShared.kegaOptContact.value.set(0, 0.45, 0, 0);
+        opticsPass.enabled = false;
+        opticsPass.depthNeeded = false;
+        return;
+      }
+      const contactStrength = opt[7] * M;
+      if (contactStrength > 0) activateDiorama();
+      dioramaShared.kegaOptContact.value.set(contactStrength, Math.max(opt[8] * M, 0.05), opt[9] * M, contactStrength > 0 ? 1 : 0);
+      const dofStrength = opt[0] * M;
+      const raysStrength = opt[10] * M;
+      const active = dofStrength > 0 || raysStrength > 0;
+      opticsPass.enabled = active;
+      opticsPass.depthNeeded = (dofStrength > 0 && opt[5] > 0) || raysStrength > 0;
+      if (active) {
+        opticsPass.material.uniforms.dofA.value.set(dofStrength, opt[1] * M, opt[2] * M, opt[3] * M);
+        opticsPass.material.uniforms.dofB.value.set(opt[4] * M, opt[5] * M, opt[6] * M, 0);
+        opticsPass.material.uniforms.raysA.value.set(raysStrength, opt[11] * M, opt[12] * M, 0);
+        const col = opt[13] >>> 0;
+        opticsPass.material.uniforms.raysColor.value.set(((col >> 16) & 255) / 255, ((col >> 8) & 255) / 255, (col & 255) / 255);
+      }
+    },
+    setContacts(list$) {
+      const n = Math.min(list$.length, 32);
+      if (n > 0) activateDiorama();
+      dioramaShared.kegaContactCount.value = n;
+      for (let i = 0; i < n; i += 1) {
+        const c = list$[i];
+        dioramaShared.kegaContactPos.value[i].set(c.x * M, c.y * M, c.z * M, 1 / Math.max(c.rx * M, 0.05));
+        dioramaShared.kegaContactMeta.value[i].set(1 / Math.max(c.rz * M, 0.05), c.strength * M, Math.max(c.softness * M, 0.05), 0);
+      }
+    },
+    setShafts(list$) {
+      const n = Math.min(list$.length, MAX_SHAFTS);
+      if (n === 0) {
+        shaftMesh.visible = false;
+        shaftGeometry.instanceCount = 0;
+        return;
+      }
+      const [sa, sb, sc, sd] = ["sa", "sb", "sc", "sd"].map((name) => shaftGeometry.getAttribute(name));
+      for (let i = 0; i < n; i += 1) {
+        const s = list$[i];
+        const rgb = puffRgb(s[9] >>> 0);
+        sa.array[i * 4] = s[0] * M;
+        sa.array[i * 4 + 1] = s[1] * M;
+        sa.array[i * 4 + 2] = s[2] * M;
+        sa.array[i * 4 + 3] = s[6] * M;
+        sb.array[i * 4] = s[3] * M;
+        sb.array[i * 4 + 1] = s[4] * M;
+        sb.array[i * 4 + 2] = s[5] * M;
+        sb.array[i * 4 + 3] = s[7] * M;
+        sc.array[i * 4] = rgb[0];
+        sc.array[i * 4 + 1] = rgb[1];
+        sc.array[i * 4 + 2] = rgb[2];
+        sc.array[i * 4 + 3] = s[10] * M;
+        sd.array[i * 4] = s[8] * M;
+        sd.array[i * 4 + 1] = s[11] * M;
+        sd.array[i * 4 + 2] = s[12] * M;
+        sd.array[i * 4 + 3] = s[13] * M;
+      }
+      for (const attr of [sa, sb, sc, sd]) attr.needsUpdate = true;
+      shaftGeometry.instanceCount = n;
+      shaftMesh.visible = true;
     },
     // 解析水面 (kizu の draw_water_value・draw_water_ripple・draw_water_obstacle)。
     setWaters(waters = [], ripples = [], obstacles = []) {
@@ -2880,6 +3619,8 @@ export function createLook(canvasHost, materials = {}, values) {
       hemisphere.intensity = env ? env.ambient * M : spec.ambient.intensity;
       light.color.setHex(env ? env.sunColor : spec.sun.color);
       light.intensity = env ? env.sunPower * M : spec.sun.intensity;
+      const sunRgb = puffRgb(env ? env.sunColor : spec.sun.color);
+      dioramaShared.kegaSunColor.value.set(sunRgb[0] * light.intensity, sunRgb[1] * light.intensity, sunRgb[2] * light.intensity);
       renderer.toneMappingExposure = env ? env.exposure * M : spec.exposure;
       if (spec.shade) skyProbe.sh.coefficients[7].x = renderer.toneMappingExposure;
       if (spec.procedural) {

@@ -1,0 +1,133 @@
+import std::math;
+
+pub struct Resonance {
+    pub time: f64,
+    pub bpm: f64,
+    pub beat_phase: f64,
+    pub bass: f64,
+    pub mid: f64,
+    pub high: f64,
+    pub wind_x: f64,
+    pub wind_z: f64,
+    pub sway_freq: f64,
+    pub sway_amp: f64,
+    pub light_pulse: f64,
+}
+
+pub fn default_resonance() -> Resonance {
+    return Resonance {
+        time: 0.0,
+        bpm: 120.0,
+        beat_phase: 0.0,
+        bass: 0.0,
+        mid: 0.0,
+        high: 0.0,
+        wind_x: 0.6,
+        wind_z: 0.25,
+        sway_freq: 2.2,
+        sway_amp: 1.0,
+        light_pulse: 0.0,
+    };
+}
+
+pub fn beat_pulse(phase: f64, sharpness: f64) -> f64 {
+    let frac = phase - math::floor<f64>(phase);
+    return math::exp<f64>(-math::max<f64>(sharpness, 0.5) * frac);
+}
+
+pub fn beat_wave(phase: f64, harmonics: f64) -> f64 {
+    return 0.5 + 0.5 * math::sin<f64>(6.283185307179586 * phase * harmonics);
+}
+
+pub fn resonance_clock(time: f64, bpm: f64, bass: f64, mid: f64, high: f64) -> Resonance {
+    var r = default_resonance();
+    let safe_bpm = math::clamp<f64>(bpm, 20.0, 300.0);
+    r.time = time;
+    r.bpm = safe_bpm;
+    r.beat_phase = time * safe_bpm / 60.0;
+    r.bass = math::clamp<f64>(bass, 0.0, 1.0);
+    r.mid = math::clamp<f64>(mid, 0.0, 1.0);
+    r.high = math::clamp<f64>(high, 0.0, 1.0);
+    return r;
+}
+
+pub fn resonance_auto(time: f64, bpm: f64) -> Resonance {
+    let safe_bpm = math::clamp<f64>(bpm, 20.0, 300.0);
+    let phase = time * safe_bpm / 60.0;
+    let bass = beat_pulse(phase, 4.5);
+    let mid = beat_wave(phase, 0.25);
+    let high = beat_pulse(phase * 2.0 + 0.5, 6.0) * 0.75 + beat_wave(phase, 1.0) * 0.25;
+    var r = resonance_clock(time, safe_bpm, bass, mid, high);
+    r.light_pulse = 0.35;
+    return r;
+}
+
+fn res_clamp(v: f64, low: f64, high: f64) -> f64 {
+    if v != v {
+        return low;
+    }
+    return math::clamp<f64>(v, low, high);
+}
+
+pub fn set_resonance(var scene: Scene, r: Resonance) -> void {
+    scene.resonance = true;
+    let t = res_clamp(r.time, -1000000.0, 1000000.0);
+    let phase = res_clamp(r.beat_phase, -1000000.0, 1000000.0);
+    let wrapped_phase = phase - math::floor<f64>(phase / 64.0) * 64.0;
+    scene.res[0] = mm(t);
+    scene.res[1] = mm(res_clamp(r.bpm, 20.0, 300.0));
+    scene.res[2] = mm(wrapped_phase);
+    scene.res[3] = mm(res_clamp(r.bass, 0.0, 1.0));
+    scene.res[4] = mm(res_clamp(r.mid, 0.0, 1.0));
+    scene.res[5] = mm(res_clamp(r.high, 0.0, 1.0));
+    scene.res[6] = mm(res_clamp(r.wind_x, -20.0, 20.0));
+    scene.res[7] = mm(res_clamp(r.wind_z, -20.0, 20.0));
+    scene.res[8] = mm(res_clamp(r.sway_freq, 0.1, 20.0));
+    scene.res[9] = mm(res_clamp(r.sway_amp, 0.0, 5.0));
+    scene.res[10] = mm(res_clamp(r.light_pulse, 0.0, 1.0));
+    scene.res[11] = 0;
+}
+
+fn push_sway(var scene: Scene, encoded_target: i64, sway: f64, pulse: f64, anchor_y: f64) -> void {
+    let sw = res_clamp(sway, 0.0, 4.0);
+    let pu = res_clamp(pulse, 0.0, 4.0);
+    if sw <= 0.0 and pu <= 0.0 {
+        return;
+    }
+    let ay = res_clamp(anchor_y, -1000.0, 1000.0);
+    for 0..scene.sways |k| {
+        let at = k * sway_stride();
+        if cast<i64>(scene.sway_data[at]) == encoded_target {
+            scene.sway_data[at + 1] = mm(sw);
+            scene.sway_data[at + 2] = mm(pu);
+            scene.sway_data[at + 3] = mm(ay);
+            return;
+        }
+    }
+    let i = scene.sways;
+    if i >= max_sways() {
+        return;
+    }
+    let at = i * sway_stride();
+    scene.sway_data[at] = cast<i32>(encoded_target);
+    scene.sway_data[at + 1] = mm(sw);
+    scene.sway_data[at + 2] = mm(pu);
+    scene.sway_data[at + 3] = mm(ay);
+    scene.sways = i + 1;
+}
+
+pub fn set_shape_resonance(var scene: Scene, sway: f64, pulse: f64, anchor_y: f64) -> void {
+    if scene.count <= 0 {
+        return;
+    }
+    let target = scene.count - 1;
+    push_sway(var scene, target, sway, pulse, anchor_y);
+}
+
+pub fn set_mesh_resonance(var scene: Scene, sway: f64, pulse: f64, anchor_y: f64) -> void {
+    if scene.meshes <= 0 or scene.meshes_lost > 0 {
+        return;
+    }
+    let target = 65536 + (scene.meshes - 1);
+    push_sway(var scene, target, sway, pulse, anchor_y);
+}
