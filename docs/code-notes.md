@@ -1242,3 +1242,11 @@ kega: ゲームを作る・配信する・確かめるコマンド。リポジ�
 - `Names`: 置き換える名前: kebab (dir・保存・ファイルの名前)、package (kizu の package。- を _ に)、pascal (Roblox のモジュール)。
 - `rename`: hello:: → <package>::、Hello → <Pascal> (Roblox のモジュールの名前。後ろに空白や英字が続く Hello は文言なので残す)、 hello → <kebab> (kizu.toml では <package>)。
 - `word_goes_on`: at の文字が空白か英字か (文言の続き)。
+
+## `engine/kizu/engine/water.kizu` (解析水面)
+
+- `Water` / `WaterRipples` / `WaterSample`: 格子流体 PDE や追加レンダーターゲットを使わず、単一パスで物理ベースのリアルな水面を描く解析モデル。`Scene` の固定配列 (`wt[96]`・`wr[128]`・`wo[64]`、計約 1.2 KB) に詰めて送り、使わないゲームの `scene_fingerprint` や wasm stack 予算を変えない。
+- 波合成: 非調和な 6 波長 (`9.2, 5.7, 3.55, 2.2, 1.38, 0.86` m × `wave_length`) のトロコイド/Gerstner 波を分散関係 $\omega = \sqrt{g k}$ と浅瀬減衰付きで重ね合わせ、頂点変位と解析接線/法線・波峰 Jacobian を求める。さらにフラグメントで画面ピクセル幅 (`fwidth`/`dfdx`) に応じて減衰する 2 オクターブの微細さざ波法線を合成する。
+- O(1) インタラクティブ波紋: `WaterRipples` は固定 16 枠のリングバッファ (`head = (slot + 1) % 16`)。各波紋は伝播波面 $R = v \tau$ まわりの分散ガウス包絡 $\sigma = 0.28 + 0.14 R$ と解析動径勾配を持ち、着水直後の白泡・表面法線リング・水底コースティクス屈折に効く。
+- 単一パス光学: 水深場 (`depth` + `bed_slope_x/z` + `shore_width` + `add_water_obstacle`) から Snell 屈折の水底座標と光路長を求め、手続き的砂紋と 2 層色分散 Voronoi コースティクス、Beer-Lambert RGB 吸収 ($\sigma = (0.54, 0.175, 0.072) \times 2.6 / \text{clarity}$)、波峰 SSS、Schlick フレネル ($F_0 = 0.02$) による `sky_color` 鏡面反射、ブルーム破綻を防ぐソフトクランプ付き 2 層 GGX 太陽煌めき、岸辺・障害物・波峰の白泡を Web (Three.js/GLSL)・Mac (Metal)・Windows (Direct3D 11) で同一の式で計算する (Metal/D3D11 は 96×96 格子を `vertex_id` から直接生成し頂点バッファ消費 0、uniform は 896 B)。
+

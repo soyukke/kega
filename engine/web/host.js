@@ -112,6 +112,7 @@ function flatLook() {
     setSky: none,
     setFog: none,
     setPuffs: none,
+    setWaters: none,
     follow: none,
     setSize(width, height) {
       canvas.width = width;
@@ -143,6 +144,9 @@ export async function start(config) {
   let burstsLostTold = false;
   let bursts = [];
   let puffs = [];
+  let waters = [];
+  let waterRipples = [];
+  let waterObstacles = [];
   let env = null;
   let sky = null;
   let fog = null;
@@ -269,6 +273,15 @@ export async function start(config) {
     },
     draw_puff_value(host, group, at, value) {
       (puffs[group] ??= new Array(40).fill(0))[at] = value;
+    },
+    draw_water_value(host, water, at, value) {
+      (waters[water] ??= new Array(24).fill(0))[at] = value;
+    },
+    draw_water_ripple(host, slot, x, z, birth, strength, speed, wavelength, decay) {
+      waterRipples[slot] = { x, z, birth, strength, speed, wavelength, decay };
+    },
+    draw_water_obstacle(host, slot, x, z, radius, slope) {
+      waterObstacles[slot] = { x, z, radius, slope };
     },
     use_env(host, sky, ground, ambient, sunColor, sunPower, exposure) {
       env = { sky: sky >>> 0, ground: ground >>> 0, ambient, sunColor: sunColor >>> 0, sunPower, exposure };
@@ -767,6 +780,9 @@ export async function start(config) {
     meshes = [];
     bursts = [];
     puffs = [];
+    waters = [];
+    waterRipples = [];
+    waterObstacles = [];
     viewList = [];
     env = null;
     sky = null;
@@ -783,6 +799,7 @@ export async function start(config) {
     look.setEnv(env);
     look.setSky(sky);
     look.setFog(fog);
+    look.setWaters(waters, waterRipples, waterObstacles);
     views.take(viewList, { aim, render: () => look.render(), source: look.renderer.domElement });
     aim(camera);
     look.render();
