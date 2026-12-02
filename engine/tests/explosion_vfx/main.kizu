@@ -1,0 +1,179 @@
+import probe::engine;
+import std;
+import std::math;
+
+fn texts(id: i64) -> []u8 {
+    return "";
+}
+
+fn probe_look() -> engine::Look {
+    var look = engine::default_look();
+    look.sun_elevation = 28.0;
+    look.sun_azimuth = 38.0;
+    look.sun_color = 0xfff0d8;
+    look.sun_power = 2.85;
+    look.ambient_sky = 0x8fb8e4;
+    look.ambient_ground = 0x564c42;
+    look.ambient = 0.65;
+    look.sky_zenith = [3]f64{ 0.14, 0.34, 0.68 };
+    look.sky_horizon = [3]f64{ 0.72, 0.8, 0.88 };
+    look.sky_ground = [3]f64{ 0.28, 0.25, 0.22 };
+    look.fog_color = 0xb8c8d8;
+    look.fog_near = 36.0;
+    look.fog_far = 160.0;
+    look.bloom = 0.32;
+    look.bloom_radius = 0.65;
+    look.bloom_threshold = 0.92;
+    look.exposure = 1.08;
+    return look;
+}
+
+fn build_ground(var scene: engine::Scene) -> void {
+    scene.eye = [3]i32{ engine::mm(0.0), engine::mm(4.0), engine::mm(13.2) };
+    scene.target = [3]i32{ engine::mm(0.0), engine::mm(2.4), engine::mm(0.0) };
+    scene.fov = engine::mm(0.72);
+    engine::add_shape(var scene, 0.0, -0.5, 0.0, 48.0, 1.0, 48.0, 0.0, 0.0, 0.0, 0x56524d, engine::material_plain(), engine::shape_block(), 1.0);
+    engine::set_shape_roughness(var scene, 0.86);
+    engine::add_shape(var scene, -3.2, 0.6, 1.6, 2.0, 1.2, 0.65, 0.2, 0.0, 0.0, 0x86817a, engine::material_plain(), engine::shape_block(), 1.0);
+    engine::add_shape(var scene, 3.2, 0.6, 1.6, 2.0, 1.2, 0.65, -0.2, 0.0, 0.0, 0x86817a, engine::material_plain(), engine::shape_block(), 1.0);
+    engine::add_shape(var scene, 0.0, 1.0, -5.8, 7.6, 2.0, 0.7, 0.0, 0.0, 0.0, 0x7d7870, engine::material_plain(), engine::shape_block(), 1.0);
+}
+
+fn build_scene(var frame: engine::Frame, which: i64) -> void {
+    engine::reset_frame(var frame);
+    build_ground(var frame.scene);
+    if which == 0 {
+        var smoke = engine::puffs_smoke();
+        smoke.count = 72;
+        smoke.life = 4.2;
+        smoke.emit = 0.42;
+        smoke.repeat = false;
+        smoke.speed = 5.6;
+        smoke.spread = 0.82;
+        smoke.size = 1.05;
+        smoke.size_end = 3.55;
+        smoke.alpha = 0.72;
+        smoke.gravity = 1.95;
+        smoke.drag = 2.65;
+        smoke.has_floor = true;
+        smoke.floor = 0.0;
+        engine::add_puffs(var frame.scene, smoke, 0.0, 0.35, 0.0, 0.0, 0.78, 0.0, 0.48, 42);
+        return;
+    }
+    if which == 1 {
+        let exp = engine::explosion_default();
+        engine::add_explosion(var frame.scene, exp, 0.0, 0.0, 0.0, 0.48, 42);
+        return;
+    }
+    if which == 2 {
+        let exp = engine::explosion_default();
+        engine::add_explosion(var frame.scene, exp, 0.0, 0.0, 0.0, 1.45, 42);
+        return;
+    }
+    engine::add_smoke_plume(var frame.scene, 0.0, 0.0, 0.0, 1.15, 5.2, 91);
+}
+
+fn sample_puff_hash(which: i64) -> i64 {
+    var frame = engine::new_frame();
+    build_scene(var frame, which);
+    var out = [20]f64{};
+    var acc: i64 = 17;
+    for 0..frame.scene.puffs |g| {
+        let gv = engine::puff_group_vol(frame.scene, g);
+        for 0..8 |c| {
+            acc = (acc * 31 + cast<i64>(math::round<f64>(cast<f64>(gv[c]) * 1000.0))) % 1000000007;
+        }
+        for 0..8 |i| {
+            if engine::puff_one(frame.scene, g, i, var out) {
+                for 0..20 |k| {
+                    acc = (acc * 31 + cast<i64>(math::round<f64>(out[k] * 1000.0))) % 1000000007;
+                }
+            }
+        }
+    }
+    if acc < 0 {
+        acc = acc + 1000000007;
+    }
+    return acc;
+}
+
+export "browser" fn draw(which: i32) -> i32 {
+    var frame = engine::new_frame();
+    build_scene(var frame, cast<i64>(which));
+    engine::emit_frame(var frame);
+    return 1;
+}
+
+export "browser" fn look() -> i32 {
+    engine::emit_look(probe_look());
+    return 1;
+}
+
+export "browser" fn probe_fingerprint(which: i32) -> i32 {
+    var frame = engine::new_frame();
+    build_scene(var frame, cast<i64>(which));
+    return cast<i32>(engine::scene_fingerprint(frame.scene));
+}
+
+export "browser" fn probe_puff_sample(which: i32) -> i32 {
+    return cast<i32>(sample_puff_hash(cast<i64>(which)));
+}
+
+fn shoot() -> std::process::Error!bool {
+    let assets = engine::no_assets();
+    let look = probe_look();
+    var frame = engine::new_frame();
+    for 0..4 |w| {
+        build_scene(var frame, w);
+        print(engine::scene_fingerprint(frame.scene));
+    }
+    for 0..4 |w| {
+        print(sample_puff_hash(w));
+    }
+    build_scene(var frame, 0);
+    if engine::puff_depth_needed(frame.scene) {
+        print("legacy_depth_leak");
+        return false;
+    }
+    build_scene(var frame, 1);
+    if !engine::puff_depth_needed(frame.scene) {
+        print("missing_soft_depth");
+        return false;
+    }
+    var done = true;
+    comptime if std::target::is_windows() {
+        var shots = engine::win_shots_open(assets, look, 640, 360);
+        if !shots.ready {
+            print("explosion_vfx: no GPU");
+            return true;
+        }
+        let order = [4]i64{ 0, 1, 2, 1 };
+        for 0..4 |idx| {
+            build_scene(var frame, order[idx]);
+            done = engine::win_shots_frame(var shots, frame, texts, try std::process::arg(idx)) and done;
+        }
+        done = engine::win_shots_close(var shots) and done;
+    } else {
+        var shots = engine::mac_shots_open(assets, look, 640, 360);
+        if !shots.ready {
+            print("explosion_vfx: no GPU");
+            return true;
+        }
+        let order = [4]i64{ 0, 1, 2, 1 };
+        for 0..4 |idx| {
+            build_scene(var frame, order[idx]);
+            done = engine::mac_shots_frame(var shots, frame, texts, try std::process::arg(idx)) and done;
+        }
+        done = engine::mac_shots_close(var shots) and done;
+    }
+    return done;
+}
+
+pub fn main() -> std::process::Error!std::process::ExitStatus {
+    comptime if std::target::is_native() {
+        if !(try shoot()) {
+            return std::process::ExitStatus::Failure;
+        }
+    }
+    return std::process::ExitStatus::Success;
+}
