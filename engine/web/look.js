@@ -1622,7 +1622,7 @@ function streakOf(v, launch, k, minLen, width) {
 }
 
 function puffOne(v, i, out) {
-  const value = (k) => v[k] / 1000;
+  const value = (k) => (v[k] ?? 0) / 1000;
   const count = v[1];
   const life = value(2);
   const flags = v[4];
@@ -1644,7 +1644,8 @@ function puffOne(v, i, out) {
   const length = Math.sqrt(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]) || 1;
   const speed = value(5) * (0.6 + 0.4 * puffUnit(h + 4));
   const v0 = dir.map((d) => (d / length) * speed);
-  const path = puffPath([value(25), value(26), value(27)], v0, value(18), value(17), a, Math.trunc(flags / 2) % 2 === 1, value(20), value(21));
+  const start = [value(25), value(26), value(27)];
+  const path = puffPath(start, v0, value(18), value(17), a, Math.trunc(flags / 2) % 2 === 1, value(20), value(21));
   const swirl = value(19) * Math.min(a, 1);
   const turn = 6.283185307179586 * puffUnit(h + 7);
   const f = a / span;
@@ -1663,9 +1664,42 @@ function puffOne(v, i, out) {
   if (value(14) > 0) alpha *= clamp((1 - f) / value(14));
   const stretch = value(22);
   const glow = value(24);
-  out[0] = path[0] + swirl * Math.sin(2.1 * a + turn);
-  out[1] = path[1];
-  out[2] = path[2] + swirl * Math.cos(1.7 * a + turn);
+  const vol = value(33);
+  const heat = value(35);
+  const cool = value(36);
+  const corePower = value(37);
+  const coreRadius = value(38);
+  const vortex = value(39);
+  let px = path[0] + swirl * Math.sin(2.1 * a + turn);
+  let py = path[1];
+  let pz = path[2] + swirl * Math.cos(1.7 * a + turn);
+  const relX = path[0] - start[0];
+  const relZ = path[2] - start[2];
+  const rXz = Math.sqrt(relX * relX + relZ * relZ);
+  const riseScale = Math.max(coreRadius, 1.0);
+  const rn = rXz / Math.max(riseScale * 1.15, 0.25);
+  if (vortex > 0) {
+    const aCap = Math.min(a, 4.0);
+    const chimney = vortex * 0.55 * Math.exp(-rn * rn * 0.9) * Math.pow(aCap, 1.25);
+    const ringPhase = Math.min(f * 3.141592653589793 * 1.15, 3.6);
+    const toroidRad = vortex * 0.34 * riseScale * Math.sin(ringPhase) * Math.min(rn, 1.4);
+    const toroidY = vortex * 0.28 * riseScale * (Math.cos(ringPhase) - 1.0) * Math.min(rn * rn, 1.5) * 0.35;
+    if (rXz > 0.0001) {
+      px += (relX / rXz) * toroidRad;
+      pz += (relZ / rXz) * toroidRad;
+    }
+    const curlW = Math.min(a, 1.0);
+    px += vortex * 0.16 * riseScale * Math.sin(1.9 * a + turn * 1.3) * curlW;
+    pz += vortex * 0.16 * riseScale * Math.cos(1.6 * a - turn * 0.9) * curlW;
+    py += chimney + toroidY;
+    if (Math.trunc(flags / 2) % 2 === 1) {
+      const floorMin = value(20) + size * 0.12;
+      if (py < floorMin) py = floorMin;
+    }
+  }
+  out[0] = px;
+  out[1] = py;
+  out[2] = pz;
   out[3] = Math.max(size, 0.001);
   for (let c = 0; c < 3; c += 1) {
     out[4 + c] = path[3 + c] * stretch;
@@ -1678,7 +1712,44 @@ function puffOne(v, i, out) {
   out[14] = a;
   out[15] = value(23);
   out[16] = v[0];
+  if (heat > 0) {
+    const cRate = Math.max(cool, 0.1);
+    const radialKeep = 0.55 + 0.45 * Math.exp(-rn * rn * 0.55);
+    out[17] = heat * Math.pow(Math.max(1.0 - f, 0.0), cRate) * radialKeep * (0.82 + 0.36 * puffUnit(h + 11));
+  } else {
+    out[17] = 0;
+  }
+  if (vol > 0 || heat > 0 || corePower > 0 || vortex > 0) {
+    out[18] = f;
+    const spinDir = i % 2 === 1 ? -1.0 : 1.0;
+    out[19] = turn + spinDir * (0.45 + 0.65 * puffUnit(h + 12)) * a * (0.6 + 0.5 * vortex);
+  } else {
+    out[18] = 0;
+    out[19] = 0;
+  }
   return alpha > 0;
+}
+
+function puffGroupVol(v) {
+  const value = (k) => (v[k] ?? 0) / 1000;
+  const vol = value(33);
+  const softDepth = value(34);
+  const heat = value(35);
+  const cool = value(36);
+  const corePower = value(37);
+  const coreRadius = value(38);
+  const vortex = value(39);
+  if (vol <= 0 && softDepth <= 0 && heat <= 0 && corePower <= 0) {
+    return [0, 0, 0, 0, 0, 0, 0, 0];
+  }
+  const effRadius = Math.max(coreRadius, 0.1);
+  const age = Math.max(value(31), 0.0);
+  const gravity = value(17);
+  const drag = value(18);
+  const speed = value(5);
+  const risePath = puffFly([0, speed * 0.18, 0], drag, Math.max(gravity, 0.0) * 0.55, age);
+  const coreRise = Math.min(Math.max(risePath[1], 0.0) + vortex * 0.28 * Math.pow(Math.min(age, 3.0), 1.15), effRadius * 2.2);
+  return [vol, softDepth, corePower, effRadius, value(25), value(26) + coreRise, value(27), Math.max(cool, 0.1)];
 }
 
 // まとまりの見える粒を out に並べ、数を返す (ふつうの半透明なら奥から。puffs.kizu の puff_fill と同じ順)。
@@ -1781,10 +1852,15 @@ const PUFF_VERTEX = /* glsl */ `
   attribute vec4 pb;
   attribute vec4 pc;
   attribute vec4 pd;
+  attribute vec4 pe;
   varying vec2 vUv;
+  varying vec3 vWorld;
   varying vec4 vColor;
   varying vec4 vShape;
   varying float vGrain;
+  varying vec4 vExtra;
+  varying vec3 vRight;
+  varying vec3 vUp;
   #include <fog_pars_vertex>
   void main() {
     vec3 right = vec3(viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0]);
@@ -1804,9 +1880,13 @@ const PUFF_VERTEX = /* glsl */ `
     vec4 mvPosition = viewMatrix * vec4(world, 1.0);
     gl_Position = projectionMatrix * mvPosition;
     vUv = position.xy;
+    vWorld = world;
     vColor = pc;
     vShape = pd;
     vGrain = pb.w;
+    vExtra = pe;
+    vRight = right;
+    vUp = up;
     #include <fog_vertex>
   }
 `;
@@ -1814,10 +1894,23 @@ const PUFF_VERTEX = /* glsl */ `
 const PUFF_FRAGMENT = /* glsl */ `
   uniform vec3 puffLight;
   uniform float puffAdd;
+  uniform vec4 puffVolA;
+  uniform vec4 puffVolB;
+  uniform vec3 puffSunDir;
+  uniform vec3 puffSunCol;
+  uniform vec3 puffSkyCol;
+  uniform vec3 puffGroundCol;
+  uniform sampler2D puffDepth;
+  uniform vec2 puffPlanes;
+  uniform vec2 puffViewport;
   varying vec2 vUv;
+  varying vec3 vWorld;
   varying vec4 vColor;
   varying vec4 vShape;
   varying float vGrain;
+  varying vec4 vExtra;
+  varying vec3 vRight;
+  varying vec3 vUp;
   #include <fog_pars_fragment>
   uint puffHash(uvec3 p) {
     uint h = (p.x * 0x8da6b343u) ^ (p.y * 0xd8163841u) ^ (p.z * 0xcb1ab31fu);
@@ -1852,11 +1945,118 @@ const PUFF_FRAGMENT = /* glsl */ `
     }
     return d;
   }
+  float puffBillow2(vec3 p) {
+    float n1 = puffNoise(p);
+    float b1 = 1.0 - abs(2.0 * n1 - 1.0);
+    float n2 = puffNoise(p * 2.13 + vec3(5.2, 1.3, 7.1));
+    float b2 = 1.0 - abs(2.0 * n2 - 1.0);
+    return 0.61 * mix(n1, b1, 0.62) + 0.39 * mix(n2, b2, 0.56);
+  }
+  vec3 puffBlackbody(float heat) {
+    float h = max(heat, 0.0);
+    if (h <= 0.001) return vec3(0.0);
+    float r = smoothstep(0.0, 0.22, h);
+    float g = pow(clamp((h - 0.08) / 0.92, 0.0, 1.35), 1.85);
+    float b = pow(clamp((h - 0.38) / 0.72, 0.0, 1.35), 2.55);
+    float rad = pow(min(h, 1.55), 2.5) * 3.8;
+    return vec3(r, g * 0.88, b * 0.72) * rad;
+  }
+  float puffLinearZ(float d, vec2 pl) {
+    return d >= 0.99999 ? pl.y : pl.x * pl.y / (pl.y - d * (pl.y - pl.x));
+  }
+  float puffSoftFade(float range) {
+    vec2 suv = clamp(gl_FragCoord.xy / max(puffViewport, vec2(1.0)), vec2(0.0005), vec2(0.9995));
+    float sceneD = texture2D(puffDepth, suv).r;
+    float diff = puffLinearZ(sceneD, puffPlanes) - puffLinearZ(gl_FragCoord.z, puffPlanes);
+    return smoothstep(0.0, range, max(diff, 0.0));
+  }
   void main() {
-    if (length(vUv) >= 1.0) discard;
-    float a = puffDensity(vUv, vShape, vGrain) * vColor.a;
+    float r2 = dot(vUv, vUv);
+    if (r2 >= 1.0) discard;
+    bool isVol = puffVolA.x > 0.0001 || puffVolA.z > 0.0001 || vExtra.y > 0.0001;
+    if (!isVol) {
+      float a = puffDensity(vUv, vShape, vGrain) * vColor.a;
+      if (puffVolA.y > 0.0001) a *= puffSoftFade(puffVolA.y);
+      if (a < 0.004) discard;
+      gl_FragColor = vec4(vColor.rgb * mix(vec3(1.0), puffLight, vShape.w), 1.0);
+      #include <fog_fragment>
+      gl_FragColor = vec4(gl_FragColor.rgb * a, a * (1.0 - puffAdd));
+      return;
+    }
+    float cRot = cos(vExtra.w);
+    float sRot = sin(vExtra.w);
+    vec2 ruv = vec2(vUv.x * cRot - vUv.y * sRot, vUv.x * sRot + vUv.y * cRot);
+    float r = sqrt(r2);
+    float zDom = sqrt(max(1.0 - r2, 0.0));
+    vec3 np = vec3(ruv * 1.95 + vGrain, zDom * 0.95 - vShape.z * 0.65 + vGrain);
+    float n1 = puffNoise(np);
+    float b1 = 1.0 - abs(2.0 * n1 - 1.0);
+    float n2 = puffNoise(np * 2.13 + vec3(5.2, 1.3, 7.1));
+    float b2 = 1.0 - abs(2.0 * n2 - 1.0);
+    float n3 = puffNoise(np * 4.37 + vec3(2.7, 8.1, 3.3));
+    float m1 = mix(n1, b1, 0.62);
+    float m2 = mix(n2, b2, 0.56);
+    float h0 = 0.50 * m1 + 0.32 * m2 + 0.18 * n3;
+    float hBase = 0.61 * m1 + 0.39 * m2;
+    float eps = 0.10;
+    float hx = puffBillow2(np + vec3(eps, 0.0, 0.0));
+    float hy = puffBillow2(np + vec3(0.0, eps, 0.0));
+    float soft = clamp(vShape.x, 0.08, 1.0);
+    float rWarp = max(r - 0.34 * (h0 - 0.44), 0.0);
+    float radial = 1.0 - smoothstep(max(0.92 - soft * 0.72, 0.05), 0.96, rWarp);
+    float tear = clamp(vShape.y, 0.0, 1.0);
+    float eroded = clamp((radial - tear * (0.86 - h0) * 0.88) / max(1.0 - 0.52 * tear, 0.10), 0.0, 1.0);
+    float density = smoothstep(0.0, 0.72, eroded);
+    float a = density * vColor.a;
+    if (puffVolA.y > 0.0001) a *= puffSoftFade(puffVolA.y);
     if (a < 0.004) discard;
-    gl_FragColor = vec4(vColor.rgb * mix(vec3(1.0), puffLight, vShape.w), 1.0);
+    float gxR = (hx - hBase) / eps;
+    float gyR = (hy - hBase) / eps;
+    float gx = gxR * cRot + gyR * sRot;
+    float gy = -gxR * sRot + gyR * cRot;
+    float volStr = clamp(puffVolA.x, 0.0, 2.0);
+    float bump = 0.86 * volStr;
+    vec3 nCam = normalize(vec3(vUv.x * 0.78 - gx * bump, vUv.y * 0.78 - gy * bump, zDom * 0.88 + 0.35));
+    vec3 toCam = normalize(cameraPosition - vWorld);
+    vec3 nLocal = normalize(vRight * nCam.x + vUp * nCam.y + toCam * nCam.z);
+    vec3 fromCore = vWorld - puffVolB.xyz;
+    float distCore = length(fromCore);
+    vec3 nMacro = distCore > 0.001 ? fromCore / distCore : vec3(0.0, 1.0, 0.0);
+    vec3 N = normalize(mix(nLocal, nMacro, clamp(0.45 * volStr, 0.0, 0.62)));
+    float creviceAo = mix(0.16, 1.0, smoothstep(0.14, 0.84, h0));
+    float macroSun = clamp(dot(nMacro, puffSunDir) * 0.5 + 0.5, 0.0, 1.0);
+    float macroShadow = mix(0.22, 1.0, macroSun);
+    float sunWrap = clamp((dot(N, puffSunDir) + 0.38) / 1.38, 0.0, 1.0);
+    float sunFwd = pow(max(dot(-toCam, puffSunDir), 0.0), 4.0) * (1.0 - density * 0.65) * 0.38;
+    vec3 sunLit = (puffSunCol / 3.14159265) * (sunWrap * macroShadow * 1.95 + sunFwd);
+    float hemiT = clamp(N.y * 0.5 + 0.5, 0.0, 1.0);
+    vec3 hemiLit = mix(puffGroundCol, puffSkyCol, hemiT) * (0.95 / 3.14159265);
+    vec3 smokeRgb = vColor.rgb * mix(vec3(1.0), (sunLit + hemiLit) * creviceAo, vShape.w);
+    float dn = distCore / max(puffVolA.w, 0.1);
+    float edgeDamp = smoothstep(0.05, 0.52, eroded);
+    vec3 coreGlow = vec3(0.0);
+    if (puffVolA.z > 0.001) {
+      vec3 toCore = distCore > 0.001 ? -fromCore / distCore : vec3(0.0, -1.0, 0.0);
+      float coreAtten = puffVolA.z / (1.0 + dn * dn * 1.75);
+      float tau = (0.32 + 1.55 * h0) * (0.48 + 0.52 * (1.0 - r));
+      float trans = exp(-tau * 2.35) * edgeDamp;
+      float coreNdl = clamp((dot(N, toCore) + 0.25) / 1.25, 0.0, 1.0);
+      float coreFwd = pow(max(dot(toCam, -toCore), 0.0), 2.6);
+      float energy = coreAtten * (trans * (0.42 + 1.55 * coreFwd) + coreNdl * (0.28 + 0.72 * trans) * 0.45 * edgeDamp);
+      vec3 coreTint = mix(vec3(1.0, 0.42, 0.06), vec3(1.0, 0.14, 0.01), clamp(dn * 0.75, 0.0, 1.0));
+      coreGlow = coreTint * energy;
+    }
+    vec3 fireEmit = vec3(0.0);
+    if (vExtra.y > 0.001) {
+      float coreProx = exp(-dn * dn * 0.55);
+      float coreBias = pow(max(1.0 - r, 0.0), 1.35);
+      float fissure = pow(clamp(1.0 - h0 * 0.92, 0.0, 1.0), 1.35);
+      float sootCut = (1.0 - clamp(vExtra.y, 0.0, 1.0)) * 0.52 * h0;
+      float localHeat = max(vExtra.y * (0.20 + 0.85 * coreBias + 0.92 * fissure) * (0.35 + 0.65 * coreProx) - sootCut, 0.0);
+      fireEmit = puffBlackbody(localHeat) * edgeDamp;
+    }
+    vec3 finalRgb = puffAdd > 0.5 ? ((vExtra.y > 0.001 ? fireEmit : vColor.rgb) + coreGlow) : (smokeRgb + coreGlow + fireEmit);
+    gl_FragColor = vec4(finalRgb, 1.0);
     #include <fog_fragment>
     gl_FragColor = vec4(gl_FragColor.rgb * a, a * (1.0 - puffAdd));
   }
@@ -2045,6 +2245,8 @@ class OpticsPass extends Pass {
     this.sunDir = sunDir;
     this.enabled = false;
     this.depthNeeded = false;
+    this.depthReady = false;
+    this.bufSize = new THREE.Vector2(1, 1);
     this.depth = new THREE.WebGLRenderTarget(1, 1, { minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter });
     this.depth.depthTexture = new THREE.DepthTexture(1, 1, THREE.FloatType);
     this.plain = new THREE.MeshBasicMaterial({ colorWrite: false });
@@ -2144,27 +2346,41 @@ class OpticsPass extends Pass {
     this.depth.setSize(width, height);
     this.material.uniforms.size.value.set(width, height);
   }
-  render(renderer, writeBuffer, readBuffer) {
+  renderDepth(renderer) {
     const { scene, view, hidden } = this;
-    if (this.depthNeeded) {
-      hidden.length = 0;
-      scene.traverseVisible((node) => {
-        if ((node.isMesh || node.isPoints || node.isSprite || node.isLine) && node.material && (node.material.transparent || node.material.depthWrite === false)) hidden.push(node);
-      });
-      for (const node of hidden) node.visible = false;
-      const background = scene.background;
-      const shadows = renderer.shadowMap.autoUpdate;
-      scene.background = null;
-      scene.overrideMaterial = this.plain;
-      renderer.shadowMap.autoUpdate = false;
-      renderer.setRenderTarget(this.depth);
-      renderer.clear();
-      renderer.render(scene, view);
-      scene.overrideMaterial = null;
-      scene.background = background;
-      renderer.shadowMap.autoUpdate = shadows;
-      for (const node of hidden) node.visible = true;
+    renderer.getDrawingBufferSize(this.bufSize);
+    const bw = Math.max(1, Math.round(this.bufSize.x));
+    const bh = Math.max(1, Math.round(this.bufSize.y));
+    if (this.depth.width !== bw || this.depth.height !== bh) {
+      this.depth.setSize(bw, bh);
     }
+    hidden.length = 0;
+    scene.traverseVisible((node) => {
+      if ((node.isMesh || node.isPoints || node.isSprite || node.isLine) && node.material && (node.material.transparent || node.material.depthWrite === false)) hidden.push(node);
+    });
+    for (const node of hidden) node.visible = false;
+    const background = scene.background;
+    const shadows = renderer.shadowMap.autoUpdate;
+    scene.background = null;
+    scene.overrideMaterial = this.plain;
+    renderer.shadowMap.autoUpdate = false;
+    const prevTarget = renderer.getRenderTarget();
+    renderer.setRenderTarget(this.depth);
+    renderer.clear();
+    renderer.render(scene, view);
+    renderer.setRenderTarget(prevTarget);
+    scene.overrideMaterial = null;
+    scene.background = background;
+    renderer.shadowMap.autoUpdate = shadows;
+    for (const node of hidden) node.visible = true;
+    this.depthReady = true;
+  }
+  render(renderer, writeBuffer, readBuffer) {
+    const { view } = this;
+    if (this.depthNeeded && !this.depthReady) {
+      this.renderDepth(renderer);
+    }
+    this.depthReady = false;
     this.material.uniforms.planes.value.set(view.near, view.far);
     view.getWorldDirection(this.front);
     const align = Math.max(0, Math.min(1, (this.front.dot(this.sunDir) + 0.25) / 0.95));
@@ -3077,9 +3293,30 @@ export function createLook(canvasHost, materials = {}, values) {
   // 板の粒 (kizu の add_puffs)。まとまりの値 (scene.kizu の pf の 1 まとまり分) から、粒 1 つずつの値を
   // puffs.kizu の puff_one と同じ式で決め、板を置いて画素の濃さを決める (式は mac_gpu.kizu・win_gpu.kizu の puff_* と同じ)。
   const puffLight = { value: new THREE.Vector3() };
-  const puffMaterial = (add) =>
+  const puffSunDir = { value: sun.clone().normalize() };
+  const puffSunCol = { value: new THREE.Vector3() };
+  const puffSkyCol = { value: new THREE.Vector3() };
+  const puffGroundCol = { value: new THREE.Vector3() };
+  const puffDepth = { value: opticsPass.depth.depthTexture };
+  const puffPlanes = { value: new THREE.Vector2(0.1, 1500) };
+  const puffViewport = { value: new THREE.Vector2(1, 1) };
+  let puffDepthNeeded = false;
+  const puffMaterial = () =>
     new THREE.ShaderMaterial({
-      uniforms: { ...THREE.UniformsUtils.clone(THREE.UniformsLib.fog), puffLight, puffAdd: { value: add } },
+      uniforms: {
+        ...THREE.UniformsUtils.clone(THREE.UniformsLib.fog),
+        puffLight,
+        puffSunDir,
+        puffSunCol,
+        puffSkyCol,
+        puffGroundCol,
+        puffDepth,
+        puffPlanes,
+        puffViewport,
+        puffAdd: { value: 0 },
+        puffVolA: { value: new THREE.Vector4() },
+        puffVolB: { value: new THREE.Vector4() },
+      },
       vertexShader: PUFF_VERTEX,
       fragmentShader: PUFF_FRAGMENT,
       fog: true,
@@ -3092,7 +3329,6 @@ export function createLook(canvasHost, materials = {}, values) {
       blendSrcAlpha: THREE.OneFactor,
       blendDstAlpha: THREE.OneMinusSrcAlphaFactor,
     });
-  const puffMaterials = [puffMaterial(0), puffMaterial(1)];
   const waterGeometry = new THREE.PlaneGeometry(1, 1, 96, 96).rotateX(-Math.PI / 2);
   waterGeometry.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 1e6);
   const waterMeshes = [];
@@ -3157,13 +3393,13 @@ export function createLook(canvasHost, materials = {}, values) {
   const puffGroup = () => {
     const geometry = new THREE.InstancedBufferGeometry();
     geometry.setAttribute("position", new THREE.Float32BufferAttribute([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, -1, 0, 1, 1, 0, -1, 1, 0], 3));
-    for (const name of ["pa", "pb", "pc", "pd"]) {
+    for (const name of ["pa", "pb", "pc", "pd", "pe"]) {
       const attribute = new THREE.InstancedBufferAttribute(new Float32Array(PUFF_COUNT * 4), 4);
       attribute.setUsage(THREE.DynamicDrawUsage);
       geometry.setAttribute(name, attribute);
     }
     geometry.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 1e6);
-    const mesh = new THREE.Mesh(geometry, puffMaterials[0]);
+    const mesh = new THREE.Mesh(geometry, puffMaterial());
     mesh.frustumCulled = false;
     mesh.visible = false;
     scene.add(mesh);
@@ -3444,6 +3680,10 @@ export function createLook(canvasHost, materials = {}, values) {
         ((sky.g + ground.g) * a + light.color.g * s) / Math.PI,
         ((sky.b + ground.b) * a + light.color.b * s) / Math.PI,
       );
+      puffSunCol.value.set(light.color.r * s, light.color.g * s, light.color.b * s);
+      puffSkyCol.value.set(sky.r * hemisphere.intensity, sky.g * hemisphere.intensity, sky.b * hemisphere.intensity);
+      puffGroundCol.value.set(ground.r * hemisphere.intensity, ground.g * hemisphere.intensity, ground.b * hemisphere.intensity);
+      puffDepthNeeded = false;
       const eye = camera.eye.map((v) => v * M);
       const front = camera.target.map((v, k) => v * M - eye[k]);
       const length = Math.max(Math.hypot(front[0], front[1], front[2]), 0.000001);
@@ -3453,13 +3693,17 @@ export function createLook(canvasHost, materials = {}, values) {
       const fillSlot = (isMote, group) => {
         const mesh = puffGroups[usedGroups] ?? (puffGroups[usedGroups] = puffGroup());
         usedGroups += 1;
-        mesh.material = puffMaterials[group[0] === 1 ? 1 : 0];
+        mesh.material.uniforms.puffAdd.value = group[0] === 1 ? 1 : 0;
+        const gv = isMote ? [0, 0, 0, 0, 0, 0, 0, 0] : puffGroupVol(group);
+        mesh.material.uniforms.puffVolA.value.set(gv[0], gv[1], gv[2], gv[3]);
+        mesh.material.uniforms.puffVolB.value.set(gv[4], gv[5], gv[6], gv[7]);
         const count = isMote ? moteFill(group, eye, front, resonance, puffValues) : puffFill(group, eye, front, puffValues);
         const n = Math.min(count, 4096 - total);
         total += n;
+        if (n > 0 && gv[1] > 0) puffDepthNeeded = true;
         const low = [1e30, 1e30, 1e30];
         const high = [-1e30, -1e30, -1e30];
-        const [pa, pb, pc, pd] = ["pa", "pb", "pc", "pd"].map((name) => mesh.geometry.getAttribute(name));
+        const [pa, pb, pc, pd, pe] = ["pa", "pb", "pc", "pd", "pe"].map((name) => mesh.geometry.getAttribute(name));
         for (let j = 0; j < n; j += 1) {
           const at = j * 20;
           for (let c = 0; c < 3; c += 1) {
@@ -3471,10 +3715,11 @@ export function createLook(canvasHost, materials = {}, values) {
             pb.array[j * 4 + c] = puffValues[at + 4 + c];
             pc.array[j * 4 + c] = puffValues[at + 8 + c];
             pd.array[j * 4 + c] = puffValues[at + 12 + c];
+            pe.array[j * 4 + c] = puffValues[at + 16 + c];
           }
         }
         mesh.position.set((low[0] + high[0]) / 2, (low[1] + high[1]) / 2, (low[2] + high[2]) / 2);
-        for (const attribute of [pa, pb, pc, pd]) attribute.needsUpdate = true;
+        for (const attribute of [pa, pb, pc, pd, pe]) attribute.needsUpdate = true;
         mesh.geometry.instanceCount = n;
         mesh.visible = n > 0;
       };
@@ -3688,7 +3933,13 @@ export function createLook(canvasHost, materials = {}, values) {
       view.updateProjectionMatrix();
     },
     render() {
+      if (puffDepthNeeded) {
+        opticsPass.renderDepth(renderer);
+        puffPlanes.value.set(view.near, view.far);
+        renderer.getDrawingBufferSize(puffViewport.value);
+      }
       composer.render();
+      opticsPass.depthReady = false;
     },
   };
 }
