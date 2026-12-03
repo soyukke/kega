@@ -1,0 +1,2328 @@
+import std::math;
+
+pub fn fracture_max_shards() -> i64 {
+    return 48;
+}
+
+pub fn fracture_max_bounces() -> i64 {
+    return 16;
+}
+
+pub fn fracture_state_intact() -> i64 {
+    return 0;
+}
+
+pub fn fracture_state_cracking() -> i64 {
+    return 1;
+}
+
+pub fn fracture_state_fractured() -> i64 {
+    return 2;
+}
+
+pub fn fracture_shape_box() -> i64 {
+    return 0;
+}
+
+pub fn fracture_shape_pillar() -> i64 {
+    return 1;
+}
+
+pub fn fracture_shape_barrel() -> i64 {
+    return 2;
+}
+
+pub fn fracture_shape_wall() -> i64 {
+    return 3;
+}
+
+pub fn fracture_shape_rock() -> i64 {
+    return 4;
+}
+
+pub struct FractureMaterial {
+    pub exterior_color: i64,
+    pub exterior_roughness: f64,
+    pub exterior_metallic: f64,
+    pub exterior_ao: f64,
+    pub exterior_panel_scale: f64,
+    pub exterior_panel_albedo: f64,
+    pub exterior_panel_normal: f64,
+    pub exterior_subsurface: f64,
+    pub trim_color: i64,
+    pub trim_roughness: f64,
+    pub trim_metallic: f64,
+    pub has_trim: bool,
+    pub interior_color: i64,
+    pub interior_roughness: f64,
+    pub interior_ao: f64,
+    pub interior_emission: f64,
+    pub core_color: i64,
+    pub core_roughness: f64,
+    pub core_ao: f64,
+    pub core_emission: f64,
+    pub detail_scale: f64,
+    pub detail_bump: f64,
+    pub detail_rough: f64,
+    pub detail_kind: i64,
+    pub detail_axis: i64,
+    pub aniso_x: f64,
+    pub aniso_y: f64,
+    pub aniso_z: f64,
+    pub density: f64,
+    pub restitution: f64,
+    pub friction: f64,
+    pub angular_damp: f64,
+    pub air_drag: f64,
+    pub ember_scale: f64,
+    pub cool_rate: f64,
+    pub craggy_relief: f64,
+    pub dust_color: i64,
+    pub pebble_color: i64,
+    pub spark_color: i64,
+}
+
+pub struct FractureSpec {
+    pub shape: i64,
+    pub sx: f64,
+    pub sy: f64,
+    pub sz: f64,
+    pub shard_count: i64,
+    pub seed: i64,
+    pub blast_lx: f64,
+    pub blast_ly: f64,
+    pub blast_lz: f64,
+    pub stump_ratio: f64,
+    pub material: FractureMaterial,
+}
+
+pub struct FractureBody {
+    pub spec: FractureSpec,
+    pub state: i64,
+    pub origin_x: f64,
+    pub origin_y: f64,
+    pub origin_z: f64,
+    pub yaw: f64,
+    pub floor_y: f64,
+    pub gravity: f64,
+    pub intact_mesh_id: i64,
+    pub crack_mesh_id: i64,
+    pub shard_count: i64,
+    pub s_active: [48]bool,
+    pub s_anchored: [48]bool,
+    pub s_sleeping: [48]bool,
+    pub s_mesh: [48]i64,
+    pub s_mass: [48]f64,
+    pub s_inv_mass: [48]f64,
+    pub s_volume: [48]f64,
+    pub s_radius: [48]f64,
+    pub s_ex: [48]f64,
+    pub s_ey: [48]f64,
+    pub s_ez: [48]f64,
+    pub s_prox: [48]f64,
+    pub s_lcx: [48]f64,
+    pub s_lcy: [48]f64,
+    pub s_lcz: [48]f64,
+    pub s_px: [48]f64,
+    pub s_py: [48]f64,
+    pub s_pz: [48]f64,
+    pub s_vx: [48]f64,
+    pub s_vy: [48]f64,
+    pub s_vz: [48]f64,
+    pub s_qx: [48]f64,
+    pub s_qy: [48]f64,
+    pub s_qz: [48]f64,
+    pub s_qw: [48]f64,
+    pub s_wx: [48]f64,
+    pub s_wy: [48]f64,
+    pub s_wz: [48]f64,
+    pub s_heat: [48]f64,
+    pub s_bounces: [48]i64,
+    pub s_sleep_frames: [48]i64,
+    pub blast_wx: f64,
+    pub blast_wy: f64,
+    pub blast_wz: f64,
+    pub blast_force: f64,
+    pub blast_radius: f64,
+    pub blast_lift: f64,
+    pub crack_duration: f64,
+    pub crack_age: f64,
+    pub fracture_age: f64,
+    pub sim_time: f64,
+    pub hitstop_duration: f64,
+    pub hitstop_remaining: f64,
+    pub shake_trauma: f64,
+    pub flash_intensity: f64,
+    pub total_volume: f64,
+    pub intact_volume: f64,
+    pub active_shards: i64,
+    pub sleeping_shards: i64,
+    pub anchored_shards: i64,
+    pub bounce_head: i64,
+    pub bounce_total: i64,
+    pub b_active: [16]bool,
+    pub b_x: [16]f64,
+    pub b_y: [16]f64,
+    pub b_z: [16]f64,
+    pub b_age: [16]f64,
+    pub b_speed: [16]f64,
+    pub b_seed: [16]i64,
+    pub shattered_this_step: bool,
+    pub bounces_this_step: i64,
+}
+
+struct FractureSeeds {
+    count: i64,
+    x: [48]f64,
+    y: [48]f64,
+    z: [48]f64,
+    stump: [48]bool,
+}
+
+struct ConvexCell {
+    faces: i64,
+    empty: bool,
+    fcount: [64]i64,
+    ftag: [64]i64,
+    fnx: [64]f64,
+    fny: [64]f64,
+    fnz: [64]f64,
+    vx: [1536]f64,
+    vy: [1536]f64,
+    vz: [1536]f64,
+}
+
+pub fn fracture_material_stone() -> FractureMaterial {
+    return FractureMaterial {
+        exterior_color: 0x8a8378,
+        exterior_roughness: 0.78,
+        exterior_metallic: 0.0,
+        exterior_ao: 0.58,
+        exterior_panel_scale: 0.0,
+        exterior_panel_albedo: 0.0,
+        exterior_panel_normal: 0.0,
+        exterior_subsurface: 0.0,
+        trim_color: 0x6f6960,
+        trim_roughness: 0.72,
+        trim_metallic: 0.0,
+        has_trim: false,
+        interior_color: 0xb0a99d,
+        interior_roughness: 0.94,
+        interior_ao: 0.80,
+        interior_emission: 0.22,
+        core_color: 0x3b3530,
+        core_roughness: 0.97,
+        core_ao: 0.88,
+        core_emission: 1.55,
+        detail_scale: 24.0,
+        detail_bump: 0.28,
+        detail_rough: 0.15,
+        detail_kind: detail_grain(),
+        detail_axis: 1,
+        aniso_x: 1.0,
+        aniso_y: 0.76,
+        aniso_z: 1.0,
+        density: 2400.0,
+        restitution: 0.26,
+        friction: 0.62,
+        angular_damp: 0.94,
+        air_drag: 0.12,
+        ember_scale: 0.95,
+        cool_rate: 1.75,
+        craggy_relief: 0.042,
+        dust_color: 0x8e877c,
+        pebble_color: 0x767067,
+        spark_color: 0xffb854,
+    };
+}
+
+pub fn fracture_material_wood() -> FractureMaterial {
+    return FractureMaterial {
+        exterior_color: 0x9b6b3e,
+        exterior_roughness: 0.72,
+        exterior_metallic: 0.0,
+        exterior_ao: 0.62,
+        exterior_panel_scale: 2.1,
+        exterior_panel_albedo: 0.13,
+        exterior_panel_normal: 0.32,
+        exterior_subsurface: 0.12,
+        trim_color: 0x3b3e44,
+        trim_roughness: 0.42,
+        trim_metallic: 0.82,
+        has_trim: false,
+        interior_color: 0xd8b27e,
+        interior_roughness: 0.89,
+        interior_ao: 0.72,
+        interior_emission: 0.24,
+        core_color: 0x2c1c12,
+        core_roughness: 0.96,
+        core_ao: 0.88,
+        core_emission: 1.75,
+        detail_scale: 30.0,
+        detail_bump: 0.22,
+        detail_rough: 0.16,
+        detail_kind: detail_streak(),
+        detail_axis: 0,
+        aniso_x: 0.34,
+        aniso_y: 1.0,
+        aniso_z: 0.92,
+        density: 650.0,
+        restitution: 0.35,
+        friction: 0.52,
+        angular_damp: 0.91,
+        air_drag: 0.28,
+        ember_scale: 1.10,
+        cool_rate: 1.55,
+        craggy_relief: 0.032,
+        dust_color: 0x9c805e,
+        pebble_color: 0x8a5e34,
+        spark_color: 0xffa634,
+    };
+}
+
+pub fn fracture_material_barrel() -> FractureMaterial {
+    return FractureMaterial {
+        exterior_color: 0x724829,
+        exterior_roughness: 0.68,
+        exterior_metallic: 0.0,
+        exterior_ao: 0.64,
+        exterior_panel_scale: 0.0,
+        exterior_panel_albedo: 0.0,
+        exterior_panel_normal: 0.0,
+        exterior_subsurface: 0.08,
+        trim_color: 0x30343a,
+        trim_roughness: 0.34,
+        trim_metallic: 0.88,
+        has_trim: true,
+        interior_color: 0xc99a62,
+        interior_roughness: 0.89,
+        interior_ao: 0.74,
+        interior_emission: 0.26,
+        core_color: 0x26160e,
+        core_roughness: 0.96,
+        core_ao: 0.88,
+        core_emission: 1.95,
+        detail_scale: 32.0,
+        detail_bump: 0.24,
+        detail_rough: 0.16,
+        detail_kind: detail_streak(),
+        detail_axis: 1,
+        aniso_x: 1.0,
+        aniso_y: 0.30,
+        aniso_z: 1.0,
+        density: 740.0,
+        restitution: 0.36,
+        friction: 0.50,
+        angular_damp: 0.90,
+        air_drag: 0.26,
+        ember_scale: 1.18,
+        cool_rate: 1.45,
+        craggy_relief: 0.028,
+        dust_color: 0x8c6e4c,
+        pebble_color: 0x644024,
+        spark_color: 0xffc44c,
+    };
+}
+
+pub fn fracture_material_concrete() -> FractureMaterial {
+    return FractureMaterial {
+        exterior_color: 0x929598,
+        exterior_roughness: 0.82,
+        exterior_metallic: 0.0,
+        exterior_ao: 0.58,
+        exterior_panel_scale: 0.85,
+        exterior_panel_albedo: 0.08,
+        exterior_panel_normal: 0.22,
+        exterior_subsurface: 0.0,
+        trim_color: 0x52565c,
+        trim_roughness: 0.48,
+        trim_metallic: 0.76,
+        has_trim: false,
+        interior_color: 0x6b6d72,
+        interior_roughness: 0.95,
+        interior_ao: 0.84,
+        interior_emission: 0.20,
+        core_color: 0x2c2d32,
+        core_roughness: 0.98,
+        core_ao: 0.90,
+        core_emission: 1.45,
+        detail_scale: 28.0,
+        detail_bump: 0.32,
+        detail_rough: 0.18,
+        detail_kind: detail_grain(),
+        detail_axis: 1,
+        aniso_x: 0.95,
+        aniso_y: 0.95,
+        aniso_z: 0.54,
+        density: 2350.0,
+        restitution: 0.20,
+        friction: 0.68,
+        angular_damp: 0.95,
+        air_drag: 0.10,
+        ember_scale: 0.90,
+        cool_rate: 1.85,
+        craggy_relief: 0.046,
+        dust_color: 0x929498,
+        pebble_color: 0x66686c,
+        spark_color: 0xffac42,
+    };
+}
+
+pub fn fracture_material_rock() -> FractureMaterial {
+    return FractureMaterial {
+        exterior_color: 0x5f5952,
+        exterior_roughness: 0.88,
+        exterior_metallic: 0.0,
+        exterior_ao: 0.72,
+        exterior_panel_scale: 0.0,
+        exterior_panel_albedo: 0.0,
+        exterior_panel_normal: 0.0,
+        exterior_subsurface: 0.0,
+        trim_color: 0x4e4a44,
+        trim_roughness: 0.86,
+        trim_metallic: 0.0,
+        has_trim: false,
+        interior_color: 0x84868e,
+        interior_roughness: 0.84,
+        interior_ao: 0.78,
+        interior_emission: 0.28,
+        core_color: 0x32241e,
+        core_roughness: 0.95,
+        core_ao: 0.88,
+        core_emission: 1.85,
+        detail_scale: 22.0,
+        detail_bump: 0.34,
+        detail_rough: 0.18,
+        detail_kind: detail_grain(),
+        detail_axis: 1,
+        aniso_x: 1.0,
+        aniso_y: 0.88,
+        aniso_z: 1.0,
+        density: 2700.0,
+        restitution: 0.24,
+        friction: 0.66,
+        angular_damp: 0.94,
+        air_drag: 0.09,
+        ember_scale: 1.08,
+        cool_rate: 1.65,
+        craggy_relief: 0.050,
+        dust_color: 0x7a736b,
+        pebble_color: 0x5a5652,
+        spark_color: 0xff9a36,
+    };
+}
+
+pub fn fracture_spec_pillar(radius: f64, height: f64, shards: i64, seed: i64) -> FractureSpec {
+    let d = math::max<f64>(radius * 2.0, 0.2);
+    let h = math::max<f64>(height, 0.3);
+    return FractureSpec {
+        shape: fracture_shape_pillar(),
+        sx: d,
+        sy: h,
+        sz: d,
+        shard_count: math::clamp<i64>(shards, 4, fracture_max_shards()),
+        seed: seed,
+        blast_lx: 0.0,
+        blast_ly: -h * 0.08,
+        blast_lz: radius * 0.45,
+        stump_ratio: 0.24,
+        material: fracture_material_stone(),
+    };
+}
+
+pub fn fracture_spec_crate(size: f64, shards: i64, seed: i64) -> FractureSpec {
+    let s = math::max<f64>(size, 0.2);
+    return FractureSpec {
+        shape: fracture_shape_box(),
+        sx: s,
+        sy: s,
+        sz: s,
+        shard_count: math::clamp<i64>(shards, 4, fracture_max_shards()),
+        seed: seed,
+        blast_lx: 0.0,
+        blast_ly: 0.0,
+        blast_lz: 0.0,
+        stump_ratio: 0.0,
+        material: fracture_material_wood(),
+    };
+}
+
+pub fn fracture_spec_barrel(radius: f64, height: f64, shards: i64, seed: i64) -> FractureSpec {
+    let d = math::max<f64>(radius * 2.0, 0.2);
+    let h = math::max<f64>(height, 0.3);
+    return FractureSpec {
+        shape: fracture_shape_barrel(),
+        sx: d,
+        sy: h,
+        sz: d,
+        shard_count: math::clamp<i64>(shards, 4, fracture_max_shards()),
+        seed: seed,
+        blast_lx: 0.0,
+        blast_ly: 0.04 * h,
+        blast_lz: 0.0,
+        stump_ratio: 0.14,
+        material: fracture_material_barrel(),
+    };
+}
+
+pub fn fracture_spec_wall(width: f64, height: f64, thickness: f64, shards: i64, seed: i64) -> FractureSpec {
+    let w = math::max<f64>(width, 0.4);
+    let h = math::max<f64>(height, 0.4);
+    let t = math::max<f64>(thickness, 0.12);
+    return FractureSpec {
+        shape: fracture_shape_wall(),
+        sx: w,
+        sy: h,
+        sz: t,
+        shard_count: math::clamp<i64>(shards, 4, fracture_max_shards()),
+        seed: seed,
+        blast_lx: 0.0,
+        blast_ly: -h * 0.06,
+        blast_lz: t * 0.45,
+        stump_ratio: 0.22,
+        material: fracture_material_concrete(),
+    };
+}
+
+pub fn fracture_spec_rock(radius: f64, shards: i64, seed: i64) -> FractureSpec {
+    let d = math::max<f64>(radius * 2.0, 0.25);
+    return FractureSpec {
+        shape: fracture_shape_rock(),
+        sx: d,
+        sy: d * 0.86,
+        sz: d * 0.94,
+        shard_count: math::clamp<i64>(shards, 4, fracture_max_shards()),
+        seed: seed,
+        blast_lx: 0.0,
+        blast_ly: -d * 0.05,
+        blast_lz: radius * 0.35,
+        stump_ratio: 0.18,
+        material: fracture_material_rock(),
+    };
+}
+
+pub fn new_fracture_body() -> FractureBody {
+    return FractureBody {
+        spec: fracture_spec_crate(1.0, 12, 1),
+        state: fracture_state_intact(),
+        origin_x: 0.0,
+        origin_y: 0.0,
+        origin_z: 0.0,
+        yaw: 0.0,
+        floor_y: 0.0,
+        gravity: 19.6,
+        intact_mesh_id: 0,
+        crack_mesh_id: 1,
+        shard_count: 0,
+        s_active: [48]bool{},
+        s_anchored: [48]bool{},
+        s_sleeping: [48]bool{},
+        s_mesh: [48]i64{},
+        s_mass: [48]f64{},
+        s_inv_mass: [48]f64{},
+        s_volume: [48]f64{},
+        s_radius: [48]f64{},
+        s_ex: [48]f64{},
+        s_ey: [48]f64{},
+        s_ez: [48]f64{},
+        s_prox: [48]f64{},
+        s_lcx: [48]f64{},
+        s_lcy: [48]f64{},
+        s_lcz: [48]f64{},
+        s_px: [48]f64{},
+        s_py: [48]f64{},
+        s_pz: [48]f64{},
+        s_vx: [48]f64{},
+        s_vy: [48]f64{},
+        s_vz: [48]f64{},
+        s_qx: [48]f64{},
+        s_qy: [48]f64{},
+        s_qz: [48]f64{},
+        s_qw: [48]f64{},
+        s_wx: [48]f64{},
+        s_wy: [48]f64{},
+        s_wz: [48]f64{},
+        s_heat: [48]f64{},
+        s_bounces: [48]i64{},
+        s_sleep_frames: [48]i64{},
+        blast_wx: 0.0,
+        blast_wy: 0.0,
+        blast_wz: 0.0,
+        blast_force: 12.0,
+        blast_radius: 2.6,
+        blast_lift: 4.2,
+        crack_duration: 0.05,
+        crack_age: 0.0,
+        fracture_age: 0.0,
+        sim_time: 0.0,
+        hitstop_duration: 0.045,
+        hitstop_remaining: 0.0,
+        shake_trauma: 0.0,
+        flash_intensity: 0.0,
+        total_volume: 0.0,
+        intact_volume: 0.0,
+        active_shards: 0,
+        sleeping_shards: 0,
+        anchored_shards: 0,
+        bounce_head: 0,
+        bounce_total: 0,
+        b_active: [16]bool{},
+        b_x: [16]f64{},
+        b_y: [16]f64{},
+        b_z: [16]f64{},
+        b_age: [16]f64{},
+        b_speed: [16]f64{},
+        b_seed: [16]i64{},
+        shattered_this_step: false,
+        bounces_this_step: 0,
+    };
+}
+
+pub fn fracture_mesh_slots(spec: FractureSpec) -> i64 {
+    return 2 + math::clamp<i64>(spec.shard_count, 4, fracture_max_shards());
+}
+
+fn fr_new_cell() -> ConvexCell {
+    return ConvexCell {
+        faces: 0,
+        empty: false,
+        fcount: [64]i64{},
+        ftag: [64]i64{},
+        fnx: [64]f64{},
+        fny: [64]f64{},
+        fnz: [64]f64{},
+        vx: [1536]f64{},
+        vy: [1536]f64{},
+        vz: [1536]f64{},
+    };
+}
+
+fn fr_rng_init(seed: i64) -> i64 {
+    var s = seed % 2147483646;
+    if s < 0 {
+        s = s + 2147483646;
+    }
+    return s + 1;
+}
+
+fn fr_rng_next(var state: i64) -> f64 {
+    state = (state * 48271) % 2147483647;
+    if state <= 0 {
+        state = 1;
+    }
+    return cast<f64>(state) / 2147483647.0;
+}
+
+fn fr_dot3(ax: f64, ay: f64, az: f64, bx: f64, by: f64, bz: f64) -> f64 {
+    return ax * bx + ay * by + az * bz;
+}
+
+fn fr_cross3(ax: f64, ay: f64, az: f64, bx: f64, by: f64, bz: f64) -> [3]f64 {
+    return [3]f64{ ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx };
+}
+
+fn fr_unit3(x: f64, y: f64, z: f64) -> [3]f64 {
+    let len = math::sqrt<f64>(x * x + y * y + z * z);
+    if len < 1.0e-12 {
+        return [3]f64{ 0.0, 1.0, 0.0 };
+    }
+    return [3]f64{ x / len, y / len, z / len };
+}
+
+fn fr_clamp(v: f64, lo: f64, hi: f64) -> f64 {
+    if v != v {
+        return lo;
+    }
+    return math::clamp<f64>(v, lo, hi);
+}
+
+fn fr_mix_color(a: i64, b: i64, t: f64) -> i64 {
+    let w = fr_clamp(t, 0.0, 1.0);
+    let ar = cast<f64>((a / 65536) % 256);
+    let ag = cast<f64>((a / 256) % 256);
+    let ab = cast<f64>(a % 256);
+    let br = cast<f64>((b / 65536) % 256);
+    let bg = cast<f64>((b / 256) % 256);
+    let bb = cast<f64>(b % 256);
+    let r = math::clamp<i64>(cast<i64>(ar + (br - ar) * w + 0.5), 0, 255);
+    let g = math::clamp<i64>(cast<i64>(ag + (bg - ag) * w + 0.5), 0, 255);
+    let bl = math::clamp<i64>(cast<i64>(ab + (bb - ab) * w + 0.5), 0, 255);
+    return r * 65536 + g * 256 + bl;
+}
+
+pub fn fracture_blackbody_color(heat: f64) -> i64 {
+    let h = fr_clamp(heat, 0.0, 2.5);
+    if h >= 1.15 {
+        return fr_mix_color(0xff8420, 0xffe888, (h - 1.15) / 0.85);
+    }
+    if h >= 0.55 {
+        return fr_mix_color(0xd83208, 0xff8420, (h - 0.55) / 0.60);
+    }
+    if h >= 0.14 {
+        return fr_mix_color(0x640e02, 0xd83208, (h - 0.14) / 0.41);
+    }
+    return fr_mix_color(0x180401, 0x640e02, h / 0.14);
+}
+
+fn fr_cell_clear(var cell: ConvexCell) -> void {
+    cell.faces = 0;
+    cell.empty = false;
+}
+
+fn fr_cell_push_quad(var cell: ConvexCell, ax: f64, ay: f64, az: f64, bx: f64, by: f64, bz: f64, cx: f64, cy: f64, cz: f64, dx: f64, dy: f64, dz: f64, nx: f64, ny: f64, nz: f64, tag: i64) -> void {
+    if cell.faces >= 64 {
+        return;
+    }
+    let fi = cell.faces;
+    let b = fi * 24;
+    cell.fcount[fi] = 4;
+    cell.ftag[fi] = tag;
+    cell.fnx[fi] = nx;
+    cell.fny[fi] = ny;
+    cell.fnz[fi] = nz;
+    cell.vx[b] = ax;
+    cell.vy[b] = ay;
+    cell.vz[b] = az;
+    cell.vx[b + 1] = bx;
+    cell.vy[b + 1] = by;
+    cell.vz[b + 1] = bz;
+    cell.vx[b + 2] = cx;
+    cell.vy[b + 2] = cy;
+    cell.vz[b + 2] = cz;
+    cell.vx[b + 3] = dx;
+    cell.vy[b + 3] = dy;
+    cell.vz[b + 3] = dz;
+    cell.faces = fi + 1;
+}
+
+fn fr_cell_init_box(var cell: ConvexCell, hx: f64, hy: f64, hz: f64) -> void {
+    fr_cell_clear(var cell);
+    fr_cell_push_quad(var cell, hx, -hy, hz, hx, -hy, -hz, hx, hy, -hz, hx, hy, hz, 1.0, 0.0, 0.0, 0);
+    fr_cell_push_quad(var cell, -hx, -hy, -hz, -hx, -hy, hz, -hx, hy, hz, -hx, hy, -hz, -1.0, 0.0, 0.0, 0);
+    fr_cell_push_quad(var cell, -hx, hy, hz, hx, hy, hz, hx, hy, -hz, -hx, hy, -hz, 0.0, 1.0, 0.0, 0);
+    fr_cell_push_quad(var cell, -hx, -hy, -hz, hx, -hy, -hz, hx, -hy, hz, -hx, -hy, hz, 0.0, -1.0, 0.0, 0);
+    fr_cell_push_quad(var cell, -hx, -hy, hz, hx, -hy, hz, hx, hy, hz, -hx, hy, hz, 0.0, 0.0, 1.0, 0);
+    fr_cell_push_quad(var cell, hx, -hy, -hz, -hx, -hy, -hz, -hx, hy, -hz, hx, hy, -hz, 0.0, 0.0, -1.0, 0);
+}
+
+fn fr_cell_init_prism(var cell: ConvexCell, rx: f64, hy: f64, rz: f64, sides: i64) -> void {
+    fr_cell_clear(var cell);
+    let n = math::clamp<i64>(sides, 5, 16);
+    for 0..n |k| {
+        let a0 = math::tau<f64>() * cast<f64>(k) / cast<f64>(n);
+        let a1 = math::tau<f64>() * cast<f64>((k + 1) % n) / cast<f64>(n);
+        let x0 = rx * math::cos<f64>(a0);
+        let z0 = -rz * math::sin<f64>(a0);
+        let x1 = rx * math::cos<f64>(a1);
+        let z1 = -rz * math::sin<f64>(a1);
+        let cr = fr_cross3(x1 - x0, 0.0, z1 - z0, 0.0, 2.0 * hy, 0.0);
+        let nu = fr_unit3(cr[0], cr[1], cr[2]);
+        fr_cell_push_quad(var cell, x0, -hy, z0, x1, -hy, z1, x1, hy, z1, x0, hy, z0, nu[0], nu[1], nu[2], 0);
+    }
+    if cell.faces + 2 <= 64 {
+        let top = cell.faces;
+        let tb = top * 24;
+        cell.fcount[top] = n;
+        cell.ftag[top] = 0;
+        cell.fnx[top] = 0.0;
+        cell.fny[top] = 1.0;
+        cell.fnz[top] = 0.0;
+        for 0..n |k| {
+            let a = math::tau<f64>() * cast<f64>(k) / cast<f64>(n);
+            cell.vx[tb + k] = rx * math::cos<f64>(a);
+            cell.vy[tb + k] = hy;
+            cell.vz[tb + k] = -rz * math::sin<f64>(a);
+        }
+        cell.faces = top + 1;
+
+        let bot = cell.faces;
+        let bb = bot * 24;
+        cell.fcount[bot] = n;
+        cell.ftag[bot] = 0;
+        cell.fnx[bot] = 0.0;
+        cell.fny[bot] = -1.0;
+        cell.fnz[bot] = 0.0;
+        for 0..n |k| {
+            let rev = n - 1 - k;
+            let a = math::tau<f64>() * cast<f64>(rev) / cast<f64>(n);
+            cell.vx[bb + k] = rx * math::cos<f64>(a);
+            cell.vy[bb + k] = -hy;
+            cell.vz[bb + k] = -rz * math::sin<f64>(a);
+        }
+        cell.faces = bot + 1;
+    }
+}
+
+fn fr_cell_init_barrel(var cell: ConvexCell, rx: f64, hy: f64, rz: f64, has_trim: bool) -> void {
+    fr_cell_clear(var cell);
+    let n = 8;
+    let ys = [6]f64{ -hy, -0.62 * hy, -0.44 * hy, 0.44 * hy, 0.62 * hy, hy };
+    let rs = [6]f64{ 0.80, 0.93, 0.985, 0.985, 0.93, 0.80 };
+    var tags = [5]i64{ 0, 0, 0, 0, 0 };
+    if has_trim {
+        tags[1] = 1;
+        tags[3] = 1;
+    }
+    for 0..5 |band| {
+        let y0 = ys[band];
+        let y1 = ys[band + 1];
+        let r0 = rs[band];
+        let r1 = rs[band + 1];
+        for 0..n |k| {
+            let a0 = math::tau<f64>() * cast<f64>(k) / cast<f64>(n);
+            let a1 = math::tau<f64>() * cast<f64>((k + 1) % n) / cast<f64>(n);
+            let ax = rx * r0 * math::cos<f64>(a0);
+            let az = -rz * r0 * math::sin<f64>(a0);
+            let bx = rx * r0 * math::cos<f64>(a1);
+            let bz = -rz * r0 * math::sin<f64>(a1);
+            let cx = rx * r1 * math::cos<f64>(a1);
+            let cz = -rz * r1 * math::sin<f64>(a1);
+            let dx = rx * r1 * math::cos<f64>(a0);
+            let dz = -rz * r1 * math::sin<f64>(a0);
+            let cr = fr_cross3(bx - ax, 0.0, bz - az, cx - ax, y1 - y0, cz - az);
+            let nu = fr_unit3(cr[0], cr[1], cr[2]);
+            fr_cell_push_quad(var cell, ax, y0, az, bx, y0, bz, cx, y1, cz, dx, y1, dz, nu[0], nu[1], nu[2], tags[band]);
+        }
+    }
+    let top = cell.faces;
+    let tb = top * 24;
+    cell.fcount[top] = n;
+    cell.ftag[top] = 0;
+    cell.fnx[top] = 0.0;
+    cell.fny[top] = 1.0;
+    cell.fnz[top] = 0.0;
+    for 0..n |k| {
+        let a = math::tau<f64>() * cast<f64>(k) / cast<f64>(n);
+        cell.vx[tb + k] = rx * 0.80 * math::cos<f64>(a);
+        cell.vy[tb + k] = hy;
+        cell.vz[tb + k] = -rz * 0.80 * math::sin<f64>(a);
+    }
+    cell.faces = top + 1;
+
+    let bot = cell.faces;
+    let bb = bot * 24;
+    cell.fcount[bot] = n;
+    cell.ftag[bot] = 0;
+    cell.fnx[bot] = 0.0;
+    cell.fny[bot] = -1.0;
+    cell.fnz[bot] = 0.0;
+    for 0..n |k| {
+        let rev = n - 1 - k;
+        let a = math::tau<f64>() * cast<f64>(rev) / cast<f64>(n);
+        cell.vx[bb + k] = rx * 0.80 * math::cos<f64>(a);
+        cell.vy[bb + k] = -hy;
+        cell.vz[bb + k] = -rz * 0.80 * math::sin<f64>(a);
+    }
+    cell.faces = bot + 1;
+}
+
+fn fr_cell_clip_plane(var cell: ConvexCell, mx: f64, my: f64, mz: f64, nx: f64, ny: f64, nz: f64, cap_tag: i64) -> void {
+    if cell.empty or cell.faces <= 0 {
+        return;
+    }
+    let eps = 1.0e-7;
+    var any_out = false;
+    var any_in = false;
+    for 0..cell.faces |fi| {
+        let fc = cell.fcount[fi];
+        let fb = fi * 24;
+        for 0..fc |vi| {
+            let d = (cell.vx[fb + vi] - mx) * nx + (cell.vy[fb + vi] - my) * ny + (cell.vz[fb + vi] - mz) * nz;
+            if d > eps {
+                any_out = true;
+            } else if d < -eps {
+                any_in = true;
+            }
+        }
+    }
+    if !any_out {
+        return;
+    }
+    if !any_in {
+        cell.faces = 0;
+        cell.empty = true;
+        return;
+    }
+
+    var cap_x = [32]f64{};
+    var cap_y = [32]f64{};
+    var cap_z = [32]f64{};
+    var cap_n: i64 = 0;
+
+    var out_faces: i64 = 0;
+    for 0..cell.faces |fi| {
+        let fc = cell.fcount[fi];
+        if fc < 3 {
+            continue;
+        }
+        let fb = fi * 24;
+        var dists = [24]f64{};
+        for 0..fc |vi| {
+            dists[vi] = (cell.vx[fb + vi] - mx) * nx + (cell.vy[fb + vi] - my) * ny + (cell.vz[fb + vi] - mz) * nz;
+        }
+        var nxv = [24]f64{};
+        var nyv = [24]f64{};
+        var nzv = [24]f64{};
+        var nc: i64 = 0;
+
+        for 0..fc |vi| {
+            let vj = (vi + 1) % fc;
+            let da = dists[vi];
+            let db = dists[vj];
+            let ax = cell.vx[fb + vi];
+            let ay = cell.vy[fb + vi];
+            let az = cell.vz[fb + vi];
+            let bx = cell.vx[fb + vj];
+            let by = cell.vy[fb + vj];
+            let bz = cell.vz[fb + vj];
+            let a_in = da <= eps;
+            let b_in = db <= eps;
+
+            if a_in {
+                if nc < 24 {
+                    nxv[nc] = ax;
+                    nyv[nc] = ay;
+                    nzv[nc] = az;
+                    nc = nc + 1;
+                }
+                if math::abs<f64>(da) <= eps {
+                    var dup = false;
+                    for 0..cap_n |ci| {
+                        let dx = cap_x[ci] - ax;
+                        let dy = cap_y[ci] - ay;
+                        let dz = cap_z[ci] - az;
+                        if dx * dx + dy * dy + dz * dz < 1.0e-10 {
+                            dup = true;
+                        }
+                    }
+                    if !dup and cap_n < 32 {
+                        cap_x[cap_n] = ax;
+                        cap_y[cap_n] = ay;
+                        cap_z[cap_n] = az;
+                        cap_n = cap_n + 1;
+                    }
+                }
+            }
+            if a_in != b_in {
+                let denom = da - db;
+                if math::abs<f64>(denom) > 1.0e-12 {
+                    let t = fr_clamp(da / denom, 0.0, 1.0);
+                    let ix = ax + (bx - ax) * t;
+                    let iy = ay + (by - ay) * t;
+                    let iz = az + (bz - az) * t;
+                    if nc < 24 {
+                        nxv[nc] = ix;
+                        nyv[nc] = iy;
+                        nzv[nc] = iz;
+                        nc = nc + 1;
+                    }
+                    var dup = false;
+                    for 0..cap_n |ci| {
+                        let dx = cap_x[ci] - ix;
+                        let dy = cap_y[ci] - iy;
+                        let dz = cap_z[ci] - iz;
+                        if dx * dx + dy * dy + dz * dz < 1.0e-10 {
+                            dup = true;
+                        }
+                    }
+                    if !dup and cap_n < 32 {
+                        cap_x[cap_n] = ix;
+                        cap_y[cap_n] = iy;
+                        cap_z[cap_n] = iz;
+                        cap_n = cap_n + 1;
+                    }
+                }
+            }
+        }
+
+        var clean_c: i64 = 0;
+        var cxv = [24]f64{};
+        var cyv = [24]f64{};
+        var czv = [24]f64{};
+        for 0..nc |k| {
+            let prev = (k + nc - 1) % nc;
+            let dx = nxv[k] - nxv[prev];
+            let dy = nyv[k] - nyv[prev];
+            let dz = nzv[k] - nzv[prev];
+            if dx * dx + dy * dy + dz * dz > 1.0e-11 and clean_c < 24 {
+                cxv[clean_c] = nxv[k];
+                cyv[clean_c] = nyv[k];
+                czv[clean_c] = nzv[k];
+                clean_c = clean_c + 1;
+            }
+        }
+        if clean_c >= 3 {
+            let ob = out_faces * 24;
+            cell.fcount[out_faces] = clean_c;
+            cell.fnx[out_faces] = cell.fnx[fi];
+            cell.fny[out_faces] = cell.fny[fi];
+            cell.fnz[out_faces] = cell.fnz[fi];
+            cell.ftag[out_faces] = cell.ftag[fi];
+            for 0..clean_c |k| {
+                cell.vx[ob + k] = cxv[k];
+                cell.vy[ob + k] = cyv[k];
+                cell.vz[ob + k] = czv[k];
+            }
+            out_faces = out_faces + 1;
+        }
+    }
+
+    if cap_n >= 3 and out_faces < 64 {
+        var cx = 0.0;
+        var cy = 0.0;
+        var cz = 0.0;
+        for 0..cap_n |k| {
+            cx = cx + cap_x[k];
+            cy = cy + cap_y[k];
+            cz = cz + cap_z[k];
+        }
+        cx = cx / cast<f64>(cap_n);
+        cy = cy / cast<f64>(cap_n);
+        cz = cz / cast<f64>(cap_n);
+
+        var rx = 0.0;
+        var ry = 1.0;
+        var rz = 0.0;
+        if math::abs<f64>(ny) > 0.9 {
+            rx = 1.0;
+            ry = 0.0;
+            rz = 0.0;
+        }
+        let u_raw = fr_cross3(rx, ry, rz, nx, ny, nz);
+        let u = fr_unit3(u_raw[0], u_raw[1], u_raw[2]);
+        let w = fr_cross3(nx, ny, nz, u[0], u[1], u[2]);
+
+        var ang = [32]f64{};
+        var ord = [32]i64{};
+        for 0..cap_n |k| {
+            let px = cap_x[k] - cx;
+            let py = cap_y[k] - cy;
+            let pz = cap_z[k] - cz;
+            ang[k] = math::atan2<f64>(fr_dot3(px, py, pz, w[0], w[1], w[2]), fr_dot3(px, py, pz, u[0], u[1], u[2]));
+            ord[k] = k;
+        }
+        for 1..cap_n |i| {
+            let key_i = ord[i];
+            let key_a = ang[key_i];
+            var j = i - 1;
+            while j >= 0 and ang[ord[j]] > key_a {
+                ord[j + 1] = ord[j];
+                j = j - 1;
+            }
+            ord[j + 1] = key_i;
+        }
+
+        let keep = math::min<i64>(cap_n, 24);
+        let ob = out_faces * 24;
+        cell.fcount[out_faces] = keep;
+        cell.fnx[out_faces] = nx;
+        cell.fny[out_faces] = ny;
+        cell.fnz[out_faces] = nz;
+        cell.ftag[out_faces] = cap_tag;
+        for 0..keep |k| {
+            let idx = ord[k];
+            cell.vx[ob + k] = cap_x[idx];
+            cell.vy[ob + k] = cap_y[idx];
+            cell.vz[ob + k] = cap_z[idx];
+        }
+        out_faces = out_faces + 1;
+    }
+
+    cell.faces = out_faces;
+    if out_faces < 4 {
+        cell.empty = true;
+    }
+}
+
+fn fr_cell_init_base(var cell: ConvexCell, spec: FractureSpec) -> void {
+    let hx = math::max<f64>(spec.sx * 0.5, 0.05);
+    let hy = math::max<f64>(spec.sy * 0.5, 0.05);
+    let hz = math::max<f64>(spec.sz * 0.5, 0.05);
+    if spec.shape == fracture_shape_pillar() {
+        fr_cell_init_prism(var cell, hx, hy, hz, 10);
+        return;
+    }
+    if spec.shape == fracture_shape_barrel() {
+        fr_cell_init_barrel(var cell, hx, hy, hz, spec.material.has_trim);
+        return;
+    }
+    if spec.shape == fracture_shape_rock() {
+        fr_cell_init_box(var cell, hx, hy, hz);
+        var rng = fr_rng_init(spec.seed * 73 + 911);
+        let dirs = [36]f64{
+            1.0, 1.0, 1.0,
+            -1.0, 1.0, 1.0,
+            1.0, -1.0, 1.0,
+            -1.0, -1.0, 1.0,
+            1.0, 1.0, -1.0,
+            -1.0, 1.0, -1.0,
+            1.0, -1.0, -1.0,
+            -1.0, -1.0, -1.0,
+            0.9, 0.45, 0.0,
+            -0.9, 0.45, 0.0,
+            0.0, 0.45, 0.9,
+            0.0, 0.45, -0.9,
+        };
+        for 0..12 |k| {
+            let nu = fr_unit3(dirs[k * 3] + (fr_rng_next(var rng) - 0.5) * 0.28, dirs[k * 3 + 1] + (fr_rng_next(var rng) - 0.5) * 0.28, dirs[k * 3 + 2] + (fr_rng_next(var rng) - 0.5) * 0.28);
+            let reach = math::abs<f64>(nu[0]) * hx + math::abs<f64>(nu[1]) * hy + math::abs<f64>(nu[2]) * hz;
+            let dist = reach * (0.64 + 0.14 * fr_rng_next(var rng));
+            fr_cell_clip_plane(var cell, nu[0] * dist, nu[1] * dist, nu[2] * dist, nu[0], nu[1], nu[2], 0);
+        }
+        return;
+    }
+    fr_cell_init_box(var cell, hx, hy, hz);
+}
+
+fn fr_generate_seeds(spec: FractureSpec, var out: FractureSeeds) -> void {
+    let count = math::clamp<i64>(spec.shard_count, 4, fracture_max_shards());
+    out.count = count;
+    let hx = math::max<f64>(spec.sx * 0.5, 0.05);
+    let hy = math::max<f64>(spec.sy * 0.5, 0.05);
+    let hz = math::max<f64>(spec.sz * 0.5, 0.05);
+    let stump_r = fr_clamp(spec.stump_ratio, 0.0, 0.45);
+    var stump_n: i64 = 0;
+    if stump_r > 0.04 and count >= 8 {
+        stump_n = math::clamp<i64>(cast<i64>(cast<f64>(count) * stump_r * 0.72 + 0.5), 2, 6);
+    }
+    let rem = count - stump_n;
+    let cluster_n = math::max<i64>(cast<i64>(cast<f64>(rem) * 0.54 + 0.5), 1);
+
+    var rng = fr_rng_init(spec.seed * 131 + 37);
+    let stump_top = -hy + 2.0 * hy * stump_r;
+
+    for 0..count |i| {
+        out.stump[i] = false;
+        var sx = 0.0;
+        var sy = 0.0;
+        var sz = 0.0;
+        if i < stump_n {
+            out.stump[i] = true;
+            let ang = math::tau<f64>() * (cast<f64>(i) + 0.35 * fr_rng_next(var rng)) / cast<f64>(stump_n);
+            let rad = 0.25 + 0.55 * fr_rng_next(var rng);
+            if spec.shape == fracture_shape_wall() {
+                let u = (cast<f64>(i) + 0.2 + 0.6 * fr_rng_next(var rng)) / cast<f64>(stump_n);
+                sx = (u * 2.0 - 1.0) * hx * 0.86;
+                sz = (fr_rng_next(var rng) * 2.0 - 1.0) * hz * 0.55;
+            } else {
+                sx = math::cos<f64>(ang) * hx * rad;
+                sz = math::sin<f64>(ang) * hz * rad;
+            }
+            sy = -hy + (stump_top + hy) * (0.18 + 0.62 * fr_rng_next(var rng));
+        } else if i < stump_n + cluster_n {
+            let u1 = fr_rng_next(var rng);
+            let u2 = fr_rng_next(var rng);
+            let u3 = fr_rng_next(var rng);
+            let theta = math::tau<f64>() * u1;
+            let cz = 2.0 * u2 - 1.0;
+            let sr = math::sqrt<f64>(math::max<f64>(1.0 - cz * cz, 0.0));
+            let r_pow = math::pow<f64>(u3, 1.65);
+            let span = 0.86;
+            sx = fr_clamp(spec.blast_lx + sr * math::cos<f64>(theta) * hx * span * r_pow, -hx * 0.92, hx * 0.92);
+            sy = fr_clamp(spec.blast_ly + cz * hy * span * r_pow, -hy * 0.92, hy * 0.92);
+            sz = fr_clamp(spec.blast_lz + sr * math::sin<f64>(theta) * hz * span * r_pow, -hz * 0.92, hz * 0.92);
+            if stump_n > 0 and sy < stump_top + 0.05 * hy {
+                sy = stump_top + (0.08 + 0.55 * fr_rng_next(var rng)) * (hy - stump_top);
+            }
+        } else {
+            let k = cast<f64>(i - stump_n - cluster_n + 1);
+            let gx = (k * 0.61803398875) - math::floor<f64>(k * 0.61803398875);
+            let gy = (k * 0.75487766625) - math::floor<f64>(k * 0.75487766625);
+            let gz = (k * 0.56984029099) - math::floor<f64>(k * 0.56984029099);
+            sx = ((gx + (fr_rng_next(var rng) - 0.5) * 0.18) * 2.0 - 1.0) * hx * 0.88;
+            sy = ((gy + (fr_rng_next(var rng) - 0.5) * 0.18) * 2.0 - 1.0) * hy * 0.88;
+            sz = ((gz + (fr_rng_next(var rng) - 0.5) * 0.18) * 2.0 - 1.0) * hz * 0.88;
+            if stump_n > 0 and sy < stump_top + 0.06 * hy {
+                sy = stump_top + (0.10 + 0.82 * gy) * (hy - stump_top);
+            }
+        }
+        if spec.shape == fracture_shape_pillar() or spec.shape == fracture_shape_barrel() {
+            let nr = math::hypot<f64>(sx / hx, sz / hz);
+            if nr > 0.86 {
+                sx = sx * (0.86 / nr);
+                sz = sz * (0.86 / nr);
+            }
+        }
+        out.x[i] = sx;
+        out.y[i] = sy;
+        out.z[i] = sz;
+    }
+
+    let min_sep = math::min<f64>(math::min<f64>(hx, hy), hz) * 0.12;
+    let min_sep2 = min_sep * min_sep;
+    for 0..count |i| {
+        for 0..i |j| {
+            let dx = out.x[i] - out.x[j];
+            let dy = out.y[i] - out.y[j];
+            let dz = out.z[i] - out.z[j];
+            let d2 = dx * dx + dy * dy + dz * dz;
+            if d2 < min_sep2 {
+                let d = math::sqrt<f64>(math::max<f64>(d2, 1.0e-12));
+                let push = (min_sep - d) * 0.6 + 0.005;
+                out.x[i] = fr_clamp(out.x[i] + (dx / d + 0.31) * push, -hx * 0.92, hx * 0.92);
+                out.y[i] = fr_clamp(out.y[i] + (dy / d + 0.17) * push, -hy * 0.92, hy * 0.92);
+                out.z[i] = fr_clamp(out.z[i] + (dz / d + 0.23) * push, -hz * 0.92, hz * 0.92);
+            }
+        }
+    }
+}
+
+fn fr_clip_voronoi_cell(spec: FractureSpec, seeds: FractureSeeds, cell_idx: i64, var cell: ConvexCell) -> void {
+    fr_cell_init_base(var cell, spec);
+    let sx = seeds.x[cell_idx];
+    let sy = seeds.y[cell_idx];
+    let sz = seeds.z[cell_idx];
+    let ax = math::max<f64>(spec.material.aniso_x, 0.12);
+    let ay = math::max<f64>(spec.material.aniso_y, 0.12);
+    let az = math::max<f64>(spec.material.aniso_z, 0.12);
+    let iax2 = 1.0 / (ax * ax);
+    let iay2 = 1.0 / (ay * ay);
+    let iaz2 = 1.0 / (az * az);
+    let diag = math::sqrt<f64>(spec.sx * spec.sx + spec.sy * spec.sy + spec.sz * spec.sz);
+
+    var order = [48]i64{};
+    var d2s = [48]f64{};
+    var n_other: i64 = 0;
+    for 0..seeds.count |j| {
+        if j == cell_idx {
+            continue;
+        }
+        let dx = seeds.x[j] - sx;
+        let dy = seeds.y[j] - sy;
+        let dz = seeds.z[j] - sz;
+        order[n_other] = j;
+        d2s[n_other] = dx * dx * iax2 + dy * dy * iay2 + dz * dz * iaz2;
+        n_other = n_other + 1;
+    }
+    for 1..n_other |i| {
+        let ko = order[i];
+        let kd = d2s[i];
+        var j = i - 1;
+        while j >= 0 and d2s[j] > kd {
+            order[j + 1] = order[j];
+            d2s[j + 1] = d2s[j];
+            j = j - 1;
+        }
+        order[j + 1] = ko;
+        d2s[j + 1] = kd;
+    }
+
+    for 0..n_other |k| {
+        if cell.empty {
+            return;
+        }
+        let j = order[k];
+        let mx = 0.5 * (sx + seeds.x[j]);
+        let my = 0.5 * (sy + seeds.y[j]);
+        let mz = 0.5 * (sz + seeds.z[j]);
+        let dx = (seeds.x[j] - sx) * iax2;
+        let dy = (seeds.y[j] - sy) * iay2;
+        let dz = (seeds.z[j] - sz) * iaz2;
+        let nu = fr_unit3(dx, dy, dz);
+        let bdx = mx - spec.blast_lx;
+        let bdy = my - spec.blast_ly;
+        let bdz = mz - spec.blast_lz;
+        let bdist = math::sqrt<f64>(bdx * bdx + bdy * bdy + bdz * bdz) / math::max<f64>(diag, 0.1);
+        var cap_tag: i64 = 2;
+        if bdist < 0.34 {
+            cap_tag = 3;
+        }
+        fr_cell_clip_plane(var cell, mx, my, mz, nu[0], nu[1], nu[2], cap_tag);
+    }
+}
+
+fn fr_cell_mass_props(cell: ConvexCell, var out_vol: f64, var out_c: [3]f64, var out_ext: [3]f64, var out_rad: f64) -> void {
+    out_vol = 0.0;
+    out_c[0] = 0.0;
+    out_c[1] = 0.0;
+    out_c[2] = 0.0;
+    out_ext[0] = 0.05;
+    out_ext[1] = 0.05;
+    out_ext[2] = 0.05;
+    out_rad = 0.05;
+    if cell.empty or cell.faces < 4 {
+        return;
+    }
+
+    var rx = 0.0;
+    var ry = 0.0;
+    var rz = 0.0;
+    var vtot: i64 = 0;
+    for 0..cell.faces |fi| {
+        let fb = fi * 24;
+        for 0..cell.fcount[fi] |vi| {
+            rx = rx + cell.vx[fb + vi];
+            ry = ry + cell.vy[fb + vi];
+            rz = rz + cell.vz[fb + vi];
+            vtot = vtot + 1;
+        }
+    }
+    if vtot == 0 {
+        return;
+    }
+    rx = rx / cast<f64>(vtot);
+    ry = ry / cast<f64>(vtot);
+    rz = rz / cast<f64>(vtot);
+
+    var vol = 0.0;
+    var cx = 0.0;
+    var cy = 0.0;
+    var cz = 0.0;
+    for 0..cell.faces |fi| {
+        let fc = cell.fcount[fi];
+        if fc < 3 {
+            continue;
+        }
+        let fb = fi * 24;
+        let ax = cell.vx[fb] - rx;
+        let ay = cell.vy[fb] - ry;
+        let az = cell.vz[fb] - rz;
+        for 1..fc - 1 |k| {
+            let bx = cell.vx[fb + k] - rx;
+            let by = cell.vy[fb + k] - ry;
+            let bz = cell.vz[fb + k] - rz;
+            let dx = cell.vx[fb + k + 1] - rx;
+            let dy = cell.vy[fb + k + 1] - ry;
+            let dz = cell.vz[fb + k + 1] - rz;
+            let cr = fr_cross3(bx, by, bz, dx, dy, dz);
+            var tv = fr_dot3(ax, ay, az, cr[0], cr[1], cr[2]) / 6.0;
+            if tv < 0.0 {
+                tv = -tv;
+            }
+            vol = vol + tv;
+            cx = cx + tv * (ax + bx + dx) * 0.25;
+            cy = cy + tv * (ay + by + dy) * 0.25;
+            cz = cz + tv * (az + bz + dz) * 0.25;
+        }
+    }
+    if vol < 1.0e-7 {
+        return;
+    }
+    out_vol = vol;
+    out_c[0] = rx + cx / vol;
+    out_c[1] = ry + cy / vol;
+    out_c[2] = rz + cz / vol;
+
+    var ex = 0.02;
+    var ey = 0.02;
+    var ez = 0.02;
+    var rad2 = 0.0004;
+    for 0..cell.faces |fi| {
+        let fb = fi * 24;
+        for 0..cell.fcount[fi] |vi| {
+            let dx = cell.vx[fb + vi] - out_c[0];
+            let dy = cell.vy[fb + vi] - out_c[1];
+            let dz = cell.vz[fb + vi] - out_c[2];
+            ex = math::max<f64>(ex, math::abs<f64>(dx));
+            ey = math::max<f64>(ey, math::abs<f64>(dy));
+            ez = math::max<f64>(ez, math::abs<f64>(dz));
+            rad2 = math::max<f64>(rad2, dx * dx + dy * dy + dz * dz);
+        }
+    }
+    out_ext[0] = ex;
+    out_ext[1] = ey;
+    out_ext[2] = ez;
+    out_rad = math::sqrt<f64>(rad2);
+}
+
+fn fr_exterior_pbr(mat: FractureMaterial) -> PbrMaterial {
+    var p = pbr_material(mat.exterior_color, mat.exterior_metallic, mat.exterior_roughness);
+    p.ao_strength = mat.exterior_ao;
+    p.subsurface = mat.exterior_subsurface;
+    p.subsurface_color = 0xff9858;
+    p.studio = 0.72;
+    if mat.exterior_panel_scale > 0.0 {
+        p.map = pbr_panels(mat.exterior_panel_scale, 0.045);
+        p.map.albedo = mat.exterior_panel_albedo;
+        p.map.normal = mat.exterior_panel_normal;
+        p.map.roughness = 0.14;
+    }
+    return p;
+}
+
+fn fr_trim_pbr(mat: FractureMaterial) -> PbrMaterial {
+    var p = pbr_material(mat.trim_color, mat.trim_metallic, mat.trim_roughness);
+    p.ao_strength = 0.62;
+    p.studio = 1.05;
+    return p;
+}
+
+fn fr_interior_pbr(mat: FractureMaterial) -> PbrMaterial {
+    var p = pbr_material(mat.interior_color, 0.0, mat.interior_roughness);
+    p.ao_strength = mat.interior_ao;
+    p.emissive = 0xffffff;
+    p.emission = mat.interior_emission;
+    p.studio = 0.42;
+    return p;
+}
+
+fn fr_core_pbr(mat: FractureMaterial) -> PbrMaterial {
+    var p = pbr_material(mat.core_color, 0.0, mat.core_roughness);
+    p.ao_strength = mat.core_ao;
+    p.emissive = 0xffffff;
+    p.emission = mat.core_emission;
+    p.studio = 0.30;
+    return p;
+}
+
+fn fr_push_vert(var m: MeshData, px: f64, py: f64, pz: f64, nx: f64, ny: f64, nz: f64, col_fac: f64, rough_fac: f64) -> i64 {
+    if m.vertices >= max_mesh_vertices() {
+        m.lost = m.lost + 1;
+        return -1;
+    }
+    let idx = m.vertices;
+    let k = idx * 8;
+    m.v[k] = cast<f32>(px);
+    m.v[k + 1] = cast<f32>(py);
+    m.v[k + 2] = cast<f32>(pz);
+    m.v[k + 3] = cast<f32>(nx);
+    m.v[k + 4] = cast<f32>(ny);
+    m.v[k + 5] = cast<f32>(nz);
+    m.v[k + 6] = cast<f32>(col_fac);
+    m.v[k + 7] = cast<f32>(rough_fac);
+    m.vertices = idx + 1;
+    return idx;
+}
+
+fn fr_push_tri(var m: MeshData, a: i64, b: i64, c: i64) -> void {
+    if a < 0 or b < 0 or c < 0 or m.indices + 3 > max_mesh_indices() {
+        m.lost = m.lost + 1;
+        return;
+    }
+    let k = m.indices;
+    m.index[k] = cast<u32>(a);
+    m.index[k + 1] = cast<u32>(b);
+    m.index[k + 2] = cast<u32>(c);
+    m.indices = k + 3;
+}
+
+fn fr_vert_scorch(spec: FractureSpec, px: f64, py: f64, pz: f64, is_intact: bool) -> f64 {
+    if is_intact {
+        return 0.0;
+    }
+    let diag = math::sqrt<f64>(spec.sx * spec.sx + spec.sy * spec.sy + spec.sz * spec.sz);
+    let dx = px - spec.blast_lx;
+    let dy = py - spec.blast_ly;
+    let dz = pz - spec.blast_lz;
+    let d = math::sqrt<f64>(dx * dx + dy * dy + dz * dz) / math::max<f64>(diag * 0.52, 0.12);
+    let w = fr_clamp(1.0 - d, 0.0, 1.0);
+    return w * w;
+}
+
+fn fr_exterior_normal(spec: FractureSpec, px: f64, py: f64, pz: f64, fnx: f64, fny: f64, fnz: f64) -> [3]f64 {
+    if (spec.shape == fracture_shape_pillar() or spec.shape == fracture_shape_barrel()) and math::abs<f64>(fny) < 0.72 {
+        let rr = math::hypot<f64>(px, pz);
+        if rr > 1.0e-5 {
+            let horiz = math::sqrt<f64>(math::max<f64>(1.0 - fny * fny, 0.01));
+            return fr_unit3((px / rr) * horiz, fny, (pz / rr) * horiz);
+        }
+    }
+    return [3]f64{ fnx, fny, fnz };
+}
+
+fn fr_emit_cell_mesh(var m: MeshData, cell: ConvexCell, spec: FractureSpec, cx: f64, cy: f64, cz: f64, is_intact: bool, cell_seed: i64) -> void {
+    mesh_reset(var m);
+    m.detail_scale = spec.material.detail_scale;
+    m.detail_bump = spec.material.detail_bump;
+    m.detail_rough = spec.material.detail_rough;
+    m.detail_kind = spec.material.detail_kind;
+    m.detail_axis = spec.material.detail_axis;
+    if cell.empty or cell.faces < 4 {
+        return;
+    }
+
+    var tag_mats = [4]PbrMaterial{
+        fr_exterior_pbr(spec.material),
+        fr_trim_pbr(spec.material),
+        fr_interior_pbr(spec.material),
+        fr_core_pbr(spec.material),
+    };
+
+    for 0..4 |tag| {
+        var has_any = false;
+        for 0..cell.faces |fi| {
+            if cell.ftag[fi] == tag and cell.fcount[fi] >= 3 {
+                has_any = true;
+            }
+        }
+        if !has_any {
+            continue;
+        }
+        mesh_set_pbr(var m, tag_mats[tag]);
+        var rng = fr_rng_init(cell_seed * 97 + tag * 31 + 19);
+
+        for 0..cell.faces |fi| {
+            if cell.ftag[fi] != tag or cell.fcount[fi] < 3 {
+                continue;
+            }
+            let fc = cell.fcount[fi];
+            let fb = fi * 24;
+            let fnx = cell.fnx[fi];
+            let fny = cell.fny[fi];
+            let fnz = cell.fnz[fi];
+
+            if tag >= 2 and !is_intact and spec.material.craggy_relief > 0.0 {
+                var mid_x = 0.0;
+                var mid_y = 0.0;
+                var mid_z = 0.0;
+                for 0..fc |vi| {
+                    mid_x = mid_x + cell.vx[fb + vi];
+                    mid_y = mid_y + cell.vy[fb + vi];
+                    mid_z = mid_z + cell.vz[fb + vi];
+                }
+                mid_x = mid_x / cast<f64>(fc);
+                mid_y = mid_y / cast<f64>(fc);
+                mid_z = mid_z / cast<f64>(fc);
+                var rad = 0.0;
+                for 0..fc |vi| {
+                    let dx = cell.vx[fb + vi] - mid_x;
+                    let dy = cell.vy[fb + vi] - mid_y;
+                    let dz = cell.vz[fb + vi] - mid_z;
+                    rad = rad + math::sqrt<f64>(dx * dx + dy * dy + dz * dz);
+                }
+                rad = rad / cast<f64>(fc);
+                let relief = (fr_rng_next(var rng) * 2.0 - 1.0) * spec.material.craggy_relief * math::min<f64>(rad * 2.4, 0.35);
+                let apex_x = mid_x + fnx * relief;
+                let apex_y = mid_y + fny * relief;
+                let apex_z = mid_z + fnz * relief;
+
+                for 0..fc |vi| {
+                    let vj = (vi + 1) % fc;
+                    let ax = cell.vx[fb + vi];
+                    let ay = cell.vy[fb + vi];
+                    let az = cell.vz[fb + vi];
+                    let bx = cell.vx[fb + vj];
+                    let by = cell.vy[fb + vj];
+                    let bz = cell.vz[fb + vj];
+                    var cr = fr_cross3(ax - apex_x, ay - apex_y, az - apex_z, bx - apex_x, by - apex_y, bz - apex_z);
+                    var flip = false;
+                    if fr_dot3(cr[0], cr[1], cr[2], fnx, fny, fnz) < 0.0 {
+                        flip = true;
+                        cr[0] = -cr[0];
+                        cr[1] = -cr[1];
+                        cr[2] = -cr[2];
+                    }
+                    let tn = fr_unit3(cr[0], cr[1], cr[2]);
+                    let micro = (fr_rng_next(var rng) - 0.5) * 0.24;
+                    let sc_c = fr_vert_scorch(spec, apex_x, apex_y, apex_z, false);
+                    let sc_a = fr_vert_scorch(spec, ax, ay, az, false);
+                    let sc_b = fr_vert_scorch(spec, bx, by, bz, false);
+                    var col_mul_c = micro - 0.16 * sc_c;
+                    var col_mul_a = micro - 0.16 * sc_a;
+                    var col_mul_b = micro - 0.16 * sc_b;
+                    if tag == 3 {
+                        col_mul_c = micro + 0.32 * sc_c;
+                        col_mul_a = micro + 0.32 * sc_a;
+                        col_mul_b = micro + 0.32 * sc_b;
+                    }
+                    let i0 = fr_push_vert(var m, apex_x - cx, apex_y - cy, apex_z - cz, tn[0], tn[1], tn[2], col_mul_c, 0.12 * sc_c);
+                    let i1 = fr_push_vert(var m, ax - cx, ay - cy, az - cz, tn[0], tn[1], tn[2], col_mul_a, 0.12 * sc_a);
+                    let i2 = fr_push_vert(var m, bx - cx, by - cy, bz - cz, tn[0], tn[1], tn[2], col_mul_b, 0.12 * sc_b);
+                    if flip {
+                        fr_push_tri(var m, i0, i2, i1);
+                    } else {
+                        fr_push_tri(var m, i0, i1, i2);
+                    }
+                }
+            } else {
+                var vidx = [24]i64{};
+                for 0..fc |vi| {
+                    let px = cell.vx[fb + vi];
+                    let py = cell.vy[fb + vi];
+                    let pz = cell.vz[fb + vi];
+                    var nu = [3]f64{ fnx, fny, fnz };
+                    if tag <= 1 {
+                        nu = fr_exterior_normal(spec, px, py, pz, fnx, fny, fnz);
+                    }
+                    let sc = fr_vert_scorch(spec, px, py, pz, is_intact);
+                    let col_fac = -0.52 * sc;
+                    let rough_fac = 0.28 * sc;
+                    vidx[vi] = fr_push_vert(var m, px - cx, py - cy, pz - cz, nu[0], nu[1], nu[2], col_fac, rough_fac);
+                }
+                for 1..fc - 1 |k| {
+                    let ax = cell.vx[fb];
+                    let ay = cell.vy[fb];
+                    let az = cell.vz[fb];
+                    let bx = cell.vx[fb + k];
+                    let by = cell.vy[fb + k];
+                    let bz = cell.vz[fb + k];
+                    let dx = cell.vx[fb + k + 1];
+                    let dy = cell.vy[fb + k + 1];
+                    let dz = cell.vz[fb + k + 1];
+                    let cr = fr_cross3(bx - ax, by - ay, bz - az, dx - ax, dy - ay, dz - az);
+                    if fr_dot3(cr[0], cr[1], cr[2], fnx, fny, fnz) < 0.0 {
+                        fr_push_tri(var m, vidx[0], vidx[k + 1], vidx[k]);
+                    } else {
+                        fr_push_tri(var m, vidx[0], vidx[k], vidx[k + 1]);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn fr_on_exterior(base: ConvexCell, px: f64, py: f64, pz: f64, var out_n: [3]f64) -> bool {
+    var best_d = 1.0e9;
+    var best_i: i64 = -1;
+    for 0..base.faces |fi| {
+        let fb = fi * 24;
+        let fx = base.vx[fb];
+        let fy = base.vy[fb];
+        let fz = base.vz[fb];
+        let d = math::abs<f64>((px - fx) * base.fnx[fi] + (py - fy) * base.fny[fi] + (pz - fz) * base.fnz[fi]);
+        if d < best_d {
+            best_d = d;
+            best_i = fi;
+        }
+    }
+    if best_i >= 0 and best_d < 0.018 {
+        out_n[0] = base.fnx[best_i];
+        out_n[1] = base.fny[best_i];
+        out_n[2] = base.fnz[best_i];
+        return true;
+    }
+    return false;
+}
+
+fn fr_build_crack_mesh(spec: FractureSpec, var m: MeshData) -> void {
+    mesh_reset(var m);
+    m.two_sided = true;
+    var crack_mat = pbr_material(0x280c04, 0.0, 0.9);
+    crack_mat.emissive = 0xffffff;
+    crack_mat.emission = 3.2;
+    crack_mat.studio = 0.0;
+    mesh_set_pbr(var m, crack_mat);
+
+    var base = fr_new_cell();
+    fr_cell_init_base(var base, spec);
+    var seeds = FractureSeeds { count: 0, x: [48]f64{}, y: [48]f64{}, z: [48]f64{}, stump: [48]bool{} };
+    fr_generate_seeds(spec, var seeds);
+    var cell = fr_new_cell();
+
+    let diag = math::sqrt<f64>(spec.sx * spec.sx + spec.sy * spec.sy + spec.sz * spec.sz);
+    var na = [3]f64{};
+    var nb = [3]f64{};
+
+    for 0..seeds.count |ci| {
+        fr_clip_voronoi_cell(spec, seeds, ci, var cell);
+        if cell.empty {
+            continue;
+        }
+        for 0..cell.faces |fi| {
+            if cell.ftag[fi] < 2 {
+                continue;
+            }
+            let fc = cell.fcount[fi];
+            let fb = fi * 24;
+            for 0..fc |vi| {
+                let vj = (vi + 1) % fc;
+                let ax = cell.vx[fb + vi];
+                let ay = cell.vy[fb + vi];
+                let az = cell.vz[fb + vi];
+                let bx = cell.vx[fb + vj];
+                let by = cell.vy[fb + vj];
+                let bz = cell.vz[fb + vj];
+                if fr_on_exterior(base, ax, ay, az, var na) and fr_on_exterior(base, bx, by, bz, var nb) {
+                    let enx = (na[0] + nb[0]) * 0.5;
+                    let eny = (na[1] + nb[1]) * 0.5;
+                    let enz = (na[2] + nb[2]) * 0.5;
+                    let en = fr_unit3(enx, eny, enz);
+                    let ex = bx - ax;
+                    let ey = by - ay;
+                    let ez = bz - az;
+                    let elen = math::sqrt<f64>(ex * ex + ey * ey + ez * ez);
+                    if elen < 0.02 {
+                        continue;
+                    }
+                    let side_raw = fr_cross3(ex, ey, ez, en[0], en[1], en[2]);
+                    let side = fr_unit3(side_raw[0], side_raw[1], side_raw[2]);
+                    let mx = (ax + bx) * 0.5;
+                    let my = (ay + by) * 0.5;
+                    let mz = (az + bz) * 0.5;
+                    let bdist = math::sqrt<f64>((mx - spec.blast_lx) * (mx - spec.blast_lx) + (my - spec.blast_ly) * (my - spec.blast_ly) + (mz - spec.blast_lz) * (mz - spec.blast_lz));
+                    let prox = fr_clamp(1.0 - bdist / math::max<f64>(diag * 0.72, 0.2), 0.15, 1.0);
+                    let half_w = 0.008 + 0.018 * prox;
+                    let lift = 0.007;
+                    let ox = en[0] * lift;
+                    let oy = en[1] * lift;
+                    let oz = en[2] * lift;
+                    let sx = side[0] * half_w;
+                    let sy = side[1] * half_w;
+                    let sz = side[2] * half_w;
+                    let v0 = fr_push_vert(var m, ax + ox - sx, ay + oy - sy, az + oz - sz, en[0], en[1], en[2], prox * 0.6, 0.0);
+                    let v1 = fr_push_vert(var m, ax + ox + sx, ay + oy + sy, az + oz + sz, en[0], en[1], en[2], prox * 0.6, 0.0);
+                    let v2 = fr_push_vert(var m, bx + ox + sx, by + oy + sy, bz + oz + sz, en[0], en[1], en[2], prox * 0.6, 0.0);
+                    let v3 = fr_push_vert(var m, bx + ox - sx, by + oy - sy, bz + oz - sz, en[0], en[1], en[2], prox * 0.6, 0.0);
+                    fr_push_tri(var m, v0, v1, v2);
+                    fr_push_tri(var m, v0, v2, v3);
+                }
+            }
+        }
+    }
+}
+
+pub fn fracture_build_mesh(spec: FractureSpec, local_slot: i64, var m: MeshData) -> void {
+    let count = math::clamp<i64>(spec.shard_count, 4, fracture_max_shards());
+    if local_slot == 0 {
+        var base = fr_new_cell();
+        fr_cell_init_base(var base, spec);
+        fr_emit_cell_mesh(var m, base, spec, 0.0, 0.0, 0.0, true, spec.seed);
+        return;
+    }
+    if local_slot == 1 {
+        fr_build_crack_mesh(spec, var m);
+        return;
+    }
+    let idx = local_slot - 2;
+    if idx < 0 or idx >= count {
+        mesh_reset(var m);
+        return;
+    }
+    var seeds = FractureSeeds { count: 0, x: [48]f64{}, y: [48]f64{}, z: [48]f64{}, stump: [48]bool{} };
+    fr_generate_seeds(spec, var seeds);
+    var cell = fr_new_cell();
+    fr_clip_voronoi_cell(spec, seeds, idx, var cell);
+    var vol = 0.0;
+    var c = [3]f64{};
+    var ext = [3]f64{};
+    var rad = 0.05;
+    fr_cell_mass_props(cell, var vol, var c, var ext, var rad);
+    if vol < 1.0e-6 {
+        mesh_reset(var m);
+        return;
+    }
+    fr_emit_cell_mesh(var m, cell, spec, c[0], c[1], c[2], false, spec.seed * 17 + idx * 53);
+}
+
+fn fr_yaw_basis(yaw: f64) -> [9]f64 {
+    let c = math::cos<f64>(yaw);
+    let s = math::sin<f64>(yaw);
+    return [9]f64{ c, 0.0, s, 0.0, 1.0, 0.0, -s, 0.0, c };
+}
+
+fn fr_quat_to_basis(qx: f64, qy: f64, qz: f64, qw: f64) -> [9]f64 {
+    let xx = qx * qx;
+    let yy = qy * qy;
+    let zz = qz * qz;
+    let xy = qx * qy;
+    let xz = qx * qz;
+    let yz = qy * qz;
+    let wx = qw * qx;
+    let wy = qw * qy;
+    let wz = qw * qz;
+    return [9]f64{
+        1.0 - 2.0 * (yy + zz), 2.0 * (xy - wz), 2.0 * (xz + wy),
+        2.0 * (xy + wz), 1.0 - 2.0 * (xx + zz), 2.0 * (yz - wx),
+        2.0 * (xz - wy), 2.0 * (yz + wx), 1.0 - 2.0 * (xx + yy),
+    };
+}
+
+fn fr_rot_yaw(yaw: f64, x: f64, y: f64, z: f64) -> [3]f64 {
+    let c = math::cos<f64>(yaw);
+    let s = math::sin<f64>(yaw);
+    return [3]f64{ c * x + s * z, y, -s * x + c * z };
+}
+
+pub fn fracture_init(var body: FractureBody, spec: FractureSpec, base_mesh_id: i64, ox: f64, oy: f64, oz: f64, yaw: f64, floor_y: f64) -> void {
+    body.spec = spec;
+    body.state = fracture_state_intact();
+    body.origin_x = ox;
+    body.origin_y = oy;
+    body.origin_z = oz;
+    body.yaw = yaw;
+    body.floor_y = floor_y;
+    body.gravity = 19.6;
+    body.intact_mesh_id = base_mesh_id;
+    body.crack_mesh_id = base_mesh_id + 1;
+    body.blast_wx = ox;
+    body.blast_wy = oy;
+    body.blast_wz = oz;
+    body.blast_force = 12.0;
+    body.blast_radius = 2.6;
+    body.blast_lift = 4.2;
+    body.crack_duration = 0.05;
+    body.crack_age = 0.0;
+    body.fracture_age = 0.0;
+    body.sim_time = 0.0;
+    body.hitstop_duration = 0.045;
+    body.hitstop_remaining = 0.0;
+    body.shake_trauma = 0.0;
+    body.flash_intensity = 0.0;
+    body.total_volume = 0.0;
+    body.intact_volume = 0.0;
+    body.active_shards = 0;
+    body.sleeping_shards = 0;
+    body.anchored_shards = 0;
+    body.bounce_head = 0;
+    body.bounce_total = 0;
+    body.shattered_this_step = false;
+    body.bounces_this_step = 0;
+    for 0..fracture_max_bounces() |bi| {
+        body.b_active[bi] = false;
+        body.b_age[bi] = 0.0;
+        body.b_speed[bi] = 0.0;
+    }
+
+    var base = fr_new_cell();
+    fr_cell_init_base(var base, spec);
+    var base_vol = 0.0;
+    var base_c = [3]f64{};
+    var base_ext = [3]f64{};
+    var base_rad = 0.1;
+    fr_cell_mass_props(base, var base_vol, var base_c, var base_ext, var base_rad);
+    body.intact_volume = base_vol;
+
+    var seeds = FractureSeeds { count: 0, x: [48]f64{}, y: [48]f64{}, z: [48]f64{}, stump: [48]bool{} };
+    fr_generate_seeds(spec, var seeds);
+    body.shard_count = seeds.count;
+    let diag = math::sqrt<f64>(spec.sx * spec.sx + spec.sy * spec.sy + spec.sz * spec.sz);
+    let qy0 = math::sin<f64>(yaw * 0.5);
+    let qw0 = math::cos<f64>(yaw * 0.5);
+    var cell = fr_new_cell();
+
+    for 0..fracture_max_shards() |i| {
+        body.s_active[i] = false;
+        body.s_anchored[i] = false;
+        body.s_sleeping[i] = false;
+        body.s_mesh[i] = base_mesh_id + 2 + i;
+        body.s_mass[i] = 1.0;
+        body.s_inv_mass[i] = 1.0;
+        body.s_volume[i] = 0.0;
+        body.s_radius[i] = 0.1;
+        body.s_ex[i] = 0.05;
+        body.s_ey[i] = 0.05;
+        body.s_ez[i] = 0.05;
+        body.s_prox[i] = 0.0;
+        body.s_vx[i] = 0.0;
+        body.s_vy[i] = 0.0;
+        body.s_vz[i] = 0.0;
+        body.s_qx[i] = 0.0;
+        body.s_qy[i] = qy0;
+        body.s_qz[i] = 0.0;
+        body.s_qw[i] = qw0;
+        body.s_wx[i] = 0.0;
+        body.s_wy[i] = 0.0;
+        body.s_wz[i] = 0.0;
+        body.s_heat[i] = 0.0;
+        body.s_bounces[i] = 0;
+        body.s_sleep_frames[i] = 0;
+
+        if i >= seeds.count {
+            continue;
+        }
+        fr_clip_voronoi_cell(spec, seeds, i, var cell);
+        var vol = 0.0;
+        var c = [3]f64{};
+        var ext = [3]f64{};
+        var rad = 0.05;
+        fr_cell_mass_props(cell, var vol, var c, var ext, var rad);
+        if vol < 1.0e-6 {
+            continue;
+        }
+        let mass = math::max<f64>(vol * spec.material.density, 0.25);
+        let wp = fr_rot_yaw(yaw, c[0], c[1], c[2]);
+        let bdist = math::sqrt<f64>((c[0] - spec.blast_lx) * (c[0] - spec.blast_lx) + (c[1] - spec.blast_ly) * (c[1] - spec.blast_ly) + (c[2] - spec.blast_lz) * (c[2] - spec.blast_lz));
+        let prox = fr_clamp(1.0 - bdist / math::max<f64>(diag * 0.65, 0.15), 0.05, 1.0);
+        let anchored = seeds.stump[i] and spec.stump_ratio > 0.04;
+
+        body.s_active[i] = true;
+        body.s_anchored[i] = anchored;
+        body.s_mass[i] = mass;
+        body.s_inv_mass[i] = 1.0 / mass;
+        body.s_volume[i] = vol;
+        body.s_radius[i] = rad;
+        body.s_ex[i] = ext[0];
+        body.s_ey[i] = ext[1];
+        body.s_ez[i] = ext[2];
+        body.s_prox[i] = prox;
+        body.s_lcx[i] = c[0];
+        body.s_lcy[i] = c[1];
+        body.s_lcz[i] = c[2];
+        body.s_px[i] = ox + wp[0];
+        body.s_py[i] = oy + wp[1];
+        body.s_pz[i] = oz + wp[2];
+        body.total_volume = body.total_volume + vol;
+        body.active_shards = body.active_shards + 1;
+        if anchored {
+            body.anchored_shards = body.anchored_shards + 1;
+        }
+    }
+}
+
+pub fn fracture_detonate(var body: FractureBody, bx: f64, by: f64, bz: f64, force: f64, radius: f64, lift: f64, crack_flash_sec: f64) -> void {
+    if body.state != fracture_state_intact() {
+        return;
+    }
+    body.blast_wx = bx;
+    body.blast_wy = by;
+    body.blast_wz = bz;
+    body.blast_force = math::max<f64>(force, 0.5);
+    body.blast_radius = math::max<f64>(radius, 0.4);
+    body.blast_lift = lift;
+    body.crack_duration = fr_clamp(crack_flash_sec, 0.0, 0.25);
+    body.crack_age = 0.0;
+    body.fracture_age = 0.0;
+    body.hitstop_remaining = body.hitstop_duration;
+    body.shake_trauma = 1.0;
+    body.flash_intensity = 1.65;
+    if body.crack_duration <= 1.0e-5 {
+        fr_apply_shatter(var body);
+    } else {
+        body.state = fracture_state_cracking();
+    }
+}
+
+fn fr_apply_shatter(var body: FractureBody) -> void {
+    body.state = fracture_state_fractured();
+    body.shattered_this_step = true;
+    body.flash_intensity = 2.0;
+    body.shake_trauma = 1.0;
+    var rng = fr_rng_init(body.spec.seed * 257 + 709);
+    let r0 = math::max<f64>(body.blast_radius, 0.4);
+    let avg_vol = math::max<f64>(body.total_volume / cast<f64>(math::max<i64>(body.active_shards, 1)), 0.002);
+    let avg_mass = math::max<f64>(avg_vol * body.spec.material.density, 1.0);
+
+    for 0..body.shard_count |i| {
+        if !body.s_active[i] {
+            continue;
+        }
+        let dx = body.s_px[i] - body.blast_wx;
+        let dy = body.s_py[i] - body.blast_wy;
+        let dz = body.s_pz[i] - body.blast_wz;
+        let dist = math::sqrt<f64>(dx * dx + dy * dy + dz * dz);
+        let atten = 1.0 / (1.0 + (dist / r0) * (dist / r0));
+        let heat0 = fr_clamp((0.25 + 1.15 * body.s_prox[i]) * (0.45 + 0.75 * atten) * body.spec.material.ember_scale, 0.0, 2.2);
+        body.s_heat[i] = heat0;
+
+        if body.s_anchored[i] {
+            body.s_sleeping[i] = true;
+            continue;
+        }
+        let dir = fr_unit3(dx + (fr_rng_next(var rng) - 0.5) * 0.22, dy + 0.32 + (fr_rng_next(var rng) - 0.5) * 0.20, dz + (fr_rng_next(var rng) - 0.5) * 0.22);
+        let mass_ratio = fr_clamp(avg_mass / math::max<f64>(body.s_mass[i], 0.15), 0.38, 2.15);
+        let speed_scale = math::pow<f64>(mass_ratio, 0.44);
+        let jitter = 0.72 + 0.56 * fr_rng_next(var rng);
+        let spd = body.blast_force * atten * speed_scale * jitter;
+        body.s_vx[i] = dir[0] * spd;
+        body.s_vy[i] = dir[1] * spd + body.blast_lift * atten * (0.65 + 0.55 * fr_rng_next(var rng)) * math::pow<f64>(mass_ratio, 0.28);
+        body.s_vz[i] = dir[2] * spd;
+
+        let spin_base = (3.4 + 9.2 * fr_rng_next(var rng)) * atten * math::pow<f64>(mass_ratio, 0.42) / math::max<f64>(body.s_radius[i] * 2.2, 0.35);
+        let spin_cap = math::min<f64>(spin_base, 18.0);
+        let ax = fr_unit3(fr_rng_next(var rng) - 0.5, fr_rng_next(var rng) - 0.5, fr_rng_next(var rng) - 0.5);
+        let torque_dir = fr_cross3(dir[0], dir[1], dir[2], ax[0], ax[1], ax[2]);
+        let tu = fr_unit3(torque_dir[0] + 0.15 * ax[0], torque_dir[1] + 0.15 * ax[1], torque_dir[2] + 0.15 * ax[2]);
+        body.s_wx[i] = tu[0] * spin_cap;
+        body.s_wy[i] = tu[1] * spin_cap;
+        body.s_wz[i] = tu[2] * spin_cap;
+    }
+}
+
+fn fr_record_bounce(var body: FractureBody, x: f64, y: f64, z: f64, speed: f64, shard_i: i64) -> void {
+    let slot = body.bounce_head % fracture_max_bounces();
+    body.b_active[slot] = true;
+    body.b_x[slot] = x;
+    body.b_y[slot] = y;
+    body.b_z[slot] = z;
+    body.b_age[slot] = 0.0;
+    body.b_speed[slot] = speed;
+    body.b_seed[slot] = body.spec.seed * 41 + shard_i * 19 + body.bounce_total * 7;
+    body.bounce_head = body.bounce_head + 1;
+    body.bounce_total = body.bounce_total + 1;
+    body.bounces_this_step = body.bounces_this_step + 1;
+}
+
+pub fn fracture_step(var body: FractureBody, dt: f64) -> void {
+    body.shattered_this_step = false;
+    body.bounces_this_step = 0;
+    if dt <= 0.0 {
+        return;
+    }
+    body.sim_time = body.sim_time + dt;
+    if body.hitstop_remaining > 0.0 {
+        body.hitstop_remaining = math::max<f64>(body.hitstop_remaining - dt, 0.0);
+    }
+    if body.shake_trauma > 0.0 {
+        body.shake_trauma = math::max<f64>(body.shake_trauma - dt * 1.35, 0.0);
+    }
+    if body.state == fracture_state_intact() {
+        return;
+    }
+    if body.state == fracture_state_cracking() {
+        body.crack_age = body.crack_age + dt;
+        let u = fr_clamp(body.crack_age / math::max<f64>(body.crack_duration, 1.0e-4), 0.0, 1.0);
+        body.flash_intensity = 1.2 + 1.4 * u;
+        if body.crack_age >= body.crack_duration {
+            fr_apply_shatter(var body);
+        }
+        return;
+    }
+
+    body.fracture_age = body.fracture_age + dt;
+    body.flash_intensity = body.flash_intensity * math::exp<f64>(-dt * 9.5);
+    if body.flash_intensity < 0.005 {
+        body.flash_intensity = 0.0;
+    }
+
+    for 0..fracture_max_bounces() |bi| {
+        if body.b_active[bi] {
+            body.b_age[bi] = body.b_age[bi] + dt;
+            if body.b_age[bi] > 1.35 {
+                body.b_active[bi] = false;
+            }
+        }
+    }
+
+    let cool_mul = math::exp<f64>(-dt * body.spec.material.cool_rate);
+    let drag_mul = 1.0 / (1.0 + body.spec.material.air_drag * dt);
+    let ang_air = math::pow<f64>(body.spec.material.angular_damp, dt * 60.0);
+    let grav_dt = body.gravity * dt;
+    let rest = body.spec.material.restitution;
+    let fric = body.spec.material.friction;
+    let floor_y = body.floor_y;
+
+    var sleeping_cnt: i64 = 0;
+    for 0..body.shard_count |i| {
+        if !body.s_active[i] {
+            continue;
+        }
+        if body.s_heat[i] > 0.0 {
+            let nh = body.s_heat[i] * cool_mul;
+            if nh < 0.004 {
+                body.s_heat[i] = 0.0;
+            } else {
+                body.s_heat[i] = nh;
+            }
+        }
+        if body.s_anchored[i] or body.s_sleeping[i] {
+            if body.s_sleeping[i] and !body.s_anchored[i] {
+                sleeping_cnt = sleeping_cnt + 1;
+            }
+            continue;
+        }
+
+        var vx = body.s_vx[i] * drag_mul;
+        var vy = (body.s_vy[i] - grav_dt) * drag_mul;
+        var vz = body.s_vz[i] * drag_mul;
+        var px = body.s_px[i] + vx * dt;
+        var py = body.s_py[i] + vy * dt;
+        var pz = body.s_pz[i] + vz * dt;
+
+        var wx = body.s_wx[i] * ang_air;
+        var wy = body.s_wy[i] * ang_air;
+        var wz = body.s_wz[i] * ang_air;
+        let qx = body.s_qx[i];
+        let qy = body.s_qy[i];
+        let qz = body.s_qz[i];
+        let qw = body.s_qw[i];
+        let half_dt = 0.5 * dt;
+        var nqx = qx + half_dt * (wx * qw + wy * qz - wz * qy);
+        var nqy = qy + half_dt * (wy * qw + wz * qx - wx * qz);
+        var nqz = qz + half_dt * (wz * qw + wx * qy - wy * qx);
+        var nqw = qw + half_dt * (-wx * qx - wy * qy - wz * qz);
+        let qlen = math::sqrt<f64>(nqx * nqx + nqy * nqy + nqz * nqz + nqw * nqw);
+        if qlen > 1.0e-12 {
+            let iq = 1.0 / qlen;
+            nqx = nqx * iq;
+            nqy = nqy * iq;
+            nqz = nqz * iq;
+            nqw = nqw * iq;
+        } else {
+            nqx = 0.0;
+            nqy = 0.0;
+            nqz = 0.0;
+            nqw = 1.0;
+        }
+
+        let r10 = math::abs<f64>(2.0 * (nqx * nqy + nqw * nqz));
+        let r11 = math::abs<f64>(1.0 - 2.0 * (nqx * nqx + nqz * nqz));
+        let r12 = math::abs<f64>(2.0 * (nqy * nqz - nqw * nqx));
+        let obb_hy = (r10 * body.s_ex[i] + r11 * body.s_ey[i] + r12 * body.s_ez[i]) * 0.82;
+        let min_y = floor_y + obb_hy;
+
+        if py <= min_y {
+            py = min_y;
+            let vn = -vy;
+            if vn > 0.65 {
+                vy = vn * rest;
+                let slip = math::max<f64>(1.0 - fric * fr_clamp(0.32 + 0.08 * vn, 0.25, 0.85), 0.12);
+                vx = vx * slip;
+                vz = vz * slip;
+                let inv_r = 1.0 / math::max<f64>(body.s_radius[i], 0.12);
+                wx = (wx + vz * inv_r * 0.22) * 0.78;
+                wy = wy * 0.72;
+                wz = (wz - vx * inv_r * 0.22) * 0.78;
+                if vn > 1.7 and body.s_bounces[i] < 3 {
+                    fr_record_bounce(var body, px, floor_y, pz, vn, i);
+                }
+                body.s_bounces[i] = body.s_bounces[i] + 1;
+                body.s_sleep_frames[i] = 0;
+            } else {
+                vy = 0.0;
+                let ground_drag = math::exp<f64>(-dt * (5.5 + 9.0 * fric));
+                vx = vx * ground_drag;
+                vz = vz * ground_drag;
+                let spin_drag = math::exp<f64>(-dt * 8.5);
+                wx = wx * spin_drag;
+                wy = wy * spin_drag;
+                wz = wz * spin_drag;
+                let v2 = vx * vx + vz * vz;
+                let w2 = wx * wx + wy * wy + wz * wz;
+                if v2 < 0.006 and w2 < 0.04 {
+                    body.s_sleep_frames[i] = body.s_sleep_frames[i] + 1;
+                    if body.s_sleep_frames[i] >= 6 {
+                        vx = 0.0;
+                        vy = 0.0;
+                        vz = 0.0;
+                        wx = 0.0;
+                        wy = 0.0;
+                        wz = 0.0;
+                        body.s_sleeping[i] = true;
+                        sleeping_cnt = sleeping_cnt + 1;
+                    }
+                } else {
+                    body.s_sleep_frames[i] = 0;
+                }
+            }
+        } else {
+            body.s_sleep_frames[i] = 0;
+        }
+
+        body.s_px[i] = px;
+        body.s_py[i] = py;
+        body.s_pz[i] = pz;
+        body.s_vx[i] = vx;
+        body.s_vy[i] = vy;
+        body.s_vz[i] = vz;
+        body.s_qx[i] = nqx;
+        body.s_qy[i] = nqy;
+        body.s_qz[i] = nqz;
+        body.s_qw[i] = nqw;
+        body.s_wx[i] = wx;
+        body.s_wy[i] = wy;
+        body.s_wz[i] = wz;
+    }
+    body.sleeping_shards = sleeping_cnt;
+}
+
+pub fn fracture_effective_dt(body: FractureBody, raw_dt: f64) -> f64 {
+    if body.hitstop_remaining > 0.0 {
+        return raw_dt * 0.14;
+    }
+    return raw_dt;
+}
+
+pub fn fracture_camera_shake(body: FractureBody) -> [4]f64 {
+    let tr = body.shake_trauma * body.shake_trauma;
+    if tr <= 0.0005 {
+        return [4]f64{ 0.0, 0.0, 0.0, 0.0 };
+    }
+    let t = body.sim_time;
+    let s = cast<f64>(body.spec.seed % 97);
+    let dx = (math::sin<f64>(t * 47.0 + s) * 0.6 + math::sin<f64>(t * 89.0 + s * 1.7) * 0.4) * 0.24 * tr;
+    let dy = (math::cos<f64>(t * 53.0 + s * 0.8) * 0.6 + math::sin<f64>(t * 97.0 + s * 2.1) * 0.4) * 0.20 * tr;
+    let dz = (math::sin<f64>(t * 41.0 + s * 1.3) * 0.7 + math::cos<f64>(t * 79.0 + s * 0.5) * 0.3) * 0.14 * tr;
+    let roll = math::sin<f64>(t * 61.0 + s * 1.1) * 0.032 * tr;
+    return [4]f64{ dx, dy, dz, roll };
+}
+
+pub fn fracture_draw(var scene: Scene, body: FractureBody) -> void {
+    if body.state == fracture_state_intact() {
+        let basis = fr_yaw_basis(body.yaw);
+        add_mesh(var scene, body.intact_mesh_id, body.origin_x, body.origin_y, body.origin_z, basis, 1.0, 0xffffff, 0.0);
+        return;
+    }
+    if body.state == fracture_state_cracking() {
+        let u = fr_clamp(body.crack_age / math::max<f64>(body.crack_duration, 1.0e-4), 0.0, 1.0);
+        let vib = 0.022 * u;
+        let jx = math::sin<f64>(body.sim_time * 320.0) * vib;
+        let jy = math::cos<f64>(body.sim_time * 280.0) * vib * 0.5;
+        let jz = math::sin<f64>(body.sim_time * 360.0 + 1.2) * vib;
+        let basis = fr_yaw_basis(body.yaw);
+        add_mesh(var scene, body.intact_mesh_id, body.origin_x + jx, body.origin_y + jy, body.origin_z + jz, basis, 1.0, 0xffffff, 0.0);
+        let crack_col = fr_mix_color(0xff5210, 0xffaa28, u);
+        add_mesh(var scene, body.crack_mesh_id, body.origin_x + jx, body.origin_y + jy, body.origin_z + jz, basis, 1.0, crack_col, 0.0);
+        set_mesh_ember(var scene, 0.85 + 0.95 * u);
+        add_light(var scene, body.blast_wx, body.blast_wy + 0.15, body.blast_wz, crack_col, 0.06 + 0.10 * u, 6.5);
+        return;
+    }
+
+    var contact_added: i64 = 0;
+    for 0..body.shard_count |i| {
+        if !body.s_active[i] {
+            continue;
+        }
+        let basis = fr_quat_to_basis(body.s_qx[i], body.s_qy[i], body.s_qz[i], body.s_qw[i]);
+        let heat = body.s_heat[i];
+        let ember_col = fracture_blackbody_color(heat);
+        add_mesh(var scene, body.s_mesh[i], body.s_px[i], body.s_py[i], body.s_pz[i], basis, 1.0, ember_col, 0.0);
+        set_mesh_ember(var scene, heat);
+        if contact_added < 10 and scene.contacts < max_contacts() and body.s_radius[i] > 0.16 and body.s_py[i] - body.floor_y < 0.62 {
+            let prox_y = fr_clamp(1.0 - (body.s_py[i] - body.floor_y) / 0.62, 0.15, 1.0);
+            add_contact(var scene, body.s_px[i], body.floor_y, body.s_pz[i], body.s_radius[i] * 1.1, body.s_radius[i] * 1.1, 0.42 * prox_y, 0.25);
+            contact_added = contact_added + 1;
+        }
+    }
+
+    let age = body.fracture_age;
+    if age >= 0.0 and age < 1.55 {
+        add_burst(var scene, burst_spray(), body.blast_wx, body.blast_wy + 0.15, body.blast_wz, 0.0, 0.45, 0.0, body.spec.material.pebble_color, 44, age, 1.55, math::min<f64>(body.blast_force * 0.95, 16.0), 0.048, body.spec.seed + 301);
+        set_burst_motion(var scene, -18.5, 0.55);
+        set_burst_floor(var scene, body.floor_y + 0.02, body.spec.material.restitution + 0.10);
+    }
+    if age >= 0.0 and age < 1.25 {
+        add_burst(var scene, burst_spark(), body.blast_wx, body.blast_wy + 0.18, body.blast_wz, 0.0, 0.40, 0.0, body.spec.material.spark_color, 36, age, 1.25, math::min<f64>(body.blast_force * 1.15, 18.0), 0.042, body.spec.seed + 419);
+        set_burst_motion(var scene, -13.0, 1.4);
+        set_burst_floor(var scene, body.floor_y + 0.02, 0.45);
+        set_burst_blend(var scene, blend_add());
+        set_burst_streak(var scene, 0.042, 0.10, 0.024);
+        set_burst_glow(var scene, 3.6);
+    }
+
+    var dust_puffs: i64 = 0;
+    for 0..fracture_max_bounces() |bi| {
+        if !body.b_active[bi] {
+            continue;
+        }
+        let bage = body.b_age[bi];
+        let bspd = body.b_speed[bi];
+        let bscale = fr_clamp(bspd / 8.0, 0.35, 1.45);
+        if bage < 0.85 and dust_puffs < 2 and scene.puffs < max_puffs() and bspd > 2.4 {
+            var dust = Puffs {
+                blend: puff_soft(),
+                count: 6,
+                life: 0.85,
+                emit: 0.06,
+                repeat: false,
+                speed: 1.8 * bscale,
+                spread: 0.92,
+                size: 0.24 * bscale,
+                size_end: 0.78 * bscale,
+                color: body.spec.material.dust_color,
+                color_mid: body.spec.material.dust_color,
+                color_end: body.spec.material.dust_color,
+                alpha: 0.36,
+                fade_in: 0.08,
+                fade_out: 0.55,
+                soft: 0.94,
+                tear: 0.72,
+                gravity: 0.35,
+                drag: 2.8,
+                swirl: 0.14,
+                has_floor: true,
+                floor: body.floor_y,
+                bounce: 0.02,
+                stretch: 0.0,
+                lit: 1.0,
+                glow: 0.0,
+            };
+            add_puffs(var scene, dust, body.b_x[bi], body.b_y[bi] + 0.08, body.b_z[bi], 0.0, 0.55, 0.0, bage, body.b_seed[bi]);
+            set_puff_volumetric(var scene, 0.72, 0.55);
+            dust_puffs = dust_puffs + 1;
+        }
+        if bage < 0.72 {
+            add_burst(var scene, burst_spray(), body.b_x[bi], body.b_y[bi] + 0.05, body.b_z[bi], 0.0, 0.82, 0.0, body.spec.material.pebble_color, 9, bage, 0.72, 3.6 * bscale, 0.030 * bscale, body.b_seed[bi] + 13);
+            set_burst_motion(var scene, -16.5, 0.6);
+            set_burst_floor(var scene, body.floor_y + 0.015, 0.28);
+        }
+        if bage < 0.36 and bspd > 4.2 {
+            add_burst(var scene, burst_spark(), body.b_x[bi], body.b_y[bi] + 0.04, body.b_z[bi], 0.0, 0.75, 0.0, body.spec.material.spark_color, 7, bage, 0.36, 4.8 * bscale, 0.024, body.b_seed[bi] + 29);
+            set_burst_motion(var scene, -11.0, 1.6);
+            set_burst_floor(var scene, body.floor_y + 0.015, 0.35);
+            set_burst_blend(var scene, blend_add());
+            set_burst_streak(var scene, 0.032, 0.06, 0.016);
+            set_burst_glow(var scene, 3.0);
+        }
+    }
+}
+
+pub fn fracture_draw_with_explosion(var scene: Scene, body: FractureBody, exp: Explosion) -> void {
+    fracture_draw(var scene, body);
+    if body.state == fracture_state_fractured() {
+        add_explosion(var scene, exp, body.blast_wx, body.blast_wy, body.blast_wz, body.fracture_age, body.spec.seed + 777);
+    }
+}
+
+pub fn fracture_audit_cell(spec: FractureSpec, cell_idx: i64, var out_stats: [4]i64) -> bool {
+    out_stats[0] = 0;
+    out_stats[1] = 0;
+    out_stats[2] = 0;
+    out_stats[3] = 0;
+    let count = math::clamp<i64>(spec.shard_count, 4, fracture_max_shards());
+    if cell_idx < 0 or cell_idx >= count {
+        return false;
+    }
+    var seeds = FractureSeeds { count: 0, x: [48]f64{}, y: [48]f64{}, z: [48]f64{}, stump: [48]bool{} };
+    fr_generate_seeds(spec, var seeds);
+    var cell = fr_new_cell();
+    fr_clip_voronoi_cell(spec, seeds, cell_idx, var cell);
+    if cell.empty or cell.faces < 4 {
+        return false;
+    }
+    var ext_f: i64 = 0;
+    var int_f: i64 = 0;
+    var bad_w: i64 = 0;
+    for 0..cell.faces |fi| {
+        let fc = cell.fcount[fi];
+        if fc < 3 {
+            bad_w = bad_w + 1;
+            continue;
+        }
+        if cell.ftag[fi] <= 1 {
+            ext_f = ext_f + 1;
+        } else {
+            int_f = int_f + 1;
+        }
+        let fb = fi * 24;
+        let ax = cell.vx[fb];
+        let ay = cell.vy[fb];
+        let az = cell.vz[fb];
+        for 1..fc - 1 |k| {
+            let bx = cell.vx[fb + k];
+            let by = cell.vy[fb + k];
+            let bz = cell.vz[fb + k];
+            let dx = cell.vx[fb + k + 1];
+            let dy = cell.vy[fb + k + 1];
+            let dz = cell.vz[fb + k + 1];
+            let cr = fr_cross3(bx - ax, by - ay, bz - az, dx - ax, dy - ay, dz - az);
+            if cr[0] * cr[0] + cr[1] * cr[1] + cr[2] * cr[2] > 1.0e-12 {
+                if fr_dot3(cr[0], cr[1], cr[2], cell.fnx[fi], cell.fny[fi], cell.fnz[fi]) < 0.0 {
+                    bad_w = bad_w + 1;
+                }
+            }
+        }
+    }
+    out_stats[0] = cell.faces;
+    out_stats[1] = ext_f;
+    out_stats[2] = int_f;
+    out_stats[3] = bad_w;
+    return bad_w == 0 and int_f > 0;
+}
+
+pub fn fracture_fingerprint(body: FractureBody) -> i64 {
+    var acc: i64 = 5381;
+    let mod_v: i64 = 1000000007;
+    acc = (acc * 33 + body.state) % mod_v;
+    acc = (acc * 33 + body.active_shards) % mod_v;
+    acc = (acc * 33 + body.sleeping_shards) % mod_v;
+    acc = (acc * 33 + body.anchored_shards) % mod_v;
+    acc = (acc * 33 + body.bounce_total) % mod_v;
+    acc = (acc * 33 + cast<i64>(math::round<f64>(body.total_volume * 10000.0))) % mod_v;
+    for 0..body.shard_count |i| {
+        if !body.s_active[i] {
+            continue;
+        }
+        acc = (acc * 31 + cast<i64>(math::round<f64>(body.s_px[i] * 1000.0))) % mod_v;
+        acc = (acc * 31 + cast<i64>(math::round<f64>(body.s_py[i] * 1000.0))) % mod_v;
+        acc = (acc * 31 + cast<i64>(math::round<f64>(body.s_pz[i] * 1000.0))) % mod_v;
+        acc = (acc * 31 + cast<i64>(math::round<f64>(body.s_qx[i] * 1000.0))) % mod_v;
+        acc = (acc * 31 + cast<i64>(math::round<f64>(body.s_qy[i] * 1000.0))) % mod_v;
+        acc = (acc * 31 + cast<i64>(math::round<f64>(body.s_qz[i] * 1000.0))) % mod_v;
+        acc = (acc * 31 + cast<i64>(math::round<f64>(body.s_qw[i] * 1000.0))) % mod_v;
+        acc = (acc * 31 + cast<i64>(math::round<f64>(body.s_heat[i] * 1000.0))) % mod_v;
+    }
+    if acc < 0 {
+        acc = acc + mod_v;
+    }
+    return acc;
+}
