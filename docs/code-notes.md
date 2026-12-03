@@ -1264,3 +1264,27 @@ kega: ゲームを作る・配信する・確かめるコマンド。リポジ�
 - `resonance.kizu`: フレーム決定論的な音響・位相共鳴 (`Resonance`・`resonance_clock`・`resonance_auto`・`set_resonance`・`set_shape_resonance`・`set_mesh_resonance`)。ゲーム内時刻・BPM・拍位相・低中高域エネルギー (`bass`/`mid`/`high`)・風ベクトルを GPU uniform へ渡し、草木や布の頂点風揺れ (`sway_offset`)、発光脈動、点光源・光筋の呼吸、風場微粒子の揺らぎを一貫して同期させる。
 - 検査: `engine/tests/optics/run.py` (`engine/rules/optics-test.json`) が native と Wasm の指紋・微粒子サンプルのビット一致、再実行決定論、ON/OFF 差分、時間経過アニメーション差分、Mac (Metal) と Web (Chrome・WebKit) の絵の一致を確かめる。
 
+
+## verify の成功記録
+
+`tools/verify_cache.py` は SHA-256 が一致した PASS と標準出力だけを
+`build/.verify-cache` に保存する。`./kega verify <game> --full` または
+`KEGA_VERIFY_FULL=1` は読み取りを無効にし、失敗した記録は消す。
+実行の前後で入力が変わった結果は保存しない。破損した JSON は未検証として扱う。
+
+エンジン自己ルールはゲーム側ルールより先に 2 ワーカーで実行し、全 PASS を
+まとめて記録する。engine・tools・同梱ゲームの fixture・docs・ツールの固定情報・
+実行環境を含め、未追跡ファイルも内容で読む。kega-pin・leak-check・
+engine-files-tracked は毎回実行する。Roblox の自己テストもエンジンが変わった時は
+実行する。ゲーム側の対象ターゲットによる Luau テストの除外は従来どおり。
+
+ゲームの記録はパッケージ名と場所のハッシュで分ける。spec は states.json と
+machines.json、検査実装と実行環境を入力にする。他の段は headless のバイト列、
+素材、ゲームのソース・設定・Web 出力、検査実装を含める。test は Luau 出力も含む。
+IR の関数値呼び出しと CLI 引数による経路を完全には解析できないので、
+描画だけのソース変更でもロジック段を再実行する保守的な方式を使う。
+ビルドと版の確認はキャッシュの手前で毎回行う。
+
+検証全体は 2 ワーカー、内側の fmt・リプレイ・balance・ゲームテスト・TLA は
+1 ワーカーにする。検証の合否キャッシュは決定的な入力の再利用であり、外部サービスや
+実機の状態を改めて調べる時は --full を使う。

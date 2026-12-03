@@ -30,6 +30,7 @@ git に入れない素材を道具で作るゲームは、verify.json の assets
 
 import concurrent.futures
 import contextlib
+import fcntl
 import functools
 import gzip
 import hashlib
@@ -50,6 +51,7 @@ from urllib.parse import unquote
 from games import game_dir, given, named, place, shown
 from machines import load_config
 import wasm_stack as wasm_stack_tool
+import verify_cache
 
 ROOT = Path(__file__).resolve().parent.parent
 CHROME = os.environ.get("CHROME", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
@@ -151,7 +153,7 @@ def check_fmt(rule, game, excluded, kizu, say):
         done = subprocess.run([real_kizu, "fmt", str(path)], capture_output=True)
         return path, (done.returncode == 0 and done.stdout == path.read_bytes())
 
-    workers = min(8, max(1, len(found)))
+    workers = 1
     if workers == 1:
         checked = [one(found[0])]
     else:
@@ -297,6 +299,9 @@ def rules(game, kizu):
     bad = []
 
     loaded = load_rules(game)
+    scope = os.environ.get("KEGA_RULES_SCOPE", "all")
+    if scope != "all":
+        loaded = [(p, r) for p, r in loaded if verify_cache.engine_rule(p, r, ROOT) == (scope == "engine")]
 
     def run_one(path, rule):
         local_bad = []
@@ -328,8 +333,7 @@ def rules(game, kizu):
 
     results = [None] * len(loaded)
     if mode in ("all", "parallel"):
-        cpu = os.cpu_count() or 4
-        workers = min(8, max(4, cpu // 2)) if mode == "parallel" else min(10, max(4, cpu))
+        workers = 2
         par_items = [
             (idx, path, rule)
             for idx, (path, rule) in enumerate(loaded)
@@ -730,7 +734,7 @@ def balance(game, headless):
     if len(all_jobs) <= 1:
         all_outputs = [subprocess.run([headless, *args], capture_output=True, text=True, check=True).stdout for args in all_jobs]
     else:
-        with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(all_jobs))) as pool:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
             all_outputs = list(pool.map(lambda args: subprocess.run([headless, *args], capture_output=True, text=True, check=True).stdout, all_jobs))
     for check, (start, end) in zip(checks, slices):
         outputs = all_outputs[start:end]
@@ -766,7 +770,7 @@ def replays(game, headless):
     if len(loaded) <= 1:
         outputs = [replay_output(headless, replay) for _, replay in loaded]
     else:
-        with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(loaded))) as pool:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
             outputs = list(pool.map(lambda item: replay_output(headless, item[1]), loaded))
     for (path, replay), output in zip(loaded, outputs):
         if output == replay["expect"]:
@@ -981,7 +985,7 @@ def _run_game_tests(game, headless):
     if len(tests) <= 1:
         ran = [run_one(name) for name in tests]
     else:
-        with concurrent.futures.ThreadPoolExecutor(max_workers=min(4, len(tests))) as pool:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
             ran = list(pool.map(run_one, tests))
     failed = sum(1 for ok, _ in ran if not ok)
     out = "".join(text for _, text in ran)
@@ -991,11 +995,33 @@ def _run_game_tests(game, headless):
 
 
 def verify_all(raw_game, headless, kizu, version_ok, version_s, built_ok, ir_file):
+    directory = ROOT / "build" / ".verify-cache"
+    directory.mkdir(parents=True, exist_ok=True)
+    with (directory / "verify.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return _verify_all(raw_game, headless, kizu, version_ok, version_s, built_ok, ir_file)
+
+
+def _verify_all(raw_game, headless, kizu, version_ok, version_s, built_ok, ir_file):
     game = named(raw_game)
     py = sys.executable
     verify_py = str(ROOT / "tools" / "verify.py")
-    base_env = os.environ.copy()
-    loaded_rules = load_rules(game)
+    base_env = {**os.environ, "KEGA_VERIFY_CHILD": "1", "KEGA_RULES_SCOPE": "game"}
+    context = verify_cache.runtime()
+    cache_dir = ROOT / "build" / ".verify-cache"
+    identity = hashlib.sha256(str(game_dir(game).resolve()).encode()).hexdigest()[:16]
+    cache = verify_cache.Cache(cache_dir / f"{game}-{identity}.json")
+    engine_cache = verify_cache.Cache(cache_dir / "engine-rules.json")
+    engine_env = {**base_env, "KEGA_RULES_SCOPE": "engine", "KEGA_RULES_MODE": "all"}
+    engine_result = engine_cache.run("rules", lambda: verify_cache.engine_key(ROOT, (context, config_of(game))),
+                                    _run_captured, [py, verify_py, "rules", raw_game, kizu], engine_env)
+    def input_key(step):
+        return verify_cache.stage_key(ROOT, game_dir(game), headless, step, context)
+
+    def cached(step, fn, *args):
+        return cache.run(step, lambda: input_key(step), fn, *args)
+
+    loaded_rules = [(p, r) for p, r in load_rules(game) if not verify_cache.engine_rule(p, r, ROOT)]
     has_generated = any(r.get("kind") == "generated" for _, r in loaded_rules)
     has_serial = any(r.get("id") in SERIAL_RULE_IDS for _, r in loaded_rules)
 
@@ -1020,11 +1046,10 @@ def verify_all(raw_game, headless, kizu, version_ok, version_s, built_ok, ir_fil
         states_cache_dt = [0.0]
 
         def prepare_states():
-            if not built_ok or not (game_dir(game) / "states.json").exists():
-                states_ready.set()
-                return
             t0 = time.monotonic()
             try:
+                if not built_ok or not (game_dir(game) / "states.json").exists() or all(cache.hit(step, input_key(step)) for step in ("states", "layout", "trace", "mbt")):
+                    return
                 cfg = load_config(game)
                 done = subprocess.run([headless, *cfg["runs"]], capture_output=True, text=True)
                 if done.returncode == 0:
@@ -1040,28 +1065,28 @@ def verify_all(raw_game, headless, kizu, version_ok, version_s, built_ok, ir_fil
             return _run_captured(cmd, env=env)
 
         results = {}
-        with concurrent.futures.ThreadPoolExecutor(max_workers=12) as pool:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
             futs = {}
             futs["rules_par"] = pool.submit(_run_captured, [py, verify_py, "rules", raw_game, kizu], env_par)
-            futs["spec"] = pool.submit(_run_captured, [py, str(ROOT / "tools" / "tla.py"), "check", raw_game], base_env)
+            futs["spec"] = pool.submit(cached, "spec", _run_captured, [py, str(ROOT / "tools" / "tla.py"), "check", raw_game], base_env)
 
             if built_ok:
                 pool.submit(prepare_states)
-                futs["test"] = pool.submit(_run_game_tests, game, headless)
-                futs["budgets"] = pool.submit(_run_captured, [py, verify_py, "budgets", raw_game, headless], base_env)
-                futs["states"] = pool.submit(run_with_states, [py, verify_py, "states", raw_game, headless])
-                futs["replays"] = pool.submit(_run_captured, [py, verify_py, "replays", raw_game, headless], base_env)
-                futs["balance"] = pool.submit(_run_captured, [py, verify_py, "balance", raw_game, headless], base_env)
-                futs["layout"] = pool.submit(run_with_states, [py, str(ROOT / "tools" / "layout.py"), raw_game, headless])
-                futs["touch"] = pool.submit(_run_captured, [py, str(ROOT / "tools" / "touch_run.py"), raw_game], base_env)
-                futs["trace"] = pool.submit(run_with_states, [py, str(ROOT / "tools" / "tla.py"), "trace", raw_game, headless])
-                futs["mbt"] = pool.submit(run_with_states, [py, str(ROOT / "tools" / "tla.py"), "mbt", raw_game, headless])
-                futs["code"] = pool.submit(_run_captured, [py, str(ROOT / "tools" / "tla.py"), "code", raw_game, headless], base_env)
+                futs["test"] = pool.submit(cached, "test", _run_game_tests, game, headless)
+                futs["budgets"] = pool.submit(cached, "budgets", _run_captured, [py, verify_py, "budgets", raw_game, headless], base_env)
+                futs["states"] = pool.submit(cached, "states", run_with_states, [py, verify_py, "states", raw_game, headless])
+                futs["replays"] = pool.submit(cached, "replays", _run_captured, [py, verify_py, "replays", raw_game, headless], base_env)
+                futs["balance"] = pool.submit(cached, "balance", _run_captured, [py, verify_py, "balance", raw_game, headless], base_env)
+                futs["layout"] = pool.submit(cached, "layout", run_with_states, [py, str(ROOT / "tools" / "layout.py"), raw_game, headless])
+                futs["touch"] = pool.submit(cached, "touch", _run_captured, [py, str(ROOT / "tools" / "touch_run.py"), raw_game], base_env)
+                futs["trace"] = pool.submit(cached, "trace", run_with_states, [py, str(ROOT / "tools" / "tla.py"), "trace", raw_game, headless])
+                futs["mbt"] = pool.submit(cached, "mbt", run_with_states, [py, str(ROOT / "tools" / "tla.py"), "mbt", raw_game, headless])
+                futs["code"] = pool.submit(cached, "code", _run_captured, [py, str(ROOT / "tools" / "tla.py"), "code", raw_game, headless], base_env)
 
                 def assets_then_text():
-                    a_ok, a_dt, a_out = _run_captured([py, verify_py, "assets", raw_game, headless], base_env)
+                    a_ok, a_dt, a_out = cached("assets", _run_captured, [py, verify_py, "assets", raw_game, headless], base_env)
                     if a_ok:
-                        t_ok, t_dt, t_out = _run_captured([py, str(ROOT / "tools" / "text_card.py"), raw_game, headless], base_env)
+                        t_ok, t_dt, t_out = cached("text", _run_captured, [py, str(ROOT / "tools" / "text_card.py"), raw_game, headless], base_env)
                     else:
                         t_ok, t_dt, t_out = False, 0.0, ""
                     return (a_ok, a_dt, a_out), (t_ok, t_dt, t_out)
@@ -1087,9 +1112,10 @@ def verify_all(raw_game, headless, kizu, version_ok, version_s, built_ok, ir_fil
 
         par_ok, par_dt, par_out = results["rules_par"]
         par_bad = json.loads(meta_par.read_text(encoding="utf-8")).get("bad", 0) if meta_par.is_file() else (0 if par_ok else 1)
-        rules_bad = gen_bad + par_bad + ser_bad
-        rules_out = gen_out + par_out + ser_out + f"rules: {len(loaded_rules)} 個、{rules_bad} 件\n"
-        results["rules"] = (gen_ok and par_ok and ser_ok, gen_dt + par_dt + ser_dt, rules_out)
+        engine_bad = sum(int(n) for n in re.findall(r"^rules: \d+ 個、(\d+) 件$", engine_result[2], re.M)) or (0 if engine_result[0] else 1)
+        rules_bad = engine_bad + gen_bad + par_bad + ser_bad
+        rules_out = gen_out + par_out + ser_out + f"rules: {len(load_rules(game))} 個、{rules_bad} 件\n"
+        results["rules"] = (engine_result[0] and gen_ok and par_ok and ser_ok, engine_result[1] + gen_dt + par_dt + ser_dt, engine_result[2] + ("rules: engine cached\n" if "rules" in engine_cache.hits else "") + rules_out)
         results["version"] = (version_ok, float(version_s), "")
 
     order = [
@@ -1121,11 +1147,15 @@ def verify_all(raw_game, headless, kizu, version_ok, version_s, built_ok, ir_fil
         all_ok = all_ok and ok
         secs = int(dt + 0.5)
         status = "ok" if ok else "FAIL"
-        print(f"verify: {step} {status} ({secs} s)")
+        suffix = ", cached" if step in cache.hits else ""
+        print(f"verify: {step} {status} ({secs} s{suffix})")
     return all_ok
 
 
 def main():
+    if "--full" in sys.argv:
+        sys.argv.remove("--full")
+        os.environ["KEGA_VERIFY_FULL"] = "1"
     if len(sys.argv) >= 6 and sys.argv[1] == "record":
         record(named(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5], sys.argv[6:])
         return
@@ -1152,4 +1182,5 @@ def main():
     sys.exit(0 if done else 1)
 
 
-main()
+if __name__ == "__main__":
+    main()
