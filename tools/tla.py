@@ -348,7 +348,7 @@ def check(game):
     parts = chains(machines)
     counted = 0
     reached = set()
-    with ThreadPoolExecutor(max_workers=4) as pool:
+    with ThreadPoolExecutor(max_workers=1 if os.environ.get("KEGA_VERIFY_CHILD") == "1" else 2) as pool:
         for count, found, problems in pool.map(lambda item: check_part(game, item[0], item[1], tlc), parts.items()):
             counted += count
             reached |= found
