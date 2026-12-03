@@ -140,6 +140,8 @@ export async function start(config) {
   let boxes = [];
   let lights = [];
   let meshes = [];
+  const meshCuts = [];
+  const meshMelts = [];
   let meshesLostTold = false;
   let aurasLostTold = false;
   let morphsLostTold = false;
@@ -307,7 +309,7 @@ export async function start(config) {
     },
     draw_opt(host, kind, slot, at, value) {
       if (kind === 7 || kind === 8) {
-        const rows = kind === 7 ? (host.meshCuts ??= []) : (host.meshMelts ??= []);
+        const rows = kind === 7 ? meshCuts : meshMelts;
         if (at === 0) rows[slot] = [value];
         else rows[slot][at] = value;
         if (at === (kind === 7 ? 5 : 9)) {
