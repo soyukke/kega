@@ -3503,7 +3503,11 @@ export function createLook(canvasHost, materials = {}, values) {
     tint.setHex(color$);
     const lit = shade ? godotTint(new THREE.Color(), color$) : tint;
     for (const entry of copy.materials) {
-      if (glow > 0 && entry.emissive) {
+      if (glow < 0 && entry.emissive) {
+        entry.material.color.copy(entry.color);
+        entry.material.emissive.copy(entry.emissive).multiply(lit);
+        entry.material.emissiveIntensity = entry.intensity * ((-glow - 1) / 1000);
+      } else if (glow > 0 && entry.emissive) {
         entry.material.color.copy(entry.color);
         entry.material.emissive.copy(tint);
         entry.material.emissiveIntensity = glow / 1000;
