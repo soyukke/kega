@@ -1,0 +1,489 @@
+import probe::engine;
+import std;
+import std::math;
+import std::mem;
+
+fn texts(id: i64) -> []u8 {
+    return "";
+}
+
+fn spec_for(obj: i64) -> engine::FractureSpec {
+    if obj == 0 {
+        return engine::fracture_spec_pillar(0.62, 2.75, 28, 42);
+    }
+    if obj == 1 {
+        return engine::fracture_spec_crate(1.18, 22, 107);
+    }
+    if obj == 2 {
+        return engine::fracture_spec_barrel(0.56, 1.48, 24, 211);
+    }
+    return engine::fracture_spec_wall(3.0, 2.15, 0.44, 32, 317);
+}
+
+fn base_id_for(obj: i64) -> i64 {
+    var base: i64 = 0;
+    for 0..obj |k| {
+        base = base + engine::fracture_mesh_slots(spec_for(k));
+    }
+    return base;
+}
+
+fn total_mesh_slots() -> i64 {
+    return base_id_for(4);
+}
+
+fn probe_mesh_data(id: i64, var m: engine::MeshData) -> void {
+    for 0..4 |obj| {
+        let base = base_id_for(obj);
+        let spec = spec_for(obj);
+        let slots = engine::fracture_mesh_slots(spec);
+        if id >= base and id < base + slots {
+            engine::fracture_build_mesh(spec, id - base, var m);
+            return;
+        }
+    }
+}
+
+fn probe_look() -> engine::Look {
+    var look = engine::default_look();
+    look.sun_elevation = 30.0;
+    look.sun_azimuth = 42.0;
+    look.sun_color = 0xfff0d6;
+    look.sun_power = 2.95;
+    look.ambient_sky = 0x8eb8e6;
+    look.ambient_ground = 0x584d42;
+    look.ambient = 0.62;
+    look.sky_zenith = [3]f64{ 0.14, 0.34, 0.68 };
+    look.sky_horizon = [3]f64{ 0.74, 0.81, 0.88 };
+    look.sky_ground = [3]f64{ 0.28, 0.25, 0.22 };
+    look.fog_color = 0xb8c8d8;
+    look.fog_near = 36.0;
+    look.fog_far = 160.0;
+    look.bloom = 0.38;
+    look.bloom_radius = 0.62;
+    look.bloom_threshold = 0.90;
+    look.exposure = 1.06;
+    look.mesh_data = probe_mesh_data;
+    look.mesh_data_count = total_mesh_slots();
+    return look;
+}
+
+fn build_arena(var scene: engine::Scene, shake: [4]f64) -> void {
+    scene.eye = [3]i32{ engine::mm(0.4 + shake[0]), engine::mm(3.8 + shake[1]), engine::mm(10.8 + shake[2]) };
+    scene.target = [3]i32{ engine::mm(0.0 + shake[0] * 0.4), engine::mm(1.35 + shake[1] * 0.4), engine::mm(-0.4) };
+    scene.fov = engine::mm(0.68);
+    engine::add_shape(var scene, 0.0, -0.5, 0.0, 48.0, 1.0, 48.0, 0.0, 0.0, 0.0, 0x524e49, engine::material_plain(), engine::shape_block(), 1.0);
+    engine::set_shape_roughness(var scene, 0.86);
+    var optics = engine::default_optics();
+    optics.contact_strength = 0.58;
+    optics.contact_height = 0.42;
+    optics.contact_floor = 0.0;
+    engine::set_optics(var scene, optics);
+}
+
+fn init_demo_bodies(var b0: engine::FractureBody, var b1: engine::FractureBody, var b2: engine::FractureBody, var b3: engine::FractureBody) -> void {
+    engine::fracture_init(var b0, spec_for(0), base_id_for(0), -2.4, 1.375, 0.5, 0.18, 0.0);
+    engine::fracture_init(var b1, spec_for(1), base_id_for(1), -0.4, 0.59, 1.35, -0.32, 0.0);
+    engine::fracture_init(var b2, spec_for(2), base_id_for(2), 1.45, 0.74, 1.1, 0.25, 0.0);
+    engine::fracture_init(var b3, spec_for(3), base_id_for(3), 0.35, 1.075, -2.15, -0.06, 0.0);
+}
+
+fn sim_demo_to(which: i64, var b0: engine::FractureBody, var b1: engine::FractureBody, var b2: engine::FractureBody, var b3: engine::FractureBody) -> void {
+    init_demo_bodies(var b0, var b1, var b2, var b3);
+    if which == 0 {
+        return;
+    }
+    engine::fracture_detonate(var b0, -2.15, 1.10, 0.95, 11.5, 2.6, 4.2, 0.05);
+    engine::fracture_detonate(var b1, -0.4, 0.52, 1.35, 12.8, 2.3, 5.2, 0.05);
+    engine::fracture_detonate(var b2, 1.45, 0.72, 1.1, 13.4, 2.4, 5.5, 0.05);
+    engine::fracture_detonate(var b3, 0.35, 0.96, -1.85, 11.0, 2.8, 3.8, 0.05);
+    var steps: i64 = 2;
+    if which == 2 {
+        steps = 24;
+    } else if which == 3 {
+        steps = 156;
+    }
+    let dt = 1.0 / 60.0;
+    for 0..steps |_| {
+        engine::fracture_step(var b0, dt);
+        engine::fracture_step(var b1, dt);
+        engine::fracture_step(var b2, dt);
+        engine::fracture_step(var b3, dt);
+    }
+}
+
+fn build_scene(var frame: engine::Frame, which: i64) -> void {
+    engine::reset_frame(var frame);
+    var b0 = engine::new_fracture_body();
+    var b1 = engine::new_fracture_body();
+    var b2 = engine::new_fracture_body();
+    var b3 = engine::new_fracture_body();
+    sim_demo_to(which, var b0, var b1, var b2, var b3);
+    let shake = engine::fracture_camera_shake(b1);
+    build_arena(var frame.scene, shake);
+    var exp_s = engine::explosion_small();
+    exp_s.scale = 0.72;
+    var exp_m = engine::explosion_default();
+    exp_m.scale = 0.88;
+    engine::fracture_draw_with_explosion(var frame.scene, b0, exp_s);
+    engine::fracture_draw_with_explosion(var frame.scene, b1, exp_m);
+    engine::fracture_draw(var frame.scene, b2);
+    engine::fracture_draw_with_explosion(var frame.scene, b3, exp_s);
+}
+
+fn demo_body_hash(which: i64) -> i64 {
+    var b0 = engine::new_fracture_body();
+    var b1 = engine::new_fracture_body();
+    var b2 = engine::new_fracture_body();
+    var b3 = engine::new_fracture_body();
+    sim_demo_to(which, var b0, var b1, var b2, var b3);
+    var h = engine::fracture_fingerprint(b0);
+    h = (h * 31 + engine::fracture_fingerprint(b1)) % 1000000007;
+    h = (h * 31 + engine::fracture_fingerprint(b2)) % 1000000007;
+    h = (h * 31 + engine::fracture_fingerprint(b3)) % 1000000007;
+    if h < 0 {
+        h = h + 1000000007;
+    }
+    return h;
+}
+
+fn run_unit_tests() -> bool {
+    var body = engine::new_fracture_body();
+    var stats = [4]i64{};
+
+    for 0..5 |kind| {
+        var spec = engine::fracture_spec_pillar(0.6, 2.6, 24, 51);
+        if kind == 1 {
+            spec = engine::fracture_spec_crate(1.2, 20, 61);
+        } else if kind == 2 {
+            spec = engine::fracture_spec_barrel(0.55, 1.5, 24, 71);
+        } else if kind == 3 {
+            spec = engine::fracture_spec_wall(3.0, 2.2, 0.45, 32, 81);
+        } else if kind == 4 {
+            spec = engine::fracture_spec_rock(0.95, 24, 91);
+        }
+
+        engine::fracture_init(var body, spec, 0, 0.0, spec.sy * 0.5, 0.0, 0.0, 0.0);
+        if body.active_shards < spec.shard_count - 2 {
+            print("FAIL_ACTIVE_SHARDS");
+            return false;
+        }
+        let ratio = body.total_volume / math::max<f64>(body.intact_volume, 1.0e-6);
+        if math::abs<f64>(ratio - 1.0) > 0.025 {
+            print("FAIL_VOLUME_CONSERVATION");
+            print(kind);
+            print(ratio);
+            return false;
+        }
+        if spec.stump_ratio > 0.05 and body.anchored_shards < 2 {
+            print("FAIL_STUMP_ANCHOR");
+            return false;
+        }
+
+        var near_vol = 0.0;
+        var near_n: i64 = 0;
+        var far_vol = 0.0;
+        var far_n: i64 = 0;
+        var dual_mat_shards: i64 = 0;
+        for 0..body.shard_count |si| {
+            if !body.s_active[si] {
+                continue;
+            }
+            if !engine::fracture_audit_cell(spec, si, var stats) {
+                print("FAIL_CELL_AUDIT");
+                return false;
+            }
+            if stats[1] > 0 and stats[2] > 0 {
+                dual_mat_shards = dual_mat_shards + 1;
+            }
+            if body.s_prox[si] > 0.55 {
+                near_vol = near_vol + body.s_volume[si];
+                near_n = near_n + 1;
+            } else {
+                far_vol = far_vol + body.s_volume[si];
+                far_n = far_n + 1;
+            }
+        }
+        if dual_mat_shards < body.active_shards / 2 {
+            print("FAIL_EXTERIOR_INTERIOR_SPLIT");
+            return false;
+        }
+        if near_n > 0 and far_n > 0 {
+            let avg_near = near_vol / cast<f64>(near_n);
+            let avg_far = far_vol / cast<f64>(far_n);
+            if avg_near >= avg_far * 1.18 {
+                print("FAIL_CLUSTERED_DISTRIBUTION");
+                return false;
+            }
+        }
+    }
+
+    let pillar_spec = engine::fracture_spec_pillar(0.62, 2.75, 28, 42);
+    engine::fracture_init(var body, pillar_spec, 0, 0.0, 1.375, 0.0, 0.0, 0.0);
+    var anchor_idx: i64 = -1;
+    var anchor_y0 = 0.0;
+    for 0..body.shard_count |i| {
+        if body.s_active[i] and body.s_anchored[i] and anchor_idx < 0 {
+            anchor_idx = i;
+            anchor_y0 = body.s_py[i];
+        }
+    }
+    if anchor_idx < 0 {
+        print("FAIL_NO_ANCHOR");
+        return false;
+    }
+
+    engine::fracture_detonate(var body, 0.0, 1.1, 0.35, 12.0, 2.5, 4.5, 0.05);
+    if body.state != engine::fracture_state_cracking() {
+        print("FAIL_CRACK_STATE");
+        return false;
+    }
+    if engine::fracture_effective_dt(body, 0.016) >= 0.016 {
+        print("FAIL_HITSTOP");
+        return false;
+    }
+    let dt = 1.0 / 60.0;
+    engine::fracture_step(var body, dt);
+    let shake = engine::fracture_camera_shake(body);
+    if math::abs<f64>(shake[0]) + math::abs<f64>(shake[1]) + math::abs<f64>(shake[2]) <= 1.0e-5 {
+        print("FAIL_CAMERA_SHAKE");
+        return false;
+    }
+
+    var saw_shatter = false;
+    var peak_heat = 0.0;
+    var peak_speed = 0.0;
+    for 0..240 |step| {
+        engine::fracture_step(var body, dt);
+        if body.shattered_this_step {
+            saw_shatter = true;
+            for 0..body.shard_count |i| {
+                if body.s_active[i] {
+                    peak_heat = math::max<f64>(peak_heat, body.s_heat[i]);
+                    if !body.s_anchored[i] {
+                        let sp = math::sqrt<f64>(body.s_vx[i] * body.s_vx[i] + body.s_vy[i] * body.s_vy[i] + body.s_vz[i] * body.s_vz[i]);
+                        peak_speed = math::max<f64>(peak_speed, sp);
+                    }
+                }
+            }
+        }
+        for 0..body.shard_count |i| {
+            if !body.s_active[i] {
+                continue;
+            }
+            if body.s_py[i] < body.floor_y - 0.001 {
+                print("FAIL_FLOOR_PENETRATION");
+                return false;
+            }
+            let qn = math::sqrt<f64>(body.s_qx[i] * body.s_qx[i] + body.s_qy[i] * body.s_qy[i] + body.s_qz[i] * body.s_qz[i] + body.s_qw[i] * body.s_qw[i]);
+            if math::abs<f64>(qn - 1.0) > 0.001 {
+                print("FAIL_QUAT_NORM");
+                return false;
+            }
+        }
+    }
+    if !saw_shatter or body.state != engine::fracture_state_fractured() {
+        print("FAIL_SHATTER_TRANSITION");
+        return false;
+    }
+    if peak_speed < 3.0 {
+        print("FAIL_BLAST_VELOCITY");
+        return false;
+    }
+    if peak_heat < 0.5 {
+        print("FAIL_EMBER_INIT");
+        return false;
+    }
+    var end_heat = 0.0;
+    for 0..body.shard_count |i| {
+        if body.s_active[i] {
+            end_heat = math::max<f64>(end_heat, body.s_heat[i]);
+        }
+    }
+    if end_heat >= 0.06 {
+        print("FAIL_EMBER_COOLING");
+        return false;
+    }
+    if body.bounce_total < 4 {
+        print("FAIL_BOUNCES");
+        return false;
+    }
+    if body.sleeping_shards < (body.active_shards - body.anchored_shards) / 2 {
+        print("FAIL_SLEEP_TRANSITION");
+        return false;
+    }
+    if math::abs<f64>(body.s_py[anchor_idx] - anchor_y0) > 1.0e-6 {
+        print("FAIL_STUMP_MOVED");
+        return false;
+    }
+
+    var frame = engine::new_frame();
+    build_scene(var frame, 0);
+    if frame.scene.meshes != 4 {
+        print("FAIL_INTACT_DRAW_CALLS");
+        return false;
+    }
+    build_scene(var frame, 2);
+    if frame.scene.meshes < 80 or !engine::puff_depth_needed(frame.scene) or frame.scene.bursts < 4 {
+        print("FAIL_FRACTURED_SCENE_SYNC");
+        return false;
+    }
+
+    print("UNIT_TESTS_OK");
+    return true;
+}
+
+fn parse_i64(s: []u8) -> i64 {
+    var val: i64 = 0;
+    for 0..mem::len(s) |i| {
+        let ch = cast<i64>(s[i]);
+        if ch >= 48 and ch <= 57 {
+            val = val * 10 + (ch - 48);
+        }
+    }
+    return val;
+}
+
+fn run_bench(shard_n: i64, iters: i64) -> i64 {
+    var body = engine::new_fracture_body();
+    let spec = engine::fracture_spec_wall(3.0, 2.2, 0.45, math::clamp<i64>(shard_n, 4, 48), 42);
+    engine::fracture_init(var body, spec, 0, 0.0, 1.1, 0.0, 0.0, 0.0);
+    engine::fracture_detonate(var body, 0.0, 1.0, 0.2, 14.0, 2.8, 6.0, 0.0);
+    let dt = 1.0 / 60.0;
+    var sink: i64 = 0;
+    for 0..iters |k| {
+        if k % 180 == 0 and k > 0 {
+            for 0..body.shard_count |i| {
+                if body.s_active[i] and !body.s_anchored[i] {
+                    body.s_sleeping[i] = false;
+                    body.s_py[i] = 1.5 + 0.04 * cast<f64>(i % 7);
+                    body.s_vy[i] = 4.5;
+                    body.s_vx[i] = 3.0;
+                    body.s_wx[i] = 5.0;
+                    body.s_heat[i] = 1.1;
+                }
+            }
+        }
+        engine::fracture_step(var body, dt);
+        sink = (sink + cast<i64>(body.s_py[0] * 1000.0)) % 1000000007;
+    }
+    return sink;
+}
+
+fn run_bench_init(shard_n: i64, iters: i64) -> i64 {
+    var body = engine::new_fracture_body();
+    let spec = engine::fracture_spec_wall(3.0, 2.2, 0.45, math::clamp<i64>(shard_n, 4, 48), 42);
+    var sink: i64 = 0;
+    for 0..iters |k| {
+        var sp = spec;
+        sp.seed = 42 + k;
+        engine::fracture_init(var body, sp, 0, 0.0, 1.1, 0.0, 0.0, 0.0);
+        sink = (sink + body.active_shards) % 1000000007;
+    }
+    return sink;
+}
+
+export "browser" fn draw(which: i32) -> i32 {
+    var frame = engine::new_frame();
+    build_scene(var frame, cast<i64>(which));
+    engine::emit_frame(var frame);
+    return 1;
+}
+
+export "browser" fn look() -> i32 {
+    engine::emit_look(probe_look());
+    return 1;
+}
+
+export "browser" fn probe_scene_fp(which: i32) -> i32 {
+    var frame = engine::new_frame();
+    build_scene(var frame, cast<i64>(which));
+    return cast<i32>(engine::scene_fingerprint(frame.scene));
+}
+
+export "browser" fn probe_body_fp(which: i32) -> i32 {
+    return cast<i32>(demo_body_hash(cast<i64>(which)));
+}
+
+fn shoot() -> std::process::Error!bool {
+    let assets = engine::no_assets();
+    let look = probe_look();
+    var frame = engine::new_frame();
+    if !run_unit_tests() {
+        return false;
+    }
+    for 0..4 |w| {
+        build_scene(var frame, w);
+        print(engine::scene_fingerprint(frame.scene));
+    }
+    for 0..4 |w| {
+        print(demo_body_hash(w));
+    }
+    var done = true;
+    comptime if std::target::is_windows() {
+        var shots = engine::win_shots_open(assets, look, 640, 360);
+        if !shots.ready {
+            print("voronoi_destruction: no GPU");
+            return true;
+        }
+        let order = [5]i64{ 0, 1, 2, 3, 2 };
+        for 0..5 |idx| {
+            build_scene(var frame, order[idx]);
+            done = engine::win_shots_frame(var shots, frame, texts, try std::process::arg(idx)) and done;
+        }
+        done = engine::win_shots_close(var shots) and done;
+    } else {
+        var shots = engine::mac_shots_open(assets, look, 640, 360);
+        if !shots.ready {
+            print("voronoi_destruction: no GPU");
+            return true;
+        }
+        let order = [5]i64{ 0, 1, 2, 3, 2 };
+        for 0..5 |idx| {
+            build_scene(var frame, order[idx]);
+            done = engine::mac_shots_frame(var shots, frame, texts, try std::process::arg(idx)) and done;
+        }
+        done = engine::mac_shots_close(var shots) and done;
+    }
+    return done;
+}
+
+fn str_eq(a: []u8, b: []u8) -> bool {
+    if mem::len(a) != mem::len(b) {
+        return false;
+    }
+    for 0..mem::len(a) |i| {
+        if a[i] != b[i] {
+            return false;
+        }
+    }
+    return true;
+}
+
+pub fn main() -> std::process::Error!std::process::ExitStatus {
+    comptime if std::target::is_native() {
+        let mode = std::process::arg(0) catch "";
+        if str_eq(mode, "unit") {
+            if !run_unit_tests() {
+                return std::process::ExitStatus::Failure;
+            }
+            return std::process::ExitStatus::Success;
+        }
+        if str_eq(mode, "bench") {
+            let n = parse_i64(std::process::arg(1) catch "24");
+            let iters = parse_i64(std::process::arg(2) catch "20000");
+            print(run_bench(n, iters));
+            return std::process::ExitStatus::Success;
+        }
+        if str_eq(mode, "bench_init") {
+            let n = parse_i64(std::process::arg(1) catch "24");
+            let iters = parse_i64(std::process::arg(2) catch "40");
+            print(run_bench_init(n, iters));
+            return std::process::ExitStatus::Success;
+        }
+        if !(try shoot()) {
+            return std::process::ExitStatus::Failure;
+        }
+    }
+    return std::process::ExitStatus::Success;
+}
