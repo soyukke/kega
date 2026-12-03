@@ -306,7 +306,19 @@ export async function start(config) {
       fog = density;
     },
     draw_opt(host, kind, slot, at, value) {
-      if (kind === 0) (optics ??= new Array(16).fill(0))[at] = value;
+      if (kind === 7 || kind === 8) {
+        const rows = kind === 7 ? (host.meshCuts ??= []) : (host.meshMelts ??= []);
+        if (at === 0) rows[slot] = [value];
+        else rows[slot][at] = value;
+        if (at === (kind === 7 ? 5 : 9)) {
+          const row = rows[slot];
+          const mesh = meshes[row[0]];
+          if (mesh) {
+            if (kind === 7) mesh.clip = row.slice(1).map(v => v * 0.001);
+            else (mesh.melts ??= []).push(row.slice(1).map(v => v * 0.001));
+          }
+        }
+      } else if (kind === 0) (optics ??= new Array(16).fill(0))[at] = value;
       else if (kind === 1) {
         const c = (contacts[slot] ??= { x: 0, y: 0, z: 0, rx: 0, rz: 0, strength: 0, softness: 0 });
         if (at === 0) c.x = value;
