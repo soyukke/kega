@@ -42,7 +42,7 @@ fn shader_source() -> []u8 {
         \\using namespace metal;
         \\
         \\struct Inst { float4 c0; float4 c1; float4 c2; float4 s; float4 t; float4 color; float4 p; float4 coat; float4 subc; float4 sway; };
-        \\struct Part { float4 c0; float4 c1; float4 c2; float4 t; float4 color; float4 glow; float4 p; float4 q; float4 mw0; float4 mw1; float4 mmeta; float4 pbr; float4 maps; float4 maps_more; float4 coat; float4 subc; float4 sway; };
+        \\struct Part { float4 c0; float4 c1; float4 c2; float4 t; float4 color; float4 glow; float4 p; float4 q; float4 mw0; float4 mw1; float4 mmeta; float4 pbr; float4 maps; float4 maps_more; float4 coat; float4 subc; float4 sway; float4 cut_plane; float4 cut_settings; float4 capsules[48]; };
         \\struct Uni {
         \\  float4x4 view_proj;
         \\  float4 eye;
@@ -371,13 +371,14 @@ fn shader_source() -> []u8 {
         \\  return o;
         \\}
         \\
-        \\vertex float4 mesh_shadow_vertex(uint vid [[vertex_id]], const device float* verts [[buffer(0)]], constant Part& part [[buffer(1)]],
+        \\struct CutShadowOut { float4 pos [[position]]; float3 local; };
+        \\vertex CutShadowOut mesh_shadow_vertex(uint vid [[vertex_id]], const device float* verts [[buffer(0)]], constant Part& part [[buffer(1)]],
         \\    constant float4x4& caster [[buffer(3)]], const device float* morphs [[buffer(4)]]) {
         \\  float3 p = float3(verts[vid * 8], verts[vid * 8 + 1], verts[vid * 8 + 2]);
         \\  float3 n = float3(verts[vid * 8 + 3], verts[vid * 8 + 4], verts[vid * 8 + 5]);
         \\  apply_morph(vid, morphs, part, p, n);
         \\  float3x3 r = float3x3(part.c0.xyz, part.c1.xyz, part.c2.xyz);
-        \\  return caster * float4(r * p + part.t.xyz, 1.0);
+        \\  CutShadowOut o; o.pos = caster * float4(r * p + part.t.xyz, 1.0); o.local = p; return o;
         \\}
         \\
         \\// 光が届く割合 (0..1)。影の地図の 3x3 の比べた値をならす。
@@ -797,10 +798,73 @@ fn shader_source() -> []u8 {
         \\  return mix(float3(0.028, 0.024, 0.022), float3(0.24, 0.26, 0.30), 0.5 + 0.5 * normal.y);
         \\}
         \\
+        \\float csg_noise(float3 p) {
+        \\  float3 i = floor(p);
+        \\  float3 f = p - i;
+        \\  f = f * f * (3.0 - 2.0 * f);
+        \\  float n = dot(i, float3(1.0, 57.0, 113.0));
+        \\  float4 a = float4(n, n + 1.0, n + 57.0, n + 58.0);
+        \\  a -= floor(a / 289.0) * 289.0;
+        \\  a = (a * 34.0 + 1.0) * a;
+        \\  a -= floor(a / 289.0) * 289.0;
+        \\  a = fract(a / 41.0);
+        \\  float4 b = float4(n + 113.0, n + 114.0, n + 170.0, n + 171.0);
+        \\  b -= floor(b / 289.0) * 289.0;
+        \\  b = (b * 34.0 + 1.0) * b;
+        \\  b -= floor(b / 289.0) * 289.0;
+        \\  b = fract(b / 41.0);
+        \\  return mix(mix(mix(a.x, a.y, f.x), mix(a.z, a.w, f.x), f.y), mix(mix(b.x, b.y, f.x), mix(b.z, b.w, f.x), f.y), f.z);
+        \\}
+        \\float csg_fbm(float3 p) { return csg_noise(p) * 0.57 + csg_noise(p * 2.03) * 0.29 + csg_noise(p * 4.07) * 0.14; }
+        \\float3 csg_interior(float3 p) {
+        \\  float3 cell = abs(fract(p * 2.5 + 0.5) - 0.5);
+        \\  float steel = 1.0 - smoothstep(0.018, 0.045, min(cell.x, min(cell.y, cell.z)));
+        \\  float grain = 0.5 + 0.5 * sin(p.x * 83.0 + sin(p.z * 61.0)) * sin(p.y * 79.0);
+        \\  return mix(float3(0.075, 0.063, 0.052) * (0.7 + grain * 0.6), float3(0.018, 0.022, 0.026), steel);
+        \\}
+        \\float4 csg_surface(float3 p, float4 plane, float4 settings, constant float4* caps) {
+        \\  if (settings.x < 0.5 && settings.z < 0.5) { return float4(0.0, 0.0, 0.0, 1.0); }
+        \\  float dark = 1.0;
+        \\  float3 emission = float3(0.0, 0.0, 0.0);
+        \\  float rough = (csg_fbm(p * 7.0) * 2.0 - 1.0);
+        \\  if (settings.x > 0.5) {
+        \\    float edge = dot(p, plane.xyz) - plane.w + rough * 0.006;
+        \\    if (edge < 0.0) { discard_fragment(); }
+        \\    dark *= 1.0 - settings.y * (1.0 - smoothstep(0.0, 0.08, edge)) * 0.85;
+        \\  }
+        \\  for (int k = 0; k < 16; k++) {
+        \\    if (float(k) >= settings.z) { break; }
+        \\    float4 a = caps[k * 3];
+        \\    if (a.w <= 0.0) { continue; }
+        \\    float4 b = caps[k * 3 + 1];
+        \\    float4 c = caps[k * 3 + 2];
+        \\    float3 ab = b.xyz - a.xyz;
+        \\    float h = clamp(dot(p - a.xyz, ab) / max(dot(ab, ab), 0.00000001), 0.0, 1.0);
+        \\    float noise = rough * 0.65 + sin(p.x * 43.0 + p.y * 31.0) * sin(p.z * 37.0) * 0.35;
+        \\    float edge = length(p - a.xyz - ab * h) - a.w + noise * min(a.w * 0.08, c.x * 0.4);
+        \\    if (edge < 0.0) { discard_fragment(); }
+        \\    float rim = 1.0 - smoothstep(0.0, c.x, edge);
+        \\    float heat = clamp(b.w, 0.0, 1.0);
+        \\    float3 blackbody = mix(float3(0.45, 0.008, 0.001), float3(3.0, 0.28, 0.008), smoothstep(0.0, 0.4, heat));
+        \\    blackbody = mix(blackbody, float3(12.0, 7.0, 2.5), smoothstep(0.4, 1.0, heat));
+        \\    emission += blackbody * heat * rim;
+        \\    dark *= 1.0 - rim * 0.6;
+        \\  }
+        \\  return float4(emission, dark);
+        \\}
+        \\fragment void mesh_shadow_fragment(CutShadowOut in [[stage_in]], constant Part& part [[buffer(1)]]) {
+        \\  csg_surface(in.local, part.cut_plane, part.cut_settings, part.capsules);
+        \\}
         \\Lit mesh_lit(MeshOut in, constant Uni& u, constant Part& part, depth2d<float> shadow, texture2d<float> skin,
         \\    depth2d<float> spot0, depth2d<float> spot1, depth2d<float> spot2, depth2d<float> spot3, texture2d<float> dim, bool front) {
         \\  constexpr sampler smooth(filter::linear, mip_filter::linear, address::repeat, max_anisotropy(4));
+        \\  float3 cut_away = in.world - part.t.xyz;
+        \\  float cut_size = max(dot(part.c0.xyz, part.c0.xyz), 0.00000001);
+        \\  float3 cut_local = float3(dot(part.c0.xyz, cut_away), dot(part.c1.xyz, cut_away), dot(part.c2.xyz, cut_away)) / cut_size;
+        \\  float4 cut = csg_surface(cut_local, part.cut_plane, part.cut_settings, part.capsules);
         \\  float4 base = part.color * skin.sample(smooth, in.uv);
+        \\  if (!front && (part.cut_settings.x > 0.5 || part.cut_settings.z > 0.5)) { base.rgb = csg_interior(cut_local); }
+        \\  base.rgb *= cut.a;
         \\  float2 factor = part.q.z > 0.5 ? max(1.0 + in.uv, 0.0) : float2(1.0);
         \\  base.rgb *= factor.x;
         \\  float rough = clamp(part.p.y * factor.y, 0.0, 1.0);
@@ -858,7 +922,7 @@ fn shader_source() -> []u8 {
         \\    color += coat_and_sub(base.rgb, mn, mv, normalize(u.sun.xyz), u.sunc.rgb, part.coat, part.subc.rgb) * total_ao;
         \\  }
         \\  float pulse_mul = 1.0 + part.sway.y * u.res_c.z * (0.55 * u.res_a.z + 0.35 * u.res_a.w + 0.22 * u.res_b.x);
-        \\  color += part.glow.rgb * factor.x * pulse_mul;
+        \\  color += part.glow.rgb * factor.x * pulse_mul + cut.rgb;
         \\  if (u.shading.z > 0.5) { return finish_apart(color, apart, in.world, base.a, in.pos.xy, u, dim); }
         \\  return finish(color, in.world, base.a, in.pos.xy, u, dim);
         \\}
@@ -1195,6 +1259,46 @@ fn shader_source() -> []u8 {
         \\  return lit;
         \\}
         \\
+        \\float beam_noise(float3 p) {
+        \\  float3 i = floor(p);
+        \\  float3 f = p - i;
+        \\  f = f * f * (3.0 - 2.0 * f);
+        \\  float n = dot(i, float3(1.0, 57.0, 113.0));
+        \\  float4 a = float4(n, n + 1.0, n + 57.0, n + 58.0);
+        \\  a -= floor(a / 289.0) * 289.0;
+        \\  a = (a * 34.0 + 1.0) * a;
+        \\  a -= floor(a / 289.0) * 289.0;
+        \\  a = fract(a / 41.0);
+        \\  float4 b = float4(n + 113.0, n + 114.0, n + 170.0, n + 171.0);
+        \\  b -= floor(b / 289.0) * 289.0;
+        \\  b = (b * 34.0 + 1.0) * b;
+        \\  b -= floor(b / 289.0) * 289.0;
+        \\  b = fract(b / 41.0);
+        \\  return mix(mix(mix(a.x, a.y, f.x), mix(a.z, a.w, f.x), f.y), mix(mix(b.x, b.y, f.x), mix(b.z, b.w, f.x), f.y), f.z);
+        \\}
+        \\float3 beam_plasma(float2 uv, float4 meta, float4 color) {
+        \\  float packed = meta.z;
+        \\  float3 core = float3(floor(packed / 65536.0), floor(packed / 256.0) - floor(packed / 65536.0) * 256.0, packed - floor(packed / 256.0) * 256.0) / 255.0;
+        \\  core = core * core;
+        \\  float x = uv.x;
+        \\  float y = uv.y;
+        \\  float t = meta.w;
+        \\  float3 p = float3(x * 7.0, y * 48.0 - t * 32.0, t * 1.7);
+        \\  float noise = beam_noise(p) * 0.57 + beam_noise(p * 2.03) * 0.29 + beam_noise(p * 4.07) * 0.14;
+        \\  float arc = x + (noise - 0.5) * 0.22;
+        \\  float hot = exp(-arc * arc * 110.0);
+        \\  float halo = exp(-x * x * 5.0) * (0.45 + noise);
+        \\  float shock = pow(max(0.0, cos(y * 80.0 - t * 12.0 + x * 5.0)), 12.0) * exp(-x * x * 8.0);
+        \\  float edge = 1.0 - smoothstep(0.8, 1.0, abs(x));
+        \\  if (meta.y < -1.5) {
+        \\    float r2 = x * x + (y * 2.0 - 1.0) * (y * 2.0 - 1.0);
+        \\    hot = exp(-r2 * 85.0);
+        \\    halo = exp(-r2 * 7.0) * (0.65 + noise * 0.35);
+        \\    shock = pow(max(0.0, cos(sqrt(r2) * 35.0 - t * 10.0)), 12.0) * exp(-r2 * 12.0);
+        \\    edge = 1.0 - smoothstep(0.7, 1.0, r2);
+        \\  }
+        \\  return (core * hot * 8.0 + color.rgb * (halo + shock * 1.6)) * color.a * edge;
+        \\}
         \\struct ShaftOut { float4 pos [[position]]; float2 uv; float4 color; float4 meta; float grazing; };
         \\
         \\vertex ShaftOut shaft_vertex(uint vid [[vertex_id]], uint iid [[instance_id]], const device float4* shafts [[buffer(1)]], constant Uni& u [[buffer(2)]]) {
@@ -1215,6 +1319,7 @@ fn shader_source() -> []u8 {
         \\  float grazing = smoothstep(0.08, 0.38, side_len);
         \\  side = side_len > 0.0001 ? side / side_len : float3(1.0, 0.0, 0.0);
         \\  float3 world = spine + side * (corner.x * r);
+        \\  if (sd.y < -1.5) { world = origin + (u.right.xyz * corner.x + u.up.xyz * corner.y) * sb.w * 2.5; }
         \\  ShaftOut o;
         \\  o.pos = u.view_proj * float4(world, 1.0);
         \\  o.uv = float2(corner.x, v);
@@ -1225,6 +1330,10 @@ fn shader_source() -> []u8 {
         \\}
         \\
         \\fragment Lit shaft_fragment(ShaftOut in [[stage_in]], constant Uni& u [[buffer(0)]]) {
+        \\  if (in.meta.y < -0.5) {
+        \\    float3 c = beam_plasma(in.uv, in.meta, in.color);
+        \\    return both(float4(0.0), float4(strong(c, u), 0.0));
+        \\  }
         \\  float u_coord = in.uv.x;
         \\  float v_coord = in.uv.y;
         \\  float radial = pow(max(1.0 - u_coord * u_coord, 0.0), 1.3 + in.meta.y * 1.4);
@@ -2312,8 +2421,8 @@ pub fn part_world(models: Models, scene: Scene, i: i64, k: i64) -> [3]f64 {
     return out;
 }
 
-fn mesh_place(scene: Scene, i: i64) -> [68]f32 {
-    var part = [68]f32{};
+fn mesh_place(scene: Scene, i: i64) -> [268]f32 {
+    var part = [268]f32{};
     let s = cast<f64>(scene.gscale[i]) / 100000000.0;
     for 0..3 |col| {
         for 0..3 |row| {
@@ -2323,10 +2432,34 @@ fn mesh_place(scene: Scene, i: i64) -> [68]f32 {
     part[12] = cast<f32>(cast<f64>(scene.gx[i]) / 1000.0);
     part[13] = cast<f32>(cast<f64>(scene.gy[i]) / 1000.0);
     part[14] = cast<f32>(cast<f64>(scene.gz[i]) / 1000.0);
+    for 0..scene.cuts |j| {
+        let at = j * 6;
+        if scene.cut_data[at] == cast<i32>(i) {
+            for 0..4 |c| { part[68 + c] = cast<f32>(scene.cut_data[at + 1 + c]) / 1000.0; }
+            part[72] = 1.0;
+            part[73] = cast<f32>(scene.cut_data[at + 5]) / 1000.0;
+        }
+    }
+    var slot: i64 = 0;
+    for 0..scene.melts |j| {
+        let at = j * 10;
+        if scene.melt_data[at] == cast<i32>(i) {
+            let dst = 76 + slot * 12;
+            for 0..3 |c| {
+                part[dst + c] = cast<f32>(scene.melt_data[at + 1 + c]) / 1000.0;
+                part[dst + 4 + c] = cast<f32>(scene.melt_data[at + 4 + c]) / 1000.0;
+            }
+            part[dst + 3] = cast<f32>(scene.melt_data[at + 7]) / 1000.0;
+            part[dst + 7] = cast<f32>(scene.melt_data[at + 8]) / 1000.0;
+            part[dst + 8] = cast<f32>(scene.melt_data[at + 9]) / 1000.0;
+            slot = slot + 1;
+        }
+    }
+    part[74] = cast<f32>(slot);
     return part;
 }
 
-fn fill_morph_part(models: Models, scene: Scene, mesh_i: i64, id: i64, var part: [68]f32) -> void {
+fn fill_morph_part(models: Models, scene: Scene, mesh_i: i64, id: i64, var part: [268]f32) -> void {
     let mcount = models.morph_count[id];
     if mcount <= 0 or models.morphs[id] == 0 {
         return;
@@ -2350,12 +2483,12 @@ fn fill_morph_part(models: Models, scene: Scene, mesh_i: i64, id: i64, var part:
     }
 }
 
-fn mesh_sides(models: Models, k: i64, part: [68]f32) -> i64 {
+fn mesh_sides(models: Models, k: i64, part: [268]f32) -> i64 {
     let a = cast<f64>(part[0]) * (cast<f64>(part[5]) * cast<f64>(part[10]) - cast<f64>(part[6]) * cast<f64>(part[9]));
     let b = cast<f64>(part[1]) * (cast<f64>(part[4]) * cast<f64>(part[10]) - cast<f64>(part[6]) * cast<f64>(part[8]));
     let d = cast<f64>(part[2]) * (cast<f64>(part[4]) * cast<f64>(part[9]) - cast<f64>(part[5]) * cast<f64>(part[8]));
     var sides = 0;
-    if (models.flags[k] / 2) % 2 == 0 {
+    if (models.flags[k] / 2) % 2 == 0 and part[72] == 0.0 and part[74] == 0.0 {
         sides = 2;
     }
     if a - b + d < 0.0 {
@@ -2364,7 +2497,7 @@ fn mesh_sides(models: Models, k: i64, part: [68]f32) -> i64 {
     return sides;
 }
 
-fn part_fill(models: Models, scene: Scene, i: i64, k: i64, compat: bool, var part: [68]f32) -> void {
+fn part_fill(models: Models, scene: Scene, i: i64, k: i64, compat: bool, var part: [268]f32) -> void {
     let color = cast<i64>(scene.gcolor[i]);
     var tint = [3]f64{ linear((color / 65536) % 256), linear((color / 256) % 256), linear(color % 256) };
     if compat {
@@ -2746,10 +2879,11 @@ fn flat_pipeline(o: Objc, device: usize, library: usize, vertex: ptr<const u8>, 
     return flat_pipeline_mode(o, device, library, vertex, fragment, pixels, 0);
 }
 
-fn shadow_pipeline(o: Objc, device: usize, library: usize, vertex: ptr<const u8>) -> usize {
+fn shadow_pipeline(o: Objc, device: usize, library: usize, vertex: ptr<const u8>, cuts: bool) -> usize {
     let desc = send0(o, send0(o, class(c"MTLRenderPipelineDescriptor"), c"alloc"), c"init");
     send1(o, desc, c"setVertexFunction:", function(o, library, vertex));
     send1(o, desc, c"setDepthAttachmentPixelFormat:", 252);
+    if cuts { send1(o, desc, c"setFragmentFunction:", function(o, library, c"mesh_shadow_fragment")); }
     var error = Out { value: 0 };
     let made = send1_error(o, device, c"newRenderPipelineStateWithDescriptor:error:", desc, var error);
     if made == 0 {
@@ -2809,8 +2943,8 @@ pub fn open_gpu(o: Objc, pixels: usize) -> Gpu {
     gpu.samples = msaa_count(o, gpu);
     make_scene_pipelines(o, var gpu);
     gpu.layer = flat_pipeline(o, device, library, c"sky_vertex", c"overlay_fragment", pixels, true);
-    gpu.caster = shadow_pipeline(o, device, library, c"shadow_vertex");
-    gpu.mesh_caster = shadow_pipeline(o, device, library, c"mesh_shadow_vertex");
+    gpu.caster = shadow_pipeline(o, device, library, c"shadow_vertex", false);
+    gpu.mesh_caster = shadow_pipeline(o, device, library, c"mesh_shadow_vertex", true);
     gpu.dimmer = flat_pipeline(o, device, library, c"sky_vertex", c"dim_fragment", 10, false);
     gpu.blur = flat_pipeline(o, device, library, c"sky_vertex", c"blur_fragment", 115, false);
     gpu.chain = flat_pipeline(o, device, library, c"sky_vertex", c"chain_fragment", 115, false);
@@ -3802,9 +3936,9 @@ fn draw_part(o: Objc, gpu: Gpu, scene: Scene, encoder: usize, i: i64, k: i64, mo
     part_fill(gpu.meshes, scene, i, k, shade_compatibility(gpu.look), var part);
     fill_morph_part(gpu.meshes, scene, i, id, var part);
     let bytes = part.as_slice();
-    send3(o, encoder, c"setVertexBytes:length:atIndex:", address_of_floats(bytes), 272, 1);
+    send3(o, encoder, c"setVertexBytes:length:atIndex:", address_of_floats(bytes), 1072, 1);
+    send3(o, encoder, c"setFragmentBytes:length:atIndex:", address_of_floats(bytes), 1072, 1);
     if mode == 0 {
-        send3(o, encoder, c"setFragmentBytes:length:atIndex:", address_of_floats(bytes), 272, 1);
         var skin = gpu.meshes.skin[k];
         if skin == 0 {
             skin = gpu.white;
@@ -3823,7 +3957,7 @@ fn draw_part(o: Objc, gpu: Gpu, scene: Scene, encoder: usize, i: i64, k: i64, mo
     }
 }
 
-pub fn aura_part(scene: Scene, a: i64) -> [68]f32 {
+pub fn aura_part(scene: Scene, a: i64) -> [268]f32 {
     var part = mesh_place(scene, cast<i64>(scene.amesh[a]));
     let color = cast<i64>(scene.acolor[a]);
     part[16] = cast<f32>(linear((color / 65536) % 256));
@@ -3928,8 +4062,8 @@ fn draw_auras(o: Objc, gpu: Gpu, scene: Scene, encoder: usize) -> void {
                 mbuf = gpu.meshes.verts[id];
             }
             send3(o, encoder, c"setVertexBuffer:offset:atIndex:", mbuf, 0, 4);
-            send3(o, encoder, c"setVertexBytes:length:atIndex:", address_of_floats(bytes), 272, 1);
-            send3(o, encoder, c"setFragmentBytes:length:atIndex:", address_of_floats(bytes), 272, 1);
+            send3(o, encoder, c"setVertexBytes:length:atIndex:", address_of_floats(bytes), 1072, 1);
+            send3(o, encoder, c"setFragmentBytes:length:atIndex:", address_of_floats(bytes), 1072, 1);
             for 0..gpu.meshes.parts[id] |n| {
                 let k = gpu.meshes.first[id] + n;
                 send5(o, encoder, c"drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:", 3, cast<usize>(gpu.meshes.count[k]), 1, gpu.meshes.index[id], cast<usize>(gpu.meshes.start[k] * 4));
@@ -3959,6 +4093,9 @@ fn fill_shaft_floats(scene: Scene, var out: [384]f32) -> i64 {
         out[b + 12] = cast<f32>(cast<f64>(scene.sh[at + 8]) / 1000.0);
         out[b + 13] = cast<f32>(cast<f64>(scene.sh[at + 11]) / 1000.0);
         out[b + 14] = cast<f32>(cast<f64>(scene.sh[at + 12]) / 1000.0);
+        if scene.sh[at + 11] < 0 {
+            out[b + 14] = cast<f32>(scene.sh[at + 14]);
+        }
         out[b + 15] = cast<f32>(cast<f64>(scene.sh[at + 13]) / 1000.0);
     }
     return n;

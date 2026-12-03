@@ -1,0 +1,188 @@
+import probe::engine;
+import std;
+
+fn texts(id: i64) -> []u8 {
+    return "";
+}
+
+fn name_of(which: i64) -> []u8 {
+    if which == 0 {
+        return "ground.raw";
+    }
+    if which == 1 {
+        return "one.raw";
+    }
+    if which == 2 {
+        return "two.raw";
+    }
+    if which == 3 {
+        return "plain.raw";
+    }
+    if which == 5 { return "cold.raw"; }
+    return "normal.raw";
+}
+
+fn scene(var frame: engine::Frame, which: i64) -> void {
+    frame.scene.eye[0] = engine::mm(0.0);
+    frame.scene.eye[1] = engine::mm(4.0);
+    frame.scene.eye[2] = engine::mm(-6.0);
+    frame.scene.target[0] = engine::mm(0.0);
+    frame.scene.target[1] = engine::mm(1.2);
+    frame.scene.target[2] = engine::mm(2.0);
+    frame.scene.fov = engine::mm(0.8);
+    engine::add_shape(var frame.scene, 0.0, -0.2, 6.0, 60.0, 0.4, 60.0, 0.0, 0.0, 0.0, 0x36404A, engine::material_plain(), engine::shape_block(), 1.0);
+    let basis = [9]f64{1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0};
+    if which == 0 { return; }
+    engine::add_mesh(var frame.scene, 0, 0.0, 0.0, 2.0, basis, 1.0, 0xFFFFFF, 0.0);
+    if which == 7 {
+        for 0..16 |j| {
+            if !engine::add_mesh_melt_capsule(var frame.scene, 5.0 + cast<f64>(j), 1.0, -2.0, 5.0 + cast<f64>(j), 1.0, 2.0, 0.4, 1.0, 0.1) { return; }
+        }
+    }
+    if which == 2 or which == 4 or which == 5 {
+        if !engine::add_mesh_melt_capsule(var frame.scene, 0.0, 1.6, -2.0, 0.0, 1.6, 2.0, 0.6, if which == 5 { 0.0 } else { 0.7 }, 0.18) { return; }
+    }
+    if which == 3 {
+        if !engine::set_mesh_clip_plane(var frame.scene, 0.35, -1.0, 0.0, -1.4, 0.9) { return; }
+        engine::add_mesh(var frame.scene, 0, 1.9, 0.35, 2.0, basis, 1.0, 0xFFFFFF, 0.0);
+        if !engine::set_mesh_clip_plane(var frame.scene, -0.35, 1.0, 0.0, 1.4, 0.9) { return; }
+    }
+}
+
+export "browser" fn draw(which: i32) -> i32 {
+    var frame = engine::new_frame();
+    scene(var frame, cast<i64>(which));
+    engine::emit_frame(var frame);
+    return 1;
+}
+
+export "browser" fn look() -> i32 {
+    let values = test_look();
+    engine::emit_look(values);
+    return 1;
+}
+
+fn rules_hold() -> bool {
+    var s = engine::new_scene();
+    let empty = engine::scene_fingerprint(s);
+    if engine::add_beam(var s, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.3, 0xFFFFFF, 0x0088FF, 2.0, 0.0) { return false; }
+    if engine::scene_fingerprint(s) != empty { return false; }
+    for 0..8 |k| {
+        if !engine::add_beam(var s, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.3, 0xFFFFFF, 0x0088FF, 2.0, 0.25) { return false; }
+    }
+    let full = engine::scene_fingerprint(s);
+    if s.shafts != 24 or s.sh[11] != -1000 or s.sh[27] != -2000 or s.sh[32] != 2000 or s.sh[14] != 0xFFFFFF { return false; }
+    if engine::add_beam(var s, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.3, 0xFFFFFF, 0x0088FF, 2.0, 0.25) { return false; }
+    if engine::scene_fingerprint(s) != full or full == empty { return false; }
+    engine::clear_scene(var s);
+    if engine::scene_fingerprint(s) != empty { return false; }
+    if engine::set_mesh_clip_plane(var s, 0.0, 1.0, 0.0, 0.0, 1.0) { return false; }
+    let basis = [9]f64{ 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0 };
+    engine::add_mesh(var s, 0, 0.0, 0.0, 0.0, basis, 1.0, 0xFFFFFF, 0.0);
+    if !engine::set_mesh_clip_plane(var s, 0.0, 2.0, 0.0, 4.0, 0.8) { return false; }
+    if s.cuts != 1 or s.cut_data[2] != 1000 or s.cut_data[4] != 2000 { return false; }
+    if !engine::set_mesh_clip_plane(var s, 0.0, -1.0, 0.0, -2.0, 0.5) { return false; }
+    if s.cuts != 1 or s.cut_data[2] != -1000 { return false; }
+    if engine::set_mesh_clip_plane(var s, 0.0, 0.0, 0.0, 0.0, 1.0) { return false; }
+    for 0..16 |j| {
+        if !engine::add_mesh_melt_capsule(var s, 0.0, 1.0, -2.0, 0.0, 1.0, 2.0, 0.4, 1.0, 0.1) { return false; }
+    }
+    if s.melts != 16 or s.melt_data[7] != 400 or s.melt_data[8] != 1000 { return false; }
+    if engine::add_mesh_melt_capsule(var s, 0.0, 1.0, -2.0, 0.0, 1.0, 2.0, 0.4, 1.0, 0.1) { return false; }
+    engine::clear_scene(var s);
+    return s.cuts == 0 and s.melts == 0 and engine::scene_fingerprint(s) == empty;
+}
+
+fn shoot(dir: []u8) -> bool {
+    let allocator = std::mem::page_allocator();
+    var assets = engine::no_assets();
+    assets.meshes = mesh_name;
+    assets.mesh_count = 1;
+    let look = test_look();
+    var done = true;
+    comptime if std::target::is_windows() {
+        var shots = engine::win_shots_open(assets, look, 640, 360);
+        if !shots.ready {
+            print("plasma_beam: no GPU");
+            return true;
+        }
+        for 0..6 |which| {
+            var path = std::string::from_bytes_alloc(allocator, dir) catch return false;
+            defer path.deinit(allocator);
+            path.append_bytes_alloc(allocator, name_of(which)) catch return false;
+            var frame = engine::new_frame();
+            scene(var frame, which);
+            let name = path.as_bytes();
+            done = engine::win_shots_frame(var shots, frame, texts, name) and done;
+        }
+        done = engine::win_shots_close(var shots) and done;
+    } else {
+        var shots = engine::mac_shots_open(assets, look, 640, 360);
+        if !shots.ready {
+            print("plasma_beam: no GPU");
+            return true;
+        }
+        for 0..6 |which| {
+            var path = std::string::from_bytes_alloc(allocator, dir) catch return false;
+            defer path.deinit(allocator);
+            path.append_bytes_alloc(allocator, name_of(which)) catch return false;
+            var frame = engine::new_frame();
+            scene(var frame, which);
+            let name = path.as_bytes();
+            done = engine::mac_shots_frame(var shots, frame, texts, name) and done;
+        }
+        done = engine::mac_shots_close(var shots) and done;
+    }
+    return done;
+}
+
+pub fn main() -> std::process::Error!std::process::ExitStatus {
+    comptime if std::target::is_native() {
+        if !rules_hold() {
+            print("plasma_beam: rules failed");
+            return std::process::ExitStatus::Failure;
+        }
+        let dir = try std::process::arg(0);
+        if str_eq(dir, "unit") { return std::process::ExitStatus::Success; }
+        for 0..6 |which| {
+            print(scene_hash(cast<i32>(which)));
+        }
+        if !shoot(dir) {
+            print("plasma_beam: failed");
+            return std::process::ExitStatus::Failure;
+        }
+    }
+    return std::process::ExitStatus::Success;
+}
+
+export "browser" fn unit() -> i32 {
+    return if rules_hold() { 1 } else { 0 };
+}
+
+fn str_eq(a: []u8, b: []u8) -> bool {
+    if std::mem::len(a) != std::mem::len(b) {
+        return false;
+    }
+    for 0..std::mem::len(a) |i| {
+        if a[i] != b[i] {
+            return false;
+        }
+    }
+    return true;
+}
+
+fn mesh_name(id: i64) -> []u8 { return "facade"; }
+
+export "browser" fn fingerprint(which: i32) -> i64 { return scene_hash(which); }
+
+fn scene_hash(which: i32) -> i64 {
+    var frame = engine::new_frame();
+    scene(var frame, cast<i64>(which));
+    return engine::scene_fingerprint(frame.scene);
+}
+
+fn test_look() -> engine::Look {
+    var look = engine::default_look();
+    look.sun_azimuth = 0.0;
+    return look;
+}
