@@ -1,3 +1,118 @@
+
+const CSG_SURFACE = `
+float csg_noise(vec3 p) {
+  vec3 i = floor(p);
+  vec3 f = p - i;
+  f = f * f * (3.0 - 2.0 * f);
+  float n = dot(i, vec3(1.0, 57.0, 113.0));
+  vec4 a = vec4(n, n + 1.0, n + 57.0, n + 58.0);
+  a -= floor(a / 289.0) * 289.0;
+  a = (a * 34.0 + 1.0) * a;
+  a -= floor(a / 289.0) * 289.0;
+  a = fract(a / 41.0);
+  vec4 b = vec4(n + 113.0, n + 114.0, n + 170.0, n + 171.0);
+  b -= floor(b / 289.0) * 289.0;
+  b = (b * 34.0 + 1.0) * b;
+  b -= floor(b / 289.0) * 289.0;
+  b = fract(b / 41.0);
+  return mix(mix(mix(a.x, a.y, f.x), mix(a.z, a.w, f.x), f.y), mix(mix(b.x, b.y, f.x), mix(b.z, b.w, f.x), f.y), f.z);
+}
+float csg_fbm(vec3 p) { return csg_noise(p) * 0.57 + csg_noise(p * 2.03) * 0.29 + csg_noise(p * 4.07) * 0.14; }
+vec3 csg_interior(vec3 p) {
+  vec3 cell = abs(fract(p * 2.5 + 0.5) - 0.5);
+  float steel = 1.0 - smoothstep(0.018, 0.045, min(cell.x, min(cell.y, cell.z)));
+  float grain = 0.5 + 0.5 * sin(p.x * 83.0 + sin(p.z * 61.0)) * sin(p.y * 79.0);
+  return mix(vec3(0.075, 0.063, 0.052) * (0.7 + grain * 0.6), vec3(0.018, 0.022, 0.026), steel);
+}
+vec4 csg_surface(vec3 p, vec4 plane, vec4 settings, vec4 caps[48]) {
+  if (settings.x < 0.5 && settings.z < 0.5) { return vec4(0.0, 0.0, 0.0, 1.0); }
+  float dark = 1.0;
+  vec3 emission = vec3(0.0, 0.0, 0.0);
+  float rough = (csg_fbm(p * 7.0) * 2.0 - 1.0);
+  if (settings.x > 0.5) {
+    float edge = dot(p, plane.xyz) - plane.w + rough * 0.006;
+    if (edge < 0.0) { discard; }
+    dark *= 1.0 - settings.y * (1.0 - smoothstep(0.0, 0.08, edge)) * 0.85;
+  }
+  for (int k = 0; k < 16; k++) {
+    if (float(k) >= settings.z) { break; }
+    vec4 a = caps[k * 3];
+    if (a.w <= 0.0) { continue; }
+    vec4 b = caps[k * 3 + 1];
+    vec4 c = caps[k * 3 + 2];
+    vec3 ab = b.xyz - a.xyz;
+    float h = clamp(dot(p - a.xyz, ab) / max(dot(ab, ab), 0.00000001), 0.0, 1.0);
+    float noise = rough * 0.65 + sin(p.x * 43.0 + p.y * 31.0) * sin(p.z * 37.0) * 0.35;
+    float edge = length(p - a.xyz - ab * h) - a.w + noise * min(a.w * 0.08, c.x * 0.4);
+    if (edge < 0.0) { discard; }
+    float rim = 1.0 - smoothstep(0.0, c.x, edge);
+    float heat = clamp(b.w, 0.0, 1.0);
+    vec3 blackbody = mix(vec3(0.45, 0.008, 0.001), vec3(3.0, 0.28, 0.008), smoothstep(0.0, 0.4, heat));
+    blackbody = mix(blackbody, vec3(12.0, 7.0, 2.5), smoothstep(0.4, 1.0, heat));
+    emission += blackbody * heat * rim;
+    dark *= 1.0 - rim * 0.6;
+  }
+  return vec4(emission, dark);
+}
+`;
+function applyMeshCuts(copy, mesh) {
+  if (!mesh.clip && !mesh.melts && !copy.csg) return;
+  if (!copy.csg) {
+    copy.csg = {
+      cutInverse: { value: new THREE.Matrix4() },
+      cutPlane: { value: new THREE.Vector4() },
+      cutSettings: { value: new THREE.Vector4() },
+      cutCapsules: { value: Array.from({length: 48}, () => new THREE.Vector4()) },
+    };
+    copy.object.traverse(node => {
+      if (!node.isMesh) return;
+      const material = node.material;
+      const before = material.onBeforeCompile;
+      const key = material.customProgramCacheKey.bind(material);
+      material.customProgramCacheKey = () => key() + "/mesh-cuts";
+      material.onBeforeCompile = shader => {
+        before(shader);
+        Object.assign(shader.uniforms, copy.csg);
+        shader.vertexShader = "varying vec3 cutWorld;\n" + shader.vertexShader;
+        shader.vertexShader = shader.vertexShader.replace("#include <project_vertex>", "#include <project_vertex>\ncutWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;");
+        shader.fragmentShader = "varying vec3 cutWorld; uniform mat4 cutInverse; uniform vec4 cutPlane; uniform vec4 cutSettings; uniform vec4 cutCapsules[48];\n" + CSG_SURFACE + shader.fragmentShader;
+        shader.fragmentShader = shader.fragmentShader.replace("#include <color_fragment>", "#include <color_fragment>\nvec4 cut = csg_surface((cutInverse * vec4(cutWorld, 1.0)).xyz, cutPlane, cutSettings, cutCapsules);\nif (!gl_FrontFacing && (cutSettings.x > 0.5 || cutSettings.z > 0.5)) diffuseColor.rgb = csg_interior((cutInverse * vec4(cutWorld, 1.0)).xyz);\ndiffuseColor.rgb *= cut.a;");
+        shader.fragmentShader = shader.fragmentShader.replace("#include <emissivemap_fragment>", "#include <emissivemap_fragment>\ntotalEmissiveRadiance += cut.rgb;");
+      };
+      node.userData.cutOriginalSide = material.side;
+      const depth = new THREE.MeshDepthMaterial({depthPacking: THREE.RGBADepthPacking, side: THREE.DoubleSide});
+      const distance = new THREE.MeshDistanceMaterial({side: THREE.DoubleSide});
+      for (const shadow of [depth, distance]) {
+        shadow.onBeforeCompile = shader => {
+          Object.assign(shader.uniforms, copy.csg);
+          shader.vertexShader = "varying vec3 cutWorld;\n" + shader.vertexShader;
+          shader.vertexShader = shader.vertexShader.replace("#include <project_vertex>", "#include <project_vertex>\ncutWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;");
+          shader.fragmentShader = "varying vec3 cutWorld; uniform mat4 cutInverse; uniform vec4 cutPlane; uniform vec4 cutSettings; uniform vec4 cutCapsules[48];\n" + CSG_SURFACE + shader.fragmentShader;
+          shader.fragmentShader = shader.fragmentShader.replace("#include <clipping_planes_fragment>", "#include <clipping_planes_fragment>\ncsg_surface((cutInverse * vec4(cutWorld, 1.0)).xyz, cutPlane, cutSettings, cutCapsules);");
+        };
+        shadow.customProgramCacheKey = () => "mesh-cuts-shadow";
+      }
+      node.customDepthMaterial = depth;
+      node.customDistanceMaterial = distance;
+      material.needsUpdate = true;
+    });
+  }
+  copy.object.traverse(node => {
+    if (!node.isMesh) return;
+    const side = mesh.clip || mesh.melts?.length ? THREE.DoubleSide : node.userData.cutOriginalSide;
+    if (node.material.side !== side) { node.material.side = side; node.material.needsUpdate = true; }
+  });
+  const c = copy.csg;
+  c.cutInverse.value.copy(copy.object.matrix).invert();
+  c.cutPlane.value.set(...(mesh.clip?.slice(0,4) ?? [0,0,0,0]));
+  c.cutSettings.value.set(mesh.clip ? 1 : 0, mesh.clip?.[4] ?? 0, Math.min(mesh.melts?.length ?? 0, 16), 0);
+  c.cutCapsules.value.forEach(v => v.set(0,0,0,0));
+  (mesh.melts ?? []).slice(0,16).forEach((m,i) => {
+    c.cutCapsules.value[i*3].set(m[0],m[1],m[2],m[6]);
+    c.cutCapsules.value[i*3+1].set(m[3],m[4],m[5],m[7]);
+    c.cutCapsules.value[i*3+2].set(m[8],0,0,0);
+  });
+}
 // 見た目: 空・光・材質・ポストエフェクト。kizu から来る形 (engine/kizu/engine/scene.kizu) を描く。
 // 不透明な箱は材質ごとの InstancedMesh で、玉・円柱・輪・透ける形は使い回す Mesh で描く。
 // 材質は汎用の 4 つ (無地・金属・ガラス・発光) と、ゲームが足す物 (createLook の materials)。ゲームは patterned で
@@ -2458,6 +2573,7 @@ const SHAFT_VERTEX = /* glsl */ `
     vGrazing = smoothstep(0.08, 0.38, sideLen);
     side = sideLen > 0.0001 ? side / sideLen : vec3(1.0, 0.0, 0.0);
     vec3 world = spine + side * (position.x * r);
+    if (sd.y < -1.5) world = origin + (vec3(viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0]) * position.x + vec3(viewMatrix[0][1], viewMatrix[1][1], viewMatrix[2][1]) * position.y) * sb.w * 2.5;
     gl_Position = projectionMatrix * viewMatrix * vec4(world, 1.0);
     vUv = vec2(position.x, v);
     vColor = sc;
@@ -2466,6 +2582,46 @@ const SHAFT_VERTEX = /* glsl */ `
 `;
 
 const SHAFT_FRAGMENT = /* glsl */ `
+float beam_noise(vec3 p) {
+  vec3 i = floor(p);
+  vec3 f = p - i;
+  f = f * f * (3.0 - 2.0 * f);
+  float n = dot(i, vec3(1.0, 57.0, 113.0));
+  vec4 a = vec4(n, n + 1.0, n + 57.0, n + 58.0);
+  a -= floor(a / 289.0) * 289.0;
+  a = (a * 34.0 + 1.0) * a;
+  a -= floor(a / 289.0) * 289.0;
+  a = fract(a / 41.0);
+  vec4 b = vec4(n + 113.0, n + 114.0, n + 170.0, n + 171.0);
+  b -= floor(b / 289.0) * 289.0;
+  b = (b * 34.0 + 1.0) * b;
+  b -= floor(b / 289.0) * 289.0;
+  b = fract(b / 41.0);
+  return mix(mix(mix(a.x, a.y, f.x), mix(a.z, a.w, f.x), f.y), mix(mix(b.x, b.y, f.x), mix(b.z, b.w, f.x), f.y), f.z);
+}
+vec3 beam_plasma(vec2 uv, vec4 meta, vec4 color) {
+  float packed = meta.z;
+  vec3 core = vec3(floor(packed / 65536.0), floor(packed / 256.0) - floor(packed / 65536.0) * 256.0, packed - floor(packed / 256.0) * 256.0) / 255.0;
+  core = core * core;
+  float x = uv.x;
+  float y = uv.y;
+  float t = meta.w;
+  vec3 p = vec3(x * 7.0, y * 48.0 - t * 32.0, t * 1.7);
+  float noise = beam_noise(p) * 0.57 + beam_noise(p * 2.03) * 0.29 + beam_noise(p * 4.07) * 0.14;
+  float arc = x + (noise - 0.5) * 0.22;
+  float hot = exp(-arc * arc * 110.0);
+  float halo = exp(-x * x * 5.0) * (0.45 + noise);
+  float shock = pow(max(0.0, cos(y * 80.0 - t * 12.0 + x * 5.0)), 12.0) * exp(-x * x * 8.0);
+  float edge = 1.0 - smoothstep(0.8, 1.0, abs(x));
+  if (meta.y < -1.5) {
+    float r2 = x * x + (y * 2.0 - 1.0) * (y * 2.0 - 1.0);
+    hot = exp(-r2 * 85.0);
+    halo = exp(-r2 * 7.0) * (0.65 + noise * 0.35);
+    shock = pow(max(0.0, cos(sqrt(r2) * 35.0 - t * 10.0)), 12.0) * exp(-r2 * 12.0);
+    edge = 1.0 - smoothstep(0.7, 1.0, r2);
+  }
+  return (core * hot * 8.0 + color.rgb * (halo + shock * 1.6)) * color.a * edge;
+}
   uniform vec4 kegaResA;
   uniform vec4 kegaResC;
   varying vec2 vUv;
@@ -2473,6 +2629,10 @@ const SHAFT_FRAGMENT = /* glsl */ `
   varying vec4 vMeta;
   varying float vGrazing;
   void main() {
+    if (vMeta.y < -0.5) {
+      gl_FragColor = vec4(beam_plasma(vUv, vMeta, vColor), 0.0);
+      return;
+    }
     float u = vUv.x;
     float v = vUv.y;
     float radial = pow(max(1.0 - u * u, 0.0), 1.3 + vMeta.y * 1.4);
@@ -3855,7 +4015,9 @@ export function createLook(canvasHost, materials = {}, values) {
         const b = m.basis;
         copy.object.matrix.set(b[0] * s, b[1] * s, b[2] * s, m.x * M, b[3] * s, b[4] * s, b[5] * s, m.y * M, b[6] * s, b[7] * s, b[8] * s, m.z * M, 0, 0, 0, 1);
         copy.object.matrixWorldNeedsUpdate = true;
+        if ((m.clip || m.melts) && !copy.materials) copy.key = undefined;
         paint(copy, m.color, m.glow, m.specular ?? 1000, m.fresnel ?? m.specular ?? 1000, m.coat, m.sway);
+        applyMeshCuts(copy, m);
         applyMorphs(copy.object, m.morphs);
         for (const a of m.auras ?? []) {
           const j = auraUsed[m.id] ?? 0;
@@ -4069,7 +4231,7 @@ export function createLook(canvasHost, materials = {}, values) {
         sc.array[i * 4 + 3] = s[10] * M;
         sd.array[i * 4] = s[8] * M;
         sd.array[i * 4 + 1] = s[11] * M;
-        sd.array[i * 4 + 2] = s[12] * M;
+        sd.array[i * 4 + 2] = s[11] < 0 ? s[14] : s[12] * M;
         sd.array[i * 4 + 3] = s[13] * M;
       }
       for (const attr of [sa, sb, sc, sd]) attr.needsUpdate = true;

@@ -1,3 +1,5 @@
+import std::math;
+
 pub struct Scene {
     pub count: i64,
     pub x: [1024]i32,
@@ -63,6 +65,10 @@ pub struct Scene {
     pub gglow: [512]i32,
     pub gspecular: [512]i32,
     pub gfresnel: [512]i32,
+    pub cuts: i64,
+    pub cut_data: [3072]i32,
+    pub melts: i64,
+    pub melt_data: [160]i32,
     pub auras: i64,
     pub auras_lost: i64,
     pub amesh: [256]i32,
@@ -257,6 +263,10 @@ pub fn new_scene() -> Scene {
         gglow: [512]i32{},
         gspecular: [512]i32{},
         gfresnel: [512]i32{},
+        cuts: 0,
+        cut_data: [3072]i32{},
+        melts: 0,
+        melt_data: [160]i32{},
         auras: 0,
         auras_lost: 0,
         amesh: [256]i32{},
@@ -353,6 +363,8 @@ pub fn clear_scene(var scene: Scene) -> void {
     scene.lights = 0;
     scene.meshes = 0;
     scene.meshes_lost = 0;
+    scene.cuts = 0;
+    scene.melts = 0;
     scene.auras = 0;
     scene.auras_lost = 0;
     scene.morphs = 0;
@@ -1171,13 +1183,15 @@ pub fn scene_fingerprint(scene: Scene) -> i64 {
     if scene.waters > 0 {
         hash = mix_waters(scene, hash);
     }
-    if scene.optics or scene.contacts > 0 or scene.shafts > 0 or scene.motes > 0 or scene.resonance or scene.coats > 0 or scene.sways > 0 {
+    if scene.cuts > 0 or scene.melts > 0 or scene.optics or scene.contacts > 0 or scene.shafts > 0 or scene.motes > 0 or scene.resonance or scene.coats > 0 or scene.sways > 0 {
         hash = mix_optics(scene, hash);
     }
     return hash;
 }
 
 pub fn opt_count(scene: Scene, kind: i64) -> i64 {
+    if kind == 7 { return scene.cuts; }
+    if kind == 8 { return scene.melts; }
     if kind == 0 {
         if scene.optics {
             return 1;
@@ -1206,6 +1220,8 @@ pub fn opt_count(scene: Scene, kind: i64) -> i64 {
 }
 
 pub fn opt_stride(kind: i64) -> i64 {
+    if kind == 7 { return 6; }
+    if kind == 8 { return 10; }
     if kind == 0 or kind == 2 {
         return 16;
     }
@@ -1225,6 +1241,8 @@ pub fn opt_stride(kind: i64) -> i64 {
 }
 
 pub fn opt_at(scene: Scene, kind: i64, idx: i64) -> i32 {
+    if kind == 7 { return scene.cut_data[idx]; }
+    if kind == 8 { return scene.melt_data[idx]; }
     if kind == 0 {
         return scene.opt[idx];
     }
@@ -1248,7 +1266,7 @@ pub fn opt_at(scene: Scene, kind: i64, idx: i64) -> i32 {
 
 fn mix_optics(scene: Scene, start: i64) -> i64 {
     var hash = start;
-    for 0..7 |kind| {
+    for 0..9 |kind| {
         let count = opt_count(scene, kind);
         if count > 0 {
             hash = mix(hash, count + 13001 + kind * 7);
@@ -1343,4 +1361,85 @@ fn mix_bursts(scene: Scene, start: i64) -> i64 {
         }
     }
     return hash;
+}
+
+pub fn add_beam(var scene: Scene, ax: f64, ay: f64, az: f64, bx: f64, by: f64, bz: f64, radius: f64, core: i64, corona: i64, intensity: f64, phase: f64) -> bool {
+    let dx = bx - ax;
+    let dy = by - ay;
+    let dz = bz - az;
+    let length = math::sqrt<f64>(dx * dx + dy * dy + dz * dz);
+    if !(length >= 0.001 and length <= 200.0 and radius >= 0.001 and radius <= 40.0 and intensity > 0.0 and intensity <= 1000.0 and phase >= -1000.0 and phase <= 1000.0) or scene.shafts + 3 > max_shafts() {
+        return false;
+    }
+    if !(ax >= -1000000.0 and ax <= 1000000.0 and ay >= -1000000.0 and ay <= 1000000.0 and az >= -1000000.0 and az <= 1000000.0 and bx >= -1000000.0 and bx <= 1000000.0 and by >= -1000000.0 and by <= 1000000.0 and bz >= -1000000.0 and bz <= 1000000.0) {
+        return false;
+    }
+    for 0..3 |k| {
+        let at = scene.shafts * shaft_stride();
+        scene.sh[at] = mm(ax);
+        scene.sh[at + 1] = mm(ay);
+        scene.sh[at + 2] = mm(az);
+        if k == 2 {
+            scene.sh[at] = mm(bx);
+            scene.sh[at + 1] = mm(by);
+            scene.sh[at + 2] = mm(bz);
+        }
+        scene.sh[at + 3] = mm(dx / length);
+        scene.sh[at + 4] = mm(dy / length);
+        scene.sh[at + 5] = mm(dz / length);
+        scene.sh[at + 6] = mm(length);
+        scene.sh[at + 7] = mm(radius);
+        scene.sh[at + 8] = mm(radius);
+        scene.sh[at + 9] = cast<i32>(math::clamp<i64>(corona, 0, 0xFFFFFF));
+        scene.sh[at + 10] = mm(intensity);
+        scene.sh[at + 11] = -1000;
+        if k > 0 {
+            scene.sh[at + 11] = -2000;
+        }
+        scene.sh[at + 12] = 0;
+        scene.sh[at + 13] = mm(phase);
+        scene.sh[at + 14] = cast<i32>(math::clamp<i64>(core, 0, 0xFFFFFF));
+        scene.sh[at + 15] = 0;
+        scene.shafts = scene.shafts + 1;
+    }
+    return true;
+}
+
+pub fn set_mesh_clip_plane(var scene: Scene, nx: f64, ny: f64, nz: f64, d: f64, scorch: f64) -> bool {
+    let norm = math::sqrt<f64>(nx * nx + ny * ny + nz * nz);
+    if scene.meshes == 0 or scene.meshes_lost > 0 or !(norm >= 0.000001 and norm <= 1000000.0 and d >= -1000000.0 and d <= 1000000.0 and scorch >= 0.0 and scorch <= 1.0) { return false; }
+    if !(d / norm >= -1000000.0 and d / norm <= 1000000.0) { return false; }
+    let target = cast<i32>(scene.meshes - 1);
+    var slot = scene.cuts;
+    for 0..scene.cuts |i| {
+        if scene.cut_data[i * 6] == target { slot = i; }
+    }
+    if slot >= 512 { return false; }
+    let at = slot * 6;
+    scene.cut_data[at] = target;
+    scene.cut_data[at + 1] = mm(nx / norm);
+    scene.cut_data[at + 2] = mm(ny / norm);
+    scene.cut_data[at + 3] = mm(nz / norm);
+    scene.cut_data[at + 4] = mm(d / norm);
+    scene.cut_data[at + 5] = mm(scorch);
+    if slot == scene.cuts { scene.cuts = scene.cuts + 1; }
+    return true;
+}
+
+pub fn add_mesh_melt_capsule(var scene: Scene, ax: f64, ay: f64, az: f64, bx: f64, by: f64, bz: f64, radius: f64, heat: f64, rim: f64) -> bool {
+    if scene.meshes == 0 or scene.meshes_lost > 0 or scene.melts >= 16 { return false; }
+    if !(ax >= -1000000.0 and ax <= 1000000.0 and ay >= -1000000.0 and ay <= 1000000.0 and az >= -1000000.0 and az <= 1000000.0 and bx >= -1000000.0 and bx <= 1000000.0 and by >= -1000000.0 and by <= 1000000.0 and bz >= -1000000.0 and bz <= 1000000.0 and radius >= 0.001 and radius <= 1000.0 and heat >= 0.0 and heat <= 1.0 and rim >= 0.001 and rim <= 1000.0) { return false; }
+    let at = scene.melts * 10;
+    scene.melt_data[at] = cast<i32>(scene.meshes - 1);
+    scene.melt_data[at + 1] = mm(ax);
+    scene.melt_data[at + 2] = mm(ay);
+    scene.melt_data[at + 3] = mm(az);
+    scene.melt_data[at + 4] = mm(bx);
+    scene.melt_data[at + 5] = mm(by);
+    scene.melt_data[at + 6] = mm(bz);
+    scene.melt_data[at + 7] = mm(radius);
+    scene.melt_data[at + 8] = mm(heat);
+    scene.melt_data[at + 9] = mm(rim);
+    scene.melts = scene.melts + 1;
+    return true;
 }
