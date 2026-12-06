@@ -104,6 +104,22 @@ fn ensure_audio_engine(o: Objc, var audio: MacAudio) -> bool {
     return audio.engine != 0;
 }
 
+pub fn mac_audio_enable_offline(o: Objc, var audio: MacAudio, sample_rate: f64, max_frames: usize) -> usize {
+    if !ensure_audio_engine(o, var audio) {
+        return 0;
+    }
+    let format = send_float_u32(o, send0(o, class(c"AVAudioFormat"), c"alloc"), c"initStandardFormatWithSampleRate:channels:", sample_rate, 2);
+    if format == 0 {
+        return 0;
+    }
+    let enabled = send4(o, audio.engine, c"enableManualRenderingMode:format:maximumFrameCount:error:", 0, format, max_frames, 0) % 256 != 0;
+    send0(o, format, c"release");
+    if enabled {
+        return audio.engine;
+    }
+    return 0;
+}
+
 fn attach(o: Objc, engine: usize, name: ptr<const u8>) -> usize {
     let node = new_object(o, name);
     send1(o, engine, c"attachNode:", node);
@@ -453,16 +469,20 @@ fn node_samples(o: Objc, node: usize) -> i64 {
     return cast<i64>(send0(o, render, c"sampleTime"));
 }
 
-fn played_seconds(o: Objc, player: usize) -> f64 {
+fn player_samples(o: Objc, player: usize) -> i64 {
     let render = send0(o, player, c"lastRenderTime");
     if render == 0 or !(get_bool(o, render, c"isSampleTimeValid") or get_bool(o, render, c"isHostTimeValid")) {
-        return 0.0;
+        return -1;
     }
     let time = send1(o, player, c"playerTimeForNodeTime:", render);
     if time == 0 or !get_bool(o, time, c"isSampleTimeValid") {
-        return 0.0;
+        return -1;
     }
-    return math::max<f64>(cast<f64>(cast<i64>(send0(o, time, c"sampleTime"))) / mix_rate(), 0.0);
+    return cast<i64>(send0(o, time, c"sampleTime"));
+}
+
+fn played_seconds(o: Objc, player: usize) -> f64 {
+    return math::max<f64>(cast<f64>(player_samples(o, player)) / mix_rate(), 0.0);
 }
 
 fn stop_players(o: Objc, var players: [8]usize) -> void {
@@ -691,15 +711,9 @@ fn mac_pcm_apply_volume(o: Objc, pcm: MacPcm, slot: i64) -> void {
 fn mac_pcm_elapsed_frames(o: Objc, audio: MacAudio, slot: i64) -> i64 {
     let player = audio.pcm.player[slot];
     if audio.engine != 0 and player != 0 and get_bool(o, audio.engine, c"isRunning") {
-        let render = send0(o, player, c"lastRenderTime");
-        if render != 0 {
-            let pt = send1(o, player, c"playerTimeForNodeTime:", render);
-            if pt != 0 and get_bool(o, pt, c"isSampleTimeValid") {
-                let sample_time = cast<i64>(send0(o, pt, c"sampleTime"));
-                if sample_time >= 0 {
-                    return sample_time;
-                }
-            }
+        let sample_time = player_samples(o, player);
+        if sample_time >= 0 {
+            return sample_time;
         }
     }
     let elapsed = math::max<f64>(0.0, now() - audio.pcm.started_at[slot]);

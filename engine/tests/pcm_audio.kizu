@@ -69,6 +69,18 @@ fn check_mac_pcm() -> bool {
         let o = engine::objc();
         var audio = engine::new_mac_audio();
         var events = engine::new_events();
+        let pool = engine::pool_push();
+        defer engine::pool_pop(pool);
+        let av = engine::mac_audio_enable_offline(o, var audio, 10000.0, 4096);
+        if av == 0 {
+            print("pcm-audio mac: no manual rendering");
+            return false;
+        }
+        let format = engine::send0(o, av, c"manualRenderingFormat");
+        let target = engine::send2(o, engine::send0(o, engine::class(c"AVAudioPCMBuffer"), c"alloc"), c"initWithPCMFormat:frameCapacity:", format, 4096);
+        if target == 0 {
+            return false;
+        }
 
         // Unused slots emit no pcm state events.
         engine::mac_audio_pcm_poll(o, var audio, var events);
@@ -101,7 +113,6 @@ fn check_mac_pcm() -> bool {
         engine::mac_audio_pcm_poll(o, var audio, var events);
         ok = ok and events.count == 0;
 
-        // Mute before play so tests never produce loud audio output.
         engine::mac_audio_pcm_set_muted(o, var audio, true);
         engine::mac_audio_pcm_volume(o, var audio, 0, 0.5);
         engine::mac_audio_pcm_note(o, var audio, engine::note_pcm_play(), 0, 50, 1);
@@ -113,9 +124,8 @@ fn check_mac_pcm() -> bool {
         engine::mac_audio_pcm_poll(o, var audio, var events);
         ok = ok and events.count == 1 and events.kind[0] == engine::event_pcm_state() and events.a[0] == 0 and events.c[0] == 1;
 
-        // Wait ~60ms and confirm real-time advancement on AVAudioEngine / monotonic clock.
-        let wait1 = engine::now() + 0.06;
-        while engine::now() < wait1 {}
+        ok = ok and engine::send3(o, av, c"renderOffline:toBuffer:error:", 600, target, 0) == 0;
+        ok = ok and engine::send3(o, av, c"renderOffline:toBuffer:error:", 1, target, 0) == 0;
         let advanced = engine::mac_audio_pcm_position_ms(o, audio, 0);
         ok = ok and advanced > 50;
 
@@ -129,15 +139,14 @@ fn check_mac_pcm() -> bool {
         engine::mac_audio_pcm_pause(o, var audio, 0);
         ok = ok and !engine::mac_audio_pcm_playing(o, audio, 0);
         let paused_pos = engine::mac_audio_pcm_position_ms(o, audio, 0);
-        let wait2 = engine::now() + 0.03;
-        while engine::now() < wait2 {}
+        ok = ok and engine::send3(o, av, c"renderOffline:toBuffer:error:", 300, target, 0) == 0;
         ok = ok and engine::mac_audio_pcm_position_ms(o, audio, 0) == paused_pos;
 
         // Non-looping playback from 140ms (60ms remaining) completes at 200ms and reports playing=0.
         engine::mac_audio_pcm_play(o, var audio, 0, 140, false);
         ok = ok and engine::mac_audio_pcm_playing(o, audio, 0);
-        let wait3 = engine::now() + 0.11;
-        while engine::now() < wait3 {}
+        ok = ok and engine::send3(o, av, c"renderOffline:toBuffer:error:", 1100, target, 0) == 0;
+        ok = ok and engine::send3(o, av, c"renderOffline:toBuffer:error:", 1, target, 0) == 0;
         ok = ok and !engine::mac_audio_pcm_playing(o, audio, 0);
         ok = ok and engine::mac_audio_pcm_position_ms(o, audio, 0) == 200;
         events.count = 0;
@@ -156,6 +165,9 @@ fn check_mac_pcm() -> bool {
         engine::mac_audio_clear_pcm(o, var audio, 0);
         ok = ok and !engine::mac_audio_pcm_playing(o, audio, 0);
         ok = ok and engine::mac_audio_pcm_position_ms(o, audio, 0) == 0;
+        engine::send0(o, av, c"stop");
+        engine::send0(o, target, c"release");
+        engine::send0(o, av, c"release");
         return ok;
     }
     return true;

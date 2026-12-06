@@ -30,9 +30,8 @@ def main():
     touch_run = (ROOT / "tools/touch_run.py").read_text(encoding="utf-8")
     if "?mute=1" not in touch_run or "__kegaMute" not in touch_run:
         bad.append("tools/touch_run.py: WebKit を含む自動操作テストの無音化 (?mute=1 / __kegaMute) が無い")
-    audio_js = (ROOT / "engine/web/audio.js").read_text(encoding="utf-8")
-    if "isForcedMute" not in audio_js:
-        bad.append("engine/web/audio.js: 自動テスト用の強制ミュート (isForcedMute) が無い")
+    if "&mute=1" not in (ROOT / "tools/video.py").read_text(encoding="utf-8"):
+        bad.append("tools/video.py: 録画 URL に mute=1 が無い")
     if bad:
         for item in bad:
             print(item)

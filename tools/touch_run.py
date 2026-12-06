@@ -35,16 +35,12 @@ SECONDS = 10
 PROBE = """<script>
 (() => {
   window.__kegaMute = true;
-  if (typeof AudioNode === "function" && AudioNode.prototype && AudioNode.prototype.connect) {
-    const origConnect = AudioNode.prototype.connect;
-    AudioNode.prototype.connect = function(dest, ...rest) {
-      if (dest && dest.context && dest === dest.context.destination) {
-        const sink = dest.context.createGain();
-        sink.gain.value = 0;
-        origConnect.call(sink, dest);
-        return origConnect.call(this, sink, ...rest);
+  for (const name of ["AudioContext", "webkitAudioContext"]) {
+    if (typeof window[name] !== "function") continue;
+    window[name] = class {
+      constructor() {
+        throw new Error(`${name} is disabled during automated touch tests`);
       }
-      return origConnect.call(this, dest, ...rest);
     };
   }
   if (typeof HTMLMediaElement === "function" && HTMLMediaElement.prototype) {

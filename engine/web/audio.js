@@ -47,18 +47,24 @@ const leaving = new Set();
 // 速さを寄せる時定数 (秒)。ループの LOOP_GLIDE と同じ。
 const SPEED_GLIDE = 0.04;
 
-function isForcedMute(ctx = context) {
-  if (typeof OfflineAudioContext === "function" && ctx instanceof OfflineAudioContext) return false;
-  if (typeof globalThis !== "undefined" && globalThis.__kegaMute) return true;
-  if (typeof location !== "undefined" && new URLSearchParams(location.search).has("mute")) return true;
-  return false;
+const params = new URLSearchParams(globalThis.location?.search);
+
+function isRecording() {
+  return recorder !== null || params.has("record");
+}
+
+function isForcedMute() {
+  if (params.has("at") || params.has("verify")) return true;
+  if (!globalThis.__kegaMute && !params.has("mute")) return false;
+  // WHY: the sound-speed test explicitly substitutes an offline renderer for AudioContext.
+  return !(typeof OfflineAudioContext === "function" && globalThis.AudioContext?.prototype instanceof OfflineAudioContext);
 }
 
 function initContext() {
-  if (context) return;
+  if (context || isRecording() || isForcedMute() || typeof AudioContext !== "function") return;
   context = new AudioContext();
   master = context.createGain();
-  master.gain.value = (muted || isForcedMute(context)) ? 0 : MASTER;
+  master.gain.value = muted ? 0 : MASTER;
   // 重なっても割れないように、最後に軽く潰す。
   const limiter = context.createDynamicsCompressor();
   limiter.threshold.value = -6;
@@ -76,9 +82,9 @@ function initContext() {
 
 // 静的アセットを読まない場合でも動的 PCM 再生で共有する AudioContext と出力先を返す。
 export function ensureContext() {
-  if (recorder || typeof AudioContext !== "function") return null;
+  if (isRecording() || isForcedMute()) return null;
   initContext();
-  return { context, destination: master };
+  return context ? { context, destination: master } : null;
 }
 
 // dir はゲームの音の dir の URL (manifest.json と mp3 がある)。全部の音を読む。
@@ -91,7 +97,9 @@ export async function load(dir) {
 export async function open(dir) {
   base = dir;
   initContext();
-  manifest = await (await fetch(new URL("manifest.json", base))).json();
+  const response = await fetch(new URL("manifest.json", base));
+  if (!response.ok) throw new Error(`audio manifest HTTP ${response.status}`);
+  manifest = await response.json();
   return Object.keys(manifest.sounds);
 }
 
@@ -109,15 +117,20 @@ export function soundUrl(name) {
 // 名前の音を読む。読めなかった音の「名前: 理由」の列を返す (1 つ読めなくても、ほかの音は鳴らす)。
 // 読み終わる前に鳴らそうとした音は鳴らさない (効果音は捨て、ループと曲は読めた時から鳴る)。
 export async function fetchSounds(names) {
-  if (names.length === 0) return [];
+  if (names.length === 0 || isRecording()) return [];
+  const output = ensureContext()?.context;
+  const decoder = output ?? (typeof OfflineAudioContext === "function" ? new OfflineAudioContext(1, 1, 44100) : null);
   // 一度に取りに行くのは 4 本まで (小さなサーバーは同時の接続を受けきれない)。
   const failed = [];
   const queue = names.slice();
   async function worker() {
     for (let name = queue.shift(); name; name = queue.shift()) {
       try {
-        const bytes = await (await fetch(soundUrl(name))).arrayBuffer();
-        buffers.set(name, await context.decodeAudioData(bytes));
+        const response = await fetch(soundUrl(name));
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const bytes = await response.arrayBuffer();
+        const buffer = await decoder?.decodeAudioData(bytes);
+        if (output) buffers.set(name, buffer);
       } catch (error) {
         failed.push(`${name}: ${error.message}`);
       }
@@ -132,6 +145,7 @@ export async function fetchSounds(names) {
 }
 
 export function unlock() {
+  if (isRecording() || isForcedMute()) return;
   if (context && context.state === "suspended") context.resume();
 }
 
@@ -189,6 +203,7 @@ export function music(name, at = "bar", seconds = -1) {
     recorder.song = name;
     return;
   }
+  if (isRecording() || isForcedMute()) return;
   wanted = name;
   wantedFade = seconds;
   if (!context || !manifest) return;
@@ -307,7 +322,7 @@ export function play(name, { pitch = 1, gain = 1, jitter = 0.03 } = {}) {
     if (manifest?.sounds[name]) recorder.events.push({ type: "se", at: recorder.clock(), file: manifest.sounds[name].file, pitch: pitch * speedScale, gain });
     return;
   }
-  if (!context || !buffers.has(name)) return;
+  if (isRecording() || isForcedMute() || !context || !buffers.has(name)) return;
   const source = context.createBufferSource();
   source.buffer = buffers.get(name);
   const base = pitch * (1 + (Math.random() * 2 - 1) * jitter);
@@ -340,7 +355,7 @@ function stopLoop(slot) {
 
 // slot の繰り返しの音を name で鳴らし続ける (name が null か gain 0 なら止める)。録画の間は鳴らさない。
 export function loop(slot, name, gain, pitch) {
-  if (recorder || !context) return;
+  if (isRecording() || isForcedMute() || !context) return;
   const playing = loops.get(slot);
   if (!name || gain <= 0 || !buffers.has(name)) {
     stopLoop(slot);
@@ -370,6 +385,6 @@ export function loop(slot, name, gain, pitch) {
 // ゲームがその場で合成する音をつなぐ所 ({ context, bus }。bus は効果音と同じ大きさ・消音に従う)。
 // 音を出せない間 (最初の操作の前) と録画の間は null。
 export function voice() {
-  if (recorder || !context) return null;
+  if (isRecording() || isForcedMute() || !context) return null;
   return { context, bus: seBus };
 }

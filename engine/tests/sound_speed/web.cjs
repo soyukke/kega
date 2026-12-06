@@ -27,7 +27,7 @@ const TYPES = {".html": "text/html", ".js": "text/javascript", ".json": "applica
         page.on("pageerror", error => fail(Error(`${name}: ${error.stack || error}`)));
         page.on("crash", () => fail(Error(`${name}: page crashed`)));
         await page.exposeFunction("soundDone", text => finish(text));
-        await page.goto(url);
+        await page.goto(`${url}?mute=1`);
         const result = await Promise.race([done, failed]);
         if (result.startsWith("error")) throw Error(`${name}: ${result}`);
         fs.writeFileSync(`${out}.${name}.raw`, Buffer.from(result, "base64"));

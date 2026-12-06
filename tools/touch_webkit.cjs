@@ -16,6 +16,7 @@ const { webkit, chromium } = require(core);
   const stop = () => browser.close().finally(() => process.exit(0));
   process.on("SIGTERM", stop);
   const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+  await page.addInitScript(() => { globalThis.__kegaMute = true; });
   const pageErrors = [];
   page.on("pageerror", (error) => pageErrors.push(String(error)));
   await page.route("**/dist/app.mjs", async route => {
