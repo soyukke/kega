@@ -449,7 +449,7 @@ struct TextScratch {
     ok: bool,
 }
 
-fn draw_text_scratch(o: Objc, canvas: Canvas, it: Overlay, i: i64, s: f64, t: TextLayout) -> TextScratch {
+fn draw_text_scratch(o: Objc, canvas: Canvas, it: Overlay, i: i64, s: f64, t: TextLayout, phase: CGPoint) -> TextScratch {
     let none = TextScratch { ox: 0.0, oy: 0.0, w: 0, h: 0, ok: false };
     let all = t.buffer.as_bytes();
     let sx = text_scale_x(it, i);
@@ -479,10 +479,10 @@ fn draw_text_scratch(o: Objc, canvas: Canvas, it: Overlay, i: i64, s: f64, t: Te
         up = math::min<f64>(up, up + sh_y);
         down = math::max<f64>(down, down + sh_y);
     }
-    let ox = math::floor<f64>(left * sx);
-    let oy = math::floor<f64>(up * sy);
-    let bw = math::clamp<i64>(cast<i64>(math::ceil<f64>(right * sx) - ox), 1, 4096);
-    let bh = math::clamp<i64>(cast<i64>(math::ceil<f64>(down * sy) - oy), 1, 4096);
+    let ox = math::floor<f64>(left * sx + phase.x);
+    let oy = math::floor<f64>(up * sy + phase.y);
+    let bw = math::clamp<i64>(cast<i64>(math::ceil<f64>(right * sx + phase.x) - ox), 1, 4096);
+    let bh = math::clamp<i64>(cast<i64>(math::ceil<f64>(down * sy + phase.y) - oy), 1, 4096);
     if !ensure_scratch(canvas.gpu_cache, canvas.space, bw, bh) {
         return none;
     }
@@ -492,7 +492,7 @@ fn draw_text_scratch(o: Objc, canvas: Canvas, it: Overlay, i: i64, s: f64, t: Te
     // SAFETY: g is a valid context; restored below.
     unsafe CGContextSaveGState(g);
     // SAFETY: as above.
-    unsafe CGContextTranslateCTM(g, -ox, -oy);
+    unsafe CGContextTranslateCTM(g, phase.x - ox, phase.y - oy);
     if text_scaled(it, i) {
         // SAFETY: as above.
         unsafe CGContextScaleCTM(g, sx, sy);
@@ -513,15 +513,27 @@ fn cached_text_quad(o: Objc, device: usize, var canvas: Canvas, it: Overlay, i: 
     if t.length == 0 {
         return empty;
     }
-    let keys = text_quad_keys(canvas, it, i, s, t);
+    var at_x = t.at_x;
+    var at_y = t.at_y;
+    var phase = CGPoint { x: 0.0, y: 0.0 };
+    if it.rot[i] == 0 {
+        let x = math::round<f64>(at_x * 4.0) / 4.0;
+        let y = math::round<f64>(at_y * 4.0) / 4.0;
+        at_x = math::floor<f64>(x);
+        at_y = math::floor<f64>(y);
+        phase = CGPoint { x: x - at_x, y: y - at_y };
+    }
+    let base = text_quad_keys(canvas, it, i, s, t);
+    let phase_key = cast<u64>(phase.x * 4.0 + phase.y * 16.0);
+    let keys = [2]u64{ fnv_mix(base[0], phase_key), fnv_mix(base[1], phase_key) };
     let cached = find_text_quad(var canvas, keys);
     if cached.found {
-        return TextQuad { tex: cached.quad.tex, ox: cached.quad.ox, oy: cached.quad.oy, w: cached.quad.w, h: cached.quad.h, at_x: t.at_x, at_y: t.at_y };
+        return TextQuad { tex: cached.quad.tex, ox: cached.quad.ox, oy: cached.quad.oy, w: cached.quad.w, h: cached.quad.h, at_x: at_x, at_y: at_y };
     }
     if cached.victim < 0 {
         return empty;
     }
-    let drawn = draw_text_scratch(o, canvas, it, i, s, t);
+    let drawn = draw_text_scratch(o, canvas, it, i, s, t, phase);
     if !drawn.ok {
         return empty;
     }
@@ -531,7 +543,7 @@ fn cached_text_quad(o: Objc, device: usize, var canvas: Canvas, it: Overlay, i: 
     if tex == 0 {
         return empty;
     }
-    let quad = TextQuad { tex: tex, ox: drawn.ox, oy: drawn.oy, w: drawn.w, h: drawn.h, at_x: t.at_x, at_y: t.at_y };
+    let quad = TextQuad { tex: tex, ox: drawn.ox, oy: drawn.oy, w: drawn.w, h: drawn.h, at_x: at_x, at_y: at_y };
     keep_text_quad(o, canvas, keys, cached.victim, quad);
     return quad;
 }
@@ -564,7 +576,7 @@ fn picture_text_quad(o: Objc, device: usize, var canvas: Canvas, it: Overlay, i:
         if cached.victim < 0 {
             return empty;
         }
-        let drawn = draw_text_scratch(o, canvas, item, 0, s, t);
+        let drawn = draw_text_scratch(o, canvas, item, 0, s, t, CGPoint { x: 0.0, y: 0.0 });
         if !drawn.ok {
             return empty;
         }
