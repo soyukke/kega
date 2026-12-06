@@ -72,21 +72,22 @@ def main():
                 subprocess.run(["scp", "-q", f"{host}:kega-burst-streak/{name}", str(win / name)], check=True)
             subprocess.run(["ssh", host, "del kega-burst-streak.exe & rmdir /s /q kega-burst-streak"], check=True)
             pictures += [str(win), "windows"]
-        shutil.copy(HERE / "browser.html", web)
-        shutil.copy(ROOT / "engine/web/look.js", web)
-        shutil.copytree(ROOT / "engine/web/vendor", web / "vendor")
-        if not os.environ.get("PLAYWRIGHT_CORE") and shutil.which("kugi"):
-            command = ["kugi", "exec", "--", "node", str(HERE / "browser.cjs"), str(web), str(work / "shots")]
-        else:
-            command = ["node", str(HERE / "browser.cjs"), str(web), str(work / "shots")]
-        probe = command[:command.index(str(HERE / "browser.cjs"))] + ["-e", "require(process.env.PLAYWRIGHT_CORE || 'playwright-core')"]
-        if subprocess.run(probe, cwd=ROOT, capture_output=True).returncode != 0:
-            print("burst_streak: playwright-core が無い (kugi が無い) ので Web は飛ばした")
-        else:
-            subprocess.run(command, timeout=180, check=True, cwd=ROOT)
-            for name in ["chrome", "webkit"]:
-                if (work / "shots" / name / NAMES[0]).is_file():
-                    pictures += [str(work / "shots" / name), name]
+        if "--no-web" not in sys.argv:
+            shutil.copy(HERE / "browser.html", web)
+            shutil.copy(ROOT / "engine/web/look.js", web)
+            shutil.copytree(ROOT / "engine/web/vendor", web / "vendor")
+            if not os.environ.get("PLAYWRIGHT_CORE") and shutil.which("kugi"):
+                command = ["kugi", "exec", "--", "node", str(HERE / "browser.cjs"), str(web), str(work / "shots")]
+            else:
+                command = ["node", str(HERE / "browser.cjs"), str(web), str(work / "shots")]
+            probe = command[:command.index(str(HERE / "browser.cjs"))] + ["-e", "require(process.env.PLAYWRIGHT_CORE || 'playwright-core')"]
+            if subprocess.run(probe, cwd=ROOT, capture_output=True).returncode != 0:
+                print("burst_streak: playwright-core が無い (kugi が無い) ので Web は飛ばした")
+            else:
+                subprocess.run(command, timeout=180, check=True, cwd=ROOT)
+                for name in ["chrome", "webkit"]:
+                    if (work / "shots" / name / NAMES[0]).is_file():
+                        pictures += [str(work / "shots" / name), name]
         keep = os.environ.get("KEGA_KEEP_SHOTS")
         if keep:
             shutil.copytree(work, keep, dirs_exist_ok=True, ignore=shutil.ignore_patterns("package", "vendor", "dist"))

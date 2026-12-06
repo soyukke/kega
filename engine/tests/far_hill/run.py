@@ -68,23 +68,24 @@ def main():
                 subprocess.run(["scp", "-q", f"{host}:kega-far-hill/{name}", str(win / name)], check=True)
             subprocess.run(["ssh", host, "del kega-far-hill.exe & rmdir /s /q kega-far-hill"], check=True)
             pictures += [str(win), "windows"]
-        web = work / "web"
-        subprocess.run([kizu, "build", "--target", "wasm32-browser", "--emit", "esm", "-o", str(web / "dist"), str(package)], check=True)
-        shutil.copy(HERE / "browser.html", web)
-        shutil.copy(ROOT / "engine/web/look.js", web)
-        shutil.copytree(ROOT / "engine/web/vendor", web / "vendor")
-        if not os.environ.get("PLAYWRIGHT_CORE") and shutil.which("kugi"):
-            command = ["kugi", "exec", "--", "node", str(HERE / "browser.cjs"), str(web), str(work / "shots")]
-        else:
-            command = ["node", str(HERE / "browser.cjs"), str(web), str(work / "shots")]
-        probe = command[:command.index(str(HERE / "browser.cjs"))] + ["-e", "require(process.env.PLAYWRIGHT_CORE || 'playwright-core')"]
-        if subprocess.run(probe, cwd=ROOT, capture_output=True).returncode != 0:
-            print("far_hill: playwright-core が無い (kugi が無い) ので Web は飛ばした")
-        else:
-            subprocess.run(command, timeout=180, check=True, cwd=ROOT)
-            for name in ["chrome", "webkit"]:
-                if all((work / "shots" / name / file).is_file() for file in NAMES):
-                    pictures += [str(work / "shots" / name), name]
+        if "--no-web" not in sys.argv:
+            web = work / "web"
+            subprocess.run([kizu, "build", "--target", "wasm32-browser", "--emit", "esm", "-o", str(web / "dist"), str(package)], check=True)
+            shutil.copy(HERE / "browser.html", web)
+            shutil.copy(ROOT / "engine/web/look.js", web)
+            shutil.copytree(ROOT / "engine/web/vendor", web / "vendor")
+            if not os.environ.get("PLAYWRIGHT_CORE") and shutil.which("kugi"):
+                command = ["kugi", "exec", "--", "node", str(HERE / "browser.cjs"), str(web), str(work / "shots")]
+            else:
+                command = ["node", str(HERE / "browser.cjs"), str(web), str(work / "shots")]
+            probe = command[:command.index(str(HERE / "browser.cjs"))] + ["-e", "require(process.env.PLAYWRIGHT_CORE || 'playwright-core')"]
+            if subprocess.run(probe, cwd=ROOT, capture_output=True).returncode != 0:
+                print("far_hill: playwright-core が無い (kugi が無い) ので Web は飛ばした")
+            else:
+                subprocess.run(command, timeout=180, check=True, cwd=ROOT)
+                for name in ["chrome", "webkit"]:
+                    if all((work / "shots" / name / file).is_file() for file in NAMES):
+                        pictures += [str(work / "shots" / name), name]
         if "--keep" in sys.argv:
             keep = Path(sys.argv[sys.argv.index("--keep") + 1]).resolve()
             for at in range(0, len(pictures), 2):

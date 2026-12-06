@@ -64,6 +64,8 @@ def main():
                 subprocess.run(["scp", "-q", f"{host}:kega-blend/{name}", str(win / name)], check=True)
             subprocess.run(["ssh", host, "del kega-blend.exe & rmdir /s /q kega-blend"], check=True)
             check_raw(win, "windows shot")
+        if "--no-web" in sys.argv:
+            return
         dist = work / "web"
         subprocess.run([kizu, "build", "--target", "wasm32-browser", "--emit", "esm", "-o", str(dist / "dist"), str(package)], check=True)
         for name in ["browser.html", "check.mjs"]:

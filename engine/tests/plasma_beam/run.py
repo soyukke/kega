@@ -92,27 +92,30 @@ def main():
                 subprocess.run(["scp", "-q", f"{host}:kega-plasma-beam/{name}", str(win / name)], check=True)
             subprocess.run(["ssh", host, "del kega-plasma-beam.exe & rmdir /s /q kega-plasma-beam"], check=True)
             pictures += [str(win), "windows"]
-        web = work / "web"
-        subprocess.run([kizu, "build", "--target", "wasm32-browser", "--emit", "esm", "-o", str(web / "dist"), str(package)], check=True)
-        shutil.copy(HERE / "browser.html", web)
-        shutil.copy(ROOT / "engine/web/look.js", web)
-        shutil.copytree(ROOT / "engine/web/vendor", web / "vendor")
-        if not os.environ.get("PLAYWRIGHT_CORE") and shutil.which("kugi"):
-            command = ["kugi", "exec", "--", "node", str(HERE / "browser.cjs"), str(web), str(work / "shots"), str(work / "fingerprints.json")]
-        else:
-            command = ["node", str(HERE / "browser.cjs"), str(web), str(work / "shots"), str(work / "fingerprints.json")]
-        probe = command[:command.index(str(HERE / "browser.cjs"))] + ["-e", "require(process.env.PLAYWRIGHT_CORE || 'playwright-core')"]
-        if subprocess.run(probe, cwd=ROOT, capture_output=True).returncode != 0:
-            raise RuntimeError("playwright-core is required")
-        else:
-            subprocess.run(command, timeout=180, check=True, cwd=ROOT)
-            for name in ["chrome", "webkit"]:
-                if (work / "shots" / name / NAMES[0]).is_file():
-                    pictures += [str(work / "shots" / name), name]
-        out = ROOT / "build/plasma-beam"
-        out.mkdir(parents=True, exist_ok=True)
-        for directory, label in zip(pictures[::2], pictures[1::2]):
-            shutil.copytree(directory, out / label, dirs_exist_ok=True)
+        if "--no-web" not in sys.argv:
+            web = work / "web"
+            subprocess.run([kizu, "build", "--target", "wasm32-browser", "--emit", "esm", "-o", str(web / "dist"), str(package)], check=True)
+            shutil.copy(HERE / "browser.html", web)
+            shutil.copy(ROOT / "engine/web/look.js", web)
+            shutil.copytree(ROOT / "engine/web/vendor", web / "vendor")
+            if not os.environ.get("PLAYWRIGHT_CORE") and shutil.which("kugi"):
+                command = ["kugi", "exec", "--", "node", str(HERE / "browser.cjs"), str(web), str(work / "shots"), str(work / "fingerprints.json")]
+            else:
+                command = ["node", str(HERE / "browser.cjs"), str(web), str(work / "shots"), str(work / "fingerprints.json")]
+            probe = command[:command.index(str(HERE / "browser.cjs"))] + ["-e", "require(process.env.PLAYWRIGHT_CORE || 'playwright-core')"]
+            if subprocess.run(probe, cwd=ROOT, capture_output=True).returncode != 0:
+                raise RuntimeError("playwright-core is required")
+            else:
+                subprocess.run(command, timeout=180, check=True, cwd=ROOT)
+                for name in ["chrome", "webkit"]:
+                    if (work / "shots" / name / NAMES[0]).is_file():
+                        pictures += [str(work / "shots" / name), name]
+            out = ROOT / "build/plasma-beam"
+            out.mkdir(parents=True, exist_ok=True)
+            for directory, label in zip(pictures[::2], pictures[1::2]):
+                shutil.copytree(directory, out / label, dirs_exist_ok=True)
+        if "--no-web" not in sys.argv:
+            assert len(pictures) >= 4, "browser shots are required"
         subprocess.run(["node", str(HERE / "check.mjs"), *pictures], check=True)
 
 

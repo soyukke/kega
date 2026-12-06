@@ -65,7 +65,7 @@ def source_paths(root):
 
 
 def runtime():
-    env = {k: v for k, v in os.environ.items() if k not in {'CODEX_TOOL_CALL_ID', 'KEGA_VERIFY_FULL', 'KEGA_RULES_MODE', 'KEGA_RULES_META', 'KEGA_STATES_FILE', 'KEGA_IR_FILE', 'SHLVL', '_', 'TMPDIR'}}
+    env = {k: v for k, v in os.environ.items() if k not in {'CODEX_TOOL_CALL_ID', 'KEGA_VERIFY_FULL', 'KEGA_VERIFY_WEB', 'KEGA_RULES_MODE', 'KEGA_RULES_META', 'KEGA_STATES_FILE', 'KEGA_IR_FILE', 'SHLVL', '_', 'TMPDIR'}}
     paths = [Path(sys.executable)]
     for name in ('kizu', 'node', 'luau', 'python3', 'tlc', 'java', 'nix', 'ffmpeg'):
         found = shutil.which(name)

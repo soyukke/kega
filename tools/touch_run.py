@@ -3,7 +3,7 @@
 
   python3 tools/touch_run.py <ゲーム>
 
-Chrome はいつも流す (無ければ飛ばす)。WebKit は kugi.toml / kugi.lock で版を固定した Playwright の物を窓なしでいつも流す (kugi が無ければ飛ばす)。
+Chrome と kugi.toml / kugi.lock で版を固定した Playwright WebKit が要る。どちらも窓なしで流す。
 本物の Safari は窓が出るので、KEGA_WEBKIT=1 の時だけ safaridriver で流す。使う前に 1 度だけ `sudo safaridriver --enable` が要る。
 """
 
@@ -167,8 +167,8 @@ def judge(name, results, progress, alive=lambda: True):
 
 def chrome(web):
     if not Path(CHROME).exists():
-        print("touch: Chrome が無いので飛ばす (CHROME=<Chrome の場所>)")
-        return True
+        print("touch: Chrome が要る (CHROME=<Chrome の場所>)")
+        return False
     results = queue.Queue()
     progress = {}
     server = serve(web, results, progress)
@@ -189,11 +189,11 @@ def chrome(web):
 def webkit_sync():
     kugi = shutil.which("kugi")
     if not kugi:
-        print("touch: kugi が無いので WebKit は飛ばす")
+        print("touch: WebKit を動かすには kugi が要る")
         return None
     manifest = ROOT / "kugi.toml"
     if not manifest.exists():
-        print("touch: kugi.toml が無いので WebKit は飛ばす")
+        print("touch: WebKit を動かすには kugi.toml が要る")
         return None
     core = os.environ.get("PLAYWRIGHT_CORE")
     webkit = os.environ.get("KEGA_WEBKIT_EXECUTABLE")
@@ -201,7 +201,7 @@ def webkit_sync():
         return kugi
     done = subprocess.run([kugi, "sync", "--manifest", str(manifest)], capture_output=True, text=True)
     if done.returncode != 0:
-        print(f"touch: kugi の WebKit を用意できないので飛ばす: {done.stderr.strip()[-300:]}")
+        print(f"touch: kugi の WebKit を用意できない: {done.stderr.strip()[-300:]}")
         return None
     return kugi
 
@@ -209,7 +209,7 @@ def webkit_sync():
 def webkit(web):
     kugi = webkit_sync()
     if kugi is None:
-        return True
+        return False
     results = queue.Queue()
     progress = {}
     server = serve(web, results, progress)

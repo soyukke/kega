@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
 """./kega verify の検査: ルール (engine/rules と games/<ゲーム>/rules) と予算 (games/<ゲーム>/verify.json の budgets)。
 
+既定は実ブラウザを使わない。Web リリース前は ./kega verify --web <ゲーム>、verify-web <ゲーム> または KEGA_VERIFY_WEB=1 で、
+Chrome / Playwright WebKit の操作、Web の初回読み込み予算、Web の text_card、ブラウザを使うルールも回す。
+
   python3 tools/verify.py rules <ゲーム> <kizu>
-  python3 tools/verify.py budgets <ゲーム> <headless>
+  python3 tools/verify.py budgets <ゲーム> <headless>  実ブラウザを使わない予算
+  python3 tools/verify.py first-load <ゲーム>        Chrome で Web の初回読み込み予算を測る
   python3 tools/verify.py states <ゲーム> <headless>  遊び手の結果を games/<ゲーム>/states.json と比べる
   python3 tools/verify.py replays <ゲーム> <headless>  固定リプレイ (games/<ゲーム>/replays/*.json) の出力を比べる
   python3 tools/verify.py balance <ゲーム> <headless>  自動の遊び手の結果を games/<ゲーム>/balance.json の目標の幅と比べる
@@ -15,7 +19,8 @@
   pattern    pattern (正規表現) がコードの行に出たら落とす (コメントと文字列は見ない)。bad と good (落ちる例と通る例) も書き、毎回確かめる
   fmt        kizu fmt で変わるファイルを落とす。exclude に書いたファイルが整ったら、exclude から消すよう落とす
   generated  command (game の dir で流す) を流して outputs が変わったら落とし、元に戻す
-  command    command (game の dir で流す。root が kega なら kega の根で) が失敗したら、出力を添えて落とす (ゲームだけの決まりを道具で確かめる)
+  command    command (game の dir で流す。root が kega なら kega の根で) が失敗したら、出力を添えて落とす。
+             実ブラウザ専用は browser: "required"。browser: "optional" は普段の検査で --no-web を渡し、実ブラウザを使わない部分を回す。
   ir-reach   kizu ir の呼び出しをたどり、prefix の関数 (<game> はパッケージ名) から pattern の行を持つ関数へ届いたら経路つきで落とす。main から届く関数だけ見える。関数の値を通した呼び出しはたどらない
   comments   allow の印で始まらないコメントの行数を、ファイルごとの limits (無ければ 0) と比べる。超えても下回っても落とす。
              先頭の行の GENERATED: は数えない。bad と good (コメントの例) も書き、毎回確かめる
@@ -111,7 +116,10 @@ def config_of(game):
 
 def load_rules(game):
     dirs = [ROOT / "engine" / "rules", game_dir(game) / "rules"]
-    return [(path, json.loads(path.read_text())) for d in dirs if d.is_dir() for path in sorted(d.glob("*.json"))]
+    loaded = [(path, json.loads(path.read_text())) for d in dirs if d.is_dir() for path in sorted(d.glob("*.json"))]
+    if os.environ.get("KEGA_VERIFY_WEB") == "1":
+        return loaded
+    return [(path, rule) for path, rule in loaded if rule.get("browser") != "required"]
 
 
 def targets(rule, game, excluded):
@@ -181,7 +189,10 @@ def check_generated(rule, game, say):
 
 def check_command(rule, game, say):
     base = ROOT if rule.get("root") == "kega" else game_dir(game)
-    done = subprocess.run(rule["command"], cwd=base, capture_output=True, text=True)
+    cmd = rule["command"]
+    if rule.get("browser") == "optional" and os.environ.get("KEGA_VERIFY_WEB") != "1":
+        cmd = [*cmd, "--no-web"]
+    done = subprocess.run(cmd, cwd=base, capture_output=True, text=True)
     if done.returncode != 0:
         say(rule["id"], f"{rule['message']}\n{(done.stdout + done.stderr).strip()}")
 
@@ -397,11 +408,6 @@ def budgets(game, headless):
             most = max([most, *(int(found) for found in re.findall(lost["match"], output))])
         ok = ok and most == 0
         print(f"budget: 上限を超えて消えたメッシュ {most} 個" + ("" if most == 0 else " 置く数を減らす (1 フレーム 512 個まで)"))
-    load_limit = config.get("web_first_load_mb")
-    if load_limit is not None:
-        ok = first_load(game, load_limit) and ok
-    if wasm_limit is None and items is None and load_limit is None:
-        print(f"budget: {shown(game)}/verify.json に budgets が無い")
     return ok
 
 
@@ -517,8 +523,8 @@ FIRST_LOAD_QUIET = 1.0
 
 def first_load(game, limit):
     if not Path(CHROME).exists():
-        print("budget: Chrome が無いので Web 版が最初に読む量は飛ばす (CHROME=<Chrome の場所>)")
-        return True
+        print("budget: Web の初回読み込みを測るには Chrome が要る (CHROME=<Chrome の場所>)")
+        return False
     web = game_dir(game) / "web"
     served = {}
     seen = {"mark": False, "later": None, "busy": 0, "last": time.monotonic(), "errors": [], "deferred": []}
@@ -1015,14 +1021,19 @@ def verify_all(raw_game, headless, kizu, version_ok, version_s, built_ok, ir_fil
 
 def _verify_all(raw_game, headless, kizu, version_ok, version_s, built_ok, ir_file):
     game = named(raw_game)
+    web = os.environ.get("KEGA_VERIFY_WEB") == "1"
+    if not web:
+        print("verify: Web 実ブラウザ検証はリリース前ゲート (./kega verify --web <ゲーム>) で実行")
+    load_limit = config_of(game).get("budgets", {}).get("web_first_load_mb")
     py = sys.executable
     verify_py = str(ROOT / "tools" / "verify.py")
     base_env = {**os.environ, "KEGA_VERIFY_CHILD": "1", "KEGA_RULES_SCOPE": "game"}
-    context = verify_cache.runtime()
+    context = (verify_cache.runtime(), web)
     cache_dir = ROOT / "build" / ".verify-cache"
     identity = hashlib.sha256(str(game_dir(game).resolve()).encode()).hexdigest()[:16]
-    cache = verify_cache.Cache(cache_dir / f"{game}-{identity}.json")
-    engine_cache = verify_cache.Cache(cache_dir / "engine-rules.json")
+    suffix = "-web" if web else ""
+    cache = verify_cache.Cache(cache_dir / f"{game}-{identity}{suffix}.json")
+    engine_cache = verify_cache.Cache(cache_dir / f"engine-rules{suffix}.json", full=web)
     engine_env = {**base_env, "KEGA_RULES_SCOPE": "engine", "KEGA_RULES_MODE": "all"}
     engine_result = engine_cache.run("rules", lambda: verify_cache.engine_key(ROOT, (context, config_of(game))),
                                     _run_captured, [py, verify_py, "rules", raw_game, kizu], engine_env)
@@ -1031,6 +1042,10 @@ def _verify_all(raw_game, headless, kizu, version_ok, version_s, built_ok, ir_fi
 
     def cached(step, fn, *args):
         return cache.run(step, lambda: input_key(step), fn, *args)
+
+    web_steps = ["touch", "text-web"] if web else []
+    if web and load_limit is not None:
+        web_steps.append("first-load")
 
     loaded_rules = [(p, r) for p, r in load_rules(game) if not verify_cache.engine_rule(p, r, ROOT)]
     has_generated = any(r.get("kind") == "generated" for _, r in loaded_rules)
@@ -1089,7 +1104,10 @@ def _verify_all(raw_game, headless, kizu, version_ok, version_s, built_ok, ir_fi
                 futs["replays"] = pool.submit(cached, "replays", _run_captured, [py, verify_py, "replays", raw_game, headless], base_env)
                 futs["balance"] = pool.submit(cached, "balance", _run_captured, [py, verify_py, "balance", raw_game, headless], base_env)
                 futs["layout"] = pool.submit(cached, "layout", run_with_states, [py, str(ROOT / "tools" / "layout.py"), raw_game, headless])
-                futs["touch"] = pool.submit(cached, "touch", _run_captured, [py, str(ROOT / "tools" / "touch_run.py"), raw_game], base_env)
+                if web:
+                    futs["touch"] = pool.submit(_run_captured, [py, str(ROOT / "tools" / "touch_run.py"), raw_game], base_env)
+                    if load_limit is not None:
+                        futs["first-load"] = pool.submit(_run_captured, [py, verify_py, "first-load", raw_game], base_env)
                 futs["trace"] = pool.submit(cached, "trace", run_with_states, [py, str(ROOT / "tools" / "tla.py"), "trace", raw_game, headless])
                 futs["mbt"] = pool.submit(cached, "mbt", run_with_states, [py, str(ROOT / "tools" / "tla.py"), "mbt", raw_game, headless])
                 futs["code"] = pool.submit(cached, "code", _run_captured, [py, str(ROOT / "tools" / "tla.py"), "code", raw_game, headless], base_env)
@@ -1100,16 +1118,19 @@ def _verify_all(raw_game, headless, kizu, version_ok, version_s, built_ok, ir_fi
                         t_ok, t_dt, t_out = cached("text", _run_captured, [py, str(ROOT / "tools" / "text_card.py"), raw_game, headless], base_env)
                     else:
                         t_ok, t_dt, t_out = False, 0.0, ""
-                    return (a_ok, a_dt, a_out), (t_ok, t_dt, t_out)
+                    text_web = (False, 0.0, "")
+                    if web and a_ok:
+                        text_web = _run_captured([py, str(ROOT / "tools" / "text_card.py"), raw_game, headless, "--web"], base_env)
+                    return (a_ok, a_dt, a_out), (t_ok, t_dt, t_out), text_web
 
                 futs["assets_text"] = pool.submit(assets_then_text)
             else:
-                for step in ("test", "budgets", "states", "replays", "balance", "assets", "layout", "text", "touch", "trace", "mbt", "code"):
+                for step in ("test", "budgets", "states", "replays", "balance", "assets", "layout", "text", "trace", "mbt", "code", *web_steps):
                     results[step] = (False, 0.0, "")
 
             for key, fut in futs.items():
                 if key == "assets_text":
-                    results["assets"], results["text"] = fut.result()
+                    results["assets"], results["text"], results["text-web"] = fut.result()
                 else:
                     results[key] = fut.result()
 
@@ -1140,7 +1161,7 @@ def _verify_all(raw_game, headless, kizu, version_ok, version_s, built_ok, ir_fi
         "assets",
         "layout",
         "text",
-        "touch",
+        *web_steps,
         "spec",
         "trace",
         "mbt",
@@ -1164,6 +1185,9 @@ def _verify_all(raw_game, headless, kizu, version_ok, version_s, built_ok, ir_fi
 
 
 def main():
+    if sys.argv[1:2] == ["all"] and "--web" in sys.argv[9:]:
+        sys.argv.remove("--web")
+        os.environ["KEGA_VERIFY_WEB"] = "1"
     if "--full" in sys.argv:
         sys.argv.remove("--full")
         os.environ["KEGA_VERIFY_FULL"] = "1"
@@ -1176,6 +1200,10 @@ def main():
     if len(sys.argv) == 3 and sys.argv[1] == "ratchet":
         ratchet(named(sys.argv[2]))
         return
+    if len(sys.argv) == 3 and sys.argv[1] == "first-load":
+        game = named(sys.argv[2])
+        limit = config_of(game).get("budgets", {}).get("web_first_load_mb")
+        sys.exit(0 if limit is None or first_load(game, limit) else 1)
     if len(sys.argv) == 9 and sys.argv[1] == "all":
         done = verify_all(
             sys.argv[2],
