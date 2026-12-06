@@ -4,6 +4,7 @@
 //   node engine/tests/stage_pixels/web.cjs <site の dir>
 const { chromium, webkit } = require(process.env.PLAYWRIGHT_CORE || "playwright-core");
 const http = require("node:http");
+const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 
@@ -108,6 +109,98 @@ async function check(name, browser, base, cdp) {
   return problems.map((p) => `${name}: ${p}`);
 }
 
+async function checkHeadlessAudio(name, browser, base) {
+  const cases = [
+    ["?mute=1", () => Array.isArray(window.kegaLaterLoaded)],
+    ["", () => Array.isArray(window.kegaLaterLoaded)],
+    ["?at=1", () => document.title === "still 1"],
+    ["?verify", () => Boolean(window.verified)],
+    ["?record=probe&size=16x9", () => document.title === "recorded probe"],
+  ];
+  for (const [query, ready] of cases) {
+    const page = await browser.newPage();
+    try {
+      const recording = query.includes("record=");
+      const errors = [];
+      const assets = new Set();
+      let audioLog;
+      page.on("pageerror", (error) => errors.push(error.message));
+      page.on("request", (request) => {
+        const url = new URL(request.url());
+        if (url.pathname.startsWith("/audio/")) assets.add(url.pathname);
+        if (url.pathname === "/audio") audioLog = request.postDataJSON();
+      });
+      await page.addInitScript((muted) => {
+        globalThis.__kegaMute = muted;
+        globalThis.audioStarts = 0;
+        globalThis.audioDecodes = 0;
+        for (const key of ["AudioContext", "webkitAudioContext"]) {
+          if (typeof globalThis[key] !== "function") continue;
+          globalThis[key] = class {
+            constructor() {
+              globalThis.audioStarts += 1;
+              throw new Error("Hardware AudioContext in a headless mode");
+            }
+          };
+        }
+        const decode = OfflineAudioContext.prototype.decodeAudioData;
+        OfflineAudioContext.prototype.decodeAudioData = function(...args) {
+          globalThis.audioDecodes += 1;
+          return decode.apply(this, args);
+        };
+      }, query === "");
+      if (recording) {
+        await page.route(/\/(frames|audio|done)\?name=probe/, (route) => route.fulfill({ status: 204 }));
+      }
+      await page.goto(`${base}/${query}#1:${SOLUTION}`);
+      await page.waitForFunction(ready, null, { timeout: 30000 });
+      if (!recording) {
+        await page.keyboard.press("ArrowRight");
+        const output = await page.evaluate(async () => {
+          const sound = await import("/engine/audio.js");
+          sound.unlock();
+          sound.play("bump");
+          sound.music("theme");
+          sound.loop(0, "bump", 1, 1);
+          return [sound.ensureContext(), sound.voice()];
+        });
+        assert.deepEqual(output, [null, null]);
+      }
+      const { audioStarts, audioDecodes } = await page.evaluate(() => ({ audioStarts, audioDecodes }));
+      assert.equal(audioStarts, 0);
+      assert.deepEqual(errors, []);
+      if (recording) {
+        assert.equal(audioDecodes, 0);
+        assert.deepEqual([...assets], ["/audio/manifest.json"]);
+        assert.ok(audioLog.seconds > 0);
+        assert.ok(audioLog.events.some((event) => event.type === "music" && event.files.some(({ file }) => file === "bgm_theme.wav")));
+        assert.ok(audioLog.events.some((event) => event.type === "se" && event.file === "bump.wav"));
+        assert.ok(audioLog.events.every((event) => event.at >= 0 && event.at < audioLog.seconds));
+      } else {
+        assert.ok(assets.has("/audio/manifest.json"));
+        assert.ok(assets.has("/audio/bgm_theme.wav"));
+        assert.ok(assets.has("/audio/bump.wav"));
+        if (query === "?mute=1" || query === "") {
+          assert.deepEqual(await page.evaluate(() => window.kegaLaterLoaded), []);
+        }
+        if (query === "?mute=1") {
+          await page.route("**/audio/bump.wav", (route) => route.fulfill({ status: 404 }));
+          const failed = await page.evaluate(async () => {
+            const sound = await import("/engine/audio.js");
+            return sound.fetchSounds(["bump"]);
+          });
+          assert.deepEqual(failed, ["bump: HTTP 404"]);
+        }
+      }
+      console.log(`headless audio: ${name} ${query || "__kegaMute"} ok`);
+    } catch (error) {
+      throw new Error(`headless audio: ${name} ${query || "__kegaMute"}`, { cause: error });
+    } finally {
+      await page.close();
+    }
+  }
+}
+
 (async () => {
   const [root] = process.argv.slice(2);
   const server = http.createServer((request, response) => {
@@ -130,6 +223,7 @@ async function check(name, browser, base, cdp) {
       const browser = await launch();
       try {
         problems.push(...(await check(name, browser, base, cdp)));
+        await checkHeadlessAudio(name, browser, base);
       } finally {
         await browser.close();
       }

@@ -488,6 +488,17 @@ FIRST_LOAD_PROBE = """<script>
   const said = (value) => String((value && value.stack) || value).slice(0, 300);
   addEventListener("error", (e) => tell("/first-load-error", said(e.error || e.message)));
   addEventListener("unhandledrejection", (e) => tell("/first-load-error", said(e.reason)));
+  window.__kegaMute = true;
+  for (const name of ["AudioContext", "webkitAudioContext"]) {
+    if (typeof window[name] !== "function") continue;
+    window[name] = class {
+      constructor() {
+        const error = new Error(`${name} is disabled during first-load verification`);
+        tell("/first-load-error", error.message);
+        throw error;
+      }
+    };
+  }
   performance.setResourceTimingBufferSize(100000);
   const path = (url) => new URL(url, location.href).pathname;
   const later = () => {

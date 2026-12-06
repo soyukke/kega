@@ -102,7 +102,7 @@ def main():
     port = free_port()
     server = ThreadingHTTPServer(("127.0.0.1", port), partial(Handler, directory=str(web)))
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    url = f"http://127.0.0.1:{port}/?record=clip&size={size}#{level}:{quote(inputs)}"
+    url = f"http://127.0.0.1:{port}/?record=clip&size={size}&mute=1#{level}:{quote(inputs)}"
     clip = work / "clip.mp4"
     backends = (
         ["metal", "swiftshader"]

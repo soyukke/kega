@@ -707,6 +707,9 @@ export async function start(config) {
   }
 
   let recording = false;
+  const recordName = params.has("at") ? null : params.get("record");
+  let recordedFrames = 0;
+  const recordedSounds = recordName ? sound.capture(() => recordedFrames / 30) : [];
   // 音は始めるのを待たずに読む。first.sounds があれば、その音を読み終えたら audioFirst、残りは loadLater で読む。
   const audioOpened = config.audio ? sound.open(config.audio) : Promise.resolve([]);
   const audioSplit = audioOpened.then((all) => splitFirst(all, config.first?.sounds, sound.soundFiles));
@@ -1236,9 +1239,6 @@ export async function start(config) {
     aspect = RECORD_ASPECT;
     send(EVENT.aspect, aspect);
     tellPixels(RECORD_WIDTH, RECORD_HEIGHT);
-    let n = 0;
-    // 音は鳴らさずに、動画の何秒目に何が鳴るかを記録して、最後に tools/record.py が重ねる。
-    const sounds = sound.capture(() => n / 30);
     const found = readHash();
     if (!found) throw new Error("record needs #<theme>:<actions>");
     open(found, true);
@@ -1284,10 +1284,10 @@ export async function start(config) {
         }
         pixels = g.getImageData(0, 0, RECORD_WIDTH, RECORD_HEIGHT).data;
       }
-      if (buffered === 0) batchStart = n;
+      if (buffered === 0) batchStart = recordedFrames;
       buffers[cur].set(pixels, buffered * frameBytes);
       buffered += 1;
-      n += 1;
+      recordedFrames += 1;
       if (buffered >= batchMax) {
         await inflight;
         flush();
@@ -1296,7 +1296,7 @@ export async function start(config) {
     await inflight;
     flush();
     await inflight;
-    await fetch(`/audio?name=${name}`, { method: "POST", body: JSON.stringify({ seconds: n / 30, events: sounds }) });
+    await fetch(`/audio?name=${name}`, { method: "POST", body: JSON.stringify({ seconds: recordedFrames / 30, events: recordedSounds }) });
     await fetch(`/done?name=${name}`, { method: "POST" });
     document.title = `recorded ${name}`;
   }
@@ -1379,7 +1379,6 @@ export async function start(config) {
     document.title = `verified ${a.length}/${b.length} frames, ${differ.length} differ`;
   }
 
-  const recordName = params.get("record");
   if (params.has("at")) {
     resize();
     loadLater().then(() => still(Number(params.get("at")), Number(params.get("camera") ?? 1)));
