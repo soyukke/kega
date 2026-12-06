@@ -27,7 +27,8 @@ fn usage() -> void {
     print("  play <ゲーム> <記録> [動き...]      止めた画面を見ながら遊ぶ (AI 用。new・type・gap・wait・button・shot・text。engine の mac_play.kizu)");
     print("  serve <ゲーム>                       Web 版を http://localhost:<kega.json の port> で配信する");
     print("  test <ゲーム>                        kega.json の tests を全部回す (native・wasm と、targets に roblox があれば Luau を作ってから)");
-    print("  verify <ゲーム>                      固定した版・ルール・test・予算・状態の遷移・固定リプレイ・釣り合い・素材・仕様・トレース・MBT を全部確かめる (engine/rules と games/<ゲーム>/rules、games/<ゲーム>/verify.json・states.json)");
+    print("  verify <ゲーム> [--full]             実ブラウザを使わず、ルール・test・予算・素材・画面・状態・仕様などを確かめる (--full はキャッシュを使わない)");
+    print("  verify --web <ゲーム> [--full]       Web リリース前用。Chrome と Playwright WebKit の検査も実行 (verify-web <ゲーム> または KEGA_VERIFY_WEB=1 でも可)");
     print("  lint <ゲーム>                        Roblox の host を luau-lsp で検査する (LUAU_LSP に luau-lsp の dir)");
     print("  video <ゲーム> <面> <入力列> <出力.mp4>  入力列からプレイ動画を作る");
     print("  states <ゲーム> [回数] [間]           状態の移り変わりを自動の遊び手で集め、図と画面の頁 (build/<ゲーム>-states/index.html) にする");
@@ -49,7 +50,27 @@ pub fn main() -> CliError!std::process::ExitStatus {
         usage();
         return std::process::ExitStatus::Failure;
     }
-    let name = try std::process::arg(1);
+    let is_verify = mem::equal_bytes(command, "verify");
+    let verify_alias = mem::equal_bytes(command, "verify-web");
+    var game_arg = 1;
+    var verify_full = false;
+    var verify_web = verify_alias;
+    let first_arg = try std::process::arg(1);
+    if is_verify and mem::equal_bytes(first_arg, "--web") {
+        game_arg = 2;
+        verify_web = true;
+    }
+    if is_verify or verify_alias {
+        let count = std::process::arg_count();
+        if count == game_arg + 2 {
+            verify_full = mem::equal_bytes(try std::process::arg(game_arg + 1), "--full");
+        }
+        if count != game_arg + 1 and !verify_full {
+            usage();
+            return std::process::ExitStatus::Failure;
+        }
+    }
+    let name = try std::process::arg(game_arg);
     if mem::equal_bytes(command, "new") {
         return status(try new_game(io, allocator, name));
     }
@@ -109,8 +130,8 @@ pub fn main() -> CliError!std::process::ExitStatus {
     if mem::equal_bytes(command, "test") {
         return status(try test(allocator, game));
     }
-    if mem::equal_bytes(command, "verify") {
-        return status(try verify(allocator, game));
+    if is_verify or verify_alias {
+        return status(try verify(allocator, game, verify_web, verify_full));
     }
     if mem::equal_bytes(command, "lint") {
         return status(try lint(allocator, game));
@@ -919,7 +940,7 @@ fn run_tests(allocator: Allocator, game: Game) -> CliError!bool {
     return true;
 }
 
-fn verify(allocator: Allocator, game: Game) -> CliError!bool {
+fn verify(allocator: Allocator, game: Game, web: bool, full: bool) -> CliError!bool {
     let io = std::io::blocking();
     var clock = std::process::monotonic_millis();
     let name = game.given.as_bytes();
@@ -954,13 +975,11 @@ fn verify(allocator: Allocator, game: Game) -> CliError!bool {
     } else {
         try all.raw(allocator, "-");
     }
-    if std::process::arg_count() > 2 {
-        let option = try std::process::arg(2);
-        if !mem::equal_bytes(option, "--full") or std::process::arg_count() > 3 {
-            print("verify: option must be --full");
-            return false;
-        }
-        try all.word(allocator, option);
+    if web {
+        try all.raw(allocator, "--web");
+    }
+    if full {
+        try all.raw(allocator, "--full");
     }
     return try all.run(io);
 }

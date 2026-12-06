@@ -94,6 +94,8 @@ def main():
             subprocess.run(["ssh", host, "rmdir /s /q kega-icon"], check=True)
             keep_raw(win / "icons.raw", "windows")
             check_raw(win / "icons.raw", "windows shot")
+        if "--no-web" in sys.argv:
+            return
         dist = work / "web"
         subprocess.run([kizu, "build", "--target", "wasm32-browser", "--emit", "esm", "-o", str(dist / "dist"), str(package)], check=True)
         for name in ["browser.html", "check.mjs"]:

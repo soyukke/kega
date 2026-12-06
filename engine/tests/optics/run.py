@@ -57,23 +57,24 @@ def main():
         else:
             print("optics: 基準の Mac の絵が撮れないので飛ばした")
             return
-        web = work / "web"
-        subprocess.run([kizu, "build", "--target", "wasm32-browser", "--emit", "esm", "-o", str(web / "dist"), str(package)], check=True)
-        shutil.copy(HERE / "browser.html", web)
-        shutil.copy(ROOT / "engine/web/look.js", web)
-        shutil.copytree(ROOT / "engine/web/vendor", web / "vendor")
-        if not os.environ.get("PLAYWRIGHT_CORE") and shutil.which("kugi"):
-            command = ["kugi", "exec", "--", "node", str(HERE / "browser.cjs"), str(web), str(work / "shots"), str(native_json)]
-        else:
-            command = ["node", str(HERE / "browser.cjs"), str(web), str(work / "shots"), str(native_json)]
-        probe = command[:command.index(str(HERE / "browser.cjs"))] + ["-e", "require(process.env.PLAYWRIGHT_CORE || 'playwright-core')"]
-        if subprocess.run(probe, cwd=ROOT, capture_output=True).returncode != 0:
-            print("optics: playwright-core が無い (kugi が無い) ので Web は飛ばした")
-        else:
-            subprocess.run(command, timeout=180, check=True, cwd=ROOT)
-            for name in ["chrome", "webkit"]:
-                if all((work / "shots" / name / file).is_file() for file in NAMES):
-                    pictures += [str(work / "shots" / name), name]
+        if "--no-web" not in sys.argv:
+            web = work / "web"
+            subprocess.run([kizu, "build", "--target", "wasm32-browser", "--emit", "esm", "-o", str(web / "dist"), str(package)], check=True)
+            shutil.copy(HERE / "browser.html", web)
+            shutil.copy(ROOT / "engine/web/look.js", web)
+            shutil.copytree(ROOT / "engine/web/vendor", web / "vendor")
+            if not os.environ.get("PLAYWRIGHT_CORE") and shutil.which("kugi"):
+                command = ["kugi", "exec", "--", "node", str(HERE / "browser.cjs"), str(web), str(work / "shots"), str(native_json)]
+            else:
+                command = ["node", str(HERE / "browser.cjs"), str(web), str(work / "shots"), str(native_json)]
+            probe = command[:command.index(str(HERE / "browser.cjs"))] + ["-e", "require(process.env.PLAYWRIGHT_CORE || 'playwright-core')"]
+            if subprocess.run(probe, cwd=ROOT, capture_output=True).returncode != 0:
+                print("optics: playwright-core が無い (kugi が無い) ので Web は飛ばした")
+            else:
+                subprocess.run(command, timeout=180, check=True, cwd=ROOT)
+                for name in ["chrome", "webkit"]:
+                    if all((work / "shots" / name / file).is_file() for file in NAMES):
+                        pictures += [str(work / "shots" / name), name]
         if "--png-dir" in sys.argv:
             out = Path(sys.argv[sys.argv.index("--png-dir") + 1]).resolve()
             out.mkdir(parents=True, exist_ok=True)

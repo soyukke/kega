@@ -86,6 +86,8 @@ def main():
             keep_raw(win, "windows")
             check_raw(win, "windows shot")
             cross(base, "bgra", win, "bgra", "windows vs mac")
+        if "--no-web" in sys.argv:
+            return
         dist = work / "web"
         subprocess.run([kizu, "build", "--target", "wasm32-browser", "--emit", "esm", "-o", str(dist / "dist"), str(package)], check=True)
         for name in ["browser.html", "check.mjs"]:

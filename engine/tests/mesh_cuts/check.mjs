@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 const names = ["ground","one","two","plain","normal","cold"];
 const args = process.argv.slice(2);
-assert.ok(args.length >= 6);
+assert.ok(args.length >= 2, "at least one renderer output required");
 const sets = [];
 const distance = (a,b,k) => Math.abs(a[k]-b[k])+Math.abs(a[k+1]-b[k+1])+Math.abs(a[k+2]-b[k+2]);
 for (let i=0;i<args.length;i+=2) {

@@ -260,6 +260,8 @@ def main():
             win_found = check_shot(win, "bgra", counted_of(shot_lines), "windows shot")
             if mac is not None and drop_native(win_found) != drop_native(mac):
                 fail(f"Windows と Mac で行の帯が違う ({win_found} と {mac})")
+        if "--no-web" in sys.argv:
+            return
         page = work / "page"
         page.mkdir()
         shutil.copytree(dist / "dist", page / "dist")

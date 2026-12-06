@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 const names = ["ground", "one", "two", "plain", "normal"];
 const args = process.argv.slice(2);
-assert.ok(args.length >= 4, "Metal and Web images are required");
+assert.ok(args.length >= 2, "at least one renderer output required");
 const images = [];
 for (let i = 0; i < args.length; i += 2) {
   const shots = names.map(n => readFileSync(`${args[i]}/${n}.raw`));

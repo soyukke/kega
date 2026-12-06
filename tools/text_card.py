@@ -1,15 +1,14 @@
 """字の置き方を確かめる絵 (engine の text_card) を撮って、数字が箱の縦のまん中にあるかを測る。
 
-  python3 tools/text_card.py <ゲーム> <headless>
+  python3 tools/text_card.py <ゲーム> <headless> [--web]
 
 text_card は暗い地に灰色の箱を 4 つ並べ、それぞれのまん中 (同じ y) に白い数字を置く。上の段には輪のゲージ (engine::gauge) を 3 つ置く。ここでは画素から箱 (輪) と数字の縦の範囲を
 探し、数字のまん中と箱 (輪) のまん中の差が字の大きさ (箱の高さ / 1.8) の TOLERANCE 倍 (小さい字では 1 画素) を超えたら落とす。
-host は headless の card (Mac か Windows の shot) と、Chrome があれば Web (engine/web/card.html。ゲームの main.js・three.js・模型・wasm は読まず、
+既定は headless の card (Mac か Windows の shot)、--web は Chrome の Web (engine/web/card.html。ゲームの main.js・three.js・模型・wasm は読まず、
 書体は node で wasm から聞いて (engine/tests/web_font.mjs) URL で渡し、overlay.js で描く) を見る。
 ゲームが text_card を使っていなければ飛ばす。Chrome の場所は環境変数 CHROME (無ければ macOS の Google Chrome)。
 """
 
-import concurrent.futures
 import functools
 import json
 import http.server
@@ -217,7 +216,8 @@ def web_shot(web, out):
 
 
 def main():
-    if len(sys.argv) != 3:
+    web_only = sys.argv[3:] == ["--web"]
+    if len(sys.argv) != 3 and not web_only:
         raise SystemExit(__doc__)
     game = named(sys.argv[1])
     headless = sys.argv[2]
@@ -228,10 +228,10 @@ def main():
     out = Path(f"{headless}-card")
     out.mkdir(parents=True, exist_ok=True)
     native = out / "native.png"
-    native.unlink(missing_ok=True)
     web = root / "web"
 
     def run_native():
+        native.unlink(missing_ok=True)
         subprocess.run([headless, "card", str(native)], capture_output=True)
         if native.exists():
             return judge("native", native)
@@ -239,22 +239,22 @@ def main():
         return False
 
     def run_web():
+        if not (web / "index.html").exists():
+            print("text: Web の入口が無いので飛ばす")
+            return True
         if not (web / "dist" / "app.wasm").exists() or not (web / "engine" / "card.html").exists():
-            print("text: Web は build されていないので飛ばす")
-            return True
+            print("text: Web の card.html を撮るには Web の build が要る")
+            return False
         if not Path(CHROME).exists():
-            print("text: Chrome が無いので Web は飛ばす (CHROME=<Chrome の場所>)")
-            return True
+            print("text: Web の card.html を撮るには Chrome が要る (CHROME=<Chrome の場所>)")
+            return False
         shot = out / "web.png"
         shot.unlink(missing_ok=True)
         if web_shot(web, shot):
             return judge("web", shot)
         return False
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-        f_nat = pool.submit(run_native)
-        f_web = pool.submit(run_web)
-        ok = f_nat.result() and f_web.result()
+    ok = run_web() if web_only else run_native()
     if not ok:
         raise SystemExit(f"text: 落ちた (理由は上の行。絵は {out})。y は数字と大文字の高さのまん中に来るはず")
 
