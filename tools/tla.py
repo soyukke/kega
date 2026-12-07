@@ -31,12 +31,16 @@ code はコードから読むステートマシン (games/<ゲーム>/machines.j
 同じか (update で書き直す)、std::machine の問題 (broken の行) が無いか。読んだステートマシンは check・trace・mbt・states でも手書きの物と同じに使う。
 """
 
+import contextlib
+import io
 import json
 import os
 import random
 import re
 import subprocess
 import sys
+import time
+import traceback
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -422,22 +426,42 @@ def states_lines(headless, config):
     return done.stdout.splitlines()
 
 
-def trace(game, headless):
-    machines = load(game)
-    model = Model(machines)
-    config = load_config(game)
-    bad = []
-    lines = states_lines(headless, config)
-    inputs = {lines[i].split(" ")[1]: lines[i + 1] for i, line in enumerate(lines[:-1]) if line.startswith("run ")}
-    total, problems = check_trace(model, lines, lambda run: f"ボットの回 {run} (入力列 {inputs.get(run, '?')[:200]})")
-    bad += problems
-    for replay_path in sorted((game_dir(game) / "replays").glob("*.json")):
-        replay = json.loads(replay_path.read_text())
-        done = subprocess.run([headless, "trace", *replay["args"]], capture_output=True, text=True, check=True)
-        lines = done.stdout.splitlines()
+class TraceInputs:
+    def __init__(self, game, headless):
+        self.headless = headless
+        self.config = load_config(game)
+        self.machines = self.config["machines"]
+        self.model = Model(self.machines)
+        self.replays = [
+            (path.name, json.loads(path.read_text()))
+            for path in sorted((game_dir(game) / "replays").glob("*.json"))
+        ]
+        self._states = None
+        self._traces = {}
+
+    def states(self):
+        if self._states is None:
+            self._states = states_lines(self.headless, self.config)
+        return self._states
+
+    def replay(self, args):
+        key = tuple(args)
+        if key not in self._traces:
+            done = subprocess.run([self.headless, "trace", *args], capture_output=True, text=True, check=True)
+            self._traces[key] = done.stdout.splitlines()
+        return self._traces[key]
+
+
+def trace(game, headless, inputs=None):
+    inputs = inputs or TraceInputs(game, headless)
+    lines = inputs.states()
+    runs = {lines[i].split(" ")[1]: lines[i + 1] for i, line in enumerate(lines[:-1]) if line.startswith("run ")}
+    total, bad = check_trace(inputs.model, lines, lambda run: f"ボットの回 {run} (入力列 {runs.get(run, '?')[:200]})")
+    for name, replay in inputs.replays:
+        lines = inputs.replay(replay["args"])
         if lines[-1] not in " ".join(replay["expect"]).split(" "):
-            bad.append(f"replays/{replay_path.name}: トレースのハッシュ {lines[-1]} がリプレイの出力に無い")
-        count, problems = check_trace(model, lines, lambda run: f"replays/{replay_path.name}")
+            bad.append(f"replays/{name}: トレースのハッシュ {lines[-1]} がリプレイの出力に無い")
+        count, problems = check_trace(inputs.model, lines, lambda run: f"replays/{name}")
         total += count
         bad += problems
     for line in bad:
@@ -497,18 +521,16 @@ def run_walk(headless, walk, column):
     return args, done.stdout.splitlines()
 
 
-def mbt(game, headless):
-    machines = load(game)
-    model = Model(machines)
-    config = load_config(game)
+def mbt(game, headless, inputs=None):
+    inputs = inputs or TraceInputs(game, headless)
+    machines = inputs.machines
+    model = inputs.model
     plan_path = game_dir(game) / "mbt.json"
     plan = json.loads(plan_path.read_text()) if plan_path.exists() else {}
     bad = []
-    covered = transitions(states_lines(headless, config), machines)
-    for replay_path in sorted((game_dir(game) / "replays").glob("*.json")):
-        replay = json.loads(replay_path.read_text())
-        done = subprocess.run([headless, "trace", *replay["args"]], capture_output=True, text=True, check=True)
-        covered |= transitions(done.stdout.splitlines(), machines)
+    covered = transitions(inputs.states(), machines)
+    for _, replay in inputs.replays:
+        covered |= transitions(inputs.replay(replay["args"]), machines)
     by_bot = set(covered)
     for walk in plan.get("walks", []):
         machine = walk["machine"]
@@ -523,8 +545,7 @@ def mbt(game, headless):
             covered |= transitions(lines, machines)
             bad += check_trace(model, lines, lambda run: f"walk {machine} (種 {seed})")[1]
     for scenario in plan.get("scenarios", []):
-        done = subprocess.run([headless, "trace", *scenario["args"]], capture_output=True, text=True, check=True)
-        lines = done.stdout.splitlines()
+        lines = inputs.replay(scenario["args"])
         new = transitions(lines, machines) - covered
         if not new:
             bad.append(f"scenario {scenario['name']}: 新しく通る遷移が無い")
@@ -548,7 +569,28 @@ def mbt(game, headless):
     return not bad
 
 
+def verify_traces(game, headless):
+    inputs = None
+    results = {}
+    for check in (trace, mbt):
+        start = time.monotonic()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            try:
+                if inputs is None:
+                    inputs = TraceInputs(game, headless)
+                ok = check(game, headless, inputs)
+            except Exception:
+                traceback.print_exc(file=out)
+                ok = False
+        results[check.__name__] = (ok, time.monotonic() - start, out.getvalue())
+    print(json.dumps(results, ensure_ascii=False))
+    return all(ok for ok, _, _ in results.values())
+
+
 def main():
+    if len(sys.argv) == 4 and sys.argv[1] == "verify-traces":
+        sys.exit(0 if verify_traces(named(sys.argv[2]), sys.argv[3]) else 1)
     if len(sys.argv) == 4 and sys.argv[1] == "mbt":
         sys.exit(0 if mbt(named(sys.argv[2]), sys.argv[3]) else 1)
     if sys.argv[1:2] == ["code"] and len(sys.argv) in (4, 5):

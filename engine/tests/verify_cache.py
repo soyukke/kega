@@ -3,6 +3,7 @@
 
 import contextlib
 import io
+import json
 import os
 import shutil
 import subprocess
@@ -21,14 +22,17 @@ class VerifyCacheTests(unittest.TestCase):
         import verify
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            game = root / 'games' / 'hello'
-            game.mkdir(parents=True)
+            (root / 'games').mkdir()
+            game = root / 'external-game'
+            game.mkdir()
             (game / 'kega.json').write_text('{"tests": []}')
             (game / 'verify.json').write_text('{"budgets": {"web_first_load_mb": 1}}')
             (root / 'engine' / 'rules').mkdir(parents=True)
             calls = []
             def run(*args, **kwargs):
                 calls.append(args)
+                if isinstance(args[0], list) and args[0][2] == 'verify-traces':
+                    return True, 0.04, json.dumps({step: [True, 0.02, 'checked\n'] for step in ('trace', 'mbt')})
                 return True, 0.01, 'checked\n'
             with patch.object(verify, 'ROOT', root), patch.object(verify, 'game_dir', return_value=game), patch.object(verify, '_run_captured', side_effect=run), patch.object(verify, '_run_game_tests', side_effect=run), patch.object(verify.verify_cache, 'runtime', return_value='fixed'), patch.dict(os.environ, {'KEGA_VERIFY_FULL': '0', 'KEGA_VERIFY_WEB': '0'}), contextlib.redirect_stdout(io.StringIO()) as output:
                 def verify_once(web):
@@ -51,6 +55,82 @@ class VerifyCacheTests(unittest.TestCase):
                     self.assertEqual(sum(cmd[1] == 'rules' for cmd in release), 2)
                 self.assertEqual(len(verify_once(False)), 1)
                 self.assertIn('verify: mbt ok (0 s, cached)', output.getvalue())
+                (game / 'verify.json').write_text('{"budgets": {"web_first_load_mb": 2}}')
+                self.assertEqual(sum(cmd[1] == 'rules' for cmd in verify_once(False)), 1)
+
+    def test_fmt_checks_later_files_and_invalidates_by_content(self):
+        import verify
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            files = [root / name for name in ('a.kizu', 'b.kizu')]
+            for path in files:
+                path.write_text('good')
+            rule = {'id': 'fmt', 'files': ['*.kizu'], 'message': 'format'}
+            reports = []
+            cache = Cache(root / 'cache.json')
+            cache.full = False
+            def fmt(args, **kwargs):
+                paths = [Path(arg) for arg in args[2:] if arg != '--check']
+                if '--check' in args:
+                    return subprocess.CompletedProcess(args, any(p.read_text() != 'good' for p in paths))
+                return subprocess.CompletedProcess(args, 0, b'good')
+            with patch.object(verify, 'game_dir', return_value=root), patch.object(verify.shutil, 'which', return_value=__file__), patch.object(verify.subprocess, 'run', side_effect=fmt) as run:
+                def check():
+                    verify.check_fmt(rule, 'sample', [], 'kizu', lambda *args: reports.append(args), cache)
+                    # WHY: Separate rule invocations load a fresh set of cache hits.
+                    cache.hits.clear()
+                check()
+                self.assertEqual(len(run.call_args.args[0]), 5)
+                files[1].write_text('bad')
+                run.reset_mock()
+                check()
+                self.assertEqual(reports, [('fmt', 'format', files[1])])
+                self.assertEqual([call.args[0][-1] for call in run.call_args_list], [str(files[1])] * 2)
+
+    def test_trace_and_mbt_share_replay_and_validate_it(self):
+        import tla
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'replays').mkdir()
+            (root / 'replays' / 'finish.json').write_text('{"args":["finish"],"expect":["expected"]}')
+            config = {'runs': ['states'], 'machines': {'flow': {'initial': ['a'], 'moves': {'a': ['b'], 'b': []}}}}
+            replay = 'set flow a\nstep 0 begin 0\nset flow b\nstep 0 frame 1\nwrong\n'
+            with patch.object(tla, 'game_dir', return_value=root), patch.object(tla, 'load_config', return_value=config), patch.object(tla, 'states_lines', return_value=[]), patch.object(tla.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, replay)) as run:
+                output = io.StringIO()
+                with contextlib.redirect_stdout(output):
+                    self.assertFalse(tla.verify_traces('sample', 'headless'))
+                results = json.loads(output.getvalue())
+                self.assertFalse(results['trace'][0])
+                self.assertIn('wrong', results['trace'][2])
+                self.assertTrue(results['mbt'][0])
+                run.assert_called_once()
+
+    def test_command_cache_requires_declared_unchanged_inputs(self):
+        import verify
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            game = root / 'game'
+            (game / 'rules').mkdir(parents=True)
+            rule = {'kind': 'command', 'id': 'probe', 'command': ['sh', 'probe.sh'], 'message': 'probe'}
+            rule_path = game / 'rules' / 'probe.json'
+            rule_path.write_text(json.dumps(rule))
+            script = game / 'probe.sh'
+            script.write_text('exit 0\n')
+            env = {'KEGA_RULE_CACHE': str(root / 'cache'), 'KEGA_RULE_CONTEXT': 'fixture',
+                   'KEGA_RULES_MODE': 'all', 'KEGA_RULES_SCOPE': 'all', 'KEGA_VERIFY_FULL': '0'}
+            with patch.object(verify, 'ROOT', root), patch.object(verify, 'game_dir', return_value=game), patch.dict(os.environ, env), contextlib.redirect_stdout(io.StringIO()):
+                with patch.object(verify, 'check_command', wraps=verify.check_command) as check:
+                    self.assertTrue(verify.rules('sample', 'kizu'))
+                    self.assertTrue(verify.rules('sample', 'kizu'))
+                    self.assertEqual(check.call_count, 2)
+                    rule_path.write_text(json.dumps({**rule, 'inputs': ['probe.sh']}))
+                    self.assertTrue(verify.rules('sample', 'kizu'))
+                    self.assertTrue(verify.rules('sample', 'kizu'))
+                    self.assertEqual(check.call_count, 3)
+                    script.write_text('exit 1\n')
+                    self.assertFalse(verify.rules('sample', 'kizu'))
+                    self.assertFalse(verify.rules('sample', 'kizu'))
+                    self.assertEqual(check.call_count, 5)
 
     def test_browser_rules(self):
         import verify

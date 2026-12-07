@@ -90,16 +90,23 @@ def engine_key(root, context):
     return digest(paths, context)
 
 
-def stage_key(root, game, headless, step, context):
+def stage_keys(root, game, headless, steps, context):
     paths = [root / 'tools', root / 'engine', root / 'kugi.lock', root / 'kugi.toml']
-    if step == 'spec':
-        paths.extend(game / name for name in ('states.json', 'machines.json'))
-    else:
+    keys = {}
+    if 'spec' in steps:
+        keys['spec'] = digest(paths + [game / 'states.json', game / 'machines.json'], (context, str(game.resolve())))
+    if any(step != 'spec' for step in steps):
         paths.extend(source_paths(game))
         paths.extend((Path(headless), Path(str(headless) + '-assets')))
-        if step == 'test':
-            paths.append(root / 'build' / 'luau')
-    return digest(paths, (context, str(game.resolve()), step))
+        common = digest(paths, (context, str(game.resolve())))
+        keys.update({step: common for step in steps if step != 'spec'})
+        if 'test' in steps:
+            keys['test'] = digest([root / 'build' / 'luau'], (common,))
+    return keys
+
+
+def stage_key(root, game, headless, step, context):
+    return stage_keys(root, game, headless, [step], context)[step]
 
 
 class Cache:
@@ -118,6 +125,32 @@ class Cache:
     def hit(self, step, key):
         item = self.records.get(step)
         return not self.full and isinstance(item, dict) and item.get('key') == key and isinstance(item.get('output'), str)
+
+    def begin(self, keys):
+        with self.lock:
+            found = {}
+            dirty = False
+            for step, key in keys.items():
+                if self.hit(step, key):
+                    self.hits.add(step)
+                    found[step] = (True, 0.0, self.records[step]['output'])
+                elif step in self.records:
+                    del self.records[step]
+                    dirty = True
+            if dirty:
+                self.save()
+            return found
+
+    def finish(self, before, after, results):
+        with self.lock:
+            dirty = False
+            for step, key in before.items():
+                ok, _, output = results[step]
+                if step not in self.hits and ok and after[step] == key:
+                    self.records[step] = {'key': key, 'output': output}
+                    dirty = True
+            if dirty:
+                self.save()
 
     def save(self):
         self.path.parent.mkdir(parents=True, exist_ok=True)
