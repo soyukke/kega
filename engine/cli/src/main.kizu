@@ -7,7 +7,7 @@ import std::string;
 pub error CliError = std::process::Error or std::io::Error or std::fs::Error or std::mem::Error or std::string::GrowError or std::json::DecodeError;
 
 fn kizu_version() -> []u8 {
-    return "v0.15.1";
+    return "v0.24.0";
 }
 
 pub struct Config {
@@ -493,12 +493,6 @@ fn build_native_if(allocator: Allocator, game: Game, force: bool) -> CliError!bo
     let dir = game.dir.as_bytes();
     try shell.word(allocator, kizu());
     try shell.raw(allocator, "build --target native --opt");
-    if std::process::env("KEGA_NATIVE_BACKEND") |backend| {
-        if mem::len(backend) > 0 {
-            try shell.raw(allocator, "--backend");
-            try shell.word(allocator, backend);
-        }
-    }
     try shell.raw(allocator, "-o");
     try shell.word(allocator, headless);
     try shell.word(allocator, dir);
@@ -744,12 +738,15 @@ fn build_win(allocator: Allocator, game: Game) -> CliError!bool {
     let script =
         \\m="${LLVM_MINGW:-$(ls -d build/toolchain/llvm-mingw-* 2>/dev/null | grep -v '\.tar' | tail -1)}";
         \\if [ -n "$m" ]; then PATH="$m/bin:$PATH"; fi;
-        \\command -v x86_64-w64-mingw32-clang >/dev/null || { echo "llvm-mingw が要る (LLVM_MINGW=<llvm-mingw の dir>)" >&2; exit 1; };
+        \\[ -n "${KIZU_MINGW_ROOT:-}" ] || command -v x86_64-w64-mingw32-ld >/dev/null || { echo "llvm-mingw が要る (LLVM_MINGW=<llvm-mingw の dir>)" >&2; exit 1; };
         \\{ [ ! -d "$d/web/models" ] || python3 tools/mesh.py "$d/web/models" "build/$n-meshes" >&2; } &&
         \\w="build/$n-win"; rm -rf "$w" && mkdir -p "$w" &&
         \\icon_dir="$w/.icon-build";
-        \\python3 tools/icon.py win "$d" "$icon_dir" "$w/$n.exe" >&2 &&
-        \\( if [ -d "$icon_dir/bin" ]; then PATH="$icon_dir/bin:$PATH" "$k" build --target native --opt --triple x86_64-w64-windows-gnu -o "$w/$n.exe" "$d" >&2 && python3 tools/icon.py check-pe "$w/$n.exe" >&2; else "$k" build --target native --opt --triple x86_64-w64-windows-gnu -o "$w/$n.exe" "$d" >&2; fi; status=$?; rm -rf "$icon_dir"; exit "$status"; ) &&
+        \\icon_root="$(python3 tools/icon.py win "$d" "$icon_dir")" &&
+        \\( if [ -n "$icon_root" ]; then export KIZU_MINGW_ROOT="$icon_root"; fi;
+        \\"$k" build --target native --opt --triple x86_64-w64-windows-gnu -o "$w/$n.exe" "$d" >&2 &&
+        \\{ [ -z "$icon_root" ] || python3 tools/icon.py check-pe "$w/$n.exe" >&2; };
+        \\status=$?; rm -rf "$icon_dir"; exit "$status"; ) &&
         \\rm -f "$w/$n.exe.kizu-build.json" &&
         \\{ for s in audio fonts images texts licenses; do if [ -d "$d/web/$s" ]; then cp -R "$d/web/$s" "$w/$s" || exit 1; fi; done; } &&
         \\{ [ ! -d "build/$n-meshes" ] || cp -R "build/$n-meshes" "$w/meshes"; } &&
