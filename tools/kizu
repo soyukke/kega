@@ -8,9 +8,11 @@ kizu (up to v0.8.0 at least) shares two things between processes without telling
   and builds the artifact again, and two such builds in the same millisecond use the same scratch name, so the second
   fails with std::fs::Error::NotFound.
 Every call gets a TMPDIR of its own, and the commands that use the build cache (build, run, test) take a lock next to
-that cache, so only one of them at a time uses it. ./kega points KIZU here.
+that cache, so only one of them at a time uses it. Wasm builds use a separate cache with the same pinned packages.
+./kega points KIZU here.
 """
 
+import contextlib
 import fcntl
 import os
 import shutil
@@ -63,9 +65,19 @@ def main():
         if not args or args[0] not in CACHE_COMMANDS:
             return run([real, *args], env)
         cache = cache_dir()
-        os.makedirs(cache, exist_ok=True)
-        with open(os.path.join(cache, "kega-build.lock"), "a") as lock:
+        target = args.index("--target") + 1 if "--target" in args else len(args)
+        wasm = args[0] == "build" and args[target:target + 1] in (["wasm32-browser"], ["wasm32-wasi"])
+        build_cache = os.path.join(cache, "kega-wasm") if wasm else cache
+        os.makedirs(build_cache, exist_ok=True)
+        with open(os.path.join(build_cache, "kega-build.lock"), "a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
+            if wasm:
+                # WHY: Keep compiler cache writes apart while allowing Wasm to
+                # use dependencies already published by kizu fetch.
+                packages = os.path.abspath(os.path.join(cache, "packages"))
+                with contextlib.suppress(FileExistsError):
+                    os.symlink(packages, os.path.join(build_cache, "packages"))
+                env["KIZU_CACHE_DIR"] = build_cache
             return run([real, *args], env)
 
 

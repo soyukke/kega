@@ -68,6 +68,7 @@ def main():
         assets = ROOT / "build" / f"{pkg}-assets"
         meshes = ROOT / "build" / f"{pkg}-meshes"
         manifests = ROOT / "build" / ".manifest"
+        wat = ROOT / "build" / f"{pkg}-web.wat"
 
         try:
             # 1. Initial run builds native binary
@@ -157,9 +158,18 @@ def main():
             assert "build --target native" in r10.stderr, f"test missed native rebuild: {r10.stderr}"
             assert "build --target wasm32-browser" in r10.stderr, f"test missed web rebuild: {r10.stderr}"
 
-            print("build-cache: ok (all 8 cases passed)")
+            if wat.is_file():
+                original = wat.read_bytes()
+                wat.write_bytes(b"stale")
+                repaired = run_kega("test", str(game))
+                assert repaired.returncode == 0, repaired.stderr
+                assert "build --target wasm32-browser" in repaired.stderr, "modified WAT did not invalidate the build"
+                assert wat.read_bytes() == original, "expected WAT from the current source"
+
+            print("build-cache: ok (native, Web and WAT manifests)")
         finally:
             exe.unlink(missing_ok=True)
+            wat.unlink(missing_ok=True)
             shutil.rmtree(assets, ignore_errors=True)
             shutil.rmtree(meshes, ignore_errors=True)
             if manifests.is_dir():

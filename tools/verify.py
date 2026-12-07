@@ -59,6 +59,7 @@ from games import game_dir, given, named, place, shown
 from machines import load_config
 import wasm_stack as wasm_stack_tool
 import verify_cache
+import tla
 
 ROOT = Path(__file__).resolve().parent.parent
 CHROME = os.environ.get("CHROME", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
@@ -513,6 +514,10 @@ def _wat_digest(game, kizu):
 
 
 def wasm_stack(game, limit):
+    prepared = os.environ.get("KEGA_WEB_WAT")
+    if prepared:
+        return check_wasm_stack(game, Path(prepared), limit)
+
     kizu = os.environ.get("KIZU", "kizu")
     forced = os.environ.get("KEGA_FORCE_BUILD") in ("1", "true", "yes")
     manifest_dir = ROOT / "build" / ".manifest"
@@ -540,6 +545,10 @@ def wasm_stack(game, limit):
             manifest.write_text(digest + "\n", encoding="utf-8")
         finally:
             tmp_wat.unlink(missing_ok=True)
+    return check_wasm_stack(game, wat, limit)
+
+
+def check_wasm_stack(game, wat, limit):
     if limit is None:
         room = wasm_stack_tool.parse(wat)[3]
         limit = room * 3 // 4 // 1024 if room else 6144
@@ -1072,6 +1081,18 @@ def _run_game_tests(game, headless):
     return failed == 0, time.monotonic() - t0, out
 
 
+def _run_traces(game, headless, states_env):
+    def read_states_output():
+        prepared = states_env.result().get("KEGA_STATES_FILE")
+        if prepared:
+            return Path(prepared).read_text(encoding="utf-8").splitlines()
+        return tla.states_lines(headless, load_config(game))
+
+    t0 = time.monotonic()
+    checks = tla.trace_results(game, headless, read_states_output)
+    return all(check[0] for check in checks.values()), time.monotonic() - t0, json.dumps(checks, ensure_ascii=False)
+
+
 def verify_all(raw_game, headless, kizu, version_ok, version_s, built_ok, ir_file):
     directory = ROOT / "build" / ".verify-cache"
     directory.mkdir(parents=True, exist_ok=True)
@@ -1114,8 +1135,6 @@ def _verify_all(raw_game, headless, kizu, version_ok, version_s, built_ok, ir_fi
         }
         return verify_cache.engine_key(ROOT, (context, overrides))
 
-    engine_result = engine_cache.run("rules", engine_key, _run_captured,
-                                    [py, verify_py, "rules", raw_game, kizu], engine_env)
     web_steps = ["touch", "text-web"] if web else []
     if web and load_limit is not None:
         web_steps.append("first-load")
@@ -1124,94 +1143,144 @@ def _verify_all(raw_game, headless, kizu, version_ok, version_s, built_ok, ir_fi
     has_generated = any(r.get("kind") == "generated" for _, r in loaded_rules)
     has_serial = any(r.get("id") in SERIAL_RULE_IDS for _, r in loaded_rules)
 
+    pipeline = built_ok is None
+    native_stages = ("states", "replays", "balance", "assets", "layout", "text", "trace-mbt", "code")
+    web_stages = ("test", "budgets")
+    keys, hits = {}, {}
+    results = dict.fromkeys((*native_stages, *web_stages, "trace", "mbt", *web_steps), (False, 0.0, ""))
+
+    def load_keys(ready):
+        batch = verify_cache.stage_keys(ROOT, game_dir(game), headless, ready, context)
+        keys.update(batch)
+        hits.update(cache.begin(batch))
+
+    def cached(step, fn, *args):
+        if step in hits:
+            return hits[step]
+        return fn(*args)
+
+    def spec():
+        def key():
+            return verify_cache.stage_key(ROOT, game_dir(game), headless, "spec", context)
+        return cache.run("spec", key, _run_captured, [py, str(ROOT / "tools" / "tla.py"), "check", raw_game], base_env)
+
     with temp_dir(prefix="kega-verify-") as tmp:
         tmp_path = Path(tmp)
-        gen_ok, gen_dt, gen_out, gen_bad = True, 0.0, "", 0
-        if has_generated:
-            meta_gen = tmp_path / "rules-gen.json"
-            env_gen = {**base_env, "KEGA_RULES_MODE": "generated", "KEGA_RULES_META": str(meta_gen)}
-            gen_ok, gen_dt, gen_out = _run_captured([py, verify_py, "rules", raw_game, kizu], env=env_gen)
-            if meta_gen.is_file():
-                gen_bad = json.loads(meta_gen.read_text(encoding="utf-8")).get("bad", 0)
-
         meta_par = tmp_path / "rules-par.json"
         env_par = {**base_env, "KEGA_RULES_MODE": "parallel", "KEGA_RULES_META": str(meta_par)}
-        if ir_file and ir_file != "-" and Path(ir_file).is_file():
-            env_par["KEGA_IR_FILE"] = ir_file
-
-        stages = ("test", "budgets", "states", "replays", "balance", "assets", "layout", "text", "trace-mbt", "code")
-        keys = verify_cache.stage_keys(ROOT, game_dir(game), headless, stages, context) if built_ok else {}
-        hits = cache.begin(keys)
-
-        def cached(step, fn, *args):
-            if step in hits:
-                return hits[step]
-            return fn(*args)
-
-        def spec():
-            def key():
-                return verify_cache.stage_key(ROOT, game_dir(game), headless, "spec", context)
-            return cache.run("spec", key, _run_captured, [py, str(ROOT / "tools" / "tla.py"), "check", raw_game], base_env)
 
         def prepare_states():
             if not (game_dir(game) / "states.json").exists():
                 return base_env
-            if all(step in hits for step in ("states", "layout", "trace-mbt")):
-                return base_env
-            cfg = load_config(game)
-            done = subprocess.run([headless, *cfg["runs"]], capture_output=True, text=True)
-            if done.returncode == 0:
+            try:
+                cfg = load_config(game)
                 states_file = tmp_path / "states.txt"
-                states_file.write_text(done.stdout, encoding="utf-8")
-                return {**base_env, "KEGA_STATES_FILE": str(states_file)}
-            return base_env
+                with states_file.open("w", encoding="utf-8") as out:
+                    done = subprocess.run([headless, *cfg["runs"]], stdout=out, stderr=subprocess.PIPE)
+            except (OSError, ValueError, KeyError, TypeError):
+                return base_env
+            # WHY: Each check reports the normal standalone error on sampling failure.
+            if done.returncode != 0:
+                return base_env
+            return {**base_env, "KEGA_STATES_FILE": str(states_file)}
 
-        results = {}
-        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+        states_env = concurrent.futures.Future()
+
+        def states_then_layout():
+            needs_states = any(step not in hits for step in ("states", "layout", "trace-mbt"))
+            try:
+                env = prepare_states() if needs_states else base_env
+            except Exception as error:
+                states_env.set_exception(error)
+                raise
+            states_env.set_result(env)
+            states_result = cached("states", _run_captured, [py, verify_py, "states", raw_game, headless], env)
+            layout_result = cached("layout", _run_captured, [py, str(ROOT / "tools" / "layout.py"), raw_game, headless], env)
+            return states_result, layout_result
+
+        def build(target):
+            return _run_captured([str(ROOT / "build" / "kega"), "_verify-build", raw_game, target])
+
+        def assets_then_text():
+            assets_result = cached("assets", _run_captured, [py, verify_py, "assets", raw_game, headless], base_env)
+            text_result = (False, 0.0, "")
+            if assets_result[0]:
+                text_result = cached("text", _run_captured, [py, str(ROOT / "tools" / "text_card.py"), raw_game, headless], base_env)
+            return assets_result, text_result
+
+        with (concurrent.futures.ThreadPoolExecutor(max_workers=3) as builders,
+              concurrent.futures.ThreadPoolExecutor(max_workers=max(2, workers)) as pool):
             futs = {}
-            futs["rules_par"] = pool.submit(_run_captured, [py, verify_py, "rules", raw_game, kizu], env_par)
-            futs["spec"] = pool.submit(spec)
+            # WHY: Separate build slots let the native checks start even while
+            # the Wasm optimizer is still running.
+            builds = {target: builders.submit(build, target) for target in ("native", "web", "luau")} if pipeline else {}
+            if not has_generated:
+                futs["spec"] = pool.submit(spec)
+            if pipeline:
+                native_ok = builds["native"].result()[0]
+            else:
+                native_ok = built_ok
 
-            if built_ok:
-                states_env = pool.submit(prepare_states)
-                futs["test"] = pool.submit(cached, "test", _run_game_tests, game, headless)
-                futs["budgets"] = pool.submit(cached, "budgets", _run_captured, [py, verify_py, "budgets", raw_game, headless], base_env)
-                futs["replays"] = pool.submit(cached, "replays", _run_captured, [py, verify_py, "replays", raw_game, headless], base_env)
-                futs["balance"] = pool.submit(cached, "balance", _run_captured, [py, verify_py, "balance", raw_game, headless], base_env)
+            gen_ok, gen_dt, gen_out, gen_bad = True, 0.0, "", 0
+            if has_generated:
+                # WHY: Generated rules temporarily replace files that other checks read.
+                for future in builds.values():
+                    future.result()
+                meta_gen = tmp_path / "rules-gen.json"
+                env_gen = {**base_env, "KEGA_RULES_MODE": "generated", "KEGA_RULES_META": str(meta_gen)}
+                gen_ok, gen_dt, gen_out = _run_captured([py, verify_py, "rules", raw_game, kizu], env=env_gen)
+                if meta_gen.is_file():
+                    gen_bad = json.loads(meta_gen.read_text(encoding="utf-8")).get("bad", 0)
+                futs["spec"] = pool.submit(spec)
+
+            if native_ok:
+                load_keys(native_stages)
+                futs["states_layout"] = pool.submit(states_then_layout)
+                if pipeline:
+                    futs["trace-mbt"] = pool.submit(cached, "trace-mbt", _run_traces, game, headless, states_env)
+                futs["assets_text"] = pool.submit(assets_then_text)
+                for step in ("replays", "balance"):
+                    futs[step] = pool.submit(cached, step, _run_captured, [py, verify_py, step, raw_game, headless], base_env)
+                futs["code"] = pool.submit(cached, "code", _run_captured, [py, str(ROOT / "tools" / "tla.py"), "code", raw_game, headless], base_env)
+
+            web_ok = builds["web"].result()[0] if pipeline else built_ok
+            if native_ok and web_ok:
+                load_keys(("budgets",))
+                wat = ROOT / "build" / f"{game}-web.wat"
+                budget_env = {**base_env, "KEGA_WEB_WAT": str(wat)} if pipeline and wat.is_file() else base_env
+                futs["budgets"] = pool.submit(cached, "budgets", _run_captured, [py, verify_py, "budgets", raw_game, headless], budget_env)
                 if web:
                     futs["touch"] = pool.submit(_run_captured, [py, str(ROOT / "tools" / "touch_run.py"), raw_game], base_env)
                     if load_limit is not None:
                         futs["first-load"] = pool.submit(_run_captured, [py, verify_py, "first-load", raw_game], base_env)
-                futs["code"] = pool.submit(cached, "code", _run_captured, [py, str(ROOT / "tools" / "tla.py"), "code", raw_game, headless], base_env)
 
-                def assets_then_text():
-                    a_ok, a_dt, a_out = cached("assets", _run_captured, [py, verify_py, "assets", raw_game, headless], base_env)
-                    if a_ok:
-                        t_ok, t_dt, t_out = cached("text", _run_captured, [py, str(ROOT / "tools" / "text_card.py"), raw_game, headless], base_env)
-                    else:
-                        t_ok, t_dt, t_out = False, 0.0, ""
-                    text_web = (False, 0.0, "")
-                    if web and a_ok:
-                        text_web = _run_captured([py, str(ROOT / "tools" / "text_card.py"), raw_game, headless, "--web"], base_env)
-                    return (a_ok, a_dt, a_out), (t_ok, t_dt, t_out), text_web
+                    def web_text():
+                        if futs["assets_text"].result()[0][0]:
+                            return _run_captured([py, str(ROOT / "tools" / "text_card.py"), raw_game, headless, "--web"], base_env)
+                        return False, 0.0, ""
 
-                futs["assets_text"] = pool.submit(assets_then_text)
-                # WHY: Only the coordinator waits. Workers can run all independent checks.
-                try:
-                    env = states_env.result()
-                except Exception:
-                    # WHY: Give each check its normal standalone error if preparation fails.
-                    env = base_env
+                    futs["text-web"] = pool.submit(web_text)
+
+            # WHY: Game command rules and test scripts can consume any target.
+            luau_ok = builds["luau"].result()[0] if pipeline else built_ok
+            if luau_ok and ir_file and ir_file != "-" and Path(ir_file).is_file():
+                env_par["KEGA_IR_FILE"] = ir_file
+            futs["rules_par"] = pool.submit(_run_captured, [py, verify_py, "rules", raw_game, kizu], env_par)
+            engine_future = pool.submit(engine_cache.run, "rules", engine_key, _run_captured,
+                                        [py, verify_py, "rules", raw_game, kizu], engine_env)
+            if native_ok and web_ok and luau_ok:
+                load_keys(("test",))
+                futs["test"] = pool.submit(cached, "test", _run_game_tests, game, headless)
+
+            if native_ok and not pipeline:
+                env = states_env.result()
                 futs["trace-mbt"] = pool.submit(cached, "trace-mbt", _run_captured, [py, str(ROOT / "tools" / "tla.py"), "verify-traces", raw_game, headless], env)
-                futs["states"] = pool.submit(cached, "states", _run_captured, [py, verify_py, "states", raw_game, headless], env)
-                futs["layout"] = pool.submit(cached, "layout", _run_captured, [py, str(ROOT / "tools" / "layout.py"), raw_game, headless], env)
-            else:
-                for step in ("test", "budgets", "states", "replays", "balance", "assets", "layout", "text", "trace", "mbt", "code", *web_steps):
-                    results[step] = (False, 0.0, "")
 
             for key, fut in futs.items():
                 if key == "assets_text":
-                    results["assets"], results["text"], results["text-web"] = fut.result()
+                    results["assets"], results["text"] = fut.result()
+                elif key == "states_layout":
+                    results["states"], results["layout"] = fut.result()
                 elif key == "trace-mbt":
                     results[key] = fut.result()
                     ok, dt, output = results[key]
@@ -1231,8 +1300,12 @@ def _verify_all(raw_game, headless, kizu, version_ok, version_s, built_ok, ir_fi
                 else:
                     results[key] = fut.result()
 
+        engine_result = engine_future.result()
+        for target, future in builds.items():
+            results[f"build-{target}"] = future.result()
+
         if keys.keys() - hits.keys():
-            after = verify_cache.stage_keys(ROOT, game_dir(game), headless, stages, context)
+            after = verify_cache.stage_keys(ROOT, game_dir(game), headless, keys, context)
             cache.finish(keys, after, results)
 
         ser_ok, ser_dt, ser_out, ser_bad = True, 0.0, "", 0
@@ -1253,6 +1326,7 @@ def _verify_all(raw_game, headless, kizu, version_ok, version_s, built_ok, ir_fi
 
     order = [
         "version",
+        *(f"build-{target}" for target in builds),
         "rules",
         "test",
         "budgets",
@@ -1312,7 +1386,7 @@ def main():
             sys.argv[4],
             sys.argv[5] == "1",
             int(sys.argv[6]),
-            sys.argv[7] == "1",
+            None if sys.argv[7] == "build" else sys.argv[7] == "1",
             sys.argv[8],
         )
         sys.exit(0 if done else 1)
