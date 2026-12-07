@@ -1,0 +1,111 @@
+import probe::engine;
+import std;
+
+fn texts(id: i64) -> []u8 {
+    return "";
+}
+
+fn mesh_name(id: i64) -> []u8 {
+    if id == 0 { return "plain"; }
+    if id == 1 { return "normal"; }
+    if id == 2 { return "mr"; }
+    if id == 3 { return "ao"; }
+    return "emissive";
+}
+
+fn shot_name(which: i64) -> []u8 {
+    if which == 0 { return "plain.raw"; }
+    if which == 1 { return "normal.raw"; }
+    if which == 2 { return "mr.raw"; }
+    if which == 3 { return "ao.raw"; }
+    return "emissive.raw";
+}
+
+fn test_look() -> engine::Look {
+    var look = engine::default_look();
+    look.sun_elevation = 0.65;
+    look.sun_azimuth = -2.55;
+    look.sun_power = 2.2;
+    look.ambient = 0.85;
+    look.sky_light = 0.9;
+    look.bloom = 0.0;
+    look.occlusion = 0.0;
+    return look;
+}
+
+fn scene(var frame: engine::Frame, which: i64) -> void {
+    frame.scene.eye[0] = engine::mm(1.2);
+    frame.scene.eye[1] = engine::mm(1.8);
+    frame.scene.eye[2] = engine::mm(-4.6);
+    frame.scene.target[0] = engine::mm(0.0);
+    frame.scene.target[1] = engine::mm(0.0);
+    frame.scene.target[2] = engine::mm(0.0);
+    frame.scene.fov = engine::mm(0.75);
+    let basis = [9]f64{ 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0 };
+    engine::add_mesh(var frame.scene, which, 0.0, 0.0, 0.0, basis, 1.0, 0xFFFFFF, 0.0);
+}
+
+export "browser" fn draw(which: i32) -> i32 {
+    var frame = engine::new_frame();
+    scene(var frame, cast<i64>(which));
+    engine::emit_frame(var frame);
+    return 1;
+}
+
+export "browser" fn look() -> i32 {
+    engine::emit_look(test_look());
+    return 1;
+}
+
+fn shoot(dir: []u8) -> bool {
+    let allocator = std::mem::page_allocator();
+    var assets = engine::no_assets();
+    assets.meshes = mesh_name;
+    assets.mesh_count = 5;
+    let look = test_look();
+    var done = true;
+    comptime if std::target::is_windows() {
+        var shots = engine::win_shots_open(assets, look, 640, 360);
+        if !shots.ready {
+            print("mesh_pbr_maps: no GPU");
+            return true;
+        }
+        for 0..5 |which| {
+            var path = std::string::from_bytes_alloc(allocator, dir) catch return false;
+            defer path.deinit(allocator);
+            path.append_bytes_alloc(allocator, shot_name(which)) catch return false;
+            var frame = engine::new_frame();
+            scene(var frame, which);
+            let name = path.as_bytes();
+            done = engine::win_shots_frame(var shots, frame, texts, name) and done;
+        }
+        done = engine::win_shots_close(var shots) and done;
+    } else {
+        var shots = engine::mac_shots_open(assets, look, 640, 360);
+        if !shots.ready {
+            print("mesh_pbr_maps: no GPU");
+            return true;
+        }
+        for 0..5 |which| {
+            var path = std::string::from_bytes_alloc(allocator, dir) catch return false;
+            defer path.deinit(allocator);
+            path.append_bytes_alloc(allocator, shot_name(which)) catch return false;
+            var frame = engine::new_frame();
+            scene(var frame, which);
+            let name = path.as_bytes();
+            done = engine::mac_shots_frame(var shots, frame, texts, name) and done;
+        }
+        done = engine::mac_shots_close(var shots) and done;
+    }
+    return done;
+}
+
+pub fn main() -> std::process::Error!std::process::ExitStatus {
+    comptime if std::target::is_native() {
+        let dir = try std::process::arg(0);
+        if !shoot(dir) {
+            return std::process::ExitStatus::Failure;
+        }
+    }
+    return std::process::ExitStatus::Success;
+}
