@@ -76,7 +76,8 @@ def main():
         found = [line for line in done.stdout.splitlines() if line.startswith("layout ")]
         return found, f"{name} ({said}幅 {aspect}、tick {tick})"
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, max(1, len(jobs)))) as pool:
+    workers = 1 if os.environ.get("KEGA_VERIFY_CHILD") == "1" else min(8, max(1, len(jobs)))
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
         for found, where in pool.map(run_job, jobs):
             for line in found:
                 problems.setdefault(line, []).append(where)

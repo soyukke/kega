@@ -145,3 +145,10 @@ Overlay の項目数は既定で 1024。粒などを多く並べる画面は描�
 - **バッファ登録・差し替え・解放 (binding 層)**: Mac は `mac_set_pcm_array(&var mac, slot, &samples_array, sample_rate)` または `mac_audio_set_pcm(&mac.o, &var mac.audio, slot, samples_slice, sample_rate)` / `mac_clear_pcm(&var mac, slot)`、Windows は `win_set_pcm_array(&var win, slot, &samples_array, sample_rate)` または `win_audio_set_pcm(&var win.audio, slot, samples_slice, sample_rate)` / `win_clear_pcm(&var win, slot)`、Web は browser binding から `engine::web_set_pcm(slot, samples, sample_rate)` / `engine::web_set_pcm_array(slot, &samples_array, sample_rate)` / `engine::web_clear_pcm(slot)` を呼ぶ (`Mac`・`Win` は view を内包する型のため、ローカル配列・`Array<f64>` 由来の `[]f64` スライスを直接渡すときは `pub audio` 経由の `*_audio_set_pcm` または `*_set_pcm_array` を使う)。同じスロットへ再登録すると再生中の音を止めて古いバッファを解放し、新しい波形へ差し替える (音量は維持)。
 - **再生制御 (ロジック層・ワンショット送出対応)**: `engine::pcm_play(&var frame.notes, slot, start_ms, loop_audio)` (`start_ms < 0` で現在位置から再開、`>= 0` で指定ミリ秒から再生)、`engine::pcm_pause`、`engine::pcm_stop`、`engine::pcm_seek`、`engine::pcm_volume` (0.0〜2.0)。Mac・Windows は直接呼べる `mac_pcm_*` / `win_pcm_*` もある。ミュート (`frame.sound.muted`) にも連動する。
 - **再生位置の通知**: 再生中の毎フレームおよび状態変化時に `app_event` へ `event_pcm_state()` (`a = slot`, `b = position_ms`, `c = 1 再生中 / 0 停止・一時停止`) が届く。デスクトップでは `mac_pcm_position_ms` / `mac_pcm_playing`・`win_pcm_position_ms` / `win_pcm_playing` でも読める。`?record`・`?at`・`?verify` と headless では実時計イベントを出さず決定性を保つ。
+
+
+### 検証を繰り返すとき
+
+`./kega verify` は検査が読むファイルの内容と実行環境を照合し、入力が同じ検査の成功結果を再利用します。`--full` ですべて実行し直せます。ルールの `command` が決定的でファイルを変更しない場合は、読むファイルをすべて `inputs` にルールの `root` からの glob の列で宣言すると、成功結果を再利用できます。スクリプト本体、読み込むモジュール、設定、生成物も含めてください。
+
+headless の実行が長いゲームでは `KEGA_NATIVE_BACKEND=llvm ./kega verify <ゲーム>` も計測できます。LLVM バックエンドはビルド時間が増えますが、ゲームによって native の実行が短くなります。この指定は `run`・`test`・`build <ゲーム> native` でも使えます。バックエンドを切り替えると headless を作り直します。

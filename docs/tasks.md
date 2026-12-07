@@ -94,3 +94,5 @@ kega で「AI が変更 → 検査 → 見つけたミスをルールにする�
 - [x] K87 単一パス・決定的・超軽量な物理ベース解析水面 (`engine/kizu/engine/water.kizu`、`add_water`・`set_water_ripples`・`add_water_obstacle`・`water_sample`) を Web (Three.js/WebGL2)・Mac (Metal)・Windows (Direct3D 11) に同一式で足す: 6 層 Gerstner 波 + 16 枠 O(1) 波紋リングバッファ・Schlick フレネル・Beer-Lambert 水深吸収・Snell 屈折と色分散 Voronoi コースティクス・ソフトクランプ GGX 太陽煌めき・岸辺/障害物白泡 (検査は `engine/tests/water_unit.py` と `engine/tests/water_look`)
 - [x] K88 特撮ミニチュア光学 (`optics.kizu`: チルトシフト DoF・解析コンタクトシャドウ AO・塗膜クリアコート＆サブサーフェス温かみ)、解析ボリューム光＆決定論ベクトル風場微粒子 (`add_shaft`・`motes.kizu`)、音響・位相共鳴シェーダ揺らぎ (`resonance.kizu`) を Metal・WebGL・D3D11 に同じ式で足し、`engine/tests/optics` でビット一致・決定論・Mac/Web 一致を確かめる (Roblox は無し。未指定時は既存の絵・ABI と同じ)
 - [x] K89 Web の自動操作・検証・静止画・録画と macOS の PCM 検査で実オーディオ出力を開かない。録画は BGM・効果音の時刻を記録して後で合成する (検査は `engine/tests/stage_pixels/web.cjs` と `engine/tests/pcm_audio.py`)。
+
+- [x] K90 ゲーム編集後の verify を短縮する。状態出力とリプレイを共有し、空いた検査枠を使う。整形の全対象検査とファイル単位の成功キャッシュ、依存を宣言した command の成功キャッシュ、headless の LLVM 選択を追加する。
