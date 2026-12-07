@@ -139,14 +139,14 @@ def find_kizu():
 
 
 def find_llvm_mingw():
-    env = os.environ.get("LLVM_MINGW")
-    if env and (Path(env) / "bin/x86_64-w64-mingw32-clang").is_file():
+    env = os.environ.get("KIZU_MINGW_ROOT") or os.environ.get("LLVM_MINGW")
+    if env and (Path(env) / "bin/x86_64-w64-mingw32-windres").is_file():
         return env
     candidates = sorted(p for p in (ROOT / "build/toolchain").glob("llvm-mingw-*") if p.is_dir())
-    if candidates and (candidates[-1] / "bin/x86_64-w64-mingw32-clang").is_file():
+    if candidates and (candidates[-1] / "bin/x86_64-w64-mingw32-ld").is_file():
         return str(candidates[-1])
-    found = shutil.which("x86_64-w64-mingw32-clang")
-    return str(Path(found).resolve().parents[1]) if found else None
+    found = shutil.which("x86_64-w64-mingw32-ld")
+    return str(Path(found).absolute().parents[1]) if found else None
 
 
 def test_unit(tmp):
@@ -184,7 +184,7 @@ def test_unit(tmp):
     (empty_game / "web").mkdir(parents=True)
     assert not icon.prepare_mac(empty_game, tmp / "none.icns")
     assert not (tmp / "none.icns").exists()
-    assert not icon.prepare_win(empty_game, tmp / "none_win", tmp / "none.exe")
+    assert not icon.prepare_win(empty_game, tmp / "none_win")
     assert not (tmp / "none_win").exists()
 
     # Override precedence: icon.icns / icon.ico win over icon.png
@@ -212,16 +212,6 @@ def test_unit(tmp):
         else:
             raise AssertionError(f"{fn.__name__} should reject invalid input")
 
-    # win-link response-file matching
-    target = tmp / "app.exe"
-    resp_compile = tmp / "compile.args"
-    resp_compile.write_text(f"'-c'\n'-o'\n'{target}'\n", encoding="utf-8")
-    resp_link = tmp / "link.args"
-    resp_link.write_text(f"'-target'\n'x86_64-w64-windows-gnu'\n'-o'\n'{target}'\n", encoding="utf-8")
-    assert not icon.should_inject_win_icon(["--version"], str(target))
-    assert not icon.should_inject_win_icon([f"@{resp_compile}"], str(target))
-    assert icon.should_inject_win_icon([f"@{resp_link}"], str(target))
-    assert not icon.should_inject_win_icon(["-o", str(tmp / "other.exe")], str(target))
     print("icon_test: unit ok")
 
 

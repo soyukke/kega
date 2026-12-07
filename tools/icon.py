@@ -3,12 +3,12 @@
 
 usage:
   icon.py mac <game_dir> <out_icns>
-  icon.py win <game_dir> <work_dir> <target_exe>
-  icon.py win-link <real_clang> <res_obj> <target_exe> [args...]
+  icon.py win <game_dir> <work_dir>
   icon.py check-pe <exe>
 """
 
 import binascii
+import hashlib
 import os
 import shlex
 import shutil
@@ -562,24 +562,22 @@ def prepare_mac(game_dir, out_icns):
     return True
 
 
-def _find_mingw_tool(name, sibling_of=None):
-    found = shutil.which(name)
-    if found:
-        return found
-    if sibling_of:
-        candidate = Path(sibling_of).resolve().parent / name
-        if candidate.is_file():
-            return str(candidate)
-    raise IconError(f"{name} が見つからない (LLVM_MINGW を確認)")
+def mingw_root():
+    if root := os.environ.get("KIZU_MINGW_ROOT"):
+        return Path(root).resolve()
+    if linker := shutil.which("x86_64-w64-mingw32-ld"):
+        return Path(linker).absolute().parents[1]
+    raise IconError("llvm-mingw が見つからない (LLVM_MINGW を確認)")
 
 
-def prepare_win(game_dir, work_dir, target_exe):
+def prepare_win(game_dir, work_dir):
     source = find_icon(game_dir, "win")
     work = Path(work_dir).resolve()
     shutil.rmtree(work, ignore_errors=True)
     if source is None:
-        return False
+        return None
     try:
+        root = mingw_root()
         work.mkdir(parents=True, exist_ok=True)
         ico_path = work / "icon.ico"
         if source.suffix == ".ico":
@@ -592,10 +590,12 @@ def prepare_win(game_dir, work_dir, target_exe):
         rc_path = work / "icon.rc"
         rc_path.write_text('LANGUAGE 0, 0\n1 ICON "icon.ico"\n', encoding="utf-8")
         res_obj = work / "icon.res.o"
-        real_clang = _find_mingw_tool("x86_64-w64-mingw32-clang")
-        windres = _find_mingw_tool("x86_64-w64-mingw32-windres", sibling_of=real_clang)
+        windres = root / "bin" / "x86_64-w64-mingw32-windres"
+        if not windres.is_file():
+            raise IconError(f"{windres.name} が見つからない (LLVM_MINGW を確認)")
         done = subprocess.run(
-            [windres, "--input-format=rc", "--output-format=coff", "-I", str(work), "-i", str(rc_path), "-o", str(res_obj)],
+            [str(windres), "--input-format=rc", "--output-format=coff", "-I", str(work),
+             "-i", str(rc_path), "-o", str(res_obj)],
             cwd=work,
             capture_output=True,
             text=True,
@@ -603,60 +603,32 @@ def prepare_win(game_dir, work_dir, target_exe):
         if done.returncode != 0:
             raise IconError(f"windres に失敗: {(done.stdout + done.stderr).strip()}")
 
-        bin_dir = work / "bin"
-        bin_dir.mkdir(parents=True, exist_ok=True)
-        wrapper = bin_dir / "x86_64-w64-mingw32-clang"
-        script_path = Path(__file__).resolve()
-        target_real = os.path.realpath(target_exe)
+        real_linker = root / "bin" / "lld-link"
+        args = [str(real_linker)]
+        if not real_linker.is_file():
+            real_linker = root / "bin" / "ld.lld"
+            args = [str(real_linker), "-flavor", "link"]
+        if not real_linker.is_file():
+            raise IconError("llvm-mingw の lld-link / ld.lld が見つからない")
+
+        # WHY: Kizu のリンク済み exe のキャッシュキーに、sysroot とアイコンの変更を反映する。
+        digest = hashlib.sha256(os.fsencode(root) + b"\0" + ico_path.read_bytes()).hexdigest()
+        overlay = work / digest
+        bin_dir = overlay / "bin"
+        bin_dir.mkdir(parents=True)
+        for name in ("lib", "x86_64-w64-mingw32"):
+            (overlay / name).symlink_to(root / name, target_is_directory=True)
+        wrapper = bin_dir / "lld-link"
         wrapper.write_text(
-            "#!/bin/sh\n"
-            f"exec {shlex.quote(sys.executable)} {shlex.quote(str(script_path))} win-link "
-            f"{shlex.quote(real_clang)} {shlex.quote(str(res_obj.resolve()))} {shlex.quote(target_real)} \"$@\"\n",
+            f'#!/bin/sh\nexec {shlex.join(args)} "$@" {shlex.quote(str(res_obj))}\n',
             encoding="utf-8",
         )
         wrapper.chmod(0o755)
         print(f"icon: {source} -> {res_obj}", file=sys.stderr)
-        return True
+        return overlay
     except Exception:
         shutil.rmtree(work, ignore_errors=True)
         raise
-
-
-def _expand_args(args):
-    tokens = []
-    for arg in args:
-        if arg.startswith("@") and len(arg) > 1 and os.path.isfile(arg[1:]):
-            tokens.extend(shlex.split(Path(arg[1:]).read_text(encoding="utf-8")))
-        else:
-            tokens.append(arg)
-    return tokens
-
-
-def should_inject_win_icon(args, target_exe):
-    tokens = _expand_args(args)
-    if "-c" in tokens or "--version" in tokens:
-        return False
-    want = os.path.realpath(target_exe)
-    i = 0
-    while i < len(tokens):
-        tok = tokens[i]
-        if tok == "-o" and i + 1 < len(tokens):
-            if os.path.realpath(tokens[i + 1]) == want:
-                return True
-            i += 2
-            continue
-        if tok.startswith("-o") and len(tok) > 2:
-            if os.path.realpath(tok[2:]) == want:
-                return True
-        i += 1
-    return False
-
-
-def run_win_link(real_clang, res_obj, target_exe, args):
-    cmd = [real_clang, *args]
-    if should_inject_win_icon(args, target_exe):
-        cmd.append(res_obj)
-    os.execv(real_clang, cmd)
 
 
 def parse_pe_icons(exe_path):
@@ -789,10 +761,10 @@ def main():
     try:
         if cmd == "mac" and len(sys.argv) == 4:
             prepare_mac(sys.argv[2], sys.argv[3])
-        elif cmd == "win" and len(sys.argv) == 5:
-            prepare_win(sys.argv[2], sys.argv[3], sys.argv[4])
-        elif cmd == "win-link" and len(sys.argv) >= 5:
-            run_win_link(sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5:])
+        elif cmd == "win" and len(sys.argv) == 4:
+            overlay = prepare_win(sys.argv[2], sys.argv[3])
+            if overlay is not None:
+                print(overlay)
         elif cmd == "check-pe" and len(sys.argv) == 3:
             check_pe(sys.argv[2])
         else:
