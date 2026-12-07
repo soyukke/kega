@@ -868,7 +868,8 @@ fn shader_source() -> []u8 {
         \\  csg_surface(in.local, part.cut_plane, part.cut_settings, part.capsules);
         \\}
         \\Lit mesh_lit(MeshOut in, constant Uni& u, constant Part& part, depth2d<float> shadow, texture2d<float> skin,
-        \\    depth2d<float> spot0, depth2d<float> spot1, depth2d<float> spot2, depth2d<float> spot3, texture2d<float> dim, bool front) {
+        \\    depth2d<float> spot0, depth2d<float> spot1, depth2d<float> spot2, depth2d<float> spot3, texture2d<float> dim,
+        \\    texture2d<float> nmap, texture2d<float> mrmap, texture2d<float> aomap, texture2d<float> emap, bool front) {
         \\  constexpr sampler smooth(filter::linear, mip_filter::linear, address::repeat, max_anisotropy(4));
         \\  float3 cut_away = in.world - part.t.xyz;
         \\  float cut_size = max(dot(part.c0.xyz, part.c0.xyz), 0.00000001);
@@ -879,9 +880,28 @@ fn shader_source() -> []u8 {
         \\  base.rgb *= cut.a;
         \\  float2 factor = part.q.z > 0.5 ? max(1.0 + in.uv, 0.0) : float2(1.0);
         \\  base.rgb *= factor.x;
-        \\  float rough = clamp(part.p.y * factor.y, 0.0, 1.0);
+        \\  float4 mr = mrmap.sample(smooth, in.uv);
+        \\  float rough = clamp(part.p.y * factor.y * mr.g, 0.0, 1.0);
         \\  if (part.p.w > 0.5) { return both(float4(to_srgb(base.rgb) * base.a, base.a), float4(strong(base.rgb, u) * base.a, base.a)); }
         \\  float3 normal = front ? in.normal : -in.normal;
+        \\  if (part.mmeta.z > 0.0) {
+        \\    float3 q0 = dfdx(in.world);
+        \\    float3 q1 = -dfdy(in.world);
+        \\    float2 st0 = dfdx(in.uv);
+        \\    float2 st1 = -dfdy(in.uv);
+        \\    float3 nn = normalize(normal);
+        \\    float3 q1perp = cross(q1, nn);
+        \\    float3 q0perp = cross(nn, q0);
+        \\    float3 tv = q1perp * st0.x + q0perp * st1.x;
+        \\    float3 bv = q1perp * st0.y + q0perp * st1.y;
+        \\    float det = max(dot(tv, tv), dot(bv, bv));
+        \\    if (det > 0.0) {
+        \\      float inv = rsqrt(det);
+        \\      float3 mapn = nmap.sample(smooth, in.uv).xyz * 2.0 - 1.0;
+        \\      mapn.xy *= float2(part.mmeta.z, -part.mmeta.z);
+        \\      normal = normalize(tv * (inv * mapn.x) + bv * (inv * mapn.y) + nn * mapn.z);
+        \\    }
+        \\  }
         \\  float pixel = max(length(dfdx(in.world)), length(dfdy(in.world)));
         \\  if (part.c0.w > 0.0) {
         \\    float size = dot(part.c0.xyz, part.c0.xyz);
@@ -893,8 +913,11 @@ fn shader_source() -> []u8 {
         \\    normal = normalize(part.c0.xyz * n.x + part.c1.xyz * n.y + part.c2.xyz * n.z);
         \\    rough = clamp(rough + d.w, 0.0, 1.0);
         \\  }
-        \\  float metal = part.p.x;
+        \\  float metal = clamp(part.p.x * mr.b, 0.0, 1.0);
         \\  float ao = 1.0;
+        \\  if (part.mmeta.w > 0.0) {
+        \\    ao *= mix(1.0, aomap.sample(smooth, in.uv).r, part.mmeta.w);
+        \\  }
         \\  float3 studio = float3(0.0, 0.0, 0.0);
         \\  if (part.pbr.x > 0.5) {
         \\    float3 away = in.world - part.t.xyz;
@@ -934,7 +957,7 @@ fn shader_source() -> []u8 {
         \\    color += coat_and_sub(base.rgb, mn, mv, normalize(u.sun.xyz), u.sunc.rgb, part.coat, part.subc.rgb) * total_ao;
         \\  }
         \\  float pulse_mul = 1.0 + part.sway.y * u.res_c.z * (0.55 * u.res_a.z + 0.35 * u.res_a.w + 0.22 * u.res_b.x);
-        \\  color += part.glow.rgb * factor.x * pulse_mul + cut.rgb;
+        \\  color += part.glow.rgb * emap.sample(smooth, in.uv).rgb * factor.x * pulse_mul + cut.rgb;
         \\  if (u.shading.z > 0.5) { return finish_apart(color, apart, in.world, base.a, in.pos.xy, u, dim); }
         \\  return finish(color, in.world, base.a, in.pos.xy, u, dim);
         \\}
@@ -942,15 +965,17 @@ fn shader_source() -> []u8 {
         \\fragment Lit mesh_fragment(MeshOut in [[stage_in]], constant Uni& u [[buffer(0)]], constant Part& part [[buffer(1)]],
         \\    depth2d<float> shadow [[texture(0)]], texture2d<float> skin [[texture(1)]], depth2d<float> spot0 [[texture(2)]],
         \\    depth2d<float> spot1 [[texture(3)]], depth2d<float> spot2 [[texture(4)]], depth2d<float> spot3 [[texture(5)]],
-        \\    texture2d<float> dim [[texture(6)]], bool front [[front_facing]]) {
-        \\  return mesh_lit(in, u, part, shadow, skin, spot0, spot1, spot2, spot3, dim, front);
+        \\    texture2d<float> dim [[texture(6)]], texture2d<float> nmap [[texture(8)]], texture2d<float> mrmap [[texture(9)]],
+        \\    texture2d<float> aomap [[texture(10)]], texture2d<float> emap [[texture(11)]], bool front [[front_facing]]) {
+        \\  return mesh_lit(in, u, part, shadow, skin, spot0, spot1, spot2, spot3, dim, nmap, mrmap, aomap, emap, front);
         \\}
         \\
         \\fragment Lit glass_fragment(MeshOut in [[stage_in]], constant Uni& u [[buffer(0)]], constant Part& part [[buffer(1)]],
         \\    depth2d<float> shadow [[texture(0)]], texture2d<float> skin [[texture(1)]], depth2d<float> spot0 [[texture(2)]],
         \\    depth2d<float> spot1 [[texture(3)]], depth2d<float> spot2 [[texture(4)]], depth2d<float> spot3 [[texture(5)]],
-        \\    texture2d<float> dim [[texture(6)]], bool front [[front_facing]]) {
-        \\  Lit lit = mesh_lit(in, u, part, shadow, skin, spot0, spot1, spot2, spot3, dim, front);
+        \\    texture2d<float> dim [[texture(6)]], texture2d<float> nmap [[texture(8)]], texture2d<float> mrmap [[texture(9)]],
+        \\    texture2d<float> aomap [[texture(10)]], texture2d<float> emap [[texture(11)]], bool front [[front_facing]]) {
+        \\  Lit lit = mesh_lit(in, u, part, shadow, skin, spot0, spot1, spot2, spot3, dim, nmap, mrmap, aomap, emap, front);
         \\  lit.color.a = 0.0;
         \\  return lit;
         \\}
@@ -2222,6 +2247,15 @@ pub struct Gpu {
     depth_samples: usize,
 }
 
+pub struct ModelMaps {
+    pub normal_map: [2048]usize,
+    pub mr_map: [2048]usize,
+    pub ao_map: [2048]usize,
+    pub emissive_map: [2048]usize,
+    pub normal_scale: [2048]f32,
+    pub ao_strength: [2048]f32,
+}
+
 pub struct Models {
     pub loaded: i64,
     pub verts: [256]usize,
@@ -2235,6 +2269,7 @@ pub struct Models {
     pub start: [2048]i64,
     pub count: [2048]i64,
     pub skin: [2048]usize,
+    pub maps_ptr: usize,
     pub flags: [2048]i64,
     value: [20480]f32,
     detail: [8192]f32,
@@ -2244,7 +2279,44 @@ pub struct Models {
 }
 
 fn new_models() -> Models {
-    return Models { loaded: 0, verts: [256]usize{}, index: [256]usize{}, morphs: [256]usize{}, morph_count: [256]i64{}, vert_count: [256]i64{}, first: [256]i64{}, parts: [256]i64{}, total: 0, start: [2048]i64{}, count: [2048]i64{}, skin: [2048]usize{}, flags: [2048]i64{}, value: [20480]f32{}, detail: [8192]f32{}, pbr: [24576]f32{}, pbr_coat: [16384]f32{}, center: [6144]f64{} };
+    return Models { loaded: 0, verts: [256]usize{}, index: [256]usize{}, morphs: [256]usize{}, morph_count: [256]i64{}, vert_count: [256]i64{}, first: [256]i64{}, parts: [256]i64{}, total: 0, start: [2048]i64{}, count: [2048]i64{}, skin: [2048]usize{}, maps_ptr: 0, flags: [2048]i64{}, value: [20480]f32{}, detail: [8192]f32{}, pbr: [24576]f32{}, pbr_coat: [16384]f32{}, center: [6144]f64{} };
+}
+
+fn ensure_model_maps(var models: Models) -> usize {
+    if models.maps_ptr == 0 {
+        models.maps_ptr = heap_zeroed(mem::size_of<ModelMaps>());
+    }
+    return models.maps_ptr;
+}
+
+pub fn model_map_tex(models: Models, k: i64, slot: i64) -> usize {
+    if models.maps_ptr == 0 {
+        return 0;
+    }
+    // SAFETY: maps_ptr came from heap_zeroed(size_of<ModelMaps>()) and stays alive for process lifetime.
+    let p = unsafe ptr_from_int<ptr<const ModelMaps>>(models.maps_ptr);
+    if slot == 0 {
+        return unsafe p.*.normal_map[k];
+    }
+    if slot == 1 {
+        return unsafe p.*.mr_map[k];
+    }
+    if slot == 2 {
+        return unsafe p.*.ao_map[k];
+    }
+    return unsafe p.*.emissive_map[k];
+}
+
+fn model_map_scale(models: Models, k: i64, which: i64) -> f32 {
+    if models.maps_ptr == 0 {
+        return 0.0;
+    }
+    // SAFETY: maps_ptr came from heap_zeroed(size_of<ModelMaps>()) and stays alive for process lifetime.
+    let p = unsafe ptr_from_int<ptr<const ModelMaps>>(models.maps_ptr);
+    if which == 0 {
+        return unsafe p.*.normal_scale[k];
+    }
+    return unsafe p.*.ao_strength[k];
 }
 
 fn word(bytes: []u8, at: i64) -> i64 {
@@ -2268,15 +2340,16 @@ fn pointer_at(address: usize) -> usize {
     return cast<usize>(word(bytes, 0) + word(bytes, 4) * 4294967296);
 }
 
-fn skin_options(o: Objc, kit: usize) -> usize {
+fn skin_options(o: Objc, kit: usize, is_srgb: bool) -> usize {
     let options = send0(o, class(c"NSMutableDictionary"), c"dictionary");
     let yes = send_bool(o, class(c"NSNumber"), c"numberWithBool:", true);
+    let srgb_val = send_bool(o, class(c"NSNumber"), c"numberWithBool:", is_srgb);
     // SAFETY: looks up 2 constants of the loaded framework.
     let srgb = pointer_at(unsafe dlsym(kit, c"MTKTextureLoaderOptionSRGB"));
     // SAFETY: as above.
     let mips = pointer_at(unsafe dlsym(kit, c"MTKTextureLoaderOptionGenerateMipmaps"));
     if srgb != 0 {
-        send2(o, options, c"setObject:forKey:", yes, srgb);
+        send2(o, options, c"setObject:forKey:", srgb_val, srgb);
     }
     if mips != 0 {
         send2(o, options, c"setObject:forKey:", yes, mips);
@@ -2284,7 +2357,8 @@ fn skin_options(o: Objc, kit: usize) -> usize {
     return options;
 }
 
-fn model_parts(var models: Models, id: i64, bytes: []u8, skins: [96]usize) -> void {
+fn model_parts(var models: Models, id: i64, bytes: []u8, skins: [256]usize) -> void {
+    let version = word(bytes, 4);
     let parts = word(bytes, 8);
     models.first[id] = models.total;
     models.parts[id] = parts;
@@ -2294,12 +2368,41 @@ fn model_parts(var models: Models, id: i64, bytes: []u8, skins: [96]usize) -> vo
         models.start[k] = word(bytes, from);
         models.count[k] = word(bytes, from + 4);
         let picture = word(bytes, from + 8);
-        if picture >= 1 and picture <= 96 {
+        if picture >= 1 and picture <= 255 {
             models.skin[k] = skins[picture - 1];
         }
         models.flags[k] = word(bytes, from + 12);
         for 0..10 |j| {
             models.value[k * 10 + j] = cast<f32>(signed(bytes, from + 16 + j * 4));
+        }
+        if version == 3 {
+            let maps_word = word(bytes, from + 56);
+            let scales_word = word(bytes, from + 60);
+            if maps_word != 0 {
+                let maddr = ensure_model_maps(var models);
+                if maddr != 0 {
+                    // SAFETY: maddr came from heap_zeroed(size_of<ModelMaps>()).
+                    let mp = unsafe ptr_from_int<ptr<ModelMaps>>(maddr);
+                    let ni = maps_word % 256;
+                    let mi = (maps_word / 256) % 256;
+                    let ai = (maps_word / 65536) % 256;
+                    let ei = (maps_word / 16777216) % 256;
+                    if ni >= 1 and ni <= 255 {
+                        unsafe mp.*.normal_map[k] = skins[ni - 1];
+                    }
+                    if mi >= 1 and mi <= 255 {
+                        unsafe mp.*.mr_map[k] = skins[mi - 1];
+                    }
+                    if ai >= 1 and ai <= 255 {
+                        unsafe mp.*.ao_map[k] = skins[ai - 1];
+                    }
+                    if ei >= 1 and ei <= 255 {
+                        unsafe mp.*.emissive_map[k] = skins[ei - 1];
+                    }
+                    unsafe mp.*.normal_scale[k] = cast<f32>(cast<f64>(scales_word % 65536) / 1000.0);
+                    unsafe mp.*.ao_strength[k] = cast<f32>(cast<f64>((scales_word / 65536) % 65536) / 1000.0);
+                }
+            }
         }
         if models.flags[k] % 2 == 1 {
             part_center(var models, k, bytes, 24 + parts * 64);
@@ -2554,6 +2657,12 @@ fn part_fill(models: Models, scene: Scene, i: i64, k: i64, compat: bool, var par
     part[28] = cast<f32>(cast<f64>(scene.gspecular[i]) / 1000.0);
     part[29] = cast<f32>(cast<f64>(mesh_fresnel(scene, i)) / 1000.0);
     part[30] = cast<f32>((models.flags[k] / 16) % 2);
+    if model_map_tex(models, k, 0) != 0 {
+        part[42] = model_map_scale(models, k, 0);
+    }
+    if model_map_tex(models, k, 2) != 0 {
+        part[43] = model_map_scale(models, k, 1);
+    }
     if models.pbr[k * 12] > cast<f32>(0.0) {
         for 0..12 |j| {
             part[44 + j] = models.pbr[k * 12 + j];
@@ -2595,9 +2704,11 @@ pub fn load_meshes(o: Objc, var gpu: Gpu, dir: usize, names: fn(i64) -> []u8, co
     let kit = unsafe dlopen(c"/System/Library/Frameworks/MetalKit.framework/MetalKit", 2);
     var loader: usize = 0;
     var options: usize = 0;
+    var linear_options: usize = 0;
     if kit != 0 {
         loader = send1(o, send0(o, class(c"MTKTextureLoader"), c"alloc"), c"initWithDevice:", gpu.device);
-        options = skin_options(o, kit);
+        options = skin_options(o, kit, true);
+        linear_options = skin_options(o, kit, false);
     }
     for 0..math::min<i64>(count, 256) |id| {
         let name = names(id);
@@ -2624,21 +2735,27 @@ pub fn load_meshes(o: Objc, var gpu: Gpu, dir: usize, names: fn(i64) -> []u8, co
         let indices_at = vertices_at + vertices * 32;
         var image_at = indices_at + indices * 4;
         let version = word(bytes, 4);
-        if word(bytes, 0) != 1213418827 or (version != 1 and version != 2) or image_at > length or vertices == 0 or indices == 0 or gpu.meshes.total + parts > 2048 {
+        if word(bytes, 0) != 1213418827 or (version != 1 and version != 2 and version != 3) or image_at > length or vertices == 0 or indices == 0 or gpu.meshes.total + parts > 2048 {
             continue;
         }
-        var skins = [96]usize{};
+        var skins = [256]usize{};
         for 0..images |k| {
             if image_at + 4 > length {
                 break;
             }
-            let size = word(bytes, image_at);
+            let raw_size = word(bytes, image_at);
+            let is_linear = version == 3 and raw_size >= 2147483648;
+            let size = raw_size % 2147483648;
             if image_at + 4 + size > length {
                 break;
             }
-            if k < 96 and loader != 0 {
+            if k < 255 and loader != 0 {
                 let picture = send2(o, class(c"NSData"), c"dataWithBytes:length:", at + cast<usize>(image_at + 4), cast<usize>(size));
-                skins[k] = send3(o, loader, c"newTextureWithData:options:error:", picture, options, 0);
+                var opt = options;
+                if is_linear {
+                    opt = linear_options;
+                }
+                skins[k] = send3(o, loader, c"newTextureWithData:options:error:", picture, opt, 0);
             }
             image_at = image_at + 4 + (size + 3) / 4 * 4;
         }
@@ -2647,7 +2764,7 @@ pub fn load_meshes(o: Objc, var gpu: Gpu, dir: usize, names: fn(i64) -> []u8, co
         gpu.meshes.vert_count[id] = vertices;
         gpu.meshes.morph_count[id] = 0;
         gpu.meshes.morphs[id] = 0;
-        if version == 2 and image_at + 4 <= length {
+        if (version == 2 or version == 3) and image_at + 4 <= length {
             let mcount = word(bytes, image_at);
             let mbytes = mcount * vertices * 24;
             if mcount > 0 and mcount <= 8 and image_at + 4 + mbytes <= length {
@@ -4051,6 +4168,26 @@ fn draw_mesh_part(o: Objc, gpu: Gpu, scene: Scene, encoder: usize, i: i64, k: i6
             skin = gpu.white;
         }
         send2(o, encoder, c"setFragmentTexture:atIndex:", skin, 1);
+        var nmap = model_map_tex(gpu.meshes, k, 0);
+        if nmap == 0 {
+            nmap = gpu.white;
+        }
+        send2(o, encoder, c"setFragmentTexture:atIndex:", nmap, 8);
+        var mrmap = model_map_tex(gpu.meshes, k, 1);
+        if mrmap == 0 {
+            mrmap = gpu.white;
+        }
+        send2(o, encoder, c"setFragmentTexture:atIndex:", mrmap, 9);
+        var aomap = model_map_tex(gpu.meshes, k, 2);
+        if aomap == 0 {
+            aomap = gpu.white;
+        }
+        send2(o, encoder, c"setFragmentTexture:atIndex:", aomap, 10);
+        var emap = model_map_tex(gpu.meshes, k, 3);
+        if emap == 0 {
+            emap = gpu.white;
+        }
+        send2(o, encoder, c"setFragmentTexture:atIndex:", emap, 11);
     }
     if mode == 0 {
         let sides = mesh_sides(gpu.meshes, k, part);
@@ -4448,6 +4585,10 @@ pub fn draw_scene_full(o: Objc, var gpu: Gpu, scene: Scene, var canvas: Canvas, 
             seen_tex = gpu.shadow;
         }
         send2(o, encoder, c"setFragmentTexture:atIndex:", seen_tex, 7);
+        send2(o, encoder, c"setFragmentTexture:atIndex:", gpu.white, 8);
+        send2(o, encoder, c"setFragmentTexture:atIndex:", gpu.white, 9);
+        send2(o, encoder, c"setFragmentTexture:atIndex:", gpu.white, 10);
+        send2(o, encoder, c"setFragmentTexture:atIndex:", gpu.white, 11);
         draw_shapes(o, gpu, encoder, batch);
         if with_meshes {
             send1(o, encoder, c"setRenderPipelineState:", gpu.mesh);
