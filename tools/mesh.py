@@ -6,13 +6,14 @@
 dir の下の <名前>.glb を <出力>/<名前>.mesh にする (元より新しければ飛ばす)。Web は glb をそのまま読むので要らない。
 
 .mesh (どれも little endian の 4 バイト):
-  先頭 6 語: "KMSH"・版 (1、またはモーフ付きは 2)・部分の数・画像の数・頂点の数・番号の数
+  先頭 6 語: "KMSH"・版 (1、モーフ付きは 2、PBR マップ付きは 3)・部分の数・画像の数・頂点の数・番号の数
   部分ごとに 16 語: 番号の始め・番号の数・画像 (1 始まり。0 は無し)・旗 (1: 透ける、2: 両面、4: 光を受けない、8: 影を落とさない)・
-    色 4 (線形。百万倍)・光る色 3 (強さを掛けた物。百万倍)・金属・粗さ・上塗り (百万倍)・予備 2
+    色 4 (線形。百万倍)・光る色 3 (強さを掛けた物。百万倍)・金属・粗さ・上塗り (百万倍)・
+    版 3 のみ追加マップ 4 つ (法線・金属粗さ・AO・発光、各 1 バイト 1 始まり。0 は無し)・法線の強さ (下位 16bit, 千倍) と AO の強さ (上位 16bit, 千倍)
   頂点: f32 を 8 個 (位置 3・法線 3・uv 2) ずつ。節の変換は掛けてある。
   番号: u32 (頂点の通し番号)。3 つで 1 枚の三角。
-  画像ごとに: 長さ (バイト)・PNG か JPEG の中身 (4 の倍数まで 0 で埋める)。色の画像だけを使う。
-  版 2 のみ (画像の後ろ): モーフ数 (u32, 1..8) + モーフごとに全頂点 × 6 f32 (位置差分 3・法線差分 3)。
+  画像ごとに: 長さ (バイト。版 3 で線形マップの時は最上位ビット 0x80000000 を立てる)・PNG か JPEG の中身 (4 の倍数まで 0 で埋める)。
+  版 2・3 (モーフがある場合のみ、画像の後ろ): モーフ数 (u32, 1..8) + モーフごとに全頂点 × 6 f32 (位置差分 3・法線差分 3)。
 
 透過 (KHR_materials_transmission) は薄い半透明に置き換える (Web の読み方と同じ)。
 材質の extras の shadow が false なら、その部分は影を落とさない。
@@ -201,6 +202,20 @@ def flat_normals(vertices, indices):
     return out, array.array("I", range(len(indices)))
 
 
+def pick_texture(doc, tex_info, is_linear, images):
+    if not tex_info or "index" not in tex_info:
+        return 0
+    source = doc["textures"][tex_info["index"]].get("source")
+    if source is None:
+        return 0
+    key = (source, is_linear)
+    if key not in images:
+        if len(images) >= 255:
+            return 0
+        images[key] = len(images) + 1
+    return images[key]
+
+
 def material_words(doc, index, images):
     spec = doc["materials"][index] if index is not None else {}
     pbr = spec.get("pbrMetallicRoughness", {})
@@ -222,15 +237,21 @@ def material_words(doc, index, images):
     strength = extensions.get("KHR_materials_emissive_strength", {}).get("emissiveStrength", 1.0)
     glow = [c * strength for c in spec.get("emissiveFactor", [0.0, 0.0, 0.0])]
     coat = extensions.get("KHR_materials_clearcoat", {}).get("clearcoatFactor", 0.0)
-    image = 0
-    if "baseColorTexture" in pbr:
-        source = doc["textures"][pbr["baseColorTexture"]["index"]].get("source")
-        if source is not None:
-            if source not in images:
-                images[source] = len(images) + 1
-            image = images[source]
+    image = pick_texture(doc, pbr.get("baseColorTexture"), False, images)
+    normal_info = spec.get("normalTexture")
+    normal_idx = pick_texture(doc, normal_info, True, images)
+    normal_scale = normal_info.get("scale", 1.0) if normal_idx else 1.0
+    mr_idx = pick_texture(doc, pbr.get("metallicRoughnessTexture"), True, images)
+    ao_info = spec.get("occlusionTexture")
+    ao_idx = pick_texture(doc, ao_info, True, images)
+    ao_strength = ao_info.get("strength", 1.0) if ao_idx else 1.0
+    emissive_idx = pick_texture(doc, spec.get("emissiveTexture"), False, images)
+    extra_maps = normal_idx | (mr_idx << 8) | (ao_idx << 16) | (emissive_idx << 24)
+    n_milli = min(65535, max(0, int(round(normal_scale * 1000))))
+    ao_milli = min(65535, max(0, int(round(ao_strength * 1000))))
+    extra_scales = n_milli | (ao_milli << 16)
     values = color + glow + [pbr.get("metallicFactor", 1.0), pbr.get("roughnessFactor", 1.0), coat]
-    return image, flags, [int(round(v * MILLION)) for v in values]
+    return image, flags, [int(round(v * MILLION)) for v in values], extra_maps, extra_scales
 
 
 def shrink(raw, limit, mime):
@@ -319,8 +340,8 @@ def bake(source, target, limit):
                 packed, picked = flat_normals(packed, picked)
             final_count = len(packed) // 8
             base = len(vertices) // 8
-            image, flags, values = material_words(doc, primitive.get("material"), images)
-            parts.append([len(indices), len(picked), image, flags] + values + [0, 0])
+            image, flags, values, extra_maps, extra_scales = material_words(doc, primitive.get("material"), images)
+            parts.append([len(indices), len(picked), image, flags] + values + [extra_maps, extra_scales])
             vertices.extend(packed)
             indices.extend(array.array("I", [i + base for i in picked]) if base else picked)
             if morph_count > 0:
@@ -341,19 +362,21 @@ def bake(source, target, limit):
                     else:
                         morph_buffers[t_idx].extend(array.array("f", bytes(final_count * 24)))
 
-    version = 2 if morph_count > 0 else 1
+    has_pbr_maps = any(part[14] != 0 for part in parts)
+    version = 3 if has_pbr_maps else (2 if morph_count > 0 else 1)
     out = bytearray(struct.pack("<6I", MAGIC, version, len(parts), len(images), len(vertices) // 8, len(indices)))
     for part in parts:
-        out += struct.pack("<4I12i", *part)
+        out += struct.pack("<4I10i2I", *part)
     if sys.byteorder != "little":
         vertices.byteswap()
         indices.byteswap()
     out += vertices.tobytes()
     out += indices.tobytes()
-    for index, _slot in sorted(images.items(), key=lambda item: item[1]):
+    for (index, is_linear), _slot in sorted(images.items(), key=lambda item: item[1]):
         spec = doc["images"][index]
         raw = shrink(bytes(view_bytes(doc, blob, spec["bufferView"])), limit, spec.get("mimeType", "image/png"))
-        out += struct.pack("<I", len(raw)) + raw + b"\0" * (-len(raw) % 4)
+        size_word = len(raw) | (0x80000000 if (version == 3 and is_linear) else 0)
+        out += struct.pack("<I", size_word) + raw + b"\0" * (-len(raw) % 4)
     if morph_count > 0:
         out += struct.pack("<I", morph_count)
         for mb in morph_buffers:
