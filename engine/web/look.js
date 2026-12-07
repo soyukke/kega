@@ -3557,6 +3557,77 @@ export function createLook(canvasHost, materials = {}, values) {
     copy.object.visible = true;
     return copy;
   }
+  const meshBatches = [];
+  const meshBatchCapacity = 64;
+  const meshMatrix = new THREE.Matrix4();
+  const batchSources = [];
+  function batchSource(id) {
+    if (batchSources[id] !== undefined) return batchSources[id];
+    const root = templates[id];
+    if (!root) return null;
+    let source = null;
+    let count = 0;
+    root.updateMatrixWorld(true);
+    root.traverseVisible((node) => {
+      if (!node.isMesh) return;
+      count += 1;
+      const material = node.material;
+      if (node.isSkinnedMesh || node.isInstancedMesh || Array.isArray(material) || !material.isMeshStandardMaterial ||
+          material.transparent || !material.depthWrite || !material.depthTest || material.userData.kegaDiorama ||
+          material.userData.kegaDetail || material.userData.kegaPbr ||
+          node.morphTargetInfluences || node.customDepthMaterial || node.customDistanceMaterial) return;
+      const local = new THREE.Matrix4().copy(root.matrixWorld).invert().multiply(node.matrixWorld);
+      if (local.elements.every((value, i) => value === (i % 5 === 0 ? 1 : 0))) source = node;
+    });
+    return (batchSources[id] = count === 1 ? source : null);
+  }
+
+  function placeMesh(matrix, m) {
+    const s = (m.scale * M) / 100000;
+    const b = m.basis;
+    matrix.set(b[0] * s, b[1] * s, b[2] * s, m.x * M, b[3] * s, b[4] * s, b[5] * s, m.y * M, b[6] * s, b[7] * s, b[8] * s, m.z * M, 0, 0, 0, 1);
+  }
+
+  function batchable(m) {
+    if (m.clip || m.melts || m.morphs || m.auras || m.coat || m.sway || m.scale <= 0) return false;
+    const [a, b, c, d, e, f, g, h, i] = m.basis;
+    const tolerance = 500000;
+    return Math.abs(a * b + d * e + g * h) < tolerance &&
+      Math.abs(a * c + d * f + g * i) < tolerance &&
+      Math.abs(b * c + e * f + h * i) < tolerance &&
+      a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g) > 0;
+  }
+
+  function updateMeshBatch(slot, source, list, start, count) {
+    let entry = meshBatches[slot];
+    if (entry?.source !== source) {
+      if (entry) {
+        scene.remove(entry.object);
+        entry.object.dispose();
+        entry.materials?.forEach(({ material }) => material.dispose());
+      }
+      const object = new THREE.InstancedMesh(source.geometry, source.material, meshBatchCapacity);
+      object.castShadow = source.castShadow;
+      object.receiveShadow = source.receiveShadow;
+      object.frustumCulled = false;
+      object.renderOrder = source.renderOrder;
+      object.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      scene.add(object);
+      entry = { source, object, materials: null, key: 0 };
+      meshBatches[slot] = entry;
+    }
+    const m = list[start];
+    paint(entry, m.color, m.glow, m.specular ?? 1000, m.fresnel ?? m.specular ?? 1000);
+    const mesh = entry.object;
+    mesh.visible = true;
+    mesh.count = count;
+    for (let i = 0; i < count; i += 1) {
+      placeMesh(meshMatrix, list[start + i]);
+      mesh.setMatrixAt(i, meshMatrix);
+    }
+    mesh.instanceMatrix.needsUpdate = true;
+  }
+
   // 光の殻: メッシュの元の写しを殻の材質で描く (メッシュの写しと別に、殻の数だけ作って使い回す)。
   const auraCopies = [];
   const AURA_ORDER = 100000;
@@ -3842,6 +3913,7 @@ export function createLook(canvasHost, materials = {}, values) {
       }
     });
     templates[id] = object;
+    batchSources[id] = undefined;
   }
 
   // 種類ごとの [広がり, 重力 (上が正), 大きくなる量]。0 火花、1 炎、2 しぶき、3 煙。重力は set_burst_motion で替わる。
@@ -3998,6 +4070,7 @@ export function createLook(canvasHost, materials = {}, values) {
         addPart(values[at], end, values.slice(at + 1, at + 16));
       }
       templates[id] = object;
+      batchSources[id] = undefined;
     },
     loadMesh,
     // メッシュ (kizu の draw_mesh の引数)。basis は行優先の 3x3 (1/100000)、scale は 1/1000。
@@ -4006,14 +4079,30 @@ export function createLook(canvasHost, materials = {}, values) {
       const used = [];
       const auraUsed = [];
       let auras = 0;
-      for (const m of list$) {
+      let batchesUsed = 0;
+      for (let index = 0; index < list$.length; index += 1) {
+        const m = list$[index];
         if (!templates[m.id]) continue;
+        const source = !dioramaActive && list$[index + 1]?.id === m.id && batchable(m) && batchSource(m.id);
+        if (source) {
+          let count = 1;
+          while (count < meshBatchCapacity && index + count < list$.length) {
+            const next = list$[index + count];
+            if (next.id !== m.id || next.color !== m.color || next.glow !== m.glow ||
+                next.specular !== m.specular || next.fresnel !== m.fresnel || !batchable(next)) break;
+            count += 1;
+          }
+          if (count > 1) {
+            updateMeshBatch(batchesUsed, source, list$, index, count);
+            batchesUsed += 1;
+            index += count - 1;
+            continue;
+          }
+        }
         const k = used[m.id] ?? 0;
         used[m.id] = k + 1;
         const copy = meshCopy(m.id, k);
-        const s = (m.scale * M) / 100000;
-        const b = m.basis;
-        copy.object.matrix.set(b[0] * s, b[1] * s, b[2] * s, m.x * M, b[3] * s, b[4] * s, b[5] * s, m.y * M, b[6] * s, b[7] * s, b[8] * s, m.z * M, 0, 0, 0, 1);
+        placeMesh(copy.object.matrix, m);
         copy.object.matrixWorldNeedsUpdate = true;
         if ((m.clip || m.melts) && !copy.materials) copy.key = undefined;
         paint(copy, m.color, m.glow, m.specular ?? 1000, m.fresnel ?? m.specular ?? 1000, m.coat, m.sway);
@@ -4034,6 +4123,7 @@ export function createLook(canvasHost, materials = {}, values) {
           auras += 1;
         }
       }
+      for (let k = batchesUsed; k < meshBatches.length; k += 1) meshBatches[k].object.visible = false;
       copies.forEach((pool, id) => {
         for (let k = used[id] ?? 0; k < pool.length; k += 1) pool[k].object.visible = false;
       });
