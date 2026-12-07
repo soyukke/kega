@@ -95,6 +95,7 @@ fn win_shader_source() -> []u8 {
         \\  float4 wobstacle[16];
         \\};
         \\cbuffer Shafts : register(b6) { float4 shaft_data[96]; };
+        \\cbuffer MeshPoses : register(b7) { float4 poses[256]; };
         \\StructuredBuffer<float> verts : register(t0);
         \\StructuredBuffer<Inst> insts : register(t1);
         \\Texture2D<float> shadow : register(t2);
@@ -404,14 +405,20 @@ fn win_shader_source() -> []u8 {
         \\  }
         \\}
         \\
-        \\MeshOut mesh_vertex(uint vid : SV_VertexID) {
+        \\MeshOut mesh_vertex(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
         \\  uint v = vid * 8;
         \\  float3 p = float3(corners[v], corners[v + 1], corners[v + 2]);
         \\  float3 n = float3(corners[v + 3], corners[v + 4], corners[v + 5]);
         \\  apply_morph(vid, p, n);
         \\  float3x3 r = float3x3(pc0.xyz, pc1.xyz, pc2.xyz);
+        \\  float3 t = pt.xyz;
+        \\  if (pq.w > 0.5) {
+        \\    uint at = iid * 4;
+        \\    r = float3x3(poses[at].xyz, poses[at + 1].xyz, poses[at + 2].xyz);
+        \\    t = poses[at + 3].xyz;
+        \\  }
         \\  MeshOut o;
-        \\  o.world = mul(p, r) + pt.xyz;
+        \\  o.world = mul(p, r) + t;
         \\  o.world += sway_offset(o.world, psway.xyz);
         \\  o.pos = mul(view_proj, float4(o.world, 1.0));
         \\  o.normal = mul(n, r);
@@ -420,12 +427,19 @@ fn win_shader_source() -> []u8 {
         \\}
         \\
         \\struct CutShadowOut { float4 pos : SV_Position; float3 local : LOCAL; };
-        \\CutShadowOut mesh_shadow_vertex(uint vid : SV_VertexID) {
+        \\CutShadowOut mesh_shadow_vertex(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
         \\  uint v = vid * 8;
         \\  float3 p = float3(corners[v], corners[v + 1], corners[v + 2]);
         \\  float3 n = float3(corners[v + 3], corners[v + 4], corners[v + 5]);
         \\  apply_morph(vid, p, n);
-        \\  CutShadowOut o; o.pos = mul(caster, float4(mul(p, float3x3(pc0.xyz, pc1.xyz, pc2.xyz)) + pt.xyz, 1.0)); o.local = p; return o;
+        \\  float3x3 r = float3x3(pc0.xyz, pc1.xyz, pc2.xyz);
+        \\  float3 t = pt.xyz;
+        \\  if (pq.w > 0.5) {
+        \\    uint at = iid * 4;
+        \\    r = float3x3(poses[at].xyz, poses[at + 1].xyz, poses[at + 2].xyz);
+        \\    t = poses[at + 3].xyz;
+        \\  }
+        \\  CutShadowOut o; o.pos = mul(caster, float4(mul(p, r) + t, 1.0)); o.local = p; return o;
         \\}
         \\
         \\// 光が届く割合 (0..1)。影の地図の 3x3 の比べた値をならす。
@@ -2091,6 +2105,7 @@ pub struct WinGpu {
     mark: usize,
     mesh_shadow_vs: usize,
     mesh_shadow_ps: usize,
+    mesh_poses: usize,
     part: usize,
     caster: usize,
     spot_view: [4]usize,
@@ -2287,7 +2302,7 @@ pub fn win_address_words(view: []usize) -> usize {
 }
 
 pub fn win_open_gpu(device: usize, context: usize) -> WinGpu {
-    var gpu = WinGpu { device: device, context: context, shape_vs: 0, shape_ps: 0, shadow_vs: 0, mesh_vs: 0, mesh_ps: 0, aura_vs: 0, aura_ps: 0, glass_ps: 0, puff_vs: 0, puff_ps: 0, water_vs: 0, water_ps: 0, water_cb: 0, shaft_vs: 0, shaft_ps: 0, shaft_buf: 0, optics_ps: 0, opt_tex: 0, opt_target: 0, opt_view: 0, puffs: 0, puffs_view: 0, mark: 0, mesh_shadow_vs: 0, mesh_shadow_ps: 0, part: 0, caster: 0, spot_view: [4]usize{}, spot_target: [4]usize{}, seen_view: 0, seen_target: 0, dim_view: 0, dim_target: 0, dim_ps: 0, blur_ps: 0, chain_ps: 0, join_ps: 0, compat_filter_ps: 0, compat_down_ps: 0, compat_up_ps: 0, post_made: false, even: 0, ldr: 0, ldr_view: 0, hdr: 0, hdr_view: 0, hdr_many: 0, hdr_target: 0, glow_a_target: [7]usize{}, glow_a_view: [7]usize{}, glow_b_target: [7]usize{}, glow_b_view: [7]usize{}, glow_w: [7]i64{}, glow_h: [7]i64{}, smooth: 0, depth_read: 0, white: 0, color: 0, color_target: 0, meshes: new_models(), look: default_look(), sky_vs: 0, sky_ps: 0, overlay_ps: 0, uniform: 0, batch: 0, place: 0, verts: 0, verts_view: 0, instances: 0, instances_view: 0, first: [5]i64{}, count: [5]i64{}, shadow_view: 0, shadow_target: 0, shadow_made: 0, compare: 0, solid: 0, sides: [4]usize{}, depth_less: 0, depth_always: 0, blend: 0, depth_target: 0, depth_width: 0, depth_height: 0, layer: 0, layer_view: 0, layer_width: 0, layer_serial: -1, layer_height: 0, photo_ps: 0, photo_full: 0, photo_full_target: 0, photo_full_view: 0, photo_full_width: 0, photo_full_height: 0, photo_asks: new_photo_asks(), view_full: 0, view_full_target: 0, view_full_view: 0, view_full_width: 0, view_full_height: 0, failed: false, samples: 0 };
+    var gpu = WinGpu { device: device, context: context, shape_vs: 0, shape_ps: 0, shadow_vs: 0, mesh_vs: 0, mesh_ps: 0, aura_vs: 0, aura_ps: 0, glass_ps: 0, puff_vs: 0, puff_ps: 0, water_vs: 0, water_ps: 0, water_cb: 0, shaft_vs: 0, shaft_ps: 0, shaft_buf: 0, optics_ps: 0, opt_tex: 0, opt_target: 0, opt_view: 0, puffs: 0, puffs_view: 0, mark: 0, mesh_shadow_vs: 0, mesh_shadow_ps: 0, mesh_poses: 0, part: 0, caster: 0, spot_view: [4]usize{}, spot_target: [4]usize{}, seen_view: 0, seen_target: 0, dim_view: 0, dim_target: 0, dim_ps: 0, blur_ps: 0, chain_ps: 0, join_ps: 0, compat_filter_ps: 0, compat_down_ps: 0, compat_up_ps: 0, post_made: false, even: 0, ldr: 0, ldr_view: 0, hdr: 0, hdr_view: 0, hdr_many: 0, hdr_target: 0, glow_a_target: [7]usize{}, glow_a_view: [7]usize{}, glow_b_target: [7]usize{}, glow_b_view: [7]usize{}, glow_w: [7]i64{}, glow_h: [7]i64{}, smooth: 0, depth_read: 0, white: 0, color: 0, color_target: 0, meshes: new_models(), look: default_look(), sky_vs: 0, sky_ps: 0, overlay_ps: 0, uniform: 0, batch: 0, place: 0, verts: 0, verts_view: 0, instances: 0, instances_view: 0, first: [5]i64{}, count: [5]i64{}, shadow_view: 0, shadow_target: 0, shadow_made: 0, compare: 0, solid: 0, sides: [4]usize{}, depth_less: 0, depth_always: 0, blend: 0, depth_target: 0, depth_width: 0, depth_height: 0, layer: 0, layer_view: 0, layer_width: 0, layer_serial: -1, layer_height: 0, photo_ps: 0, photo_full: 0, photo_full_target: 0, photo_full_view: 0, photo_full_width: 0, photo_full_height: 0, photo_asks: new_photo_asks(), view_full: 0, view_full_target: 0, view_full_view: 0, view_full_width: 0, view_full_height: 0, failed: false, samples: 0 };
     if device == 0 or context == 0 {
         print("win: no Direct3D 11 device");
         gpu.failed = true;
@@ -2327,6 +2342,7 @@ pub fn win_open_gpu(device: usize, context: usize) -> WinGpu {
     gpu.batch = win_constants(device, 16);
     gpu.place = win_constants(device, 16);
     gpu.part = win_constants(device, 1072);
+    gpu.mesh_poses = win_constants(device, 4096);
     gpu.caster = win_constants(device, 64);
     gpu.water_cb = win_constants(device, 896);
     gpu.shaft_buf = win_constants(device, 1536);
@@ -2946,19 +2962,36 @@ fn win_draw_shapes(gpu: WinGpu, batch: Batch) -> void {
     }
 }
 
-fn win_draw_meshes(gpu: WinGpu, scene: Scene, see_through: bool, mode: i64) -> void {
-    for 0..scene.meshes |i| {
-        win_draw_one_mesh(gpu, scene, i, see_through, mode);
+fn win_draw_meshes(gpu: WinGpu, scene: Scene, mode: i64) -> void {
+    let special = mesh_effects(scene);
+    var poses = [1024]f32{};
+    var i: i64 = 0;
+    while i < scene.meshes {
+        var count: i64 = 1;
+        if gpu.mesh_poses != 0 {
+            count = mesh_run(gpu.meshes, scene, i, special, var poses);
+        }
+        if count == 1 {
+            win_draw_one_mesh(gpu, scene, i, mode);
+        } else {
+            let k = gpu.meshes.first[cast<i64>(scene.gid[i])];
+            if mode != 1 or (gpu.meshes.flags[k] / 8) % 2 == 0 {
+                let pose_view = poses.as_slice();
+                win_call6(gpu.context, 48, gpu.mesh_poses, 0, 0, win_address_f32(pose_view), 0, 0);
+                win_draw_mesh_part(gpu, scene, i, k, mode, count);
+            }
+        }
+        i = i + count;
     }
 }
 
-fn win_draw_one_mesh(gpu: WinGpu, scene: Scene, i: i64, see_through: bool, mode: i64) -> void {
+fn win_draw_one_mesh(gpu: WinGpu, scene: Scene, i: i64, mode: i64) -> void {
     let id = cast<i64>(scene.gid[i]);
     if id >= 0 and id < 256 and gpu.meshes.verts[id] != 0 {
         for 0..gpu.meshes.parts[id] |n| {
             let k = gpu.meshes.first[id] + n;
             let flags = gpu.meshes.flags[k];
-            if (flags % 2 == 1) == see_through and !(mode == 1 and (flags / 8) % 2 == 1) {
+            if flags % 2 == 0 and !(mode == 1 and (flags / 8) % 2 == 1) {
                 win_draw_part(gpu, scene, i, k, mode);
             }
         }
@@ -2966,6 +2999,10 @@ fn win_draw_one_mesh(gpu: WinGpu, scene: Scene, i: i64, see_through: bool, mode:
 }
 
 fn win_draw_part(gpu: WinGpu, scene: Scene, i: i64, k: i64, mode: i64) -> void {
+    win_draw_mesh_part(gpu, scene, i, k, mode, 1);
+}
+
+fn win_draw_mesh_part(gpu: WinGpu, scene: Scene, i: i64, k: i64, mode: i64, count: i64) -> void {
     let c = gpu.context;
     let id = cast<i64>(scene.gid[i]);
     var part = mesh_place(scene, i);
@@ -2981,6 +3018,7 @@ fn win_draw_part(gpu: WinGpu, scene: Scene, i: i64, k: i64, mode: i64) -> void {
     win_call3(c, 19, gpu.meshes.index[id], 42, 0);
     part_fill(gpu.meshes, scene, i, k, shade_compatibility(gpu.look), var part);
     fill_morph_part(gpu.meshes, scene, i, id, var part);
+    if count > 1 { part[31] = 1.0; }
     let part_view = part.as_slice();
     win_call6(c, 48, gpu.part, 0, 0, win_address_f32(part_view), 0, 0);
     if mode == 0 {
@@ -2994,7 +3032,11 @@ fn win_draw_part(gpu: WinGpu, scene: Scene, i: i64, k: i64, mode: i64) -> void {
     if mode == 0 {
         win_call1(c, 43, gpu.sides[mesh_sides(gpu.meshes, k, part)]);
     }
-    win_call3(c, 12, cast<usize>(gpu.meshes.count[k]), cast<usize>(gpu.meshes.start[k]), 0);
+    if count > 1 {
+        win_call5(c, 20, cast<usize>(gpu.meshes.count[k]), cast<usize>(count), cast<usize>(gpu.meshes.start[k]), 0, 0);
+    } else {
+        win_call3(c, 12, cast<usize>(gpu.meshes.count[k]), cast<usize>(gpu.meshes.start[k]), 0);
+    }
     if mode == 0 {
         win_call1(c, 43, gpu.solid);
     }
@@ -3046,7 +3088,7 @@ fn win_cast_shadows(gpu: WinGpu, scene: Scene, target: usize, size: i64, matrix:
     if scene.meshes > 0 and gpu.meshes.loaded > 0 {
         win_call3(c, 11, gpu.mesh_shadow_vs, 0, 0);
         win_call3(c, 9, gpu.mesh_shadow_ps, 0, 0);
-        win_draw_meshes(gpu, scene, false, mode);
+        win_draw_meshes(gpu, scene, mode);
     }
 }
 
@@ -3174,10 +3216,9 @@ fn win_draw_3d(var gpu: WinGpu, scene: Scene, target: usize, width: i64, height:
     }
     sort_clear(scene, gpu.meshes, camera.eye, camera.front, puffs, var batch);
     for 0..batch.clears |n| {
-        if batch.clear_kind[n] == 0 {
-            let i = batch.clear[n];
-            batch.clear[n] = k;
-            batch.clear_shape[n] = cast<i64>(scene.shape[i]);
+        if clear_kind(batch.clear[n]) == 0 {
+            let i = clear_index(batch.clear[n]);
+            batch.clear[n] = clear_item(0, k, cast<i64>(scene.shape[i]));
             let one = instance(scene, i);
             k = win_put_instance(var data, k, one);
         }
@@ -3194,7 +3235,7 @@ fn win_draw_3d(var gpu: WinGpu, scene: Scene, target: usize, width: i64, height:
 
     var nothing = [18]usize{};
     let nothing_view = nothing.as_slice();
-    var buffers = [7]usize{ gpu.uniform, gpu.batch, gpu.place, gpu.part, gpu.caster, gpu.water_cb, gpu.shaft_buf };
+    var buffers = [8]usize{ gpu.uniform, gpu.batch, gpu.place, gpu.part, gpu.caster, gpu.water_cb, gpu.shaft_buf, gpu.mesh_poses };
     let buffers_view = buffers.as_slice();
     var reads = [2]usize{ gpu.verts_view, gpu.instances_view };
     let reads_view = reads.as_slice();
@@ -3202,8 +3243,8 @@ fn win_draw_3d(var gpu: WinGpu, scene: Scene, target: usize, width: i64, height:
     win_call1(c, 43, gpu.solid);
     win_call1(c, 24, 4);
     win_call1(c, 17, 0);
-    win_call3(c, 7, 0, 7, win_address_words(buffers_view));
-    win_call3(c, 16, 0, 7, win_address_words(buffers_view));
+    win_call3(c, 7, 0, 8, win_address_words(buffers_view));
+    win_call3(c, 16, 0, 8, win_address_words(buffers_view));
     win_call3(c, 25, 0, 2, win_address_words(reads_view));
     var puff_reads = [1]usize{ gpu.puffs_view };
     let puff_reads_view = puff_reads.as_slice();
@@ -3265,7 +3306,7 @@ fn win_draw_3d(var gpu: WinGpu, scene: Scene, target: usize, width: i64, height:
     if scene.meshes > 0 and gpu.meshes.loaded > 0 {
         win_call3(c, 11, gpu.mesh_vs, 0, 0);
         win_call3(c, 9, gpu.mesh_ps, 0, 0);
-        win_draw_meshes(gpu, scene, false, 0);
+        win_draw_meshes(gpu, scene, 0);
     }
     if scene.waters > 0 {
         win_call2(c, 36, gpu.depth_read, 0);
@@ -3290,9 +3331,9 @@ fn win_draw_3d(var gpu: WinGpu, scene: Scene, target: usize, width: i64, height:
         let puff_dep_view = puff_dep.as_slice();
         win_call3(c, 8, 11, 1, win_address_words(puff_dep_view));
         for 0..batch.clears |n| {
-            let kind = batch.clear_kind[n];
+            let kind = clear_kind(batch.clear[n]);
             if kind == 3 {
-                let g = batch.clear[n];
+                let g = clear_index(batch.clear[n]);
                 var pvol = [268]f32{};
                 for 0..12 |m| {
                     pvol[m] = puffs.vol[g * 12 + m];
@@ -3306,13 +3347,13 @@ fn win_draw_3d(var gpu: WinGpu, scene: Scene, target: usize, width: i64, height:
             } else if kind == 1 {
                 win_call3(c, 11, gpu.mesh_vs, 0, 0);
                 win_call3(c, 9, gpu.glass_ps, 0, 0);
-                win_draw_part(gpu, scene, batch.clear[n], batch.clear_part[n], 0);
+                win_draw_part(gpu, scene, clear_index(batch.clear[n]), clear_part(batch.clear[n]), 0);
             } else {
                 win_call3(c, 11, gpu.shape_vs, 0, 0);
                 win_call3(c, 9, gpu.shape_ps, 0, 0);
                 if kind == 0 {
-                    let shape = batch.clear_shape[n];
-                    win_set_batch(gpu, gpu.first[shape], batch.clear[n]);
+                    let shape = clear_part(batch.clear[n]);
+                    win_set_batch(gpu, gpu.first[shape], clear_index(batch.clear[n]));
                     win_call4(c, 21, cast<usize>(gpu.count[shape]), 1, 0, 0);
                 } else if batch.counts[4] > 0 {
                     win_set_batch(gpu, gpu.first[4], batch.starts[4]);
