@@ -120,6 +120,10 @@ fn win_shader_source() -> []u8 {
         \\Texture2D<float4> glow5 : register(t21);
         \\Texture2D<float4> glow6 : register(t22);
         \\StructuredBuffer<float> morphs : register(t23);
+        \\Texture2D<float4> nmap : register(t24);
+        \\Texture2D<float4> mrmap : register(t25);
+        \\Texture2D<float4> aomap : register(t26);
+        \\Texture2D<float4> emap : register(t27);
         \\SamplerComparisonState compare : register(s0);
         \\SamplerState smooth : register(s1);
         \\SamplerState even : register(s2);
@@ -933,8 +937,27 @@ fn win_shader_source() -> []u8 {
         \\  base.rgb *= cut.a;
         \\  float2 factor = pq.z > 0.5 ? max(1.0 + i.uv, 0.0) : (1.0).xx;
         \\  base.rgb *= factor.x;
-        \\  float rough = clamp(pp.y * factor.y, 0.0, 1.0);
+        \\  float4 mr = mrmap.Sample(smooth, i.uv);
+        \\  float rough = clamp(pp.y * factor.y * mr.g, 0.0, 1.0);
         \\  float3 normal = front ? i.normal : -i.normal;
+        \\  if (pmmeta.z > 0.0) {
+        \\    float3 q0 = ddx(i.world);
+        \\    float3 q1 = -ddy(i.world);
+        \\    float2 st0 = ddx(i.uv);
+        \\    float2 st1 = -ddy(i.uv);
+        \\    float3 nn = normalize(normal);
+        \\    float3 q1perp = cross(q1, nn);
+        \\    float3 q0perp = cross(nn, q0);
+        \\    float3 tv = q1perp * st0.x + q0perp * st1.x;
+        \\    float3 bv = q1perp * st0.y + q0perp * st1.y;
+        \\    float det = max(dot(tv, tv), dot(bv, bv));
+        \\    if (det > 0.0) {
+        \\      float inv = rsqrt(det);
+        \\      float3 mapn = nmap.Sample(smooth, i.uv).xyz * 2.0 - 1.0;
+        \\      mapn.xy *= float2(pmmeta.z, -pmmeta.z);
+        \\      normal = normalize(tv * (inv * mapn.x) + bv * (inv * mapn.y) + nn * mapn.z);
+        \\    }
+        \\  }
         \\  float pixel = max(length(ddx(i.world)), length(ddy(i.world)));
         \\  if (pc0.w > 0.0) {
         \\    float size = dot(pc0.xyz, pc0.xyz);
@@ -951,8 +974,11 @@ fn win_shader_source() -> []u8 {
         \\#else
         \\  if (pp.w > 0.5) { return both(float4(to_srgb(base.rgb) * base.a, base.a), float4(base.rgb * base.a, base.a)); }
         \\#endif
-        \\  float metal = pp.x;
+        \\  float metal = clamp(pp.x * mr.b, 0.0, 1.0);
         \\  float ao = 1.0;
+        \\  if (pmmeta.w > 0.0) {
+        \\    ao *= lerp(1.0, aomap.Sample(smooth, i.uv).r, pmmeta.w);
+        \\  }
         \\  float3 studio = float3(0.0, 0.0, 0.0);
         \\  if (pbr.x > 0.5) {
         \\    float3 away = i.world - pt.xyz;
@@ -996,7 +1022,7 @@ fn win_shader_source() -> []u8 {
         \\    color *= 1.0 - 0.22 * pcoat.x * fcv;
         \\    color += coat_and_sub(base.rgb, mn, mv, normalize(sun.xyz), sunc.rgb, pcoat, psubc.rgb) * total_ao;
         \\  }
-        \\  color += pglow.rgb * factor.x * pulse_mul + cut.rgb;
+        \\  color += pglow.rgb * emap.Sample(smooth, i.uv).rgb * factor.x * pulse_mul + cut.rgb;
         \\#ifdef POST
         \\  if (shading.z > 0.5) { return finish_apart(color, apart, i.world, base.a, i.pos.xy); }
         \\#endif
@@ -2693,7 +2719,7 @@ fn win_resource_of(view: usize) -> usize {
     return made[0].value;
 }
 
-fn win_skin(gpu: WinGpu, at: usize, size: i64) -> usize {
+fn win_skin(gpu: WinGpu, at: usize, size: i64, is_linear: bool) -> usize {
     // SAFETY: the bytes are copied into the stream.
     let stream = unsafe SHCreateMemStream(at, cast<u32>(size));
     if stream == 0 {
@@ -2719,7 +2745,11 @@ fn win_skin(gpu: WinGpu, at: usize, size: i64) -> usize {
         let data_at = win_mut_address_words(var data_view);
         // SAFETY: rect is a GpRect and data is a BitmapData (32 bytes); 32bppARGB rows are BGRA.
         if width > 0 and height > 0 and unsafe GdipBitmapLockBits(bitmap[0].value, win_address_u32(rect_view), 1, 2498570, data_at) == 0 {
-            let texture = win_texture_with(gpu.device, width, height, 0, 91, 1, 40, 1);
+            var format: u32 = 91;
+            if is_linear {
+                format = 87;
+            }
+            let texture = win_texture_with(gpu.device, width, height, 0, format, 1, 40, 1);
             win_call6(gpu.context, 48, texture, 0, 0, data_view[2], data_view[1] % 4294967296, 0);
             view = win_make2(gpu.device, 7, texture, 0);
             if view != 0 {
@@ -2750,20 +2780,22 @@ fn win_open_model(var gpu: WinGpu, id: i64, at: usize, length: i64) -> void {
     let indices_at = vertices_at + vertices * 32;
     var image_at = indices_at + indices * 4;
     let version = word(bytes, 4);
-    if word(bytes, 0) != 1213418827 or (version != 1 and version != 2) or image_at > length or vertices == 0 or indices == 0 or gpu.meshes.total + parts > 2048 {
+    if word(bytes, 0) != 1213418827 or (version != 1 and version != 2 and version != 3) or image_at > length or vertices == 0 or indices == 0 or gpu.meshes.total + parts > 2048 {
         return;
     }
-    var skins = [96]usize{};
+    var skins = [256]usize{};
     for 0..images |k| {
         if image_at + 4 > length {
             break;
         }
-        let size = word(bytes, image_at);
+        let raw_size = word(bytes, image_at);
+        let is_linear = version == 3 and raw_size >= 2147483648;
+        let size = raw_size % 2147483648;
         if image_at + 4 + size > length {
             break;
         }
-        if k < 96 {
-            skins[k] = win_skin(gpu, at + cast<usize>(image_at + 4), size);
+        if k < 255 {
+            skins[k] = win_skin(gpu, at + cast<usize>(image_at + 4), size, is_linear);
         }
         image_at = image_at + 4 + (size + 3) / 4 * 4;
     }
@@ -2782,7 +2814,7 @@ fn win_open_model(var gpu: WinGpu, id: i64, at: usize, length: i64) -> void {
     gpu.meshes.vert_count[id] = vertices;
     gpu.meshes.morph_count[id] = 0;
     gpu.meshes.morphs[id] = 0;
-    if version == 2 and image_at + 4 <= length {
+    if (version == 2 or version == 3) and image_at + 4 <= length {
         let mcount = word(bytes, image_at);
         let mfloats = mcount * vertices * 6;
         if mcount > 0 and mcount <= 8 and image_at + 4 + mfloats * 4 <= length {
@@ -3028,6 +3060,14 @@ fn win_draw_mesh_part(gpu: WinGpu, scene: Scene, i: i64, k: i64, mode: i64, coun
         }
         let skin_view = skin.as_slice();
         win_call3(c, 8, 5, 1, win_address_words(skin_view));
+        var maps_srv = [4]usize{ model_map_tex(gpu.meshes, k, 0), model_map_tex(gpu.meshes, k, 1), model_map_tex(gpu.meshes, k, 2), model_map_tex(gpu.meshes, k, 3) };
+        for 0..4 |j| {
+            if maps_srv[j] == 0 {
+                maps_srv[j] = gpu.white;
+            }
+        }
+        let maps_view = maps_srv.as_slice();
+        win_call3(c, 8, 24, 4, win_address_words(maps_view));
     }
     if mode == 0 {
         win_call1(c, 43, gpu.sides[mesh_sides(gpu.meshes, k, part)]);
