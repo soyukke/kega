@@ -356,14 +356,20 @@ fn shader_source() -> []u8 {
         \\  }
         \\}
         \\
-        \\vertex MeshOut mesh_vertex(uint vid [[vertex_id]], const device float* verts [[buffer(0)]], constant Part& part [[buffer(1)]],
-        \\    constant Uni& u [[buffer(2)]], const device float* morphs [[buffer(4)]]) {
+        \\vertex MeshOut mesh_vertex(uint vid [[vertex_id]], uint iid [[instance_id]], const device float* verts [[buffer(0)]], constant Part& part [[buffer(1)]],
+        \\    constant Uni& u [[buffer(2)]], const device float* morphs [[buffer(4)]], constant float4* poses [[buffer(5)]]) {
         \\  float3 p = float3(verts[vid * 8], verts[vid * 8 + 1], verts[vid * 8 + 2]);
         \\  float3 n = float3(verts[vid * 8 + 3], verts[vid * 8 + 4], verts[vid * 8 + 5]);
         \\  apply_morph(vid, morphs, part, p, n);
         \\  float3x3 r = float3x3(part.c0.xyz, part.c1.xyz, part.c2.xyz);
+        \\  float3 t = part.t.xyz;
+        \\  if (part.q.w > 0.5) {
+        \\    uint at = iid * 4;
+        \\    r = float3x3(poses[at].xyz, poses[at + 1].xyz, poses[at + 2].xyz);
+        \\    t = poses[at + 3].xyz;
+        \\  }
         \\  MeshOut o;
-        \\  o.world = r * p + part.t.xyz;
+        \\  o.world = r * p + t;
         \\  o.world += sway_offset(o.world, part.sway.xyz, u);
         \\  o.pos = u.view_proj * float4(o.world, 1.0);
         \\  o.normal = r * n;
@@ -372,13 +378,19 @@ fn shader_source() -> []u8 {
         \\}
         \\
         \\struct CutShadowOut { float4 pos [[position]]; float3 local; };
-        \\vertex CutShadowOut mesh_shadow_vertex(uint vid [[vertex_id]], const device float* verts [[buffer(0)]], constant Part& part [[buffer(1)]],
-        \\    constant float4x4& caster [[buffer(3)]], const device float* morphs [[buffer(4)]]) {
+        \\vertex CutShadowOut mesh_shadow_vertex(uint vid [[vertex_id]], uint iid [[instance_id]], const device float* verts [[buffer(0)]], constant Part& part [[buffer(1)]],
+        \\    constant float4x4& caster [[buffer(3)]], const device float* morphs [[buffer(4)]], constant float4* poses [[buffer(5)]]) {
         \\  float3 p = float3(verts[vid * 8], verts[vid * 8 + 1], verts[vid * 8 + 2]);
         \\  float3 n = float3(verts[vid * 8 + 3], verts[vid * 8 + 4], verts[vid * 8 + 5]);
         \\  apply_morph(vid, morphs, part, p, n);
         \\  float3x3 r = float3x3(part.c0.xyz, part.c1.xyz, part.c2.xyz);
-        \\  CutShadowOut o; o.pos = caster * float4(r * p + part.t.xyz, 1.0); o.local = p; return o;
+        \\  float3 t = part.t.xyz;
+        \\  if (part.q.w > 0.5) {
+        \\    uint at = iid * 4;
+        \\    r = float3x3(poses[at].xyz, poses[at + 1].xyz, poses[at + 2].xyz);
+        \\    t = poses[at + 3].xyz;
+        \\  }
+        \\  CutShadowOut o; o.pos = caster * float4(r * p + t, 1.0); o.local = p; return o;
         \\}
         \\
         \\// 光が届く割合 (0..1)。影の地図の 3x3 の比べた値をならす。
@@ -2421,8 +2433,8 @@ pub fn part_world(models: Models, scene: Scene, i: i64, k: i64) -> [3]f64 {
     return out;
 }
 
-fn mesh_place(scene: Scene, i: i64) -> [268]f32 {
-    var part = [268]f32{};
+fn mesh_transform(scene: Scene, i: i64) -> [16]f32 {
+    var part = [16]f32{};
     let s = cast<f64>(scene.gscale[i]) / 100000000.0;
     for 0..3 |col| {
         for 0..3 |row| {
@@ -2432,6 +2444,15 @@ fn mesh_place(scene: Scene, i: i64) -> [268]f32 {
     part[12] = cast<f32>(cast<f64>(scene.gx[i]) / 1000.0);
     part[13] = cast<f32>(cast<f64>(scene.gy[i]) / 1000.0);
     part[14] = cast<f32>(cast<f64>(scene.gz[i]) / 1000.0);
+    return part;
+}
+
+fn mesh_place(scene: Scene, i: i64) -> [268]f32 {
+    let transform = mesh_transform(scene, i);
+    var part = [268]f32{};
+    for 0..16 |j| {
+        part[j] = transform[j];
+    }
     for 0..scene.cuts |j| {
         let at = j * 6;
         if scene.cut_data[at] == cast<i32>(i) {
@@ -2483,15 +2504,21 @@ fn fill_morph_part(models: Models, scene: Scene, mesh_i: i64, id: i64, var part:
     }
 }
 
-fn mesh_sides(models: Models, k: i64, part: [268]f32) -> i64 {
+fn mesh_mirrored(part: [16]f32) -> bool {
     let a = cast<f64>(part[0]) * (cast<f64>(part[5]) * cast<f64>(part[10]) - cast<f64>(part[6]) * cast<f64>(part[9]));
     let b = cast<f64>(part[1]) * (cast<f64>(part[4]) * cast<f64>(part[10]) - cast<f64>(part[6]) * cast<f64>(part[8]));
     let d = cast<f64>(part[2]) * (cast<f64>(part[4]) * cast<f64>(part[9]) - cast<f64>(part[5]) * cast<f64>(part[8]));
+    return a - b + d < 0.0;
+}
+
+fn mesh_sides(models: Models, k: i64, part: [268]f32) -> i64 {
     var sides = 0;
     if (models.flags[k] / 2) % 2 == 0 and part[72] == 0.0 and part[74] == 0.0 {
         sides = 2;
     }
-    if a - b + d < 0.0 {
+    var pose = [16]f32{};
+    for 0..16 |j| { pose[j] = part[j]; }
+    if mesh_mirrored(pose) {
         sides = sides + 1;
     }
     return sides;
@@ -3622,7 +3649,7 @@ fn shape_alpha(scene: Scene, i: i64) -> f64 {
 }
 
 pub fn new_batch() -> Batch {
-    return Batch { starts: [5]i64{}, counts: [5]i64{}, clear: [1024]i64{}, clear_shape: [1024]i64{}, clear_kind: [1024]i64{}, clear_part: [1024]i64{}, clears: 0 };
+    return Batch { starts: [5]i64{}, counts: [5]i64{}, clear: [8192]i32{}, clears: 0, clear_limit: 1024 };
 }
 
 fn puff_meta_of(puffs: PuffFrame) -> PuffMeta {
@@ -3644,10 +3671,9 @@ fn fill_batch_into(scene: Scene, models: Models, eye: [3]f64, front: [3]f64, puf
     }
     sort_clear_meta(scene, models, eye, front, puffs, var batch);
     for 0..batch.clears |n| {
-        if batch.clear_kind[n] == 0 {
-            let i = batch.clear[n];
-            batch.clear[n] = k;
-            batch.clear_shape[n] = cast<i64>(scene.shape[i]);
+        if clear_kind(batch.clear[n]) == 0 {
+            let i = clear_index(batch.clear[n]);
+            batch.clear[n] = clear_item(0, k, cast<i64>(scene.shape[i]));
             let one = instance(scene, i);
             k = put_instance_into(var data, k, one);
         }
@@ -3668,7 +3694,10 @@ pub fn sort_clear(scene: Scene, models: Models, eye: [3]f64, front: [3]f64, puff
 }
 
 fn sort_clear_meta(scene: Scene, models: Models, eye: [3]f64, front: [3]f64, puffs: PuffMeta, var batch: Batch) -> void {
-    var far = [1024]f64{};
+    if mesh_budget(scene) > max_meshes() {
+        batch.clear_limit = 8192;
+    }
+    var far = [8192]f64{};
     for 0..puffs.groups |g| {
         if puffs.count[g] > 0 {
             let at = [3]f64{ puffs.center[g * 3], puffs.center[g * 3 + 1], puffs.center[g * 3 + 2] };
@@ -3718,22 +3747,34 @@ fn far_key(at: [3]f64, eye: [3]f64, front: [3]f64) -> f64 {
     return -1.0 / d;
 }
 
-fn add_clear(var batch: Batch, var far: [1024]f64, kind: i64, i: i64, k: i64, key: f64) -> void {
-    if batch.clears >= 1024 {
+fn clear_item(kind: i64, index: i64, part: i64) -> i32 {
+    return cast<i32>(kind * 16777216 + part * 8192 + index);
+}
+
+fn clear_index(item: i32) -> i64 {
+    return cast<i64>(item) % 8192;
+}
+
+fn clear_part(item: i32) -> i64 {
+    return cast<i64>(item) / 8192 % 2048;
+}
+
+fn clear_kind(item: i32) -> i64 {
+    return cast<i64>(item) / 16777216;
+}
+
+fn add_clear(var batch: Batch, var far: [8192]f64, kind: i64, i: i64, k: i64, key: f64) -> void {
+    if batch.clears >= batch.clear_limit {
         return;
     }
     var at = batch.clears;
     while at > 0 and far[at - 1] < key {
         far[at] = far[at - 1];
         batch.clear[at] = batch.clear[at - 1];
-        batch.clear_kind[at] = batch.clear_kind[at - 1];
-        batch.clear_part[at] = batch.clear_part[at - 1];
         at = at - 1;
     }
     far[at] = key;
-    batch.clear[at] = i;
-    batch.clear_kind[at] = kind;
-    batch.clear_part[at] = k;
+    batch.clear[at] = clear_item(kind, i, k);
     batch.clears = batch.clears + 1;
 }
 
@@ -3747,9 +3788,9 @@ fn put_instance_into(var data: []f32, k: i64, one: [40]f32) -> i64 {
 fn draw_clear(o: Objc, gpu: Gpu, scene: Scene, encoder: usize, batch: Batch, puffs: PuffMeta, slot: i64) -> void {
     send1(o, encoder, c"setDepthStencilState:", gpu.depth_read);
     for 0..batch.clears |n| {
-        let kind = batch.clear_kind[n];
+        let kind = clear_kind(batch.clear[n]);
         if kind == 3 {
-            let g = batch.clear[n];
+            let g = clear_index(batch.clear[n]);
             var pvol = [12]f32{};
             for 0..12 |c| {
                 pvol[c] = puffs.vol[g * 12 + c];
@@ -3761,14 +3802,14 @@ fn draw_clear(o: Objc, gpu: Gpu, scene: Scene, encoder: usize, batch: Batch, puf
             send5(o, encoder, c"drawPrimitives:vertexStart:vertexCount:instanceCount:baseInstance:", 3, 0, 6, cast<usize>(puffs.count[g]), 0);
         } else if kind == 1 {
             send1(o, encoder, c"setRenderPipelineState:", gpu.glass);
-            draw_part(o, gpu, scene, encoder, batch.clear[n], batch.clear_part[n], 0);
+            draw_part(o, gpu, scene, encoder, clear_index(batch.clear[n]), clear_part(batch.clear[n]), 0);
         } else {
             send1(o, encoder, c"setRenderPipelineState:", gpu.clear);
             send3(o, encoder, c"setVertexBuffer:offset:atIndex:", gpu.verts, 0, 0);
             send3(o, encoder, c"setVertexBuffer:offset:atIndex:", gpu.instances[slot], 0, 1);
             if kind == 0 {
-                let shape = batch.clear_shape[n];
-                send5(o, encoder, c"drawPrimitives:vertexStart:vertexCount:instanceCount:baseInstance:", 3, cast<usize>(gpu.first[shape]), cast<usize>(gpu.count[shape]), 1, cast<usize>(batch.clear[n]));
+                let shape = clear_part(batch.clear[n]);
+                send5(o, encoder, c"drawPrimitives:vertexStart:vertexCount:instanceCount:baseInstance:", 3, cast<usize>(gpu.first[shape]), cast<usize>(gpu.count[shape]), 1, cast<usize>(clear_index(batch.clear[n])));
             } else if batch.counts[4] > 0 {
                 send5(o, encoder, c"drawPrimitives:vertexStart:vertexCount:instanceCount:baseInstance:", 3, cast<usize>(gpu.first[4]), cast<usize>(gpu.count[4]), cast<usize>(batch.counts[4]), cast<usize>(batch.starts[4]));
             }
@@ -3905,19 +3946,76 @@ fn particles_into(scene: Scene, var out: []f32, from: i64) -> i64 {
     return k;
 }
 
-fn draw_meshes(o: Objc, gpu: Gpu, scene: Scene, encoder: usize, see_through: bool, mode: i64) -> void {
-    for 0..scene.meshes |i| {
-        draw_one_mesh(o, gpu, scene, encoder, i, see_through, mode);
+fn mesh_effects(scene: Scene) -> [4096]bool {
+    var special = [4096]bool{};
+    for 0..scene.cuts |j| { special[cast<i64>(scene.cut_data[j * 6])] = true; }
+    for 0..scene.melts |j| { special[cast<i64>(scene.melt_data[j * 10])] = true; }
+    for 0..scene.morphs |j| { special[cast<i64>(scene.mph_mesh[j])] = true; }
+    for 0..scene.coats |j| {
+        let i = cast<i64>(scene.coat_data[j * coat_stride()]) - 65536;
+        if i >= 0 { special[i] = true; }
+    }
+    for 0..scene.sways |j| {
+        let i = cast<i64>(scene.sway_data[j * sway_stride()]) - 65536;
+        if i >= 0 { special[i] = true; }
+    }
+    return special;
+}
+
+fn mesh_run(models: Models, scene: Scene, i: i64, special: [4096]bool, var poses: [1024]f32) -> i64 {
+    let id = cast<i64>(scene.gid[i]);
+    if i + 1 == scene.meshes or scene.gid[i + 1] != scene.gid[i] or id < 0 or id >= 256 or models.verts[id] == 0 or models.parts[id] != 1 or special[i] {
+        return 1;
+    }
+    let k = models.first[id];
+    if models.flags[k] % 2 == 1 or models.detail[k * 4] > 0.0 or models.pbr[k * 12] > 0.5 {
+        return 1;
+    }
+    let first = mesh_transform(scene, i);
+    let mirrored = mesh_mirrored(first);
+    for 0..16 |j| { poses[j] = first[j]; }
+    var count = 1;
+    while i + count < scene.meshes and count < 64 {
+        let next = i + count;
+        if special[next] or scene.gid[next] != scene.gid[i] or scene.gcolor[next] != scene.gcolor[i] or scene.gglow[next] != scene.gglow[i] or scene.gspecular[next] != scene.gspecular[i] or mesh_fresnel(scene, next) != mesh_fresnel(scene, i) {
+            break;
+        }
+        let transform = mesh_transform(scene, next);
+        if mesh_mirrored(transform) != mirrored { break; }
+        for 0..16 |j| { poses[count * 16 + j] = transform[j]; }
+        count = count + 1;
+    }
+    return count;
+}
+
+fn draw_meshes(o: Objc, gpu: Gpu, scene: Scene, encoder: usize, mode: i64) -> void {
+    let special = mesh_effects(scene);
+    var poses = [1024]f32{};
+    var i: i64 = 0;
+    while i < scene.meshes {
+        let count = mesh_run(gpu.meshes, scene, i, special, var poses);
+        if count == 1 {
+            draw_one_mesh(o, gpu, scene, encoder, i, mode);
+        } else {
+            let id = cast<i64>(scene.gid[i]);
+            let k = gpu.meshes.first[id];
+            if mode != 1 or (gpu.meshes.flags[k] / 8) % 2 == 0 {
+                let pose_view = poses.as_slice();
+                send3(o, encoder, c"setVertexBytes:length:atIndex:", address_of_floats(pose_view), cast<usize>(count * 64), 5);
+                draw_mesh_part(o, gpu, scene, encoder, i, k, mode, count);
+            }
+        }
+        i = i + count;
     }
 }
 
-fn draw_one_mesh(o: Objc, gpu: Gpu, scene: Scene, encoder: usize, i: i64, see_through: bool, mode: i64) -> void {
+fn draw_one_mesh(o: Objc, gpu: Gpu, scene: Scene, encoder: usize, i: i64, mode: i64) -> void {
     let id = cast<i64>(scene.gid[i]);
     if id >= 0 and id < 256 and gpu.meshes.verts[id] != 0 {
         for 0..gpu.meshes.parts[id] |n| {
             let k = gpu.meshes.first[id] + n;
             let flags = gpu.meshes.flags[k];
-            if (flags % 2 == 1) == see_through and !(mode == 1 and (flags / 8) % 2 == 1) {
+            if flags % 2 == 0 and !(mode == 1 and (flags / 8) % 2 == 1) {
                 draw_part(o, gpu, scene, encoder, i, k, mode);
             }
         }
@@ -3925,6 +4023,10 @@ fn draw_one_mesh(o: Objc, gpu: Gpu, scene: Scene, encoder: usize, i: i64, see_th
 }
 
 fn draw_part(o: Objc, gpu: Gpu, scene: Scene, encoder: usize, i: i64, k: i64, mode: i64) -> void {
+    draw_mesh_part(o, gpu, scene, encoder, i, k, mode, 1);
+}
+
+fn draw_mesh_part(o: Objc, gpu: Gpu, scene: Scene, encoder: usize, i: i64, k: i64, mode: i64, count: i64) -> void {
     let id = cast<i64>(scene.gid[i]);
     var part = mesh_place(scene, i);
     send3(o, encoder, c"setVertexBuffer:offset:atIndex:", gpu.meshes.verts[id], 0, 0);
@@ -3935,6 +4037,11 @@ fn draw_part(o: Objc, gpu: Gpu, scene: Scene, encoder: usize, i: i64, k: i64, mo
     send3(o, encoder, c"setVertexBuffer:offset:atIndex:", mbuf, 0, 4);
     part_fill(gpu.meshes, scene, i, k, shade_compatibility(gpu.look), var part);
     fill_morph_part(gpu.meshes, scene, i, id, var part);
+    if count > 1 {
+        part[31] = 1.0;
+    } else {
+        send3(o, encoder, c"setVertexBuffer:offset:atIndex:", gpu.meshes.verts[id], 0, 5);
+    }
     let bytes = part.as_slice();
     send3(o, encoder, c"setVertexBytes:length:atIndex:", address_of_floats(bytes), 1072, 1);
     send3(o, encoder, c"setFragmentBytes:length:atIndex:", address_of_floats(bytes), 1072, 1);
@@ -3950,7 +4057,11 @@ fn draw_part(o: Objc, gpu: Gpu, scene: Scene, encoder: usize, i: i64, k: i64, mo
         send1(o, encoder, c"setCullMode:", cast<usize>(sides / 2 * 2));
         send1(o, encoder, c"setFrontFacingWinding:", cast<usize>(1 - sides % 2));
     }
-    send5(o, encoder, c"drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:", 3, cast<usize>(gpu.meshes.count[k]), 1, gpu.meshes.index[id], cast<usize>(gpu.meshes.start[k] * 4));
+    if count > 1 {
+        send6(o, encoder, c"drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:", 3, cast<usize>(gpu.meshes.count[k]), 1, gpu.meshes.index[id], cast<usize>(gpu.meshes.start[k] * 4), cast<usize>(count));
+    } else {
+        send5(o, encoder, c"drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:", 3, cast<usize>(gpu.meshes.count[k]), 1, gpu.meshes.index[id], cast<usize>(gpu.meshes.start[k] * 4));
+    }
     if mode == 0 {
         send1(o, encoder, c"setCullMode:", 0);
         send1(o, encoder, c"setFrontFacingWinding:", 0);
@@ -4117,11 +4228,9 @@ fn draw_shafts(o: Objc, gpu: Gpu, scene: Scene, encoder: usize) -> void {
 pub struct Batch {
     pub starts: [5]i64,
     pub counts: [5]i64,
-    pub clear: [1024]i64,
-    pub clear_shape: [1024]i64,
-    pub clear_kind: [1024]i64,
-    pub clear_part: [1024]i64,
+    pub clear: [8192]i32,
     pub clears: i64,
+    clear_limit: i64,
 }
 
 fn draw_shapes(o: Objc, gpu: Gpu, encoder: usize, batch: Batch) -> void {
@@ -4151,7 +4260,7 @@ fn cast_shadows(o: Objc, gpu: Gpu, scene: Scene, buffer: usize, map: usize, matr
     draw_shapes(o, gpu, caster, batch);
     if scene.meshes > 0 and gpu.meshes.loaded > 0 {
         send1(o, caster, c"setRenderPipelineState:", gpu.mesh_caster);
-        draw_meshes(o, gpu, scene, caster, false, mode);
+        draw_meshes(o, gpu, scene, caster, mode);
     }
     send0(o, caster, c"endEncoding");
 }
@@ -4342,7 +4451,7 @@ pub fn draw_scene_full(o: Objc, var gpu: Gpu, scene: Scene, var canvas: Canvas, 
         draw_shapes(o, gpu, encoder, batch);
         if with_meshes {
             send1(o, encoder, c"setRenderPipelineState:", gpu.mesh);
-            draw_meshes(o, gpu, scene, encoder, false, 0);
+            draw_meshes(o, gpu, scene, encoder, 0);
         }
         if scene.waters > 0 {
             draw_waters(o, gpu, scene, encoder);

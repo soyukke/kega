@@ -55,16 +55,17 @@ pub struct Scene {
     pub fov: i32,
     pub meshes: i64,
     pub meshes_lost: i64,
-    pub gid: [512]i32,
-    pub gx: [512]i32,
-    pub gy: [512]i32,
-    pub gz: [512]i32,
-    pub gbasis: [4608]i32,
-    pub gscale: [512]i32,
-    pub gcolor: [512]u32,
-    pub gglow: [512]i32,
-    pub gspecular: [512]i32,
-    pub gfresnel: [512]i32,
+    mesh_budget: i64,
+    pub gid: [4096]i32,
+    pub gx: [4096]i32,
+    pub gy: [4096]i32,
+    pub gz: [4096]i32,
+    pub gbasis: [36864]i32,
+    pub gscale: [4096]i32,
+    pub gcolor: [4096]u32,
+    pub gglow: [4096]i32,
+    pub gspecular: [4096]i32,
+    pub gfresnel: [4096]i32,
     pub cuts: i64,
     pub cut_data: [3072]i32,
     pub melts: i64,
@@ -253,16 +254,17 @@ pub fn new_scene() -> Scene {
         fov: 0,
         meshes: 0,
         meshes_lost: 0,
-        gid: [512]i32{},
-        gx: [512]i32{},
-        gy: [512]i32{},
-        gz: [512]i32{},
-        gbasis: [4608]i32{},
-        gscale: [512]i32{},
-        gcolor: [512]u32{},
-        gglow: [512]i32{},
-        gspecular: [512]i32{},
-        gfresnel: [512]i32{},
+        mesh_budget: 0,
+        gid: [4096]i32{},
+        gx: [4096]i32{},
+        gy: [4096]i32{},
+        gz: [4096]i32{},
+        gbasis: [36864]i32{},
+        gscale: [4096]i32{},
+        gcolor: [4096]u32{},
+        gglow: [4096]i32{},
+        gspecular: [4096]i32{},
+        gfresnel: [4096]i32{},
         cuts: 0,
         cut_data: [3072]i32{},
         melts: 0,
@@ -534,6 +536,25 @@ pub fn max_meshes() -> i64 {
     return 512;
 }
 
+pub fn mesh_capacity() -> i64 {
+    return 4096;
+}
+
+pub fn mesh_budget(scene: Scene) -> i64 {
+    if scene.mesh_budget == 0 {
+        return max_meshes();
+    }
+    return scene.mesh_budget;
+}
+
+pub fn set_mesh_budget(var scene: Scene, budget: i64) -> bool {
+    if scene.meshes > 0 or scene.meshes_lost > 0 or budget < 1 or budget > mesh_capacity() {
+        return false;
+    }
+    scene.mesh_budget = budget;
+    return true;
+}
+
 pub fn max_bursts() -> i64 {
     return 256;
 }
@@ -563,7 +584,7 @@ pub fn basis_unit() -> f64 {
 
 pub fn add_mesh(var scene: Scene, id: i64, x: f64, y: f64, z: f64, basis: [9]f64, scale: f64, tint: i64, glow: f64) -> void {
     let i = scene.meshes;
-    if i >= max_meshes() {
+    if i >= mesh_budget(scene) {
         scene.meshes_lost = scene.meshes_lost + 1;
         return;
     }
