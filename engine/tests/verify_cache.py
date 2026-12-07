@@ -10,6 +10,7 @@ import subprocess
 from pathlib import Path
 import sys
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -58,6 +59,43 @@ class VerifyCacheTests(unittest.TestCase):
                 (game / 'verify.json').write_text('{"budgets": {"web_first_load_mb": 2}}')
                 self.assertEqual(sum(cmd[1] == 'rules' for cmd in verify_once(False)), 1)
 
+    def test_native_checks_start_before_web_build_finishes(self):
+        import verify
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'games').mkdir()
+            game = root / 'sample'
+            game.mkdir()
+            (game / 'states.json').write_text('{"runs": ["states"], "machines": {}}')
+            (root / 'engine' / 'rules').mkdir(parents=True)
+            sampling = threading.Event()
+            web_ready = threading.Event()
+
+            def run(cmd, env=None):
+                if cmd[1] == '_verify-build' and cmd[-1] == 'web':
+                    self.assertTrue(sampling.wait(5))
+                    web_ready.set()
+                if cmd[2] == 'budgets':
+                    self.assertTrue(web_ready.is_set())
+                return True, 0.0, ''
+
+            def sample(*args, **kwargs):
+                sampling.set()
+                return subprocess.CompletedProcess(args, 0)
+
+            traces = json.dumps({step: [True, 0, ''] for step in ('trace', 'mbt')})
+            with (patch.object(verify, 'ROOT', root),
+                  patch.object(verify, 'game_dir', return_value=game),
+                  patch.object(verify, 'load_config', return_value={'runs': ['states']}),
+                  patch.object(verify, '_run_captured', side_effect=run),
+                  patch.object(verify, '_run_game_tests', return_value=(True, 0, '')),
+                  patch.object(verify, '_run_traces', return_value=(True, 0, traces)),
+                  patch.object(verify.subprocess, 'run', side_effect=sample),
+                  patch.object(verify.verify_cache, 'runtime', return_value='fixed'),
+                  patch.dict(os.environ, {'KEGA_VERIFY_WEB': '0'}),
+                  contextlib.redirect_stdout(io.StringIO())):
+                self.assertTrue(verify.verify_all('sample', 'headless', 'kizu', True, 0, None, '-'))
+
     def test_fmt_checks_later_files_and_invalidates_by_content(self):
         import verify
         with tempfile.TemporaryDirectory() as tmp:
@@ -103,6 +141,14 @@ class VerifyCacheTests(unittest.TestCase):
                 self.assertFalse(results['trace'][0])
                 self.assertIn('wrong', results['trace'][2])
                 self.assertTrue(results['mbt'][0])
+                run.assert_called_once()
+                run.reset_mock()
+
+                def states_after_replay():
+                    run.assert_called_once()
+                    return []
+
+                self.assertFalse(tla.trace_results('sample', 'headless', states_after_replay)['trace'][0])
                 run.assert_called_once()
 
     def test_command_cache_requires_declared_unchanged_inputs(self):

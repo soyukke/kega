@@ -13,6 +13,7 @@ from pathlib import Path
 
 
 SKIP = {'.git', '__pycache__', '.verify-cache'}
+WEB_STAGES = {'test', 'budgets'}
 LIVE_RULES = {'kega-pin', 'engine-files-tracked', 'leak-check'}
 
 
@@ -23,7 +24,7 @@ def engine_rule(path, rule, root):
             and rule.get('id') not in LIVE_RULES)
 
 
-def digest(paths, extra=()):
+def digest(paths, extra=(), *, exclude=()):
     h = hashlib.sha256()
 
     def add(value):
@@ -43,7 +44,7 @@ def digest(paths, extra=()):
         if path.is_dir():
             add('directory')
             for child in sorted(path.iterdir()):
-                if child.name not in SKIP:
+                if child.name not in SKIP and child not in exclude:
                     visit(child, ancestors | {resolved})
         else:
             add('file')
@@ -95,12 +96,21 @@ def stage_keys(root, game, headless, steps, context):
     keys = {}
     if 'spec' in steps:
         keys['spec'] = digest(paths + [game / 'states.json', game / 'machines.json'], (context, str(game.resolve())))
-    if any(step != 'spec' for step in steps):
-        paths.extend(source_paths(game))
-        paths.extend((Path(headless), Path(str(headless) + '-assets')))
-        common = digest(paths, (context, str(game.resolve())))
-        keys.update({step: common for step in steps if step != 'spec'})
-        if 'test' in steps:
+    paths.extend(source_paths(game))
+    paths.extend((Path(headless), Path(str(headless) + '-assets')))
+    identity = (context, str(game.resolve()))
+    native = set(steps) - WEB_STAGES - {'spec'}
+    if native:
+        # WHY: The Web build can replace these generated files during native checks.
+        common = digest(paths, identity, exclude=(game / 'web' / 'dist', game / 'web' / 'engine'))
+        keys.update(dict.fromkeys(native, common))
+    web = WEB_STAGES.intersection(steps)
+    if web:
+        common = digest(paths, identity)
+        if 'budgets' in web:
+            wat = root / 'build' / f'{Path(headless).name}-web.wat'
+            keys['budgets'] = digest([wat], (common,))
+        if 'test' in web:
             keys['test'] = digest([root / 'build' / 'luau'], (common,))
     return keys
 
