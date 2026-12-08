@@ -215,7 +215,7 @@ class VerifyCacheTests(unittest.TestCase):
             shutil.copy2(binary, repo / 'build' / 'kega')
             (repo / 'build' / 'kega').touch()
             kizu = repo / 'tools' / 'kizu'
-            kizu.write_text('#!/bin/sh\necho v0.24.0\n')
+            kizu.write_text('#!/bin/sh\necho v0.27.0\n')
             kizu.chmod(0o755)
             (repo / 'tools' / 'verify.py').write_text(
                 'import os, sys\n'

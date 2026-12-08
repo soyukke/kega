@@ -46,7 +46,15 @@ def main():
 
         wat = work / "app.wat"
         subprocess.run([kizu, "build", "--target", "wasm32-browser", "--emit", "wat", "--opt", "-o", str(wat), str(package)], check=True)
-        subprocess.run([sys.executable, str(ROOT / "tools/wasm_stack.py"), "check", str(wat), "4096", "probe_new", "probe_step", "probe_emit", "probe_fingerprint"], check=True)
+        checked = subprocess.run(
+            [sys.executable, str(ROOT / "tools/wasm_stack.py"), "check", str(wat), "4096", "probe_new", "probe_step", "probe_emit", "probe_fingerprint"],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        print(checked.stdout, end="")
+        if "の 0KB /" in checked.stdout or "(kizu の上限 " not in checked.stdout:
+            raise SystemExit(f"wasm_stack.py failed to parse shadow stack size/limit:\n{checked.stdout}")
 
         dist = work / "dist"
         subprocess.run([kizu, "build", "--target", "wasm32-browser", "--emit", "esm", "--opt", "-o", str(dist), str(package)], check=True)
