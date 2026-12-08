@@ -31,8 +31,7 @@ pub struct Win {
     mode_told: i64,
     fullscreen_told: i64,
     features_told: bool,
-    meshes_lost_told: bool,
-    bursts_lost_told: bool,
+    lost_warn: SceneLostWarn,
     quitting: bool,
     size_told: i64,
     pixels_told: i64,
@@ -87,7 +86,7 @@ pub fn open_win(title: []u8, texts: fn(i64) -> []u8) -> Win {
     let times = frame_times_from_env();
     var canvas = new_win_canvas();
     canvas.clock.on = times.on;
-    return Win { window: window, gpu: gpu, events: new_events(), diag: new_diag(), raw: new_events(), canvas: canvas, words: fixed_words(texts), audio: new_win_audio(), swap: swap[0].value, target: 0, swap_width: 0, swap_height: 0, last: win_now(), pads: new_win_pads(), saves: new_saves(), assets: no_assets(), languages: false, language_told: true, widths_told: false, measure: new_measure_queue(), form: 0, mode_told: -1, fullscreen_told: -1, features_told: false, meshes_lost_told: false, bursts_lost_told: false, quitting: false, size_told: -1, pixels_told: -1, cursor_key: 0, cursor_made: 0, urls: no_urls, url_count: 0, photo_results: new_photo_results(), pace: new_frame_pace(), timer: win_open_timer(), now_told: -1, times: times };
+    return Win { window: window, gpu: gpu, events: new_events(), diag: new_diag(), raw: new_events(), canvas: canvas, words: fixed_words(texts), audio: new_win_audio(), swap: swap[0].value, target: 0, swap_width: 0, swap_height: 0, last: win_now(), pads: new_win_pads(), saves: new_saves(), assets: no_assets(), languages: false, language_told: true, widths_told: false, measure: new_measure_queue(), form: 0, mode_told: -1, fullscreen_told: -1, features_told: false, lost_warn: new_scene_lost_warn(), quitting: false, size_told: -1, pixels_told: -1, cursor_key: 0, cursor_made: 0, urls: no_urls, url_count: 0, photo_results: new_photo_results(), pace: new_frame_pace(), timer: win_open_timer(), now_told: -1, times: times };
 }
 
 pub fn win_use_urls(var win: Win, urls: fn(i64) -> []u8, count: i64) -> void {
@@ -334,14 +333,7 @@ fn win_cursor(var win: Win, frame: Frame) -> void {
 pub fn win_draw(var win: Win, var frame: Frame) -> void {
     win_mark(var win.times, span_game());
     win_cursor(var win, frame);
-    if frame.scene.meshes_lost > 0 and !win.meshes_lost_told {
-        win.meshes_lost_told = true;
-        print("add_mesh: 上限 (512 個) を超えた分を描かない");
-    }
-    if frame.scene.bursts_lost > 0 and !win.bursts_lost_told {
-        win.bursts_lost_told = true;
-        print("add_burst: 上限 (256 まとまり・粒 4096 個) を超えた分を描かない");
-    }
+    warn_scene_lost(var win.lost_warn, frame.scene);
     win_play_sounds(var win.audio, frame.sound);
     win_music_frame(win.audio.engine, var win.audio.music, frame.sound);
     win_audio_pcm_set_muted(var win.audio, frame.sound.muted);

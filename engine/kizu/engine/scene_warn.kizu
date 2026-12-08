@@ -1,0 +1,109 @@
+import std;
+import std::mem;
+
+pub struct SceneLostWarn {
+    meshes: bool,
+    auras: bool,
+    morphs: bool,
+    bursts: bool,
+}
+
+pub fn new_scene_lost_warn() -> SceneLostWarn {
+    return SceneLostWarn { meshes: false, auras: false, morphs: false, bursts: false };
+}
+
+pub fn meshes_lost_message(allocator: Allocator, scene: Scene) -> mem::Error!std::string::String {
+    var line = std::string::new_alloc(allocator);
+    errdefer line.deinit(allocator);
+    try line.append_bytes_alloc(allocator, "add_mesh: 上限 (");
+    try std::fmt::append_i64_alloc(allocator, var line, mesh_budget(scene));
+    try line.append_bytes_alloc(allocator, " 個) を超えた ");
+    try std::fmt::append_i64_alloc(allocator, var line, scene.meshes_lost);
+    try line.append_bytes_alloc(allocator, " 個を描かない");
+    return move line;
+}
+
+pub fn auras_lost_message(allocator: Allocator, scene: Scene) -> mem::Error!std::string::String {
+    var line = std::string::new_alloc(allocator);
+    errdefer line.deinit(allocator);
+    try line.append_bytes_alloc(allocator, "set_mesh_aura: 上限 (");
+    try std::fmt::append_i64_alloc(allocator, var line, max_auras());
+    try line.append_bytes_alloc(allocator, " 個・メッシュあたり ");
+    try std::fmt::append_i64_alloc(allocator, var line, max_mesh_auras());
+    try line.append_bytes_alloc(allocator, " 個) を超えた ");
+    try std::fmt::append_i64_alloc(allocator, var line, scene.auras_lost);
+    try line.append_bytes_alloc(allocator, " 個の殻を描かない");
+    return move line;
+}
+
+pub fn morphs_lost_message(allocator: Allocator, scene: Scene) -> mem::Error!std::string::String {
+    var line = std::string::new_alloc(allocator);
+    errdefer line.deinit(allocator);
+    try line.append_bytes_alloc(allocator, "set_mesh_morph: 上限 (");
+    try std::fmt::append_i64_alloc(allocator, var line, max_morphs());
+    try line.append_bytes_alloc(allocator, " 個) を超えた ");
+    try std::fmt::append_i64_alloc(allocator, var line, scene.morphs_lost);
+    try line.append_bytes_alloc(allocator, " 個の変形を掛けない");
+    return move line;
+}
+
+pub fn bursts_lost_message(allocator: Allocator, scene: Scene) -> mem::Error!std::string::String {
+    var line = std::string::new_alloc(allocator);
+    errdefer line.deinit(allocator);
+    try line.append_bytes_alloc(allocator, "add_burst: 上限 (");
+    try std::fmt::append_i64_alloc(allocator, var line, max_bursts());
+    try line.append_bytes_alloc(allocator, " まとまり・粒 ");
+    try std::fmt::append_i64_alloc(allocator, var line, max_burst_particles());
+    try line.append_bytes_alloc(allocator, " 個) を超えた ");
+    try std::fmt::append_i64_alloc(allocator, var line, scene.bursts_lost);
+    try line.append_bytes_alloc(allocator, " 個のまとまりを描かない");
+    return move line;
+}
+
+pub fn warn_scene_lost(var warn: SceneLostWarn, scene: Scene) -> void {
+    let allocator = mem::page_allocator();
+    if scene.meshes_lost > 0 and !warn.meshes {
+        warn.meshes = true;
+        if meshes_lost_message(allocator, scene) |line| {
+            var owned = move line;
+            defer owned.deinit(allocator);
+            let bytes = owned.as_bytes();
+            print(bytes);
+        } else |_| {
+            print("add_mesh: 上限を超えた分を描かない");
+        }
+    }
+    if scene.auras_lost > 0 and !warn.auras {
+        warn.auras = true;
+        if auras_lost_message(allocator, scene) |line| {
+            var owned = move line;
+            defer owned.deinit(allocator);
+            let bytes = owned.as_bytes();
+            print(bytes);
+        } else |_| {
+            print("set_mesh_aura: 上限を超えた殻を描かない");
+        }
+    }
+    if scene.morphs_lost > 0 and !warn.morphs {
+        warn.morphs = true;
+        if morphs_lost_message(allocator, scene) |line| {
+            var owned = move line;
+            defer owned.deinit(allocator);
+            let bytes = owned.as_bytes();
+            print(bytes);
+        } else |_| {
+            print("set_mesh_morph: 上限を超えた変形を掛けない");
+        }
+    }
+    if scene.bursts_lost > 0 and !warn.bursts {
+        warn.bursts = true;
+        if bursts_lost_message(allocator, scene) |line| {
+            var owned = move line;
+            defer owned.deinit(allocator);
+            let bytes = owned.as_bytes();
+            print(bytes);
+        } else |_| {
+            print("add_burst: 上限を超えたまとまりを描かない");
+        }
+    }
+}
