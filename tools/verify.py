@@ -334,6 +334,47 @@ def ratchet(game):
         print(f"{rule['id']}: {sum(limits.values())} -> {sum(lowered.values())}")
 
 
+def _rule_cache_for(cache_dir, path):
+    identity = hashlib.sha256(str(path.resolve()).encode()).hexdigest()[:16]
+    return verify_cache.Cache(Path(cache_dir) / f"rule-{identity}.json")
+
+
+def _generated_key(path, rule, game, rule_context):
+    base = game_dir(game)
+    inputs = sorted({item for pattern in rule["inputs"] for item in base.glob(pattern)})
+    outputs = [base / name for name in rule.get("outputs", [])]
+    executable = shutil.which(rule["command"][0])
+    fingerprint = [path, Path(__file__), *inputs, *outputs]
+    if executable:
+        fingerprint.append(Path(executable))
+    return verify_cache.digest(fingerprint, (rule_context, str(base)))
+
+
+def is_clean_external_submodule(game):
+    try:
+        gdir = game_dir(game).resolve()
+        root = ROOT.resolve()
+        if gdir == root or root in gdir.parents:
+            return False
+        superproject = subprocess.run(
+            ["git", "rev-parse", "--show-superproject-working-tree"],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+        )
+        if superproject.returncode != 0 or not superproject.stdout.strip():
+            return False
+        dirty = subprocess.run(
+            ["git", "status", "--porcelain"],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+        )
+        return dirty.returncode == 0 and not dirty.stdout.strip()
+    except OSError:
+        return False
+
+
 def rules(game, kizu):
     config = config_of(game)
     excludes = config.get("exclude", {})
@@ -358,8 +399,7 @@ def rules(game, kizu):
             return load_ir()
 
     def cache_for(path):
-        identity = hashlib.sha256(str(path.resolve()).encode()).hexdigest()[:16]
-        return verify_cache.Cache(Path(cache_dir) / f"rule-{identity}.json")
+        return _rule_cache_for(cache_dir, path)
 
     def command_key(path, rule):
         base = ROOT if rule.get("root") == "kega" else game_dir(game)
@@ -386,7 +426,13 @@ def rules(game, kizu):
         elif kind == "fmt":
             check_fmt(rule, game, excluded, kizu, local_say, cache_for(path) if cache_dir else None)
         elif kind == "generated":
-            check_generated(rule, game, local_say)
+            if cache_dir and rule.get("inputs"):
+                def run_gen():
+                    check_generated(rule, game, local_say)
+                    return not local_bad, 0.0, ""
+                cache_for(path).run("generated", lambda: _generated_key(path, rule, game, os.environ["KEGA_RULE_CONTEXT"]), run_gen)
+            else:
+                check_generated(rule, game, local_say)
         elif kind == "command":
             if cache_dir and rule.get("inputs") and not rule.get("browser") and rule["id"] not in verify_cache.LIVE_RULES:
                 def run():
@@ -405,13 +451,23 @@ def rules(game, kizu):
         return local_bad
 
     results = [None] * len(loaded)
-    if mode in ("all", "parallel"):
-        workers = 1 if os.environ.get("KEGA_RULE_WORKERS") == "1" else 2
-        par_items = [
-            (idx, path, rule)
-            for idx, (path, rule) in enumerate(loaded)
-            if rule.get("kind") != "generated" and rule.get("id") not in SERIAL_RULE_IDS
-        ]
+    if mode in ("all", "parallel", "fast"):
+        try:
+            workers = max(1, min(4, int(os.environ.get("KEGA_RULE_WORKERS", "2"))))
+        except ValueError:
+            workers = 2
+        if mode == "fast":
+            par_items = [
+                (idx, path, rule)
+                for idx, (path, rule) in enumerate(loaded)
+                if rule.get("kind") not in ("generated", "ir-reach") and rule.get("id") not in SERIAL_RULE_IDS
+            ]
+        else:
+            par_items = [
+                (idx, path, rule)
+                for idx, (path, rule) in enumerate(loaded)
+                if rule.get("kind") != "generated" and rule.get("id") not in SERIAL_RULE_IDS
+            ]
         par_items.sort(key=lambda item: (HEAVY_RULE_ORDER.get(item[2].get("id"), 999), item[0]))
         with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
             futures = {pool.submit(run_one, path, rule): idx for idx, path, rule in par_items}
@@ -436,7 +492,8 @@ def rules(game, kizu):
         print(line)
     meta = os.environ.get("KEGA_RULES_META")
     if meta:
-        Path(meta).write_text(json.dumps({"total": len(loaded), "bad": len(bad)}), encoding="utf-8")
+        total = len(par_items) if mode == "fast" else len(loaded)
+        Path(meta).write_text(json.dumps({"total": total, "bad": len(bad)}), encoding="utf-8")
     if mode == "all":
         print(f"rules: {len(loaded)} 個、{len(bad)} 件")
     return not bad
@@ -1072,7 +1129,8 @@ def _run_game_tests(game, headless):
     if len(tests) <= 1:
         ran = [run_one(name) for name in tests]
     else:
-        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        cpus = getattr(os, "process_cpu_count", os.cpu_count)() or 2
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(4, len(tests), cpus)) as pool:
             ran = list(pool.map(run_one, tests))
     failed = sum(1 for ok, _ in ran if not ok)
     out = "".join(text for _, text in ran)
@@ -1101,20 +1159,33 @@ def verify_all(raw_game, headless, kizu, version_ok, version_s, built_ok, ir_fil
         return _verify_all(raw_game, headless, kizu, version_ok, version_s, built_ok, ir_file)
 
 
+def _game_has_roblox(game):
+    path = game_dir(game) / "kega.json"
+    if not path.is_file():
+        return True
+    try:
+        targets = json.loads(path.read_text(encoding="utf-8")).get("targets")
+    except (OSError, ValueError):
+        return True
+    return targets is None or "roblox" in targets
+
+
 def _verify_all(raw_game, headless, kizu, version_ok, version_s, built_ok, ir_file):
     game = named(raw_game)
     web = os.environ.get("KEGA_VERIFY_WEB") == "1"
-    if not web:
+    fast = (not web) and os.environ.get("KEGA_VERIFY_FAST") == "1"
+    full = os.environ.get("KEGA_VERIFY_FULL") == "1"
+    if fast:
+        print("verify: 高速反復モード (--fast)。コミット前に ./kega verify <ゲーム>、Web リリース前に ./kega verify --web <ゲーム> を実行")
+    elif not web:
         print("verify: Web 実ブラウザ検証はリリース前ゲート (./kega verify --web <ゲーム>) で実行")
     config = config_of(game)
     load_limit = config.get("budgets", {}).get("web_first_load_mb")
     py = sys.executable
     verify_py = str(ROOT / "tools" / "verify.py")
     cpus = getattr(os, "process_cpu_count", os.cpu_count)() or 2
-    workers = min(6, cpus)
-    # WHY: Reserve one CPU slot for the parallel rule runner.
-    rule_workers = 2 if workers >= 3 else 1
-    workers -= rule_workers - 1
+    workers = min(8, max(2, cpus))
+    rule_workers = min(4, max(2, cpus // 2))
     base_env = {**os.environ, "KEGA_VERIFY_CHILD": "1", "KEGA_RULES_SCOPE": "game",
                 "KEGA_RULE_WORKERS": str(rule_workers)}
     context = (verify_cache.runtime(), web)
@@ -1127,6 +1198,7 @@ def _verify_all(raw_game, headless, kizu, version_ok, version_s, built_ok, ir_fi
     engine_env = {**base_env, "KEGA_RULES_SCOPE": "engine", "KEGA_RULES_MODE": "all"}
     loaded = load_rules(game)
     engine_rules = {r["id"] for p, r in loaded if verify_cache.engine_rule(p, r, ROOT)}
+    skip_engine = fast or (not full and os.environ.get("KEGA_VERIFY_ENGINE") != "1" and is_clean_external_submodule(game))
     def engine_key():
         current = config_of(game)
         overrides = {
@@ -1140,12 +1212,21 @@ def _verify_all(raw_game, headless, kizu, version_ok, version_s, built_ok, ir_fi
         web_steps.append("first-load")
 
     loaded_rules = [(p, r) for p, r in loaded if not verify_cache.engine_rule(p, r, ROOT)]
-    has_generated = any(r.get("kind") == "generated" for _, r in loaded_rules)
-    has_serial = any(r.get("id") in SERIAL_RULE_IDS for _, r in loaded_rules)
+    generated_rules = [(p, r) for p, r in loaded_rules if r.get("kind") == "generated"]
+    has_generated = bool(generated_rules) and not fast
+    if has_generated and not full and all(r.get("inputs") for _, r in generated_rules):
+        if all(_rule_cache_for(cache_dir, p).hit("generated", _generated_key(p, r, game, str(context))) for p, r in generated_rules):
+            has_generated = False
+    has_serial = (not fast) and any(r.get("id") in SERIAL_RULE_IDS for _, r in loaded_rules)
+    has_roblox = _game_has_roblox(game)
 
     pipeline = built_ok is None
-    native_stages = ("states", "replays", "balance", "assets", "layout", "text", "trace-mbt", "code")
-    web_stages = ("test", "budgets")
+    if fast:
+        native_stages = ("replays", "assets")
+        web_stages = ("test",)
+    else:
+        native_stages = ("states", "replays", "balance", "assets", "layout", "text", "trace-mbt", "code")
+        web_stages = ("test", "budgets")
     keys, hits = {}, {}
     results = dict.fromkeys((*native_stages, *web_stages, "trace", "mbt", *web_steps), (False, 0.0, ""))
 
@@ -1167,7 +1248,7 @@ def _verify_all(raw_game, headless, kizu, version_ok, version_s, built_ok, ir_fi
     with temp_dir(prefix="kega-verify-") as tmp:
         tmp_path = Path(tmp)
         meta_par = tmp_path / "rules-par.json"
-        env_par = {**base_env, "KEGA_RULES_MODE": "parallel", "KEGA_RULES_META": str(meta_par)}
+        env_par = {**base_env, "KEGA_RULES_MODE": "fast" if fast else "parallel", "KEGA_RULES_META": str(meta_par)}
 
         def prepare_states():
             if not (game_dir(game) / "states.json").exists():
@@ -1208,13 +1289,22 @@ def _verify_all(raw_game, headless, kizu, version_ok, version_s, built_ok, ir_fi
                 text_result = cached("text", _run_captured, [py, str(ROOT / "tools" / "text_card.py"), raw_game, headless], base_env)
             return assets_result, text_result
 
+        if fast:
+            build_targets = ("native", "web-fast", "luau") if has_roblox else ("native", "web-fast")
+            web_target = "web-fast"
+            ir_target = "luau" if has_roblox else None
+        else:
+            build_targets = ("native", "web", "luau") if has_roblox else ("native", "web", "ir")
+            web_target = "web"
+            ir_target = "luau" if has_roblox else "ir"
+
         with (concurrent.futures.ThreadPoolExecutor(max_workers=3) as builders,
               concurrent.futures.ThreadPoolExecutor(max_workers=max(2, workers)) as pool):
             futs = {}
             # WHY: Separate build slots let the native checks start even while
             # the Wasm optimizer is still running.
-            builds = {target: builders.submit(build, target) for target in ("native", "web", "luau")} if pipeline else {}
-            if not has_generated:
+            builds = {target: builders.submit(build, target) for target in build_targets} if pipeline else {}
+            if not fast and not has_generated:
                 futs["spec"] = pool.submit(spec)
             if pipeline:
                 native_ok = builds["native"].result()[0]
@@ -1235,16 +1325,20 @@ def _verify_all(raw_game, headless, kizu, version_ok, version_s, built_ok, ir_fi
 
             if native_ok:
                 load_keys(native_stages)
-                futs["states_layout"] = pool.submit(states_then_layout)
-                if pipeline:
-                    futs["trace-mbt"] = pool.submit(cached, "trace-mbt", _run_traces, game, headless, states_env)
-                futs["assets_text"] = pool.submit(assets_then_text)
-                for step in ("replays", "balance"):
-                    futs[step] = pool.submit(cached, step, _run_captured, [py, verify_py, step, raw_game, headless], base_env)
-                futs["code"] = pool.submit(cached, "code", _run_captured, [py, str(ROOT / "tools" / "tla.py"), "code", raw_game, headless], base_env)
+                if fast:
+                    futs["replays"] = pool.submit(cached, "replays", _run_captured, [py, verify_py, "replays", raw_game, headless], base_env)
+                    futs["assets"] = pool.submit(cached, "assets", _run_captured, [py, verify_py, "assets", raw_game, headless], base_env)
+                else:
+                    futs["states_layout"] = pool.submit(states_then_layout)
+                    if pipeline:
+                        futs["trace-mbt"] = pool.submit(cached, "trace-mbt", _run_traces, game, headless, states_env)
+                    futs["assets_text"] = pool.submit(assets_then_text)
+                    for step in ("replays", "balance"):
+                        futs[step] = pool.submit(cached, step, _run_captured, [py, verify_py, step, raw_game, headless], base_env)
+                    futs["code"] = pool.submit(cached, "code", _run_captured, [py, str(ROOT / "tools" / "tla.py"), "code", raw_game, headless], base_env)
 
-            web_ok = builds["web"].result()[0] if pipeline else built_ok
-            if native_ok and web_ok:
+            web_ok = builds[web_target].result()[0] if pipeline else built_ok
+            if not fast and native_ok and web_ok:
                 load_keys(("budgets",))
                 wat = ROOT / "build" / f"{game}-web.wat"
                 budget_env = {**base_env, "KEGA_WEB_WAT": str(wat)} if pipeline and wat.is_file() else base_env
@@ -1262,17 +1356,22 @@ def _verify_all(raw_game, headless, kizu, version_ok, version_s, built_ok, ir_fi
                     futs["text-web"] = pool.submit(web_text)
 
             # WHY: Game command rules and test scripts can consume any target.
-            luau_ok = builds["luau"].result()[0] if pipeline else built_ok
-            if luau_ok and ir_file and ir_file != "-" and Path(ir_file).is_file():
+            luau_ok = (builds[ir_target].result()[0] if ir_target else True) if pipeline else built_ok
+            if not fast and luau_ok and ir_file and ir_file != "-" and Path(ir_file).is_file():
                 env_par["KEGA_IR_FILE"] = ir_file
             futs["rules_par"] = pool.submit(_run_captured, [py, verify_py, "rules", raw_game, kizu], env_par)
-            engine_future = pool.submit(engine_cache.run, "rules", engine_key, _run_captured,
-                                        [py, verify_py, "rules", raw_game, kizu], engine_env)
+            if skip_engine:
+                skip_reason = "--fast" if fast else "clean submodule"
+                engine_future = None
+                engine_result = (True, 0.0, f"rules: engine skipped ({skip_reason})\n")
+            else:
+                engine_future = pool.submit(engine_cache.run, "rules", engine_key, _run_captured,
+                                            [py, verify_py, "rules", raw_game, kizu], engine_env)
             if native_ok and web_ok and luau_ok:
                 load_keys(("test",))
                 futs["test"] = pool.submit(cached, "test", _run_game_tests, game, headless)
 
-            if native_ok and not pipeline:
+            if not fast and native_ok and not pipeline:
                 env = states_env.result()
                 futs["trace-mbt"] = pool.submit(cached, "trace-mbt", _run_captured, [py, str(ROOT / "tools" / "tla.py"), "verify-traces", raw_game, headless], env)
 
@@ -1300,7 +1399,8 @@ def _verify_all(raw_game, headless, kizu, version_ok, version_s, built_ok, ir_fi
                 else:
                     results[key] = fut.result()
 
-        engine_result = engine_future.result()
+        if engine_future is not None:
+            engine_result = engine_future.result()
         for target, future in builds.items():
             results[f"build-{target}"] = future.result()
 
@@ -1317,31 +1417,43 @@ def _verify_all(raw_game, headless, kizu, version_ok, version_s, built_ok, ir_fi
                 ser_bad = json.loads(meta_ser.read_text(encoding="utf-8")).get("bad", 0)
 
         par_ok, par_dt, par_out = results["rules_par"]
-        par_bad = json.loads(meta_par.read_text(encoding="utf-8")).get("bad", 0) if meta_par.is_file() else (0 if par_ok else 1)
+        par_meta = json.loads(meta_par.read_text(encoding="utf-8")) if meta_par.is_file() else {}
+        par_bad = par_meta.get("bad", 0) if meta_par.is_file() else (0 if par_ok else 1)
         engine_bad = sum(int(n) for n in re.findall(r"^rules: \d+ 個、(\d+) 件$", engine_result[2], re.M)) or (0 if engine_result[0] else 1)
         rules_bad = engine_bad + gen_bad + par_bad + ser_bad
-        rules_out = gen_out + par_out + ser_out + f"rules: {len(loaded)} 個、{rules_bad} 件\n"
+        shown_total = par_meta.get("total", len(loaded_rules)) if fast else (len(loaded_rules) if skip_engine else len(loaded))
+        rules_out = gen_out + par_out + ser_out + f"rules: {shown_total} 個、{rules_bad} 件\n"
         results["rules"] = (engine_result[0] and gen_ok and par_ok and ser_ok, engine_result[1] + gen_dt + par_dt + ser_dt, engine_result[2] + ("rules: engine cached\n" if "rules" in engine_cache.hits else "") + rules_out)
         results["version"] = (version_ok, float(version_s), "")
 
-    order = [
-        "version",
-        *(f"build-{target}" for target in builds),
-        "rules",
-        "test",
-        "budgets",
-        "states",
-        "replays",
-        "balance",
-        "assets",
-        "layout",
-        "text",
-        *web_steps,
-        "spec",
-        "trace",
-        "mbt",
-        "code",
-    ]
+    if fast:
+        order = [
+            "version",
+            *(f"build-{target}" for target in builds),
+            "rules",
+            "test",
+            "replays",
+            "assets",
+        ]
+    else:
+        order = [
+            "version",
+            *(f"build-{target}" for target in builds),
+            "rules",
+            "test",
+            "budgets",
+            "states",
+            "replays",
+            "balance",
+            "assets",
+            "layout",
+            "text",
+            *web_steps,
+            "spec",
+            "trace",
+            "mbt",
+            "code",
+        ]
     for step in order:
         out = results[step][2]
         if out:
@@ -1363,6 +1475,9 @@ def main():
     if sys.argv[1:2] == ["all"] and "--web" in sys.argv[9:]:
         sys.argv.remove("--web")
         os.environ["KEGA_VERIFY_WEB"] = "1"
+    if sys.argv[1:2] == ["all"] and "--fast" in sys.argv[9:]:
+        sys.argv.remove("--fast")
+        os.environ["KEGA_VERIFY_FAST"] = "1"
     if "--full" in sys.argv:
         sys.argv.remove("--full")
         os.environ["KEGA_VERIFY_FULL"] = "1"

@@ -28,6 +28,7 @@ fn usage() -> void {
     print("  serve <ゲーム>                       Web 版を http://localhost:<kega.json の port> で配信する");
     print("  test <ゲーム>                        kega.json の tests を全部回す (native・wasm と、targets に roblox があれば Luau を作ってから)");
     print("  verify <ゲーム> [--full]             実ブラウザを使わず、ルール・test・予算・素材・画面・状態・仕様などを確かめる (--full はキャッシュを使わない)");
+    print("  verify --fast <ゲーム> [--full]      高速反復用。wasm-opt や重い全数検査を省き、ビルド・高速ルール・test・replays・assets を確かめる (verify-fast でも可)");
     print("  verify --web <ゲーム> [--full]       Web リリース前用。Chrome と Playwright WebKit の検査も実行 (verify-web <ゲーム> または KEGA_VERIFY_WEB=1 でも可)");
     print("  lint <ゲーム>                        Roblox の host を luau-lsp で検査する (LUAU_LSP に luau-lsp の dir)");
     print("  video <ゲーム> <面> <入力列> <出力.mp4>  入力列からプレイ動画を作る");
@@ -51,14 +52,20 @@ pub fn main() -> CliError!std::process::ExitStatus {
         return std::process::ExitStatus::Failure;
     }
     let is_verify = mem::equal_bytes(command, "verify");
-    let verify_alias = mem::equal_bytes(command, "verify-web");
+    let verify_web_alias = mem::equal_bytes(command, "verify-web");
+    let verify_fast_alias = mem::equal_bytes(command, "verify-fast");
+    let verify_alias = verify_web_alias or verify_fast_alias;
     var game_arg = 1;
     var verify_full = false;
-    var verify_web = verify_alias;
+    var verify_web = verify_web_alias;
+    var verify_fast = verify_fast_alias;
     let first_arg = try std::process::arg(1);
     if is_verify and mem::equal_bytes(first_arg, "--web") {
         game_arg = 2;
         verify_web = true;
+    } else if is_verify and mem::equal_bytes(first_arg, "--fast") {
+        game_arg = 2;
+        verify_fast = true;
     }
     if is_verify or verify_alias {
         let count = std::process::arg_count();
@@ -88,10 +95,16 @@ pub fn main() -> CliError!std::process::ExitStatus {
             return status(try build_native_if(allocator, game, false));
         }
         if mem::equal_bytes(target, "web") {
-            return status(try build_web_if(allocator, game, false));
+            return status(try build_web_if_mode(allocator, game, false, false));
+        }
+        if mem::equal_bytes(target, "web-fast") {
+            return status(try build_web_if_mode(allocator, game, false, true));
         }
         if mem::equal_bytes(target, "luau") {
             return status(try prepare_test_luau(allocator, game));
+        }
+        if mem::equal_bytes(target, "ir") {
+            return status(try build_ir_if(allocator, game, false));
         }
         return std::process::ExitStatus::Failure;
     }
@@ -147,7 +160,7 @@ pub fn main() -> CliError!std::process::ExitStatus {
         return status(try test(allocator, game));
     }
     if is_verify or verify_alias {
-        return status(try verify(allocator, game, verify_web, verify_full));
+        return status(try verify(allocator, game, verify_web, verify_fast, verify_full));
     }
     if mem::equal_bytes(command, "lint") {
         return status(try lint(allocator, game));
@@ -536,11 +549,22 @@ fn build_browser_wasm() -> []u8 {
     ;
 }
 
+fn build_browser_wasm_fast() -> []u8 {
+    return
+        \\out="$d/web/dist"; rm -f "$wat" &&
+        \\mkdir -p "$out" && "$k" build --target wasm32-browser --emit esm --opt -o "$out" "$d" >&2
+    ;
+}
+
 fn build_web(allocator: Allocator, game: Game) -> CliError!bool {
-    return try build_web_if(allocator, game, true);
+    return try build_web_if_mode(allocator, game, true, false);
 }
 
 fn build_web_if(allocator: Allocator, game: Game, force: bool) -> CliError!bool {
+    return try build_web_if_mode(allocator, game, force, false);
+}
+
+fn build_web_if_mode(allocator: Allocator, game: Game, force: bool, fast: bool) -> CliError!bool {
     let io = std::io::blocking();
     let dir = game.dir.as_bytes();
     let name = game.name.as_bytes();
@@ -557,13 +581,18 @@ fn build_web_if(allocator: Allocator, game: Game, force: bool) -> CliError!bool 
     var wasm_manifest = try web_wasm_manifest(io, allocator, wasm_digest_bytes, wat_bytes);
     defer wasm_manifest.deinit(allocator);
     let wasm_manifest_bytes = wasm_manifest.as_bytes();
+    var fast_digest = try web_wasm_fast_digest(io, allocator, game);
+    defer fast_digest.deinit(allocator);
+    let fast_digest_bytes = fast_digest.as_bytes();
     var wasm_out = try join2(allocator, dir, "/web/dist/app.wasm");
     defer wasm_out.deinit(allocator);
     var mjs_out = try join2(allocator, dir, "/web/dist/app.mjs");
     defer mjs_out.deinit(allocator);
     let wasm_out_bytes = wasm_out.as_bytes();
     let mjs_out_bytes = mjs_out.as_bytes();
-    let need_wasm = forced or !(try file_nonempty(io, wasm_out_bytes)) or !(try file_nonempty(io, mjs_out_bytes)) or !(try manifest_matches(io, allocator, wasm_mpath_bytes, wasm_manifest_bytes));
+    let full_ready = try manifest_matches(io, allocator, wasm_mpath_bytes, wasm_manifest_bytes);
+    let fast_ready = fast and (full_ready or (try manifest_matches(io, allocator, wasm_mpath_bytes, fast_digest_bytes)));
+    let need_wasm = forced or !(try file_nonempty(io, wasm_out_bytes)) or !(try file_nonempty(io, mjs_out_bytes)) or (!fast and !full_ready) or (fast and !fast_ready);
     if need_wasm {
         manifest_clear(io, wasm_mpath_bytes);
         var shell = new_shell(allocator);
@@ -571,14 +600,22 @@ fn build_web_if(allocator: Allocator, game: Game, force: bool) -> CliError!bool 
         try shell.assign(allocator, "d", dir);
         try shell.assign(allocator, "k", kizu());
         try shell.assign(allocator, "wat", wat_bytes);
-        try shell.raw(allocator, build_browser_wasm());
+        if fast {
+            try shell.raw(allocator, build_browser_wasm_fast());
+        } else {
+            try shell.raw(allocator, build_browser_wasm());
+        }
         if !(try shell.run(io)) {
             return false;
         }
-        var built_manifest = try web_wasm_manifest(io, allocator, wasm_digest_bytes, wat_bytes);
-        defer built_manifest.deinit(allocator);
-        let built_manifest_bytes = built_manifest.as_bytes();
-        try manifest_write(io, wasm_mpath_bytes, built_manifest_bytes);
+        if fast {
+            try manifest_write(io, wasm_mpath_bytes, fast_digest_bytes);
+        } else {
+            var built_manifest = try web_wasm_manifest(io, allocator, wasm_digest_bytes, wat_bytes);
+            defer built_manifest.deinit(allocator);
+            let built_manifest_bytes = built_manifest.as_bytes();
+            try manifest_write(io, wasm_mpath_bytes, built_manifest_bytes);
+        }
     }
     var eng_mpath = try manifest_path(allocator, name, "web-engine");
     defer eng_mpath.deinit(allocator);
@@ -977,7 +1014,7 @@ fn run_tests(allocator: Allocator, game: Game) -> CliError!bool {
     return true;
 }
 
-fn verify(allocator: Allocator, game: Game, web: bool, full: bool) -> CliError!bool {
+fn verify(allocator: Allocator, game: Game, web: bool, fast: bool, full: bool) -> CliError!bool {
     let io = std::io::blocking();
     var clock = std::process::monotonic_millis();
     let name = game.given.as_bytes();
@@ -1001,14 +1038,17 @@ fn verify(allocator: Allocator, game: Game, web: bool, full: bool) -> CliError!b
     let vs_bytes = vs.as_bytes();
     try all.word(allocator, vs_bytes);
     try all.raw(allocator, "build");
-    if has_roblox(game) {
+    if fast {
+        try all.raw(allocator, "-");
+    } else {
         let gname = game.name.as_bytes();
         try all.path(allocator, "build/", gname, ".ir");
-    } else {
-        try all.raw(allocator, "-");
     }
     if web {
         try all.raw(allocator, "--web");
+    }
+    if fast {
+        try all.raw(allocator, "--fast");
     }
     if full {
         try all.raw(allocator, "--full");

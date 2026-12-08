@@ -1273,22 +1273,30 @@ kega: ゲームを作る・配信する・確かめるコマンド。リポジ�
 実行の前後で入力が変わった結果は保存しない。破損した JSON は未検証として扱う。
 `verify --web` はブラウザを含むエンジンルールとゲームのブラウザ検査を毎回実行する。
 普段用と `--web` の成功記録はファイルと鍵を分ける。
+`runtime()` はツール挙動に影響する環境変数（`PATH`・`KIZU*`・`KEGA_*` のうち制御用以外の変数・`WASM_OPT`・`CHROME` 等）だけを鍵に含め、セッション固有の環境変数の違いでキャッシュが失われないようにする。
 
-エンジン自己ルールはゲーム側ルールより先に 2 ワーカーで実行し、全 PASS を
+エンジン自己ルールは kega 本体と kega の worktree ではゲーム側ルールと並走で実行し、全 PASS を
 まとめて記録する。engine・tools・同梱ゲームの fixture・docs・ツールの固定情報・
 実行環境を含め、未追跡ファイルも内容で読む。kega-pin・leak-check・
-engine-files-tracked は毎回実行する。Roblox の自己テストもエンジンが変わった時は
-実行する。ゲーム側の対象ターゲットによる Luau テストの除外は従来どおり。
+engine-files-tracked は毎回実行する。外部ゲームで submodule の kega に未 commit 変更が無い時は
+`kega-pin` が `origin/main` の検証済み版を保証するため、エンジン自己ルールをスキップする
+(`--full` または `KEGA_VERIFY_ENGINE=1` で強制実行)。
 
-ゲームの記録はパッケージ名と場所のハッシュで分ける。spec は states.json と
-machines.json、検査実装と実行環境を入力にする。他の段は headless のバイト列、
-素材、ゲームのソース・設定・Web 出力、検査実装を含める。test は Luau 出力も含む。
-IR の関数値呼び出しと CLI 引数による経路を完全には解析できないので、
-描画だけのソース変更でもロジック段を再実行する保守的な方式を使う。
-ビルドと版の確認はキャッシュの手前で毎回行う。
+ゲームの記録はパッケージ名と場所のハッシュで分け、段ごとに入力を絞る。
+spec は states.json と machines.json、検査実装と実行環境を入力にする。
+ロジック段 (states・replays・balance・trace-mbt・code) は headless とソース・設定を入力にし、
+tests・rules・docs やメディア素材 (audio・images・models) の変更では無効化しない。
+アセット段 (assets・layout・text) はメディア素材を含め、budgets は headless・web/dist・wat・設定、
+test は tests・web/dist・Luau 出力を含める。`generated` ルールも `inputs` を宣言すれば
+入力と出力の内容でキャッシュでき、全ヒット時はビルド待ちバリアを通らない。
+`targets` に `roblox` が無いゲームでも、通常 `verify` ではキャッシュ付き `build-ir` を並列実行して
+`game-no-alloc-ir` に渡す。
 
-検証全体は 2 ワーカー、内側の fmt・リプレイ・balance・ゲームテスト・TLA は
-1 ワーカーにする。検証の合否キャッシュは決定的な入力の再利用であり、外部サービスや
+`./kega verify --fast <game>` (`verify-fast`・`KEGA_VERIFY_FAST=1`) は反復開発用モードで、
+`wasm-opt -Oz` と巨大 WAT 出力・IR 生成・重い全数検査を省き、
+`build-native`・`build-web-fast` (`kizu --emit esm --opt` のみ)・高速ルール・`test`・`replays`・`assets` を実行する。
+`web-wasm` の manifest は fast と通常を区別し、次の通常 `verify` や `build web` では確実に `wasm-opt -Oz` を掛け直す。
+検証の合否キャッシュは決定的な入力の再利用であり、外部サービスや
 実機の状態を改めて調べる時は --full を使う。
 
 
