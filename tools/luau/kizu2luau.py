@@ -861,6 +861,15 @@ class FunctionWriter:
         if op == "float.from_bits":
             h, l = self.pair(ops[0][0])
             return f"kz_from_bits({h}, {l})"
+        if op == "int.clz":
+            return f"bit32.countlz({self.scalar(*ops[0])})"
+        if op == "int.ctz":
+            return f"bit32.countrz({self.scalar(*ops[0])})"
+        if op == "int.mul_wide":
+            (a, ta), (b, tb) = ops
+            ah, al = self.pair(a)
+            bh, bl = self.pair(b)
+            return f"kz_u64_mul_wide({ah}, {al}, {bh}, {bl})"
         if op.startswith("func.addr."):
             return json.dumps(op[len("func.addr."):])
         if op == "struct.new":
@@ -996,6 +1005,14 @@ class FunctionWriter:
             (a, _), = ops
             ah, al = self.pair(a)
             self.emit(f"{target} = kz_u64_bnot({ah}, {al})")
+        elif op == "int.clz":
+            (a, _), = ops
+            ah, al = self.pair(a)
+            self.emit(f"{target} = kz_u64_clz({ah}, {al})")
+        elif op == "int.ctz":
+            (a, _), = ops
+            ah, al = self.pair(a)
+            self.emit(f"{target} = kz_u64_ctz({ah}, {al})")
         elif op == "cast":
             (a, ta), = ops
             if ta == "u64":

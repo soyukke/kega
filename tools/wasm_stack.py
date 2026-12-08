@@ -15,15 +15,16 @@ import sys
 from functools import lru_cache
 
 FUNC = re.compile(r"^  \(func \$(\S+)(?: \(export \"([^\"]+)\"\))?")
-FRAME = re.compile(r"\(global\.set \$__stack_pointer \(i32\.add \(local\.get \$__kizu_frame\) \(i32\.const (\d+)\)\)\)")
+FRAME = re.compile(r"\(global\.set \$__stack_pointer \(i32\.(?:add|sub) \(local\.get \$__kizu_frame\) \(i32\.const (\d+)\)\)\)")
 CALL = re.compile(r"\(call \$([^\s()]+)")
 START = re.compile(r"\(global \$__stack_pointer \(mut i32\) \(i32\.const (\d+)\)\)")
-LIMIT = re.compile(r"\(if \(i32\.gt_u \(local\.get \$end\) \(i32\.const (\d+)\)\) \(then \(unreachable\)\)\)")
+LIMIT_UP = re.compile(r"\(if \(i32\.gt_u \(local\.get \$end\) \(i32\.const (\d+)\)\) \(then \(unreachable\)\)\)")
+LIMIT_DOWN = re.compile(r"\(if \(i32\.gt_u \(local\.get \$size\) \(i32\.sub \(global\.get \$__stack_pointer\) \(i32\.const (\d+)\)\)\)")
 
 
 def parse(path):
     frames, calls, exports = {}, {}, {}
-    start = limit = None
+    start = limit = floor = None
     current = None
     for line in open(path, encoding="utf-8"):
         found = FUNC.match(line)
@@ -38,13 +39,21 @@ def parse(path):
             start = int(found.group(1))
         if current is None:
             continue
-        if current == "__stack_alloc" and (found := LIMIT.search(line)):
-            limit = int(found.group(1))
+        if current == "__stack_alloc":
+            if (found := LIMIT_UP.search(line)):
+                limit = int(found.group(1))
+            elif (found := LIMIT_DOWN.search(line)):
+                floor = int(found.group(1))
         if (found := FRAME.search(line)) and frames[current] == 0:
             frames[current] = int(found.group(1))
         for callee in CALL.findall(line):
             calls[current].add(callee)
-    room = limit - start if start is not None and limit is not None else None
+    if start is not None and limit is not None:
+        room = limit - start
+    elif start is not None and floor is not None:
+        room = start - floor
+    else:
+        room = None
     return frames, calls, exports, room
 
 

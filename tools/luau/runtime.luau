@@ -203,6 +203,39 @@ local function kz_u64_mul(ah: number, al: number, bh: number, bl: number): (numb
 	return (hi + c1 + c2) % TWO32, lo
 end
 
+local function kz_u64_mul_wide(ah: number, al: number, bh: number, bl: number): { hi_hi: number, hi_lo: number, lo_hi: number, lo_lo: number }
+	local p00_h, p00_l = mul32(al, bl)
+	local p01_h, p01_l = mul32(al, bh)
+	local p10_h, p10_l = mul32(ah, bl)
+	local p11_h, p11_l = mul32(ah, bh)
+	local s1 = p00_h + p01_l + p10_l
+	local lo_hi = s1 % TWO32
+	local c1 = math.floor(s1 / TWO32)
+	local s2 = p11_l + p01_h + p10_h + c1
+	local hi_lo = s2 % TWO32
+	local c2 = math.floor(s2 / TWO32)
+	return {
+		hi_hi = (p11_h + c2) % TWO32,
+		hi_lo = hi_lo,
+		lo_hi = lo_hi,
+		lo_lo = p00_l,
+	}
+end
+
+local function kz_u64_clz(ah: number, al: number): (number, number)
+	if ah ~= 0 then
+		return 0, bit32.countlz(ah)
+	end
+	return 0, 32 + bit32.countlz(al)
+end
+
+local function kz_u64_ctz(ah: number, al: number): (number, number)
+	if al ~= 0 then
+		return 0, bit32.countrz(al)
+	end
+	return 0, 32 + bit32.countrz(ah)
+end
+
 local function kz_u64_band(ah: number, al: number, bh: number, bl: number): (number, number)
 	return bit32.band(ah, bh), bit32.band(al, bl)
 end
