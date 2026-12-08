@@ -1233,7 +1233,7 @@ kega: ゲームを作る・配信する・確かめるコマンド。リポジ�
 - `check`: コマンド
 - `build_native_when`: stale なら、headless が無いか、ゲームの src か engine の .kizu がそれより新しい時だけ作る。
 - `build_web`: Web 版: wasm を web/dist に `--opt` で作り、Web の host (engine/web) を web/engine に写す。
-- `shrink_wasm`: web/dist/app.wasm に binaryen の `wasm-opt -Oz` を掛ける。wasm-opt は `WASM_OPT`、kugi.toml の `binaryen`、PATH の順に探し、無ければ飛ばして `--opt` だけにする。kizu の wasm は target_features を持たないので、kizu が出す feature (bulk memory・sign-ext・mutable globals・nontrapping float-to-int) を明示し、それ以外は wasm-opt にも使わせない。export・import の名前は変えない。test と verify も同じ wasm を使うので、native と同じ結果かは `kega test` が比べる。
+- `shrink_wasm`: web/dist/app.wasm に binaryen の `wasm-opt -Oz` を掛ける。wasm-opt は `WASM_OPT`、kugi.toml の `binaryen`、PATH の順に探し、無ければ飛ばして `--opt` だけにする。kizu の wasm は target_features を持たないので、kizu が出す feature (bulk memory・sign-ext・mutable globals・nontrapping float-to-int・simd・multivalue) を明示し、それ以外は wasm-opt にも使わせない。export・import の名前は変えない。test と verify も同じ wasm を使うので、native と同じ結果かは `kega test` が比べる。
 - `build_luau`: Luau (Roblox 用): kizu ir を build/luau/<ゲーム>.luau に変換する。Roblox の host が呼ぶ関数 (host_root) と kega.json の luau_roots (テストが呼ぶ関数など。<module>::<関数>) から届く関数だけ。
 - Roblox の host (engine/roblox/src/Host.luau) がどのゲームでも呼ぶ関数。
 - `build_roblox`: Roblox の place (build/<ゲーム>.rbxlx)。Roblox Studio で開いて Play する。
