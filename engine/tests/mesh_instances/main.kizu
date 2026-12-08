@@ -43,15 +43,40 @@ fn populate(var frame: engine::Frame, split: bool) -> bool {
     return ok and frame.scene.meshes == 2048 and frame.scene.meshes_lost == 3 and frame.scene.gspecular[2047] == 800 and frame.scene.gfresnel[2047] == 700;
 }
 
+fn expect_mesh_warn(scene: engine::Scene, want: []u8) -> bool {
+    let allocator = std::mem::page_allocator();
+    if engine::meshes_lost_message(allocator, scene) |line| {
+        var owned = move line;
+        defer owned.deinit(allocator);
+        let bytes = owned.as_bytes();
+        return std::mem::equal_bytes(bytes, want);
+    } else |_| {
+        return false;
+    }
+}
+
 fn budget_checks() -> bool {
     var frame = engine::new_frame();
     submit(var frame.scene, 513, false);
     var ok = frame.scene.meshes == 512 and frame.scene.meshes_lost == 1 and !engine::set_mesh_budget(var frame.scene, 1);
+    comptime if std::target::is_native() {
+        ok = ok and expect_mesh_warn(frame.scene, "add_mesh: 上限 (512 個) を超えた 1 個を描かない");
+    }
     engine::clear_frame(var frame);
     ok = ok and !engine::set_mesh_budget(var frame.scene, 0) and !engine::set_mesh_budget(var frame.scene, 4097);
+    ok = ok and engine::set_mesh_budget(var frame.scene, 2048);
+    submit(var frame.scene, 2051, false);
+    ok = ok and frame.scene.meshes == 2048 and frame.scene.meshes_lost == 3;
+    comptime if std::target::is_native() {
+        ok = ok and expect_mesh_warn(frame.scene, "add_mesh: 上限 (2048 個) を超えた 3 個を描かない");
+    }
+    engine::clear_frame(var frame);
     ok = ok and engine::set_mesh_budget(var frame.scene, 4096);
     submit(var frame.scene, 4098, false);
     ok = ok and frame.scene.meshes == 4096 and frame.scene.meshes_lost == 2;
+    comptime if std::target::is_native() {
+        ok = ok and expect_mesh_warn(frame.scene, "add_mesh: 上限 (4096 個) を超えた 2 個を描かない");
+    }
     engine::clear_frame(var frame);
     submit(var frame.scene, 514, false);
     return ok and frame.scene.meshes == 514 and frame.scene.meshes_lost == 0;

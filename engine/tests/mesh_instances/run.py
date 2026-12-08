@@ -80,7 +80,15 @@ def shoot_windows(work, package, fingerprints):
         run("ssh", host, f"rmdir /s /q {remote}")
     return compare(folder, 0)
 
+def check_host_warnings():
+    for name in ("mac_host.kizu", "win_host.kizu"):
+        text = (ROOT / "engine/kizu/engine" / name).read_text(encoding="utf-8")
+        assert "warn_scene_lost(" in text, f"{name} must call warn_scene_lost"
+        assert "add_mesh: 上限" not in text and "add_burst: 上限" not in text, f"{name} must not hardcode scene lost warnings"
+
+
 def main():
+    check_host_warnings()
     with tempfile.TemporaryDirectory(prefix="kega-mesh-instances-") as temp:
         work = Path(temp)
         package = work / "probe"
