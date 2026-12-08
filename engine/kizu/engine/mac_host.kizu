@@ -68,8 +68,7 @@ pub struct Mac {
     fullscreen_asked: i64,
     fullscreen_wait: i64,
     features_told: bool,
-    meshes_lost_told: bool,
-    bursts_lost_told: bool,
+    lost_warn: SceneLostWarn,
     quitting: bool,
     size_told: i64,
     pixels_told: i64,
@@ -99,7 +98,7 @@ fn open_mac_with(title: []u8, texts: fn(i64) -> []u8, studio: bool) -> Mac {
     send1(o, layer, c"setPixelFormat:", 80);
     send1(o, window.view, c"setLayer:", layer);
     let canvas = new_canvas(o);
-    return Mac { o: o, window: window, gpu: gpu, events: new_events(), diag: new_diag(), raw: new_events(), canvas: canvas, words: fixed_words(texts), audio: new_mac_audio(), layer: layer, last: now(), pool: 0, pads: new_mac_pads(), saves: new_saves(), assets: no_assets(), languages: false, language_told: true, widths_told: false, measure: new_measure_queue(), mode_told: -1, pending_mode: -1, pending_width: 0, pending_height: 0, fullscreen_told: -1, fullscreen_asked: -1, fullscreen_wait: 0, features_told: false, meshes_lost_told: false, bursts_lost_told: false, quitting: false, size_told: -1, pixels_told: -1, cursor_key: 0, cursor_made: 0, urls: no_urls, url_count: 0, photo_results: new_photo_results(), pace: new_frame_pace(), now_told: -1 };
+    return Mac { o: o, window: window, gpu: gpu, events: new_events(), diag: new_diag(), raw: new_events(), canvas: canvas, words: fixed_words(texts), audio: new_mac_audio(), layer: layer, last: now(), pool: 0, pads: new_mac_pads(), saves: new_saves(), assets: no_assets(), languages: false, language_told: true, widths_told: false, measure: new_measure_queue(), mode_told: -1, pending_mode: -1, pending_width: 0, pending_height: 0, fullscreen_told: -1, fullscreen_asked: -1, fullscreen_wait: 0, features_told: false, lost_warn: new_scene_lost_warn(), quitting: false, size_told: -1, pixels_told: -1, cursor_key: 0, cursor_made: 0, urls: no_urls, url_count: 0, photo_results: new_photo_results(), pace: new_frame_pace(), now_told: -1 };
 }
 
 pub fn mac_use_urls(var mac: Mac, urls: fn(i64) -> []u8, count: i64) -> void {
@@ -502,14 +501,7 @@ fn present(var mac: Mac, frame: Frame, top: Overlay, raw: ViewerText, studio: bo
     }
     take_photos(mac.o, var mac.gpu, var mac.canvas, var mac.photo_results, drawable != 0);
     mac_cursor(var mac, frame);
-    if frame.scene.meshes_lost > 0 and !mac.meshes_lost_told {
-        mac.meshes_lost_told = true;
-        print("add_mesh: 上限 (512 個) を超えた分を描かない");
-    }
-    if frame.scene.bursts_lost > 0 and !mac.bursts_lost_told {
-        mac.bursts_lost_told = true;
-        print("add_burst: 上限 (256 まとまり・粒 4096 個) を超えた分を描かない");
-    }
+    warn_scene_lost(var mac.lost_warn, frame.scene);
     play_sounds(mac.o, var mac.audio, frame.sound);
     mac_music_frame(mac.o, var mac.audio, frame.sound);
     mac_audio_pcm_set_muted(mac.o, var mac.audio, frame.sound.muted);

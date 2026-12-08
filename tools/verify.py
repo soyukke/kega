@@ -469,7 +469,7 @@ def budgets(game, headless):
             output = subprocess.run([headless, *args], capture_output=True, text=True, check=True).stdout
             most = max([most, *(int(found) for found in re.findall(lost["match"], output))])
         ok = ok and most == 0
-        print(f"budget: 上限を超えて消えたメッシュ {most} 個" + ("" if most == 0 else " 置く数を減らす (1 フレーム 512 個まで)"))
+        print(f"budget: 上限を超えて消えたメッシュ {most} 個" + ("" if most == 0 else " 置く数を減らすか set_mesh_budget で枠を増やす"))
     return ok
 
 
