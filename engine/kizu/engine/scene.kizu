@@ -156,6 +156,9 @@ pub struct Scene {
     pub coat_data: [384]i32,
     pub sways: i64,
     pub sway_data: [512]i32,
+    pub shockwaves: i64,
+    pub shockwave_last: i64,
+    pub sw: [96]i32,
 }
 
 pub fn material_plain() -> i64 {
@@ -355,6 +358,9 @@ pub fn new_scene() -> Scene {
         coat_data: [384]i32{},
         sways: 0,
         sway_data: [512]i32{},
+        shockwaves: 0,
+        shockwave_last: -1,
+        sw: [96]i32{},
     };
 }
 
@@ -391,6 +397,8 @@ pub fn clear_scene(var scene: Scene) -> void {
     scene.resonance = false;
     scene.coats = 0;
     scene.sways = 0;
+    scene.shockwaves = 0;
+    scene.shockwave_last = -1;
 }
 
 pub fn mm(meters: f64) -> i32 {
@@ -1204,7 +1212,7 @@ pub fn scene_fingerprint(scene: Scene) -> i64 {
     if scene.waters > 0 {
         hash = mix_waters(scene, hash);
     }
-    if scene.cuts > 0 or scene.melts > 0 or scene.optics or scene.contacts > 0 or scene.shafts > 0 or scene.motes > 0 or scene.resonance or scene.coats > 0 or scene.sways > 0 {
+    if scene.cuts > 0 or scene.melts > 0 or scene.optics or scene.contacts > 0 or scene.shafts > 0 or scene.motes > 0 or scene.resonance or scene.coats > 0 or scene.sways > 0 or scene.shockwaves > 0 {
         hash = mix_optics(scene, hash);
     }
     return hash;
@@ -1213,6 +1221,7 @@ pub fn scene_fingerprint(scene: Scene) -> i64 {
 pub fn opt_count(scene: Scene, kind: i64) -> i64 {
     if kind == 7 { return scene.cuts; }
     if kind == 8 { return scene.melts; }
+    if kind == 9 { return scene.shockwaves; }
     if kind == 0 {
         if scene.optics {
             return 1;
@@ -1243,6 +1252,7 @@ pub fn opt_count(scene: Scene, kind: i64) -> i64 {
 pub fn opt_stride(kind: i64) -> i64 {
     if kind == 7 { return 6; }
     if kind == 8 { return 10; }
+    if kind == 9 { return shockwave_stride(); }
     if kind == 0 or kind == 2 {
         return 16;
     }
@@ -1264,6 +1274,7 @@ pub fn opt_stride(kind: i64) -> i64 {
 pub fn opt_at(scene: Scene, kind: i64, idx: i64) -> i32 {
     if kind == 7 { return scene.cut_data[idx]; }
     if kind == 8 { return scene.melt_data[idx]; }
+    if kind == 9 { return scene.sw[idx]; }
     if kind == 0 {
         return scene.opt[idx];
     }
@@ -1287,7 +1298,7 @@ pub fn opt_at(scene: Scene, kind: i64, idx: i64) -> i32 {
 
 fn mix_optics(scene: Scene, start: i64) -> i64 {
     var hash = start;
-    for 0..9 |kind| {
+    for 0..10 |kind| {
         let count = opt_count(scene, kind);
         if count > 0 {
             hash = mix(hash, count + 13001 + kind * 7);
@@ -1463,4 +1474,89 @@ pub fn add_mesh_melt_capsule(var scene: Scene, ax: f64, ay: f64, az: f64, bx: f6
     scene.melt_data[at + 9] = mm(rim);
     scene.melts = scene.melts + 1;
     return true;
+}
+
+pub fn max_shockwaves() -> i64 {
+    return 8;
+}
+
+pub fn shockwave_stride() -> i64 {
+    return 12;
+}
+
+pub fn add_shockwave(var scene: Scene, x: f64, y: f64, z: f64, radius: f64, width: f64, strength: f64) -> bool {
+    scene.shockwave_last = -1;
+    if scene.shockwaves >= max_shockwaves() {
+        return false;
+    }
+    if !(x >= -1000000.0 and x <= 1000000.0 and y >= -1000000.0 and y <= 1000000.0 and z >= -1000000.0 and z <= 1000000.0 and radius >= 0.01 and radius <= 200.0 and width >= 0.01 and width <= 100.0 and strength >= -1.0 and strength <= 1.0 and (strength > 0.0005 or strength < -0.0005)) {
+        return false;
+    }
+    let i = scene.shockwaves;
+    let at = i * shockwave_stride();
+    scene.sw[at] = mm(x);
+    scene.sw[at + 1] = mm(y);
+    scene.sw[at + 2] = mm(z);
+    scene.sw[at + 3] = mm(radius);
+    scene.sw[at + 4] = mm(width);
+    scene.sw[at + 5] = mm(strength);
+    scene.sw[at + 6] = mm(0.35);
+    scene.sw[at + 7] = mm(0.25);
+    scene.sw[at + 8] = 0;
+    scene.sw[at + 9] = 0xFFFFFF;
+    scene.sw[at + 10] = 0;
+    scene.sw[at + 11] = mm(1.0);
+    scene.shockwaves = i + 1;
+    scene.shockwave_last = i;
+    return true;
+}
+
+pub fn set_shockwave_style(var scene: Scene, chroma: f64, roughness: f64, phase: f64) -> void {
+    let i = scene.shockwave_last;
+    if i < 0 or i >= scene.shockwaves {
+        return;
+    }
+    let at = i * shockwave_stride();
+    var c = 0.0;
+    if chroma == chroma {
+        c = math::clamp<f64>(chroma, 0.0, 2.0);
+    }
+    var r = 0.0;
+    if roughness == roughness {
+        r = math::clamp<f64>(roughness, 0.0, 1.0);
+    }
+    var p = 0.0;
+    if phase == phase {
+        p = math::clamp<f64>(phase, -1000.0, 1000.0);
+    }
+    scene.sw[at + 6] = mm(c);
+    scene.sw[at + 7] = mm(r);
+    scene.sw[at + 8] = mm(p);
+}
+
+pub fn set_shockwave_tint(var scene: Scene, color: i64, glow: f64) -> void {
+    let i = scene.shockwave_last;
+    if i < 0 or i >= scene.shockwaves {
+        return;
+    }
+    let at = i * shockwave_stride();
+    var g = 0.0;
+    if glow == glow {
+        g = math::clamp<f64>(glow, 0.0, 2.0);
+    }
+    scene.sw[at + 9] = cast<i32>(math::clamp<i64>(color, 0, 0xFFFFFF));
+    scene.sw[at + 10] = mm(g);
+}
+
+pub fn set_shockwave_depth(var scene: Scene, mask: f64) -> void {
+    let i = scene.shockwave_last;
+    if i < 0 or i >= scene.shockwaves {
+        return;
+    }
+    let at = i * shockwave_stride();
+    var m = 1.0;
+    if mask == mask {
+        m = math::clamp<f64>(mask, 0.0, 1.0);
+    }
+    scene.sw[at + 11] = mm(m);
 }
