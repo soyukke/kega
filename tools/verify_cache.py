@@ -15,6 +15,19 @@ from pathlib import Path
 SKIP = {'.git', '__pycache__', '.verify-cache'}
 WEB_STAGES = {'test', 'budgets'}
 LIVE_RULES = {'kega-pin', 'engine-files-tracked', 'leak-check'}
+LOGIC_STAGES = {'states', 'replays', 'balance', 'trace-mbt', 'trace', 'mbt', 'code'}
+ASSET_STAGES = {'assets', 'layout', 'text'}
+RUNTIME_EXACT_ENV = {
+    'PATH', 'KIZU', 'WASM_OPT', 'CHROME', 'PLAYWRIGHT_CORE',
+    'LLVM_MINGW', 'LUAU_LSP', 'LANG', 'LC_ALL', 'TZ', 'NO_COLOR',
+}
+RUNTIME_IGNORE_KEGA_ENV = {
+    'KEGA_VERIFY_FULL', 'KEGA_VERIFY_WEB', 'KEGA_VERIFY_FAST',
+    'KEGA_VERIFY_CHILD', 'KEGA_VERIFY_ENGINE', 'KEGA_RULES_MODE',
+    'KEGA_RULES_SCOPE', 'KEGA_RULES_META', 'KEGA_RULE_CACHE',
+    'KEGA_RULE_CONTEXT', 'KEGA_RULE_WORKERS', 'KEGA_STATES_FILE',
+    'KEGA_IR_FILE', 'KEGA_WEB_WAT',
+}
 
 
 def engine_rule(path, rule, root):
@@ -65,8 +78,18 @@ def source_paths(root):
     return sorted(p for p in root.iterdir() if p.name not in excluded and not (p.name == 'kega' and p.is_dir()))
 
 
+def _runtime_env():
+    out = {}
+    for k, v in os.environ.items():
+        if k in RUNTIME_EXACT_ENV or k.startswith('KIZU_'):
+            out[k] = v
+        elif k.startswith('KEGA_') and k not in RUNTIME_IGNORE_KEGA_ENV:
+            out[k] = v
+    return out
+
+
 def runtime():
-    env = {k: v for k, v in os.environ.items() if k not in {'CODEX_TOOL_CALL_ID', 'KEGA_VERIFY_FULL', 'KEGA_VERIFY_WEB', 'KEGA_RULES_MODE', 'KEGA_RULES_META', 'KEGA_STATES_FILE', 'KEGA_IR_FILE', 'SHLVL', '_', 'TMPDIR'}}
+    env = _runtime_env()
     paths = [Path(sys.executable)]
     for name in ('kizu', 'node', 'luau', 'python3', 'tlc', 'java', 'nix', 'ffmpeg'):
         found = shutil.which(name)
@@ -84,34 +107,80 @@ def runtime():
 
 def engine_key(root, context):
     paths = [root / name for name in ('engine', 'tools', 'kugi.toml', 'kugi.lock', 'kega', 'docs', 'AGENTS.md')]
-    # WHY: Engine tests compile the bundled games as fixtures; include their source and assets.
+    exclude = []
+    # WHY: Engine tests compile the bundled games as fixtures; include their source and assets,
+    # excluding generated web/dist and web/engine outputs written during game builds.
     for game in sorted((root / 'games').iterdir()):
         if game.is_dir():
             paths.extend(source_paths(game))
-    return digest(paths, context)
+            exclude.extend((game / 'web' / 'dist', game / 'web' / 'engine'))
+    return digest(paths, context, exclude=tuple(exclude))
+
+
+def _game_entries(game, exclude_names):
+    excluded = SKIP | {'build', '.kizu', '.kugi', 'node_modules'} | exclude_names
+    return sorted(p for p in game.iterdir() if p.name not in excluded and not (p.name == 'kega' and p.is_dir()))
 
 
 def stage_keys(root, game, headless, steps, context):
-    paths = [root / 'tools', root / 'engine', root / 'kugi.lock', root / 'kugi.toml']
+    base_paths = [root / 'tools', root / 'engine', root / 'kugi.lock', root / 'kugi.toml']
+    identity = (context, str(game.resolve()))
     keys = {}
     if 'spec' in steps:
-        keys['spec'] = digest(paths + [game / 'states.json', game / 'machines.json'], (context, str(game.resolve())))
-    paths.extend(source_paths(game))
-    paths.extend((Path(headless), Path(str(headless) + '-assets')))
-    identity = (context, str(game.resolve()))
-    native = set(steps) - WEB_STAGES - {'spec'}
-    if native:
-        # WHY: The Web build can replace these generated files during native checks.
-        common = digest(paths, identity, exclude=(game / 'web' / 'dist', game / 'web' / 'engine'))
-        keys.update(dict.fromkeys(native, common))
-    web = WEB_STAGES.intersection(steps)
-    if web:
-        common = digest(paths, identity)
-        if 'budgets' in web:
-            wat = root / 'build' / f'{Path(headless).name}-web.wat'
-            keys['budgets'] = digest([wat], (common,))
-        if 'test' in web:
-            keys['test'] = digest([root / 'build' / 'luau'], (common,))
+        keys['spec'] = digest(base_paths + [game / 'states.json', game / 'machines.json'], identity)
+
+    headless_path = Path(headless)
+    assets_path = Path(str(headless) + '-assets')
+    non_code_dirs = {'tests', 'rules', 'docs', 'README.md'}
+
+    logic = LOGIC_STAGES.intersection(steps)
+    if logic:
+        # WHY: Logic checks depend on the compiled headless binary and game/spec inputs,
+        # not tests, rules, docs, or binary media assets (audio/images/models).
+        logic_paths = base_paths + _game_entries(game, non_code_dirs) + [headless_path]
+        logic_exclude = (
+            game / 'web' / 'dist',
+            game / 'web' / 'engine',
+            game / 'web' / 'audio',
+            game / 'web' / 'images',
+            game / 'web' / 'models',
+        )
+        common = digest(logic_paths, identity, exclude=logic_exclude)
+        keys.update(dict.fromkeys(logic, common))
+
+    asset = ASSET_STAGES.intersection(steps)
+    if asset:
+        # WHY: Asset/layout/text checks depend on game assets and headless, not tests/rules/docs.
+        asset_paths = base_paths + _game_entries(game, non_code_dirs) + [headless_path, assets_path]
+        asset_exclude = (game / 'web' / 'dist', game / 'web' / 'engine')
+        common = digest(asset_paths, identity, exclude=asset_exclude)
+        keys.update(dict.fromkeys(asset, common))
+
+    other_native = set(steps) - WEB_STAGES - {'spec'} - LOGIC_STAGES - ASSET_STAGES
+    if other_native:
+        other_paths = base_paths + source_paths(game) + [headless_path, assets_path]
+        common = digest(other_paths, identity, exclude=(game / 'web' / 'dist', game / 'web' / 'engine'))
+        keys.update(dict.fromkeys(other_native, common))
+
+    if 'budgets' in steps:
+        wat = root / 'build' / f'{headless_path.name}-web.wat'
+        budget_paths = base_paths + [
+            headless_path,
+            game / 'kega.json',
+            game / 'verify.json',
+            game / 'web' / 'dist',
+            wat,
+        ]
+        keys['budgets'] = digest(budget_paths, identity)
+
+    if 'test' in steps:
+        test_paths = base_paths + _game_entries(game, {'rules', 'docs', 'README.md'}) + [
+            headless_path,
+            assets_path,
+            root / 'build' / 'luau',
+        ]
+        keys['test'] = digest(test_paths, identity)
+
     return keys
 
 

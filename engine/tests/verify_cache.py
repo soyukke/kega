@@ -221,19 +221,22 @@ class VerifyCacheTests(unittest.TestCase):
                 'import os, sys\n'
                 'print("game=" + sys.argv[2])\n'
                 'print("web=" + str("--web" in sys.argv or os.environ.get("KEGA_VERIFY_WEB") == "1"))\n'
+                'print("fast=" + str("--fast" in sys.argv or os.environ.get("KEGA_VERIFY_FAST") == "1"))\n'
                 'print("full=" + str("--full" in sys.argv))\n'
             )
-            for args, env_web, web, full in [
-                (['verify', '.'], '0', False, False),
-                (['verify', '--web', '.', '--full'], '0', True, True),
-                (['verify-web', '.'], '0', True, False),
-                (['verify', '.'], '1', True, False),
+            for args, env_web, web, fast, full in [
+                (['verify', '.'], '0', False, False, False),
+                (['verify', '--web', '.', '--full'], '0', True, False, True),
+                (['verify-web', '.'], '0', True, False, False),
+                (['verify', '.'], '1', True, False, False),
+                (['verify', '--fast', '.'], '0', False, True, False),
+                (['verify-fast', '.', '--full'], '0', False, True, True),
             ]:
                 with self.subTest(args=args, env_web=env_web):
                     done = subprocess.run([str(cli), *args], cwd=game, capture_output=True, text=True,
-                                          env={**os.environ, 'KEGA_KIZU': str(kizu), 'KEGA_VERIFY_WEB': env_web})
+                                          env={**os.environ, 'KEGA_KIZU': str(kizu), 'KEGA_VERIFY_WEB': env_web, 'KEGA_VERIFY_FAST': '0'})
                     self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-                    self.assertIn(f'game={game.resolve()}\nweb={web}\nfull={full}\n', done.stdout)
+                    self.assertIn(f'game={game.resolve()}\nweb={web}\nfast={fast}\nfull={full}\n', done.stdout)
 
     def test_game_dependent_rules_are_live(self):
         root = Path('/repo')
@@ -247,12 +250,108 @@ class VerifyCacheTests(unittest.TestCase):
 
     def test_orchestration_id_is_not_an_input(self):
         import verify_cache
-        with patch.object(verify_cache, 'digest', side_effect=lambda paths, extra: extra), patch.dict(os.environ, {'CODEX_TOOL_CALL_ID': 'first'}):
+        with patch.object(verify_cache, 'digest', side_effect=lambda paths, extra: extra), patch.dict(os.environ, {'CODEX_TOOL_CALL_ID': 'first', 'TERM_SESSION_ID': 'sess-a', 'T3_THREAD_ID': 't1'}):
             first = verify_cache.runtime()
             os.environ['CODEX_TOOL_CALL_ID'] = 'second'
+            os.environ['TERM_SESSION_ID'] = 'sess-b'
+            os.environ['T3_THREAD_ID'] = 't2'
             self.assertEqual(first, verify_cache.runtime())
             with patch.dict(os.environ, {'KEGA_LANG': 'ja'}):
                 self.assertNotEqual(first, verify_cache.runtime())
+
+    def test_stage_keys_ignore_unrelated_tests_and_media(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            game = root / 'game'
+            (game / 'src').mkdir(parents=True)
+            (game / 'tests').mkdir()
+            (game / 'web' / 'audio').mkdir(parents=True)
+            (game / 'src' / 'app.kizu').write_text('one')
+            (game / 'tests' / 'app.mjs').write_text('t1')
+            (game / 'web' / 'audio' / 'hit.wav').write_bytes(b'a')
+            binary = root / 'headless'
+            binary.write_bytes(b'bin')
+            steps = ('states', 'replays', 'trace-mbt', 'assets', 'layout', 'budgets', 'test')
+            def keys():
+                return {s: stage_key(root, game, binary, s, 'runtime') for s in steps}
+            before = keys()
+            (game / 'tests' / 'app.mjs').write_text('t2')
+            after = keys()
+            for s in ('states', 'replays', 'trace-mbt', 'assets', 'layout', 'budgets'):
+                self.assertEqual(before[s], after[s], s)
+            self.assertNotEqual(before['test'], after['test'])
+            before = after
+            (game / 'web' / 'audio' / 'hit.wav').write_bytes(b'b')
+            after = keys()
+            for s in ('states', 'replays', 'trace-mbt', 'budgets'):
+                self.assertEqual(before[s], after[s], s)
+            for s in ('assets', 'layout', 'test'):
+                self.assertNotEqual(before[s], after[s], s)
+
+    def test_generated_rule_cache_with_inputs(self):
+        import verify
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            game = root / 'game'
+            (game / 'rules').mkdir(parents=True)
+            (game / 'data.txt').write_text('v1')
+            (game / 'out.txt').write_text('v1')
+            script = game / 'gen.py'
+            script.write_text('from pathlib import Path\nPath("out.txt").write_text(Path("data.txt").read_text())\n')
+            rule = {
+                'kind': 'generated',
+                'id': 'gen-out',
+                'command': [sys.executable, 'gen.py'],
+                'inputs': ['data.txt', 'gen.py'],
+                'outputs': ['out.txt'],
+                'message': 'out of date',
+            }
+            (game / 'rules' / 'gen-out.json').write_text(json.dumps(rule))
+            env = {'KEGA_RULE_CACHE': str(root / 'cache'), 'KEGA_RULE_CONTEXT': 'fixture',
+                   'KEGA_RULES_MODE': 'generated', 'KEGA_RULES_SCOPE': 'all', 'KEGA_VERIFY_FULL': '0'}
+            with patch.object(verify, 'ROOT', root), patch.object(verify, 'game_dir', return_value=game), patch.dict(os.environ, env), contextlib.redirect_stdout(io.StringIO()):
+                with patch.object(verify, 'check_generated', wraps=verify.check_generated) as check:
+                    self.assertTrue(verify.rules('sample', 'kizu'))
+                    self.assertTrue(verify.rules('sample', 'kizu'))
+                    self.assertEqual(check.call_count, 1)
+                    (game / 'data.txt').write_text('v2')
+                    self.assertFalse(verify.rules('sample', 'kizu'))
+                    self.assertEqual(check.call_count, 2)
+
+    def test_clean_external_submodule_skips_engine_rules_and_fast_mode(self):
+        import verify
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'games').mkdir()
+            (root / 'engine' / 'rules').mkdir(parents=True)
+            game = root / 'external-game'
+            game.mkdir()
+            (game / 'kega.json').write_text('{"targets": ["web", "mac", "win"], "tests": []}')
+            calls = []
+            def run(cmd, env=None, **kwargs):
+                calls.append((cmd, env or {}))
+                return True, 0.01, 'ok\n'
+            traces = json.dumps({step: [True, 0.0, 'ok\n'] for step in ('trace', 'mbt')})
+            with (patch.object(verify, 'ROOT', root),
+                  patch.object(verify, 'game_dir', return_value=game),
+                  patch.object(verify, 'is_clean_external_submodule', return_value=True),
+                  patch.object(verify, '_run_captured', side_effect=run),
+                  patch.object(verify, '_run_game_tests', return_value=(True, 0.01, 'test ok\n')),
+                  patch.object(verify, '_run_traces', return_value=(True, 0.01, traces)),
+                  patch.object(verify.verify_cache, 'runtime', return_value='fixed'),
+                  contextlib.redirect_stdout(io.StringIO()) as out):
+                with patch.dict(os.environ, {'KEGA_VERIFY_WEB': '0', 'KEGA_VERIFY_FAST': '0', 'KEGA_VERIFY_FULL': '0', 'KEGA_VERIFY_ENGINE': '0'}):
+                    self.assertTrue(verify.verify_all('ext', str(root / 'bin'), 'kizu', True, 0, None, str(root / 'build/ext.ir')))
+                self.assertIn('rules: engine skipped (clean submodule)', out.getvalue())
+                self.assertFalse(any(env.get('KEGA_RULES_SCOPE') == 'engine' for _, env in calls))
+                self.assertTrue(any(cmd[1] == '_verify-build' and cmd[-1] == 'ir' for cmd, _ in calls))
+                calls.clear()
+                with patch.dict(os.environ, {'KEGA_VERIFY_WEB': '0', 'KEGA_VERIFY_FAST': '1', 'KEGA_VERIFY_FULL': '0'}):
+                    self.assertTrue(verify.verify_all('ext', str(root / 'bin'), 'kizu', True, 0, None, '-'))
+                self.assertTrue(any(cmd[1] == '_verify-build' and cmd[-1] == 'web-fast' for cmd, _ in calls))
+                self.assertFalse(any(cmd[1] == '_verify-build' and cmd[-1] in ('web', 'ir') for cmd, _ in calls))
+                self.assertTrue(any(env.get('KEGA_RULES_MODE') == 'fast' for _, env in calls))
+                self.assertFalse(any(len(cmd) > 2 and cmd[2] in ('budgets', 'states', 'balance') for cmd, _ in calls))
 
     def test_tree_mutations(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -272,6 +371,10 @@ class VerifyCacheTests(unittest.TestCase):
             new.unlink()
             path.rename(path.with_name('renamed.kizu'))
             self.assertNotEqual(before, engine_key(root, 'runtime'))
+            (root / 'games' / 'hello' / 'web' / 'dist').mkdir(parents=True)
+            stable = engine_key(root, 'runtime')
+            (root / 'games' / 'hello' / 'web' / 'dist' / 'app.wasm').write_bytes(b'built')
+            self.assertEqual(stable, engine_key(root, 'runtime'))
 
     def test_stage_inputs(self):
         with tempfile.TemporaryDirectory() as tmp:
