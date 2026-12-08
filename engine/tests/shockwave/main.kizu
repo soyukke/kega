@@ -1,0 +1,357 @@
+import probe::engine;
+import std;
+
+fn texts(id: i64) -> []u8 {
+    return "";
+}
+
+fn name_of(which: i64) -> []u8 {
+    if which == 0 {
+        return "base.raw";
+    }
+    if which == 1 {
+        return "blast.raw";
+    }
+    if which == 2 {
+        return "implode.raw";
+    }
+    if which == 3 {
+        return "pure.raw";
+    }
+    if which == 4 {
+        return "repeat.raw";
+    }
+    return "nodepth.raw";
+}
+
+fn build_backdrop(var scene: engine::Scene) -> void {
+    scene.eye[0] = engine::mm(0.0);
+    scene.eye[1] = engine::mm(2.8);
+    scene.eye[2] = engine::mm(-8.0);
+    scene.target[0] = engine::mm(0.0);
+    scene.target[1] = engine::mm(1.2);
+    scene.target[2] = engine::mm(2.0);
+    scene.fov = engine::mm(0.78);
+    // Sunlit meadow floor with crisp checkerboard tiles so spatial refraction is unmistakably visible.
+    engine::add_shape(var scene, 0.0, -0.25, 4.0, 60.0, 0.5, 60.0, 0.0, 0.0, 0.0, 0x6BB04A, engine::material_plain(), engine::shape_block(), 1.0);
+    for 0..10 |gx| {
+        for 0..8 |gz| {
+            if (gx + gz) % 2 == 0 {
+                let x = (cast<f64>(gx) - 4.5) * 1.4;
+                let z = (cast<f64>(gz) - 2.0) * 1.4;
+                engine::add_shape(var scene, x, 0.02, z, 1.32, 0.04, 1.32, 0.0, 0.0, 0.0, 0x85C85A, engine::material_plain(), engine::shape_block(), 1.0);
+            }
+        }
+    }
+    // Crisp wooden rails and sleepers across the scene.
+    engine::add_shape(var scene, 0.0, 0.08, 2.0, 18.0, 0.08, 0.14, 0.0, 0.0, 0.0, 0x5B4B3E, engine::material_metal(), engine::shape_block(), 1.0);
+    engine::add_shape(var scene, 0.0, 0.08, 3.2, 18.0, 0.08, 0.14, 0.0, 0.0, 0.0, 0x5B4B3E, engine::material_metal(), engine::shape_block(), 1.0);
+    for 0..15 |s| {
+        let sx = (cast<f64>(s) - 7.0) * 1.1;
+        engine::add_shape(var scene, sx, 0.05, 2.6, 0.28, 0.06, 1.8, 0.0, 0.0, 0.0, 0x7A5438, engine::material_plain(), engine::shape_block(), 1.0);
+    }
+    // Colorful background pillars behind the shockwave plane (z = 5.0).
+    let cols = [5]i64{ 0xD95B43, 0xF2C14E, 0x4A90D9, 0xE87A90, 0x58B09C };
+    for 0..5 |i| {
+        let px = (cast<f64>(i) - 2.0) * 2.1;
+        engine::add_shape(var scene, px, 1.8, 5.2, 0.7, 3.6, 0.7, 0.0, 0.0, 0.0, cols[i], engine::material_plain(), engine::shape_block(), 1.0);
+        engine::add_shape(var scene, px, 1.8, 5.2, 0.85, 0.25, 0.85, 0.0, 0.0, 0.0, 0xFFF4D6, engine::material_plain(), engine::shape_block(), 1.0);
+    }
+    // Foreground pillar in front of the shockwave (z = -2.2, slightly right of center) to verify depth masking.
+    engine::add_shape(var scene, 1.1, 1.5, -2.2, 0.65, 3.0, 0.65, 0.0, 0.0, 0.0, 0x2F3B4C, engine::material_plain(), engine::shape_block(), 1.0);
+}
+
+fn scene(var frame: engine::Frame, which: i64) -> void {
+    build_backdrop(var frame.scene);
+    if which == 0 {
+        return;
+    }
+    if which == 7 {
+        for 0..8 |j| {
+            let x = (cast<f64>(j) - 3.5) * 0.8;
+            if !engine::add_shockwave(var frame.scene, x, 1.3, 2.2, 1.6 + cast<f64>(j) * 0.25, 0.55, 0.45) {
+                return;
+            }
+            engine::set_shockwave_style(var frame.scene, 0.5, 0.4, cast<f64>(j) * 0.3);
+        }
+        return;
+    }
+    if which == 1 or which == 4 {
+        if !engine::add_shockwave(var frame.scene, 0.0, 1.5, 2.2, 2.6, 0.75, 0.65) {
+            return;
+        }
+        engine::set_shockwave_style(var frame.scene, 0.75, 0.45, 0.4);
+        engine::set_shockwave_tint(var frame.scene, 0xFFE2A8, 0.14);
+        engine::set_shockwave_depth(var frame.scene, 1.0);
+        return;
+    }
+    if which == 2 {
+        if !engine::add_shockwave(var frame.scene, 0.0, 1.5, 2.2, 2.3, 0.8, -0.58) {
+            return;
+        }
+        engine::set_shockwave_style(var frame.scene, 0.85, 0.35, 1.1);
+        engine::set_shockwave_tint(var frame.scene, 0x70D8FF, 0.24);
+        engine::set_shockwave_depth(var frame.scene, 1.0);
+        return;
+    }
+    if which == 3 {
+        if !engine::add_shockwave(var frame.scene, 0.0, 1.5, 2.2, 2.6, 0.75, 0.65) {
+            return;
+        }
+        engine::set_shockwave_style(var frame.scene, 0.55, 0.5, 1.2);
+        engine::set_shockwave_tint(var frame.scene, 0xFFFFFF, 0.0);
+        engine::set_shockwave_depth(var frame.scene, 1.0);
+        return;
+    }
+    if which == 5 {
+        if !engine::add_shockwave(var frame.scene, 0.0, 1.5, 2.2, 2.6, 0.75, 0.65) {
+            return;
+        }
+        engine::set_shockwave_style(var frame.scene, 0.75, 0.45, 0.4);
+        engine::set_shockwave_tint(var frame.scene, 0xFFE2A8, 0.14);
+        engine::set_shockwave_depth(var frame.scene, 0.0);
+    }
+}
+
+fn demo_scene(var frame: engine::Frame, step: i64) -> void {
+    build_backdrop(var frame.scene);
+    // 0..59: expanding blast shockwave with warm edge shimmer; 60..119: inward implosion then burst!
+    if step < 60 {
+        let t = cast<f64>(step) / 59.0;
+        let ease = 1.0 - (1.0 - t) * (1.0 - t);
+        let radius = 0.25 + ease * 5.2;
+        let width = 0.45 + ease * 0.65;
+        let fade = (1.0 - t) * (1.0 - t * 0.35);
+        let strength = 0.75 * fade;
+        if strength > 0.002 {
+            let _ = engine::add_shockwave(var frame.scene, 0.0, 1.4, 2.2, radius, width, strength);
+            engine::set_shockwave_style(var frame.scene, 0.8, 0.48, t * 2.4);
+            engine::set_shockwave_tint(var frame.scene, 0xFFE0A0, 0.18 * fade);
+            engine::set_shockwave_depth(var frame.scene, 1.0);
+        }
+    } else if step < 90 {
+        let t = cast<f64>(step - 60) / 29.0;
+        let radius = 3.8 * (1.0 - t * t) + 0.18;
+        let width = 0.85 * (1.0 - t * 0.45);
+        let s = std::math::sin<f64>(t * 3.14159265);
+        let strength = -0.62 * s;
+        if strength < -0.002 {
+            let _ = engine::add_shockwave(var frame.scene, 0.0, 1.5, 2.2, radius, width, strength);
+            engine::set_shockwave_style(var frame.scene, 0.85, 0.38, 1.0 + t * 2.0);
+            engine::set_shockwave_tint(var frame.scene, 0x70D8FF, 0.26 * s);
+            engine::set_shockwave_depth(var frame.scene, 1.0);
+        }
+    } else {
+        let t = cast<f64>(step - 90) / 29.0;
+        let ease = 1.0 - (1.0 - t) * (1.0 - t) * (1.0 - t);
+        let radius = 0.2 + ease * 5.6;
+        let width = 0.55 + ease * 0.7;
+        let fade = 1.0 - t;
+        let strength = 0.85 * fade;
+        if strength > 0.002 {
+            let _ = engine::add_shockwave(var frame.scene, 0.0, 1.5, 2.2, radius, width, strength);
+            engine::set_shockwave_style(var frame.scene, 0.9, 0.55, 3.0 + t * 3.2);
+            engine::set_shockwave_tint(var frame.scene, 0x8CE6FF, 0.22 * fade);
+            engine::set_shockwave_depth(var frame.scene, 1.0);
+        }
+    }
+}
+
+export "browser" fn draw(which: i32) -> i32 {
+    var frame = engine::new_frame();
+    scene(var frame, cast<i64>(which));
+    engine::emit_frame(var frame);
+    return 1;
+}
+
+export "browser" fn look() -> i32 {
+    let values = engine::default_look();
+    engine::emit_look(values);
+    return 1;
+}
+
+fn rules_hold() -> bool {
+    var s = engine::new_scene();
+    let empty = engine::scene_fingerprint(s);
+    if engine::optics_post_active(s) or engine::optics_depth_needed(s) {
+        return false;
+    }
+    // Reject invalid inputs (zero strength, too-small radius, out-of-bounds strength).
+    if engine::add_shockwave(var s, 0.0, 1.0, 2.0, 2.0, 0.5, 0.0) {
+        return false;
+    }
+    if engine::add_shockwave(var s, 0.0, 1.0, 2.0, 0.001, 0.5, 0.5) {
+        return false;
+    }
+    if engine::add_shockwave(var s, 0.0, 1.0, 2.0, 2.0, 0.5, 1.5) {
+        return false;
+    }
+    if engine::scene_fingerprint(s) != empty {
+        return false;
+    }
+    // Style/tint/depth modifiers on empty scene are safe no-ops.
+    engine::set_shockwave_style(var s, 0.5, 0.5, 1.0);
+    engine::set_shockwave_tint(var s, 0xFF0000, 0.5);
+    engine::set_shockwave_depth(var s, 0.0);
+    if engine::scene_fingerprint(s) != empty {
+        return false;
+    }
+    // Fill all 8 slots, verifying defaults and modifiers.
+    for 0..8 |k| {
+        if !engine::add_shockwave(var s, cast<f64>(k), 1.0, 2.0, 2.5, 0.6, 0.5) {
+            return false;
+        }
+    }
+    if s.shockwaves != 8 or !engine::optics_post_active(s) or !engine::optics_depth_needed(s) {
+        return false;
+    }
+    if s.sw[6] != 350 or s.sw[7] != 250 or s.sw[9] != 0xFFFFFF or s.sw[10] != 0 or s.sw[11] != 1000 {
+        return false;
+    }
+    engine::set_shockwave_style(var s, 0.9, 0.6, 1.5);
+    engine::set_shockwave_tint(var s, 0x112233, 0.4);
+    engine::set_shockwave_depth(var s, 0.25);
+    let last = 7 * engine::shockwave_stride();
+    if s.sw[last + 6] != 900 or s.sw[last + 7] != 600 or s.sw[last + 8] != 1500 or s.sw[last + 9] != 0x112233 or s.sw[last + 10] != 400 or s.sw[last + 11] != 250 {
+        return false;
+    }
+    let full = engine::scene_fingerprint(s);
+    // 9th shockwave must fail and clear shockwave_last so subsequent modifiers do not mutate slot 7.
+    if engine::add_shockwave(var s, 0.0, 1.0, 2.0, 2.5, 0.6, 0.5) {
+        return false;
+    }
+    engine::set_shockwave_tint(var s, 0xABCDEF, 1.0);
+    if engine::scene_fingerprint(s) != full or full == empty {
+        return false;
+    }
+    // Depth-free shockwave must not require depth pass.
+    engine::clear_scene(var s);
+    if s.shockwaves != 0 or engine::optics_post_active(s) or engine::scene_fingerprint(s) != empty {
+        return false;
+    }
+    if !engine::add_shockwave(var s, 0.0, 1.0, 2.0, 2.0, 0.5, -0.4) {
+        return false;
+    }
+    engine::set_shockwave_depth(var s, 0.0);
+    if !engine::optics_post_active(s) or engine::optics_depth_needed(s) {
+        return false;
+    }
+    engine::clear_scene(var s);
+    return s.shockwaves == 0 and engine::scene_fingerprint(s) == empty;
+}
+
+fn shoot(dir: []u8) -> bool {
+    let allocator = std::mem::page_allocator();
+    let assets = engine::no_assets();
+    let look = engine::default_look();
+    var done = true;
+    comptime if std::target::is_windows() {
+        var shots = engine::win_shots_open(assets, look, 640, 360);
+        if !shots.ready {
+            print("shockwave: no GPU");
+            return true;
+        }
+        for 0..6 |which| {
+            var path = std::string::from_bytes_alloc(allocator, dir) catch return false;
+            defer path.deinit(allocator);
+            path.append_bytes_alloc(allocator, name_of(which)) catch return false;
+            var frame = engine::new_frame();
+            scene(var frame, which);
+            let name = path.as_bytes();
+            done = engine::win_shots_frame(var shots, frame, texts, name) and done;
+        }
+        done = engine::win_shots_close(var shots) and done;
+    } else {
+        var shots = engine::mac_shots_open(assets, look, 640, 360);
+        if !shots.ready {
+            print("shockwave: no GPU");
+            return true;
+        }
+        for 0..6 |which| {
+            var path = std::string::from_bytes_alloc(allocator, dir) catch return false;
+            defer path.deinit(allocator);
+            path.append_bytes_alloc(allocator, name_of(which)) catch return false;
+            var frame = engine::new_frame();
+            scene(var frame, which);
+            let name = path.as_bytes();
+            done = engine::mac_shots_frame(var shots, frame, texts, name) and done;
+        }
+        done = engine::mac_shots_close(var shots) and done;
+    }
+    return done;
+}
+
+fn shoot_demo(out_bgra: []u8) -> bool {
+    let assets = engine::no_assets();
+    let look = engine::default_look();
+    var done = true;
+    comptime if !std::target::is_windows() {
+        var shots = engine::mac_shots_open(assets, look, 960, 540);
+        if !shots.ready {
+            print("shockwave: no GPU");
+            return false;
+        }
+        for 0..120 |step| {
+            var frame = engine::new_frame();
+            demo_scene(var frame, step);
+            done = engine::mac_shots_frame(var shots, frame, texts, out_bgra) and done;
+        }
+        done = engine::mac_shots_close(var shots) and done;
+    }
+    return done;
+}
+
+pub fn main() -> std::process::Error!std::process::ExitStatus {
+    comptime if std::target::is_native() {
+        if !rules_hold() {
+            print("shockwave: rules failed");
+            return std::process::ExitStatus::Failure;
+        }
+        let dir = try std::process::arg(0);
+        if str_eq(dir, "unit") {
+            return std::process::ExitStatus::Success;
+        }
+        if str_eq(dir, "demo") {
+            let out_bgra = try std::process::arg(1);
+            if !shoot_demo(out_bgra) {
+                print("shockwave: demo failed");
+                return std::process::ExitStatus::Failure;
+            }
+            return std::process::ExitStatus::Success;
+        }
+        for 0..6 |which| {
+            print(scene_hash(cast<i32>(which)));
+        }
+        if !shoot(dir) {
+            print("shockwave: failed");
+            return std::process::ExitStatus::Failure;
+        }
+    }
+    return std::process::ExitStatus::Success;
+}
+
+export "browser" fn unit() -> i32 {
+    return if rules_hold() { 1 } else { 0 };
+}
+
+fn str_eq(a: []u8, b: []u8) -> bool {
+    if std::mem::len(a) != std::mem::len(b) {
+        return false;
+    }
+    for 0..std::mem::len(a) |i| {
+        if a[i] != b[i] {
+            return false;
+        }
+    }
+    return true;
+}
+
+export "browser" fn fingerprint(which: i32) -> i64 {
+    return scene_hash(which);
+}
+
+fn scene_hash(which: i32) -> i64 {
+    var frame = engine::new_frame();
+    scene(var frame, cast<i64>(which));
+    return engine::scene_fingerprint(frame.scene);
+}
