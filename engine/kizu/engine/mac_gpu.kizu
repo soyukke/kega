@@ -13,7 +13,7 @@ fn instance_floats() -> i64 {
 }
 
 fn uniform_floats() -> i64 {
-    return 764;
+    return 896;
 }
 
 fn spot_size() -> i64 {
@@ -93,6 +93,11 @@ fn shader_source() -> []u8 {
         \\  float4 sun_screen;
         \\  float4 contact_pos[32];
         \\  float4 contact_meta[32];
+        \\  float4 sw_meta;
+        \\  float4 sw_a[8];
+        \\  float4 sw_b[8];
+        \\  float4 sw_c[8];
+        \\  float4 sw_d[8];
         \\};
         \\struct Out { float4 pos [[position]]; float3 world; float3 normal; float4 color; float material; float receives; float3 surface [[flat]]; float4 coat [[flat]]; float3 subc [[flat]]; float pulse [[flat]]; };
         \\struct MeshOut { float4 pos [[position]]; float3 world; float3 normal; float2 uv; };
@@ -1387,6 +1392,43 @@ fn shader_source() -> []u8 {
         \\  return both(float4(0.0), float4(strong(in.color.rgb * intensity, u), 0.0));
         \\}
         \\
+        \\float4 shockwave_wave(float2 rel, float radius, float width, float strength, float rough, float ph, float pixel_z, float front_depth, float fade_depth, float depth_mask) {
+        \\  float dist = length(rel);
+        \\  float w = max(width, 0.008);
+        \\  float max_reach = radius + w * (1.45 + rough * 0.65);
+        \\  float min_reach = max(0.0, radius - w * (1.55 + rough * 0.65));
+        \\  if (dist > max_reach || dist < min_reach) return float4(0.0, 0.0, 0.0, 0.0);
+        \\  float2 dir = dist > 0.0001 ? rel / dist : float2(0.0, 0.0);
+        \\  float ang = dist > 0.0001 ? atan2(rel.y, rel.x) : 0.0;
+        \\  float n1 = sin(ang * 3.0 + ph * 1.7) * 0.48;
+        \\  float n2 = sin(ang * 7.0 - ph * 2.9 + 1.3) * 0.32;
+        \\  float n3 = sin(ang * 13.0 + ph * 4.3 + 2.7) * 0.20;
+        \\  float turb = n1 + n2 + n3;
+        \\  float fine = sin(ang * 19.0 - ph * 5.1 + n1 * 2.2) * 0.5 + 0.5;
+        \\  float r_local = radius + turb * w * rough * 0.55;
+        \\  float uu = (dist - r_local) / w;
+        \\  if (abs(uu) > 1.35) return float4(0.0, 0.0, 0.0, 0.0);
+        \\  float dmask = 1.0;
+        \\  if (depth_mask > 0.001) {
+        \\    float fade = max(fade_depth, 0.4);
+        \\    float vis = smoothstep(front_depth - fade, front_depth + fade * 0.35, pixel_z);
+        \\    dmask = mix(1.0, vis, depth_mask);
+        \\  }
+        \\  if (dmask <= 0.001) return float4(0.0, 0.0, 0.0, 0.0);
+        \\  float center_fade = smoothstep(0.0, max(w * 0.25, 0.006), dist);
+        \\  float env = exp(-uu * uu * 3.2) * (1.0 - smoothstep(0.72, 1.35, abs(uu)));
+        \\  float wake = 0.24 * exp(-(uu + 0.72) * (uu + 0.72) * 5.5) * sin(uu * 6.2831853 + fine * 1.4) * rough;
+        \\  float wave_shape = env * (1.0 - 0.52 * uu) + wake;
+        \\  float local_mod = 1.0 + rough * (0.32 * turb + 0.24 * (fine - 0.5));
+        \\  float amp = strength * 0.055 * wave_shape * local_mod * dmask * center_fade;
+        \\  float2 tang = float2(-dir.y, dir.x);
+        \\  float2 disp = dir * amp + tang * (amp * rough * 0.26 * n2);
+        \\  float crest_sharp = pow(max(0.0, env), 4.5);
+        \\  float crest_mod = 0.65 + 0.35 * clamp(0.5 + 0.5 * turb + 0.25 * (fine - 0.5), 0.0, 1.0);
+        \\  float crest = crest_sharp * crest_mod * dmask * center_fade * min(abs(strength) * 1.6, 1.0);
+        \\  return float4(disp.x, disp.y, crest, dmask);
+        \\}
+        \\
         \\fragment float4 optics_fragment(SkyOut in [[stage_in]], constant Uni& u [[buffer(0)]], texture2d<float> source [[texture(0)]], depth2d<float> seen [[texture(1)]]) {
         \\  constexpr sampler even(filter::linear, address::clamp_to_edge);
         \\  float2 size = float2(source.get_width(), source.get_height());
@@ -1395,12 +1437,80 @@ fn shader_source() -> []u8 {
         \\  float3 col = base.rgb;
         \\  if (in.pos.x < u.stage.x || in.pos.y < u.stage.y || in.pos.x >= u.stage.x + u.stage.z || in.pos.y >= u.stage.y + u.stage.w) { return base; }
         \\  float2 suv_stage = (in.pos.xy - u.stage.xy) / max(u.stage.zw, float2(1.0));
+        \\  float2 sample_uv = uv;
+        \\  int sw_count = int(u.sw_meta.x + 0.5);
+        \\  if (sw_count > 0) {
+        \\    float aspect = u.stage.z / max(u.stage.w, 1.0);
+        \\    float pixel_z = u.planes.y;
+        \\    if (u.sw_meta.y > 0.5) {
+        \\      float d0 = seen.read(uint2(clamp(in.pos.xy, float2(0.0), size - 1.0)));
+        \\      pixel_z = d0 >= 0.99999 ? u.planes.y : u.planes.x * u.planes.y / (u.planes.y - d0 * (u.planes.y - u.planes.x));
+        \\    }
+        \\    float2 disp_stage = float2(0.0);
+        \\    float2 chroma_stage = float2(0.0);
+        \\    float3 rim_add = float3(0.0);
+        \\    float max_dmask = 0.0;
+        \\    float guard_front = u.planes.y;
+        \\    float guard_fade = 0.8;
+        \\    for (int si = 0; si < 8; si++) {
+        \\      if (si >= sw_count) break;
+        \\      float4 a = u.sw_a[si];
+        \\      float4 b = u.sw_b[si];
+        \\      float4 c = u.sw_c[si];
+        \\      float4 d = u.sw_d[si];
+        \\      float2 rel = float2((suv_stage.x - a.x) * aspect, suv_stage.y - a.y);
+        \\      float4 sw = shockwave_wave(rel, a.z, a.w, b.x, b.z, b.w, pixel_z, d.x, d.y, d.z);
+        \\      if (sw.w <= 0.0) continue;
+        \\      float2 wave_stage = float2(sw.x / aspect, sw.y);
+        \\      disp_stage += wave_stage;
+        \\      chroma_stage += wave_stage * (b.y * 0.48);
+        \\      if (d.z > 0.001) {
+        \\        if (max_dmask <= 0.001 || d.x < guard_front) {
+        \\          guard_front = d.x;
+        \\          guard_fade = max(d.y, 0.4);
+        \\        }
+        \\        max_dmask = max(max_dmask, d.z);
+        \\      }
+        \\      if (c.w > 0.001) {
+        \\        rim_add += c.rgb * (c.w * sw.z);
+        \\      }
+        \\    }
+        \\    if (dot(disp_stage, disp_stage) > 1.0e-10 || dot(rim_add, rim_add) > 1.0e-8) {
+        \\      float2 stage_scale = u.stage.zw / max(size, float2(1.0));
+        \\      float2 uv_min = (u.stage.xy + 1.0) / max(size, float2(1.0));
+        \\      float2 uv_max = (u.stage.xy + u.stage.zw - 1.0) / max(size, float2(1.0));
+        \\      float2 disp_uv = disp_stage * stage_scale;
+        \\      float2 chroma_uv = chroma_stage * stage_scale;
+        \\      if (max_dmask > 0.001) {
+        \\        float2 q_g = clamp(uv - disp_uv, uv_min, uv_max);
+        \\        float2 q_r = clamp(uv - disp_uv - chroma_uv, uv_min, uv_max);
+        \\        float2 q_b = clamp(uv - disp_uv + chroma_uv, uv_min, uv_max);
+        \\        float dg = seen.read(uint2(clamp(q_g * size, float2(0.0), size - 1.0)));
+        \\        float dr = seen.read(uint2(clamp(q_r * size, float2(0.0), size - 1.0)));
+        \\        float db = seen.read(uint2(clamp(q_b * size, float2(0.0), size - 1.0)));
+        \\        float zg = dg >= 0.99999 ? u.planes.y : u.planes.x * u.planes.y / (u.planes.y - dg * (u.planes.y - u.planes.x));
+        \\        float zr = dr >= 0.99999 ? u.planes.y : u.planes.x * u.planes.y / (u.planes.y - dr * (u.planes.y - u.planes.x));
+        \\        float zb = db >= 0.99999 ? u.planes.y : u.planes.x * u.planes.y / (u.planes.y - db * (u.planes.y - u.planes.x));
+        \\        float z_min = min(zg, min(zr, zb));
+        \\        float sguard = mix(1.0, smoothstep(guard_front - guard_fade, guard_front + guard_fade * 0.35, z_min), max_dmask);
+        \\        disp_uv *= sguard;
+        \\        chroma_uv *= sguard;
+        \\      }
+        \\      float2 uv_g = clamp(uv - disp_uv, uv_min, uv_max);
+        \\      float2 uv_r = clamp(uv - disp_uv - chroma_uv, uv_min, uv_max);
+        \\      float2 uv_b = clamp(uv - disp_uv + chroma_uv, uv_min, uv_max);
+        \\      col = float3(source.sample(even, uv_r).r, source.sample(even, uv_g).g, source.sample(even, uv_b).b);
+        \\      col = clamp(col + rim_add * (1.0 - col * 0.45), 0.0, 1.0);
+        \\      sample_uv = uv_g;
+        \\    }
+        \\  }
+        \\  float2 dof_stage = (sample_uv * size - u.stage.xy) / max(u.stage.zw, float2(1.0));
         \\  if (u.opt_dof.x > 0.001 && u.opt_dof2.x > 0.05) {
-        \\    float2 p = float2(suv_stage.x - 0.5, suv_stage.y - u.opt_dof.y);
+        \\    float2 p = float2(dof_stage.x - 0.5, dof_stage.y - u.opt_dof.y);
         \\    float dist_band = abs(p.y * cos(u.opt_dof.w) - p.x * sin(u.opt_dof.w));
         \\    float coc = smoothstep(u.opt_dof.z, u.opt_dof.z + 0.28, dist_band);
         \\    if (u.opt_dof2.y > 0.001) {
-        \\      float d = seen.read(uint2(clamp(in.pos.xy, float2(0.0), size - 1.0)));
+        \\      float d = seen.read(uint2(clamp(sample_uv * size, float2(0.0), size - 1.0)));
         \\      float z = d >= 0.99999 ? u.planes.y : u.planes.x * u.planes.y / (u.planes.y - d * (u.planes.y - u.planes.x));
         \\      float coc_depth = clamp(abs(z - u.opt_dof2.y) / max(u.opt_dof2.z, 0.25), 0.0, 1.0);
         \\      coc = mix(coc, max(coc * 0.6, coc_depth), 0.58);
@@ -1415,7 +1525,7 @@ fn shader_source() -> []u8 {
         \\        float fi = float(i) + 0.5;
         \\        float r = sqrt(fi / 16.0) * radius;
         \\        float a = fi * 2.39996323;
-        \\        float2 q = clamp(uv + float2(cos(a), sin(a)) * r * inv_size, float2(0.001), float2(0.999));
+        \\        float2 q = clamp(sample_uv + float2(cos(a), sin(a)) * r * inv_size, float2(0.001), float2(0.999));
         \\        float3 sc = source.sample(even, q).rgb;
         \\        float luma = dot(sc, float3(0.2126, 0.7152, 0.0722));
         \\        float w = 1.0 + 0.75 * luma * luma;
@@ -3307,7 +3417,7 @@ fn dot3(a: [3]f64, b: [3]f64) -> f64 {
     return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 }
 
-fn lens_matrix(eye: [3]f64, front: [3]f64, right: [3]f64, up: [3]f64, tan_half: f64, aspect: f64, near: f64, far: f64, var out: [764]f32, at: i64) -> void {
+fn lens_matrix(eye: [3]f64, front: [3]f64, right: [3]f64, up: [3]f64, tan_half: f64, aspect: f64, near: f64, far: f64, var out: [896]f32, at: i64) -> void {
     let f = 1.0 / tan_half;
     let tr = -dot3(right, eye);
     let tu = -dot3(up, eye);
@@ -3330,13 +3440,13 @@ fn lens_matrix(eye: [3]f64, front: [3]f64, right: [3]f64, up: [3]f64, tan_half: 
     }
 }
 
-fn put_color(var out: [764]f32, at: i64, color: i64, scale: f64) -> void {
+fn put_color(var out: [896]f32, at: i64, color: i64, scale: f64) -> void {
     out[at] = cast<f32>(linear((color / 65536) % 256) * scale);
     out[at + 1] = cast<f32>(linear((color / 256) % 256) * scale);
     out[at + 2] = cast<f32>(linear(color % 256) * scale);
 }
 
-fn put_sun_sky(var out: [764]f32, look: Look, color: i64, power: f64) -> void {
+fn put_sun_sky(var out: [896]f32, look: Look, color: i64, power: f64) -> void {
     for 0..4 |k| {
         out[472 + k] = cast<f32>(0.0);
     }
@@ -3356,7 +3466,7 @@ fn sun_of(look: Look) -> [3]f64 {
     return [3]f64{ side * math::sin<f64>(look.sun_azimuth * rad), math::sin<f64>(look.sun_elevation * rad), side * math::cos<f64>(look.sun_azimuth * rad) };
 }
 
-fn uniforms(scene: Scene, camera: Camera, look: Look, var out: [764]f32) -> i64 {
+fn uniforms(scene: Scene, camera: Camera, look: Look, var out: [896]f32) -> i64 {
     lens_matrix(camera.eye, camera.front, camera.right, camera.up, camera.tan_half, camera.aspect, 0.1, 1500.0, var out, 0);
     for 0..3 |k| {
         out[16 + k] = cast<f32>(camera.eye[k]);
@@ -3581,6 +3691,53 @@ fn uniforms(scene: Scene, camera: Camera, look: Look, var out: [764]f32) -> i64 
     out[505] = cast<f32>(math::clamp<f64>(0.5 - (cy / cw) * 0.5, -0.35, 1.35));
     out[506] = cast<f32>(sun_align);
     out[507] = cast<f32>(sun_breath);
+    var sw_out = 0;
+    var sw_depth = 0;
+    let sw_total = math::min<i64>(scene.shockwaves, max_shockwaves());
+    for 0..sw_total |si| {
+        let at = si * shockwave_stride();
+        let px = cast<f64>(scene.sw[at]) / 1000.0;
+        let py = cast<f64>(scene.sw[at + 1]) / 1000.0;
+        let pz = cast<f64>(scene.sw[at + 2]) / 1000.0;
+        let radius = cast<f64>(scene.sw[at + 3]) / 1000.0;
+        let width = cast<f64>(scene.sw[at + 4]) / 1000.0;
+        let strength = cast<f64>(scene.sw[at + 5]) / 1000.0;
+        let rel = [3]f64{ px - camera.eye[0], py - camera.eye[1], pz - camera.eye[2] };
+        let cam_z = dot3(rel, camera.front);
+        if cam_z <= 0.1 {
+            continue;
+        }
+        let scx = cast<f64>(out[0]) * px + cast<f64>(out[4]) * py + cast<f64>(out[8]) * pz + cast<f64>(out[12]);
+        let scy = cast<f64>(out[1]) * px + cast<f64>(out[5]) * py + cast<f64>(out[9]) * pz + cast<f64>(out[13]);
+        let scw = math::max<f64>(math::abs<f64>(cast<f64>(out[3]) * px + cast<f64>(out[7]) * py + cast<f64>(out[11]) * pz + cast<f64>(out[15])), 0.0001);
+        let scale_y = 0.5 / math::max<f64>(cam_z * camera.tan_half, 0.0001);
+        let col = cast<i64>(scene.sw[at + 9]);
+        let depth_mask = cast<f64>(scene.sw[at + 11]) / 1000.0;
+        if depth_mask > 0.001 {
+            sw_depth = 1;
+        }
+        out[768 + sw_out * 4] = cast<f32>((scx / scw) * 0.5 + 0.5);
+        out[768 + sw_out * 4 + 1] = cast<f32>(0.5 - (scy / scw) * 0.5);
+        out[768 + sw_out * 4 + 2] = cast<f32>(radius * scale_y);
+        out[768 + sw_out * 4 + 3] = cast<f32>(math::max<f64>(width * scale_y, 0.008));
+        out[800 + sw_out * 4] = cast<f32>(strength);
+        out[800 + sw_out * 4 + 1] = cast<f32>(cast<f64>(scene.sw[at + 6]) / 1000.0);
+        out[800 + sw_out * 4 + 2] = cast<f32>(cast<f64>(scene.sw[at + 7]) / 1000.0);
+        out[800 + sw_out * 4 + 3] = cast<f32>(cast<f64>(scene.sw[at + 8]) / 1000.0);
+        out[832 + sw_out * 4] = cast<f32>(cast<f64>((col / 65536) % 256) / 255.0);
+        out[832 + sw_out * 4 + 1] = cast<f32>(cast<f64>((col / 256) % 256) / 255.0);
+        out[832 + sw_out * 4 + 2] = cast<f32>(cast<f64>(col % 256) / 255.0);
+        out[832 + sw_out * 4 + 3] = cast<f32>(cast<f64>(scene.sw[at + 10]) / 1000.0);
+        out[864 + sw_out * 4] = cast<f32>(cam_z - radius * 0.35);
+        out[864 + sw_out * 4 + 1] = cast<f32>(math::max<f64>(width * 1.2, 0.8));
+        out[864 + sw_out * 4 + 2] = cast<f32>(depth_mask);
+        out[864 + sw_out * 4 + 3] = cast<f32>(0.0);
+        sw_out = sw_out + 1;
+    }
+    out[764] = cast<f32>(sw_out);
+    out[765] = cast<f32>(sw_depth);
+    out[766] = cast<f32>(0.0);
+    out[767] = cast<f32>(0.0);
     var slots = 0;
     for 0..lit |i| {
         let place = [3]f64{ cast<f64>(scene.lx[i]) / 1000.0, cast<f64>(scene.ly[i]) / 1000.0, cast<f64>(scene.lz[i]) / 1000.0 };
@@ -3633,7 +3790,7 @@ fn spot_matrix(slot: i64) -> i64 {
     return 356 + (slot - 2) * 16;
 }
 
-fn light_matrix(scene: Scene, look: Look, var out: [764]f32) -> void {
+fn light_matrix(scene: Scene, look: Look, var out: [896]f32) -> void {
     let sun = sun_of(look);
     let wide = look.shadow_range;
     let deep = math::max<f64>(look.shadow_far - 1.0, 1.0);
@@ -4475,7 +4632,7 @@ pub fn draw_scene_full(o: Objc, var gpu: Gpu, scene: Scene, var canvas: Canvas, 
     fit_shadow(o, var gpu);
     let slot = gpu.ring_slot;
     gpu.ring_slot = (slot + 1) % 4;
-    var uni = [764]f32{};
+    var uni = [896]f32{};
     let camera = camera_of(scene, stage.width / math::max<f64>(stage.height, 1.0));
     let slots = uniforms(scene, camera, gpu.look, var uni);
     uni[388] = cast<f32>(stage.x);

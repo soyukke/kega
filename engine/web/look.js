@@ -2668,6 +2668,9 @@ class OpticsPass extends Pass {
     this.sunWorld = new THREE.Vector3();
     this.sunClip = new THREE.Vector4();
     this.front = new THREE.Vector3();
+    this.swList = [];
+    this.swClip = new THREE.Vector4();
+    this.swRel = new THREE.Vector3();
     this.material = new THREE.ShaderMaterial({
       uniforms: {
         tDiffuse: { value: null },
@@ -2679,6 +2682,11 @@ class OpticsPass extends Pass {
         raysA: { value: new THREE.Vector4(0, 0.85, 0.94, 0) },
         raysColor: { value: new THREE.Vector3(1, 0.9, 0.69) },
         sunScreen: { value: new THREE.Vector4(0.5, 0.8, 0, 1) },
+        swMeta: { value: new THREE.Vector4(0, 0, 0, 0) },
+        swA: { value: Array.from({ length: 8 }, () => new THREE.Vector4()) },
+        swB: { value: Array.from({ length: 8 }, () => new THREE.Vector4()) },
+        swC: { value: Array.from({ length: 8 }, () => new THREE.Vector4()) },
+        swD: { value: Array.from({ length: 8 }, () => new THREE.Vector4()) },
       },
       vertexShader: FULL_VERTEX,
       fragmentShader: /* glsl */ `
@@ -2691,22 +2699,118 @@ class OpticsPass extends Pass {
         uniform vec4 raysA;
         uniform vec3 raysColor;
         uniform vec4 sunScreen;
+        uniform vec4 swMeta;
+        uniform vec4 swA[8];
+        uniform vec4 swB[8];
+        uniform vec4 swC[8];
+        uniform vec4 swD[8];
         varying vec2 vUv;
         float linearDepth(vec2 uv) {
           float d = texture2D(tDepth, uv).r;
           if (d >= 0.99999) return planes.y;
           return planes.x * planes.y / (planes.y - d * (planes.y - planes.x));
         }
+        vec4 shockwave_wave(vec2 rel, float radius, float width, float strength, float rough, float ph, float pixel_z, float front_depth, float fade_depth, float depth_mask) {
+          float dist = length(rel);
+          float w = max(width, 0.008);
+          float max_reach = radius + w * (1.45 + rough * 0.65);
+          float min_reach = max(0.0, radius - w * (1.55 + rough * 0.65));
+          if (dist > max_reach || dist < min_reach) return vec4(0.0, 0.0, 0.0, 0.0);
+          vec2 dir = dist > 0.0001 ? rel / dist : vec2(0.0, 0.0);
+          float ang = dist > 0.0001 ? atan(rel.y, rel.x) : 0.0;
+          float n1 = sin(ang * 3.0 + ph * 1.7) * 0.48;
+          float n2 = sin(ang * 7.0 - ph * 2.9 + 1.3) * 0.32;
+          float n3 = sin(ang * 13.0 + ph * 4.3 + 2.7) * 0.20;
+          float turb = n1 + n2 + n3;
+          float fine = sin(ang * 19.0 - ph * 5.1 + n1 * 2.2) * 0.5 + 0.5;
+          float r_local = radius + turb * w * rough * 0.55;
+          float uu = (dist - r_local) / w;
+          if (abs(uu) > 1.35) return vec4(0.0, 0.0, 0.0, 0.0);
+          float dmask = 1.0;
+          if (depth_mask > 0.001) {
+            float fade = max(fade_depth, 0.4);
+            float vis = smoothstep(front_depth - fade, front_depth + fade * 0.35, pixel_z);
+            dmask = mix(1.0, vis, depth_mask);
+          }
+          if (dmask <= 0.001) return vec4(0.0, 0.0, 0.0, 0.0);
+          float center_fade = smoothstep(0.0, max(w * 0.25, 0.006), dist);
+          float env = exp(-uu * uu * 3.2) * (1.0 - smoothstep(0.72, 1.35, abs(uu)));
+          float wake = 0.24 * exp(-(uu + 0.72) * (uu + 0.72) * 5.5) * sin(uu * 6.2831853 + fine * 1.4) * rough;
+          float wave_shape = env * (1.0 - 0.52 * uu) + wake;
+          float local_mod = 1.0 + rough * (0.32 * turb + 0.24 * (fine - 0.5));
+          float amp = strength * 0.055 * wave_shape * local_mod * dmask * center_fade;
+          vec2 tang = vec2(-dir.y, dir.x);
+          vec2 disp = dir * amp + tang * (amp * rough * 0.26 * n2);
+          float crest_sharp = pow(max(0.0, env), 4.5);
+          float crest_mod = 0.65 + 0.35 * clamp(0.5 + 0.5 * turb + 0.25 * (fine - 0.5), 0.0, 1.0);
+          float crest = crest_sharp * crest_mod * dmask * center_fade * min(abs(strength) * 1.6, 1.0);
+          return vec4(disp.x, disp.y, crest, dmask);
+        }
         void main() {
           vec4 base = texture2D(tDiffuse, vUv);
           vec3 col = base.rgb;
+          vec2 sampleUv = vUv;
+          int swCount = int(swMeta.x + 0.5);
+          if (swCount > 0) {
+            float aspect = size.x / max(size.y, 1.0);
+            vec2 suvStage = vec2(vUv.x, 1.0 - vUv.y);
+            float pixelZ = swMeta.y > 0.5 ? linearDepth(vUv) : planes.y;
+            vec2 dispStage = vec2(0.0);
+            vec2 chromaStage = vec2(0.0);
+            vec3 rimAdd = vec3(0.0);
+            float maxDmask = 0.0;
+            float guardFront = planes.y;
+            float guardFade = 0.8;
+            for (int si = 0; si < 8; si++) {
+              if (si >= swCount) break;
+              vec4 a = swA[si];
+              vec4 b = swB[si];
+              vec4 c = swC[si];
+              vec4 d = swD[si];
+              vec2 rel = vec2((suvStage.x - a.x) * aspect, suvStage.y - a.y);
+              vec4 sw = shockwave_wave(rel, a.z, a.w, b.x, b.z, b.w, pixelZ, d.x, d.y, d.z);
+              if (sw.w <= 0.0) continue;
+              vec2 waveStage = vec2(sw.x / aspect, sw.y);
+              dispStage += waveStage;
+              chromaStage += waveStage * (b.y * 0.48);
+              if (d.z > 0.001) {
+                if (maxDmask <= 0.001 || d.x < guardFront) {
+                  guardFront = d.x;
+                  guardFade = max(d.y, 0.4);
+                }
+                maxDmask = max(maxDmask, d.z);
+              }
+              if (c.w > 0.001) {
+                rimAdd += c.rgb * (c.w * sw.z);
+              }
+            }
+            if (dot(dispStage, dispStage) > 1.0e-10 || dot(rimAdd, rimAdd) > 1.0e-8) {
+              vec2 dispUv = vec2(dispStage.x, -dispStage.y);
+              vec2 chromaUv = vec2(chromaStage.x, -chromaStage.y);
+              if (maxDmask > 0.001) {
+                vec2 qG = clamp(vUv - dispUv, vec2(0.001), vec2(0.999));
+                vec2 qR = clamp(vUv - dispUv - chromaUv, vec2(0.001), vec2(0.999));
+                vec2 qB = clamp(vUv - dispUv + chromaUv, vec2(0.001), vec2(0.999));
+                float zMin = min(linearDepth(qG), min(linearDepth(qR), linearDepth(qB)));
+                float sguard = mix(1.0, smoothstep(guardFront - guardFade, guardFront + guardFade * 0.35, zMin), maxDmask);
+                dispUv *= sguard;
+                chromaUv *= sguard;
+              }
+              vec2 uvG = clamp(vUv - dispUv, vec2(0.001), vec2(0.999));
+              vec2 uvR = clamp(vUv - dispUv - chromaUv, vec2(0.001), vec2(0.999));
+              vec2 uvB = clamp(vUv - dispUv + chromaUv, vec2(0.001), vec2(0.999));
+              col = vec3(texture2D(tDiffuse, uvR).r, texture2D(tDiffuse, uvG).g, texture2D(tDiffuse, uvB).b);
+              col = clamp(col + rimAdd * (1.0 - col * 0.45), 0.0, 1.0);
+              sampleUv = uvG;
+            }
+          }
           if (dofA.x > 0.001 && dofB.x > 0.05) {
-            float screenY = 1.0 - vUv.y;
-            vec2 p = vec2(vUv.x - 0.5, screenY - dofA.y);
+            float screenY = 1.0 - sampleUv.y;
+            vec2 p = vec2(sampleUv.x - 0.5, screenY - dofA.y);
             float distBand = abs(p.y * cos(dofA.w) - p.x * sin(dofA.w));
             float coc = smoothstep(dofA.z, dofA.z + 0.28, distBand);
             if (dofB.y > 0.001) {
-              float z = linearDepth(vUv);
+              float z = linearDepth(sampleUv);
               float cocDepth = clamp(abs(z - dofB.y) / max(dofB.z, 0.25), 0.0, 1.0);
               coc = mix(coc, max(coc * 0.6, cocDepth), 0.58);
             }
@@ -2720,7 +2824,7 @@ class OpticsPass extends Pass {
                 float fi = float(i) + 0.5;
                 float r = sqrt(fi / 16.0) * radius;
                 float a = fi * 2.39996323;
-                vec2 suv = clamp(vUv + vec2(cos(a), sin(a)) * r * invSize, vec2(0.001), vec2(0.999));
+                vec2 suv = clamp(sampleUv + vec2(cos(a), sin(a)) * r * invSize, vec2(0.001), vec2(0.999));
                 vec3 sc = texture2D(tDiffuse, suv).rgb;
                 float luma = dot(sc, vec3(0.2126, 0.7152, 0.0722));
                 float w = 1.0 + 0.75 * luma * luma;
@@ -2804,6 +2908,36 @@ class OpticsPass extends Pass {
     const sx = Math.max(-0.35, Math.min(1.35, (this.sunClip.x / w) * 0.5 + 0.5));
     const sy = Math.max(-0.35, Math.min(1.35, (this.sunClip.y / w) * 0.5 + 0.5));
     this.material.uniforms.sunScreen.value.set(sx, sy, align, this.material.uniforms.sunScreen.value.w);
+    const projY = view.projectionMatrix.elements[5];
+    let swOut = 0;
+    let swDepth = 0;
+    for (let i = 0; i < this.swList.length && swOut < 8; i += 1) {
+      const s = this.swList[i];
+      if (!s) continue;
+      const px = s[0] * 0.001;
+      const py = s[1] * 0.001;
+      const pz = s[2] * 0.001;
+      const radius = s[3] * 0.001;
+      const width = s[4] * 0.001;
+      const strength = s[5] * 0.001;
+      this.swRel.set(px - view.position.x, py - view.position.y, pz - view.position.z);
+      const camZ = this.swRel.dot(this.front);
+      if (camZ <= 0.1) continue;
+      this.swClip.set(px, py, pz, 1).applyMatrix4(view.matrixWorldInverse).applyMatrix4(view.projectionMatrix);
+      const cw = Math.max(Math.abs(this.swClip.w), 0.0001);
+      const cx = (this.swClip.x / cw) * 0.5 + 0.5;
+      const cy = 0.5 - (this.swClip.y / cw) * 0.5;
+      const scaleY = (0.5 * projY) / camZ;
+      const col = s[9] >>> 0;
+      const depthMask = s[11] * 0.001;
+      if (depthMask > 0.001) swDepth = 1;
+      this.material.uniforms.swA.value[swOut].set(cx, cy, radius * scaleY, Math.max(width * scaleY, 0.008));
+      this.material.uniforms.swB.value[swOut].set(strength, s[6] * 0.001, s[7] * 0.001, s[8] * 0.001);
+      this.material.uniforms.swC.value[swOut].set(((col >> 16) & 255) / 255, ((col >> 8) & 255) / 255, (col & 255) / 255, s[10] * 0.001);
+      this.material.uniforms.swD.value[swOut].set(camZ - radius * 0.35, Math.max(width * 1.2, 0.8), depthMask, 0);
+      swOut += 1;
+    }
+    this.material.uniforms.swMeta.value.set(swOut, swDepth, 0, 0);
     this.material.uniforms.tDiffuse.value = readBuffer.texture;
     renderer.setRenderTarget(this.renderToScreen ? null : writeBuffer);
     this.fsQuad.render(renderer);
@@ -3286,6 +3420,14 @@ export function createLook(canvasHost, materials = {}, values) {
   if (godot && spec.glow.mode === 1) composer.addPass(new GodotGlowOverPass(godot, byWhite(spec)));
   else if (soft && !godot) composer.addPass(new GlowOverPass(bloom, spec.glow.mode, byWhite(spec)));
   const opticsPass = new OpticsPass(scene, view, sun.clone().normalize());
+  let opticsBaseActive = false;
+  let opticsBaseDepth = false;
+  let swActive = false;
+  let swDepthNeeded = false;
+  function syncOpticsPass() {
+    opticsPass.enabled = opticsBaseActive || swActive;
+    opticsPass.depthNeeded = opticsBaseDepth || swDepthNeeded;
+  }
   composer.addPass(opticsPass);
 
   const dioramaShared = {
@@ -4266,8 +4408,11 @@ export function createLook(canvasHost, materials = {}, values) {
     setOptics(opt) {
       if (!opt) {
         dioramaShared.kegaOptContact.value.set(0, 0.45, 0, 0);
-        opticsPass.enabled = false;
-        opticsPass.depthNeeded = false;
+        opticsPass.material.uniforms.dofA.value.x = 0;
+        opticsPass.material.uniforms.raysA.value.x = 0;
+        opticsBaseActive = false;
+        opticsBaseDepth = false;
+        syncOpticsPass();
         return;
       }
       const contactStrength = opt[7] * M;
@@ -4276,15 +4421,26 @@ export function createLook(canvasHost, materials = {}, values) {
       const dofStrength = opt[0] * M;
       const raysStrength = opt[10] * M;
       const active = dofStrength > 0 || raysStrength > 0;
-      opticsPass.enabled = active;
-      opticsPass.depthNeeded = (dofStrength > 0 && opt[5] > 0) || raysStrength > 0;
-      if (active) {
-        opticsPass.material.uniforms.dofA.value.set(dofStrength, opt[1] * M, opt[2] * M, opt[3] * M);
-        opticsPass.material.uniforms.dofB.value.set(opt[4] * M, opt[5] * M, opt[6] * M, 0);
-        opticsPass.material.uniforms.raysA.value.set(raysStrength, opt[11] * M, opt[12] * M, 0);
-        const col = opt[13] >>> 0;
-        opticsPass.material.uniforms.raysColor.value.set(((col >> 16) & 255) / 255, ((col >> 8) & 255) / 255, (col & 255) / 255);
+      opticsBaseActive = active;
+      opticsBaseDepth = (dofStrength > 0 && opt[5] > 0) || raysStrength > 0;
+      opticsPass.material.uniforms.dofA.value.set(dofStrength, opt[1] * M, opt[2] * M, opt[3] * M);
+      opticsPass.material.uniforms.dofB.value.set(opt[4] * M, opt[5] * M, opt[6] * M, 0);
+      opticsPass.material.uniforms.raysA.value.set(raysStrength, opt[11] * M, opt[12] * M, 0);
+      const col = opt[13] >>> 0;
+      opticsPass.material.uniforms.raysColor.value.set(((col >> 16) & 255) / 255, ((col >> 8) & 255) / 255, (col & 255) / 255);
+      syncOpticsPass();
+    },
+    setShockwaves(list$) {
+      opticsPass.swList = list$ ?? [];
+      swActive = opticsPass.swList.length > 0;
+      swDepthNeeded = false;
+      for (let i = 0; i < opticsPass.swList.length; i += 1) {
+        if (opticsPass.swList[i] && opticsPass.swList[i][11] > 0) {
+          swDepthNeeded = true;
+          break;
+        }
       }
+      syncOpticsPass();
     },
     setContacts(list$) {
       const n = Math.min(list$.length, 32);

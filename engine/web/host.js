@@ -114,6 +114,7 @@ function flatLook() {
     setPuffs: none,
     setWaters: none,
     setOptics: none,
+    setShockwaves: none,
     setContacts: none,
     setShafts: none,
     setResonance: none,
@@ -154,6 +155,7 @@ export async function start(config) {
   let waterRipples = [];
   let waterObstacles = [];
   let optics = null;
+  let shockwaves = [];
   let contacts = [];
   let shafts = [];
   let motes = [];
@@ -341,6 +343,8 @@ export async function start(config) {
         const r = (swayRows[slot] ??= [0, 0, 0, 0]);
         r[at] = value;
         if (at === 3) sways.set(r[0], { sway: r[1], pulse: r[2], anchor: r[3] });
+      } else if (kind === 9) {
+        (shockwaves[slot] ??= new Array(12).fill(0))[at] = at === 9 ? value >>> 0 : value;
       }
     },
     give_more_font(host, id, language, file, fileLength, family, familyLength) {
@@ -838,6 +842,7 @@ export async function start(config) {
     waterRipples = [];
     waterObstacles = [];
     optics = null;
+    shockwaves = [];
     contacts = [];
     shafts = [];
     motes = [];
@@ -875,6 +880,7 @@ export async function start(config) {
     }
     look.setResonance(resonance);
     look.setOptics(optics);
+    look.setShockwaves(shockwaves);
     look.setContacts(contacts);
     look.setShafts(shafts);
     look.setBoxes(boxes);
