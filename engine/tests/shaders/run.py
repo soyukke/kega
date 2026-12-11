@@ -67,6 +67,22 @@ def check(out):
     run(*node, HERE / "check.cjs", out, *names)
 
 
+def check_partial_packages(game):
+    (game / "src").symlink_to(HERE / "src")
+    modules = os.path.relpath(ROOT / "engine/kizu", game)
+    (game / "kizu.toml").write_text((HERE / "kizu.toml").read_text().replace("../../kizu", modules))
+    shaders = game / "shaders"
+    kizu = [os.environ["KIZU"]] if os.environ.get("KIZU") else ["kugi", "exec", "--", "kizu"]
+    for kind in ("empty", "surface", "post"):
+        shader = shaders / f"1.{kind}"
+        if kind != "empty":
+            shader.write_text((HERE / "shaders" / shader.name).read_text())
+        package = game / kind
+        run(sys.executable, ROOT / "tools/shaders.py", "prepare", game, package)
+        run(*kizu, "check", package)
+        shader.unlink(missing_ok=True)
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix="kega-shaders-") as tmp:
         bad = Path(tmp) / "shaders"
@@ -74,6 +90,8 @@ def main():
         (bad / "2.post").write_text("rgb = vec3(1.0));")
         result = subprocess.run([sys.executable, ROOT / "tools/shaders.py", "web", tmp], text=True, capture_output=True)
         assert result.returncode and "shaders/2.post:1" in result.stderr, result
+        (bad / "2.post").unlink()
+        check_partial_packages(Path(tmp).resolve())
         if sys.platform == "darwin":
             check(Path(sys.argv[sys.argv.index("--out") + 1]).resolve() if "--out" in sys.argv else Path(tmp))
         else:
