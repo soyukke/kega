@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify Miniature Diorama Optics, Analytic Volumetrics & Wind-Field Motes, and Audio/Beat Phase Resonance:
+"""Verify Film Lens, Miniature Diorama Optics, Analytic Volumetrics & Wind-Field Motes, and Audio/Beat Phase Resonance:
 bit-exact native vs wasm fingerprints/motes, 100% repeat-frame determinism, ON vs OFF visual impact, animation delta,
 and Mac vs Web visual parity."""
 
@@ -11,9 +11,15 @@ import sys
 import tempfile
 from pathlib import Path
 
+import parity
+
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
-NAMES = ["off.raw", "optics.raw", "optics_t2.raw", "optics_repeat.raw"]
+NAMES = [
+    "off.raw", "optics.raw", "optics_t2.raw", "optics_repeat.raw",
+    "base.raw", "near.raw", "far.raw", "streak.raw", "chroma.raw", "grain.raw",
+    "seed.raw", "grain_repeat.raw", "motion.raw", "combined.raw", "reset.raw",
+]
 
 
 def find_kizu():
@@ -30,6 +36,7 @@ def find_kizu():
 
 
 def main():
+    parity.check()
     kizu = find_kizu()
     with tempfile.TemporaryDirectory(prefix="kega-optics-") as tmp:
         work = Path(tmp).resolve()
@@ -51,8 +58,10 @@ def main():
                     raise RuntimeError(done.stdout + done.stderr)
                 print("optics: GPU が無いので Mac は飛ばした")
                 return
-            nums = [int(x) for x in lines[:6]]
-            native_json.write_text(json.dumps({"fps": nums[:4], "motes": nums[4:6]}))
+            nums = [int(x) for x in lines[:len(NAMES) + 2]]
+            if nums[4] != nums[14] or nums[9] != nums[11] or len(set(nums[4:15])) != 9:
+                raise RuntimeError(f"unexpected film fingerprints: {nums[4:15]}")
+            native_json.write_text(json.dumps({"fps": nums[:-2], "motes": nums[-2:], "names": NAMES}))
             pictures += [str(mac), "mac"]
         else:
             print("optics: 基準の Mac の絵が撮れないので飛ばした")
@@ -79,7 +88,8 @@ def main():
             out = Path(sys.argv[sys.argv.index("--png-dir") + 1]).resolve()
             out.mkdir(parents=True, exist_ok=True)
             for directory, label in zip(pictures[::2], pictures[1::2]):
-                for name in ("off", "optics", "optics_t2"):
+                for file in NAMES:
+                    name = Path(file).stem
                     subprocess.run([
                         "ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pixel_format", "bgra",
                         "-video_size", "640x360", "-i", str(Path(directory) / f"{name}.raw"),
