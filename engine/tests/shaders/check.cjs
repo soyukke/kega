@@ -1,0 +1,46 @@
+const fs = require("node:fs");
+const path = require("node:path");
+const assert = require("node:assert/strict");
+const root = process.argv[2];
+
+function mae(a, b) {
+  let sum = 0;
+  for (let i = 0; i < a.length; i += 4) {
+    for (let j = i; j < i + 3; ++j) sum += Math.abs(a[j] - b[j]);
+  }
+  return sum / (640 * 360 * 3);
+}
+
+function rgb(frame, x, y) {
+  const i = (640 * y + x) * 4;
+  return [frame[i + 2], frame[i + 1], frame[i]];
+}
+
+let reference, fingerprints;
+for (const name of process.argv.slice(3)) {
+  const dir = path.join(root, name);
+  const hashes = JSON.parse(fs.readFileSync(path.join(dir, "hashes.json")));
+  fingerprints ??= hashes;
+  assert.deepEqual(hashes, fingerprints, name + " fingerprint");
+  assert.equal(new Set(hashes).size, 10);
+  const frames = hashes.map((_, i) => {
+    const frame = fs.readFileSync(path.join(dir, i + ".raw"));
+    assert.equal(frame.length, 640 * 360 * 4);
+    assert.deepEqual(rgb(frame, 32, 18), [255, 69, 120], name + " overlay");
+    return frame;
+  });
+  const [off, iris, later, mist, grade, reverse, moving, normal, repeat, reset, still, lens] = frames;
+  assert(off.equals(reset) && repeat.equals(grade), name + " reset/repeat");
+  assert(mae(off, iris) > 15 && mae(iris, later) > 6, name + " animated material");
+  assert(mae(iris, mist) > 12 && mae(grade, reverse) > 12, name + " depth/order");
+  assert(mae(lens, grade) > 0.4, name + " pre-lens + FilmLens + post");
+  const [red, green] = rgb(moving, 320, 180);
+  assert(Math.abs(red - 219) <= 2 && Math.abs(green - 40) <= 2, name + " previous pose");
+  assert(mae(moving, still) > 8, name + " object motion");
+  assert.deepEqual(rgb(moving, 40, 130), rgb(still, 320, 180), name + " static background");
+  assert(rgb(normal, 320, 180)[2] > 245 && rgb(normal, 423, 180)[0] > 133, name + " normal");
+  reference ??= frames;
+  const errors = frames.map((a, i) => mae(a, reference[i]));
+  console.log(name, "RGB MAE vs Metal", errors.map(v => v.toFixed(3)).join(" "));
+  assert(Math.max(...errors) < (name.startsWith("win") ? 2 : 7), name + " parity");
+}
