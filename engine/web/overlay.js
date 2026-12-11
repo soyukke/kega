@@ -1,8 +1,10 @@
 // 画面に重ねる 2D の描画コマンド (engine/kizu/engine/overlay.kizu) を canvas に描く。ゲームに依存しない。
 import { PHOTO_IMAGE_BASE } from "./photo.js";
+import { addPanoramaArg, drawPanorama } from "./panorama.js";
 import { iconParts } from "./font-widths.js";
 import { lineRanges, lineUnits, lineWidths, rangeBytes } from "./text-lines.js";
 // 座標は「舞台の高さを 1000」にした単位。色は 0xRRGGBB、alpha は 0..1000、太さ (line) は単位の 1/10。
+export { addPanoramaArg };
 
 const RECT = 1;
 const LINE = 2;
@@ -13,6 +15,7 @@ const IMAGE = 6;
 const RING = 7;
 const IMAGE_POLYGON = 8;
 const POLYGON = 9;
+const PANORAMA = 10;
 // set_blend の番号 (overlay.kizu の blend_add)。
 export const BLEND_ADD = 1;
 // 既定の書体 (ゲームは kizu の GameFont で同梱の書体に替えられる。host.js)。
@@ -373,6 +376,7 @@ export function drawOverlay(g, width, height, items, byId, style = {}) {
     else if (it.kind === IMAGE || it.kind === IMAGE_POLYGON) image(target, it, s, style.images ?? [], style.photo);
     else if (it.kind === RING) ring(target, it, s);
     else if (it.kind === POLYGON) polygon(target, it, s);
+    else if (it.kind === PANORAMA) drawPanorama(target, it, s, style.images ?? [], style.photo);
     target.restore();
   };
   for (const it of items) {

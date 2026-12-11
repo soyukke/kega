@@ -831,6 +831,98 @@ fn draw_ov_verts(o: Objc, gpu: Gpu, encoder: usize, vert_buf: usize, view_at: us
     send3(o, encoder, c"drawPrimitives:vertexStart:vertexCount:", 3, cast<usize>(start), cast<usize>(count));
 }
 
+fn draw_ov_pano(o: Objc, gpu: Gpu, encoder: usize, view_at: usize, var canvas: Canvas, it: Overlay, i: i64, s: f64, alpha: f64, clip: [4]f32, add: bool) -> void {
+    if !is_panorama(it, i) {
+        return;
+    }
+    let w = cast<f64>(it.w[i]) * s;
+    let h = cast<f64>(it.h[i]) * s;
+    if w <= 0.0 or h <= 0.0 {
+        return;
+    }
+    var bw = 0;
+    var bh = 0;
+    let band_tex = gpu_picture_of(o, gpu.device, var canvas, panorama_band(it, i), var bw, var bh);
+    if band_tex == 0 or bw <= 0 or bh <= 0 {
+        return;
+    }
+    var top_tex = gpu.white;
+    var has_top = 0.0;
+    let top_id = panorama_top_cap(it, i);
+    if top_id >= 0 {
+        var tw = 0;
+        var th = 0;
+        let found = gpu_picture_of(o, gpu.device, var canvas, top_id, var tw, var th);
+        if found != 0 and tw > 0 and th > 0 {
+            top_tex = found;
+            has_top = 1.0;
+        }
+    }
+    var bot_tex = gpu.white;
+    var has_bot = 0.0;
+    let bot_id = panorama_bottom_cap(it, i);
+    if bot_id >= 0 {
+        var dw = 0;
+        var dh = 0;
+        let found = gpu_picture_of(o, gpu.device, var canvas, bot_id, var dw, var dh);
+        if found != 0 and dw > 0 and dh > 0 {
+            bot_tex = found;
+            has_bot = 1.0;
+        }
+    }
+    let b = panorama_basis(it, i, w / h);
+    let x0 = cast<f64>(it.x[i]) * s - w * 0.5;
+    let y0 = cast<f64>(it.y[i]) * s - h * 0.5;
+    var data = [32]f32{
+        cast<f32>(x0),
+        cast<f32>(y0),
+        cast<f32>(w),
+        cast<f32>(h),
+        clip[0],
+        clip[1],
+        clip[2],
+        clip[3],
+        cast<f32>(b.fwd_x),
+        cast<f32>(b.fwd_y),
+        cast<f32>(b.fwd_z),
+        cast<f32>(0.0),
+        cast<f32>(b.right_x),
+        cast<f32>(b.right_y),
+        cast<f32>(b.right_z),
+        cast<f32>(0.0),
+        cast<f32>(b.up_x),
+        cast<f32>(b.up_y),
+        cast<f32>(b.up_z),
+        cast<f32>(0.0),
+        cast<f32>(b.vfov_rad),
+        cast<f32>(b.half_band),
+        cast<f32>(b.cap_scale),
+        cast<f32>(b.blend_rad),
+        cast<f32>(red(it.color[i])),
+        cast<f32>(green(it.color[i])),
+        cast<f32>(blue(it.color[i])),
+        cast<f32>(alpha),
+        cast<f32>(has_top),
+        cast<f32>(has_bot),
+        cast<f32>(b.brightness),
+        cast<f32>(0.0),
+    };
+    let slice = data.as_slice();
+    let at = address_of_floats(slice);
+    var pipe = gpu.ov_pano;
+    if add {
+        pipe = gpu.ov_pano_add;
+    }
+    send1(o, encoder, c"setRenderPipelineState:", pipe);
+    send3(o, encoder, c"setVertexBytes:length:atIndex:", at, 128, 0);
+    send3(o, encoder, c"setVertexBytes:length:atIndex:", view_at, 16, 1);
+    send3(o, encoder, c"setFragmentBytes:length:atIndex:", at, 128, 0);
+    send2(o, encoder, c"setFragmentTexture:atIndex:", band_tex, 0);
+    send2(o, encoder, c"setFragmentTexture:atIndex:", top_tex, 1);
+    send2(o, encoder, c"setFragmentTexture:atIndex:", bot_tex, 2);
+    send3(o, encoder, c"drawPrimitives:vertexStart:vertexCount:", 3, 0, 6);
+}
+
 pub fn encode_overlay_gpu(o: Objc, gpu: Gpu, var canvas: Canvas, buffer: usize, overlay: Overlay, texts: Words, slot: i64) -> void {
     if canvas.texture == 0 or canvas.width <= 0 or canvas.height <= 0 {
         return;
@@ -1086,6 +1178,8 @@ pub fn encode_overlay_gpu(o: Objc, gpu: Gpu, var canvas: Canvas, buffer: usize, 
                     let added = push_ov_quad(var verts, var vert_count, tq.at_x, tq.at_y, math::cos<f64>(ang), math::sin<f64>(ang), tq.ox, tq.oy, tq.ox + cast<f64>(tq.w), tq.oy + cast<f64>(tq.h), 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0, a0, clip);
                     draw_ov_verts(o, gpu, encoder, vert_buf, view_at, tq.tex, vstart, added, add, overlay.text_cell > 0);
                 }
+            } else if kind == 10 {
+                draw_ov_pano(o, gpu, encoder, view_at, var canvas, overlay, i, s, a0, clip, add);
             } else if kind == 9 or kind == 2 or kind == 3 {
                 let b = shape_box(overlay, i, canvas.width, canvas.height);
                 let tex = fallback_item_texture(o, gpu.device, var canvas, overlay, i, s, b);

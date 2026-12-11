@@ -20,6 +20,7 @@ local RING = 7
 -- 画像の破片と多角形も Roblox では描かない (GUI に任意の多角形を描く物が無いため)。
 local IMAGE_POLYGON = 8
 local POLYGON = 9
+local PANORAMA = 10
 local FONT = Font.fromEnum(Enum.Font.GothamBlack)
 local MAX_TEXT = 100
 
@@ -347,7 +348,7 @@ function Overlay:show(o, size: Vector2)
 	local seen = {}
 	for i = 1, o.count do
 		local key, kind = o.key[i], o.kind[i]
-		if kind == IMAGE or kind == RING or kind == IMAGE_POLYGON or kind == POLYGON then
+		if kind == IMAGE or kind == RING or kind == IMAGE_POLYGON or kind == POLYGON or kind == PANORAMA then
 			continue
 		end
 		seen[key] = true
