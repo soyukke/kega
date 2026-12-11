@@ -2255,6 +2255,60 @@ fn shader_source() -> []u8 {
         \\  float4 tex = mode.z > 0.5 ? layer.sample(near, in.uv) : layer.sample(lin, in.uv);
         \\  return float4(tex.rgb * in.tint.rgb * in.tint.a, tex.a * in.tint.a);
         \\}
+        \\struct OvPano { float4 rect; float4 clip; float4 fwd; float4 right; float4 up; float4 params; float4 tint; float4 flags; };
+        \\struct OvPanoOut { float4 pos [[position]]; float2 stage_pos; };
+        \\vertex OvPanoOut ov_pano_vertex(uint vid [[vertex_id]], constant OvPano& p [[buffer(0)]], constant float4& view [[buffer(1)]]) {
+        \\  const float2 c[6] = { float2(0.0, 0.0), float2(1.0, 0.0), float2(1.0, 1.0), float2(0.0, 0.0), float2(1.0, 1.0), float2(0.0, 1.0) };
+        \\  float2 sp = p.rect.xy + c[vid] * p.rect.zw;
+        \\  OvPanoOut o;
+        \\  o.pos = float4(sp.x / view.x * 2.0 - 1.0, 1.0 - sp.y / view.y * 2.0, 0.0, 1.0);
+        \\  o.stage_pos = sp;
+        \\  return o;
+        \\}
+        \\fragment float4 ov_pano_fragment(OvPanoOut in [[stage_in]], constant OvPano& p [[buffer(0)]], texture2d<float> band_tex [[texture(0)]], texture2d<float> top_tex [[texture(1)]], texture2d<float> bot_tex [[texture(2)]]) {
+        \\  constexpr sampler band_s(filter::linear, s_address::repeat, t_address::clamp_to_edge);
+        \\  constexpr sampler cap_s(filter::linear, address::clamp_to_edge);
+        \\  if (p.clip.z >= 0.0 && (in.stage_pos.x < p.clip.x || in.stage_pos.y < p.clip.y || in.stage_pos.x >= p.clip.z || in.stage_pos.y >= p.clip.w)) { discard_fragment(); }
+        \\  float nx = ((in.stage_pos.x - p.rect.x) / max(p.rect.z, 1.0)) * 2.0 - 1.0;
+        \\  float ny = 1.0 - ((in.stage_pos.y - p.rect.y) / max(p.rect.w, 1.0)) * 2.0;
+        \\  float3 d = normalize(p.fwd.xyz + nx * p.right.xyz + ny * p.up.xyz);
+        \\  float az = (abs(d.x) + abs(d.z) > 1e-6) ? atan2(d.x, d.z) : 0.0;
+        \\  float el = asin(clamp(d.y, -1.0, 1.0));
+        \\  float u = fract(az * 0.15915494309189535 + 0.5);
+        \\  float v = clamp(0.5 - el / max(p.params.x, 1e-4), 0.0, 1.0);
+        \\  float4 bcol = band_tex.sample(band_s, float2(u, v));
+        \\  float3 rgb = bcol.a > 1e-5 ? bcol.rgb / bcol.a : float3(0.0);
+        \\  float a = bcol.a;
+        \\  float half_band = p.params.y;
+        \\  float cap_scale = p.params.z;
+        \\  float blend = p.params.w;
+        \\  if (p.flags.x > 0.5 && el > half_band - blend && d.y > 1e-5) {
+        \\    float t = blend > 1e-5 ? smoothstep(half_band - blend, half_band, el) : (el >= half_band ? 1.0 : 0.0);
+        \\    if (t > 0.0) {
+        \\      float inv_y = 1.0 / d.y;
+        \\      float2 cuv = float2(0.5 + d.x * inv_y * cap_scale, 0.5 + d.z * inv_y * cap_scale);
+        \\      float4 ccol = top_tex.sample(cap_s, cuv);
+        \\      float3 crgb = ccol.a > 1e-5 ? ccol.rgb / ccol.a : float3(0.0);
+        \\      float w = t * ccol.a;
+        \\      rgb = mix(rgb, crgb, w);
+        \\      a = a + ccol.a * t * (1.0 - a);
+        \\    }
+        \\  } else if (p.flags.y > 0.5 && -el > half_band - blend && d.y < -1e-5) {
+        \\    float t = blend > 1e-5 ? smoothstep(half_band - blend, half_band, -el) : (-el >= half_band ? 1.0 : 0.0);
+        \\    if (t > 0.0) {
+        \\      float inv_y = 1.0 / (-d.y);
+        \\      float2 cuv = float2(0.5 + d.x * inv_y * cap_scale, 0.5 - d.z * inv_y * cap_scale);
+        \\      float4 ccol = bot_tex.sample(cap_s, cuv);
+        \\      float3 crgb = ccol.a > 1e-5 ? ccol.rgb / ccol.a : float3(0.0);
+        \\      float w = t * ccol.a;
+        \\      rgb = mix(rgb, crgb, w);
+        \\      a = a + ccol.a * t * (1.0 - a);
+        \\    }
+        \\  }
+        \\  float3 lit = clamp(rgb * p.tint.rgb * p.flags.z, 0.0, 1.0);
+        \\  float out_a = a * p.tint.a;
+        \\  return float4(lit * out_a, out_a);
+        \\}
         \\kernel void bgra_to_i420(texture2d<float, access::read> src [[texture(0)]], device uchar* dst [[buffer(0)]], constant float4& dims [[buffer(1)]], uint2 gid [[thread_position_in_grid]]) {
         \\  uint w = uint(dims.x);
         \\  uint h = uint(dims.y);
@@ -2304,6 +2358,8 @@ pub struct Gpu {
     ov_shape_add: usize,
     ov_quad: usize,
     ov_quad_add: usize,
+    ov_pano: usize,
+    ov_pano_add: usize,
     i420_pipe: usize,
     ov_shapes: [4]usize,
     ov_quads: [4]usize,
@@ -3178,7 +3234,7 @@ fn depth_state(o: Objc, device: usize, compare: usize, write: bool) -> usize {
 pub fn open_gpu(o: Objc, pixels: usize) -> Gpu {
     // SAFETY: returns the default GPU, or 0 when there is none.
     let device = unsafe MTLCreateSystemDefaultDevice();
-    var gpu = Gpu { device: device, queue: 0, shapes: 0, sky: 0, layer: 0, caster: 0, shadow: 0, shadow_made: 0, mesh: 0, glass: 0, aura: 0, mesh_caster: 0, depth_read: 0, spots: [4]usize{}, seen: 0, dim: 0, dimmer: 0, blur: 0, chain: 0, compat_filter: 0, compat_down: 0, compat_up: 0, join: 0, join_post: 0, ldr: 0, hdr: 0, hdr_many: 0, glow_a: [7]usize{}, glow_b: [7]usize{}, glow_w: [7]i64{}, glow_h: [7]i64{}, white: 0, meshes: new_models(), look: default_look(), depth_less: 0, depth_always: 0, verts: 0, instances: [4]usize{}, first: [5]i64{}, count: [5]i64{}, clear: 0, puff: 0, water: 0, shaft: 0, optics_pipe: 0, opt_tex: 0, puff_buffer: [4]usize{}, ov_shape: 0, ov_shape_add: 0, ov_quad: 0, ov_quad_add: 0, i420_pipe: 0, ov_shapes: [4]usize{}, ov_quads: [4]usize{}, ring_slot: 0, depth: 0, color: 0, pixels: pixels, depth_width: 0, depth_height: 0, photo: 0, photo_full: 0, photo_full_width: 0, photo_full_height: 0, photo_asks: new_photo_asks(), photo_textures: [8]usize{}, view_full: 0, view_full_width: 0, view_full_height: 0, failed: false, library: 0, samples: 0, depth_samples: 0 };
+    var gpu = Gpu { device: device, queue: 0, shapes: 0, sky: 0, layer: 0, caster: 0, shadow: 0, shadow_made: 0, mesh: 0, glass: 0, aura: 0, mesh_caster: 0, depth_read: 0, spots: [4]usize{}, seen: 0, dim: 0, dimmer: 0, blur: 0, chain: 0, compat_filter: 0, compat_down: 0, compat_up: 0, join: 0, join_post: 0, ldr: 0, hdr: 0, hdr_many: 0, glow_a: [7]usize{}, glow_b: [7]usize{}, glow_w: [7]i64{}, glow_h: [7]i64{}, white: 0, meshes: new_models(), look: default_look(), depth_less: 0, depth_always: 0, verts: 0, instances: [4]usize{}, first: [5]i64{}, count: [5]i64{}, clear: 0, puff: 0, water: 0, shaft: 0, optics_pipe: 0, opt_tex: 0, puff_buffer: [4]usize{}, ov_shape: 0, ov_shape_add: 0, ov_quad: 0, ov_quad_add: 0, ov_pano: 0, ov_pano_add: 0, i420_pipe: 0, ov_shapes: [4]usize{}, ov_quads: [4]usize{}, ring_slot: 0, depth: 0, color: 0, pixels: pixels, depth_width: 0, depth_height: 0, photo: 0, photo_full: 0, photo_full_width: 0, photo_full_height: 0, photo_asks: new_photo_asks(), photo_textures: [8]usize{}, view_full: 0, view_full_width: 0, view_full_height: 0, failed: false, library: 0, samples: 0, depth_samples: 0 };
     if device == 0 {
         print("mac: no Metal device");
         gpu.failed = true;
@@ -3213,9 +3269,11 @@ pub fn open_gpu(o: Objc, pixels: usize) -> Gpu {
     gpu.ov_shape_add = flat_pipeline_mode(o, device, library, c"ov_shape_vertex", c"ov_shape_fragment", 80, 2);
     gpu.ov_quad = flat_pipeline_mode(o, device, library, c"ov_quad_vertex", c"ov_quad_fragment", 80, 1);
     gpu.ov_quad_add = flat_pipeline_mode(o, device, library, c"ov_quad_vertex", c"ov_quad_fragment", 80, 2);
+    gpu.ov_pano = flat_pipeline_mode(o, device, library, c"ov_pano_vertex", c"ov_pano_fragment", 80, 1);
+    gpu.ov_pano_add = flat_pipeline_mode(o, device, library, c"ov_pano_vertex", c"ov_pano_fragment", 80, 2);
     var compute_err = Out { value: 0 };
     gpu.i420_pipe = send1_error(o, device, c"newComputePipelineStateWithFunction:error:", function(o, library, c"bgra_to_i420"), var compute_err);
-    if gpu.blur == 0 or gpu.chain == 0 or gpu.compat_filter == 0 or gpu.compat_down == 0 or gpu.compat_up == 0 or gpu.join == 0 or gpu.join_post == 0 or gpu.optics_pipe == 0 or gpu.shaft == 0 or gpu.water == 0 or gpu.photo == 0 or gpu.ov_shape == 0 or gpu.ov_shape_add == 0 or gpu.ov_quad == 0 or gpu.ov_quad_add == 0 or gpu.i420_pipe == 0 or gpu.dimmer == 0 or gpu.shapes == 0 or gpu.clear == 0 or gpu.puff == 0 or gpu.sky == 0 or gpu.layer == 0 or gpu.caster == 0 or gpu.mesh == 0 or gpu.glass == 0 or gpu.mesh_caster == 0 {
+    if gpu.blur == 0 or gpu.chain == 0 or gpu.compat_filter == 0 or gpu.compat_down == 0 or gpu.compat_up == 0 or gpu.join == 0 or gpu.join_post == 0 or gpu.optics_pipe == 0 or gpu.shaft == 0 or gpu.water == 0 or gpu.photo == 0 or gpu.ov_shape == 0 or gpu.ov_shape_add == 0 or gpu.ov_quad == 0 or gpu.ov_quad_add == 0 or gpu.ov_pano == 0 or gpu.ov_pano_add == 0 or gpu.i420_pipe == 0 or gpu.dimmer == 0 or gpu.shapes == 0 or gpu.clear == 0 or gpu.puff == 0 or gpu.sky == 0 or gpu.layer == 0 or gpu.caster == 0 or gpu.mesh == 0 or gpu.glass == 0 or gpu.mesh_caster == 0 {
         gpu.failed = true;
         return gpu;
     }

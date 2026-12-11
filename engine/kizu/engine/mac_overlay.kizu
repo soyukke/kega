@@ -485,6 +485,8 @@ fn paint_item(o: Objc, canvas: Canvas, overlay: Overlay, i: i64, texts: Words, r
         draw_ring(g, overlay, i, s);
     } else if kind == 9 {
         draw_polygon(g, overlay, i, s);
+    } else if kind == 10 {
+        draw_panorama_cg(canvas, overlay, i, s);
     }
     // SAFETY: pairs with the save above.
     unsafe CGContextRestoreGState(g);
@@ -1814,4 +1816,223 @@ pub fn canvas_cursor(o: Objc, canvas: Canvas, id: i64, hot_x: i64, hot_y: i64, s
     let cursor = unsafe with_spot(send0(o, class(c"NSCursor"), c"alloc"), sel(c"initWithImage:hotSpot:"), picture, cast<f64>(hot_x * scale) / points, cast<f64>(hot_y * scale) / points);
     send0(o, picture, c"release");
     return cursor;
+}
+
+struct MacPanoBuf {
+    ctx: usize,
+    data: usize,
+    w: i64,
+    h: i64,
+}
+
+fn mac_pano_lock(space: usize, image: usize) -> MacPanoBuf {
+    if image == 0 {
+        return MacPanoBuf { ctx: 0, data: 0, w: 0, h: 0 };
+    }
+    // SAFETY: image is a valid CGImage.
+    let w = cast<i64>(unsafe CGImageGetWidth(image));
+    // SAFETY: as above.
+    let h = cast<i64>(unsafe CGImageGetHeight(image));
+    if w <= 0 or h <= 0 {
+        return MacPanoBuf { ctx: 0, data: 0, w: 0, h: 0 };
+    }
+    // SAFETY: allocates a top-down premultiplied BGRA bitmap owned by ctx.
+    let ctx = unsafe CGBitmapContextCreate(0, cast<usize>(w), cast<usize>(h), 8, cast<usize>(w * 4), space, 8194);
+    if ctx == 0 {
+        return MacPanoBuf { ctx: 0, data: 0, w: 0, h: 0 };
+    }
+    // SAFETY: ctx and image are valid.
+    unsafe CGContextDrawImage(ctx, CGRect { x: 0.0, y: 0.0, width: cast<f64>(w), height: cast<f64>(h) }, image);
+    // SAFETY: ctx owns w * h * 4 bytes until CGContextRelease.
+    let data = unsafe CGBitmapContextGetData(ctx);
+    return MacPanoBuf { ctx: ctx, data: data, w: w, h: h };
+}
+
+fn mac_pano_unlock(buf: MacPanoBuf) -> void {
+    if buf.ctx != 0 {
+        // SAFETY: ctx came from CGBitmapContextCreate.
+        unsafe CGContextRelease(buf.ctx);
+    }
+}
+
+fn mac_pano_sample(buf: MacPanoBuf, u: f64, v: f64, wrap_u: bool) -> [4]f64 {
+    let fw = cast<f64>(buf.w);
+    let fh = cast<f64>(buf.h);
+    var x0: i64 = 0;
+    var x1: i64 = 0;
+    var tx = 0.0;
+    if wrap_u {
+        let fx = u * fw - 0.5;
+        let ix = cast<i64>(math::floor<f64>(fx));
+        tx = fx - cast<f64>(ix);
+        x0 = ((ix % buf.w) + buf.w) % buf.w;
+        x1 = (x0 + 1) % buf.w;
+    } else {
+        let fx = math::clamp<f64>(u * fw - 0.5, 0.0, fw - 1.0);
+        x0 = cast<i64>(math::floor<f64>(fx));
+        tx = fx - cast<f64>(x0);
+        x1 = math::min<i64>(x0 + 1, buf.w - 1);
+    }
+    let fy = math::clamp<f64>(v * fh - 0.5, 0.0, fh - 1.0);
+    let y0 = cast<i64>(math::floor<f64>(fy));
+    let ty = fy - cast<f64>(y0);
+    let y1 = math::min<i64>(y0 + 1, buf.h - 1);
+    // SAFETY: buf.data holds buf.w * buf.h premultiplied BGRA u32 pixels while buf.ctx is alive.
+    let px = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const u32>>(buf.data), buf.w * buf.h);
+    let p00 = px[y0 * buf.w + x0];
+    let p10 = px[y0 * buf.w + x1];
+    let p01 = px[y1 * buf.w + x0];
+    let p11 = px[y1 * buf.w + x1];
+    let w00 = (1.0 - tx) * (1.0 - ty);
+    let w10 = tx * (1.0 - ty);
+    let w01 = (1.0 - tx) * ty;
+    let w11 = tx * ty;
+    let inv = 1.0 / 255.0;
+    let b = (cast<f64>(p00 & 255) * w00 + cast<f64>(p10 & 255) * w10 + cast<f64>(p01 & 255) * w01 + cast<f64>(p11 & 255) * w11) * inv;
+    let g = (cast<f64>((p00 >> 8) & 255) * w00 + cast<f64>((p10 >> 8) & 255) * w10 + cast<f64>((p01 >> 8) & 255) * w01 + cast<f64>((p11 >> 8) & 255) * w11) * inv;
+    let r = (cast<f64>((p00 >> 16) & 255) * w00 + cast<f64>((p10 >> 16) & 255) * w10 + cast<f64>((p01 >> 16) & 255) * w01 + cast<f64>((p11 >> 16) & 255) * w11) * inv;
+    let a = (cast<f64>((p00 >> 24) & 255) * w00 + cast<f64>((p10 >> 24) & 255) * w10 + cast<f64>((p01 >> 24) & 255) * w01 + cast<f64>((p11 >> 24) & 255) * w11) * inv;
+    if a > 0.00001 {
+        return [4]f64{ r / a, g / a, b / a, a };
+    }
+    return [4]f64{ 0.0, 0.0, 0.0, 0.0 };
+}
+
+fn mac_pano_smooth(edge0: f64, edge1: f64, x: f64) -> f64 {
+    let t = math::clamp<f64>((x - edge0) / math::max<f64>(edge1 - edge0, 0.00001), 0.0, 1.0);
+    return t * t * (3.0 - 2.0 * t);
+}
+
+fn draw_panorama_cg(canvas: Canvas, it: Overlay, i: i64, s: f64) -> void {
+    if !is_panorama(it, i) {
+        return;
+    }
+    let w = cast<f64>(it.w[i]) * s;
+    let h = cast<f64>(it.h[i]) * s;
+    let pw = cast<i64>(math::round<f64>(w));
+    let ph = cast<i64>(math::round<f64>(h));
+    if pw <= 0 or ph <= 0 {
+        return;
+    }
+    let band = mac_pano_lock(canvas.space, picture_of(canvas, panorama_band(it, i)));
+    if band.ctx == 0 {
+        return;
+    }
+    let top_id = panorama_top_cap(it, i);
+    var top = MacPanoBuf { ctx: 0, data: 0, w: 0, h: 0 };
+    if top_id >= 0 {
+        top = mac_pano_lock(canvas.space, picture_of(canvas, top_id));
+    }
+    let bot_id = panorama_bottom_cap(it, i);
+    var bot = MacPanoBuf { ctx: 0, data: 0, w: 0, h: 0 };
+    if bot_id >= 0 {
+        bot = mac_pano_lock(canvas.space, picture_of(canvas, bot_id));
+    }
+    // SAFETY: allocates a top-down premultiplied BGRA bitmap for the rasterized panorama.
+    let out_ctx = unsafe CGBitmapContextCreate(0, cast<usize>(pw), cast<usize>(ph), 8, cast<usize>(pw * 4), canvas.space, 8194);
+    if out_ctx != 0 {
+        // SAFETY: out_ctx owns pw * ph * 4 bytes until CGContextRelease below.
+        let out_data = unsafe CGBitmapContextGetData(out_ctx);
+        // SAFETY: as above.
+        var dst = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<u32>>(out_data), pw * ph);
+        let b = panorama_basis(it, i, w / h);
+        let tr = red(it.color[i]) * b.brightness;
+        let tg = green(it.color[i]) * b.brightness;
+        let tb = blue(it.color[i]) * b.brightness;
+        let alpha = cast<f64>(it.alpha[i]) / 1000.0;
+        let inv_tau = 0.15915494309189535;
+        let inv_vfov = 1.0 / math::max<f64>(b.vfov_rad, 0.0001);
+        let fpw = cast<f64>(pw);
+        let fph = cast<f64>(ph);
+        for 0..ph |iy| {
+            let ny = 1.0 - ((cast<f64>(iy) + 0.5) / fph) * 2.0;
+            let base_x = b.fwd_x + ny * b.up_x;
+            let base_y = b.fwd_y + ny * b.up_y;
+            let base_z = b.fwd_z + ny * b.up_z;
+            for 0..pw |ix| {
+                let nx = ((cast<f64>(ix) + 0.5) / fpw) * 2.0 - 1.0;
+                let rx = base_x + nx * b.right_x;
+                let ry = base_y + nx * b.right_y;
+                let rz = base_z + nx * b.right_z;
+                let inv_len = 1.0 / math::sqrt<f64>(rx * rx + ry * ry + rz * rz);
+                let dx = rx * inv_len;
+                let dy = ry * inv_len;
+                let dz = rz * inv_len;
+                var az = 0.0;
+                if math::abs<f64>(dx) + math::abs<f64>(dz) > 0.000001 {
+                    az = math::atan2<f64>(dx, dz);
+                }
+                let el = math::asin<f64>(math::clamp<f64>(dy, -1.0, 1.0));
+                let raw_u = az * inv_tau + 0.5;
+                let u = raw_u - math::floor<f64>(raw_u);
+                let v = math::clamp<f64>(0.5 - el * inv_vfov, 0.0, 1.0);
+                let bc = mac_pano_sample(band, u, v, true);
+                var cr = bc[0];
+                var cg = bc[1];
+                var cb = bc[2];
+                var ca = bc[3];
+                if top.ctx != 0 and el > b.half_band - b.blend_rad and dy > 0.00001 {
+                    var t = 0.0;
+                    if b.blend_rad > 0.00001 {
+                        t = mac_pano_smooth(b.half_band - b.blend_rad, b.half_band, el);
+                    } else if el >= b.half_band {
+                        t = 1.0;
+                    }
+                    if t > 0.0 {
+                        let inv_y = 1.0 / dy;
+                        let cc = mac_pano_sample(top, 0.5 + dx * inv_y * b.cap_scale, 0.5 + dz * inv_y * b.cap_scale, false);
+                        let mix_w = t * cc[3];
+                        cr = cr + (cc[0] - cr) * mix_w;
+                        cg = cg + (cc[1] - cg) * mix_w;
+                        cb = cb + (cc[2] - cb) * mix_w;
+                        ca = ca + cc[3] * t * (1.0 - ca);
+                    }
+                } else if bot.ctx != 0 and -el > b.half_band - b.blend_rad and dy < -0.00001 {
+                    var t = 0.0;
+                    if b.blend_rad > 0.00001 {
+                        t = mac_pano_smooth(b.half_band - b.blend_rad, b.half_band, -el);
+                    } else if -el >= b.half_band {
+                        t = 1.0;
+                    }
+                    if t > 0.0 {
+                        let inv_y = 1.0 / (-dy);
+                        let cc = mac_pano_sample(bot, 0.5 + dx * inv_y * b.cap_scale, 0.5 - dz * inv_y * b.cap_scale, false);
+                        let mix_w = t * cc[3];
+                        cr = cr + (cc[0] - cr) * mix_w;
+                        cg = cg + (cc[1] - cg) * mix_w;
+                        cb = cb + (cc[2] - cb) * mix_w;
+                        ca = ca + cc[3] * t * (1.0 - ca);
+                    }
+                }
+                let out_a = math::clamp<f64>(ca * alpha, 0.0, 1.0);
+                let rr = cast<u32>(math::round<f64>(math::clamp<f64>(cr * tr, 0.0, 1.0) * out_a * 255.0));
+                let gg = cast<u32>(math::round<f64>(math::clamp<f64>(cg * tg, 0.0, 1.0) * out_a * 255.0));
+                let bb = cast<u32>(math::round<f64>(math::clamp<f64>(cb * tb, 0.0, 1.0) * out_a * 255.0));
+                let aa = cast<u32>(math::round<f64>(out_a * 255.0));
+                dst[iy * pw + ix] = (aa << 24) | (rr << 16) | (gg << 8) | bb;
+            }
+        }
+        // SAFETY: out_ctx is valid.
+        let img = unsafe CGBitmapContextCreateImage(out_ctx);
+        // SAFETY: out_ctx came from CGBitmapContextCreate.
+        unsafe CGContextRelease(out_ctx);
+        if img != 0 {
+            let g = canvas.context;
+            // SAFETY: g is a valid context saved by paint_item.
+            unsafe CGContextTranslateCTM(g, cast<f64>(it.x[i]) * s, cast<f64>(it.y[i]) * s);
+            // SAFETY: as above.
+            unsafe CGContextScaleCTM(g, 1.0, -1.0);
+            // SAFETY: as above.
+            unsafe CGContextSetInterpolationQuality(g, 1);
+            // SAFETY: as above.
+            unsafe CGContextSetAlpha(g, 1.0);
+            // SAFETY: g and img are valid.
+            unsafe CGContextDrawImage(g, CGRect { x: -w * 0.5, y: -h * 0.5, width: w, height: h }, img);
+            // SAFETY: img came from CGBitmapContextCreateImage.
+            unsafe CGImageRelease(img);
+        }
+    }
+    mac_pano_unlock(band);
+    mac_pano_unlock(top);
+    mac_pano_unlock(bot);
 }

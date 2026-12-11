@@ -96,3 +96,4 @@ kega で「AI が変更 → 検査 → 見つけたミスをルールにする�
 - [x] K89 Web の自動操作・検証・静止画・録画と macOS の PCM 検査で実オーディオ出力を開かない。録画は BGM・効果音の時刻を記録して後で合成する (検査は `engine/tests/stage_pixels/web.cjs` と `engine/tests/pcm_audio.py`)。
 
 - [x] K90 ゲーム編集後の verify を短縮する。状態出力とリプレイを共有し、空いた検査枠を使う。整形の全対象検査とファイル単位の成功キャッシュ、依存を宣言した command の成功キャッシュ、headless の LLVM 選択を追加する。
+- [x] K91 GPU 正距円筒 360° パノラマ背景描画 (`engine/kizu/engine/panorama.kizu` の `draw_panorama`・`PanoramaSpec`・`overlay_panorama()`) を Mac (Metal + studio)・Web (WebGL2/WebGL1 独立シェーダ `engine/web/panorama.js`)・Windows (Direct3D 11 + CPU フォールバック) に同一式で足す (Roblox は無視。検査と 8192×2048 速度計測は `engine/tests/panorama`)。

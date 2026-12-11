@@ -339,3 +339,178 @@ fn win_mix_pixels(p: u32, q: u32, w: u32) -> u32 {
     let ag = (((p >> 8) & 16711935) * keep + ((q >> 8) & 16711935) * w) >> 8;
     return (rb & 16711935) | ((ag & 16711935) << 8);
 }
+
+fn win_pano_sample(src: WinWarpSource, u: f64, v: f64, wrap_u: bool) -> [4]f64 {
+    let fw = cast<f64>(src.width);
+    let fh = cast<f64>(src.height);
+    var x0: i64 = 0;
+    var x1: i64 = 0;
+    var tx = 0.0;
+    if wrap_u {
+        let fx = u * fw - 0.5;
+        let ix = win_floor(fx);
+        tx = fx - cast<f64>(ix);
+        x0 = ((ix % src.width) + src.width) % src.width;
+        x1 = (x0 + 1) % src.width;
+    } else {
+        let fx = math::clamp<f64>(u * fw - 0.5, 0.0, fw - 1.0);
+        x0 = win_floor(fx);
+        tx = fx - cast<f64>(x0);
+        x1 = math::min<i64>(x0 + 1, src.width - 1);
+    }
+    let fy = math::clamp<f64>(v * fh - 0.5, 0.0, fh - 1.0);
+    let y0 = win_floor(fy);
+    let ty = fy - cast<f64>(y0);
+    let y1 = math::min<i64>(y0 + 1, src.height - 1);
+    // SAFETY: src.pixels holds src.width * src.height premultiplied BGRA u32 pixels.
+    let px = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const u32>>(src.pixels), src.width * src.height);
+    let p00 = px[y0 * src.width + x0];
+    let p10 = px[y0 * src.width + x1];
+    let p01 = px[y1 * src.width + x0];
+    let p11 = px[y1 * src.width + x1];
+    let w00 = (1.0 - tx) * (1.0 - ty);
+    let w10 = tx * (1.0 - ty);
+    let w01 = (1.0 - tx) * ty;
+    let w11 = tx * ty;
+    let inv = 1.0 / 255.0;
+    let b = (cast<f64>(p00 & 255) * w00 + cast<f64>(p10 & 255) * w10 + cast<f64>(p01 & 255) * w01 + cast<f64>(p11 & 255) * w11) * inv;
+    let g = (cast<f64>((p00 >> 8) & 255) * w00 + cast<f64>((p10 >> 8) & 255) * w10 + cast<f64>((p01 >> 8) & 255) * w01 + cast<f64>((p11 >> 8) & 255) * w11) * inv;
+    let r = (cast<f64>((p00 >> 16) & 255) * w00 + cast<f64>((p10 >> 16) & 255) * w10 + cast<f64>((p01 >> 16) & 255) * w01 + cast<f64>((p11 >> 16) & 255) * w11) * inv;
+    let a = (cast<f64>((p00 >> 24) & 255) * w00 + cast<f64>((p10 >> 24) & 255) * w10 + cast<f64>((p01 >> 24) & 255) * w01 + cast<f64>((p11 >> 24) & 255) * w11) * inv;
+    if a > 0.00001 {
+        return [4]f64{ r / a, g / a, b / a, a };
+    }
+    return [4]f64{ 0.0, 0.0, 0.0, 0.0 };
+}
+
+fn win_pano_smooth(e0: f64, e1: f64, x: f64) -> f64 {
+    let t = math::clamp<f64>((x - e0) / math::max<f64>(e1 - e0, 0.00001), 0.0, 1.0);
+    return t * t * (3.0 - 2.0 * t);
+}
+
+pub fn win_panorama_cpu(var canvas: WinCanvas, it: Overlay, i: i64, s: f64) -> void {
+    if !is_panorama(it, i) {
+        return;
+    }
+    let target = win_warp_target(canvas, it, i, s);
+    if target.pixels == 0 {
+        return;
+    }
+    let band_id = panorama_band(it, i);
+    if band_id < 0 or band_id >= 512 or canvas.images[band_id] == 0 {
+        return;
+    }
+    let band_img = canvas.images[band_id];
+    let band = win_warp_source(var canvas, band_id, band_img);
+    if band.pixels == 0 or band.width <= 0 or band.height <= 0 {
+        return;
+    }
+    var top = win_no_warp_source();
+    let top_id = panorama_top_cap(it, i);
+    if top_id >= 0 and top_id < 512 and canvas.images[top_id] != 0 {
+        let top_img = canvas.images[top_id];
+        top = win_warp_source(var canvas, top_id, top_img);
+    }
+    var bot = win_no_warp_source();
+    let bot_id = panorama_bottom_cap(it, i);
+    if bot_id >= 0 and bot_id < 512 and canvas.images[bot_id] != 0 {
+        let bot_img = canvas.images[bot_id];
+        bot = win_warp_source(var canvas, bot_id, bot_img);
+    }
+    let w = cast<f64>(it.w[i]) * s;
+    let h = cast<f64>(it.h[i]) * s;
+    if w <= 0.0 or h <= 0.0 {
+        return;
+    }
+    let rx0 = cast<f64>(it.x[i]) * s - w * 0.5;
+    let ry0 = cast<f64>(it.y[i]) * s - h * 0.5;
+    let x0 = math::max<i64>(win_ceil(rx0 - 0.5), target.clip.x0);
+    let y0 = math::max<i64>(win_ceil(ry0 - 0.5), target.clip.y0);
+    let x1 = math::min<i64>(win_ceil(rx0 + w - 0.5), target.clip.x1);
+    let y1 = math::min<i64>(win_ceil(ry0 + h - 0.5), target.clip.y1);
+    if x1 <= x0 or y1 <= y0 {
+        return;
+    }
+    // SAFETY: graphics is valid; flushing finishes prior GDI+ draws before direct pixel writes.
+    unsafe GdipFlush(canvas.graphics, 1);
+    // SAFETY: target.pixels holds canvas.width * canvas.height BGRA u32 pixels.
+    var into = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<u32>>(target.pixels), canvas.width * canvas.height);
+    let b = panorama_basis(it, i, w / h);
+    let color = cast<i64>(it.color[i]);
+    let tr = cast<f64>((color / 65536) % 256) / 255.0 * b.brightness;
+    let tg = cast<f64>((color / 256) % 256) / 255.0 * b.brightness;
+    let tb = cast<f64>(color % 256) / 255.0 * b.brightness;
+    let alpha = cast<f64>(it.alpha[i]) / 1000.0;
+    let inv_tau = 0.15915494309189535;
+    let inv_vfov = 1.0 / math::max<f64>(b.vfov_rad, 0.0001);
+    for y0..y1 |iy| {
+        let ny = 1.0 - ((cast<f64>(iy) + 0.5 - ry0) / h) * 2.0;
+        let base_x = b.fwd_x + ny * b.up_x;
+        let base_y = b.fwd_y + ny * b.up_y;
+        let base_z = b.fwd_z + ny * b.up_z;
+        for x0..x1 |ix| {
+            let nx = ((cast<f64>(ix) + 0.5 - rx0) / w) * 2.0 - 1.0;
+            let rx = base_x + nx * b.right_x;
+            let ry = base_y + nx * b.right_y;
+            let rz = base_z + nx * b.right_z;
+            let inv_len = 1.0 / math::sqrt<f64>(rx * rx + ry * ry + rz * rz);
+            let dx = rx * inv_len;
+            let dy = ry * inv_len;
+            let dz = rz * inv_len;
+            var az = 0.0;
+            if math::abs<f64>(dx) + math::abs<f64>(dz) > 0.000001 {
+                az = math::atan2<f64>(dx, dz);
+            }
+            let el = math::asin<f64>(math::clamp<f64>(dy, -1.0, 1.0));
+            let raw_u = az * inv_tau + 0.5;
+            let u = raw_u - math::floor<f64>(raw_u);
+            let v = math::clamp<f64>(0.5 - el * inv_vfov, 0.0, 1.0);
+            let bc = win_pano_sample(band, u, v, true);
+            var cr = bc[0];
+            var cg = bc[1];
+            var cb = bc[2];
+            var ca = bc[3];
+            if top.pixels != 0 and el > b.half_band - b.blend_rad and dy > 0.00001 {
+                var t = 0.0;
+                if b.blend_rad > 0.00001 {
+                    t = win_pano_smooth(b.half_band - b.blend_rad, b.half_band, el);
+                } else if el >= b.half_band {
+                    t = 1.0;
+                }
+                if t > 0.0 {
+                    let inv_y = 1.0 / dy;
+                    let cc = win_pano_sample(top, 0.5 + dx * inv_y * b.cap_scale, 0.5 + dz * inv_y * b.cap_scale, false);
+                    let mix_w = t * cc[3];
+                    cr = cr + (cc[0] - cr) * mix_w;
+                    cg = cg + (cc[1] - cg) * mix_w;
+                    cb = cb + (cc[2] - cb) * mix_w;
+                    ca = ca + cc[3] * t * (1.0 - ca);
+                }
+            } else if bot.pixels != 0 and -el > b.half_band - b.blend_rad and dy < -0.00001 {
+                var t = 0.0;
+                if b.blend_rad > 0.00001 {
+                    t = win_pano_smooth(b.half_band - b.blend_rad, b.half_band, -el);
+                } else if -el >= b.half_band {
+                    t = 1.0;
+                }
+                if t > 0.0 {
+                    let inv_y = 1.0 / (-dy);
+                    let cc = win_pano_sample(bot, 0.5 + dx * inv_y * b.cap_scale, 0.5 - dz * inv_y * b.cap_scale, false);
+                    let mix_w = t * cc[3];
+                    cr = cr + (cc[0] - cr) * mix_w;
+                    cg = cg + (cc[1] - cg) * mix_w;
+                    cb = cb + (cc[2] - cb) * mix_w;
+                    ca = ca + cc[3] * t * (1.0 - ca);
+                }
+            }
+            let out_a = math::clamp<f64>(ca * alpha, 0.0, 1.0);
+            let rr = cast<u32>(math::round<f64>(math::clamp<f64>(cr * tr, 0.0, 1.0) * out_a * 255.0));
+            let gg = cast<u32>(math::round<f64>(math::clamp<f64>(cg * tg, 0.0, 1.0) * out_a * 255.0));
+            let bb = cast<u32>(math::round<f64>(math::clamp<f64>(cb * tb, 0.0, 1.0) * out_a * 255.0));
+            let aa = cast<u32>(math::round<f64>(out_a * 255.0));
+            let px = (aa << 24) | (rr << 16) | (gg << 8) | bb;
+            let at = iy * canvas.width + ix;
+            into[at] = win_over(into[at], px);
+        }
+    }
+}

@@ -1,0 +1,239 @@
+import std::math;
+
+pub fn arg_kind_panorama() -> i32 {
+    return 10;
+}
+
+pub struct PanoramaSpec {
+    pub band_image: i64,
+    pub top_cap_image: i64,
+    pub bottom_cap_image: i64,
+    pub yaw: f64,
+    pub pitch: f64,
+    pub roll: f64,
+    pub fov: f64,
+    pub vertical_fov_deg: f64,
+    pub cap_fov_deg: f64,
+    pub cap_blend_deg: f64,
+    pub brightness: f64,
+}
+
+pub fn panorama_spec(band_image: i64) -> PanoramaSpec {
+    return PanoramaSpec {
+        band_image: band_image,
+        top_cap_image: -1,
+        bottom_cap_image: -1,
+        yaw: 0.0,
+        pitch: 0.0,
+        roll: 0.0,
+        fov: 1.0471975511965976,
+        vertical_fov_deg: 90.0,
+        cap_fov_deg: 0.0,
+        cap_blend_deg: 0.0,
+        brightness: 1.0,
+    };
+}
+
+fn pano_pi() -> f64 {
+    return 3.141592653589793;
+}
+
+fn pano_wrap_angle(angle: f64) -> f64 {
+    let tau = 6.283185307179586;
+    var a = angle - math::floor<f64>((angle + pano_pi()) / tau) * tau;
+    if a < -pano_pi() {
+        a = a + tau;
+    }
+    if a > pano_pi() {
+        a = a - tau;
+    }
+    return a;
+}
+
+fn pano_micro(value: f64) -> i64 {
+    return cast<i64>(math::round<f64>(value * 1000000.0));
+}
+
+pub fn draw_panorama(var o: Overlay, key: i64, x: f64, y: f64, w: f64, h: f64, spec: PanoramaSpec, color: i64, alpha: f64) -> i64 {
+    if w <= 0.0 or h <= 0.0 or spec.band_image < 0 or o.args_used + 4 > max_args() {
+        return -1;
+    }
+    let i = push(var o, overlay_panorama(), key, x, y, w, h, color, alpha);
+    if i < 0 {
+        return -1;
+    }
+    o.text[i] = cast<i32>(spec.band_image);
+    o.a[i] = cast<i32>(spec.top_cap_image);
+    o.b[i] = cast<i32>(spec.bottom_cap_image);
+    let yaw = pano_wrap_angle(spec.yaw);
+    let pitch = math::clamp<f64>(spec.pitch, -1.5707963267948966, 1.5707963267948966);
+    let fov = math::clamp<f64>(spec.fov, 0.08726646259971647, 2.9670597283903604);
+    let roll = pano_wrap_angle(spec.roll);
+    let vfov_deg = math::clamp<f64>(spec.vertical_fov_deg, 1.0, 180.0);
+    let cap_fov_deg = math::clamp<f64>(spec.cap_fov_deg, 0.0, 175.0);
+    let cap_blend_deg = math::clamp<f64>(spec.cap_blend_deg, 0.0, 45.0);
+    let brightness = math::clamp<f64>(spec.brightness, 0.0, 4.0);
+    let _ = arg_push(var o, i, arg_kind_panorama(), pano_micro(yaw), cast<i32>(pano_micro(pitch)), true);
+    let _ = arg_push(var o, i, arg_kind_panorama(), pano_micro(fov), cast<i32>(pano_micro(roll)), true);
+    let _ = arg_push(var o, i, arg_kind_panorama(), pano_micro(vfov_deg), cast<i32>(pano_micro(cap_fov_deg)), true);
+    let _ = arg_push(var o, i, arg_kind_panorama(), pano_micro(cap_blend_deg), cast<i32>(pano_micro(brightness)), true);
+    return i;
+}
+
+pub fn is_panorama(o: Overlay, i: i64) -> bool {
+    if i < 0 or i >= o.count or o.kind[i] != cast<i32>(overlay_panorama()) or o.arg_from[i] < 0 {
+        return false;
+    }
+    let at = cast<i64>(o.arg_from[i]);
+    return cast<i64>(o.arg_count[i]) == 4 and at + 4 <= o.args_used and o.arg_kind[at] == arg_kind_panorama();
+}
+
+pub fn panorama_band(o: Overlay, i: i64) -> i64 {
+    if !is_panorama(o, i) {
+        return -1;
+    }
+    return cast<i64>(o.text[i]);
+}
+
+pub fn panorama_top_cap(o: Overlay, i: i64) -> i64 {
+    if !is_panorama(o, i) {
+        return -1;
+    }
+    return cast<i64>(o.a[i]);
+}
+
+pub fn panorama_bottom_cap(o: Overlay, i: i64) -> i64 {
+    if !is_panorama(o, i) {
+        return -1;
+    }
+    return cast<i64>(o.b[i]);
+}
+
+pub fn panorama_yaw(o: Overlay, i: i64) -> f64 {
+    if !is_panorama(o, i) {
+        return 0.0;
+    }
+    return cast<f64>(o.arg_value[cast<i64>(o.arg_from[i])]) / 1000000.0;
+}
+
+pub fn panorama_pitch(o: Overlay, i: i64) -> f64 {
+    if !is_panorama(o, i) {
+        return 0.0;
+    }
+    return cast<f64>(o.arg_extra[cast<i64>(o.arg_from[i])]) / 1000000.0;
+}
+
+pub fn panorama_fov(o: Overlay, i: i64) -> f64 {
+    if !is_panorama(o, i) {
+        return 1.0471975511965976;
+    }
+    return cast<f64>(o.arg_value[cast<i64>(o.arg_from[i]) + 1]) / 1000000.0;
+}
+
+pub fn panorama_roll(o: Overlay, i: i64) -> f64 {
+    if !is_panorama(o, i) {
+        return 0.0;
+    }
+    return cast<f64>(o.arg_extra[cast<i64>(o.arg_from[i]) + 1]) / 1000000.0;
+}
+
+pub fn panorama_vertical_fov_deg(o: Overlay, i: i64) -> f64 {
+    if !is_panorama(o, i) {
+        return 90.0;
+    }
+    return cast<f64>(o.arg_value[cast<i64>(o.arg_from[i]) + 2]) / 1000000.0;
+}
+
+pub fn panorama_cap_fov_deg(o: Overlay, i: i64) -> f64 {
+    if !is_panorama(o, i) {
+        return 90.0;
+    }
+    let raw = cast<f64>(o.arg_extra[cast<i64>(o.arg_from[i]) + 2]) / 1000000.0;
+    if raw > 0.0 {
+        return raw;
+    }
+    return math::clamp<f64>(180.0 - panorama_vertical_fov_deg(o, i), 10.0, 170.0);
+}
+
+pub fn panorama_cap_blend_deg(o: Overlay, i: i64) -> f64 {
+    if !is_panorama(o, i) {
+        return 0.0;
+    }
+    return cast<f64>(o.arg_value[cast<i64>(o.arg_from[i]) + 3]) / 1000000.0;
+}
+
+pub fn panorama_brightness(o: Overlay, i: i64) -> f64 {
+    if !is_panorama(o, i) {
+        return 1.0;
+    }
+    return cast<f64>(o.arg_extra[cast<i64>(o.arg_from[i]) + 3]) / 1000000.0;
+}
+
+pub struct PanoramaBasis {
+    pub fwd_x: f64,
+    pub fwd_y: f64,
+    pub fwd_z: f64,
+    pub right_x: f64,
+    pub right_y: f64,
+    pub right_z: f64,
+    pub up_x: f64,
+    pub up_y: f64,
+    pub up_z: f64,
+    pub vfov_rad: f64,
+    pub half_band: f64,
+    pub cap_scale: f64,
+    pub blend_rad: f64,
+    pub brightness: f64,
+}
+
+fn pano_rotate_x(x: f64, y: f64, z: f64, cp: f64, sp: f64, cy: f64, sy: f64) -> f64 {
+    return x * cy + (-y * sp + z * cp) * sy;
+}
+
+fn pano_rotate_y(y: f64, z: f64, cp: f64, sp: f64) -> f64 {
+    return y * cp + z * sp;
+}
+
+fn pano_rotate_z(x: f64, y: f64, z: f64, cp: f64, sp: f64, cy: f64, sy: f64) -> f64 {
+    return -x * sy + (-y * sp + z * cp) * cy;
+}
+
+pub fn panorama_basis(o: Overlay, i: i64, aspect: f64) -> PanoramaBasis {
+    let yaw = panorama_yaw(o, i);
+    let pitch = panorama_pitch(o, i);
+    let roll = panorama_roll(o, i);
+    let fov = panorama_fov(o, i);
+    let deg = pano_pi() / 180.0;
+    let vfov_rad = panorama_vertical_fov_deg(o, i) * deg;
+    let cap_fov_rad = panorama_cap_fov_deg(o, i) * deg;
+    let blend_rad = panorama_cap_blend_deg(o, i) * deg;
+    let tan_y = math::tan<f64>(fov * 0.5);
+    let tan_x = tan_y * math::max<f64>(aspect, 0.001);
+    let cr = math::cos<f64>(roll);
+    let sr = math::sin<f64>(roll);
+    let cp = math::cos<f64>(pitch);
+    let sp = math::sin<f64>(pitch);
+    let cy = math::cos<f64>(yaw);
+    let sy = math::sin<f64>(yaw);
+    let rx0 = tan_x * cr;
+    let ry0 = tan_x * sr;
+    let ux0 = -tan_y * sr;
+    let uy0 = tan_y * cr;
+    let cap_tan = math::max<f64>(math::tan<f64>(cap_fov_rad * 0.5), 0.001);
+    return PanoramaBasis {
+        fwd_x: pano_rotate_x(0.0, 0.0, 1.0, cp, sp, cy, sy),
+        fwd_y: pano_rotate_y(0.0, 1.0, cp, sp),
+        fwd_z: pano_rotate_z(0.0, 0.0, 1.0, cp, sp, cy, sy),
+        right_x: pano_rotate_x(rx0, ry0, 0.0, cp, sp, cy, sy),
+        right_y: pano_rotate_y(ry0, 0.0, cp, sp),
+        right_z: pano_rotate_z(rx0, ry0, 0.0, cp, sp, cy, sy),
+        up_x: pano_rotate_x(ux0, uy0, 0.0, cp, sp, cy, sy),
+        up_y: pano_rotate_y(uy0, 0.0, cp, sp),
+        up_z: pano_rotate_z(ux0, uy0, 0.0, cp, sp, cy, sy),
+        vfov_rad: vfov_rad,
+        half_band: vfov_rad * 0.5,
+        cap_scale: 0.5 / cap_tan,
+        blend_rad: blend_rad,
+        brightness: panorama_brightness(o, i),
+    };
+}

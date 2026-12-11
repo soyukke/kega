@@ -1,0 +1,107 @@
+<!doctype html><meta charset="utf-8"><title>Panorama test</title>
+<pre id="result">waiting</pre>
+<script type="module">
+import { addPanoramaArg, addWarpArg, drawOverlay } from "./engine/overlay.js";
+import { instantiateKizu } from "./dist/app.mjs";
+import { checkHost, NAMES, W, H } from "./check.mjs";
+const decoder = new TextDecoder();
+const params = new URLSearchParams(location.search);
+try {
+  const bytes = await (await fetch("./dist/app.wasm")).arrayBuffer();
+  let items = [];
+  const names = [];
+  const impl = {
+    draw_overlay(_, kind, key, x, y, w, h, rot, color, alpha, alpha2, line, line2, stroke, dash, align, text, name, a, b, c, button, shadow, shadowX, shadowY, flip, clipX, clipY, clipW, clipH) {
+      items.push({ kind, key, x, y, w, h, rot, color: color >>> 0, alpha, alpha2, line, line2, stroke: stroke >>> 0, dash, align, text, name, a, b, c, button, shadow: shadow >>> 0, shadowX, shadowY, flip, clipX, clipY, clipW, clipH });
+    },
+    draw_arg(_, kind, high, low, negative, extra) {
+      const it = items[items.length - 1];
+      const val = (negative ? -1 : 1) * (high * 67108864 + low);
+      if (!addWarpArg(it, kind, val, extra)) addPanoramaArg(it, kind, val, extra);
+    },
+    give_image(host, id, pointer, length) { names[id] = decoder.decode(host.readBytes(pointer, length)); },
+  };
+  const host = Object.fromEntries(WebAssembly.Module.imports(new WebAssembly.Module(bytes)).filter((i) => i.module === "host").map((i) => [i.name, impl[i.name] ?? (() => {})]));
+  const program = await instantiateKizu(bytes, { host, write: () => true });
+  program.start();
+  program.exports.tables();
+  const images = await Promise.all(names.map(async (name) => {
+    const picture = new Image();
+    picture.src = `./images/${name}`;
+    await picture.decode();
+    return picture;
+  }));
+  if (params.has("bench")) {
+    const out = Object.assign(document.createElement("canvas"), { width: W, height: H });
+    const g = out.getContext("2d");
+    const frames = 60;
+    items = [];
+    program.exports.draw_pan(0);
+    drawOverlay(g, W, H, items, [], { images, imageNames: names });
+    const t0 = performance.now();
+    for (let k = 0; k < frames; k += 1) {
+      items = [];
+      program.exports.draw_pan(k);
+      g.clearRect(0, 0, W, H);
+      drawOverlay(g, W, H, items, [], { images, imageNames: names });
+    }
+    const panoAsyncMs = (performance.now() - t0) / frames;
+    const t0s = performance.now();
+    for (let k = 0; k < frames; k += 1) {
+      items = [];
+      program.exports.draw_pan(k);
+      g.clearRect(0, 0, W, H);
+      drawOverlay(g, W, H, items, [], { images, imageNames: names });
+      g.getImageData(640, 360, 1, 1);
+    }
+    const panoSyncMs = (performance.now() - t0s) / frames;
+
+    const warpCols = 8;
+    const warpRows = 8;
+    const pts = [];
+    for (let r = 0; r <= warpRows; r += 1) {
+      for (let c = 0; c <= warpCols; c += 1) {
+        pts.push(Math.sin(c * 0.6 + r * 0.4) * 6, Math.cos(r * 0.5 - c * 0.3) * 6);
+      }
+    }
+    const warpItems = [];
+    for (let ty = 0; ty < 4; ty += 1) {
+      for (let tx = 0; tx < 8; tx += 1) {
+        warpItems.push({
+          kind: 6, key: ty * 8 + tx, x: (tx + 0.5) * (1778 / 8), y: (ty + 0.5) * 250, w: 1778 / 8, h: 250,
+          rot: 0, color: 0xffffff, alpha: 1000, alpha2: 1000, line: 0, line2: 0, stroke: 0, dash: 0, align: 1,
+          text: 0, name: 512, a: tx * 512, b: ty * 512, c: 512, button: -1, shadow: 0, shadowX: 0, shadowY: 0,
+          flip: 0, clipX: 0, clipY: 0, clipW: -1, clipH: 0,
+          warp: { cols: warpCols, rows: warpRows, points: pts },
+        });
+      }
+    }
+    drawOverlay(g, W, H, warpItems, [], { images, imageNames: names });
+    const warpFrames = 10;
+    const t1 = performance.now();
+    for (let k = 0; k < warpFrames; k += 1) {
+      g.clearRect(0, 0, W, H);
+      drawOverlay(g, W, H, warpItems, [], { images, imageNames: names });
+      g.getImageData(640, 360, 1, 1);
+    }
+    const warpMs = (performance.now() - t1) / warpFrames;
+    result.textContent = `bench panorama_async=${panoAsyncMs.toFixed(2)}ms/frame panorama_sync=${panoSyncMs.toFixed(2)}ms/frame warp_8x8_32tiles=${warpMs.toFixed(2)}ms/frame speedup_sync=${(warpMs / Math.max(panoSyncMs, 0.01)).toFixed(1)}x`;
+  } else {
+    const shots = {};
+    window.shotRaw = {};
+    for (const [n, name] of NAMES.entries()) {
+      items = [];
+      if (!program.exports.draw(n)) throw Error("draw");
+      const out = Object.assign(document.createElement("canvas"), { width: W, height: H });
+      const g = out.getContext("2d", { willReadFrequently: true });
+      drawOverlay(g, W, H, items, [], { images, imageNames: names });
+      const { data } = g.getImageData(0, 0, W, H);
+      shots[name] = (x, y) => [...data.subarray(4 * (W * y + x), 4 * (W * y + x) + 3)];
+      let binary = "";
+      for (let k = 0; k < data.length; k += 32768) binary += String.fromCharCode(...data.subarray(k, k + 32768));
+      window.shotRaw[name] = btoa(binary);
+    }
+    result.textContent = checkHost((name) => shots[name], "web");
+  }
+} catch (error) { result.textContent = "error " + String(error.stack || error); }
+</script>

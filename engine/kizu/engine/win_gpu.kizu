@@ -101,6 +101,7 @@ fn win_shader_source() -> []u8 {
         \\};
         \\cbuffer Shafts : register(b6) { float4 shaft_data[96]; };
         \\cbuffer MeshPoses : register(b7) { float4 poses[256]; };
+        \\cbuffer PanoUni : register(b8) { float4 pano_rect; float4 pano_clip; float4 pano_fwd; float4 pano_right; float4 pano_up; float4 pano_params; float4 pano_tint; float4 pano_flags; };
         \\StructuredBuffer<float> verts : register(t0);
         \\StructuredBuffer<Inst> insts : register(t1);
         \\Texture2D<float> shadow : register(t2);
@@ -129,9 +130,13 @@ fn win_shader_source() -> []u8 {
         \\Texture2D<float4> mrmap : register(t25);
         \\Texture2D<float4> aomap : register(t26);
         \\Texture2D<float4> emap : register(t27);
+        \\Texture2D<float4> pano_band : register(t28);
+        \\Texture2D<float4> pano_top : register(t29);
+        \\Texture2D<float4> pano_bot : register(t30);
         \\SamplerComparisonState compare : register(s0);
         \\SamplerState smooth : register(s1);
         \\SamplerState even : register(s2);
+        \\SamplerState pano_wrap : register(s3);
         \\
         \\static const float PI = 3.14159265358979;
         \\struct ShapeOut { float4 pos : SV_Position; float3 world : WORLD; float3 normal : NORMAL; float4 color : COLOR; float material : MATERIAL; float receives : RECEIVES; nointerpolation float3 surface : SURFACE; nointerpolation float4 coat : COAT; nointerpolation float3 subc : SUBC; nointerpolation float pulse : PULSE; };
@@ -2212,6 +2217,50 @@ fn win_shader_source() -> []u8 {
         \\  if (p.x < 0 || p.y < 0 || p.x >= int(w) || p.y >= int(h)) { return float4(0.0, 0.0, 0.0, 0.0); }
         \\  return layer.Load(int3(p, 0));
         \\}
+        \\float4 pano_fragment(SkyOut i) : SV_Target {
+        \\  float2 sp = i.pos.xy - origin.xy;
+        \\  if (sp.x < pano_rect.x || sp.y < pano_rect.y || sp.x >= pano_rect.x + pano_rect.z || sp.y >= pano_rect.y + pano_rect.w) { discard; }
+        \\  if (pano_clip.z >= 0.0 && (sp.x < pano_clip.x || sp.y < pano_clip.y || sp.x >= pano_clip.z || sp.y >= pano_clip.w)) { discard; }
+        \\  float nx = ((sp.x - pano_rect.x) / max(pano_rect.z, 1.0)) * 2.0 - 1.0;
+        \\  float ny = 1.0 - ((sp.y - pano_rect.y) / max(pano_rect.w, 1.0)) * 2.0;
+        \\  float3 d = normalize(pano_fwd.xyz + nx * pano_right.xyz + ny * pano_up.xyz);
+        \\  float az = (abs(d.x) + abs(d.z) > 1e-6) ? atan2(d.x, d.z) : 0.0;
+        \\  float el = asin(clamp(d.y, -1.0, 1.0));
+        \\  float u = frac(az * 0.15915494309189535 + 0.5);
+        \\  float v = clamp(0.5 - el / max(pano_params.x, 1e-4), 0.0, 1.0);
+        \\  float4 bcol = pano_band.SampleLevel(pano_wrap, float2(u, v), 0.0);
+        \\  float3 rgb = bcol.a > 1e-5 ? bcol.rgb / bcol.a : float3(0.0, 0.0, 0.0);
+        \\  float a = bcol.a;
+        \\  float half_band = pano_params.y;
+        \\  float cap_scale = pano_params.z;
+        \\  float blend = pano_params.w;
+        \\  if (pano_flags.x > 0.5 && el > half_band - blend && d.y > 1e-5) {
+        \\    float t = blend > 1e-5 ? smoothstep(half_band - blend, half_band, el) : (el >= half_band ? 1.0 : 0.0);
+        \\    if (t > 0.0) {
+        \\      float inv_y = 1.0 / d.y;
+        \\      float2 cuv = float2(0.5 + d.x * inv_y * cap_scale, 0.5 + d.z * inv_y * cap_scale);
+        \\      float4 ccol = pano_top.SampleLevel(even, cuv, 0.0);
+        \\      float3 crgb = ccol.a > 1e-5 ? ccol.rgb / ccol.a : float3(0.0, 0.0, 0.0);
+        \\      float w = t * ccol.a;
+        \\      rgb = lerp(rgb, crgb, w);
+        \\      a = a + ccol.a * t * (1.0 - a);
+        \\    }
+        \\  } else if (pano_flags.y > 0.5 && -el > half_band - blend && d.y < -1e-5) {
+        \\    float t = blend > 1e-5 ? smoothstep(half_band - blend, half_band, -el) : (-el >= half_band ? 1.0 : 0.0);
+        \\    if (t > 0.0) {
+        \\      float inv_y = 1.0 / (-d.y);
+        \\      float2 cuv = float2(0.5 + d.x * inv_y * cap_scale, 0.5 - d.z * inv_y * cap_scale);
+        \\      float4 ccol = pano_bot.SampleLevel(even, cuv, 0.0);
+        \\      float3 crgb = ccol.a > 1e-5 ? ccol.rgb / ccol.a : float3(0.0, 0.0, 0.0);
+        \\      float w = t * ccol.a;
+        \\      rgb = lerp(rgb, crgb, w);
+        \\      a = a + ccol.a * t * (1.0 - a);
+        \\    }
+        \\  }
+        \\  float3 lit = saturate(rgb * pano_tint.rgb * pano_flags.z);
+        \\  float out_a = a * pano_tint.a;
+        \\  return float4(lit * out_a, out_a);
+        \\}
     ;
 }
 pub struct WinGpu {
@@ -2282,6 +2331,11 @@ pub struct WinGpu {
     sky_vs: usize,
     sky_ps: usize,
     overlay_ps: usize,
+    pano_ps: usize,
+    pano_cb: usize,
+    pano_wrap: usize,
+    pano_srvs: [512]usize,
+    pano_lang: i64,
     uniform: usize,
     batch: usize,
     place: usize,
@@ -2439,7 +2493,7 @@ pub fn win_address_words(view: []usize) -> usize {
 }
 
 pub fn win_open_gpu(device: usize, context: usize) -> WinGpu {
-    var gpu = WinGpu { device: device, context: context, shape_vs: 0, shape_ps: 0, shadow_vs: 0, mesh_vs: 0, mesh_ps: 0, aura_vs: 0, aura_ps: 0, glass_ps: 0, puff_vs: 0, puff_ps: 0, water_vs: 0, water_ps: 0, water_cb: 0, shaft_vs: 0, shaft_ps: 0, shaft_buf: 0, optics_ps: 0, opt_tex: 0, opt_target: 0, opt_view: 0, puffs: 0, puffs_view: 0, mark: 0, mesh_shadow_vs: 0, mesh_shadow_ps: 0, mesh_poses: 0, part: 0, caster: 0, spot_view: [4]usize{}, spot_target: [4]usize{}, seen_view: 0, seen_target: 0, dim_view: 0, dim_target: 0, dim_ps: 0, blur_ps: 0, chain_ps: 0, join_ps: 0, compat_filter_ps: 0, compat_down_ps: 0, compat_up_ps: 0, post_made: false, even: 0, ldr: 0, ldr_view: 0, hdr: 0, hdr_view: 0, hdr_many: 0, hdr_target: 0, glow_a_target: [7]usize{}, glow_a_view: [7]usize{}, glow_b_target: [7]usize{}, glow_b_view: [7]usize{}, glow_w: [7]i64{}, glow_h: [7]i64{}, smooth: 0, depth_read: 0, white: 0, color: 0, color_target: 0, meshes: new_models(), look: default_look(), sky_vs: 0, sky_ps: 0, overlay_ps: 0, uniform: 0, batch: 0, place: 0, verts: 0, verts_view: 0, instances: 0, instances_view: 0, first: [5]i64{}, count: [5]i64{}, shadow_view: 0, shadow_target: 0, shadow_made: 0, compare: 0, solid: 0, sides: [4]usize{}, depth_less: 0, depth_always: 0, blend: 0, depth_target: 0, depth_width: 0, depth_height: 0, layer: 0, layer_view: 0, layer_width: 0, layer_serial: -1, layer_height: 0, photo_ps: 0, photo_full: 0, photo_full_target: 0, photo_full_view: 0, photo_full_width: 0, photo_full_height: 0, photo_asks: new_photo_asks(), view_full: 0, view_full_target: 0, view_full_view: 0, view_full_width: 0, view_full_height: 0, failed: false, samples: 0 };
+    var gpu = WinGpu { device: device, context: context, shape_vs: 0, shape_ps: 0, shadow_vs: 0, mesh_vs: 0, mesh_ps: 0, aura_vs: 0, aura_ps: 0, glass_ps: 0, puff_vs: 0, puff_ps: 0, water_vs: 0, water_ps: 0, water_cb: 0, shaft_vs: 0, shaft_ps: 0, shaft_buf: 0, optics_ps: 0, opt_tex: 0, opt_target: 0, opt_view: 0, puffs: 0, puffs_view: 0, mark: 0, mesh_shadow_vs: 0, mesh_shadow_ps: 0, mesh_poses: 0, part: 0, caster: 0, spot_view: [4]usize{}, spot_target: [4]usize{}, seen_view: 0, seen_target: 0, dim_view: 0, dim_target: 0, dim_ps: 0, blur_ps: 0, chain_ps: 0, join_ps: 0, compat_filter_ps: 0, compat_down_ps: 0, compat_up_ps: 0, post_made: false, even: 0, ldr: 0, ldr_view: 0, hdr: 0, hdr_view: 0, hdr_many: 0, hdr_target: 0, glow_a_target: [7]usize{}, glow_a_view: [7]usize{}, glow_b_target: [7]usize{}, glow_b_view: [7]usize{}, glow_w: [7]i64{}, glow_h: [7]i64{}, smooth: 0, depth_read: 0, white: 0, color: 0, color_target: 0, meshes: new_models(), look: default_look(), sky_vs: 0, sky_ps: 0, overlay_ps: 0, pano_ps: 0, pano_cb: 0, pano_wrap: 0, pano_srvs: [512]usize{}, pano_lang: -1, uniform: 0, batch: 0, place: 0, verts: 0, verts_view: 0, instances: 0, instances_view: 0, first: [5]i64{}, count: [5]i64{}, shadow_view: 0, shadow_target: 0, shadow_made: 0, compare: 0, solid: 0, sides: [4]usize{}, depth_less: 0, depth_always: 0, blend: 0, depth_target: 0, depth_width: 0, depth_height: 0, layer: 0, layer_view: 0, layer_width: 0, layer_serial: -1, layer_height: 0, photo_ps: 0, photo_full: 0, photo_full_target: 0, photo_full_view: 0, photo_full_width: 0, photo_full_height: 0, photo_asks: new_photo_asks(), view_full: 0, view_full_target: 0, view_full_view: 0, view_full_width: 0, view_full_height: 0, failed: false, samples: 0 };
     if device == 0 or context == 0 {
         print("win: no Direct3D 11 device");
         gpu.failed = true;
@@ -2451,6 +2505,7 @@ pub fn win_open_gpu(device: usize, context: usize) -> WinGpu {
     gpu.shape_ps = win_shader(device, c"shape_fragment", c"ps_5_0", 15);
     gpu.sky_ps = win_shader(device, c"sky_fragment", c"ps_5_0", 15);
     gpu.overlay_ps = win_shader(device, c"overlay_fragment", c"ps_5_0", 15);
+    gpu.pano_ps = win_shader(device, c"pano_fragment", c"ps_5_0", 15);
     gpu.mesh_vs = win_shader(device, c"mesh_vertex", c"vs_5_0", 12);
     gpu.mesh_shadow_vs = win_shader(device, c"mesh_shadow_vertex", c"vs_5_0", 12);
     gpu.mesh_shadow_ps = win_shader(device, c"mesh_shadow_fragment", c"ps_5_0", 15);
@@ -2470,7 +2525,7 @@ pub fn win_open_gpu(device: usize, context: usize) -> WinGpu {
     gpu.chain_ps = win_shader(device, c"chain_fragment", c"ps_5_0", 15);
     gpu.join_ps = win_shader(device, c"join_fragment", c"ps_5_0", 15);
     gpu.photo_ps = win_shader(device, c"photo_fragment", c"ps_5_0", 15);
-    if gpu.blur_ps == 0 or gpu.chain_ps == 0 or gpu.join_ps == 0 or gpu.optics_ps == 0 or gpu.shaft_vs == 0 or gpu.shaft_ps == 0 or gpu.water_vs == 0 or gpu.water_ps == 0 or gpu.photo_ps == 0 or gpu.dim_ps == 0 or gpu.shape_vs == 0 or gpu.shadow_vs == 0 or gpu.sky_vs == 0 or gpu.shape_ps == 0 or gpu.sky_ps == 0 or gpu.overlay_ps == 0 or gpu.mesh_vs == 0 or gpu.mesh_shadow_vs == 0 or gpu.mesh_shadow_ps == 0 or gpu.mesh_ps == 0 or gpu.glass_ps == 0 or gpu.aura_vs == 0 or gpu.aura_ps == 0 or gpu.puff_vs == 0 or gpu.puff_ps == 0 {
+    if gpu.blur_ps == 0 or gpu.chain_ps == 0 or gpu.join_ps == 0 or gpu.optics_ps == 0 or gpu.shaft_vs == 0 or gpu.shaft_ps == 0 or gpu.water_vs == 0 or gpu.water_ps == 0 or gpu.photo_ps == 0 or gpu.dim_ps == 0 or gpu.shape_vs == 0 or gpu.shadow_vs == 0 or gpu.sky_vs == 0 or gpu.shape_ps == 0 or gpu.sky_ps == 0 or gpu.overlay_ps == 0 or gpu.pano_ps == 0 or gpu.mesh_vs == 0 or gpu.mesh_shadow_vs == 0 or gpu.mesh_shadow_ps == 0 or gpu.mesh_ps == 0 or gpu.glass_ps == 0 or gpu.aura_vs == 0 or gpu.aura_ps == 0 or gpu.puff_vs == 0 or gpu.puff_ps == 0 {
         print("win: the shaders did not compile");
         gpu.failed = true;
         return gpu;
@@ -2483,6 +2538,7 @@ pub fn win_open_gpu(device: usize, context: usize) -> WinGpu {
     gpu.caster = win_constants(device, 64);
     gpu.water_cb = win_constants(device, 896);
     gpu.shaft_buf = win_constants(device, 1536);
+    gpu.pano_cb = win_constants(device, 128);
 
     var v = [12000]f32{};
     var k = 0;
@@ -2526,6 +2582,9 @@ pub fn win_open_gpu(device: usize, context: usize) -> WinGpu {
     var even = [13]u32{ 21, 3, 3, 3, 0, 1, 1, 0, 0, 0, 0, 0, 2139095039 };
     let even_view = even.as_slice();
     gpu.even = win_make1(device, 23, win_address_u32(even_view));
+    var pano_wrap = [13]u32{ 21, 1, 3, 3, 0, 1, 1, 0, 0, 0, 0, 0, 2139095039 };
+    let pano_wrap_view = pano_wrap.as_slice();
+    gpu.pano_wrap = win_make1(device, 23, win_address_u32(pano_wrap_view));
     let white = win_texture(device, 1, 1, 87, 0, 8, 0);
     var pixel = [1]u32{ 4294967295 };
     let pixel_view = pixel.as_slice();
@@ -2574,7 +2633,7 @@ pub fn win_open_gpu(device: usize, context: usize) -> WinGpu {
     blend[15] = 6;
     let mark_view = blend.as_slice();
     gpu.mark = win_make1(device, 20, win_address_u32(mark_view));
-    if gpu.verts_view == 0 or gpu.instances_view == 0 or gpu.puffs_view == 0 or gpu.shadow_target == 0 or gpu.shadow_view == 0 or gpu.compare == 0 or gpu.solid == 0 or gpu.sides[0] == 0 or gpu.sides[1] == 0 or gpu.sides[2] == 0 or gpu.sides[3] == 0 or gpu.depth_less == 0 or gpu.depth_always == 0 or gpu.blend == 0 or gpu.mark == 0 or gpu.spot_target[0] == 0 or gpu.spot_target[1] == 0 or gpu.spot_target[2] == 0 or gpu.spot_target[3] == 0 or gpu.smooth == 0 or gpu.even == 0 or gpu.white == 0 or gpu.part == 0 or gpu.caster == 0 or gpu.water_cb == 0 {
+    if gpu.verts_view == 0 or gpu.instances_view == 0 or gpu.puffs_view == 0 or gpu.shadow_target == 0 or gpu.shadow_view == 0 or gpu.compare == 0 or gpu.solid == 0 or gpu.sides[0] == 0 or gpu.sides[1] == 0 or gpu.sides[2] == 0 or gpu.sides[3] == 0 or gpu.depth_less == 0 or gpu.depth_always == 0 or gpu.blend == 0 or gpu.mark == 0 or gpu.spot_target[0] == 0 or gpu.spot_target[1] == 0 or gpu.spot_target[2] == 0 or gpu.spot_target[3] == 0 or gpu.smooth == 0 or gpu.even == 0 or gpu.pano_wrap == 0 or gpu.pano_cb == 0 or gpu.white == 0 or gpu.part == 0 or gpu.caster == 0 or gpu.water_cb == 0 {
         print("win: the Direct3D objects were not made");
         gpu.failed = true;
     }
@@ -3304,8 +3363,176 @@ fn win_compat_glow(gpu: WinGpu) -> void {
     win_blur_pass(gpu, gpu.glow_a_view[1], gpu.glow_b_target[0], w[0], h[0], 1.0 / cast<f64>(w[0]), 1.0 / cast<f64>(h[0]), 0.0, 0.0);
 }
 
-pub fn win_draw_scene(var gpu: WinGpu, scene: Scene, canvas: WinCanvas, target: usize, width: i64, height: i64, stage: WinStage) -> void {
+pub fn win_gpu_panorama_count(overlay: Overlay) -> i64 {
+    var n = 0;
+    while n < overlay.count {
+        if overlay.alpha[n] <= 0 and overlay.alpha2[n] <= 0 {
+            n = n + 1;
+            continue;
+        }
+        if overlay.kind[n] == cast<i32>(overlay_panorama()) and overlay.blend[n] != 1 and is_panorama(overlay, n) {
+            n = n + 1;
+            continue;
+        }
+        break;
+    }
+    return n;
+}
+
+fn win_pano_srv(var gpu: WinGpu, var canvas: WinCanvas, id: i64) -> usize {
+    if gpu.pano_lang != canvas.language {
+        for 0..512 |k| {
+            if gpu.pano_srvs[k] != 0 {
+                win_release(gpu.pano_srvs[k]);
+                gpu.pano_srvs[k] = 0;
+            }
+        }
+        gpu.pano_lang = canvas.language;
+    }
+    if id < 0 or id >= 512 or canvas.images[id] == 0 {
+        return 0;
+    }
+    if gpu.pano_srvs[id] != 0 {
+        return gpu.pano_srvs[id];
+    }
+    let img = canvas.images[id];
+    let src = win_warp_source(var canvas, id, img);
+    if src.pixels == 0 or src.width <= 0 or src.height <= 0 {
+        return 0;
+    }
+    let tex = win_texture(gpu.device, src.width, src.height, 87, 0, 8, 0);
+    if tex == 0 {
+        return 0;
+    }
+    win_call6(gpu.context, 48, tex, 0, 0, src.pixels, cast<usize>(src.width * 4), 0);
+    let srv = win_make2(gpu.device, 7, tex, 0);
+    win_release(tex);
+    gpu.pano_srvs[id] = srv;
+    return srv;
+}
+
+pub fn win_draw_panoramas(var gpu: WinGpu, overlay: Overlay, var canvas: WinCanvas, stage: WinStage) -> void {
+    let lead = win_gpu_panorama_count(overlay);
+    if lead <= 0 {
+        return;
+    }
+    let c = gpu.context;
+    let s = stage.height / 1000.0;
+    win_viewport(c, stage.x, stage.y, stage.width, stage.height);
+    var origin = [4]f32{ cast<f32>(stage.x), cast<f32>(stage.y), cast<f32>(0.0), cast<f32>(0.0) };
+    let origin_view = origin.as_slice();
+    win_call6(c, 48, gpu.place, 0, 0, win_address_f32(origin_view), 0, 0);
+    var cbs = [1]usize{ gpu.pano_cb };
+    let cbs_view = cbs.as_slice();
+    win_call3(c, 16, 8, 1, win_address_words(cbs_view));
+    var samplers = [2]usize{ gpu.even, gpu.pano_wrap };
+    let samplers_view = samplers.as_slice();
+    win_call3(c, 10, 2, 2, win_address_words(samplers_view));
+    win_call3(c, 11, gpu.sky_vs, 0, 0);
+    win_call3(c, 9, gpu.pano_ps, 0, 0);
+    win_call2(c, 36, gpu.depth_always, 0);
+    win_call3(c, 35, gpu.blend, 0, 4294967295);
+    for 0..lead |i| {
+        if overlay.alpha[i] <= 0 or !is_panorama(overlay, i) {
+            continue;
+        }
+        let w = cast<f64>(overlay.w[i]) * s;
+        let h = cast<f64>(overlay.h[i]) * s;
+        if w <= 0.0 or h <= 0.0 {
+            continue;
+        }
+        let band_srv = win_pano_srv(var gpu, var canvas, panorama_band(overlay, i));
+        if band_srv == 0 {
+            continue;
+        }
+        var top_srv = gpu.white;
+        var has_top = 0.0;
+        let top_id = panorama_top_cap(overlay, i);
+        if top_id >= 0 {
+            let found = win_pano_srv(var gpu, var canvas, top_id);
+            if found != 0 {
+                top_srv = found;
+                has_top = 1.0;
+            }
+        }
+        var bot_srv = gpu.white;
+        var has_bot = 0.0;
+        let bot_id = panorama_bottom_cap(overlay, i);
+        if bot_id >= 0 {
+            let found = win_pano_srv(var gpu, var canvas, bot_id);
+            if found != 0 {
+                bot_srv = found;
+                has_bot = 1.0;
+            }
+        }
+        var cx0 = 0.0;
+        var cy0 = 0.0;
+        var cx1 = -1.0;
+        var cy1 = -1.0;
+        if overlay.clip_w[i] >= 0 {
+            cx0 = cast<f64>(overlay.clip_x[i]) * s;
+            cy0 = cast<f64>(overlay.clip_y[i]) * s;
+            cx1 = cx0 + cast<f64>(overlay.clip_w[i]) * s;
+            cy1 = cy0 + cast<f64>(overlay.clip_h[i]) * s;
+        }
+        let b = panorama_basis(overlay, i, w / h);
+        let x0 = cast<f64>(overlay.x[i]) * s - w * 0.5;
+        let y0 = cast<f64>(overlay.y[i]) * s - h * 0.5;
+        let color = cast<i64>(overlay.color[i]);
+        let r = cast<f64>((color / 65536) % 256) / 255.0;
+        let g = cast<f64>((color / 256) % 256) / 255.0;
+        let bl = cast<f64>(color % 256) / 255.0;
+        let alpha = cast<f64>(overlay.alpha[i]) / 1000.0;
+        var data = [32]f32{
+            cast<f32>(x0),
+            cast<f32>(y0),
+            cast<f32>(w),
+            cast<f32>(h),
+            cast<f32>(cx0),
+            cast<f32>(cy0),
+            cast<f32>(cx1),
+            cast<f32>(cy1),
+            cast<f32>(b.fwd_x),
+            cast<f32>(b.fwd_y),
+            cast<f32>(b.fwd_z),
+            cast<f32>(0.0),
+            cast<f32>(b.right_x),
+            cast<f32>(b.right_y),
+            cast<f32>(b.right_z),
+            cast<f32>(0.0),
+            cast<f32>(b.up_x),
+            cast<f32>(b.up_y),
+            cast<f32>(b.up_z),
+            cast<f32>(0.0),
+            cast<f32>(b.vfov_rad),
+            cast<f32>(b.half_band),
+            cast<f32>(b.cap_scale),
+            cast<f32>(b.blend_rad),
+            cast<f32>(r),
+            cast<f32>(g),
+            cast<f32>(bl),
+            cast<f32>(alpha),
+            cast<f32>(has_top),
+            cast<f32>(has_bot),
+            cast<f32>(b.brightness),
+            cast<f32>(0.0),
+        };
+        let data_view = data.as_slice();
+        win_call6(c, 48, gpu.pano_cb, 0, 0, win_address_f32(data_view), 0, 0);
+        var srvs = [3]usize{ band_srv, top_srv, bot_srv };
+        let srvs_view = srvs.as_slice();
+        win_call3(c, 8, 28, 3, win_address_words(srvs_view));
+        win_call2(c, 13, 3, 0);
+    }
+    var none = [3]usize{};
+    let none_view = none.as_slice();
+    win_call3(c, 8, 28, 3, win_address_words(none_view));
+    win_call3(c, 35, 0, 0, 4294967295);
+}
+
+pub fn win_draw_scene(var gpu: WinGpu, scene: Scene, overlay: Overlay, var canvas: WinCanvas, target: usize, width: i64, height: i64, stage: WinStage) -> void {
     win_draw_3d(var gpu, scene, target, width, height, stage);
+    win_draw_panoramas(var gpu, overlay, var canvas, stage);
     win_upload_layer(var gpu, canvas);
     win_put_layer(var gpu, stage);
 }
