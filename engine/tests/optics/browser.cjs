@@ -4,12 +4,6 @@ const fs = require("node:fs");
 const path = require("node:path");
 const assert = require("node:assert/strict");
 const TYPES = { ".html": "text/html", ".mjs": "text/javascript", ".js": "text/javascript", ".wasm": "application/wasm" };
-const SHOTS = [
-  ["off.raw", 0],
-  ["optics.raw", 1],
-  ["optics_t2.raw", 2],
-  ["optics_repeat.raw", 1],
-];
 (async () => {
   const [root, outRoot, nativeJson] = process.argv.slice(2);
   const nativeData = JSON.parse(fs.readFileSync(nativeJson, "utf8"));
@@ -36,17 +30,17 @@ const SHOTS = [
       await page.waitForFunction(() => document.querySelector("#result").textContent !== "waiting", null, { timeout: 60000 });
       const result = await page.locator("#result").textContent();
       if (result.startsWith("error")) throw Error(`${name}: ${result}`);
-      const probe = await page.evaluate(() => probeDeterminism());
+      const probe = await page.evaluate((n) => probeDeterminism(n), nativeData.names.length);
       assert.deepEqual(probe.fps, nativeData.fps, `${name}: scene_fingerprint differs from native`);
       assert.deepEqual(probe.motes, nativeData.motes, `${name}: mote_one sample differs from native`);
       const dir = path.join(outRoot, name);
       fs.mkdirSync(dir, { recursive: true });
       await page.evaluate(() => shoot(0));
-      for (const [file, mode] of SHOTS) {
-        fs.writeFileSync(path.join(dir, file), Buffer.from(await page.evaluate((n) => shoot(n), mode), "base64"));
+      for (const [index, file] of nativeData.names.entries()) {
+        fs.writeFileSync(path.join(dir, file), Buffer.from(await page.evaluate((n) => shoot(n), index), "base64"));
       }
       if (shaderErrors.length) throw Error(`${name}: ${shaderErrors.join("\n")}`);
-      console.log(`${name}: shot ${SHOTS.length} pictures (fingerprints & motes bit-exact)`);
+      console.log(`${name}: shot ${nativeData.names.length} pictures (fingerprints & motes bit-exact)`);
     } finally {
       await browser.close();
     }
