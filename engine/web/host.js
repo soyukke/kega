@@ -115,6 +115,7 @@ function flatLook() {
     setWaters: none,
     setOptics: none,
     setShockwaves: none,
+    setPasses: none,
     setFilmLens: none,
     setContacts: none,
     setShafts: none,
@@ -158,6 +159,8 @@ export async function start(config) {
   let optics = null;
   let shockwaves = [];
   let filmLens = null;
+  let shaderWarning = false;
+  const shaderRows = [[], [], []];
   let contacts = [];
   let shafts = [];
   let motes = [];
@@ -345,6 +348,16 @@ export async function start(config) {
         const r = (swayRows[slot] ??= [0, 0, 0, 0]);
         r[at] = value;
         if (at === 3) sways.set(r[0], { sway: r[1], pulse: r[2], anchor: r[3] });
+      } else if (kind === 14 && !shaderWarning) {
+        shaderWarning = true;
+        console.warn("shaders: 登録番号、直前のメッシュ、1 フレームの上限を確認してください", value);
+      } else if (kind >= 11 && kind <= 13) {
+        const row = shaderRows[kind - 11][slot] ??= [];
+        row[at] = value;
+        if ((kind === 12 && at === 5) || (kind === 13 && at === 13)) {
+          const mesh = meshes[row[0]];
+          if (mesh) mesh[kind === 12 ? "surface" : "previous"] = row.slice(1);
+        }
       } else if (kind === 10) {
         (filmLens ??= new Array(20).fill(0))[at] = value;
       } else if (kind === 9) {
@@ -837,7 +850,7 @@ export async function start(config) {
   }
 
   // いまのフレームを受け取って three.js と canvas に写す。知らせを返す。
-  function emit() {
+  function emit(current = app, verifying = false) {
     boxes = [];
     lights = [];
     meshes = [];
@@ -849,6 +862,7 @@ export async function start(config) {
     optics = null;
     shockwaves = [];
     filmLens = null;
+    for (const rows of shaderRows) rows.length = 0;
     contacts = [];
     shafts = [];
     motes = [];
@@ -864,7 +878,7 @@ export async function start(config) {
     overlay = [];
     notes = [];
     models.begin();
-    exports.app_emit(app);
+    exports.app_emit(current);
     models.finish();
     for (const [target, coat] of coats) {
       if (target >= 65536) {
@@ -887,6 +901,7 @@ export async function start(config) {
     look.setResonance(resonance);
     look.setOptics(optics);
     look.setFilmLens(filmLens);
+    look.setPasses(shaderRows[0]);
     look.setShockwaves(shockwaves);
     look.setContacts(contacts);
     look.setShafts(shafts);
@@ -902,6 +917,7 @@ export async function start(config) {
     aim(camera);
     look.render();
     paintOverlay();
+    if (verifying) return notes;
     stage.style.cursor = cursorStyle();
     // WHY: 撮るのは重ね描きの後。撮った絵は次のフレームから描け、Mac・Windows と同じになる。
     for (const [slot, result] of photos.take(look.renderer.domElement, notes)) send(EVENT_PHOTO, slot, result);
@@ -1351,20 +1367,7 @@ export async function start(config) {
       const hashes = [];
       while (exports.app_done(app$) === 0) {
         exports.app_frame(app$, RECORD_MICROS);
-        boxes = [];
-        lights = [];
-        viewList = [];
-        overlay = [];
-        notes = [];
-        models.begin();
-        exports.app_emit(app$);
-        models.finish();
-        look.setBoxes(boxes);
-        look.setLights(lights);
-        views.take(viewList, { aim: aimCamera, render: () => look.render(), source: look.renderer.domElement });
-        aimCamera(camera);
-        look.render();
-        paintOverlay();
+        emit(app$, true);
         const hashOf = (canvas) => {
           const copy = document.createElement("canvas");
           copy.width = RECORD_WIDTH;

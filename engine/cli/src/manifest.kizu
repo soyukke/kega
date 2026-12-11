@@ -226,6 +226,7 @@ fn hash_kizu_inputs(io: Io, allocator: Allocator, var h: Hasher, game: Game) -> 
     var toml_data = try fs::read_file_alloc(io, allocator, toml_path_bytes, mem::Limit::Unlimited);
     defer toml_data.deinit(allocator);
     let toml_bytes = toml_data.as_bytes();
+    try hash_shaders(io, allocator, var h, dir);
     try hash_module_paths(io, allocator, var h, dir, toml_bytes);
     var src_dir = string::new_alloc(allocator);
     defer src_dir.deinit(allocator);
@@ -420,11 +421,21 @@ fn web_wasm_manifest(io: Io, allocator: Allocator, source_digest: []u8, wat: []u
     return try hash_hex(allocator, h);
 }
 
+fn hash_shaders(io: Io, allocator: Allocator, var h: Hasher, dir: []u8) -> CliError!void {
+    var folder = try join2(allocator, dir, "/shaders");
+    defer folder.deinit(allocator);
+    let path = folder.as_bytes();
+    try hash_tree(io, allocator, var h, path, "", false);
+    try hash_file(io, allocator, var h, "tools/shaders.py");
+    return;
+}
+
 fn web_engine_digest(io: Io, allocator: Allocator, game: Game) -> CliError!string::String {
     var h = new_hasher();
     hash_bytes(var h, "v1:web-engine");
     try hash_tree(io, allocator, var h, "engine/web", "", false);
     let dir = game.dir.as_bytes();
+    try hash_shaders(io, allocator, var h, dir);
     var imgs = try join2(allocator, dir, "/web/images");
     defer imgs.deinit(allocator);
     let imgs_bytes = imgs.as_bytes();

@@ -1,0 +1,106 @@
+fn shader_inputs(id: i64, surface: bool) -> i64 {
+    // WHY: GAME_INPUTS is filled only in the temporary build package.
+    return -1;
+}
+
+fn pass_motion(scene: Scene) -> bool {
+    if scene.previous_count == 0 { return false; }
+    for 0..scene.passes |i| {
+        if scene.pass_data[i * 6 + 5] >= 2 { return true; }
+    }
+    return false;
+}
+
+fn pass_depth(scene: Scene) -> bool {
+    for 0..scene.passes |i| {
+        if scene.pass_data[i * 6 + 5] % 2 == 1 { return true; }
+    }
+    return false;
+}
+
+fn shader_params(var data: []i32, at: i64, params: [4]f64) -> void {
+    for 0..4 |j| {
+        data[at + j] = mm(clamp_f64(params[j], -2000000.0, 2000000.0));
+    }
+}
+
+pub fn set_mesh_shader(var scene: Scene, id: i64, params: [4]f64) -> bool {
+    if shader_inputs(id, true) < 0 or scene.meshes == 0 or scene.meshes_lost > 0 {
+        scene.shaders_lost = scene.shaders_lost + 1;
+        return false;
+    }
+    let mesh = cast<i32>(scene.meshes - 1);
+    if scene.surfaces > 0 and scene.surface_data[(scene.surfaces - 1) * 6] == mesh {
+        scene.surfaces = scene.surfaces - 1;
+    }
+    if scene.surfaces >= 256 {
+        scene.shaders_lost = scene.shaders_lost + 1;
+        return false;
+    }
+    let at = scene.surfaces * 6;
+    scene.surface_data[at] = mesh;
+    scene.surface_data[at + 1] = cast<i32>(id);
+    var data = scene.surface_data.as_mut_slice();
+    shader_params(var data, at + 2, params);
+    scene.surfaces = scene.surfaces + 1;
+    return true;
+}
+
+pub fn set_mesh_previous(var scene: Scene, x: f64, y: f64, z: f64, basis: [9]f64, scale: f64) -> bool {
+    if scene.meshes == 0 or scene.meshes_lost > 0 {
+        scene.shaders_lost = scene.shaders_lost + 1;
+        return false;
+    }
+    let mesh = cast<i32>(scene.meshes - 1);
+    if scene.previous_count > 0 and scene.previous_data[(scene.previous_count - 1) * 14] == mesh {
+        scene.previous_count = scene.previous_count - 1;
+    }
+    if scene.previous_count >= 256 {
+        scene.shaders_lost = scene.shaders_lost + 1;
+        return false;
+    }
+    let at = scene.previous_count * 14;
+    scene.previous_data[at] = mesh;
+    scene.previous_data[at + 1] = mm(x);
+    scene.previous_data[at + 2] = mm(y);
+    scene.previous_data[at + 3] = mm(z);
+    for 0..9 |j| {
+        scene.previous_data[at + 4 + j] = cast<i32>(basis[j] * basis_unit());
+    }
+    scene.previous_data[at + 13] = mm(scale);
+    scene.previous_count = scene.previous_count + 1;
+    return true;
+}
+
+fn queue_shader(var scene: Scene, id: i64, params: [4]f64, before: bool) -> bool {
+    let inputs = shader_inputs(id, false);
+    if inputs < 0 or scene.passes >= 8 {
+        scene.shaders_lost = scene.shaders_lost + 1;
+        return false;
+    }
+    var at = scene.passes * 6;
+    if before {
+        at = scene.pre_lens * 6;
+        var k = scene.passes * 6;
+        while k > at {
+            k = k - 1;
+            scene.pass_data[k + 6] = scene.pass_data[k];
+        }
+        scene.pre_lens = scene.pre_lens + 1;
+    }
+    scene.pass_data[at] = cast<i32>(id);
+    if before { scene.pass_data[at] = cast<i32>(-id); }
+    scene.pass_data[at + 5] = cast<i32>(inputs);
+    var data = scene.pass_data.as_mut_slice();
+    shader_params(var data, at + 1, params);
+    scene.passes = scene.passes + 1;
+    return true;
+}
+
+pub fn add_post_pass(var scene: Scene, id: i64, params: [4]f64) -> bool {
+    return queue_shader(var scene, id, params, false);
+}
+
+pub fn add_pre_lens_pass(var scene: Scene, id: i64, params: [4]f64) -> bool {
+    return queue_shader(var scene, id, params, true);
+}

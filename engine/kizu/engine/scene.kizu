@@ -144,6 +144,14 @@ pub struct Scene {
     pub wo: [64]i32,
     pub optics: bool,
     pub opt: [16]i32,
+    pub passes: i64,
+    pub pre_lens: i64,
+    pub pass_data: [48]i32,
+    pub surfaces: i64,
+    pub surface_data: [1536]i32,
+    pub previous_count: i64,
+    pub previous_data: [3584]i32,
+    pub shaders_lost: i64,
     pub film: [20]i32,
     pub contacts: i64,
     pub ct: [256]i32,
@@ -347,6 +355,14 @@ pub fn new_scene() -> Scene {
         wo: [64]i32{},
         optics: false,
         opt: [16]i32{},
+        passes: 0,
+        pre_lens: 0,
+        pass_data: [48]i32{},
+        surfaces: 0,
+        surface_data: [1536]i32{},
+        previous_count: 0,
+        previous_data: [3584]i32{},
+        shaders_lost: 0,
         film: [20]i32{},
         contacts: 0,
         ct: [256]i32{},
@@ -393,6 +409,11 @@ pub fn clear_scene(var scene: Scene) -> void {
     scene.water_ripples = 0;
     scene.water_obstacles = 0;
     scene.optics = false;
+    scene.passes = 0;
+    scene.pre_lens = 0;
+    scene.surfaces = 0;
+    scene.previous_count = 0;
+    scene.shaders_lost = 0;
     scene.film = [20]i32{};
     scene.contacts = 0;
     scene.shafts = 0;
@@ -1222,14 +1243,17 @@ pub fn scene_fingerprint(scene: Scene) -> i64 {
 }
 
 fn has_optics(scene: Scene) -> bool {
-    return scene.cuts > 0 or scene.melts > 0 or scene.optics or scene.contacts > 0 or scene.shafts > 0 or scene.motes > 0 or scene.resonance or scene.coats > 0 or scene.sways > 0 or scene.shockwaves > 0 or film_active(scene);
+    return scene.cuts > 0 or scene.melts > 0 or scene.optics or scene.contacts > 0 or scene.shafts > 0 or scene.motes > 0 or scene.resonance or scene.coats > 0 or scene.sways > 0 or scene.shockwaves > 0 or film_active(scene) or scene.passes > 0 or scene.surfaces > 0 or scene.previous_count > 0;
 }
 
 fn opt_kinds() -> i64 {
-    return 11;
+    return 14;
 }
 
 pub fn opt_count(scene: Scene, kind: i64) -> i64 {
+    if kind == 11 { return scene.passes; }
+    if kind == 12 { return scene.surfaces; }
+    if kind == 13 { return scene.previous_count; }
     if kind == 10 {
         if film_active(scene) {
             return 1;
@@ -1270,6 +1294,9 @@ pub fn opt_stride(kind: i64) -> i64 {
     if kind == 7 { return 6; }
     if kind == 8 { return 10; }
     if kind == 9 { return shockwave_stride(); }
+    if kind == 11 { return 6; }
+    if kind == 12 { return 6; }
+    if kind == 13 { return 14; }
     if kind == 10 { return 20; }
     if kind == 0 or kind == 2 {
         return 16;
@@ -1293,6 +1320,9 @@ pub fn opt_at(scene: Scene, kind: i64, idx: i64) -> i32 {
     if kind == 7 { return scene.cut_data[idx]; }
     if kind == 8 { return scene.melt_data[idx]; }
     if kind == 9 { return scene.sw[idx]; }
+    if kind == 11 { return scene.pass_data[idx]; }
+    if kind == 12 { return scene.surface_data[idx]; }
+    if kind == 13 { return scene.previous_data[idx]; }
     if kind == 10 { return scene.film[idx]; }
     if kind == 0 {
         return scene.opt[idx];
