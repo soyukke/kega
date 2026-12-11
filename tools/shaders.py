@@ -1,0 +1,138 @@
+"""Compile game shader blocks into a private Kizu package and the game's Web host."""
+import json
+import os
+import re
+import shutil
+import sys
+from pathlib import Path
+
+
+CLOSING = {")": "(", "]": "[", "}": "{"}
+
+
+def read_blocks(game):
+    blocks = {"surface": {}, "post": {}}
+    for path in sorted((game / "shaders").glob("*")):
+        kind = path.suffix[1:]
+        if path.name.startswith(".") or kind not in blocks:
+            continue
+        if not re.fullmatch(r"[1-9][0-9]{0,3}", path.stem):
+            raise SystemExit(f"shaders/{path.name}: use an ID from 1 to 9999")
+        if not path.is_file():
+            raise SystemExit(f"shaders/{path.name}: expected a file")
+        body = re.sub(r"//[^\n]*", "", path.read_text(encoding="utf8"))
+        stack = []
+        for number, line in enumerate(body.splitlines(), 1):
+            if re.search(r'[^\w\s.+*/<>=!?&|,;:(){}\[\]%-]|\b(return|discard)\b', line, re.ASCII):
+                raise SystemExit(f"shaders/{path.name}:{number}: unsupported shader statement")
+            for ch in line:
+                if ch in "([{":
+                    stack.append(ch)
+                if ch in CLOSING and (not stack or stack.pop() != CLOSING[ch]):
+                    raise SystemExit(f"shaders/{path.name}:{number}: unmatched {ch}")
+        if stack or not re.search(r"\brgb(?:\.[rgbxyz]+)?\s*[+*/-]?=(?!=)", body) or not body.rstrip().endswith((";", "}")):
+            raise SystemExit(f"shaders/{path.name}: check brackets and assign rgb with a terminating ';'")
+        blocks[kind][int(path.stem)] = body
+    return blocks
+
+
+def hlsl_vectors(body):
+    # WHY: HLSL replicates a scalar with a cast, while its constructor requires all components.
+    def constructor(match):
+        depth = 1
+        for ch in body[match.end():]:
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0:
+                    return f"(float{match[1]})("
+            elif ch == "," and depth == 1:
+                break
+        return match[0]
+    return re.sub(r"\bvec([234])\s*\(", constructor, body)
+
+
+def dispatch(blocks, kind, target):
+    lines = []
+    for key, body in blocks.items():
+        lines.append(f"if (shaderId == {key}) {{")
+        if target == "win":
+            body = hlsl_vectors(body)
+        if target != "web":
+            body = re.sub(r"\bvec([234])\b", r"float\1", body)
+            if target == "win":
+                body = re.sub(r"\bmix\b", "lerp", body)
+                body = re.sub(r"\bfract\b", "frac", body)
+        lines.extend([f"#line 1 {key}" if target == "web" else f'#line 1 "shaders/{key}.{kind}"', body, "}"])
+    return "\n".join(lines)
+
+
+def replace(text, marker, value):
+    if text.count(marker) != 1:
+        raise SystemExit(f"shader template missing or ambiguous: {marker}")
+    return text.replace(marker, value)
+
+
+def prepare(game, out):
+    blocks = read_blocks(game)
+    out.mkdir()
+    engine = Path(__file__).resolve().parents[1] / "engine/kizu"
+    if (game / "src").is_dir():
+        (out / "src").symlink_to((game / "src").resolve())
+    toml = (game / "kizu.toml").read_text()
+
+    def relocate(match):
+        path = (game / match[1]).resolve()
+        if path == engine:
+            return '"shader_modules"'
+        return json.dumps(os.path.relpath(path, out.resolve()), ensure_ascii=False)
+
+    def paths(match):
+        return re.sub(r'"([^"]+)"', relocate, match[0])
+
+    toml = re.sub(r'(?m)^\s*paths\s*=\s*\[[^\]]*\]', paths, toml)
+    if '"shader_modules"' not in toml:
+        raise SystemExit("shaders: include engine/kizu in [modules] paths")
+    (out / "kizu.toml").write_text(toml)
+    module = out / "shader_modules/engine"
+    shutil.copytree(engine / "engine", module)
+    registry = module / "shaders.kizu"
+    tests = []
+    for kind, entries in blocks.items():
+        for key, body in entries.items():
+            depth = bool(re.search(r"\b(depth|depthAt|normalDir)\b", body))
+            motion = bool(re.search(r"\bmotion\b", body))
+            inputs = 0 if kind == "surface" else int(depth) + 2 * int(motion)
+            test = "surface" if kind == "surface" else "!surface"
+            tests.append(f"    if {test} and id == {key} {{ return {inputs}; }}")
+    marker = "    // WHY: GAME_INPUTS is filled only in the temporary build package."
+    registry.write_text(replace(registry.read_text(), marker, "\n".join(tests)))
+    for target in ("mac", "win"):
+        path = module / f"{target}_gpu.kizu"
+        source = path.read_text()
+        for kind in blocks:
+            prefix = " " * 8 + r"\\"
+            source = replace(source, prefix + "// GAME_" + kind.upper(),
+                             "\n".join(prefix + line for line in dispatch(blocks[kind], kind, target).splitlines()))
+        path.write_text(source)
+
+
+def web(game):
+    blocks = read_blocks(game)
+    if not any(blocks.values()):
+        return
+    path = game / "web/engine/look.js"
+    source = path.read_text()
+    for kind, entries in blocks.items():
+        source = replace(source, f'const GAME_{kind.upper()} = "";',
+                         f'const GAME_{kind.upper()} = {json.dumps(dispatch(entries, kind, "web"))};')
+    path.write_text(source)
+
+
+if __name__ == "__main__":
+    command, folder, *args = sys.argv[1:]
+    if command == "web":
+        web(Path(folder))
+    elif command == "prepare":
+        prepare(Path(folder), Path(args[0]))

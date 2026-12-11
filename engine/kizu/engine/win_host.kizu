@@ -511,12 +511,20 @@ pub fn win_shot_words(frame: Frame, words: Words, assets: Assets, look: Look, wi
 }
 
 pub fn win_shots_open(assets: Assets, look: Look, width: i64, height: i64) -> WinShots {
+    return win_shots_with(assets, look, width, height, win_warp());
+}
+
+pub fn win_shots_hardware(assets: Assets, look: Look, width: i64, height: i64) -> WinShots {
+    return win_shots_with(assets, look, width, height, win_hardware());
+}
+
+fn win_shots_with(assets: Assets, look: Look, width: i64, height: i64, driver: u32) -> WinShots {
     var levels = win_levels();
     let levels_view = levels.as_slice();
     var device = [1]WinOut{ WinOut { value: 0 } };
     var context = [1]WinOut{ WinOut { value: 0 } };
     // SAFETY: levels holds 1 level; the outputs receive new objects.
-    unsafe D3D11CreateDevice(0, win_warp(), 0, 0, win_address_u32(levels_view), 1, 7, ffi_mut_slot_ptr<WinOut>(var device), 0, ffi_mut_slot_ptr<WinOut>(var context));
+    unsafe D3D11CreateDevice(0, driver, 0, 0, win_address_u32(levels_view), 1, 7, ffi_mut_slot_ptr<WinOut>(var device), 0, ffi_mut_slot_ptr<WinOut>(var context));
     var shots = WinShots { gpu: win_open_gpu(device[0].value, context[0].value), canvas: new_win_canvas(), texture: 0, target: 0, staging: 0, stream: 0, width: width, height: height, language: 0, images: assets.images, image_count: assets.image_count, fonts: assets.fonts, font_count: assets.font_count, photos: false, ready: false };
     if shots.gpu.failed or !win_assets_ready(assets) or width <= 0 or height <= 0 {
         return shots;
@@ -579,6 +587,7 @@ pub fn win_shots_frame_words(var shots: WinShots, frame: Frame, texts: Words, pa
         photo_asks_hear(var shots.gpu.photo_asks, var results, frame.notes, true);
     }
     win_draw_scene(var shots.gpu, frame.scene, frame.overlay, var shots.canvas, shots.target, width, height, stage);
+    if shots.gpu.failed { return false; }
     win_take_photos(var shots.gpu, var shots.canvas, var results, width, height, stage, true);
     win_call2(shots.gpu.context, 47, shots.staging, shots.texture);
     var mapped = [2]usize{};

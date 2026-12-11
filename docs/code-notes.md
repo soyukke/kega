@@ -1366,3 +1366,12 @@ test は tests・web/dist・Luau 出力を含める。`generated` ルールも `
 - **Windows**: `win_gpu.kizu` が `overlay` 先頭に並ぶ通常合成のパノラマを Direct3D 11 (`pano_fragment`、帯テクスチャを SRV キャッシュ) で 3D の直後に直接描き、`win_overlay.kizu` はその分の CPU 塗りと dirty 領域を飛ばす。2D 部品の後に差し込む・加算合成のパノラマは `win_warp.kizu` の `win_panorama_cpu` が同一式で描く。
 - **Roblox**: `engine/roblox/src/Overlay.luau` は他の画像系コマンドと同じく無視する。
 - 検査は `engine/tests/panorama/run.py` (`panorama-test` ルール。直線保持・360° つなぎ目・±85° キャップ・全天 180° とクリップ・Mac/Web 一致を検証、`--bench` で 8192×2048 帯の速度比較、`--windows` で Windows 実機比較)。
+## ゲームのシェーダー
+
+[使い方とサンプル](shaders.md)。ゲームに `shaders/` があると `tools/kizu` は一時ディレクトリに同じパッケージのモジュール構成を作る。`tools/shaders.py` がエンジンの写しに登録表と MSL・HLSL の本体を埋め込む。Web は同じ登録表を wasm に入れ、ゲームの `web/engine/look.js` に GLSL を入れる。共通の記述からベクトルの型と構築、mix、fract を変換し、元のファイルと行を `#line` で示す。差分ビルドはファイルの追加・削除・中身と変換ツールをハッシュに含める。生成先の編集や実行時のファイル読み込みは不要。
+
+`draw_opt` の kind 11 は順序つきのパス（負の番号がレンズの前、引数 4 個、必要な入力のビット列）、12 はメッシュ番号・材質番号・引数、13 はメッシュ番号・前の位置・行列・スケール、14 は登録失敗の通知。11〜13 は使用した行だけを指紋にも混ぜる。材質や前姿勢を持つメッシュはインスタンスの一括描画から外し、部品ごとの定数で渡す。
+
+Metal と D3D11 は 1 段なら既存の光学パス用の画像、2 段以上ならもう 1 枚の BGRA8 を使い、読み書きを交互に替える。最後だけ表示先に書き、2D の合成を続ける。Web は EffectComposer の前後のバッファを使う。パスごとに全画面描画が 1 回増える。深度が要るときは既存の深度描画を共有する。法線は追加の画像を持たず深度から復元する。移動量を読み、かつ前姿勢があるときだけ、同じ深度描画で RG16F に UV 差も出す（Web は深度描画の色の面を半精度にする）。画像は同じ大きさの間使い回す。無指定のゲームは追加の描画と描画先を持たない。
+
+`python3 engine/tests/shaders/run.py --windows --timing --out build/shader-results` は Metal、Chrome、WebKit、Windows 機の WARP とハードウェア D3D11 で 12 場面を撮る。Windows 機は `KEGA_WIN_HOST`（既定 mywin）で選べる。`--windows` を省くと Windows を、`--no-web` でブラウザを省く。`--timing` は最初の描画が済んだ後の 640×360 の読み戻し・ファイル出力込みの 20 枚平均で、GPU 単体の時間とは異なる。Web は WebGL の描画回数を数える。Scene の指紋、同一環境の再描画、UI の色、物体の移動方向、パス順、解除、レンズとの合成、Metal 基準の RGB 平均絶対誤差を検査する。

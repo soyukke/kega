@@ -1,0 +1,224 @@
+import shaders::engine;
+import std;
+import std::math;
+
+fn label(id: i64) -> []u8 {
+    return "";
+}
+
+fn iris(id: i64, var mesh: engine::MeshData) -> void {
+    var outline = engine::new_outline();
+    engine::outline_point(var outline, 0.0, -0.2);
+    engine::outline_point(var outline, 1.0, -0.2);
+    engine::outline_point(var outline, 1.0, 0.0);
+    engine::outline_point(var outline, 0.93, 0.07);
+    engine::outline_point(var outline, 0.5, 0.14);
+    engine::outline_point(var outline, 0.0, 0.18);
+    engine::mesh_lathe(var mesh, outline, 96, 0.5);
+    mesh.metallic = 0.7;
+    mesh.roughness = 0.32;
+}
+
+fn probe_look() -> engine::Look {
+    var look = engine::default_look();
+    look.mesh_data = iris;
+    look.mesh_data_count = 1;
+    look.bloom = 0.24;
+    look.occlusion = 0.0;
+    return look;
+}
+
+fn build_scene(var frame: engine::Frame, which: i64) -> void {
+    frame.scene.eye = [3]i32{ 0, 0, 5000 };
+    frame.scene.target = [3]i32{ 0, 0, 0 };
+    frame.scene.fov = 840;
+    let basis = [9]f64{ 1.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 1.0, 0.0 };
+    let block = engine::shape_block();
+    let metal = engine::material_metal();
+    engine::add_shape(var frame.scene, 0.0, 0.0, -6.0, 22.0, 14.0, 0.5, 0.0, 0.0, 0.0, 0x10223C, metal, block, 1.0);
+    for 0..48 |j| {
+        let a = cast<f64>(j) * math::pi<f64>() / 24.0;
+        var len = 0.26;
+        if j % 4 == 0 { len = 0.48; }
+        engine::add_shape(var frame.scene, 2.13 * math::cos<f64>(a), 2.13 * math::sin<f64>(a), -0.55, len, 0.092, 0.32, 0.0, 0.0, a, 0x91A8BC, metal, block, 1.0);
+    }
+    engine::add_mesh(var frame.scene, 0, 0.0, 0.0, -0.25, basis, 1.86, 0x657187, 0.0);
+    engine::add_mesh(var frame.scene, 0, 0.0, 0.0, 0.0, basis, 1.6, 0x2D4254, 0.0);
+    let _ = engine::rect(var frame.overlay, 1, 94.0, 50.0, 108.0, 18.0, 0xFF4578, 1.0);
+    if which == 0 or which == 9 { return; }
+    var t = 0.8;
+    if which == 2 { t = 3.6; }
+    let _ = engine::set_mesh_shader(var frame.scene, 1, [4]f64{ t, 1.35, 0.0, 0.0 });
+    if which == 1 or which == 2 { return; }
+    let fog = [4]f64{ 5.0, 9.0, 0.84, 0.0 };
+    let grade = [4]f64{ 0.012, 2.5, 0.0, 0.0 };
+    if which == 6 or which == 10 {
+        if which == 6 {
+            let _ = engine::set_mesh_previous(var frame.scene, 0.45, 0.24, 0.0, basis, 1.6);
+        }
+        let _ = engine::add_post_pass(var frame.scene, 3, [4]f64{ 6.0, 0.0, 0.0, 0.0 });
+    } else if which == 7 {
+        let _ = engine::add_post_pass(var frame.scene, 4, fog);
+    } else {
+        if which == 5 { let _ = engine::add_post_pass(var frame.scene, 2, grade); }
+        if which == 11 {
+            let _ = engine::add_pre_lens_pass(var frame.scene, 1, fog);
+            engine::set_film_lens(var frame.scene, engine::film_lens(4.7));
+        } else {
+            let _ = engine::add_post_pass(var frame.scene, 1, fog);
+        }
+        if which == 4 or which == 8 or which == 11 { let _ = engine::add_post_pass(var frame.scene, 2, grade); }
+    }
+}
+
+export "browser" fn draw(which: i32) -> i32 {
+    var frame = engine::new_frame();
+    build_scene(var frame, cast<i64>(which));
+    engine::emit_frame(var frame);
+    return 1;
+}
+
+export "browser" fn look() -> i32 {
+    let values = probe_look();
+    engine::emit_look(values);
+    return 1;
+}
+
+export "browser" fn probe_fingerprint(which: i32) -> i32 {
+    var frame = engine::new_frame();
+    build_scene(var frame, cast<i64>(which));
+    return cast<i32>(engine::scene_fingerprint(frame.scene));
+}
+
+fn windows(assets: engine::Assets, look: engine::Look) -> engine::WinShots {
+    if std::process::env("KEGA_TEST_HARDWARE") |value| {
+        return engine::win_shots_hardware(assets, look, 640, 360);
+    }
+    return engine::win_shots_open(assets, look, 640, 360);
+}
+
+fn shoot() -> std::process::Error!bool {
+    let assets = engine::no_assets();
+    let look = probe_look();
+    var frame = engine::new_frame();
+    let zero = [4]f64{};
+    if engine::add_post_pass(var frame.scene, 9999, zero) or engine::set_mesh_shader(var frame.scene, 1, zero) { return false; }
+    for 0..8 |j| {
+        if !engine::add_post_pass(var frame.scene, 1, zero) { return false; }
+    }
+    if engine::add_pre_lens_pass(var frame.scene, 2, zero) or frame.scene.shaders_lost != 3 { return false; }
+    engine::clear_frame(var frame);
+    if frame.scene.passes != 0 or frame.scene.shaders_lost != 0 { return false; }
+    let shots_count = 12;
+    for 0..shots_count |w| {
+        engine::reset_frame(var frame);
+        build_scene(var frame, w);
+        if frame.scene.shaders_lost > 0 { return false; }
+        print(engine::scene_fingerprint(frame.scene));
+    }
+    var done = true;
+    comptime if std::target::is_windows() {
+        var shots = windows(assets, look);
+        if !shots.ready {
+            return false;
+        }
+        for 0..shots_count |which| {
+            engine::reset_frame(var frame);
+            build_scene(var frame, which);
+            done = engine::win_shots_frame(var shots, frame, label, try std::process::arg(which)) and done;
+        }
+        if std::process::env("KEGA_TEST_TIMING") |value| {
+            let cases = [4]i64{ 0, 1, 4, 6 };
+            for 0..4 |j| {
+                let w = cases[j];
+                engine::reset_frame(var frame);
+                build_scene(var frame, w);
+                let path = try std::process::arg(w);
+                let start = std::process::monotonic_millis();
+                for 0..20 |n| {
+                    done = engine::win_shots_frame(var shots, frame, label, path) and done;
+                }
+                print(std::process::monotonic_millis() - start);
+            }
+        }
+        done = engine::win_shots_close(var shots) and done;
+    } else {
+        var shots = engine::mac_shots_open(assets, look, 640, 360);
+        if !shots.ready {
+            return false;
+        }
+        for 0..shots_count |which| {
+            engine::reset_frame(var frame);
+            build_scene(var frame, which);
+            done = engine::mac_shots_frame(var shots, frame, label, try std::process::arg(which)) and done;
+        }
+        if std::process::env("KEGA_TEST_TIMING") |value| {
+            let cases = [4]i64{ 0, 1, 4, 6 };
+            for 0..4 |j| {
+                let w = cases[j];
+                engine::reset_frame(var frame);
+                build_scene(var frame, w);
+                let path = try std::process::arg(w);
+                let start = std::process::monotonic_millis();
+                for 0..20 |n| {
+                    done = engine::mac_shots_frame(var shots, frame, label, path) and done;
+                }
+                print(std::process::monotonic_millis() - start);
+            }
+        }
+        done = engine::mac_shots_close(var shots) and done;
+    }
+    return done;
+}
+
+pub fn main() -> std::process::Error!std::process::ExitStatus {
+    comptime if std::target::is_native() {
+        if !(try shoot()) {
+            print("shaders: shot failed");
+            return std::process::ExitStatus::Failure;
+        }
+    }
+    return std::process::ExitStatus::Success;
+}
+
+export "browser" fn app_new(avatar: i32) -> usize {
+    return engine::heap_zeroed(4);
+}
+
+export "browser" fn app_still(app: usize, theme: i32, tick: i32, camera: i32) -> void {
+    // SAFETY: app_new allocated a single i32 for the selected frame.
+    let slot = unsafe ptr_from_int<ptr<i32>>(app);
+    // SAFETY: Only the host calls this synchronously on the live app.
+    unsafe slot.* = tick;
+}
+
+export "browser" fn app_event(app: usize, kind: i32, a: i32, b: i32, c: i32) -> void {
+    if kind == 1 and a >= 65 and a < 77 {
+        app_still(app, 0, a - 65, 0);
+    }
+}
+
+export "browser" fn app_frame(app: usize, micros: i32) -> void {
+    return;
+}
+
+export "browser" fn app_emit(app: usize) -> void {
+    // SAFETY: app_new returned an initialized i32.
+    let slot = unsafe ptr_from_int<ptr<i32>>(app);
+    // SAFETY: The host keeps the app alive.
+    let value = unsafe slot.*;
+    let _ = draw(value);
+}
+
+export "browser" fn texts() -> void {
+    return;
+}
+
+export "browser" fn sounds() -> void {
+    return;
+}
+
+export "browser" fn font() -> void {
+    let font = engine::system_font();
+    engine::emit_font(font);
+}
