@@ -72,7 +72,69 @@ fn probe_look() -> engine::Look {
     return look;
 }
 
+fn film_scene(var frame: engine::Frame, which: i64) -> void {
+    frame.scene.eye = [3]i32{ -160, 0, 0 };
+    frame.scene.target = [3]i32{ -160, 0, 4000 };
+    frame.scene.fov = 1000;
+    let previous = engine::view_of(frame.scene, 1778.0);
+    frame.scene.eye[0] = 0;
+    frame.scene.target[0] = 0;
+    let block = engine::shape_block();
+    let plain = engine::material_plain();
+    engine::add_shape(var frame.scene, 0.0, 0.0, 14.0, 40.0, 24.0, 0.1, 0.0, 0.0, 0.0, 0x101420, plain, block, 1.0);
+    engine::add_shape(var frame.scene, 0.0, 0.0, 6.0, 0.32, 0.24, 0.1, 0.0, 0.0, 0.0, 0xFFFFFF, engine::material_glow(), block, 1.0);
+    for 0..24 |i| {
+        var color: i64 = 0x181F33;
+        if i % 2 == 0 {
+            color = 0xFFC040;
+        }
+        let x = 0.32 + cast<f64>(i) * 0.024;
+        engine::add_shape(var frame.scene, x * 4.0, 0.0, 4.05, 0.096, 3.0, 0.1, 0.0, 0.0, 0.0, color, plain, block, 1.0);
+        engine::add_shape(var frame.scene, -x * 10.0, 0.0, 10.05, 0.24, 7.5, 0.1, 0.0, 0.0, 0.0, color, plain, block, 1.0);
+    }
+    if which == 4 {
+        return;
+    }
+    var lens = engine::default_film_lens();
+    if which == 5 or which == 6 {
+        lens.focus_depth = 4.0;
+        if which == 6 {
+            lens.focus_depth = 10.0;
+        }
+        lens.aperture = 14.0;
+    } else if which == 7 {
+        lens.streak = 1.0;
+        lens.streak_threshold = 0.68;
+    } else if which == 8 {
+        lens.chroma = 5.0;
+    } else if which >= 9 and which <= 11 {
+        lens.grain = 0.9;
+        lens.grain_seed = 123;
+        if which == 10 {
+            lens.grain_seed = 124;
+        }
+    } else if which == 12 or which == 13 {
+        engine::set_camera_blur(var frame.scene, previous, 0.9);
+        if which == 13 {
+            lens = engine::film_lens(10.0);
+        }
+    } else if which == 14 {
+        engine::set_film_lens(var frame.scene, engine::film_lens(4.0));
+        engine::set_camera_blur(var frame.scene, previous, 0.9);
+        let current = engine::view_of(frame.scene, 1778.0);
+        engine::set_camera_blur(var frame.scene, current, 1.0);
+        lens.grain = -0.1;
+        lens.grain_seed = 1;
+        lens.aperture = 9.0;
+    }
+    engine::set_film_lens(var frame.scene, lens);
+}
+
 fn build_scene(var frame: engine::Frame, which: i64) -> void {
+    if which >= 4 {
+        film_scene(var frame, which);
+        return;
+    }
     let enhanced = which > 0;
     var time = 1.25;
     if which == 2 {
@@ -181,11 +243,7 @@ fn mote_sample(t_ms: i32) -> i32 {
 
 export "browser" fn probe_fingerprint(which: i32) -> i32 {
     var frame = engine::new_frame();
-    var mode = cast<i64>(which);
-    if mode == 3 {
-        mode = 1;
-    }
-    build_scene(var frame, mode);
+    build_scene(var frame, cast<i64>(which));
     return cast<i32>(engine::scene_fingerprint(frame.scene));
 }
 
@@ -193,17 +251,49 @@ export "browser" fn probe_mote_sample(t_ms: i32) -> i32 {
     return mote_sample(t_ms);
 }
 
+fn camera_check(var frame: engine::Frame) -> bool {
+    frame.scene.eye = [3]i32{ 250, 3100, -1100 };
+    frame.scene.target = [3]i32{ -600, -1200, 4200 };
+    frame.scene.fov = 960;
+    let previous = engine::view_of(frame.scene, 1778.0);
+    frame.scene.eye = [3]i32{ -10, 2970, -600 };
+    frame.scene.target = [3]i32{ -450, 80, 4500 };
+    frame.scene.fov = 875;
+    let current = engine::view_of(frame.scene, 1778.0);
+    let a = engine::project(current, 1.2, 0.8, 7.0);
+    let b = engine::project(previous, 1.2, 0.8, 7.0);
+    engine::set_camera_blur(var frame.scene, previous, 1.0);
+    let x = (a.x - current.aspect * 0.5) * a.depth / 500.0;
+    let y = (500.0 - a.y) * a.depth / 500.0;
+    var old = [3]f64{};
+    for 0..3 |i| {
+        let j = 8 + i * 4;
+        old[i] = (cast<f64>(frame.scene.film[j]) * x + cast<f64>(frame.scene.film[j + 1]) * y + cast<f64>(frame.scene.film[j + 2]) * a.depth) / 1000000.0 + cast<f64>(frame.scene.film[j + 3]) / 1000.0;
+    }
+    let dx = 500.0 * old[0] / old[2] + previous.aspect * 0.5 - b.x;
+    let dy = 500.0 - 500.0 * old[1] / old[2] - b.y;
+    engine::set_film_lens(var frame.scene, engine::film_lens(4.0));
+    engine::clear_frame(var frame);
+    return dx * dx + dy * dy < 0.04 and !engine::optics_post_active(frame.scene) and !engine::optics_depth_needed(frame.scene);
+}
+
 fn shoot() -> std::process::Error!bool {
     let assets = engine::no_assets();
     let look = probe_look();
     var frame = engine::new_frame();
-    for 0..4 |w| {
+    if !camera_check(var frame) {
+        print("optics: invalid camera reprojection or frame reset");
+        return false;
+    }
+    let shots_count = 15;
+    for 0..shots_count |w| {
         engine::reset_frame(var frame);
-        var mode = w;
-        if w == 3 {
-            mode = 1;
+        build_scene(var frame, w);
+        let active = w >= 5 and w <= 13;
+        let depth = w == 5 or w == 6 or w == 12 or w == 13;
+        if w >= 4 and (engine::optics_post_active(frame.scene) != active or engine::optics_depth_needed(frame.scene) != depth) {
+            return false;
         }
-        build_scene(var frame, mode);
         print(engine::scene_fingerprint(frame.scene));
     }
     print(mote_sample(1250));
@@ -215,13 +305,9 @@ fn shoot() -> std::process::Error!bool {
             print("optics: no GPU");
             return true;
         }
-        for 0..4 |which| {
+        for 0..shots_count |which| {
             engine::reset_frame(var frame);
-            var mode = which;
-            if which == 3 {
-                mode = 1;
-            }
-            build_scene(var frame, mode);
+            build_scene(var frame, which);
             done = engine::win_shots_frame(var shots, frame, texts, try std::process::arg(which)) and done;
         }
         done = engine::win_shots_close(var shots) and done;
@@ -231,13 +317,9 @@ fn shoot() -> std::process::Error!bool {
             print("optics: no GPU");
             return true;
         }
-        for 0..4 |which| {
+        for 0..shots_count |which| {
             engine::reset_frame(var frame);
-            var mode = which;
-            if which == 3 {
-                mode = 1;
-            }
-            build_scene(var frame, mode);
+            build_scene(var frame, which);
             done = engine::mac_shots_frame(var shots, frame, texts, try std::process::arg(which)) and done;
         }
         done = engine::mac_shots_close(var shots) and done;

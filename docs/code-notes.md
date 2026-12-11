@@ -1266,6 +1266,43 @@ kega: ゲームを作る・配信する・確かめるコマンド。リポジ�
 - 検査: `engine/tests/optics/run.py` (`engine/rules/optics-test.json`) が native と Wasm の指紋・微粒子サンプルのビット一致、再実行決定論、ON/OFF 差分、時間経過アニメーション差分、Mac (Metal) と Web (Chrome・WebKit) の絵の一致を確かめる。
 
 
+### 距離でピントを合わせる
+
+Mac の Metal、Windows の Direct3D 11、Web の WebGL で使える。2D の文字やボタンを重ねる前に 3D の舞台だけにかかる。Roblox では描画に使わない。
+
+カメラの位置、向き、画角を決めた後、毎フレーム設定する。たとえば注視点に合わせる場合は次のように書く。
+
+```kizu
+let view = engine::view_of(frame.scene, 1778.0);
+let target = engine::project_target(view, frame.scene);
+var lens = engine::film_lens(target.depth);
+lens.grain_seed = tick;
+engine::set_film_lens(var frame.scene, lens);
+```
+
+画面の端を走るキャラクターに合わせるなら `engine::project(view, x, y, z).depth` を渡す。二人の間でピントを送るときは、二つの深度を補間する。奥行きは視線方向の距離で、単位は m。
+
+| FilmLens の項目 | 効き方 |
+| --- | --- |
+| `focus_depth` | 合焦する深度。0〜1500 m。0 なら距離によるぼけを切る |
+| `aperture` | ぼけの強さ。0〜24。舞台の高さが 720 px のとき、深度 z での半径は `min(24, aperture * abs(1 - focus_depth / z))` px |
+| `streak` と `streak_threshold` | 明るい部分から左右に伸びる光の強さ（0〜2）と輝度のしきい値（0〜0.999） |
+| `chroma` | 画面の隅での赤と青のずれ。高さ 720 px 換算で各 0〜6 px |
+| `grain` と `grain_seed` | 粒状感の強さ（0〜1）と整数の種。種は 4096 周期で、固定すると静止し、フレーム番号を渡すと毎コマ変わる |
+
+`film_lens(depth)` は全項目を使うプリセット。`default_film_lens()` から始めると、使いたい効果だけを指定できる。距離によるぼけが有効な間は `set_optics` のチルトシフトを休み、光芒や接地影は残る。
+
+### カメラの移動で流す
+
+`engine::set_camera_blur(var frame.scene, previous, 0.5)` で前回の `View` を渡す。最後の引数は露光する時間の割合（0〜1）。最初のフレームとカット直後は呼ばず、次のために今回の `view_of` の結果を作品側で保存する。`clear_frame` でレンズとブラーはどちらも解除される。
+
+各画素の深度から前の視点へ再投影するので、カメラの移動、回転、画角の変化が反映される。物体が単独で動くときの速度は含まない。深度を書かない半透明の物体は、その奥の面の深度で処理される。
+
+`draw_opt` の kind 10 で 20 個の整数を送り、既存の光学パスで合成する。ぼけとブラーは 24 サンプルを共有し、手前の別の面が背景に混じるのを抑える。横に伸びる光、色収差、粒状感だけなら深度は要求しない。レンズを省略したときのシーン指紋は従来と同じ。
+
+`kugi exec -- python3 engine/tests/optics/run.py --png-dir build/optics` で、4 m と 10 m に置いた縞のピント、光の方向、色ずれ、種による再現、カメラの再投影とリセットを検査できる。Metal・HLSL・GLSL の計算式の比較は `engine/tests/optics/parity.py` にある。
+
+
 ## verify の成功記録
 
 `tools/verify_cache.py` は SHA-256 が一致した PASS と標準出力だけを

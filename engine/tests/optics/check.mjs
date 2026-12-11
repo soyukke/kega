@@ -52,7 +52,30 @@ for (const { dir, label } of entries) {
   assert.ok(onOffDiff > 5.0, `${label}: optics ON should visibly transform the scene (got ${onOffDiff.toFixed(2)})`);
   assert.ok(animDiff > 0.35, `${label}: resonance & wind-field motes should animate over time (got ${animDiff.toFixed(2)})`);
   assert.ok(groundDiff > 3.0, `${label}: contact AO + optics should visibly ground objects (got ${groundDiff.toFixed(2)})`);
-  sets.set(label, { off, on1, on2 });
+  const film = (name) => readRaw(dir, name + ".raw");
+  const base = film("base");
+  const near = film("near");
+  const far = film("far");
+  const streak = film("streak");
+  const chroma = film("chroma");
+  const grain = film("grain");
+  const motion = film("motion");
+  const combined = film("combined");
+  const left = (shot) => meanDiff(base, shot, 50, 80, 200, 280);
+  const right = (shot) => meanDiff(base, shot, 440, 80, 590, 280);
+  assert.ok(left(near) < 1 && right(near) > 10, label + ": 4 m focus must preserve the near chart only");
+  assert.ok(right(far) < 1 && left(far) > 10, label + ": 10 m focus must preserve the far chart only");
+  const horizontal = meanDiff(base, streak, 248, 176, 300, 184);
+  const vertical = meanDiff(base, streak, 316, 108, 324, 160);
+  assert.ok(horizontal > 2 && vertical < 1, label + ": highlight should spread horizontally");
+  assert.ok(meanDiff(base, chroma, 30, 50, 180, 100) > 2 && meanDiff(base, chroma, 290, 150, 350, 210) < 1, label + ": chroma should be radial");
+  assert.ok(exactEqual(grain, film("grain_repeat")), label + ": same grain seed must reproduce identical pixels");
+  assert.ok(meanDiff(grain, film("seed")) > 2, label + ": grain must change with seed");
+  assert.ok(left(motion) > right(motion) * 1.8 && right(motion) > 6, label + ": camera translation must blur nearer detail more");
+  assert.ok(meanDiff(combined, motion) > 1 && meanDiff(combined, far) > 1, label + ": simultaneous lens and shutter");
+  assert.ok(exactEqual(base, film("reset")), label + ": disabled lens and stationary camera must leave pixels unchanged");
+  console.log(`${label}: film focus near/far=${right(near).toFixed(2)}/${left(far).toFixed(2)}, streak=${horizontal.toFixed(2)}, motion near/far=${left(motion).toFixed(2)}/${right(motion).toFixed(2)}`);
+  sets.set(label, { off, on1, on2, combined });
 }
 
 if (sets.has("mac")) {
@@ -61,6 +84,8 @@ if (sets.has("mac")) {
     if (label === "mac") continue;
     const offDelta = meanDiff(ref.off, cur.off);
     const onDelta = meanDiff(ref.on1, cur.on1);
+    const filmDelta = meanDiff(ref.combined, cur.combined);
+    assert.ok(filmDelta < 12, label + " vs mac combined film difference " + filmDelta.toFixed(2));
     console.log(`${label} vs mac: off-diff=${offDelta.toFixed(2)}, optics-on-diff=${onDelta.toFixed(2)}`);
     assert.ok(offDelta < 18.0, `${label} vs mac off diff too large: ${offDelta.toFixed(2)}`);
     assert.ok(onDelta < 22.0, `${label} vs mac optics-on diff too large: ${onDelta.toFixed(2)}`);

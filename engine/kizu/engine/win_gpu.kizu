@@ -77,6 +77,11 @@ fn win_shader_source() -> []u8 {
         \\  float4 sw_b[8];
         \\  float4 sw_c[8];
         \\  float4 sw_d[8];
+        \\  float4 film_lens;
+        \\  float4 film_finish;
+        \\  float4 film_x;
+        \\  float4 film_y;
+        \\  float4 film_z;
         \\};
         \\// 今描く形の頂点とインスタンスの始まり。
         \\cbuffer Batch : register(b1) { uint4 batch; };
@@ -1506,6 +1511,10 @@ fn win_shader_source() -> []u8 {
         \\  return float4(disp.x, disp.y, crest, dmask);
         \\}
         \\
+        \\float film_depth(float2 q, float2 size) {
+        \\  float d = ahead.Load(int3(int2(clamp(q * size, float2(0.0, 0.0), size - 1.0)), 0));
+        \\  return d >= 0.99999 ? planes.y : planes.x * planes.y / (planes.y - d * (planes.y - planes.x));
+        \\}
         \\float4 optics_fragment(SkyOut i) : SV_Target {
         \\  uint sw;
         \\  uint sh;
@@ -1585,7 +1594,7 @@ fn win_shader_source() -> []u8 {
         \\    }
         \\  }
         \\  float2 dof_stage = (sample_uv * size - stage.xy) / max(stage.zw, float2(1.0, 1.0));
-        \\  if (opt_dof.x > 0.001 && opt_dof2.x > 0.05) {
+        \\  if (film_lens.y <= 0.0 && opt_dof.x > 0.001 && opt_dof2.x > 0.05) {
         \\    float2 p = float2(dof_stage.x - 0.5, dof_stage.y - opt_dof.y);
         \\    float dist_band = abs(p.y * cos(opt_dof.w) - p.x * sin(opt_dof.w));
         \\    float coc = smoothstep(opt_dof.z, opt_dof.z + 0.28, dist_band);
@@ -1615,6 +1624,84 @@ fn win_shader_source() -> []u8 {
         \\      }
         \\      col = acc / w_sum;
         \\    }
+        \\  }
+        \\  float4 glass_settings = film_lens;
+        \\  float4 finish = film_finish;
+        \\  if (glass_settings.y > 0.0 || glass_settings.z > 0.0 || finish.x > 0.0 || finish.y > 0.0 || finish.w > 0.0) {
+        \\    float2 film_size = stage.zw;
+        \\    float2 film_pos = dof_stage;
+        \\    float2 step_uv = float2(1.0, 1.0) / size;
+        \\    float2 lo = (stage.xy + 0.5) / size;
+        \\    float2 hi = (stage.xy + stage.zw - 0.5) / size;
+        \\    float2 pixel = floor(uv * size - stage.xy);
+        \\    float3 luminance = float3(0.2126, 0.7152, 0.0722);
+        \\    float res = film_size.y / 720.0;
+        \\    float radius = 0.0;
+        \\    float2 velocity = float2(0.0, 0.0);
+        \\    if (glass_settings.y > 0.0 || finish.w > 0.0) {
+        \\      float z = film_depth(sample_uv, size);
+        \\      radius = min(24.0, abs(1.0 - glass_settings.x / max(z, 0.001)) * glass_settings.y) * res;
+        \\      if (finish.w > 0.0) {
+        \\        float2 ndc = (film_pos - 0.5) * float2(2.0 * film_size.x / film_size.y, -2.0);
+        \\        float4 ray = float4(ndc * z, z, 1.0);
+        \\        float prev_z = dot(film_z, ray);
+        \\        if (prev_z > 0.1) {
+        \\          float2 old_xy = float2(dot(film_x, ray), dot(film_y, ray)) / prev_z;
+        \\          velocity = (old_xy - ndc) * float2(0.5, -0.5) * (film_size.y * finish.w);
+        \\          velocity *= min(1.0, (24.0 * res) / max(length(velocity), 0.001));
+        \\        }
+        \\      }
+        \\      if (radius > 0.35 || length(velocity) > 0.5) {
+        \\        float3 acc = col;
+        \\        float total = 1.0;
+        \\        [loop] for (int tap = 0; tap < 24; tap++) {
+        \\          float t = (float(tap) + 0.5) / 24.0;
+        \\          float angle = float(tap) * 2.39996323;
+        \\          float2 disk = float2(cos(angle), sin(angle)) * (sqrt(t) * radius);
+        \\          float time = frac(float(tap) * (7.0 / 24.0) + 0.5 / 24.0) - 0.5;
+        \\          float2 q = clamp(sample_uv + (disk + time * velocity) * step_uv, lo, hi);
+        \\          float sample_z = film_depth(q, size);
+        \\          float3 light = source_map.SampleLevel(even, q, 0.0).rgb;
+        \\          float y = dot(light, luminance);
+        \\          float weight = smoothstep(-0.06, -0.005, (sample_z - z) / max(z, 0.001)) * (1.0 + 0.75 * y * y);
+        \\          acc += light * weight;
+        \\          total += weight;
+        \\        }
+        \\        col = acc / total;
+        \\      }
+        \\    }
+        \\    if (finish.x > 0.0) {
+        \\      float2 radial = (film_pos - 0.5) * 1.41421356;
+        \\      float2 shift = radial * dot(radial, radial) * (finish.x * res) * step_uv;
+        \\      float2 red_uv = clamp(sample_uv + shift, lo, hi);
+        \\      float2 blue_uv = clamp(sample_uv - shift, lo, hi);
+        \\      float3 middle = source_map.SampleLevel(even, sample_uv, 0.0).rgb;
+        \\      float3 split = float3(source_map.SampleLevel(even, red_uv, 0.0).r - middle.r, 0.0, source_map.SampleLevel(even, blue_uv, 0.0).b - middle.b);
+        \\      col += split / (1.0 + radius + length(velocity) * 0.5);
+        \\    }
+        \\    if (glass_settings.z > 0.0) {
+        \\      float flare = 0.0;
+        \\      float jitter = frac(52.9829189 * frac(dot(pixel, float2(0.06711056, 0.00583715)))) - 0.5;
+        \\      [loop] for (int tap = -24; tap <= 24; tap++) {
+        \\        float t = (float(tap) + jitter) / 25.0;
+        \\        float2 q = sample_uv + float2(t * abs(t) * 0.13 * film_size.x * step_uv.x, 0.0);
+        \\        if (q.x >= lo.x && q.x <= hi.x) {
+        \\          float y = dot(source_map.SampleLevel(even, q, 0.0).rgb, luminance);
+        \\          flare += smoothstep(glass_settings.w, 1.0, y) * (1.0 - abs(t)) * (1.0 - abs(t));
+        \\        }
+        \\      }
+        \\      col += float3(0.32, 0.63, 1.0) * (1.0 - col) * min(1.0, flare * glass_settings.z * 0.085);
+        \\    }
+        \\    if (finish.y > 0.0) {
+        \\      uint h = uint(pixel.x) * 1973u + uint(pixel.y) * 9277u + uint(finish.z) * 26699u;
+        \\      h = (h ^ (h >> 16u)) * 2246822519u;
+        \\      h = (h ^ (h >> 13u)) * 3266489917u;
+        \\      h = h ^ (h >> 16u);
+        \\      float noise_value = float(h & 65535u) / 65535.0 - 0.5;
+        \\      float mid = clamp(dot(col, luminance), 0.0, 1.0);
+        \\      col += (noise_value * finish.y * 0.11) * (0.25 + 3.0 * mid * (1.0 - mid));
+        \\    }
+        \\    col = clamp(col, 0.0, 1.0);
         \\  }
         \\  if (opt_dof2.w > 0.001 && sun_screen.z > 0.001) {
         \\    float2 sun_uv = (stage.xy + sun_screen.xy * stage.zw) / size;
@@ -3563,7 +3650,7 @@ fn win_draw_3d(var gpu: WinGpu, scene: Scene, target: usize, width: i64, height:
     win_fit_post(var gpu);
     win_fit_depth(var gpu, width, height, need_seen, run_optics);
     win_fit_shadow(var gpu);
-    var uni = [896]f32{};
+    var uni = [916]f32{};
     let camera = camera_of(scene, stage.width / math::max<f64>(stage.height, 1.0));
     let slots = uniforms(scene, camera, gpu.look, var uni);
     uni[388] = cast<f32>(stage.x);

@@ -13,7 +13,7 @@ fn instance_floats() -> i64 {
 }
 
 fn uniform_floats() -> i64 {
-    return 896;
+    return 916;
 }
 
 fn spot_size() -> i64 {
@@ -98,6 +98,11 @@ fn shader_source() -> []u8 {
         \\  float4 sw_b[8];
         \\  float4 sw_c[8];
         \\  float4 sw_d[8];
+        \\  float4 film_lens;
+        \\  float4 film_finish;
+        \\  float4 film_x;
+        \\  float4 film_y;
+        \\  float4 film_z;
         \\};
         \\struct Out { float4 pos [[position]]; float3 world; float3 normal; float4 color; float material; float receives; float3 surface [[flat]]; float4 coat [[flat]]; float3 subc [[flat]]; float pulse [[flat]]; };
         \\struct MeshOut { float4 pos [[position]]; float3 world; float3 normal; float2 uv; };
@@ -1429,6 +1434,10 @@ fn shader_source() -> []u8 {
         \\  return float4(disp.x, disp.y, crest, dmask);
         \\}
         \\
+        \\float film_depth(depth2d<float> seen, float2 q, float2 size, float2 planes) {
+        \\  float d = seen.read(uint2(clamp(q * size, float2(0.0), size - 1.0)));
+        \\  return d >= 0.99999 ? planes.y : planes.x * planes.y / (planes.y - d * (planes.y - planes.x));
+        \\}
         \\fragment float4 optics_fragment(SkyOut in [[stage_in]], constant Uni& u [[buffer(0)]], texture2d<float> source [[texture(0)]], depth2d<float> seen [[texture(1)]]) {
         \\  constexpr sampler even(filter::linear, address::clamp_to_edge);
         \\  float2 size = float2(source.get_width(), source.get_height());
@@ -1505,7 +1514,7 @@ fn shader_source() -> []u8 {
         \\    }
         \\  }
         \\  float2 dof_stage = (sample_uv * size - u.stage.xy) / max(u.stage.zw, float2(1.0));
-        \\  if (u.opt_dof.x > 0.001 && u.opt_dof2.x > 0.05) {
+        \\  if (u.film_lens.y <= 0.0 && u.opt_dof.x > 0.001 && u.opt_dof2.x > 0.05) {
         \\    float2 p = float2(dof_stage.x - 0.5, dof_stage.y - u.opt_dof.y);
         \\    float dist_band = abs(p.y * cos(u.opt_dof.w) - p.x * sin(u.opt_dof.w));
         \\    float coc = smoothstep(u.opt_dof.z, u.opt_dof.z + 0.28, dist_band);
@@ -1534,6 +1543,84 @@ fn shader_source() -> []u8 {
         \\      }
         \\      col = acc / w_sum;
         \\    }
+        \\  }
+        \\  float4 glass_settings = u.film_lens;
+        \\  float4 finish = u.film_finish;
+        \\  if (glass_settings.y > 0.0 || glass_settings.z > 0.0 || finish.x > 0.0 || finish.y > 0.0 || finish.w > 0.0) {
+        \\    float2 film_size = u.stage.zw;
+        \\    float2 film_pos = dof_stage;
+        \\    float2 step_uv = float2(1.0, 1.0) / size;
+        \\    float2 lo = (u.stage.xy + 0.5) / size;
+        \\    float2 hi = (u.stage.xy + u.stage.zw - 0.5) / size;
+        \\    float2 pixel = floor(uv * size - u.stage.xy);
+        \\    float3 luminance = float3(0.2126, 0.7152, 0.0722);
+        \\    float res = film_size.y / 720.0;
+        \\    float radius = 0.0;
+        \\    float2 velocity = float2(0.0, 0.0);
+        \\    if (glass_settings.y > 0.0 || finish.w > 0.0) {
+        \\      float z = film_depth(seen, sample_uv, size, u.planes.xy);
+        \\      radius = min(24.0, abs(1.0 - glass_settings.x / max(z, 0.001)) * glass_settings.y) * res;
+        \\      if (finish.w > 0.0) {
+        \\        float2 ndc = (film_pos - 0.5) * float2(2.0 * film_size.x / film_size.y, -2.0);
+        \\        float4 ray = float4(ndc * z, z, 1.0);
+        \\        float prev_z = dot(u.film_z, ray);
+        \\        if (prev_z > 0.1) {
+        \\          float2 old_xy = float2(dot(u.film_x, ray), dot(u.film_y, ray)) / prev_z;
+        \\          velocity = (old_xy - ndc) * float2(0.5, -0.5) * (film_size.y * finish.w);
+        \\          velocity *= min(1.0, (24.0 * res) / max(length(velocity), 0.001));
+        \\        }
+        \\      }
+        \\      if (radius > 0.35 || length(velocity) > 0.5) {
+        \\        float3 acc = col;
+        \\        float total = 1.0;
+        \\        for (int tap = 0; tap < 24; tap++) {
+        \\          float t = (float(tap) + 0.5) / 24.0;
+        \\          float angle = float(tap) * 2.39996323;
+        \\          float2 disk = float2(cos(angle), sin(angle)) * (sqrt(t) * radius);
+        \\          float time = fract(float(tap) * (7.0 / 24.0) + 0.5 / 24.0) - 0.5;
+        \\          float2 q = clamp(sample_uv + (disk + time * velocity) * step_uv, lo, hi);
+        \\          float sample_z = film_depth(seen, q, size, u.planes.xy);
+        \\          float3 light = source.sample(even, q).rgb;
+        \\          float y = dot(light, luminance);
+        \\          float weight = smoothstep(-0.06, -0.005, (sample_z - z) / max(z, 0.001)) * (1.0 + 0.75 * y * y);
+        \\          acc += light * weight;
+        \\          total += weight;
+        \\        }
+        \\        col = acc / total;
+        \\      }
+        \\    }
+        \\    if (finish.x > 0.0) {
+        \\      float2 radial = (film_pos - 0.5) * 1.41421356;
+        \\      float2 shift = radial * dot(radial, radial) * (finish.x * res) * step_uv;
+        \\      float2 red_uv = clamp(sample_uv + shift, lo, hi);
+        \\      float2 blue_uv = clamp(sample_uv - shift, lo, hi);
+        \\      float3 middle = source.sample(even, sample_uv).rgb;
+        \\      float3 split = float3(source.sample(even, red_uv).r - middle.r, 0.0, source.sample(even, blue_uv).b - middle.b);
+        \\      col += split / (1.0 + radius + length(velocity) * 0.5);
+        \\    }
+        \\    if (glass_settings.z > 0.0) {
+        \\      float flare = 0.0;
+        \\      float jitter = fract(52.9829189 * fract(dot(pixel, float2(0.06711056, 0.00583715)))) - 0.5;
+        \\      for (int tap = -24; tap <= 24; tap++) {
+        \\        float t = (float(tap) + jitter) / 25.0;
+        \\        float2 q = sample_uv + float2(t * abs(t) * 0.13 * film_size.x * step_uv.x, 0.0);
+        \\        if (q.x >= lo.x && q.x <= hi.x) {
+        \\          float y = dot(source.sample(even, q).rgb, luminance);
+        \\          flare += smoothstep(glass_settings.w, 1.0, y) * (1.0 - abs(t)) * (1.0 - abs(t));
+        \\        }
+        \\      }
+        \\      col += float3(0.32, 0.63, 1.0) * (1.0 - col) * min(1.0, flare * glass_settings.z * 0.085);
+        \\    }
+        \\    if (finish.y > 0.0) {
+        \\      uint h = uint(pixel.x) * 1973u + uint(pixel.y) * 9277u + uint(finish.z) * 26699u;
+        \\      h = (h ^ (h >> 16u)) * 2246822519u;
+        \\      h = (h ^ (h >> 13u)) * 3266489917u;
+        \\      h = h ^ (h >> 16u);
+        \\      float noise_value = float(h & 65535u) / 65535.0 - 0.5;
+        \\      float mid = clamp(dot(col, luminance), 0.0, 1.0);
+        \\      col += (noise_value * finish.y * 0.11) * (0.25 + 3.0 * mid * (1.0 - mid));
+        \\    }
+        \\    col = clamp(col, 0.0, 1.0);
         \\  }
         \\  if (u.opt_dof2.w > 0.001 && u.sun_screen.z > 0.001) {
         \\    float2 sun_uv = (u.stage.xy + u.sun_screen.xy * u.stage.zw) / size;
@@ -3475,7 +3562,7 @@ fn dot3(a: [3]f64, b: [3]f64) -> f64 {
     return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 }
 
-fn lens_matrix(eye: [3]f64, front: [3]f64, right: [3]f64, up: [3]f64, tan_half: f64, aspect: f64, near: f64, far: f64, var out: [896]f32, at: i64) -> void {
+fn lens_matrix(eye: [3]f64, front: [3]f64, right: [3]f64, up: [3]f64, tan_half: f64, aspect: f64, near: f64, far: f64, var out: [916]f32, at: i64) -> void {
     let f = 1.0 / tan_half;
     let tr = -dot3(right, eye);
     let tu = -dot3(up, eye);
@@ -3498,13 +3585,13 @@ fn lens_matrix(eye: [3]f64, front: [3]f64, right: [3]f64, up: [3]f64, tan_half: 
     }
 }
 
-fn put_color(var out: [896]f32, at: i64, color: i64, scale: f64) -> void {
+fn put_color(var out: [916]f32, at: i64, color: i64, scale: f64) -> void {
     out[at] = cast<f32>(linear((color / 65536) % 256) * scale);
     out[at + 1] = cast<f32>(linear((color / 256) % 256) * scale);
     out[at + 2] = cast<f32>(linear(color % 256) * scale);
 }
 
-fn put_sun_sky(var out: [896]f32, look: Look, color: i64, power: f64) -> void {
+fn put_sun_sky(var out: [916]f32, look: Look, color: i64, power: f64) -> void {
     for 0..4 |k| {
         out[472 + k] = cast<f32>(0.0);
     }
@@ -3524,7 +3611,7 @@ fn sun_of(look: Look) -> [3]f64 {
     return [3]f64{ side * math::sin<f64>(look.sun_azimuth * rad), math::sin<f64>(look.sun_elevation * rad), side * math::cos<f64>(look.sun_azimuth * rad) };
 }
 
-fn uniforms(scene: Scene, camera: Camera, look: Look, var out: [896]f32) -> i64 {
+fn uniforms(scene: Scene, camera: Camera, look: Look, var out: [916]f32) -> i64 {
     lens_matrix(camera.eye, camera.front, camera.right, camera.up, camera.tan_half, camera.aspect, 0.1, 1500.0, var out, 0);
     for 0..3 |k| {
         out[16 + k] = cast<f32>(camera.eye[k]);
@@ -3796,6 +3883,15 @@ fn uniforms(scene: Scene, camera: Camera, look: Look, var out: [896]f32) -> i64 
     out[765] = cast<f32>(sw_depth);
     out[766] = cast<f32>(0.0);
     out[767] = cast<f32>(0.0);
+    for 0..20 |i| {
+        var unit = 1000.0;
+        if i == 6 {
+            unit = 1.0;
+        } else if i >= 8 and i % 4 != 3 {
+            unit = 1000000.0;
+        }
+        out[896 + i] = cast<f32>(cast<f64>(scene.film[i]) / unit);
+    }
     var slots = 0;
     for 0..lit |i| {
         let place = [3]f64{ cast<f64>(scene.lx[i]) / 1000.0, cast<f64>(scene.ly[i]) / 1000.0, cast<f64>(scene.lz[i]) / 1000.0 };
@@ -3848,7 +3944,7 @@ fn spot_matrix(slot: i64) -> i64 {
     return 356 + (slot - 2) * 16;
 }
 
-fn light_matrix(scene: Scene, look: Look, var out: [896]f32) -> void {
+fn light_matrix(scene: Scene, look: Look, var out: [916]f32) -> void {
     let sun = sun_of(look);
     let wide = look.shadow_range;
     let deep = math::max<f64>(look.shadow_far - 1.0, 1.0);
@@ -4690,7 +4786,7 @@ pub fn draw_scene_full(o: Objc, var gpu: Gpu, scene: Scene, var canvas: Canvas, 
     fit_shadow(o, var gpu);
     let slot = gpu.ring_slot;
     gpu.ring_slot = (slot + 1) % 4;
-    var uni = [896]f32{};
+    var uni = [916]f32{};
     let camera = camera_of(scene, stage.width / math::max<f64>(stage.height, 1.0));
     let slots = uniforms(scene, camera, gpu.look, var uni);
     uni[388] = cast<f32>(stage.x);

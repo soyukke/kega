@@ -2682,6 +2682,11 @@ class OpticsPass extends Pass {
         raysA: { value: new THREE.Vector4(0, 0.85, 0.94, 0) },
         raysColor: { value: new THREE.Vector3(1, 0.9, 0.69) },
         sunScreen: { value: new THREE.Vector4(0.5, 0.8, 0, 1) },
+        film_lens: { value: new THREE.Vector4(0, 0, 0, 0) },
+        film_finish: { value: new THREE.Vector4(0, 0, 0, 0) },
+        film_x: { value: new THREE.Vector4(0, 0, 0, 0) },
+        film_y: { value: new THREE.Vector4(0, 0, 0, 0) },
+        film_z: { value: new THREE.Vector4(0, 0, 0, 0) },
         swMeta: { value: new THREE.Vector4(0, 0, 0, 0) },
         swA: { value: Array.from({ length: 8 }, () => new THREE.Vector4()) },
         swB: { value: Array.from({ length: 8 }, () => new THREE.Vector4()) },
@@ -2699,6 +2704,11 @@ class OpticsPass extends Pass {
         uniform vec4 raysA;
         uniform vec3 raysColor;
         uniform vec4 sunScreen;
+        uniform vec4 film_lens;
+        uniform vec4 film_finish;
+        uniform vec4 film_x;
+        uniform vec4 film_y;
+        uniform vec4 film_z;
         uniform vec4 swMeta;
         uniform vec4 swA[8];
         uniform vec4 swB[8];
@@ -2804,7 +2814,7 @@ class OpticsPass extends Pass {
               sampleUv = uvG;
             }
           }
-          if (dofA.x > 0.001 && dofB.x > 0.05) {
+          if (film_lens.y <= 0.0 && dofA.x > 0.001 && dofB.x > 0.05) {
             float screenY = 1.0 - sampleUv.y;
             vec2 p = vec2(sampleUv.x - 0.5, screenY - dofA.y);
             float distBand = abs(p.y * cos(dofA.w) - p.x * sin(dofA.w));
@@ -2833,6 +2843,84 @@ class OpticsPass extends Pass {
               }
               col = acc / wSum;
             }
+          }
+          vec4 glass_settings = film_lens;
+          vec4 finish = film_finish;
+          if (glass_settings.y > 0.0 || glass_settings.z > 0.0 || finish.x > 0.0 || finish.y > 0.0 || finish.w > 0.0) {
+            vec2 film_size = size;
+            vec2 film_pos = vec2(sampleUv.x, 1.0 - sampleUv.y);
+            vec2 step_uv = vec2(1.0, -1.0) / size;
+            vec2 lo = vec2(0.5) / size;
+            vec2 hi = 1.0 - vec2(0.5) / size;
+            vec2 pixel = floor(vec2(vUv.x, 1.0 - vUv.y) * size);
+            vec3 luminance = vec3(0.2126, 0.7152, 0.0722);
+            float res = film_size.y / 720.0;
+            float radius = 0.0;
+            vec2 velocity = vec2(0.0, 0.0);
+            if (glass_settings.y > 0.0 || finish.w > 0.0) {
+              float z = linearDepth(sampleUv);
+              radius = min(24.0, abs(1.0 - glass_settings.x / max(z, 0.001)) * glass_settings.y) * res;
+              if (finish.w > 0.0) {
+                vec2 ndc = (film_pos - 0.5) * vec2(2.0 * film_size.x / film_size.y, -2.0);
+                vec4 ray = vec4(ndc * z, z, 1.0);
+                float prev_z = dot(film_z, ray);
+                if (prev_z > 0.1) {
+                  vec2 old_xy = vec2(dot(film_x, ray), dot(film_y, ray)) / prev_z;
+                  velocity = (old_xy - ndc) * vec2(0.5, -0.5) * (film_size.y * finish.w);
+                  velocity *= min(1.0, (24.0 * res) / max(length(velocity), 0.001));
+                }
+              }
+              if (radius > 0.35 || length(velocity) > 0.5) {
+                vec3 acc = col;
+                float total = 1.0;
+                for (int tap = 0; tap < 24; tap++) {
+                  float t = (float(tap) + 0.5) / 24.0;
+                  float angle = float(tap) * 2.39996323;
+                  vec2 disk = vec2(cos(angle), sin(angle)) * (sqrt(t) * radius);
+                  float time = fract(float(tap) * (7.0 / 24.0) + 0.5 / 24.0) - 0.5;
+                  vec2 q = clamp(sampleUv + (disk + time * velocity) * step_uv, lo, hi);
+                  float sample_z = linearDepth(q);
+                  vec3 light = texture2D(tDiffuse, q).rgb;
+                  float y = dot(light, luminance);
+                  float weight = smoothstep(-0.06, -0.005, (sample_z - z) / max(z, 0.001)) * (1.0 + 0.75 * y * y);
+                  acc += light * weight;
+                  total += weight;
+                }
+                col = acc / total;
+              }
+            }
+            if (finish.x > 0.0) {
+              vec2 radial = (film_pos - 0.5) * 1.41421356;
+              vec2 shift = radial * dot(radial, radial) * (finish.x * res) * step_uv;
+              vec2 red_uv = clamp(sampleUv + shift, lo, hi);
+              vec2 blue_uv = clamp(sampleUv - shift, lo, hi);
+              vec3 middle = texture2D(tDiffuse, sampleUv).rgb;
+              vec3 split = vec3(texture2D(tDiffuse, red_uv).r - middle.r, 0.0, texture2D(tDiffuse, blue_uv).b - middle.b);
+              col += split / (1.0 + radius + length(velocity) * 0.5);
+            }
+            if (glass_settings.z > 0.0) {
+              float flare = 0.0;
+              float jitter = fract(52.9829189 * fract(dot(pixel, vec2(0.06711056, 0.00583715)))) - 0.5;
+              for (int tap = -24; tap <= 24; tap++) {
+                float t = (float(tap) + jitter) / 25.0;
+                vec2 q = sampleUv + vec2(t * abs(t) * 0.13 * film_size.x * step_uv.x, 0.0);
+                if (q.x >= lo.x && q.x <= hi.x) {
+                  float y = dot(texture2D(tDiffuse, q).rgb, luminance);
+                  flare += smoothstep(glass_settings.w, 1.0, y) * (1.0 - abs(t)) * (1.0 - abs(t));
+                }
+              }
+              col += vec3(0.32, 0.63, 1.0) * (1.0 - col) * min(1.0, flare * glass_settings.z * 0.085);
+            }
+            if (finish.y > 0.0) {
+              uint h = uint(pixel.x) * 1973u + uint(pixel.y) * 9277u + uint(finish.z) * 26699u;
+              h = (h ^ (h >> 16u)) * 2246822519u;
+              h = (h ^ (h >> 13u)) * 3266489917u;
+              h = h ^ (h >> 16u);
+              float noise_value = float(h & 65535u) / 65535.0 - 0.5;
+              float mid = clamp(dot(col, luminance), 0.0, 1.0);
+              col += (noise_value * finish.y * 0.11) * (0.25 + 3.0 * mid * (1.0 - mid));
+            }
+            col = clamp(col, 0.0, 1.0);
           }
           if (raysA.x > 0.001 && sunScreen.z > 0.001) {
             vec2 delta = (vUv - sunScreen.xy) * (raysA.y / 12.0);
@@ -3424,9 +3512,11 @@ export function createLook(canvasHost, materials = {}, values) {
   let opticsBaseDepth = false;
   let swActive = false;
   let swDepthNeeded = false;
+  let filmActive = false;
+  let filmDepth = false;
   function syncOpticsPass() {
-    opticsPass.enabled = opticsBaseActive || swActive;
-    opticsPass.depthNeeded = opticsBaseDepth || swDepthNeeded;
+    opticsPass.enabled = opticsBaseActive || swActive || filmActive;
+    opticsPass.depthNeeded = opticsBaseDepth || swDepthNeeded || filmDepth;
   }
   composer.addPass(opticsPass);
 
@@ -4428,6 +4518,19 @@ export function createLook(canvasHost, materials = {}, values) {
       opticsPass.material.uniforms.raysA.value.set(raysStrength, opt[11] * M, opt[12] * M, 0);
       const col = opt[13] >>> 0;
       opticsPass.material.uniforms.raysColor.value.set(((col >> 16) & 255) / 255, ((col >> 8) & 255) / 255, (col & 255) / 255);
+      syncOpticsPass();
+    },
+    setFilmLens(values) {
+      if (!values && !filmActive) return;
+      const u = opticsPass.material.uniforms;
+      const v = values ?? new Array(20).fill(0);
+      u.film_lens.value.set(v[0] * M, v[1] * M, v[2] * M, v[3] * M);
+      u.film_finish.value.set(v[4] * M, v[5] * M, v[6], v[7] * M);
+      u.film_x.value.set(v[8] * 1e-6, v[9] * 1e-6, v[10] * 1e-6, v[11] * M);
+      u.film_y.value.set(v[12] * 1e-6, v[13] * 1e-6, v[14] * 1e-6, v[15] * M);
+      u.film_z.value.set(v[16] * 1e-6, v[17] * 1e-6, v[18] * 1e-6, v[19] * M);
+      filmDepth = v[1] > 0 || v[7] > 0;
+      filmActive = filmDepth || v[2] > 0 || v[4] > 0 || v[5] > 0;
       syncOpticsPass();
     },
     setShockwaves(list$) {

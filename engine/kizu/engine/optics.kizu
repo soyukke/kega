@@ -116,6 +116,84 @@ fn optics_clamp(v: f64, low: f64, high: f64) -> f64 {
     return math::clamp<f64>(v, low, high);
 }
 
+pub struct FilmLens {
+    pub focus_depth: f64,
+    pub aperture: f64,
+    pub streak: f64,
+    pub streak_threshold: f64,
+    pub chroma: f64,
+    pub grain: f64,
+    pub grain_seed: i64,
+}
+
+pub fn default_film_lens() -> FilmLens {
+    return FilmLens { focus_depth: 0.0, aperture: 0.0, streak: 0.0, streak_threshold: 0.78, chroma: 0.0, grain: 0.0, grain_seed: 0 };
+}
+
+pub fn film_lens(focus_depth: f64) -> FilmLens {
+    return FilmLens { focus_depth: focus_depth, aperture: 5.8, streak: 0.45, streak_threshold: 0.78, chroma: 0.65, grain: 0.15, grain_seed: 0 };
+}
+
+pub fn set_film_lens(var scene: Scene, lens: FilmLens) -> void {
+    scene.film[0] = mm(optics_clamp(lens.focus_depth, 0.0, 1500.0));
+    scene.film[1] = mm(optics_clamp(lens.aperture, 0.0, 24.0));
+    if scene.film[0] == 0 or scene.film[1] == 0 {
+        scene.film[0] = 0;
+        scene.film[1] = 0;
+    }
+    scene.film[2] = mm(optics_clamp(lens.streak, 0.0, 2.0));
+    scene.film[3] = 0;
+    if scene.film[2] > 0 {
+        scene.film[3] = mm(optics_clamp(lens.streak_threshold, 0.0, 0.999));
+    }
+    scene.film[4] = mm(optics_clamp(lens.chroma, 0.0, 6.0));
+    scene.film[5] = mm(optics_clamp(lens.grain, 0.0, 1.0));
+    scene.film[6] = 0;
+    if scene.film[5] > 0 {
+        scene.film[6] = cast<i32>((lens.grain_seed % 4096 + 4096) % 4096);
+    }
+}
+
+fn film_active(scene: Scene) -> bool {
+    return scene.film[1] > 0 or scene.film[2] > 0 or scene.film[4] > 0 or scene.film[5] > 0 or scene.film[7] > 0;
+}
+
+fn film_axis(value: f64) -> i32 {
+    return cast<i32>(optics_clamp(value, -2000.0, 2000.0) * 1000000.0);
+}
+
+fn film_row(var scene: Scene, at: i64, now: View, prev: View, axis: [3]f64, scale: f64) -> void {
+    // WHY: Reproject a pixel ray times its linear depth. Keep rotation at 1e-6 for subpixel pans and translation in mm.
+    let side = scale * 500.0 / now.scale;
+    scene.film[at] = film_axis(side * (axis[0] * now.rx + axis[2] * now.rz));
+    scene.film[at + 1] = film_axis(side * (axis[0] * now.ux + axis[1] * now.uy + axis[2] * now.uz));
+    scene.film[at + 2] = film_axis(scale * (axis[0] * now.fx + axis[1] * now.fy + axis[2] * now.fz));
+    let shift = (now.ex - prev.ex) * axis[0] + (now.ey - prev.ey) * axis[1] + (now.ez - prev.ez) * axis[2];
+    scene.film[at + 3] = mm(optics_clamp(scale * shift, -2000000.0, 2000000.0));
+}
+
+pub fn set_camera_blur(var scene: Scene, previous: View, shutter: f64) -> void {
+    for 7..20 |i| {
+        scene.film[i] = 0;
+    }
+    let amount = mm(optics_clamp(shutter, 0.0, 1.0));
+    if amount == 0 or !(previous.scale > 0.0) or scene.fov <= 0 {
+        return;
+    }
+    let now = view_of(scene, previous.aspect);
+    if !(now.scale > 0.0) or now.uy < 0.000001 or previous.uy < 0.000001 {
+        return;
+    }
+    if now.ex == previous.ex and now.ey == previous.ey and now.ez == previous.ez and now.fx == previous.fx and now.fy == previous.fy and now.fz == previous.fz and now.scale == previous.scale {
+        return;
+    }
+    scene.film[7] = amount;
+    let zoom = previous.scale / 500.0;
+    film_row(var scene, 8, now, previous, [3]f64{ previous.rx, 0.0, previous.rz }, zoom);
+    film_row(var scene, 12, now, previous, [3]f64{ previous.ux, previous.uy, previous.uz }, zoom);
+    film_row(var scene, 16, now, previous, [3]f64{ previous.fx, previous.fy, previous.fz }, 1.0);
+}
+
 pub fn set_optics(var scene: Scene, optics: Optics) -> void {
     scene.optics = true;
     scene.opt[0] = mm(optics_clamp(optics.dof_strength, 0.0, 1.0));
@@ -137,7 +215,7 @@ pub fn set_optics(var scene: Scene, optics: Optics) -> void {
 }
 
 pub fn optics_post_active(scene: Scene) -> bool {
-    if scene.shockwaves > 0 {
+    if scene.shockwaves > 0 or film_active(scene) {
         return true;
     }
     if !scene.optics {
@@ -147,6 +225,9 @@ pub fn optics_post_active(scene: Scene) -> bool {
 }
 
 pub fn optics_depth_needed(scene: Scene) -> bool {
+    if scene.film[1] > 0 or scene.film[7] > 0 {
+        return true;
+    }
     for 0..scene.shockwaves |i| {
         if scene.sw[i * shockwave_stride() + 11] > 0 {
             return true;
