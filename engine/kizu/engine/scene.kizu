@@ -144,6 +144,7 @@ pub struct Scene {
     pub wo: [64]i32,
     pub optics: bool,
     pub opt: [16]i32,
+    pub film: [20]i32,
     pub contacts: i64,
     pub ct: [256]i32,
     pub shafts: i64,
@@ -346,6 +347,7 @@ pub fn new_scene() -> Scene {
         wo: [64]i32{},
         optics: false,
         opt: [16]i32{},
+        film: [20]i32{},
         contacts: 0,
         ct: [256]i32{},
         shafts: 0,
@@ -391,6 +393,7 @@ pub fn clear_scene(var scene: Scene) -> void {
     scene.water_ripples = 0;
     scene.water_obstacles = 0;
     scene.optics = false;
+    scene.film = [20]i32{};
     scene.contacts = 0;
     scene.shafts = 0;
     scene.motes = 0;
@@ -1212,13 +1215,27 @@ pub fn scene_fingerprint(scene: Scene) -> i64 {
     if scene.waters > 0 {
         hash = mix_waters(scene, hash);
     }
-    if scene.cuts > 0 or scene.melts > 0 or scene.optics or scene.contacts > 0 or scene.shafts > 0 or scene.motes > 0 or scene.resonance or scene.coats > 0 or scene.sways > 0 or scene.shockwaves > 0 {
+    if has_optics(scene) {
         hash = mix_optics(scene, hash);
     }
     return hash;
 }
 
+fn has_optics(scene: Scene) -> bool {
+    return scene.cuts > 0 or scene.melts > 0 or scene.optics or scene.contacts > 0 or scene.shafts > 0 or scene.motes > 0 or scene.resonance or scene.coats > 0 or scene.sways > 0 or scene.shockwaves > 0 or film_active(scene);
+}
+
+fn opt_kinds() -> i64 {
+    return 11;
+}
+
 pub fn opt_count(scene: Scene, kind: i64) -> i64 {
+    if kind == 10 {
+        if film_active(scene) {
+            return 1;
+        }
+        return 0;
+    }
     if kind == 7 { return scene.cuts; }
     if kind == 8 { return scene.melts; }
     if kind == 9 { return scene.shockwaves; }
@@ -1253,6 +1270,7 @@ pub fn opt_stride(kind: i64) -> i64 {
     if kind == 7 { return 6; }
     if kind == 8 { return 10; }
     if kind == 9 { return shockwave_stride(); }
+    if kind == 10 { return 20; }
     if kind == 0 or kind == 2 {
         return 16;
     }
@@ -1275,6 +1293,7 @@ pub fn opt_at(scene: Scene, kind: i64, idx: i64) -> i32 {
     if kind == 7 { return scene.cut_data[idx]; }
     if kind == 8 { return scene.melt_data[idx]; }
     if kind == 9 { return scene.sw[idx]; }
+    if kind == 10 { return scene.film[idx]; }
     if kind == 0 {
         return scene.opt[idx];
     }
@@ -1298,7 +1317,7 @@ pub fn opt_at(scene: Scene, kind: i64, idx: i64) -> i32 {
 
 fn mix_optics(scene: Scene, start: i64) -> i64 {
     var hash = start;
-    for 0..10 |kind| {
+    for 0..opt_kinds() |kind| {
         let count = opt_count(scene, kind);
         if count > 0 {
             hash = mix(hash, count + 13001 + kind * 7);
