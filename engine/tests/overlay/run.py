@@ -62,6 +62,7 @@ def run(work):
     if "--web" in sys.argv:
         subprocess.run([kizu, "build", "--target", "wasm32-browser", "--emit", "esm", "-o", str(work / "dist"), str(package)], check=True)
         shutil.copy(ROOT / "engine/web/overlay.js", work)
+        shutil.copy(ROOT / "engine/web/panorama.js", work)
         shutil.copy(ROOT / "engine/web/photo.js", work)
         shutil.copy(ROOT / "engine/web/font-widths.js", work)
         shutil.copy(ROOT / "engine/web/text-lines.js", work)
