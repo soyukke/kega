@@ -1,0 +1,331 @@
+import probe::engine;
+import std;
+import std::math;
+import std::mem;
+
+fn image_name(id: i64) -> []u8 {
+    if id == 0 {
+        return "band.png";
+    }
+    if id == 1 {
+        return "top.png";
+    }
+    if id == 2 {
+        return "bottom.png";
+    }
+    return "full180.png";
+}
+
+fn words(id: i64) -> []u8 {
+    return "";
+}
+
+fn shot_names(n: i64) -> []u8 {
+    if n == 0 {
+        return "front";
+    }
+    if n == 1 {
+        return "seam";
+    }
+    if n == 2 {
+        return "lookup";
+    }
+    if n == 3 {
+        return "lookdown";
+    }
+    if n == 4 {
+        return "diagonal";
+    }
+    return "full180";
+}
+
+fn deg(d: f64) -> f64 {
+    return d * 3.141592653589793 / 180.0;
+}
+
+fn scene(var o: engine::Overlay, mode: i64) -> void {
+    if mode == 5 {
+        let _ = engine::rect(var o, 1, 889.0, 500.0, 1778.0, 1000.0, 0x102040, 1.0);
+        var spec = engine::panorama_spec(3);
+        spec.yaw = 0.4;
+        spec.pitch = 0.1;
+        spec.fov = deg(70.0);
+        spec.vertical_fov_deg = 180.0;
+        let idx = engine::draw_panorama(var o, 2, 889.0, 500.0, 1200.0, 700.0, spec, 0xffffff, 0.85);
+        engine::set_clip(var o, idx, 400.0, 200.0, 978.0, 600.0);
+        return;
+    }
+    var spec = engine::panorama_spec(0);
+    spec.top_cap_image = 1;
+    spec.bottom_cap_image = 2;
+    spec.fov = deg(70.0);
+    spec.vertical_fov_deg = 90.0;
+    var color: i64 = 0xffffff;
+    if mode == 0 {
+        spec.yaw = 0.0;
+        spec.pitch = 0.0;
+    } else if mode == 1 {
+        spec.yaw = 3.141592653589793;
+        spec.pitch = 0.0;
+    } else if mode == 2 {
+        spec.yaw = 0.0;
+        spec.pitch = deg(85.0);
+    } else if mode == 3 {
+        spec.yaw = 0.0;
+        spec.pitch = deg(-85.0);
+    } else if mode == 4 {
+        spec.yaw = 0.65;
+        spec.pitch = 0.30;
+        spec.roll = 0.18;
+        spec.fov = deg(75.0);
+        spec.cap_fov_deg = 100.0;
+        spec.cap_blend_deg = 4.0;
+        spec.brightness = 1.15;
+        color = 0xf0e6dc;
+    }
+    let _ = engine::draw_panorama(var o, 10, 889.0, 500.0, 1778.0, 1000.0, spec, color, 1.0);
+}
+
+export "browser" fn draw(n: i32) -> i32 {
+    var frame = engine::new_frame();
+    scene(var frame.overlay, cast<i64>(n));
+    engine::emit_frame(var frame);
+    return 1;
+}
+
+export "browser" fn draw_pan(step: i32) -> i32 {
+    var frame = engine::new_frame();
+    var spec = engine::panorama_spec(0);
+    spec.top_cap_image = 1;
+    spec.bottom_cap_image = 2;
+    spec.yaw = cast<f64>(step) * 0.05;
+    spec.pitch = 0.25 * math::sin<f64>(cast<f64>(step) * 0.08);
+    spec.fov = deg(70.0);
+    spec.vertical_fov_deg = 90.0;
+    let _ = engine::draw_panorama(var frame.overlay, 10, 889.0, 500.0, 1778.0, 1000.0, spec, 0xffffff, 1.0);
+    engine::emit_frame(var frame);
+    return 1;
+}
+
+export "browser" fn tables() -> i32 {
+    engine::emit_images(image_name, 4);
+    return 1;
+}
+
+fn shot_name(dir: []u8, n: i64) -> std::mem::Error!std::string::String {
+    let allocator = mem::page_allocator();
+    var out = try std::string::from_bytes_alloc(allocator, dir);
+    errdefer out.deinit(allocator);
+    try out.append_bytes_alloc(allocator, shot_names(n));
+    try out.append_bytes_alloc(allocator, ".raw");
+    return move out;
+}
+
+fn shoot(dir: []u8) -> bool {
+    let assets = engine::shots_assets(image_name, 4);
+    let look = engine::default_look();
+    var done = true;
+    comptime if std::target::is_windows() {
+        var shots = engine::win_shots_open(assets, look, 1280, 720);
+        if !shots.ready {
+            print("panorama: no GPU");
+            return true;
+        }
+        for 0..6 |m| {
+            var frame = engine::new_frame();
+            scene(var frame.overlay, m);
+            var name = shot_name(dir, m) catch return false;
+            defer name.deinit(mem::page_allocator());
+            let path = name.as_bytes();
+            done = engine::win_shots_frame(var shots, frame, words, path) and done;
+        }
+        done = engine::win_shots_close(var shots) and done;
+    } else {
+        var shots = engine::mac_shots_open(assets, look, 1280, 720);
+        if !shots.ready {
+            print("panorama: no GPU");
+            return true;
+        }
+        for 0..6 |m| {
+            var frame = engine::new_frame();
+            scene(var frame.overlay, m);
+            var name = shot_name(dir, m) catch return false;
+            defer name.deinit(mem::page_allocator());
+            let path = name.as_bytes();
+            done = engine::mac_shots_frame(var shots, frame, words, path) and done;
+        }
+        done = engine::mac_shots_close(var shots) and done;
+    }
+    return done;
+}
+
+fn studio_name(dir: []u8, n: i64) -> std::mem::Error!std::string::String {
+    let allocator = mem::page_allocator();
+    var out = try std::string::from_bytes_alloc(allocator, dir);
+    errdefer out.deinit(allocator);
+    try out.append_bytes_alloc(allocator, "studio-");
+    try out.append_bytes_alloc(allocator, shot_names(n));
+    try out.append_bytes_alloc(allocator, ".raw");
+    return move out;
+}
+
+fn shoot_studio(dir: []u8) -> bool {
+    comptime if !std::target::is_windows() {
+        let assets = engine::shots_assets(image_name, 4);
+        let look = engine::default_look();
+        let viewer = engine::new_viewer();
+        let unit = 720.0 / 1000.0;
+        let layout = engine::studio_layout(1280.0 / unit);
+        let allocator = mem::page_allocator();
+        var line = std::string::from_bytes_alloc(allocator, "stage") catch return false;
+        defer line.deinit(allocator);
+        let parts = [4]f64{ layout.stage_x * unit, layout.stage_y * unit, layout.stage_w * unit, layout.stage_h * unit };
+        for 0..4 |k| {
+            line.append_bytes_alloc(allocator, " ") catch return false;
+            std::fmt::append_i64_alloc(allocator, var line, cast<i64>(math::round<f64>(parts[k] * 1000000.0))) catch return false;
+        }
+        let said = line.as_bytes();
+        print(said);
+        let modes = [3]i64{ 0, 1, 2 };
+        for 0..3 |k| {
+            var frame = engine::new_frame();
+            scene(var frame.overlay, modes[k]);
+            var name = studio_name(dir, modes[k]) catch return false;
+            defer name.deinit(mem::page_allocator());
+            let path = name.as_bytes();
+            let done = engine::mac_shot_studio(frame, words, assets, look, viewer, 1280, 720, path);
+            if !done {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+fn bench_mac(dir: []u8) -> bool {
+    comptime if !std::target::is_windows() {
+        let assets = engine::shots_assets(image_name, 4);
+        let look = engine::default_look();
+        var shots = engine::mac_shots_open(assets, look, 1280, 720);
+        if !shots.ready {
+            print("panorama: no GPU");
+            return true;
+        }
+        let allocator = mem::page_allocator();
+        var out = std::string::from_bytes_alloc(allocator, dir) catch return false;
+        defer out.deinit(allocator);
+        out.append_bytes_alloc(allocator, "bench.raw") catch return false;
+        let path = out.as_bytes();
+        var frame = engine::new_frame();
+        var spec = engine::panorama_spec(0);
+        spec.top_cap_image = 1;
+        spec.bottom_cap_image = 2;
+        spec.fov = deg(70.0);
+        spec.vertical_fov_deg = 90.0;
+        let _ = engine::draw_panorama(var frame.overlay, 10, 889.0, 500.0, 1778.0, 1000.0, spec, 0xffffff, 1.0);
+        let _ = engine::mac_shots_frame(var shots, frame, words, path);
+        let frames = 60;
+        for 0..frames |k| {
+            engine::clear_frame(var frame);
+            spec.yaw = cast<f64>(k) * 0.05;
+            spec.pitch = 0.25 * math::sin<f64>(cast<f64>(k) * 0.08);
+            let _ = engine::draw_panorama(var frame.overlay, 10, 889.0, 500.0, 1778.0, 1000.0, spec, 0xffffff, 1.0);
+            if !engine::mac_shots_frame(var shots, frame, words, path) {
+                let _ = engine::mac_shots_close(var shots);
+                return false;
+            }
+        }
+        let _ = engine::mac_shots_close(var shots);
+    }
+    return true;
+}
+
+fn stored() -> bool {
+    var frame = engine::new_frame();
+    let bad = engine::panorama_spec(-1);
+    if engine::draw_panorama(var frame.overlay, 1, 100.0, 100.0, 100.0, 100.0, bad, 0xffffff, 1.0) >= 0 {
+        print("panorama: negative band image accepted");
+        return false;
+    }
+    let def = engine::panorama_spec(0);
+    if engine::draw_panorama(var frame.overlay, 1, 100.0, 100.0, 0.0, 100.0, def, 0xffffff, 1.0) >= 0 or frame.overlay.args_used != 0 {
+        print("panorama: zero size accepted");
+        return false;
+    }
+    var spec = engine::panorama_spec(0);
+    spec.top_cap_image = 1;
+    spec.bottom_cap_image = 2;
+    spec.yaw = 7.283185307179586;
+    spec.pitch = 2.0;
+    spec.roll = -0.25;
+    spec.fov = 1.25;
+    spec.vertical_fov_deg = 90.0;
+    spec.cap_fov_deg = 0.0;
+    spec.cap_blend_deg = 4.0;
+    spec.brightness = 1.5;
+    let idx = engine::draw_panorama(var frame.overlay, 7, 889.0, 500.0, 1778.0, 1000.0, spec, 0xffeedd, 0.9);
+    if idx != 0 or !engine::is_panorama(frame.overlay, idx) or frame.overlay.args_used != 4 {
+        print("panorama: draw_panorama did not store 4 args");
+        return false;
+    }
+    if engine::panorama_band(frame.overlay, idx) != 0 or engine::panorama_top_cap(frame.overlay, idx) != 1 or engine::panorama_bottom_cap(frame.overlay, idx) != 2 {
+        print("panorama: image ids mismatch");
+        return false;
+    }
+    if math::abs<f64>(engine::panorama_yaw(frame.overlay, idx) - 1.0) > 0.00001 {
+        print("panorama: yaw wrap mismatch");
+        return false;
+    }
+    if math::abs<f64>(engine::panorama_pitch(frame.overlay, idx) - 1.570796) > 0.00001 {
+        print("panorama: pitch clamp mismatch");
+        return false;
+    }
+    if math::abs<f64>(engine::panorama_cap_fov_deg(frame.overlay, idx) - 90.0) > 0.00001 {
+        print("panorama: auto cap_fov_deg mismatch");
+        return false;
+    }
+    if math::abs<f64>(engine::panorama_brightness(frame.overlay, idx) - 1.5) > 0.00001 {
+        print("panorama: brightness mismatch");
+        return false;
+    }
+    let fp1 = engine::overlay_fingerprint(frame.overlay);
+    engine::clear_frame(var frame);
+    spec.yaw = 7.383185307179586;
+    let _ = engine::draw_panorama(var frame.overlay, 7, 889.0, 500.0, 1778.0, 1000.0, spec, 0xffeedd, 0.9);
+    if engine::overlay_fingerprint(frame.overlay) == fp1 {
+        print("panorama: fingerprint did not change on yaw change");
+        return false;
+    }
+    return true;
+}
+
+pub fn main() -> std::process::Error!std::process::ExitStatus {
+    if !stored() {
+        return std::process::ExitStatus::Failure;
+    }
+    comptime if std::target::is_native() {
+        if std::process::arg_count() > 0 {
+            let dir = try std::process::arg(0);
+            if std::process::arg_count() > 1 {
+                let mode = try std::process::arg(1);
+                if mem::equal_bytes(mode, "bench") {
+                    if !bench_mac(dir) {
+                        print("panorama: bench failed");
+                        return std::process::ExitStatus::Failure;
+                    }
+                    return std::process::ExitStatus::Success;
+                }
+                if !shoot_studio(dir) {
+                    print("panorama: studio failed");
+                    return std::process::ExitStatus::Failure;
+                }
+                return std::process::ExitStatus::Success;
+            }
+            if !shoot(dir) {
+                print("panorama: failed");
+                return std::process::ExitStatus::Failure;
+            }
+        }
+    }
+    return std::process::ExitStatus::Success;
+}

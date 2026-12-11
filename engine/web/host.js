@@ -9,7 +9,7 @@
 // app_done / app_actions / app_snapshot / app_share / texts / sounds / look / font (あれば app_link / urls)。
 // 書体は wasm の font が渡す GameFont の file を、ページの隣の fonts/ から読む (file が空なら既定の書体、読めなければ止める)。
 
-import { BLEND_ADD, DEFAULT_FONT, addWarpArg, appendRawBytes, drawOverlay, fillText, untint } from "./overlay.js";
+import { BLEND_ADD, DEFAULT_FONT, addPanoramaArg, addWarpArg, appendRawBytes, drawOverlay, fillText, untint } from "./overlay.js";
 import { readMetrics, sendWidths } from "./font-widths.js";
 import * as sound from "./audio.js";
 import { startDebug } from "./debug.js";
@@ -408,6 +408,7 @@ export async function start(config) {
         return;
       }
       if (addWarpArg(it, kind, value, extra)) return;
+      if (addPanoramaArg(it, kind, value, extra)) return;
       if (kind === 7) {
         appendRawBytes(it, value, extra);
         return;
