@@ -1310,3 +1310,22 @@ test は tests・web/dist・Luau 出力を含める。`generated` ルールも `
 各ホストは隣り合う同じ ID の、不透明かつ 1 部品のメッシュを最大 64 配置ずつ送る。色・発光・鏡面反射・フレネルが同じ配置をまとめ、位置・回転・大きさは各インスタンスへ渡す。Mac と Windows はカラー、影、遮蔽用のパスで同じ処理を使う。Web は Three.js の `InstancedMesh` を使い、通常の影のパスにも渡す。透過、複数部品、カット面、メルト、モーフ、個別の塗膜や揺れ、局所座標に依存する高度な材質は個別に描く。光の殻は別のパスで引き続き描く。Web ではミラー、せん断、テンプレート内の変換を持つ場合も個別描画にする。デスクトップの透過ソートは枠を 512 より増やした場面で 8192 項目まで扱う。
 
 `engine/tests/mesh_instances/run.py` は 2048 配置の場面で、同じ形を 2 つの ID に交互に振り分けた個別描画とショットを比較する。既定枠と最大枠での超過、指紋の native/Wasm 一致、WebGL2 の indexed instanced draw を検査する。`--windows` を渡すと Windows 機の WARP ショットも比較する。Windows の検査専用 exe はスタック予約を 32 MiB にして、予算検査と手続き型メッシュの生成・撮影を同じプロセスで実行する。
+
+## GPU 正距円筒 360° パノラマ描画
+
+`engine/kizu/engine/panorama.kizu` の `draw_panorama` (`overlay_panorama()` = 10) と `PanoramaSpec` (`panorama_spec(band_image)`) は、横 360° の正距円筒帯テクスチャ (縦画角 `vertical_fov_deg`、既定 90°、1..180°) と任意の天井・床キャップ (`top_cap_image`・`bottom_cap_image`、既定 -1) を、透視カメラ (`yaw`・`pitch`・`roll`・`fov`、単位 rad) から画素ごとに直接サンプリングして描く。
+
+### 投影とキャップ合成の式
+
+- CPU 側 (`panorama_basis`) が `(yaw, pitch, roll, fov, aspect)` から 3 本のカメラ基底ベクトル `fwd`・`right`・`up` を倍精度で計算し、フラグメントシェーダは画素中心 `(nx, ny)` ごとに `d = normalize(fwd + nx * right + ny * up)` のみで 3D 視線を作る。3D 空間の任意の直線はスクリーン上でも厳密な直線になり、網分割 (`set_warp`) のような画面端の折れは生じない。
+- 帯の UV は `az = atan2(d.x, d.z)`・`el = asin(clamp(d.y, -1, 1))` から `u = fract(az / 2π + 0.5)`・`v = clamp(0.5 - el / vfov_rad, 0, 1)` とし、水平 `REPEAT`・垂直 `CLAMP_TO_EDGE` の線形補間で 360° のつなぎ目をシームレスに結ぶ。
+- 天井キャップ (`d.y > 0`)・床キャップ (`d.y < 0`) は極方向からの平面透視投影 (`cap_fov_deg`、0 なら `clamp(180 - vertical_fov_deg, 10, 170)` で 90° 帯に対し 90° キューブマップ面に一致) で `cap_u = 0.5 + (d.x / |d.y|) * scale`・`cap_v = 0.5 ± (d.z / |d.y|) * scale` (`+` が天井、`-` が床) を引き、境界 `half_band` 付近を `cap_blend_deg` の smoothstep とキャップ alpha で帯へ合成する。最後に `color` × `brightness` を掛け premultiplied alpha で出力する。
+
+### ABI とホストごとの経路
+
+- `Overlay` 構造体の大きさは増やさず、`text[i]` に帯、`a[i]`・`b[i]` に上下キャップの画像番号を入れ、残りの 8 つの実数は共有 `arg_*` テーブルへ `arg_kind_panorama()` = 10 の 4 エントリ (1e-6 固定小数点) で積む。Wasm 境界の `draw_overlay` / `draw_arg` をそのまま使い、`overlay_fingerprint` にも自動で含まれる。
+- **Mac**: 通常実行と `shot`/`shots` は `mac_gpu.kizu` (`ov_pano_vertex` / `ov_pano_fragment`) と `mac_overlay_gpu.kizu` が Metal GPU で直接描く。開発ウィンドウ (`studio`) の CoreGraphics 経路は `mac_overlay.kizu` の `draw_panorama_cg` が同一式で描く。
+- **Web**: `engine/web/panorama.js` が three.js に依存しない軽量 WebGL2 (WebGL1 フォールバック付き) オフスクリーン canvas に 1 ドローコールで描き、2D overlay canvas へ 1:1 画素コピー (`imageSmoothingEnabled = false`) する。`scene: false` の 2D ゲームでもそのまま GPU 描画でき、WebGL 非対応環境のみ CPU フォールバックへ落ちる。
+- **Windows**: `win_gpu.kizu` が `overlay` 先頭に並ぶ通常合成のパノラマを Direct3D 11 (`pano_fragment`、帯テクスチャを SRV キャッシュ) で 3D の直後に直接描き、`win_overlay.kizu` はその分の CPU 塗りと dirty 領域を飛ばす。2D 部品の後に差し込む・加算合成のパノラマは `win_warp.kizu` の `win_panorama_cpu` が同一式で描く。
+- **Roblox**: `engine/roblox/src/Overlay.luau` は他の画像系コマンドと同じく無視する。
+- 検査は `engine/tests/panorama/run.py` (`panorama-test` ルール。直線保持・360° つなぎ目・±85° キャップ・全天 180° とクリップ・Mac/Web 一致を検証、`--bench` で 8192×2048 帯の速度比較、`--windows` で Windows 実機比較)。
