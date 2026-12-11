@@ -836,7 +836,111 @@ if (kegaCoat.x > 0.001 || kegaCoat.z > 0.001) {
   }
 }
 
+const GAME_SURFACE = "";
+const GAME_POST = "";
+
+function surfaceShader(shader, game) {
+  Object.assign(shader.uniforms, game);
+  shader.vertexShader = "varying vec3 gameWorld;\n" + shader.vertexShader.replace(
+    "#include <project_vertex>", "#include <project_vertex>\ngameWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;");
+  shader.fragmentShader = `
+    varying vec3 gameWorld;
+    uniform mat4 gameInverse;
+    uniform int gameId;
+    uniform vec4 gameParams;
+    vec3 gameSurface(int shaderId, vec4 p, vec3 rgb, vec3 localPos, vec3 worldPos, vec3 normalDir, vec3 viewDir) {
+      ${GAME_SURFACE}
+      return rgb;
+    }
+  ` + shader.fragmentShader.replace("#include <opaque_fragment>", `
+    if (gameId > 0) outgoingLight = gameSurface(gameId, gameParams, outgoingLight,
+      (gameInverse * vec4(gameWorld, 1.0)).xyz, gameWorld,
+      inverseTransformDirection(normal, viewMatrix), normalize(cameraPosition - gameWorld));
+    #include <opaque_fragment>`);
+}
+
+function gameMotionMaterial() {
+  const mat = new THREE.ShaderMaterial({
+    uniforms: { oldModel: { value: new THREE.Matrix4() }, moving: { value: false } },
+    vertexShader: `
+      #include <common>
+      #include <morphtarget_pars_vertex>
+      uniform mat4 oldModel;
+      uniform bool moving;
+      varying vec4 previousClip, nowClip;
+      void main() {
+        #include <begin_vertex>
+        #include <morphtarget_vertex>
+        #include <project_vertex>
+        nowClip = gl_Position;
+        previousClip = moving ? projectionMatrix * viewMatrix * oldModel * vec4(transformed, 1.0) : nowClip;
+      }`,
+    fragmentShader: `
+      varying vec4 previousClip, nowClip;
+      void main() {
+        vec2 motion = previousClip.w > 0.0001 ?
+          (previousClip.xy / previousClip.w - nowClip.xy / nowClip.w) * vec2(0.5, -0.5) : vec2(0.0);
+        gl_FragColor = vec4(motion, 0.0, 1.0);
+      }`,
+  });
+  mat.onBeforeRender = (renderer, scene, camera, geometry, object) => {
+    const prev = object.userData.gamePrevious;
+    mat.uniforms.moving.value = !!prev;
+    if (prev) mat.uniforms.oldModel.value.multiplyMatrices(prev, object.matrixWorld);
+    mat.uniformsNeedUpdate = true;
+  };
+  return mat;
+}
+
+function gamePass(optics) {
+  return new ShaderPass(new THREE.ShaderMaterial({
+    depthWrite: false, depthTest: false,
+    uniforms: {
+      tDiffuse: { value: null }, tDepth: { value: optics.depth.depthTexture }, tMotion: { value: optics.depth.texture },
+      gameSize: { value: optics.bufSize }, gamePlanes: { value: new THREE.Vector3() },
+      shaderId: { value: 0 }, p: { value: new THREE.Vector4() }, hasMotion: { value: false },
+    },
+    vertexShader: `varying vec2 screenPos;
+      void main() {
+        screenPos = vec2(uv.x, 1.0 - uv.y);
+        gl_Position = vec4(position.xy, 0.0, 1.0);
+      }`,
+    fragmentShader: `
+      varying vec2 screenPos;
+      uniform sampler2D tDiffuse, tDepth, tMotion;
+      uniform vec2 gameSize;
+      uniform vec3 gamePlanes;
+      uniform int shaderId;
+      uniform vec4 p;
+      uniform bool hasMotion;
+      vec2 coord(vec2 q) { return clamp(vec2(q.x, 1.0 - q.y), 0.5 / gameSize, 1.0 - 0.5 / gameSize); }
+      vec3 colorAt(vec2 q) { return texture2D(tDiffuse, coord(q)).rgb; }
+      float depthAt(vec2 q) {
+        float d = texture2D(tDepth, coord(q)).r;
+        float a = gamePlanes.x, b = gamePlanes.y;
+        return d >= 0.99999 ? b : a * b / (b - d * (b - a));
+      }
+      void main() {
+        vec2 uv = screenPos;
+        vec4 src = texture2D(tDiffuse, coord(uv));
+        vec3 rgb = src.rgb;
+        vec2 pixel = 1.0 / gameSize;
+        vec2 motion = hasMotion ? texture2D(tMotion, coord(uv)).xy : vec2(0.0);
+        float depth = depthAt(uv);
+        float focal = gamePlanes.z;
+        vec2 ray = (uv - 0.5) * vec2(gameSize.x / gameSize.y, -1.0) * (2.0 * focal);
+        float dx = depthAt(uv + vec2(pixel.x, 0.0)) - depth;
+        float dy = depthAt(uv + vec2(0.0, pixel.y)) - depth;
+        float footprint = depth * 2.0 * focal * pixel.y;
+        vec3 normalDir = normalize(vec3(dx, -dy, footprint + dot(ray, vec2(dx, -dy))));
+        ${GAME_POST}
+        gl_FragColor = vec4(clamp(rgb, 0.0, 1.0), src.a);
+      }`,
+  }));
+}
+
 function codeShader(material, shader, specular) {
+  if (material.userData.game) surfaceShader(shader, material.userData.game);
   if (material.userData.kegaPbr) pbrShader(shader, material, specular);
   if (material.userData.kegaDetail) detailShader(shader, material.userData.kegaDetail);
   if (material.userData.kegaFactors === true) factorShader(shader);
@@ -844,7 +948,7 @@ function codeShader(material, shader, specular) {
 }
 function codeKey(material) {
   const d = material.userData.kegaDiorama;
-  return `${material.userData.kegaPbr ? "-pbr" : ""}${material.userData.kegaDetail ? "-detail" : ""}${material.userData.kegaFactors === true ? "-factors" : ""}${d ? (d.lit ? "-dio-lit" : "-dio-basic") : ""}`;
+  return `${material.userData.game ? "-game" : ""}${material.userData.kegaPbr ? "-pbr" : ""}${material.userData.kegaDetail ? "-detail" : ""}${material.userData.kegaFactors === true ? "-factors" : ""}${d ? (d.lit ? "-dio-lit" : "-dio-basic") : ""}`;
 }
 function withCode(material) {
   if (codeKey(material) === "") return material;
@@ -2968,7 +3072,12 @@ class OpticsPass extends Pass {
     const background = scene.background;
     const shadows = renderer.shadowMap.autoUpdate;
     scene.background = null;
-    scene.overrideMaterial = this.plain;
+    if (this.motionActive && !this.motionMaterial) {
+      this.motionMaterial = gameMotionMaterial();
+      this.depth.dispose();
+      this.depth.texture.type = THREE.HalfFloatType;
+    }
+    scene.overrideMaterial = this.motionActive ? this.motionMaterial : this.plain;
     renderer.shadowMap.autoUpdate = false;
     const prevTarget = renderer.getRenderTarget();
     renderer.setRenderTarget(this.depth);
@@ -3407,6 +3516,14 @@ export function createLook(canvasHost, materials = {}, values) {
   const spec = lookOf(values);
   const shade = spec.shade;
   const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true, powerPreference: "high-performance" });
+  if (GAME_SURFACE || GAME_POST) {
+    renderer.debug.onShaderError = (gl, program, vert, frag) => {
+      const source = gl.getShaderSource(frag);
+      const kind = source.includes("gameSurface(") ? "surface" : "post";
+      const log = gl.getShaderInfoLog(frag).replace(/(ERROR: )(\d+):/g, `$1shaders/$2.${kind}:`);
+      throw new Error([gl.getProgramInfoLog(program), gl.getShaderInfoLog(vert), log].filter(Boolean).join("\n"));
+    };
+  }
   renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = spec.exposure;
@@ -3519,6 +3636,31 @@ export function createLook(canvasHost, materials = {}, values) {
     opticsPass.depthNeeded = opticsBaseDepth || swDepthNeeded || filmDepth;
   }
   composer.addPass(opticsPass);
+  const gamePasses = [];
+  let activePasses = 0;
+  let gameInputs = 0;
+  let beforeLens = 0;
+  function setPasses(rows) {
+    if (!activePasses && !rows.length) return;
+    let before = 0;
+    while (before < rows.length && rows[before][0] < 0) ++before;
+    const reorder = activePasses !== rows.length || before !== beforeLens;
+    if (reorder) {
+      for (let i = 0; i < activePasses; ++i) composer.removePass(gamePasses[i]);
+      beforeLens = before;
+    }
+    activePasses = rows.length;
+    gameInputs = 0;
+    rows.forEach(([id, ...params], index) => {
+      gameInputs |= params[4];
+      const pass = gamePasses[index] ??= gamePass(opticsPass);
+      pass.uniforms.shaderId.value = Math.abs(id);
+      pass.uniforms.p.value.fromArray(params).multiplyScalar(M);
+      if (!reorder) return;
+      if (id < 0) composer.insertPass(pass, composer.passes.indexOf(opticsPass));
+      else composer.addPass(pass);
+    });
+  }
 
   const dioramaShared = {
     kegaOptContact: { value: new THREE.Vector4(0, 0.45, 0, 0) },
@@ -3821,7 +3963,7 @@ export function createLook(canvasHost, materials = {}, values) {
   }
 
   function batchable(m) {
-    if (m.clip || m.melts || m.morphs || m.auras || m.coat || m.sway || m.scale <= 0) return false;
+    if (m.surface || m.previous || m.clip || m.melts || m.morphs || m.auras || m.coat || m.sway || m.scale <= 0) return false;
     const [a, b, c, d, e, f, g, h, i] = m.basis;
     const tolerance = 500000;
     return Math.abs(a * b + d * e + g * h) < tolerance &&
@@ -4308,6 +4450,7 @@ export function createLook(canvasHost, materials = {}, values) {
     // メッシュ (kizu の draw_mesh の引数)。basis は行優先の 3x3 (1/100000)、scale は 1/1000。
     // auras: その前の draw_mesh_aura (kizu の set_mesh_aura) の値 (色・強さ 1/1000・幅 mm・模様・足し算・秒 1/1000)。
     setMeshes(list$) {
+      opticsPass.moving = false;
       const used = [];
       const auraUsed = [];
       let auras = 0;
@@ -4336,8 +4479,39 @@ export function createLook(canvasHost, materials = {}, values) {
         const copy = meshCopy(m.id, k);
         placeMesh(copy.object.matrix, m);
         copy.object.matrixWorldNeedsUpdate = true;
-        if ((m.clip || m.melts) && !copy.materials) copy.key = undefined;
+        if (m.previous || copy.previous) {
+          if (m.previous) {
+            opticsPass.moving = true;
+            copy.previous ??= new THREE.Matrix4();
+            const [x, y, z, ...pose] = m.previous;
+            placeMesh(copy.previous, { x, y, z, basis: pose.slice(0, 9), scale: pose[9] });
+            copy.previous.multiply(meshMatrix.copy(copy.object.matrix).invert());
+          } else copy.previous = null;
+          copy.object.traverse(node => {
+            if (node.isMesh) node.userData.gamePrevious = copy.previous;
+          });
+        }
+        if ((m.surface || m.clip || m.melts) && !copy.materials) copy.key = undefined;
         paint(copy, m.color, m.glow, m.specular ?? 1000, m.fresnel ?? m.specular ?? 1000, m.coat, m.sway);
+        if (m.surface && !copy.game) {
+          copy.game = {
+            gameInverse: { value: new THREE.Matrix4() },
+            gameId: { value: 0 }, gameParams: { value: new THREE.Vector4() },
+          };
+          for (const { material } of copy.materials) {
+            if (!material.isMeshStandardMaterial) continue;
+            material.userData.game = copy.game;
+            if (!copy.csg && !copy.specular) withCode(material);
+            material.needsUpdate = true;
+          }
+        }
+        if (copy.game) {
+          copy.game.gameId.value = m.surface?.[0] ?? 0;
+          if (m.surface) {
+            copy.game.gameParams.value.fromArray(m.surface, 1).multiplyScalar(M);
+            copy.game.gameInverse.value.copy(copy.object.matrix).invert();
+          }
+        }
         applyMeshCuts(copy, m);
         applyMorphs(copy.object, m.morphs);
         for (const a of m.auras ?? []) {
@@ -4495,6 +4669,7 @@ export function createLook(canvasHost, materials = {}, values) {
       lightBreath = 1 + pulse * (0.35 * bass + 0.2 * Math.sin(phase * 6.2831853));
       opticsPass.material.uniforms.sunScreen.value.w = 1 + pulse * (0.28 * bass + 0.16 * Math.sin(phase * 6.2831853));
     },
+    setPasses,
     setOptics(opt) {
       if (!opt) {
         dioramaShared.kegaOptContact.value.set(0, 0.45, 0, 0);
@@ -4704,8 +4879,15 @@ export function createLook(canvasHost, materials = {}, values) {
       view.updateProjectionMatrix();
     },
     render() {
+      opticsPass.motionActive = (gameInputs & 2) !== 0 && opticsPass.moving;
+      if (puffDepthNeeded || (gameInputs & 1) || opticsPass.motionActive) opticsPass.renderDepth(renderer);
+      else if (activePasses) renderer.getDrawingBufferSize(opticsPass.bufSize);
+      for (let i = 0; i < activePasses; ++i) {
+        const u = gamePasses[i].uniforms;
+        u.gamePlanes.value.set(view.near, view.far, 1 / view.projectionMatrix.elements[5]);
+        u.hasMotion.value = opticsPass.motionActive;
+      }
       if (puffDepthNeeded) {
-        opticsPass.renderDepth(renderer);
         puffPlanes.value.set(view.near, view.far);
         renderer.getDrawingBufferSize(puffViewport.value);
       }
