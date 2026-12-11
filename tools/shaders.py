@@ -111,10 +111,13 @@ def prepare(game, out):
     for target in ("mac", "win"):
         path = module / f"{target}_gpu.kizu"
         source = path.read_text()
-        for kind in blocks:
+        for kind, entries in blocks.items():
+            # An empty line would terminate the enclosing Kizu multiline string.
+            if not entries:
+                continue
             prefix = " " * 8 + r"\\"
             source = replace(source, prefix + "// GAME_" + kind.upper(),
-                             "\n".join(prefix + line for line in dispatch(blocks[kind], kind, target).splitlines()))
+                             "\n".join(prefix + line for line in dispatch(entries, kind, target).splitlines()))
         path.write_text(source)
 
 
