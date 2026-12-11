@@ -71,6 +71,7 @@ def main():
         for name in ["browser.html", "check.mjs"]:
             shutil.copy(HERE / name, dist)
         shutil.copy(ROOT / "engine/web/overlay.js", dist)
+        shutil.copy(ROOT / "engine/web/panorama.js", dist)
         shutil.copy(ROOT / "engine/web/photo.js", dist)
         shutil.copy(ROOT / "engine/web/font-widths.js", dist)
         shutil.copy(ROOT / "engine/web/text-lines.js", dist)
