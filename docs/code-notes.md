@@ -447,7 +447,7 @@ arm64 (AAPCS64) では、double 2〜4 個の構造体 (NSPoint・NSSize・NSRect
 - `note_pcm_play`・`note_pcm_pause`・`note_pcm_stop`・`note_pcm_seek`・`note_pcm_volume` (`1011..1015`) と `pcm_play` ほか: 動的 PCM スロット (`0..15`) の再生制御をワンショットの `Notes` として host に送る。`start_ms < 0` は現在位置から再開 (`>= 0` はシークして再生)、`c = 1` はループ、`volume` の b はミリ単位の倍率 (`0..2000`)。`Notes` のワンショット管理を使うため未消費フレーム以外では再送されない。
 - ゲーム固有の知らせ (`kind < 1000`) と `feature_on_note` (512): Web は `start` の `config.onNote(kind, a, b, c, { stage, lang, aspect, send })`、Roblox は `Host.run` の `options.onNote(kind, a, b, c, host)` が受ける (`engine/web/host-notes.js`)。`onNote` が渡された Web (ただし `?record`・`?at`・`?verify` を除く) と Roblox は `event_feature` に `feature_on_note` (512) を含める。Web の `#stage` に DOM 要素を重ねた場合、ポインタロック中でなければキャンバス以外への `pointerdown`・`pointermove`・`wheel`・`contextmenu` を舞台の入力へ流さない (`isStageSurface`)。キーボード入力 (`keydown`・`keyup`) も `#stage` 内の重ねた DOM 要素からの分だけを分離し、`window.dispatchEvent(new KeyboardEvent(...))` のような非 `Node` の `EventTarget` は `stage.contains` を呼ばずに舞台へ通す (`isStageOverlayTarget`)。
 - `note_language`: 言語を替える (a は言語の番号。表の無い言語や 0 なら OS の言語に戻す)。host は文言の表・言語ごとの書体・言語ごとの画像 (images/<言語コード>) をその言語で引き、`event_language` を送る (Mac・Windows・Roblox は次のフレームから、Web は表と書体と画像を読み終えてから)。Mac・Windows は `mac_use_texts`・`win_use_texts` (2 言語の焼いた表だけなら `mac_use_languages(&var mac, 日本語の表, 英語の表)`) を呼んだ時だけ替える (呼ばなければ今までどおり OS の言語のまま)。
-- 文言の表 (`languages.kizu` の `GameTexts` と、Mac・Windows の `mac_words.kizu` の `Words`): 焼いた表は `GameTexts` の `key`・`ja`・`en` (番号 → 文)、3 つ目からの言語は `web/texts/<言語コード>.txt` (UTF-8 の「key=文」の行。# の行と空の行は飛ばし、文の中の `\n` は改行、`\\` は \)。host が言語を選ぶ順は、頼まれた言語 → OS の言語 → 英語 → 表のある最初の言語 (表があるのは、ファイルがある言語と、焼いた日本語・英語に空でない文がある言語)。文を引く順は、その言語のファイル → (日本語なら) 焼いた日本語 → 英語のファイル → 焼いた英語 → 焼いた日本語 (どの host も同じ。Web は `text.js`、Roblox は `Text.luau`)。Mac・Windows は今の言語と英語のファイルだけを `malloc` に読んで持ち (`Words`。描く時は 2048 byte の buffer に写す)、言語を替えると読み直す。build は texts/ を .app・exe (pack)・headless の素材の根に写し、Web は engine/texts.txt に一覧を書いて、今の言語と英語のファイルを始める前に、ほかは替える時に読む。Roblox は build (`kizu2luau.py --texts`) がゲームのモジュールの `text_files` に表を入れる。verify の assets の段はファイルの名前 (言語コード) と行の形を確かめる。言語ごとの書体は `GameTexts.font(言語)` (`same_font` ならゲームの `GameFont`。Mac は CoreText に登録し直し、Windows は GDI+ の private font、Web は FontFace で、その言語の表の字を先に読む。Roblox はまだ)。起動時の言語をプレイヤーが選んだ物にするには、ゲームが選んだ言語を `note_save` で残し、`event_load` で受けた時に `note_language` を出す。headless の shot・layout は今までどおり `KEGA_LANG` で言語を決める。
+- 文言の表 (`languages.kizu` の `GameTexts` と、Mac・Windows の `mac_words.kizu` の `Words`): 焼いた表は `GameTexts` の `key`・`ja`・`en` (番号 → 文)、3 つ目からの言語は `web/texts/<言語コード>.txt` (UTF-8 の「key=文」の行。# の行と空の行は飛ばし、文の中の `\n` は改行、`\\` は \)。host が言語を選ぶ順は、頼まれた言語 → OS の言語 → 英語 → 表のある最初の言語 (表があるのは、ファイルがある言語と、焼いた日本語・英語に空でない文がある言語)。文を引く順は、その言語のファイル → (日本語なら) 焼いた日本語 → 英語のファイル → 焼いた英語 → 焼いた日本語 (どの host も同じ。Web は `text.js`、Roblox は `Text.luau`)。Mac・Windows は今の言語と英語のファイルだけを `malloc` に読んで持ち (`Words`。描く時は 2048 byte の buffer に写す)、言語を替えると読み直す。build は texts/ を .app・`.pak`・headless の素材の根に写し、Web は engine/texts.txt に一覧を書いて、今の言語と英語のファイルを始める前に、ほかは替える時に読む。Roblox は build (`kizu2luau.py --texts`) がゲームのモジュールの `text_files` に表を入れる。verify の assets の段はファイルの名前 (言語コード) と行の形を確かめる。言語ごとの書体は `GameTexts.font(言語)` (`same_font` ならゲームの `GameFont`。Mac は CoreText に登録し直し、Windows は GDI+ の private font、Web は FontFace で、その言語の表の字を先に読む。Roblox はまだ)。起動時の言語をプレイヤーが選んだ物にするには、ゲームが選んだ言語を `note_save` で残し、`event_load` で受けた時に `note_language` を出す。headless の shot・layout は今までどおり `KEGA_LANG` で言語を決める。
 
 ## engine/kizu/engine/saves.kizu
 
@@ -608,7 +608,7 @@ grid はドットの格子 (画面の高さのドットの数。0 なら揃え�
 - `set_button`: 押せる物にする (押されると host が event_button でこの番号を返す)。
 - ドットの格子は使う時だけ混ぜる (使わないゲームのハッシュを変えない)。
 - `GameFont`: ゲームが同梱するフォント。ゲームは `game::font()` に 1 か所で書き、desktop は `Assets` で、Web は browser の `font` export (`emit_font`) で渡す。file はアセットのルートの fonts から読む (Web はページの隣の fonts/ を FontFace で)。mac_name は PostScript 名、family はフォントの名前 (Web の FontFace の名前。Windows は名前で探さず、足したファイルの先頭のファミリーを使う。GDI+ が探す名前は太さまで入った名前の表の 1 番で、ゲームが書く名前と食い違いやすいため)。読めなければ host は止まる (既定のフォントへ落とさない)。
-- `Assets` (`assets.kizu`): ゲームのアセットの表 (フォント・効果音の表・メッシュの表・画面に重ねる画像の表)。アセットの場所は書かず、host がアセットのルートで決める: .app は Contents/Resources、Windows は exe の末尾に付けた物 (無ければ exe の隣)、headless (build/<名前>) は build/<名前>-assets (native の build が fonts・audio・images を <ゲーム>/web から、meshes を build/<名前>-meshes から symlink で張る)。中は fonts/<file>・audio/<名前>.wav (Mac は .mp3 も)・meshes/<名前>.mesh・images/<file> (画像の表の名前はファイルの名前そのまま。例 `star.png`。番号は `max_images()` = 512 まで)。Web は browser の binding の `images` export が `emit_images(名前の関数, 数)` で同じ表を渡し、host がページの隣の images/ から始める前に全部読む (読めなければ止まる)。言語ごとの画像: images/ja/<file>・images/en/<file> があれば、host はプレイヤーの言語 (Mac は `mac_japanese`、Windows は `win_japanese`、Web は `chooseLanguage`) の物を images/<file> より先に使う (大きさは同じにする。Web はどれがあるかを build が engine/images.txt に書く)。`mac_use_assets`・`win_use_assets` (と shot) は `mac_assets_ready`・`win_assets_ready` で確かめてから読む。確かめるのは、在るか・メッシュの頭 8 byte・画像が読めるか (images/<file> と、在れば両方の言語の物)。`mac_check_assets`・`win_check_assets` (headless の `assets` と verify の assets のステップ) はそれに加えて、images/ja・images/en に表に無い名前のファイルが無いか (. で始まる物は見ない) を確かめ、悪い物を全部出す。BGM (songs) は対象にしない。
+- `Assets` (`assets.kizu`): ゲームのアセットの表 (フォント・効果音の表・メッシュの表・画面に重ねる画像の表)。アセットの場所は書かず、host がアセットのルートで決める: .app は Contents/Resources、Windows は exe の隣の同名の `.pak` (無ければ個別フォルダ)、headless (build/<名前>) は build/<名前>-assets (native の build が fonts・audio・images を <ゲーム>/web から、meshes を build/<名前>-meshes から symlink で張る)。中は fonts/<file>・audio/<名前>.wav (Mac は .mp3 も)・meshes/<名前>.mesh・images/<file> (画像の表の名前はファイルの名前そのまま。例 `star.png`。番号は `max_images()` = 512 まで)。Web は browser の binding の `images` export が `emit_images(名前の関数, 数)` で同じ表を渡し、host がページの隣の images/ から始める前に全部読む (読めなければ止まる)。言語ごとの画像: images/ja/<file>・images/en/<file> があれば、host はプレイヤーの言語 (Mac は `mac_japanese`、Windows は `win_japanese`、Web は `chooseLanguage`) の物を images/<file> より先に使う (大きさは同じにする。Web はどれがあるかを build が engine/images.txt に書く)。`mac_use_assets`・`win_use_assets` (と shot) は `mac_assets_ready`・`win_assets_ready` で確かめてから読む。確かめるのは、在るか・メッシュの頭 8 byte・画像が読めるか (images/<file> と、在れば両方の言語の物)。`mac_check_assets`・`win_check_assets` (headless の `assets` と verify の assets のステップ) はそれに加えて、images/ja・images/en に表に無い名前のファイルが無いか (. で始まる物は見ない) を確かめ、悪い物を全部出す。BGM (songs) は対象にしない。
 - `system_font`: 同梱のフォントを使わない (host の既定のフォントで描く)。
 - 加算 (`set_blend(o, i, blend_add())`。既定は `blend_normal()`): 部品の「色 × alpha」を、その下に見える色 (先に描いた 2D と 3D の画面) に足す (overlay の `blend` は u8、0 普通・1 加算。0 でない時だけハッシュと `draw_blend` に入る)。後に描いた普通の部品は、その光も普通に覆う。式は最後の絵で「普通の重ね方の絵 + 光」で、Mac・Windows・Web で同じ (0..255 に収める所だけ順が違い、明るい所で 1 段階ずれうる)。
   - Mac (`paint_item`): 部品の範囲 (`blend_box`) の alpha を `Canvas.alphas` に取っておき、範囲で切り抜いて plus-lighter (27) で描き、alpha を戻す。重ねる 2D の絵 (alpha を掛けてある BGRA) は色だけが増え、Metal が「2D + 3D × (1 - alpha)」で重ねる時に光が 3D にも足される。
@@ -790,7 +790,7 @@ Windows の BGM (`WinMusic`)。`win_use_music(&var win, 曲の名前の関数, �
 mp3 は Media Foundation の source reader でメモリから 16 bit の PCM に直す。160 秒の層で約 28 MB)。層ごとに XAudio2 の source voice を作り、
 無限に回す buffer を入れ、同じ操作の組 (operation set) で同時に始める。曲を替える時は、層 0 の再生位置 (SamplesPlayed。曲の中の位置なので速さを変えてもずれない)
 で次の小節の頭を待って始め (コマごとに見るので最大 1 コマ遅れる)、古い曲を bar/8 を今の速さ (rate × sound_speed) で割った秒で消す。
-声の速さは rate × sound_speed (`sound_rate` で 4 まで。声の最大の速さは 4)。exe には audio/bgm_* の mp3 だけを入れる (効果音の mp3 は入れない。tools/pack.py)。
+声の速さは rate × sound_speed (`sound_rate` で 4 まで。声の最大の速さは 4)。mp3 は audio/bgm_* だけを `.pak` に入れる (効果音の mp3 は入れない。tools/pack.py)。
 ```
 
 - `win_voice_seconds`: 層 0 の声が曲の中で進んだ秒。XAUDIO2_VOICE_STATE は packed(1) なので、SamplesPlayed は byte 12 から (`win_pcm_voice_state` で読む)。
@@ -923,12 +923,12 @@ binding 層の物なので、Luau には変換しない。
 ## engine/kizu/engine/win_assets.kizu
 
 ```text
-Windows のアセットを読む。exe の末尾に付けた物 (tools/pack.py) を先に探し、無ければ exe の隣のフォルダから読む (開発中と headless はこちら)。
+Windows のアセットを読む。exe の拡張子を .pak に替えたファイル (tools/pack.py) を先に探し、無ければ exe の隣のフォルダから読む (開発用)。
 末尾の形 (little endian): ファイルの中身 … | 目次 | "KEGAPAK1" | 目次の位置 (u64)。目次は数 (u32) と、ファイルごとに名前の長さ (u32)・名前・位置 (u64)・大きさ (u64)。
 名前は "<種類>/<名前><拡張子>" (例 audio/se_hit.wav・images/ja/title.png・meshes/cat.mesh)。
 ```
 
-- `win_asset`: 1 つのアセットをメモリ (VirtualAlloc) に読む。読むたびに exe を開いて目次を引く (アセットは始めに 1 回ずつ読むだけなので、目次を持ち続けない)。使い終えたら `win_free`。
+- `win_asset`: 1 つのアセットをメモリ (VirtualAlloc) に読む。読むたびに `.pak` を開いて目次を引く (アセットは始めに 1 回ずつ読むだけなので、目次を持ち続けない)。使い終えたら `win_free`。
 - `win_picture`: PNG のバイト列から GDI+ の bitmap を作る (SHCreateMemStream で写した IStream から。bitmap が生きている間 stream を放さないので、組で持ち `win_drop_picture` で放す)。
 - `win_image`: 画面に重ねる画像。プレイヤーの言語の images/<ja|en>/<file> を先に、無ければ images/<file>。
 
@@ -937,7 +937,7 @@ Windows のアセットを読む。exe の末尾に付けた物 (tools/pack.py) 
 -  次の説明
 
 ```text
-Windows の効果音。audio の <名前>.wav (16 bit などの PCM。./kega build <ゲーム> win が web/audio を exe に入れる) を
+Windows の効果音。audio の <名前>.wav (16 bit などの PCM。./kega build <ゲーム> win が web/audio を `.pak` に入れる) を
 XAudio2 (Windows 10 から入っている xaudio2_9.dll) で鳴らす。Mac (mac_audio.kizu) と同じく、同じ音が重なってよいよう 1 つの音に 4 つの声を持ち、順に使う。
 高さ (pitch) は `SetFrequencyRatio`。.mp3 は読まない。binding 層なので Luau には変換しない。
 全部の音の速さ (`sound_speed`) は声ごとに掛ける (XAudio2 には全体の速さを変える所が無い): 効果音の声は鳴らし始めた pitch を覚えて (`voice_pitch`)、
@@ -1237,7 +1237,7 @@ kega: ゲームを作る・配信する・確かめるコマンド。リポジ�
 - `build_luau`: Luau (Roblox 用): kizu ir を build/luau/<ゲーム>.luau に変換する。Roblox の host が呼ぶ関数 (host_root) と kega.json の luau_roots (テストが呼ぶ関数など。<module>::<関数>) から届く関数だけ。
 - Roblox の host (engine/roblox/src/Host.luau) がどのゲームでも呼ぶ関数。
 - `build_roblox`: Roblox の place (build/<ゲーム>.rbxlx)。Roblox Studio で開いて Play する。
-- `build_win`: Windows 版: build/<ゲーム>-win に <ゲーム>.exe を置き、web/audio (.wav)・web/fonts・web/images と build/<ゲーム>-meshes を `tools/pack.py` で exe の末尾に付ける (Godot の 1 つの exe と同じ。exe だけを写せば遊べる)。web/licenses だけは隣に写す (プレイヤーが読めるように)。`web/icon.ico` (または `web/icon.png` から生成した `.ico`) がある時だけ、`tools/icon.py` が `x86_64-w64-mingw32-windres` で COFF リソース (`LANGUAGE 0, 0`・ID `1`) を作る。Kizu は Windows 向けの最終リンクで lld-link を直接呼ぶので、一時 sysroot に lld-link のラッパーを置き、そこからリソースをリンクする。アイコンの内容を sysroot のパスに含めて Kizu のキャッシュを分ける。埋め込み後は `check-pe` で `RT_GROUP_ICON` #1 を確かめ、`pack.py` を流す。Mac・Linux から作るには llvm-mingw が要る (LLVM_MINGW=<llvm-mingw の dir>。無ければ build/toolchain/llvm-mingw-* か PATH の x86_64-w64-mingw32-ld)。
+- `build_win`: Windows 版: build/<ゲーム>-win に <ゲーム>.exe を置き、web/audio・web/fonts・web/images・web/texts と build/<ゲーム>-meshes を `tools/pack.py` で隣の `<ゲーム>.pak` にまとめる。web/licenses だけは隣に写す (プレイヤーが読めるように)。`web/icon.ico` (または `web/icon.png` から生成した `.ico`) がある時だけ、`tools/icon.py` が `x86_64-w64-mingw32-windres` で COFF リソース (`LANGUAGE 0, 0`・ID `1`) を作る。Kizu は Windows 向けの最終リンクで lld-link を直接呼ぶので、一時 sysroot に lld-link のラッパーを置き、そこからリソースをリンクする。アイコンの内容を sysroot のパスに含めて Kizu のキャッシュを分ける。埋め込み後は `check-pe` で `RT_GROUP_ICON` #1 を確かめ、`pack.py` を流す。Mac・Linux から作るには llvm-mingw が要る (LLVM_MINGW=<llvm-mingw の dir>。無ければ build/toolchain/llvm-mingw-* か PATH の x86_64-w64-mingw32-ld)。
 - `build_mac`: Mac 版: build/<ゲーム>.app を作る。中身は native の binary (.app から起動されるとウィンドウを開く。ゲームの main と desktop binding) と Info.plist、`web/icon.icns` (または `web/icon.png` から `tools/icon.py` で生成した `.icns`) がある時だけの `Contents/Resources/icon.icns` と `CFBundleIconFile` で、ad-hoc の署名をする (kizu が binary の隣に書く build の記録は、署名の邪魔なので消す)。macOS 13 から動く。名前は kega.json の title、バージョンは kizu.toml の version。
 - `test`: kega.json の tests を順に回す。どのテストにも <headless> <wasm の dir> <Luau の dir> を渡す。 .mjs は node で、.luau は build/luau で luau -O2 で回す。tests/luau_<名前>.luau は build/luau/<名前>.luau に写しておく (driver など。Luau に変換したゲームと engine/roblox の Text・Pool の隣に置く)。 kega.json の targets (省略できる。has_roblox・targets_known) に roblox が無ければ Luau を作らず、.luau を飛ばし、Luau の dir は `-` にする。知らないターゲットの名前は落とす。
 - `verify`: Roblox の host (ゲームの roblox/src と engine/roblox/src) を luau-lsp で検査する。問題が 1 つでもあれば失敗する。 engine/roblox の Studio 無しで確かめられる所 (保存の Save.luau) も luau CLI で回す。 変更の後に流す検査。どれかが落ちても残りも流し、落ちた所をまとめて見せる。

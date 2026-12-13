@@ -4,6 +4,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import uuid
 from pathlib import Path
 from fixture import make
 
@@ -82,17 +83,22 @@ def main():
         if "--windows" in sys.argv:
             mingw = os.environ.get("LLVM_MINGW") or next((str(p) for p in sorted((ROOT / "build/toolchain").glob("llvm-mingw-*")) if p.is_dir()), "")
             env = {**os.environ, "PATH": f"{mingw}/bin:{os.environ['PATH']}"} if mingw else os.environ
-            exe = work / "plasma-beam.exe"
+            exe = work / "probe.exe"
             subprocess.run([kizu, "build", "--target", "native", "--triple", "x86_64-w64-windows-gnu", "-o", str(exe), str(package)], check=True, env=env)
-            subprocess.run(["python3", str(ROOT / "tools/pack.py"), str(exe), str(work / "probe-assets"), "meshes"], check=True)
+            pak = exe.with_suffix(".pak")
+            subprocess.run(["python3", str(ROOT / "tools/pack.py"), pak, work / "probe-assets", "meshes"], check=True)
             host = os.environ.get("KEGA_WIN_HOST", "mywin")
-            subprocess.run(["scp", "-q", str(exe), f"{host}:kega-plasma-beam.exe"], check=True)
-            subprocess.run(["ssh", host, "mkdir kega-plasma-beam 2>nul & kega-plasma-beam.exe kega-plasma-beam\\"], check=True)
+            remote = "kega-mesh-cuts-" + uuid.uuid4().hex
             win = work / "win"
             win.mkdir()
-            for name in NAMES:
-                subprocess.run(["scp", "-q", f"{host}:kega-plasma-beam/{name}", str(win / name)], check=True)
-            subprocess.run(["ssh", host, "del kega-plasma-beam.exe & rmdir /s /q kega-plasma-beam"], check=True)
+            subprocess.run(["ssh", host, f"mkdir {remote}"], check=True)
+            try:
+                subprocess.run(["scp", "-q", exe, pak, f"{host}:{remote}/"], check=True)
+                subprocess.run(["ssh", host, f"{remote}\\probe.exe {remote}/"], check=True)
+                for name in NAMES:
+                    subprocess.run(["scp", "-q", f"{host}:{remote}/{name}", win / name], check=True)
+            finally:
+                subprocess.run(["ssh", host, f"rmdir /s /q {remote}"], check=True)
             pictures += [str(win), "windows"]
         if "--no-web" not in sys.argv:
             web = work / "web"
