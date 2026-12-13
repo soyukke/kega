@@ -2515,12 +2515,18 @@ pub struct WinGpu {
     photo_full_width: i64,
     photo_full_height: i64,
     pub photo_asks: PhotoAsks,
+    photo_pending_staging: [8]usize,
+    photo_pending_slot: [8]i64,
+    photo_pending_w: [8]i64,
+    photo_pending_h: [8]i64,
+    photo_pending_count: i64,
     view_full: usize,
     view_full_target: usize,
     view_full_view: usize,
     view_full_width: i64,
     view_full_height: i64,
     pub failed: bool,
+    pub low_vram: bool,
     samples: i64,
 }
 
@@ -2639,7 +2645,7 @@ pub fn win_address_words(view: []usize) -> usize {
 }
 
 pub fn win_open_gpu(device: usize, context: usize) -> WinGpu {
-    var gpu = WinGpu { device: device, context: context, shape_vs: 0, shape_ps: 0, shadow_vs: 0, mesh_vs: 0, mesh_ps: 0, aura_vs: 0, aura_ps: 0, glass_ps: 0, puff_vs: 0, puff_ps: 0, water_vs: 0, water_ps: 0, water_cb: 0, shaft_vs: 0, shaft_ps: 0, shaft_buf: 0, optics_ps: 0, game_ps: 0, game_cb: 0, motion_ps: 0, motion_target: 0, motion_view: 0, swap_target: 0, swap_view: 0, opt_tex: 0, opt_target: 0, opt_view: 0, puffs: 0, puffs_view: 0, mark: 0, mesh_shadow_vs: 0, mesh_shadow_ps: 0, mesh_poses: 0, part: 0, caster: 0, spot_view: [4]usize{}, spot_target: [4]usize{}, seen_view: 0, seen_target: 0, dim_view: 0, dim_target: 0, dim_ps: 0, blur_ps: 0, chain_ps: 0, join_ps: 0, compat_filter_ps: 0, compat_down_ps: 0, compat_up_ps: 0, post_made: false, shaders_ready: false, shaders_post: false, dxbc_data: 0, dxbc_size: 0, dxbc_loaded: false, d3dcompile_fn: 0, even: 0, ldr: 0, ldr_view: 0, hdr: 0, hdr_view: 0, hdr_many: 0, hdr_target: 0, glow_a_target: [7]usize{}, glow_a_view: [7]usize{}, glow_b_target: [7]usize{}, glow_b_view: [7]usize{}, glow_w: [7]i64{}, glow_h: [7]i64{}, smooth: 0, depth_read: 0, white: 0, color: 0, color_target: 0, meshes: new_models(), look: default_look(), sky_vs: 0, sky_ps: 0, overlay_ps: 0, pano_ps: 0, pano_cb: 0, pano_wrap: 0, pano_srvs: [512]usize{}, pano_lang: -1, uniform: 0, batch: 0, place: 0, verts: 0, verts_view: 0, instances: 0, instances_view: 0, first: [5]i64{}, count: [5]i64{}, shadow_view: 0, shadow_target: 0, shadow_made: 0, compare: 0, solid: 0, sides: [4]usize{}, depth_less: 0, depth_always: 0, blend: 0, depth_target: 0, depth_width: 0, depth_height: 0, layer: 0, layer_view: 0, layer_width: 0, layer_serial: -1, layer_height: 0, photo_ps: 0, photo_full: 0, photo_full_target: 0, photo_full_view: 0, photo_full_width: 0, photo_full_height: 0, photo_asks: new_photo_asks(), view_full: 0, view_full_target: 0, view_full_view: 0, view_full_width: 0, view_full_height: 0, failed: false, samples: 0 };
+    var gpu = WinGpu { device: device, context: context, shape_vs: 0, shape_ps: 0, shadow_vs: 0, mesh_vs: 0, mesh_ps: 0, aura_vs: 0, aura_ps: 0, glass_ps: 0, puff_vs: 0, puff_ps: 0, water_vs: 0, water_ps: 0, water_cb: 0, shaft_vs: 0, shaft_ps: 0, shaft_buf: 0, optics_ps: 0, game_ps: 0, game_cb: 0, motion_ps: 0, motion_target: 0, motion_view: 0, swap_target: 0, swap_view: 0, opt_tex: 0, opt_target: 0, opt_view: 0, puffs: 0, puffs_view: 0, mark: 0, mesh_shadow_vs: 0, mesh_shadow_ps: 0, mesh_poses: 0, part: 0, caster: 0, spot_view: [4]usize{}, spot_target: [4]usize{}, seen_view: 0, seen_target: 0, dim_view: 0, dim_target: 0, dim_ps: 0, blur_ps: 0, chain_ps: 0, join_ps: 0, compat_filter_ps: 0, compat_down_ps: 0, compat_up_ps: 0, post_made: false, shaders_ready: false, shaders_post: false, dxbc_data: 0, dxbc_size: 0, dxbc_loaded: false, d3dcompile_fn: 0, even: 0, ldr: 0, ldr_view: 0, hdr: 0, hdr_view: 0, hdr_many: 0, hdr_target: 0, glow_a_target: [7]usize{}, glow_a_view: [7]usize{}, glow_b_target: [7]usize{}, glow_b_view: [7]usize{}, glow_w: [7]i64{}, glow_h: [7]i64{}, smooth: 0, depth_read: 0, white: 0, color: 0, color_target: 0, meshes: new_models(), look: default_look(), sky_vs: 0, sky_ps: 0, overlay_ps: 0, pano_ps: 0, pano_cb: 0, pano_wrap: 0, pano_srvs: [512]usize{}, pano_lang: -1, uniform: 0, batch: 0, place: 0, verts: 0, verts_view: 0, instances: 0, instances_view: 0, first: [5]i64{}, count: [5]i64{}, shadow_view: 0, shadow_target: 0, shadow_made: 0, compare: 0, solid: 0, sides: [4]usize{}, depth_less: 0, depth_always: 0, blend: 0, depth_target: 0, depth_width: 0, depth_height: 0, layer: 0, layer_view: 0, layer_width: 0, layer_serial: -1, layer_height: 0, photo_ps: 0, photo_full: 0, photo_full_target: 0, photo_full_view: 0, photo_full_width: 0, photo_full_height: 0, photo_asks: new_photo_asks(), photo_pending_staging: [8]usize{}, photo_pending_slot: [8]i64{}, photo_pending_w: [8]i64{}, photo_pending_h: [8]i64{}, photo_pending_count: 0, view_full: 0, view_full_target: 0, view_full_view: 0, view_full_width: 0, view_full_height: 0, failed: false, low_vram: false, samples: 0 };
     if device == 0 or context == 0 {
         print("win: no Direct3D 11 device");
         gpu.failed = true;
@@ -3010,7 +3016,10 @@ fn win_make_shadow(var gpu: WinGpu, size: i64) -> void {
 }
 
 fn win_fit_shadow(var gpu: WinGpu) -> void {
-    let size = math::max<i64>(gpu.look.shadow_size, 1);
+    var size = math::max<i64>(gpu.look.shadow_size, 1);
+    if gpu.low_vram and size > 1024 {
+        size = 1024;
+    }
     if size != gpu.shadow_made {
         win_release(gpu.shadow_target);
         win_release(gpu.shadow_view);
@@ -3033,6 +3042,9 @@ fn win_sample_formats(device: usize, count: i64) -> bool {
 }
 
 fn win_msaa_count(gpu: WinGpu) -> i64 {
+    if gpu.low_vram {
+        return 1;
+    }
     var count = msaa_asked(gpu.look);
     while count > 1 and !win_sample_formats(gpu.device, count) {
         count = msaa_below(count);
@@ -4213,10 +4225,231 @@ fn win_fit_photo_full(var gpu: WinGpu, width: i64, height: i64) -> bool {
     return gpu.photo_full_target != 0 and gpu.photo_full_view != 0;
 }
 
+pub fn win_close_gpu(var gpu: WinGpu) -> void {
+    win_release(gpu.shape_vs);
+    win_release(gpu.shape_ps);
+    win_release(gpu.shadow_vs);
+    win_release(gpu.mesh_vs);
+    win_release(gpu.mesh_ps);
+    win_release(gpu.aura_vs);
+    win_release(gpu.aura_ps);
+    win_release(gpu.glass_ps);
+    win_release(gpu.puff_vs);
+    win_release(gpu.puff_ps);
+    win_release(gpu.water_vs);
+    win_release(gpu.water_ps);
+    win_release(gpu.water_cb);
+    win_release(gpu.shaft_vs);
+    win_release(gpu.shaft_ps);
+    win_release(gpu.shaft_buf);
+    win_release(gpu.optics_ps);
+    win_release(gpu.game_ps);
+    win_release(gpu.game_cb);
+    win_release(gpu.motion_ps);
+    win_release(gpu.motion_target);
+    win_release(gpu.motion_view);
+    win_release(gpu.swap_target);
+    win_release(gpu.swap_view);
+    win_release(gpu.opt_tex);
+    win_release(gpu.opt_target);
+    win_release(gpu.opt_view);
+    win_release(gpu.puffs);
+    win_release(gpu.puffs_view);
+    win_release(gpu.mark);
+    win_release(gpu.mesh_shadow_vs);
+    win_release(gpu.mesh_shadow_ps);
+    win_release(gpu.mesh_poses);
+    win_release(gpu.part);
+    win_release(gpu.caster);
+    for 0..4 |k| {
+        win_release(gpu.spot_view[k]);
+        win_release(gpu.spot_target[k]);
+    }
+    win_release(gpu.seen_view);
+    win_release(gpu.seen_target);
+    win_release(gpu.dim_view);
+    win_release(gpu.dim_target);
+    win_release(gpu.dim_ps);
+    win_release(gpu.blur_ps);
+    win_release(gpu.chain_ps);
+    win_release(gpu.join_ps);
+    win_release(gpu.compat_filter_ps);
+    win_release(gpu.compat_down_ps);
+    win_release(gpu.compat_up_ps);
+    win_release(gpu.even);
+    win_release(gpu.ldr);
+    win_release(gpu.ldr_view);
+    win_release(gpu.hdr);
+    win_release(gpu.hdr_view);
+    win_release(gpu.hdr_many);
+    win_release(gpu.hdr_target);
+    for 0..7 |k| {
+        win_release(gpu.glow_a_target[k]);
+        win_release(gpu.glow_a_view[k]);
+        win_release(gpu.glow_b_target[k]);
+        win_release(gpu.glow_b_view[k]);
+    }
+    win_release(gpu.smooth);
+    win_release(gpu.depth_read);
+    win_release(gpu.white);
+    win_release(gpu.color);
+    win_release(gpu.color_target);
+    win_release(gpu.sky_vs);
+    win_release(gpu.sky_ps);
+    win_release(gpu.overlay_ps);
+    win_release(gpu.pano_ps);
+    win_release(gpu.pano_cb);
+    win_release(gpu.pano_wrap);
+    for 0..512 |k| {
+        win_release(gpu.pano_srvs[k]);
+    }
+    win_release(gpu.uniform);
+    win_release(gpu.batch);
+    win_release(gpu.place);
+    win_release(gpu.verts);
+    win_release(gpu.verts_view);
+    win_release(gpu.instances);
+    win_release(gpu.instances_view);
+    win_release(gpu.shadow_view);
+    win_release(gpu.shadow_target);
+    win_release(gpu.compare);
+    win_release(gpu.solid);
+    for 0..4 |k| {
+        win_release(gpu.sides[k]);
+    }
+    win_release(gpu.depth_less);
+    win_release(gpu.depth_always);
+    win_release(gpu.blend);
+    win_release(gpu.depth_target);
+    win_release(gpu.layer);
+    win_release(gpu.layer_view);
+    win_release(gpu.photo_ps);
+    win_release(gpu.photo_full_view);
+    win_release(gpu.photo_full_target);
+    win_release(gpu.photo_full);
+    for 0..gpu.photo_pending_count |k| {
+        win_release(gpu.photo_pending_staging[k]);
+        gpu.photo_pending_staging[k] = 0;
+    }
+    gpu.photo_pending_count = 0;
+    win_views_done(var gpu);
+    if gpu.dxbc_data != 0 {
+        win_free(WinLoaded { data: gpu.dxbc_data, size: gpu.dxbc_size });
+        gpu.dxbc_data = 0;
+        gpu.dxbc_size = 0;
+    }
+    win_release(gpu.context);
+    win_release(gpu.device);
+    gpu.context = 0;
+    gpu.device = 0;
+}
+
+fn win_poll_pending_photos(var gpu: WinGpu, var canvas: WinCanvas, var results: PhotoResults, blocking: bool) -> void {
+    var keep = 0;
+    let c = gpu.context;
+    var map_flags: usize = 1048576;
+    if blocking {
+        map_flags = 0;
+    }
+    for 0..gpu.photo_pending_count |i| {
+        let staging = gpu.photo_pending_staging[i];
+        let slot = gpu.photo_pending_slot[i];
+        let w = gpu.photo_pending_w[i];
+        let h = gpu.photo_pending_h[i];
+        var mapped = [2]usize{};
+        var hr: i32 = -1;
+        var ptr0: usize = 0;
+        var row: i64 = 0;
+        {
+            let mapped_view = mapped.as_mut_slice();
+            let mapped_at = win_mut_address_words(var mapped_view);
+            hr = win_call5(c, 14, staging, 0, 1, map_flags, mapped_at);
+            ptr0 = mapped_view[0];
+            row = cast<i64>(mapped_view[1] % 4294967296);
+        }
+        if hr == -2005270518 and !blocking {
+            gpu.photo_pending_staging[keep] = staging;
+            gpu.photo_pending_slot[keep] = slot;
+            gpu.photo_pending_w[keep] = w;
+            gpu.photo_pending_h[keep] = h;
+            keep = keep + 1;
+            continue;
+        }
+        var made = false;
+        if hr >= 0 {
+            if row >= w * 4 {
+                made = win_canvas_put_photo(var canvas, slot, ptr0, row, w, h);
+            }
+            win_call2(c, 15, staging, 0);
+        }
+        win_release(staging);
+        var result = photo_failed();
+        if made {
+            result = photo_ok();
+        }
+        photo_result(var results, slot, result);
+    }
+    for keep..gpu.photo_pending_count |i| {
+        gpu.photo_pending_staging[i] = 0;
+    }
+    gpu.photo_pending_count = keep;
+}
+
+fn win_enqueue_photo(var gpu: WinGpu, source: usize, slot: i64, w: i64, h: i64, stage: WinStage) -> bool {
+    let c = gpu.context;
+    let small = win_texture(gpu.device, w, h, 87, 0, 32, 0);
+    if small == 0 {
+        return false;
+    }
+    let target = win_make2(gpu.device, 9, small, 0);
+    let staging = win_texture(gpu.device, w, h, 87, 3, 0, 131072);
+    if target == 0 or staging == 0 {
+        win_release(staging);
+        win_release(target);
+        win_release(small);
+        return false;
+    }
+    var targets = [1]usize{ target };
+    let targets_view = targets.as_slice();
+    win_call3(c, 33, 1, win_address_words(targets_view), 0);
+    win_viewport(c, 0.0, 0.0, cast<f64>(w), cast<f64>(h));
+    let crop = photo_crop(stage.width, stage.height, w, h);
+    var box = [4]f32{ cast<f32>(stage.x + crop[0]), cast<f32>(stage.y + crop[1]), cast<f32>(crop[2]), cast<f32>(crop[3]) };
+    let box_view = box.as_slice();
+    win_call6(c, 48, gpu.place, 0, 0, win_address_f32(box_view), 0, 0);
+    var sources = [1]usize{ source };
+    let sources_view = sources.as_slice();
+    win_call3(c, 8, 12, 1, win_address_words(sources_view));
+    win_call3(c, 9, gpu.photo_ps, 0, 0);
+    win_call2(c, 13, 3, 0);
+    var none = [1]usize{};
+    let none_view = none.as_slice();
+    win_call3(c, 8, 12, 1, win_address_words(none_view));
+    win_call2(c, 47, staging, small);
+    win_release(target);
+    win_release(small);
+    let idx = gpu.photo_pending_count;
+    gpu.photo_pending_staging[idx] = staging;
+    gpu.photo_pending_slot[idx] = slot;
+    gpu.photo_pending_w[idx] = w;
+    gpu.photo_pending_h[idx] = h;
+    gpu.photo_pending_count = idx + 1;
+    return true;
+}
+
 pub fn win_take_photos(var gpu: WinGpu, var canvas: WinCanvas, var results: PhotoResults, width: i64, height: i64, stage: WinStage, drawn: bool) -> void {
+    if gpu.photo_pending_count > 0 {
+        win_poll_pending_photos(var gpu, var canvas, var results, false);
+    }
     let asks = gpu.photo_asks;
     gpu.photo_asks.count = 0;
     if asks.count == 0 {
+        return;
+    }
+    if !win_ensure_shaders(var gpu) {
+        for 0..asks.count |k| {
+            photo_result(var results, asks.slot[k], photo_failed());
+        }
         return;
     }
     let c = gpu.context;
@@ -4240,16 +4473,17 @@ pub fn win_take_photos(var gpu: WinGpu, var canvas: WinCanvas, var results: Phot
     }
     for 0..asks.count |k| {
         let slot = asks.slot[k];
-        var made = false;
-        if ready {
-            let source = gpu.photo_full_view;
-            made = win_shrink_read(var gpu, var canvas, source, slot, asks.width[k], asks.height[k], stage, false);
+        if !ready {
+            photo_result(var results, slot, photo_failed());
+            continue;
         }
-        var result = photo_failed();
-        if made {
-            result = photo_ok();
+        if gpu.photo_pending_count >= 8 {
+            win_poll_pending_photos(var gpu, var canvas, var results, true);
         }
-        photo_result(var results, slot, result);
+        let source = gpu.photo_full_view;
+        if !win_enqueue_photo(var gpu, source, slot, asks.width[k], asks.height[k], stage) {
+            photo_result(var results, slot, photo_failed());
+        }
     }
     win_release(gpu.photo_full_view);
     win_release(gpu.photo_full_target);
