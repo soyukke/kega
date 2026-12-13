@@ -30,6 +30,10 @@ REQUIRED_GPU_EXPORTS = (
     "AmdPowerXpressRequestHighPerformance",
 )
 FORBIDDEN_IMPORTS = (
+    "mfplat.dll",
+    "mfreadwrite.dll",
+    "mf.dll",
+    "evr.dll",
     "vcruntime140*.dll",
     "msvcp140*.dll",
     "d3dx*.dll",

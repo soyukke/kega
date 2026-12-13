@@ -34,9 +34,49 @@ pub fn new_win_pcm() -> WinPcm {
     return WinPcm { data: [16]usize{}, frames: [16]i64{}, rate: [16]i64{}, voice: [16]usize{}, playing: [16]bool{}, looping: [16]bool{}, volume: [16]f64{ 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0 }, pos_frame: [16]i64{}, base_samples: [16]i64{}, started_at: [16]f64{}, reported_ms: [16]i64{}, reported_playing: [16]i64{}, muted: false };
 }
 
+extern "c" struct WinXa2Vtbl {
+    pass_start: extern "c" fn(usize) -> void,
+    pass_end: extern "c" fn(usize) -> void,
+    critical_error: extern "c" fn(usize, i32) -> void,
+}
+
+extern "c" struct WinXa2Callback {
+    vtbl: usize,
+    faulted: i32,
+    last_hr: i32,
+    table: WinXa2Vtbl,
+}
+
+export "c" fn win_xa2_pass_start(self_ptr: usize) -> void {
+    comptime if std::target::is_windows() {
+        let _ = self_ptr;
+    }
+}
+
+export "c" fn win_xa2_pass_end(self_ptr: usize) -> void {
+    comptime if std::target::is_windows() {
+        let _ = self_ptr;
+    }
+}
+
+export "c" fn win_xa2_critical_error(self_ptr: usize, hr: i32) -> void {
+    comptime if std::target::is_windows() {
+        if self_ptr == 0 {
+            return;
+        }
+        // SAFETY: self_ptr is a heap-allocated WinXa2Callback that outlives the XAudio2 engine.
+        var cb = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<WinXa2Callback>>(self_ptr), 1);
+        cb[0].last_hr = hr;
+        cb[0].faulted = 1;
+    }
+}
+
 pub struct WinAudio {
     engine: usize,
     master: usize,
+    cb: usize,
+    retry_at: f64,
+    had_init: bool,
     voices: [256]usize,
     data: [64]usize,
     bytes: [64]i64,
@@ -53,7 +93,7 @@ pub struct WinAudio {
 }
 
 pub fn new_win_audio() -> WinAudio {
-    return WinAudio { engine: 0, master: 0, voices: [256]usize{}, data: [64]usize{}, bytes: [64]i64{}, next: [64]i64{}, count: 0, music: new_win_music(), pcm: new_win_pcm(), formats: [64]usize{}, loops: new_sound_loops(), loop_voices: [8]usize{}, loop_formats: [8]i64{ -1, -1, -1, -1, -1, -1, -1, -1 }, speed: new_sound_speed(), voice_pitch: [256]f64{} };
+    return WinAudio { engine: 0, master: 0, cb: 0, retry_at: 0.0, had_init: false, voices: [256]usize{}, data: [64]usize{}, bytes: [64]i64{}, next: [64]i64{}, count: 0, music: new_win_music(), pcm: new_win_pcm(), formats: [64]usize{}, loops: new_sound_loops(), loop_voices: [8]usize{}, loop_formats: [8]i64{ -1, -1, -1, -1, -1, -1, -1, -1 }, speed: new_sound_speed(), voice_pitch: [256]f64{} };
 }
 
 fn win_copies() -> i64 {
@@ -64,17 +104,51 @@ fn win_max_ratio() -> f32 {
     return cast<f32>(4.0);
 }
 
+fn win_xa2_alloc_callback(var audio: WinAudio) -> usize {
+    if audio.cb != 0 {
+        // SAFETY: audio.cb points to a heap-allocated WinXa2Callback.
+        var existing = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<WinXa2Callback>>(audio.cb), 1);
+        existing[0].faulted = 0;
+        existing[0].last_hr = 0;
+        return audio.cb;
+    }
+    // SAFETY: allocates zeroed page memory for the heap-pinned COM callback.
+    let mem_ptr = unsafe VirtualAlloc(0, 64, 12288, 4);
+    if mem_ptr == 0 {
+        return 0;
+    }
+    // SAFETY: mem_ptr holds at least 64 zeroed bytes (WinXa2Callback is 40 bytes).
+    var cb = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<WinXa2Callback>>(mem_ptr), 1);
+    cb[0].vtbl = mem_ptr + 16;
+    cb[0].faulted = 0;
+    cb[0].last_hr = 0;
+    cb[0].table = WinXa2Vtbl { pass_start: win_xa2_pass_start, pass_end: win_xa2_pass_end, critical_error: win_xa2_critical_error };
+    audio.cb = mem_ptr;
+    return mem_ptr;
+}
+
+fn win_xa2_faulted(cb_ptr: usize) -> bool {
+    if cb_ptr == 0 {
+        return false;
+    }
+    // SAFETY: cb_ptr points to a live heap-allocated WinXa2Callback.
+    let cb = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const WinXa2Callback>>(cb_ptr), 1);
+    return cb[0].faulted != 0;
+}
+
 fn win_ensure_audio_engine(var audio: WinAudio) -> bool {
+    audio.had_init = true;
     if audio.engine != 0 and audio.master != 0 {
         return true;
     }
-    // SAFETY: plain call; a second call on the thread only returns S_FALSE.
-    unsafe CoInitializeEx(0, 0);
+    // SAFETY: COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE (STA); second call returns S_FALSE.
+    unsafe CoInitializeEx(0, 6);
     if audio.engine == 0 {
         var engine = [1]WinOut{ WinOut { value: 0 } };
         // SAFETY: engine receives the new object.
         unsafe XAudio2Create(ffi_mut_slot_ptr<WinOut>(var engine), 0, 1);
         if engine[0].value == 0 {
+            audio.retry_at = win_now() + 1.0;
             print("win: no XAudio2");
             return false;
         }
@@ -87,18 +161,114 @@ fn win_ensure_audio_engine(var audio: WinAudio) -> bool {
         // SAFETY: as above.
         unsafe make_master(audio.engine, ffi_mut_slot_ptr<WinOut>(var master), 0, 0, 0, 0, 0, 6);
         if master[0].value == 0 {
+            win_release(audio.engine);
+            audio.engine = 0;
+            audio.retry_at = win_now() + 1.0;
             print("win: no audio device");
             return false;
         }
         audio.master = master[0].value;
     }
+    let cb = win_xa2_alloc_callback(var audio);
+    if cb != 0 {
+        // WHY: IXAudio2::RegisterForCallbacks is vtable slot 3 (after IUnknown 0..2).
+        win_call1(audio.engine, 3, cb);
+    }
     return true;
 }
 
-fn win_load_audio(var audio: WinAudio, names: fn(i64) -> []u8, count: i64) -> void {
-    if !win_ensure_audio_engine(var audio) {
+fn win_build_voices(var audio: WinAudio) -> void {
+    if audio.engine == 0 or audio.master == 0 {
         return;
     }
+    for 0..audio.count |id| {
+        if audio.formats[id] == 0 {
+            continue;
+        }
+        for 0..win_copies() |k| {
+            let slot = id * win_copies() + k;
+            if audio.voices[slot] != 0 {
+                continue;
+            }
+            var voice = [1]WinOut{ WinOut { value: 0 } };
+            // SAFETY: the method takes the result's address, a WAVEFORMATEX, a UINT32, a float and 3 pointers.
+            let make = unsafe cast<extern "c" fn(usize, ptr<WinOut>, usize, usize, f32, usize, usize, usize) -> i32>(win_method(audio.engine, 5));
+            // SAFETY: as above.
+            unsafe make(audio.engine, ffi_mut_slot_ptr<WinOut>(var voice), audio.formats[id], 0, win_max_ratio(), 0, 0, 0);
+            audio.voices[slot] = voice[0].value;
+        }
+    }
+}
+
+fn win_audio_teardown(var audio: WinAudio) -> void {
+    win_music_drop_voices(var audio.music);
+    for 0..256 |v| {
+        if audio.voices[v] != 0 {
+            win_call0(audio.voices[v], 18);
+            audio.voices[v] = 0;
+        }
+    }
+    for 0..8 |k| {
+        if audio.loop_voices[k] != 0 {
+            win_call0(audio.loop_voices[k], 18);
+            audio.loop_voices[k] = 0;
+        }
+        audio.loop_formats[k] = -1;
+        audio.loops.id[k] = -1;
+        audio.loops.gain[k] = 0.0;
+        audio.loops.started[k] = false;
+    }
+    for 0..max_pcm_slots() |slot| {
+        if audio.pcm.playing[slot] and audio.pcm.voice[slot] != 0 {
+            audio.pcm.pos_frame[slot] = win_pcm_current_frame(audio, slot);
+            audio.pcm.started_at[slot] = win_now();
+            audio.pcm.base_samples[slot] = 0;
+        }
+        if audio.pcm.voice[slot] != 0 {
+            win_call0(audio.pcm.voice[slot], 18);
+            audio.pcm.voice[slot] = 0;
+        }
+    }
+    if audio.master != 0 {
+        win_call0(audio.master, 18);
+        audio.master = 0;
+    }
+    if audio.engine != 0 {
+        if audio.cb != 0 {
+            // WHY: IXAudio2::UnregisterForCallbacks is vtable slot 4.
+            win_call1(audio.engine, 4, audio.cb);
+        }
+        win_release(audio.engine);
+        audio.engine = 0;
+    }
+    if audio.cb != 0 {
+        // SAFETY: audio.cb points to a heap-allocated WinXa2Callback.
+        var cb = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<WinXa2Callback>>(audio.cb), 1);
+        cb[0].faulted = 0;
+    }
+    audio.retry_at = win_now() + 1.0;
+}
+
+fn win_audio_maintain(var audio: WinAudio) -> void {
+    if audio.engine != 0 and win_xa2_faulted(audio.cb) {
+        win_audio_teardown(var audio);
+    }
+    if audio.engine == 0 and audio.had_init and win_now() >= audio.retry_at {
+        if win_ensure_audio_engine(var audio) {
+            win_build_voices(var audio);
+            for 0..max_pcm_slots() |slot| {
+                if audio.pcm.playing[slot] and audio.pcm.data[slot] != 0 and audio.pcm.frames[slot] > 0 {
+                    let cur = win_pcm_current_frame(audio, slot);
+                    let ms = win_pcm_frame_to_ms(cur, audio.pcm.rate[slot]);
+                    let looping = audio.pcm.looping[slot];
+                    win_audio_pcm_play(var audio, slot, ms, looping);
+                }
+            }
+        }
+    }
+}
+
+fn win_load_audio(var audio: WinAudio, names: fn(i64) -> []u8, count: i64) -> void {
     let n = math::min<i64>(count, 64);
     for 0..n |id| {
         let name = names(id);
@@ -111,6 +281,9 @@ fn win_load_audio(var audio: WinAudio, names: fn(i64) -> []u8, count: i64) -> vo
         }
     }
     audio.count = n;
+    if win_ensure_audio_engine(var audio) {
+        win_build_voices(var audio);
+    }
 }
 
 fn win_append(var path: [1024]u16, at: i64, text: []u8) -> i64 {
@@ -191,14 +364,6 @@ fn win_open_wav(var audio: WinAudio, id: i64, data: usize, size: i64) -> void {
     audio.data[id] = data + cast<usize>(samples);
     audio.bytes[id] = length;
     audio.formats[id] = data + cast<usize>(format);
-    for 0..win_copies() |k| {
-        var voice = [1]WinOut{ WinOut { value: 0 } };
-        // SAFETY: the method takes the result's address, a WAVEFORMATEX, a UINT32, a float and 3 pointers.
-        let make = unsafe cast<extern "c" fn(usize, ptr<WinOut>, usize, usize, f32, usize, usize, usize) -> i32>(win_method(audio.engine, 5));
-        // SAFETY: as above.
-        unsafe make(audio.engine, ffi_mut_slot_ptr<WinOut>(var voice), data + cast<usize>(format), 0, win_max_ratio(), 0, 0, 0);
-        audio.voices[id * win_copies() + k] = voice[0].value;
-    }
 }
 
 fn win_set_voice(voice: usize, gain: f64, pitch: f64) -> void {
@@ -234,12 +399,12 @@ fn win_loop_voice(var audio: WinAudio, k: i64, id: i64) -> usize {
     return voice[0].value;
 }
 
-fn win_play_loops(var audio: WinAudio, sound: Sound) -> void {
+fn win_play_loops(var audio: WinAudio, sound: Sound, dt: f64) -> void {
     if audio.engine == 0 {
         return;
     }
     for 0..max_loops() |k| {
-        let step = sound_loops_step(var audio.loops, sound, k, audio.count);
+        let step = sound_loops_step_dt(var audio.loops, sound, k, audio.count, dt);
         if step == loop_step_stop() {
             if audio.loops.started[k] and audio.loop_voices[k] != 0 {
                 win_call2(audio.loop_voices[k], 20, 0, 0);
@@ -284,7 +449,12 @@ fn win_voice_ratio(voice: usize, ratio: f64) -> void {
 }
 
 fn win_play_sounds(var audio: WinAudio, sound: Sound) -> void {
-    if sound_speed_step(var audio.speed, sound) {
+    win_play_sounds_dt(var audio, sound, 1.0 / 60.0);
+}
+
+fn win_play_sounds_dt(var audio: WinAudio, sound: Sound, dt: f64) -> void {
+    win_audio_maintain(var audio);
+    if sound_speed_step_dt(var audio.speed, sound, dt) {
         for 0..256 |v| {
             if audio.voices[v] != 0 and audio.voice_pitch[v] > 0.0 {
                 win_voice_ratio(audio.voices[v], sound_rate(audio.voice_pitch[v], audio.speed.now));
@@ -292,7 +462,7 @@ fn win_play_sounds(var audio: WinAudio, sound: Sound) -> void {
         }
     }
     audio.music.speed = audio.speed.now;
-    win_play_loops(var audio, sound);
+    win_play_loops(var audio, sound, dt);
     if !sound_pending(sound) or sound.muted {
         return;
     }

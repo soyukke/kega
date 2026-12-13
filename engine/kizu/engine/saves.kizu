@@ -81,10 +81,45 @@ pub fn saves_open(dir: []u8, separator: []u8) -> Saves {
     return saves;
 }
 
+fn saves_is_sep(c: u8) -> bool {
+    return c == 47 or c == 92;
+}
+
 fn saves_folder(dir: []u8) -> bool {
     let io = std::io::blocking();
     let had = std::fs::exists(io, dir) catch return false;
     if had {
+        return true;
+    }
+    let n = mem::len(dir);
+    if n == 0 {
+        return false;
+    }
+    var i = 1;
+    if n >= 2 and dir[1] == 58 {
+        i = 3;
+    } else if n >= 2 and saves_is_sep(dir[0]) and saves_is_sep(dir[1]) {
+        i = 2;
+        var slashes = 0;
+        while i < n and slashes < 2 {
+            if saves_is_sep(dir[i]) {
+                slashes = slashes + 1;
+            }
+            i = i + 1;
+        }
+    }
+    while i < n {
+        if saves_is_sep(dir[i]) {
+            let prefix = dir[0..i];
+            let exists = std::fs::exists(io, prefix) catch false;
+            if !exists {
+                if std::fs::create_dir(io, prefix) {} else |_| {}
+            }
+        }
+        i = i + 1;
+    }
+    let after = std::fs::exists(io, dir) catch false;
+    if after {
         return true;
     }
     std::fs::create_dir(io, dir) catch return false;

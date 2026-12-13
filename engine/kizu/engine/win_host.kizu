@@ -20,6 +20,7 @@ pub struct Win {
     swap_width: i64,
     swap_height: i64,
     last: f64,
+    last_dt: f64,
     pads: WinPads,
     saves: Saves,
     assets: Assets,
@@ -58,6 +59,8 @@ fn win_levels() -> [1]u32 {
 }
 
 pub fn open_win(title: []u8, texts: fn(i64) -> []u8) -> Win {
+    // SAFETY: COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE initializes STA COM for the UI thread.
+    unsafe CoInitializeEx(0, 6);
     let window = open_win_window(title);
     var desc = [18]u32{};
     desc[4] = 87;
@@ -86,7 +89,7 @@ pub fn open_win(title: []u8, texts: fn(i64) -> []u8) -> Win {
     let times = frame_times_from_env();
     var canvas = new_win_canvas();
     canvas.clock.on = times.on;
-    return Win { window: window, gpu: gpu, events: new_events(), diag: new_diag(), raw: new_events(), canvas: canvas, words: fixed_words(texts), audio: new_win_audio(), swap: swap[0].value, target: 0, swap_width: 0, swap_height: 0, last: win_now(), pads: new_win_pads(), saves: new_saves(), assets: no_assets(), languages: false, language_told: true, widths_told: false, measure: new_measure_queue(), form: 0, mode_told: -1, fullscreen_told: -1, features_told: false, lost_warn: new_scene_lost_warn(), quitting: false, size_told: -1, pixels_told: -1, cursor_key: 0, cursor_made: 0, urls: no_urls, url_count: 0, photo_results: new_photo_results(), pace: new_frame_pace(), timer: win_open_timer(), now_told: -1, times: times };
+    return Win { window: window, gpu: gpu, events: new_events(), diag: new_diag(), raw: new_events(), canvas: canvas, words: fixed_words(texts), audio: new_win_audio(), swap: swap[0].value, target: 0, swap_width: 0, swap_height: 0, last: win_now(), last_dt: 1.0 / 60.0, pads: new_win_pads(), saves: new_saves(), assets: no_assets(), languages: false, language_told: true, widths_told: false, measure: new_measure_queue(), form: 0, mode_told: -1, fullscreen_told: -1, features_told: false, lost_warn: new_scene_lost_warn(), quitting: false, size_told: -1, pixels_told: -1, cursor_key: 0, cursor_made: 0, urls: no_urls, url_count: 0, photo_results: new_photo_results(), pace: new_frame_pace(), timer: win_open_timer(), now_told: -1, times: times };
 }
 
 pub fn win_use_urls(var win: Win, urls: fn(i64) -> []u8, count: i64) -> void {
@@ -214,6 +217,11 @@ pub fn win_begin(var win: Win, shown: Frame) -> i64 {
     if micros < 0 {
         micros = 0;
     }
+    if micros > 0 {
+        win.last_dt = cast<f64>(micros) / 1000000.0;
+    } else {
+        win.last_dt = 1.0 / 60.0;
+    }
     win_mark(var win.times, span_events());
     return micros;
 }
@@ -334,7 +342,7 @@ pub fn win_draw(var win: Win, var frame: Frame) -> void {
     win_mark(var win.times, span_game());
     win_cursor(var win, frame);
     warn_scene_lost(var win.lost_warn, frame.scene);
-    win_play_sounds(var win.audio, frame.sound);
+    win_play_sounds_dt(var win.audio, frame.sound, win.last_dt);
     win_music_frame(win.audio.engine, var win.audio.music, frame.sound);
     win_audio_pcm_set_muted(var win.audio, frame.sound.muted);
     let heard = notes_pending(frame.notes);
