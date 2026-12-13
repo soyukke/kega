@@ -31,15 +31,16 @@ def windows(out):
     remote = "kega-shaders-" + uuid.uuid4().hex
     run("ssh", host, f"mkdir {remote}")
     try:
-        exe = ROOT / "build/shaders-win/shaders.exe"
-        run("scp", "-q", exe, exe.with_suffix(".pak"), f"{host}:{remote}/")
+        exe = ROOT / "build/shaders-win-cli.exe"
+        pak = ROOT / "build/shaders-win/shaders.pak"
+        run("scp", "-q", exe, pak, f"{host}:{remote}/")
         for label in ["win-warp", "win-hardware"]:
             folder = out / label
             folder.mkdir(exist_ok=True)
             setup = "set KEGA_TEST_HARDWARE=1&& " if label == "win-hardware" else ""
             if "--timing" in sys.argv:
                 setup += "set KEGA_TEST_TIMING=1&& "
-            output = run("ssh", host, f"cd {remote} && {setup}shaders.exe {' '.join(NAMES)}", stdout=subprocess.PIPE)
+            output = run("ssh", host, f"cd {remote} && {setup}shaders-win-cli.exe {' '.join(NAMES)}", stdout=subprocess.PIPE)
             report(folder, output.stdout)
             run("scp", "-q", f"{host}:{remote}/*.raw", folder)
     finally:

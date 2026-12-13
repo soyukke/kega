@@ -51,10 +51,6 @@ extern "c" fn MultiByteToWideChar(page: u32, flags: u32, text: usize, length: i3
 @link_library("kernel32")
 extern "c" fn GetUserDefaultUILanguage() -> u16
 @link_library("kernel32")
-extern "c" fn GetConsoleProcessList(list: usize, count: u32) -> u32
-@link_library("kernel32")
-extern "c" fn FreeConsole() -> i32
-@link_library("kernel32")
 extern "c" fn QueryPerformanceCounter(out: ptr<WinCount>) -> i32
 @link_library("kernel32")
 extern "c" fn QueryPerformanceFrequency(out: ptr<WinCount>) -> i32
@@ -734,19 +730,41 @@ pub fn win_language_now() -> i64 {
     return 0;
 }
 
+fn win_pe_subsystem() -> i64 {
+    // SAFETY: NULL asks for the current process image base.
+    let base = unsafe GetModuleHandleW(0);
+    if base == 0 {
+        return 3;
+    }
+    // SAFETY: The process image begins with a 64-byte DOS header at base.
+    let dos = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const u8>>(base), 64);
+    if dos[0] != 77 or dos[1] != 90 {
+        return 3;
+    }
+    let lfanew = win_u32_at(dos, 60);
+    if lfanew <= 0 or lfanew > 65536 {
+        return 3;
+    }
+    // SAFETY: The NT header lies within the mapped image headers at base + lfanew.
+    let pe = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const u8>>(base + cast<usize>(lfanew)), 96);
+    if pe[0] != 80 or pe[1] != 69 or pe[2] != 0 or pe[3] != 0 {
+        return 3;
+    }
+    if pe[24] != 11 or pe[25] != 2 {
+        return 3;
+    }
+    return cast<i64>(pe[92]) + cast<i64>(pe[93]) * 256;
+}
+
 pub fn win_bundled() -> bool {
-    if std::process::arg_count() > 0 {
+    if win_pe_subsystem() != 2 {
         return false;
     }
-    var list = [4]u32{};
-    let view = list.as_mut_slice();
-    // SAFETY: list has room for 4 process ids.
-    let count = unsafe GetConsoleProcessList(win_mut_address_u32(var view), 4);
-    if count != 1 {
-        return false;
+    if std::process::env("KEGA_HEADLESS") |forced| {
+        if mem::equal_bytes(forced, "1") {
+            return false;
+        }
     }
-    // SAFETY: plain call.
-    unsafe FreeConsole();
     return true;
 }
 

@@ -806,17 +806,19 @@ fn build_win(allocator: Allocator, game: Game) -> CliError!bool {
         \\if [ -n "$m" ]; then PATH="$m/bin:$PATH"; fi;
         \\[ -n "${KIZU_MINGW_ROOT:-}" ] || command -v x86_64-w64-mingw32-ld >/dev/null || { echo "llvm-mingw が要る (LLVM_MINGW=<llvm-mingw の dir>)" >&2; exit 1; };
         \\{ [ ! -d "$d/web/models" ] || python3 tools/mesh.py "$d/web/models" "build/$n-meshes" >&2; } &&
-        \\w="build/$n-win"; rm -rf "$w" && mkdir -p "$w" &&
-        \\icon_dir="$w/.icon-build";
-        \\icon_root="$(python3 tools/icon.py win "$d" "$icon_dir")" &&
-        \\( if [ -n "$icon_root" ]; then export KIZU_MINGW_ROOT="$icon_root"; fi;
-        \\"$k" build --target native --opt --triple x86_64-w64-windows-gnu -o "$w/$n.exe" "$d" >&2 &&
-        \\{ [ -z "$icon_root" ] || python3 tools/icon.py check-pe "$w/$n.exe" >&2; };
-        \\status=$?; rm -rf "$icon_dir"; exit "$status"; ) &&
-        \\rm -f "$w/$n.exe.kizu-build.json" &&
+        \\w="build/$n-win"; cli="build/$n-win-cli.exe"; rm -rf "$w" "$cli" "$cli.kizu-build.json" && mkdir -p "$w" &&
+        \\pe_gui="$w/.pe-gui"; pe_cli="$w/.pe-cli";
+        \\gui_root="$(python3 tools/win_pe.py prepare "$d" "$pe_gui" --subsystem windows)" &&
+        \\cli_root="$(python3 tools/win_pe.py prepare "$d" "$pe_cli" --subsystem console)" &&
+        \\( KIZU_MINGW_ROOT="$gui_root" "$k" build --target native --opt --triple x86_64-w64-windows-gnu -o "$w/$n.exe" "$d" >&2 &&
+        \\  KIZU_MINGW_ROOT="$cli_root" "$k" build --target native --opt --triple x86_64-w64-windows-gnu -o "$cli" "$d" >&2;
+        \\  status=$?; rm -rf "$pe_gui" "$pe_cli"; exit "$status"; ) &&
+        \\rm -f "$w/$n.exe.kizu-build.json" "$cli.kizu-build.json" &&
         \\{ for s in audio fonts images texts licenses; do if [ -d "$d/web/$s" ]; then cp -R "$d/web/$s" "$w/$s" || exit 1; fi; done; } &&
         \\{ [ ! -d "build/$n-meshes" ] || cp -R "build/$n-meshes" "$w/meshes"; } &&
-        \\python3 tools/pack.py "$w/$n.pak" "$w" audio fonts images texts meshes && echo "$w"
+        \\python3 tools/pack.py "$w/$n.pak" "$w" audio fonts images texts meshes &&
+        \\check_extra=""; if [ -f "$d/assets/icon.ico" ] || [ -f "$d/web/icon.ico" ]; then check_extra="--allow-custom-icon-sizes"; fi;
+        \\python3 tools/win_pe.py check "$w/$n.exe" --cli "$cli" --require-pak $check_extra >&2 && echo "$w"
     ;
     try shell.raw(allocator, script);
     return try shell.run(io);
