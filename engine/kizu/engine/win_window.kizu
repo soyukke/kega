@@ -45,6 +45,8 @@ extern "c" fn GetModuleHandleW(name: usize) -> usize
 @link_library("kernel32")
 extern "c" fn LoadLibraryA(name: ptr<const u8>) -> usize
 @link_library("kernel32")
+extern "c" fn LoadLibraryW(name: ptr<const u16>) -> usize
+@link_library("kernel32")
 extern "c" fn GetProcAddress(module: usize, name: ptr<const u8>) -> usize
 @link_library("kernel32")
 extern "c" fn MultiByteToWideChar(page: u32, flags: u32, text: usize, length: i32, out: usize, size: i32) -> i32
@@ -766,6 +768,20 @@ pub fn win_bundled() -> bool {
         }
     }
     return true;
+}
+
+pub fn win_load_system_dll(name: []u8) -> usize {
+    let n = mem::len(name);
+    if n == 0 or n >= 64 {
+        return 0;
+    }
+    var wide = [64]u16{};
+    for 0..n |i| {
+        wide[i] = cast<u16>(name[i]);
+    }
+    let view = wide.as_slice();
+    // SAFETY: view is NUL-terminated UTF-16 DLL name.
+    return unsafe LoadLibraryW(unsafe ptr_from_int<ptr<const u16>>(win_address_u16(view)));
 }
 
 pub fn win_now() -> f64 {

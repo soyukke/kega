@@ -4,6 +4,7 @@ import std::math;
 import std::mem;
 
 extern "c" fn fopen(path: ptr<const u8>, mode: ptr<const u8>) -> usize
+extern "c" fn _wfopen(path: ptr<const u16>, mode: ptr<const u16>) -> usize
 extern "c" fn fwrite(data: usize, size: usize, count: usize, file: usize) -> usize
 extern "c" fn fclose(file: usize) -> i32
 extern "c" fn fileno(file: usize) -> i32
@@ -1215,11 +1216,29 @@ fn shot_with(frame: Frame, texts: Words, assets: Assets, top: Overlay, raw: View
 }
 
 pub fn open_for_writing(path: []u8) -> usize {
-    var name = [1024]u8{};
     let length = mem::len(path);
-    if length >= 1024 {
+    if length == 0 or length >= 1024 {
         return 0;
     }
+    comptime if std::target::is_windows() {
+        var wide = [1024]u16{};
+        var wrote: i32 = 0;
+        {
+            let view = wide.as_mut_slice();
+            // SAFETY: path holds length UTF-8 bytes and wide has room for 1023 UTF-16 units plus NUL.
+            wrote = unsafe MultiByteToWideChar(65001, 0, win_address_u8(path), cast<i32>(length), win_mut_address_u16(var view), 1023);
+        }
+        if wrote <= 0 {
+            return 0;
+        }
+        wide[cast<i64>(wrote)] = 0;
+        let wview = wide.as_slice();
+        let mode = [3]u16{ 119, 98, 0 };
+        let mview = mode.as_slice();
+        // SAFETY: wview and mview are NUL-terminated UTF-16 strings; _wfopen returns 0 on failure.
+        return unsafe _wfopen(unsafe ptr_from_int<ptr<const u16>>(win_address_u16(wview)), unsafe ptr_from_int<ptr<const u16>>(win_address_u16(mview)));
+    }
+    var name = [1024]u8{};
     for 0..length |i| {
         name[i] = path[i];
     }
