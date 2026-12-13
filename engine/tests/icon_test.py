@@ -252,7 +252,8 @@ def create_probe_game(base, pkg):
     sample_txt = b"title=Icon Probe\n"
     (game / "web/images/sample.png").write_bytes(sample_png)
     (game / "web/texts/en.txt").write_bytes(sample_txt)
-    return game, {"images/sample.png": sample_png, "texts/en.txt": sample_txt}
+    dxbc_bytes = (ROOT / "engine/shaders/win_sm50.dxbc").read_bytes()
+    return game, {"images/sample.png": sample_png, "texts/en.txt": sample_txt, "shaders/win_sm50.dxbc": dxbc_bytes}
 
 
 def run_kega(kizu, *args, env_extra=None):
