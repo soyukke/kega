@@ -27,11 +27,28 @@ fn loop_glide() -> f64 {
     return 0.35;
 }
 
+fn glide_alpha(dt: f64) -> f64 {
+    let clamped = math::clamp<f64>(dt, 0.001, 0.1);
+    return 1.0 - math::pow<f64>(1.0 - loop_glide(), clamped * 60.0);
+}
+
 fn glide(from: f64, to: f64) -> f64 {
     return from + (to - from) * loop_glide();
 }
 
+fn glide_dt(from: f64, to: f64, alpha: f64) -> f64 {
+    return from + (to - from) * alpha;
+}
+
 pub fn sound_loops_step(var loops: SoundLoops, sound: Sound, k: i64, count: i64) -> i64 {
+    return sound_loops_step_alpha(var loops, sound, k, count, loop_glide());
+}
+
+pub fn sound_loops_step_dt(var loops: SoundLoops, sound: Sound, k: i64, count: i64, dt: f64) -> i64 {
+    return sound_loops_step_alpha(var loops, sound, k, count, glide_alpha(dt));
+}
+
+fn sound_loops_step_alpha(var loops: SoundLoops, sound: Sound, k: i64, count: i64, alpha: f64) -> i64 {
     let want = cast<i64>(sound.loop_id[k]);
     var target = cast<f64>(sound.loop_gain[k]) / 1000.0;
     if sound.muted or want < 0 or want >= count {
@@ -40,12 +57,12 @@ pub fn sound_loops_step(var loops: SoundLoops, sound: Sound, k: i64, count: i64)
     let pitch = cast<f64>(sound.loop_pitch[k]) / 1000.0;
     let current = loops.id[k];
     if target > 0.0 and current == want {
-        loops.gain[k] = glide(loops.gain[k], target);
-        loops.pitch[k] = glide(loops.pitch[k], pitch);
+        loops.gain[k] = glide_dt(loops.gain[k], target, alpha);
+        loops.pitch[k] = glide_dt(loops.pitch[k], pitch, alpha);
         return loop_step_keep();
     }
     if current >= 0 {
-        loops.gain[k] = glide(loops.gain[k], 0.0);
+        loops.gain[k] = glide_dt(loops.gain[k], 0.0, alpha);
         if loops.gain[k] > 0.001 {
             return loop_step_keep();
         }
@@ -59,7 +76,7 @@ pub fn sound_loops_step(var loops: SoundLoops, sound: Sound, k: i64, count: i64)
         return loop_step_stop();
     }
     loops.id[k] = want;
-    loops.gain[k] = glide(0.0, target);
+    loops.gain[k] = glide_dt(0.0, target, alpha);
     loops.pitch[k] = math::clamp<f64>(pitch, 0.5, 2.0);
     return loop_step_start();
 }
@@ -88,8 +105,16 @@ pub fn new_sound_speed() -> SoundSpeed {
 }
 
 pub fn sound_speed_step(var speed: SoundSpeed, sound: Sound) -> bool {
+    return sound_speed_step_alpha(var speed, sound, loop_glide());
+}
+
+pub fn sound_speed_step_dt(var speed: SoundSpeed, sound: Sound, dt: f64) -> bool {
+    return sound_speed_step_alpha(var speed, sound, glide_alpha(dt));
+}
+
+fn sound_speed_step_alpha(var speed: SoundSpeed, sound: Sound, alpha: f64) -> bool {
     let target = cast<f64>(sound.speed) / 1000.0;
-    speed.now = glide(speed.now, target);
+    speed.now = glide_dt(speed.now, target, alpha);
     if math::abs<f64>(target - speed.now) < 0.0005 {
         speed.now = target;
     }

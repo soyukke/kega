@@ -185,6 +185,9 @@ pub struct WinCanvas {
     system_face: WinFace,
     more: [4]WinFace,
     more_keys: [4]i64,
+    face_cache: [8]WinFace,
+    face_keys: [8]i64,
+    face_count: i64,
     light: WinSurface,
     pub painted: Painted,
     // WHY: 字の形と塗った被覆を覚えておく (win_text_cache.kizu)。GDI+ の太い縁取りは塗るのが遅く、毎フレーム塗ると垂直同期に間に合わない。
@@ -269,7 +272,7 @@ pub fn new_win_canvas() -> WinCanvas {
         share = cast<f64>(ascent[0].value % 65536) / cast<f64>(em[0].value % 65536);
     }
     let cap = win_cap(family.value, win_bold(), format[0].value, share);
-    return WinCanvas { pixels: 0, width: 0, height: 0, bitmap: 0, graphics: 0, family: family.value, format: format[0].value, ascent: share, cap: cap, style: win_bold(), embolden: 0.06, font_data: 0, font_bytes: 0, shade: WinShade { pixels: 0, bitmap: 0, graphics: 0, width: 0, height: 0, alpha: -1 }, images: [512]usize{}, streams: [512]usize{}, image_names: win_no_icon_name, image_total: 0, language: win_first_language(), base_family: family.value, base_ascent: share, base_cap: 0.0, base_style: win_bold(), base_embolden: 0.06, base_font_data: 0, base_font_bytes: 0, photos: [8]usize{}, photo_pixels: [8]usize{}, views: [4]usize{}, view_pixels: [4]usize{}, stand_in: 0, stand_in_pixels: 0, system_face: WinFace { family: family.value, ascent: share, cap: cap, style: win_bold(), embolden: 0.06, data: 0, bytes: 0 }, more: [4]WinFace{ no_win_face(), no_win_face(), no_win_face(), no_win_face() }, more_keys: [4]i64{}, light: WinSurface { pixels: 0, bitmap: 0, graphics: 0 }, painted: new_painted(), text_cache: new_win_text_cache(), text_epoch: 0, area: empty_box(), under: 0, under_count: 0, under_used: false, layers: new_win_layers(), only: -1, rects: new_win_rects(), pictures: new_win_pictures(), warps: new_win_warps(), clock: new_paint_clock(), line_widths: host_widths_open() };
+    return WinCanvas { pixels: 0, width: 0, height: 0, bitmap: 0, graphics: 0, family: family.value, format: format[0].value, ascent: share, cap: cap, style: win_bold(), embolden: 0.06, font_data: 0, font_bytes: 0, shade: WinShade { pixels: 0, bitmap: 0, graphics: 0, width: 0, height: 0, alpha: -1 }, images: [512]usize{}, streams: [512]usize{}, image_names: win_no_icon_name, image_total: 0, language: win_first_language(), base_family: family.value, base_ascent: share, base_cap: 0.0, base_style: win_bold(), base_embolden: 0.06, base_font_data: 0, base_font_bytes: 0, photos: [8]usize{}, photo_pixels: [8]usize{}, views: [4]usize{}, view_pixels: [4]usize{}, stand_in: 0, stand_in_pixels: 0, system_face: WinFace { family: family.value, ascent: share, cap: cap, style: win_bold(), embolden: 0.06, data: 0, bytes: 0 }, more: [4]WinFace{ no_win_face(), no_win_face(), no_win_face(), no_win_face() }, more_keys: [4]i64{}, face_cache: [8]WinFace{ no_win_face(), no_win_face(), no_win_face(), no_win_face(), no_win_face(), no_win_face(), no_win_face(), no_win_face() }, face_keys: [8]i64{}, face_count: 0, light: WinSurface { pixels: 0, bitmap: 0, graphics: 0 }, painted: new_painted(), text_cache: new_win_text_cache(), text_epoch: 0, area: empty_box(), under: 0, under_count: 0, under_used: false, layers: new_win_layers(), only: -1, rects: new_win_rects(), pictures: new_win_pictures(), warps: new_win_warps(), clock: new_paint_clock(), line_widths: host_widths_open() };
 }
 
 fn win_first_language() -> i64 {
@@ -318,6 +321,14 @@ pub fn win_canvas_language_font(var canvas: WinCanvas, font: GameFont) -> void {
 }
 
 fn win_load_face(var canvas: WinCanvas, font: GameFont) -> void {
+    let key = win_font_key(font);
+    for 0..canvas.face_count |i| {
+        if canvas.face_keys[i] == key and canvas.face_cache[i].family != 0 {
+            let cached = canvas.face_cache[i];
+            win_face_use(var canvas, cached);
+            return;
+        }
+    }
     var collection = [1]WinOut{ WinOut { value: 0 } };
     // SAFETY: collection receives the new object; it stays alive as long as the family is used.
     unsafe GdipNewPrivateFontCollection(ffi_mut_slot_ptr<WinOut>(var collection));
@@ -360,6 +371,11 @@ fn win_load_face(var canvas: WinCanvas, font: GameFont) -> void {
     canvas.embolden = 0.0;
     canvas.font_data = loaded.data;
     canvas.font_bytes = loaded.size;
+    if canvas.face_count < 8 {
+        canvas.face_keys[canvas.face_count] = key;
+        canvas.face_cache[canvas.face_count] = win_face_now(canvas);
+        canvas.face_count = canvas.face_count + 1;
+    }
 }
 
 fn win_font_key(font: GameFont) -> i64 {

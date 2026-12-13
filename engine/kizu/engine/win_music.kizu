@@ -2,16 +2,6 @@ import std;
 import std::math;
 import std::mem;
 
-@link_library("mfplat")
-extern "c" fn MFStartup(version: u32, flags: u32) -> i32
-@link_library("mfplat")
-extern "c" fn MFCreateMediaType(out: ptr<WinOut>) -> i32
-@link_library("mfplat")
-extern "c" fn MFCreateMFByteStreamOnStream(stream: usize, out: ptr<WinOut>) -> i32
-@link_library("mfplat")
-extern "c" fn MFCreateWaveFormatExFromMFMediaType(kind: usize, format: ptr<WinOut>, size: ptr<WinOut>, flags: u32) -> i32
-@link_library("mfreadwrite")
-extern "c" fn MFCreateSourceReaderFromByteStream(stream: usize, attributes: usize, out: ptr<WinOut>) -> i32
 @link_library("ole32")
 extern "c" fn CoTaskMemFree(p: usize) -> void
 pub struct WinMusic {
@@ -28,6 +18,7 @@ pub struct WinMusic {
     old_from: f64,
     old_until: f64,
     switch_at: f64,
+    switch_deadline: f64,
     pcm: [128]usize,
     bytes: [128]i64,
     format: [128]usize,
@@ -35,13 +26,19 @@ pub struct WinMusic {
     rate: f64,
     speed: f64,
     started: bool,
+    mf_state: i64,
+    mf_startup: usize,
+    mf_create_media_type: usize,
+    mf_create_bytestream: usize,
+    mf_create_wave_format: usize,
+    mf_create_source_reader: usize,
 }
 fn win_no_song(id: i64) -> []u8 {
     return "";
 }
 
 pub fn new_win_music() -> WinMusic {
-    return WinMusic { songs: win_no_song, song_count: 0, bar: 2.0, song: -1, wanted: -1, voices: [8]usize{}, rate_of: [8]f64{}, old: [8]usize{}, old_gain: 1.0, fade_in: false, old_from: 0.0, old_until: 0.0, switch_at: 0.0, pcm: [128]usize{}, bytes: [128]i64{}, format: [128]usize{}, tried: [128]bool{}, rate: 1.0, speed: 1.0, started: false };
+    return WinMusic { songs: win_no_song, song_count: 0, bar: 2.0, song: -1, wanted: -1, voices: [8]usize{}, rate_of: [8]f64{}, old: [8]usize{}, old_gain: 1.0, fade_in: false, old_from: 0.0, old_until: 0.0, switch_at: 0.0, switch_deadline: 0.0, pcm: [128]usize{}, bytes: [128]i64{}, format: [128]usize{}, tried: [128]bool{}, rate: 1.0, speed: 1.0, started: false, mf_state: 0, mf_startup: 0, mf_create_media_type: 0, mf_create_bytestream: 0, mf_create_wave_format: 0, mf_create_source_reader: 0 };
 }
 
 pub fn win_music_songs(var music: WinMusic, songs: fn(i64) -> []u8, count: i64) -> void {
@@ -139,23 +136,72 @@ fn win_decode_wav(var music: WinMusic, slot: i64, data: usize, size: i64) -> boo
     return music.pcm[slot] != 0 and music.format[slot] != 0;
 }
 
+fn win_mf_ensure(var music: WinMusic) -> bool {
+    if music.mf_state == 1 {
+        return true;
+    }
+    if music.mf_state < 0 {
+        return false;
+    }
+    let plat = win_load_system_dll("mfplat.dll");
+    let rw = win_load_system_dll("mfreadwrite.dll");
+    if plat == 0 or rw == 0 {
+        music.mf_state = -1;
+        print("win: Media Foundation unavailable; skipping mp3");
+        return false;
+    }
+    // SAFETY: plat and rw are loaded module handles.
+    let f_startup = unsafe GetProcAddress(plat, c"MFStartup");
+    // SAFETY: as above.
+    let f_media_type = unsafe GetProcAddress(plat, c"MFCreateMediaType");
+    // SAFETY: as above.
+    let f_bytestream = unsafe GetProcAddress(plat, c"MFCreateMFByteStreamOnStream");
+    // SAFETY: as above.
+    let f_wave_format = unsafe GetProcAddress(plat, c"MFCreateWaveFormatExFromMFMediaType");
+    // SAFETY: as above.
+    let f_reader = unsafe GetProcAddress(rw, c"MFCreateSourceReaderFromByteStream");
+    if f_startup == 0 or f_media_type == 0 or f_bytestream == 0 or f_wave_format == 0 or f_reader == 0 {
+        music.mf_state = -1;
+        print("win: Media Foundation exports missing; skipping mp3");
+        return false;
+    }
+    // SAFETY: f_startup is MFStartup(u32, u32) -> i32.
+    let startup = unsafe cast<extern "c" fn(u32, u32) -> i32>(unsafe ptr_from_int<ptr<const u8>>(f_startup));
+    // SAFETY: MF_VERSION = 0x20070 (131184), MFSTARTUP_FULL = 0.
+    if unsafe startup(131184, 0) < 0 {
+        music.mf_state = -1;
+        print("win: MFStartup failed; skipping mp3");
+        return false;
+    }
+    music.mf_startup = f_startup;
+    music.mf_create_media_type = f_media_type;
+    music.mf_create_bytestream = f_bytestream;
+    music.mf_create_wave_format = f_wave_format;
+    music.mf_create_source_reader = f_reader;
+    music.mf_state = 1;
+    return true;
+}
+
 fn win_decode_media(var music: WinMusic, slot: i64, data: usize, size: i64) -> bool {
-    // SAFETY: plain call; a second call on the thread only returns S_FALSE (the decoder is a COM object).
-    unsafe CoInitializeEx(0, 0);
-    // SAFETY: plain call (MF_VERSION, MFSTARTUP_FULL); a second call only counts up.
-    unsafe MFStartup(131184, 0);
+    if !win_mf_ensure(var music) {
+        return false;
+    }
     // SAFETY: the stream copies the bytes.
     let stream = unsafe SHCreateMemStream(data, cast<u32>(size));
     if stream == 0 {
         return false;
     }
     var bytestream = [1]WinOut{ WinOut { value: 0 } };
+    // SAFETY: mf_create_bytestream is MFCreateMFByteStreamOnStream.
+    let make_bs = unsafe cast<extern "c" fn(usize, ptr<WinOut>) -> i32>(unsafe ptr_from_int<ptr<const u8>>(music.mf_create_bytestream));
     // SAFETY: stream is a valid IStream; the result is released below.
-    unsafe MFCreateMFByteStreamOnStream(stream, ffi_mut_slot_ptr<WinOut>(var bytestream));
+    unsafe make_bs(stream, ffi_mut_slot_ptr<WinOut>(var bytestream));
     var reader = [1]WinOut{ WinOut { value: 0 } };
     if bytestream[0].value != 0 {
+        // SAFETY: mf_create_source_reader is MFCreateSourceReaderFromByteStream.
+        let make_reader = unsafe cast<extern "c" fn(usize, usize, ptr<WinOut>) -> i32>(unsafe ptr_from_int<ptr<const u8>>(music.mf_create_source_reader));
         // SAFETY: bytestream is a valid IMFByteStream; the result is released below.
-        unsafe MFCreateSourceReaderFromByteStream(bytestream[0].value, 0, ffi_mut_slot_ptr<WinOut>(var reader));
+        unsafe make_reader(bytestream[0].value, 0, ffi_mut_slot_ptr<WinOut>(var reader));
     }
     var done = false;
     if reader[0].value != 0 {
@@ -171,8 +217,10 @@ fn win_decode_media(var music: WinMusic, slot: i64, data: usize, size: i64) -> b
 
 fn win_read_pcm(var music: WinMusic, slot: i64, reader: usize) -> bool {
     var kind = [1]WinOut{ WinOut { value: 0 } };
+    // SAFETY: mf_create_media_type is MFCreateMediaType.
+    let make_type = unsafe cast<extern "c" fn(ptr<WinOut>) -> i32>(unsafe ptr_from_int<ptr<const u8>>(music.mf_create_media_type));
     // SAFETY: kind receives a new media type, released below.
-    unsafe MFCreateMediaType(ffi_mut_slot_ptr<WinOut>(var kind));
+    unsafe make_type(ffi_mut_slot_ptr<WinOut>(var kind));
     if kind[0].value == 0 {
         return false;
     }
@@ -216,8 +264,10 @@ fn win_read_pcm(var music: WinMusic, slot: i64, reader: usize) -> bool {
     }
     var wave = [1]WinOut{ WinOut { value: 0 } };
     var wave_size = [1]WinOut{ WinOut { value: 0 } };
+    // SAFETY: mf_create_wave_format is MFCreateWaveFormatExFromMFMediaType.
+    let make_wave = unsafe cast<extern "c" fn(usize, ptr<WinOut>, ptr<WinOut>, u32) -> i32>(unsafe ptr_from_int<ptr<const u8>>(music.mf_create_wave_format));
     // SAFETY: current is a valid media type; wave is freed with CoTaskMemFree below.
-    unsafe MFCreateWaveFormatExFromMFMediaType(current[0].value, ffi_mut_slot_ptr<WinOut>(var wave), ffi_mut_slot_ptr<WinOut>(var wave_size), 0);
+    unsafe make_wave(current[0].value, ffi_mut_slot_ptr<WinOut>(var wave), ffi_mut_slot_ptr<WinOut>(var wave_size), 0);
     win_release(current[0].value);
     if wave[0].value == 0 {
         return false;
@@ -378,6 +428,15 @@ fn win_drop_voices(var voices: [8]usize) -> void {
     }
 }
 
+pub fn win_music_drop_voices(var music: WinMusic) -> void {
+    win_drop_voices(var music.voices);
+    win_drop_voices(var music.old);
+    music.song = -1;
+    music.wanted = -1;
+    music.switch_at = 0.0;
+    music.switch_deadline = 0.0;
+}
+
 pub fn win_music_frame(engine: usize, var music: WinMusic, sound: Sound) -> void {
     if engine == 0 or music.song_count == 0 {
         return;
@@ -402,8 +461,9 @@ pub fn win_music_frame(engine: usize, var music: WinMusic, sound: Sound) -> void
             if music.wanted != wanted {
                 music.wanted = wanted;
                 music.switch_at = math::ceil<f64>((played + 0.02) / music.bar) * music.bar;
+                music.switch_deadline = now + math::max<f64>(music.bar / pace, 0.5) + 0.25;
             }
-            ready = played >= music.switch_at;
+            ready = played >= music.switch_at or now >= music.switch_deadline;
         }
         if ready {
             win_drop_voices(var music.old);

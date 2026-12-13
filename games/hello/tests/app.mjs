@@ -278,11 +278,16 @@ for (const problem of checkWebSave()) fail(problem);
   if (retryText !== "1 10\n3 300") fail(`saves-retry file: ${JSON.stringify(retryText)} (expect 1 10 / 3 300)`);
 
   const parent = join(root, "missing");
+  writeFileSync(parent, "blocker");
   const sub = join(parent, "sub");
   const recovered = execFileSync(headless, ["saves-recover", parent, sub], { encoding: "utf8" }).trim().split("\n").join(" ");
   if (recovered !== "1 5 1 0 5 1") fail(`saves-recover: ${recovered} (expect 1 5 1 0 5 1)`);
   const recoveredText = readFileSync(join(sub, "save.txt"), "utf8").trim();
   if (recoveredText !== "5 77") fail(`saves-recover file: ${JSON.stringify(recoveredText)} (expect 5 77)`);
+
+  const deepSub = join(root, "deep", "nested", "game");
+  const deepOk = execFileSync(headless, ["saves-result", deepSub, "7", "123"], { encoding: "utf8" }).trim().split("\n").join(" ");
+  if (deepOk !== "0 7 1") fail(`saves-deep: ${deepOk} (expect 0 7 1)`);
 
   rmSync(root, { recursive: true, force: true });
 }
