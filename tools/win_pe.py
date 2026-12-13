@@ -22,6 +22,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import icon  # noqa: E402
+import win_shaders  # noqa: E402
 
 DEFAULT_STACK_MB = 16
 REQUIRED_DLL_CHARS = 0x0160  # HIGH_ENTROPY_VA | DYNAMIC_BASE | NX_COMPAT
@@ -34,6 +35,7 @@ FORBIDDEN_IMPORTS = (
     "mfreadwrite.dll",
     "mf.dll",
     "evr.dll",
+    "d3dcompiler_*.dll",
     "vcruntime140*.dll",
     "msvcp140*.dll",
     "d3dx*.dll",
@@ -551,9 +553,31 @@ def check_pe(gui_exe, cli_exe=None, require_pak=False, allow_custom_icon_sizes=F
         pak_path = gui_path.with_suffix(".pak")
         if not pak_path.is_file():
             raise PeError(f"{pak_path}: 外部 .pak が無い")
-        pak_tail = pak_path.read_bytes()[-16:-8]
-        if pak_tail != b"KEGAPAK1":
+        pak_bytes = pak_path.read_bytes()
+        if len(pak_bytes) < 16 or pak_bytes[-16:-8] != b"KEGAPAK1":
             raise PeError(f"{pak_path}: KEGAPAK1 マジック不正")
+        idx_off = struct.unpack("<Q", pak_bytes[-8:])[0]
+        if idx_off > len(pak_bytes) - 20:
+            raise PeError(f"{pak_path}: KEGAPAK1 index オフセット不正")
+        pos = idx_off
+        count = struct.unpack_from("<I", pak_bytes, pos)[0]
+        pos += 4
+        dxbc_blob = None
+        for _ in range(count):
+            klen = struct.unpack_from("<I", pak_bytes, pos)[0]
+            pos += 4
+            key = pak_bytes[pos:pos + klen].decode("utf-8", errors="replace")
+            pos += klen
+            off, sz = struct.unpack_from("<QQ", pak_bytes, pos)
+            pos += 16
+            if key == "shaders/win_sm50.dxbc":
+                dxbc_blob = pak_bytes[off:off + sz]
+        if dxbc_blob is None:
+            raise PeError(f"{pak_path}: shaders/win_sm50.dxbc が .pak に含まれていない")
+        try:
+            win_shaders.verify_archive_bytes(dxbc_blob)
+        except win_shaders.ShaderError as exc:
+            raise PeError(f"{pak_path}: {exc}") from exc
 
     if cli_exe is not None:
         cli_path = Path(cli_exe)
