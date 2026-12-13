@@ -16,6 +16,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 import icon  # noqa: E402
+import win_pe  # noqa: E402
 
 
 def make_rgba_png(size):
@@ -282,25 +283,35 @@ def verify_mac_app(app_path, expect_icon_bytes=None, expect_icon=False):
     assert signed.returncode == 0, f"codesign verify failed:\n{signed.stdout}\n{signed.stderr}"
 
 
-def verify_win_exe(win_dir, pkg, expected_assets, expect_sizes=None, mingw=None):
+def verify_win_exe(win_dir, pkg, expected_assets, expect_sizes=None, mingw=None, allow_custom_icon_sizes=False):
     exe = win_dir / f"{pkg}.exe"
+    cli = win_dir.parent / f"{pkg}-win-cli.exe"
     assert exe.is_file(), f"missing {exe}"
-    assert not (win_dir / ".icon-build").exists(), ".icon-build temp directory was not cleaned up"
+    assert cli.is_file(), f"missing {cli}"
+    assert not (win_dir / ".pe-gui").exists(), ".pe-gui temp directory was not cleaned up"
+    assert not (win_dir / ".pe-cli").exists(), ".pe-cli temp directory was not cleaned up"
+    win_pe.check_pe(exe, cli_exe=cli, require_pak=True, allow_custom_icon_sizes=allow_custom_icon_sizes)
     entries, _ = icon.parse_pe_icons(exe)
-    if expect_sizes is None:
-        assert entries == [], f"unexpected PE icon entries: {entries}"
-    else:
-        got_sizes = [e[0] for e in entries]
-        assert got_sizes == list(expect_sizes), f"PE icon sizes {got_sizes} != {list(expect_sizes)}"
-        if mingw:
-            readobj = Path(mingw) / "bin/llvm-readobj"
-            if readobj.is_file():
-                out = subprocess.run([str(readobj), "--coff-resources", "--coff-imports", str(exe)], capture_output=True, text=True, check=True).stdout
-                assert "Type: GROUP_ICON (ID 14)" in out, "llvm-readobj missing GROUP_ICON"
-                assert "Type: ICON (ID 3)" in out, "llvm-readobj missing ICON"
-                assert "LoadImageW" in out, "win_window.kizu missing LoadImageW import"
-                assert "GetSystemMetrics" in out, "win_window.kizu missing GetSystemMetrics import"
-                assert "SendMessageW" in out, "win_window.kizu missing SendMessageW import"
+    got_sizes = [e[0] for e in entries]
+    assert got_sizes == list(expect_sizes), f"PE icon sizes {got_sizes} != {list(expect_sizes)}"
+    if mingw:
+        readobj = Path(mingw) / "bin/llvm-readobj"
+        if readobj.is_file():
+            out = subprocess.run(
+                [str(readobj), "--coff-resources", "--coff-imports", "--coff-exports", str(exe)],
+                capture_output=True,
+                text=True,
+                check=True,
+            ).stdout
+            assert "Type: GROUP_ICON (ID 14)" in out, "llvm-readobj missing GROUP_ICON"
+            assert "Type: ICON (ID 3)" in out, "llvm-readobj missing ICON"
+            assert "Type: VERSIONINFO (ID 16)" in out, "llvm-readobj missing VERSIONINFO"
+            assert "Type: MANIFEST (ID 24)" in out, "llvm-readobj missing MANIFEST"
+            assert "NvOptimusEnablement" in out, "llvm-readobj missing NvOptimusEnablement"
+            assert "AmdPowerXpressRequestHighPerformance" in out, "llvm-readobj missing AmdPowerXpressRequestHighPerformance"
+            assert "LoadImageW" in out, "win_window.kizu missing LoadImageW import"
+            assert "GetSystemMetrics" in out, "win_window.kizu missing GetSystemMetrics import"
+            assert "SendMessageW" in out, "win_window.kizu missing SendMessageW import"
     assert exe.stat().st_size == pe_sections_end(exe), "unexpected data appended to the PE"
     packed, first_offset = read_kegapak(exe.with_suffix(".pak"))
     assert packed == expected_assets, f"KEGAPAK1 contents mismatch: {set(packed)} != {set(expected_assets)}"
@@ -324,13 +335,13 @@ def main():
         try:
             game, expected_assets = create_probe_game(tmp, pkg)
 
-            # 1. No icon files: existing behavior untouched
+            # 1. No icon files: Mac untouched, Windows uses engine default_icon.png + full PE resources
             if sys.platform == "darwin":
                 run_kega(kizu, "build", str(game), "mac")
                 verify_mac_app(app_path, expect_icon=False)
             if mingw:
                 run_kega(kizu, "build", str(game), "win", env_extra={"LLVM_MINGW": mingw})
-                verify_win_exe(win_dir, pkg, expected_assets, expect_sizes=None, mingw=mingw)
+                verify_win_exe(win_dir, pkg, expected_assets, expect_sizes=icon.ICO_SIZES, mingw=mingw)
 
             # 2. Single web/icon.png -> Mac .icns + Info.plist, Win PE icons + KEGAPAK1
             (game / "web/icon.png").write_bytes(make_rgba_png(256))
@@ -351,13 +362,14 @@ def main():
                 verify_mac_app(app_path, expect_icon_bytes=custom_icns, expect_icon=True)
             if mingw:
                 run_kega(kizu, "build", str(game), "win", env_extra={"LLVM_MINGW": mingw})
-                verify_win_exe(win_dir, pkg, expected_assets, expect_sizes=(16, 32), mingw=mingw)
+                verify_win_exe(win_dir, pkg, expected_assets, expect_sizes=(16, 32), mingw=mingw, allow_custom_icon_sizes=True)
             else:
                 print("icon_test: llvm-mingw が無いので win build の検査を飛ばす")
             print("icon_test: e2e ok")
         finally:
             shutil.rmtree(app_path, ignore_errors=True)
             shutil.rmtree(win_dir, ignore_errors=True)
+            (ROOT / "build" / f"{pkg}-win-cli.exe").unlink(missing_ok=True)
 
 
 if __name__ == "__main__":

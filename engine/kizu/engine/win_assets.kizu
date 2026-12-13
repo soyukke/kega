@@ -124,21 +124,7 @@ fn win_pack_read(file: usize, key: []u8) -> WinLoaded {
     return WinLoaded { data: win_read_at(file, at, entry.size), size: entry.size };
 }
 
-fn win_pack_find(key: []u8) -> WinLoaded {
-    var path = win_exe_path();
-    var end = 0;
-    while end < 1023 and path[end] != 0 {
-        end = end + 1;
-    }
-    var stem = end;
-    while stem > 0 and path[stem - 1] != 92 {
-        if path[stem - 1] == 46 {
-            end = stem - 1;
-            break;
-        }
-        stem = stem - 1;
-    }
-    win_append(var path, end, ".pak");
+fn win_open_pack(path: [1024]u16, key: []u8) -> WinLoaded {
     let view = path.as_slice();
     // SAFETY: path is NUL-terminated UTF-16.
     let file = unsafe CreateFileW(win_address_u16(view), 2147483648, 1, 0, 3, 0, 0);
@@ -150,6 +136,75 @@ fn win_pack_find(key: []u8) -> WinLoaded {
     // SAFETY: file came from CreateFileW.
     unsafe CloseHandle(file);
     return found;
+}
+
+fn win_u16_ends_with_ascii(buf: [1024]u16, end: i64, suffix: []u8) -> bool {
+    let slen = mem::len(suffix);
+    if end < slen {
+        return false;
+    }
+    for 0..slen |k| {
+        if buf[end - slen + k] != cast<u16>(suffix[k]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+fn win_pack_find(key: []u8) -> WinLoaded {
+    let exe = win_exe_path();
+    var end = 0;
+    while end < 1023 and exe[end] != 0 {
+        end = end + 1;
+    }
+    var dir_end = 0;
+    var dot = end;
+    var scan = end;
+    while scan > 0 {
+        scan = scan - 1;
+        if exe[scan] == 92 {
+            dir_end = scan + 1;
+            break;
+        }
+        if exe[scan] == 46 and dot == end {
+            dot = scan;
+        }
+    }
+    var direct = exe;
+    win_append(var direct, dot, ".pak");
+    let found = win_open_pack(direct, key);
+    if found.data != 0 {
+        return found;
+    }
+    if win_u16_ends_with_ascii(exe, dot, "-win-cli") and dot - dir_end > 8 {
+        let base_end = dot - 8;
+        let base_len = base_end - dir_end;
+        var nested = [1024]u16{};
+        for 0..base_end |k| {
+            nested[k] = exe[k];
+        }
+        var at = win_append(var nested, base_end, "-win\\");
+        if at + base_len + 5 < 1024 {
+            for 0..base_len |k| {
+                nested[at + k] = exe[dir_end + k];
+            }
+            win_append(var nested, at + base_len, ".pak");
+            let in_dir = win_open_pack(nested, key);
+            if in_dir.data != 0 {
+                return in_dir;
+            }
+        }
+        var flat = [1024]u16{};
+        for 0..base_end |k| {
+            flat[k] = exe[k];
+        }
+        win_append(var flat, base_end, ".pak");
+        let in_flat = win_open_pack(flat, key);
+        if in_flat.data != 0 {
+            return in_flat;
+        }
+    }
+    return WinLoaded { data: 0, size: 0 };
 }
 
 fn win_asset(kind: []u8, name: []u8, extension: []u8) -> WinLoaded {
