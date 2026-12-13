@@ -6,6 +6,8 @@ import std::mem;
 extern "c" fn GetSystemTimeAsFileTime(out: ptr<WinCount>) -> void
 @link_library("kernel32")
 extern "c" fn FileTimeToLocalFileTime(time: ptr<WinCount>, out: ptr<WinCount>) -> i32
+@link_library("dxgi")
+extern "c" fn CreateDXGIFactory1(riid: usize, out: ptr<WinOut>) -> i32
 pub struct Win {
     pub window: WinWindow,
     pub gpu: WinGpu,
@@ -45,6 +47,8 @@ pub struct Win {
     timer: usize,
     now_told: i64,
     times: FrameTimes,
+    occluded: bool,
+    tdr_fails: i64,
 }
 fn win_hardware() -> u32 {
     return 1;
@@ -58,38 +62,217 @@ fn win_levels() -> [1]u32 {
     return [1]u32{ 45056 };
 }
 
+struct WinDeviceInit {
+    device: usize,
+    context: usize,
+    swap: usize,
+    low_vram: bool,
+}
+
+fn win_is_device_lost(hr: i32) -> bool {
+    return hr == -2005270523 or hr == -2005270521;
+}
+
+fn win_adapter_desc(adapter: usize) -> [80]u32 {
+    var desc = [80]u32{};
+    {
+        let view = desc.as_mut_slice();
+        win_call1(adapter, 10, win_mut_address_u32(var view));
+    }
+    return desc;
+}
+
+fn win_adapter_vram(desc: [80]u32) -> u64 {
+    return cast<u64>(desc[68]) + (cast<u64>(desc[69]) << 32);
+}
+
+fn win_adapter_is_software(desc: [80]u32) -> bool {
+    return (desc[76] & 2) != 0;
+}
+
+fn win_create_device_and_swap(hwnd: usize, force_warp: bool) -> WinDeviceInit {
+    var want_warp = force_warp;
+    if !want_warp {
+        if std::process::env("KEGA_FORCE_WARP") |v| {
+            if mem::equal_bytes(v, "1") {
+                want_warp = true;
+            }
+        }
+    }
+    var gpu_pref: usize = 2;
+    if std::process::env("KEGA_GPU_PREF") |p| {
+        if mem::equal_bytes(p, "min") {
+            gpu_pref = 1;
+        } else if mem::equal_bytes(p, "default") {
+            gpu_pref = 0;
+        }
+    }
+    var force_quality = false;
+    if std::process::env("KEGA_FORCE_QUALITY") |q| {
+        if mem::equal_bytes(q, "1") {
+            force_quality = true;
+        }
+    }
+    var iid_f1 = [4]u32{ 1997188728, 1304097391, 1009068456, 2276708739 };
+    var iid_f6 = [4]u32{ 3249957199, 1151991561, 2423733424, 387779082 };
+    var iid_a1 = [4]u32{ 688099169, 1176909881, 1745419665, 85590393 };
+    let iid_f1_view = iid_f1.as_slice();
+    let iid_f6_view = iid_f6.as_slice();
+    let iid_a1_view = iid_a1.as_slice();
+
+    var factory_out = [1]WinOut{ WinOut { value: 0 } };
+    // SAFETY: iid_f1_view is IID_IDXGIFactory1; factory_out receives a new IDXGIFactory1.
+    unsafe CreateDXGIFactory1(win_address_u32(iid_f1_view), ffi_mut_slot_ptr<WinOut>(var factory_out));
+    let factory = factory_out[0].value;
+
+    var levels = win_levels();
+    let levels_view = levels.as_slice();
+    var device = [1]WinOut{ WinOut { value: 0 } };
+    var context = [1]WinOut{ WinOut { value: 0 } };
+    var low_vram = false;
+
+    if factory != 0 and !want_warp {
+        let factory6 = win_make1(factory, 0, win_address_u32(iid_f6_view));
+        if factory6 != 0 {
+            for 0..16 |idx| {
+                let cand = win_make3(factory6, 29, cast<usize>(idx), gpu_pref, win_address_u32(iid_a1_view));
+                if cand == 0 {
+                    break;
+                }
+                let adesc = win_adapter_desc(cand);
+                if win_adapter_is_software(adesc) {
+                    win_release(cand);
+                    continue;
+                }
+                // SAFETY: D3D_DRIVER_TYPE_UNKNOWN (0) is required when passing an explicit IDXGIAdapter.
+                unsafe D3D11CreateDevice(cand, 0, 0, 0, win_address_u32(levels_view), 1, 7, ffi_mut_slot_ptr<WinOut>(var device), 0, ffi_mut_slot_ptr<WinOut>(var context));
+                win_release(cand);
+                if device[0].value != 0 {
+                    let vram = win_adapter_vram(adesc);
+                    if !force_quality and vram > 0 and vram < 1073741824 {
+                        low_vram = true;
+                    }
+                    break;
+                }
+            }
+            win_release(factory6);
+        }
+        if device[0].value == 0 {
+            var best: usize = 0;
+            var best_vram: u64 = 0;
+            for 0..16 |idx| {
+                let cand = win_make1(factory, 12, cast<usize>(idx));
+                if cand == 0 {
+                    break;
+                }
+                let adesc = win_adapter_desc(cand);
+                if win_adapter_is_software(adesc) {
+                    win_release(cand);
+                    continue;
+                }
+                let vram = win_adapter_vram(adesc);
+                if best == 0 or vram > best_vram {
+                    win_release(best);
+                    best = cand;
+                    best_vram = vram;
+                } else {
+                    win_release(cand);
+                }
+            }
+            if best != 0 {
+                // SAFETY: D3D_DRIVER_TYPE_UNKNOWN (0) with explicit hardware adapter.
+                unsafe D3D11CreateDevice(best, 0, 0, 0, win_address_u32(levels_view), 1, 7, ffi_mut_slot_ptr<WinOut>(var device), 0, ffi_mut_slot_ptr<WinOut>(var context));
+                win_release(best);
+                if device[0].value != 0 and !force_quality and best_vram > 0 and best_vram < 1073741824 {
+                    low_vram = true;
+                }
+            }
+        }
+    }
+
+    if device[0].value == 0 {
+        let fallback_drivers = [2]u32{ win_hardware(), win_warp() };
+        var start = 0;
+        if want_warp {
+            start = 1;
+        }
+        for start..2 |k| {
+            if device[0].value == 0 {
+                // SAFETY: fallback to default hardware or WARP driver.
+                unsafe D3D11CreateDevice(0, fallback_drivers[k], 0, 0, win_address_u32(levels_view), 1, 7, ffi_mut_slot_ptr<WinOut>(var device), 0, ffi_mut_slot_ptr<WinOut>(var context));
+            }
+        }
+    }
+
+    var swap: usize = 0;
+    if device[0].value != 0 and factory != 0 {
+        var desc = [18]u32{};
+        desc[4] = 87;
+        desc[7] = 1;
+        desc[9] = 32;
+        desc[10] = 2;
+        desc[12] = cast<u32>(hwnd % 4294967296);
+        desc[13] = cast<u32>(hwnd / 4294967296);
+        desc[14] = 1;
+        desc[15] = 4;
+        desc[16] = 2;
+        let desc_view = desc.as_slice();
+        swap = win_make2(factory, 10, device[0].value, win_address_u32(desc_view));
+        if swap != 0 {
+            // WHY: DXGI_MWA_NO_WINDOW_CHANGES | DXGI_MWA_NO_ALT_ENTER (3) prevents DXGI from hijacking Alt+Enter into exclusive fullscreen.
+            win_call2(factory, 8, hwnd, 3);
+        }
+    }
+    win_release(factory);
+    return WinDeviceInit { device: device[0].value, context: context[0].value, swap: swap, low_vram: low_vram };
+}
+
 pub fn open_win(title: []u8, texts: fn(i64) -> []u8) -> Win {
     // SAFETY: COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE initializes STA COM for the UI thread.
     unsafe CoInitializeEx(0, 6);
     let window = open_win_window(title);
-    var desc = [18]u32{};
-    desc[4] = 87;
-    desc[7] = 1;
-    desc[9] = 32;
-    desc[10] = 2;
-    desc[12] = cast<u32>(window.hwnd % 4294967296);
-    desc[13] = cast<u32>(window.hwnd / 4294967296);
-    desc[14] = 1;
-    desc[15] = 4;
-    desc[16] = 2;
-    let desc_view = desc.as_slice();
-    var levels = win_levels();
-    let levels_view = levels.as_slice();
-    var swap = [1]WinOut{ WinOut { value: 0 } };
-    var device = [1]WinOut{ WinOut { value: 0 } };
-    var context = [1]WinOut{ WinOut { value: 0 } };
-    let drivers = [2]u32{ win_hardware(), win_warp() };
-    for 0..2 |k| {
-        if device[0].value == 0 {
-            // SAFETY: desc is a DXGI_SWAP_CHAIN_DESC and levels holds 1 level; the outputs receive new objects.
-            unsafe D3D11CreateDeviceAndSwapChain(0, drivers[k], 0, 0, win_address_u32(levels_view), 1, 7, win_address_u32(desc_view), ffi_mut_slot_ptr<WinOut>(var swap), ffi_mut_slot_ptr<WinOut>(var device), 0, ffi_mut_slot_ptr<WinOut>(var context));
-        }
-    }
-    let gpu = win_open_gpu(device[0].value, context[0].value);
+    let init = win_create_device_and_swap(window.hwnd, false);
+    var gpu = win_open_gpu(init.device, init.context);
+    gpu.low_vram = init.low_vram;
     let times = frame_times_from_env();
     var canvas = new_win_canvas();
     canvas.clock.on = times.on;
-    return Win { window: window, gpu: gpu, events: new_events(), diag: new_diag(), raw: new_events(), canvas: canvas, words: fixed_words(texts), audio: new_win_audio(), swap: swap[0].value, target: 0, swap_width: 0, swap_height: 0, last: win_now(), last_dt: 1.0 / 60.0, pads: new_win_pads(), saves: new_saves(), assets: no_assets(), languages: false, language_told: true, widths_told: false, measure: new_measure_queue(), form: 0, mode_told: -1, fullscreen_told: -1, features_told: false, lost_warn: new_scene_lost_warn(), quitting: false, size_told: -1, pixels_told: -1, cursor_key: 0, cursor_made: 0, urls: no_urls, url_count: 0, photo_results: new_photo_results(), pace: new_frame_pace(), timer: win_open_timer(), now_told: -1, times: times };
+    return Win { window: window, gpu: gpu, events: new_events(), diag: new_diag(), raw: new_events(), canvas: canvas, words: fixed_words(texts), audio: new_win_audio(), swap: init.swap, target: 0, swap_width: 0, swap_height: 0, last: win_now(), last_dt: 1.0 / 60.0, pads: new_win_pads(), saves: new_saves(), assets: no_assets(), languages: false, language_told: true, widths_told: false, measure: new_measure_queue(), form: 0, mode_told: -1, fullscreen_told: -1, features_told: false, lost_warn: new_scene_lost_warn(), quitting: false, size_told: -1, pixels_told: -1, cursor_key: 0, cursor_made: 0, urls: no_urls, url_count: 0, photo_results: new_photo_results(), pace: new_frame_pace(), timer: win_open_timer(), now_told: -1, times: times, occluded: false, tdr_fails: 0 };
+}
+
+fn win_recover_gpu(var win: Win) -> bool {
+    if win.form == 3 and win.swap != 0 {
+        win_call2(win.swap, 10, 0, 0);
+        win_fullscreen(var win.window, false);
+        win.form = 0;
+    }
+    win_release(win.target);
+    win.target = 0;
+    win_release(win.swap);
+    win.swap = 0;
+    let saved_look = win.gpu.look;
+    win_close_gpu(var win.gpu);
+    win.tdr_fails = win.tdr_fails + 1;
+    let init = win_create_device_and_swap(win.window.hwnd, win.tdr_fails >= 3);
+    if init.device == 0 or init.context == 0 or init.swap == 0 {
+        win_release(init.swap);
+        win_release(init.context);
+        win_release(init.device);
+        win.gpu.failed = true;
+        return false;
+    }
+    var fresh = win_open_gpu(init.device, init.context);
+    fresh.low_vram = init.low_vram;
+    fresh.look = saved_look;
+    win.gpu = fresh;
+    win.swap = init.swap;
+    win.swap_width = 0;
+    win.swap_height = 0;
+    win.gpu.layer_serial = -1;
+    win.occluded = false;
+    win_load_models(var win.gpu, win.assets.meshes, win.assets.mesh_count);
+    win_make_models(var win.gpu);
+    return !win.gpu.failed;
 }
 
 pub fn win_use_urls(var win: Win, urls: fn(i64) -> []u8, count: i64) -> void {
@@ -146,6 +329,9 @@ pub fn win_begin(var win: Win, shown: Frame) -> i64 {
     win.events.count = 0;
     win.raw.count = 0;
     win_pump(var win.window, var win.raw);
+    if win.window.focus_just_lost {
+        win_rumble_off(win.pads);
+    }
     for 0..win.raw.count |i| {
         if win.raw.kind[i] == event_pointer_down() and win.raw.c[i] == 0 and !win.window.captured {
             let button = overlay_button_at(shown.overlay, win.raw.a[i], win.raw.b[i]);
@@ -270,7 +456,13 @@ fn win_fit_swap(var win: Win, width: i64, height: i64) -> void {
     win_call3(win.gpu.context, 33, 0, 0, 0);
     win_release(win.target);
     win.target = 0;
-    win_call5(win.swap, 13, 0, cast<usize>(width), cast<usize>(height), 0, 2);
+    let hr = win_call5(win.swap, 13, 0, cast<usize>(width), cast<usize>(height), 0, 2);
+    if win_is_device_lost(hr) {
+        if !win_recover_gpu(var win) {
+            return;
+        }
+        win_call5(win.swap, 13, 0, cast<usize>(width), cast<usize>(height), 0, 2);
+    }
     var iid = [4]u32{ 1863690994, 1317655048, 2504570010, 2622477109 };
     let iid_view = iid.as_slice();
     let buffer = win_make2(win.swap, 9, 0, win_address_u32(iid_view));
@@ -334,6 +526,7 @@ fn win_cursor(var win: Win, frame: Frame) -> void {
     if cursor == 0 {
         cursor = win_system_cursor(frame.cursor == 1);
     }
+    win_window_set_cursor(win.window, cursor);
     win_use_cursor(win.window.hwnd, cursor, win.window.pointer_in);
     win_drop_cursor(old);
 }
@@ -400,6 +593,21 @@ pub fn win_draw(var win: Win, var frame: Frame) -> void {
         win_mark(var win.times, span_host());
         return;
     }
+    if win.occluded {
+        let test_hr = win_call2(win.swap, 8, 0, 1);
+        if test_hr == 0 {
+            win.occluded = false;
+        } else if win_is_device_lost(test_hr) {
+            win_recover_gpu(var win);
+            win_mark(var win.times, span_host());
+            return;
+        } else {
+            win_take_photos(var win.gpu, var win.canvas, var win.photo_results, width, height, stage, false);
+            win_sleep(16);
+            win_mark(var win.times, span_host());
+            return;
+        }
+    }
     win_fit_swap(var win, width, height);
     if win.target == 0 {
         win_take_photos(var win.gpu, var win.canvas, var win.photo_results, width, height, stage, false);
@@ -420,7 +628,12 @@ pub fn win_draw(var win: Win, var frame: Frame) -> void {
     win_mark(var win.times, span_scene());
     win_take_photos(var win.gpu, var win.canvas, var win.photo_results, width, height, stage, true);
     win_mark(var win.times, span_photos());
-    win_call2(win.swap, 8, 1, 0);
+    let present_hr = win_call2(win.swap, 8, 1, 0);
+    if present_hr == 142213121 {
+        win.occluded = true;
+    } else if win_is_device_lost(present_hr) {
+        win_recover_gpu(var win);
+    }
     win_show_window(var win.window);
     win_mark(var win.times, span_present());
 }
