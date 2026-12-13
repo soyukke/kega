@@ -227,7 +227,16 @@ def create_probe_game(base, pkg):
         encoding="utf-8",
     )
     (game / "kega.json").write_text(
-        json.dumps({"title": "Icon Probe", "port": 8799, "luau_roots": [], "tests": [], "targets": ["mac", "win"]}),
+        json.dumps({
+            "title": "Icon Probe",
+            "company": "Probe Co.",
+            "copyright": "Copyright (c) Probe Co.",
+            "stack_mb": 16,
+            "port": 8799,
+            "luau_roots": [],
+            "tests": [],
+            "targets": ["mac", "win"],
+        }),
         encoding="utf-8",
     )
     (game / "src/main.kizu").write_text(
@@ -291,7 +300,10 @@ def verify_win_exe(win_dir, pkg, expected_assets, expect_sizes=None, mingw=None,
     assert cli.is_file(), f"missing {cli}"
     assert not (win_dir / ".pe-gui").exists(), ".pe-gui temp directory was not cleaned up"
     assert not (win_dir / ".pe-cli").exists(), ".pe-cli temp directory was not cleaned up"
-    win_pe.check_pe(exe, cli_exe=cli, require_pak=True, allow_custom_icon_sizes=allow_custom_icon_sizes)
+    pe = win_pe.check_pe(exe, cli_exe=cli, require_pak=True, allow_custom_icon_sizes=allow_custom_icon_sizes)
+    ver_blob = [v for k, v in pe["resources"].items() if len(k) >= 2 and k[0] == 16 and k[1] == 1][0]
+    assert "Probe Co.".encode("utf-16-le") in ver_blob, "RT_VERSION missing company metadata"
+    assert "Copyright (c) Probe Co.".encode("utf-16-le") in ver_blob, "RT_VERSION missing copyright metadata"
     entries, _ = icon.parse_pe_icons(exe)
     got_sizes = [e[0] for e in entries]
     assert got_sizes == list(expect_sizes), f"PE icon sizes {got_sizes} != {list(expect_sizes)}"
