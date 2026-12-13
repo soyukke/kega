@@ -87,13 +87,13 @@ def make_custom_icns():
     return b"icns" + struct.pack(">I", 8 + len(chunk)) + chunk
 
 
-def read_kegapak(exe_path):
-    data = Path(exe_path).read_bytes()
-    assert len(data) >= 16, "exe too small for KEGAPAK1"
+def read_kegapak(pak_path):
+    data = pak_path.read_bytes()
+    assert len(data) >= 20, "pak too small for KEGAPAK1"
     magic = data[-16:-8]
     assert magic == b"KEGAPAK1", f"missing KEGAPAK1 magic: {magic!r}"
     index_offset = struct.unpack("<Q", data[-8:])[0]
-    assert 0 < index_offset < len(data) - 16, f"bad index offset: {index_offset}"
+    assert index_offset <= len(data) - 20, f"bad index offset: {index_offset}"
     index = data[index_offset:len(data) - 16]
     count = struct.unpack_from("<I", index, 0)[0]
     pos = 4
@@ -301,10 +301,10 @@ def verify_win_exe(win_dir, pkg, expected_assets, expect_sizes=None, mingw=None)
                 assert "LoadImageW" in out, "win_window.kizu missing LoadImageW import"
                 assert "GetSystemMetrics" in out, "win_window.kizu missing GetSystemMetrics import"
                 assert "SendMessageW" in out, "win_window.kizu missing SendMessageW import"
-    packed, first_offset = read_kegapak(exe)
+    assert exe.stat().st_size == pe_sections_end(exe), "unexpected data appended to the PE"
+    packed, first_offset = read_kegapak(exe.with_suffix(".pak"))
     assert packed == expected_assets, f"KEGAPAK1 contents mismatch: {set(packed)} != {set(expected_assets)}"
-    sec_end = pe_sections_end(exe)
-    assert first_offset is not None and first_offset >= sec_end, f"KEGAPAK1 overlaps PE sections ({first_offset} < {sec_end})"
+    assert first_offset == 0, f"unexpected KEGAPAK1 data offset: {first_offset}"
 
 
 def main():

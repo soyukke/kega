@@ -47,7 +47,7 @@ AI エージェントと一緒にゲームを作るうえで最大のボトル�
 | --- | --- | --- |
 | **Web** | Wasm (`wasm32-browser` + `wasm-opt -Oz`) + WebGL / Canvas (`engine/web`) | アクティブ運用中 |
 | **macOS** | ネイティブバイナリ + AppKit / Metal / CoreText（外部ライブラリなし・`.app` 生成） | アクティブ運用中 |
-| **Windows** | ネイティブバイナリ + Win32 / Direct3D 11 / GDI+（外部ライブラリなし・単一 `.exe` 生成） | アクティブ運用中 |
+| **Windows** | ネイティブバイナリ + Win32 / Direct3D 11 / GDI+（外部ライブラリなし・`.exe` と同名の `.pak` を生成） | アクティブ運用中 |
 | **Roblox** | `kizu ir` → Luau 変換 (`tools/luau/kizu2luau.py`) + Luau host (`engine/roblox`) | 設計上対応（※最近は実機・Studio での動作確認をしていないため未確認） |
 
 ## 同梱のサンプルゲーム
