@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""Append a game's assets to its Windows exe so the exe runs on its own.
+"""Write a game's assets to a .pak beside its Windows exe.
 
-usage: pack.py <exe> <dir> <kind>...
+usage: pack.py <output.pak> <dir> <kind>...
 
 Each <dir>/<kind> folder is packed under the key "<kind>/<relative path>" and removed.
 Effect mp3s are skipped (XAudio2 plays wav); BGM (audio/bgm_*) mp3s are kept (Media Foundation decodes them).
-Layout appended to the exe (little endian):
+Layout (little endian):
   file bytes ... | index | "KEGAPAK1" | index offset (u64)
   index = count (u32), then per file: key length (u32), key, offset (u64), size (u64)
-The host reads the last 16 bytes of its own exe (engine/kizu/engine/win_assets.kizu).
+The host reads the last 16 bytes of the .pak (engine/kizu/engine/win_assets.kizu).
 """
 
 import os
@@ -32,20 +32,19 @@ def files(root, kind):
 
 
 def main():
-    if len(sys.argv) < 3:
+    if len(sys.argv) < 3 or not sys.argv[1].endswith(".pak"):
         sys.exit(__doc__)
-    exe, root, kinds = sys.argv[1], sys.argv[2], sys.argv[3:]
+    pak, root, kinds = sys.argv[1], sys.argv[2], sys.argv[3:]
     entries = []
-    with open(exe, "r+b") as out:
-        out.seek(0, os.SEEK_END)
+    with open(pak, "wb") as out:
         for kind in kinds:
             if not os.path.isdir(os.path.join(root, kind)):
                 continue
             for key, path in files(root, kind):
+                offset = out.tell()
                 with open(path, "rb") as f:
-                    data = f.read()
-                entries.append((key.encode(), out.tell(), len(data)))
-                out.write(data)
+                    shutil.copyfileobj(f, out)
+                entries.append((key.encode(), offset, out.tell() - offset))
         index = out.tell()
         out.write(struct.pack("<I", len(entries)))
         for key, offset, size in entries:
@@ -53,7 +52,7 @@ def main():
         out.write(b"KEGAPAK1" + struct.pack("<Q", index))
     for kind in kinds:
         shutil.rmtree(os.path.join(root, kind), ignore_errors=True)
-    print(f"pack: {len(entries)} files into {exe}", file=sys.stderr)
+    print(f"pack: {len(entries)} files into {pak}", file=sys.stderr)
 
 
 if __name__ == "__main__":

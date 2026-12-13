@@ -104,7 +104,7 @@ fn win_pack_read(file: usize, key: []u8) -> WinLoaded {
     }
     // SAFETY: tail came from VirtualAlloc.
     unsafe VirtualFree(tail, 0, 32768);
-    if start < 0 or start >= size[0].value - 16 {
+    if start < 0 or start > size[0].value - 20 {
         return WinLoaded { data: 0, size: 0 };
     }
     let index_size = size[0].value - 16 - start;
@@ -118,14 +118,27 @@ fn win_pack_read(file: usize, key: []u8) -> WinLoaded {
     // SAFETY: index came from VirtualAlloc.
     unsafe VirtualFree(index, 0, 32768);
     let at = cast<i64>(entry.data);
-    if entry.size <= 0 or at < 0 or at + entry.size > start {
+    if entry.size <= 0 or at < 0 or entry.size > start - at {
         return WinLoaded { data: 0, size: 0 };
     }
     return WinLoaded { data: win_read_at(file, at, entry.size), size: entry.size };
 }
 
 fn win_pack_find(key: []u8) -> WinLoaded {
-    let path = win_exe_path();
+    var path = win_exe_path();
+    var end = 0;
+    while end < 1023 and path[end] != 0 {
+        end = end + 1;
+    }
+    var stem = end;
+    while stem > 0 and path[stem - 1] != 92 {
+        if path[stem - 1] == 46 {
+            end = stem - 1;
+            break;
+        }
+        stem = stem - 1;
+    }
+    win_append(var path, end, ".pak");
     let view = path.as_slice();
     // SAFETY: path is NUL-terminated UTF-16.
     let file = unsafe CreateFileW(win_address_u16(view), 2147483648, 1, 0, 3, 0, 0);
