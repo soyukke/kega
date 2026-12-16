@@ -1176,6 +1176,25 @@ export async function start(config) {
   // ゲームパッド (engine/kizu/engine/pads.kizu と同じ規則): 番号は Gamepad API の standard mapping、軸は -1000..1000
   // (下と右が +。中心の 200 は 0、50 ずつに丸める)。毎フレーム読み、変わった所だけを event にする。
   const PAD = { slots: 4, buttons: 17, axes: 4, deadZone: 200, step: 50 };
+  const SWITCH2_PRO_BUTTONS = [0, 1, 2, 3, 12, 4, 13, 5, 14, 6, 15, 7, 11, 8, 10, 9, 16];
+  const isSwitch2ProRaw = (pad) => Boolean(pad && pad.mapping !== "standard" && /057e.*2069|2069.*057e/i.test(pad.id ?? ""));
+  function readPadButtons(pad) {
+    if (!pad || !pad.connected) return 0;
+    const raw = pad.buttons ?? [];
+    const table = isSwitch2ProRaw(pad) ? SWITCH2_PRO_BUTTONS : null;
+    let buttons = 0;
+    for (let k = 0; k < PAD.buttons; k++) {
+      if (raw[table ? table[k] : k]?.pressed) buttons |= 1 << k;
+    }
+    return buttons;
+  }
+  function readPadAxes(pad) {
+    const a = pad?.axes ?? [];
+    if (isSwitch2ProRaw(pad)) {
+      return [...padStick(a[0] ?? 0, -(a[1] ?? 0)), ...padStick(a[2] ?? 0, -(a[3] ?? 0))];
+    }
+    return [...padStick(a[0] ?? 0, a[1] ?? 0), ...padStick(a[2] ?? 0, a[3] ?? 0)];
+  }
   const pads = Array.from({ length: PAD.slots }, () => ({ connected: false, kind: 0, buttons: 0, axes: [0, 0, 0, 0] }));
   const padKind = (id) => (/xbox|xinput|045e/i.test(id) ? 1 : /dualshock|dualsense|playstation|054c/i.test(id) ? 2 : /switch|joy-con|nintendo|057e/i.test(id) ? 3 : 0);
   const padStep = (v) => {
@@ -1203,9 +1222,7 @@ export async function start(config) {
         send(EVENT.padConnect, slot, 1, was.kind);
       }
       const masked = padMask?.maskedButtons?.[slot] ?? 0;
-      let buttons = 0;
-      for (let k = 0; k < PAD.buttons; k++) if (pad.buttons[k]?.pressed) buttons |= 1 << k;
-      buttons &= ~masked;
+      const buttons = readPadButtons(pad) & ~masked;
       for (let k = 0; k < PAD.buttons; k++) {
         const bit = 1 << k;
         if (buttons & bit && !(was.buttons & bit)) {
@@ -1215,8 +1232,7 @@ export async function start(config) {
         } else if (was.buttons & bit && !(buttons & bit)) send(EVENT.padUp, k, slot);
       }
       was.buttons = buttons;
-      const a = pad.axes;
-      const axes = [...padStick(a[0] ?? 0, a[1] ?? 0), ...padStick(a[2] ?? 0, a[3] ?? 0)];
+      const axes = readPadAxes(pad);
       for (let k = 0; k < PAD.axes; k++) {
         if (axes[k] === was.axes[k]) continue;
         was.axes[k] = axes[k];
@@ -1229,7 +1245,7 @@ export async function start(config) {
   // --- 毎フレーム -------------------------------------------------------
 
   // ?timer を付けると requestAnimationFrame の代わりにタイマーで回す (裏のタブでも進む。確認用)。
-  const nextFrame = params.has("timer") ? (callback) => setTimeout(() => callback(performance.now()), 16) : requestAnimationFrame;
+  const nextFrame = params.has("timer") ? (callback) => setTimeout(() => callback(performance.now()), 16) : (callback) => requestAnimationFrame(callback);
   let last = performance.now();
   let firstDrawn;
   const drawn = new Promise((done) => (firstDrawn = done));
@@ -1494,6 +1510,7 @@ export async function start(config) {
         keepHash(now);
       },
       pollHostPads: (mask) => pollPads(mask),
+      readPadButtons: (pad) => readPadButtons(pad),
       drainLiveInputs: () => {
         http.drain();
         if (Math.min(devicePixelRatio, 2) !== ratioUsed) resize();

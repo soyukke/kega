@@ -90,63 +90,84 @@ export async function startDev(runtime) {
   // ゲームパッドの状態 (パネル操作とゲーム入力の分離・ボタン漏れ防止用)。
   const padPrev = [0, 0, 0, 0];
   const padSuppressed = [0, 0, 0, 0];
+  const readButtonMask = (pad) => (typeof runtime.readPadButtons === "function" ? runtime.readPadButtons(pad) : makeButtonMask(pad));
   let chordHeld = false;
 
-  // --- UI 構築 -----------------------------------------------------------
+  const stageEl = document.querySelector("#stage");
+  let stageWrap = stageEl;
+  while (stageWrap && stageWrap.parentElement && stageWrap.parentElement !== document.body) {
+    stageWrap = stageWrap.parentElement;
+  }
+  if (stageWrap) stageWrap.classList.add("kd-stage-wrap");
 
   const style = document.createElement("style");
   style.textContent = `
-#kega-dev{position:fixed;top:10px;right:10px;z-index:2147483646;font:12px/1.35 ui-monospace,SFMono-Regular,Menlo,monospace;color:#eef2ff;user-select:none;pointer-events:auto}
+:root{--kd-fs:clamp(13px,min(1.55dvh,0.95dvw),32px)}
+body.kd-docked{display:grid!important;grid-template-columns:minmax(0,1fr) clamp(260px,calc(var(--kd-fs) * 21),720px);grid-template-rows:minmax(0,1fr) auto;grid-template-areas:"stage rail" "bottom bottom";padding:0!important;gap:0!important;overflow:hidden;height:100dvh}
+body.kd-docked .kd-stage-wrap{grid-area:stage;min-width:0;min-height:0;width:100%;height:100%;padding:calc(var(--kd-fs) * 0.75);display:flex;align-items:center;justify-content:center;container-type:size}
+#kega-dev{display:contents;font:var(--kd-fs)/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;color:#eef2ff;user-select:none}
 #kega-dev *{box-sizing:border-box}
-#kega-dev .kd-pill{display:flex;align-items:center;gap:8px;padding:6px 10px;border-radius:999px;background:rgba(13,16,28,.88);border:1px solid rgba(148,163,184,.35);box-shadow:0 6px 20px rgba(0,0,0,.4);cursor:pointer;backdrop-filter:blur(6px)}
-#kega-dev .kd-dot{width:8px;height:8px;border-radius:50%;background:#22c55e;flex:0 0 auto}
+#kega-dev.collapsed{display:block;position:fixed;top:0.75em;right:0.75em;z-index:2147483646;pointer-events:auto}
+#kega-dev.collapsed .kd-rail,#kega-dev.collapsed .kd-bottom{display:none}
+#kega-dev:not(.collapsed) .kd-pill{display:none}
+#kega-dev .kd-pill{display:flex;align-items:center;gap:0.6em;padding:0.5em 0.9em;border-radius:999px;background:rgba(11,15,28,.92);border:1px solid rgba(148,163,184,.35);box-shadow:0 0.45em 1.5em rgba(0,0,0,.45);cursor:pointer;backdrop-filter:blur(6px)}
+#kega-dev .kd-rail{grid-area:rail;min-width:0;min-height:0;display:flex;flex-direction:column;gap:0.8em;padding:0.9em;background:#0d1222;border-left:1px solid rgba(148,163,184,.2);overflow:hidden}
+#kega-dev .kd-bottom{grid-area:bottom;min-width:0;display:flex;flex-direction:column;gap:0.5em;padding:0.75em 1em;background:#0a0e1b;border-top:1px solid rgba(148,163,184,.2)}
+#kega-dev .kd-timeline-row{display:flex;align-items:center;gap:0.8em;min-width:0}
+#kega-dev .kd-timeline-sub{display:flex;align-items:center;justify-content:space-between;gap:0.8em;flex-wrap:wrap}
+#kega-dev .kd-dot{width:0.62em;height:0.62em;border-radius:50%;background:#22c55e;flex:0 0 auto}
 #kega-dev .kd-dot.paused{background:#f59e0b}
 #kega-dev .kd-dot.building{background:#38bdf8}
 #kega-dev .kd-dot.error{background:#ef4444}
 #kega-dev .kd-dot.offline{background:#94a3b8}
-#kega-dev .kd-panel{width:320px;max-height:calc(100dvh - 24px);overflow:auto;border-radius:10px;background:rgba(13,16,28,.92);border:1px solid rgba(148,163,184,.32);box-shadow:0 12px 32px rgba(0,0,0,.55);backdrop-filter:blur(8px);padding:10px;display:flex;flex-direction:column;gap:8px}
-#kega-dev.collapsed .kd-panel{display:none}
-#kega-dev:not(.collapsed) .kd-pill{display:none}
-#kega-dev .kd-head{display:flex;align-items:center;justify-content:space-between;gap:6px}
-#kega-dev .kd-title{display:flex;align-items:center;gap:6px;font-weight:700;font-size:12px}
-#kega-dev .kd-muted{color:#94a3b8;font-size:11px}
-#kega-dev .kd-btn{appearance:none;border:1px solid rgba(148,163,184,.3);background:rgba(30,41,59,.9);color:#e2e8f0;border-radius:6px;padding:4px 8px;font:inherit;cursor:pointer;line-height:1.2}
-#kega-dev .kd-btn:hover{background:rgba(51,65,85,.95);border-color:rgba(148,163,184,.55)}
+#kega-dev .kd-head{display:flex;align-items:center;justify-content:space-between;gap:0.6em}
+#kega-dev .kd-title{display:flex;align-items:center;gap:0.55em;font-weight:700;font-size:1em;min-width:0}
+#kega-dev .kd-muted{color:#94a3b8;font-size:0.88em}
+#kega-dev .kd-frame-info{font-variant-numeric:tabular-nums;color:#cbd5e1;font-size:0.92em;white-space:nowrap}
+#kega-dev .kd-btn{appearance:none;border:1px solid rgba(148,163,184,.28);background:#1b2438;color:#e2e8f0;border-radius:0.45em;padding:0.4em 0.78em;font:inherit;font-size:0.92em;cursor:pointer;line-height:1.2;white-space:nowrap}
+#kega-dev .kd-btn:hover{background:#27344f;border-color:rgba(148,163,184,.55)}
 #kega-dev .kd-btn.primary{background:#2563eb;border-color:#3b82f6;color:#fff}
 #kega-dev .kd-btn.primary:hover{background:#1d4ed8}
 #kega-dev .kd-btn.active{background:#0f766e;border-color:#14b8a6;color:#fff}
-#kega-dev .kd-row{display:flex;align-items:center;gap:4px;flex-wrap:wrap}
-#kega-dev .kd-sec{border-top:1px solid rgba(148,163,184,.18);padding-top:7px;display:flex;flex-direction:column;gap:5px}
-#kega-dev .kd-err{background:rgba(127,29,29,.88);border:1px solid #ef4444;border-radius:6px;padding:6px;color:#fecaca;white-space:pre-wrap;word-break:break-word;max-height:140px;overflow:auto;font-size:11px}
-#kega-dev .kd-note{background:rgba(15,118,110,.35);border:1px solid rgba(20,184,166,.5);border-radius:6px;padding:4px 6px;color:#ccfbf1;font-size:11px}
-#kega-dev .kd-scenes{display:flex;flex-direction:column;gap:4px;max-height:210px;overflow:auto}
-#kega-dev .kd-scene{text-align:left;padding:6px 8px;border-radius:6px;border:1px solid rgba(148,163,184,.2);background:rgba(15,23,42,.75);color:#e2e8f0;cursor:pointer;display:flex;flex-direction:column;gap:2px}
-#kega-dev .kd-scene:hover{border-color:rgba(96,165,250,.6)}
-#kega-dev .kd-scene.selected{border-color:#38bdf8;background:rgba(30,58,138,.45)}
-#kega-dev .kd-scene.active{box-shadow:inset 3px 0 0 #22c55e}
-#kega-dev .kd-scene-top{display:flex;align-items:center;justify-content:space-between;gap:6px}
-#kega-dev .kd-badge{font-size:10px;padding:1px 5px;border-radius:4px;background:rgba(100,116,139,.35);color:#cbd5e1}
+#kega-dev .kd-row{display:flex;align-items:center;gap:0.45em;flex-wrap:wrap}
+#kega-dev .kd-sec{border-top:1px solid rgba(148,163,184,.16);padding-top:0.75em;display:flex;flex-direction:column;gap:0.55em}
+#kega-dev .kd-sec-grow{flex:1;min-height:0}
+#kega-dev .kd-err{background:rgba(127,29,29,.88);border:1px solid #ef4444;border-radius:0.45em;padding:0.6em;color:#fecaca;white-space:pre-wrap;word-break:break-word;max-height:11em;overflow:auto;font-size:0.88em}
+#kega-dev .kd-note{background:rgba(15,118,110,.35);border:1px solid rgba(20,184,166,.5);border-radius:0.45em;padding:0.45em 0.65em;color:#ccfbf1;font-size:0.88em}
+#kega-dev .kd-scenes{display:flex;flex-direction:column;gap:0.48em;flex:1;min-height:0;overflow:auto;padding-right:0.15em}
+#kega-dev .kd-scene{text-align:left;padding:0.65em 0.8em;border-radius:0.45em;border:1px solid rgba(148,163,184,.2);background:#141b2e;color:#e2e8f0;font:inherit;cursor:pointer;display:flex;flex-direction:column;gap:0.25em}
+#kega-dev .kd-scene:hover{border-color:rgba(148,163,184,.5);background:#1b243b}
+#kega-dev .kd-scene.active{border-color:rgba(74,222,128,.55);background:rgba(20,83,45,.28)}
+#kega-dev .kd-scene.selected{border-color:#38bdf8;background:rgba(30,58,138,.42)}
+#kega-dev .kd-scene-top{display:flex;align-items:center;justify-content:space-between;gap:0.5em}
+#kega-dev .kd-scene-name{display:flex;align-items:center;gap:0.48em;min-width:0}
+#kega-dev .kd-scene-dot{width:0.55em;height:0.55em;border-radius:50%;background:#4ade80;flex:0 0 auto}
+#kega-dev .kd-badge{font-size:0.8em;padding:0.1em 0.45em;border-radius:0.3em;background:rgba(100,116,139,.32);color:#cbd5e1}
 #kega-dev .kd-badge.bm{background:rgba(180,83,9,.45);color:#fde68a}
-#kega-dev .kd-range{width:100%;accent-color:#38bdf8;cursor:pointer}
-#kega-dev .kd-markers{display:flex;gap:4px;flex-wrap:wrap}
-#kega-dev .kd-marker{font-size:10px;padding:2px 6px;border-radius:999px;border:1px solid rgba(56,189,248,.4);background:rgba(14,116,144,.25);color:#bae6fd;cursor:pointer}
+#kega-dev .kd-range{flex:1;min-width:8em;height:1.5em;font:inherit;appearance:none;background:transparent;cursor:pointer}
+#kega-dev .kd-range::-webkit-slider-runnable-track{height:0.42em;border-radius:999px;background:rgba(148,163,184,.38)}
+#kega-dev .kd-range::-webkit-slider-thumb{appearance:none;width:1.15em;height:1.15em;margin-top:-0.365em;border-radius:50%;background:#38bdf8;border:0.12em solid #0a0e1b}
+#kega-dev .kd-range::-moz-range-track{height:0.42em;border-radius:999px;background:rgba(148,163,184,.38)}
+#kega-dev .kd-range::-moz-range-thumb{width:1.15em;height:1.15em;border-radius:50%;background:#38bdf8;border:0.12em solid #0a0e1b}
+#kega-dev .kd-markers{display:flex;gap:0.4em;flex-wrap:wrap;align-items:center}
+#kega-dev .kd-marker{font:inherit;font-size:0.84em;padding:0.2em 0.65em;border-radius:999px;border:1px solid rgba(56,189,248,.4);background:rgba(14,116,144,.25);color:#bae6fd;cursor:pointer}
 #kega-dev .kd-marker:hover{background:rgba(14,116,144,.5)}
-#kega-dev .kd-input{width:100%;border:1px solid rgba(148,163,184,.3);background:rgba(15,23,42,.9);color:#f8fafc;border-radius:6px;padding:4px 6px;font:inherit}
-#kega-dev .kd-help{font-size:10px;color:#94a3b8;line-height:1.4}
+#kega-dev .kd-input{width:100%;border:1px solid rgba(148,163,184,.28);background:#111827;color:#f8fafc;border-radius:0.45em;padding:0.45em 0.65em;font:inherit;font-size:0.92em}
+#kega-dev .kd-help{font-size:0.84em;color:#94a3b8;line-height:1.4}
 `;
   document.head.append(style);
 
   const root = document.createElement("div");
   root.id = "kega-dev";
   root.innerHTML = `
-<div class="kd-pill" data-action="expand" title="Open dev shell (F2 / L3+R3)">
+<div class="kd-pill" data-action="expand" title="Open dev dock (F2 / L3+R3)">
   <span class="kd-dot" data-el="pill-dot"></span>
   <strong>DEV</strong>
   <span data-el="pill-label">live</span>
   <span class="kd-muted" data-el="pill-frame">f0</span>
   <span class="kd-muted">F2</span>
 </div>
-<div class="kd-panel">
+<aside class="kd-rail">
   <div class="kd-head">
     <div class="kd-title">
       <span class="kd-dot" data-el="dot"></span>
@@ -154,28 +175,13 @@ export async function startDev(runtime) {
       <span class="kd-muted" data-el="conn">connecting</span>
     </div>
     <div class="kd-row">
-      <button class="kd-btn" data-action="pad-focus" title="Gamepad focus">Pad</button>
-      <button class="kd-btn" data-action="collapse" title="Collapse (F2)">_</button>
+      <button class="kd-btn" data-action="pad-focus" title="Gamepad panel focus">Pad</button>
+      <button class="kd-btn" data-action="collapse" title="Full screen (F2)">Full</button>
     </div>
   </div>
   <div class="kd-err" data-el="error" hidden></div>
   <div class="kd-note" data-el="toast" hidden></div>
-  <div class="kd-sec">
-    <div class="kd-head">
-      <span class="kd-muted">Seek &amp; Control</span>
-      <span data-el="frame-info">f0 / 0 (0.00s)</span>
-    </div>
-    <input class="kd-range" type="range" min="0" max="0" value="0" data-el="scrubber">
-    <div class="kd-row">
-      <button class="kd-btn" data-action="start" title="Frame 0">|&lt;</button>
-      <button class="kd-btn" data-action="back60" title="-1s (-60f)">-1s</button>
-      <button class="kd-btn primary" data-action="toggle-pause" data-el="pause-btn" title="Play/Pause (F6)">Pause</button>
-      <button class="kd-btn" data-action="step" title="+1 frame (F7)">+1f</button>
-      <button class="kd-btn" data-action="restart" title="Restart scene (F8)">Restart</button>
-    </div>
-    <div class="kd-markers" data-el="markers"></div>
-  </div>
-  <div class="kd-sec">
+  <div class="kd-sec kd-sec-grow">
     <div class="kd-head">
       <span class="kd-muted">Scenes</span>
       <div class="kd-row">
@@ -187,16 +193,33 @@ export async function startDev(runtime) {
   </div>
   <div class="kd-sec">
     <div class="kd-head">
-      <span class="kd-muted">Bookmark current run</span>
+      <span class="kd-muted">Bookmark</span>
       <button class="kd-btn primary" data-action="bookmark" title="Save bookmark (F9)">Save</button>
     </div>
     <input class="kd-input" type="text" placeholder="Name (optional)" data-el="bm-name">
     <input class="kd-input" type="text" placeholder="Note for AI / review (optional)" data-el="bm-note">
   </div>
-  <div class="kd-help">F2 / L3+R3 (or Select+LB): panel · F6: pause · F7: +1f · F8: restart · F9: bookmark</div>
-</div>
+</aside>
+<footer class="kd-bottom">
+  <div class="kd-timeline-row">
+    <div class="kd-row">
+      <button class="kd-btn" data-action="start" title="Frame 0">|&lt;</button>
+      <button class="kd-btn" data-action="back60" title="-1s (-60f)">-1s</button>
+      <button class="kd-btn primary" data-action="toggle-pause" data-el="pause-btn" title="Play/Pause (F6)">Pause</button>
+      <button class="kd-btn" data-action="step" title="+1 frame (F7)">+1f</button>
+      <button class="kd-btn" data-action="restart" title="Restart scene (F8)">Restart</button>
+    </div>
+    <input class="kd-range" type="range" min="0" max="0" value="0" data-el="scrubber">
+    <span class="kd-frame-info" data-el="frame-info">f0 / 0 (0.00s)</span>
+  </div>
+  <div class="kd-timeline-sub">
+    <div class="kd-markers" data-el="markers"></div>
+    <div class="kd-help">F2 / L3+R3 (Select+LB): dock · F6: pause · F7: +1f · F8: restart · F9: bookmark</div>
+  </div>
+</footer>
 `;
   document.body.append(root);
+  document.body.classList.add("kd-docked");
 
   const el = (name) => root.querySelector(`[data-el="${name}"]`);
   const pillDot = el("pill-dot");
@@ -253,6 +276,7 @@ export async function startDev(runtime) {
     errEl.hidden = !state.error;
     if (state.error) errEl.textContent = state.error;
     root.classList.toggle("collapsed", state.collapsed);
+    document.body.classList.toggle("kd-docked", !state.collapsed);
     padFocusBtn.classList.toggle("active", state.padFocus);
   }
 
@@ -264,6 +288,7 @@ export async function startDev(runtime) {
       btn.type = "button";
       btn.textContent = `${marker.label} @${marker.frame}`;
       btn.addEventListener("click", () => {
+        btn.blur();
         seekTo(marker.frame, { keepPaused: true });
       });
       markersEl.append(btn);
@@ -283,13 +308,16 @@ export async function startDev(runtime) {
     state.scenes.forEach((scene, index) => {
       const btn = document.createElement("button");
       btn.type = "button";
-      btn.className = `kd-scene${index === state.selectedIndex ? " selected" : ""}${scene.id === state.sceneId ? " active" : ""}`;
+      const isActive = scene.id === state.sceneId;
+      btn.className = `kd-scene${index === state.selectedIndex ? " selected" : ""}${isActive ? " active" : ""}`;
       const badge = scene.source === "bookmark" ? '<span class="kd-badge bm">bookmark</span>' : '<span class="kd-badge">preset</span>';
       const atText = Number.isInteger(scene.at) ? ` @f${scene.at}` : "";
       const noteHtml = scene.note ? `<div class="kd-muted">${escapeHtml(scene.note)}</div>` : "";
-      btn.innerHTML = `<div class="kd-scene-top"><strong>${escapeHtml(scene.name)}</strong><span>${badge}<span class="kd-muted">${atText}</span></span></div>${noteHtml}`;
+      const activeDot = isActive ? '<span class="kd-scene-dot"></span>' : "";
+      btn.innerHTML = `<div class="kd-scene-top"><span class="kd-scene-name">${activeDot}<strong>${escapeHtml(scene.name)}</strong></span><span>${badge}<span class="kd-muted">${atText}</span></span></div>${noteHtml}`;
       btn.addEventListener("click", () => {
         state.selectedIndex = index;
+        btn.blur();
         selectScene(scene.id, { pauseAfter: false, closePadFocus: true });
       });
       scenesEl.append(btn);
@@ -641,7 +669,7 @@ export async function startDev(runtime) {
     // パネル操作を切り替える瞬間、押しっぱなしのボタンがゲームへ漏れないように抑止する。
     const list = navigator.getGamepads ? navigator.getGamepads() : [];
     for (let slot = 0; slot < 4; slot += 1) {
-      padSuppressed[slot] |= makeButtonMask(list[slot]);
+      padSuppressed[slot] |= readButtonMask(list[slot]);
     }
     syncHud();
   }
@@ -674,9 +702,21 @@ export async function startDev(runtime) {
     }
   }
 
+  function isTextInput(target) {
+    return Boolean(target && target.closest && target.closest('input:not([type="range"]), textarea, select, [contenteditable]'));
+  }
+
+  function releasePanelFocus() {
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && root.contains(active) && !isTextInput(active)) {
+      active.blur();
+    }
+  }
+
   root.addEventListener("click", (event) => {
     const btn = event.target.closest("[data-action]");
     if (!btn) return;
+    releasePanelFocus();
     const action = btn.dataset.action;
     if (action === "expand") {
       state.collapsed = false;
@@ -716,10 +756,19 @@ export async function startDev(runtime) {
     const target = Number(scrubber.value);
     if (Number.isFinite(target)) seekTo(target, { pauseAfter: true });
   });
+  scrubber.addEventListener("change", () => releasePanelFocus());
 
   // キーボード操作の保護とショートカット (F2/F6/F7/F8/F9 はゲームの keyCode に届かない)。
   function takesKey(event, isDown) {
-    if (root.contains(event.target)) return true;
+    if (root.contains(event.target)) {
+      if (isTextInput(event.target)) return true;
+      if (event.target === scrubber && ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"].includes(event.code)) {
+        return true;
+      }
+      if (isDown && (event.code === "Space" || event.code === "Enter") && event.target instanceof HTMLButtonElement) {
+        releasePanelFocus();
+      }
+    }
     if (!isDown) return false;
     if (event.code === "F2") {
       event.preventDefault();
@@ -761,7 +810,7 @@ export async function startDev(runtime) {
     const maskedButtons = [0, 0, 0, 0];
 
     for (let slot = 0; slot < 4; slot += 1) {
-      const mask = makeButtonMask(list[slot]);
+      const mask = readButtonMask(list[slot]);
       // 離されたボタンは抑止を解除する。
       padSuppressed[slot] &= mask;
 
