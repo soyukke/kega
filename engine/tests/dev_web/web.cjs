@@ -81,13 +81,14 @@ async function main() {
     assert.deepEqual(devRequests, [], `normal mode made dev requests: ${devRequests.join(", ")}`);
     await normalCtx.close();
 
-    // 2. ?dev モード: シーン一覧・シーク決定性・操作引き継ぎ・ブックマーク・ホットリロード復帰。
+    // 2. ?dev モード (実 requestAnimationFrame): シーン一覧・クリック後のキーボード操作・シーク決定性・操作引き継ぎ・ブックマーク・ホットリロード復帰。
     const ctx = await browser.newContext({ viewport: { width: 1280, height: 720 } });
     const page = await ctx.newPage();
     page.on("pageerror", (e) => errors.push(`dev pageerror: ${e}`));
 
-    await page.goto(`${baseUrl}/?dev&mute=1&timer=1`);
+    await page.goto(`${baseUrl}/?dev&mute=1`);
     await page.waitForFunction(() => window.kegaDev?.getState?.().ready === true, null, { timeout: 30000 });
+    await page.waitForFunction(() => window.kegaDev.getState().frame >= 3, null, { timeout: 10000 });
 
     const initial = await page.evaluate(() => window.kegaDev.getState());
     assert.equal(initial.connected, true, "dev shell must connect to dev server");
@@ -112,11 +113,17 @@ async function main() {
     assert.notEqual(fp2.atZero, fp1.fp, "frame 0 and frame 36 should differ");
     assert.equal(fp2.fp, fp1.fp, "rewind + fast-forward seek must be bit-exact deterministic");
 
-    // 操作引き継ぎ: play-start を選んで再生状態にし、キーボード入力 (ArrowRight) で動かして diverged=true を確認する。
-    const beforeTakeover = await page.evaluate(async () => {
-      await window.kegaDev.selectScene("play-start", { pauseAfter: false });
-      return { fp: window.kegaDev.fingerprint(), state: window.kegaDev.getState() };
-    });
+    // 操作引き継ぎ: UI のシーンボタンをクリックして再生状態にし、キャンバスをクリックせずに ArrowRight で操作引き継ぎできること。
+    await page.click('.kd-scene:has-text("Start Play")');
+    await page.waitForFunction(
+      () => window.kegaDev.getState().sceneId === "play-start" && window.kegaDev.getState().paused === false,
+      null,
+      { timeout: 10000 },
+    );
+    const beforeTakeover = await page.evaluate(() => ({
+      fp: window.kegaDev.fingerprint(),
+      state: window.kegaDev.getState(),
+    }));
     assert.equal(beforeTakeover.state.sceneId, "play-start");
     await page.keyboard.press("ArrowRight");
     await page.waitForFunction(() => window.kegaDev.getState().diverged === true, null, { timeout: 10000 });
@@ -181,6 +188,39 @@ async function main() {
     const padCheck = await page.evaluate(() => window.kegaDev.getState());
     assert.equal(padCheck.sceneId, expectedSceneId);
     assert.equal(padCheck.diverged, false, "releasing panel A button must not leak into gameplay");
+
+    await page.evaluate(async () => {
+      const s2Buttons = Array.from({ length: 21 }, () => ({ pressed: false, value: 0 }));
+      window.__mockPad = {
+        connected: true,
+        mapping: "",
+        id: "Switch 2 Pro Controller (Vendor: 057e Product: 2069)",
+        buttons: s2Buttons,
+        axes: [0, 0, 0, 0],
+      };
+      navigator.getGamepads = () => [window.__mockPad, null, null, null];
+      window.__setS2Buttons = (indices) => {
+        for (let k = 0; k < s2Buttons.length; k += 1) {
+          const on = indices.includes(k);
+          s2Buttons[k].pressed = on;
+          s2Buttons[k].value = on ? 1 : 0;
+        }
+      };
+      await window.kegaDev.selectScene("play-start", { pauseAfter: false });
+    });
+    const fpBeforeS2 = await page.evaluate(() => window.kegaDev.fingerprint());
+    await page.evaluate(() => window.__setS2Buttons([12]));
+    await page.waitForTimeout(80);
+    await page.evaluate(() => window.__setS2Buttons([]));
+    await page.waitForTimeout(80);
+    const fpAfterS2Lb = await page.evaluate(() => window.kegaDev.fingerprint());
+    assert.equal(fpAfterS2Lb, fpBeforeS2, "Switch 2 raw b12 (LB) must not trigger D-pad up");
+    await page.evaluate(() => window.__setS2Buttons([9]));
+    await page.waitForTimeout(80);
+    await page.evaluate(() => window.__setS2Buttons([]));
+    await page.waitForTimeout(80);
+    const fpAfterS2Right = await page.evaluate(() => window.kegaDev.fingerprint());
+    assert.notEqual(fpAfterS2Right, fpBeforeS2, "Switch 2 raw b9 (D-pad right) must move in game");
 
     // ホットリロード復帰: hurt-bump の frame 24 (一時停止) にしてからソースを変更し、自動リロード後に自動復帰すること。
     const beforeReload = await page.evaluate(async () => {
