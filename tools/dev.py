@@ -325,6 +325,7 @@ def watch_loop(state, poll_seconds):
         with state.lock:
             if state.dev_snap_override is not None:
                 last_dev = state.dev_snap_override
+                cur_dev = last_dev
                 state.dev_snap_override = None
         if cur_build != last_build:
             last_build = cur_build

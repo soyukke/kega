@@ -1,0 +1,136 @@
+import probe::engine;
+import std;
+import std::mem;
+
+fn assert_eq(got: i64, want: i64, label: []u8) -> bool {
+    if got != want {
+        print(label);
+        return false;
+    }
+    return true;
+}
+
+pub fn main() -> std::process::ExitStatus {
+    let allocator = mem::page_allocator();
+    let ptr_int = engine::heap_zeroed(mem::size_of<engine::DevPlay>());
+    if ptr_int == 0 {
+        return std::process::ExitStatus::Failure;
+    }
+    // SAFETY: ptr_int points to a heap-leaked zeroed DevPlay buffer.
+    var d = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<engine::DevPlay>>(ptr_int), 1);
+    engine::dev_play_reset(var d, "Sample");
+    d[0].on = true;
+
+    let sample =
+        \\# header
+        \\lang ja
+        \\aspect 1778
+        \\pixels 1280 720
+        \\save 3 42
+        \\save 7 -5
+        \\frames 2
+        \\event 1 13 0 0
+        \\dt 20000
+        \\event 11 13 0 0
+        \\frames 3
+        \\
+    ;
+    engine::dev_play_parse(var d, sample);
+    if !assert_eq(d[0].total_frames, 6, "total_frames") {
+        return std::process::ExitStatus::Failure;
+    }
+    if !assert_eq(d[0].aspect, 1778, "aspect") {
+        return std::process::ExitStatus::Failure;
+    }
+    if !assert_eq(d[0].pixels_w, 1280, "pixels_w") or !assert_eq(d[0].pixels_h, 720, "pixels_h") {
+        return std::process::ExitStatus::Failure;
+    }
+    if !assert_eq(d[0].lang_code, 1, "lang_code") {
+        return std::process::ExitStatus::Failure;
+    }
+    if !assert_eq(d[0].save_count, 2, "save_count") {
+        return std::process::ExitStatus::Failure;
+    }
+
+    var saves = engine::new_saves();
+    engine::dev_play_apply_saves(var d, var saves);
+    var init_ev = engine::new_events();
+    engine::saves_events(var saves, var init_ev);
+    if !assert_eq(init_ev.count, 2, "saves_events_count") {
+        return std::process::ExitStatus::Failure;
+    }
+    if !assert_eq(init_ev.a[0], 3, "save0_slot") or !assert_eq(init_ev.b[0], 42, "save0_val") {
+        return std::process::ExitStatus::Failure;
+    }
+    if !assert_eq(init_ev.a[1], 7, "save1_slot") or !assert_eq(init_ev.b[1], -5, "save1_val") {
+        return std::process::ExitStatus::Failure;
+    }
+
+    var ev = engine::new_events();
+    let m0 = engine::dev_play_emit_frame(var d, 0, var ev);
+    if !assert_eq(m0, 16667, "m0") or !assert_eq(ev.count, 0, "ev0") {
+        return std::process::ExitStatus::Failure;
+    }
+    let m1 = engine::dev_play_emit_frame(var d, 1, var ev);
+    if !assert_eq(m1, 16667, "m1") or !assert_eq(ev.count, 0, "ev1") {
+        return std::process::ExitStatus::Failure;
+    }
+    let m2 = engine::dev_play_emit_frame(var d, 2, var ev);
+    if !assert_eq(m2, 20000, "m2") or !assert_eq(ev.count, 1, "ev2") or !assert_eq(ev.kind[0], 1, "ev2_kind") or !assert_eq(ev.a[0], 13, "ev2_a") {
+        return std::process::ExitStatus::Failure;
+    }
+
+    engine::dev_play_truncate_from(var d, 3);
+    if !assert_eq(d[0].event_count, 1, "trunc_ev") or !assert_eq(d[0].dt_count, 1, "trunc_dt") {
+        return std::process::ExitStatus::Failure;
+    }
+
+    engine::dev_play_record_event(var d, 3, 3, 100, 200, 0);
+    engine::dev_play_record_event(var d, 3, 3, 150, 250, 1);
+    engine::dev_play_record_event(var d, 3, 10, 999, 0, 0);
+    engine::dev_play_record_event(var d, 3, 1, 39, 0, 0);
+    engine::dev_play_record_dt(var d, 3, 16667);
+    engine::dev_play_record_dt(var d, 4, 25000);
+    d[0].current_frame = 5;
+
+    var out = std::string::new_alloc(allocator);
+    defer out.deinit(allocator);
+    if !engine::dev_play_format(d, 5, var out) {
+        print("format_failed");
+        return std::process::ExitStatus::Failure;
+    }
+    let formatted = out.as_bytes();
+    let expected =
+        \\aspect 1778
+        \\pixels 1280 720
+        \\lang ja
+        \\save 3 42
+        \\save 7 -5
+        \\frames 2
+        \\event 1 13 0 0
+        \\dt 20000
+        \\event 3 150 250 1
+        \\event 1 39 0 0
+        \\frames 1
+        \\dt 25000
+        \\
+    ;
+    if !mem::equal_bytes(formatted, expected) {
+        print("format_mismatch");
+        print(formatted);
+        return std::process::ExitStatus::Failure;
+    }
+
+    d[0].paused = true;
+    var title_buf = [256]u8{};
+    let tlen = engine::dev_play_title(d, var title_buf);
+    let tview = title_buf.as_bytes();
+    if !mem::equal_bytes(tview[0..tlen], "Sample [DEV | f5 | PAUSED | F6:Play F7:+1f F8:Restart F9:Save]") {
+        print("title_mismatch");
+        print(tview[0..tlen]);
+        return std::process::ExitStatus::Failure;
+    }
+
+    print("dev_play_kizu ok");
+    return std::process::ExitStatus::Success;
+}

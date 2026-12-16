@@ -49,6 +49,7 @@ pub struct Win {
     times: FrameTimes,
     occluded: bool,
     tdr_fails: i64,
+    dev: usize,
 }
 fn win_hardware() -> u32 {
     return 1;
@@ -227,17 +228,34 @@ fn win_create_device_and_swap(hwnd: usize, force_warp: bool) -> WinDeviceInit {
     return WinDeviceInit { device: device[0].value, context: context[0].value, swap: swap, low_vram: low_vram };
 }
 
+fn win_dev_open(title: []u8) -> usize {
+    if !dev_play_env_enabled() {
+        return 0;
+    }
+    let ptr_int = heap_zeroed(mem::size_of<DevPlay>());
+    if ptr_int != 0 {
+        // SAFETY: ptr_int points to a heap-leaked zeroed DevPlay buffer.
+        var view = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<DevPlay>>(ptr_int), 1);
+        dev_play_init_from_env(var view, title);
+    }
+    return ptr_int;
+}
+
 pub fn open_win(title: []u8, texts: fn(i64) -> []u8) -> Win {
     // SAFETY: COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE initializes STA COM for the UI thread.
     unsafe CoInitializeEx(0, 6);
-    let window = open_win_window(title);
+    var window = open_win_window(title);
+    let dev_ptr = win_dev_open(title);
+    if dev_ptr != 0 {
+        window.dev_keys_on = true;
+    }
     let init = win_create_device_and_swap(window.hwnd, false);
     var gpu = win_open_gpu(init.device, init.context);
     gpu.low_vram = init.low_vram;
     let times = frame_times_from_env();
     var canvas = new_win_canvas();
     canvas.clock.on = times.on;
-    return Win { window: window, gpu: gpu, events: new_events(), diag: new_diag(), raw: new_events(), canvas: canvas, words: fixed_words(texts), audio: new_win_audio(), swap: init.swap, target: 0, swap_width: 0, swap_height: 0, last: win_now(), last_dt: 1.0 / 60.0, pads: new_win_pads(), saves: new_saves(), assets: no_assets(), languages: false, language_told: true, widths_told: false, measure: new_measure_queue(), form: 0, mode_told: -1, fullscreen_told: -1, features_told: false, lost_warn: new_scene_lost_warn(), quitting: false, size_told: -1, pixels_told: -1, cursor_key: 0, cursor_made: 0, urls: no_urls, url_count: 0, photo_results: new_photo_results(), pace: new_frame_pace(), timer: win_open_timer(), now_told: -1, times: times, occluded: false, tdr_fails: 0 };
+    return Win { window: window, gpu: gpu, events: new_events(), diag: new_diag(), raw: new_events(), canvas: canvas, words: fixed_words(texts), audio: new_win_audio(), swap: init.swap, target: 0, swap_width: 0, swap_height: 0, last: win_now(), last_dt: 1.0 / 60.0, pads: new_win_pads(), saves: new_saves(), assets: no_assets(), languages: false, language_told: true, widths_told: false, measure: new_measure_queue(), form: 0, mode_told: -1, fullscreen_told: -1, features_told: false, lost_warn: new_scene_lost_warn(), quitting: false, size_told: -1, pixels_told: -1, cursor_key: 0, cursor_made: 0, urls: no_urls, url_count: 0, photo_results: new_photo_results(), pace: new_frame_pace(), timer: win_open_timer(), now_told: -1, times: times, occluded: false, tdr_fails: 0, dev: dev_ptr };
 }
 
 fn win_recover_gpu(var win: Win) -> bool {
@@ -318,39 +336,13 @@ fn win_mark(var times: FrameTimes, span: i64) -> void {
     }
 }
 
-pub fn win_begin(var win: Win, shown: Frame) -> i64 {
-    if win.times.on {
-        frame_times_next(var win.times, var win.canvas.clock, win_now());
-        win_mark(var win.times, span_log());
-    }
-    win_pace(var win.pace, win.timer);
-    win_mark(var win.times, span_pace());
-    diag_frame(var win.diag);
-    win.events.count = 0;
-    win.raw.count = 0;
-    win_pump(var win.window, var win.raw);
-    if win.window.focus_just_lost {
-        win_rumble_off(win.pads);
-    }
-    for 0..win.raw.count |i| {
-        if win.raw.kind[i] == event_pointer_down() and win.raw.c[i] == 0 and !win.window.captured {
-            let button = overlay_button_at(shown.overlay, win.raw.a[i], win.raw.b[i]);
-            if button >= 0 {
-                push_event(var win.events, event_button(), button, 0, 0);
-            } else {
-                push_event(var win.events, win.raw.kind[i], win.raw.a[i], win.raw.b[i], win.raw.c[i]);
-            }
-        } else {
-            push_event(var win.events, win.raw.kind[i], win.raw.a[i], win.raw.b[i], win.raw.c[i]);
-        }
-    }
+fn win_host_events(var win: Win) -> void {
     if !win.features_told {
         win.features_told = true;
         push_event(var win.events, event_pointer_kind(), pointer_kind_mouse(), 0, 0);
         let features = win_features(win);
         push_event(var win.events, event_feature(), features, 0, 0);
     }
-    win_poll_pads(var win.pads, var win.window.raw_pads, var win.events);
     saves_events(var win.saves, var win.events);
     photo_results_send(var win.photo_results, var win.events);
     win_audio_pcm_poll(var win.audio, var win.events);
@@ -394,6 +386,161 @@ pub fn win_begin(var win: Win, shown: Frame) -> i64 {
     }
     win.now_told = win_tell_now(win.now_told, var win.events);
     measure_send(var win.measure, var win.events);
+}
+
+fn win_raw_to_events(var win: Win, shown: Frame) -> void {
+    for 0..win.raw.count |i| {
+        if win.raw.kind[i] == event_pointer_down() and win.raw.c[i] == 0 and !win.window.captured {
+            let button = overlay_button_at(shown.overlay, win.raw.a[i], win.raw.b[i]);
+            if button >= 0 {
+                push_event(var win.events, event_button(), button, 0, 0);
+            } else {
+                push_event(var win.events, win.raw.kind[i], win.raw.a[i], win.raw.b[i], win.raw.c[i]);
+            }
+        } else {
+            push_event(var win.events, win.raw.kind[i], win.raw.a[i], win.raw.b[i], win.raw.c[i]);
+        }
+    }
+}
+
+fn win_dev_begin(var win: Win, shown: Frame) -> i64 {
+    // SAFETY: win.dev is a live heap-leaked DevPlay buffer.
+    var dview = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<DevPlay>>(win.dev), 1);
+    if dview[0].seeking {
+        win.events.count = 0;
+        if dview[0].current_frame % 64 == 0 {
+            win.raw.count = 0;
+            win_pump(var win.window, var win.raw);
+            win.raw.count = 0;
+        }
+        if dview[0].save_count > 0 {
+            dev_play_apply_saves(var dview, var win.saves);
+        }
+        win_host_events(var win);
+        let cur_frame = dview[0].current_frame;
+        let micros = dev_play_emit_frame(var dview, cur_frame, var win.events);
+        let next_frame = cur_frame + 1;
+        dview[0].current_frame = next_frame;
+        if next_frame >= dview[0].target_frame {
+            dview[0].seeking = false;
+            dview[0].paused = dview[0].start_paused;
+            dev_play_truncate_from(var dview, next_frame);
+            win.last = win_now();
+            win.raw.count = 0;
+            win_pump(var win.window, var win.raw);
+            win.raw.count = 0;
+        }
+        if micros > 0 {
+            win.last_dt = cast<f64>(micros) / 1000000.0;
+        } else {
+            win.last_dt = 1.0 / 60.0;
+        }
+        return micros;
+    }
+    if win.times.on {
+        frame_times_next(var win.times, var win.canvas.clock, win_now());
+        win_mark(var win.times, span_log());
+    }
+    win_pace(var win.pace, win.timer);
+    win_mark(var win.times, span_pace());
+    diag_frame(var win.diag);
+    win.events.count = 0;
+    win.raw.count = 0;
+    win_pump(var win.window, var win.raw);
+    if win.window.focus_just_lost {
+        win_rumble_off(win.pads);
+    }
+    let hk = win.window.dev_hotkeys;
+    if (hk & dev_hotkey_restart()) != 0 {
+        let _ = dev_play_write_restart(dview);
+        win_rumble_off(win.pads);
+        win.quitting = true;
+        return 0;
+    }
+    if (hk & dev_hotkey_bookmark()) != 0 {
+        let _ = dev_play_save_bookmark(var dview);
+    }
+    if (hk & dev_hotkey_pause()) != 0 {
+        dview[0].paused = !dview[0].paused;
+        if dview[0].paused {
+            win_rumble_off(win.pads);
+            win_release_held(var win.window, var win.events);
+            let rel_frame = dview[0].current_frame;
+            for 0..win.events.count |i| {
+                dev_play_record_event(var dview, rel_frame, win.events.kind[i], win.events.a[i], win.events.b[i], win.events.c[i]);
+            }
+        } else {
+            win.last = win_now();
+        }
+    }
+    if (hk & dev_hotkey_step()) != 0 {
+        dview[0].paused = true;
+        dview[0].step_once = true;
+    }
+    if dview[0].saved_flash > 0 {
+        dview[0].saved_flash = dview[0].saved_flash - 1;
+    }
+    if dview[0].paused and !dview[0].step_once {
+        win_host_events(var win);
+        win.last = win_now();
+        win.last_dt = 0.0;
+        win_mark(var win.times, span_events());
+        return 0;
+    }
+    win_raw_to_events(var win, shown);
+    win_poll_pads(var win.pads, var win.window.raw_pads, var win.events);
+    win_host_events(var win);
+    let rec_frame = dview[0].current_frame;
+    for 0..win.events.count |i| {
+        dev_play_record_event(var dview, rec_frame, win.events.kind[i], win.events.a[i], win.events.b[i], win.events.c[i]);
+    }
+    var micros: i64 = 0;
+    if dview[0].step_once {
+        micros = dview[0].step_micros;
+        dview[0].step_once = false;
+        win.last = win_now();
+    } else {
+        let t = win_now();
+        micros = cast<i64>((t - win.last) * 1000000.0);
+        win.last = t;
+        if micros > 100000 {
+            micros = 100000;
+        }
+        if micros < 0 {
+            micros = 0;
+        }
+    }
+    dev_play_record_dt(var dview, rec_frame, micros);
+    dview[0].current_frame = rec_frame + 1;
+    if micros > 0 {
+        win.last_dt = cast<f64>(micros) / 1000000.0;
+    } else {
+        win.last_dt = 1.0 / 60.0;
+    }
+    win_mark(var win.times, span_events());
+    return micros;
+}
+
+pub fn win_begin(var win: Win, shown: Frame) -> i64 {
+    if win.dev != 0 {
+        return win_dev_begin(var win, shown);
+    }
+    if win.times.on {
+        frame_times_next(var win.times, var win.canvas.clock, win_now());
+        win_mark(var win.times, span_log());
+    }
+    win_pace(var win.pace, win.timer);
+    win_mark(var win.times, span_pace());
+    diag_frame(var win.diag);
+    win.events.count = 0;
+    win.raw.count = 0;
+    win_pump(var win.window, var win.raw);
+    if win.window.focus_just_lost {
+        win_rumble_off(win.pads);
+    }
+    win_raw_to_events(var win, shown);
+    win_poll_pads(var win.pads, var win.window.raw_pads, var win.events);
+    win_host_events(var win);
     let t = win_now();
     var micros = cast<i64>((t - win.last) * 1000000.0);
     win.last = t;
@@ -483,7 +630,15 @@ pub fn win_use_texts(var win: Win, texts: GameTexts) -> void {
     close_words(var win.words);
     win.words = open_words(texts, 0);
     win.languages = true;
-    win_language(var win, 0);
+    var forced_lang = 0;
+    if win.dev != 0 {
+        // SAFETY: win.dev is a live heap-leaked DevPlay buffer.
+        let dview = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const DevPlay>>(win.dev), 1);
+        if dview[0].has_lang {
+            forced_lang = dview[0].lang_code;
+        }
+    }
+    win_language(var win, forced_lang);
 }
 
 fn win_language(var win: Win, language: i64) -> void {
@@ -498,6 +653,12 @@ fn win_language(var win: Win, language: i64) -> void {
 }
 
 pub fn win_use_save(var win: Win, name: []u8) -> void {
+    if win.dev != 0 {
+        // SAFETY: win.dev is a live heap-leaked DevPlay buffer.
+        var dview = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<DevPlay>>(win.dev), 1);
+        dev_play_apply_saves(var dview, var win.saves);
+        return;
+    }
     win.saves = saves_open("", "\");
     var dir = saves_dir(name) catch return;
     defer dir.deinit(mem::page_allocator());
@@ -531,13 +692,65 @@ fn win_cursor(var win: Win, frame: Frame) -> void {
     win_drop_cursor(old);
 }
 
+fn win_dev_update_title(window: WinWindow, var d: []DevPlay) -> void {
+    var state = 0;
+    if d[0].saved_flash > 0 {
+        state = 2;
+    } else if d[0].paused {
+        state = 1;
+    }
+    let bucket = d[0].current_frame / 15;
+    if state == d[0].last_title_state and (state != 0 or bucket == d[0].last_title_frame) and (state == 0 or d[0].current_frame == d[0].last_title_frame) {
+        return;
+    }
+    d[0].last_title_state = state;
+    if state == 0 {
+        d[0].last_title_frame = bucket;
+    } else {
+        d[0].last_title_frame = d[0].current_frame;
+    }
+    var buf = [256]u8{};
+    let n = dev_play_title(d, var buf);
+    let view = buf.as_bytes();
+    win_set_title(window, view[0..n]);
+}
+
 pub fn win_draw(var win: Win, var frame: Frame) -> void {
+    let saved_muted = frame.sound.muted;
+    if win.dev != 0 {
+        // SAFETY: win.dev is a live heap-leaked DevPlay buffer.
+        var dview = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<DevPlay>>(win.dev), 1);
+        if dview[0].seeking {
+            if notes_pending(frame.notes) {
+                saves_notes(var win.saves, frame.notes);
+                for 0..frame.notes.count |k| {
+                    if frame.notes.kind[k] == note_language() and win.languages {
+                        win_language(var win, frame.notes.a[k]);
+                    }
+                    if frame.notes.kind[k] == note_quit() {
+                        win.quitting = true;
+                    }
+                    if frame.notes.kind[k] == note_window_size() {
+                        win_resize(var win.window, frame.notes.a[k], frame.notes.b[k]);
+                    }
+                }
+            }
+            frame_delivered(var frame);
+            return;
+        }
+        win_dev_update_title(win.window, var dview);
+        if dview[0].paused {
+            frame.sound.muted = true;
+            win_rumble_off(win.pads);
+        }
+    }
     win_mark(var win.times, span_game());
     win_cursor(var win, frame);
     warn_scene_lost(var win.lost_warn, frame.scene);
     win_play_sounds_dt(var win.audio, frame.sound, win.last_dt);
     win_music_frame(win.audio.engine, var win.audio.music, frame.sound);
     win_audio_pcm_set_muted(var win.audio, frame.sound.muted);
+    frame.sound.muted = saved_muted;
     let heard = notes_pending(frame.notes);
     win_rumble_frame(var win.pads, frame.notes, heard, cast<i64>(win_now() * 1000.0));
     if heard {
@@ -635,6 +848,17 @@ pub fn win_draw(var win: Win, var frame: Frame) -> void {
         win_recover_gpu(var win);
     }
     win_show_window(var win.window);
+    if win.dev != 0 {
+        // SAFETY: win.dev is a live heap-leaked DevPlay buffer.
+        var dview = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<DevPlay>>(win.dev), 1);
+        if dview[0].auto_exit and !dview[0].auto_exit_done {
+            dview[0].auto_exit_done = true;
+            if dview[0].bookmark_path_len > 0 {
+                let _ = dev_play_save_bookmark(var dview);
+            }
+            win.quitting = true;
+        }
+    }
     win_mark(var win.times, span_present());
 }
 
