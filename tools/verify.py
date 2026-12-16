@@ -1027,8 +1027,9 @@ def cmap_chars(data, at):
 
 
 def shown_chars(text):
-    """文言のうち、書体から字を引く物 ({0:,} や {icon:名前} の印と、空白・制御の字は除く)。"""
-    rest = re.sub(r"\{[^{}]*\}", "", text)
+    """文言のうち、書体から字を引く物 ({0:,} や {icon:名前} の印と、空白・制御の字は除く。{ruby:親:読み} は親と読みの字を見る)。"""
+    expanded = re.sub(r"\{ruby:([^{}:\n]+):([^{}\n]+)\}", r"\1\2", text)
+    rest = re.sub(r"\{[^{}]*\}", "", expanded)
     return {ch for ch in rest if not ch.isspace() and ord(ch) >= 32 and not 0xFE00 <= ord(ch) <= 0xFE0F and ch != "\u200d"}
 
 

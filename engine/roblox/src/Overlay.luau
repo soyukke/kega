@@ -230,10 +230,16 @@ local ALIGN = { [0] = Enum.TextXAlignment.Left, Enum.TextXAlignment.Center, Enum
 
 local function text(self, item, o, i: number, s: number, width: number, step: number)
 	local last, parts, cache, object = item.last, item.parts, item.cache, item.object
-	-- 文の中の絵 {icon:...} は、Roblox では画面に重ねる絵を描かないので消す。
+	-- 文の中の絵 {icon:...} は消す。ルビ {ruby:親:読み} は親文字だけに落とす。
 	local raw = Text.raw(o, i)
 	local source = if raw ~= nil then raw else Text.fill(self.byId, o.text[i], o.name[i], o.a[i], o.b[i], o.c[i], Text.args(o, i), self.lang)
 	local value = string.gsub(source, "{icon:[^}]*}", "")
+	value = string.gsub(value, "{ruby:([^{}:\n]+):([^{}\n]+)}", function(base, reading)
+		if #base + #reading + 8 > 256 then
+			return "{ruby:" .. base .. ":" .. reading .. "}"
+		end
+		return base
+	end)
 	local _, breaks = string.gsub(value, "\n", "")
 	local wrap = o.dash[i] > 0 and o.dash[i] % 2 == 1
 	local lines = breaks + 1 + (if wrap then 1 else 0)

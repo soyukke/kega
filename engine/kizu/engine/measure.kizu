@@ -273,11 +273,31 @@ fn glyph_width(w: TextWidths, slot: i64, code: i64) -> i64 {
     return estimate_advance(code);
 }
 
+fn raw_span_width(w: TextWidths, slot: i64, text: [2048]u8, from: i64, to: i64) -> i64 {
+    var total = 0;
+    var at = from;
+    while at < to {
+        let code = byte_code(text, to, at);
+        total = total + glyph_width(w, slot, code);
+        at = at + byte_length(text, at);
+    }
+    return total;
+}
+
 fn raw_width(w: TextWidths, slot: i64, text: [2048]u8, length: i64) -> i64 {
     var total = 0;
     var widest = 0;
     var at = 0;
     while at < length {
+        let ruby = ruby_close(text, length, at);
+        if ruby >= 0 {
+            let colon = ruby_colon_at(text, at, ruby);
+            let base_w = raw_span_width(w, slot, text, at + 6, colon);
+            let read_w = raw_span_width(w, slot, text, colon + 1, ruby);
+            total = total + math::max<i64>(base_w, (read_w * ruby_scale_milli() + 500) / 1000);
+            at = ruby + 1;
+            continue;
+        }
         let c = cast<i64>(text[at]);
         var code = c;
         var step = 1;
