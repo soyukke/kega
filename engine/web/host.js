@@ -838,6 +838,7 @@ export async function start(config) {
     layer.width = Math.round(width * ratio);
     layer.height = Math.round(height * ratio);
     if (width > 0 && height > 0) tellPixels(layer.width, layer.height);
+    devBridge?.onResize?.();
   }
   // 舞台を描く画素 (重ねる 2D の canvas の大きさ)。変わった時だけ送る。
   let pixelsTold = "";
