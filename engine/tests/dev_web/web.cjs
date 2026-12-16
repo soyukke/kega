@@ -248,6 +248,19 @@ async function main() {
     assert.equal(afterReload.state.paused, true, "must restore paused state after hot reload");
     assert.equal(afterReload.fp, beforeReload.fp, "restored scene state must match after hot reload");
 
+    await page.click('[data-action="expand"]');
+    await page.waitForTimeout(150);
+    await page.click('[data-action="collapse"]');
+    await page.waitForTimeout(150);
+    const hasPixelsWhilePausedFull = await page.evaluate(() => {
+      const c = document.querySelector("#stage canvas.overlay");
+      if (!c || c.width === 0 || c.height === 0) return false;
+      const d = c.getContext("2d").getImageData(0, 0, c.width, c.height).data;
+      for (let i = 3; i < d.length; i += 4) if (d[i] > 0) return true;
+      return false;
+    });
+    assert.equal(hasPixelsWhilePausedFull, true, "collapsing dock while paused must redraw overlay canvas after resize");
+
     await ctx.close();
     assert.deepEqual(errors, [], `browser errors:\n${errors.join("\n")}`);
     console.log("dev_web: ok");
