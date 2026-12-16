@@ -209,6 +209,18 @@ fn piece_icon() -> i64 {
     return 4;
 }
 
+fn piece_ruby_base() -> i64 {
+    return 5;
+}
+
+fn piece_ruby_read() -> i64 {
+    return 6;
+}
+
+fn piece_ruby_end() -> i64 {
+    return 7;
+}
+
 struct PieceWriter {
     count: i64,
     chars: i64,
@@ -250,6 +262,40 @@ pub fn icon_piece_width(ratio: i64, inside: []u8) -> i64 {
     return (ratio * icon_scale_milli(inside) + 500) / 1000;
 }
 
+fn push_piece_grapheme(var p: PieceWriter, var out: [2048]u32, base: i64) -> void {
+    if base > 0 and base < 128 {
+        flush_piece_run(var p, var out);
+        var place = 1;
+        for 0..p.chars |j| {
+            place = place * 128;
+        }
+        p.held = p.held + base * place;
+        p.chars = p.chars + 1;
+        if p.chars == 4 {
+            flush_piece_chars(var p, var out);
+        }
+    } else {
+        flush_piece_chars(var p, var out);
+        let class = line_piece_class(base);
+        if p.run_count > 0 and (p.run_class != class or p.run_count >= 8388607) {
+            flush_piece_run(var p, var out);
+        }
+        p.run_class = class;
+        p.run_count = p.run_count + 1;
+    }
+}
+
+fn push_piece_span(var p: PieceWriter, var out: [2048]u32, buffer: [2048]u8, from: i64, to: i64) -> void {
+    var k = from;
+    while k < to {
+        let base = byte_code(buffer, to, k);
+        let next = grapheme_end(buffer, k, to);
+        push_piece_grapheme(var p, var out, base);
+        k = math::max<i64>(next, k + 1);
+    }
+    flush_piece_all(var p, var out);
+}
+
 pub fn text_pieces(icons: IconRatios, buffer: [2048]u8, length: i64, var out: [2048]u32) -> i64 {
     var p = PieceWriter { count: 0, chars: 0, held: 0, run_class: 0, run_count: 0 };
     let line = buffer.as_bytes();
@@ -257,6 +303,7 @@ pub fn text_pieces(icons: IconRatios, buffer: [2048]u8, length: i64, var out: [2
     while k < length {
         let close = placeholder_end(line, k, length);
         let icon = icon_close(buffer, length, k);
+        let ruby = if close < 0 and icon < 0 { ruby_close(buffer, length, k) } else { -1 };
         if close >= 0 {
             flush_piece_all(var p, var out);
             put_line_piece(var p, var out, piece_hole() * 268435456);
@@ -270,29 +317,19 @@ pub fn text_pieces(icons: IconRatios, buffer: [2048]u8, length: i64, var out: [2
             }
             put_line_piece(var p, var out, piece_icon() * 268435456 + math::clamp<i64>(width, 0, 268435455));
             k = icon + 1;
+        } else if ruby >= 0 {
+            let colon = ruby_colon_at(buffer, k, ruby);
+            flush_piece_all(var p, var out);
+            put_line_piece(var p, var out, piece_ruby_base() * 268435456);
+            push_piece_span(var p, var out, buffer, k + 6, colon);
+            put_line_piece(var p, var out, piece_ruby_read() * 268435456);
+            push_piece_span(var p, var out, buffer, colon + 1, ruby);
+            put_line_piece(var p, var out, piece_ruby_end() * 268435456);
+            k = ruby + 1;
         } else {
             let base = byte_code(buffer, length, k);
             let next = grapheme_end(buffer, k, length);
-            if base > 0 and base < 128 {
-                flush_piece_run(var p, var out);
-                var place = 1;
-                for 0..p.chars |j| {
-                    place = place * 128;
-                }
-                p.held = p.held + base * place;
-                p.chars = p.chars + 1;
-                if p.chars == 4 {
-                    flush_piece_chars(var p, var out);
-                }
-            } else {
-                flush_piece_chars(var p, var out);
-                let class = line_piece_class(base);
-                if p.run_count > 0 and (p.run_class != class or p.run_count >= 8388607) {
-                    flush_piece_run(var p, var out);
-                }
-                p.run_class = class;
-                p.run_count = p.run_count + 1;
-            }
+            push_piece_grapheme(var p, var out, base);
             k = math::max<i64>(next, k + 1);
         }
     }
@@ -357,6 +394,54 @@ fn stream_icon_width(w: TextWidths, id: i64, k: i64) -> i64 {
     return 0;
 }
 
+fn ruby_unit_kind(first_kind: i64, last_kind: i64) -> i64 {
+    var kind = 0;
+    if (first_kind / unit_wide()) % 2 == 1 or (last_kind / unit_wide()) % 2 == 1 {
+        kind = kind + unit_wide();
+    }
+    if (first_kind / unit_no_start()) % 2 == 1 {
+        kind = kind + unit_no_start();
+    }
+    if (last_kind / unit_no_end()) % 2 == 1 {
+        kind = kind + unit_no_end();
+    }
+    return kind;
+}
+
+fn add_line_ruby(var u: LineUnits, w: TextWidths, slot: i64, text: [2048]u8, start: i64, colon: i64, close: i64) -> void {
+    var base_w = 0;
+    var base_u = 0;
+    var first_kind = 0;
+    var last_kind = 0;
+    var first = true;
+    var k = start + 6;
+    while k < colon {
+        let base = byte_code(text, colon, k);
+        let next = math::max<i64>(grapheme_end(text, k, colon), k + 1);
+        let ck = line_code_kind(base);
+        if first {
+            first_kind = ck;
+            first = false;
+        }
+        last_kind = ck;
+        base_w = base_w + line_grapheme_width(w, slot, base);
+        base_u = base_u + code_units(base);
+        k = next;
+    }
+    var read_w = 0;
+    var read_u = 0;
+    k = colon + 1;
+    while k < close {
+        let base = byte_code(text, close, k);
+        let next = math::max<i64>(grapheme_end(text, k, close), k + 1);
+        read_w = read_w + line_grapheme_width(w, slot, base);
+        read_u = read_u + code_units(base);
+        k = next;
+    }
+    let width = math::max<i64>(base_w, (read_w * ruby_scale_milli() + 500) / 1000);
+    add_line_unit(var u, width, ruby_unit_kind(first_kind, last_kind), ruby_units(base_u, read_u), start, close + 1);
+}
+
 pub fn byte_line_units(w: TextWidths, o: Overlay, i: i64, text: [2048]u8, length: i64, holes: TextHoles, raw: bool, var u: LineUnits) -> void {
     u.count = 0;
     u.open = true;
@@ -378,6 +463,7 @@ pub fn byte_line_units(w: TextWidths, o: Overlay, i: i64, text: [2048]u8, length
                 limit = math::min<i64>(holes.start[hole], length);
             }
             let icon = icon_close(text, limit, k);
+            let ruby = if icon < 0 { ruby_close(text, limit, k) } else { -1 };
             if icon >= 0 {
                 var width = icon_scale_at(text, k + 6, icon);
                 if !raw {
@@ -386,6 +472,10 @@ pub fn byte_line_units(w: TextWidths, o: Overlay, i: i64, text: [2048]u8, length
                 icons = icons + 1;
                 add_line_unit(var u, width, 0, 2, k, icon + 1);
                 k = icon + 1;
+            } else if ruby >= 0 {
+                let colon = ruby_colon_at(text, k, ruby);
+                add_line_ruby(var u, w, slot, text, k, colon, ruby);
+                k = ruby + 1;
             } else {
                 let base = byte_code(text, limit, k);
                 let next = math::max<i64>(grapheme_end(text, k, limit), k + 1);
@@ -406,6 +496,14 @@ fn stream_line_units(w: TextWidths, o: Overlay, i: i64, id: i64, var u: LineUnit
     let slot = font_slot(w, cast<i64>(o.font[i]));
     let from = cast<i64>(w.piece_from[id]);
     var hole = 0;
+    var ruby_mode = 0;
+    var base_w = 0;
+    var base_u = 0;
+    var read_w = 0;
+    var read_u = 0;
+    var first_kind = 0;
+    var last_kind = 0;
+    var ruby_first = true;
     for 0..cast<i64>(w.piece_count[id]) |j| {
         let token = cast<i64>(w.pieces[from + j]);
         let kind = piece_kind(token);
@@ -414,7 +512,21 @@ fn stream_line_units(w: TextWidths, o: Overlay, i: i64, id: i64, var u: LineUnit
             var rest = value;
             while rest > 0 {
                 let base = rest % 128;
-                add_line_grapheme(var u, w, slot, base, 0, 0);
+                if ruby_mode == 1 {
+                    let ck = line_code_kind(base);
+                    if ruby_first {
+                        first_kind = ck;
+                        ruby_first = false;
+                    }
+                    last_kind = ck;
+                    base_w = base_w + line_grapheme_width(w, slot, base);
+                    base_u = base_u + code_units(base);
+                } else if ruby_mode == 2 {
+                    read_w = read_w + line_grapheme_width(w, slot, base);
+                    read_u = read_u + code_units(base);
+                } else {
+                    add_line_grapheme(var u, w, slot, base, 0, 0);
+                }
                 rest = rest / 128;
             }
         } else if kind == piece_run() {
@@ -439,14 +551,44 @@ fn stream_line_units(w: TextWidths, o: Overlay, i: i64, id: i64, var u: LineUnit
             if (class / 16) % 2 == 1 {
                 unit_kind = unit_kind + unit_comma();
             }
-            for 0..math::min<i64>(count, max_line_units()) |n| {
-                add_line_unit(var u, width, unit_kind, units, 0, 0);
+            if ruby_mode == 1 {
+                if count > 0 {
+                    if ruby_first {
+                        first_kind = unit_kind;
+                        ruby_first = false;
+                    }
+                    last_kind = unit_kind;
+                    base_w = base_w + width * count;
+                    base_u = base_u + units * count;
+                }
+            } else if ruby_mode == 2 {
+                read_w = read_w + width * count;
+                read_u = read_u + units * count;
+            } else {
+                for 0..math::min<i64>(count, max_line_units()) |n| {
+                    add_line_unit(var u, width, unit_kind, units, 0, 0);
+                }
             }
         } else if kind == piece_hole() {
             add_line_hole(var u, w, o, i, slot, hole, 0, 0);
             hole = hole + 1;
         } else if kind == piece_icon() {
             add_line_unit(var u, value, 0, 2, 0, 0);
+        } else if kind == piece_ruby_base() {
+            ruby_mode = 1;
+            base_w = 0;
+            base_u = 0;
+            read_w = 0;
+            read_u = 0;
+            first_kind = 0;
+            last_kind = 0;
+            ruby_first = true;
+        } else if kind == piece_ruby_read() {
+            ruby_mode = 2;
+        } else if kind == piece_ruby_end() {
+            let width = math::max<i64>(base_w, (read_w * ruby_scale_milli() + 500) / 1000);
+            add_line_unit(var u, width, ruby_unit_kind(first_kind, last_kind), ruby_units(base_u, read_u), 0, 0);
+            ruby_mode = 0;
         }
     }
 }

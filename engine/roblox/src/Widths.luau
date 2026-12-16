@@ -1,6 +1,6 @@
 -- 字の幅の表をゲームに渡す (kizu の mac_measure.kizu と Web の font-widths.js と同じ event)。Roblox は書体のファイルを読めないので、
 -- どの書体も見積もり (空白 0.3・U+0800 より前 0.6・ほか 1.0。layout の検査と同じ) で、番号 0 の書体だけを送る
--- (ゲームの measure.kizu は、送られていない番号を 0 として測る)。{icon:名前} は Roblox では描かないので幅 0。
+-- (ゲームの measure.kizu は、送られていない番号を 0 として測る)。{icon:名前} は幅 0、{ruby:親:読み} は親の幅だけ測る。
 
 local Widths = {}
 
@@ -53,6 +53,29 @@ local function iconEnd(t: string, at: number): number
 	return -1
 end
 
+local function rubyEnd(t: string, at: number): (number, number)
+	if at + 9 > #t or string.sub(t, at, at + 5) ~= "{ruby:" then
+		return -1, -1
+	end
+	local colon = -1
+	local k = at + 6
+	while k <= #t and k < at + 256 do
+		local c = string.byte(t, k)
+		if c == 123 or c == 10 then
+			return -1, -1
+		elseif c == 58 and colon < 0 then
+			colon = k
+		elseif c == 125 then
+			if colon > at + 6 and k > colon + 1 then
+				return colon, k
+			end
+			return -1, -1
+		end
+		k += 1
+	end
+	return -1, -1
+end
+
 local function codeAt(t: string, at: number): (number, number)
 	local c = string.byte(t, at)
 	local n = #t
@@ -73,10 +96,22 @@ function Widths.template(t: string): number
 	while k <= #t do
 		local close = placeholderEnd(t, k)
 		local icon = if close < 0 then iconEnd(t, k) else -1
+		local colon, ruby = -1, -1
+		if close < 0 and icon < 0 then
+			colon, ruby = rubyEnd(t, k)
+		end
 		if close >= 0 then
 			k = close + 1
 		elseif icon >= 0 then
 			k = icon + 1
+		elseif ruby >= 0 then
+			local j = k + 6
+			while j < colon do
+				local code, length = codeAt(t, j)
+				total += estimate(code)
+				j += length
+			end
+			k = ruby + 1
 		else
 			local code, length = codeAt(t, k)
 			if code == 10 then
