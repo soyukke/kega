@@ -1,0 +1,819 @@
+import std;
+import std::mem;
+
+pub fn dev_default_step_micros() -> i64 {
+    return 16667;
+}
+
+pub fn dev_max_events() -> i64 {
+    return 65536;
+}
+
+pub fn dev_max_dts() -> i64 {
+    return 131072;
+}
+
+pub fn dev_max_saves() -> i64 {
+    return 256;
+}
+
+pub fn dev_hotkey_pause() -> i64 {
+    return 1;
+}
+
+pub fn dev_hotkey_step() -> i64 {
+    return 2;
+}
+
+pub fn dev_hotkey_restart() -> i64 {
+    return 4;
+}
+
+pub fn dev_hotkey_bookmark() -> i64 {
+    return 8;
+}
+
+pub fn dev_is_recorded_event(kind: i64) -> bool {
+    return (kind >= 1 and kind <= 5) or (kind >= 11 and kind <= 20) or kind == 23 or kind == 27;
+}
+
+pub struct DevPlay {
+    pub on: bool,
+    pub seeking: bool,
+    pub paused: bool,
+    pub step_once: bool,
+    pub start_paused: bool,
+    pub auto_exit: bool,
+    pub auto_exit_done: bool,
+    pub step_micros: i64,
+    pub target_frame: i64,
+    pub current_frame: i64,
+    pub total_frames: i64,
+    pub aspect: i64,
+    pub pixels_w: i64,
+    pub pixels_h: i64,
+    pub has_lang: bool,
+    pub lang_code: i64,
+    pub lang_text: [32]u8,
+    pub lang_text_len: i64,
+    pub save_count: i64,
+    pub save_slot: [256]i64,
+    pub save_value: [256]i64,
+    pub event_count: i64,
+    pub event_frame: [65536]i64,
+    pub event_kind: [65536]i64,
+    pub event_a: [65536]i64,
+    pub event_b: [65536]i64,
+    pub event_c: [65536]i64,
+    pub replay_cursor: i64,
+    pub dt_count: i64,
+    pub dt_frame: [131072]i64,
+    pub dt_micros: [131072]i64,
+    pub dt_cursor: i64,
+    pub bookmark_path: [512]u8,
+    pub bookmark_path_len: i64,
+    pub restart_path: [512]u8,
+    pub restart_path_len: i64,
+    pub scene_name: [128]u8,
+    pub scene_name_len: i64,
+    pub title_base: [128]u8,
+    pub title_base_len: i64,
+    pub saved_flash: i64,
+    pub last_title_frame: i64,
+    pub last_title_state: i64,
+    pub saves_applied: bool,
+}
+
+pub fn dev_play_env_enabled() -> bool {
+    if std::process::env("KEGA_DEV") |v| {
+        if mem::equal_bytes(v, "1") {
+            return true;
+        }
+    }
+    if std::process::env("KEGA_DEV_PLAY") |p| {
+        if mem::len(p) > 0 {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn dev_set_lang_text(var d: []DevPlay, src: []u8) -> void {
+    var n = mem::len(src);
+    if n > 32 {
+        n = 32;
+    }
+    for 0..n |i| {
+        d[0].lang_text[i] = src[i];
+    }
+    d[0].lang_text_len = n;
+}
+
+fn dev_set_title_base(var d: []DevPlay, src: []u8) -> void {
+    var n = mem::len(src);
+    if n > 128 {
+        n = 128;
+    }
+    for 0..n |i| {
+        d[0].title_base[i] = src[i];
+    }
+    d[0].title_base_len = n;
+}
+
+fn dev_set_scene_name(var d: []DevPlay, src: []u8) -> void {
+    var n = mem::len(src);
+    if n > 128 {
+        n = 128;
+    }
+    for 0..n |i| {
+        d[0].scene_name[i] = src[i];
+    }
+    d[0].scene_name_len = n;
+}
+
+fn dev_set_bookmark_path(var d: []DevPlay, src: []u8) -> void {
+    var n = mem::len(src);
+    if n > 512 {
+        n = 512;
+    }
+    for 0..n |i| {
+        d[0].bookmark_path[i] = src[i];
+    }
+    d[0].bookmark_path_len = n;
+}
+
+fn dev_set_restart_path(var d: []DevPlay, src: []u8) -> void {
+    var n = mem::len(src);
+    if n > 512 {
+        n = 512;
+    }
+    for 0..n |i| {
+        d[0].restart_path[i] = src[i];
+    }
+    d[0].restart_path_len = n;
+}
+
+fn dev_is_space(c: u8) -> bool {
+    return c == 32 or c == 9 or c == 13;
+}
+
+struct DevIntResult {
+    ok: bool,
+    value: i64,
+}
+
+fn dev_parse_int(token: []u8) -> DevIntResult {
+    let n = mem::len(token);
+    if n == 0 {
+        return DevIntResult { ok: false, value: 0 };
+    }
+    var i = 0;
+    var negative = false;
+    if token[0] == 45 {
+        negative = true;
+        i = 1;
+    }
+    if i >= n {
+        return DevIntResult { ok: false, value: 0 };
+    }
+    var v: i64 = 0;
+    while i < n {
+        let c = token[i];
+        if c < 48 or c > 57 {
+            return DevIntResult { ok: false, value: 0 };
+        }
+        v = v * 10 + cast<i64>(c - 48);
+        i = i + 1;
+    }
+    if negative {
+        v = 0 - v;
+    }
+    return DevIntResult { ok: true, value: v };
+}
+
+struct DevTok {
+    found: bool,
+    from: i64,
+    to: i64,
+    next: i64,
+}
+
+fn dev_next_token(line: []u8, start: i64) -> DevTok {
+    let n = mem::len(line);
+    var i = start;
+    while i < n and dev_is_space(line[i]) {
+        i = i + 1;
+    }
+    if i >= n {
+        return DevTok { found: false, from: n, to: n, next: n };
+    }
+    var end = i;
+    while end < n and !dev_is_space(line[end]) {
+        end = end + 1;
+    }
+    return DevTok { found: true, from: i, to: end, next: end };
+}
+
+fn dev_set_save(var d: []DevPlay, slot: i64, value: i64) -> void {
+    for 0..d[0].save_count |i| {
+        if d[0].save_slot[i] == slot {
+            d[0].save_value[i] = value;
+            return;
+        }
+    }
+    if d[0].save_count < dev_max_saves() {
+        let idx = d[0].save_count;
+        d[0].save_slot[idx] = slot;
+        d[0].save_value[idx] = value;
+        d[0].save_count = idx + 1;
+    }
+}
+
+fn dev_push_event(var d: []DevPlay, frame: i64, kind: i64, a: i64, b: i64, c: i64) -> void {
+    if d[0].event_count >= dev_max_events() {
+        return;
+    }
+    let idx = d[0].event_count;
+    d[0].event_frame[idx] = frame;
+    d[0].event_kind[idx] = kind;
+    d[0].event_a[idx] = a;
+    d[0].event_b[idx] = b;
+    d[0].event_c[idx] = c;
+    d[0].event_count = idx + 1;
+}
+
+fn dev_push_dt(var d: []DevPlay, frame: i64, micros: i64) -> void {
+    if d[0].dt_count > 0 and d[0].dt_frame[d[0].dt_count - 1] == frame {
+        d[0].dt_micros[d[0].dt_count - 1] = micros;
+        return;
+    }
+    if d[0].dt_count >= dev_max_dts() {
+        return;
+    }
+    let idx = d[0].dt_count;
+    d[0].dt_frame[idx] = frame;
+    d[0].dt_micros[idx] = micros;
+    d[0].dt_count = idx + 1;
+}
+
+pub fn dev_play_reset(var d: []DevPlay, title: []u8) -> void {
+    d[0].on = false;
+    d[0].seeking = false;
+    d[0].paused = false;
+    d[0].step_once = false;
+    d[0].start_paused = false;
+    d[0].auto_exit = false;
+    d[0].auto_exit_done = false;
+    d[0].step_micros = dev_default_step_micros();
+    d[0].target_frame = 0;
+    d[0].current_frame = 0;
+    d[0].total_frames = 0;
+    d[0].aspect = 0;
+    d[0].pixels_w = 0;
+    d[0].pixels_h = 0;
+    d[0].has_lang = false;
+    d[0].lang_code = 0;
+    d[0].lang_text_len = 0;
+    d[0].save_count = 0;
+    d[0].event_count = 0;
+    d[0].replay_cursor = 0;
+    d[0].dt_count = 0;
+    d[0].dt_cursor = 0;
+    d[0].bookmark_path_len = 0;
+    d[0].restart_path_len = 0;
+    d[0].scene_name_len = 0;
+    dev_set_title_base(var d, title);
+    d[0].saved_flash = 0;
+    d[0].last_title_frame = -1;
+    d[0].last_title_state = -1;
+    d[0].saves_applied = false;
+}
+
+pub fn dev_play_parse(var d: []DevPlay, text: []u8) -> void {
+    let length = mem::len(text);
+    var pos = 0;
+    var frame: i64 = 0;
+    while pos < length {
+        var end = pos;
+        while end < length and text[end] != 10 {
+            end = end + 1;
+        }
+        let line = text[pos..end];
+        pos = end + 1;
+        let t0 = dev_next_token(line, 0);
+        if !t0.found {
+            continue;
+        }
+        let cmd = line[t0.from..t0.to];
+        if cmd[0] == 35 {
+            continue;
+        }
+        if mem::equal_bytes(cmd, "frames") {
+            let t1 = dev_next_token(line, t0.next);
+            if t1.found {
+                let parsed = dev_parse_int(line[t1.from..t1.to]);
+                if parsed.ok and parsed.value > 0 {
+                    frame = frame + parsed.value;
+                }
+            }
+        } else if mem::equal_bytes(cmd, "dt") {
+            let t1 = dev_next_token(line, t0.next);
+            if t1.found {
+                let parsed = dev_parse_int(line[t1.from..t1.to]);
+                if parsed.ok and parsed.value >= 0 {
+                    if parsed.value != d[0].step_micros {
+                        dev_push_dt(var d, frame, parsed.value);
+                    }
+                    frame = frame + 1;
+                }
+            }
+        } else if mem::equal_bytes(cmd, "event") {
+            let t1 = dev_next_token(line, t0.next);
+            if !t1.found {
+                continue;
+            }
+            let kind = dev_parse_int(line[t1.from..t1.to]);
+            if !kind.ok {
+                continue;
+            }
+            var a: i64 = 0;
+            var b: i64 = 0;
+            var c: i64 = 0;
+            let t2 = dev_next_token(line, t1.next);
+            if t2.found {
+                let pa = dev_parse_int(line[t2.from..t2.to]);
+                if pa.ok {
+                    a = pa.value;
+                }
+                let t3 = dev_next_token(line, t2.next);
+                if t3.found {
+                    let pb = dev_parse_int(line[t3.from..t3.to]);
+                    if pb.ok {
+                        b = pb.value;
+                    }
+                    let t4 = dev_next_token(line, t3.next);
+                    if t4.found {
+                        let pc = dev_parse_int(line[t4.from..t4.to]);
+                        if pc.ok {
+                            c = pc.value;
+                        }
+                    }
+                }
+            }
+            dev_push_event(var d, frame, kind.value, a, b, c);
+        } else if mem::equal_bytes(cmd, "micros") {
+            let t1 = dev_next_token(line, t0.next);
+            if t1.found {
+                let m = dev_parse_int(line[t1.from..t1.to]);
+                if m.ok and m.value > 0 {
+                    d[0].step_micros = m.value;
+                }
+            }
+        } else if mem::equal_bytes(cmd, "aspect") {
+            let t1 = dev_next_token(line, t0.next);
+            if t1.found {
+                let v = dev_parse_int(line[t1.from..t1.to]);
+                if v.ok and v.value > 0 {
+                    d[0].aspect = v.value;
+                }
+            }
+        } else if mem::equal_bytes(cmd, "pixels") {
+            let t1 = dev_next_token(line, t0.next);
+            if t1.found {
+                let t2 = dev_next_token(line, t1.next);
+                if t2.found {
+                    let w = dev_parse_int(line[t1.from..t1.to]);
+                    let h = dev_parse_int(line[t2.from..t2.to]);
+                    if w.ok and h.ok and w.value > 0 and h.value > 0 {
+                        d[0].pixels_w = w.value;
+                        d[0].pixels_h = h.value;
+                    }
+                }
+            }
+        } else if mem::equal_bytes(cmd, "lang") {
+            let t1 = dev_next_token(line, t0.next);
+            if t1.found {
+                let locale = line[t1.from..t1.to];
+                d[0].has_lang = true;
+                d[0].lang_code = language_from_locale(locale);
+                dev_set_lang_text(var d, locale);
+            }
+        } else if mem::equal_bytes(cmd, "save") {
+            let t1 = dev_next_token(line, t0.next);
+            if t1.found {
+                let t2 = dev_next_token(line, t1.next);
+                if t2.found {
+                    let slot = dev_parse_int(line[t1.from..t1.to]);
+                    let val = dev_parse_int(line[t2.from..t2.to]);
+                    if slot.ok and val.ok {
+                        dev_set_save(var d, slot.value, val.value);
+                    }
+                }
+            }
+        }
+    }
+    d[0].total_frames = frame;
+}
+
+pub fn dev_play_init_from_env(var d: []DevPlay, title: []u8) -> void {
+    dev_play_reset(var d, title);
+    if !dev_play_env_enabled() {
+        return;
+    }
+    d[0].on = true;
+    var loaded_play = false;
+    if std::process::env("KEGA_DEV_PLAY") |play_path| {
+        if mem::len(play_path) > 0 {
+            let io = std::io::blocking();
+            let allocator = mem::page_allocator();
+            if std::fs::read_file_alloc(io, allocator, play_path, mem::Limit::Unlimited) |raw| {
+                var owned = move raw;
+                defer owned.deinit(allocator);
+                let bytes = owned.as_bytes();
+                dev_play_parse(var d, bytes);
+                loaded_play = true;
+            } else |_| {}
+        }
+    }
+    if std::process::env("KEGA_DEV_STEP_MICROS") |raw| {
+        let parsed = dev_parse_int(raw);
+        if parsed.ok and parsed.value > 0 {
+            d[0].step_micros = parsed.value;
+        }
+    }
+    var has_at = false;
+    if std::process::env("KEGA_DEV_AT") |raw| {
+        let parsed = dev_parse_int(raw);
+        if parsed.ok and parsed.value >= 0 {
+            d[0].target_frame = parsed.value;
+            has_at = true;
+        }
+    }
+    if !has_at and loaded_play {
+        d[0].target_frame = d[0].total_frames;
+    }
+    if std::process::env("KEGA_DEV_PAUSED") |raw| {
+        if mem::equal_bytes(raw, "1") {
+            d[0].start_paused = true;
+        }
+    }
+    if std::process::env("KEGA_DEV_LANG") |raw| {
+        if mem::len(raw) > 0 {
+            d[0].has_lang = true;
+            d[0].lang_code = language_from_locale(raw);
+            dev_set_lang_text(var d, raw);
+        }
+    }
+    if std::process::env("KEGA_DEV_SCENE") |raw| {
+        dev_set_scene_name(var d, raw);
+    }
+    if std::process::env("KEGA_DEV_BOOKMARK_OUT") |raw| {
+        dev_set_bookmark_path(var d, raw);
+    }
+    if std::process::env("KEGA_DEV_RESTART_OUT") |raw| {
+        dev_set_restart_path(var d, raw);
+    }
+    if std::process::env("KEGA_DEV_AUTO_EXIT") |raw| {
+        if mem::equal_bytes(raw, "1") {
+            d[0].auto_exit = true;
+        }
+    }
+    d[0].seeking = d[0].target_frame > 0;
+    if !d[0].seeking {
+        dev_play_truncate_from(var d, 0);
+    }
+    d[0].paused = !d[0].seeking and d[0].start_paused;
+}
+
+pub fn dev_play_apply_saves(var d: []DevPlay, var saves: Saves) -> void {
+    if !d[0].on or d[0].saves_applied {
+        return;
+    }
+    d[0].saves_applied = true;
+    saves_sandbox_begin(var saves);
+    for 0..d[0].save_count |i| {
+        saves_sandbox_set(var saves, d[0].save_slot[i], d[0].save_value[i]);
+    }
+}
+
+pub fn dev_play_truncate_from(var d: []DevPlay, cut: i64) -> void {
+    var keep_ev = 0;
+    for 0..d[0].event_count |i| {
+        if d[0].event_frame[i] < cut {
+            if keep_ev != i {
+                d[0].event_frame[keep_ev] = d[0].event_frame[i];
+                d[0].event_kind[keep_ev] = d[0].event_kind[i];
+                d[0].event_a[keep_ev] = d[0].event_a[i];
+                d[0].event_b[keep_ev] = d[0].event_b[i];
+                d[0].event_c[keep_ev] = d[0].event_c[i];
+            }
+            keep_ev = keep_ev + 1;
+        }
+    }
+    d[0].event_count = keep_ev;
+    if d[0].replay_cursor > keep_ev {
+        d[0].replay_cursor = keep_ev;
+    }
+    var keep_dt = 0;
+    for 0..d[0].dt_count |i| {
+        if d[0].dt_frame[i] < cut {
+            if keep_dt != i {
+                d[0].dt_frame[keep_dt] = d[0].dt_frame[i];
+                d[0].dt_micros[keep_dt] = d[0].dt_micros[i];
+            }
+            keep_dt = keep_dt + 1;
+        }
+    }
+    d[0].dt_count = keep_dt;
+    if d[0].dt_cursor > keep_dt {
+        d[0].dt_cursor = keep_dt;
+    }
+    d[0].total_frames = cut;
+}
+
+pub fn dev_play_emit_frame(var d: []DevPlay, frame: i64, var events: Events) -> i64 {
+    while d[0].replay_cursor < d[0].event_count and d[0].event_frame[d[0].replay_cursor] < frame {
+        d[0].replay_cursor = d[0].replay_cursor + 1;
+    }
+    while d[0].replay_cursor < d[0].event_count and d[0].event_frame[d[0].replay_cursor] == frame {
+        let i = d[0].replay_cursor;
+        push_event(var events, d[0].event_kind[i], d[0].event_a[i], d[0].event_b[i], d[0].event_c[i]);
+        d[0].replay_cursor = d[0].replay_cursor + 1;
+    }
+    while d[0].dt_cursor < d[0].dt_count and d[0].dt_frame[d[0].dt_cursor] < frame {
+        d[0].dt_cursor = d[0].dt_cursor + 1;
+    }
+    if d[0].dt_cursor < d[0].dt_count and d[0].dt_frame[d[0].dt_cursor] == frame {
+        let m = d[0].dt_micros[d[0].dt_cursor];
+        d[0].dt_cursor = d[0].dt_cursor + 1;
+        return m;
+    }
+    return d[0].step_micros;
+}
+
+pub fn dev_play_record_event(var d: []DevPlay, frame: i64, kind: i64, a: i64, b: i64, c: i64) -> void {
+    if !dev_is_recorded_event(kind) {
+        return;
+    }
+    if kind == event_pointer_move() and d[0].event_count > 0 {
+        let last = d[0].event_count - 1;
+        if d[0].event_frame[last] == frame and d[0].event_kind[last] == event_pointer_move() {
+            d[0].event_a[last] = a;
+            d[0].event_b[last] = b;
+            d[0].event_c[last] = c;
+            return;
+        }
+    }
+    dev_push_event(var d, frame, kind, a, b, c);
+}
+
+pub fn dev_play_record_dt(var d: []DevPlay, frame: i64, micros: i64) -> void {
+    if micros != d[0].step_micros {
+        dev_push_dt(var d, frame, micros);
+    }
+}
+
+fn dev_append_i64(var out: std::string::String, value: i64) -> bool {
+    let allocator = mem::page_allocator();
+    var digits = [24]u8{};
+    var n = 0;
+    var v = value;
+    if v < 0 {
+        out.append_byte_alloc(allocator, 45) catch return false;
+        v = 0 - v;
+    }
+    var started = false;
+    while !started or v > 0 {
+        digits[n] = cast<u8>(48 + v % 10);
+        n = n + 1;
+        v = v / 10;
+        started = true;
+    }
+    while n > 0 {
+        n = n - 1;
+        out.append_byte_alloc(allocator, digits[n]) catch return false;
+    }
+    return true;
+}
+
+fn dev_append_bytes(var out: std::string::String, text: []u8) -> bool {
+    let allocator = mem::page_allocator();
+    out.append_bytes_alloc(allocator, text) catch return false;
+    return true;
+}
+
+fn dev_append_byte(var out: std::string::String, b: u8) -> bool {
+    let allocator = mem::page_allocator();
+    out.append_byte_alloc(allocator, b) catch return false;
+    return true;
+}
+
+pub fn dev_play_format(d: []DevPlay, max_frame: i64, var out: std::string::String) -> bool {
+    var limit = max_frame;
+    if limit < 0 {
+        limit = 0;
+    }
+    if d[0].step_micros != dev_default_step_micros() {
+        if !dev_append_bytes(var out, "micros ") or !dev_append_i64(var out, d[0].step_micros) or !dev_append_byte(var out, 10) {
+            return false;
+        }
+    }
+    if d[0].aspect > 0 {
+        if !dev_append_bytes(var out, "aspect ") or !dev_append_i64(var out, d[0].aspect) or !dev_append_byte(var out, 10) {
+            return false;
+        }
+    }
+    if d[0].pixels_w > 0 and d[0].pixels_h > 0 {
+        if !dev_append_bytes(var out, "pixels ") or !dev_append_i64(var out, d[0].pixels_w) or !dev_append_byte(var out, 32) or !dev_append_i64(var out, d[0].pixels_h) or !dev_append_byte(var out, 10) {
+            return false;
+        }
+    }
+    if d[0].has_lang and d[0].lang_text_len > 0 {
+        if !dev_append_bytes(var out, "lang ") {
+            return false;
+        }
+        for 0..d[0].lang_text_len |i| {
+            if !dev_append_byte(var out, d[0].lang_text[i]) {
+                return false;
+            }
+        }
+        if !dev_append_byte(var out, 10) {
+            return false;
+        }
+    }
+    for 0..d[0].save_count |i| {
+        if !dev_append_bytes(var out, "save ") or !dev_append_i64(var out, d[0].save_slot[i]) or !dev_append_byte(var out, 32) or !dev_append_i64(var out, d[0].save_value[i]) or !dev_append_byte(var out, 10) {
+            return false;
+        }
+    }
+    var ev_i = 0;
+    var dt_i = 0;
+    var run_frames: i64 = 0;
+    for 0..limit + 1 |f| {
+        while ev_i < d[0].event_count and d[0].event_frame[ev_i] < f {
+            ev_i = ev_i + 1;
+        }
+        if ev_i < d[0].event_count and d[0].event_frame[ev_i] == f {
+            if run_frames > 0 {
+                if !dev_append_bytes(var out, "frames ") or !dev_append_i64(var out, run_frames) or !dev_append_byte(var out, 10) {
+                    return false;
+                }
+                run_frames = 0;
+            }
+            while ev_i < d[0].event_count and d[0].event_frame[ev_i] == f {
+                if !dev_append_bytes(var out, "event ") or !dev_append_i64(var out, d[0].event_kind[ev_i]) or !dev_append_byte(var out, 32) or !dev_append_i64(var out, d[0].event_a[ev_i]) or !dev_append_byte(var out, 32) or !dev_append_i64(var out, d[0].event_b[ev_i]) or !dev_append_byte(var out, 32) or !dev_append_i64(var out, d[0].event_c[ev_i]) or !dev_append_byte(var out, 10) {
+                    return false;
+                }
+                ev_i = ev_i + 1;
+            }
+        }
+        if f < limit {
+            while dt_i < d[0].dt_count and d[0].dt_frame[dt_i] < f {
+                dt_i = dt_i + 1;
+            }
+            if dt_i < d[0].dt_count and d[0].dt_frame[dt_i] == f and d[0].dt_micros[dt_i] != d[0].step_micros {
+                if run_frames > 0 {
+                    if !dev_append_bytes(var out, "frames ") or !dev_append_i64(var out, run_frames) or !dev_append_byte(var out, 10) {
+                        return false;
+                    }
+                    run_frames = 0;
+                }
+                if !dev_append_bytes(var out, "dt ") or !dev_append_i64(var out, d[0].dt_micros[dt_i]) or !dev_append_byte(var out, 10) {
+                    return false;
+                }
+                dt_i = dt_i + 1;
+            } else {
+                run_frames = run_frames + 1;
+            }
+        }
+    }
+    if run_frames > 0 {
+        if !dev_append_bytes(var out, "frames ") or !dev_append_i64(var out, run_frames) or !dev_append_byte(var out, 10) {
+            return false;
+        }
+    }
+    return true;
+}
+
+fn dev_atomic_write(path: []u8, bytes: []u8) -> bool {
+    let allocator = mem::page_allocator();
+    var tmp = std::string::new_alloc(allocator);
+    defer tmp.deinit(allocator);
+    tmp.append_bytes_alloc(allocator, path) catch return false;
+    tmp.append_bytes_alloc(allocator, ".tmp") catch return false;
+    let tmp_path = tmp.as_bytes();
+    let io = std::io::blocking();
+    std::fs::write_file(io, tmp_path, bytes) catch return false;
+    std::fs::rename(io, tmp_path, path) catch return false;
+    return true;
+}
+
+pub fn dev_play_save_bookmark(var d: []DevPlay) -> bool {
+    let allocator = mem::page_allocator();
+    var out = std::string::new_alloc(allocator);
+    defer out.deinit(allocator);
+    if !dev_play_format(d, d[0].current_frame, var out) {
+        return false;
+    }
+    let bytes = out.as_bytes();
+    if d[0].bookmark_path_len > 0 {
+        var path_buf = [512]u8{};
+        for 0..d[0].bookmark_path_len |i| {
+            path_buf[i] = d[0].bookmark_path[i];
+        }
+        let pview = path_buf.as_bytes();
+        let path = pview[0..d[0].bookmark_path_len];
+        if !dev_atomic_write(path, bytes) {
+            return false;
+        }
+    } else {
+        if !dev_atomic_write("bookmark.play", bytes) {
+            return false;
+        }
+    }
+    d[0].saved_flash = 90;
+    return true;
+}
+
+pub fn dev_play_write_restart(d: []DevPlay) -> bool {
+    if d[0].restart_path_len <= 0 {
+        return false;
+    }
+    let io = std::io::blocking();
+    var path_buf = [512]u8{};
+    for 0..d[0].restart_path_len |i| {
+        path_buf[i] = d[0].restart_path[i];
+    }
+    let pview = path_buf.as_bytes();
+    let path = pview[0..d[0].restart_path_len];
+    std::fs::write_file(io, path, "restart") catch return false;
+    return true;
+}
+
+fn dev_buf_put(var buf: [256]u8, pos: i64, text: []u8) -> i64 {
+    var p = pos;
+    let n = mem::len(text);
+    for 0..n |i| {
+        if p < 255 {
+            buf[p] = text[i];
+            p = p + 1;
+        }
+    }
+    return p;
+}
+
+fn dev_buf_i64(var buf: [256]u8, pos: i64, value: i64) -> i64 {
+    var p = pos;
+    var v = value;
+    if v < 0 and p < 255 {
+        buf[p] = 45;
+        p = p + 1;
+        v = 0 - v;
+    }
+    var digits = [24]u8{};
+    var n = 0;
+    var started = false;
+    while !started or v > 0 {
+        digits[n] = cast<u8>(48 + v % 10);
+        n = n + 1;
+        v = v / 10;
+        started = true;
+    }
+    while n > 0 and p < 255 {
+        n = n - 1;
+        buf[p] = digits[n];
+        p = p + 1;
+    }
+    return p;
+}
+
+pub fn dev_play_title(d: []DevPlay, var buf: [256]u8) -> i64 {
+    var p = 0;
+    for 0..d[0].title_base_len |i| {
+        if p < 255 {
+            buf[p] = d[0].title_base[i];
+            p = p + 1;
+        }
+    }
+    p = dev_buf_put(var buf, p, " [DEV");
+    if d[0].scene_name_len > 0 {
+        p = dev_buf_put(var buf, p, " | ");
+        for 0..d[0].scene_name_len |i| {
+            if p < 255 {
+                buf[p] = d[0].scene_name[i];
+                p = p + 1;
+            }
+        }
+    }
+    p = dev_buf_put(var buf, p, " | f");
+    p = dev_buf_i64(var buf, p, d[0].current_frame);
+    if d[0].saved_flash > 0 {
+        p = dev_buf_put(var buf, p, " | SAVED!");
+    } else if d[0].paused {
+        p = dev_buf_put(var buf, p, " | PAUSED | F6:Play F7:+1f F8:Restart F9:Save");
+    } else {
+        p = dev_buf_put(var buf, p, " | LIVE | F6:Pause F7:+1f F8:Restart F9:Save");
+    }
+    p = dev_buf_put(var buf, p, "]");
+    return p;
+}

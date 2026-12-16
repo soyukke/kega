@@ -81,6 +81,8 @@ extern "c" fn CreateWindowExW(ex: u32, class: usize, title: usize, style: u32, x
 @link_library("user32")
 extern "c" fn ShowWindow(hwnd: usize, command: i32) -> i32
 @link_library("user32")
+extern "c" fn SetWindowTextW(hwnd: usize, title: usize) -> i32
+@link_library("user32")
 extern "c" fn PeekMessageW(msg: ptr<WinMsg>, hwnd: usize, min: u32, max: u32, remove: u32) -> i32
 @link_library("user32")
 extern "c" fn DispatchMessageW(msg: ptr<const WinMsg>) -> i64
@@ -260,6 +262,8 @@ pub struct WinWindow {
     pub focus_just_lost: bool,
     down_keys: [256]i64,
     down_buttons: [4]bool,
+    pub dev_keys_on: bool,
+    pub dev_hotkeys: i64,
 }
 
 export "c" fn win_wnd_proc(hwnd: usize, msg: u32, wparam: usize, lparam: i64) -> i64 {
@@ -537,9 +541,18 @@ pub fn open_win_window(title: []u8) -> WinWindow {
     // SAFETY: hwnd came from CreateWindowExW (0 is accepted too).
     unsafe ImmAssociateContextEx(hwnd, 0, 0);
     win_raw_pads_listen(hwnd);
-    var w = WinWindow { hwnd: hwnd, state: state_ptr, raw_pads: new_win_raw_pads(), width: 1280.0, height: 720.0, stage_x: 0.0, stage_y: 0.0, stage_w: 1280.0, stage_h: 720.0, quit: hwnd == 0, captured: false, told: false, look_x: 0.0, look_y: 0.0, fullscreen: false, borderless: false, framed_style: 0, saved: WinRect { left: 0, top: 0, right: 0, bottom: 0 }, pointer_in: false, shown: false, focus_just_lost: false, down_keys: [256]i64{}, down_buttons: [4]bool{} };
+    var w = WinWindow { hwnd: hwnd, state: state_ptr, raw_pads: new_win_raw_pads(), width: 1280.0, height: 720.0, stage_x: 0.0, stage_y: 0.0, stage_w: 1280.0, stage_h: 720.0, quit: hwnd == 0, captured: false, told: false, look_x: 0.0, look_y: 0.0, fullscreen: false, borderless: false, framed_style: 0, saved: WinRect { left: 0, top: 0, right: 0, bottom: 0 }, pointer_in: false, shown: false, focus_just_lost: false, down_keys: [256]i64{}, down_buttons: [4]bool{}, dev_keys_on: false, dev_hotkeys: 0 };
     win_measure(var w);
     return w;
+}
+
+pub fn win_set_title(w: WinWindow, title: []u8) -> void {
+    if w.hwnd == 0 {
+        return;
+    }
+    let text = wide(title);
+    // SAFETY: hwnd is a valid window handle and text is NUL-terminated UTF-16.
+    unsafe SetWindowTextW(w.hwnd, wide_address(text));
 }
 
 pub fn win_show_window(var w: WinWindow) -> void {
@@ -624,7 +637,7 @@ pub fn win_alive(w: WinWindow) -> bool {
     return unsafe IsWindow(w.hwnd) != 0;
 }
 
-fn win_release_held(var w: WinWindow, var events: Events) -> void {
+pub fn win_release_held(var w: WinWindow, var events: Events) -> void {
     for 0..256 |vk| {
         let key = w.down_keys[vk];
         if key != 0 {
@@ -642,6 +655,7 @@ fn win_release_held(var w: WinWindow, var events: Events) -> void {
 
 pub fn win_pump(var w: WinWindow, var events: Events) -> void {
     w.focus_just_lost = false;
+    w.dev_hotkeys = 0;
     var msg = [1]WinMsg{ WinMsg { hwnd: 0, message: 0, wparam: 0, lparam: 0, time: 0, x: 0, y: 0, private: 0 } };
     // SAFETY: msg is a MSG; all input flows through DispatchMessageW so overlay hooks can intercept cleanly.
     while unsafe PeekMessageW(ffi_mut_slot_ptr<WinMsg>(var msg), 0, 0, 0, 1) != 0 {
@@ -924,6 +938,25 @@ fn key_down_now(key: i32) -> bool {
 fn win_key_pressed(var w: WinWindow, msg: WinMsg, var events: Events) -> void {
     if (msg.lparam / 1073741824) % 2 == 1 {
         return;
+    }
+    if w.dev_keys_on {
+        let vk_dev = cast<i64>(msg.wparam);
+        if vk_dev == 117 {
+            w.dev_hotkeys = w.dev_hotkeys | dev_hotkey_pause();
+            return;
+        }
+        if vk_dev == 118 {
+            w.dev_hotkeys = w.dev_hotkeys | dev_hotkey_step();
+            return;
+        }
+        if vk_dev == 119 {
+            w.dev_hotkeys = w.dev_hotkeys | dev_hotkey_restart();
+            return;
+        }
+        if vk_dev == 120 {
+            w.dev_hotkeys = w.dev_hotkeys | dev_hotkey_bookmark();
+            return;
+        }
     }
     if w.captured and msg.wparam == 27 {
         win_capture(var w, false);
