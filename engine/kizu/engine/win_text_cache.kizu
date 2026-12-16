@@ -48,6 +48,7 @@ struct WinShapeSlot {
     h2: u64,
     stamp: i64,
     path: usize,
+    ruby_path: usize,
     size: f64,
     x: f64,
     y: f64,
@@ -114,13 +115,14 @@ pub fn new_win_text_cache() -> WinTextCache {
 struct WinCachedShape {
     slot: i64,
     path: usize,
+    ruby_path: usize,
     size: f64,
     h1: u64,
     h2: u64,
 }
 
 fn win_no_shape() -> WinCachedShape {
-    return WinCachedShape { slot: -1, path: 0, size: 0.0, h1: 0, h2: 0 };
+    return WinCachedShape { slot: -1, path: 0, ruby_path: 0, size: 0.0, h1: 0, h2: 0 };
 }
 
 struct WinMask {
@@ -267,7 +269,7 @@ fn win_cached_shape(var canvas: WinCanvas, it: Overlay, i: i64, s: f64, texts: W
     for start..start + win_ways() |k| {
         if shapes[k].path != 0 and shapes[k].h1 == h1 and shapes[k].h2 == h2 {
             shapes[k].stamp = clock;
-            return WinCachedShape { slot: k, path: shapes[k].path, size: shapes[k].size, h1: h1, h2: h2 };
+            return WinCachedShape { slot: k, path: shapes[k].path, ruby_path: shapes[k].ruby_path, size: shapes[k].size, h1: h1, h2: h2 };
         }
         if shapes[victim].path != 0 and (shapes[k].path == 0 or shapes[k].stamp < shapes[victim].stamp) {
             victim = k;
@@ -280,20 +282,56 @@ fn win_cached_shape(var canvas: WinCanvas, it: Overlay, i: i64, s: f64, texts: W
     if shapes[victim].path != 0 {
         win_drop_path(shapes[victim].path);
     }
+    if shapes[victim].ruby_path != 0 {
+        win_drop_path(shapes[victim].ruby_path);
+    }
     var bounds = [4]f32{};
     {
         let bounds_view = bounds.as_mut_slice();
         // SAFETY: bounds is a RectF; no matrix or pen.
         unsafe GdipGetPathWorldBounds(shape.path, win_mut_address_f32(var bounds_view), 0, 0);
     }
-    let plain = shape.icon_count == 0 and !text_wraps(it, i) and !text_trims(it, i) and !win_has_newline(bytes);
-    shapes[victim] = WinShapeSlot { h1: h1, h2: h2, stamp: clock, path: shape.path, size: shape.size, x: cast<f64>(bounds[0]), y: cast<f64>(bounds[1]), w: cast<f64>(bounds[2]), h: cast<f64>(bounds[3]), icons: shape.icon_count, plain: plain };
+    var bx = cast<f64>(bounds[0]);
+    var by = cast<f64>(bounds[1]);
+    var bw = cast<f64>(bounds[2]);
+    var bh = cast<f64>(bounds[3]);
+    if shape.ruby_path != 0 {
+        var rbounds = [4]f32{};
+        {
+            let rbounds_view = rbounds.as_mut_slice();
+            // SAFETY: rbounds is a RectF; no matrix or pen.
+            unsafe GdipGetPathWorldBounds(shape.ruby_path, win_mut_address_f32(var rbounds_view), 0, 0);
+        }
+        let rx = cast<f64>(rbounds[0]);
+        let ry = cast<f64>(rbounds[1]);
+        let rw = cast<f64>(rbounds[2]);
+        let rh = cast<f64>(rbounds[3]);
+        if rw > 0.0 and rh > 0.0 {
+            if bw <= 0.0 or bh <= 0.0 {
+                bx = rx;
+                by = ry;
+                bw = rw;
+                bh = rh;
+            } else {
+                let x0 = math::min<f64>(bx, rx);
+                let y0 = math::min<f64>(by, ry);
+                let x1 = math::max<f64>(bx + bw, rx + rw);
+                let y1 = math::max<f64>(by + bh, ry + rh);
+                bx = x0;
+                by = y0;
+                bw = x1 - x0;
+                bh = y1 - y0;
+            }
+        }
+    }
+    let plain = shape.icon_count == 0 and shape.ruby_path == 0 and !text_wraps(it, i) and !text_trims(it, i) and !win_has_newline(bytes);
+    shapes[victim] = WinShapeSlot { h1: h1, h2: h2, stamp: clock, path: shape.path, ruby_path: shape.ruby_path, size: shape.size, x: bx, y: by, w: bw, h: bh, icons: shape.icon_count, plain: plain };
     // SAFETY: icons holds 16 slots for each shape slot, from calloc.
     let icons = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<WinIconSlot>>(canvas.text_cache.icons), win_shape_slots() * 16);
     for 0..shape.icon_count |k| {
         icons[victim * 16 + k] = WinIconSlot { id: shape.icon_ids[k], x: shape.icon_xs[k], w: shape.icon_ws[k], y: shape.icon_ys[k], h: shape.icon_hs[k] };
     }
-    return WinCachedShape { slot: victim, path: shape.path, size: shape.size, h1: h1, h2: h2 };
+    return WinCachedShape { slot: victim, path: shape.path, ruby_path: shape.ruby_path, size: shape.size, h1: h1, h2: h2 };
 }
 
 fn win_text_spot(it: Overlay, i: i64, s: f64) -> WinSpot {
@@ -432,8 +470,13 @@ fn win_paint_layer(g: usize, path: usize, look: WinLook, layer: i64, color: u32,
     }
 }
 
+fn win_ruby_look(look: WinLook) -> WinLook {
+    return WinLook { bold: look.bold * ruby_scale(), line: look.line * ruby_stroke_scale(), shadow_x: look.shadow_x * ruby_stroke_scale(), shadow_y: look.shadow_y * ruby_stroke_scale(), turn: look.turn, sx: look.sx, sy: look.sy };
+}
+
 fn win_draw_text_direct(canvas: WinCanvas, g: usize, shape: WinCachedShape, it: Overlay, i: i64, s: f64, at: WinSpot) -> void {
     let look = win_text_look(canvas, shape.size, it, i, s);
+    let rlook = win_ruby_look(look);
     let alpha = cast<f64>(it.alpha[i]) / 1000.0;
     let colors = [5]u32{ it.shadow[i], it.shadow[i], it.stroke[i], it.color[i], it.color[i] };
     let alphas = [5]f64{ alpha, alpha, alpha * 0.85, alpha, alpha };
@@ -449,6 +492,15 @@ fn win_draw_text_direct(canvas: WinCanvas, g: usize, shape: WinCachedShape, it: 
         win_paint_layer(g, shape.path, look, layer, colors[layer], alphas[layer]);
         if shadowed {
             win_move(g, -look.shadow_x, -look.shadow_y);
+        }
+        if shape.ruby_path != 0 and win_layer_used(rlook, layer) {
+            if shadowed {
+                win_move(g, rlook.shadow_x, rlook.shadow_y);
+            }
+            win_paint_layer(g, shape.ruby_path, rlook, layer, colors[layer], alphas[layer]);
+            if shadowed {
+                win_move(g, -rlook.shadow_x, -rlook.shadow_y);
+            }
         }
     }
     win_draw_text_icons(canvas, g, shape, it, i);
@@ -598,7 +650,7 @@ fn win_mask_fits(b: PaintBox) -> bool {
     return w > 0 and h > 0 and w <= 4096 and h <= 4096 and w * h <= win_mask_largest();
 }
 
-fn win_render_layer(var c: WinTextCache, path: usize, look: WinLook, x: f64, y: f64, made: WinMask, layer: i64) -> void {
+fn win_render_layer(var c: WinTextCache, path: usize, ruby_path: usize, look: WinLook, x: f64, y: f64, made: WinMask, layer: i64) -> void {
     let g = c.scratch.graphics;
     // SAFETY: g is valid.
     unsafe GdipResetWorldTransform(g);
@@ -611,6 +663,18 @@ fn win_render_layer(var c: WinTextCache, path: usize, look: WinLook, x: f64, y: 
         win_move(g, look.shadow_x, look.shadow_y);
     }
     win_paint_layer(g, path, look, layer, 16777215, 1.0);
+    if ruby_path != 0 {
+        let rlook = win_ruby_look(look);
+        if win_layer_used(rlook, layer) {
+            // SAFETY: g is valid.
+            unsafe GdipResetWorldTransform(g);
+            win_place(g, x, y, rlook);
+            if win_layer_shadowed(layer) {
+                win_move(g, rlook.shadow_x, rlook.shadow_y);
+            }
+            win_paint_layer(g, ruby_path, rlook, layer, 16777215, 1.0);
+        }
+    }
     // SAFETY: g is valid.
     unsafe GdipResetClip(g);
     // SAFETY: g is valid; flushing makes its pixels readable.
@@ -650,7 +714,7 @@ fn win_glyph_mask(var c: WinTextCache, glyph: WinGlyphSlot, bare: WinLook, fx: f
     let py = fy - cast<f64>(b.y0);
     for 2..win_layers() |layer| {
         if win_layer_used(bare, layer) {
-            win_render_layer(var c, glyph.path, bare, px, py, made, layer);
+            win_render_layer(var c, glyph.path, 0, bare, px, py, made, layer);
         }
     }
     return made;
@@ -882,7 +946,7 @@ fn win_cached_mask(var canvas: WinCanvas, shape: WinCachedShape, it: Overlay, i:
     }
     for 0..win_layers() |layer| {
         if win_layer_used(look, layer) {
-            win_render_layer(var canvas.text_cache, shape.path, look, px, py, made, layer);
+            win_render_layer(var canvas.text_cache, shape.path, shape.ruby_path, look, px, py, made, layer);
         }
     }
     return made;

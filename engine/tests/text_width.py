@@ -38,6 +38,10 @@ TEMPLATES = [
     "あいA あV",
     "{0}/{1:02}/{2:02} {3:02}:{4:02}",
     "{0}{1}{2}{3}{4}{0:,}{name}{1:05}{2:e2}{3}",
+    "{ruby:冒険:ぼうけん}",
+    "{ruby:志:こころざし}",
+    "新しい{ruby:魔法:まほう}を使う",
+    "{ruby:A:WWWWW} {ruby:AV:To} {ruby:壊れ} {ruby::なし} {ruby:なし:} {ruby:a:{b}}",
 ]
 
 DRAWN = ["{0}/{1:02}/{2:02} {3:02}:{4:02}", "{4}-{3:,}-{2:05}-{1}-{0}-{1:03}-{name}", "{0}-{1:02}-{2:02} {3:02}.{4:02} {name}", "Now"]
@@ -551,16 +555,19 @@ def main():
             check_many_windows(kizu, package, work, paths["layout"], many, crowded, paths)
         for name, units in (("layout", 1000), ("kern-table", 2048)):
             got = {l.split()[1]: int(l.split()[2]) for l in run([str(exe), "font", str(paths[name]), str(templates)]).split("\n") if l.startswith("text ")}
-            for id in range(len(TEMPLATES) - 6, len(TEMPLATES) - 2):
+            for id in range(9, 13):
                 want = kerned_reference(TEMPLATES[id], units, name == "kern-table")
                 if got[str(id)] != want:
                     raise SystemExit(f"text-width: {name} の文言 {id} の幅が {got[str(id)]} (合字と組の詰めを数えると {want})")
+        sys_got = {l.split()[1]: int(l.split()[2]) for l in run([str(exe), "system", "-", str(templates)]).split("\n") if l.startswith("text ")}
+        if sys_got["15"] != 2000 or sys_got["16"] != 1500 or sys_got["17"] != 8000:
+            raise SystemExit(f"text-width: ruby system widths unexpected: 15={sys_got['15']} 16={sys_got['16']} 17={sys_got['17']}")
         native = normalized(run([str(exe), "system", "-", str(templates)]).split("\n"), True)
         web = normalized(run(["node", str(HERE / "text_width.mjs"), "-", str(templates), icons]).split("\n"), True)
         if native != web:
             raise SystemExit("text-width: 見積もりの幅が kizu と js で違う")
         if shutil.which("luau"):
-            no_icons = [re.sub(r"\{icon:(star|wide|1:)[^}]*\}", "", t) for t in TEMPLATES]
+            no_icons = [re.sub(r"\{icon:(star|wide|1:)[^}]*\}", "", t) for t in TEMPLATES[:15]]
             plain = work / "plain.bin"
             plain.write_bytes(b"\0".join(t.encode() for t in no_icons))
             native = normalized(run([str(exe), "system", "-", str(plain)]).split("\n"), True)
@@ -571,6 +578,9 @@ def main():
                         print(f"text-width: kizu '{a}' != luau '{b}'")
                         break
                 raise SystemExit("text-width: 見積もりの幅が kizu と Luau で違う")
+            ruby_luau = {l.split()[1]: int(l.split()[2]) for l in luau_lines(work, TEMPLATES[15:]) if l.startswith("text ")}
+            if ruby_luau["0"] != 2000 or ruby_luau["1"] != 1000 or ruby_luau["2"] != 8000:
+                raise SystemExit(f"text-width: Luau ruby widths unexpected: {ruby_luau}")
         else:
             print("text-width: luau が無いので Roblox の分は飛ばす")
         print(f"text-width ok ({', '.join(paths)})")

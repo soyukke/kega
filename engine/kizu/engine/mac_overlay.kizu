@@ -1505,6 +1505,9 @@ fn text_reach(o: Objc, canvas: Canvas, it: Overlay, i: i64, s: f64, texts: Words
     var left = x0 - grow;
     var right = x0 + widest + grow;
     var up = top - t.size * 0.5 - grow;
+    if has_ruby(all[0..t.length]) {
+        up = up - t.size * 0.42;
+    }
     var down = top + cast<f64>(t.lines - 1) * t.size * text_line_step(it, i) + t.size * 0.5 + grow;
     if it.shadow_x[i] != 0 or it.shadow_y[i] != 0 {
         let dx = cast<f64>(it.shadow_x[i]) / 10.0 * s;
@@ -1609,11 +1612,16 @@ fn draw_text_lines(o: Objc, canvas: Canvas, g: usize, it: Overlay, i: i64, s: f6
         var at = 0;
         while at < n {
             let close = icon_end(line, at);
+            let ruby = if close < 0 { ruby_end(line, at) } else { -1 };
             if close >= 0 {
                 x = x + draw_icon(canvas, g, it, i, line[at + 6..close], x, middle, size * icon_scale(line[at + 6..close]), draw_alpha);
                 at = close + 1;
+            } else if ruby >= 0 {
+                let colon = ruby_colon(line, at, ruby);
+                x = x + draw_ruby(o, canvas, g, it, i, s, name, line[at + 6..colon], line[colon + 1..ruby], size, x, middle, draw_alpha);
+                at = ruby + 1;
             } else {
-                let next = next_icon(line, at);
+                let next = next_inline(line, at);
                 x = x + draw_piece(o, canvas, g, it, i, s, name, line[at..next], size, x, middle, draw_alpha);
                 at = next;
             }
@@ -1694,11 +1702,22 @@ fn rich_width(o: Objc, canvas: Canvas, name: usize, line: []u8, size: f64) -> f6
     var at = 0;
     while at < n {
         let close = icon_end(line, at);
+        let ruby = if close < 0 { ruby_end(line, at) } else { -1 };
         if close >= 0 {
             total = total + icon_size(canvas, icon_named(canvas.image_names, canvas.image_total, line[at + 6..close]), size * icon_scale(line[at + 6..close]));
             at = close + 1;
+        } else if ruby >= 0 {
+            let colon = ruby_colon(line, at, ruby);
+            let base = shape_line(o, canvas, name, line[at + 6..colon], size);
+            let reading = shape_line(o, canvas, name, line[colon + 1..ruby], size * ruby_scale());
+            total = total + math::max<f64>(base.width, reading.width);
+            // SAFETY: base.line and reading.line came from CTLineCreateWithAttributedString.
+            unsafe CFRelease(base.line);
+            // SAFETY: as above.
+            unsafe CFRelease(reading.line);
+            at = ruby + 1;
         } else {
-            let next = next_icon(line, at);
+            let next = next_inline(line, at);
             let shaped = shape_line(o, canvas, name, line[at..next], size);
             total = total + shaped.width;
             // SAFETY: shaped.line came from CTLineCreateWithAttributedString.
@@ -1736,8 +1755,7 @@ fn draw_icon(canvas: Canvas, g: usize, it: Overlay, i: i64, name: []u8, x: f64, 
     return w;
 }
 
-fn draw_piece(o: Objc, canvas: Canvas, g: usize, it: Overlay, i: i64, s: f64, name: usize, bytes: []u8, size: f64, x: f64, middle: f64, draw_alpha: i32) -> f64 {
-    let shaped = shape_line(o, canvas, name, bytes, size);
+fn draw_shaped(g: usize, it: Overlay, i: i64, s: f64, shaped: Shaped, x: f64, middle: f64, draw_alpha: i32, stroke_scale: f64) -> void {
     var y = middle + shaped.cap / 2.0;
     if it.text_cell > 0 {
         y = math::round<f64>(y);
@@ -1747,7 +1765,7 @@ fn draw_piece(o: Objc, canvas: Canvas, g: usize, it: Overlay, i: i64, s: f64, na
         unsafe CGContextSetTextDrawingMode(g, 0);
         fill_color(g, it.shadow[i], draw_alpha);
         // SAFETY: as above.
-        unsafe CGContextSetTextPosition(g, x + cast<f64>(it.shadow_x[i]) / 10.0 * s, y + cast<f64>(it.shadow_y[i]) / 10.0 * s);
+        unsafe CGContextSetTextPosition(g, x + cast<f64>(it.shadow_x[i]) / 10.0 * s * stroke_scale, y + cast<f64>(it.shadow_y[i]) / 10.0 * s * stroke_scale);
         // SAFETY: shaped.line and g are valid.
         unsafe CTLineDraw(shaped.line, g);
     }
@@ -1755,7 +1773,7 @@ fn draw_piece(o: Objc, canvas: Canvas, g: usize, it: Overlay, i: i64, s: f64, na
         // SAFETY: g is a valid context (kCGTextStroke 1).
         unsafe CGContextSetTextDrawingMode(g, 1);
         // SAFETY: as above.
-        unsafe CGContextSetLineWidth(g, cast<f64>(it.line[i]) / 10.0 * s);
+        unsafe CGContextSetLineWidth(g, cast<f64>(it.line[i]) / 10.0 * s * stroke_scale);
         stroke_color(g, it.stroke[i], cast<f64>(draw_alpha) * 0.85 / 1000.0);
         // SAFETY: as above.
         unsafe CGContextSetTextPosition(g, x, y);
@@ -1769,10 +1787,28 @@ fn draw_piece(o: Objc, canvas: Canvas, g: usize, it: Overlay, i: i64, s: f64, na
     unsafe CGContextSetTextPosition(g, x, y);
     // SAFETY: shaped.line and g are valid.
     unsafe CTLineDraw(shaped.line, g);
+}
+
+fn draw_piece(o: Objc, canvas: Canvas, g: usize, it: Overlay, i: i64, s: f64, name: usize, bytes: []u8, size: f64, x: f64, middle: f64, draw_alpha: i32) -> f64 {
+    let shaped = shape_line(o, canvas, name, bytes, size);
+    draw_shaped(g, it, i, s, shaped, x, middle, draw_alpha, 1.0);
     let width = shaped.width;
     // SAFETY: shaped.line came from CTLineCreateWithAttributedString.
     unsafe CFRelease(shaped.line);
     return width;
+}
+
+fn draw_ruby(o: Objc, canvas: Canvas, g: usize, it: Overlay, i: i64, s: f64, name: usize, base_bytes: []u8, read_bytes: []u8, size: f64, x: f64, middle: f64, draw_alpha: i32) -> f64 {
+    let base = shape_line(o, canvas, name, base_bytes, size);
+    let reading = shape_line(o, canvas, name, read_bytes, size * ruby_scale());
+    let advance = math::max<f64>(base.width, reading.width);
+    draw_shaped(g, it, i, s, reading, x + (advance - reading.width) / 2.0, middle - size * ruby_offset(), draw_alpha, ruby_stroke_scale());
+    draw_shaped(g, it, i, s, base, x + (advance - base.width) / 2.0, middle, draw_alpha, 1.0);
+    // SAFETY: base.line and reading.line came from CTLineCreateWithAttributedString.
+    unsafe CFRelease(base.line);
+    // SAFETY: as above.
+    unsafe CFRelease(reading.line);
+    return advance;
 }
 
 pub fn canvas_cursor(o: Objc, canvas: Canvas, id: i64, hot_x: i64, hot_y: i64, scale: i64, backing: f64) -> usize {
