@@ -1041,6 +1041,11 @@ body.kd-docked .kd-stage-wrap{grid-area:stage;min-width:0;min-height:0;width:100
   return {
     onUserInput,
     takesKey,
+    onResize: () => {
+      if (state.ready && !state.seeking && state.paused) {
+        runtime.emitFrame({ silent: true });
+      }
+    },
     api,
   };
 }
