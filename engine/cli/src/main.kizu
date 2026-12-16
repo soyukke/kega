@@ -29,6 +29,7 @@ fn usage() -> void {
     print("  run <ゲーム> [引数...]               headless (native) で動かす (引数はゲームの headless へ)");
     print("  play <ゲーム> <記録> [動き...]      止めた画面を見ながら遊ぶ (AI 用。new・type・gap・wait・button・shot・text。engine の mac_play.kizu)");
     print("  serve <ゲーム>                       Web 版を http://localhost:<kega.json の port> で配信する");
+    print("  dev <ゲーム> [--port <番号>]         開発シェル (?dev) 用サーバー: 監視・wasm 高速再ビルド・ホットリロード・場面/ブックマーク配信");
     print("  test <ゲーム>                        kega.json の tests を全部回す (native・wasm と、targets に roblox があれば Luau を作ってから)");
     print("  verify <ゲーム> [--full]             実ブラウザを使わず、ルール・test・予算・素材・画面・状態・仕様などを確かめる (--full はキャッシュを使わない)");
     print("  verify --fast <ゲーム> [--full]      高速反復用。wasm-opt や重い全数検査を省き、ビルド・高速ルール・test・replays・assets を確かめる (verify-fast でも可)");
@@ -158,6 +159,9 @@ pub fn main() -> CliError!std::process::ExitStatus {
     }
     if mem::equal_bytes(command, "serve") {
         return status(try serve(allocator, game));
+    }
+    if mem::equal_bytes(command, "dev") {
+        return status(try dev_serve(allocator, game));
     }
     if mem::equal_bytes(command, "test") {
         return status(try test(allocator, game));
@@ -893,6 +897,24 @@ fn serve(allocator: Allocator, game: Game) -> CliError!bool {
     try shell.word(allocator, port_bytes);
     let dir = game.dir.as_bytes();
     try shell.path(allocator, dir, "/web", "");
+    return try shell.run(io);
+}
+
+fn dev_serve(allocator: Allocator, game: Game) -> CliError!bool {
+    if !(try build_web_if_mode(allocator, game, false, true)) {
+        return false;
+    }
+    let io = std::io::blocking();
+    var shell = new_shell(allocator);
+    defer shell.deinit(allocator);
+    try shell.raw(allocator, "python3 tools/dev.py");
+    let given = game.given.as_bytes();
+    try shell.word(allocator, given);
+    var k = 2;
+    while k < std::process::arg_count() {
+        try shell.word(allocator, try std::process::arg(k));
+        k = k + 1;
+    }
     return try shell.run(io);
 }
 
