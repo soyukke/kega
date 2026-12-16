@@ -58,9 +58,9 @@ export function keyCode(event) {
   return 0;
 }
 
-export function bindKeyboard({ targetWindow, editor, isCaptured, stage, canvas, layer, watch, unlock, send }) {
+export function bindKeyboard({ targetWindow, editor, takesKey = () => false, isCaptured, stage, canvas, layer, watch, unlock, send }) {
   targetWindow.addEventListener("keydown", watch.guard("keydown", (event) => {
-    if (editor.takesKey(event, true) || (!isCaptured() && isStageOverlayTarget(event.target, stage, canvas, layer)) || event.repeat) return;
+    if (takesKey(event, true) || editor.takesKey(event, true) || (!isCaptured() && isStageOverlayTarget(event.target, stage, canvas, layer)) || event.repeat) return;
     const code = keyCode(event);
     if (code === 0) return;
     if (code === 32 || code === 13 || code === 9 || (code >= 37 && code <= 40)) event.preventDefault();
@@ -68,7 +68,7 @@ export function bindKeyboard({ targetWindow, editor, isCaptured, stage, canvas, 
     send(EVENT.key, code, event.shiftKey ? 1 : 0);
   }));
   targetWindow.addEventListener("keyup", watch.guard("keyup", (event) => {
-    if (editor.takesKey(event, false) || (!isCaptured() && isStageOverlayTarget(event.target, stage, canvas, layer))) return;
+    if (takesKey(event, false) || editor.takesKey(event, false) || (!isCaptured() && isStageOverlayTarget(event.target, stage, canvas, layer))) return;
     const code = keyCode(event);
     if (code !== 0) send(EVENT.keyUp, code);
   }));
@@ -534,28 +534,33 @@ export async function start(config) {
   // wasm を読み、export が呼ぶ host の関数をつなぐ (使わない関数は何もしない関数にする)。
   const { instantiateKizu } = await import(new URL("app.mjs", config.dist).href);
   const bytes = await (await fetch(new URL("app.wasm", config.dist))).arrayBuffer();
+  const wasmModule = new WebAssembly.Module(bytes);
   const host = {};
-  for (const { module, name } of WebAssembly.Module.imports(new WebAssembly.Module(bytes))) {
+  for (const { module, name } of WebAssembly.Module.imports(wasmModule)) {
     if (module === "host") host[name] = known[name] ?? (() => {});
   }
-  const program = await instantiateKizu(bytes, {
-    write(stream, out) {
-      if (stream !== 2) {
-        console.log(decoder.decode(out));
+  const instantiateProgram = async () => {
+    const created = await instantiateKizu(wasmModule, {
+      write(stream, out) {
+        if (stream !== 2) {
+          console.log(decoder.decode(out));
+          return true;
+        }
+        // WHY: a panic arrives in several writes, and one console line per write would split its message.
+        errorLine += decoder.decode(out);
+        const lines = errorLine.split("\n");
+        errorLine = lines.pop();
+        for (const line of lines) console.error(line);
         return true;
-      }
-      // WHY: a panic arrives in several writes, and one console line per write would split its message.
-      errorLine += decoder.decode(out);
-      const lines = errorLine.split("\n");
-      errorLine = lines.pop();
-      for (const line of lines) console.error(line);
-      return true;
-    },
-    host,
-  });
-  program.start();
+      },
+      host,
+    });
+    created.start();
+    return created;
+  };
+  let program = await instantiateProgram();
   startupStep("wasm");
-  const exports = program.exports;
+  let exports = program.exports;
   exports.texts();
   exports.sounds();
   exports.urls?.();
@@ -683,28 +688,35 @@ export async function start(config) {
     return `url(${cursorUrls.get(key)}) ${picture.x * picture.scale} ${picture.y * picture.scale}, ${cursor === 1 ? "pointer" : "default"}`;
   }
   const overlayStyle = () => ({ font, fonts: fontSet.fonts, grid: grid > 0 ? layer.height / grid : 0, textCell, images, imageNames: names.images, lang: LANGUAGE[lang], photo: (id) => views.picture(id) ?? photos.picture(id), metrics: fontSet.metrics, iconRatio: (id) => iconRatio(id) });
-  const app = exports.app_new(0);
-  const send = (kind, a = 0, b = 0, c = 0) => exports.app_event(app, kind, a, b, c);
+  let app = exports.app_new(0);
+  let devBridge = null;
+  const sendRaw = (kind, a = 0, b = 0, c = 0) => exports.app_event(app, kind, a, b, c);
+  const send = (kind, a = 0, b = 0, c = 0) => (devBridge ? devBridge.onUserInput(kind, a, b, c) : sendRaw(kind, a, b, c));
   // 舞台の縦横比 (高さ 1000 とした幅)。舞台の大きさが変わるたびに送る (ゲームの CSS が 16:9 に固定していれば、いつも ASPECT)。
   let aspect = ASPECT;
-  send(EVENT.aspect, aspect);
-  send(EVENT.feature, (config.share ? FEATURE.share : 0) | FEATURE.image | FEATURE.capture | (config.meshes || (madeMeshes.length > 0 && config.scene !== false) ? FEATURE.mesh : 0) | (config.models ? FEATURE.model : 0) | (urlOpener.hasAny() ? FEATURE.openUrl : 0) | hostNotes.featureBit() | pcm.featureBit() | rumble.featureBit() | photos.featureBit() | views.featureBit() | pace.featureBit());
+  const featureBits = () => (config.share ? FEATURE.share : 0) | FEATURE.image | FEATURE.capture | (config.meshes || (madeMeshes.length > 0 && config.scene !== false) ? FEATURE.mesh : 0) | (config.models ? FEATURE.model : 0) | (urlOpener.hasAny() ? FEATURE.openUrl : 0) | hostNotes.featureBit() | pcm.featureBit() | rumble.featureBit() | photos.featureBit() | views.featureBit() | pace.featureBit();
+  sendRaw(EVENT.aspect, aspect);
+  sendRaw(EVENT.feature, featureBits());
 
   // 保存: { 場所: 値 } を 1 つの key に入れる。始めに全部 App に返す。場所は 0..8191、値は |値| < 2^31 (どの host も同じ。kizu の save_ok)。
   const save = createSave(localStorage, `${config.name}.save`);
-  save.load((slot, value) => send(EVENT.load, slot, value));
+  const bootSave = {};
+  save.load((slot, value) => {
+    bootSave[slot] = value;
+    sendRaw(EVENT.load, slot, value);
+  });
   // 今の言語。ゲームが note_language で替えると、次のフレームから文言の表と言語ごとの画像をその言語で引き、また送る。
-  send(EVENT.language, LANGUAGE[lang]);
+  sendRaw(EVENT.language, LANGUAGE[lang]);
   // 字の幅の表 (ゲームの text_width・measure_text)。言語を替えるたびに送り直す。
   const iconRatio = (id) => {
     const picture = images[id];
     return picture?.naturalHeight > 0 ? Math.floor((picture.naturalWidth * 2000 + picture.naturalHeight) / (picture.naturalHeight * 2)) : 0;
   };
-  const sendFontWidths = () => sendWidths(send, LANGUAGE[lang], table.byId, fontSet.metrics, names.images, iconRatio);
+  const sendFontWidths = () => sendWidths(sendRaw, LANGUAGE[lang], table.byId, fontSet.metrics, names.images, iconRatio);
   sendFontWidths();
   // 全画面: ブラウザの全画面にする (ブラウザが操作の中でしか許さない時は、何も起きない)。変わったら送る。
-  send(EVENT.fullscreen, document.fullscreenElement ? 1 : 0);
-  document.addEventListener("fullscreenchange", () => send(EVENT.fullscreen, document.fullscreenElement ? 1 : 0));
+  sendRaw(EVENT.fullscreen, document.fullscreenElement ? 1 : 0);
+  document.addEventListener("fullscreenchange", () => sendRaw(EVENT.fullscreen, document.fullscreenElement ? 1 : 0));
   // 言語を替える (表・書体・画像を読み終えてから替え、event_language を送る)。表の無い言語なら OS の言語に戻す。
   let switching = Promise.resolve();
   function useLanguage(value) {
@@ -817,7 +829,7 @@ export async function start(config) {
       const shape = Math.round((width / height) * 1000);
       if (shape !== aspect) {
         aspect = shape;
-        send(EVENT.aspect, aspect);
+        sendRaw(EVENT.aspect, aspect);
       }
     }
     const ratio = Math.min(devicePixelRatio, 2);
@@ -832,7 +844,7 @@ export async function start(config) {
   function tellPixels(width, height) {
     if (`${width}x${height}` === pixelsTold) return;
     pixelsTold = `${width}x${height}`;
-    send(EVENT.stagePixels, width, height);
+    sendRaw(EVENT.stagePixels, width, height);
   }
   new ResizeObserver(resize).observe(stage);
 
@@ -920,7 +932,7 @@ export async function start(config) {
     if (verifying) return notes;
     stage.style.cursor = cursorStyle();
     // WHY: 撮るのは重ね描きの後。撮った絵は次のフレームから描け、Mac・Windows と同じになる。
-    for (const [slot, result] of photos.take(look.renderer.domElement, notes)) send(EVENT_PHOTO, slot, result);
+    for (const [slot, result] of photos.take(look.renderer.domElement, notes)) sendRaw(EVENT_PHOTO, slot, result);
     return notes;
   }
 
@@ -978,7 +990,7 @@ export async function start(config) {
   // 1 フレームの保存はまとめて 1 度に書く (途中で閉じても、そのフレームの分が半分だけ残ることは無い)。
   function hear(list) {
     const savedResult = save.apply(list, NOTE.save);
-    if (savedResult) send(EVENT.saveResult, savedResult.result, savedResult.slot, savedResult.count);
+    if (savedResult) sendRaw(EVENT.saveResult, savedResult.result, savedResult.slot, savedResult.count);
     for (const n of list) {
       if (n.kind === NOTE.save) {
         continue;
@@ -1151,6 +1163,7 @@ export async function start(config) {
   bindKeyboard({
     targetWindow: window,
     editor,
+    takesKey: (event, isDown) => Boolean(devBridge?.takesKey(event, isDown)),
     isCaptured: () => captured,
     stage,
     canvas: look.renderer.domElement,
@@ -1170,7 +1183,7 @@ export async function start(config) {
     return Math.sign(c) * Math.floor((Math.abs(c) + PAD.step / 2) / PAD.step) * PAD.step;
   };
   const padStick = (x, y) => (x * x + y * y < (PAD.deadZone / 1000) ** 2 ? [0, 0] : [padStep(x), padStep(y)]);
-  function pollPads() {
+  function pollPads(padMask = null) {
     const list = navigator.getGamepads ? navigator.getGamepads() : [];
     for (let slot = 0; slot < PAD.slots; slot++) {
       const pad = list[slot];
@@ -1189,8 +1202,10 @@ export async function start(config) {
         rumble.used(slot);
         send(EVENT.padConnect, slot, 1, was.kind);
       }
+      const masked = padMask?.maskedButtons?.[slot] ?? 0;
       let buttons = 0;
       for (let k = 0; k < PAD.buttons; k++) if (pad.buttons[k]?.pressed) buttons |= 1 << k;
+      buttons &= ~masked;
       for (let k = 0; k < PAD.buttons; k++) {
         const bit = 1 << k;
         if (buttons & bit && !(was.buttons & bit)) {
@@ -1402,6 +1417,98 @@ export async function start(config) {
     record(recordName);
   } else if (params.has("verify")) {
     verify();
+  } else if (params.has("dev")) {
+    resize();
+    const { startDev } = await import("./dev.js");
+    devBridge = await startDev({
+      name: config.name,
+      params,
+      nextFrame,
+      getAspect: () => aspect,
+      getPixels: () => [layer.width, layer.height],
+      getLang: () => lang,
+      getBootSave: () => ({ ...bootSave }),
+      getFingerprint: () => (typeof exports.app_fingerprint === "function" ? exports.app_fingerprint(app) : null),
+      resetAndBoot: async ({ aspect: sceneAspect, pixels: scenePixels, lang: sceneLang, save: sceneSave, open: sceneOpen } = {}) => {
+        for (let s = 0; s < 8; s += 1) sound.loop(s, null, 0, 1);
+        sound.music(null, "now", 0);
+        song = -1;
+        frames = 0;
+        pixelsTold = "";
+        if (sceneLang && available.has(sceneLang) && sceneLang !== lang) {
+          await Promise.all([loadTexts(sceneLang), loadTexts("en")]);
+          const nextTable = tableOf(texts.entries, sceneLang, textFiles);
+          const nextFonts = await loadFont(sceneLang, nextTable.byId);
+          const nextImages = await imagesOf(sceneLang);
+          lang = sceneLang;
+          document.documentElement.lang = lang;
+          table = nextTable;
+          fontSet = nextFonts;
+          font = nextFonts.fonts[0];
+          images = nextImages;
+        }
+        program = await instantiateProgram();
+        exports = program.exports;
+        app = exports.app_new(0);
+        const bootAspect = Number.isInteger(sceneAspect) && sceneAspect > 0 ? sceneAspect : aspect;
+        aspect = bootAspect;
+        sendRaw(EVENT.aspect, bootAspect);
+        sendRaw(EVENT.feature, featureBits());
+        if (sceneSave && typeof sceneSave === "object") {
+          for (const [slot, val] of Object.entries(sceneSave)) {
+            const k = Number(slot);
+            if (Number.isInteger(k) && Number.isInteger(val)) sendRaw(EVENT.load, k, val);
+          }
+        }
+        sendRaw(EVENT.language, LANGUAGE[lang]);
+        sendFontWidths();
+        sendRaw(EVENT.fullscreen, document.fullscreenElement ? 1 : 0);
+        const pw = Array.isArray(scenePixels) && scenePixels[0] > 0 ? scenePixels[0] : layer.width;
+        const ph = Array.isArray(scenePixels) && scenePixels[1] > 0 ? scenePixels[1] : layer.height;
+        if (pw > 0 && ph > 0) tellPixels(pw, ph);
+        if (sceneOpen && typeof exports.app_open === "function") open(sceneOpen, false);
+      },
+      sendRaw,
+      stepApp: (micros) => {
+        frames += 1;
+        if (frames === 1) startupStep("first frame");
+        try {
+          exports.app_frame(app, micros);
+        } catch (thrown) {
+          reportCrash(thrown);
+          throw thrown;
+        }
+      },
+      emitFrame: ({ silent = false } = {}) => {
+        if (!silent) return emit();
+        snapshotting = true;
+        try {
+          return emit();
+        } finally {
+          snapshotting = false;
+        }
+      },
+      finishLiveFrame: (heard, now) => {
+        hear(heard);
+        rumble.frame(heard);
+        keepHash(now);
+      },
+      pollHostPads: (mask) => pollPads(mask),
+      drainLiveInputs: () => {
+        http.drain();
+        if (Math.min(devicePixelRatio, 2) !== ratioUsed) resize();
+        for (const s of pcm.pollStates()) sendRaw(EVENT_PCM_STATE, s.slot, s.positionMs, s.playing);
+      },
+      markDrawn: () => firstDrawn(),
+      watch,
+    });
+    window.kegaStarted = true;
+    Promise.all([audioFirst, drawn]).then(async () => {
+      window.kegaLater = await laterUrls();
+      window.kegaLoadedAt = performance.now();
+      window.kegaLoaded = true;
+      window.kegaLaterLoaded = await loadLater();
+    });
   } else {
     resize();
     const found = useHash ? readHash() : null;
