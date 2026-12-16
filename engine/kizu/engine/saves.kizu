@@ -8,6 +8,7 @@ pub struct Saves {
     place: [8192]i32,
     pub ready: bool,
     enabled: bool,
+    memory_only: bool,
     sent: bool,
     result_pending: bool,
     result_code: i64,
@@ -31,7 +32,18 @@ pub fn save_ok(slot: i64, value: i64) -> bool {
 }
 
 pub fn new_saves() -> Saves {
-    return Saves { count: 0, slot: [8192]i64{}, value: [8192]i64{}, place: [8192]i32{}, ready: false, enabled: false, sent: false, result_pending: false, result_code: 0, result_slot: 0, result_count: 0, path: [1024]u8{}, path_length: 0, dir_length: 0 };
+    return Saves { count: 0, slot: [8192]i64{}, value: [8192]i64{}, place: [8192]i32{}, ready: false, enabled: false, memory_only: false, sent: false, result_pending: false, result_code: 0, result_slot: 0, result_count: 0, path: [1024]u8{}, path_length: 0, dir_length: 0 };
+}
+
+pub fn saves_sandbox_begin(var saves: Saves) -> void {
+    saves = new_saves();
+    saves.enabled = true;
+    saves.ready = true;
+    saves.memory_only = true;
+}
+
+pub fn saves_sandbox_set(var saves: Saves, slot: i64, value: i64) -> void {
+    let _ = saves_set(var saves, slot, value);
 }
 
 fn saves_append(var saves: Saves, text: []u8) -> bool {
@@ -203,6 +215,9 @@ pub fn saves_put(var saves: Saves, slot: i64, value: i64) -> bool {
 }
 
 fn saves_write(saves: Saves) -> bool {
+    if saves.memory_only {
+        return true;
+    }
     let allocator = mem::page_allocator();
     var text = std::string::new_alloc(allocator);
     defer text.deinit(allocator);

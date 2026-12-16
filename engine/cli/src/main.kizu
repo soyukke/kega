@@ -29,7 +29,7 @@ fn usage() -> void {
     print("  run <ゲーム> [引数...]               headless (native) で動かす (引数はゲームの headless へ)");
     print("  play <ゲーム> <記録> [動き...]      止めた画面を見ながら遊ぶ (AI 用。new・type・gap・wait・button・shot・text。engine の mac_play.kizu)");
     print("  serve <ゲーム>                       Web 版を http://localhost:<kega.json の port> で配信する");
-    print("  dev <ゲーム> [--port <番号>]         開発シェル (?dev) 用サーバー: 監視・wasm 高速再ビルド・ホットリロード・場面/ブックマーク配信");
+    print("  dev <ゲーム> [--port <番号>] [--win <ssh-host>]  開発シェル (?dev) / Windows 実機 (ssh) での監視・再ビルド・場面ジャンプ");
     print("  test <ゲーム>                        kega.json の tests を全部回す (native・wasm と、targets に roblox があれば Luau を作ってから)");
     print("  verify <ゲーム> [--full]             実ブラウザを使わず、ルール・test・予算・素材・画面・状態・仕様などを確かめる (--full はキャッシュを使わない)");
     print("  verify --fast <ゲーム> [--full]      高速反復用。wasm-opt や重い全数検査を省き、ビルド・高速ルール・test・replays・assets を確かめる (verify-fast でも可)");
@@ -103,6 +103,9 @@ pub fn main() -> CliError!std::process::ExitStatus {
         }
         if mem::equal_bytes(target, "web-fast") {
             return status(try build_web_if_mode(allocator, game, false, true));
+        }
+        if mem::equal_bytes(target, "win-fast") {
+            return status(try build_win_mode(allocator, game, true));
         }
         if mem::equal_bytes(target, "luau") {
             return status(try prepare_test_luau(allocator, game));
@@ -800,6 +803,10 @@ fn build_roblox(allocator: Allocator, game: Game) -> CliError!bool {
 }
 
 fn build_win(allocator: Allocator, game: Game) -> CliError!bool {
+    return try build_win_mode(allocator, game, false);
+}
+
+fn build_win_mode(allocator: Allocator, game: Game, fast: bool) -> CliError!bool {
     let io = std::io::blocking();
     var shell = new_shell(allocator);
     defer shell.deinit(allocator);
@@ -808,8 +815,8 @@ fn build_win(allocator: Allocator, game: Game) -> CliError!bool {
     try shell.assign(allocator, "d", dir);
     let name = game.name.as_bytes();
     try shell.assign(allocator, "n", name);
-    let script =
-        \\m="${LLVM_MINGW:-$(ls -d build/toolchain/llvm-mingw-* 2>/dev/null | grep -v '\.tar' | tail -1)}";
+    let full_script =
+        \\m="${LLVM_MINGW:-$(ls -d build/toolchain/llvm-mingw-* "$HOME/.local/opt/llvm-mingw-"* 2>/dev/null | grep -v '\.tar' | tail -1)}";
         \\if [ -n "$m" ]; then PATH="$m/bin:$PATH"; fi;
         \\[ -n "${KIZU_MINGW_ROOT:-}" ] || command -v x86_64-w64-mingw32-ld >/dev/null || { echo "llvm-mingw が要る (LLVM_MINGW=<llvm-mingw の dir>)" >&2; exit 1; };
         \\{ [ ! -d "$d/web/models" ] || python3 tools/mesh.py "$d/web/models" "build/$n-meshes" >&2; } &&
@@ -828,7 +835,27 @@ fn build_win(allocator: Allocator, game: Game) -> CliError!bool {
         \\{ check_extra=""; if [ -f "$d/assets/icon.ico" ] || [ -f "$d/web/icon.ico" ]; then check_extra="--allow-custom-icon-sizes"; fi;
         \\  python3 tools/win_pe.py check "$w/$n.exe" --cli "$cli" --require-pak $check_extra >&2; } && echo "$w"
     ;
-    try shell.raw(allocator, script);
+    let fast_script =
+        \\m="${LLVM_MINGW:-$(ls -d build/toolchain/llvm-mingw-* "$HOME/.local/opt/llvm-mingw-"* 2>/dev/null | grep -v '\.tar' | tail -1)}";
+        \\if [ -n "$m" ]; then PATH="$m/bin:$PATH"; fi;
+        \\[ -n "${KIZU_MINGW_ROOT:-}" ] || command -v x86_64-w64-mingw32-ld >/dev/null || { echo "llvm-mingw が要る (LLVM_MINGW=<llvm-mingw の dir>)" >&2; exit 1; };
+        \\{ [ ! -d "$d/web/models" ] || python3 tools/mesh.py "$d/web/models" "build/$n-meshes" >&2; } &&
+        \\w="build/$n-win"; mkdir -p "$w" &&
+        \\pe_gui="$w/.pe-gui"; rm -rf "$pe_gui" &&
+        \\gui_root="$(python3 tools/win_pe.py prepare "$d" "$pe_gui" --subsystem windows)" &&
+        \\( KIZU_MINGW_ROOT="$gui_root" "$k" build --target native --opt --triple x86_64-w64-windows-gnu -o "$w/$n.exe" "$d" >&2;
+        \\  status=$?; rm -rf "$pe_gui"; exit "$status"; ) &&
+        \\rm -f "$w/$n.exe.kizu-build.json" &&
+        \\{ for s in audio fonts images texts licenses; do rm -rf "$w/$s"; if [ -d "$d/web/$s" ]; then cp -R "$d/web/$s" "$w/$s" || exit 1; fi; done; } &&
+        \\{ rm -rf "$w/meshes"; [ ! -d "build/$n-meshes" ] || cp -R "build/$n-meshes" "$w/meshes"; } &&
+        \\mkdir -p "$w/shaders" && cp engine/shaders/win_sm50.dxbc "$w/shaders/win_sm50.dxbc" &&
+        \\python3 tools/pack.py "$w/$n.pak" "$w" audio fonts images texts meshes shaders && echo "$w"
+    ;
+    if fast {
+        try shell.raw(allocator, fast_script);
+    } else {
+        try shell.raw(allocator, full_script);
+    }
     return try shell.run(io);
 }
 
@@ -900,14 +927,31 @@ fn serve(allocator: Allocator, game: Game) -> CliError!bool {
     return try shell.run(io);
 }
 
-fn dev_serve(allocator: Allocator, game: Game) -> CliError!bool {
-    if !(try build_web_if_mode(allocator, game, false, true)) {
-        return false;
+fn dev_wants_win() -> CliError!bool {
+    var k = 2;
+    while k < std::process::arg_count() {
+        let a = try std::process::arg(k);
+        if mem::equal_bytes(a, "--win") or starts_with(a, "--win=") {
+            return true;
+        }
+        k = k + 1;
     }
+    return false;
+}
+
+fn dev_serve(allocator: Allocator, game: Game) -> CliError!bool {
+    let win_mode = try dev_wants_win();
     let io = std::io::blocking();
     var shell = new_shell(allocator);
     defer shell.deinit(allocator);
-    try shell.raw(allocator, "python3 tools/dev.py");
+    if win_mode {
+        try shell.raw(allocator, "python3 tools/dev_win.py");
+    } else {
+        if !(try build_web_if_mode(allocator, game, false, true)) {
+            return false;
+        }
+        try shell.raw(allocator, "python3 tools/dev.py");
+    }
     let given = game.given.as_bytes();
     try shell.word(allocator, given);
     var k = 2;
@@ -1136,6 +1180,15 @@ fn video(allocator: Allocator, game: Game, level: []u8, inputs: []u8, out: []u8)
     try shell.word(allocator, inputs);
     try shell.word(allocator, out);
     return try shell.run(io);
+}
+
+fn starts_with(bytes: []u8, head: []u8) -> bool {
+    let n = mem::len(bytes);
+    let m = mem::len(head);
+    if m > n {
+        return false;
+    }
+    return mem::equal_bytes(bytes[0..m], head);
 }
 
 fn ends_with(bytes: []u8, tail: []u8) -> bool {
