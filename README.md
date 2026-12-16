@@ -1,4 +1,4 @@
-# kega
+# <img src="docs/icon.svg" width="40" height="40" valign="middle" alt="kega"> kega
 
 **[Kizu](https://github.com/kizu-lang/kizu) 言語で書かれた、AI ネイティブ・ヘッドレス決定論ファーストのゲームエンジン。**
 
