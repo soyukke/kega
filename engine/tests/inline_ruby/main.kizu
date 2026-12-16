@@ -1,0 +1,110 @@
+import probe::engine;
+import std;
+import std::mem;
+
+fn words(id: i64) -> []u8 {
+    if id == 1 {
+        return "{ruby:冒険:ぼうけん}";
+    } else if id == 2 {
+        return "新しい{ruby:魔法:まほう}を使う";
+    } else if id == 3 {
+        return "{ruby:志:こころざし}{ruby:志:こころざし}";
+    } else if id == 4 {
+        return "{ruby:冒険:ぼうけん}{ruby:魔法:まほう}";
+    } else if id == 5 {
+        return "新しい{ruby:冒険:ぼうけん}の{ruby:旅:たびじ}";
+    } else if id == 6 {
+        return "{ruby:壊れ}";
+    }
+    return "冒険";
+}
+
+fn word_count() -> i64 {
+    return 7;
+}
+
+fn no_images(id: i64) -> []u8 {
+    return "";
+}
+
+fn add_text(var o: engine::Overlay, key: i64, x: f64, y: f64, size: f64, word: i64, align: i64) -> i64 {
+    let i = engine::text(var o, key, x, y, size, word, 0xffffff, 1.0);
+    engine::set_align(var o, i, align);
+    return i;
+}
+
+fn scene(var o: engine::Overlay) -> void {
+    engine::rect(var o, 0, 900.0, 500.0, 1800.0, 1000.0, 0x000000, 1.0);
+    add_text(var o, 1, 80.0, 170.0, 70.0, 1, 0);
+    add_text(var o, 2, 560.0, 170.0, 70.0, 1, 1);
+    add_text(var o, 3, 1040.0, 170.0, 70.0, 1, 2);
+    add_text(var o, 4, 1420.0, 170.0, 70.0, 0, 1);
+    add_text(var o, 5, 420.0, 440.0, 70.0, 2, 1);
+    add_text(var o, 6, 1060.0, 440.0, 70.0, 3, 1);
+    let fit = add_text(var o, 7, 1500.0, 440.0, 70.0, 4, 1);
+    engine::set_width(var o, fit, 200.0);
+    let wrap = add_text(var o, 8, 260.0, 760.0, 64.0, 5, 1);
+    engine::set_wrap(var o, wrap, 340.0);
+    engine::set_line_step(var o, wrap, 128.0);
+    let stroked = add_text(var o, 9, 760.0, 760.0, 64.0, 1, 1);
+    engine::set_stroke(var o, stroked, 12.0, 0xff2244);
+    let pic = add_text(var o, 10, 1140.0, 760.0, 64.0, 1, 1);
+    engine::set_text_picture(var o, pic, 80.0);
+    add_text(var o, 11, 1520.0, 760.0, 56.0, 6, 1);
+}
+
+export "browser" fn draw() -> i32 {
+    var frame = engine::new_frame();
+    scene(var frame.overlay);
+    engine::emit_frame(var frame);
+    return 1;
+}
+
+export "browser" fn tables() -> i32 {
+    for 0..word_count() |id| {
+        engine::emit_text("", words(id), words(id));
+    }
+    return 1;
+}
+
+fn shoot(dir: []u8) -> bool {
+    let allocator = mem::page_allocator();
+    var path = std::string::from_bytes_alloc(allocator, dir) catch return false;
+    defer path.deinit(allocator);
+    path.append_bytes_alloc(allocator, "ruby.raw") catch return false;
+    let name = path.as_bytes();
+    var frame = engine::new_frame();
+    scene(var frame.overlay);
+    let assets = engine::shots_assets(no_images, 0);
+    let look = engine::default_look();
+    var done = false;
+    comptime if std::target::is_windows() {
+        var shots = engine::win_shots_open(assets, look, 1280, 720);
+        if !shots.ready {
+            print("inline_ruby: no GPU");
+            return true;
+        }
+        done = engine::win_shots_frame(var shots, frame, words, name);
+        done = engine::win_shots_close(var shots) and done;
+    } else {
+        var shots = engine::mac_shots_open(assets, look, 1280, 720);
+        if !shots.ready {
+            print("inline_ruby: no GPU");
+            return true;
+        }
+        done = engine::mac_shots_frame(var shots, frame, words, name);
+        done = engine::mac_shots_close(var shots) and done;
+    }
+    return done;
+}
+
+pub fn main() -> std::process::Error!std::process::ExitStatus {
+    comptime if std::target::is_native() {
+        let dir = try std::process::arg(0);
+        if !shoot(dir) {
+            print("inline_ruby: failed");
+            return std::process::ExitStatus::Failure;
+        }
+    }
+    return std::process::ExitStatus::Success;
+}

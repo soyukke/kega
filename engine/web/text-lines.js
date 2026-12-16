@@ -1,6 +1,6 @@
 // set_wrap_mode・set_line_trim の字の行の分け方と、ゲームへ送る文言の並び (engine/kizu/engine/text_lines.kizu と同じ手順)。
 // 字の幅は書体のファイルの ASCII の送り幅 (ほかの字は見積もり) の整数で決め、Mac・Windows・Web と measure_lines で同じ行にする。
-import { charWidth, estimateAdvance, iconNamed, iconParts, templateWidth } from "./font-widths.js";
+import { RUBY_SCALE_MILLI, charWidth, estimateAdvance, iconNamed, iconParts, rubyColon, rubyEnd, templateWidth } from "./font-widths.js";
 
 export const EVENT_TEXT_PIECES = 37;
 export const MAX_TEXT_PIECES = 32768;
@@ -75,8 +75,10 @@ function iconEnd(t, at, limit) {
   return -1;
 }
 const iconWidth = (ratio, inside) => Math.floor((ratio * iconParts(inside).scale + 500) / 1000);
+const rubyUnits = (base, reading) => Math.max(base, Math.floor((reading * RUBY_SCALE_MILLI + 500) / 1000), 1);
+const rubyUnitKind = (first, last) => (((first | last) & WIDE) ? WIDE : 0) + (first & NO_START) + (last & NO_END);
 
-// 文言の並び (kizu の text_pieces と同じ): 1 は ASCII の字 4 つまで、2 は同じ種類の ASCII でない字の続き、3 は埋める印、4 は絵 (幅)。
+// 文言の並び (kizu の text_pieces と同じ): 1 は ASCII の字 4 つまで、2 は同じ種類の ASCII でない字の続き、3 は埋める印、4 は絵 (幅)、5..7 はルビ。
 export function textPieces(template, iconNames = [], icons = () => 1000) {
   const t = encoder.encode(template);
   const out = [];
@@ -93,9 +95,34 @@ export function textPieces(template, iconNames = [], icons = () => 1000) {
     if (runCount > 0) out.push(2 * 268435456 + runClass * 8388608 + runCount);
     runCount = 0;
   };
+  const pushGrapheme = (base) => {
+    if (base > 0 && base < 128) {
+      flushRun();
+      held += base * 128 ** chars;
+      chars += 1;
+      if (chars === 4) flushChars();
+    } else {
+      flushChars();
+      const cls = pieceClass(base);
+      if (runCount > 0 && (runClass !== cls || runCount >= 8388607)) flushRun();
+      runClass = cls;
+      runCount += 1;
+    }
+  };
+  const pushSpan = (from, to) => {
+    for (let k = from; k < to; ) {
+      const base = codeAt(t, k, to);
+      const next = Math.max(graphemeEnd(t, k, to), k + 1);
+      pushGrapheme(base);
+      k = next;
+    }
+    flushChars();
+    flushRun();
+  };
   for (let k = 0; k < t.length; ) {
     const close = placeholderEnd(t, k);
-    const icon = iconEnd(t, k, t.length);
+    const icon = close < 0 ? iconEnd(t, k, t.length) : -1;
+    const ruby = close < 0 && icon < 0 ? rubyEnd(t, k, t.length) : -1;
     if (close >= 0) {
       flushChars();
       flushRun();
@@ -109,21 +136,20 @@ export function textPieces(template, iconNames = [], icons = () => 1000) {
       const width = id >= 0 && id < 512 ? iconWidth(icons(id), inside) : 0;
       out.push(4 * 268435456 + Math.min(Math.max(width, 0), 268435455));
       k = icon + 1;
+    } else if (ruby >= 0) {
+      const colon = rubyColon(t, k, ruby);
+      flushChars();
+      flushRun();
+      out.push(5 * 268435456);
+      pushSpan(k + 6, colon);
+      out.push(6 * 268435456);
+      pushSpan(colon + 1, ruby);
+      out.push(7 * 268435456);
+      k = ruby + 1;
     } else {
       const base = codeAt(t, k, t.length);
       const next = Math.max(graphemeEnd(t, k, t.length), k + 1);
-      if (base > 0 && base < 128) {
-        flushRun();
-        held += base * 128 ** chars;
-        chars += 1;
-        if (chars === 4) flushChars();
-      } else {
-        flushChars();
-        const cls = pieceClass(base);
-        if (runCount > 0 && (runClass !== cls || runCount >= 8388607)) flushRun();
-        runClass = cls;
-        runCount += 1;
-      }
+      pushGrapheme(base);
       k = next;
     }
   }
@@ -145,9 +171,24 @@ export function lineWidths(metrics = [], font = 0, byId = [], iconNames = [], ic
     let n = 0;
     for (let at = 0; at < t.length; ) {
       const close = iconEnd(t, at, t.length);
+      const ruby = close < 0 ? rubyEnd(t, at, t.length) : -1;
       if (close >= 0) {
         n += 2;
         at = close + 1;
+      } else if (ruby >= 0) {
+        const colon = rubyColon(t, at, ruby);
+        let baseU = 0;
+        for (let j = at + 6; j < colon; ) {
+          baseU += wideCode(codeAt(t, j, colon)) ? 2 : 1;
+          j += codeLength(t, j);
+        }
+        let readU = 0;
+        for (let j = colon + 1; j < ruby; ) {
+          readU += wideCode(codeAt(t, j, ruby)) ? 2 : 1;
+          j += codeLength(t, j);
+        }
+        n += rubyUnits(baseU, readU);
+        at = ruby + 1;
       } else {
         n += wideCode(codeAt(t, at, t.length)) ? 2 : 1;
         at += codeLength(t, at);
@@ -197,6 +238,7 @@ export function lineUnits(t, holes, widths, raw) {
     }
     const limit = !raw && hole < holes.length ? Math.min(holes[hole].start, length) : length;
     const icon = iconEnd(t, k, limit);
+    const ruby = icon < 0 ? rubyEnd(t, k, limit) : -1;
     if (icon >= 0) {
       const inside = new TextDecoder().decode(t.subarray(k + 6, icon));
       let width = iconWidth(1000, inside);
@@ -206,6 +248,40 @@ export function lineUnits(t, holes, widths, raw) {
       }
       add(width, 0, 2, k, icon + 1);
       k = icon + 1;
+      continue;
+    }
+    if (ruby >= 0) {
+      const colon = rubyColon(t, k, ruby);
+      let baseW = 0;
+      let baseU = 0;
+      let firstKind = 0;
+      let lastKind = 0;
+      let first = true;
+      for (let j = k + 6; j < colon; ) {
+        const base = codeAt(t, j, colon);
+        const next = Math.max(graphemeEnd(t, j, colon), j + 1);
+        const ck = codeKind(base);
+        if (first) {
+          firstKind = ck;
+          first = false;
+        }
+        lastKind = ck;
+        baseW += base < 128 ? widths.glyph(base) : estimateAdvance(base);
+        baseU += wideCode(base) ? 2 : 1;
+        j = next;
+      }
+      let readW = 0;
+      let readU = 0;
+      for (let j = colon + 1; j < ruby; ) {
+        const base = codeAt(t, j, ruby);
+        const next = Math.max(graphemeEnd(t, j, ruby), j + 1);
+        readW += base < 128 ? widths.glyph(base) : estimateAdvance(base);
+        readU += wideCode(base) ? 2 : 1;
+        j = next;
+      }
+      const width = Math.max(baseW, Math.floor((readW * RUBY_SCALE_MILLI + 500) / 1000));
+      add(width, rubyUnitKind(firstKind, lastKind), rubyUnits(baseU, readU), k, ruby + 1);
+      k = ruby + 1;
       continue;
     }
     const base = codeAt(t, k, limit);

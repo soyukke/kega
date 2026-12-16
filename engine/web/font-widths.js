@@ -414,6 +414,23 @@ function iconEnd(t, at) {
   return -1;
 }
 
+export const RUBY_SCALE_MILLI = 300;
+export function rubyEnd(t, at, limit = t.length) {
+  if (at + 10 > limit || latin(t, at, at + 6) !== "{ruby:") return -1;
+  let colon = -1;
+  for (let k = at + 6; k < limit && k < at + 256; k += 1) {
+    const c = t[k];
+    if (c === 123 || c === 10) return -1;
+    if (c === 58 && colon < 0) colon = k;
+    else if (c === 125) return colon > at + 6 && k > colon + 1 ? k : -1;
+  }
+  return -1;
+}
+export function rubyColon(t, at, close) {
+  for (let k = at + 6; k < close; k += 1) if (t[k] === 58) return k;
+  return -1;
+}
+
 // {icon:名前:倍率} の倍率 (1/1000。kizu の wrap.kizu の icon_scale_milli と同じ)。倍率の書けない時は名前の一部で 1000。
 const MAX_ICON_SCALE = 8000;
 function scaleThousandths(text) {
@@ -433,6 +450,19 @@ export function iconNamed(names, inside) {
   const { name } = iconParts(inside);
   if (/^[0-9]+$/.test(name)) return Number(name);
   return names.findIndex((file) => file === name || (file.length > name.length && file[name.length] === "." && file.startsWith(name)));
+}
+
+function addSpanUnits(w, m, t, from, to) {
+  const saved = w.total;
+  w.total = 0;
+  for (let k = from; k < to; ) {
+    addUnits(w, m, codeAt(t, k));
+    k += codeLength(t, k);
+  }
+  flushRun(w, m);
+  const span = w.total;
+  w.total = saved;
+  return span;
 }
 
 // 1 つの文言の「埋める印を除いた幅」(字の大きさ 1000 の時)。icons(id) は絵の幅 ÷ 高さ × 1000 (整数)。
@@ -455,6 +485,16 @@ export function templateWidth(m, template, iconNames = [], icons = () => 1000) {
       flushRun(w, m);
       if (id >= 0 && id < 512) w.total += Math.floor((icons(id) * iconParts(inside).scale + 500) / 1000) * units;
       k = icon + 1;
+      continue;
+    }
+    const ruby = rubyEnd(t, k);
+    if (ruby >= 0) {
+      const colon = rubyColon(t, k, ruby);
+      flushRun(w, m);
+      const baseSum = addSpanUnits(w, m, t, k + 6, colon);
+      const readSum = addSpanUnits(w, m, t, colon + 1, ruby);
+      w.total += Math.max(baseSum, Math.floor((readSum * RUBY_SCALE_MILLI + 500) / 1000));
+      k = ruby + 1;
       continue;
     }
     addUnits(w, m, codeAt(t, k));

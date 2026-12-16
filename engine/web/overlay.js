@@ -1,7 +1,7 @@
 // 画面に重ねる 2D の描画コマンド (engine/kizu/engine/overlay.kizu) を canvas に描く。ゲームに依存しない。
 import { PHOTO_IMAGE_BASE } from "./photo.js";
 import { addPanoramaArg, drawPanorama } from "./panorama.js";
-import { iconParts } from "./font-widths.js";
+import { RUBY_SCALE_MILLI, iconParts, rubyColon, rubyEnd } from "./font-widths.js";
 import { lineRanges, lineUnits, lineWidths, rangeBytes } from "./text-lines.js";
 // 座標は「舞台の高さを 1000」にした単位。色は 0xRRGGBB、alpha は 0..1000、太さ (line) は単位の 1/10。
 export { addPanoramaArg };
@@ -218,13 +218,30 @@ function holeAt(t, at) {
   if (String.fromCharCode(...inside) === "name" || (first >= 48 && first <= 52 && (inside.length === 1 || inside[1] === 58))) return close;
   return -1;
 }
+const RUBY_SCALE = 0.30;
+const RUBY_OFFSET = 0.64;
+const RUBY_STROKE_SCALE = 0.38;
+const rubyUnits = (base, reading) => Math.max(base, Math.floor((reading * RUBY_SCALE_MILLI + 500) / 1000), 1);
+function spanUnits(t, from, to) {
+  let units = 0;
+  for (let at = from; at < to; ) {
+    units += codeUnits(codeAt(t, at));
+    at += codeLength(t, at);
+  }
+  return units;
+}
 function bytesUnits(t) {
   let units = 0;
   for (let at = 0; at < t.length; ) {
     const close = iconAt(t, at);
+    const ruby = close < 0 ? rubyEnd(t, at) : -1;
     if (close >= 0) {
       units += 2;
       at = close + 1;
+    } else if (ruby >= 0) {
+      const colon = rubyColon(t, at, ruby);
+      units += rubyUnits(spanUnits(t, at + 6, colon), spanUnits(t, colon + 1, ruby));
+      at = ruby + 1;
     } else {
       units += codeUnits(codeAt(t, at));
       at += codeLength(t, at);
@@ -249,10 +266,15 @@ export function middleBreak(t, spans = []) {
   let units = 0;
   for (let at = 0; at < t.length; ) {
     const close = iconAt(t, at);
+    const ruby = close < 0 ? rubyEnd(t, at) : -1;
     const c = codeAt(t, at);
     if (close >= 0) {
       units += 2;
       at = close + 1;
+    } else if (ruby >= 0) {
+      const colon = rubyColon(t, at, ruby);
+      units += rubyUnits(spanUnits(t, at + 6, colon), spanUnits(t, colon + 1, ruby));
+      at = ruby + 1;
     } else if (c === 32 && !inSpan(at)) {
       let end = at;
       while (end < t.length && t[end] === 32 && !inSpan(end)) end += 1;
@@ -310,6 +332,7 @@ export function templateBreaks(template) {
   for (let at = 0; at < t.length; ) {
     const hole = holeAt(t, at);
     const close = iconAt(t, at);
+    const ruby = hole < 0 && close < 0 ? rubyEnd(t, at) : -1;
     const c = codeAt(t, at);
     if (hole >= 0) {
       holes += 1;
@@ -317,6 +340,10 @@ export function templateBreaks(template) {
     } else if (close >= 0) {
       units += 2;
       at = close + 1;
+    } else if (ruby >= 0) {
+      const colon = rubyColon(t, at, ruby);
+      units += rubyUnits(spanUnits(t, at + 6, colon), spanUnits(t, colon + 1, ruby));
+      at = ruby + 1;
     } else if (c === 32) {
       let end = at;
       while (end < t.length && t[end] === 32) end += 1;
@@ -498,19 +525,51 @@ export function cellSize(size, cell, fit) {
 const isWide = (c) => (c >= 0x1100 && c <= 0x11ff) || (c >= 0x2e80 && c <= 0xa4cf) || (c >= 0xac00 && c <= 0xd7af) || (c >= 0xf900 && c <= 0xfaff) || (c >= 0xfe10 && c <= 0xfe6f) || (c >= 0xff00 && c <= 0xffef) || c >= 0x20000;
 const NO_START = new Set([..."!),.:;?]}、。〉》」』】〕ー・…‥！），．：；？］｝ぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮヵヶ"].map((ch) => ch.codePointAt(0)));
 const NO_END = new Set([..."([{〈《「『【〔（［｛"].map((ch) => ch.codePointAt(0)));
+function rubyTokenAt(line, at) {
+  if (!line.startsWith("{ruby:", at)) return null;
+  const close = line.indexOf("}", at + 6);
+  if (close < 0) return null;
+  const inside = line.slice(at + 6, close);
+  if (inside.includes("{") || inside.includes("\n")) return null;
+  const colon = inside.indexOf(":");
+  if (colon <= 0 || colon >= inside.length - 1) return null;
+  if (utf8.encode(line.slice(at, close + 1)).length > 256) return null;
+  return { base: inside.slice(0, colon), reading: inside.slice(colon + 1), end: close + 1 };
+}
+function hasRuby(text) {
+  for (let at = text.indexOf("{ruby:"); at >= 0; at = text.indexOf("{ruby:", at + 1)) {
+    if (rubyTokenAt(text, at)) return true;
+  }
+  return false;
+}
 export function wrapBreaks(line) {
   const out = [];
   let previous = -1;
   let at = 0;
-  for (const ch of line) {
-    const c = ch.codePointAt(0);
+  while (at < line.length) {
+    const ruby = line.charCodeAt(at) === 123 ? rubyTokenAt(line, at) : null;
+    if (ruby) {
+      const chars = [...ruby.base];
+      const first = chars[0].codePointAt(0);
+      const last = chars[chars.length - 1].codePointAt(0);
+      if (at > 0 && previous >= 0) {
+        let allowed = (previous === 32 && first !== 32) || (first !== 32 && previous !== 32 && (isWide(previous) || isWide(first)));
+        if (allowed && (NO_START.has(first) || NO_END.has(previous))) allowed = false;
+        if (allowed) out.push(at);
+      }
+      previous = last;
+      at = ruby.end;
+      continue;
+    }
+    const c = line.codePointAt(at);
+    const step = c > 0xffff ? 2 : 1;
     if (at > 0 && previous >= 0) {
       let allowed = (previous === 32 && c !== 32) || (c !== 32 && previous !== 32 && (isWide(previous) || isWide(c)));
       if (allowed && (NO_START.has(c) || NO_END.has(previous))) allowed = false;
       if (allowed) out.push(at);
     }
     previous = c;
-    at += ch.length;
+    at += step;
   }
   return out;
 }
@@ -538,18 +597,33 @@ export function wrapLine(line, room, measure) {
   return out;
 }
 
-// 文の中の小さな絵 {icon:<名前か番号>[:倍率]} (kizu の wrap.kizu の icon_end・icon_named・icon_scale と同じ)。字と絵の切れの列にする。
-const ICON = /\{icon:([^}]{1,63})\}/g;
+// 文の中の小さな絵 {icon:<名前か番号>[:倍率]} とルビ {ruby:<親>:<読み>} (kizu の wrap.kizu と同じ)。切れの列にする。
 function pieces(line) {
+  if (!line.includes("{")) return line ? [{ text: line }] : [];
+  const t = utf8.encode(line);
   const out = [];
+  let start = 0;
   let at = 0;
-  for (const m of line.matchAll(ICON)) {
-    if (m.index > at) out.push({ text: line.slice(at, m.index) });
-    const { name, scale } = iconParts(m[1]);
-    out.push({ icon: name, scale: scale / 1000 });
-    at = m.index + m[0].length;
+  while (at < t.length) {
+    const icon = iconAt(t, at);
+    const ruby = icon < 0 ? rubyEnd(t, at) : -1;
+    if (icon >= 0) {
+      if (at > start) out.push({ text: rawDecoder.decode(t.subarray(start, at)) });
+      const { name, scale } = iconParts(rawDecoder.decode(t.subarray(at + 6, icon)));
+      out.push({ icon: name, scale: scale / 1000 });
+      at = icon + 1;
+      start = at;
+    } else if (ruby >= 0) {
+      if (at > start) out.push({ text: rawDecoder.decode(t.subarray(start, at)) });
+      const colon = rubyColon(t, at, ruby);
+      out.push({ ruby: true, base: rawDecoder.decode(t.subarray(at + 6, colon)), reading: rawDecoder.decode(t.subarray(colon + 1, ruby)) });
+      at = ruby + 1;
+      start = at;
+    } else {
+      at += 1;
+    }
   }
-  if (at < line.length) out.push({ text: line.slice(at) });
+  if (start < t.length) out.push({ text: rawDecoder.decode(t.subarray(start)) });
   return out;
 }
 function iconOf(name, images, names) {
@@ -585,6 +659,14 @@ function textLines(g, it, s, byId, font, cell, lang, images, names, style = line
   const measure = (line) =>
     pieces(line).reduce((sum, p) => {
       if (p.text !== undefined) return sum + g.measureText(p.text).width;
+      if (p.ruby) {
+        const baseW = g.measureText(p.base).width;
+        const saved = g.font;
+        g.font = `${font.weight} ${size * RUBY_SCALE}px ${font.family}`;
+        const readW = g.measureText(p.reading).width;
+        g.font = saved;
+        return sum + Math.max(baseW, readW);
+      }
       const picture = iconOf(p.icon, images, names);
       return sum + (picture ? (size * p.scale * picture.naturalWidth) / picture.naturalHeight : 0);
     }, 0);
@@ -622,8 +704,9 @@ function drawTextLines(g, it, s, t, font, cell, images, names) {
   lines.forEach((l, k) => {
     const y = cell ? Math.round(top + k * size * f + cap / 2) : top + k * size * f + cap / 2;
     const parts = pieces(l);
-    // 絵の無い行は今までどおり textAlign で置き、絵のある行は左から切れごとに置く。
-    if (!parts.some((p) => p.icon !== undefined)) {
+    // 絵・ルビの無い行は今までどおり textAlign で置き、ある行は左から切れごとに置く。
+    if (!parts.some((p) => p.icon !== undefined || p.ruby)) {
+      g.textAlign = ["left", "center", "right"][it.align] ?? "center";
       // 影 (set_shadow): 字をずらして影の色で先に塗る (向きは単位の 1/10)。
       if (it.shadowX || it.shadowY) {
         g.fillStyle = rgba(it.shadow, it.alpha);
@@ -642,20 +725,37 @@ function drawTextLines(g, it, s, t, font, cell, images, names) {
     let x = it.align === 0 ? 0 : it.align === 2 ? -width : -width / 2;
     const middle = top + k * size * f;
     g.textAlign = "left";
+    const drawTextRun = (str, atX, atY, strokeScale) => {
+      if (it.shadowX || it.shadowY) {
+        g.fillStyle = rgba(it.shadow, it.alpha);
+        g.fillText(str, atX + (it.shadowX / 10) * s * strokeScale, atY + (it.shadowY / 10) * s * strokeScale);
+      }
+      if (it.line > 0) {
+        g.lineWidth = (it.line / 10) * s * strokeScale;
+        g.strokeStyle = rgba(it.stroke, it.alpha * 0.85);
+        g.strokeText(str, atX, atY);
+      }
+      g.fillStyle = rgba(it.color, it.alpha);
+      g.fillText(str, atX, atY);
+    };
     for (const p of parts) {
       if (p.text !== undefined) {
-        if (it.shadowX || it.shadowY) {
-          g.fillStyle = rgba(it.shadow, it.alpha);
-          g.fillText(p.text, x + (it.shadowX / 10) * s, y + (it.shadowY / 10) * s);
-        }
-        if (it.line > 0) {
-          g.lineWidth = (it.line / 10) * s;
-          g.strokeStyle = rgba(it.stroke, it.alpha * 0.85);
-          g.strokeText(p.text, x, y);
-        }
-        g.fillStyle = rgba(it.color, it.alpha);
-        g.fillText(p.text, x, y);
+        drawTextRun(p.text, x, y, 1);
         x += g.measureText(p.text).width;
+      } else if (p.ruby) {
+        const baseW = g.measureText(p.base).width;
+        const rubySize = size * RUBY_SCALE;
+        const saved = g.font;
+        g.font = `${font.weight} ${rubySize}px ${font.family}`;
+        const readW = g.measureText(p.reading).width;
+        const advance = Math.max(baseW, readW);
+        const readMiddle = middle - size * RUBY_OFFSET;
+        const readCap = capHeight(g, font) * rubySize;
+        const readY = cell ? Math.round(readMiddle + readCap / 2) : readMiddle + readCap / 2;
+        drawTextRun(p.reading, x + (advance - readW) / 2, readY, RUBY_STROKE_SCALE);
+        g.font = saved;
+        drawTextRun(p.base, x + (advance - baseW) / 2, y, 1);
+        x += advance;
       } else {
         const picture = iconOf(p.icon, images, names);
         if (!picture) continue;
@@ -761,6 +861,7 @@ function makePicture(base, s, byId, font, cell, lang, images, names) {
   let left = x0 - grow;
   let right = x0 + widest + grow;
   let up = top - t.size * 0.55 - grow;
+  if (hasRuby(t.lines.join("\n"))) up -= t.size * 0.42;
   let down = top + (t.lines.length - 1) * t.size * lineStep(base) + t.size * 0.55 + grow;
   if (base.shadowX || base.shadowY) {
     const dx = (base.shadowX / 10) * s;
