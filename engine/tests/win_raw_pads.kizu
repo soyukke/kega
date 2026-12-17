@@ -1,0 +1,323 @@
+import probe::engine;
+import std;
+import std::mem;
+
+fn expect(ok: bool, label: []u8) -> bool {
+    if !ok {
+        print(label);
+    }
+    return ok;
+}
+
+fn write_u32(var buf: [512]u8, at: i64, value: i64) -> void {
+    buf[at] = cast<u8>(value % 256);
+    buf[at + 1] = cast<u8>((value / 256) % 256);
+    buf[at + 2] = cast<u8>((value / 65536) % 256);
+    buf[at + 3] = cast<u8>((value / 16777216) % 256);
+}
+
+fn write_packed_stick(var buf: [64]u8, at: i64, x: i64, y: i64) -> void {
+    buf[at] = cast<u8>(x % 256);
+    buf[at + 1] = cast<u8>((x / 256) % 16 + (y % 16) * 16);
+    buf[at + 2] = cast<u8>((y / 16) % 256);
+}
+
+fn make_switch_pro_30(right: u8, middle: u8, left: u8, lx: i64, ly: i64, rx: i64, ry: i64) -> [64]u8 {
+    var raw = [64]u8{};
+    raw[0] = 48;
+    raw[1] = 7;
+    raw[2] = 128;
+    raw[3] = right;
+    raw[4] = middle;
+    raw[5] = left;
+    write_packed_stick(var raw, 6, lx, ly);
+    write_packed_stick(var raw, 9, rx, ry);
+    return raw;
+}
+
+fn make_switch2_pro_05(right: u8, middle: u8, left: u8, lx: i64, ly: i64, rx: i64, ry: i64) -> [64]u8 {
+    var raw = [64]u8{};
+    raw[0] = 5;
+    raw[1] = 253;
+    raw[2] = 117;
+    raw[3] = 9;
+    raw[4] = right;
+    raw[5] = middle;
+    raw[6] = left;
+    write_packed_stick(var raw, 11, lx, ly);
+    write_packed_stick(var raw, 14, rx, ry);
+    return raw;
+}
+
+fn make_rawinput_packet(dw_type: i64, dev_lo: i64, dev_hi: i64, hid_size: i64, hid_count: i64, payload: []u8) -> [512]u8 {
+    var packet = [512]u8{};
+    let total = 32 + hid_size * hid_count;
+    write_u32(var packet, 0, dw_type);
+    write_u32(var packet, 4, total);
+    write_u32(var packet, 8, dev_lo);
+    write_u32(var packet, 12, dev_hi);
+    write_u32(var packet, 24, hid_size);
+    write_u32(var packet, 28, hid_count);
+    let n = mem::len(payload);
+    for 0..n |i| {
+        if 32 + i < 512 {
+            packet[32 + i] = payload[i];
+        }
+    }
+    return packet;
+}
+
+fn check_nintendo_buttons(vendor: i64, product: i64, is_switch2: bool) -> bool {
+    var ok = true;
+    let right_masks = [6]u8{ 4, 8, 1, 2, 64, 128 };
+    let right_pads = [6]i64{ engine::pad_a(), engine::pad_b(), engine::pad_x(), engine::pad_y(), engine::pad_right_shoulder(), engine::pad_right_trigger() };
+    for 0..6 |k| {
+        var rep = make_switch_pro_30(right_masks[k], 0, 0, 2048, 2048, 2048, 2048);
+        if is_switch2 {
+            rep = make_switch2_pro_05(right_masks[k], 0, 0, 2048, 2048, 2048, 2048);
+        }
+        let view = rep.as_bytes();
+        let parsed = engine::pad_read_report(vendor, product, view);
+        ok = ok and expect(parsed.ok and parsed.buttons == engine::pad_bit(right_pads[k]), "nintendo right button");
+    }
+    let middle_masks = [5]u8{ 1, 2, 4, 8, 16 };
+    let middle_pads = [5]i64{ engine::pad_select(), engine::pad_start(), engine::pad_right_stick(), engine::pad_left_stick(), engine::pad_home() };
+    for 0..5 |k| {
+        var rep = make_switch_pro_30(0, middle_masks[k], 0, 2048, 2048, 2048, 2048);
+        if is_switch2 {
+            rep = make_switch2_pro_05(0, middle_masks[k], 0, 2048, 2048, 2048, 2048);
+        }
+        let view = rep.as_bytes();
+        let parsed = engine::pad_read_report(vendor, product, view);
+        ok = ok and expect(parsed.ok and parsed.buttons == engine::pad_bit(middle_pads[k]), "nintendo middle button");
+    }
+    let left_masks = [6]u8{ 1, 2, 4, 8, 64, 128 };
+    let left_pads = [6]i64{ engine::pad_down(), engine::pad_up(), engine::pad_right(), engine::pad_left(), engine::pad_left_shoulder(), engine::pad_left_trigger() };
+    for 0..6 |k| {
+        var rep = make_switch_pro_30(0, 0, left_masks[k], 2048, 2048, 2048, 2048);
+        if is_switch2 {
+            rep = make_switch2_pro_05(0, 0, left_masks[k], 2048, 2048, 2048, 2048);
+        }
+        let view = rep.as_bytes();
+        let parsed = engine::pad_read_report(vendor, product, view);
+        ok = ok and expect(parsed.ok and parsed.buttons == engine::pad_bit(left_pads[k]), "nintendo left button");
+    }
+    return ok;
+}
+
+fn check_switch_pro_reports() -> bool {
+    var ok = true;
+    let neutral = make_switch_pro_30(0, 0, 0, 2048, 2048, 2048, 2048);
+    let neutral_view = neutral.as_bytes();
+    let r0 = engine::pad_read_report(1406, 8201, neutral_view);
+    ok = ok and expect(r0.ok and r0.buttons == 0, "switch pro 0x30 neutral ok");
+    ok = ok and expect(r0.axes[0] == 0 and r0.axes[1] == 0 and r0.axes[2] == 0 and r0.axes[3] == 0, "switch pro 0x30 neutral axes");
+
+    let bt49 = neutral_view[0..49];
+    let r_bt = engine::pad_read_report(1406, 8201, bt49);
+    ok = ok and expect(r_bt.ok and r_bt.buttons == 0, "switch pro 0x30 49-byte bt report");
+
+    let short11 = neutral_view[0..11];
+    let r_short = engine::pad_read_report(1406, 8201, short11);
+    ok = ok and expect(!r_short.ok, "switch pro 0x30 truncated rejected");
+
+    var bad_id = neutral;
+    bad_id[0] = 33;
+    let bad_id_view = bad_id.as_bytes();
+    ok = ok and expect(!engine::pad_read_report(1406, 8201, bad_id_view).ok, "switch pro unknown id rejected");
+
+    ok = ok and check_nintendo_buttons(1406, 8201, false);
+
+    let extremes = make_switch_pro_30(12, 2, 130, 3548, 3548, 548, 548);
+    let extremes_view = extremes.as_bytes();
+    let r_ext = engine::pad_read_report(1406, 8201, extremes_view);
+    let expect_btn = engine::pad_bit(engine::pad_a()) + engine::pad_bit(engine::pad_b()) + engine::pad_bit(engine::pad_start()) + engine::pad_bit(engine::pad_up()) + engine::pad_bit(engine::pad_left_trigger());
+    ok = ok and expect(r_ext.ok and r_ext.buttons == expect_btn, "switch pro 0x30 combo buttons");
+    ok = ok and expect(r_ext.axes[0] == 1000 and r_ext.axes[1] == -1000 and r_ext.axes[2] == -1000 and r_ext.axes[3] == 1000, "switch pro 0x30 stick axes");
+
+    let clamped = make_switch_pro_30(0, 0, 0, 4095, 0, 0, 4095);
+    let clamped_view = clamped.as_bytes();
+    let r_clamped = engine::pad_read_report(1406, 8201, clamped_view);
+    ok = ok and expect(r_clamped.axes[0] == 1000 and r_clamped.axes[1] == 1000 and r_clamped.axes[2] == -1000 and r_clamped.axes[3] == -1000, "switch pro 0x30 stick clamping");
+
+    let simple = [12]u8{ 63, 2, 2, 8, 0, 128, 0, 128, 0, 128, 0, 128 };
+    let simple_view = simple.as_bytes();
+    let r_simple = engine::pad_read_report(1406, 8201, simple_view);
+    ok = ok and expect(r_simple.ok and r_simple.buttons == engine::pad_bit(engine::pad_b()) + engine::pad_bit(engine::pad_start()), "switch pro 0x3f simple report");
+
+    return ok;
+}
+
+fn check_switch2_pro_reports() -> bool {
+    var ok = true;
+    var captured = [64]u8{};
+    captured[0] = 5;
+    captured[1] = 253;
+    captured[2] = 117;
+    captured[3] = 9;
+    captured[11] = 175;
+    captured[12] = 23;
+    captured[13] = 135;
+    captured[14] = 0;
+    captured[15] = 105;
+    captured[16] = 130;
+    let cap_view = captured.as_bytes();
+    let r_cap = engine::pad_read_report(1406, 8297, cap_view);
+    ok = ok and expect(r_cap.ok and r_cap.buttons == 0, "switch2 pro captured ok");
+    ok = ok and expect(r_cap.axes[0] == -54 and r_cap.axes[1] == -75 and r_cap.axes[2] == 170 and r_cap.axes[3] == -25, "switch2 pro captured axes");
+
+    ok = ok and expect(!engine::pad_read_report(1406, 8297, cap_view[0..16]).ok, "switch2 pro truncated rejected");
+    var wrong_id = captured;
+    wrong_id[0] = 48;
+    let wrong_view = wrong_id.as_bytes();
+    ok = ok and expect(!engine::pad_read_report(1406, 8297, wrong_view).ok, "switch2 pro wrong id rejected");
+
+    ok = ok and check_nintendo_buttons(1406, 8297, true);
+
+    let extremes = make_switch2_pro_05(68, 16, 4, 548, 3548, 3548, 548);
+    let ext_view = extremes.as_bytes();
+    let r_ext = engine::pad_read_report(1406, 8297, ext_view);
+    let expect_btn = engine::pad_bit(engine::pad_a()) + engine::pad_bit(engine::pad_right_shoulder()) + engine::pad_bit(engine::pad_home()) + engine::pad_bit(engine::pad_right());
+    ok = ok and expect(r_ext.ok and r_ext.buttons == expect_btn, "switch2 pro combo buttons");
+    ok = ok and expect(r_ext.axes[0] == -1000 and r_ext.axes[1] == -1000 and r_ext.axes[2] == 1000 and r_ext.axes[3] == 1000, "switch2 pro stick axes");
+
+    return ok;
+}
+
+fn check_raw_input_queue() -> bool {
+    var ok = true;
+    var q_buf = [1]engine::WinRawInputQueue { engine::new_win_raw_input_queue() };
+    var q = q_buf.as_mut_slice();
+    ok = ok and expect(engine::win_raw_queue_count(q) == 0, "queue starts empty");
+
+    let sp_report = make_switch_pro_30(4, 2, 0, 3548, 2048, 2048, 548);
+    let sp_view = sp_report.as_bytes();
+    let dev_hi: i64 = 3;
+    let dev_lo: i64 = 65597;
+    let expected_dev = cast<usize>(dev_lo) + cast<usize>(dev_hi) * 4294967296;
+    let pkt = make_rawinput_packet(2, dev_lo, dev_hi, 64, 1, sp_view);
+    let pkt_view = pkt.as_bytes();
+    let pushed = engine::win_raw_input_unpack(var q, pkt_view, 96);
+    ok = ok and expect(pushed == 1 and engine::win_raw_queue_count(q) == 1, "unpack single hid report");
+
+    let non_hid = make_rawinput_packet(1, dev_lo, 0, 12, 1, sp_view[0..12]);
+    let non_hid_view = non_hid.as_bytes();
+    ok = ok and expect(engine::win_raw_input_unpack(var q, non_hid_view, 44) == 0, "reject non-hid packet");
+    ok = ok and expect(engine::win_raw_input_unpack(var q, pkt_view, 4294967295) == 0, "reject UINT -1 error");
+    ok = ok and expect(engine::win_raw_input_unpack(var q, pkt_view, 31) == 0, "reject <32 byte packet");
+    ok = ok and expect(engine::win_raw_input_unpack(var q, pkt_view, 95) == 0, "reject truncated hid payload");
+
+    let zero_len = make_rawinput_packet(2, dev_lo, 0, 0, 1, sp_view[0..12]);
+    let zero_len_view = zero_len.as_bytes();
+    ok = ok and expect(engine::win_raw_input_unpack(var q, zero_len_view, 44) == 0, "reject zero dwSizeHid");
+    let zero_cnt = make_rawinput_packet(2, dev_lo, 0, 12, 0, sp_view[0..12]);
+    let zero_cnt_view = zero_cnt.as_bytes();
+    ok = ok and expect(engine::win_raw_input_unpack(var q, zero_cnt_view, 44) == 0, "reject zero dwCount");
+
+    var popped = [128]u8{};
+    var got_dev: usize = 0;
+    let got_len = engine::win_raw_queue_pop(var q, var got_dev, var popped);
+    ok = ok and expect(got_len == 64 and got_dev == expected_dev and engine::win_raw_queue_count(q) == 0, "pop single hid report");
+    ok = ok and expect(popped[0] == 48 and popped[3] == 4 and popped[4] == 2, "popped payload bytes match");
+
+    var coalesced_payload = [36]u8{};
+    for 0..3 |k| {
+        coalesced_payload[k * 12] = cast<u8>(10 + k);
+        coalesced_payload[k * 12 + 11] = cast<u8>(200 + k);
+    }
+    let coal_view = coalesced_payload.as_bytes();
+    let multi_pkt = make_rawinput_packet(2, 777, 0, 12, 3, coal_view);
+    let multi_view = multi_pkt.as_bytes();
+    ok = ok and expect(engine::win_raw_input_unpack(var q, multi_view, 32 + 36) == 3, "unpack coalesced 3 reports");
+    for 0..3 |k| {
+        let n = engine::win_raw_queue_pop(var q, var got_dev, var popped);
+        ok = ok and expect(n == 12 and got_dev == 777 and popped[0] == cast<u8>(10 + k) and popped[11] == cast<u8>(200 + k), "pop coalesced fifo");
+    }
+
+    ok = ok and expect(engine::win_raw_input_unpack(var q, multi_view, 32 + 25) == 2, "partial coalesced stops safely");
+    ok = ok and expect(engine::win_raw_queue_pop(var q, var got_dev, var popped) == 12 and popped[0] == 10, "partial first");
+    ok = ok and expect(engine::win_raw_queue_pop(var q, var got_dev, var popped) == 12 and popped[0] == 11, "partial second");
+    ok = ok and expect(engine::win_raw_queue_count(q) == 0, "partial drained");
+
+    for 0..80 |k| {
+        let item = [4]u8{ cast<u8>(k), 1, 2, 3 };
+        let item_view = item.as_bytes();
+        engine::win_raw_queue_push(var q, cast<usize>(1000 + k), item_view);
+    }
+    ok = ok and expect(engine::win_raw_queue_count(q) == 63, "overflow keeps 63 newest");
+    for 0..63 |k| {
+        let expected_idx = 17 + k;
+        let n = engine::win_raw_queue_pop(var q, var got_dev, var popped);
+        ok = ok and expect(n == 4 and got_dev == cast<usize>(1000 + expected_idx) and popped[0] == cast<u8>(expected_idx), "overflow fifo newest");
+    }
+    ok = ok and expect(engine::win_raw_queue_count(q) == 0, "overflow drained");
+
+    var big = [200]u8{};
+    big[0] = 48;
+    big[127] = 99;
+    big[128] = 77;
+    let big_view = big.as_bytes();
+    engine::win_raw_queue_push(var q, 55, big_view);
+    let big_len = engine::win_raw_queue_pop(var q, var got_dev, var popped);
+    ok = ok and expect(big_len == 128 and popped[0] == 48 and popped[127] == 99, "oversized report clamped to 128");
+
+    return ok;
+}
+
+fn check_raw_pads_state() -> bool {
+    var ok = true;
+    var raw = engine::new_win_raw_pads();
+    ok = ok and expect(engine::win_raw_pads_register(var raw, 999, 1, 2) == -1, "unknown vid/pid rejected");
+
+    let slot0 = engine::win_raw_pads_register(var raw, 101, 1406, 8201);
+    let slot1 = engine::win_raw_pads_register(var raw, 202, 1406, 8297);
+    ok = ok and expect(slot0 == 0 and slot1 == 1, "register switch pro and switch2 pro");
+    ok = ok and expect(engine::win_raw_pads_register(var raw, 101, 1406, 8201) == 0, "idempotent register");
+
+    var q_buf = [1]engine::WinRawInputQueue { engine::new_win_raw_input_queue() };
+    var q = q_buf.as_mut_slice();
+    let sp = make_switch_pro_30(8, 1, 64, 3548, 2048, 2048, 2048);
+    let sp_view = sp.as_bytes();
+    let s2 = make_switch2_pro_05(4, 2, 8, 2048, 548, 2048, 2048);
+    let s2_view = s2.as_bytes();
+    let pkt0 = make_rawinput_packet(2, 101, 0, 64, 1, sp_view);
+    let pkt0_view = pkt0.as_bytes();
+    let pkt1 = make_rawinput_packet(2, 202, 0, 64, 1, s2_view);
+    let pkt1_view = pkt1.as_bytes();
+    ok = ok and expect(engine::win_raw_input_unpack(var q, pkt0_view, 96) == 1, "queue slot0 packet");
+    ok = ok and expect(engine::win_raw_input_unpack(var q, pkt1_view, 96) == 1, "queue slot1 packet");
+
+    var payload0 = [128]u8{};
+    var dev: usize = 0;
+    let n0 = engine::win_raw_queue_pop(var q, var dev, var payload0);
+    let p0_view = payload0.as_bytes();
+    ok = ok and expect(n0 == 64 and dev == 101 and engine::win_raw_pads_apply(var raw, slot0, p0_view[0..n0]), "apply slot0 report");
+    var payload1 = [128]u8{};
+    let n1 = engine::win_raw_queue_pop(var q, var dev, var payload1);
+    let p1_view = payload1.as_bytes();
+    ok = ok and expect(n1 == 64 and dev == 202 and engine::win_raw_pads_apply(var raw, slot1, p1_view[0..n1]), "apply slot1 report");
+
+    let want0 = engine::pad_bit(engine::pad_b()) + engine::pad_bit(engine::pad_select()) + engine::pad_bit(engine::pad_left_shoulder());
+    let want1 = engine::pad_bit(engine::pad_a()) + engine::pad_bit(engine::pad_start()) + engine::pad_bit(engine::pad_left());
+    ok = ok and expect(engine::win_raw_pads_buttons(raw, slot0) == want0 and engine::win_raw_pads_axis(raw, slot0, 0) == 1000, "slot0 buttons and axis");
+    ok = ok and expect(engine::win_raw_pads_buttons(raw, slot1) == want1 and engine::win_raw_pads_axis(raw, slot1, 1) == 1000, "slot1 buttons and axis");
+
+    engine::win_raw_pads_removed(var raw, 101);
+    ok = ok and expect(engine::win_raw_pads_device(raw, slot0) == 0 and engine::win_raw_pads_buttons(raw, slot0) == 0 and engine::win_raw_pads_axis(raw, slot0, 0) == 0, "removed slot0 cleared");
+    ok = ok and expect(engine::win_raw_pads_device(raw, slot1) == 202 and engine::win_raw_pads_buttons(raw, slot1) == want1, "slot1 unaffected by slot0 removal");
+
+    return ok;
+}
+
+pub fn main() -> std::process::ExitStatus {
+    var ok = true;
+    ok = ok and check_switch_pro_reports();
+    ok = ok and check_switch2_pro_reports();
+    ok = ok and check_raw_input_queue();
+    ok = ok and check_raw_pads_state();
+    if !ok {
+        return std::process::ExitStatus::Failure;
+    }
+    print("win_raw_pads ok");
+    return std::process::ExitStatus::Success;
+}
