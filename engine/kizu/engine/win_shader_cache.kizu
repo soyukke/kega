@@ -1,0 +1,234 @@
+import std;
+import std::mem;
+
+pub struct WinShaderHash {
+    pub lo: u64,
+    pub hi: u64,
+}
+
+pub fn win_shader_cache_version() -> u32 {
+    return 1;
+}
+
+pub fn win_shader_cache_enabled() -> bool {
+    if std::process::env("KEGA_NO_SHADER_CACHE") |v| {
+        if mem::equal_bytes(v, "1") {
+            return false;
+        }
+    }
+    return true;
+}
+
+fn win_u64_pair(hi: u32, lo: u32) -> u64 {
+    return (cast<u64>(hi) << 32) | cast<u64>(lo);
+}
+
+fn win_hash_mix64(value: u64) -> u64 {
+    let m0 = win_u64_pair(3210233709, 484763065);
+    let m1 = win_u64_pair(2496678331, 321982955);
+    var h = value;
+    h = (h ^ (h >> 30)) * m0;
+    h = (h ^ (h >> 27)) * m1;
+    return h ^ (h >> 31);
+}
+
+fn win_hash_rotl64(value: u64, shift: u64) -> u64 {
+    return (value << shift) | (value >> (64 - shift));
+}
+
+fn win_hash_feed_u64(var hash: WinShaderHash, value: u64) -> void {
+    let p0 = win_u64_pair(256, 435);
+    let p1 = win_u64_pair(2654435761, 2246822519);
+    hash.lo = (hash.lo ^ value) * p0;
+    hash.hi = win_hash_rotl64(hash.hi ^ (value * p1), 27) * p1;
+}
+
+fn win_hash_feed_bytes(var hash: WinShaderHash, data: []u8) -> void {
+    let n = mem::len(data);
+    let p0 = win_u64_pair(256, 435);
+    let p1 = win_u64_pair(2654435761, 2246822519);
+    win_hash_feed_u64(var hash, cast<u64>(n));
+    var lo = hash.lo;
+    var hi = hash.hi;
+    var i: i64 = 0;
+    while i + 8 <= n {
+        let w = cast<u64>(data[i])
+            | (cast<u64>(data[i + 1]) << 8)
+            | (cast<u64>(data[i + 2]) << 16)
+            | (cast<u64>(data[i + 3]) << 24)
+            | (cast<u64>(data[i + 4]) << 32)
+            | (cast<u64>(data[i + 5]) << 40)
+            | (cast<u64>(data[i + 6]) << 48)
+            | (cast<u64>(data[i + 7]) << 56);
+        lo = (lo ^ w) * p0;
+        hi = win_hash_rotl64(hi ^ (w * p1), 27) * p1;
+        i = i + 8;
+    }
+    while i < n {
+        let b = cast<u64>(data[i]);
+        lo = (lo ^ b) * p0;
+        hi = win_hash_rotl64(hi ^ (b * p1), 11) * p1;
+        i = i + 1;
+    }
+    hash.lo = lo;
+    hash.hi = hi;
+}
+
+pub fn win_shader_cache_hash(version: u32, flags: u32, target: []u8, entry: []u8, defines: []u8, source: []u8) -> WinShaderHash {
+    var hash = WinShaderHash {
+        lo: win_u64_pair(3421674724, 2216829733),
+        hi: win_u64_pair(2654435769, 2135587861),
+    };
+    win_hash_feed_u64(var hash, cast<u64>(version));
+    win_hash_feed_u64(var hash, cast<u64>(flags));
+    win_hash_feed_bytes(var hash, target);
+    win_hash_feed_bytes(var hash, entry);
+    win_hash_feed_bytes(var hash, defines);
+    win_hash_feed_bytes(var hash, source);
+    let a = win_hash_mix64(hash.lo ^ (hash.hi >> 17));
+    let b = win_hash_mix64(hash.hi ^ (a >> 23));
+    return WinShaderHash { lo: a, hi: b };
+}
+
+fn win_hex_nibble(nibble: u64) -> u8 {
+    let v = nibble & 15;
+    if v < 10 {
+        return cast<u8>(48 + v);
+    }
+    return cast<u8>(87 + v);
+}
+
+pub fn win_shader_cache_hex(hash: WinShaderHash) -> [32]u8 {
+    var out = [32]u8{};
+    for 0..16 |k| {
+        let shift = cast<u64>((15 - k) * 4);
+        out[k] = win_hex_nibble(hash.hi >> shift);
+        out[16 + k] = win_hex_nibble(hash.lo >> shift);
+    }
+    return out;
+}
+
+fn win_cache_u32_le(bytes: []u8, at: i64) -> i64 {
+    return cast<i64>(bytes[at])
+        + cast<i64>(bytes[at + 1]) * 256
+        + cast<i64>(bytes[at + 2]) * 65536
+        + cast<i64>(bytes[at + 3]) * 16777216;
+}
+
+pub fn win_dxbc_blob_valid(bytes: []u8) -> bool {
+    let n = mem::len(bytes);
+    if n < 32 or n > 16777216 {
+        return false;
+    }
+    if !mem::equal_bytes(bytes[0..4], "DXBC") {
+        return false;
+    }
+    let version = win_cache_u32_le(bytes, 20);
+    let total_size = win_cache_u32_le(bytes, 24);
+    let chunk_count = win_cache_u32_le(bytes, 28);
+    if version != 1 or total_size != n or chunk_count < 1 {
+        return false;
+    }
+    if chunk_count > (n - 32) / 4 {
+        return false;
+    }
+    return true;
+}
+
+fn win_shader_cache_dir_inner() -> std::mem::Error!std::string::String {
+    let allocator = mem::page_allocator();
+    var dir = std::string::new_alloc(allocator);
+    errdefer dir.deinit(allocator);
+    if std::process::env("LOCALAPPDATA") |base| {
+        if mem::len(base) > 0 {
+            try dir.append_bytes_alloc(allocator, base);
+            if base[mem::len(base) - 1] != 92 and base[mem::len(base) - 1] != 47 {
+                try dir.append_bytes_alloc(allocator, "\");
+            }
+            try dir.append_bytes_alloc(allocator, "kega\shader-cache");
+        }
+    }
+    return move dir;
+}
+
+pub fn win_shader_cache_dir() -> std::string::String {
+    return win_shader_cache_dir_inner() catch std::string::new_alloc(mem::page_allocator());
+}
+
+fn win_shader_cache_path(dir: []u8, sep: []u8, key: [32]u8, ext: []u8) -> std::mem::Error!std::string::String {
+    let allocator = mem::page_allocator();
+    var path = std::string::new_alloc(allocator);
+    errdefer path.deinit(allocator);
+    try path.append_bytes_alloc(allocator, dir);
+    if mem::len(dir) > 0 and dir[mem::len(dir) - 1] != 92 and dir[mem::len(dir) - 1] != 47 {
+        try path.append_bytes_alloc(allocator, sep);
+    }
+    let key_bytes = key.as_bytes();
+    try path.append_bytes_alloc(allocator, key_bytes);
+    try path.append_bytes_alloc(allocator, ext);
+    return move path;
+}
+
+pub fn win_shader_cache_read_from(dir: []u8, sep: []u8, key: [32]u8) -> std::string::String {
+    let allocator = mem::page_allocator();
+    if mem::len(dir) == 0 {
+        return std::string::new_alloc(allocator);
+    }
+    var path = win_shader_cache_path(dir, sep, key, ".dxbc") catch return std::string::new_alloc(allocator);
+    defer path.deinit(allocator);
+    let path_bytes = path.as_bytes();
+    let io = std::io::blocking();
+    let had = std::fs::exists(io, path_bytes) catch return std::string::new_alloc(allocator);
+    if !had {
+        return std::string::new_alloc(allocator);
+    }
+    var data = std::fs::read_file_alloc(io, allocator, path_bytes, mem::Limit::Unlimited) catch return std::string::new_alloc(allocator);
+    var valid = false;
+    {
+        let bytes = data.as_bytes();
+        valid = win_dxbc_blob_valid(bytes);
+    }
+    if !valid {
+        data.deinit(allocator);
+        return std::string::new_alloc(allocator);
+    }
+    return move data;
+}
+
+pub fn win_shader_cache_write_to(dir: []u8, sep: []u8, key: [32]u8, blob: []u8, nonce: u64) -> bool {
+    if mem::len(dir) == 0 or !win_dxbc_blob_valid(blob) {
+        return false;
+    }
+    if !saves_folder(dir) {
+        return false;
+    }
+    let allocator = mem::page_allocator();
+    var dst = win_shader_cache_path(dir, sep, key, ".dxbc") catch return false;
+    defer dst.deinit(allocator);
+    var suffix = [21]u8{};
+    suffix[0] = 46;
+    for 0..16 |k| {
+        let shift = cast<u64>((15 - k) * 4);
+        suffix[1 + k] = win_hex_nibble(nonce >> shift);
+    }
+    suffix[17] = 46;
+    suffix[18] = 116;
+    suffix[19] = 109;
+    suffix[20] = 112;
+    let suffix_bytes = suffix.as_bytes();
+    var tmp = win_shader_cache_path(dir, sep, key, suffix_bytes) catch return false;
+    defer tmp.deinit(allocator);
+    let dst_bytes = dst.as_bytes();
+    let tmp_bytes = tmp.as_bytes();
+    let io = std::io::blocking();
+    std::fs::write_file(io, tmp_bytes, blob) catch return false;
+    if std::fs::rename(io, tmp_bytes, dst_bytes) {
+        return true;
+    } else |_| {}
+    if std::fs::remove_file(io, dst_bytes) {} else |_| {}
+    if std::fs::rename(io, tmp_bytes, dst_bytes) {
+        return true;
+    } else |_| {}
+    if std::fs::remove_file(io, tmp_bytes) {} else |_| {}
+    return false;
+}
