@@ -752,7 +752,7 @@ pub fn canvas_put_photo(o: Objc, var canvas: Canvas, slot: i64, texture: usize, 
     if image == 0 {
         return false;
     }
-    painted_forget(var canvas.painted);
+    painted_touch_photo(var canvas.painted, slot);
     canvas_gpu_drop_photo(o, var canvas, slot);
     if canvas.photos[slot] != 0 {
         // SAFETY: the photo came from CGBitmapContextCreateImage.
@@ -766,15 +766,20 @@ pub fn canvas_put_photo(o: Objc, var canvas: Canvas, slot: i64, texture: usize, 
 
 pub fn canvas_drop_views(o: Objc, var canvas: Canvas) -> void {
     for 0..max_views() |slot| {
+        var dropped = false;
         if canvas.views[slot] != 0 {
             // SAFETY: the view came from CGBitmapContextCreateImage.
             unsafe CGImageRelease(canvas.views[slot]);
             canvas.views[slot] = 0;
+            dropped = true;
         }
         if canvas.view_textures[slot] != 0 {
             send0(o, canvas.view_textures[slot], c"release");
             canvas.view_textures[slot] = 0;
-            painted_forget(var canvas.painted);
+            dropped = true;
+        }
+        if dropped {
+            painted_touch_view(var canvas.painted, slot);
         }
     }
 }
@@ -789,7 +794,7 @@ pub fn canvas_put_view(o: Objc, var canvas: Canvas, slot: i64, texture: usize, w
     canvas.view_textures[slot] = send0(o, texture, c"retain");
     canvas.view_w[slot] = cast<i32>(width);
     canvas.view_h[slot] = cast<i32>(height);
-    painted_forget(var canvas.painted);
+    painted_touch_view(var canvas.painted, slot);
 }
 
 pub fn canvas_photo_stand_in(var canvas: Canvas) -> void {

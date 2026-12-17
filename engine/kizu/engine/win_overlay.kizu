@@ -178,8 +178,12 @@ pub struct WinCanvas {
     base_font_bytes: i64,
     photos: [8]usize,
     photo_pixels: [8]usize,
+    photo_w: [8]i64,
+    photo_h: [8]i64,
     views: [4]usize,
     view_pixels: [4]usize,
+    view_w: [4]i64,
+    view_h: [4]i64,
     stand_in: usize,
     stand_in_pixels: usize,
     system_face: WinFace,
@@ -272,7 +276,7 @@ pub fn new_win_canvas() -> WinCanvas {
         share = cast<f64>(ascent[0].value % 65536) / cast<f64>(em[0].value % 65536);
     }
     let cap = win_cap(family.value, win_bold(), format[0].value, share);
-    return WinCanvas { pixels: 0, width: 0, height: 0, bitmap: 0, graphics: 0, family: family.value, format: format[0].value, ascent: share, cap: cap, style: win_bold(), embolden: 0.06, font_data: 0, font_bytes: 0, shade: WinShade { pixels: 0, bitmap: 0, graphics: 0, width: 0, height: 0, alpha: -1 }, images: [512]usize{}, streams: [512]usize{}, image_names: win_no_icon_name, image_total: 0, language: win_first_language(), base_family: family.value, base_ascent: share, base_cap: 0.0, base_style: win_bold(), base_embolden: 0.06, base_font_data: 0, base_font_bytes: 0, photos: [8]usize{}, photo_pixels: [8]usize{}, views: [4]usize{}, view_pixels: [4]usize{}, stand_in: 0, stand_in_pixels: 0, system_face: WinFace { family: family.value, ascent: share, cap: cap, style: win_bold(), embolden: 0.06, data: 0, bytes: 0 }, more: [4]WinFace{ no_win_face(), no_win_face(), no_win_face(), no_win_face() }, more_keys: [4]i64{}, face_cache: [8]WinFace{ no_win_face(), no_win_face(), no_win_face(), no_win_face(), no_win_face(), no_win_face(), no_win_face(), no_win_face() }, face_keys: [8]i64{}, face_count: 0, light: WinSurface { pixels: 0, bitmap: 0, graphics: 0 }, painted: new_painted(), text_cache: new_win_text_cache(), text_epoch: 0, area: empty_box(), under: 0, under_count: 0, under_used: false, layers: new_win_layers(), only: -1, rects: new_win_rects(), pictures: new_win_pictures(), warps: new_win_warps(), clock: new_paint_clock(), line_widths: host_widths_open() };
+    return WinCanvas { pixels: 0, width: 0, height: 0, bitmap: 0, graphics: 0, family: family.value, format: format[0].value, ascent: share, cap: cap, style: win_bold(), embolden: 0.06, font_data: 0, font_bytes: 0, shade: WinShade { pixels: 0, bitmap: 0, graphics: 0, width: 0, height: 0, alpha: -1 }, images: [512]usize{}, streams: [512]usize{}, image_names: win_no_icon_name, image_total: 0, language: win_first_language(), base_family: family.value, base_ascent: share, base_cap: 0.0, base_style: win_bold(), base_embolden: 0.06, base_font_data: 0, base_font_bytes: 0, photos: [8]usize{}, photo_pixels: [8]usize{}, photo_w: [8]i64{}, photo_h: [8]i64{}, views: [4]usize{}, view_pixels: [4]usize{}, view_w: [4]i64{}, view_h: [4]i64{}, stand_in: 0, stand_in_pixels: 0, system_face: WinFace { family: family.value, ascent: share, cap: cap, style: win_bold(), embolden: 0.06, data: 0, bytes: 0 }, more: [4]WinFace{ no_win_face(), no_win_face(), no_win_face(), no_win_face() }, more_keys: [4]i64{}, face_cache: [8]WinFace{ no_win_face(), no_win_face(), no_win_face(), no_win_face(), no_win_face(), no_win_face(), no_win_face(), no_win_face() }, face_keys: [8]i64{}, face_count: 0, light: WinSurface { pixels: 0, bitmap: 0, graphics: 0 }, painted: new_painted(), text_cache: new_win_text_cache(), text_epoch: 0, area: empty_box(), under: 0, under_count: 0, under_used: false, layers: new_win_layers(), only: -1, rects: new_win_rects(), pictures: new_win_pictures(), warps: new_win_warps(), clock: new_paint_clock(), line_widths: host_widths_open() };
 }
 
 fn win_first_language() -> i64 {
@@ -620,7 +624,7 @@ fn win_find_patch(var canvas: WinCanvas, overlay: Overlay, texts: Words) -> bool
             }
         }
     }
-    return painted_cover(var canvas.painted, overlay.count) and painted_small(canvas.painted, canvas.width, canvas.height);
+    return painted_small(canvas.painted, canvas.width, canvas.height);
 }
 
 fn win_paint_patch(var canvas: WinCanvas, overlay: Overlay, texts: Words) -> void {
@@ -1015,6 +1019,19 @@ struct WinShot {
     pixels: usize,
 }
 
+fn win_copy_rows_into(pixels: usize, data: usize, row: i64, width: i64, height: i64) -> void {
+    let bytes = width * 4;
+    if row == bytes {
+        // SAFETY: data holds row * height bytes while the texture is mapped; pixels holds bytes * height bytes.
+        unsafe memcpy(pixels, data, cast<usize>(bytes * height));
+        return;
+    }
+    for 0..height |y| {
+        // SAFETY: each row of data holds at least bytes bytes and each row of pixels holds bytes bytes.
+        unsafe memcpy(pixels + cast<usize>(y * bytes), data + cast<usize>(y * row), cast<usize>(bytes));
+    }
+}
+
 fn win_copy_shot(data: usize, row: i64, width: i64, height: i64) -> WinShot {
     let none = WinShot { bitmap: 0, pixels: 0 };
     if data == 0 {
@@ -1026,15 +1043,7 @@ fn win_copy_shot(data: usize, row: i64, width: i64, height: i64) -> WinShot {
     if pixels == 0 {
         return none;
     }
-    // SAFETY: data holds row * height bytes while the texture is mapped.
-    let from = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const u8>>(data), row * height);
-    // SAFETY: pixels holds size bytes until VirtualFree.
-    let to = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<u8>>(pixels), size);
-    for 0..height |y| {
-        for 0..width * 4 |x| {
-            to[y * width * 4 + x] = from[y * row + x];
-        }
-    }
+    win_copy_rows_into(pixels, data, row, width, height);
     let bitmap = win_photo_bitmap(pixels, width, height);
     if bitmap == 0 {
         // SAFETY: pixels came from VirtualAlloc.
@@ -1054,43 +1063,66 @@ fn win_drop_shot(bitmap: usize, pixels: usize) -> void {
 }
 
 pub fn win_canvas_put_photo(var canvas: WinCanvas, slot: i64, data: usize, row: i64, width: i64, height: i64) -> bool {
-    if slot < 0 or slot >= max_photos() {
+    if slot < 0 or slot >= max_photos() or data == 0 {
         return false;
+    }
+    if canvas.photos[slot] != 0 and canvas.photo_w[slot] == width and canvas.photo_h[slot] == height {
+        win_copy_rows_into(canvas.photo_pixels[slot], data, row, width, height);
+        painted_touch_photo(var canvas.painted, slot);
+        return true;
     }
     let made = win_copy_shot(data, row, width, height);
     if made.bitmap == 0 {
         return false;
     }
-    painted_forget(var canvas.painted);
     win_drop_shot(canvas.photos[slot], canvas.photo_pixels[slot]);
     canvas.photos[slot] = made.bitmap;
     canvas.photo_pixels[slot] = made.pixels;
+    canvas.photo_w[slot] = width;
+    canvas.photo_h[slot] = height;
+    painted_touch_photo(var canvas.painted, slot);
     return true;
 }
 
 pub fn win_canvas_put_view(var canvas: WinCanvas, slot: i64, data: usize, row: i64, width: i64, height: i64) -> bool {
-    if slot < 0 or slot >= max_views() {
+    if slot < 0 or slot >= max_views() or data == 0 {
         return false;
+    }
+    if canvas.views[slot] != 0 and canvas.view_w[slot] == width and canvas.view_h[slot] == height {
+        win_copy_rows_into(canvas.view_pixels[slot], data, row, width, height);
+        painted_touch_view(var canvas.painted, slot);
+        return true;
     }
     let made = win_copy_shot(data, row, width, height);
     if made.bitmap == 0 {
         return false;
     }
-    painted_forget(var canvas.painted);
     win_drop_shot(canvas.views[slot], canvas.view_pixels[slot]);
     canvas.views[slot] = made.bitmap;
     canvas.view_pixels[slot] = made.pixels;
+    canvas.view_w[slot] = width;
+    canvas.view_h[slot] = height;
+    painted_touch_view(var canvas.painted, slot);
     return true;
+}
+
+pub fn win_canvas_drop_view(var canvas: WinCanvas, slot: i64) -> void {
+    if slot < 0 or slot >= max_views() {
+        return;
+    }
+    if canvas.views[slot] != 0 {
+        win_drop_shot(canvas.views[slot], canvas.view_pixels[slot]);
+        canvas.views[slot] = 0;
+        canvas.view_pixels[slot] = 0;
+        canvas.view_w[slot] = 0;
+        canvas.view_h[slot] = 0;
+        painted_touch_view(var canvas.painted, slot);
+    }
 }
 
 pub fn win_canvas_drop_views(var canvas: WinCanvas) -> void {
     for 0..max_views() |slot| {
-        if canvas.views[slot] != 0 {
-            win_drop_shot(canvas.views[slot], canvas.view_pixels[slot]);
-            canvas.views[slot] = 0;
-            canvas.view_pixels[slot] = 0;
-            painted_forget(var canvas.painted);
-        }
+        win_canvas_drop_view(var canvas, slot);
     }
 }
 
@@ -1117,8 +1149,98 @@ pub fn win_canvas_photo_stand_in(var canvas: WinCanvas) -> void {
     painted_forget(var canvas.painted);
 }
 
+fn win_draw_view_fast(var canvas: WinCanvas, it: Overlay, i: i64, s: f64, slot: i64) -> bool {
+    let g = canvas.graphics;
+    if g == 0 or canvas.only >= 0 or g == canvas.layers.scratch.graphics or g == canvas.light.graphics {
+        return false;
+    }
+    if it.kind[i] != 6 or it.rot[i] != 0 or it.flip[i] != 0 or it.c[i] > 0 or it.clip_w[i] >= 0 or it.dash[i] == -1 or image_warped(it, i) {
+        return false;
+    }
+    if cast<i64>(it.color[i]) != 16777215 or it.alpha[i] < 1000 {
+        return false;
+    }
+    let src_ptr = canvas.view_pixels[slot];
+    let sw = canvas.view_w[slot];
+    let sh = canvas.view_h[slot];
+    if src_ptr == 0 or sw <= 0 or sh <= 0 {
+        return false;
+    }
+    let w = cast<f64>(it.w[i]) * s;
+    let h = cast<f64>(it.h[i]) * s;
+    if w <= 0.0 or h <= 0.0 {
+        return true;
+    }
+    let left = cast<f64>(it.x[i]) * s - w * 0.5;
+    let top = cast<f64>(it.y[i]) * s - h * 0.5;
+    let right = left + w;
+    let bottom = top + h;
+    let dx0 = math::max<i64>(math::max<i64>(cast<i64>(math::floor<f64>(left + 0.5)), canvas.area.x0), 0);
+    let dy0 = math::max<i64>(math::max<i64>(cast<i64>(math::floor<f64>(top + 0.5)), canvas.area.y0), 0);
+    let dx1 = math::min<i64>(math::min<i64>(cast<i64>(math::floor<f64>(right + 0.5)), canvas.area.x1), canvas.width);
+    let dy1 = math::min<i64>(math::min<i64>(cast<i64>(math::floor<f64>(bottom + 0.5)), canvas.area.y1), canvas.height);
+    if dx1 <= dx0 or dy1 <= dy0 {
+        return true;
+    }
+    // SAFETY: g is valid; flushing finishes earlier GDI+ draws before writing pixels directly.
+    unsafe GdipFlush(g, 1);
+    let dw = canvas.width;
+    // SAFETY: pixels holds width * height BGRA u32 pixels.
+    let dst = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<u32>>(canvas.pixels), dw * canvas.height);
+    // SAFETY: view_pixels[slot] holds sw * sh BGRA u32 pixels.
+    let src = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const u32>>(src_ptr), sw * sh);
+    let sx_scale = cast<f64>(sw) / w;
+    let sy_scale = cast<f64>(sh) / h;
+    let u_step = cast<i64>(math::round<f64>(sx_scale * 65536.0));
+    let u_start = cast<i64>(math::round<f64>(((cast<f64>(dx0) + 0.5 - left) * sx_scale - 0.5) * 65536.0));
+    let max_u = (sw - 1) * 65536;
+    let max_sy = sh - 1;
+    let max_sx = sw - 1;
+    for dy0..dy1 |y| {
+        let fy = (cast<f64>(y) + 0.5 - top) * sy_scale - 0.5;
+        let clamped_fy = math::clamp<f64>(fy, 0.0, cast<f64>(max_sy));
+        let sy0 = cast<i64>(math::floor<f64>(clamped_fy));
+        let sy1 = math::min<i64>(sy0 + 1, max_sy);
+        let wy = cast<u32>(math::round<f64>((clamped_fy - cast<f64>(sy0)) * 256.0));
+        let iwy: u32 = 256 - wy;
+        let row0 = sy0 * sw;
+        let row1 = sy1 * sw;
+        let drow = y * dw;
+        var u = u_start;
+        for dx0..dx1 |x| {
+            var cu = u;
+            if cu < 0 {
+                cu = 0;
+            } else if cu > max_u {
+                cu = max_u;
+            }
+            let sx0 = cu >> 16;
+            let sx1 = math::min<i64>(sx0 + 1, max_sx);
+            let wx = cast<u32>((cu >> 8) & 255);
+            let iwx: u32 = 256 - wx;
+            let p00 = src[row0 + sx0];
+            let p10 = src[row0 + sx1];
+            let p01 = src[row1 + sx0];
+            let p11 = src[row1 + sx1];
+            let rb0 = (((p00 & 16711935) * iwx + (p10 & 16711935) * wx + 8388736) >> 8) & 16711935;
+            let g0 = (((p00 >> 8) & 255) * iwx + ((p10 >> 8) & 255) * wx + 128) >> 8;
+            let rb1 = (((p01 & 16711935) * iwx + (p11 & 16711935) * wx + 8388736) >> 8) & 16711935;
+            let g1 = (((p01 >> 8) & 255) * iwx + ((p11 >> 8) & 255) * wx + 128) >> 8;
+            let rb = ((rb0 * iwy + rb1 * wy + 8388736) >> 8) & 16711935;
+            let gg = (g0 * iwy + g1 * wy + 128) >> 8;
+            dst[drow + x] = 4278190080 | rb | (gg << 8);
+            u = u + u_step;
+        }
+    }
+    return true;
+}
+
 fn win_draw_image(g: usize, var canvas: WinCanvas, it: Overlay, i: i64, s: f64) -> void {
     let id = cast<i64>(it.text[i]);
+    let seen = view_slot_of(id);
+    if seen >= 0 and win_draw_view_fast(var canvas, it, i, s, seen) {
+        return;
+    }
     let image = win_picture_of(canvas, id);
     if image == 0 {
         return;
