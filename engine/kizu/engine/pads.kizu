@@ -336,6 +336,32 @@ fn pad_nintendo_standard_report(data: []u8, keys: i64, sticks: i64) -> PadReport
     return PadReport { ok: true, buttons: b, axes: axes };
 }
 
+fn pad_switch2_usb_report(data: []u8) -> PadReport {
+    let first = data[3];
+    let second = data[4];
+    let third = data[5];
+    var b = 0;
+    b = pad_add(b, pad_flag(first, 1), pad_a());
+    b = pad_add(b, pad_flag(first, 2), pad_b());
+    b = pad_add(b, pad_flag(first, 4), pad_x());
+    b = pad_add(b, pad_flag(first, 8), pad_y());
+    b = pad_add(b, pad_flag(first, 16), pad_right_shoulder());
+    b = pad_add(b, pad_flag(first, 32), pad_right_trigger());
+    b = pad_add(b, pad_flag(first, 64), pad_start());
+    b = pad_add(b, pad_flag(first, 128), pad_right_stick());
+    b = pad_add(b, pad_flag(second, 1), pad_down());
+    b = pad_add(b, pad_flag(second, 2), pad_right());
+    b = pad_add(b, pad_flag(second, 4), pad_left());
+    b = pad_add(b, pad_flag(second, 8), pad_up());
+    b = pad_add(b, pad_flag(second, 16), pad_left_shoulder());
+    b = pad_add(b, pad_flag(second, 32), pad_left_trigger());
+    b = pad_add(b, pad_flag(second, 64), pad_select());
+    b = pad_add(b, pad_flag(second, 128), pad_left_stick());
+    b = pad_add(b, pad_flag(third, 1), pad_home());
+    let axes = [4]i64{ pad_packed_axis(pad_packed_x(data, 6), 1), pad_packed_axis(pad_packed_y(data, 6), -1), pad_packed_axis(pad_packed_x(data, 9), 1), pad_packed_axis(pad_packed_y(data, 9), -1) };
+    return PadReport { ok: true, buttons: b, axes: axes };
+}
+
 pub fn pad_read_report(vendor: i64, product: i64, data: []u8) -> PadReport {
     let n = mem::len(data);
     if n < 10 {
@@ -366,8 +392,13 @@ pub fn pad_read_report(vendor: i64, product: i64, data: []u8) -> PadReport {
         if id == 48 and n >= 12 {
             return pad_nintendo_standard_report(data, 3, 6);
         }
-    } else if pad_is_switch2_pro(vendor, product) and id == 5 and n >= 17 {
-        return pad_nintendo_standard_report(data, 4, 11);
+    } else if pad_is_switch2_pro(vendor, product) {
+        if id == 9 and n >= 12 {
+            return pad_switch2_usb_report(data);
+        }
+        if id == 5 and n >= 17 {
+            return pad_nintendo_standard_report(data, 4, 11);
+        }
     }
     return no_pad_report();
 }
