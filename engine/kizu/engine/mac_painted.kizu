@@ -23,6 +23,10 @@ pub struct Painted {
     patch_y0: [32]i64,
     patch_x1: [32]i64,
     patch_y1: [32]i64,
+    view_gen: [4]i64,
+    view_kept: [4]i64,
+    photo_gen: [8]i64,
+    photo_kept: [8]i64,
 }
 
 pub struct PaintBox {
@@ -41,7 +45,7 @@ fn arg_fields() -> i64 {
 }
 
 pub fn new_painted() -> Painted {
-    return Painted { items: 0, args: 0, count: 0, grid: 0, text_cell: 0, args_used: 0, words: fixed_words(no_text), width: 0, height: 0, valid: false, serial: 0, whole: true, patches: 0, box_x0: [4096]i32{}, box_y0: [4096]i32{}, box_x1: [4096]i32{}, box_y1: [4096]i32{}, patch_x0: [32]i64{}, patch_y0: [32]i64{}, patch_x1: [32]i64{}, patch_y1: [32]i64{} };
+    return Painted { items: 0, args: 0, count: 0, grid: 0, text_cell: 0, args_used: 0, words: fixed_words(no_text), width: 0, height: 0, valid: false, serial: 0, whole: true, patches: 0, box_x0: [4096]i32{}, box_y0: [4096]i32{}, box_x1: [4096]i32{}, box_y1: [4096]i32{}, patch_x0: [32]i64{}, patch_y0: [32]i64{}, patch_x1: [32]i64{}, patch_y1: [32]i64{}, view_gen: [4]i64{}, view_kept: [4]i64{}, photo_gen: [8]i64{}, photo_kept: [8]i64{} };
 }
 
 fn item_values(o: Overlay, i: i64) -> [35]i64 {
@@ -89,6 +93,35 @@ fn kept_item_args(painted: Painted, o: Overlay, i: i64) -> bool {
     return true;
 }
 
+fn item_media_changed(painted: Painted, o: Overlay, i: i64) -> bool {
+    let kind = o.kind[i];
+    if (kind != 6 and kind != 8) or (o.alpha[i] <= 0 and o.alpha2[i] <= 0) {
+        return false;
+    }
+    let id = cast<i64>(o.text[i]);
+    let view = view_slot_of(id);
+    if view >= 0 {
+        return painted.view_gen[view] != painted.view_kept[view];
+    }
+    let photo = photo_slot_of(id);
+    if photo >= 0 {
+        return painted.photo_gen[photo] != painted.photo_kept[photo];
+    }
+    return false;
+}
+
+pub fn painted_touch_view(var painted: Painted, slot: i64) -> void {
+    if slot >= 0 and slot < max_views() {
+        painted.view_gen[slot] = painted.view_gen[slot] + 1;
+    }
+}
+
+pub fn painted_touch_photo(var painted: Painted, slot: i64) -> void {
+    if slot >= 0 and slot < max_photos() {
+        painted.photo_gen[slot] = painted.photo_gen[slot] + 1;
+    }
+}
+
 pub fn painted_forget(var painted: Painted) -> void {
     painted.valid = false;
 }
@@ -102,7 +135,7 @@ pub fn painted_same(painted: Painted, overlay: Overlay, words: Words, width: i64
         return false;
     }
     for 0..overlay.count |i| {
-        if !kept_item(painted, overlay, i) {
+        if !kept_item(painted, overlay, i) or item_media_changed(painted, overlay, i) {
             return false;
         }
     }
@@ -151,6 +184,12 @@ pub fn painted_keep(var painted: Painted, overlay: Overlay, words: Words, width:
     painted.words = copy_words(words);
     painted.width = width;
     painted.height = height;
+    for 0..max_views() |slot| {
+        painted.view_kept[slot] = painted.view_gen[slot];
+    }
+    for 0..max_photos() |slot| {
+        painted.photo_kept[slot] = painted.photo_gen[slot];
+    }
     painted.valid = true;
     painted.serial = painted.serial + 1;
 }
@@ -172,7 +211,7 @@ pub fn painted_changed(painted: Painted, overlay: Overlay, i: i64) -> bool {
     if i >= painted.count or i >= overlay.count {
         return true;
     }
-    return !kept_item(painted, overlay, i) or !kept_item_args(painted, overlay, i);
+    return !kept_item(painted, overlay, i) or !kept_item_args(painted, overlay, i) or item_media_changed(painted, overlay, i);
 }
 
 pub fn painted_box(painted: Painted, i: i64) -> PaintBox {
