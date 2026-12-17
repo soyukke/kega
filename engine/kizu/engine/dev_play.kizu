@@ -33,6 +33,10 @@ pub fn dev_hotkey_bookmark() -> i64 {
     return 8;
 }
 
+pub fn dev_hotkey_toggle_bar() -> i64 {
+    return 16;
+}
+
 pub fn dev_is_recorded_event(kind: i64) -> bool {
     return (kind >= 1 and kind <= 5) or (kind >= 11 and kind <= 20) or kind == 23 or kind == 27;
 }
@@ -74,14 +78,24 @@ pub struct DevPlay {
     pub bookmark_path_len: i64,
     pub restart_path: [512]u8,
     pub restart_path_len: i64,
+    pub seek_path: [512]u8,
+    pub seek_path_len: i64,
     pub scene_name: [128]u8,
     pub scene_name_len: i64,
+    pub scene_count: i64,
+    pub scene_ids: [1024]u8,
+    pub scene_id_off: [16]i64,
+    pub scene_id_len: [16]i64,
+    pub scene_labels: [1024]u8,
+    pub scene_label_off: [16]i64,
+    pub scene_label_len: [16]i64,
     pub title_base: [128]u8,
     pub title_base_len: i64,
     pub saved_flash: i64,
     pub last_title_frame: i64,
     pub last_title_state: i64,
     pub saves_applied: bool,
+    pub bar: DevBarState,
 }
 
 pub fn dev_play_env_enabled() -> bool {
@@ -151,6 +165,17 @@ fn dev_set_restart_path(var d: []DevPlay, src: []u8) -> void {
         d[0].restart_path[i] = src[i];
     }
     d[0].restart_path_len = n;
+}
+
+fn dev_set_seek_path(var d: []DevPlay, src: []u8) -> void {
+    var n = mem::len(src);
+    if n > 512 {
+        n = 512;
+    }
+    for 0..n |i| {
+        d[0].seek_path[i] = src[i];
+    }
+    d[0].seek_path_len = n;
 }
 
 fn dev_is_space(c: u8) -> bool {
@@ -281,12 +306,15 @@ pub fn dev_play_reset(var d: []DevPlay, title: []u8) -> void {
     d[0].dt_cursor = 0;
     d[0].bookmark_path_len = 0;
     d[0].restart_path_len = 0;
+    d[0].seek_path_len = 0;
     d[0].scene_name_len = 0;
+    d[0].scene_count = 0;
     dev_set_title_base(var d, title);
     d[0].saved_flash = 0;
     d[0].last_title_frame = -1;
     d[0].last_title_state = -1;
     d[0].saves_applied = false;
+    d[0].bar = new_dev_bar_state();
 }
 
 pub fn dev_play_parse(var d: []DevPlay, text: []u8) -> void {
@@ -473,13 +501,19 @@ pub fn dev_play_init_from_env(var d: []DevPlay, title: []u8) -> void {
     if std::process::env("KEGA_DEV_RESTART_OUT") |raw| {
         dev_set_restart_path(var d, raw);
     }
+    if std::process::env("KEGA_DEV_SEEK_OUT") |raw| {
+        dev_set_seek_path(var d, raw);
+    }
+    if std::process::env("KEGA_DEV_SCENES") |raw| {
+        dev_play_parse_scenes(var d, raw);
+    }
     if std::process::env("KEGA_DEV_AUTO_EXIT") |raw| {
         if mem::equal_bytes(raw, "1") {
             d[0].auto_exit = true;
         }
     }
     d[0].seeking = d[0].target_frame > 0;
-    if !d[0].seeking {
+    if !d[0].seeking and !d[0].start_paused {
         dev_play_truncate_from(var d, 0);
     }
     d[0].paused = !d[0].seeking and d[0].start_paused;
@@ -748,6 +782,48 @@ pub fn dev_play_write_restart(d: []DevPlay) -> bool {
     let path = pview[0..d[0].restart_path_len];
     std::fs::write_file(io, path, "restart") catch return false;
     return true;
+}
+
+fn dev_write_control_bytes(d: []DevPlay, bytes: []u8) -> bool {
+    var path_buf = [512]u8{};
+    var path_len = 0;
+    if d[0].seek_path_len > 0 {
+        path_len = d[0].seek_path_len;
+        for 0..path_len |i| {
+            path_buf[i] = d[0].seek_path[i];
+        }
+    } else if d[0].restart_path_len > 0 {
+        path_len = d[0].restart_path_len;
+        for 0..path_len |i| {
+            path_buf[i] = d[0].restart_path[i];
+        }
+    } else {
+        return false;
+    }
+    let pview = path_buf.as_bytes();
+    return dev_atomic_write(pview[0..path_len], bytes);
+}
+
+pub fn dev_play_write_seek(d: []DevPlay, target_frame: i64, paused: bool) -> bool {
+    let allocator = mem::page_allocator();
+    var out = std::string::new_alloc(allocator);
+    defer out.deinit(allocator);
+    if !dev_format_seek_flag(d, target_frame, paused, var out) {
+        return false;
+    }
+    let bytes = out.as_bytes();
+    return dev_write_control_bytes(d, bytes);
+}
+
+pub fn dev_play_write_scene(d: []DevPlay, scene_idx: i64) -> bool {
+    let allocator = mem::page_allocator();
+    var out = std::string::new_alloc(allocator);
+    defer out.deinit(allocator);
+    if !dev_format_scene_flag(d, scene_idx, var out) {
+        return false;
+    }
+    let bytes = out.as_bytes();
+    return dev_write_control_bytes(d, bytes);
 }
 
 fn dev_buf_put(var buf: [256]u8, pos: i64, text: []u8) -> i64 {
