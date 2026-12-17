@@ -324,6 +324,7 @@ for (const problem of checkWebSave()) fail(problem);
     ["Switch Pro", 1406, 8201, fill(12, [63, 2, 2, 8, 0, 128, 0, 128, 0, 128, 0, 128]), "true 514 0 0 0 0"],
     ["Switch Pro standard 0x30", 1406, 8201, fill(64, [48, 0, 128, 8, 2, 2, 0, 8, 128, 0, 8, 128]), "true 4610 0 0 0 0"],
     ["Switch 2 Pro at rest (captured)", 1406, 8297, fill(64, [5, 253, 117, 9, 0, 0, 0, 0, 0, 0, 0, 175, 23, 135, 0, 105, 130]), "true 0 -54 -75 170 -25"],
+    ["Switch 2 Pro USB 0x09 at rest (captured)", 1406, 8297, fill(64, [9, 134, 32, 0, 0, 0, 142, 151, 137, 1, 217, 130, 56]), "true 0 -76 -102 171 -30"],
     ["other report", 1356, 3302, fill(64, [9]), "false 0 0 0 0 0"],
   ];
   for (const [name, vendor, product, bytes, expect] of cases) {
