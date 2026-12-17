@@ -57,6 +57,7 @@ struct WinWndState {
     event_wparam: [256]usize,
     event_lparam: [256]i64,
     raw_queue: usize,
+    dev_keys_on: i32,
 }
 
 @link_library("kernel32")
@@ -420,7 +421,8 @@ export "c" fn win_wnd_proc(hwnd: usize, msg: u32, wparam: usize, lparam: i64) ->
             // SAFETY: DefWindowProcW cleans up WM_INPUT after GetRawInputData has copied the payload.
             return unsafe DefWindowProcW(hwnd, msg, wparam, lparam);
         }
-        let is_input = msg == 254 or msg == 256 or msg == 257 or msg == 512 or msg == 513 or msg == 514 or msg == 516 or msg == 517 or msg == 522;
+        let is_dev_f10 = msg == 260 and wparam == 121 and st[0].dev_keys_on != 0;
+        let is_input = is_dev_f10 or msg == 254 or msg == 256 or msg == 257 or msg == 512 or msg == 513 or msg == 514 or msg == 516 or msg == 517 or msg == 522;
         if is_input {
             let tail = st[0].event_tail;
             let next = (tail + 1) & 255;
@@ -466,6 +468,15 @@ pub fn win_window_set_cursor(w: WinWindow, cursor: usize) -> void {
         // SAFETY: w.state points to a live heap-allocated WinWndState.
         var st = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<WinWndState>>(w.state), 1);
         st[0].cursor_handle = cursor;
+    }
+}
+
+pub fn win_window_enable_dev_keys(var w: WinWindow) -> void {
+    w.dev_keys_on = true;
+    if w.state != 0 {
+        // SAFETY: w.state points to a live heap-allocated WinWndState.
+        var st = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<WinWndState>>(w.state), 1);
+        st[0].dev_keys_on = 1;
     }
 }
 
@@ -696,7 +707,7 @@ pub fn win_pump(var w: WinWindow, var events: Events) -> void {
             let raw = WinMsg { hwnd: w.hwnd, message: kind, wparam: ev_wparam, lparam: ev_lparam, time: 0, x: 0, y: 0, private: 0 };
             if kind == 254 and raw.wparam == 2 {
                 win_raw_pads_removed(var w.raw_pads, cast<usize>(raw.lparam));
-            } else if kind == 256 {
+            } else if kind == 256 or (kind == 260 and raw.wparam == 121) {
                 win_key_pressed(var w, raw, var events);
             } else if kind == 257 {
                 let vk = cast<i64>(raw.wparam % 256);
@@ -972,6 +983,10 @@ fn win_key_pressed(var w: WinWindow, msg: WinMsg, var events: Events) -> void {
         }
         if vk_dev == 120 {
             w.dev_hotkeys = w.dev_hotkeys | dev_hotkey_bookmark();
+            return;
+        }
+        if vk_dev == 121 {
+            w.dev_hotkeys = w.dev_hotkeys | dev_hotkey_toggle_bar();
             return;
         }
     }

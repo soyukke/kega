@@ -247,7 +247,7 @@ pub fn open_win(title: []u8, texts: fn(i64) -> []u8) -> Win {
     var window = open_win_window(title);
     let dev_ptr = win_dev_open(title);
     if dev_ptr != 0 {
-        window.dev_keys_on = true;
+        win_window_enable_dev_keys(var window);
     }
     let init = win_create_device_and_swap(window.hwnd, false);
     var gpu = win_open_gpu(init.device, init.context);
@@ -403,6 +403,57 @@ fn win_raw_to_events(var win: Win, shown: Frame) -> void {
     }
 }
 
+struct WinDevBarAction {
+    action: i64,
+    value: i64,
+}
+
+fn win_dev_bar_filter_raw(var win: Win, var dview: []DevPlay) -> WinDevBarAction {
+    if win.window.captured {
+        return WinDevBarAction { action: dev_bar_action_none(), value: 0 };
+    }
+    let layout = dev_bar_layout(dview, stage_aspect());
+    var max_frame = dview[0].total_frames;
+    if dview[0].current_frame > max_frame {
+        max_frame = dview[0].current_frame;
+    }
+    var action = dev_bar_action_none();
+    var value: i64 = 0;
+    var keep: i64 = 0;
+    var bar = dview[0].bar;
+    for 0..win.raw.count |i| {
+        let kind = win.raw.kind[i];
+        let a = win.raw.a[i];
+        let b = win.raw.b[i];
+        let c = win.raw.c[i];
+        let res = dev_bar_input(var bar, layout, dview[0].current_frame, max_frame, kind, a, b, c);
+        if res.action != dev_bar_action_none() {
+            action = res.action;
+            value = res.value;
+        }
+        if res.consumed {
+            if res.just_entered {
+                win.raw.kind[keep] = event_pointer_leave();
+                win.raw.a[keep] = 0;
+                win.raw.b[keep] = 0;
+                win.raw.c[keep] = 0;
+                keep = keep + 1;
+            }
+        } else {
+            if keep != i {
+                win.raw.kind[keep] = kind;
+                win.raw.a[keep] = a;
+                win.raw.b[keep] = b;
+                win.raw.c[keep] = c;
+            }
+            keep = keep + 1;
+        }
+    }
+    dview[0].bar = bar;
+    win.raw.count = keep;
+    return WinDevBarAction { action: action, value: value };
+}
+
 fn win_dev_begin(var win: Win, shown: Frame) -> i64 {
     // SAFETY: win.dev is a live heap-leaked DevPlay buffer.
     var dview = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<DevPlay>>(win.dev), 1);
@@ -421,10 +472,15 @@ fn win_dev_begin(var win: Win, shown: Frame) -> i64 {
         let micros = dev_play_emit_frame(var dview, cur_frame, var win.events);
         let next_frame = cur_frame + 1;
         dview[0].current_frame = next_frame;
+        if next_frame > dview[0].total_frames {
+            dview[0].total_frames = next_frame;
+        }
         if next_frame >= dview[0].target_frame {
             dview[0].seeking = false;
             dview[0].paused = dview[0].start_paused;
-            dev_play_truncate_from(var dview, next_frame);
+            if !dview[0].paused {
+                dev_play_truncate_from(var dview, next_frame);
+            }
             win.last = win_now();
             win.raw.count = 0;
             win_pump(var win.window, var win.raw);
@@ -449,19 +505,59 @@ fn win_dev_begin(var win: Win, shown: Frame) -> i64 {
     win_pump(var win.window, var win.raw);
     if win.window.focus_just_lost {
         win_rumble_off(win.pads);
+        var lost_bar = dview[0].bar;
+        dev_bar_cancel_capture(var lost_bar);
+        dview[0].bar = lost_bar;
     }
+    let bar_act = win_dev_bar_filter_raw(var win, var dview);
     let hk = win.window.dev_hotkeys;
-    if (hk & dev_hotkey_restart()) != 0 {
+    if (hk & dev_hotkey_toggle_bar()) != 0 or bar_act.action == dev_bar_action_toggle() {
+        var tog_bar = dview[0].bar;
+        tog_bar.collapsed = !tog_bar.collapsed;
+        dev_bar_cancel_capture(var tog_bar);
+        dview[0].bar = tog_bar;
+    }
+    if (hk & dev_hotkey_restart()) != 0 or bar_act.action == dev_bar_action_restart() {
         let _ = dev_play_write_restart(dview);
         win_rumble_off(win.pads);
         win.quitting = true;
         return 0;
     }
-    if (hk & dev_hotkey_bookmark()) != 0 {
+    if bar_act.action == dev_bar_action_scene() {
+        let _ = dev_play_write_scene(dview, bar_act.value);
+        win_rumble_off(win.pads);
+        win.quitting = true;
+        return 0;
+    }
+    if bar_act.action == dev_bar_action_seek() {
+        let target = bar_act.value;
+        if target > dview[0].current_frame {
+            win_rumble_off(win.pads);
+            win_release_held(var win.window, var win.events);
+            dview[0].target_frame = target;
+            dview[0].start_paused = true;
+            dview[0].seeking = true;
+            win_host_events(var win);
+            win.last = win_now();
+            win.last_dt = 0.0;
+            win_mark(var win.times, span_events());
+            return 0;
+        } else if target < dview[0].current_frame {
+            let _ = dev_play_write_seek(dview, target, true);
+            win_rumble_off(win.pads);
+            win.quitting = true;
+            return 0;
+        } else {
+            dview[0].paused = true;
+            win_rumble_off(win.pads);
+        }
+    }
+    if (hk & dev_hotkey_bookmark()) != 0 or bar_act.action == dev_bar_action_bookmark() {
         let _ = dev_play_save_bookmark(var dview);
     }
-    if (hk & dev_hotkey_pause()) != 0 {
+    if (hk & dev_hotkey_pause()) != 0 or bar_act.action == dev_bar_action_pause() {
         dview[0].paused = !dview[0].paused;
+        dview[0].bar.dragging_seek = false;
         if dview[0].paused {
             win_rumble_off(win.pads);
             win_release_held(var win.window, var win.events);
@@ -473,9 +569,10 @@ fn win_dev_begin(var win: Win, shown: Frame) -> i64 {
             win.last = win_now();
         }
     }
-    if (hk & dev_hotkey_step()) != 0 {
+    if (hk & dev_hotkey_step()) != 0 or bar_act.action == dev_bar_action_step() {
         dview[0].paused = true;
         dview[0].step_once = true;
+        dview[0].bar.dragging_seek = false;
     }
     if dview[0].saved_flash > 0 {
         dview[0].saved_flash = dview[0].saved_flash - 1;
@@ -487,10 +584,27 @@ fn win_dev_begin(var win: Win, shown: Frame) -> i64 {
         win_mark(var win.times, span_events());
         return 0;
     }
+    let rec_frame = dview[0].current_frame;
+    if dview[0].step_once and rec_frame < dview[0].total_frames {
+        dview[0].step_once = false;
+        win_host_events(var win);
+        let micros = dev_play_emit_frame(var dview, rec_frame, var win.events);
+        dview[0].current_frame = rec_frame + 1;
+        win.last = win_now();
+        if micros > 0 {
+            win.last_dt = cast<f64>(micros) / 1000000.0;
+        } else {
+            win.last_dt = 1.0 / 60.0;
+        }
+        win_mark(var win.times, span_events());
+        return micros;
+    }
+    if rec_frame < dview[0].total_frames {
+        dev_play_truncate_from(var dview, rec_frame);
+    }
     win_raw_to_events(var win, shown);
     win_poll_pads(var win.pads, var win.window.raw_pads, var win.events);
     win_host_events(var win);
-    let rec_frame = dview[0].current_frame;
     for 0..win.events.count |i| {
         dev_play_record_event(var dview, rec_frame, win.events.kind[i], win.events.a[i], win.events.b[i], win.events.c[i]);
     }
@@ -512,6 +626,9 @@ fn win_dev_begin(var win: Win, shown: Frame) -> i64 {
     }
     dev_play_record_dt(var dview, rec_frame, micros);
     dview[0].current_frame = rec_frame + 1;
+    if dview[0].current_frame > dview[0].total_frames {
+        dview[0].total_frames = dview[0].current_frame;
+    }
     if micros > 0 {
         win.last_dt = cast<f64>(micros) / 1000000.0;
     } else {
@@ -745,7 +862,27 @@ pub fn win_draw(var win: Win, var frame: Frame) -> void {
         }
     }
     win_mark(var win.times, span_game());
-    win_cursor(var win, frame);
+    if win.dev != 0 {
+        // SAFETY: win.dev is a live heap-leaked DevPlay buffer.
+        let dview = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const DevPlay>>(win.dev), 1);
+        if dview[0].bar.hover_in or dview[0].bar.dragging_seek {
+            let saved_cursor = frame.cursor;
+            let saved_cursor_img = frame.cursor_image;
+            frame.cursor_image = -1;
+            if dview[0].bar.dragging_seek or dview[0].bar.hover_part >= dev_part_toggle() {
+                frame.cursor = 1;
+            } else {
+                frame.cursor = 0;
+            }
+            win_cursor(var win, frame);
+            frame.cursor = saved_cursor;
+            frame.cursor_image = saved_cursor_img;
+        } else {
+            win_cursor(var win, frame);
+        }
+    } else {
+        win_cursor(var win, frame);
+    }
     warn_scene_lost(var win.lost_warn, frame.scene);
     win_play_sounds_dt(var win.audio, frame.sound, win.last_dt);
     win_music_frame(win.audio.engine, var win.audio.music, frame.sound);
@@ -830,7 +967,21 @@ pub fn win_draw(var win: Win, var frame: Frame) -> void {
     win_mark(var win.times, span_host());
     win_take_views(var win.gpu, var win.canvas, frame.scene, width, height, stage);
     win_mark(var win.times, span_views());
-    win_paint_canvas(var win.canvas, cast<i64>(stage.width + 0.5), cast<i64>(stage.height + 0.5), frame.overlay, win.words);
+    if win.dev != 0 {
+        // SAFETY: win.dev is a live heap-leaked DevPlay buffer.
+        let dview = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const DevPlay>>(win.dev), 1);
+        let saved_count = frame.overlay.count;
+        let saved_args = frame.overlay.args_used;
+        let saved_limit = frame.overlay.limit;
+        frame.overlay.limit = overlay_capacity();
+        dev_bar_draw(var frame.overlay, dview, stage_aspect());
+        win_paint_canvas(var win.canvas, cast<i64>(stage.width + 0.5), cast<i64>(stage.height + 0.5), frame.overlay, win.words);
+        frame.overlay.count = saved_count;
+        frame.overlay.args_used = saved_args;
+        frame.overlay.limit = saved_limit;
+    } else {
+        win_paint_canvas(var win.canvas, cast<i64>(stage.width + 0.5), cast<i64>(stage.height + 0.5), frame.overlay, win.words);
+    }
     win_mark(var win.times, span_paint());
     win_draw_3d(var win.gpu, frame.scene, win.target, width, height, stage);
     win_draw_panoramas(var win.gpu, frame.overlay, var win.canvas, stage);

@@ -1,0 +1,329 @@
+import probe::engine;
+import std;
+import std::mem;
+
+fn assert_eq(got: i64, want: i64, label: []u8) -> bool {
+    if got != want {
+        print(label);
+        return false;
+    }
+    return true;
+}
+
+fn assert_true(cond: bool, label: []u8) -> bool {
+    if !cond {
+        print(label);
+        return false;
+    }
+    return true;
+}
+
+fn center_x(r: engine::DevBarRect) -> i64 {
+    return cast<i64>((r.x0 + r.x1) * 0.5);
+}
+
+fn center_y(r: engine::DevBarRect) -> i64 {
+    return cast<i64>((r.y0 + r.y1) * 0.5);
+}
+
+fn test_scenes_and_layout(var d: []engine::DevPlay) -> bool {
+    engine::dev_play_reset(var d, "Sample");
+    d[0].on = true;
+    engine::dev_play_parse_scenes(var d, "intro=Intro Scene|boss=Boss Fight|plain||empty_lbl=");
+    if !assert_eq(d[0].scene_count, 4, "scene_count") {
+        return false;
+    }
+    d[0].scene_name[0] = 98;
+    d[0].scene_name[1] = 111;
+    d[0].scene_name[2] = 115;
+    d[0].scene_name[3] = 115;
+    d[0].scene_name_len = 4;
+    if !assert_true(!engine::dev_play_scene_is_active(d, 0), "scene0_inactive") {
+        return false;
+    }
+    if !assert_true(engine::dev_play_scene_is_active(d, 1), "scene1_active") {
+        return false;
+    }
+    if !assert_true(!engine::dev_play_scene_is_active(d, 2), "scene2_inactive") {
+        return false;
+    }
+
+    let aspects = [3]i64{ 1778, 1333, 800 };
+    for 0..3 |k| {
+        let asp = aspects[k];
+        let lay = engine::dev_bar_layout(d, asp);
+        if !assert_true(!lay.collapsed, "not_collapsed") {
+            return false;
+        }
+        if !assert_true(lay.bar_x0 >= 0.0 and lay.bar_x1 <= cast<f64>(asp), "bar_x_bounds") {
+            return false;
+        }
+        if !assert_true(lay.bar_y0 >= 0.0 and lay.bar_y1 <= 1000.0, "bar_y_bounds") {
+            return false;
+        }
+        if !assert_true(lay.btn_play.x1 < lay.btn_step.x0, "play_before_step") {
+            return false;
+        }
+        if !assert_true(lay.btn_step.x1 < lay.btn_restart.x0, "step_before_restart") {
+            return false;
+        }
+        if !assert_true(lay.btn_restart.x1 < lay.btn_save.x0, "restart_before_save") {
+            return false;
+        }
+        if !assert_true(lay.readout.x1 < lay.btn_toggle.x0, "readout_before_toggle") {
+            return false;
+        }
+        if asp >= 1333 {
+            if !assert_true(lay.track.x1 - lay.track.x0 > 100.0, "track_wide_enough") {
+                return false;
+            }
+        }
+        if !assert_true(lay.has_scenes and lay.scene_shown >= 2, "scenes_shown") {
+            return false;
+        }
+    }
+
+    let lay = engine::dev_bar_layout(d, 1778);
+    if !assert_eq(engine::dev_bar_hit(lay, 500.0, 500.0).part, engine::dev_part_none(), "hit_outside") {
+        return false;
+    }
+    if !assert_eq(engine::dev_bar_hit(lay, lay.bar_x0 + 2.0, lay.bar_y1 - 2.0).part, engine::dev_part_bg(), "hit_bg") {
+        return false;
+    }
+    if !assert_eq(engine::dev_bar_hit(lay, cast<f64>(center_x(lay.btn_play)), cast<f64>(center_y(lay.btn_play))).part, engine::dev_part_play(), "hit_play") {
+        return false;
+    }
+    if !assert_eq(engine::dev_bar_hit(lay, cast<f64>(center_x(lay.btn_step)), cast<f64>(center_y(lay.btn_step))).part, engine::dev_part_step(), "hit_step") {
+        return false;
+    }
+    if !assert_eq(engine::dev_bar_hit(lay, cast<f64>(center_x(lay.btn_restart)), cast<f64>(center_y(lay.btn_restart))).part, engine::dev_part_restart(), "hit_restart") {
+        return false;
+    }
+    if !assert_eq(engine::dev_bar_hit(lay, cast<f64>(center_x(lay.btn_save)), cast<f64>(center_y(lay.btn_save))).part, engine::dev_part_save(), "hit_save") {
+        return false;
+    }
+    if !assert_eq(engine::dev_bar_hit(lay, cast<f64>(center_x(lay.btn_toggle)), cast<f64>(center_y(lay.btn_toggle))).part, engine::dev_part_toggle(), "hit_toggle") {
+        return false;
+    }
+    if !assert_eq(engine::dev_bar_hit(lay, cast<f64>(center_x(lay.track)), cast<f64>(center_y(lay.track))).part, engine::dev_part_track(), "hit_track") {
+        return false;
+    }
+    let sc_hit = engine::dev_bar_hit(lay, (lay.scene_x0[1] + lay.scene_x1[1]) * 0.5, (lay.scene_y0 + lay.scene_y1) * 0.5);
+    if !assert_eq(sc_hit.part, engine::dev_part_scene(), "hit_scene_part") or !assert_eq(sc_hit.scene, 1, "hit_scene_idx") {
+        return false;
+    }
+
+    if !assert_eq(engine::dev_bar_frame_for_x(lay, lay.track.x0 - 50.0, 200), 0, "frame_clamp_lo") {
+        return false;
+    }
+    if !assert_eq(engine::dev_bar_frame_for_x(lay, lay.track.x1 + 50.0, 200), 200, "frame_clamp_hi") {
+        return false;
+    }
+    let mid_x = (lay.track.x0 + lay.track.x1) * 0.5;
+    if !assert_eq(engine::dev_bar_frame_for_x(lay, mid_x, 200), 100, "frame_mid") {
+        return false;
+    }
+    if !assert_eq(engine::dev_bar_frame_for_x(lay, mid_x, 0), 0, "frame_zero_max") {
+        return false;
+    }
+
+    d[0].bar.collapsed = true;
+    let clay = engine::dev_bar_layout(d, 1778);
+    if !assert_true(clay.collapsed, "collapsed_flag") {
+        return false;
+    }
+    if !assert_eq(engine::dev_bar_hit(clay, 100.0, 960.0).part, engine::dev_part_none(), "collapsed_left_passes") {
+        return false;
+    }
+    if !assert_eq(engine::dev_bar_hit(clay, (clay.bar_x0 + clay.bar_x1) * 0.5, (clay.bar_y0 + clay.bar_y1) * 0.5).part, engine::dev_part_toggle(), "collapsed_pill_toggle") {
+        return false;
+    }
+    d[0].bar.collapsed = false;
+    return true;
+}
+
+fn test_input_interception(var d: []engine::DevPlay) -> bool {
+    let lay = engine::dev_bar_layout(d, 1778);
+    var bar = engine::new_dev_bar_state();
+
+    let r_out = engine::dev_bar_input(var bar, lay, 100, 200, engine::event_pointer_move(), 400, 400, 0);
+    if !assert_true(!r_out.consumed and !bar.hover_in, "move_outside_passes") {
+        return false;
+    }
+    let r_wheel_out = engine::dev_bar_input(var bar, lay, 100, 200, engine::event_wheel(), 1, 100, 1);
+    if !assert_true(!r_wheel_out.consumed, "wheel_outside_passes") {
+        return false;
+    }
+
+    let px = center_x(lay.btn_play);
+    let py = center_y(lay.btn_play);
+    let r_enter = engine::dev_bar_input(var bar, lay, 100, 200, engine::event_pointer_move(), px, py, 0);
+    if !assert_true(r_enter.consumed and r_enter.just_entered and bar.hover_in, "move_enter_bar") {
+        return false;
+    }
+    let r_wheel_in = engine::dev_bar_input(var bar, lay, 100, 200, engine::event_wheel(), 1, 100, 1);
+    if !assert_true(r_wheel_in.consumed, "wheel_inside_blocked") {
+        return false;
+    }
+
+    let r_rclick = engine::dev_bar_input(var bar, lay, 100, 200, engine::event_pointer_down(), px, py, 2);
+    if !assert_true(r_rclick.consumed and r_rclick.action == engine::dev_bar_action_none(), "right_click_blocked") {
+        return false;
+    }
+
+    let r_play = engine::dev_bar_input(var bar, lay, 100, 200, engine::event_pointer_down(), px, py, 0);
+    if !assert_true(r_play.consumed and r_play.action == engine::dev_bar_action_pause() and bar.captured_pointer, "play_click") {
+        return false;
+    }
+    let r_up_out = engine::dev_bar_input(var bar, lay, 100, 200, engine::event_pointer_up(), 400, 400, 0);
+    if !assert_true(r_up_out.consumed and !bar.captured_pointer and !bar.hover_in, "captured_up_swallowed") {
+        return false;
+    }
+
+    let sc_x = cast<i64>((lay.scene_x0[1] + lay.scene_x1[1]) * 0.5);
+    let sc_y = cast<i64>((lay.scene_y0 + lay.scene_y1) * 0.5);
+    let r_sc = engine::dev_bar_input(var bar, lay, 100, 200, engine::event_pointer_down(), sc_x, sc_y, 0);
+    if !assert_true(r_sc.consumed and r_sc.action == engine::dev_bar_action_scene() and r_sc.value == 1, "scene_click") {
+        return false;
+    }
+    let _ = engine::dev_bar_input(var bar, lay, 100, 200, engine::event_pointer_up(), sc_x, sc_y, 0);
+
+    let tx_q1 = cast<i64>(lay.track.x0 + (lay.track.x1 - lay.track.x0) * 0.25);
+    let tx_q3 = cast<i64>(lay.track.x0 + (lay.track.x1 - lay.track.x0) * 0.75);
+    let ty = center_y(lay.track);
+    let r_td = engine::dev_bar_input(var bar, lay, 100, 200, engine::event_pointer_down(), tx_q1, ty, 0);
+    if !assert_true(r_td.consumed and r_td.action == engine::dev_bar_action_none() and bar.dragging_seek, "track_down") {
+        return false;
+    }
+    if !assert_eq(bar.drag_frame, 50, "track_down_frame") {
+        return false;
+    }
+    let r_tm = engine::dev_bar_input(var bar, lay, 100, 200, engine::event_pointer_move(), tx_q3, 500, 1);
+    if !assert_true(r_tm.consumed and bar.dragging_seek and bar.drag_frame == 150, "track_drag_move") {
+        return false;
+    }
+    let r_tl = engine::dev_bar_input(var bar, lay, 100, 200, engine::event_pointer_leave(), 0, 0, 0);
+    if !assert_true(r_tl.consumed and bar.dragging_seek, "track_leave_keeps_drag") {
+        return false;
+    }
+    let r_tu = engine::dev_bar_input(var bar, lay, 100, 200, engine::event_pointer_up(), 0, 0, 0);
+    if !assert_true(r_tu.consumed and !bar.dragging_seek and r_tu.action == engine::dev_bar_action_seek() and r_tu.value == 150, "track_up_after_leave_commits_drag_frame") {
+        return false;
+    }
+    return true;
+}
+
+fn test_flag_format_and_parse(var d: []engine::DevPlay) -> bool {
+    let allocator = mem::page_allocator();
+    let sample =
+        \\lang ja
+        \\frames 10
+        \\event 1 39 0 0
+        \\frames 5
+        \\
+    ;
+    engine::dev_play_parse(var d, sample);
+    d[0].current_frame = 15;
+    d[0].total_frames = 15;
+
+    var seek_out = std::string::new_alloc(allocator);
+    defer seek_out.deinit(allocator);
+    if !assert_true(engine::dev_format_seek_flag(d, 6, true, var seek_out), "format_seek") {
+        return false;
+    }
+    let sbytes = seek_out.as_bytes();
+    let parsed_seek = engine::dev_parse_control_flag(sbytes);
+    if !assert_eq(parsed_seek.kind, engine::dev_ctrl_seek(), "parse_seek_kind") {
+        return false;
+    }
+    if !assert_eq(parsed_seek.target_frame, 6, "parse_seek_frame") {
+        return false;
+    }
+    if !assert_true(parsed_seek.paused, "parse_seek_paused") {
+        return false;
+    }
+    let body = sbytes[parsed_seek.payload_from..parsed_seek.payload_to];
+    if !assert_true(mem::len(body) > 0, "parse_seek_body_nonempty") {
+        return false;
+    }
+
+    var scene_out = std::string::new_alloc(allocator);
+    defer scene_out.deinit(allocator);
+    if !assert_true(engine::dev_format_scene_flag(d, 1, var scene_out), "format_scene") {
+        return false;
+    }
+    let cbytes = scene_out.as_bytes();
+    let parsed_scene = engine::dev_parse_control_flag(cbytes);
+    if !assert_eq(parsed_scene.kind, engine::dev_ctrl_scene(), "parse_scene_kind") {
+        return false;
+    }
+    if !assert_true(mem::equal_bytes(cbytes[parsed_scene.payload_from..parsed_scene.payload_to], "boss"), "parse_scene_id") {
+        return false;
+    }
+
+    let parsed_rst = engine::dev_parse_control_flag("restart");
+    if !assert_eq(parsed_rst.kind, engine::dev_ctrl_restart(), "parse_restart_kind") {
+        return false;
+    }
+    return true;
+}
+
+fn test_draw_overlay(var d: []engine::DevPlay) -> bool {
+    var frame = engine::new_frame();
+    let _ = engine::rect(var frame.overlay, 1, 500.0, 500.0, 200.0, 100.0, 0x336699, 1.0);
+    let orig_count = frame.overlay.count;
+    let orig_args = frame.overlay.args_used;
+    let orig_limit = frame.overlay.limit;
+    let orig_fp = engine::overlay_fingerprint(frame.overlay);
+
+    frame.overlay.limit = engine::overlay_capacity();
+    d[0].bar.collapsed = false;
+    d[0].saved_flash = 10;
+    engine::dev_bar_draw(var frame.overlay, d, 1778);
+    if !assert_true(frame.overlay.count > orig_count + 12, "draw_expanded_items") {
+        return false;
+    }
+    frame.overlay.count = orig_count;
+    frame.overlay.args_used = orig_args;
+    frame.overlay.limit = orig_limit;
+    if !assert_eq(engine::overlay_fingerprint(frame.overlay), orig_fp, "restore_fingerprint") {
+        return false;
+    }
+
+    d[0].bar.collapsed = true;
+    frame.overlay.limit = engine::overlay_capacity();
+    engine::dev_bar_draw(var frame.overlay, d, 1778);
+    if !assert_eq(frame.overlay.count, orig_count + 3, "draw_collapsed_items") {
+        return false;
+    }
+    frame.overlay.count = orig_count;
+    frame.overlay.args_used = orig_args;
+    frame.overlay.limit = orig_limit;
+    if !assert_eq(engine::overlay_fingerprint(frame.overlay), orig_fp, "restore_collapsed_fp") {
+        return false;
+    }
+    return true;
+}
+
+pub fn main() -> std::process::ExitStatus {
+    let ptr_int = engine::heap_zeroed(mem::size_of<engine::DevPlay>());
+    if ptr_int == 0 {
+        return std::process::ExitStatus::Failure;
+    }
+    // SAFETY: ptr_int points to a heap-leaked zeroed DevPlay buffer.
+    var d = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<engine::DevPlay>>(ptr_int), 1);
+    if !test_scenes_and_layout(var d) {
+        return std::process::ExitStatus::Failure;
+    }
+    if !test_input_interception(var d) {
+        return std::process::ExitStatus::Failure;
+    }
+    if !test_flag_format_and_parse(var d) {
+        return std::process::ExitStatus::Failure;
+    }
+    if !test_draw_overlay(var d) {
+        return std::process::ExitStatus::Failure;
+    }
+    print("dev_win_bar ok");
+    return std::process::ExitStatus::Success;
+}
