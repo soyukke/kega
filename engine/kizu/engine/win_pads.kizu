@@ -1,4 +1,5 @@
 import std::math;
+import std::mem;
 
 pub extern "c" struct WinPadState {
     packet: u32,
@@ -51,6 +52,152 @@ fn win_raw_u32(bytes: []u8, at: i64) -> i64 {
     return cast<i64>(bytes[at]) + cast<i64>(bytes[at + 1]) * 256 + cast<i64>(bytes[at + 2]) * 65536 + cast<i64>(bytes[at + 3]) * 16777216;
 }
 
+pub fn win_raw_queue_slots() -> i64 {
+    return 64;
+}
+
+pub fn win_raw_queue_max_bytes() -> i64 {
+    return 128;
+}
+
+pub struct WinRawInputQueue {
+    head: i32,
+    tail: i32,
+    device: [64]usize,
+    length: [64]i32,
+    data: [8192]u8,
+}
+
+pub fn new_win_raw_input_queue() -> WinRawInputQueue {
+    return WinRawInputQueue { head: 0, tail: 0, device: [64]usize{}, length: [64]i32{}, data: [8192]u8{} };
+}
+
+pub fn win_raw_queue_count(q: []WinRawInputQueue) -> i64 {
+    if mem::count<WinRawInputQueue>(q) == 0 {
+        return 0;
+    }
+    return cast<i64>((q[0].tail - q[0].head + 64) & 63);
+}
+
+pub fn win_raw_queue_push(var q: []WinRawInputQueue, device: usize, report: []u8) -> void {
+    if mem::count<WinRawInputQueue>(q) == 0 {
+        return;
+    }
+    let n = mem::len(report);
+    if n <= 0 {
+        return;
+    }
+    var keep = n;
+    if keep > win_raw_queue_max_bytes() {
+        keep = win_raw_queue_max_bytes();
+    }
+    let tail = q[0].tail;
+    let next = (tail + 1) & 63;
+    if next == q[0].head {
+        q[0].head = (q[0].head + 1) & 63;
+    }
+    let slot = cast<i64>(tail);
+    q[0].device[slot] = device;
+    q[0].length[slot] = cast<i32>(keep);
+    let base = slot * win_raw_queue_max_bytes();
+    for 0..keep |i| {
+        q[0].data[base + i] = report[i];
+    }
+    q[0].tail = next;
+}
+
+pub fn win_raw_queue_pop(var q: []WinRawInputQueue, var device: usize, var out: [128]u8) -> i64 {
+    if mem::count<WinRawInputQueue>(q) == 0 or q[0].head == q[0].tail {
+        return 0;
+    }
+    let idx = cast<i64>(q[0].head);
+    device = q[0].device[idx];
+    let length = cast<i64>(q[0].length[idx]);
+    q[0].head = (q[0].head + 1) & 63;
+    if length <= 0 or length > win_raw_queue_max_bytes() {
+        return 0;
+    }
+    let base = idx * win_raw_queue_max_bytes();
+    for 0..length |i| {
+        out[i] = q[0].data[base + i];
+    }
+    return length;
+}
+
+pub fn win_raw_input_unpack(var queue: []WinRawInputQueue, bytes: []u8, got: i64) -> i64 {
+    if got < 32 or got > mem::len(bytes) or win_raw_u32(bytes, 0) != 2 {
+        return 0;
+    }
+    let length = win_raw_u32(bytes, 24);
+    let count = win_raw_u32(bytes, 28);
+    if length <= 0 or count <= 0 {
+        return 0;
+    }
+    let device = cast<usize>(win_raw_u32(bytes, 8)) + cast<usize>(win_raw_u32(bytes, 12)) * 4294967296;
+    var pushed = 0;
+    var offset = 32;
+    for 0..count |k| {
+        if offset + length > got {
+            return pushed;
+        }
+        win_raw_queue_push(var queue, device, bytes[offset..offset + length]);
+        pushed = pushed + 1;
+        offset = offset + length;
+    }
+    return pushed;
+}
+
+pub fn win_raw_input_capture(var queue: []WinRawInputQueue, input: i64) -> void {
+    var storage = [1024]u8{};
+    var size = [1]u32{ 1024 };
+    let size_view = size.as_mut_slice();
+    let view = storage.as_mut_bytes();
+    // SAFETY: view has size bytes; 268435459 is RID_INPUT and 24 is sizeof(RAWINPUTHEADER) on x64.
+    let got = cast<i64>(unsafe GetRawInputData(input, 268435459, win_mut_address_u8(var view), win_mut_address_u32(var size_view), 24));
+    win_raw_input_unpack(var queue, view, got);
+}
+
+pub fn win_raw_pads_register(var raw: WinRawPads, device: usize, vendor: i64, product: i64) -> i64 {
+    for 0..pad_slots() |slot| {
+        if raw.device[slot] == device {
+            return slot;
+        }
+    }
+    if !pad_report_known(vendor, product) {
+        return -1;
+    }
+    for 0..pad_slots() |slot| {
+        if raw.device[slot] == 0 {
+            raw.device[slot] = device;
+            raw.vendor[slot] = vendor;
+            raw.product[slot] = product;
+            return slot;
+        }
+    }
+    return -1;
+}
+
+pub fn win_raw_pads_device(raw: WinRawPads, slot: i64) -> usize {
+    if slot < 0 or slot >= pad_slots() {
+        return 0;
+    }
+    return raw.device[slot];
+}
+
+pub fn win_raw_pads_buttons(raw: WinRawPads, slot: i64) -> i64 {
+    if slot < 0 or slot >= pad_slots() {
+        return 0;
+    }
+    return raw.buttons[slot];
+}
+
+pub fn win_raw_pads_axis(raw: WinRawPads, slot: i64, axis: i64) -> i64 {
+    if slot < 0 or slot >= pad_slots() or axis < 0 or axis >= pad_axis_count() {
+        return 0;
+    }
+    return raw.axes[slot * pad_axis_count() + axis];
+}
+
 fn win_raw_slot(var raw: WinRawPads, device: usize) -> i64 {
     for 0..pad_slots() |slot| {
         if raw.device[slot] == device {
@@ -71,48 +218,44 @@ fn win_raw_slot(var raw: WinRawPads, device: usize) -> i64 {
     let got = unsafe GetRawInputDeviceInfoW(device, 536870923, win_mut_address_u8(var view), win_mut_address_u32(var size_view));
     let vendor = win_raw_u32(view, 8);
     let product = win_raw_u32(view, 12);
-    if got == 4294967295 or !pad_report_known(vendor, product) {
+    if got == 4294967295 or win_raw_u32(view, 4) != 2 or !pad_report_known(vendor, product) {
         raw.ignored[raw.ignored_next] = device;
         raw.ignored_next = (raw.ignored_next + 1) % 8;
         return -1;
     }
-    for 0..pad_slots() |slot| {
-        if raw.device[slot] == 0 {
-            raw.device[slot] = device;
-            raw.vendor[slot] = vendor;
-            raw.product[slot] = product;
-            return slot;
-        }
-    }
-    return -1;
+    return win_raw_pads_register(var raw, device, vendor, product);
 }
 
-pub fn win_raw_pads_input(var raw: WinRawPads, input: i64) -> void {
-    var storage = [1024]u8{};
-    var size = [1]u32{ 1024 };
-    let size_view = size.as_mut_slice();
-    let view = storage.as_mut_bytes();
-    // SAFETY: view has size bytes; 268435459 is RID_INPUT and 24 is sizeof(RAWINPUTHEADER) on x64.
-    let got = cast<i64>(unsafe GetRawInputData(input, 268435459, win_mut_address_u8(var view), win_mut_address_u32(var size_view), 24));
-    if got < 32 or got > 1024 or win_raw_u32(view, 0) != 2 {
-        return;
+pub fn win_raw_pads_apply(var raw: WinRawPads, slot: i64, bytes: []u8) -> bool {
+    if slot < 0 or slot >= pad_slots() {
+        return false;
     }
-    let length = win_raw_u32(view, 24);
-    if length <= 0 or 32 + length > got {
-        return;
-    }
-    let device = cast<usize>(win_raw_u32(view, 8) + win_raw_u32(view, 12) * 4294967296);
-    let slot = win_raw_slot(var raw, device);
-    if slot < 0 {
-        return;
-    }
-    let report = pad_read_report(raw.vendor[slot], raw.product[slot], view[32..32 + length]);
+    let report = pad_read_report(raw.vendor[slot], raw.product[slot], bytes);
     if !report.ok {
-        return;
+        return false;
     }
     raw.buttons[slot] = report.buttons;
     for 0..pad_axis_count() |k| {
         raw.axes[slot * pad_axis_count() + k] = report.axes[k];
+    }
+    return true;
+}
+
+pub fn win_raw_pads_drain(var raw: WinRawPads, var queue: []WinRawInputQueue) -> void {
+    if mem::count<WinRawInputQueue>(queue) == 0 {
+        return;
+    }
+    var payload = [128]u8{};
+    var device: usize = 0;
+    while queue[0].head != queue[0].tail {
+        let length = win_raw_queue_pop(var queue, var device, var payload);
+        if length > 0 {
+            let slot = win_raw_slot(var raw, device);
+            if slot >= 0 {
+                let view = payload.as_bytes();
+                win_raw_pads_apply(var raw, slot, view[0..length]);
+            }
+        }
     }
 }
 
@@ -128,6 +271,11 @@ pub fn win_raw_pads_removed(var raw: WinRawPads, device: usize) -> void {
     for 0..pad_slots() |slot| {
         if raw.device[slot] == device {
             win_raw_forget(var raw, slot);
+        }
+    }
+    for 0..8 |k| {
+        if raw.ignored[k] == device {
+            raw.ignored[k] = 0;
         }
     }
 }

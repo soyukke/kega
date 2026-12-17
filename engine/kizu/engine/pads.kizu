@@ -310,10 +310,10 @@ fn pad_packed_y(data: []u8, at: i64) -> i64 {
     return cast<i64>(data[at + 1]) / 16 + cast<i64>(data[at + 2]) * 16;
 }
 
-fn pad_switch2_report(data: []u8) -> PadReport {
-    let right = data[4];
-    let middle = data[5];
-    let left = data[6];
+fn pad_nintendo_standard_report(data: []u8, keys: i64, sticks: i64) -> PadReport {
+    let right = data[keys];
+    let middle = data[keys + 1];
+    let left = data[keys + 2];
     var b = 0;
     b = pad_add(b, pad_flag(right, 4), pad_a());
     b = pad_add(b, pad_flag(right, 8), pad_b());
@@ -332,7 +332,7 @@ fn pad_switch2_report(data: []u8) -> PadReport {
     b = pad_add(b, pad_flag(left, 8), pad_left());
     b = pad_add(b, pad_flag(left, 64), pad_left_shoulder());
     b = pad_add(b, pad_flag(left, 128), pad_left_trigger());
-    let axes = [4]i64{ pad_packed_axis(pad_packed_x(data, 11), 1), pad_packed_axis(pad_packed_y(data, 11), -1), pad_packed_axis(pad_packed_x(data, 14), 1), pad_packed_axis(pad_packed_y(data, 14), -1) };
+    let axes = [4]i64{ pad_packed_axis(pad_packed_x(data, sticks), 1), pad_packed_axis(pad_packed_y(data, sticks), -1), pad_packed_axis(pad_packed_x(data, sticks + 3), 1), pad_packed_axis(pad_packed_y(data, sticks + 3), -1) };
     return PadReport { ok: true, buttons: b, axes: axes };
 }
 
@@ -359,10 +359,15 @@ pub fn pad_read_report(vendor: i64, product: i64, data: []u8) -> PadReport {
         if id == 17 and n >= 12 {
             return pad_sony_report(data, 3, 7);
         }
-    } else if pad_is_switch_pro(vendor, product) and id == 63 and n >= 12 {
-        return pad_switch_report(data);
+    } else if pad_is_switch_pro(vendor, product) {
+        if id == 63 and n >= 12 {
+            return pad_switch_report(data);
+        }
+        if id == 48 and n >= 12 {
+            return pad_nintendo_standard_report(data, 3, 6);
+        }
     } else if pad_is_switch2_pro(vendor, product) and id == 5 and n >= 17 {
-        return pad_switch2_report(data);
+        return pad_nintendo_standard_report(data, 4, 11);
     }
     return no_pad_report();
 }
