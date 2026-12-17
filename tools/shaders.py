@@ -68,6 +68,26 @@ def dispatch(blocks, kind, target):
     return "\n".join(lines)
 
 
+def extract_win_hlsl(source):
+    match = re.search(r"fn win_shader_source\(\) -> \[\]u8 \{\s*return\n(.*?)\n\s*;\s*\}", source, re.S)
+    if not match:
+        raise SystemExit("shaders: win_shader_source() not found in win_gpu.kizu")
+    lines = []
+    for raw in match.group(1).splitlines():
+        stripped = raw.lstrip()
+        if not stripped.startswith(r"\\"):
+            raise SystemExit(f"shaders: unexpected win_shader_source() line: {raw!r}")
+        lines.append(stripped[2:])
+    return "\n".join(lines).encode("utf-8")
+
+
+def fnv1a_64(data):
+    h = 14695981039346656037
+    for b in data:
+        h = ((h ^ b) * 1099511628211) & 0xFFFFFFFFFFFFFFFF
+    return h
+
+
 def replace(text, marker, value):
     if text.count(marker) != 1:
         raise SystemExit(f"shader template missing or ambiguous: {marker}")
@@ -111,6 +131,26 @@ def prepare(game, out):
     for target in ("mac", "win"):
         path = module / f"{target}_gpu.kizu"
         source = path.read_text()
+        if target == "win" and (blocks["surface"] or blocks["post"]):
+            base_fnv = fnv1a_64(extract_win_hlsl(source))
+            fnv_expr = f"    return (cast<u64>({base_fnv >> 32}) << 32) | cast<u64>({base_fnv & 0xFFFFFFFF});"
+            source = replace(
+                source,
+                "    // WHY: GAME_DXBC_FNV is filled only in the temporary build package when game shaders are injected.\n    return 0;",
+                fnv_expr,
+            )
+            if blocks["surface"]:
+                source = replace(
+                    source,
+                    "    // WHY: GAME_HAS_SURFACE is filled only in the temporary build package when surface shaders are injected.\n    return false;",
+                    "    return true;",
+                )
+            if blocks["post"]:
+                source = replace(
+                    source,
+                    "    // WHY: GAME_HAS_POST is filled only in the temporary build package when post shaders are injected.\n    return false;",
+                    "    return true;",
+                )
         for kind, entries in blocks.items():
             # An empty line would terminate the enclosing Kizu multiline string.
             if not entries:
