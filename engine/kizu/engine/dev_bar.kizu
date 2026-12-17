@@ -1,0 +1,820 @@
+import std;
+import std::math;
+import std::mem;
+
+pub fn dev_max_scenes() -> i64 {
+    return 16;
+}
+
+pub fn dev_part_none() -> i64 {
+    return 0;
+}
+
+pub fn dev_part_bg() -> i64 {
+    return 1;
+}
+
+pub fn dev_part_toggle() -> i64 {
+    return 2;
+}
+
+pub fn dev_part_play() -> i64 {
+    return 3;
+}
+
+pub fn dev_part_step() -> i64 {
+    return 4;
+}
+
+pub fn dev_part_restart() -> i64 {
+    return 5;
+}
+
+pub fn dev_part_save() -> i64 {
+    return 6;
+}
+
+pub fn dev_part_track() -> i64 {
+    return 7;
+}
+
+pub fn dev_part_scene() -> i64 {
+    return 8;
+}
+
+pub fn dev_bar_action_none() -> i64 {
+    return 0;
+}
+
+pub fn dev_bar_action_toggle() -> i64 {
+    return 1;
+}
+
+pub fn dev_bar_action_pause() -> i64 {
+    return 2;
+}
+
+pub fn dev_bar_action_step() -> i64 {
+    return 3;
+}
+
+pub fn dev_bar_action_restart() -> i64 {
+    return 4;
+}
+
+pub fn dev_bar_action_bookmark() -> i64 {
+    return 5;
+}
+
+pub fn dev_bar_action_seek() -> i64 {
+    return 6;
+}
+
+pub fn dev_bar_action_scene() -> i64 {
+    return 7;
+}
+
+pub fn dev_ctrl_none() -> i64 {
+    return 0;
+}
+
+pub fn dev_ctrl_restart() -> i64 {
+    return 1;
+}
+
+pub fn dev_ctrl_seek() -> i64 {
+    return 2;
+}
+
+pub fn dev_ctrl_scene() -> i64 {
+    return 3;
+}
+
+pub struct DevBarState {
+    pub collapsed: bool,
+    pub hover_in: bool,
+    pub hover_x: i64,
+    pub hover_y: i64,
+    pub hover_part: i64,
+    pub hover_scene: i64,
+    pub dragging_seek: bool,
+    pub drag_frame: i64,
+    pub captured_pointer: bool,
+}
+
+pub struct DevBarRect {
+    pub x0: f64,
+    pub y0: f64,
+    pub x1: f64,
+    pub y1: f64,
+}
+
+pub struct DevBarLayout {
+    pub collapsed: bool,
+    pub aspect: f64,
+    pub bar_x0: f64,
+    pub bar_y0: f64,
+    pub bar_x1: f64,
+    pub bar_y1: f64,
+    pub btn_play: DevBarRect,
+    pub btn_step: DevBarRect,
+    pub btn_restart: DevBarRect,
+    pub btn_save: DevBarRect,
+    pub btn_toggle: DevBarRect,
+    pub track: DevBarRect,
+    pub readout: DevBarRect,
+    pub has_scenes: bool,
+    pub scene_shown: i64,
+    pub scene_x0: [16]f64,
+    pub scene_x1: [16]f64,
+    pub scene_y0: f64,
+    pub scene_y1: f64,
+}
+
+pub struct DevBarHit {
+    pub part: i64,
+    pub scene: i64,
+}
+
+pub struct DevBarInputResult {
+    pub consumed: bool,
+    pub action: i64,
+    pub value: i64,
+    pub just_entered: bool,
+}
+
+pub struct DevControlFlag {
+    pub kind: i64,
+    pub target_frame: i64,
+    pub paused: bool,
+    pub payload_from: i64,
+    pub payload_to: i64,
+}
+
+pub fn new_dev_bar_state() -> DevBarState {
+    return DevBarState {
+        collapsed: false,
+        hover_in: false,
+        hover_x: 0,
+        hover_y: 0,
+        hover_part: dev_part_none(),
+        hover_scene: -1,
+        dragging_seek: false,
+        drag_frame: 0,
+        captured_pointer: false,
+    };
+}
+
+pub fn dev_bar_cancel_capture(var bar: DevBarState) -> void {
+    bar.dragging_seek = false;
+    bar.captured_pointer = false;
+    bar.hover_in = false;
+    bar.hover_part = dev_part_none();
+    bar.hover_scene = -1;
+}
+
+fn empty_bar_rect() -> DevBarRect {
+    return DevBarRect { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 };
+}
+
+fn bar_rect_has(r: DevBarRect, x: f64, y: f64) -> bool {
+    return r.x1 > r.x0 and r.y1 > r.y0 and x >= r.x0 and x <= r.x1 and y >= r.y0 and y <= r.y1;
+}
+
+pub fn dev_play_parse_scenes(var d: []DevPlay, raw: []u8) -> void {
+    d[0].scene_count = 0;
+    let total = mem::len(raw);
+    var id_used = 0;
+    var label_used = 0;
+    var pos = 0;
+    while pos < total and d[0].scene_count < dev_max_scenes() {
+        var end = pos;
+        while end < total and raw[end] != 124 {
+            end = end + 1;
+        }
+        var eq = pos;
+        while eq < end and raw[eq] != 61 {
+            eq = eq + 1;
+        }
+        let id_from = pos;
+        var id_to = end;
+        var lbl_from = pos;
+        var lbl_to = end;
+        if eq < end {
+            id_to = eq;
+            lbl_from = eq + 1;
+            if lbl_from >= lbl_to {
+                lbl_from = id_from;
+                lbl_to = id_to;
+            }
+        }
+        let id_n = id_to - id_from;
+        let lbl_n = lbl_to - lbl_from;
+        if id_n > 0 and id_used + id_n <= 1024 and label_used + lbl_n <= 1024 {
+            let idx = d[0].scene_count;
+            d[0].scene_id_off[idx] = id_used;
+            d[0].scene_id_len[idx] = id_n;
+            for 0..id_n |k| {
+                d[0].scene_ids[id_used + k] = raw[id_from + k];
+            }
+            id_used = id_used + id_n;
+            d[0].scene_label_off[idx] = label_used;
+            d[0].scene_label_len[idx] = lbl_n;
+            for 0..lbl_n |k| {
+                d[0].scene_labels[label_used + k] = raw[lbl_from + k];
+            }
+            label_used = label_used + lbl_n;
+            d[0].scene_count = idx + 1;
+        }
+        pos = end + 1;
+    }
+}
+
+pub fn dev_play_scene_is_active(d: []DevPlay, idx: i64) -> bool {
+    if idx < 0 or idx >= d[0].scene_count {
+        return false;
+    }
+    let n = d[0].scene_id_len[idx];
+    if n <= 0 or n != d[0].scene_name_len {
+        return false;
+    }
+    let off = d[0].scene_id_off[idx];
+    for 0..n |k| {
+        if d[0].scene_ids[off + k] != d[0].scene_name[k] {
+            return false;
+        }
+    }
+    return true;
+}
+
+pub fn dev_bar_layout(d: []DevPlay, aspect: i64) -> DevBarLayout {
+    let w = math::max<f64>(cast<f64>(aspect), 640.0);
+    var out = DevBarLayout {
+        collapsed: d[0].bar.collapsed,
+        aspect: w,
+        bar_x0: 0.0,
+        bar_y0: 0.0,
+        bar_x1: 0.0,
+        bar_y1: 0.0,
+        btn_play: empty_bar_rect(),
+        btn_step: empty_bar_rect(),
+        btn_restart: empty_bar_rect(),
+        btn_save: empty_bar_rect(),
+        btn_toggle: empty_bar_rect(),
+        track: empty_bar_rect(),
+        readout: empty_bar_rect(),
+        has_scenes: false,
+        scene_shown: 0,
+        scene_x0: [16]f64{},
+        scene_x1: [16]f64{},
+        scene_y0: 0.0,
+        scene_y1: 0.0,
+    };
+    if d[0].bar.collapsed {
+        let pill_w = 196.0;
+        let pill_h = 38.0;
+        let rx = w - 12.0;
+        let by = 988.0;
+        out.bar_x0 = rx - pill_w;
+        out.bar_y0 = by - pill_h;
+        out.bar_x1 = rx;
+        out.bar_y1 = by;
+        out.btn_toggle = DevBarRect { x0: out.bar_x0, y0: out.bar_y0, x1: out.bar_x1, y1: out.bar_y1 };
+        return out;
+    }
+    let has_scenes = d[0].scene_count > 0;
+    let margin = 12.0;
+    let bar_bottom = 992.0;
+    let main_h = 56.0;
+    var bar_h = main_h;
+    if has_scenes {
+        bar_h = 94.0;
+    }
+    out.bar_x0 = margin;
+    out.bar_x1 = w - margin;
+    out.bar_y1 = bar_bottom;
+    out.bar_y0 = bar_bottom - bar_h;
+    let btn_y0 = bar_bottom - 46.0;
+    let btn_y1 = bar_bottom - 10.0;
+    let gap = 8.0;
+    var x = out.bar_x0 + 28.0;
+    let w_play = 90.0;
+    let w_step = 58.0;
+    let w_restart = 92.0;
+    let w_save = 90.0;
+    out.btn_play = DevBarRect { x0: x, y0: btn_y0, x1: x + w_play, y1: btn_y1 };
+    x = x + w_play + gap;
+    out.btn_step = DevBarRect { x0: x, y0: btn_y0, x1: x + w_step, y1: btn_y1 };
+    x = x + w_step + gap;
+    out.btn_restart = DevBarRect { x0: x, y0: btn_y0, x1: x + w_restart, y1: btn_y1 };
+    x = x + w_restart + gap;
+    out.btn_save = DevBarRect { x0: x, y0: btn_y0, x1: x + w_save, y1: btn_y1 };
+    let left_end = x + w_save + 14.0;
+
+    let w_toggle = 68.0;
+    let w_readout = 168.0;
+    let toggle_x1 = out.bar_x1 - 10.0;
+    let toggle_x0 = toggle_x1 - w_toggle;
+    out.btn_toggle = DevBarRect { x0: toggle_x0, y0: btn_y0, x1: toggle_x1, y1: btn_y1 };
+    let read_x1 = toggle_x0 - 10.0;
+    let read_x0 = read_x1 - w_readout;
+    out.readout = DevBarRect { x0: read_x0, y0: btn_y0, x1: read_x1, y1: btn_y1 };
+
+    let track_x0 = left_end;
+    let track_x1 = read_x0 - 14.0;
+    if track_x1 - track_x0 >= 24.0 {
+        out.track = DevBarRect { x0: track_x0, y0: btn_y0, x1: track_x1, y1: btn_y1 };
+    }
+
+    if has_scenes {
+        out.has_scenes = true;
+        out.scene_y0 = out.bar_y0 + 8.0;
+        out.scene_y1 = out.bar_y0 + 34.0;
+        var sx = out.bar_x0 + 88.0;
+        let max_sx = out.bar_x1 - 12.0;
+        var shown = 0;
+        for 0..d[0].scene_count |i| {
+            let lbl_len = d[0].scene_label_len[i];
+            let chip_w = math::clamp<f64>(24.0 + cast<f64>(lbl_len) * 9.5, 62.0, 176.0);
+            if sx + chip_w > max_sx {
+                break;
+            }
+            out.scene_x0[shown] = sx;
+            out.scene_x1[shown] = sx + chip_w;
+            sx = sx + chip_w + 6.0;
+            shown = shown + 1;
+        }
+        out.scene_shown = shown;
+    }
+    return out;
+}
+
+pub fn dev_bar_hit(layout: DevBarLayout, x: f64, y: f64) -> DevBarHit {
+    if x < layout.bar_x0 or x > layout.bar_x1 or y < layout.bar_y0 or y > layout.bar_y1 {
+        return DevBarHit { part: dev_part_none(), scene: -1 };
+    }
+    if layout.collapsed {
+        return DevBarHit { part: dev_part_toggle(), scene: -1 };
+    }
+    if bar_rect_has(layout.btn_toggle, x, y) {
+        return DevBarHit { part: dev_part_toggle(), scene: -1 };
+    }
+    if bar_rect_has(layout.btn_play, x, y) {
+        return DevBarHit { part: dev_part_play(), scene: -1 };
+    }
+    if bar_rect_has(layout.btn_step, x, y) {
+        return DevBarHit { part: dev_part_step(), scene: -1 };
+    }
+    if bar_rect_has(layout.btn_restart, x, y) {
+        return DevBarHit { part: dev_part_restart(), scene: -1 };
+    }
+    if bar_rect_has(layout.btn_save, x, y) {
+        return DevBarHit { part: dev_part_save(), scene: -1 };
+    }
+    if bar_rect_has(layout.track, x, y) {
+        return DevBarHit { part: dev_part_track(), scene: -1 };
+    }
+    if layout.has_scenes and y >= layout.scene_y0 and y <= layout.scene_y1 {
+        for 0..layout.scene_shown |i| {
+            if x >= layout.scene_x0[i] and x <= layout.scene_x1[i] {
+                return DevBarHit { part: dev_part_scene(), scene: i };
+            }
+        }
+    }
+    return DevBarHit { part: dev_part_bg(), scene: -1 };
+}
+
+pub fn dev_bar_frame_for_x(layout: DevBarLayout, x: f64, max_frame: i64) -> i64 {
+    if max_frame <= 0 or layout.track.x1 <= layout.track.x0 {
+        return 0;
+    }
+    let span = math::max<f64>(layout.track.x1 - layout.track.x0, 1.0);
+    let t = math::clamp<f64>((x - layout.track.x0) / span, 0.0, 1.0);
+    return math::clamp<i64>(cast<i64>(math::round<f64>(t * cast<f64>(max_frame))), 0, max_frame);
+}
+
+pub fn dev_bar_x_for_frame(layout: DevBarLayout, frame: i64, max_frame: i64) -> f64 {
+    if max_frame <= 0 or layout.track.x1 <= layout.track.x0 {
+        return layout.track.x0;
+    }
+    let t = math::clamp<f64>(cast<f64>(frame) / cast<f64>(max_frame), 0.0, 1.0);
+    return layout.track.x0 + (layout.track.x1 - layout.track.x0) * t;
+}
+
+fn dev_bar_update_hover(var bar: DevBarState, layout: DevBarLayout, x: i64, y: i64) -> DevBarHit {
+    let hit = dev_bar_hit(layout, cast<f64>(x), cast<f64>(y));
+    bar.hover_x = x;
+    bar.hover_y = y;
+    bar.hover_part = hit.part;
+    bar.hover_scene = hit.scene;
+    bar.hover_in = hit.part != dev_part_none();
+    return hit;
+}
+
+pub fn dev_bar_input(var bar: DevBarState, layout: DevBarLayout, current_frame: i64, max_frame: i64, kind: i64, a: i64, b: i64, c: i64) -> DevBarInputResult {
+    let no_hit = DevBarInputResult { consumed: false, action: dev_bar_action_none(), value: 0, just_entered: false };
+    let safe_max = math::max<i64>(max_frame, current_frame);
+    if kind == event_pointer_move() {
+        if bar.dragging_seek {
+            bar.hover_in = true;
+            bar.hover_x = a;
+            bar.hover_y = b;
+            bar.hover_part = dev_part_track();
+            bar.hover_scene = -1;
+            bar.drag_frame = dev_bar_frame_for_x(layout, cast<f64>(a), safe_max);
+            if c == 0 {
+                let target = bar.drag_frame;
+                bar.dragging_seek = false;
+                bar.captured_pointer = false;
+                let _ = dev_bar_update_hover(var bar, layout, a, b);
+                return DevBarInputResult { consumed: true, action: dev_bar_action_seek(), value: target, just_entered: false };
+            }
+            return DevBarInputResult { consumed: true, action: dev_bar_action_none(), value: 0, just_entered: false };
+        }
+        if bar.captured_pointer {
+            let _ = dev_bar_update_hover(var bar, layout, a, b);
+            return DevBarInputResult { consumed: true, action: dev_bar_action_none(), value: 0, just_entered: false };
+        }
+        let was_in = bar.hover_in;
+        let hit = dev_bar_update_hover(var bar, layout, a, b);
+        if hit.part != dev_part_none() {
+            return DevBarInputResult { consumed: true, action: dev_bar_action_none(), value: 0, just_entered: !was_in };
+        }
+        return no_hit;
+    }
+    if kind == event_pointer_down() {
+        let was_in = bar.hover_in;
+        let hit = dev_bar_update_hover(var bar, layout, a, b);
+        if hit.part == dev_part_none() and !bar.captured_pointer and !bar.dragging_seek {
+            return no_hit;
+        }
+        if c != 0 {
+            return DevBarInputResult { consumed: true, action: dev_bar_action_none(), value: 0, just_entered: !was_in };
+        }
+        bar.captured_pointer = true;
+        var action = dev_bar_action_none();
+        var value = 0;
+        if hit.part == dev_part_toggle() {
+            action = dev_bar_action_toggle();
+        } else if hit.part == dev_part_play() {
+            action = dev_bar_action_pause();
+        } else if hit.part == dev_part_step() {
+            action = dev_bar_action_step();
+        } else if hit.part == dev_part_restart() {
+            action = dev_bar_action_restart();
+        } else if hit.part == dev_part_save() {
+            action = dev_bar_action_bookmark();
+        } else if hit.part == dev_part_track() {
+            bar.dragging_seek = true;
+            bar.drag_frame = dev_bar_frame_for_x(layout, cast<f64>(a), safe_max);
+        } else if hit.part == dev_part_scene() and hit.scene >= 0 {
+            action = dev_bar_action_scene();
+            value = hit.scene;
+        }
+        return DevBarInputResult { consumed: true, action: action, value: value, just_entered: !was_in };
+    }
+    if kind == event_pointer_up() {
+        if bar.dragging_seek and c == 0 {
+            var target = bar.drag_frame;
+            if bar.hover_in or a != 0 or b != 0 {
+                target = dev_bar_frame_for_x(layout, cast<f64>(a), safe_max);
+            }
+            bar.dragging_seek = false;
+            bar.captured_pointer = false;
+            bar.drag_frame = target;
+            let _ = dev_bar_update_hover(var bar, layout, a, b);
+            return DevBarInputResult { consumed: true, action: dev_bar_action_seek(), value: target, just_entered: false };
+        }
+        if bar.captured_pointer and c == 0 {
+            bar.captured_pointer = false;
+            let _ = dev_bar_update_hover(var bar, layout, a, b);
+            return DevBarInputResult { consumed: true, action: dev_bar_action_none(), value: 0, just_entered: false };
+        }
+        let hit = dev_bar_hit(layout, cast<f64>(a), cast<f64>(b));
+        if hit.part != dev_part_none() {
+            return DevBarInputResult { consumed: true, action: dev_bar_action_none(), value: 0, just_entered: false };
+        }
+        return no_hit;
+    }
+    if kind == event_pointer_leave() {
+        if bar.dragging_seek {
+            bar.hover_in = false;
+            return DevBarInputResult { consumed: true, action: dev_bar_action_none(), value: 0, just_entered: false };
+        }
+        bar.hover_in = false;
+        bar.hover_part = dev_part_none();
+        bar.hover_scene = -1;
+        bar.captured_pointer = false;
+        return no_hit;
+    }
+    if kind == event_wheel() or kind == event_wheel_delta() {
+        if bar.hover_in or bar.dragging_seek or bar.captured_pointer {
+            return DevBarInputResult { consumed: true, action: dev_bar_action_none(), value: 0, just_entered: false };
+        }
+        return no_hit;
+    }
+    return no_hit;
+}
+
+fn dev_bar_box(var o: Overlay, key: i64, r: DevBarRect, fill: i64, alpha: f64, radius: f64, stroke_w: f64, stroke_color: i64) -> void {
+    let w = r.x1 - r.x0;
+    let h = r.y1 - r.y0;
+    if w <= 0.0 or h <= 0.0 {
+        return;
+    }
+    let idx = rect(var o, key, (r.x0 + r.x1) * 0.5, (r.y0 + r.y1) * 0.5, w, h, fill, alpha);
+    if radius > 0.0 {
+        set_round(var o, idx, radius);
+    }
+    if stroke_w > 0.0 {
+        set_stroke(var o, idx, stroke_w, stroke_color);
+    }
+}
+
+fn dev_bar_button(var o: Overlay, key: i64, r: DevBarRect, label: []u8, fill: i64, stroke: i64, ink: i64, size: f64) -> void {
+    dev_bar_box(var o, key, r, fill, 0.96, 6.0, 1.5, stroke);
+    let cx = (r.x0 + r.x1) * 0.5;
+    let cy = (r.y0 + r.y1) * 0.5;
+    let t = raw_text(var o, key + 1, cx, cy, size, label, ink, 1.0);
+    set_align(var o, t, 1);
+    set_width(var o, t, math::max<f64>(r.x1 - r.x0 - 10.0, 10.0));
+}
+
+pub fn dev_bar_draw(var o: Overlay, d: []DevPlay, aspect: i64) -> void {
+    let layout = dev_bar_layout(d, aspect);
+    let base_key = 9000000;
+    var dot_color = 0x22c55e;
+    if d[0].saved_flash > 0 {
+        dot_color = 0x14b8a6;
+    } else if d[0].paused {
+        dot_color = 0xf59e0b;
+    }
+    if layout.collapsed {
+        var pill_fill = 0x0b0f1c;
+        var pill_border = 0x475569;
+        if d[0].bar.hover_part == dev_part_toggle() {
+            pill_fill = 0x162038;
+            pill_border = 0x94a3b8;
+        }
+        let pill = DevBarRect { x0: layout.bar_x0, y0: layout.bar_y0, x1: layout.bar_x1, y1: layout.bar_y1 };
+        dev_bar_box(var o, base_key + 1, pill, pill_fill, 0.92, 19.0, 1.5, pill_border);
+        let cy = (layout.bar_y0 + layout.bar_y1) * 0.5;
+        let dot = rect(var o, base_key + 2, layout.bar_x0 + 20.0, cy, 10.0, 10.0, dot_color, 1.0);
+        set_round(var o, dot, 5.0);
+        var buf = [256]u8{};
+        var p = 0;
+        p = dev_buf_put(var buf, p, "DEV f");
+        p = dev_buf_i64(var buf, p, d[0].current_frame);
+        p = dev_buf_put(var buf, p, "  F10");
+        let view = buf.as_bytes();
+        let lbl = raw_text(var o, base_key + 3, layout.bar_x0 + 34.0, cy, 16.0, view[0..p], 0xe2e8f0, 1.0);
+        set_align(var o, lbl, 0);
+        set_width(var o, lbl, layout.bar_x1 - layout.bar_x0 - 44.0);
+        return;
+    }
+
+    let bg = DevBarRect { x0: layout.bar_x0, y0: layout.bar_y0, x1: layout.bar_x1, y1: layout.bar_y1 };
+    dev_bar_box(var o, base_key + 1, bg, 0x0b0f1c, 0.92, 10.0, 1.5, 0x334155);
+
+    let main_cy = (layout.btn_play.y0 + layout.btn_play.y1) * 0.5;
+    let dot = rect(var o, base_key + 2, layout.bar_x0 + 14.0, main_cy, 10.0, 10.0, dot_color, 1.0);
+    set_round(var o, dot, 5.0);
+
+    var play_label = "Pause";
+    var play_fill = 0x2563eb;
+    var play_stroke = 0x60a5fa;
+    if d[0].paused {
+        play_label = "Play";
+        play_fill = 0x16a34a;
+        play_stroke = 0x4ade80;
+        if d[0].bar.hover_part == dev_part_play() {
+            play_fill = 0x22c55e;
+        }
+    } else if d[0].bar.hover_part == dev_part_play() {
+        play_fill = 0x3b82f6;
+    }
+    dev_bar_button(var o, base_key + 10, layout.btn_play, play_label, play_fill, play_stroke, 0xffffff, 17.0);
+
+    var step_fill = 0x1b2438;
+    var step_stroke = 0x475569;
+    if d[0].bar.hover_part == dev_part_step() {
+        step_fill = 0x27344f;
+        step_stroke = 0x94a3b8;
+    }
+    dev_bar_button(var o, base_key + 12, layout.btn_step, "+1f", step_fill, step_stroke, 0xe2e8f0, 17.0);
+
+    var rst_fill = 0x1b2438;
+    var rst_stroke = 0x475569;
+    if d[0].bar.hover_part == dev_part_restart() {
+        rst_fill = 0x27344f;
+        rst_stroke = 0x94a3b8;
+    }
+    dev_bar_button(var o, base_key + 14, layout.btn_restart, "Restart", rst_fill, rst_stroke, 0xe2e8f0, 17.0);
+
+    var save_label = "Save";
+    var save_fill = 0x1b2438;
+    var save_stroke = 0x475569;
+    var save_ink = 0xe2e8f0;
+    if d[0].saved_flash > 0 {
+        save_label = "SAVED!";
+        save_fill = 0x0f766e;
+        save_stroke = 0x2dd4bf;
+        save_ink = 0xf0fdfa;
+    } else if d[0].bar.hover_part == dev_part_save() {
+        save_fill = 0x27344f;
+        save_stroke = 0x94a3b8;
+    }
+    dev_bar_button(var o, base_key + 16, layout.btn_save, save_label, save_fill, save_stroke, save_ink, 17.0);
+
+    var tog_fill = 0x1b2438;
+    var tog_stroke = 0x475569;
+    if d[0].bar.hover_part == dev_part_toggle() {
+        tog_fill = 0x27344f;
+        tog_stroke = 0x94a3b8;
+    }
+    dev_bar_button(var o, base_key + 18, layout.btn_toggle, "Hide", tog_fill, tog_stroke, 0xcbd5e1, 16.0);
+
+    let max_frame = math::max<i64>(d[0].total_frames, d[0].current_frame);
+    var shown_frame = d[0].current_frame;
+    if d[0].bar.dragging_seek {
+        shown_frame = d[0].bar.drag_frame;
+    }
+
+    if layout.track.x1 > layout.track.x0 {
+        let groove = DevBarRect { x0: layout.track.x0, y0: main_cy - 5.0, x1: layout.track.x1, y1: main_cy + 5.0 };
+        dev_bar_box(var o, base_key + 20, groove, 0x1e293b, 1.0, 5.0, 1.0, 0x475569);
+        let thumb_x = dev_bar_x_for_frame(layout, shown_frame, max_frame);
+        var fill_color = 0x38bdf8;
+        if d[0].paused or d[0].bar.dragging_seek {
+            fill_color = 0xf59e0b;
+        }
+        if thumb_x > layout.track.x0 + 1.0 {
+            let filled = DevBarRect { x0: layout.track.x0, y0: main_cy - 5.0, x1: thumb_x, y1: main_cy + 5.0 };
+            dev_bar_box(var o, base_key + 21, filled, fill_color, 1.0, 5.0, 0.0, 0);
+        }
+        var thumb_stroke = 0x38bdf8;
+        if d[0].bar.dragging_seek or d[0].bar.hover_part == dev_part_track() {
+            thumb_stroke = 0xfef08a;
+        }
+        let thumb = DevBarRect { x0: thumb_x - 7.0, y0: main_cy - 12.0, x1: thumb_x + 7.0, y1: main_cy + 12.0 };
+        dev_bar_box(var o, base_key + 22, thumb, 0xf8fafc, 1.0, 5.0, 2.0, thumb_stroke);
+    }
+
+    var rbuf = [256]u8{};
+    var rp = 0;
+    rp = dev_buf_put(var rbuf, rp, "f");
+    rp = dev_buf_i64(var rbuf, rp, shown_frame);
+    rp = dev_buf_put(var rbuf, rp, " / ");
+    rp = dev_buf_i64(var rbuf, rp, max_frame);
+    let rview = rbuf.as_bytes();
+    var r_color = 0xcbd5e1;
+    if d[0].bar.dragging_seek {
+        r_color = 0xfde68a;
+    }
+    let rt = raw_text(var o, base_key + 24, layout.readout.x1 - 4.0, main_cy, 17.0, rview[0..rp], r_color, 1.0);
+    set_align(var o, rt, 2);
+    set_width(var o, rt, layout.readout.x1 - layout.readout.x0 - 8.0);
+
+    if layout.has_scenes {
+        let sc_cy = (layout.scene_y0 + layout.scene_y1) * 0.5;
+        let sl = raw_text(var o, base_key + 30, layout.bar_x0 + 14.0, sc_cy, 15.0, "Scenes", 0x94a3b8, 1.0);
+        set_align(var o, sl, 0);
+        set_width(var o, sl, 68.0);
+        var lbuf = [128]u8{};
+        for 0..layout.scene_shown |i| {
+            let active = dev_play_scene_is_active(d, i);
+            let hovered = d[0].bar.hover_part == dev_part_scene() and d[0].bar.hover_scene == i;
+            var sfill = 0x141b2e;
+            var sstroke = 0x334155;
+            var sink = 0xcbd5e1;
+            if active {
+                sfill = 0x14532d;
+                sstroke = 0x4ade80;
+                sink = 0xf0fdf4;
+                if hovered {
+                    sfill = 0x166534;
+                }
+            } else if hovered {
+                sfill = 0x24304a;
+                sstroke = 0x64748b;
+                sink = 0xf8fafc;
+            }
+            let r = DevBarRect { x0: layout.scene_x0[i], y0: layout.scene_y0, x1: layout.scene_x1[i], y1: layout.scene_y1 };
+            let off = d[0].scene_label_off[i];
+            var ln = d[0].scene_label_len[i];
+            if ln > 128 {
+                ln = 128;
+            }
+            for 0..ln |k| {
+                lbuf[k] = d[0].scene_labels[off + k];
+            }
+            let lv = lbuf.as_bytes();
+            dev_bar_button(var o, base_key + 40 + i * 2, r, lv[0..ln], sfill, sstroke, sink, 14.0);
+        }
+    }
+}
+
+pub fn dev_format_seek_flag(d: []DevPlay, target_frame: i64, paused: bool, var out: std::string::String) -> bool {
+    var clamped = target_frame;
+    if clamped < 0 {
+        clamped = 0;
+    }
+    var pause_bit: i64 = 0;
+    if paused {
+        pause_bit = 1;
+    }
+    if !dev_append_bytes(var out, "seek ") or !dev_append_i64(var out, clamped) or !dev_append_byte(var out, 32) or !dev_append_i64(var out, pause_bit) or !dev_append_byte(var out, 10) {
+        return false;
+    }
+    if !dev_append_bytes(var out, "---") or !dev_append_byte(var out, 10) {
+        return false;
+    }
+    let full_frames = math::max<i64>(d[0].total_frames, d[0].current_frame);
+    return dev_play_format(d, full_frames, var out);
+}
+
+pub fn dev_format_scene_flag(d: []DevPlay, scene_idx: i64, var out: std::string::String) -> bool {
+    if scene_idx < 0 or scene_idx >= d[0].scene_count {
+        return false;
+    }
+    let off = d[0].scene_id_off[scene_idx];
+    let n = d[0].scene_id_len[scene_idx];
+    if n <= 0 {
+        return false;
+    }
+    if !dev_append_bytes(var out, "scene ") {
+        return false;
+    }
+    for 0..n |k| {
+        if !dev_append_byte(var out, d[0].scene_ids[off + k]) {
+            return false;
+        }
+    }
+    return dev_append_byte(var out, 10);
+}
+
+pub fn dev_parse_control_flag(bytes: []u8) -> DevControlFlag {
+    let empty = DevControlFlag { kind: dev_ctrl_none(), target_frame: 0, paused: true, payload_from: 0, payload_to: 0 };
+    let total = mem::len(bytes);
+    if total == 0 {
+        return empty;
+    }
+    var line_end = 0;
+    while line_end < total and bytes[line_end] != 10 {
+        line_end = line_end + 1;
+    }
+    let header = bytes[0..line_end];
+    let t0 = dev_next_token(header, 0);
+    if !t0.found {
+        return empty;
+    }
+    let cmd = header[t0.from..t0.to];
+    if mem::equal_bytes(cmd, "restart") {
+        return DevControlFlag { kind: dev_ctrl_restart(), target_frame: 0, paused: false, payload_from: 0, payload_to: 0 };
+    }
+    if mem::equal_bytes(cmd, "scene") {
+        let t1 = dev_next_token(header, t0.next);
+        if !t1.found {
+            return empty;
+        }
+        return DevControlFlag { kind: dev_ctrl_scene(), target_frame: 0, paused: false, payload_from: t1.from, payload_to: t1.to };
+    }
+    if mem::equal_bytes(cmd, "seek") {
+        let t1 = dev_next_token(header, t0.next);
+        if !t1.found {
+            return empty;
+        }
+        let parsed = dev_parse_int(header[t1.from..t1.to]);
+        if !parsed.ok or parsed.value < 0 {
+            return empty;
+        }
+        var paused = true;
+        let t2 = dev_next_token(header, t1.next);
+        if t2.found {
+            let pflag = dev_parse_int(header[t2.from..t2.to]);
+            if pflag.ok {
+                paused = pflag.value != 0;
+            }
+        }
+        var body_from = total;
+        if line_end < total {
+            let next_pos = line_end + 1;
+            var sep_end = next_pos;
+            while sep_end < total and bytes[sep_end] != 10 {
+                sep_end = sep_end + 1;
+            }
+            let sep_tok = dev_next_token(bytes[next_pos..sep_end], 0);
+            if sep_tok.found and mem::equal_bytes(bytes[next_pos + sep_tok.from..next_pos + sep_tok.to], "---") {
+                if sep_end < total {
+                    body_from = sep_end + 1;
+                } else {
+                    body_from = total;
+                }
+            } else {
+                body_from = next_pos;
+            }
+        }
+        return DevControlFlag { kind: dev_ctrl_seek(), target_frame: parsed.value, paused: paused, payload_from: body_from, payload_to: total };
+    }
+    return empty;
+}
