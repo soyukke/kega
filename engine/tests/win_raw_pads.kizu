@@ -49,6 +49,19 @@ fn make_switch2_pro_05(right: u8, middle: u8, left: u8, lx: i64, ly: i64, rx: i6
     return raw;
 }
 
+fn make_switch2_pro_09(first: u8, second: u8, third: u8, lx: i64, ly: i64, rx: i64, ry: i64) -> [64]u8 {
+    var raw = [64]u8{};
+    raw[0] = 9;
+    raw[1] = 134;
+    raw[2] = 32;
+    raw[3] = first;
+    raw[4] = second;
+    raw[5] = third;
+    write_packed_stick(var raw, 6, lx, ly);
+    write_packed_stick(var raw, 9, rx, ry);
+    return raw;
+}
+
 fn make_rawinput_packet(dw_type: i64, dev_lo: i64, dev_hi: i64, hid_size: i64, hid_count: i64, payload: []u8) -> [512]u8 {
     var packet = [512]u8{};
     let total = 32 + hid_size * hid_count;
@@ -180,6 +193,56 @@ fn check_switch2_pro_reports() -> bool {
     let expect_btn = engine::pad_bit(engine::pad_a()) + engine::pad_bit(engine::pad_right_shoulder()) + engine::pad_bit(engine::pad_home()) + engine::pad_bit(engine::pad_right());
     ok = ok and expect(r_ext.ok and r_ext.buttons == expect_btn, "switch2 pro combo buttons");
     ok = ok and expect(r_ext.axes[0] == -1000 and r_ext.axes[1] == -1000 and r_ext.axes[2] == 1000 and r_ext.axes[3] == 1000, "switch2 pro stick axes");
+
+    var captured_09 = [64]u8{};
+    captured_09[0] = 9;
+    captured_09[1] = 134;
+    captured_09[2] = 32;
+    captured_09[6] = 142;
+    captured_09[7] = 151;
+    captured_09[8] = 137;
+    captured_09[9] = 1;
+    captured_09[10] = 217;
+    captured_09[11] = 130;
+    captured_09[12] = 56;
+    let cap09_view = captured_09.as_bytes();
+    let r_cap09 = engine::pad_read_report(1406, 8297, cap09_view);
+    ok = ok and expect(r_cap09.ok and r_cap09.buttons == 0, "switch2 pro 0x09 captured ok");
+    ok = ok and expect(r_cap09.axes[0] == -76 and r_cap09.axes[1] == -102 and r_cap09.axes[2] == 171 and r_cap09.axes[3] == -30, "switch2 pro 0x09 captured axes");
+    ok = ok and expect(!engine::pad_read_report(1406, 8297, cap09_view[0..11]).ok, "switch2 pro 0x09 truncated rejected");
+
+    let first_masks = [8]u8{ 1, 2, 4, 8, 16, 32, 64, 128 };
+    let first_pads = [8]i64{ engine::pad_a(), engine::pad_b(), engine::pad_x(), engine::pad_y(), engine::pad_right_shoulder(), engine::pad_right_trigger(), engine::pad_start(), engine::pad_right_stick() };
+    for 0..8 |k| {
+        let rep = make_switch2_pro_09(first_masks[k], 0, 0, 2048, 2048, 2048, 2048);
+        let view = rep.as_bytes();
+        let parsed = engine::pad_read_report(1406, 8297, view);
+        ok = ok and expect(parsed.ok and parsed.buttons == engine::pad_bit(first_pads[k]), "switch2 pro 0x09 first byte button");
+    }
+    let second_masks = [8]u8{ 1, 2, 4, 8, 16, 32, 64, 128 };
+    let second_pads = [8]i64{ engine::pad_down(), engine::pad_right(), engine::pad_left(), engine::pad_up(), engine::pad_left_shoulder(), engine::pad_left_trigger(), engine::pad_select(), engine::pad_left_stick() };
+    for 0..8 |k| {
+        let rep = make_switch2_pro_09(0, second_masks[k], 0, 2048, 2048, 2048, 2048);
+        let view = rep.as_bytes();
+        let parsed = engine::pad_read_report(1406, 8297, view);
+        ok = ok and expect(parsed.ok and parsed.buttons == engine::pad_bit(second_pads[k]), "switch2 pro 0x09 second byte button");
+    }
+    let home09 = make_switch2_pro_09(0, 0, 1, 2048, 2048, 2048, 2048);
+    let home09_view = home09.as_bytes();
+    let r_home09 = engine::pad_read_report(1406, 8297, home09_view);
+    ok = ok and expect(r_home09.ok and r_home09.buttons == engine::pad_bit(engine::pad_home()), "switch2 pro 0x09 home button");
+
+    let ext09 = make_switch2_pro_09(81, 18, 1, 3548, 3548, 548, 548);
+    let ext09_view = ext09.as_bytes();
+    let r_ext09 = engine::pad_read_report(1406, 8297, ext09_view);
+    let expect_btn09 = engine::pad_bit(engine::pad_a()) + engine::pad_bit(engine::pad_right_shoulder()) + engine::pad_bit(engine::pad_start()) + engine::pad_bit(engine::pad_right()) + engine::pad_bit(engine::pad_left_shoulder()) + engine::pad_bit(engine::pad_home());
+    ok = ok and expect(r_ext09.ok and r_ext09.buttons == expect_btn09, "switch2 pro 0x09 combo buttons");
+    ok = ok and expect(r_ext09.axes[0] == 1000 and r_ext09.axes[1] == -1000 and r_ext09.axes[2] == -1000 and r_ext09.axes[3] == 1000, "switch2 pro 0x09 stick axes");
+
+    let clamped09 = make_switch2_pro_09(0, 0, 0, 4095, 0, 0, 4095);
+    let clamped09_view = clamped09.as_bytes();
+    let r_clamped09 = engine::pad_read_report(1406, 8297, clamped09_view);
+    ok = ok and expect(r_clamped09.axes[0] == 1000 and r_clamped09.axes[1] == 1000 and r_clamped09.axes[2] == -1000 and r_clamped09.axes[3] == -1000, "switch2 pro 0x09 stick clamping");
 
     return ok;
 }
