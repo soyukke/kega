@@ -56,6 +56,7 @@ struct WinWndState {
     event_msg: [256]u32,
     event_wparam: [256]usize,
     event_lparam: [256]i64,
+    raw_queue: usize,
 }
 
 @link_library("kernel32")
@@ -409,7 +410,17 @@ export "c" fn win_wnd_proc(hwnd: usize, msg: u32, wparam: usize, lparam: i64) ->
             st[0].resized = 1;
             return 0;
         }
-        let is_input = msg == 255 or msg == 254 or msg == 256 or msg == 257 or msg == 512 or msg == 513 or msg == 514 or msg == 516 or msg == 517 or msg == 522;
+        if msg == 255 {
+            // WHY: Win32 invalidates HRAWINPUT once DefWindowProcW runs or WndProc returns, so read GetRawInputData here.
+            if st[0].raw_queue != 0 {
+                // SAFETY: raw_queue points to a heap-pinned WinRawInputQueue allocated via VirtualAlloc in open_win_window.
+                var rq = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<WinRawInputQueue>>(st[0].raw_queue), 1);
+                win_raw_input_capture(var rq, lparam);
+            }
+            // SAFETY: DefWindowProcW cleans up WM_INPUT after GetRawInputData has copied the payload.
+            return unsafe DefWindowProcW(hwnd, msg, wparam, lparam);
+        }
+        let is_input = msg == 254 or msg == 256 or msg == 257 or msg == 512 or msg == 513 or msg == 514 or msg == 516 or msg == 517 or msg == 522;
         if is_input {
             let tail = st[0].event_tail;
             let next = (tail + 1) & 255;
@@ -420,8 +431,8 @@ export "c" fn win_wnd_proc(hwnd: usize, msg: u32, wparam: usize, lparam: i64) ->
                 st[0].event_lparam[slot] = lparam;
                 st[0].event_tail = next;
             }
-            if msg == 255 or msg == 254 {
-                // SAFETY: DefWindowProcW cleans up WM_INPUT / WM_INPUT_DEVICE_CHANGE as required by Win32.
+            if msg == 254 {
+                // SAFETY: DefWindowProcW cleans up WM_INPUT_DEVICE_CHANGE as required by Win32.
                 return unsafe DefWindowProcW(hwnd, msg, wparam, lparam);
             }
             return 0;
@@ -488,14 +499,17 @@ pub fn open_win_window(title: []u8) -> WinWindow {
     let class = [1]WinClass{ WinClass { size: 80, style: 3, procedure: win_wnd_proc, class_extra: 0, window_extra: 0, instance: instance, icon: icon, cursor: cursor, background: black, menu: 0, name: wide_address(name), small_icon: small_icon } };
     // SAFETY: class points at a filled WNDCLASSEXW whose strings outlive the call.
     unsafe RegisterClassExW(ffi_slot_ptr<WinClass>(class));
-    // SAFETY: allocates zeroed heap memory for the pinned WinWndState.
+    // SAFETY: allocates zeroed heap memory for the pinned WinWndState and WinRawInputQueue.
     let state_ptr = unsafe VirtualAlloc(0, mem::size_of<WinWndState>(), 12288, 4);
+    // SAFETY: allocates zeroed heap memory for the WM_INPUT payload ring buffer.
+    let raw_queue_ptr = unsafe VirtualAlloc(0, mem::size_of<WinRawInputQueue>(), 12288, 4);
     if state_ptr != 0 {
-        // SAFETY: state_ptr holds 16384 zeroed bytes (larger than WinWndState).
+        // SAFETY: state_ptr holds mem::size_of<WinWndState>() zeroed bytes from VirtualAlloc.
         var st = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<WinWndState>>(state_ptr), 1);
         st[0].dpi = 96;
         st[0].focused = 1;
         st[0].cursor_handle = cursor;
+        st[0].raw_queue = raw_queue_ptr;
     }
     let style: u32 = 13565952;
     let text = wide(title);
@@ -668,6 +682,11 @@ pub fn win_pump(var w: WinWindow, var events: Events) -> void {
         if st[0].quit != 0 {
             w.quit = true;
         }
+        if st[0].raw_queue != 0 {
+            // SAFETY: raw_queue points to a live heap-pinned WinRawInputQueue.
+            var rq = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<WinRawInputQueue>>(st[0].raw_queue), 1);
+            win_raw_pads_drain(var w.raw_pads, var rq);
+        }
         while st[0].event_head != st[0].event_tail {
             let idx = cast<i64>(st[0].event_head);
             let kind = st[0].event_msg[idx];
@@ -675,9 +694,7 @@ pub fn win_pump(var w: WinWindow, var events: Events) -> void {
             let ev_lparam = st[0].event_lparam[idx];
             st[0].event_head = (st[0].event_head + 1) & 255;
             let raw = WinMsg { hwnd: w.hwnd, message: kind, wparam: ev_wparam, lparam: ev_lparam, time: 0, x: 0, y: 0, private: 0 };
-            if kind == 255 {
-                win_raw_pads_input(var w.raw_pads, raw.lparam);
-            } else if kind == 254 and raw.wparam == 2 {
+            if kind == 254 and raw.wparam == 2 {
                 win_raw_pads_removed(var w.raw_pads, cast<usize>(raw.lparam));
             } else if kind == 256 {
                 win_key_pressed(var w, raw, var events);
