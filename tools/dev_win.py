@@ -305,10 +305,14 @@ class WinDevRunner:
             f"$name = {ps_quote(self.exe_name)}; "
             f"$exe = {ps_quote(remote_exe)}; "
             "$procs = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | "
-            "Where-Object { $_.Name -eq $name -and $_.ExecutablePath -eq $exe }); "
+            "Where-Object { $_.Name -eq $name -and ($_.ExecutablePath -eq $exe -or -not $_.ExecutablePath) }); "
             "foreach ($p in $procs) { "
             "Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue; "
-            "Wait-Process -Id $p.ProcessId -Timeout 5 -ErrorAction SilentlyContinue }"
+            "Wait-Process -Id $p.ProcessId -Timeout 5 -ErrorAction SilentlyContinue }; "
+            "for ($i = 0; $i -lt 20; $i++) { "
+            "if (-not (Test-Path -LiteralPath $exe)) { break }; "
+            "try { $fs = [IO.File]::Open($exe, [IO.FileMode]::Open, [IO.FileAccess]::Write, [IO.FileShare]::None); $fs.Close(); break } "
+            "catch { Start-Sleep -Milliseconds 100 } }"
         )
         self.transport.run_ps(script, check=False)
 
