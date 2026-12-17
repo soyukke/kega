@@ -1,0 +1,199 @@
+import probe::engine;
+import std;
+import std::mem;
+
+fn expect(ok: bool, label: []u8) -> bool {
+    if !ok {
+        print(label);
+    }
+    return ok;
+}
+
+fn write_u32_le(var buf: []u8, at: i64, value: i64) -> void {
+    buf[at] = cast<u8>(value % 256);
+    buf[at + 1] = cast<u8>((value / 256) % 256);
+    buf[at + 2] = cast<u8>((value / 65536) % 256);
+    buf[at + 3] = cast<u8>((value / 16777216) % 256);
+}
+
+fn make_dxbc(var buf: [64]u8, total_size: i64, version: i64, chunks: i64, fill: u8) -> void {
+    buf[0] = 68;
+    buf[1] = 88;
+    buf[2] = 66;
+    buf[3] = 67;
+    for 4..20 |k| {
+        buf[k] = cast<u8>(k);
+    }
+    {
+        var view = buf.as_mut_bytes();
+        write_u32_le(var view, 20, version);
+        write_u32_le(var view, 24, total_size);
+        write_u32_le(var view, 28, chunks);
+    }
+    for 32..total_size |k| {
+        if k < 64 {
+            buf[k] = fill;
+        }
+    }
+}
+
+fn hash_equal(a: engine::WinShaderHash, b: engine::WinShaderHash) -> bool {
+    return a.lo == b.lo and a.hi == b.hi;
+}
+
+fn check_hash_and_hex() -> bool {
+    var ok = true;
+    let base = engine::win_shader_cache_hash(1, 0, "ps_5_0", "mesh_fragment", "POST=1", "float4 main() : SV_Target { return 1; }");
+    let same = engine::win_shader_cache_hash(1, 0, "ps_5_0", "mesh_fragment", "POST=1", "float4 main() : SV_Target { return 1; }");
+    ok = ok and expect(hash_equal(base, same), "hash deterministic");
+
+    let diff_ver = engine::win_shader_cache_hash(2, 0, "ps_5_0", "mesh_fragment", "POST=1", "float4 main() : SV_Target { return 1; }");
+    let diff_flags = engine::win_shader_cache_hash(1, 32768, "ps_5_0", "mesh_fragment", "POST=1", "float4 main() : SV_Target { return 1; }");
+    let diff_target = engine::win_shader_cache_hash(1, 0, "vs_5_0", "mesh_fragment", "POST=1", "float4 main() : SV_Target { return 1; }");
+    let diff_entry = engine::win_shader_cache_hash(1, 0, "ps_5_0", "sky_fragment", "POST=1", "float4 main() : SV_Target { return 1; }");
+    let diff_def = engine::win_shader_cache_hash(1, 0, "ps_5_0", "mesh_fragment", "", "float4 main() : SV_Target { return 1; }");
+    let diff_src = engine::win_shader_cache_hash(1, 0, "ps_5_0", "mesh_fragment", "POST=1", "float4 main() : SV_Target { return 0; }");
+    ok = ok and expect(!hash_equal(base, diff_ver), "hash sensitive to version");
+    ok = ok and expect(!hash_equal(base, diff_flags), "hash sensitive to flags");
+    ok = ok and expect(!hash_equal(base, diff_target), "hash sensitive to target");
+    ok = ok and expect(!hash_equal(base, diff_entry), "hash sensitive to entry");
+    ok = ok and expect(!hash_equal(base, diff_def), "hash sensitive to defines");
+    ok = ok and expect(!hash_equal(base, diff_src), "hash sensitive to source");
+
+    let sep_a = engine::win_shader_cache_hash(1, 0, "ab", "c", "d", "ef");
+    let sep_b = engine::win_shader_cache_hash(1, 0, "a", "bc", "d", "ef");
+    let sep_c = engine::win_shader_cache_hash(1, 0, "ab", "c", "de", "f");
+    ok = ok and expect(!hash_equal(sep_a, sep_b), "domain separation target/entry");
+    ok = ok and expect(!hash_equal(sep_a, sep_c), "domain separation defines/source");
+
+    let known = engine::WinShaderHash {
+        hi: (cast<u64>(19088743) << 32) | cast<u64>(2309737967),
+        lo: (cast<u64>(4275878552) << 32) | cast<u64>(1985229328),
+    };
+    let hex = engine::win_shader_cache_hex(known);
+    let hex_view = hex.as_bytes();
+    ok = ok and expect(mem::equal_bytes(hex_view, "0123456789abcdeffedcba9876543210"), "hex encoding matches known 128-bit value");
+
+    let base_hex = engine::win_shader_cache_hex(base);
+    let base_view = base_hex.as_bytes();
+    for 0..32 |k| {
+        let c = base_view[k];
+        let valid = (c >= 48 and c <= 57) or (c >= 97 and c <= 102);
+        ok = ok and expect(valid, "hex lowercase ascii");
+    }
+    return ok;
+}
+
+fn check_dxbc_validation() -> bool {
+    var ok = true;
+    var good = [64]u8{};
+    make_dxbc(var good, 44, 1, 1, 171);
+    let good_view = good.as_bytes();
+    ok = ok and expect(engine::win_dxbc_blob_valid(good_view[0..44]), "valid dxbc accepted");
+    ok = ok and expect(!engine::win_dxbc_blob_valid(good_view[0..31]), "short dxbc rejected");
+    ok = ok and expect(!engine::win_dxbc_blob_valid(good_view[0..43]), "truncated dxbc rejected");
+    ok = ok and expect(!engine::win_dxbc_blob_valid(good_view[0..45]), "overlong dxbc rejected");
+
+    var bad_magic = good;
+    bad_magic[3] = 33;
+    let bad_magic_view = bad_magic.as_bytes();
+    ok = ok and expect(!engine::win_dxbc_blob_valid(bad_magic_view[0..44]), "bad magic rejected");
+
+    var bad_ver = [64]u8{};
+    make_dxbc(var bad_ver, 44, 2, 1, 171);
+    let bad_ver_view = bad_ver.as_bytes();
+    ok = ok and expect(!engine::win_dxbc_blob_valid(bad_ver_view[0..44]), "bad version rejected");
+
+    var zero_chunks = [64]u8{};
+    make_dxbc(var zero_chunks, 44, 1, 0, 171);
+    let zero_chunks_view = zero_chunks.as_bytes();
+    ok = ok and expect(!engine::win_dxbc_blob_valid(zero_chunks_view[0..44]), "zero chunks rejected");
+
+    var many_chunks = [64]u8{};
+    make_dxbc(var many_chunks, 44, 1, 4, 171);
+    let many_chunks_view = many_chunks.as_bytes();
+    ok = ok and expect(!engine::win_dxbc_blob_valid(many_chunks_view[0..44]), "chunk table overflow rejected");
+    return ok;
+}
+
+fn check_disk_roundtrip(base_dir: []u8) -> bool {
+    var ok = true;
+    let allocator = mem::page_allocator();
+    var nested = std::string::new_alloc(allocator);
+    defer nested.deinit(allocator);
+    nested.append_bytes_alloc(allocator, base_dir) catch return false;
+    nested.append_bytes_alloc(allocator, "/kega/shader-cache") catch return false;
+    let dir = nested.as_bytes();
+
+    let h = engine::win_shader_cache_hash(1, 0, "ps_5_0", "shape_fragment", "", "src_v1");
+    let key = engine::win_shader_cache_hex(h);
+
+    var miss = engine::win_shader_cache_read_from(dir, "/", key);
+    defer miss.deinit(allocator);
+    let miss_bytes = miss.as_bytes();
+    ok = ok and expect(mem::len(miss_bytes) == 0, "cache miss returns empty");
+
+    var bad = [16]u8{};
+    let bad_view = bad.as_bytes();
+    ok = ok and expect(!engine::win_shader_cache_write_to(dir, "/", key, bad_view, 1), "invalid blob write rejected");
+
+    var blob1 = [64]u8{};
+    make_dxbc(var blob1, 48, 1, 2, 90);
+    let b1_view = blob1.as_bytes();
+    ok = ok and expect(engine::win_shader_cache_write_to(dir, "/", key, b1_view[0..48], 101), "write valid blob1");
+
+    var got1 = engine::win_shader_cache_read_from(dir, "/", key);
+    defer got1.deinit(allocator);
+    let got1_bytes = got1.as_bytes();
+    ok = ok and expect(mem::equal_bytes(got1_bytes, b1_view[0..48]), "read back blob1 exact");
+
+    var blob2 = [64]u8{};
+    make_dxbc(var blob2, 56, 1, 3, 205);
+    let b2_view = blob2.as_bytes();
+    ok = ok and expect(engine::win_shader_cache_write_to(dir, "/", key, b2_view[0..56], 202), "atomic overwrite with blob2");
+
+    var got2 = engine::win_shader_cache_read_from(dir, "/", key);
+    defer got2.deinit(allocator);
+    let got2_bytes = got2.as_bytes();
+    ok = ok and expect(mem::equal_bytes(got2_bytes, b2_view[0..56]), "read back blob2 exact");
+
+    var corrupt_path = std::string::new_alloc(allocator);
+    defer corrupt_path.deinit(allocator);
+    corrupt_path.append_bytes_alloc(allocator, dir) catch return false;
+    corrupt_path.append_bytes_alloc(allocator, "/") catch return false;
+    let key_bytes = key.as_bytes();
+    corrupt_path.append_bytes_alloc(allocator, key_bytes) catch return false;
+    corrupt_path.append_bytes_alloc(allocator, ".dxbc") catch return false;
+    let corrupt_path_bytes = corrupt_path.as_bytes();
+    let io = std::io::blocking();
+    std::fs::write_file(io, corrupt_path_bytes, b2_view[0..40]) catch return false;
+
+    var got_corrupt = engine::win_shader_cache_read_from(dir, "/", key);
+    defer got_corrupt.deinit(allocator);
+    let got_corrupt_bytes = got_corrupt.as_bytes();
+    ok = ok and expect(mem::len(got_corrupt_bytes) == 0, "truncated cache file falls back to empty");
+
+    ok = ok and expect(engine::win_shader_cache_write_to(dir, "/", key, b1_view[0..48], 303), "heal corrupted cache file");
+    var got_healed = engine::win_shader_cache_read_from(dir, "/", key);
+    defer got_healed.deinit(allocator);
+    let got_healed_bytes = got_healed.as_bytes();
+    ok = ok and expect(mem::equal_bytes(got_healed_bytes, b1_view[0..48]), "healed cache file reads back exact");
+    return ok;
+}
+
+pub fn main() -> std::process::Error!std::process::ExitStatus {
+    var ok = true;
+    ok = ok and check_hash_and_hex();
+    ok = ok and check_dxbc_validation();
+    if std::process::arg_count() < 1 {
+        print("missing temp dir argument");
+        return std::process::ExitStatus::Failure;
+    }
+    let dir = try std::process::arg(0);
+    ok = ok and check_disk_roundtrip(dir);
+    if !ok {
+        return std::process::ExitStatus::Failure;
+    }
+    print("win_shader_cache ok");
+    return std::process::ExitStatus::Success;
+}
