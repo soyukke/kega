@@ -18,12 +18,15 @@ class FakeTransport:
         self.ps_calls = []
         self.cmd_calls = []
         self.scp_calls = []
+        self.events = []
         self.remote_hash = ""
         self.next_poll_stdout = b""
         self.closed = False
 
     def run_ps(self, script, *, stdin_bytes=None, check=True):
         self.ps_calls.append(script)
+        if "Stop-Process" in script:
+            self.events.append("stop")
         if script.strip() == "[Console]::Out.Write((Get-Item -LiteralPath $env:TEMP).FullName)":
             return subprocess.CompletedProcess([], 0, b"C:\\Users\\dev\\AppData\\Local\\Temp", b"")
         if "Get-Content -Raw" in script and ".sha256" in script:
@@ -45,6 +48,7 @@ class FakeTransport:
 
     def scp_to(self, local_path, remote_win_path):
         self.scp_calls.append((Path(local_path).name, remote_win_path))
+        self.events.append(f"scp:{Path(local_path).name}")
 
     def close(self):
         self.closed = True
@@ -109,10 +113,14 @@ def main():
 
         runner.sync_binaries()
         assert [name for name, _ in transport.scp_calls] == ["sample.exe", "sample.pak"], transport.scp_calls
+        assert transport.events[:2] == ["stop", "scp:sample.exe"], transport.events
+        assert any("IO.File]::Open" in s for s in transport.ps_calls), transport.ps_calls
 
         transport.scp_calls.clear()
+        transport.events.clear()
         runner.sync_binaries()
         assert [name for name, _ in transport.scp_calls] == ["sample.exe"], transport.scp_calls
+        assert transport.events == ["stop", "scp:sample.exe"], transport.events
 
         runner.sync_dev_dir()
         assert any(remote.endswith("dev.tar") for _, remote in transport.scp_calls)

@@ -322,6 +322,7 @@ for (const problem of checkWebSave()) fail(problem);
     ["DualShock 4 USB", 1356, 1476, fill(64, [1, ...center, 0x18, 0x20]), "true 516 0 0 0 0"],
     ["DualShock 4 Bluetooth", 1356, 1476, fill(78, [17, 0, 0, ...center, 0x28, 0x10]), "true 257 0 0 0 0"],
     ["Switch Pro", 1406, 8201, fill(12, [63, 2, 2, 8, 0, 128, 0, 128, 0, 128, 0, 128]), "true 514 0 0 0 0"],
+    ["Switch Pro standard 0x30", 1406, 8201, fill(64, [48, 0, 128, 8, 2, 2, 0, 8, 128, 0, 8, 128]), "true 4610 0 0 0 0"],
     ["Switch 2 Pro at rest (captured)", 1406, 8297, fill(64, [5, 253, 117, 9, 0, 0, 0, 0, 0, 0, 0, 175, 23, 135, 0, 105, 130]), "true 0 -54 -75 170 -25"],
     ["other report", 1356, 3302, fill(64, [9]), "false 0 0 0 0 0"],
   ];
