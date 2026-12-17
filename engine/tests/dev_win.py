@@ -56,6 +56,16 @@ class FakeTransport:
 
 def main():
     assert dev_win.count_play_frames("lang ja\nframes 12\nevent 1 13 0 0\ndt 20000\nframes 5\n") == 18
+    assert dev_win.encode_scenes_env([
+        {"id": "intro", "name": "Intro|Stage=1"},
+        {"id": "boss", "name": "Boss"},
+    ]) == "intro=Intro Stage-1|boss=Boss"
+    assert dev_win.parse_control_signal("restart") == {"kind": "restart"}
+    assert dev_win.parse_control_signal("scene boss\n") == {"kind": "scene", "scene_id": "boss"}
+    parsed_seek = dev_win.parse_control_signal("seek 42 1\r\n---\r\nlang ja\r\nframes 60\r\n")
+    assert parsed_seek == {"kind": "seek", "at": 42, "paused": True, "recording": "lang ja\nframes 60\n"}
+    assert dev_win.parse_control_signal("seek -5 1\n---\n") is None
+    assert dev_win.parse_control_signal("") is None
     cmd_text = dev_win.build_run_cmd("demo.exe", {"KEGA_DEV": "1", "KEGA_DEV_SCENE": 'a%b"c\n'})
     assert 'chcp 65001 >nul' in cmd_text
     assert 'set "KEGA_DEV=1"' in cmd_text
@@ -103,6 +113,7 @@ def main():
             remote_dir=r"C:\Users\dev\AppData\Local\Temp\kega-dev\sample",
             dev_dir=gdir / "dev",
             scene=scene,
+            scenes=scenes,
             paused=True,
         )
         assert env["KEGA_DEV"] == "1"
@@ -110,6 +121,8 @@ def main():
         assert env["KEGA_DEV_PAUSED"] == "1"
         assert env["KEGA_DEV_LANG"] == "ja"
         assert env["KEGA_DEV_PLAY"].endswith(r"\dev\mid.play")
+        assert env["KEGA_DEV_SEEK_OUT"].endswith(r"\seek.flag")
+        assert env["KEGA_DEV_SCENES"] == "mid=Mid"
 
         runner.sync_binaries()
         assert [name for name, _ in transport.scp_calls] == ["sample.exe", "sample.pak"], transport.scp_calls
@@ -150,6 +163,31 @@ def main():
         assert bm_entry["at"] == 24 and bm_entry["source"] == "bookmark"
         assert "winbox" not in bm_entry["note"]
         assert (gdir / "dev" / bm_entry["recording"]).read_text(encoding="utf-8") == bm_body
+
+        seek_payload = "seek 7 1\n---\nlang ja\nframes 20\n"
+        seek_b64 = base64.b64encode(seek_payload.encode("utf-8")).decode("ascii")
+        transport.next_poll_stdout = f"SEEK:{seek_b64}\n".encode("utf-8")
+        assert runner.poll_remote_signals() is True
+        assert runner.pending_seek == (7, True, "lang ja\nframes 20\n")
+        transport.ps_calls.clear()
+        runner.launch()
+        assert any("seek.play" in s for s in transport.ps_calls)
+        run_cmd_calls = [s for s in transport.ps_calls if "run.cmd" in s and "FromBase64String" in s]
+        assert run_cmd_calls
+        b64_start = run_cmd_calls[-1].rfind("FromBase64String('") + len("FromBase64String('")
+        b64_end = run_cmd_calls[-1].rfind("'))")
+        decoded_cmd = base64.b64decode(run_cmd_calls[-1][b64_start:b64_end]).decode("utf-8")
+        assert 'set "KEGA_DEV_AT=7"' in decoded_cmd
+        assert 'set "KEGA_DEV_PAUSED=1"' in decoded_cmd
+        assert "\\seek.play" in decoded_cmd
+        assert "KEGA_DEV_SCENES=" in decoded_cmd
+
+        scene_payload = f"scene {bm_entry['id']}\n"
+        scene_b64 = base64.b64encode(scene_payload.encode("utf-8")).decode("ascii")
+        transport.next_poll_stdout = f"SEEK:{scene_b64}\n".encode("utf-8")
+        assert runner.poll_remote_signals() is True
+        assert runner.scene_selector == bm_entry["id"]
+        assert runner.pending_seek is None
 
         assert runner.handle_command("0") is True
         assert runner.scene_selector is None
