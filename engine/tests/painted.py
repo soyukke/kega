@@ -64,6 +64,8 @@ def check(dir_, report, windows):
         print(f"painted: 内側を CPU で塗った矩形 {rects} 回")
     if windows and rects < 20:
         raise SystemExit("painted: Windows で、内側を CPU で塗る矩形を通っていない")
+    if windows and frames >= 40 and shapes[39] >= 96:
+        raise SystemExit(f"painted: Windows で 2 つ目のカメラだけの更新が範囲だけになっていない (shape={shapes[39]})")
 
 
 def main():
