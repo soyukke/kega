@@ -1,0 +1,431 @@
+import probe::engine;
+import std;
+import std::math;
+
+fn texts(id: i64) -> []u8 {
+    return "";
+}
+
+fn image_name(id: i64) -> []u8 {
+    if id == 0 {
+        return "sprite.png";
+    }
+    return "";
+}
+
+fn mesh_name(id: i64) -> []u8 {
+    if id == 0 {
+        return "multi_a";
+    }
+    if id == 1 {
+        return "multi_b";
+    }
+    return "";
+}
+
+fn test_assets() -> engine::Assets {
+    var a = engine::no_assets();
+    a.images = image_name;
+    a.image_count = 1;
+    a.meshes = mesh_name;
+    a.mesh_count = 2;
+    return move a;
+}
+
+fn test_look() -> engine::Look {
+    var look = engine::default_look();
+    look.bloom = 0.0;
+    return look;
+}
+
+fn fill_images_frame(var frame: engine::Frame, k: i64) -> void {
+    engine::clear_frame(var frame);
+    let t = cast<f64>(k);
+    for 0..30 |c| {
+        let cf = cast<f64>(c);
+        let x = 140.0 + cast<f64>(c % 6) * 290.0 + math::sin<f64>(t * 0.25 + cf) * 35.0;
+        let y = 110.0 + cast<f64>(c / 6) * 190.0 + math::cos<f64>(t * 0.2 + cf) * 25.0;
+        let scale = 88.0 + 36.0 * (0.5 + 0.5 * math::sin<f64>(t * 0.17 + cf * 0.7));
+        var color = 0xFFFFFF;
+        if c % 3 == 1 {
+            color = 0xFFE0B0;
+        } else if c % 3 == 2 {
+            color = 0xB8E0FF;
+        }
+        let alpha = 0.65 + 0.35 * cast<f64>((c + k) % 5) / 4.0;
+        let idx = engine::image(var frame.overlay, 100 + c, x, y, scale, scale, 0, color, alpha);
+        if c % 4 == 1 {
+            engine::set_flip(var frame.overlay, idx, true, false);
+        } else if c % 4 == 2 {
+            engine::set_part(var frame.overlay, idx, 8, 8, 112, 112);
+        }
+    }
+}
+
+fn fill_polygon_frame(var frame: engine::Frame, k: i64) -> void {
+    engine::clear_frame(var frame);
+    let shift = cast<f64>(k % 10) * 1.5;
+    let w = 640.0;
+    let h = 360.0;
+    let cut = 110.0;
+    var corners = [5]engine::ImageVertex {
+        engine::image_vertex(-w + cut, -h, cut / (2.0 * w), 0.0),
+        engine::image_vertex(w, -h, 1.0, 0.0),
+        engine::image_vertex(w, h, 1.0, 1.0),
+        engine::image_vertex(-w, h, 0.0, 1.0),
+        engine::image_vertex(-w, -h + cut, 0.0, cut / (2.0 * h)),
+    };
+    let corners_view = corners.as_slice();
+    let idx = engine::image_polygon(var frame.overlay, 1, 889.0 + shift, 500.0, 0, 0xFFF0E0, 0.92, corners_view);
+    engine::set_turn(var frame.overlay, idx, 0.04 + cast<f64>(k % 5) * 0.005);
+}
+
+fn fill_meshes_frame(var frame: engine::Frame, interleaved: bool, spread_offscreen: bool) -> void {
+    engine::clear_frame(var frame);
+    let _ = engine::set_mesh_budget(var frame.scene, 1024);
+    frame.scene.eye[0] = engine::mm(0.0);
+    frame.scene.eye[1] = engine::mm(10.0);
+    frame.scene.eye[2] = engine::mm(-16.0);
+    frame.scene.target[0] = engine::mm(0.0);
+    frame.scene.target[1] = engine::mm(0.5);
+    frame.scene.target[2] = engine::mm(0.0);
+    frame.scene.fov = engine::mm(0.9);
+    engine::add_shape(var frame.scene, 0.0, -0.5, 0.0, 60.0, 1.0, 60.0, 0.0, 0.0, 0.0, 0x566878, engine::material_plain(), engine::shape_block(), 1.0);
+    if spread_offscreen {
+        for 0..400 |i| {
+            var id: i64 = 0;
+            if interleaved {
+                id = i % 2;
+            }
+            let basis = engine::basis_yaw(cast<f64>(i % 8) * 0.3);
+            if i < 40 {
+                let x = cast<f64>(i % 8 - 4) * 1.4;
+                let z = cast<f64>(i / 8 - 2) * 1.4;
+                engine::add_mesh(var frame.scene, id, x, 0.0, z, basis, 0.8, 0xE89050, 0.0);
+            } else {
+                let k = i - 40;
+                let x = cast<f64>(k % 20 - 10) * 2.5;
+                let z = -35.0 - cast<f64>(k / 20) * 2.5;
+                engine::add_mesh(var frame.scene, id, x, 0.0, z, basis, 0.8, 0x60A0E0, 0.0);
+            }
+        }
+    } else {
+        for 0..500 |i| {
+            var id: i64 = 0;
+            if interleaved {
+                id = i % 2;
+            }
+            let basis = engine::basis_yaw(cast<f64>(i % 8) * 0.3);
+            let x = cast<f64>(i % 25 - 12) * 0.85;
+            let z = cast<f64>(i / 25 - 10) * 0.85;
+            engine::add_mesh(var frame.scene, id, x, 0.0, z, basis, 0.55, 0xE89050, 0.0);
+        }
+    }
+}
+
+fn fill_shadow_cull_frame(var frame: engine::Frame, with_caster: bool) -> void {
+    engine::clear_frame(var frame);
+    frame.scene.eye[0] = engine::mm(0.0);
+    frame.scene.eye[1] = engine::mm(3.0);
+    frame.scene.eye[2] = engine::mm(-6.0);
+    frame.scene.target[0] = engine::mm(0.0);
+    frame.scene.target[1] = engine::mm(0.0);
+    frame.scene.target[2] = engine::mm(4.0);
+    frame.scene.fov = engine::mm(0.8);
+    engine::add_shape(var frame.scene, 0.0, -0.5, 0.0, 60.0, 1.0, 60.0, 0.0, 0.0, 0.0, 0xC0C8D0, engine::material_plain(), engine::shape_block(), 1.0);
+    if with_caster {
+        let basis = engine::basis_yaw(0.0);
+        engine::add_mesh(var frame.scene, 0, -3.5, 0.0, -10.5, basis, 5.0, 0xE06040, 0.0);
+    }
+}
+
+fn fill_view_pool_frame(var frame: engine::Frame, phase: i64) -> void {
+    engine::clear_frame(var frame);
+    engine::add_shape(var frame.scene, 0.0, -0.5, 0.0, 60.0, 1.0, 60.0, 0.0, 0.0, 0.0, 0x505860, engine::material_plain(), engine::shape_block(), 1.0);
+    engine::add_shape(var frame.scene, -12.0, 1.5, 0.0, 3.0, 3.0, 3.0, 0.0, 0.0, 0.0, 0xE02020, engine::material_plain(), engine::shape_block(), 1.0);
+    engine::add_shape(var frame.scene, 12.0, 1.5, 0.0, 3.0, 3.0, 3.0, 0.0, 0.0, 0.0, 0x2040E0, engine::material_plain(), engine::shape_block(), 1.0);
+    frame.scene.eye[0] = engine::mm(0.0);
+    frame.scene.eye[1] = engine::mm(4.0);
+    frame.scene.eye[2] = engine::mm(-10.0);
+    frame.scene.target[0] = engine::mm(0.0);
+    frame.scene.target[1] = engine::mm(1.0);
+    frame.scene.target[2] = engine::mm(0.0);
+    frame.scene.fov = engine::mm(0.8);
+    if phase == 0 {
+        let eye = [3]f64{ -12.0, 2.0, -5.0 };
+        let target = [3]f64{ -12.0, 1.5, 0.0 };
+        engine::add_view(var frame.scene, 0, eye, target, 0.7, 320, 240);
+    } else if phase == 2 {
+        let eye = [3]f64{ 12.0, 2.0, -5.0 };
+        let target = [3]f64{ 12.0, 1.5, 0.0 };
+        engine::add_view(var frame.scene, 0, eye, target, 0.7, 320, 240);
+    }
+    engine::rect(var frame.overlay, 1, 889.0, 500.0, 360.0, 280.0, 0x20A020, 1.0);
+    engine::image(var frame.overlay, 2, 889.0, 500.0, 320.0, 240.0, engine::view_image(0), 0xFFFFFF, 1.0);
+}
+
+fn fill_view_toggle_frame(var frame: engine::Frame, with_view: bool) -> void {
+    fill_meshes_frame(var frame, true, true);
+    if with_view {
+        let eye = [3]f64{ 0.0, 6.0, -10.0 };
+        let target = [3]f64{ 0.0, 0.5, 0.0 };
+        engine::add_view(var frame.scene, 0, eye, target, 0.7, 320, 240);
+        engine::image(var frame.overlay, 1, 1500.0, 220.0, 320.0, 240.0, engine::view_image(0), 0xFFFFFF, 1.0);
+    }
+}
+
+fn run_bench(dir: []u8, hardware: bool) -> bool {
+    let assets = test_assets();
+    let look = test_look();
+    comptime if std::target::is_windows() {
+        let words = engine::fixed_words(texts);
+        var shots = engine::win_shots_open(assets, look, 1280, 720);
+        if hardware {
+            let _ = engine::win_shots_close(var shots);
+            shots = engine::win_shots_hardware(assets, look, 1280, 720);
+        }
+        if !shots.ready {
+            print("bench: no GPU");
+            return false;
+        }
+        var frame = engine::new_frame();
+        fill_images_frame(var frame, 0);
+        engine::bench_win_paint(var shots, frame.overlay, words);
+        let t0 = engine::win_now();
+        for 1..31 |k| {
+            fill_images_frame(var frame, k);
+            engine::bench_win_paint(var shots, frame.overlay, words);
+        }
+        let images_us = cast<i64>((engine::win_now() - t0) * 1000000.0 / 30.0);
+        print("bench_images_2d_us");
+        print(images_us);
+
+        fill_polygon_frame(var frame, 0);
+        engine::bench_win_paint(var shots, frame.overlay, words);
+        let t1 = engine::win_now();
+        for 1..21 |k| {
+            fill_polygon_frame(var frame, k);
+            engine::bench_win_paint(var shots, frame.overlay, words);
+        }
+        let poly_us = cast<i64>((engine::win_now() - t1) * 1000000.0 / 20.0);
+        print("bench_image_polygon_2d_us");
+        print(poly_us);
+
+        fill_meshes_frame(var frame, true, false);
+        engine::bench_win_3d(var shots, frame.scene, frame.overlay);
+        var meshes_cpu = 0.0;
+        let t2 = engine::win_now();
+        for 0..20 |k| {
+            let ts = engine::win_now();
+            engine::bench_win_3d_submit(var shots, frame.scene, frame.overlay);
+            meshes_cpu = meshes_cpu + (engine::win_now() - ts);
+            engine::bench_win_3d_sync(var shots);
+        }
+        let meshes_us = cast<i64>((engine::win_now() - t2) * 1000000.0 / 20.0);
+        let meshes_cpu_us = cast<i64>(meshes_cpu * 1000000.0 / 20.0);
+        print("bench_meshes_interleaved_us");
+        print(meshes_us);
+        print("bench_meshes_interleaved_cpu_us");
+        print(meshes_cpu_us);
+
+        fill_meshes_frame(var frame, true, true);
+        engine::bench_win_3d(var shots, frame.scene, frame.overlay);
+        var cull_cpu = 0.0;
+        let t3 = engine::win_now();
+        for 0..20 |k| {
+            let ts = engine::win_now();
+            engine::bench_win_3d_submit(var shots, frame.scene, frame.overlay);
+            cull_cpu = cull_cpu + (engine::win_now() - ts);
+            engine::bench_win_3d_sync(var shots);
+        }
+        let cull_us = cast<i64>((engine::win_now() - t3) * 1000000.0 / 20.0);
+        let cull_cpu_us = cast<i64>(cull_cpu * 1000000.0 / 20.0);
+        print("bench_meshes_frustum_us");
+        print(cull_us);
+        print("bench_meshes_frustum_cpu_us");
+        print(cull_cpu_us);
+
+        fill_view_toggle_frame(var frame, true);
+        engine::bench_win_views(var shots, frame.scene, true);
+        var reopen_total = 0.0;
+        for 0..8 |k| {
+            fill_view_toggle_frame(var frame, false);
+            engine::bench_win_views(var shots, frame.scene, true);
+            fill_view_toggle_frame(var frame, true);
+            let tv = engine::win_now();
+            engine::bench_win_views(var shots, frame.scene, true);
+            reopen_total = reopen_total + (engine::win_now() - tv);
+        }
+        let view_reopen_us = cast<i64>(reopen_total * 1000000.0 / 8.0);
+        print("bench_view_reopen_us");
+        print(view_reopen_us);
+
+        let allocator = std::mem::page_allocator();
+        var p1 = std::string::from_bytes_alloc(allocator, dir) catch return false;
+        defer p1.deinit(allocator);
+        p1.append_bytes_alloc(allocator, "images.raw") catch return false;
+        let p1_bytes = p1.as_bytes();
+        fill_images_frame(var frame, 5);
+        let _ = engine::win_shots_frame(var shots, frame, texts, p1_bytes);
+
+        var p2 = std::string::from_bytes_alloc(allocator, dir) catch return false;
+        defer p2.deinit(allocator);
+        p2.append_bytes_alloc(allocator, "poly.raw") catch return false;
+        let p2_bytes = p2.as_bytes();
+        fill_polygon_frame(var frame, 3);
+        let _ = engine::win_shots_frame(var shots, frame, texts, p2_bytes);
+
+        var p3 = std::string::from_bytes_alloc(allocator, dir) catch return false;
+        defer p3.deinit(allocator);
+        p3.append_bytes_alloc(allocator, "meshes_interleaved.raw") catch return false;
+        let p3_bytes = p3.as_bytes();
+        fill_meshes_frame(var frame, true, false);
+        let _ = engine::win_shots_frame(var shots, frame, texts, p3_bytes);
+
+        var p4 = std::string::from_bytes_alloc(allocator, dir) catch return false;
+        defer p4.deinit(allocator);
+        p4.append_bytes_alloc(allocator, "meshes_batched.raw") catch return false;
+        let p4_bytes = p4.as_bytes();
+        fill_meshes_frame(var frame, false, false);
+        let _ = engine::win_shots_frame(var shots, frame, texts, p4_bytes);
+
+        var p5 = std::string::from_bytes_alloc(allocator, dir) catch return false;
+        defer p5.deinit(allocator);
+        p5.append_bytes_alloc(allocator, "cull.raw") catch return false;
+        let p5_bytes = p5.as_bytes();
+        fill_meshes_frame(var frame, true, true);
+        let _ = engine::win_shots_frame(var shots, frame, texts, p5_bytes);
+
+        var p6 = std::string::from_bytes_alloc(allocator, dir) catch return false;
+        defer p6.deinit(allocator);
+        p6.append_bytes_alloc(allocator, "shadow_off.raw") catch return false;
+        let p6_bytes = p6.as_bytes();
+        fill_shadow_cull_frame(var frame, false);
+        let _ = engine::win_shots_frame(var shots, frame, texts, p6_bytes);
+
+        var p7 = std::string::from_bytes_alloc(allocator, dir) catch return false;
+        defer p7.deinit(allocator);
+        p7.append_bytes_alloc(allocator, "shadow_on.raw") catch return false;
+        let p7_bytes = p7.as_bytes();
+        fill_shadow_cull_frame(var frame, true);
+        let _ = engine::win_shots_frame(var shots, frame, texts, p7_bytes);
+
+        var p8 = std::string::from_bytes_alloc(allocator, dir) catch return false;
+        defer p8.deinit(allocator);
+        p8.append_bytes_alloc(allocator, "pool_a.raw") catch return false;
+        let p8_bytes = p8.as_bytes();
+        fill_view_pool_frame(var frame, 0);
+        let _ = engine::win_shots_frame(var shots, frame, texts, p8_bytes);
+
+        var p9 = std::string::from_bytes_alloc(allocator, dir) catch return false;
+        defer p9.deinit(allocator);
+        p9.append_bytes_alloc(allocator, "pool_idle.raw") catch return false;
+        let p9_bytes = p9.as_bytes();
+        fill_view_pool_frame(var frame, 1);
+        let _ = engine::win_shots_frame(var shots, frame, texts, p9_bytes);
+
+        var p10 = std::string::from_bytes_alloc(allocator, dir) catch return false;
+        defer p10.deinit(allocator);
+        p10.append_bytes_alloc(allocator, "pool_reopen.raw") catch return false;
+        let p10_bytes = p10.as_bytes();
+        fill_view_pool_frame(var frame, 2);
+        let _ = engine::win_shots_frame(var shots, frame, texts, p10_bytes);
+
+        return engine::win_shots_close(var shots);
+    } else {
+        var shots = engine::mac_shots_open(assets, look, 1280, 720);
+        if !shots.ready {
+            print("bench: no GPU");
+            return false;
+        }
+        let allocator = std::mem::page_allocator();
+        var frame = engine::new_frame();
+        var p3 = std::string::from_bytes_alloc(allocator, dir) catch return false;
+        defer p3.deinit(allocator);
+        p3.append_bytes_alloc(allocator, "meshes_interleaved.raw") catch return false;
+        let p3_bytes = p3.as_bytes();
+        fill_meshes_frame(var frame, true, false);
+        let _ = engine::mac_shots_frame(var shots, frame, texts, p3_bytes);
+        let t2 = engine::now();
+        for 0..10 |k| {
+            let _ = engine::mac_shots_frame(var shots, frame, texts, p3_bytes);
+        }
+        let meshes_us = cast<i64>((engine::now() - t2) * 1000000.0 / 10.0);
+        print("mac_meshes_interleaved_us");
+        print(meshes_us);
+
+        var p4 = std::string::from_bytes_alloc(allocator, dir) catch return false;
+        defer p4.deinit(allocator);
+        p4.append_bytes_alloc(allocator, "meshes_batched.raw") catch return false;
+        let p4_bytes = p4.as_bytes();
+        fill_meshes_frame(var frame, false, false);
+        let _ = engine::mac_shots_frame(var shots, frame, texts, p4_bytes);
+
+        var p5 = std::string::from_bytes_alloc(allocator, dir) catch return false;
+        defer p5.deinit(allocator);
+        p5.append_bytes_alloc(allocator, "cull.raw") catch return false;
+        let p5_bytes = p5.as_bytes();
+        fill_meshes_frame(var frame, true, true);
+        let _ = engine::mac_shots_frame(var shots, frame, texts, p5_bytes);
+        let t3 = engine::now();
+        for 0..10 |k| {
+            let _ = engine::mac_shots_frame(var shots, frame, texts, p5_bytes);
+        }
+        let cull_us = cast<i64>((engine::now() - t3) * 1000000.0 / 10.0);
+        print("mac_meshes_frustum_us");
+        print(cull_us);
+
+        var p6 = std::string::from_bytes_alloc(allocator, dir) catch return false;
+        defer p6.deinit(allocator);
+        p6.append_bytes_alloc(allocator, "shadow_off.raw") catch return false;
+        let p6_bytes = p6.as_bytes();
+        fill_shadow_cull_frame(var frame, false);
+        let _ = engine::mac_shots_frame(var shots, frame, texts, p6_bytes);
+
+        var p7 = std::string::from_bytes_alloc(allocator, dir) catch return false;
+        defer p7.deinit(allocator);
+        p7.append_bytes_alloc(allocator, "shadow_on.raw") catch return false;
+        let p7_bytes = p7.as_bytes();
+        fill_shadow_cull_frame(var frame, true);
+        let _ = engine::mac_shots_frame(var shots, frame, texts, p7_bytes);
+
+        var p8 = std::string::from_bytes_alloc(allocator, dir) catch return false;
+        defer p8.deinit(allocator);
+        p8.append_bytes_alloc(allocator, "pool_a.raw") catch return false;
+        let p8_bytes = p8.as_bytes();
+        fill_view_pool_frame(var frame, 0);
+        let _ = engine::mac_shots_frame(var shots, frame, texts, p8_bytes);
+
+        var p9 = std::string::from_bytes_alloc(allocator, dir) catch return false;
+        defer p9.deinit(allocator);
+        p9.append_bytes_alloc(allocator, "pool_idle.raw") catch return false;
+        let p9_bytes = p9.as_bytes();
+        fill_view_pool_frame(var frame, 1);
+        let _ = engine::mac_shots_frame(var shots, frame, texts, p9_bytes);
+
+        var p10 = std::string::from_bytes_alloc(allocator, dir) catch return false;
+        defer p10.deinit(allocator);
+        p10.append_bytes_alloc(allocator, "pool_reopen.raw") catch return false;
+        let p10_bytes = p10.as_bytes();
+        fill_view_pool_frame(var frame, 2);
+        let _ = engine::mac_shots_frame(var shots, frame, texts, p10_bytes);
+
+        return engine::mac_shots_close(var shots);
+    }
+}
+
+pub fn main() -> std::process::Error!std::process::ExitStatus {
+    comptime if std::target::is_native() {
+        let dir = try std::process::arg(0);
+        var hardware = false;
+        if std::process::arg(1) |mode| {
+            if std::mem::equal_bytes(mode, "hardware") {
+                hardware = true;
+            }
+        } else |_| {}
+        if !run_bench(dir, hardware) {
+            return std::process::ExitStatus::Failure;
+        }
+    }
+    return std::process::ExitStatus::Success;
+}
