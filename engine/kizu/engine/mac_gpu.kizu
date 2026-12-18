@@ -2578,10 +2578,14 @@ pub struct Models {
     pbr: [24576]f32,
     pbr_coat: [16384]f32,
     center: [6144]f64,
+    bound_cx: [256]f32,
+    bound_cy: [256]f32,
+    bound_cz: [256]f32,
+    bound_r: [256]f32,
 }
 
 fn new_models() -> Models {
-    return Models { loaded: 0, verts: [256]usize{}, index: [256]usize{}, morphs: [256]usize{}, morph_count: [256]i64{}, vert_count: [256]i64{}, first: [256]i64{}, parts: [256]i64{}, total: 0, start: [2048]i64{}, count: [2048]i64{}, skin: [2048]usize{}, maps_ptr: 0, flags: [2048]i64{}, value: [20480]f32{}, detail: [8192]f32{}, pbr: [24576]f32{}, pbr_coat: [16384]f32{}, center: [6144]f64{} };
+    return Models { loaded: 0, verts: [256]usize{}, index: [256]usize{}, morphs: [256]usize{}, morph_count: [256]i64{}, vert_count: [256]i64{}, first: [256]i64{}, parts: [256]i64{}, total: 0, start: [2048]i64{}, count: [2048]i64{}, skin: [2048]usize{}, maps_ptr: 0, flags: [2048]i64{}, value: [20480]f32{}, detail: [8192]f32{}, pbr: [24576]f32{}, pbr_coat: [16384]f32{}, center: [6144]f64{}, bound_cx: [256]f32{}, bound_cy: [256]f32{}, bound_cz: [256]f32{}, bound_r: [256]f32{} };
 }
 
 fn ensure_model_maps(var models: Models) -> usize {
@@ -2710,6 +2714,7 @@ fn model_parts(var models: Models, id: i64, bytes: []u8, skins: [256]usize) -> v
             part_center(var models, k, bytes, 24 + parts * 64);
         }
     }
+    model_bounds_bytes(var models, id, bytes, word(bytes, 16), 24 + parts * 64);
     models.total = models.total + parts;
     models.loaded = models.loaded + 1;
 }
@@ -2786,8 +2791,97 @@ pub fn plain_part(var models: Models, id: i64, m: MeshData, compat: bool) -> voi
             models.detail[k * 4 + j] = cast<f32>(detail[j]);
         }
     }
+    model_bounds_data(var models, id, m);
     models.total = models.total + parts;
     models.loaded = models.loaded + 1;
+}
+
+fn model_bounds_bytes(var models: Models, id: i64, bytes: []u8, vertices: i64, vertices_at: i64) -> void {
+    var min_x = 1.0e30;
+    var min_y = 1.0e30;
+    var min_z = 1.0e30;
+    var max_x = -1.0e30;
+    var max_y = -1.0e30;
+    var max_z = -1.0e30;
+    for 0..vertices |v| {
+        let at = vertices_at + v * 32;
+        if at + 12 > mem::len(bytes) {
+            break;
+        }
+        let vx = f32_at(bytes, at);
+        let vy = f32_at(bytes, at + 4);
+        let vz = f32_at(bytes, at + 8);
+        min_x = math::min<f64>(min_x, vx);
+        min_y = math::min<f64>(min_y, vy);
+        min_z = math::min<f64>(min_z, vz);
+        max_x = math::max<f64>(max_x, vx);
+        max_y = math::max<f64>(max_y, vy);
+        max_z = math::max<f64>(max_z, vz);
+    }
+    if min_x > max_x {
+        return;
+    }
+    let cx = (min_x + max_x) * 0.5;
+    let cy = (min_y + max_y) * 0.5;
+    let cz = (min_z + max_z) * 0.5;
+    var max_d2 = 0.0;
+    for 0..vertices |v| {
+        let at = vertices_at + v * 32;
+        if at + 12 > mem::len(bytes) {
+            break;
+        }
+        let dx = f32_at(bytes, at) - cx;
+        let dy = f32_at(bytes, at + 4) - cy;
+        let dz = f32_at(bytes, at + 8) - cz;
+        let d2 = dx * dx + dy * dy + dz * dz;
+        if d2 > max_d2 {
+            max_d2 = d2;
+        }
+    }
+    models.bound_cx[id] = cast<f32>(cx);
+    models.bound_cy[id] = cast<f32>(cy);
+    models.bound_cz[id] = cast<f32>(cz);
+    models.bound_r[id] = cast<f32>(math::sqrt<f64>(max_d2) * 1.02 + 0.05);
+}
+
+fn model_bounds_data(var models: Models, id: i64, m: MeshData) -> void {
+    var min_x = 1.0e30;
+    var min_y = 1.0e30;
+    var min_z = 1.0e30;
+    var max_x = -1.0e30;
+    var max_y = -1.0e30;
+    var max_z = -1.0e30;
+    for 0..m.vertices |v| {
+        let vx = cast<f64>(m.v[v * 8]);
+        let vy = cast<f64>(m.v[v * 8 + 1]);
+        let vz = cast<f64>(m.v[v * 8 + 2]);
+        min_x = math::min<f64>(min_x, vx);
+        min_y = math::min<f64>(min_y, vy);
+        min_z = math::min<f64>(min_z, vz);
+        max_x = math::max<f64>(max_x, vx);
+        max_y = math::max<f64>(max_y, vy);
+        max_z = math::max<f64>(max_z, vz);
+    }
+    if min_x > max_x {
+        return;
+    }
+    let cx = (min_x + max_x) * 0.5;
+    let cy = (min_y + max_y) * 0.5;
+    let cz = (min_z + max_z) * 0.5;
+    var max_d2 = 0.0;
+    for 0..m.vertices |v| {
+        let dx = cast<f64>(m.v[v * 8]) - cx;
+        let dy = cast<f64>(m.v[v * 8 + 1]) - cy;
+        let dz = cast<f64>(m.v[v * 8 + 2]) - cz;
+        let d2 = dx * dx + dy * dy + dz * dz;
+        if d2 > max_d2 {
+            max_d2 = d2;
+        }
+    }
+    models.bound_cx[id] = cast<f32>(cx);
+    models.bound_cy[id] = cast<f32>(cy);
+    models.bound_cz[id] = cast<f32>(cz);
+    models.bound_r[id] = cast<f32>(math::sqrt<f64>(max_d2) * 1.02 + 0.05);
 }
 
 fn part_center(var models: Models, k: i64, bytes: []u8, vertices_at: i64) -> void {
@@ -4477,50 +4571,245 @@ fn mesh_effects(scene: Scene) -> [4096]bool {
     return special;
 }
 
-fn mesh_run(models: Models, scene: Scene, i: i64, special: [4096]bool, var poses: [1024]f32) -> i64 {
-    let id = cast<i64>(scene.gid[i]);
-    if i + 1 == scene.meshes or scene.gid[i + 1] != scene.gid[i] or id < 0 or id >= 256 or models.verts[id] == 0 or models.parts[id] != 1 or special[i] {
-        return 1;
-    }
-    let k = models.first[id];
-    if models.flags[k] % 2 == 1 or models.detail[k * 4] > 0.0 or models.pbr[k * 12] > 0.5 {
-        return 1;
-    }
-    let first = mesh_transform(scene, i);
-    let mirrored = mesh_mirrored(first);
-    for 0..16 |j| { poses[j] = first[j]; }
-    var count = 1;
-    while i + count < scene.meshes and count < 64 {
-        let next = i + count;
-        if special[next] or scene.gid[next] != scene.gid[i] or scene.gcolor[next] != scene.gcolor[i] or scene.gglow[next] != scene.gglow[i] or scene.gspecular[next] != scene.gspecular[i] or mesh_fresnel(scene, next) != mesh_fresnel(scene, i) {
-            break;
-        }
-        let transform = mesh_transform(scene, next);
-        if mesh_mirrored(transform) != mirrored { break; }
-        for 0..16 |j| { poses[count * 16 + j] = transform[j]; }
-        count = count + 1;
-    }
-    return count;
+struct Frustum {
+    eye_x: f64,
+    eye_y: f64,
+    eye_z: f64,
+    fx: f64,
+    fy: f64,
+    fz: f64,
+    rx: f64,
+    ry: f64,
+    rz: f64,
+    ux: f64,
+    uy: f64,
+    uz: f64,
+    tan_x: f64,
+    sec_x: f64,
+    tan_y: f64,
+    sec_y: f64,
+    active: bool,
 }
 
-fn draw_meshes(o: Objc, gpu: Gpu, scene: Scene, encoder: usize, mode: i64) -> void {
+fn no_frustum() -> Frustum {
+    return Frustum { eye_x: 0.0, eye_y: 0.0, eye_z: 0.0, fx: 0.0, fy: 0.0, fz: 1.0, rx: 1.0, ry: 0.0, rz: 0.0, ux: 0.0, uy: 1.0, uz: 0.0, tan_x: 1.0, sec_x: 1.5, tan_y: 1.0, sec_y: 1.5, active: false };
+}
+
+fn camera_frustum(camera: Camera) -> Frustum {
+    let ty = camera.tan_half;
+    let tx = ty * camera.aspect;
+    return Frustum { eye_x: camera.eye[0], eye_y: camera.eye[1], eye_z: camera.eye[2], fx: camera.front[0], fy: camera.front[1], fz: camera.front[2], rx: camera.right[0], ry: camera.right[1], rz: camera.right[2], ux: camera.up[0], uy: camera.up[1], uz: camera.up[2], tan_x: tx, sec_x: math::sqrt<f64>(1.0 + tx * tx), tan_y: ty, sec_y: math::sqrt<f64>(1.0 + ty * ty), active: true };
+}
+
+fn mesh_in_frustum_box(lcx: f64, lcy: f64, lcz: f64, lr: f64, scene: Scene, i: i64, f: Frustum) -> bool {
+    if !f.active or lr <= 0.0 {
+        return true;
+    }
+    let s = cast<f64>(scene.gscale[i]) / 100000000.0;
+    let base = i * 9;
+    let m00 = cast<f64>(scene.gbasis[base]) * s;
+    let m01 = cast<f64>(scene.gbasis[base + 1]) * s;
+    let m02 = cast<f64>(scene.gbasis[base + 2]) * s;
+    let m10 = cast<f64>(scene.gbasis[base + 3]) * s;
+    let m11 = cast<f64>(scene.gbasis[base + 4]) * s;
+    let m12 = cast<f64>(scene.gbasis[base + 5]) * s;
+    let m20 = cast<f64>(scene.gbasis[base + 6]) * s;
+    let m21 = cast<f64>(scene.gbasis[base + 7]) * s;
+    let m22 = cast<f64>(scene.gbasis[base + 8]) * s;
+    let wx = cast<f64>(scene.gx[i]) / 1000.0 + m00 * lcx + m01 * lcy + m02 * lcz;
+    let wy = cast<f64>(scene.gy[i]) / 1000.0 + m10 * lcx + m11 * lcy + m12 * lcz;
+    let wz = cast<f64>(scene.gz[i]) / 1000.0 + m20 * lcx + m21 * lcy + m22 * lcz;
+    let c0 = m00 * m00 + m10 * m10 + m20 * m20;
+    let c1 = m01 * m01 + m11 * m11 + m21 * m21;
+    let c2 = m02 * m02 + m12 * m12 + m22 * m22;
+    let d01 = math::abs<f64>(m00 * m01 + m10 * m11 + m20 * m21);
+    let d12 = math::abs<f64>(m01 * m02 + m11 * m12 + m21 * m22);
+    let d20 = math::abs<f64>(m02 * m00 + m12 * m10 + m22 * m20);
+    let max_c = math::max<f64>(c0, math::max<f64>(c1, c2));
+    var scale = math::sqrt<f64>(max_c);
+    if d01 + d12 + d20 > max_c * 0.0001 {
+        scale = math::sqrt<f64>(c0 + c1 + c2);
+    }
+    let r = lr * scale;
+    let dx = wx - f.eye_x;
+    let dy = wy - f.eye_y;
+    let dz = wz - f.eye_z;
+    let z = dx * f.fx + dy * f.fy + dz * f.fz;
+    if z + r < 0.1 or z - r > 1500.0 {
+        return false;
+    }
+    let y = dx * f.ux + dy * f.uy + dz * f.uz;
+    if math::abs<f64>(y) > z * f.tan_y + r * f.sec_y {
+        return false;
+    }
+    let x = dx * f.rx + dy * f.ry + dz * f.rz;
+    if math::abs<f64>(x) > z * f.tan_x + r * f.sec_x {
+        return false;
+    }
+    return true;
+}
+
+fn draw_meshes(o: Objc, gpu: Gpu, scene: Scene, encoder: usize, mode: i64, frustum: Frustum) -> void {
     let special = mesh_effects(scene);
-    var poses = [1024]f32{};
-    var i: i64 = 0;
-    while i < scene.meshes {
-        let count = mesh_run(gpu.meshes, scene, i, special, var poses);
-        if count == 1 {
+    var head = [256]i16{};
+    var tail = [256]i16{};
+    for 0..256 |id| {
+        head[id] = -1;
+        tail[id] = -1;
+    }
+    var order = [256]i16{};
+    var active_ids: i64 = 0;
+    var next = [4096]i16{};
+    var mirrored = [4096]bool{};
+    let has_motion = mode == 2 and pass_motion(scene);
+    for 0..scene.meshes |i| {
+        let id = cast<i64>(scene.gid[i]);
+        if id < 0 or id >= 256 or gpu.meshes.verts[id] == 0 or gpu.meshes.parts[id] <= 0 {
+            continue;
+        }
+        if frustum.active and !special[i] and !mesh_in_frustum_box(cast<f64>(gpu.meshes.bound_cx[id]), cast<f64>(gpu.meshes.bound_cy[id]), cast<f64>(gpu.meshes.bound_cz[id]), cast<f64>(gpu.meshes.bound_r[id]), scene, i, frustum) {
+            continue;
+        }
+        if special[i] or has_motion {
             draw_one_mesh(o, gpu, scene, encoder, i, mode);
+            continue;
+        }
+        if mode == 0 {
+            mirrored[i] = mesh_mirrored(mesh_transform(scene, i));
+        }
+        next[i] = -1;
+        if head[id] < 0 {
+            head[id] = cast<i16>(i);
+            order[active_ids] = cast<i16>(id);
+            active_ids = active_ids + 1;
         } else {
-            let id = cast<i64>(scene.gid[i]);
-            let k = gpu.meshes.first[id];
-            if mode != 1 or (gpu.meshes.flags[k] / 8) % 2 == 0 {
+            next[cast<i64>(tail[id])] = cast<i16>(i);
+        }
+        tail[id] = cast<i16>(i);
+    }
+    var poses = [1024]f32{};
+    var batch_idx = [64]i16{};
+    for 0..active_ids |a| {
+        let id = cast<i64>(order[a]);
+        send3(o, encoder, c"setVertexBuffer:offset:atIndex:", gpu.meshes.verts[id], 0, 0);
+        var mbuf = gpu.meshes.morphs[id];
+        if mbuf == 0 {
+            mbuf = gpu.meshes.verts[id];
+        }
+        send3(o, encoder, c"setVertexBuffer:offset:atIndex:", mbuf, 0, 4);
+        var poses_slot_bound = false;
+        while head[id] >= 0 {
+            let lead = cast<i64>(head[id]);
+            head[id] = next[lead];
+            batch_idx[0] = cast<i16>(lead);
+            let first = mesh_transform(scene, lead);
+            for 0..16 |j| {
+                poses[j] = first[j];
+            }
+            let lead_color = scene.gcolor[lead];
+            let lead_glow = scene.gglow[lead];
+            let lead_spec = scene.gspecular[lead];
+            let lead_fres = mesh_fresnel(scene, lead);
+            let lead_mir = mirrored[lead];
+            var count: i64 = 1;
+            var prev: i64 = -1;
+            var curr = cast<i64>(head[id]);
+            while curr >= 0 and count < 64 {
+                let nxt = cast<i64>(next[curr]);
+                let same = mode != 0 or (scene.gcolor[curr] == lead_color and scene.gglow[curr] == lead_glow and scene.gspecular[curr] == lead_spec and mesh_fresnel(scene, curr) == lead_fres and mirrored[curr] == lead_mir);
+                if same {
+                    if prev < 0 {
+                        head[id] = cast<i16>(nxt);
+                    } else {
+                        next[prev] = cast<i16>(nxt);
+                    }
+                    let tr = mesh_transform(scene, curr);
+                    for 0..16 |j| {
+                        poses[count * 16 + j] = tr[j];
+                    }
+                    batch_idx[count] = cast<i16>(curr);
+                    count = count + 1;
+                } else {
+                    prev = curr;
+                }
+                curr = nxt;
+            }
+            if count > 1 {
                 let pose_view = poses.as_slice();
                 send3(o, encoder, c"setVertexBytes:length:atIndex:", address_of_floats(pose_view), cast<usize>(count * 64), 5);
-                draw_mesh_part(o, gpu, scene, encoder, i, k, mode, count);
+                poses_slot_bound = true;
+            } else if !poses_slot_bound {
+                send3(o, encoder, c"setVertexBuffer:offset:atIndex:", gpu.meshes.verts[id], 0, 5);
+                poses_slot_bound = true;
+            }
+            for 0..gpu.meshes.parts[id] |n| {
+                let k = gpu.meshes.first[id] + n;
+                let flags = gpu.meshes.flags[k];
+                if flags % 2 != 0 or (mode == 1 and (flags / 8) % 2 == 1) {
+                    continue;
+                }
+                let can_inst = mode != 0 or (gpu.meshes.detail[k * 4] <= 0.0 and gpu.meshes.pbr[k * 12] <= 0.5);
+                if count > 1 and can_inst {
+                    draw_mesh_part_bound(o, gpu, scene, encoder, lead, k, mode, count);
+                } else {
+                    for 0..count |m| {
+                        draw_mesh_part_bound(o, gpu, scene, encoder, cast<i64>(batch_idx[m]), k, mode, 1);
+                    }
+                }
             }
         }
-        i = i + count;
+    }
+}
+
+fn draw_mesh_part_bound(o: Objc, gpu: Gpu, scene: Scene, encoder: usize, i: i64, k: i64, mode: i64, count: i64) -> void {
+    let id = cast<i64>(scene.gid[i]);
+    var part = mesh_place(scene, i);
+    part_fill(gpu.meshes, scene, i, k, shade_compatibility(gpu.look), var part);
+    fill_morph_part(gpu.meshes, scene, i, id, var part);
+    if count > 1 {
+        part[31] = 1.0;
+    }
+    let bytes = part.as_slice();
+    send3(o, encoder, c"setVertexBytes:length:atIndex:", address_of_floats(bytes), 1152, 1);
+    send3(o, encoder, c"setFragmentBytes:length:atIndex:", address_of_floats(bytes), 1152, 1);
+    if mode == 0 {
+        var skin = gpu.meshes.skin[k];
+        if skin == 0 {
+            skin = gpu.white;
+        }
+        send2(o, encoder, c"setFragmentTexture:atIndex:", skin, 1);
+        var nmap = model_map_tex(gpu.meshes, k, 0);
+        if nmap == 0 {
+            nmap = gpu.white;
+        }
+        send2(o, encoder, c"setFragmentTexture:atIndex:", nmap, 8);
+        var mrmap = model_map_tex(gpu.meshes, k, 1);
+        if mrmap == 0 {
+            mrmap = gpu.white;
+        }
+        send2(o, encoder, c"setFragmentTexture:atIndex:", mrmap, 9);
+        var aomap = model_map_tex(gpu.meshes, k, 2);
+        if aomap == 0 {
+            aomap = gpu.white;
+        }
+        send2(o, encoder, c"setFragmentTexture:atIndex:", aomap, 10);
+        var emap = model_map_tex(gpu.meshes, k, 3);
+        if emap == 0 {
+            emap = gpu.white;
+        }
+        send2(o, encoder, c"setFragmentTexture:atIndex:", emap, 11);
+        let sides = mesh_sides(gpu.meshes, k, part);
+        send1(o, encoder, c"setCullMode:", cast<usize>(sides / 2 * 2));
+        send1(o, encoder, c"setFrontFacingWinding:", cast<usize>(1 - sides % 2));
+    }
+    if count > 1 {
+        send6(o, encoder, c"drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:", 3, cast<usize>(gpu.meshes.count[k]), 1, gpu.meshes.index[id], cast<usize>(gpu.meshes.start[k] * 4), cast<usize>(count));
+    } else {
+        send5(o, encoder, c"drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:", 3, cast<usize>(gpu.meshes.count[k]), 1, gpu.meshes.index[id], cast<usize>(gpu.meshes.start[k] * 4));
+    }
+    if mode == 0 {
+        send1(o, encoder, c"setCullMode:", 0);
+        send1(o, encoder, c"setFrontFacingWinding:", 0);
     }
 }
 
@@ -4783,7 +5072,7 @@ fn draw_shapes(o: Objc, gpu: Gpu, encoder: usize, batch: Batch) -> void {
     }
 }
 
-fn cast_shadows(o: Objc, gpu: Gpu, scene: Scene, buffer: usize, map: usize, matrix: usize, batch: Batch, stage: Viewport, mode: i64, slot: i64) -> void {
+fn cast_shadows(o: Objc, gpu: Gpu, scene: Scene, buffer: usize, map: usize, matrix: usize, batch: Batch, stage: Viewport, mode: i64, slot: i64, frustum: Frustum) -> void {
     let pass = send0(o, class(c"MTLRenderPassDescriptor"), c"renderPassDescriptor");
     let depth = send0(o, pass, c"depthAttachment");
     send1(o, depth, c"setTexture:", map);
@@ -4814,7 +5103,7 @@ fn cast_shadows(o: Objc, gpu: Gpu, scene: Scene, buffer: usize, map: usize, matr
     if scene.meshes > 0 and gpu.meshes.loaded > 0 {
         send1(o, caster, c"setRenderPipelineState:", meshes);
         if motion { send3(o, caster, c"setFragmentBytes:length:atIndex:", matrix, cast<usize>(uniform_floats() * 4), 0); }
-        draw_meshes(o, gpu, scene, caster, mode);
+        draw_meshes(o, gpu, scene, caster, mode, frustum);
     }
     send0(o, caster, c"endEncoding");
 }
@@ -4973,13 +5262,15 @@ pub fn draw_scene_full(o: Objc, var gpu: Gpu, scene: Scene, var canvas: Canvas, 
     let with_meshes = scene.meshes > 0 and gpu.meshes.loaded > 0;
     let has_geometry = scene.count > 0 or with_meshes;
 
+    let frustum = camera_frustum(camera);
+    let shadow_frustum = no_frustum();
     if has_geometry or scene.waters > 0 {
-        cast_shadows(o, gpu, scene, buffer, gpu.shadow, uniform_at + 160, batch, stage, 1, slot);
+        cast_shadows(o, gpu, scene, buffer, gpu.shadow, uniform_at + 160, batch, stage, 1, slot, shadow_frustum);
         for 0..slots |sp| {
-            cast_shadows(o, gpu, scene, buffer, gpu.spots[sp], uniform_at + cast<usize>(spot_matrix(sp) * 4), batch, stage, 1, slot);
+            cast_shadows(o, gpu, scene, buffer, gpu.spots[sp], uniform_at + cast<usize>(spot_matrix(sp) * 4), batch, stage, 1, slot, shadow_frustum);
         }
         if gpu.look.occlusion > 0.0 or need_seen {
-            cast_shadows(o, gpu, scene, buffer, gpu.seen, uniform_at, batch, stage, 2, slot);
+            cast_shadows(o, gpu, scene, buffer, gpu.seen, uniform_at, batch, stage, 2, slot, frustum);
         }
         if gpu.look.occlusion > 0.0 {
             let flat = send0(o, class(c"MTLRenderPassDescriptor"), c"renderPassDescriptor");
@@ -4997,7 +5288,7 @@ pub fn draw_scene_full(o: Objc, var gpu: Gpu, scene: Scene, var canvas: Canvas, 
             send0(o, dimmer, c"endEncoding");
         }
     } else if need_seen and gpu.seen != 0 {
-        cast_shadows(o, gpu, scene, buffer, gpu.seen, uniform_at, batch, stage, 2, slot);
+        cast_shadows(o, gpu, scene, buffer, gpu.seen, uniform_at, batch, stage, 2, slot, frustum);
     }
 
     let pass = send0(o, class(c"MTLRenderPassDescriptor"), c"renderPassDescriptor");
@@ -5060,7 +5351,7 @@ pub fn draw_scene_full(o: Objc, var gpu: Gpu, scene: Scene, var canvas: Canvas, 
         draw_shapes(o, gpu, encoder, batch);
         if with_meshes {
             send1(o, encoder, c"setRenderPipelineState:", gpu.mesh);
-            draw_meshes(o, gpu, scene, encoder, 0);
+            draw_meshes(o, gpu, scene, encoder, 0, frustum);
         }
         if scene.waters > 0 {
             draw_waters(o, gpu, scene, encoder);

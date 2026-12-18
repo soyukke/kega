@@ -4,18 +4,37 @@ pub struct WinWarps {
     pixels: [512]usize,
     widths: [512]i64,
     heights: [512]i64,
+    opaque: [512]bool,
+    mips: usize,
 }
 
 pub fn new_win_warps() -> WinWarps {
-    return WinWarps { pixels: [512]usize{}, widths: [512]i64{}, heights: [512]i64{} };
+    return WinWarps { pixels: [512]usize{}, widths: [512]i64{}, heights: [512]i64{}, opaque: [512]bool{}, mips: 0 };
 }
 
 pub fn win_warps_drop(var warps: WinWarps) -> void {
+    if warps.mips != 0 {
+        // SAFETY: mips holds 512 * 7 level pointers from calloc.
+        let levels = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<usize>>(warps.mips), 3584);
+        for 0..3584 |k| {
+            if levels[k] != 0 {
+                // SAFETY: each mip level came from VirtualAlloc in win_warp_mip.
+                unsafe VirtualFree(levels[k], 0, 32768);
+                levels[k] = 0;
+            }
+        }
+        // SAFETY: mips came from calloc.
+        unsafe free(warps.mips);
+        warps.mips = 0;
+    }
     for 0..512 |id| {
         if warps.pixels[id] != 0 {
             // SAFETY: the pixels came from VirtualAlloc in win_warp_copy.
             unsafe VirtualFree(warps.pixels[id], 0, 32768);
             warps.pixels[id] = 0;
+            warps.widths[id] = 0;
+            warps.heights[id] = 0;
+            warps.opaque[id] = false;
         }
     }
 }
@@ -24,10 +43,11 @@ struct WinWarpSource {
     pixels: usize,
     width: i64,
     height: i64,
+    opaque: bool,
 }
 
 fn win_no_warp_source() -> WinWarpSource {
-    return WinWarpSource { pixels: 0, width: 0, height: 0 };
+    return WinWarpSource { pixels: 0, width: 0, height: 0, opaque: false };
 }
 
 fn win_image_size(image: usize) -> WinWarpSource {
@@ -37,7 +57,7 @@ fn win_image_size(image: usize) -> WinWarpSource {
     unsafe GdipGetImageWidth(image, ffi_mut_slot_ptr<WinOut>(var width));
     // SAFETY: as above.
     unsafe GdipGetImageHeight(image, ffi_mut_slot_ptr<WinOut>(var height));
-    return WinWarpSource { pixels: 0, width: cast<i64>(width[0].value % 4294967296), height: cast<i64>(height[0].value % 4294967296) };
+    return WinWarpSource { pixels: 0, width: cast<i64>(width[0].value % 4294967296), height: cast<i64>(height[0].value % 4294967296), opaque: false };
 }
 
 fn win_warp_copy(image: usize) -> WinWarpSource {
@@ -58,14 +78,21 @@ fn win_warp_copy(image: usize) -> WinWarpSource {
     // SAFETY: plain call; returns zeroed memory or 0, freed by win_warps_drop.
     let pixels = unsafe VirtualAlloc(0, cast<usize>(bytes), 12288, 4);
     let stride = cast<i64>(data_view[1] % 4294967296);
+    var opaque = true;
     if pixels != 0 and stride >= size.width * 4 {
         // SAFETY: the locked rows hold stride * height bytes until the unlock below.
         let from = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const u32>>(data_view[2]), stride / 4 * size.height);
         // SAFETY: pixels holds width * height values until VirtualFree.
         let to = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<u32>>(pixels), size.width * size.height);
         for 0..size.height |y| {
+            let srow = y * (stride / 4);
+            let drow = y * size.width;
             for 0..size.width |x| {
-                to[y * size.width + x] = from[y * (stride / 4) + x];
+                let p = win_premultiplied(from[srow + x]);
+                if (p >> 24) < 255 {
+                    opaque = false;
+                }
+                to[drow + x] = p;
             }
         }
     }
@@ -78,33 +105,107 @@ fn win_warp_copy(image: usize) -> WinWarpSource {
         }
         return win_no_warp_source();
     }
-    return WinWarpSource { pixels: pixels, width: size.width, height: size.height };
+    return WinWarpSource { pixels: pixels, width: size.width, height: size.height, opaque: opaque };
+}
+
+fn win_halve_image(from: []u32, fw: i64, fh: i64, var into: []u32) -> void {
+    let tw = picture_half(fw);
+    let th = picture_half(fh);
+    let max_x = fw - 1;
+    let max_y = fh - 1;
+    for 0..th |y| {
+        let sy0 = y * 2;
+        let sy1 = math::min<i64>(sy0 + 1, max_y);
+        let r0 = sy0 * fw;
+        let r1 = sy1 * fw;
+        let dr = y * tw;
+        for 0..tw |x| {
+            let sx0 = x * 2;
+            let sx1 = math::min<i64>(sx0 + 1, max_x);
+            let p00 = from[r0 + sx0];
+            let p10 = from[r0 + sx1];
+            let p01 = from[r1 + sx0];
+            let p11 = from[r1 + sx1];
+            let rb = (p00 & 16711935) + (p10 & 16711935) + (p01 & 16711935) + (p11 & 16711935) + 131074;
+            let ag = ((p00 >> 8) & 16711935) + ((p10 >> 8) & 16711935) + ((p01 >> 8) & 16711935) + ((p11 >> 8) & 16711935) + 131074;
+            into[dr + x] = ((rb >> 2) & 16711935) | (((ag >> 2) & 16711935) << 8);
+        }
+    }
+}
+
+fn win_warp_mip(var warps: WinWarps, id: i64, level: i64) -> WinWarpSource {
+    let base = WinWarpSource { pixels: warps.pixels[id], width: warps.widths[id], height: warps.heights[id], opaque: warps.opaque[id] };
+    if level <= 0 or level >= 8 or base.pixels == 0 {
+        return base;
+    }
+    if warps.mips == 0 {
+        // SAFETY: plain call; freed by win_warps_drop.
+        warps.mips = unsafe calloc(3584, 8);
+        if warps.mips == 0 {
+            return base;
+        }
+    }
+    // SAFETY: mips holds 512 * 7 pointers from calloc.
+    let levels = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<usize>>(warps.mips), 3584);
+    var prev_ptr = base.pixels;
+    var fw = base.width;
+    var fh = base.height;
+    for 1..level + 1 |l| {
+        let tw = picture_half(fw);
+        let th = picture_half(fh);
+        let slot = id * 7 + (l - 1);
+        if levels[slot] == 0 {
+            // SAFETY: plain call; freed by win_warps_drop.
+            let next_ptr = unsafe VirtualAlloc(0, cast<usize>(tw * th * 4), 12288, 4);
+            if next_ptr == 0 {
+                return WinWarpSource { pixels: prev_ptr, width: fw, height: fh, opaque: base.opaque };
+            }
+            // SAFETY: prev_ptr holds fw * fh pixels and next_ptr holds tw * th pixels.
+            let from = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const u32>>(prev_ptr), fw * fh);
+            // SAFETY: as above.
+            var into = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<u32>>(next_ptr), tw * th);
+            win_halve_image(from, fw, fh, var into);
+            levels[slot] = next_ptr;
+        }
+        prev_ptr = levels[slot];
+        fw = tw;
+        fh = th;
+    }
+    return WinWarpSource { pixels: prev_ptr, width: fw, height: fh, opaque: base.opaque };
 }
 
 fn win_warp_source(var canvas: WinCanvas, id: i64, image: usize) -> WinWarpSource {
     let seen = view_slot_of(id);
     if seen >= 0 {
-        let size = win_image_size(image);
-        return WinWarpSource { pixels: canvas.view_pixels[seen], width: size.width, height: size.height };
+        if !canvas.view_active[seen] or canvas.view_pixels[seen] == 0 {
+            return win_no_warp_source();
+        }
+        return WinWarpSource { pixels: canvas.view_pixels[seen], width: canvas.view_w[seen], height: canvas.view_h[seen], opaque: true };
     }
     let slot = photo_slot_of(id);
     if slot >= 0 {
-        let size = win_image_size(image);
         if canvas.photos[slot] != 0 {
-            return WinWarpSource { pixels: canvas.photo_pixels[slot], width: size.width, height: size.height };
+            return WinWarpSource { pixels: canvas.photo_pixels[slot], width: canvas.photo_w[slot], height: canvas.photo_h[slot], opaque: true };
         }
-        return WinWarpSource { pixels: canvas.stand_in_pixels, width: size.width, height: size.height };
+        if canvas.stand_in != 0 and canvas.stand_in_pixels != 0 {
+            return WinWarpSource { pixels: canvas.stand_in_pixels, width: 16, height: 9, opaque: true };
+        }
+        return win_no_warp_source();
     }
     if id < 0 or id >= 512 {
         return win_no_warp_source();
     }
     if canvas.warps.pixels[id] == 0 {
+        if image == 0 {
+            return win_no_warp_source();
+        }
         let made = win_warp_copy(image);
         canvas.warps.pixels[id] = made.pixels;
         canvas.warps.widths[id] = made.width;
         canvas.warps.heights[id] = made.height;
+        canvas.warps.opaque[id] = made.opaque;
     }
-    return WinWarpSource { pixels: canvas.warps.pixels[id], width: canvas.warps.widths[id], height: canvas.warps.heights[id] };
+    return WinWarpSource { pixels: canvas.warps.pixels[id], width: canvas.warps.widths[id], height: canvas.warps.heights[id], opaque: canvas.warps.opaque[id] };
 }
 
 struct WinWarpTarget {
@@ -124,6 +225,7 @@ fn win_warp_target(canvas: WinCanvas, it: Overlay, i: i64, s: f64) -> WinWarpTar
             return target;
         }
         target.pixels = canvas.layers.scratch.pixels;
+        target.clip = win_box_and(canvas.area, screen);
     } else if g == canvas.light.graphics {
         target.pixels = canvas.light.pixels;
         target.clip = win_box_and(canvas.area, screen);
@@ -163,10 +265,343 @@ struct WinWarpPen {
     red: u32,
     alpha: u32,
     nearest: bool,
+    opaque: bool,
 }
 
 fn win_warp_factor(color: i64, alpha: i64) -> u32 {
     return cast<u32>((color * alpha * 256 + 127500) / 255000);
+}
+
+fn win_over_premul(d: u32, v: u32) -> u32 {
+    let a = v >> 24;
+    if a == 0 {
+        return d;
+    }
+    if a == 255 or d == 0 {
+        return v;
+    }
+    let keep = 255 - a;
+    let rb = (d & 16711935) * keep + 8388736;
+    let ag = ((d >> 8) & 16711935) * keep + 8388736;
+    return v + (((rb + ((rb >> 8) & 16711935)) >> 8) & 16711935) + ((ag + ((ag >> 8) & 16711935)) & 4278255360);
+}
+
+fn win_bilerp4(p00: u32, p10: u32, p01: u32, p11: u32, wx: u32, wy: u32) -> u32 {
+    let iwx: u32 = 256 - wx;
+    let iwy: u32 = 256 - wy;
+    let rb0 = (((p00 & 16711935) * iwx + (p10 & 16711935) * wx + 8388736) >> 8) & 16711935;
+    let ag0 = ((((p00 >> 8) & 16711935) * iwx + ((p10 >> 8) & 16711935) * wx + 8388736) >> 8) & 16711935;
+    let rb1 = (((p01 & 16711935) * iwx + (p11 & 16711935) * wx + 8388736) >> 8) & 16711935;
+    let ag1 = ((((p01 >> 8) & 16711935) * iwx + ((p11 >> 8) & 16711935) * wx + 8388736) >> 8) & 16711935;
+    let rb = ((rb0 * iwy + rb1 * wy + 8388736) >> 8) & 16711935;
+    let ag = ((ag0 * iwy + ag1 * wy + 8388736) >> 8) & 16711935;
+    return rb | (ag << 8);
+}
+
+fn win_scale_alpha(px: u32, alpha: u32) -> u32 {
+    let rb = ((px & 16711935) * alpha + 8388736) >> 8;
+    let ag = (((px >> 8) & 16711935) * alpha + 8388736) >> 8;
+    return (rb & 16711935) | ((ag & 16711935) << 8);
+}
+
+fn win_tint_pixel(px: u32, blue: u32, green: u32, red: u32, alpha: u32) -> u32 {
+    let b = ((px & 255) * blue + 128) >> 8;
+    let g = (((px >> 8) & 255) * green + 128) >> 8;
+    let r = (((px >> 16) & 255) * red + 128) >> 8;
+    let a = ((px >> 24) * alpha + 128) >> 8;
+    return (a << 24) | (r << 16) | (g << 8) | b;
+}
+
+fn win_blit_straight(pen: WinWarpPen, dx0: i64, dy0: i64, dx1: i64, dy1: i64, left: f64, top: f64, w: f64, h: f64, sw: i64, sh: i64, flip_x: bool, flip_y: bool) -> void {
+    // SAFETY: pixels holds row * clip.y1 BGRA u32 pixels.
+    let dst = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<u32>>(pen.pixels), pen.row * pen.clip.y1);
+    // SAFETY: from holds width * height premultiplied BGRA u32 pixels.
+    let src = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const u32>>(pen.from), pen.width * pen.height);
+    let sx_scale = cast<f64>(sw) / w;
+    let sy_scale = cast<f64>(sh) / h;
+    var du_f = sx_scale;
+    var u0_f = cast<f64>(pen.x0) + (cast<f64>(dx0) + 0.5 - left) * sx_scale;
+    if flip_x {
+        du_f = -sx_scale;
+        u0_f = cast<f64>(pen.x0 + sw) - (cast<f64>(dx0) + 0.5 - left) * sx_scale;
+    }
+    let min_u = pen.x0 * 65536;
+    let max_u = pen.x1 * 65536;
+    let untinted = pen.blue == 256 and pen.green == 256 and pen.red == 256 and pen.alpha == 256;
+    let alpha_only = !untinted and pen.blue == pen.alpha and pen.green == pen.alpha and pen.red == pen.alpha;
+    if pen.nearest {
+        let u_step = cast<i64>(math::round<f64>(du_f * 65536.0));
+        let u_start = cast<i64>(math::round<f64>(u0_f * 65536.0));
+        for dy0..dy1 |y| {
+            var fv = cast<f64>(pen.y0) + (cast<f64>(y) + 0.5 - top) * sy_scale;
+            if flip_y {
+                fv = cast<f64>(pen.y0 + sh) - (cast<f64>(y) + 0.5 - top) * sy_scale;
+            }
+            let sy = math::clamp<i64>(win_floor(fv), pen.y0, pen.y1);
+            let srow = sy * pen.width;
+            let drow = y * pen.row;
+            var u = u_start;
+            for dx0..dx1 |x| {
+                let sx = math::clamp<i64>(u >> 16, pen.x0, pen.x1);
+                let px = src[srow + sx];
+                if px != 0 {
+                    if untinted {
+                        dst[drow + x] = win_over_premul(dst[drow + x], px);
+                    } else if alpha_only {
+                        dst[drow + x] = win_over_premul(dst[drow + x], win_scale_alpha(px, pen.alpha));
+                    } else {
+                        dst[drow + x] = win_over_premul(dst[drow + x], win_tint_pixel(px, pen.blue, pen.green, pen.red, pen.alpha));
+                    }
+                }
+                u = u + u_step;
+            }
+        }
+        return;
+    }
+    let u_step = cast<i64>(math::round<f64>(du_f * 65536.0));
+    let u_start = cast<i64>(math::round<f64>((u0_f - 0.5) * 65536.0));
+    let opaque_fast = untinted and pen.opaque;
+    for dy0..dy1 |y| {
+        var fv = cast<f64>(pen.y0) + (cast<f64>(y) + 0.5 - top) * sy_scale - 0.5;
+        if flip_y {
+            fv = cast<f64>(pen.y0 + sh) - (cast<f64>(y) + 0.5 - top) * sy_scale - 0.5;
+        }
+        let cfv = math::clamp<f64>(fv, cast<f64>(pen.y0), cast<f64>(pen.y1));
+        let sy0 = win_floor(cfv);
+        let sy1 = math::min<i64>(sy0 + 1, pen.y1);
+        let wy = cast<u32>(math::round<f64>((cfv - cast<f64>(sy0)) * 256.0));
+        let iwy: u32 = 256 - wy;
+        let r0 = sy0 * pen.width;
+        let r1 = sy1 * pen.width;
+        let drow = y * pen.row;
+        var u = u_start;
+        if opaque_fast {
+            for dx0..dx1 |x| {
+                var cu = u;
+                if cu < min_u {
+                    cu = min_u;
+                } else if cu > max_u {
+                    cu = max_u;
+                }
+                let sx0 = cu >> 16;
+                let sx1 = math::min<i64>(sx0 + 1, pen.x1);
+                let wx = cast<u32>((cu >> 8) & 255);
+                let iwx: u32 = 256 - wx;
+                let p00 = src[r0 + sx0];
+                let p10 = src[r0 + sx1];
+                let p01 = src[r1 + sx0];
+                let p11 = src[r1 + sx1];
+                let rb0 = (((p00 & 16711935) * iwx + (p10 & 16711935) * wx + 8388736) >> 8) & 16711935;
+                let g0 = (((p00 >> 8) & 255) * iwx + ((p10 >> 8) & 255) * wx + 128) >> 8;
+                let rb1 = (((p01 & 16711935) * iwx + (p11 & 16711935) * wx + 8388736) >> 8) & 16711935;
+                let g1 = (((p01 >> 8) & 255) * iwx + ((p11 >> 8) & 255) * wx + 128) >> 8;
+                let rb = ((rb0 * iwy + rb1 * wy + 8388736) >> 8) & 16711935;
+                let gg = (g0 * iwy + g1 * wy + 128) >> 8;
+                dst[drow + x] = 4278190080 | rb | (gg << 8);
+                u = u + u_step;
+            }
+        } else if untinted {
+            for dx0..dx1 |x| {
+                var cu = u;
+                if cu < min_u {
+                    cu = min_u;
+                } else if cu > max_u {
+                    cu = max_u;
+                }
+                let sx0 = cu >> 16;
+                let sx1 = math::min<i64>(sx0 + 1, pen.x1);
+                let p00 = src[r0 + sx0];
+                let p10 = src[r0 + sx1];
+                let p01 = src[r1 + sx0];
+                let p11 = src[r1 + sx1];
+                if (p00 | p10 | p01 | p11) != 0 {
+                    let wx = cast<u32>((cu >> 8) & 255);
+                    let px = win_bilerp4(p00, p10, p01, p11, wx, wy);
+                    dst[drow + x] = win_over_premul(dst[drow + x], px);
+                }
+                u = u + u_step;
+            }
+        } else if alpha_only {
+            for dx0..dx1 |x| {
+                var cu = u;
+                if cu < min_u {
+                    cu = min_u;
+                } else if cu > max_u {
+                    cu = max_u;
+                }
+                let sx0 = cu >> 16;
+                let sx1 = math::min<i64>(sx0 + 1, pen.x1);
+                let p00 = src[r0 + sx0];
+                let p10 = src[r0 + sx1];
+                let p01 = src[r1 + sx0];
+                let p11 = src[r1 + sx1];
+                if (p00 | p10 | p01 | p11) != 0 {
+                    let wx = cast<u32>((cu >> 8) & 255);
+                    let px = win_scale_alpha(win_bilerp4(p00, p10, p01, p11, wx, wy), pen.alpha);
+                    dst[drow + x] = win_over_premul(dst[drow + x], px);
+                }
+                u = u + u_step;
+            }
+        } else {
+            for dx0..dx1 |x| {
+                var cu = u;
+                if cu < min_u {
+                    cu = min_u;
+                } else if cu > max_u {
+                    cu = max_u;
+                }
+                let sx0 = cu >> 16;
+                let sx1 = math::min<i64>(sx0 + 1, pen.x1);
+                let p00 = src[r0 + sx0];
+                let p10 = src[r0 + sx1];
+                let p01 = src[r1 + sx0];
+                let p11 = src[r1 + sx1];
+                if (p00 | p10 | p01 | p11) != 0 {
+                    let wx = cast<u32>((cu >> 8) & 255);
+                    let px = win_tint_pixel(win_bilerp4(p00, p10, p01, p11, wx, wy), pen.blue, pen.green, pen.red, pen.alpha);
+                    dst[drow + x] = win_over_premul(dst[drow + x], px);
+                }
+                u = u + u_step;
+            }
+        }
+    }
+}
+
+pub fn win_image_cpu(var canvas: WinCanvas, image: usize, it: Overlay, i: i64, s: f64) -> bool {
+    let target = win_warp_target(canvas, it, i, s);
+    if target.pixels == 0 {
+        return false;
+    }
+    let id = cast<i64>(it.text[i]);
+    var source = win_warp_source(var canvas, id, image);
+    if source.pixels == 0 or source.width <= 0 or source.height <= 0 {
+        return false;
+    }
+    let w = cast<f64>(it.w[i]) * s;
+    let h = cast<f64>(it.h[i]) * s;
+    if w <= 0.0 or h <= 0.0 {
+        return true;
+    }
+    let nearest = it.dash[i] == -1;
+    var sx = 0;
+    var sy = 0;
+    var sw = source.width;
+    var sh = source.height;
+    if it.c[i] > 0 {
+        sx = math::clamp<i64>(cast<i64>(it.a[i]), 0, source.width - 1);
+        sy = math::clamp<i64>(cast<i64>(it.b[i]), 0, source.height - 1);
+        sw = math::max<i64>(math::min<i64>(cast<i64>(it.c[i]), source.width - sx), 1);
+        sh = math::max<i64>(math::min<i64>(cast<i64>(it.name[i]), source.height - sy), 1);
+    } else if !nearest and id >= 0 and id < 512 {
+        let min_scale = math::min<f64>(w / cast<f64>(source.width), h / cast<f64>(source.height));
+        let level = picture_level(min_scale);
+        if level > 0 {
+            source = win_warp_mip(var canvas.warps, id, level);
+            sw = source.width;
+            sh = source.height;
+        }
+    }
+    let color = cast<i64>(it.color[i]);
+    let alpha = cast<i64>(it.alpha[i]);
+    let pen = WinWarpPen { pixels: target.pixels, row: canvas.width, clip: target.clip, from: source.pixels, width: source.width, height: source.height, x0: sx, y0: sy, x1: sx + sw - 1, y1: sy + sh - 1, blue: win_warp_factor(color % 256, alpha), green: win_warp_factor((color / 256) % 256, alpha), red: win_warp_factor((color / 65536) % 256, alpha), alpha: win_warp_factor(255, alpha), nearest: nearest, opaque: source.opaque };
+    let flip_x = it.flip[i] % 2 == 1;
+    let flip_y = it.flip[i] >= 2;
+    if it.rot[i] == 0 {
+        let left = cast<f64>(it.x[i]) * s - w * 0.5;
+        let top = cast<f64>(it.y[i]) * s - h * 0.5;
+        let dx0 = math::max<i64>(win_ceil(left - 0.5), target.clip.x0);
+        let dy0 = math::max<i64>(win_ceil(top - 0.5), target.clip.y0);
+        let dx1 = math::min<i64>(win_ceil(left + w - 0.5), target.clip.x1);
+        let dy1 = math::min<i64>(win_ceil(top + h - 0.5), target.clip.y1);
+        if dx1 <= dx0 or dy1 <= dy0 {
+            return true;
+        }
+        win_flush_gdi(var canvas);
+        win_blit_straight(pen, dx0, dy0, dx1, dy1, left, top, w, h, sw, sh, flip_x, flip_y);
+        return true;
+    }
+    win_flush_gdi(var canvas);
+    var fx = 1.0;
+    var fy = 1.0;
+    if flip_x {
+        fx = -1.0;
+    }
+    if flip_y {
+        fy = -1.0;
+    }
+    let cx = cast<f64>(it.x[i]) * s;
+    let cy = cast<f64>(it.y[i]) * s;
+    let ang = cast<f64>(it.rot[i]) / 1000.0;
+    let ca = math::cos<f64>(ang);
+    let sa = math::sin<f64>(ang);
+    let hw = w * 0.5 * fx;
+    let hh = h * 0.5 * fy;
+    let u0 = cast<f64>(sx);
+    let v0 = cast<f64>(sy);
+    let u1 = cast<f64>(sx + sw);
+    let v1 = cast<f64>(sy + sh);
+    let p0 = WinWarpPoint { x: cx + (-hw) * ca - (-hh) * sa, y: cy + (-hw) * sa + (-hh) * ca, u: u0, v: v0 };
+    let p1 = WinWarpPoint { x: cx + hw * ca - (-hh) * sa, y: cy + hw * sa + (-hh) * ca, u: u1, v: v0 };
+    let p2 = WinWarpPoint { x: cx + hw * ca - hh * sa, y: cy + hw * sa + hh * ca, u: u1, v: v1 };
+    let p3 = WinWarpPoint { x: cx + (-hw) * ca - hh * sa, y: cy + (-hw) * sa + hh * ca, u: u0, v: v1 };
+    win_warp_triangle(pen, [3]WinWarpPoint{ p0, p1, p2 });
+    win_warp_triangle(pen, [3]WinWarpPoint{ p0, p2, p3 });
+    return true;
+}
+
+pub fn win_image_polygon_cpu(var canvas: WinCanvas, image: usize, it: Overlay, i: i64, s: f64) -> bool {
+    let target = win_warp_target(canvas, it, i, s);
+    if target.pixels == 0 {
+        return false;
+    }
+    let id = cast<i64>(it.text[i]);
+    let source = win_warp_source(var canvas, id, image);
+    if source.pixels == 0 or source.width <= 0 or source.height <= 0 {
+        return false;
+    }
+    var sx = 0;
+    var sy = 0;
+    var sw = source.width;
+    var sh = source.height;
+    if it.c[i] > 0 {
+        sx = math::clamp<i64>(cast<i64>(it.a[i]), 0, source.width - 1);
+        sy = math::clamp<i64>(cast<i64>(it.b[i]), 0, source.height - 1);
+        sw = math::max<i64>(math::min<i64>(cast<i64>(it.c[i]), source.width - sx), 1);
+        sh = math::max<i64>(math::min<i64>(cast<i64>(it.name[i]), source.height - sy), 1);
+    }
+    let color = cast<i64>(it.color[i]);
+    let alpha = cast<i64>(it.alpha[i]);
+    let pen = WinWarpPen { pixels: target.pixels, row: canvas.width, clip: target.clip, from: source.pixels, width: source.width, height: source.height, x0: sx, y0: sy, x1: sx + sw - 1, y1: sy + sh - 1, blue: win_warp_factor(color % 256, alpha), green: win_warp_factor((color / 256) % 256, alpha), red: win_warp_factor((color / 65536) % 256, alpha), alpha: win_warp_factor(255, alpha), nearest: it.dash[i] == -1, opaque: source.opaque };
+    win_flush_gdi(var canvas);
+    var fx = 1.0;
+    var fy = 1.0;
+    if it.flip[i] % 2 == 1 {
+        fx = -1.0;
+    }
+    if it.flip[i] >= 2 {
+        fy = -1.0;
+    }
+    let cx = cast<f64>(it.x[i]) * s;
+    let cy = cast<f64>(it.y[i]) * s;
+    let ang = cast<f64>(it.rot[i]) / 1000.0;
+    let ca = math::cos<f64>(ang);
+    let sa = math::sin<f64>(ang);
+    let fsw = cast<f64>(sw);
+    let fsh = cast<f64>(sh);
+    let fsx = cast<f64>(sx);
+    let fsy = cast<f64>(sy);
+    var corners = [3]WinWarpPoint{ WinWarpPoint { x: 0.0, y: 0.0, u: 0.0, v: 0.0 }, WinWarpPoint { x: 0.0, y: 0.0, u: 0.0, v: 0.0 }, WinWarpPoint { x: 0.0, y: 0.0, u: 0.0, v: 0.0 } };
+    for 0..(cast<i64>(it.arg_count[i]) / 6) |k| {
+        let base = cast<i64>(it.arg_from[i]) + k * 6;
+        for 0..3 |n| {
+            let pt = read_vertex(it, base + n * 2);
+            let lx = cast<f64>(pt.x) * s * fx;
+            let ly = cast<f64>(pt.y) * s * fy;
+            corners[n] = WinWarpPoint { x: cx + lx * ca - ly * sa, y: cy + lx * sa + ly * ca, u: fsx + fsw * (cast<f64>(pt.u) / 10000.0), v: fsy + fsh * (cast<f64>(pt.v) / 10000.0) };
+        }
+        win_warp_triangle(pen, corners);
+    }
+    return true;
 }
 
 pub fn win_warp_cpu(var canvas: WinCanvas, image: usize, it: Overlay, i: i64, s: f64) -> bool {
@@ -190,9 +625,8 @@ pub fn win_warp_cpu(var canvas: WinCanvas, image: usize, it: Overlay, i: i64, s:
     }
     let color = cast<i64>(it.color[i]);
     let alpha = cast<i64>(it.alpha[i]);
-    let pen = WinWarpPen { pixels: target.pixels, row: canvas.width, clip: target.clip, from: source.pixels, width: source.width, height: source.height, x0: sx, y0: sy, x1: sx + sw - 1, y1: sy + sh - 1, blue: win_warp_factor(color % 256, alpha), green: win_warp_factor((color / 256) % 256, alpha), red: win_warp_factor((color / 65536) % 256, alpha), alpha: win_warp_factor(255, alpha), nearest: it.dash[i] == -1 };
-    // SAFETY: the graphics is valid; flushing finishes what GDI+ drew before so the pixels can be written.
-    unsafe GdipFlush(canvas.graphics, 1);
+    let pen = WinWarpPen { pixels: target.pixels, row: canvas.width, clip: target.clip, from: source.pixels, width: source.width, height: source.height, x0: sx, y0: sy, x1: sx + sw - 1, y1: sy + sh - 1, blue: win_warp_factor(color % 256, alpha), green: win_warp_factor((color / 256) % 256, alpha), red: win_warp_factor((color / 65536) % 256, alpha), alpha: win_warp_factor(255, alpha), nearest: it.dash[i] == -1, opaque: source.opaque };
+    win_flush_gdi(var canvas);
     var fx = 1.0;
     var fy = 1.0;
     if it.flip[i] % 2 == 1 {
@@ -248,10 +682,22 @@ fn win_warp_triangle(pen: WinWarpPen, p: [3]WinWarpPoint) -> void {
     let high = math::max<f64>(a.y, math::max<f64>(b.y, c.y));
     let first = math::max<i64>(win_ceil(low - 0.5), pen.clip.y0);
     let last = math::min<i64>(win_ceil(high - 0.5), pen.clip.y1);
+    if last <= first {
+        return;
+    }
     // SAFETY: the target holds row * clip.y1 pixels (the clip lies inside the canvas).
     let into = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<u32>>(pen.pixels), pen.row * pen.clip.y1);
     // SAFETY: the source holds width * height premultiplied pixels.
     let from = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const u32>>(pen.from), pen.width * pen.height);
+    let du_fp = cast<i64>(math::round<f64>(ux * 65536.0));
+    let dv_fp = cast<i64>(math::round<f64>(vx * 65536.0));
+    let min_u = pen.x0 * 65536;
+    let max_u = pen.x1 * 65536;
+    let min_v = pen.y0 * 65536;
+    let max_v = pen.y1 * 65536;
+    let untinted = pen.blue == 256 and pen.green == 256 and pen.red == 256 and pen.alpha == 256;
+    let alpha_only = !untinted and pen.blue == pen.alpha and pen.green == pen.alpha and pen.red == pen.alpha;
+    let opaque_fast = !pen.nearest and untinted and pen.opaque;
     for first..last |y| {
         let yc = cast<f64>(y) + 0.5;
         var left = 0.0;
@@ -288,56 +734,251 @@ fn win_warp_triangle(pen: WinWarpPen, p: [3]WinWarpPoint) -> void {
         }
         let x0 = math::max<i64>(win_ceil(left - 0.5), pen.clip.x0);
         let x1 = math::min<i64>(win_ceil(right - 0.5), pen.clip.x1);
-        var u = a.u + (cast<f64>(x0) + 0.5 - a.x) * ux + (yc - a.y) * uy;
-        var v = a.v + (cast<f64>(x0) + 0.5 - a.x) * vx + (yc - a.y) * vy;
-        for x0..x1 |x| {
-            let at = y * pen.row + x;
-            into[at] = win_over(into[at], win_warp_sample(pen, from, u, v));
-            u = u + ux;
-            v = v + vx;
+        if x1 <= x0 {
+            continue;
+        }
+        let u0 = a.u + (cast<f64>(x0) + 0.5 - a.x) * ux + (yc - a.y) * uy;
+        let v0 = a.v + (cast<f64>(x0) + 0.5 - a.x) * vx + (yc - a.y) * vy;
+        let drow = y * pen.row;
+        if pen.nearest {
+            var uf = cast<i64>(math::round<f64>(u0 * 65536.0));
+            var vf = cast<i64>(math::round<f64>(v0 * 65536.0));
+            for x0..x1 |x| {
+                let sx = math::clamp<i64>(uf >> 16, pen.x0, pen.x1);
+                let sy = math::clamp<i64>(vf >> 16, pen.y0, pen.y1);
+                let px = from[sy * pen.width + sx];
+                if px != 0 {
+                    if untinted {
+                        into[drow + x] = win_over_premul(into[drow + x], px);
+                    } else if alpha_only {
+                        into[drow + x] = win_over_premul(into[drow + x], win_scale_alpha(px, pen.alpha));
+                    } else {
+                        into[drow + x] = win_over_premul(into[drow + x], win_tint_pixel(px, pen.blue, pen.green, pen.red, pen.alpha));
+                    }
+                }
+                uf = uf + du_fp;
+                vf = vf + dv_fp;
+            }
+            continue;
+        }
+        var uf = cast<i64>(math::round<f64>((u0 - 0.5) * 65536.0));
+        var vf = cast<i64>(math::round<f64>((v0 - 0.5) * 65536.0));
+        let span_n = x1 - x0 - 1;
+        let ue = uf + du_fp * span_n;
+        let ve = vf + dv_fp * span_n;
+        let inside = uf >= min_u and uf < max_u and ue >= min_u and ue < max_u and vf >= min_v and vf < max_v and ve >= min_v and ve < max_v;
+        if inside {
+            if opaque_fast {
+                for x0..x1 |x| {
+                    let sx0 = uf >> 16;
+                    let sy0 = vf >> 16;
+                    let wx = cast<u32>((uf >> 8) & 255);
+                    let wy = cast<u32>((vf >> 8) & 255);
+                    let iwx: u32 = 256 - wx;
+                    let iwy: u32 = 256 - wy;
+                    let r0 = sy0 * pen.width + sx0;
+                    let r1 = r0 + pen.width;
+                    let p00 = from[r0];
+                    let p10 = from[r0 + 1];
+                    let p01 = from[r1];
+                    let p11 = from[r1 + 1];
+                    let rb0 = (((p00 & 16711935) * iwx + (p10 & 16711935) * wx + 8388736) >> 8) & 16711935;
+                    let g0 = (((p00 >> 8) & 255) * iwx + ((p10 >> 8) & 255) * wx + 128) >> 8;
+                    let rb1 = (((p01 & 16711935) * iwx + (p11 & 16711935) * wx + 8388736) >> 8) & 16711935;
+                    let g1 = (((p01 >> 8) & 255) * iwx + ((p11 >> 8) & 255) * wx + 128) >> 8;
+                    let rb = ((rb0 * iwy + rb1 * wy + 8388736) >> 8) & 16711935;
+                    let gg = (g0 * iwy + g1 * wy + 128) >> 8;
+                    into[drow + x] = 4278190080 | rb | (gg << 8);
+                    uf = uf + du_fp;
+                    vf = vf + dv_fp;
+                }
+            } else if untinted {
+                for x0..x1 |x| {
+                    let r0 = (vf >> 16) * pen.width + (uf >> 16);
+                    let r1 = r0 + pen.width;
+                    let p00 = from[r0];
+                    let p10 = from[r0 + 1];
+                    let p01 = from[r1];
+                    let p11 = from[r1 + 1];
+                    if (p00 | p10 | p01 | p11) != 0 {
+                        let px = win_bilerp4(p00, p10, p01, p11, cast<u32>((uf >> 8) & 255), cast<u32>((vf >> 8) & 255));
+                        into[drow + x] = win_over_premul(into[drow + x], px);
+                    }
+                    uf = uf + du_fp;
+                    vf = vf + dv_fp;
+                }
+            } else if alpha_only {
+                for x0..x1 |x| {
+                    let r0 = (vf >> 16) * pen.width + (uf >> 16);
+                    let r1 = r0 + pen.width;
+                    let p00 = from[r0];
+                    let p10 = from[r0 + 1];
+                    let p01 = from[r1];
+                    let p11 = from[r1 + 1];
+                    if (p00 | p10 | p01 | p11) != 0 {
+                        let px = win_scale_alpha(win_bilerp4(p00, p10, p01, p11, cast<u32>((uf >> 8) & 255), cast<u32>((vf >> 8) & 255)), pen.alpha);
+                        into[drow + x] = win_over_premul(into[drow + x], px);
+                    }
+                    uf = uf + du_fp;
+                    vf = vf + dv_fp;
+                }
+            } else {
+                for x0..x1 |x| {
+                    let r0 = (vf >> 16) * pen.width + (uf >> 16);
+                    let r1 = r0 + pen.width;
+                    let p00 = from[r0];
+                    let p10 = from[r0 + 1];
+                    let p01 = from[r1];
+                    let p11 = from[r1 + 1];
+                    if (p00 | p10 | p01 | p11) != 0 {
+                        let px = win_tint_pixel(win_bilerp4(p00, p10, p01, p11, cast<u32>((uf >> 8) & 255), cast<u32>((vf >> 8) & 255)), pen.blue, pen.green, pen.red, pen.alpha);
+                        into[drow + x] = win_over_premul(into[drow + x], px);
+                    }
+                    uf = uf + du_fp;
+                    vf = vf + dv_fp;
+                }
+            }
+            continue;
+        }
+        if opaque_fast {
+            for x0..x1 |x| {
+                var cu = uf;
+                if cu < min_u {
+                    cu = min_u;
+                } else if cu > max_u {
+                    cu = max_u;
+                }
+                var cv = vf;
+                if cv < min_v {
+                    cv = min_v;
+                } else if cv > max_v {
+                    cv = max_v;
+                }
+                let sx0 = cu >> 16;
+                let sx1 = math::min<i64>(sx0 + 1, pen.x1);
+                let sy0 = cv >> 16;
+                let sy1 = math::min<i64>(sy0 + 1, pen.y1);
+                let wx = cast<u32>((cu >> 8) & 255);
+                let wy = cast<u32>((cv >> 8) & 255);
+                let iwx: u32 = 256 - wx;
+                let iwy: u32 = 256 - wy;
+                let r0 = sy0 * pen.width;
+                let r1 = sy1 * pen.width;
+                let p00 = from[r0 + sx0];
+                let p10 = from[r0 + sx1];
+                let p01 = from[r1 + sx0];
+                let p11 = from[r1 + sx1];
+                let rb0 = (((p00 & 16711935) * iwx + (p10 & 16711935) * wx + 8388736) >> 8) & 16711935;
+                let g0 = (((p00 >> 8) & 255) * iwx + ((p10 >> 8) & 255) * wx + 128) >> 8;
+                let rb1 = (((p01 & 16711935) * iwx + (p11 & 16711935) * wx + 8388736) >> 8) & 16711935;
+                let g1 = (((p01 >> 8) & 255) * iwx + ((p11 >> 8) & 255) * wx + 128) >> 8;
+                let rb = ((rb0 * iwy + rb1 * wy + 8388736) >> 8) & 16711935;
+                let gg = (g0 * iwy + g1 * wy + 128) >> 8;
+                into[drow + x] = 4278190080 | rb | (gg << 8);
+                uf = uf + du_fp;
+                vf = vf + dv_fp;
+            }
+        } else if untinted {
+            for x0..x1 |x| {
+                var cu = uf;
+                if cu < min_u {
+                    cu = min_u;
+                } else if cu > max_u {
+                    cu = max_u;
+                }
+                var cv = vf;
+                if cv < min_v {
+                    cv = min_v;
+                } else if cv > max_v {
+                    cv = max_v;
+                }
+                let sx0 = cu >> 16;
+                let sx1 = math::min<i64>(sx0 + 1, pen.x1);
+                let sy0 = cv >> 16;
+                let sy1 = math::min<i64>(sy0 + 1, pen.y1);
+                let r0 = sy0 * pen.width;
+                let r1 = sy1 * pen.width;
+                let p00 = from[r0 + sx0];
+                let p10 = from[r0 + sx1];
+                let p01 = from[r1 + sx0];
+                let p11 = from[r1 + sx1];
+                if (p00 | p10 | p01 | p11) != 0 {
+                    let wx = cast<u32>((cu >> 8) & 255);
+                    let wy = cast<u32>((cv >> 8) & 255);
+                    let px = win_bilerp4(p00, p10, p01, p11, wx, wy);
+                    into[drow + x] = win_over_premul(into[drow + x], px);
+                }
+                uf = uf + du_fp;
+                vf = vf + dv_fp;
+            }
+        } else if alpha_only {
+            for x0..x1 |x| {
+                var cu = uf;
+                if cu < min_u {
+                    cu = min_u;
+                } else if cu > max_u {
+                    cu = max_u;
+                }
+                var cv = vf;
+                if cv < min_v {
+                    cv = min_v;
+                } else if cv > max_v {
+                    cv = max_v;
+                }
+                let sx0 = cu >> 16;
+                let sx1 = math::min<i64>(sx0 + 1, pen.x1);
+                let sy0 = cv >> 16;
+                let sy1 = math::min<i64>(sy0 + 1, pen.y1);
+                let r0 = sy0 * pen.width;
+                let r1 = sy1 * pen.width;
+                let p00 = from[r0 + sx0];
+                let p10 = from[r0 + sx1];
+                let p01 = from[r1 + sx0];
+                let p11 = from[r1 + sx1];
+                if (p00 | p10 | p01 | p11) != 0 {
+                    let wx = cast<u32>((cu >> 8) & 255);
+                    let wy = cast<u32>((cv >> 8) & 255);
+                    let px = win_scale_alpha(win_bilerp4(p00, p10, p01, p11, wx, wy), pen.alpha);
+                    into[drow + x] = win_over_premul(into[drow + x], px);
+                }
+                uf = uf + du_fp;
+                vf = vf + dv_fp;
+            }
+        } else {
+            for x0..x1 |x| {
+                var cu = uf;
+                if cu < min_u {
+                    cu = min_u;
+                } else if cu > max_u {
+                    cu = max_u;
+                }
+                var cv = vf;
+                if cv < min_v {
+                    cv = min_v;
+                } else if cv > max_v {
+                    cv = max_v;
+                }
+                let sx0 = cu >> 16;
+                let sx1 = math::min<i64>(sx0 + 1, pen.x1);
+                let sy0 = cv >> 16;
+                let sy1 = math::min<i64>(sy0 + 1, pen.y1);
+                let r0 = sy0 * pen.width;
+                let r1 = sy1 * pen.width;
+                let p00 = from[r0 + sx0];
+                let p10 = from[r0 + sx1];
+                let p01 = from[r1 + sx0];
+                let p11 = from[r1 + sx1];
+                if (p00 | p10 | p01 | p11) != 0 {
+                    let wx = cast<u32>((cu >> 8) & 255);
+                    let wy = cast<u32>((cv >> 8) & 255);
+                    let px = win_tint_pixel(win_bilerp4(p00, p10, p01, p11, wx, wy), pen.blue, pen.green, pen.red, pen.alpha);
+                    into[drow + x] = win_over_premul(into[drow + x], px);
+                }
+                uf = uf + du_fp;
+                vf = vf + dv_fp;
+            }
         }
     }
-}
-
-fn win_warp_sample(pen: WinWarpPen, from: []u32, u: f64, v: f64) -> u32 {
-    var picked: u32 = 0;
-    if pen.nearest {
-        let x = math::clamp<i64>(win_floor(u), pen.x0, pen.x1);
-        let y = math::clamp<i64>(win_floor(v), pen.y0, pen.y1);
-        picked = from[y * pen.width + x];
-    } else {
-        let fx = u - 0.5;
-        let fy = v - 0.5;
-        let ix = win_floor(fx);
-        let iy = win_floor(fy);
-        let wx = cast<u32>((fx - cast<f64>(ix)) * 256.0);
-        let wy = cast<u32>((fy - cast<f64>(iy)) * 256.0);
-        let xa = math::clamp<i64>(ix, pen.x0, pen.x1);
-        let xb = math::clamp<i64>(ix + 1, pen.x0, pen.x1);
-        let ya = math::clamp<i64>(iy, pen.y0, pen.y1) * pen.width;
-        let yb = math::clamp<i64>(iy + 1, pen.y0, pen.y1) * pen.width;
-        let top = win_mix_pixels(from[ya + xa], from[ya + xb], wx);
-        let bottom = win_mix_pixels(from[yb + xa], from[yb + xb], wx);
-        picked = win_mix_pixels(top, bottom, wy);
-    }
-    if pen.blue == 256 and pen.green == 256 and pen.red == 256 and pen.alpha == 256 {
-        return picked;
-    }
-    let b = ((picked & 255) * pen.blue) >> 8;
-    let g = (((picked >> 8) & 255) * pen.green) >> 8;
-    let r = (((picked >> 16) & 255) * pen.red) >> 8;
-    let a = ((picked >> 24) * pen.alpha) >> 8;
-    return (a << 24) | (r << 16) | (g << 8) | b;
-}
-
-fn win_mix_pixels(p: u32, q: u32, w: u32) -> u32 {
-    if w == 0 {
-        return p;
-    }
-    let keep = 256 - w;
-    let rb = ((p & 16711935) * keep + (q & 16711935) * w) >> 8;
-    let ag = (((p >> 8) & 16711935) * keep + ((q >> 8) & 16711935) * w) >> 8;
-    return (rb & 16711935) | ((ag & 16711935) << 8);
 }
 
 fn win_pano_sample(src: WinWarpSource, u: f64, v: f64, wrap_u: bool) -> [4]f64 {

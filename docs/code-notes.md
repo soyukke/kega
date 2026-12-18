@@ -500,7 +500,7 @@ arm64 (AAPCS64) では、double 2〜4 個の構造体 (NSPoint・NSSize・NSRect
 - `add_view(scene, slot, eye, target, fov, width, height)`: そのフレームに、同じ場を別のカメラ (位置 eye・見る先 target (m)・縦の画角 fov (rad)) で描いた width × height 画素の絵を枠 slot (0..`max_views()` - 1 = 3) に頼む。大きさは 1..`view_max_size()` (1024)。範囲の外は何もしない。同じフレームに同じ枠を 2 度頼むと後の物になる。値は Scene の `views`・`view_*` に 1/1000 で持ち (`clear_scene` で消える)、頼んだフレームだけ指紋に混ぜる (使わないゲームの指紋を変えない)。上向きは主のカメラと同じく y で、ロールは無い。
 - `view_image(slot)`: 描いた絵を overlay の `image`・`image_polygon` で描く時の番号 (`view_image_base()` (2000000) + 枠。範囲の外は -1)。ほかの image と同じく、色を掛ける・`set_part`・反転・回転・切り取り枠が効く。頼んでいない枠と、描けない host (Roblox、3D を描かない Web) は何も描かない。写真 (`photo_image`) と違い、絵はそのフレームのうちに描く (次のフレームに残さない)。
 - 画角の決まり (`view_lens`): host は主と同じ描き方 (影・霞・にじみ・仕上げ) で舞台の大きさに描き、`photo_crop` と同じく真ん中から width:height に切り抜いて縮める。切り抜いた絵の縦の画角が fov になるよう、描く時の画角を `2 atan(tan(fov / 2) × 舞台の高さ / 切り抜く高さ)` にする (横長の枠は上下を切るので広げる)。主のカメラと同じ所と画角から見た絵を舞台の同じ場所に重ねると、主の絵とほぼ同じになる (`engine/tests/view` の same・wide)。絵の細かさは舞台の画素を超えない。
-- 描き方: Mac (`render_view`)・Windows (`win_take_views`) は、重ねる 2D を描く前に、枠ごとにカメラを替えた Scene の写し (`view_scene`) を舞台の大きさの絵に描き (主と同じ途中の絵を使い回すので、大きさが変わらない限り作り直さない)、`photo_fragment` で縮める。Mac は縮めた MTLTexture をそのまま GPU の overlay (`gpu_picture_of`) で描き、CPU で描く開発ウィンドウの時だけ CGImage に読み戻す。Windows は CPU に読み戻して GDI+ の bitmap にする。絵が変わったら重ねる 2D の控え (`Painted`) を捨てて描き直す。主の絵はその後に描くので、2 つ目のカメラは主の絵を変えない。描く間は写真 (`note_photo`) を撮らない。枠を使わなくなったら舞台の大きさの絵を捨てる。Web (`view.js`) は three.js のカメラを向け替えて (`aim`) 同じ composer で描き、2D の canvas に `drawImage` で切り抜いて縮めてから、主のカメラに戻して描く (色を掛けた写しは `untint` で捨てる)。空の球は描く直前に行列を直す (`makeSky`。直さないと 1 つ前に描いたカメラの位置の空になる)。
+- 描き方: Mac (`render_view`)・Windows (`win_take_views`) は、重ねる 2D を描く前に、枠ごとにカメラを替えた Scene の写し (`view_scene`) を舞台の大きさの絵に描き (主と同じ途中の絵を使い回すので、大きさが変わらない限り作り直さない)、`photo_fragment` で縮める。Mac は縮めた MTLTexture をそのまま GPU の overlay (`gpu_picture_of`) で描き、CPU で描く開発ウィンドウの時だけ CGImage に読み戻す。Windows は CPU に読み戻して `view_pixels` に写す。絵が変わったら重ねる 2D の控え (`Painted`) でその枠を使う項目だけを範囲更新する。主の絵はその後に描くので、2 つ目のカメラは主の絵を変えない。描く間は写真 (`note_photo`) を撮らない。枠を使わないフレームでは GPU の描画先・staging・CPU の写しを解放せずプールして使い回し (`view_active` と `view_ready` を下ろすだけ)、要求された大きさが変わった時と終了時だけ作り直す (再表示時の再確保スパイクを避ける)。Web (`view.js`) は three.js のカメラを向け替えて (`aim`) 同じ composer で描き、2D の canvas に `drawImage` で切り抜いて縮めてから、主のカメラに戻して描く (色を掛けた写しは `untint` で捨てる)。空の球は描く直前に行列を直す (`makeSky`。直さないと 1 つ前に描いたカメラの位置の空になる)。
 - 速さ: 1 枠ごとに 3D をもう 1 度舞台の大きさで描き、読み戻す (Mac・Windows は GPU を待つ)。頼まないフレームは何もしない。
 - `engine/tests/view` が同じ probe を Mac の shot・Web (Chrome の three.js と `view.js`・`overlay.js`)・`--windows` で Windows の shot に撮らせ、どれにも同じことを確かめる (`check.mjs`): 頼んでも描かない時は主の絵が変わらない、絵は傾けて角を切った枠に出て前の部品を覆い後の部品に覆われる、カメラを替えると同じ overlay でも絵が替わる、主のカメラと同じ所から見た正方形と横長の絵が主の絵とほぼ同じ。Mac を基準に、host どうしの枠の中の差が主の絵どうしの差から大きく離れないことも比べる (`cross.mjs`)。
 
@@ -1103,6 +1103,7 @@ Yu Gothic UI は仮名の幅が狭く、Mac より文が短くなる)。ゲー�
 - 入る幅を超えるなら小さくする。
 - 同じ色の縁で太らせる (游ゴシックの Bold は W9 より細い)。縁取りはその太った形の外に出す。
 - 字は `win_text_cache.kizu` が塗った結果を覚えて写す (下)。切り取り枠 (`set_clip`) のある字と、覚えるには大きすぎる字 (100 万画素を超える) だけは、今までどおり GDI+ でその場に塗る。
+- 画像 (`overlay_image`) と画像の多角形 (`overlay_image_polygon`) は、`win_warp.kizu` の CPU 経路 (`win_image_cpu`・`win_image_polygon_cpu`) がキャッシュ済み premultiplied BGRA 画素 (通常画像の縮小時は `win_warp_mip` のミップ段、`view_image` / `photo_image` は `view_pixels` / `photo_pixels` を直接参照) から 16.16 固定小数点 bilinear / nearest で直接塗る (`set_part`・`set_flip`・`set_turn`・`color`・`alpha`・`set_clip`・`set_blend`・`win_layers` の下書きに対応)。連続する CPU 描画の間の不要な `GdipSaveGraphics` / `GdipRestoreGraphics` / `GdipFlush` は `WinCanvas.gdi_dirty` で省き、GDI+ へは CPU 経路を使えない時だけ落とす。
 
 ## engine/kizu/engine/win_text_cache.kizu
 
@@ -1345,9 +1346,9 @@ test は tests・web/dist・Luau 出力を含める。`generated` ルールも `
 
 `Scene` は各配置を既存と同じ 18 個の 32-bit 値で持つ。全ターゲットで値としてコピーでき、フレーム中に領域を確保しない。4096 枠の固定領域は従来より 252 KiB 大きく、既定値で使うゲームにもこの費用が掛かる。WAT で測った hello と tilt の最大 shadow stack は変更前後とも 4356 KiB。hello の `app_new` は 2695 から 3451 KiB、tilt の `app_new` は 2244 から 3000 KiB に増える。ゲームごとの verify で `wasm_stack_kb` を測る。配置の登録順と指紋の計算は同じ。Roblox ではメッシュを描かない。
 
-各ホストは隣り合う同じ ID の、不透明かつ 1 部品のメッシュを最大 64 配置ずつ送る。色・発光・鏡面反射・フレネルが同じ配置をまとめ、位置・回転・大きさは各インスタンスへ渡す。Mac と Windows はカラー、影、遮蔽用のパスで同じ処理を使う。Web は Three.js の `InstancedMesh` を使い、通常の影のパスにも渡す。透過、複数部品、カット面、メルト、モーフ、個別の塗膜や揺れ、局所座標に依存する高度な材質は個別に描く。光の殻は別のパスで引き続き描く。Web ではミラー、せん断、テンプレート内の変換を持つ場合も個別描画にする。デスクトップの透過ソートは枠を 512 より増やした場面で 8192 項目まで扱う。
+Mac と Windows は同じ `mesh_id` の不透明配置を非隣接でも連結リストで集め、複数部品のメッシュも含めて最大 64 配置ずつインスタンス描画する。カラーパスでは色・発光・鏡面反射・フレネル・ミラー反転が一致する配置をまとめ、頂点・インデックス・モーフのバインドをメッシュ ID ごとに 1 回にし、細部・高度 PBR を持たない不透明サブパートを 1 回のインスタンス描画で出す (影パスと動きなしの深度パスでは特殊効果の無い配置をメッシュ ID ごとにまとめて送る)。Web は隣り合う不透明かつ 1 部品のメッシュを Three.js の `InstancedMesh` で送る。透過、カット面、メルト、モーフ、個別の塗膜や揺れ、カスタム表面材質は個別に描き、透過ソートは 8192 項目まで扱う。光の殻は別のパスで引き続き描く。さらに Mac と Windows はメッシュ読込時に頂点から保守的な外接球 (`bound_cx/cy/cz/r`) を計算し、主カメラと 2 つ目のカメラ (`add_view`) のカラー・深度パスでフラスタムカリングを行う (影パスには掛けず、カメラ外の遮蔽物も影を落とす)。
 
-`engine/tests/mesh_instances/run.py` は 2048 配置の場面で、同じ形を 2 つの ID に交互に振り分けた個別描画とショットを比較する。既定枠と最大枠での超過、指紋の native/Wasm 一致、WebGL2 の indexed instanced draw を検査する。`--windows` を渡すと Windows 機の WARP ショットも比較する。Windows の検査専用 exe はスタック予約を 32 MiB にして、予算検査と手続き型メッシュの生成・撮影を同じプロセスで実行する。
+`engine/tests/mesh_instances/run.py` は 2048 配置の場面で、同じ形を 2 つの ID に交互に振り分けた描画とショットを比較する。既定枠と最大枠での超過、指紋の native/Wasm 一致、WebGL2 の indexed instanced draw を検査する。`--windows` を渡すと Windows 機の WARP ショットも比較する。Windows の検査専用 exe はスタック予約を 32 MiB にして、予算検査と手続き型メッシュの生成・撮影を同じプロセスで実行する。複数部品の非隣接インスタンス描画・フラスタムカリング時のカメラ外影キャスター保持・2 つ目のカメラのプール再利用・Windows 2D 画像 / 画像多角形 CPU 経路の速度と一致は `engine/tests/render_opt_bench/run.py` で確かめる。
 
 ## GPU 正距円筒 360° パノラマ描画
 
