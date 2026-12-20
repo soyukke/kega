@@ -104,6 +104,9 @@ function flatLook() {
     view: { position: { set: none }, lookAt: none, updateProjectionMatrix: none, fov: 0 },
     async loadMeshes() {},
     addMesh() {},
+    updateMeshVertices() {
+      return false;
+    },
     setBoxes: drawn,
     setLights: drawn,
     setMeshes: drawn,
@@ -150,6 +153,7 @@ export async function start(config) {
   let morphsLostTold = false;
   // コードで作った形 (kizu の Look の mesh_data。emit_look が give_mesh_data で渡す)。
   const madeMeshes = [];
+  let lookRef = null;
   let burstsLostTold = false;
   let bursts = [];
   let puffs = [];
@@ -400,6 +404,14 @@ export async function start(config) {
     },
     give_mesh_data(host, id, vertices, vertexCount, indices, indexCount, metallic, roughness, twoSided, color, detailScale, detailBump, detailRough, detailKind) {
       madeMeshes.push({ id, vertices: new Float32Array(host.readBytes(vertices, vertexCount * 32).slice().buffer), indices: new Uint32Array(host.readBytes(indices, indexCount * 4).slice().buffer), metallic: metallic / 1000, roughness: roughness / 1000, twoSided: twoSided === 1, color: color >>> 0, detail: [detailScale / 1000, detailBump / 1000000, detailRough / 1000000, detailKind] });
+    },
+    update_mesh_vertices(host, id, pointer, vertexCount) {
+      if (!lookRef || vertexCount <= 0) return 0;
+      const bytes = host.readBytes(pointer, vertexCount * 24);
+      const floats = bytes.byteOffset % 4 === 0
+        ? new Float32Array(bytes.buffer, bytes.byteOffset, vertexCount * 6)
+        : new Float32Array(bytes.slice().buffer);
+      return lookRef.updateMeshVertices(id, floats, vertexCount) ? 1 : 0;
     },
     give_mesh(host, id, pointer, length) {
       names.meshes[id] = decoder.decode(host.readBytes(pointer, length));
@@ -756,6 +768,7 @@ export async function start(config) {
   // three.js は 3D を描くゲームだけが読む (2D だけのゲームが約 1.4MB を待たずに始まる)。
   if (config.scene === false && (config.materials || config.meshes || config.models)) throw new Error("start の scene: false では materials・meshes・models は渡せない");
   const look = config.scene === false ? flatLook() : (await import("./look.js")).createLook(stage, config.materials, lookValues);
+  lookRef = look;
   const { view } = look;
   // メッシュは始める前に読む (first.meshes があればその分だけ。残りは loadLater)。
   const meshSplit = splitFirst(names.meshes.map((name) => (config.unusedMeshes?.includes(name) ? null : name)), config.meshes ? config.first?.meshes : undefined);

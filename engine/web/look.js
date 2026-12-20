@@ -3915,6 +3915,17 @@ export function createLook(canvasHost, materials = {}, values) {
 
   // メッシュ: 番号ごとの元 (glb の scene) と、描く数だけ作って使い回す写し。色や光り方を変える写しだけ材質を写す。
   const templates = [];
+  const dynamicTargets = [];
+  const dynPosVec = new THREE.Vector3();
+  const dynNormVec = new THREE.Vector3();
+  const isIdentityMatrix4 = (m) => {
+    const e = m.elements;
+    return Math.abs(e[0] - 1) < 1e-6 && Math.abs(e[5] - 1) < 1e-6 && Math.abs(e[10] - 1) < 1e-6 && Math.abs(e[15] - 1) < 1e-6 &&
+      Math.abs(e[1]) < 1e-6 && Math.abs(e[2]) < 1e-6 && Math.abs(e[3]) < 1e-6 &&
+      Math.abs(e[4]) < 1e-6 && Math.abs(e[6]) < 1e-6 && Math.abs(e[7]) < 1e-6 &&
+      Math.abs(e[8]) < 1e-6 && Math.abs(e[9]) < 1e-6 && Math.abs(e[11]) < 1e-6 &&
+      Math.abs(e[12]) < 1e-6 && Math.abs(e[13]) < 1e-6 && Math.abs(e[14]) < 1e-6;
+  };
   const copies = [];
   const tint = new THREE.Color();
   function meshCopy(id, k) {
@@ -3974,7 +3985,7 @@ export function createLook(canvasHost, materials = {}, values) {
 
   function updateMeshBatch(slot, source, list, start, count) {
     let entry = meshBatches[slot];
-    if (entry?.source !== source) {
+    if (entry?.source !== source || entry?.material !== source.material) {
       if (entry) {
         scene.remove(entry.object);
         entry.object.dispose();
@@ -3987,7 +3998,7 @@ export function createLook(canvasHost, materials = {}, values) {
       object.renderOrder = source.renderOrder;
       object.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
       scene.add(object);
-      entry = { source, object, materials: null, key: 0 };
+      entry = { source, material: source.material, object, materials: null, key: 0 };
       meshBatches[slot] = entry;
     }
     const m = list[start];
@@ -4286,7 +4297,42 @@ export function createLook(canvasHost, materials = {}, values) {
         node.castShadow = false;
       }
     });
+    object.updateMatrixWorld(true);
+    const seenGeometries = new Set();
+    const parts = [];
+    let total = 0;
+    let supported = true;
+    object.traverse((node) => {
+      if (!node.isMesh) return;
+      if (seenGeometries.has(node.geometry)) {
+        node.geometry = node.geometry.clone();
+      }
+      seenGeometries.add(node.geometry);
+      const pos = node.geometry.getAttribute("position");
+      const norm = node.geometry.getAttribute("normal");
+      if (!pos) {
+        supported = false;
+        return;
+      }
+      if (!norm && node.geometry.index) {
+        supported = false;
+        return;
+      }
+      let invPos = null;
+      let invNorm = null;
+      if (!isIdentityMatrix4(node.matrixWorld)) {
+        if (Math.abs(node.matrixWorld.determinant()) < 1e-12) {
+          supported = false;
+          return;
+        }
+        invPos = node.matrixWorld.clone().invert();
+        invNorm = new THREE.Matrix3().setFromMatrix4(node.matrixWorld).transpose();
+      }
+      parts.push({ node, geometry: node.geometry, count: pos.count, hasNormal: Boolean(norm), invPos, invNorm, posArr: null, normArr: null, posAttr: null, normAttr: null });
+      total += pos.count;
+    });
     templates[id] = object;
+    dynamicTargets[id] = supported && total > 0 ? { kind: "attributes", parts, count: total, prepared: false } : null;
     batchSources[id] = undefined;
   }
 
@@ -4395,8 +4441,10 @@ export function createLook(canvasHost, materials = {}, values) {
       let varied = false;
       for (let k = 6; k < vertices.length && !varied; k += 8) varied = vertices[k] !== 0 || vertices[k + 1] !== 0;
       const object = new THREE.Group();
+      const geometries = [];
       function addPart(start, end, pbr) {
         const geometry = new THREE.BufferGeometry();
+        geometries.push(geometry);
         geometry.setAttribute("position", position);
         geometry.setAttribute("normal", normal);
         geometry.setAttribute("kegaFactor", factors);
@@ -4444,7 +4492,108 @@ export function createLook(canvasHost, materials = {}, values) {
         addPart(values[at], end, values.slice(at + 1, at + 16));
       }
       templates[id] = object;
+      dynamicTargets[id] = { kind: "interleaved", buffer: packed, geometries, count: vertices.length / 8 };
       batchSources[id] = undefined;
+    },
+    updateMeshVertices(id, data, vertexCount) {
+      const target = dynamicTargets[id];
+      if (!target || vertexCount <= 0 || target.count !== vertexCount || data.length < vertexCount * 6) return false;
+      if (target.kind === "interleaved") {
+        const dst = target.buffer.array;
+        for (let v = 0; v < vertexCount; v += 1) {
+          const si = v * 6;
+          const di = v * 8;
+          dst[di] = data[si];
+          dst[di + 1] = data[si + 1];
+          dst[di + 2] = data[si + 2];
+          dst[di + 3] = data[si + 3];
+          dst[di + 4] = data[si + 4];
+          dst[di + 5] = data[si + 5];
+        }
+        target.buffer.needsUpdate = true;
+        for (const g of target.geometries) g.boundingSphere = null;
+        return true;
+      }
+      if (!target.prepared) {
+        for (const part of target.parts) {
+          const posArr = new Float32Array(part.count * 3);
+          const normArr = new Float32Array(part.count * 3);
+          const posAttr = new THREE.BufferAttribute(posArr, 3);
+          const normAttr = new THREE.BufferAttribute(normArr, 3);
+          posAttr.setUsage(THREE.DynamicDrawUsage);
+          normAttr.setUsage(THREE.DynamicDrawUsage);
+          part.geometry.setAttribute("position", posAttr);
+          part.geometry.setAttribute("normal", normAttr);
+          part.posArr = posArr;
+          part.normArr = normArr;
+          part.posAttr = posAttr;
+          part.normAttr = normAttr;
+          if (!part.hasNormal) {
+            const disableFlat = (m) => {
+              if (!m || !m.flatShading) return m;
+              const cloned = m.clone();
+              cloned.flatShading = false;
+              cloned.needsUpdate = true;
+              return cloned;
+            };
+            part.node.material = Array.isArray(part.node.material)
+              ? part.node.material.map(disableFlat)
+              : disableFlat(part.node.material);
+            for (const copy of copies[id] ?? []) {
+              copy.object.traverse((n) => {
+                if (!n.isMesh || n.geometry !== part.geometry) return;
+                if (copy.materials) {
+                  const mats = Array.isArray(n.material) ? n.material : [n.material];
+                  for (const m of mats) {
+                    if (m && m.flatShading) {
+                      m.flatShading = false;
+                      m.needsUpdate = true;
+                    }
+                  }
+                } else {
+                  n.material = part.node.material;
+                }
+              });
+            }
+            batchSources[id] = undefined;
+          }
+        }
+        target.prepared = true;
+      }
+      let offset = 0;
+      for (const part of target.parts) {
+        const { geometry, posArr, normArr, posAttr, normAttr, count, invPos, invNorm } = part;
+        for (let v = 0; v < count; v += 1) {
+          const si = (offset + v) * 6;
+          const pi = v * 3;
+          if (invPos) {
+            dynPosVec.set(data[si], data[si + 1], data[si + 2]).applyMatrix4(invPos);
+            posArr[pi] = dynPosVec.x;
+            posArr[pi + 1] = dynPosVec.y;
+            posArr[pi + 2] = dynPosVec.z;
+          } else {
+            posArr[pi] = data[si];
+            posArr[pi + 1] = data[si + 1];
+            posArr[pi + 2] = data[si + 2];
+          }
+          if (invNorm) {
+            dynNormVec.set(data[si + 3], data[si + 4], data[si + 5]).applyMatrix3(invNorm);
+            if (dynNormVec.lengthSq() > 1e-24) dynNormVec.normalize();
+            normArr[pi] = dynNormVec.x;
+            normArr[pi + 1] = dynNormVec.y;
+            normArr[pi + 2] = dynNormVec.z;
+          } else {
+            normArr[pi] = data[si + 3];
+            normArr[pi + 1] = data[si + 4];
+            normArr[pi + 2] = data[si + 5];
+          }
+        }
+        posAttr.needsUpdate = true;
+        normAttr.needsUpdate = true;
+        geometry.boundingSphere = null;
+        offset += count;
+      }
+      return true;
     },
     loadMesh,
     // メッシュ (kizu の draw_mesh の引数)。basis は行優先の 3x3 (1/100000)、scale は 1/1000。

@@ -3608,9 +3608,279 @@ pub fn win_make_models(var gpu: WinGpu) -> void {
                 gpu.meshes.verts[id] = 0;
                 continue;
             }
+            gpu.meshes.vert_count[id] = m.vertices;
             plain_part(var gpu.meshes, id, m, shade_compatibility(gpu.look));
         }
     }
+}
+
+struct WinDynamicMeshes {
+    buf: [256]usize,
+    shadow: [256]usize,
+    idx_copy: [256]usize,
+    idx_count: [256]i64,
+}
+
+fn ensure_win_dynamic_meshes(var models: Models) -> usize {
+    if models.dyn_ptr == 0 {
+        // SAFETY: calloc allocates one zeroed WinDynamicMeshes, freed in win_dynamic_meshes_done.
+        models.dyn_ptr = unsafe calloc(1, mem::size_of<WinDynamicMeshes>());
+    }
+    return models.dyn_ptr;
+}
+
+fn win_has_transparent_part(models: Models, id: i64) -> bool {
+    let first = models.first[id];
+    for 0..models.parts[id] |offset| {
+        if (models.flags[first + offset] % 2) == 1 {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn win_copy_indices_for_transparent(gpu: WinGpu, id: i64, var out_count: i64) -> usize {
+    let idx_buf = gpu.meshes.index[id];
+    if idx_buf == 0 {
+        return 0;
+    }
+    let first = gpu.meshes.first[id];
+    var max_end = 0;
+    for 0..gpu.meshes.parts[id] |offset| {
+        let k = first + offset;
+        let end = gpu.meshes.start[k] + gpu.meshes.count[k];
+        if end > max_end {
+            max_end = end;
+        }
+    }
+    if max_end <= 0 {
+        return 0;
+    }
+    // SAFETY: calloc allocates max_end u32 indices, freed on failure or in win_dynamic_meshes_done.
+    let copy = unsafe calloc(cast<usize>(max_end), 4);
+    if copy == 0 {
+        return 0;
+    }
+    var sdesc = [6]u32{ cast<u32>(max_end * 4), 3, 0, 131072, 0, 0 };
+    let sdesc_view = sdesc.as_slice();
+    let staging = win_make2(gpu.device, 3, win_address_u32(sdesc_view), 0);
+    if staging == 0 {
+        // SAFETY: copy came from calloc above.
+        unsafe free(copy);
+        return 0;
+    }
+    win_call2(gpu.context, 47, staging, idx_buf);
+    var mapped = [2]usize{};
+    var hr: i32 = -1;
+    var mapped_ptr: usize = 0;
+    {
+        var mapped_view = mapped.as_mut_slice();
+        let mapped_at = win_mut_address_words(var mapped_view);
+        hr = win_call5(gpu.context, 14, staging, 0, 1, 0, mapped_at);
+        mapped_ptr = mapped_view[0];
+    }
+    if hr < 0 or mapped_ptr == 0 {
+        win_release(staging);
+        // SAFETY: copy came from calloc above.
+        unsafe free(copy);
+        return 0;
+    }
+    // SAFETY: mapped_ptr holds max_end u32 indices while mapped; copy holds max_end u32 values.
+    let src = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const u32>>(mapped_ptr), max_end);
+    // SAFETY: as above.
+    var dst = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<u32>>(copy), max_end);
+    for 0..max_end |k| {
+        dst[k] = src[k];
+    }
+    win_call2(gpu.context, 15, staging, 0);
+    win_release(staging);
+    out_count = max_end;
+    return copy;
+}
+
+fn win_refresh_transparent_centers(var models: Models, id: i64, idx_addr: usize, idx_count: i64, data: []f32, vc: i64) -> void {
+    if idx_addr == 0 or idx_count <= 0 {
+        return;
+    }
+    // SAFETY: idx_addr holds idx_count u32 indices allocated by calloc.
+    let idx = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const u32>>(idx_addr), idx_count);
+    let first = models.first[id];
+    for 0..models.parts[id] |offset| {
+        let k = first + offset;
+        if (models.flags[k] % 2) != 1 {
+            continue;
+        }
+        var low = [3]f64{ 1.0e30, 1.0e30, 1.0e30 };
+        var high = [3]f64{ -1.0e30, -1.0e30, -1.0e30 };
+        let start = models.start[k];
+        let count = models.count[k];
+        for 0..count |j| {
+            let at = start + j;
+            if at >= 0 and at < idx_count {
+                let v = cast<i64>(idx[at]);
+                if v >= 0 and v < vc {
+                    for 0..3 |c| {
+                        let x = cast<f64>(data[v * 6 + c]);
+                        low[c] = math::min<f64>(low[c], x);
+                        high[c] = math::max<f64>(high[c], x);
+                    }
+                }
+            }
+        }
+        for 0..3 |c| {
+            if low[c] <= high[c] {
+                models.center[k * 3 + c] = (low[c] + high[c]) / 2.0;
+            }
+        }
+    }
+}
+
+pub fn win_gpu_update_mesh_vertices(var gpu: WinGpu, id: i64, data: []f32) -> bool {
+    if id < 0 or id >= 256 or gpu.device == 0 or gpu.context == 0 or gpu.meshes.verts[id] == 0 {
+        return false;
+    }
+    let vc = gpu.meshes.vert_count[id];
+    let n = mem::count<f32>(data);
+    if vc <= 0 or n % 6 != 0 or n / 6 != vc {
+        return false;
+    }
+    let dyn_addr = ensure_win_dynamic_meshes(var gpu.meshes);
+    if dyn_addr == 0 {
+        return false;
+    }
+    // SAFETY: dyn_addr came from calloc(1, size_of<WinDynamicMeshes>()) and stays alive until win_dynamic_meshes_done.
+    var dyn = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<WinDynamicMeshes>>(dyn_addr), 1);
+    if dyn[0].buf[id] == 0 {
+        let buf = win_resource_of(gpu.meshes.verts[id]);
+        if buf == 0 {
+            return false;
+        }
+        // SAFETY: calloc allocates vc * 8 f32 shadow vertices, freed on failure or in win_dynamic_meshes_done.
+        let shadow = unsafe calloc(cast<usize>(vc * 8), 4);
+        if shadow == 0 {
+            win_release(buf);
+            return false;
+        }
+        var sdesc = [6]u32{ cast<u32>(vc * 32), 3, 0, 131072, 0, 0 };
+        let sdesc_view = sdesc.as_slice();
+        let staging = win_make2(gpu.device, 3, win_address_u32(sdesc_view), 0);
+        if staging == 0 {
+            // SAFETY: shadow came from calloc above.
+            unsafe free(shadow);
+            win_release(buf);
+            return false;
+        }
+        win_call2(gpu.context, 47, staging, buf);
+        var mapped = [2]usize{};
+        var hr: i32 = -1;
+        var mapped_ptr: usize = 0;
+        {
+            var mapped_view = mapped.as_mut_slice();
+            let mapped_at = win_mut_address_words(var mapped_view);
+            hr = win_call5(gpu.context, 14, staging, 0, 1, 0, mapped_at);
+            mapped_ptr = mapped_view[0];
+        }
+        if hr < 0 or mapped_ptr == 0 {
+            win_release(staging);
+            // SAFETY: shadow came from calloc above.
+            unsafe free(shadow);
+            win_release(buf);
+            return false;
+        }
+        // SAFETY: mapped_ptr holds vc * 8 f32 values while staging is mapped, and shadow holds vc * 8 f32 values.
+        let src = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const f32>>(mapped_ptr), vc * 8);
+        // SAFETY: as above.
+        var dst_init = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<f32>>(shadow), vc * 8);
+        for 0..vc * 8 |k| {
+            dst_init[k] = src[k];
+        }
+        win_call2(gpu.context, 15, staging, 0);
+        win_release(staging);
+        if win_has_transparent_part(gpu.meshes, id) {
+            var ic = 0;
+            let icopy = win_copy_indices_for_transparent(gpu, id, var ic);
+            dyn[0].idx_copy[id] = icopy;
+            dyn[0].idx_count[id] = ic;
+        }
+        dyn[0].buf[id] = buf;
+        dyn[0].shadow[id] = shadow;
+    }
+    let buf = dyn[0].buf[id];
+    let shadow = dyn[0].shadow[id];
+    // SAFETY: shadow holds vc * 8 f32 values for mesh id.
+    var dst = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<f32>>(shadow), vc * 8);
+    var min_x = 1.0e30;
+    var min_y = 1.0e30;
+    var min_z = 1.0e30;
+    var max_x = -1.0e30;
+    var max_y = -1.0e30;
+    var max_z = -1.0e30;
+    for 0..vc |v| {
+        let si = v * 6;
+        let di = v * 8;
+        let px = data[si];
+        let py = data[si + 1];
+        let pz = data[si + 2];
+        dst[di] = px;
+        dst[di + 1] = py;
+        dst[di + 2] = pz;
+        dst[di + 3] = data[si + 3];
+        dst[di + 4] = data[si + 4];
+        dst[di + 5] = data[si + 5];
+        let fx = cast<f64>(px);
+        let fy = cast<f64>(py);
+        let fz = cast<f64>(pz);
+        min_x = math::min<f64>(min_x, fx);
+        min_y = math::min<f64>(min_y, fy);
+        min_z = math::min<f64>(min_z, fz);
+        max_x = math::max<f64>(max_x, fx);
+        max_y = math::max<f64>(max_y, fy);
+        max_z = math::max<f64>(max_z, fz);
+    }
+    if min_x <= max_x {
+        let cx = (min_x + max_x) * 0.5;
+        let cy = (min_y + max_y) * 0.5;
+        let cz = (min_z + max_z) * 0.5;
+        let dx = max_x - cx;
+        let dy = max_y - cy;
+        let dz = max_z - cz;
+        gpu.meshes.bound_cx[id] = cast<f32>(cx);
+        gpu.meshes.bound_cy[id] = cast<f32>(cy);
+        gpu.meshes.bound_cz[id] = cast<f32>(cz);
+        gpu.meshes.bound_r[id] = cast<f32>(math::sqrt<f64>(dx * dx + dy * dy + dz * dz) * 1.02 + 0.05);
+    }
+    win_refresh_transparent_centers(var gpu.meshes, id, dyn[0].idx_copy[id], dyn[0].idx_count[id], data, vc);
+    win_call6(gpu.context, 48, buf, 0, 0, shadow, 0, 0);
+    return true;
+}
+
+pub fn win_dynamic_meshes_done(var gpu: WinGpu) -> void {
+    let dyn_addr = gpu.meshes.dyn_ptr;
+    if dyn_addr == 0 {
+        return;
+    }
+    // SAFETY: dyn_addr came from calloc(1, size_of<WinDynamicMeshes>()).
+    var dyn = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<WinDynamicMeshes>>(dyn_addr), 1);
+    for 0..256 |k| {
+        if dyn[0].buf[k] != 0 {
+            win_release(dyn[0].buf[k]);
+            dyn[0].buf[k] = 0;
+        }
+        if dyn[0].shadow[k] != 0 {
+            // SAFETY: shadow[k] came from calloc.
+            unsafe free(dyn[0].shadow[k]);
+            dyn[0].shadow[k] = 0;
+        }
+        if dyn[0].idx_copy[k] != 0 {
+            // SAFETY: idx_copy[k] came from calloc.
+            unsafe free(dyn[0].idx_copy[k]);
+            dyn[0].idx_copy[k] = 0;
+            dyn[0].idx_count[k] = 0;
+        }
+    }
+    // SAFETY: dyn_addr came from calloc and is cleared immediately after free.
+    unsafe free(dyn_addr);
+    gpu.meshes.dyn_ptr = 0;
 }
 
 fn win_upload_layer(var gpu: WinGpu, canvas: WinCanvas) -> void {
@@ -4653,6 +4923,7 @@ fn win_fit_photo_full(var gpu: WinGpu, width: i64, height: i64) -> bool {
 }
 
 pub fn win_close_gpu(var gpu: WinGpu) -> void {
+    win_dynamic_meshes_done(var gpu);
     win_release(gpu.shape_vs);
     win_release(gpu.shape_ps);
     win_release(gpu.shadow_vs);
