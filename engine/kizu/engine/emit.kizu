@@ -36,6 +36,7 @@ extern "browser" fn draw_opt(kind: i32, slot: i32, at: i32, value: i32) -> void
 extern "browser" fn give_mesh(id: i32, name: []u8) -> void
 extern "browser" fn give_image(id: i32, name: []u8) -> void
 extern "browser" fn give_mesh_data(id: i32, vertices: usize, vertex_count: i32, indices: usize, index_count: i32, metallic: i32, roughness: i32, two_sided: i32, color: i32, detail_scale: i32, detail_bump: i32, detail_rough: i32, detail_kind: i32) -> void
+extern "browser" fn update_mesh_vertices(id: i32, data: usize, vertex_count: i32) -> i32
 extern "browser" fn give_url(id: i32, url: []u8) -> void
 extern "browser" fn set_camera(ex: i32, ey: i32, ez: i32, tx: i32, ty: i32, tz: i32, fov: i32) -> void
 extern "browser" fn draw_view(slot: i32, ex: i32, ey: i32, ez: i32, tx: i32, ty: i32, tz: i32, fov: i32, width: i32, height: i32) -> void
@@ -600,6 +601,16 @@ pub fn web_clear_pcm(slot: i64) -> void {
 pub fn web_set_pcm_array(slot: i64, stereo_samples: array::Array<f64>, sample_rate: i64) -> bool {
     let slice = stereo_samples.as_slice();
     return web_set_pcm(slot, slice, sample_rate);
+}
+
+pub fn web_update_mesh_vertices(id: i64, data: []f32) -> bool {
+    let count = mem::count<f32>(data);
+    if id < 0 or id >= 256 or count <= 0 or count % 6 != 0 {
+        return false;
+    }
+    let vertices = count / 6;
+    // SAFETY: update_mesh_vertices reads vertices * 6 f32 values during this synchronous call only.
+    return unsafe update_mesh_vertices(cast<i32>(id), unsafe int_from_ptr<usize>(ptr_of(data)), cast<i32>(vertices)) != 0;
 }
 
 pub fn heap_zeroed(bytes: usize) -> usize {

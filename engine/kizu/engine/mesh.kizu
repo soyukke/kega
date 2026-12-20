@@ -1,4 +1,5 @@
 import std::math;
+import std::mem;
 
 pub fn max_mesh_vertices() -> i64 {
     return 32768;
@@ -853,6 +854,100 @@ pub fn mesh_copy(var m: MeshData, from: MeshMark, to: MeshMark, x: f64, y: f64, 
     }
     m.vertices = m.vertices + vertices;
     m.indices = m.indices + indices;
+}
+
+pub fn mesh_add_vertex(var m: MeshData, x: f64, y: f64, z: f64, nx: f64, ny: f64, nz: f64, u: f64, v: f64) -> i64 {
+    if m.vertices >= max_mesh_vertices() {
+        m.lost = m.lost + 1;
+        return -1;
+    }
+    let id = m.vertices;
+    let k = id * 8;
+    m.v[k] = cast<f32>(x);
+    m.v[k + 1] = cast<f32>(y);
+    m.v[k + 2] = cast<f32>(z);
+    m.v[k + 3] = cast<f32>(nx);
+    m.v[k + 4] = cast<f32>(ny);
+    m.v[k + 5] = cast<f32>(nz);
+    m.v[k + 6] = cast<f32>(u);
+    m.v[k + 7] = cast<f32>(v);
+    m.vertices = id + 1;
+    return id;
+}
+
+pub fn mesh_add_triangle(var m: MeshData, a: i64, b: i64, c: i64) -> bool {
+    if m.indices + 3 > max_mesh_indices() or a < 0 or b < 0 or c < 0 or a >= m.vertices or b >= m.vertices or c >= m.vertices {
+        m.lost = m.lost + 1;
+        return false;
+    }
+    let k = m.indices;
+    m.index[k] = cast<u32>(a);
+    m.index[k + 1] = cast<u32>(b);
+    m.index[k + 2] = cast<u32>(c);
+    m.indices = k + 3;
+    return true;
+}
+
+pub fn mesh_write_normals(var verts6: []f32, indices: []u32, vertex_count: i64, index_count: i64) -> bool {
+    if vertex_count <= 0 or index_count < 3 or index_count % 3 != 0 {
+        return false;
+    }
+    if vertex_count > mem::count<f32>(verts6) / 6 or index_count > mem::count<u32>(indices) {
+        return false;
+    }
+    for 0..vertex_count |v| {
+        let base = v * 6;
+        verts6[base + 3] = cast<f32>(0.0);
+        verts6[base + 4] = cast<f32>(0.0);
+        verts6[base + 5] = cast<f32>(0.0);
+    }
+    let tris = index_count / 3;
+    for 0..tris |t| {
+        let ia = cast<i64>(indices[t * 3]);
+        let ib = cast<i64>(indices[t * 3 + 1]);
+        let ic = cast<i64>(indices[t * 3 + 2]);
+        if ia < 0 or ia >= vertex_count or ib < 0 or ib >= vertex_count or ic < 0 or ic >= vertex_count {
+            continue;
+        }
+        let a = ia * 6;
+        let b = ib * 6;
+        let c = ic * 6;
+        let abx = cast<f64>(verts6[b]) - cast<f64>(verts6[a]);
+        let aby = cast<f64>(verts6[b + 1]) - cast<f64>(verts6[a + 1]);
+        let abz = cast<f64>(verts6[b + 2]) - cast<f64>(verts6[a + 2]);
+        let acx = cast<f64>(verts6[c]) - cast<f64>(verts6[a]);
+        let acy = cast<f64>(verts6[c + 1]) - cast<f64>(verts6[a + 1]);
+        let acz = cast<f64>(verts6[c + 2]) - cast<f64>(verts6[a + 2]);
+        let fnx = aby * acz - abz * acy;
+        let fny = abz * acx - abx * acz;
+        let fnz = abx * acy - aby * acx;
+        verts6[a + 3] = cast<f32>(cast<f64>(verts6[a + 3]) + fnx);
+        verts6[a + 4] = cast<f32>(cast<f64>(verts6[a + 4]) + fny);
+        verts6[a + 5] = cast<f32>(cast<f64>(verts6[a + 5]) + fnz);
+        verts6[b + 3] = cast<f32>(cast<f64>(verts6[b + 3]) + fnx);
+        verts6[b + 4] = cast<f32>(cast<f64>(verts6[b + 4]) + fny);
+        verts6[b + 5] = cast<f32>(cast<f64>(verts6[b + 5]) + fnz);
+        verts6[c + 3] = cast<f32>(cast<f64>(verts6[c + 3]) + fnx);
+        verts6[c + 4] = cast<f32>(cast<f64>(verts6[c + 4]) + fny);
+        verts6[c + 5] = cast<f32>(cast<f64>(verts6[c + 5]) + fnz);
+    }
+    for 0..vertex_count |v| {
+        let base = v * 6;
+        let nx = cast<f64>(verts6[base + 3]);
+        let ny = cast<f64>(verts6[base + 4]);
+        let nz = cast<f64>(verts6[base + 5]);
+        let len = math::sqrt<f64>(nx * nx + ny * ny + nz * nz);
+        if len > 1.0e-12 {
+            verts6[base + 3] = cast<f32>(nx / len);
+            verts6[base + 4] = cast<f32>(ny / len);
+            verts6[base + 5] = cast<f32>(nz / len);
+        } else {
+            verts6[base + 3] = cast<f32>(0.0);
+            verts6[base + 4] = cast<f32>(1.0);
+            verts6[base + 5] = cast<f32>(0.0);
+        }
+    }
+    return true;
 }
 
 pub fn mesh_fingerprint(m: MeshData) -> i64 {

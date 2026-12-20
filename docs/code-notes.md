@@ -1377,3 +1377,18 @@ Mac と Windows は同じ `mesh_id` の不透明配置を非隣接でも連結�
 Metal と D3D11 は 1 段なら既存の光学パス用の画像、2 段以上ならもう 1 枚の BGRA8 を使い、読み書きを交互に替える。最後だけ表示先に書き、2D の合成を続ける。Web は EffectComposer の前後のバッファを使う。パスごとに全画面描画が 1 回増える。深度が要るときは既存の深度描画を共有する。法線は追加の画像を持たず深度から復元する。移動量を読み、かつ前姿勢があるときだけ、同じ深度描画で RG16F に UV 差も出す（Web は深度描画の色の面を半精度にする）。画像は同じ大きさの間使い回す。無指定のゲームは追加の描画と描画先を持たない。
 
 `python3 engine/tests/shaders/run.py --windows --timing --out build/shader-results` は Metal、Chrome、WebKit、Windows 機の WARP とハードウェア D3D11 で 12 場面を撮る。Windows 機は `KEGA_WIN_HOST`（既定 mywin）で選べる。`--windows` を省くと Windows を、`--no-web` でブラウザを省く。`--timing` は最初の描画が済んだ後の 640×360 の読み戻し・ファイル出力込みの 20 枚平均で、GPU 単体の時間とは異なる。Web は WebGL の描画回数を数える。Scene の指紋、同一環境の再描画、UI の色、物体の移動方向、パス順、解除、レンズとの合成、Metal 基準の RGB 平均絶対誤差を検査する。
+
+## 動的メッシュの頂点・法線更新
+
+既存のメッシュ (コードで作った `MeshData` または読み込んだ `.glb` / `.mesh`) の頂点位置と法線を毎フレーム書き換える機能。旗のなびきや紐・布・ゼリーの変形など、モーフターゲット上限 (8 個) や剛体姿勢では表せない頂点単位の変形に使う。
+
+- `engine/kizu/engine/mesh.kizu`:
+  - `mesh_add_vertex(var m, x, y, z, nx, ny, nz, u, v) -> i64`: 任意の 1 頂点を `MeshData` に足す (上限超過時は `m.lost` を増やして -1)。
+  - `mesh_add_triangle(var m, a, b, c) -> bool`: 3 頂点番号の三角形を `MeshData` に足す。
+  - `mesh_write_normals(var verts6, indices, vertex_count, index_count) -> bool`: 位置 3・法線 3 の 6 要素刻みの配列から、三角形の面積重み付き面法線を積算して頂点法線を正規化する (退化頂点は (0, 1, 0))。
+- ホスト側の更新 API (`data` は頂点数 × 6 個の `f32`: 頂点ごとに `px, py, pz, nx, ny, nz`。UV や頂点係数の 2 要素は保持される):
+  - **Mac**: `mac_update_mesh_vertices(var mac, id, data)`・`mac_shots_update_mesh_vertices(var shots, id, data)` (`mac_gpu.kizu` の `gpu_update_mesh_vertices`)。初回更新時に 4 枠の共有 `MTLBuffer` リングを遅延確保し (静的メッシュは追加コスト 0)、描画中フレームと競合せずに更新する。同時に保守的外接球 (`bound_cx/cy/cz/r`) を更新し、フラスタムカリングから外れないようにする。
+  - **Windows**: `win_update_mesh_vertices(var win, id, data)`・`win_shots_update_mesh_vertices(var shots, id, data)` (`win_gpu.kizu` の `win_gpu_update_mesh_vertices`)。初回更新時に `GetResource` と一時 staging バッファで初期 UV/係数を含むシャドウ配列を 1 回だけ複製し、以後はシャドウの座標・法線を書き換えて `UpdateSubresource` で反映・外接球を更新する。
+  - **Web**: `web_update_mesh_vertices(id, data)` (`emit.kizu` → `host.js` の `update_mesh_vertices` → `look.js` の `updateMeshVertices`)。`MeshData` は `InterleavedBuffer` の先頭 6 要素を、`.glb` は各ジオメトリの `position` / `normal` 属性をその場で書き換えて `needsUpdate = true` にする。
+  - **Roblox**: バインディング層のみのため対象外 (`feature_mesh` 無し時と同じ)。
+- 検査は `engine/tests/mesh_dynamic/run.py` (`mesh-dynamic-test` ルール。旗の格子メッシュで無変形・波打ち・上方向移動の 3 状態を撮り、陰影変化・外接球更新・Mac/Web/Windows 一致・異常引数の拒否を確かめる)。

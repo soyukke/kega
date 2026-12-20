@@ -2572,6 +2572,7 @@ pub struct Models {
     pub count: [2048]i64,
     pub skin: [2048]usize,
     pub maps_ptr: usize,
+    pub dyn_ptr: usize,
     pub flags: [2048]i64,
     value: [20480]f32,
     detail: [8192]f32,
@@ -2585,7 +2586,240 @@ pub struct Models {
 }
 
 fn new_models() -> Models {
-    return Models { loaded: 0, verts: [256]usize{}, index: [256]usize{}, morphs: [256]usize{}, morph_count: [256]i64{}, vert_count: [256]i64{}, first: [256]i64{}, parts: [256]i64{}, total: 0, start: [2048]i64{}, count: [2048]i64{}, skin: [2048]usize{}, maps_ptr: 0, flags: [2048]i64{}, value: [20480]f32{}, detail: [8192]f32{}, pbr: [24576]f32{}, pbr_coat: [16384]f32{}, center: [6144]f64{}, bound_cx: [256]f32{}, bound_cy: [256]f32{}, bound_cz: [256]f32{}, bound_r: [256]f32{} };
+    return Models { loaded: 0, verts: [256]usize{}, index: [256]usize{}, morphs: [256]usize{}, morph_count: [256]i64{}, vert_count: [256]i64{}, first: [256]i64{}, parts: [256]i64{}, total: 0, start: [2048]i64{}, count: [2048]i64{}, skin: [2048]usize{}, maps_ptr: 0, dyn_ptr: 0, flags: [2048]i64{}, value: [20480]f32{}, detail: [8192]f32{}, pbr: [24576]f32{}, pbr_coat: [16384]f32{}, center: [6144]f64{}, bound_cx: [256]f32{}, bound_cy: [256]f32{}, bound_cz: [256]f32{}, bound_r: [256]f32{} };
+}
+
+struct MacDynamicMeshes {
+    ring: [1024]usize,
+    cmd: [1024]usize,
+    slot: [256]i64,
+    active: [256]i64,
+}
+
+fn ensure_mac_dynamic_meshes(var models: Models) -> usize {
+    if models.dyn_ptr == 0 {
+        // SAFETY: calloc allocates one zeroed MacDynamicMeshes, freed in dynamic_meshes_done.
+        models.dyn_ptr = unsafe calloc(1, mem::size_of<MacDynamicMeshes>());
+    }
+    return models.dyn_ptr;
+}
+
+fn mac_refresh_transparent_centers(o: Objc, var models: Models, id: i64, data: []f32, vc: i64) -> void {
+    let idx_buf = models.index[id];
+    if idx_buf == 0 {
+        return;
+    }
+    let parts = models.parts[id];
+    let first = models.first[id];
+    var any_trans = false;
+    for 0..parts |offset| {
+        if (models.flags[first + offset] % 2) == 1 {
+            any_trans = true;
+            break;
+        }
+    }
+    if !any_trans {
+        return;
+    }
+    let idx_ptr = send0(o, idx_buf, c"contents");
+    if idx_ptr == 0 {
+        return;
+    }
+    var max_end = 0;
+    for 0..parts |offset| {
+        let k = first + offset;
+        let end = models.start[k] + models.count[k];
+        if end > max_end {
+            max_end = end;
+        }
+    }
+    if max_end <= 0 {
+        return;
+    }
+    // SAFETY: idx_buf is a StorageModeShared MTLBuffer holding at least max_end u32 indices.
+    let idx = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const u32>>(idx_ptr), max_end);
+    for 0..parts |offset| {
+        let k = first + offset;
+        if (models.flags[k] % 2) != 1 {
+            continue;
+        }
+        var low = [3]f64{ 1.0e30, 1.0e30, 1.0e30 };
+        var high = [3]f64{ -1.0e30, -1.0e30, -1.0e30 };
+        let start = models.start[k];
+        let count = models.count[k];
+        for 0..count |j| {
+            let v = cast<i64>(idx[start + j]);
+            if v >= 0 and v < vc {
+                for 0..3 |c| {
+                    let x = cast<f64>(data[v * 6 + c]);
+                    low[c] = math::min<f64>(low[c], x);
+                    high[c] = math::max<f64>(high[c], x);
+                }
+            }
+        }
+        for 0..3 |c| {
+            if low[c] <= high[c] {
+                models.center[k * 3 + c] = (low[c] + high[c]) / 2.0;
+            }
+        }
+    }
+}
+
+pub fn gpu_update_mesh_vertices(o: Objc, var gpu: Gpu, id: i64, data: []f32) -> bool {
+    if id < 0 or id >= 256 or gpu.device == 0 or gpu.meshes.verts[id] == 0 {
+        return false;
+    }
+    let vc = gpu.meshes.vert_count[id];
+    let n = mem::count<f32>(data);
+    if vc <= 0 or n % 6 != 0 or n / 6 != vc {
+        return false;
+    }
+    let dyn_addr = ensure_mac_dynamic_meshes(var gpu.meshes);
+    if dyn_addr == 0 {
+        return false;
+    }
+    // SAFETY: dyn_addr came from calloc(1, size_of<MacDynamicMeshes>()) and stays alive until dynamic_meshes_done.
+    var dyn = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<MacDynamicMeshes>>(dyn_addr), 1);
+    let base = id * 4;
+    if dyn[0].ring[base] == 0 {
+        let orig = gpu.meshes.verts[id];
+        let src_ptr = send0(o, orig, c"contents");
+        if src_ptr == 0 {
+            return false;
+        }
+        let byte_len = cast<usize>(vc * 32);
+        var ok = true;
+        for 0..4 |k| {
+            let made = send3(o, gpu.device, c"newBufferWithBytes:length:options:", src_ptr, byte_len, 0);
+            dyn[0].ring[base + k] = made;
+            if made == 0 {
+                ok = false;
+            }
+        }
+        if !ok {
+            for 0..4 |k| {
+                if dyn[0].ring[base + k] != 0 {
+                    send0(o, dyn[0].ring[base + k], c"release");
+                    dyn[0].ring[base + k] = 0;
+                }
+            }
+            return false;
+        }
+        send0(o, orig, c"release");
+    }
+    let s = dyn[0].slot[id];
+    let inflight = dyn[0].cmd[base + s];
+    if inflight != 0 {
+        send0(o, inflight, c"waitUntilCompleted");
+        send0(o, inflight, c"release");
+        dyn[0].cmd[base + s] = 0;
+    }
+    dyn[0].active[id] = s;
+    dyn[0].slot[id] = (s + 1) % 4;
+    let target = dyn[0].ring[base + s];
+    let dst_ptr = send0(o, target, c"contents");
+    if dst_ptr == 0 {
+        return false;
+    }
+    // SAFETY: target is a StorageModeShared MTLBuffer of vc * 8 f32 values.
+    var dst = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<f32>>(dst_ptr), vc * 8);
+    var min_x = 1.0e30;
+    var min_y = 1.0e30;
+    var min_z = 1.0e30;
+    var max_x = -1.0e30;
+    var max_y = -1.0e30;
+    var max_z = -1.0e30;
+    for 0..vc |v| {
+        let si = v * 6;
+        let di = v * 8;
+        let px = data[si];
+        let py = data[si + 1];
+        let pz = data[si + 2];
+        dst[di] = px;
+        dst[di + 1] = py;
+        dst[di + 2] = pz;
+        dst[di + 3] = data[si + 3];
+        dst[di + 4] = data[si + 4];
+        dst[di + 5] = data[si + 5];
+        let fx = cast<f64>(px);
+        let fy = cast<f64>(py);
+        let fz = cast<f64>(pz);
+        min_x = math::min<f64>(min_x, fx);
+        min_y = math::min<f64>(min_y, fy);
+        min_z = math::min<f64>(min_z, fz);
+        max_x = math::max<f64>(max_x, fx);
+        max_y = math::max<f64>(max_y, fy);
+        max_z = math::max<f64>(max_z, fz);
+    }
+    if min_x <= max_x {
+        let cx = (min_x + max_x) * 0.5;
+        let cy = (min_y + max_y) * 0.5;
+        let cz = (min_z + max_z) * 0.5;
+        let dx = max_x - cx;
+        let dy = max_y - cy;
+        let dz = max_z - cz;
+        gpu.meshes.bound_cx[id] = cast<f32>(cx);
+        gpu.meshes.bound_cy[id] = cast<f32>(cy);
+        gpu.meshes.bound_cz[id] = cast<f32>(cz);
+        gpu.meshes.bound_r[id] = cast<f32>(math::sqrt<f64>(dx * dx + dy * dy + dz * dz) * 1.02 + 0.05);
+    }
+    mac_refresh_transparent_centers(o, var gpu.meshes, id, data, vc);
+    gpu.meshes.verts[id] = target;
+    return true;
+}
+
+fn dynamic_meshes_mark_submitted(o: Objc, var models: Models, scene: Scene, buffer: usize) -> void {
+    let dyn_addr = models.dyn_ptr;
+    if dyn_addr == 0 or buffer == 0 {
+        return;
+    }
+    // SAFETY: dyn_addr came from calloc(1, size_of<MacDynamicMeshes>()).
+    var dyn = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<MacDynamicMeshes>>(dyn_addr), 1);
+    for 0..scene.meshes |i| {
+        let id = cast<i64>(scene.gid[i]);
+        if id < 0 or id >= 256 or dyn[0].ring[id * 4] == 0 {
+            continue;
+        }
+        let idx = id * 4 + dyn[0].active[id];
+        if dyn[0].cmd[idx] == buffer {
+            continue;
+        }
+        if dyn[0].cmd[idx] != 0 {
+            send0(o, dyn[0].cmd[idx], c"release");
+        }
+        send0(o, buffer, c"retain");
+        dyn[0].cmd[idx] = buffer;
+    }
+}
+
+pub fn dynamic_meshes_done(o: Objc, var gpu: Gpu) -> void {
+    let dyn_addr = gpu.meshes.dyn_ptr;
+    if dyn_addr == 0 {
+        return;
+    }
+    // SAFETY: dyn_addr came from calloc(1, size_of<MacDynamicMeshes>()).
+    var dyn = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<MacDynamicMeshes>>(dyn_addr), 1);
+    for 0..1024 |k| {
+        if dyn[0].cmd[k] != 0 {
+            send0(o, dyn[0].cmd[k], c"waitUntilCompleted");
+            send0(o, dyn[0].cmd[k], c"release");
+            dyn[0].cmd[k] = 0;
+        }
+    }
+    for 0..256 |id| {
+        if dyn[0].ring[id * 4] != 0 {
+            gpu.meshes.verts[id] = 0;
+        }
+    }
+    for 0..1024 |k| {
+        if dyn[0].ring[k] != 0 {
+            send0(o, dyn[0].ring[k], c"release");
+            dyn[0].ring[k] = 0;
+        }
+    }
+    // SAFETY: dyn_addr was allocated by calloc and is cleared immediately after free.
+    unsafe free(dyn_addr);
+    gpu.meshes.dyn_ptr = 0;
 }
 
 fn ensure_model_maps(var models: Models) -> usize {
@@ -3232,6 +3466,7 @@ pub fn make_meshes(o: Objc, var gpu: Gpu) -> void {
             let order = m.index.as_slice();
             gpu.meshes.verts[id] = send3(o, gpu.device, c"newBufferWithBytes:length:options:", address_of_floats(points), cast<usize>(m.vertices * 32), 0);
             gpu.meshes.index[id] = send3(o, gpu.device, c"newBufferWithBytes:length:options:", address_of_indices(order), cast<usize>(m.indices * 4), 0);
+            gpu.meshes.vert_count[id] = m.vertices;
             plain_part(var gpu.meshes, id, m, shade_compatibility(gpu.look));
         }
     }
@@ -5505,6 +5740,7 @@ pub fn draw_scene_full(o: Objc, var gpu: Gpu, scene: Scene, var canvas: Canvas, 
         send1(o, buffer, c"presentDrawable:", then);
     }
     if !wait_gpu {
+        dynamic_meshes_mark_submitted(o, var gpu.meshes, scene, buffer);
         send0(o, buffer, c"retain");
     }
     send0(o, buffer, c"commit");
