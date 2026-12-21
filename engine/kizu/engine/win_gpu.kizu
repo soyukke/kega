@@ -2949,7 +2949,7 @@ fn win_shader_make(var gpu: WinGpu, name: []u8, entry: ptr<const u8>, target: pt
     defer cache_dir.deinit(allocator);
     let dir_bytes = cache_dir.as_bytes();
     if cache_on and mem::len(dir_bytes) > 0 {
-        var cached = win_shader_cache_read_from(dir_bytes, "\", cache_key);
+        var cached = win_shader_cache_read_from(dir_bytes, "\\", cache_key);
         defer cached.deinit(allocator);
         let cached_bytes = cached.as_bytes();
         if mem::len(cached_bytes) > 0 {
@@ -2997,7 +2997,7 @@ fn win_shader_make(var gpu: WinGpu, name: []u8, entry: ptr<const u8>, target: pt
         // SAFETY: code[0].value holds code_size bytes until it is released below.
         let code_bytes = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const u8>>(code_ptr), cast<i64>(code_size));
         let nonce = win_shader_cache_nonce(var gpu);
-        let _ = win_shader_cache_write_to(dir_bytes, "\", cache_key, code_bytes, nonce);
+        let _ = win_shader_cache_write_to(dir_bytes, "\\", cache_key, code_bytes, nonce);
     }
     win_release(code[0].value);
     return shader;
@@ -3452,8 +3452,8 @@ fn win_skin(gpu: WinGpu, at: usize, size: i64, is_linear: bool) -> usize {
         unsafe GdipGetImageWidth(bitmap[0].value, ffi_mut_slot_ptr<WinOut>(var wide_out));
         // SAFETY: as above.
         unsafe GdipGetImageHeight(bitmap[0].value, ffi_mut_slot_ptr<WinOut>(var tall_out));
-        let width = cast<i64>(wide_out[0].value % 4294967296);
-        let height = cast<i64>(tall_out[0].value % 4294967296);
+        let width = cast<i64>(cast<u64>(wide_out[0].value) % 4294967296);
+        let height = cast<i64>(cast<u64>(tall_out[0].value) % 4294967296);
         var rect = [4]u32{ 0, 0, cast<u32>(width), cast<u32>(height) };
         let rect_view = rect.as_slice();
         var data = [4]usize{};
@@ -3466,7 +3466,7 @@ fn win_skin(gpu: WinGpu, at: usize, size: i64, is_linear: bool) -> usize {
                 format = 87;
             }
             let texture = win_texture_with(gpu.device, width, height, 0, format, 1, 40, 1);
-            win_call6(gpu.context, 48, texture, 0, 0, data_view[2], data_view[1] % 4294967296, 0);
+            win_call6(gpu.context, 48, texture, 0, 0, data_view[2], cast<usize>(cast<u64>(data_view[1]) % 4294967296), 0);
             view = win_make2(gpu.device, 7, texture, 0);
             if view != 0 {
                 win_call1(gpu.context, 54, view);
@@ -5063,7 +5063,7 @@ fn win_poll_pending_photos(var gpu: WinGpu, var canvas: WinCanvas, var results: 
             let mapped_at = win_mut_address_words(var mapped_view);
             hr = win_call5(c, 14, staging, 0, 1, map_flags, mapped_at);
             ptr0 = mapped_view[0];
-            row = cast<i64>(mapped_view[1] % 4294967296);
+            row = cast<i64>(cast<u64>(mapped_view[1]) % 4294967296);
         }
         if hr == -2005270518 and !blocking {
             gpu.photo_pending_staging[keep] = staging;
@@ -5332,7 +5332,7 @@ fn win_map_view_staging(var gpu: WinGpu, var canvas: WinCanvas, slot: i64, stagi
         }
         return -1;
     }
-    let row = cast<i64>(mapped_view[1] % 4294967296);
+    let row = cast<i64>(cast<u64>(mapped_view[1]) % 4294967296);
     var made = false;
     if row >= w * 4 {
         made = win_canvas_put_view(var canvas, slot, mapped_view[0], row, w, h);
