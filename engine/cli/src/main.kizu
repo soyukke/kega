@@ -7,7 +7,7 @@ import std::string;
 pub error CliError = std::process::Error or std::io::Error or std::fs::Error or std::mem::Error or std::string::GrowError or std::json::DecodeError;
 
 fn kizu_version() -> []u8 {
-    return "v0.27.0";
+    return "v0.44.0";
 }
 
 pub struct Config {
@@ -406,7 +406,7 @@ fn (var self: Shell) word(allocator: Allocator, bytes: []u8) -> CliError!void {
     try self.text.append_byte_alloc(allocator, 39);
     for 0..mem::len(bytes) |k| {
         if bytes[k] == 39 {
-            try self.text.append_bytes_alloc(allocator, "'\''");
+            try self.text.append_bytes_alloc(allocator, "'\\''");
         } else {
             try self.text.append_byte_alloc(allocator, bytes[k]);
         }
@@ -449,7 +449,14 @@ fn (var self: Shell) assign(allocator: Allocator, name: []u8, value: []u8) -> Cl
 fn (self: Shell) run(io: Io) -> CliError!bool {
     let command = self.text.as_bytes();
     try std::io::write_stderr_line(io, command);
-    let code = try std::process::spawn_wait8(3, "/bin/sh", "-c", command, "", "", "", "", "");
+    let allocator = mem::page_allocator();
+    var cmd = try std::process::command(allocator, "/bin/sh");
+    defer cmd.deinit(allocator);
+    try cmd.arg(allocator, "-c");
+    try cmd.arg(allocator, command);
+    var child = try cmd.spawn(io);
+    defer child.deinit();
+    let code = try child.wait(io);
     return code == 0;
 }
 
@@ -1057,7 +1064,7 @@ fn run_tests(allocator: Allocator, game: Game) -> CliError!bool {
                     try shell.raw(allocator, "-");
                 }
             }
-            var clock = std::process::monotonic_millis();
+            var clock = std::time::monotonic_millis(io);
             let passed = try shell.run(io);
             let seconds = lap(var clock);
             var line = string::new_alloc(allocator);
@@ -1088,7 +1095,7 @@ fn run_tests(allocator: Allocator, game: Game) -> CliError!bool {
 
 fn verify(allocator: Allocator, game: Game, web: bool, fast: bool, full: bool) -> CliError!bool {
     let io = std::io::blocking();
-    var clock = std::process::monotonic_millis();
+    var clock = std::time::monotonic_millis(io);
     let name = game.given.as_bytes();
     let version = try check(allocator);
     let version_seconds = lap(var clock);
@@ -1129,7 +1136,7 @@ fn verify(allocator: Allocator, game: Game, web: bool, fast: bool, full: bool) -
 }
 
 fn lap(var clock: i64) -> i64 {
-    let now = std::process::monotonic_millis();
+    let now = std::time::monotonic_millis(std::io::blocking());
     let seconds = (now - clock + 500) / 1000;
     clock = now;
     return seconds;
