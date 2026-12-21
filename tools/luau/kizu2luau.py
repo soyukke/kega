@@ -34,7 +34,7 @@ MAX_REGISTERS = 180
 INT_TYPES = {"i8", "i16", "i32", "i64", "u8", "u16", "u32", "usize", "isize"}
 SCALAR_TYPES = INT_TYPES | {"f32", "f64", "bool", "void"}
 
-TYPE = r"(?:&var |&)?(?:\[\d*\])*(?:fn\([^()]*\) -> (?:\[\d*\])*[A-Za-z_!][\w:<>!]*|[A-Za-z_!][\w:<>!]*)"
+TYPE = r"(?:&var |&)?\?*(?:\[\d*\])*(?:fn\([^()]*\) -> \?*(?:\[\d*\])*[A-Za-z_!][\w:<>!]*|[A-Za-z_!][\w:<>!]*)"
 OPERAND = re.compile(r'(%[\w.]+|"(?:[^"\\]|\\.)*"|[-\w.+]+): (' + TYPE + r")")
 
 
@@ -134,7 +134,7 @@ class Types:
 
     @staticmethod
     def named(t):
-        return not t.startswith(("[", "&", "fn(")) and t not in SCALAR_TYPES and t not in ("u64",) and "!" not in t
+        return not t.startswith(("[", "&", "fn(", "?")) and t not in SCALAR_TYPES and t not in ("u64",) and "!" not in t
 
     def is_aggregate(self, t):
         t = self.deref(t)
@@ -161,9 +161,11 @@ class Types:
 
     def zero(self, t):
         """型の 0 の値の Luau の式。"""
+        if t.startswith("?"):
+            return "false"
         if t == "bool":
             return "false"
-        if t in INT_TYPES or t in ("f32", "f64") or t in self.enums:
+        if t in INT_TYPES or t in ("f32", "f64") or t in self.enums or (self.named(t) and t not in self.structs):
             return "0"
         if t == "u64":
             raise Fail("u64 inside an aggregate zero value is not supported")
@@ -244,7 +246,7 @@ def lua_string(s):
 
 # --- 1 つの関数 ---------------------------------------------------------------
 
-PURE_OPS = ("const", "binary", "unary", "cast", "field.addr", "buffer.addr", "slice.len", "slice.index", "float")
+PURE_OPS = ("const", "binary", "unary", "cast", "field.addr", "buffer.addr", "slice.len", "slice.index", "float", "opt")
 
 
 class FunctionWriter:
@@ -778,25 +780,46 @@ class FunctionWriter:
             if sym == "!":
                 return f"not {self.scalar(a, ta)}"
             raise Fail(f"unary {sym} {ta}")
+        if op == "opt.null":
+            return "false"
+        if op == "opt.some":
+            (a, ta), = ops
+            if ta == "u64":
+                h, l = self.pair(a)
+                return f"{{{h}, {l}}}"
+            v = self.scalar(a, ta)
+            if self.types.is_aggregate(ta):
+                v = f"kz_copy({v})"
+            return f"{{{v}}}"
+        if op == "opt.has":
+            (a, ta), = ops
+            return f"({self.scalar(a, ta)} ~= false)"
+        if op == "opt.value":
+            (a, ta), = ops
+            x = self.scalar(a, ta)
+            val = f"kz_copy({x}[1])" if self.types.is_aggregate(i.dtype) else f"{x}[1]"
+            return f"(if {x} ~= false then {val} else {self.types.zero(i.dtype)})"
         if op == "cast":
             (a, ta), = ops
             to = i.rest.rsplit(",", 1)[1].strip()
+            ta_scalar = ta in INT_TYPES or (self.types.named(ta) and ta not in self.types.structs)
+            to_scalar = to in INT_TYPES or (self.types.named(to) and to not in self.types.structs)
             if ta == "u64":
                 h, l = self.pair(a)
                 if to == "f64":
                     return f"kz_u64_to_f64({h}, {l})"
-                if to in INT_TYPES:
-                    return f"kz_wrap_{to}(kz_u64_to_i64({h}, {l}))" if to not in ("i64", "usize", "isize") else f"kz_u64_to_i64({h}, {l})"
+                if to_scalar:
+                    return f"kz_wrap_{to}(kz_u64_to_i64({h}, {l}))" if to in INT_TYPES and to not in ("i64", "usize", "isize") else f"kz_u64_to_i64({h}, {l})"
                 raise Fail(f"cast u64 -> {to}")
             x = self.scalar(a, ta)
-            if to == ta or (ta in INT_TYPES and to in ("i64", "isize", "usize") and ta not in ("i64",)) or (to in ("f64", "f32") and ta in INT_TYPES):
+            if to == ta or (ta_scalar and (to in ("i64", "isize", "usize") or (to_scalar and to not in INT_TYPES)) and ta not in ("i64",)) or (to in ("f64", "f32") and ta_scalar):
                 return x
-            if ta in ("f64", "f32") and to in INT_TYPES:
-                return f"kz_ftoi({x})" if to in ("i64", "isize", "usize") else f"kz_wrap_{to}(kz_ftoi({x}))"
+            if ta in ("f64", "f32") and to_scalar:
+                return f"kz_ftoi({x})" if to not in INT_TYPES or to in ("i64", "isize", "usize") else f"kz_wrap_{to}(kz_ftoi({x}))"
             if ta in ("f64", "f32") and to in ("f64", "f32"):
                 return x
-            if to in INT_TYPES:
-                return f"kz_wrap_{to}({x})" if to not in ("i64", "isize", "usize") else x
+            if to_scalar:
+                return f"kz_wrap_{to}({x})" if to in INT_TYPES and to not in ("i64", "isize", "usize") else x
             raise Fail(f"cast {ta} -> {to}")
         if op.startswith("field.addr."):
             field = op[len("field.addr."):]
@@ -964,6 +987,10 @@ class FunctionWriter:
                 self.emit(f"{dot(self.scalar(r, rt), field)} = kz_copy({self.scalar(v, vt)})")
             else:
                 self.emit(f"{dot(self.scalar(r, rt), field)} = {self.scalar(v, vt)}")
+        elif op == "opt.value":
+            (a, ta), = ops
+            x = self.scalar(a, ta)
+            self.emit(f"if {x} ~= false then {dh}, {dl} = {x}[1], {x}[2] else {dh}, {dl} = 0, 0 end")
         elif op.startswith("call."):
             self.emit(self.call(i))
         elif op == "cond_fail":
@@ -1030,6 +1057,10 @@ class FunctionWriter:
             (base, bt), = ops
             b = self.scalar(base, bt)
             self.emit(f"{target} = {b}.{field}_hi, {b}.{field}_lo")
+        elif op == "opt.value":
+            (a, ta), = ops
+            x = self.scalar(a, ta)
+            self.emit(f"if {x} ~= false then {dh}, {dl} = {x}[1], {x}[2] else {dh}, {dl} = 0, 0 end")
         elif op.startswith("call."):
             self.emit(f"{target} = {self.call(i)}")
         elif op == "ref.load":
