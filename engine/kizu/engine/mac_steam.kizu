@@ -1,0 +1,749 @@
+import std;
+import std::mem;
+
+extern "c" fn dlclose(handle: usize) -> i32
+extern "c" fn setenv(name: ptr<const u8>, value: ptr<const u8>, overwrite: i32) -> i32
+fn mac_steam_sym(lib: usize, name: ptr<const u8>) -> usize {
+    // SAFETY: lib is a live dlopen handle and name is NUL-terminated.
+    return unsafe dlsym(lib, name);
+}
+
+fn mac_steam_call_iface(fn_addr: usize) -> usize {
+    if fn_addr == 0 {
+        return 0;
+    }
+    // SAFETY: SteamAPI_Steam*_v* takes no arguments and returns an interface pointer.
+    let f = unsafe cast<extern "c" fn() -> usize>(unsafe ptr_from_int<ptr<const u8>>(fn_addr));
+    // SAFETY: as above.
+    return unsafe f();
+}
+
+fn mac_steam_find_iface(lib: usize, a: ptr<const u8>, b: ptr<const u8>, c: ptr<const u8>, d: ptr<const u8>) -> usize {
+    var sym = mac_steam_sym(lib, a);
+    if sym == 0 {
+        sym = mac_steam_sym(lib, b);
+    }
+    if sym == 0 {
+        sym = mac_steam_sym(lib, c);
+    }
+    if sym == 0 {
+        sym = mac_steam_sym(lib, d);
+    }
+    return mac_steam_call_iface(sym);
+}
+
+fn mac_steam_dlopen_nsstring(o: Objc, path_obj: usize) -> usize {
+    if path_obj == 0 {
+        return 0;
+    }
+    let utf8 = send0(o, path_obj, c"UTF8String");
+    if utf8 == 0 {
+        return 0;
+    }
+    // SAFETY: UTF8String returns a NUL-terminated path valid for this autorelease pool.
+    return unsafe dlopen(unsafe ptr_from_int<ptr<const u8>>(utf8), 2);
+}
+
+fn mac_steam_load_lib() -> usize {
+    let pool = pool_push();
+    let o = objc();
+    let bundle = send0(o, class(c"NSBundle"), c"mainBundle");
+    var lib: usize = 0;
+    if bundle != 0 {
+        let exe = send0(o, bundle, c"executablePath");
+        if exe != 0 {
+            let exe_dir = send0(o, exe, c"stringByDeletingLastPathComponent");
+            if exe_dir != 0 {
+                let beside = send1(o, exe_dir, c"stringByAppendingPathComponent:", cstring(o, c"libsteam_api.dylib"));
+                lib = mac_steam_dlopen_nsstring(o, beside);
+                if lib == 0 {
+                    let parent = send0(o, exe_dir, c"stringByDeletingLastPathComponent");
+                    if parent != 0 {
+                        let fw = send1(o, parent, c"stringByAppendingPathComponent:", cstring(o, c"Frameworks/libsteam_api.dylib"));
+                        lib = mac_steam_dlopen_nsstring(o, fw);
+                    }
+                }
+            }
+        }
+    }
+    pool_pop(pool);
+    if lib == 0 {
+        // SAFETY: dlopen reads a static NUL-terminated path only.
+        lib = unsafe dlopen(c"./libsteam_api.dylib", 2);
+    }
+    if lib == 0 {
+        // SAFETY: dlopen reads a static NUL-terminated library name only.
+        lib = unsafe dlopen(c"libsteam_api.dylib", 2);
+    }
+    return lib;
+}
+
+fn mac_steam_apply_app_id(app_id: i64) -> void {
+    if app_id <= 0 {
+        return;
+    }
+    if std::process::env("SteamAppId") |existing| {
+        if mem::len(existing) > 0 {
+            return;
+        }
+    }
+    var buf = [32]u8{};
+    net_format_u64_cstr(app_id, var buf);
+    let view = buf.as_bytes();
+    // SAFETY: view is NUL-terminated ASCII decimal and overwrite=0 preserves any existing env var.
+    unsafe setenv(c"SteamAppId", ptr_of(view), 0);
+    // SAFETY: as above.
+    unsafe setenv(c"SteamGameId", ptr_of(view), 0);
+}
+
+fn mac_steam_scan_launch_lobby() -> i64 {
+    let total = std::process::arg_count();
+    for 0..total |i| {
+        let arg = std::process::arg(i) catch "";
+        var next: []u8 = "";
+        if i + 1 < total {
+            next = std::process::arg(i + 1) catch "";
+        }
+        let parsed = net_parse_connect_lobby_pair(arg, next);
+        if parsed > 0 {
+            return parsed;
+        }
+    }
+    return 0;
+}
+
+fn mac_steam_set_rich_presence(session: SteamSession, value: ptr<const u8>) -> void {
+    if session.friends == 0 or session.fn_set_rich_presence == 0 {
+        return;
+    }
+    // SAFETY: fn_set_rich_presence is SteamAPI_ISteamFriends_SetRichPresence.
+    let f = unsafe cast<extern "c" fn(usize, ptr<const u8>, ptr<const u8>) -> bool>(unsafe ptr_from_int<ptr<const u8>>(session.fn_set_rich_presence));
+    // SAFETY: key and value are NUL-terminated UTF-8 strings.
+    unsafe f(session.friends, c"connect", value);
+}
+
+fn mac_steam_sync_rich_presence(var session: SteamSession) -> void {
+    if session.lobby_id != 0 and session.rich_presence_lobby != session.lobby_id {
+        var text = [64]u8{};
+        net_format_connect_lobby(session.lobby_id, var text);
+        let view = text.as_bytes();
+        mac_steam_set_rich_presence(session, ptr_of(view));
+        session.rich_presence_lobby = session.lobby_id;
+    } else if session.lobby_id == 0 and session.rich_presence_lobby != 0 {
+        mac_steam_set_rich_presence(session, c"");
+        session.rich_presence_lobby = 0;
+    }
+}
+
+fn mac_steam_accept_p2p(session: SteamSession, peer_id: i64) -> void {
+    if session.networking == 0 or session.fn_accept_p2p == 0 or peer_id <= 0 {
+        return;
+    }
+    // SAFETY: fn_accept_p2p is SteamAPI_ISteamNetworking_AcceptP2PSessionWithUser.
+    let f = unsafe cast<extern "c" fn(usize, u64) -> bool>(unsafe ptr_from_int<ptr<const u8>>(session.fn_accept_p2p));
+    // SAFETY: as above.
+    unsafe f(session.networking, cast<u64>(peer_id));
+}
+
+fn mac_steam_close_p2p(session: SteamSession, peer_id: i64) -> void {
+    if session.networking == 0 or session.fn_close_p2p == 0 or peer_id <= 0 {
+        return;
+    }
+    // SAFETY: fn_close_p2p is SteamAPI_ISteamNetworking_CloseP2PSessionWithUser.
+    let f = unsafe cast<extern "c" fn(usize, u64) -> bool>(unsafe ptr_from_int<ptr<const u8>>(session.fn_close_p2p));
+    // SAFETY: as above.
+    unsafe f(session.networking, cast<u64>(peer_id));
+}
+
+fn mac_steam_close_all_p2p(session: SteamSession, lobby: NetLobby) -> void {
+    for 0..lobby.member_count |i| {
+        let mid = lobby.member_ids[i];
+        if mid != 0 and mid != session.my_id {
+            mac_steam_close_p2p(session, mid);
+        }
+    }
+}
+
+fn mac_steam_leave_current(var session: SteamSession, var lobby: NetLobby) -> void {
+    if session.lobby_id != 0 {
+        mac_steam_close_all_p2p(session, lobby);
+        if session.matchmaking != 0 and session.fn_leave_lobby != 0 {
+            // SAFETY: fn_leave_lobby is SteamAPI_ISteamMatchmaking_LeaveLobby.
+            let f = unsafe cast<extern "c" fn(usize, u64) -> void>(unsafe ptr_from_int<ptr<const u8>>(session.fn_leave_lobby));
+            // SAFETY: as above.
+            unsafe f(session.matchmaking, cast<u64>(session.lobby_id));
+        }
+        session.lobby_id = 0;
+    }
+    session.pending_create_call = 0;
+    session.pending_join_call = 0;
+    net_lobby_clear_membership(var lobby);
+    lobby.join_state = net_join_idle();
+    mac_steam_sync_rich_presence(var session);
+}
+
+fn mac_steam_handle_create_result(var session: SteamSession, var lobby: NetLobby, buf: []u8, io_failed: bool) -> void {
+    session.pending_create_call = 0;
+    if io_failed {
+        lobby.join_state = net_join_failed();
+        return;
+    }
+    // WHY: macOS Steamworks uses VALVE_CALLBACK_PACK_SMALL (4-byte pack): m_eResult @ 0, m_ulSteamIDLobby @ 4.
+    let res = net_i32_le(buf, 0);
+    let lid = cast<i64>(net_u64_le(buf, 4));
+    if res == 1 and lid > 0 {
+        session.lobby_id = lid;
+        lobby.in_lobby = true;
+        lobby.lobby_id = lid;
+        lobby.host_id = session.my_id;
+        lobby.join_state = net_join_ok();
+        lobby.members_dirty = true;
+        mac_steam_sync_rich_presence(var session);
+    } else {
+        lobby.join_state = net_join_failed();
+    }
+}
+
+fn mac_steam_handle_join_result(var session: SteamSession, var lobby: NetLobby, buf: []u8, io_failed: bool) -> void {
+    session.pending_join_call = 0;
+    if io_failed {
+        lobby.join_state = net_join_failed();
+        return;
+    }
+    // WHY: macOS LobbyEnter_t (20 bytes): m_ulSteamIDLobby @ 0, m_EChatRoomEnterResponse @ 16 (1 = Success).
+    let lid = cast<i64>(net_u64_le(buf, 0));
+    let response = net_u32_le(buf, 16);
+    if response == 1 and lid > 0 {
+        session.lobby_id = lid;
+        lobby.in_lobby = true;
+        lobby.lobby_id = lid;
+        lobby.join_state = net_join_ok();
+        lobby.members_dirty = true;
+        mac_steam_sync_rich_presence(var session);
+    } else {
+        lobby.join_state = net_join_failed();
+    }
+}
+
+fn mac_steam_poll_manual_dispatch(var session: SteamSession, var lobby: NetLobby) -> void {
+    // SAFETY: fn_md_run_frame is SteamAPI_ManualDispatch_RunFrame.
+    let run_frame = unsafe cast<extern "c" fn(i32) -> void>(unsafe ptr_from_int<ptr<const u8>>(session.fn_md_run_frame));
+    // SAFETY: fn_md_get_next is SteamAPI_ManualDispatch_GetNextCallback.
+    let get_next = unsafe cast<extern "c" fn(i32, ptr<u8>) -> bool>(unsafe ptr_from_int<ptr<const u8>>(session.fn_md_get_next));
+    // SAFETY: fn_md_free_last is SteamAPI_ManualDispatch_FreeLastCallback.
+    let free_last = unsafe cast<extern "c" fn(i32) -> void>(unsafe ptr_from_int<ptr<const u8>>(session.fn_md_free_last));
+    // SAFETY: fn_md_get_call_result is SteamAPI_ManualDispatch_GetAPICallResult.
+    let get_call = unsafe cast<extern "c" fn(i32, u64, ptr<u8>, i32, i32, ptr<u8>) -> bool>(unsafe ptr_from_int<ptr<const u8>>(session.fn_md_get_call_result));
+    // SAFETY: pipe came from SteamAPI_GetHSteamPipe.
+    unsafe run_frame(session.pipe);
+    var msg = [24]u8{};
+    var guard = 0;
+    while guard < 256 {
+        guard = guard + 1;
+        var has = false;
+        {
+            let msg_mut = msg.as_mut_bytes();
+            // SAFETY: msg_mut has 24 bytes, sufficient for CallbackMsg_t.
+            has = unsafe get_next(session.pipe, mut_ptr_of(msg_mut));
+        }
+        if !has {
+            break;
+        }
+        let msg_view = msg.as_bytes();
+        let cb_id = net_i32_le(msg_view, 4);
+        let param_addr = cast<usize>(net_u64_le(msg_view, 8));
+        let param_len = cast<i64>(net_i32_le(msg_view, 16));
+        if cb_id == 1202 and param_addr != 0 and param_len >= 8 {
+            // SAFETY: Steam owns m_pubParam of size m_cubParam until FreeLastCallback.
+            let p = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const u8>>(param_addr), 8);
+            let remote_id = cast<i64>(net_u64_le(p, 0));
+            if session.lobby_id != 0 {
+                if !net_is_member(lobby, remote_id) {
+                    mac_steam_sync_members(session, var lobby);
+                }
+                if net_is_member(lobby, remote_id) {
+                    mac_steam_accept_p2p(session, remote_id);
+                }
+            }
+        } else if cb_id == 333 and param_addr != 0 and param_len >= 8 {
+            // SAFETY: Steam owns m_pubParam of size m_cubParam until FreeLastCallback.
+            let p = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const u8>>(param_addr), 8);
+            let req_lobby = cast<i64>(net_u64_le(p, 0));
+            if req_lobby > 0 {
+                session.pending_join_lobby = req_lobby;
+                lobby.pending_join_lobby = req_lobby;
+            }
+        } else if cb_id == 703 and param_addr != 0 and param_len >= 16 and session.fn_md_get_call_result != 0 {
+            // SAFETY: Steam owns m_pubParam of size m_cubParam until FreeLastCallback.
+            let p = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const u8>>(param_addr), 16);
+            let call_id = net_u64_le(p, 0);
+            let expected_cb = net_i32_le(p, 8);
+            if session.pending_create_call != 0 and call_id == session.pending_create_call and expected_cb == 513 {
+                var res_buf = [16]u8{};
+                var failed = [1]u8{};
+                var ok = false;
+                {
+                    let res_mut = res_buf.as_mut_bytes();
+                    let fail_mut = failed.as_mut_bytes();
+                    // SAFETY: res_mut holds 12+ bytes for macOS LobbyCreated_t and fail_mut holds 1 byte.
+                    ok = unsafe get_call(session.pipe, call_id, mut_ptr_of(res_mut), 12, 513, mut_ptr_of(fail_mut));
+                }
+                let res_view = res_buf.as_bytes();
+                mac_steam_handle_create_result(var session, var lobby, res_view, !ok or failed[0] != 0);
+            } else if session.pending_join_call != 0 and call_id == session.pending_join_call and expected_cb == 504 {
+                var res_buf = [24]u8{};
+                var failed = [1]u8{};
+                var ok = false;
+                {
+                    let res_mut = res_buf.as_mut_bytes();
+                    let fail_mut = failed.as_mut_bytes();
+                    // SAFETY: res_mut holds 20+ bytes for macOS LobbyEnter_t and fail_mut holds 1 byte.
+                    ok = unsafe get_call(session.pipe, call_id, mut_ptr_of(res_mut), 20, 504, mut_ptr_of(fail_mut));
+                }
+                let res_view = res_buf.as_bytes();
+                mac_steam_handle_join_result(var session, var lobby, res_view, !ok or failed[0] != 0);
+            }
+        }
+        // SAFETY: pairs with GetNextCallback returning true.
+        unsafe free_last(session.pipe);
+    }
+}
+
+fn mac_steam_poll_legacy_calls(var session: SteamSession, var lobby: NetLobby) -> void {
+    if session.fn_run_callbacks != 0 {
+        // SAFETY: fn_run_callbacks is SteamAPI_RunCallbacks.
+        let run_cb = unsafe cast<extern "c" fn() -> void>(unsafe ptr_from_int<ptr<const u8>>(session.fn_run_callbacks));
+        // SAFETY: as above.
+        unsafe run_cb();
+    }
+    if session.utils == 0 or session.fn_is_api_call_completed == 0 or session.fn_get_api_call_result == 0 {
+        return;
+    }
+    // SAFETY: fn_is_api_call_completed is SteamAPI_ISteamUtils_IsAPICallCompleted.
+    let is_done = unsafe cast<extern "c" fn(usize, u64, ptr<u8>) -> bool>(unsafe ptr_from_int<ptr<const u8>>(session.fn_is_api_call_completed));
+    // SAFETY: fn_get_api_call_result is SteamAPI_ISteamUtils_GetAPICallResult.
+    let get_res = unsafe cast<extern "c" fn(usize, u64, ptr<u8>, i32, i32, ptr<u8>) -> bool>(unsafe ptr_from_int<ptr<const u8>>(session.fn_get_api_call_result));
+    if session.pending_create_call != 0 {
+        var failed = [1]u8{};
+        var done = false;
+        {
+            let fail_mut = failed.as_mut_bytes();
+            // SAFETY: fail_mut points to a live 1-byte bool buffer.
+            done = unsafe is_done(session.utils, session.pending_create_call, mut_ptr_of(fail_mut));
+        }
+        if done {
+            var res_buf = [16]u8{};
+            var ok = false;
+            {
+                let res_mut = res_buf.as_mut_bytes();
+                let fail_mut = failed.as_mut_bytes();
+                // SAFETY: res_mut holds 12+ bytes for macOS LobbyCreated_t.
+                ok = unsafe get_res(session.utils, session.pending_create_call, mut_ptr_of(res_mut), 12, 513, mut_ptr_of(fail_mut));
+            }
+            let res_view = res_buf.as_bytes();
+            mac_steam_handle_create_result(var session, var lobby, res_view, !ok or failed[0] != 0);
+        }
+    }
+    if session.pending_join_call != 0 {
+        var failed = [1]u8{};
+        var done = false;
+        {
+            let fail_mut = failed.as_mut_bytes();
+            // SAFETY: fail_mut points to a live 1-byte bool buffer.
+            done = unsafe is_done(session.utils, session.pending_join_call, mut_ptr_of(fail_mut));
+        }
+        if done {
+            var res_buf = [24]u8{};
+            var ok = false;
+            {
+                let res_mut = res_buf.as_mut_bytes();
+                let fail_mut = failed.as_mut_bytes();
+                // SAFETY: res_mut holds 20+ bytes for macOS LobbyEnter_t.
+                ok = unsafe get_res(session.utils, session.pending_join_call, mut_ptr_of(res_mut), 20, 504, mut_ptr_of(fail_mut));
+            }
+            let res_view = res_buf.as_bytes();
+            mac_steam_handle_join_result(var session, var lobby, res_view, !ok or failed[0] != 0);
+        }
+    }
+}
+
+fn mac_steam_sync_members(session: SteamSession, var lobby: NetLobby) -> void {
+    if session.lobby_id == 0 or session.matchmaking == 0 {
+        return;
+    }
+    var new_host = lobby.host_id;
+    if session.fn_get_lobby_owner != 0 {
+        // SAFETY: fn_get_lobby_owner is SteamAPI_ISteamMatchmaking_GetLobbyOwner.
+        let f_owner = unsafe cast<extern "c" fn(usize, u64) -> u64>(unsafe ptr_from_int<ptr<const u8>>(session.fn_get_lobby_owner));
+        // SAFETY: as above.
+        new_host = cast<i64>(unsafe f_owner(session.matchmaking, cast<u64>(session.lobby_id)));
+    }
+    var count: i64 = 0;
+    if session.fn_get_num_lobby_members != 0 {
+        // SAFETY: fn_get_num_lobby_members is SteamAPI_ISteamMatchmaking_GetNumLobbyMembers.
+        let f_num = unsafe cast<extern "c" fn(usize, u64) -> i32>(unsafe ptr_from_int<ptr<const u8>>(session.fn_get_num_lobby_members));
+        // SAFETY: as above.
+        count = cast<i64>(unsafe f_num(session.matchmaking, cast<u64>(session.lobby_id)));
+    }
+    if count < 0 {
+        count = 0;
+    }
+    if count > net_max_peers() {
+        count = net_max_peers();
+    }
+    var changed = !lobby.in_lobby or lobby.lobby_id != session.lobby_id or lobby.host_id != new_host or lobby.member_count != count;
+    var next_ids = [8]i64{};
+    if session.fn_get_lobby_member_by_index != 0 {
+        // SAFETY: fn_get_lobby_member_by_index is SteamAPI_ISteamMatchmaking_GetLobbyMemberByIndex.
+        let f_mem = unsafe cast<extern "c" fn(usize, u64, i32) -> u64>(unsafe ptr_from_int<ptr<const u8>>(session.fn_get_lobby_member_by_index));
+        for 0..count |i| {
+            // SAFETY: i is within 0..count.
+            let mid = cast<i64>(unsafe f_mem(session.matchmaking, cast<u64>(session.lobby_id), cast<i32>(i)));
+            next_ids[i] = mid;
+            if lobby.member_ids[i] != mid {
+                changed = true;
+            }
+        }
+    }
+    lobby.in_lobby = true;
+    lobby.lobby_id = session.lobby_id;
+    lobby.host_id = new_host;
+    lobby.member_count = count;
+    for 0..count |i| {
+        let mid = next_ids[i];
+        lobby.member_ids[i] = mid;
+        if session.friends != 0 and session.fn_get_persona_name != 0 and mid > 0 {
+            // SAFETY: fn_get_persona_name is SteamAPI_ISteamFriends_GetFriendPersonaName.
+            let f_name = unsafe cast<extern "c" fn(usize, u64) -> usize>(unsafe ptr_from_int<ptr<const u8>>(session.fn_get_persona_name));
+            // SAFETY: as above.
+            let name_addr = unsafe f_name(session.friends, cast<u64>(mid));
+            if name_addr != 0 {
+                // SAFETY: GetFriendPersonaName returns a valid NUL-terminated UTF-8 C string.
+                let name_ptr = unsafe ptr_from_int<ptr<const u8>>(name_addr);
+                // SAFETY: as above.
+                var nlen = cast<i64>(unsafe strlen(name_ptr));
+                if nlen > net_max_name() {
+                    nlen = net_max_name();
+                }
+                if nlen > 0 {
+                    // SAFETY: name_ptr has at least nlen readable bytes before NUL.
+                    let name_view = unsafe view_from_ptr(name_ptr, nlen);
+                    net_set_member_name(var lobby, i, name_view);
+                }
+            }
+        }
+        if changed and !session.use_manual_dispatch and mid != 0 and mid != session.my_id {
+            mac_steam_accept_p2p(session, mid);
+        }
+    }
+    for count..net_max_peers() |i| {
+        lobby.member_ids[i] = 0;
+        lobby.member_name_lens[i] = 0;
+    }
+    if changed {
+        lobby.members_dirty = true;
+    }
+}
+
+fn mac_steam_send_one(session: SteamSession, peer_id: i64, data: []u8, reliable: bool) -> void {
+    if session.networking == 0 or session.fn_send_p2p == 0 or peer_id <= 0 {
+        return;
+    }
+    let n = mem::len(data);
+    if n <= 0 or n > net_packet_cap() {
+        return;
+    }
+    var send_type: i32 = 0;
+    if reliable {
+        send_type = 2;
+    }
+    // SAFETY: fn_send_p2p is SteamAPI_ISteamNetworking_SendP2PPacket.
+    let f_send = unsafe cast<extern "c" fn(usize, u64, ptr<const u8>, u32, i32, i32) -> bool>(unsafe ptr_from_int<ptr<const u8>>(session.fn_send_p2p));
+    // SAFETY: ptr_of(data) has n readable bytes.
+    unsafe f_send(session.networking, cast<u64>(peer_id), ptr_of(data), cast<u32>(n), send_type, 0);
+}
+
+fn mac_steam_flush_outbox(var session: SteamSession, var lobby: NetLobby, var outbox: NetOutbox) -> void {
+    for 0..outbox.count |i| {
+        let k = outbox.kind[i];
+        let a = outbox.a[i];
+        let b = outbox.b[i];
+        if k == net_cmd_host() {
+            mac_steam_leave_current(var session, var lobby);
+            if session.matchmaking != 0 and session.fn_create_lobby != 0 {
+                var lobby_type: i32 = 2;
+                if b != 0 {
+                    lobby_type = 1;
+                }
+                // SAFETY: fn_create_lobby is SteamAPI_ISteamMatchmaking_CreateLobby.
+                let f_create = unsafe cast<extern "c" fn(usize, i32, i32) -> u64>(unsafe ptr_from_int<ptr<const u8>>(session.fn_create_lobby));
+                // SAFETY: as above.
+                session.pending_create_call = unsafe f_create(session.matchmaking, lobby_type, cast<i32>(a));
+            }
+        } else if k == net_cmd_join() {
+            if a > 0 {
+                mac_steam_leave_current(var session, var lobby);
+                if session.matchmaking != 0 and session.fn_join_lobby != 0 {
+                    // SAFETY: fn_join_lobby is SteamAPI_ISteamMatchmaking_JoinLobby.
+                    let f_join = unsafe cast<extern "c" fn(usize, u64) -> u64>(unsafe ptr_from_int<ptr<const u8>>(session.fn_join_lobby));
+                    // SAFETY: as above.
+                    session.pending_join_call = unsafe f_join(session.matchmaking, cast<u64>(a));
+                }
+            }
+        } else if k == net_cmd_leave() {
+            mac_steam_leave_current(var session, var lobby);
+        } else if k == net_cmd_invite() {
+            if session.lobby_id != 0 and session.friends != 0 and session.fn_invite_dialog != 0 {
+                // SAFETY: fn_invite_dialog is SteamAPI_ISteamFriends_ActivateGameOverlayInviteDialog.
+                let f_inv = unsafe cast<extern "c" fn(usize, u64) -> void>(unsafe ptr_from_int<ptr<const u8>>(session.fn_invite_dialog));
+                // SAFETY: as above.
+                unsafe f_inv(session.friends, cast<u64>(session.lobby_id));
+            }
+        } else if k == net_cmd_set_joinable() {
+            if session.lobby_id != 0 and session.matchmaking != 0 and session.fn_set_lobby_joinable != 0 {
+                // SAFETY: fn_set_lobby_joinable is SteamAPI_ISteamMatchmaking_SetLobbyJoinable.
+                let f_joinable = unsafe cast<extern "c" fn(usize, u64, bool) -> bool>(unsafe ptr_from_int<ptr<const u8>>(session.fn_set_lobby_joinable));
+                // SAFETY: as above.
+                unsafe f_joinable(session.matchmaking, cast<u64>(session.lobby_id), a != 0);
+            }
+        } else if k == net_cmd_send() {
+            let off = outbox.offset[i];
+            let len = outbox.length[i];
+            if session.lobby_id != 0 and len > 0 and off >= 0 and off + len <= net_queue_bytes() {
+                let oview = outbox.buf.as_bytes();
+                let payload = oview[off..off + len];
+                let reliable = b != 0;
+                if a == 0 {
+                    for 0..lobby.member_count |m| {
+                        let target = lobby.member_ids[m];
+                        if target != 0 and target != session.my_id {
+                            mac_steam_send_one(session, target, payload, reliable);
+                        }
+                    }
+                } else if net_is_member(lobby, a) and a != session.my_id {
+                    mac_steam_send_one(session, a, payload, reliable);
+                }
+            }
+        }
+    }
+    net_outbox_clear(var outbox);
+}
+
+fn mac_steam_poll_packets(session: SteamSession, lobby: NetLobby, var inbox: NetInbox) -> void {
+    if session.networking == 0 or session.fn_is_p2p_avail == 0 or session.fn_read_p2p == 0 {
+        return;
+    }
+    // SAFETY: fn_is_p2p_avail is SteamAPI_ISteamNetworking_IsP2PPacketAvailable.
+    let f_avail = unsafe cast<extern "c" fn(usize, ptr<u32>, i32) -> bool>(unsafe ptr_from_int<ptr<const u8>>(session.fn_is_p2p_avail));
+    // SAFETY: fn_read_p2p is SteamAPI_ISteamNetworking_ReadP2PPacket.
+    let f_read = unsafe cast<extern "c" fn(usize, ptr<u8>, u32, ptr<u32>, ptr<u64>, i32) -> bool>(unsafe ptr_from_int<ptr<const u8>>(session.fn_read_p2p));
+    var scratch = [4096]u8{};
+    var drain = [64]u8{};
+    for 0..net_max_poll() |step| {
+        var msg_size = [1]u32{ 0 };
+        // SAFETY: msg_size holds 1 u32.
+        if !unsafe f_avail(session.networking, ffi_mut_slot_ptr<u32>(var msg_size), 0) {
+            break;
+        }
+        let sz = cast<i64>(msg_size[0]);
+        var got_size = [1]u32{ 0 };
+        var remote = [1]u64{ 0 };
+        if sz <= 0 or sz > net_packet_cap() {
+            {
+                let drain_mut = drain.as_mut_bytes();
+                // SAFETY: drain_mut holds 64 bytes to discard oversized packet from Steam queue.
+                unsafe f_read(session.networking, mut_ptr_of(drain_mut), 64, ffi_mut_slot_ptr<u32>(var got_size), ffi_mut_slot_ptr<u64>(var remote), 0);
+            }
+            inbox.dropped = inbox.dropped + 1;
+            continue;
+        }
+        var ok = false;
+        {
+            let buf_mut = scratch.as_mut_bytes();
+            // SAFETY: buf_mut holds 4096 bytes >= sz.
+            ok = unsafe f_read(session.networking, mut_ptr_of(buf_mut), cast<u32>(net_packet_cap()), ffi_mut_slot_ptr<u32>(var got_size), ffi_mut_slot_ptr<u64>(var remote), 0);
+        }
+        if !ok {
+            break;
+        }
+        let from_id = cast<i64>(remote[0]);
+        let rlen = cast<i64>(got_size[0]);
+        if lobby.in_lobby and net_is_member(lobby, from_id) and rlen > 0 and rlen <= net_packet_cap() {
+            let buf_view = scratch.as_bytes();
+            net_inbox_push(var inbox, from_id, buf_view[0..rlen]);
+        } else {
+            inbox.dropped = inbox.dropped + 1;
+        }
+    }
+}
+
+pub fn mac_steam_open(app_id: i64) -> SteamSession {
+    var session = new_steam_session();
+    session.pending_join_lobby = mac_steam_scan_launch_lobby();
+    let lib = mac_steam_load_lib();
+    if lib == 0 {
+        return session;
+    }
+    mac_steam_apply_app_id(app_id);
+    var init_ok = false;
+    let init_flat = mac_steam_sym(lib, c"SteamAPI_InitFlat");
+    if init_flat != 0 {
+        var err_buf = [1024]u8{};
+        let err_mut = err_buf.as_mut_bytes();
+        // SAFETY: init_flat is SteamAPI_InitFlat(SteamErrMsg *).
+        let f_flat = unsafe cast<extern "c" fn(ptr<u8>) -> i32>(unsafe ptr_from_int<ptr<const u8>>(init_flat));
+        // SAFETY: err_mut holds 1024 bytes.
+        init_ok = unsafe f_flat(mut_ptr_of(err_mut)) == 0;
+    } else {
+        let init_legacy = mac_steam_sym(lib, c"SteamAPI_Init");
+        if init_legacy != 0 {
+            // SAFETY: init_legacy is SteamAPI_Init().
+            let f_init = unsafe cast<extern "c" fn() -> bool>(unsafe ptr_from_int<ptr<const u8>>(init_legacy));
+            // SAFETY: as above.
+            init_ok = unsafe f_init();
+        }
+    }
+    if !init_ok {
+        // SAFETY: lib came from dlopen.
+        unsafe dlclose(lib);
+        return session;
+    }
+    session.lib = lib;
+    session.initialized = true;
+    session.fn_run_callbacks = mac_steam_sym(lib, c"SteamAPI_RunCallbacks");
+    session.fn_shutdown = mac_steam_sym(lib, c"SteamAPI_Shutdown");
+    session.fn_get_hsteam_pipe = mac_steam_sym(lib, c"SteamAPI_GetHSteamPipe");
+    session.fn_md_init = mac_steam_sym(lib, c"SteamAPI_ManualDispatch_Init");
+    session.fn_md_run_frame = mac_steam_sym(lib, c"SteamAPI_ManualDispatch_RunFrame");
+    session.fn_md_get_next = mac_steam_sym(lib, c"SteamAPI_ManualDispatch_GetNextCallback");
+    session.fn_md_free_last = mac_steam_sym(lib, c"SteamAPI_ManualDispatch_FreeLastCallback");
+    session.fn_md_get_call_result = mac_steam_sym(lib, c"SteamAPI_ManualDispatch_GetAPICallResult");
+    session.user = mac_steam_find_iface(lib, c"SteamAPI_SteamUser_v023", c"SteamAPI_SteamUser_v022", c"SteamAPI_SteamUser_v021", c"SteamAPI_SteamUser_v020");
+    session.friends = mac_steam_find_iface(lib, c"SteamAPI_SteamFriends_v018", c"SteamAPI_SteamFriends_v017", c"SteamAPI_SteamFriends_v016", c"SteamAPI_SteamFriends_v015");
+    session.matchmaking = mac_steam_find_iface(lib, c"SteamAPI_SteamMatchmaking_v009", c"SteamAPI_SteamMatchmaking_v008", c"SteamAPI_SteamMatchmaking_v009", c"SteamAPI_SteamMatchmaking_v008");
+    session.networking = mac_steam_find_iface(lib, c"SteamAPI_SteamNetworking_v006", c"SteamAPI_SteamNetworking_v005", c"SteamAPI_SteamNetworking_v006", c"SteamAPI_SteamNetworking_v005");
+    session.utils = mac_steam_find_iface(lib, c"SteamAPI_SteamUtils_v010", c"SteamAPI_SteamUtils_v009", c"SteamAPI_SteamUtils_v010", c"SteamAPI_SteamUtils_v009");
+    session.fn_get_steam_id = mac_steam_sym(lib, c"SteamAPI_ISteamUser_GetSteamID");
+    session.fn_get_persona_name = mac_steam_sym(lib, c"SteamAPI_ISteamFriends_GetFriendPersonaName");
+    session.fn_invite_dialog = mac_steam_sym(lib, c"SteamAPI_ISteamFriends_ActivateGameOverlayInviteDialog");
+    session.fn_set_rich_presence = mac_steam_sym(lib, c"SteamAPI_ISteamFriends_SetRichPresence");
+    session.fn_create_lobby = mac_steam_sym(lib, c"SteamAPI_ISteamMatchmaking_CreateLobby");
+    session.fn_join_lobby = mac_steam_sym(lib, c"SteamAPI_ISteamMatchmaking_JoinLobby");
+    session.fn_leave_lobby = mac_steam_sym(lib, c"SteamAPI_ISteamMatchmaking_LeaveLobby");
+    session.fn_set_lobby_joinable = mac_steam_sym(lib, c"SteamAPI_ISteamMatchmaking_SetLobbyJoinable");
+    session.fn_set_lobby_data = mac_steam_sym(lib, c"SteamAPI_ISteamMatchmaking_SetLobbyData");
+    session.fn_get_lobby_owner = mac_steam_sym(lib, c"SteamAPI_ISteamMatchmaking_GetLobbyOwner");
+    session.fn_get_num_lobby_members = mac_steam_sym(lib, c"SteamAPI_ISteamMatchmaking_GetNumLobbyMembers");
+    session.fn_get_lobby_member_by_index = mac_steam_sym(lib, c"SteamAPI_ISteamMatchmaking_GetLobbyMemberByIndex");
+    session.fn_accept_p2p = mac_steam_sym(lib, c"SteamAPI_ISteamNetworking_AcceptP2PSessionWithUser");
+    session.fn_close_p2p = mac_steam_sym(lib, c"SteamAPI_ISteamNetworking_CloseP2PSessionWithUser");
+    session.fn_send_p2p = mac_steam_sym(lib, c"SteamAPI_ISteamNetworking_SendP2PPacket");
+    session.fn_is_p2p_avail = mac_steam_sym(lib, c"SteamAPI_ISteamNetworking_IsP2PPacketAvailable");
+    session.fn_read_p2p = mac_steam_sym(lib, c"SteamAPI_ISteamNetworking_ReadP2PPacket");
+    session.fn_is_api_call_completed = mac_steam_sym(lib, c"SteamAPI_ISteamUtils_IsAPICallCompleted");
+    session.fn_get_api_call_result = mac_steam_sym(lib, c"SteamAPI_ISteamUtils_GetAPICallResult");
+    if session.user != 0 and session.fn_get_steam_id != 0 {
+        // SAFETY: fn_get_steam_id is SteamAPI_ISteamUser_GetSteamID.
+        let f_id = unsafe cast<extern "c" fn(usize) -> u64>(unsafe ptr_from_int<ptr<const u8>>(session.fn_get_steam_id));
+        // SAFETY: as above.
+        session.my_id = cast<i64>(unsafe f_id(session.user));
+    }
+    if session.fn_md_init != 0 and session.fn_md_run_frame != 0 and session.fn_md_get_next != 0 and session.fn_md_free_last != 0 and session.fn_get_hsteam_pipe != 0 {
+        // SAFETY: fn_md_init is SteamAPI_ManualDispatch_Init.
+        let f_md_init = unsafe cast<extern "c" fn() -> void>(unsafe ptr_from_int<ptr<const u8>>(session.fn_md_init));
+        // SAFETY: fn_get_hsteam_pipe is SteamAPI_GetHSteamPipe.
+        let f_pipe = unsafe cast<extern "c" fn() -> i32>(unsafe ptr_from_int<ptr<const u8>>(session.fn_get_hsteam_pipe));
+        // SAFETY: as above.
+        unsafe f_md_init();
+        // SAFETY: as above.
+        session.pipe = unsafe f_pipe();
+        if session.pipe != 0 {
+            session.use_manual_dispatch = true;
+        }
+    }
+    session.available = session.my_id != 0 and session.matchmaking != 0 and session.networking != 0;
+    return session;
+}
+
+pub fn mac_steam_step(var session: SteamSession, var lobby: NetLobby, var outbox: NetOutbox, var inbox: NetInbox) -> void {
+    if !session.available {
+        lobby.available = false;
+        lobby.pending_join_lobby = session.pending_join_lobby;
+        net_outbox_clear(var outbox);
+        return;
+    }
+    lobby.available = true;
+    lobby.my_id = session.my_id;
+    if session.use_manual_dispatch {
+        mac_steam_poll_manual_dispatch(var session, var lobby);
+    } else {
+        mac_steam_poll_legacy_calls(var session, var lobby);
+    }
+    if session.pending_join_lobby != 0 and session.pending_join_call == 0 and session.pending_create_call == 0 {
+        let target = session.pending_join_lobby;
+        lobby.pending_join_lobby = target;
+        if target != session.lobby_id and session.matchmaking != 0 and session.fn_join_lobby != 0 {
+            mac_steam_leave_current(var session, var lobby);
+            // SAFETY: fn_join_lobby is SteamAPI_ISteamMatchmaking_JoinLobby.
+            let f_join = unsafe cast<extern "c" fn(usize, u64) -> u64>(unsafe ptr_from_int<ptr<const u8>>(session.fn_join_lobby));
+            // SAFETY: as above.
+            session.pending_join_call = unsafe f_join(session.matchmaking, cast<u64>(target));
+        }
+        session.pending_join_lobby = 0;
+    }
+    mac_steam_flush_outbox(var session, var lobby, var outbox);
+    if session.lobby_id != 0 {
+        mac_steam_sync_members(session, var lobby);
+        mac_steam_poll_packets(session, lobby, var inbox);
+    }
+}
+
+pub fn mac_steam_set_lobby_data(session: SteamSession, key: []u8, value: []u8) -> bool {
+    if !session.available or session.lobby_id == 0 or session.matchmaking == 0 or session.fn_set_lobby_data == 0 {
+        return false;
+    }
+    let klen = mem::len(key);
+    let vlen = mem::len(value);
+    if klen <= 0 or klen >= 128 or vlen >= 256 {
+        return false;
+    }
+    var kbuf = [128]u8{};
+    var vbuf = [256]u8{};
+    for 0..klen |i| {
+        kbuf[i] = key[i];
+    }
+    for 0..vlen |i| {
+        vbuf[i] = value[i];
+    }
+    let kview = kbuf.as_bytes();
+    let vview = vbuf.as_bytes();
+    // SAFETY: fn_set_lobby_data is SteamAPI_ISteamMatchmaking_SetLobbyData.
+    let f = unsafe cast<extern "c" fn(usize, u64, ptr<const u8>, ptr<const u8>) -> bool>(unsafe ptr_from_int<ptr<const u8>>(session.fn_set_lobby_data));
+    // SAFETY: kview and vview are NUL-terminated.
+    return unsafe f(session.matchmaking, cast<u64>(session.lobby_id), ptr_of(kview), ptr_of(vview));
+}
+
+pub fn mac_steam_close(var session: SteamSession) -> void {
+    if session.initialized {
+        if session.rich_presence_lobby != 0 {
+            mac_steam_set_rich_presence(session, c"");
+        }
+        if session.lobby_id != 0 and session.matchmaking != 0 and session.fn_leave_lobby != 0 {
+            // SAFETY: fn_leave_lobby is SteamAPI_ISteamMatchmaking_LeaveLobby.
+            let f_leave = unsafe cast<extern "c" fn(usize, u64) -> void>(unsafe ptr_from_int<ptr<const u8>>(session.fn_leave_lobby));
+            // SAFETY: as above.
+            unsafe f_leave(session.matchmaking, cast<u64>(session.lobby_id));
+        }
+        if session.fn_shutdown != 0 {
+            // SAFETY: fn_shutdown is SteamAPI_Shutdown.
+            let f_down = unsafe cast<extern "c" fn() -> void>(unsafe ptr_from_int<ptr<const u8>>(session.fn_shutdown));
+            // SAFETY: as above.
+            unsafe f_down();
+        }
+    }
+    if session.lib != 0 {
+        // SAFETY: lib came from dlopen.
+        unsafe dlclose(session.lib);
+    }
+    session = new_steam_session();
+}

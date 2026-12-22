@@ -1,0 +1,1046 @@
+import std;
+import std::mem;
+
+pub fn net_max_peers() -> i64 {
+    return 8;
+}
+
+pub fn net_max_packet() -> i64 {
+    return 65536;
+}
+
+pub fn net_packet_cap() -> i64 {
+    return 4096;
+}
+
+pub fn net_max_poll() -> i64 {
+    return 200;
+}
+
+pub fn net_max_name() -> i64 {
+    return 64;
+}
+
+pub fn net_queue_cap() -> i64 {
+    return 64;
+}
+
+pub fn net_queue_bytes() -> i64 {
+    return 32768;
+}
+
+pub fn net_join_idle() -> i64 {
+    return 0;
+}
+
+pub fn net_join_ok() -> i64 {
+    return 1;
+}
+
+pub fn net_join_failed() -> i64 {
+    return 2;
+}
+
+pub fn net_cmd_none() -> i64 {
+    return 0;
+}
+
+pub fn net_cmd_host() -> i64 {
+    return 1;
+}
+
+pub fn net_cmd_join() -> i64 {
+    return 2;
+}
+
+pub fn net_cmd_leave() -> i64 {
+    return 3;
+}
+
+pub fn net_cmd_invite() -> i64 {
+    return 4;
+}
+
+pub fn net_cmd_send() -> i64 {
+    return 5;
+}
+
+pub fn net_cmd_set_joinable() -> i64 {
+    return 6;
+}
+
+pub fn net_send_unreliable() -> i64 {
+    return 0;
+}
+
+pub fn net_send_reliable() -> i64 {
+    return 1;
+}
+
+pub struct NetLobby {
+    pub available: bool,
+    pub in_lobby: bool,
+    pub lobby_id: i64,
+    pub my_id: i64,
+    pub host_id: i64,
+    pub member_count: i64,
+    pub member_ids: [8]i64,
+    pub member_names: [8][64]u8,
+    pub member_name_lens: [8]i64,
+    pub join_state: i64,
+    pub members_dirty: bool,
+    pub pending_join_lobby: i64,
+}
+
+pub fn new_net_lobby() -> NetLobby {
+    return NetLobby { available: false, in_lobby: false, lobby_id: 0, my_id: 0, host_id: 0, member_count: 0, member_ids: [8]i64{}, member_names: [8][64]u8{}, member_name_lens: [8]i64{}, join_state: net_join_idle(), members_dirty: false, pending_join_lobby: 0 };
+}
+
+pub fn reset_net_lobby(var lobby: NetLobby) -> void {
+    lobby.available = false;
+    lobby.in_lobby = false;
+    lobby.lobby_id = 0;
+    lobby.my_id = 0;
+    lobby.host_id = 0;
+    lobby.member_count = 0;
+    for 0..net_max_peers() |i| {
+        lobby.member_ids[i] = 0;
+        lobby.member_name_lens[i] = 0;
+        for 0..net_max_name() |j| {
+            lobby.member_names[i][j] = 0;
+        }
+    }
+    lobby.join_state = net_join_idle();
+    lobby.members_dirty = false;
+    lobby.pending_join_lobby = 0;
+}
+
+pub fn net_lobby_clear_membership(var lobby: NetLobby) -> void {
+    let had = lobby.in_lobby or lobby.lobby_id != 0 or lobby.member_count != 0 or lobby.host_id != 0;
+    lobby.in_lobby = false;
+    lobby.lobby_id = 0;
+    lobby.host_id = 0;
+    lobby.member_count = 0;
+    for 0..net_max_peers() |i| {
+        lobby.member_ids[i] = 0;
+        lobby.member_name_lens[i] = 0;
+    }
+    if had {
+        lobby.members_dirty = true;
+    }
+}
+
+pub fn net_is_host(lobby: NetLobby) -> bool {
+    return lobby.in_lobby and lobby.my_id != 0 and lobby.my_id == lobby.host_id;
+}
+
+pub fn net_member_slot(lobby: NetLobby, peer_id: i64) -> i64 {
+    if peer_id == 0 {
+        return -1;
+    }
+    var count = lobby.member_count;
+    if count > net_max_peers() {
+        count = net_max_peers();
+    }
+    for 0..count |i| {
+        if lobby.member_ids[i] == peer_id {
+            return i;
+        }
+    }
+    return -1;
+}
+
+pub fn net_is_member(lobby: NetLobby, peer_id: i64) -> bool {
+    return net_member_slot(lobby, peer_id) >= 0;
+}
+
+pub fn net_set_member_name(var lobby: NetLobby, slot: i64, name: []u8) -> void {
+    if slot < 0 or slot >= net_max_peers() {
+        return;
+    }
+    var n = mem::len(name);
+    if n > net_max_name() {
+        n = net_max_name();
+    }
+    for 0..n |i| {
+        lobby.member_names[slot][i] = name[i];
+    }
+    for n..net_max_name() |i| {
+        lobby.member_names[slot][i] = 0;
+    }
+    lobby.member_name_lens[slot] = n;
+}
+
+pub fn net_member_name_copy(lobby: NetLobby, slot: i64, var out: []u8) -> i64 {
+    if slot < 0 or slot >= net_max_peers() {
+        return 0;
+    }
+    var n = lobby.member_name_lens[slot];
+    if n < 0 {
+        return 0;
+    }
+    if n > net_max_name() {
+        n = net_max_name();
+    }
+    let cap = mem::len(out);
+    if n > cap {
+        n = cap;
+    }
+    for 0..n |i| {
+        out[i] = lobby.member_names[slot][i];
+    }
+    return n;
+}
+
+pub fn net_parse_i64(text: []u8) -> i64 {
+    var start = 0;
+    var end = mem::len(text);
+    if end >= 2 and ((text[0] == 34 and text[end - 1] == 34) or (text[0] == 39 and text[end - 1] == 39)) {
+        start = 1;
+        end = end - 1;
+    }
+    if start >= end {
+        return 0;
+    }
+    var acc: i64 = 0;
+    for start..end |i| {
+        let ch = text[i];
+        if ch < 48 or ch > 57 {
+            return 0;
+        }
+        let digit = cast<i64>(ch - 48);
+        if acc > (9223372036854775807 - digit) / 10 {
+            return 0;
+        }
+        acc = acc * 10 + digit;
+    }
+    return acc;
+}
+
+pub fn net_parse_connect_lobby_pair(arg: []u8, next: []u8) -> i64 {
+    if mem::equal_bytes(arg, "+connect_lobby") {
+        return net_parse_i64(next);
+    }
+    let prefix = "+connect_lobby=";
+    let plen = mem::len(prefix);
+    if mem::len(arg) > plen and mem::equal_bytes(arg[0..plen], prefix) {
+        return net_parse_i64(arg[plen..mem::len(arg)]);
+    }
+    return 0;
+}
+
+fn net_is_space(ch: u8) -> bool {
+    return ch == 32 or ch == 9 or ch == 10 or ch == 13 or ch == 0;
+}
+
+pub fn net_parse_connect_lobby_arg(args: []u8) -> i64 {
+    let n = mem::len(args);
+    var pos = 0;
+    var want_next = false;
+    while pos < n {
+        while pos < n and net_is_space(args[pos]) {
+            pos = pos + 1;
+        }
+        if pos >= n {
+            break;
+        }
+        let start = pos;
+        while pos < n and !net_is_space(args[pos]) {
+            pos = pos + 1;
+        }
+        let tok = args[start..pos];
+        if want_next {
+            let parsed = net_parse_i64(tok);
+            if parsed > 0 {
+                return parsed;
+            }
+            want_next = false;
+        }
+        if mem::equal_bytes(tok, "+connect_lobby") {
+            want_next = true;
+        } else {
+            let inline_id = net_parse_connect_lobby_pair(tok, "");
+            if inline_id > 0 {
+                return inline_id;
+            }
+        }
+    }
+    return 0;
+}
+
+pub struct NetPacket {
+    pub from_id: i64,
+    pub len: i64,
+    pub data: [4096]u8,
+}
+
+pub fn new_net_packet() -> NetPacket {
+    return NetPacket { from_id: 0, len: 0, data: [4096]u8{} };
+}
+
+pub struct NetInbox {
+    pub count: i64,
+    pub dropped: i64,
+    pub from_id: [64]i64,
+    pub offset: [64]i64,
+    pub length: [64]i64,
+    pub buf: [32768]u8,
+    pub used: i64,
+}
+
+pub fn new_net_inbox() -> NetInbox {
+    return NetInbox { count: 0, dropped: 0, from_id: [64]i64{}, offset: [64]i64{}, length: [64]i64{}, buf: [32768]u8{}, used: 0 };
+}
+
+pub fn reset_net_inbox(var inbox: NetInbox) -> void {
+    inbox.count = 0;
+    inbox.dropped = 0;
+    inbox.used = 0;
+    for 0..net_queue_cap() |i| {
+        inbox.from_id[i] = 0;
+        inbox.offset[i] = 0;
+        inbox.length[i] = 0;
+    }
+}
+
+pub fn net_inbox_clear(var inbox: NetInbox) -> void {
+    inbox.count = 0;
+    inbox.used = 0;
+}
+
+pub fn net_inbox_push(var inbox: NetInbox, from_id: i64, data: []u8) -> bool {
+    let n = mem::len(data);
+    if n <= 0 or n > net_packet_cap() {
+        inbox.dropped = inbox.dropped + 1;
+        return false;
+    }
+    if inbox.count >= net_queue_cap() or inbox.used + n > net_queue_bytes() {
+        inbox.dropped = inbox.dropped + 1;
+        return false;
+    }
+    let idx = inbox.count;
+    let off = inbox.used;
+    inbox.from_id[idx] = from_id;
+    inbox.offset[idx] = off;
+    inbox.length[idx] = n;
+    for 0..n |i| {
+        inbox.buf[off + i] = data[i];
+    }
+    inbox.used = off + n;
+    inbox.count = idx + 1;
+    return true;
+}
+
+pub fn net_inbox_read(inbox: NetInbox, index: i64, var out: NetPacket) -> bool {
+    if index < 0 or index >= inbox.count {
+        return false;
+    }
+    let off = inbox.offset[index];
+    let n = inbox.length[index];
+    if n < 0 or n > net_packet_cap() or off < 0 or off + n > net_queue_bytes() {
+        return false;
+    }
+    out.from_id = inbox.from_id[index];
+    out.len = n;
+    for 0..n |i| {
+        out.data[i] = inbox.buf[off + i];
+    }
+    return true;
+}
+
+pub fn net_inbox_copy(inbox: NetInbox, index: i64, var dst: []u8) -> i64 {
+    if index < 0 or index >= inbox.count {
+        return 0;
+    }
+    let off = inbox.offset[index];
+    var n = inbox.length[index];
+    if n < 0 or off < 0 or off + n > net_queue_bytes() {
+        return 0;
+    }
+    let cap = mem::len(dst);
+    if n > cap {
+        n = cap;
+    }
+    for 0..n |i| {
+        dst[i] = inbox.buf[off + i];
+    }
+    return n;
+}
+
+pub struct NetOutbox {
+    pub count: i64,
+    pub dropped: i64,
+    pub kind: [64]i64,
+    pub a: [64]i64,
+    pub b: [64]i64,
+    pub offset: [64]i64,
+    pub length: [64]i64,
+    pub buf: [32768]u8,
+    pub used: i64,
+}
+
+pub fn new_net_outbox() -> NetOutbox {
+    return NetOutbox { count: 0, dropped: 0, kind: [64]i64{}, a: [64]i64{}, b: [64]i64{}, offset: [64]i64{}, length: [64]i64{}, buf: [32768]u8{}, used: 0 };
+}
+
+pub fn reset_net_outbox(var outbox: NetOutbox) -> void {
+    outbox.count = 0;
+    outbox.dropped = 0;
+    outbox.used = 0;
+    for 0..net_queue_cap() |i| {
+        outbox.kind[i] = 0;
+        outbox.a[i] = 0;
+        outbox.b[i] = 0;
+        outbox.offset[i] = 0;
+        outbox.length[i] = 0;
+    }
+}
+
+pub fn net_outbox_clear(var outbox: NetOutbox) -> void {
+    outbox.count = 0;
+    outbox.used = 0;
+}
+
+fn net_outbox_push(var outbox: NetOutbox, kind: i64, a: i64, b: i64, data: []u8) -> bool {
+    let n = mem::len(data);
+    if n > net_packet_cap() {
+        outbox.dropped = outbox.dropped + 1;
+        return false;
+    }
+    if outbox.count >= net_queue_cap() or outbox.used + n > net_queue_bytes() {
+        outbox.dropped = outbox.dropped + 1;
+        return false;
+    }
+    let idx = outbox.count;
+    let off = outbox.used;
+    outbox.kind[idx] = kind;
+    outbox.a[idx] = a;
+    outbox.b[idx] = b;
+    outbox.offset[idx] = off;
+    outbox.length[idx] = n;
+    for 0..n |i| {
+        outbox.buf[off + i] = data[i];
+    }
+    outbox.used = off + n;
+    outbox.count = idx + 1;
+    return true;
+}
+
+pub fn cmd_host(var outbox: NetOutbox, max_members: i64, friends_only: bool) -> bool {
+    var clamped = max_members;
+    if clamped < 1 {
+        clamped = 1;
+    }
+    if clamped > net_max_peers() {
+        clamped = net_max_peers();
+    }
+    var f = 0;
+    if friends_only {
+        f = 1;
+    }
+    return net_outbox_push(var outbox, net_cmd_host(), clamped, f, "");
+}
+
+pub fn cmd_join(var outbox: NetOutbox, lobby_id: i64) -> bool {
+    if lobby_id <= 0 {
+        return false;
+    }
+    return net_outbox_push(var outbox, net_cmd_join(), lobby_id, 0, "");
+}
+
+pub fn cmd_leave(var outbox: NetOutbox) -> bool {
+    return net_outbox_push(var outbox, net_cmd_leave(), 0, 0, "");
+}
+
+pub fn cmd_invite(var outbox: NetOutbox) -> bool {
+    return net_outbox_push(var outbox, net_cmd_invite(), 0, 0, "");
+}
+
+pub fn cmd_send(var outbox: NetOutbox, peer_id: i64, data: []u8) -> bool {
+    if mem::len(data) <= 0 or mem::len(data) > net_packet_cap() {
+        outbox.dropped = outbox.dropped + 1;
+        return false;
+    }
+    return net_outbox_push(var outbox, net_cmd_send(), peer_id, net_send_reliable(), data);
+}
+
+pub fn cmd_send_unreliable(var outbox: NetOutbox, peer_id: i64, data: []u8) -> bool {
+    if mem::len(data) <= 0 or mem::len(data) > net_packet_cap() {
+        outbox.dropped = outbox.dropped + 1;
+        return false;
+    }
+    return net_outbox_push(var outbox, net_cmd_send(), peer_id, net_send_unreliable(), data);
+}
+
+pub fn cmd_set_joinable(var outbox: NetOutbox, joinable: bool) -> bool {
+    var flag = 0;
+    if joinable {
+        flag = 1;
+    }
+    return net_outbox_push(var outbox, net_cmd_set_joinable(), flag, 0, "");
+}
+
+struct LoopRoom {
+    active: bool,
+    lobby_id: i64,
+    host_id: i64,
+    max_members: i64,
+    friends_only: bool,
+    joinable: bool,
+    member_count: i64,
+    members: [8]i64,
+}
+
+fn new_loop_room() -> LoopRoom {
+    return LoopRoom { active: false, lobby_id: 0, host_id: 0, max_members: 0, friends_only: false, joinable: false, member_count: 0, members: [8]i64{} };
+}
+
+pub struct LoopNet {
+    pub next_lobby_id: i64,
+    pub peer_count: i64,
+    pub peer_ids: [8]i64,
+    pub peer_names: [8][64]u8,
+    pub peer_name_lens: [8]i64,
+    pub peer_join_state: [8]i64,
+    pub invite_count: i64,
+    pub rejected: i64,
+    rooms: [4]LoopRoom,
+    q_count: i64,
+    q_to: [256]i64,
+    q_from: [256]i64,
+    q_off: [256]i64,
+    q_len: [256]i64,
+    q_buf: [65536]u8,
+    q_used: i64,
+}
+
+pub fn new_loop_net() -> LoopNet {
+    return LoopNet { next_lobby_id: 109775240000000001, peer_count: 0, peer_ids: [8]i64{}, peer_names: [8][64]u8{}, peer_name_lens: [8]i64{}, peer_join_state: [8]i64{}, invite_count: 0, rejected: 0, rooms: [4]LoopRoom{ new_loop_room(), new_loop_room(), new_loop_room(), new_loop_room() }, q_count: 0, q_to: [256]i64{}, q_from: [256]i64{}, q_off: [256]i64{}, q_len: [256]i64{}, q_buf: [65536]u8{}, q_used: 0 };
+}
+
+fn loop_find_peer(net: LoopNet, peer_id: i64) -> i64 {
+    for 0..net.peer_count |i| {
+        if net.peer_ids[i] == peer_id {
+            return i;
+        }
+    }
+    return -1;
+}
+
+pub fn loop_register_peer(var net: LoopNet, peer_id: i64, name: []u8) -> i64 {
+    if peer_id == 0 {
+        return -1;
+    }
+    var slot = loop_find_peer(net, peer_id);
+    if slot < 0 {
+        if net.peer_count >= net_max_peers() {
+            return -1;
+        }
+        slot = net.peer_count;
+        net.peer_count = net.peer_count + 1;
+        net.peer_ids[slot] = peer_id;
+        net.peer_join_state[slot] = net_join_idle();
+    }
+    var n = mem::len(name);
+    if n > net_max_name() {
+        n = net_max_name();
+    }
+    for 0..n |i| {
+        net.peer_names[slot][i] = name[i];
+    }
+    for n..net_max_name() |i| {
+        net.peer_names[slot][i] = 0;
+    }
+    net.peer_name_lens[slot] = n;
+    return slot;
+}
+
+fn loop_ensure_peer(var net: LoopNet, peer_id: i64) -> i64 {
+    let existing = loop_find_peer(net, peer_id);
+    if existing >= 0 {
+        return existing;
+    }
+    var fallback = [32]u8{};
+    let flen = net_format_u64_cstr(peer_id, var fallback);
+    let view = fallback.as_bytes();
+    return loop_register_peer(var net, peer_id, view[0..flen]);
+}
+
+fn loop_room_of_peer(net: LoopNet, peer_id: i64) -> i64 {
+    if peer_id == 0 {
+        return -1;
+    }
+    for 0..4 |r| {
+        if net.rooms[r].active {
+            for 0..net.rooms[r].member_count |m| {
+                if net.rooms[r].members[m] == peer_id {
+                    return r;
+                }
+            }
+        }
+    }
+    return -1;
+}
+
+fn loop_room_by_id(net: LoopNet, lobby_id: i64) -> i64 {
+    if lobby_id <= 0 {
+        return -1;
+    }
+    for 0..4 |r| {
+        if net.rooms[r].active and net.rooms[r].lobby_id == lobby_id {
+            return r;
+        }
+    }
+    return -1;
+}
+
+fn loop_room_has_member(room: LoopRoom, peer_id: i64) -> bool {
+    if !room.active or peer_id == 0 {
+        return false;
+    }
+    for 0..room.member_count |m| {
+        if room.members[m] == peer_id {
+            return true;
+        }
+    }
+    return false;
+}
+
+pub fn loop_leave(var net: LoopNet, peer_id: i64) -> void {
+    let r = loop_room_of_peer(net, peer_id);
+    if r >= 0 {
+        var found = -1;
+        for 0..net.rooms[r].member_count |m| {
+            if net.rooms[r].members[m] == peer_id {
+                found = m;
+                break;
+            }
+        }
+        if found >= 0 {
+            let last = net.rooms[r].member_count - 1;
+            for found..last |m| {
+                net.rooms[r].members[m] = net.rooms[r].members[m + 1];
+            }
+            net.rooms[r].members[last] = 0;
+            net.rooms[r].member_count = last;
+            if net.rooms[r].member_count == 0 {
+                net.rooms[r] = new_loop_room();
+            } else if net.rooms[r].host_id == peer_id {
+                net.rooms[r].host_id = net.rooms[r].members[0];
+            }
+        }
+    }
+    let slot = loop_find_peer(net, peer_id);
+    if slot >= 0 {
+        net.peer_join_state[slot] = net_join_idle();
+    }
+}
+
+pub fn loop_host(var net: LoopNet, peer_id: i64, max_members: i64, friends_only: bool) -> i64 {
+    if peer_id == 0 {
+        return 0;
+    }
+    let slot = loop_ensure_peer(var net, peer_id);
+    if slot < 0 {
+        return 0;
+    }
+    loop_leave(var net, peer_id);
+    var free_room = -1;
+    for 0..4 |r| {
+        if !net.rooms[r].active {
+            free_room = r;
+            break;
+        }
+    }
+    if free_room < 0 {
+        net.peer_join_state[slot] = net_join_failed();
+        return 0;
+    }
+    var cap = max_members;
+    if cap < 1 {
+        cap = 1;
+    }
+    if cap > net_max_peers() {
+        cap = net_max_peers();
+    }
+    let lid = net.next_lobby_id;
+    net.next_lobby_id = lid + 1;
+    net.rooms[free_room] = new_loop_room();
+    net.rooms[free_room].active = true;
+    net.rooms[free_room].lobby_id = lid;
+    net.rooms[free_room].host_id = peer_id;
+    net.rooms[free_room].max_members = cap;
+    net.rooms[free_room].friends_only = friends_only;
+    net.rooms[free_room].joinable = true;
+    net.rooms[free_room].member_count = 1;
+    net.rooms[free_room].members[0] = peer_id;
+    net.peer_join_state[slot] = net_join_ok();
+    return lid;
+}
+
+pub fn loop_join(var net: LoopNet, peer_id: i64, lobby_id: i64) -> bool {
+    if peer_id == 0 {
+        return false;
+    }
+    let slot = loop_ensure_peer(var net, peer_id);
+    if slot < 0 {
+        return false;
+    }
+    let r = loop_room_by_id(net, lobby_id);
+    if r < 0 {
+        net.peer_join_state[slot] = net_join_failed();
+        return false;
+    }
+    if loop_room_has_member(net.rooms[r], peer_id) {
+        net.peer_join_state[slot] = net_join_ok();
+        return true;
+    }
+    if !net.rooms[r].joinable or net.rooms[r].member_count >= net.rooms[r].max_members {
+        net.peer_join_state[slot] = net_join_failed();
+        return false;
+    }
+    loop_leave(var net, peer_id);
+    let idx = net.rooms[r].member_count;
+    net.rooms[r].members[idx] = peer_id;
+    net.rooms[r].member_count = idx + 1;
+    net.peer_join_state[slot] = net_join_ok();
+    return true;
+}
+
+pub fn loop_set_joinable(var net: LoopNet, peer_id: i64, joinable: bool) -> bool {
+    let r = loop_room_of_peer(net, peer_id);
+    if r < 0 or net.rooms[r].host_id != peer_id {
+        return false;
+    }
+    net.rooms[r].joinable = joinable;
+    return true;
+}
+
+fn loop_enqueue_one(var net: LoopNet, from_id: i64, to_id: i64, data: []u8) -> bool {
+    let n = mem::len(data);
+    if n <= 0 or n > net_packet_cap() {
+        net.rejected = net.rejected + 1;
+        return false;
+    }
+    if net.q_count >= 256 or net.q_used + n > 65536 {
+        net.rejected = net.rejected + 1;
+        return false;
+    }
+    let idx = net.q_count;
+    let off = net.q_used;
+    net.q_from[idx] = from_id;
+    net.q_to[idx] = to_id;
+    net.q_off[idx] = off;
+    net.q_len[idx] = n;
+    for 0..n |i| {
+        net.q_buf[off + i] = data[i];
+    }
+    net.q_used = off + n;
+    net.q_count = idx + 1;
+    return true;
+}
+
+pub fn loop_inject_raw(var net: LoopNet, from_peer_id: i64, to_peer_id: i64, data: []u8) -> bool {
+    return loop_enqueue_one(var net, from_peer_id, to_peer_id, data);
+}
+
+pub fn loop_send(var net: LoopNet, from_peer_id: i64, to_peer_id: i64, data: []u8) -> bool {
+    let n = mem::len(data);
+    if n <= 0 or n > net_packet_cap() {
+        net.rejected = net.rejected + 1;
+        return false;
+    }
+    let r = loop_room_of_peer(net, from_peer_id);
+    if r < 0 {
+        net.rejected = net.rejected + 1;
+        return false;
+    }
+    if to_peer_id == 0 {
+        var sent_any = true;
+        for 0..net.rooms[r].member_count |m| {
+            let target = net.rooms[r].members[m];
+            if target != from_peer_id {
+                if !loop_enqueue_one(var net, from_peer_id, target, data) {
+                    sent_any = false;
+                }
+            }
+        }
+        return sent_any;
+    }
+    if !loop_room_has_member(net.rooms[r], to_peer_id) {
+        net.rejected = net.rejected + 1;
+        return false;
+    }
+    return loop_enqueue_one(var net, from_peer_id, to_peer_id, data);
+}
+
+fn loop_sync_lobby(net: LoopNet, peer_id: i64, var lobby: NetLobby) -> void {
+    lobby.available = true;
+    lobby.my_id = peer_id;
+    let pslot = loop_find_peer(net, peer_id);
+    if pslot >= 0 {
+        lobby.join_state = net.peer_join_state[pslot];
+    } else {
+        lobby.join_state = net_join_idle();
+    }
+    let r = loop_room_of_peer(net, peer_id);
+    if r < 0 {
+        net_lobby_clear_membership(var lobby);
+        return;
+    }
+    let room = net.rooms[r];
+    var changed = !lobby.in_lobby or lobby.lobby_id != room.lobby_id or lobby.host_id != room.host_id or lobby.member_count != room.member_count;
+    for 0..room.member_count |m| {
+        if lobby.member_ids[m] != room.members[m] {
+            changed = true;
+        }
+    }
+    lobby.in_lobby = true;
+    lobby.lobby_id = room.lobby_id;
+    lobby.host_id = room.host_id;
+    lobby.member_count = room.member_count;
+    for 0..room.member_count |m| {
+        let mid = room.members[m];
+        lobby.member_ids[m] = mid;
+        let mslot = loop_find_peer(net, mid);
+        if mslot >= 0 {
+            let nlen = net.peer_name_lens[mslot];
+            lobby.member_name_lens[m] = nlen;
+            for 0..nlen |k| {
+                lobby.member_names[m][k] = net.peer_names[mslot][k];
+            }
+            for nlen..net_max_name() |k| {
+                lobby.member_names[m][k] = 0;
+            }
+        } else {
+            lobby.member_name_lens[m] = 0;
+        }
+    }
+    for room.member_count..net_max_peers() |m| {
+        lobby.member_ids[m] = 0;
+        lobby.member_name_lens[m] = 0;
+    }
+    if changed {
+        lobby.members_dirty = true;
+    }
+}
+
+pub fn loop_poll(var net: LoopNet, peer_id: i64, var lobby: NetLobby, var inbox: NetInbox) -> i64 {
+    loop_sync_lobby(net, peer_id, var lobby);
+    var delivered = 0;
+    var keep = 0;
+    var keep_used = 0;
+    for 0..net.q_count |i| {
+        let to_id = net.q_to[i];
+        let from_id = net.q_from[i];
+        let off = net.q_off[i];
+        let len = net.q_len[i];
+        if to_id == peer_id and delivered < net_max_poll() {
+            if lobby.in_lobby and net_is_member(lobby, from_id) and len > 0 and len <= net_packet_cap() {
+                let qview = net.q_buf.as_bytes();
+                if net_inbox_push(var inbox, from_id, qview[off..off + len]) {
+                    delivered = delivered + 1;
+                }
+            } else {
+                net.rejected = net.rejected + 1;
+            }
+        } else {
+            if keep != i or keep_used != off {
+                for 0..len |b| {
+                    net.q_buf[keep_used + b] = net.q_buf[off + b];
+                }
+            }
+            net.q_to[keep] = to_id;
+            net.q_from[keep] = from_id;
+            net.q_off[keep] = keep_used;
+            net.q_len[keep] = len;
+            keep = keep + 1;
+            keep_used = keep_used + len;
+        }
+    }
+    net.q_count = keep;
+    net.q_used = keep_used;
+    return delivered;
+}
+
+pub fn loop_step(var net: LoopNet, peer_id: i64, var lobby: NetLobby, var outbox: NetOutbox, var inbox: NetInbox) -> void {
+    for 0..outbox.count |i| {
+        let k = outbox.kind[i];
+        let a = outbox.a[i];
+        let b = outbox.b[i];
+        if k == net_cmd_host() {
+            loop_host(var net, peer_id, a, b != 0);
+        } else if k == net_cmd_join() {
+            loop_join(var net, peer_id, a);
+        } else if k == net_cmd_leave() {
+            loop_leave(var net, peer_id);
+        } else if k == net_cmd_invite() {
+            net.invite_count = net.invite_count + 1;
+        } else if k == net_cmd_send() {
+            let off = outbox.offset[i];
+            let len = outbox.length[i];
+            if len > 0 and off >= 0 and off + len <= net_queue_bytes() {
+                let oview = outbox.buf.as_bytes();
+                loop_send(var net, peer_id, a, oview[off..off + len]);
+            }
+        } else if k == net_cmd_set_joinable() {
+            loop_set_joinable(var net, peer_id, a != 0);
+        }
+    }
+    net_outbox_clear(var outbox);
+    loop_poll(var net, peer_id, var lobby, var inbox);
+}
+
+pub fn net_u32_le(buf: []u8, at: i64) -> u32 {
+    return cast<u32>(buf[at]) + cast<u32>(buf[at + 1]) * 256 + cast<u32>(buf[at + 2]) * 65536 + cast<u32>(buf[at + 3]) * 16777216;
+}
+
+pub fn net_i32_le(buf: []u8, at: i64) -> i32 {
+    return cast<i32>(net_u32_le(buf, at));
+}
+
+pub fn net_u64_le(buf: []u8, at: i64) -> u64 {
+    let lo = cast<u64>(net_u32_le(buf, at));
+    let hi = cast<u64>(net_u32_le(buf, at + 4));
+    return lo + (hi << 32);
+}
+
+pub fn net_format_u64_cstr(value: i64, var out: [32]u8) -> i64 {
+    for 0..32 |i| {
+        out[i] = 0;
+    }
+    if value <= 0 {
+        out[0] = 48;
+        return 1;
+    }
+    var rev = [32]u8{};
+    var n = 0;
+    var v = value;
+    while v > 0 and n < 30 {
+        rev[n] = cast<u8>(48 + v % 10);
+        v = v / 10;
+        n = n + 1;
+    }
+    for 0..n |i| {
+        out[i] = rev[n - 1 - i];
+    }
+    out[n] = 0;
+    return n;
+}
+
+pub fn net_format_connect_lobby(lobby_id: i64, var out: [64]u8) -> i64 {
+    for 0..64 |i| {
+        out[i] = 0;
+    }
+    let prefix = "+connect_lobby ";
+    let plen = mem::len(prefix);
+    for 0..plen |i| {
+        out[i] = prefix[i];
+    }
+    var digits = [32]u8{};
+    let dlen = net_format_u64_cstr(lobby_id, var digits);
+    for 0..dlen |i| {
+        out[plen + i] = digits[i];
+    }
+    out[plen + dlen] = 0;
+    return plen + dlen;
+}
+
+pub struct SteamSession {
+    pub available: bool,
+    pub initialized: bool,
+    pub my_id: i64,
+    pub lobby_id: i64,
+    pub pending_join_lobby: i64,
+    lib: usize,
+    user: usize,
+    friends: usize,
+    matchmaking: usize,
+    networking: usize,
+    utils: usize,
+    pipe: i32,
+    use_manual_dispatch: bool,
+    pending_create_call: u64,
+    pending_join_call: u64,
+    rich_presence_lobby: i64,
+    fn_run_callbacks: usize,
+    fn_shutdown: usize,
+    fn_get_hsteam_pipe: usize,
+    fn_md_init: usize,
+    fn_md_run_frame: usize,
+    fn_md_get_next: usize,
+    fn_md_free_last: usize,
+    fn_md_get_call_result: usize,
+    fn_get_steam_id: usize,
+    fn_get_persona_name: usize,
+    fn_invite_dialog: usize,
+    fn_set_rich_presence: usize,
+    fn_create_lobby: usize,
+    fn_join_lobby: usize,
+    fn_leave_lobby: usize,
+    fn_set_lobby_joinable: usize,
+    fn_set_lobby_data: usize,
+    fn_get_lobby_owner: usize,
+    fn_get_num_lobby_members: usize,
+    fn_get_lobby_member_by_index: usize,
+    fn_accept_p2p: usize,
+    fn_close_p2p: usize,
+    fn_send_p2p: usize,
+    fn_is_p2p_avail: usize,
+    fn_read_p2p: usize,
+    fn_is_api_call_completed: usize,
+    fn_get_api_call_result: usize,
+}
+
+pub fn new_steam_session() -> SteamSession {
+    return SteamSession { available: false, initialized: false, my_id: 0, lobby_id: 0, pending_join_lobby: 0, lib: 0, user: 0, friends: 0, matchmaking: 0, networking: 0, utils: 0, pipe: 0, use_manual_dispatch: false, pending_create_call: 0, pending_join_call: 0, rich_presence_lobby: 0, fn_run_callbacks: 0, fn_shutdown: 0, fn_get_hsteam_pipe: 0, fn_md_init: 0, fn_md_run_frame: 0, fn_md_get_next: 0, fn_md_free_last: 0, fn_md_get_call_result: 0, fn_get_steam_id: 0, fn_get_persona_name: 0, fn_invite_dialog: 0, fn_set_rich_presence: 0, fn_create_lobby: 0, fn_join_lobby: 0, fn_leave_lobby: 0, fn_set_lobby_joinable: 0, fn_set_lobby_data: 0, fn_get_lobby_owner: 0, fn_get_num_lobby_members: 0, fn_get_lobby_member_by_index: 0, fn_accept_p2p: 0, fn_close_p2p: 0, fn_send_p2p: 0, fn_is_p2p_avail: 0, fn_read_p2p: 0, fn_is_api_call_completed: 0, fn_get_api_call_result: 0 };
+}
+
+pub fn steam_session_open(app_id: i64) -> SteamSession {
+    comptime if std::target::is_windows() {
+        return win_steam_open(app_id);
+    } else {
+        comptime if std::target::is_darwin() {
+            return mac_steam_open(app_id);
+        }
+    }
+    return new_steam_session();
+}
+
+pub fn steam_session_step(var session: SteamSession, var lobby: NetLobby, var outbox: NetOutbox, var inbox: NetInbox) -> void {
+    comptime if std::target::is_windows() {
+        win_steam_step(var session, var lobby, var outbox, var inbox);
+        return;
+    } else {
+        comptime if std::target::is_darwin() {
+            mac_steam_step(var session, var lobby, var outbox, var inbox);
+            return;
+        }
+    }
+    lobby.available = false;
+    net_outbox_clear(var outbox);
+}
+
+pub fn steam_session_set_lobby_data(session: SteamSession, key: []u8, value: []u8) -> bool {
+    comptime if std::target::is_windows() {
+        return win_steam_set_lobby_data(session, key, value);
+    } else {
+        comptime if std::target::is_darwin() {
+            return mac_steam_set_lobby_data(session, key, value);
+        }
+    }
+    return false;
+}
+
+pub fn steam_session_close(var session: SteamSession) -> void {
+    comptime if std::target::is_windows() {
+        win_steam_close(var session);
+        return;
+    } else {
+        comptime if std::target::is_darwin() {
+            mac_steam_close(var session);
+            return;
+        }
+    }
+    session = new_steam_session();
+}
