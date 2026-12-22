@@ -2,6 +2,7 @@
 
 ゲームが使う kega のバージョンを上げる時に読む。engine・host・ツールの変更のうち、**今のゲームをそのままでは通らなくする物** (名前や引数の変更、消した物、既定の動きの変更) だけを、新しい順に 1 行ずつ書く: 入れた commit の日付・何が変わったか・ゲームの直し方。足しただけの変更は書かない (commit の履歴で足りる)。
 
+- 2026-12-22 kizu の固定版を v0.44.1 に上げた。kega を更新したら `kugi sync` で固定版を入れ、`./kega verify <ゲーム>` を実行する。手動で kizu を指定している場合は v0.44.1 の実行ファイルと標準ライブラリに切り替える。
 - 2026-12-22 kizu の固定版を v0.44.0 に上げた。kega を更新したら `kugi sync` で固定版を入れ、`./kega verify <ゲーム>` を実行する。手動で kizu を指定している場合は v0.44.0 の実行ファイルと標準ライブラリに切り替える。1 行文字列の `\` エスケープ (`"\\"` 等)・`std::rand::Rng` の SplitMix64 化 (固定リプレイやバランスの乱数列が変わる) と `below` の正整数制約・`Array.push_alloc`・`std::time::monotonic_millis`・レシーバメソッドの `pub` 厳格化に追従し、旧ルール `string-escape-*` を外した。
 - 2026-12-13 `./kega build <ゲーム> win` が配布用 GUI (`build/<名前>-win/<名前>.exe`) と開発・CI 用 CLI (`build/<名前>-win-cli.exe`) の 2 本を出力するようになった。`win_bundled()` は PE ヘッダの Subsystem (と `KEGA_HEADLESS=1`) で判定する。CLI で `shot`・`assets` を呼ぶ手順は `<名前>-win-cli.exe` または `KEGA_HEADLESS=1` に切り替える。
 - 2026-12-13 Windows のアセットを exe から分離した。配布・コピー時は `<名前>.exe` と `<名前>.pak` を同じフォルダに置く。改名時は両方の拡張子の前を揃える。
