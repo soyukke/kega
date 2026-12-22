@@ -1,0 +1,288 @@
+import probe::engine;
+import std;
+import std::mem;
+
+fn assert_true(cond: bool, label: []u8) -> bool {
+    if !cond {
+        print("FAIL:");
+        print(label);
+        return false;
+    }
+    return true;
+}
+
+fn test_constants_and_args() -> bool {
+    var ok = true;
+    ok = ok and assert_true(engine::feature_p2p() == 32768, "feature_p2p");
+    ok = ok and assert_true(engine::net_max_peers() == 8, "net_max_peers");
+    ok = ok and assert_true(engine::net_max_packet() == 65536, "net_max_packet");
+    ok = ok and assert_true(engine::net_max_poll() == 200, "net_max_poll");
+    ok = ok and assert_true(engine::net_max_name() == 64, "net_max_name");
+    ok = ok and assert_true(engine::net_parse_connect_lobby_arg("+connect_lobby 109775240917154222") == 109775240917154222, "arg_basic");
+    ok = ok and assert_true(engine::net_parse_connect_lobby_arg("app --lang en +connect_lobby 109775240917154222 --dev") == 109775240917154222, "arg_middle");
+    ok = ok and assert_true(engine::net_parse_connect_lobby_arg("+connect_lobby=109775240917154222") == 109775240917154222, "arg_equals");
+    ok = ok and assert_true(engine::net_parse_connect_lobby_arg("+connect_lobby \"109775240917154222\"") == 109775240917154222, "arg_quoted");
+    ok = ok and assert_true(engine::net_parse_connect_lobby_arg("+connect_lobby_other 12345") == 0, "arg_other");
+    ok = ok and assert_true(engine::net_parse_connect_lobby_arg("+connect_lobby abc") == 0, "arg_alpha");
+    ok = ok and assert_true(engine::net_parse_connect_lobby_arg("+connect_lobby") == 0, "arg_missing");
+    ok = ok and assert_true(engine::net_parse_connect_lobby_arg("") == 0, "arg_empty");
+    ok = ok and assert_true(engine::net_parse_connect_lobby_pair("+connect_lobby", "109775240917154222") == 109775240917154222, "pair_space");
+    ok = ok and assert_true(engine::net_parse_connect_lobby_pair("+connect_lobby=42", "") == 42, "pair_eq");
+    return ok;
+}
+
+fn test_loop_4_peers() -> bool {
+    var ok = true;
+    var net = engine::new_loop_net();
+    let p1: i64 = 76561198000000001;
+    let p2: i64 = 76561198000000002;
+    let p3: i64 = 76561198000000003;
+    let p4: i64 = 76561198000000004;
+    let p5: i64 = 76561198000000005;
+    let outsider: i64 = 76561198000000099;
+    engine::loop_register_peer(var net, p1, "Alice");
+    engine::loop_register_peer(var net, p2, "Bob");
+    engine::loop_register_peer(var net, p3, "Carol");
+    engine::loop_register_peer(var net, p4, "Dave");
+    engine::loop_register_peer(var net, p5, "Eve");
+
+    var l1 = engine::new_net_lobby();
+    var l2 = engine::new_net_lobby();
+    var l3 = engine::new_net_lobby();
+    var l4 = engine::new_net_lobby();
+    var l5 = engine::new_net_lobby();
+    var out = engine::new_net_outbox();
+    var in1 = engine::new_net_inbox();
+    var in2 = engine::new_net_inbox();
+    var in3 = engine::new_net_inbox();
+    var in4 = engine::new_net_inbox();
+    var in5 = engine::new_net_inbox();
+
+    engine::cmd_host(var out, 4, true);
+    engine::loop_step(var net, p1, var l1, var out, var in1);
+    ok = ok and assert_true(l1.available and l1.in_lobby and l1.lobby_id > 0, "p1_hosted");
+    ok = ok and assert_true(engine::net_is_host(l1) and l1.member_count == 1 and l1.members_dirty, "p1_is_host");
+    let lid = l1.lobby_id;
+    l1.members_dirty = false;
+
+    engine::cmd_join(var out, lid);
+    engine::loop_step(var net, p2, var l2, var out, var in2);
+    engine::cmd_join(var out, lid);
+    engine::loop_step(var net, p3, var l3, var out, var in3);
+    engine::cmd_join(var out, lid);
+    engine::loop_step(var net, p4, var l4, var out, var in4);
+
+    engine::loop_poll(var net, p1, var l1, var in1);
+    engine::loop_poll(var net, p2, var l2, var in2);
+    engine::loop_poll(var net, p3, var l3, var in3);
+    ok = ok and assert_true(l1.member_count == 4 and l1.members_dirty, "p1_sees_4");
+    ok = ok and assert_true(l2.member_count == 4 and !engine::net_is_host(l2), "p2_sees_4");
+    ok = ok and assert_true(l3.member_count == 4 and l4.member_count == 4, "p3_p4_see_4");
+    ok = ok and assert_true(engine::net_member_slot(l1, p3) == 2 and engine::net_is_member(l1, p4), "slots_ok");
+    ok = ok and assert_true(!engine::net_is_member(l1, outsider), "outsider_not_member");
+
+    var name_buf = [64]u8{};
+    var nlen = 0;
+    {
+        var name_mut = name_buf.as_mut_bytes();
+        nlen = engine::net_member_name_copy(l4, 0, var name_mut);
+    }
+    let nview = name_buf.as_bytes();
+    ok = ok and assert_true(nlen == 5 and mem::equal_bytes(nview[0..nlen], "Alice"), "member_name_synced");
+
+    engine::cmd_join(var out, lid);
+    engine::loop_step(var net, p5, var l5, var out, var in5);
+    ok = ok and assert_true(!l5.in_lobby and l5.join_state == engine::net_join_failed(), "full_lobby_rejected");
+
+    engine::cmd_send(var out, p3, "ping-p3");
+    engine::loop_step(var net, p1, var l1, var out, var in1);
+    engine::loop_poll(var net, p2, var l2, var in2);
+    engine::loop_poll(var net, p3, var l3, var in3);
+    engine::loop_poll(var net, p4, var l4, var in4);
+    ok = ok and assert_true(in2.count == 0 and in3.count == 1 and in4.count == 0, "unicast_target_only");
+    var pkt = engine::new_net_packet();
+    ok = ok and assert_true(engine::net_inbox_read(in3, 0, var pkt), "unicast_read");
+    let pview = pkt.data.as_bytes();
+    ok = ok and assert_true(pkt.from_id == p1 and pkt.len == 7 and mem::equal_bytes(pview[0..pkt.len], "ping-p3"), "unicast_payload");
+    engine::net_inbox_clear(var in3);
+
+    engine::cmd_send(var out, 0, "bcast-msg");
+    engine::loop_step(var net, p2, var l2, var out, var in2);
+    engine::loop_poll(var net, p1, var l1, var in1);
+    engine::loop_poll(var net, p2, var l2, var in2);
+    engine::loop_poll(var net, p3, var l3, var in3);
+    engine::loop_poll(var net, p4, var l4, var in4);
+    ok = ok and assert_true(in1.count == 1 and in2.count == 0 and in3.count == 1 and in4.count == 1, "broadcast_others_only");
+    var copy_buf = [32]u8{};
+    var clen = 0;
+    {
+        var copy_mut = copy_buf.as_mut_bytes();
+        clen = engine::net_inbox_copy(in4, 0, var copy_mut);
+    }
+    let cview = copy_buf.as_bytes();
+    ok = ok and assert_true(in4.from_id[0] == p2 and clen == 9 and mem::equal_bytes(cview[0..clen], "bcast-msg"), "broadcast_payload");
+    engine::net_inbox_clear(var in1);
+    engine::net_inbox_clear(var in3);
+    engine::net_inbox_clear(var in4);
+
+    let rej_before = net.rejected;
+    ok = ok and assert_true(!engine::loop_send(var net, outsider, p1, "bad-send"), "non_member_send_rejected");
+    ok = ok and assert_true(!engine::loop_send(var net, p1, outsider, "bad-dest"), "non_member_dest_rejected");
+    engine::loop_inject_raw(var net, outsider, p1, "spoofed-wire");
+    engine::loop_poll(var net, p1, var l1, var in1);
+    ok = ok and assert_true(in1.count == 0 and net.rejected >= rej_before + 3, "spoofed_packet_dropped");
+
+    engine::cmd_leave(var out);
+    engine::loop_step(var net, p1, var l1, var out, var in1);
+    engine::loop_poll(var net, p2, var l2, var in2);
+    engine::loop_poll(var net, p3, var l3, var in3);
+    engine::loop_poll(var net, p4, var l4, var in4);
+    ok = ok and assert_true(!l1.in_lobby and l1.member_count == 0, "p1_left");
+    ok = ok and assert_true(l2.member_count == 3 and engine::net_is_host(l2), "host_migrated_to_p2");
+    ok = ok and assert_true(l3.host_id == p2 and l4.host_id == p2, "all_see_new_host");
+
+    engine::cmd_set_joinable(var out, false);
+    engine::loop_step(var net, p2, var l2, var out, var in2);
+    engine::cmd_join(var out, lid);
+    engine::loop_step(var net, p1, var l1, var out, var in1);
+    ok = ok and assert_true(!l1.in_lobby and l1.join_state == engine::net_join_failed(), "locked_lobby_blocks_join");
+
+    engine::cmd_set_joinable(var out, true);
+    engine::loop_step(var net, p2, var l2, var out, var in2);
+    engine::cmd_join(var out, lid);
+    engine::loop_step(var net, p1, var l1, var out, var in1);
+    ok = ok and assert_true(l1.in_lobby and l1.join_state == engine::net_join_ok() and l1.member_count == 4, "unlocked_lobby_allows_join");
+    return ok;
+}
+
+fn test_loop_8_peers() -> bool {
+    var ok = true;
+    var net = engine::new_loop_net();
+    var lob = engine::new_net_lobby();
+    var ibx = engine::new_net_inbox();
+    let base: i64 = 76561198100000001;
+    let lid = engine::loop_host(var net, base, 8, false);
+    ok = ok and assert_true(lid > 0, "8p_host");
+    for 1..8 |i| {
+        ok = ok and assert_true(engine::loop_join(var net, base + i, lid), "8p_join");
+    }
+    ok = ok and assert_true(!engine::loop_join(var net, base + 99, lid), "9th_peer_rejected");
+    for 0..8 |i| {
+        engine::reset_net_lobby(var lob);
+        engine::net_inbox_clear(var ibx);
+        engine::loop_poll(var net, base + i, var lob, var ibx);
+        ok = ok and assert_true(lob.member_count == 8 and lob.host_id == base, "8p_member_count");
+    }
+    ok = ok and assert_true(engine::loop_send(var net, base, 0, "frame-1"), "8p_bcast");
+    ok = ok and assert_true(engine::loop_send(var net, base + 7, base, "reply-8"), "8p_unicast");
+    for 0..8 |i| {
+        engine::reset_net_lobby(var lob);
+        engine::net_inbox_clear(var ibx);
+        engine::loop_poll(var net, base + i, var lob, var ibx);
+        if i == 0 {
+            ok = ok and assert_true(ibx.count == 1 and ibx.from_id[0] == base + 7, "8p_host_got_reply");
+        } else {
+            ok = ok and assert_true(ibx.count == 1 and ibx.from_id[0] == base, "8p_peer_got_bcast");
+        }
+    }
+    for 0..8 |i| {
+        engine::loop_leave(var net, base + i);
+        engine::reset_net_lobby(var lob);
+        engine::net_inbox_clear(var ibx);
+        engine::loop_poll(var net, base + i, var lob, var ibx);
+        ok = ok and assert_true(!lob.in_lobby and lob.member_count == 0, "8p_left");
+    }
+    return ok;
+}
+
+fn test_steam_absent_or_mock() -> bool {
+    var ok = true;
+    var mode_mock = false;
+    var expect_pending: i64 = 0;
+    let total = std::process::arg_count();
+    for 0..total |i| {
+        let a = std::process::arg(i) catch "";
+        if mem::equal_bytes(a, "--mock-steam") {
+            mode_mock = true;
+        }
+        var next: []u8 = "";
+        if i + 1 < total {
+            next = std::process::arg(i + 1) catch "";
+        }
+        let parsed = engine::net_parse_connect_lobby_pair(a, next);
+        if parsed > 0 {
+            expect_pending = parsed;
+        }
+    }
+    var session = engine::steam_session_open(480);
+    var lobby = engine::new_net_lobby();
+    var outbox = engine::new_net_outbox();
+    var inbox = engine::new_net_inbox();
+    if !mode_mock {
+        ok = ok and assert_true(!session.available and !session.initialized, "steam_absent_unavailable");
+        ok = ok and assert_true(session.pending_join_lobby == expect_pending, "steam_pending_arg");
+        engine::cmd_host(var outbox, 4, true);
+        engine::steam_session_step(var session, var lobby, var outbox, var inbox);
+        ok = ok and assert_true(!lobby.available and outbox.count == 0 and lobby.pending_join_lobby == expect_pending, "steam_absent_step");
+        engine::steam_session_close(var session);
+        return ok;
+    }
+    ok = ok and assert_true(session.available and session.initialized and session.my_id == 76561198000000100, "mock_steam_open");
+    engine::cmd_host(var outbox, 4, true);
+    engine::steam_session_step(var session, var lobby, var outbox, var inbox);
+    engine::steam_session_step(var session, var lobby, var outbox, var inbox);
+    ok = ok and assert_true(lobby.available and lobby.in_lobby and lobby.lobby_id == 109775240000000777, "mock_create_lobby");
+    ok = ok and assert_true(engine::net_is_host(lobby) and lobby.member_count == 2, "mock_members_2");
+    ok = ok and assert_true(engine::steam_session_set_lobby_data(session, "mode", "versus"), "mock_set_lobby_data");
+    var name_buf = [64]u8{};
+    var nlen = 0;
+    {
+        var name_mut = name_buf.as_mut_bytes();
+        nlen = engine::net_member_name_copy(lobby, 1, var name_mut);
+    }
+    let nview = name_buf.as_bytes();
+    ok = ok and assert_true(nlen == 5 and mem::equal_bytes(nview[0..nlen], "Peer2"), "mock_persona_name");
+    engine::cmd_send(var outbox, 0, "hello-steam");
+    engine::cmd_invite(var outbox);
+    engine::cmd_set_joinable(var outbox, false);
+    engine::steam_session_step(var session, var lobby, var outbox, var inbox);
+    ok = ok and assert_true(inbox.count == 1 and inbox.from_id[0] == 76561198000000200 and inbox.dropped == 2, "mock_p2p_filter_ok");
+    var pkt = engine::new_net_packet();
+    ok = ok and assert_true(engine::net_inbox_read(inbox, 0, var pkt), "mock_p2p_read");
+    let pview = pkt.data.as_bytes();
+    ok = ok and assert_true(pkt.len == 7 and mem::equal_bytes(pview[0..pkt.len], "from-p2"), "mock_p2p_payload");
+    engine::cmd_leave(var outbox);
+    engine::steam_session_step(var session, var lobby, var outbox, var inbox);
+    ok = ok and assert_true(!lobby.in_lobby and lobby.member_count == 0, "mock_leave");
+    engine::steam_session_close(var session);
+    return ok;
+}
+
+pub fn run_all() -> i64 {
+    var ok = true;
+    ok = ok and test_constants_and_args();
+    ok = ok and test_loop_4_peers();
+    ok = ok and test_loop_8_peers();
+    comptime if std::target::is_darwin() or std::target::is_windows() {
+        ok = ok and test_steam_absent_or_mock();
+    }
+    if ok {
+        return 1;
+    }
+    return 0;
+}
+
+export "browser" fn net_wasm_check() -> i32 {
+    if run_all() == 1 {
+        return 1;
+    }
+    return 0;
+}
+
+pub fn main() -> std::process::ExitStatus {
+    if run_all() == 1 {
+        print("net_p2p ok");
+        return std::process::ExitStatus::Success;
+    }
+    return std::process::ExitStatus::Failure;
+}
