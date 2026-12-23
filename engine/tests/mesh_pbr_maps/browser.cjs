@@ -4,7 +4,7 @@ const http = require("node:http");
 const fs = require("node:fs");
 const path = require("node:path");
 const TYPES = { ".html": "text/html", ".mjs": "text/javascript", ".js": "text/javascript", ".wasm": "application/wasm", ".glb": "model/gltf-binary" };
-const NAMES = ["plain.raw", "normal.raw", "mr.raw", "ao.raw", "emissive.raw"];
+const NAMES = ["plain.raw", "normal.raw", "mr.raw", "ao.raw", "emissive.raw", "above.raw", "steep.raw"];
 (async () => {
   const [root, outRoot] = process.argv.slice(2);
   const server = http.createServer((request, response) => {
