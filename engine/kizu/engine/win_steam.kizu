@@ -525,7 +525,7 @@ fn win_steam_flush_outbox(var session: SteamSession, var lobby: NetLobby, var ou
     net_outbox_clear(var outbox);
 }
 
-fn win_steam_poll_packets(session: SteamSession, lobby: NetLobby, var inbox: NetInbox) -> void {
+fn win_steam_poll_packets(session: SteamSession, lobby: NetLobby, same_prev_lobby: bool, prev_ids: [8]i64, prev_count: i64, var inbox: NetInbox) -> void {
     if session.networking == 0 or session.fn_is_p2p_avail == 0 or session.fn_read_p2p == 0 {
         return;
     }
@@ -564,7 +564,8 @@ fn win_steam_poll_packets(session: SteamSession, lobby: NetLobby, var inbox: Net
         }
         let from_id = cast<i64>(remote[0]);
         let rlen = cast<i64>(got_size[0]);
-        if lobby.in_lobby and net_is_member(lobby, from_id) and rlen > 0 and rlen <= net_packet_cap() {
+        let allowed = lobby.in_lobby and (net_is_member(lobby, from_id) or (same_prev_lobby and net_id_in_list(prev_ids, prev_count, from_id)));
+        if allowed and rlen > 0 and rlen <= net_packet_cap() {
             let buf_view = scratch.as_bytes();
             net_inbox_push(var inbox, from_id, buf_view[0..rlen]);
         } else {
@@ -670,11 +671,16 @@ pub fn win_steam_step(var session: SteamSession, var lobby: NetLobby, var outbox
     }
     lobby.available = true;
     lobby.my_id = session.my_id;
+    let was_in_lobby = lobby.in_lobby;
+    let prev_lobby_id = lobby.lobby_id;
+    let prev_count = lobby.member_count;
+    let prev_ids = lobby.member_ids;
     if session.use_manual_dispatch {
         win_steam_poll_manual_dispatch(var session, var lobby);
     } else {
         win_steam_poll_legacy_calls(var session, var lobby);
     }
+    win_steam_flush_outbox(var session, var lobby, var outbox);
     if session.pending_join_lobby != 0 and session.pending_join_call == 0 and session.pending_create_call == 0 {
         let target = session.pending_join_lobby;
         if target != session.lobby_id and session.matchmaking != 0 and session.fn_join_lobby != 0 {
@@ -687,10 +693,10 @@ pub fn win_steam_step(var session: SteamSession, var lobby: NetLobby, var outbox
         session.pending_join_lobby = 0;
         lobby.pending_join_lobby = 0;
     }
-    win_steam_flush_outbox(var session, var lobby, var outbox);
     if session.lobby_id != 0 {
         win_steam_sync_members(session, var lobby);
-        win_steam_poll_packets(session, lobby, var inbox);
+        let same_prev = was_in_lobby and prev_lobby_id == lobby.lobby_id;
+        win_steam_poll_packets(session, lobby, same_prev, prev_ids, prev_count, var inbox);
     }
 }
 
