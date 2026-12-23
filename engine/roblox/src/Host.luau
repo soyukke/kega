@@ -286,7 +286,8 @@ function Host.run(logic: any, options: { [string]: any })
 			local shift = UserInputService:IsKeyDown(Enum.KeyCode.LeftShift) or UserInputService:IsKeyDown(Enum.KeyCode.RightShift)
 			local code = if shift and SHIFTED[input.KeyCode] then SHIFTED[input.KeyCode] else KEYS[input.KeyCode]
 			if code then
-				send(EVENT.key, code, if shift then 1 else 0)
+				local alt = UserInputService:IsKeyDown(Enum.KeyCode.LeftAlt) or UserInputService:IsKeyDown(Enum.KeyCode.RightAlt)
+				send(EVENT.key, code, (if shift then 1 else 0) + (if alt then 2 else 0))
 			end
 		end
 	end)

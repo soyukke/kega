@@ -115,7 +115,7 @@ host からロジックへの入力。host は毎フレーム、起きた入力�
 舞台の幅を同じ単位で数えたもの (16:9 なら 1778)。
 ```
 
-- `event_key`: キーを押した (a はキーの番号: key_*、b は Shift を押していれば 1)。
+- `event_key`: キーを押した (a はキーの番号: key_*、b は Shift を押していれば 1、Alt (Mac は ⌥) を押していれば 2 を足した数。`key_has_shift(b)`・`key_has_alt(b)` で読む)。`key_f11` は Mac・Windows だけに届く (Web はブラウザが自分の全画面に使うので送らない)。Windows の Alt+Enter は WM_SYSKEYDOWN で来るので、Enter だけ通す。
 - `event_button`: 画面のボタンを押した (a はゲームが UI コマンドに付けたボタンの番号)。
 - `event_pointer_move`: ポインタ (マウス・指) が動いた。a, b は画面の座標、c は押している間 1 (ボタンの上で押した指が動いても 1 なので、「押さずに動いたらマウス」と推測しなくてよい)。
 - `event_pointer_kind`: ポインタの種類が変わった (a は `pointer_kind_mouse`・`pointer_kind_touch`・`pointer_kind_pen`)。Web は `PointerEvent.pointerType`、Roblox は `UserInputType`、Mac・Windows は始めに 1 度マウスと送る。ゲームは `PointerKind` に `pointer_kind_event` で入れ、`pointer_is_touch` で読む。

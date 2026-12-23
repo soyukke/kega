@@ -269,5 +269,14 @@ test("host.js bindKeyboard forwards keydown/keyup from window and non-Node Event
       [1, 68, 0],
       [11, 68],
     ]);
+
+    sent.length = 0;
+    dispatchWithTarget("keydown", body, { code: "Enter", key: "Enter", shiftKey: false, altKey: true, repeat: false });
+    dispatchWithTarget("keydown", body, { code: "Enter", key: "Enter", shiftKey: true, altKey: true, repeat: false });
+    dispatchWithTarget("keydown", body, { code: "F11", key: "F11", shiftKey: false, altKey: false, repeat: false });
+    assert.deepEqual(sent, [
+      [1, 13, 2],
+      [1, 13, 3],
+    ]);
   });
 });
