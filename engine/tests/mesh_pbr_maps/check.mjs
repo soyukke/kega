@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 const W = 640, H = 360;
-const NAMES = ["plain.raw", "normal.raw", "mr.raw", "ao.raw", "emissive.raw", "above.raw", "steep.raw"];
+const NAMES = ["plain.raw", "normal.raw", "mr.raw", "ao.raw", "emissive.raw", "above.raw", "steep.raw", "relief.raw", "join.raw"];
 const args = process.argv.slice(2);
 assert(args.length >= 2 && args.length % 2 === 0, "usage: check.mjs <dir> <label> ...");
 
@@ -48,6 +48,14 @@ for (const { label, shots } of sets) {
   const side = roiDiff(shots["above.raw"], shots["steep.raw"], 260, 200, 380, 235);
   console.log(`${label}: steep pictures: top ${top.toFixed(2)}, side ${side.toFixed(2)}`);
   assert(top < 1.5 && side > 8.0, `${label}: steep pictures landed in the wrong place`);
+}
+
+// A height picture shifts the pictures, and its low spots let a mesh just below show through
+for (const { label, shots } of sets) {
+  const shifted = roiDiff(shots["above.raw"], shots["relief.raw"], 240, 100, 400, 235);
+  const joined = roiDiff(shots["relief.raw"], shots["join.raw"], 240, 100, 400, 235);
+  console.log(`${label}: relief: shifted ${shifted.toFixed(2)}, joined ${joined.toFixed(2)}`);
+  assert(shifted > 6.0 && joined > 3.0, `${label}: the height picture is not used`);
 }
 
 // 2. Verify cross-host parity against reference (sets[0] = mac)
