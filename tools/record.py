@@ -366,6 +366,12 @@ def mix_inputs(log, web_dir, scratch_dir=None):
     return inputs, graph
 
 
+def video_encoder_args() -> list[str]:
+    if sys.platform == "darwin":
+        return ["-c:v", "h264_videotoolbox", "-q:v", "65", "-pix_fmt", "yuv420p"]
+    return ["-c:v", "libx264", "-pix_fmt", "yuv420p"]
+
+
 class _StreamEncoder:
     """生 RGBA チャンクを受け取って ffmpeg rawvideo パイプでリアルタイムに映像 mp4 へ焼く。"""
 
@@ -381,7 +387,7 @@ class _StreamEncoder:
                 "-f", "rawvideo", "-pix_fmt", "rgba",
                 "-s", f"{width}x{height}", "-r", str(FPS),
                 "-i", "pipe:0",
-                "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                *video_encoder_args(),
                 "-movflags", "+faststart",
                 str(video_path),
             ],
@@ -513,7 +519,7 @@ class Handler(SimpleHTTPRequestHandler):
                 if audio.exists():
                     inputs, graph = mix_inputs(json.loads(audio.read_text()), self.web_dir, frames)
                     command += inputs + ["-filter_complex", graph, "-map", "0:v", "-map", "[mix]", "-c:a", "aac", "-b:a", "192k"]
-                command += ["-c:v", "libx264", "-pix_fmt", "yuv420p", "-movflags", "+faststart", "-shortest", str(out)]
+                command += [*video_encoder_args(), "-movflags", "+faststart", "-shortest", str(out)]
                 subprocess.run(command, check=True)
             print(f"wrote {out}", flush=True)
         else:

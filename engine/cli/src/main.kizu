@@ -34,6 +34,7 @@ fn usage() -> void {
     print("  verify <ゲーム> [--full]             実ブラウザを使わず、ルール・test・予算・素材・画面・状態・仕様などを確かめる (--full はキャッシュを使わない)");
     print("  verify --fast <ゲーム> [--full]      高速反復用。wasm-opt や重い全数検査を省き、ビルド・高速ルール・test・replays・assets を確かめる (verify-fast でも可)");
     print("  verify --web <ゲーム> [--full]       Web リリース前用。Chrome と Playwright WebKit の検査も実行 (verify-web <ゲーム> または KEGA_VERIFY_WEB=1 でも可)");
+    print("  ci <ゲーム> <段階> [項目...] [--refresh] [--full]  ci.toml の段階 (commit/sim/merge/exhaustive) をキャッシュと CPU 予算付きで実行する");
     print("  lint <ゲーム>                        Roblox の host を luau-lsp で検査する (LUAU_LSP に luau-lsp の dir)");
     print("  video <ゲーム> <面> <入力列> <出力.mp4>  入力列からプレイ動画を作る");
     print("  states <ゲーム> [回数] [間]           状態の移り変わりを自動の遊び手で集め、図と画面の頁 (build/<ゲーム>-states/index.html) にする");
@@ -171,6 +172,22 @@ pub fn main() -> CliError!std::process::ExitStatus {
     }
     if is_verify or verify_alias {
         return status(try verify(allocator, game, verify_web, verify_fast, verify_full));
+    }
+    if mem::equal_bytes(command, "ci") {
+        if std::process::arg_count() < 3 {
+            usage();
+            return std::process::ExitStatus::Failure;
+        }
+        var shell = new_shell(allocator);
+        defer shell.deinit(allocator);
+        try shell.raw(allocator, "python3 tools/ci.py");
+        try shell.word(allocator, name);
+        var k = 2;
+        while k < std::process::arg_count() {
+            try shell.word(allocator, try std::process::arg(k));
+            k = k + 1;
+        }
+        return status(try shell.run(io));
     }
     if mem::equal_bytes(command, "lint") {
         return status(try lint(allocator, game));

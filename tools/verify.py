@@ -58,6 +58,7 @@ from urllib.parse import unquote
 from games import game_dir, given, named, place, shown
 from machines import load_config
 import wasm_stack as wasm_stack_tool
+import parallel_lint
 import verify_cache
 import tla
 
@@ -130,6 +131,14 @@ def targets(rule, game, excluded):
     found = sorted({path for pattern in rule.get("files", []) for path in base.glob(pattern)})
     skip = {path for pattern in excluded for path in base.glob(pattern)}
     return base, found, skip
+
+
+def check_parallel(rule, game, excluded, say):
+    _, found, skip = targets(rule, game, excluded)
+    checked = [path for path in found if path not in skip]
+    limit = int(rule.get("max_workers", 4))
+    for path, line, reason in parallel_lint.check_files(checked, max_workers=limit):
+        say(rule["id"], f"{reason} ({rule['message']})", path, line)
 
 
 def check_pattern(rule, game, excluded, say):
@@ -423,6 +432,8 @@ def rules(game, kizu):
         kind = rule.get("kind")
         if kind == "pattern":
             check_pattern(rule, game, excluded, local_say)
+        elif kind == "parallel":
+            check_parallel(rule, game, excluded, local_say)
         elif kind == "fmt":
             check_fmt(rule, game, excluded, kizu, local_say, cache_for(path) if cache_dir else None)
         elif kind == "generated":
