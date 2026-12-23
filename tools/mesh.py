@@ -7,7 +7,7 @@ dir の下の <名前>.glb を <出力>/<名前>.mesh にする (元より新し
 
 .mesh (どれも little endian の 4 バイト):
   先頭 6 語: "KMSH"・版 (1、モーフ付きは 2、PBR マップ付きは 3)・部分の数・画像の数・頂点の数・番号の数
-  部分ごとに 16 語: 番号の始め・番号の数・画像 (1 始まり。0 は無し)・旗 (1: 透ける、2: 両面、4: 光を受けない、8: 影を落とさない)・
+  部分ごとに 16 語: 番号の始め・番号の数・画像 (1 始まり。0 は無し)・旗 (1: 透ける、2: 両面、4: 光を受けない、8: 影を落とさない、32: 切り抜き。8..15 ビット目は切り抜きの境 0..255、16..23 ビット目は裏から通す光の割合 0..255)・
     色 4 (線形。百万倍)・光る色 3 (強さを掛けた物。百万倍)・金属・粗さ・上塗り (百万倍)・
     版 3 のみ追加マップ 4 つ (法線・金属粗さ・AO・発光、各 1 バイト 1 始まり。0 は無し)・法線の強さ (下位 16bit, 千倍) と AO の強さ (上位 16bit, 千倍)
   頂点: f32 を 8 個 (位置 3・法線 3・uv 2) ずつ。節の変換は掛けてある。
@@ -18,6 +18,7 @@ dir の下の <名前>.glb を <出力>/<名前>.mesh にする (元より新し
 透過 (KHR_materials_transmission) は薄い半透明に置き換える (Web の読み方と同じ)。
 材質の extras の shadow が false なら、その部分は影を落とさない。
 画像は sips があれば長い辺を上限まで縮める (無ければそのまま)。
+<ゲーム>/web/models を渡した時、<ゲーム>/native/models に同じ名前の glb があれば、Mac と Windows にはそちらを使う (画像の上限は 2048)。
 """
 import array
 import json
@@ -30,6 +31,7 @@ import tempfile
 
 MAGIC = 0x48534D4B
 MILLION = 1000000
+RICH_LIMIT = 2048
 TYPES = {5120: "b", 5121: "B", 5122: "h", 5123: "H", 5125: "I", 5126: "f"}
 WIDTHS = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4, "MAT4": 16}
 
@@ -224,6 +226,10 @@ def material_words(doc, index, images):
     flags = 0
     if spec.get("alphaMode") == "BLEND":
         flags |= 1
+    if spec.get("alphaMode") == "MASK":
+        flags |= 32 | (min(255, max(1, round(spec.get("alphaCutoff", 0.5) * 255))) << 8)
+    leaf = extensions.get("KHR_materials_diffuse_transmission", {}).get("diffuseTransmissionFactor", 0.0)
+    flags |= min(255, max(0, round(leaf * 255))) << 16
     through = extensions.get("KHR_materials_transmission", {}).get("transmissionFactor", 0.0)
     if through > 0:
         color[3] = 1 - 0.88 * through
@@ -254,6 +260,17 @@ def material_words(doc, index, images):
     return image, flags, [int(round(v * MILLION)) for v in values], extra_maps, extra_scales
 
 
+def jpeg_size(raw):
+    at = 2
+    while at + 9 < len(raw) and raw[at] == 0xFF:
+        kind = raw[at + 1]
+        if 0xC0 <= kind <= 0xCF and kind not in (0xC4, 0xC8, 0xCC):
+            height, width = struct.unpack_from(">HH", raw, at + 5)
+            return width, height
+        at += 2 + struct.unpack_from(">H", raw, at + 2)[0]
+    return 0, 0
+
+
 def shrink(raw, limit, mime):
     """画像の長い辺を limit まで縮める (sips がある時だけ)。"""
     if not shutil.which("sips"):
@@ -261,6 +278,8 @@ def shrink(raw, limit, mime):
     width = height = 0
     if raw[:8] == b"\x89PNG\r\n\x1a\n":
         width, height = struct.unpack_from(">II", raw, 16)
+    elif raw[:2] == b"\xff\xd8":
+        width, height = jpeg_size(raw)
     if 0 < max(width, height) <= limit:
         return raw
     suffix = ".jpg" if mime == "image/jpeg" else ".png"
@@ -392,17 +411,23 @@ def main():
         raise SystemExit(__doc__)
     source, target = sys.argv[1], sys.argv[2]
     limit = int(sys.argv[3]) if len(sys.argv) > 3 else 1024
+    rich = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(source))), "native", "models")
+    found = {}
+    for folder, most in ((source, limit), (rich, max(limit, RICH_LIMIT))):
+        for root, _dirs, files in os.walk(folder):
+            for name in files:
+                if name.endswith(".glb"):
+                    path = os.path.join(root, name)
+                    found[os.path.relpath(path, folder)] = (path, most)
     made = 0
-    for root, _dirs, files in os.walk(source):
-        for name in sorted(files):
-            if not name.endswith(".glb"):
-                continue
-            path = os.path.join(root, name)
-            out = os.path.join(target, os.path.relpath(path, source))[:-4] + ".mesh"
-            if os.path.exists(out) and os.path.getmtime(out) >= max(os.path.getmtime(path), os.path.getmtime(__file__)):
-                continue
-            bake(path, out, limit)
-            made += 1
+    for name, (path, most) in sorted(found.items()):
+        out = os.path.join(target, name)[:-4] + ".mesh"
+        stamp = max(os.path.getmtime(path), os.path.getmtime(__file__))
+        if os.path.exists(out) and int(os.path.getmtime(out)) == int(stamp):
+            continue
+        bake(path, out, most)
+        os.utime(out, (stamp, stamp))
+        made += 1
     print(f"mesh: {made} 個を焼いた ({target})", file=sys.stderr)
 
 
