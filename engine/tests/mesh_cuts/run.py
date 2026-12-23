@@ -32,7 +32,7 @@ def shader_mutations(kizu, package, work):
     targets = [
         ("melt_discard", "float edge = length(p - a.xyz - ab * h) - a.w", "float edge = length(p - a.xyz - ab * h) + a.w"),
         ("clip_discard", "if (settings.x > 0.5)", "if (settings.x > 1.5)"),
-        ("shadow_discard", "csg_surface(in.local, part.cut_plane, part.cut_settings, part.capsules);", "return;"),
+        ("shadow_discard", "[[buffer(1)]]) {\n        \\\\  csg_surface(in.local, part.cut_plane, part.cut_settings, part.capsules);", "[[buffer(1)]]) {\n        \\\\  return;"),
     ]
     try:
         for name, target, replacement in targets:

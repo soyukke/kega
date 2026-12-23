@@ -161,6 +161,7 @@ export async function start(config) {
   let waterRipples = [];
   let waterObstacles = [];
   let optics = null;
+  let clouds = null;
   let shockwaves = [];
   let filmLens = null;
   let shaderWarning = false;
@@ -364,6 +365,8 @@ export async function start(config) {
         }
       } else if (kind === 10) {
         (filmLens ??= new Array(20).fill(0))[at] = value;
+      } else if (kind === 15) {
+        (clouds ??= new Array(7).fill(0))[at] = value;
       } else if (kind === 9) {
         (shockwaves[slot] ??= new Array(12).fill(0))[at] = at === 9 ? value >>> 0 : value;
       }
@@ -872,7 +875,7 @@ export async function start(config) {
     view.lookAt(at.target[0] * M, at.target[1] * M, at.target[2] * M);
     view.fov = at.fov * (180 / Math.PI);
     view.updateProjectionMatrix();
-    look.follow(at.target[0] * M, at.target[2] * M);
+    look.follow(at.target[0] * M, at.target[2] * M, at.target[1] * M);
   }
 
   // いまのフレームを受け取って three.js と canvas に写す。知らせを返す。
@@ -886,6 +889,7 @@ export async function start(config) {
     waterRipples = [];
     waterObstacles = [];
     optics = null;
+    clouds = null;
     shockwaves = [];
     filmLens = null;
     for (const rows of shaderRows) rows.length = 0;
@@ -937,6 +941,7 @@ export async function start(config) {
     look.setBursts(bursts);
     look.setEnv(env);
     look.setSky(sky);
+    look.setClouds(clouds);
     look.setFog(fog);
     look.setWaters(waters, waterRipples, waterObstacles);
     views.take(viewList, { aim, render: () => look.render(), source: look.renderer.domElement });
