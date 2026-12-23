@@ -74,6 +74,7 @@ static int g_join_mode = 0;
 static int g_join_cb_stage = 0;
 static int g_join_frame = 0;
 static int g_entered_1_frame = 0;
+static int g_joined_target_2 = 0;
 static int g_in_lobby = 0;
 static int g_pending_create = 0;
 static int g_sent_packets = 0;
@@ -100,6 +101,8 @@ int32_t SteamAPI_InitFlat(char *err_msg) {
     const char *jm = getenv("MOCK_STEAM_JOIN_MODE");
     if (jm && strcmp(jm, "1") == 0) {
         g_join_mode = 1;
+    } else if (jm && strcmp(jm, "2") == 0) {
+        g_join_mode = 2;
     }
     return 0;
 }
@@ -107,8 +110,14 @@ int32_t SteamAPI_InitFlat(char *err_msg) {
 void SteamAPI_RunCallbacks(void) {}
 
 void SteamAPI_Shutdown(void) {
-    if (g_join_mode) {
+    if (g_join_mode == 1) {
         if (!g_rich_presence_set || !g_rich_presence_cleared || g_join_cb_stage != 3) {
+            abort();
+        }
+        return;
+    }
+    if (g_join_mode == 2) {
+        if (g_join_cb_stage < 2 || g_joined_target_2 != 0) {
             abort();
         }
         return;
@@ -129,7 +138,31 @@ void SteamAPI_ManualDispatch_RunFrame(int32_t pipe) {
 
 bool SteamAPI_ManualDispatch_GetNextCallback(int32_t pipe, CallbackMsg_t *out) {
     (void)pipe;
-    if (g_join_mode) {
+    if (g_join_mode == 2) {
+        if (g_pending_join_call && g_join_cb_stage == 0) {
+            g_join_cb_stage = 1;
+            g_cb_invite.m_steamIDLobby = g_join_target_2;
+            g_cb_invite.m_steamIDFriend = g_peer2;
+            out->m_hSteamUser = 1;
+            out->m_iCallback = 333;
+            out->m_pubParam = (uint8_t *)&g_cb_invite;
+            out->m_cubParam = (int32_t)sizeof(g_cb_invite);
+            return true;
+        }
+        if (g_pending_join_call && g_join_cb_stage == 1 && g_join_frame >= 4) {
+            g_join_cb_stage = 2;
+            g_cb_done.m_hAsyncCall = g_pending_join_call;
+            g_cb_done.m_iCallback = 504;
+            g_cb_done.m_cubParam = (uint32_t)sizeof(LobbyEnter_t);
+            out->m_hSteamUser = 1;
+            out->m_iCallback = 703;
+            out->m_pubParam = (uint8_t *)&g_cb_done;
+            out->m_cubParam = (int32_t)sizeof(g_cb_done);
+            return true;
+        }
+        return false;
+    }
+    if (g_join_mode == 1) {
         if (g_pending_join_call && g_join_cb_stage == 0) {
             g_join_cb_stage = 1;
             g_cb_done.m_hAsyncCall = g_pending_join_call;
@@ -281,6 +314,9 @@ uint64_t SteamAPI_ISteamMatchmaking_CreateLobby(void *self, int32_t lobby_type, 
 
 uint64_t SteamAPI_ISteamMatchmaking_JoinLobby(void *self, uint64_t lid) {
     (void)self;
+    if (lid == g_join_target_2) {
+        g_joined_target_2 = 1;
+    }
     g_pending_join_target = lid;
     g_pending_join_call = (lid == g_join_target_2) ? 9003ULL : 9002ULL;
     return g_pending_join_call;
@@ -472,6 +508,19 @@ def main():
             if done_mock_join.returncode != 0 or "net_p2p ok" not in done_mock_join.stdout:
                 raise SystemExit(
                     f"mock steam join test failed ({done_mock_join.returncode}):\nstdout:\n{done_mock_join.stdout}\nstderr:\n{done_mock_join.stderr}"
+                )
+            cancel_env = env.copy()
+            cancel_env["MOCK_STEAM_JOIN_MODE"] = "2"
+            done_mock_cancel = subprocess.run(
+                [str(exe), "--mock-steam-leave-cancel"],
+                cwd=work,
+                env=cancel_env,
+                capture_output=True,
+                text=True,
+            )
+            if done_mock_cancel.returncode != 0 or "net_p2p ok" not in done_mock_cancel.stdout:
+                raise SystemExit(
+                    f"mock steam leave-cancel test failed ({done_mock_cancel.returncode}):\nstdout:\n{done_mock_cancel.stdout}\nstderr:\n{done_mock_cancel.stderr}"
                 )
             mock_dylib.unlink()
             print("net_p2p mock steam (macOS dylib): ok")
