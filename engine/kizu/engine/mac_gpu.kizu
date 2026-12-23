@@ -994,13 +994,46 @@ fn shader_source() -> []u8 {
         \\  float2 now = (sampleIn.pos.xy - u.stage.xy) / u.stage.zw;
         \\  return old.w > 0.0001 ? 0.5 + float2(0.5, -0.5) * old.xy / old.w - now : float2(0.0, 0.0);
         \\}
-        \\float3 game_surface(int shaderId, float4 p, float3 rgb, float3 localPos, float3 worldPos, float3 normalDir, float3 viewDir) {
+        \\float film_depth(depth2d<float> seen, float2 q, float2 size, float2 planes);
+        \\float3 lifted(float3 color, constant Uni& u);
+        \\float2 behind_spot(float2 q, float2 size, constant Uni& u) {
+        \\  return (u.stage.xy + clamp(q * u.stage.zw, 0.5, u.stage.zw - 0.5)) / size;
+        \\}
+        \\float behind_depth(float2 q, depth2d<float> seen, constant Uni& u) {
+        \\  float2 size = float2(seen.get_width(), seen.get_height());
+        \\  return film_depth(seen, behind_spot(q, size, u), size, u.planes.xy);
+        \\}
+        \\float3 behind_color(float2 q, texture2d<float> behind, depth2d<float> seen, constant Uni& u) {
+        \\  constexpr sampler even(filter::linear, address::clamp_to_edge);
+        \\  float3 color = behind.sample(even, behind_spot(q, float2(behind.get_width(), behind.get_height()), u), level(0.0)).rgb;
+        \\  float depth = behind_depth(q, seen, u);
+        \\  if (depth >= u.planes.y * 0.999) { return color; }
+        \\  color = max(color - (lifted(color, u) - color), 0.0);
+        \\  float2 ray = (clamp(q, 0.0, 1.0) - 0.5) * float2(u.stage.z / u.stage.w, 1.0) * (2.0 * u.lens.x);
+        \\  float fogged = u.haze.x > 0.0 ? 1.0 - exp(-u.haze.x * depth * sqrt(1.0 + dot(ray, ray))) : smoothstep(u.sun.w, u.eye.w, depth);
+        \\  float hazy = min(fogged * u.ground.w, 0.95);
+        \\  return max(color - u.fog_tint.rgb * hazy, 0.0) / (1.0 - hazy);
+        \\}
+        \\float3 screen_spot(float3 v, constant Uni& u) {
+        \\  float4 c = u.view_proj * float4(v, 1.0);
+        \\  float w = max(c.w, 0.0001);
+        \\  return float3(0.5 + 0.5 * c.x / w, 0.5 - 0.5 * c.y / w, c.w);
+        \\}
+        \\#define behindAt(q) behind_color(q, behind, seen, u)
+        \\#define behindDepthAt(q) behind_depth(q, seen, u)
+        \\#define screenAt(v) screen_spot(v, u)
+        \\float3 game_surface(int shaderId, float4 p, float3 rgb, float3 localPos, float3 worldPos, float3 normalDir, float3 viewDir,
+        \\    texture2d<float> behind, depth2d<float> seen, constant Uni& u) {
         \\// GAME_SURFACE
         \\  return rgb;
         \\}
+        \\#undef behindAt
+        \\#undef behindDepthAt
+        \\#undef screenAt
         \\Lit mesh_lit(MeshOut in, constant Uni& u, constant Part& part, depth2d<float> shadow, texture2d<float> skin,
         \\    depth2d<float> spot0, depth2d<float> spot1, depth2d<float> spot2, depth2d<float> spot3, texture2d<float> dim,
-        \\    texture2d<float> nmap, texture2d<float> mrmap, texture2d<float> aomap, texture2d<float> emap, bool front) {
+        \\    texture2d<float> nmap, texture2d<float> mrmap, texture2d<float> aomap, texture2d<float> emap,
+        \\    texture2d<float> behind, depth2d<float> seen, bool front) {
         \\  constexpr sampler smooth(filter::linear, mip_filter::linear, address::repeat, max_anisotropy(8));
         \\  float3 cut_away = in.world - part.t.xyz;
         \\  float cut_size = max(dot(part.c0.xyz, part.c0.xyz), 0.00000001);
@@ -1092,7 +1125,7 @@ fn shader_source() -> []u8 {
         \\  float pulse_mul = 1.0 + part.sway.y * u.res_c.z * (0.55 * u.res_a.z + 0.35 * u.res_a.w + 0.22 * u.res_b.x);
         \\  color += part.glow.rgb * emap.sample(smooth, in.uv).rgb * factor.x * pulse_mul + cut.rgb;
         \\  if (part.gameMeta.x > 0.0) {
-        \\    color = game_surface(int(part.gameMeta.x), part.gameArgs, color, in.localPos, in.world, mn, mv);
+        \\    color = game_surface(int(part.gameMeta.x), part.gameArgs, color, in.localPos, in.world, mn, mv, behind, seen, u);
         \\  }
         \\  if (u.shading.z > 0.5) { return finish_apart(color, apart, in.world, base.a, in.pos.xy, u, dim); }
         \\  return finish(color, in.world, base.a, in.pos.xy, u, dim);
@@ -1102,8 +1135,9 @@ fn shader_source() -> []u8 {
         \\    depth2d<float> shadow [[texture(0)]], texture2d<float> skin [[texture(1)]], depth2d<float> spot0 [[texture(2)]],
         \\    depth2d<float> spot1 [[texture(3)]], depth2d<float> spot2 [[texture(4)]], depth2d<float> spot3 [[texture(5)]],
         \\    texture2d<float> dim [[texture(6)]], texture2d<float> nmap [[texture(8)]], texture2d<float> mrmap [[texture(9)]],
-        \\    texture2d<float> aomap [[texture(10)]], texture2d<float> emap [[texture(11)]], bool front [[front_facing]]) {
-        \\  return mesh_lit(in, u, part, shadow, skin, spot0, spot1, spot2, spot3, dim, nmap, mrmap, aomap, emap, front);
+        \\    texture2d<float> aomap [[texture(10)]], texture2d<float> emap [[texture(11)]],
+        \\    depth2d<float> seen [[texture(7)]], texture2d<float> behind [[texture(12)]], bool front [[front_facing]]) {
+        \\  return mesh_lit(in, u, part, shadow, skin, spot0, spot1, spot2, spot3, dim, nmap, mrmap, aomap, emap, behind, seen, front);
         \\}
         \\
         \\struct LeafLit { float4 color [[color(0)]]; float4 hdr [[color(1)]]; uint mask [[sample_mask]]; };
@@ -1111,13 +1145,14 @@ fn shader_source() -> []u8 {
         \\    depth2d<float> shadow [[texture(0)]], texture2d<float> skin [[texture(1)]], depth2d<float> spot0 [[texture(2)]],
         \\    depth2d<float> spot1 [[texture(3)]], depth2d<float> spot2 [[texture(4)]], depth2d<float> spot3 [[texture(5)]],
         \\    texture2d<float> dim [[texture(6)]], texture2d<float> nmap [[texture(8)]], texture2d<float> mrmap [[texture(9)]],
-        \\    texture2d<float> aomap [[texture(10)]], texture2d<float> emap [[texture(11)]], bool front [[front_facing]]) {
+        \\    texture2d<float> aomap [[texture(10)]], texture2d<float> emap [[texture(11)]],
+        \\    depth2d<float> seen [[texture(7)]], texture2d<float> behind [[texture(12)]], bool front [[front_facing]]) {
         \\  constexpr sampler smooth(filter::linear, mip_filter::linear, address::repeat, max_anisotropy(8));
         \\  float cover = leaf_cover(skin.sample(smooth, in.uv).a * part.color.a, in.uv, float2(skin.get_width(), skin.get_height()), part.gameMeta.z);
         \\  uint many = uint(u.cover.w);
         \\  uint kept = uint(cover * float(many) + 0.5);
         \\  if (kept == 0) { discard_fragment(); }
-        \\  Lit lit = mesh_lit(in, u, part, shadow, skin, spot0, spot1, spot2, spot3, dim, nmap, mrmap, aomap, emap, front);
+        \\  Lit lit = mesh_lit(in, u, part, shadow, skin, spot0, spot1, spot2, spot3, dim, nmap, mrmap, aomap, emap, behind, seen, front);
         \\  LeafLit o;
         \\  o.color = float4(lit.color.rgb, 1.0);
         \\  o.hdr = float4(lit.hdr.rgb, 1.0);
@@ -1129,8 +1164,9 @@ fn shader_source() -> []u8 {
         \\    depth2d<float> shadow [[texture(0)]], texture2d<float> skin [[texture(1)]], depth2d<float> spot0 [[texture(2)]],
         \\    depth2d<float> spot1 [[texture(3)]], depth2d<float> spot2 [[texture(4)]], depth2d<float> spot3 [[texture(5)]],
         \\    texture2d<float> dim [[texture(6)]], texture2d<float> nmap [[texture(8)]], texture2d<float> mrmap [[texture(9)]],
-        \\    texture2d<float> aomap [[texture(10)]], texture2d<float> emap [[texture(11)]], bool front [[front_facing]]) {
-        \\  Lit lit = mesh_lit(in, u, part, shadow, skin, spot0, spot1, spot2, spot3, dim, nmap, mrmap, aomap, emap, front);
+        \\    texture2d<float> aomap [[texture(10)]], texture2d<float> emap [[texture(11)]],
+        \\    depth2d<float> seen [[texture(7)]], texture2d<float> behind [[texture(12)]], bool front [[front_facing]]) {
+        \\  Lit lit = mesh_lit(in, u, part, shadow, skin, spot0, spot1, spot2, spot3, dim, nmap, mrmap, aomap, emap, behind, seen, front);
         \\  lit.color.a = 0.0;
         \\  return lit;
         \\}
@@ -2614,6 +2650,7 @@ pub struct Gpu {
     optics_pipe: usize,
     game_pipe: usize,
     swap_tex: usize,
+    behind: usize,
     motion_tex: usize,
     motion_shape: usize,
     motion_mesh: usize,
@@ -4003,7 +4040,7 @@ fn depth_state(o: Objc, device: usize, compare: usize, write: bool) -> usize {
 pub fn open_gpu(o: Objc, pixels: usize) -> Gpu {
     // SAFETY: returns the default GPU, or 0 when there is none.
     let device = unsafe MTLCreateSystemDefaultDevice();
-    var gpu = Gpu { device: device, queue: 0, shapes: 0, sky: 0, layer: 0, caster: 0, shadow: 0, shadow_made: 0, mesh: 0, leaf: 0, leaf_caster: 0, glass: 0, aura: 0, mesh_caster: 0, depth_read: 0, spots: [4]usize{}, seen: 0, dim: 0, dimmer: 0, blur: 0, chain: 0, compat_filter: 0, compat_down: 0, compat_up: 0, join: 0, join_post: 0, ldr: 0, hdr: 0, hdr_many: 0, glow_a: [7]usize{}, glow_b: [7]usize{}, glow_w: [7]i64{}, glow_h: [7]i64{}, white: 0, meshes: new_models(), look: default_look(), depth_less: 0, depth_always: 0, verts: 0, instances: [4]usize{}, first: [5]i64{}, count: [5]i64{}, clear: 0, puff: 0, water: 0, shaft: 0, optics_pipe: 0, game_pipe: 0, swap_tex: 0, motion_tex: 0, motion_shape: 0, motion_mesh: 0, opt_tex: 0, puff_buffer: [4]usize{}, ov_shape: 0, ov_shape_add: 0, ov_quad: 0, ov_quad_add: 0, ov_pano: 0, ov_pano_add: 0, i420_pipe: 0, ov_shapes: [4]usize{}, ov_quads: [4]usize{}, ring_slot: 0, depth: 0, color: 0, pixels: pixels, depth_width: 0, depth_height: 0, photo: 0, photo_full: 0, photo_full_width: 0, photo_full_height: 0, photo_asks: new_photo_asks(), photo_textures: [8]usize{}, view_full: 0, view_full_width: 0, view_full_height: 0, failed: false, library: 0, samples: 0, depth_samples: 0 };
+    var gpu = Gpu { device: device, queue: 0, shapes: 0, sky: 0, layer: 0, caster: 0, shadow: 0, shadow_made: 0, mesh: 0, leaf: 0, leaf_caster: 0, glass: 0, aura: 0, mesh_caster: 0, depth_read: 0, spots: [4]usize{}, seen: 0, dim: 0, dimmer: 0, blur: 0, chain: 0, compat_filter: 0, compat_down: 0, compat_up: 0, join: 0, join_post: 0, ldr: 0, hdr: 0, hdr_many: 0, glow_a: [7]usize{}, glow_b: [7]usize{}, glow_w: [7]i64{}, glow_h: [7]i64{}, white: 0, meshes: new_models(), look: default_look(), depth_less: 0, depth_always: 0, verts: 0, instances: [4]usize{}, first: [5]i64{}, count: [5]i64{}, clear: 0, puff: 0, water: 0, shaft: 0, optics_pipe: 0, game_pipe: 0, swap_tex: 0, behind: 0, motion_tex: 0, motion_shape: 0, motion_mesh: 0, opt_tex: 0, puff_buffer: [4]usize{}, ov_shape: 0, ov_shape_add: 0, ov_quad: 0, ov_quad_add: 0, ov_pano: 0, ov_pano_add: 0, i420_pipe: 0, ov_shapes: [4]usize{}, ov_quads: [4]usize{}, ring_slot: 0, depth: 0, color: 0, pixels: pixels, depth_width: 0, depth_height: 0, photo: 0, photo_full: 0, photo_full_width: 0, photo_full_height: 0, photo_asks: new_photo_asks(), photo_textures: [8]usize{}, view_full: 0, view_full_width: 0, view_full_height: 0, failed: false, library: 0, samples: 0, depth_samples: 0 };
     if device == 0 {
         print("mac: no Metal device");
         gpu.failed = true;
@@ -4172,6 +4209,7 @@ fn fit_depth(o: Objc, var gpu: Gpu, width: i64, height: i64, want_seen: bool, wa
         send0(o, gpu.hdr_many, c"release");
         send0(o, gpu.opt_tex, c"release");
         send0(o, gpu.swap_tex, c"release");
+        send0(o, gpu.behind, c"release");
         send0(o, gpu.motion_tex, c"release");
         for 0..7 |i| {
             send0(o, gpu.glow_a[i], c"release");
@@ -4190,6 +4228,7 @@ fn fit_depth(o: Objc, var gpu: Gpu, width: i64, height: i64, want_seen: bool, wa
     gpu.dim = 0;
     gpu.opt_tex = 0;
     gpu.swap_tex = 0;
+    gpu.behind = 0;
     gpu.motion_tex = 0;
     if second {
         gpu.swap_tex = target_texture(o, gpu.device, gpu.pixels, width, height, 5, 1);
@@ -5178,6 +5217,14 @@ fn mesh_painted(scene: Scene, mode: i64) -> [4096]bool {
     return painted;
 }
 
+fn mesh_late(scene: Scene) -> [4096]bool {
+    var late = [4096]bool{};
+    if surface_behind(scene) {
+        for 0..scene.surfaces |j| { late[cast<i64>(scene.surface_data[j * 6])] = shader_inputs(cast<i64>(scene.surface_data[j * 6 + 1]), true) > 0; }
+    }
+    return late;
+}
+
 fn mesh_batches(scene: Scene, a: i64, b: i64) -> bool {
     if scene.gglow[a] != scene.gglow[b] or scene.gspecular[a] != scene.gspecular[b] or mesh_fresnel(scene, a) != mesh_fresnel(scene, b) {
         return false;
@@ -5301,7 +5348,11 @@ fn draw_meshes(o: Objc, gpu: Gpu, scene: Scene, encoder: usize, mode: i64, frust
     var next = [4096]i16{};
     var mirrored = [4096]bool{};
     let has_motion = mode == 2 and pass_motion(scene);
+    let late = mesh_late(scene);
     for 0..scene.meshes |i| {
+        if late[i] {
+            continue;
+        }
         let id = cast<i64>(scene.gid[i]);
         if id < 0 or id >= 256 or gpu.meshes.verts[id] == 0 or gpu.meshes.parts[id] <= 0 {
             continue;
@@ -5470,6 +5521,18 @@ fn draw_one_mesh(o: Objc, gpu: Gpu, scene: Scene, encoder: usize, i: i64, mode: 
             }
         }
     }
+}
+
+fn draw_late(o: Objc, gpu: Gpu, scene: Scene, encoder: usize) -> void {
+    send1(o, encoder, c"setRenderPipelineState:", gpu.mesh);
+    send2(o, encoder, c"setFragmentTexture:atIndex:", gpu.white, 6);
+    send2(o, encoder, c"setFragmentTexture:atIndex:", gpu.behind, 12);
+    for 0..scene.surfaces |j| {
+        if shader_inputs(cast<i64>(scene.surface_data[j * 6 + 1]), true) > 0 {
+            draw_one_mesh(o, gpu, scene, encoder, cast<i64>(scene.surface_data[j * 6]), 0);
+        }
+    }
+    send2(o, encoder, c"setFragmentTexture:atIndex:", dim_or_white(gpu), 6);
 }
 
 fn draw_part(o: Objc, gpu: Gpu, scene: Scene, encoder: usize, i: i64, k: i64, mode: i64) -> void {
@@ -5863,6 +5926,31 @@ pub fn draw_scene_with(o: Objc, var gpu: Gpu, scene: Scene, layer: usize, target
     let _ = draw_scene_full(o, var gpu, scene, var dummy_canvas, dummy_overlay, dummy_words, layer, false, false, target, width, height, stage, then, whole, 0, false, true);
 }
 
+fn bind_scene(o: Objc, gpu: Gpu, encoder: usize, slot: i64, uniform_at: usize, uniform_size: usize) -> void {
+    send1(o, encoder, c"setDepthStencilState:", gpu.depth_less);
+    send3(o, encoder, c"setVertexBuffer:offset:atIndex:", gpu.verts, 0, 0);
+    send3(o, encoder, c"setVertexBuffer:offset:atIndex:", gpu.instances[slot], 0, 1);
+    send3(o, encoder, c"setVertexBytes:length:atIndex:", uniform_at, uniform_size, 2);
+    send3(o, encoder, c"setFragmentBytes:length:atIndex:", uniform_at, uniform_size, 0);
+    send2(o, encoder, c"setFragmentTexture:atIndex:", gpu.shadow, 0);
+    send2(o, encoder, c"setFragmentTexture:atIndex:", gpu.white, 1);
+    send2(o, encoder, c"setFragmentTexture:atIndex:", gpu.spots[0], 2);
+    send2(o, encoder, c"setFragmentTexture:atIndex:", gpu.spots[1], 3);
+    send2(o, encoder, c"setFragmentTexture:atIndex:", gpu.spots[2], 4);
+    send2(o, encoder, c"setFragmentTexture:atIndex:", gpu.spots[3], 5);
+    send2(o, encoder, c"setFragmentTexture:atIndex:", dim_or_white(gpu), 6);
+    var seen_tex = gpu.seen;
+    if seen_tex == 0 {
+        seen_tex = gpu.shadow;
+    }
+    send2(o, encoder, c"setFragmentTexture:atIndex:", seen_tex, 7);
+    send2(o, encoder, c"setFragmentTexture:atIndex:", gpu.white, 8);
+    send2(o, encoder, c"setFragmentTexture:atIndex:", gpu.white, 9);
+    send2(o, encoder, c"setFragmentTexture:atIndex:", gpu.white, 10);
+    send2(o, encoder, c"setFragmentTexture:atIndex:", gpu.white, 11);
+    send2(o, encoder, c"setFragmentTexture:atIndex:", gpu.white, 12);
+}
+
 pub fn draw_scene_full(o: Objc, var gpu: Gpu, scene: Scene, var canvas: Canvas, overlay: Overlay, texts: Words, layer_in: usize, use_gpu_overlay: bool, overlay_dirty: bool, target: usize, width: i64, height: i64, stage: Viewport, then: usize, whole: bool, readback_buf: usize, readback_i420: bool, wait_gpu: bool) -> usize {
     fit_samples(o, var gpu);
     if gpu.failed {
@@ -5872,10 +5960,14 @@ pub fn draw_scene_full(o: Objc, var gpu: Gpu, scene: Scene, var canvas: Canvas, 
     let need_puff_depth = puff_depth_needed(scene);
     let custom = scene.passes > 0;
     let velocity = pass_motion(scene);
-    let need_seen = need_opt_depth or need_puff_depth or pass_depth(scene) or velocity;
+    let late = surface_behind(scene);
+    let need_seen = need_opt_depth or need_puff_depth or pass_depth(scene) or velocity or late;
     let run_optics = optics_post_active(scene);
     let second = shader_steps(scene, run_optics) > 1;
     fit_depth(o, var gpu, width, height, need_seen, run_optics or custom, second, velocity);
+    if late and gpu.behind == 0 {
+        gpu.behind = target_texture(o, gpu.device, 115, width, height, 5, 1);
+    }
     if custom {
         if gpu.game_pipe == 0 {
             gpu.game_pipe = flat_pipeline(o, gpu.device, gpu.library, c"sky_vertex", c"game_post", gpu.pixels, false);
@@ -5985,8 +6077,18 @@ pub fn draw_scene_full(o: Objc, var gpu: Gpu, scene: Scene, var canvas: Canvas, 
     send1(o, depth, c"setLoadAction:", 2);
     send1(o, depth, c"setStoreAction:", 0);
     send_float(o, depth, c"setClearDepth:", 1.0);
+    let split = late and with_meshes and gpu.behind != 0;
+    if split {
+        if gpu.samples > 1 {
+            send1(o, color, c"setResolveTexture:", 0);
+            send1(o, color, c"setStoreAction:", 1);
+            send1(o, strong, c"setResolveTexture:", gpu.behind);
+            send1(o, strong, c"setStoreAction:", 3);
+        }
+        send1(o, depth, c"setStoreAction:", 1);
+    }
 
-    let encoder = send1(o, buffer, c"renderCommandEncoderWithDescriptor:", pass);
+    var encoder = send1(o, buffer, c"renderCommandEncoderWithDescriptor:", pass);
     send_viewport(o, encoder, c"setViewport:", stage);
 
     send1(o, encoder, c"setRenderPipelineState:", gpu.sky);
@@ -5995,32 +6097,33 @@ pub fn draw_scene_full(o: Objc, var gpu: Gpu, scene: Scene, var canvas: Canvas, 
     send3(o, encoder, c"drawPrimitives:vertexStart:vertexCount:", 3, 0, 3);
 
     if has_geometry or batch.clears > 0 or scene.waters > 0 {
+        bind_scene(o, gpu, encoder, slot, uniform_at, uniform_size);
         send1(o, encoder, c"setRenderPipelineState:", gpu.shapes);
-        send1(o, encoder, c"setDepthStencilState:", gpu.depth_less);
-        send3(o, encoder, c"setVertexBuffer:offset:atIndex:", gpu.verts, 0, 0);
-        send3(o, encoder, c"setVertexBuffer:offset:atIndex:", gpu.instances[slot], 0, 1);
-        send3(o, encoder, c"setVertexBytes:length:atIndex:", uniform_at, uniform_size, 2);
-        send3(o, encoder, c"setFragmentBytes:length:atIndex:", uniform_at, uniform_size, 0);
-        send2(o, encoder, c"setFragmentTexture:atIndex:", gpu.shadow, 0);
-        send2(o, encoder, c"setFragmentTexture:atIndex:", gpu.white, 1);
-        send2(o, encoder, c"setFragmentTexture:atIndex:", gpu.spots[0], 2);
-        send2(o, encoder, c"setFragmentTexture:atIndex:", gpu.spots[1], 3);
-        send2(o, encoder, c"setFragmentTexture:atIndex:", gpu.spots[2], 4);
-        send2(o, encoder, c"setFragmentTexture:atIndex:", gpu.spots[3], 5);
-        send2(o, encoder, c"setFragmentTexture:atIndex:", dim_or_white(gpu), 6);
-        var seen_tex = gpu.seen;
-        if seen_tex == 0 {
-            seen_tex = gpu.shadow;
-        }
-        send2(o, encoder, c"setFragmentTexture:atIndex:", seen_tex, 7);
-        send2(o, encoder, c"setFragmentTexture:atIndex:", gpu.white, 8);
-        send2(o, encoder, c"setFragmentTexture:atIndex:", gpu.white, 9);
-        send2(o, encoder, c"setFragmentTexture:atIndex:", gpu.white, 10);
-        send2(o, encoder, c"setFragmentTexture:atIndex:", gpu.white, 11);
         draw_shapes(o, gpu, encoder, batch);
         if with_meshes {
             send1(o, encoder, c"setRenderPipelineState:", gpu.mesh);
             draw_meshes(o, gpu, scene, encoder, 0, frustum);
+        }
+        if split {
+            send0(o, encoder, c"endEncoding");
+            if gpu.samples > 1 {
+                send1(o, color, c"setResolveTexture:", gpu.ldr);
+                send1(o, color, c"setStoreAction:", 2);
+                send1(o, strong, c"setResolveTexture:", gpu.hdr);
+                send1(o, strong, c"setStoreAction:", 2);
+            } else {
+                let copier = send0(o, buffer, c"blitCommandEncoder");
+                send2(o, copier, c"copyFromTexture:toTexture:", gpu.hdr, gpu.behind);
+                send0(o, copier, c"endEncoding");
+            }
+            send1(o, color, c"setLoadAction:", 1);
+            send1(o, strong, c"setLoadAction:", 1);
+            send1(o, depth, c"setLoadAction:", 1);
+            send1(o, depth, c"setStoreAction:", 0);
+            encoder = send1(o, buffer, c"renderCommandEncoderWithDescriptor:", pass);
+            send_viewport(o, encoder, c"setViewport:", stage);
+            bind_scene(o, gpu, encoder, slot, uniform_at, uniform_size);
+            draw_late(o, gpu, scene, encoder);
         }
         if scene.waters > 0 {
             draw_waters(o, gpu, scene, encoder);

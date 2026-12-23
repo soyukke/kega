@@ -1059,10 +1059,43 @@ fn win_shader_source() -> []u8 {
         \\  float2 now = (i.pos.xy - stage.xy) / stage.zw;
         \\  return old.w > 0.0001 ? 0.5 + float2(0.5, -0.5) * old.xy / old.w - now : float2(0.0, 0.0);
         \\}
+        \\float film_depth(float2 q, float2 size);
+        \\float2 behind_spot(float2 q, float2 size) {
+        \\  return (stage.xy + clamp(q * stage.zw, 0.5, stage.zw - 0.5)) / size;
+        \\}
+        \\float behind_depth(float2 q) {
+        \\  uint sw, sh;
+        \\  ahead.GetDimensions(sw, sh);
+        \\  float2 size = float2(sw, sh);
+        \\  return film_depth(behind_spot(q, size), size);
+        \\}
+        \\float3 behind_color(float2 q) {
+        \\  uint sw, sh;
+        \\  hdr_map.GetDimensions(sw, sh);
+        \\  float3 color = hdr_map.SampleLevel(even, behind_spot(q, float2(sw, sh)), 0.0).rgb;
+        \\  float depth = behind_depth(q);
+        \\  if (depth >= planes.y * 0.999) { return color; }
+        \\  color = max(color - (lifted(color) - color), 0.0);
+        \\  float2 ray = (clamp(q, 0.0, 1.0) - 0.5) * float2(stage.z / stage.w, 1.0) * (2.0 * lens.x);
+        \\  float fogged = haze.x > 0.0 ? 1.0 - exp(-haze.x * depth * sqrt(1.0 + dot(ray, ray))) : smoothstep(sun.w, eye.w, depth);
+        \\  float hazy = min(fogged * ground.w, 0.95);
+        \\  return max(color - fog_tint.rgb * hazy, 0.0) / (1.0 - hazy);
+        \\}
+        \\float3 screen_spot(float3 v) {
+        \\  float4 c = mul(view_proj, float4(v, 1.0));
+        \\  float w = max(c.w, 0.0001);
+        \\  return float3(0.5 + 0.5 * c.x / w, 0.5 - 0.5 * c.y / w, c.w);
+        \\}
+        \\#define behindAt(q) behind_color(q)
+        \\#define behindDepthAt(q) behind_depth(q)
+        \\#define screenAt(v) screen_spot(v)
         \\float3 game_surface(int shaderId, float4 p, float3 rgb, float3 localPos, float3 worldPos, float3 normalDir, float3 viewDir) {
         \\// GAME_SURFACE
         \\  return rgb;
         \\}
+        \\#undef behindAt
+        \\#undef behindDepthAt
+        \\#undef screenAt
         \\Lit mesh_fragment(MeshOut i, bool front : SV_IsFrontFace) {
         \\  float3 cut_away = i.world - pt.xyz;
         \\  float cut_size = max(dot(pc0.xyz, pc0.xyz), 0.00000001);
@@ -4128,7 +4161,11 @@ fn win_draw_meshes(gpu: WinGpu, scene: Scene, mode: i64, frustum: Frustum) -> vo
     var next = [4096]i16{};
     var mirrored = [4096]bool{};
     let has_motion = mode == 2 and pass_motion(scene);
+    let late = mesh_late(scene);
     for 0..scene.meshes |i| {
+        if late[i] {
+            continue;
+        }
         let id = cast<i64>(scene.gid[i]);
         if id < 0 or id >= 256 or gpu.meshes.verts[id] == 0 or gpu.meshes.parts[id] <= 0 {
             continue;
@@ -4302,6 +4339,33 @@ fn win_draw_one_mesh(gpu: WinGpu, scene: Scene, i: i64, mode: i64) -> void {
                 win_draw_part(gpu, scene, i, k, mode);
             }
         }
+    }
+}
+
+fn win_draw_late(gpu: WinGpu, scene: Scene, width: i64, height: i64, dim: usize) -> void {
+    let c = gpu.context;
+    var behind = gpu.hdr_view;
+    if gpu.samples > 1 {
+        win_call5(c, 57, gpu.hdr, 0, gpu.hdr_many, 0, 10);
+    } else {
+        let copy = win_texture_with(gpu.device, width, height, 1, 10, 1, 8, 0);
+        behind = win_make2(gpu.device, 7, copy, 0);
+        win_call2(c, 47, copy, gpu.hdr);
+        win_release(copy);
+    }
+    var reads = [5]usize{ gpu.white, gpu.seen_view, 0, 0, behind };
+    let reads_view = reads.as_slice();
+    win_call3(c, 8, 10, 5, win_address_words(reads_view));
+    for 0..scene.surfaces |j| {
+        if shader_inputs(cast<i64>(scene.surface_data[j * 6 + 1]), true) > 0 {
+            win_draw_one_mesh(gpu, scene, cast<i64>(scene.surface_data[j * 6]), 0);
+        }
+    }
+    var back = [5]usize{ dim, 0, 0, 0, 0 };
+    let back_view = back.as_slice();
+    win_call3(c, 8, 10, 5, win_address_words(back_view));
+    if gpu.samples <= 1 {
+        win_release(behind);
     }
 }
 
@@ -4723,7 +4787,8 @@ fn win_draw_3d(var gpu: WinGpu, scene: Scene, target: usize, width: i64, height:
     let need_puff_depth = puff_depth_needed(scene);
     let custom = scene.passes > 0;
     let velocity = pass_motion(scene);
-    let need_seen = need_opt_depth or need_puff_depth or pass_depth(scene) or velocity;
+    let late = surface_behind(scene);
+    let need_seen = need_opt_depth or need_puff_depth or pass_depth(scene) or velocity or late;
     let run_optics = optics_post_active(scene);
     let second = shader_steps(scene, run_optics) > 1;
     win_fit_depth(var gpu, width, height, need_seen, run_optics or custom, second, velocity);
@@ -4886,6 +4951,9 @@ fn win_draw_3d(var gpu: WinGpu, scene: Scene, target: usize, width: i64, height:
         win_call3(c, 11, gpu.mesh_vs, 0, 0);
         win_call3(c, 9, gpu.mesh_ps, 0, 0);
         win_draw_meshes(gpu, scene, 0, frustum);
+        if late {
+            win_draw_late(gpu, scene, width, height, dims[0]);
+        }
     }
     if scene.waters > 0 {
         if !win_need_water_shaders(var gpu) {
