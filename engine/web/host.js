@@ -113,6 +113,7 @@ function flatLook() {
     setBursts: drawn,
     setEnv: none,
     setSky: none,
+    setClouds: none,
     setFog: none,
     setPuffs: none,
     setWaters: none,
