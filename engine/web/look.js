@@ -595,7 +595,7 @@ void kegaReliefStart( vec2 uv, vec3 n ) {
 	vec3 q0perp = cross( n, q0 );
 	float area = dot( q0, q1perp );
 	if ( shown <= 0.0 || abs( area ) < 0.0000000001 ) return;
-	vec3 way = - v * ( kegaRelief * shown / ( area * max( dot( v, n ), 0.25 ) ) );
+	vec3 way = - v * ( kegaRelief * shown / ( area * max( dot( v, n ), 0.42 ) ) );
 	vec2 run = kegaLaidDx * dot( q1perp, way ) + kegaLaidDy * dot( q0perp, way );
 	vec2 size = vec2( textureSize( metalnessMap, 0 ) );
 	vec2 a = kegaLaidDx * size;
@@ -622,7 +622,7 @@ void kegaReliefStart( vec2 uv, vec3 n ) {
 }
 void kegaReliefEnd( float high, vec3 n ) {
 	vec3 v = normalize( cameraPosition - kegaSteepWorld );
-	vec4 c = projectionMatrix * viewMatrix * vec4( kegaSteepWorld - v * ( kegaRelief * ( 1.0 - high ) / max( dot( v, n ), 0.25 ) ), 1.0 );
+	vec4 c = projectionMatrix * viewMatrix * vec4( kegaSteepWorld - v * ( kegaRelief * ( 1.0 - high ) / max( dot( v, n ), 0.42 ) ), 1.0 );
 	gl_FragDepth = max( gl_FragCoord.z, 0.5 * c.z / c.w + 0.5 );
 }
 #endif
