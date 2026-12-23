@@ -13,7 +13,7 @@ from fixture import make
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
-NAMES = ["plain.raw", "normal.raw", "mr.raw", "ao.raw", "emissive.raw"]
+NAMES = ["plain.raw", "normal.raw", "mr.raw", "ao.raw", "emissive.raw", "above.raw", "steep.raw"]
 
 
 def find_kizu():
@@ -43,7 +43,7 @@ def main():
         subprocess.run(["python3", str(ROOT / "tools/mesh.py"), str(models), str(meshes_dir)], check=True)
 
         # Verify KMSH version: plain -> v1, PBR mapped meshes -> v3
-        for stem, want_ver in (("plain", 1), ("normal", 3), ("mr", 3), ("ao", 3), ("emissive", 3)):
+        for stem, want_ver in (("plain", 1), ("normal", 3), ("mr", 3), ("ao", 3), ("emissive", 3), ("above", 3), ("steep", 3)):
             magic, ver = struct.unpack_from("<II", (meshes_dir / f"{stem}.mesh").read_bytes(), 0)
             assert magic == 0x48534D4B and ver == want_ver, f"{stem}.mesh expected v{want_ver}, got v{ver}"
 
@@ -61,6 +61,24 @@ def main():
         else:
             print("mesh_pbr_maps: Mac が無いので飛ばした")
             return
+
+        if "--windows" in sys.argv:
+            mingw = os.environ.get("LLVM_MINGW") or next((str(p) for p in sorted((ROOT / "build/toolchain").glob("llvm-mingw-*")) if p.is_dir()), "")
+            env = {**os.environ, "PATH": f"{mingw}/bin:{os.environ['PATH']}"} if mingw else os.environ
+            exe = work / "probe.exe"
+            subprocess.run([kizu, "build", "--target", "native", "--triple", "x86_64-w64-windows-gnu", "-o", str(exe), str(package)], check=True, env=env)
+            host = os.environ.get("KEGA_WIN_HOST", "mywin")
+            remote = work.name
+            win = work / "win"
+            win.mkdir()
+            subprocess.run(["ssh", host, f"mkdir {remote}"], check=True)
+            try:
+                subprocess.run(["scp", "-q", "-r", str(exe), str(meshes_dir), f"{host}:{remote}/"], check=True)
+                subprocess.run(["ssh", host, f"cd {remote} && mkdir out && probe.exe out\\"], check=True)
+                subprocess.run(["scp", "-q", f"{host}:{remote}/out/*.raw", str(win)], check=True)
+            finally:
+                subprocess.run(["ssh", host, f"rmdir /s /q {remote}"], check=True)
+            pictures += [str(win), "windows"]
 
         if "--no-web" not in sys.argv:
             web = work / "web"
