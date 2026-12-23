@@ -1,6 +1,6 @@
-const { chromium } = require(process.env.PLAYWRIGHT_CORE || "playwright-core");
+const { launchChromium } = require("../../../tools/browser.cjs");
 (async () => {
-  const browser = await chromium.launch({channel:"chrome", args:["--allow-file-access-from-files", "--mute-audio"]});
+  const browser = await launchChromium({ args:["--allow-file-access-from-files", "--mute-audio"] });
   try {
     const page = await browser.newPage();
     page.on("pageerror", error => console.error(error));

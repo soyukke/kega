@@ -23,9 +23,9 @@ from pathlib import Path
 from urllib.parse import quote
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from chrome import chrome_binary, chrome_headless_args  # noqa: E402
 import record  # noqa: E402
 
-CHROME = os.environ.get("CHROME", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
 TIMEOUT = float(os.environ.get("VIDEO_TIMEOUT", "600"))
 VIDEO_GL = os.environ.get("VIDEO_GL", "auto").strip().lower()
 
@@ -60,17 +60,15 @@ def gl_flags(backend: str):
 def run_chrome_once(url: str, size: str, profile: Path, backend: str) -> bool:
     finished.clear()
     chrome = subprocess.Popen(
-        [
-            CHROME,
-            "--headless=new",
-            "--mute-audio",
+        chrome_headless_args(
+            chrome_binary(),
             *gl_flags(backend),
             f"--window-size={size.replace('x', ',')}",
             "--no-first-run",
             "--no-default-browser-check",
             f"--user-data-dir={profile}",
             url,
-        ],
+        ),
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
