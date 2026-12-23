@@ -24,11 +24,11 @@ import zlib
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from chrome import chrome_binary, chrome_headless_args  # noqa: E402
 from games import game_dir, named  # noqa: E402
 
 TOLERANCE = 0.05
 BOX = (96, 96, 96)
-CHROME = os.environ.get("CHROME", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
 
 
 def read_png(path):
@@ -171,8 +171,16 @@ class Quiet(http.server.SimpleHTTPRequestHandler):
 def chrome(url, *extra):
     with tempfile.TemporaryDirectory() as profile:
         return subprocess.run(
-            [CHROME, "--headless=new", "--mute-audio", "--window-size=1280,720", "--hide-scrollbars", "--no-first-run",
-             f"--user-data-dir={profile}", "--virtual-time-budget=60000", *extra, url],
+            chrome_headless_args(
+                chrome_binary(),
+                "--window-size=1280,720",
+                "--hide-scrollbars",
+                "--no-first-run",
+                f"--user-data-dir={profile}",
+                "--virtual-time-budget=60000",
+                *extra,
+                url,
+            ),
             capture_output=True, text=True, timeout=180,
         )
 
@@ -245,8 +253,8 @@ def main():
         if not (web / "dist" / "app.wasm").exists() or not (web / "engine" / "card.html").exists():
             print("text: Web の card.html を撮るには Web の build が要る")
             return False
-        if not Path(CHROME).exists():
-            print("text: Web の card.html を撮るには Chrome が要る (CHROME=<Chrome の場所>)")
+        if not Path(chrome_binary()).exists():
+            print("text: Web の card.html を撮るには Chrome が要る (kugi sync または CHROME=<Chrome の場所>)")
             return False
         shot = out / "web.png"
         shot.unlink(missing_ok=True)

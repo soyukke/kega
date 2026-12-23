@@ -1,11 +1,12 @@
-const { chromium, webkit } = require(process.env.PLAYWRIGHT_CORE || "playwright-core");
+const { webkit } = require(process.env.PLAYWRIGHT_CORE || "playwright-core");
+const { launchChromium } = require("../../../tools/browser.cjs");
 const fs = require("node:fs");
 const path = require("node:path");
 const assert = require("node:assert/strict");
 const web = path.join(__dirname, "web");
 const root = process.argv[2];
 const engines = [
-  ["chrome", () => chromium.launch({ channel: "chrome", args: ["--mute-audio"] })],
+  ["chrome", () => launchChromium({ args: ["--mute-audio"] })],
   ["webkit", () => webkit.launch({ executablePath: process.env.KEGA_WEBKIT_EXECUTABLE })],
 ];
 

@@ -4,7 +4,7 @@
 // 3. シーク後にキーボード入力で操作を引き継ぎ、ゲームが進行し diverged=true になる。
 // 4. ブックマーク保存で dev/bookmarks/*.play と dev/scenes.json が更新され、再読込で同一 fingerprint を再現する。
 // 5. ソース変更で kega dev が wasm を再ビルドして SSE reload を送り、自動リロード後に直前の場面＋シーク位置へ自動復帰する。
-const { chromium } = require(process.env.PLAYWRIGHT_CORE || "playwright-core");
+const { launchChromium } = require("../../../tools/browser.cjs");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -52,10 +52,7 @@ function startDevServer() {
 async function main() {
   const { child, port } = await startDevServer();
   const baseUrl = `http://localhost:${port}`;
-  const browser = await chromium.launch({
-    channel: "chrome",
-    args: ["--mute-audio"],
-  });
+  const browser = await launchChromium({ args: ["--mute-audio"] });
   const errors = [];
   try {
     // 1. 通常 URL (非 ?dev): オーバーレイも余計な通信も一切無し。
