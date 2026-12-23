@@ -235,6 +235,7 @@ fn test_steam_absent_or_mock() -> bool {
     var ok = true;
     var mode_mock = false;
     var mode_mock_join = false;
+    var mode_mock_cancel = false;
     var expect_pending: i64 = 0;
     let total = std::process::arg_count();
     for 0..total |i| {
@@ -244,6 +245,9 @@ fn test_steam_absent_or_mock() -> bool {
         }
         if mem::equal_bytes(a, "--mock-steam-join") {
             mode_mock_join = true;
+        }
+        if mem::equal_bytes(a, "--mock-steam-leave-cancel") {
+            mode_mock_cancel = true;
         }
         var next: []u8 = "";
         if i + 1 < total {
@@ -258,7 +262,7 @@ fn test_steam_absent_or_mock() -> bool {
     var lobby = engine::new_net_lobby();
     var outbox = engine::new_net_outbox();
     var inbox = engine::new_net_inbox();
-    if !mode_mock and !mode_mock_join {
+    if !mode_mock and !mode_mock_join and !mode_mock_cancel {
         ok = ok and assert_true(!session.available and !session.initialized, "steam_absent_unavailable");
         ok = ok and assert_true(session.pending_join_lobby == expect_pending, "steam_pending_arg");
         engine::cmd_host(var outbox, 4, true);
@@ -282,6 +286,22 @@ fn test_steam_absent_or_mock() -> bool {
         ok = ok and assert_true(!lobby.in_lobby and lobby.lobby_id == 0 and lobby.pending_join_lobby == 0, "mock_join_left_999");
         engine::steam_session_step(var session, var lobby, var outbox, var inbox);
         ok = ok and assert_true(!lobby.in_lobby and lobby.lobby_id == 0 and lobby.pending_join_lobby == 0, "mock_join_stays_out");
+        engine::steam_session_close(var session);
+        return ok;
+    }
+    if mode_mock_cancel {
+        ok = ok and assert_true(session.available and session.initialized, "mock_cancel_open");
+        engine::cmd_join(var outbox, 109775240000000888);
+        engine::steam_session_step(var session, var lobby, var outbox, var inbox);
+        engine::steam_session_step(var session, var lobby, var outbox, var inbox);
+        ok = ok and assert_true(session.pending_join_lobby == 109775240000000999 and lobby.pending_join_lobby == 109775240000000999, "mock_cancel_cb333_queued_inflight");
+        engine::cmd_leave(var outbox);
+        engine::steam_session_step(var session, var lobby, var outbox, var inbox);
+        ok = ok and assert_true(!lobby.in_lobby and lobby.lobby_id == 0 and session.pending_join_lobby == 0 and lobby.pending_join_lobby == 0, "mock_cancel_cleared_on_leave");
+        for 0..3 |step| {
+            engine::steam_session_step(var session, var lobby, var outbox, var inbox);
+            ok = ok and assert_true(!lobby.in_lobby and lobby.lobby_id == 0 and session.pending_join_lobby == 0 and lobby.pending_join_lobby == 0, "mock_cancel_stays_out");
+        }
         engine::steam_session_close(var session);
         return ok;
     }
