@@ -25,6 +25,25 @@ let ok = engine::set_mesh_shader(var frame.scene, 1, [4]f64{ seconds, 1.35, 0.0,
 
 通常のライティングを受けるメッシュの各部分に適用される。`rgb` は照明と発光を計算した線形 RGB。1 を超える値も書ける。霞、トーンマップ、にじみは後でかかる。`localPos` は配置前のメッシュ座標、`worldPos` は配置後の座標、`normalDir` は面の法線、`viewDir` は面からカメラに向かう単位ベクトル。後者の二つはワールド空間。形の `add_shape`、非照明材質、透過専用の処理は対象外。
 
+## 面の奥の絵と深さを読む
+
+水・氷・陽炎のように奥が透ける面は、[shaders/2.surface](../engine/tests/shaders/shaders/2.surface) のように奥を読んで書く。
+
+```glsl
+vec3 here = screenAt(worldPos);
+float deep = max(behindDepthAt(here.xy) - here.z, 0.0);
+vec3 through = behindAt(here.xy + normalDir.xz * p.x) * exp(-p.y * deep * vec3(0.9, 0.35, 0.2));
+rgb = mix(through, rgb, p.z);
+```
+
+| 使える値 | 意味 |
+| --- | --- |
+| `behindAt(q)` | 画面の位置 q (`uv` と同じ、左上が (0,0)) にある、この種の面を除いた絵。霞を除いた線形 RGB |
+| `behindDepthAt(q)` | 同じ場所の不透明面の視線方向の距離 (m)。背景は遠クリップ面 |
+| `screenAt(v)` | ワールドの点 v の画面の位置 (xy) と視線方向の距離 (z)。z が 0 以下なら後ろにある |
+
+この 3 つのどれかを使う材質のメッシュは、ほかの不透明な物の後に `set_mesh_shader` を呼んだ順で描く。影を落とさず、`depthAt`・遮蔽の暗がり・`behindAt` にも入らない (同じ種類の面どうしは透けて見えない)。`screenAt` で反射の向きへ点を進め、`behindDepthAt` と比べれば画面の中の映り込みも書ける。使わないゲームの絵と描画の回数は変わらない。`post_style_compatibility()` では色の持ち方が違うので使わない。
+
 ## 深度の霞を入れ、次のパスで色をずらす
 
 [shaders/1.post](../engine/tests/shaders/shaders/1.post) に背景ほど濃くなる霞を書く。
@@ -83,7 +102,7 @@ rgb = (rgb + colorAt(uv + offsetUv * 0.5) + colorAt(uv + offsetUv)) / 3.0;
 
 ## 見本を試す
 
-`./kega serve engine/tests/shaders` で見本を起動し、A〜L キーで切り替える。URL に `?at=4` を付けてもよい。
+`./kega serve engine/tests/shaders` で見本を起動し、A〜N キーで切り替える。URL に `?at=4` を付けてもよい。
 
 | キー | 絵 |
 | --- | --- |
@@ -91,5 +110,6 @@ rgb = (rgb + colorAt(uv + offsetUv * 0.5) + colorAt(uv + offsetUv)) / 3.0;
 | D、E、F | 霞、霞の後に色補正、逆順 |
 | G、H | 移動量、復元した法線 |
 | I、J、K、L | E の再描画、解除、前姿勢なし、FilmLens を挟んだ合成 |
+| M、N | 奥をそのまま写す面 (見えない)、奥を曲げて色を付けた面 |
 
 [ゲーム側のコード](../engine/tests/shaders/src/main.kizu) と [各シェーダー](../engine/tests/shaders/shaders/) を変更してから、ビルドし直す。検査方法とコストは [描画パスの実装](code-notes.md#ゲームのシェーダー) にまとめた。

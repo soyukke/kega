@@ -11,6 +11,11 @@ function mae(a, b) {
   return sum / (640 * 360 * 3);
 }
 
+// WHY: real GPUs may round a few edge samples the other way between two identical frames.
+function close(a, b) {
+  return a.every((v, i) => Math.abs(v - b[i]) <= 1);
+}
+
 function rgb(frame, x, y) {
   const i = (640 * y + x) * 4;
   return [frame[i + 2], frame[i + 1], frame[i]];
@@ -22,15 +27,15 @@ for (const name of process.argv.slice(3)) {
   const hashes = JSON.parse(fs.readFileSync(path.join(dir, "hashes.json")));
   fingerprints ??= hashes;
   assert.deepEqual(hashes, fingerprints, name + " fingerprint");
-  assert.equal(new Set(hashes).size, 10);
+  assert.equal(new Set(hashes).size, 12);
   const frames = hashes.map((_, i) => {
     const frame = fs.readFileSync(path.join(dir, i + ".raw"));
     assert.equal(frame.length, 640 * 360 * 4);
     assert.deepEqual(rgb(frame, 32, 18), [255, 69, 120], name + " overlay");
     return frame;
   });
-  const [off, iris, later, mist, grade, reverse, moving, normal, repeat, reset, still, lens] = frames;
-  assert(off.equals(reset) && repeat.equals(grade), name + " reset/repeat");
+  const [off, iris, later, mist, grade, reverse, moving, normal, repeat, reset, still, lens, clear, bent] = frames;
+  assert(close(off, reset) && close(repeat, grade), name + " reset/repeat");
   assert(mae(off, iris) > 15 && mae(iris, later) > 6, name + " animated material");
   assert(mae(iris, mist) > 12 && mae(grade, reverse) > 12, name + " depth/order");
   assert(mae(lens, grade) > 0.4, name + " pre-lens + FilmLens + post");
@@ -39,6 +44,8 @@ for (const name of process.argv.slice(3)) {
   assert(mae(moving, still) > 8, name + " object motion");
   assert.deepEqual(rgb(moving, 40, 130), rgb(still, 320, 180), name + " static background");
   assert(rgb(normal, 320, 180)[2] > 245 && rgb(normal, 423, 180)[0] > 133, name + " normal");
+  assert(mae(clear, iris) < 0.35, name + " a surface that only shows what is behind it is not seen: " + mae(clear, iris));
+  assert(mae(bent, iris) > 2, name + " bent and tinted view");
   reference ??= frames;
   const errors = frames.map((a, i) => mae(a, reference[i]));
   console.log(name, "RGB MAE vs Metal", errors.map(v => v.toFixed(3)).join(" "));

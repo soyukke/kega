@@ -45,7 +45,7 @@ async function test(name, launch) {
         .filter(i => i.module === "host").map(i => [i.name, () => {}]));
       const program = await instantiateKizu(bytes, { host, write: () => true });
       program.start();
-      return Array.from({ length: 12 }, (_, n) => program.exports.probe_fingerprint(n));
+      return Array.from({ length: 14 }, (_, n) => program.exports.probe_fingerprint(n));
     });
     fs.writeFileSync(path.join(dir, "hashes.json"), JSON.stringify(hashes));
     const calls = [];
@@ -75,6 +75,7 @@ async function test(name, launch) {
     assert.equal(calls[4], calls[3] + 1, "one extra full-screen pass");
     assert.equal(calls[9], calls[0], "reset draw calls");
     assert.equal(calls[10], calls[1] + 1, "no depth draw without previous pose");
+    assert.equal(calls[12], calls[1] + 5, "one copy, one depth pass and the last mesh");
   } finally {
     await browser.close();
   }

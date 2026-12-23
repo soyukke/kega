@@ -36,6 +36,10 @@ def read_blocks(game):
     return blocks
 
 
+def reads_behind(body):
+    return bool(re.search(r"\b(behindAt|behindDepthAt|screenAt)\b", body))
+
+
 def hlsl_vectors(body):
     # WHY: HLSL replicates a scalar with a cast, while its constructor requires all components.
     def constructor(match):
@@ -123,7 +127,7 @@ def prepare(game, out):
         for key, body in entries.items():
             depth = bool(re.search(r"\b(depth|depthAt|normalDir)\b", body))
             motion = bool(re.search(r"\bmotion\b", body))
-            inputs = 0 if kind == "surface" else int(depth) + 2 * int(motion)
+            inputs = int(reads_behind(body)) if kind == "surface" else int(depth) + 2 * int(motion)
             test = "surface" if kind == "surface" else "!surface"
             tests.append(f"    if {test} and id == {key} {{ return {inputs}; }}")
     marker = "    // WHY: GAME_INPUTS is filled only in the temporary build package."
@@ -170,6 +174,8 @@ def web(game):
     for kind, entries in blocks.items():
         source = replace(source, f'const GAME_{kind.upper()} = "";',
                          f'const GAME_{kind.upper()} = {json.dumps(dispatch(entries, kind, "web"))};')
+    late = [key for key, body in blocks["surface"].items() if reads_behind(body)]
+    source = replace(source, "const GAME_BEHIND = [];", f"const GAME_BEHIND = {json.dumps(late)};")
     path.write_text(source)
 
 

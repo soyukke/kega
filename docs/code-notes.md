@@ -1379,7 +1379,9 @@ Mac と Windows は同じ `mesh_id` の不透明配置を非隣接でも連結�
 
 Metal と D3D11 は 1 段なら既存の光学パス用の画像、2 段以上ならもう 1 枚の BGRA8 を使い、読み書きを交互に替える。最後だけ表示先に書き、2D の合成を続ける。Web は EffectComposer の前後のバッファを使う。パスごとに全画面描画が 1 回増える。深度が要るときは既存の深度描画を共有する。法線は追加の画像を持たず深度から復元する。移動量を読み、かつ前姿勢があるときだけ、同じ深度描画で RG16F に UV 差も出す（Web は深度描画の色の面を半精度にする）。画像は同じ大きさの間使い回す。無指定のゲームは追加の描画と描画先を持たない。
 
-`python3 engine/tests/shaders/run.py --windows --timing --out build/shader-results` は Metal、Chrome、WebKit、Windows 機の WARP とハードウェア D3D11 で 12 場面を撮る。Windows 機は `KEGA_WIN_HOST`（既定 mywin）で選べる。`--windows` を省くと Windows を、`--no-web` でブラウザを省く。`--timing` は最初の描画が済んだ後の 640×360 の読み戻し・ファイル出力込みの 20 枚平均で、GPU 単体の時間とは異なる。Web は WebGL の描画回数を数える。Scene の指紋、同一環境の再描画、UI の色、物体の移動方向、パス順、解除、レンズとの合成、Metal 基準の RGB 平均絶対誤差を検査する。
+`behindAt`・`behindDepthAt`・`screenAt` を使う材質 (`tools/shaders.py` の `reads_behind`。登録表の値は 1) のメッシュは `mesh_late` で不透明・影・深度のどの描画からも外し、不透明の後にまとめて描く。Metal は 1 つ目の描画で MSAA の色と深度を残しながら光の強さだけを `behind` へ解決し、2 つ目の描画で続きを描く (MSAA が無ければ blit で写す)。D3D11 は `hdr` へ途中で 1 回解決して読む。Web は `BehindPass` が遮蔽の後で絵を次のバッファへ写し、レイヤー 3 に分けたメッシュだけを重ねる。写した先には不透明の深度が無いので、深度の画像と比べて隠れた画素を捨てる。奥の色は霞を式で除いて渡し、面の色と一緒に面の距離の霞を 1 回だけ掛ける。使わない時は描画先も描画も増えない。奥をそのまま返す材質 (場面 M) が背景と見分けられないことで、位置・深さ・霞・色を 1 度に確かめる。
+
+`python3 engine/tests/shaders/run.py --windows --timing --out build/shader-results` は Metal、Chrome、WebKit、Windows 機の WARP とハードウェア D3D11 で 14 場面を撮る。Windows 機は `KEGA_WIN_HOST`（既定 mywin）で選べる。`--windows` を省くと Windows を、`--no-web` でブラウザを省く。`--timing` は最初の描画が済んだ後の 640×360 の読み戻し・ファイル出力込みの 20 枚平均で、GPU 単体の時間とは異なる。Web は WebGL の描画回数を数える。Scene の指紋、同一環境の再描画、UI の色、物体の移動方向、パス順、解除、レンズとの合成、Metal 基準の RGB 平均絶対誤差を検査する。
 
 ## 動的メッシュの頂点・法線更新
 

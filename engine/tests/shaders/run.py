@@ -9,7 +9,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
-NAMES = [f"{i}.raw" for i in range(12)]
+NAMES = [f"{i}.raw" for i in range(14)]
 
 
 def run(*args, **kwargs):
@@ -18,11 +18,11 @@ def run(*args, **kwargs):
 
 def report(folder, output):
     values = [int(line) for line in output.splitlines() if line.strip().isdigit()]
-    assert len(values) in (12, 16), output
-    (folder / "hashes.json").write_text(json.dumps(values[:12]))
-    if len(values) == 16:
+    assert len(values) in (14, 18), output
+    (folder / "hashes.json").write_text(json.dumps(values[:14]))
+    if len(values) == 18:
         print(folder.name, "ms/shot incl. readback + file, 20 shots each (off, material, 2 passes, motion)",
-              [v / 20 for v in values[12:]])
+              [v / 20 for v in values[14:]])
 
 
 def windows(out):
