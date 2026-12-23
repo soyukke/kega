@@ -496,7 +496,7 @@ def check_common_pe(pe, path, expected_subsystem):
                 raise PeError(f"{path}: 禁止 DLL を静的インポートしている: {dll}")
 
 
-def check_pe(gui_exe, cli_exe=None, require_pak=False, allow_custom_icon_sizes=False):
+def check_pe(gui_exe, cli_exe=None, require_pak=False, allow_custom_icon_sizes=False, game_dir=None):
     gui_path = Path(gui_exe)
     pe = parse_pe(gui_path)
     check_common_pe(pe, gui_path, expected_subsystem=2)
@@ -563,6 +563,7 @@ def check_pe(gui_exe, cli_exe=None, require_pak=False, allow_custom_icon_sizes=F
         count = struct.unpack_from("<I", pak_bytes, pos)[0]
         pos += 4
         dxbc_blob = None
+        game_dxbc_blob = None
         for _ in range(count):
             klen = struct.unpack_from("<I", pak_bytes, pos)[0]
             pos += 4
@@ -572,12 +573,28 @@ def check_pe(gui_exe, cli_exe=None, require_pak=False, allow_custom_icon_sizes=F
             pos += 16
             if key == "shaders/win_sm50.dxbc":
                 dxbc_blob = pak_bytes[off:off + sz]
+            elif key == "shaders/win_game_sm50.dxbc":
+                game_dxbc_blob = pak_bytes[off:off + sz]
         if dxbc_blob is None:
             raise PeError(f"{pak_path}: shaders/win_sm50.dxbc が .pak に含まれていない")
         try:
             win_shaders.verify_archive_bytes(dxbc_blob)
         except win_shaders.ShaderError as exc:
             raise PeError(f"{pak_path}: {exc}") from exc
+        if game_dir is not None and os.environ.get("KEGA_SKIP_GAME_DXBC") != "1":
+            game_hlsl, game_spec = win_shaders.game_hlsl_and_spec(game_dir)
+            if game_spec:
+                if game_dxbc_blob is None:
+                    raise PeError(f"{pak_path}: shaders/win_game_sm50.dxbc が .pak に含まれていない")
+                try:
+                    win_shaders.verify_archive_bytes(game_dxbc_blob, source_bytes=game_hlsl, shaders=game_spec)
+                except win_shaders.ShaderError as exc:
+                    raise PeError(f"{pak_path}: win_game_sm50.dxbc: {exc}") from exc
+        elif game_dxbc_blob is not None:
+            try:
+                win_shaders.verify_archive_structure(game_dxbc_blob)
+            except win_shaders.ShaderError as exc:
+                raise PeError(f"{pak_path}: win_game_sm50.dxbc: {exc}") from exc
 
     if cli_exe is not None:
         cli_path = Path(cli_exe)
@@ -613,6 +630,7 @@ def main():
             cli_exe = None
             require_pak = False
             allow_custom = False
+            game_dir = None
             args = sys.argv[3:]
             i = 0
             while i < len(args):
@@ -625,9 +643,12 @@ def main():
                 elif args[i] == "--allow-custom-icon-sizes":
                     allow_custom = True
                     i += 1
+                elif args[i] == "--game" and i + 1 < len(args):
+                    game_dir = args[i + 1]
+                    i += 2
                 else:
                     raise PeError(f"不明な引数: {args[i]}")
-            check_pe(gui_exe, cli_exe=cli_exe, require_pak=require_pak, allow_custom_icon_sizes=allow_custom)
+            check_pe(gui_exe, cli_exe=cli_exe, require_pak=require_pak, allow_custom_icon_sizes=allow_custom, game_dir=game_dir)
         else:
             sys.exit(__doc__)
     except (PeError, icon.IconError) as exc:
