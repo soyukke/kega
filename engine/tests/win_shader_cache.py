@@ -67,6 +67,27 @@ def check_custom_shader_dxbc_preservation():
             raise SystemExit("tools/shaders.py did not mark win_has_game_surface()")
         if "fn win_has_game_post() -> bool {\n    return true;\n}" not in gen:
             raise SystemExit("tools/shaders.py did not mark win_has_game_post()")
+        hlsl, spec = win_shaders.game_hlsl_and_spec(game)
+        gen_hlsl = shaders_tool.extract_win_hlsl(gen)
+        if hlsl != gen_hlsl:
+            raise SystemExit("win_shaders.game_hlsl_and_spec() diverged from shaders.prepare() HLSL")
+        if spec != win_shaders.GAME_SURFACE_SHADERS + win_shaders.GAME_POST_SHADERS:
+            raise SystemExit(f"unexpected game shader spec: {spec}")
+        fake_blobs = [b"DXBC" + bytes(32) for _ in spec]
+        archive = win_shaders.build_archive(hlsl, fake_blobs, shaders=spec)
+        win_shaders.verify_archive_bytes(archive, source_bytes=hlsl, shaders=spec)
+        win_shaders.verify_archive_structure(archive)
+        try:
+            win_shaders.verify_archive_bytes(archive, source_bytes=hlsl + b" ", shaders=spec)
+        except win_shaders.ShaderError:
+            pass
+        else:
+            raise SystemExit("verify_archive_bytes accepted mismatched game HLSL")
+    win_gpu_src = (ROOT / "engine/kizu/engine/win_gpu.kizu").read_text(encoding="utf-8")
+    if 'win_asset("shaders", "win_game_sm50", ".dxbc")' not in win_gpu_src:
+        raise SystemExit("win_gpu.kizu must load shaders/win_game_sm50.dxbc for custom game shaders")
+    if "win_dxbc_lookup(gpu.game_dxbc_data, gpu.game_dxbc_size, name, stage, post)" not in win_gpu_src:
+        raise SystemExit("win_gpu.kizu must look up custom shaders in game_dxbc_data before D3DCompile")
 
 
 def main():

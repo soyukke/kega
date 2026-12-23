@@ -3,10 +3,13 @@
 
 Usage:
   win_shaders.py check [dxbc_path]
-  win_shaders.py bake  [dxbc_path]   (compiles on Windows or via ssh KEGA_WIN_HOST=mywin)
+  win_shaders.py bake  [dxbc_path]   (compiles on Windows or via ssh KEGA_WIN_HOST)
+  win_shaders.py bake-game  <game_dir> <out_dxbc> [--cache <dir>]
+  win_shaders.py check-game <game_dir> <dxbc_path>
 """
 
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -18,6 +21,9 @@ import uuid
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "tools"))
+import shaders as shaders_tool  # noqa: E402
+
 WIN_GPU = ROOT / "engine" / "kizu" / "engine" / "win_gpu.kizu"
 DEFAULT_DXBC = ROOT / "engine" / "shaders" / "win_sm50.dxbc"
 
@@ -75,6 +81,21 @@ SHADERS = (
     ("compat_up_fragment", 1, 1),
 )
 
+GAME_SURFACE_SHADERS = (
+    ("mesh_fragment", 1, 0),
+    ("leaf_fragment", 1, 0),
+    ("relief_fragment", 1, 0),
+    ("glass_fragment", 1, 0),
+    ("mesh_fragment", 1, 1),
+    ("leaf_fragment", 1, 1),
+    ("relief_fragment", 1, 1),
+    ("glass_fragment", 1, 1),
+)
+
+GAME_POST_SHADERS = (
+    ("game_post", 1, 0),
+)
+
 
 class ShaderError(Exception):
     pass
@@ -101,17 +122,42 @@ def extract_hlsl(win_gpu_path=WIN_GPU):
     return "\n".join(lines).encode("utf-8")
 
 
-def build_archive(source_bytes, blobs):
-    if len(blobs) != len(SHADERS):
-        raise ShaderError(f"シェーダー数が一致しない: {len(blobs)} != {len(SHADERS)}")
+def game_hlsl_and_spec(game_dir, win_gpu_path=WIN_GPU):
+    game = Path(game_dir)
+    if not (game / "shaders").is_dir():
+        return None, ()
+    blocks = shaders_tool.read_blocks(game)
+    if not blocks["surface"] and not blocks["post"]:
+        return None, ()
+    source = Path(win_gpu_path).read_text(encoding="utf-8")
+    for kind, entries in blocks.items():
+        if not entries:
+            continue
+        prefix = " " * 8 + r"\\"
+        injected = "\n".join(
+            prefix + line for line in shaders_tool.dispatch(entries, kind, "win").splitlines()
+        )
+        source = shaders_tool.replace(source, prefix + "// GAME_" + kind.upper(), injected)
+    hlsl = shaders_tool.extract_win_hlsl(source)
+    spec = ()
+    if blocks["surface"]:
+        spec += GAME_SURFACE_SHADERS
+    if blocks["post"]:
+        spec += GAME_POST_SHADERS
+    return hlsl, spec
+
+
+def build_archive(source_bytes, blobs, shaders=SHADERS):
+    if len(blobs) != len(shaders):
+        raise ShaderError(f"シェーダー数が一致しない: {len(blobs)} != {len(shaders)}")
     sha = hashlib.sha256(source_bytes).digest()
     fnv = fnv1a_64(source_bytes)
-    header = struct.pack("<8sII32sQ", MAGIC, VERSION, len(SHADERS), sha, fnv)
+    header = struct.pack("<8sII32sQ", MAGIC, VERSION, len(shaders), sha, fnv)
     assert len(header) == HEADER_SIZE
-    offset = HEADER_SIZE + len(SHADERS) * ENTRY_SIZE
+    offset = HEADER_SIZE + len(shaders) * ENTRY_SIZE
     table = bytearray()
     payload = bytearray()
-    for (entry, stage, post), blob in zip(SHADERS, blobs):
+    for (entry, stage, post), blob in zip(shaders, blobs):
         if len(blob) < 32 or blob[:4] != b"DXBC":
             raise ShaderError(f"DXBC ヘッダ不正: {entry} (post={post})")
         ehash = fnv1a_64(entry.encode("ascii"))
@@ -121,24 +167,30 @@ def build_archive(source_bytes, blobs):
     return header + bytes(table) + bytes(payload)
 
 
-def verify_archive_bytes(data, source_bytes=None):
-    if source_bytes is None:
+_UNSET = object()
+
+
+def verify_archive_bytes(data, source_bytes=_UNSET, shaders=SHADERS):
+    if source_bytes is _UNSET:
         source_bytes = extract_hlsl()
     if len(data) < HEADER_SIZE:
-        raise ShaderError("win_sm50.dxbc が小さすぎる")
+        raise ShaderError("dxbc アーカイブが小さすぎる")
     magic, ver, count, sha, fnv = struct.unpack_from("<8sII32sQ", data, 0)
     if magic != MAGIC:
         raise ShaderError(f"マジック不正: {magic!r}")
     if ver != VERSION:
         raise ShaderError(f"バージョン不正: {ver} != {VERSION}")
-    if count != len(SHADERS):
-        raise ShaderError(f"エントリ数不正: {count} != {len(SHADERS)}")
-    want_sha = hashlib.sha256(source_bytes).digest()
-    want_fnv = fnv1a_64(source_bytes)
-    if sha != want_sha:
-        raise ShaderError("win_sm50.dxbc が win_shader_source() と不一致。python3 tools/win_shaders.py bake で再生成する")
-    if fnv != want_fnv:
-        raise ShaderError("win_sm50.dxbc の FNV-1a ハッシュが不一致")
+    if shaders is not None and count != len(shaders):
+        raise ShaderError(f"エントリ数不正: {count} != {len(shaders)}")
+    if count <= 0:
+        raise ShaderError(f"エントリ数不正: {count}")
+    if source_bytes is not None:
+        want_sha = hashlib.sha256(source_bytes).digest()
+        want_fnv = fnv1a_64(source_bytes)
+        if sha != want_sha:
+            raise ShaderError("dxbc が win_shader_source() と不一致。python3 tools/win_shaders.py bake で再生成する")
+        if fnv != want_fnv:
+            raise ShaderError("dxbc の FNV-1a ハッシュが不一致")
     table_end = HEADER_SIZE + count * ENTRY_SIZE
     if table_end > len(data):
         raise ShaderError("エントリ表がファイル末尾を超えている")
@@ -152,10 +204,15 @@ def verify_archive_bytes(data, source_bytes=None):
         if data[off:off + 4] != b"DXBC":
             raise ShaderError(f"エントリ {i} が DXBC ではない")
         found.add((ehash, stage, post))
-    for entry, stage, post in SHADERS:
-        key = (fnv1a_64(entry.encode("ascii")), stage, post)
-        if key not in found:
-            raise ShaderError(f"エントリ欠落: {entry} (stage={stage}, post={post})")
+    if shaders is not None:
+        for entry, stage, post in shaders:
+            key = (fnv1a_64(entry.encode("ascii")), stage, post)
+            if key not in found:
+                raise ShaderError(f"エントリ欠落: {entry} (stage={stage}, post={post})")
+
+
+def verify_archive_structure(data):
+    verify_archive_bytes(data, source_bytes=None, shaders=None)
 
 
 def check(dxbc_path=DEFAULT_DXBC):
@@ -226,11 +283,8 @@ for entry, stage, post in spec:
 """
 
 
-def bake(dxbc_path=DEFAULT_DXBC):
-    source_bytes = extract_hlsl()
-    spec = [[e, s, p] for e, s, p in SHADERS]
-    import json
-
+def _compile_blobs(source_bytes, shaders):
+    spec = [[e, s, p] for e, s, p in shaders]
     if sys.platform == "win32":
         with tempfile.TemporaryDirectory(prefix="kega_dxbc_") as td:
             work = Path(td)
@@ -281,24 +335,92 @@ def bake(dxbc_path=DEFAULT_DXBC):
         pos += sz
     if pos != len(raw):
         raise ShaderError("blobs.bin サイズ不一致")
-    archive = build_archive(source_bytes, blobs)
-    verify_archive_bytes(archive, source_bytes=source_bytes)
+    return blobs
+
+
+def bake(dxbc_path=DEFAULT_DXBC):
+    source_bytes = extract_hlsl()
+    blobs = _compile_blobs(source_bytes, SHADERS)
+    archive = build_archive(source_bytes, blobs, shaders=SHADERS)
+    verify_archive_bytes(archive, source_bytes=source_bytes, shaders=SHADERS)
     out_path = Path(dxbc_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_bytes(archive)
     print(f"win_shaders: baked {len(blobs)} shaders into {out_path} ({len(archive)} bytes)", file=sys.stderr)
 
 
+def bake_game(game_dir, dxbc_path, cache_dir=None):
+    out_path = Path(dxbc_path)
+    if os.environ.get("KEGA_SKIP_GAME_DXBC") == "1":
+        if out_path.exists():
+            out_path.unlink()
+        return
+    source_bytes, shaders = game_hlsl_and_spec(game_dir)
+    if not shaders:
+        if out_path.exists():
+            out_path.unlink()
+        return
+    key = hashlib.sha256(source_bytes + repr(shaders).encode("ascii")).hexdigest()[:24]
+    cached_file = Path(cache_dir) / f"{key}.dxbc" if cache_dir else None
+    if cached_file and cached_file.is_file():
+        data = cached_file.read_bytes()
+        try:
+            verify_archive_bytes(data, source_bytes=source_bytes, shaders=shaders)
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_bytes(data)
+            print(f"win_shaders: reused cached {len(shaders)} game shaders ({len(data)} bytes)", file=sys.stderr)
+            return
+        except ShaderError:
+            pass
+    blobs = _compile_blobs(source_bytes, shaders)
+    archive = build_archive(source_bytes, blobs, shaders=shaders)
+    verify_archive_bytes(archive, source_bytes=source_bytes, shaders=shaders)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_bytes(archive)
+    if cached_file:
+        cached_file.parent.mkdir(parents=True, exist_ok=True)
+        cached_file.write_bytes(archive)
+    print(f"win_shaders: baked {len(blobs)} game shaders into {out_path} ({len(archive)} bytes)", file=sys.stderr)
+
+
+def check_game(game_dir, dxbc_path):
+    source_bytes, shaders = game_hlsl_and_spec(game_dir)
+    if not shaders:
+        return
+    p = Path(dxbc_path)
+    if not p.is_file():
+        raise ShaderError(f"ゲームシェーダー DXBC が見つからない: {p}")
+    verify_archive_bytes(p.read_bytes(), source_bytes=source_bytes, shaders=shaders)
+
+
 def main():
     if len(sys.argv) < 2:
         sys.exit(__doc__)
     cmd = sys.argv[1]
-    target = Path(sys.argv[2]) if len(sys.argv) >= 3 else DEFAULT_DXBC
     try:
         if cmd == "check":
+            target = Path(sys.argv[2]) if len(sys.argv) >= 3 else DEFAULT_DXBC
             check(target)
         elif cmd == "bake":
+            target = Path(sys.argv[2]) if len(sys.argv) >= 3 else DEFAULT_DXBC
             bake(target)
+        elif cmd == "bake-game":
+            if len(sys.argv) < 4:
+                sys.exit(__doc__)
+            cache = None
+            rest = sys.argv[4:]
+            i = 0
+            while i < len(rest):
+                if rest[i] == "--cache" and i + 1 < len(rest):
+                    cache = rest[i + 1]
+                    i += 2
+                else:
+                    raise ShaderError(f"不明な引数: {rest[i]}")
+            bake_game(sys.argv[2], sys.argv[3], cache_dir=cache)
+        elif cmd == "check-game":
+            if len(sys.argv) < 4:
+                sys.exit(__doc__)
+            check_game(sys.argv[2], sys.argv[3])
         else:
             sys.exit(__doc__)
     except ShaderError as exc:
