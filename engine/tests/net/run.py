@@ -54,12 +54,26 @@ typedef struct {
 typedef struct {
     uint64_t m_steamIDRemote;
 } P2PSessionRequest_t;
+
+typedef struct {
+    uint64_t m_steamIDLobby;
+    uint64_t m_steamIDFriend;
+} GameLobbyJoinRequested_t;
 #pragma pack(pop)
 
 static uint64_t g_my_id = 76561198000000100ULL;
 static uint64_t g_peer2 = 76561198000000200ULL;
 static uint64_t g_outsider = 76561198000000999ULL;
 static uint64_t g_lobby = 109775240000000777ULL;
+static uint64_t g_join_target_1 = 109775240000000888ULL;
+static uint64_t g_join_target_2 = 109775240000000999ULL;
+static uint64_t g_active_lobby = 0;
+static uint64_t g_pending_join_target = 0;
+static uint64_t g_pending_join_call = 0;
+static int g_join_mode = 0;
+static int g_join_cb_stage = 0;
+static int g_join_frame = 0;
+static int g_entered_1_frame = 0;
 static int g_in_lobby = 0;
 static int g_pending_create = 0;
 static int g_sent_packets = 0;
@@ -75,6 +89,7 @@ static int g_cb_stage = 0;
 static SteamAPICallCompleted_t g_cb_done;
 static P2PSessionRequest_t g_cb_req_ok;
 static P2PSessionRequest_t g_cb_req_bad;
+static GameLobbyJoinRequested_t g_cb_invite;
 
 int32_t SteamAPI_InitFlat(char *err_msg) {
     (void)err_msg;
@@ -82,12 +97,22 @@ int32_t SteamAPI_InitFlat(char *err_msg) {
     if (!app || strcmp(app, "480") != 0) {
         return 2;
     }
+    const char *jm = getenv("MOCK_STEAM_JOIN_MODE");
+    if (jm && strcmp(jm, "1") == 0) {
+        g_join_mode = 1;
+    }
     return 0;
 }
 
 void SteamAPI_RunCallbacks(void) {}
 
 void SteamAPI_Shutdown(void) {
+    if (g_join_mode) {
+        if (!g_rich_presence_set || !g_rich_presence_cleared || g_join_cb_stage != 3) {
+            abort();
+        }
+        return;
+    }
     if (!g_rich_presence_set || !g_rich_presence_cleared || !g_accepted_peer2 ||
         g_accepted_outsider || !g_sent_packets || !g_invite_opened ||
         !g_joinable_set || !g_lobby_data_set) {
@@ -97,10 +122,48 @@ void SteamAPI_Shutdown(void) {
 
 int32_t SteamAPI_GetHSteamPipe(void) { return 7; }
 void SteamAPI_ManualDispatch_Init(void) {}
-void SteamAPI_ManualDispatch_RunFrame(int32_t pipe) { (void)pipe; }
+void SteamAPI_ManualDispatch_RunFrame(int32_t pipe) {
+    (void)pipe;
+    g_join_frame++;
+}
 
 bool SteamAPI_ManualDispatch_GetNextCallback(int32_t pipe, CallbackMsg_t *out) {
     (void)pipe;
+    if (g_join_mode) {
+        if (g_pending_join_call && g_join_cb_stage == 0) {
+            g_join_cb_stage = 1;
+            g_cb_done.m_hAsyncCall = g_pending_join_call;
+            g_cb_done.m_iCallback = 504;
+            g_cb_done.m_cubParam = (uint32_t)sizeof(LobbyEnter_t);
+            out->m_hSteamUser = 1;
+            out->m_iCallback = 703;
+            out->m_pubParam = (uint8_t *)&g_cb_done;
+            out->m_cubParam = (int32_t)sizeof(g_cb_done);
+            return true;
+        }
+        if (g_in_lobby && g_active_lobby == g_join_target_1 && g_join_cb_stage == 1 && !g_pending_join_call && g_join_frame > g_entered_1_frame) {
+            g_join_cb_stage = 2;
+            g_cb_invite.m_steamIDLobby = g_join_target_2;
+            g_cb_invite.m_steamIDFriend = g_peer2;
+            out->m_hSteamUser = 1;
+            out->m_iCallback = 333;
+            out->m_pubParam = (uint8_t *)&g_cb_invite;
+            out->m_cubParam = (int32_t)sizeof(g_cb_invite);
+            return true;
+        }
+        if (g_pending_join_call && g_join_cb_stage == 2) {
+            g_join_cb_stage = 3;
+            g_cb_done.m_hAsyncCall = g_pending_join_call;
+            g_cb_done.m_iCallback = 504;
+            g_cb_done.m_cubParam = (uint32_t)sizeof(LobbyEnter_t);
+            out->m_hSteamUser = 1;
+            out->m_iCallback = 703;
+            out->m_pubParam = (uint8_t *)&g_cb_done;
+            out->m_cubParam = (int32_t)sizeof(g_cb_done);
+            return true;
+        }
+        return false;
+    }
     if (g_pending_create && g_cb_stage == 0) {
         g_cb_stage = 1;
         g_cb_done.m_hAsyncCall = 9001ULL;
@@ -144,7 +207,22 @@ bool SteamAPI_ManualDispatch_GetAPICallResult(int32_t pipe, uint64_t call, void 
         r.m_ulSteamIDLobby = g_lobby;
         memcpy(buf, &r, sizeof(r));
         g_in_lobby = 1;
+        g_active_lobby = g_lobby;
         g_pending_create = 0;
+        return true;
+    }
+    if (call == g_pending_join_call && expected == 504 && cub == (int32_t)sizeof(LobbyEnter_t)) {
+        LobbyEnter_t r;
+        memset(&r, 0, sizeof(r));
+        r.m_ulSteamIDLobby = g_pending_join_target;
+        r.m_EChatRoomEnterResponse = 1;
+        memcpy(buf, &r, sizeof(r));
+        g_in_lobby = 1;
+        g_active_lobby = g_pending_join_target;
+        if (g_active_lobby == g_join_target_1) {
+            g_entered_1_frame = g_join_frame;
+        }
+        g_pending_join_call = 0;
         return true;
     }
     return false;
@@ -182,7 +260,11 @@ void SteamAPI_ISteamFriends_ActivateGameOverlayInviteDialog(void *self, uint64_t
 bool SteamAPI_ISteamFriends_SetRichPresence(void *self, const char *key, const char *val) {
     (void)self;
     if (key && strcmp(key, "connect") == 0 && val) {
-        if (strcmp(val, "+connect_lobby 109775240000000777") == 0) g_rich_presence_set = 1;
+        if (strcmp(val, "+connect_lobby 109775240000000777") == 0 ||
+            strcmp(val, "+connect_lobby 109775240000000888") == 0 ||
+            strcmp(val, "+connect_lobby 109775240000000999") == 0) {
+            g_rich_presence_set = 1;
+        }
         if (val[0] == '\0') g_rich_presence_cleared = 1;
     }
     return true;
@@ -199,13 +281,17 @@ uint64_t SteamAPI_ISteamMatchmaking_CreateLobby(void *self, int32_t lobby_type, 
 
 uint64_t SteamAPI_ISteamMatchmaking_JoinLobby(void *self, uint64_t lid) {
     (void)self;
-    (void)lid;
-    return 9002ULL;
+    g_pending_join_target = lid;
+    g_pending_join_call = (lid == g_join_target_2) ? 9003ULL : 9002ULL;
+    return g_pending_join_call;
 }
 
 void SteamAPI_ISteamMatchmaking_LeaveLobby(void *self, uint64_t lid) {
     (void)self;
-    if (lid == g_lobby) g_in_lobby = 0;
+    if (lid == g_active_lobby) {
+        g_in_lobby = 0;
+        g_active_lobby = 0;
+    }
 }
 
 bool SteamAPI_ISteamMatchmaking_SetLobbyJoinable(void *self, uint64_t lid, bool joinable) {
@@ -225,17 +311,17 @@ bool SteamAPI_ISteamMatchmaking_SetLobbyData(void *self, uint64_t lid, const cha
 
 uint64_t SteamAPI_ISteamMatchmaking_GetLobbyOwner(void *self, uint64_t lid) {
     (void)self;
-    return lid == g_lobby ? g_my_id : 0;
+    return (g_in_lobby && lid == g_active_lobby) ? g_my_id : 0;
 }
 
 int32_t SteamAPI_ISteamMatchmaking_GetNumLobbyMembers(void *self, uint64_t lid) {
     (void)self;
-    return (g_in_lobby && lid == g_lobby) ? 2 : 0;
+    return (g_in_lobby && lid == g_active_lobby) ? 2 : 0;
 }
 
 uint64_t SteamAPI_ISteamMatchmaking_GetLobbyMemberByIndex(void *self, uint64_t lid, int32_t idx) {
     (void)self;
-    if (!g_in_lobby || lid != g_lobby) return 0;
+    if (!g_in_lobby || lid != g_active_lobby) return 0;
     return idx == 0 ? g_my_id : g_peer2;
 }
 
@@ -373,6 +459,19 @@ def main():
             if done_mock.returncode != 0 or "net_p2p ok" not in done_mock.stdout:
                 raise SystemExit(
                     f"mock steam test failed ({done_mock.returncode}):\nstdout:\n{done_mock.stdout}\nstderr:\n{done_mock.stderr}"
+                )
+            join_env = env.copy()
+            join_env["MOCK_STEAM_JOIN_MODE"] = "1"
+            done_mock_join = subprocess.run(
+                [str(exe), "--mock-steam-join", "+connect_lobby", "109775240000000888"],
+                cwd=work,
+                env=join_env,
+                capture_output=True,
+                text=True,
+            )
+            if done_mock_join.returncode != 0 or "net_p2p ok" not in done_mock_join.stdout:
+                raise SystemExit(
+                    f"mock steam join test failed ({done_mock_join.returncode}):\nstdout:\n{done_mock_join.stdout}\nstderr:\n{done_mock_join.stderr}"
                 )
             mock_dylib.unlink()
             print("net_p2p mock steam (macOS dylib): ok")

@@ -163,6 +163,7 @@ fn win_steam_leave_current(var session: SteamSession, var lobby: NetLobby) -> vo
     session.pending_join_call = 0;
     net_lobby_clear_membership(var lobby);
     lobby.join_state = net_join_idle();
+    lobby.pending_join_lobby = 0;
     win_steam_sync_rich_presence(var session);
 }
 
@@ -190,6 +191,7 @@ fn win_steam_handle_create_result(var session: SteamSession, var lobby: NetLobby
 
 fn win_steam_handle_join_result(var session: SteamSession, var lobby: NetLobby, buf: []u8, io_failed: bool) -> void {
     session.pending_join_call = 0;
+    lobby.pending_join_lobby = 0;
     if io_failed {
         lobby.join_state = net_join_failed();
         return;
@@ -674,7 +676,6 @@ pub fn win_steam_step(var session: SteamSession, var lobby: NetLobby, var outbox
     }
     if session.pending_join_lobby != 0 and session.pending_join_call == 0 and session.pending_create_call == 0 {
         let target = session.pending_join_lobby;
-        lobby.pending_join_lobby = target;
         if target != session.lobby_id and session.matchmaking != 0 and session.fn_join_lobby != 0 {
             win_steam_leave_current(var session, var lobby);
             // SAFETY: fn_join_lobby is SteamAPI_ISteamMatchmaking_JoinLobby.
@@ -683,6 +684,7 @@ pub fn win_steam_step(var session: SteamSession, var lobby: NetLobby, var outbox
             session.pending_join_call = unsafe f_join(session.matchmaking, cast<u64>(target));
         }
         session.pending_join_lobby = 0;
+        lobby.pending_join_lobby = 0;
     }
     win_steam_flush_outbox(var session, var lobby, var outbox);
     if session.lobby_id != 0 {
