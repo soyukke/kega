@@ -65,7 +65,7 @@ export function bindKeyboard({ targetWindow, editor, takesKey = () => false, isC
     if (code === 0) return;
     if (code === 32 || code === 13 || code === 9 || (code >= 37 && code <= 40)) event.preventDefault();
     unlock();
-    send(EVENT.key, code, event.shiftKey ? 1 : 0);
+    send(EVENT.key, code, (event.shiftKey ? 1 : 0) + (event.altKey ? 2 : 0));
   }));
   targetWindow.addEventListener("keyup", watch.guard("keyup", (event) => {
     if (takesKey(event, false) || editor.takesKey(event, false) || (!isCaptured() && isStageOverlayTarget(event.target, stage, canvas, layer))) return;
