@@ -94,6 +94,37 @@ fn check_rules() -> bool {
     engine::set_mesh_specular(var frame.scene, 0.5);
     engine::set_mesh_fresnel(var frame.scene, 0.5);
     ok = ok and frame.scene.meshes_lost == 1 and frame.scene.gspecular[engine::max_meshes() - 1] == 1000 and frame.scene.gfresnel[engine::max_meshes() - 1] == -1;
+    engine::clear_frame(var frame);
+    engine::set_shape_roughness(var frame.scene, 0.25);
+    engine::set_shape_specular(var frame.scene, 0.5);
+    engine::set_shape_fresnel(var frame.scene, 0.5);
+    engine::set_shape_blend(var frame.scene, engine::blend_add());
+    engine::set_shape_coat(var frame.scene, 0.5, 0.2, 0.3, 0xFF0000);
+    engine::set_shape_resonance(var frame.scene, 0.5, 0.2, 0.0);
+    for 0..engine::max_shapes() + 3 |k| {
+        engine::add_shape(var frame.scene, cast<f64>(k), 0.0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0xFFFFFF, engine::material_plain(), engine::shape_block(), 1.0);
+    }
+    engine::set_shape_roughness(var frame.scene, 0.25);
+    engine::set_shape_specular(var frame.scene, 0.5);
+    engine::set_shape_fresnel(var frame.scene, 0.5);
+    engine::set_shape_blend(var frame.scene, engine::blend_add());
+    engine::set_shape_coat(var frame.scene, 0.5, 0.2, 0.3, 0xFF0000);
+    engine::set_shape_resonance(var frame.scene, 0.5, 0.2, 0.0);
+    let last_shape = engine::max_shapes() - 1;
+    ok = ok and engine::max_shapes() == 4096 and frame.scene.count == engine::max_shapes() and frame.scene.shapes_lost == 3;
+    ok = ok and frame.scene.srough[last_shape] == -1 and frame.scene.sspecular[last_shape] == 1000 and frame.scene.sfresnel[last_shape] == -1 and frame.scene.sblend[last_shape] == 0 and frame.scene.coats == 0 and frame.scene.sways == 0;
+    comptime if std::target::is_native() {
+        let allocator = mem::page_allocator();
+        if engine::shapes_lost_message(allocator, frame.scene) |line| {
+            var owned = move line;
+            defer owned.deinit(allocator);
+            ok = ok and mem::equal_bytes(owned.as_bytes(), "add_shape: 上限 (4096 個) を超えた 3 個を描かない");
+        } else |_| {
+            ok = false;
+        }
+    }
+    engine::clear_frame(var frame);
+    ok = ok and frame.scene.count == 0 and frame.scene.shapes_lost == 0;
     let day = engine::default_look();
     ok = ok and day.fog_density == 0.0 and day.fog_sky == 0.0 and day.sky_ambient == 1.0 and day.sky_ambient_color == 0xFFFFFF;
     ok = ok and day.sky_reflect == 1.0 and day.glow_mode == engine::glow_bright() and day.msaa == 4 and engine::msaa_asked(day) == 4;
