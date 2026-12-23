@@ -1,4 +1,4 @@
-const { chromium } = require(process.env.PLAYWRIGHT_CORE || "playwright-core");
+const { launchChromium } = require("../../../tools/browser.cjs");
 const http = require("node:http");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -13,7 +13,7 @@ const TYPES = {".html": "text/html", ".mjs": "text/javascript", ".js": "text/jav
     response.end(fs.readFileSync(file));
   });
   await new Promise(done => server.listen(0, "127.0.0.1", done));
-  const browser = await chromium.launch({channel: "chrome", args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--mute-audio"]});
+  const browser = await launchChromium({ args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--mute-audio"] });
   try {
     const page = await browser.newPage({viewport: {width: 640, height: 400}, deviceScaleFactor: 1});
     page.on("pageerror", error => console.error("chrome", error));

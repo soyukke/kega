@@ -2,7 +2,8 @@
 // 包んだ app_event で集めて、重ねる 2D の canvas の大きさと比べる: 始めに届く、大きさが変わると届く、同じ値は続けて送らない、
 // devicePixelRatio (1・2・上限の 2 を超える 3) を掛けた画素、?verify の App には録画の大きさ (1280×720)。
 //   node engine/tests/stage_pixels/web.cjs <site の dir>
-const { chromium, webkit } = require(process.env.PLAYWRIGHT_CORE || "playwright-core");
+const { webkit } = require(process.env.PLAYWRIGHT_CORE || "playwright-core");
+const { launchChromium } = require("../../../tools/browser.cjs");
 const http = require("node:http");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -215,7 +216,7 @@ async function checkHeadlessAudio(name, browser, base) {
   });
   await new Promise((done) => server.listen(0, "127.0.0.1", done));
   const base = `http://127.0.0.1:${server.address().port}`;
-  const kinds = [["chrome", () => chromium.launch({ channel: "chrome", args: ["--mute-audio"] }), true]];
+  const kinds = [["chrome", () => launchChromium({ args: ["--mute-audio"] }), true]];
   if (process.env.KEGA_WEBKIT_EXECUTABLE) kinds.push(["webkit", () => webkit.launch({ executablePath: process.env.KEGA_WEBKIT_EXECUTABLE }), false]);
   const problems = [];
   try {

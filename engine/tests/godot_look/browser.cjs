@@ -1,6 +1,6 @@
 // browser.html を Chrome で開いて場面ごとに撮り、RGBA を <出力の dir>/<名前>.rgba に書く。
 //   node engine/tests/godot_look/browser.cjs <dist> <looks の JSON> <出力の dir>
-const { chromium } = require(process.env.PLAYWRIGHT_CORE || "playwright-core");
+const { launchChromium } = require("../../../tools/browser.cjs");
 const http = require("node:http");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -18,7 +18,7 @@ const TYPES = { ".html": "text/html", ".mjs": "text/javascript", ".js": "text/ja
     response.end(fs.readFileSync(file));
   });
   await new Promise((done) => server.listen(0, "127.0.0.1", done));
-  const browser = await chromium.launch({ channel: "chrome", args: ["--mute-audio"] });
+  const browser = await launchChromium({ args: ["--mute-audio"] });
   try {
     for (const spec of JSON.parse(fs.readFileSync(looks, "utf8"))) {
       const page = await browser.newPage({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1 });
