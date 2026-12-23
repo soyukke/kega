@@ -128,7 +128,7 @@ import { Pass, FullScreenQuad } from "three/addons/postprocessing/Pass.js";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 
 const M = 1 / 1000;
-const CAPACITY = 1024;
+const CAPACITY = 4096;
 
 // kizu の scene.kizu の material_* と同じ番号 (16 から先はゲームが足す)。
 const PLAIN = 0;
@@ -4789,10 +4789,12 @@ export function createLook(canvasHost, materials = {}, values) {
         const instanced = batched && surface === undefined && b.coat === undefined && b.sway === undefined;
         if (instanced) {
           const mesh = meshes[b.material];
-          matrix.compose(position, rotation, scale);
-          mesh.setMatrixAt(mesh.count, matrix);
-          mesh.setColorAt(mesh.count, shade ? godotTint(color, b.color) : color.setHex(b.color));
-          mesh.count += 1;
+          if (mesh.count < CAPACITY) {
+            matrix.compose(position, rotation, scale);
+            mesh.setMatrixAt(mesh.count, matrix);
+            mesh.setColorAt(mesh.count, shade ? godotTint(color, b.color) : color.setHex(b.color));
+            mesh.count += 1;
+          }
           continue;
         }
         const mesh = extra(k, list[b.material] ? b.material : PLAIN, surface, b.coat, b.sway);

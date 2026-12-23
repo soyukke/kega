@@ -148,6 +148,7 @@ export async function start(config) {
   let meshes = [];
   const meshCuts = [];
   const meshMelts = [];
+  let shapesLostTold = false;
   let meshesLostTold = false;
   let aurasLostTold = false;
   let morphsLostTold = false;
@@ -247,6 +248,10 @@ export async function start(config) {
     draw_box_blend(host, blend) {
       const it = boxes[boxes.length - 1];
       if (it) it.add = blend === 1;
+    },
+    shapes_lost(host, count) {
+      if (!shapesLostTold) console.warn(`add_shape: 上限を超えた ${count} 個を描かない`);
+      shapesLostTold = true;
     },
     draw_model(host, id, kind, x, y, z, yaw, pitch, roll, color, bits, value) {
       models.place(id, kind, x, y, z, yaw, pitch, roll, color >>> 0, bits, value);
