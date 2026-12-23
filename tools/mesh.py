@@ -7,7 +7,7 @@ dir の下の <名前>.glb を <出力>/<名前>.mesh にする (元より新し
 
 .mesh (どれも little endian の 4 バイト):
   先頭 6 語: "KMSH"・版 (1、モーフ付きは 2、PBR マップ付きは 3)・部分の数・画像の数・頂点の数・番号の数
-  部分ごとに 16 語: 番号の始め・番号の数・画像 (1 始まり。0 は無し)・旗 (1: 透ける、2: 両面、4: 光を受けない、8: 影を落とさない、32: 切り抜き。8..15 ビット目は切り抜きの境 0..255、16..23 ビット目は裏から通す光の割合 0..255)・
+  部分ごとに 16 語: 番号の始め・番号の数・画像 (1 始まり。0 は無し)・旗 (1: 透ける、2: 両面、4: 光を受けない、8: 影を落とさない、32: 切り抜き。8..15 ビット目は切り抜きの境 0..255、16..23 ビット目は裏から通す光の割合 0..255。24..30 ビット目は急な面へ横から貼る画像の 1 枚の幅 (5 cm 刻み、0 は無し))・
     色 4 (線形。百万倍)・光る色 3 (強さを掛けた物。百万倍)・金属・粗さ・上塗り (百万倍)・
     版 3 のみ追加マップ 4 つ (法線・金属粗さ・AO・発光、各 1 バイト 1 始まり。0 は無し)・法線の強さ (下位 16bit, 千倍) と AO の強さ (上位 16bit, 千倍)
   頂点: f32 を 8 個 (位置 3・法線 3・uv 2) ずつ。節の変換は掛けてある。
@@ -16,7 +16,7 @@ dir の下の <名前>.glb を <出力>/<名前>.mesh にする (元より新し
   版 2・3 (モーフがある場合のみ、画像の後ろ): モーフ数 (u32, 1..8) + モーフごとに全頂点 × 6 f32 (位置差分 3・法線差分 3)。
 
 透過 (KHR_materials_transmission) は薄い半透明に置き換える (Web の読み方と同じ)。
-材質の extras の shadow が false なら、その部分は影を落とさない。
+材質の extras の shadow が false なら、その部分は影を落とさない。walls (m、6.35 まで) があれば、急な面の画像はその幅で横から貼る。
 画像は sips があれば長い辺を上限まで縮める (無ければそのまま)。
 <ゲーム>/web/models を渡した時、<ゲーム>/native/models に同じ名前の glb があれば、Mac と Windows にはそちらを使う (画像の上限は 2048)。
 """
@@ -240,6 +240,7 @@ def material_words(doc, index, images):
         flags |= 4
     if spec.get("extras", {}).get("shadow") is False:
         flags |= 8
+    flags |= min(127, max(0, round(spec.get("extras", {}).get("walls", 0.0) * 20))) << 24
     strength = extensions.get("KHR_materials_emissive_strength", {}).get("emissiveStrength", 1.0)
     glow = [c * strength for c in spec.get("emissiveFactor", [0.0, 0.0, 0.0])]
     coat = extensions.get("KHR_materials_clearcoat", {}).get("clearcoatFactor", 0.0)

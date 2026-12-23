@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 const W = 640, H = 360;
-const NAMES = ["plain.raw", "normal.raw", "mr.raw", "ao.raw", "emissive.raw"];
+const NAMES = ["plain.raw", "normal.raw", "mr.raw", "ao.raw", "emissive.raw", "above.raw", "steep.raw"];
 const args = process.argv.slice(2);
 assert(args.length >= 2 && args.length % 2 === 0, "usage: check.mjs <dir> <label> ...");
 
@@ -35,11 +35,19 @@ function roiDiff(a, b, x0 = 220, y0 = 90, x1 = 420, y1 = 270) {
 
 // 1. Verify each PBR map visibly changes the rendered cube on every host
 for (const { label, shots } of sets) {
-  for (const name of NAMES.slice(1)) {
+  for (const name of NAMES.slice(1, 5)) {
     const d = roiDiff(shots["plain.raw"], shots[name]);
     console.log(`${label}: plain vs ${name} ROI mean diff = ${d.toFixed(2)}`);
     assert(d > 5.0, `${label}: ${name} did not visibly differ from plain (${d.toFixed(2)})`);
   }
+}
+
+// Pictures that follow a steep face change it near the rim and leave the flat top alone
+for (const { label, shots } of sets) {
+  const top = roiDiff(shots["above.raw"], shots["steep.raw"], 300, 100, 340, 112);
+  const side = roiDiff(shots["above.raw"], shots["steep.raw"], 260, 200, 380, 235);
+  console.log(`${label}: steep pictures: top ${top.toFixed(2)}, side ${side.toFixed(2)}`);
+  assert(top < 1.5 && side > 8.0, `${label}: steep pictures landed in the wrong place`);
 }
 
 // 2. Verify cross-host parity against reference (sets[0] = mac)
