@@ -510,12 +510,13 @@ pub struct LoopNet {
     q_from: [256]i64,
     q_off: [256]i64,
     q_len: [256]i64,
+    q_from_member: [256]bool,
     q_buf: [65536]u8,
     q_used: i64,
 }
 
 pub fn new_loop_net() -> LoopNet {
-    return LoopNet { next_lobby_id: 109775240000000001, peer_count: 0, peer_ids: [8]i64{}, peer_names: [8][64]u8{}, peer_name_lens: [8]i64{}, peer_join_state: [8]i64{}, invite_count: 0, rejected: 0, rooms: [4]LoopRoom{ new_loop_room(), new_loop_room(), new_loop_room(), new_loop_room() }, q_count: 0, q_to: [256]i64{}, q_from: [256]i64{}, q_off: [256]i64{}, q_len: [256]i64{}, q_buf: [65536]u8{}, q_used: 0 };
+    return LoopNet { next_lobby_id: 109775240000000001, peer_count: 0, peer_ids: [8]i64{}, peer_names: [8][64]u8{}, peer_name_lens: [8]i64{}, peer_join_state: [8]i64{}, invite_count: 0, rejected: 0, rooms: [4]LoopRoom{ new_loop_room(), new_loop_room(), new_loop_room(), new_loop_room() }, q_count: 0, q_to: [256]i64{}, q_from: [256]i64{}, q_off: [256]i64{}, q_len: [256]i64{}, q_from_member: [256]bool{}, q_buf: [65536]u8{}, q_used: 0 };
 }
 
 fn loop_find_peer(net: LoopNet, peer_id: i64) -> i64 {
@@ -716,7 +717,7 @@ pub fn loop_set_joinable(var net: LoopNet, peer_id: i64, joinable: bool) -> bool
     return true;
 }
 
-fn loop_enqueue_one(var net: LoopNet, from_id: i64, to_id: i64, data: []u8) -> bool {
+fn loop_enqueue_one(var net: LoopNet, from_id: i64, to_id: i64, data: []u8, from_member: bool) -> bool {
     let n = mem::len(data);
     if n <= 0 or n > net_packet_cap() {
         net.rejected = net.rejected + 1;
@@ -732,6 +733,7 @@ fn loop_enqueue_one(var net: LoopNet, from_id: i64, to_id: i64, data: []u8) -> b
     net.q_to[idx] = to_id;
     net.q_off[idx] = off;
     net.q_len[idx] = n;
+    net.q_from_member[idx] = from_member;
     for 0..n |i| {
         net.q_buf[off + i] = data[i];
     }
@@ -741,7 +743,7 @@ fn loop_enqueue_one(var net: LoopNet, from_id: i64, to_id: i64, data: []u8) -> b
 }
 
 pub fn loop_inject_raw(var net: LoopNet, from_peer_id: i64, to_peer_id: i64, data: []u8) -> bool {
-    return loop_enqueue_one(var net, from_peer_id, to_peer_id, data);
+    return loop_enqueue_one(var net, from_peer_id, to_peer_id, data, false);
 }
 
 pub fn loop_send(var net: LoopNet, from_peer_id: i64, to_peer_id: i64, data: []u8) -> bool {
@@ -760,7 +762,7 @@ pub fn loop_send(var net: LoopNet, from_peer_id: i64, to_peer_id: i64, data: []u
         for 0..net.rooms[r].member_count |m| {
             let target = net.rooms[r].members[m];
             if target != from_peer_id {
-                if !loop_enqueue_one(var net, from_peer_id, target, data) {
+                if !loop_enqueue_one(var net, from_peer_id, target, data, true) {
                     sent_any = false;
                 }
             }
@@ -771,7 +773,7 @@ pub fn loop_send(var net: LoopNet, from_peer_id: i64, to_peer_id: i64, data: []u
         net.rejected = net.rejected + 1;
         return false;
     }
-    return loop_enqueue_one(var net, from_peer_id, to_peer_id, data);
+    return loop_enqueue_one(var net, from_peer_id, to_peer_id, data, true);
 }
 
 fn loop_sync_lobby(net: LoopNet, peer_id: i64, var lobby: NetLobby) -> void {
@@ -835,8 +837,9 @@ pub fn loop_poll(var net: LoopNet, peer_id: i64, var lobby: NetLobby, var inbox:
         let from_id = net.q_from[i];
         let off = net.q_off[i];
         let len = net.q_len[i];
+        let from_member = net.q_from_member[i];
         if to_id == peer_id and delivered < net_max_poll() {
-            if lobby.in_lobby and net_is_member(lobby, from_id) and len > 0 and len <= net_packet_cap() {
+            if lobby.in_lobby and (from_member or net_is_member(lobby, from_id)) and len > 0 and len <= net_packet_cap() {
                 let qview = net.q_buf.as_bytes();
                 if net_inbox_push(var inbox, from_id, qview[off..off + len]) {
                     delivered = delivered + 1;
@@ -854,6 +857,7 @@ pub fn loop_poll(var net: LoopNet, peer_id: i64, var lobby: NetLobby, var inbox:
             net.q_from[keep] = from_id;
             net.q_off[keep] = keep_used;
             net.q_len[keep] = len;
+            net.q_from_member[keep] = from_member;
             keep = keep + 1;
             keep_used = keep_used + len;
         }

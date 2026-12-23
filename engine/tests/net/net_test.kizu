@@ -195,15 +195,55 @@ fn test_loop_8_peers() -> bool {
     return ok;
 }
 
+fn test_loop_send_then_leave() -> bool {
+    var ok = true;
+    var net = engine::new_loop_net();
+    let host_id: i64 = 76561198200000001;
+    let guest_id: i64 = 76561198200000002;
+    let outsider: i64 = 76561198200000099;
+    engine::loop_register_peer(var net, host_id, "Host");
+    engine::loop_register_peer(var net, guest_id, "Guest");
+    var host_lobby = engine::new_net_lobby();
+    var guest_lobby = engine::new_net_lobby();
+    var host_out = engine::new_net_outbox();
+    var guest_out = engine::new_net_outbox();
+    var host_in = engine::new_net_inbox();
+    var guest_in = engine::new_net_inbox();
+    engine::cmd_host(var host_out, 4, true);
+    engine::loop_step(var net, host_id, var host_lobby, var host_out, var host_in);
+    let lid = host_lobby.lobby_id;
+    engine::cmd_join(var guest_out, lid);
+    engine::loop_step(var net, guest_id, var guest_lobby, var guest_out, var guest_in);
+    engine::loop_step(var net, host_id, var host_lobby, var host_out, var host_in);
+    ok = ok and assert_true(host_lobby.member_count == 2 and guest_lobby.member_count == 2, "stl_joined");
+    engine::cmd_send(var host_out, 0, "bye");
+    engine::cmd_leave(var host_out);
+    engine::loop_step(var net, host_id, var host_lobby, var host_out, var host_in);
+    ok = ok and assert_true(!host_lobby.in_lobby and host_lobby.member_count == 0, "stl_host_left");
+    engine::loop_inject_raw(var net, outsider, guest_id, "spoof");
+    engine::loop_step(var net, guest_id, var guest_lobby, var guest_out, var guest_in);
+    ok = ok and assert_true(guest_lobby.in_lobby and guest_lobby.member_count == 1, "stl_guest_solo");
+    ok = ok and assert_true(guest_in.count == 1 and guest_in.from_id[0] == host_id, "stl_guest_got_bye");
+    var pkt = engine::new_net_packet();
+    ok = ok and assert_true(engine::net_inbox_read(guest_in, 0, var pkt), "stl_read_bye");
+    let pview = pkt.data.as_bytes();
+    ok = ok and assert_true(pkt.len == 3 and mem::equal_bytes(pview[0..pkt.len], "bye"), "stl_payload_bye");
+    return ok;
+}
+
 fn test_steam_absent_or_mock() -> bool {
     var ok = true;
     var mode_mock = false;
+    var mode_mock_join = false;
     var expect_pending: i64 = 0;
     let total = std::process::arg_count();
     for 0..total |i| {
         let a = std::process::arg(i) catch "";
         if mem::equal_bytes(a, "--mock-steam") {
             mode_mock = true;
+        }
+        if mem::equal_bytes(a, "--mock-steam-join") {
+            mode_mock_join = true;
         }
         var next: []u8 = "";
         if i + 1 < total {
@@ -218,12 +258,30 @@ fn test_steam_absent_or_mock() -> bool {
     var lobby = engine::new_net_lobby();
     var outbox = engine::new_net_outbox();
     var inbox = engine::new_net_inbox();
-    if !mode_mock {
+    if !mode_mock and !mode_mock_join {
         ok = ok and assert_true(!session.available and !session.initialized, "steam_absent_unavailable");
         ok = ok and assert_true(session.pending_join_lobby == expect_pending, "steam_pending_arg");
         engine::cmd_host(var outbox, 4, true);
         engine::steam_session_step(var session, var lobby, var outbox, var inbox);
         ok = ok and assert_true(!lobby.available and outbox.count == 0 and lobby.pending_join_lobby == expect_pending, "steam_absent_step");
+        engine::steam_session_close(var session);
+        return ok;
+    }
+    if mode_mock_join {
+        ok = ok and assert_true(session.available and session.initialized and session.pending_join_lobby == 109775240000000888, "mock_join_open");
+        engine::steam_session_step(var session, var lobby, var outbox, var inbox);
+        ok = ok and assert_true(session.pending_join_lobby == 0 and lobby.pending_join_lobby == 0, "mock_join_cleared_on_dispatch");
+        engine::steam_session_step(var session, var lobby, var outbox, var inbox);
+        ok = ok and assert_true(lobby.in_lobby and lobby.lobby_id == 109775240000000888 and lobby.join_state == engine::net_join_ok() and lobby.pending_join_lobby == 0, "mock_join_entered_888");
+        engine::steam_session_step(var session, var lobby, var outbox, var inbox);
+        ok = ok and assert_true(session.pending_join_lobby == 0 and lobby.pending_join_lobby == 0, "mock_cb333_cleared_on_dispatch");
+        engine::steam_session_step(var session, var lobby, var outbox, var inbox);
+        ok = ok and assert_true(lobby.in_lobby and lobby.lobby_id == 109775240000000999 and lobby.join_state == engine::net_join_ok() and lobby.pending_join_lobby == 0, "mock_cb333_entered_999");
+        engine::cmd_leave(var outbox);
+        engine::steam_session_step(var session, var lobby, var outbox, var inbox);
+        ok = ok and assert_true(!lobby.in_lobby and lobby.lobby_id == 0 and lobby.pending_join_lobby == 0, "mock_join_left_999");
+        engine::steam_session_step(var session, var lobby, var outbox, var inbox);
+        ok = ok and assert_true(!lobby.in_lobby and lobby.lobby_id == 0 and lobby.pending_join_lobby == 0, "mock_join_stays_out");
         engine::steam_session_close(var session);
         return ok;
     }
@@ -263,6 +321,7 @@ pub fn run_all() -> i64 {
     ok = ok and test_constants_and_args();
     ok = ok and test_loop_4_peers();
     ok = ok and test_loop_8_peers();
+    ok = ok and test_loop_send_then_leave();
     comptime if std::target::is_darwin() or std::target::is_windows() {
         ok = ok and test_steam_absent_or_mock();
     }
