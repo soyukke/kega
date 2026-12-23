@@ -1030,6 +1030,26 @@ fn shader_source() -> []u8 {
         \\#undef behindAt
         \\#undef behindDepthAt
         \\#undef screenAt
+        \\// 急な面へ横から貼る画像 (glb の材質の extras の walls)。x・z は横から、y は上から貼る割合。式は win_gpu.kizu の steep_* と look.js の STEEP と同じ。
+        \\float3 steep_share(float3 n) {
+        \\  float3 w = abs(n) * float3(1.0, 1.25, 1.0);
+        \\  w = w * w * w;
+        \\  w = w * w;
+        \\  return w / max(w.x + w.y + w.z, 0.000001);
+        \\}
+        \\float4 steep_pick(texture2d<float> map, float4 above, float3 spot, float3 dx, float3 dy, float3 share) {
+        \\  constexpr sampler smooth(filter::linear, mip_filter::linear, address::repeat, max_anisotropy(8));
+        \\  float4 sum = above * share.y;
+        \\  if (share.x > 0.004) { sum += share.x * map.sample(smooth, float2(spot.z, -spot.y), gradient2d(float2(dx.z, -dx.y), float2(dy.z, -dy.y))); }
+        \\  if (share.z > 0.004) { sum += share.z * map.sample(smooth, float2(spot.x, -spot.y), gradient2d(float2(dx.x, -dx.y), float2(dy.x, -dy.y))); }
+        \\  return sum;
+        \\}
+        \\float3 steep_normal(float3 n, float3 along, float3 m, float scale) {
+        \\  float3 t = normalize(along - n * dot(along, n) + 0.000001);
+        \\  float3 b = float3(0.0, 1.0, 0.0) - n * n.y;
+        \\  b = b / max(length(b), 0.0001);
+        \\  return normalize(t * ((m.x * 2.0 - 1.0) * scale) + b * ((m.y * 2.0 - 1.0) * scale) + n * (m.z * 2.0 - 1.0));
+        \\}
         \\Lit mesh_lit(MeshOut in, constant Uni& u, constant Part& part, depth2d<float> shadow, texture2d<float> skin,
         \\    depth2d<float> spot0, depth2d<float> spot1, depth2d<float> spot2, depth2d<float> spot3, texture2d<float> dim,
         \\    texture2d<float> nmap, texture2d<float> mrmap, texture2d<float> aomap, texture2d<float> emap,
@@ -1039,13 +1059,22 @@ fn shader_source() -> []u8 {
         \\  float cut_size = max(dot(part.c0.xyz, part.c0.xyz), 0.00000001);
         \\  float3 cut_local = float3(dot(part.c0.xyz, cut_away), dot(part.c1.xyz, cut_away), dot(part.c2.xyz, cut_away)) / cut_size;
         \\  float4 cut = csg_surface(cut_local, part.cut_plane, part.cut_settings, part.capsules);
-        \\  float4 base = part.color * float4(in.tint, 1.0) * skin.sample(smooth, in.uv);
+        \\  float walls = part.sway.w;
+        \\  float3 steep = float3(0.0, 1.0, 0.0);
+        \\  float3 steep_spot = in.world / max(walls, 0.01);
+        \\  float3 steep_dx = dfdx(steep_spot);
+        \\  float3 steep_dy = dfdy(steep_spot);
+        \\  if (walls > 0.0) { steep = steep_share(normalize(in.normal)); }
+        \\  float4 painted = skin.sample(smooth, in.uv);
+        \\  if (steep.y < 0.996) { painted = steep_pick(skin, painted, steep_spot, steep_dx, steep_dy, steep); }
+        \\  float4 base = part.color * float4(in.tint, 1.0) * painted;
         \\  if (part.gameMeta.z > 0.0) { base.a = 1.0; }
         \\  if (!front && (part.cut_settings.x > 0.5 || part.cut_settings.z > 0.5)) { base.rgb = csg_interior(cut_local); }
         \\  base.rgb *= cut.a;
         \\  float2 factor = part.q.z > 0.5 ? max(1.0 + in.uv, 0.0) : float2(1.0);
         \\  base.rgb *= factor.x;
         \\  float4 mr = mrmap.sample(smooth, in.uv);
+        \\  if (steep.y < 0.996) { mr = steep_pick(mrmap, mr, steep_spot, steep_dx, steep_dy, steep); }
         \\  float rough = clamp(part.p.y * factor.y * mr.g, 0.0, 1.0);
         \\  if (part.p.w > 0.5) { return both(float4(to_srgb(base.rgb) * base.a, base.a), float4(strong(base.rgb, u) * base.a, base.a)); }
         \\  float through = part.gameMeta.w;
@@ -1067,6 +1096,11 @@ fn shader_source() -> []u8 {
         \\      mapn.xy *= float2(part.mmeta.z, -part.mmeta.z);
         \\      normal = normalize(tv * (inv * mapn.x) + bv * (inv * mapn.y) + nn * mapn.z);
         \\    }
+        \\    if (steep.y < 0.996) {
+        \\      float3 mapx = nmap.sample(smooth, float2(steep_spot.z, -steep_spot.y), gradient2d(float2(steep_dx.z, -steep_dx.y), float2(steep_dy.z, -steep_dy.y))).xyz;
+        \\      float3 mapz = nmap.sample(smooth, float2(steep_spot.x, -steep_spot.y), gradient2d(float2(steep_dx.x, -steep_dx.y), float2(steep_dy.x, -steep_dy.y))).xyz;
+        \\      normal = normalize(normal * steep.y + steep_normal(nn, float3(0.0, 0.0, 1.0), mapx, part.mmeta.z) * steep.x + steep_normal(nn, float3(1.0, 0.0, 0.0), mapz, part.mmeta.z) * steep.z);
+        \\    }
         \\  }
         \\  float pixel = max(length(dfdx(in.world)), length(dfdy(in.world)));
         \\  if (part.c0.w > 0.0) {
@@ -1082,7 +1116,9 @@ fn shader_source() -> []u8 {
         \\  float metal = clamp(part.p.x * mr.b, 0.0, 1.0);
         \\  float ao = 1.0;
         \\  if (part.mmeta.w > 0.0) {
-        \\    ao *= mix(1.0, aomap.sample(smooth, in.uv).r, part.mmeta.w);
+        \\    float4 shade_map = aomap.sample(smooth, in.uv);
+        \\    if (steep.y < 0.996) { shade_map = steep_pick(aomap, shade_map, steep_spot, steep_dx, steep_dy, steep); }
+        \\    ao *= mix(1.0, shade_map.r, part.mmeta.w);
         \\  }
         \\  float3 studio = float3(0.0, 0.0, 0.0);
         \\  if (part.pbr.x > 0.5) {
@@ -3536,6 +3572,7 @@ fn part_fill(models: Models, scene: Scene, i: i64, k: i64, compat: bool, var par
         part[274] = cast<f32>(cast<f64>((models.flags[k] / 256) % 256) / 255.0);
     }
     part[275] = cast<f32>(cast<f64>((models.flags[k] / 65536) % 256) / 255.0);
+    part[67] = cast<f32>(cast<f64>((models.flags[k] / 16777216) % 128) / 20.0);
     if (models.flags[k] / 16) % 2 == 1 {
         for 0..4 |j| {
             part[j * 4 + 3] = models.detail[k * 4 + j];

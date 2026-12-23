@@ -47,8 +47,26 @@ def cube_geometry():
     return pos, nor, uv, idx
 
 
-def write_glb(path, material, png_images):
-    pos, nor, uv, idx = cube_geometry()
+def dome_geometry(rows=24, sides=48, repeat=0.8):
+    pos, nor, uv, idx = [], [], [], []
+    for r in range(rows + 1):
+        up = math.pi * 0.5 * r / rows
+        for s in range(sides + 1):
+            a = 2 * math.pi * s / sides
+            n = (math.sin(up) * math.cos(a), math.cos(up), math.sin(up) * math.sin(a))
+            nor.extend(n)
+            p = (1.3 * n[0], 1.5 * n[1] - 0.6, 1.3 * n[2])
+            pos.extend(p)
+            uv.extend((p[0] / repeat, p[2] / repeat))
+    for r in range(rows):
+        for s in range(sides):
+            a, b = r * (sides + 1) + s, (r + 1) * (sides + 1) + s
+            idx.extend((a, a + 1, b, b, a + 1, b + 1))
+    return pos, nor, uv, idx
+
+
+def write_glb(path, material, png_images, geometry=cube_geometry):
+    pos, nor, uv, idx = geometry()
     blob = bytearray()
     views = []
 
@@ -94,7 +112,7 @@ def write_glb(path, material, png_images):
         "buffers": [{"byteLength": len(blob)}],
         "bufferViews": views,
         "accessors": [
-            {"bufferView": pos_view, "componentType": 5126, "count": len(pos) // 3, "type": "VEC3", "min": [-1, -1, -1], "max": [1, 1, 1]},
+            {"bufferView": pos_view, "componentType": 5126, "count": len(pos) // 3, "type": "VEC3", "min": [min(pos[a::3]) for a in range(3)], "max": [max(pos[a::3]) for a in range(3)]},
             {"bufferView": nor_view, "componentType": 5126, "count": len(nor) // 3, "type": "VEC3"},
             {"bufferView": uv_view, "componentType": 5126, "count": len(uv) // 2, "type": "VEC2"},
             {"bufferView": idx_view, "componentType": 5123, "count": len(idx), "type": "SCALAR"},
@@ -203,3 +221,30 @@ def make(out_dir):
         "emissiveFactor": [1.0, 1.0, 1.0],
         "emissiveTexture": {"index": 0},
     }, [png_rgba(64, 64, em_px)])
+
+    # 5, 6: pictures laid from above on a dome, without and with walls (steep faces take them from the side)
+    def tile_px(x, y, w, h):
+        line = x % 32 < 4 or y % 32 < 4
+        shade = 235 if line else 120
+        return (shade, shade if x < w // 2 else 60, shade if y < h // 2 else 60, 255)
+
+    def bump_px(x, y, w, h):
+        k = 0.5 * math.sin(2 * math.pi * x / 32), 0.5 * math.cos(2 * math.pi * y / 32)
+        long = math.sqrt(k[0] * k[0] + k[1] * k[1] + 1.0)
+        return tuple(int(round((v / long * 0.5 + 0.5) * 255)) for v in (k[0], k[1], 1.0)) + (255,)
+
+    def orm_px(x, y, w, h):
+        return (255 if y % 64 < 32 else 150, 80 if x % 64 < 32 else 220, 0, 255)
+
+    pictures = [png_rgba(128, 128, px) for px in (tile_px, bump_px, orm_px)]
+    for name, extras in (("above", {}), ("steep", {"walls": 0.8})):
+        write_glb(out / f"{name}.glb", {
+            "pbrMetallicRoughness": {
+                "baseColorTexture": {"index": 0},
+                "metallicRoughnessTexture": {"index": 2},
+                "metallicFactor": 0.0,
+            },
+            "normalTexture": {"index": 1},
+            "occlusionTexture": {"index": 2},
+            "extras": extras,
+        }, pictures, dome_geometry)

@@ -575,6 +575,55 @@ function leafShader(shader, leaf) {
 	#include <aomap_fragment>`);
 }
 
+// 急な面へ横から貼る画像 (glb の材質の extras の walls)。式は mac_gpu.kizu の steep_* と同じ。
+const STEEP = `varying vec3 kegaSteepWorld;
+uniform float kegaWalls;
+vec3 kegaSteep = vec3( 0.0, 1.0, 0.0 );
+vec3 kegaSteepSpot, kegaSteepDx, kegaSteepDy;
+void kegaSteepStart( vec3 n ) {
+	kegaSteepSpot = kegaSteepWorld / kegaWalls;
+	kegaSteepDx = dFdx( kegaSteepSpot );
+	kegaSteepDy = dFdy( kegaSteepSpot );
+	vec3 w = abs( n ) * vec3( 1.0, 1.25, 1.0 );
+	w = w * w * w;
+	w = w * w;
+	kegaSteep = w / max( w.x + w.y + w.z, 0.000001 );
+}
+vec4 kegaSteepX( sampler2D map ) { return textureGrad( map, vec2( kegaSteepSpot.z, - kegaSteepSpot.y ), vec2( kegaSteepDx.z, - kegaSteepDx.y ), vec2( kegaSteepDy.z, - kegaSteepDy.y ) ); }
+vec4 kegaSteepZ( sampler2D map ) { return textureGrad( map, vec2( kegaSteepSpot.x, - kegaSteepSpot.y ), vec2( kegaSteepDx.x, - kegaSteepDx.y ), vec2( kegaSteepDy.x, - kegaSteepDy.y ) ); }
+vec4 kegaSteepPick( sampler2D map, vec2 uv ) {
+	vec4 above = texture2D( map, uv );
+	if ( kegaSteep.y >= 0.996 ) return above;
+	return above * kegaSteep.y + kegaSteepX( map ) * kegaSteep.x + kegaSteepZ( map ) * kegaSteep.z;
+}
+vec3 kegaSteepNormal( vec3 n, vec3 along, vec3 m, vec2 scale ) {
+	vec3 t = normalize( along - n * dot( along, n ) + 0.000001 );
+	vec3 b = vec3( 0.0, 1.0, 0.0 ) - n * n.y;
+	b /= max( length( b ), 0.0001 );
+	m = m * 2.0 - 1.0;
+	return normalize( t * ( m.x * scale.x ) + b * ( m.y * scale.y ) + n * m.z );
+}
+`;
+function steepShader(shader, walls) {
+  shader.uniforms.kegaWalls = { value: walls };
+  shader.vertexShader = "varying vec3 kegaSteepWorld;\n" + shader.vertexShader.replace("#include <project_vertex>", "#include <project_vertex>\nkegaSteepWorld = ( modelMatrix * vec4( transformed, 1.0 ) ).xyz;");
+  const laid = (name) => THREE.ShaderChunk[name].replace(/texture2D\( (\w+Map|map), (\w+) \)/, "kegaSteepPick( $1, $2 )");
+  const swap = (from, to) => { shader.fragmentShader = shader.fragmentShader.replace(from, () => to); };
+  swap("void main() {", `${STEEP}void main() {`);
+  swap("#include <map_fragment>", `kegaSteepStart( inverseTransformDirection( normalize( vNormal ), viewMatrix ) );\n${laid("map_fragment")}`);
+  for (const name of ["roughnessmap_fragment", "metalnessmap_fragment", "aomap_fragment"]) swap(`#include <${name}>`, laid(name));
+  swap("#include <normal_fragment_maps>", `${THREE.ShaderChunk.normal_fragment_maps}
+#ifdef USE_NORMALMAP_TANGENTSPACE
+	if ( kegaSteep.y < 0.996 ) {
+		vec3 kegaFace = inverseTransformDirection( nonPerturbedNormal, viewMatrix );
+		vec3 kegaLaid = inverseTransformDirection( normal, viewMatrix ) * kegaSteep.y
+			+ kegaSteepNormal( kegaFace, vec3( 0.0, 0.0, 1.0 ), kegaSteepX( normalMap ).xyz, normalScale ) * kegaSteep.x
+			+ kegaSteepNormal( kegaFace, vec3( 1.0, 0.0, 0.0 ), kegaSteepZ( normalMap ).xyz, normalScale ) * kegaSteep.z;
+		normal = normalize( ( viewMatrix * vec4( normalize( kegaLaid ), 0.0 ) ).xyz );
+	}
+#endif`);
+}
+
 function setGodotSky(probe, zenith, horizon, exposure, sunSky = [0, 0, 0]) {
   const c = probe.sh.coefficients;
   c[5].set(...zenith);
@@ -1196,11 +1245,12 @@ function codeShader(material, shader, specular) {
   if (material.userData.kegaFactors === true) factorShader(shader);
   if (material.userData.kegaDiorama) dioramaShader(shader, material.userData.kegaDiorama);
   if (material.userData.kegaLeaf) leafShader(shader, material.userData.kegaLeaf);
+  if (material.userData.walls > 0) steepShader(shader, material.userData.walls);
 }
 function codeKey(material) {
   const d = material.userData.kegaDiorama;
   const leaf = material.userData.kegaLeaf;
-  return `${leaf ? `-leaf${leaf.cut ? "-cut" : ""}${leaf.through}` : ""}${material.userData.game ? (material.userData.gameLate ? "-behind" : "-game") : ""}${material.userData.kegaPbr ? "-pbr" : ""}${material.userData.kegaDetail ? "-detail" : ""}${material.userData.kegaFactors === true ? "-factors" : ""}${d ? (d.lit ? "-dio-lit" : "-dio-basic") : ""}`;
+  return `${material.userData.walls > 0 ? "-steep" : ""}${leaf ? `-leaf${leaf.cut ? "-cut" : ""}${leaf.through}` : ""}${material.userData.game ? (material.userData.gameLate ? "-behind" : "-game") : ""}${material.userData.kegaPbr ? "-pbr" : ""}${material.userData.kegaDetail ? "-detail" : ""}${material.userData.kegaFactors === true ? "-factors" : ""}${d ? (d.lit ? "-dio-lit" : "-dio-basic") : ""}`;
 }
 function withCode(material) {
   if (codeKey(material) === "") return material;
@@ -4591,8 +4641,8 @@ export function createLook(canvasHost, materials = {}, values) {
       if (cut || through > 0) {
         node.material.userData.kegaLeaf = { cut, through, least: samples > 0 ? 0.5 / samples : 0.5 };
         node.material.alphaToCoverage = cut && samples > 0;
-        withCode(node.material);
       }
+      if (cut || through > 0 || node.material.userData.walls > 0) withCode(node.material);
       if (node.material.transmission > 0) {
         node.material.opacity = 1 - 0.88 * node.material.transmission;
         node.material.transmission = 0;
