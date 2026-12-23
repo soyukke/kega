@@ -3565,7 +3565,7 @@ fn win_fit_shadow(var gpu: WinGpu) -> void {
 }
 
 fn win_capacity() -> i64 {
-    return 6144;
+    return max_shapes() + max_burst_particles();
 }
 
 fn win_sample_formats(device: usize, count: i64) -> bool {
@@ -4251,11 +4251,16 @@ fn win_put_particles(c: usize, buffer: usize, scene: Scene, from: i64) -> i64 {
     return k;
 }
 
-fn win_put_instance(var data: [81920]f32, k: i64, one: [40]f32) -> i64 {
+fn win_push_instance(c: usize, buffer: usize, var chunk: [20480]f32, var start: i64, var k: i64, one: [40]f32) -> void {
     for 0..instance_floats() |j| {
-        data[k * instance_floats() + j] = one[j];
+        chunk[(k - start) * instance_floats() + j] = one[j];
     }
-    return k + 1;
+    k = k + 1;
+    if k - start == 512 {
+        let chunk_view = chunk.as_slice();
+        win_upload_instances(c, buffer, start, k, chunk_view);
+        start = k;
+    }
 }
 
 fn win_draw_shapes(gpu: WinGpu, batch: Batch) -> void {
@@ -4948,15 +4953,16 @@ fn win_draw_3d(var gpu: WinGpu, scene: Scene, target: usize, width: i64, height:
     let uniform_at = win_address_f32(uniform_view);
     win_call6(c, 48, gpu.uniform, 0, 0, uniform_at, 0, 0);
 
-    var data = [81920]f32{};
+    var chunk = [20480]f32{};
     var batch = new_batch();
+    var start = 0;
     var k = 0;
     for 0..4 |shape| {
         batch.starts[shape] = k;
         for 0..scene.count |i| {
             if cast<i64>(scene.shape[i]) == shape and k < shapes_capacity() and cast<i64>(scene.alpha[i]) >= 1000 and !shape_adding(scene, i) {
                 let one = instance(scene, i);
-                k = win_put_instance(var data, k, one);
+                win_push_instance(c, gpu.instances, var chunk, var start, var k, one);
             }
         }
         batch.counts[shape] = k - batch.starts[shape];
@@ -4968,16 +4974,16 @@ fn win_draw_3d(var gpu: WinGpu, scene: Scene, target: usize, width: i64, height:
     }
     sort_clear(scene, gpu.meshes, camera.eye, camera.front, puffs, var batch);
     for 0..batch.clears |n| {
-        if clear_kind(batch.clear[n]) == 0 {
+        if clear_kind(batch.clear[n]) == 0 and k < shapes_capacity() {
             let i = clear_index(batch.clear[n]);
             batch.clear[n] = clear_item(0, k, cast<i64>(scene.shape[i]));
             let one = instance(scene, i);
-            k = win_put_instance(var data, k, one);
+            win_push_instance(c, gpu.instances, var chunk, var start, var k, one);
         }
     }
     batch.starts[4] = k;
-    let data_view = data.as_slice();
-    win_upload_instances(c, gpu.instances, 0, k, data_view);
+    let chunk_view = chunk.as_slice();
+    win_upload_instances(c, gpu.instances, start, k, chunk_view);
     k = win_put_particles(c, gpu.instances, scene, k);
     batch.counts[4] = k - batch.starts[4];
     if puffs.total > 0 {
