@@ -14,10 +14,13 @@ fn assert_true(cond: bool, label: []u8) -> bool {
 fn test_constants_and_args() -> bool {
     var ok = true;
     ok = ok and assert_true(engine::feature_p2p() == 32768, "feature_p2p");
-    ok = ok and assert_true(engine::net_max_peers() == 8, "net_max_peers");
-    ok = ok and assert_true(engine::net_max_packet() == 65536, "net_max_packet");
-    ok = ok and assert_true(engine::net_max_poll() == 200, "net_max_poll");
+    ok = ok and assert_true(engine::net_max_peers() == 16, "net_max_peers");
+    ok = ok and assert_true(engine::net_max_packet() == engine::net_packet_cap(), "net_max_packet");
+    ok = ok and assert_true(engine::net_max_poll() == engine::net_queue_cap(), "net_max_poll");
     ok = ok and assert_true(engine::net_max_name() == 64, "net_max_name");
+    var bad_out = engine::new_net_outbox();
+    ok = ok and assert_true(!engine::cmd_host(var bad_out, engine::net_max_peers() + 1, true), "host_over_max_rejected");
+    ok = ok and assert_true(!engine::cmd_host(var bad_out, 0, true), "host_zero_rejected");
     ok = ok and assert_true(engine::net_parse_connect_lobby_arg("+connect_lobby 109775240917154222") == 109775240917154222, "arg_basic");
     ok = ok and assert_true(engine::net_parse_connect_lobby_arg("app --lang en +connect_lobby 109775240917154222 --dev") == 109775240917154222, "arg_middle");
     ok = ok and assert_true(engine::net_parse_connect_lobby_arg("+connect_lobby=109775240917154222") == 109775240917154222, "arg_equals");
@@ -155,42 +158,42 @@ fn test_loop_4_peers() -> bool {
     return ok;
 }
 
-fn test_loop_8_peers() -> bool {
+fn test_loop_12_peers() -> bool {
     var ok = true;
     var net = engine::new_loop_net();
     var lob = engine::new_net_lobby();
     var ibx = engine::new_net_inbox();
     let base: i64 = 76561198100000001;
-    let lid = engine::loop_host(var net, base, 8, false);
-    ok = ok and assert_true(lid > 0, "8p_host");
-    for 1..8 |i| {
-        ok = ok and assert_true(engine::loop_join(var net, base + i, lid), "8p_join");
+    let lid = engine::loop_host(var net, base, 12, false);
+    ok = ok and assert_true(lid > 0, "12p_host");
+    for 1..12 |i| {
+        ok = ok and assert_true(engine::loop_join(var net, base + i, lid), "12p_join");
     }
-    ok = ok and assert_true(!engine::loop_join(var net, base + 99, lid), "9th_peer_rejected");
-    for 0..8 |i| {
+    ok = ok and assert_true(!engine::loop_join(var net, base + 99, lid), "13th_peer_rejected");
+    for 0..12 |i| {
         engine::reset_net_lobby(var lob);
         engine::net_inbox_clear(var ibx);
         engine::loop_poll(var net, base + i, var lob, var ibx);
-        ok = ok and assert_true(lob.member_count == 8 and lob.host_id == base, "8p_member_count");
+        ok = ok and assert_true(lob.member_count == 12 and lob.host_id == base, "12p_member_count");
     }
-    ok = ok and assert_true(engine::loop_send(var net, base, 0, "frame-1"), "8p_bcast");
-    ok = ok and assert_true(engine::loop_send(var net, base + 7, base, "reply-8"), "8p_unicast");
-    for 0..8 |i| {
+    ok = ok and assert_true(engine::loop_send(var net, base, 0, "frame-1"), "12p_bcast");
+    ok = ok and assert_true(engine::loop_send(var net, base + 11, base, "reply-12"), "12p_unicast");
+    for 0..12 |i| {
         engine::reset_net_lobby(var lob);
         engine::net_inbox_clear(var ibx);
         engine::loop_poll(var net, base + i, var lob, var ibx);
         if i == 0 {
-            ok = ok and assert_true(ibx.count == 1 and ibx.from_id[0] == base + 7, "8p_host_got_reply");
+            ok = ok and assert_true(ibx.count == 1 and ibx.from_id[0] == base + 11, "12p_host_got_reply");
         } else {
-            ok = ok and assert_true(ibx.count == 1 and ibx.from_id[0] == base, "8p_peer_got_bcast");
+            ok = ok and assert_true(ibx.count == 1 and ibx.from_id[0] == base, "12p_peer_got_bcast");
         }
     }
-    for 0..8 |i| {
+    for 0..12 |i| {
         engine::loop_leave(var net, base + i);
         engine::reset_net_lobby(var lob);
         engine::net_inbox_clear(var ibx);
         engine::loop_poll(var net, base + i, var lob, var ibx);
-        ok = ok and assert_true(!lob.in_lobby and lob.member_count == 0, "8p_left");
+        ok = ok and assert_true(!lob.in_lobby and lob.member_count == 0, "12p_left");
     }
     return ok;
 }
@@ -383,7 +386,7 @@ pub fn run_all() -> i64 {
     var ok = true;
     ok = ok and test_constants_and_args();
     ok = ok and test_loop_4_peers();
-    ok = ok and test_loop_8_peers();
+    ok = ok and test_loop_12_peers();
     ok = ok and test_loop_send_then_leave();
     comptime if std::target::is_darwin() or std::target::is_windows() {
         ok = ok and test_steam_absent_or_mock();

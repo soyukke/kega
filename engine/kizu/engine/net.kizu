@@ -2,11 +2,11 @@ import std;
 import std::mem;
 
 pub fn net_max_peers() -> i64 {
-    return 8;
+    return 16;
 }
 
 pub fn net_max_packet() -> i64 {
-    return 65536;
+    return 4096;
 }
 
 pub fn net_packet_cap() -> i64 {
@@ -14,7 +14,7 @@ pub fn net_packet_cap() -> i64 {
 }
 
 pub fn net_max_poll() -> i64 {
-    return 200;
+    return 64;
 }
 
 pub fn net_max_name() -> i64 {
@@ -84,16 +84,16 @@ pub struct NetLobby {
     pub my_id: i64,
     pub host_id: i64,
     pub member_count: i64,
-    pub member_ids: [8]i64,
-    pub member_names: [8][64]u8,
-    pub member_name_lens: [8]i64,
+    pub member_ids: [16]i64,
+    pub member_names: [16][64]u8,
+    pub member_name_lens: [16]i64,
     pub join_state: i64,
     pub members_dirty: bool,
     pub pending_join_lobby: i64,
 }
 
 pub fn new_net_lobby() -> NetLobby {
-    return NetLobby { available: false, in_lobby: false, lobby_id: 0, my_id: 0, host_id: 0, member_count: 0, member_ids: [8]i64{}, member_names: [8][64]u8{}, member_name_lens: [8]i64{}, join_state: net_join_idle(), members_dirty: false, pending_join_lobby: 0 };
+    return NetLobby { available: false, in_lobby: false, lobby_id: 0, my_id: 0, host_id: 0, member_count: 0, member_ids: [16]i64{}, member_names: [16][64]u8{}, member_name_lens: [16]i64{}, join_state: net_join_idle(), members_dirty: false, pending_join_lobby: 0 };
 }
 
 pub fn reset_net_lobby(var lobby: NetLobby) -> void {
@@ -154,7 +154,7 @@ pub fn net_is_member(lobby: NetLobby, peer_id: i64) -> bool {
     return net_member_slot(lobby, peer_id) >= 0;
 }
 
-pub fn net_id_in_list(ids: [8]i64, count: i64, peer_id: i64) -> bool {
+pub fn net_id_in_list(ids: [16]i64, count: i64, peer_id: i64) -> bool {
     if peer_id == 0 {
         return false;
     }
@@ -443,18 +443,14 @@ fn net_outbox_push(var outbox: NetOutbox, kind: i64, a: i64, b: i64, data: []u8)
 }
 
 pub fn cmd_host(var outbox: NetOutbox, max_members: i64, friends_only: bool) -> bool {
-    var clamped = max_members;
-    if clamped < 1 {
-        clamped = 1;
-    }
-    if clamped > net_max_peers() {
-        clamped = net_max_peers();
+    if max_members < 1 or max_members > net_max_peers() {
+        return false;
     }
     var f = 0;
     if friends_only {
         f = 1;
     }
-    return net_outbox_push(var outbox, net_cmd_host(), clamped, f, "");
+    return net_outbox_push(var outbox, net_cmd_host(), max_members, f, "");
 }
 
 pub fn cmd_join(var outbox: NetOutbox, lobby_id: i64) -> bool {
@@ -504,20 +500,20 @@ struct LoopRoom {
     friends_only: bool,
     joinable: bool,
     member_count: i64,
-    members: [8]i64,
+    members: [16]i64,
 }
 
 fn new_loop_room() -> LoopRoom {
-    return LoopRoom { active: false, lobby_id: 0, host_id: 0, max_members: 0, friends_only: false, joinable: false, member_count: 0, members: [8]i64{} };
+    return LoopRoom { active: false, lobby_id: 0, host_id: 0, max_members: 0, friends_only: false, joinable: false, member_count: 0, members: [16]i64{} };
 }
 
 pub struct LoopNet {
     pub next_lobby_id: i64,
     pub peer_count: i64,
-    pub peer_ids: [8]i64,
-    pub peer_names: [8][64]u8,
-    pub peer_name_lens: [8]i64,
-    pub peer_join_state: [8]i64,
+    pub peer_ids: [16]i64,
+    pub peer_names: [16][64]u8,
+    pub peer_name_lens: [16]i64,
+    pub peer_join_state: [16]i64,
     pub invite_count: i64,
     pub rejected: i64,
     rooms: [4]LoopRoom,
@@ -532,7 +528,7 @@ pub struct LoopNet {
 }
 
 pub fn new_loop_net() -> LoopNet {
-    return LoopNet { next_lobby_id: 109775240000000001, peer_count: 0, peer_ids: [8]i64{}, peer_names: [8][64]u8{}, peer_name_lens: [8]i64{}, peer_join_state: [8]i64{}, invite_count: 0, rejected: 0, rooms: [4]LoopRoom{ new_loop_room(), new_loop_room(), new_loop_room(), new_loop_room() }, q_count: 0, q_to: [256]i64{}, q_from: [256]i64{}, q_off: [256]i64{}, q_len: [256]i64{}, q_from_member: [256]bool{}, q_buf: [65536]u8{}, q_used: 0 };
+    return LoopNet { next_lobby_id: 109775240000000001, peer_count: 0, peer_ids: [16]i64{}, peer_names: [16][64]u8{}, peer_name_lens: [16]i64{}, peer_join_state: [16]i64{}, invite_count: 0, rejected: 0, rooms: [4]LoopRoom{ new_loop_room(), new_loop_room(), new_loop_room(), new_loop_room() }, q_count: 0, q_to: [256]i64{}, q_from: [256]i64{}, q_off: [256]i64{}, q_len: [256]i64{}, q_from_member: [256]bool{}, q_buf: [65536]u8{}, q_used: 0 };
 }
 
 fn loop_find_peer(net: LoopNet, peer_id: i64) -> i64 {
