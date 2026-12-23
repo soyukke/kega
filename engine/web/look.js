@@ -2039,7 +2039,7 @@ class OcclusionPass extends Pass {
         size: { value: new THREE.Vector2(1, 1) },
         lens: { value: new THREE.Vector4(1, 1, 0.1, 1500) },
         strength: { value: spec.strength },
-        reach: { value: spec.reach },
+        widest: { value: spec.reach },
       },
       vertexShader,
       fragmentShader: `
@@ -2047,7 +2047,7 @@ class OcclusionPass extends Pass {
         uniform vec2 size;
         uniform vec4 lens;
         uniform float strength;
-        uniform float reach;
+        uniform float widest;
         vec3 eyePoint(vec2 pix, float d) {
           float z = lens.z * lens.w / (lens.w - d * (lens.w - lens.z));
           vec2 ndc = pix / size * 2.0 - 1.0;
@@ -2070,7 +2070,8 @@ class OcclusionPass extends Pass {
           bool first = pix.x - 1.0 < 0.0 || (pix.x + 1.0 < size.x && abs(a.z) < abs(b.z));
           bool upper = pix.y - 1.0 < 0.0 || (pix.y + 1.0 < size.y && abs(c.z) < abs(e.z));
           vec3 n = normalize(cross(upper ? c : e, first ? a : b));
-          float span = min(reach * size.y * 0.5 / (lens.x * p.z), size.y * 0.07);
+          float reach = min(widest, 0.14 * lens.x * p.z);
+          float span = reach * size.y * 0.5 / (lens.x * p.z);
           if (span < 2.0) return;
           int cell = (int(pix.x) & 3) + ((int(pix.y) & 3) << 2);
           float spin = float((cell * 7) & 15) * (6.2831853 / 16.0);
