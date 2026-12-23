@@ -121,6 +121,10 @@ pub struct Scene {
     pub sun_color: u32,
     pub sun_power: i32,
     pub exposure: i32,
+    pub clouds: bool,
+    pub cloud_amount: i32,
+    pub cloud_lit: [3]i32,
+    pub cloud_shade: [3]i32,
     pub sky: bool,
     pub sky_zenith: [3]i32,
     pub sky_horizon: [3]i32,
@@ -332,6 +336,10 @@ pub fn new_scene() -> Scene {
         sun_color: 0,
         sun_power: 0,
         exposure: 0,
+        clouds: false,
+        cloud_amount: 0,
+        cloud_lit: [3]i32{},
+        cloud_shade: [3]i32{},
         sky: false,
         sky_zenith: [3]i32{},
         sky_horizon: [3]i32{},
@@ -403,6 +411,7 @@ pub fn clear_scene(var scene: Scene) -> void {
     scene.puff_last = -1;
     scene.env = false;
     scene.sky = false;
+    scene.clouds = false;
     scene.fog = false;
     scene.views = 0;
     scene.waters = 0;
@@ -1120,6 +1129,15 @@ pub fn set_sky(var scene: Scene, zenith: [3]f64, horizon: [3]f64, fog_color: i64
     scene.fog_far = mm(fog_far);
 }
 
+pub fn set_clouds(var scene: Scene, amount: f64, lit: [3]f64, shade: [3]f64) -> void {
+    scene.clouds = true;
+    scene.cloud_amount = mm(math::clamp<f64>(amount, 0.0, 1.0));
+    for 0..3 |k| {
+        scene.cloud_lit[k] = mm(lit[k]);
+        scene.cloud_shade[k] = mm(shade[k]);
+    }
+}
+
 pub fn set_fog_density(var scene: Scene, density: f64) -> void {
     scene.fog = true;
     scene.fog_density = fog_micro(density);
@@ -1226,6 +1244,13 @@ pub fn scene_fingerprint(scene: Scene) -> i64 {
         hash = mix(hash, cast<i64>(scene.fog_color));
         hash = mix(hash, cast<i64>(scene.fog_near));
         hash = mix(hash, cast<i64>(scene.fog_far));
+    }
+    if scene.clouds {
+        hash = mix(hash, cast<i64>(scene.cloud_amount) + 3);
+        for 0..3 |k| {
+            hash = mix(hash, cast<i64>(scene.cloud_lit[k]));
+            hash = mix(hash, cast<i64>(scene.cloud_shade[k]));
+        }
     }
     if scene.fog {
         hash = mix(hash, cast<i64>(scene.fog_density) + 1);
