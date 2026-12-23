@@ -25,10 +25,10 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+from chrome import chrome_binary, chrome_gl_flags, chrome_headless_args
 from games import game_dir, named, shown
 
 ROOT = Path(__file__).resolve().parent.parent
-CHROME = os.environ.get("CHROME", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
 WAIT = 90
 SECONDS = 10
 
@@ -166,8 +166,9 @@ def judge(name, results, progress, alive=lambda: True):
 
 
 def chrome(web):
-    if not Path(CHROME).exists():
-        print("touch: Chrome が要る (CHROME=<Chrome の場所>)")
+    binary = chrome_binary()
+    if not Path(binary).exists():
+        print("touch: Chrome が要る (kugi sync または CHROME=<Chrome の場所>)")
         return False
     results = queue.Queue()
     progress = {}
@@ -175,13 +176,27 @@ def chrome(web):
     url = f"http://127.0.0.1:{server.server_address[1]}/?mute=1"
     try:
         with tempfile.TemporaryDirectory() as profile:
-            browser = subprocess.Popen([CHROME, "--headless=new", "--mute-audio", "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--window-size=1280,720", "--no-first-run",
-                                        f"--user-data-dir={profile}", url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            browser = subprocess.Popen(
+                chrome_headless_args(
+                    binary,
+                    *chrome_gl_flags(),
+                    "--window-size=1280,720",
+                    "--no-first-run",
+                    f"--user-data-dir={profile}",
+                    url,
+                ),
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
             try:
-                return judge("Chrome", results, progress)
+                return judge("Chrome", results, progress, lambda: browser.poll() is None)
             finally:
                 browser.terminate()
-                browser.wait(timeout=20)
+                try:
+                    browser.wait(timeout=20)
+                except subprocess.TimeoutExpired:
+                    browser.kill()
+                    browser.wait()
     finally:
         server.shutdown()
 

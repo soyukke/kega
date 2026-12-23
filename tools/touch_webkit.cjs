@@ -1,14 +1,15 @@
 const assert = require("node:assert/strict");
+const { launchChromium } = require("./browser.cjs");
 const args = process.argv.slice(2);
 const [core, url, channel] = args[0] && args[0].startsWith("http")
   ? [process.env.PLAYWRIGHT_CORE || "playwright-core", args[0], args[1]]
   : args;
-const { webkit, chromium } = require(core);
+const pw = require(core);
 
 (async () => {
   const browser = channel === "chrome"
-    ? await chromium.launch({ channel, headless: true, args: ["--mute-audio", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"] })
-    : await webkit.launch({
+    ? await launchChromium({ args: ["--mute-audio"] }, pw)
+    : await pw.webkit.launch({
         headless: true,
         timeout: 60000,
         ...(process.env.KEGA_WEBKIT_EXECUTABLE ? { executablePath: process.env.KEGA_WEBKIT_EXECUTABLE } : {}),

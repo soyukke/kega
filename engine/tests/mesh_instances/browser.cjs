@@ -2,7 +2,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const http = require("node:http");
 const path = require("node:path");
-const { chromium } = require(process.env.PLAYWRIGHT_CORE || "playwright-core");
+const { launchChromium } = require("../../../tools/browser.cjs");
 
 async function main() {
   const [root, output, ...fingerprints] = process.argv.slice(2);
@@ -14,7 +14,7 @@ async function main() {
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   try {
-    const browser = await chromium.launch({ channel: "chrome", args: ["--mute-audio"] });
+    const browser = await launchChromium({ args: ["--mute-audio"] });
     try {
       const page = await browser.newPage({ viewport: { width: 640, height: 360 }, deviceScaleFactor: 1 });
       await page.goto(`http://127.0.0.1:${server.address().port}/browser.html`);

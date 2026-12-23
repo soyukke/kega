@@ -1,4 +1,5 @@
-const { chromium, webkit } = require(process.env.PLAYWRIGHT_CORE || "playwright-core");
+const { webkit } = require(process.env.PLAYWRIGHT_CORE || "playwright-core");
+const { launchChromium } = require("../../../tools/browser.cjs");
 const http = require("node:http");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -13,7 +14,7 @@ const TYPES = {".html": "text/html", ".mjs": "text/javascript", ".js": "text/jav
     response.end(fs.readFileSync(file));
   });
   await new Promise(done => server.listen(0, "127.0.0.1", done));
-  const kinds = [["chrome", () => chromium.launch({channel: "chrome", args: ["--mute-audio"]})]];
+  const kinds = [["chrome", () => launchChromium({ args: ["--mute-audio"] })]];
   if (process.env.KEGA_WEBKIT_EXECUTABLE) kinds.push(["webkit", () => webkit.launch({executablePath: process.env.KEGA_WEBKIT_EXECUTABLE})]);
   try {
     for (const [name, launch] of kinds) {

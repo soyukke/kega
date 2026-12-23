@@ -55,6 +55,7 @@ import time
 from pathlib import Path
 from urllib.parse import unquote
 
+from chrome import chrome_binary, chrome_gl_flags, chrome_headless_args
 from games import game_dir, given, named, place, shown
 from machines import load_config
 import wasm_stack as wasm_stack_tool
@@ -63,7 +64,6 @@ import verify_cache
 import tla
 
 ROOT = Path(__file__).resolve().parent.parent
-CHROME = os.environ.get("CHROME", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
 SERIAL_RULE_IDS = {"frame-pace-test"}
 HEAVY_RULE_ORDER = {
     "godot-look-test": 0,
@@ -660,8 +660,9 @@ FIRST_LOAD_QUIET = 1.0
 
 
 def first_load(game, limit):
-    if not Path(CHROME).exists():
-        print("budget: Web の初回読み込みを測るには Chrome が要る (CHROME=<Chrome の場所>)")
+    binary = chrome_binary()
+    if not Path(binary).exists():
+        print("budget: Web の初回読み込みを測るには Chrome が要る (kugi sync または CHROME=<Chrome の場所>)")
         return False
     web = game_dir(game) / "web"
     served = {}
@@ -724,9 +725,18 @@ def first_load(game, limit):
     try:
         # WHY: Chrome の子のプロセスが閉じた後も profile に書くことがあり、消しきれないと測った結果まで落ちた。
         with temp_dir(prefix="kega-first-load-") as profile:
-            browser = subprocess.Popen([CHROME, "--headless=new", "--mute-audio", "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--window-size=1280,720",
-                                        "--no-first-run", f"--user-data-dir={profile}", f"http://127.0.0.1:{server.server_address[1]}/?timer&mute=1"],
-                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            browser = subprocess.Popen(
+                chrome_headless_args(
+                    binary,
+                    *chrome_gl_flags(),
+                    "--window-size=1280,720",
+                    "--no-first-run",
+                    f"--user-data-dir={profile}",
+                    f"http://127.0.0.1:{server.server_address[1]}/?timer&mute=1",
+                ),
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
             try:
                 limit_at = time.monotonic() + FIRST_LOAD_WAIT
                 while True:

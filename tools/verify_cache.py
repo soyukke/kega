@@ -95,13 +95,14 @@ def runtime():
         found = shutil.which(name)
         if found:
             paths.append(Path(found))
-    for name in ('KEGA_KIZU', 'KIZU_LIB_DIR', 'CHROME', 'PLAYWRIGHT_CORE', 'KEGA_WEBKIT_EXECUTABLE'):
+    for name in ('KEGA_KIZU', 'KIZU_LIB_DIR', 'CHROME', 'PLAYWRIGHT_CORE', 'KEGA_CHROME_HEADLESS_SHELL', 'KEGA_WEBKIT_EXECUTABLE'):
         value = env.get(name)
         if value and Path(value).exists():
             paths.append(Path(value))
-    chrome = Path('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome')
-    if chrome.exists():
-        paths.append(chrome)
+    if not env.get('CHROME') and not env.get('KEGA_CHROME_HEADLESS_SHELL'):
+        chrome = Path('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome')
+        if chrome.exists():
+            paths.append(chrome)
     return digest(paths, (env, platform.platform(), sys.version))
 
 
