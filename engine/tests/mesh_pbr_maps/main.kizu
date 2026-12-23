@@ -12,7 +12,8 @@ fn mesh_name(id: i64) -> []u8 {
     if id == 3 { return "ao"; }
     if id == 4 { return "emissive"; }
     if id == 5 { return "above"; }
-    return "steep";
+    if id == 6 { return "steep"; }
+    return "relief";
 }
 
 fn shot_name(which: i64) -> []u8 {
@@ -22,7 +23,9 @@ fn shot_name(which: i64) -> []u8 {
     if which == 3 { return "ao.raw"; }
     if which == 4 { return "emissive.raw"; }
     if which == 5 { return "above.raw"; }
-    return "steep.raw";
+    if which == 6 { return "steep.raw"; }
+    if which == 7 { return "relief.raw"; }
+    return "join.raw";
 }
 
 fn test_look() -> engine::Look {
@@ -46,7 +49,10 @@ fn scene(var frame: engine::Frame, which: i64) -> void {
     frame.scene.target[2] = engine::mm(0.0);
     frame.scene.fov = engine::mm(0.75);
     let basis = [9]f64{ 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0 };
-    engine::add_mesh(var frame.scene, which, 0.0, 0.0, 0.0, basis, 1.0, 0xFFFFFF, 0.0);
+    engine::add_mesh(var frame.scene, if which > 7 { 7 } else { which }, 0.0, 0.0, 0.0, basis, 1.0, 0xFFFFFF, 0.0);
+    if which == 8 {
+        engine::add_mesh(var frame.scene, 0, 0.0, -0.1, 0.0, basis, 0.92, 0x40C060, 0.0);
+    }
 }
 
 export "browser" fn draw(which: i32) -> i32 {
@@ -65,7 +71,7 @@ fn shoot(dir: []u8) -> bool {
     let allocator = std::mem::page_allocator();
     var assets = engine::no_assets();
     assets.meshes = mesh_name;
-    assets.mesh_count = 7;
+    assets.mesh_count = 8;
     let look = test_look();
     var done = true;
     comptime if std::target::is_windows() {
@@ -74,7 +80,7 @@ fn shoot(dir: []u8) -> bool {
             print("mesh_pbr_maps: no GPU");
             return true;
         }
-        for 0..7 |which| {
+        for 0..9 |which| {
             var path = std::string::from_bytes_alloc(allocator, dir) catch return false;
             defer path.deinit(allocator);
             path.append_bytes_alloc(allocator, shot_name(which)) catch return false;
@@ -90,7 +96,7 @@ fn shoot(dir: []u8) -> bool {
             print("mesh_pbr_maps: no GPU");
             return true;
         }
-        for 0..7 |which| {
+        for 0..9 |which| {
             var path = std::string::from_bytes_alloc(allocator, dir) catch return false;
             defer path.deinit(allocator);
             path.append_bytes_alloc(allocator, shot_name(which)) catch return false;

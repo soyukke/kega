@@ -236,8 +236,14 @@ def make(out_dir):
     def orm_px(x, y, w, h):
         return (255 if y % 64 < 32 else 150, 80 if x % 64 < 32 else 220, 0, 255)
 
+    def high_px(x, y, w, h):
+        high = 0.5 + 0.5 * math.sin(2 * math.pi * x / 64) * math.cos(2 * math.pi * y / 64)
+        return orm_px(x, y, w, h)[:2] + (int(round(high * 255)), 255)
+
+    # 7: the same dome with a height picture (blue of the metallic-roughness picture) 0.2 m deep
     pictures = [png_rgba(128, 128, px) for px in (tile_px, bump_px, orm_px)]
-    for name, extras in (("above", {}), ("steep", {"walls": 0.8})):
+    high = pictures[:2] + [png_rgba(128, 128, high_px)]
+    for name, extras in (("above", {}), ("steep", {"walls": 0.8}), ("relief", {"relief": 0.2})):
         write_glb(out / f"{name}.glb", {
             "pbrMetallicRoughness": {
                 "baseColorTexture": {"index": 0},
@@ -247,4 +253,4 @@ def make(out_dir):
             "normalTexture": {"index": 1},
             "occlusionTexture": {"index": 2},
             "extras": extras,
-        }, pictures, dome_geometry)
+        }, high if name == "relief" else pictures, dome_geometry)

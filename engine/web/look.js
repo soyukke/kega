@@ -575,12 +575,61 @@ function leafShader(shader, leaf) {
 	#include <aomap_fragment>`);
 }
 
-// 急な面へ横から貼る画像 (glb の材質の extras の walls)。式は mac_gpu.kizu の steep_* と同じ。
-const STEEP = `varying vec3 kegaSteepWorld;
+// 急な面へ横から貼る画像 (glb の材質の extras の walls) と、凹凸の深さのある画像 (extras の relief。金属粗さの画像の青が高さ)。
+// 式は mac_gpu.kizu の steep_*・relief_* と同じ。
+const LAID = `varying vec3 kegaSteepWorld;
 uniform float kegaWalls;
+#ifdef KEGA_RELIEF
+uniform float kegaRelief;
+uniform mat4 projectionMatrix;
+vec2 kegaLaidUv, kegaLaidDx, kegaLaidDy;
+void kegaReliefStart( vec2 uv, vec3 n ) {
+	kegaLaidUv = uv;
+	kegaLaidDx = dFdx( uv );
+	kegaLaidDy = dFdy( uv );
+	vec3 v = normalize( cameraPosition - kegaSteepWorld );
+	vec3 q0 = dFdx( kegaSteepWorld );
+	vec3 q1 = dFdy( kegaSteepWorld );
+	float shown = 1.0 - smoothstep( 0.1, 0.35, min( length( q0 ), length( q1 ) ) / kegaRelief );
+	vec3 q1perp = cross( q1, n );
+	vec3 q0perp = cross( n, q0 );
+	float area = dot( q0, q1perp );
+	if ( shown <= 0.0 || abs( area ) < 0.0000000001 ) return;
+	vec3 way = - v * ( kegaRelief * shown / ( area * max( dot( v, n ), 0.25 ) ) );
+	vec2 run = kegaLaidDx * dot( q1perp, way ) + kegaLaidDy * dot( q0perp, way );
+	vec2 size = vec2( textureSize( metalnessMap, 0 ) );
+	vec2 a = kegaLaidDx * size;
+	vec2 b = kegaLaidDy * size;
+	float lod = max( 0.5 * log2( max( max( dot( a, a ), dot( b, b ) ), 0.000001 ) ) - 0.5, 0.0 );
+	float at = 0.0;
+	float gap = 1.0 - textureLod( metalnessMap, uv, lod ).b;
+	kegaLaidUv = uv + run;
+	for ( int k = 1; k <= 16; k ++ ) {
+		float next = float( k ) / 16.0;
+		float left = 1.0 - textureLod( metalnessMap, uv + run * next, lod ).b - next;
+		if ( left <= 0.0 ) {
+			for ( int close = 0; close < 2; close ++ ) {
+				float between = mix( at, next, clamp( gap / max( gap - left, 0.0001 ), 0.2, 0.8 ) );
+				float over = 1.0 - textureLod( metalnessMap, uv + run * between, lod ).b - between;
+				if ( over > 0.0 ) { at = between; gap = over; } else { next = between; left = over; }
+			}
+			kegaLaidUv = uv + run * mix( at, next, gap / max( gap - left, 0.0001 ) );
+			break;
+		}
+		at = next;
+		gap = left;
+	}
+}
+void kegaReliefEnd( float high, vec3 n ) {
+	vec3 v = normalize( cameraPosition - kegaSteepWorld );
+	vec4 c = projectionMatrix * viewMatrix * vec4( kegaSteepWorld - v * ( kegaRelief * ( 1.0 - high ) / max( dot( v, n ), 0.25 ) ), 1.0 );
+	gl_FragDepth = max( gl_FragCoord.z, 0.5 * c.z / c.w + 0.5 );
+}
+#endif
 vec3 kegaSteep = vec3( 0.0, 1.0, 0.0 );
 vec3 kegaSteepSpot, kegaSteepDx, kegaSteepDy;
 void kegaSteepStart( vec3 n ) {
+	if ( kegaWalls <= 0.0 ) return;
 	kegaSteepSpot = kegaSteepWorld / kegaWalls;
 	kegaSteepDx = dFdx( kegaSteepSpot );
 	kegaSteepDy = dFdy( kegaSteepSpot );
@@ -592,7 +641,11 @@ void kegaSteepStart( vec3 n ) {
 vec4 kegaSteepX( sampler2D map ) { return textureGrad( map, vec2( kegaSteepSpot.z, - kegaSteepSpot.y ), vec2( kegaSteepDx.z, - kegaSteepDx.y ), vec2( kegaSteepDy.z, - kegaSteepDy.y ) ); }
 vec4 kegaSteepZ( sampler2D map ) { return textureGrad( map, vec2( kegaSteepSpot.x, - kegaSteepSpot.y ), vec2( kegaSteepDx.x, - kegaSteepDx.y ), vec2( kegaSteepDy.x, - kegaSteepDy.y ) ); }
 vec4 kegaSteepPick( sampler2D map, vec2 uv ) {
+#ifdef KEGA_RELIEF
+	vec4 above = textureGrad( map, kegaLaidUv, kegaLaidDx, kegaLaidDy );
+#else
 	vec4 above = texture2D( map, uv );
+#endif
 	if ( kegaSteep.y >= 0.996 ) return above;
 	return above * kegaSteep.y + kegaSteepX( map ) * kegaSteep.x + kegaSteepZ( map ) * kegaSteep.z;
 }
@@ -604,15 +657,22 @@ vec3 kegaSteepNormal( vec3 n, vec3 along, vec3 m, vec2 scale ) {
 	return normalize( t * ( m.x * scale.x ) + b * ( m.y * scale.y ) + n * m.z );
 }
 `;
-function steepShader(shader, walls) {
+function laidShader(shader, walls, relief) {
   shader.uniforms.kegaWalls = { value: walls };
+  shader.uniforms.kegaRelief = { value: relief };
   shader.vertexShader = "varying vec3 kegaSteepWorld;\n" + shader.vertexShader.replace("#include <project_vertex>", "#include <project_vertex>\nkegaSteepWorld = ( modelMatrix * vec4( transformed, 1.0 ) ).xyz;");
   const laid = (name) => THREE.ShaderChunk[name].replace(/texture2D\( (\w+Map|map), (\w+) \)/, "kegaSteepPick( $1, $2 )");
+  const above = relief > 0 ? "textureGrad( normalMap, kegaLaidUv, kegaLaidDx, kegaLaidDy )" : "texture2D( normalMap, vNormalMapUv )";
   const swap = (from, to) => { shader.fragmentShader = shader.fragmentShader.replace(from, () => to); };
-  swap("void main() {", `${STEEP}void main() {`);
-  swap("#include <map_fragment>", `kegaSteepStart( inverseTransformDirection( normalize( vNormal ), viewMatrix ) );\n${laid("map_fragment")}`);
-  for (const name of ["roughnessmap_fragment", "metalnessmap_fragment", "aomap_fragment"]) swap(`#include <${name}>`, laid(name));
-  swap("#include <normal_fragment_maps>", `${THREE.ShaderChunk.normal_fragment_maps}
+  swap("void main() {", `${relief > 0 ? "#define KEGA_RELIEF\n" : ""}${LAID}void main() {`);
+  swap("#include <map_fragment>", `vec3 kegaFacing = inverseTransformDirection( normalize( vNormal ), viewMatrix );
+#ifdef KEGA_RELIEF
+	kegaFacing *= gl_FrontFacing ? 1.0 : - 1.0;
+	kegaReliefStart( vMetalnessMapUv, kegaFacing );
+#endif
+kegaSteepStart( kegaFacing );\n${laid("map_fragment")}`);
+  for (const name of ["roughnessmap_fragment", "metalnessmap_fragment", "aomap_fragment", "emissivemap_fragment"]) swap(`#include <${name}>`, name === "metalnessmap_fragment" && relief > 0 ? `${laid(name)}\nkegaReliefEnd( texelMetalness.b, kegaFacing );` : laid(name));
+  swap("#include <normal_fragment_maps>", `${THREE.ShaderChunk.normal_fragment_maps.replaceAll("texture2D( normalMap, vNormalMapUv )", above)}
 #ifdef USE_NORMALMAP_TANGENTSPACE
 	if ( kegaSteep.y < 0.996 ) {
 		vec3 kegaFace = inverseTransformDirection( nonPerturbedNormal, viewMatrix );
@@ -1238,6 +1298,13 @@ function gamePass(optics) {
   }));
 }
 
+function reliefOf(material) {
+  const flat = material.metalness > 0 || !material.metalnessMap || material.transparent || material.alphaTest > 0;
+  return flat ? 0 : Math.min(Math.max(material.userData.relief ?? 0, 0), 0.5);
+}
+function laidPictures(material) {
+  return material.userData.walls > 0 || reliefOf(material) > 0;
+}
 function codeShader(material, shader, specular) {
   if (material.userData.game) surfaceShader(shader, material.userData.game, material.userData.gameLate);
   if (material.userData.kegaPbr) pbrShader(shader, material, specular);
@@ -1245,12 +1312,12 @@ function codeShader(material, shader, specular) {
   if (material.userData.kegaFactors === true) factorShader(shader);
   if (material.userData.kegaDiorama) dioramaShader(shader, material.userData.kegaDiorama);
   if (material.userData.kegaLeaf) leafShader(shader, material.userData.kegaLeaf);
-  if (material.userData.walls > 0) steepShader(shader, material.userData.walls);
+  if (laidPictures(material)) laidShader(shader, material.userData.walls ?? 0, reliefOf(material));
 }
 function codeKey(material) {
   const d = material.userData.kegaDiorama;
   const leaf = material.userData.kegaLeaf;
-  return `${material.userData.walls > 0 ? "-steep" : ""}${leaf ? `-leaf${leaf.cut ? "-cut" : ""}${leaf.through}` : ""}${material.userData.game ? (material.userData.gameLate ? "-behind" : "-game") : ""}${material.userData.kegaPbr ? "-pbr" : ""}${material.userData.kegaDetail ? "-detail" : ""}${material.userData.kegaFactors === true ? "-factors" : ""}${d ? (d.lit ? "-dio-lit" : "-dio-basic") : ""}`;
+  return `${laidPictures(material) ? (reliefOf(material) > 0 ? "-relief" : "-steep") : ""}${leaf ? `-leaf${leaf.cut ? "-cut" : ""}${leaf.through}` : ""}${material.userData.game ? (material.userData.gameLate ? "-behind" : "-game") : ""}${material.userData.kegaPbr ? "-pbr" : ""}${material.userData.kegaDetail ? "-detail" : ""}${material.userData.kegaFactors === true ? "-factors" : ""}${d ? (d.lit ? "-dio-lit" : "-dio-basic") : ""}`;
 }
 function withCode(material) {
   if (codeKey(material) === "") return material;
@@ -4642,7 +4709,7 @@ export function createLook(canvasHost, materials = {}, values) {
         node.material.userData.kegaLeaf = { cut, through, least: samples > 0 ? 0.5 / samples : 0.5 };
         node.material.alphaToCoverage = cut && samples > 0;
       }
-      if (cut || through > 0 || node.material.userData.walls > 0) withCode(node.material);
+      if (cut || through > 0 || laidPictures(node.material)) withCode(node.material);
       if (node.material.transmission > 0) {
         node.material.opacity = 1 - 0.88 * node.material.transmission;
         node.material.transmission = 0;

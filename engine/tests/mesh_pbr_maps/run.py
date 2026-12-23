@@ -13,7 +13,7 @@ from fixture import make
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
-NAMES = ["plain.raw", "normal.raw", "mr.raw", "ao.raw", "emissive.raw", "above.raw", "steep.raw"]
+NAMES = ["plain.raw", "normal.raw", "mr.raw", "ao.raw", "emissive.raw", "above.raw", "steep.raw", "relief.raw", "join.raw"]
 
 
 def find_kizu():
@@ -43,7 +43,7 @@ def main():
         subprocess.run(["python3", str(ROOT / "tools/mesh.py"), str(models), str(meshes_dir)], check=True)
 
         # Verify KMSH version: plain -> v1, PBR mapped meshes -> v3
-        for stem, want_ver in (("plain", 1), ("normal", 3), ("mr", 3), ("ao", 3), ("emissive", 3), ("above", 3), ("steep", 3)):
+        for stem, want_ver in (("plain", 1), ("normal", 3), ("mr", 3), ("ao", 3), ("emissive", 3), ("above", 3), ("steep", 3), ("relief", 3)):
             magic, ver = struct.unpack_from("<II", (meshes_dir / f"{stem}.mesh").read_bytes(), 0)
             assert magic == 0x48534D4B and ver == want_ver, f"{stem}.mesh expected v{want_ver}, got v{ver}"
 
