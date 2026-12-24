@@ -2,6 +2,7 @@
 
 ゲームが使う kega のバージョンを上げる時に読む。engine・host・ツールの変更のうち、**今のゲームをそのままでは通らなくする物** (名前や引数の変更、消した物、既定の動きの変更) だけを、新しい順に 1 行ずつ書く: 入れた commit の日付・何が変わったか・ゲームの直し方。足しただけの変更は書かない (commit の履歴で足りる)。
 
+- 2026-12-25 Mac の BGM の速さ (`frame.sound.rate`) が、Web・Windows・Roblox と同じく高さも一緒に変える (今までは Mac だけ高さを保った)。速さ 1 でも BGM が約 93 ms 早く、効果音とそろって鳴る。API は変えていない。`rate` を 1 以外にしているゲームは Mac の音を聞き直す。
 - 2026-12-24 kizu の固定版を v0.46.0 に上げた。kega を更新したら `kugi sync` で固定版を入れ、`./kega verify <ゲーム>` を実行する。手動で kizu を指定している場合は v0.46.0 の実行ファイルと標準ライブラリに切り替え、ゲームの `kugi.toml` にも kizu を書いている場合は同じ版にして `kugi lock` と `kugi sync` を流す。kizu の検査が 3 つ厳しくなった: `deinit` の要る struct のメソッドが返したスライス (`[]T`) を使い終える前に、その struct を書き換える・`var` で渡すと落ちる (先にスライスを使い終えるか、写してから書き換える)。`[]T` の引数に `move` は書けない (外す)。`std::json::Value` に `U64` が増えたので、全部の場合を並べた `match` に `U64` を足す。
 - 2026-12-23 `NetLobby` の最大人数 (`net_max_peers`) を 16 に広げ、`net_max_packet` を `net_packet_cap` (4096)、`net_max_poll` を `net_queue_cap` (64) に揃えた。`cmd_host` は上限超過を黙って丸めず `false` を返す。`member_ids` を `[8]i64` で受け取っていたゲームは `[16]i64` またはスライス・独自配列コピーへ替える。
 - 2026-12-23 `event_key` の b に、Alt (Mac は ⌥) を押していれば 2 が足される (今までは Shift の 1 だけ)。Mac・Windows は F11 (`key_f11`) も届く。`b == 1` で Shift を見ているゲームは `engine::key_has_shift(b)` に替える。
