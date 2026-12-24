@@ -183,8 +183,7 @@ fn open_voices(o: Objc, var audio: MacAudio) -> bool {
     return true;
 }
 
-// WHY: a player that was playing when the engine stopped stays silent after the engine starts again, though isPlaying is still true,
-// and until the next render the nodes tell the time from before the stop, which the restarted engine does not go on from.
+// WHY: a player that was playing when the engine stopped stays silent after the engine starts again, though isPlaying is still true.
 fn run_engine(o: Objc, var audio: MacAudio) -> bool {
     if get_bool(o, audio.engine, c"isRunning") {
         return true;
@@ -594,15 +593,13 @@ pub fn mac_music_frame(o: Objc, var audio: MacAudio, sound: Sound) -> void {
     let pace = rate * audio.speed.now;
     if wanted != audio.music.song {
         // WHY: stopping or scheduling a player makes the render times invalid until the next render, so read them first.
-        var at = node_samples(o, audio.music.mix);
-        if at == audio.music.stale {
-            at = -1;
+        let at = node_samples(o, audio.music.mix);
+        // WHY: players started without a time on a running engine begin one render apart, and a restarted engine tells the time from before the stop until it renders.
+        if at < 0 or at == audio.music.stale {
+            return;
         }
         var wait = 0.05;
         if audio.music.song >= 0 and !sound.song_now and audio.music.players[0] != 0 {
-            if at < 0 {
-                return;
-            }
             let played = played_seconds(o, audio.music.players[0]);
             let bar = audio.music.bar;
             wait = (math::ceil<f64>((played + 0.05 * pace) / bar) * bar - played) / pace;
@@ -622,10 +619,7 @@ pub fn mac_music_frame(o: Objc, var audio: MacAudio, sound: Sound) -> void {
                 }
             }
         }
-        var start: usize = 0;
-        if at >= 0 {
-            start = send_i64_float(o, class(c"AVAudioTime"), c"timeWithSampleTime:atRate:", at + cast<i64>(wait * pace * mix_rate()), mix_rate());
-        }
+        let start = send_i64_float(o, class(c"AVAudioTime"), c"timeWithSampleTime:atRate:", at + cast<i64>(wait * pace * mix_rate()), mix_rate());
         audio.music.old = audio.music.players;
         audio.music.old_song = -1;
         if wall >= audio.music.started {

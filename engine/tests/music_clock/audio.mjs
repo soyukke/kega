@@ -124,6 +124,23 @@ test("次の小節を待っている曲にも、読めた層が頭から加わ�
   assert.equal(top.offset, 0);
 });
 
+test("曲が始まる直前に読めた層は、始まる前に速さが変わっても土台とそろう", async () => {
+  const { sound, started, to } = await open();
+  await sound.fetchSounds(["bgm_day", "bgm_night"]);
+  sound.music("night", "now");
+  to(1);
+  sound.music("day", "bar");
+  to(1.97);
+  await sound.fetchSounds(["bgm_day_top"]);
+  to(1.98);
+  sound.soundSpeed(0.5);
+  const [, day, , top] = started;
+  near(day.at, 2.02);
+  near(top.at, 2.07);
+  near(top.offset, 0.05 * 0.5);
+  assert.deepEqual(day.source.playbackRate.calls.at(-1), [0.5, 1.98]);
+});
+
 test("位置は聞こえている曲の物で、繰り返すと 0 に戻り、鳴っていなければ null", async () => {
   const { sound, context, to } = await open("suspended");
   assert.equal(sound.musicPosition(), null);
