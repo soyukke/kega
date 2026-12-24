@@ -88,11 +88,6 @@ fn mix_rate() -> f64 {
     return 44100.0;
 }
 
-// WHY: the time pitch unit plays a new rate this many samples late; its latency property reads 0, so it is measured.
-fn pitch_lag() -> i64 {
-    return 2822;
-}
-
 fn new_object(o: Objc, name: ptr<const u8>) -> usize {
     return send0(o, send0(o, class(name), c"alloc"), c"init");
 }
@@ -131,15 +126,6 @@ fn attach(o: Objc, engine: usize, name: ptr<const u8>) -> usize {
     return node;
 }
 
-// WHY: a started engine sets the times of all its nodes anew, so the count of what the music has sounded starts anew too.
-fn run_engine(o: Objc, var audio: MacAudio) -> bool {
-    if get_bool(o, audio.engine, c"isRunning") {
-        return true;
-    }
-    audio.music.turned_out = -1;
-    return send1_bool(o, audio.engine, c"startAndReturnError:", 0);
-}
-
 // WHY: the varispeed unit resamples, so the pitch moves with the speed as on Web and Roblox; AVAudioPlayer's rate keeps the pitch.
 fn open_voices(o: Objc, var audio: MacAudio) -> bool {
     if audio.players[0] != 0 {
@@ -164,11 +150,10 @@ fn open_voices(o: Objc, var audio: MacAudio) -> bool {
     send_f32(o, audio.speed_unit, c"setRate:", audio.speed.now);
     let mixer = audio.speed_mix;
     let music_mix = attach(o, engine, c"AVAudioMixerNode");
-    let music_pitch = attach(o, engine, c"AVAudioUnitTimePitch");
-    send3(o, engine, c"connect:to:format:", music_pitch, mixer, format);
-    send3(o, engine, c"connect:to:format:", music_mix, music_pitch, format);
-    send_bool(o, music_pitch, c"setBypass:", true);
-    audio.music.pitch = music_pitch;
+    let music_speed = attach(o, engine, c"AVAudioUnitVarispeed");
+    send3(o, engine, c"connect:to:format:", music_speed, mixer, format);
+    send3(o, engine, c"connect:to:format:", music_mix, music_speed, format);
+    audio.music.speed_unit = music_speed;
     audio.music.mix = music_mix;
     for 0..max_music_nodes() |k| {
         let player = attach(o, engine, c"AVAudioPlayerNode");
@@ -198,6 +183,21 @@ fn open_voices(o: Objc, var audio: MacAudio) -> bool {
     return true;
 }
 
+// WHY: a player that was playing when the engine stopped stays silent after the engine starts again, though isPlaying is still true,
+// and until the next render the nodes tell the time from before the stop, which the restarted engine does not go on from.
+fn run_engine(o: Objc, var audio: MacAudio) -> bool {
+    if get_bool(o, audio.engine, c"isRunning") {
+        return true;
+    }
+    forget_music(o, var audio.music);
+    for 0..max_loops() |k| {
+        forget_loop(var audio.loops, k);
+    }
+    let started = send1_bool(o, audio.engine, c"startAndReturnError:", 0);
+    audio.music.stale = node_samples(o, audio.music.mix);
+    return started;
+}
+
 fn play_loops(o: Objc, var audio: MacAudio, sound: Sound) -> void {
     if audio.engine == 0 or audio.loop_players[0] == 0 {
         return;
@@ -210,9 +210,6 @@ fn play_loops(o: Objc, var audio: MacAudio, sound: Sound) -> void {
         let step = sound_loops_step(var audio.loops, sound, k, audio.count);
         let player = audio.loop_players[k];
         if step == loop_step_stop() or !running {
-            if !running {
-                forget_loop(var audio.loops, k);
-            }
             if audio.loops.started[k] {
                 send0(o, player, c"stop");
                 audio.loops.started[k] = false;
@@ -351,7 +348,7 @@ pub struct MacMusic {
     song: i64,
     nodes: [16]usize,
     mix: usize,
-    pitch: usize,
+    speed_unit: usize,
     buffers: [512]usize,
     tried: [512]bool,
     players: [8]usize,
@@ -366,9 +363,7 @@ pub struct MacMusic {
     watch: bool,
     told: i64,
     old_song: i64,
-    turned_out: i64,
-    turned_in: f64,
-    turned_from: f64,
+    stale: i64,
 }
 
 fn no_song(id: i64) -> []u8 {
@@ -376,7 +371,7 @@ fn no_song(id: i64) -> []u8 {
 }
 
 pub fn new_mac_music() -> MacMusic {
-    return MacMusic { songs: no_song, song_count: 0, bar: 2.0, song: -1, nodes: [16]usize{}, mix: 0, pitch: 0, buffers: [512]usize{}, tried: [512]bool{}, players: [8]usize{}, old: [8]usize{}, old_gain: 1.0, fade_in: false, old_from: 0.0, old_until: 0.0, started: 0.0, rate: 1.0, ready: false, watch: false, told: -1, old_song: -1, turned_out: -1, turned_in: 0.0, turned_from: 1.0 };
+    return MacMusic { songs: no_song, song_count: 0, bar: 2.0, song: -1, nodes: [16]usize{}, mix: 0, speed_unit: 0, buffers: [512]usize{}, tried: [512]bool{}, players: [8]usize{}, old: [8]usize{}, old_gain: 1.0, fade_in: false, old_from: 0.0, old_until: 0.0, started: 0.0, rate: 1.0, ready: false, watch: false, told: -1, old_song: -1, stale: -1 };
 }
 
 fn max_music_nodes() -> i64 {
@@ -539,61 +534,33 @@ fn forget_music(o: Objc, var music: MacMusic) -> void {
     music.fade_in = false;
 }
 
-// WHY: the time pitch unit reads its input ahead of what it plays, so the players run ahead of what is heard.
-fn mac_music_sounded(o: Objc, audio: MacAudio) -> f64 {
-    let past = cast<f64>(node_samples(o, audio.speed_mix) - audio.music.turned_out);
-    if past < 0.0 {
-        return audio.music.turned_in + past * audio.music.turned_from;
-    }
-    return audio.music.turned_in + past * audio.music.rate;
-}
-
-fn mac_music_turn(o: Objc, var audio: MacAudio) -> void {
-    if audio.music.turned_out < 0 {
-        return;
-    }
-    let turn = node_samples(o, audio.speed_mix) + pitch_lag();
-    audio.music.turned_in = audio.music.turned_in + cast<f64>(turn - audio.music.turned_out) * audio.music.rate;
-    audio.music.turned_out = turn;
-    audio.music.turned_from = audio.music.rate;
-}
-
-fn mac_music_follow(o: Objc, var audio: MacAudio) -> void {
-    if audio.music.turned_out < 0 {
-        audio.music.turned_out = node_samples(o, audio.speed_mix);
-        audio.music.turned_in = cast<f64>(audio.music.turned_out);
-    }
-}
-
-fn player_song_ms(o: Objc, audio: MacAudio, song: i64, player: usize) -> MusicClock {
+fn player_song_ms(o: Objc, music: MacMusic, song: i64, player: usize) -> MusicClock {
     if song < 0 or player == 0 {
         return new_music_clock();
     }
-    let length = cast<i64>(send0(o, audio.music.buffers[song * 8], c"frameLength")) % 4294967296;
-    let read = node_samples(o, audio.music.mix);
+    let length = cast<i64>(send0(o, music.buffers[song * 8], c"frameLength")) % 4294967296;
     let played = player_samples(o, player);
-    if read < 0 or played < 0 or length <= 0 or audio.music.turned_out < 0 {
+    if played < 0 or length <= 0 {
         return MusicClock { song: song, ms: -1 };
     }
-    let heard = cast<i64>(cast<f64>(played - read) + mac_music_sounded(o, audio));
-    if heard < 0 {
-        return MusicClock { song: song, ms: -1 };
-    }
-    return MusicClock { song: song, ms: cast<i64>(cast<f64>(heard % length) * 1000.0 / mix_rate()) };
+    return MusicClock { song: song, ms: cast<i64>(cast<f64>(played % length) * 1000.0 / mix_rate()) };
 }
 
-fn mac_music_heard(o: Objc, audio: MacAudio) -> MusicClock {
-    let song = player_song_ms(o, audio, audio.music.song, audio.music.players[0]);
-    if now() < audio.music.started or song.ms < 0 {
-        return player_song_ms(o, audio, audio.music.old_song, audio.music.old[0]);
+fn mac_music_heard(o: Objc, music: MacMusic) -> MusicClock {
+    let song = player_song_ms(o, music, music.song, music.players[0]);
+    if now() >= music.started and song.ms >= 0 {
+        return song;
     }
-    return song;
+    let old = player_song_ms(o, music, music.old_song, music.old[0]);
+    if old.song < 0 {
+        return song;
+    }
+    return old;
 }
 
-pub fn mac_music_poll(o: Objc, var audio: MacAudio, var events: Events) -> void {
-    mac_music_follow(o, var audio);
-    if audio.music.watch {
-        audio.music.told = tell_music(audio.music.told, mac_music_heard(o, audio), var events);
+pub fn mac_music_poll(o: Objc, var music: MacMusic, var events: Events) -> void {
+    if music.watch {
+        music.told = tell_music(music.told, mac_music_heard(o, music), var events);
     }
 }
 
@@ -617,7 +584,6 @@ pub fn mac_music_frame(o: Objc, var audio: MacAudio, sound: Sound) -> void {
     }
     // WHY: the engine stops when the output device changes, and playing a node on a stopped engine raises an exception.
     if !run_engine(o, var audio) {
-        forget_music(o, var audio.music);
         return;
     }
     let wall = now();
@@ -628,7 +594,10 @@ pub fn mac_music_frame(o: Objc, var audio: MacAudio, sound: Sound) -> void {
     let pace = rate * audio.speed.now;
     if wanted != audio.music.song {
         // WHY: stopping or scheduling a player makes the render times invalid until the next render, so read them first.
-        let at = node_samples(o, audio.music.mix);
+        var at = node_samples(o, audio.music.mix);
+        if at == audio.music.stale {
+            at = -1;
+        }
         var wait = 0.05;
         if audio.music.song >= 0 and !sound.song_now and audio.music.players[0] != 0 {
             if at < 0 {
@@ -682,9 +651,7 @@ pub fn mac_music_frame(o: Objc, var audio: MacAudio, sound: Sound) -> void {
         audio.music.started = wall + wait;
     }
     if rate != audio.music.rate {
-        mac_music_turn(o, var audio);
-        send_f32(o, audio.music.pitch, c"setRate:", rate);
-        send_bool(o, audio.music.pitch, c"setBypass:", rate == 1.0 and !sound.watch);
+        send_f32(o, audio.music.speed_unit, c"setRate:", rate);
         audio.music.rate = rate;
     }
     var master = cast<f64>(sound.music_gain) / 1000.0 * 0.495;

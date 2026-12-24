@@ -4,8 +4,8 @@
 offline: engine/web/audio.js renders in an OfflineAudioContext (Chrome, and WebKit when kugi pins it), driven frame by
 frame, and the position it reports is compared with the position heard in the rendered samples (ramps.py): speed glides
 and loops, a layer that finishes loading while the song plays, and changes at the bar.
-live: hello's Web build with one watch_music call added runs in a muted Chrome: the song loads late, the page stalls,
-the AudioContext waits for the first click; a build without the call gets no event_music at all.
+live: hello's Web build with watch_music added runs in a muted Chrome: the song loads late, the page stalls, starting
+the game cuts the song, the AudioContext waits for the first click; a build without the call gets no event_music at all.
 Skipped when playwright-core is missing."""
 
 import json
@@ -23,6 +23,14 @@ from ramps import apart, where, write_ramps  # noqa: E402
 from run import find_kizu  # noqa: E402
 
 MUSIC_CALL = "    engine::music(var app.frame.sound, song_theme(), false);\n"
+WATCHED_CALL = """    engine::watch_music(var app.frame.sound);
+    if app.screen == screen_game() {
+        engine::cut_music(var app.frame.sound);
+        engine::music(var app.frame.sound, -1, false);
+    } else {
+        engine::music(var app.frame.sound, song_theme(), false);
+    }
+"""
 THEME_MS = 4000
 
 
@@ -40,7 +48,7 @@ def build_hello(work, site, watching):
         text = app.read_text()
         if text.count(MUSIC_CALL) != 1:
             raise SystemExit("music-clock web: hello の music を呼ぶ行が変わった")
-        app.write_text(text.replace(MUSIC_CALL, "    engine::watch_music(var app.frame.sound);\n" + MUSIC_CALL))
+        app.write_text(text.replace(MUSIC_CALL, WATCHED_CALL))
     subprocess.run([find_kizu(), "build", "--target", "wasm32-browser", "--emit", "esm", "--opt", "-o", str(site / "dist"), str(game)], check=True)
     for name in ["index.html", "main.js"]:
         shutil.copy(game / "web" / name, site)
@@ -106,6 +114,11 @@ def check_live(live, failed):
     print(f"music-clock web live 1.5 秒止まった画面: ゲームに渡した時間 {given:.0f} ms、知らせた位置は {jump % THEME_MS} ms 進んだ{'' if ok else ' ← 落ちた'}")
     if not ok:
         failed.append("live stall")
+    ended = [song for song, *_ in late["ended"]]
+    ok = ended.count(-1) == 1 and ended[-1] == -1
+    print(f"music-clock web live cut_music の後: 鳴っていない知らせ {ended.count(-1)} 個{'' if ok else ' ← 落ちた'}")
+    if not ok:
+        failed.append("live cut")
     locked = live["locked"]
     quiet = locked["before"]
     off = true_to_context(locked["rows"], locked["starts"][0])

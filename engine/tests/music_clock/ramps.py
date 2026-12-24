@@ -1,17 +1,14 @@
 """Test songs whose sample value is the position: every sample of a song is a straight line over its 2 s loop, on a
 band of its own, so one rendered sample tells which song sounds and where it is. bgm_first.wav and bgm_first_top.wav
-rise from 0.1 to 0.4 and bgm_second.wav from 0.5 to 0.9 (one bar of the manifest is 2 s). A time stretcher does not
-keep such a line, so bgm_clicks.wav has a 10 ms tone every CLICK ms instead."""
+rise from 0.1 to 0.4 and bgm_second.wav from 0.5 to 0.9 (one bar of the manifest is 2 s)."""
 
 import json
-import math
 import struct
 import wave
 
 RATE = 44100
 SECONDS = 2.0
 BANDS = [(0.1, 0.4), (0.5, 0.9)]
-CLICK = 500
 SONGS = {"bgm_first": 0, "bgm_first_top": 0, "bgm_second": 1}
 
 
@@ -29,9 +26,7 @@ def write_ramps(audio):
     for name, band in SONGS.items():
         low, high = BANDS[band]
         write_song(audio / f"{name}.wav", (low + (high - low) * k / n for k in range(n)))
-    every = RATE * CLICK // 1000
-    write_song(audio / "bgm_clicks.wav", (0.6 * math.sin(2 * math.pi * 1000 * k / RATE) if k % every < 441 else 0.0 for k in range(n)))
-    (audio / "manifest.json").write_text(json.dumps({"bar": 2, "sounds": {name: {"file": f"{name}.wav"} for name in [*SONGS, "bgm_clicks"]}}))
+    (audio / "manifest.json").write_text(json.dumps({"bar": 2, "sounds": {name: {"file": f"{name}.wav"} for name in SONGS}}))
 
 
 def where(value):

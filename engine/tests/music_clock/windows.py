@@ -76,7 +76,7 @@ def check(out):
     paces = [(label, want, pace(rows, first, last)) for label, want, first, last in [
         ("ふつう", 1.0, 5, 55), ("sound_speed 0.45", 0.45, 75, 119), ("消音", 1.0, 131, 145), ("1 秒コマが来ない間", 1.0, 30, 31), ("曲の速さ 1.5", 1.5, 555, 598), ("曲の速さ 0.5", 0.5, 605, 648)]]
     checks = [
-        ("曲の順", order == [0, 1, -1, 0, 2, -1, 2], f"{order}"),
+        ("曲の順", order == [0, 1, -1, 0], f"{order}"),
         *[(f"位置の進み ({label})", abs(got - want) <= 0.08, f"{got:.3f} 倍 (正しくは {want})") for label, want, got in paces],
         ("小節で替わる", apart(told[turn - 1][4], 0) <= 60 and told[turn][4] <= 60, f"前の曲の {told[turn - 1][4]} ms から新しい曲の {told[turn][4]} ms"),
         ("cut_music の次のコマ", next(r[3] for r in rows if r[0] == 301 and r[2]) == -1, "鳴っていない"),
