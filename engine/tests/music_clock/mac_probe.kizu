@@ -88,3 +88,61 @@ pub fn mac_music_clock_probe(path: []u8) -> bool {
     std::fs::write_file(std::io::blocking(), path, bytes) catch return false;
     return true;
 }
+
+fn clock_loop_name(id: i64) -> []u8 {
+    if id == 0 {
+        return "bgm_second";
+    }
+    return "";
+}
+
+fn clock_gap(o: Objc, base: usize, layer: usize) -> i64 {
+    for 0..50 |k| {
+        let before = player_samples(o, base);
+        let other = player_samples(o, layer);
+        if before >= 0 and before == player_samples(o, base) {
+            return other - before;
+        }
+        // SAFETY: plain sleep.
+        unsafe usleep(1000);
+    }
+    return -1000000;
+}
+
+pub fn mac_music_live_probe() -> bool {
+    let o = objc();
+    var audio = new_mac_audio();
+    load_sounds(o, var audio, clock_loop_name, 1);
+    mac_music_songs(o, var audio.music, music_clock_song_name, 2);
+    if !open_voices(o, var audio) {
+        return false;
+    }
+    send_f32(o, send0(o, audio.engine, c"mainMixerNode"), c"setOutputVolume:", 0.0);
+    var frame = new_frame();
+    for 0..6 |round| {
+        let pool = pool_push();
+        for 0..24 |i| {
+            open_frame(var frame);
+            music(var frame.sound, 0, true);
+            if round >= 3 {
+                loop_set(var frame.sound, 0, 0, 0.5, 1.0);
+            }
+            close_frame(var frame);
+            play_sounds(o, var audio, frame.sound);
+            mac_music_frame(o, var audio, frame.sound);
+            frame_delivered(var frame);
+            clock_wait(now() + 1.0 / 60.0);
+        }
+        if !get_bool(o, audio.engine, c"isRunning") {
+            return round == 0;
+        }
+        print(1000 + round);
+        print(clock_gap(o, audio.music.players[0], audio.music.players[1]));
+        print(player_samples(o, audio.music.players[0]));
+        print(player_samples(o, audio.loop_players[0]));
+        print(0);
+        send0(o, audio.engine, c"stop");
+        pool_pop(pool);
+    }
+    return true;
+}

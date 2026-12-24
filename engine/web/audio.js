@@ -210,8 +210,8 @@ function turnCurrent(now, glide) {
   turnPace(current, now, glide);
   for (const entry of current.sources) {
     // WHY: Chrome starts a glide over when it was set before the source started, so a waiting source takes the pace at once.
-    if (now < current.startedAt) entry.source.playbackRate.setValueAtTime(current.goal, now);
-    else if (now < entry.since) joinLayer(current, entry, entry.since);
+    if (now < entry.since) joinLayer(current, entry, entry.since);
+    else if (now < current.startedAt) entry.source.playbackRate.setValueAtTime(current.goal, now);
     else entry.source.playbackRate.setTargetAtTime(current.goal, now, glide);
   }
 }
