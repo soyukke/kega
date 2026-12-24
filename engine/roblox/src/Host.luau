@@ -34,7 +34,7 @@ local Widths = require(script.Parent.Widths)
 
 local MM = Units.MM
 -- engine/kizu/engine の入力と知らせ。
-local EVENT = { key = 1, button = 2, pointerMove = 3, pointerDown = 4, load = 6, pointerUp = 13, aspect = 8, detail = 9, feature = 10, padDown = 16, padUp = 17, padAxis = 18, padConnect = 19, language = 20, pointerKind = 23, saveResult = 29, photo = 31, now = 34, stagePixels = 36 }
+local EVENT = { key = 1, button = 2, pointerMove = 3, pointerDown = 4, load = 6, pointerUp = 13, aspect = 8, detail = 9, feature = 10, padDown = 16, padUp = 17, padAxis = 18, padConnect = 19, language = 20, pointerKind = 23, saveResult = 29, photo = 31, now = 34, stagePixels = 36, music = 38 }
 local NOTE_SAVE = 1001
 local NOTE_LANGUAGE = 1005
 -- 3D の画面の小さな絵 (note_photo)。Roblox は撮れないので、頼まれたら失敗 (1) を返す。
@@ -390,10 +390,24 @@ function Host.run(logic: any, options: { [string]: any })
 		send(EVENT.now, seconds, math.floor((shifted.UnixTimestamp - seconds) / 60 + 0.5))
 	end
 
+	local musicTold = -1
+	local function tellMusic()
+		if not app.frame.sound.watch then
+			return
+		end
+		local song, ms = host.audio:position()
+		if song < 0 and musicTold < 0 then
+			return
+		end
+		musicTold = song
+		send(EVENT.music, song, ms)
+	end
+
 	local aspect = -1
 	local pixelsTold = -1
 	RunService.RenderStepped:Connect(function(frameDt)
 		tellNow()
+		tellMusic()
 		pollPads()
 		local size = camera.ViewportSize
 		local wide = math.floor(size.X / size.Y * 1000 + 0.5)

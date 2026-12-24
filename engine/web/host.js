@@ -31,7 +31,7 @@ import { createWebPace } from "./frame-pace.js";
 const M = 1 / 1000;
 const ASPECT = 1778; // 舞台は 16:9 (高さ 1000 とした幅)
 // engine/kizu/engine の入力・できること・知らせ。
-const EVENT = { key: 1, button: 2, pointerMove: 3, pointerDown: 4, pointerLeave: 5, load: 6, aspect: 8, feature: 10, keyUp: 11, look: 12, pointerUp: 13, wheel: 14, wheelDelta: 27, capture: 15, padDown: 16, padUp: 17, padAxis: 18, padConnect: 19, language: 20, fullscreen: 21, pointerKind: 23, saveResult: 29, now: 34, stagePixels: 36 };
+const EVENT = { key: 1, button: 2, pointerMove: 3, pointerDown: 4, pointerLeave: 5, load: 6, aspect: 8, feature: 10, keyUp: 11, look: 12, pointerUp: 13, wheel: 14, wheelDelta: 27, capture: 15, padDown: 16, padUp: 17, padAxis: 18, padConnect: 19, language: 20, fullscreen: 21, pointerKind: 23, saveResult: 29, now: 34, stagePixels: 36, music: 38 };
 const FEATURE = { share: 1, image: 2, capture: 4, mesh: 8, model: 16, openUrl: 256 };
 const NOTE = { save: 1001, share: 1002, image: 1003, capture: 1004, language: 1005, fullscreen: 1006, openUrl: 1010 };
 const RECT = 1;
@@ -194,6 +194,8 @@ export async function start(config) {
   let linkText = ""; // app_link で受け取る操作列
   const names = { sounds: [], songs: [], meshes: [], images: [] };
   let song = -1;
+  let musicWatched = false;
+  let musicTold = -1;
   let snapshotting = false;
   const texts = textReceiver();
 
@@ -476,6 +478,9 @@ export async function start(config) {
     set_sound_speed(host, speed) {
       if (snapshotting) return;
       sound.soundSpeed(speed * M);
+    },
+    watch_music_position() {
+      musicWatched = true;
     },
     set_music_layers(host, ...values) {
       if (snapshotting) return;
@@ -1284,6 +1289,14 @@ export async function start(config) {
     send(EVENT.now, seconds, -new Date(ms).getTimezoneOffset());
   }
 
+  function tellMusic() {
+    if (!musicWatched) return;
+    const heard = sound.musicPosition();
+    if (!heard && musicTold < 0) return;
+    musicTold = !heard ? -1 : names.songs[song] === heard.name ? song : names.songs.indexOf(heard.name);
+    send(EVENT.music, musicTold, heard?.ms ?? 0);
+  }
+
   // 1 コマの中で投げても、次のコマは回す (エラーは console に出す)。
   function frame(now) {
     nextFrame(frame);
@@ -1299,6 +1312,7 @@ export async function start(config) {
         tellNow();
         pollPads();
         for (const s of pcm.pollStates()) send(EVENT_PCM_STATE, s.slot, s.positionMs, s.playing);
+        tellMusic();
       }
       const heard = advance(micros);
       hear(heard);
@@ -1474,6 +1488,8 @@ export async function start(config) {
         for (let s = 0; s < 8; s += 1) sound.loop(s, null, 0, 1);
         sound.music(null, "now", 0);
         song = -1;
+        musicWatched = false;
+        musicTold = -1;
         frames = 0;
         pixelsTold = "";
         if (sceneLang && available.has(sceneLang) && sceneLang !== lang) {
@@ -1540,6 +1556,7 @@ export async function start(config) {
         http.drain();
         if (Math.min(devicePixelRatio, 2) !== ratioUsed) resize();
         for (const s of pcm.pollStates()) sendRaw(EVENT_PCM_STATE, s.slot, s.positionMs, s.playing);
+        tellMusic();
       },
       markDrawn: () => firstDrawn(),
       watch,
