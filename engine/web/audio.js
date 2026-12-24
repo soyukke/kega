@@ -19,8 +19,10 @@ let muted = false;
 let bgmGain = 1;
 let base = null;
 
-// 鳴っている曲: { name, sources: [{ source, gain }], startedAt, top }
+// 鳴っている曲: { name, sources: [{ source, gain, layer, since }], envelope, startedAt, fullAt, length, position, at, from, goal, turnedAt, glide }
 let current = null;
+let outgoing = null;
+let turnAt = 0;
 // ロジックが最後に求めた曲 (null は止める)。読み込みが間に合わなかった曲は、読めた時にこれを鳴らす。
 let wanted = null;
 let wantedFade = -1;
@@ -46,6 +48,9 @@ const effects = new Set();
 const leaving = new Set();
 // 速さを寄せる時定数 (秒)。ループの LOOP_GLIDE と同じ。
 const SPEED_GLIDE = 0.04;
+const RATE_GLIDE = 0.08;
+// 後から読めた層を加えるまでの余裕 (秒)。音の機器の 1 回分より短いと、始まりが遅れた分だけ土台とずれたままになる。
+const JOIN_LEAD = 0.1;
 
 const params = new URLSearchParams(globalThis.location?.search);
 
@@ -135,6 +140,7 @@ export async function fetchSounds(names) {
         failed.push(`${name}: ${error.message}`);
       }
       if (wanted && current?.name !== wanted && layers(wanted).every((file) => buffers.has(file))) music(wanted, "now", wantedFade);
+      joinLayers();
     }
   }
   await Promise.all([worker(), worker(), worker(), worker()]);
@@ -177,23 +183,85 @@ function layers(name) {
 }
 let volumes = [1, 0, 0, 0, 0, 0, 0, 0];
 
-// 曲の中の位置 (秒。速さを変えた所までは、その時の速さで数える)。
-function played(now) {
-  return current.played + (now - current.at) * current.rate;
+// WHY: the pace glides with setTargetAtTime, so the position is the integral of that curve and not pace * seconds.
+function paceAt(song, time) {
+  return song.goal + (song.from - song.goal) * Math.exp((song.turnedAt - time) / song.glide);
+}
+function positionAt(song, time) {
+  const glided = Math.exp((song.turnedAt - song.at) / song.glide) - Math.exp((song.turnedAt - time) / song.glide);
+  return song.position + (time - song.at) * song.goal + (song.from - song.goal) * song.glide * glided;
 }
 
 function nextBar(now) {
   if (!current) return now;
-  const position = played(now);
-  return now + (Math.ceil((position + 0.02 * current.rate) / manifest.bar) * manifest.bar - position) / current.rate;
+  const position = positionAt(current, now);
+  return now + (Math.ceil((position + 0.02 * current.goal) / manifest.bar) * manifest.bar - position) / current.goal;
 }
 
-function musicMoved(now) {
+function turnPace(song, now, glide) {
+  if (!song) return;
+  const goal = rate * speedScale;
+  if (now < song.startedAt) Object.assign(song, { from: goal, goal, turnedAt: now });
+  else Object.assign(song, { position: positionAt(song, now), at: now, from: paceAt(song, now), goal, turnedAt: now, glide });
+}
+
+function turnCurrent(now, glide) {
   if (!current) return;
-  const at = Math.max(now, current.startedAt);
-  current.played = played(at);
-  current.at = at;
-  current.rate = rate * speedScale;
+  turnPace(current, now, glide);
+  for (const entry of current.sources) {
+    // WHY: Chrome starts a glide over when it was set before the source started, so a waiting source takes the pace at once.
+    if (now < entry.since) joinLayer(current, entry, entry.since);
+    else if (now < current.startedAt) entry.source.playbackRate.setValueAtTime(current.goal, now);
+    else entry.source.playbackRate.setTargetAtTime(current.goal, now, glide);
+  }
+}
+
+function songAt(time) {
+  return time < turnAt ? outgoing : current;
+}
+
+export function musicPosition() {
+  if (!context || context.state !== "running") return null;
+  const now = context.currentTime;
+  const song = songAt(now);
+  if (!song) return null;
+  return { name: song.name, ms: Math.floor((positionAt(song, now) % song.length) * 1000) };
+}
+
+function loopLength(file) {
+  return manifest.sounds[file].loop ?? buffers.get(file).duration;
+}
+
+function startLayer(song, entry, time, volume) {
+  const source = context.createBufferSource();
+  source.buffer = buffers.get(entry.file);
+  source.loop = true;
+  source.loopStart = 0;
+  source.loopEnd = loopLength(entry.file);
+  source.playbackRate.value = paceAt(song, time);
+  if (song.from !== song.goal) source.playbackRate.setTargetAtTime(song.goal, time, song.glide);
+  const gain = context.createGain();
+  gain.gain.value = volume;
+  source.connect(gain).connect(song.envelope);
+  source.start(time, positionAt(song, time) % source.loopEnd);
+  Object.assign(entry, { source, gain, since: 0 });
+}
+
+function joinLayer(song, entry, time) {
+  entry.source?.stop();
+  startLayer(song, entry, time, 0);
+  entry.since = time;
+  entry.gain.gain.setTargetAtTime(volumes[entry.layer], time, 0.25);
+}
+
+function joinLayers() {
+  if (!current) return;
+  const time = Math.max(context.currentTime + JOIN_LEAD, current.startedAt);
+  for (const entry of layerFiles(current.name)) {
+    if (!buffers.has(entry.file) || current.sources.some(({ layer }) => layer === entry.layer)) continue;
+    current.sources.push(entry);
+    joinLayer(current, entry, time);
+  }
 }
 
 // 曲を変える。at: "now" すぐ、"bar" 次の小節の頭、または秒 (context の時刻)。
@@ -212,6 +280,8 @@ export function music(name, at = "bar", seconds = -1) {
   const now = context.currentTime;
   const start = at === "now" || !current ? now + 0.02 : at === "bar" ? nextBar(now) : at;
   const fade = seconds >= 0 ? seconds : (manifest.bar / 8) / (rate * speedScale);
+  outgoing = songAt(now);
+  turnAt = start;
   if (current) {
     const envelope = current.envelope.gain;
     if (start >= current.fullAt) envelope.setValueAtTime(1, start);
@@ -236,20 +306,9 @@ export function music(name, at = "bar", seconds = -1) {
   envelope.gain.setValueAtTime(seconds > 0 ? 0 : 1, start);
   if (seconds > 0) envelope.gain.linearRampToValueAtTime(1, fullAt);
   envelope.connect(bgmBus);
-  const sources = files.map(({ file, layer }) => {
-    const source = context.createBufferSource();
-    source.buffer = buffers.get(file);
-    source.loop = true;
-    source.loopStart = 0;
-    source.loopEnd = manifest.sounds[file].loop ?? source.buffer.duration;
-    source.playbackRate.value = rate * speedScale;
-    const gain = context.createGain();
-    gain.gain.value = volumes[layer];
-    source.connect(gain).connect(envelope);
-    source.start(start);
-    return { source, gain, layer };
-  });
-  current = { name, sources, envelope, startedAt: start, fullAt, played: 0, at: start, rate: rate * speedScale };
+  const pace = rate * speedScale;
+  current = { name, sources: files, envelope, startedAt: start, fullAt, length: loopLength(`bgm_${name}`), position: 0, at: start, from: pace, goal: pace, turnedAt: now, glide: SPEED_GLIDE };
+  for (const entry of files) startLayer(current, entry, start, volumes[entry.layer]);
 }
 
 // 層ごとの大きさ (0..1 の 8 つ。層 0 が土台)。
@@ -257,7 +316,7 @@ export function layerVolumes(values) {
   if (values.every((v, k) => v === volumes[k])) return;
   volumes = values.map((v) => Math.max(0, Math.min(1, v)));
   if (recorder || !current) return;
-  for (const { gain, layer } of current.sources) gain.gain.setTargetAtTime(volumes[layer], context.currentTime, 0.25);
+  for (const { gain, layer, since } of current.sources) gain.gain.setTargetAtTime(volumes[layer], Math.max(context.currentTime, since), 0.25);
 }
 
 // 重ねる層 1 の大きさ (0..1。layerVolumes の層 1 と同じ)。
@@ -268,11 +327,8 @@ export function intensity(value) {
 // スローの間は BGM も遅くする (テープを遅くしたように音程も下がる)。
 export function speed(value) {
   if (recorder || !context || value === rate) return;
-  musicMoved(context.currentTime);
   rate = value;
-  if (!current) return;
-  current.rate = rate * speedScale;
-  for (const { source } of current.sources) source.playbackRate.setTargetAtTime(rate * speedScale, context.currentTime, 0.08);
+  turnCurrent(context.currentTime, RATE_GLIDE);
 }
 
 // 全部の音の再生速度 (1 が元のまま)。鳴っている効果音・ループ・BGM にもすぐ掛け、SPEED_GLIDE で寄せる (毎フレーム変えても切れない)。
@@ -284,14 +340,12 @@ export function soundSpeed(value) {
     return;
   }
   const now = context.currentTime;
-  musicMoved(now);
   speedScale = value;
+  turnPace(outgoing, now, SPEED_GLIDE);
+  turnCurrent(now, SPEED_GLIDE);
   for (const { source, pitch } of effects) source.playbackRate.setTargetAtTime(pitch * speedScale, now, SPEED_GLIDE);
   for (const playing of loops.values()) playing.source.playbackRate.setTargetAtTime(playing.pitch * speedScale, now, SPEED_GLIDE);
   for (const source of leaving) source.playbackRate.setTargetAtTime(rate * speedScale, now, SPEED_GLIDE);
-  if (!current) return;
-  current.rate = rate * speedScale;
-  for (const { source } of current.sources) source.playbackRate.setTargetAtTime(rate * speedScale, now, SPEED_GLIDE);
 }
 
 // 失敗した時: テープが止まるように音程ごと落としてから止める。

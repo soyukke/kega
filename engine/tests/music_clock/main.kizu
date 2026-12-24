@@ -1,0 +1,92 @@
+import probe::engine;
+import std;
+import std::array;
+import std::mem;
+
+pub struct ProbeApp {
+    pub frame: engine::Frame,
+}
+
+fn check_clock() -> bool {
+    var clock = engine::new_music_clock();
+    var ok = clock.song == -1 and clock.ms == 0;
+    ok = ok and !engine::music_clock_event(var clock, engine::event_now(), 5, 6) and clock.song == -1;
+    ok = ok and engine::music_clock_event(var clock, engine::event_music(), 2, 1500) and clock.song == 2 and clock.ms == 1500;
+    return ok and engine::music_clock_event(var clock, engine::event_music(), -1, 0) and clock.song == -1 and clock.ms == 0;
+}
+
+fn check_watch() -> bool {
+    var sound = engine::new_sound();
+    engine::music(var sound, 1, true);
+    let plain = engine::sound_fingerprint(sound);
+    var ok = !sound.watch;
+    engine::watch_music(var sound);
+    engine::sound_delivered(var sound);
+    engine::open_sound(var sound);
+    return ok and sound.watch and engine::sound_fingerprint(sound) == plain;
+}
+
+fn check_tell() -> bool {
+    var events = engine::new_events();
+    let quiet = engine::new_music_clock();
+    var told = engine::tell_music(-1, quiet, var events);
+    var ok = told == -1 and events.count == 0;
+    told = engine::tell_music(told, engine::MusicClock { song: 3, ms: 20 }, var events);
+    told = engine::tell_music(told, engine::MusicClock { song: 3, ms: 20 }, var events);
+    ok = ok and told == 3 and events.count == 2 and events.kind[1] == engine::event_music() and events.a[1] == 3 and events.b[1] == 20;
+    told = engine::tell_music(told, engine::MusicClock { song: 4, ms: -1 }, var events);
+    ok = ok and told == 3 and events.count == 2;
+    told = engine::tell_music(told, quiet, var events);
+    told = engine::tell_music(told, quiet, var events);
+    return ok and told == -1 and events.count == 3 and events.a[2] == -1 and events.b[2] == 0;
+}
+
+export "browser" fn probe_new() -> usize {
+    let allocator = mem::page_allocator();
+    var store = array::new_alloc<ProbeApp>(allocator);
+    if store.push_alloc(allocator, ProbeApp { frame: engine::new_frame() }) {} else |err| {
+        match err {
+            OutOfMemory => print("probe_new: out of memory"),
+        }
+    }
+    var address: usize = 0;
+    if store.len() > 0 {
+        let slots = store.as_mut_slice();
+        // SAFETY: address is only passed back to probe_* exports while leaked store keeps it alive.
+        address = unsafe int_from_ptr<usize>(mut_ptr_of(slots));
+    }
+    mem::leak<array::Array<ProbeApp>>(move store);
+    return address;
+}
+
+export "browser" fn probe_emit(address: usize, watch: i32) -> void {
+    // SAFETY: address came from probe_new.
+    let p = unsafe ptr_from_int<ptr<ProbeApp>>(address);
+    // SAFETY: as above.
+    {
+        var app = unsafe p.*;
+        engine::open_frame(var app.frame);
+        if watch != 0 {
+            engine::watch_music(var app.frame.sound);
+        }
+        engine::emit_frame(var app.frame);
+        unsafe p.* = app;
+    }
+}
+
+export "browser" fn probe_checks() -> i32 {
+    if check_clock() and check_watch() {
+        return 1;
+    }
+    return 0;
+}
+
+pub fn main() -> std::process::Error!std::process::ExitStatus {
+    comptime if std::target::is_native() {
+        if !check_clock() or !check_watch() or !check_tell() {
+            print("music-clock native failed");
+            return std::process::ExitStatus::Failure;
+        }
+    }
+    return std::process::ExitStatus::Success;
+}

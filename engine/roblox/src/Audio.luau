@@ -153,4 +153,12 @@ function Audio:play(o)
 	o.delivered = true
 end
 
+function Audio:position(): (number, number)
+	local base = self.playing[1]
+	if base and base.Name == `bgm_{self.songs[self.song]}` and base.IsLoaded and base.IsPlaying then
+		return self.song, math.floor(base.TimePosition * 1000)
+	end
+	return -1, 0
+end
+
 return Audio

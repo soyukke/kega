@@ -1,0 +1,154 @@
+import std;
+import std::math;
+import std::mem;
+
+fn clock_put(var out: std::string::String, value: f32) -> bool {
+    let allocator = mem::page_allocator();
+    var v = cast<i64>(math::round<f64>(math::clamp<f64>(cast<f64>(value), -1.0, 1.0) * 32767.0));
+    if v < 0 {
+        v = v + 65536;
+    }
+    out.append_byte_alloc(allocator, cast<u8>(v % 256)) catch return false;
+    out.append_byte_alloc(allocator, cast<u8>(v / 256)) catch return false;
+    return true;
+}
+
+fn clock_render(o: Objc, audio: MacAudio, target: usize, var out: std::string::String) -> bool {
+    if send3(o, audio.engine, c"renderOffline:toBuffer:error:", 735, target, 0) != 0 {
+        print("music-clock mac: render failed");
+        return false;
+    }
+    // SAFETY: the buffer owns its channel pointers for its lifetime.
+    let channels = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const usize>>(send0(o, target, c"floatChannelData")), 2);
+    // SAFETY: the render wrote 735 frames into the first channel.
+    let left = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const f32>>(channels[0]), 735);
+    for 0..735 |k| {
+        if !clock_put(var out, left[k]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+fn clock_wait(until: f64) -> void {
+    let wait = until - now();
+    if wait > 0.0 {
+        // SAFETY: plain sleep.
+        unsafe usleep(cast<u32>(wait * 1000000.0));
+    }
+}
+
+pub fn mac_music_clock_probe(path: []u8) -> bool {
+    let o = objc();
+    let allocator = mem::page_allocator();
+    var out = std::string::new_alloc(allocator);
+    defer out.deinit(allocator);
+    var audio = new_mac_audio();
+    if mac_audio_enable_offline(o, var audio, mix_rate(), 4096) == 0 {
+        print("music-clock mac: no manual rendering");
+        return false;
+    }
+    mac_music_songs(o, var audio.music, music_clock_song_name, 2);
+    if !open_voices(o, var audio) or !send1_bool(o, audio.engine, c"startAndReturnError:", 0) {
+        print("music-clock mac: the engine did not start");
+        return false;
+    }
+    let target = send2(o, send0(o, class(c"AVAudioPCMBuffer"), c"alloc"), c"initWithPCMFormat:frameCapacity:", send0(o, audio.engine, c"manualRenderingFormat"), 4096);
+    var frame = new_frame();
+    var events = new_events();
+    let start = now();
+    var rendered = 0;
+    for 0..music_clock_frames() |i| {
+        let pool = pool_push();
+        events.count = 0;
+        mac_music_poll(o, var audio.music, var events);
+        print(i);
+        print(rendered);
+        print(events.count);
+        print(events.a[0]);
+        print(events.b[0]);
+        if music_clock_stop(i) {
+            send0(o, audio.engine, c"stop");
+        }
+        music_clock_script(var frame, i);
+        play_sounds(o, var audio, frame.sound);
+        mac_music_frame(o, var audio, frame.sound);
+        frame_delivered(var frame);
+        for 0..music_clock_gap(i) + 1 |k| {
+            if !clock_render(o, audio, target, var out) {
+                return false;
+            }
+            rendered = rendered + 1;
+            clock_wait(start + cast<f64>(rendered) / 60.0);
+        }
+        pool_pop(pool);
+    }
+    send0(o, audio.engine, c"stop");
+    let bytes = out.as_bytes();
+    std::fs::write_file(std::io::blocking(), path, bytes) catch return false;
+    return true;
+}
+
+fn clock_loop_name(id: i64) -> []u8 {
+    if id == 0 {
+        return "bgm_second";
+    }
+    return "";
+}
+
+fn clock_gap(o: Objc, base: usize, layer: usize) -> i64 {
+    for 0..50 |k| {
+        let before = player_samples(o, base);
+        let other = player_samples(o, layer);
+        if before >= 0 and before == player_samples(o, base) {
+            return other - before;
+        }
+        // SAFETY: plain sleep.
+        unsafe usleep(1000);
+    }
+    return -1000000;
+}
+
+pub fn mac_music_live_probe() -> bool {
+    let o = objc();
+    var audio = new_mac_audio();
+    load_sounds(o, var audio, clock_loop_name, 1);
+    mac_music_songs(o, var audio.music, music_clock_song_name, 2);
+    if !open_voices(o, var audio) {
+        return false;
+    }
+    send_f32(o, send0(o, audio.engine, c"mainMixerNode"), c"setOutputVolume:", 0.0);
+    var frame = new_frame();
+    for 0..6 |round| {
+        let pool = pool_push();
+        let start = now();
+        var heard = 0;
+        while heard < 8000 and now() < start + 3.0 {
+            open_frame(var frame);
+            music(var frame.sound, 0, true);
+            if round >= 3 {
+                loop_set(var frame.sound, 0, 0, 0.5, 1.0);
+            }
+            close_frame(var frame);
+            play_sounds(o, var audio, frame.sound);
+            mac_music_frame(o, var audio, frame.sound);
+            frame_delivered(var frame);
+            clock_wait(now() + 1.0 / 60.0);
+            heard = player_samples(o, audio.music.players[0]);
+            if round >= 3 {
+                heard = math::min<i64>(heard, player_samples(o, audio.loop_players[0]));
+            }
+        }
+        if !get_bool(o, audio.engine, c"isRunning") {
+            return round == 0;
+        }
+        print(1000 + round);
+        print(clock_gap(o, audio.music.players[0], audio.music.players[1]));
+        print(player_samples(o, audio.music.players[0]));
+        print(player_samples(o, audio.loop_players[0]));
+        print(cast<i64>((now() - start) * mix_rate()));
+        send0(o, audio.engine, c"stop");
+        pool_pop(pool);
+    }
+    return true;
+}
