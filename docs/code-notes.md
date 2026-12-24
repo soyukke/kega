@@ -484,11 +484,11 @@ arm64 (AAPCS64) では、double 2〜4 個の構造体 (NSPoint・NSSize・NSRect
 ## engine/kizu/engine/music_clock.kizu
 
 - `event_music` (38): 鳴っている BGM の番号 (a。鳴っていなければ -1) と、土台の層の中の位置 (b。ms、繰り返しで 0 に戻る)。`watch_music` を呼んだゲームにだけ、鳴っている間は毎フレーム、止まった時に -1 を 1 回送る。ゲームの時間と BGM は同じ所から始まらず (Web は読めた時・触った時に始まる)、同じだけ進みもしない (host が渡す時間は 1 コマ 100 ms まで、BGM は止まらない) ので、曲に合わせる物はこの位置を見る。
-- 位置は audio の時計で測り、音の機器の遅れは入れない。小節を待つ間は前の曲、`music_fade` は新しい曲が始まった所から新しい曲、消音の間もそのまま送る。位置が分からない時 (Mac で engine を動かし直した直後など) はそのコマを飛ばす。
+- 位置は audio の時計で測り、音の機器の遅れは入れない。小節を待つ間は前の曲、`music_fade` は新しい曲が始まった所から新しい曲、消音の間もそのまま送る。次の曲が始まるのを待つ間に前の曲が無ければ、そのコマは送らない。Mac で engine を動かし直した時は、-1 を 1 回送ってから頭に戻る。
 - 送らない所は `event_now` と同じ: headless (shot・layout・play・clip・`states`・テスト)、Web の `?record`・`?at`・`?verify`。Web は `AudioContext` が動いていない間も送らない (鳴っていた時は -1 を 1 回)。
 - `MusicClock` と `music_clock_event`: 最後に届いた番号と位置を持つ (始めは -1)。
 - 送る決まり (-1 は 1 回だけ、鳴っていない間は送らない) は Mac・Windows は `mac_window.kizu` の `tell_music`、Web は host.js の `tellMusic`、Roblox は Host.luau の `tellMusic`。
-- 検査 `engine/tests/music_clock`: `ramps.py` の曲は波形の値がそのまま曲の中の位置なので、描いた音から聞こえる位置が 1 サンプルで分かる。`web.py` は OfflineAudioContext (Chrome と WebKit) と本物の頁 (遅い曲・止まった頁・触る前)、`mac.py` は AVAudioEngine の offline 描画、`windows.py` は Windows 機 (音量 0) で、知らせた位置と比べる。`audio.mjs` は audio.js の層、`engine/roblox/tests/music_clock.luau` は `Audio:position`。
+- 検査 `engine/tests/music_clock`: `ramps.py` の曲は波形の値がそのまま曲の中の位置なので、描いた音から聞こえる位置が 1 サンプルで分かる。`web.py` は OfflineAudioContext (Chrome と WebKit) と本物の頁 (遅い曲・止まった頁・触る前)、`mac.py` は AVAudioEngine の offline 描画と音量 0 の実時間、`windows.py` は Windows 機 (音量 0) で、知らせた位置と比べる。`audio.mjs` は audio.js の層、`engine/roblox/tests/music_clock.luau` は `Audio:position`。
 
 ## engine/kizu/engine/clock.kizu
 

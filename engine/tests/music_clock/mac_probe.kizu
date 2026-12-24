@@ -121,7 +121,9 @@ pub fn mac_music_live_probe() -> bool {
     var frame = new_frame();
     for 0..6 |round| {
         let pool = pool_push();
-        for 0..24 |i| {
+        let start = now();
+        var heard = 0;
+        while heard < 8000 and now() < start + 3.0 {
             open_frame(var frame);
             music(var frame.sound, 0, true);
             if round >= 3 {
@@ -132,6 +134,10 @@ pub fn mac_music_live_probe() -> bool {
             mac_music_frame(o, var audio, frame.sound);
             frame_delivered(var frame);
             clock_wait(now() + 1.0 / 60.0);
+            heard = player_samples(o, audio.music.players[0]);
+            if round >= 3 {
+                heard = math::min<i64>(heard, player_samples(o, audio.loop_players[0]));
+            }
         }
         if !get_bool(o, audio.engine, c"isRunning") {
             return round == 0;
@@ -140,7 +146,7 @@ pub fn mac_music_live_probe() -> bool {
         print(clock_gap(o, audio.music.players[0], audio.music.players[1]));
         print(player_samples(o, audio.music.players[0]));
         print(player_samples(o, audio.loop_players[0]));
-        print(0);
+        print(cast<i64>((now() - start) * mix_rate()));
         send0(o, audio.engine, c"stop");
         pool_pop(pool);
     }

@@ -16,7 +16,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from ramps import RATE, SECONDS, where, write_ramps  # noqa: E402
+from ramps import SECONDS, where, write_ramps  # noqa: E402
 from run import find_kizu, package  # noqa: E402
 
 BLOCK = 735
@@ -41,7 +41,7 @@ def main():
         samples = array("h")
         samples.frombytes(take.read_bytes())
     rows = [numbers[k:k + 5] for k in range(0, len(numbers), 5)]
-    live = [row[1:4] for row in rows if row[0] >= LIVE]
+    live = [row[1:] for row in rows if row[0] >= LIVE]
     rows = [row for row in rows if row[0] < LIVE]
     told, order, off, turned, wrong = None, [], [], 0, []
     for i, rendered, count, song, ms in rows:
@@ -72,8 +72,8 @@ def main():
     ]
     if live:
         checks += [
-            ("実時間の層のずれ", all(gap == 0 for gap, _, _ in live), f"{[gap for gap, _, _ in live]} サンプル"),
-            ("実時間で engine を動かし直した後の BGM とループ", len(live) == 6 and all(0 < played < 0.8 * RATE for played in [row[1] for row in live] + [row[2] for row in live[3:]]), f"始まってからの BGM とループ {[row[1:] for row in live]} サンプル"),
+            ("実時間の層のずれ", all(row[0] == 0 for row in live), f"{[row[0] for row in live]} サンプル"),
+            ("実時間で engine を動かし直した後の BGM とループ", len(live) == 6 and all(0 < played <= row[3] for k, row in enumerate(live) for played in row[1:2 + (k >= 3)]), f"BGM・ループ・動かしてからの時間 {[row[1:] for row in live]} サンプル"),
         ]
     else:
         print("music-clock mac: 音の機器が無いので実時間の検査は飛ばす")
