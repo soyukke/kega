@@ -99,6 +99,42 @@ Web・Mac・Windows の Overlay では、`set_clip(&var overlay, i, x, y, w, h)`
 
 曲をすぐ 2 秒で混ぜ替えるには `music_fade(&var frame.sound, next_song, 2.0)` を呼ぶ。0 秒は即時、曲番号 -1 はフェードアウト。同じ曲を指定しても再開しない。Web・Mac・Windows と Web 録画で使える。
 
+BGM の拍に合わせて絵や音を動かすには、`engine::watch_music(var app.frame.sound)` を 1 度呼び、host が送る `engine::event_music()` (38) を受ける。a は鳴っている曲の番号 (鳴っていなければ -1)、b は曲の土台の中の位置 (ms。繰り返しで 0 に戻る)。自分で秒を足すと BGM とずれる: Web の曲は読めた時・最初に触った時に始まり、どの host も画面が止まっている間に渡す時間は 1 コマ 100 ms までで、その間も曲は進む。
+
+```kizu
+pub struct App {
+    pub frame: engine::Frame,
+    pub music: engine::MusicClock,
+}
+
+pub fn app_event(var app: App, kind: i64, a: i64, b: i64, c: i64) -> void {
+    if engine::music_clock_event(var app.music, kind, a, b) {
+        return;
+    }
+}
+
+fn beat(app: App) -> f64 {
+    if app.music.song < 0 {
+        return 0.0;
+    }
+    return cast<f64>(app.music.ms % 500) / 500.0;
+}
+```
+
+App の始めに `music: engine::new_music_clock()` を入れ、始める時 (hello の `init_app` の所) に `engine::watch_music(var app.frame.sound)` を呼ぶ (上は 1 拍 500 ms の曲の例)。値の決まり:
+
+| 時 | 届く値 |
+|---|---|
+| 鳴っている間 | 毎フレーム、番号と位置。`sound_speed` と曲の速さ (`rate`) を変えると、その速さで進む |
+| 次の小節を待つ間・次の曲を読んでいる間 | まだ鳴っている前の曲 |
+| `music_fade` | 新しい曲が始まった所から新しい曲 (消えていく前の曲ではない) |
+| `cut_music`・曲番号 -1 | -1 を 1 回 (テープが止まる音・フェードの間も) |
+| ミュート・音量 0 | 鳴っている間と同じ (音が無いだけで曲は進む) |
+| 読めるまで・触る前 (Web)・音の機器が無い・`?mute` | 届かない。鳴っていた曲が止まれば -1 |
+| headless・`?record`・`?at`・`?verify` | 届かない |
+
+届かない間も遊べるよう、`song` が -1 の間はゲームの時間で動かす。画面と音の機器の遅れ (数十 ms) は入っていないので、合わせるなら設定で足す。`event_now` と同じく絵と音だけに使い、遊びの計算と入力の列に入れないこと (再生の結果が変わる)。呼ばないゲームには何も届かない。Mac で曲の速さを変えている間の誤差は 30 ms ほど (ほかは数 ms)。
+
 エンジン音・風の音・回るモーター音のように、状態に合わせて大きさと高さが変わり続ける音は `loop_set(&var frame.sound, slot, id, gain, pitch)` で鳴らす。slot は 0〜7、id は効果音の表 (`sound_name`) の番号、gain と pitch は 1 が元のまま (pitch は 0.5〜2)。毎フレーム app_frame の描く所で呼ぶ。呼ばなかった slot と gain 0 の slot は止まり、`loop_stop(&var frame.sound, slot)` でも止まる。host は前のフレームから大きさと高さを滑らかに寄せ、止める時も消してから止める。`effects_volume` とミュートに従い、`?record`・`?at`・`?verify` と画像の作成の間は鳴らさない。素材は頭と終わりをそのままつないで回すので、継ぎ目は素材の側で作る。Web・Mac・Windows・Roblox で使える。
 
 コントローラーを振動させるには `engine::rumble(&var app.frame.notes, pad, weak, strong, ms)` を出す。pad は `event_pad_connect` の番号か `engine::rumble_last_pad()` (-1。最後に使ったパッド)、weak・strong は弱い (高い音の) モーターと強い (低い音の) モーターの強さ (0..1)、ms は長さ (5000 まで)。止めるのは `engine::rumble_stop(&var app.frame.notes, pad)`。ぶつかった時のように短く揺らすのは 1 回出すだけでよく、走っている間ずっと弱く揺らすような時は 100 ms ほどの長さで毎フレーム出し直す (やめると長さが切れて止まる)。同じフレームに何度出しても最後の値で 1 回だけ送る。host が振動を出せる時は `event_feature` に `feature_rumble()` が入るので、設定に振動のオン・オフを置くゲームは、それを見て項目を出し、オフなら出さない。Windows (XInput)・Mac (GameController)・Web (Gamepad API の `vibrationActuator`。`?record`・`?at`・`?verify` では揺らさない)・Roblox (HapticService) で使える (hello の壁にぶつかった時が見本)。

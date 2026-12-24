@@ -1,0 +1,32 @@
+pub fn win_music_clock_probe() -> bool {
+    var audio = new_win_audio();
+    if !win_ensure_audio_engine(var audio) {
+        return false;
+    }
+    win_voice_volume(audio.master, 0.0);
+    win_music_songs(var audio.music, music_clock_song_name, 3);
+    var frame = new_frame();
+    var events = new_events();
+    let start = win_now();
+    var n = 0;
+    for 0..music_clock_frames() |i| {
+        events.count = 0;
+        win_music_poll(var audio.music, var events);
+        print(i);
+        print(cast<i64>((win_now() - start) * 1000000.0));
+        print(events.count);
+        print(events.a[0]);
+        print(events.b[0]);
+        music_clock_script(var frame, i);
+        win_play_sounds(var audio, frame.sound);
+        win_music_frame(audio.engine, var audio.music, frame.sound);
+        frame_delivered(var frame);
+        n = n + 1 + music_clock_gap(i);
+        let wait = start + cast<f64>(n) / 60.0 - win_now();
+        if wait > 0.0 {
+            // SAFETY: plain sleep.
+            unsafe Sleep(cast<u32>(wait * 1000.0));
+        }
+    }
+    return true;
+}

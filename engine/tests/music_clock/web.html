@@ -1,0 +1,84 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>music clock</title>
+<script type="module">
+const RATE = 44100;
+const GAIN = 0.9 * 0.55;
+
+function wobble(i) {
+  return Math.floor((0.45 + (0.55 * ((i * 7919) % 101)) / 100) * 1000 + 0.5) / 1000;
+}
+
+const SCENES = {
+  speed: {
+    seconds: 6,
+    frame(sound, t, i) {
+      if (i === 0) sound.music("first", "now");
+      sound.soundSpeed(t >= 4 && t < 5 ? wobble(i) : t >= 1 && t < 2 ? 0.45 : 1);
+      sound.speed(t >= 3 && t < 5.5 ? 0.6 : 1);
+    },
+  },
+  late: {
+    seconds: 5,
+    first: ["bgm_first", "bgm_second"],
+    async frame(sound, t, i) {
+      sound.layerVolumes([0, 1, 0, 0, 0, 0, 0, 0]);
+      if (i === 0) sound.music("first", "now");
+      sound.soundSpeed(t >= 1.25 ? 0.45 : 1);
+      if (i === 78) await sound.fetchSounds(["bgm_first_top"]);
+    },
+  },
+  bar: {
+    seconds: 6,
+    frame(sound, t, i) {
+      if (i === 0) sound.music("first", "now");
+      if (i === 30) sound.music("second", "bar");
+      if (i === 180) sound.music(null, "bar");
+      sound.soundSpeed(t >= 0.6 ? 0.8 : 1);
+    },
+  },
+};
+
+async function run(name, { seconds, first, frame }) {
+  globalThis.AudioContext = class extends OfflineAudioContext {
+    constructor() {
+      super(1, Math.round(RATE * seconds), RATE);
+    }
+    get state() {
+      return "running";
+    }
+    createDynamicsCompressor() {
+      const unused = () => ({ value: 0 });
+      return Object.assign(this.createGain(), { threshold: unused(), ratio: unused(), attack: unused(), release: unused() });
+    }
+  };
+  const sound = await import(`./audio.js?scene=${name}`);
+  const all = await sound.open(new URL("audio/", location.href).href);
+  await sound.fetchSounds(first ?? all);
+  const context = sound.voice().context;
+  const songs = ["first", "second"];
+  const rows = [];
+  const step = async (i) => {
+    await frame(sound, i / 60, i);
+    const heard = sound.musicPosition();
+    rows.push([Math.round(context.currentTime * RATE), heard ? songs.indexOf(heard.name) : -1, heard?.ms ?? 0]);
+  };
+  await step(0);
+  for (let i = 1; i < seconds * 60; i += 1) {
+    context.suspend((Math.floor((i * RATE) / 60 / 128) * 128) / RATE).then(async () => {
+      await step(i);
+      OfflineAudioContext.prototype.resume.call(context);
+    });
+  }
+  const wave = (await context.startRendering()).getChannelData(0);
+  return rows.map(([at, song, ms]) => [at / RATE, song, ms, wave[at] / GAIN]);
+}
+
+try {
+  const takes = {};
+  for (const [name, scene] of Object.entries(SCENES)) takes[name] = await run(name, scene);
+  await clockDone(JSON.stringify(takes));
+} catch (error) {
+  await clockDone(`error ${error.stack || error}`);
+}
+</script>
