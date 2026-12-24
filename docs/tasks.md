@@ -99,4 +99,4 @@ kega で「AI が変更 → 検査 → 見つけたミスをルールにする�
 - [x] K91 GPU 正距円筒 360° パノラマ背景描画 (`engine/kizu/engine/panorama.kizu` の `draw_panorama`・`PanoramaSpec`・`overlay_panorama()`) を Mac (Metal + studio)・Web (WebGL2/WebGL1 独立シェーダ `engine/web/panorama.js`)・Windows (Direct3D 11 + CPU フォールバック) に同一式で足す (Roblox は無視。検査と 8192×2048 速度計測は `engine/tests/panorama`)。
 - [x] K92 既存の光学パスに距離で合わせるピント、横に伸びる光、色収差、粒状感と前の視点を使うカメラブラーを追加する。Metal・Direct3D 11・Web の計算式を揃え、再現性と描画結果を検査する。
 - [x] K93 ゲームの共通シェーダーをメッシュと光学処理の前後に登録し、深度・法線・物体の移動量を使えるようにする。Metal・D3D11・Chrome・WebKit の検査と見本は `engine/tests/shaders`、使い方は `docs/shaders.md`。
-- [x] K94 鳴っている BGM の番号と曲の中の位置を host から渡す `event_music` (38。`watch_music`・`MusicClock`) を Web・Mac・Windows・Roblox に足す。Web で土台より後に読めた BGM の層が鳴らないままだったのも直す (`engine/tests/music_clock`、Windows 機は同じ所の `windows.py`)。
+- [x] K94 鳴っている BGM の番号と曲の中の位置を host から渡す `event_music` (38。`watch_music`・`MusicClock`) を Web・Mac・Windows・Roblox に足す。Web で土台より後に読めた BGM の層が鳴らないままだったのと、Mac で BGM が 93 ms 遅れて鳴ること・音の機器が替わった後に BGM とループが鳴らないままだったことも直す (`engine/tests/music_clock`、Windows 機は同じ所の `windows.py`)。

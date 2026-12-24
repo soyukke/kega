@@ -49,6 +49,8 @@ const leaving = new Set();
 // 速さを寄せる時定数 (秒)。ループの LOOP_GLIDE と同じ。
 const SPEED_GLIDE = 0.04;
 const RATE_GLIDE = 0.08;
+// 後から読めた層を加えるまでの余裕 (秒)。音の機器の 1 回分より短いと、始まりが遅れた分だけ土台とずれたままになる。
+const JOIN_LEAD = 0.1;
 
 const params = new URLSearchParams(globalThis.location?.search);
 
@@ -206,10 +208,11 @@ function turnPace(song, now, glide) {
 function turnCurrent(now, glide) {
   if (!current) return;
   turnPace(current, now, glide);
-  for (const { source, since } of current.sources) {
+  for (const entry of current.sources) {
     // WHY: Chrome starts a glide over when it was set before the source started, so a waiting source takes the pace at once.
-    if (now < current.startedAt) source.playbackRate.setValueAtTime(current.goal, now);
-    else source.playbackRate.setTargetAtTime(current.goal, Math.max(now, since), glide);
+    if (now < current.startedAt) entry.source.playbackRate.setValueAtTime(current.goal, now);
+    else if (now < entry.since) joinLayer(current, entry, entry.since);
+    else entry.source.playbackRate.setTargetAtTime(current.goal, now, glide);
   }
 }
 
@@ -229,31 +232,35 @@ function loopLength(file) {
   return manifest.sounds[file].loop ?? buffers.get(file).duration;
 }
 
-function startLayer(song, { file, layer }, time, volume) {
+function startLayer(song, entry, time, volume) {
   const source = context.createBufferSource();
-  source.buffer = buffers.get(file);
+  source.buffer = buffers.get(entry.file);
   source.loop = true;
   source.loopStart = 0;
-  source.loopEnd = loopLength(file);
+  source.loopEnd = loopLength(entry.file);
   source.playbackRate.value = paceAt(song, time);
   if (song.from !== song.goal) source.playbackRate.setTargetAtTime(song.goal, time, song.glide);
   const gain = context.createGain();
   gain.gain.value = volume;
   source.connect(gain).connect(song.envelope);
   source.start(time, positionAt(song, time) % source.loopEnd);
-  const entry = { source, gain, layer, since: 0 };
-  song.sources.push(entry);
-  return entry;
+  Object.assign(entry, { source, gain, since: 0 });
+}
+
+function joinLayer(song, entry, time) {
+  entry.source?.stop();
+  startLayer(song, entry, time, 0);
+  entry.since = time;
+  entry.gain.gain.setTargetAtTime(volumes[entry.layer], time, 0.25);
 }
 
 function joinLayers() {
   if (!current) return;
-  const time = Math.max(context.currentTime + 0.02, current.startedAt);
+  const time = Math.max(context.currentTime + JOIN_LEAD, current.startedAt);
   for (const entry of layerFiles(current.name)) {
     if (!buffers.has(entry.file) || current.sources.some(({ layer }) => layer === entry.layer)) continue;
-    const joined = startLayer(current, entry, time, 0);
-    joined.since = time;
-    joined.gain.gain.setTargetAtTime(volumes[entry.layer], time, 0.25);
+    current.sources.push(entry);
+    joinLayer(current, entry, time);
   }
 }
 
@@ -300,7 +307,7 @@ export function music(name, at = "bar", seconds = -1) {
   if (seconds > 0) envelope.gain.linearRampToValueAtTime(1, fullAt);
   envelope.connect(bgmBus);
   const pace = rate * speedScale;
-  current = { name, sources: [], envelope, startedAt: start, fullAt, length: loopLength(`bgm_${name}`), position: 0, at: start, from: pace, goal: pace, turnedAt: now, glide: SPEED_GLIDE };
+  current = { name, sources: files, envelope, startedAt: start, fullAt, length: loopLength(`bgm_${name}`), position: 0, at: start, from: pace, goal: pace, turnedAt: now, glide: SPEED_GLIDE };
   for (const entry of files) startLayer(current, entry, start, volumes[entry.layer]);
 }
 

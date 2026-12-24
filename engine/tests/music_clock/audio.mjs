@@ -78,17 +78,37 @@ test("鳴り始めた後に読めた層は、鳴っている土台と同じ位�
   await sound.fetchSounds(["hit", "bgm_day_top", "bgm_day_2"]);
   assert.deepEqual(started.map((s) => s.file), ["bgm_day", "bgm_day_top", "bgm_day_2"]);
   const [, top, second] = started;
-  near(top.at, 5.02);
-  near(top.offset, 5 % LOOP);
-  near(second.offset, 5 % 2);
+  near(top.at, 5.1);
+  near(top.offset, 5.08 % LOOP);
+  near(second.offset, 5.08 % 2);
   assert.equal(top.source.gain.value, 0);
-  assert.deepEqual(top.source.gain.calls.at(-1), [0.5, 5.02, 0.25]);
-  assert.deepEqual(second.source.gain.calls.at(-1), [0.25, 5.02, 0.25]);
+  assert.deepEqual(top.source.gain.calls.at(-1), [0.5, 5.1, 0.25]);
+  assert.deepEqual(second.source.gain.calls.at(-1), [0.25, 5.1, 0.25]);
   sound.layerVolumes([1, 1, 0.25, 0, 0, 0, 0, 0]);
-  assert.deepEqual(top.source.gain.calls.at(-1), [1, 5.02, 0.25]);
+  assert.deepEqual(top.source.gain.calls.at(-1), [1, 5.1, 0.25]);
   sound.music("day", "now");
   await sound.fetchSounds(["bgm_night"]);
   assert.equal(started.length, 3);
+});
+
+test("加わるのを待つ間に速さが変わった層は、変わった速さで進んだ所から始め直す", async () => {
+  const { sound, started, to } = await open();
+  await sound.fetchSounds(["bgm_day"]);
+  sound.music("day", "now");
+  to(1.02);
+  await sound.fetchSounds(["bgm_day_top"]);
+  to(1.07);
+  sound.soundSpeed(0.5);
+  const [, waiting, top] = started;
+  assert.equal(started.length, 3);
+  assert.ok("stopped" in waiting.source);
+  near(top.at, waiting.at);
+  near(waiting.offset, 1.1);
+  near(top.offset, 1.05 + 0.05 * 0.5 + 0.5 * 0.04 * (1 - Math.exp(-0.05 / 0.04)));
+  to(1.2);
+  sound.soundSpeed(0.6);
+  assert.equal(started.length, 3);
+  assert.deepEqual(top.source.playbackRate.calls.at(-1), [0.6, 1.2, 0.04]);
 });
 
 test("次の小節を待っている曲にも、読めた層が頭から加わる", async () => {

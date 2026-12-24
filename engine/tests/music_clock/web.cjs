@@ -39,12 +39,15 @@ async function offline(name, browser, base) {
 }
 
 const probe = () => {
-  const log = (window.clockLog = { rows: [], micros: 0, starts: [], context: null });
+  const log = (window.clockLog = { rows: [], micros: 0, starts: [], context: null, read: 0 });
   const Real = window.AudioContext;
   window.AudioContext = class extends Real {
     constructor(...args) {
       super(...args);
       log.context = this;
+    }
+    get currentTime() {
+      return (log.read = super.currentTime);
     }
     createBufferSource() {
       const source = super.createBufferSource();
@@ -74,7 +77,7 @@ function wrapKizu(page) {
           }
           return program.exports.app_frame(app, micros);
         }, app_event(app, kind, a, b, c) {
-          if (kind === 38) log.rows.push([a, b, log.micros / 1000, log.context.currentTime * 1000]);
+          if (kind === 38) log.rows.push([a, b, log.micros / 1000, log.read * 1000]);
           return program.exports.app_event(app, kind, a, b, c);
         } } };
       }` });
@@ -129,7 +132,12 @@ async function live(site, base, policy, after, ready = (page) => page.waitForFun
         request.send();
       });
       await page.waitForFunction((n) => clockLog.rows.length > n + 5, before.rows.length);
-      return { ...(await read(page)), stalledAt: before.rows.length };
+      const after = await read(page);
+      await page.keyboard.press("Enter");
+      await page.waitForFunction(() => clockLog.rows.at(-1)[0] === -1);
+      const cut = await page.evaluate(() => clockLog.micros);
+      await page.waitForFunction((from) => clockLog.micros > from + 200000, cut);
+      return { ...after, stalledAt: before.rows.length, ended: (await read(page)).rows.slice(after.rows.length) };
     });
     result.live.locked = await live("watching", base, "document-user-activation-required", async (page) => {
       await page.mouse.click(640, 25);
