@@ -27,6 +27,9 @@ pub struct Painted {
     view_kept: [4]i64,
     photo_gen: [8]i64,
     photo_kept: [8]i64,
+    gpu_hash_valid: bool,
+    gpu_h1: u64,
+    gpu_h2: u64,
 }
 
 pub struct PaintBox {
@@ -45,7 +48,7 @@ fn arg_fields() -> i64 {
 }
 
 pub fn new_painted() -> Painted {
-    return Painted { items: 0, args: 0, count: 0, grid: 0, text_cell: 0, args_used: 0, words: fixed_words(no_text), width: 0, height: 0, valid: false, serial: 0, whole: true, patches: 0, box_x0: [4096]i32{}, box_y0: [4096]i32{}, box_x1: [4096]i32{}, box_y1: [4096]i32{}, patch_x0: [32]i64{}, patch_y0: [32]i64{}, patch_x1: [32]i64{}, patch_y1: [32]i64{}, view_gen: [4]i64{}, view_kept: [4]i64{}, photo_gen: [8]i64{}, photo_kept: [8]i64{} };
+    return Painted { items: 0, args: 0, count: 0, grid: 0, text_cell: 0, args_used: 0, words: fixed_words(no_text), width: 0, height: 0, valid: false, serial: 0, whole: true, patches: 0, box_x0: [4096]i32{}, box_y0: [4096]i32{}, box_x1: [4096]i32{}, box_y1: [4096]i32{}, patch_x0: [32]i64{}, patch_y0: [32]i64{}, patch_x1: [32]i64{}, patch_y1: [32]i64{}, view_gen: [4]i64{}, view_kept: [4]i64{}, photo_gen: [8]i64{}, photo_kept: [8]i64{}, gpu_hash_valid: false, gpu_h1: 0, gpu_h2: 0 };
 }
 
 fn item_values(o: Overlay, i: i64) -> [35]i64 {
@@ -124,6 +127,103 @@ pub fn painted_touch_photo(var painted: Painted, slot: i64) -> void {
 
 pub fn painted_forget(var painted: Painted) -> void {
     painted.valid = false;
+    painted.gpu_hash_valid = false;
+}
+
+fn gpu_mix(var h1: u64, var h2: u64, v: u64) -> void {
+    h1 = (h1 ^ v) * 1099511628211;
+    h2 = (h2 ^ (v + 2654435761)) * 1099511628211;
+}
+
+pub fn painted_gpu_check(var painted: Painted, o: Overlay, words: Words, width: i64, height: i64, image_epoch: i64) -> bool {
+    var h1: u64 = 14695981039346656037;
+    var h2: u64 = 7099511628211000001;
+    gpu_mix(var h1, var h2, cast<u64>(width));
+    gpu_mix(var h1, var h2, cast<u64>(height));
+    gpu_mix(var h1, var h2, cast<u64>(o.count));
+    gpu_mix(var h1, var h2, cast<u64>(o.args_used));
+    gpu_mix(var h1, var h2, cast<u64>(o.grid));
+    gpu_mix(var h1, var h2, cast<u64>(o.text_cell));
+    gpu_mix(var h1, var h2, cast<u64>(image_epoch));
+    for 0..o.count |i| {
+        gpu_mix(var h1, var h2, cast<u64>(o.kind[i]));
+        gpu_mix(var h1, var h2, cast<u64>(o.key[i]));
+        gpu_mix(var h1, var h2, cast<u64>(o.x[i]));
+        gpu_mix(var h1, var h2, cast<u64>(o.y[i]));
+        gpu_mix(var h1, var h2, cast<u64>(o.w[i]));
+        gpu_mix(var h1, var h2, cast<u64>(o.h[i]));
+        gpu_mix(var h1, var h2, cast<u64>(o.rot[i]));
+        gpu_mix(var h1, var h2, cast<u64>(o.color[i]));
+        gpu_mix(var h1, var h2, cast<u64>(o.alpha[i]));
+        gpu_mix(var h1, var h2, cast<u64>(o.alpha2[i]));
+        gpu_mix(var h1, var h2, cast<u64>(o.line[i]));
+        gpu_mix(var h1, var h2, cast<u64>(o.line2[i]));
+        gpu_mix(var h1, var h2, cast<u64>(o.stroke[i]));
+        gpu_mix(var h1, var h2, cast<u64>(o.dash[i]));
+        gpu_mix(var h1, var h2, cast<u64>(o.align[i]));
+        gpu_mix(var h1, var h2, cast<u64>(o.text[i]));
+        gpu_mix(var h1, var h2, cast<u64>(o.name[i]));
+        gpu_mix(var h1, var h2, cast<u64>(o.a[i]));
+        gpu_mix(var h1, var h2, cast<u64>(o.b[i]));
+        gpu_mix(var h1, var h2, cast<u64>(o.c[i]));
+        gpu_mix(var h1, var h2, cast<u64>(o.button[i]));
+        gpu_mix(var h1, var h2, cast<u64>(o.shadow[i]));
+        gpu_mix(var h1, var h2, cast<u64>(o.shadow_x[i]));
+        gpu_mix(var h1, var h2, cast<u64>(o.shadow_y[i]));
+        gpu_mix(var h1, var h2, cast<u64>(o.flip[i]));
+        gpu_mix(var h1, var h2, cast<u64>(o.arg_from[i]));
+        gpu_mix(var h1, var h2, cast<u64>(o.arg_count[i]));
+        gpu_mix(var h1, var h2, cast<u64>(o.clip_x[i]));
+        gpu_mix(var h1, var h2, cast<u64>(o.clip_y[i]));
+        gpu_mix(var h1, var h2, cast<u64>(o.clip_w[i]));
+        gpu_mix(var h1, var h2, cast<u64>(o.clip_h[i]));
+        gpu_mix(var h1, var h2, cast<u64>(bool_value(o.loose[i])));
+        gpu_mix(var h1, var h2, cast<u64>(o.font[i]));
+        gpu_mix(var h1, var h2, cast<u64>(o.blend[i]));
+        gpu_mix(var h1, var h2, cast<u64>(o.line_step[i]));
+        let kind = o.kind[i];
+        if (kind == 6 or kind == 8) and (o.alpha[i] > 0 or o.alpha2[i] > 0) {
+            let id = cast<i64>(o.text[i]);
+            let view = view_slot_of(id);
+            if view >= 0 {
+                gpu_mix(var h1, var h2, cast<u64>(painted.view_gen[view]));
+            } else {
+                let photo = photo_slot_of(id);
+                if photo >= 0 {
+                    gpu_mix(var h1, var h2, cast<u64>(painted.photo_gen[photo]));
+                }
+            }
+        }
+    }
+    for 0..o.args_used |k| {
+        gpu_mix(var h1, var h2, cast<u64>(o.arg_kind[k]));
+        gpu_mix(var h1, var h2, cast<u64>(o.arg_value[k]));
+        gpu_mix(var h1, var h2, cast<u64>(o.arg_extra[k]));
+    }
+    if painted.valid and painted.gpu_hash_valid and painted.gpu_h1 == h1 and painted.gpu_h2 == h2 and painted.width == width and painted.height == height and same_words(painted.words, words) {
+        return false;
+    }
+    painted.gpu_h1 = h1;
+    painted.gpu_h2 = h2;
+    painted.gpu_hash_valid = true;
+    painted.count = o.count;
+    painted.grid = o.grid;
+    painted.text_cell = o.text_cell;
+    painted.args_used = o.args_used;
+    painted.words = copy_words(words);
+    painted.width = width;
+    painted.height = height;
+    for 0..max_views() |slot| {
+        painted.view_kept[slot] = painted.view_gen[slot];
+    }
+    for 0..max_photos() |slot| {
+        painted.photo_kept[slot] = painted.photo_gen[slot];
+    }
+    painted.valid = true;
+    painted.whole = true;
+    painted.patches = 0;
+    painted.serial = painted.serial + 1;
+    return true;
 }
 
 pub fn painted_count(painted: Painted) -> i64 {

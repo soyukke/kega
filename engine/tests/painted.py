@@ -54,7 +54,7 @@ def check(dir_, report, windows):
     print(f"painted: {frames} 枚 (描き直さない {kept_frames}、範囲だけ {patched}、全体 {whole} (うち変わらない下の層から {under}、覚えた部品の絵を重ねた {layers}))、毎回描いた絵と違う枚 {len(differ)}")
     if differ:
         raise SystemExit(f"painted: 続けて描いた絵が毎回描いた絵と違う: {differ}")
-    if kept_frames < 2 or patched < 5 or whole < 1:
+    if kept_frames < 2 or (windows and patched < 5) or whole < 1:
         raise SystemExit("painted: 描き直さない・範囲だけ・全体の描き直しを全部通っていない")
     if windows and under < 3:
         raise SystemExit("painted: Windows で、変わらない下の層の上だけを描き直す全体の描き直しを通っていない")
