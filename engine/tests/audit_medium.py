@@ -32,6 +32,11 @@ def check_shaders_utf8():
 def check_win_shaders_and_video():
     ws = (ROOT / "tools/win_shaders.py").read_text(encoding="utf-8")
     assert '"scp"' not in ws
+    assert "resolved" not in ws
+    assert "rmdir /s /q" not in ws
+    assert "echo " not in ws
+    assert "tempfile.gettempdir()" in ws
+    assert "shutil.rmtree" in ws
     vid = (ROOT / "tools/video.py").read_text(encoding="utf-8")
     tree = ast.parse(vid)
     found_rmtree_in_finally = False

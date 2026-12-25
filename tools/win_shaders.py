@@ -297,58 +297,73 @@ def _compile_blobs(source_bytes, shaders):
     else:
         host = os.environ.get("KEGA_WIN_HOST", "mywin")
         tag = f"kega_dxbc_{uuid.uuid4().hex[:12]}"
-        remote_dir = f"%TEMP%\\{tag}"
-        with tempfile.TemporaryDirectory(prefix="kega_dxbc_") as td:
-            work = Path(td)
-            (work / "shader.hlsl").write_bytes(source_bytes)
-            (work / "spec.json").write_text(json.dumps(spec), encoding="utf-8")
-            (work / "compile.py").write_text(WIN_COMPILER_PY, encoding="utf-8")
-            resolved = subprocess.run(
-                ["ssh", host, f"mkdir \"{remote_dir}\" && echo {remote_dir}"],
-                check=True,
-                capture_output=True,
-                text=True,
-            ).stdout.strip().splitlines()[-1].strip()
-            try:
-                for fname, payload in (
-                    ("shader.hlsl", source_bytes),
-                    ("spec.json", json.dumps(spec).encode("utf-8")),
-                    ("compile.py", WIN_COMPILER_PY.encode("utf-8")),
-                ):
-                    subprocess.run(
-                        [
-                            "ssh",
-                            host,
-                            f'python -c "import pathlib,sys;pathlib.Path(sys.argv[1]).write_bytes(sys.stdin.buffer.read())" "{resolved}\\{fname}"',
-                        ],
-                        input=payload,
-                        check=True,
-                    )
+        try:
+            for fname, payload in (
+                ("shader.hlsl", source_bytes),
+                ("spec.json", json.dumps(spec).encode("utf-8")),
+                ("compile.py", WIN_COMPILER_PY.encode("utf-8")),
+            ):
                 subprocess.run(
-                    ["ssh", host, f"python \"{resolved}\\compile.py\" \"{resolved}\""],
+                    [
+                        "ssh",
+                        host,
+                        "python -c \"import pathlib,sys,tempfile;"
+                        "d=pathlib.Path(tempfile.gettempdir())/sys.argv[1];"
+                        "d.mkdir(parents=True,exist_ok=True);"
+                        "(d/sys.argv[2]).write_bytes(sys.stdin.buffer.read())\" "
+                        f"{tag} {fname}",
+                    ],
+                    input=payload,
                     check=True,
                 )
-                sizes_bytes = subprocess.run(
-                    [
-                        "ssh",
-                        host,
-                        f'python -c "import pathlib,sys;sys.stdout.buffer.write(pathlib.Path(sys.argv[1]).read_bytes())" "{resolved}\\sizes.json"',
-                    ],
-                    capture_output=True,
-                    check=True,
-                ).stdout
-                raw = subprocess.run(
-                    [
-                        "ssh",
-                        host,
-                        f'python -c "import pathlib,sys;sys.stdout.buffer.write(pathlib.Path(sys.argv[1]).read_bytes())" "{resolved}\\blobs.bin"',
-                    ],
-                    capture_output=True,
-                    check=True,
-                ).stdout
-                sizes = json.loads(sizes_bytes.decode("utf-8"))
-            finally:
-                subprocess.run(["ssh", host, f"rmdir /s /q \"{resolved}\""], check=False)
+            subprocess.run(
+                [
+                    "ssh",
+                    host,
+                    "python -c \"import pathlib,runpy,sys,tempfile;"
+                    "d=pathlib.Path(tempfile.gettempdir())/sys.argv[1];"
+                    "sys.argv=[str(d/'compile.py'),str(d)];"
+                    "runpy.run_path(str(d/'compile.py'),run_name='__main__')\" "
+                    f"{tag}",
+                ],
+                check=True,
+            )
+            sizes_bytes = subprocess.run(
+                [
+                    "ssh",
+                    host,
+                    "python -c \"import pathlib,sys,tempfile;"
+                    "d=pathlib.Path(tempfile.gettempdir())/sys.argv[1];"
+                    "sys.stdout.buffer.write((d/sys.argv[2]).read_bytes())\" "
+                    f"{tag} sizes.json",
+                ],
+                capture_output=True,
+                check=True,
+            ).stdout
+            raw = subprocess.run(
+                [
+                    "ssh",
+                    host,
+                    "python -c \"import pathlib,sys,tempfile;"
+                    "d=pathlib.Path(tempfile.gettempdir())/sys.argv[1];"
+                    "sys.stdout.buffer.write((d/sys.argv[2]).read_bytes())\" "
+                    f"{tag} blobs.bin",
+                ],
+                capture_output=True,
+                check=True,
+            ).stdout
+            sizes = json.loads(sizes_bytes.decode("utf-8"))
+        finally:
+            subprocess.run(
+                [
+                    "ssh",
+                    host,
+                    "python -c \"import pathlib,shutil,sys,tempfile;"
+                    "shutil.rmtree(pathlib.Path(tempfile.gettempdir())/sys.argv[1],ignore_errors=True)\" "
+                    f"{tag}",
+                ],
+                check=False,
+            )
 
     blobs = []
     pos = 0

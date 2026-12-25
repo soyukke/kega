@@ -903,14 +903,24 @@ pub fn win_resize(var w: WinWindow, width: i64, height: i64) -> void {
     win_measure(var w);
 }
 
+pub fn win_clean_framed_style(style: i64) -> i64 {
+    var clean = style;
+    if (clean & 536870912) != 0 {
+        clean = clean ^ 536870912;
+    }
+    if (clean & 16777216) != 0 {
+        clean = clean ^ 16777216;
+    }
+    return clean;
+}
+
 fn win_borderless(var w: WinWindow, enabled: bool) -> void {
     if w.borderless == enabled {
         return;
     }
     var style = w.framed_style;
     if enabled {
-        // SAFETY: hwnd is the current top-level window; preserve style bits supplied by Windows.
-        w.framed_style = unsafe GetWindowLongPtrW(w.hwnd, -16);
+        w.framed_style = win_clean_framed_style(unsafe GetWindowLongPtrW(w.hwnd, -16));
         style = 2415919104;
     }
     // SAFETY: the window owns hwnd; changing its style and refreshing its frame require no pointers.
@@ -927,8 +937,7 @@ pub fn win_fullscreen(var w: WinWindow, on: bool) -> void {
     var rect = WinRect { left: 0, top: 0, right: 0, bottom: 0 };
     if on {
         if !w.borderless {
-            // SAFETY: hwnd is the current window.
-            w.framed_style = unsafe GetWindowLongPtrW(w.hwnd, -16);
+            w.framed_style = win_clean_framed_style(unsafe GetWindowLongPtrW(w.hwnd, -16));
         }
         if unsafe IsIconic(w.hwnd) != 0 {
             var pl = [1]WinPlacement{ WinPlacement { length: 44, flags: 0, show_cmd: 0, min_pos: WinPoint { x: 0, y: 0 }, max_pos: WinPoint { x: 0, y: 0 }, normal_pos: w.saved } };
@@ -985,8 +994,10 @@ pub fn win_capture(var w: WinWindow, on: bool) -> void {
             var br = [1]WinPoint{ WinPoint { x: client[0].right, y: client[0].bottom } };
             unsafe ClientToScreen(w.hwnd, ffi_mut_slot_ptr<WinPoint>(var tl));
             unsafe ClientToScreen(w.hwnd, ffi_mut_slot_ptr<WinPoint>(var br));
-            let clip = [1]WinRect{ WinRect { left: tl[0].x, top: tl[0].y, right: br[0].x, bottom: br[0].y } };
-            unsafe ClipCursor(unsafe int_from_ptr<usize>(ffi_slot_ptr<WinRect>(clip)));
+            if br[0].x > tl[0].x and br[0].y > tl[0].y {
+                let clip = [1]WinRect{ WinRect { left: tl[0].x, top: tl[0].y, right: br[0].x, bottom: br[0].y } };
+                unsafe ClipCursor(unsafe int_from_ptr<usize>(ffi_slot_ptr<WinRect>(clip)));
+            }
         }
         // SAFETY: plain call.
         unsafe SetCursorPos(middle.x, middle.y);

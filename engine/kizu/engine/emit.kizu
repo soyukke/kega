@@ -217,6 +217,12 @@ pub fn emit_look(look: Look) -> void {
     emit_mesh_data(look);
 }
 
+fn mesh_box_from_address(address: usize) -> mem::Box<MeshData> {
+    let holder = [1]usize{ address };
+    let hp = unsafe ptr_from_int<ptr<const mem::Box<MeshData>>>(unsafe int_from_ptr<usize>(ptr_of(holder.as_slice())));
+    return unsafe ptr_read(hp);
+}
+
 fn emit_mesh_data(look: Look) -> void {
     let count = math::min<i64>(look.mesh_data_count, 256);
     if count <= 0 {
@@ -234,35 +240,38 @@ fn emit_mesh_data(look: Look) -> void {
         let slots = store.as_mut_slice();
         address = unsafe int_from_ptr<usize>(mut_ptr_of(slots));
     }
-    let p = unsafe ptr_from_int<ptr<MeshData>>(address);
-    var m = unsafe p.*;
-    let make = look.mesh_data;
-    for 0..count |id| {
-        mesh_reset(var m);
-        make(id, var m);
-        if m.lost > 0 {
-            print("mesh_data: 上限を超えた形を作らなかった");
-        }
-        if m.vertices < 3 or m.indices < 3 {
-            continue;
-        }
-        for 0..mesh_pbr_count(var m) |slot| {
-            let at = 128 + id * 128 + slot * 16;
-            give(at, cast<f64>(m.pbr_start[slot]));
-            let material = pbr_values(m.pbr_material[slot]);
-            for 0..15 |k| {
-                give(at + 1 + k, material[k]);
+    var bx = mesh_box_from_address(address);
+    {
+        var m = bx.borrow_mut();
+        let make = look.mesh_data;
+        for 0..count |id| {
+            mesh_reset(var m);
+            make(id, var m);
+            if m.lost > 0 {
+                print("mesh_data: 上限を超えた形を作らなかった");
             }
+            if m.vertices < 3 or m.indices < 3 {
+                continue;
+            }
+            for 0..mesh_pbr_count(var m) |slot| {
+                let at = 128 + id * 128 + slot * 16;
+                give(at, cast<f64>(m.pbr_start[slot]));
+                let material = pbr_values(m.pbr_material[slot]);
+                for 0..15 |k| {
+                    give(at + 1 + k, material[k]);
+                }
+            }
+            let points = m.v.as_slice();
+            let order = m.index.as_slice();
+            var two_sided: i32 = 0;
+            if m.two_sided {
+                two_sided = 1;
+            }
+            let detail = mesh_detail_values(m.detail_scale, m.detail_bump, m.detail_rough, m.detail_kind, m.detail_axis);
+            unsafe give_mesh_data(cast<i32>(id), unsafe int_from_ptr<usize>(ptr_of(points)), cast<i32>(m.vertices), unsafe int_from_ptr<usize>(ptr_of(order)), cast<i32>(m.indices), mm(math::clamp<f64>(m.metallic, 0.0, 1.0)), mm(math::clamp<f64>(m.roughness, 0.0, 1.0)), two_sided, cast<i32>(math::clamp<i64>(m.color, 0, 16777215)), cast<i32>(math::round<f64>(detail[0] * 1000.0)), cast<i32>(math::round<f64>(detail[1] * 1000000.0)), cast<i32>(math::round<f64>(detail[2] * 1000000.0)), cast<i32>(detail[3]));
         }
-        let points = m.v.as_slice();
-        let order = m.index.as_slice();
-        var two_sided: i32 = 0;
-        if m.two_sided {
-            two_sided = 1;
-        }
-        let detail = mesh_detail_values(m.detail_scale, m.detail_bump, m.detail_rough, m.detail_kind, m.detail_axis);
-        unsafe give_mesh_data(cast<i32>(id), unsafe int_from_ptr<usize>(ptr_of(points)), cast<i32>(m.vertices), unsafe int_from_ptr<usize>(ptr_of(order)), cast<i32>(m.indices), mm(math::clamp<f64>(m.metallic, 0.0, 1.0)), mm(math::clamp<f64>(m.roughness, 0.0, 1.0)), two_sided, cast<i32>(math::clamp<i64>(m.color, 0, 16777215)), cast<i32>(math::round<f64>(detail[0] * 1000.0)), cast<i32>(math::round<f64>(detail[1] * 1000000.0)), cast<i32>(math::round<f64>(detail[2] * 1000000.0)), cast<i32>(detail[3]));
     }
+    mem::leak<mem::Box<MeshData>>(move bx);
 }
 
 fn give3(at: i64, values: [3]f64) -> void {

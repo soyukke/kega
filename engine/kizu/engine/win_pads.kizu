@@ -198,6 +198,21 @@ pub fn win_raw_pads_axis(raw: WinRawPads, slot: i64, axis: i64) -> i64 {
     return raw.axes[slot * pad_axis_count() + axis];
 }
 
+pub fn win_raw_name_is_xinput(chars: []u16, count: i64) -> bool {
+    let limit = math::min<i64>(count, mem::count<u16>(chars));
+    var i = 0;
+    while i + 2 < limit {
+        let c0 = chars[i];
+        let c1 = chars[i + 1];
+        let c2 = chars[i + 2];
+        if (c0 == 73 or c0 == 105) and (c1 == 71 or c1 == 103) and c2 == 95 {
+            return true;
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
 fn win_raw_slot(var raw: WinRawPads, device: usize) -> i64 {
     for 0..pad_slots() |slot| {
         if raw.device[slot] == device {
@@ -209,12 +224,21 @@ fn win_raw_slot(var raw: WinRawPads, device: usize) -> i64 {
             return -1;
         }
     }
+    var name = [512]u16{};
+    var name_size = [1]u32{ 512 };
+    let name_size_view = name_size.as_mut_slice();
+    var name_view = name.as_mut_slice();
+    let name_got = unsafe GetRawInputDeviceInfoW(device, 536870919, win_mut_address_u16(var name_view), win_mut_address_u32(var name_size_view));
+    if name_got != 4294967295 and win_raw_name_is_xinput(name_view, cast<i64>(name_got)) {
+        raw.ignored[raw.ignored_next] = device;
+        raw.ignored_next = (raw.ignored_next + 1) % 8;
+        return -1;
+    }
     var info = [32]u8{};
     info[0] = 32;
     var size = [1]u32{ 32 };
     let size_view = size.as_mut_slice();
     let view = info.as_mut_bytes();
-    // SAFETY: info is an RID_DEVICE_INFO of 32 bytes with cbSize set; 536870923 is RIDI_DEVICEINFO.
     let got = unsafe GetRawInputDeviceInfoW(device, 536870923, win_mut_address_u8(var view), win_mut_address_u32(var size_view));
     let vendor = win_raw_u32(view, 8);
     let product = win_raw_u32(view, 12);
@@ -410,13 +434,43 @@ pub fn win_pad_axes(state: WinPadState) -> [4]i64 {
     return [4]i64{ win_pad_axis(state.left_x, 1), win_pad_axis(state.left_y, -1), win_pad_axis(state.right_x, 1), win_pad_axis(state.right_y, -1) };
 }
 
-fn win_no_pad_state() -> WinPadState {
+pub fn win_no_pad_state() -> WinPadState {
     return WinPadState { packet: 0, buttons: 0, left_trigger: 0, right_trigger: 0, left_x: 0, left_y: 0, right_x: 0, right_y: 0 };
+}
+
+pub fn win_make_pad_state(buttons: u16, left_trigger: u8, right_trigger: u8, left_x: i16, left_y: i16, right_x: i16, right_y: i16) -> WinPadState {
+    return WinPadState { packet: 1, buttons: buttons, left_trigger: left_trigger, right_trigger: right_trigger, left_x: left_x, left_y: left_y, right_x: right_x, right_y: right_y };
+}
+
+pub fn win_merge_pads(var pads: Pads, raw: WinRawPads, live: [4]bool, states: [4]WinPadState, var events: Events) -> void {
+    var used = [4]bool{};
+    for 0..pad_slots() |slot| {
+        if live[slot] {
+            let state = states[slot];
+            pads_report(var pads, slot, true, pad_kind_xbox(), win_pad_buttons(state), win_pad_axes(state), var events);
+        } else {
+            var chosen = -1;
+            for 0..pad_slots() |r| {
+                if !used[r] and raw.device[r] != 0 {
+                    chosen = r;
+                    break;
+                }
+            }
+            if chosen >= 0 {
+                used[chosen] = true;
+                let kind = pad_kind_of_vendor(raw.vendor[chosen]);
+                let at = chosen * pad_axis_count();
+                let axes = [4]i64{ raw.axes[at], raw.axes[at + 1], raw.axes[at + 2], raw.axes[at + 3] };
+                pads_report(var pads, slot, true, kind, raw.buttons[chosen], axes, var events);
+            } else {
+                pads_report(var pads, slot, false, 0, 0, [4]i64{}, var events);
+            }
+        }
+    }
 }
 
 pub fn win_poll_pads(var pads: WinPads, var raw: WinRawPads, var events: Events) -> void {
     var live = [4]bool{};
-    var any = false;
     var states = [4]WinPadState{ win_no_pad_state(), win_no_pad_state(), win_no_pad_state(), win_no_pad_state() };
     for 0..pad_slots() |slot| {
         if pads.wait[slot] > 0 {
@@ -426,29 +480,10 @@ pub fn win_poll_pads(var pads: WinPads, var raw: WinRawPads, var events: Events)
             if win_read_pad(pads, slot, var state) {
                 states[slot] = state;
                 live[slot] = true;
-                any = true;
             } else {
                 pads.wait[slot] = 60;
             }
         }
     }
-    for 0..pad_slots() |slot| {
-        if live[slot] {
-            win_raw_forget(var raw, slot);
-            let state = states[slot];
-            pads_report(var pads.pads, slot, true, pad_kind_xbox(), win_pad_buttons(state), win_pad_axes(state), var events);
-        } else if raw.device[slot] != 0 {
-            let kind = pad_kind_of_vendor(raw.vendor[slot]);
-            if any and kind == pad_kind_xbox() {
-                win_raw_forget(var raw, slot);
-                pads_report(var pads.pads, slot, false, 0, 0, [4]i64{}, var events);
-            } else {
-                let at = slot * pad_axis_count();
-                let axes = [4]i64{ raw.axes[at], raw.axes[at + 1], raw.axes[at + 2], raw.axes[at + 3] };
-                pads_report(var pads.pads, slot, true, kind, raw.buttons[slot], axes, var events);
-            }
-        } else {
-            pads_report(var pads.pads, slot, false, 0, 0, [4]i64{}, var events);
-        }
-    }
+    win_merge_pads(var pads.pads, raw, live, states, var events);
 }

@@ -59,6 +59,67 @@ fn check_win_rumble_off() -> bool {
     return true;
 }
 
+fn check_win_xinput_raw_merge() -> bool {
+    var raw = engine::new_win_raw_pads();
+    let slot = engine::win_raw_pads_register(var raw, 501, 1406, 8201);
+    if slot != 0 {
+        return false;
+    }
+    var report = [64]u8{};
+    report[0] = 48;
+    report[3] = 4;
+    report[6] = 0;
+    report[7] = 8;
+    report[8] = 128;
+    report[9] = 0;
+    report[10] = 8;
+    report[11] = 128;
+    if !engine::win_raw_pads_apply(var raw, slot, report.as_bytes()) {
+        return false;
+    }
+    var pads = engine::new_pads();
+    var events = engine::new_events();
+    let live = [4]bool{ true, false, false, false };
+    let states = [4]engine::WinPadState {
+        engine::win_make_pad_state(4096, 0, 0, 0, 0, 0, 0),
+        engine::win_no_pad_state(),
+        engine::win_no_pad_state(),
+        engine::win_no_pad_state(),
+    };
+    engine::win_merge_pads(var pads, raw, live, states, var events);
+    engine::win_merge_pads(var pads, raw, live, states, var events);
+    if engine::win_raw_pads_device(raw, 0) != 501 {
+        return false;
+    }
+    if !engine::pads_connected(pads, 0) or engine::pads_kind(pads, 0) != engine::pad_kind_xbox() {
+        return false;
+    }
+    if !engine::pads_connected(pads, 1) or engine::pads_kind(pads, 1) != engine::pad_kind_nintendo() or engine::pads_buttons(pads, 1) != engine::pad_bit(engine::pad_a()) {
+        return false;
+    }
+    return true;
+}
+
+fn check_win_framed_style() -> bool {
+    let base: i64 = 348913664;
+    let minimized = base | 536870912;
+    let maximized = base | 16777216;
+    let both = minimized | 16777216;
+    if engine::win_clean_framed_style(minimized) != base {
+        return false;
+    }
+    if engine::win_clean_framed_style(maximized) != base {
+        return false;
+    }
+    if engine::win_clean_framed_style(both) != base {
+        return false;
+    }
+    if engine::win_clean_framed_style(base) != base {
+        return false;
+    }
+    return true;
+}
+
 pub fn main() -> std::process::Error!std::process::ExitStatus {
     if !check_camera_and_sun() {
         print("audit_high: camera/sun basis failed");
@@ -66,6 +127,14 @@ pub fn main() -> std::process::Error!std::process::ExitStatus {
     }
     if !check_win_rumble_off() {
         print("audit_high: win_rumble_off failed");
+        return std::process::ExitStatus::Failure;
+    }
+    if !check_win_xinput_raw_merge() {
+        print("audit_high: win_xinput_raw_merge failed");
+        return std::process::ExitStatus::Failure;
+    }
+    if !check_win_framed_style() {
+        print("audit_high: win_clean_framed_style failed");
         return std::process::ExitStatus::Failure;
     }
     print("audit_high: ok");

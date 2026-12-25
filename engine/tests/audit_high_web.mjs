@@ -58,6 +58,15 @@ if (sent.length !== 2 || sent[1][0] !== 11 || sent[1][1] !== 32 || released !== 
   process.exit(1);
 }
 
+sent.length = 0;
+listeners.get("keydown")({ code: "", key: "!", shiftKey: false, altKey: false, repeat: false, target: {}, preventDefault() {} });
+listeners.get("keyup")({ code: "", key: "!", shiftKey: false, altKey: false, target: {} });
+listeners.get("blur")();
+if (sent.length !== 2 || sent[0][0] !== 1 || sent[0][1] !== 33 || sent[1][0] !== 11 || sent[1][1] !== 33) {
+  console.error("audit_high_web: empty event.code virtual keyboard release failed", sent);
+  process.exit(1);
+}
+
 const pcm = createPcmAudio({
   getOutput: () => ({
     context: {

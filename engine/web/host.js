@@ -72,17 +72,18 @@ export function bindKeyboard({ targetWindow, editor, takesKey = () => false, isC
     const code = keyCode(event);
     if (code === 0) return;
     if (code === 32 || code === 13 || code === 9 || (code >= 37 && code <= 40)) event.preventDefault();
-    held.set(event.code ?? String(code), code);
+    held.set(event.code || String(code), code);
     unlock();
     send(EVENT.key, code, (event.shiftKey ? 1 : 0) + (event.altKey ? 2 : 0));
   }));
   targetWindow.addEventListener("keyup", watch.guard("keyup", (event) => {
-    const keyId = event.code ?? "";
+    const fallback = keyCode(event);
+    const keyId = event.code || (fallback !== 0 ? String(fallback) : "");
     const hadHeld = keyId !== "" && held.has(keyId);
     const saved = hadHeld ? held.get(keyId) : 0;
     if (hadHeld) held.delete(keyId);
     if (takesKey(event, false) || editor.takesKey(event, false) || (!isCaptured() && isStageOverlayTarget(event.target, stage, canvas, layer))) return;
-    const code = saved !== 0 ? saved : keyCode(event);
+    const code = saved !== 0 ? saved : fallback;
     if (code !== 0) send(EVENT.keyUp, code);
   }));
   targetWindow.addEventListener("blur", watch.guard("blur", releaseAll));

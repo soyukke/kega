@@ -3895,47 +3895,50 @@ pub fn win_make_models(var gpu: WinGpu) -> void {
         let slots = store.as_mut_slice();
         address = unsafe int_from_ptr<usize>(mut_ptr_of(slots));
     }
-    let p = unsafe ptr_from_int<ptr<MeshData>>(address);
-    var m = unsafe p.*;
-    let make = gpu.look.mesh_data;
-    for 0..count |id| {
-        if gpu.meshes.verts[id] != 0 or gpu.meshes.total >= 2048 {
-            continue;
+    var bx = mesh_box_from_address(address);
+    {
+        var m = bx.borrow_mut();
+        let make = gpu.look.mesh_data;
+        for 0..count |id| {
+            if gpu.meshes.verts[id] != 0 or gpu.meshes.total >= 2048 {
+                continue;
+            }
+            mesh_reset(var m);
+            make(id, var m);
+            if m.lost > 0 {
+                print("mesh_data: 上限を超えた形を作らなかった");
+            }
+            if m.vertices < 3 or m.indices < 3 {
+                continue;
+            }
+            if gpu.meshes.total + mesh_legacy_prefix(var m) + mesh_pbr_count(var m) > 2048 {
+                print("mesh_data: 材質スロットの上限を超えた形を作らなかった");
+                continue;
+            }
+            {
+                let floats = m.v.as_slice();
+                let order = m.index.as_slice();
+                let points = win_structured(gpu.device, m.vertices * 8, 4, win_address_f32(floats));
+                gpu.meshes.verts[id] = win_buffer_view(gpu.device, points, m.vertices * 8);
+                win_release(points);
+                var desc = [6]u32{ cast<u32>(m.indices * 4), 0, 2, 0, 0, 0 };
+                let desc_view = desc.as_slice();
+                var initial = [2]usize{ win_address_u32(order), 0 };
+                let initial_view = initial.as_slice();
+                gpu.meshes.index[id] = win_make2(gpu.device, 3, win_address_u32(desc_view), win_address_words(initial_view));
+            }
+            if gpu.meshes.verts[id] == 0 or gpu.meshes.index[id] == 0 {
+                win_release(gpu.meshes.verts[id]);
+                win_release(gpu.meshes.index[id]);
+                gpu.meshes.verts[id] = 0;
+                gpu.meshes.index[id] = 0;
+                continue;
+            }
+            gpu.meshes.vert_count[id] = m.vertices;
+            plain_part(var gpu.meshes, id, var m, shade_compatibility(gpu.look));
         }
-        mesh_reset(var m);
-        make(id, var m);
-        if m.lost > 0 {
-            print("mesh_data: 上限を超えた形を作らなかった");
-        }
-        if m.vertices < 3 or m.indices < 3 {
-            continue;
-        }
-        if gpu.meshes.total + mesh_legacy_prefix(var m) + mesh_pbr_count(var m) > 2048 {
-            print("mesh_data: 材質スロットの上限を超えた形を作らなかった");
-            continue;
-        }
-        {
-            let floats = m.v.as_slice();
-            let order = m.index.as_slice();
-            let points = win_structured(gpu.device, m.vertices * 8, 4, win_address_f32(floats));
-            gpu.meshes.verts[id] = win_buffer_view(gpu.device, points, m.vertices * 8);
-            win_release(points);
-            var desc = [6]u32{ cast<u32>(m.indices * 4), 0, 2, 0, 0, 0 };
-            let desc_view = desc.as_slice();
-            var initial = [2]usize{ win_address_u32(order), 0 };
-            let initial_view = initial.as_slice();
-            gpu.meshes.index[id] = win_make2(gpu.device, 3, win_address_u32(desc_view), win_address_words(initial_view));
-        }
-        if gpu.meshes.verts[id] == 0 or gpu.meshes.index[id] == 0 {
-            win_release(gpu.meshes.verts[id]);
-            win_release(gpu.meshes.index[id]);
-            gpu.meshes.verts[id] = 0;
-            gpu.meshes.index[id] = 0;
-            continue;
-        }
-        gpu.meshes.vert_count[id] = m.vertices;
-        plain_part(var gpu.meshes, id, var m, shade_compatibility(gpu.look));
     }
+    mem::leak<mem::Box<MeshData>>(move bx);
 }
 
 struct WinDynamicMeshes {
@@ -4806,8 +4809,15 @@ fn win_pano_srv(var gpu: WinGpu, var canvas: WinCanvas, id: i64) -> WinPanoTex {
     }
     let photo_slot = photo_slot_of(id);
     if photo_slot >= 0 {
-        let srv = win_pano_upload_bgra(gpu, canvas.photo_pixels[photo_slot], canvas.photo_w[photo_slot], canvas.photo_h[photo_slot]);
-        return WinPanoTex { srv: srv, owned: srv != 0 };
+        if canvas.photo_pixels[photo_slot] != 0 {
+            let srv = win_pano_upload_bgra(gpu, canvas.photo_pixels[photo_slot], canvas.photo_w[photo_slot], canvas.photo_h[photo_slot]);
+            return WinPanoTex { srv: srv, owned: srv != 0 };
+        }
+        if canvas.stand_in_pixels != 0 {
+            let srv = win_pano_upload_bgra(gpu, canvas.stand_in_pixels, 16, 9);
+            return WinPanoTex { srv: srv, owned: srv != 0 };
+        }
+        return WinPanoTex { srv: 0, owned: false };
     }
     if gpu.pano_lang != canvas.language {
         for 0..512 |k| {
@@ -5443,119 +5453,132 @@ fn win_release_models(var models: Models) -> void {
     models.loaded = 0;
 }
 
+fn win_release_slot(var obj: usize) -> void {
+    if obj != 0 {
+        win_release(obj);
+        obj = 0;
+    }
+}
+
 pub fn win_close_gpu(var gpu: WinGpu) -> void {
     win_dynamic_meshes_done(var gpu);
     win_release_models(var gpu.meshes);
-    win_release(gpu.behind_view);
-    win_release(gpu.behind_tex);
-    gpu.behind_view = 0;
-    gpu.behind_tex = 0;
+    win_release_slot(var gpu.behind_view);
+    win_release_slot(var gpu.behind_tex);
     gpu.behind_w = 0;
     gpu.behind_h = 0;
-    win_release(gpu.shape_vs);
-    win_release(gpu.shape_ps);
-    win_release(gpu.shadow_vs);
-    win_release(gpu.mesh_vs);
-    win_release(gpu.mesh_ps);
-    win_release(gpu.leaf_ps);
-    win_release(gpu.relief_ps);
-    win_release(gpu.leaf_shadow_ps);
-    win_release(gpu.aura_vs);
-    win_release(gpu.aura_ps);
-    win_release(gpu.glass_ps);
-    win_release(gpu.puff_vs);
-    win_release(gpu.puff_ps);
-    win_release(gpu.water_vs);
-    win_release(gpu.water_ps);
-    win_release(gpu.water_cb);
-    win_release(gpu.shaft_vs);
-    win_release(gpu.shaft_ps);
-    win_release(gpu.shaft_buf);
-    win_release(gpu.optics_ps);
-    win_release(gpu.game_ps);
-    win_release(gpu.game_cb);
-    win_release(gpu.motion_ps);
-    win_release(gpu.motion_target);
-    win_release(gpu.motion_view);
-    win_release(gpu.swap_target);
-    win_release(gpu.swap_view);
-    win_release(gpu.opt_tex);
-    win_release(gpu.opt_target);
-    win_release(gpu.opt_view);
-    win_release(gpu.puffs);
-    win_release(gpu.puffs_view);
-    win_release(gpu.mark);
-    win_release(gpu.mesh_shadow_vs);
-    win_release(gpu.mesh_shadow_ps);
-    win_release(gpu.mesh_poses);
-    win_release(gpu.part);
-    win_release(gpu.caster);
+    win_release_slot(var gpu.shape_vs);
+    win_release_slot(var gpu.shape_ps);
+    win_release_slot(var gpu.shadow_vs);
+    win_release_slot(var gpu.mesh_vs);
+    win_release_slot(var gpu.mesh_ps);
+    win_release_slot(var gpu.leaf_ps);
+    win_release_slot(var gpu.relief_ps);
+    win_release_slot(var gpu.leaf_shadow_ps);
+    win_release_slot(var gpu.aura_vs);
+    win_release_slot(var gpu.aura_ps);
+    win_release_slot(var gpu.glass_ps);
+    win_release_slot(var gpu.puff_vs);
+    win_release_slot(var gpu.puff_ps);
+    win_release_slot(var gpu.water_vs);
+    win_release_slot(var gpu.water_ps);
+    win_release_slot(var gpu.water_cb);
+    win_release_slot(var gpu.shaft_vs);
+    win_release_slot(var gpu.shaft_ps);
+    win_release_slot(var gpu.shaft_buf);
+    win_release_slot(var gpu.optics_ps);
+    win_release_slot(var gpu.game_ps);
+    win_release_slot(var gpu.game_cb);
+    win_release_slot(var gpu.motion_ps);
+    win_release_slot(var gpu.motion_target);
+    win_release_slot(var gpu.motion_view);
+    win_release_slot(var gpu.swap_target);
+    win_release_slot(var gpu.swap_view);
+    win_release_slot(var gpu.opt_tex);
+    win_release_slot(var gpu.opt_target);
+    win_release_slot(var gpu.opt_view);
+    win_release_slot(var gpu.puffs);
+    win_release_slot(var gpu.puffs_view);
+    win_release_slot(var gpu.mark);
+    win_release_slot(var gpu.mesh_shadow_vs);
+    win_release_slot(var gpu.mesh_shadow_ps);
+    win_release_slot(var gpu.mesh_poses);
+    win_release_slot(var gpu.part);
+    win_release_slot(var gpu.caster);
     for 0..4 |k| {
         win_release(gpu.spot_view[k]);
         win_release(gpu.spot_target[k]);
+        gpu.spot_view[k] = 0;
+        gpu.spot_target[k] = 0;
     }
-    win_release(gpu.seen_view);
-    win_release(gpu.seen_target);
-    win_release(gpu.dim_view);
-    win_release(gpu.dim_target);
-    win_release(gpu.dim_ps);
-    win_release(gpu.blur_ps);
-    win_release(gpu.chain_ps);
-    win_release(gpu.join_ps);
-    win_release(gpu.compat_filter_ps);
-    win_release(gpu.compat_down_ps);
-    win_release(gpu.compat_up_ps);
-    win_release(gpu.even);
-    win_release(gpu.ldr);
-    win_release(gpu.ldr_view);
-    win_release(gpu.hdr);
-    win_release(gpu.hdr_view);
-    win_release(gpu.hdr_many);
-    win_release(gpu.hdr_target);
+    win_release_slot(var gpu.seen_view);
+    win_release_slot(var gpu.seen_target);
+    win_release_slot(var gpu.dim_view);
+    win_release_slot(var gpu.dim_target);
+    win_release_slot(var gpu.dim_ps);
+    win_release_slot(var gpu.blur_ps);
+    win_release_slot(var gpu.chain_ps);
+    win_release_slot(var gpu.join_ps);
+    win_release_slot(var gpu.compat_filter_ps);
+    win_release_slot(var gpu.compat_down_ps);
+    win_release_slot(var gpu.compat_up_ps);
+    win_release_slot(var gpu.even);
+    win_release_slot(var gpu.ldr);
+    win_release_slot(var gpu.ldr_view);
+    win_release_slot(var gpu.hdr);
+    win_release_slot(var gpu.hdr_view);
+    win_release_slot(var gpu.hdr_many);
+    win_release_slot(var gpu.hdr_target);
     for 0..7 |k| {
         win_release(gpu.glow_a_target[k]);
         win_release(gpu.glow_a_view[k]);
         win_release(gpu.glow_b_target[k]);
         win_release(gpu.glow_b_view[k]);
+        gpu.glow_a_target[k] = 0;
+        gpu.glow_a_view[k] = 0;
+        gpu.glow_b_target[k] = 0;
+        gpu.glow_b_view[k] = 0;
     }
-    win_release(gpu.smooth);
-    win_release(gpu.depth_read);
-    win_release(gpu.white);
-    win_release(gpu.color);
-    win_release(gpu.color_target);
-    win_release(gpu.sky_vs);
-    win_release(gpu.sky_ps);
-    win_release(gpu.overlay_ps);
-    win_release(gpu.pano_ps);
-    win_release(gpu.pano_cb);
-    win_release(gpu.pano_wrap);
+    win_release_slot(var gpu.smooth);
+    win_release_slot(var gpu.depth_read);
+    win_release_slot(var gpu.white);
+    win_release_slot(var gpu.color);
+    win_release_slot(var gpu.color_target);
+    win_release_slot(var gpu.sky_vs);
+    win_release_slot(var gpu.sky_ps);
+    win_release_slot(var gpu.overlay_ps);
+    win_release_slot(var gpu.pano_ps);
+    win_release_slot(var gpu.pano_cb);
+    win_release_slot(var gpu.pano_wrap);
     for 0..512 |k| {
         win_release(gpu.pano_srvs[k]);
+        gpu.pano_srvs[k] = 0;
     }
-    win_release(gpu.uniform);
-    win_release(gpu.batch);
-    win_release(gpu.place);
-    win_release(gpu.verts);
-    win_release(gpu.verts_view);
-    win_release(gpu.instances);
-    win_release(gpu.instances_view);
-    win_release(gpu.shadow_view);
-    win_release(gpu.shadow_target);
-    win_release(gpu.compare);
-    win_release(gpu.solid);
+    win_release_slot(var gpu.uniform);
+    win_release_slot(var gpu.batch);
+    win_release_slot(var gpu.place);
+    win_release_slot(var gpu.verts);
+    win_release_slot(var gpu.verts_view);
+    win_release_slot(var gpu.instances);
+    win_release_slot(var gpu.instances_view);
+    win_release_slot(var gpu.shadow_view);
+    win_release_slot(var gpu.shadow_target);
+    win_release_slot(var gpu.compare);
+    win_release_slot(var gpu.solid);
     for 0..4 |k| {
         win_release(gpu.sides[k]);
+        gpu.sides[k] = 0;
     }
-    win_release(gpu.depth_less);
-    win_release(gpu.depth_always);
-    win_release(gpu.blend);
-    win_release(gpu.depth_target);
-    win_release(gpu.layer);
-    win_release(gpu.layer_view);
-    win_release(gpu.photo_ps);
-    win_release(gpu.photo_full_view);
-    win_release(gpu.photo_full_target);
-    win_release(gpu.photo_full);
+    win_release_slot(var gpu.depth_less);
+    win_release_slot(var gpu.depth_always);
+    win_release_slot(var gpu.blend);
+    win_release_slot(var gpu.depth_target);
+    win_release_slot(var gpu.layer);
+    win_release_slot(var gpu.layer_view);
+    win_release_slot(var gpu.photo_ps);
+    win_release_slot(var gpu.photo_full_view);
+    win_release_slot(var gpu.photo_full_target);
+    win_release_slot(var gpu.photo_full);
     for 0..gpu.photo_pending_count |k| {
         win_release(gpu.photo_pending_staging[k]);
         gpu.photo_pending_staging[k] = 0;
@@ -5572,10 +5595,8 @@ pub fn win_close_gpu(var gpu: WinGpu) -> void {
         gpu.game_dxbc_data = 0;
         gpu.game_dxbc_size = 0;
     }
-    win_release(gpu.context);
-    win_release(gpu.device);
-    gpu.context = 0;
-    gpu.device = 0;
+    win_release_slot(var gpu.context);
+    win_release_slot(var gpu.device);
 }
 
 fn win_poll_pending_photos(var gpu: WinGpu, var canvas: WinCanvas, var results: PhotoResults, blocking: bool) -> void {

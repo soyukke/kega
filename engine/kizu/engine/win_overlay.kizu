@@ -124,6 +124,8 @@ extern "c" fn GdipGetEmHeight(family: usize, style: i32, height: ptr<WinOut>) ->
 @link_library("gdiplus")
 extern "c" fn GdipNewPrivateFontCollection(collection: ptr<WinOut>) -> i32
 @link_library("gdiplus")
+extern "c" fn GdipDeletePrivateFontCollection(collection: ptr<WinOut>) -> i32
+@link_library("gdiplus")
 extern "c" fn GdipPrivateAddMemoryFont(collection: usize, memory: usize, length: i32) -> i32
 @link_library("gdiplus")
 extern "c" fn GdipStringFormatGetGenericTypographic(format: ptr<WinOut>) -> i32
@@ -223,6 +225,7 @@ pub struct WinCanvas {
 
 struct WinFace {
     family: usize,
+    collection: usize,
     ascent: f64,
     cap: f64,
     style: i32,
@@ -232,7 +235,7 @@ struct WinFace {
 }
 
 fn no_win_face() -> WinFace {
-    return WinFace { family: 0, ascent: 0.0, cap: 0.0, style: 0, embolden: 0.0, data: 0, bytes: 0 };
+    return WinFace { family: 0, collection: 0, ascent: 0.0, cap: 0.0, style: 0, embolden: 0.0, data: 0, bytes: 0 };
 }
 
 struct WinShade {
@@ -282,7 +285,7 @@ pub fn new_win_canvas() -> WinCanvas {
         share = cast<f64>(ascent[0].value % 65536) / cast<f64>(em[0].value % 65536);
     }
     let cap = win_cap(family.value, win_bold(), format[0].value, share);
-    return WinCanvas { pixels: 0, width: 0, height: 0, bitmap: 0, graphics: 0, family: family.value, format: format[0].value, ascent: share, cap: cap, style: win_bold(), embolden: 0.06, font_data: 0, font_bytes: 0, shade: WinShade { pixels: 0, bitmap: 0, graphics: 0, width: 0, height: 0, alpha: -1 }, images: [512]usize{}, streams: [512]usize{}, image_names: win_no_icon_name, image_total: 0, language: win_first_language(), base_family: family.value, base_ascent: share, base_cap: 0.0, base_style: win_bold(), base_embolden: 0.06, base_font_data: 0, base_font_bytes: 0, photos: [8]usize{}, photo_pixels: [8]usize{}, photo_w: [8]i64{}, photo_h: [8]i64{}, views: [4]usize{}, view_pixels: [4]usize{}, view_w: [4]i64{}, view_h: [4]i64{}, view_active: [4]bool{}, stand_in: 0, stand_in_pixels: 0, system_face: WinFace { family: family.value, ascent: share, cap: cap, style: win_bold(), embolden: 0.06, data: 0, bytes: 0 }, more: [4]WinFace{ no_win_face(), no_win_face(), no_win_face(), no_win_face() }, more_keys: [4]i64{}, face_cache: [8]WinFace{ no_win_face(), no_win_face(), no_win_face(), no_win_face(), no_win_face(), no_win_face(), no_win_face(), no_win_face() }, face_keys: [8]i64{}, face_count: 0, light: WinSurface { pixels: 0, bitmap: 0, graphics: 0 }, painted: new_painted(), text_cache: new_win_text_cache(), text_epoch: 0, area: empty_box(), under: 0, under_count: 0, under_used: false, layers: new_win_layers(), only: -1, rects: new_win_rects(), pictures: new_win_pictures(), warps: new_win_warps(), clock: new_paint_clock(), line_widths: host_widths_open(), gdi_dirty: true };
+    return WinCanvas { pixels: 0, width: 0, height: 0, bitmap: 0, graphics: 0, family: family.value, format: format[0].value, ascent: share, cap: cap, style: win_bold(), embolden: 0.06, font_data: 0, font_bytes: 0, shade: WinShade { pixels: 0, bitmap: 0, graphics: 0, width: 0, height: 0, alpha: -1 }, images: [512]usize{}, streams: [512]usize{}, image_names: win_no_icon_name, image_total: 0, language: win_first_language(), base_family: family.value, base_ascent: share, base_cap: 0.0, base_style: win_bold(), base_embolden: 0.06, base_font_data: 0, base_font_bytes: 0, photos: [8]usize{}, photo_pixels: [8]usize{}, photo_w: [8]i64{}, photo_h: [8]i64{}, views: [4]usize{}, view_pixels: [4]usize{}, view_w: [4]i64{}, view_h: [4]i64{}, view_active: [4]bool{}, stand_in: 0, stand_in_pixels: 0, system_face: WinFace { family: family.value, collection: 0, ascent: share, cap: cap, style: win_bold(), embolden: 0.06, data: 0, bytes: 0 }, more: [4]WinFace{ no_win_face(), no_win_face(), no_win_face(), no_win_face() }, more_keys: [4]i64{}, face_cache: [8]WinFace{ no_win_face(), no_win_face(), no_win_face(), no_win_face(), no_win_face(), no_win_face(), no_win_face(), no_win_face() }, face_keys: [8]i64{}, face_count: 0, light: WinSurface { pixels: 0, bitmap: 0, graphics: 0 }, painted: new_painted(), text_cache: new_win_text_cache(), text_epoch: 0, area: empty_box(), under: 0, under_count: 0, under_used: false, layers: new_win_layers(), only: -1, rects: new_win_rects(), pictures: new_win_pictures(), warps: new_win_warps(), clock: new_paint_clock(), line_widths: host_widths_open(), gdi_dirty: true };
 }
 
 fn win_first_language() -> i64 {
@@ -347,29 +350,27 @@ fn win_load_face(var canvas: WinCanvas, font: GameFont) -> void {
     }
     let loaded = win_asset("fonts", font.file, "");
     if loaded.data == 0 {
+        unsafe GdipDeletePrivateFontCollection(ffi_mut_slot_ptr<WinOut>(var collection));
         print("win: 同梱の書体を読めない");
         return;
     }
-    // SAFETY: loaded holds size bytes and is never freed, so the collection can keep reading it.
     unsafe GdipPrivateAddMemoryFont(collection[0].value, loaded.data, cast<i32>(loaded.size));
     var first = [1]WinOut{ WinOut { value: 0 } };
     var found = [1]WinOut{ WinOut { value: 0 } };
-    // SAFETY: first has room for the one family asked for; found receives the count.
     unsafe GdipGetFontCollectionFamilyList(collection[0].value, 1, ffi_mut_slot_ptr<WinOut>(var first), ffi_mut_slot_ptr<WinOut>(var found));
     var family = [1]WinOut{ WinOut { value: 0 } };
     if cast<u64>(found[0].value) % 4294967296 >= 1 and first[0].value != 0 {
-        // SAFETY: first is a family owned by the collection; the clone is ours to keep.
         unsafe GdipCloneFontFamily(first[0].value, ffi_mut_slot_ptr<WinOut>(var family));
     }
     if family[0].value == 0 {
+        unsafe GdipDeletePrivateFontCollection(ffi_mut_slot_ptr<WinOut>(var collection));
+        win_free(loaded);
         print("win: 同梱の書体が無い");
         return;
     }
     var ascent = [1]WinOut{ WinOut { value: 0 } };
     var em = [1]WinOut{ WinOut { value: 0 } };
-    // SAFETY: family is a valid family; the outputs live for the calls.
     unsafe GdipGetCellAscent(family[0].value, 0, ffi_mut_slot_ptr<WinOut>(var ascent));
-    // SAFETY: as above.
     unsafe GdipGetEmHeight(family[0].value, 0, ffi_mut_slot_ptr<WinOut>(var em));
     let units = cast<f64>(em[0].value % 65536);
     if units > 0.0 {
@@ -382,8 +383,10 @@ fn win_load_face(var canvas: WinCanvas, font: GameFont) -> void {
     canvas.font_data = loaded.data;
     canvas.font_bytes = loaded.size;
     if canvas.face_count < 8 {
+        var face = win_face_now(canvas);
+        face.collection = collection[0].value;
         canvas.face_keys[canvas.face_count] = key;
-        canvas.face_cache[canvas.face_count] = win_face_now(canvas);
+        canvas.face_cache[canvas.face_count] = face;
         canvas.face_count = canvas.face_count + 1;
     }
 }
@@ -427,7 +430,7 @@ pub fn win_canvas_more_fonts(var canvas: WinCanvas, fonts: fn(i64, i64) -> GameF
 }
 
 fn win_face_now(canvas: WinCanvas) -> WinFace {
-    return WinFace { family: canvas.family, ascent: canvas.ascent, cap: canvas.cap, style: canvas.style, embolden: canvas.embolden, data: canvas.font_data, bytes: canvas.font_bytes };
+    return WinFace { family: canvas.family, collection: 0, ascent: canvas.ascent, cap: canvas.cap, style: canvas.style, embolden: canvas.embolden, data: canvas.font_data, bytes: canvas.font_bytes };
 }
 
 fn win_face_use(var canvas: WinCanvas, face: WinFace) -> void {
@@ -1220,10 +1223,35 @@ pub fn win_close_canvas(var canvas: WinCanvas) -> void {
         unsafe GdipDeleteStringFormat(canvas.format);
         canvas.format = 0;
     }
+    for 0..canvas.face_count |i| {
+        if canvas.face_cache[i].family != 0 {
+            unsafe GdipDeleteFontFamily(canvas.face_cache[i].family);
+        }
+        if canvas.face_cache[i].collection != 0 {
+            var col = [1]WinOut{ WinOut { value: canvas.face_cache[i].collection } };
+            unsafe GdipDeletePrivateFontCollection(ffi_mut_slot_ptr<WinOut>(var col));
+        }
+        if canvas.face_cache[i].data != 0 {
+            win_free(WinLoaded { data: canvas.face_cache[i].data, size: canvas.face_cache[i].bytes });
+        }
+        canvas.face_cache[i] = no_win_face();
+        canvas.face_keys[i] = 0;
+    }
+    canvas.face_count = 0;
+    for 0..4 |k| {
+        canvas.more[k] = no_win_face();
+        canvas.more_keys[k] = 0;
+    }
     if canvas.system_face.family != 0 {
         unsafe GdipDeleteFontFamily(canvas.system_face.family);
         canvas.system_face.family = 0;
     }
+    canvas.family = 0;
+    canvas.base_family = 0;
+    canvas.font_data = 0;
+    canvas.font_bytes = 0;
+    canvas.base_font_data = 0;
+    canvas.base_font_bytes = 0;
 }
 
 pub fn win_canvas_photo_stand_in(var canvas: WinCanvas) -> void {
