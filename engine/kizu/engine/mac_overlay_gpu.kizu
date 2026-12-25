@@ -76,6 +76,21 @@ fn cached_ct_font(canvas: Canvas, name: usize, size: f64) -> usize {
     return made;
 }
 
+pub fn canvas_gpu_drop_fonts(var canvas: Canvas) -> void {
+    if canvas.gpu_cache == 0 {
+        return;
+    }
+    var cache = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<CanvasGpuCache>>(canvas.gpu_cache), 1);
+    for 0..64 |k| {
+        if cache[0].font_ref[k] != 0 {
+            unsafe CFRelease(cache[0].font_ref[k]);
+            cache[0].font_ref[k] = 0;
+        }
+        cache[0].font_name[k] = 0;
+        cache[0].font_size[k] = 0;
+    }
+}
+
 pub fn canvas_gpu_drop_images(o: Objc, var canvas: Canvas) -> void {
     if canvas.gpu_cache == 0 {
         return;
@@ -518,6 +533,11 @@ fn cached_text_quad(o: Objc, device: usize, var canvas: Canvas, it: Overlay, i: 
     }
     var at_x = t.at_x;
     var at_y = t.at_y;
+    if it.grid > 0 {
+        let step = cast<f64>(canvas.height) / cast<f64>(it.grid);
+        at_x = ov_on_grid(cast<f64>(it.x[i]) * s, step);
+        at_y = ov_on_grid(cast<f64>(it.y[i]) * s, step);
+    }
     var phase = CGPoint { x: 0.0, y: 0.0 };
     if it.rot[i] == 0 {
         let x = math::round<f64>(at_x * 4.0) / 4.0;
@@ -570,8 +590,13 @@ fn picture_text_quad(o: Objc, device: usize, var canvas: Canvas, it: Overlay, i:
         let step = picture_step(level);
         let base = text_quad_keys(canvas, item, 0, s, t);
         let keys = [2]u64{ fnv_mix(base[0], 5784240706584592384 + cast<u64>(level)), fnv_mix(base[1], 8022916924116329800 + cast<u64>(level)) };
-        let at_x = picture_spot_x(it, i, s);
-        let at_y = picture_spot_y(it, i, s);
+        var at_x = picture_spot_x(it, i, s);
+        var at_y = picture_spot_y(it, i, s);
+        if it.grid > 0 {
+            let step = cast<f64>(canvas.height) / cast<f64>(it.grid);
+            at_x = ov_on_grid(cast<f64>(it.x[i]) * s, step);
+            at_y = ov_on_grid(cast<f64>(it.y[i]) * s, step);
+        }
         let cached = find_text_quad(var canvas, keys);
         if cached.found {
             return TextQuad { tex: cached.quad.tex, ox: cached.quad.ox, oy: cached.quad.oy, w: cached.quad.w, h: cached.quad.h, at_x: at_x, at_y: at_y };

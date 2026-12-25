@@ -372,12 +372,69 @@ fn check_raw_pads_state() -> bool {
     return ok;
 }
 
+fn check_xinput_and_raw_merge() -> bool {
+    var ok = true;
+    let ig_upper = [10]u16{ 72, 73, 68, 38, 73, 71, 95, 48, 48, 0 };
+    let ig_lower = [6]u16{ 38, 105, 103, 95, 48, 0 };
+    let sony_hid = [12]u16{ 72, 73, 68, 35, 86, 73, 68, 95, 48, 53, 52, 67 };
+    ok = ok and expect(engine::win_raw_name_is_xinput(ig_upper.as_slice(), 10), "detect IG_ device name");
+    ok = ok and expect(engine::win_raw_name_is_xinput(ig_lower.as_slice(), 6), "detect ig_ device name");
+    ok = ok and expect(!engine::win_raw_name_is_xinput(sony_hid.as_slice(), 12), "ignore non-IG_ sony device name");
+
+    var raw = engine::new_win_raw_pads();
+    let s0 = engine::win_raw_pads_register(var raw, 101, 1406, 8201);
+    let s1 = engine::win_raw_pads_register(var raw, 202, 1406, 8297);
+    ok = ok and expect(s0 == 0 and s1 == 1, "raw slots 0 and 1 registered");
+
+    let sp = make_switch_pro_30(8, 0, 0, 3548, 2048, 2048, 2048);
+    let sp_view = sp.as_bytes();
+    let s2 = make_switch2_pro_05(4, 0, 0, 2048, 548, 2048, 2048);
+    let s2_view = s2.as_bytes();
+    ok = ok and expect(engine::win_raw_pads_apply(var raw, s0, sp_view), "apply raw 0");
+    ok = ok and expect(engine::win_raw_pads_apply(var raw, s1, s2_view), "apply raw 1");
+
+    var pads = engine::new_pads();
+    var events = engine::new_events();
+    let live = [4]bool{ true, false, false, false };
+    let states = [4]engine::WinPadState {
+        engine::win_make_pad_state(4096, 0, 0, 32767, 0, 0, 0),
+        engine::win_no_pad_state(),
+        engine::win_no_pad_state(),
+        engine::win_no_pad_state(),
+    };
+    for 0..3 |_frame| {
+        engine::win_merge_pads(var pads, raw, live, states, var events);
+    }
+    ok = ok and expect(engine::win_raw_pads_device(raw, 0) == 101, "1P XInput does not erase raw slot 0");
+    ok = ok and expect(engine::win_raw_pads_device(raw, 1) == 202, "1P XInput does not erase raw slot 1");
+    ok = ok and expect(engine::pads_connected(pads, 0) and engine::pads_kind(pads, 0) == engine::pad_kind_xbox() and engine::pads_buttons(pads, 0) == engine::pad_bit(engine::pad_a()), "slot 0 is 1P xbox");
+    ok = ok and expect(engine::pads_connected(pads, 1) and engine::pads_kind(pads, 1) == engine::pad_kind_nintendo() and engine::pads_buttons(pads, 1) == engine::pad_bit(engine::pad_b()), "slot 1 is 2P switch pro");
+    ok = ok and expect(engine::pads_connected(pads, 2) and engine::pads_kind(pads, 2) == engine::pad_kind_nintendo() and engine::pads_buttons(pads, 2) == engine::pad_bit(engine::pad_a()), "slot 2 is 3P switch2 pro");
+    ok = ok and expect(!engine::pads_connected(pads, 3), "slot 3 remains disconnected");
+
+    let live_split = [4]bool{ true, false, true, false };
+    let states_split = [4]engine::WinPadState {
+        engine::win_make_pad_state(4096, 0, 0, 0, 0, 0, 0),
+        engine::win_no_pad_state(),
+        engine::win_make_pad_state(8192, 0, 0, 0, 0, 0, 0),
+        engine::win_no_pad_state(),
+    };
+    engine::win_merge_pads(var pads, raw, live_split, states_split, var events);
+    ok = ok and expect(engine::pads_connected(pads, 0) and engine::pads_kind(pads, 0) == engine::pad_kind_xbox(), "split slot 0 xbox");
+    ok = ok and expect(engine::pads_connected(pads, 1) and engine::pads_kind(pads, 1) == engine::pad_kind_nintendo() and engine::pads_buttons(pads, 1) == engine::pad_bit(engine::pad_b()), "split slot 1 raw 0");
+    ok = ok and expect(engine::pads_connected(pads, 2) and engine::pads_kind(pads, 2) == engine::pad_kind_xbox() and engine::pads_buttons(pads, 2) == engine::pad_bit(engine::pad_b()), "split slot 2 xbox");
+    ok = ok and expect(engine::pads_connected(pads, 3) and engine::pads_kind(pads, 3) == engine::pad_kind_nintendo() and engine::pads_buttons(pads, 3) == engine::pad_bit(engine::pad_a()), "split slot 3 raw 1");
+
+    return ok;
+}
+
 pub fn main() -> std::process::ExitStatus {
     var ok = true;
     ok = ok and check_switch_pro_reports();
     ok = ok and check_switch2_pro_reports();
     ok = ok and check_raw_input_queue();
     ok = ok and check_raw_pads_state();
+    ok = ok and check_xinput_and_raw_merge();
     if !ok {
         return std::process::ExitStatus::Failure;
     }

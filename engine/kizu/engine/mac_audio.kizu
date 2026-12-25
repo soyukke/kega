@@ -313,11 +313,14 @@ fn read_sound(o: Objc, path: usize, format: usize) -> usize {
     defer left_all.deinit(allocator);
     var right_all = array::new_alloc<f32>(allocator);
     defer right_all.deinit(allocator);
-    let est = cast<i64>(math::ceil<f64>(length * mix_rate() / rate)) + 1024;
     let max_frames = 48000 * 600;
-    if est > 0 and est <= max_frames {
-        if left_all.reserve_alloc(allocator, est) {} else |_err| {}
-        if right_all.reserve_alloc(allocator, est) {} else |_err| {}
+    let scaled = length * mix_rate() / rate;
+    if scaled > 0.0 and scaled <= cast<f64>(max_frames) {
+        let est = math::min<i64>(cast<i64>(math::ceil<f64>(scaled)) + 1024, max_frames);
+        if est > 0 {
+            if left_all.reserve_alloc(allocator, est) {} else |_err| {}
+            if right_all.reserve_alloc(allocator, est) {} else |_err| {}
+        }
     }
     var chunk_l = [4096]f32{};
     var chunk_r = [4096]f32{};
@@ -363,8 +366,17 @@ fn read_sound(o: Objc, path: usize, format: usize) -> usize {
     if buffer == 0 {
         return 0;
     }
-    let at = unsafe ptr_from_int<ptr<const usize>>(send0(o, buffer, c"floatChannelData"));
+    let raw_channels = send0(o, buffer, c"floatChannelData");
+    if raw_channels == 0 {
+        send0(o, buffer, c"release");
+        return 0;
+    }
+    let at = unsafe ptr_from_int<ptr<const usize>>(raw_channels);
     let channels = unsafe view_from_ptr(at, 2);
+    if channels[0] == 0 or channels[1] == 0 {
+        send0(o, buffer, c"release");
+        return 0;
+    }
     var dst_l = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<f32>>(channels[0]), done);
     var dst_r = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<f32>>(channels[1]), done);
     {

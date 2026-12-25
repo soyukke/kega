@@ -118,6 +118,55 @@ fn check_wav_parser() -> bool {
         return false;
     }
 
+    var trunc_data = [256]u8{};
+    put_tag(var trunc_data, 0, "RIFF");
+    put_u32(var trunc_data, 4, 43);
+    put_tag(var trunc_data, 8, "WAVE");
+    put_tag(var trunc_data, 12, "fmt ");
+    put_u32(var trunc_data, 16, 16);
+    put_u16(var trunc_data, 20, 1);
+    put_u16(var trunc_data, 22, 2);
+    put_u32(var trunc_data, 24, 48000);
+    put_u32(var trunc_data, 28, 192000);
+    put_u16(var trunc_data, 32, 4);
+    put_u16(var trunc_data, 34, 16);
+    put_tag(var trunc_data, 36, "data");
+    put_u32(var trunc_data, 40, 100);
+    let s7 = trunc_data.as_bytes();
+    let i7 = engine::win_parse_wav_info(s7[0..51]);
+    if !i7.ok or i7.data_size != 4 {
+        return false;
+    }
+    if engine::win_parse_wav_info(s7[0..47]).ok {
+        return false;
+    }
+
+    var bad_align = trunc_data;
+    put_u16(var bad_align, 32, 2);
+    let s8 = bad_align.as_bytes();
+    if engine::win_parse_wav_info(s8[0..52]).ok {
+        return false;
+    }
+
+    return true;
+}
+
+fn empty_more_fonts(id: i64, language: i64) -> engine::GameFont {
+    return engine::system_font();
+}
+
+fn check_mac_canvas_close() -> bool {
+    comptime if std::target::is_darwin() {
+        let pool = engine::pool_push();
+        let o = engine::objc();
+        var canvas = engine::new_canvas(o);
+        engine::canvas_more_fonts(o, var canvas, empty_more_fonts, 3, 1);
+        engine::canvas_more_fonts(o, var canvas, empty_more_fonts, 3, 2);
+        engine::canvas_language_font(o, var canvas, engine::system_font());
+        engine::close_canvas(o, var canvas);
+        engine::close_canvas(o, var canvas);
+        engine::pool_pop(pool);
+    }
     return true;
 }
 
@@ -175,6 +224,10 @@ pub fn main() -> std::process::Error!std::process::ExitStatus {
     }
     if !check_utf8_wide() {
         print("audit_critical: utf8 wide failed");
+        return std::process::ExitStatus::Failure;
+    }
+    if !check_mac_canvas_close() {
+        print("audit_critical: mac canvas close failed");
         return std::process::ExitStatus::Failure;
     }
     print("audit_critical: ok");

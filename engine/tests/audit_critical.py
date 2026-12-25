@@ -37,6 +37,15 @@ def main():
         exe = work / ("probe.exe" if os.name == "nt" else "probe")
         subprocess.run([kizu, "build", "--target", "native", "-o", str(exe), str(package)], check=True)
         subprocess.run([str(exe)], check=True)
+        wat = work / "hello.wat"
+        subprocess.run(
+            [kizu, "build", "--target", "wasm32-browser", "--emit", "wat", "--opt", "-o", str(wat), str(ROOT / "games/hello")],
+            check=True,
+        )
+        subprocess.run(
+            [os.environ.get("PYTHON", "python3"), str(ROOT / "tools/wasm_stack.py"), "check", str(wat), "64", "look"],
+            check=True,
+        )
     subprocess.run(["node", str(HERE / "audit_critical_web.mjs")], check=True)
 
 

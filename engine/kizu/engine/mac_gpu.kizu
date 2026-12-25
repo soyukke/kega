@@ -3297,7 +3297,7 @@ pub fn plain_part(var models: Models, id: i64, var m: MeshData, compat: bool) ->
             models.detail[k * 4 + j] = cast<f32>(detail[j]);
         }
     }
-    model_bounds_data(var models, id, m);
+    model_bounds_data(var models, id, var m);
     models.total = models.total + parts;
     models.loaded = models.loaded + 1;
 }
@@ -3350,7 +3350,7 @@ fn model_bounds_bytes(var models: Models, id: i64, bytes: []u8, vertices: i64, v
     models.bound_r[id] = cast<f32>(math::sqrt<f64>(max_d2) * 1.02 + 0.05);
 }
 
-fn model_bounds_data(var models: Models, id: i64, m: MeshData) -> void {
+fn model_bounds_data(var models: Models, id: i64, var m: MeshData) -> void {
     var min_x = 1.0e30;
     var min_y = 1.0e30;
     var min_z = 1.0e30;
@@ -3873,34 +3873,37 @@ pub fn make_meshes(o: Objc, var gpu: Gpu) -> void {
         let slots = store.as_mut_slice();
         address = unsafe int_from_ptr<usize>(mut_ptr_of(slots));
     }
-    let p = unsafe ptr_from_int<ptr<MeshData>>(address);
-    var m = unsafe p.*;
-    let make = gpu.look.mesh_data;
-    for 0..count |id| {
-        if gpu.meshes.verts[id] != 0 or gpu.meshes.total >= 2048 {
-            continue;
+    var bx = mesh_box_from_address(address);
+    {
+        var m = bx.borrow_mut();
+        let make = gpu.look.mesh_data;
+        for 0..count |id| {
+            if gpu.meshes.verts[id] != 0 or gpu.meshes.total >= 2048 {
+                continue;
+            }
+            mesh_reset(var m);
+            make(id, var m);
+            if m.lost > 0 {
+                print("mesh_data: 上限を超えた形を作らなかった");
+            }
+            if m.vertices < 3 or m.indices < 3 {
+                continue;
+            }
+            if gpu.meshes.total + mesh_legacy_prefix(var m) + mesh_pbr_count(var m) > 2048 {
+                print("mesh_data: 材質スロットの上限を超えた形を作らなかった");
+                continue;
+            }
+            {
+                let points = m.v.as_slice();
+                let order = m.index.as_slice();
+                gpu.meshes.verts[id] = send3(o, gpu.device, c"newBufferWithBytes:length:options:", address_of_floats(points), cast<usize>(m.vertices * 32), 0);
+                gpu.meshes.index[id] = send3(o, gpu.device, c"newBufferWithBytes:length:options:", address_of_indices(order), cast<usize>(m.indices * 4), 0);
+            }
+            gpu.meshes.vert_count[id] = m.vertices;
+            plain_part(var gpu.meshes, id, var m, shade_compatibility(gpu.look));
         }
-        mesh_reset(var m);
-        make(id, var m);
-        if m.lost > 0 {
-            print("mesh_data: 上限を超えた形を作らなかった");
-        }
-        if m.vertices < 3 or m.indices < 3 {
-            continue;
-        }
-        if gpu.meshes.total + mesh_legacy_prefix(var m) + mesh_pbr_count(var m) > 2048 {
-            print("mesh_data: 材質スロットの上限を超えた形を作らなかった");
-            continue;
-        }
-        {
-            let points = m.v.as_slice();
-            let order = m.index.as_slice();
-            gpu.meshes.verts[id] = send3(o, gpu.device, c"newBufferWithBytes:length:options:", address_of_floats(points), cast<usize>(m.vertices * 32), 0);
-            gpu.meshes.index[id] = send3(o, gpu.device, c"newBufferWithBytes:length:options:", address_of_indices(order), cast<usize>(m.indices * 4), 0);
-        }
-        gpu.meshes.vert_count[id] = m.vertices;
-        plain_part(var gpu.meshes, id, var m, shade_compatibility(gpu.look));
     }
+    mem::leak<mem::Box<MeshData>>(move bx);
 }
 
 fn white_texture(o: Objc, device: usize) -> usize {
@@ -4098,18 +4101,25 @@ fn release_models(o: Objc, var models: Models) -> void {
     models.loaded = 0;
 }
 
+fn drop_slot(o: Objc, var obj: usize) -> void {
+    if obj != 0 {
+        send0(o, obj, c"release");
+        obj = 0;
+    }
+}
+
 pub fn close_gpu(o: Objc, var gpu: Gpu) -> void {
     dynamic_meshes_done(o, var gpu);
     views_done(o, var gpu);
     photos_done(o, var gpu);
     release_models(o, var gpu.meshes);
-    drop_obj(o, gpu.shapes);
-    drop_obj(o, gpu.sky);
-    drop_obj(o, gpu.layer);
-    drop_obj(o, gpu.depth_less);
-    drop_obj(o, gpu.depth_always);
-    drop_obj(o, gpu.depth_read);
-    drop_obj(o, gpu.verts);
+    drop_slot(o, var gpu.shapes);
+    drop_slot(o, var gpu.sky);
+    drop_slot(o, var gpu.layer);
+    drop_slot(o, var gpu.depth_less);
+    drop_slot(o, var gpu.depth_always);
+    drop_slot(o, var gpu.depth_read);
+    drop_slot(o, var gpu.verts);
     for 0..4 |k| {
         drop_obj(o, gpu.instances[k]);
         drop_obj(o, gpu.puff_buffer[k]);
@@ -4122,63 +4132,60 @@ pub fn close_gpu(o: Objc, var gpu: Gpu) -> void {
         gpu.ov_quads[k] = 0;
         gpu.spots[k] = 0;
     }
-    drop_obj(o, gpu.clear);
-    drop_obj(o, gpu.puff);
-    drop_obj(o, gpu.water);
-    drop_obj(o, gpu.shaft);
-    drop_obj(o, gpu.optics_pipe);
-    drop_obj(o, gpu.game_pipe);
-    drop_obj(o, gpu.swap_tex);
-    drop_obj(o, gpu.behind);
-    drop_obj(o, gpu.motion_tex);
-    drop_obj(o, gpu.motion_shape);
-    drop_obj(o, gpu.motion_mesh);
-    drop_obj(o, gpu.opt_tex);
-    drop_obj(o, gpu.ov_shape);
-    drop_obj(o, gpu.ov_shape_add);
-    drop_obj(o, gpu.ov_quad);
-    drop_obj(o, gpu.ov_quad_add);
-    drop_obj(o, gpu.ov_pano);
-    drop_obj(o, gpu.ov_pano_add);
-    drop_obj(o, gpu.i420_pipe);
-    drop_obj(o, gpu.caster);
-    drop_obj(o, gpu.shadow);
-    drop_obj(o, gpu.mesh);
-    drop_obj(o, gpu.leaf);
-    drop_obj(o, gpu.relief);
-    drop_obj(o, gpu.leaf_caster);
-    drop_obj(o, gpu.glass);
-    drop_obj(o, gpu.aura);
-    drop_obj(o, gpu.mesh_caster);
-    drop_obj(o, gpu.seen);
-    drop_obj(o, gpu.dim);
-    drop_obj(o, gpu.dimmer);
-    drop_obj(o, gpu.blur);
-    drop_obj(o, gpu.chain);
-    drop_obj(o, gpu.compat_filter);
-    drop_obj(o, gpu.compat_down);
-    drop_obj(o, gpu.compat_up);
-    drop_obj(o, gpu.join);
-    drop_obj(o, gpu.join_post);
-    drop_obj(o, gpu.ldr);
-    drop_obj(o, gpu.hdr);
-    drop_obj(o, gpu.hdr_many);
+    drop_slot(o, var gpu.clear);
+    drop_slot(o, var gpu.puff);
+    drop_slot(o, var gpu.water);
+    drop_slot(o, var gpu.shaft);
+    drop_slot(o, var gpu.optics_pipe);
+    drop_slot(o, var gpu.game_pipe);
+    drop_slot(o, var gpu.swap_tex);
+    drop_slot(o, var gpu.behind);
+    drop_slot(o, var gpu.motion_tex);
+    drop_slot(o, var gpu.motion_shape);
+    drop_slot(o, var gpu.motion_mesh);
+    drop_slot(o, var gpu.opt_tex);
+    drop_slot(o, var gpu.ov_shape);
+    drop_slot(o, var gpu.ov_shape_add);
+    drop_slot(o, var gpu.ov_quad);
+    drop_slot(o, var gpu.ov_quad_add);
+    drop_slot(o, var gpu.ov_pano);
+    drop_slot(o, var gpu.ov_pano_add);
+    drop_slot(o, var gpu.i420_pipe);
+    drop_slot(o, var gpu.caster);
+    drop_slot(o, var gpu.shadow);
+    drop_slot(o, var gpu.mesh);
+    drop_slot(o, var gpu.leaf);
+    drop_slot(o, var gpu.relief);
+    drop_slot(o, var gpu.leaf_caster);
+    drop_slot(o, var gpu.glass);
+    drop_slot(o, var gpu.aura);
+    drop_slot(o, var gpu.mesh_caster);
+    drop_slot(o, var gpu.seen);
+    drop_slot(o, var gpu.dim);
+    drop_slot(o, var gpu.dimmer);
+    drop_slot(o, var gpu.blur);
+    drop_slot(o, var gpu.chain);
+    drop_slot(o, var gpu.compat_filter);
+    drop_slot(o, var gpu.compat_down);
+    drop_slot(o, var gpu.compat_up);
+    drop_slot(o, var gpu.join);
+    drop_slot(o, var gpu.join_post);
+    drop_slot(o, var gpu.ldr);
+    drop_slot(o, var gpu.hdr);
+    drop_slot(o, var gpu.hdr_many);
     for 0..7 |k| {
         drop_obj(o, gpu.glow_a[k]);
         drop_obj(o, gpu.glow_b[k]);
         gpu.glow_a[k] = 0;
         gpu.glow_b[k] = 0;
     }
-    drop_obj(o, gpu.white);
-    drop_obj(o, gpu.depth);
-    drop_obj(o, gpu.color);
-    drop_obj(o, gpu.photo);
-    drop_obj(o, gpu.library);
-    drop_obj(o, gpu.queue);
-    drop_obj(o, gpu.device);
-    gpu.library = 0;
-    gpu.queue = 0;
-    gpu.device = 0;
+    drop_slot(o, var gpu.white);
+    drop_slot(o, var gpu.depth);
+    drop_slot(o, var gpu.color);
+    drop_slot(o, var gpu.photo);
+    drop_slot(o, var gpu.library);
+    drop_slot(o, var gpu.queue);
+    drop_slot(o, var gpu.device);
 }
 
 fn pipeline_of(o: Objc, gpu: Gpu, vertex: ptr<const u8>, fragment: ptr<const u8>, blend: bool, mark: bool) -> usize {
