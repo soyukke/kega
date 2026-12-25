@@ -173,6 +173,22 @@ export function createPcmAudio({ preview = false, getOutput = () => null } = {})
     return 1;
   }
 
+  function upload(slot, sampleRate, floats) {
+    if (!validSlot(slot) || !floats || floats.length < 2 || floats.length % 2 !== 0) return 0;
+    if (!Number.isInteger(sampleRate) || sampleRate < MIN_SAMPLE_RATE || sampleRate > MAX_SAMPLE_RATE) return 0;
+    const totalFrames = floats.length / 2;
+    staging[slot] = null;
+    if (preview) return 1;
+    const left = new Float32Array(totalFrames);
+    const right = new Float32Array(totalFrames);
+    for (let i = 0; i < totalFrames; i += 1) {
+      left[i] = clampSample(floats[i * 2]);
+      right[i] = clampSample(floats[i * 2 + 1]);
+    }
+    install(slot, sampleRate, totalFrames, left, right);
+    return 1;
+  }
+
   function setSlot(slot, interleaved, sampleRate) {
     if (!validSlot(slot) || !interleaved || interleaved.length < 2 || interleaved.length % 2 !== 0) return false;
     if (!Number.isInteger(sampleRate) || sampleRate < MIN_SAMPLE_RATE || sampleRate > MAX_SAMPLE_RATE) return false;
@@ -368,6 +384,7 @@ export function createPcmAudio({ preview = false, getOutput = () => null } = {})
     begin,
     chunk,
     end,
+    upload,
     setSlot,
     clear,
     play,

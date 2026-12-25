@@ -2019,23 +2019,19 @@ function finishPass(spec) {
 // 物が込み合った所を暗くする: 奥行きだけを下描きし、まわりの物にどれだけ囲まれているかを出して、描いた絵に掛ける。
 // 向きは 4x4 画素の模様で変え、掛ける時に 4x4 を平均してならす (乱数を使わないので毎回同じ絵になる)。
 class OcclusionPass extends Pass {
-  constructor(scene, view, spec) {
+  constructor(scene, view, spec, depthSource) {
     super();
     this.scene = scene;
     this.view = view;
-    this.depth = new THREE.WebGLRenderTarget(1, 1, { minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter });
-    this.depth.depthTexture = new THREE.DepthTexture(1, 1, THREE.FloatType);
+    this.depthSource = depthSource;
     this.open = new THREE.WebGLRenderTarget(1, 1, { minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter });
-    this.plain = new THREE.MeshBasicMaterial({ colorWrite: false });
-    this.cuts = new CutDepth();
-    this.hidden = [];
     const vertexShader = `
       void main() {
         gl_Position = vec4(position.xy, 0.0, 1.0);
       }`;
     this.measure = new FullScreenQuad(new THREE.ShaderMaterial({
       uniforms: {
-        tDepth: { value: this.depth.depthTexture },
+        tDepth: { value: depthSource.depth.depthTexture },
         size: { value: new THREE.Vector2(1, 1) },
         lens: { value: new THREE.Vector4(1, 1, 0.1, 1500) },
         strength: { value: spec.strength },
@@ -2106,32 +2102,16 @@ class OcclusionPass extends Pass {
     }));
   }
   setSize(width, height) {
-    this.depth.setSize(width, height);
     this.open.setSize(width, height);
     this.measure.material.uniforms.size.value.set(width, height);
     this.apply.material.uniforms.size.value.set(width, height);
   }
   render(renderer, writeBuffer, readBuffer) {
-    const { scene, view, hidden } = this;
-    hidden.length = 0;
-    scene.traverseVisible((node) => {
-      if ((node.isMesh || node.isPoints || node.isSprite || node.isLine) && node.material && (node.material.transparent || node.material.depthWrite === false)) hidden.push(node);
-    });
-    for (const node of hidden) node.visible = false;
-    const background = scene.background;
-    const shadows = renderer.shadowMap.autoUpdate;
-    scene.background = null;
-    this.cuts.hide(scene);
-    scene.overrideMaterial = this.plain;
-    renderer.shadowMap.autoUpdate = false;
-    renderer.setRenderTarget(this.depth);
-    renderer.clear();
-    renderer.render(scene, view);
-    this.cuts.draw(renderer, scene, view, false);
-    scene.overrideMaterial = null;
-    scene.background = background;
-    renderer.shadowMap.autoUpdate = shadows;
-    for (const node of hidden) node.visible = true;
+    const { view } = this;
+    if (!this.depthSource.depthReady) {
+      this.depthSource.renderDepth(renderer);
+    }
+    this.measure.material.uniforms.tDepth.value = this.depthSource.depth.depthTexture;
     this.measure.material.uniforms.lens.value.set(Math.tan(THREE.MathUtils.degToRad(view.fov) / 2), view.aspect, view.near, view.far);
     renderer.setRenderTarget(this.open);
     this.measure.render(renderer);
@@ -3513,7 +3493,6 @@ class OpticsPass extends Pass {
     if (this.depthNeeded && !this.depthReady) {
       this.renderDepth(renderer);
     }
-    this.depthReady = false;
     this.material.uniforms.planes.value.set(view.near, view.far);
     view.getWorldDirection(this.front);
     const align = Math.max(0, Math.min(1, (this.front.dot(this.sunDir) + 0.25) / 0.95));
@@ -4065,7 +4044,7 @@ export function createLook(canvasHost, materials = {}, values) {
   composer.addPass(new RenderPass(scene, view));
   const addCodes = new AddCodesPass(scene, view, addScale, samples);
   if (addScale > 0) composer.addPass(addCodes);
-  if (spec.occlusion) composer.addPass(new OcclusionPass(scene, view, spec.occlusion));
+  if (spec.occlusion) composer.addPass(new OcclusionPass(scene, view, spec.occlusion, opticsPass));
   composer.addPass(behindPass);
   if (spec.compat) {
     const finish = spec.finish && compatAdjusts(spec) ? { ...spec.finish, saturation: 1, contrast: 1 } : spec.finish;
@@ -4394,15 +4373,21 @@ export function createLook(canvasHost, materials = {}, values) {
       object.matrixAutoUpdate = false;
       object.frustumCulled = false;
       scene.add(object);
-      copy = { object, materials: null, key: 0 };
+      copy = { object, materials: null, key: 0, hadMorphs: false };
       copies[id][k] = copy;
     }
     copy.object.visible = true;
     return copy;
   }
-  const meshBatches = [];
+  const meshBatchPools = new Map();
+  const meshBatchUsed = new Map();
   const meshBatchCapacity = 64;
   const meshMatrix = new THREE.Matrix4();
+  function markRange(attr, count) {
+    attr.clearUpdateRanges();
+    attr.addUpdateRange(0, count);
+    attr.needsUpdate = true;
+  }
   const batchSources = [];
   function batchSource(id) {
     if (batchSources[id] !== undefined) return batchSources[id];
@@ -4441,9 +4426,16 @@ export function createLook(canvasHost, materials = {}, values) {
       a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g) > 0;
   }
 
-  function updateMeshBatch(slot, source, list, start, count) {
-    let entry = meshBatches[slot];
-    if (entry?.source !== source || entry?.material !== source.material) {
+  function updateMeshBatch(source, list, start, count) {
+    let pool = meshBatchPools.get(source);
+    if (!pool) {
+      pool = [];
+      meshBatchPools.set(source, pool);
+    }
+    const slot = meshBatchUsed.get(source) ?? 0;
+    meshBatchUsed.set(source, slot + 1);
+    let entry = pool[slot];
+    if (!entry || entry.material !== source.material) {
       if (entry) {
         scene.remove(entry.object);
         entry.object.dispose();
@@ -4457,7 +4449,7 @@ export function createLook(canvasHost, materials = {}, values) {
       object.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
       scene.add(object);
       entry = { source, material: source.material, object, materials: null, key: 0 };
-      meshBatches[slot] = entry;
+      pool[slot] = entry;
     }
     const m = list[start];
     paint(entry, m.color, m.glow, m.specular ?? 1000, m.fresnel ?? m.specular ?? 1000);
@@ -4468,7 +4460,7 @@ export function createLook(canvasHost, materials = {}, values) {
       placeMesh(meshMatrix, list[start + i]);
       mesh.setMatrixAt(i, meshMatrix);
     }
-    mesh.instanceMatrix.needsUpdate = true;
+    markRange(mesh.instanceMatrix, count * 16);
   }
 
   // 光の殻: メッシュの元の写しを殻の材質で描く (メッシュの写しと別に、殻の数だけ作って使い回す)。
@@ -4859,9 +4851,9 @@ export function createLook(canvasHost, materials = {}, values) {
       for (let i = a; i < adds.length; i += 1) adds[i].visible = false;
       addCodes.count = a;
       for (const mesh of meshes) {
-        if (!mesh) continue;
-        mesh.instanceMatrix.needsUpdate = true;
-        if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+        if (!mesh || mesh.count === 0) continue;
+        markRange(mesh.instanceMatrix, mesh.count * 16);
+        if (mesh.instanceColor) markRange(mesh.instanceColor, mesh.count * 3);
       }
     },
     // 点の明かり (kizu の draw_light の引数)。power 1 (= 1000) で強い光。
@@ -5069,7 +5061,7 @@ export function createLook(canvasHost, materials = {}, values) {
       const used = [];
       const auraUsed = [];
       let auras = 0;
-      let batchesUsed = 0;
+      meshBatchUsed.clear();
       for (let index = 0; index < list$.length; index += 1) {
         const m = list$[index];
         if (!templates[m.id]) continue;
@@ -5083,8 +5075,7 @@ export function createLook(canvasHost, materials = {}, values) {
             count += 1;
           }
           if (count > 1) {
-            updateMeshBatch(batchesUsed, source, list$, index, count);
-            batchesUsed += 1;
+            updateMeshBatch(source, list$, index, count);
             index += count - 1;
             continue;
           }
@@ -5139,7 +5130,11 @@ export function createLook(canvasHost, materials = {}, values) {
           }
         }
         applyMeshCuts(copy, m);
-        applyMorphs(copy.object, m.morphs);
+        const hasMorphs = Boolean(m.morphs && m.morphs.length > 0);
+        if (hasMorphs || copy.hadMorphs) {
+          applyMorphs(copy.object, m.morphs);
+          copy.hadMorphs = hasMorphs;
+        }
         for (const a of m.auras ?? []) {
           const j = auraUsed[m.id] ?? 0;
           auraUsed[m.id] = j + 1;
@@ -5155,7 +5150,10 @@ export function createLook(canvasHost, materials = {}, values) {
           auras += 1;
         }
       }
-      for (let k = batchesUsed; k < meshBatches.length; k += 1) meshBatches[k].object.visible = false;
+      for (const [source, pool] of meshBatchPools) {
+        const usedCount = meshBatchUsed.get(source) ?? 0;
+        for (let k = usedCount; k < pool.length; k += 1) pool[k].object.visible = false;
+      }
       copies.forEach((pool, id) => {
         for (let k = used[id] ?? 0; k < pool.length; k += 1) pool[k].object.visible = false;
       });
@@ -5208,9 +5206,11 @@ export function createLook(canvasHost, materials = {}, values) {
         }
       }
       particles.count = n;
-      particles.instanceMatrix.needsUpdate = true;
-      particleLooks.needsUpdate = true;
-      if (particles.instanceColor) particles.instanceColor.needsUpdate = true;
+      if (n > 0) {
+        markRange(particles.instanceMatrix, n * 16);
+        markRange(particleLooks, n * 2);
+        if (particles.instanceColor) markRange(particles.instanceColor, n * 3);
+      }
     },
     // 板の粒 (kizu の draw_puff_value / draw_mote_value) とカメラ (mm)。場面の光 (setEnv) の後に呼ぶ。
     setPuffs(groups, camera, moteGroups = [], resonance = null) {
@@ -5263,7 +5263,9 @@ export function createLook(canvasHost, materials = {}, values) {
           }
         }
         mesh.position.set((low[0] + high[0]) / 2, (low[1] + high[1]) / 2, (low[2] + high[2]) / 2);
-        for (const attribute of [pa, pb, pc, pd, pe]) attribute.needsUpdate = true;
+        if (n > 0) {
+          for (const attribute of [pa, pb, pc, pd, pe]) markRange(attribute, n * 4);
+        }
         mesh.geometry.instanceCount = n;
         mesh.visible = n > 0;
       };
@@ -5384,7 +5386,7 @@ export function createLook(canvasHost, materials = {}, values) {
         sd.array[i * 4 + 2] = s[11] < 0 ? s[14] : s[12] * M;
         sd.array[i * 4 + 3] = s[13] * M;
       }
-      for (const attr of [sa, sb, sc, sd]) attr.needsUpdate = true;
+      for (const attr of [sa, sb, sc, sd]) markRange(attr, n * 4);
       shaftGeometry.instanceCount = n;
       shaftMesh.visible = true;
     },

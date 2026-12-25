@@ -67,7 +67,564 @@ extern "browser" fn pcm_begin(slot: i32, sample_rate: i32, total_frames: i32) ->
 extern "browser" fn pcm_chunk(slot: i32, bytes: []u8) -> i32
 extern "browser" fn pcm_end(slot: i32) -> i32
 extern "browser" fn pcm_clear(slot: i32) -> void
+extern "browser" fn submit_frame(ptr: usize, words: i32) -> i32
+extern "browser" fn pcm_upload(slot: i32, sample_rate: i32, ptr: usize, frames: i32) -> i32
+fn cmd_put(var words: []i32, var pos: i64, v: i32) -> void {
+    if pos < mem::count<i32>(words) {
+        words[pos] = v;
+        pos = pos + 1;
+    }
+}
+
+fn estimate_frame_words(var frame: Frame) -> i64 {
+    var total: i64 = 256;
+    total = total + frame.scene.count * 20;
+    total = total + frame.scene.models * 12;
+    total = total + frame.scene.marks * 7;
+    total = total + frame.scene.lights * 13;
+    total = total + frame.scene.meshes * 19;
+    total = total + frame.scene.auras * 8;
+    total = total + frame.scene.morphs * 4;
+    total = total + frame.scene.bursts * 26;
+    total = total + frame.scene.puffs * (puff_stride() + 2);
+    total = total + frame.scene.waters * (water_stride() + 2) + frame.scene.water_ripples * 8 + frame.scene.water_obstacles * 5;
+    if has_optics(frame.scene) {
+        for 0..opt_kinds() |kind| {
+            let cnt = opt_count(frame.scene, kind);
+            if cnt > 0 {
+                total = total + 4 + cnt * opt_stride(kind);
+            }
+        }
+    }
+    total = total + frame.scene.views * 11;
+    total = total + frame.overlay.count * 35 + frame.overlay.args_used * 6;
+    total = total + frame.sound.count * 4 + max_loops() * 4 + 32;
+    total = total + frame.notes.count * 5;
+    return total;
+}
+
+fn pack_arg(var o: Overlay, at: i64, var words: []i32, var pos: i64) -> void {
+    var value = o.arg_value[at];
+    var negative: i32 = 0;
+    if value < 0 {
+        value = -value;
+        negative = 1;
+    }
+    cmd_put(var words, var pos, o.arg_kind[at]);
+    cmd_put(var words, var pos, cast<i32>(value / 67108864));
+    cmd_put(var words, var pos, cast<i32>(value % 67108864));
+    cmd_put(var words, var pos, negative);
+    cmd_put(var words, var pos, o.arg_extra[at]);
+}
+
+fn pack_scene(var scene: Scene, var words: []i32, var pos: i64) -> void {
+    if scene.shapes_lost > 0 {
+        cmd_put(var words, var pos, 1);
+        cmd_put(var words, var pos, cast<i32>(scene.shapes_lost));
+    }
+    if scene.count > 0 {
+        cmd_put(var words, var pos, 2);
+        cmd_put(var words, var pos, cast<i32>(scene.count));
+        for 0..scene.count |i| {
+            let surf = shape_surfaced(scene, i);
+            let add = shape_adding(scene, i);
+            var fl: i32 = 0;
+            if surf {
+                fl = fl | 1;
+            }
+            if add {
+                fl = fl | 2;
+            }
+            cmd_put(var words, var pos, fl);
+            cmd_put(var words, var pos, scene.x[i]);
+            cmd_put(var words, var pos, scene.y[i]);
+            cmd_put(var words, var pos, scene.z[i]);
+            cmd_put(var words, var pos, scene.w[i]);
+            cmd_put(var words, var pos, scene.h[i]);
+            cmd_put(var words, var pos, scene.d[i]);
+            cmd_put(var words, var pos, scene.yaw[i]);
+            cmd_put(var words, var pos, scene.pitch[i]);
+            cmd_put(var words, var pos, scene.roll[i]);
+            cmd_put(var words, var pos, cast<i32>(scene.color[i]));
+            cmd_put(var words, var pos, scene.material[i]);
+            cmd_put(var words, var pos, scene.shape[i]);
+            cmd_put(var words, var pos, scene.alpha[i]);
+            if surf {
+                cmd_put(var words, var pos, scene.srough[i]);
+                cmd_put(var words, var pos, scene.sspecular[i]);
+                cmd_put(var words, var pos, cast<i32>(shape_fresnel(scene, i)));
+            }
+            if add {
+                cmd_put(var words, var pos, scene.sblend[i]);
+            }
+        }
+    }
+    if scene.models > 0 {
+        cmd_put(var words, var pos, 3);
+        cmd_put(var words, var pos, cast<i32>(scene.models));
+        for 0..scene.models |i| {
+            cmd_put(var words, var pos, scene.mid[i]);
+            cmd_put(var words, var pos, scene.mkind[i]);
+            cmd_put(var words, var pos, scene.mx[i]);
+            cmd_put(var words, var pos, scene.my[i]);
+            cmd_put(var words, var pos, scene.mz[i]);
+            cmd_put(var words, var pos, scene.myaw[i]);
+            cmd_put(var words, var pos, scene.mpitch[i]);
+            cmd_put(var words, var pos, scene.mroll[i]);
+            cmd_put(var words, var pos, cast<i32>(scene.mcolor[i]));
+            cmd_put(var words, var pos, scene.mbits[i]);
+            cmd_put(var words, var pos, scene.mvalue[i]);
+        }
+    }
+    if scene.marks > 0 {
+        cmd_put(var words, var pos, 4);
+        cmd_put(var words, var pos, cast<i32>(scene.marks));
+        for 0..scene.marks |i| {
+            cmd_put(var words, var pos, scene.kid[i]);
+            cmd_put(var words, var pos, scene.ka[i]);
+            cmd_put(var words, var pos, scene.kb[i]);
+            cmd_put(var words, var pos, scene.kc[i]);
+            cmd_put(var words, var pos, scene.kd[i]);
+            cmd_put(var words, var pos, scene.ke[i]);
+        }
+    }
+    if scene.lights > 0 {
+        cmd_put(var words, var pos, 5);
+        cmd_put(var words, var pos, cast<i32>(scene.lights));
+        for 0..scene.lights |i| {
+            if scene.lcone[i] > 0 {
+                cmd_put(var words, var pos, 1);
+                cmd_put(var words, var pos, scene.lx[i]);
+                cmd_put(var words, var pos, scene.ly[i]);
+                cmd_put(var words, var pos, scene.lz[i]);
+                cmd_put(var words, var pos, scene.ldx[i]);
+                cmd_put(var words, var pos, scene.ldy[i]);
+                cmd_put(var words, var pos, scene.ldz[i]);
+                cmd_put(var words, var pos, cast<i32>(scene.lcolor[i]));
+                cmd_put(var words, var pos, scene.lpower[i]);
+                cmd_put(var words, var pos, scene.lrange[i]);
+                cmd_put(var words, var pos, scene.lcone[i]);
+                cmd_put(var words, var pos, scene.lshadow[i]);
+            } else {
+                cmd_put(var words, var pos, 0);
+                cmd_put(var words, var pos, scene.lx[i]);
+                cmd_put(var words, var pos, scene.ly[i]);
+                cmd_put(var words, var pos, scene.lz[i]);
+                cmd_put(var words, var pos, cast<i32>(scene.lcolor[i]));
+                cmd_put(var words, var pos, scene.lpower[i]);
+                cmd_put(var words, var pos, scene.lrange[i]);
+            }
+        }
+    }
+    if scene.meshes_lost > 0 {
+        cmd_put(var words, var pos, 6);
+        cmd_put(var words, var pos, cast<i32>(scene.meshes_lost));
+    }
+    if scene.meshes > 0 {
+        cmd_put(var words, var pos, 7);
+        cmd_put(var words, var pos, cast<i32>(scene.meshes));
+        for 0..scene.meshes |i| {
+            let b = i * 9;
+            cmd_put(var words, var pos, scene.gid[i]);
+            cmd_put(var words, var pos, scene.gx[i]);
+            cmd_put(var words, var pos, scene.gy[i]);
+            cmd_put(var words, var pos, scene.gz[i]);
+            for 0..9 |k| {
+                cmd_put(var words, var pos, scene.gbasis[b + k]);
+            }
+            cmd_put(var words, var pos, scene.gscale[i]);
+            cmd_put(var words, var pos, cast<i32>(scene.gcolor[i]));
+            cmd_put(var words, var pos, scene.gglow[i]);
+            cmd_put(var words, var pos, scene.gspecular[i]);
+            cmd_put(var words, var pos, cast<i32>(mesh_fresnel(scene, i)));
+        }
+    }
+    if scene.auras > 0 {
+        cmd_put(var words, var pos, 8);
+        cmd_put(var words, var pos, cast<i32>(scene.auras));
+        for 0..scene.auras |i| {
+            cmd_put(var words, var pos, scene.amesh[i]);
+            cmd_put(var words, var pos, cast<i32>(scene.acolor[i]));
+            cmd_put(var words, var pos, scene.astrength[i]);
+            cmd_put(var words, var pos, scene.awidth[i]);
+            cmd_put(var words, var pos, scene.amode[i]);
+            cmd_put(var words, var pos, scene.ablend[i]);
+            cmd_put(var words, var pos, scene.atime[i]);
+        }
+    }
+    if scene.auras_lost > 0 {
+        cmd_put(var words, var pos, 9);
+        cmd_put(var words, var pos, cast<i32>(scene.auras_lost));
+    }
+    if scene.morphs > 0 {
+        cmd_put(var words, var pos, 10);
+        cmd_put(var words, var pos, cast<i32>(scene.morphs));
+        for 0..scene.morphs |i| {
+            cmd_put(var words, var pos, scene.mph_mesh[i]);
+            cmd_put(var words, var pos, scene.mph_target[i]);
+            cmd_put(var words, var pos, scene.mph_weight[i]);
+        }
+    }
+    if scene.morphs_lost > 0 {
+        cmd_put(var words, var pos, 11);
+        cmd_put(var words, var pos, cast<i32>(scene.morphs_lost));
+    }
+    if scene.bursts > 0 {
+        cmd_put(var words, var pos, 12);
+        cmd_put(var words, var pos, cast<i32>(scene.bursts));
+        for 0..scene.bursts |i| {
+            let mv = burst_moved(scene, i);
+            let st = burst_styled(scene, i);
+            var fl: i32 = 0;
+            if mv {
+                fl = fl | 1;
+            }
+            if st {
+                fl = fl | 2;
+            }
+            cmd_put(var words, var pos, fl);
+            cmd_put(var words, var pos, scene.bkind[i]);
+            cmd_put(var words, var pos, scene.bx[i]);
+            cmd_put(var words, var pos, scene.by[i]);
+            cmd_put(var words, var pos, scene.bz[i]);
+            cmd_put(var words, var pos, scene.bdx[i]);
+            cmd_put(var words, var pos, scene.bdy[i]);
+            cmd_put(var words, var pos, scene.bdz[i]);
+            cmd_put(var words, var pos, cast<i32>(scene.bcolor[i]));
+            cmd_put(var words, var pos, scene.bcount[i]);
+            cmd_put(var words, var pos, scene.bage[i]);
+            cmd_put(var words, var pos, scene.blife[i]);
+            cmd_put(var words, var pos, scene.bspeed[i]);
+            cmd_put(var words, var pos, scene.bsize[i]);
+            cmd_put(var words, var pos, scene.bseed[i]);
+            if mv {
+                cmd_put(var words, var pos, scene.bgravity[i]);
+                cmd_put(var words, var pos, scene.bdrag[i]);
+                cmd_put(var words, var pos, scene.bfloor[i]);
+                cmd_put(var words, var pos, scene.bbounce[i]);
+                cmd_put(var words, var pos, scene.bflags[i]);
+            }
+            if st {
+                cmd_put(var words, var pos, scene.bstreak[i]);
+                cmd_put(var words, var pos, scene.bstreak_min[i]);
+                cmd_put(var words, var pos, scene.bstreak_width[i]);
+                cmd_put(var words, var pos, scene.bglow[i]);
+            }
+        }
+    }
+    if scene.bursts_lost > 0 {
+        cmd_put(var words, var pos, 13);
+        cmd_put(var words, var pos, cast<i32>(scene.bursts_lost));
+    }
+    if scene.puffs > 0 {
+        let stride = puff_stride();
+        cmd_put(var words, var pos, 14);
+        cmd_put(var words, var pos, cast<i32>(scene.puffs));
+        cmd_put(var words, var pos, cast<i32>(stride));
+        for 0..scene.puffs * stride |k| {
+            cmd_put(var words, var pos, scene.pf[k]);
+        }
+    }
+    if scene.waters > 0 {
+        let stride = water_stride();
+        cmd_put(var words, var pos, 15);
+        cmd_put(var words, var pos, cast<i32>(scene.waters));
+        cmd_put(var words, var pos, cast<i32>(stride));
+        for 0..scene.waters * stride |k| {
+            cmd_put(var words, var pos, scene.wt[k]);
+        }
+        cmd_put(var words, var pos, cast<i32>(scene.water_ripples));
+        for 0..scene.water_ripples |i| {
+            let at = i * water_ripple_stride();
+            for 0..7 |k| {
+                cmd_put(var words, var pos, scene.wr[at + k]);
+            }
+        }
+        cmd_put(var words, var pos, cast<i32>(scene.water_obstacles));
+        for 0..scene.water_obstacles |i| {
+            let at = i * water_obstacle_stride();
+            for 0..4 |k| {
+                cmd_put(var words, var pos, scene.wo[at + k]);
+            }
+        }
+    }
+    if scene.env {
+        cmd_put(var words, var pos, 16);
+        cmd_put(var words, var pos, cast<i32>(scene.env_sky));
+        cmd_put(var words, var pos, cast<i32>(scene.env_ground));
+        cmd_put(var words, var pos, scene.env_ambient);
+        cmd_put(var words, var pos, cast<i32>(scene.sun_color));
+        cmd_put(var words, var pos, scene.sun_power);
+        cmd_put(var words, var pos, scene.exposure);
+    }
+    if scene.sky {
+        cmd_put(var words, var pos, 17);
+        cmd_put(var words, var pos, scene.sky_zenith[0]);
+        cmd_put(var words, var pos, scene.sky_zenith[1]);
+        cmd_put(var words, var pos, scene.sky_zenith[2]);
+        cmd_put(var words, var pos, scene.sky_horizon[0]);
+        cmd_put(var words, var pos, scene.sky_horizon[1]);
+        cmd_put(var words, var pos, scene.sky_horizon[2]);
+        cmd_put(var words, var pos, cast<i32>(scene.fog_color));
+        cmd_put(var words, var pos, scene.fog_near);
+        cmd_put(var words, var pos, scene.fog_far);
+    }
+    if scene.clouds {
+        cmd_put(var words, var pos, 18);
+        cmd_put(var words, var pos, scene.cloud_amount);
+        for 0..3 |k| {
+            cmd_put(var words, var pos, scene.cloud_lit[k]);
+        }
+        for 0..3 |k| {
+            cmd_put(var words, var pos, scene.cloud_shade[k]);
+        }
+    }
+    if scene.fog {
+        cmd_put(var words, var pos, 19);
+        cmd_put(var words, var pos, scene.fog_density);
+    }
+    if scene.shaders_lost > 0 {
+        cmd_put(var words, var pos, 20);
+        cmd_put(var words, var pos, cast<i32>(scene.shaders_lost));
+    }
+    if has_optics(scene) {
+        for 0..opt_kinds() |kind| {
+            let count = opt_count(scene, kind);
+            if count > 0 {
+                let stride = opt_stride(kind);
+                cmd_put(var words, var pos, 21);
+                cmd_put(var words, var pos, cast<i32>(kind));
+                cmd_put(var words, var pos, cast<i32>(count));
+                cmd_put(var words, var pos, cast<i32>(stride));
+                for 0..count * stride |idx| {
+                    cmd_put(var words, var pos, opt_at(scene, kind, idx));
+                }
+            }
+        }
+    }
+    cmd_put(var words, var pos, 22);
+    cmd_put(var words, var pos, scene.eye[0]);
+    cmd_put(var words, var pos, scene.eye[1]);
+    cmd_put(var words, var pos, scene.eye[2]);
+    cmd_put(var words, var pos, scene.target[0]);
+    cmd_put(var words, var pos, scene.target[1]);
+    cmd_put(var words, var pos, scene.target[2]);
+    cmd_put(var words, var pos, scene.fov);
+    if scene.views > 0 {
+        cmd_put(var words, var pos, 23);
+        cmd_put(var words, var pos, cast<i32>(scene.views));
+        for 0..scene.views |k| {
+            cmd_put(var words, var pos, scene.view_slot[k]);
+            cmd_put(var words, var pos, scene.view_eye[k * 3]);
+            cmd_put(var words, var pos, scene.view_eye[k * 3 + 1]);
+            cmd_put(var words, var pos, scene.view_eye[k * 3 + 2]);
+            cmd_put(var words, var pos, scene.view_target[k * 3]);
+            cmd_put(var words, var pos, scene.view_target[k * 3 + 1]);
+            cmd_put(var words, var pos, scene.view_target[k * 3 + 2]);
+            cmd_put(var words, var pos, scene.view_fov[k]);
+            cmd_put(var words, var pos, scene.view_width[k]);
+            cmd_put(var words, var pos, scene.view_height[k]);
+        }
+    }
+}
+
+fn pack_overlay(var o: Overlay, var words: []i32, var pos: i64) -> void {
+    cmd_put(var words, var pos, 24);
+    cmd_put(var words, var pos, o.grid);
+    cmd_put(var words, var pos, o.text_cell);
+    cmd_put(var words, var pos, cast<i32>(o.count));
+    for 0..o.count |i| {
+        let flag_pos = pos;
+        var fl: i32 = 0;
+        if o.font[i] != 0 {
+            fl = fl | 1;
+        }
+        if o.blend[i] != 0 {
+            fl = fl | 2;
+        }
+        if o.line_step[i] != 0 {
+            fl = fl | 4;
+        }
+        cmd_put(var words, var pos, fl);
+        cmd_put(var words, var pos, o.kind[i]);
+        cmd_put(var words, var pos, o.key[i]);
+        cmd_put(var words, var pos, o.x[i]);
+        cmd_put(var words, var pos, o.y[i]);
+        cmd_put(var words, var pos, o.w[i]);
+        cmd_put(var words, var pos, o.h[i]);
+        cmd_put(var words, var pos, o.rot[i]);
+        cmd_put(var words, var pos, cast<i32>(o.color[i]));
+        cmd_put(var words, var pos, o.alpha[i]);
+        cmd_put(var words, var pos, o.alpha2[i]);
+        cmd_put(var words, var pos, o.line[i]);
+        cmd_put(var words, var pos, o.line2[i]);
+        cmd_put(var words, var pos, cast<i32>(o.stroke[i]));
+        cmd_put(var words, var pos, o.dash[i]);
+        cmd_put(var words, var pos, o.align[i]);
+        cmd_put(var words, var pos, o.text[i]);
+        cmd_put(var words, var pos, o.name[i]);
+        cmd_put(var words, var pos, o.a[i]);
+        cmd_put(var words, var pos, o.b[i]);
+        cmd_put(var words, var pos, o.c[i]);
+        cmd_put(var words, var pos, o.button[i]);
+        cmd_put(var words, var pos, cast<i32>(o.shadow[i]));
+        cmd_put(var words, var pos, o.shadow_x[i]);
+        cmd_put(var words, var pos, o.shadow_y[i]);
+        cmd_put(var words, var pos, o.flip[i]);
+        cmd_put(var words, var pos, o.clip_x[i]);
+        cmd_put(var words, var pos, o.clip_y[i]);
+        cmd_put(var words, var pos, o.clip_w[i]);
+        cmd_put(var words, var pos, o.clip_h[i]);
+        if o.font[i] != 0 {
+            cmd_put(var words, var pos, cast<i32>(o.font[i]));
+        }
+        if o.blend[i] != 0 {
+            cmd_put(var words, var pos, cast<i32>(o.blend[i]));
+        }
+        if o.line_step[i] != 0 {
+            cmd_put(var words, var pos, o.line_step[i]);
+        }
+        if o.arg_from[i] >= 0 {
+            let count_pos = pos;
+            cmd_put(var words, var pos, 0);
+            var emitted: i32 = 0;
+            var at = cast<i64>(o.arg_from[i]);
+            var left = cast<i64>(o.arg_count[i]);
+            while left > 0 and at < o.args_used {
+                pack_arg(var o, at, var words, var pos);
+                emitted = emitted + 1;
+                if o.arg_kind[at] != arg_kind_chunk() {
+                    left = left - 1;
+                }
+                at = at + 1;
+                while at < o.args_used and o.arg_kind[at] == arg_kind_chunk() {
+                    pack_arg(var o, at, var words, var pos);
+                    emitted = emitted + 1;
+                    at = at + 1;
+                }
+            }
+            if emitted > 0 {
+                if flag_pos < mem::count<i32>(words) {
+                    words[flag_pos] = fl | 8;
+                }
+                if count_pos < mem::count<i32>(words) {
+                    words[count_pos] = emitted;
+                }
+            } else {
+                pos = count_pos;
+            }
+        }
+    }
+}
+
+fn pack_sound(var sound: Sound, var words: []i32, var pos: i64) -> void {
+    cmd_put(var words, var pos, 25);
+    let fresh = sound_pending(sound);
+    if fresh {
+        cmd_put(var words, var pos, cast<i32>(sound.count));
+        for 0..sound.count |k| {
+            cmd_put(var words, var pos, sound.id[k]);
+            cmd_put(var words, var pos, sound.gain[k]);
+            cmd_put(var words, var pos, sound.pitch[k]);
+        }
+    } else {
+        cmd_put(var words, var pos, 0);
+    }
+    var now: i32 = 0;
+    if sound.song_now {
+        now = 1;
+    }
+    var cut: i32 = 0;
+    if fresh and sound.cut {
+        cut = 1;
+    }
+    var muted: i32 = 0;
+    if sound.muted {
+        muted = 1;
+    }
+    cmd_put(var words, var pos, cast<i32>(sound.song));
+    cmd_put(var words, var pos, now);
+    cmd_put(var words, var pos, sound.layer);
+    cmd_put(var words, var pos, sound.rate);
+    cmd_put(var words, var pos, cut);
+    cmd_put(var words, var pos, sound.level);
+    cmd_put(var words, var pos, muted);
+    cmd_put(var words, var pos, sound.music_gain);
+    cmd_put(var words, var pos, sound.fade_ms);
+    for 0..8 |k| {
+        cmd_put(var words, var pos, cast<i32>(layer_volume(sound, k)));
+    }
+    var watch: i32 = 0;
+    if sound.watch {
+        watch = 1;
+    }
+    cmd_put(var words, var pos, watch);
+    cmd_put(var words, var pos, sound.speed);
+    cmd_put(var words, var pos, cast<i32>(max_loops()));
+    for 0..max_loops() |k| {
+        cmd_put(var words, var pos, sound.loop_id[k]);
+        cmd_put(var words, var pos, sound.loop_gain[k]);
+        cmd_put(var words, var pos, sound.loop_pitch[k]);
+    }
+}
+
+fn pack_frame(var frame: Frame, var words: []i32) -> i64 {
+    var pos: i64 = 0;
+    pack_scene(var frame.scene, var words, var pos);
+    pack_overlay(var frame.overlay, var words, var pos);
+    pack_sound(var frame.sound, var words, var pos);
+    cmd_put(var words, var pos, 26);
+    cmd_put(var words, var pos, cast<i32>(frame.cursor));
+    cmd_put(var words, var pos, cast<i32>(frame.cursor_image));
+    cmd_put(var words, var pos, cast<i32>(frame.cursor_x));
+    cmd_put(var words, var pos, cast<i32>(frame.cursor_y));
+    cmd_put(var words, var pos, cast<i32>(frame.cursor_scale));
+    if notes_pending(frame.notes) and frame.notes.count > 0 {
+        cmd_put(var words, var pos, 27);
+        cmd_put(var words, var pos, cast<i32>(frame.notes.count));
+        for 0..frame.notes.count |k| {
+            cmd_put(var words, var pos, cast<i32>(frame.notes.kind[k]));
+            cmd_put(var words, var pos, cast<i32>(frame.notes.a[k]));
+            cmd_put(var words, var pos, cast<i32>(frame.notes.b[k]));
+            cmd_put(var words, var pos, cast<i32>(frame.notes.c[k]));
+        }
+    }
+    return pos;
+}
+
 pub fn emit_frame(var frame: Frame) -> void {
+    if frame.cmd_mode == 0 {
+        if unsafe submit_frame(0, 0) == 1 {
+            frame.cmd_mode = 1;
+        } else {
+            frame.cmd_mode = -1;
+        }
+    }
+    if frame.cmd_mode == 1 {
+        let need = estimate_frame_words(var frame);
+        if frame.cmd_ptr == 0 or need > frame.cmd_cap {
+            var cap: i64 = 16384;
+            if frame.cmd_cap > cap {
+                cap = frame.cmd_cap;
+            }
+            while cap < need {
+                cap = cap * 2;
+            }
+            let addr = heap_zeroed(cast<usize>(cap * 4));
+            if addr != 0 {
+                frame.cmd_ptr = addr;
+                frame.cmd_cap = cap;
+            }
+        }
+        if frame.cmd_ptr != 0 and need <= frame.cmd_cap {
+            var words = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<i32>>(frame.cmd_ptr), frame.cmd_cap);
+            let used = pack_frame(var frame, var words);
+            if unsafe submit_frame(frame.cmd_ptr, cast<i32>(used)) == 1 {
+                frame_delivered(var frame);
+                return;
+            }
+        }
+    }
     emit_scene(frame.scene);
     emit_overlay(frame.overlay);
     emit_sound(frame.sound);
@@ -599,6 +1156,36 @@ pub fn web_set_pcm(slot: i64, stereo_samples: []f64, sample_rate: i64) -> bool {
     let frames = n / 2;
     if frames > 2147483647 {
         return false;
+    }
+    if unsafe pcm_upload(-1, 0, 0, 0) == 1 {
+        let allocator = mem::page_allocator();
+        var packed = array::new_alloc<f32>(allocator);
+        defer packed.deinit(allocator);
+        var ok = true;
+        if packed.reserve_alloc(allocator, n) {} else |err| {
+            match err {
+                OutOfMemory => {
+                    ok = false;
+                },
+            }
+        }
+        if ok {
+            for 0..n |k| {
+                if ok {
+                    if packed.push_alloc(allocator, clamp_pcm_sample(stereo_samples[k])) {} else |err| {
+                        match err {
+                            OutOfMemory => {
+                                ok = false;
+                            },
+                        }
+                    }
+                }
+            }
+        }
+        if ok and packed.len() == n {
+            let slice = packed.as_slice();
+            return unsafe pcm_upload(cast<i32>(slot), cast<i32>(sample_rate), unsafe int_from_ptr<usize>(ptr_of(slice)), cast<i32>(frames)) != 0;
+        }
     }
     // SAFETY: pcm_begin receives scalars only.
     if unsafe pcm_begin(cast<i32>(slot), cast<i32>(sample_rate), cast<i32>(frames)) == 0 {
