@@ -1,3 +1,4 @@
+import std::array;
 import std::float;
 import std::math;
 import std::mem;
@@ -3095,7 +3096,7 @@ pub fn dynamic_meshes_done(o: Objc, var gpu: Gpu) -> void {
 
 fn ensure_model_maps(var models: Models) -> usize {
     if models.maps_ptr == 0 {
-        models.maps_ptr = heap_zeroed(mem::size_of<ModelMaps>());
+        models.maps_ptr = unsafe calloc(1, mem::size_of<ModelMaps>());
     }
     return models.maps_ptr;
 }
@@ -4032,14 +4033,164 @@ fn pipeline(o: Objc, gpu: Gpu, vertex: ptr<const u8>, fragment: ptr<const u8>, b
     return pipeline_of(o, gpu, vertex, fragment, blend, false);
 }
 
+fn drop_obj(o: Objc, handle: usize) -> void {
+    if handle != 0 {
+        send0(o, handle, c"release");
+    }
+}
+
+fn collect_unique_handle(var seen: array::Array<usize>, h: usize) -> void {
+    if h == 0 {
+        return;
+    }
+    {
+        let slice = seen.as_slice();
+        for 0..seen.len() |i| {
+            if slice[i] == h {
+                return;
+            }
+        }
+    }
+    let allocator = mem::page_allocator();
+    if seen.push_alloc(allocator, h) {} else |_err| {}
+}
+
+fn release_models(o: Objc, var models: Models) -> void {
+    let allocator = mem::page_allocator();
+    var seen = array::new_alloc<usize>(allocator);
+    defer seen.deinit(allocator);
+    for 0..256 |id| {
+        drop_obj(o, models.verts[id]);
+        drop_obj(o, models.index[id]);
+        drop_obj(o, models.morphs[id]);
+        models.verts[id] = 0;
+        models.index[id] = 0;
+        models.morphs[id] = 0;
+        models.morph_count[id] = 0;
+        models.vert_count[id] = 0;
+    }
+    for 0..2048 |k| {
+        collect_unique_handle(var seen, models.skin[k]);
+        models.skin[k] = 0;
+    }
+    if models.maps_ptr != 0 {
+        let mp = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<ModelMaps>>(models.maps_ptr), 1);
+        for 0..2048 |k| {
+            collect_unique_handle(var seen, mp[0].normal_map[k]);
+            collect_unique_handle(var seen, mp[0].mr_map[k]);
+            collect_unique_handle(var seen, mp[0].ao_map[k]);
+            collect_unique_handle(var seen, mp[0].emissive_map[k]);
+            mp[0].normal_map[k] = 0;
+            mp[0].mr_map[k] = 0;
+            mp[0].ao_map[k] = 0;
+            mp[0].emissive_map[k] = 0;
+        }
+        unsafe free(models.maps_ptr);
+        models.maps_ptr = 0;
+    }
+    {
+        let uniq = seen.as_slice();
+        for 0..seen.len() |i| {
+            drop_obj(o, uniq[i]);
+        }
+    }
+    models.total = 0;
+    models.loaded = 0;
+}
+
+pub fn close_gpu(o: Objc, var gpu: Gpu) -> void {
+    dynamic_meshes_done(o, var gpu);
+    views_done(o, var gpu);
+    photos_done(o, var gpu);
+    release_models(o, var gpu.meshes);
+    drop_obj(o, gpu.shapes);
+    drop_obj(o, gpu.sky);
+    drop_obj(o, gpu.layer);
+    drop_obj(o, gpu.depth_less);
+    drop_obj(o, gpu.depth_always);
+    drop_obj(o, gpu.depth_read);
+    drop_obj(o, gpu.verts);
+    for 0..4 |k| {
+        drop_obj(o, gpu.instances[k]);
+        drop_obj(o, gpu.puff_buffer[k]);
+        drop_obj(o, gpu.ov_shapes[k]);
+        drop_obj(o, gpu.ov_quads[k]);
+        drop_obj(o, gpu.spots[k]);
+        gpu.instances[k] = 0;
+        gpu.puff_buffer[k] = 0;
+        gpu.ov_shapes[k] = 0;
+        gpu.ov_quads[k] = 0;
+        gpu.spots[k] = 0;
+    }
+    drop_obj(o, gpu.clear);
+    drop_obj(o, gpu.puff);
+    drop_obj(o, gpu.water);
+    drop_obj(o, gpu.shaft);
+    drop_obj(o, gpu.optics_pipe);
+    drop_obj(o, gpu.game_pipe);
+    drop_obj(o, gpu.swap_tex);
+    drop_obj(o, gpu.behind);
+    drop_obj(o, gpu.motion_tex);
+    drop_obj(o, gpu.motion_shape);
+    drop_obj(o, gpu.motion_mesh);
+    drop_obj(o, gpu.opt_tex);
+    drop_obj(o, gpu.ov_shape);
+    drop_obj(o, gpu.ov_shape_add);
+    drop_obj(o, gpu.ov_quad);
+    drop_obj(o, gpu.ov_quad_add);
+    drop_obj(o, gpu.ov_pano);
+    drop_obj(o, gpu.ov_pano_add);
+    drop_obj(o, gpu.i420_pipe);
+    drop_obj(o, gpu.caster);
+    drop_obj(o, gpu.shadow);
+    drop_obj(o, gpu.mesh);
+    drop_obj(o, gpu.leaf);
+    drop_obj(o, gpu.relief);
+    drop_obj(o, gpu.leaf_caster);
+    drop_obj(o, gpu.glass);
+    drop_obj(o, gpu.aura);
+    drop_obj(o, gpu.mesh_caster);
+    drop_obj(o, gpu.seen);
+    drop_obj(o, gpu.dim);
+    drop_obj(o, gpu.dimmer);
+    drop_obj(o, gpu.blur);
+    drop_obj(o, gpu.chain);
+    drop_obj(o, gpu.compat_filter);
+    drop_obj(o, gpu.compat_down);
+    drop_obj(o, gpu.compat_up);
+    drop_obj(o, gpu.join);
+    drop_obj(o, gpu.join_post);
+    drop_obj(o, gpu.ldr);
+    drop_obj(o, gpu.hdr);
+    drop_obj(o, gpu.hdr_many);
+    for 0..7 |k| {
+        drop_obj(o, gpu.glow_a[k]);
+        drop_obj(o, gpu.glow_b[k]);
+        gpu.glow_a[k] = 0;
+        gpu.glow_b[k] = 0;
+    }
+    drop_obj(o, gpu.white);
+    drop_obj(o, gpu.depth);
+    drop_obj(o, gpu.color);
+    drop_obj(o, gpu.photo);
+    drop_obj(o, gpu.library);
+    drop_obj(o, gpu.queue);
+    drop_obj(o, gpu.device);
+    gpu.library = 0;
+    gpu.queue = 0;
+    gpu.device = 0;
+}
+
 fn pipeline_of(o: Objc, gpu: Gpu, vertex: ptr<const u8>, fragment: ptr<const u8>, blend: bool, mark: bool) -> usize {
     let device = gpu.device;
     let library = gpu.library;
     let pixels = gpu.pixels;
     let desc = send0(o, send0(o, class(c"MTLRenderPipelineDescriptor"), c"alloc"), c"init");
     send1(o, desc, c"setRasterSampleCount:", gpu.samples);
-    send1(o, desc, c"setVertexFunction:", function(o, library, vertex));
-    send1(o, desc, c"setFragmentFunction:", function(o, library, fragment));
+    let vf = function(o, library, vertex);
+    let ff = function(o, library, fragment);
+    send1(o, desc, c"setVertexFunction:", vf);
+    send1(o, desc, c"setFragmentFunction:", ff);
     let color = send1(o, send0(o, desc, c"colorAttachments"), c"objectAtIndexedSubscript:", 0);
     send1(o, color, c"setPixelFormat:", pixels);
     let strong = send1(o, send0(o, desc, c"colorAttachments"), c"objectAtIndexedSubscript:", 1);
@@ -4058,6 +4209,8 @@ fn pipeline_of(o: Objc, gpu: Gpu, vertex: ptr<const u8>, fragment: ptr<const u8>
         print("mac: the render pipeline was not made");
         print_error(o, error.value);
     }
+    drop_obj(o, vf);
+    drop_obj(o, ff);
     send0(o, desc, c"release");
     return made;
 }
@@ -4080,8 +4233,10 @@ fn blend_add_rgb(o: Objc, color: usize) -> void {
 
 fn flat_pipeline_mode(o: Objc, device: usize, library: usize, vertex: ptr<const u8>, fragment: ptr<const u8>, pixels: usize, mode: i64) -> usize {
     let desc = send0(o, send0(o, class(c"MTLRenderPipelineDescriptor"), c"alloc"), c"init");
-    send1(o, desc, c"setVertexFunction:", function(o, library, vertex));
-    send1(o, desc, c"setFragmentFunction:", function(o, library, fragment));
+    let vf = function(o, library, vertex);
+    let ff = function(o, library, fragment);
+    send1(o, desc, c"setVertexFunction:", vf);
+    send1(o, desc, c"setFragmentFunction:", ff);
     let color = send1(o, send0(o, desc, c"colorAttachments"), c"objectAtIndexedSubscript:", 0);
     send1(o, color, c"setPixelFormat:", pixels);
     if mode == 1 {
@@ -4095,6 +4250,8 @@ fn flat_pipeline_mode(o: Objc, device: usize, library: usize, vertex: ptr<const 
         print("mac: the flat pipeline was not made");
         print_error(o, error.value);
     }
+    drop_obj(o, vf);
+    drop_obj(o, ff);
     send0(o, desc, c"release");
     return made;
 }
@@ -4108,21 +4265,32 @@ fn flat_pipeline(o: Objc, device: usize, library: usize, vertex: ptr<const u8>, 
 
 fn shadow_pipeline(o: Objc, device: usize, library: usize, vertex: ptr<const u8>, cuts: bool, leaves: bool, motion: bool) -> usize {
     let desc = send0(o, send0(o, class(c"MTLRenderPipelineDescriptor"), c"alloc"), c"init");
-    send1(o, desc, c"setVertexFunction:", function(o, library, vertex));
+    let vf = function(o, library, vertex);
+    var ff: usize = 0;
+    send1(o, desc, c"setVertexFunction:", vf);
     send1(o, desc, c"setDepthAttachmentPixelFormat:", 252);
     if motion {
         let color = send1(o, send0(o, desc, c"colorAttachments"), c"objectAtIndexedSubscript:", 0);
         send1(o, color, c"setPixelFormat:", 65);
-        if cuts { send1(o, desc, c"setFragmentFunction:", function(o, library, c"game_motion")); }
+        if cuts {
+            ff = function(o, library, c"game_motion");
+            send1(o, desc, c"setFragmentFunction:", ff);
+        }
     } else if leaves {
-        send1(o, desc, c"setFragmentFunction:", function(o, library, c"leaf_shadow_fragment"));
-    } else if cuts { send1(o, desc, c"setFragmentFunction:", function(o, library, c"mesh_shadow_fragment")); }
+        ff = function(o, library, c"leaf_shadow_fragment");
+        send1(o, desc, c"setFragmentFunction:", ff);
+    } else if cuts {
+        ff = function(o, library, c"mesh_shadow_fragment");
+        send1(o, desc, c"setFragmentFunction:", ff);
+    }
     var error = Out { value: 0 };
     let made = send1_error(o, device, c"newRenderPipelineStateWithDescriptor:error:", desc, var error);
     if made == 0 {
         print("mac: the shadow pipeline was not made");
         print_error(o, error.value);
     }
+    drop_obj(o, vf);
+    drop_obj(o, ff);
     send0(o, desc, c"release");
     return made;
 }
@@ -4196,7 +4364,9 @@ pub fn open_gpu(o: Objc, pixels: usize) -> Gpu {
     gpu.ov_pano = flat_pipeline_mode(o, device, library, c"ov_pano_vertex", c"ov_pano_fragment", 80, 1);
     gpu.ov_pano_add = flat_pipeline_mode(o, device, library, c"ov_pano_vertex", c"ov_pano_fragment", 80, 2);
     var compute_err = Out { value: 0 };
-    gpu.i420_pipe = send1_error(o, device, c"newComputePipelineStateWithFunction:error:", function(o, library, c"bgra_to_i420"), var compute_err);
+    let i420_fn = function(o, library, c"bgra_to_i420");
+    gpu.i420_pipe = send1_error(o, device, c"newComputePipelineStateWithFunction:error:", i420_fn, var compute_err);
+    drop_obj(o, i420_fn);
     if gpu.blur == 0 or gpu.chain == 0 or gpu.compat_filter == 0 or gpu.compat_down == 0 or gpu.compat_up == 0 or gpu.join == 0 or gpu.join_post == 0 or gpu.optics_pipe == 0 or gpu.shaft == 0 or gpu.water == 0 or gpu.photo == 0 or gpu.ov_shape == 0 or gpu.ov_shape_add == 0 or gpu.ov_quad == 0 or gpu.ov_quad_add == 0 or gpu.ov_pano == 0 or gpu.ov_pano_add == 0 or gpu.i420_pipe == 0 or gpu.dimmer == 0 or gpu.shapes == 0 or gpu.clear == 0 or gpu.puff == 0 or gpu.sky == 0 or gpu.layer == 0 or gpu.caster == 0 or gpu.mesh == 0 or gpu.leaf == 0 or gpu.relief == 0 or gpu.glass == 0 or gpu.mesh_caster == 0 or gpu.leaf_caster == 0 {
         gpu.failed = true;
         return gpu;
@@ -4380,16 +4550,16 @@ fn fit_depth(o: Objc, var gpu: Gpu, width: i64, height: i64, want_seen: bool, wa
     gpu.depth_height = height;
 }
 
-struct Camera {
-    eye: [3]f64,
-    front: [3]f64,
-    right: [3]f64,
-    up: [3]f64,
-    tan_half: f64,
-    aspect: f64,
+pub struct Camera {
+    pub eye: [3]f64,
+    pub front: [3]f64,
+    pub right: [3]f64,
+    pub up: [3]f64,
+    pub tan_half: f64,
+    pub aspect: f64,
 }
 
-fn camera_of(scene: Scene, aspect: f64) -> Camera {
+pub fn camera_of(scene: Scene, aspect: f64) -> Camera {
     var eye = [3]f64{};
     var front = [3]f64{};
     for 0..3 |k| {
@@ -4401,9 +4571,13 @@ fn camera_of(scene: Scene, aspect: f64) -> Camera {
         front[k] = front[k] / length;
     }
     var right = [3]f64{ -front[2], 0.0, front[0] };
-    let side = math::max<f64>(math::sqrt<f64>(right[0] * right[0] + right[2] * right[2]), 0.000001);
-    right[0] = right[0] / side;
-    right[2] = right[2] / side;
+    let side = math::sqrt<f64>(right[0] * right[0] + right[2] * right[2]);
+    if side < 0.00001 {
+        right = [3]f64{ 1.0, 0.0, 0.0 };
+    } else {
+        right[0] = right[0] / side;
+        right[2] = right[2] / side;
+    }
     let up = [3]f64{ right[1] * front[2] - right[2] * front[1], right[2] * front[0] - right[0] * front[2], right[0] * front[1] - right[1] * front[0] };
     var fov = cast<f64>(scene.fov) / 1000.0;
     if fov <= 0.0 {
@@ -4805,13 +4979,13 @@ fn spot_matrix(slot: i64) -> i64 {
     return 356 + (slot - 2) * 16;
 }
 
-struct Beam {
-    eye: [3]f64,
-    front: [3]f64,
-    right: [3]f64,
-    up: [3]f64,
-    wide: f64,
-    deep: f64,
+pub struct Beam {
+    pub eye: [3]f64,
+    pub front: [3]f64,
+    pub right: [3]f64,
+    pub up: [3]f64,
+    pub wide: f64,
+    pub deep: f64,
 }
 
 fn beam_matrix(beam: Beam, var out: [956]f32, at: i64) -> void {
@@ -4831,13 +5005,17 @@ fn beam_frustum(beam: Beam) -> Frustum {
     return Frustum { eye_x: beam.eye[0], eye_y: beam.eye[1], eye_z: beam.eye[2], fx: beam.front[0], fy: beam.front[1], fz: beam.front[2], rx: beam.right[0], ry: beam.right[1], rz: beam.right[2], ux: beam.up[0], uy: beam.up[1], uz: beam.up[2], tan_x: beam.wide, sec_x: 1.0, tan_y: beam.wide, sec_y: 1.0, active: true, box: true };
 }
 
-fn sun_beam(look: Look, eye: [3]f64, wide: f64) -> Beam {
+pub fn sun_beam(look: Look, eye: [3]f64, wide: f64) -> Beam {
     let sun = sun_of(look);
     let front = [3]f64{ -sun[0], -sun[1], -sun[2] };
     var right = [3]f64{ -front[2], 0.0, front[0] };
     let side = math::sqrt<f64>(right[0] * right[0] + right[2] * right[2]);
-    right[0] = right[0] / side;
-    right[2] = right[2] / side;
+    if side < 0.00001 {
+        right = [3]f64{ 1.0, 0.0, 0.0 };
+    } else {
+        right[0] = right[0] / side;
+        right[2] = right[2] / side;
+    }
     let up = [3]f64{ right[1] * front[2] - right[2] * front[1], right[2] * front[0] - right[0] * front[2], right[0] * front[1] - right[1] * front[0] };
     return Beam { eye: [3]f64{ eye[0], eye[1], eye[2] }, front: front, right: right, up: up, wide: wide, deep: math::max<f64>(look.shadow_far - 1.0, 1.0) };
 }

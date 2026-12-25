@@ -3954,7 +3954,9 @@ export function createLook(canvasHost, materials = {}, values) {
   const reach = spec.shadow.range;
   Object.assign(light.shadow.camera, { left: -reach, right: reach, top: reach, bottom: -reach, near: 1, far: spec.shadow.far });
   scene.add(light, light.target);
-  const shadowRight = new THREE.Vector3(sun.z, 0, -sun.x).normalize();
+  const shadowRight = new THREE.Vector3(sun.z, 0, -sun.x);
+  if (shadowRight.lengthSq() < 1e-10) shadowRight.set(1, 0, 0);
+  else shadowRight.normalize();
   const shadowUp = new THREE.Vector3().crossVectors(sun, shadowRight).normalize();
   const texel = (reach * 2) / spec.shadow.size;
   const snap = (v) => Math.round(v / texel) * texel;
@@ -4487,7 +4489,7 @@ export function createLook(canvasHost, materials = {}, values) {
   }
   function paint(copy, color$, glow, specular, fresnel, coat, sway) {
     const hasDio = dioramaActive || coat !== undefined || sway !== undefined;
-    const key = glow > 0 || color$ !== 0xffffff || specular !== 1000 || fresnel !== 1000 || coat !== undefined || sway !== undefined
+    const key = glow !== 0 || color$ !== 0xffffff || specular !== 1000 || fresnel !== 1000 || coat !== undefined || sway !== undefined
       ? `${color$}/${glow}/${specular}/${fresnel}/${coat ? `${coat.clearcoat}:${coat.rough}:${coat.subsurface}:${coat.color}` : ""}/${sway ? `${sway.sway}:${sway.pulse}:${sway.anchor}` : ""}`
       : 0;
     if (copy.key === key && (!hasDio || copy.dioramaReady)) return;

@@ -58,19 +58,36 @@ export function keyCode(event) {
   return 0;
 }
 
-export function bindKeyboard({ targetWindow, editor, takesKey = () => false, isCaptured, stage, canvas, layer, watch, unlock, send }) {
+export function bindKeyboard({ targetWindow, editor, takesKey = () => false, isCaptured, stage, canvas, layer, watch, unlock, send, onRelease }) {
+  const held = new Map();
+  function releaseAll() {
+    for (const code of held.values()) {
+      if (code !== 0) send(EVENT.keyUp, code);
+    }
+    held.clear();
+    onRelease?.();
+  }
   targetWindow.addEventListener("keydown", watch.guard("keydown", (event) => {
     if (takesKey(event, true) || editor.takesKey(event, true) || (!isCaptured() && isStageOverlayTarget(event.target, stage, canvas, layer)) || event.repeat) return;
     const code = keyCode(event);
     if (code === 0) return;
     if (code === 32 || code === 13 || code === 9 || (code >= 37 && code <= 40)) event.preventDefault();
+    held.set(event.code ?? String(code), code);
     unlock();
     send(EVENT.key, code, (event.shiftKey ? 1 : 0) + (event.altKey ? 2 : 0));
   }));
   targetWindow.addEventListener("keyup", watch.guard("keyup", (event) => {
+    const keyId = event.code ?? "";
+    const hadHeld = keyId !== "" && held.has(keyId);
+    const saved = hadHeld ? held.get(keyId) : 0;
+    if (hadHeld) held.delete(keyId);
     if (takesKey(event, false) || editor.takesKey(event, false) || (!isCaptured() && isStageOverlayTarget(event.target, stage, canvas, layer))) return;
-    const code = keyCode(event);
+    const code = saved !== 0 ? saved : keyCode(event);
     if (code !== 0) send(EVENT.keyUp, code);
+  }));
+  targetWindow.addEventListener("blur", watch.guard("blur", releaseAll));
+  targetWindow.document?.addEventListener("visibilitychange", watch.guard("visibilitychange", () => {
+    if (targetWindow.document.hidden) releaseAll();
   }));
 }
 
@@ -1200,6 +1217,12 @@ export async function start(config) {
     watch,
     unlock: sound.unlock,
     send,
+    onRelease: () => {
+      for (const button of dragging.values()) {
+        send(EVENT.pointerUp, 0, 0, button);
+      }
+      dragging.clear();
+    },
   });
 
   // ゲームパッド (engine/kizu/engine/pads.kizu と同じ規則): 番号は Gamepad API の standard mapping、軸は -1000..1000

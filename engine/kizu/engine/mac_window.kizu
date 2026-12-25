@@ -96,6 +96,9 @@ pub struct Window {
     scroll: f64,
     scroll_pixels: i64,
     pub pointer_in: bool,
+    down_keys: [256]i64,
+    down_buttons: [4]bool,
+    was_key: bool,
 }
 
 export "c" fn mac_window_will_close(self_obj: usize, _cmd: usize, _note: usize) -> void {
@@ -160,7 +163,7 @@ pub fn open_window_with(o: Objc, title: []u8, studio: bool) -> Window {
     send_bool(o, view, c"setWantsLayer:", true);
     let past = send0(o, class(c"NSDate"), c"distantPast");
     let mode = cstring(o, c"kCFRunLoopDefaultMode");
-    var w = Window { app: app, window: window, view: view, delegate: delegate, past: past, mode: mode, width: 1280.0, height: 720.0, scale: 1.0, stage_x: 0.0, stage_y: 0.0, stage_w: 1280.0, stage_h: 720.0, quit: false, studio: studio, form: 0, saved_frame: Quad { a: 0.0, b: 0.0, c: 0.0, d: 0.0 }, saved_style: 0, saved_level: 0, saved_presentation: 0, display_id: 0, original_mode: 0, captured: false, told: false, shift: false, look_x: 0.0, look_y: 0.0, scroll: 0.0, scroll_pixels: 0, pointer_in: false };
+    var w = Window { app: app, window: window, view: view, delegate: delegate, past: past, mode: mode, width: 1280.0, height: 720.0, scale: 1.0, stage_x: 0.0, stage_y: 0.0, stage_w: 1280.0, stage_h: 720.0, quit: false, studio: studio, form: 0, saved_frame: Quad { a: 0.0, b: 0.0, c: 0.0, d: 0.0 }, saved_style: 0, saved_level: 0, saved_presentation: 0, display_id: 0, original_mode: 0, captured: false, told: false, shift: false, look_x: 0.0, look_y: 0.0, scroll: 0.0, scroll_pixels: 0, pointer_in: false, down_keys: [256]i64{}, down_buttons: [4]bool{}, was_key: true };
     measure(o, var w);
     return w;
 }
@@ -223,6 +226,26 @@ pub fn running(o: Objc, w: Window) -> bool {
     return get_bool(o, w.window, c"isVisible") or get_bool(o, w.window, c"isMiniaturized") or get_bool(o, w.app, c"isHidden");
 }
 
+pub fn release_held(var w: Window, var events: Events) -> void {
+    for 0..256 |k| {
+        let key = w.down_keys[k];
+        if key != 0 {
+            w.down_keys[k] = 0;
+            push_event(var events, 11, key, 0, 0);
+        }
+    }
+    if w.shift {
+        w.shift = false;
+        push_event(var events, 11, 16, 0, 0);
+    }
+    for 0..4 |btn| {
+        if w.down_buttons[btn] {
+            w.down_buttons[btn] = false;
+            push_event(var events, 13, 0, 0, btn);
+        }
+    }
+}
+
 pub fn pump(o: Objc, var w: Window, var events: Events) -> void {
     let all: i64 = -1;
     var more = true;
@@ -238,7 +261,7 @@ pub fn pump(o: Objc, var w: Window, var events: Events) -> void {
             if kind == 10 {
                 key_pressed(o, var w, event, var events);
             } else if kind == 11 {
-                key_released(o, event, var events);
+                key_released(o, var w, event, var events);
             } else {
                 if kind >= 1 and kind <= 7 {
                     pointer(o, var w, event, var events, kind);
@@ -251,9 +274,16 @@ pub fn pump(o: Objc, var w: Window, var events: Events) -> void {
             }
         }
     }
-    if w.captured and !get_bool(o, w.window, c"isKeyWindow") {
-        capture_pointer(o, var w, false);
+    let is_key = get_bool(o, w.window, c"isKeyWindow");
+    if !is_key {
+        if w.captured {
+            capture_pointer(o, var w, false);
+        }
+        if w.was_key {
+            release_held(var w, var events);
+        }
     }
+    w.was_key = is_key;
     if w.captured != w.told {
         w.told = w.captured;
         var value = 0;
@@ -316,9 +346,11 @@ fn pointer(o: Objc, var w: Window, event: usize, var events: Events, kind: usize
             w.look_y = w.look_y + get_float(o, event, c"deltaY") / w.stage_h * 1000.0;
         }
         if down {
+            w.down_buttons[button] = true;
             push_event(var events, 4, stage_aspect() / 2, 500, button);
         }
         if up {
+            w.down_buttons[button] = false;
             push_event(var events, 13, stage_aspect() / 2, 500, button);
         }
         return;
@@ -330,6 +362,7 @@ fn pointer(o: Objc, var w: Window, event: usize, var events: Events, kind: usize
         w.pointer_in = false;
         push_event(var events, 5, 0, 0, 0);
         if up {
+            w.down_buttons[button] = false;
             push_event(var events, 13, 0, 0, button);
         }
         if w.studio and (kind == 1 or dragged) {
@@ -352,9 +385,11 @@ fn pointer(o: Objc, var w: Window, event: usize, var events: Events, kind: usize
     }
     push_event(var events, 3, ix, iy, pressed);
     if down {
+        w.down_buttons[button] = true;
         push_event(var events, 4, ix, iy, button);
     }
     if up {
+        w.down_buttons[button] = false;
         push_event(var events, 13, ix, iy, button);
     }
 }
@@ -414,9 +449,14 @@ fn shift_changed(o: Objc, var w: Window, event: usize, var events: Events) -> vo
     }
 }
 
-fn key_released(o: Objc, event: usize, var events: Events) -> void {
+fn key_released(o: Objc, var w: Window, event: usize, var events: Events) -> void {
     let code = cast<usize>(get_u16(o, event, c"keyCode", 0));
-    let key = key_of(o, event, code);
+    let slot = cast<i64>(code % 256);
+    var key = w.down_keys[slot];
+    w.down_keys[slot] = 0;
+    if key == 0 {
+        key = key_of(o, event, code);
+    }
     if key != 0 {
         push_event(var events, 11, key, 0, 0);
     }
@@ -440,6 +480,7 @@ fn key_pressed(o: Objc, var w: Window, event: usize, var events: Events) -> void
     }
     let key = key_of(o, event, code);
     if key != 0 {
+        w.down_keys[cast<i64>(code % 256)] = key;
         let shift = cast<i64>((flags / 131072) % 2);
         let alt = cast<i64>((flags / 524288) % 2);
         push_event(var events, 1, key, shift + alt * 2, 0);

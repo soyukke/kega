@@ -194,6 +194,7 @@ function positionAt(song, time) {
 
 function nextBar(now) {
   if (!current) return now;
+  if (!(manifest?.bar > 0) || !(current.goal > 0)) return now + 0.02;
   const position = positionAt(current, now);
   return now + (Math.ceil((position + 0.02 * current.goal) / manifest.bar) * manifest.bar - position) / current.goal;
 }
@@ -279,22 +280,35 @@ export function music(name, at = "bar", seconds = -1) {
   if (name && !buffers.has(`bgm_${name}`)) return;
   const now = context.currentTime;
   const start = at === "now" || !current ? now + 0.02 : at === "bar" ? nextBar(now) : at;
-  const fade = seconds >= 0 ? seconds : (manifest.bar / 8) / (rate * speedScale);
+  const barSec = manifest.bar > 0 ? manifest.bar : 1;
+  const fade = seconds >= 0 ? seconds : (barSec / 8) / Math.max(0.01, rate * speedScale);
   outgoing = songAt(now);
   turnAt = start;
   if (current) {
     const envelope = current.envelope.gain;
-    if (start >= current.fullAt) envelope.setValueAtTime(1, start);
-    else {
-      const fraction = Math.max(0, (start - current.startedAt) / (current.fullAt - current.startedAt));
-      envelope.cancelScheduledValues(start);
-      envelope.linearRampToValueAtTime(fraction, start);
-    }
-    envelope.linearRampToValueAtTime(0, start + fade);
-    for (const { source } of current.sources) {
-      source.stop(start + fade);
-      leaving.add(source);
-      source.onended = () => leaving.delete(source);
+    if (start <= current.startedAt) {
+      envelope.cancelScheduledValues(0);
+      envelope.setValueAtTime(0, now);
+      for (const { source } of current.sources) {
+        try { source.stop(now); } catch {}
+        leaving.add(source);
+        source.onended = () => leaving.delete(source);
+      }
+    } else {
+      if (start >= current.fullAt || current.fullAt <= current.startedAt) {
+        envelope.cancelScheduledValues(start);
+        envelope.setValueAtTime(1, start);
+      } else {
+        const fraction = Math.max(0, Math.min(1, (start - current.startedAt) / (current.fullAt - current.startedAt)));
+        envelope.cancelScheduledValues(start);
+        envelope.linearRampToValueAtTime(fraction, start);
+      }
+      envelope.linearRampToValueAtTime(0, start + fade);
+      for (const { source } of current.sources) {
+        try { source.stop(start + fade); } catch {}
+        leaving.add(source);
+        source.onended = () => leaving.delete(source);
+      }
     }
   }
   current = null;

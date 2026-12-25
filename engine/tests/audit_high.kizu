@@ -1,0 +1,73 @@
+import probe::engine;
+import std;
+import std::math;
+
+fn vec_ok(v: [3]f64) -> bool {
+    let len2 = v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
+    if len2 != len2 {
+        return false;
+    }
+    return math::abs<f64>(len2 - 1.0) < 0.001;
+}
+
+fn check_camera_and_sun() -> bool {
+    var top_down = engine::new_scene();
+    top_down.eye = [3]i32{ 0, 10000, 0 };
+    top_down.target = [3]i32{ 0, 0, 0 };
+    top_down.fov = 1000;
+    let cam1 = engine::camera_of(top_down, 1.778);
+    if !vec_ok(cam1.front) or !vec_ok(cam1.right) or !vec_ok(cam1.up) {
+        return false;
+    }
+
+    var bottom_up = engine::new_scene();
+    bottom_up.eye = [3]i32{ 0, -10000, 0 };
+    bottom_up.target = [3]i32{ 0, 0, 0 };
+    bottom_up.fov = 1000;
+    let cam2 = engine::camera_of(bottom_up, 1.778);
+    if !vec_ok(cam2.front) or !vec_ok(cam2.right) or !vec_ok(cam2.up) {
+        return false;
+    }
+
+    var look_noon = engine::default_look();
+    look_noon.sun_elevation = 90.0;
+    let b1 = engine::sun_beam(look_noon, [3]f64{ 0.0, 120.0, 0.0 }, 20.0);
+    if !vec_ok(b1.front) or !vec_ok(b1.right) or !vec_ok(b1.up) {
+        return false;
+    }
+
+    var look_nadir = engine::default_look();
+    look_nadir.sun_elevation = -90.0;
+    let b2 = engine::sun_beam(look_nadir, [3]f64{ 0.0, -120.0, 0.0 }, 20.0);
+    if !vec_ok(b2.front) or !vec_ok(b2.right) or !vec_ok(b2.up) {
+        return false;
+    }
+
+    return true;
+}
+
+fn check_win_rumble_off() -> bool {
+    var pads = engine::win_empty_pads();
+    pads.rumbles.playing[0] = true;
+    pads.rumbles.weak[0] = 500;
+    pads.rumbles.strong[0] = 800;
+    pads.rumbles.end[0] = 9999;
+    engine::win_rumble_off(var pads);
+    if pads.rumbles.playing[0] or pads.rumbles.weak[0] != 0 or pads.rumbles.strong[0] != 0 or pads.rumbles.end[0] != 0 {
+        return false;
+    }
+    return true;
+}
+
+pub fn main() -> std::process::Error!std::process::ExitStatus {
+    if !check_camera_and_sun() {
+        print("audit_high: camera/sun basis failed");
+        return std::process::ExitStatus::Failure;
+    }
+    if !check_win_rumble_off() {
+        print("audit_high: win_rumble_off failed");
+        return std::process::ExitStatus::Failure;
+    }
+    print("audit_high: ok");
+    return std::process::ExitStatus::Success;
+}

@@ -36,20 +36,27 @@ def main():
         sys.exit(__doc__)
     pak, root, kinds = sys.argv[1], sys.argv[2], sys.argv[3:]
     entries = []
-    with open(pak, "wb") as out:
-        for kind in kinds:
-            if not os.path.isdir(os.path.join(root, kind)):
-                continue
-            for key, path in files(root, kind):
-                offset = out.tell()
-                with open(path, "rb") as f:
-                    shutil.copyfileobj(f, out)
-                entries.append((key.encode(), offset, out.tell() - offset))
-        index = out.tell()
-        out.write(struct.pack("<I", len(entries)))
-        for key, offset, size in entries:
-            out.write(struct.pack("<I", len(key)) + key + struct.pack("<QQ", offset, size))
-        out.write(b"KEGAPAK1" + struct.pack("<Q", index))
+    tmp = f"{pak}.tmp.{os.getpid()}"
+    try:
+        with open(tmp, "wb") as out:
+            for kind in kinds:
+                if not os.path.isdir(os.path.join(root, kind)):
+                    continue
+                for key, path in files(root, kind):
+                    offset = out.tell()
+                    with open(path, "rb") as f:
+                        shutil.copyfileobj(f, out)
+                    entries.append((key.encode(), offset, out.tell() - offset))
+            index = out.tell()
+            out.write(struct.pack("<I", len(entries)))
+            for key, offset, size in entries:
+                out.write(struct.pack("<I", len(key)) + key + struct.pack("<QQ", offset, size))
+            out.write(b"KEGAPAK1" + struct.pack("<Q", index))
+        os.replace(tmp, pak)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        raise
     for kind in kinds:
         shutil.rmtree(os.path.join(root, kind), ignore_errors=True)
     print(f"pack: {len(entries)} files into {pak}", file=sys.stderr)
