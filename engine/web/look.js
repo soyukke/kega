@@ -2159,9 +2159,13 @@ function puffUnit(n) {
   return (a >>> 0) / 4294967296;
 }
 
-function puffLinear(channel) {
-  const c = channel / 255;
+const SRGB_LUT = Float64Array.from({ length: 256 }, (_, i) => {
+  const c = i / 255;
   return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+});
+
+function puffLinear(channel) {
+  return SRGB_LUT[channel & 255];
 }
 
 function puffRgb(color) {
@@ -2303,7 +2307,7 @@ function puffBalVel(v0, drag, gravity, t) {
   return [v0[0], v0[1] + gravity * t, v0[2]];
 }
 
-function puffOne(v, i, out) {
+function puffOne(v, i, out, colors = null) {
   const value = (k) => (v[k] ?? 0) / 1000;
   const count = v[1];
   const life = value(2);
@@ -2339,12 +2343,12 @@ function puffOne(v, i, out) {
   const turn = 6.283185307179586 * puffUnit(h + 7);
   const f = a / span;
   const size = (value(7) + (value(8) - value(7)) * f) * (0.75 + 0.5 * puffUnit(h + 9));
-  let from = puffRgb(v[9]);
-  let to = puffRgb(v[10]);
+  let from = colors ? colors[0] : puffRgb(v[9]);
+  let to = colors ? colors[1] : puffRgb(v[10]);
   let w = f * 2;
   if (f >= 0.5) {
     from = to;
-    to = puffRgb(v[11]);
+    to = colors ? colors[2] : puffRgb(v[11]);
     w = f * 2 - 1;
   }
   const clamp = (x) => Math.min(Math.max(x, 0), 1);
@@ -2532,24 +2536,58 @@ function puffGroupVol(v) {
 }
 
 // まとまりの見える粒を out に並べ、数を返す (ふつうの半透明なら奥から。puffs.kizu の puff_fill と同じ順)。
+const puffSortRaw = new Float64Array(10240);
+const puffSortFar = new Float64Array(512);
+const puffSortOrder = new Int32Array(512);
+const puffSortTmp = new Int32Array(512);
+const puffSortOne = new Float64Array(20);
+
+function sortIndicesDescJs(far, n, order) {
+  for (let width = 1; width < n; width *= 2) {
+    for (let left = 0; left < n; left += width * 2) {
+      const mid = Math.min(left + width, n);
+      const right = Math.min(left + width * 2, n);
+      let i = left;
+      let j = mid;
+      let k = left;
+      while (i < mid && j < right) {
+        if (far[order[i]] >= far[order[j]]) {
+          puffSortTmp[k++] = order[i++];
+        } else {
+          puffSortTmp[k++] = order[j++];
+        }
+      }
+      while (i < mid) puffSortTmp[k++] = order[i++];
+      while (j < right) puffSortTmp[k++] = order[j++];
+      for (let m = left; m < right; m += 1) order[m] = puffSortTmp[m];
+    }
+  }
+}
+
 function puffFill(v, eye, front, out) {
   let n = 0;
-  const far = new Float64Array(512);
-  const one = new Float64Array(20);
-  for (let i = 0; i < v[1]; i += 1) {
-    if (!puffOne(v, i, one)) continue;
-    const key = (one[0] - eye[0]) * front[0] + (one[1] - eye[1]) * front[1] + (one[2] - eye[2]) * front[2];
-    let at = n;
-    if (v[0] === 0) {
-      while (at > 0 && far[at - 1] < key) {
-        far[at] = far[at - 1];
-        out.copyWithin(at * 20, (at - 1) * 20, at * 20);
-        at -= 1;
-      }
+  const sorted = v[0] === 0;
+  const colors = [puffRgb(v[9]), puffRgb(v[10]), puffRgb(v[11])];
+  const count = Math.min(v[1], 512);
+  if (!sorted) {
+    for (let i = 0; i < count; i += 1) {
+      if (!puffOne(v, i, puffSortOne, colors)) continue;
+      out.set(puffSortOne, n * 20);
+      n += 1;
     }
-    far[at] = key;
-    out.set(one, at * 20);
+    return n;
+  }
+  for (let i = 0; i < count; i += 1) {
+    if (!puffOne(v, i, puffSortOne, colors)) continue;
+    puffSortFar[n] = (puffSortOne[0] - eye[0]) * front[0] + (puffSortOne[1] - eye[1]) * front[1] + (puffSortOne[2] - eye[2]) * front[2];
+    puffSortOrder[n] = n;
+    puffSortRaw.set(puffSortOne, n * 20);
     n += 1;
+  }
+  if (n > 1) sortIndicesDescJs(puffSortFar, n, puffSortOrder);
+  for (let j = 0; j < n; j += 1) {
+    const src = puffSortOrder[j] * 20;
+    out.set(puffSortRaw.subarray(src, src + 20), j * 20);
   }
   return n;
 }
@@ -2917,7 +2955,7 @@ function moteEdgeFade(u) {
   const t = Math.min(Math.max(d / 0.12, 0), 1);
   return t * t * (3 - 2 * t);
 }
-function moteOne(v, i, res, out) {
+function moteOne(v, i, res, out, colors = null) {
   const val = (k) => v[k] / 1000;
   const blend = v[0];
   const colorA = v[2];
@@ -2983,8 +3021,8 @@ function moteOne(v, i, res, out) {
   const shimmer = (1 - twinkle * 0.65 + twinkle * 0.65 * pulse) * (1 + 0.3 * resHigh * twinkle);
   const alpha = Math.min(alphaBase * fade * shimmer, 1);
   if (alpha <= 0.004) return false;
-  const c0 = puffRgb(colorA);
-  const c1 = puffRgb(colorB);
+  const c0 = colors ? colors[0] : puffRgb(colorA);
+  const c1 = colors ? colors[1] : puffRgb(colorB);
   const glowNow = glow * (1 + 0.45 * resBass * twinkle + 0.35 * resHigh * pulse);
   out[0] = bx + dx;
   out[1] = by + dy;
@@ -3005,24 +3043,28 @@ function moteOne(v, i, res, out) {
 }
 function moteFill(v, eye, front, res, out) {
   let n = 0;
-  const count = v[1];
+  const count = Math.min(v[1], 256);
   const sorted = v[0] === 0;
-  const far = new Float64Array(256);
-  const one = new Float64Array(20);
-  for (let i = 0; i < count; i += 1) {
-    if (!moteOne(v, i, res, one)) continue;
-    const key = (one[0] - eye[0]) * front[0] + (one[1] - eye[1]) * front[1] + (one[2] - eye[2]) * front[2];
-    let at = n;
-    if (sorted) {
-      while (at > 0 && far[at - 1] < key) {
-        far[at] = far[at - 1];
-        out.copyWithin(at * 20, (at - 1) * 20, at * 20);
-        at -= 1;
-      }
+  const colors = [puffRgb(v[2]), puffRgb(v[3])];
+  if (!sorted) {
+    for (let i = 0; i < count; i += 1) {
+      if (!moteOne(v, i, res, puffSortOne, colors)) continue;
+      out.set(puffSortOne, n * 20);
+      n += 1;
     }
-    far[at] = key;
-    out.set(one, at * 20);
+    return n;
+  }
+  for (let i = 0; i < count; i += 1) {
+    if (!moteOne(v, i, res, puffSortOne, colors)) continue;
+    puffSortFar[n] = (puffSortOne[0] - eye[0]) * front[0] + (puffSortOne[1] - eye[1]) * front[1] + (puffSortOne[2] - eye[2]) * front[2];
+    puffSortOrder[n] = n;
+    puffSortRaw.set(puffSortOne, n * 20);
     n += 1;
+  }
+  if (n > 1) sortIndicesDescJs(puffSortFar, n, puffSortOrder);
+  for (let j = 0; j < n; j += 1) {
+    const src = puffSortOrder[j] * 20;
+    out.set(puffSortRaw.subarray(src, src + 20), j * 20);
   }
   return n;
 }
@@ -4433,10 +4475,7 @@ export function createLook(canvasHost, materials = {}, values) {
   const auraCopies = [];
   const AURA_ORDER = 100000;
   const auraScale = new THREE.Matrix4();
-  const auraLinear = (c) => {
-    const v = c / 255;
-    return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
-  };
+  const auraLinear = (c) => SRGB_LUT[c & 255];
   function auraCopy(id, k) {
     auraCopies[id] ??= [];
     let copy = auraCopies[id][k];
