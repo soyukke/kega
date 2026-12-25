@@ -114,6 +114,10 @@ extern "c" fn GdipCreateFont(family: usize, size: f32, style: i32, unit: i32, fo
 @link_library("gdiplus")
 extern "c" fn GdipDeleteFont(font: usize) -> i32
 @link_library("gdiplus")
+extern "c" fn GdipDeleteFontFamily(family: usize) -> i32
+@link_library("gdiplus")
+extern "c" fn GdipDeleteStringFormat(format: usize) -> i32
+@link_library("gdiplus")
 extern "c" fn GdipGetCellAscent(family: usize, style: i32, ascent: ptr<WinOut>) -> i32
 @link_library("gdiplus")
 extern "c" fn GdipGetEmHeight(family: usize, style: i32, height: ptr<WinOut>) -> i32
@@ -1170,6 +1174,55 @@ pub fn win_canvas_release_views(var canvas: WinCanvas) -> void {
             canvas.view_h[slot] = 0;
         }
         canvas.view_active[slot] = false;
+    }
+}
+
+pub fn win_close_canvas(var canvas: WinCanvas) -> void {
+    win_drop_surface(canvas.pixels, canvas.bitmap, canvas.graphics);
+    canvas.pixels = 0;
+    canvas.bitmap = 0;
+    canvas.graphics = 0;
+    win_drop_surface(canvas.light.pixels, canvas.light.bitmap, canvas.light.graphics);
+    canvas.light = WinSurface { pixels: 0, bitmap: 0, graphics: 0 };
+    win_drop_surface(canvas.shade.pixels, canvas.shade.bitmap, canvas.shade.graphics);
+    canvas.shade = WinShade { pixels: 0, bitmap: 0, graphics: 0, width: 0, height: 0, alpha: -1 };
+    if canvas.under != 0 {
+        unsafe VirtualFree(canvas.under, 0, 32768);
+        canvas.under = 0;
+    }
+    for 0..max_images() |id| {
+        if canvas.images[id] != 0 or canvas.streams[id] != 0 {
+            win_drop_picture(WinPicture { bitmap: canvas.images[id], stream: canvas.streams[id] });
+            canvas.images[id] = 0;
+            canvas.streams[id] = 0;
+        }
+    }
+    for 0..max_photos() |slot| {
+        if canvas.photos[slot] != 0 {
+            win_drop_shot(canvas.photos[slot], canvas.photo_pixels[slot]);
+            canvas.photos[slot] = 0;
+            canvas.photo_pixels[slot] = 0;
+        }
+    }
+    win_canvas_release_views(var canvas);
+    if canvas.stand_in != 0 {
+        win_drop_shot(canvas.stand_in, canvas.stand_in_pixels);
+        canvas.stand_in = 0;
+        canvas.stand_in_pixels = 0;
+    }
+    win_text_cache_close(var canvas.text_cache);
+    win_layers_close(var canvas.layers);
+    win_pictures_close(var canvas.pictures);
+    win_warps_drop(var canvas.warps);
+    host_widths_close(canvas.line_widths);
+    canvas.line_widths = 0;
+    if canvas.format != 0 {
+        unsafe GdipDeleteStringFormat(canvas.format);
+        canvas.format = 0;
+    }
+    if canvas.system_face.family != 0 {
+        unsafe GdipDeleteFontFamily(canvas.system_face.family);
+        canvas.system_face.family = 0;
     }
 }
 

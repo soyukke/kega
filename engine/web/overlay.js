@@ -1086,8 +1086,16 @@ function polygonImage(g, vertices, s, picture, part = null) {
 
 // 色を掛けた絵 (色ごとに 1 度だけ作る)。色は透明を掛ける前の値に掛ける (縁が黒くにじまない)。
 const tints = new WeakMap();
-// 描き直した絵 (2 つ目のカメラの絵など) の、色を掛けた写しを捨てる。
+const MAX_TINTS_PER_SOURCE = 24;
 export function untint(source) {
+  const byColor = tints.get(source);
+  if (byColor) {
+    for (const canvas of byColor.values()) {
+      canvas.width = 0;
+      canvas.height = 0;
+    }
+    byColor.clear();
+  }
   tints.delete(source);
 }
 function tinted(source, color) {
@@ -1095,7 +1103,11 @@ function tinted(source, color) {
   let byColor = tints.get(source);
   if (!byColor) tints.set(source, (byColor = new Map()));
   let canvas = byColor.get(color);
-  if (canvas) return canvas;
+  if (canvas) {
+    byColor.delete(color);
+    byColor.set(color, canvas);
+    return canvas;
+  }
   canvas = document.createElement("canvas");
   canvas.width = source.naturalWidth ?? source.width;
   canvas.height = source.naturalHeight ?? source.height;
@@ -1107,6 +1119,15 @@ function tinted(source, color) {
     for (let c = 0; c < 3; c += 1) data.data[k + c] = Math.round((data.data[k + c] * m[c]) / 255);
   }
   g.putImageData(data, 0, 0);
+  while (byColor.size >= MAX_TINTS_PER_SOURCE) {
+    const oldestKey = byColor.keys().next().value;
+    const oldestCanvas = byColor.get(oldestKey);
+    byColor.delete(oldestKey);
+    if (oldestCanvas) {
+      oldestCanvas.width = 0;
+      oldestCanvas.height = 0;
+    }
+  }
   byColor.set(color, canvas);
   return canvas;
 }

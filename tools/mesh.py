@@ -161,6 +161,13 @@ def normal_matrix(m):
     ]
 
 
+def det3(m):
+    a, b, c = m[0], m[1], m[2]
+    d, e, f = m[4], m[5], m[6]
+    g, h, i = m[8], m[9], m[10]
+    return a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g)
+
+
 def interleave(position, normal, uv, world):
     count = len(position) // 3
     out = array.array("f", bytes(count * 32))
@@ -361,6 +368,9 @@ def bake(source, target, limit):
                 picked = array.array("I", accessor(doc, blob, primitive["indices"])[0])
             else:
                 picked = array.array("I", range(raw_count))
+            if det3(world) < 0.0:
+                for k in range(0, len(picked) - 2, 3):
+                    picked[k + 1], picked[k + 2] = picked[k + 2], picked[k + 1]
             orig_picked = picked
             if normal is None:
                 packed, picked = flat_normals(packed, picked)
@@ -409,8 +419,16 @@ def bake(source, target, limit):
             if sys.byteorder != "little":
                 mb.byteswap()
             out += mb.tobytes()
-    os.makedirs(os.path.dirname(target), exist_ok=True)
-    open(target, "wb").write(out)
+    os.makedirs(os.path.dirname(os.path.abspath(target)), exist_ok=True)
+    tmp = f"{target}.tmp.{os.getpid()}"
+    try:
+        with open(tmp, "wb") as f:
+            f.write(out)
+        os.replace(tmp, target)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        raise
 
 
 def main():
@@ -426,15 +444,24 @@ def main():
                 if name.endswith(".glb"):
                     path = os.path.join(root, name)
                     found[os.path.relpath(path, folder)] = (path, most)
+    expected = set()
     made = 0
     for name, (path, most) in sorted(found.items()):
         out = os.path.join(target, name)[:-4] + ".mesh"
+        expected.add(os.path.normpath(out))
         stamp = max(os.path.getmtime(path), os.path.getmtime(__file__))
         if os.path.exists(out) and int(os.path.getmtime(out)) == int(stamp):
             continue
         bake(path, out, most)
         os.utime(out, (stamp, stamp))
         made += 1
+    if os.path.isdir(target):
+        for root, _dirs, files in os.walk(target):
+            for name in files:
+                if name.endswith(".mesh"):
+                    full = os.path.normpath(os.path.join(root, name))
+                    if full not in expected:
+                        os.unlink(full)
     print(f"mesh: {made} 個を焼いた ({target})", file=sys.stderr)
 
 

@@ -1,4 +1,5 @@
 import std;
+import std::array;
 import std::math;
 import std::mem;
 
@@ -183,10 +184,57 @@ fn open_voices(o: Objc, var audio: MacAudio) -> bool {
     return true;
 }
 
+fn mac_pcm_schedule_playing(o: Objc, var audio: MacAudio, slot: i64, start_frame: i64, loop_audio: bool) -> void {
+    let player = audio.pcm.player[slot];
+    let total = audio.pcm.frames[slot];
+    if player == 0 or audio.pcm.full_buf[slot] == 0 or total <= 0 {
+        return;
+    }
+    send0(o, player, c"stop");
+    mac_pcm_drop_slice(o, var audio.pcm, slot);
+    mac_pcm_apply_volume(o, audio.pcm, slot);
+    if start_frame == 0 {
+        var options: usize = 0;
+        if loop_audio {
+            options = 1;
+        }
+        send4(o, player, c"scheduleBuffer:atTime:options:completionHandler:", audio.pcm.full_buf[slot], 0, options, 0);
+    } else {
+        let tail = total - start_frame;
+        let slice = send2(o, send0(o, class(c"AVAudioPCMBuffer"), c"alloc"), c"initWithPCMFormat:frameCapacity:", audio.pcm.format[slot], cast<usize>(tail));
+        if slice != 0 and mac_pcm_fill_buffer(o, slice, audio.pcm.data[slot], total, start_frame, tail) {
+            audio.pcm.slice_buf[slot] = slice;
+            send4(o, player, c"scheduleBuffer:atTime:options:completionHandler:", slice, 0, 0, 0);
+            if loop_audio {
+                send4(o, player, c"scheduleBuffer:atTime:options:completionHandler:", audio.pcm.full_buf[slot], 0, 1, 0);
+            }
+        } else if slice != 0 {
+            send0(o, slice, c"release");
+        }
+    }
+    send0(o, player, c"play");
+    audio.pcm.pos_frame[slot] = start_frame;
+    audio.pcm.started_at[slot] = now();
+}
+
 // WHY: a player that was playing when the engine stopped stays silent after the engine starts again, though isPlaying is still true.
 fn run_engine(o: Objc, var audio: MacAudio) -> bool {
     if get_bool(o, audio.engine, c"isRunning") {
         return true;
+    }
+    var resume_frames = [16]i64{};
+    var resume_active = [16]bool{};
+    for 0..max_pcm_slots() |slot| {
+        if audio.pcm.playing[slot] and audio.pcm.frames[slot] > 0 and audio.pcm.full_buf[slot] != 0 {
+            let cur = mac_pcm_current_frame(o, audio, slot);
+            if audio.pcm.looping[slot] or cur < audio.pcm.frames[slot] {
+                resume_active[slot] = true;
+                resume_frames[slot] = cur % audio.pcm.frames[slot];
+            } else {
+                audio.pcm.pos_frame[slot] = audio.pcm.frames[slot];
+                audio.pcm.playing[slot] = false;
+            }
+        }
     }
     forget_music(o, var audio.music);
     for 0..max_loops() |k| {
@@ -194,6 +242,14 @@ fn run_engine(o: Objc, var audio: MacAudio) -> bool {
     }
     let started = send1_bool(o, audio.engine, c"startAndReturnError:", 0);
     audio.music.stale = node_samples(o, audio.music.mix);
+    if started {
+        for 0..max_pcm_slots() |slot| {
+            if resume_active[slot] and audio.pcm.player[slot] != 0 {
+                let looping = audio.pcm.looping[slot];
+                mac_pcm_schedule_playing(o, var audio, slot, resume_frames[slot], looping);
+            }
+        }
+    }
     return started;
 }
 
@@ -240,46 +296,84 @@ fn read_sound(o: Objc, path: usize, format: usize) -> usize {
     let length = cast<f64>(cast<i64>(send0(o, info, c"length")));
     let rate = get_float(o, send0(o, info, c"fileFormat"), c"sampleRate");
     send0(o, info, c"release");
-    if rate <= 0.0 {
+    if length <= 0.0 or rate <= 0.0 {
         return 0;
     }
     var file = [1]Out{ Out { value: 0 } };
-    // SAFETY: url is a valid NSURL (toll-free CFURLRef) and file receives the new reader.
     if unsafe ExtAudioFileOpenURL(url, ffi_mut_slot_ptr<Out>(var file)) != 0 {
         return 0;
     }
     let wanted = [1]AudioFormat{ AudioFormat { rate: mix_rate(), id: 1819304813, flags: 41, packet_bytes: 4, packet_frames: 1, frame_bytes: 4, channels: 2, bits: 32, reserved: 0 } };
-    // SAFETY: file is open and wanted is a full AudioStreamBasicDescription.
-    unsafe ExtAudioFileSetProperty(file[0].value, 1667657076, 40, ffi_slot_ptr<AudioFormat>(wanted));
-    let capacity = cast<i64>(math::ceil<f64>(length * mix_rate() / rate)) + 1024;
-    let buffer = send2(o, send0(o, class(c"AVAudioPCMBuffer"), c"alloc"), c"initWithPCMFormat:frameCapacity:", format, cast<usize>(capacity));
+    if unsafe ExtAudioFileSetProperty(file[0].value, 1667657076, 40, ffi_slot_ptr<AudioFormat>(wanted)) != 0 {
+        unsafe ExtAudioFileDispose(file[0].value);
+        return 0;
+    }
+    let allocator = mem::page_allocator();
+    var left_all = array::new_alloc<f32>(allocator);
+    defer left_all.deinit(allocator);
+    var right_all = array::new_alloc<f32>(allocator);
+    defer right_all.deinit(allocator);
+    let est = cast<i64>(math::ceil<f64>(length * mix_rate() / rate)) + 1024;
+    let max_frames = 48000 * 600;
+    if est > 0 and est <= max_frames {
+        if left_all.reserve_alloc(allocator, est) {} else |_err| {}
+        if right_all.reserve_alloc(allocator, est) {} else |_err| {}
+    }
+    var chunk_l = [4096]f32{};
+    var chunk_r = [4096]f32{};
+    var ok = true;
     var done = 0;
-    if buffer != 0 {
-        // SAFETY: the buffer owns two channel pointers for its lifetime.
-        let at = unsafe ptr_from_int<ptr<const usize>>(send0(o, buffer, c"floatChannelData"));
-        // SAFETY: as above.
-        let channels = unsafe view_from_ptr(at, 2);
-        while done < capacity {
-            let left = capacity - done;
-            let bytes = cast<u32>(left * 4);
-            let offset = cast<usize>(done * 4);
-            var list = [1]AudioList{ AudioList { count: 2, pad: 0, left_channels: 1, left_size: bytes, left: channels[0] + offset, right_channels: 1, right_size: bytes, right: channels[1] + offset } };
-            var frames = [1]AudioFrames{ AudioFrames { value: cast<u32>(left) } };
-            // SAFETY: both channels have room for left more frames.
-            if unsafe ExtAudioFileRead(file[0].value, ffi_mut_slot_ptr<AudioFrames>(var frames), ffi_mut_slot_ptr<AudioList>(var list)) != 0 or frames[0].value == 0 {
+    while ok and done < max_frames {
+        let want = math::min<i64>(4096, max_frames - done);
+        let bytes = cast<u32>(want * 4);
+        var got: i64 = 0;
+        {
+            let lv = chunk_l.as_mut_slice();
+            let rv = chunk_r.as_mut_slice();
+            let l_addr = unsafe int_from_ptr<usize>(mut_ptr_of(lv));
+            let r_addr = unsafe int_from_ptr<usize>(mut_ptr_of(rv));
+            var list = [1]AudioList{ AudioList { count: 2, pad: 0, left_channels: 1, left_size: bytes, left: l_addr, right_channels: 1, right_size: bytes, right: r_addr } };
+            var frames = [1]AudioFrames{ AudioFrames { value: cast<u32>(want) } };
+            if unsafe ExtAudioFileRead(file[0].value, ffi_mut_slot_ptr<AudioFrames>(var frames), ffi_mut_slot_ptr<AudioList>(var list)) != 0 {
+                ok = false;
+            } else {
+                got = cast<i64>(frames[0].value);
+            }
+        }
+        if !ok or got <= 0 {
+            break;
+        }
+        for 0..got |k| {
+            if left_all.push_alloc(allocator, chunk_l[k]) {} else |_err| {
+                ok = false;
                 break;
             }
-            done = done + cast<i64>(frames[0].value);
+            if right_all.push_alloc(allocator, chunk_r[k]) {} else |_err| {
+                ok = false;
+                break;
+            }
         }
+        done = done + got;
     }
-    // SAFETY: file came from ExtAudioFileOpenURL.
     unsafe ExtAudioFileDispose(file[0].value);
+    if !ok or done <= 0 {
+        return 0;
+    }
+    let buffer = send2(o, send0(o, class(c"AVAudioPCMBuffer"), c"alloc"), c"initWithPCMFormat:frameCapacity:", format, cast<usize>(done));
     if buffer == 0 {
         return 0;
     }
-    if done == 0 {
-        send0(o, buffer, c"release");
-        return 0;
+    let at = unsafe ptr_from_int<ptr<const usize>>(send0(o, buffer, c"floatChannelData"));
+    let channels = unsafe view_from_ptr(at, 2);
+    var dst_l = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<f32>>(channels[0]), done);
+    var dst_r = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<f32>>(channels[1]), done);
+    {
+        let src_l = left_all.as_slice();
+        let src_r = right_all.as_slice();
+        for 0..done |k| {
+            dst_l[k] = src_l[k];
+            dst_r[k] = src_r[k];
+        }
     }
     send1(o, buffer, c"setFrameLength:", cast<usize>(done));
     return buffer;
@@ -951,29 +1045,11 @@ pub fn mac_audio_pcm_play(o: Objc, var audio: MacAudio, slot: i64, start_ms: i64
     audio.pcm.playing[slot] = true;
     audio.pcm.started_at[slot] = now();
     if audio.engine != 0 and player != 0 {
-        mac_pcm_apply_volume(o, audio.pcm, slot);
+        let was_running = get_bool(o, audio.engine, c"isRunning");
         if run_engine(o, var audio) {
-            if start_frame == 0 {
-                var options: usize = 0;
-                if loop_audio {
-                    options = 1;
-                }
-                send4(o, player, c"scheduleBuffer:atTime:options:completionHandler:", audio.pcm.full_buf[slot], 0, options, 0);
-            } else {
-                let tail = total - start_frame;
-                let slice = send2(o, send0(o, class(c"AVAudioPCMBuffer"), c"alloc"), c"initWithPCMFormat:frameCapacity:", audio.pcm.format[slot], cast<usize>(tail));
-                if slice != 0 and mac_pcm_fill_buffer(o, slice, audio.pcm.data[slot], total, start_frame, tail) {
-                    audio.pcm.slice_buf[slot] = slice;
-                    send4(o, player, c"scheduleBuffer:atTime:options:completionHandler:", slice, 0, 0, 0);
-                    if loop_audio {
-                        send4(o, player, c"scheduleBuffer:atTime:options:completionHandler:", audio.pcm.full_buf[slot], 0, 1, 0);
-                    }
-                } else if slice != 0 {
-                    send0(o, slice, c"release");
-                }
+            if was_running {
+                mac_pcm_schedule_playing(o, var audio, slot, start_frame, loop_audio);
             }
-            send0(o, player, c"play");
-            audio.pcm.started_at[slot] = now();
         }
     }
     pool_pop(pool);
@@ -1084,6 +1160,15 @@ pub fn mac_audio_pcm_note(o: Objc, var audio: MacAudio, kind: i64, a: i64, b: i6
 }
 
 pub fn mac_audio_pcm_poll(o: Objc, var audio: MacAudio, var events: Events) -> void {
+    var any_playing = false;
+    for 0..max_pcm_slots() |slot| {
+        if audio.pcm.playing[slot] {
+            any_playing = true;
+        }
+    }
+    if any_playing and audio.engine != 0 and !get_bool(o, audio.engine, c"isRunning") {
+        let _ = run_engine(o, var audio);
+    }
     for 0..max_pcm_slots() |slot| {
         if audio.pcm.playing[slot] and !mac_pcm_is_active(o, audio, slot) {
             audio.pcm.pos_frame[slot] = audio.pcm.frames[slot];

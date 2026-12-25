@@ -281,11 +281,15 @@ pub fn win_raw_pads_removed(var raw: WinRawPads, device: usize) -> void {
 }
 
 pub struct WinPads {
-    pads: Pads,
+    pub pads: Pads,
     get: usize,
     set: usize,
     wait: [4]i64,
-    rumbles: Rumbles,
+    pub rumbles: Rumbles,
+}
+
+pub fn win_empty_pads() -> WinPads {
+    return WinPads { pads: new_pads(), get: 0, set: 0, wait: [4]i64{}, rumbles: new_rumbles(false) };
 }
 
 extern "c" struct WinVibration {
@@ -344,10 +348,17 @@ pub fn win_rumble_frame(var pads: WinPads, notes: Notes, heard: bool, now: i64) 
     }
 }
 
-pub fn win_rumble_off(pads: WinPads) -> void {
+pub fn win_rumble_off(var pads: WinPads) -> void {
     for 0..pad_slots() |slot| {
         if pads.rumbles.playing[slot] {
             win_set_motors(pads, slot, 0, 0);
+            pads.rumbles.playing[slot] = false;
+            pads.rumbles.end[slot] = 0;
+            pads.rumbles.weak[slot] = 0;
+            pads.rumbles.strong[slot] = 0;
+            pads.rumbles.play_weak[slot] = 0;
+            pads.rumbles.play_strong[slot] = 0;
+            pads.rumbles.issued[slot] = 0;
         }
     }
 }
@@ -422,19 +433,20 @@ pub fn win_poll_pads(var pads: WinPads, var raw: WinRawPads, var events: Events)
         }
     }
     for 0..pad_slots() |slot| {
-        if any {
-            // WHY: Steam Input shows one pad both as XInput and as its raw device, so XInput wins to avoid double input.
+        if live[slot] {
             win_raw_forget(var raw, slot);
-            if live[slot] {
-                let state = states[slot];
-                pads_report(var pads.pads, slot, true, pad_kind_xbox(), win_pad_buttons(state), win_pad_axes(state), var events);
-            } else {
-                pads_report(var pads.pads, slot, false, 0, 0, [4]i64{}, var events);
-            }
+            let state = states[slot];
+            pads_report(var pads.pads, slot, true, pad_kind_xbox(), win_pad_buttons(state), win_pad_axes(state), var events);
         } else if raw.device[slot] != 0 {
-            let at = slot * pad_axis_count();
-            let axes = [4]i64{ raw.axes[at], raw.axes[at + 1], raw.axes[at + 2], raw.axes[at + 3] };
-            pads_report(var pads.pads, slot, true, pad_kind_of_vendor(raw.vendor[slot]), raw.buttons[slot], axes, var events);
+            let kind = pad_kind_of_vendor(raw.vendor[slot]);
+            if any and kind == pad_kind_xbox() {
+                win_raw_forget(var raw, slot);
+                pads_report(var pads.pads, slot, false, 0, 0, [4]i64{}, var events);
+            } else {
+                let at = slot * pad_axis_count();
+                let axes = [4]i64{ raw.axes[at], raw.axes[at + 1], raw.axes[at + 2], raw.axes[at + 3] };
+                pads_report(var pads.pads, slot, true, kind, raw.buttons[slot], axes, var events);
+            }
         } else {
             pads_report(var pads.pads, slot, false, 0, 0, [4]i64{}, var events);
         }

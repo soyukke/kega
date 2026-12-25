@@ -112,6 +112,67 @@ pub fn new_win_text_cache() -> WinTextCache {
     return WinTextCache { clock: 0, shapes: 0, icons: 0, glyphs: 0, masks: WinMasks { slots: 0, bytes: 0 }, glyph_masks: WinMasks { slots: 0, bytes: 0 }, points: 0, glyph_points: 0, scratch: WinSurface { pixels: 0, bitmap: 0, graphics: 0 }, scratch_w: 0, scratch_h: 0 };
 }
 
+pub fn win_text_cache_close(var c: WinTextCache) -> void {
+    if c.shapes != 0 {
+        let shapes = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<WinShapeSlot>>(c.shapes), win_shape_slots());
+        for 0..win_shape_slots() |k| {
+            if shapes[k].path != 0 {
+                win_drop_path(shapes[k].path);
+                shapes[k].path = 0;
+            }
+            if shapes[k].ruby_path != 0 {
+                win_drop_path(shapes[k].ruby_path);
+                shapes[k].ruby_path = 0;
+            }
+        }
+        unsafe free(c.shapes);
+        c.shapes = 0;
+    }
+    if c.icons != 0 {
+        unsafe free(c.icons);
+        c.icons = 0;
+    }
+    if c.glyphs != 0 {
+        let glyphs = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<WinGlyphSlot>>(c.glyphs), win_glyph_slots());
+        for 0..win_glyph_slots() |k| {
+            if glyphs[k].path != 0 {
+                win_drop_path(glyphs[k].path);
+                glyphs[k].path = 0;
+            }
+        }
+        unsafe free(c.glyphs);
+        c.glyphs = 0;
+    }
+    if c.masks.slots != 0 {
+        for 0..win_mask_slots() |k| {
+            win_drop_mask(var c.masks, k);
+        }
+        unsafe free(c.masks.slots);
+        c.masks.slots = 0;
+        c.masks.bytes = 0;
+    }
+    if c.glyph_masks.slots != 0 {
+        for 0..win_mask_slots() |k| {
+            win_drop_mask(var c.glyph_masks, k);
+        }
+        unsafe free(c.glyph_masks.slots);
+        c.glyph_masks.slots = 0;
+        c.glyph_masks.bytes = 0;
+    }
+    if c.points != 0 {
+        unsafe free(c.points);
+        c.points = 0;
+    }
+    if c.glyph_points != 0 {
+        unsafe free(c.glyph_points);
+        c.glyph_points = 0;
+    }
+    win_drop_surface(c.scratch.pixels, c.scratch.bitmap, c.scratch.graphics);
+    c.scratch = WinSurface { pixels: 0, bitmap: 0, graphics: 0 };
+    c.scratch_w = 0;
+    c.scratch_h = 0;
+}
+
 struct WinCachedShape {
     slot: i64,
     path: usize,

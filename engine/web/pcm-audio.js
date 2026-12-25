@@ -229,16 +229,24 @@ export function createPcmAudio({ preview = false, getOutput = () => null } = {})
     const { context, destination } = output;
     if (context.state === "suspended") context.resume?.()?.catch?.(() => {});
     if (!entry.buffer || entry.bufferContext !== context) {
-      const buffer = context.createBuffer(2, total, entry.sampleRate);
-      if (typeof buffer.copyToChannel === "function") {
-        buffer.copyToChannel(entry.left, 0);
-        buffer.copyToChannel(entry.right, 1);
-      } else {
-        buffer.getChannelData(0).set(entry.left);
-        buffer.getChannelData(1).set(entry.right);
+      try {
+        const buffer = context.createBuffer(2, total, entry.sampleRate);
+        if (typeof buffer.copyToChannel === "function") {
+          buffer.copyToChannel(entry.left, 0);
+          buffer.copyToChannel(entry.right, 1);
+        } else {
+          buffer.getChannelData(0).set(entry.left);
+          buffer.getChannelData(1).set(entry.right);
+        }
+        entry.buffer = buffer;
+        entry.bufferContext = context;
+      } catch {
+        entry.buffer = null;
+        entry.bufferContext = null;
+        entry.playing = false;
+        entry.looping = false;
+        return;
       }
-      entry.buffer = buffer;
-      entry.bufferContext = context;
     }
     const source = context.createBufferSource();
     source.buffer = entry.buffer;

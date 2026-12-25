@@ -306,7 +306,8 @@ pub fn win_use_urls(var win: Win, urls: fn(i64) -> []u8, count: i64) -> void {
 pub fn win_running(win: Win) -> bool {
     let running = !win.gpu.failed and !win.quitting and win.swap != 0 and win_alive(win.window);
     if !running {
-        win_rumble_off(win.pads);
+        var pads = win.pads;
+        win_rumble_off(var pads);
     }
     return running;
 }
@@ -510,7 +511,7 @@ fn win_dev_begin(var win: Win, shown: Frame) -> i64 {
     win.raw.count = 0;
     win_pump(var win.window, var win.raw);
     if win.window.focus_just_lost {
-        win_rumble_off(win.pads);
+        win_rumble_off(var win.pads);
         var lost_bar = dview[0].bar;
         dev_bar_cancel_capture(var lost_bar);
         dview[0].bar = lost_bar;
@@ -525,20 +526,20 @@ fn win_dev_begin(var win: Win, shown: Frame) -> i64 {
     }
     if (hk & dev_hotkey_restart()) != 0 or bar_act.action == dev_bar_action_restart() {
         let _ = dev_play_write_restart(dview);
-        win_rumble_off(win.pads);
+        win_rumble_off(var win.pads);
         win.quitting = true;
         return 0;
     }
     if bar_act.action == dev_bar_action_scene() {
         let _ = dev_play_write_scene(dview, bar_act.value);
-        win_rumble_off(win.pads);
+        win_rumble_off(var win.pads);
         win.quitting = true;
         return 0;
     }
     if bar_act.action == dev_bar_action_seek() {
         let target = bar_act.value;
         if target > dview[0].current_frame {
-            win_rumble_off(win.pads);
+            win_rumble_off(var win.pads);
             win_release_held(var win.window, var win.events);
             dview[0].target_frame = target;
             dview[0].start_paused = true;
@@ -550,12 +551,12 @@ fn win_dev_begin(var win: Win, shown: Frame) -> i64 {
             return 0;
         } else if target < dview[0].current_frame {
             let _ = dev_play_write_seek(dview, target, true);
-            win_rumble_off(win.pads);
+            win_rumble_off(var win.pads);
             win.quitting = true;
             return 0;
         } else {
             dview[0].paused = true;
-            win_rumble_off(win.pads);
+            win_rumble_off(var win.pads);
         }
     }
     if (hk & dev_hotkey_bookmark()) != 0 or bar_act.action == dev_bar_action_bookmark() {
@@ -565,7 +566,7 @@ fn win_dev_begin(var win: Win, shown: Frame) -> i64 {
         dview[0].paused = !dview[0].paused;
         dview[0].bar.dragging_seek = false;
         if dview[0].paused {
-            win_rumble_off(win.pads);
+            win_rumble_off(var win.pads);
             win_release_held(var win.window, var win.events);
             let rel_frame = dview[0].current_frame;
             for 0..win.events.count |i| {
@@ -659,7 +660,7 @@ pub fn win_begin(var win: Win, shown: Frame) -> i64 {
     win.raw.count = 0;
     win_pump(var win.window, var win.raw);
     if win.window.focus_just_lost {
-        win_rumble_off(win.pads);
+        win_rumble_off(var win.pads);
     }
     win_raw_to_events(var win, shown);
     win_poll_pads(var win.pads, var win.window.raw_pads, var win.events);
@@ -868,7 +869,7 @@ pub fn win_draw(var win: Win, var frame: Frame) -> void {
         win_dev_update_title(win.window, var dview);
         if dview[0].paused {
             frame.sound.muted = true;
-            win_rumble_off(win.pads);
+            win_rumble_off(var win.pads);
         }
     }
     win_mark(var win.times, span_game());
@@ -922,7 +923,7 @@ pub fn win_draw(var win: Win, var frame: Frame) -> void {
             }
             if frame.notes.kind[k] == note_quit() {
                 win_set_form(var win, 0, 0, 0);
-                win_rumble_off(win.pads);
+                win_rumble_off(var win.pads);
                 win.quitting = true;
             }
             if frame.notes.kind[k] == note_window_size() {
@@ -1259,9 +1260,8 @@ pub fn win_shots_close(var shots: WinShots) -> bool {
     win_release(shots.staging);
     win_release(shots.target);
     win_release(shots.texture);
-    win_dynamic_meshes_done(var shots.gpu);
-    win_views_done(var shots.gpu);
-    win_canvas_release_views(var shots.canvas);
+    win_close_gpu(var shots.gpu);
+    win_close_canvas(var shots.canvas);
     shots.staging = 0;
     shots.target = 0;
     shots.texture = 0;

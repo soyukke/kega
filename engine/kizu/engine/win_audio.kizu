@@ -765,6 +765,32 @@ pub fn win_audio_clear_pcm(var audio: WinAudio, slot: i64) -> void {
     audio.pcm.started_at[slot] = 0.0;
 }
 
+fn win_pcm_ensure_voice(var audio: WinAudio, slot: i64) -> usize {
+    if audio.engine == 0 or slot < 0 or slot >= max_pcm_slots() {
+        return 0;
+    }
+    if audio.pcm.voice[slot] != 0 {
+        return audio.pcm.voice[slot];
+    }
+    let sample_rate = audio.pcm.rate[slot];
+    if sample_rate < pcm_min_sample_rate() or sample_rate > pcm_max_sample_rate() {
+        return 0;
+    }
+    var fmt = [5]u32{};
+    fmt[0] = 131075;
+    fmt[1] = cast<u32>(sample_rate);
+    fmt[2] = cast<u32>(sample_rate * 8);
+    fmt[3] = 2097160;
+    fmt[4] = 0;
+    let fmt_view = fmt.as_slice();
+    var voice = [1]WinOut{ WinOut { value: 0 } };
+    let make = unsafe cast<extern "c" fn(usize, ptr<WinOut>, usize, usize, f32, usize, usize, usize) -> i32>(win_method(audio.engine, 5));
+    unsafe make(audio.engine, ffi_mut_slot_ptr<WinOut>(var voice), win_address_u32(fmt_view), 0, cast<f32>(2.0), 0, 0, 0);
+    audio.pcm.voice[slot] = voice[0].value;
+    win_pcm_apply_volume(audio.pcm, slot);
+    return audio.pcm.voice[slot];
+}
+
 pub fn win_audio_pcm_play(var audio: WinAudio, slot: i64, start_ms: i64, loop_audio: bool) -> void {
     if slot < 0 or slot >= max_pcm_slots() or audio.pcm.frames[slot] <= 0 or audio.pcm.data[slot] == 0 {
         return;
@@ -783,7 +809,7 @@ pub fn win_audio_pcm_play(var audio: WinAudio, slot: i64, start_ms: i64, loop_au
     if loop_audio and start_frame >= total {
         start_frame = start_frame % total;
     }
-    let voice = audio.pcm.voice[slot];
+    let voice = win_pcm_ensure_voice(var audio, slot);
     if voice != 0 {
         win_call2(voice, 20, 0, 0);
         win_call0(voice, 22);
