@@ -119,13 +119,13 @@ def main():
                 print(f"video: {backend} failed, falling back to {backends[idx + 1]}", file=sys.stderr)
         if not ok or not clip.is_file():
             raise SystemExit("chrome exited before the video was written")
+        out.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(clip), out)
     finally:
         frames = Handler.frame_counts.get("clip", 0)
         Handler.reset_state()
         server.shutdown()
-    out.parent.mkdir(parents=True, exist_ok=True)
-    shutil.move(str(clip), out)
-    shutil.rmtree(work, ignore_errors=True)
+        shutil.rmtree(work, ignore_errors=True)
     print(f"{out}: {frames} frames, {frames / record.FPS:.1f}s")
 
 

@@ -41,20 +41,33 @@ def reads_behind(body):
 
 
 def hlsl_vectors(body):
-    # WHY: HLSL replicates a scalar with a cast, while its constructor requires all components.
-    def constructor(match):
+    pattern = re.compile(r"\bvec([234])\s*\(")
+    pos = 0
+    while True:
+        match = pattern.search(body, pos)
+        if not match:
+            return body
         depth = 1
-        for ch in body[match.end():]:
+        has_comma = False
+        end = -1
+        for i in range(match.end(), len(body)):
+            ch = body[i]
             if ch == "(":
                 depth += 1
             elif ch == ")":
                 depth -= 1
                 if depth == 0:
-                    return f"(float{match[1]})("
+                    end = i
+                    break
             elif ch == "," and depth == 1:
-                break
-        return match[0]
-    return re.sub(r"\bvec([234])\s*\(", constructor, body)
+                has_comma = True
+        if end >= 0 and not has_comma:
+            inner = hlsl_vectors(body[match.end():end])
+            replacement = f"((float{match[1]})({inner}))"
+            body = body[:match.start()] + replacement + body[end + 1:]
+            pos = match.start() + len(replacement)
+        else:
+            pos = match.end()
 
 
 def dispatch(blocks, kind, target):
@@ -104,7 +117,7 @@ def prepare(game, out):
     engine = Path(__file__).resolve().parents[1] / "engine/kizu"
     if (game / "src").is_dir():
         (out / "src").symlink_to((game / "src").resolve())
-    toml = (game / "kizu.toml").read_text()
+    toml = (game / "kizu.toml").read_text(encoding="utf-8")
 
     def relocate(match):
         path = (game / match[1]).resolve()
@@ -118,7 +131,7 @@ def prepare(game, out):
     toml = re.sub(r'(?m)^\s*paths\s*=\s*\[[^\]]*\]', paths, toml)
     if '"shader_modules"' not in toml:
         raise SystemExit("shaders: include engine/kizu in [modules] paths")
-    (out / "kizu.toml").write_text(toml)
+    (out / "kizu.toml").write_text(toml, encoding="utf-8")
     module = out / "shader_modules/engine"
     shutil.copytree(engine / "engine", module)
     registry = module / "shaders.kizu"
@@ -131,10 +144,10 @@ def prepare(game, out):
             test = "surface" if kind == "surface" else "!surface"
             tests.append(f"    if {test} and id == {key} {{ return {inputs}; }}")
     marker = "    // WHY: GAME_INPUTS is filled only in the temporary build package."
-    registry.write_text(replace(registry.read_text(), marker, "\n".join(tests)))
+    registry.write_text(replace(registry.read_text(encoding="utf-8"), marker, "\n".join(tests)), encoding="utf-8")
     for target in ("mac", "win"):
         path = module / f"{target}_gpu.kizu"
-        source = path.read_text()
+        source = path.read_text(encoding="utf-8")
         if target == "win" and (blocks["surface"] or blocks["post"]):
             base_fnv = fnv1a_64(extract_win_hlsl(source))
             fnv_expr = f"    return (cast<u64>({base_fnv >> 32}) << 32) | cast<u64>({base_fnv & 0xFFFFFFFF});"
@@ -162,7 +175,7 @@ def prepare(game, out):
             prefix = " " * 8 + r"\\"
             source = replace(source, prefix + "// GAME_" + kind.upper(),
                              "\n".join(prefix + line for line in dispatch(entries, kind, target).splitlines()))
-        path.write_text(source)
+        path.write_text(source, encoding="utf-8")
 
 
 def web(game):
@@ -170,13 +183,13 @@ def web(game):
     if not any(blocks.values()):
         return
     path = game / "web/engine/look.js"
-    source = path.read_text()
+    source = path.read_text(encoding="utf-8")
     for kind, entries in blocks.items():
         source = replace(source, f'const GAME_{kind.upper()} = "";',
                          f'const GAME_{kind.upper()} = {json.dumps(dispatch(entries, kind, "web"))};')
     late = [key for key, body in blocks["surface"].items() if reads_behind(body)]
     source = replace(source, "const GAME_BEHIND = [];", f"const GAME_BEHIND = {json.dumps(late)};")
-    path.write_text(source)
+    path.write_text(source, encoding="utf-8")
 
 
 if __name__ == "__main__":

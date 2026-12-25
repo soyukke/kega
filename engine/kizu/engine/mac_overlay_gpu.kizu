@@ -926,6 +926,10 @@ fn draw_ov_pano(o: Objc, gpu: Gpu, encoder: usize, view_at: usize, var canvas: C
     send3(o, encoder, c"drawPrimitives:vertexStart:vertexCount:", 3, 0, 6);
 }
 
+fn ov_on_grid(v: f64, step: f64) -> f64 {
+    return math::round<f64>(math::round<f64>(v / step) * step);
+}
+
 pub fn encode_overlay_gpu(o: Objc, gpu: Gpu, var canvas: Canvas, buffer: usize, overlay: Overlay, texts: Words, slot: i64) -> void {
     if canvas.texture == 0 or canvas.width <= 0 or canvas.height <= 0 {
         return;
@@ -948,6 +952,10 @@ pub fn encode_overlay_gpu(o: Objc, gpu: Gpu, var canvas: Canvas, buffer: usize, 
     let cw = cast<f64>(canvas.width);
     let ch = cast<f64>(canvas.height);
     let s = ch / 1000.0;
+    var grid_step = 0.0;
+    if overlay.grid > 0 {
+        grid_step = ch / cast<f64>(overlay.grid);
+    }
     var view_vec = [4]f32{ cast<f32>(cw), cast<f32>(ch), cast<f32>(0.0), cast<f32>(0.0) };
     let view_slice = view_vec.as_slice();
     let view_at = address_of_floats(view_slice);
@@ -973,8 +981,18 @@ pub fn encode_overlay_gpu(o: Objc, gpu: Gpu, var canvas: Canvas, buffer: usize, 
                 batch_start = shape_count;
             }
             batch_add = add;
-            let w = cast<f64>(overlay.w[i]) * s;
-            let h = cast<f64>(overlay.h[i]) * s;
+            var cx = cast<f64>(overlay.x[i]) * s;
+            var cy = cast<f64>(overlay.y[i]) * s;
+            var w = cast<f64>(overlay.w[i]) * s;
+            var h = cast<f64>(overlay.h[i]) * s;
+            if grid_step > 0.0 and overlay.rot[i] == 0 {
+                let left = ov_on_grid((cast<f64>(overlay.x[i]) - cast<f64>(overlay.w[i]) * 0.5) * s, grid_step);
+                let top = ov_on_grid((cast<f64>(overlay.y[i]) - cast<f64>(overlay.h[i]) * 0.5) * s, grid_step);
+                w = ov_on_grid((cast<f64>(overlay.x[i]) + cast<f64>(overlay.w[i]) * 0.5) * s, grid_step) - left;
+                h = ov_on_grid((cast<f64>(overlay.y[i]) + cast<f64>(overlay.h[i]) * 0.5) * s, grid_step) - top;
+                cx = left + w * 0.5;
+                cy = top + h * 0.5;
+            }
             if w <= 0.0 or h <= 0.0 {
                 continue;
             }
@@ -989,7 +1007,7 @@ pub fn encode_overlay_gpu(o: Objc, gpu: Gpu, var canvas: Canvas, buffer: usize, 
                 sw = cast<f64>(overlay.line[i]) / 10.0 * s;
                 sa = math::max<f64>(a0, a1);
             }
-            let _ = push_ov_shape(var shapes, var shape_count, cast<f64>(overlay.x[i]) * s, cast<f64>(overlay.y[i]) * s, w * 0.5, h * 0.5, math::cos<f64>(ang), math::sin<f64>(ang), r, sw, overlay.color[i], a0, overlay.stroke[i], sa, clip, 0.0, a1);
+            let _ = push_ov_shape(var shapes, var shape_count, cx, cy, w * 0.5, h * 0.5, math::cos<f64>(ang), math::sin<f64>(ang), r, sw, overlay.color[i], a0, overlay.stroke[i], sa, clip, 0.0, a1);
         } else if kind == 2 and overlay.dash[i] <= 0 {
             if shape_count > batch_start and add != batch_add {
                 flush_ov_shapes(o, gpu, encoder, shape_buf, view_at, batch_start, shape_count, batch_add);
