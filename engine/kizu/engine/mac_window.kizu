@@ -2,6 +2,16 @@ import std::math;
 
 @link_framework("AppKit")
 extern "c" fn NSApplicationLoad() -> bool
+@link_library("objc")
+extern "c" fn objc_allocateClassPair(superclass: usize, name: ptr<const u8>, extra_bytes: usize) -> usize
+@link_library("objc")
+extern "c" fn objc_registerClassPair(cls: usize) -> void
+@link_library("objc")
+extern "c" fn class_addMethod(cls: usize, name: usize, imp: extern "c" fn(usize, usize, usize) -> void, types: ptr<const u8>) -> bool
+@link_library("objc")
+extern "c" fn objc_setAssociatedObject(object: usize, key: usize, value: usize, policy: usize) -> void
+@link_library("objc")
+extern "c" fn objc_getAssociatedObject(object: usize, key: usize) -> usize
 @link_framework("CoreGraphics")
 extern "c" fn CGAssociateMouseAndMouseCursorPosition(connected: bool) -> i32
 @link_framework("CoreGraphics")
@@ -59,6 +69,7 @@ pub struct Window {
     pub app: usize,
     pub window: usize,
     pub view: usize,
+    delegate: usize,
     pub past: usize,
     pub mode: usize,
     pub width: f64,
@@ -87,6 +98,27 @@ pub struct Window {
     pub pointer_in: bool,
 }
 
+export "c" fn mac_window_will_close(self_obj: usize, _cmd: usize, _note: usize) -> void {
+    comptime if std::target::is_darwin() {
+        unsafe objc_setAssociatedObject(self_obj, sel(c"windowWillClose:"), self_obj, 0);
+    }
+}
+
+fn make_window_delegate(o: Objc) -> usize {
+    var cls = class(c"KegaWindowDelegate");
+    if cls == 0 {
+        cls = unsafe objc_allocateClassPair(class(c"NSObject"), c"KegaWindowDelegate", 0);
+        if cls != 0 {
+            let _ = unsafe class_addMethod(cls, sel(c"windowWillClose:"), mac_window_will_close, c"v@:@");
+            unsafe objc_registerClassPair(cls);
+        }
+    }
+    if cls == 0 {
+        return 0;
+    }
+    return send0(o, send0(o, cls, c"alloc"), c"init");
+}
+
 pub fn open_window(o: Objc, title: []u8) -> Window {
     return open_window_with(o, title, false);
 }
@@ -110,6 +142,10 @@ pub fn open_window_with(o: Objc, title: []u8, studio: bool) -> Window {
     let window = unsafe f(made, sel(c"initWithContentRect:styleMask:backing:defer:"), 0.0, 0.0, width, height, 15, 2, false);
     send1(o, window, c"setTitle:", string(o, title));
     send_bool(o, window, c"setReleasedWhenClosed:", false);
+    let delegate = make_window_delegate(o);
+    if delegate != 0 {
+        send1(o, window, c"setDelegate:", delegate);
+    }
     send_bool(o, window, c"setAcceptsMouseMovedEvents:", true);
     if studio {
         send_pair(o, window, c"setContentMinSize:", 960.0, 600.0);
@@ -124,7 +160,7 @@ pub fn open_window_with(o: Objc, title: []u8, studio: bool) -> Window {
     send_bool(o, view, c"setWantsLayer:", true);
     let past = send0(o, class(c"NSDate"), c"distantPast");
     let mode = cstring(o, c"kCFRunLoopDefaultMode");
-    var w = Window { app: app, window: window, view: view, past: past, mode: mode, width: 1280.0, height: 720.0, scale: 1.0, stage_x: 0.0, stage_y: 0.0, stage_w: 1280.0, stage_h: 720.0, quit: false, studio: studio, form: 0, saved_frame: Quad { a: 0.0, b: 0.0, c: 0.0, d: 0.0 }, saved_style: 0, saved_level: 0, saved_presentation: 0, display_id: 0, original_mode: 0, captured: false, told: false, shift: false, look_x: 0.0, look_y: 0.0, scroll: 0.0, scroll_pixels: 0, pointer_in: false };
+    var w = Window { app: app, window: window, view: view, delegate: delegate, past: past, mode: mode, width: 1280.0, height: 720.0, scale: 1.0, stage_x: 0.0, stage_y: 0.0, stage_w: 1280.0, stage_h: 720.0, quit: false, studio: studio, form: 0, saved_frame: Quad { a: 0.0, b: 0.0, c: 0.0, d: 0.0 }, saved_style: 0, saved_level: 0, saved_presentation: 0, display_id: 0, original_mode: 0, captured: false, told: false, shift: false, look_x: 0.0, look_y: 0.0, scroll: 0.0, scroll_pixels: 0, pointer_in: false };
     measure(o, var w);
     return w;
 }
@@ -173,8 +209,18 @@ pub fn measure(o: Objc, var w: Window) -> void {
     w.stage_y = (w.height - w.stage_h) / 2.0;
 }
 
+pub fn window_hidden(o: Objc, w: Window) -> bool {
+    return get_bool(o, w.window, c"isMiniaturized") or get_bool(o, w.app, c"isHidden") or !get_bool(o, w.window, c"isVisible");
+}
+
 pub fn running(o: Objc, w: Window) -> bool {
-    return !w.quit and get_bool(o, w.window, c"isVisible");
+    if w.quit {
+        return false;
+    }
+    if w.delegate != 0 {
+        return unsafe objc_getAssociatedObject(w.delegate, sel(c"windowWillClose:")) == 0;
+    }
+    return get_bool(o, w.window, c"isVisible") or get_bool(o, w.window, c"isMiniaturized") or get_bool(o, w.app, c"isHidden");
 }
 
 pub fn pump(o: Objc, var w: Window, var events: Events) -> void {

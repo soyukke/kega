@@ -852,19 +852,18 @@ export async function start(config) {
   function resize() {
     if (recording) return;
     const { width, height } = stage.getBoundingClientRect();
-    if (width > 0 && height > 0) {
-      const shape = Math.round((width / height) * 1000);
-      if (shape !== aspect) {
-        aspect = shape;
-        sendRaw(EVENT.aspect, aspect);
-      }
+    if (!(width > 0 && height > 0)) return;
+    const shape = Math.round((width / height) * 1000);
+    if (shape !== aspect) {
+      aspect = shape;
+      sendRaw(EVENT.aspect, aspect);
     }
     const ratio = Math.min(devicePixelRatio, 2);
     ratioUsed = ratio;
     look.setSize(width, height, ratio);
-    layer.width = Math.round(width * ratio);
-    layer.height = Math.round(height * ratio);
-    if (width > 0 && height > 0) tellPixels(layer.width, layer.height);
+    layer.width = Math.max(1, Math.round(width * ratio));
+    layer.height = Math.max(1, Math.round(height * ratio));
+    tellPixels(layer.width, layer.height);
     devBridge?.onResize?.();
   }
   // 舞台を描く画素 (重ねる 2D の canvas の大きさ)。変わった時だけ送る。

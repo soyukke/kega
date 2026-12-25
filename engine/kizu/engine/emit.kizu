@@ -222,14 +222,19 @@ fn emit_mesh_data(look: Look) -> void {
     if count <= 0 {
         return;
     }
-    let address = heap_zeroed(mem::size_of<MeshData>());
-    if address == 0 {
+    let allocator = mem::page_allocator();
+    var store = alloc_zeroed_words(mem::size_of<MeshData>());
+    defer store.deinit(allocator);
+    if store.len() <= 0 {
         print("mesh_data: out of memory");
         return;
     }
-    // SAFETY: heap_zeroed handed back zeroed, leaked memory as large as a MeshData, and a MeshData holds only copy data.
+    var address: usize = 0;
+    {
+        let slots = store.as_mut_slice();
+        address = unsafe int_from_ptr<usize>(mut_ptr_of(slots));
+    }
     let p = unsafe ptr_from_int<ptr<MeshData>>(address);
-    // SAFETY: as above; nothing else holds this memory.
     var m = unsafe p.*;
     let make = look.mesh_data;
     for 0..count |id| {
@@ -241,7 +246,7 @@ fn emit_mesh_data(look: Look) -> void {
         if m.vertices < 3 or m.indices < 3 {
             continue;
         }
-        for 0..mesh_pbr_count(m) |slot| {
+        for 0..mesh_pbr_count(var m) |slot| {
             let at = 128 + id * 128 + slot * 16;
             give(at, cast<f64>(m.pbr_start[slot]));
             let material = pbr_values(m.pbr_material[slot]);
@@ -255,8 +260,7 @@ fn emit_mesh_data(look: Look) -> void {
         if m.two_sided {
             two_sided = 1;
         }
-        let detail = mesh_detail(m);
-        // SAFETY: only the addresses are taken; give_mesh_data copies both ranges during this synchronous call only.
+        let detail = mesh_detail_values(m.detail_scale, m.detail_bump, m.detail_rough, m.detail_kind, m.detail_axis);
         unsafe give_mesh_data(cast<i32>(id), unsafe int_from_ptr<usize>(ptr_of(points)), cast<i32>(m.vertices), unsafe int_from_ptr<usize>(ptr_of(order)), cast<i32>(m.indices), mm(math::clamp<f64>(m.metallic, 0.0, 1.0)), mm(math::clamp<f64>(m.roughness, 0.0, 1.0)), two_sided, cast<i32>(math::clamp<i64>(m.color, 0, 16777215)), cast<i32>(math::round<f64>(detail[0] * 1000.0)), cast<i32>(math::round<f64>(detail[1] * 1000000.0)), cast<i32>(math::round<f64>(detail[2] * 1000000.0)), cast<i32>(detail[3]));
     }
 }
@@ -634,6 +638,34 @@ pub fn web_update_mesh_vertices(id: i64, data: []f32) -> bool {
     let vertices = count / 6;
     // SAFETY: update_mesh_vertices reads vertices * 6 f32 values during this synchronous call only.
     return unsafe update_mesh_vertices(cast<i32>(id), unsafe int_from_ptr<usize>(ptr_of(data)), cast<i32>(vertices)) != 0;
+}
+
+fn alloc_zeroed_words(bytes: usize) -> array::Array<u64> {
+    let allocator = mem::page_allocator();
+    var store = array::new_alloc<u64>(allocator);
+    let words = cast<i64>((bytes + 7) / 8);
+    if words <= 0 {
+        return move store;
+    }
+    if store.reserve_alloc(allocator, words) {} else |err| {
+        match err {
+            OutOfMemory => {
+                store.deinit(allocator);
+                return array::new_alloc<u64>(allocator);
+            },
+        }
+    }
+    for 0..words |_i| {
+        if store.push_alloc(allocator, 0) {} else |err| {
+            match err {
+                OutOfMemory => {
+                    store.deinit(allocator);
+                    return array::new_alloc<u64>(allocator);
+                },
+            }
+        }
+    }
+    return move store;
 }
 
 pub fn heap_zeroed(bytes: usize) -> usize {

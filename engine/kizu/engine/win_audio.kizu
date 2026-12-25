@@ -277,7 +277,10 @@ fn win_load_audio(var audio: WinAudio, names: fn(i64) -> []u8, count: i64) -> vo
         }
         let loaded = win_asset("audio", name, ".wav");
         if loaded.data != 0 {
-            win_open_wav(var audio, id, loaded.data, loaded.size);
+            if !win_open_wav(var audio, id, loaded.data, loaded.size) {
+                win_free(loaded);
+                print("win: unsupported or invalid wav");
+            }
         }
     }
     audio.count = n;
@@ -287,15 +290,8 @@ fn win_load_audio(var audio: WinAudio, names: fn(i64) -> []u8, count: i64) -> vo
 }
 
 fn win_append(var path: [1024]u16, at: i64, text: []u8) -> i64 {
-    var k = at;
-    for 0..mem::len(text) |j| {
-        if k < 1023 {
-            path[k] = cast<u16>(text[j]);
-            k = k + 1;
-        }
-    }
-    path[k] = 0;
-    return k;
+    var view = path.as_mut_slice();
+    return utf8_into_utf16(text, var view, at, 1024);
 }
 
 struct WinLoaded {
@@ -321,9 +317,9 @@ fn win_read_file(path: [1024]u16) -> WinLoaded {
     }
     if data != 0 {
         var read = [1]WinOut{ WinOut { value: 0 } };
-        // SAFETY: data holds size bytes.
         unsafe ReadFile(file, data, cast<u32>(size[0].value), ffi_mut_slot_ptr<WinOut>(var read), 0);
         if cast<i64>(cast<u64>(read[0].value) % 4294967296) != size[0].value {
+            unsafe VirtualFree(data, 0, 32768);
             data = 0;
         }
     }
@@ -332,38 +328,106 @@ fn win_read_file(path: [1024]u16) -> WinLoaded {
     return WinLoaded { data: data, size: size[0].value };
 }
 
+fn win_u16_at(bytes: []u8, at: i64) -> i64 {
+    return cast<i64>(bytes[at]) + cast<i64>(bytes[at + 1]) * 256;
+}
+
 fn win_u32_at(bytes: []u8, at: i64) -> i64 {
     return cast<i64>(bytes[at]) + cast<i64>(bytes[at + 1]) * 256 + cast<i64>(bytes[at + 2]) * 65536 + cast<i64>(bytes[at + 3]) * 16777216;
 }
 
-fn win_open_wav(var audio: WinAudio, id: i64, data: usize, size: i64) -> void {
-    // SAFETY: data holds size bytes for the rest of the process.
-    let p = unsafe ptr_from_int<ptr<const u8>>(data);
-    // SAFETY: as above.
-    let bytes = unsafe view_from_ptr(p, size);
+pub struct WinWavInfo {
+    pub ok: bool,
+    pub format_at: i64,
+    pub format_size: i64,
+    pub data_at: i64,
+    pub data_size: i64,
+    pub tag: i64,
+    pub channels: i64,
+    pub rate: i64,
+    pub bits: i64,
+}
+
+pub fn win_parse_wav_info(bytes: []u8) -> WinWavInfo {
+    let empty = WinWavInfo { ok: false, format_at: 0, format_size: 0, data_at: 0, data_size: 0, tag: 0, channels: 0, rate: 0, bits: 0 };
+    let size = mem::len(bytes);
     if size < 44 or !mem::equal_bytes(bytes[0..4], "RIFF") or !mem::equal_bytes(bytes[8..12], "WAVE") {
-        return;
+        return empty;
     }
     var format = 0;
+    var format_size = 0;
     var samples = 0;
     var length = 0;
     var at = 12;
     while at + 8 <= size {
         let chunk = win_u32_at(bytes, at + 4);
+        let avail = size - (at + 8);
+        if chunk < 0 or chunk > avail {
+            if mem::equal_bytes(bytes[at..at + 4], "data") and avail > 0 {
+                samples = at + 8;
+                length = avail;
+            }
+            break;
+        }
         if mem::equal_bytes(bytes[at..at + 4], "fmt ") {
             format = at + 8;
+            format_size = chunk;
         } else if mem::equal_bytes(bytes[at..at + 4], "data") {
             samples = at + 8;
-            length = math::min<i64>(chunk, size - samples);
+            length = chunk;
         }
-        at = at + 8 + chunk + chunk % 2;
+        let step = 8 + chunk + chunk % 2;
+        if step <= 0 or at + step <= at {
+            break;
+        }
+        at = at + step;
     }
-    if format == 0 or samples == 0 or bytes[format] != 1 or bytes[format + 1] != 0 {
-        return;
+    if format == 0 or format_size < 16 or format + 16 > size or samples == 0 or length <= 0 {
+        return empty;
     }
-    audio.data[id] = data + cast<usize>(samples);
-    audio.bytes[id] = length;
-    audio.formats[id] = data + cast<usize>(format);
+    let tag = win_u16_at(bytes, format);
+    let channels = win_u16_at(bytes, format + 2);
+    let rate = win_u32_at(bytes, format + 4);
+    let align = win_u16_at(bytes, format + 12);
+    let bits = win_u16_at(bytes, format + 14);
+    let pcm_ok = tag == 1 and (bits == 8 or bits == 16 or bits == 24 or bits == 32);
+    let float_ok = tag == 3 and bits == 32;
+    if !(pcm_ok or float_ok) or channels <= 0 or channels > 8 or rate <= 0 or align <= 0 {
+        return empty;
+    }
+    return WinWavInfo { ok: true, format_at: format, format_size: format_size, data_at: samples, data_size: length, tag: tag, channels: channels, rate: rate, bits: bits };
+}
+
+fn win_copy_wave_format(source: usize) -> usize {
+    if source == 0 {
+        return 0;
+    }
+    let out = unsafe VirtualAlloc(0, 18, 12288, 4);
+    if out == 0 {
+        return 0;
+    }
+    unsafe memcpy(out, source, 16);
+    return out;
+}
+
+fn win_open_wav(var audio: WinAudio, id: i64, data: usize, size: i64) -> bool {
+    if data == 0 or size < 44 {
+        return false;
+    }
+    let p = unsafe ptr_from_int<ptr<const u8>>(data);
+    let bytes = unsafe view_from_ptr(p, size);
+    let info = win_parse_wav_info(bytes);
+    if !info.ok {
+        return false;
+    }
+    let fmt = win_copy_wave_format(data + cast<usize>(info.format_at));
+    if fmt == 0 {
+        return false;
+    }
+    audio.data[id] = data + cast<usize>(info.data_at);
+    audio.bytes[id] = info.data_size;
+    audio.formats[id] = fmt;
+    return true;
 }
 
 fn win_set_voice(voice: usize, gain: f64, pitch: f64) -> void {

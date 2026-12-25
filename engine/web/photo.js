@@ -58,7 +58,7 @@ export function createPhotos({ makeCanvas, enabled = true } = {}) {
     featureBit: () => (enabled ? FEATURE_PHOTO : 0),
     // 描き終えた 3D の canvas (source) から撮り、[枠, 結果] の列を返す。
     take(source, list) {
-      const { asks, failed } = photoAsks(list, enabled && !!source);
+      const { asks, failed } = photoAsks(list, enabled && !!source && source.width > 0 && source.height > 0);
       const results = failed.slice();
       for (const ask of asks) {
         let result = PHOTO_FAILED;

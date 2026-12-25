@@ -1,0 +1,182 @@
+import probe::engine;
+import std;
+
+fn put_u16(var buf: [256]u8, at: i64, v: i64) -> void {
+    buf[at] = cast<u8>(v % 256);
+    buf[at + 1] = cast<u8>((v / 256) % 256);
+}
+
+fn put_u32(var buf: [256]u8, at: i64, v: i64) -> void {
+    buf[at] = cast<u8>(v % 256);
+    buf[at + 1] = cast<u8>((v / 256) % 256);
+    buf[at + 2] = cast<u8>((v / 65536) % 256);
+    buf[at + 3] = cast<u8>((v / 16777216) % 256);
+}
+
+fn put_tag(var buf: [256]u8, at: i64, s: []u8) -> void {
+    for 0..4 |i| {
+        buf[at + i] = s[i];
+    }
+}
+
+fn check_scene_bounds() -> bool {
+    var scene = engine::new_scene();
+    for 0..32 |i| {
+        engine::add_model(var scene, i, 1, 1.0, 2.0, 3.0, 0.0, 0.0, 0.0, 0xffffff, 0, i);
+    }
+    if scene.models != engine::max_models() or scene.models != 16 {
+        return false;
+    }
+    if scene.marks != 0 or scene.lights != 0 {
+        return false;
+    }
+    for 0..200 |i| {
+        engine::add_mark(var scene, i, 1.0, 2.0, 3.0, 4.0, 5.0);
+    }
+    if scene.marks != engine::max_marks() or scene.marks != 128 {
+        return false;
+    }
+    if scene.lights != 0 or scene.mid[15] != 15 or scene.kid[127] != 127 {
+        return false;
+    }
+    return true;
+}
+
+fn check_wav_parser() -> bool {
+    var pcm16 = [256]u8{};
+    put_tag(var pcm16, 0, "RIFF");
+    put_u32(var pcm16, 4, 40);
+    put_tag(var pcm16, 8, "WAVE");
+    put_tag(var pcm16, 12, "data");
+    put_u32(var pcm16, 16, 4);
+    put_tag(var pcm16, 24, "fmt ");
+    put_u32(var pcm16, 28, 16);
+    put_u16(var pcm16, 32, 1);
+    put_u16(var pcm16, 34, 2);
+    put_u32(var pcm16, 36, 48000);
+    put_u32(var pcm16, 40, 192000);
+    put_u16(var pcm16, 44, 4);
+    put_u16(var pcm16, 46, 16);
+    let s1 = pcm16.as_bytes();
+    let i1 = engine::win_parse_wav_info(s1[0..48]);
+    if !i1.ok or i1.tag != 1 or i1.format_size != 16 or i1.data_size != 4 or i1.rate != 48000 {
+        return false;
+    }
+
+    var flt32 = [256]u8{};
+    put_tag(var flt32, 0, "RIFF");
+    put_u32(var flt32, 4, 44);
+    put_tag(var flt32, 8, "WAVE");
+    put_tag(var flt32, 12, "fmt ");
+    put_u32(var flt32, 16, 16);
+    put_u16(var flt32, 20, 3);
+    put_u16(var flt32, 22, 2);
+    put_u32(var flt32, 24, 44100);
+    put_u32(var flt32, 28, 352800);
+    put_u16(var flt32, 32, 8);
+    put_u16(var flt32, 34, 32);
+    put_tag(var flt32, 36, "data");
+    put_u32(var flt32, 40, 8);
+    let s2 = flt32.as_bytes();
+    let i2 = engine::win_parse_wav_info(s2[0..52]);
+    if !i2.ok or i2.tag != 3 or i2.bits != 32 or i2.data_size != 8 {
+        return false;
+    }
+
+    var empty_data = flt32;
+    put_u32(var empty_data, 40, 0);
+    let s3 = empty_data.as_bytes();
+    if engine::win_parse_wav_info(s3[0..52]).ok {
+        return false;
+    }
+
+    var short_fmt = [256]u8{};
+    put_tag(var short_fmt, 0, "RIFF");
+    put_u32(var short_fmt, 4, 40);
+    put_tag(var short_fmt, 8, "WAVE");
+    put_tag(var short_fmt, 12, "fmt ");
+    put_u32(var short_fmt, 16, 12);
+    put_u16(var short_fmt, 20, 1);
+    put_tag(var short_fmt, 32, "data");
+    put_u32(var short_fmt, 36, 8);
+    let s4 = short_fmt.as_bytes();
+    if engine::win_parse_wav_info(s4[0..48]).ok {
+        return false;
+    }
+
+    var bad_tag = flt32;
+    put_u16(var bad_tag, 20, 2);
+    let s5 = bad_tag.as_bytes();
+    if engine::win_parse_wav_info(s5[0..52]).ok {
+        return false;
+    }
+
+    var bad_chunk = flt32;
+    put_u32(var bad_chunk, 16, 1000000);
+    let s6 = bad_chunk.as_bytes();
+    if engine::win_parse_wav_info(s6[0..52]).ok {
+        return false;
+    }
+
+    return true;
+}
+
+fn check_utf8_wide() -> bool {
+    var long_ja = [300]u8{};
+    for 0..100 |i| {
+        long_ja[i * 3] = 227;
+        long_ja[i * 3 + 1] = 129;
+        long_ja[i * 3 + 2] = 130;
+    }
+    let ja_slice = long_ja.as_bytes();
+    let w = engine::wide(ja_slice);
+    for 0..100 |i| {
+        if w.chars[i] != 12354 {
+            return false;
+        }
+    }
+    if w.chars[100] != 0 {
+        return false;
+    }
+
+    let emoji = [4]u8{ 240, 159, 152, 128 };
+    let e_slice = emoji.as_bytes();
+    var out = [4]u16{};
+    var n = 0;
+    {
+        var view = out.as_mut_slice();
+        n = engine::utf8_into_utf16(e_slice, var view, 0, 4);
+    }
+    if n != 2 or out[0] != 55357 or out[1] != 56832 or out[2] != 0 {
+        return false;
+    }
+
+    var tight = [2]u16{};
+    var n2 = 0;
+    {
+        var view2 = tight.as_mut_slice();
+        n2 = engine::utf8_into_utf16(e_slice, var view2, 0, 2);
+    }
+    if n2 != 0 or tight[0] != 0 {
+        return false;
+    }
+
+    return true;
+}
+
+pub fn main() -> std::process::Error!std::process::ExitStatus {
+    if !check_scene_bounds() {
+        print("audit_critical: scene bounds failed");
+        return std::process::ExitStatus::Failure;
+    }
+    if !check_wav_parser() {
+        print("audit_critical: wav parser failed");
+        return std::process::ExitStatus::Failure;
+    }
+    if !check_utf8_wide() {
+        print("audit_critical: utf8 wide failed");
+        return std::process::ExitStatus::Failure;
+    }
+    print("audit_critical: ok");
+    return std::process::ExitStatus::Success;
+}
