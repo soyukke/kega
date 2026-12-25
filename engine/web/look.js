@@ -5467,9 +5467,11 @@ export function createLook(canvasHost, materials = {}, values) {
       light.target.position.set(fx, fy, fz);
     },
     setSize(width, height, ratio) {
-      renderer.setPixelRatio(ratio);
+      if (!(width > 0 && height > 0)) return;
+      const safeRatio = ratio > 0 ? ratio : 1;
+      renderer.setPixelRatio(safeRatio);
       renderer.setSize(width, height, false);
-      composer.setPixelRatio(ratio);
+      composer.setPixelRatio(safeRatio);
       composer.setSize(width, height);
       view.aspect = width / height;
       view.updateProjectionMatrix();

@@ -99,34 +99,28 @@ fn win_copy_out(source: usize, size: i64) -> usize {
 }
 
 fn win_decode_wav(var music: WinMusic, slot: i64, data: usize, size: i64) -> bool {
-    // SAFETY: data holds size bytes for this call.
+    if data == 0 or size < 44 {
+        return false;
+    }
     let at = unsafe ptr_from_int<ptr<const u8>>(data);
-    // SAFETY: as above.
     let bytes = unsafe view_from_ptr(at, size);
-    if size < 44 or !mem::equal_bytes(bytes[0..4], "RIFF") or !mem::equal_bytes(bytes[8..12], "WAVE") {
+    let info = win_parse_wav_info(bytes);
+    if !info.ok {
         return false;
     }
-    var format = 0;
-    var samples = 0;
-    var length = 0;
-    var k = 12;
-    while k + 8 <= size {
-        let chunk = win_u32_at(bytes, k + 4);
-        if mem::equal_bytes(bytes[k..k + 4], "fmt ") {
-            format = k + 8;
-        } else if mem::equal_bytes(bytes[k..k + 4], "data") {
-            samples = k + 8;
-            length = math::min<i64>(chunk, size - samples);
-        }
-        k = k + 8 + chunk + chunk % 2;
-    }
-    if format == 0 or samples == 0 or bytes[format] != 1 or bytes[format + 1] != 0 {
+    let fmt = win_copy_wave_format(data + cast<usize>(info.format_at));
+    if fmt == 0 {
         return false;
     }
-    music.format[slot] = win_copy_out(data + cast<usize>(format), 18);
-    music.pcm[slot] = win_copy_out(data + cast<usize>(samples), length);
-    music.bytes[slot] = length;
-    return music.pcm[slot] != 0 and music.format[slot] != 0;
+    let pcm = win_copy_out(data + cast<usize>(info.data_at), info.data_size);
+    if pcm == 0 {
+        unsafe VirtualFree(fmt, 0, 32768);
+        return false;
+    }
+    music.format[slot] = fmt;
+    music.pcm[slot] = pcm;
+    music.bytes[slot] = info.data_size;
+    return true;
 }
 
 fn win_mf_ensure(var music: WinMusic) -> bool {

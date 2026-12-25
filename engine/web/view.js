@@ -31,11 +31,13 @@ export function createViews({ makeCanvas, forget = () => {}, enabled = true } = 
     // render() が source (3D の canvas) に描く。描いた後、呼んだ側が元のカメラに戻して描き直す。
     take(list, { aim, render, source }) {
       pictures.fill(null);
-      if (!enabled || !source) return;
+      if (!enabled || !source || !(source.width > 0 && source.height > 0)) return;
       for (const ask of list) {
+        if (!(ask.width > 0 && ask.height > 0)) continue;
         const lens = viewLens(source.width, source.height, ask.width, ask.height, ask.fov);
         aim({ eye: ask.eye, target: ask.target, fov: lens / 1000 });
         render();
+        if (!(source.width > 0 && source.height > 0)) continue;
         let canvas = canvases[ask.slot];
         if (!canvas || canvas.width !== ask.width || canvas.height !== ask.height) {
           canvas = makeCanvas(ask.width, ask.height);
@@ -45,6 +47,7 @@ export function createViews({ makeCanvas, forget = () => {}, enabled = true } = 
         g.imageSmoothingEnabled = true;
         g.imageSmoothingQuality = "high";
         const [x, y, w, h] = photoCrop(source.width, source.height, ask.width, ask.height);
+        if (!(w > 0 && h > 0)) continue;
         g.drawImage(source, x, y, w, h, 0, 0, ask.width, ask.height);
         forget(canvas);
         pictures[ask.slot] = canvas;

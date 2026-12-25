@@ -3224,13 +3224,13 @@ fn model_parts(var models: Models, id: i64, bytes: []u8, skins: [256]usize) -> v
     models.loaded = models.loaded + 1;
 }
 
-pub fn plain_part(var models: Models, id: i64, m: MeshData, compat: bool) -> void {
-    let prefix = mesh_legacy_prefix(m);
-    let pbr_count = mesh_pbr_count(m);
+pub fn plain_part(var models: Models, id: i64, var m: MeshData, compat: bool) -> void {
+    let prefix = mesh_legacy_prefix(var m);
+    let pbr_count = mesh_pbr_count(var m);
     let parts = prefix + pbr_count;
     models.first[id] = models.total;
     models.parts[id] = parts;
-    let detail = mesh_detail(m);
+    let detail = mesh_detail_values(m.detail_scale, m.detail_bump, m.detail_rough, m.detail_kind, m.detail_axis);
     for 0..parts |offset| {
         let k = models.total + offset;
         let slot = offset - prefix;
@@ -3753,6 +3753,10 @@ fn straight_texture(o: Objc, gpu: Gpu, image: usize) -> usize {
     // SAFETY: pixels came from CGDataProviderCopyData.
     unsafe CFRelease(pixels);
     let buffer = send0(o, gpu.queue, c"commandBuffer");
+    if buffer == 0 {
+        send0(o, made, c"release");
+        return 0;
+    }
     let pass = send0(o, buffer, c"blitCommandEncoder");
     send1(o, pass, c"generateMipmapsForTexture:", made);
     send0(o, pass, c"endEncoding");
@@ -3857,39 +3861,44 @@ pub fn make_meshes(o: Objc, var gpu: Gpu) -> void {
     if count <= 0 {
         return;
     }
-    let address = heap_zeroed(mem::size_of<MeshData>());
-    if address == 0 {
+    let allocator = mem::page_allocator();
+    var store = alloc_zeroed_words(mem::size_of<MeshData>());
+    defer store.deinit(allocator);
+    if store.len() <= 0 {
         return;
     }
-    // SAFETY: heap_zeroed handed back zeroed, leaked memory as large as a MeshData, and a MeshData holds only copy data.
-    let p = unsafe ptr_from_int<ptr<MeshData>>(address);
-    // SAFETY: as above; nothing else holds this memory.
+    var address: usize = 0;
     {
-        var m = unsafe p.*;
-        let make = gpu.look.mesh_data;
-        for 0..count |id| {
-            if gpu.meshes.verts[id] != 0 or gpu.meshes.total >= 2048 {
-                continue;
-            }
-            mesh_reset(var m);
-            make(id, var m);
-            if m.lost > 0 {
-                print("mesh_data: 上限を超えた形を作らなかった");
-            }
-            if m.vertices < 3 or m.indices < 3 {
-                continue;
-            }
-            if gpu.meshes.total + mesh_legacy_prefix(m) + mesh_pbr_count(m) > 2048 {
-                print("mesh_data: 材質スロットの上限を超えた形を作らなかった");
-                continue;
-            }
+        let slots = store.as_mut_slice();
+        address = unsafe int_from_ptr<usize>(mut_ptr_of(slots));
+    }
+    let p = unsafe ptr_from_int<ptr<MeshData>>(address);
+    var m = unsafe p.*;
+    let make = gpu.look.mesh_data;
+    for 0..count |id| {
+        if gpu.meshes.verts[id] != 0 or gpu.meshes.total >= 2048 {
+            continue;
+        }
+        mesh_reset(var m);
+        make(id, var m);
+        if m.lost > 0 {
+            print("mesh_data: 上限を超えた形を作らなかった");
+        }
+        if m.vertices < 3 or m.indices < 3 {
+            continue;
+        }
+        if gpu.meshes.total + mesh_legacy_prefix(var m) + mesh_pbr_count(var m) > 2048 {
+            print("mesh_data: 材質スロットの上限を超えた形を作らなかった");
+            continue;
+        }
+        {
             let points = m.v.as_slice();
             let order = m.index.as_slice();
             gpu.meshes.verts[id] = send3(o, gpu.device, c"newBufferWithBytes:length:options:", address_of_floats(points), cast<usize>(m.vertices * 32), 0);
             gpu.meshes.index[id] = send3(o, gpu.device, c"newBufferWithBytes:length:options:", address_of_indices(order), cast<usize>(m.indices * 4), 0);
-            gpu.meshes.vert_count[id] = m.vertices;
-            plain_part(var gpu.meshes, id, m, shade_compatibility(gpu.look));
         }
+        gpu.meshes.vert_count[id] = m.vertices;
+        plain_part(var gpu.meshes, id, var m, shade_compatibility(gpu.look));
     }
 }
 
@@ -6123,6 +6132,10 @@ pub fn draw_scene_full(o: Objc, var gpu: Gpu, scene: Scene, var canvas: Canvas, 
     var batch = fill_batch_into(scene, gpu.meshes, camera.eye, camera.front, puffs, var inst_view);
 
     let buffer = send0(o, gpu.queue, c"commandBuffer");
+    if buffer == 0 {
+        gpu.failed = true;
+        return 0;
+    }
     let uniform_bytes = uni.as_slice();
     let uniform_at = address_of_floats(uniform_bytes);
     let uniform_size = cast<usize>(uniform_floats() * 4);
@@ -6488,6 +6501,10 @@ pub fn render_view(o: Objc, var gpu: Gpu, var canvas: Canvas, overlay: Overlay, 
     let _ = draw_scene_full(o, var gpu, seen, var canvas, overlay, texts, 0, false, false, full, width, height, stage, 0, false, 0, false, true);
     gpu.photo_asks.count = asks;
     let buffer = send0(o, gpu.queue, c"commandBuffer");
+    if buffer == 0 {
+        gpu.failed = true;
+        return 0;
+    }
     let small = shrink_texture(o, gpu, buffer, gpu.view_full, cast<i64>(scene.view_width[k]), cast<i64>(scene.view_height[k]), stage);
     send0(o, buffer, c"commit");
     send0(o, buffer, c"waitUntilCompleted");

@@ -488,32 +488,39 @@ pub fn mac_studio_width(mac: Mac) -> f64 {
 }
 
 fn present(var mac: Mac, frame: Frame, top: Overlay, raw: ViewerText, studio: bool) -> void {
-    measure(mac.o, var mac.window);
-    let width = cast<i64>(mac.window.width * mac.window.scale + 0.5);
-    let height = cast<i64>(mac.window.height * mac.window.scale + 0.5);
-    send_pair(mac.o, mac.layer, c"setDrawableSize:", cast<f64>(width), cast<f64>(height));
-    let stage = Viewport { x: mac.window.stage_x * mac.window.scale, y: (mac.window.height - mac.window.stage_y - mac.window.stage_h) * mac.window.scale, width: mac.window.stage_w * mac.window.scale, height: mac.window.stage_h * mac.window.scale, near: 0.0, far: 1.0 };
-    take_views(mac.o, var mac.gpu, var mac.canvas, frame.scene, frame.overlay, mac.words, width, height, stage, studio);
-    var gpu_overlay = false;
-    var overlay_dirty = false;
-    if studio {
-        clear_canvas(mac.o, mac.gpu.device, var mac.canvas, width, height);
-        paint_overlay_in(mac.o, mac.canvas, frame.overlay, mac.words, stage.x, stage.y, stage.width, stage.height);
-        paint_overlay_raw(mac.o, mac.canvas, top, mac.words, raw);
-    } else {
-        gpu_overlay = true;
-        overlay_dirty = prepare_gpu_canvas(mac.o, mac.gpu.device, var mac.canvas, cast<i64>(stage.width + 0.5), cast<i64>(stage.height + 0.5), frame.overlay, mac.words);
-    }
-    if notes_pending(frame.notes) {
+    let hidden = window_hidden(mac.o, mac.window);
+    var drawn = false;
+    if !hidden {
+        measure(mac.o, var mac.window);
+        let width = cast<i64>(mac.window.width * mac.window.scale + 0.5);
+        let height = cast<i64>(mac.window.height * mac.window.scale + 0.5);
+        send_pair(mac.o, mac.layer, c"setDrawableSize:", cast<f64>(width), cast<f64>(height));
+        let stage = Viewport { x: mac.window.stage_x * mac.window.scale, y: (mac.window.height - mac.window.stage_y - mac.window.stage_h) * mac.window.scale, width: mac.window.stage_w * mac.window.scale, height: mac.window.stage_h * mac.window.scale, near: 0.0, far: 1.0 };
+        take_views(mac.o, var mac.gpu, var mac.canvas, frame.scene, frame.overlay, mac.words, width, height, stage, studio);
+        var gpu_overlay = false;
+        var overlay_dirty = false;
+        if studio {
+            clear_canvas(mac.o, mac.gpu.device, var mac.canvas, width, height);
+            paint_overlay_in(mac.o, mac.canvas, frame.overlay, mac.words, stage.x, stage.y, stage.width, stage.height);
+            paint_overlay_raw(mac.o, mac.canvas, top, mac.words, raw);
+        } else {
+            gpu_overlay = true;
+            overlay_dirty = prepare_gpu_canvas(mac.o, mac.gpu.device, var mac.canvas, cast<i64>(stage.width + 0.5), cast<i64>(stage.height + 0.5), frame.overlay, mac.words);
+        }
+        if notes_pending(frame.notes) {
+            photo_asks_hear(var mac.gpu.photo_asks, var mac.photo_results, frame.notes, true);
+        }
+        let drawable = send0(mac.o, mac.layer, c"nextDrawable");
+        if drawable != 0 {
+            let target = send0(mac.o, drawable, c"texture");
+            let overlay_tex = mac.canvas.texture;
+            let _ = draw_scene_full(mac.o, var mac.gpu, frame.scene, var mac.canvas, frame.overlay, mac.words, overlay_tex, gpu_overlay, overlay_dirty, target, width, height, stage, drawable, studio, 0, false, true);
+            drawn = true;
+        }
+    } else if notes_pending(frame.notes) {
         photo_asks_hear(var mac.gpu.photo_asks, var mac.photo_results, frame.notes, true);
     }
-    let drawable = send0(mac.o, mac.layer, c"nextDrawable");
-    if drawable != 0 {
-        let target = send0(mac.o, drawable, c"texture");
-        let overlay_tex = mac.canvas.texture;
-        let _ = draw_scene_full(mac.o, var mac.gpu, frame.scene, var mac.canvas, frame.overlay, mac.words, overlay_tex, gpu_overlay, overlay_dirty, target, width, height, stage, drawable, studio, 0, false, true);
-    }
-    take_photos(mac.o, var mac.gpu, var mac.canvas, var mac.photo_results, drawable != 0);
+    take_photos(mac.o, var mac.gpu, var mac.canvas, var mac.photo_results, drawn);
     mac_cursor(var mac, frame);
     warn_scene_lost(var mac.lost_warn, frame.scene);
     play_sounds(mac.o, var mac.audio, frame.sound);
@@ -559,6 +566,9 @@ fn present(var mac: Mac, frame: Frame, top: Overlay, raw: ViewerText, studio: bo
     }
     pool_pop(mac.pool);
     mac.pool = 0;
+    if hidden {
+        unsafe usleep(16000);
+    }
 }
 
 fn take_views(o: Objc, var gpu: Gpu, var canvas: Canvas, scene: Scene, overlay: Overlay, texts: Words, width: i64, height: i64, stage: Viewport, picture: bool) -> void {
@@ -1137,6 +1147,9 @@ fn shots_paint(var shots: MacShots, frame: Frame, texts: Words, top: Overlay, ra
     var stage = Viewport { x: 0.0, y: 0.0, width: cast<f64>(width), height: cast<f64>(height), near: 0.0, far: 1.0 };
     var gpu_overlay = false;
     var overlay_dirty = false;
+    if frame.scene.views > 0 {
+        shot_writer_drain(shots.writer);
+    }
     if studio {
         clear_canvas(shots.o, shots.gpu.device, var shots.canvas, width, height);
         let unit = cast<f64>(height) / 1000.0;
@@ -1170,6 +1183,14 @@ fn shots_paint(var shots: MacShots, frame: Frame, texts: Words, top: Overlay, ra
         let slot = shot_writer_acquire(shots.writer);
         let overlay_tex = shots.canvas.texture;
         let cmd = draw_scene_full(shots.o, var shots.gpu, frame.scene, var shots.canvas, frame.overlay, texts, overlay_tex, gpu_overlay, overlay_dirty, shots.target, width, height, stage, 0, studio, shots.readback_buf[slot], is_i420, false);
+        if cmd == 0 or shots.gpu.failed {
+            if cmd != 0 {
+                send0(shots.o, cmd, c"waitUntilCompleted");
+                send0(shots.o, cmd, c"release");
+            }
+            pool_pop(pool);
+            return false;
+        }
         pool_pop(pool);
         return shot_writer_push(shots.writer, slot, cmd, shots.readback_ptr[slot], false, "");
     }
@@ -1181,6 +1202,14 @@ fn shots_paint(var shots: MacShots, frame: Frame, texts: Words, top: Overlay, ra
         let slot = shot_writer_acquire(shots.writer);
         let overlay_tex = shots.canvas.texture;
         let cmd = draw_scene_full(shots.o, var shots.gpu, frame.scene, var shots.canvas, frame.overlay, texts, overlay_tex, gpu_overlay, overlay_dirty, shots.target, width, height, stage, 0, studio, shots.readback_buf[slot], false, false);
+        if cmd == 0 or shots.gpu.failed {
+            if cmd != 0 {
+                send0(shots.o, cmd, c"waitUntilCompleted");
+                send0(shots.o, cmd, c"release");
+            }
+            pool_pop(pool);
+            return false;
+        }
         pool_pop(pool);
         return shot_writer_push(shots.writer, slot, cmd, shots.readback_ptr[slot], true, path);
     }
