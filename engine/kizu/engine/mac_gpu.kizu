@@ -3619,9 +3619,29 @@ fn scene_index_build(addr: usize, scene: Scene) -> void {
     }
 }
 
-fn scene_mesh_flags(addr: usize, i: i64) -> u8 {
-    if addr == 0 or i < 0 or i >= 4096 {
+fn scene_mesh_flags_fallback(scene: Scene, i: i64) -> u8 {
+    var flags: u8 = 0;
+    let special = mesh_effects(scene);
+    if special[i] {
+        flags = flags | 1;
+    }
+    let painted = mesh_painted(scene, 0);
+    if painted[i] {
+        flags = flags | 2;
+    }
+    let late = mesh_late(scene);
+    if late[i] {
+        flags = flags | 4;
+    }
+    return flags;
+}
+
+fn scene_mesh_flags(scene: Scene, addr: usize, i: i64) -> u8 {
+    if i < 0 or i >= 4096 {
         return 0;
+    }
+    if addr == 0 {
+        return scene_mesh_flags_fallback(scene, i);
     }
     let idx = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const SceneIndex>>(addr), 1);
     if idx[0].mesh_stamp[i] != idx[0].stamp {
@@ -4818,6 +4838,7 @@ fn fit_depth(o: Objc, var gpu: Gpu, width: i64, height: i64, want_seen: bool, wa
         }
         return;
     }
+    wait_gpu_inflight(o, var gpu);
     if gpu.depth != 0 {
         send0(o, gpu.depth, c"release");
         send0(o, gpu.color, c"release");
@@ -6027,7 +6048,7 @@ fn draw_meshes(o: Objc, gpu: Gpu, scene: Scene, encoder: usize, mode: i64, frust
     var mirrored = [4096]bool{};
     let has_motion = mode == 2 and pass_motion(scene);
     for 0..scene.meshes |i| {
-        let mflags = scene_mesh_flags(gpu.index_ptr, i);
+        let mflags = scene_mesh_flags(scene, gpu.index_ptr, i);
         if (mflags & 4) != 0 {
             continue;
         }

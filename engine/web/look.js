@@ -2145,7 +2145,7 @@ const SRGB_LUT = Float64Array.from({ length: 256 }, (_, i) => {
 });
 
 function puffLinear(channel) {
-  return SRGB_LUT[channel & 255];
+  return SRGB_LUT[Math.max(0, Math.min(255, channel | 0))];
 }
 
 function puffRgb(color) {
@@ -3909,6 +3909,22 @@ function msaaSamples(renderer, asked, full = false) {
 }
 
 // values: 光と空 (kizu の Look の数の列。lookOf)。
+export function disposeBatchSource(batchSources, meshBatchPools, meshBatchUsed, scene, id) {
+  const source = batchSources[id];
+  batchSources[id] = undefined;
+  if (!source) return;
+  const pool = meshBatchPools.get(source);
+  if (pool) {
+    for (const e of pool) {
+      scene.remove(e.object);
+      e.object.dispose();
+      e.materials?.forEach(({ material }) => material.dispose());
+    }
+    meshBatchPools.delete(source);
+  }
+  meshBatchUsed.delete(source);
+}
+
 export function createLook(canvasHost, materials = {}, values) {
   const spec = lookOf(values);
   const shade = spec.shade;
@@ -4389,6 +4405,9 @@ export function createLook(canvasHost, materials = {}, values) {
     attr.needsUpdate = true;
   }
   const batchSources = [];
+  function dropBatchSource(id) {
+    disposeBatchSource(batchSources, meshBatchPools, meshBatchUsed, scene, id);
+  }
   function batchSource(id) {
     if (batchSources[id] !== undefined) return batchSources[id];
     const root = templates[id];
@@ -4467,7 +4486,7 @@ export function createLook(canvasHost, materials = {}, values) {
   const auraCopies = [];
   const AURA_ORDER = 100000;
   const auraScale = new THREE.Matrix4();
-  const auraLinear = (c) => SRGB_LUT[c & 255];
+  const auraLinear = (c) => SRGB_LUT[Math.max(0, Math.min(255, c | 0))];
   function auraCopy(id, k) {
     auraCopies[id] ??= [];
     let copy = auraCopies[id][k];
@@ -4788,7 +4807,7 @@ export function createLook(canvasHost, materials = {}, values) {
     });
     templates[id] = object;
     dynamicTargets[id] = supported && total > 0 ? { kind: "attributes", parts, count: total, prepared: false } : null;
-    batchSources[id] = undefined;
+    dropBatchSource(id);
   }
 
   // 種類ごとの [広がり, 重力 (上が正), 大きくなる量]。0 火花、1 炎、2 しぶき、3 煙。重力は set_burst_motion で替わる。
@@ -4950,7 +4969,7 @@ export function createLook(canvasHost, materials = {}, values) {
       }
       templates[id] = object;
       dynamicTargets[id] = { kind: "interleaved", buffer: packed, geometries, count: vertices.length / 8 };
-      batchSources[id] = undefined;
+      dropBatchSource(id);
     },
     updateMeshVertices(id, data, vertexCount) {
       const target = dynamicTargets[id];
@@ -5012,7 +5031,7 @@ export function createLook(canvasHost, materials = {}, values) {
                 }
               });
             }
-            batchSources[id] = undefined;
+            dropBatchSource(id);
           }
         }
         target.prepared = true;
@@ -5532,8 +5551,11 @@ export function createLook(canvasHost, materials = {}, values) {
         puffPlanes.value.set(view.near, view.far);
         renderer.getDrawingBufferSize(puffViewport.value);
       }
-      composer.render();
-      opticsPass.depthReady = false;
+      try {
+        composer.render();
+      } finally {
+        opticsPass.depthReady = false;
+      }
     },
   };
 }

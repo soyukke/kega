@@ -151,6 +151,378 @@ function flatLook() {
   };
 }
 
+export function decodeSubmitFrame(view, ptr, words, ctx) {
+  if (ptr === 0 && words === 0) return 1;
+  if (!Number.isInteger(ptr) || !Number.isInteger(words) || words < 0) return 0;
+  const addr = ptr >>> 0;
+  if ((addr & 3) !== 0) return 0;
+  let p = addr >>> 2;
+  if (p + words > view.length) return 0;
+  const end = p + words;
+  const fail = () => {
+    ctx.reset();
+    return 0;
+  };
+  while (p < end) {
+    const op = view[p++];
+    if (op === 1) {
+      if (p + 1 > end) return fail();
+      ctx.onShapesLost(view[p++]);
+    } else if (op === 2) {
+      if (p + 1 > end) return fail();
+      const n = view[p++];
+      if (n < 0) return fail();
+      for (let i = 0; i < n; i += 1) {
+        if (p + 14 > end) return fail();
+        const fl = view[p++];
+        const item = {
+          x: view[p++], y: view[p++], z: view[p++],
+          w: view[p++], h: view[p++], d: view[p++],
+          yaw: view[p++], pitch: view[p++], roll: view[p++],
+          color: view[p++] >>> 0, material: view[p++], shape: view[p++], alpha: view[p++],
+        };
+        const extra = ((fl & 1) ? 3 : 0) + ((fl & 2) ? 1 : 0);
+        if (p + extra > end) return fail();
+        if (fl & 1) item.surface = { rough: view[p++], specular: view[p++], fresnel: view[p++] };
+        if (fl & 2) item.add = view[p++] === 1;
+        ctx.boxes.push(item);
+      }
+    } else if (op === 3) {
+      if (p + 1 > end) return fail();
+      const n = view[p++];
+      if (n < 0 || n * 11 > end - p) return fail();
+      for (let i = 0; i < n; i += 1) {
+        ctx.placeModel(view[p++], view[p++], view[p++], view[p++], view[p++], view[p++], view[p++], view[p++], view[p++] >>> 0, view[p++], view[p++]);
+      }
+    } else if (op === 4) {
+      if (p + 1 > end) return fail();
+      const n = view[p++];
+      if (n < 0 || n * 6 > end - p) return fail();
+      for (let i = 0; i < n; i += 1) {
+        ctx.markModel(view[p++], view[p++], view[p++], view[p++], view[p++], view[p++]);
+      }
+    } else if (op === 5) {
+      if (p + 1 > end) return fail();
+      const n = view[p++];
+      if (n < 0) return fail();
+      for (let i = 0; i < n; i += 1) {
+        if (p + 1 > end) return fail();
+        const isSpot = view[p++];
+        if (isSpot) {
+          if (p + 11 > end) return fail();
+          ctx.lights.push({
+            x: view[p++], y: view[p++], z: view[p++],
+            dx: view[p++], dy: view[p++], dz: view[p++],
+            color: view[p++] >>> 0, power: view[p++], range: view[p++], cone: view[p++], shadow: view[p++],
+          });
+        } else {
+          if (p + 6 > end) return fail();
+          ctx.lights.push({
+            x: view[p++], y: view[p++], z: view[p++],
+            color: view[p++] >>> 0, power: view[p++], range: view[p++], cone: 0,
+          });
+        }
+      }
+    } else if (op === 6) {
+      if (p + 1 > end) return fail();
+      ctx.onMeshesLost(view[p++]);
+    } else if (op === 7) {
+      if (p + 1 > end) return fail();
+      const n = view[p++];
+      if (n < 0 || n * 18 > end - p) return fail();
+      for (let i = 0; i < n; i += 1) {
+        ctx.meshes.push({
+          id: view[p++], x: view[p++], y: view[p++], z: view[p++],
+          basis: [view[p++], view[p++], view[p++], view[p++], view[p++], view[p++], view[p++], view[p++], view[p++]],
+          scale: view[p++], color: view[p++] >>> 0, glow: view[p++], specular: view[p++], fresnel: view[p++],
+        });
+      }
+    } else if (op === 8) {
+      if (p + 1 > end) return fail();
+      const n = view[p++];
+      if (n < 0 || n * 7 > end - p) return fail();
+      for (let i = 0; i < n; i += 1) {
+        const mesh = view[p++];
+        const it = ctx.meshes[mesh];
+        const aura = { color: view[p++] >>> 0, strength: view[p++], width: view[p++], mode: view[p++], blend: view[p++], time: view[p++] };
+        if (it) (it.auras ??= []).push(aura);
+      }
+    } else if (op === 9) {
+      if (p + 1 > end) return fail();
+      ctx.onAurasLost(view[p++]);
+    } else if (op === 10) {
+      if (p + 1 > end) return fail();
+      const n = view[p++];
+      if (n < 0 || n * 3 > end - p) return fail();
+      for (let i = 0; i < n; i += 1) {
+        const mesh = view[p++];
+        const target = view[p++];
+        const weight = view[p++];
+        const it = ctx.meshes[mesh];
+        if (it) (it.morphs ??= []).push({ target, weight });
+      }
+    } else if (op === 11) {
+      if (p + 1 > end) return fail();
+      ctx.onMorphsLost(view[p++]);
+    } else if (op === 12) {
+      if (p + 1 > end) return fail();
+      const n = view[p++];
+      if (n < 0) return fail();
+      for (let i = 0; i < n; i += 1) {
+        if (p + 15 > end) return fail();
+        const fl = view[p++];
+        const b = {
+          kind: view[p++], x: view[p++], y: view[p++], z: view[p++],
+          dx: view[p++], dy: view[p++], dz: view[p++],
+          color: view[p++] >>> 0, count: view[p++], age: view[p++], life: view[p++], speed: view[p++], size: view[p++], seed: view[p++],
+        };
+        const extra = ((fl & 1) ? 5 : 0) + ((fl & 2) ? 4 : 0);
+        if (p + extra > end) return fail();
+        if (fl & 1) b.motion = { gravity: view[p++], drag: view[p++], floor: view[p++], bounce: view[p++], flags: view[p++] };
+        if (fl & 2) b.streak = { k: view[p++], minLen: view[p++], width: view[p++], glow: view[p++] };
+        ctx.bursts.push(b);
+      }
+    } else if (op === 13) {
+      if (p + 1 > end) return fail();
+      ctx.onBurstsLost(view[p++]);
+    } else if (op === 14) {
+      if (p + 2 > end) return fail();
+      const n = view[p++];
+      const stride = view[p++];
+      if (n < 0 || stride <= 0 || n * stride > end - p) return fail();
+      for (let g = 0; g < n; g += 1) {
+        const arr = new Array(stride);
+        for (let k = 0; k < stride; k += 1) arr[k] = view[p++];
+        ctx.puffs[g] = arr;
+      }
+    } else if (op === 15) {
+      if (p + 2 > end) return fail();
+      const n = view[p++];
+      const stride = view[p++];
+      if (n < 0 || stride <= 0 || n * stride > end - p) return fail();
+      for (let g = 0; g < n; g += 1) {
+        const arr = new Array(stride);
+        for (let k = 0; k < stride; k += 1) arr[k] = view[p++];
+        ctx.waters[g] = arr;
+      }
+      if (p + 1 > end) return fail();
+      const rn = view[p++];
+      if (rn < 0 || rn * 7 > end - p) return fail();
+      for (let i = 0; i < rn; i += 1) {
+        ctx.waterRipples[i] = { x: view[p++], z: view[p++], birth: view[p++], strength: view[p++], speed: view[p++], wavelength: view[p++], decay: view[p++] };
+      }
+      if (p + 1 > end) return fail();
+      const on = view[p++];
+      if (on < 0 || on * 4 > end - p) return fail();
+      for (let i = 0; i < on; i += 1) {
+        ctx.waterObstacles[i] = { x: view[p++], z: view[p++], radius: view[p++], slope: view[p++] };
+      }
+    } else if (op === 16) {
+      if (p + 6 > end) return fail();
+      ctx.setEnv({ sky: view[p++] >>> 0, ground: view[p++] >>> 0, ambient: view[p++], sunColor: view[p++] >>> 0, sunPower: view[p++], exposure: view[p++] });
+    } else if (op === 17) {
+      if (p + 9 > end) return fail();
+      ctx.setSky({ zenith: [view[p++], view[p++], view[p++]], horizon: [view[p++], view[p++], view[p++]], fogColor: view[p++] >>> 0, fogNear: view[p++], fogFar: view[p++] });
+    } else if (op === 18) {
+      if (p + 7 > end) return fail();
+      ctx.setClouds([view[p++], view[p++], view[p++], view[p++], view[p++], view[p++], view[p++]]);
+    } else if (op === 19) {
+      if (p + 1 > end) return fail();
+      ctx.setFog(view[p++]);
+    } else if (op === 20) {
+      if (p + 1 > end) return fail();
+      ctx.onShadersLost(view[p++]);
+    } else if (op === 21) {
+      if (p + 3 > end) return fail();
+      const kind = view[p++];
+      const count = view[p++];
+      const stride = view[p++];
+      if (count < 0 || stride <= 0 || count * stride > end - p) return fail();
+      if ((kind === 7 && stride < 6) || (kind === 8 && stride < 10) || (kind === 1 && stride < 7) || (kind === 5 && stride < 5) || (kind === 6 && stride < 4)) return fail();
+      for (let slot = 0; slot < count; slot += 1) {
+        const base = p;
+        p += stride;
+        if (kind === 7) {
+          const mesh = ctx.meshes[view[base]];
+          if (mesh) mesh.clip = [view[base + 1] * 0.001, view[base + 2] * 0.001, view[base + 3] * 0.001, view[base + 4] * 0.001, view[base + 5] * 0.001];
+        } else if (kind === 8) {
+          const mesh = ctx.meshes[view[base]];
+          if (mesh) {
+            const m = new Array(9);
+            for (let k = 0; k < 9; k += 1) m[k] = view[base + 1 + k] * 0.001;
+            (mesh.melts ??= []).push(m);
+          }
+        } else if (kind === 0) {
+          const opt = new Array(stride);
+          for (let k = 0; k < stride; k += 1) opt[k] = view[base + k];
+          ctx.setOptics(opt);
+        } else if (kind === 1) {
+          ctx.contacts[slot] = { x: view[base], y: view[base + 1], z: view[base + 2], rx: view[base + 3], rz: view[base + 4], strength: view[base + 5], softness: view[base + 6] };
+        } else if (kind === 2) {
+          const arr = new Array(stride);
+          for (let k = 0; k < stride; k += 1) arr[k] = view[base + k];
+          ctx.shafts[slot] = arr;
+        } else if (kind === 3) {
+          const arr = new Array(stride);
+          for (let k = 0; k < stride; k += 1) arr[k] = view[base + k];
+          ctx.motes[slot] = arr;
+        } else if (kind === 4) {
+          const res = new Array(stride);
+          for (let k = 0; k < stride; k += 1) res[k] = view[base + k];
+          ctx.setResonance(res);
+        } else if (kind === 5) {
+          ctx.coats.set(view[base], { clearcoat: view[base + 1], rough: view[base + 2], subsurface: view[base + 3], color: view[base + 4] >>> 0 });
+        } else if (kind === 6) {
+          ctx.sways.set(view[base], { sway: view[base + 1], pulse: view[base + 2], anchor: view[base + 3] });
+        } else if (kind === 9) {
+          const arr = new Array(stride);
+          for (let k = 0; k < stride; k += 1) arr[k] = k === 9 ? view[base + k] >>> 0 : view[base + k];
+          ctx.shockwaves[slot] = arr;
+        } else if (kind === 10) {
+          const fl = new Array(stride);
+          for (let k = 0; k < stride; k += 1) fl[k] = view[base + k];
+          ctx.setFilmLens(fl);
+        } else if (kind >= 11 && kind <= 13) {
+          const row = new Array(stride);
+          for (let k = 0; k < stride; k += 1) row[k] = view[base + k];
+          ctx.shaderRows[kind - 11][slot] = row;
+          if (kind === 12 || kind === 13) {
+            const mesh = ctx.meshes[row[0]];
+            if (mesh) mesh[kind === 12 ? "surface" : "previous"] = row.slice(1);
+          }
+        }
+      }
+    } else if (op === 22) {
+      if (p + 7 > end) return fail();
+      ctx.setCamera({ eye: [view[p++], view[p++], view[p++]], target: [view[p++], view[p++], view[p++]], fov: view[p++] * M });
+    } else if (op === 23) {
+      if (p + 1 > end) return fail();
+      const n = view[p++];
+      if (n < 0 || n * 10 > end - p) return fail();
+      for (let i = 0; i < n; i += 1) {
+        ctx.viewList.push({
+          slot: view[p++],
+          eye: [view[p++], view[p++], view[p++]],
+          target: [view[p++], view[p++], view[p++]],
+          fov: view[p++], width: view[p++], height: view[p++],
+        });
+      }
+    } else if (op === 24) {
+      if (p + 3 > end) return fail();
+      const ovStart = p;
+      ctx.setGrid(view[p++]);
+      ctx.setTextCell(view[p++]);
+      const n = view[p++];
+      if (n < 0) return fail();
+      for (let i = 0; i < n; i += 1) {
+        if (p + 30 > end) return fail();
+        const fl = view[p++];
+        const kind = view[p++];
+        const key = view[p++];
+        const x = view[p++];
+        const y = view[p++];
+        const w = view[p++];
+        const h = view[p++];
+        const rot = view[p++];
+        const color = view[p++] >>> 0;
+        const alpha = view[p++];
+        const alpha2 = view[p++];
+        const line = view[p++];
+        const line2 = view[p++];
+        const stroke = view[p++] >>> 0;
+        const dash = view[p++];
+        const align = view[p++];
+        const text = view[p++];
+        const name = view[p++];
+        const a = view[p++];
+        const b = view[p++];
+        const c = view[p++];
+        const button = view[p++];
+        const shadow = view[p++] >>> 0;
+        const shadowX = view[p++];
+        const shadowY = view[p++];
+        const flip = view[p++];
+        const clipX = view[p++];
+        const clipY = view[p++];
+        const clipW = view[p++];
+        const clipH = view[p++];
+        const item = { kind, key, x, y, w, h, rot, color, alpha, alpha2, line, line2, stroke, dash, align, text, name, a, b, c, button, shadow, shadowX, shadowY, flip, clipX, clipY, clipW, clipH };
+        if (kind === TEXT && text === -1 && name === -2) item.rawBytes = [];
+        const optCount = ((fl & 1) ? 1 : 0) + ((fl & 2) ? 1 : 0) + ((fl & 4) ? 1 : 0);
+        if (p + optCount > end) return fail();
+        if (fl & 1) item.font = view[p++];
+        if (fl & 2) item.blend = view[p++];
+        if (fl & 4) item.lineStep = view[p++];
+        if (fl & 8) {
+          if (p + 1 > end) return fail();
+          const argN = view[p++];
+          if (argN < 0 || argN * 5 > end - p) return fail();
+          for (let aIdx = 0; aIdx < argN; aIdx += 1) {
+            ctx.addOverlayArg(item, view[p++], view[p++], view[p++], view[p++], view[p++]);
+          }
+        }
+        ctx.overlay.push(item);
+      }
+      const ovEnd = p;
+      let h1 = 2166136261;
+      let h2 = 2246822519;
+      let h3 = 3266489917;
+      let h4 = 668265263;
+      for (let k = ovStart; k < ovEnd; k += 1) {
+        const v = view[k];
+        h1 = Math.imul(h1 ^ v, 16777619);
+        h2 = Math.imul(h2 ^ (v + (k - ovStart)), 2246822519);
+        h3 = Math.imul((h3 + v) ^ (h3 >>> 13), 3266489917);
+        h4 = Math.imul(h4 ^ (v ^ (v >>> 16)), 668265263);
+      }
+      ctx.setOverlayHash(h1 >>> 0, h2 >>> 0, h3 >>> 0, h4 >>> 0, ovEnd - ovStart);
+    } else if (op === 25) {
+      if (p + 1 > end) return fail();
+      const playN = view[p++];
+      if (playN < 0 || playN * 3 + 20 > end - p) return fail();
+      const loopN = view[p + playN * 3 + 19];
+      if (loopN < 0 || playN * 3 + 20 + loopN * 3 > end - p) return fail();
+      for (let i = 0; i < playN; i += 1) {
+        ctx.onPlaySound(view[p++], view[p++], view[p++]);
+      }
+      const next = view[p++];
+      const now = view[p++];
+      const layerVal = view[p++];
+      const rate = view[p++];
+      const cut = view[p++];
+      const level = view[p++];
+      const muted = view[p++];
+      const mgain = view[p++];
+      const fadeMs = view[p++];
+      ctx.onMusic(next, now, layerVal, rate, cut, level, muted, mgain, fadeMs);
+      for (let k = 0; k < 8; k += 1) ctx.layerVolumesBuf[k] = view[p++] * M;
+      ctx.onLayerVolumes(ctx.layerVolumesBuf);
+      const watchFlag = view[p++];
+      if (watchFlag) ctx.onWatchMusic();
+      ctx.onSoundSpeed(view[p++]);
+      p += 1;
+      for (let slot = 0; slot < loopN; slot += 1) {
+        ctx.onLoop(slot, view[p++], view[p++], view[p++]);
+      }
+    } else if (op === 26) {
+      if (p + 5 > end) return fail();
+      ctx.setCursor(view[p++]);
+      ctx.setCursorPicture({ id: view[p++], x: view[p++], y: view[p++], scale: view[p++] });
+    } else if (op === 27) {
+      if (p + 1 > end) return fail();
+      const n = view[p++];
+      if (n < 0 || n * 4 > end - p) return fail();
+      for (let i = 0; i < n; i += 1) {
+        ctx.onNote(view[p++], view[p++], view[p++], view[p++]);
+      }
+    } else {
+      return fail();
+    }
+  }
+  ctx.setUsedSubmitFrame(true);
+  return 1;
+}
+
 export async function start(config) {
   const params = new URLSearchParams(location.search);
   const watch = startDebug(params.has("debug"));
@@ -286,6 +658,153 @@ export async function start(config) {
     preview,
     context: () => ({ stage, lang, aspect, send }),
   });
+  function clearFrameState() {
+    usedSubmitFrame = false;
+    ovH1 = 0;
+    ovH2 = 0;
+    ovH3 = 0;
+    ovH4 = 0;
+    ovWordLen = 0;
+    boxes.length = 0;
+    lights.length = 0;
+    meshes.length = 0;
+    bursts.length = 0;
+    puffs.length = 0;
+    waters.length = 0;
+    waterRipples.length = 0;
+    waterObstacles.length = 0;
+    optics = null;
+    clouds = null;
+    shockwaves.length = 0;
+    filmLens = null;
+    for (const rows of shaderRows) rows.length = 0;
+    contacts.length = 0;
+    shafts.length = 0;
+    motes.length = 0;
+    resonance = null;
+    coats.clear();
+    sways.clear();
+    coatRows.length = 0;
+    swayRows.length = 0;
+    viewList.length = 0;
+    env = null;
+    sky = null;
+    fog = null;
+    overlay.length = 0;
+    notes.length = 0;
+    models.begin();
+  }
+
+  const submitCtx = {
+    boxes,
+    lights,
+    meshes,
+    bursts,
+    puffs,
+    waters,
+    waterRipples,
+    waterObstacles,
+    shockwaves,
+    shaderRows,
+    contacts,
+    shafts,
+    motes,
+    coats,
+    sways,
+    viewList,
+    overlay,
+    layerVolumesBuf,
+    reset: clearFrameState,
+    placeModel(id, kind, x, y, z, yaw, pitch, roll, color, bits, value) {
+      models.place(id, kind, x, y, z, yaw, pitch, roll, color, bits, value);
+    },
+    markModel(id, a, b, c, d, e) {
+      models.mark(id, a, b, c, d, e);
+    },
+    addOverlayArg,
+    onShapesLost(count) {
+      if (!shapesLostTold) console.warn(`add_shape: 上限を超えた ${count} 個を描かない`);
+      shapesLostTold = true;
+    },
+    onMeshesLost(count) {
+      if (!meshesLostTold) console.warn(`add_mesh: 上限を超えた ${count} 個を描かない`);
+      meshesLostTold = true;
+    },
+    onAurasLost(count) {
+      if (!aurasLostTold) console.warn(`set_mesh_aura: 上限を超えた ${count} 個の殻を描かない`);
+      aurasLostTold = true;
+    },
+    onMorphsLost(count) {
+      if (!morphsLostTold) console.warn(`set_mesh_morph: 上限を超えた ${count} 個の変形を掛けない`);
+      morphsLostTold = true;
+    },
+    onBurstsLost(count) {
+      if (!burstsLostTold) console.warn(`add_burst: 上限を超えた ${count} 個のまとまりを描かない`);
+      burstsLostTold = true;
+    },
+    onShadersLost(lost) {
+      if (!shaderWarning) {
+        shaderWarning = true;
+        console.warn("shaders: 登録番号、直前のメッシュ、1 フレームの上限を確認してください", lost);
+      }
+    },
+    setEnv(v) { env = v; },
+    setSky(v) { sky = v; },
+    setClouds(v) { clouds = v; },
+    setFog(v) { fog = v; },
+    setOptics(v) { optics = v; },
+    setResonance(v) { resonance = v; },
+    setFilmLens(v) { filmLens = v; },
+    setCamera(v) { camera = v; },
+    setGrid(v) { grid = v; },
+    setTextCell(v) { textCell = v; },
+    setCursor(v) { cursor = v; },
+    setCursorPicture(v) { cursorPicture = v; },
+    setOverlayHash(h1, h2, h3, h4, len) {
+      ovH1 = h1;
+      ovH2 = h2;
+      ovH3 = h3;
+      ovH4 = h4;
+      ovWordLen = len;
+    },
+    setUsedSubmitFrame(v) { usedSubmitFrame = v; },
+    onPlaySound(id, gain, pitch) {
+      if (!snapshotting) sound.play(names.sounds[id], { gain: gain * M, pitch: pitch * M, jitter: 0 });
+    },
+    onMusic(next, now, layerVal, rate, cut, level, muted, mgain, fadeMs) {
+      if (snapshotting) return;
+      if (cut === 1) {
+        sound.tapeStop();
+        song = -1;
+      }
+      if (next !== song) {
+        song = next;
+        sound.music(next >= 0 ? names.songs[next] : null, now === 1 ? "now" : "bar", fadeMs / 1000);
+      }
+      sound.intensity(Math.max(layerVal * M, layerOne));
+      sound.speed(rate * M);
+      config.level?.(level * M, sound.voice());
+      sound.setMuted(muted === 1);
+      pcm.setMuted(muted === 1);
+      sound.musicGain(mgain * M);
+    },
+    onLayerVolumes(buf) {
+      if (snapshotting) return;
+      layerOne = buf[1];
+      sound.layerVolumes(buf);
+    },
+    onWatchMusic() { musicWatched = true; },
+    onSoundSpeed(speedVal) {
+      if (!snapshotting) sound.soundSpeed(speedVal * M);
+    },
+    onLoop(slot, lid, lgain, lpitch) {
+      if (!snapshotting && !preview) sound.loop(slot, lid >= 0 ? names.sounds[lid] : null, lgain * M, lpitch * M);
+    },
+    onNote(kind, a, b, c) {
+      if (!snapshotting) notes.push({ kind, a, b, c });
+    },
+  };
+
   const known = {
     post_web_json(host, id, path, pathLength, body, bodyLength) {
       return Number(http.post(id, decoder.decode(host.readBytes(path, pathLength)), host.readBytes(body, bodyLength)));
@@ -614,348 +1133,7 @@ export async function start(config) {
     },
     submit_frame(host, ptr, words) {
       if (ptr === 0 && words === 0) return 1;
-      usedSubmitFrame = true;
-      const view = memoryI32(host);
-      let p = (ptr >>> 0) >>> 2;
-      const end = p + words;
-      while (p < end) {
-        const op = view[p++];
-        if (op === 1) {
-          const count = view[p++];
-          if (!shapesLostTold) console.warn(`add_shape: 上限を超えた ${count} 個を描かない`);
-          shapesLostTold = true;
-        } else if (op === 2) {
-          const n = view[p++];
-          for (let i = 0; i < n; i += 1) {
-            const fl = view[p++];
-            const item = {
-              x: view[p++], y: view[p++], z: view[p++],
-              w: view[p++], h: view[p++], d: view[p++],
-              yaw: view[p++], pitch: view[p++], roll: view[p++],
-              color: view[p++] >>> 0, material: view[p++], shape: view[p++], alpha: view[p++],
-            };
-            if (fl & 1) item.surface = { rough: view[p++], specular: view[p++], fresnel: view[p++] };
-            if (fl & 2) item.add = view[p++] === 1;
-            boxes.push(item);
-          }
-        } else if (op === 3) {
-          const n = view[p++];
-          for (let i = 0; i < n; i += 1) {
-            models.place(view[p++], view[p++], view[p++], view[p++], view[p++], view[p++], view[p++], view[p++], view[p++] >>> 0, view[p++], view[p++]);
-          }
-        } else if (op === 4) {
-          const n = view[p++];
-          for (let i = 0; i < n; i += 1) {
-            models.mark(view[p++], view[p++], view[p++], view[p++], view[p++], view[p++]);
-          }
-        } else if (op === 5) {
-          const n = view[p++];
-          for (let i = 0; i < n; i += 1) {
-            const isSpot = view[p++];
-            if (isSpot) {
-              lights.push({
-                x: view[p++], y: view[p++], z: view[p++],
-                dx: view[p++], dy: view[p++], dz: view[p++],
-                color: view[p++] >>> 0, power: view[p++], range: view[p++], cone: view[p++], shadow: view[p++],
-              });
-            } else {
-              lights.push({
-                x: view[p++], y: view[p++], z: view[p++],
-                color: view[p++] >>> 0, power: view[p++], range: view[p++], cone: 0,
-              });
-            }
-          }
-        } else if (op === 6) {
-          const count = view[p++];
-          if (!meshesLostTold) console.warn(`add_mesh: 上限を超えた ${count} 個を描かない`);
-          meshesLostTold = true;
-        } else if (op === 7) {
-          const n = view[p++];
-          for (let i = 0; i < n; i += 1) {
-            meshes.push({
-              id: view[p++], x: view[p++], y: view[p++], z: view[p++],
-              basis: [view[p++], view[p++], view[p++], view[p++], view[p++], view[p++], view[p++], view[p++], view[p++]],
-              scale: view[p++], color: view[p++] >>> 0, glow: view[p++], specular: view[p++], fresnel: view[p++],
-            });
-          }
-        } else if (op === 8) {
-          const n = view[p++];
-          for (let i = 0; i < n; i += 1) {
-            const mesh = view[p++];
-            const it = meshes[mesh];
-            const aura = { color: view[p++] >>> 0, strength: view[p++], width: view[p++], mode: view[p++], blend: view[p++], time: view[p++] };
-            if (it) (it.auras ??= []).push(aura);
-          }
-        } else if (op === 9) {
-          const count = view[p++];
-          if (!aurasLostTold) console.warn(`set_mesh_aura: 上限を超えた ${count} 個の殻を描かない`);
-          aurasLostTold = true;
-        } else if (op === 10) {
-          const n = view[p++];
-          for (let i = 0; i < n; i += 1) {
-            const mesh = view[p++];
-            const target = view[p++];
-            const weight = view[p++];
-            const it = meshes[mesh];
-            if (it) (it.morphs ??= []).push({ target, weight });
-          }
-        } else if (op === 11) {
-          const count = view[p++];
-          if (!morphsLostTold) console.warn(`set_mesh_morph: 上限を超えた ${count} 個の変形を掛けない`);
-          morphsLostTold = true;
-        } else if (op === 12) {
-          const n = view[p++];
-          for (let i = 0; i < n; i += 1) {
-            const fl = view[p++];
-            const b = {
-              kind: view[p++], x: view[p++], y: view[p++], z: view[p++],
-              dx: view[p++], dy: view[p++], dz: view[p++],
-              color: view[p++] >>> 0, count: view[p++], age: view[p++], life: view[p++], speed: view[p++], size: view[p++], seed: view[p++],
-            };
-            if (fl & 1) b.motion = { gravity: view[p++], drag: view[p++], floor: view[p++], bounce: view[p++], flags: view[p++] };
-            if (fl & 2) b.streak = { k: view[p++], minLen: view[p++], width: view[p++], glow: view[p++] };
-            bursts.push(b);
-          }
-        } else if (op === 13) {
-          const count = view[p++];
-          if (!burstsLostTold) console.warn(`add_burst: 上限を超えた ${count} 個のまとまりを描かない`);
-          burstsLostTold = true;
-        } else if (op === 14) {
-          const n = view[p++];
-          const stride = view[p++];
-          for (let g = 0; g < n; g += 1) {
-            const arr = new Array(stride);
-            for (let k = 0; k < stride; k += 1) arr[k] = view[p++];
-            puffs[g] = arr;
-          }
-        } else if (op === 15) {
-          const n = view[p++];
-          const stride = view[p++];
-          for (let g = 0; g < n; g += 1) {
-            const arr = new Array(stride);
-            for (let k = 0; k < stride; k += 1) arr[k] = view[p++];
-            waters[g] = arr;
-          }
-          const rn = view[p++];
-          for (let i = 0; i < rn; i += 1) {
-            waterRipples[i] = { x: view[p++], z: view[p++], birth: view[p++], strength: view[p++], speed: view[p++], wavelength: view[p++], decay: view[p++] };
-          }
-          const on = view[p++];
-          for (let i = 0; i < on; i += 1) {
-            waterObstacles[i] = { x: view[p++], z: view[p++], radius: view[p++], slope: view[p++] };
-          }
-        } else if (op === 16) {
-          env = { sky: view[p++] >>> 0, ground: view[p++] >>> 0, ambient: view[p++], sunColor: view[p++] >>> 0, sunPower: view[p++], exposure: view[p++] };
-        } else if (op === 17) {
-          sky = { zenith: [view[p++], view[p++], view[p++]], horizon: [view[p++], view[p++], view[p++]], fogColor: view[p++] >>> 0, fogNear: view[p++], fogFar: view[p++] };
-        } else if (op === 18) {
-          clouds = [view[p++], view[p++], view[p++], view[p++], view[p++], view[p++], view[p++]];
-        } else if (op === 19) {
-          fog = view[p++];
-        } else if (op === 20) {
-          const lost = view[p++];
-          if (!shaderWarning) {
-            shaderWarning = true;
-            console.warn("shaders: 登録番号、直前のメッシュ、1 フレームの上限を確認してください", lost);
-          }
-        } else if (op === 21) {
-          const kind = view[p++];
-          const count = view[p++];
-          const stride = view[p++];
-          for (let slot = 0; slot < count; slot += 1) {
-            const base = p;
-            p += stride;
-            if (kind === 7) {
-              const mesh = meshes[view[base]];
-              if (mesh) mesh.clip = [view[base + 1] * 0.001, view[base + 2] * 0.001, view[base + 3] * 0.001, view[base + 4] * 0.001, view[base + 5] * 0.001];
-            } else if (kind === 8) {
-              const mesh = meshes[view[base]];
-              if (mesh) {
-                const m = new Array(9);
-                for (let k = 0; k < 9; k += 1) m[k] = view[base + 1 + k] * 0.001;
-                (mesh.melts ??= []).push(m);
-              }
-            } else if (kind === 0) {
-              optics = new Array(stride);
-              for (let k = 0; k < stride; k += 1) optics[k] = view[base + k];
-            } else if (kind === 1) {
-              contacts[slot] = { x: view[base], y: view[base + 1], z: view[base + 2], rx: view[base + 3], rz: view[base + 4], strength: view[base + 5], softness: view[base + 6] };
-            } else if (kind === 2) {
-              const arr = new Array(stride);
-              for (let k = 0; k < stride; k += 1) arr[k] = view[base + k];
-              shafts[slot] = arr;
-            } else if (kind === 3) {
-              const arr = new Array(stride);
-              for (let k = 0; k < stride; k += 1) arr[k] = view[base + k];
-              motes[slot] = arr;
-            } else if (kind === 4) {
-              resonance = new Array(stride);
-              for (let k = 0; k < stride; k += 1) resonance[k] = view[base + k];
-            } else if (kind === 5) {
-              coats.set(view[base], { clearcoat: view[base + 1], rough: view[base + 2], subsurface: view[base + 3], color: view[base + 4] >>> 0 });
-            } else if (kind === 6) {
-              sways.set(view[base], { sway: view[base + 1], pulse: view[base + 2], anchor: view[base + 3] });
-            } else if (kind === 9) {
-              const arr = new Array(stride);
-              for (let k = 0; k < stride; k += 1) arr[k] = k === 9 ? view[base + k] >>> 0 : view[base + k];
-              shockwaves[slot] = arr;
-            } else if (kind === 10) {
-              filmLens = new Array(stride);
-              for (let k = 0; k < stride; k += 1) filmLens[k] = view[base + k];
-            } else if (kind >= 11 && kind <= 13) {
-              const row = new Array(stride);
-              for (let k = 0; k < stride; k += 1) row[k] = view[base + k];
-              shaderRows[kind - 11][slot] = row;
-              if (kind === 12 || kind === 13) {
-                const mesh = meshes[row[0]];
-                if (mesh) mesh[kind === 12 ? "surface" : "previous"] = row.slice(1);
-              }
-            }
-          }
-        } else if (op === 22) {
-          camera = { eye: [view[p++], view[p++], view[p++]], target: [view[p++], view[p++], view[p++]], fov: view[p++] * M };
-        } else if (op === 23) {
-          const n = view[p++];
-          for (let i = 0; i < n; i += 1) {
-            viewList.push({
-              slot: view[p++],
-              eye: [view[p++], view[p++], view[p++]],
-              target: [view[p++], view[p++], view[p++]],
-              fov: view[p++], width: view[p++], height: view[p++],
-            });
-          }
-        } else if (op === 24) {
-          const ovStart = p;
-          grid = view[p++];
-          textCell = view[p++];
-          const n = view[p++];
-          for (let i = 0; i < n; i += 1) {
-            const fl = view[p++];
-            const kind = view[p++];
-            const key = view[p++];
-            const x = view[p++];
-            const y = view[p++];
-            const w = view[p++];
-            const h = view[p++];
-            const rot = view[p++];
-            const color = view[p++] >>> 0;
-            const alpha = view[p++];
-            const alpha2 = view[p++];
-            const line = view[p++];
-            const line2 = view[p++];
-            const stroke = view[p++] >>> 0;
-            const dash = view[p++];
-            const align = view[p++];
-            const text = view[p++];
-            const name = view[p++];
-            const a = view[p++];
-            const b = view[p++];
-            const c = view[p++];
-            const button = view[p++];
-            const shadow = view[p++] >>> 0;
-            const shadowX = view[p++];
-            const shadowY = view[p++];
-            const flip = view[p++];
-            const clipX = view[p++];
-            const clipY = view[p++];
-            const clipW = view[p++];
-            const clipH = view[p++];
-            const item = { kind, key, x, y, w, h, rot, color, alpha, alpha2, line, line2, stroke, dash, align, text, name, a, b, c, button, shadow, shadowX, shadowY, flip, clipX, clipY, clipW, clipH };
-            if (kind === TEXT && text === -1 && name === -2) item.rawBytes = [];
-            if (fl & 1) item.font = view[p++];
-            if (fl & 2) item.blend = view[p++];
-            if (fl & 4) item.lineStep = view[p++];
-            if (fl & 8) {
-              const argN = view[p++];
-              for (let aIdx = 0; aIdx < argN; aIdx += 1) {
-                addOverlayArg(item, view[p++], view[p++], view[p++], view[p++], view[p++]);
-              }
-            }
-            overlay.push(item);
-          }
-          const ovEnd = p;
-          let h1 = 2166136261;
-          let h2 = 2246822519;
-          let h3 = 3266489917;
-          let h4 = 668265263;
-          for (let k = ovStart; k < ovEnd; k += 1) {
-            const v = view[k];
-            h1 = Math.imul(h1 ^ v, 16777619);
-            h2 = Math.imul(h2 ^ (v + (k - ovStart)), 2246822519);
-            h3 = Math.imul((h3 + v) ^ (h3 >>> 13), 3266489917);
-            h4 = Math.imul(h4 ^ (v ^ (v >>> 16)), 668265263);
-          }
-          ovH1 = h1 >>> 0;
-          ovH2 = h2 >>> 0;
-          ovH3 = h3 >>> 0;
-          ovH4 = h4 >>> 0;
-          ovWordLen = ovEnd - ovStart;
-        } else if (op === 25) {
-          const playN = view[p++];
-          for (let i = 0; i < playN; i += 1) {
-            const id = view[p++];
-            const gain = view[p++];
-            const pitch = view[p++];
-            if (!snapshotting) sound.play(names.sounds[id], { gain: gain * M, pitch: pitch * M, jitter: 0 });
-          }
-          const next = view[p++];
-          const now = view[p++];
-          const layerVal = view[p++];
-          const rate = view[p++];
-          const cut = view[p++];
-          const level = view[p++];
-          const muted = view[p++];
-          const mgain = view[p++];
-          const fadeMs = view[p++];
-          if (!snapshotting) {
-            if (cut === 1) {
-              sound.tapeStop();
-              song = -1;
-            }
-            if (next !== song) {
-              song = next;
-              sound.music(next >= 0 ? names.songs[next] : null, now === 1 ? "now" : "bar", fadeMs / 1000);
-            }
-            sound.intensity(Math.max(layerVal * M, layerOne));
-            sound.speed(rate * M);
-            config.level?.(level * M, sound.voice());
-            sound.setMuted(muted === 1);
-            pcm.setMuted(muted === 1);
-            sound.musicGain(mgain * M);
-          }
-          for (let k = 0; k < 8; k += 1) layerVolumesBuf[k] = view[p++] * M;
-          if (!snapshotting) {
-            layerOne = layerVolumesBuf[1];
-            sound.layerVolumes(layerVolumesBuf);
-          }
-          const watchFlag = view[p++];
-          if (watchFlag) musicWatched = true;
-          const speedVal = view[p++];
-          if (!snapshotting) sound.soundSpeed(speedVal * M);
-          const loopN = view[p++];
-          for (let slot = 0; slot < loopN; slot += 1) {
-            const lid = view[p++];
-            const lgain = view[p++];
-            const lpitch = view[p++];
-            if (!snapshotting && !preview) sound.loop(slot, lid >= 0 ? names.sounds[lid] : null, lgain * M, lpitch * M);
-          }
-        } else if (op === 26) {
-          cursor = view[p++];
-          cursorPicture = { id: view[p++], x: view[p++], y: view[p++], scale: view[p++] };
-        } else if (op === 27) {
-          const n = view[p++];
-          for (let i = 0; i < n; i += 1) {
-            const kind = view[p++];
-            const a = view[p++];
-            const b = view[p++];
-            const c = view[p++];
-            if (!snapshotting) notes.push({ kind, a, b, c });
-          }
-        } else {
-          break;
-        }
-      }
-      return 1;
+      return decodeSubmitFrame(memoryI32(host), ptr, words, submitCtx);
     },
     ...texts.host,
   };
@@ -1318,35 +1496,7 @@ export async function start(config) {
 
   // いまのフレームを受け取って three.js と canvas に写す。知らせを返す。
   function emit(current = app, verifying = false) {
-    usedSubmitFrame = false;
-    boxes.length = 0;
-    lights.length = 0;
-    meshes.length = 0;
-    bursts.length = 0;
-    puffs.length = 0;
-    waters.length = 0;
-    waterRipples.length = 0;
-    waterObstacles.length = 0;
-    optics = null;
-    clouds = null;
-    shockwaves.length = 0;
-    filmLens = null;
-    for (const rows of shaderRows) rows.length = 0;
-    contacts.length = 0;
-    shafts.length = 0;
-    motes.length = 0;
-    resonance = null;
-    coats.clear();
-    sways.clear();
-    coatRows.length = 0;
-    swayRows.length = 0;
-    viewList.length = 0;
-    env = null;
-    sky = null;
-    fog = null;
-    overlay.length = 0;
-    notes.length = 0;
-    models.begin();
+    clearFrameState();
     exports.app_emit(current);
     models.finish();
     for (const [target, coat] of coats) {
