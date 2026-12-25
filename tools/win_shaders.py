@@ -310,21 +310,43 @@ def _compile_blobs(source_bytes, shaders):
                 text=True,
             ).stdout.strip().splitlines()[-1].strip()
             try:
-                scp_dir = resolved.replace("\\", "/")
-                subprocess.run(
-                    ["scp", "-q", str(work / "shader.hlsl"), str(work / "spec.json"), str(work / "compile.py"), f"{host}:{scp_dir}/"],
-                    check=True,
-                )
+                for fname, payload in (
+                    ("shader.hlsl", source_bytes),
+                    ("spec.json", json.dumps(spec).encode("utf-8")),
+                    ("compile.py", WIN_COMPILER_PY.encode("utf-8")),
+                ):
+                    subprocess.run(
+                        [
+                            "ssh",
+                            host,
+                            f'python -c "import pathlib,sys;pathlib.Path(sys.argv[1]).write_bytes(sys.stdin.buffer.read())" "{resolved}\\{fname}"',
+                        ],
+                        input=payload,
+                        check=True,
+                    )
                 subprocess.run(
                     ["ssh", host, f"python \"{resolved}\\compile.py\" \"{resolved}\""],
                     check=True,
                 )
-                subprocess.run(
-                    ["scp", "-q", f"{host}:{scp_dir}/blobs.bin", f"{host}:{scp_dir}/sizes.json", str(work)],
+                sizes_bytes = subprocess.run(
+                    [
+                        "ssh",
+                        host,
+                        f'python -c "import pathlib,sys;sys.stdout.buffer.write(pathlib.Path(sys.argv[1]).read_bytes())" "{resolved}\\sizes.json"',
+                    ],
+                    capture_output=True,
                     check=True,
-                )
-                sizes = json.loads((work / "sizes.json").read_text(encoding="utf-8"))
-                raw = (work / "blobs.bin").read_bytes()
+                ).stdout
+                raw = subprocess.run(
+                    [
+                        "ssh",
+                        host,
+                        f'python -c "import pathlib,sys;sys.stdout.buffer.write(pathlib.Path(sys.argv[1]).read_bytes())" "{resolved}\\blobs.bin"',
+                    ],
+                    capture_output=True,
+                    check=True,
+                ).stdout
+                sizes = json.loads(sizes_bytes.decode("utf-8"))
             finally:
                 subprocess.run(["ssh", host, f"rmdir /s /q \"{resolved}\""], check=False)
 

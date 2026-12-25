@@ -4776,7 +4776,39 @@ pub fn win_gpu_panorama_count(overlay: Overlay) -> i64 {
     return n;
 }
 
-fn win_pano_srv(var gpu: WinGpu, var canvas: WinCanvas, id: i64) -> usize {
+struct WinPanoTex {
+    srv: usize,
+    owned: bool,
+}
+
+fn win_pano_upload_bgra(gpu: WinGpu, pixels: usize, width: i64, height: i64) -> usize {
+    if pixels == 0 or width <= 0 or height <= 0 {
+        return 0;
+    }
+    let tex = win_texture(gpu.device, width, height, 87, 0, 8, 0);
+    if tex == 0 {
+        return 0;
+    }
+    win_call6(gpu.context, 48, tex, 0, 0, pixels, cast<usize>(width * 4), 0);
+    let srv = win_make2(gpu.device, 7, tex, 0);
+    win_release(tex);
+    return srv;
+}
+
+fn win_pano_srv(var gpu: WinGpu, var canvas: WinCanvas, id: i64) -> WinPanoTex {
+    let view_slot = view_slot_of(id);
+    if view_slot >= 0 {
+        if !canvas.view_active[view_slot] {
+            return WinPanoTex { srv: 0, owned: false };
+        }
+        let srv = win_pano_upload_bgra(gpu, canvas.view_pixels[view_slot], canvas.view_w[view_slot], canvas.view_h[view_slot]);
+        return WinPanoTex { srv: srv, owned: srv != 0 };
+    }
+    let photo_slot = photo_slot_of(id);
+    if photo_slot >= 0 {
+        let srv = win_pano_upload_bgra(gpu, canvas.photo_pixels[photo_slot], canvas.photo_w[photo_slot], canvas.photo_h[photo_slot]);
+        return WinPanoTex { srv: srv, owned: srv != 0 };
+    }
     if gpu.pano_lang != canvas.language {
         for 0..512 |k| {
             if gpu.pano_srvs[k] != 0 {
@@ -4787,25 +4819,16 @@ fn win_pano_srv(var gpu: WinGpu, var canvas: WinCanvas, id: i64) -> usize {
         gpu.pano_lang = canvas.language;
     }
     if id < 0 or id >= 512 or canvas.images[id] == 0 {
-        return 0;
+        return WinPanoTex { srv: 0, owned: false };
     }
     if gpu.pano_srvs[id] != 0 {
-        return gpu.pano_srvs[id];
+        return WinPanoTex { srv: gpu.pano_srvs[id], owned: false };
     }
     let img = canvas.images[id];
     let src = win_warp_source(var canvas, id, img);
-    if src.pixels == 0 or src.width <= 0 or src.height <= 0 {
-        return 0;
-    }
-    let tex = win_texture(gpu.device, src.width, src.height, 87, 0, 8, 0);
-    if tex == 0 {
-        return 0;
-    }
-    win_call6(gpu.context, 48, tex, 0, 0, src.pixels, cast<usize>(src.width * 4), 0);
-    let srv = win_make2(gpu.device, 7, tex, 0);
-    win_release(tex);
+    let srv = win_pano_upload_bgra(gpu, src.pixels, src.width, src.height);
     gpu.pano_srvs[id] = srv;
-    return srv;
+    return WinPanoTex { srv: srv, owned: false };
 }
 
 pub fn win_draw_panoramas(var gpu: WinGpu, overlay: Overlay, var canvas: WinCanvas, stage: WinStage) -> void {
@@ -4841,27 +4864,27 @@ pub fn win_draw_panoramas(var gpu: WinGpu, overlay: Overlay, var canvas: WinCanv
         if w <= 0.0 or h <= 0.0 {
             continue;
         }
-        let band_srv = win_pano_srv(var gpu, var canvas, panorama_band(overlay, i));
-        if band_srv == 0 {
+        let band_tex = win_pano_srv(var gpu, var canvas, panorama_band(overlay, i));
+        if band_tex.srv == 0 {
             continue;
         }
-        var top_srv = gpu.white;
+        var top_tex = WinPanoTex { srv: gpu.white, owned: false };
         var has_top = 0.0;
         let top_id = panorama_top_cap(overlay, i);
         if top_id >= 0 {
             let found = win_pano_srv(var gpu, var canvas, top_id);
-            if found != 0 {
-                top_srv = found;
+            if found.srv != 0 {
+                top_tex = found;
                 has_top = 1.0;
             }
         }
-        var bot_srv = gpu.white;
+        var bot_tex = WinPanoTex { srv: gpu.white, owned: false };
         var has_bot = 0.0;
         let bot_id = panorama_bottom_cap(overlay, i);
         if bot_id >= 0 {
             let found = win_pano_srv(var gpu, var canvas, bot_id);
-            if found != 0 {
-                bot_srv = found;
+            if found.srv != 0 {
+                bot_tex = found;
                 has_bot = 1.0;
             }
         }
@@ -4919,10 +4942,24 @@ pub fn win_draw_panoramas(var gpu: WinGpu, overlay: Overlay, var canvas: WinCanv
         };
         let data_view = data.as_slice();
         win_call6(c, 48, gpu.pano_cb, 0, 0, win_address_f32(data_view), 0, 0);
-        var srvs = [3]usize{ band_srv, top_srv, bot_srv };
+        var srvs = [3]usize{ band_tex.srv, top_tex.srv, bot_tex.srv };
         let srvs_view = srvs.as_slice();
         win_call3(c, 8, 28, 3, win_address_words(srvs_view));
         win_call2(c, 13, 3, 0);
+        if band_tex.owned or top_tex.owned or bot_tex.owned {
+            var clear_srvs = [3]usize{};
+            let clear_view = clear_srvs.as_slice();
+            win_call3(c, 8, 28, 3, win_address_words(clear_view));
+            if band_tex.owned {
+                win_release(band_tex.srv);
+            }
+            if top_tex.owned {
+                win_release(top_tex.srv);
+            }
+            if bot_tex.owned {
+                win_release(bot_tex.srv);
+            }
+        }
     }
     var none = [3]usize{};
     let none_view = none.as_slice();

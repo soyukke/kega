@@ -152,9 +152,20 @@ extern "c" struct WinMonitor {
     work: WinRect,
     flags: u32,
 }
+extern "c" struct WinPlacement {
+    length: u32,
+    flags: u32,
+    show_cmd: u32,
+    min_pos: WinPoint,
+    max_pos: WinPoint,
+    normal_pos: WinRect,
+}
+
 extern "c" fn GetWindowLongPtrW(hwnd: usize, field: i32) -> i64
 extern "c" fn SetWindowLongPtrW(hwnd: usize, index: i32, value: i64) -> i64
 extern "c" fn GetWindowRect(hwnd: usize, rect: ptr<WinRect>) -> i32
+@link_library("user32")
+extern "c" fn GetWindowPlacement(hwnd: usize, placement: ptr<WinPlacement>) -> i32
 extern "c" fn MonitorFromWindow(hwnd: usize, flags: u32) -> usize
 extern "c" fn GetMonitorInfoW(monitor: usize, info: ptr<WinMonitor>) -> i32
 extern "c" fn SetWindowPos(hwnd: usize, after: usize, x: i32, y: i32, w: i32, h: i32, flags: u32) -> i32
@@ -919,10 +930,16 @@ pub fn win_fullscreen(var w: WinWindow, on: bool) -> void {
             // SAFETY: hwnd is the current window.
             w.framed_style = unsafe GetWindowLongPtrW(w.hwnd, -16);
         }
-        // SAFETY: saved is a RECT.
-        var saved = [1]WinRect{ w.saved };
-        unsafe GetWindowRect(w.hwnd, ffi_mut_slot_ptr<WinRect>(var saved));
-        w.saved = saved[0];
+        if unsafe IsIconic(w.hwnd) != 0 {
+            var pl = [1]WinPlacement{ WinPlacement { length: 44, flags: 0, show_cmd: 0, min_pos: WinPoint { x: 0, y: 0 }, max_pos: WinPoint { x: 0, y: 0 }, normal_pos: w.saved } };
+            if unsafe GetWindowPlacement(w.hwnd, ffi_mut_slot_ptr<WinPlacement>(var pl)) != 0 {
+                w.saved = pl[0].normal_pos;
+            }
+        } else {
+            var saved = [1]WinRect{ w.saved };
+            unsafe GetWindowRect(w.hwnd, ffi_mut_slot_ptr<WinRect>(var saved));
+            w.saved = saved[0];
+        }
         var info = [1]WinMonitor{ WinMonitor { size: 40, monitor: WinRect { left: 0, top: 0, right: 0, bottom: 0 }, work: WinRect { left: 0, top: 0, right: 0, bottom: 0 }, flags: 0 } };
         // SAFETY: plain call; MONITOR_DEFAULTTONEAREST.
         let monitor = unsafe MonitorFromWindow(w.hwnd, 2);

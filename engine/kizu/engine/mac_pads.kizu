@@ -117,14 +117,24 @@ fn mac_rumble_pattern(o: Objc, pads: MacPads, level: i64, seconds: f64) -> usize
     let make_parameter = unsafe cast<extern "c" fn(usize, usize, usize, f32) -> usize>(unsafe ptr_from_int<ptr<const u8>>(o.send));
     // SAFETY: as above.
     let parameter = unsafe make_parameter(send0(o, class(c"CHHapticEventParameter"), c"alloc"), sel(c"initWithParameterID:value:"), intensity_id, cast<f32>(cast<f64>(level) / 1000.0));
+    if parameter == 0 {
+        return 0;
+    }
     let parameters = send1(o, class(c"NSArray"), c"arrayWithObject:", parameter);
     send0(o, parameter, c"release");
-    // SAFETY: initWithEventType:parameters:relativeTime:duration: takes two objects and two doubles in d0 and d1.
+    if parameters == 0 {
+        return 0;
+    }
     let make_event = unsafe cast<extern "c" fn(usize, usize, usize, usize, f64, f64) -> usize>(unsafe ptr_from_int<ptr<const u8>>(o.send));
-    // SAFETY: as above.
     let event = unsafe make_event(send0(o, class(c"CHHapticEvent"), c"alloc"), sel(c"initWithEventType:parameters:relativeTime:duration:"), continuous, parameters, 0.0, seconds);
+    if event == 0 {
+        return 0;
+    }
     let events = send1(o, class(c"NSArray"), c"arrayWithObject:", event);
     send0(o, event, c"release");
+    if events == 0 {
+        return 0;
+    }
     var error = Out { value: 0 };
     return send2_error(o, send0(o, class(c"CHHapticPattern"), c"alloc"), c"initWithEvents:parameters:error:", events, send0(o, class(c"NSArray"), c"array"), var error);
 }
@@ -263,6 +273,7 @@ pub fn mac_poll_pads(o: Objc, var pads: MacPads, var events: Events) -> void {
     for 0..pad_slots() |slot| {
         if pads.ids[slot] != 0 and !mac_pad_listed(o, list, count, pads.ids[slot]) {
             pads.ids[slot] = 0;
+            mac_rumble_drop(o, var pads, slot);
             pads_report(var pads.pads, slot, false, 0, 0, [4]i64{}, var events);
         }
     }
