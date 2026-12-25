@@ -843,9 +843,9 @@ fn build_win_mode(allocator: Allocator, game: Game, fast: bool) -> CliError!bool
         \\m="${LLVM_MINGW:-$(ls -d build/toolchain/llvm-mingw-* "$HOME/.local/opt/llvm-mingw-"* 2>/dev/null | grep -v '\.tar' | tail -1)}";
         \\if [ -n "$m" ]; then PATH="$m/bin:$PATH"; fi;
         \\[ -n "${KIZU_MINGW_ROOT:-}" ] || command -v x86_64-w64-mingw32-ld >/dev/null || { echo "llvm-mingw が要る (LLVM_MINGW=<llvm-mingw の dir>)" >&2; exit 1; };
+        \\w="build/$n-win"; cli="build/$n-win-cli.exe"; pe_gui="$w/.pe-gui"; pe_cli="$w/.pe-cli";
         \\{ [ ! -d "$d/web/models" ] || python3 tools/mesh.py "$d/web/models" "build/$n-meshes" >&2; } &&
-        \\w="build/$n-win"; cli="build/$n-win-cli.exe"; rm -rf "$w" "$cli" "$cli.kizu-build.json" && mkdir -p "$w" &&
-        \\pe_gui="$w/.pe-gui"; pe_cli="$w/.pe-cli";
+        \\rm -rf "$w" "$cli" "$cli.kizu-build.json" && mkdir -p "$w" &&
         \\gui_root="$(python3 tools/win_pe.py prepare "$d" "$pe_gui" --subsystem windows)" &&
         \\cli_root="$(python3 tools/win_pe.py prepare "$d" "$pe_cli" --subsystem console)" &&
         \\( KIZU_MINGW_ROOT="$gui_root" "$k" build --target native --opt --triple x86_64-w64-windows-gnu -o "$w/$n.exe" "$d" >&2 &&
@@ -864,9 +864,9 @@ fn build_win_mode(allocator: Allocator, game: Game, fast: bool) -> CliError!bool
         \\m="${LLVM_MINGW:-$(ls -d build/toolchain/llvm-mingw-* "$HOME/.local/opt/llvm-mingw-"* 2>/dev/null | grep -v '\.tar' | tail -1)}";
         \\if [ -n "$m" ]; then PATH="$m/bin:$PATH"; fi;
         \\[ -n "${KIZU_MINGW_ROOT:-}" ] || command -v x86_64-w64-mingw32-ld >/dev/null || { echo "llvm-mingw が要る (LLVM_MINGW=<llvm-mingw の dir>)" >&2; exit 1; };
+        \\w="build/$n-win"; pe_gui="$w/.pe-gui";
         \\{ [ ! -d "$d/web/models" ] || python3 tools/mesh.py "$d/web/models" "build/$n-meshes" >&2; } &&
-        \\w="build/$n-win"; mkdir -p "$w" &&
-        \\pe_gui="$w/.pe-gui"; rm -rf "$pe_gui" &&
+        \\mkdir -p "$w" && rm -rf "$pe_gui" &&
         \\gui_root="$(python3 tools/win_pe.py prepare "$d" "$pe_gui" --subsystem windows)" &&
         \\( KIZU_MINGW_ROOT="$gui_root" "$k" build --target native --opt --triple x86_64-w64-windows-gnu -o "$w/$n.exe" "$d" >&2;
         \\  status=$?; rm -rf "$pe_gui"; exit "$status"; ) &&
@@ -897,16 +897,18 @@ fn build_mac(allocator: Allocator, game: Game) -> CliError!bool {
     let title = game.config.title.as_bytes();
     try shell.assign(allocator, "t", title);
     let script =
+        \\a="build/$n.app";
         \\{ [ ! -d "$d/web/models" ] || python3 tools/mesh.py "$d/web/models" "build/$n-meshes" >&2; } &&
-        \\a="build/$n.app"; rm -rf "$a" && mkdir -p "$a/Contents/MacOS" &&
+        \\rm -rf "$a" && mkdir -p "$a/Contents/MacOS" &&
         \\"$k" build --target native --opt --triple arm64-apple-macosx13.0 -o "$a/Contents/MacOS/$n" "$d" >&2 &&
         \\rm -f "$a/Contents/MacOS/$n.kizu-build.json" &&
+        \\python3 tools/mac_stack.py "$d" "$a/Contents/MacOS/$n" &&
         \\v="$(sed -n 's/^version *= *"\(.*\)"/\1/p' "$d/kizu.toml")" &&
         \\t="$(printf '%s' "$t" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g')" &&
         \\python3 tools/icon.py mac "$d" "$a/Contents/Resources/icon.icns" >&2 &&
-        \\icon_plist="";
-        \\if [ -f "$a/Contents/Resources/icon.icns" ]; then icon_plist='  <key>CFBundleIconFile</key><string>icon</string>
-        \\'; fi;
+        \\icon_plist="" &&
+        \\{ [ ! -f "$a/Contents/Resources/icon.icns" ] || icon_plist='  <key>CFBundleIconFile</key><string>icon</string>
+        \\'; } &&
         \\cat > "$a/Contents/Info.plist" <<EOF &&
         \\<?xml version="1.0" encoding="UTF-8"?>
         \\<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -927,9 +929,9 @@ fn build_mac(allocator: Allocator, game: Game) -> CliError!bool {
         \\${icon_plist}</dict>
         \\</plist>
         \\EOF
-        \\{ for s in audio fonts images texts licenses; do if [ -d "$d/web/$s" ]; then mkdir -p "$a/Contents/Resources" && cp -R "$d/web/$s" "$a/Contents/Resources/$s" || exit 1; fi; done; } &&
+        \\( for s in audio fonts images texts licenses; do if [ -d "$d/web/$s" ]; then mkdir -p "$a/Contents/Resources" && cp -R "$d/web/$s" "$a/Contents/Resources/$s" || exit 1; fi; done ) &&
         \\{ [ ! -d "build/$n-meshes" ] || { mkdir -p "$a/Contents/Resources" && cp -R "build/$n-meshes" "$a/Contents/Resources/meshes"; }; } &&
-        \\codesign --force --sign - "$a" >&2 && echo "$a"
+        \\codesign --force --sign - "$a" >&2 && echo "$a" || { rm -rf "$a"; exit 1; }
     ;
     try shell.raw(allocator, script);
     return try shell.run(io);
