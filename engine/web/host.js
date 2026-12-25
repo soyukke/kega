@@ -215,7 +215,52 @@ export async function start(config) {
   let musicWatched = false;
   let musicTold = -1;
   let snapshotting = false;
+  let cachedMemBuf = null;
+  let cachedI32 = null;
+  const layerVolumesBuf = [0, 0, 0, 0, 0, 0, 0, 0];
+  let usedSubmitFrame = false;
+  let ovH1 = 0;
+  let ovH2 = 0;
+  let ovH3 = 0;
+  let ovH4 = 0;
+  let ovWordLen = 0;
+  let lastOverlaySig = "";
+  let overlayGen = 0;
+  let viewGen = 0;
+  let photoGen = 0;
+  let prevHadViews = false;
+  let lastCursor = "";
   const texts = textReceiver();
+
+  function memoryI32(host) {
+    const buf = host.memory.buffer;
+    if (buf !== cachedMemBuf) {
+      cachedMemBuf = buf;
+      cachedI32 = new Int32Array(buf);
+    }
+    return cachedI32;
+  }
+
+  function addOverlayArg(it, kind, high, low, negative, extra) {
+    const value = (negative ? -1 : 1) * (high * 67108864 + low);
+    if (it.kind === 8 || it.kind === 9) {
+      it.vertices ??= [];
+      if (kind === 5) it.vertices.push({ x: value, y: extra });
+      if (kind === 6) Object.assign(it.vertices.at(-1), { u: value / 10000, v: extra / 10000 });
+      return;
+    }
+    if (addWarpArg(it, kind, value, extra)) return;
+    if (addPanoramaArg(it, kind, value, extra)) return;
+    if (kind === 7) {
+      appendRawBytes(it, value, extra);
+      return;
+    }
+    it.args ??= [];
+    if (kind === 4) {
+      const head = it.args[it.args.length - 1];
+      if (head?.kind === 3) head.chunks.push(value);
+    } else it.args.push({ kind, value, extra, chunks: [] });
+  }
 
   const incoming = byteInput((...args) => send(...args));
   const editor = textInput(incoming.deliver);
@@ -556,6 +601,362 @@ export async function start(config) {
     pcm_clear(host, slot) {
       pcm.clear(slot);
     },
+    pcm_upload(host, slot, sampleRate, ptr, totalFrames) {
+      if (slot === -1) return 1;
+      const count = totalFrames * 2;
+      const addr = ptr >>> 0;
+      const buf = host.memory.buffer;
+      if (totalFrames <= 0 || addr + count * 4 > buf.byteLength) return 0;
+      const floats = (addr & 3) === 0
+        ? new Float32Array(buf, addr, count)
+        : new Float32Array(host.readBytes(addr, count * 4).buffer);
+      return pcm.upload(slot, sampleRate, floats);
+    },
+    submit_frame(host, ptr, words) {
+      if (ptr === 0 && words === 0) return 1;
+      usedSubmitFrame = true;
+      const view = memoryI32(host);
+      let p = (ptr >>> 0) >>> 2;
+      const end = p + words;
+      while (p < end) {
+        const op = view[p++];
+        if (op === 1) {
+          const count = view[p++];
+          if (!shapesLostTold) console.warn(`add_shape: 上限を超えた ${count} 個を描かない`);
+          shapesLostTold = true;
+        } else if (op === 2) {
+          const n = view[p++];
+          for (let i = 0; i < n; i += 1) {
+            const fl = view[p++];
+            const item = {
+              x: view[p++], y: view[p++], z: view[p++],
+              w: view[p++], h: view[p++], d: view[p++],
+              yaw: view[p++], pitch: view[p++], roll: view[p++],
+              color: view[p++] >>> 0, material: view[p++], shape: view[p++], alpha: view[p++],
+            };
+            if (fl & 1) item.surface = { rough: view[p++], specular: view[p++], fresnel: view[p++] };
+            if (fl & 2) item.add = view[p++] === 1;
+            boxes.push(item);
+          }
+        } else if (op === 3) {
+          const n = view[p++];
+          for (let i = 0; i < n; i += 1) {
+            models.place(view[p++], view[p++], view[p++], view[p++], view[p++], view[p++], view[p++], view[p++], view[p++] >>> 0, view[p++], view[p++]);
+          }
+        } else if (op === 4) {
+          const n = view[p++];
+          for (let i = 0; i < n; i += 1) {
+            models.mark(view[p++], view[p++], view[p++], view[p++], view[p++], view[p++]);
+          }
+        } else if (op === 5) {
+          const n = view[p++];
+          for (let i = 0; i < n; i += 1) {
+            const isSpot = view[p++];
+            if (isSpot) {
+              lights.push({
+                x: view[p++], y: view[p++], z: view[p++],
+                dx: view[p++], dy: view[p++], dz: view[p++],
+                color: view[p++] >>> 0, power: view[p++], range: view[p++], cone: view[p++], shadow: view[p++],
+              });
+            } else {
+              lights.push({
+                x: view[p++], y: view[p++], z: view[p++],
+                color: view[p++] >>> 0, power: view[p++], range: view[p++], cone: 0,
+              });
+            }
+          }
+        } else if (op === 6) {
+          const count = view[p++];
+          if (!meshesLostTold) console.warn(`add_mesh: 上限を超えた ${count} 個を描かない`);
+          meshesLostTold = true;
+        } else if (op === 7) {
+          const n = view[p++];
+          for (let i = 0; i < n; i += 1) {
+            meshes.push({
+              id: view[p++], x: view[p++], y: view[p++], z: view[p++],
+              basis: [view[p++], view[p++], view[p++], view[p++], view[p++], view[p++], view[p++], view[p++], view[p++]],
+              scale: view[p++], color: view[p++] >>> 0, glow: view[p++], specular: view[p++], fresnel: view[p++],
+            });
+          }
+        } else if (op === 8) {
+          const n = view[p++];
+          for (let i = 0; i < n; i += 1) {
+            const mesh = view[p++];
+            const it = meshes[mesh];
+            const aura = { color: view[p++] >>> 0, strength: view[p++], width: view[p++], mode: view[p++], blend: view[p++], time: view[p++] };
+            if (it) (it.auras ??= []).push(aura);
+          }
+        } else if (op === 9) {
+          const count = view[p++];
+          if (!aurasLostTold) console.warn(`set_mesh_aura: 上限を超えた ${count} 個の殻を描かない`);
+          aurasLostTold = true;
+        } else if (op === 10) {
+          const n = view[p++];
+          for (let i = 0; i < n; i += 1) {
+            const mesh = view[p++];
+            const target = view[p++];
+            const weight = view[p++];
+            const it = meshes[mesh];
+            if (it) (it.morphs ??= []).push({ target, weight });
+          }
+        } else if (op === 11) {
+          const count = view[p++];
+          if (!morphsLostTold) console.warn(`set_mesh_morph: 上限を超えた ${count} 個の変形を掛けない`);
+          morphsLostTold = true;
+        } else if (op === 12) {
+          const n = view[p++];
+          for (let i = 0; i < n; i += 1) {
+            const fl = view[p++];
+            const b = {
+              kind: view[p++], x: view[p++], y: view[p++], z: view[p++],
+              dx: view[p++], dy: view[p++], dz: view[p++],
+              color: view[p++] >>> 0, count: view[p++], age: view[p++], life: view[p++], speed: view[p++], size: view[p++], seed: view[p++],
+            };
+            if (fl & 1) b.motion = { gravity: view[p++], drag: view[p++], floor: view[p++], bounce: view[p++], flags: view[p++] };
+            if (fl & 2) b.streak = { k: view[p++], minLen: view[p++], width: view[p++], glow: view[p++] };
+            bursts.push(b);
+          }
+        } else if (op === 13) {
+          const count = view[p++];
+          if (!burstsLostTold) console.warn(`add_burst: 上限を超えた ${count} 個のまとまりを描かない`);
+          burstsLostTold = true;
+        } else if (op === 14) {
+          const n = view[p++];
+          const stride = view[p++];
+          for (let g = 0; g < n; g += 1) {
+            const arr = new Array(stride);
+            for (let k = 0; k < stride; k += 1) arr[k] = view[p++];
+            puffs[g] = arr;
+          }
+        } else if (op === 15) {
+          const n = view[p++];
+          const stride = view[p++];
+          for (let g = 0; g < n; g += 1) {
+            const arr = new Array(stride);
+            for (let k = 0; k < stride; k += 1) arr[k] = view[p++];
+            waters[g] = arr;
+          }
+          const rn = view[p++];
+          for (let i = 0; i < rn; i += 1) {
+            waterRipples[i] = { x: view[p++], z: view[p++], birth: view[p++], strength: view[p++], speed: view[p++], wavelength: view[p++], decay: view[p++] };
+          }
+          const on = view[p++];
+          for (let i = 0; i < on; i += 1) {
+            waterObstacles[i] = { x: view[p++], z: view[p++], radius: view[p++], slope: view[p++] };
+          }
+        } else if (op === 16) {
+          env = { sky: view[p++] >>> 0, ground: view[p++] >>> 0, ambient: view[p++], sunColor: view[p++] >>> 0, sunPower: view[p++], exposure: view[p++] };
+        } else if (op === 17) {
+          sky = { zenith: [view[p++], view[p++], view[p++]], horizon: [view[p++], view[p++], view[p++]], fogColor: view[p++] >>> 0, fogNear: view[p++], fogFar: view[p++] };
+        } else if (op === 18) {
+          clouds = [view[p++], view[p++], view[p++], view[p++], view[p++], view[p++], view[p++]];
+        } else if (op === 19) {
+          fog = view[p++];
+        } else if (op === 20) {
+          const lost = view[p++];
+          if (!shaderWarning) {
+            shaderWarning = true;
+            console.warn("shaders: 登録番号、直前のメッシュ、1 フレームの上限を確認してください", lost);
+          }
+        } else if (op === 21) {
+          const kind = view[p++];
+          const count = view[p++];
+          const stride = view[p++];
+          for (let slot = 0; slot < count; slot += 1) {
+            const base = p;
+            p += stride;
+            if (kind === 7) {
+              const mesh = meshes[view[base]];
+              if (mesh) mesh.clip = [view[base + 1] * 0.001, view[base + 2] * 0.001, view[base + 3] * 0.001, view[base + 4] * 0.001, view[base + 5] * 0.001];
+            } else if (kind === 8) {
+              const mesh = meshes[view[base]];
+              if (mesh) {
+                const m = new Array(9);
+                for (let k = 0; k < 9; k += 1) m[k] = view[base + 1 + k] * 0.001;
+                (mesh.melts ??= []).push(m);
+              }
+            } else if (kind === 0) {
+              optics = new Array(stride);
+              for (let k = 0; k < stride; k += 1) optics[k] = view[base + k];
+            } else if (kind === 1) {
+              contacts[slot] = { x: view[base], y: view[base + 1], z: view[base + 2], rx: view[base + 3], rz: view[base + 4], strength: view[base + 5], softness: view[base + 6] };
+            } else if (kind === 2) {
+              const arr = new Array(stride);
+              for (let k = 0; k < stride; k += 1) arr[k] = view[base + k];
+              shafts[slot] = arr;
+            } else if (kind === 3) {
+              const arr = new Array(stride);
+              for (let k = 0; k < stride; k += 1) arr[k] = view[base + k];
+              motes[slot] = arr;
+            } else if (kind === 4) {
+              resonance = new Array(stride);
+              for (let k = 0; k < stride; k += 1) resonance[k] = view[base + k];
+            } else if (kind === 5) {
+              coats.set(view[base], { clearcoat: view[base + 1], rough: view[base + 2], subsurface: view[base + 3], color: view[base + 4] >>> 0 });
+            } else if (kind === 6) {
+              sways.set(view[base], { sway: view[base + 1], pulse: view[base + 2], anchor: view[base + 3] });
+            } else if (kind === 9) {
+              const arr = new Array(stride);
+              for (let k = 0; k < stride; k += 1) arr[k] = k === 9 ? view[base + k] >>> 0 : view[base + k];
+              shockwaves[slot] = arr;
+            } else if (kind === 10) {
+              filmLens = new Array(stride);
+              for (let k = 0; k < stride; k += 1) filmLens[k] = view[base + k];
+            } else if (kind >= 11 && kind <= 13) {
+              const row = new Array(stride);
+              for (let k = 0; k < stride; k += 1) row[k] = view[base + k];
+              shaderRows[kind - 11][slot] = row;
+              if (kind === 12 || kind === 13) {
+                const mesh = meshes[row[0]];
+                if (mesh) mesh[kind === 12 ? "surface" : "previous"] = row.slice(1);
+              }
+            }
+          }
+        } else if (op === 22) {
+          camera = { eye: [view[p++], view[p++], view[p++]], target: [view[p++], view[p++], view[p++]], fov: view[p++] * M };
+        } else if (op === 23) {
+          const n = view[p++];
+          for (let i = 0; i < n; i += 1) {
+            viewList.push({
+              slot: view[p++],
+              eye: [view[p++], view[p++], view[p++]],
+              target: [view[p++], view[p++], view[p++]],
+              fov: view[p++], width: view[p++], height: view[p++],
+            });
+          }
+        } else if (op === 24) {
+          const ovStart = p;
+          grid = view[p++];
+          textCell = view[p++];
+          const n = view[p++];
+          for (let i = 0; i < n; i += 1) {
+            const fl = view[p++];
+            const kind = view[p++];
+            const key = view[p++];
+            const x = view[p++];
+            const y = view[p++];
+            const w = view[p++];
+            const h = view[p++];
+            const rot = view[p++];
+            const color = view[p++] >>> 0;
+            const alpha = view[p++];
+            const alpha2 = view[p++];
+            const line = view[p++];
+            const line2 = view[p++];
+            const stroke = view[p++] >>> 0;
+            const dash = view[p++];
+            const align = view[p++];
+            const text = view[p++];
+            const name = view[p++];
+            const a = view[p++];
+            const b = view[p++];
+            const c = view[p++];
+            const button = view[p++];
+            const shadow = view[p++] >>> 0;
+            const shadowX = view[p++];
+            const shadowY = view[p++];
+            const flip = view[p++];
+            const clipX = view[p++];
+            const clipY = view[p++];
+            const clipW = view[p++];
+            const clipH = view[p++];
+            const item = { kind, key, x, y, w, h, rot, color, alpha, alpha2, line, line2, stroke, dash, align, text, name, a, b, c, button, shadow, shadowX, shadowY, flip, clipX, clipY, clipW, clipH };
+            if (kind === TEXT && text === -1 && name === -2) item.rawBytes = [];
+            if (fl & 1) item.font = view[p++];
+            if (fl & 2) item.blend = view[p++];
+            if (fl & 4) item.lineStep = view[p++];
+            if (fl & 8) {
+              const argN = view[p++];
+              for (let aIdx = 0; aIdx < argN; aIdx += 1) {
+                addOverlayArg(item, view[p++], view[p++], view[p++], view[p++], view[p++]);
+              }
+            }
+            overlay.push(item);
+          }
+          const ovEnd = p;
+          let h1 = 2166136261;
+          let h2 = 2246822519;
+          let h3 = 3266489917;
+          let h4 = 668265263;
+          for (let k = ovStart; k < ovEnd; k += 1) {
+            const v = view[k];
+            h1 = Math.imul(h1 ^ v, 16777619);
+            h2 = Math.imul(h2 ^ (v + (k - ovStart)), 2246822519);
+            h3 = Math.imul((h3 + v) ^ (h3 >>> 13), 3266489917);
+            h4 = Math.imul(h4 ^ (v ^ (v >>> 16)), 668265263);
+          }
+          ovH1 = h1 >>> 0;
+          ovH2 = h2 >>> 0;
+          ovH3 = h3 >>> 0;
+          ovH4 = h4 >>> 0;
+          ovWordLen = ovEnd - ovStart;
+        } else if (op === 25) {
+          const playN = view[p++];
+          for (let i = 0; i < playN; i += 1) {
+            const id = view[p++];
+            const gain = view[p++];
+            const pitch = view[p++];
+            if (!snapshotting) sound.play(names.sounds[id], { gain: gain * M, pitch: pitch * M, jitter: 0 });
+          }
+          const next = view[p++];
+          const now = view[p++];
+          const layerVal = view[p++];
+          const rate = view[p++];
+          const cut = view[p++];
+          const level = view[p++];
+          const muted = view[p++];
+          const mgain = view[p++];
+          const fadeMs = view[p++];
+          if (!snapshotting) {
+            if (cut === 1) {
+              sound.tapeStop();
+              song = -1;
+            }
+            if (next !== song) {
+              song = next;
+              sound.music(next >= 0 ? names.songs[next] : null, now === 1 ? "now" : "bar", fadeMs / 1000);
+            }
+            sound.intensity(Math.max(layerVal * M, layerOne));
+            sound.speed(rate * M);
+            config.level?.(level * M, sound.voice());
+            sound.setMuted(muted === 1);
+            pcm.setMuted(muted === 1);
+            sound.musicGain(mgain * M);
+          }
+          for (let k = 0; k < 8; k += 1) layerVolumesBuf[k] = view[p++] * M;
+          if (!snapshotting) {
+            layerOne = layerVolumesBuf[1];
+            sound.layerVolumes(layerVolumesBuf);
+          }
+          const watchFlag = view[p++];
+          if (watchFlag) musicWatched = true;
+          const speedVal = view[p++];
+          if (!snapshotting) sound.soundSpeed(speedVal * M);
+          const loopN = view[p++];
+          for (let slot = 0; slot < loopN; slot += 1) {
+            const lid = view[p++];
+            const lgain = view[p++];
+            const lpitch = view[p++];
+            if (!snapshotting && !preview) sound.loop(slot, lid >= 0 ? names.sounds[lid] : null, lgain * M, lpitch * M);
+          }
+        } else if (op === 26) {
+          cursor = view[p++];
+          cursorPicture = { id: view[p++], x: view[p++], y: view[p++], scale: view[p++] };
+        } else if (op === 27) {
+          const n = view[p++];
+          for (let i = 0; i < n; i += 1) {
+            const kind = view[p++];
+            const a = view[p++];
+            const b = view[p++];
+            const c = view[p++];
+            if (!snapshotting) notes.push({ kind, a, b, c });
+          }
+        } else {
+          break;
+        }
+      }
+      return 1;
+    },
     ...texts.host,
   };
 
@@ -778,6 +1179,7 @@ export async function start(config) {
         fontSet = nextFonts;
         font = nextFonts.fonts[0];
         images = nextImages;
+        overlayGen += 1;
         sendFontWidths();
       }
       send(EVENT.language, LANGUAGE[lang]);
@@ -861,6 +1263,13 @@ export async function start(config) {
     return lightContext;
   }
   function paintOverlay() {
+    if (usedSubmitFrame) {
+      const sig = `${ovH1}:${ovH2}:${ovH3}:${ovH4}:${ovWordLen}:${layer.width}x${layer.height}:${lang}:${viewGen}:${photoGen}:${overlayGen}`;
+      if (sig === lastOverlaySig) return;
+      lastOverlaySig = sig;
+    } else {
+      lastOverlaySig = "";
+    }
     const g = overlayContext();
     g.clearRect(0, 0, layer.width, layer.height);
     lightShown = drawOverlay(g, layer.width, layer.height, overlay, table.byId, { ...overlayStyle(), light: lightFor(overlay) });
@@ -881,6 +1290,7 @@ export async function start(config) {
     look.setSize(width, height, ratio);
     layer.width = Math.max(1, Math.round(width * ratio));
     layer.height = Math.max(1, Math.round(height * ratio));
+    overlayGen += 1;
     tellPixels(layer.width, layer.height);
     devBridge?.onResize?.();
   }
@@ -908,33 +1318,34 @@ export async function start(config) {
 
   // いまのフレームを受け取って three.js と canvas に写す。知らせを返す。
   function emit(current = app, verifying = false) {
-    boxes = [];
-    lights = [];
-    meshes = [];
-    bursts = [];
-    puffs = [];
-    waters = [];
-    waterRipples = [];
-    waterObstacles = [];
+    usedSubmitFrame = false;
+    boxes.length = 0;
+    lights.length = 0;
+    meshes.length = 0;
+    bursts.length = 0;
+    puffs.length = 0;
+    waters.length = 0;
+    waterRipples.length = 0;
+    waterObstacles.length = 0;
     optics = null;
     clouds = null;
-    shockwaves = [];
+    shockwaves.length = 0;
     filmLens = null;
     for (const rows of shaderRows) rows.length = 0;
-    contacts = [];
-    shafts = [];
-    motes = [];
+    contacts.length = 0;
+    shafts.length = 0;
+    motes.length = 0;
     resonance = null;
     coats.clear();
     sways.clear();
-    coatRows = [];
-    swayRows = [];
-    viewList = [];
+    coatRows.length = 0;
+    swayRows.length = 0;
+    viewList.length = 0;
     env = null;
     sky = null;
     fog = null;
-    overlay = [];
-    notes = [];
+    overlay.length = 0;
+    notes.length = 0;
     models.begin();
     exports.app_emit(current);
     models.finish();
@@ -972,14 +1383,24 @@ export async function start(config) {
     look.setClouds(clouds);
     look.setFog(fog);
     look.setWaters(waters, waterRipples, waterObstacles);
+    if (viewList.length > 0 || prevHadViews) {
+      viewGen += 1;
+      prevHadViews = viewList.length > 0;
+    }
     views.take(viewList, { aim, render: () => look.render(), source: look.renderer.domElement });
     aim(camera);
     look.render();
     paintOverlay();
     if (verifying) return notes;
-    stage.style.cursor = cursorStyle();
-    // WHY: 撮るのは重ね描きの後。撮った絵は次のフレームから描け、Mac・Windows と同じになる。
-    for (const [slot, result] of photos.take(look.renderer.domElement, notes)) sendRaw(EVENT_PHOTO, slot, result);
+    const nextCursor = cursorStyle();
+    if (nextCursor !== lastCursor) {
+      lastCursor = nextCursor;
+      stage.style.cursor = nextCursor;
+    }
+    for (const [slot, result] of photos.take(look.renderer.domElement, notes)) {
+      if (result === 0) photoGen += 1;
+      sendRaw(EVENT_PHOTO, slot, result);
+    }
     return notes;
   }
 
@@ -1358,6 +1779,7 @@ export async function start(config) {
     look.setSize(RECORD_WIDTH, RECORD_HEIGHT, 1);
     layer.width = RECORD_WIDTH;
     layer.height = RECORD_HEIGHT;
+    overlayGen += 1;
     aspect = RECORD_ASPECT;
     send(EVENT.aspect, aspect);
     tellPixels(RECORD_WIDTH, RECORD_HEIGHT);
@@ -1451,6 +1873,7 @@ export async function start(config) {
     const passes = [];
     const count = Math.max(Number(params.get("verify")) || 2, 2);
     for (let pass = 0; pass < count; pass += 1) {
+      overlayGen += 1;
       const app$ = exports.app_new(0);
       exports.app_event(app$, EVENT.aspect, RECORD_ASPECT, 0, 0);
       exports.app_event(app$, EVENT.stagePixels, RECORD_WIDTH, RECORD_HEIGHT, 0);
@@ -1515,6 +1938,10 @@ export async function start(config) {
         musicTold = -1;
         frames = 0;
         pixelsTold = "";
+        overlayGen += 1;
+        lastCursor = "";
+        cachedMemBuf = null;
+        cachedI32 = null;
         if (sceneLang && available.has(sceneLang) && sceneLang !== lang) {
           await Promise.all([loadTexts(sceneLang), loadTexts("en")]);
           const nextTable = tableOf(texts.entries, sceneLang, textFiles);
