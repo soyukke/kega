@@ -353,6 +353,10 @@ pub struct WinWindow {
     pub dev_hotkeys: i64,
 }
 
+fn win_pointer_message(msg: u32) -> bool {
+    return msg == 512 or msg == 513 or msg == 514 or msg == 516 or msg == 517 or msg == 519 or msg == 520;
+}
+
 export "c" fn win_wnd_proc(hwnd: usize, msg: u32, wparam: usize, lparam: i64) -> i64 {
     comptime if std::target::is_windows() {
         if msg == 129 {
@@ -508,7 +512,7 @@ export "c" fn win_wnd_proc(hwnd: usize, msg: u32, wparam: usize, lparam: i64) ->
         }
         let is_dev_f10 = msg == 260 and wparam == 121 and st[0].dev_keys_on != 0;
         let is_alt_enter = msg == 260 and wparam == 13;
-        let is_input = is_dev_f10 or is_alt_enter or msg == 254 or msg == 256 or msg == 257 or msg == 261 or msg == 512 or msg == 513 or msg == 514 or msg == 516 or msg == 517 or msg == 522;
+        let is_input = is_dev_f10 or is_alt_enter or msg == 254 or msg == 256 or msg == 257 or msg == 261 or win_pointer_message(msg) or msg == 522;
         if is_input {
             let tail = st[0].event_tail;
             let next = (tail + 1) & 255;
@@ -805,7 +809,7 @@ pub fn win_pump(var w: WinWindow, var events: Events) -> void {
                 if key != 0 {
                     push_event(var events, 11, key, 0, 0);
                 }
-            } else if kind == 512 or kind == 513 or kind == 514 or kind == 516 or kind == 517 {
+            } else if win_pointer_message(kind) {
                 win_pointer(var w, raw, var events, kind);
             } else if kind == 522 {
                 let turned = signed16(cast<i64>((raw.wparam / 65536) % 65536));
@@ -1016,11 +1020,13 @@ pub fn win_capture(var w: WinWindow, on: bool) -> void {
 }
 
 fn win_pointer(var w: WinWindow, msg: WinMsg, var events: Events, kind: u32) -> void {
-    let down = kind == 513 or kind == 516;
-    let up = kind == 514 or kind == 517;
-    var button = 0;
+    let down = kind == 513 or kind == 516 or kind == 519;
+    let up = kind == 514 or kind == 517 or kind == 520;
+    var button = pointer_main();
     if kind == 516 or kind == 517 {
-        button = 2;
+        button = pointer_second();
+    } else if kind == 519 or kind == 520 {
+        button = pointer_middle();
     }
     if w.captured {
         if down {
@@ -1050,7 +1056,7 @@ fn win_pointer(var w: WinWindow, msg: WinMsg, var events: Events, kind: u32) -> 
     let iy = cast<i64>(math::round<f64>(y));
     w.pointer_in = true;
     var pressed = 0;
-    if cast<i64>(msg.wparam) % 4 != 0 {
+    if (msg.wparam & 0x13) != 0 {
         pressed = 1;
     }
     push_event(var events, 3, ix, iy, pressed);

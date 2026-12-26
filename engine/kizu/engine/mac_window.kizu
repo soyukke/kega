@@ -263,7 +263,7 @@ pub fn pump(o: Objc, var w: Window, var events: Events) -> void {
             } else if kind == 11 {
                 key_released(o, var w, event, var events);
             } else {
-                if kind >= 1 and kind <= 7 {
+                if (kind >= 1 and kind <= 7) or (kind >= 25 and kind <= 27) {
                     pointer(o, var w, event, var events, kind);
                 } else if kind == 12 {
                     shift_changed(o, var w, event, var events);
@@ -333,15 +333,20 @@ fn pointer(o: Objc, var w: Window, event: usize, var events: Events, kind: usize
     if send0(o, event, c"window") != w.window {
         return;
     }
-    let down = kind == 1 or kind == 3;
-    let up = kind == 2 or kind == 4;
-    let dragged = kind == 6;
-    var button = 0;
+    let down = kind == 1 or kind == 3 or kind == 25;
+    let up = kind == 2 or kind == 4 or kind == 26;
+    let dragged = kind == 6 or kind == 7 or kind == 27;
+    var button = pointer_main();
     if kind == 3 or kind == 4 or kind == 7 {
-        button = 2;
+        button = pointer_second();
+    } else if kind >= 25 {
+        if send0(o, event, c"buttonNumber") != 2 {
+            return;
+        }
+        button = pointer_middle();
     }
     if w.captured {
-        if kind >= 5 {
+        if kind == 5 or dragged {
             w.look_x = w.look_x + get_float(o, event, c"deltaX") / w.stage_h * 1000.0;
             w.look_y = w.look_y + get_float(o, event, c"deltaY") / w.stage_h * 1000.0;
         }
@@ -365,7 +370,7 @@ fn pointer(o: Objc, var w: Window, event: usize, var events: Events, kind: usize
             w.down_buttons[button] = false;
             push_event(var events, 13, 0, 0, button);
         }
-        if w.studio and (kind == 1 or dragged) {
+        if w.studio and button == pointer_main() and (down or dragged) {
             let tx = cast<i64>(math::round<f64>(at.a / w.height * 1000.0));
             let ty = cast<i64>(math::round<f64>((w.height - at.b) / w.height * 1000.0));
             var told = studio_down();
@@ -380,7 +385,7 @@ fn pointer(o: Objc, var w: Window, event: usize, var events: Events, kind: usize
     let iy = cast<i64>(math::round<f64>(y));
     w.pointer_in = true;
     var pressed = 0;
-    if down or dragged or kind == 7 {
+    if down or dragged {
         pressed = 1;
     }
     push_event(var events, 3, ix, iy, pressed);

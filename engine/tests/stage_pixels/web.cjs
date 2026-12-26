@@ -21,8 +21,10 @@ function wrapKizu(page) {
       export async function instantiateKizu(...args) {
         const program = await original(...args);
         window.stagePixels = [];
+        window.pointerEvents = [];
         return { ...program, exports: { ...program.exports, app_event(app, kind, a, b, c) {
           if (kind === ${EVENT}) window.stagePixels.push([app, a, b]);
+          if (kind === 2 || kind === 3 || kind === 4 || kind === 13) window.pointerEvents.push([kind, c]);
           return program.exports.app_event(app, kind, a, b, c);
         } } };
       }` });
@@ -59,6 +61,40 @@ function noRepeats(label, events, problems) {
   }
 }
 
+async function checkMiddleButton(page) {
+  const result = await page.evaluate(() => {
+    const stage = document.querySelector("#stage");
+    const canvas = stage.querySelector("canvas.overlay");
+    const box = stage.getBoundingClientRect();
+    const link = stage.appendChild(document.createElement("a"));
+    const fire = (target, type, button, buttons) => {
+      const event = new PointerEvent(type, {
+        bubbles: true, cancelable: true, pointerId: 1, pointerType: "mouse", button, buttons,
+        clientX: box.left + box.width / 2, clientY: box.top + box.height / 2,
+      });
+      target.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    window.pointerEvents.length = 0;
+    const down = fire(canvas, "pointerdown", 1, 4);
+    fire(canvas, "pointermove", -1, 4);
+    fire(canvas, "pointerup", 1, 0);
+    const middle = fire(canvas, "auxclick", 1, 0);
+    const right = fire(canvas, "auxclick", 2, 0);
+    const overlay = fire(link, "pointerdown", 1, 4) || fire(link, "auxclick", 1, 0);
+    link.remove();
+    fire(stage, "pointerdown", 1, 4);
+    window.dispatchEvent(new Event("blur"));
+    const left = fire(canvas, "pointerdown", 0, 1);
+    fire(canvas, "pointerup", 0, 0);
+    return { down, middle, right, overlay, left, events: window.pointerEvents };
+  });
+  assert.deepEqual(result, {
+    down: true, middle: true, right: false, overlay: false, left: false,
+    events: [[3, 1], [4, 1], [3, 1], [13, 1], [3, 1], [4, 1], [13, 1], [3, 1], [2, 0], [13, 0]],
+  });
+}
+
 async function check(name, browser, base, cdp) {
   const problems = [];
   for (const scale of [1, 2, 3]) {
@@ -74,6 +110,7 @@ async function check(name, browser, base, cdp) {
       const ratio = Math.min(size.ratio, 2);
       if (Math.abs(size.width - Math.round(size.css * ratio)) > 1) problems.push(`scale ${scale}: canvas ${size.width} for ${size.css} css px x ${ratio}`);
       same(`${name} scale ${scale} start`, first.at(-1).slice(1), [size.width, size.height], problems);
+      if (scale === 1) await checkMiddleButton(page);
       await page.setViewportSize({ width: 900, height: 700 });
       await settle(page);
       const resized = await told(page);

@@ -1,7 +1,91 @@
+import std;
+import std::mem;
+
 pub fn probe_mac_scale(mac: Mac) -> f64 {
     return mac.window.scale;
 }
 
 pub fn probe_win_dpi(win: Win) -> i64 {
     return cast<i64>(win_window_dpi(win.window));
+}
+
+@link_framework("CoreGraphics")
+extern "c" fn CGEventCreateMouseEvent(source: usize, kind: u32, x: f64, y: f64, button: u32) -> usize
+fn middle_sequence(e: Events) -> bool {
+    let kinds = [5]i64{ event_pointer_move(), event_pointer_down(), event_pointer_move(), event_pointer_move(), event_pointer_up() };
+    let values = [5]i64{ 1, 1, 1, 0, 1 };
+    if e.count != 5 {
+        return false;
+    }
+    for 0..5 |i| {
+        if e.kind[i] != kinds[i] or e.c[i] != values[i] {
+            return false;
+        }
+    }
+    return true;
+}
+fn probe_win_middle(var w: WinWindow) -> bool {
+    w.stage_h = 1000.0;
+    var events = new_events();
+    let kinds = [3]u32{ 519, 512, 520 };
+    let flags = [3]usize{ 16, 16, 12 };
+    for 0..3 |i| {
+        let msg = WinMsg { hwnd: 0, message: kinds[i], wparam: flags[i], lparam: 0, time: 0, x: 0, y: 0, private: 0 };
+        if !win_pointer_message(msg.message) {
+            return false;
+        }
+        win_pointer(var w, msg, var events, msg.message);
+        if w.down_buttons[1] != (i < 2) {
+            return false;
+        }
+    }
+    return middle_sequence(events) and !win_pointer_message(523) and !win_pointer_message(524);
+}
+
+fn probe_mac_middle(var w: Window) -> bool {
+    let o = objc();
+    let pool = pool_push();
+    defer pool_pop(pool);
+    w.stage_h = 10000.0;
+    w.stage_y = -5000.0;
+    var events = new_events();
+    let kinds = [4]u32{ 25, 25, 27, 26 };
+    let buttons = [4]u32{ 3, 2, 2, 2 };
+    for 0..4 |i| {
+        let cg = unsafe CGEventCreateMouseEvent(0, kinds[i], 300.0, 200.0, buttons[i]);
+        if cg == 0 {
+            return false;
+        }
+        let ev = send1(o, class(c"NSEvent"), c"eventWithCGEvent:", cg);
+        unsafe CFRelease(cg);
+        pointer(o, var w, ev, var events, send0(o, ev, c"type"));
+        if w.down_buttons[1] != (i == 1 or i == 2) {
+            return false;
+        }
+    }
+    return middle_sequence(events);
+}
+
+pub fn probe_middle_button() -> bool {
+    if pointer_main() != 0 or pointer_middle() != 1 or pointer_second() != 2 {
+        return false;
+    }
+    let win = unsafe calloc(1, mem::size_of<WinWindow>());
+    if win == 0 {
+        return false;
+    }
+    var w = unsafe (unsafe ptr_from_int<ptr<WinWindow>>(win)).*;
+    let ok = probe_win_middle(var w);
+    unsafe free(win);
+    comptime if std::target::is_darwin() {
+        let mac = unsafe calloc(1, mem::size_of<Window>());
+        if mac == 0 {
+            return false;
+        }
+        var m = unsafe (unsafe ptr_from_int<ptr<Window>>(mac)).*;
+        let passed = probe_mac_middle(var m);
+        unsafe free(mac);
+        return ok and passed;
+    }
+    return ok;
 }

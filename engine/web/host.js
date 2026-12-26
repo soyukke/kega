@@ -1740,6 +1740,7 @@ export async function start(config) {
   const dragging = new Map();
   stage.addEventListener("pointerdown", watch.guard("pointerdown", (event) => {
     if (!onSurface(event)) return;
+    if (event.button === 1) event.preventDefault();
     dragging.set(event.pointerId, event.button);
     if (event.isTrusted && !captured) stage.setPointerCapture(event.pointerId);
     sound.unlock();
@@ -1747,7 +1748,7 @@ export async function start(config) {
     if (captured) return send(EVENT.pointerDown, ...middle(), event.button);
     const [x, y] = at(event);
     send(EVENT.pointerMove, x, y, 1);
-    const button = buttonAt(x, y);
+    const button = event.button === 1 ? -1 : buttonAt(x, y);
     if (button >= 0) send(EVENT.button, button);
     else send(EVENT.pointerDown, x, y, event.button);
   }));
@@ -1762,6 +1763,9 @@ export async function start(config) {
   window.addEventListener("pointerup", watch.guard("pointerup", endDrag), true);
   stage.addEventListener("pointercancel", watch.guard("pointercancel", endDrag));
   stage.addEventListener("lostpointercapture", watch.guard("lostpointercapture", endDrag));
+  stage.addEventListener("auxclick", (event) => {
+    if (event.button === 1 && onSurface(event)) event.preventDefault();
+  });
   stage.addEventListener("contextmenu", (event) => {
     if (!onSurface(event)) return;
     event.preventDefault();
