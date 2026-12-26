@@ -39,7 +39,7 @@ App に field を足したら、始めの値は `init_app` に書き (その場�
 - 1 つ 1 つに番号 (key) を付け、フレームをまたいで同じ物には同じ番号にします (Roblox が GUI を使い回すため)。
 - `engine::set_button(o, 四角, ボタンの番号)` を付けた四角は押せます。押すと `app_event` にその番号が届きます。
 - 文字は文言の番号で出し、`engine::set_args` で `{0}` を数で埋めます。
-- 文の長さに合わせて並べるには、字を出してから `engine::measure_text(&app.widths, o, 字)` で幅を測り、`engine::set_xy`・`engine::set_size` で置き直します (枠に収めるなら `engine::fit_size`)。見出しを別の書体にするには、`font.kizu` の `fonts` に書体を足して `engine::set_font(o, 字, 1)` を付けます。
+- 文の長さに合わせて並べるには、`App` に `widths: engine::TextWidths` を足し、`engine::new_text_widths()` で初期化して `engine::measure_event(var app.widths, kind, a, b, c)` で幅を受け取ります。字を出してから `engine::measure_text(app.widths, o, 字)` で幅を測り、`engine::set_xy`・`engine::set_size` で置き直します (枠に収めるなら `engine::fit_size`)。見出しを別の書体にするには、`font.kizu` の `fonts` に書体を足して `engine::set_font(o, 字, 1)` を付けます。
 
 3D で描く例は 倍々ころころ (`games/tilt`) の `draw.kizu` にあります (箱・ボール・円柱とライト・カメラ、3D の点を画面の位置に写して文字を置く `engine::project`)。
 
