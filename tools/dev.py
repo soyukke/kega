@@ -456,6 +456,7 @@ def make_handler(state):
 
 
 class DevServer(http.server.ThreadingHTTPServer):
+    request_queue_size = 128
     allow_reuse_address = True
     daemon_threads = True
 

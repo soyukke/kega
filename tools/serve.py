@@ -15,13 +15,19 @@ class Fresh(http.server.SimpleHTTPRequestHandler):
         super().end_headers()
 
 
+class Server(http.server.ThreadingHTTPServer):
+    request_queue_size = 128
+    allow_reuse_address = True
+    daemon_threads = True
+
+
 def main():
     if len(sys.argv) != 3:
         raise SystemExit(__doc__)
     port = int(sys.argv[1])
     handler = functools.partial(Fresh, directory=sys.argv[2])
-    server = http.server.ThreadingHTTPServer(("", port), handler)
-    print(f"http://localhost:{port}/ を配信する (止めるのは Ctrl-C)", flush=True)
+    server = Server(("", port), handler)
+    print(f"http://127.0.0.1:{port}/ を配信する (止めるのは Ctrl-C)", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

@@ -194,6 +194,12 @@ def web_font(web):
     return json.loads(done.stdout or "{}")
 
 
+class CardServer(http.server.ThreadingHTTPServer):
+    request_queue_size = 128
+    allow_reuse_address = True
+    daemon_threads = True
+
+
 def web_shot(web, out):
     font = web_font(web)
     if font is None:
@@ -203,7 +209,7 @@ def web_shot(web, out):
         return False
     query = "?" + urllib.parse.urlencode(font) if font else ""
     handler = functools.partial(Quiet, directory=str(web))
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    server = CardServer(("127.0.0.1", 0), handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     url = f"http://127.0.0.1:{server.server_address[1]}/engine/card.html{query}"
     try:

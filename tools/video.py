@@ -89,6 +89,12 @@ def run_chrome_once(url: str, size: str, profile: Path, backend: str) -> bool:
             chrome.wait()
 
 
+class VideoServer(ThreadingHTTPServer):
+    request_queue_size = 128
+    allow_reuse_address = True
+    daemon_threads = True
+
+
 def main():
     web, level, inputs, out = Path(sys.argv[1]), sys.argv[2], sys.argv[3], Path(sys.argv[4])
     size = sys.argv[5] if len(sys.argv) > 5 else "1280x720"
@@ -98,7 +104,7 @@ def main():
     Handler.out_dir = work
     Handler.web_dir = web
     port = free_port()
-    server = ThreadingHTTPServer(("127.0.0.1", port), partial(Handler, directory=str(web)))
+    server = VideoServer(("127.0.0.1", port), partial(Handler, directory=str(web)))
     threading.Thread(target=server.serve_forever, daemon=True).start()
     url = f"http://127.0.0.1:{port}/?record=clip&size={size}&mute=1#{level}:{quote(inputs)}"
     clip = work / "clip.mp4"
