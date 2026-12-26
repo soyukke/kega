@@ -1763,9 +1763,11 @@ export async function start(config) {
   window.addEventListener("pointerup", watch.guard("pointerup", endDrag), true);
   stage.addEventListener("pointercancel", watch.guard("pointercancel", endDrag));
   stage.addEventListener("lostpointercapture", watch.guard("lostpointercapture", endDrag));
-  stage.addEventListener("auxclick", (event) => {
+  function preventMiddleDefault(event) {
     if (event.button === 1 && onSurface(event)) event.preventDefault();
-  });
+  }
+  stage.addEventListener("mousedown", preventMiddleDefault);
+  stage.addEventListener("auxclick", preventMiddleDefault);
   stage.addEventListener("contextmenu", (event) => {
     if (!onSurface(event)) return;
     event.preventDefault();

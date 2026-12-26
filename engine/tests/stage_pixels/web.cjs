@@ -68,7 +68,8 @@ async function checkMiddleButton(page) {
     const box = stage.getBoundingClientRect();
     const link = stage.appendChild(document.createElement("a"));
     const fire = (target, type, button, buttons) => {
-      const event = new PointerEvent(type, {
+      const EventType = type === "mousedown" ? MouseEvent : PointerEvent;
+      const event = new EventType(type, {
         bubbles: true, cancelable: true, pointerId: 1, pointerType: "mouse", button, buttons,
         clientX: box.left + box.width / 2, clientY: box.top + box.height / 2,
       });
@@ -81,16 +82,18 @@ async function checkMiddleButton(page) {
     fire(canvas, "pointerup", 1, 0);
     const middle = fire(canvas, "auxclick", 1, 0);
     const right = fire(canvas, "auxclick", 2, 0);
-    const overlay = fire(link, "pointerdown", 1, 4) || fire(link, "auxclick", 1, 0);
+    const overlay = fire(link, "pointerdown", 1, 4) || fire(link, "mousedown", 1, 4) || fire(link, "auxclick", 1, 0);
     link.remove();
     fire(stage, "pointerdown", 1, 4);
     window.dispatchEvent(new Event("blur"));
     const left = fire(canvas, "pointerdown", 0, 1);
+    const mouseDown = fire(canvas, "mousedown", 0, 1);
+    const chord = fire(canvas, "mousedown", 1, 5);
     fire(canvas, "pointerup", 0, 0);
-    return { down, middle, right, overlay, left, events: window.pointerEvents };
+    return { down, middle, right, overlay, left, mouseDown, chord, events: window.pointerEvents };
   });
   assert.deepEqual(result, {
-    down: true, middle: true, right: false, overlay: false, left: false,
+    down: true, middle: true, right: false, overlay: false, left: false, mouseDown: false, chord: true,
     events: [[3, 1], [4, 1], [3, 1], [13, 1], [3, 1], [4, 1], [13, 1], [3, 1], [2, 0], [13, 0]],
   });
 }
