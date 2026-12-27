@@ -29,7 +29,8 @@ async function main() {
           assert.equal(shot.instances, shot.calls * 64);
           console.log(`WebGL2: ${shot.instances} mesh instances in ${shot.calls} indexed draws`);
         } else {
-          assert.equal(shot.calls, 0);
+          assert.ok(shot.calls > 0 && shot.calls <= 8, JSON.stringify({ calls: shot.calls, instances: shot.instances }));
+          console.log(`WebGL2: ${shot.instances} alternating mesh instances in ${shot.calls} indexed draws`);
         }
         fs.writeFileSync(path.join(output, name + ".raw"), Buffer.from(shot.pixels, "base64"));
       }

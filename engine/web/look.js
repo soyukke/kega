@@ -1231,10 +1231,12 @@ class CutDepth {
   draw(renderer, scene, view, moves) {
     if (!this.nodes.length) return;
     const own = this.nodes.map((node) => node.material);
+    const turns = this.nodes.map(({ userData }) => userData.turn);
     const autoClear = renderer.autoClear;
     const layers = view.layers.mask;
     this.nodes.forEach((node, k) => {
       node.visible = true;
+      node.userData.turn = undefined;
       node.layers.enable(CUT_LAYER);
       node.material = this.materialOf(own[k], moves);
     });
@@ -1247,6 +1249,7 @@ class CutDepth {
     this.nodes.forEach((node, k) => {
       node.layers.disable(CUT_LAYER);
       node.material = own[k];
+      node.userData.turn = turns[k];
     });
   }
 }
@@ -1856,6 +1859,7 @@ export function patterned(material, pattern) {
       .replace("#include <lights_physical_fragment>", "roughnessFactor *= roughnessScale;\n metalnessFactor = clamp(metalnessFactor + metalAdd, 0.0, 1.0);\n#include <lights_physical_fragment>");
   };
   // onBeforeCompile の中身は同じなので、模様ごとに別の program にする。
+  material.onBeforeCompile.steady = true;
   material.customProgramCacheKey = () => pattern;
   return material;
 }
@@ -3164,6 +3168,7 @@ class OpticsPass extends Pass {
     this.depth.depthTexture = new THREE.DepthTexture(1, 1, THREE.FloatType);
     this.plain = new THREE.MeshBasicMaterial({ colorWrite: false });
     this.cuts = new CutDepth();
+    this.crowds = null;
     this.hidden = [];
     this.sunWorld = new THREE.Vector3();
     this.sunClip = new THREE.Vector4();
@@ -3461,6 +3466,7 @@ class OpticsPass extends Pass {
       this.depth.setSize(bw, bh);
     }
     hidden.length = 0;
+    if (this.crowds) this.crowds.root.visible = false;
     scene.traverseVisible((node) => {
       if ((node.isMesh || node.isPoints || node.isSprite || node.isLine) && node.material && (node.material.transparent || node.material.depthWrite === false)) hidden.push(node);
     });
@@ -3474,18 +3480,21 @@ class OpticsPass extends Pass {
       this.depth.texture.type = THREE.HalfFloatType;
     }
     this.cuts.hide(scene);
+    this.crowds?.trace(this.motionActive === true);
     scene.overrideMaterial = this.motionActive ? this.motionMaterial : this.plain;
     renderer.shadowMap.autoUpdate = false;
     const prevTarget = renderer.getRenderTarget();
     renderer.setRenderTarget(this.depth);
     renderer.clear();
     renderer.render(scene, view);
+    if (!this.motionActive) this.crowds?.depth();
     this.cuts.draw(renderer, scene, view, this.motionActive);
     renderer.setRenderTarget(prevTarget);
     scene.overrideMaterial = null;
     scene.background = background;
     renderer.shadowMap.autoUpdate = shadows;
     for (const node of hidden) node.visible = true;
+    if (this.crowds) this.crowds.root.visible = true;
     this.depthReady = true;
   }
   render(renderer, writeBuffer, readBuffer) {
@@ -3925,6 +3934,1228 @@ export function disposeBatchSource(batchSources, meshBatchPools, meshBatchUsed, 
   meshBatchUsed.delete(source);
 }
 
+const CROWD_WIDE = 1024;
+const CROWD_PLACE = 11;
+const CROWD_CAST = 4;
+const CROWD_LANES = 16;
+const CROWD_PICTURES = 7;
+const CROWD_GAP = 0.01;
+const CROWD_TINT = 8;
+const CROWD_WHITE = `${0xffffff}/0/1000/1000`;
+const STREAM_WIDE = 6;
+const SHAPE_KEYS = 256;
+const SHAPE_CROWDS = 256;
+const DRESSES = 16;
+const TURN_PARTS = 2 ** 16;
+const TURN_ITEMS = 2 ** 20;
+const TURN_TOP = 2 ** 31;
+const TIE_STEPS = 2 ** -20;
+const TIE_GAP = 1e-4;
+const LINE_CELLS = 4096;
+const LINE_SPREAD = 16;
+
+const CROWD_READ = /* glsl */ `uniform highp sampler2D crowdData;
+mat4 crowdView;
+vec4 crowdAt( int at ) {
+  return texelFetch( crowdData, ivec2( at & ${CROWD_WIDE - 1}, at >> ${Math.log2(CROWD_WIDE)} ), 0 );
+}
+mat4 crowdPlace( int at ) {
+  return mat4( crowdAt( at ), crowdAt( at + 1 ), crowdAt( at + 2 ), crowdAt( at + 3 ) );
+}
+`;
+
+function crowdStart(shader, head) {
+  return `${CROWD_READ}${head}${shader.vertexShader.replace("void main() {", "void main() {\n  crowdLoad();")}`;
+}
+
+function crowdDepthShader(shader) {
+  shader.vertexShader = crowdStart(shader, `void crowdLoad() {
+  crowdView = crowdPlace( int( modelMatrix[ 0 ].y ) + gl_InstanceID * int( modelMatrix[ 0 ].z ) );
+}
+#define modelViewMatrix crowdView
+`);
+}
+
+function crowdColorShader(shader) {
+  const turned = shader.fragmentShader.includes("uniform mat3 normalMatrix;");
+  const passed = turned ? "flat varying mat3 crowdTurn;\n" : "";
+  shader.vertexShader = crowdStart(shader, `${passed}mat4 crowdModel;
+mat3 crowdNormal;
+void crowdLoad() {
+  int at = int( modelMatrix[ 0 ].y ) + gl_InstanceID * ${CROWD_PLACE};
+  crowdView = crowdPlace( at );
+  crowdModel = crowdPlace( at + 4 );
+  crowdNormal = mat3( crowdAt( at + 8 ).xyz, crowdAt( at + 9 ).xyz, crowdAt( at + 10 ).xyz );
+  ${turned ? "crowdTurn = crowdNormal;" : ""}
+}
+#define modelMatrix crowdModel
+#define modelViewMatrix crowdView
+#define normalMatrix crowdNormal
+`);
+  shader.fragmentShader = passed + shader.fragmentShader.replace("uniform mat3 normalMatrix;", "#define normalMatrix crowdTurn");
+}
+
+function intoCrowd(material, data, change) {
+  const before = material.onBeforeCompile;
+  const name = material.customProgramCacheKey();
+  material.onBeforeCompile = (shader, renderer) => {
+    before.call(material, shader, renderer);
+    shader.uniforms.crowdData = data;
+    change(shader);
+  };
+  material.customProgramCacheKey = () => `${name}-crowd`;
+  return material;
+}
+
+function planesOf(frustum, out) {
+  frustum.planes.forEach(({ normal, constant }, k) => {
+    out[k * 4] = normal.x;
+    out[k * 4 + 1] = normal.y;
+    out[k * 4 + 2] = normal.z;
+    out[k * 4 + 3] = constant;
+  });
+}
+
+function ballOutside(planes, x, y, z, radius) {
+  for (let k = 0; k < 24; k += 4) {
+    if (planes[k] * x + planes[k + 1] * y + planes[k + 2] * z + planes[k + 3] < -radius) return true;
+  }
+  return false;
+}
+
+function stretchOf(p, at) {
+  const a = p[at] * p[at] + p[at + 4] * p[at + 4] + p[at + 8] * p[at + 8];
+  const b = p[at + 1] * p[at + 1] + p[at + 5] * p[at + 5] + p[at + 9] * p[at + 9];
+  const c = p[at + 2] * p[at + 2] + p[at + 6] * p[at + 6] + p[at + 10] * p[at + 10];
+  const skew = Math.abs(p[at] * p[at + 1] + p[at + 4] * p[at + 5] + p[at + 8] * p[at + 9]) +
+    Math.abs(p[at] * p[at + 2] + p[at + 4] * p[at + 6] + p[at + 8] * p[at + 10]) +
+    Math.abs(p[at + 1] * p[at + 2] + p[at + 5] * p[at + 6] + p[at + 9] * p[at + 10]);
+  const most = Math.max(a, b, c);
+  return Math.sqrt(skew < most * 1e-4 ? most * 1.0005 : a + b + c);
+}
+
+function mirrorOf(p, at) {
+  return p[at] * (p[at + 5] * p[at + 10] - p[at + 6] * p[at + 9]) -
+    p[at + 1] * (p[at + 4] * p[at + 10] - p[at + 6] * p[at + 8]) +
+    p[at + 2] * (p[at + 4] * p[at + 9] - p[at + 5] * p[at + 8]) < 0;
+}
+
+function putRows(out, { elements: e }) {
+  for (let row = 0; row < 3; row += 1) for (let k = 0; k < 4; k += 1) out[row * 4 + k] = e[row + k * 4];
+  return out;
+}
+const rowsOf = (matrix) => putRows(new Float64Array(12), matrix);
+
+function placeBox(out, to, p, at, box) {
+  for (let k = 0; k < 3; k += 1) {
+    const r = at + k * 4;
+    const mid = p[r] * box[0] + p[r + 1] * box[1] + p[r + 2] * box[2] + p[r + 3];
+    const half = Math.abs(p[r]) * box[3] + Math.abs(p[r + 1]) * box[4] + Math.abs(p[r + 2]) * box[5];
+    out[to + k] = mid - half;
+    out[to + k + 3] = mid + half;
+  }
+}
+
+const middleOf = ({ min, max }) =>
+  Float64Array.of((min.x + max.x) / 2, (min.y + max.y) / 2, (min.z + max.z) / 2, (max.x - min.x) / 2, (max.y - min.y) / 2, (max.z - min.z) / 2);
+
+function solidOf(source) {
+  const whole = new THREE.Box3();
+  const held = new THREE.Box3();
+  const shifts = [];
+  let still = true;
+  source.updateMatrixWorld(true);
+  const back = source.matrixWorld.clone().invert();
+  source.traverseVisible((node) => {
+    if (!node.isMesh) return;
+    const { geometry } = node;
+    if (node.isSkinnedMesh || !geometry.getAttribute("position")) {
+      still = false;
+      return;
+    }
+    if (geometry.boundingBox === null) geometry.computeBoundingBox();
+    const local = back.clone().multiply(node.matrixWorld);
+    whole.union(held.copy(geometry.boundingBox).applyMatrix4(local));
+    const { position } = geometry.morphAttributes;
+    if (!position) return;
+    if (!geometry.morphTargetsRelative) still = false;
+    const wide = Math.sqrt(3) * local.getMaxScaleOnAxis();
+    position.forEach((shift, k) => {
+      let far = 0;
+      for (let v = 0; v < shift.count; v += 1) far = Math.max(far, Math.abs(shift.getX(v)), Math.abs(shift.getY(v)), Math.abs(shift.getZ(v)));
+      shifts[k] = Math.max(shifts[k] ?? 0, far * wide);
+    });
+  });
+  return { box: still && !whole.isEmpty() ? middleOf(whole) : null, shifts };
+}
+
+const solidsIn = new WeakMap();
+function solidIn(geometry) {
+  if (!solidsIn.has(geometry)) {
+    if (geometry.boundingBox === null) geometry.computeBoundingBox();
+    solidsIn.set(geometry, middleOf(geometry.boundingBox));
+  }
+  return solidsIn.get(geometry);
+}
+
+const turnOf = ({ object, material }) => object.userData.turn ?? material.id;
+const birthOf = ({ object, id }) => object.userData.birth ?? id;
+function byTurn(a, b) {
+  return a.groupOrder - b.groupOrder || a.renderOrder - b.renderOrder || turnOf(a) - turnOf(b) || a.z - b.z || birthOf(a) - birthOf(b);
+}
+function byFar(a, b) {
+  return a.groupOrder - b.groupOrder || a.renderOrder - b.renderOrder || b.z - a.z || birthOf(a) - birthOf(b);
+}
+
+function makeLine() {
+  const cells = new Int32Array(LINE_CELLS);
+  const first = [];
+  const next = [];
+  const size = [];
+  const lead = [];
+  const links = [];
+  const passed = [];
+  const wide = [];
+  let boxes = new Float64Array(0);
+  let ends = new Int32Array(0);
+  let fine = 1;
+  let filed = 0;
+  let draws = 0;
+  let floor = 0;
+  let last = 0;
+  const cellOf = (x, z) => (Math.imul(x, 73856093) ^ Math.imul(z, 19349663)) & (LINE_CELLS - 1);
+  function ask(v, b) {
+    if (ends[v] <= last) return;
+    const a = v * 6;
+    if (boxes[a] <= boxes[b + 3] && boxes[b] <= boxes[a + 3] && boxes[a + 2] <= boxes[b + 5] && boxes[b + 2] <= boxes[a + 5] &&
+        boxes[a + 1] <= boxes[b + 4] && boxes[b + 1] <= boxes[a + 4]) last = ends[v];
+  }
+  function eachCell(b, visit) {
+    const x0 = Math.floor(boxes[b] * fine);
+    const x1 = Math.floor(boxes[b + 3] * fine);
+    const z0 = Math.floor(boxes[b + 2] * fine);
+    const z1 = Math.floor(boxes[b + 5] * fine);
+    if (!((x1 - x0 + 1) * (z1 - z0 + 1) <= LINE_SPREAD)) return false;
+    for (let x = x0; x <= x1; x += 1) for (let z = z0; z <= z1; z += 1) visit(cellOf(x, z));
+    return true;
+  }
+  function file(s) {
+    const put = (cell) => {
+      links.push(s, cells[cell]);
+      cells[cell] = links.length - 2;
+    };
+    if (!eachCell(s * 6, put)) wide.push(s);
+  }
+  function touched(s) {
+    if (filed === 0) cells.fill(-1);
+    while (filed < passed.length) file(passed[filed++]);
+    const b = s * 6;
+    last = floor;
+    const walk = (cell) => {
+      for (let at = cells[cell]; at >= 0; at = links[at + 1]) ask(links[at], b);
+    };
+    if (eachCell(b, walk)) for (const v of wide) ask(v, b);
+    else for (const v of passed) ask(v, b);
+    return last;
+  }
+  return {
+    size,
+    lead,
+    begin(count) {
+      for (const list of [first, next, size, lead, links, passed, wide]) list.length = 0;
+      filed = draws = floor = 0;
+      if (ends.length < count) {
+        boxes = new Float64Array(count * 12);
+        ends = new Int32Array(count * 2);
+      }
+      return boxes;
+    },
+    open(count) {
+      let sum = 0;
+      for (let b = 0; b < count * 6; b += 6) sum += Math.min(Math.max(boxes[b + 3] - boxes[b], boxes[b + 5] - boxes[b + 2]), 1000);
+      fine = sum > 0 ? count / (sum * 2) : 1;
+    },
+    pass(s, endless) {
+      ends[s] = draws;
+      draws += 1;
+      if (endless) floor = draws;
+      else passed.push(s);
+    },
+    join(s, heads, slot, span, strict) {
+      let bunch = strict ? -1 : heads[slot * 2];
+      if (bunch >= 0 && !(span === 1 && first[bunch] === draws - 1)) {
+        const from = touched(s);
+        while (bunch >= 0 && first[bunch] < from) bunch = next[bunch];
+      }
+      if (bunch < 0) {
+        bunch = first.length;
+        const tail = heads[slot * 2 + 1];
+        if (heads[slot * 2] < 0) heads[slot * 2] = bunch;
+        else next[tail] = bunch;
+        heads[slot * 2 + 1] = bunch;
+        first.push(draws);
+        next.push(-1);
+        size.push(0);
+        lead.push(s);
+        draws += span;
+      }
+      size[bunch] += 1;
+      ends[s] = first[bunch] + span - 1;
+      passed.push(s);
+      return bunch;
+    },
+  };
+}
+
+export function makeCrowds({ renderer, scene, view, copyMaterial, swayed }) {
+  const root = new THREE.Group();
+  root.updateMatrixWorld = () => {};
+  scene.add(root);
+  const depths = new THREE.Scene();
+  depths.matrixWorldAutoUpdate = false;
+  const room = renderer.capabilities;
+  const data = { value: null };
+  let texels = new Float32Array(0);
+  let rows = 0;
+  const kept = new Map();
+  const live = [];
+  const shown = [];
+  const spot = new Float64Array(12);
+  const world = new Float64Array(12);
+  const middle = new Float64Array(3);
+  const casters = new Map();
+  const deeps = new Map();
+  const frustum = new THREE.Frustum();
+  const screen = new THREE.Matrix4();
+  const planes = new Float64Array(24);
+  const line = makeLine();
+  const bareLine = makeLine();
+  const alone = [{ list: [], count: 0 }, { list: [], count: 0 }];
+  const held = new Float64Array(6);
+  const placed = new Float64Array(6);
+  const mixed = [];
+  const strange = [];
+  const units = { crowd: [], copy: [], bunch: [], start: [] };
+  const bares = { part: [], copy: [], bunch: [], start: [] };
+  let painted = 0;
+  let queued = 0;
+  let queue = new Float64Array(64);
+  let seats = new Int32Array(64);
+  let seated = 0;
+  let sorting = 0;
+  let depth = new Float64Array(0);
+  let tie = new Float64Array(0);
+  let order = new Int32Array(0);
+  let heads = new Int32Array(0);
+  let starts = new Int32Array(16);
+  let lanes = 0;
+  const lamps = [];
+
+  const cutsOut = (base) => base.alphaTest > 0 && Boolean(base.map || base.alphaMap);
+  const casterKey = (base) => (cutsOut(base) ? base : null);
+  function casterOf(base) {
+    const key = casterKey(base);
+    if (!casters.has(key)) casters.set(key, intoCrowd(new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking }), data, crowdDepthShader));
+    return casters.get(key);
+  }
+  const cutPicture = (base) => (base.userData.kegaLeaf?.cut ? base.map : null);
+  function deepOf(base) {
+    const key = cutPicture(base);
+    if (!deeps.has(key)) {
+      const shape = key ? { map: base.map, alphaTest: base.alphaTest, side: base.side } : {};
+      deeps.set(key, intoCrowd(new THREE.MeshBasicMaterial({ color: 0, colorWrite: false, ...shape }), data, crowdDepthShader));
+    }
+    return deeps.get(key);
+  }
+  function fits(node) {
+    const { material, geometry } = node;
+    if (node.isSkinnedMesh || node.isInstancedMesh || node.isBatchedMesh || Array.isArray(material)) return false;
+    if (!material.isMeshStandardMaterial && (!material.isMeshBasicMaterial || material.userData.kegaDiorama)) return false;
+    if (material.transparent || !material.depthWrite || !material.depthTest || material.wireframe || material.displacementMap) return false;
+    if (node.customDepthMaterial || node.customDistanceMaterial || !geometry.getAttribute("position")) return false;
+    if ((material.userData.kegaPbr || material.userData.kegaDetail) && room.maxVaryings < 16) return false;
+    return Object.values(material).filter((value) => value?.isTexture).length <= CROWD_PICTURES;
+  }
+  function partOf(node, at, local, turn, nth, veiled) {
+    const { geometry } = node;
+    const shape = new THREE.InstancedBufferGeometry();
+    shape.index = geometry.index;
+    shape.attributes = geometry.attributes;
+    shape.drawRange = geometry.drawRange;
+    shape.boundingSphere = new THREE.Sphere(new THREE.Vector3(), Infinity);
+    return { node, at, geometry, shape, material: node.material, local, turn, nth, veiled, mirrored: mirrorOf(turn, 0), ball: new Float64Array(4), box: new Float64Array(6), pools: [[], []], used: [0, 0], sides: [null, null] };
+  }
+  const solidLoose = ({ material }) => [material].flat().some(({ transparent }) => !transparent);
+  function build(source, layer, dye) {
+    const parts = [];
+    const trails = [];
+    const rests = [];
+    const nths = new Map();
+    let usable = room.isWebGL2;
+    source.traverse((node) => {
+      if (node.isMesh) nths.set(node, nths.size);
+    });
+    const visit = (parent, trail, above, twin, veiled) => {
+      for (const node of parent.children) {
+        if (!node.visible) continue;
+        if (node.matrixAutoUpdate) node.updateMatrix();
+        const local = above.clone().multiply(node.matrix);
+        const own = rowsOf(node.matrix);
+        const plain = own.every((value, k) => value === (k % 5 === 0 ? 1 : 0));
+        const path = plain ? trail : [...trail, own];
+        const rest = node.isMesh && !fits(node);
+        const copy = rest ? node.clone(false) : new THREE.Object3D();
+        if (rest) {
+          copy.userData.part = nths.get(node);
+          rests.push(node);
+        }
+        copy.matrixAutoUpdate = false;
+        copy.matrix.copy(node.matrix);
+        if (node.isMesh && !rest) {
+          let at = trails.findIndex((other) => other.length === path.length && other.every((step, k) => step.every((value, j) => value === path[k][j])));
+          if (at < 0) at = trails.push(path) - 1;
+          parts.push(partOf(node, parts.length, at, rowsOf(local), nths.get(node), veiled));
+        } else if (node.isSkinnedMesh || (!node.isMesh && node.type !== "Object3D" && !node.isGroup && !node.isBone)) usable = false;
+        visit(node, path, local, copy, veiled || (node.isMesh && (node.material.transparent || node.material.depthWrite === false || Boolean(node.material.userData?.kegaLeaf?.cut))));
+        if (rest || copy.children.length > 0) twin.add(copy);
+      }
+    };
+    const loose = new THREE.Group();
+    visit(source, [], new THREE.Matrix4(), loose, false);
+    const strict = rests.some(solidLoose);
+    if (!usable || parts.length === 0 || rests.some(({ material }) => parts.some((part) => part.material === material))) return null;
+    if (solidOf(source).box === null) return null;
+    const shades = new Map();
+    for (const part of parts) {
+      if (!shades.has(part.material)) shades.set(part.material, []);
+      shades.get(part.material).push(part.at);
+    }
+    return {
+      source,
+      layer,
+      dye,
+      parts,
+      trails,
+      shades: [...shades.values()],
+      loose: rests.length > 0 ? loose : null,
+      strict,
+      cuts: parts.some(({ material }) => cutPicture(material) !== null),
+      top: parts[0].node.renderOrder > 0 ? TURN_TOP : 0,
+      casts: parts.some(({ node }) => node.castShadow),
+      tones: new Map(),
+      stale: true,
+      ball: new Float64Array(4),
+      box: null,
+      bunches: [],
+      others: [],
+      from: [0, 0],
+      bareFrom: [0, 0],
+      bare: [0, 0],
+      count: 0,
+      room: 0,
+      place: null,
+      balls: null,
+      stretch: null,
+      kind: null,
+      tone: null,
+      turn: null,
+      birth: null,
+      seen: null,
+      keys: null,
+      looks: null,
+      heads: null,
+    };
+  }
+  function measure(crowd) {
+    crowd.stale = false;
+    crowd.box = solidOf(crowd.source).box;
+    const low = [Infinity, Infinity, Infinity];
+    const high = [-Infinity, -Infinity, -Infinity];
+    for (const { geometry, turn: t, ball, box } of crowd.parts) {
+      if (geometry.boundingSphere === null) geometry.computeBoundingSphere();
+      if (geometry.boundingBox === null) geometry.computeBoundingBox();
+      placeBox(box, 0, t, 0, middleOf(geometry.boundingBox));
+      for (let k = 0; k < 3; k += 1) {
+        const half = (box[k + 3] - box[k]) / 2;
+        box[k] += half;
+        box[k + 3] = half;
+      }
+      const { center: c, radius } = geometry.boundingSphere;
+      for (let k = 0; k < 3; k += 1) ball[k] = t[k * 4] * c.x + t[k * 4 + 1] * c.y + t[k * 4 + 2] * c.z + t[k * 4 + 3];
+      ball[3] = radius * stretchOf(t, 0);
+      for (let k = 0; k < 3; k += 1) {
+        low[k] = Math.min(low[k], ball[k] - ball[3]);
+        high[k] = Math.max(high[k], ball[k] + ball[3]);
+      }
+    }
+    const whole = crowd.ball;
+    for (let k = 0; k < 3; k += 1) whole[k] = (low[k] + high[k]) / 2;
+    whole[3] = 0;
+    for (const { ball } of crowd.parts) whole[3] = Math.max(whole[3], Math.hypot(ball[0] - whole[0], ball[1] - whole[1], ball[2] - whole[2]) + ball[3]);
+  }
+  function spread(crowd) {
+    if (crowd.stale) measure(crowd);
+    const { count, place: p, balls, stretch, seen, turn, kind, bare } = crowd;
+    const [x, y, z, radius] = crowd.ball;
+    bare[0] = bare[1] = 0;
+    for (let i = 0; i < count; i += 1) {
+      const at = i * 12;
+      const k = i * 4;
+      stretch[i] = stretchOf(p, at);
+      balls[k] = p[at] * x + p[at + 1] * y + p[at + 2] * z + p[at + 3];
+      balls[k + 1] = p[at + 4] * x + p[at + 5] * y + p[at + 6] * z + p[at + 7];
+      balls[k + 2] = p[at + 8] * x + p[at + 9] * y + p[at + 10] * z + p[at + 11];
+      balls[k + 3] = radius * stretch[i] + CROWD_GAP;
+      seen[i] = ballOutside(planes, balls[k], balls[k + 1], balls[k + 2], balls[k + 3]) ? 0 : 1;
+      if (seen[i] && turn[i] === 0) bare[kind[i] & 1] += 1;
+    }
+  }
+  function widen(crowd) {
+    const size = Math.max(crowd.room * 2, 4);
+    const grown = (Type, wide, old) => {
+      const next = new Type(size * wide);
+      if (old) next.set(old);
+      return next;
+    };
+    crowd.place = grown(Float64Array, 12, crowd.place);
+    crowd.balls = grown(Float64Array, 4, crowd.balls);
+    crowd.stretch = grown(Float64Array, 1, crowd.stretch);
+    crowd.kind = grown(Uint8Array, 1, crowd.kind);
+    crowd.seen = grown(Uint8Array, 1, crowd.seen);
+    crowd.tone = grown(Int32Array, 1, crowd.tone);
+    crowd.turn = grown(Float64Array, 1, crowd.turn);
+    crowd.birth = grown(Int32Array, 1, crowd.birth);
+    crowd.heads = grown(Int32Array, 16, crowd.heads);
+    crowd.looks = grown(Float32Array, crowd.parts.length * CROWD_TINT * 2, crowd.looks);
+    const keys = new Int32Array(size * 4).fill(-1);
+    if (crowd.keys) keys.set(crowd.keys);
+    crowd.keys = keys;
+    crowd.room = size;
+  }
+  function point({ matrixWorld: { elements } }, place, wide) {
+    elements[1] = place;
+    elements[2] = wide;
+  }
+  function stand(shape, material, run) {
+    const mesh = new THREE.Mesh(shape, material);
+    mesh.frustumCulled = false;
+    mesh.visible = false;
+    mesh.onBeforeRender = () => {
+      point(mesh, run.place, CROWD_PLACE);
+      shape.instanceCount = run.count;
+    };
+    return mesh;
+  }
+  function show(mesh, flip) {
+    mesh.matrixWorld.elements[0] = flip;
+    mesh.visible = true;
+    shown.push(mesh);
+  }
+  function sideOf(part, m) {
+    const old = part.sides[m];
+    if (old) return old;
+    const whole = { place: 0, count: 0 };
+    const side = { flip: part.mirrored === (m === 1) ? 1 : -1, whole, deep: stand(part.shape, deepOf(part.material), whole), head: null, laneAt: new Int32Array(CROWD_LANES), laneCount: new Int32Array(CROWD_LANES) };
+    depths.add(side.deep);
+    part.sides[m] = side;
+    return side;
+  }
+  function makeRun({ node, shape, material, veiled }, shiny) {
+    const shine = shiny ? { f0: { value: 1 }, f90: { value: 1 } } : null;
+    const run = { mesh: null, shine, side: null, place: 0, count: 0 };
+    const mesh = stand(shape, intoCrowd(copyMaterial(material, shine), data, crowdColorShader), run);
+    const place = mesh.onBeforeRender;
+    mesh.onBeforeRender = (_renderer, _scene, camera, _geometry, worn) => {
+      place();
+      if (worn === mesh.material) return;
+      if (!veiled) renderer.renderBufferDirect(camera, null, shape, deepOf(material), mesh, null);
+      shape.instanceCount = 0;
+    };
+    mesh.receiveShadow = node.receiveShadow;
+    mesh.renderOrder = node.renderOrder;
+    mesh.customDepthMaterial = casterOf(material);
+    mesh.onBeforeShadow = (_renderer, _object, _camera, lamp) => {
+      const lane = lamp.userData.crowdLane;
+      point(mesh, run.side.laneAt[lane], CROWD_CAST);
+      shape.instanceCount = run.side.laneCount[lane];
+    };
+    run.mesh = mesh;
+    root.add(mesh);
+    return run;
+  }
+  function runOf(crowd, part, m, shiny, tone, place, count, turn, birth) {
+    const pool = part.pools[shiny];
+    const k = part.used[shiny];
+    part.used[shiny] = k + 1;
+    const run = (pool[k] ??= makeRun(part, shiny));
+    const side = sideOf(part, m);
+    const { mesh } = run;
+    show(mesh, side.flip);
+    mesh.castShadow = part.node.castShadow && side.head === null;
+    mesh.userData.turn = turn;
+    mesh.userData.birth = birth;
+    side.head ??= run;
+    run.side = side;
+    run.place = place;
+    run.count = count;
+    tintRun(run, crowd.looks, (tone * crowd.parts.length + part.at) * CROWD_TINT);
+    return run;
+  }
+  function tintRun({ mesh: { material }, shine }, looks, from) {
+    const { color, emissive } = material;
+    color.r = looks[from];
+    color.g = looks[from + 1];
+    color.b = looks[from + 2];
+    if (emissive) {
+      emissive.r = looks[from + 4];
+      emissive.g = looks[from + 5];
+      emissive.b = looks[from + 6];
+      material.emissiveIntensity = 1;
+    }
+    if (!shine) return;
+    shine.f0.value = looks[from + 3];
+    shine.f90.value = looks[from + 7];
+  }
+  function newTone({ tones, parts, dye, looks }, name, color, glow, specular, fresnel) {
+    const tone = tones.size;
+    tones.set(name, tone);
+    dye(parts, color, glow, specular / 1000, fresnel / 1000, looks, tone * parts.length * CROWD_TINT);
+    return tone;
+  }
+  function clearTones(crowd) {
+    crowd.tones.clear();
+    newTone(crowd, CROWD_WHITE, 0xffffff, 0, 1000, 1000);
+  }
+  function toneOf(crowd, i) {
+    const { tones, tone, keys } = crowd;
+    const k = i * 4;
+    const name = `${keys[k]}/${keys[k + 1]}/${keys[k + 2]}/${keys[k + 3]}`;
+    tone[i] = tones.get(name) ?? newTone(crowd, name, keys[k], keys[k + 1], keys[k + 2], keys[k + 3]);
+  }
+  function partOutside(crowd, part, i) {
+    const p = crowd.place;
+    const at = i * 12;
+    const [x, y, z, radius] = part.ball;
+    return ballOutside(
+      planes,
+      p[at] * x + p[at + 1] * y + p[at + 2] * z + p[at + 3],
+      p[at + 4] * x + p[at + 5] * y + p[at + 6] * z + p[at + 7],
+      p[at + 8] * x + p[at + 9] * y + p[at + 10] * z + p[at + 11],
+      radius * crowd.stretch[i] + CROWD_GAP,
+    );
+  }
+  function needSeats(count) {
+    if (seats.length >= count) return;
+    const more = new Int32Array(count * 2);
+    more.set(seats);
+    seats = more;
+  }
+  function write(at, crowd, trail, from, n, camera, whole) {
+    const v = camera.matrixWorldInverse.elements;
+    const v11 = v[0], v21 = v[1], v31 = v[2], v12 = v[4], v22 = v[5], v32 = v[6], v13 = v[8], v23 = v[9], v33 = v[10], v14 = v[12], v24 = v[13], v34 = v[14];
+    const p = crowd.place;
+    let o = at * 4;
+    for (let j = 0; j < n; j += 1) {
+      const i = seats[from + j] * 12;
+      let w11 = p[i], w12 = p[i + 1], w13 = p[i + 2], w14 = p[i + 3];
+      let w21 = p[i + 4], w22 = p[i + 5], w23 = p[i + 6], w24 = p[i + 7];
+      let w31 = p[i + 8], w32 = p[i + 9], w33 = p[i + 10], w34 = p[i + 11];
+      for (let s = 0; s < trail.length; s += 1) {
+        const turn = trail[s];
+        const a11 = w11, a12 = w12, a13 = w13, a21 = w21, a22 = w22, a23 = w23, a31 = w31, a32 = w32, a33 = w33;
+        w11 = a11 * turn[0] + a12 * turn[4] + a13 * turn[8];
+        w12 = a11 * turn[1] + a12 * turn[5] + a13 * turn[9];
+        w13 = a11 * turn[2] + a12 * turn[6] + a13 * turn[10];
+        w14 = a11 * turn[3] + a12 * turn[7] + a13 * turn[11] + w14;
+        w21 = a21 * turn[0] + a22 * turn[4] + a23 * turn[8];
+        w22 = a21 * turn[1] + a22 * turn[5] + a23 * turn[9];
+        w23 = a21 * turn[2] + a22 * turn[6] + a23 * turn[10];
+        w24 = a21 * turn[3] + a22 * turn[7] + a23 * turn[11] + w24;
+        w31 = a31 * turn[0] + a32 * turn[4] + a33 * turn[8];
+        w32 = a31 * turn[1] + a32 * turn[5] + a33 * turn[9];
+        w33 = a31 * turn[2] + a32 * turn[6] + a33 * turn[10];
+        w34 = a31 * turn[3] + a32 * turn[7] + a33 * turn[11] + w34;
+      }
+      const m11 = v11 * w11 + v12 * w21 + v13 * w31;
+      const m12 = v11 * w12 + v12 * w22 + v13 * w32;
+      const m13 = v11 * w13 + v12 * w23 + v13 * w33;
+      const m21 = v21 * w11 + v22 * w21 + v23 * w31;
+      const m22 = v21 * w12 + v22 * w22 + v23 * w32;
+      const m23 = v21 * w13 + v22 * w23 + v23 * w33;
+      const m31 = v31 * w11 + v32 * w21 + v33 * w31;
+      const m32 = v31 * w12 + v32 * w22 + v33 * w32;
+      const m33 = v31 * w13 + v32 * w23 + v33 * w33;
+      texels[o] = m11;
+      texels[o + 1] = m21;
+      texels[o + 2] = m31;
+      texels[o + 4] = m12;
+      texels[o + 5] = m22;
+      texels[o + 6] = m32;
+      texels[o + 8] = m13;
+      texels[o + 9] = m23;
+      texels[o + 10] = m33;
+      texels[o + 12] = v11 * w14 + v12 * w24 + v13 * w34 + v14;
+      texels[o + 13] = v21 * w14 + v22 * w24 + v23 * w34 + v24;
+      texels[o + 14] = v31 * w14 + v32 * w24 + v33 * w34 + v34;
+      texels[o + 3] = texels[o + 7] = texels[o + 11] = 0;
+      texels[o + 15] = 1;
+      o += 16;
+      if (!whole) continue;
+      texels[o] = w11;
+      texels[o + 1] = w21;
+      texels[o + 2] = w31;
+      texels[o + 4] = w12;
+      texels[o + 5] = w22;
+      texels[o + 6] = w32;
+      texels[o + 8] = w13;
+      texels[o + 9] = w23;
+      texels[o + 10] = w33;
+      texels[o + 12] = w14;
+      texels[o + 13] = w24;
+      texels[o + 14] = w34;
+      texels[o + 3] = texels[o + 7] = texels[o + 11] = 0;
+      texels[o + 15] = 1;
+      const t11 = m33 * m22 - m32 * m23;
+      const t12 = m32 * m13 - m33 * m12;
+      const t13 = m23 * m12 - m22 * m13;
+      const det = m11 * t11 + m21 * t12 + m31 * t13;
+      const back = det === 0 ? 0 : 1 / det;
+      texels[o + 16] = t11 * back;
+      texels[o + 17] = t12 * back;
+      texels[o + 18] = t13 * back;
+      texels[o + 20] = (m31 * m23 - m33 * m21) * back;
+      texels[o + 21] = (m33 * m11 - m31 * m13) * back;
+      texels[o + 22] = (m21 * m13 - m23 * m11) * back;
+      texels[o + 24] = (m32 * m21 - m31 * m22) * back;
+      texels[o + 25] = (m31 * m12 - m32 * m11) * back;
+      texels[o + 26] = (m22 * m11 - m21 * m12) * back;
+      o += 28;
+    }
+    return o / 4;
+  }
+  function layPlaces(at, crowd, from, n, camera, whole, wanted) {
+    const { trails, parts } = crowd;
+    if (starts.length < trails.length) starts = new Int32Array(trails.length * 2);
+    if (wanted === null) {
+      for (let k = 0; k < trails.length; k += 1) {
+        starts[k] = at;
+        at = write(at, crowd, trails[k], from, n, camera, whole);
+      }
+      return at;
+    }
+    starts.fill(-1, 0, trails.length);
+    for (let q = 0; q < parts.length; q += 1) {
+      const k = parts[q].local;
+      if (!wanted[q] || starts[k] >= 0) continue;
+      starts[k] = at;
+      at = write(at, crowd, trails[k], from, n, camera, whole);
+    }
+    return at;
+  }
+  let wants = new Uint8Array(16);
+  function choose(crowd, n, lights) {
+    const { parts } = crowd;
+    if (n !== 1 || crowd.count !== 1 || parts.length === 1) return null;
+    if (wants.length < parts.length) wants = new Uint8Array(parts.length * 2);
+    for (let q = 0; q < parts.length; q += 1) wants[q] = (!lights || parts[q].node.castShadow) && !partOutside(crowd, parts[q], 0) ? 1 : 0;
+    return wants;
+  }
+  function slacken(boxes, to) {
+    const e = view.matrixWorldInverse.elements;
+    const far = -(e[14] + Math.min(e[2] * boxes[to], e[2] * boxes[to + 3]) + Math.min(e[6] * boxes[to + 1], e[6] * boxes[to + 4]) + Math.min(e[10] * boxes[to + 2], e[10] * boxes[to + 5]));
+    const gap = TIE_GAP + (far > 0 ? (far * far * TIE_STEPS) / view.near : 0);
+    for (let k = 0; k < 3; k += 1) {
+      boxes[to + k] -= gap;
+      boxes[to + k + 3] += gap;
+    }
+  }
+  function lineUp() {
+    let most = strange.length * 2 + alone[0].count + alone[1].count;
+    for (const crowd of live) most += crowd.count + crowd.shades.length * 2;
+    if (queue.length < most) queue = new Float64Array(most * 2);
+    const boxes = line.begin(most);
+    let lowest = Infinity;
+    let n = 0;
+    for (const crowd of live) {
+      const { count, seen, turn, top, place, box } = crowd;
+      crowd.heads.fill(-1, 0, crowd.tones.size * 8);
+      crowd.bunches.length = 0;
+      for (let i = 0; i < count; i += 1) {
+        if (!seen[i] || turn[i] === 0) continue;
+        placeBox(boxes, n * 6, place, i * 12, box);
+        slacken(boxes, n * 6);
+        queue[n] = (turn[i] + top) * TURN_ITEMS + n;
+        units.crowd[n] = crowd;
+        units.copy[n] = i;
+        lowest = Math.min(lowest, turn[i]);
+        n += 1;
+      }
+    }
+    painted = n;
+    queued = 0;
+    if (n === 0) return;
+    const stop = (turn) => {
+      boxes.fill(0, n * 6, n * 6 + 6);
+      units.crowd[n] = null;
+      queue[n] = turn * TURN_ITEMS + n;
+      n += 1;
+    };
+    for (const { list, count } of alone) {
+      for (let k = 0; k < count; k += 1) {
+        const { turn, top, endless, box, sway } = list[k];
+        if (turn < lowest) continue;
+        if (endless) {
+          stop(turn + top);
+          continue;
+        }
+        boxes.set(box, n * 6);
+        if (sway) swayed(boxes, n * 6, sway);
+        slacken(boxes, n * 6);
+        units.crowd[n] = list[k];
+        queue[n] = (turn + top) * TURN_ITEMS + n;
+        n += 1;
+      }
+    }
+    const wall = (turn) => {
+      if (turn < lowest) return;
+      stop(turn);
+      stop(turn + TURN_TOP);
+    };
+    for (const { bare, parts, shades } of live) if (bare[0] + bare[1] > 0) for (const [q] of shades) wall(parts[q].material.id);
+    for (const turn of strange) wall(turn);
+    line.open(n);
+    let sorted = true;
+    for (let j = 1; j < n && sorted; j += 1) sorted = queue[j - 1] < queue[j];
+    if (!sorted) queue.subarray(0, n).sort();
+    for (let j = 0; j < n; j += 1) {
+      const s = queue[j] % TURN_ITEMS;
+      if (s >= painted) {
+        line.pass(s, units.crowd[s] === null);
+        continue;
+      }
+      const crowd = units.crowd[s];
+      const i = units.copy[s];
+      const bunch = line.join(s, crowd.heads, crowd.tone[i] * 4 + crowd.kind[i], crowd.parts.length, crowd.strict);
+      units.bunch[s] = bunch;
+      if (line.size[bunch] === 1) crowd.bunches.push(bunch);
+    }
+    queued = n;
+  }
+  function sit() {
+    let used = 0;
+    for (const crowd of live) {
+      for (let m = 0; m < 2; m += 1) {
+        crowd.from[m] = used;
+        for (const bunch of crowd.bunches) {
+          if ((crowd.kind[units.copy[line.lead[bunch]]] & 1) !== m) continue;
+          units.start[bunch] = used;
+          used += line.size[bunch];
+        }
+        crowd.bareFrom[m] = used;
+        used += crowd.bare[m];
+      }
+    }
+    needSeats(used);
+    for (let j = 0; j < queued; j += 1) {
+      const s = queue[j] % TURN_ITEMS;
+      if (s >= painted) continue;
+      seats[units.start[units.bunch[s]]++] = units.copy[s];
+    }
+    for (const crowd of live) {
+      if (crowd.bare[0] + crowd.bare[1] === 0) continue;
+      const at = [...crowd.bareFrom];
+      for (let i = 0; i < crowd.count; i += 1) if (crowd.seen[i] && crowd.turn[i] === 0) seats[at[crowd.kind[i] & 1]++] = i;
+    }
+    seated = used;
+  }
+  function depthOf({ trails }, part, p, at) {
+    for (let k = 0; k < 12; k += 1) world[k] = p[at + k];
+    for (const turn of trails[part.local]) {
+      for (let r = 0; r < 12; r += 4) {
+        const a = world[r];
+        const b = world[r + 1];
+        const c = world[r + 2];
+        world[r] = a * turn[0] + b * turn[4] + c * turn[8];
+        world[r + 1] = a * turn[1] + b * turn[5] + c * turn[9];
+        world[r + 2] = a * turn[2] + b * turn[6] + c * turn[10];
+        world[r + 3] = a * turn[3] + b * turn[7] + c * turn[11] + world[r + 3];
+      }
+    }
+    const { x, y, z } = part.geometry.boundingSphere.center;
+    for (let k = 0; k < 3; k += 1) middle[k] = world[k * 4] * x + world[k * 4 + 1] * y + world[k * 4 + 2] * z + world[k * 4 + 3];
+    return depthAt(middle[0], middle[1], middle[2]);
+  }
+  function depthAt(x, y, z) {
+    const e = screen.elements;
+    const w = 1 / (e[3] * x + e[7] * y + e[11] * z + e[15]);
+    return (e[2] * x + e[6] * y + e[10] * z + e[14]) * w;
+  }
+  const later = (one, other) => depth[one] > depth[other] || (depth[one] === depth[other] && tie[one] > tie[other]);
+  function needOrder(count) {
+    if (order.length >= count) return;
+    depth = new Float64Array(count * 2);
+    tie = new Float64Array(count * 2);
+    order = new Int32Array(count * 2);
+    if (queue.length < count) queue = new Float64Array(count * 2);
+  }
+  function sortDepths(n) {
+    for (let j = 0; j < n; j += 1) queue[j] = Math.floor(Math.min(Math.max(depth[j] + 2, 0), 3.999) * 2 ** 33) * 2 ** 17 + j;
+    queue.subarray(0, n).sort();
+    for (let j = 0; j < n; j += 1) order[j] = queue[j] % 2 ** 17;
+    for (let j = 1; j < n; j += 1) {
+      const one = order[j];
+      let k = j;
+      for (; k > 0 && later(order[k - 1], one); k -= 1) order[k] = order[k - 1];
+      order[k] = one;
+    }
+  }
+  function sortBare(crowd, part, from, n) {
+    needOrder(n);
+    let sorted = true;
+    for (let j = 0; j < n; j += 1) {
+      const i = seats[from + j];
+      depth[j] = depthOf(crowd, part, crowd.place, i * 12);
+      tie[j] = crowd.birth[i];
+      sorted &&= j === 0 || !later(j - 1, j);
+    }
+    if (sorted) return from;
+    sortDepths(n);
+    needSeats(seated + n);
+    for (let j = 0; j < n; j += 1) seats[seated + j] = seats[from + order[j]];
+    return seated;
+  }
+  function runBare(crowd, part, m, place, count, lead) {
+    depthOf(crowd, part, crowd.place, lead * 12);
+    const { mesh } = runOf(crowd, part, m, 0, 0, place, count, part.material.id, crowd.birth[lead] + part.nth / TURN_PARTS);
+    for (let k = 0; k < 3; k += 1) mesh.matrixWorld.elements[12 + k] = middle[k];
+  }
+  const tangled = ({ bare, others }, shade) => others.length > 0 || (bare[0] > 0 && bare[1] > 0) || (shade.length > 1 && bare[0] + bare[1] > 1);
+  function layBare(at, crowd, m, wanted) {
+    const { parts, shades, bare, bareFrom, from } = crowd;
+    for (const shade of shades) {
+      if (tangled(crowd, shade)) continue;
+      for (const q of shade) {
+        if (wanted && !wanted[q]) continue;
+        const part = parts[q];
+        let place = starts[part.local] + (bareFrom[m] - from[m]) * CROWD_PLACE;
+        let list = bareFrom[m];
+        if (bare[m] > 1) list = sortBare(crowd, part, bareFrom[m], bare[m]);
+        if (list !== bareFrom[m]) {
+          place = at;
+          at = write(at, crowd, crowd.trails[part.local], list, bare[m], view, true);
+        }
+        runBare(crowd, part, m, place, bare[m], seats[list]);
+      }
+    }
+    return at;
+  }
+  function untangle(at, crowd, shade) {
+    const { parts, place, others } = crowd;
+    const most = (crowd.bare[0] + crowd.bare[1] + others.length) * shade.length;
+    needOrder(most);
+    const boxes = bareLine.begin(most);
+    let n = 0;
+    for (let i = 0; i < crowd.count; i += 1) {
+      if (!crowd.seen[i] || crowd.turn[i] !== 0) continue;
+      for (const q of shade) {
+        depth[n] = depthOf(crowd, parts[q], place, i * 12);
+        tie[n] = crowd.birth[i] + parts[q].nth / TURN_PARTS;
+        placeBox(boxes, n * 6, place, i * 12, parts[q].box);
+        slacken(boxes, n * 6);
+        bares.part[n] = q;
+        bares.copy[n] = i;
+        n += 1;
+      }
+    }
+    const own = n;
+    for (const other of others) {
+      for (const q of shade) {
+        const { middle: spotted } = other;
+        depth[n] = spotted ? depthAt(spotted.x, spotted.y, spotted.z) : depthOf(crowd, parts[q], other.place, 0);
+        tie[n] = other.birth + parts[q].nth / TURN_PARTS;
+        boxes.fill(0, n * 6, n * 6 + 6);
+        n += 1;
+      }
+    }
+    bareLine.open(n);
+    sortDepths(n);
+    if (heads.length < parts.length * 4) heads = new Int32Array(parts.length * 8);
+    heads.fill(-1, 0, parts.length * 4);
+    for (let j = 0; j < n; j += 1) {
+      const s = order[j];
+      if (s >= own) bareLine.pass(s, true);
+      else bares.bunch[s] = bareLine.join(s, heads, bares.part[s] * 2 + (crowd.kind[bares.copy[s]] & 1), 1, false);
+    }
+    needSeats(seated + own);
+    let used = seated;
+    for (let bunch = 0; bunch < bareLine.size.length; bunch += 1) {
+      bares.start[bunch] = used;
+      used += bareLine.size[bunch];
+    }
+    for (let j = 0; j < n; j += 1) if (order[j] < own) seats[bares.start[bares.bunch[order[j]]]++] = bares.copy[order[j]];
+    for (let bunch = 0; bunch < bareLine.size.length; bunch += 1) {
+      const part = parts[bares.part[bareLine.lead[bunch]]];
+      const count = bareLine.size[bunch];
+      const from = bares.start[bunch] - count;
+      runBare(crowd, part, crowd.kind[seats[from]] & 1, at, count, seats[from]);
+      at = write(at, crowd, crowd.trails[part.local], from, count, view, true);
+    }
+    return at;
+  }
+  function layView(at, crowd) {
+    const { parts, bunches, from, bareFrom, bare } = crowd;
+    for (const { used, sides } of parts) {
+      used[0] = used[1] = 0;
+      for (const side of sides) if (side) side.head = null;
+    }
+    for (let m = 0; m < 2; m += 1) {
+      const n = bareFrom[m] + bare[m] - from[m];
+      if (n === 0) continue;
+      if (bare[m] > 1) {
+        const list = sortBare(crowd, parts[0], bareFrom[m], bare[m]);
+        if (list !== bareFrom[m]) seats.copyWithin(bareFrom[m], list, list + bare[m]);
+      }
+      const wanted = choose(crowd, n, false);
+      at = layPlaces(at, crowd, from[m], n, view, true, wanted);
+      for (let q = 0; q < parts.length; q += 1) {
+        if (wanted && !wanted[q]) continue;
+        if (parts[q].veiled) continue;
+        const { deep, whole, flip } = sideOf(parts[q], m);
+        whole.place = starts[parts[q].local];
+        whole.count = n;
+        show(deep, flip);
+      }
+      for (const bunch of bunches) {
+        const lead = units.copy[line.lead[bunch]];
+        const kind = crowd.kind[lead];
+        if ((kind & 1) !== m) continue;
+        const count = line.size[bunch];
+        const skip = (units.start[bunch] - count - from[m]) * CROWD_PLACE;
+        for (let q = 0; q < parts.length; q += 1) {
+          if (wanted && !wanted[q]) continue;
+          runOf(crowd, parts[q], m, kind >> 1, crowd.tone[lead], starts[parts[q].local] + skip, count, crowd.turn[lead] + parts[q].nth / TURN_PARTS, 0);
+        }
+      }
+      if (bare[m] > 0) at = layBare(at, crowd, m, wanted);
+    }
+    if (bare[0] + bare[1] > 0) for (const shade of crowd.shades) if (tangled(crowd, shade)) at = untangle(at, crowd, shade);
+    return at;
+  }
+  function layLane(at, crowd, lane, camera) {
+    const { parts, count, balls } = crowd;
+    if (!crowd.casts) return at;
+    needSeats(count);
+    for (let m = 0; m < 2; m += 1) {
+      let n = 0;
+      for (let i = 0; i < count; i += 1) {
+        const b = i * 4;
+        if ((crowd.kind[i] & 1) !== m || ballOutside(planes, balls[b], balls[b + 1], balls[b + 2], balls[b + 3])) continue;
+        seats[n] = i;
+        n += 1;
+      }
+      if (n === 0) {
+        for (const { sides } of parts) if (sides[m]) sides[m].laneCount[lane] = 0;
+        continue;
+      }
+      const wanted = choose(crowd, n, true);
+      at = layPlaces(at, crowd, 0, n, camera, false, wanted);
+      for (let q = 0; q < parts.length; q += 1) {
+        const casts = parts[q].node.castShadow && !(wanted && !wanted[q]);
+        const side = sideOf(parts[q], m);
+        side.laneCount[lane] = casts ? n : 0;
+        side.laneAt[lane] = casts ? starts[parts[q].local] : 0;
+        if (casts && side.head === null) runOf(crowd, parts[q], m, 0, 0, 0, 0, parts[q].material.id, 0);
+      }
+    }
+    return at;
+  }
+  function gather() {
+    lamps.length = 0;
+    strange.length = 0;
+    let odd = false;
+    scene.traverseVisible((node) => {
+      if (node.isLight) {
+        if (!node.castShadow || !node.shadow) return;
+        if (node.isPointLight) odd = true;
+        if (node.shadow.autoUpdate || node.shadow.needsUpdate) lamps.push(node);
+      } else if (node.material && node.userData.turn === undefined) {
+        for (const material of [node.material].flat()) if (!material.transparent) strange.push(material.id);
+      }
+    });
+    lanes = lamps.length;
+    return !odd && lanes <= CROWD_LANES;
+  }
+  function reserve(need) {
+    const wanted = Math.ceil(need / CROWD_WIDE);
+    if (wanted <= rows) return;
+    let size = Math.max(rows, 8);
+    while (size < wanted) size *= 2;
+    data.value?.dispose();
+    texels = new Float32Array(size * CROWD_WIDE * 4);
+    data.value = new THREE.DataTexture(texels, CROWD_WIDE, size, THREE.RGBAFormat, THREE.FloatType);
+    data.value.needsUpdate = true;
+    renderer.initTexture(data.value);
+    rows = size;
+  }
+  function send(count) {
+    if (count === 0) return;
+    const gl = renderer.getContext();
+    renderer.state.activeTexture(gl.TEXTURE0);
+    renderer.state.bindTexture(gl.TEXTURE_2D, renderer.properties.get(data.value).__webglTexture);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, CROWD_WIDE, Math.ceil(count / CROWD_WIDE), gl.RGBA, gl.FLOAT, texels, 0);
+  }
+  const usable = () => live.length === 0 || gather();
+  return {
+    root,
+    usable,
+    spot,
+    keys: () => [...kept.keys()],
+    find: (key) => kept.get(key),
+    hold(key, source, layer, dye) {
+      const crowd = build(source, layer, dye);
+      kept.set(key, crowd);
+      if (crowd === null) return null;
+      widen(crowd);
+      clearTones(crowd);
+      return crowd;
+    },
+    begin(layer) {
+      let n = 0;
+      for (const crowd of live) {
+        if (crowd.layer === layer) crowd.count = 0;
+        else live[n++] = crowd;
+      }
+      live.length = n;
+      alone[layer].count = 0;
+      if (layer === 0) return;
+      for (const crowd of mixed) crowd.others.length = 0;
+      mixed.length = 0;
+    },
+    put(crowd, turn, birth, color, glow, specular, fresnel) {
+      if (crowd.count === 0) live.push(crowd);
+      const i = crowd.count;
+      if (i === crowd.room) widen(crowd);
+      crowd.count = i + 1;
+      crowd.turn[i] = turn;
+      crowd.birth[i] = birth;
+      const p = crowd.place;
+      const at = i * 12;
+      for (let k = 0; k < 12; k += 1) p[at + k] = spot[k];
+      const k = i * 4;
+      crowd.kind[i] = (mirrorOf(p, at) ? 1 : 0) | (specular !== 1000 || fresnel !== 1000 ? 2 : 0);
+      const keys = crowd.keys;
+      if (keys[k] === color && keys[k + 1] === glow && keys[k + 2] === specular && keys[k + 3] === fresnel) return;
+      keys[k] = color;
+      keys[k + 1] = glow;
+      keys[k + 2] = specular;
+      keys[k + 3] = fresnel;
+      if (crowd.tones.size >= crowd.room * 2) {
+        clearTones(crowd);
+        for (let j = 0; j < i; j += 1) toneOf(crowd, j);
+        keys.fill(-1, k + 4);
+      }
+      toneOf(crowd, i);
+    },
+    apart(layer, turn, top, sway) {
+      const row = alone[layer];
+      const one = (row.list[row.count++] ??= { turn: 0, top: 0, endless: true, sway: null, box: new Float64Array(6) });
+      one.turn = turn;
+      one.top = top ? TURN_TOP : 0;
+      one.sway = sway ?? null;
+      one.endless = true;
+      one.box.fill(Infinity, 0, 3).fill(-Infinity, 3);
+      return one;
+    },
+    cover(one, solid, more) {
+      for (let k = 0; k < 6; k += 1) held[k] = k < 3 ? solid[k] : solid[k] + more;
+      placeBox(placed, 0, spot, 0, held);
+      for (let k = 0; k < 3; k += 1) {
+        one.box[k] = Math.min(one.box[k], placed[k]);
+        one.box[k + 3] = Math.max(one.box[k + 3], placed[k + 3]);
+      }
+      one.endless = false;
+    },
+    among(crowd, birth, middle) {
+      if (crowd.others.length === 0) mixed.push(crowd);
+      crowd.others.push({ birth, middle, place: spot.slice() });
+    },
+    fill() {
+      for (const mesh of shown) mesh.visible = false;
+      shown.length = 0;
+      if (live.length === 0) return;
+      view.updateMatrixWorld();
+      let need = 0;
+      for (const { count, trails, parts } of live) need += count * (trails.length * (CROWD_PLACE + CROWD_CAST * lanes) + parts.length * CROWD_PLACE);
+      reserve(need);
+      planesOf(frustum.setFromProjectionMatrix(screen.multiplyMatrices(view.projectionMatrix, view.matrixWorldInverse)), planes);
+      for (const crowd of live) spread(crowd);
+      lineUp();
+      sit();
+      let at = 0;
+      for (const crowd of live) at = layView(at, crowd);
+      for (let lane = 0; lane < lanes; lane += 1) {
+        const { shadow, target } = lamps[lane];
+        lamps[lane].updateWorldMatrix(true, false);
+        target.updateWorldMatrix(true, false);
+        if (shadow.map === null) shadow.camera.updateProjectionMatrix();
+        shadow.updateMatrices(lamps[lane]);
+        shadow.camera.userData.crowdLane = lane;
+        planesOf(shadow.getFrustum(), planes);
+        for (const crowd of live) at = layLane(at, crowd, lane, shadow.camera);
+      }
+      send(at);
+    },
+    trace(moving) {
+      root.visible = moving;
+      for (const material of deeps.values()) material.colorWrite = moving;
+    },
+    depth() {
+      if (live.length === 0) return;
+      const autoClear = renderer.autoClear;
+      renderer.autoClear = false;
+      renderer.render(depths, view);
+      renderer.autoClear = autoClear;
+    },
+    touch(key) {
+      const crowd = kept.get(key);
+      if (crowd) crowd.stale = true;
+    },
+    drop(key) {
+      const crowd = kept.get(key);
+      kept.delete(key);
+      if (!crowd) return false;
+      const drawn = live.includes(crowd);
+      for (const list of [live, mixed]) if (list.includes(crowd)) list.splice(list.indexOf(crowd), 1);
+      const stillUsed = (keyOf, own) => {
+        for (const other of kept.values()) {
+          if (other && other.parts.some((p) => keyOf(p.material) === own)) return true;
+        }
+        return false;
+      };
+      for (const part of crowd.parts) {
+        for (const side of part.sides) if (side) depths.remove(side.deep);
+        for (const { mesh } of part.pools.flat()) {
+          root.remove(mesh);
+          mesh.material.dispose();
+        }
+        for (const [made, keyOf] of [[casters, casterKey], [deeps, cutPicture]]) {
+          const own = keyOf(part.material);
+          if (own === null || stillUsed(keyOf, own)) continue;
+          made.get(own)?.dispose();
+          made.delete(own);
+        }
+        part.shape.index = null;
+        part.shape.attributes = {};
+        part.shape.dispose();
+      }
+      return drawn;
+    },
+  };
+}
+
 export function createLook(canvasHost, materials = {}, values) {
   const spec = lookOf(values);
   const shade = spec.shade;
@@ -3943,6 +5174,9 @@ export function createLook(canvasHost, materials = {}, values) {
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   canvasHost.prepend(renderer.domElement);
+
+  renderer.setOpaqueSort(byTurn);
+  renderer.setTransparentSort(byFar);
 
   const scene = new THREE.Scene();
   const view = new THREE.PerspectiveCamera(55, 16 / 9, 0.1, 1500);
@@ -4034,8 +5268,13 @@ export function createLook(canvasHost, materials = {}, values) {
   }
 
   const specs = { ...engineMaterials(), ...materials };
+  const steady = ({ onBeforeCompile: change, displacementMap }) => !displacementMap && (change === THREE.Material.prototype.onBeforeCompile || change.steady === true);
+  const steadies = new Set(Object.keys(specs).map(Number).filter((kind) => steady(specs[kind].material)));
   const list = [];
   const meshes = [];
+  const boxCaster = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
+  const batchCaster = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
+  const casterFor = ({ alphaTest, displacementMap }, caster) => (alphaTest > 0 || displacementMap ? undefined : caster);
   for (const [id, spec] of Object.entries(specs)) {
     const kind = Number(id);
     list[kind] = spec.material;
@@ -4043,6 +5282,7 @@ export function createLook(canvasHost, materials = {}, values) {
     const mesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), spec.material, CAPACITY);
     mesh.castShadow = spec.casts === true;
     mesh.receiveShadow = spec.receives !== false;
+    mesh.customDepthMaterial = casterFor(spec.material, boxCaster);
     mesh.frustumCulled = false;
     mesh.count = 0;
     scene.add(mesh);
@@ -4157,7 +5397,7 @@ export function createLook(canvasHost, materials = {}, values) {
     for (const mesh of extras) {
       if (mesh) ensureDiorama(mesh.material, mesh.userData.specular);
     }
-    for (const pool of copies) {
+    for (const pool of [...copies.pools, ...looseCopies.pools]) {
       if (!pool) continue;
       for (const copy of pool) {
         if (!copy) continue;
@@ -4172,6 +5412,13 @@ export function createLook(canvasHost, materials = {}, values) {
         if (node.isMesh && !node.material.userData.kegaDiorama) ensureDiorama(node.material);
       });
     }
+    for (const key of crowds.keys()) {
+      dropCrowd(key);
+      if (key < SHAPE_KEYS) holdMesh(key);
+    }
+    shapeBases.clear();
+    shapeCrowds = 0;
+    relay = true;
   }
   function applyCoatUniform(diorama, coat, baseCoat, baseSub) {
     if (coat) {
@@ -4188,6 +5435,20 @@ export function createLook(canvasHost, materials = {}, values) {
   function applySwayUniform(diorama, sway) {
     if (sway) diorama.sway.value.set(sway.sway * M, sway.pulse * M, sway.anchor * M);
     else diorama.sway.value.set(0, 0, 0);
+  }
+  function swayed(boxes, at, { sway, anchor }) {
+    const { kegaResA: { value: a }, kegaResB: { value: b }, kegaResC: { value: c } } = dioramaShared;
+    const high = boxes[at + 4] - anchor * M;
+    if (c.z < 0.5 || high <= 0) return;
+    const bend = Math.abs(sway * M * c.x) * high * Math.min(high * 0.55 + 0.45, 1.8);
+    const gust = bend * Math.abs(1 + 0.45 * a.z + 0.25 * a.w);
+    const x = (Math.abs(b.y) * 0.35 + 0.65) * gust;
+    const z = (Math.abs(b.z) * 0.35 + 0.45) * gust;
+    boxes[at] -= x;
+    boxes[at + 1] -= 0.12 * bend;
+    boxes[at + 2] -= z;
+    boxes[at + 3] += x;
+    boxes[at + 5] += z;
   }
 
   // 解析ボリューム光シャフト (add_shaft)。最大 24 本の円柱ビルボードクワッド。
@@ -4238,6 +5499,19 @@ export function createLook(canvasHost, materials = {}, values) {
     return rings.get(key);
   }
   const extras = [];
+  const nextTurn = () => new THREE.Material().id;
+  const nextBirth = () => new THREE.Object3D().id;
+  const shapeTurns = [];
+  const shapeLooks = [];
+  const shapeBirths = [];
+  function shapeTurn(k, kind, shiny, dressed) {
+    const look = kind * 4 + (shiny ? 2 : 0) + (dressed ? 1 : 0);
+    if (shapeLooks[k] !== look) {
+      shapeLooks[k] = look;
+      shapeTurns[k] = nextTurn();
+    }
+    return shapeTurns[k];
+  }
   // 模様の付いた材質は、模様ごと写す (clone は onBeforeCompile を写さない)。
   function copyOf(material) {
     const copy = material.clone();
@@ -4369,8 +5643,7 @@ export function createLook(canvasHost, materials = {}, values) {
   // メッシュ: 番号ごとの元 (glb の scene) と、描く数だけ作って使い回す写し。色や光り方を変える写しだけ材質を写す。
   const templates = [];
   const dynamicTargets = [];
-  const dynPosVec = new THREE.Vector3();
-  const dynNormVec = new THREE.Vector3();
+  const dynVec = new THREE.Vector3();
   const isIdentityMatrix4 = (m) => {
     const e = m.elements;
     return Math.abs(e[0] - 1) < 1e-6 && Math.abs(e[5] - 1) < 1e-6 && Math.abs(e[10] - 1) < 1e-6 && Math.abs(e[15] - 1) < 1e-6 &&
@@ -4379,21 +5652,238 @@ export function createLook(canvasHost, materials = {}, values) {
       Math.abs(e[8]) < 1e-6 && Math.abs(e[9]) < 1e-6 && Math.abs(e[11]) < 1e-6 &&
       Math.abs(e[12]) < 1e-6 && Math.abs(e[13]) < 1e-6 && Math.abs(e[14]) < 1e-6;
   };
-  const copies = [];
+  function prepareStream(id, part) {
+    const { node, geometries, count } = part;
+    const stream = new THREE.InterleavedBuffer(new Float32Array(count * STREAM_WIDE), STREAM_WIDE);
+    stream.setUsage(THREE.DynamicDrawUsage);
+    const position = new THREE.InterleavedBufferAttribute(stream, 3, 0);
+    const normal = new THREE.InterleavedBufferAttribute(stream, 3, 3);
+    for (const geometry of geometries) {
+      geometry.setAttribute("position", position);
+      geometry.setAttribute("normal", normal);
+      if (!part.varied) geometry.deleteAttribute("kegaFactor");
+    }
+    part.stream = stream;
+    if (part.hasNormal) return;
+    const disableFlat = (m) => {
+      if (!m || !m.flatShading) return m;
+      const cloned = m.clone();
+      cloned.flatShading = false;
+      cloned.needsUpdate = true;
+      return cloned;
+    };
+    node.material = Array.isArray(node.material) ? node.material.map(disableFlat) : disableFlat(node.material);
+    for (const copy of [...copiesOf(copies, id), ...copiesOf(looseCopies, id)]) {
+      copy.object.traverse((n) => {
+        if (!n.isMesh || n.geometry !== node.geometry) return;
+        if (!copy.materials) {
+          n.material = node.material;
+          return;
+        }
+        for (const m of [n.material].flat()) {
+          if (!m?.flatShading) continue;
+          m.flatShading = false;
+          m.needsUpdate = true;
+        }
+      });
+    }
+  }
+  function boundStream({ stream: { array }, geometries }) {
+    let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity;
+    for (let at = 0; at < array.length; at += STREAM_WIDE) {
+      const x = array[at], y = array[at + 1], z = array[at + 2];
+      if (x < x0) x0 = x;
+      if (x > x1) x1 = x;
+      if (y < y0) y0 = y;
+      if (y > y1) y1 = y;
+      if (z < z0) z0 = z;
+      if (z > z1) z1 = z;
+    }
+    const wide = Math.hypot(x1 - x0, y1 - y0, z1 - z0) / 2;
+    for (const geometry of geometries) {
+      geometry.boundingSphere ??= new THREE.Sphere();
+      geometry.boundingSphere.center.set((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2);
+      geometry.boundingSphere.radius = wide;
+      geometry.boundingBox ??= new THREE.Box3();
+      geometry.boundingBox.min.set(x0, y0, z0);
+      geometry.boundingBox.max.set(x1, y1, z1);
+    }
+  }
+  const copies = { pools: [], used: [] };
+  const looseCopies = { pools: [], used: [] };
   const tint = new THREE.Color();
-  function meshCopy(id, k) {
-    copies[id] ??= [];
-    let copy = copies[id][k];
+  const lamplit = new THREE.Color();
+  const copiesOf = ({ pools }, id) => pools.slice(id * DRESSES, (id + 1) * DRESSES).flat();
+  const dressOf = (m, specular, fresnel) => (m.coat || m.sway ? 1 : 0) + (m.clip || m.melts ? 2 : 0) + (m.surface ? 4 : 0) + (specular !== 1000 || fresnel !== 1000 ? 8 : 0);
+  function meshCopy({ pools, used }, source, slot) {
+    const k = used[slot] ?? 0;
+    used[slot] = k + 1;
+    const pool = (pools[slot] ??= []);
+    let copy = pool[k];
     if (!copy) {
-      const object = templates[id].clone();
+      const object = source.clone();
       object.matrixAutoUpdate = false;
       object.frustumCulled = false;
       scene.add(object);
       copy = { object, materials: null, key: 0, hadMorphs: false };
-      copies[id][k] = copy;
+      pool[k] = copy;
     }
     copy.object.visible = true;
     return copy;
+  }
+  function hideUnused({ pools, used }) {
+    pools.forEach((pool, slot) => {
+      for (let k = used[slot] ?? 0; k < pool.length; k += 1) pool[k].object.visible = false;
+    });
+  }
+  function copyMaterial(base) {
+    const material = copyOf(base);
+    const diorama = base.userData.kegaDiorama;
+    if (diorama) material.userData.kegaDiorama = makeDiorama(material, diorama.coat.value, diorama.subColor.value);
+    return withCode(material);
+  }
+  function dyeCrowd(parts, hex, glow, specular, fresnel, out, start) {
+    tint.setHex(hex);
+    const lit = shade ? godotTint(lamplit, hex) : tint;
+    let at = start;
+    for (const { material } of parts) {
+      const { color: base, emissive } = material;
+      const shines = glow !== 0 && Boolean(emissive);
+      out[at] = shines ? base.r : base.r * lit.r;
+      out[at + 1] = shines ? base.g : base.g * lit.g;
+      out[at + 2] = shines ? base.b : base.b * lit.b;
+      out[at + 3] = specular;
+      if (!emissive) out.fill(0, at + 4, at + 7);
+      else if (glow > 0) {
+        out[at + 4] = tint.r * (glow / 1000);
+        out[at + 5] = tint.g * (glow / 1000);
+        out[at + 6] = tint.b * (glow / 1000);
+      } else {
+        const power = glow < 0 ? material.emissiveIntensity * ((-glow - 1) / 1000) : material.emissiveIntensity;
+        out[at + 4] = (glow < 0 ? emissive.r * lit.r : emissive.r) * power;
+        out[at + 5] = (glow < 0 ? emissive.g * lit.g : emissive.g) * power;
+        out[at + 6] = (glow < 0 ? emissive.b * lit.b : emissive.b) * power;
+      }
+      out[at + 7] = fresnel;
+      at += 8;
+    }
+  }
+  function dyeShape([{ material: { emissive, emissiveIntensity } }], hex, _glow, specular, fresnel, out, at) {
+    const lit = shade ? godotTint(lamplit, hex) : tint.setHex(hex);
+    out[at] = lit.r;
+    out[at + 1] = lit.g;
+    out[at + 2] = lit.b;
+    out[at + 3] = specular;
+    out[at + 4] = emissive ? emissive.r * emissiveIntensity : 0;
+    out[at + 5] = emissive ? emissive.g * emissiveIntensity : 0;
+    out[at + 6] = emissive ? emissive.b * emissiveIntensity : 0;
+    out[at + 7] = fresnel;
+  }
+  const crowds = makeCrowds({
+    renderer,
+    scene,
+    view,
+    copyMaterial(base, shine) {
+      const material = copyMaterial(base);
+      if (shine) withSpecular(material, shine);
+      return material;
+    },
+    swayed,
+  });
+  opticsPass.crowds = crowds;
+  let crowding = true;
+  let relay = false;
+  let lastMeshes = [];
+  let lastBoxes = [];
+  const shapeBases = new Map();
+  let shapeCrowds = 0;
+  function shapeCrowd(b, kind, surface) {
+    if (!crowding || b.alpha < OPAQUE || b.coat !== undefined || b.sway !== undefined || !steadies.has(kind)) return null;
+    const rough = surface !== undefined && surface.rough >= 0 ? surface.rough : -1;
+    const hole = b.shape === RING ? Math.round((b.d / Math.max(b.w, 1)) * 100) : 0;
+    if (kind >= 256 || rough > 1000 || hole > 100 || !Number.isInteger(rough)) return null;
+    const form = b.shape === RING || b.shape === BALL || b.shape === CYLINDER ? b.shape : BLOCK;
+    const look = kind * 1002 + rough + 1;
+    const key = SHAPE_KEYS + (look * 4 + form) * 101 + hole;
+    const known = crowds.find(key);
+    if (known !== undefined) return known;
+    if (shapeCrowds >= SHAPE_CROWDS) return null;
+    shapeCrowds += 1;
+    if (!shapeBases.has(look)) {
+      const base = copyOf(list[kind]);
+      if (rough >= 0 && "roughness" in base) base.roughness = rough / 1000;
+      if (dioramaActive) base.userData.kegaDiorama = makeDiorama(base);
+      shapeBases.set(look, base);
+    }
+    const node = new THREE.Mesh(form === RING ? ringOf(b.d / Math.max(b.w, 1)) : form === BALL ? ball : form === CYLINDER ? cylinder : box, shapeBases.get(look));
+    const spec = specs[kind];
+    const whole = form === BLOCK && meshes[b.material];
+    node.castShadow = whole ? spec.casts === true : !spec.top && spec.lit !== false;
+    node.receiveShadow = whole ? spec.receives !== false : spec.receives === true;
+    node.renderOrder = spec.top ? 10 : 0;
+    return crowds.hold(key, new THREE.Group().add(node), 0, dyeShape);
+  }
+  function holdMesh(id) {
+    if (crowding && crowds.find(id) === undefined) crowds.hold(id, templates[id], 1, dyeCrowd);
+    return crowds.find(id);
+  }
+  function dropCrowd(id) {
+    if (crowds.drop(id)) relay = true;
+    for (const { object, materials } of copiesOf(looseCopies, id)) {
+      scene.remove(object);
+      materials?.forEach(({ material }) => material.dispose());
+    }
+    for (let dress = 0; dress < DRESSES; dress += 1) delete looseCopies.pools[id * DRESSES + dress];
+  }
+  const crowdable = (m) => crowding && !(m.surface || m.previous || m.clip || m.melts || m.morphs || m.coat || m.sway);
+  const meshBirths = [];
+  const meshBirth = (id, k) => ((meshBirths[id] ??= [])[k] ??= nextBirth());
+  const meshTurns = [];
+  function meshTurn(id, k, painted) {
+    const turns = (meshTurns[id] ??= []);
+    if (!turns[k]) turns[k] = painted ? nextTurn() : 0;
+    return turns[k];
+  }
+  const nodesOf = (object) => {
+    const nodes = [];
+    object.traverse((node) => {
+      if (node.isMesh) nodes.push(node);
+    });
+    return nodes;
+  };
+  const bases = [];
+  const solids = [];
+  const basesOf = (id) => (bases[id] ??= nodesOf(templates[id]));
+  const bares = new Set();
+  const looseBares = new Set();
+  function noteBare(id, birth, middle) {
+    const crowd = crowds.find(id);
+    if (crowd) crowds.among(crowd, birth, middle);
+    if (bares.has(id)) return;
+    bares.add(id);
+    for (const { material } of basesOf(id)) crowds.apart(1, material.id, false);
+  }
+  function turnCopy(copy, id, birth, turn) {
+    copy.nodes ??= nodesOf(copy.object);
+    copy.nodes.forEach((node, at) => {
+      const { userData } = node;
+      const q = userData.part ?? at;
+      userData.turn = turn > 0 ? turn + q / TURN_PARTS : basesOf(id)[q].material.id;
+      userData.birth = birth + q / TURN_PARTS;
+    });
+  }
+  function standApart(copy, m, birth, turn) {
+    if (!crowding || copy.late) return;
+    putSpot(m);
+    if (turn === 0) {
+      noteBare(m.id, birth);
+      return;
+    }
+    const { box, shifts } = (solids[m.id] ??= solidOf(templates[m.id]));
+    const one = crowds.apart(1, turn, false, m.sway);
+    if (box === null) return;
+    const far = (m.morphs ?? []).reduce((sum, { target, weight }) => sum + Math.abs(weight * M) * (shifts[target] ?? 0), 0);
+    crowds.cover(one, box, far);
   }
   const meshBatchPools = new Map();
   const meshBatchUsed = new Map();
@@ -4407,6 +5897,9 @@ export function createLook(canvasHost, materials = {}, values) {
   const batchSources = [];
   function dropBatchSource(id) {
     disposeBatchSource(batchSources, meshBatchPools, meshBatchUsed, scene, id);
+    dropCrowd(id);
+    bases[id] = undefined;
+    solids[id] = undefined;
   }
   function batchSource(id) {
     if (batchSources[id] !== undefined) return batchSources[id];
@@ -4433,6 +5926,15 @@ export function createLook(canvasHost, materials = {}, values) {
     const s = (m.scale * M) / 100000;
     const b = m.basis;
     matrix.set(b[0] * s, b[1] * s, b[2] * s, m.x * M, b[3] * s, b[4] * s, b[5] * s, m.y * M, b[6] * s, b[7] * s, b[8] * s, m.z * M, 0, 0, 0, 1);
+  }
+
+  function putSpot(m) {
+    const s = (m.scale * M) / 100000;
+    const { spot } = crowds;
+    for (let row = 0; row < 3; row += 1) for (let k = 0; k < 3; k += 1) spot[row * 4 + k] = m.basis[row * 3 + k] * s;
+    spot[3] = m.x * M;
+    spot[7] = m.y * M;
+    spot[11] = m.z * M;
   }
 
   function batchable(m) {
@@ -4463,6 +5965,7 @@ export function createLook(canvasHost, materials = {}, values) {
       const object = new THREE.InstancedMesh(source.geometry, source.material, meshBatchCapacity);
       object.castShadow = source.castShadow;
       object.receiveShadow = source.receiveShadow;
+      object.customDepthMaterial = casterFor(source.material, batchCaster);
       object.frustumCulled = false;
       object.renderOrder = source.renderOrder;
       object.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
@@ -4480,6 +5983,19 @@ export function createLook(canvasHost, materials = {}, values) {
       mesh.setMatrixAt(i, meshMatrix);
     }
     markRange(mesh.instanceMatrix, count * 16);
+    mesh.userData.turn = mesh.material.id;
+    if (!crowding) return;
+    if (!entry.materials) {
+      if (mesh.boundingSphere === null) mesh.computeBoundingSphere();
+      noteBare(m.id, mesh.id, mesh.boundingSphere.center);
+      return;
+    }
+    const { box } = (solids[m.id] ??= solidOf(templates[m.id]));
+    const one = crowds.apart(1, mesh.material.id, false);
+    for (let i = 0; box && i < count; i += 1) {
+      putSpot(list[start + i]);
+      crowds.cover(one, box, 0);
+    }
   }
 
   // 光の殻: メッシュの元の写しを殻の材質で描く (メッシュの写しと別に、殻の数だけ作って使い回す)。
@@ -4550,11 +6066,7 @@ export function createLook(canvasHost, materials = {}, values) {
         if (!node.isMesh) return;
         const base = node.material;
         const baseDio = base.userData.kegaDiorama;
-        node.material = base.clone();
-        if (baseDio) {
-          node.material.userData.kegaDiorama = makeDiorama(node.material, baseDio.coat.value, baseDio.subColor.value);
-        }
-        withCode(node.material);
+        node.material = copyMaterial(base);
         copy.materials.push({
           material: node.material,
           color: base.color.clone(),
@@ -4802,12 +6314,13 @@ export function createLook(canvasHost, materials = {}, values) {
         invPos = node.matrixWorld.clone().invert();
         invNorm = new THREE.Matrix3().setFromMatrix4(node.matrixWorld).transpose();
       }
-      parts.push({ node, geometry: node.geometry, count: pos.count, hasNormal: Boolean(norm), invPos, invNorm, posArr: null, normArr: null, posAttr: null, normAttr: null });
+      parts.push({ node, geometries: [node.geometry], count: pos.count, hasNormal: Boolean(norm), varied: true, invPos, invNorm, stream: null });
       total += pos.count;
     });
     templates[id] = object;
-    dynamicTargets[id] = supported && total > 0 ? { kind: "attributes", parts, count: total, prepared: false } : null;
+    dynamicTargets[id] = supported && total > 0 ? { parts, count: total, prepared: false } : null;
     dropBatchSource(id);
+    holdMesh(id);
   }
 
   // 種類ごとの [広がり, 重力 (上が正), 大きくなる量]。0 火花、1 炎、2 しぶき、3 煙。重力は set_burst_motion で替わる。
@@ -4819,8 +6332,11 @@ export function createLook(canvasHost, materials = {}, values) {
     view,
     // boxes: kizu の draw_box の引数をそのまま並べた物。
     setBoxes(boxes) {
+      lastBoxes = boxes;
+      crowds.begin(0);
       for (const mesh of meshes) if (mesh) mesh.count = 0;
       let k = 0;
+      let j = 0;
       let a = 0;
       for (const b of boxes) {
         position.set(b.x * M, b.y * M, b.z * M);
@@ -4849,9 +6365,23 @@ export function createLook(canvasHost, materials = {}, values) {
           }
           continue;
         }
-        const mesh = extra(k, list[b.material] ? b.material : PLAIN, surface, b.coat, b.sway);
+        const kind = list[b.material] ? b.material : PLAIN;
+        const shiny = surface !== undefined && (surface.specular !== 1000 || surface.fresnel !== 1000);
+        const turn = shapeTurn(k, kind, shiny, dioramaActive || b.coat !== undefined || b.sway !== undefined);
+        const birth = (shapeBirths[k] ??= nextBirth());
         k += 1;
+        const crowd = shapeCrowd(b, kind, surface);
+        if (crowd) {
+          if (b.shape === RING) scale.set(b.w * M, 1, b.w * M);
+          putRows(crowds.spot, matrix.compose(position, rotation, scale));
+          crowds.put(crowd, turn, birth, b.color, 0, surface === undefined ? 1000 : surface.specular, surface === undefined ? 1000 : surface.fresnel);
+          continue;
+        }
+        const mesh = extra(j, kind, surface, b.coat, b.sway);
+        j += 1;
         shapeOf(mesh, b);
+        mesh.userData.turn = turn;
+        mesh.userData.birth = birth;
         if (shade) godotTint(mesh.material.color, b.color);
         else mesh.material.color.setHex(b.color);
         const base = list[mesh.userData.kind];
@@ -4862,15 +6392,22 @@ export function createLook(canvasHost, materials = {}, values) {
           mesh.material.needsUpdate = true;
         }
         mesh.material.opacity = b.alpha / OPAQUE;
+        if (crowding && !clear) {
+          const one = crowds.apart(0, turn, specs[kind].top, b.sway);
+          putRows(crowds.spot, matrix.compose(mesh.position, mesh.quaternion, mesh.scale));
+          if (steadies.has(kind)) crowds.cover(one, solidIn(mesh.geometry), 0);
+        }
         const spec = specs[b.material] ?? specs[PLAIN];
         mesh.castShadow = batched ? spec.casts === true : b.alpha >= OPAQUE && !spec.top && spec.lit !== false;
         mesh.receiveShadow = batched ? spec.receives !== false : b.alpha >= OPAQUE && spec.receives === true;
       }
-      for (let i = k; i < extras.length; i += 1) extras[i].visible = false;
+      for (let i = j; i < extras.length; i += 1) extras[i].visible = false;
       for (let i = a; i < adds.length; i += 1) adds[i].visible = false;
       addCodes.count = a;
       for (const mesh of meshes) {
-        if (!mesh || mesh.count === 0) continue;
+        if (!mesh) continue;
+        mesh.visible = mesh.count > 0;
+        if (mesh.count === 0) continue;
         markRange(mesh.instanceMatrix, mesh.count * 16);
         if (mesh.instanceColor) markRange(mesh.instanceColor, mesh.count * 3);
       }
@@ -4889,6 +6426,7 @@ export function createLook(canvasHost, materials = {}, values) {
           spot.distance = l.range * M;
           spot.angle = Math.min(l.cone * M, Math.PI / 2 - 0.01);
           spot.castShadow = l.shadow === 1 && s < SHADOW_SPOTS;
+          spot.shadow.autoUpdate = spot.intensity > 0;
           spot.shadow.normalBias = 0.03 + Math.max(Math.tan(spot.angle) - 1.5, 0) * spot.distance * 0.0024;
           s += 1;
         } else {
@@ -4901,7 +6439,10 @@ export function createLook(canvasHost, materials = {}, values) {
         }
       }
       for (let i = p; i < points.length; i += 1) points[i].intensity = 0;
-      for (let i = s; i < spots.length; i += 1) spots[i].intensity = 0;
+      for (let i = s; i < spots.length; i += 1) {
+        spots[i].intensity = 0;
+        spots[i].shadow.autoUpdate = false;
+      }
     },
     // メッシュを読む: dir の <名前>.glb を番号の順に。透過の材質は描き直しが重いので、薄い半透明に置き換える。
     // 材質の extras の shadow が false の部分は影を落とさない (tools/mesh.py の旗 8 と同じ)。
@@ -4968,107 +6509,36 @@ export function createLook(canvasHost, materials = {}, values) {
         addPart(values[at], end, values.slice(at + 1, at + 16));
       }
       templates[id] = object;
-      dynamicTargets[id] = { kind: "interleaved", buffer: packed, geometries, count: vertices.length / 8 };
+      const count = vertices.length / 8;
+      dynamicTargets[id] = { parts: [{ node: null, geometries, count, hasNormal: true, varied, invPos: null, invNorm: null, stream: null }], count, prepared: false };
       dropBatchSource(id);
+      holdMesh(id);
     },
     updateMeshVertices(id, data, vertexCount) {
       const target = dynamicTargets[id];
-      if (!target || vertexCount <= 0 || target.count !== vertexCount || data.length < vertexCount * 6) return false;
-      if (target.kind === "interleaved") {
-        const dst = target.buffer.array;
-        for (let v = 0; v < vertexCount; v += 1) {
-          const si = v * 6;
-          const di = v * 8;
-          dst[di] = data[si];
-          dst[di + 1] = data[si + 1];
-          dst[di + 2] = data[si + 2];
-          dst[di + 3] = data[si + 3];
-          dst[di + 4] = data[si + 4];
-          dst[di + 5] = data[si + 5];
-        }
-        target.buffer.needsUpdate = true;
-        for (const g of target.geometries) g.boundingSphere = null;
-        return true;
-      }
+      if (!target || vertexCount <= 0 || target.count !== vertexCount || data.length < vertexCount * STREAM_WIDE) return false;
       if (!target.prepared) {
-        for (const part of target.parts) {
-          const posArr = new Float32Array(part.count * 3);
-          const normArr = new Float32Array(part.count * 3);
-          const posAttr = new THREE.BufferAttribute(posArr, 3);
-          const normAttr = new THREE.BufferAttribute(normArr, 3);
-          posAttr.setUsage(THREE.DynamicDrawUsage);
-          normAttr.setUsage(THREE.DynamicDrawUsage);
-          part.geometry.setAttribute("position", posAttr);
-          part.geometry.setAttribute("normal", normAttr);
-          part.posArr = posArr;
-          part.normArr = normArr;
-          part.posAttr = posAttr;
-          part.normAttr = normAttr;
-          if (!part.hasNormal) {
-            const disableFlat = (m) => {
-              if (!m || !m.flatShading) return m;
-              const cloned = m.clone();
-              cloned.flatShading = false;
-              cloned.needsUpdate = true;
-              return cloned;
-            };
-            part.node.material = Array.isArray(part.node.material)
-              ? part.node.material.map(disableFlat)
-              : disableFlat(part.node.material);
-            for (const copy of copies[id] ?? []) {
-              copy.object.traverse((n) => {
-                if (!n.isMesh || n.geometry !== part.geometry) return;
-                if (copy.materials) {
-                  const mats = Array.isArray(n.material) ? n.material : [n.material];
-                  for (const m of mats) {
-                    if (m && m.flatShading) {
-                      m.flatShading = false;
-                      m.needsUpdate = true;
-                    }
-                  }
-                } else {
-                  n.material = part.node.material;
-                }
-              });
-            }
-            dropBatchSource(id);
-          }
-        }
+        for (const part of target.parts) prepareStream(id, part);
+        if (target.parts.some(({ hasNormal }) => !hasNormal)) dropBatchSource(id);
         target.prepared = true;
       }
       let offset = 0;
       for (const part of target.parts) {
-        const { geometry, posArr, normArr, posAttr, normAttr, count, invPos, invNorm } = part;
-        for (let v = 0; v < count; v += 1) {
-          const si = (offset + v) * 6;
-          const pi = v * 3;
-          if (invPos) {
-            dynPosVec.set(data[si], data[si + 1], data[si + 2]).applyMatrix4(invPos);
-            posArr[pi] = dynPosVec.x;
-            posArr[pi + 1] = dynPosVec.y;
-            posArr[pi + 2] = dynPosVec.z;
-          } else {
-            posArr[pi] = data[si];
-            posArr[pi + 1] = data[si + 1];
-            posArr[pi + 2] = data[si + 2];
-          }
-          if (invNorm) {
-            dynNormVec.set(data[si + 3], data[si + 4], data[si + 5]).applyMatrix3(invNorm);
-            if (dynNormVec.lengthSq() > 1e-24) dynNormVec.normalize();
-            normArr[pi] = dynNormVec.x;
-            normArr[pi + 1] = dynNormVec.y;
-            normArr[pi + 2] = dynNormVec.z;
-          } else {
-            normArr[pi] = data[si + 3];
-            normArr[pi + 1] = data[si + 4];
-            normArr[pi + 2] = data[si + 5];
-          }
+        const { count, stream: { array }, invPos, invNorm } = part;
+        const size = count * STREAM_WIDE;
+        if (offset === 0 && data.length === size) array.set(data);
+        else array.set(data.subarray(offset, offset + size));
+        for (let at = 0; invPos && at < size; at += STREAM_WIDE) dynVec.fromArray(array, at).applyMatrix4(invPos).toArray(array, at);
+        for (let at = 3; invNorm && at < size; at += STREAM_WIDE) {
+          dynVec.fromArray(array, at).applyMatrix3(invNorm);
+          if (dynVec.lengthSq() > 1e-24) dynVec.normalize();
+          dynVec.toArray(array, at);
         }
-        posAttr.needsUpdate = true;
-        normAttr.needsUpdate = true;
-        geometry.boundingSphere = null;
-        offset += count;
+        part.stream.needsUpdate = true;
+        boundStream(part);
+        offset += size;
       }
+      crowds.touch(id);
       return true;
     },
     loadMesh,
@@ -5080,7 +6550,30 @@ export function createLook(canvasHost, materials = {}, values) {
       const used = [];
       const auraUsed = [];
       let auras = 0;
+      lastMeshes = list$;
       meshBatchUsed.clear();
+      copies.used.length = 0;
+      looseCopies.used.length = 0;
+      crowds.begin(1);
+      bares.clear();
+      looseBares.clear();
+      const addAuras = (m) => {
+        placeMesh(meshMatrix, m);
+        for (const a of m.auras) {
+          const j = auraUsed[m.id] ?? 0;
+          auraUsed[m.id] = j + 1;
+          const aura = auraCopy(m.id, j);
+          aura.object.matrix.copy(meshMatrix);
+          aura.object.matrixWorldNeedsUpdate = true;
+          aura.uniforms.auraInverse.value.copy(meshMatrix).invert().premultiply(auraScale.makeScale(m.scale * M, m.scale * M, m.scale * M));
+          aura.uniforms.auraColor.value.set(auraLinear((a.color >>> 16) & 255), auraLinear((a.color >>> 8) & 255), auraLinear(a.color & 255), a.strength / 1000);
+          aura.uniforms.auraGlow.value.set(a.width / 1000, a.time / 1000, a.mode, a.blend);
+          aura.nodes.forEach((node, part) => {
+            node.renderOrder = AURA_ORDER + auras * 64 + part;
+          });
+          auras += 1;
+        }
+      };
       for (let index = 0; index < list$.length; index += 1) {
         const m = list$[index];
         if (!templates[m.id]) continue;
@@ -5099,9 +6592,36 @@ export function createLook(canvasHost, materials = {}, values) {
             continue;
           }
         }
+        const specular = m.specular ?? 1000;
+        const fresnel = m.fresnel ?? specular;
         const k = used[m.id] ?? 0;
         used[m.id] = k + 1;
-        const copy = meshCopy(m.id, k);
+        const turn = meshTurn(m.id, k, dioramaActive || Boolean(m.glow !== 0 || m.color !== 0xffffff || specular !== 1000 || fresnel !== 1000 || m.coat || m.sway || m.surface || m.clip || m.melts));
+        const birth = meshBirth(m.id, k);
+        const slot = m.id * DRESSES + dressOf(m, specular, fresnel);
+        const crowd = crowdable(m) ? crowds.find(m.id) ?? holdMesh(m.id) : null;
+        if (crowd && !(crowd.cuts && (gameInputs & 2) !== 0)) {
+          putSpot(m);
+          crowds.put(crowd, turn, birth, m.color, m.glow, specular, fresnel);
+          if (crowd.loose) {
+            const copy = meshCopy(looseCopies, crowd.loose, slot);
+            placeMesh(copy.object.matrix, m);
+            copy.object.matrixWorldNeedsUpdate = true;
+            paint(copy, m.color, m.glow, specular, fresnel);
+            turnCopy(copy, m.id, birth, turn);
+            if (crowd.strict && turn === 0 && !looseBares.has(m.id)) {
+              looseBares.add(m.id);
+              const nodes = basesOf(m.id);
+              copy.nodes.forEach((node, at) => {
+                const base = nodes[node.userData.part ?? at];
+                for (const material of [base.material].flat()) if (!material.transparent) crowds.apart(1, material.id, base.renderOrder > 0);
+              });
+            }
+          }
+          if (m.auras) addAuras(m);
+          continue;
+        }
+        const copy = meshCopy(copies, templates[m.id], slot);
         placeMesh(copy.object.matrix, m);
         copy.object.matrixWorldNeedsUpdate = true;
         if (m.previous || copy.previous) {
@@ -5117,7 +6637,8 @@ export function createLook(canvasHost, materials = {}, values) {
           });
         }
         if ((m.surface || m.clip || m.melts) && !copy.materials) copy.key = undefined;
-        paint(copy, m.color, m.glow, m.specular ?? 1000, m.fresnel ?? m.specular ?? 1000, m.coat, m.sway);
+        paint(copy, m.color, m.glow, specular, fresnel, m.coat, m.sway);
+        turnCopy(copy, m.id, birth, turn);
         if (m.surface && !copy.game) {
           copy.game = {
             gameInverse: { value: new THREE.Matrix4() },
@@ -5154,28 +6675,15 @@ export function createLook(canvasHost, materials = {}, values) {
           applyMorphs(copy.object, m.morphs);
           copy.hadMorphs = hasMorphs;
         }
-        for (const a of m.auras ?? []) {
-          const j = auraUsed[m.id] ?? 0;
-          auraUsed[m.id] = j + 1;
-          const aura = auraCopy(m.id, j);
-          aura.object.matrix.copy(copy.object.matrix);
-          aura.object.matrixWorldNeedsUpdate = true;
-          aura.uniforms.auraInverse.value.copy(copy.object.matrix).invert().premultiply(auraScale.makeScale(m.scale * M, m.scale * M, m.scale * M));
-          aura.uniforms.auraColor.value.set(auraLinear((a.color >>> 16) & 255), auraLinear((a.color >>> 8) & 255), auraLinear(a.color & 255), a.strength / 1000);
-          aura.uniforms.auraGlow.value.set(a.width / 1000, a.time / 1000, a.mode, a.blend);
-          aura.nodes.forEach((node, part) => {
-            node.renderOrder = AURA_ORDER + auras * 64 + part;
-          });
-          auras += 1;
-        }
+        standApart(copy, m, birth, turn);
+        if (m.auras) addAuras(m);
       }
       for (const [source, pool] of meshBatchPools) {
         const usedCount = meshBatchUsed.get(source) ?? 0;
         for (let k = usedCount; k < pool.length; k += 1) pool[k].object.visible = false;
       }
-      copies.forEach((pool, id) => {
-        for (let k = used[id] ?? 0; k < pool.length; k += 1) pool[k].object.visible = false;
-      });
+      hideUnused(copies);
+      hideUnused(looseCopies);
       auraCopies.forEach((pool, id) => {
         for (let k = auraUsed[id] ?? 0; k < pool.length; k += 1) pool[k].object.visible = false;
       });
@@ -5539,6 +7047,17 @@ export function createLook(canvasHost, materials = {}, values) {
       view.updateProjectionMatrix();
     },
     render() {
+      if (relay) {
+        relay = false;
+        this.setBoxes(lastBoxes);
+        this.setMeshes(lastMeshes);
+      }
+      if (crowding && !crowds.usable()) {
+        crowding = false;
+        this.setBoxes(lastBoxes);
+        this.setMeshes(lastMeshes);
+      }
+      crowds.fill();
       opticsPass.motionActive = (gameInputs & 2) !== 0 && opticsPass.moving;
       if (puffDepthNeeded || behindPass.enabled || (gameInputs & 1) || opticsPass.motionActive) opticsPass.renderDepth(renderer);
       else if (activePasses) renderer.getDrawingBufferSize(opticsPass.bufSize);

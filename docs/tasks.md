@@ -101,3 +101,9 @@ kega で「AI が変更 → 検査 → 見つけたミスをルールにする�
 - [x] K93 ゲームの共通シェーダーをメッシュと光学処理の前後に登録し、深度・法線・物体の移動量を使えるようにする。Metal・D3D11・Chrome・WebKit の検査と見本は `engine/tests/shaders`、使い方は `docs/shaders.md`。
 - [x] K94 鳴っている BGM の番号と曲の中の位置を host から渡す `event_music` (38。`watch_music`・`MusicClock`) を Web・Mac・Windows・Roblox に足す。Web で土台より後に読めた BGM の層が鳴らないままだったのと、Mac で BGM が 93 ms 遅れて鳴ること・音の機器が替わった後に BGM とループが鳴らないままだったことも直す (`engine/tests/music_clock`、Windows 機は同じ所の `windows.py`)。
 - [x] K95 Mac の .app の main thread の stack を Windows と同じ `stack_mb` (16 MB から) にし、8 MB を超える App が Finder から開いた時に落ちないようにする。コンパイルに失敗した `build <ゲーム> mac` が成功で終わるのと、模型を焼けなかった `build` が同じ名前の環境変数のフォルダを消し得るのも直す (`tools/mac_stack.py`、検査は `engine/tests/mac_stack.py`・`engine/tests/build_failure.py`)。
+- [x] K96 描画を測って速くする: 合成場面で base と交互に測る `engine/tests/render_mixed` を足し、上位の重さを直す。Mac はメッシュの計算を 1 コマに 1 回にして定数をリングの buffer から渡し、要る計算だけの fragment と影の専用 pipeline を選び、2D の塗った絵と行の形を覚え、pipeline を並列に作る。Mac と Windows は材質の画像の表・拡大縮小する字・折り返す字を写さずに読む。Web は不透明のメッシュと形をまとめて描き (`makeCrowds`)、動く頂点を途中の写し無しで送り、binding は App を写さずに借りる (`heap_box`)。画像は前とバイトまで同じ (値は docs/code-notes.md の「描画の速さを測る」。Web の描く順は `engine/tests/draw_order`、丸ごとの写しは `engine-no-struct-copy` ルールと `render_mixed` が見る)。
+- [ ] K97 Web の模型の材質の番号を、画像を読み終わった順ではなく glb の中の順に決める (今は、画像の数が違う材質の面が同じ平面に重なる模型で、前に見える面が起動ごとに入れ替わる)
+- [ ] K98 `shade_style_compatibility_shadow()` と `shadow_near` を一緒に使うと Web の shader がコンパイルできないのを直す
+- [ ] K99 kizu 本体: `unsafe p.*.field`・`with rows[0] |v|`・大きな field の引数渡しが構造体を丸ごと写すのを、使う所だけ読むようにする (今は kega の側で書き方とルールで避けている。docs/code-notes.md の「構造体を丸ごと写す書き方」)
+- [ ] K100 `./kega video` の mp4 を、Mac でも同じ入力列からバイトまで同じにする (ハードウェアのエンコーダ `h264_videotoolbox` は同じコマからも毎回違うファイルを作る。コマの画素は同じ)
+- [ ] K101 Web で `set_mesh_clip_plane` で切ったメッシュに、共鳴 (`set_resonance`) を後から使い始めると切断が消えるのを直す (始めから共鳴を使っていれば切れる)

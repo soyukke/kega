@@ -1411,6 +1411,11 @@ struct Shaped {
 }
 
 fn shape_line(o: Objc, canvas: Canvas, name: usize, bytes: []u8, size: f64) -> Shaped {
+    let line_key = line_keys(name, bytes, size);
+    let kept = kept_line(canvas, line_key);
+    if kept.line != 0 {
+        return kept;
+    }
     let font = cached_ct_font(canvas, name, size);
     var keys = [2]usize{ canvas.key_ns_font, canvas.key_ct_fg };
     var values = [2]usize{ font, canvas.from_context };
@@ -1432,7 +1437,9 @@ fn shape_line(o: Objc, canvas: Canvas, name: usize, bytes: []u8, size: f64) -> S
     var leading = [1]Number{ Number { value: 0.0 } };
     // SAFETY: line is valid and the three outputs live for the call.
     let width = unsafe CTLineGetTypographicBounds(line, ffi_mut_slot_ptr<Number>(var ascent), ffi_mut_slot_ptr<Number>(var descent), ffi_mut_slot_ptr<Number>(var leading));
-    return Shaped { line: line, width: width, cap: cap };
+    let shaped = Shaped { line: line, width: width, cap: cap };
+    keep_line(canvas, line_key, shaped);
+    return shaped;
 }
 
 fn address_of_words(words: []usize) -> usize {
@@ -1660,36 +1667,30 @@ fn picture_fill(canvas: Canvas, it: Overlay, i: i64) -> bool {
     if canvas.picture == 0 {
         return false;
     }
-    // SAFETY: picture is one zeroed Overlay from calloc kept for the canvas's life; only the drawing thread fills and reads it.
-    let p = unsafe ptr_from_int<ptr<Overlay>>(canvas.picture);
-    // SAFETY: as above; no other reference to it is live while it is filled.
+    var bx = heap_box<Overlay>(canvas.picture);
     {
-        var item = unsafe p.*;
+        var item = bx.borrow_mut();
         picture_item(it, i, var item);
-        unsafe p.* = item;
-        return true;
     }
+    mem::leak<mem::Box<Overlay>>(move bx);
+    return true;
 }
 
 fn picture_box(o: Objc, canvas: Canvas, it: Overlay, i: i64, s: f64, texts: Words) -> PaintBox {
     if !picture_fill(canvas, it, i) {
         return empty_box();
     }
-    // SAFETY: picture_fill wrote one Overlay at picture.
-    let p = unsafe ptr_from_int<ptr<const Overlay>>(canvas.picture);
-    // SAFETY: as above.
-    let item_storage = unsafe view_from_ptr(p, 1);
-    with item_storage[0] |item| {
-        let r = text_reach(o, canvas, item, 0, s, texts);
-        if !r.shown {
-            return empty_box();
-        }
-        let k = text_picture_scale(it, i);
-        let pad = cast<f64>(picture_step(picture_level(picture_pixel_scale(it, i)))) + 1.0;
-        let sx = text_scale_x(it, i) * k;
-        let sy = text_scale_y(it, i) * k;
-        return turned_box(canvas.width, canvas.height, picture_spot_x(it, i, s), picture_spot_y(it, i, s), it.rot[i], (r.left - pad) * sx, (r.up - pad) * sy, (r.right + pad) * sx, (r.down + pad) * sy);
+    let bx = heap_box<Overlay>(canvas.picture);
+    let r = text_reach(o, canvas, bx.borrow(), 0, s, texts);
+    mem::leak<mem::Box<Overlay>>(move bx);
+    if !r.shown {
+        return empty_box();
     }
+    let k = text_picture_scale(it, i);
+    let pad = cast<f64>(picture_step(picture_level(picture_pixel_scale(it, i)))) + 1.0;
+    let sx = text_scale_x(it, i) * k;
+    let sy = text_scale_y(it, i) * k;
+    return turned_box(canvas.width, canvas.height, picture_spot_x(it, i, s), picture_spot_y(it, i, s), it.rot[i], (r.left - pad) * sx, (r.up - pad) * sy, (r.right + pad) * sx, (r.down + pad) * sy);
 }
 
 fn draw_text_lines(o: Objc, canvas: Canvas, g: usize, it: Overlay, i: i64, s: f64, t: TextLayout, draw_alpha: i32) -> void {
@@ -1763,27 +1764,27 @@ fn draw_picture_text(o: Objc, canvas: Canvas, it: Overlay, i: i64, s: f64, texts
     if !picture_fill(canvas, it, i) {
         return;
     }
-    // SAFETY: picture_fill wrote one Overlay at picture.
-    let p = unsafe ptr_from_int<ptr<const Overlay>>(canvas.picture);
-    // SAFETY: as above.
-    let item_storage = unsafe view_from_ptr(p, 1);
-    with item_storage[0] |item| {
-        let t = text_layout(o, canvas, item, 0, s, texts, raw);
-        if t.length == 0 {
-            return;
-        }
-        let g = canvas.context;
-        let k = text_picture_scale(it, i);
-        // SAFETY: g is a valid context; draw_text runs inside the item's save.
-        unsafe CGContextTranslateCTM(g, picture_spot_x(it, i, s), picture_spot_y(it, i, s));
-        if it.rot[i] != 0 {
-            // SAFETY: as above.
-            unsafe CGContextRotateCTM(g, cast<f64>(it.rot[i]) / 1000.0);
-        }
-        // SAFETY: as above.
-        unsafe CGContextScaleCTM(g, text_scale_x(it, i) * k, text_scale_y(it, i) * k);
-        draw_text_lines(o, canvas, g, item, 0, s, t, it.alpha[i]);
+    let bx = heap_box<Overlay>(canvas.picture);
+    draw_picture_item(o, canvas, it, i, bx.borrow(), s, texts, raw);
+    mem::leak<mem::Box<Overlay>>(move bx);
+}
+
+fn draw_picture_item(o: Objc, canvas: Canvas, it: Overlay, i: i64, item: Overlay, s: f64, texts: Words, raw: ViewerText) -> void {
+    let t = text_layout(o, canvas, item, 0, s, texts, raw);
+    if t.length == 0 {
+        return;
     }
+    let g = canvas.context;
+    let k = text_picture_scale(it, i);
+    // SAFETY: g is a valid context; draw_text runs inside the item's save.
+    unsafe CGContextTranslateCTM(g, picture_spot_x(it, i, s), picture_spot_y(it, i, s));
+    if it.rot[i] != 0 {
+        // SAFETY: as above.
+        unsafe CGContextRotateCTM(g, cast<f64>(it.rot[i]) / 1000.0);
+    }
+    // SAFETY: as above.
+    unsafe CGContextScaleCTM(g, text_scale_x(it, i) * k, text_scale_y(it, i) * k);
+    draw_text_lines(o, canvas, g, item, 0, s, t, it.alpha[i]);
 }
 
 fn icon_size(canvas: Canvas, id: i64, size: f64) -> f64 {

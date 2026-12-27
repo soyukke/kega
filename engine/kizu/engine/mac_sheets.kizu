@@ -1,0 +1,629 @@
+import std::float;
+import std::math;
+import std::mem;
+
+extern "c" fn CFRetain(object: usize) -> usize
+extern "c" fn memset(destination: usize, value: i32, length: usize) -> usize
+fn sheet_slots() -> i64 {
+    return 1024;
+}
+
+fn sheet_slots_kept() -> i64 {
+    return 256;
+}
+
+fn sheet_tick() -> i64 {
+    return 8192;
+}
+
+fn line_slots() -> i64 {
+    return 512;
+}
+
+struct SheetQuad {
+    tex: usize,
+    ox: f64,
+    oy: f64,
+    w: i64,
+    h: i64,
+    u: f64,
+    v: f64,
+    at_x: f64,
+    at_y: f64,
+}
+
+fn no_quad() -> SheetQuad {
+    return SheetQuad { tex: 0, ox: 0.0, oy: 0.0, w: 0, h: 0, u: 1.0, v: 1.0, at_x: 0.0, at_y: 0.0 };
+}
+
+fn fnv_mix(h: u64, v: u64) -> u64 {
+    return (h ^ v) * 1099511628211;
+}
+
+fn hash_bytes(seeds: [2]u64, data: []u8) -> [2]u64 {
+    var h1 = seeds[0];
+    var h2 = seeds[1];
+    for 0..mem::len(data) |k| {
+        let v = cast<u64>(data[k]);
+        h1 = (h1 ^ v) * 1099511628211;
+        h2 = (h2 ^ v) * 1099511628211;
+    }
+    return [2]u64{ h1, h2 };
+}
+
+fn hash_fields(seeds: [2]u64, fields: []u64) -> [2]u64 {
+    var h1 = seeds[0];
+    var h2 = seeds[1];
+    for 0..mem::count<u64>(fields) |k| {
+        h1 = (h1 ^ fields[k]) * 1099511628211;
+        h2 = (h2 ^ fields[k] ^ (cast<u64>(k) * 2654435761)) * 1099511628211;
+    }
+    return [2]u64{ h1, h2 };
+}
+
+fn line_keys(name: usize, bytes: []u8, size: f64) -> [2]u64 {
+    let fields = [3]u64{ cast<u64>(name), float::bits(size), cast<u64>(mem::len(bytes)) };
+    let view = fields.as_slice();
+    return hash_bytes(hash_fields([2]u64{ 4695981039346656037, 7099511628211000001 }, view), bytes);
+}
+
+fn kept_line(canvas: Canvas, keys: [2]u64) -> Shaped {
+    if canvas.gpu_cache != 0 {
+        let rows = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const SheetRows>>(sheet_rows_at(canvas.gpu_cache)), 1);
+        let k = cast<i64>(keys[0] % cast<u64>(line_slots()));
+        if rows[0].line_ref[k] != 0 and rows[0].line_h1[k] == keys[0] and rows[0].line_h2[k] == keys[1] {
+            return Shaped { line: unsafe CFRetain(rows[0].line_ref[k]), width: rows[0].line_width[k], cap: rows[0].line_cap[k] };
+        }
+    }
+    return Shaped { line: 0, width: 0.0, cap: 0.0 };
+}
+
+fn keep_line(canvas: Canvas, keys: [2]u64, shaped: Shaped) -> void {
+    if canvas.gpu_cache == 0 or shaped.line == 0 {
+        return;
+    }
+    var rows = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<SheetRows>>(sheet_rows_at(canvas.gpu_cache)), 1);
+    let k = cast<i64>(keys[0] % cast<u64>(line_slots()));
+    if rows[0].line_ref[k] != 0 {
+        unsafe CFRelease(rows[0].line_ref[k]);
+    }
+    rows[0].line_h1[k] = keys[0];
+    rows[0].line_h2[k] = keys[1];
+    rows[0].line_ref[k] = unsafe CFRetain(shaped.line);
+    rows[0].line_width[k] = shaped.width;
+    rows[0].line_cap[k] = shaped.cap;
+}
+
+fn drop_lines(var rows: []SheetRows) -> void {
+    for 0..line_slots() |k| {
+        if rows[0].line_ref[k] != 0 {
+            unsafe CFRelease(rows[0].line_ref[k]);
+            rows[0].line_ref[k] = 0;
+        }
+    }
+}
+
+fn drop_sheets(o: Objc, cache: []CanvasGpuCache, var rows: []SheetRows) -> void {
+    for 0..cache[0].sheet_count |k| {
+        if rows[0].tex[k] != 0 {
+            send0(o, rows[0].tex[k], c"release");
+            rows[0].tex[k] = 0;
+        }
+    }
+}
+
+fn start_sheets(var canvas: Canvas) -> void {
+    let addr = ensure_gpu_cache(var canvas);
+    if addr != 0 {
+        var cache = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<CanvasGpuCache>>(addr), 1);
+        cache[0].clock = (cache[0].clock / sheet_tick() + 1) * sheet_tick();
+    }
+}
+
+fn sheet_quad(rows: []SheetRows, k: i64, at_x: f64, at_y: f64) -> SheetQuad {
+    let w = cast<i64>(rows[0].w[k]);
+    let h = cast<i64>(rows[0].h[k]);
+    let u = cast<f64>(w) / cast<f64>(rows[0].cols[k]);
+    let v = cast<f64>(h) / cast<f64>(rows[0].rows[k]);
+    return SheetQuad { tex: rows[0].tex[k], ox: cast<f64>(rows[0].ox[k]), oy: cast<f64>(rows[0].oy[k]), w: w, h: h, u: u, v: v, at_x: at_x, at_y: at_y };
+}
+
+fn sheet_bucket(key: u64) -> i64 {
+    return cast<i64>((key ^ (key >> 32)) % cast<u64>(sheet_slots()));
+}
+
+fn find_sheet(var cache: []CanvasGpuCache, var rows: []SheetRows, keys: [2]u64) -> i64 {
+    var at = cast<i64>(rows[0].head[sheet_bucket(keys[0])]) - 1;
+    while at >= 0 {
+        if rows[0].h1[at] == keys[0] and rows[0].h2[at] == keys[1] {
+            let now = cache[0].clock + 1;
+            cache[0].clock = now;
+            rows[0].used[at] = now;
+            return at;
+        }
+        at = cast<i64>(rows[0].next[at]) - 1;
+    }
+    return -1;
+}
+
+fn unlink_sheet(var rows: []SheetRows, k: i64) -> void {
+    let bucket = sheet_bucket(rows[0].h1[k]);
+    var at = cast<i64>(rows[0].head[bucket]) - 1;
+    if at == k {
+        rows[0].head[bucket] = rows[0].next[k];
+        return;
+    }
+    while at >= 0 {
+        let next = cast<i64>(rows[0].next[at]) - 1;
+        if next == k {
+            rows[0].next[at] = rows[0].next[k];
+            return;
+        }
+        at = next;
+    }
+}
+
+fn drop_sheet(o: Objc, var cache: []CanvasGpuCache, var rows: []SheetRows, k: i64) -> void {
+    unlink_sheet(var rows, k);
+    send0(o, rows[0].tex[k], c"release");
+    rows[0].tex[k] = 0;
+    cache[0].sheet_bytes = cache[0].sheet_bytes - cast<i64>(rows[0].cols[k]) * cast<i64>(rows[0].rows[k]) * 4;
+    rows[0].next[k] = cast<i32>(cache[0].sheet_free);
+    cache[0].sheet_free = k + 1;
+}
+
+fn oldest_sheet(cache: []CanvasGpuCache, rows: []SheetRows, limit: i64) -> i64 {
+    var found = -1;
+    var oldest = limit;
+    for 0..cache[0].sheet_count |k| {
+        if rows[0].used[k] < oldest and rows[0].tex[k] != 0 {
+            oldest = rows[0].used[k];
+            found = k;
+        }
+    }
+    return found;
+}
+
+fn done_tick(cache: []CanvasGpuCache) -> i64 {
+    return (cache[0].clock / sheet_tick() - 3) * sheet_tick();
+}
+
+fn spare_sheet(var cache: []CanvasGpuCache, var rows: []SheetRows, wide: i64, tall: i64) -> i64 {
+    let limit = done_tick(cache);
+    let count = cache[0].sheet_count;
+    let hand = cache[0].sheet_hand;
+    let cols = cast<i32>(wide);
+    let lines = cast<i32>(tall);
+    for 0..count |n| {
+        let k = (hand + n) % count;
+        if rows[0].used[k] < limit and rows[0].cols[k] == cols and rows[0].rows[k] == lines and rows[0].tex[k] != 0 {
+            cache[0].sheet_hand = k + 1;
+            unlink_sheet(var rows, k);
+            return k;
+        }
+    }
+    return -1;
+}
+
+fn sheet_stride(wide: i64) -> i64 {
+    return (wide * 4 + 255) / 256 * 256;
+}
+
+fn sheet_texture(o: Objc, buffer: usize, wide: i64, tall: i64) -> usize {
+    let f = unsafe cast<extern "c" fn(usize, usize, usize, usize, usize, bool) -> usize>(unsafe ptr_from_int<ptr<const u8>>(o.send));
+    let desc = unsafe f(class(c"MTLTextureDescriptor"), sel(c"texture2DDescriptorWithPixelFormat:width:height:mipmapped:"), 80, cast<usize>(wide), cast<usize>(tall), false);
+    send1(o, desc, c"setUsage:", 1);
+    send1(o, desc, c"setStorageMode:", 0);
+    return send3(o, buffer, c"newTextureWithDescriptor:offset:bytesPerRow:", desc, 0, cast<usize>(sheet_stride(wide)));
+}
+
+fn take_sheet(o: Objc, device: usize, var cache: []CanvasGpuCache, var rows: []SheetRows, wide: i64, tall: i64, room: i64) -> i64 {
+    let need = wide * tall * 4;
+    if cache[0].sheet_count >= sheet_slots_kept() or cache[0].sheet_bytes + need > room {
+        let spare = spare_sheet(var cache, var rows, wide, tall);
+        if spare >= 0 {
+            return spare;
+        }
+    }
+    while cache[0].sheet_bytes + need > room {
+        let old = oldest_sheet(cache, rows, done_tick(cache));
+        if old < 0 {
+            break;
+        }
+        drop_sheet(o, var cache, var rows, old);
+    }
+    if cache[0].sheet_free == 0 and cache[0].sheet_count >= sheet_slots() {
+        let old = oldest_sheet(cache, rows, cache[0].clock + 1);
+        drop_sheet(o, var cache, var rows, old);
+    }
+    let buffer = send2(o, device, c"newBufferWithLength:options:", cast<usize>(sheet_stride(wide) * tall), 0);
+    if buffer == 0 {
+        return -1;
+    }
+    let tex = sheet_texture(o, buffer, wide, tall);
+    let data = send0(o, buffer, c"contents");
+    send0(o, buffer, c"release");
+    if tex == 0 {
+        return -1;
+    }
+    var k = cache[0].sheet_free - 1;
+    if k >= 0 {
+        cache[0].sheet_free = cast<i64>(rows[0].next[k]);
+    } else {
+        k = cache[0].sheet_count;
+        cache[0].sheet_count = k + 1;
+    }
+    rows[0].tex[k] = tex;
+    rows[0].data[k] = data;
+    rows[0].cols[k] = cast<i32>(wide);
+    rows[0].rows[k] = cast<i32>(tall);
+    cache[0].sheet_bytes = cache[0].sheet_bytes + need;
+    return k;
+}
+
+fn write_sheet(into: usize, stride: i64, from: usize, row: i64, width: i64, height: i64) -> void {
+    for 0..height |y| {
+        let _ = unsafe memcpy(into + cast<usize>(y * stride), from + cast<usize>(y * row * 4), cast<usize>(width * 4));
+    }
+}
+
+fn keep_sheet(var cache: []CanvasGpuCache, var rows: []SheetRows, k: i64, keys: [2]u64, ox: f64, oy: f64, w: i64, h: i64) -> void {
+    let bucket = sheet_bucket(keys[0]);
+    let now = cache[0].clock + 1;
+    cache[0].clock = now;
+    rows[0].used[k] = now;
+    rows[0].h1[k] = keys[0];
+    rows[0].h2[k] = keys[1];
+    rows[0].ox[k] = cast<f32>(ox);
+    rows[0].oy[k] = cast<f32>(oy);
+    rows[0].w[k] = cast<i32>(w);
+    rows[0].h[k] = cast<i32>(h);
+    rows[0].next[k] = rows[0].head[bucket];
+    rows[0].head[bucket] = cast<i32>(k + 1);
+}
+
+fn sheet_room(canvas: Canvas) -> i64 {
+    return 33554432 + canvas.width * canvas.height * 8;
+}
+
+fn put_sheet(o: Objc, gpu: Gpu, canvas: Canvas, var cache: []CanvasGpuCache, var rows: []SheetRows, keys: [2]u64, data: usize, row: i64, ox: f64, oy: f64, w: i64, h: i64, loose: bool) -> i64 {
+    var wide = w;
+    var tall = h;
+    if loose {
+        wide = (w + 63) / 64 * 64;
+        tall = (h + 15) / 16 * 16;
+    }
+    let k = take_sheet(o, gpu.device, var cache, var rows, wide, tall, sheet_room(canvas));
+    if k < 0 {
+        return -1;
+    }
+    write_sheet(rows[0].data[k], sheet_stride(wide), data, row, math::min<i64>(w + 1, wide), math::min<i64>(h + 1, tall));
+    keep_sheet(var cache, var rows, k, keys, ox, oy, w, h);
+    return k;
+}
+
+fn wipe_scratch(data: usize, row: i64, width: i64, height: i64) -> void {
+    for 0..height |y| {
+        let _ = unsafe memset(data + cast<usize>(y * row * 4), 0, cast<usize>(width * 4));
+    }
+}
+
+fn ensure_scratch(var cache: []CanvasGpuCache, space: usize, width: i64, height: i64) -> bool {
+    if width <= 0 or height <= 0 {
+        return false;
+    }
+    if cache[0].scratch_ctx == 0 or cache[0].scratch_w < width or cache[0].scratch_h < height {
+        if cache[0].scratch_ctx != 0 {
+            unsafe CGContextRelease(cache[0].scratch_ctx);
+            cache[0].scratch_ctx = 0;
+            cache[0].scratch_data = 0;
+        }
+        let nw = math::max<i64>(width, math::max<i64>(cache[0].scratch_w, 512));
+        let nh = math::max<i64>(height, math::max<i64>(cache[0].scratch_h, 256));
+        let ctx = unsafe CGBitmapContextCreate(0, cast<usize>(nw), cast<usize>(nh), 8, cast<usize>(nw * 4), space, 8194);
+        if ctx == 0 {
+            return false;
+        }
+        unsafe CGContextTranslateCTM(ctx, 0.0, cast<f64>(nh));
+        unsafe CGContextScaleCTM(ctx, 1.0, -1.0);
+        unsafe CGContextSetTextMatrix(ctx, CGAffine { a: 1.0, b: 0.0, c: 0.0, d: -1.0, tx: 0.0, ty: 0.0 });
+        cache[0].scratch_ctx = ctx;
+        cache[0].scratch_data = unsafe CGBitmapContextGetData(ctx);
+        cache[0].scratch_w = nw;
+        cache[0].scratch_h = nh;
+    }
+    wipe_scratch(cache[0].scratch_data, cache[0].scratch_w, width, height);
+    return true;
+}
+
+fn text_quad_keys(canvas: Canvas, it: Overlay, i: i64, s: f64, t: TextLayout) -> [2]u64 {
+    let all = t.buffer.as_bytes();
+    let fields = [18]u64{
+        cast<u64>(t.name),
+        float::bits(t.size),
+        cast<u64>(it.color[i]),
+        float::bits(cast<f64>(it.line[i]) / 10.0 * s),
+        cast<u64>(it.stroke[i]),
+        cast<u64>(it.shadow[i]),
+        float::bits(cast<f64>(it.shadow_x[i]) / 10.0 * s),
+        float::bits(cast<f64>(it.shadow_y[i]) / 10.0 * s),
+        cast<u64>(it.align[i]),
+        float::bits(cast<f64>(it.w[i]) * s),
+        cast<u64>(it.dash[i]),
+        cast<u64>(it.text_cell),
+        float::bits(text_scale_x(it, i)),
+        float::bits(text_scale_y(it, i)),
+        cast<u64>(canvas.image_epoch),
+        cast<u64>(t.lines),
+        cast<u64>(it.line_step[i]),
+        cast<u64>(t.length),
+    };
+    let view = fields.as_slice();
+    var keys = hash_fields([2]u64{ 4695981039346656037, 7099511628211000001 }, view);
+    if t.lines > 1 {
+        for 0..t.lines |k| {
+            keys[0] = fnv_mix(keys[0], cast<u64>(t.starts[k] * 4096 + t.ends[k]));
+            keys[1] = fnv_mix(keys[1], cast<u64>(t.ends[k] * 4096 + t.starts[k]));
+        }
+    }
+    return hash_bytes(keys, all[0..t.length]);
+}
+
+struct Drawn {
+    ox: f64,
+    oy: f64,
+    w: i64,
+    h: i64,
+    ok: bool,
+}
+
+fn draw_text_scratch(o: Objc, canvas: Canvas, var cache: []CanvasGpuCache, it: Overlay, i: i64, s: f64, t: TextLayout, phase: CGPoint) -> Drawn {
+    let all = t.buffer.as_bytes();
+    let sx = text_scale_x(it, i);
+    let sy = text_scale_y(it, i);
+    let line_w = cast<f64>(it.line[i]) / 10.0 * s;
+    let sh_x = cast<f64>(it.shadow_x[i]) / 10.0 * s;
+    let sh_y = cast<f64>(it.shadow_y[i]) / 10.0 * s;
+    var widest = 0.0;
+    for 0..t.lines |k| {
+        widest = math::max<f64>(widest, rich_width(o, canvas, t.name, all[t.starts[k]..t.ends[k]], t.size));
+    }
+    var x0 = -widest / 2.0;
+    if it.align[i] == 0 {
+        x0 = 0.0;
+    } else if it.align[i] == 2 {
+        x0 = -widest;
+    }
+    let top = -cast<f64>(t.lines - 1) * t.size * text_line_step(it, i) / 2.0;
+    let grow = t.size * 0.65 + math::abs<f64>(line_w) + 4.0;
+    var left = x0 - grow;
+    var right = x0 + widest + grow;
+    var up = top - t.size * 0.55 - grow;
+    if has_ruby(all[0..t.length]) {
+        up = up - t.size * 0.42;
+    }
+    var down = top + cast<f64>(t.lines - 1) * t.size * text_line_step(it, i) + t.size * 0.55 + grow;
+    if it.shadow_x[i] != 0 or it.shadow_y[i] != 0 {
+        left = math::min<f64>(left, left + sh_x);
+        right = math::max<f64>(right, right + sh_x);
+        up = math::min<f64>(up, up + sh_y);
+        down = math::max<f64>(down, down + sh_y);
+    }
+    let ox = math::floor<f64>(left * sx + phase.x);
+    let oy = math::floor<f64>(up * sy + phase.y);
+    let bw = math::clamp<i64>(cast<i64>(math::ceil<f64>(right * sx + phase.x) - ox), 1, 4096);
+    let bh = math::clamp<i64>(cast<i64>(math::ceil<f64>(down * sy + phase.y) - oy), 1, 4096);
+    if !ensure_scratch(var cache, canvas.space, bw + 1, bh + 1) {
+        return Drawn { ox: 0.0, oy: 0.0, w: 0, h: 0, ok: false };
+    }
+    let g = cache[0].scratch_ctx;
+    unsafe CGContextSaveGState(g);
+    unsafe CGContextTranslateCTM(g, phase.x - ox, phase.y - oy);
+    if text_scaled(it, i) {
+        unsafe CGContextScaleCTM(g, sx, sy);
+    }
+    draw_text_lines(o, canvas, g, it, i, s, t, 1000);
+    unsafe CGContextRestoreGState(g);
+    return Drawn { ox: ox, oy: oy, w: bw, h: bh, ok: true };
+}
+
+fn cached_text_quad(o: Objc, gpu: Gpu, var canvas: Canvas, it: Overlay, i: i64, s: f64, texts: Words, raw: ViewerText) -> SheetQuad {
+    let addr = ensure_gpu_cache(var canvas);
+    if addr == 0 or text_hidden(it, i) {
+        return no_quad();
+    }
+    let t = text_layout(o, canvas, it, i, s, texts, raw);
+    if t.length == 0 {
+        return no_quad();
+    }
+    var at_x = t.at_x;
+    var at_y = t.at_y;
+    if it.grid > 0 {
+        let step = cast<f64>(canvas.height) / cast<f64>(it.grid);
+        at_x = ov_on_grid(cast<f64>(it.x[i]) * s, step);
+        at_y = ov_on_grid(cast<f64>(it.y[i]) * s, step);
+    }
+    var phase = CGPoint { x: 0.0, y: 0.0 };
+    if it.rot[i] == 0 {
+        let x = math::round<f64>(at_x * 4.0) / 4.0;
+        let y = math::round<f64>(at_y * 4.0) / 4.0;
+        at_x = math::floor<f64>(x);
+        at_y = math::floor<f64>(y);
+        phase = CGPoint { x: x - at_x, y: y - at_y };
+    }
+    var cache = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<CanvasGpuCache>>(addr), 1);
+    var rows = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<SheetRows>>(sheet_rows_at(addr)), 1);
+    let base = text_quad_keys(canvas, it, i, s, t);
+    let turned = it.rot[i] != 0;
+    let phase_key = if turned { cast<u64>(64) } else { cast<u64>(phase.x * 4.0 + phase.y * 16.0) };
+    let keys = [2]u64{ fnv_mix(base[0], phase_key), fnv_mix(base[1], phase_key) };
+    var k = find_sheet(var cache, var rows, keys);
+    if k < 0 {
+        let drawn = draw_text_scratch(o, canvas, var cache, it, i, s, t, phase);
+        if !drawn.ok {
+            return no_quad();
+        }
+        let data = cache[0].scratch_data;
+        let row = cache[0].scratch_w;
+        k = put_sheet(o, gpu, canvas, var cache, var rows, keys, data, row, drawn.ox, drawn.oy, drawn.w, drawn.h, !turned);
+        if k < 0 {
+            return no_quad();
+        }
+    }
+    return sheet_quad(rows, k, at_x, at_y);
+}
+
+fn picture_text_quad(o: Objc, gpu: Gpu, var canvas: Canvas, it: Overlay, i: i64, s: f64, texts: Words, raw: ViewerText) -> SheetQuad {
+    let addr = ensure_gpu_cache(var canvas);
+    if addr == 0 or text_hidden(it, i) or !picture_fill(canvas, it, i) {
+        return no_quad();
+    }
+    let bx = heap_box<Overlay>(canvas.picture);
+    let quad = picture_item_quad(o, gpu, var canvas, it, i, bx.borrow(), s, texts, raw, addr);
+    mem::leak<mem::Box<Overlay>>(move bx);
+    return quad;
+}
+
+fn picture_item_quad(o: Objc, gpu: Gpu, var canvas: Canvas, it: Overlay, i: i64, item: Overlay, s: f64, texts: Words, raw: ViewerText, addr: usize) -> SheetQuad {
+    let t = text_layout(o, canvas, item, 0, s, texts, raw);
+    if t.length == 0 {
+        return no_quad();
+    }
+    let level = picture_level(picture_pixel_scale(it, i));
+    let step = picture_step(level);
+    let base = text_quad_keys(canvas, item, 0, s, t);
+    let keys = [2]u64{ fnv_mix(base[0], 5784240706584592384 + cast<u64>(level)), fnv_mix(base[1], 8022916924116329800 + cast<u64>(level)) };
+    var at_x = picture_spot_x(it, i, s);
+    var at_y = picture_spot_y(it, i, s);
+    if it.grid > 0 {
+        let grid = cast<f64>(canvas.height) / cast<f64>(it.grid);
+        at_x = ov_on_grid(cast<f64>(it.x[i]) * s, grid);
+        at_y = ov_on_grid(cast<f64>(it.y[i]) * s, grid);
+    }
+    var cache = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<CanvasGpuCache>>(addr), 1);
+    var rows = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<SheetRows>>(sheet_rows_at(addr)), 1);
+    var k = find_sheet(var cache, var rows, keys);
+    if k < 0 {
+        let drawn = draw_text_scratch(o, canvas, var cache, item, 0, s, t, CGPoint { x: 0.0, y: 0.0 });
+        if !drawn.ok {
+            return no_quad();
+        }
+        let made = picture_level_pixels(cache[0].scratch_data, cache[0].scratch_w, drawn.w, drawn.h, level);
+        if made == 0 {
+            return no_quad();
+        }
+        let lw = picture_level_size(drawn.w, level) + 2;
+        let lh = picture_level_size(drawn.h, level) + 2;
+        k = put_sheet(o, gpu, canvas, var cache, var rows, keys, made + cast<usize>(drawn.w * drawn.h * 8), lw, drawn.ox - cast<f64>(step), drawn.oy - cast<f64>(step), lw, lh, false);
+        unsafe free(made);
+        if k < 0 {
+            return no_quad();
+        }
+    }
+    let quad = sheet_quad(rows, k, at_x, at_y);
+    return SheetQuad { tex: quad.tex, ox: quad.ox, oy: quad.oy, w: quad.w * step, h: quad.h * step, u: 1.0, v: 1.0, at_x: at_x, at_y: at_y };
+}
+
+fn picture_level_size(size: i64, level: i64) -> i64 {
+    var n = size;
+    for 0..level |k| {
+        n = picture_half(n);
+    }
+    return n;
+}
+
+fn picture_level_pixels(data: usize, row: i64, w: i64, h: i64, level: i64) -> usize {
+    let made = unsafe malloc(cast<usize>(w * h * 4 * 2 + (w + 2) * (h + 2) * 4 + 64));
+    if made == 0 {
+        return 0;
+    }
+    for 0..h |y| {
+        let _ = unsafe memcpy(made + cast<usize>(y * w * 4), data + cast<usize>(y * row * 4), cast<usize>(w * 4));
+    }
+    var content = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<u32>>(made), w * h);
+    var cw = w;
+    var ch = h;
+    var half = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<u32>>(made + cast<usize>(w * h * 4)), w * h);
+    for 0..level |k| {
+        picture_halve(content[0..cw * ch], cw, ch, var half);
+        cw = picture_half(cw);
+        ch = picture_half(ch);
+        for 0..cw * ch |n| {
+            content[n] = half[n];
+        }
+    }
+    var framed = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<u32>>(made + cast<usize>(w * h * 8)), (cw + 2) * (ch + 2));
+    picture_frame(content[0..cw * ch], cw, ch, var framed);
+    return made;
+}
+
+fn drawn_item_keys(canvas: Canvas, it: Overlay, i: i64, s: f64) -> [2]u64 {
+    let fields = [18]u64{
+        cast<u64>(it.kind[i]),
+        cast<u64>(it.x[i]),
+        cast<u64>(it.y[i]),
+        cast<u64>(it.w[i]),
+        cast<u64>(it.h[i]),
+        cast<u64>(it.rot[i]),
+        cast<u64>(it.color[i]),
+        cast<u64>(it.alpha[i]),
+        cast<u64>(it.alpha2[i]),
+        cast<u64>(it.line[i]),
+        cast<u64>(it.line2[i]),
+        cast<u64>(it.stroke[i]),
+        cast<u64>(it.dash[i]),
+        cast<u64>(it.arg_count[i]),
+        float::bits(s),
+        cast<u64>(canvas.width),
+        cast<u64>(canvas.height),
+        11400714819323198485,
+    };
+    let view = fields.as_slice();
+    var keys = hash_fields([2]u64{ 4695981039346656037, 7099511628211000001 }, view);
+    let from = cast<i64>(it.arg_from[i]);
+    if it.kind[i] == 9 and from >= 0 {
+        let count = math::min<i64>(cast<i64>(it.arg_count[i]), it.args_used - from);
+        for from..from + math::max<i64>(count, 0) |k| {
+            keys[0] = fnv_mix(fnv_mix(keys[0], cast<u64>(it.arg_value[k])), cast<u64>(it.arg_extra[k]));
+            keys[1] = fnv_mix(fnv_mix(keys[1], cast<u64>(it.arg_extra[k])), cast<u64>(it.arg_value[k]));
+        }
+    }
+    return keys;
+}
+
+fn cached_item_quad(o: Objc, gpu: Gpu, var canvas: Canvas, it: Overlay, i: i64, s: f64, b: PaintBox) -> SheetQuad {
+    let bw = b.x1 - b.x0;
+    let bh = b.y1 - b.y0;
+    let addr = ensure_gpu_cache(var canvas);
+    if addr == 0 or bw <= 0 or bh <= 0 {
+        return no_quad();
+    }
+    var cache = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<CanvasGpuCache>>(addr), 1);
+    var rows = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<SheetRows>>(sheet_rows_at(addr)), 1);
+    let keys = drawn_item_keys(canvas, it, i, s);
+    var k = find_sheet(var cache, var rows, keys);
+    if k < 0 {
+        if !ensure_scratch(var cache, canvas.space, bw, bh) {
+            return no_quad();
+        }
+        let g = cache[0].scratch_ctx;
+        unsafe CGContextSaveGState(g);
+        unsafe CGContextTranslateCTM(g, -cast<f64>(b.x0), -cast<f64>(b.y0));
+        let kind = it.kind[i];
+        if kind == 9 {
+            draw_polygon(g, it, i, s);
+        } else if kind == 2 {
+            draw_line(g, it, i, s);
+        } else if kind == 3 {
+            draw_arrow(g, it, i, s);
+        }
+        unsafe CGContextRestoreGState(g);
+        let data = cache[0].scratch_data;
+        let row = cache[0].scratch_w;
+        k = put_sheet(o, gpu, canvas, var cache, var rows, keys, data, row, 0.0, 0.0, bw, bh, false);
+        if k < 0 {
+            return no_quad();
+        }
+    }
+    return sheet_quad(rows, k, cast<f64>(b.x0), cast<f64>(b.y0));
+}

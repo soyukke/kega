@@ -1,0 +1,753 @@
+import std::math;
+import std::mem;
+
+struct MeshFrame {
+    count: i64,
+    stamp: i64,
+    pass: i64,
+    groups: i64,
+    poses: usize,
+    shared: usize,
+    shared_at: usize,
+    chunk: [32]usize,
+    chunk_data: [32]usize,
+    chunk_size: [32]i64,
+    chunk_top: [4]i64,
+    slot: i64,
+    used: i64,
+}
+
+struct MeshRows {
+    mark: [8192]i64,
+    lead: [8192]i16,
+    last: [256]i16,
+    kind: [4096]u8,
+    group: [4096]i16,
+    sphere: [16384]f64,
+    alone: [4096]usize,
+    alone_at: [4096]usize,
+    alone_data: [4096]usize,
+    leaf_mark: [2048]i64,
+    leaf: [2048]usize,
+    leaf_at: [2048]usize,
+    open_pass: [4096]i64,
+    open: [4096]i16,
+    seen: [4096]i16,
+    seen_batch: [4096]i16,
+    member: [16384]i16,
+    batch_lead: [4096]i16,
+    batch_next: [4096]i16,
+    batch_size: [4096]i32,
+    batch_at: [4096]i32,
+}
+
+struct Span {
+    buffer: usize,
+    at: usize,
+    data: usize,
+}
+
+struct Bound {
+    pipe: usize,
+    mesh: i64,
+    buffers: [4]usize,
+    offsets: [4]usize,
+    pictures: [5]usize,
+    cull: usize,
+    winding: usize,
+}
+
+fn new_bound() -> Bound {
+    return Bound { pipe: 0, mesh: -1, buffers: [4]usize{}, offsets: [4]usize{}, pictures: [5]usize{}, cull: 0, winding: 0 };
+}
+
+fn part_bytes() -> i64 {
+    return 1280;
+}
+
+fn mesh_rows_at(addr: usize) -> usize {
+    return addr + mem::size_of<MeshFrame>();
+}
+
+fn mesh_frame_alloc() -> usize {
+    let addr = unsafe calloc(1, mem::size_of<MeshFrame>() + mem::size_of<MeshRows>() + cast<usize>(4096 * 64));
+    if addr != 0 {
+        var fr = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<MeshFrame>>(addr), 1);
+        fr[0].poses = mesh_rows_at(addr) + mem::size_of<MeshRows>();
+    }
+    return addr;
+}
+
+fn mesh_frame_done(o: Objc, addr: usize) -> void {
+    if addr == 0 {
+        return;
+    }
+    let fr = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const MeshFrame>>(addr), 1);
+    for 0..32 |k| {
+        drop_obj(o, fr[0].chunk[k]);
+    }
+    unsafe free(addr);
+}
+
+fn mesh_frame_take(o: Objc, gpu: Gpu, var fr: []MeshFrame, bytes: i64) -> Span {
+    let size = (bytes + 255) / 256 * 256;
+    let slot = fr[0].slot;
+    var top = slot * 8 + fr[0].chunk_top[slot];
+    if fr[0].used + size > fr[0].chunk_size[top] {
+        let room = math::max<i64>(math::max<i64>(fr[0].chunk_size[top] * 2, 262144), size);
+        if fr[0].chunk[top] != 0 {
+            if fr[0].chunk_top[slot] >= 7 {
+                return Span { buffer: 0, at: 0, data: 0 };
+            }
+            fr[0].chunk_top[slot] = fr[0].chunk_top[slot] + 1;
+            top = top + 1;
+        }
+        let made = send2(o, gpu.device, c"newBufferWithLength:options:", cast<usize>(room), 0);
+        if made == 0 {
+            return Span { buffer: 0, at: 0, data: 0 };
+        }
+        fr[0].chunk[top] = made;
+        fr[0].chunk_data[top] = send0_sel(o, made, gpu.sels.contents);
+        fr[0].chunk_size[top] = room;
+        fr[0].used = 0;
+    }
+    let at = cast<usize>(fr[0].used);
+    fr[0].used = fr[0].used + size;
+    return Span { buffer: fr[0].chunk[top], at: at, data: fr[0].chunk_data[top] + at };
+}
+
+fn mesh_frame_begin(o: Objc, var fr: []MeshFrame, slot: i64) -> void {
+    let base = slot * 8;
+    let top = fr[0].chunk_top[slot];
+    if top > 0 {
+        for 0..top |k| {
+            drop_obj(o, fr[0].chunk[base + k]);
+            fr[0].chunk[base + k] = 0;
+            fr[0].chunk_size[base + k] = 0;
+        }
+        fr[0].chunk[base] = fr[0].chunk[base + top];
+        fr[0].chunk_data[base] = fr[0].chunk_data[base + top];
+        fr[0].chunk_size[base] = fr[0].chunk_size[base + top];
+        fr[0].chunk[base + top] = 0;
+        fr[0].chunk_size[base + top] = 0;
+        fr[0].chunk_top[slot] = 0;
+    }
+    fr[0].slot = slot;
+    fr[0].used = 0;
+    fr[0].shared = 0;
+}
+
+fn mesh_loose(idx_addr: usize, i: i64) -> bool {
+    if idx_addr == 0 {
+        return true;
+    }
+    let idx = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const SceneIndex>>(idx_addr), 1);
+    if idx[0].mesh_stamp[i] != idx[0].stamp {
+        return false;
+    }
+    return idx[0].mesh_morph_head[i] >= 0 or idx[0].mesh_sway[i] >= 0;
+}
+
+fn mesh_group_place(scene: Scene, i: i64, mirrored: bool) -> i64 {
+    var h = (cast<u64>(cast<i64>(scene.gid[i]) & 255) + 1) * 11400714819323198485;
+    h = (h ^ cast<u64>(cast<i64>(scene.gglow[i]) & 4294967295)) * 1099511628211;
+    h = (h ^ cast<u64>(cast<i64>(scene.gspecular[i]) & 4294967295)) * 1099511628211;
+    h = (h ^ cast<u64>(mesh_fresnel(scene, i) & 4294967295)) * 1099511628211;
+    if scene.gglow[i] != 0 {
+        h = (h ^ cast<u64>(cast<i64>(scene.gcolor[i]) & 4294967295)) * 1099511628211;
+    }
+    if mirrored {
+        h = h ^ 6148914691236517205;
+    }
+    return cast<i64>(((h ^ (h >> 29)) >> 7) & 8191);
+}
+
+fn mesh_group_same(rows: []MeshRows, scene: Scene, a: i64, b: i64) -> bool {
+    return scene.gid[a] == scene.gid[b] and (rows[0].kind[a] & 16) == (rows[0].kind[b] & 16) and mesh_batches(scene, a, b);
+}
+
+fn mesh_group_of(var fr: []MeshFrame, var rows: []MeshRows, scene: Scene, i: i64) -> i16 {
+    let id = cast<i64>(scene.gid[i]);
+    let near = cast<i64>(rows[0].last[id]);
+    rows[0].last[id] = cast<i16>(i);
+    if near >= 0 and mesh_group_same(rows, scene, near, i) {
+        return rows[0].group[near];
+    }
+    var at = mesh_group_place(scene, i, (rows[0].kind[i] & 16) != 0);
+    while rows[0].mark[at] == fr[0].stamp {
+        let lead = cast<i64>(rows[0].lead[at]);
+        if mesh_group_same(rows, scene, lead, i) {
+            return rows[0].group[lead];
+        }
+        at = (at + 1) & 8191;
+    }
+    rows[0].mark[at] = fr[0].stamp;
+    rows[0].lead[at] = cast<i16>(i);
+    let made = cast<i16>(fr[0].groups);
+    fr[0].groups = fr[0].groups + 1;
+    return made;
+}
+
+fn mesh_frame_build(var fr: []MeshFrame, var rows: []MeshRows, models: Models, scene: Scene, compat: bool, idx_addr: usize) -> void {
+    fr[0].stamp = fr[0].stamp + 1;
+    fr[0].count = scene.meshes;
+    fr[0].groups = 0;
+    for 0..256 |id| {
+        rows[0].last[id] = -1;
+    }
+    var color: i64 = -1;
+    var tint = [3]f32{ 1.0, 1.0, 1.0 };
+    for 0..scene.meshes |i| {
+        rows[0].kind[i] = 0;
+        rows[0].alone[i] = 0;
+        let id = cast<i64>(scene.gid[i]);
+        if id < 0 or id >= 256 or models.verts[id] == 0 or models.parts[id] <= 0 {
+            continue;
+        }
+        let flags = scene_mesh_flags(scene, idx_addr, i);
+        var kind: u8 = 1;
+        if (flags & 1) != 0 {
+            kind = kind | 2;
+            if mesh_loose(idx_addr, i) {
+                kind = kind | 32;
+            }
+        }
+        if (flags & 2) != 0 {
+            kind = kind | 4;
+        }
+        if (flags & 4) != 0 {
+            kind = kind | 8;
+        }
+        let pose = mesh_transform(scene, i);
+        if mesh_mirrored(pose) {
+            kind = kind | 16;
+        }
+        rows[0].kind[i] = kind;
+        var row = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<f32>>(fr[0].poses + cast<usize>(i * 64)), 16);
+        for 0..16 |j| {
+            row[j] = pose[j];
+        }
+        if scene.gglow[i] == 0 {
+            if cast<i64>(scene.gcolor[i]) != color {
+                color = cast<i64>(scene.gcolor[i]);
+                let shade = mesh_tint(scene, i, compat);
+                for 0..3 |c| {
+                    tint[c] = cast<f32>(shade[c]);
+                }
+            }
+            for 0..3 |c| {
+                row[c * 4 + 3] = tint[c];
+            }
+        } else {
+            for 0..3 |c| {
+                row[c * 4 + 3] = 1.0;
+            }
+        }
+        let ball = mesh_sphere(cast<f64>(models.bound_cx[id]), cast<f64>(models.bound_cy[id]), cast<f64>(models.bound_cz[id]), cast<f64>(models.bound_r[id]), scene, i);
+        for 0..4 |c| {
+            rows[0].sphere[i * 4 + c] = ball[c];
+        }
+        if (kind & 14) == 0 {
+            rows[0].group[i] = mesh_group_of(var fr, var rows, scene, i);
+        }
+    }
+}
+
+fn mesh_shown(rows: []MeshRows, i: i64, frustum: Frustum) -> bool {
+    let r = rows[0].sphere[i * 4 + 3];
+    if !frustum.active or r <= 0.0 or (rows[0].kind[i] & 32) != 0 {
+        return true;
+    }
+    return sphere_shown(rows[0].sphere[i * 4], rows[0].sphere[i * 4 + 1], rows[0].sphere[i * 4 + 2], r, frustum);
+}
+
+fn bind_pipe(o: Objc, gpu: Gpu, encoder: usize, var bound: Bound, pipe: usize) -> void {
+    if bound.pipe != pipe {
+        send1_sel(o, encoder, gpu.sels.set_pipe, pipe);
+        bound.pipe = pipe;
+    }
+}
+
+fn bind_mesh(o: Objc, gpu: Gpu, encoder: usize, var bound: Bound, id: i64) -> void {
+    if bound.mesh == id {
+        return;
+    }
+    bound.mesh = id;
+    send3_sel(o, encoder, gpu.sels.set_vertex_buf, gpu.meshes.verts[id], 0, 0);
+    var morphs = gpu.meshes.morphs[id];
+    if morphs == 0 {
+        morphs = gpu.meshes.verts[id];
+    }
+    send3_sel(o, encoder, gpu.sels.set_vertex_buf, morphs, 0, 4);
+}
+
+fn bind_span(o: Objc, gpu: Gpu, encoder: usize, var bound: Bound, n: i64, buffer: usize, at: usize) -> void {
+    let same = bound.buffers[n] == buffer;
+    if same and bound.offsets[n] == at {
+        return;
+    }
+    var place: usize = 1;
+    if n >= 2 {
+        place = 5;
+    }
+    let vertex = n % 2 == 0;
+    if same {
+        send2_sel(o, encoder, if vertex { gpu.sels.set_vertex_at } else { gpu.sels.set_frag_at }, at, place);
+    } else {
+        send3_sel(o, encoder, if vertex { gpu.sels.set_vertex_buf } else { gpu.sels.set_frag_buf }, buffer, at, place);
+    }
+    bound.buffers[n] = buffer;
+    bound.offsets[n] = at;
+}
+
+fn bind_picture(o: Objc, gpu: Gpu, encoder: usize, var bound: Bound, n: i64, texture: usize) -> void {
+    var shown = texture;
+    if shown == 0 {
+        shown = gpu.white;
+    }
+    if bound.pictures[n] == shown {
+        return;
+    }
+    bound.pictures[n] = shown;
+    var place: usize = 1;
+    if n > 0 {
+        place = cast<usize>(7 + n);
+    }
+    send2_sel(o, encoder, gpu.sels.set_frag_tex, shown, place);
+}
+
+fn bind_sides(o: Objc, gpu: Gpu, encoder: usize, var bound: Bound, cull: usize, winding: usize) -> void {
+    if bound.cull != cull {
+        send1_sel(o, encoder, gpu.sels.set_cull, cull);
+        bound.cull = cull;
+    }
+    if bound.winding != winding {
+        send1_sel(o, encoder, gpu.sels.set_winding, winding);
+        bound.winding = winding;
+    }
+}
+
+fn draw_range(o: Objc, gpu: Gpu, encoder: usize, id: i64, start: i64, count: i64, copies: i64) -> void {
+    send6_sel(o, encoder, gpu.sels.draw_idx_inst, 3, cast<usize>(count), 1, gpu.meshes.index[id], cast<usize>(start * 4), cast<usize>(copies));
+}
+
+fn part_skipped(models: Models, k: i64, mode: i64) -> bool {
+    let flags = models.flags[k];
+    return flags % 2 != 0 or (mode == 1 and (flags / 8) % 2 == 1);
+}
+
+fn part_sliced(part: []f32) -> bool {
+    return part[72] > 0.5 or part[74] > 0.5;
+}
+
+fn part_rich(part: []f32) -> bool {
+    return part[3] > 0.0 or part[42] > 0.0 or part[43] > 0.0 or part[44] > 0.0 or part[56] > 0.0 or part[58] > 0.0 or part[67] > 0.0 or part[272] > 0.0;
+}
+
+fn part_apart(models: Models, k: i64) -> bool {
+    return models.detail[k * 4] > 0.0 or models.pbr[k * 12] > 0.5;
+}
+
+fn write_part(gpu: Gpu, scene: Scene, i: i64, k: i64, data: usize) -> void {
+    var part = mesh_place_indexed(scene, i, gpu.index_ptr);
+    part_fill_indexed(gpu.meshes, scene, i, k, shade_compatibility(gpu.look), gpu.index_ptr, var part);
+    fill_morph_part_indexed(gpu.meshes, scene, i, cast<i64>(scene.gid[i]), gpu.index_ptr, var part);
+    unsafe memcpy(data, address_of_floats(part.as_slice()), 1152);
+}
+
+fn blank_part(data: usize) -> void {
+    var part = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<f32>>(data), 288);
+    for 0..288 |j| {
+        part[j] = 0.0;
+    }
+    part[31] = 1.0;
+}
+
+fn shared_part(o: Objc, gpu: Gpu, var fr: []MeshFrame) -> void {
+    if fr[0].shared != 0 {
+        return;
+    }
+    let span = mesh_frame_take(o, gpu, var fr, part_bytes());
+    if span.buffer == 0 {
+        return;
+    }
+    blank_part(span.data);
+    fr[0].shared = span.buffer;
+    fr[0].shared_at = span.at;
+}
+
+fn leaf_part(o: Objc, gpu: Gpu, var fr: []MeshFrame, var rows: []MeshRows, k: i64) -> bool {
+    if rows[0].leaf_mark[k] == fr[0].stamp {
+        return true;
+    }
+    let span = mesh_frame_take(o, gpu, var fr, part_bytes());
+    if span.buffer == 0 {
+        return false;
+    }
+    blank_part(span.data);
+    var part = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<f32>>(span.data), 288);
+    part[19] = gpu.meshes.value[k * 10 + 3];
+    part[274] = cast<f32>(cast<f64>((gpu.meshes.flags[k] / 256) % 256) / 255.0);
+    rows[0].leaf_mark[k] = fr[0].stamp;
+    rows[0].leaf[k] = span.buffer;
+    rows[0].leaf_at[k] = span.at;
+    return true;
+}
+
+fn bind_part(o: Objc, gpu: Gpu, encoder: usize, var bound: Bound, k: i64, span: Span, mode: i64, motion: bool, glass: bool, mirrored: bool) -> void {
+    let part = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const f32>>(span.data), 288);
+    let leaf = part_cut(gpu.meshes, k);
+    let sliced = part_sliced(part);
+    var pipe = gpu.solid_caster;
+    if mode == 0 {
+        pipe = gpu.plain;
+        if leaf {
+            pipe = gpu.leaf;
+        } else if part_relief(gpu.meshes, k) {
+            pipe = gpu.relief;
+        } else if glass {
+            pipe = gpu.glass;
+        } else if sliced {
+            pipe = gpu.mesh;
+        } else if part_rich(part) {
+            pipe = gpu.solid;
+        }
+    } else if motion {
+        pipe = gpu.motion_mesh;
+    } else if leaf {
+        pipe = gpu.leaf_caster;
+    } else if sliced {
+        pipe = gpu.mesh_caster;
+    }
+    bind_pipe(o, gpu, encoder, var bound, pipe);
+    bind_span(o, gpu, encoder, var bound, 0, span.buffer, span.at);
+    if pipe != gpu.solid_caster {
+        bind_span(o, gpu, encoder, var bound, 1, span.buffer, span.at);
+    }
+    if bound.buffers[2] == 0 {
+        bind_span(o, gpu, encoder, var bound, 2, span.buffer, span.at);
+    }
+    if mode == 0 or leaf or motion {
+        bind_picture(o, gpu, encoder, var bound, 0, gpu.meshes.skin[k]);
+    }
+    if mode == 0 {
+        if bound.buffers[3] == 0 or pipe != gpu.plain {
+            bind_span(o, gpu, encoder, var bound, 3, span.buffer, span.at);
+        }
+        for 0..4 |n| {
+            bind_picture(o, gpu, encoder, var bound, n + 1, model_map_tex(gpu.meshes, k, n));
+        }
+        var cull: usize = 0;
+        if (gpu.meshes.flags[k] / 2) % 2 == 0 and !sliced {
+            cull = 2;
+        }
+        bind_sides(o, gpu, encoder, var bound, cull, if mirrored { 0 } else { 1 });
+    }
+}
+
+fn draw_part(o: Objc, gpu: Gpu, encoder: usize, bound: Bound, k: i64, copies: i64) -> void {
+    draw_range(o, gpu, encoder, bound.mesh, gpu.meshes.start[k], gpu.meshes.count[k], copies);
+}
+
+fn alone_parts(o: Objc, gpu: Gpu, scene: Scene, var fr: []MeshFrame, var rows: []MeshRows, i: i64) -> bool {
+    if rows[0].alone[i] != 0 {
+        return true;
+    }
+    let id = cast<i64>(scene.gid[i]);
+    let parts = gpu.meshes.parts[id];
+    let span = mesh_frame_take(o, gpu, var fr, parts * part_bytes());
+    if span.buffer == 0 {
+        return false;
+    }
+    for 0..parts |n| {
+        write_part(gpu, scene, i, gpu.meshes.first[id] + n, span.data + cast<usize>(n * part_bytes()));
+    }
+    rows[0].alone[i] = span.buffer;
+    rows[0].alone_at[i] = span.at;
+    rows[0].alone_data[i] = span.data;
+    return true;
+}
+
+fn draw_alone(o: Objc, gpu: Gpu, scene: Scene, encoder: usize, var fr: []MeshFrame, var rows: []MeshRows, var bound: Bound, i: i64, mode: i64, motion: bool) -> void {
+    if !alone_parts(o, gpu, scene, var fr, var rows, i) {
+        return;
+    }
+    let id = cast<i64>(scene.gid[i]);
+    bind_mesh(o, gpu, encoder, var bound, id);
+    let mirrored = (rows[0].kind[i] & 16) != 0;
+    for 0..gpu.meshes.parts[id] |n| {
+        let k = gpu.meshes.first[id] + n;
+        if part_skipped(gpu.meshes, k, mode) {
+            continue;
+        }
+        let at = cast<usize>(n * part_bytes());
+        let span = Span { buffer: rows[0].alone[i], at: rows[0].alone_at[i] + at, data: rows[0].alone_data[i] + at };
+        bind_part(o, gpu, encoder, var bound, k, span, mode, motion, false, mirrored);
+        draw_part(o, gpu, encoder, bound, k, 1);
+    }
+}
+
+fn draw_cast(o: Objc, gpu: Gpu, encoder: usize, var fr: []MeshFrame, var rows: []MeshRows, var bound: Bound, id: i64, mode: i64, motion: bool, copies: i64) -> void {
+    shared_part(o, gpu, var fr);
+    if fr[0].shared == 0 {
+        return;
+    }
+    bind_mesh(o, gpu, encoder, var bound, id);
+    let end = gpu.meshes.first[id] + gpu.meshes.parts[id];
+    var k = gpu.meshes.first[id];
+    while k < end {
+        if part_skipped(gpu.meshes, k, mode) {
+            k = k + 1;
+            continue;
+        }
+        let start = gpu.meshes.start[k];
+        var count = gpu.meshes.count[k];
+        var buffer = fr[0].shared;
+        var at = fr[0].shared_at;
+        var pipe = if motion { gpu.motion_mesh } else { gpu.solid_caster };
+        let leaf = part_cut(gpu.meshes, k);
+        if leaf {
+            if !leaf_part(o, gpu, var fr, var rows, k) {
+                return;
+            }
+            buffer = rows[0].leaf[k];
+            at = rows[0].leaf_at[k];
+            if !motion {
+                pipe = gpu.leaf_caster;
+            }
+        }
+        if leaf or motion {
+            bind_picture(o, gpu, encoder, var bound, 0, gpu.meshes.skin[k]);
+        }
+        k = k + 1;
+        while !leaf and k < end and !part_cut(gpu.meshes, k) and !part_skipped(gpu.meshes, k, mode) and gpu.meshes.start[k] == start + count {
+            count = count + gpu.meshes.count[k];
+            k = k + 1;
+        }
+        bind_pipe(o, gpu, encoder, var bound, pipe);
+        bind_span(o, gpu, encoder, var bound, 0, buffer, at);
+        if pipe != gpu.solid_caster {
+            bind_span(o, gpu, encoder, var bound, 1, buffer, at);
+        }
+        draw_range(o, gpu, encoder, id, start, count, copies);
+    }
+}
+
+fn put_pose(poses: usize, i: i64, data: usize) -> void {
+    unsafe memcpy(data, poses + cast<usize>(i * 64), 64);
+}
+
+fn tinted_poses(o: Objc, gpu: Gpu, scene: Scene, var fr: []MeshFrame, rows: []MeshRows, k: i64, poses: Span, first: i64, count: i64) -> Span {
+    let v = k * 10;
+    let white = cast<f32>(1.0);
+    if gpu.meshes.value[v] == white and gpu.meshes.value[v + 1] == white and gpu.meshes.value[v + 2] == white {
+        return poses;
+    }
+    let span = mesh_frame_take(o, gpu, var fr, count * 64);
+    if span.buffer == 0 {
+        return poses;
+    }
+    unsafe memcpy(span.data, poses.data, cast<usize>(count * 64));
+    var out = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<f32>>(span.data), count * 16);
+    let compat = shade_compatibility(gpu.look);
+    for 0..count |n| {
+        let tint = mesh_tint(scene, cast<i64>(rows[0].member[first + n]), compat);
+        for 0..3 |c| {
+            out[n * 16 + c * 4 + 3] = cast<f32>(cast<f64>(gpu.meshes.value[v + c]) * tint[c]);
+        }
+    }
+    return span;
+}
+
+fn draw_batch(o: Objc, gpu: Gpu, scene: Scene, encoder: usize, var fr: []MeshFrame, rows: []MeshRows, var bound: Bound, batch: i64, poses: Span, first: i64) -> void {
+    let lead = cast<i64>(rows[0].batch_lead[batch]);
+    let copies = cast<i64>(rows[0].batch_size[batch]);
+    let id = cast<i64>(scene.gid[lead]);
+    let mirrored = (rows[0].kind[lead] & 16) != 0;
+    bind_mesh(o, gpu, encoder, var bound, id);
+    for 0..gpu.meshes.parts[id] |n| {
+        let k = gpu.meshes.first[id] + n;
+        if part_skipped(gpu.meshes, k, 0) {
+            continue;
+        }
+        let span = mesh_frame_take(o, gpu, var fr, part_bytes());
+        if span.buffer == 0 {
+            return;
+        }
+        write_part(gpu, scene, lead, k, span.data);
+        if copies == 1 {
+            bind_part(o, gpu, encoder, var bound, k, span, 0, false, false, mirrored);
+            draw_part(o, gpu, encoder, bound, k, 1);
+            continue;
+        }
+        let apart = part_apart(gpu.meshes, k);
+        var shown = poses;
+        var part = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<f32>>(span.data), 288);
+        part[31] = 1.0;
+        if scene.gglow[lead] == 0 {
+            if apart {
+                shown = tinted_poses(o, gpu, scene, var fr, rows, k, poses, first, copies);
+            }
+            for 0..3 |c| {
+                part[16 + c] = if apart { cast<f32>(1.0) } else { gpu.meshes.value[k * 10 + c] };
+            }
+        }
+        bind_part(o, gpu, encoder, var bound, k, span, 0, false, false, mirrored);
+        if !apart {
+            bind_span(o, gpu, encoder, var bound, 2, shown.buffer, shown.at);
+            draw_part(o, gpu, encoder, bound, k, copies);
+            continue;
+        }
+        for 0..copies |c| {
+            let at = shown.at + cast<usize>(c * 64);
+            bind_span(o, gpu, encoder, var bound, 2, shown.buffer, at);
+            bind_span(o, gpu, encoder, var bound, 3, shown.buffer, at);
+            draw_part(o, gpu, encoder, bound, k, 1);
+        }
+    }
+}
+
+fn draw_meshes(o: Objc, gpu: Gpu, scene: Scene, encoder: usize, mode: i64, frustum: Frustum) -> void {
+    if gpu.frame_ptr == 0 {
+        return;
+    }
+    var fr = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<MeshFrame>>(gpu.frame_ptr), 1);
+    var rows = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<MeshRows>>(mesh_rows_at(gpu.frame_ptr)), 1);
+    let motion = mode == 2 and pass_motion(scene);
+    var bound = new_bound();
+    var limit: i32 = 1024;
+    if mode == 0 {
+        limit = 64;
+    }
+    var head = [256]i16{};
+    var tail = [256]i16{};
+    var order = [256]i16{};
+    var ids = 0;
+    var batches = 0;
+    var seen = 0;
+    for 0..256 |id| {
+        head[id] = -1;
+    }
+    fr[0].pass = fr[0].pass + 1;
+    for 0..fr[0].count |i| {
+        let kind = rows[0].kind[i];
+        if kind == 0 or (kind & 8) != 0 or !mesh_shown(rows, i, frustum) {
+            continue;
+        }
+        if (kind & 2) != 0 or (mode == 0 and (kind & 4) != 0) {
+            draw_alone(o, gpu, scene, encoder, var fr, var rows, var bound, i, mode, motion);
+            continue;
+        }
+        let id = cast<i64>(scene.gid[i]);
+        if motion {
+            let span = mesh_frame_take(o, gpu, var fr, 64);
+            if span.buffer != 0 {
+                put_pose(fr[0].poses, i, span.data);
+                bind_span(o, gpu, encoder, var bound, 2, span.buffer, span.at);
+                draw_cast(o, gpu, encoder, var fr, var rows, var bound, id, mode, motion, 1);
+            }
+            continue;
+        }
+        let g = if mode == 0 { cast<i64>(rows[0].group[i]) } else { id };
+        var b = -1;
+        if rows[0].open_pass[g] == fr[0].pass {
+            b = cast<i64>(rows[0].open[g]);
+        }
+        if b < 0 or rows[0].batch_size[b] >= limit {
+            b = batches;
+            batches = batches + 1;
+            rows[0].open_pass[g] = fr[0].pass;
+            rows[0].open[g] = cast<i16>(b);
+            rows[0].batch_lead[b] = cast<i16>(i);
+            rows[0].batch_size[b] = 0;
+            rows[0].batch_next[b] = -1;
+            if head[id] < 0 {
+                head[id] = cast<i16>(b);
+                order[ids] = cast<i16>(id);
+                ids = ids + 1;
+            } else {
+                rows[0].batch_next[cast<i64>(tail[id])] = cast<i16>(b);
+            }
+            tail[id] = cast<i16>(b);
+        }
+        rows[0].batch_size[b] = rows[0].batch_size[b] + 1;
+        rows[0].seen[seen] = cast<i16>(i);
+        rows[0].seen_batch[seen] = cast<i16>(b);
+        seen = seen + 1;
+    }
+    if seen > 0 {
+        var total: i64 = 0;
+        for 0..batches |b| {
+            rows[0].batch_at[b] = cast<i32>(total);
+            total = total + (cast<i64>(rows[0].batch_size[b]) + 3) / 4 * 4;
+        }
+        let poses = mesh_frame_take(o, gpu, var fr, total * 64);
+        if poses.buffer != 0 {
+            for 0..seen |n| {
+                let b = cast<i64>(rows[0].seen_batch[n]);
+                let at = cast<i64>(rows[0].batch_at[b]);
+                put_pose(fr[0].poses, cast<i64>(rows[0].seen[n]), poses.data + cast<usize>(at * 64));
+                rows[0].member[at] = rows[0].seen[n];
+                rows[0].batch_at[b] = cast<i32>(at + 1);
+            }
+            for 0..ids |n| {
+                let id = cast<i64>(order[n]);
+                var b = cast<i64>(head[id]);
+                while b >= 0 {
+                    let copies = cast<i64>(rows[0].batch_size[b]);
+                    let first = cast<i64>(rows[0].batch_at[b]) - copies;
+                    let at = cast<usize>(first * 64);
+                    let span = Span { buffer: poses.buffer, at: poses.at + at, data: poses.data + at };
+                    if mode == 0 {
+                        draw_batch(o, gpu, scene, encoder, var fr, rows, var bound, b, span, first);
+                    } else {
+                        bind_span(o, gpu, encoder, var bound, 2, span.buffer, span.at);
+                        draw_cast(o, gpu, encoder, var fr, var rows, var bound, id, mode, motion, copies);
+                    }
+                    b = cast<i64>(rows[0].batch_next[b]);
+                }
+            }
+        }
+    }
+    bind_sides(o, gpu, encoder, var bound, 0, 0);
+}
+
+fn draw_late(o: Objc, gpu: Gpu, scene: Scene, encoder: usize, frustum: Frustum) -> void {
+    if gpu.frame_ptr == 0 {
+        return;
+    }
+    var fr = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<MeshFrame>>(gpu.frame_ptr), 1);
+    var rows = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<MeshRows>>(mesh_rows_at(gpu.frame_ptr)), 1);
+    var bound = new_bound();
+    send2_sel(o, encoder, gpu.sels.set_frag_tex, gpu.white, 6);
+    send2_sel(o, encoder, gpu.sels.set_frag_tex, gpu.behind, 12);
+    for 0..scene.surfaces |j| {
+        let i = cast<i64>(scene.surface_data[j * 6]);
+        if shader_inputs(cast<i64>(scene.surface_data[j * 6 + 1]), true) > 0 and rows[0].kind[i] != 0 and mesh_shown(rows, i, frustum) {
+            draw_alone(o, gpu, scene, encoder, var fr, var rows, var bound, i, 0, false);
+        }
+    }
+    bind_sides(o, gpu, encoder, var bound, 0, 0);
+    send2_sel(o, encoder, gpu.sels.set_frag_tex, dim_or_white(gpu), 6);
+}
+
+fn draw_glass(o: Objc, gpu: Gpu, scene: Scene, encoder: usize, i: i64, k: i64, frustum: Frustum) -> void {
+    if gpu.frame_ptr == 0 {
+        return;
+    }
+    var fr = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<MeshFrame>>(gpu.frame_ptr), 1);
+    var rows = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<MeshRows>>(mesh_rows_at(gpu.frame_ptr)), 1);
+    if rows[0].kind[i] == 0 or !mesh_shown(rows, i, frustum) {
+        return;
+    }
+    let span = mesh_frame_take(o, gpu, var fr, part_bytes());
+    if span.buffer == 0 {
+        return;
+    }
+    write_part(gpu, scene, i, k, span.data);
+    var bound = new_bound();
+    bind_mesh(o, gpu, encoder, var bound, cast<i64>(scene.gid[i]));
+    bind_part(o, gpu, encoder, var bound, k, span, 0, false, true, (rows[0].kind[i] & 16) != 0);
+    draw_part(o, gpu, encoder, bound, k, 1);
+    bind_sides(o, gpu, encoder, var bound, 0, 0);
+}

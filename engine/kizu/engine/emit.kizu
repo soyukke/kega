@@ -802,12 +802,6 @@ pub fn emit_look(look: Look) -> void {
     emit_mesh_data(look);
 }
 
-fn mesh_box_from_address(address: usize) -> mem::Box<MeshData> {
-    let holder = [1]usize{ address };
-    let hp = unsafe ptr_from_int<ptr<const mem::Box<MeshData>>>(unsafe int_from_ptr<usize>(ptr_of(holder.as_slice())));
-    return unsafe ptr_read(hp);
-}
-
 fn emit_mesh_data(look: Look) -> void {
     let count = math::min<i64>(look.mesh_data_count, 256);
     if count <= 0 {
@@ -825,7 +819,7 @@ fn emit_mesh_data(look: Look) -> void {
         let slots = store.as_mut_slice();
         address = unsafe int_from_ptr<usize>(mut_ptr_of(slots));
     }
-    var bx = mesh_box_from_address(address);
+    var bx = heap_box<MeshData>(address);
     {
         var m = bx.borrow_mut();
         let make = look.mesh_data;
@@ -1328,4 +1322,10 @@ pub fn heap_zeroed(bytes: usize) -> usize {
     }
     store.deinit(allocator);
     return 0;
+}
+
+pub fn heap_box<T>(address: usize) -> mem::Box<T> {
+    let holder = [1]usize{ address };
+    let hp = unsafe ptr_from_int<ptr<const mem::Box<T>>>(unsafe int_from_ptr<usize>(ptr_of(holder.as_slice())));
+    return unsafe ptr_read(hp);
 }
