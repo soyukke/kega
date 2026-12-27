@@ -23,7 +23,7 @@ pub struct Config {
 
 fn usage() -> void {
     print("使い方: ./kega <命令> [ゲーム] [引数...]   (ゲームは games/ の下の名前か、外に置いたゲームのフォルダ)");
-    print("  new <名前>                         games/hello (最小のゲーム) を写して新しいゲームを作る");
+    print("  new <名前>                         2 層分離テンプレート (src/core/ + src/game/ + tests/core/) で新しいゲームを作る");
     print("  check                              手元の kizu が固定した版か確かめる");
     print("  build <ゲーム> [web|native|luau|roblox|mac|win]  作る (省略時は web。mac は build/<ゲーム>.app、win は build/<ゲーム>-win)");
     print("  run <ゲーム> [引数...]               headless (native) で動かす (引数はゲームの headless へ)");
@@ -31,8 +31,9 @@ fn usage() -> void {
     print("  serve <ゲーム>                       Web 版を http://localhost:<kega.json の port> で配信する");
     print("  dev <ゲーム> [--port <番号>] [--win <ssh-host>]  開発シェル (?dev) / Windows 実機 (ssh) での監視・再ビルド・場面ジャンプ");
     print("  test <ゲーム>                        kega.json の tests を全部回す (native・wasm と、targets に roblox があれば Luau を作ってから)");
-    print("  verify <ゲーム> [--full]             実ブラウザを使わず、ルール・test・予算・素材・画面・状態・仕様などを確かめる (--full はキャッシュを使わない)");
-    print("  verify --fast <ゲーム> [--full]      高速反復用。wasm-opt や重い全数検査を省き、ビルド・高速ルール・test・replays・assets を確かめる (verify-fast でも可)");
+    print("  verify <ゲーム> [--full]             実ブラウザを使わず、ルール・コア・test・予算・素材・画面・状態・仕様などを確かめる (--full はキャッシュを使わない)");
+    print("  verify --core <ゲーム> [--full]      コア分離境界ルールと src/core/ + tests/core/main.kizu の単体検証を engine 非リンクで高速実行する (verify-core でも可)");
+    print("  verify --fast <ゲーム> [--full]      高速反復用。wasm-opt や重い全数検査を省き、ビルド・高速ルール・コア・test・replays・assets を確かめる (verify-fast でも可)");
     print("  verify --web <ゲーム> [--full]       Web リリース前用。Chrome と Playwright WebKit の検査も実行 (verify-web <ゲーム> または KEGA_VERIFY_WEB=1 でも可)");
     print("  ci <ゲーム> <段階> [項目...] [--refresh] [--full]  ci.toml の段階 (commit/sim/merge/exhaustive) をキャッシュと CPU 予算付きで実行する");
     print("  lint <ゲーム>                        Roblox の host を luau-lsp で検査する (LUAU_LSP に luau-lsp の dir)");
@@ -59,11 +60,13 @@ pub fn main() -> CliError!std::process::ExitStatus {
     let is_verify = mem::equal_bytes(command, "verify");
     let verify_web_alias = mem::equal_bytes(command, "verify-web");
     let verify_fast_alias = mem::equal_bytes(command, "verify-fast");
-    let verify_alias = verify_web_alias or verify_fast_alias;
+    let verify_core_alias = mem::equal_bytes(command, "verify-core");
+    let verify_alias = verify_web_alias or verify_fast_alias or verify_core_alias;
     var game_arg = 1;
     var verify_full = false;
     var verify_web = verify_web_alias;
     var verify_fast = verify_fast_alias;
+    var verify_core_mode = verify_core_alias;
     let first_arg = try std::process::arg(1);
     if is_verify and mem::equal_bytes(first_arg, "--web") {
         game_arg = 2;
@@ -71,6 +74,9 @@ pub fn main() -> CliError!std::process::ExitStatus {
     } else if is_verify and mem::equal_bytes(first_arg, "--fast") {
         game_arg = 2;
         verify_fast = true;
+    } else if is_verify and mem::equal_bytes(first_arg, "--core") {
+        game_arg = 2;
+        verify_core_mode = true;
     }
     if is_verify or verify_alias {
         let count = std::process::arg_count();
@@ -171,6 +177,9 @@ pub fn main() -> CliError!std::process::ExitStatus {
         return status(try test(allocator, game));
     }
     if is_verify or verify_alias {
+        if verify_core_mode {
+            return status(try verify_core(allocator, game, verify_full));
+        }
         return status(try verify(allocator, game, verify_web, verify_fast, verify_full));
     }
     if mem::equal_bytes(command, "ci") {
@@ -1114,6 +1123,20 @@ fn run_tests(allocator: Allocator, game: Game) -> CliError!bool {
     return true;
 }
 
+fn verify_core(allocator: Allocator, game: Game, full: bool) -> CliError!bool {
+    let io = std::io::blocking();
+    let name = game.given.as_bytes();
+    var shell = new_shell(allocator);
+    defer shell.deinit(allocator);
+    try shell.raw(allocator, "python3 tools/verify.py core");
+    try shell.word(allocator, name);
+    try shell.word(allocator, kizu());
+    if full {
+        try shell.raw(allocator, "--full");
+    }
+    return try shell.run(io);
+}
+
 fn verify(allocator: Allocator, game: Game, web: bool, fast: bool, full: bool) -> CliError!bool {
     let io = std::io::blocking();
     var clock = std::time::monotonic_millis(io);
@@ -1250,12 +1273,19 @@ fn new_game(io: Io, allocator: Allocator, name: []u8) -> CliError!bool {
     var names = try new_names(allocator, name);
     defer names.deinit(allocator);
     try copy_tree(io, allocator, "games/hello", to_bytes, names);
+    var old_world = try join2(allocator, to_bytes, "/src/game/world.kizu");
+    defer old_world.deinit(allocator);
+    let old_world_bytes = old_world.as_bytes();
+    if try std::fs::exists(io, old_world_bytes) {
+        try std::fs::remove_file(io, old_world_bytes);
+    }
+    try copy_tree(io, allocator, "engine/template", to_bytes, names);
     var tidy = new_shell(allocator);
     defer tidy.deinit(allocator);
     try tidy.assign(allocator, "k", kizu());
     try tidy.assign(allocator, "d", to_bytes);
     let tidy_script =
-        \\find "$d/src" -name '*.kizu' | while read -r f; do "$k" fmt --write "$f" || exit 1; done
+        \\find "$d/src" "$d/tests" -name '*.kizu' | while read -r f; do "$k" fmt --write "$f" || exit 1; done
     ;
     try tidy.raw(allocator, tidy_script);
     if !(try tidy.run(io)) {
@@ -1264,9 +1294,16 @@ fn new_game(io: Io, allocator: Allocator, name: []u8) -> CliError!bool {
     var done = string::new_alloc(allocator);
     defer done.deinit(allocator);
     try done.append_bytes_alloc(allocator, to_bytes);
-    try done.append_bytes_alloc(allocator, " を作った (games/hello の写し)。ルールは src/game/world.kizu、画面は draw.kizu、文言は text.kizu、流れは app.kizu。次は:");
+    try done.append_bytes_alloc(allocator, " を作った (2 層分離テンプレート)。状態遷移コアは src/core/state.kizu、単体テストは tests/core/main.kizu、描画と入力変換は src/game/。次は:");
     let done_bytes = done.as_bytes();
     print(done_bytes);
+    var core_line = string::new_alloc(allocator);
+    defer core_line.deinit(allocator);
+    try core_line.append_bytes_alloc(allocator, "  ./kega verify --core ");
+    try core_line.append_bytes_alloc(allocator, name);
+    try core_line.append_bytes_alloc(allocator, "   engine 非リンクでコア層だけ高速検証する");
+    let core_bytes = core_line.as_bytes();
+    print(core_bytes);
     var serve_line = string::new_alloc(allocator);
     defer serve_line.deinit(allocator);
     try serve_line.append_bytes_alloc(allocator, "  ./kega serve ");
@@ -1340,7 +1377,9 @@ fn new_names(allocator: Allocator, name: []u8) -> CliError!Names {
 }
 
 fn copy_tree(io: Io, allocator: Allocator, from: []u8, to: []u8, names: Names) -> CliError!void {
-    try std::fs::create_dir(io, to);
+    if !(try std::fs::exists(io, to)) {
+        try std::fs::create_dir(io, to);
+    }
     var entries = try std::fs::read_dir_alloc(io, allocator, from);
     defer entries.deinit(allocator);
     for 0..entries.len() |k| {

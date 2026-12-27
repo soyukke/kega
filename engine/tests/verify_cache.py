@@ -219,24 +219,27 @@ class VerifyCacheTests(unittest.TestCase):
             kizu.chmod(0o755)
             (repo / 'tools' / 'verify.py').write_text(
                 'import os, sys\n'
+                'print("mode=" + sys.argv[1])\n'
                 'print("game=" + sys.argv[2])\n'
                 'print("web=" + str("--web" in sys.argv or os.environ.get("KEGA_VERIFY_WEB") == "1"))\n'
                 'print("fast=" + str("--fast" in sys.argv or os.environ.get("KEGA_VERIFY_FAST") == "1"))\n'
                 'print("full=" + str("--full" in sys.argv))\n'
             )
-            for args, env_web, web, fast, full in [
-                (['verify', '.'], '0', False, False, False),
-                (['verify', '--web', '.', '--full'], '0', True, False, True),
-                (['verify-web', '.'], '0', True, False, False),
-                (['verify', '.'], '1', True, False, False),
-                (['verify', '--fast', '.'], '0', False, True, False),
-                (['verify-fast', '.', '--full'], '0', False, True, True),
+            for args, env_web, mode, web, fast, full in [
+                (['verify', '.'], '0', 'all', False, False, False),
+                (['verify', '--web', '.', '--full'], '0', 'all', True, False, True),
+                (['verify-web', '.'], '0', 'all', True, False, False),
+                (['verify', '.'], '1', 'all', True, False, False),
+                (['verify', '--fast', '.'], '0', 'all', False, True, False),
+                (['verify-fast', '.', '--full'], '0', 'all', False, True, True),
+                (['verify', '--core', '.'], '0', 'core', False, False, False),
+                (['verify-core', '.', '--full'], '0', 'core', False, False, True),
             ]:
                 with self.subTest(args=args, env_web=env_web):
                     done = subprocess.run([str(cli), *args], cwd=game, capture_output=True, text=True,
                                           env={**os.environ, 'KEGA_KIZU': str(kizu), 'KEGA_VERIFY_WEB': env_web, 'KEGA_VERIFY_FAST': '0'})
                     self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-                    self.assertIn(f'game={game.resolve()}\nweb={web}\nfast={fast}\nfull={full}\n', done.stdout)
+                    self.assertIn(f'mode={mode}\ngame={game.resolve()}\nweb={web}\nfast={fast}\nfull={full}\n', done.stdout)
 
     def test_game_dependent_rules_are_live(self):
         root = Path('/repo')
@@ -287,6 +290,33 @@ class VerifyCacheTests(unittest.TestCase):
                 self.assertEqual(before[s], after[s], s)
             for s in ('assets', 'layout', 'test'):
                 self.assertNotEqual(before[s], after[s], s)
+
+    def test_core_stage_key_isolation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'tools').mkdir()
+            (root / 'engine' / 'rules').mkdir(parents=True)
+            game = root / 'game'
+            (game / 'src' / 'core').mkdir(parents=True)
+            (game / 'src' / 'game').mkdir(parents=True)
+            (game / 'tests' / 'core').mkdir(parents=True)
+            (game / 'web' / 'audio').mkdir(parents=True)
+            (game / 'src' / 'core' / 'state.kizu').write_text('v1')
+            (game / 'src' / 'game' / 'draw.kizu').write_text('d1')
+            (game / 'tests' / 'core' / 'main.kizu').write_text('t1')
+            (game / 'web' / 'audio' / 'hit.wav').write_bytes(b'a')
+            binary = root / 'headless'
+            binary.write_bytes(b'bin')
+            k0 = stage_key(root, game, binary, 'core', 'runtime')
+            (game / 'src' / 'game' / 'draw.kizu').write_text('d2')
+            (game / 'web' / 'audio' / 'hit.wav').write_bytes(b'b')
+            self.assertEqual(k0, stage_key(root, game, binary, 'core', 'runtime'))
+            (game / 'src' / 'core' / 'state.kizu').write_text('v2')
+            k1 = stage_key(root, game, binary, 'core', 'runtime')
+            self.assertNotEqual(k0, k1)
+            (game / 'tests' / 'core' / 'main.kizu').write_text('t2')
+            k2 = stage_key(root, game, binary, 'core', 'runtime')
+            self.assertNotEqual(k1, k2)
 
     def test_generated_rule_cache_with_inputs(self):
         import verify

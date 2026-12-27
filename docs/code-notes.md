@@ -1262,7 +1262,7 @@ kega: ゲームを作る・配信する・確かめるコマンド。リポジ�
 - `test`: kega.json の tests を順に回す。どのテストにも <headless> <wasm の dir> <Luau の dir> を渡す。 .mjs は node で、.luau は build/luau で luau -O2 で回す。tests/luau_<名前>.luau は build/luau/<名前>.luau に写しておく (driver など。Luau に変換したゲームと engine/roblox の Text・Pool の隣に置く)。 kega.json の targets (省略できる。has_roblox・targets_known) に roblox が無ければ Luau を作らず、.luau を飛ばし、Luau の dir は `-` にする。知らないターゲットの名前は落とす。
 - `verify`: Roblox の host (ゲームの roblox/src と engine/roblox/src) を luau-lsp で検査する。問題が 1 つでもあれば失敗する。 engine/roblox の Studio 無しで確かめられる所 (保存の Save.luau) も luau CLI で回す。 変更の後に流す検査。どれかが落ちても残りも流し、落ちた所をまとめて見せる。
 - `new_game`: 新しいゲーム
-- `new_game`: games/hello を games/<name> に写し、名前を置き換える (rename)。作った物 (web/dist と web/engine) は写さない。
+- `new_game`: games/hello を games/<name> に写して旧 src/game/world.kizu を外し、engine/template の 2 層分離テンプレート (`src/core/state.kizu`・`src/game/`・`tests/core/main.kizu`) を重ねて名前を置き換える (rename)。作った物 (web/dist と web/engine) は写さない。
 - `Names`: 置き換える名前: kebab (dir・保存・ファイルの名前)、package (kizu の package。- を _ に)、pascal (Roblox のモジュール)。
 - `rename`: hello:: → <package>::、Hello → <Pascal> (Roblox のモジュールの名前。後ろに空白や英字が続く Hello は文言なので残す)、 hello → <kebab> (kizu.toml では <package>)。
 - `word_goes_on`: at の文字が空白か英字か (文言の続き)。

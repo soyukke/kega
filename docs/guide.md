@@ -1,34 +1,38 @@
 # 新しいゲームを作る
 
-最小のゲーム ハロー怪我 (`games/hello`。駒を病院まで歩かせる。怪我が無いと入れてもらえない) を写して、少しずつ変えていきます。
+最小のゲーム ハロー怪我 (`games/hello`。駒を病院まで歩かせる。怪我が無いと入れてもらえない) を土台にした 2 層分離テンプレート (`src/core/` と `src/game/`) から作り始めます。
 
 タイトル画面 (はじめる・設定・終了)・設定 (言語・全画面・BGM・効果音)・遊んでいる時の Esc の一時停止・終了の確認も最初から入っています (`src/game/screens.kizu`。engine の `menu.kizu` を使う)。項目を足すには `open_title`・`open_settings` に項目を足し、`screens_act`・`changed` で受けます。BGM と効果音の大きさは保存の場所 1・2 に残します。
 
 ```sh
-./kega new my-game      # games/hello を games/my-game に写し、名前を置き換える
-./kega serve my-game    # Web 版を開く (ポートは games/my-game/kega.json の port)
+./kega new my-game             # 2 層分離テンプレートを games/my-game に生成し、名前を置き換える
+./kega verify --core my-game   # engine をリンクせず src/core/ と tests/core/main.kizu だけ高速検証する
+./kega serve my-game           # Web 版を開く (ポートは games/my-game/kega.json の port)
 ```
 
 ## どこに何を書くか
 
 | ファイル | 中身 |
 | --- | --- |
-| `src/game/world.kizu` | ゲームのルール。ボードと、1 手進めて起きたことを返す `step` |
-| `src/game/app.kizu` | 画面の流れと時間。始めの値 (`init_app`)、入力 (`app_event`) と 1 フレーム (`app_frame`)、リプレイ・録画・保存 |
-| `src/game/draw.kizu` | 画面。四角と文字とボタンを並べる |
+| `src/core/state.kizu` | 状態遷移コア層。`State` + `Command` → `Effects` を返す純粋な `step` (`engine`・`unsafe`・I/O に非依存) |
+| `src/game/app.kizu` | 薄いプレゼンテーション層。入力を `Command` に変換し、`State` と `Effects` を音声・振動・保存・演出へ反映 (`init_app`・`app_event`・`app_frame`) |
+| `src/game/draw.kizu` | 画面。`app.state` を読んで四角と文字とボタンを並べる |
 | `src/game/text.kizu` | 画面に出す文言 (日本語と英語) |
 | `src/headless/headless.kizu` | ブラウザ無しで回す入口 (`./kega run my-game ...`) |
 | `src/browser/browser.kizu` | Web の host との受け渡し。ほぼこのまま使える |
 | `web/` / `roblox/` | Web と Roblox の入口。ゲームの名前を渡して始めるだけ |
+| `tests/core/main.kizu` | `engine` をリンクせずに `src/core/` だけを単体検証するヘッドレス状態遷移テスト |
 | `tests/app.mjs` | native・Web・Roblox で同じに動くかのテスト |
 | `kega.json` | kega への設定 (テストの一覧、Roblox で呼ぶ関数、ポート) |
 
-## 1. ルールを変える (`world.kizu`)
+## 1. ルールを変える (`src/core/state.kizu`)
 
-- 状態は 1 つの struct (`World`) にまとめ、`step(world, 入力)` で進めます。`step` は起きたこと (動いた・ぶつかった・断られた…) を返し、`app.kizu` がそれを駒のひとことにします。
-- 時刻・乱数・ファイルは使いません。乱数が要るなら `World` の中に `std::rand` を持たせます。
+- 状態は 1 つの struct (`State`) にまとめ、`step(var state, command) -> Effects` で進めます。`src/core/` は `engine`・`unsafe`・`extern`・allocator・I/O に一切依存せず、音や振動・クリア合図などの副作用は返り値の `Effects` として表します (`src/game/app.kizu` が入力を `Command` に変換し、`Effects` を `engine::play`・`engine::rumble`・`note_save` 等へ反映します)。
+- 境界ルール (`core-no-engine`・`core-no-presentation`・`core-no-unsafe`・`core-no-extern`・`core-no-allocator`・`core-no-io`) により、`src/core/` への `engine::` 参照や I/O の混入は `./kega verify --core` と `./kega verify` の両方で機械的に落ちます。`src/core/` を持たない既存ゲームは後方互換でそのまま通ります。
+- 時刻・乱数・ファイルは使いません。乱数が要るなら `State` の中に `std::rand` を持たせます。
   同じ入力列からは、どのターゲットでも同じ結果になります。これでリプレイも動画もテストも成り立ちます。
 - Roblox で動かすため、ロジックは Luau に変換できる範囲で書きます (整数は 2^53 未満、bit 演算に頼らない。詳しくは [AGENTS.md](../AGENTS.md) の「ロジックが使ってよい範囲」)。
+- ルールを変更したら `tests/core/main.kizu` に状態遷移の単体テストを足し、`./kega verify --core my-game` でエンジンをリンクせず高速に検証します。
 
 App に field を足したら、始めの値は `init_app` に書き (その場で書く。大きな配列は要素ごとに 0 を書く)、`new_app` の App には 0 の値を入れます。Web は App を値で返さずに `init_app` で作るので、大きな App でも wasm の stack (8MB) を超えません (`./kega verify` の予算 `wasm_stack_kb` が確かめる。[docs/code-notes.md](code-notes.md) の「wasm の stack」)。
 
@@ -47,7 +51,7 @@ App に field を足したら、始めの値は `init_app` に書き (その場�
 
 ## 3. 入力と流れを変える (`app.kizu`)
 
-- キーは `engine::key_*`、ボタンは draw.kizu で付けた番号で受けます。押した入力は `log` に 1 文字ずつ残し、リプレイと共有のリンク (`#1:<入力列>`) に使います。入力を増やす時は `world.kizu` の `input_*` に文字を足すだけで、リンクはその文字のまま書かれます。押した時刻が意味を持つゲームは、入力と一緒に tick も残します (`games/tilt` の `app_input_tick` が見本)。
+- キーは `engine::key_*`、ボタンは draw.kizu で付けた番号で受けます。押した入力は `log` に 1 文字ずつ残し、リプレイと共有のリンク (`#1:<入力列>`) に使います。入力を増やす時は `src/core/state.kizu` の `input_*`・`Command`・`command_from_input` と、`src/game/app.kizu` の入力変換・`read_log`・`app_input` を合わせて増やします。押した時刻が意味を持つゲームは、入力と一緒に tick も残します (`games/tilt` の `app_input_tick` が見本)。
 - 時間は `app_frame` に渡される経過時間だけで数えます。
 - 値を残すには `engine::note(&var app.frame.notes, engine::note_save(), 場所, 値, 0)` を出します。次に始めた時に `event_load` で返ってきます (Web は localStorage、Roblox は DataStore)。場所は 0..8191、値は |値| < 2^31 の整数で、1 フレームに出した分はまとめて書かれ、成否が `event_save_result` (`a` が `save_result_ok()` / `save_result_failed()`、`b` が最初の場所、`c` が件数) で返ります。
 
@@ -56,10 +60,11 @@ App に field を足したら、始めの値は `init_app` に書き (その場�
 ## 4. 確かめる
 
 ```sh
-./kega run my-game RRDD     # 入力列を流した結果 (headless)
-./kega test my-game         # native・Web・Roblox (Luau) で同じフレームの列になるか
-./kega verify my-game       # 変更の後に: 固定したバージョン・ルール・test・予算を全部確かめる
-./kega states my-game       # 状態の移り変わりを図と画面のページにする (build/my-game-states/index.html)
+./kega verify --core my-game # engine 非リンクで src/core/ 境界ルールと tests/core/main.kizu を高速検証
+./kega run my-game RRDD      # 入力列を流した結果 (headless)
+./kega test my-game          # native・Web・Roblox (Luau) で同じフレームの列になるか
+./kega verify my-game        # 変更の後に: 固定したバージョン・ルール・コア・test・予算を全部確かめる
+./kega states my-game        # 状態の移り変わりを図と画面のページにする (build/my-game-states/index.html)
 ```
 
 ルールや流れを変えたら、`tests/app.mjs` の `cases` (台本) と「遊びの筋」を新しいゲームに合わせて書き換えます。

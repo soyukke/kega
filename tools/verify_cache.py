@@ -22,7 +22,7 @@ RUNTIME_EXACT_ENV = {
     'LLVM_MINGW', 'LUAU_LSP', 'LANG', 'LC_ALL', 'TZ', 'NO_COLOR',
 }
 RUNTIME_IGNORE_KEGA_ENV = {
-    'KEGA_VERIFY_FULL', 'KEGA_VERIFY_WEB', 'KEGA_VERIFY_FAST',
+    'KEGA_VERIFY_FULL', 'KEGA_VERIFY_WEB', 'KEGA_VERIFY_FAST', 'KEGA_VERIFY_CORE',
     'KEGA_VERIFY_CHILD', 'KEGA_VERIFY_ENGINE', 'KEGA_RULES_MODE',
     'KEGA_RULES_SCOPE', 'KEGA_RULES_META', 'KEGA_RULE_CACHE',
     'KEGA_RULE_CONTEXT', 'KEGA_RULE_WORKERS', 'KEGA_STATES_FILE',
@@ -130,6 +130,23 @@ def stage_keys(root, game, headless, steps, context):
     if 'spec' in steps:
         keys['spec'] = digest(base_paths + [game / 'states.json', game / 'machines.json'], identity)
 
+    if 'core' in steps:
+        core_paths = [
+            root / 'tools' / 'verify.py',
+            root / 'tools' / 'games.py',
+            root / 'tools' / 'kizu',
+            root / 'engine' / 'rules',
+            root / 'kugi.lock',
+            root / 'kugi.toml',
+            game / 'kizu.toml',
+            game / 'verify.json',
+            game / 'src' / 'core',
+            game / 'tests' / 'core',
+        ]
+        if (game / 'rules').is_dir():
+            core_paths.append(game / 'rules')
+        keys['core'] = digest(core_paths, identity)
+
     headless_path = Path(headless)
     assets_path = Path(str(headless) + '-assets')
     non_code_dirs = {'tests', 'rules', 'docs', 'README.md'}
@@ -157,7 +174,7 @@ def stage_keys(root, game, headless, steps, context):
         common = digest(asset_paths, identity, exclude=asset_exclude)
         keys.update(dict.fromkeys(asset, common))
 
-    other_native = set(steps) - WEB_STAGES - {'spec'} - LOGIC_STAGES - ASSET_STAGES
+    other_native = set(steps) - WEB_STAGES - {'spec', 'core'} - LOGIC_STAGES - ASSET_STAGES
     if other_native:
         other_paths = base_paths + source_paths(game) + [headless_path, assets_path]
         common = digest(other_paths, identity, exclude=(game / 'web' / 'dist', game / 'web' / 'engine'))

@@ -1,0 +1,612 @@
+import hello::core;
+import hello::engine;
+import std::math;
+import std::mem;
+
+pub fn phase_play() -> i64 {
+    return 1;
+}
+
+pub fn phase_replay() -> i64 {
+    return 2;
+}
+
+pub fn phase_still() -> i64 {
+    return 4;
+}
+
+pub fn button_restart() -> i64 {
+    return 1;
+}
+
+pub fn button_replay() -> i64 {
+    return 2;
+}
+
+pub fn button_slow() -> i64 {
+    return 3;
+}
+
+pub fn sound_bump() -> i64 {
+    return 0;
+}
+
+pub fn song_theme() -> i64 {
+    return 0;
+}
+
+fn slow_sound_speed() -> f64 {
+    return 0.45;
+}
+
+pub fn max_inputs() -> i64 {
+    return 256;
+}
+
+fn replay_step_seconds() -> f64 {
+    return 0.2;
+}
+
+fn record_hold_seconds() -> f64 {
+    return 0.6;
+}
+
+fn record_end_seconds() -> f64 {
+    return 1.5;
+}
+
+fn say_seconds() -> f64 {
+    return 1.2;
+}
+
+fn max_frame_seconds() -> f64 {
+    return 0.1;
+}
+
+pub struct App {
+    pub phase: i64,
+    pub state: core::State,
+    pub log: [256]u8,
+    pub count: i64,
+    pub clock: f64,
+    pub replay_shown: i64,
+    pub replay_full: i64,
+    pub replay_at: f64,
+    pub replay_end: f64,
+    pub recording: bool,
+    pub done: bool,
+    pub best: i64,
+    pub cleared_at: f64,
+    pub say: i64,
+    pub said_at: f64,
+    pub bump_x: i64,
+    pub bump_y: i64,
+    pub bump_hurt: bool,
+    pub bumped_at: f64,
+    pub aspect: f64,
+    pub pointer_x: f64,
+    pub pointer_y: f64,
+    pub pointer_in: bool,
+    pub hover_button: i64,
+    pub language: i64,
+    pub fullscreen: bool,
+    pub slow: bool,
+    pub window: i64,
+    pub buttons: engine::Buttons,
+    pub screen: i64,
+    pub settings_from: i64,
+    pub menu: engine::Menu,
+    pub music: i64,
+    pub effects: i64,
+    pub fps: i64,
+    pub features: i64,
+    pub frame: engine::Frame,
+    pub now: engine::WallClock,
+}
+
+pub fn new_app(avatar: bool) -> App {
+    var app = App {
+        phase: 0,
+        state: core::new_state(),
+        log: [256]u8{},
+        count: 0,
+        clock: 0.0,
+        replay_shown: 0,
+        replay_full: 0,
+        replay_at: 0.0,
+        replay_end: 0.0,
+        recording: false,
+        done: false,
+        best: 0,
+        cleared_at: 0.0,
+        say: 0,
+        said_at: 0.0,
+        bump_x: 0,
+        bump_y: 0,
+        bump_hurt: false,
+        bumped_at: 0.0,
+        aspect: 0.0,
+        pointer_x: 0.0,
+        pointer_y: 0.0,
+        pointer_in: false,
+        hover_button: 0,
+        language: 0,
+        fullscreen: false,
+        slow: false,
+        window: 0,
+        buttons: engine::new_buttons(),
+        screen: 0,
+        settings_from: 0,
+        menu: new_screens_menu(),
+        music: 0,
+        effects: 0,
+        fps: 0,
+        features: 0,
+        frame: engine::new_frame(),
+        now: engine::new_wall_clock(),
+    };
+    init_app(var app, avatar);
+    return app;
+}
+
+pub fn init_app(var app: App, avatar: bool) -> void {
+    app.phase = phase_play();
+    app.state = core::new_state();
+    app.log = [256]u8{};
+    app.count = 0;
+    app.clock = 0.0;
+    app.replay_shown = 0;
+    app.replay_full = 0;
+    app.replay_at = 0.0;
+    app.replay_end = -1.0;
+    app.recording = false;
+    app.done = false;
+    app.best = 0;
+    app.cleared_at = 0.0;
+    app.say = -1;
+    app.said_at = 0.0;
+    app.bump_x = 0;
+    app.bump_y = 0;
+    app.bump_hurt = false;
+    app.bumped_at = -10.0;
+    app.aspect = 1778.0;
+    app.pointer_x = 0.0;
+    app.pointer_y = 0.0;
+    app.pointer_in = false;
+    app.hover_button = -1;
+    app.language = 0;
+    app.fullscreen = false;
+    app.slow = false;
+    app.window = 0;
+    app.buttons = engine::new_buttons();
+    app.screen = screen_title();
+    app.settings_from = screen_title();
+    app.menu = new_screens_menu();
+    app.music = 100;
+    app.effects = 100;
+    app.fps = 0;
+    app.features = 0;
+    engine::reset_frame(var app.frame);
+    app.now = engine::new_wall_clock();
+    open_title(var app);
+}
+
+pub fn level_count() -> i64 {
+    return 1;
+}
+
+pub fn app_event(var app: App, kind: i64, a: i64, b: i64, c: i64) -> void {
+    engine::open_frame(var app.frame);
+    if engine::wall_clock_event(var app.now, kind, a, b) {
+        return;
+    }
+    if kind == engine::event_pointer_move() or kind == engine::event_pointer_down() {
+        app.pointer_x = cast<f64>(a);
+        app.pointer_y = cast<f64>(b);
+        app.pointer_in = true;
+    } else if kind == engine::event_pointer_leave() {
+        app.pointer_in = false;
+    } else if kind == engine::event_aspect() {
+        app.aspect = math::max<f64>(cast<f64>(a), 100.0);
+        return;
+    } else if kind == engine::event_load() {
+        loaded(var app, a, b);
+        return;
+    } else if kind == engine::event_language() {
+        app.language = a;
+        screens_sync(var app);
+        return;
+    } else if kind == engine::event_fullscreen() {
+        app.fullscreen = a == 1;
+        screens_sync(var app);
+        return;
+    } else if kind == engine::event_window_size() {
+        if a >= 1900 {
+            app.window = 2;
+        } else if a >= 1580 {
+            app.window = 1;
+        } else {
+            app.window = 0;
+        }
+        screens_sync(var app);
+        return;
+    } else if kind == engine::event_feature() {
+        app.features = a;
+        if app.screen == screen_title() {
+            let focus = engine::menu_focused(app.menu);
+            open_title(var app);
+            engine::menu_focus(var app.menu, focus);
+        }
+        return;
+    }
+    if app.screen != screen_game() {
+        screens_event(var app, kind, a, b, c);
+        return;
+    }
+    if kind == engine::event_key() {
+        press_key(var app, a);
+    } else if kind == engine::event_pad_down() {
+        press_pad(var app, a);
+    } else if kind == engine::event_button() {
+        press_button(var app, a);
+    }
+}
+
+fn loaded(var app: App, slot: i64, value: i64) -> void {
+    if slot == 0 {
+        app.best = value;
+    } else if slot == slot_music() {
+        app.music = math::max<i64>(0, math::min<i64>(100, value));
+        apply_volumes(var app);
+    } else if slot == slot_effects() {
+        app.effects = math::max<i64>(0, math::min<i64>(100, value));
+        apply_volumes(var app);
+    } else if slot == slot_fps() {
+        app.fps = math::max<i64>(0, math::min<i64>(fps_choices() - 1, value));
+        engine::max_fps(var app.frame.notes, fps_of(app.fps));
+    }
+}
+
+fn press_key(var app: App, key: i64) -> void {
+    if key == engine::key_up() or key == engine::key_letter(22) {
+        press(var app, core::input_up());
+    } else if key == engine::key_down() or key == engine::key_letter(18) {
+        press(var app, core::input_down());
+    } else if key == engine::key_left() or key == engine::key_letter(0) {
+        press(var app, core::input_left());
+    } else if key == engine::key_right() or key == engine::key_letter(3) {
+        press(var app, core::input_right());
+    } else if key == engine::key_escape() {
+        pause(var app);
+    } else if key == engine::key_letter(17) {
+        restart(var app);
+    } else if key == engine::key_letter(11) {
+        switch_language(var app);
+    } else if key == engine::key_letter(19) {
+        app.slow = !app.slow;
+    } else if key == engine::key_letter(5) {
+        var next = 1;
+        if app.fullscreen {
+            next = 0;
+        }
+        engine::note(var app.frame.notes, engine::note_fullscreen(), next, 0, 0);
+    }
+}
+
+fn switch_language(var app: App) -> void {
+    var next = engine::language_ja();
+    if app.language == engine::language_ja() {
+        next = engine::language_en();
+    }
+    engine::note(var app.frame.notes, engine::note_language(), next, 0, 0);
+}
+
+fn press_pad(var app: App, button: i64) -> void {
+    if button == engine::pad_up() {
+        press(var app, core::input_up());
+    } else if button == engine::pad_down() {
+        press(var app, core::input_down());
+    } else if button == engine::pad_left() {
+        press(var app, core::input_left());
+    } else if button == engine::pad_right() {
+        press(var app, core::input_right());
+    } else if button == engine::pad_start() {
+        pause(var app);
+    } else if button == engine::pad_select() {
+        restart(var app);
+    } else if button == engine::pad_y() {
+        app.slow = !app.slow;
+    }
+}
+
+fn press_button(var app: App, id: i64) -> void {
+    if id == button_restart() {
+        restart(var app);
+    } else if id == button_replay() {
+        start_replay(var app, false);
+    } else if id == button_slow() {
+        app.slow = !app.slow;
+    }
+}
+
+fn pause(var app: App) -> void {
+    if app.recording or app.phase != phase_play() {
+        return;
+    }
+    open_pause(var app);
+}
+
+fn stop_replay(var app: App) -> void {
+    if app.phase != phase_replay() {
+        return;
+    }
+    app.count = app.replay_shown;
+    app.phase = phase_play();
+}
+
+fn press(var app: App, input: u8) -> void {
+    if app.recording {
+        return;
+    }
+    stop_replay(var app);
+    app.phase = phase_play();
+    if app.state.body == core::Body::Cured or app.count >= max_inputs() {
+        return;
+    }
+    app.log[app.count] = input;
+    app.count = app.count + 1;
+    let effects = apply_command(var app, core::command_from_input(input));
+    let moves = app.state.moves;
+    if effects.cleared and (app.best == 0 or moves < app.best) {
+        app.best = moves;
+        engine::note(var app.frame.notes, engine::note_save(), 0, moves, 0);
+    }
+}
+
+fn apply_command(var app: App, command: core::Command) -> core::Effects {
+    let effects = core::step(var app.state, command);
+    present_effects(var app, effects);
+    return effects;
+}
+
+fn present_effects(var app: App, effects: core::Effects) -> void {
+    if effects.happened == core::Happened::Bumped {
+        app.say = text_ouch();
+        app.said_at = app.clock;
+    } else if effects.happened == core::Happened::Refused {
+        app.say = text_refused();
+        app.said_at = app.clock;
+    } else if effects.happened == core::Happened::Admitted {
+        app.say = -1;
+        app.cleared_at = app.clock;
+    } else if effects.happened == core::Happened::Moved {
+        app.say = -1;
+    }
+    if effects.play_bump_sound {
+        app.bump_x = effects.dir_x;
+        app.bump_y = effects.dir_y;
+        app.bump_hurt = effects.bump_hurt;
+        app.bumped_at = app.clock;
+        var pitch = 1.0;
+        if !effects.bump_hurt {
+            pitch = 1.5;
+        }
+        engine::play(var app.frame.sound, sound_bump(), 1.0, pitch);
+        if effects.bump_hurt {
+            engine::rumble(var app.frame.notes, engine::rumble_last_pad(), 0.4, 0.9, 180);
+        } else {
+            engine::rumble(var app.frame.notes, engine::rumble_last_pad(), 0.3, 0.0, 80);
+        }
+    }
+}
+
+fn rebuild(var app: App, n: i64) -> void {
+    var state = core::new_state();
+    for 0..n |k| {
+        core::step(var state, core::command_from_input(app.log[k]));
+    }
+    app.state = state;
+    app.cleared_at = app.clock - 10.0;
+    app.bumped_at = app.clock - 10.0;
+    app.say = -1;
+}
+
+fn restart(var app: App) -> void {
+    if app.recording {
+        return;
+    }
+    stop_replay(var app);
+    app.count = 0;
+    rebuild(var app, 0);
+}
+
+fn start_replay(var app: App, record: bool) -> void {
+    stop_replay(var app);
+    app.replay_full = app.count;
+    app.replay_shown = 0;
+    app.replay_at = app.clock;
+    app.replay_end = -1.0;
+    app.recording = record;
+    app.done = false;
+    rebuild(var app, 0);
+    app.phase = phase_replay();
+    if record {
+        app.replay_at = app.clock + record_hold_seconds() - replay_step_seconds();
+    }
+}
+
+fn read_log(var app: App, text: []u8) -> void {
+    app.count = 0;
+    for 0..mem::len(text) |i| {
+        let ch = text[i];
+        if (ch == core::input_up() or ch == core::input_down() or ch == core::input_left() or ch == core::input_right()) and app.count < max_inputs() {
+            app.log[app.count] = ch;
+            app.count = app.count + 1;
+        }
+    }
+}
+
+pub fn app_open(var app: App, level: i64, text: []u8, record: bool) -> void {
+    engine::open_frame(var app.frame);
+    app.screen = screen_game();
+    app.recording = false;
+    app.phase = phase_play();
+    read_log(var app, text);
+    if record {
+        start_replay(var app, true);
+        return;
+    }
+    let count = app.count;
+    rebuild(var app, count);
+}
+
+pub fn app_still(var app: App, level: i64, text: []u8, shown: i64) -> void {
+    engine::open_frame(var app.frame);
+    app.screen = screen_game();
+    app.recording = false;
+    read_log(var app, text);
+    var n = app.count;
+    if shown >= 0 {
+        n = math::min<i64>(shown, app.count);
+    }
+    rebuild(var app, n);
+    app.phase = phase_still();
+}
+
+pub fn app_input_count(app: App) -> i64 {
+    if app.phase == phase_replay() {
+        return app.replay_full;
+    }
+    return app.count;
+}
+
+pub fn app_input_letter(app: App, i: i64) -> u8 {
+    return app.log[i];
+}
+
+pub fn app_input(app: App, i: i64) -> i64 {
+    let ch = app.log[i];
+    if ch == core::input_down() {
+        return 1;
+    }
+    if ch == core::input_left() {
+        return 2;
+    }
+    if ch == core::input_right() {
+        return 3;
+    }
+    return 0;
+}
+
+pub fn app_frame(var app: App, micros: i64) -> void {
+    engine::open_frame(var app.frame);
+    let dt = math::min<f64>(cast<f64>(math::max<i64>(micros, 0)) / 1000000.0, max_frame_seconds());
+    app.clock = app.clock + dt;
+    engine::music(var app.frame.sound, song_theme(), false);
+    var speed = 1.0;
+    if app.slow {
+        speed = slow_sound_speed();
+    }
+    engine::sound_speed(var app.frame.sound, speed);
+    if app.screen != screen_game() {
+        screens_frame(var app, micros);
+    } else if app.phase == phase_replay() {
+        advance_replay(var app);
+    }
+    paint(var app);
+    engine::close_frame(var app.frame);
+}
+
+fn advance_replay(var app: App) -> void {
+    let gap = replay_step_seconds();
+    while app.replay_shown < app.replay_full {
+        if app.clock - app.replay_at < gap {
+            break;
+        }
+        app.replay_at = app.replay_at + gap;
+        let input = app.log[app.replay_shown];
+        app.replay_shown = app.replay_shown + 1;
+        apply_command(var app, core::command_from_input(input));
+        if app.say >= 0 {
+            app.replay_at = app.replay_at + say_seconds() - gap;
+        }
+    }
+    if app.replay_shown < app.replay_full {
+        return;
+    }
+    if !app.recording {
+        if app.clock - app.replay_at >= gap {
+            app.phase = phase_play();
+        }
+        return;
+    }
+    if app.replay_end < 0.0 {
+        app.replay_end = app.clock;
+    }
+    if app.clock - app.replay_end >= record_end_seconds() {
+        app.done = true;
+    }
+}
+
+fn paint(var app: App) -> void {
+    engine::clear_frame(var app.frame);
+    app.hover_button = -1;
+    if app.screen != screen_game() {
+        if app.screen == screen_settings() and app.settings_from == screen_game() {
+            draw(var app);
+        }
+        draw_screens(var app);
+        engine::remember_buttons(var app.buttons, app.frame.overlay);
+        return;
+    }
+    if app.pointer_in {
+        app.hover_button = engine::button_at(app.buttons, app.pointer_x, app.pointer_y);
+    }
+    if app.hover_button >= 0 {
+        app.frame.cursor = 1;
+    }
+    draw(var app);
+    engine::remember_buttons(var app.buttons, app.frame.overlay);
+}
+
+pub fn app_say(app: App) -> i64 {
+    if app.say >= 0 and app.clock - app.said_at < say_seconds() {
+        return app.say;
+    }
+    return -1;
+}
+
+pub fn app_fingerprint(app: App) -> i64 {
+    var hash = engine::frame_fingerprint(app.frame);
+    hash = (hash * 31 + app.phase) % 1000000007;
+    hash = (hash * 31 + app.screen) % 1000000007;
+    hash = (hash * 31 + app.count) % 1000000007;
+    hash = (hash * 31 + app.replay_shown) % 1000000007;
+    hash = (hash * 31 + core::fingerprint(app.state)) % 1000000007;
+    if app.done {
+        hash = (hash * 31 + 1) % 1000000007;
+    }
+    return hash;
+}
+
+pub fn sound_count() -> i64 {
+    return 1;
+}
+
+pub fn sound_name(id: i64) -> []u8 {
+    if id == sound_bump() {
+        return "bump";
+    }
+    return "";
+}
+
+pub fn song_count() -> i64 {
+    return 1;
+}
+
+pub fn song_name(id: i64) -> []u8 {
+    if id == song_theme() {
+        return "theme";
+    }
+    return "";
+}

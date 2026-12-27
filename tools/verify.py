@@ -5,6 +5,7 @@
 Chrome / Playwright WebKit の操作、Web の初回読み込み予算、Web の text_card、ブラウザを使うルールも回す。
 
   python3 tools/verify.py rules <ゲーム> <kizu>
+  python3 tools/verify.py core <ゲーム> <kizu>        src/core/ の境界ルールと tests/core/main.kizu を engine 非リンクで単体検証する
   python3 tools/verify.py budgets <ゲーム> <headless>  実ブラウザを使わない予算
   python3 tools/verify.py first-load <ゲーム>        Chrome で Web の初回読み込み予算を測る
   python3 tools/verify.py states <ゲーム> <headless>  遊び手の結果を games/<ゲーム>/states.json と比べる
@@ -56,7 +57,7 @@ from pathlib import Path
 from urllib.parse import unquote
 
 from chrome import chrome_binary, chrome_gl_flags, chrome_headless_args
-from games import game_dir, given, named, place, shown
+from games import game_dir, given, named, package_of, place, shown
 from machines import load_config
 import wasm_stack as wasm_stack_tool
 import parallel_lint
@@ -98,11 +99,23 @@ def temp_dir(prefix=None):
         shutil.rmtree(path, ignore_errors=True)
 
 
+CODE_TOKEN = re.compile(r'//.*|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'')
+
+
 def split_comment(line):
     if line.lstrip().startswith("\\\\"):
         return "", None
-    code, mark, comment = re.sub(r'"[^"]*"', '""', line).partition("//")
-    return code, comment.lstrip("/ ") if mark else None
+    comment = None
+
+    def replace(match):
+        nonlocal comment
+        token = match.group(0)
+        if token.startswith("//"):
+            comment = token[2:].lstrip("/ ")
+            return ""
+        return '""'
+
+    return CODE_TOKEN.sub(replace, line), comment
 
 
 def code_of(line):
@@ -110,7 +123,8 @@ def code_of(line):
 
 
 def matched(pattern, text):
-    return re.search(pattern, code_of(text)) is not None
+    stripped = "\n".join(code_of(line) for line in text.splitlines())
+    return re.search(pattern, stripped) is not None
 
 
 def config_of(game):
@@ -152,13 +166,22 @@ def check_pattern(rule, game, excluded, say):
         say(rule["id"], f"good の例が落ちる: {rule['good']}")
     base, found, skip = targets(rule, game, excluded)
     if not found:
+        if rule.get("optional"):
+            return
         say(rule["id"], f"当たるファイルが無い: {rule['files']}")
     for path in found:
         if path in skip:
             continue
-        for number, line in enumerate(path.read_text().splitlines(), 1):
-            if matched(rule["pattern"], line):
+        lines = path.read_text().splitlines()
+        if rule.get("multiline"):
+            stripped = "\n".join(code_of(line) for line in lines)
+            for hit in re.finditer(rule["pattern"], stripped):
+                number = stripped.count("\n", 0, hit.start()) + 1
                 say(rule["id"], rule["message"], path, number)
+        else:
+            for number, line in enumerate(lines, 1):
+                if matched(rule["pattern"], line):
+                    say(rule["id"], rule["message"], path, number)
 
 
 def check_fmt(rule, game, excluded, kizu, say, cache=None):
@@ -508,6 +531,152 @@ def rules(game, kizu):
     if mode == "all":
         print(f"rules: {len(loaded)} 個、{len(bad)} 件")
     return not bad
+
+
+def has_core_layer(game):
+    gdir = game_dir(game)
+    return (gdir / "src" / "core").is_dir() or (gdir / "tests" / "core" / "main.kizu").is_file()
+
+
+def core_rules_only(game):
+    config = config_of(game)
+    excludes = config.get("exclude", {})
+    bad = []
+    loaded = [(path, rule) for path, rule in load_rules(game) if rule.get("core")]
+
+    def say(rule_id, message, p=None, line=None):
+        where = ""
+        if p is not None:
+            where = place(p) + (f":{line}" if line else "") + ": "
+        bad.append(f"{where}[{rule_id}] {message}")
+
+    for path, rule in loaded:
+        excluded = rule.get("exclude", []) + excludes.get(rule["id"], [])
+        kind = rule.get("kind")
+        if kind == "pattern":
+            check_pattern(rule, game, excluded, say)
+        elif kind == "command":
+            check_command(rule, game, say)
+        else:
+            say(rule.get("id", path.name), f"core ルールの kind が未対応: {kind}")
+
+    for line in bad:
+        print(line)
+    return not bad, len(loaded), len(bad)
+
+
+def core(game, kizu):
+    t0 = time.monotonic()
+    standalone = os.environ.get("KEGA_VERIFY_CHILD") != "1"
+    gdir = game_dir(game)
+    core_dir = gdir / "src" / "core"
+    core_test_dir = gdir / "tests" / "core"
+    core_main = core_test_dir / "main.kizu"
+    has_core_dir = core_dir.is_dir()
+    has_core_main = core_main.is_file()
+
+    def finish(ok):
+        if standalone:
+            dt = int(time.monotonic() - t0 + 0.5)
+            status = "ok" if ok else "FAIL"
+            print(f"verify: core {status} ({dt} s)")
+        return ok
+
+    if not has_core_dir and not has_core_main:
+        print(f"core: {shown(game)} に src/core/ と tests/core/main.kizu が無いので飛ばす")
+        return finish(True)
+
+    rules_ok, rule_count, bad_count = core_rules_only(game)
+    if not rules_ok:
+        print(f"core: 境界ルール {rule_count} 個、{bad_count} 件の違反")
+        return finish(False)
+
+    pkg = package_of(gdir) or re.sub(r"\W", "_", game)
+    core_files = sorted(core_dir.rglob("*.kizu")) if has_core_dir else []
+    if not has_core_main and not core_files:
+        print(f"core: 境界ルール {rule_count} 個 ok (src/core/ に .kizu が無い)")
+        return finish(True)
+
+    with temp_dir(prefix="kega-core-") as tmp:
+        work = Path(tmp).resolve()
+        stage = work / "package"
+        src = stage / "src"
+        src.mkdir(parents=True)
+        (stage / "kizu.toml").write_text(
+            f'[package]\nname = "{pkg}"\nversion = "0.1.0"\n\n[modules]\npaths = ["src"]\n',
+            encoding="utf-8",
+        )
+        if has_core_dir:
+            shutil.copytree(core_dir, src / "core")
+        if has_core_main:
+            for item in sorted(core_test_dir.iterdir()):
+                if item.name.startswith(".") or item.name in ("core", "engine", "game", "browser", "desktop", "headless"):
+                    continue
+                dest = src / item.name
+                if item.is_dir():
+                    shutil.copytree(item, dest)
+                else:
+                    shutil.copy2(item, dest)
+            exe = work / ("core_test.exe" if os.name == "nt" else "core_test")
+            built = subprocess.run(
+                [kizu, "build", "--target", "native", "-o", str(exe), str(stage)],
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+            )
+            if built.returncode != 0:
+                out = (built.stdout + built.stderr).strip()
+                if out:
+                    print(out)
+                print("core: tests/core/main.kizu の単体ビルドが失敗した (engine はリンクしていない)")
+                return finish(False)
+            try:
+                ran = subprocess.run(
+                    [str(exe)],
+                    cwd=gdir,
+                    capture_output=True,
+                    text=True,
+                    timeout=60,
+                )
+            except subprocess.TimeoutExpired:
+                print("core: tests/core/main.kizu がタイムアウトした (60 s)")
+                return finish(False)
+            out = (ran.stdout + ran.stderr).strip()
+            if out:
+                print(out)
+            if ran.returncode != 0:
+                print(f"core: tests/core/main.kizu が終了コード {ran.returncode} で失敗した")
+                return finish(False)
+            elapsed = time.monotonic() - t0
+            print(f"core: 境界ルール {rule_count} 個 ok、tests/core/main.kizu ok ({elapsed:.2f} s)")
+            return finish(True)
+        probe_idx = 0
+        while (src / "core" / f"__kega_core_probe_{probe_idx}.kizu").exists():
+            probe_idx += 1
+        probe_name = f"__kega_core_probe_{probe_idx}"
+        (src / "core" / f"{probe_name}.kizu").write_text(
+            f"pub fn {probe_name}() -> void {{\n    return;\n}}\n",
+            encoding="utf-8",
+        )
+        (src / "main.kizu").write_text(
+            f"import {pkg}::core;\n\npub fn main() -> void {{\n    core::{probe_name}();\n}}\n",
+            encoding="utf-8",
+        )
+        checked = subprocess.run(
+            [kizu, "check", str(stage)],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+        )
+        if checked.returncode != 0:
+            out = (checked.stdout + checked.stderr).strip()
+            if out:
+                print(out)
+            print("core: src/core/ の単体チェックが失敗した (engine はリンクしていない)")
+            return finish(False)
+        elapsed = time.monotonic() - t0
+        print(f"core: 境界ルール {rule_count} 個 ok、src/core/ 単体チェック ok ({elapsed:.2f} s)")
+        return finish(True)
 
 
 def budgets(game, headless):
@@ -1241,6 +1410,13 @@ def _verify_all(raw_game, headless, kizu, version_ok, version_s, built_ok, ir_fi
             has_generated = False
     has_serial = (not fast) and any(r.get("id") in SERIAL_RULE_IDS for _, r in loaded_rules)
     has_roblox = _game_has_roblox(game)
+    has_core = has_core_layer(game)
+    if has_core:
+        rules_ok, rule_count, bad_count = core_rules_only(game)
+        if not rules_ok:
+            print(f"core: 境界ルール {rule_count} 個、{bad_count} 件の違反")
+            print("verify: core FAIL (0 s)")
+            return False
 
     pipeline = built_ok is None
     if fast:
@@ -1249,8 +1425,9 @@ def _verify_all(raw_game, headless, kizu, version_ok, version_s, built_ok, ir_fi
     else:
         native_stages = ("states", "replays", "balance", "assets", "layout", "text", "trace-mbt", "code")
         web_stages = ("test", "budgets")
+    core_steps = ("core",) if has_core else ()
     keys, hits = {}, {}
-    results = dict.fromkeys((*native_stages, *web_stages, "trace", "mbt", *web_steps), (False, 0.0, ""))
+    results = dict.fromkeys((*core_steps, *native_stages, *web_stages, "trace", "mbt", *web_steps), (False, 0.0, ""))
 
     def load_keys(ready):
         batch = verify_cache.stage_keys(ROOT, game_dir(game), headless, ready, context)
@@ -1266,6 +1443,11 @@ def _verify_all(raw_game, headless, kizu, version_ok, version_s, built_ok, ir_fi
         def key():
             return verify_cache.stage_key(ROOT, game_dir(game), headless, "spec", context)
         return cache.run("spec", key, _run_captured, [py, str(ROOT / "tools" / "tla.py"), "check", raw_game], base_env)
+
+    def run_core():
+        def key():
+            return verify_cache.stage_key(ROOT, game_dir(game), headless, "core", context)
+        return cache.run("core", key, _run_captured, [py, verify_py, "core", raw_game, kizu], base_env)
 
     with temp_dir(prefix="kega-verify-") as tmp:
         tmp_path = Path(tmp)
@@ -1328,6 +1510,8 @@ def _verify_all(raw_game, headless, kizu, version_ok, version_s, built_ok, ir_fi
             builds = {target: builders.submit(build, target) for target in build_targets} if pipeline else {}
             if not fast and not has_generated:
                 futs["spec"] = pool.submit(spec)
+            if has_core and not has_generated:
+                futs["core"] = pool.submit(run_core)
             if pipeline:
                 native_ok = builds["native"].result()[0]
             else:
@@ -1344,6 +1528,8 @@ def _verify_all(raw_game, headless, kizu, version_ok, version_s, built_ok, ir_fi
                 if meta_gen.is_file():
                     gen_bad = json.loads(meta_gen.read_text(encoding="utf-8")).get("bad", 0)
                 futs["spec"] = pool.submit(spec)
+                if has_core:
+                    futs["core"] = pool.submit(run_core)
 
             if native_ok:
                 load_keys(native_stages)
@@ -1453,6 +1639,7 @@ def _verify_all(raw_game, headless, kizu, version_ok, version_s, built_ok, ir_fi
             "version",
             *(f"build-{target}" for target in builds),
             "rules",
+            *core_steps,
             "test",
             "replays",
             "assets",
@@ -1462,6 +1649,7 @@ def _verify_all(raw_game, headless, kizu, version_ok, version_s, built_ok, ir_fi
             "version",
             *(f"build-{target}" for target in builds),
             "rules",
+            *core_steps,
             "test",
             "budgets",
             "states",
@@ -1527,9 +1715,9 @@ def main():
             sys.argv[8],
         )
         sys.exit(0 if done else 1)
-    if len(sys.argv) != 4 or sys.argv[1] not in ("rules", "budgets", "states", "replays", "balance", "assets"):
+    if len(sys.argv) != 4 or sys.argv[1] not in ("rules", "core", "budgets", "states", "replays", "balance", "assets"):
         sys.exit(__doc__)
-    done = {"rules": rules, "budgets": budgets, "states": states, "replays": replays, "balance": balance, "assets": assets}[sys.argv[1]](named(sys.argv[2]), sys.argv[3])
+    done = {"rules": rules, "core": core, "budgets": budgets, "states": states, "replays": replays, "balance": balance, "assets": assets}[sys.argv[1]](named(sys.argv[2]), sys.argv[3])
     sys.exit(0 if done else 1)
 
 
