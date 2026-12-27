@@ -1,0 +1,142 @@
+import std;
+import std::mem;
+
+fn scene_pipes() -> i64 {
+    return 13;
+}
+
+fn pipe_lanes() -> i64 {
+    return 4;
+}
+
+struct PipeLane {
+    send: usize,
+    device: usize,
+    library: usize,
+    pixels: usize,
+    samples: usize,
+    first: i64,
+    made: [13]usize,
+    thread: usize,
+}
+
+fn pipeline_of(o: Objc, lane: PipeLane, vertex: ptr<const u8>, fragment: ptr<const u8>, clear: bool) -> usize {
+    let desc = send0(o, send0(o, class(c"MTLRenderPipelineDescriptor"), c"alloc"), c"init");
+    send1(o, desc, c"setRasterSampleCount:", lane.samples);
+    let vf = function(o, lane.library, vertex);
+    let ff = function(o, lane.library, fragment);
+    send1(o, desc, c"setVertexFunction:", vf);
+    send1(o, desc, c"setFragmentFunction:", ff);
+    let color = send1(o, send0(o, desc, c"colorAttachments"), c"objectAtIndexedSubscript:", 0);
+    send1(o, color, c"setPixelFormat:", lane.pixels);
+    let strong = send1(o, send0(o, desc, c"colorAttachments"), c"objectAtIndexedSubscript:", 1);
+    send1(o, strong, c"setPixelFormat:", 115);
+    if clear {
+        send1(o, color, c"setWriteMask:", 1);
+        blend_over(o, strong);
+    }
+    send1(o, desc, c"setDepthAttachmentPixelFormat:", 252);
+    var error = Out { value: 0 };
+    let made = send1_error(o, lane.device, c"newRenderPipelineStateWithDescriptor:error:", desc, var error);
+    if made == 0 {
+        print("mac: the render pipeline was not made");
+        print_error(o, error.value);
+    }
+    drop_obj(o, vf);
+    drop_obj(o, ff);
+    send0(o, desc, c"release");
+    return made;
+}
+
+fn scene_pipe(o: Objc, lane: PipeLane, job: i64) -> usize {
+    if job == 0 {
+        return pipeline_of(o, lane, c"mesh_vertex", c"relief_fragment", false);
+    } else if job == 1 {
+        return pipeline_of(o, lane, c"mesh_vertex", c"mesh_fragment", false);
+    } else if job == 2 {
+        return pipeline_of(o, lane, c"mesh_vertex", c"leaf_fragment", false);
+    } else if job == 3 {
+        return pipeline_of(o, lane, c"mesh_vertex", c"glass_fragment", true);
+    } else if job == 4 {
+        return pipeline_of(o, lane, c"mesh_vertex", c"solid_fragment", false);
+    } else if job == 5 {
+        return pipeline_of(o, lane, c"mesh_vertex", c"plain_fragment", false);
+    } else if job == 6 {
+        return pipeline_of(o, lane, c"shape_vertex", c"shape_fragment", false);
+    } else if job == 7 {
+        return pipeline_of(o, lane, c"shape_vertex", c"shape_fragment", true);
+    } else if job == 8 {
+        return pipeline_of(o, lane, c"water_vertex", c"water_fragment", true);
+    } else if job == 9 {
+        return pipeline_of(o, lane, c"puff_vertex", c"puff_fragment", true);
+    } else if job == 10 {
+        return pipeline_of(o, lane, c"sky_vertex", c"sky_fragment", false);
+    } else if job == 11 {
+        return pipeline_of(o, lane, c"shaft_vertex", c"shaft_fragment", true);
+    }
+    return pipeline_of(o, lane, c"aura_vertex", c"aura_fragment", true);
+}
+
+export "c" fn mac_pipe_lane(arg: usize) -> usize {
+    comptime if std::target::is_darwin() {
+        var lane = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<PipeLane>>(arg), 1);
+        let pool = pool_push();
+        let o = Objc { send: lane[0].send };
+        var job = lane[0].first;
+        while job < scene_pipes() {
+            let made = scene_pipe(o, lane[0], job);
+            lane[0].made[job] = made;
+            job = job + pipe_lanes();
+        }
+        pool_pop(pool);
+    }
+    return 0;
+}
+
+fn make_scene_pipelines(o: Objc, var gpu: Gpu) -> void {
+    let block = unsafe calloc(cast<usize>(pipe_lanes()), mem::size_of<PipeLane>());
+    if block == 0 {
+        return;
+    }
+    var lanes = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<PipeLane>>(block), pipe_lanes());
+    for 0..pipe_lanes() |k| {
+        lanes[k].send = o.send;
+        lanes[k].device = gpu.device;
+        lanes[k].library = gpu.library;
+        lanes[k].pixels = gpu.pixels;
+        lanes[k].samples = gpu.samples;
+        lanes[k].first = k;
+    }
+    for 1..pipe_lanes() |k| {
+        var thread = [1]Out{ Out { value: 0 } };
+        if unsafe pthread_create(ffi_mut_slot_ptr<Out>(var thread), 0, mac_pipe_lane, lane_address(block, k)) == 0 {
+            lanes[k].thread = thread[0].value;
+        }
+    }
+    let _ = mac_pipe_lane(block);
+    for 1..pipe_lanes() |k| {
+        if lanes[k].thread != 0 {
+            let _ = unsafe pthread_join(lanes[k].thread, 0);
+        } else {
+            let _ = mac_pipe_lane(lane_address(block, k));
+        }
+    }
+    gpu.relief = lanes[0].made[0];
+    gpu.mesh = lanes[1].made[1];
+    gpu.leaf = lanes[2].made[2];
+    gpu.glass = lanes[3].made[3];
+    gpu.solid = lanes[0].made[4];
+    gpu.plain = lanes[1].made[5];
+    gpu.shapes = lanes[2].made[6];
+    gpu.clear = lanes[3].made[7];
+    gpu.water = lanes[0].made[8];
+    gpu.puff = lanes[1].made[9];
+    gpu.sky = lanes[2].made[10];
+    gpu.shaft = lanes[3].made[11];
+    gpu.aura = lanes[0].made[12];
+    unsafe free(block);
+}
+
+fn lane_address(block: usize, k: i64) -> usize {
+    return block + cast<usize>(k) * mem::size_of<PipeLane>();
+}

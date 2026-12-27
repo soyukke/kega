@@ -1411,6 +1411,11 @@ struct Shaped {
 }
 
 fn shape_line(o: Objc, canvas: Canvas, name: usize, bytes: []u8, size: f64) -> Shaped {
+    let line_key = line_keys(name, bytes, size);
+    let kept = kept_line(canvas, line_key);
+    if kept.line != 0 {
+        return kept;
+    }
     let font = cached_ct_font(canvas, name, size);
     var keys = [2]usize{ canvas.key_ns_font, canvas.key_ct_fg };
     var values = [2]usize{ font, canvas.from_context };
@@ -1432,7 +1437,9 @@ fn shape_line(o: Objc, canvas: Canvas, name: usize, bytes: []u8, size: f64) -> S
     var leading = [1]Number{ Number { value: 0.0 } };
     // SAFETY: line is valid and the three outputs live for the call.
     let width = unsafe CTLineGetTypographicBounds(line, ffi_mut_slot_ptr<Number>(var ascent), ffi_mut_slot_ptr<Number>(var descent), ffi_mut_slot_ptr<Number>(var leading));
-    return Shaped { line: line, width: width, cap: cap };
+    let shaped = Shaped { line: line, width: width, cap: cap };
+    keep_line(canvas, line_key, shaped);
+    return shaped;
 }
 
 fn address_of_words(words: []usize) -> usize {

@@ -210,10 +210,12 @@ sRGB のまま混ぜるため。
 - `ball_mesh`: 直径 1 の球 (横 16・縦 12 に分ける。Web の SphereGeometry(0.5, 16, 12) と同じ)。
 - `cylinder_mesh`: x 軸に沿った長さ 1・直径 1 の円柱 (周りを 18 に分ける)。
 - `ring_mesh`: xz 平面に寝た輪 (外の半径 0.5。内側の頂点は y を 1 にしてフラグを付け、shader が穴の大きさに縮める)。
-- `pipeline`: blend なら、alpha を掛けてある色を上に重ねる。
 - MTLBlendFactorOne 1、OneMinusSourceAlpha 5
 - MTLPixelFormatDepth32Float
-- `shadow_pipeline`: 影の深さだけを描く (色は描かない)。
+- `shadow_pipeline`: 影の深さだけを描く (色は描かない)。`cuts`・`leaves` が無ければ fragment を付けない: 画素を捨てる命令があるだけで、奥の画素を先に落とす GPU の仕組みが効かなくなる。メッシュの影は、カット面と溶ける部分だけ `mesh_caster`、切り抜きは `leaf_caster`、ほかは `solid_caster`。
+- `mesh_lit<bumpy, cuts, rich>`: メッシュの面の色。式は 1 つで、部分に要らない計算を形の引数で落とす。`cuts` はカット面と溶ける部分 (画素を捨てるのはここだけ)、`rich` は細部・コードの PBR・塗膜・壁・法線と AO の画像・ゲームの材質。`bind_part` が部分ごとに `plain`・`solid`・`mesh`・`leaf`・`relief`・`glass` を選ぶ。日や明かりの計算を定数にしたり画像の読み出しを消したりはしない: GPU のコンパイラが掛け算の順を変え、画面の色が 1 段変わる画素が出た。
+- `struct Place` (fragment の buffer 5): 置き方だけを `Part` から分けて読む。材質が同じ写しは `Part` を 1 つ書けばよく、細部や PBR のように面の色が置き方を読む部分は、写しごとに場所だけを替えて描く。
+- `lens_frustum`: 明かりの行列から、円錐の外にあるメッシュを影の地図に描かないための形を作る。
 - `depth_texture`: 深さの画像 (Depth32Float、GPU の中だけ。usage は MTLTextureUsage の和: 読む 1、描く先 4)。
 - texture2DDescriptorWithPixelFormat:width:height:mipmapped:
 - MTLStorageModePrivate
@@ -236,6 +238,23 @@ sRGB のまま混ぜるため。
 - 形を種類ごとにまとめてインスタンスにする。
 - MTLLoadActionClear 2、MTLStoreActionStore 1、DontCare 0
 - drawPrimitives:vertexStart:vertexCount: (MTLPrimitiveTypeTriangle 3)
+
+## engine/kizu/engine/mac_meshes.kizu (メッシュをまとめて描く)
+
+- `mesh_frame_build`: 1 コマに 1 度だけ、メッシュごとの行列・掛ける色・外接球・種類と、一緒に描ける組の番号を作る。太陽・目の前・真上・スポットの影、奥行きの下描き、本描きの全部が同じ行を読む (前はパスごとに全部のメッシュから計算し直していた)。
+- `mesh_frame_take`: リングの枠ごとの共有 `MTLBuffer` から 256 byte 境界で切り出す。256 KB から始め、足りなければ倍の物を足して、その枠が次に回って来た時に大きい方だけを残す。描くごとに `setVertexBytes:`・`setFragmentBytes:` で `Part` の 1152 byte を 2 回ずつ写していたのをやめ、buffer が同じなら `setVertexBufferOffset:` で場所だけを替える。
+- `Bound`: 今つないである物 (pipeline・頂点・buffer・画像・裏の扱い) を覚え、同じ物は送らない。
+- `mesh_group_of`: 材質の値 (`mesh_batches`) と鏡の向きが同じ組を hash で引く。`draw_meshes` は組を最大 64 配置ずつ 1 回で描く。順番は番号が初めて出た順、その中は組の先頭の順で、前の連結リストと同じ: 同じ奥行きの面はどちらが先かで絵が変わる。
+- 影と奥行きは色を見ないので、番号ごとに最大 1024 配置をまとめ、続いている部分も 1 回にする。
+- `draw_alone`: 切る・溶ける・モーフ・揺れ・塗膜・ゲームの材質のある配置は 1 つずつ描く。`Part` は最初に要るパスで 1 度だけ書き、ほかのパスも同じ物を読む。
+
+## engine/kizu/engine/mac_pipes.kizu
+
+- 3D の pipeline 13 本を 4 つの thread に分けて作る (重い物から順に配る)。`newRenderPipelineStateWithDescriptor:` は thread を選ばない。シェーダーの控えが無い初回の起動が 3.5 秒から 2.0 秒になった (M4 Max。2 回目からは OS の控えが効いてどちらも 0.08 秒)。
+
+## engine/kizu/engine/vertex_stream.kizu
+
+- 動くメッシュの頂点を写す所 (Mac と Windows で同じ物)。`pack_vertices` は 6 個ずつの列を 8 個ずつの頂点へ 4 つ組の SIMD で写しながら範囲も測る (19,481 頂点で 92 → 20 µs)。uv と係数には触らない。
 
 ## engine/kizu/engine/mac_host.kizu
 
@@ -322,8 +341,15 @@ arm64 (AAPCS64) では、double 2〜4 個の構造体 (NSPoint・NSSize・NSRect
 
 ## engine/kizu/engine/mac_overlay_gpu.kizu
 
-- 通常描画 (開発ウィンドウ以外) の 2D overlay を Metal で直接描く。画像・写真・仮画像は初回だけ `MTLTexture` へ転送してキャッシュし、文字は 128 bit ハッシュの 256 枠 LRU キャッシュ (`CanvasGpuCache`) で CoreText の描画結果をテクスチャ再利用する (位置・回転・透明度・クリップ・加算合成は GPU クワッド側で適用)。角丸四角・線・矢印・円弧・ビネットは解析 SDF シェーダ (`ov_shape*`) でバッチ描画し、多角形や破線のみ小さな作業用 `CGBitmapContext` へ落として転送する。`prepare_gpu_canvas` が `mac_painted.kizu` の差分判定を保つため、フレーム間で変わらない overlay は再描画しない。
-- `set_text_picture` の字 (上の text_picture.kizu): 絵にした部品 (`Canvas.picture`。1 つの部品の Overlay を `canvas_picture_ready` が取る) を今の字と同じ手順で作業用の `CGBitmapContext` に塗り (`draw_text_scratch`)、CPU で段を縮めて透明な枠を付けた texture を文字と同じ 256 枠に覚える (鍵は文字の鍵に段の番号を混ぜた物)。クワッドは揃えの点を中心に回転と `h / base`・`set_text_scale` の倍率を掛け、いつも bilinear で読む。開発ウィンドウ (CPU の canvas) は絵にせず、同じ大きさの字を倍率を掛けて描く (`draw_picture_text`)。
+- 通常描画 (開発ウィンドウ以外) の 2D overlay を Metal で直接描く。画像・写真・仮画像は初回だけ `MTLTexture` へ転送してキャッシュし、文字は塗った絵を覚えて使い回す (下の mac_sheets.kizu。位置・回転・透明度・クリップ・加算合成は GPU クワッド側で適用)。角丸四角・線・矢印・円弧・ビネットは解析 SDF シェーダ (`ov_shape*`) でバッチ描画し、多角形や破線のみ小さな作業用 `CGBitmapContext` へ落として、これも覚える。`prepare_gpu_canvas` が `mac_painted.kizu` の差分判定を保つため、フレーム間で変わらない overlay は再描画しない。
+- `set_text_picture` の字 (上の text_picture.kizu): 絵にした部品 (`Canvas.picture`。1 つの部品の Overlay を `canvas_picture_ready` が取る) を今の字と同じ手順で作業用の `CGBitmapContext` に塗り (`draw_text_scratch`)、CPU で段を縮めて透明な枠を付けた texture を文字と同じ所に覚える (鍵は文字の鍵に段の番号を混ぜた物)。クワッドは揃えの点を中心に回転と `h / base`・`set_text_scale` の倍率を掛け、いつも bilinear で読む。開発ウィンドウ (CPU の canvas) は絵にせず、同じ大きさの字を倍率を掛けて描く (`draw_picture_text`)。
+
+## engine/kizu/engine/mac_sheets.kizu (塗った 2D の絵を覚える)
+
+- 絵 (sheet) 1 枚は `MTLBuffer` を画像として見せた texture で、CPU で塗った画素を 1 度写すだけで済む (`replaceRegion:` の転送が要らない)。文字・`set_text_picture` の段・多角形・破線の線と矢印が同じ所を使う。鍵は 128 bit で、色・大きさ・縁取り・影・埋めた後の文など絵が変わる値を全部混ぜる。位置は 1/4 画素の端数だけを混ぜるので、動く字も 16 枚までで使い回せる (前と同じ丸め)。
+- 1024 枚まで hash の鎖で引く (前は 256 枚を端から比べた)。置ける量は 32 MB + 画面 2 枚分で、あふれたら同じ大きさの古い絵を使い回し、無ければ古い物から捨てる。GPU がまだ読んでいるかもしれない絵は、その後に 3 コマ過ぎるまで書き換えない (`done_tick`)。
+- 文字の絵は 64 × 16 画素の刻みで広めに取り、値が変わって幅が少し違う字も同じ大きさの古い絵に塗り直せるようにする (回した字は縁を bilinear で読むので、ぴったりの大きさで取る)。
+- 行の形 (`CTLine`) は 512 個まで覚える (`line_keys` は書体・大きさ・文)。大きさや幅を測る所と塗る所が同じ行を 2〜3 度作っていた。
 
 ## engine/kizu/engine/mac_play.kizu
 
@@ -1366,7 +1392,7 @@ test は tests・web/dist・Luau 出力を含める。`generated` ルールも `
 
 `Scene` は各配置を既存と同じ 18 個の 32-bit 値で持つ。全ターゲットで値としてコピーでき、フレーム中に領域を確保しない。4096 枠の固定領域は従来より 252 KiB 大きく、既定値で使うゲームにもこの費用が掛かる。WAT で測った hello と tilt の最大 shadow stack は変更前後とも 4356 KiB。hello の `app_new` は 2695 から 3451 KiB、tilt の `app_new` は 2244 から 3000 KiB に増える。ゲームごとの verify で `wasm_stack_kb` を測る。配置の登録順と指紋の計算は同じ。Roblox ではメッシュを描かない。
 
-Mac と Windows は同じ `mesh_id` の不透明配置を非隣接でも連結リストで集め、複数部品のメッシュも含めて最大 64 配置ずつインスタンス描画する。カラーパスでは発光・鏡面反射・フレネル・ミラー反転が一致する配置をまとめ (光らない配置は掛ける色が違っていてもよい。色は行列と一緒に配置ごとに渡す)、頂点・インデックス・モーフのバインドをメッシュ ID ごとに 1 回にし、細部・高度 PBR を持たない不透明サブパートを 1 回のインスタンス描画で出す (影パスと動きなしの深度パスでは特殊効果の無い配置をメッシュ ID ごとにまとめて送る)。Web は隣り合う不透明かつ 1 部品のメッシュを Three.js の `InstancedMesh` で送る。透過、カット面、メルト、モーフ、個別の塗膜や揺れは個別に描き、カスタム表面材質は色の付くカラーパスだけ個別に描き、透過ソートは 8192 項目まで扱う。光の殻は別のパスで引き続き描く。さらに Mac と Windows はメッシュ読込時に頂点から保守的な外接球 (`bound_cx/cy/cz/r`) を計算し、主カメラと 2 つ目のカメラ (`add_view`) のカラー・深度パスでフラスタムカリングを行う (影パスには掛けず、カメラ外の遮蔽物も影を落とす)。
+Mac と Windows は同じ `mesh_id` の不透明配置を非隣接でも集め (Mac は hash で。mac_meshes.kizu。Windows は連結リスト)、複数部品のメッシュも含めて最大 64 配置ずつインスタンス描画する。カラーパスでは発光・鏡面反射・フレネル・ミラー反転が一致する配置をまとめ (光らない配置は掛ける色が違っていてもよい。色は行列と一緒に配置ごとに渡す)、頂点・インデックス・モーフのバインドをメッシュ ID ごとに 1 回にし、細部・高度 PBR を持たない不透明サブパートを 1 回のインスタンス描画で出す (影パスと動きなしの深度パスでは特殊効果の無い配置をメッシュ ID ごとにまとめて送る)。Web は隣り合う不透明かつ 1 部品のメッシュを Three.js の `InstancedMesh` で送る。透過、カット面、メルト、モーフ、個別の塗膜や揺れは個別に描き、カスタム表面材質は色の付くカラーパスだけ個別に描き、透過ソートは 8192 項目まで扱う。光の殻は別のパスで引き続き描く。さらに Mac と Windows はメッシュ読込時に頂点から保守的な外接球 (`bound_cx/cy/cz/r`) を計算し、主カメラと 2 つ目のカメラ (`add_view`) のカラー・深度パスでフラスタムカリングを行う (影パスではカメラでなく明かりの範囲で外すので、カメラ外の遮蔽物も影を落とす。Mac はスポットの円錐でも外す)。
 
 `engine/tests/mesh_instances/run.py` は 2048 配置の場面で、同じ形を 2 つの ID に交互に振り分けた描画とショットを比較する。既定枠と最大枠での超過、指紋の native/Wasm 一致、WebGL2 の indexed instanced draw を検査する。`--windows` を渡すと Windows 機の WARP ショットも比較する。Windows の検査専用 exe はスタック予約を 32 MiB にして、予算検査と手続き型メッシュの生成・撮影を同じプロセスで実行する。複数部品の非隣接インスタンス描画・フラスタムカリング時のカメラ外影キャスター保持・2 つ目のカメラのプール再利用・Windows 2D 画像 / 画像多角形 CPU 経路の速度と一致は `engine/tests/render_opt_bench/run.py` で確かめる。
 
@@ -1409,7 +1435,7 @@ Metal と D3D11 は 1 段なら既存の光学パス用の画像、2 段以上�
   - `mesh_add_triangle(var m, a, b, c) -> bool`: 3 頂点番号の三角形を `MeshData` に足す。
   - `mesh_write_normals(var verts6, indices, vertex_count, index_count) -> bool`: 位置 3・法線 3 の 6 要素刻みの配列から、三角形の面積重み付き面法線を積算して頂点法線を正規化する (退化頂点は (0, 1, 0))。
 - ホスト側の更新 API (`data` は頂点数 × 6 個の `f32`: 頂点ごとに `px, py, pz, nx, ny, nz`。UV や頂点係数の 2 要素は保持される):
-  - **Mac**: `mac_update_mesh_vertices(var mac, id, data)`・`mac_shots_update_mesh_vertices(var shots, id, data)` (`mac_gpu.kizu` の `gpu_update_mesh_vertices`)。初回更新時に 4 枠の共有 `MTLBuffer` リングを遅延確保し (静的メッシュは追加コスト 0)、描画中フレームと競合せずに更新する。同時に保守的外接球 (`bound_cx/cy/cz/r`) を更新し、フラスタムカリングから外れないようにする。
+  - **Mac**: `mac_update_mesh_vertices(var mac, id, data)`・`mac_shots_update_mesh_vertices(var shots, id, data)` (`mac_gpu.kizu` の `gpu_update_mesh_vertices`)。初回更新時に 4 枠の共有 `MTLBuffer` リングを遅延確保し (静的メッシュは追加コスト 0)、描画中フレームと競合せずに更新する (写す所は vertex_stream.kizu)。同時に保守的外接球 (`bound_cx/cy/cz/r`) を更新し、フラスタムカリングから外れないようにする。
   - **Windows**: `win_update_mesh_vertices(var win, id, data)`・`win_shots_update_mesh_vertices(var shots, id, data)` (`win_gpu.kizu` の `win_gpu_update_mesh_vertices`)。初回更新時に `GetResource` と一時 staging バッファで初期 UV/係数を含むシャドウ配列を 1 回だけ複製し、以後はシャドウの座標・法線を書き換えて `UpdateSubresource` で反映・外接球を更新する。
   - **Web**: `web_update_mesh_vertices(id, data)` (`emit.kizu` → `host.js` の `update_mesh_vertices` → `look.js` の `updateMeshVertices`)。`MeshData` は `InterleavedBuffer` の先頭 6 要素を、`.glb` は各ジオメトリの `position` / `normal` 属性をその場で書き換えて `needsUpdate = true` にする。
   - **Roblox**: バインディング層のみのため対象外 (`feature_mesh` 無し時と同じ)。

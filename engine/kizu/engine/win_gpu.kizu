@@ -4002,16 +4002,6 @@ fn ensure_win_dynamic_meshes(var models: Models) -> usize {
     return models.dyn_ptr;
 }
 
-fn win_has_transparent_part(models: Models, id: i64) -> bool {
-    let first = models.first[id];
-    for 0..models.parts[id] |offset| {
-        if (models.flags[first + offset] % 2) == 1 {
-            return true;
-        }
-    }
-    return false;
-}
-
 fn win_copy_indices_for_transparent(gpu: WinGpu, id: i64, var out_count: i64) -> usize {
     let idx_buf = gpu.meshes.index[id];
     if idx_buf == 0 {
@@ -4069,43 +4059,6 @@ fn win_copy_indices_for_transparent(gpu: WinGpu, id: i64, var out_count: i64) ->
     win_release(staging);
     out_count = max_end;
     return copy;
-}
-
-fn win_refresh_transparent_centers(var models: Models, id: i64, idx_addr: usize, idx_count: i64, data: []f32, vc: i64) -> void {
-    if idx_addr == 0 or idx_count <= 0 {
-        return;
-    }
-    // SAFETY: idx_addr holds idx_count u32 indices allocated by calloc.
-    let idx = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const u32>>(idx_addr), idx_count);
-    let first = models.first[id];
-    for 0..models.parts[id] |offset| {
-        let k = first + offset;
-        if (models.flags[k] % 2) != 1 {
-            continue;
-        }
-        var low = [3]f64{ 1.0e30, 1.0e30, 1.0e30 };
-        var high = [3]f64{ -1.0e30, -1.0e30, -1.0e30 };
-        let start = models.start[k];
-        let count = models.count[k];
-        for 0..count |j| {
-            let at = start + j;
-            if at >= 0 and at < idx_count {
-                let v = cast<i64>(idx[at]);
-                if v >= 0 and v < vc {
-                    for 0..3 |c| {
-                        let x = cast<f64>(data[v * 6 + c]);
-                        low[c] = math::min<f64>(low[c], x);
-                        high[c] = math::max<f64>(high[c], x);
-                    }
-                }
-            }
-        }
-        for 0..3 |c| {
-            if low[c] <= high[c] {
-                models.center[k * 3 + c] = (low[c] + high[c]) / 2.0;
-            }
-        }
-    }
 }
 
 pub fn win_gpu_update_mesh_vertices(var gpu: WinGpu, id: i64, data: []f32) -> bool {
@@ -4169,7 +4122,7 @@ pub fn win_gpu_update_mesh_vertices(var gpu: WinGpu, id: i64, data: []f32) -> bo
         }
         win_call2(gpu.context, 15, staging, 0);
         win_release(staging);
-        if win_has_transparent_part(gpu.meshes, id) {
+        if has_clear_part(gpu.meshes, id) {
             var ic = 0;
             let icopy = win_copy_indices_for_transparent(gpu, id, var ic);
             dyn[0].idx_copy[id] = icopy;
@@ -4182,47 +4135,12 @@ pub fn win_gpu_update_mesh_vertices(var gpu: WinGpu, id: i64, data: []f32) -> bo
     let shadow = dyn[0].shadow[id];
     // SAFETY: shadow holds vc * 8 f32 values for mesh id.
     var dst = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<f32>>(shadow), vc * 8);
-    var min_x = 1.0e30;
-    var min_y = 1.0e30;
-    var min_z = 1.0e30;
-    var max_x = -1.0e30;
-    var max_y = -1.0e30;
-    var max_z = -1.0e30;
-    for 0..vc |v| {
-        let si = v * 6;
-        let di = v * 8;
-        let px = data[si];
-        let py = data[si + 1];
-        let pz = data[si + 2];
-        dst[di] = px;
-        dst[di + 1] = py;
-        dst[di + 2] = pz;
-        dst[di + 3] = data[si + 3];
-        dst[di + 4] = data[si + 4];
-        dst[di + 5] = data[si + 5];
-        let fx = cast<f64>(px);
-        let fy = cast<f64>(py);
-        let fz = cast<f64>(pz);
-        min_x = math::min<f64>(min_x, fx);
-        min_y = math::min<f64>(min_y, fy);
-        min_z = math::min<f64>(min_z, fz);
-        max_x = math::max<f64>(max_x, fx);
-        max_y = math::max<f64>(max_y, fy);
-        max_z = math::max<f64>(max_z, fz);
+    let extent = pack_vertices(data, var dst, vc);
+    refresh_mesh_bounds(var gpu.meshes, id, extent);
+    if dyn[0].idx_copy[id] != 0 and dyn[0].idx_count[id] > 0 {
+        let indices = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const u32>>(dyn[0].idx_copy[id]), dyn[0].idx_count[id]);
+        refresh_clear_centers(var gpu.meshes, id, indices, data, vc);
     }
-    if min_x <= max_x {
-        let cx = (min_x + max_x) * 0.5;
-        let cy = (min_y + max_y) * 0.5;
-        let cz = (min_z + max_z) * 0.5;
-        let dx = max_x - cx;
-        let dy = max_y - cy;
-        let dz = max_z - cz;
-        gpu.meshes.bound_cx[id] = cast<f32>(cx);
-        gpu.meshes.bound_cy[id] = cast<f32>(cy);
-        gpu.meshes.bound_cz[id] = cast<f32>(cz);
-        gpu.meshes.bound_r[id] = cast<f32>(math::sqrt<f64>(dx * dx + dy * dy + dz * dz) * 1.02 + 0.05);
-    }
-    win_refresh_transparent_centers(var gpu.meshes, id, dyn[0].idx_copy[id], dyn[0].idx_count[id], data, vc);
     win_call6(gpu.context, 48, buf, 0, 0, shadow, 0, 0);
     return true;
 }
