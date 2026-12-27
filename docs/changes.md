@@ -2,6 +2,7 @@
 
 ゲームが使う kega のバージョンを上げる時に読む。engine・host・ツールの変更のうち、**今のゲームをそのままでは通らなくする物** (名前や引数の変更、消した物、既定の動きの変更) だけを、新しい順に 1 行ずつ書く: 入れた commit の日付・何が変わったか・ゲームの直し方。足しただけの変更は書かない (commit の履歴で足りる)。
 
+- 2026-12-27 Web の binding は App を写さずに `engine::heap_box<game::App>(address)` で借りる形にした。今の形 (`unsafe p.*` で取り出して書き戻す) もそのまま動くが、呼ぶたびに App を 2 回写すので、App が大きいゲームほど遅い。速くするには、`src/browser/browser.kizu` の `app_new`・`app_event`・`app_frame`・`app_open`・`app_still`・`app_emit` を hello の同じ関数に合わせる (結果は変わらない)。
 - 2026-12-26 Web のゲーム内ボタン上で中クリックすると、Mac・Windows と同じく `event_button` の代わりに `event_pointer_down` が届く。中クリックの処理は `c == engine::pointer_middle()` で分ける。
 - 2026-12-25 Mac の BGM の速さ (`frame.sound.rate`) が、Web・Windows・Roblox と同じく高さも一緒に変える (今までは Mac だけ高さを保った)。速さ 1 でも BGM が約 93 ms 早く、効果音とそろって鳴る。API は変えていない。`rate` を 1 以外にしているゲームは Mac の音を聞き直す。
 - 2026-12-24 kizu の固定版を v0.46.0 に上げた。kega を更新したら `kugi sync` で固定版を入れ、`./kega verify <ゲーム>` を実行する。手動で kizu を指定している場合は v0.46.0 の実行ファイルと標準ライブラリに切り替え、ゲームの `kugi.toml` にも kizu を書いている場合は同じ版にして `kugi lock` と `kugi sync` を流す。kizu の検査が 3 つ厳しくなった: `deinit` の要る struct のメソッドが返したスライス (`[]T`) を使い終える前に、その struct を書き換える・`var` で渡すと落ちる (先にスライスを使い終えるか、写してから書き換える)。`[]T` の引数に `move` は書けない (外す)。`std::json::Value` に `U64` が増えたので、全部の場合を並べた `match` に `U64` を足す。
