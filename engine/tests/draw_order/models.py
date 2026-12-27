@@ -165,7 +165,24 @@ def rich():
     return m.pack(m.box(whole, (1, 1, 1)), m.box(band, (1, 0.5, 1)), m.box(band, (0.5, 1, 1), tint=(0.9, 0.2, 0.2)))
 
 
-MODELS = [crate, pair, shared, nest, glass, bend, leaf, sided, rich]
+def split():
+    m = Model()
+    color, bumps, surface, glow, coat, coat_rough, coat_bumps = [
+        m.draw(lambda x, y, k=k: (int(128 + 90 * math.sin(x * 0.4 + k)), int(128 + 90 * math.cos(y * 0.5 - k)), 200, 255)) for k in range(7)
+    ]
+    whole = m.paint(
+        (0.9, 0.9, 0.9), 0.6, 0.7, color, surface,
+        normalTexture={"index": bumps}, occlusionTexture={"index": surface}, emissiveTexture={"index": glow}, emissiveFactor=[0.3, 0.1, 0.2],
+        extensions={"KHR_materials_clearcoat": {
+            "clearcoatFactor": 0.6, "clearcoatTexture": {"index": coat},
+            "clearcoatRoughnessFactor": 0.4, "clearcoatRoughnessTexture": {"index": coat_rough}, "clearcoatNormalTexture": {"index": coat_bumps},
+        }},
+    )
+    band = m.paint((0.3, 0.8, 0.6))
+    return m.pack(m.box(whole, (1, 1, 1)), m.box(band, (0.5, 0.5, 0.5), (0, 60, 0)))
+
+
+MODELS = [crate, pair, shared, nest, glass, bend, leaf, sided, rich, split]
 
 
 def write(folder):

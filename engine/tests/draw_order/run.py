@@ -13,7 +13,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 KIZU = os.environ.get("KIZU", "kizu")
 LIGHTS = ["plain", "sky", "compatibility", "sunpass", "occlusion"]
-STILL = ["shapes", "rings", "materials", "models", "bare", "mirrored", "nested", "loose", "leaves", "streams", "dressed", "everything", "resonant", "renewed", "sparse", "crowded"]
+STILL = ["shapes", "rings", "materials", "models", "bare", "mirrored", "nested", "loose", "leaves", "streams", "dressed", "everything", "resonant", "renewed", "sparse", "crowded", "relayed", "strictLoose"]
 MOVING = ["movingShapes", "movingModels", "movingLeaves", "movingEverything"]
 SHORT = ["materials", "everything"]
 SWITCH = "let crowding = true;"

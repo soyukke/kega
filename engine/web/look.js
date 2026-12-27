@@ -4252,8 +4252,9 @@ export function makeCrowds({ renderer, scene, view, copyMaterial, swayed }) {
   const lamps = [];
 
   const cutsOut = (base) => base.alphaTest > 0 && Boolean(base.map || base.alphaMap);
+  const casterKey = (base) => (cutsOut(base) ? base : null);
   function casterOf(base) {
-    const key = cutsOut(base) ? base : null;
+    const key = casterKey(base);
     if (!casters.has(key)) casters.set(key, intoCrowd(new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking }), data, crowdDepthShader));
     return casters.get(key);
   }
@@ -5128,14 +5129,21 @@ export function makeCrowds({ renderer, scene, view, copyMaterial, swayed }) {
       if (!crowd) return false;
       const drawn = live.includes(crowd);
       for (const list of [live, mixed]) if (list.includes(crowd)) list.splice(list.indexOf(crowd), 1);
+      const stillUsed = (keyOf, own) => {
+        for (const other of kept.values()) {
+          if (other && other.parts.some((p) => keyOf(p.material) === own)) return true;
+        }
+        return false;
+      };
       for (const part of crowd.parts) {
         for (const side of part.sides) if (side) depths.remove(side.deep);
         for (const { mesh } of part.pools.flat()) {
           root.remove(mesh);
           mesh.material.dispose();
         }
-        for (const [made, own] of [[casters, part.material], [deeps, cutPicture(part.material)]]) {
-          if (own === null) continue;
+        for (const [made, keyOf] of [[casters, casterKey], [deeps, cutPicture]]) {
+          const own = keyOf(part.material);
+          if (own === null || stillUsed(keyOf, own)) continue;
           made.get(own)?.dispose();
           made.delete(own);
         }
@@ -5847,6 +5855,7 @@ export function createLook(canvasHost, materials = {}, values) {
   const solids = [];
   const basesOf = (id) => (bases[id] ??= nodesOf(templates[id]));
   const bares = new Set();
+  const looseBares = new Set();
   function noteBare(id, birth, middle) {
     const crowd = crowds.find(id);
     if (crowd) crowds.among(crowd, birth, middle);
@@ -6547,6 +6556,7 @@ export function createLook(canvasHost, materials = {}, values) {
       looseCopies.used.length = 0;
       crowds.begin(1);
       bares.clear();
+      looseBares.clear();
       const addAuras = (m) => {
         placeMesh(meshMatrix, m);
         for (const a of m.auras) {
@@ -6599,6 +6609,14 @@ export function createLook(canvasHost, materials = {}, values) {
             copy.object.matrixWorldNeedsUpdate = true;
             paint(copy, m.color, m.glow, specular, fresnel);
             turnCopy(copy, m.id, birth, turn);
+            if (crowd.strict && turn === 0 && !looseBares.has(m.id)) {
+              looseBares.add(m.id);
+              const nodes = basesOf(m.id);
+              copy.nodes.forEach((node, at) => {
+                const base = nodes[node.userData.part ?? at];
+                for (const material of [base.material].flat()) if (!material.transparent) crowds.apart(1, material.id, base.renderOrder > 0);
+              });
+            }
           }
           if (m.auras) addAuras(m);
           continue;
@@ -7029,12 +7047,13 @@ export function createLook(canvasHost, materials = {}, values) {
       view.updateProjectionMatrix();
     },
     render() {
-      if (crowding && !crowds.usable()) {
-        crowding = false;
-        relay = true;
-      }
       if (relay) {
         relay = false;
+        this.setBoxes(lastBoxes);
+        this.setMeshes(lastMeshes);
+      }
+      if (crowding && !crowds.usable()) {
+        crowding = false;
         this.setBoxes(lastBoxes);
         this.setMeshes(lastMeshes);
       }

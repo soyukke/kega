@@ -16,7 +16,7 @@ const COLORS = [0xffffff, 0xffffff, 0xffffff, 0xff4040, 0x40c040, 0x4060ff, 0xff
 const NONE = {
   meshes: 0, shapes: 0, spots: 0, points: 0, wide: 4, ids: null, mirror: false, turn: 0, bare: 0.3, glow: 0.1,
   morph: 0, coat: 0, sway: 0, clip: 0, melt: 0, aura: 0, previous: 0, forms: [BALL, CYLINDER, RING, RING, BLOCK], kinds: [0, 0, 1, 3],
-  surface: 0.3, clear: 0, add: 0, resonance: 0, stream: false, renew: false, motion: false,
+  surface: 0.3, clear: 0, add: 0, resonance: 0, stream: false, renew: false, motion: false, lateRelay: false, strictLoose: false,
 };
 const KINDS = [0, 1, 2, 3, 16, 17, 18];
 const DRESSED = { meshes: 140, morph: 0.15, coat: 0.08, sway: 0.1, clip: 0.05, melt: 0.05, aura: 0.08, mirror: true, bare: 0.5 };
@@ -45,6 +45,8 @@ const SCENES = {
   movingModels: { ...DRESSED, previous: 0.4, motion: true },
   movingLeaves: { meshes: 120, ids: [LEAF, CRATE, SIDED], bare: 0.6, previous: 0.4, motion: true },
   movingEverything: { ...EVERYTHING, previous: 0.2, motion: true },
+  relayed: { meshes: 90, ids: [SOLID], spots: 2, wide: 5, bare: 0.4, lateRelay: true },
+  strictLoose: { meshes: 0, wide: 4, strictLoose: true },
 };
 
 function dice(seed) {
@@ -177,7 +179,20 @@ async function open(name, seed) {
   look.renderer.info.autoReset = false;
   const r = dice(seed * 7919 + Object.keys(SCENES).indexOf(name) * 104729);
   const count = MODELS.length + 4 + (rules.renew ? 2 : 0);
-  const meshes = Array.from({ length: rules.meshes }, () => randomMesh(r, rules, count));
+  const meshes = rules.strictLoose
+    ? Array.from({ length: 16 }, (_, k) => ({
+      id: PAIR,
+      x: ((k % 4) - 1.5) * 1500,
+      y: Math.floor(k / 4) * 1200,
+      z: 1500,
+      basis: [100000, 0, 0, 0, 100000, 0, 0, 0, 100000],
+      scale: 1000,
+      color: 0xff4040,
+      glow: 0,
+      specular: 1000,
+      fresnel: 1000,
+    }))
+    : Array.from({ length: rules.meshes }, () => randomMesh(r, rules, count));
   if (rules.meshes > 60) meshes.sort((a, b) => (r.often(0.5) ? 0 : a.id - b.id));
   return { rules, look, r, count, meshes, shapes: Array.from({ length: rules.shapes }, () => randomShape(r, rules)), step: 0 };
 }
@@ -231,21 +246,62 @@ function hash(bytes) {
 
 async function frame(state) {
   const { rules, look, r, step, meshes, shapes } = state;
-  if (step > 0) change(state);
+  if (step > 0 && !rules.strictLoose) change(state);
   if (rules.renew && step === 2) {
     look.addMesh({ ...made[LATE] });
     await look.loadMesh(models, LATE_MODEL, "nest");
+  }
+  if (rules.strictLoose && step === 1) {
+    await look.loadMesh(models, LATE_MODEL, "split");
+    for (let k = 0; k < 16; k += 1) {
+      meshes.push({
+        id: LATE_MODEL,
+        x: ((k % 4) - 1.5) * 1500,
+        y: Math.floor(k / 4) * 1200,
+        z: -1500,
+        basis: [100000, 0, 0, 0, 100000, 0, 0, 0, 100000],
+        scale: 1000,
+        color: 0xffffff,
+        glow: 0,
+        specular: 1000,
+        fresnel: 1000,
+      });
+    }
+    for (let k = 0; k < 16; k += 1) {
+      meshes.push({
+        id: PAIR,
+        x: ((k % 4) - 1.5) * 1500,
+        y: Math.floor(k / 4) * 1200,
+        z: -1500,
+        basis: [100000, 0, 0, 0, 100000, 0, 0, 0, 100000],
+        scale: 1000,
+        color: 0xff4040,
+        glow: 0,
+        specular: 1000,
+        fresnel: 1000,
+      });
+    }
   }
   if (rules.stream && step > 0) wave(look, r);
   const angle = step * 0.9 + 0.3;
   const far = (rules.wide * (step % 2 ? 0.55 : 1.1) + 2) * 1000;
   const camera = { eye: [Math.sin(angle) * far, (1.2 + (step % 3)) * rules.wide * 300, Math.cos(angle) * far], target: [0, 300, 0], fov: 0.9 };
-  look.setResonance(rules.resonance > 0 && step >= rules.resonance ? [1200, 0, 300, 500, 400, 300, 700, 200, 900, 800, 200] : null);
+  const resonance = [1200, 0, 300, 500, 400, 300, 700, 200, 900, 800, 200];
+  look.setResonance((rules.resonance > 0 && step >= rules.resonance) || (rules.lateRelay && step > 0) ? resonance : null);
   look.setOptics(null);
   look.setPasses(rules.motion ? [[1, 0, 0, 0, 0, 3]] : []);
   look.setBoxes([{ shape: BLOCK, x: 0, y: -50, z: 0, w: 60000, h: 100, d: 60000, yaw: 0, pitch: 0, roll: 0, alpha: 1000, material: 0, color: 0xb8c0a8 }, ...shapes]);
   look.setLights(lamps(rules, step));
   look.setMeshes(meshes);
+  if (rules.lateRelay && step === 0) look.setResonance(resonance);
+  if (rules.lateRelay && step === 2) look.addMesh({ ...made[SOLID], vertices: made[SOLID].vertices.slice() });
+  if (rules.lateRelay && step === 4) {
+    const bulb = new THREE.PointLight(0xffffff, 2, 20, 1.5);
+    bulb.position.set(1.5, 4, 1.5);
+    bulb.castShadow = true;
+    look.scene.add(bulb);
+    look.addMesh({ ...made[SOLID], vertices: made[SOLID].vertices.slice() });
+  }
   look.setBursts([]);
   look.setEnv(null);
   look.setSky(null);
