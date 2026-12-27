@@ -1,0 +1,83 @@
+import probe::engine;
+
+fn block(var m: engine::MeshData, wide: f64, high: f64, lift: f64) -> void {
+    let from = engine::mesh_mark(m);
+    engine::mesh_taper_box(var m, engine::taper_box(wide, 1.0, high));
+    engine::mesh_move(var m, from, 0.0, lift - high * 0.5, 0.0, engine::basis_yaw(0.0), 1.0);
+}
+
+fn slot(var m: engine::MeshData, color: i64, metallic: f64, roughness: f64) -> void {
+    if !engine::mesh_set_pbr(var m, engine::pbr_material(color, metallic, roughness)) {
+        m.lost = m.lost + 1;
+    }
+}
+
+fn mesh_data(id: i64, var m: engine::MeshData) -> void {
+    if id < 9 {
+        return;
+    }
+    m.metallic = 0.1;
+    if id == 9 {
+        block(var m, 1.0, 1.0, 0.0);
+    }
+    if id == 10 {
+        m.color = 0xFFE0C0;
+        m.detail_scale = 40.0;
+        m.detail_bump = 0.1;
+        m.detail_rough = 0.1;
+        block(var m, 1.0, 1.0, 0.0);
+        block(var m, 0.5, 0.5, 0.0);
+    }
+    if id == 11 {
+        m.two_sided = true;
+        m.color = 0xC0FFC0;
+        block(var m, 1.0, 1.0, 0.0);
+        for 0..m.vertices |k| {
+            m.v[k * 8 + 6] = cast<f32>(cast<f64>(k % 3) * 0.2 - 0.2);
+        }
+    }
+    if id == 12 {
+        slot(var m, 0xC8785A, 0.1, 0.5);
+        block(var m, 1.0, 1.0, 0.0);
+        slot(var m, 0x5AA0DC, 0.6, 0.3);
+        block(var m, 0.5, 0.5, 0.0);
+        slot(var m, 0x78DC78, 0.0, 0.8);
+        block(var m, 0.5, 1.0, 0.25);
+    }
+    if id == 13 {
+        block(var m, 1.0, 1.0, 0.0);
+        block(var m, 0.5, 0.5, 0.0);
+    }
+}
+
+fn stage_look(which: i64) -> engine::Look {
+    var look = engine::default_look();
+    look.mesh_data = mesh_data;
+    look.mesh_data_count = 14;
+    look.bloom = 0.0;
+    if which == 1 {
+        look.sky_source = engine::sky_source_colors();
+        look.shadow_near = 12.0;
+    }
+    if which == 2 {
+        look.shade_style = engine::shade_style_compatibility();
+    }
+    if which == 3 {
+        look.post_style = engine::post_style_compatibility();
+        look.shade_style = engine::shade_style_compatibility_shadow();
+        look.tonemap_white = 2.0;
+    }
+    if which == 4 {
+        look.occlusion = 0.6;
+        look.occlusion_reach = 1.0;
+    }
+    return look;
+}
+
+export "browser" fn look(which: i32) -> void {
+    engine::emit_look(stage_look(cast<i64>(which)));
+}
+
+pub fn main() -> void {
+    return;
+}

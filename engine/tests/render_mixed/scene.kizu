@@ -1,0 +1,395 @@
+import probe::engine;
+import std::math;
+
+pub fn texts(id: i64) -> []u8 {
+    if id == 0 {
+        return "STATUS";
+    }
+    if id == 1 {
+        return "{0} m/s";
+    }
+    if id == 2 {
+        return "{0} kg";
+    }
+    if id == 3 {
+        return "Hold the marker inside the ring until both lines settle";
+    }
+    if id == 4 {
+        return "+{0}";
+    }
+    return "";
+}
+
+pub fn mesh_name(id: i64) -> []u8 {
+    if id == 0 {
+        return "stack";
+    }
+    if id == 1 {
+        return "bend";
+    }
+    if id == relief() {
+        return "relief";
+    }
+    return "";
+}
+
+fn relief() -> i64 {
+    return 8;
+}
+
+pub fn mesh_names() -> i64 {
+    return relief() + 1;
+}
+
+pub fn scenes() -> i64 {
+    return 7;
+}
+
+pub fn image_name(id: i64) -> []u8 {
+    if id == 0 {
+        return "badge.png";
+    }
+    return "";
+}
+
+fn wave_cols() -> i64 {
+    return 160;
+}
+
+fn wave_rows() -> i64 {
+    return 120;
+}
+
+fn wave_vertices() -> i64 {
+    return (wave_cols() + 1) * (wave_rows() + 1);
+}
+
+pub fn wave_phases() -> i64 {
+    return 8;
+}
+
+pub fn wave_floats() -> i64 {
+    return wave_vertices() * 6;
+}
+
+pub fn first_wave() -> i64 {
+    return 5;
+}
+
+pub fn wave_count() -> i64 {
+    return 3;
+}
+
+fn wave_vertex(c: i64, r: i64, phase: i64) -> [6]f64 {
+    let u = cast<f64>(c) / cast<f64>(wave_cols());
+    let v = cast<f64>(r) / cast<f64>(wave_rows());
+    let turn = cast<f64>(phase) * math::pi<f64>() * 2.0 / cast<f64>(wave_phases());
+    let a = u * 14.0 + turn;
+    let b = v * 9.0 - turn;
+    let y = 0.16 * math::sin<f64>(a) + 0.11 * math::cos<f64>(b);
+    let dx = 0.16 * 14.0 / 6.0 * math::cos<f64>(a);
+    let dz = -0.11 * 9.0 / 4.0 * math::sin<f64>(b);
+    let n = math::sqrt<f64>(dx * dx + dz * dz + 1.0);
+    return [6]f64{ (u - 0.5) * 6.0, y, (v - 0.5) * 4.0, -dx / n, 1.0 / n, -dz / n };
+}
+
+fn wave_shape(var m: engine::MeshData) -> void {
+    let cols = wave_cols();
+    let rows = wave_rows();
+    for 0..rows + 1 |r| {
+        for 0..cols + 1 |c| {
+            let p = wave_vertex(c, r, 0);
+            let _ = engine::mesh_add_vertex(var m, p[0], p[1], p[2], p[3], p[4], p[5], cast<f64>(c) / cast<f64>(cols), cast<f64>(r) / cast<f64>(rows));
+        }
+    }
+    for 0..rows |r| {
+        for 0..cols |c| {
+            let a = r * (cols + 1) + c;
+            let d = a + cols + 1;
+            let _ = engine::mesh_add_triangle(var m, a, d, a + 1);
+            let _ = engine::mesh_add_triangle(var m, a + 1, d, d + 1);
+        }
+    }
+    m.metallic = 0.1;
+    m.roughness = 0.4;
+}
+
+fn made(id: i64, var m: engine::MeshData) -> void {
+    if id == 2 {
+        var profile = engine::new_outline();
+        engine::outline_point(var profile, 0.0, 0.0);
+        engine::outline_point(var profile, 0.34, 0.0);
+        engine::outline_point(var profile, 0.36, 0.05);
+        engine::outline_point(var profile, 0.2, 0.18);
+        engine::outline_point(var profile, 0.16, 0.7);
+        engine::outline_point(var profile, 0.3, 0.86);
+        engine::outline_point(var profile, 0.0, 0.98);
+        engine::mesh_lathe(var m, profile, 40, 0.6);
+        m.metallic = 0.6;
+        m.roughness = 0.35;
+        return;
+    }
+    if id == 3 {
+        let colors = [4]i64{ 0xB8442E, 0x2F6E8C, 0xD9A441, 0x3C3F46 };
+        for 0..4 |p| {
+            var material = engine::pbr_material(colors[p], cast<f64>(p % 2) * 0.8, 0.25 + cast<f64>(p) * 0.15);
+            if p == 0 {
+                material = engine::pbr_lacquer(colors[p], 0.3, 0.8);
+            }
+            let _ = engine::mesh_set_pbr(var m, material);
+            let from = engine::mesh_mark(m);
+            var box = engine::taper_box(0.62 - cast<f64>(p) * 0.09, 0.5 - cast<f64>(p) * 0.06, 0.22);
+            box.radius = 0.06;
+            box.edge = 0.03;
+            box.steps = 3;
+            engine::mesh_taper_box(var m, box);
+            engine::mesh_move(var m, from, 0.0, cast<f64>(p) * 0.24, 0.0, engine::basis_yaw(cast<f64>(p) * 0.2), 1.0);
+        }
+        return;
+    }
+    if id == 4 {
+        var section = engine::outline_rect(0.5, 0.36, 0.08, 4);
+        engine::mesh_extrude(var m, section, 0.42, 0.05, 3, 0.6);
+        m.metallic = 1.0;
+        m.roughness = 0.3;
+        m.detail_scale = 60.0;
+        m.detail_bump = 0.15;
+        m.detail_rough = 0.1;
+        m.detail_kind = engine::detail_streak();
+        return;
+    }
+    if id >= first_wave() and id < first_wave() + wave_count() {
+        wave_shape(var m);
+    }
+}
+
+pub fn stage_look() -> engine::Look {
+    var look = engine::default_look();
+    look.sun_elevation = 42.0;
+    look.shadow_near = 14.0;
+    look.occlusion = 0.6;
+    look.bloom = 0.4;
+    look.mesh_data = made;
+    look.mesh_data_count = first_wave() + wave_count();
+    return look;
+}
+
+pub fn fill_waves(address: usize) -> void {
+    var out = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<f32>>(address), wave_phases() * wave_floats());
+    for 0..wave_phases() |phase| {
+        for 0..wave_rows() + 1 |r| {
+            for 0..wave_cols() + 1 |c| {
+                let p = wave_vertex(c, r, phase);
+                let at = phase * wave_floats() + (r * (wave_cols() + 1) + c) * 6;
+                for 0..6 |j| {
+                    out[at + j] = cast<f32>(p[j]);
+                }
+            }
+        }
+    }
+}
+
+fn aim(var frame: engine::Frame, step: i64) -> void {
+    let turn = cast<f64>(step) * 0.01;
+    frame.scene.eye[0] = engine::mm(11.0 * math::sin<f64>(turn));
+    frame.scene.eye[1] = engine::mm(6.5);
+    frame.scene.eye[2] = engine::mm(-11.0 * math::cos<f64>(turn));
+    frame.scene.target[0] = engine::mm(0.0);
+    frame.scene.target[1] = engine::mm(0.4);
+    frame.scene.target[2] = engine::mm(0.0);
+    frame.scene.fov = engine::mm(0.85);
+    engine::add_shape(var frame.scene, 0.0, -0.5, 0.0, 70.0, 1.0, 70.0, 0.0, 0.0, 0.0, 0x66747E, engine::material_plain(), engine::shape_block(), 1.0);
+}
+
+fn add_lights(var frame: engine::Frame) -> void {
+    for 0..4 |j| {
+        let a = cast<f64>(j) * math::pi<f64>() / 2.0;
+        engine::add_light(var frame.scene, 6.0 * math::cos<f64>(a), 2.4, 6.0 * math::sin<f64>(a), 0xFFD9A0, 0.03, 9.0);
+    }
+    engine::add_spot(var frame.scene, -6.0, 7.0, -4.0, 0.6, -0.8, 0.4, 0xBFD8FF, 0.08, 18.0, 0.6, true);
+    engine::add_spot(var frame.scene, 6.0, 7.0, 4.0, -0.6, -0.8, -0.4, 0xFFE2B0, 0.08, 18.0, 0.6, true);
+}
+
+fn add_fleet(var frame: engine::Frame, step: i64, count: i64) -> void {
+    let ids = [6]i64{ 0, 2, 3, 0, 4, 2 };
+    let tints = [4]i64{ 0xFFFFFF, 0xE8B48C, 0x9CC4E0, 0xC8E0A8 };
+    for 0..count |i| {
+        let col = i % 40;
+        let row = i / 40;
+        let x = (cast<f64>(col) - 19.5) * 0.9;
+        let z = (cast<f64>(row) - cast<f64>(count / 80)) * 0.95;
+        let spin = cast<f64>(i % 9) * 0.35 + cast<f64>(step) * 0.02;
+        engine::add_mesh(var frame.scene, ids[i % 6], x, 0.0, z, engine::basis_yaw(spin), 0.75 + cast<f64>(i % 5) * 0.04, tints[(i / 6) % 4], 0.0);
+    }
+}
+
+fn add_waves(var frame: engine::Frame) -> void {
+    for 0..wave_count() |w| {
+        engine::add_mesh(var frame.scene, first_wave() + w, (cast<f64>(w) - 1.0) * 6.6, 1.5, 3.0, engine::basis_identity(), 1.0, 0x5BA8D0, 0.0);
+    }
+}
+
+fn add_bends(var frame: engine::Frame, step: i64, count: i64) -> void {
+    for 0..count |i| {
+        let t = cast<f64>(step) * 0.05 + cast<f64>(i) * 0.6;
+        engine::add_mesh(var frame.scene, 1, (cast<f64>(i % 8) - 3.5) * 1.3, 0.9, -3.0 - cast<f64>(i / 8) * 1.3, engine::basis_yaw(t * 0.2), 0.5, 0xE0A070, 0.0);
+        engine::set_mesh_morph(var frame.scene, 0, 0.5 + 0.5 * math::sin<f64>(t));
+        engine::set_mesh_morph(var frame.scene, 1, 0.5 + 0.5 * math::cos<f64>(t));
+    }
+}
+
+fn add_blocks(var frame: engine::Frame, step: i64) -> void {
+    let shapes = [4]i64{ engine::shape_block(), engine::shape_ball(), engine::shape_cylinder(), engine::shape_ring() };
+    for 0..400 |i| {
+        let a = cast<f64>(i) * 0.31 + cast<f64>(step) * 0.004;
+        let r = 9.0 + cast<f64>(i % 20) * 0.45;
+        engine::add_shape(var frame.scene, r * math::cos<f64>(a), 0.2 + cast<f64>(i % 3) * 0.3, r * math::sin<f64>(a), 0.3, 0.3, 0.3, a, 0.0, 0.0, 0x8090A0 + i * 97, i % 2, shapes[i % 4], 1.0);
+    }
+    for 0..60 |i| {
+        let a = cast<f64>(i) * 0.7;
+        engine::add_shape(var frame.scene, 4.0 * math::cos<f64>(a), 1.6 + cast<f64>(i % 4) * 0.3, 4.0 * math::sin<f64>(a), 0.4, 0.4, 0.05, a, 0.0, 0.0, 0x90C0FF, engine::material_plain(), engine::shape_block(), 0.45);
+    }
+}
+
+fn add_effects(var frame: engine::Frame, step: i64) -> void {
+    let age = 1.0 + cast<f64>(step) / 60.0;
+    for 0..6 |g| {
+        let x = (cast<f64>(g) - 2.5) * 2.2;
+        if g % 2 == 0 {
+            engine::add_puffs(var frame.scene, engine::puffs_smoke(), x, 0.6, 1.0, 0.0, 1.0, 0.0, age, g * 17);
+        } else {
+            engine::add_puffs(var frame.scene, engine::puffs_fire(), x, 0.4, 1.0, 0.0, 1.0, 0.0, age, g * 17);
+        }
+    }
+    for 0..24 |b| {
+        let t = cast<f64>((step + b * 7) % 60) / 60.0;
+        engine::add_burst(var frame.scene, engine::burst_spark(), (cast<f64>(b % 8) - 3.5) * 1.4, 0.6, -1.0 - cast<f64>(b / 8), 0.0, 1.0, 0.0, 0xFFC060, 24, t, 1.0, 3.0, 0.05, b * 31);
+    }
+}
+
+fn add_hud(var frame: engine::Frame, step: i64) -> void {
+    for 0..32 |p| {
+        let x = 90.0 + cast<f64>(p % 16) * 106.0;
+        let y = 40.0 + cast<f64>(p / 16) * 900.0;
+        let panel = engine::rect(var frame.overlay, 100 + p, x, y, 98.0, 56.0, 0x101820, 0.7);
+        engine::set_round(var frame.overlay, panel, 10.0);
+        engine::set_stroke(var frame.overlay, panel, 2.0, 0x5A7890);
+        let label = engine::text(var frame.overlay, 200 + p, x, y - 12.0, 18.0, 0, 0xC8D8E4, 1.0);
+        engine::set_width(var frame.overlay, label, 90.0);
+        engine::allow_overlap(var frame.overlay, label);
+        let value = engine::text(var frame.overlay, 300 + p, x, y + 12.0, 19.0, 1 + p % 2, 0xFFFFFF, 1.0);
+        engine::arg_number(var frame.overlay, value, (step * (p + 3)) % 1000);
+        engine::allow_overlap(var frame.overlay, value);
+    }
+    for 0..48 |i| {
+        let x = 60.0 + cast<f64>(i % 24) * 72.0;
+        let y = 120.0 + cast<f64>(i / 24) * 740.0;
+        let badge = engine::image(var frame.overlay, 400 + i, x, y, 40.0, 40.0, 0, 0xFFFFFF, 0.9);
+        engine::set_turn(var frame.overlay, badge, cast<f64>(step + i) * 0.03);
+    }
+    for 0..24 |i| {
+        let x = 60.0 + cast<f64>(i) * 72.0;
+        let level = 20.0 + 14.0 * math::sin<f64>(cast<f64>(step + i * 5) * 0.1);
+        engine::rect(var frame.overlay, 500 + i, x, 170.0, level * 1.6, 8.0, 0x54D08A, 0.95);
+        engine::ring(var frame.overlay, 600 + i, x, 820.0, 14.0, level / 40.0, 4.0, 0xF0C050, 0.9);
+    }
+    for 0..4 |n| {
+        let x = 260.0 + cast<f64>(n) * 420.0;
+        let note = engine::text(var frame.overlay, 700 + n, x, 240.0, 18.0, 3, 0xE8EEF4, 1.0);
+        engine::set_wrap(var frame.overlay, note, 300.0);
+        let guide = engine::line(var frame.overlay, 710 + n, x - 150.0, 290.0, x + 150.0, 290.0, 3.0, 3.0, 0x90B0C8, 0.8);
+        engine::set_dash(var frame.overlay, guide, 12.0);
+    }
+    for 0..8 |n| {
+        let rise = cast<f64>((step + n * 11) % 44);
+        let mark = engine::text(var frame.overlay, 720 + n, 180.0 + cast<f64>(n) * 180.0, 600.0 - rise * 3.3, 34.0, 4, 0xFFD060, 1.0 - rise / 44.0);
+        engine::arg_number(var frame.overlay, mark, 100 + n * 37);
+        engine::set_stroke(var frame.overlay, mark, 5.0, 0x201008);
+    }
+    let dial = [6]engine::PolygonPoint {
+        engine::polygon_point(0.0, -52.0),
+        engine::polygon_point(40.0, -20.0),
+        engine::polygon_point(34.0, 30.0),
+        engine::polygon_point(0.0, 46.0),
+        engine::polygon_point(-48.0, 22.0),
+        engine::polygon_point(-30.0, -26.0),
+    };
+    let corners = dial.as_slice();
+    for 0..3 |n| {
+        let shape = engine::polygon(var frame.overlay, 740 + n, 1690.0, 420.0 + cast<f64>(n) * 130.0, 0x3C7CA8, 0.6, corners);
+        engine::set_stroke(var frame.overlay, shape, 3.0, 0xC0E4FF);
+    }
+}
+
+fn add_reliefs(var frame: engine::Frame, step: i64, count: i64) -> void {
+    let tints = [4]i64{ 0xFFFFFF, 0xE8B48C, 0x9CC4E0, 0xC8E0A8 };
+    for 0..count |i| {
+        let x = (cast<f64>(i % 32) - 15.5) * 1.0;
+        let z = (cast<f64>(i / 32) - cast<f64>(count / 64)) * 1.05;
+        engine::add_mesh(var frame.scene, relief(), x, 0.0, z, engine::basis_yaw(cast<f64>(i) * 0.4 + cast<f64>(step) * 0.02), 0.9, tints[(i / 3) % 4], 0.0);
+    }
+}
+
+fn add_labels(var frame: engine::Frame, step: i64) -> void {
+    for 0..48 |n| {
+        let near = 0.5 + 0.5 * math::sin<f64>(cast<f64>(step + n * 9) * 0.05);
+        let label = engine::text(var frame.overlay, 800 + n, 130.0 + cast<f64>(n % 8) * 216.0, 110.0 + cast<f64>(n / 8) * 96.0, 16.0 + near * 26.0, 4, 0xFFFFFF, 1.0);
+        engine::arg_number(var frame.overlay, label, 100 + n * 37);
+        engine::set_stroke(var frame.overlay, label, 4.0, 0x182430);
+        engine::set_text_picture(var frame.overlay, label, 40.0);
+        engine::allow_overlap(var frame.overlay, label);
+    }
+    for 0..16 |n| {
+        let note = engine::text(var frame.overlay, 860 + n, 130.0 + cast<f64>(n % 8) * 216.0, 760.0 + cast<f64>(n / 8) * 130.0, 18.0, 3, 0xE8EEF4, 1.0);
+        engine::set_wrap(var frame.overlay, note, 190.0);
+        engine::set_wrap_mode(var frame.overlay, note, engine::wrap_spaces_split());
+        if n % 2 == 1 {
+            engine::set_line_trim(var frame.overlay, note);
+        }
+    }
+}
+
+pub fn fill(var frame: engine::Frame, which: i64, step: i64) -> void {
+    engine::clear_frame(var frame);
+    let _ = engine::set_mesh_budget(var frame.scene, 1600);
+    aim(var frame, step);
+    if which == 0 {
+        add_lights(var frame);
+        add_blocks(var frame, step);
+        add_fleet(var frame, step, 960);
+        add_waves(var frame);
+        add_bends(var frame, step, 24);
+        add_effects(var frame, step);
+        add_hud(var frame, step);
+    } else if which == 1 {
+        add_lights(var frame);
+        add_fleet(var frame, step, 1440);
+    } else if which == 2 {
+        add_waves(var frame);
+        add_bends(var frame, step, 64);
+    } else if which == 3 {
+        add_hud(var frame, step);
+    } else if which == 4 {
+        add_lights(var frame);
+        add_blocks(var frame, step);
+        add_effects(var frame, step);
+    } else if which == 5 {
+        add_lights(var frame);
+        add_reliefs(var frame, step, 480);
+    } else if which == 6 {
+        add_labels(var frame, step);
+    }
+}
+
+pub fn moves_waves(which: i64) -> bool {
+    return which == 0 or which == 2;
+}
+
+pub fn scene_assets() -> engine::Assets {
+    var assets = engine::no_assets();
+    assets.meshes = mesh_name;
+    assets.mesh_count = mesh_names();
+    assets.images = image_name;
+    assets.image_count = 1;
+    return move assets;
+}

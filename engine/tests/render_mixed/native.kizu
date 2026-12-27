@@ -1,0 +1,110 @@
+import probe::engine;
+import probe::scene;
+import std;
+import std::mem;
+
+fn send_waves(var shots: engine::MacShots, address: usize, step: i64) -> bool {
+    let all = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const f32>>(address), scene::wave_phases() * scene::wave_floats());
+    var done = true;
+    for 0..scene::wave_count() |w| {
+        let from = ((step + w) % scene::wave_phases()) * scene::wave_floats();
+        done = engine::mac_shots_update_mesh_vertices(var shots, scene::first_wave() + w, all[from..from + scene::wave_floats()]) and done;
+    }
+    return done;
+}
+
+fn number(at: i64, missing: i64) -> i64 {
+    if std::process::arg(at) |text| {
+        var value = 0;
+        for 0..mem::len(text) |i| {
+            value = value * 10 + cast<i64>(text[i]) - 48;
+        }
+        return value;
+    } else |_| {
+        return missing;
+    }
+}
+
+fn shoot(dir: []u8, waves: usize) -> bool {
+    let allocator = mem::page_allocator();
+    let look = scene::stage_look();
+    var shots = engine::mac_shots_open(scene::scene_assets(), look, 1280, 720);
+    if !shots.ready {
+        print("render_mixed: no GPU");
+        return false;
+    }
+    var frame = engine::new_frame();
+    let digits = "0123456789";
+    var done = true;
+    let words = engine::fixed_words(scene::texts);
+    var meter = engine::new_meter();
+    for 0..scene::scenes() |which| {
+        for 0..3 |n| {
+            let step = n * 37;
+            if which == 3 {
+                for 0..24 |k| {
+                    scene::fill(var frame, which, step + k + 1);
+                    engine::meter_begin(var shots, var meter, false);
+                    engine::meter_frame(var shots, var meter, frame, words, true, false);
+                }
+            }
+            if scene::moves_waves(which) {
+                done = send_waves(var shots, waves, step) and done;
+            }
+            scene::fill(var frame, which, step);
+            var path = std::string::from_bytes_alloc(allocator, dir) catch return false;
+            defer path.deinit(allocator);
+            path.append_bytes_alloc(allocator, "scene") catch return false;
+            path.append_bytes_alloc(allocator, digits[which..which + 1]) catch return false;
+            path.append_bytes_alloc(allocator, "-") catch return false;
+            path.append_bytes_alloc(allocator, digits[n..n + 1]) catch return false;
+            path.append_bytes_alloc(allocator, ".raw") catch return false;
+            let name = path.as_bytes();
+            done = engine::mac_shots_frame(var shots, frame, scene::texts, name) and done;
+        }
+    }
+    return engine::mac_shots_close(var shots) and done;
+}
+
+fn time_scene(waves: usize, which: i64, frames: i64, piped: bool, counted: bool) -> bool {
+    let look = scene::stage_look();
+    var shots = engine::mac_shots_open(scene::scene_assets(), look, 1280, 720);
+    if !shots.ready {
+        print("render_mixed: no GPU");
+        return false;
+    }
+    let words = engine::fixed_words(scene::texts);
+    var frame = engine::new_frame();
+    var meter = engine::new_meter();
+    for 0..frames |step| {
+        scene::fill(var frame, which, step);
+        engine::meter_begin(var shots, var meter, counted);
+        if scene::moves_waves(which) {
+            let _ = send_waves(var shots, waves, step);
+        }
+        engine::meter_frame(var shots, var meter, frame, words, piped, counted);
+    }
+    engine::meter_finish(var shots, var meter);
+    return engine::mac_shots_close(var shots);
+}
+
+pub fn main() -> std::process::Error!std::process::ExitStatus {
+    comptime if std::target::is_native() {
+        let mode = try std::process::arg(0);
+        let waves = engine::heap_zeroed(cast<usize>(scene::wave_phases() * scene::wave_floats() * 4));
+        if waves == 0 {
+            return std::process::ExitStatus::Failure;
+        }
+        scene::fill_waves(waves);
+        var done = false;
+        if mem::equal_bytes(mode, "shots") {
+            done = shoot(try std::process::arg(1), waves);
+        } else {
+            done = time_scene(waves, number(1, 0), number(2, 240), mem::equal_bytes(mode, "piped"), mem::equal_bytes(mode, "count"));
+        }
+        if !done {
+            return std::process::ExitStatus::Failure;
+        }
+    }
+    return std::process::ExitStatus::Success;
+}

@@ -1,0 +1,200 @@
+@link_library("objc")
+extern "c" fn class_getInstanceMethod(cls: usize, name: usize) -> usize
+@link_library("objc")
+extern "c" fn object_getClass(object: usize) -> usize
+@link_library("objc")
+extern "c" fn method_getImplementation(method: usize) -> usize
+@link_library("objc")
+extern "c" fn method_setImplementation(method: usize, imp: extern "c" fn(usize, usize, usize, usize, usize, usize, usize, usize) -> usize) -> usize
+extern "c" fn mmap(address: usize, size: usize, protection: i32, flags: i32, file: i32, offset: i64) -> usize
+pub struct Meter {
+    frames: i64,
+    start: f64,
+    last: f64,
+    cpu: [2048]f64,
+    gpu: [2048]f64,
+    gap: [2048]f64,
+}
+fn tally_address() -> usize {
+    return 87960930222080;
+}
+
+fn tally_slots() -> i64 {
+    return 24;
+}
+
+fn tally_words() -> i64 {
+    return 4 + tally_slots() * 4;
+}
+
+pub fn new_meter() -> Meter {
+    return Meter { frames: 0, start: 0.0, last: 0.0, cpu: [2048]f64{}, gpu: [2048]f64{}, gap: [2048]f64{} };
+}
+
+export "c" fn meter_call(receiver: usize, name: usize, a: usize, b: usize, c: usize, d: usize, e: usize, f: usize) -> usize {
+    var tally = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<usize>>(tally_address()), tally_words());
+    let count = cast<i64>(tally[0]);
+    for 0..count |k| {
+        let at = 4 + k * 4;
+        if tally[at] == name {
+            tally[at + 2] = tally[at + 2] + 1;
+            tally[at + 3] = tally[at + 3] + b;
+            let call = unsafe cast<extern "c" fn(usize, usize, usize, usize, usize, usize, usize, usize) -> usize>(unsafe ptr_from_int<ptr<const u8>>(tally[at + 1]));
+            return unsafe call(receiver, name, a, b, c, d, e, f);
+        }
+    }
+    return 0;
+}
+
+export "c" fn meter_heap(kind: usize, a: usize, b: usize, c: usize, d: usize, e: usize, f: usize, g: usize) -> usize {
+    var tally = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<usize>>(tally_address()), tally_words());
+    if (kind & 2) != 0 {
+        tally[1] = tally[1] + 1;
+    }
+    return 0;
+}
+
+fn tally_watch(cls: usize, name: usize, var tally: []usize) -> void {
+    let method = unsafe class_getInstanceMethod(cls, name);
+    if method == 0 {
+        return;
+    }
+    let at = 4 + cast<i64>(tally[0]) * 4;
+    tally[at] = name;
+    tally[at + 1] = unsafe method_getImplementation(method);
+    tally[0] = tally[0] + 1;
+    let _ = unsafe method_setImplementation(method, meter_call);
+}
+
+fn tally_open(shots: MacShots) -> void {
+    let mapped = unsafe mmap(tally_address(), 16384, 3, 4114, -1, 0);
+    if mapped != tally_address() {
+        print("meter: no tally");
+        return;
+    }
+    let o = shots.o;
+    let pass = send0(o, class(c"MTLRenderPassDescriptor"), c"renderPassDescriptor");
+    let sheet = send1(o, send0(o, pass, c"colorAttachments"), c"objectAtIndexedSubscript:", 0);
+    send1(o, sheet, c"setTexture:", shots.target);
+    let buffer = send0(o, shots.gpu.queue, c"commandBuffer");
+    let encoder = send1(o, buffer, c"renderCommandEncoderWithDescriptor:", pass);
+    let cls = unsafe object_getClass(encoder);
+    send0(o, encoder, c"endEncoding");
+    var tally = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<usize>>(tally_address()), tally_words());
+    tally_watch(cls, shots.gpu.sels.draw_prim, var tally);
+    tally_watch(cls, shots.gpu.sels.draw_prim_inst, var tally);
+    tally_watch(cls, shots.gpu.sels.draw_idx, var tally);
+    tally_watch(cls, shots.gpu.sels.draw_idx_inst, var tally);
+    tally_watch(cls, sel(c"drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:baseVertex:baseInstance:"), var tally);
+    tally_watch(cls, shots.gpu.sels.set_vertex_bytes, var tally);
+    tally_watch(cls, shots.gpu.sels.set_frag_bytes, var tally);
+    tally_watch(cls, shots.gpu.sels.set_vertex_buf, var tally);
+    tally_watch(cls, shots.gpu.sels.set_frag_buf, var tally);
+    tally_watch(cls, sel(c"setVertexBufferOffset:atIndex:"), var tally);
+    tally_watch(cls, sel(c"setFragmentBufferOffset:atIndex:"), var tally);
+    tally_watch(cls, shots.gpu.sels.set_frag_tex, var tally);
+    tally_watch(cls, shots.gpu.sels.set_pipe, var tally);
+    tally_watch(cls, shots.gpu.sels.set_cull, var tally);
+    tally_watch(cls, shots.gpu.sels.set_winding, var tally);
+    let minus_two: i64 = -2;
+    let slot = unsafe dlsym(cast<usize>(minus_two), c"malloc_logger");
+    if slot != 0 {
+        var logger = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<extern "c" fn(usize, usize, usize, usize, usize, usize, usize, usize) -> usize>>(slot), 1);
+        logger[0] = meter_heap;
+    } else {
+        print("meter: no malloc_logger");
+    }
+}
+
+fn tally_reset() -> void {
+    var tally = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<usize>>(tally_address()), tally_words());
+    tally[1] = 0;
+    for 0..cast<i64>(tally[0]) |k| {
+        tally[4 + k * 4 + 2] = 0;
+        tally[4 + k * 4 + 3] = 0;
+    }
+}
+
+fn tally_print() -> void {
+    let tally = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const usize>>(tally_address()), tally_words());
+    let heap = cast<i64>(tally[1]);
+    var draws = 0;
+    var calls = 0;
+    var bytes = 0;
+    for 0..cast<i64>(tally[0]) |k| {
+        let n = cast<i64>(tally[4 + k * 4 + 2]);
+        if k < 5 {
+            draws = draws + n;
+        }
+        if k == 5 or k == 6 {
+            bytes = bytes + cast<i64>(tally[4 + k * 4 + 3]);
+        }
+        calls = calls + n;
+    }
+    print("draws");
+    print(draws);
+    print("calls");
+    print(calls);
+    print("bytes");
+    print(bytes);
+    print("heap");
+    print(heap);
+}
+
+pub fn meter_begin(var shots: MacShots, var meter: Meter, counted: bool) -> void {
+    if counted {
+        if meter.frames == 0 {
+            tally_open(shots);
+        }
+        tally_reset();
+    }
+    let slot = shots.gpu.ring_slot;
+    let past = shots.gpu.inflight_cmd[slot];
+    if past != 0 {
+        send0(shots.o, past, c"waitUntilCompleted");
+    }
+    meter.start = now();
+}
+
+pub fn meter_frame(var shots: MacShots, var meter: Meter, frame: Frame, words: Words, piped: bool, counted: bool) -> void {
+    let pool = pool_push();
+    let stage = Viewport { x: 0.0, y: 0.0, width: cast<f64>(shots.width), height: cast<f64>(shots.height), near: 0.0, far: 1.0 };
+    let dirty = prepare_gpu_canvas(shots.o, shots.gpu.device, var shots.canvas, shots.width, shots.height, frame.overlay, words);
+    let slot = shots.gpu.ring_slot;
+    let sheet = shots.canvas.texture;
+    let _ = draw_scene_full(shots.o, var shots.gpu, frame.scene, var shots.canvas, frame.overlay, words, sheet, true, dirty, shots.target, shots.width, shots.height, stage, 0, false, 0, false, false);
+    pool_pop(pool);
+    let ended = now();
+    let at = meter.frames;
+    if at < 2048 {
+        meter.cpu[at] = ended - meter.start;
+        meter.gap[at] = ended - meter.last;
+    }
+    meter.last = ended;
+    if !piped {
+        let sent = shots.gpu.inflight_cmd[slot];
+        send0(shots.o, sent, c"waitUntilCompleted");
+        if at < 2048 {
+            meter.gpu[at] = get_float(shots.o, sent, c"GPUEndTime") - get_float(shots.o, sent, c"GPUStartTime");
+        }
+    }
+    meter.frames = at + 1;
+    if counted and at >= 8 {
+        tally_print();
+    }
+}
+
+pub fn meter_finish(var shots: MacShots, var meter: Meter) -> void {
+    for 0..4 |slot| {
+        if shots.gpu.inflight_cmd[slot] != 0 {
+            send0(shots.o, shots.gpu.inflight_cmd[slot], c"waitUntilCompleted");
+        }
+    }
+    let shown = if meter.frames < 2048 { meter.frames } else { 2048 };
+    for 0..shown |k| {
+        print("frame");
+        print(cast<i64>(meter.cpu[k] * 1000000000.0));
+        print(cast<i64>(meter.gpu[k] * 1000000000.0));
+        print(cast<i64>(meter.gap[k] * 1000000000.0));
+    }
+}
