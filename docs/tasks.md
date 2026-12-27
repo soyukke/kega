@@ -101,4 +101,7 @@ kega で「AI が変更 → 検査 → 見つけたミスをルールにする�
 - [x] K93 ゲームの共通シェーダーをメッシュと光学処理の前後に登録し、深度・法線・物体の移動量を使えるようにする。Metal・D3D11・Chrome・WebKit の検査と見本は `engine/tests/shaders`、使い方は `docs/shaders.md`。
 - [x] K94 鳴っている BGM の番号と曲の中の位置を host から渡す `event_music` (38。`watch_music`・`MusicClock`) を Web・Mac・Windows・Roblox に足す。Web で土台より後に読めた BGM の層が鳴らないままだったのと、Mac で BGM が 93 ms 遅れて鳴ること・音の機器が替わった後に BGM とループが鳴らないままだったことも直す (`engine/tests/music_clock`、Windows 機は同じ所の `windows.py`)。
 - [x] K95 Mac の .app の main thread の stack を Windows と同じ `stack_mb` (16 MB から) にし、8 MB を超える App が Finder から開いた時に落ちないようにする。コンパイルに失敗した `build <ゲーム> mac` が成功で終わるのと、模型を焼けなかった `build` が同じ名前の環境変数のフォルダを消し得るのも直す (`tools/mac_stack.py`、検査は `engine/tests/mac_stack.py`・`engine/tests/build_failure.py`)。
+- [ ] K97 Web の模型の材質の番号を、画像を読み終わった順ではなく glb の中の順に決める (今は、画像の数が違う材質の面が同じ平面に重なる模型で、前に見える面が起動ごとに入れ替わる)
+- [ ] K98 `shade_style_compatibility_shadow()` と `shadow_near` を一緒に使うと Web の shader がコンパイルできないのを直す
 - [ ] K99 kizu 本体: `unsafe p.*.field`・`with rows[0] |v|`・大きな field の引数渡しが構造体を丸ごと写すのを、使う所だけ読むようにする (今は kega の側で書き方とルールで避けている。docs/code-notes.md の「構造体を丸ごと写す書き方」)
+- [ ] K101 Web で `set_mesh_clip_plane` で切ったメッシュに、共鳴 (`set_resonance`) を後から使い始めると切断が消えるのを直す (始めから共鳴を使っていれば切れる)

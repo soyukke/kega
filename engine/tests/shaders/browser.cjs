@@ -76,7 +76,7 @@ async function test(name, launch) {
     assert.equal(calls[4], calls[3] + 1, "one extra full-screen pass");
     assert.equal(calls[9], calls[0], "reset draw calls");
     assert.equal(calls[10], calls[1] + 1, "no depth draw without previous pose");
-    assert.equal(calls[12], calls[1] + 5, "one copy, one depth pass and the last mesh");
+    assert.equal(calls[12], calls[1] + 2, "one copy and the last mesh, with the depth the occlusion already drew");
   } finally {
     await browser.close();
   }

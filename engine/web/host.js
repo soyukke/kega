@@ -589,6 +589,7 @@ export async function start(config) {
   let snapshotting = false;
   let cachedMemBuf = null;
   let cachedI32 = null;
+  let cachedF32 = null;
   const layerVolumesBuf = [0, 0, 0, 0, 0, 0, 0, 0];
   let usedSubmitFrame = false;
   let ovH1 = 0;
@@ -611,6 +612,11 @@ export async function start(config) {
       cachedI32 = new Int32Array(buf);
     }
     return cachedI32;
+  }
+
+  function memoryF32(host) {
+    if (cachedF32?.buffer !== host.memory.buffer) cachedF32 = new Float32Array(host.memory.buffer);
+    return cachedF32;
   }
 
   function addOverlayArg(it, kind, high, low, negative, extra) {
@@ -1000,10 +1006,10 @@ export async function start(config) {
     },
     update_mesh_vertices(host, id, pointer, vertexCount) {
       if (!lookRef || vertexCount <= 0) return 0;
-      const bytes = host.readBytes(pointer, vertexCount * 24);
-      const floats = bytes.byteOffset % 4 === 0
-        ? new Float32Array(bytes.buffer, bytes.byteOffset, vertexCount * 6)
-        : new Float32Array(bytes.slice().buffer);
+      const at = pointer >>> 0;
+      const floats = at % 4 === 0
+        ? memoryF32(host).subarray(at / 4, at / 4 + vertexCount * 6)
+        : new Float32Array(host.readBytes(at, vertexCount * 24).buffer);
       return lookRef.updateMeshVertices(id, floats, vertexCount) ? 1 : 0;
     },
     give_mesh(host, id, pointer, length) {
