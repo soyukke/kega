@@ -3057,17 +3057,17 @@ pub fn model_map_tex(models: Models, k: i64, slot: i64) -> usize {
         return 0;
     }
     // SAFETY: maps_ptr came from heap_zeroed(size_of<ModelMaps>()) and stays alive for process lifetime.
-    let p = unsafe ptr_from_int<ptr<const ModelMaps>>(models.maps_ptr);
+    let maps = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const ModelMaps>>(models.maps_ptr), 1);
     if slot == 0 {
-        return unsafe p.*.normal_map[k];
+        return maps[0].normal_map[k];
     }
     if slot == 1 {
-        return unsafe p.*.mr_map[k];
+        return maps[0].mr_map[k];
     }
     if slot == 2 {
-        return unsafe p.*.ao_map[k];
+        return maps[0].ao_map[k];
     }
-    return unsafe p.*.emissive_map[k];
+    return maps[0].emissive_map[k];
 }
 
 fn model_map_scale(models: Models, k: i64, which: i64) -> f32 {
@@ -3075,11 +3075,11 @@ fn model_map_scale(models: Models, k: i64, which: i64) -> f32 {
         return 0.0;
     }
     // SAFETY: maps_ptr came from heap_zeroed(size_of<ModelMaps>()) and stays alive for process lifetime.
-    let p = unsafe ptr_from_int<ptr<const ModelMaps>>(models.maps_ptr);
+    let maps = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const ModelMaps>>(models.maps_ptr), 1);
     if which == 0 {
-        return unsafe p.*.normal_scale[k];
+        return maps[0].normal_scale[k];
     }
-    return unsafe p.*.ao_strength[k];
+    return maps[0].ao_strength[k];
 }
 
 fn word(bytes: []u8, at: i64) -> i64 {
@@ -3145,25 +3145,25 @@ fn model_parts(var models: Models, id: i64, bytes: []u8, skins: [256]usize) -> v
                 let maddr = ensure_model_maps(var models);
                 if maddr != 0 {
                     // SAFETY: maddr came from heap_zeroed(size_of<ModelMaps>()).
-                    let mp = unsafe ptr_from_int<ptr<ModelMaps>>(maddr);
+                    var maps = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<ModelMaps>>(maddr), 1);
                     let ni = maps_word % 256;
                     let mi = (maps_word / 256) % 256;
                     let ai = (maps_word / 65536) % 256;
                     let ei = (maps_word / 16777216) % 256;
                     if ni >= 1 and ni <= 255 {
-                        unsafe mp.*.normal_map[k] = skins[ni - 1];
+                        maps[0].normal_map[k] = skins[ni - 1];
                     }
                     if mi >= 1 and mi <= 255 {
-                        unsafe mp.*.mr_map[k] = skins[mi - 1];
+                        maps[0].mr_map[k] = skins[mi - 1];
                     }
                     if ai >= 1 and ai <= 255 {
-                        unsafe mp.*.ao_map[k] = skins[ai - 1];
+                        maps[0].ao_map[k] = skins[ai - 1];
                     }
                     if ei >= 1 and ei <= 255 {
-                        unsafe mp.*.emissive_map[k] = skins[ei - 1];
+                        maps[0].emissive_map[k] = skins[ei - 1];
                     }
-                    unsafe mp.*.normal_scale[k] = cast<f32>(cast<f64>(scales_word % 65536) / 1000.0);
-                    unsafe mp.*.ao_strength[k] = cast<f32>(cast<f64>((scales_word / 65536) % 65536) / 1000.0);
+                    maps[0].normal_scale[k] = cast<f32>(cast<f64>(scales_word % 65536) / 1000.0);
+                    maps[0].ao_strength[k] = cast<f32>(cast<f64>((scales_word / 65536) % 65536) / 1000.0);
                 }
             }
         }

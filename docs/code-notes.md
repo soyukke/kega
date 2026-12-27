@@ -1396,6 +1396,22 @@ Mac と Windows は同じ `mesh_id` の不透明配置を非隣接でも集め (
 
 `engine/tests/mesh_instances/run.py` は 2048 配置の場面で、同じ形を 2 つの ID に交互に振り分けた描画とショットを比較する。既定枠と最大枠での超過、指紋の native/Wasm 一致、WebGL2 の indexed instanced draw を検査する。`--windows` を渡すと Windows 機の WARP ショットも比較する。Windows の検査専用 exe はスタック予約を 32 MiB にして、予算検査と手続き型メッシュの生成・撮影を同じプロセスで実行する。複数部品の非隣接インスタンス描画・フラスタムカリング時のカメラ外影キャスター保持・2 つ目のカメラのプール再利用・Windows 2D 画像 / 画像多角形 CPU 経路の速度と一致は `engine/tests/render_opt_bench/run.py` で確かめる。
 
+### 構造体を丸ごと写す書き方
+
+kizu (v0.46.0) は次の書き方で、値を 1 つ読むだけでも構造体を丸ごと写す。借りているように見えるので、時間を測るか機械語を見るまで気付きにくい。
+
+| 書き方 | 写る物 |
+| --- | --- |
+| `unsafe p.*.field` (読む・書く) | `p` が指す構造体の全部 |
+| `with rows[0] \|v\|` | `rows[0]` の全部 (`\|var v\|` に書いても、元は変わらない) |
+| `f(rows[0].field)` | その field の全部 (大きな配列や struct の時) |
+
+写さずに読み書きするのは、`view_from_ptr(p, 1)`・`mut_view_from_ptr(p, 1)` で作った列の `rows[0].field[k]` と、`heap_box<T>(address)` の `borrow()`・`borrow_mut()`。
+
+描く道でこれをしていたのは、材質の画像の表 (`ModelMaps` 82 KB。画像を 1 枚引くたび)、拡大・縮小する字 (`Overlay` 602 KB。1 つ描くたびに 3〜4 回。Windows も)、折り返し方を決めた字 (`HostWidths` 253 KB。1 つに 3 回) だった。画像つきの模型を 1 つでも読むと、画像の無い模型も含めて部品を描くたびに材質の表を 6 回写していた。
+
+`engine-no-struct-copy` ルールが `engine/kizu/engine` のはじめの 2 つの書き方を落とす。
+
 ## GPU 正距円筒 360° パノラマ描画
 
 `engine/kizu/engine/panorama.kizu` の `draw_panorama` (`overlay_panorama()` = 10) と `PanoramaSpec` (`panorama_spec(band_image)`) は、横 360° の正距円筒帯テクスチャ (縦画角 `vertical_fov_deg`、既定 90°、1..180°) と任意の天井・床キャップ (`top_cap_image`・`bottom_cap_image`、既定 -1) を、透視カメラ (`yaw`・`pitch`・`roll`・`fov`、単位 rad) から画素ごとに直接サンプリングして描く。
