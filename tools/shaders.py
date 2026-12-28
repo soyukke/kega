@@ -75,8 +75,16 @@ def hlsl_vectors(body):
 
 def dispatch(blocks, kind, target):
     lines = []
-    for key, body in blocks.items():
-        lines.append(f"if (shaderId == {key}) {{")
+    matched = None
+    if target == "win" and kind == "material" and blocks:
+        matched = "kegaMaterialMatched"
+        names = set(re.findall(r"\b\w+\b", "\n".join(blocks.values())))
+        while matched in names:
+            matched += "_"
+        lines.append(f"bool {matched} = false;")
+    for index, (key, body) in enumerate(blocks.items()):
+        branch = "else if" if matched and index else "if"
+        lines.append(f"{branch} (shaderId == {key}) {{")
         if target == "win":
             body = hlsl_vectors(body)
         if target != "web":
@@ -86,7 +94,13 @@ def dispatch(blocks, kind, target):
             if target == "win":
                 body = re.sub(r"\bmix\b", "lerp", body)
                 body = re.sub(r"\bfract\b", "frac", body)
-        lines.extend([f"#line 1 {key}" if target == "web" else f'#line 1 "shaders/{key}.{kind}"', body, "return true; }" if kind == "material" else "}"])
+        lines.extend([f"#line 1 {key}" if target == "web" else f'#line 1 "shaders/{key}.{kind}"', body])
+        if matched:
+            lines.append(f"{matched} = true; }}")
+        else:
+            lines.append("return true; }" if kind == "material" else "}")
+    if matched:
+        lines.append(f"return {matched};")
     return "\n".join(lines)
 
 
@@ -114,6 +128,19 @@ def replace(text, marker, value):
     if text.count(marker) != 1:
         raise SystemExit(f"shader template missing or ambiguous: {marker}")
     return text.replace(marker, value)
+
+
+def inject_blocks(source, blocks, target):
+    prefix = " " * 8 + r"\\"
+    for kind, entries in blocks.items():
+        if not entries:
+            continue
+        marker = prefix + "// GAME_" + kind.upper()
+        if target == "win" and kind == "material":
+            marker += "\n" + prefix + "  return false;"
+        lines = dispatch(entries, kind, target).splitlines()
+        source = replace(source, marker, "\n".join(prefix + line for line in lines))
+    return source
 
 
 def prepare(game, out):
@@ -175,14 +202,7 @@ def prepare(game, out):
                     "    // WHY: GAME_HAS_POST is filled only in the temporary build package when post shaders are injected.\n    return false;",
                     "    return true;",
                 )
-        for kind, entries in blocks.items():
-            # An empty line would terminate the enclosing Kizu multiline string.
-            if not entries:
-                continue
-            prefix = " " * 8 + r"\\"
-            source = replace(source, prefix + "// GAME_" + kind.upper(),
-                             "\n".join(prefix + line for line in dispatch(entries, kind, target).splitlines()))
-        path.write_text(source, encoding="utf-8")
+        path.write_text(inject_blocks(source, blocks, target), encoding="utf-8")
 
 
 def web(game):

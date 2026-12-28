@@ -130,14 +130,7 @@ def game_hlsl_and_spec(game_dir, win_gpu_path=WIN_GPU):
     if not blocks["surface"] and not blocks["post"]:
         return None, ()
     source = Path(win_gpu_path).read_text(encoding="utf-8")
-    for kind, entries in blocks.items():
-        if not entries:
-            continue
-        prefix = " " * 8 + r"\\"
-        injected = "\n".join(
-            prefix + line for line in shaders_tool.dispatch(entries, kind, "win").splitlines()
-        )
-        source = shaders_tool.replace(source, prefix + "// GAME_" + kind.upper(), injected)
+    source = shaders_tool.inject_blocks(source, blocks, "win")
     hlsl = shaders_tool.extract_win_hlsl(source)
     spec = ()
     if blocks["surface"]:

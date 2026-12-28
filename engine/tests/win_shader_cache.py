@@ -90,9 +90,47 @@ def check_custom_shader_dxbc_preservation():
         raise SystemExit("win_gpu.kizu must look up custom shaders in game_dxbc_data before D3DCompile")
 
 
+def check_loop_materials():
+    with tempfile.TemporaryDirectory(prefix="kega-material-") as tmp:
+        work = Path(tmp).resolve()
+        game = work / "demo"
+        shaders = game / "shaders"
+        shaders.mkdir(parents=True)
+        modules = os.path.relpath(ROOT / "engine/kizu", game)
+        (game / "kizu.toml").write_text(f'[modules]\npaths = ["{modules}"]\n', encoding="utf-8")
+        (shaders / "1.material").write_text(
+            "float kegaMaterialMatched = 0.0;\n"
+            "for (int sampleIndex = 0; sampleIndex < 12; sampleIndex++) {\n"
+            "    kegaMaterialMatched += sin(meshUV.x + float(sampleIndex) * p.x);\n"
+            "}\n"
+            "roughness = clamp(kegaMaterialMatched * 0.04 + 0.5, 0.1, 0.9);\n",
+            encoding="utf-8",
+        )
+        (shaders / "2.material").write_text(
+            "float kegaMaterialMatched_ = meshUV.y;\nmetallic = clamp(kegaMaterialMatched_, 0.0, 1.0);\n",
+            encoding="utf-8",
+        )
+        out = work / "prepared"
+        shaders_tool.prepare(game, out)
+        hlsl, spec = win_shaders.game_hlsl_and_spec(game)
+        assert spec == win_shaders.GAME_SURFACE_SHADERS
+        assert hlsl == win_shaders.extract_hlsl(out / "shader_modules/engine/win_gpu.kizu")
+        material = hlsl.decode().split("bool game_material(", 1)[1].split("float3 game_surface(", 1)[0]
+        flag = re.search(r"\bbool (\w+) = false;", material)
+        assert flag and flag[1] not in ("kegaMaterialMatched", "kegaMaterialMatched_"), material
+        assert material.count("return ") == 1 and f"return {flag[1]};" in material, material
+        assert material.count(f"{flag[1]} = true;") == 2, material
+        assert 'if (shaderId == 1) {\n#line 1 "shaders/1.material"' in material
+        assert 'else if (shaderId == 2) {\n#line 1 "shaders/2.material"' in material
+        if "--windows" in sys.argv:
+            blobs = win_shaders._compile_blobs(hlsl, spec, warnings_as_errors=True)
+            assert len(blobs) == len(spec) and all(blob.startswith(b"DXBC") for blob in blobs)
+
+
 def main():
     check_runtime_compile_flags()
     check_custom_shader_dxbc_preservation()
+    check_loop_materials()
     kizu = find_kizu()
     with tempfile.TemporaryDirectory(prefix="kega-win-shader-cache-") as tmp:
         work = Path(tmp).resolve()
