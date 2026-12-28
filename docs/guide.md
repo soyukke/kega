@@ -70,6 +70,18 @@ App に field を足したら、始めの値は `init_app` に書き (その場�
 ルールや流れを変えたら、`tests/app.mjs` の `cases` (台本) と「遊びの筋」を新しいゲームに合わせて書き換えます。
 見たい状態が変わったら、headless の `states` (ステートマシンと状態の名前 `state_names`、今の状態 `now_of`、ボット) も合わせます。
 
+テストやホストで大きな構造体を一時的に使うときは、全ビットが 0 で有効な値になり、解放が必要なフィールドを持たない型に限り、次のように確保します。借りた値は領域を解放する前に使い終えます。アドレスだけを返す heap_zeroed はページやプロセスの終了まで領域が残るため、反復処理では使いません。
+
+```kizu
+var held = unsafe engine::heap_zeroed_owned<engine::MeshData>();
+defer held.deinit();
+if !held.allocated() {
+    return;
+}
+var mesh = held.borrow_mut();
+engine::mesh_reset(var mesh);
+```
+
 ## 5. 出す
 
 ```sh

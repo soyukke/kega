@@ -4249,48 +4249,38 @@ pub fn make_meshes(o: Objc, var gpu: Gpu) -> void {
     if count <= 0 {
         return;
     }
-    let allocator = mem::page_allocator();
-    var store = alloc_zeroed_words(mem::size_of<MeshData>());
-    defer store.deinit(allocator);
-    if store.len() <= 0 {
+    var bx = unsafe heap_zeroed_owned<MeshData>();
+    defer bx.deinit();
+    if !bx.allocated() {
         return;
     }
-    var address: usize = 0;
-    {
-        let slots = store.as_mut_slice();
-        address = unsafe int_from_ptr<usize>(mut_ptr_of(slots));
-    }
-    var bx = heap_box<MeshData>(address);
-    {
-        var m = bx.borrow_mut();
-        let make = gpu.look.mesh_data;
-        for 0..count |id| {
-            if gpu.meshes.verts[id] != 0 or gpu.meshes.total >= max_mesh_materials() {
-                continue;
-            }
-            mesh_reset(var m);
-            make(id, var m);
-            if m.lost > 0 {
-                print("mesh_data: 上限を超えた形を作らなかった");
-            }
-            if m.vertices < 3 or m.indices < 3 {
-                continue;
-            }
-            if gpu.meshes.total + mesh_legacy_prefix(var m) + mesh_pbr_count(var m) > max_mesh_materials() {
-                print("mesh_data: 材質スロットの上限を超えた形を作らなかった");
-                continue;
-            }
-            {
-                let points = m.v.as_slice();
-                let order = m.index.as_slice();
-                gpu.meshes.verts[id] = send3(o, gpu.device, c"newBufferWithBytes:length:options:", address_of_floats(points), cast<usize>(m.vertices * 32), 0);
-                gpu.meshes.index[id] = send3(o, gpu.device, c"newBufferWithBytes:length:options:", address_of_indices(order), cast<usize>(m.indices * 4), 0);
-            }
-            gpu.meshes.vert_count[id] = m.vertices;
-            plain_part(var gpu.meshes, id, var m, shade_compatibility(gpu.look));
+    var m = bx.borrow_mut();
+    let make = gpu.look.mesh_data;
+    for 0..count |id| {
+        if gpu.meshes.verts[id] != 0 or gpu.meshes.total >= max_mesh_materials() {
+            continue;
         }
+        mesh_reset(var m);
+        make(id, var m);
+        if m.lost > 0 {
+            print("mesh_data: 上限を超えた形を作らなかった");
+        }
+        if m.vertices < 3 or m.indices < 3 {
+            continue;
+        }
+        if gpu.meshes.total + mesh_legacy_prefix(var m) + mesh_pbr_count(var m) > max_mesh_materials() {
+            print("mesh_data: 材質スロットの上限を超えた形を作らなかった");
+            continue;
+        }
+        {
+            let points = m.v.as_slice();
+            let order = m.index.as_slice();
+            gpu.meshes.verts[id] = send3(o, gpu.device, c"newBufferWithBytes:length:options:", address_of_floats(points), cast<usize>(m.vertices * 32), 0);
+            gpu.meshes.index[id] = send3(o, gpu.device, c"newBufferWithBytes:length:options:", address_of_indices(order), cast<usize>(m.indices * 4), 0);
+        }
+        gpu.meshes.vert_count[id] = m.vertices;
+        plain_part(var gpu.meshes, id, var m, shade_compatibility(gpu.look));
     }
-    mem::leak<mem::Box<MeshData>>(move bx);
 }
 
 fn white_texture(o: Objc, device: usize) -> usize {

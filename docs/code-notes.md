@@ -1440,7 +1440,7 @@ kizu (v0.46.0) は次の書き方で、値を 1 つ読むだけでも構造体�
 | 書き方 | 写る物 |
 | --- | --- |
 | `unsafe p.*.field` (読む・書く) | `p` が指す構造体の全部 |
-| `with rows[0] \|v\|` | `rows[0]` の全部 (`\|var v\|` に書いても、元は変わらない) |
+| `with rows[0] \|v\|` | `rows[0]` の全部 (v0.47.2 の `\|var v\|` は元の要素を借りる) |
 | `f(rows[0].field)` | その field の全部 (大きな配列や struct の時) |
 
 写さずに読み書きするのは、`view_from_ptr(p, 1)`・`mut_view_from_ptr(p, 1)` で作った列の `rows[0].field[k]` と、`heap_box<T>(address)` の `borrow()`・`borrow_mut()`。

@@ -1,7 +1,6 @@
 import probe::engine;
 import std;
 import std::math;
-import std::mem;
 
 fn shape_count() -> i64 {
     return 8;
@@ -191,37 +190,59 @@ export "browser" fn probe_emit() -> void {
     engine::emit_look(look);
 }
 
+export "browser" fn probe_storage() -> i32 {
+    return storage_check();
+}
+
+fn storage_check() -> i32 {
+    var held = unsafe engine::heap_zeroed_owned<engine::MeshData>();
+    defer held.deinit();
+    if !held.allocated() {
+        return 0;
+    }
+    {
+        let value = held.borrow_mut();
+        if value.vertices != 0 or value.indices != 0 or value.v[0] != 0.0 {
+            return 0;
+        }
+        value.vertices = 42;
+        value.v[0] = 13.0;
+    }
+    let value = held.borrow_mut();
+    if value.vertices != 42 or value.v[0] != 13.0 {
+        return 0;
+    }
+    return 1;
+}
+
 pub fn main() -> std::process::Error!std::process::ExitStatus {
     comptime if std::target::is_native() {
-        let address = engine::heap_zeroed(mem::size_of<engine::MeshData>());
-        if address == 0 {
+        if storage_check() != 1 {
             return std::process::ExitStatus::Failure;
         }
-        // SAFETY: heap_zeroed handed back zeroed, leaked memory as large as a MeshData, and a MeshData holds only copy data.
-        let p = unsafe ptr_from_int<ptr<engine::MeshData>>(address);
-        // SAFETY: as above; nothing else holds this memory.
-        {
-            var m = unsafe p.*;
-            var ok = true;
-            for 0..shape_count() |id| {
-                engine::mesh_reset(var m);
-                shapes(id, var m);
-                let failed = check(id, m);
-                if failed != 0 {
-                    print("mesh-shapes native failed");
-                    print(id);
-                    print(failed);
-                    ok = false;
-                }
-                print(m.vertices);
-                print(m.indices);
-                print(engine::mesh_fingerprint(m));
+        var held = unsafe engine::heap_zeroed_owned<engine::MeshData>();
+        defer held.deinit();
+        if !held.allocated() {
+            return std::process::ExitStatus::Failure;
+        }
+        var m = held.borrow_mut();
+        var ok = true;
+        for 0..shape_count() |id| {
+            engine::mesh_reset(var m);
+            shapes(id, var m);
+            let failed = check(id, m);
+            if failed != 0 {
+                print("mesh-shapes native failed");
+                print(id);
+                print(failed);
+                ok = false;
             }
-            if !ok {
-                unsafe p.* = m;
-                return std::process::ExitStatus::Failure;
-            }
-            unsafe p.* = m;
+            print(m.vertices);
+            print(m.indices);
+            print(engine::mesh_fingerprint(m));
+        }
+        if !ok {
+            return std::process::ExitStatus::Failure;
         }
     }
     return std::process::ExitStatus::Success;

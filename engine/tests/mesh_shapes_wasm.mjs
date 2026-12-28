@@ -23,6 +23,10 @@ const wasm = await loadWasm(dist, {
     given.push({ id, vertexCount, indexCount, hash, metallic, roughness, twoSided });
   },
 });
+assert.equal(wasm.probe_storage(), 1);
+const allocated = wasm.memory.buffer.byteLength;
+for (let i = 0; i < 8; i++) assert.equal(wasm.probe_storage(), 1);
+assert.equal(wasm.memory.buffer.byteLength, allocated, "released mesh storage is reused");
 wasm.probe_emit();
 
 assert.equal(given.length * 3, native.length, "one give_mesh_data for each shape");

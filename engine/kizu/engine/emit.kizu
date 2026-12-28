@@ -2,6 +2,7 @@ import std::array;
 import std::float;
 import std::math;
 import std::mem;
+import std::meta;
 
 extern "browser" fn post_web_json(id: i32, path: []u8, body: []u8) -> i32
 extern "browser" fn set_web_http_live(enabled: i32) -> void
@@ -813,50 +814,40 @@ fn emit_mesh_data(look: Look) -> void {
     if count <= 0 {
         return;
     }
-    let allocator = mem::page_allocator();
-    var store = alloc_zeroed_words(mem::size_of<MeshData>());
-    defer store.deinit(allocator);
-    if store.len() <= 0 {
+    var bx = unsafe heap_zeroed_owned<MeshData>();
+    defer bx.deinit();
+    if !bx.allocated() {
         print("mesh_data: out of memory");
         return;
     }
-    var address: usize = 0;
-    {
-        let slots = store.as_mut_slice();
-        address = unsafe int_from_ptr<usize>(mut_ptr_of(slots));
-    }
-    var bx = heap_box<MeshData>(address);
-    {
-        var m = bx.borrow_mut();
-        let make = look.mesh_data;
-        for 0..count |id| {
-            mesh_reset(var m);
-            make(id, var m);
-            if m.lost > 0 {
-                print("mesh_data: 上限を超えた形を作らなかった");
-            }
-            if m.vertices < 3 or m.indices < 3 {
-                continue;
-            }
-            for 0..mesh_pbr_count(var m) |slot| {
-                let at = 128 + id * 128 + slot * 16;
-                give(at, cast<f64>(m.pbr_start[slot]));
-                let material = pbr_values(m.pbr_material[slot]);
-                for 0..15 |k| {
-                    give(at + 1 + k, material[k]);
-                }
-            }
-            let points = m.v.as_slice();
-            let order = m.index.as_slice();
-            var two_sided: i32 = 0;
-            if m.two_sided {
-                two_sided = 1;
-            }
-            let detail = mesh_detail_values(m.detail_scale, m.detail_bump, m.detail_rough, m.detail_kind, m.detail_axis);
-            unsafe give_mesh_data(cast<i32>(id), unsafe int_from_ptr<usize>(ptr_of(points)), cast<i32>(m.vertices), unsafe int_from_ptr<usize>(ptr_of(order)), cast<i32>(m.indices), mm(math::clamp<f64>(m.metallic, 0.0, 1.0)), mm(math::clamp<f64>(m.roughness, 0.0, 1.0)), two_sided, cast<i32>(math::clamp<i64>(m.color, 0, 16777215)), cast<i32>(math::round<f64>(detail[0] * 1000.0)), cast<i32>(math::round<f64>(detail[1] * 1000000.0)), cast<i32>(math::round<f64>(detail[2] * 1000000.0)), cast<i32>(detail[3]));
+    var m = bx.borrow_mut();
+    let make = look.mesh_data;
+    for 0..count |id| {
+        mesh_reset(var m);
+        make(id, var m);
+        if m.lost > 0 {
+            print("mesh_data: 上限を超えた形を作らなかった");
         }
+        if m.vertices < 3 or m.indices < 3 {
+            continue;
+        }
+        for 0..mesh_pbr_count(var m) |slot| {
+            let at = 128 + id * 128 + slot * 16;
+            give(at, cast<f64>(m.pbr_start[slot]));
+            let material = pbr_values(m.pbr_material[slot]);
+            for 0..15 |k| {
+                give(at + 1 + k, material[k]);
+            }
+        }
+        let points = m.v.as_slice();
+        let order = m.index.as_slice();
+        var two_sided: i32 = 0;
+        if m.two_sided {
+            two_sided = 1;
+        }
+        let detail = mesh_detail_values(m.detail_scale, m.detail_bump, m.detail_rough, m.detail_kind, m.detail_axis);
+        unsafe give_mesh_data(cast<i32>(id), unsafe int_from_ptr<usize>(ptr_of(points)), cast<i32>(m.vertices), unsafe int_from_ptr<usize>(ptr_of(order)), cast<i32>(m.indices), mm(math::clamp<f64>(m.metallic, 0.0, 1.0)), mm(math::clamp<f64>(m.roughness, 0.0, 1.0)), two_sided, cast<i32>(math::clamp<i64>(m.color, 0, 16777215)), cast<i32>(math::round<f64>(detail[0] * 1000.0)), cast<i32>(math::round<f64>(detail[1] * 1000000.0)), cast<i32>(math::round<f64>(detail[2] * 1000000.0)), cast<i32>(detail[3]));
     }
-    mem::leak<mem::Box<MeshData>>(move bx);
 }
 
 fn give3(at: i64, values: [3]f64) -> void {
@@ -1269,70 +1260,68 @@ pub fn web_update_mesh_vertices(id: i64, data: []f32) -> bool {
     return unsafe update_mesh_vertices(cast<i32>(id), unsafe int_from_ptr<usize>(ptr_of(data)), cast<i32>(vertices)) != 0;
 }
 
-fn alloc_zeroed_words(bytes: usize) -> array::Array<u64> {
+fn alloc_zeroed_bytes(bytes: usize) -> array::Array<u8> {
     let allocator = mem::page_allocator();
-    var store = array::new_alloc<u64>(allocator);
-    let words = cast<i64>((bytes + 7) / 8);
-    if words <= 0 {
+    var store = array::new_alloc<u8>(allocator);
+    let size = cast<i64>(bytes);
+    if size <= 0 {
         return move store;
     }
-    if store.reserve_alloc(allocator, words) {} else |err| {
-        match err {
-            OutOfMemory => {
-                store.deinit(allocator);
-                return array::new_alloc<u64>(allocator);
-            },
-        }
-    }
-    for 0..words |_i| {
-        if store.push_alloc(allocator, 0) {} else |err| {
-            match err {
-                OutOfMemory => {
-                    store.deinit(allocator);
-                    return array::new_alloc<u64>(allocator);
-                },
-            }
+    store.reserve_alloc(allocator, size) catch return move store;
+    let zeros = [4096]u8{};
+    let block = zeros.as_bytes();
+    while store.len() < size {
+        let n = math::min<i64>(size - store.len(), 4096);
+        if store.push_bytes_alloc(allocator, block[0..n]) {} else |_| {
+            store.deinit(allocator);
+            return array::new_alloc<u8>(allocator);
         }
     }
     return move store;
 }
 
+pub resource struct HeapValue<T> {
+    storage: array::Array<u8>,
+}
+
+pub unsafe fn heap_zeroed_owned<T>() -> HeapValue<T> {
+    comptime if meta::is_owner<T>() {
+        meta::unsupported<T>();
+    }
+    return HeapValue<T> { storage: alloc_zeroed_bytes(mem::size_of<T>()) };
+}
+
+pub fn (self: HeapValue<T>) allocated() -> bool {
+    return self.storage.len() > 0;
+}
+
+pub fn (var self: HeapValue<T>) borrow_mut() -> &var T {
+    let count = if self.allocated() { 1 } else { 0 };
+    let bytes = self.storage.as_mut_slice();
+    let p = unsafe cast<ptr<T>>(mut_ptr_of(bytes));
+    var rows = unsafe mut_view_from_ptr(p, count);
+    with rows[0] |var cell| {
+        return cell;
+    }
+}
+
+pub fn (move self: HeapValue<T>) deinit() -> void {
+    self.storage.deinit(mem::page_allocator());
+}
+
 pub fn heap_zeroed(bytes: usize) -> usize {
-    let allocator = mem::page_allocator();
-    var store = array::new_alloc<u64>(allocator);
-    let words = cast<i64>((bytes + 7) / 8);
-    var ok = words > 0;
-    if ok {
-        if store.reserve_alloc(allocator, words) {} else |err| {
-            match err {
-                OutOfMemory => {
-                    ok = false;
-                },
-            }
-        }
+    var store = alloc_zeroed_bytes(bytes);
+    if store.len() == 0 {
+        store.deinit(mem::page_allocator());
+        return 0;
     }
-    for 0..words |_i| {
-        if ok {
-            if store.push_alloc(allocator, 0) {} else |err| {
-                match err {
-                    OutOfMemory => {
-                        ok = false;
-                    },
-                }
-            }
-        }
+    var address: usize = 0;
+    {
+        let slots = store.as_mut_slice();
+        address = unsafe int_from_ptr<usize>(mut_ptr_of(slots));
     }
-    if ok and store.len() > 0 {
-        var address: usize = 0;
-        {
-            let slots = store.as_mut_slice();
-            address = unsafe int_from_ptr<usize>(mut_ptr_of(slots));
-        }
-        mem::leak<array::Array<u64>>(move store);
-        return address;
-    }
-    store.deinit(allocator);
-    return 0;
+    unsafe mem::leak<array::Array<u8>>(move store);
+    return address;
 }
 
 pub fn heap_box<T>(address: usize) -> mem::Box<T> {
