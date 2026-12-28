@@ -31,7 +31,8 @@ let recorder = null;
 
 // 録画を始める。以後の music / play / tapeStop は鳴らさずに events へ積む (動画に後で重ねる)。
 export function capture(clock) {
-  recorder = { clock, events: [], song: null };
+  recorder = { clock, events: [], song: null, track: null, loops: new Map() };
+  if (bgmGain !== 1) recorder.events.push({ type: "musicGain", at: clock(), value: bgmGain });
   return recorder.events;
 }
 
@@ -166,6 +167,7 @@ export function setMuted(value) {
 export function musicGain(value) {
   if (bgmGain === value) return;
   bgmGain = value;
+  if (recorder) recorder.events.push({ type: "musicGain", at: recorder.clock(), value });
   if (bgmBus) bgmBus.gain.setTargetAtTime(BGM_GAIN * bgmGain, context.currentTime, 0.02);
 }
 
@@ -268,8 +270,10 @@ function joinLayers() {
 // 曲を変える。at: "now" すぐ、"bar" 次の小節の頭、または秒 (context の時刻)。
 export function music(name, at = "bar", seconds = -1) {
   if (recorder) {
-    if (recorder.song !== name) recorder.events.push({ type: "music", at: recorder.clock(), files: songFiles(name), fade: seconds });
+    if (recorder.song === name) return;
     recorder.song = name;
+    recorder.track = { type: "music", at: recorder.clock(), files: name ? songFiles(name) : [], fade: seconds };
+    recorder.events.push(recorder.track);
     return;
   }
   if (isRecording() || isForcedMute()) return;
@@ -329,6 +333,19 @@ export function music(name, at = "bar", seconds = -1) {
 export function layerVolumes(values) {
   if (values.every((v, k) => v === volumes[k])) return;
   volumes = values.map((v) => Math.max(0, Math.min(1, v)));
+  if (recorder?.song) {
+    const { track } = recorder;
+    const at = recorder.clock();
+    songFiles(recorder.song).forEach(({ gain }, index) => {
+      const file = track.files[index];
+      if (at === track.at) {
+        file.gain = gain;
+        return;
+      }
+      if (file.curve?.at(-1)?.at === at) file.curve.pop();
+      if ((file.curve?.at(-1)?.value ?? file.gain) !== gain) (file.curve ??= []).push({ at, value: gain });
+    });
+  }
   if (recorder || !current) return;
   for (const { gain, layer, since } of current.sources) gain.gain.setTargetAtTime(volumes[layer], Math.max(context.currentTime, since), 0.25);
 }
@@ -346,7 +363,6 @@ export function speed(value) {
 }
 
 // 全部の音の再生速度 (1 が元のまま)。鳴っている効果音・ループ・BGM にもすぐ掛け、SPEED_GLIDE で寄せる (毎フレーム変えても切れない)。
-// 録画の間は効果音の鳴らし始めの速さにだけ掛ける (動画の BGM は rate と同じく変えない)。
 export function soundSpeed(value) {
   if (value === speedScale) return;
   if (recorder || !context) {
@@ -423,6 +439,26 @@ function stopLoop(slot) {
 
 // slot の繰り返しの音を name で鳴らし続ける (name が null か gain 0 なら止める)。録画の間は鳴らさない。
 export function loop(slot, name, gain, pitch) {
+  if (recorder) {
+    const file = name && gain > 0 ? manifest?.sounds[name]?.file : null;
+    const playing = recorder.loops.get(slot);
+    let take = playing?.take;
+    if (take && (!file || name !== playing.name)) {
+      take.stop = recorder.clock();
+      recorder.loops.delete(slot);
+      take = null;
+    }
+    if (!file) return;
+    if (!take) {
+      take = { type: "loop", file, glide: LOOP_GLIDE, curve: [] };
+      recorder.loops.set(slot, { name, take });
+      recorder.events.push(take);
+    }
+    const last = take.curve.at(-1);
+    const rate = pitch * speedScale;
+    if (!last || last.gain !== gain || last.pitch !== rate) take.curve.push({ at: recorder.clock(), gain, pitch: rate });
+    return;
+  }
   if (isRecording() || isForcedMute() || !context) return;
   const playing = loops.get(slot);
   if (!name || gain <= 0 || !buffers.has(name)) {

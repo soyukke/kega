@@ -827,7 +827,7 @@ export async function start(config) {
       if (!snapshotting) sound.soundSpeed(speedVal * M);
     },
     onLoop(slot, lid, lgain, lpitch) {
-      if (!snapshotting && !preview) sound.loop(slot, lid >= 0 ? names.sounds[lid] : null, lgain * M, lpitch * M);
+      if (!snapshotting) sound.loop(slot, lid >= 0 ? names.sounds[lid] : null, lgain * M, lpitch * M);
     },
     onNote(kind, a, b, c) {
       if (!snapshotting) notes.push({ kind, a, b, c });
@@ -1088,8 +1088,7 @@ export async function start(config) {
       sound.play(names.sounds[id], { gain: gain * M, pitch: pitch * M, jitter: 0 });
     },
     set_loop(host, slot, id, gain, pitch) {
-      if (snapshotting || preview) return;
-      sound.loop(slot, id >= 0 ? names.sounds[id] : null, gain * M, pitch * M);
+      submitCtx.onLoop(slot, id, gain, pitch);
     },
     set_sound_speed(host, speed) {
       if (snapshotting) return;
