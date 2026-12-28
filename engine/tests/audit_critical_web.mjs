@@ -231,6 +231,19 @@ function assertEq(actual, expected, label) {
 }
 
 {
+  const { ctx } = makeSubmitCtx();
+  const packed = new Int32Array([7, 3, ...Array(54).fill(0), 21, 16, 1, 4, 1, 3, 250, 1500]);
+  assertEq(decodeSubmitFrame(packed, 0, packed.length, ctx), 1, "mesh fade range");
+  assertEq(ctx.meshes[0].nearFade, undefined, "mesh before the range");
+  assertEq(ctx.meshes[1].nearFade[0], 0.25, "hidden distance in metres");
+  assertEq(ctx.meshes[2].nearFade[1], 1.5, "opaque distance in metres");
+  for (const row of [[-1, 1, 0, 1], [0, 4, 0, 1], [1, 1, 0, 1], [0, 1, 4, 4]]) {
+    const invalid = new Int32Array([7, 3, ...Array(54).fill(0), 21, 16, 1, 4, ...row]);
+    assertEq(decodeSubmitFrame(invalid, 0, invalid.length, makeSubmitCtx().ctx), 0, "invalid mesh fade range");
+  }
+}
+
+{
   const batchSources = [];
   const meshBatchPools = new Map();
   const meshBatchUsed = new Map();

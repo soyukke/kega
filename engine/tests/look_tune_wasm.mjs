@@ -2,6 +2,7 @@
 // set_mesh_specular・set_mesh_fresnel の値が draw_mesh の最後の 2 つの引数と指紋で native と同じになるかを確かめる。
 //   node engine/tests/look_tune_wasm.mjs <dist> <native の出力>
 
+import { assetReader } from "../web/asset-buffers.js";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { loadWasm } from "./wasm.mjs";
@@ -16,6 +17,7 @@ const native = readFileSync(nativeFile, "utf8").trim().split("\n").map(Number);
 const values = [];
 let specular = [];
 const wasm = await loadWasm(dist, {
+  read_web_asset: assetReader([null, new Uint8Array([1, 2, 3, 4])]),
   give_look(host, at, high, low) {
     const bits = new DataView(new ArrayBuffer(8));
     bits.setUint32(0, high >>> 0);
@@ -26,7 +28,9 @@ const wasm = await loadWasm(dist, {
 });
 
 wasm.probe_look();
-assert.equal(values.length, 83, "emit_look sends 83 values");
+assert.equal(values.length, 88);
+assert.equal(wasm.probe_asset(), 515);
+assert.deepEqual(values.slice(83), [0.125, 0.5, 3200, 0, 0]);
 assert.equal(values[70], 1, "glow style godot");
 assert.equal(values[71], 0.5, "tonemap white");
 assert.equal(values[72], 1, "post style compatibility");
@@ -39,6 +43,9 @@ assert.ok(values[59] > 0, "sky_source colors sends weights");
 assert.deepEqual(values.slice(63, 70), [0, 0.125, 0, 0, 0.5, 0, 0.375], "glow levels are normalized");
 for (let k = 0; k < 35; k += 1) assert.equal(Math.trunc(values[48 + k] * 1000000), native[k], `look value ${48 + k}`);
 
+wasm.probe_physical();
+assert.equal(values[73], 3);
+assert.deepEqual(values.slice(86), [190, 2048]);
 const app = wasm.probe_new();
 let at = 35;
 for (let frame = 0; frame < 6; frame += 1) {

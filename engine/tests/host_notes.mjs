@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { bindKeyboard } from "../web/host.js";
+import { bindKeyboard, bindInputFocus } from "../web/host.js";
 import { ENGINE_NOTE_MIN, FEATURE_ON_NOTE, createHostNotes, isStageOverlayTarget, isStageSurface } from "../web/host-notes.js";
 import { textInput } from "../web/text-input.js";
 
@@ -279,4 +279,29 @@ test("host.js bindKeyboard forwards keydown/keyup from window and non-Node Event
       [1, 13, 3],
     ]);
   });
+});
+test("focus, blur and page visibility deliver a single input edge per transition", () => {
+  const browser = new EventTarget();
+  const tab = new EventTarget();
+  let focused = true;
+  tab.hidden = false;
+  tab.hasFocus = () => focused;
+  const events = [];
+  bindInputFocus(browser, tab, (...args) => events.push(args));
+  browser.dispatchEvent(new Event("focus"));
+  browser.dispatchEvent(new Event("blur"));
+  focused = false;
+  tab.hidden = true;
+  tab.dispatchEvent(new Event("visibilitychange"));
+  browser.dispatchEvent(new Event("focus"));
+  tab.hidden = false;
+  tab.dispatchEvent(new Event("visibilitychange"));
+  focused = true;
+  browser.dispatchEvent(new Event("focus"));
+  browser.dispatchEvent(new Event("focus"));
+  tab.hidden = true;
+  tab.dispatchEvent(new Event("visibilitychange"));
+  tab.hidden = false;
+  tab.dispatchEvent(new Event("visibilitychange"));
+  assert.deepEqual(events, [[39, 0, 0, 0], [39, 1, 0, 0], [39, 0, 0, 0], [39, 1, 0, 0]]);
 });

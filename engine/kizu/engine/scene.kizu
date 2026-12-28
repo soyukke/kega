@@ -57,6 +57,7 @@ pub struct Scene {
     pub meshes: i64,
     pub meshes_lost: i64,
     mesh_budget: i64,
+    group_opaque: bool,
     pub gid: [4096]i32,
     pub gx: [4096]i32,
     pub gy: [4096]i32,
@@ -153,7 +154,9 @@ pub struct Scene {
     pub pre_lens: i64,
     pub pass_data: [48]i32,
     pub surfaces: i64,
-    pub surface_data: [1536]i32,
+    pub surface_data: [6144]i32,
+    pub near_fades: i64,
+    pub near_fade_data: [256]i32,
     pub previous_count: i64,
     pub previous_data: [3584]i32,
     pub shaders_lost: i64,
@@ -273,6 +276,7 @@ pub fn new_scene() -> Scene {
         meshes: 0,
         meshes_lost: 0,
         mesh_budget: 0,
+        group_opaque: false,
         gid: [4096]i32{},
         gx: [4096]i32{},
         gy: [4096]i32{},
@@ -369,7 +373,9 @@ pub fn new_scene() -> Scene {
         pre_lens: 0,
         pass_data: [48]i32{},
         surfaces: 0,
-        surface_data: [1536]i32{},
+        surface_data: [6144]i32{},
+        near_fades: 0,
+        near_fade_data: [256]i32{},
         previous_count: 0,
         previous_data: [3584]i32{},
         shaders_lost: 0,
@@ -399,6 +405,7 @@ pub fn clear_scene(var scene: Scene) -> void {
     scene.marks = 0;
     scene.lights = 0;
     scene.meshes = 0;
+    scene.group_opaque = false;
     scene.meshes_lost = 0;
     scene.cuts = 0;
     scene.melts = 0;
@@ -424,6 +431,7 @@ pub fn clear_scene(var scene: Scene) -> void {
     scene.passes = 0;
     scene.pre_lens = 0;
     scene.surfaces = 0;
+    scene.near_fades = 0;
     scene.previous_count = 0;
     scene.shaders_lost = 0;
     scene.film = [20]i32{};
@@ -611,6 +619,10 @@ pub fn mesh_budget(scene: Scene) -> i64 {
         return max_meshes();
     }
     return scene.mesh_budget;
+}
+
+pub fn allow_opaque_reordering(var scene: Scene, enabled: bool) -> void {
+    scene.group_opaque = enabled;
 }
 
 pub fn set_mesh_budget(var scene: Scene, budget: i64) -> bool {
@@ -1293,17 +1305,19 @@ pub fn scene_fingerprint(scene: Scene) -> i64 {
 }
 
 fn has_optics(scene: Scene) -> bool {
-    return scene.cuts > 0 or scene.melts > 0 or scene.optics or scene.contacts > 0 or scene.shafts > 0 or scene.motes > 0 or scene.resonance or scene.coats > 0 or scene.sways > 0 or scene.shockwaves > 0 or film_active(scene) or scene.passes > 0 or scene.surfaces > 0 or scene.previous_count > 0;
+    return scene.cuts > 0 or scene.melts > 0 or scene.optics or scene.contacts > 0 or scene.shafts > 0 or scene.motes > 0 or scene.resonance or scene.coats > 0 or scene.sways > 0 or scene.shockwaves > 0 or film_active(scene) or scene.passes > 0 or scene.surfaces > 0 or scene.previous_count > 0 or scene.near_fades > 0;
 }
 
 fn opt_kinds() -> i64 {
-    return 14;
+    return 17;
 }
 
 pub fn opt_count(scene: Scene, kind: i64) -> i64 {
     if kind == 11 { return scene.passes; }
     if kind == 12 { return scene.surfaces; }
     if kind == 13 { return scene.previous_count; }
+    if kind == 14 or kind == 15 { return 0; }
+    if kind == 16 { return scene.near_fades; }
     if kind == 10 {
         if film_active(scene) {
             return 1;
@@ -1347,6 +1361,7 @@ pub fn opt_stride(kind: i64) -> i64 {
     if kind == 11 { return 6; }
     if kind == 12 { return 6; }
     if kind == 13 { return 14; }
+    if kind == 16 { return 4; }
     if kind == 10 { return 20; }
     if kind == 0 or kind == 2 {
         return 16;
@@ -1373,6 +1388,7 @@ pub fn opt_at(scene: Scene, kind: i64, idx: i64) -> i32 {
     if kind == 11 { return scene.pass_data[idx]; }
     if kind == 12 { return scene.surface_data[idx]; }
     if kind == 13 { return scene.previous_data[idx]; }
+    if kind == 16 { return scene.near_fade_data[idx]; }
     if kind == 10 { return scene.film[idx]; }
     if kind == 0 {
         return scene.opt[idx];
@@ -1533,6 +1549,22 @@ pub fn add_beam(var scene: Scene, ax: f64, ay: f64, az: f64, bx: f64, by: f64, b
         scene.sh[at + 15] = 0;
         scene.shafts = scene.shafts + 1;
     }
+    return true;
+}
+
+pub fn set_mesh_near_fade(var scene: Scene, first: i64, limit: i64, hidden: f64, opaque: f64) -> bool {
+    if first < 0 or first >= limit or limit > scene.meshes or scene.near_fades >= 64 { return false; }
+    if !(hidden >= 0.0 and opaque <= 100000.0 and opaque > hidden) { return false; }
+    let near = mm(hidden);
+    let far = mm(opaque);
+    if far <= near { return false; }
+    let at = scene.near_fades * 4;
+    if at > 0 and first < cast<i64>(scene.near_fade_data[at - 3]) { return false; }
+    scene.near_fade_data[at] = cast<i32>(first);
+    scene.near_fade_data[at + 1] = cast<i32>(limit);
+    scene.near_fade_data[at + 2] = near;
+    scene.near_fade_data[at + 3] = far;
+    scene.near_fades = scene.near_fades + 1;
     return true;
 }
 

@@ -21,7 +21,8 @@ import { createSave } from "./save.js";
 import { CODES, LANGUAGE, chooseLanguage, languagesOf, parseTexts, tableOf, textReceiver } from "./text.js";
 import { createHostNotes, isStageOverlayTarget, isStageSurface } from "./host-notes.js";
 import { EVENT_PCM_STATE, createPcmAudio } from "./pcm-audio.js";
-import { splitFirst } from "./first-assets.js";
+import { assetReader } from "./asset-buffers.js";
+import { splitFirst, meshDelivery, loadMeshSources, meshResourceTracker } from "./first-assets.js";
 import { createUrlOpener } from "./url.js";
 import { createRumble } from "./rumble.js";
 import { EVENT_PHOTO, createPhotos } from "./photo.js";
@@ -31,7 +32,7 @@ import { createWebPace } from "./frame-pace.js";
 const M = 1 / 1000;
 const ASPECT = 1778; // 舞台は 16:9 (高さ 1000 とした幅)
 // engine/kizu/engine の入力・できること・知らせ。
-const EVENT = { key: 1, button: 2, pointerMove: 3, pointerDown: 4, pointerLeave: 5, load: 6, aspect: 8, feature: 10, keyUp: 11, look: 12, pointerUp: 13, wheel: 14, wheelDelta: 27, capture: 15, padDown: 16, padUp: 17, padAxis: 18, padConnect: 19, language: 20, fullscreen: 21, pointerKind: 23, saveResult: 29, now: 34, stagePixels: 36, music: 38 };
+const EVENT = { key: 1, button: 2, pointerMove: 3, pointerDown: 4, pointerLeave: 5, load: 6, aspect: 8, feature: 10, keyUp: 11, look: 12, pointerUp: 13, wheel: 14, wheelDelta: 27, capture: 15, padDown: 16, padUp: 17, padAxis: 18, padConnect: 19, language: 20, fullscreen: 21, pointerKind: 23, saveResult: 29, now: 34, stagePixels: 36, music: 38, inputFocus: 39 };
 const FEATURE = { share: 1, image: 2, capture: 4, mesh: 8, model: 16, openUrl: 256 };
 const NOTE = { save: 1001, share: 1002, image: 1003, capture: 1004, language: 1005, fullscreen: 1006, openUrl: 1010 };
 const RECT = 1;
@@ -56,6 +57,26 @@ export function keyCode(event) {
   const digit = /^Digit([0-9])$/.exec(event.code);
   if (digit) return 48 + Number(digit[1]);
   return 0;
+}
+
+function meshFade(meshes, first, limit, hidden, opaque) {
+  if (first < 0 || first >= limit || limit > meshes.length || hidden < 0 || opaque <= hidden) return false;
+  const bounds = [hidden * M, opaque * M];
+  for (let i = first; i < limit; i++) meshes[i].nearFade = bounds;
+  return true;
+}
+
+export function bindInputFocus(targetWindow, targetDocument, send) {
+  let active = true;
+  const change = (focused) => {
+    const next = focused && !targetDocument.hidden;
+    if (active === next) return;
+    active = next;
+    send(EVENT.inputFocus, next ? 1 : 0, 0, 0);
+  };
+  targetWindow.addEventListener("blur", () => change(false));
+  targetWindow.addEventListener("focus", () => change(true));
+  targetDocument.addEventListener("visibilitychange", () => change(targetDocument.hasFocus()));
 }
 
 export function bindKeyboard({ targetWindow, editor, takesKey = () => false, isCaptured, stage, canvas, layer, watch, unlock, send, onRelease }) {
@@ -338,13 +359,15 @@ export function decodeSubmitFrame(view, ptr, words, ctx) {
       const count = view[p++];
       const stride = view[p++];
       if (count < 0 || stride <= 0 || count * stride > end - p) return fail();
-      if ((kind === 7 && stride < 6) || (kind === 8 && stride < 10) || (kind === 1 && stride < 7) || (kind === 5 && stride < 5) || (kind === 6 && stride < 4)) return fail();
+      if ((kind === 7 && stride < 6) || (kind === 8 && stride < 10) || (kind === 1 && stride < 7) || (kind === 5 && stride < 5) || ((kind === 6 || kind === 16) && stride < 4)) return fail();
       for (let slot = 0; slot < count; slot += 1) {
         const base = p;
         p += stride;
         if (kind === 7) {
           const mesh = ctx.meshes[view[base]];
           if (mesh) mesh.clip = [view[base + 1] * 0.001, view[base + 2] * 0.001, view[base + 3] * 0.001, view[base + 4] * 0.001, view[base + 5] * 0.001];
+        } else if (kind === 16) {
+          if (!meshFade(ctx.meshes, view[base], view[base + 1], view[base + 2], view[base + 3])) return fail();
         } else if (kind === 8) {
           const mesh = ctx.meshes[view[base]];
           if (mesh) {
@@ -557,7 +580,7 @@ export async function start(config) {
   let shockwaves = [];
   let filmLens = null;
   let shaderWarning = false;
-  const shaderRows = [[], [], []];
+  const shaderRows = [[], [], [], []];
   let contacts = [];
   let shafts = [];
   let motes = [];
@@ -819,6 +842,7 @@ export async function start(config) {
       http.setLive(enabled !== 0);
     },
     read_web_input: incoming.read,
+    read_web_asset: assetReader(config.assetBuffers),
     open_text_input(host, id, initial, length, label, labelLength, submit, submitLength) {
       if (preview) return;
       editor.open(id, decoder.decode(host.readBytes(initial, length)), decoder.decode(host.readBytes(label, labelLength)), decoder.decode(host.readBytes(submit, submitLength)));
@@ -949,6 +973,10 @@ export async function start(config) {
         const r = (swayRows[slot] ??= [0, 0, 0, 0]);
         r[at] = value;
         if (at === 3) sways.set(r[0], { sway: r[1], pulse: r[2], anchor: r[3] });
+      } else if (kind === 16) {
+        const row = shaderRows[3][slot] ??= [];
+        row[at] = value;
+        if (at === 3) meshFade(meshes, ...row);
       } else if (kind === 14 && !shaderWarning) {
         shaderWarning = true;
         console.warn("shaders: 登録番号、直前のメッシュ、1 フレームの上限を確認してください", value);
@@ -1390,14 +1418,18 @@ export async function start(config) {
   const { view } = look;
   // メッシュは始める前に読む (first.meshes があればその分だけ。残りは loadLater)。
   const meshSplit = splitFirst(names.meshes.map((name) => (config.unusedMeshes?.includes(name) ? null : name)), config.meshes ? config.first?.meshes : undefined);
-  if (config.meshes) await look.loadMeshes(config.meshes, meshSplit.now);
+  if (config.meshBundles && !config.meshes) throw new Error("meshBundles needs meshes");
+  const delivery = config.meshes ? meshDelivery(config.meshes, meshSplit, config.meshBundles) : { now: [], later: [] };
+  const resources = meshResourceTracker();
+  const loadModel = track => (id, name, bytes) => look.loadMesh(config.meshes, id, name, bytes, track);
+  await loadMeshSources(delivery.now, loadModel(resources.now));
   for (const made of madeMeshes) look.addMesh(made);
   // 裏で読む物を読む (1 回だけ)。読めなかった物の「名前: 理由」の列で終わる。録画・still・確かめは、これを待ってから始める。
   let later = null;
   function loadLater() {
     later ??= (async () => {
       const failed = [];
-      const meshesDone = Promise.all(meshSplit.later.map((name, id) => name && look.loadMesh(config.meshes, id, name).catch((error) => failed.push(`${name}: ${error.message}`))));
+      const meshesDone = loadMeshSources(delivery.later, loadModel(resources.later), failed);
       const { later: sounds } = await audioSplit.catch(() => ({ later: [] }));
       await audioFirst;
       failed.push(...(await sound.fetchSounds(sounds.filter(Boolean))));
@@ -1408,10 +1440,21 @@ export async function start(config) {
     return later;
   }
   // 裏で読む物の URL (tools/verify.py の first_load が、最初に読む量から除き、全部読み終わるかを見る)。
+  async function loadBackground() {
+    await Promise.all([audioFirst, drawn]);
+    window.kegaLater = await laterUrls();
+    window.kegaLoadedAt = performance.now();
+    window.kegaLoaded = true;
+    const failures = await loadLater();
+    window.kegaLater = resources.deferred(window.kegaLater);
+    window.kegaLaterLoaded = failures;
+    return failures;
+  }
+
   async function laterUrls() {
     const { later: sounds } = await audioSplit.catch(() => ({ later: [] }));
     return [
-      ...meshSplit.later.filter(Boolean).map((name) => new URL(`${name}.glb`, config.meshes).href),
+      ...delivery.later.map(({ href }) => href),
       ...sounds.filter(Boolean).map((name) => sound.soundUrl(name)),
     ];
   }
@@ -1790,6 +1833,7 @@ export async function start(config) {
     send(EVENT.wheel, direction, amount, unit);
   }, { passive: false });
 
+  if (!preview) bindInputFocus(window, document, send);
   bindKeyboard({
     targetWindow: window,
     editor,
@@ -2174,12 +2218,7 @@ export async function start(config) {
       watch,
     });
     window.kegaStarted = true;
-    Promise.all([audioFirst, drawn]).then(async () => {
-      window.kegaLater = await laterUrls();
-      window.kegaLoadedAt = performance.now();
-      window.kegaLoaded = true;
-      window.kegaLaterLoaded = await loadLater();
-    });
+    return { background: loadBackground(), firstFrame: drawn };
   } else {
     resize();
     const found = useHash ? readHash() : null;
@@ -2189,11 +2228,6 @@ export async function start(config) {
     window.kegaStarted = true;
     // 始めに読む物 (first の音も) を読み終え、最初のコマを描いた印。ここから裏で読む物を読む。tools/verify.py の first_load は
     // kegaLater の URL を除いて読んだ量を数え、kegaLaterLoaded (読めなかった物の列) まで待つ。
-    Promise.all([audioFirst, drawn]).then(async () => {
-      window.kegaLater = await laterUrls();
-      window.kegaLoadedAt = performance.now();
-      window.kegaLoaded = true;
-      window.kegaLaterLoaded = await loadLater();
-    });
+    return { background: loadBackground(), firstFrame: drawn };
   }
 }

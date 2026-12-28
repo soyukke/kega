@@ -86,6 +86,8 @@ fn win_shader_source() -> []u8 {
         \\  float4x4 canopy_map;
         \\  float4 cover_set;
         \\  float4 atlas_set;
+        \\  float4x4 outer_light;
+        \\  float4 cascade;
         \\};
         \\// 今描く形の頂点とインスタンスの始まり。
         \\cbuffer Batch : register(b1) { uint4 batch; };
@@ -149,7 +151,7 @@ fn win_shader_source() -> []u8 {
         \\
         \\static const float PI = 3.14159265358979;
         \\struct ShapeOut { float4 pos : SV_Position; float3 world : WORLD; float3 normal : NORMAL; float4 color : COLOR; float material : MATERIAL; float receives : RECEIVES; nointerpolation float3 surface : SURFACE; nointerpolation float4 coat : COAT; nointerpolation float3 subc : SUBC; nointerpolation float pulse : PULSE; };
-        \\struct MeshOut { float4 pos : SV_Position; float3 world : WORLD; float3 normal : NORMAL; float2 uv : UV; float3 localPos : LOCALPOS; nointerpolation float3 tint : TINT; };
+        \\struct MeshOut { float4 pos : SV_Position; float3 world : WORLD; float3 normal : NORMAL; float2 uv : UV; float viewDepth : TEXCOORD1; float2 baseUV : TEXCOORD5; float4 vertexColor : COLOR; float3 localPos : LOCALPOS; nointerpolation float3 tint : TINT; };
         \\struct SkyOut { float4 pos : SV_Position; float2 ndc : NDC; };
         \\// 画面に出す色と、にじみの元にする光の強さ (表示の色に直す前)。
         \\struct Lit { float4 color : SV_Target0; float4 hdr : SV_Target1; };
@@ -428,6 +430,15 @@ fn win_shader_source() -> []u8 {
         \\  }
         \\}
         \\
+        \\float2 base_coords(uint vid) {
+        \\  uint at = cut_settings.w > 0.0 ? (uint)cut_settings.w * 3 / 2 + vid * 2 : vid * 8 + 6;
+        \\  return float2(corners[at], corners[at + 1]);
+        \\}
+        \\float4 vertex_tint(uint vid) {
+        \\  if (cut_settings.w < 1.0) return (1.0).xxxx;
+        \\  uint at = (uint)cut_settings.w + vid * 4;
+        \\  return float4(corners[at], corners[at + 1], corners[at + 2], corners[at + 3]);
+        \\}
         \\MeshOut mesh_vertex(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
         \\  uint v = vid * 8;
         \\  float3 p = float3(corners[v], corners[v + 1], corners[v + 2]);
@@ -448,10 +459,13 @@ fn win_shader_source() -> []u8 {
         \\  o.pos = mul(view_proj, float4(o.world, 1.0));
         \\  o.normal = mul(n, r);
         \\  o.uv = float2(corners[v + 6], corners[v + 7]);
+        \\  o.viewDepth = o.pos.w;
+        \\  o.baseUV = base_coords(vid);
+        \\  o.vertexColor = vertex_tint(vid);
         \\  return o;
         \\}
         \\
-        \\struct CutShadowOut { float4 pos : SV_Position; float3 local : LOCAL; float2 uv : TEXCOORD0; };
+        \\struct CutShadowOut { float4 pos : SV_Position; float3 local : LOCAL; float2 uv : TEXCOORD0; float viewDepth : TEXCOORD1; float alpha : COLOR; };
         \\CutShadowOut mesh_shadow_vertex(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
         \\  uint v = vid * 8;
         \\  float3 p = float3(corners[v], corners[v + 1], corners[v + 2]);
@@ -464,7 +478,11 @@ fn win_shader_source() -> []u8 {
         \\    r = float3x3(poses[at].xyz, poses[at + 1].xyz, poses[at + 2].xyz);
         \\    t = poses[at + 3].xyz;
         \\  }
-        \\  CutShadowOut o; o.pos = mul(caster, float4(mul(p, r) + t, 1.0)); o.local = p; o.uv = float2(corners[v + 6], corners[v + 7]); return o;
+        \\  CutShadowOut o; o.pos = mul(caster, float4(mul(p, r) + t, 1.0)); o.local = p;
+        \\  o.viewDepth = o.pos.w;
+        \\  o.uv = base_coords(vid);
+        \\  o.alpha = vertex_tint(vid).a;
+        \\  return o;
         \\}
         \\
         \\// 光が届く割合 (0..1)。影の地図の 3x3 の比べた値をならす。
@@ -492,8 +510,30 @@ fn win_shader_source() -> []u8 {
         \\  return map.SampleCmpLevelZero(compare, clamp(uv, box.xy + texel, box.xy + box.zw - texel), q.z - bias);
         \\}
         \\
-        \\float far_reach(float3 at, Texture2D<float> map) {
-        \\  float3 q = mul(light, float4(at, 1.0)).xyz;
+        \\float physical_reach(float3 q, float4 box, Texture2D<float> map, float stepSize, float bias) {
+        \\  float edge = max(abs(q.x), abs(q.y));
+        \\  if (edge >= 1.0 || q.z < 0.0 || q.z >= 1.0) return 1.0;
+        \\  float sum = 0.0;
+        \\  float2 axis = float2(1.0, 0.0);
+        \\  for (int j = 0; j < 16; j++) {
+        \\    float radius = 2.25 * sqrt((float(j) + 0.5) / 16.0);
+        \\    sum += cast_in(q, box, map, axis * radius * stepSize * box.zw, bias);
+        \\    axis = float2(-0.7373689 * axis.x - 0.6754903 * axis.y, 0.6754903 * axis.x - 0.7373689 * axis.y);
+        \\  }
+        \\  return lerp(sum * 0.0625, 1.0, smoothstep(0.92, 1.0, edge));
+        \\}
+        \\float far_reach(float3 world, float3 n, Texture2D<float> map) {
+        \\  float3 q = mul(light, float4(world + n * 0.03, 1.0)).xyz;
+        \\  if (planes.z > 0.5) {
+        \\    float4 innerBox = float4(0.0, 0.0, atlas_set.xy);
+        \\    float extent = max(max(abs(q.x), abs(q.y)), abs(2.0 * q.z - 1.0));
+        \\    float blend = cascade.x > 0.0 ? smoothstep(0.69, 0.92, extent) : 0.0;
+        \\    float innerLight = physical_reach(q, innerBox, map, lift_tex.w, 0.00018);
+        \\    if (blend <= 0.0) return innerLight;
+        \\    float3 distant = mul(outer_light, float4(world + n * atlas_set.z, 1.0)).xyz;
+        \\    float4 outerBox = float4(0.0, 1.0 - cascade.z, cascade.yz);
+        \\    return lerp(innerLight, physical_reach(distant, outerBox, map, cascade.x, cascade.w), blend);
+        \\  }
         \\  if (abs(q.x) >= 1.0 || abs(q.y) >= 1.0 || q.z >= 1.0) { return 1.0; }
         \\  float4 box = float4(0.0, 0.0, atlas_set.x, atlas_set.y);
         \\  float sum = 0.0;
@@ -507,10 +547,10 @@ fn win_shader_source() -> []u8 {
         \\
         \\// 日が届く割合。近くの区画では、影を落とす物が遠いほど縁をぼかす (日の円盤の大きさ)。
         \\float sun_reach(float3 world, float3 n, float2 pix, Texture2D<float> map) {
-        \\  if (cover_set.x <= 0.0) { return far_reach(world + n * 0.03, map); }
+        \\  if (cover_set.x <= 0.0) { return far_reach(world, n, map); }
         \\  float3 q = mul(near_light, float4(world + n * 0.012, 1.0)).xyz;
         \\  float rim = max(abs(q.x), abs(q.y));
-        \\  float far = rim > 0.8 ? far_reach(world + n * 0.03, map) : 1.0;
+        \\  float far = rim > 0.8 ? far_reach(world, n, map) : 1.0;
         \\  if (rim >= 0.95 || q.z >= 1.0) { return far; }
         \\  float4 box = float4(atlas_set.x, 0.0, atlas_set.x, atlas_set.y);
         \\  float2 center = float2(q.x * 0.5 + 0.5, 0.5 - q.y * 0.5);
@@ -548,7 +588,7 @@ fn win_shader_source() -> []u8 {
         \\  float3 q = mul(canopy_map, float4(world, 1.0)).xyz;
         \\  float rim = max(abs(q.x), abs(q.y));
         \\  if (rim >= 0.9) { return 1.0; }
-        \\  float4 box = float4(0.0, atlas_set.y, atlas_set.x * lift_tex.w * 256.0, 1.0 - atlas_set.y);
+        \\  float4 box = float4(0.0, atlas_set.y, atlas_set.x * lift_tex.w * 256.0, 1.0 - atlas_set.y - cascade.z);
         \\  float sum = 0.0;
         \\  for (int i = 0; i < 12; i++) {
         \\    float t = sqrt((float(i) + 0.5) / 12.0);
@@ -584,6 +624,25 @@ fn win_shader_source() -> []u8 {
         \\  return nl * (diffuse / PI + f * vis * d);
         \\}
         \\
+        \\float3 filtered_sky(float3 r, float rough) {
+        \\  float3 t = normalize(cross(abs(r.y) < 0.95 ? float3(0.0, 1.0, 0.0) : float3(1.0, 0.0, 0.0), r));
+        \\  float3 b = cross(r, t);
+        \\  float a = max(rough * rough, 0.002);
+        \\  float3 sum = (0.0).xxx;
+        \\  float weight = 0.0;
+        \\  float2 axis = float2(1.0, 0.0);
+        \\  for (int j = 0; j < 8; j++) {
+        \\    float u1 = (float(j) + 0.5) * 0.125;
+        \\    float ct = sqrt((1.0 - u1) / (1.0 + (a*a - 1.0)*u1));
+        \\    float3 h = ct * r + sqrt(max(1.0 - ct*ct, 0.0)) * (axis.x*t + axis.y*b);
+        \\    float3 l = 2.0 * ct * h - r;
+        \\    float w = saturate(dot(l, r));
+        \\    sum += sky_color(l, sun.xyz) * w;
+        \\    weight += w;
+        \\    axis = float2(-0.7373689 * axis.x - 0.6754903 * axis.y, 0.6754903 * axis.x - 0.7373689 * axis.y);
+        \\  }
+        \\  return sum / max(weight, 0.0001);
+        \\}
         \\float3 shade(float3 albedo, float metal, float rough, float coat, float specular, float fresnel, float3 normal, float3 world, float receives, float ao, float through, float2 pix, bool turn) {
         \\  float3 n = normalize(normal);
         \\  float3 v = normalize(eye.xyz - world);
@@ -605,9 +664,24 @@ fn win_shader_source() -> []u8 {
         \\  color += ao * sky_irradiance(n) * diffuse * outdoors * skylit.rgb;
         \\  color += ao * back * (lerp(ground.rgb, sky.rgb, 0.5 - 0.5 * n.y) * sky.w / PI + sky_irradiance(-n) * outdoors * skylit.rgb);
         \\  float3 r = reflect(-v, n);
+        \\  if (planes.z > 0.5) {
+        \\    float3 seen = filtered_sky(normalize(lerp(r, n, rough * rough)), rough);
+        \\    float3 singleScatter = env_brdf(spec, f90, rough, nv);
+        \\    float missing = saturate(1.0 - env_brdf((1.0).xxx, 1.0, rough, nv).x);
+        \\    float3 favg = spec + (f90 - spec) / 21.0;
+        \\    float3 multi = singleScatter * (favg * missing) / max(1.0 - favg * missing, 0.001);
+        \\    float occ = saturate(pow(max(nv + ao, 0.0001), exp2(-16.0 * rough - 1.0)) - 1.0 + ao);
+        \\    float3 indirect = seen * singleScatter + sky_irradiance(n) * multi;
+        \\    if (coat > 0.001) {
+        \\      float3 film = coat * env_brdf(gloss, 1.0, 0.1, nv);
+        \\      indirect = indirect * (1.0 - film) + filtered_sky(r, 0.1) * film;
+        \\    }
+        \\    color += occ * indirect * outdoors * haze.z;
+        \\  } else {
         \\  float3 seen = lerp(sky_color(r, sun.xyz), sky_irradiance(r), saturate(rough * 0.8));
         \\  color += ao * seen * env_brdf(spec, f90, rough, nv) * outdoors * haze.z;
         \\  color += ao * coat * lerp(sky_color(r, sun.xyz), sky_irradiance(r), 0.08) * env_brdf(gloss, 1.0, 0.1, nv) * outdoors * haze.z;
+        \\  }
         \\  [loop] for (int k = 0; k < int(lens.z); k++) {
         \\    float3 lv = lpos[k].xyz - world;
         \\    float dist = length(lv);
@@ -799,8 +873,18 @@ fn win_shader_source() -> []u8 {
         \\  float depth = dot(world - eye.xyz, front.xyz);
         \\  float open = open_at(pos);
         \\  float fogged = haze.x > 0.0 ? 1.0 - exp(-haze.x * length(world - eye.xyz)) : smoothstep(sun.w, eye.w, depth);
+        \\  float3 scatter = fog_tint.rgb;
+        \\  if (haze.x > 0.0 && (planes.w > 0.0 || flare.w > 0.0)) {
+        \\    float3 ray = world - eye.xyz;
+        \\    float h = clamp(planes.w * ray.y, -12.0, 12.0);
+        \\    float optical = abs(h) < 0.001 ? 1.0 - 0.5*h : (1.0 - exp(-h))/h;
+        \\    optical *= exp(clamp(-eye.y * planes.w, -12.0, 12.0));
+        \\    fogged = 1.0 - exp(-haze.x * max(length(ray) - sun.w, 0.0) * optical);
+        \\    float mu = clamp(dot(normalize(ray), sun.xyz), -1.0, 1.0);
+        \\    scatter += flare.w * sunc.rgb * 0.05093 / pow(1.36 - 1.2 * mu, 1.5);
+        \\  }
         \\  float f = fogged * ground.w;
-        \\  float3 base = lifted(lerp(color * open, fog_tint.rgb, f));
+        \\  float3 base = lifted(lerp(color * open, scatter, f));
         \\  float3 sunlight = apart * open * (1.0 - f);
         \\  float edge = rim(pos);
         \\  if (post.y > 0.5 && post.y < 1.5 && shading.w < 0.5) {
@@ -818,7 +902,17 @@ fn win_shader_source() -> []u8 {
         \\  float depth = dot(world - eye.xyz, front.xyz);
         \\  color *= open_at(pos);
         \\  float fogged = haze.x > 0.0 ? 1.0 - exp(-haze.x * length(world - eye.xyz)) : smoothstep(sun.w, eye.w, depth);
-        \\  color = lerp(color, fog_tint.rgb, fogged * ground.w);
+        \\  float3 scatter = fog_tint.rgb;
+        \\  if (haze.x > 0.0 && (planes.w > 0.0 || flare.w > 0.0)) {
+        \\    float3 ray = world - eye.xyz;
+        \\    float h = clamp(planes.w * ray.y, -12.0, 12.0);
+        \\    float optical = abs(h) < 0.001 ? 1.0 - 0.5*h : (1.0 - exp(-h))/h;
+        \\    optical *= exp(clamp(-eye.y * planes.w, -12.0, 12.0));
+        \\    fogged = 1.0 - exp(-haze.x * max(length(ray) - sun.w, 0.0) * optical);
+        \\    float mu = clamp(dot(normalize(ray), sun.xyz), -1.0, 1.0);
+        \\    scatter += flare.w * sunc.rgb * 0.05093 / pow(1.36 - 1.2 * mu, 1.5);
+        \\  }
+        \\  color = lerp(color, scatter, fogged * ground.w);
         \\  color = lifted(color);
         \\#ifdef POST
         \\  float3 shown = graded(shown_srgb(aces_w(color * rim(pos), lens.w, post.x)));
@@ -1040,8 +1134,15 @@ fn win_shader_source() -> []u8 {
         \\  }
         \\  return float4(emission, dark);
         \\}
+        \\void mesh_eye_fade(float2 pixel, float z, float2 bounds) {
+        \\  if (bounds.y > bounds.x) {
+        \\    float noise = frac(52.9829189 * frac(dot(floor(pixel.xy), float2(0.06711056,0.00583715))));
+        \\    if (smoothstep(bounds.x, bounds.y, z) <= noise) discard;
+        \\  }
+        \\}
         \\void mesh_shadow_fragment(CutShadowOut i) {
         \\  csg_surface(i.local, cut_plane, cut_settings, capsules);
+        \\  mesh_eye_fade(i.pos.xy, i.viewDepth, float2(pcoat.w, psubc.w));
         \\}
         \\float2 skin_size() {
         \\  uint wide;
@@ -1051,11 +1152,13 @@ fn win_shader_source() -> []u8 {
         \\}
         \\void leaf_shadow_fragment(CutShadowOut i) {
         \\  csg_surface(i.local, cut_plane, cut_settings, capsules);
-        \\  if (leaf_cover(skin.Sample(smooth, i.uv).a * pcolor.a, i.uv, skin_size(), gameMeta.z) < 0.5) { discard; }
+        \\  mesh_eye_fade(i.pos.xy, i.viewDepth, float2(pcoat.w, psubc.w));
+        \\  if (leaf_cover(skin.Sample(smooth, i.uv).a * pcolor.a * i.alpha, i.uv, skin_size(), gameMeta.z) < 0.5) { discard; }
         \\}
         \\float2 game_motion(CutShadowOut i) : SV_Target {
         \\  csg_surface(i.local, cut_plane, cut_settings, capsules);
-        \\  float leaf_open = leaf_cover(skin.Sample(smooth, i.uv).a * pcolor.a, i.uv, skin_size(), gameMeta.z);
+        \\  mesh_eye_fade(i.pos.xy, i.viewDepth, float2(pcoat.w, psubc.w));
+        \\  float leaf_open = leaf_cover(skin.Sample(smooth, i.uv).a * pcolor.a * i.alpha, i.uv, skin_size(), gameMeta.z);
         \\  if (gameMeta.z > 0.0 && leaf_open < 0.5) { discard; }
         \\  if (gameMeta.y < 0.5) return float2(0.0, 0.0);
         \\  float4 q = float4(i.local, 1.0);
@@ -1093,7 +1196,12 @@ fn win_shader_source() -> []u8 {
         \\#define behindAt(q) behind_color(q)
         \\#define behindDepthAt(q) behind_depth(q)
         \\#define screenAt(v) screen_spot(v)
-        \\float3 game_surface(int shaderId, float4 p, float3 rgb, float3 localPos, float3 worldPos, float3 normalDir, float3 viewDir) {
+        \\bool game_material(int shaderId, float4 p, float3 localPos, float3 worldPos, float2 meshUV, float3 viewDir,
+        \\                   inout float3 baseColor, inout float3 normalDir, inout float roughness, inout float metallic, inout float materialAO) {
+        \\// GAME_MATERIAL
+        \\  return false;
+        \\}
+        \\float3 game_surface(int shaderId, float4 p, float3 rgb, float3 localPos, float3 worldPos, float2 meshUV, float3 normalDir, float3 viewDir) {
         \\// GAME_SURFACE
         \\  return rgb;
         \\}
@@ -1176,6 +1284,7 @@ fn win_shader_source() -> []u8 {
         \\  float3 cut_away = i.world - pt.xyz;
         \\  float cut_size = max(dot(pc0.xyz, pc0.xyz), 0.00000001);
         \\  float3 cut_local = float3(dot(pc0.xyz, cut_away), dot(pc1.xyz, cut_away), dot(pc2.xyz, cut_away)) / cut_size;
+        \\  mesh_eye_fade(i.pos.xy, i.viewDepth, float2(pcoat.w, psubc.w));
         \\  float4 cut = csg_surface(cut_local, cut_plane, cut_settings, capsules);
         \\  float walls = psway.w;
         \\  float3 steep = float3(0.0, 1.0, 0.0);
@@ -1183,9 +1292,9 @@ fn win_shader_source() -> []u8 {
         \\  float3 steep_dx = ddx(steep_spot);
         \\  float3 steep_dy = ddy(steep_spot);
         \\  if (walls > 0.0) { steep = steep_share(normalize(i.normal)); }
-        \\  float4 painted = laid_pick(skin, i.uv, laid, bumpy);
+        \\  float4 painted = laid_pick(skin, bumpy ? i.uv : i.baseUV, laid, bumpy);
         \\  [branch] if (steep.y < 0.996) { painted = steep_pick(skin, painted, steep_spot, steep_dx, steep_dy, steep); }
-        \\  float4 base = pcolor * float4(i.tint, 1.0) * painted;
+        \\  float4 base = pcolor * float4(i.tint, 1.0) * i.vertexColor * painted;
         \\  if (gameMeta.z > 0.0) { base.a = 1.0; }
         \\  if (!front && (cut_settings.x > 0.5 || cut_settings.z > 0.5)) { base.rgb = csg_interior(cut_local); }
         \\  base.rgb *= cut.a;
@@ -1269,6 +1378,16 @@ fn win_shader_source() -> []u8 {
         \\    studio = ao * pbr.y * (pbr_hemi(normal) * base.rgb * (1.0 - metal)
         \\           + pbr_reflection(reflect(-view, normal), rough) * env_brdf(f0, f90, rough, clamp(dot(view, normal), 0.0, 1.0)));
         \\  }
+        \\  if (gameMeta.x > 0.0) {
+        \\    float3 paint = base.rgb;
+        \\    if (game_material(int(gameMeta.x), gameArgs, i.localPos, i.world, i.uv, normalize(eye.xyz - i.world), paint, normal, rough, metal, ao)) {
+        \\      base.rgb = max(paint, 0.0);
+        \\      rough = clamp(rough, 0.0525, 1.0);
+        \\      metal = saturate(metal);
+        \\      ao = saturate(ao);
+        \\      normal = normalize(normal);
+        \\    }
+        \\  }
         \\  float3 mn = normalize(normal);
         \\  float3 mv = normalize(eye.xyz - i.world);
         \\  float cao = contact_ao(i.world, mn);
@@ -1288,7 +1407,7 @@ fn win_shader_source() -> []u8 {
         \\  }
         \\  color += pglow.rgb * laid_pick(emap, i.uv, laid, bumpy).rgb * factor.x * pulse_mul + cut.rgb;
         \\  if (gameMeta.x > 0.0) {
-        \\    color = game_surface(int(gameMeta.x), gameArgs, color, i.localPos, i.world, mn, mv);
+        \\    color = game_surface(int(gameMeta.x), gameArgs, color, i.localPos, i.world, i.uv, mn, mv);
         \\  }
         \\#ifdef POST
         \\  if (shading.z > 0.5) { return finish_apart(color, apart, i.world, base.a, i.pos.xy); }
@@ -1303,13 +1422,16 @@ fn win_shader_source() -> []u8 {
         \\
         \\struct ReliefLit { float4 color : SV_Target0; float4 hdr : SV_Target1; float depth : SV_DepthGreaterEqual; };
         \\// D3D11 は、奥行きを奥へだけ動かす出力に、重心の位置の入力を求める。
-        \\struct ReliefIn { noperspective centroid float4 pos : SV_Position; float3 world : WORLD; float3 normal : NORMAL; float2 uv : UV; float3 localPos : LOCALPOS; nointerpolation float3 tint : TINT; };
+        \\struct ReliefIn { noperspective centroid float4 pos : SV_Position; float3 world : WORLD; float3 normal : NORMAL; float2 uv : UV; float viewDepth : TEXCOORD1; float2 baseUV : TEXCOORD5; float4 vertexColor : COLOR; float3 localPos : LOCALPOS; nointerpolation float3 tint : TINT; };
         \\ReliefLit relief_fragment(ReliefIn given, bool front : SV_IsFrontFace) {
         \\  MeshOut i;
         \\  i.pos = given.pos;
         \\  i.world = given.world;
         \\  i.normal = given.normal;
         \\  i.uv = given.uv;
+        \\  i.viewDepth = given.viewDepth;
+        \\  i.baseUV = given.baseUV;
+        \\  i.vertexColor = given.vertexColor;
         \\  i.localPos = given.localPos;
         \\  i.tint = given.tint;
         \\  float low;
@@ -1322,7 +1444,7 @@ fn win_shader_source() -> []u8 {
         \\}
         \\struct LeafLit { float4 color : SV_Target0; float4 hdr : SV_Target1; uint mask : SV_Coverage; };
         \\LeafLit leaf_fragment(MeshOut i, bool front : SV_IsFrontFace) {
-        \\  float held = leaf_cover(skin.Sample(smooth, i.uv).a * pcolor.a, i.uv, skin_size(), gameMeta.z);
+        \\  float held = leaf_cover(skin.Sample(smooth, i.baseUV).a * pcolor.a * i.vertexColor.a, i.baseUV, skin_size(), gameMeta.z);
         \\  uint kept = uint(held * cover_set.w + 0.5);
         \\  if (kept == 0) { discard; }
         \\  Lit lit = mesh_fragment(i, front);
@@ -3849,10 +3971,11 @@ fn win_open_model(var gpu: WinGpu, id: i64, at: usize, length: i64) -> void {
     let vertices = word(bytes, 16);
     let indices = word(bytes, 20);
     let vertices_at = 24 + parts * 64;
-    let indices_at = vertices_at + vertices * 32;
-    var image_at = indices_at + indices * 4;
     let version = word(bytes, 4);
-    if word(bytes, 0) != 1213418827 or (version != 1 and version != 2 and version != 3) or image_at > length or vertices == 0 or indices == 0 or gpu.meshes.total + parts > 2048 {
+    let vertex_bytes = mesh_vertex_bytes(vertices, version);
+    let indices_at = vertices_at + vertex_bytes;
+    var image_at = indices_at + indices * 4;
+    if word(bytes, 0) != 1213418827 or (version < 1 or version > 4) or image_at > length or vertices == 0 or indices == 0 or gpu.meshes.total + parts > max_mesh_materials() {
         return;
     }
     var skins = [256]usize{};
@@ -3861,7 +3984,7 @@ fn win_open_model(var gpu: WinGpu, id: i64, at: usize, length: i64) -> void {
             break;
         }
         let raw_size = word(bytes, image_at);
-        let is_linear = version == 3 and raw_size >= 2147483648;
+        let is_linear = version >= 3 and raw_size >= 2147483648;
         let size = raw_size % 2147483648;
         if image_at + 4 + size > length {
             break;
@@ -3871,8 +3994,8 @@ fn win_open_model(var gpu: WinGpu, id: i64, at: usize, length: i64) -> void {
         }
         image_at = image_at + 4 + (size + 3) / 4 * 4;
     }
-    let points = win_structured(gpu.device, vertices * 8, 4, at + cast<usize>(vertices_at));
-    gpu.meshes.verts[id] = win_buffer_view(gpu.device, points, vertices * 8);
+    let points = win_structured(gpu.device, vertex_bytes / 4, 4, at + cast<usize>(vertices_at));
+    gpu.meshes.verts[id] = win_buffer_view(gpu.device, points, vertex_bytes / 4);
     win_release(points);
     var desc = [6]u32{ cast<u32>(indices * 4), 0, 2, 0, 0, 0 };
     let desc_view = desc.as_slice();
@@ -3892,7 +4015,7 @@ fn win_open_model(var gpu: WinGpu, id: i64, at: usize, length: i64) -> void {
     gpu.meshes.vert_count[id] = vertices;
     gpu.meshes.morph_count[id] = 0;
     gpu.meshes.morphs[id] = 0;
-    if (version == 2 or version == 3) and image_at + 4 <= length {
+    if version >= 2 and image_at + 4 <= length {
         let mcount = word(bytes, image_at);
         let mfloats = mcount * vertices * 6;
         if mcount > 0 and mcount <= 8 and image_at + 4 + mfloats * 4 <= length {
@@ -3912,7 +4035,7 @@ pub fn win_load_models(var gpu: WinGpu, names: fn(i64) -> []u8, count: i64) -> v
     let input = [1]WinGdiplusInput{ WinGdiplusInput { version: 1, callback: 0, no_thread: 0, no_codecs: 0 } };
     // SAFETY: input is a GdiplusStartupInput; the output may be null when the background thread is kept.
     unsafe GdiplusStartup(ffi_mut_slot_ptr<WinOut>(var token), ffi_slot_ptr<WinGdiplusInput>(input), 0);
-    for 0..math::min<i64>(count, 256) |id| {
+    for 0..math::min<i64>(count, max_mesh_models()) |id| {
         let name = names(id);
         if mem::len(name) == 0 or gpu.meshes.verts[id] != 0 {
             continue;
@@ -3926,7 +4049,7 @@ pub fn win_load_models(var gpu: WinGpu, names: fn(i64) -> []u8, count: i64) -> v
 }
 
 pub fn win_make_models(var gpu: WinGpu) -> void {
-    let count = math::min<i64>(gpu.look.mesh_data_count, 256);
+    let count = math::min<i64>(gpu.look.mesh_data_count, max_mesh_models());
     if count <= 0 {
         return;
     }
@@ -3946,7 +4069,7 @@ pub fn win_make_models(var gpu: WinGpu) -> void {
         var m = bx.borrow_mut();
         let make = gpu.look.mesh_data;
         for 0..count |id| {
-            if gpu.meshes.verts[id] != 0 or gpu.meshes.total >= 2048 {
+            if gpu.meshes.verts[id] != 0 or gpu.meshes.total >= max_mesh_materials() {
                 continue;
             }
             mesh_reset(var m);
@@ -3957,7 +4080,7 @@ pub fn win_make_models(var gpu: WinGpu) -> void {
             if m.vertices < 3 or m.indices < 3 {
                 continue;
             }
-            if gpu.meshes.total + mesh_legacy_prefix(var m) + mesh_pbr_count(var m) > 2048 {
+            if gpu.meshes.total + mesh_legacy_prefix(var m) + mesh_pbr_count(var m) > max_mesh_materials() {
                 print("mesh_data: 材質スロットの上限を超えた形を作らなかった");
                 continue;
             }
@@ -3988,10 +4111,10 @@ pub fn win_make_models(var gpu: WinGpu) -> void {
 }
 
 struct WinDynamicMeshes {
-    buf: [256]usize,
-    shadow: [256]usize,
-    idx_copy: [256]usize,
-    idx_count: [256]i64,
+    buf: [1024]usize,
+    shadow: [1024]usize,
+    idx_copy: [1024]usize,
+    idx_count: [1024]i64,
 }
 
 fn ensure_win_dynamic_meshes(var models: Models) -> usize {
@@ -4062,7 +4185,7 @@ fn win_copy_indices_for_transparent(gpu: WinGpu, id: i64, var out_count: i64) ->
 }
 
 pub fn win_gpu_update_mesh_vertices(var gpu: WinGpu, id: i64, data: []f32) -> bool {
-    if id < 0 or id >= 256 or gpu.device == 0 or gpu.context == 0 or gpu.meshes.verts[id] == 0 {
+    if id < 0 or id >= max_mesh_models() or gpu.device == 0 or gpu.context == 0 or gpu.meshes.verts[id] == 0 {
         return false;
     }
     let vc = gpu.meshes.vert_count[id];
@@ -4081,13 +4204,14 @@ pub fn win_gpu_update_mesh_vertices(var gpu: WinGpu, id: i64, data: []f32) -> bo
         if buf == 0 {
             return false;
         }
-        // SAFETY: calloc allocates vc * 8 f32 shadow vertices, freed on failure or in win_dynamic_meshes_done.
-        let shadow = unsafe calloc(cast<usize>(vc * 8), 4);
+        let words = if gpu.meshes.color_start[id] > 0 { vc * 14 } else { vc * 8 };
+        // SAFETY: calloc allocates words f32 shadow vertices, freed on failure or in win_dynamic_meshes_done.
+        let shadow = unsafe calloc(cast<usize>(words), 4);
         if shadow == 0 {
             win_release(buf);
             return false;
         }
-        var sdesc = [6]u32{ cast<u32>(vc * 32), 3, 0, 131072, 0, 0 };
+        var sdesc = [6]u32{ cast<u32>(words * 4), 3, 0, 131072, 0, 0 };
         let sdesc_view = sdesc.as_slice();
         let staging = win_make2(gpu.device, 3, win_address_u32(sdesc_view), 0);
         if staging == 0 {
@@ -4113,11 +4237,11 @@ pub fn win_gpu_update_mesh_vertices(var gpu: WinGpu, id: i64, data: []f32) -> bo
             win_release(buf);
             return false;
         }
-        // SAFETY: mapped_ptr holds vc * 8 f32 values while staging is mapped, and shadow holds vc * 8 f32 values.
-        let src = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const f32>>(mapped_ptr), vc * 8);
+        // SAFETY: mapped_ptr holds words f32 values while staging is mapped, and shadow holds words f32 values.
+        let src = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const f32>>(mapped_ptr), words);
         // SAFETY: as above.
-        var dst_init = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<f32>>(shadow), vc * 8);
-        for 0..vc * 8 |k| {
+        var dst_init = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<f32>>(shadow), words);
+        for 0..words |k| {
             dst_init[k] = src[k];
         }
         win_call2(gpu.context, 15, staging, 0);
@@ -4152,7 +4276,7 @@ pub fn win_dynamic_meshes_done(var gpu: WinGpu) -> void {
     }
     // SAFETY: dyn_addr came from calloc(1, size_of<WinDynamicMeshes>()).
     var dyn = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<WinDynamicMeshes>>(dyn_addr), 1);
-    for 0..256 |k| {
+    for 0..max_mesh_models() |k| {
         if dyn[0].buf[k] != 0 {
             win_release(dyn[0].buf[k]);
             dyn[0].buf[k] = 0;
@@ -4287,13 +4411,13 @@ fn win_draw_shapes(gpu: WinGpu, batch: Batch) -> void {
 
 fn win_draw_meshes(gpu: WinGpu, scene: Scene, mode: i64, frustum: Frustum) -> void {
     let compat = shade_compatibility(gpu.look);
-    var head = [256]i16{};
-    var tail = [256]i16{};
-    for 0..256 |id| {
+    var head = [1024]i16{};
+    var tail = [1024]i16{};
+    for 0..max_mesh_models() |id| {
         head[id] = -1;
         tail[id] = -1;
     }
-    var order = [256]i16{};
+    var order = [1024]i16{};
     var active_ids: i64 = 0;
     var next = [4096]i16{};
     var mirrored = [4096]bool{};
@@ -4304,10 +4428,10 @@ fn win_draw_meshes(gpu: WinGpu, scene: Scene, mode: i64, frustum: Frustum) -> vo
             continue;
         }
         let id = cast<i64>(scene.gid[i]);
-        if id < 0 or id >= 256 or gpu.meshes.verts[id] == 0 or gpu.meshes.parts[id] <= 0 {
+        if id < 0 or id >= max_mesh_models() or gpu.meshes.verts[id] == 0 or gpu.meshes.parts[id] <= 0 {
             continue;
         }
-        let is_special = (mflags & 1) != 0;
+        let is_special = (mflags & 1) != 0 or (mode != 1 and scene.near_fades > 0 and mesh_fade_index(scene, i) >= 0);
         let is_painted = mode == 0 and (mflags & 2) != 0;
         if frustum.active and !is_special and !mesh_in_frustum_box(cast<f64>(gpu.meshes.bound_cx[id]), cast<f64>(gpu.meshes.bound_cy[id]), cast<f64>(gpu.meshes.bound_cz[id]), cast<f64>(gpu.meshes.bound_r[id]), scene, i, frustum) {
             continue;
@@ -4332,6 +4456,9 @@ fn win_draw_meshes(gpu: WinGpu, scene: Scene, mode: i64, frustum: Frustum) -> vo
     let c = gpu.context;
     var poses = [1024]f32{};
     var batch_idx = [64]i16{};
+    if mode == 0 and scene.group_opaque {
+        ordered_models(head, var order);
+    }
     for 0..active_ids |a| {
         let id = cast<i64>(order[a]);
         var points = [1]usize{ gpu.meshes.verts[id] };
@@ -4425,6 +4552,7 @@ fn win_draw_mesh_part_bound(gpu: WinGpu, scene: Scene, i: i64, k: i64, mode: i64
     var part = mesh_place_indexed(scene, i, gpu.index_ptr);
     part_fill_indexed(gpu.meshes, scene, i, k, shade_compatibility(gpu.look), gpu.index_ptr, var part);
     fill_morph_part_indexed(gpu.meshes, scene, i, id, gpu.index_ptr, var part);
+    if mode != 1 and scene.near_fades > 0 { mesh_fade_part(scene, i, var part); }
     if count > 1 {
         part[31] = 1.0;
         if scene.gglow[i] == 0 { untint_part(gpu.meshes, k, var part); }
@@ -4471,7 +4599,7 @@ fn win_draw_mesh_part_bound(gpu: WinGpu, scene: Scene, i: i64, k: i64, mode: i64
 
 fn win_draw_one_mesh(gpu: WinGpu, scene: Scene, i: i64, mode: i64) -> void {
     let id = cast<i64>(scene.gid[i]);
-    if id >= 0 and id < 256 and gpu.meshes.verts[id] != 0 {
+    if id >= 0 and id < max_mesh_models() and gpu.meshes.verts[id] != 0 {
         for 0..gpu.meshes.parts[id] |n| {
             let k = gpu.meshes.first[id] + n;
             let flags = gpu.meshes.flags[k];
@@ -4539,6 +4667,7 @@ fn win_draw_mesh_part(gpu: WinGpu, scene: Scene, i: i64, k: i64, mode: i64, coun
     win_call3(c, 19, gpu.meshes.index[id], 42, 0);
     part_fill_indexed(gpu.meshes, scene, i, k, shade_compatibility(gpu.look), gpu.index_ptr, var part);
     fill_morph_part_indexed(gpu.meshes, scene, i, id, gpu.index_ptr, var part);
+    if mode != 1 and scene.near_fades > 0 { mesh_fade_part(scene, i, var part); }
     if count > 1 { part[31] = 1.0; }
     let part_view = part.as_slice();
     win_call6(c, 48, gpu.part, 0, 0, win_address_f32(part_view), 0, 0);
@@ -4587,7 +4716,7 @@ fn win_draw_auras(gpu: WinGpu, scene: Scene) -> void {
     for 0..scene.auras |a| {
         let mesh_i = cast<i64>(scene.amesh[a]);
         let id = cast<i64>(scene.gid[mesh_i]);
-        if id >= 0 and id < 256 and gpu.meshes.verts[id] != 0 {
+        if id >= 0 and id < max_mesh_models() and gpu.meshes.verts[id] != 0 {
             var points = [1]usize{ gpu.meshes.verts[id] };
             let points_view = points.as_slice();
             win_call3(c, 25, 4, 1, win_address_words(points_view));
@@ -5008,7 +5137,7 @@ fn win_draw_3d(var gpu: WinGpu, scene: Scene, target: usize, width: i64, height:
         }
     }
     win_fit_shadow(var gpu);
-    var uni = [956]f32{};
+    var uni = [976]f32{};
     let camera = camera_of(scene, stage.width / math::max<f64>(stage.height, 1.0));
     let slots = uniforms(scene, camera, gpu.look, var uni);
     uni[388] = cast<f32>(stage.x);
@@ -5100,7 +5229,7 @@ fn win_draw_3d(var gpu: WinGpu, scene: Scene, target: usize, width: i64, height:
             return;
         }
     }
-    let frustum = camera_frustum(camera);
+    let frustum = camera_frustum(camera, gpu.look);
     var early = [2]usize{ gpu.compare, gpu.smooth };
     let early_view = early.as_slice();
     win_call3(c, 10, 0, 2, win_address_words(early_view));
@@ -5110,6 +5239,11 @@ fn win_draw_3d(var gpu: WinGpu, scene: Scene, target: usize, width: i64, height:
         win_cast_shadows(gpu, scene, gpu.shadow_target, uniform_at + 160, batch, win_square(0.0, 0.0, size), 1, beam_frustum(far_beam(scene, gpu.look)), true);
         if gpu.look.shadow_near > 0.0 {
             win_cast_shadows(gpu, scene, gpu.shadow_target, uniform_at + 3664, batch, win_square(size, 0.0, size), 1, beam_frustum(near_beam(scene, camera, gpu.look)), false);
+        }
+        let outer = outer_shadow_size(gpu.look);
+        if outer > 0 {
+            let sheet = sheet_size(gpu.look);
+            win_cast_shadows(gpu, scene, gpu.shadow_target, uniform_at + 3824, batch, win_square(0.0, cast<f64>(sheet[1] - outer), cast<f64>(outer)), 1, beam_frustum(physical_beam(scene, gpu.look, true)), false);
         }
         if gpu.look.canopy > 0.0 {
             win_cast_shadows(gpu, scene, gpu.shadow_target, uniform_at + 3728, batch, win_square(0.0, size, cast<f64>(canopy_size())), 1, beam_frustum(canopy_beam(camera, gpu.look)), false);
@@ -5411,7 +5545,7 @@ fn win_release_models(var models: Models) -> void {
     let allocator = mem::page_allocator();
     var seen = array::new_alloc<usize>(allocator);
     defer seen.deinit(allocator);
-    for 0..256 |id| {
+    for 0..max_mesh_models() |id| {
         win_release(models.verts[id]);
         win_release(models.index[id]);
         win_release(models.morphs[id]);
@@ -5420,14 +5554,15 @@ fn win_release_models(var models: Models) -> void {
         models.morphs[id] = 0;
         models.morph_count[id] = 0;
         models.vert_count[id] = 0;
+        models.color_start[id] = 0;
     }
-    for 0..2048 |k| {
+    for 0..max_mesh_materials() |k| {
         collect_unique_handle(var seen, models.skin[k]);
         models.skin[k] = 0;
     }
     if models.maps_ptr != 0 {
         let mp = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<ModelMaps>>(models.maps_ptr), 1);
-        for 0..2048 |k| {
+        for 0..max_mesh_materials() |k| {
             collect_unique_handle(var seen, mp[0].normal_map[k]);
             collect_unique_handle(var seen, mp[0].mr_map[k]);
             collect_unique_handle(var seen, mp[0].ao_map[k]);

@@ -69,10 +69,11 @@ function applyMeshCuts(copy, mesh) {
       const material = node.material;
       const before = material.onBeforeCompile;
       const key = material.customProgramCacheKey.bind(material);
-      material.customProgramCacheKey = () => key() + "/mesh-cuts";
+      material.customProgramCacheKey = () => key() + "/mesh-cuts" + (material.userData.kegaNearFade ? "/fade" : "");
       material.onBeforeCompile = shader => {
         before(shader);
         Object.assign(shader.uniforms, copy.csg);
+        if (material.userData.kegaNearFade) fadeMeshShader(shader, material.userData.kegaNearFade);
         shader.vertexShader = "varying vec3 cutWorld;\n" + shader.vertexShader;
         shader.vertexShader = shader.vertexShader.replace("#include <project_vertex>", "#include <project_vertex>\ncutWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;");
         shader.fragmentShader = "varying vec3 cutWorld; uniform mat4 cutInverse; uniform vec4 cutPlane; uniform vec4 cutSettings; uniform vec4 cutCapsules[48];\n" + CSG_SURFACE + shader.fragmentShader;
@@ -174,7 +175,7 @@ export function lookOf(v) {
     },
     fog: { color: v[29], near: v[30], far: v[31], density: Math.max(v[48] ?? 0, 0), sky: Math.min(Math.max(v[49] ?? 0, 0), 1) },
     exposure: v[32],
-    shadow: { size: v[33], range: v[34], far: v[35] },
+    shadow: { size: v[33], range: v[34], far: v[35], outer: v[86] ?? 0, outerSize: v[87] ?? 0 },
     finish: plain ? null : finish,
     skyLight: v[39],
     occlusion: v[43] > 0 ? { strength: v[43], reach: v[44] } : null,
@@ -192,6 +193,10 @@ export function lookOf(v) {
     near: Math.max(v[80] ?? 0, 0),
     canopy: Math.min(Math.max(v[81] ?? 0, 0), 1),
     canopyRange: Math.max(v[82] ?? 48, 1),
+    clipFar: v[85] ?? 1500,
+    physical: v[73] === 3,
+    heightFalloff: Math.max(v[83] ?? 0, 0),
+    mie: Math.max(v[84] ?? 0, 0),
     procedural: (v[75] ?? 0) === 1 ? { groundHorizon: three(76), groundCurve: v[79] } : null,
   };
 }
@@ -476,6 +481,90 @@ const CANOPY_SIZE = 256;
 const SHADOW_CALL = "getShadow( directionalShadowMap[ i ], directionalLightShadow.shadowMapSize, directionalLightShadow.shadowBias, directionalLightShadow.shadowRadius, vDirectionalShadowCoord[ i ] )";
 const DIR_DIRECT = "\t\tRE_Direct( directLight, geometryPosition, geometryNormal, geometryViewDir, geometryClearcoatNormal, material, reflectedLight );\n\t}\n\t#pragma unroll_loop_end\n#endif\n#if ( NUM_RECT_AREA_LIGHTS > 0 )";
 const SUN_ONLY = "#pragma unroll_loop_start\n\tfor ( int i = 0; i < NUM_DIR_LIGHTS; i ++ ) {";
+const SHADOW_MASK = THREE.ShaderChunk.shadowmask_pars_fragment;
+const cascadeVisibility = (index) => `
+#if defined(USE_SHADOWMAP) && NUM_DIR_LIGHT_SHADOWS > ${index}
+  float kegaCascade() {
+    vec4 q = vDirectionalShadowCoord[0];
+    vec3 offset = abs(q.xyz / q.w * 2.0 - 1.0);
+    float extent = max(max(offset.x, offset.y), offset.z);
+    float blend = smoothstep(0.69, 0.92, extent);
+    float a = 1.0;
+    float b = 1.0;
+    if (blend < 1.0) {
+      DirectionalLightShadow s = directionalLightShadows[0];
+      a = getShadow(directionalShadowMap[0], s.shadowMapSize, s.shadowBias, s.shadowRadius, q);
+    }
+    if (blend > 0.0) {
+      DirectionalLightShadow s = directionalLightShadows[${index}];
+      b = getShadow(directionalShadowMap[${index}], s.shadowMapSize, s.shadowBias, s.shadowRadius, vDirectionalShadowCoord[${index}]);
+    }
+    return mix(a, b, blend);
+  }
+#endif
+`;
+function cascadeAccess(source) {
+  const result = source.replace(/getShadow\( directionalShadowMap\[ i \],[^;]+?vDirectionalShadowCoord\[ i \] \)/,
+    "(UNROLLED_LOOP_INDEX == 0 ? kegaCascade() : 1.0)");
+  if (result === source) throw new Error("Missing directional shadow sampler");
+  return result;
+}
+function physicalChunks(spec, sun) {
+  THREE.ShaderChunk.shadowmask_pars_fragment = SHADOW_MASK;
+  if (spec.physical) {
+    THREE.ShaderChunk.shadowmap_pars_fragment = THREE.ShaderChunk.shadowmap_pars_fragment.replace(
+      /#if defined\( SHADOWMAP_TYPE_PCF \)[\s\S]*?#elif defined\( SHADOWMAP_TYPE_PCF_SOFT \)/,
+      `#if defined( SHADOWMAP_TYPE_PCF )
+        vec2 axis = vec2(1.0, 0.0);
+        shadow = 0.0;
+        for (int k = 0; k < 16; k++) {
+          vec2 offset = axis * 2.25 * sqrt((float(k)+0.5)/16.0) / shadowMapSize;
+          shadow += texture2DCompare(shadowMap, shadowCoord.xy + offset, shadowCoord.z);
+          axis = mat2(-0.7373689,0.6754903,-0.6754903,-0.7373689)*axis;
+        }
+        vec2 border = abs(shadowCoord.xy*2.0-1.0);
+        shadow = mix(shadow/16.0, 1.0, smoothstep(0.92,1.0,max(border.x,border.y)));
+      #elif defined( SHADOWMAP_TYPE_PCF_SOFT )`);
+  }
+  if (spec.shadow.outer > 0 && spec.shadow.outer > spec.shadow.range) {
+    const slot = 1 + Number(spec.near > 0) + Number(spec.canopy > 0);
+    const chunks = THREE.ShaderChunk;
+    const code = cascadeVisibility(slot);
+    if (spec.near > 0) {
+      chunks.shadowmap_pars_fragment = chunks.shadowmap_pars_fragment.replace("float kegaSunReach", code + "\nfloat kegaSunReach")
+        .replace(/float far = getShadow\( directionalShadowMap\[ 0 \],[^;]+;/, "float far = kegaCascade();");
+    } else {
+      chunks.shadowmap_pars_fragment += code;
+      chunks.lights_fragment_begin = cascadeAccess(chunks.lights_fragment_begin);
+    }
+    chunks.shadowmask_pars_fragment = cascadeAccess(SHADOW_MASK);
+  }
+  if (spec.heightFalloff === 0 && spec.mie === 0) return;
+  const dir = sun.toArray().map(glslNumber).join(", ");
+  const tint = new THREE.Color(spec.sun.color).multiplyScalar(spec.sun.intensity).toArray().map(glslNumber).join(", ");
+  THREE.ShaderChunk.fog_fragment = THREE.ShaderChunk.fog_fragment.replace(
+    "gl_FragColor.rgb = mix( gl_FragColor.rgb, fogColor, fogFactor );",
+    `#ifdef FOG_EXP2
+      vec3 fogRay = vFogPosition * mat3(viewMatrix);
+      float fogSlope = clamp(fogRay.y * ${glslNumber(spec.heightFalloff)}, -12.0, 12.0);
+      float optical = abs(fogSlope) < 0.001 ? 1.0-0.5*fogSlope : (1.0-exp(-fogSlope))/fogSlope;
+      optical *= exp(clamp(-cameraPosition.y*${glslNumber(spec.heightFalloff)}, -12.0, 12.0));
+      float mu = clamp(dot(normalize(fogRay), vec3(${dir})), -1.0, 1.0);
+      #if defined( STANDARD ) && defined( USE_LIGHT_PROBES ) && NUM_DIR_LIGHTS > 0
+        float hazeNear = lightProbe[4].y;
+        vec3 hazeSun = directionalLights[0].color;
+      #else
+        float hazeNear = ${glslNumber(spec.fog.near)};
+        vec3 hazeSun = vec3(${tint});
+      #endif
+      fogFactor = 1.0-exp(-fogDensity*max(length(fogRay)-hazeNear,0.0)*optical);
+      vec3 hazeColor = fogColor + hazeSun*${glslNumber(spec.mie)}*0.05093/pow(1.36-1.2*mu,1.5);
+      gl_FragColor.rgb = mix(gl_FragColor.rgb, hazeColor, fogFactor);
+    #else
+      gl_FragColor.rgb = mix(gl_FragColor.rgb, fogColor, fogFactor);
+    #endif`);
+}
+
 function nearSunGlsl(spec) {
   const deep = Math.max(spec.shadow.far - 1, 1);
   return `
@@ -1057,6 +1146,7 @@ if (kegaCoat.x > 0.001 || kegaCoat.z > 0.001) {
   }
 }
 
+const GAME_MATERIAL = "";
 const GAME_SURFACE = "";
 const GAME_POST = "";
 const GAME_BEHIND = [];
@@ -1149,31 +1239,95 @@ class BehindPass extends Pass {
 
 function surfaceShader(shader, game, late) {
   Object.assign(shader.uniforms, game);
-  shader.vertexShader = "varying vec3 gameWorld;\n" + shader.vertexShader.replace(
-    "#include <project_vertex>", "#include <project_vertex>\ngameWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;");
+  shader.vertexShader = "varying vec3 gameWorld;\nvarying vec2 gameUV;\n" + shader.vertexShader.replace(
+    "#include <project_vertex>", "#include <project_vertex>\ngameUV = uv;\ngameWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;");
   shader.fragmentShader = `
     varying vec3 gameWorld;
+    varying vec2 gameUV;
     uniform mat4 gameInverse;
     uniform int gameId;
     uniform vec4 gameParams;
   ` + shader.fragmentShader.replace("void main() {", `
     ${late ? BEHIND_READS : BEHIND_NONE}
-    vec3 gameSurface(int shaderId, vec4 p, vec3 rgb, vec3 localPos, vec3 worldPos, vec3 normalDir, vec3 viewDir) {
+    bool gameMaterial(int shaderId, vec4 p, vec3 localPos, vec3 worldPos, vec2 meshUV, vec3 viewDir,
+                      inout vec3 baseColor, inout vec3 normalDir, inout float roughness,
+                      inout float metallic, inout float materialAO) {
+      ${GAME_MATERIAL}
+      return false;
+    }
+    vec3 gameSurface(int shaderId, vec4 p, vec3 rgb, vec3 localPos, vec3 worldPos, vec2 meshUV, vec3 normalDir, vec3 viewDir) {
       ${GAME_SURFACE}
       return rgb;
     }
     void main() {
     ${late ? "vec3 gameAt = screenAt(gameWorld); if (texelDepth(gl_FragCoord.xy / kegaBehindSize) < gameAt.z * 0.998) discard;" : ""}
-  `).replace("#include <opaque_fragment>", `
+  `).replace("#include <lights_physical_fragment>", `
+    float gameAO = 1.0;
+    if (gameId > 0) {
+      vec3 gameN = inverseTransformDirection(normal, viewMatrix);
+      if (gameMaterial(gameId, gameParams, (gameInverse * vec4(gameWorld, 1.0)).xyz, gameWorld, gameUV,
+                   normalize(cameraPosition-gameWorld), diffuseColor.rgb, gameN, roughnessFactor, metalnessFactor, gameAO)) {
+        normal = normalize(mat3(viewMatrix)*gameN);
+        diffuseColor.rgb = max(diffuseColor.rgb, vec3(0.0));
+        roughnessFactor = clamp(roughnessFactor, 0.0525, 1.0);
+        metalnessFactor = clamp(metalnessFactor, 0.0, 1.0);
+      }
+    }
+    #include <lights_physical_fragment>`).replace("#include <aomap_fragment>", `
+    #include <aomap_fragment>
+    reflectedLight.indirectDiffuse *= clamp(gameAO, 0.0, 1.0);
+    reflectedLight.indirectSpecular *= clamp(gameAO, 0.0, 1.0);`).replace("#include <opaque_fragment>", `
     if (gameId > 0) outgoingLight = gameSurface(gameId, gameParams, outgoingLight,
-      (gameInverse * vec4(gameWorld, 1.0)).xyz, gameWorld,
+      (gameInverse * vec4(gameWorld, 1.0)).xyz, gameWorld, gameUV,
       inverseTransformDirection(normal, viewMatrix), normalize(cameraPosition - gameWorld));
     #include <opaque_fragment>`);
 }
 
+const MESH_NEAR_FADE = `
+  uniform vec3 kegaNearFade;
+  void kegaFadeNear() {
+    if (kegaNearFade.y > kegaNearFade.x) {
+      float z = 1.0 / max(gl_FragCoord.w, 0.0000001);
+      float threshold = fract(52.9829189 * fract(dot(floor(vec2(gl_FragCoord.x,kegaNearFade.z - gl_FragCoord.y)), vec2(0.06711056, 0.00583715))));
+      if (smoothstep(kegaNearFade.x, kegaNearFade.y, z) <= threshold) discard;
+    }
+  }
+`;
+
+function fadeMeshShader(shader, uniform) {
+  if (shader.uniforms.kegaNearFade) return;
+  shader.uniforms.kegaNearFade = uniform;
+  shader.fragmentShader = MESH_NEAR_FADE + shader.fragmentShader.replace(
+    "#include <clipping_planes_fragment>", "#include <clipping_planes_fragment>\nkegaFadeNear();"
+  );
+}
+
+function nearFadeHeight(renderer) {
+  return renderer.getRenderTarget()?.height ?? renderer.domElement.height;
+}
+
+function applyNearFade(copy, fade) {
+  if (fade && !copy.nearFade) {
+    copy.nearFade = { value: new THREE.Vector3() };
+    copy.object.traverse(node => {
+      if (!node.isMesh) return;
+      node.userData.kegaNearFade = copy.nearFade;
+      const before = node.onBeforeRender;
+      node.onBeforeRender = function(renderer, ...args) {
+        before.call(this, renderer, ...args);
+        copy.nearFade.value.z = nearFadeHeight(renderer);
+      };
+      node.material.userData.kegaNearFade = copy.nearFade;
+      if (!copy.csg && !copy.specular) withCode(node.material);
+      node.material.needsUpdate = true;
+    });
+  }
+  copy.nearFade?.value.set(fade?.[0] ?? 0, fade?.[1] ?? 0);
+}
+
 function gameMotionMaterial(leaf = null) {
   const mat = new THREE.ShaderMaterial({
-    uniforms: { oldModel: { value: new THREE.Matrix4() }, moving: { value: false }, ...(leaf ? { map: { value: leaf.map }, cutoff: { value: leaf.alphaTest } } : {}) },
+    uniforms: { kegaNearFade: { value: new THREE.Vector3() }, oldModel: { value: new THREE.Matrix4() }, moving: { value: false }, ...(leaf ? { map: { value: leaf.map }, cutoff: { value: leaf.alphaTest } } : {}) },
     side: leaf ? leaf.side : THREE.FrontSide,
     vertexShader: `
       #include <common>
@@ -1191,9 +1345,11 @@ function gameMotionMaterial(leaf = null) {
         previousClip = moving ? projectionMatrix * viewMatrix * oldModel * vec4(transformed, 1.0) : nowClip;
       }`,
     fragmentShader: `
+      ${MESH_NEAR_FADE}
       varying vec4 previousClip, nowClip;
       ${leaf ? "varying vec2 at; uniform sampler2D map; uniform float cutoff;" : ""}
       void main() {
+        kegaFadeNear();
         ${leaf ? "if (texture2D(map, at).a < cutoff) discard;" : ""}
         vec2 motion = previousClip.w > 0.0001 ?
           (previousClip.xy / previousClip.w - nowClip.xy / nowClip.w) * vec2(0.5, -0.5) : vec2(0.0);
@@ -1201,6 +1357,8 @@ function gameMotionMaterial(leaf = null) {
       }`,
   });
   mat.onBeforeRender = (renderer, scene, camera, geometry, object) => {
+    const fade = object.userData.kegaNearFade?.value;
+    mat.uniforms.kegaNearFade.value.set(fade?.x ?? 0, fade?.y ?? 0, nearFadeHeight(renderer));
     const prev = object.userData.gamePrevious;
     mat.uniforms.moving.value = !!prev;
     if (prev) mat.uniforms.oldModel.value.multiplyMatrices(prev, object.matrixWorld);
@@ -1219,14 +1377,20 @@ class CutDepth {
   hide(scene) {
     this.nodes.length = 0;
     scene.traverseVisible((node) => {
-      if (node.isMesh && node.material.userData?.kegaLeaf?.cut) this.nodes.push(node);
+      if (node.isMesh && (node.material.userData?.kegaLeaf?.cut || node.userData.kegaNearFade?.value.y > 0)) this.nodes.push(node);
     });
     for (const node of this.nodes) node.visible = false;
   }
   materialOf(source, moves) {
     const made = this.made[moves ? 1 : 0];
-    if (!made.has(source.map)) made.set(source.map, moves ? gameMotionMaterial(source) : new THREE.MeshBasicMaterial({ colorWrite: false, map: source.map, alphaTest: source.alphaTest, side: source.side }));
-    return made.get(source.map);
+    if (!made.has(source)) {
+      const leaf = source.userData.kegaLeaf?.cut ? source : null;
+      const depth = gameMotionMaterial(leaf);
+      depth.colorWrite = moves;
+      depth.side = source.side;
+      made.set(source, depth);
+    }
+    return made.get(source);
   }
   draw(renderer, scene, view, moves) {
     if (!this.nodes.length) return;
@@ -1309,6 +1473,7 @@ function laidPictures(material) {
   return material.userData.walls > 0 || reliefOf(material) > 0;
 }
 function codeShader(material, shader, specular) {
+  if (material.userData.kegaNearFade) fadeMeshShader(shader, material.userData.kegaNearFade);
   if (material.userData.game) surfaceShader(shader, material.userData.game, material.userData.gameLate);
   if (material.userData.kegaPbr) pbrShader(shader, material, specular);
   if (material.userData.kegaDetail) detailShader(shader, material.userData.kegaDetail);
@@ -1320,7 +1485,7 @@ function codeShader(material, shader, specular) {
 function codeKey(material) {
   const d = material.userData.kegaDiorama;
   const leaf = material.userData.kegaLeaf;
-  return `${laidPictures(material) ? (reliefOf(material) > 0 ? "-relief" : "-steep") : ""}${leaf ? `-leaf${leaf.cut ? "-cut" : ""}${leaf.through}` : ""}${material.userData.game ? (material.userData.gameLate ? "-behind" : "-game") : ""}${material.userData.kegaPbr ? "-pbr" : ""}${material.userData.kegaDetail ? "-detail" : ""}${material.userData.kegaFactors === true ? "-factors" : ""}${d ? (d.lit ? "-dio-lit" : "-dio-basic") : ""}`;
+  return `${material.userData.kegaNearFade ? "-fade" : ""}${laidPictures(material) ? (reliefOf(material) > 0 ? "-relief" : "-steep") : ""}${leaf ? `-leaf${leaf.cut ? "-cut" : ""}${leaf.through}` : ""}${material.userData.game ? (material.userData.gameLate ? "-behind" : "-game") : ""}${material.userData.kegaPbr ? "-pbr" : ""}${material.userData.kegaDetail ? "-detail" : ""}${material.userData.kegaFactors === true ? "-factors" : ""}${d ? (d.lit ? "-dio-lit" : "-dio-basic") : ""}`;
 }
 function withCode(material) {
   if (codeKey(material) === "") return material;
@@ -5172,14 +5337,14 @@ export function createLook(canvasHost, materials = {}, values) {
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = spec.exposure;
   renderer.shadowMap.enabled = true;
-  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.shadowMap.type = spec.physical ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
   canvasHost.prepend(renderer.domElement);
 
   renderer.setOpaqueSort(byTurn);
   renderer.setTransparentSort(byFar);
 
   const scene = new THREE.Scene();
-  const view = new THREE.PerspectiveCamera(55, 16 / 9, 0.1, 1500);
+  const view = new THREE.PerspectiveCamera(55, 16 / 9, 0.1, spec.clipFar);
 
   // 空。夕方前の低めの太陽で、影を長く、色を暖かくする。映り込み用の環境マップも同じ空から作る。
   const sun = new THREE.Vector3().setFromSphericalCoords(
@@ -5189,9 +5354,11 @@ export function createLook(canvasHost, materials = {}, values) {
   );
   THREE.ShaderChunk.lights_fragment_maps = skyLightChunk(spec.skyAmbient, spec.skyReflect, spec.skyFill);
   if (byWhite(spec)) THREE.ShaderChunk.tonemapping_pars_fragment = THREE.ShaderChunk.tonemapping_pars_fragment.replace("\tcolor = ACESOutputMat * color;\n\treturn saturate( color );", `\tcolor = ACESOutputMat * color;\n\treturn saturate( color${byWhite(spec)} );`);
-  skyFillChunks(spec.skyFill || spec.shade);
+  const useSkyProbe = spec.skyFill || spec.shade || spec.heightFalloff > 0 || spec.mie > 0;
+  skyFillChunks(useSkyProbe);
   godotShadeChunks(spec, sun);
   forestChunks(spec);
+  physicalChunks(spec, sun);
   // 直線の霞と指数の霞は色を共有し、フレームごとの濃さ (kizu の set_fog_density) で scene.fog を差し替える。
   const linearFog = new THREE.Fog(spec.fog.color, spec.fog.near, spec.fog.far);
   const expFog = new THREE.FogExp2(spec.fog.color, spec.fog.density);
@@ -5204,7 +5371,8 @@ export function createLook(canvasHost, materials = {}, values) {
   const skyProbe = new THREE.LightProbe();
   if (spec.skyFill) setSkyFill(skyProbe, spec.skyFill, spec.sky.zenith, spec.sky.horizon, spec.sky.ground, spec.skyLight);
   if (spec.shade) setGodotSky(skyProbe, spec.sky.zenith, spec.sky.horizon, spec.exposure, sunSky(spec.sun.color, spec.sun.intensity));
-  if (spec.skyFill || spec.shade) scene.add(skyProbe);
+  skyProbe.sh.coefficients[4].y = linearFog.near;
+  if (useSkyProbe) scene.add(skyProbe);
   const pmrem = new THREE.PMREMGenerator(renderer);
   const skyScene = new THREE.Scene();
   const envSky = makeSky(sun, dimmedSky(spec.sky, spec.skyLight));
@@ -5220,7 +5388,7 @@ export function createLook(canvasHost, materials = {}, values) {
   const light = new THREE.DirectionalLight(spec.sun.color, spec.sun.intensity);
   light.castShadow = true;
   light.shadow.mapSize.set(spec.shadow.size, spec.shadow.size);
-  light.shadow.bias = -0.0004;
+  light.shadow.bias = spec.physical ? -0.00018 : -0.0004;
   light.shadow.normalBias = 0.03;
   const reach = spec.shadow.range;
   Object.assign(light.shadow.camera, { left: -reach, right: reach, top: reach, bottom: -reach, near: 1, far: spec.shadow.far });
@@ -5230,7 +5398,6 @@ export function createLook(canvasHost, materials = {}, values) {
   else shadowRight.normalize();
   const shadowUp = new THREE.Vector3().crossVectors(sun, shadowRight).normalize();
   const texel = (reach * 2) / spec.shadow.size;
-  const snap = (v) => Math.round(v / texel) * texel;
   const unlitCaster = (size, wide, deep, lift) => {
     const caster = new THREE.DirectionalLight(0x000000, 0);
     caster.castShadow = true;
@@ -5244,6 +5411,32 @@ export function createLook(canvasHost, materials = {}, values) {
   const nearLight = spec.near > 0 ? unlitCaster(spec.shadow.size, spec.near, [1, spec.shadow.far], 0.012) : null;
   const canopyLight = spec.canopy > 0 ? unlitCaster(CANOPY_SIZE, spec.canopyRange, [0, 240], 0) : null;
   if (canopyLight) canopyLight.shadow.camera.up.set(0, 0, -1);
+  const outer = spec.shadow.outer;
+  const halfDepth = Math.max(2 * outer, 120, spec.shadow.far - 119);
+  const farLight = outer > 0 && outer > reach ? new THREE.DirectionalLight(0xffffff, 0) : null;
+  if (farLight) {
+    const pixels = spec.shadow.outerSize;
+    farLight.castShadow = true;
+    farLight.shadow.mapSize.set(pixels, pixels);
+    farLight.shadow.bias = -1.32 * outer / (pixels * halfDepth);
+    farLight.shadow.normalBias = 1.27 * (2 * outer / pixels);
+    Object.assign(farLight.shadow.camera, {
+      left: -outer, right: outer, top: outer, bottom: -outer, near: 1, far: 2 * halfDepth + 1,
+    });
+    scene.add(farLight, farLight.target);
+  }
+
+  function followShadow(source, x, y, z, texel, distance) {
+    const along = Math.round((x * shadowRight.x + z * shadowRight.z) / texel) * texel;
+    const up = Math.round((x * shadowUp.x + y * shadowUp.y + z * shadowUp.z) / texel) * texel;
+    const depth = x * sun.x + y * sun.y + z * sun.z;
+    const fx = shadowRight.x * along + shadowUp.x * up + sun.x * depth;
+    const fy = shadowUp.y * up + sun.y * depth;
+    const fz = shadowRight.z * along + shadowUp.z * up + sun.z * depth;
+    source.target.position.set(fx, fy, fz);
+    source.position.copy(source.target.position).addScaledVector(sun, distance);
+  }
+
   const eyeFront = new THREE.Vector3();
   const nearMiddle = new THREE.Vector3();
   function followNear(x, y, z) {
@@ -5835,7 +6028,7 @@ export function createLook(canvasHost, materials = {}, values) {
     }
     for (let dress = 0; dress < DRESSES; dress += 1) delete looseCopies.pools[id * DRESSES + dress];
   }
-  const crowdable = (m) => crowding && !(m.surface || m.previous || m.clip || m.melts || m.morphs || m.coat || m.sway);
+  const crowdable = (m) => crowding && !(m.surface || m.previous || m.nearFade || m.clip || m.melts || m.morphs || m.coat || m.sway);
   const meshBirths = [];
   const meshBirth = (id, k) => ((meshBirths[id] ??= [])[k] ??= nextBirth());
   const meshTurns = [];
@@ -5938,7 +6131,7 @@ export function createLook(canvasHost, materials = {}, values) {
   }
 
   function batchable(m) {
-    if (m.surface || m.previous || m.clip || m.melts || m.morphs || m.auras || m.coat || m.sway || m.scale <= 0) return false;
+    if (m.surface || m.previous || m.nearFade || m.clip || m.melts || m.morphs || m.auras || m.coat || m.sway || m.scale <= 0) return false;
     const [a, b, c, d, e, f, g, h, i] = m.basis;
     const tolerance = 500000;
     return Math.abs(a * b + d * e + g * h) < tolerance &&
@@ -6260,8 +6453,12 @@ export function createLook(canvasHost, materials = {}, values) {
   };
 
   // メッシュを 1 つ読む (読み終わるまで、その番号のメッシュは描かない)。
-  async function loadMesh(dir, id, name) {
-    const object = (await new GLTFLoader().loadAsync(new URL(`${name}.glb`, dir).href)).scene;
+  async function loadMesh(dir, id, name, bytes, track) {
+    const url = new URL(`${name}.glb`, dir);
+    const manager = track ? new THREE.LoadingManager().setURLModifier(track) : undefined;
+    const loader = new GLTFLoader(manager);
+    const result = bytes ? await loader.parseAsync(bytes, new URL(".", url).href) : await loader.loadAsync(url.href);
+    const object = result.scene;
     object.traverse((node) => {
       if (!node.isMesh) return;
       node.castShadow = node.material.userData.shadow !== false;
@@ -6465,6 +6662,7 @@ export function createLook(canvasHost, materials = {}, values) {
         geometry.setAttribute("position", position);
         geometry.setAttribute("normal", normal);
         geometry.setAttribute("kegaFactor", factors);
+        geometry.setAttribute("uv", factors);
         geometry.setIndex(index);
         geometry.setDrawRange(start, end - start);
         const material = new THREE.MeshStandardMaterial({
@@ -6596,7 +6794,7 @@ export function createLook(canvasHost, materials = {}, values) {
         const fresnel = m.fresnel ?? specular;
         const k = used[m.id] ?? 0;
         used[m.id] = k + 1;
-        const turn = meshTurn(m.id, k, dioramaActive || Boolean(m.glow !== 0 || m.color !== 0xffffff || specular !== 1000 || fresnel !== 1000 || m.coat || m.sway || m.surface || m.clip || m.melts));
+        const turn = meshTurn(m.id, k, dioramaActive || Boolean(m.glow !== 0 || m.color !== 0xffffff || specular !== 1000 || fresnel !== 1000 || m.coat || m.sway || m.surface || m.nearFade || m.clip || m.melts));
         const birth = meshBirth(m.id, k);
         const slot = m.id * DRESSES + dressOf(m, specular, fresnel);
         const crowd = crowdable(m) ? crowds.find(m.id) ?? holdMesh(m.id) : null;
@@ -6636,7 +6834,7 @@ export function createLook(canvasHost, materials = {}, values) {
             if (node.isMesh) node.userData.gamePrevious = copy.previous;
           });
         }
-        if ((m.surface || m.clip || m.melts) && !copy.materials) copy.key = undefined;
+        if ((m.surface || m.nearFade || m.clip || m.melts) && !copy.materials) copy.key = undefined;
         paint(copy, m.color, m.glow, specular, fresnel, m.coat, m.sway);
         turnCopy(copy, m.id, birth, turn);
         if (m.surface && !copy.game) {
@@ -6669,6 +6867,7 @@ export function createLook(canvasHost, materials = {}, values) {
             copy.game.gameInverse.value.copy(copy.object.matrix).invert();
           }
         }
+        applyNearFade(copy, m.nearFade);
         applyMeshCuts(copy, m);
         const hasMorphs = Boolean(m.morphs && m.morphs.length > 0);
         if (hasMorphs || copy.hadMorphs) {
@@ -6989,6 +7188,7 @@ export function createLook(canvasHost, materials = {}, values) {
       linearFog.near = next ? next.fogNear * M : spec.fog.near;
       linearFog.far = next ? next.fogFar * M : spec.fog.far;
       if (spec.skyFill) setSkyFill(skyProbe, spec.skyFill, zenith, horizon, spec.sky.ground, spec.skyLight);
+      skyProbe.sh.coefficients[4].y = linearFog.near;
       if (spec.shade) setGodotSky(skyProbe, zenith, horizon, renderer.toneMappingExposure, skyProbe.sh.coefficients[8].toArray());
       const round = (c) => c.map((v) => Math.round(v / SKY_STEP));
       const key = next ? [...round(zenith), ...round(horizon)].join(",") : "";
@@ -7027,14 +7227,9 @@ export function createLook(canvasHost, materials = {}, values) {
     // 影の地図の 1 画素の刻みで動かす (見ている所が少し動くたびに影の縁が揺れないように)。
     follow(x, z, y = view.position.y) {
       followNear(x, y, z);
-      const along = snap(x * shadowRight.x + z * shadowRight.z);
-      const up = snap(x * shadowUp.x + z * shadowUp.z);
-      const depth = x * sun.x + z * sun.z;
-      const fx = shadowRight.x * along + shadowUp.x * up + sun.x * depth;
-      const fy = shadowUp.y * up + sun.y * depth;
-      const fz = shadowRight.z * along + shadowUp.z * up + sun.z * depth;
-      light.position.set(fx + sun.x * 120, fy + sun.y * 120, fz + sun.z * 120);
-      light.target.position.set(fx, fy, fz);
+      const height = spec.physical ? y : 0;
+      followShadow(light, x, height, z, texel, 120);
+      if (farLight) followShadow(farLight, x, height, z, (outer * 2) / spec.shadow.outerSize, halfDepth + 1);
     },
     setSize(width, height, ratio) {
       if (!(width > 0 && height > 0)) return;

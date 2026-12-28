@@ -16,11 +16,13 @@ try {
   const values = [];
   const impl = {
     draw_opt(_, kind, slot, at, value) {
-      if (kind !== 7 && kind !== 8) return;
+      if (kind !== 7 && kind !== 8 && kind !== 16) return;
       if (at === 0) rows[slot] = [value]; else rows[slot][at] = value;
-      if (at === (kind === 7 ? 5 : 9)) {
+      if (at === (kind === 7 ? 5 : kind === 16 ? 3 : 9)) {
         const row = rows[slot];
-        if (kind === 7) meshes[row[0]].clip = row.slice(1).map(v=>v*0.001);
+        if (kind === 16) {
+          for (let i = row[0]; i < row[1]; i++) meshes[i].nearFade = row.slice(2).map(v => v * 0.001);
+        } else if (kind === 7) meshes[row[0]].clip = row.slice(1).map(v=>v*0.001);
         else (meshes[row[0]].melts ??= []).push(row.slice(1).map(v=>v*0.001));
       }
     },
@@ -44,13 +46,14 @@ try {
   const program = await instantiateKizu(bytes, {host, write: () => true});
   program.start();
   if (program.exports.unit() !== 1) throw Error("WASM unit tests failed");
-  program.exports.look();
+  program.exports.look(Number(new URL(location.href).searchParams.get("look")));
   const look = createLook(document.querySelector("#stage"), {}, values);
-  await look.loadMeshes(new URL("./models/", location.href).href, ["facade"]);
+  const model = await (await fetch("./models/facade.glb")).arrayBuffer();
+  await look.loadMesh(new URL("./models/", location.href).href, 1023, "facade", model);
   look.setSize(W, H, 1);
   const out = Object.assign(document.createElement("canvas"), {width: W, height: H});
   const g = out.getContext("2d", {willReadFrequently: true});
-  window.shoot = (which) => {
+  window.shoot = (which, fogNear = null) => {
     boxes = [];
     meshes = [];
     shafts = [];
@@ -61,14 +64,17 @@ try {
     look.setMeshes(meshes);
     look.setBursts([]);
     look.setEnv(null);
-    look.setSky(null);
+    look.setSky(fogNear === null ? null : {
+      zenith: values.slice(7, 10).map(x => 1000 * x), horizon: values.slice(10, 13).map(x => 1000 * x),
+      fogColor: values[29], fogNear, fogFar: 1000 * values[31],
+    });
     look.setFog(null);
     look.setPuffs([], camera);
     look.view.position.set(camera.eye[0] * M, camera.eye[1] * M, camera.eye[2] * M);
     look.view.lookAt(camera.target[0] * M, camera.target[1] * M, camera.target[2] * M);
     look.view.fov = camera.fov * (180 / Math.PI);
     look.view.updateProjectionMatrix();
-    look.follow(camera.target[0] * M, camera.target[2] * M);
+    look.follow(camera.target[0] * M, camera.target[2] * M, camera.target[1] * M);
     look.render();
     g.clearRect(0, 0, W, H);
     g.drawImage(look.renderer.domElement, 0, 0, W, H);
@@ -86,7 +92,7 @@ try {
   };
   window.fingerprint = n => String(program.exports.fingerprint(n));
   window.measureFrames = () => {
-    window.shoot(7);
+    window.shoot(13);
     const gl = look.renderer.getContext();
     for (let i=0;i<3;i++) { look.render(); gl.finish(); }
     const samples = [];

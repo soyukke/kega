@@ -33,6 +33,10 @@ def make(directory):
     accessors[pa].update(min=[-1,0,-1],max=[1,3,1])
     iv = view(struct.pack('<'+'H'*len(indices),*indices))
     accessors.append(dict(bufferView=iv,componentType=5123,count=len(indices),type='SCALAR'))
+    second = attr([v * 0.5 for v in uv], 2, 'VEC2')
+    colors = len(accessors)
+    tint = view(bytes([176, 240, 255, 255] * (len(positions) // 3)))
+    accessors.append(dict(bufferView=tint, componentType=5121, normalized=True, count=len(positions)//3, type='VEC4'))
     def chunk(kind,data):
         return struct.pack('>I',len(data))+kind+data+struct.pack('>I',zlib.crc32(kind+data)&0xffffffff)
     pixels=bytearray()
@@ -44,6 +48,10 @@ def make(directory):
     png=b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',64,64,8,2,0,0,0))+chunk(b'IDAT',zlib.compress(pixels))+chunk(b'IEND',b'')
     image=view(png)
     doc=dict(asset=dict(version='2.0'),buffers=[dict(byteLength=len(blob))],bufferViews=views,accessors=accessors,images=[dict(bufferView=image,mimeType='image/png')],textures=[dict(source=0)],materials=[dict(pbrMetallicRoughness=dict(baseColorTexture=dict(index=0),metallicFactor=0,roughnessFactor=0.65))],meshes=[dict(primitives=[dict(attributes=dict(POSITION=pa,NORMAL=na,TEXCOORD_0=ua),indices=3,material=0)])],nodes=[dict(mesh=0)],scenes=[dict(nodes=[0])],scene=0)
+    doc["meshes"][0]["primitives"][0]["attributes"].update(TEXCOORD_1=second, COLOR_0=colors)
+    doc["extensionsUsed"] = ["KHR_texture_transform"]
+    texture = doc["materials"][0]["pbrMetallicRoughness"]["baseColorTexture"]
+    texture["extensions"] = {"KHR_texture_transform": {"texCoord": 1, "scale": [2, 2], "offset": [0.125, 0.0]}}
     js=json.dumps(doc).encode()
     js+=b' '*((-len(js))%4)
     blob.extend(b'\0'*((-len(blob))%4))
