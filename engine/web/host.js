@@ -21,7 +21,8 @@ import { createSave } from "./save.js";
 import { CODES, LANGUAGE, chooseLanguage, languagesOf, parseTexts, tableOf, textReceiver } from "./text.js";
 import { createHostNotes, isStageOverlayTarget, isStageSurface } from "./host-notes.js";
 import { EVENT_PCM_STATE, createPcmAudio } from "./pcm-audio.js";
-import { splitFirst } from "./first-assets.js";
+import { assetReader } from "./asset-buffers.js";
+import { splitFirst, meshDelivery, loadMeshSources, meshResourceTracker } from "./first-assets.js";
 import { createUrlOpener } from "./url.js";
 import { createRumble } from "./rumble.js";
 import { EVENT_PHOTO, createPhotos } from "./photo.js";
@@ -832,6 +833,7 @@ export async function start(config) {
       http.setLive(enabled !== 0);
     },
     read_web_input: incoming.read,
+    read_web_asset: assetReader(config.assetBuffers),
     open_text_input(host, id, initial, length, label, labelLength, submit, submitLength) {
       if (preview) return;
       editor.open(id, decoder.decode(host.readBytes(initial, length)), decoder.decode(host.readBytes(label, labelLength)), decoder.decode(host.readBytes(submit, submitLength)));
@@ -1403,14 +1405,18 @@ export async function start(config) {
   const { view } = look;
   // メッシュは始める前に読む (first.meshes があればその分だけ。残りは loadLater)。
   const meshSplit = splitFirst(names.meshes.map((name) => (config.unusedMeshes?.includes(name) ? null : name)), config.meshes ? config.first?.meshes : undefined);
-  if (config.meshes) await look.loadMeshes(config.meshes, meshSplit.now);
+  if (config.meshBundles && !config.meshes) throw new Error("meshBundles needs meshes");
+  const delivery = config.meshes ? meshDelivery(config.meshes, meshSplit, config.meshBundles) : { now: [], later: [] };
+  const resources = meshResourceTracker();
+  const loadModel = track => (id, name, bytes) => look.loadMesh(config.meshes, id, name, bytes, track);
+  await loadMeshSources(delivery.now, loadModel(resources.now));
   for (const made of madeMeshes) look.addMesh(made);
   // 裏で読む物を読む (1 回だけ)。読めなかった物の「名前: 理由」の列で終わる。録画・still・確かめは、これを待ってから始める。
   let later = null;
   function loadLater() {
     later ??= (async () => {
       const failed = [];
-      const meshesDone = Promise.all(meshSplit.later.map((name, id) => name && look.loadMesh(config.meshes, id, name).catch((error) => failed.push(`${name}: ${error.message}`))));
+      const meshesDone = loadMeshSources(delivery.later, loadModel(resources.later), failed);
       const { later: sounds } = await audioSplit.catch(() => ({ later: [] }));
       await audioFirst;
       failed.push(...(await sound.fetchSounds(sounds.filter(Boolean))));
@@ -1421,10 +1427,21 @@ export async function start(config) {
     return later;
   }
   // 裏で読む物の URL (tools/verify.py の first_load が、最初に読む量から除き、全部読み終わるかを見る)。
+  async function loadBackground() {
+    await Promise.all([audioFirst, drawn]);
+    window.kegaLater = await laterUrls();
+    window.kegaLoadedAt = performance.now();
+    window.kegaLoaded = true;
+    const failures = await loadLater();
+    window.kegaLater = resources.deferred(window.kegaLater);
+    window.kegaLaterLoaded = failures;
+    return failures;
+  }
+
   async function laterUrls() {
     const { later: sounds } = await audioSplit.catch(() => ({ later: [] }));
     return [
-      ...meshSplit.later.filter(Boolean).map((name) => new URL(`${name}.glb`, config.meshes).href),
+      ...delivery.later.map(({ href }) => href),
       ...sounds.filter(Boolean).map((name) => sound.soundUrl(name)),
     ];
   }
@@ -2188,12 +2205,7 @@ export async function start(config) {
       watch,
     });
     window.kegaStarted = true;
-    Promise.all([audioFirst, drawn]).then(async () => {
-      window.kegaLater = await laterUrls();
-      window.kegaLoadedAt = performance.now();
-      window.kegaLoaded = true;
-      window.kegaLaterLoaded = await loadLater();
-    });
+    return { background: loadBackground(), firstFrame: drawn };
   } else {
     resize();
     const found = useHash ? readHash() : null;
@@ -2203,11 +2215,6 @@ export async function start(config) {
     window.kegaStarted = true;
     // 始めに読む物 (first の音も) を読み終え、最初のコマを描いた印。ここから裏で読む物を読む。tools/verify.py の first_load は
     // kegaLater の URL を除いて読んだ量を数え、kegaLaterLoaded (読めなかった物の列) まで待つ。
-    Promise.all([audioFirst, drawn]).then(async () => {
-      window.kegaLater = await laterUrls();
-      window.kegaLoadedAt = performance.now();
-      window.kegaLoaded = true;
-      window.kegaLaterLoaded = await loadLater();
-    });
+    return { background: loadBackground(), firstFrame: drawn };
   }
 }

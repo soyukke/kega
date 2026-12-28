@@ -6260,8 +6260,12 @@ export function createLook(canvasHost, materials = {}, values) {
   };
 
   // メッシュを 1 つ読む (読み終わるまで、その番号のメッシュは描かない)。
-  async function loadMesh(dir, id, name) {
-    const object = (await new GLTFLoader().loadAsync(new URL(`${name}.glb`, dir).href)).scene;
+  async function loadMesh(dir, id, name, bytes, track) {
+    const url = new URL(`${name}.glb`, dir);
+    const manager = track ? new THREE.LoadingManager().setURLModifier(track) : undefined;
+    const loader = new GLTFLoader(manager);
+    const result = bytes ? await loader.parseAsync(bytes, new URL(".", url).href) : await loader.loadAsync(url.href);
+    const object = result.scene;
     object.traverse((node) => {
       if (!node.isMesh) return;
       node.castShadow = node.material.userData.shadow !== false;
