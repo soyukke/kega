@@ -47,6 +47,18 @@ pub fn push_event(var events: Events, kind: i64, a: i64, b: i64, c: i64) -> void
     events.count = i + 1;
 }
 
+pub fn tell_input_focus(previous: bool, active: bool, var events: Events) -> bool {
+    if previous == active or events.count >= max_events() {
+        return previous;
+    }
+    var value = 0;
+    if active {
+        value = 1;
+    }
+    push_event(var events, event_input_focus(), value, 0, 0);
+    return active;
+}
+
 pub fn tell_music(told: i64, heard: MusicClock, var events: Events) -> i64 {
     if heard.ms < 0 or (heard.song < 0 and told < 0) {
         return told;
@@ -88,6 +100,7 @@ pub struct Window {
     saved_presentation: usize,
     display_id: u32,
     original_mode: usize,
+    focused: bool,
     pub captured: bool,
     told: bool,
     shift: bool,
@@ -163,7 +176,7 @@ pub fn open_window_with(o: Objc, title: []u8, studio: bool) -> Window {
     send_bool(o, view, c"setWantsLayer:", true);
     let past = send0(o, class(c"NSDate"), c"distantPast");
     let mode = cstring(o, c"kCFRunLoopDefaultMode");
-    var w = Window { app: app, window: window, view: view, delegate: delegate, past: past, mode: mode, width: 1280.0, height: 720.0, scale: 1.0, stage_x: 0.0, stage_y: 0.0, stage_w: 1280.0, stage_h: 720.0, quit: false, studio: studio, form: 0, saved_frame: Quad { a: 0.0, b: 0.0, c: 0.0, d: 0.0 }, saved_style: 0, saved_level: 0, saved_presentation: 0, display_id: 0, original_mode: 0, captured: false, told: false, shift: false, look_x: 0.0, look_y: 0.0, scroll: 0.0, scroll_pixels: 0, pointer_in: false, down_keys: [256]i64{}, down_buttons: [4]bool{}, was_key: true };
+    var w = Window { app: app, window: window, view: view, delegate: delegate, past: past, mode: mode, width: 1280.0, height: 720.0, scale: 1.0, stage_x: 0.0, stage_y: 0.0, stage_w: 1280.0, stage_h: 720.0, quit: false, studio: studio, form: 0, saved_frame: Quad { a: 0.0, b: 0.0, c: 0.0, d: 0.0 }, saved_style: 0, saved_level: 0, saved_presentation: 0, display_id: 0, original_mode: 0, focused: false, captured: false, told: false, shift: false, look_x: 0.0, look_y: 0.0, scroll: 0.0, scroll_pixels: 0, pointer_in: false, down_keys: [256]i64{}, down_buttons: [4]bool{}, was_key: true };
     measure(o, var w);
     return w;
 }
@@ -284,6 +297,7 @@ pub fn pump(o: Objc, var w: Window, var events: Events) -> void {
         }
     }
     w.was_key = is_key;
+    w.focused = tell_input_focus(w.focused, is_key, var events);
     if w.captured != w.told {
         w.told = w.captured;
         var value = 0;

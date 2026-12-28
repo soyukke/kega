@@ -336,6 +336,7 @@ pub struct WinWindow {
     pub stage_w: f64,
     pub stage_h: f64,
     pub quit: bool,
+    focused: bool,
     pub captured: bool,
     told: bool,
     look_x: f64,
@@ -656,7 +657,7 @@ pub fn open_win_window(title: []u8) -> WinWindow {
     // SAFETY: hwnd came from CreateWindowExW (0 is accepted too).
     unsafe ImmAssociateContextEx(hwnd, 0, 0);
     win_raw_pads_listen(hwnd);
-    var w = WinWindow { hwnd: hwnd, state: state_ptr, raw_pads: new_win_raw_pads(), width: 1280.0, height: 720.0, stage_x: 0.0, stage_y: 0.0, stage_w: 1280.0, stage_h: 720.0, quit: hwnd == 0, captured: false, told: false, look_x: 0.0, look_y: 0.0, fullscreen: false, borderless: false, framed_style: 0, saved: WinRect { left: 0, top: 0, right: 0, bottom: 0 }, pointer_in: false, shown: false, focus_just_lost: false, down_keys: [256]i64{}, down_buttons: [4]bool{}, dev_keys_on: false, dev_hotkeys: 0 };
+    var w = WinWindow { hwnd: hwnd, state: state_ptr, raw_pads: new_win_raw_pads(), width: 1280.0, height: 720.0, stage_x: 0.0, stage_y: 0.0, stage_w: 1280.0, stage_h: 720.0, quit: hwnd == 0, focused: false, captured: false, told: false, look_x: 0.0, look_y: 0.0, fullscreen: false, borderless: false, framed_style: 0, saved: WinRect { left: 0, top: 0, right: 0, bottom: 0 }, pointer_in: false, shown: false, focus_just_lost: false, down_keys: [256]i64{}, down_buttons: [4]bool{}, dev_keys_on: false, dev_hotkeys: 0 };
     win_measure(var w);
     return w;
 }
@@ -841,9 +842,11 @@ pub fn win_pump(var w: WinWindow, var events: Events) -> void {
         }
     }
     win_measure(var w);
+    // SAFETY: plain call.
+    let foreground = unsafe GetForegroundWindow() == w.hwnd;
+    w.focused = tell_input_focus(w.focused, foreground, var events);
     if w.captured {
-        // SAFETY: plain call.
-        if unsafe GetForegroundWindow() != w.hwnd {
+        if !foreground {
             win_capture(var w, false);
         } else {
             let middle = win_middle(w);

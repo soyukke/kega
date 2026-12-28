@@ -31,7 +31,7 @@ import { createWebPace } from "./frame-pace.js";
 const M = 1 / 1000;
 const ASPECT = 1778; // 舞台は 16:9 (高さ 1000 とした幅)
 // engine/kizu/engine の入力・できること・知らせ。
-const EVENT = { key: 1, button: 2, pointerMove: 3, pointerDown: 4, pointerLeave: 5, load: 6, aspect: 8, feature: 10, keyUp: 11, look: 12, pointerUp: 13, wheel: 14, wheelDelta: 27, capture: 15, padDown: 16, padUp: 17, padAxis: 18, padConnect: 19, language: 20, fullscreen: 21, pointerKind: 23, saveResult: 29, now: 34, stagePixels: 36, music: 38 };
+const EVENT = { key: 1, button: 2, pointerMove: 3, pointerDown: 4, pointerLeave: 5, load: 6, aspect: 8, feature: 10, keyUp: 11, look: 12, pointerUp: 13, wheel: 14, wheelDelta: 27, capture: 15, padDown: 16, padUp: 17, padAxis: 18, padConnect: 19, language: 20, fullscreen: 21, pointerKind: 23, saveResult: 29, now: 34, stagePixels: 36, music: 38, inputFocus: 39 };
 const FEATURE = { share: 1, image: 2, capture: 4, mesh: 8, model: 16, openUrl: 256 };
 const NOTE = { save: 1001, share: 1002, image: 1003, capture: 1004, language: 1005, fullscreen: 1006, openUrl: 1010 };
 const RECT = 1;
@@ -56,6 +56,19 @@ export function keyCode(event) {
   const digit = /^Digit([0-9])$/.exec(event.code);
   if (digit) return 48 + Number(digit[1]);
   return 0;
+}
+
+export function bindInputFocus(targetWindow, targetDocument, send) {
+  let active = true;
+  const change = (focused) => {
+    const next = focused && !targetDocument.hidden;
+    if (active === next) return;
+    active = next;
+    send(EVENT.inputFocus, next ? 1 : 0, 0, 0);
+  };
+  targetWindow.addEventListener("blur", () => change(false));
+  targetWindow.addEventListener("focus", () => change(true));
+  targetDocument.addEventListener("visibilitychange", () => change(targetDocument.hasFocus()));
 }
 
 export function bindKeyboard({ targetWindow, editor, takesKey = () => false, isCaptured, stage, canvas, layer, watch, unlock, send, onRelease }) {
@@ -1790,6 +1803,7 @@ export async function start(config) {
     send(EVENT.wheel, direction, amount, unit);
   }, { passive: false });
 
+  if (!preview) bindInputFocus(window, document, send);
   bindKeyboard({
     targetWindow: window,
     editor,
