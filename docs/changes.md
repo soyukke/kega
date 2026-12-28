@@ -2,6 +2,7 @@
 
 ゲームが使う kega のバージョンを上げる時に読む。engine・host・ツールの変更のうち、**今のゲームをそのままでは通らなくする物** (名前や引数の変更、消した物、既定の動きの変更) だけを、新しい順に 1 行ずつ書く: 入れた commit の日付・何が変わったか・ゲームの直し方。足しただけの変更は書かない (commit の履歴で足りる)。
 
+- 2026-12-28 kizu の固定版を v0.47.2 に上げた。kega で `kugi sync` を実行し、ゲーム側でも kizu を固定している場合は同じ版にそろえて `kugi lock --tool kizu` と `kugi sync` を実行する。従来の `tests/core/main.kizu` はそのまま動く。差分実行を使うテストは `tests/core/*_test.kizu` の `test` に分ける。 Web のスタック予算を超えた場合は、表示された経路で大きな値を読むだけの呼び出しを確認し、必要に応じて引数を `engine::read_only<T>(var value)` にして渡す。
 - 2026-12-28 Mac と Windows の配布版の `stack_mb` の既定と最小を 32 MB に変更した。16 MB の指定は自動で引き上げる。入力の種類を列挙している場合は `event_input_focus()` (39) を追加する。独自に `Look` を組み立てる場合は `default_look()` から始める。
 - 2026-12-27 Web の binding は App を写さずに `engine::heap_box<game::App>(address)` で借りる形にした。今の形 (`unsafe p.*` で取り出して書き戻す) もそのまま動くが、呼ぶたびに App を 2 回写すので、App が大きいゲームほど遅い。速くするには、`src/browser/browser.kizu` の `app_new`・`app_event`・`app_frame`・`app_open`・`app_still`・`app_emit` を hello の同じ関数に合わせる (結果は変わらない)。
 - 2026-12-26 Web のゲーム内ボタン上で中クリックすると、Mac・Windows と同じく `event_button` の代わりに `event_pointer_down` が届く。中クリックの処理は `c == engine::pointer_middle()` で分ける。

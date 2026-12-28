@@ -615,8 +615,11 @@ fn take_photos(o: Objc, var gpu: Gpu, var canvas: Canvas, var results: PhotoResu
     for 0..gpu.photo_asks.count |k| {
         let slot = gpu.photo_asks.slot[k];
         var result = photo_failed();
-        if drawn and canvas_put_photo(o, var canvas, slot, photo_texture(gpu, k), gpu.photo_asks.width[k], gpu.photo_asks.height[k]) {
-            result = photo_ok();
+        if drawn {
+            let texture = photo_texture(read_only<Gpu>(var gpu), k);
+            if canvas_put_photo(o, var canvas, slot, texture, gpu.photo_asks.width[k], gpu.photo_asks.height[k]) {
+                result = photo_ok();
+            }
         }
         photo_result(var results, slot, result);
     }
@@ -1181,8 +1184,9 @@ fn shots_paint(var shots: MacShots, frame: Frame, texts: Words, top: Overlay, ra
         let layout = studio_layout(cast<f64>(width) / unit);
         stage = Viewport { x: layout.stage_x * unit, y: layout.stage_y * unit, width: layout.stage_w * unit, height: layout.stage_h * unit, near: 0.0, far: 1.0 };
         take_views(shots.o, var shots.gpu, var shots.canvas, frame.scene, frame.overlay, texts, width, height, stage, true);
-        paint_overlay_in(shots.o, shots.canvas, frame.overlay, texts, stage.x, stage.y, stage.width, stage.height);
-        paint_overlay_raw(shots.o, shots.canvas, top, texts, raw);
+        let canvas = read_only<Canvas>(var shots.canvas);
+        paint_overlay_in(shots.o, canvas, frame.overlay, texts, stage.x, stage.y, stage.width, stage.height);
+        paint_overlay_raw(shots.o, canvas, top, texts, raw);
     } else {
         take_views(shots.o, var shots.gpu, var shots.canvas, frame.scene, frame.overlay, texts, width, height, stage, false);
         gpu_overlay = true;

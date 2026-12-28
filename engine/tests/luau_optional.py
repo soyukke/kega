@@ -13,7 +13,28 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 
-KIZU_SOURCE = """import std::rand;
+KIZU_SOURCE = """import std::math;
+import std::rand;
+
+struct Row {
+    cells: [4]i64,
+}
+
+fn read_cells(cells: [4]i64, index: i64) -> i64 {
+    return math::max<i64>(cells[index], 0);
+}
+
+fn read_row(row: Row, index: i64) -> i64 {
+    return read_cells(row.cells, index);
+}
+
+fn probe_borrow(var row: Row, var cells: [4]i64) -> i64 {
+    row.cells[2] = 7;
+    cells[1] = 9;
+    let before = read_row(row, 2) + read_cells(cells, 1);
+    row.cells[2] = 11;
+    return before * 100 + read_row(row, 2);
+}
 
 pub fn probe_opt_i64(flag: bool, x: i64) -> i64 {
     var v: ?i64 = null;
@@ -66,7 +87,9 @@ pub fn probe_bound(seed: i64, limit: i64) -> i64 {
 
 pub fn probe_all() -> i64 {
     let m = 1000000007;
-    var h = 0;
+    var row = Row { cells: [4]i64{} };
+    var cells = [4]i64{};
+    var h = probe_borrow(var row, var cells);
     h = (h * 131 + probe_opt_i64(true, 12)) % m;
     h = (h * 131 + probe_opt_i64(false, 12)) % m;
     h = (h * 131 + probe_opt_bool(true, false)) % m;

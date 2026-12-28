@@ -83,18 +83,26 @@ def main():
 
         game_dir = repo / "games" / "my-sample"
         state_file = game_dir / "src" / "core" / "state.kizu"
-        core_test_file = game_dir / "tests" / "core" / "main.kizu"
+        core_test_file = game_dir / "tests" / "core" / "state_test.kizu"
         legacy_world = game_dir / "src" / "game" / "world.kizu"
         if not state_file.is_file():
             raise SystemExit("core-separation: missing src/core/state.kizu in new template")
         if not core_test_file.is_file():
-            raise SystemExit("core-separation: missing tests/core/main.kizu in new template")
+            raise SystemExit("core-separation: missing tests/core/state_test.kizu in new template")
         if legacy_world.exists():
             raise SystemExit("core-separation: legacy src/game/world.kizu should not exist in new template")
 
-        core_ok = run_kega(repo, "verify", "--core", "my-sample")
-        if core_ok.returncode != 0 or "core tests: ok" not in core_ok.stdout or "verify: core ok" not in core_ok.stdout:
-            raise SystemExit(f"core-separation: verify --core failed:\n{combined(core_ok)}")
+        trace = repo / "build" / "core.trace"
+
+        def check_runs(expected, *args):
+            trace.unlink(missing_ok=True)
+            result = run_kega(repo, *args, env={"KIZU_TEST_TRACE_FILE": str(trace)})
+            actual = trace.read_text().strip() if trace.exists() else "no trace"
+            if result.returncode or "verify: core ok" not in result.stdout or actual != expected:
+                raise SystemExit(f"core-separation: {args}: expected {expected}, got {actual}\n{combined(result)}")
+
+        command = ("verify", "--core", "my-sample")
+        check_runs("cached=0 ran=4 impure=1", *command)
 
         if (repo / "build" / "my_sample").exists():
             raise SystemExit("core-separation: verify --core unexpectedly built native game binary")
@@ -103,9 +111,12 @@ def main():
         if (repo / "build" / "luau").exists():
             raise SystemExit("core-separation: verify --core unexpectedly built luau")
 
-        alias_ok = run_kega(repo, "verify-core", "my-sample")
-        if alias_ok.returncode != 0:
-            raise SystemExit(f"core-separation: verify-core alias failed:\n{combined(alias_ok)}")
+        check_runs("cached=3 ran=1 impure=1", "verify-core", "my-sample")
+        original_state = state_file.read_text(encoding="utf-8")
+        state_file.write_text(original_state.replace("return hash;", "return hash + 1;"), encoding="utf-8")
+        check_runs("cached=2 ran=2 impure=1", *command)
+        state_file.write_text(original_state, encoding="utf-8")
+        check_runs("cached=0 ran=4 impure=1", *command, "--full")
 
         full_ok = run_kega(repo, "verify", "my-sample")
         if full_ok.returncode != 0:
@@ -114,7 +125,6 @@ def main():
             if required not in full_ok.stdout:
                 raise SystemExit(f"core-separation: missing {required!r} in full verify:\n{full_ok.stdout}")
 
-        original_state = state_file.read_text(encoding="utf-8")
         original_test = core_test_file.read_text(encoding="utf-8")
 
         try:
@@ -157,7 +167,7 @@ def main():
 
         try:
             core_test_file.write_text(original_test.replace("admitted.moves == 15", "admitted.moves == 999"), encoding="utf-8")
-            assert_fail_with(repo, ("verify", "--core", "my-sample"), "core test failed:", "broken core assertion (--core)")
+            assert_fail_with(repo, command, "admitted after hurt", "broken core assertion (--core)")
             assert_fail_with(repo, ("verify", "my-sample"), "verify: core FAIL", "broken core assertion (normal verify with warm cache)")
         finally:
             core_test_file.write_text(original_test, encoding="utf-8")
@@ -166,7 +176,15 @@ def main():
         if recovered.returncode != 0:
             raise SystemExit(f"core-separation: recovery check failed:\n{combined(recovered)}")
 
+        legacy = core_test_file.with_name("main.kizu")
+        legacy.write_text('pub fn main() -> void {\n    print("legacy ran");\n}\n', encoding="utf-8")
+        mixed = run_kega(repo, *command)
+        if mixed.returncode or "legacy ran" not in mixed.stdout or "kizu test ok" not in mixed.stdout:
+            raise SystemExit(f"core-separation: legacy and Kizu tests must both run:\n{combined(mixed)}")
         core_test_file.unlink()
+        legacy.write_text("import std;\n\npub fn main() -> std::process::ExitStatus {\n    return std::process::ExitStatus::Failure;\n}\n", encoding="utf-8")
+        assert_fail_with(repo, command, "main.kizu が終了コード", "legacy failure")
+        legacy.unlink()
         check_only_ok = run_kega(repo, "verify", "--core", "my-sample")
         if check_only_ok.returncode != 0 or "src/core/ 単体チェック ok" not in check_only_ok.stdout:
             raise SystemExit(f"core-separation: src/core without tests/core failed:\n{combined(check_only_ok)}")

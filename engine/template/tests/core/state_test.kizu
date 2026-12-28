@@ -1,32 +1,24 @@
 import hello::core;
 import std;
 import std::mem;
+import std::testing;
 
-fn assert_true(ok: bool, label: []u8) -> bool {
+fn assert_true(ok: bool, label: []u8) -> void {
     if !ok {
-        print("core test failed:");
-        print(label);
-        return false;
+        testing::fail(label);
     }
-    return true;
 }
 
-fn check_transitions() -> bool {
+test "movement and collisions" {
     var state = core::new_state();
-    if !assert_true(state.x == 0 and state.y == 0 and state.moves == 0 and state.hurt == 0 and state.body == core::Body::Fine, "initial state") {
-        return false;
-    }
-    if !assert_true(mem::len(core::state_problem(state)) == 0, "initial invariant") {
-        return false;
-    }
+    assert_true(state.x == 0 and state.y == 0 and state.moves == 0 and state.hurt == 0 and state.body == core::Body::Fine, "initial state");
+    assert_true(mem::len(core::state_problem(state)) == 0, "initial invariant");
 
     let noop = core::step(var state, core::Command::None);
-    if !assert_true(noop.happened == core::Happened::Nothing and !noop.play_bump_sound and !noop.cleared, "noop command") {
-        return false;
-    }
+    assert_true(noop.happened == core::Happened::Nothing and !noop.play_bump_sound and !noop.cleared, "noop command");
 
     let bumped = core::step(var state, core::Command::MoveLeft);
-    if !assert_true(
+    assert_true(
         bumped.happened == core::Happened::Bumped
         and bumped.dir_x == -1
         and bumped.dir_y == 0
@@ -38,12 +30,10 @@ fn check_transitions() -> bool {
         and state.x == 0
         and state.y == 0,
         "bump into wall hurts"
-    ) {
-        return false;
-    }
+    );
 
     let moved = core::step(var state, core::Command::MoveRight);
-    if !assert_true(
+    assert_true(
         moved.happened == core::Happened::Moved
         and moved.dir_x == 1
         and moved.dir_y == 0
@@ -52,40 +42,31 @@ fn check_transitions() -> bool {
         and state.y == 0
         and state.moves == 1,
         "move onto floor"
-    ) {
-        return false;
-    }
+    );
+}
 
+test "admission and deterministic replay" {
     let refused = core::replay("RRDDRRUURRRDDDD");
-    if !assert_true(refused.body == core::Body::Fine and refused.hurt == 0, "hospital refuses unhurt") {
-        return false;
-    }
+    assert_true(refused.body == core::Body::Fine and refused.hurt == 0, "hospital refuses unhurt");
 
     var admitted = core::replay("LRRDDRRUURRRDDDD");
-    if !assert_true(
+    assert_true(
         admitted.body == core::Body::Cured
         and admitted.moves == 15
         and admitted.hurt == 1
         and core::hospital_at(admitted.x, admitted.y)
         and mem::len(core::state_problem(admitted)) == 0,
         "admitted after hurt"
-    ) {
-        return false;
-    }
+    );
 
     let after_clear = core::step(var admitted, core::Command::MoveLeft);
-    if !assert_true(after_clear.happened == core::Happened::Nothing and !after_clear.play_bump_sound, "frozen once cured") {
-        return false;
-    }
+    assert_true(after_clear.happened == core::Happened::Nothing and !after_clear.play_bump_sound, "frozen once cured");
 
     let second = core::replay("LRRDDRRUURRRDDDD");
-    if !assert_true(core::fingerprint(admitted) == core::fingerprint(second), "deterministic replay") {
-        return false;
-    }
-    return true;
+    assert_true(core::fingerprint(admitted) == core::fingerprint(second), "deterministic replay");
 }
 
-fn check_invariants() -> bool {
+test "transition table" {
     let bodies = [3]core::Body { core::Body::Fine, core::Body::Hurt, core::Body::Cured };
     for 0..3 |b| {
         for 0..2 |w| {
@@ -96,21 +77,23 @@ fn check_invariants() -> bool {
                 let happened = core::judge(body, wall, hospital);
                 let after = core::body_next(body, happened);
                 if body == core::Body::Cured and happened != core::Happened::Nothing {
-                    return assert_true(false, "cured stays nothing");
+                    testing::fail("cured stays nothing");
                 }
                 if after == core::Body::Cured and body != core::Body::Cured and (body != core::Body::Hurt or !hospital or wall) {
-                    return assert_true(false, "cured only at hospital when hurt");
+                    testing::fail("cured only at hospital when hurt");
                 }
                 if body == core::Body::Fine and hospital and !wall and (happened != core::Happened::Refused or after != core::Body::Fine) {
-                    return assert_true(false, "hospital refuses fine");
+                    testing::fail("hospital refuses fine");
                 }
                 if body != core::Body::Cured and wall and (happened != core::Happened::Bumped or after == core::Body::Fine) {
-                    return assert_true(false, "wall always hurts");
+                    testing::fail("wall always hurts");
                 }
             }
         }
     }
+}
 
+test "random walks preserve invariants" {
     let letters = "UDLRX";
     var cured = 0;
     for 0..500 |run| {
@@ -120,24 +103,11 @@ fn check_invariants() -> bool {
             let k = rng.below(5);
             core::step(var state, core::command_from_input(letters[k]));
             let problem = core::state_problem(state);
-            if !assert_true(mem::len(problem) == 0, problem) {
-                return false;
-            }
+            assert_true(mem::len(problem) == 0, problem);
         }
         if state.body == core::Body::Cured {
             cured = cured + 1;
         }
     }
-    return assert_true(cured > 0, "random commands reach cured");
-}
-
-pub fn main() -> std::process::ExitStatus {
-    if !check_transitions() {
-        return std::process::ExitStatus::Failure;
-    }
-    if !check_invariants() {
-        return std::process::ExitStatus::Failure;
-    }
-    print("core tests: ok");
-    return std::process::ExitStatus::Success;
+    assert_true(cured > 0, "random commands reach cured");
 }

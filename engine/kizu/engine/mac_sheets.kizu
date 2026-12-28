@@ -427,8 +427,9 @@ fn draw_text_scratch(o: Objc, canvas: Canvas, var cache: []CanvasGpuCache, it: O
     return Drawn { ox: ox, oy: oy, w: bw, h: bh, ok: true };
 }
 
-fn cached_text_quad(o: Objc, gpu: Gpu, var canvas: Canvas, it: Overlay, i: i64, s: f64, texts: Words, raw: ViewerText) -> SheetQuad {
-    let addr = ensure_gpu_cache(var canvas);
+fn cached_text_quad(o: Objc, gpu: Gpu, var target: Canvas, it: Overlay, i: i64, s: f64, texts: Words, raw: ViewerText) -> SheetQuad {
+    let addr = ensure_gpu_cache(var target);
+    let canvas = read_only<Canvas>(var target);
     if addr == 0 or text_hidden(it, i) {
         return no_quad();
     }
@@ -475,16 +476,16 @@ fn cached_text_quad(o: Objc, gpu: Gpu, var canvas: Canvas, it: Overlay, i: i64, 
 
 fn picture_text_quad(o: Objc, gpu: Gpu, var canvas: Canvas, it: Overlay, i: i64, s: f64, texts: Words, raw: ViewerText) -> SheetQuad {
     let addr = ensure_gpu_cache(var canvas);
-    if addr == 0 or text_hidden(it, i) or !picture_fill(canvas, it, i) {
+    if addr == 0 or text_hidden(it, i) or !picture_fill(read_only<Canvas>(var canvas), it, i) {
         return no_quad();
     }
     let bx = heap_box<Overlay>(canvas.picture);
-    let quad = picture_item_quad(o, gpu, var canvas, it, i, bx.borrow(), s, texts, raw, addr);
+    let quad = picture_item_quad(o, gpu, read_only<Canvas>(var canvas), it, i, bx.borrow(), s, texts, raw, addr);
     mem::leak<mem::Box<Overlay>>(move bx);
     return quad;
 }
 
-fn picture_item_quad(o: Objc, gpu: Gpu, var canvas: Canvas, it: Overlay, i: i64, item: Overlay, s: f64, texts: Words, raw: ViewerText, addr: usize) -> SheetQuad {
+fn picture_item_quad(o: Objc, gpu: Gpu, canvas: Canvas, it: Overlay, i: i64, item: Overlay, s: f64, texts: Words, raw: ViewerText, addr: usize) -> SheetQuad {
     let t = text_layout(o, canvas, item, 0, s, texts, raw);
     if t.length == 0 {
         return no_quad();
@@ -591,10 +592,11 @@ fn drawn_item_keys(canvas: Canvas, it: Overlay, i: i64, s: f64) -> [2]u64 {
     return keys;
 }
 
-fn cached_item_quad(o: Objc, gpu: Gpu, var canvas: Canvas, it: Overlay, i: i64, s: f64, b: PaintBox) -> SheetQuad {
+fn cached_item_quad(o: Objc, gpu: Gpu, var target: Canvas, it: Overlay, i: i64, s: f64, b: PaintBox) -> SheetQuad {
     let bw = b.x1 - b.x0;
     let bh = b.y1 - b.y0;
-    let addr = ensure_gpu_cache(var canvas);
+    let addr = ensure_gpu_cache(var target);
+    let canvas = read_only<Canvas>(var target);
     if addr == 0 or bw <= 0 or bh <= 0 {
         return no_quad();
     }
