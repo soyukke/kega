@@ -62,7 +62,7 @@ AI エージェントと一緒にゲームを作るうえで最大のボトル�
 
 ### 必要なもの
 
-- **[Kizu](https://github.com/kizu-lang/kizu) v0.47.2**（`kugi sync` で固定版を導入し、`./kega check` で確認できます。手動導入なら `KIZU=<kizu のパス> ./kega ...`）
+- **[Kizu](https://github.com/kizu-lang/kizu) v0.48.0**（`kugi sync` で固定版を導入し、`./kega check` で確認できます。手動導入なら `KIZU=<kizu のパス> ./kega ...`）
 - kugi（Koto のソースを固定し、初回の仕様検査で Kizu から自動ビルドします。高速検査では Koto と Python、通常検査では利用可能な TLC も使います）
 - **Python 3**
 - **Node.js**（テスト・Web 検証を回す場合）

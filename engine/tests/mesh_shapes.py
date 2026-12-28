@@ -24,6 +24,23 @@ def find_kizu():
     return "kizu"
 
 
+def check_storage(kizu, package):
+    main = package / "src/main.kizu"
+    cases = [
+        ("let held = unsafe engine::heap_zeroed_owned<engine::MeshData>(); print(held.allocated());", "never deinitialized"),
+        ("var held = unsafe engine::heap_zeroed_owned<engine::MeshData>(); "
+         "let value = held.borrow_mut(); held.deinit(); print(value.vertices);", "cannot be moved while borrowed"),
+        ("let held = unsafe engine::heap_zeroed_owned<std::string::String>(); "
+         "held.deinit();", "does not support type"),
+    ]
+    for body, expected in cases:
+        imports = "import probe::engine;\n" + ("import std;\n" if "std::" in body else "")
+        main.write_text(imports + "pub fn main() -> void { " + body + " }\n")
+        result = subprocess.run([kizu, "check", str(package)], capture_output=True, text=True)
+        if result.returncode == 0 or expected not in result.stderr:
+            raise RuntimeError(f"heap storage: expected {expected}, got {result.stderr}")
+
+
 def main():
     kizu = find_kizu()
     with tempfile.TemporaryDirectory(prefix="kega-mesh-shapes-") as tmp:
@@ -31,10 +48,11 @@ def main():
         package = work / "package"
         src = package / "src"
         shutil.copytree(ROOT / "engine/kizu/engine", src / "engine")
-        shutil.copy(HERE / "mesh_shapes.kizu", src / "main.kizu")
         (package / "kizu.toml").write_text(
             '[package]\nname = "probe"\nversion = "0.1.0"\n[modules]\npaths = ["src"]\n'
         )
+        check_storage(kizu, package)
+        shutil.copy(HERE / "mesh_shapes.kizu", src / "main.kizu")
         exe = work / ("probe.exe" if os.name == "nt" else "probe")
         subprocess.run([kizu, "build", "--target", "native", "-o", str(exe), str(package)], check=True)
         native = work / "native.txt"

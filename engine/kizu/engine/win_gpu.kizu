@@ -4091,61 +4091,51 @@ pub fn win_make_models(var gpu: WinGpu) -> void {
     if count <= 0 {
         return;
     }
-    let allocator = mem::page_allocator();
-    var store = alloc_zeroed_words(mem::size_of<MeshData>());
-    defer store.deinit(allocator);
-    if store.len() <= 0 {
+    var bx = unsafe heap_zeroed_owned<MeshData>();
+    defer bx.deinit();
+    if !bx.allocated() {
         return;
     }
-    var address: usize = 0;
-    {
-        let slots = store.as_mut_slice();
-        address = unsafe int_from_ptr<usize>(mut_ptr_of(slots));
-    }
-    var bx = heap_box<MeshData>(address);
-    {
-        var m = bx.borrow_mut();
-        let make = gpu.look.mesh_data;
-        for 0..count |id| {
-            if gpu.meshes.verts[id] != 0 or gpu.meshes.total >= max_mesh_materials() {
-                continue;
-            }
-            mesh_reset(var m);
-            make(id, var m);
-            if m.lost > 0 {
-                print("mesh_data: 上限を超えた形を作らなかった");
-            }
-            if m.vertices < 3 or m.indices < 3 {
-                continue;
-            }
-            if gpu.meshes.total + mesh_legacy_prefix(var m) + mesh_pbr_count(var m) > max_mesh_materials() {
-                print("mesh_data: 材質スロットの上限を超えた形を作らなかった");
-                continue;
-            }
-            {
-                let floats = m.v.as_slice();
-                let order = m.index.as_slice();
-                let points = win_structured(gpu.device, m.vertices * 8, 4, win_address_f32(floats));
-                gpu.meshes.verts[id] = win_buffer_view(gpu.device, points, m.vertices * 8);
-                win_release(points);
-                var desc = [6]u32{ cast<u32>(m.indices * 4), 0, 2, 0, 0, 0 };
-                let desc_view = desc.as_slice();
-                var initial = [2]usize{ win_address_u32(order), 0 };
-                let initial_view = initial.as_slice();
-                gpu.meshes.index[id] = win_make2(gpu.device, 3, win_address_u32(desc_view), win_address_words(initial_view));
-            }
-            if gpu.meshes.verts[id] == 0 or gpu.meshes.index[id] == 0 {
-                win_release(gpu.meshes.verts[id]);
-                win_release(gpu.meshes.index[id]);
-                gpu.meshes.verts[id] = 0;
-                gpu.meshes.index[id] = 0;
-                continue;
-            }
-            gpu.meshes.vert_count[id] = m.vertices;
-            plain_part(var gpu.meshes, id, var m, shade_compatibility(gpu.look));
+    var m = bx.borrow_mut();
+    let make = gpu.look.mesh_data;
+    for 0..count |id| {
+        if gpu.meshes.verts[id] != 0 or gpu.meshes.total >= max_mesh_materials() {
+            continue;
         }
+        mesh_reset(var m);
+        make(id, var m);
+        if m.lost > 0 {
+            print("mesh_data: 上限を超えた形を作らなかった");
+        }
+        if m.vertices < 3 or m.indices < 3 {
+            continue;
+        }
+        if gpu.meshes.total + mesh_legacy_prefix(var m) + mesh_pbr_count(var m) > max_mesh_materials() {
+            print("mesh_data: 材質スロットの上限を超えた形を作らなかった");
+            continue;
+        }
+        {
+            let floats = m.v.as_slice();
+            let order = m.index.as_slice();
+            let points = win_structured(gpu.device, m.vertices * 8, 4, win_address_f32(floats));
+            gpu.meshes.verts[id] = win_buffer_view(gpu.device, points, m.vertices * 8);
+            win_release(points);
+            var desc = [6]u32{ cast<u32>(m.indices * 4), 0, 2, 0, 0, 0 };
+            let desc_view = desc.as_slice();
+            var initial = [2]usize{ win_address_u32(order), 0 };
+            let initial_view = initial.as_slice();
+            gpu.meshes.index[id] = win_make2(gpu.device, 3, win_address_u32(desc_view), win_address_words(initial_view));
+        }
+        if gpu.meshes.verts[id] == 0 or gpu.meshes.index[id] == 0 {
+            win_release(gpu.meshes.verts[id]);
+            win_release(gpu.meshes.index[id]);
+            gpu.meshes.verts[id] = 0;
+            gpu.meshes.index[id] = 0;
+            continue;
+        }
+        gpu.meshes.vert_count[id] = m.vertices;
+        plain_part(var gpu.meshes, id, var m, shade_compatibility(gpu.look));
     }
-    mem::leak<mem::Box<MeshData>>(move bx);
 }
 
 struct WinDynamicMeshes {
