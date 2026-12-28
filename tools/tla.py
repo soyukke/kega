@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""states.json から TLA+ の仕様を作って確かめる (./kega verify の spec・trace・mbt・code のステップ)。
+"""states.json から Koto と TLA+ の仕様を作って確かめる (./kega verify の spec・trace・mbt・code のステップ)。
 
+  python3 tools/tla.py koto <ゲーム>
   python3 tools/tla.py check <ゲーム>
   python3 tools/tla.py trace <ゲーム> <headless>
   python3 tools/tla.py mbt <ゲーム> <headless>
@@ -12,8 +13,7 @@
   - 宣言: 移れない状態が ends に無いか、どの状態からも ends へ行けるか (ends のあるステートマシンだけ)、全部の状態へ入れるか
   - 全数: 到達できる全部の状態で行き止まりに着かないか (NoDeadEnd)、仕様の上で全部の状態へ入れるか。ステートマシンを全部掛け合わせると
     状態の数が爆発するので、子のいないステートマシンごとに、それと先祖だけの仕様を build/<ゲーム>-spec/<ステートマシン>/ に作る。
-    Python で全部の状態を探し、TLC (PATH の tlc か nixpkgs の tlaplus) が取れればその TLA+ も TLC で調べて、状態の数が Python と同じかを比べる
-    (TLA+ への書き出しがずれていれば落ちる)。TLC が取れなければ Python の分だけで、そう出す。
+    Koto と Python で到達性・行き止まり・状態数・遷移数を検査する。check では TLC があれば状態と遷移の集合も Python と照合する。
 
 trace は実際の状態の列を仕様で 1 歩ずつ確かめる。列は headless の `states` (states.json の runs。ボット) と `trace <固定リプレイの引数>` の
 set・step の行。step の種類 begin は回の始め (どのステートマシンも initial)、watch は数える移り変わり、restart はボードの作り直し (親のいない
@@ -45,6 +45,7 @@ from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import koto_spec
 from games import game_dir, given, named, shown
 from machines import load_config, read_output, split_broken
 
@@ -322,13 +323,17 @@ def run_tlc(tlc, path, machines):
     return (set(nodes.values()), {(nodes[a], nodes[b]) for a, b in edges}), output
 
 
-def check_part(game, part, machines, tlc):
+def check_part(game, part, machines, tlc, koto):
     """(状態の数, 入れた (ステートマシン, 状態), 問題の列)。"""
-    seen, edges, dead, reached = Model(machines).explore()
+    model = Model(machines)
+    seen, edges, dead, reached = model.explore()
     if dead is not None:
         trail = ", ".join(f"{name}={value}" for name, value in zip(machines, dead))
         return len(seen), set(), [f"[{part}] 行き止まりに着く: {trail}"]
     path = write_spec(ROOT / "build" / f"{game}-spec" / part, game, machines)
+    problem = koto_spec.check(koto, path.with_suffix(".koto"), model, seen)
+    if problem:
+        return len(seen), reached, [f"[{part}] {problem}"]
     if tlc is None:
         return len(seen), reached, []
     graph, output = run_tlc(tlc, path, machines)
@@ -344,23 +349,24 @@ def check_part(game, part, machines, tlc):
     return len(seen), reached, []
 
 
-def check(game):
+def check(game, fast=False):
     machines = load(game)
     write_spec(ROOT / "build" / f"{game}-spec", game, machines)
     bad = graph_problems(machines)
-    tlc = tlc_command()
+    koto = koto_spec.prepare()
+    tlc = None if fast else tlc_command()
     parts = chains(machines)
     counted = 0
     reached = set()
     with ThreadPoolExecutor(max_workers=1 if os.environ.get("KEGA_VERIFY_CHILD") == "1" else 2) as pool:
-        for count, found, problems in pool.map(lambda item: check_part(game, item[0], item[1], tlc), parts.items()):
+        for count, found, problems in pool.map(lambda item: check_part(game, item[0], item[1], tlc, koto), parts.items()):
             counted += count
             reached |= found
             bad += problems
     if not bad:
         for name, spec in machines.items():
             bad += [f"[{name}] {state} へ仕様の上で入れない" for state in states_of(spec) if (name, state) not in reached]
-    used = "TLC と Python " if tlc else "Python だけ (TLC が無い。PATH の tlc も nixpkgs の tlaplus も取れない) "
+    used = "Koto・Python・TLC " if tlc else "Koto・Python " if fast else "Koto・Python (TLC なし) "
     for line in bad:
         print(f"{shown(game)}/states.json: {line}")
     print(f"spec: {used}で全数 ({len(parts)} 個の仕様、のべ {counted} 状態)、{len(bad)} 件")
@@ -636,8 +642,8 @@ def main():
         sys.exit(0 if mbt(named(sys.argv[2]), sys.argv[3]) else 1)
     if sys.argv[1:2] == ["code"] and len(sys.argv) in (4, 5):
         sys.exit(0 if code(named(sys.argv[2]), sys.argv[3], sys.argv[4:] == ["update"]) else 1)
-    if len(sys.argv) == 3 and sys.argv[1] == "check":
-        sys.exit(0 if check(named(sys.argv[2])) else 1)
+    if len(sys.argv) == 3 and sys.argv[1] in ("check", "koto"):
+        sys.exit(0 if check(named(sys.argv[2]), fast=sys.argv[1] == "koto") else 1)
     if len(sys.argv) == 4 and sys.argv[1] == "trace":
         sys.exit(0 if trace(named(sys.argv[2]), sys.argv[3]) else 1)
     sys.exit(__doc__)

@@ -3,7 +3,7 @@
 **[Kizu](https://github.com/kizu-lang/kizu) 言語で書かれた、AI ネイティブ・ヘッドレス決定論ファーストのゲームエンジン。**
 
 動作確認やテストのたびにウィンドウを開いたりマウスフォーカスを奪ったりしません。
-裏の CLI コマンドだけで、**0.1 秒台のオフスクリーン描画（`shot` / `shots`）**、**AI 向けステップ実行（`play`）**、**高速プレイ動画出力（`video`）**、**状態遷移網羅図（`states`）**、**TLA+ 仕様検証を含む自動テスト（`verify`）** まで完結します。
+裏の CLI コマンドだけで、**0.1 秒台のオフスクリーン描画（`shot` / `shots`）**、**AI 向けステップ実行（`play`）**、**高速プレイ動画出力（`video`）**、**状態遷移網羅図（`states`）**、**Koto と TLA+ の仕様検証を含む自動テスト（`verify`）** まで完結します。
 
 同じ入力列からは、どのターゲットでも同じ結果が再現されます。そのため、入力ログ 1 つでリプレイ・バグ再現・プレイ動画の撮り直し・AI による自律検証がすべて成り立ちます。
 
@@ -17,7 +17,7 @@ AI エージェントと一緒にゲームを作るうえで最大のボトル�
 | `./kega play <game> <log> ...` | 時刻を止めたまま入力を 1 手ずつ送り、画面画像とテキストを取りながら AI が自律プレイ |
 | `./kega video <game> <scene> <log> <out.mp4>` | 同じ入力列から決定的なプレイ動画（音声付き MP4）を高速ストリーミング出力 |
 | `./kega states <game>` | ボットで状態空間を自動探索し、状態遷移図と各状態の画面キャプチャ一覧 HTML を生成 |
-| `./kega verify <game>` | フォーマット・禁止パターン・予算・差分テスト・レイアウト・タッチ操作・TLA+ モデル検査・MBT まで一括検証 |
+| `./kega verify <game>` | フォーマット・禁止パターン・予算・差分テスト・レイアウト・タッチ操作・Koto・TLA+ モデル検査・MBT まで一括検証 |
 
 ## Showcase（Made with kega）
 
@@ -62,6 +62,7 @@ AI エージェントと一緒にゲームを作るうえで最大のボトル�
 ### 必要なもの
 
 - **[Kizu](https://github.com/kizu-lang/kizu) v0.46.0**（`kugi sync` で固定版を導入し、`./kega check` で確認できます。手動導入なら `KIZU=<kizu のパス> ./kega ...`）
+- kugi（Koto のソースを固定し、初回の仕様検査で Kizu から自動ビルドします。高速検査では Koto と Python、通常検査では利用可能な TLC も使います）
 - **Python 3**
 - **Node.js**（テスト・Web 検証を回す場合）
 
@@ -108,7 +109,7 @@ engine/web              Web host (Wasm + WebGL / Canvas)
 engine/roblox           Roblox host (Luau)
 engine/cli              ./kega CLI 本体 (Kizu)
 engine/rules            verify が適用する共通ルール定義
-tools/                  検証・TLA+・状態遷移図・動画出力などの補助ツール
+tools/                  検証・Koto・TLA+・状態遷移図・動画出力などの補助ツール
 ```
 
 ## OSS としてのスタンス

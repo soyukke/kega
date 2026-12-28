@@ -25,7 +25,7 @@ def main() -> int:
     with mock.patch.dict(os.environ, {"KEGA_JOBS": "0"}, clear=True):
         assert ci.workers() == 1
 
-    with tempfile.TemporaryDirectory(prefix="ci-runner-test-") as td:
+    with tempfile.TemporaryDirectory(prefix="ci-runner-test-") as td, mock.patch.dict(os.environ, {"KEGA_JOBS": "2", "SIM_WORKERS": "4"}):
         repo = Path(td) / "repo"
         wt = Path(td) / "wt"
         repo.mkdir()
@@ -38,14 +38,14 @@ def main() -> int:
         (repo / "tools").mkdir()
         (repo / "tools" / "check_fast.py").write_text(
             "import os, pathlib\n"
-            "assert os.environ['KEGA_JOBS'] == '4'\n"
+            "assert os.environ['KEGA_JOBS'] == os.environ['SIM_WORKERS'] == '2'\n"
             "p = pathlib.Path('build/fast.count')\n"
             "p.parent.mkdir(parents=True, exist_ok=True)\n"
             "p.write_text(str(int(p.read_text()) + 1) if p.exists() else '1')\n",
             encoding="utf-8",
         )
         (repo / "tools" / "check_burn.py").write_text(
-            "x = 0\nfor i in range(4_000_000):\n    x += i\n",
+            "print('done')\n",
             encoding="utf-8",
         )
         (repo / "ci.toml").write_text(
@@ -83,7 +83,8 @@ def main() -> int:
 
         assert ci.run_ci(repo, "sim", [])
 
-        assert not ci.run_ci(repo, "exhaustive", ["burn"])
+        with mock.patch.object(ci, "_spent", side_effect=[0.0, 0.1]):
+            assert not ci.run_ci(repo, "exhaustive", ["burn"])
 
     print("ci_runner: ok")
     return 0

@@ -1375,7 +1375,7 @@ def _verify_all(raw_game, headless, kizu, version_ok, version_s, built_ok, ir_fi
     py = sys.executable
     verify_py = str(ROOT / "tools" / "verify.py")
     cpus = getattr(os, "process_cpu_count", os.cpu_count)() or 2
-    workers = min(8, max(2, cpus))
+    workers = min(4, max(2, cpus))
     rule_workers = min(4, max(2, cpus // 2))
     base_env = {**os.environ, "KEGA_VERIFY_CHILD": "1", "KEGA_RULES_SCOPE": "game",
                 "KEGA_RULE_WORKERS": str(rule_workers)}
@@ -1439,10 +1439,15 @@ def _verify_all(raw_game, headless, kizu, version_ok, version_s, built_ok, ir_fi
             return hits[step]
         return fn(*args)
 
+    spec_stage = "koto" if fast else "spec"
+    needs_spec = not fast or (game_dir(game) / "states.json").is_file()
+
     def spec():
         def key():
-            return verify_cache.stage_key(ROOT, game_dir(game), headless, "spec", context)
-        return cache.run("spec", key, _run_captured, [py, str(ROOT / "tools" / "tla.py"), "check", raw_game], base_env)
+            return verify_cache.stage_key(ROOT, game_dir(game), headless, spec_stage, context)
+        mode = "koto" if fast else "check"
+        return cache.run(spec_stage, key, _run_captured, [py, str(ROOT / "tools" / "tla.py"), mode, raw_game], base_env,
+                         cacheable=lambda output: "TLC なし" not in output)
 
     def run_core():
         def key():
@@ -1508,8 +1513,8 @@ def _verify_all(raw_game, headless, kizu, version_ok, version_s, built_ok, ir_fi
             # WHY: Separate build slots let the native checks start even while
             # the Wasm optimizer is still running.
             builds = {target: builders.submit(build, target) for target in build_targets} if pipeline else {}
-            if not fast and not has_generated:
-                futs["spec"] = pool.submit(spec)
+            if needs_spec and not has_generated:
+                futs[spec_stage] = pool.submit(spec)
             if has_core and not has_generated:
                 futs["core"] = pool.submit(run_core)
             if pipeline:
@@ -1643,6 +1648,7 @@ def _verify_all(raw_game, headless, kizu, version_ok, version_s, built_ok, ir_fi
             "test",
             "replays",
             "assets",
+            *(["koto"] if needs_spec else []),
         ]
     else:
         order = [

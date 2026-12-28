@@ -127,8 +127,11 @@ def stage_keys(root, game, headless, steps, context):
     base_paths = [root / 'tools', root / 'engine', root / 'kugi.lock', root / 'kugi.toml']
     identity = (context, str(game.resolve()))
     keys = {}
-    if 'spec' in steps:
-        keys['spec'] = digest(base_paths + [game / 'states.json', game / 'machines.json'], identity)
+    for step in {'spec', 'koto'}.intersection(steps):
+        inputs = base_paths + [game / 'states.json', game / 'machines.json']
+        if os.environ.get('KEGA_KOTO_SRC'):
+            inputs.append(Path(os.environ['KEGA_KOTO_SRC']))
+        keys[step] = digest(inputs, (identity, step))
 
     if 'core' in steps:
         core_paths = [
@@ -174,7 +177,7 @@ def stage_keys(root, game, headless, steps, context):
         common = digest(asset_paths, identity, exclude=asset_exclude)
         keys.update(dict.fromkeys(asset, common))
 
-    other_native = set(steps) - WEB_STAGES - {'spec', 'core'} - LOGIC_STAGES - ASSET_STAGES
+    other_native = set(steps) - WEB_STAGES - {'spec', 'koto', 'core'} - LOGIC_STAGES - ASSET_STAGES
     if other_native:
         other_paths = base_paths + source_paths(game) + [headless_path, assets_path]
         common = digest(other_paths, identity, exclude=(game / 'web' / 'dist', game / 'web' / 'engine'))
@@ -260,7 +263,7 @@ class Cache:
             if os.path.exists(name):
                 os.unlink(name)
 
-    def run(self, step, key_fn, fn, *args, **kwargs):
+    def run(self, step, key_fn, fn, *args, cacheable=None, **kwargs):
         key = key_fn()
         with self.lock:
             if self.hit(step, key):
@@ -269,7 +272,7 @@ class Cache:
             self.records.pop(step, None)
             self.save()
         result = fn(*args, **kwargs)
-        if result[0] and key_fn() == key:
+        if result[0] and (cacheable is None or cacheable(result[2])) and key_fn() == key:
             with self.lock:
                 self.records[step] = {'key': key, 'output': result[2]}
                 self.save()

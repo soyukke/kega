@@ -360,6 +360,8 @@ class VerifyCacheTests(unittest.TestCase):
             calls = []
             def run(cmd, env=None, **kwargs):
                 calls.append((cmd, env or {}))
+                if len(cmd) > 2 and cmd[2] == 'check':
+                    return True, 0.01, 'spec: Koto・Python (TLC なし)'
                 return True, 0.01, 'ok\n'
             traces = json.dumps({step: [True, 0.0, 'ok\n'] for step in ('trace', 'mbt')})
             with (patch.object(verify, 'ROOT', root),
@@ -382,6 +384,20 @@ class VerifyCacheTests(unittest.TestCase):
                 self.assertFalse(any(cmd[1] == '_verify-build' and cmd[-1] in ('web', 'ir') for cmd, _ in calls))
                 self.assertTrue(any(env.get('KEGA_RULES_MODE') == 'fast' for _, env in calls))
                 self.assertFalse(any(len(cmd) > 2 and cmd[2] in ('budgets', 'states', 'balance') for cmd, _ in calls))
+                self.assertFalse(any(cmd[2:3] == ['koto'] for cmd, _ in calls))
+                with patch.dict(os.environ, {'KEGA_VERIFY_WEB': '0', 'KEGA_VERIFY_FULL': '0'}):
+                    calls.clear()
+                    with patch.dict(os.environ, {'KEGA_VERIFY_FAST': '0'}):
+                        self.assertTrue(verify.verify_all('ext', str(root / 'bin'), 'kizu', True, 0, None, str(root / 'build/ext.ir')))
+                    self.assertTrue(any(cmd[2:3] == ['check'] for cmd, _ in calls))
+                    (game / 'states.json').write_text('{}')
+                    with patch.dict(os.environ, {'KEGA_VERIFY_FAST': '1'}):
+                        for expected in (1, 0, 1):
+                            calls.clear()
+                            self.assertTrue(verify.verify_all('ext', str(root / 'bin'), 'kizu', True, 0, None, '-'))
+                            self.assertEqual(sum(cmd[2:3] == ['koto'] for cmd, _ in calls), expected)
+                            if not expected:
+                                (game / 'machines.json').write_text('{}')
 
     def test_tree_mutations(self):
         with tempfile.TemporaryDirectory() as tmp:
