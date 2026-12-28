@@ -609,26 +609,23 @@ def main():
         elif do_web:
             ok = web(kizu, package, keep or work) and ok
         if "--windows" in sys.argv:
-            mingw = os.environ.get("LLVM_MINGW") or next((str(p) for p in sorted((ROOT / "build/toolchain").glob("llvm-mingw-*")) if p.is_dir()), "")
-            env = {**os.environ, "PATH": f"{mingw}/bin:{os.environ['PATH']}"} if mingw else os.environ
-            exe = work / "godot-look.exe"
-            subprocess.run([kizu, "build", "--target", "native", "--triple", "x86_64-w64-windows-gnu", "-o", str(exe), str(package)], check=True, env=env)
-            host = os.environ.get("KEGA_WIN_HOST", "mywin")
-            write_meshes(work / "glb", work / "win-meshes")
-            subprocess.run(["ssh", "-o", "LogLevel=ERROR", host, "mkdir kega-godot-look 2>nul & mkdir kega-godot-look\\meshes 2>nul"], check=False)
-            subprocess.run(["scp", "-q", "-o", "LogLevel=ERROR", str(exe), f"{host}:kega-godot-look/godot-look.exe"], check=True)
-            for name in ["rect", *PLATES, "black"]:
-                subprocess.run(["scp", "-q", "-o", "LogLevel=ERROR", str(work / "win-meshes" / f"{name}.mesh"), f"{host}:kega-godot-look/meshes/{name}.mesh"], check=True)
+            sys.path.insert(0, str(HERE.parent))
+            from win_probe import windows_probe
+
+            if not do_mac:
+                write_meshes(work / "glb", work / "probe-assets/meshes")
             win = keep / "win" if keep else work / "win"
             win.mkdir(parents=True, exist_ok=True)
+            with windows_probe(kizu, package, work) as (host, remote):
+                ssh = ["ssh", "-o", "LogLevel=ERROR", host]
+                scp = ["scp", "-q", "-o", "LogLevel=ERROR"]
 
-            def run_win(raw, look, rects):
-                subprocess.run(["scp", "-q", "-o", "LogLevel=ERROR", str(rects), f"{host}:kega-godot-look/{rects.name}"], check=True)
-                subprocess.run(["ssh", "-o", "LogLevel=ERROR", host, f"kega-godot-look\\godot-look.exe kega-godot-look\\{raw.name} {look} kega-godot-look\\{rects.name}"], check=True)
-                subprocess.run(["scp", "-q", "-o", "LogLevel=ERROR", f"{host}:kega-godot-look/{raw.name}", str(raw)], check=True)
+                def run_win(raw, look, rects):
+                    subprocess.run([*scp, rects, f"{host}:{remote}/"], check=True)
+                    subprocess.run([*ssh, f'cd /d "{remote}" && probe.exe {raw.name} {look} {rects.name}'], check=True)
+                    subprocess.run([*scp, f"{host}:{remote}/{raw.name}", raw], check=True)
 
-            ok = shots(run_win, win) and ok
-            subprocess.run(["ssh", "-o", "LogLevel=ERROR", host, "rmdir /s /q kega-godot-look"], check=False)
+                ok = shots(run_win, win) and ok
         if not ok:
             raise SystemExit("godot-look: Godot の絵と 8 bit で許す差 (多くは 1、にじみのある野原は 2) より違う所がある")
 
