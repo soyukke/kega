@@ -258,33 +258,42 @@ def release_blob(ptr):
 
 work = Path(sys.argv[1])
 src = (work / "shader.hlsl").read_bytes()
-spec = json.loads((work / "spec.json").read_text(encoding="utf-8"))
+options = json.loads((work / "spec.json").read_text(encoding="utf-8"))
+D3DCOMPILE_OPTIMIZATION_LEVEL3 = 0x8000
+D3DCOMPILE_WARNINGS_ARE_ERRORS = 0x40000
+flags = D3DCOMPILE_OPTIMIZATION_LEVEL3
+if options["warnings_as_errors"]:
+    flags |= D3DCOMPILE_WARNINGS_ARE_ERRORS
 post_defs = (D3D_SHADER_MACRO * 2)(D3D_SHADER_MACRO(b"POST", b"1"), D3D_SHADER_MACRO(None, None))
 
 out = bytearray()
 sizes = []
-for entry, stage, post in spec:
+failures = []
+for entry, stage, post in options["shaders"]:
     target = b"vs_5_0" if stage == 0 else b"ps_5_0"
     code = ctypes.c_void_p(0)
     errs = ctypes.c_void_p(0)
     defs = ctypes.byref(post_defs) if post else None
-    hr = d3d.D3DCompile(src, len(src), None, defs, None, entry.encode("ascii"), target, 32768, 0, ctypes.byref(code), ctypes.byref(errs))
+    hr = d3d.D3DCompile(src, len(src), None, defs, None, entry.encode("ascii"), target, flags, 0, ctypes.byref(code), ctypes.byref(errs))
     if hr < 0 or not code.value:
         msg = blob_bytes(errs.value).decode("utf-8", errors="replace") if errs.value else f"hr=0x{hr & 0xFFFFFFFF:08x}"
         release_blob(code.value)
-        raise SystemExit(f"D3DCompile failed for {entry} (post={post}): {msg}")
+        failures.append(f"D3DCompile failed for {entry} (post={post}): {msg}")
+        continue
     release_blob(errs.value)
     blob = blob_bytes(code.value)
     sizes.append(len(blob))
     out.extend(blob)
 
+if failures:
+    raise SystemExit("\n".join(failures))
 (work / "blobs.bin").write_bytes(bytes(out))
 (work / "sizes.json").write_text(json.dumps(sizes), encoding="utf-8")
 """
 
 
-def _compile_blobs(source_bytes, shaders):
-    spec = [[e, s, p] for e, s, p in shaders]
+def _compile_blobs(source_bytes, shaders, *, warnings_as_errors=False):
+    spec = {"shaders": shaders, "warnings_as_errors": warnings_as_errors}
     if sys.platform == "win32":
         with tempfile.TemporaryDirectory(prefix="kega_dxbc_") as td:
             work = Path(td)
@@ -377,7 +386,7 @@ def _compile_blobs(source_bytes, shaders):
 
 def bake(dxbc_path=DEFAULT_DXBC):
     source_bytes = extract_hlsl()
-    blobs = _compile_blobs(source_bytes, SHADERS)
+    blobs = _compile_blobs(source_bytes, SHADERS, warnings_as_errors=True)
     archive = build_archive(source_bytes, blobs, shaders=SHADERS)
     verify_archive_bytes(archive, source_bytes=source_bytes, shaders=SHADERS)
     out_path = Path(dxbc_path)
