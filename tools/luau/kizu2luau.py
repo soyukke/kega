@@ -812,6 +812,8 @@ class FunctionWriter:
                     return f"kz_wrap_{to}(kz_u64_to_i64({h}, {l}))" if to in INT_TYPES and to not in ("i64", "usize", "isize") else f"kz_u64_to_i64({h}, {l})"
                 raise Fail(f"cast u64 -> {to}")
             x = self.scalar(a, ta)
+            if ta.startswith("&var ") and to == "&" + self.types.deref(ta) and self.types.is_aggregate(ta):
+                return x
             if to == ta or (ta_scalar and (to in ("i64", "isize", "usize") or (to_scalar and to not in INT_TYPES)) and ta not in ("i64",)) or (to in ("f64", "f32") and ta_scalar):
                 return x
             if ta in ("f64", "f32") and to_scalar:

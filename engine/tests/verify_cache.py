@@ -58,6 +58,13 @@ class VerifyCacheTests(unittest.TestCase):
                 self.assertIn('verify: mbt ok (0 s, cached)', output.getvalue())
                 (game / 'verify.json').write_text('{"budgets": {"web_first_load_mb": 2}}')
                 self.assertEqual(sum(cmd[1] == 'rules' for cmd in verify_once(False)), 1)
+                tests = game / 'tests' / 'core'
+                tests.mkdir(parents=True)
+                (tests / 'state_test.kizu').write_text('test "core" {}')
+                for fast in ('0', '1'):
+                    with patch.dict(os.environ, {'KEGA_VERIFY_FAST': fast}):
+                        for _ in range(2):
+                            self.assertEqual(sum(cmd[1] == 'core' for cmd in verify_once(False)), 1)
 
     def test_native_checks_start_before_web_build_finishes(self):
         import verify
@@ -215,7 +222,7 @@ class VerifyCacheTests(unittest.TestCase):
             shutil.copy2(binary, repo / 'build' / 'kega')
             (repo / 'build' / 'kega').touch()
             kizu = repo / 'tools' / 'kizu'
-            kizu.write_text('#!/bin/sh\necho v0.46.0\n')
+            kizu.write_text('#!/bin/sh\necho v0.47.2\n')
             kizu.chmod(0o755)
             (repo / 'tools' / 'verify.py').write_text(
                 'import os, sys\n'

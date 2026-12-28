@@ -6,7 +6,7 @@
 
 ```sh
 ./kega new my-game             # 2 層分離テンプレートを games/my-game に生成し、名前を置き換える
-./kega verify --core my-game   # engine をリンクせず src/core/ と tests/core/main.kizu だけ高速検証する
+./kega verify --core my-game   # engine をリンクせず src/core/ と tests/core/state_test.kizu だけ高速検証する
 ./kega serve my-game           # Web 版を開く (ポートは games/my-game/kega.json の port)
 ```
 
@@ -21,7 +21,7 @@
 | `src/headless/headless.kizu` | ブラウザ無しで回す入口 (`./kega run my-game ...`) |
 | `src/browser/browser.kizu` | Web の host との受け渡し。ほぼこのまま使える |
 | `web/` / `roblox/` | Web と Roblox の入口。ゲームの名前を渡して始めるだけ |
-| `tests/core/main.kizu` | `engine` をリンクせずに `src/core/` だけを単体検証するヘッドレス状態遷移テスト |
+| `tests/core/state_test.kizu` | `engine` をリンクせずに `src/core/` だけを単体検証するヘッドレス状態遷移テスト |
 | `tests/app.mjs` | native・Web・Roblox で同じに動くかのテスト |
 | `kega.json` | kega への設定 (テストの一覧、Roblox で呼ぶ関数、ポート) |
 
@@ -32,7 +32,7 @@
 - 時刻・乱数・ファイルは使いません。乱数が要るなら `State` の中に `std::rand` を持たせます。
   同じ入力列からは、どのターゲットでも同じ結果になります。これでリプレイも動画もテストも成り立ちます。
 - Roblox で動かすため、ロジックは Luau に変換できる範囲で書きます (整数は 2^53 未満、bit 演算に頼らない。詳しくは [AGENTS.md](../AGENTS.md) の「ロジックが使ってよい範囲」)。
-- ルールを変更したら `tests/core/main.kizu` に状態遷移の単体テストを足し、`./kega verify --core my-game` でエンジンをリンクせず高速に検証します。
+- ルールを変更したら `tests/core/state_test.kizu` に挙動ごとに `test` を足し、`./kega verify --core my-game` でエンジンをリンクせず高速に検証します。
 
 App に field を足したら、始めの値は `init_app` に書き (その場で書く。大きな配列は要素ごとに 0 を書く)、`new_app` の App には 0 の値を入れます。Web は App を値で返さずに `init_app` で作るので、大きな App でも wasm の stack (8MB) を超えません (`./kega verify` の予算 `wasm_stack_kb` が確かめる。[docs/code-notes.md](code-notes.md) の「wasm の stack」)。
 
@@ -60,7 +60,7 @@ App に field を足したら、始めの値は `init_app` に書き (その場�
 ## 4. 確かめる
 
 ```sh
-./kega verify --core my-game # engine 非リンクで src/core/ 境界ルールと tests/core/main.kizu を高速検証
+./kega verify --core my-game # engine 非リンクで src/core/ 境界ルールと tests/core/state_test.kizu を高速検証
 ./kega run my-game RRDD      # 入力列を流した結果 (headless)
 ./kega test my-game          # native・Web・Roblox (Luau) で同じフレームの列になるか
 ./kega verify my-game        # 変更の後に: 固定したバージョン・ルール・コア・test・予算を全部確かめる
