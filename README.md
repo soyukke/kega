@@ -17,6 +17,7 @@ AI エージェントと一緒にゲームを作るうえで最大のボトル�
 | `./kega play <game> <log> ...` | 時刻を止めたまま入力を 1 手ずつ送り、画面画像とテキストを取りながら AI が自律プレイ |
 | `./kega video <game> <scene> <log> <out.mp4>` | 同じ入力列から決定的なプレイ動画（音声付き MP4）を高速ストリーミング出力 |
 | `./kega states <game>` | ボットで状態空間を自動探索し、状態遷移図と各状態の画面キャプチャ一覧 HTML を生成 |
+| `./kega verify --core <game>` | エンジンなしでコアを検査。新規ゲームの `tests/core/*_test.kizu` は Kizu が変更の影響を受けたテストと再利用できないテストだけを実行。末尾に `--full` で全件実行 |
 | `./kega verify <game>` | フォーマット・禁止パターン・予算・差分テスト・レイアウト・タッチ操作・Koto・TLA+ モデル検査・MBT まで一括検証 |
 
 ## Showcase（Made with kega）
@@ -61,7 +62,7 @@ AI エージェントと一緒にゲームを作るうえで最大のボトル�
 
 ### 必要なもの
 
-- **[Kizu](https://github.com/kizu-lang/kizu) v0.46.0**（`kugi sync` で固定版を導入し、`./kega check` で確認できます。手動導入なら `KIZU=<kizu のパス> ./kega ...`）
+- **[Kizu](https://github.com/kizu-lang/kizu) v0.47.2**（`kugi sync` で固定版を導入し、`./kega check` で確認できます。手動導入なら `KIZU=<kizu のパス> ./kega ...`）
 - kugi（Koto のソースを固定し、初回の仕様検査で Kizu から自動ビルドします。高速検査では Koto と Python、通常検査では利用可能な TLC も使います）
 - **Python 3**
 - **Node.js**（テスト・Web 検証を回す場合）

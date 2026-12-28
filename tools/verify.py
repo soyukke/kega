@@ -5,7 +5,7 @@
 Chrome / Playwright WebKit の操作、Web の初回読み込み予算、Web の text_card、ブラウザを使うルールも回す。
 
   python3 tools/verify.py rules <ゲーム> <kizu>
-  python3 tools/verify.py core <ゲーム> <kizu>        src/core/ の境界ルールと tests/core/main.kizu を engine 非リンクで単体検証する
+  python3 tools/verify.py core <ゲーム> <kizu>        src/core/ の境界ルールと tests/core/ を engine 非リンクで単体検証する
   python3 tools/verify.py budgets <ゲーム> <headless>  実ブラウザを使わない予算
   python3 tools/verify.py first-load <ゲーム>        Chrome で Web の初回読み込み予算を測る
   python3 tools/verify.py states <ゲーム> <headless>  遊び手の結果を games/<ゲーム>/states.json と比べる
@@ -533,9 +533,29 @@ def rules(game, kizu):
     return not bad
 
 
+def core_tests(gdir):
+    return any(path.is_file() for base in ("src/core", "tests/core") for path in (gdir / base).rglob("*_test.kizu"))
+
+
 def has_core_layer(game):
     gdir = game_dir(game)
-    return (gdir / "src" / "core").is_dir() or (gdir / "tests" / "core" / "main.kizu").is_file()
+    return (gdir / "src" / "core").is_dir() or (gdir / "tests/core/main.kizu").is_file() or core_tests(gdir)
+
+
+@contextlib.contextmanager
+def core_workspace(gdir):
+    identity = hashlib.sha256(str(gdir.resolve()).encode()).hexdigest()[:16]
+    work = ROOT / "build" / ".verify-cache" / f"core-{identity}"
+    work.parent.mkdir(parents=True, exist_ok=True)
+    with work.with_suffix(".lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if work.exists():
+            shutil.rmtree(work)
+        work.mkdir()
+        try:
+            yield work
+        finally:
+            shutil.rmtree(work)
 
 
 def core_rules_only(game):
@@ -574,6 +594,7 @@ def core(game, kizu):
     core_main = core_test_dir / "main.kizu"
     has_core_dir = core_dir.is_dir()
     has_core_main = core_main.is_file()
+    has_tests = core_tests(gdir)
 
     def finish(ok):
         if standalone:
@@ -582,8 +603,8 @@ def core(game, kizu):
             print(f"verify: core {status} ({dt} s)")
         return ok
 
-    if not has_core_dir and not has_core_main:
-        print(f"core: {shown(game)} に src/core/ と tests/core/main.kizu が無いので飛ばす")
+    if not has_core_dir and not has_core_main and not has_tests:
+        print(f"core: {shown(game)} に src/core/ と tests/core/ の検査対象が無いので飛ばす")
         return finish(True)
 
     rules_ok, rule_count, bad_count = core_rules_only(game)
@@ -593,12 +614,11 @@ def core(game, kizu):
 
     pkg = package_of(gdir) or re.sub(r"\W", "_", game)
     core_files = sorted(core_dir.rglob("*.kizu")) if has_core_dir else []
-    if not has_core_main and not core_files:
+    if not has_core_main and not has_tests and not core_files:
         print(f"core: 境界ルール {rule_count} 個 ok (src/core/ に .kizu が無い)")
         return finish(True)
 
-    with temp_dir(prefix="kega-core-") as tmp:
-        work = Path(tmp).resolve()
+    with core_workspace(gdir) as work:
         stage = work / "package"
         src = stage / "src"
         src.mkdir(parents=True)
@@ -608,15 +628,34 @@ def core(game, kizu):
         )
         if has_core_dir:
             shutil.copytree(core_dir, src / "core")
-        if has_core_main:
+        if core_test_dir.is_dir():
             for item in sorted(core_test_dir.iterdir()):
                 if item.name.startswith(".") or item.name in ("core", "engine", "game", "browser", "desktop", "headless"):
+                    if has_tests and (item.name.endswith("_test.kizu") or any(item.rglob("*_test.kizu"))):
+                        print(f"core: テストを予約名の外に置いてください: {item}")
+                        return finish(False)
                     continue
                 dest = src / item.name
                 if item.is_dir():
                     shutil.copytree(item, dest)
                 else:
                     shutil.copy2(item, dest)
+        if has_tests:
+            args = [kizu, "test"]
+            if os.environ.get("KEGA_VERIFY_FULL") == "1":
+                args.append("--no-cache")
+            try:
+                ran = subprocess.run([*args, str(stage)], cwd=gdir, timeout=60)
+            except subprocess.TimeoutExpired:
+                print("core: kizu test がタイムアウトした (60 s)")
+                return finish(False)
+            if ran.returncode:
+                print(f"core: kizu test が終了コード {ran.returncode} で失敗した")
+                return finish(False)
+            print(f"core: 境界ルール {rule_count} 個 ok、kizu test ok ({time.monotonic() - t0:.2f} s)")
+            if not has_core_main:
+                return finish(True)
+        if has_core_main:
             exe = work / ("core_test.exe" if os.name == "nt" else "core_test")
             built = subprocess.run(
                 [kizu, "build", "--target", "native", "-o", str(exe), str(stage)],
@@ -1452,7 +1491,10 @@ def _verify_all(raw_game, headless, kizu, version_ok, version_s, built_ok, ir_fi
     def run_core():
         def key():
             return verify_cache.stage_key(ROOT, game_dir(game), headless, "core", context)
-        return cache.run("core", key, _run_captured, [py, verify_py, "core", raw_game, kizu], base_env)
+        command = [py, verify_py, "core", raw_game, kizu]
+        if core_tests(game_dir(game)):
+            return _run_captured(command, base_env)
+        return cache.run("core", key, _run_captured, command, base_env)
 
     with temp_dir(prefix="kega-verify-") as tmp:
         tmp_path = Path(tmp)

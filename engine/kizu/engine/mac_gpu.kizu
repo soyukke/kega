@@ -3027,7 +3027,7 @@ fn ensure_mac_dynamic_meshes(var models: Models) -> usize {
 }
 
 fn mac_refresh_clear_centers(o: Objc, var models: Models, id: i64, data: []f32, count: i64) -> void {
-    if models.index[id] == 0 or !has_clear_part(models, id) {
+    if models.index[id] == 0 or !has_clear_part(read_only<Models>(var models), id) {
         return;
     }
     let address = send0(o, models.index[id], c"contents");
@@ -4214,7 +4214,7 @@ pub fn load_meshes(o: Objc, var gpu: Gpu, dir: usize, names: fn(i64) -> []u8, co
                         opt = linear_options;
                     }
                     if cut {
-                        skins[k] = cut_texture(o, gpu, picture);
+                        skins[k] = cut_texture(o, read_only<Gpu>(var gpu), picture);
                     }
                     if skins[k] == 0 {
                         skins[k] = send3(o, loader, c"newTextureWithData:options:error:", picture, opt, 0);
@@ -4795,7 +4795,7 @@ fn msaa_count(o: Objc, gpu: Gpu) -> usize {
 }
 
 fn fit_samples(o: Objc, var gpu: Gpu) -> void {
-    let count = msaa_count(o, gpu);
+    let count = msaa_count(o, read_only<Gpu>(var gpu));
     if count == gpu.samples {
         return;
     }
@@ -6559,10 +6559,10 @@ pub fn draw_scene_full(o: Objc, var gpu: Gpu, scene: Scene, var canvas: Canvas, 
         var frame = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<MeshFrame>>(gpu.frame_ptr), 1);
         mesh_frame_begin(o, var frame, slot);
         var rows = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<MeshRows>>(mesh_rows_at(gpu.frame_ptr)), 1);
-        mesh_frame_build(var frame, var rows, gpu.meshes, scene, shade_compatibility(gpu.look), gpu.index_ptr);
+        mesh_frame_build(var frame, var rows, read_only<Models>(var gpu.meshes), scene, shade_compatibility(gpu.look), gpu.index_ptr);
     }
     var inst_view = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<f32>>(send0_sel(o, gpu.instances[slot], gpu.sels.contents)), capacity() * instance_floats());
-    var batch = fill_batch_into(scene, gpu.meshes, camera.eye, camera.front, puffs, gpu.index_ptr, var inst_view);
+    var batch = fill_batch_into(scene, read_only<Models>(var gpu.meshes), camera.eye, camera.front, puffs, gpu.index_ptr, var inst_view);
 
     let buffer = send0_sel(o, gpu.queue, gpu.sels.cmd_buf);
     if buffer == 0 {
@@ -6572,244 +6572,247 @@ pub fn draw_scene_full(o: Objc, var gpu: Gpu, scene: Scene, var canvas: Canvas, 
     let uniform_bytes = uni.as_slice();
     let uniform_at = address_of_floats(uniform_bytes);
     let uniform_size = cast<usize>(uniform_floats() * 4);
-    let has_geometry = scene.count > 0 or with_meshes;
+    {
+        let rendering = read_only<Gpu>(var gpu);
+        let has_geometry = scene.count > 0 or with_meshes;
 
-    let frustum = camera_frustum(camera, gpu.look);
-    let size = cast<f64>(math::max<i64>(gpu.look.shadow_size, 1));
-    if has_geometry or scene.waters > 0 {
-        cast_shadows(o, gpu, scene, buffer, gpu.shadow, uniform_at + 160, batch, square(0.0, 0.0, size), 1, slot, beam_frustum(far_beam(scene, gpu.look)), true);
-        if gpu.look.shadow_near > 0.0 {
-            cast_shadows(o, gpu, scene, buffer, gpu.shadow, uniform_at + 3664, batch, square(size, 0.0, size), 1, slot, beam_frustum(near_beam(scene, camera, gpu.look)), false);
+        let frustum = camera_frustum(camera, gpu.look);
+        let size = cast<f64>(math::max<i64>(gpu.look.shadow_size, 1));
+        if has_geometry or scene.waters > 0 {
+            cast_shadows(o, rendering, scene, buffer, gpu.shadow, uniform_at + 160, batch, square(0.0, 0.0, size), 1, slot, beam_frustum(far_beam(scene, gpu.look)), true);
+            if gpu.look.shadow_near > 0.0 {
+                cast_shadows(o, rendering, scene, buffer, gpu.shadow, uniform_at + 3664, batch, square(size, 0.0, size), 1, slot, beam_frustum(near_beam(scene, camera, gpu.look)), false);
+            }
+            let outer = outer_shadow_size(gpu.look);
+            if outer > 0 {
+                let sheet = sheet_size(gpu.look);
+                cast_shadows(o, rendering, scene, buffer, gpu.shadow, uniform_at + 3824, batch, square(0.0, cast<f64>(sheet[1] - outer), cast<f64>(outer)), 1, slot, beam_frustum(physical_beam(scene, gpu.look, true)), false);
+            }
+            if gpu.look.canopy > 0.0 {
+                cast_shadows(o, rendering, scene, buffer, gpu.shadow, uniform_at + 3728, batch, square(0.0, size, cast<f64>(canopy_size())), 1, slot, beam_frustum(canopy_beam(camera, gpu.look)), false);
+            }
+            for 0..slots |sp| {
+                cast_shadows(o, rendering, scene, buffer, gpu.spots[sp], uniform_at + cast<usize>(spot_matrix(sp) * 4), batch, square(0.0, 0.0, cast<f64>(spot_size())), 1, slot, lens_frustum(uni, spot_matrix(sp)), true);
+            }
+            if gpu.look.occlusion > 0.0 or need_seen {
+                cast_shadows(o, rendering, scene, buffer, gpu.seen, uniform_at, batch, stage, 2, slot, frustum, true);
+            }
+            if gpu.look.occlusion > 0.0 {
+                let flat = send0_sel(o, gpu.sels.cls_pass_desc, gpu.sels.pass_desc);
+                let sheet = send1_sel(o, send0_sel(o, flat, gpu.sels.color_attachments), gpu.sels.object_at, 0);
+                send1_sel(o, sheet, gpu.sels.set_texture, gpu.dim);
+                send1_sel(o, sheet, gpu.sels.set_load_action, 2);
+                send1_sel(o, sheet, gpu.sels.set_store_action, 1);
+                send_quad_sel(o, sheet, gpu.sels.set_clear_color, 1.0, 1.0, 1.0, 1.0);
+                let dimmer = send1_sel(o, buffer, gpu.sels.render_encoder, flat);
+                send_viewport_sel(o, dimmer, gpu.sels.set_viewport, stage);
+                send1_sel(o, dimmer, gpu.sels.set_pipe, gpu.dimmer);
+                send3_sel(o, dimmer, gpu.sels.set_frag_bytes, uniform_at, uniform_size, 0);
+                send2_sel(o, dimmer, gpu.sels.set_frag_tex, gpu.seen, 0);
+                send3_sel(o, dimmer, gpu.sels.draw_prim, 3, 0, 3);
+                send0_sel(o, dimmer, gpu.sels.end_encoding);
+            }
+        } else if need_seen and gpu.seen != 0 {
+            cast_shadows(o, rendering, scene, buffer, gpu.seen, uniform_at, batch, stage, 2, slot, frustum, true);
         }
-        let outer = outer_shadow_size(gpu.look);
-        if outer > 0 {
-            let sheet = sheet_size(gpu.look);
-            cast_shadows(o, gpu, scene, buffer, gpu.shadow, uniform_at + 3824, batch, square(0.0, cast<f64>(sheet[1] - outer), cast<f64>(outer)), 1, slot, beam_frustum(physical_beam(scene, gpu.look, true)), false);
-        }
-        if gpu.look.canopy > 0.0 {
-            cast_shadows(o, gpu, scene, buffer, gpu.shadow, uniform_at + 3728, batch, square(0.0, size, cast<f64>(canopy_size())), 1, slot, beam_frustum(canopy_beam(camera, gpu.look)), false);
-        }
-        for 0..slots |sp| {
-            cast_shadows(o, gpu, scene, buffer, gpu.spots[sp], uniform_at + cast<usize>(spot_matrix(sp) * 4), batch, square(0.0, 0.0, cast<f64>(spot_size())), 1, slot, lens_frustum(uni, spot_matrix(sp)), true);
-        }
-        if gpu.look.occlusion > 0.0 or need_seen {
-            cast_shadows(o, gpu, scene, buffer, gpu.seen, uniform_at, batch, stage, 2, slot, frustum, true);
-        }
-        if gpu.look.occlusion > 0.0 {
-            let flat = send0_sel(o, gpu.sels.cls_pass_desc, gpu.sels.pass_desc);
-            let sheet = send1_sel(o, send0_sel(o, flat, gpu.sels.color_attachments), gpu.sels.object_at, 0);
-            send1_sel(o, sheet, gpu.sels.set_texture, gpu.dim);
-            send1_sel(o, sheet, gpu.sels.set_load_action, 2);
-            send1_sel(o, sheet, gpu.sels.set_store_action, 1);
-            send_quad_sel(o, sheet, gpu.sels.set_clear_color, 1.0, 1.0, 1.0, 1.0);
-            let dimmer = send1_sel(o, buffer, gpu.sels.render_encoder, flat);
-            send_viewport_sel(o, dimmer, gpu.sels.set_viewport, stage);
-            send1_sel(o, dimmer, gpu.sels.set_pipe, gpu.dimmer);
-            send3_sel(o, dimmer, gpu.sels.set_frag_bytes, uniform_at, uniform_size, 0);
-            send2_sel(o, dimmer, gpu.sels.set_frag_tex, gpu.seen, 0);
-            send3_sel(o, dimmer, gpu.sels.draw_prim, 3, 0, 3);
-            send0_sel(o, dimmer, gpu.sels.end_encoding);
-        }
-    } else if need_seen and gpu.seen != 0 {
-        cast_shadows(o, gpu, scene, buffer, gpu.seen, uniform_at, batch, stage, 2, slot, frustum, true);
-    }
 
-    let pass = send0_sel(o, gpu.sels.cls_pass_desc, gpu.sels.pass_desc);
-    let color = send1_sel(o, send0_sel(o, pass, gpu.sels.color_attachments), gpu.sels.object_at, 0);
-    let strong = send1_sel(o, send0_sel(o, pass, gpu.sels.color_attachments), gpu.sels.object_at, 1);
-    if gpu.samples > 1 {
-        send1_sel(o, color, gpu.sels.set_texture, gpu.color);
-        send1_sel(o, color, gpu.sels.set_resolve_texture, gpu.ldr);
-        send1_sel(o, color, gpu.sels.set_store_action, 2);
-        send1_sel(o, strong, gpu.sels.set_texture, gpu.hdr_many);
-        send1_sel(o, strong, gpu.sels.set_resolve_texture, gpu.hdr);
-        send1_sel(o, strong, gpu.sels.set_store_action, 2);
-    } else {
-        send1_sel(o, color, gpu.sels.set_texture, gpu.ldr);
-        send1_sel(o, color, gpu.sels.set_store_action, 1);
-        send1_sel(o, strong, gpu.sels.set_texture, gpu.hdr);
-        send1_sel(o, strong, gpu.sels.set_store_action, 1);
-    }
-    send1_sel(o, color, gpu.sels.set_load_action, 2);
-    send_quad_sel(o, color, gpu.sels.set_clear_color, 0.0, 0.0, 0.0, 1.0);
-    send1_sel(o, strong, gpu.sels.set_load_action, 2);
-    send_quad_sel(o, strong, gpu.sels.set_clear_color, 0.0, 0.0, 0.0, 0.0);
-    let depth = send0_sel(o, pass, gpu.sels.depth_attachment);
-    send1_sel(o, depth, gpu.sels.set_texture, gpu.depth);
-    send1_sel(o, depth, gpu.sels.set_load_action, 2);
-    send1_sel(o, depth, gpu.sels.set_store_action, 0);
-    send_float_sel(o, depth, gpu.sels.set_clear_depth, 1.0);
-    let split = late and with_meshes and gpu.behind != 0;
-    if split {
+        let pass = send0_sel(o, gpu.sels.cls_pass_desc, gpu.sels.pass_desc);
+        let color = send1_sel(o, send0_sel(o, pass, gpu.sels.color_attachments), gpu.sels.object_at, 0);
+        let strong = send1_sel(o, send0_sel(o, pass, gpu.sels.color_attachments), gpu.sels.object_at, 1);
         if gpu.samples > 1 {
-            send1_sel(o, color, gpu.sels.set_resolve_texture, 0);
+            send1_sel(o, color, gpu.sels.set_texture, gpu.color);
+            send1_sel(o, color, gpu.sels.set_resolve_texture, gpu.ldr);
+            send1_sel(o, color, gpu.sels.set_store_action, 2);
+            send1_sel(o, strong, gpu.sels.set_texture, gpu.hdr_many);
+            send1_sel(o, strong, gpu.sels.set_resolve_texture, gpu.hdr);
+            send1_sel(o, strong, gpu.sels.set_store_action, 2);
+        } else {
+            send1_sel(o, color, gpu.sels.set_texture, gpu.ldr);
             send1_sel(o, color, gpu.sels.set_store_action, 1);
-            send1_sel(o, strong, gpu.sels.set_resolve_texture, gpu.behind);
-            send1_sel(o, strong, gpu.sels.set_store_action, 3);
+            send1_sel(o, strong, gpu.sels.set_texture, gpu.hdr);
+            send1_sel(o, strong, gpu.sels.set_store_action, 1);
         }
-        send1_sel(o, depth, gpu.sels.set_store_action, 1);
-    }
-
-    var encoder = send1_sel(o, buffer, gpu.sels.render_encoder, pass);
-    send_viewport_sel(o, encoder, gpu.sels.set_viewport, stage);
-
-    send1_sel(o, encoder, gpu.sels.set_pipe, gpu.sky);
-    send1_sel(o, encoder, gpu.sels.set_depth_state, gpu.depth_always);
-    send3_sel(o, encoder, gpu.sels.set_frag_bytes, uniform_at, uniform_size, 0);
-    send3_sel(o, encoder, gpu.sels.draw_prim, 3, 0, 3);
-
-    if has_geometry or batch.clears > 0 or scene.waters > 0 {
-        bind_scene(o, gpu, encoder, slot, uniform_at, uniform_size);
-        send1_sel(o, encoder, gpu.sels.set_pipe, gpu.shapes);
-        draw_shapes(o, gpu, encoder, batch);
-        if with_meshes {
-            draw_meshes(o, gpu, scene, encoder, 0, frustum);
-        }
+        send1_sel(o, color, gpu.sels.set_load_action, 2);
+        send_quad_sel(o, color, gpu.sels.set_clear_color, 0.0, 0.0, 0.0, 1.0);
+        send1_sel(o, strong, gpu.sels.set_load_action, 2);
+        send_quad_sel(o, strong, gpu.sels.set_clear_color, 0.0, 0.0, 0.0, 0.0);
+        let depth = send0_sel(o, pass, gpu.sels.depth_attachment);
+        send1_sel(o, depth, gpu.sels.set_texture, gpu.depth);
+        send1_sel(o, depth, gpu.sels.set_load_action, 2);
+        send1_sel(o, depth, gpu.sels.set_store_action, 0);
+        send_float_sel(o, depth, gpu.sels.set_clear_depth, 1.0);
+        let split = late and with_meshes and gpu.behind != 0;
         if split {
-            send0_sel(o, encoder, gpu.sels.end_encoding);
             if gpu.samples > 1 {
-                send1_sel(o, color, gpu.sels.set_resolve_texture, gpu.ldr);
-                send1_sel(o, color, gpu.sels.set_store_action, 2);
-                send1_sel(o, strong, gpu.sels.set_resolve_texture, gpu.hdr);
-                send1_sel(o, strong, gpu.sels.set_store_action, 2);
-            } else {
-                let copier = send0_sel(o, buffer, gpu.sels.blit_encoder);
-                send2_sel(o, copier, gpu.sels.copy_tex, gpu.hdr, gpu.behind);
-                send0_sel(o, copier, gpu.sels.end_encoding);
+                send1_sel(o, color, gpu.sels.set_resolve_texture, 0);
+                send1_sel(o, color, gpu.sels.set_store_action, 1);
+                send1_sel(o, strong, gpu.sels.set_resolve_texture, gpu.behind);
+                send1_sel(o, strong, gpu.sels.set_store_action, 3);
             }
-            send1_sel(o, color, gpu.sels.set_load_action, 1);
-            send1_sel(o, strong, gpu.sels.set_load_action, 1);
-            send1_sel(o, depth, gpu.sels.set_load_action, 1);
-            send1_sel(o, depth, gpu.sels.set_store_action, 0);
-            encoder = send1_sel(o, buffer, gpu.sels.render_encoder, pass);
-            send_viewport_sel(o, encoder, gpu.sels.set_viewport, stage);
-            bind_scene(o, gpu, encoder, slot, uniform_at, uniform_size);
-            draw_late(o, gpu, scene, encoder, frustum);
+            send1_sel(o, depth, gpu.sels.set_store_action, 1);
         }
-        if scene.waters > 0 {
-            draw_waters(o, gpu, scene, encoder);
-        }
-        draw_clear(o, gpu, scene, encoder, batch, puffs, slot, frustum);
-        if with_meshes and scene.auras > 0 {
-            draw_auras(o, gpu, scene, encoder);
-        }
-        if scene.shafts > 0 {
-            draw_shafts(o, gpu, scene, encoder);
-        }
-    } else if scene.shafts > 0 {
-        send3_sel(o, encoder, gpu.sels.set_vertex_bytes, uniform_at, uniform_size, 2);
+
+        var encoder = send1_sel(o, buffer, gpu.sels.render_encoder, pass);
+        send_viewport_sel(o, encoder, gpu.sels.set_viewport, stage);
+
+        send1_sel(o, encoder, gpu.sels.set_pipe, gpu.sky);
+        send1_sel(o, encoder, gpu.sels.set_depth_state, gpu.depth_always);
         send3_sel(o, encoder, gpu.sels.set_frag_bytes, uniform_at, uniform_size, 0);
-        draw_shafts(o, gpu, scene, encoder);
-    }
-    send0_sel(o, encoder, gpu.sels.end_encoding);
+        send3_sel(o, encoder, gpu.sels.draw_prim, 3, 0, 3);
 
-    if glowing(gpu.look) and post_compatibility(gpu.look) {
-        compat_glow(o, gpu, buffer, uniform_at, uniform_size);
-    } else if glowing(gpu.look) and glow_godot(gpu.look) {
-        var from = gpu.hdr;
-        for 0..glow_stages(gpu.look) |i| {
-            var across = 0.0;
-            var down = 0.0;
-            if i == 0 {
-                across = 1.0;
-                down = 2.0;
+        if has_geometry or batch.clears > 0 or scene.waters > 0 {
+            bind_scene(o, rendering, encoder, slot, uniform_at, uniform_size);
+            send1_sel(o, encoder, gpu.sels.set_pipe, gpu.shapes);
+            draw_shapes(o, rendering, encoder, batch);
+            if with_meshes {
+                draw_meshes(o, rendering, scene, encoder, 0, frustum);
             }
-            blur_pass(o, gpu, gpu.chain, buffer, from, gpu.glow_a[i], 1.0 / cast<f64>(gpu.glow_w[i]), 0.0, across, 0.0, uniform_at, uniform_size);
-            blur_pass(o, gpu, gpu.chain, buffer, gpu.glow_a[i], gpu.glow_b[i], 0.0, 1.0 / cast<f64>(gpu.glow_h[i]), down, 0.0, uniform_at, uniform_size);
-            from = gpu.glow_b[i];
-        }
-    } else if glowing(gpu.look) {
-        let reach = [7]f64{ 3.0, 5.0, 7.0, 9.0, 11.0, 13.0, 15.0 };
-        var from = gpu.hdr;
-        var threshold = glow_threshold_of(gpu.look);
-        for 0..glow_stages(gpu.look) |i| {
-            blur_pass(o, gpu, gpu.blur, buffer, from, gpu.glow_a[i], 1.0 / cast<f64>(gpu.glow_w[i]), 0.0, reach[i], threshold, uniform_at, uniform_size);
-            blur_pass(o, gpu, gpu.blur, buffer, gpu.glow_a[i], gpu.glow_b[i], 0.0, 1.0 / cast<f64>(gpu.glow_h[i]), reach[i], -1.0, uniform_at, uniform_size);
-            from = gpu.glow_b[i];
-            threshold = -1.0;
-        }
-    }
-
-    if use_gpu_overlay and overlay_dirty {
-        encode_overlay_gpu(o, gpu, var canvas, buffer, overlay, texts, slot);
-    }
-    var layer = layer_in;
-    if use_gpu_overlay {
-        layer = canvas.texture;
-    }
-
-    if (run_optics or custom) and gpu.opt_tex != 0 {
-        let joiner = post_encoder(o, gpu, buffer, gpu.opt_tex);
-        send1_sel(o, joiner, gpu.sels.set_pipe, finisher(gpu));
-        send3_sel(o, joiner, gpu.sels.set_frag_bytes, uniform_at, uniform_size, 0);
-        send2_sel(o, joiner, gpu.sels.set_frag_tex, gpu.ldr, 0);
-        send2_sel(o, joiner, gpu.sels.set_frag_tex, gpu.hdr, 1);
-        for 0..7 |i| {
-            send2_sel(o, joiner, gpu.sels.set_frag_tex, gpu.glow_b[i], cast<usize>(2 + i));
-        }
-        send3_sel(o, joiner, gpu.sels.draw_prim, 3, 0, 3);
-        send0_sel(o, joiner, gpu.sels.end_encoding);
-    }
-
-    var source = gpu.opt_tex;
-    let total = shader_steps(scene, run_optics);
-    var closer: usize = 0;
-    if total > 0 and gpu.opt_tex != 0 {
-        for 0..total |step| {
-            var dest = target;
-            if step + 1 < total {
-                dest = gpu.swap_tex;
-                if source == gpu.swap_tex { dest = gpu.opt_tex; }
+            if split {
+                send0_sel(o, encoder, gpu.sels.end_encoding);
+                if gpu.samples > 1 {
+                    send1_sel(o, color, gpu.sels.set_resolve_texture, gpu.ldr);
+                    send1_sel(o, color, gpu.sels.set_store_action, 2);
+                    send1_sel(o, strong, gpu.sels.set_resolve_texture, gpu.hdr);
+                    send1_sel(o, strong, gpu.sels.set_store_action, 2);
+                } else {
+                    let copier = send0_sel(o, buffer, gpu.sels.blit_encoder);
+                    send2_sel(o, copier, gpu.sels.copy_tex, gpu.hdr, gpu.behind);
+                    send0_sel(o, copier, gpu.sels.end_encoding);
+                }
+                send1_sel(o, color, gpu.sels.set_load_action, 1);
+                send1_sel(o, strong, gpu.sels.set_load_action, 1);
+                send1_sel(o, depth, gpu.sels.set_load_action, 1);
+                send1_sel(o, depth, gpu.sels.set_store_action, 0);
+                encoder = send1_sel(o, buffer, gpu.sels.render_encoder, pass);
+                send_viewport_sel(o, encoder, gpu.sels.set_viewport, stage);
+                bind_scene(o, rendering, encoder, slot, uniform_at, uniform_size);
+                draw_late(o, rendering, scene, encoder, frustum);
             }
-            closer = post_encoder(o, gpu, buffer, dest);
-            let index = shader_step(scene, run_optics, step);
-            if index < 0 {
-                send1_sel(o, closer, gpu.sels.set_pipe, gpu.optics_pipe);
-            } else {
-                let args = pass_uniforms(scene, index);
-                let values = args.as_slice();
-                send1_sel(o, closer, gpu.sels.set_pipe, gpu.game_pipe);
-                send3_sel(o, closer, gpu.sels.set_frag_bytes, address_of_floats(values), 32, 1);
-                var speed = gpu.white;
-                if velocity { speed = gpu.motion_tex; }
-                send2_sel(o, closer, gpu.sels.set_frag_tex, speed, 2);
+            if scene.waters > 0 {
+                draw_waters(o, rendering, scene, encoder);
             }
+            draw_clear(o, rendering, scene, encoder, batch, puffs, slot, frustum);
+            if with_meshes and scene.auras > 0 {
+                draw_auras(o, rendering, scene, encoder);
+            }
+            if scene.shafts > 0 {
+                draw_shafts(o, rendering, scene, encoder);
+            }
+        } else if scene.shafts > 0 {
+            send3_sel(o, encoder, gpu.sels.set_vertex_bytes, uniform_at, uniform_size, 2);
+            send3_sel(o, encoder, gpu.sels.set_frag_bytes, uniform_at, uniform_size, 0);
+            draw_shafts(o, rendering, scene, encoder);
+        }
+        send0_sel(o, encoder, gpu.sels.end_encoding);
+
+        if glowing(gpu.look) and post_compatibility(gpu.look) {
+            compat_glow(o, rendering, buffer, uniform_at, uniform_size);
+        } else if glowing(gpu.look) and glow_godot(gpu.look) {
+            var from = gpu.hdr;
+            for 0..glow_stages(gpu.look) |i| {
+                var across = 0.0;
+                var down = 0.0;
+                if i == 0 {
+                    across = 1.0;
+                    down = 2.0;
+                }
+                blur_pass(o, rendering, gpu.chain, buffer, from, gpu.glow_a[i], 1.0 / cast<f64>(gpu.glow_w[i]), 0.0, across, 0.0, uniform_at, uniform_size);
+                blur_pass(o, rendering, gpu.chain, buffer, gpu.glow_a[i], gpu.glow_b[i], 0.0, 1.0 / cast<f64>(gpu.glow_h[i]), down, 0.0, uniform_at, uniform_size);
+                from = gpu.glow_b[i];
+            }
+        } else if glowing(gpu.look) {
+            let reach = [7]f64{ 3.0, 5.0, 7.0, 9.0, 11.0, 13.0, 15.0 };
+            var from = gpu.hdr;
+            var threshold = glow_threshold_of(gpu.look);
+            for 0..glow_stages(gpu.look) |i| {
+                blur_pass(o, rendering, gpu.blur, buffer, from, gpu.glow_a[i], 1.0 / cast<f64>(gpu.glow_w[i]), 0.0, reach[i], threshold, uniform_at, uniform_size);
+                blur_pass(o, rendering, gpu.blur, buffer, gpu.glow_a[i], gpu.glow_b[i], 0.0, 1.0 / cast<f64>(gpu.glow_h[i]), reach[i], -1.0, uniform_at, uniform_size);
+                from = gpu.glow_b[i];
+                threshold = -1.0;
+            }
+        }
+
+        if use_gpu_overlay and overlay_dirty {
+            encode_overlay_gpu(o, rendering, var canvas, buffer, overlay, texts, slot);
+        }
+        var layer = layer_in;
+        if use_gpu_overlay {
+            layer = canvas.texture;
+        }
+
+        if (run_optics or custom) and gpu.opt_tex != 0 {
+            let joiner = post_encoder(o, rendering, buffer, gpu.opt_tex);
+            send1_sel(o, joiner, gpu.sels.set_pipe, finisher(rendering));
+            send3_sel(o, joiner, gpu.sels.set_frag_bytes, uniform_at, uniform_size, 0);
+            send2_sel(o, joiner, gpu.sels.set_frag_tex, gpu.ldr, 0);
+            send2_sel(o, joiner, gpu.sels.set_frag_tex, gpu.hdr, 1);
+            for 0..7 |i| {
+                send2_sel(o, joiner, gpu.sels.set_frag_tex, gpu.glow_b[i], cast<usize>(2 + i));
+            }
+            send3_sel(o, joiner, gpu.sels.draw_prim, 3, 0, 3);
+            send0_sel(o, joiner, gpu.sels.end_encoding);
+        }
+
+        var source = gpu.opt_tex;
+        let total = shader_steps(scene, run_optics);
+        var closer: usize = 0;
+        if total > 0 and gpu.opt_tex != 0 {
+            for 0..total |step| {
+                var dest = target;
+                if step + 1 < total {
+                    dest = gpu.swap_tex;
+                    if source == gpu.swap_tex { dest = gpu.opt_tex; }
+                }
+                closer = post_encoder(o, rendering, buffer, dest);
+                let index = shader_step(scene, run_optics, step);
+                if index < 0 {
+                    send1_sel(o, closer, gpu.sels.set_pipe, gpu.optics_pipe);
+                } else {
+                    let args = pass_uniforms(scene, index);
+                    let values = args.as_slice();
+                    send1_sel(o, closer, gpu.sels.set_pipe, gpu.game_pipe);
+                    send3_sel(o, closer, gpu.sels.set_frag_bytes, address_of_floats(values), 32, 1);
+                    var speed = gpu.white;
+                    if velocity { speed = gpu.motion_tex; }
+                    send2_sel(o, closer, gpu.sels.set_frag_tex, speed, 2);
+                }
+                send3_sel(o, closer, gpu.sels.set_frag_bytes, uniform_at, uniform_size, 0);
+                send2_sel(o, closer, gpu.sels.set_frag_tex, source, 0);
+                var seen_tex = gpu.seen;
+                if seen_tex == 0 { seen_tex = gpu.shadow; }
+                send2_sel(o, closer, gpu.sels.set_frag_tex, seen_tex, 1);
+                send3_sel(o, closer, gpu.sels.draw_prim, 3, 0, 3);
+                if step + 1 < total { send0_sel(o, closer, gpu.sels.end_encoding); }
+                source = dest;
+            }
+        } else {
+            closer = post_encoder(o, rendering, buffer, target);
+            send1_sel(o, closer, gpu.sels.set_pipe, finisher(rendering));
             send3_sel(o, closer, gpu.sels.set_frag_bytes, uniform_at, uniform_size, 0);
-            send2_sel(o, closer, gpu.sels.set_frag_tex, source, 0);
-            var seen_tex = gpu.seen;
-            if seen_tex == 0 { seen_tex = gpu.shadow; }
-            send2_sel(o, closer, gpu.sels.set_frag_tex, seen_tex, 1);
+            send2_sel(o, closer, gpu.sels.set_frag_tex, gpu.ldr, 0);
+            send2_sel(o, closer, gpu.sels.set_frag_tex, gpu.hdr, 1);
+            for 0..7 |i| {
+                send2_sel(o, closer, gpu.sels.set_frag_tex, gpu.glow_b[i], cast<usize>(2 + i));
+            }
             send3_sel(o, closer, gpu.sels.draw_prim, 3, 0, 3);
-            if step + 1 < total { send0_sel(o, closer, gpu.sels.end_encoding); }
-            source = dest;
         }
-    } else {
-        closer = post_encoder(o, gpu, buffer, target);
-        send1_sel(o, closer, gpu.sels.set_pipe, finisher(gpu));
-        send3_sel(o, closer, gpu.sels.set_frag_bytes, uniform_at, uniform_size, 0);
-        send2_sel(o, closer, gpu.sels.set_frag_tex, gpu.ldr, 0);
-        send2_sel(o, closer, gpu.sels.set_frag_tex, gpu.hdr, 1);
-        for 0..7 |i| {
-            send2_sel(o, closer, gpu.sels.set_frag_tex, gpu.glow_b[i], cast<usize>(2 + i));
+        if layer != 0 {
+            send_viewport_sel(o, closer, gpu.sels.set_viewport, stage);
+            var origin = [4]f32{ cast<f32>(stage.x), cast<f32>(stage.y), cast<f32>(0.0), cast<f32>(0.0) };
+            if whole {
+                let all_of = Viewport { x: 0.0, y: 0.0, width: cast<f64>(width), height: cast<f64>(height), near: 0.0, far: 1.0 };
+                send_viewport_sel(o, closer, gpu.sels.set_viewport, all_of);
+                origin[0] = cast<f32>(0.0);
+                origin[1] = cast<f32>(0.0);
+            }
+            let origin_bytes = origin.as_slice();
+            send1_sel(o, closer, gpu.sels.set_pipe, gpu.layer);
+            send3_sel(o, closer, gpu.sels.set_frag_bytes, address_of_floats(origin_bytes), 16, 0);
+            send2_sel(o, closer, gpu.sels.set_frag_tex, layer, 0);
+            send3_sel(o, closer, gpu.sels.draw_prim, 3, 0, 3);
         }
-        send3_sel(o, closer, gpu.sels.draw_prim, 3, 0, 3);
+        send0_sel(o, closer, gpu.sels.end_encoding);
     }
-    if layer != 0 {
-        send_viewport_sel(o, closer, gpu.sels.set_viewport, stage);
-        var origin = [4]f32{ cast<f32>(stage.x), cast<f32>(stage.y), cast<f32>(0.0), cast<f32>(0.0) };
-        if whole {
-            let all_of = Viewport { x: 0.0, y: 0.0, width: cast<f64>(width), height: cast<f64>(height), near: 0.0, far: 1.0 };
-            send_viewport_sel(o, closer, gpu.sels.set_viewport, all_of);
-            origin[0] = cast<f32>(0.0);
-            origin[1] = cast<f32>(0.0);
-        }
-        let origin_bytes = origin.as_slice();
-        send1_sel(o, closer, gpu.sels.set_pipe, gpu.layer);
-        send3_sel(o, closer, gpu.sels.set_frag_bytes, address_of_floats(origin_bytes), 16, 0);
-        send2_sel(o, closer, gpu.sels.set_frag_tex, layer, 0);
-        send3_sel(o, closer, gpu.sels.draw_prim, 3, 0, 3);
-    }
-    send0_sel(o, closer, gpu.sels.end_encoding);
     if gpu.photo_asks.count > 0 {
         encode_photos(o, var gpu, buffer, uniform_at, uniform_size, width, height, stage);
     }
@@ -6872,7 +6875,7 @@ fn encode_photos(o: Objc, var gpu: Gpu, buffer: usize, uniform_at: usize, unifor
     send1(o, sheet, c"setLoadAction:", 0);
     send1(o, sheet, c"setStoreAction:", 1);
     let joiner = send1(o, buffer, c"renderCommandEncoderWithDescriptor:", whole);
-    send1(o, joiner, c"setRenderPipelineState:", finisher(gpu));
+    send1(o, joiner, c"setRenderPipelineState:", finisher(read_only<Gpu>(var gpu)));
     send3(o, joiner, c"setFragmentBytes:length:atIndex:", uniform_at, uniform_size, 0);
     send2(o, joiner, c"setFragmentTexture:atIndex:", gpu.ldr, 0);
     send2(o, joiner, c"setFragmentTexture:atIndex:", gpu.hdr, 1);
@@ -6882,18 +6885,18 @@ fn encode_photos(o: Objc, var gpu: Gpu, buffer: usize, uniform_at: usize, unifor
     send3(o, joiner, c"drawPrimitives:vertexStart:vertexCount:", 3, 0, 3);
     send0(o, joiner, c"endEncoding");
     for 0..gpu.photo_asks.count |k| {
-        gpu.photo_textures[k] = shrink_texture(o, gpu, buffer, gpu.photo_full, gpu.photo_asks.width[k], gpu.photo_asks.height[k], stage);
+        gpu.photo_textures[k] = shrink_texture(o, gpu.device, gpu.photo, buffer, gpu.photo_full, gpu.photo_asks.width[k], gpu.photo_asks.height[k], stage);
     }
 }
 
-fn shrink_texture(o: Objc, gpu: Gpu, buffer: usize, source: usize, w: i64, h: i64, stage: Viewport) -> usize {
+fn shrink_texture(o: Objc, device: usize, photo: usize, buffer: usize, source: usize, w: i64, h: i64, stage: Viewport) -> usize {
     // SAFETY: NSUInteger x3 and a BOOL.
     let f = unsafe cast<extern "c" fn(usize, usize, usize, usize, usize, bool) -> usize>(unsafe ptr_from_int<ptr<const u8>>(o.send));
     // SAFETY: as above.
     let desc = unsafe f(class(c"MTLTextureDescriptor"), sel(c"texture2DDescriptorWithPixelFormat:width:height:mipmapped:"), 80, cast<usize>(w), cast<usize>(h), false);
     send1(o, desc, c"setUsage:", 5);
     send1(o, desc, c"setStorageMode:", 0);
-    let small = send1(o, gpu.device, c"newTextureWithDescriptor:", desc);
+    let small = send1(o, device, c"newTextureWithDescriptor:", desc);
     if small == 0 {
         return 0;
     }
@@ -6906,7 +6909,7 @@ fn shrink_texture(o: Objc, gpu: Gpu, buffer: usize, source: usize, w: i64, h: i6
     send1(o, color, c"setLoadAction:", 0);
     send1(o, color, c"setStoreAction:", 1);
     let shrink = send1(o, buffer, c"renderCommandEncoderWithDescriptor:", pass);
-    send1(o, shrink, c"setRenderPipelineState:", gpu.photo);
+    send1(o, shrink, c"setRenderPipelineState:", photo);
     send3(o, shrink, c"setFragmentBytes:length:atIndex:", address_of_floats(box_bytes), 16, 0);
     send2(o, shrink, c"setFragmentTexture:atIndex:", source, 0);
     send3(o, shrink, c"drawPrimitives:vertexStart:vertexCount:", 3, 0, 3);
@@ -6945,7 +6948,7 @@ pub fn render_view(o: Objc, var gpu: Gpu, var canvas: Canvas, overlay: Overlay, 
         gpu.failed = true;
         return 0;
     }
-    let small = shrink_texture(o, gpu, buffer, gpu.view_full, cast<i64>(scene.view_width[k]), cast<i64>(scene.view_height[k]), stage);
+    let small = shrink_texture(o, gpu.device, gpu.photo, buffer, gpu.view_full, cast<i64>(scene.view_width[k]), cast<i64>(scene.view_height[k]), stage);
     send0(o, buffer, c"commit");
     send0(o, buffer, c"waitUntilCompleted");
     return small;

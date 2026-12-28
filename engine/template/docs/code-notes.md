@@ -17,6 +17,6 @@
 
 - `app.state` (`core::State`) と演出タイマーを読み取り、`engine::Overlay` に描画コマンドを積む。
 
-## tests/core/main.kizu
+## tests/core/state_test.kizu
 
 - `engine` をリンクせずに `src/core/` だけを単体コンパイル・実行して検証するヘッドレス状態遷移テスト (`./kega verify --core <ゲーム>`)。
