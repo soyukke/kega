@@ -10,9 +10,11 @@ POST /audio?name= に「動画の何秒目に何が鳴るか」を送り、最�
 """
 
 import array
+import atexit
 import ctypes
 import hashlib
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -23,6 +25,7 @@ import wave
 from collections import Counter
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from itertools import pairwise
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
@@ -291,6 +294,75 @@ def mix_wav_se(events, audio_dir: Path, seconds: float, out_rate: int = OUT_RATE
     return buf, rest
 
 
+def loop_samples(path: Path):
+    loaded = load_wav_samples(path)
+    if loaded is not None:
+        return loaded
+    pcm = subprocess.check_output([
+        "ffmpeg", "-v", "error", "-i", str(path), "-map", "0:a:0", "-ac", "1",
+        "-ar", str(OUT_RATE), "-f", "f32le", "-",
+    ])
+    samples = array.array("f")
+    samples.frombytes(pcm)
+    if sys.byteorder != "little":
+        samples.byteswap()
+    return OUT_RATE, samples
+
+
+def mix_loops(events, audio_dir: Path, seconds: float, buf=None, out_rate: int = OUT_RATE):
+    cache = {}
+    frames = round(seconds * out_rate)
+    for take in events:
+        if take["type"] != "loop" or not take["curve"]:
+            continue
+        if buf is None:
+            buf = array.array("f", bytes(frames * 4))
+        path = audio_dir / take["file"]
+        if path not in cache:
+            cache[path] = loop_samples(path)
+        sr, samples = cache[path]
+        count = len(samples)
+        if count < 2:
+            continue
+        glide = max(0.001, float(take["glide"]))
+        ease = -math.expm1(-1 / (glide * out_rate))
+        points = take["curve"]
+        stop = float(take.get("stop", seconds))
+        release = {**points[-1], "at": stop, "gain": 0.0}
+        position = 0.0
+        level = 0.0
+        step = points[0]["pitch"] * sr / out_rate
+        for point, following in pairwise([*points, release, {"at": stop + glide * 6}]):
+            start = max(0, round(point["at"] * out_rate))
+            end = min(frames, round(following["at"] * out_rate))
+            target = point["pitch"] * sr / out_rate
+            gain = point["gain"] * 0.5
+            for i in range(start, end):
+                ix = int(position)
+                sample = samples[ix] + (samples[(ix + 1) % count] - samples[ix]) * (position - ix)
+                buf[i] += sample * level
+                position = (position + step) % count
+                step += (target - step) * ease
+                level += (gain - level) * ease
+    return buf
+
+
+def music_envelope(points, seconds, out_rate=OUT_RATE, *, initial=1.0, glide=0.02):
+    frames = round(seconds * out_rate)
+    values = array.array("f", bytes(frames * 4))
+    ease = -math.expm1(-1 / (glide * out_rate))
+    level = target = initial
+    start = 0
+    for point in [*points, {"at": seconds, "value": 0}]:
+        end = min(frames, max(start, round(point["at"] * out_rate)))
+        for i in range(start, end):
+            values[i] = level
+            level += (target - level) * ease
+        start = end
+        target = point["value"]
+    return values
+
+
 def mix_inputs(log, web_dir, scratch_dir=None):
     """音の記録から ffmpeg の入力と filter_complex を作る。入力 0 は映像。
 
@@ -306,12 +378,33 @@ def mix_inputs(log, web_dir, scratch_dir=None):
     in_idx = 1
     events = log["events"]
     musics = [e for e in events if e["type"] == "music"]
+    gain_points = [e for e in events if e["type"] == "musicGain"]
+    layers = {}
+    if scratch_dir is None and (gain_points or any(e["type"] == "loop" for e in events)
+                                or any(f.get("curve") for e in musics for f in e["files"])):
+        scratch = tempfile.TemporaryDirectory(prefix="record-mix-")
+        atexit.register(scratch.cleanup)
+        scratch_dir = scratch.name
+
+    def pcm_input(name, samples):
+        nonlocal in_idx
+        raw = Path(scratch_dir) / f"{name}.f32"
+        if sys.byteorder != "little":
+            samples.byteswap()
+        with raw.open("wb") as fp:
+            samples.tofile(fp)
+        inputs.extend(["-f", "f32le", "-ar", str(OUT_RATE), "-ac", "1", "-i", str(raw)])
+        in_idx += 1
+        return in_idx - 1
+
     for k, e in enumerate(musics):
         end = musics[k + 1]["at"] if k + 1 < len(musics) else seconds
         fade_out = musics[k + 1].get("fade", -1) if k + 1 < len(musics) else -1
         length = max(min(seconds, end + max(fade_out, 0)) - e["at"], 0)
+        if length <= 0:
+            continue
         fade_in = e.get("fade", -1)
-        filters = f"atrim=0:{length:.3f},"
+        filters = f"atrim=0:{length:.9f},"
         if fade_in > 0:
             filters += f"afade=t=in:st=0:d={fade_in:.3f},"
         if fade_out < 0:
@@ -319,24 +412,29 @@ def mix_inputs(log, web_dir, scratch_dir=None):
         elif fade_out > 0:
             filters += f"afade=t=out:st={end - e['at']:.3f}:d={fade_out:.3f},"
         for f in e["files"]:
+            gain = f["gain"]
+            if f.get("curve"):
+                env = music_envelope(f["curve"], seconds, initial=gain, glide=0.25)
+                layers[len(parts)] = pcm_input(f"layer_{len(parts)}", env)
+                gain = 1.0
             inputs += ["-stream_loop", "-1", "-i", str(audio_dir / f["file"])]
-            delay = int(e["at"] * 1000)
+            delay = round(e["at"] * OUT_RATE)
             parts.append((
                 in_idx,
                 filters + f"aresample={OUT_RATE},aformat=channel_layouts=stereo,"
-                          f"volume={0.32 * f['gain']:.3f},adelay={delay}|{delay}",
+                          f"volume={0.32 * gain:.3f},adelay={delay}S:all=1,apad=whole_dur={seconds:.9f}",
             ))
             in_idx += 1
 
+    music_count = len(parts)
+    envelope = None
     if scratch_dir is not None:
+        if music_count and gain_points:
+            envelope = pcm_input("music_gain", music_envelope(gain_points, seconds))
         se_buf, rest_se = mix_wav_se(events, audio_dir, seconds)
+        se_buf = mix_loops(events, audio_dir, seconds, se_buf)
         if se_buf is not None:
-            se_raw = Path(scratch_dir) / "se_mix.f32"
-            with se_raw.open("wb") as fp:
-                se_buf.tofile(fp)
-            inputs += ["-f", "f32le", "-ar", str(OUT_RATE), "-ac", "1", "-i", str(se_raw)]
-            parts.append((in_idx, "aformat=channel_layouts=stereo"))
-            in_idx += 1
+            parts.append((pcm_input("se_mix", se_buf), "aformat=channel_layouts=stereo"))
     else:
         rest_se = [e for e in events if e["type"] == "se"]
 
@@ -358,11 +456,25 @@ def mix_inputs(log, web_dir, scratch_dir=None):
         in_idx += 1
 
     if not parts:
-        inputs += ["-f", "lavfi", "-i", f"anullsrc=r={OUT_RATE}:cl=stereo:d={seconds:.3f}"]
+        inputs += ["-f", "lavfi", "-i", f"anullsrc=r={OUT_RATE}:cl=stereo:d={seconds:.9f}"]
         return inputs, "[1:a]anull[mix]"
     chains = [f"[{i}:a]{f}[a{n}]" for n, (i, f) in enumerate(parts)]
-    labels = "".join(f"[a{n}]" for n in range(len(parts)))
-    graph = ";".join(chains) + f";{labels}amix=inputs={len(parts)}:normalize=0,atrim=0:{seconds:.3f},loudnorm=I=-16:TP=-1.5[mix]"
+    labels = [f"[a{n}]" for n in range(len(parts))]
+
+    def apply_gain(label, index):
+        chains.append(f"[{index}:a]pan=stereo|c0=c0|c1=c0[g{index}]")
+        chains.append(f"{label}[g{index}]amultiply[v{index}]")
+        return f"[v{index}]"
+
+    for n, index in layers.items():
+        labels[n] = apply_gain(labels[n], index)
+    if envelope is not None:
+        chains.append("".join(labels[:music_count]) + f"amix=inputs={music_count}:normalize=0[score]")
+        labels = [apply_gain("[score]", envelope), *labels[music_count:]]
+    graph = ";".join(chains) + ";" + "".join(labels) + (
+        f"amix=inputs={len(labels)}:normalize=0,apad=whole_dur={seconds:.9f},atrim=0:{seconds:.9f},"
+        f"afade=t=out:st={max(0, seconds - 0.12):.3f}:d=0.12,loudnorm=I=-16:TP=-1.5,aresample={OUT_RATE}[mix]"
+    )
     return inputs, graph
 
 
@@ -426,6 +538,27 @@ class _StreamEncoder:
                 except subprocess.TimeoutExpired:
                     self.proc.kill()
                     self.proc.wait()
+
+
+def encode_recording(frames: Path, web_dir: Path, out: Path, video_only: Path | None):
+    audio = frames / "audio.json"
+    if video_only is not None and not audio.exists():
+        shutil.move(str(video_only), str(out))
+        return
+    command = ["ffmpeg", "-y", "-loglevel", "error"]
+    if video_only is not None:
+        command += ["-i", str(video_only)]
+    else:
+        command += ["-framerate", str(FPS), "-i", str(frames / "%05d.png")]
+    if audio.exists():
+        inputs, graph = mix_inputs(json.loads(audio.read_text()), web_dir, frames)
+        command += inputs + ["-filter_complex", graph, "-map", "0:v", "-map", "[mix]", "-c:a", "aac", "-b:a", "192k"]
+    if video_only is not None:
+        command += ["-c:v", "copy"]
+    else:
+        command += video_encoder_args()
+    command += ["-movflags", "+faststart", str(out)]
+    subprocess.run(command, check=True)
 
 
 class Handler(SimpleHTTPRequestHandler):
@@ -493,34 +626,11 @@ class Handler(SimpleHTTPRequestHandler):
             (frames / "audio.json").write_bytes(body)
         elif url.path == "/done":
             out = self.out_dir / f"{name}.mp4"
-            audio = frames / "audio.json"
             with self.enc_lock:
                 enc = self.encoders.pop(name, None)
             if enc is not None:
                 enc.finish()
-                video_only = enc.video_path
-                if audio.exists():
-                    inputs, graph = mix_inputs(json.loads(audio.read_text()), self.web_dir, frames)
-                    command = [
-                        "ffmpeg", "-y", "-loglevel", "error",
-                        "-i", str(video_only),
-                        *inputs,
-                        "-filter_complex", graph,
-                        "-map", "0:v", "-map", "[mix]",
-                        "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
-                        "-movflags", "+faststart", "-shortest",
-                        str(out),
-                    ]
-                    subprocess.run(command, check=True)
-                else:
-                    shutil.move(str(video_only), str(out))
-            else:
-                command = ["ffmpeg", "-y", "-loglevel", "error", "-framerate", str(FPS), "-i", str(frames / "%05d.png")]
-                if audio.exists():
-                    inputs, graph = mix_inputs(json.loads(audio.read_text()), self.web_dir, frames)
-                    command += inputs + ["-filter_complex", graph, "-map", "0:v", "-map", "[mix]", "-c:a", "aac", "-b:a", "192k"]
-                command += [*video_encoder_args(), "-movflags", "+faststart", "-shortest", str(out)]
-                subprocess.run(command, check=True)
+            encode_recording(frames, self.web_dir, out, enc.video_path if enc is not None else None)
             print(f"wrote {out}", flush=True)
         else:
             self.send_error(404)

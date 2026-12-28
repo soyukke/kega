@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 import struct
 import subprocess
@@ -65,6 +66,72 @@ def est_freq(samples: list[float], t0: float, t1: float, sr: int = record.OUT_RA
     return crossings / (t1 - t0)
 
 
+def check_silent_tail(web: Path, scratch: Path) -> None:
+    log = {
+        "seconds": 1.0,
+        "events": [
+            {"type": "music", "at": 0.0, "files": [{"file": "tone48k.wav", "gain": 1.0}]},
+            {"type": "music", "at": 0.25, "files": []},
+        ],
+    }
+    (scratch / "audio.json").write_text(json.dumps(log))
+    video = scratch / "video.mp4"
+    out = scratch / "out.mp4"
+    encoder = record._StreamEncoder(video, 32, 32)
+    frames = record.FPS + 6
+    encoder.write(bytes(32 * 32 * 4 * frames), frames)
+    assert encoder.finish() == frames
+    record.encode_recording(scratch, web, out, video)
+    streams = json.loads(subprocess.check_output([
+        "ffprobe", "-v", "error", "-show_entries", "stream=codec_type,nb_frames,duration", "-of", "json", out,
+    ]))["streams"]
+    tracks = {s["codec_type"]: s for s in streams}
+    assert int(tracks["video"]["nb_frames"]) == frames, tracks
+    assert abs(float(tracks["audio"]["duration"]) - 1.0) < 0.03, tracks
+
+
+def check_score_span(web: Path, scratch: Path) -> None:
+    log = {
+        "seconds": 1.0,
+        "events": [
+            {"type": "musicGain", "at": 0.0, "value": 0.8},
+            {"type": "music", "at": 0.0, "files": [{"file": "tone22k.wav", "gain": 1.0}]},
+            {"type": "music", "at": 0.4, "files": [{"file": "tone48k.wav", "gain": 1.0}]},
+        ],
+    }
+    samples = render_mix_f32(log, web, scratch)
+    assert len(samples) == record.OUT_RATE
+    for start in (0.04, 0.52, 0.79):
+        assert max(samples[round(start * record.OUT_RATE):round((start + 0.05) * record.OUT_RATE)]) > 0.01
+
+
+def check_layer_gain(web: Path, scratch: Path) -> None:
+    write_sine_wav(web / "audio" / "layer.wav", 48000, 880.0, 0.25)
+    log = {
+        "seconds": 1.6,
+        "events": [
+            {"type": "music", "at": 0.0, "files": [
+                {"file": "tone48k.wav", "gain": 0.5},
+                {"file": "layer.wav", "gain": 0, "curve": [{"at": 0.25, "value": 1}]},
+            ]},
+            {"type": "musicGain", "at": 0.9, "value": 0},
+            {"type": "se", "at": 1.25, "file": "click22k.wav", "gain": 0.8},
+        ],
+    }
+    samples = render_mix_f32(log, web, scratch)
+    assert samples == render_mix_f32(log, web, None)
+
+    def amplitude(start, freq):
+        segment = samples[round(start * record.OUT_RATE):round((start + 0.1) * record.OUT_RATE)]
+        angle = 2 * math.pi * freq / record.OUT_RATE
+        return abs(sum(x * math.sin(i * angle) for i, x in enumerate(segment))) * 2 / len(segment)
+
+    assert amplitude(0.1, 880) < 0.001
+    assert amplitude(0.7, 880) > 1.5 * amplitude(0.7, 440) > 0.01
+    assert max(map(abs, samples[round(1.1 * record.OUT_RATE):round(1.2 * record.OUT_RATE)])) < 0.001
+    assert max(samples[round(1.25 * record.OUT_RATE):round(1.27 * record.OUT_RATE)]) > 0.05
+
+
 def main() -> int:
     with tempfile.TemporaryDirectory(prefix="record-audio-test-") as td:
         web = Path(td) / "web"
@@ -76,6 +143,9 @@ def main() -> int:
         write_sine_wav(audio / "tone22k.wav", 22050, 440.0, 0.25)
         write_sine_wav(audio / "tone48k.wav", 48000, 440.0, 0.25)
         write_click_wav(audio / "click22k.wav", 22050)
+        check_silent_tail(web, scratch)
+        check_score_span(web, scratch)
+        check_layer_gain(web, scratch)
 
         # 1) scratch_dir なし: ffmpeg フィルタグラフが実レートで asetrate を組む
         log_graph = {
@@ -138,6 +208,22 @@ def main() -> int:
         gap = max(abs(x) for x in buf[int(0.010 * record.OUT_RATE):int(0.014 * record.OUT_RATE)])
         p1 = max(abs(x) for x in buf[int(0.016 * record.OUT_RATE):int(0.021 * record.OUT_RATE)])
         assert p0 > 0.2 and gap < 0.02 and p1 > 0.2, f"expected staggered clicks: p0={p0}, gap={gap}, p1={p1}"
+
+        captured = json.loads(subprocess.check_output(["node", str(Path(__file__).with_name("record_curve.mjs"))]))
+        loops = record.mix_loops(captured, audio, 1.4)
+        assert len(loops) == round(1.4 * record.OUT_RATE)
+        assert abs(est_freq(loops, 0.18, 0.42) - 440) < 12
+        assert abs(est_freq(loops, 0.65, 0.83) - 660) < 12
+        assert all(sample == 0 for sample in loops[round(1.22 * record.OUT_RATE):])
+        assert max(abs(b - a) for a, b in zip(loops, loops[1:])) < 0.035
+        assert loops == record.mix_loops(captured, audio, 1.4)
+        envelope = record.music_envelope([e for e in captured if e["type"] == "musicGain"], 1.4)
+        assert abs(envelope[22050] - 0.75) < 0.001 and abs(envelope[-1] - 0.18) < 0.001
+        log = {"seconds": 1.4, "events": captured}
+        out = render_mix_f32(log, web, scratch)
+        assert len(out) == round(1.4 * record.OUT_RATE)
+        assert max(out) > 0.05
+        assert out == render_mix_f32(log, web, None)
 
     print("record_audio: ok")
     return 0

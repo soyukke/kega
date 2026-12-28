@@ -126,6 +126,10 @@ def main():
         if not ok or not clip.is_file():
             raise SystemExit("chrome exited before the video was written")
         out.parent.mkdir(parents=True, exist_ok=True)
+        if audio_log := os.environ.get("VIDEO_AUDIO_LOG"):
+            target = Path(audio_log)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(Handler.frames_root / "clip" / "audio.json", target)
         shutil.move(str(clip), out)
     finally:
         frames = Handler.frame_counts.get("clip", 0)
