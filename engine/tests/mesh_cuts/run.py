@@ -5,7 +5,6 @@ import struct
 import subprocess
 import sys
 import tempfile
-import uuid
 from pathlib import Path
 from fixture import make
 
@@ -89,27 +88,10 @@ def main():
         if "--skip-mutations" not in sys.argv:
             shader_mutations(kizu, package, work)
         if "--windows" in sys.argv:
-            mingw = os.environ.get("LLVM_MINGW") or next((str(p) for p in sorted((ROOT / "build/toolchain").glob("llvm-mingw-*")) if p.is_dir()), "")
-            env = {**os.environ, "PATH": f"{mingw}/bin:{os.environ['PATH']}"} if mingw else os.environ
-            exe = work / "probe.exe"
-            overlay = subprocess.check_output(["python3", ROOT / "tools/win_pe.py", "prepare", package, work / "console", "--subsystem", "console"], env=env, text=True).strip()
-            env = {**env, "KIZU_MINGW_ROOT": overlay}
-            subprocess.run([kizu, "build", "--target", "native", "--triple", "x86_64-w64-windows-gnu", "-o", str(exe), str(package)], check=True, env=env)
-            pak = exe.with_suffix(".pak")
-            subprocess.run(["python3", str(ROOT / "tools/pack.py"), pak, work / "probe-assets", "meshes"], check=True)
-            host = os.environ.get("KEGA_WIN_HOST", "mywin")
-            temp = subprocess.check_output(["ssh", host, "echo %TEMP%"], text=True).strip().replace("\\", "/")
-            remote = f"{temp}/kega-mesh-cuts-{uuid.uuid4().hex}"
-            win = work / "win"
-            win.mkdir()
-            subprocess.run(["ssh", host, f'mkdir "{remote}"'], check=True)
-            try:
-                subprocess.run(["scp", "-q", exe, pak, f"{host}:{remote}/"], check=True)
-                subprocess.run(["ssh", host, f'cd /d "{remote}" && probe.exe ./'], check=True)
-                for name in NAMES:
-                    subprocess.run(["scp", "-q", f"{host}:{remote}/{name}", win / name], check=True)
-            finally:
-                subprocess.run(["ssh", host, f'rmdir /s /q "{remote}"'], check=True)
+            sys.path.insert(0, str(HERE.parent))
+            from win_probe import windows_shots
+
+            win = windows_shots(kizu, package, work, NAMES)
             pictures += [str(win), "windows"]
         if "--no-web" not in sys.argv:
             web = work / "web"

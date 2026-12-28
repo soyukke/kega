@@ -53,18 +53,10 @@ def main():
             print("mesh_aura: 基準の Mac の絵が撮れないので飛ばした")
             return
         if "--windows" in sys.argv:
-            mingw = os.environ.get("LLVM_MINGW") or next((str(p) for p in sorted((ROOT / "build/toolchain").glob("llvm-mingw-*")) if p.is_dir()), "")
-            env = {**os.environ, "PATH": f"{mingw}/bin:{os.environ['PATH']}"} if mingw else os.environ
-            exe = work / "mesh-aura.exe"
-            subprocess.run([kizu, "build", "--target", "native", "--triple", "x86_64-w64-windows-gnu", "-o", str(exe), str(package)], check=True, env=env)
-            host = os.environ.get("KEGA_WIN_HOST", "mywin")
-            subprocess.run(["scp", "-q", str(exe), f"{host}:kega-mesh-aura.exe"], check=True)
-            subprocess.run(["ssh", host, "mkdir kega-mesh-aura 2>nul & kega-mesh-aura.exe kega-mesh-aura\\"], check=True)
-            win = work / "win"
-            win.mkdir()
-            for name in NAMES:
-                subprocess.run(["scp", "-q", f"{host}:kega-mesh-aura/{name}", str(win / name)], check=True)
-            subprocess.run(["ssh", host, "del kega-mesh-aura.exe & rmdir /s /q kega-mesh-aura"], check=True)
+            sys.path.insert(0, str(HERE.parent))
+            from win_probe import windows_shots
+
+            win = windows_shots(kizu, package, work, NAMES)
             pictures += [str(win), "windows"]
         if "--no-web" not in sys.argv:
             web = work / "web"
