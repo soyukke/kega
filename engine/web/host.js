@@ -59,6 +59,13 @@ export function keyCode(event) {
   return 0;
 }
 
+function meshFade(meshes, first, limit, hidden, opaque) {
+  if (first < 0 || first >= limit || limit > meshes.length || hidden < 0 || opaque <= hidden) return false;
+  const bounds = [hidden * M, opaque * M];
+  for (let i = first; i < limit; i++) meshes[i].nearFade = bounds;
+  return true;
+}
+
 export function bindInputFocus(targetWindow, targetDocument, send) {
   let active = true;
   const change = (focused) => {
@@ -352,13 +359,15 @@ export function decodeSubmitFrame(view, ptr, words, ctx) {
       const count = view[p++];
       const stride = view[p++];
       if (count < 0 || stride <= 0 || count * stride > end - p) return fail();
-      if ((kind === 7 && stride < 6) || (kind === 8 && stride < 10) || (kind === 1 && stride < 7) || (kind === 5 && stride < 5) || (kind === 6 && stride < 4)) return fail();
+      if ((kind === 7 && stride < 6) || (kind === 8 && stride < 10) || (kind === 1 && stride < 7) || (kind === 5 && stride < 5) || ((kind === 6 || kind === 16) && stride < 4)) return fail();
       for (let slot = 0; slot < count; slot += 1) {
         const base = p;
         p += stride;
         if (kind === 7) {
           const mesh = ctx.meshes[view[base]];
           if (mesh) mesh.clip = [view[base + 1] * 0.001, view[base + 2] * 0.001, view[base + 3] * 0.001, view[base + 4] * 0.001, view[base + 5] * 0.001];
+        } else if (kind === 16) {
+          if (!meshFade(ctx.meshes, view[base], view[base + 1], view[base + 2], view[base + 3])) return fail();
         } else if (kind === 8) {
           const mesh = ctx.meshes[view[base]];
           if (mesh) {
@@ -571,7 +580,7 @@ export async function start(config) {
   let shockwaves = [];
   let filmLens = null;
   let shaderWarning = false;
-  const shaderRows = [[], [], []];
+  const shaderRows = [[], [], [], []];
   let contacts = [];
   let shafts = [];
   let motes = [];
@@ -964,6 +973,10 @@ export async function start(config) {
         const r = (swayRows[slot] ??= [0, 0, 0, 0]);
         r[at] = value;
         if (at === 3) sways.set(r[0], { sway: r[1], pulse: r[2], anchor: r[3] });
+      } else if (kind === 16) {
+        const row = shaderRows[3][slot] ??= [];
+        row[at] = value;
+        if (at === 3) meshFade(meshes, ...row);
       } else if (kind === 14 && !shaderWarning) {
         shaderWarning = true;
         console.warn("shaders: 登録番号、直前のメッシュ、1 フレームの上限を確認してください", value);

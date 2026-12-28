@@ -53,7 +53,8 @@ def write_multipart_interleaved_glb(out_path: Path):
     b0 = q0.tobytes()
     b1 = q1.tobytes()
     bi = idx.tobytes()
-    blob = b0 + b1 + bi
+    colors = bytes([225, 251, 245, 255]) * 4
+    blob = b0 + b1 + bi + colors
     if len(blob) % 4:
         blob += b"\x00" * (4 - len(blob) % 4)
     # Node 0 has 90-degree Y rotation + translation; Node 1 has translation + transparent material.
@@ -80,7 +81,7 @@ def write_multipart_interleaved_glb(out_path: Path):
             },
         ],
         "meshes": [
-            {"primitives": [{"attributes": {"POSITION": 0, "NORMAL": 1, "TEXCOORD_0": 2}, "indices": 6, "material": 0}]},
+            {"primitives": [{"attributes": {"POSITION": 0, "NORMAL": 1, "TEXCOORD_0": 2, "COLOR_0": 7}, "indices": 6, "material": 0}]},
             {"primitives": [{"attributes": {"POSITION": 3, "NORMAL": 4, "TEXCOORD_0": 5}, "indices": 6, "material": 1}]},
         ],
         "buffers": [{"byteLength": len(blob)}],
@@ -88,6 +89,7 @@ def write_multipart_interleaved_glb(out_path: Path):
             {"buffer": 0, "byteOffset": 0, "byteLength": len(b0), "byteStride": 32, "target": 34962},
             {"buffer": 0, "byteOffset": len(b0), "byteLength": len(b1), "byteStride": 32, "target": 34962},
             {"buffer": 0, "byteOffset": len(b0) + len(b1), "byteLength": len(bi), "target": 34963},
+            {"buffer": 0, "byteOffset": len(b0) + len(b1) + len(bi), "byteLength": len(colors), "target": 34962},
         ],
         "accessors": [
             {"bufferView": 0, "byteOffset": 0, "componentType": 5126, "count": 4, "type": "VEC3", "min": [-0.5, -0.5, 0.0], "max": [0.5, 0.5, 0.0]},
@@ -97,6 +99,7 @@ def write_multipart_interleaved_glb(out_path: Path):
             {"bufferView": 1, "byteOffset": 12, "componentType": 5126, "count": 4, "type": "VEC3"},
             {"bufferView": 1, "byteOffset": 24, "componentType": 5126, "count": 4, "type": "VEC2"},
             {"bufferView": 2, "byteOffset": 0, "componentType": 5125, "count": 6, "type": "SCALAR"},
+            {"bufferView": 3, "componentType": 5121, "normalized": True, "count": 4, "type": "VEC4"},
         ],
     }
     jbytes = json.dumps(gltf, separators=(",", ":")).encode("utf-8")
@@ -149,20 +152,23 @@ def main():
             )
             env = {**os.environ, "KIZU_MINGW_ROOT": mingw, "PATH": f"{mingw}/bin:{os.environ['PATH']}"} if mingw else os.environ
             exe = work / "probe.exe"
+            overlay = subprocess.check_output(["python3", ROOT / "tools/win_pe.py", "prepare", package, work / "console", "--subsystem", "console"], env=env, text=True).strip()
+            env = {**env, "KIZU_MINGW_ROOT": overlay}
             subprocess.run([kizu, "build", "--target", "native", "--triple", "x86_64-w64-windows-gnu", "-o", str(exe), str(package)], check=True, env=env)
             host = os.environ.get("KEGA_WIN_HOST", "mywin")
-            remote = work.name
-            subprocess.run(["ssh", host, f"mkdir {remote}\\meshes"], check=True)
+            temp = subprocess.check_output(["ssh", host, "echo %TEMP%"], text=True).strip().replace("\\", "/")
+            remote = f"{temp}/{work.name}"
+            subprocess.run(["ssh", host, f'mkdir "{remote}/meshes"'], check=True)
             win = work / "win"
             win.mkdir()
             try:
                 subprocess.run(["scp", "-q", str(exe), f"{host}:{remote}/probe.exe"], check=True)
                 subprocess.run(["scp", "-q", str(assets_dir / "meshes/multi.mesh"), f"{host}:{remote}/meshes/multi.mesh"], check=True)
-                subprocess.run(["ssh", host, f"cd {remote} && probe.exe ."], check=True)
+                subprocess.run(["ssh", host, f'cd /d "{remote}" && probe.exe .'], check=True)
                 for name in [*NAMES, "ring.bgra"]:
                     subprocess.run(["scp", "-q", f"{host}:{remote}/{name}", str(win / name)], check=True)
             finally:
-                subprocess.run(["ssh", host, f"rmdir /s /q {remote}"], check=True)
+                subprocess.run(["ssh", host, f'rmdir /s /q "{remote}"'], check=True)
             pictures += [str(win), "windows"]
         if "--no-web" not in sys.argv:
             web = work / "web"

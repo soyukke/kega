@@ -9,7 +9,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
-NAMES = [f"{i}.raw" for i in range(14)]
+NAMES = [f"{i}.raw" for i in range(15)]
 
 
 def run(*args, **kwargs):
@@ -18,11 +18,11 @@ def run(*args, **kwargs):
 
 def report(folder, output):
     values = [int(line) for line in output.splitlines() if line.strip().isdigit()]
-    assert len(values) in (14, 18), output
-    (folder / "hashes.json").write_text(json.dumps(values[:14]))
-    if len(values) == 18:
+    assert len(values) in (15, 19), output
+    (folder / "hashes.json").write_text(json.dumps(values[:15]))
+    if len(values) == 19:
         print(folder.name, "ms/shot incl. readback + file, 20 shots each (off, material, 2 passes, motion)",
-              [v / 20 for v in values[14:]])
+              [v / 20 for v in values[15:]])
 
 
 def windows(out):
@@ -75,8 +75,8 @@ def check_partial_packages(game):
     (game / "kizu.toml").write_text((HERE / "kizu.toml").read_text().replace("../../kizu", modules))
     shaders = game / "shaders"
     kizu = [os.environ["KIZU"]] if os.environ.get("KIZU") else ["kugi", "exec", "--", "kizu"]
-    for kind in ("empty", "surface", "post"):
-        shader = shaders / f"1.{kind}"
+    for kind in ("empty", "surface", "material", "post"):
+        shader = shaders / ("3.material" if kind == "material" else f"1.{kind}")
         if kind != "empty":
             shader.write_text((HERE / "shaders" / shader.name).read_text())
         package = game / kind

@@ -6,14 +6,14 @@
 dir の下の <名前>.glb を <出力>/<名前>.mesh にする (元より新しければ飛ばす)。Web は glb をそのまま読むので要らない。
 
 .mesh (どれも little endian の 4 バイト):
-  先頭 6 語: "KMSH"・版 (1、モーフ付きは 2、PBR マップ付きは 3)・部分の数・画像の数・頂点の数・番号の数
+  先頭 6 語: "KMSH"・版 (1、モーフ付きは 2、PBR マップ付きは 3、頂点色・別の基本色 UV 付きは 4)・部分の数・画像の数・頂点の数・番号の数
   部分ごとに 16 語: 番号の始め・番号の数・画像 (1 始まり。0 は無し)・旗 (1: 透ける、2: 両面、4: 光を受けない、8: 影を落とさない、32: 切り抜き、64: 金属の語は凹凸の深さ (m) で、金属粗さの画像の青が高さ。8..15 ビット目は切り抜きの境 0..255、16..23 ビット目は裏から通す光の割合 0..255。24..30 ビット目は急な面へ横から貼る画像の 1 枚の幅 (5 cm 刻み、0 は無し))・
     色 4 (線形。百万倍)・光る色 3 (強さを掛けた物。百万倍)・金属・粗さ・上塗り (百万倍)・
-    版 3 のみ追加マップ 4 つ (法線・金属粗さ・AO・発光、各 1 バイト 1 始まり。0 は無し)・法線の強さ (下位 16bit, 千倍) と AO の強さ (上位 16bit, 千倍)
-  頂点: f32 を 8 個 (位置 3・法線 3・uv 2) ずつ。節の変換は掛けてある。
+    版 3・4 の追加マップ 4 つ (法線・金属粗さ・AO・発光、各 1 バイト 1 始まり。0 は無し)・法線の強さ (下位 16bit, 千倍) と AO の強さ (上位 16bit, 千倍)
+  頂点: f32 を 8 個 (位置 3・法線 3・uv 2) ずつ。節の変換は掛けてある。版 4 は全頂点の後に同じ順で線形 RGBA (f32 × 4)、次に基本色 UV (f32 × 2) を置く。
   番号: u32 (頂点の通し番号)。3 つで 1 枚の三角。
-  画像ごとに: 長さ (バイト。版 3 で線形マップの時は最上位ビット 0x80000000 を立てる)・PNG か JPEG の中身 (4 の倍数まで 0 で埋める)。
-  版 2・3 (モーフがある場合のみ、画像の後ろ): モーフ数 (u32, 1..8) + モーフごとに全頂点 × 6 f32 (位置差分 3・法線差分 3)。
+  画像ごとに: 長さ (バイト。版 3・4 で線形マップの時は最上位ビット 0x80000000 を立てる)・PNG か JPEG の中身 (4 の倍数まで 0 で埋める)。
+  版 2・3・4 (モーフがある場合のみ、画像の後ろ): モーフ数 (u32, 1..8) + モーフごとに全頂点 × 6 f32 (位置差分 3・法線差分 3)。
 
 透過 (KHR_materials_transmission) は薄い半透明に置き換える (Web の読み方と同じ)。
 材質の extras の shadow が false なら、その部分は影を落とさない。walls (m、6.35 まで) があれば、急な面の画像はその幅で横から貼る。
@@ -23,6 +23,7 @@ relief (m、0.5 まで) があって metallicFactor が 0 なら、金属粗さ�
 """
 import array
 import json
+import math
 import os
 import shutil
 import struct
@@ -287,7 +288,7 @@ def jpeg_size(raw):
 
 def shrink(raw, limit, mime):
     """画像の長い辺を limit まで縮める (sips がある時だけ)。"""
-    if not shutil.which("sips"):
+    if limit <= 0 or not shutil.which("sips"):
         return raw
     width = height = 0
     if raw[:8] == b"\x89PNG\r\n\x1a\n":
@@ -334,6 +335,55 @@ def transform_deltas(pos_d, norm_d, count, world):
     return out
 
 
+def normalized_attribute(doc, blob, index):
+    values, width = accessor(doc, blob, index)
+    if values.typecode != "f":
+        scale = {"B": 255.0, "H": 65535.0}[values.typecode]
+        values = array.array("f", [v / scale for v in values])
+    return values, width
+
+
+def color_coordinates(doc, primitive):
+    index = primitive.get("material")
+    material = doc["materials"][index] if index is not None else {}
+    texture = material.get("pbrMetallicRoughness", {}).get("baseColorTexture", {})
+    transform = texture.get("extensions", {}).get("KHR_texture_transform", {})
+    channel = transform.get("texCoord", texture.get("texCoord", 0))
+    return channel, transform
+
+
+def surface_coordinates(doc, blob, attributes, channel, transform):
+    attribute = attributes.get(f"TEXCOORD_{channel}")
+    if attribute is None:
+        return None
+    values, width = normalized_attribute(doc, blob, attribute)
+    if width != 2:
+        raise ValueError("TEXCOORD must be VEC2")
+    if transform:
+        x, y = transform.get("offset", [0, 0])
+        sx, sy = transform.get("scale", [1, 1])
+        theta = transform.get("rotation", 0)
+        c, s = math.cos(theta), math.sin(theta)
+        for i in range(0, len(values), 2):
+            u, v = values[i] * sx, values[i + 1] * sy
+            values[i], values[i + 1] = x + u * c - v * s, y + u * s + v * c
+    return values
+
+
+def vertex_colors(doc, blob, attributes, count, expanded):
+    if "COLOR_0" not in attributes:
+        return array.array("f", [1.0]) * (4 * (count if expanded is None else len(expanded)))
+    values, width = normalized_attribute(doc, blob, attributes["COLOR_0"])
+    if width not in (3, 4) or len(values) != count * width:
+        raise ValueError("COLOR_0 must supply RGB or RGBA for every vertex")
+    colors = array.array("f", [1.0]) * (4 * count)
+    for channel in range(width):
+        colors[channel::4] = values[channel::width]
+    if expanded is None:
+        return colors
+    return array.array("f", (colors[i * 4 + c] for i in expanded for c in range(4)))
+
+
 def bake(source, target, limit):
     doc, blob = read_glb(source)
     vertices = array.array("f")
@@ -341,11 +391,16 @@ def bake(source, target, limit):
     parts = []
     images = {}
     placed_nodes = placed(doc)
+    extended = False
+    colors = array.array("f")
+    base_coordinates = array.array("f")
     morph_count = 0
     for mesh_index, _world in placed_nodes:
         for primitive in doc["meshes"][mesh_index]["primitives"]:
             if primitive.get("mode", 4) != 4:
                 continue
+            channel, transform = color_coordinates(doc, primitive)
+            extended |= "COLOR_0" in primitive["attributes"] or channel != 0 or bool(transform)
             morph_count = max(morph_count, min(MAX_MORPHS, len(primitive.get("targets", []))))
     morph_buffers = [array.array("f") for _ in range(morph_count)]
 
@@ -356,12 +411,7 @@ def bake(source, target, limit):
             attributes = primitive["attributes"]
             position, _ = accessor(doc, blob, attributes["POSITION"])
             normal = accessor(doc, blob, attributes["NORMAL"])[0] if "NORMAL" in attributes else None
-            uv = None
-            if "TEXCOORD_0" in attributes:
-                uv, _ = accessor(doc, blob, attributes["TEXCOORD_0"])
-                if uv.typecode != "f":
-                    scale = {"B": 255.0, "H": 65535.0}[uv.typecode]
-                    uv = array.array("f", [v / scale for v in uv])
+            uv = surface_coordinates(doc, blob, attributes, 0, None)
             packed = interleave(position, normal, uv, world)
             raw_count = len(packed) // 8
             if "indices" in primitive:
@@ -374,6 +424,18 @@ def bake(source, target, limit):
             orig_picked = picked
             if normal is None:
                 packed, picked = flat_normals(packed, picked)
+            if extended:
+                order = orig_picked if normal is None else None
+                colors.extend(vertex_colors(doc, blob, attributes, raw_count, order))
+                channel, transform = color_coordinates(doc, primitive)
+                coords = surface_coordinates(doc, blob, attributes, channel, transform) if channel or transform else uv
+                if coords is None:
+                    coords = array.array("f", bytes(8 * raw_count))
+                if len(coords) != raw_count * 2:
+                    raise ValueError("Missing base color texture coordinates")
+                if order is not None:
+                    coords = array.array("f", (coords[2 * i + c] for i in order for c in (0, 1)))
+                base_coordinates.extend(coords)
             final_count = len(packed) // 8
             base = len(vertices) // 8
             image, flags, values, extra_maps, extra_scales = material_words(doc, primitive.get("material"), images)
@@ -399,19 +461,23 @@ def bake(source, target, limit):
                         morph_buffers[t_idx].extend(array.array("f", bytes(final_count * 24)))
 
     has_pbr_maps = any(part[14] != 0 for part in parts)
-    version = 3 if has_pbr_maps else (2 if morph_count > 0 else 1)
+    version = 4 if extended else 3 if has_pbr_maps else (2 if morph_count > 0 else 1)
     out = bytearray(struct.pack("<6I", MAGIC, version, len(parts), len(images), len(vertices) // 8, len(indices)))
     for part in parts:
         out += struct.pack("<4I10i2I", *part)
     if sys.byteorder != "little":
         vertices.byteswap()
+        colors.byteswap()
+        base_coordinates.byteswap()
         indices.byteswap()
     out += vertices.tobytes()
+    out += colors.tobytes()
+    out += base_coordinates.tobytes()
     out += indices.tobytes()
     for (index, is_linear), _slot in sorted(images.items(), key=lambda item: item[1]):
         spec = doc["images"][index]
         raw = shrink(bytes(view_bytes(doc, blob, spec["bufferView"])), limit, spec.get("mimeType", "image/png"))
-        size_word = len(raw) | (0x80000000 if (version == 3 and is_linear) else 0)
+        size_word = len(raw) | (0x80000000 if (version >= 3 and is_linear) else 0)
         out += struct.pack("<I", size_word) + raw + b"\0" * (-len(raw) % 4)
     if morph_count > 0:
         out += struct.pack("<I", morph_count)

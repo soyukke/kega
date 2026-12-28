@@ -11,7 +11,7 @@ CLOSING = {")": "(", "]": "[", "}": "{"}
 
 
 def read_blocks(game):
-    blocks = {"surface": {}, "post": {}}
+    blocks = {"surface": {}, "material": {}, "post": {}}
     for path in sorted((game / "shaders").glob("*")):
         kind = path.suffix[1:]
         if path.name.startswith(".") or kind not in blocks:
@@ -30,9 +30,12 @@ def read_blocks(game):
                     stack.append(ch)
                 if ch in CLOSING and (not stack or stack.pop() != CLOSING[ch]):
                     raise SystemExit(f"shaders/{path.name}:{number}: unmatched {ch}")
-        if stack or not re.search(r"\brgb(?:\.[rgbxyz]+)?\s*[+*/-]?=(?!=)", body) or not body.rstrip().endswith((";", "}")):
-            raise SystemExit(f"shaders/{path.name}: check brackets and assign rgb with a terminating ';'")
+        output = "(?:baseColor|normalDir|roughness|metallic|materialAO)" if kind == "material" else "rgb"
+        if stack or not re.search(r"\b" + output + r"(?:\.[rgbxyz]+)?\s*[+*/-]?=(?!=)", body) or not body.rstrip().endswith((";", "}")):
+            raise SystemExit(f"shaders/{path.name}: check brackets and assign a shader output with a terminating ';'")
         blocks[kind][int(path.stem)] = body
+    for key in blocks["material"]:
+        blocks["surface"].setdefault(key, "")
     return blocks
 
 
@@ -78,10 +81,12 @@ def dispatch(blocks, kind, target):
             body = hlsl_vectors(body)
         if target != "web":
             body = re.sub(r"\bvec([234])\b", r"float\1", body)
+            body = re.sub(r"\bdFdx\b", "ddx" if target == "win" else "dfdx", body)
+            body = re.sub(r"\bdFdy\b", "ddy" if target == "win" else "dfdy", body)
             if target == "win":
                 body = re.sub(r"\bmix\b", "lerp", body)
                 body = re.sub(r"\bfract\b", "frac", body)
-        lines.extend([f"#line 1 {key}" if target == "web" else f'#line 1 "shaders/{key}.{kind}"', body, "}"])
+        lines.extend([f"#line 1 {key}" if target == "web" else f'#line 1 "shaders/{key}.{kind}"', body, "return true; }" if kind == "material" else "}"])
     return "\n".join(lines)
 
 
@@ -137,6 +142,8 @@ def prepare(game, out):
     registry = module / "shaders.kizu"
     tests = []
     for kind, entries in blocks.items():
+        if kind == "material":
+            continue
         for key, body in entries.items():
             depth = bool(re.search(r"\b(depth|depthAt|normalDir)\b", body))
             motion = bool(re.search(r"\bmotion\b", body))

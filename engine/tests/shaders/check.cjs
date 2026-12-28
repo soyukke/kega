@@ -27,14 +27,23 @@ for (const name of process.argv.slice(3)) {
   const hashes = JSON.parse(fs.readFileSync(path.join(dir, "hashes.json")));
   fingerprints ??= hashes;
   assert.deepEqual(hashes, fingerprints, name + " fingerprint");
-  assert.equal(new Set(hashes).size, 12);
+  assert.equal(new Set(hashes).size, 13);
   const frames = hashes.map((_, i) => {
     const frame = fs.readFileSync(path.join(dir, i + ".raw"));
     assert.equal(frame.length, 640 * 360 * 4);
     assert.deepEqual(rgb(frame, 32, 18), [255, 69, 120], name + " overlay");
     return frame;
   });
-  const [off, iris, later, mist, grade, reverse, moving, normal, repeat, reset, still, lens, clear, bent] = frames;
+  const [off, iris, later, mist, grade, reverse, moving, normal, repeat, reset, still, lens, clear, bent, coordinates] = frames;
+  const left = rgb(coordinates, 245, 180);
+  const right = rgb(coordinates, 395, 180);
+  const top = rgb(coordinates, 320, 105);
+  const bottom = rgb(coordinates, 320, 255);
+  const center = rgb(coordinates, 320, 180);
+  assert(left[0] + 40 < center[0] && center[0] + 12 < right[0], name + " interpolated U");
+  assert(top[1] + 60 < center[1] && center[1] + 12 < bottom[1], name + " interpolated V");
+  assert(right[0] - left[0] > 85, name + " meshUV.x in surface " + [left, right]);
+  assert(bottom[1] - top[1] > 125, name + " meshUV.y in material " + [top, bottom]);
   assert(close(off, reset) && close(repeat, grade), name + " reset/repeat");
   assert(mae(off, iris) > 15 && mae(iris, later) > 6, name + " animated material");
   assert(mae(iris, mist) > 12 && mae(grade, reverse) > 12, name + " depth/order");

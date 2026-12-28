@@ -1,8 +1,19 @@
 # ゲームにシェーダーを足す
 
-ゲームの `kizu.toml` と同じ階層に `shaders/` を作り、効果ごとにファイルを置く。番号は 1〜9999 の整数で、先頭の 0 は付けない。材質の `.surface` と画面の `.post` は別々に採番する。`./kega` がファイル名から登録し、同じ式を Metal、Direct3D 11、WebGL 2 に組み込む。ゲームの外からは従来どおり `./kega build <ゲーム> web`、ゲームのルートでは `./kega/kega build . web` で作る。
+ゲームの `kizu.toml` と同じ階層に `shaders/` を作り、効果ごとにファイルを置く。番号は 1〜9999 の整数で、先頭の 0 は付けない。材質の `.material`・`.surface` と画面の `.post` は別々に採番する。`./kega` がファイル名から登録し、同じ式を Metal、Direct3D 11、WebGL 2 に組み込む。ゲームの外からは従来どおり `./kega build <ゲーム> web`、ゲームのルートでは `./kega/kega build . web` で作る。
 
 通常の 3D の描画設定を使う。Web で hello を雛形にした場合は、まず `web/main.js` の `scene: false` を外す。既存の Web 専用 `config.materials` と `material_custom` の番号はこの登録に使わない。Roblox ではこの拡張を描画しない。
+
+## 照明の前に材質を変える
+
+`shaders/3.material` に書き、`add_mesh` の直後に `set_mesh_shader(var frame.scene, 3, params)` を呼ぶ。照明の前に `baseColor` (線形 RGB)、`normalDir` (ワールド空間)、`roughness`、`metallic`、`materialAO` (間接光に掛ける係数) を更新できる。同じ番号の `.surface` があれば照明後に続けて実行する。どちらか一方だけでも使える。
+
+```glsl
+baseColor *= mix(vec3(0.2), vec3(1.0), smoothstep(0.3, 0.7, meshUV.y));
+roughness = 0.7;
+```
+
+両方で `meshUV` (vec2) は GLB の TEXCOORD_0。基本色のテクスチャに別の UV や KHR_texture_transform を指定しても変わらない。頂点色または別の基本色 UV がある模型だけ KMSH v4 に焼く。コードで作った形では頂点データの 6、7 番目 (色・粗さの係数) が届く。
 
 ## 時間と半径で発光色を変える
 
@@ -95,14 +106,14 @@ rgb = (rgb + colorAt(uv + offsetUv * 0.5) + colorAt(uv + offsetUv)) / 3.0;
 
 ## 書ける式とエラーの調べ方
 
-- 一つのファイルに、最後に `rgb` を更新する関数本体を書く。共通の範囲は `float`、`vec2/3/4`、成分の選択、四則演算、条件分岐、`dot`、`length`、`normalize`、`mix`、`fract`、`smoothstep`、`clamp`、三角関数など。小数は `1.0` のように書く。コメントは `//`。独自の関数定義、プリプロセッサ、`return`、`discard` は使わない。
+- 一つのファイルに、材質の値か `rgb` を更新する関数本体を書く。共通の範囲は `float`、`vec2/3/4`、成分の選択、四則演算、条件分岐、`dot`、`length`、`normalize`、`mix`、`fract`、`smoothstep`、`clamp`、三角関数など。小数は `1.0` のように書く。コメントは `//`。独自の関数定義、プリプロセッサ、`return`、`discard` は使わない。
 - `p` は各呼び出しの 4 成分。±2,000,000 に収め、0.001 刻みでゼロに向けて丸める。組み込み変数と同じ名前や各言語の予約語は避ける。完全な GLSL の変換器ではないので、実際に配る環境でコンパイルと絵を確かめる。
-- 毎フレーム設定する。画面パスは前後合わせて 8 回、材質と前姿勢はそれぞれ 256 メッシュまで。同じメッシュに再指定すると最後の指定が残る。未登録番号、対象メッシュなし、上限超過では関数が `false` を返し、`scene.shaders_lost` が増える。
+- 毎フレーム設定する。画面パスは前後合わせて 8 回、材質は 1024 メッシュ、前姿勢は 256 メッシュまで。同じメッシュに再指定すると最後の指定が残る。未登録番号、対象メッシュなし、上限超過では関数が `false` を返し、`scene.shaders_lost` が増える。
 - ファイル名や括弧の誤りはビルド時に検出する。型や関数名の誤りは GPU プログラムのコンパイル時に出る。デスクトップの標準出力やブラウザのコンソールで `shaders/番号.種類` と行番号を探す。作品のコードとして信頼できるファイルだけを同梱する。
 
 ## 見本を試す
 
-`./kega serve engine/tests/shaders` で見本を起動し、A〜N キーで切り替える。URL に `?at=4` を付けてもよい。
+`./kega serve engine/tests/shaders` で見本を起動し、A〜O キーで切り替える。URL に `?at=4` を付けてもよい。
 
 | キー | 絵 |
 | --- | --- |
@@ -111,5 +122,6 @@ rgb = (rgb + colorAt(uv + offsetUv * 0.5) + colorAt(uv + offsetUv)) / 3.0;
 | G、H | 移動量、復元した法線 |
 | I、J、K、L | E の再描画、解除、前姿勢なし、FilmLens を挟んだ合成 |
 | M、N | 奥をそのまま写す面 (見えない)、奥を曲げて色を付けた面 |
+| O | 頂点の UV を照明前と照明後の両方で読む |
 
 [ゲーム側のコード](../engine/tests/shaders/src/main.kizu) と [各シェーダー](../engine/tests/shaders/shaders/) を変更してから、ビルドし直す。検査方法とコストは [描画パスの実装](code-notes.md#ゲームのシェーダー) にまとめた。

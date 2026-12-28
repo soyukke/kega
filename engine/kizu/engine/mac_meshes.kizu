@@ -20,16 +20,17 @@ struct MeshFrame {
 struct MeshRows {
     mark: [8192]i64,
     lead: [8192]i16,
-    last: [256]i16,
+    last: [1024]i16,
     kind: [4096]u8,
     group: [4096]i16,
     sphere: [16384]f64,
     alone: [4096]usize,
+    shadow_part: [4096]bool,
     alone_at: [4096]usize,
     alone_data: [4096]usize,
-    leaf_mark: [2048]i64,
-    leaf: [2048]usize,
-    leaf_at: [2048]usize,
+    leaf_mark: [5120]i64,
+    leaf: [5120]usize,
+    leaf_at: [5120]usize,
     open_pass: [4096]i64,
     open: [4096]i16,
     seen: [4096]i16,
@@ -149,7 +150,7 @@ fn mesh_loose(idx_addr: usize, i: i64) -> bool {
 }
 
 fn mesh_group_place(scene: Scene, i: i64, mirrored: bool) -> i64 {
-    var h = (cast<u64>(cast<i64>(scene.gid[i]) & 255) + 1) * 11400714819323198485;
+    var h = (cast<u64>(cast<i64>(scene.gid[i]) & 1023) + 1) * 11400714819323198485;
     h = (h ^ cast<u64>(cast<i64>(scene.gglow[i]) & 4294967295)) * 1099511628211;
     h = (h ^ cast<u64>(cast<i64>(scene.gspecular[i]) & 4294967295)) * 1099511628211;
     h = (h ^ cast<u64>(mesh_fresnel(scene, i) & 4294967295)) * 1099511628211;
@@ -192,7 +193,7 @@ fn mesh_frame_build(var fr: []MeshFrame, var rows: []MeshRows, models: Models, s
     fr[0].stamp = fr[0].stamp + 1;
     fr[0].count = scene.meshes;
     fr[0].groups = 0;
-    for 0..256 |id| {
+    for 0..max_mesh_models() |id| {
         rows[0].last[id] = -1;
     }
     var color: i64 = -1;
@@ -201,7 +202,7 @@ fn mesh_frame_build(var fr: []MeshFrame, var rows: []MeshRows, models: Models, s
         rows[0].kind[i] = 0;
         rows[0].alone[i] = 0;
         let id = cast<i64>(scene.gid[i]);
-        if id < 0 or id >= 256 or models.verts[id] == 0 or models.parts[id] <= 0 {
+        if id < 0 or id >= max_mesh_models() or models.verts[id] == 0 or models.parts[id] <= 0 {
             continue;
         }
         let flags = scene_mesh_flags(scene, idx_addr, i);
@@ -348,10 +349,11 @@ fn part_apart(models: Models, k: i64) -> bool {
     return models.detail[k * 4] > 0.0 or models.pbr[k * 12] > 0.5;
 }
 
-fn write_part(gpu: Gpu, scene: Scene, i: i64, k: i64, data: usize) -> void {
+fn write_part(gpu: Gpu, scene: Scene, i: i64, k: i64, data: usize, shadow: bool) -> void {
     var part = mesh_place_indexed(scene, i, gpu.index_ptr);
     part_fill_indexed(gpu.meshes, scene, i, k, shade_compatibility(gpu.look), gpu.index_ptr, var part);
     fill_morph_part_indexed(gpu.meshes, scene, i, cast<i64>(scene.gid[i]), gpu.index_ptr, var part);
+    if !shadow and scene.near_fades > 0 { mesh_fade_part(scene, i, var part); }
     unsafe memcpy(data, address_of_floats(part.as_slice()), 1152);
 }
 
@@ -376,7 +378,7 @@ fn shared_part(o: Objc, gpu: Gpu, var fr: []MeshFrame) -> void {
     fr[0].shared_at = span.at;
 }
 
-fn leaf_part(o: Objc, gpu: Gpu, var fr: []MeshFrame, var rows: []MeshRows, k: i64) -> bool {
+fn leaf_part(o: Objc, gpu: Gpu, var fr: []MeshFrame, var rows: []MeshRows, id: i64, k: i64) -> bool {
     if rows[0].leaf_mark[k] == fr[0].stamp {
         return true;
     }
@@ -386,6 +388,7 @@ fn leaf_part(o: Objc, gpu: Gpu, var fr: []MeshFrame, var rows: []MeshRows, k: i6
     }
     blank_part(span.data);
     var part = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<f32>>(span.data), 288);
+    part[75] = cast<f32>(gpu.meshes.color_start[id]);
     part[19] = gpu.meshes.value[k * 10 + 3];
     part[274] = cast<f32>(cast<f64>((gpu.meshes.flags[k] / 256) % 256) / 255.0);
     rows[0].leaf_mark[k] = fr[0].stamp;
@@ -416,7 +419,7 @@ fn bind_part(o: Objc, gpu: Gpu, encoder: usize, var bound: Bound, k: i64, span: 
         pipe = gpu.motion_mesh;
     } else if leaf {
         pipe = gpu.leaf_caster;
-    } else if sliced {
+    } else if sliced or part[63] > part[59] {
         pipe = gpu.mesh_caster;
     }
     bind_pipe(o, gpu, encoder, var bound, pipe);
@@ -449,8 +452,8 @@ fn draw_part(o: Objc, gpu: Gpu, encoder: usize, bound: Bound, k: i64, copies: i6
     draw_range(o, gpu, encoder, bound.mesh, gpu.meshes.start[k], gpu.meshes.count[k], copies);
 }
 
-fn alone_parts(o: Objc, gpu: Gpu, scene: Scene, var fr: []MeshFrame, var rows: []MeshRows, i: i64) -> bool {
-    if rows[0].alone[i] != 0 {
+fn alone_parts(o: Objc, gpu: Gpu, scene: Scene, var fr: []MeshFrame, var rows: []MeshRows, i: i64, shadow: bool) -> bool {
+    if rows[0].alone[i] != 0 and (scene.near_fades == 0 or rows[0].shadow_part[i] == shadow) {
         return true;
     }
     let id = cast<i64>(scene.gid[i]);
@@ -460,8 +463,9 @@ fn alone_parts(o: Objc, gpu: Gpu, scene: Scene, var fr: []MeshFrame, var rows: [
         return false;
     }
     for 0..parts |n| {
-        write_part(gpu, scene, i, gpu.meshes.first[id] + n, span.data + cast<usize>(n * part_bytes()));
+        write_part(gpu, scene, i, gpu.meshes.first[id] + n, span.data + cast<usize>(n * part_bytes()), shadow);
     }
+    rows[0].shadow_part[i] = shadow;
     rows[0].alone[i] = span.buffer;
     rows[0].alone_at[i] = span.at;
     rows[0].alone_data[i] = span.data;
@@ -469,7 +473,7 @@ fn alone_parts(o: Objc, gpu: Gpu, scene: Scene, var fr: []MeshFrame, var rows: [
 }
 
 fn draw_alone(o: Objc, gpu: Gpu, scene: Scene, encoder: usize, var fr: []MeshFrame, var rows: []MeshRows, var bound: Bound, i: i64, mode: i64, motion: bool) -> void {
-    if !alone_parts(o, gpu, scene, var fr, var rows, i) {
+    if !alone_parts(o, gpu, scene, var fr, var rows, i, mode == 1) {
         return;
     }
     let id = cast<i64>(scene.gid[i]);
@@ -507,7 +511,7 @@ fn draw_cast(o: Objc, gpu: Gpu, encoder: usize, var fr: []MeshFrame, var rows: [
         var pipe = if motion { gpu.motion_mesh } else { gpu.solid_caster };
         let leaf = part_cut(gpu.meshes, k);
         if leaf {
-            if !leaf_part(o, gpu, var fr, var rows, k) {
+            if !leaf_part(o, gpu, var fr, var rows, id, k) {
                 return;
             }
             buffer = rows[0].leaf[k];
@@ -574,7 +578,7 @@ fn draw_batch(o: Objc, gpu: Gpu, scene: Scene, encoder: usize, var fr: []MeshFra
         if span.buffer == 0 {
             return;
         }
-        write_part(gpu, scene, lead, k, span.data);
+        write_part(gpu, scene, lead, k, span.data, false);
         if copies == 1 {
             bind_part(o, gpu, encoder, var bound, k, span, 0, false, false, mirrored);
             draw_part(o, gpu, encoder, bound, k, 1);
@@ -619,13 +623,13 @@ fn draw_meshes(o: Objc, gpu: Gpu, scene: Scene, encoder: usize, mode: i64, frust
     if mode == 0 {
         limit = 64;
     }
-    var head = [256]i16{};
-    var tail = [256]i16{};
-    var order = [256]i16{};
+    var head = [1024]i16{};
+    var tail = [1024]i16{};
+    var order = [1024]i16{};
     var ids = 0;
     var batches = 0;
     var seen = 0;
-    for 0..256 |id| {
+    for 0..max_mesh_models() |id| {
         head[id] = -1;
     }
     fr[0].pass = fr[0].pass + 1;
@@ -634,7 +638,7 @@ fn draw_meshes(o: Objc, gpu: Gpu, scene: Scene, encoder: usize, mode: i64, frust
         if kind == 0 or (kind & 8) != 0 or !mesh_shown(rows, i, frustum) {
             continue;
         }
-        if (kind & 2) != 0 or (mode == 0 and (kind & 4) != 0) {
+        if (kind & 2) != 0 or (mode == 0 and (kind & 4) != 0) or (mode != 1 and scene.near_fades > 0 and mesh_fade_index(scene, i) >= 0) {
             draw_alone(o, gpu, scene, encoder, var fr, var rows, var bound, i, mode, motion);
             continue;
         }
@@ -690,6 +694,9 @@ fn draw_meshes(o: Objc, gpu: Gpu, scene: Scene, encoder: usize, mode: i64, frust
                 rows[0].member[at] = rows[0].seen[n];
                 rows[0].batch_at[b] = cast<i32>(at + 1);
             }
+            if mode == 0 and scene.group_opaque {
+                ordered_models(head, var order);
+            }
             for 0..ids |n| {
                 let id = cast<i64>(order[n]);
                 var b = cast<i64>(head[id]);
@@ -744,7 +751,7 @@ fn draw_glass(o: Objc, gpu: Gpu, scene: Scene, encoder: usize, i: i64, k: i64, f
     if span.buffer == 0 {
         return;
     }
-    write_part(gpu, scene, i, k, span.data);
+    write_part(gpu, scene, i, k, span.data, false);
     var bound = new_bound();
     bind_mesh(o, gpu, encoder, var bound, cast<i64>(scene.gid[i]));
     bind_part(o, gpu, encoder, var bound, k, span, 0, false, true, (rows[0].kind[i] & 16) != 0);

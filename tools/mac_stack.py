@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Mac の実行ファイルの main thread の stack (LC_MAIN の stacksize) を、Windows と同じ kega.json の stack_mb (16 MB から) にする。
+"""Mac の実行ファイルの main thread の stack (LC_MAIN の stacksize) を、Windows と同じ kega.json の stack_mb (32 MB から) にする。
 
   python3 tools/mac_stack.py <ゲームの dir> <実行ファイル>
 

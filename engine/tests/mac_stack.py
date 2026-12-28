@@ -18,7 +18,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 import mac_stack  # noqa: E402
 
 MEGABYTE = 1024 * 1024
-CASES = ((None, 16, 13), (4, 16, 13), (40, 40, 36))
+CASES = ((None, 32, 27), (4, 32, 27), (40, 40, 36))
 
 
 def make_game(folder, name, stack_mb, used_mb):

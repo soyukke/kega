@@ -19,6 +19,13 @@ fn name_of(which: i64) -> []u8 {
         return "plain.raw";
     }
     if which == 5 { return "cold.raw"; }
+    if which == 6 { return "hidden.raw"; }
+    if which == 7 { return "feather.raw"; }
+    if which == 8 { return "opaque.raw"; }
+    if which == 9 { return "restored.raw"; }
+    if which == 10 { return "physical.raw"; }
+    if which == 11 { return "cascade.raw"; }
+    if which == 12 { return "clipped.raw"; }
     return "normal.raw";
 }
 
@@ -33,8 +40,12 @@ fn scene(var frame: engine::Frame, which: i64) -> void {
     engine::add_shape(var frame.scene, 0.0, -0.2, 6.0, 60.0, 0.4, 60.0, 0.0, 0.0, 0.0, 0x36404A, engine::material_plain(), engine::shape_block(), 1.0);
     let basis = [9]f64{1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0};
     if which == 0 { return; }
-    engine::add_mesh(var frame.scene, 0, 0.0, 0.0, 2.0, basis, 1.0, 0xFFFFFF, 0.0);
-    if which == 7 {
+    if which >= 10 { engine::allow_opaque_reordering(var frame.scene, true); }
+    engine::add_mesh(var frame.scene, 1023, 0.0, 0.0, 2.0, basis, 1.0, 0xFFFFFF, 0.0);
+    if which == 6 { let _ = engine::set_mesh_near_fade(var frame.scene, 0, 1, 13.0, 14.0); }
+    if which == 7 { let _ = engine::set_mesh_near_fade(var frame.scene, 0, 1, 5.0, 11.0); }
+    if which == 8 { let _ = engine::set_mesh_near_fade(var frame.scene, 0, 1, 1.0, 2.0); }
+    if which == 13 {
         for 0..16 |j| {
             if !engine::add_mesh_melt_capsule(var frame.scene, 5.0 + cast<f64>(j), 1.0, -2.0, 5.0 + cast<f64>(j), 1.0, 2.0, 0.4, 1.0, 0.1) { return; }
         }
@@ -44,7 +55,7 @@ fn scene(var frame: engine::Frame, which: i64) -> void {
     }
     if which == 3 {
         if !engine::set_mesh_clip_plane(var frame.scene, 0.35, -1.0, 0.0, -1.4, 0.9) { return; }
-        engine::add_mesh(var frame.scene, 0, 1.9, 0.35, 2.0, basis, 1.0, 0xFFFFFF, 0.0);
+        engine::add_mesh(var frame.scene, 1023, 1.9, 0.35, 2.0, basis, 1.0, 0xFFFFFF, 0.0);
         if !engine::set_mesh_clip_plane(var frame.scene, -0.35, 1.0, 0.0, 1.4, 0.9) { return; }
     }
 }
@@ -56,8 +67,8 @@ export "browser" fn draw(which: i32) -> i32 {
     return 1;
 }
 
-export "browser" fn look() -> i32 {
-    let values = test_look();
+export "browser" fn look(which: i32) -> i32 {
+    let values = test_look(cast<i64>(which));
     engine::emit_look(values);
     return 1;
 }
@@ -93,12 +104,12 @@ fn rules_hold() -> bool {
     return s.cuts == 0 and s.melts == 0 and engine::scene_fingerprint(s) == empty;
 }
 
-fn shoot(dir: []u8) -> bool {
+fn shoot(dir: []u8, first: i64, last: i64) -> bool {
     let allocator = std::mem::page_allocator();
     var assets = engine::no_assets();
     assets.meshes = mesh_name;
-    assets.mesh_count = 1;
-    let look = test_look();
+    assets.mesh_count = engine::max_mesh_models();
+    let look = test_look(first);
     var done = true;
     comptime if std::target::is_windows() {
         var shots = engine::win_shots_open(assets, look, 640, 360);
@@ -106,7 +117,7 @@ fn shoot(dir: []u8) -> bool {
             print("plasma_beam: no GPU");
             return true;
         }
-        for 0..6 |which| {
+        for first..last |which| {
             var path = std::string::from_bytes_alloc(allocator, dir) catch return false;
             defer path.deinit(allocator);
             path.append_bytes_alloc(allocator, name_of(which)) catch return false;
@@ -122,7 +133,7 @@ fn shoot(dir: []u8) -> bool {
             print("plasma_beam: no GPU");
             return true;
         }
-        for 0..6 |which| {
+        for first..last |which| {
             var path = std::string::from_bytes_alloc(allocator, dir) catch return false;
             defer path.deinit(allocator);
             path.append_bytes_alloc(allocator, name_of(which)) catch return false;
@@ -138,16 +149,16 @@ fn shoot(dir: []u8) -> bool {
 
 pub fn main() -> std::process::Error!std::process::ExitStatus {
     comptime if std::target::is_native() {
-        if !rules_hold() {
+        if !rules_hold() or !engine::probe_mesh_limits() {
             print("plasma_beam: rules failed");
             return std::process::ExitStatus::Failure;
         }
         let dir = try std::process::arg(0);
         if str_eq(dir, "unit") { return std::process::ExitStatus::Success; }
-        for 0..6 |which| {
+        for 0..13 |which| {
             print(scene_hash(cast<i32>(which)));
         }
-        if !shoot(dir) {
+        if !shoot(dir, 0, 10) or !shoot(dir, 10, 11) or !shoot(dir, 11, 12) or !shoot(dir, 12, 13) {
             print("plasma_beam: failed");
             return std::process::ExitStatus::Failure;
         }
@@ -171,7 +182,7 @@ fn str_eq(a: []u8, b: []u8) -> bool {
     return true;
 }
 
-fn mesh_name(id: i64) -> []u8 { return "facade"; }
+fn mesh_name(id: i64) -> []u8 { return if id == 1023 { "facade" } else { "" }; }
 
 export "browser" fn fingerprint(which: i32) -> i64 { return scene_hash(which); }
 
@@ -181,8 +192,23 @@ fn scene_hash(which: i32) -> i64 {
     return engine::scene_fingerprint(frame.scene);
 }
 
-fn test_look() -> engine::Look {
+fn test_look(which: i64) -> engine::Look {
     var look = engine::default_look();
     look.sun_azimuth = 0.0;
+    if which >= 10 {
+        look.shade_style = engine::shade_style_physical();
+        look.shadow_size = 512;
+        look.shadow_range = 0.9;
+        look.fog_near = 0.0;
+        look.fog_density = 0.027;
+        look.fog_height_falloff = 0.18;
+        look.fog_mie = 0.5;
+        look.clip_far = if which == 12 { 5.0 } else { 45.0 };
+        if which >= 11 { look.shadow_cascade_range = 20.0; }
+        if which == 12 {
+            look.shadow_near = 0.4;
+            look.canopy = 0.3;
+        }
+    }
     return look;
 }

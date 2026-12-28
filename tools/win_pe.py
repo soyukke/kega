@@ -24,7 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import icon  # noqa: E402
 import win_shaders  # noqa: E402
 
-DEFAULT_STACK_MB = 16
+DEFAULT_STACK_MB = 32
 REQUIRED_DLL_CHARS = 0x0160  # HIGH_ENTROPY_VA | DYNAMIC_BASE | NX_COMPAT
 REQUIRED_GPU_EXPORTS = (
     "NvOptimusEnablement",

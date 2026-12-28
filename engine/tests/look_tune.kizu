@@ -35,6 +35,10 @@ fn tuned_look() -> engine::Look {
     look.shadow_near = 12.5;
     look.canopy = 0.75;
     look.canopy_range = 40.5;
+    look.fog_height_falloff = 0.125;
+    look.fog_mie = 0.5;
+    look.clip_far = 3200.0;
+    look.shadow_cascade_range = 190.0;
     return look;
 }
 
@@ -64,6 +68,20 @@ fn script(var frame: engine::Frame, i: i64) -> void {
         engine::set_mesh_fresnel(var frame.scene, 2.0);
         engine::set_mesh_fresnel(var frame.scene, -1.0);
     }
+}
+
+fn focus_transitions() -> bool {
+    var events = engine::new_events();
+    var active = engine::tell_input_focus(false, true, var events);
+    if !active or events.count != 1 or events.kind[0] != engine::event_input_focus() or events.a[0] != 1 { return false; }
+    active = engine::tell_input_focus(active, true, var events);
+    if events.count != 1 { return false; }
+    events.count = engine::max_events();
+    active = engine::tell_input_focus(active, false, var events);
+    if !active or events.count != engine::max_events() { return false; }
+    events.count = 0;
+    active = engine::tell_input_focus(active, false, var events);
+    return !active and events.count == 1 and events.kind[0] == engine::event_input_focus() and events.a[0] == 0;
 }
 
 fn check_rules() -> bool {
@@ -216,6 +234,21 @@ fn check_rules() -> bool {
     ok = ok and copy.fog_density == tuned.fog_density and copy.fog_sky == tuned.fog_sky and copy.sky_ambient == tuned.sky_ambient;
     ok = ok and copy.sky_ambient_color == tuned.sky_ambient_color and copy.sky_reflect == tuned.sky_reflect and copy.glow_mode == tuned.glow_mode;
     ok = ok and copy.glow_intensity == tuned.glow_intensity and copy.glow_bloom == tuned.glow_bloom;
+    ok = ok and day.clip_far == 1500.0 and day.fog_mie == 0.0 and day.fog_height_falloff == 0.0 and day.shadow_cascade_range == 0.0;
+    ok = ok and copy.clip_far == tuned.clip_far and copy.fog_mie == tuned.fog_mie and copy.fog_height_falloff == tuned.fog_height_falloff and copy.shadow_cascade_range == tuned.shadow_cascade_range;
+    ok = ok and engine::max_mesh_models() == 1024 and engine::max_mesh_materials() >= 5120;
+    ok = ok and engine::event_input_focus() == 39 and engine::event_music() == 38;
+    script(var frame, 0);
+    engine::allow_opaque_reordering(var frame.scene, true);
+    ok = ok and !engine::set_mesh_near_fade(var frame.scene, 1, 1, 0.0, 4.0);
+    ok = ok and !engine::set_mesh_near_fade(var frame.scene, 0, 3, 0.0, 4.0);
+    ok = ok and !engine::set_mesh_near_fade(var frame.scene, 0, 1, 0.0, 0.0001);
+    ok = ok and engine::set_mesh_near_fade(var frame.scene, 0, 1, 0.5, 1.0);
+    ok = ok and !engine::set_mesh_near_fade(var frame.scene, 0, 2, 0.0, 4.0);
+    ok = ok and engine::set_mesh_near_fade(var frame.scene, 1, 2, 0.0, 4.0);
+    ok = ok and engine::scene_fingerprint(frame.scene) != plain and engine::opt_count(frame.scene, 16) == 2;
+    script(var frame, 0);
+    ok = ok and engine::scene_fingerprint(frame.scene) == plain;
     return ok and copy.glow_threshold == tuned.glow_threshold and copy.glow_scale == tuned.glow_scale and copy.msaa == tuned.msaa and copy.sky_source == tuned.sky_source;
 }
 
@@ -271,6 +304,21 @@ fn print_script() -> void {
     }
 }
 
+export "browser" fn probe_asset() -> i32 {
+    var data = [2]u8{};
+    var bytes = data.as_mut_bytes();
+    if engine::web_read_asset(1, 1, var bytes) != 2 { return -1; }
+    return cast<i32>(bytes[0]) * 256 + cast<i32>(bytes[1]);
+}
+
+export "browser" fn probe_physical() -> void {
+    var look = tuned_look();
+    look.shade_style = engine::shade_style_physical();
+    look.shadow_size = 4096;
+    look.shadow_range = 20.0;
+    engine::emit_look(look);
+}
+
 export "browser" fn probe_look() -> void {
     let look = tuned_look();
     engine::emit_look(look);
@@ -319,7 +367,7 @@ export "browser" fn probe_emit(address: usize) -> void {
 
 pub fn main() -> std::process::Error!std::process::ExitStatus {
     comptime if std::target::is_native() {
-        if !check_rules() {
+        if !check_rules() or !focus_transitions() {
             print("look-tune native failed");
             return std::process::ExitStatus::Failure;
         }
