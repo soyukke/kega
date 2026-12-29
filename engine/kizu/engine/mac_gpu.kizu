@@ -2970,74 +2970,24 @@ pub struct Gpu {
     frame_ptr: usize,
 }
 
-pub struct ModelMaps {
-    pub normal_map: [5120]usize,
-    pub mr_map: [5120]usize,
-    pub ao_map: [5120]usize,
-    pub emissive_map: [5120]usize,
-    pub normal_scale: [5120]f32,
-    pub ao_strength: [5120]f32,
-}
-
-pub struct Models {
-    pub loaded: i64,
-    pub verts: [1024]usize,
-    pub index: [1024]usize,
-    pub morphs: [1024]usize,
-    pub morph_count: [1024]i64,
-    pub vert_count: [1024]i64,
-    pub color_start: [1024]i64,
-    pub first: [1024]i64,
-    pub parts: [1024]i64,
-    pub total: i64,
-    pub start: [5120]i64,
-    pub count: [5120]i64,
-    pub skin: [5120]usize,
-    pub maps_ptr: usize,
-    pub dyn_ptr: usize,
-    pub flags: [5120]i64,
-    value: [51200]f32,
-    detail: [20480]f32,
-    pbr: [61440]f32,
-    pbr_coat: [40960]f32,
-    center: [15360]f64,
-    bound_cx: [1024]f32,
-    bound_cy: [1024]f32,
-    bound_cz: [1024]f32,
-    bound_r: [1024]f32,
-}
-
-fn new_models() -> Models {
-    return Models { loaded: 0, verts: [1024]usize{}, index: [1024]usize{}, morphs: [1024]usize{}, morph_count: [1024]i64{}, vert_count: [1024]i64{}, color_start: [1024]i64{}, first: [1024]i64{}, parts: [1024]i64{}, total: 0, start: [5120]i64{}, count: [5120]i64{}, skin: [5120]usize{}, maps_ptr: 0, dyn_ptr: 0, flags: [5120]i64{}, value: [51200]f32{}, detail: [20480]f32{}, pbr: [61440]f32{}, pbr_coat: [40960]f32{}, center: [15360]f64{}, bound_cx: [1024]f32{}, bound_cy: [1024]f32{}, bound_cz: [1024]f32{}, bound_r: [1024]f32{} };
-}
-
 struct MacDynamicMeshes {
-    ring: [4096]usize,
-    cmd: [4096]usize,
-    slot: [1024]i64,
-    active: [1024]i64,
-}
-
-fn ensure_mac_dynamic_meshes(var models: Models) -> usize {
-    if models.dyn_ptr == 0 {
-        // SAFETY: calloc allocates one zeroed MacDynamicMeshes, freed in dynamic_meshes_done.
-        models.dyn_ptr = unsafe calloc(1, mem::size_of<MacDynamicMeshes>());
-    }
-    return models.dyn_ptr;
+    ring: [4]usize, cmd: [4]usize, slot: i64, active: i64,
 }
 
 fn mac_refresh_clear_centers(o: Objc, var models: Models, id: i64, data: []f32, count: i64) -> void {
-    if models.index[id] == 0 or !has_clear_part(read_only<Models>(var models), id) {
+    let entries = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const ModelEntry>>(models.entries), models.capacity);
+    let ranges = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const MaterialEntry>>(models.ranges), models.materials);
+    if entries[id].index == 0 or !has_clear_part(read_only<Models>(var models), id) {
         return;
     }
-    let address = send0(o, models.index[id], c"contents");
+    let address = send0(o, entries[id].index, c"contents");
     if address == 0 {
         return;
     }
     var total = 0;
-    let first = models.first[id];
-    for first..first + models.parts[id] |k| {
-        total = math::max<i64>(total, models.start[k] + models.count[k]);
+    let first = entries[id].first;
+    for first..first + entries[id].parts |k| {
+        total = math::max<i64>(total, ranges[k].start + ranges[k].count);
     }
     if total > 0 {
         let indices = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const u32>>(address), total);
@@ -3046,23 +2996,26 @@ fn mac_refresh_clear_centers(o: Objc, var models: Models, id: i64, data: []f32, 
 }
 
 pub fn gpu_update_mesh_vertices(o: Objc, var gpu: Gpu, id: i64, data: []f32) -> bool {
-    if id < 0 or id >= max_mesh_models() or gpu.device == 0 or gpu.meshes.verts[id] == 0 {
+    var entries = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<ModelEntry>>(gpu.meshes.entries), gpu.meshes.capacity);
+    if id < 0 or id >= gpu.meshes.capacity or gpu.device == 0 or entries[id].verts == 0 {
         return false;
     }
-    let vc = gpu.meshes.vert_count[id];
+    let vc = entries[id].vert_count;
     let n = mem::count<f32>(data);
     if vc <= 0 or n % 6 != 0 or n / 6 != vc {
         return false;
     }
-    let dyn_addr = ensure_mac_dynamic_meshes(var gpu.meshes);
+    if entries[id].dynamic == 0 {
+        entries[id].dynamic = unsafe calloc(1, mem::size_of<MacDynamicMeshes>());
+    }
+    let dyn_addr = entries[id].dynamic;
     if dyn_addr == 0 {
         return false;
     }
     // SAFETY: dyn_addr came from calloc(1, size_of<MacDynamicMeshes>()) and stays alive until dynamic_meshes_done.
     var dyn = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<MacDynamicMeshes>>(dyn_addr), 1);
-    let base = id * 4;
-    if dyn[0].ring[base] == 0 {
-        let orig = gpu.meshes.verts[id];
+    if dyn[0].ring[0] == 0 {
+        let orig = entries[id].verts;
         let src_ptr = send0(o, orig, c"contents");
         if src_ptr == 0 {
             return false;
@@ -3071,32 +3024,32 @@ pub fn gpu_update_mesh_vertices(o: Objc, var gpu: Gpu, id: i64, data: []f32) -> 
         var ok = true;
         for 0..4 |k| {
             let made = send3(o, gpu.device, c"newBufferWithBytes:length:options:", src_ptr, byte_len, 0);
-            dyn[0].ring[base + k] = made;
+            dyn[0].ring[k] = made;
             if made == 0 {
                 ok = false;
             }
         }
         if !ok {
             for 0..4 |k| {
-                if dyn[0].ring[base + k] != 0 {
-                    send0(o, dyn[0].ring[base + k], c"release");
-                    dyn[0].ring[base + k] = 0;
+                if dyn[0].ring[k] != 0 {
+                    send0(o, dyn[0].ring[k], c"release");
+                    dyn[0].ring[k] = 0;
                 }
             }
             return false;
         }
         send0(o, orig, c"release");
     }
-    let s = dyn[0].slot[id];
-    let inflight = dyn[0].cmd[base + s];
+    let s = dyn[0].slot;
+    let inflight = dyn[0].cmd[s];
     if inflight != 0 {
         send0(o, inflight, c"waitUntilCompleted");
         send0(o, inflight, c"release");
-        dyn[0].cmd[base + s] = 0;
+        dyn[0].cmd[s] = 0;
     }
-    dyn[0].active[id] = s;
-    dyn[0].slot[id] = (s + 1) % 4;
-    let target = dyn[0].ring[base + s];
+    dyn[0].active = s;
+    dyn[0].slot = (s + 1) % 4;
+    let target = dyn[0].ring[s];
     let dst_ptr = send0(o, target, c"contents");
     if dst_ptr == 0 {
         return false;
@@ -3106,23 +3059,19 @@ pub fn gpu_update_mesh_vertices(o: Objc, var gpu: Gpu, id: i64, data: []f32) -> 
     let extent = pack_vertices(data, var dst, vc);
     refresh_mesh_bounds(var gpu.meshes, id, extent);
     mac_refresh_clear_centers(o, var gpu.meshes, id, data, vc);
-    gpu.meshes.verts[id] = target;
+    entries[id].verts = target;
     return true;
 }
 
 fn dynamic_meshes_mark_submitted(o: Objc, var models: Models, scene: Scene, buffer: usize) -> void {
-    let dyn_addr = models.dyn_ptr;
-    if dyn_addr == 0 or buffer == 0 {
-        return;
-    }
-    // SAFETY: dyn_addr came from calloc(1, size_of<MacDynamicMeshes>()).
-    var dyn = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<MacDynamicMeshes>>(dyn_addr), 1);
+    let entries = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const ModelEntry>>(models.entries), models.capacity);
+    if buffer == 0 { return; }
     for 0..scene.meshes |i| {
         let id = cast<i64>(scene.gid[i]);
-        if id < 0 or id >= max_mesh_models() or dyn[0].ring[id * 4] == 0 {
-            continue;
-        }
-        let idx = id * 4 + dyn[0].active[id];
+        if id < 0 or id >= models.capacity or entries[id].dynamic == 0 { continue; }
+        var dyn = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<MacDynamicMeshes>>(entries[id].dynamic), 1);
+        if dyn[0].ring[0] == 0 { continue; }
+        let idx = dyn[0].active;
         if dyn[0].cmd[idx] == buffer {
             continue;
         }
@@ -3135,70 +3084,37 @@ fn dynamic_meshes_mark_submitted(o: Objc, var models: Models, scene: Scene, buff
 }
 
 pub fn dynamic_meshes_done(o: Objc, var gpu: Gpu) -> void {
-    let dyn_addr = gpu.meshes.dyn_ptr;
-    if dyn_addr == 0 {
-        return;
-    }
-    // SAFETY: dyn_addr came from calloc(1, size_of<MacDynamicMeshes>()).
-    var dyn = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<MacDynamicMeshes>>(dyn_addr), 1);
-    for 0..4096 |k| {
-        if dyn[0].cmd[k] != 0 {
-            send0(o, dyn[0].cmd[k], c"waitUntilCompleted");
-            send0(o, dyn[0].cmd[k], c"release");
-            dyn[0].cmd[k] = 0;
+    var entries = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<ModelEntry>>(gpu.meshes.entries), gpu.meshes.capacity);
+    for 0..gpu.meshes.capacity |id| {
+        let addr = entries[id].dynamic;
+        if addr == 0 { continue; }
+        var dyn = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<MacDynamicMeshes>>(addr), 1);
+        if dyn[0].ring[0] != 0 { entries[id].verts = 0; }
+        for 0..4 |k| {
+            if dyn[0].cmd[k] != 0 {
+                send0(o, dyn[0].cmd[k], c"waitUntilCompleted");
+                send0(o, dyn[0].cmd[k], c"release");
+            }
+            drop_obj(o, dyn[0].ring[k]);
         }
+        unsafe free(addr);
+        entries[id].dynamic = 0;
     }
-    for 0..max_mesh_models() |id| {
-        if dyn[0].ring[id * 4] != 0 {
-            gpu.meshes.verts[id] = 0;
-        }
-    }
-    for 0..4096 |k| {
-        if dyn[0].ring[k] != 0 {
-            send0(o, dyn[0].ring[k], c"release");
-            dyn[0].ring[k] = 0;
-        }
-    }
-    // SAFETY: dyn_addr was allocated by calloc and is cleared immediately after free.
-    unsafe free(dyn_addr);
-    gpu.meshes.dyn_ptr = 0;
-}
-
-fn ensure_model_maps(var models: Models) -> usize {
-    if models.maps_ptr == 0 {
-        models.maps_ptr = unsafe calloc(1, mem::size_of<ModelMaps>());
-    }
-    return models.maps_ptr;
 }
 
 pub fn model_map_tex(models: Models, k: i64, slot: i64) -> usize {
-    if models.maps_ptr == 0 {
-        return 0;
-    }
-    // SAFETY: maps_ptr came from heap_zeroed(size_of<ModelMaps>()) and stays alive for process lifetime.
-    let maps = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const ModelMaps>>(models.maps_ptr), 1);
-    if slot == 0 {
-        return maps[0].normal_map[k];
-    }
-    if slot == 1 {
-        return maps[0].mr_map[k];
-    }
-    if slot == 2 {
-        return maps[0].ao_map[k];
-    }
-    return maps[0].emissive_map[k];
+    let ranges = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const MaterialEntry>>(models.ranges), models.materials);
+    if k < 0 or k >= models.total { return 0; }
+    if slot == 0 { return ranges[k].normal_map; }
+    if slot == 1 { return ranges[k].mr_map; }
+    if slot == 2 { return ranges[k].ao_map; }
+    return ranges[k].emissive_map;
 }
 
 fn model_map_scale(models: Models, k: i64, which: i64) -> f32 {
-    if models.maps_ptr == 0 {
-        return 0.0;
-    }
-    // SAFETY: maps_ptr came from heap_zeroed(size_of<ModelMaps>()) and stays alive for process lifetime.
-    let maps = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const ModelMaps>>(models.maps_ptr), 1);
-    if which == 0 {
-        return maps[0].normal_scale[k];
-    }
-    return maps[0].ao_strength[k];
+    let ranges = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const MaterialEntry>>(models.ranges), models.materials);
+    if which == 0 { return ranges[k].normal_scale; }
+    return ranges[k].ao_strength;
 }
 
 fn word(bytes: []u8, at: i64) -> i64 {
@@ -3245,54 +3161,51 @@ fn mesh_vertex_bytes(vertices: i64, version: i64) -> i64 {
 }
 
 fn model_parts(var models: Models, id: i64, bytes: []u8, skins: [256]usize) -> void {
+    var entries = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<ModelEntry>>(models.entries), models.capacity);
+    var ranges = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<MaterialEntry>>(models.ranges), models.materials);
     let version = word(bytes, 4);
     let parts = word(bytes, 8);
-    models.first[id] = models.total;
-    if version == 4 { models.color_start[id] = word(bytes, 16) * 8; }
-    models.parts[id] = parts;
+    entries[id].first = models.total;
+    if version == 4 { entries[id].color_start = word(bytes, 16) * 8; }
+    entries[id].parts = parts;
     for 0..parts |n| {
         let k = models.total + n;
         let from = 24 + n * 64;
-        models.start[k] = word(bytes, from);
-        models.count[k] = word(bytes, from + 4);
+        ranges[k].start = word(bytes, from);
+        ranges[k].count = word(bytes, from + 4);
         let picture = word(bytes, from + 8);
         if picture >= 1 and picture <= 255 {
-            models.skin[k] = skins[picture - 1];
+            ranges[k].skin = skins[picture - 1];
         }
-        models.flags[k] = word(bytes, from + 12);
+        ranges[k].flags = word(bytes, from + 12);
         for 0..10 |j| {
-            models.value[k * 10 + j] = cast<f32>(signed(bytes, from + 16 + j * 4));
+            ranges[k].value[j] = cast<f32>(signed(bytes, from + 16 + j * 4));
         }
         if version >= 3 {
             let maps_word = word(bytes, from + 56);
             let scales_word = word(bytes, from + 60);
             if maps_word != 0 {
-                let maddr = ensure_model_maps(var models);
-                if maddr != 0 {
-                    // SAFETY: maddr came from heap_zeroed(size_of<ModelMaps>()).
-                    var maps = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<ModelMaps>>(maddr), 1);
-                    let ni = maps_word % 256;
-                    let mi = (maps_word / 256) % 256;
-                    let ai = (maps_word / 65536) % 256;
-                    let ei = (maps_word / 16777216) % 256;
-                    if ni >= 1 and ni <= 255 {
-                        maps[0].normal_map[k] = skins[ni - 1];
-                    }
-                    if mi >= 1 and mi <= 255 {
-                        maps[0].mr_map[k] = skins[mi - 1];
-                    }
-                    if ai >= 1 and ai <= 255 {
-                        maps[0].ao_map[k] = skins[ai - 1];
-                    }
-                    if ei >= 1 and ei <= 255 {
-                        maps[0].emissive_map[k] = skins[ei - 1];
-                    }
-                    maps[0].normal_scale[k] = cast<f32>(cast<f64>(scales_word % 65536) / 1000.0);
-                    maps[0].ao_strength[k] = cast<f32>(cast<f64>((scales_word / 65536) % 65536) / 1000.0);
+                let ni = maps_word % 256;
+                let mi = (maps_word / 256) % 256;
+                let ai = (maps_word / 65536) % 256;
+                let ei = (maps_word / 16777216) % 256;
+                if ni >= 1 and ni <= 255 {
+                    ranges[k].normal_map = skins[ni - 1];
                 }
+                if mi >= 1 and mi <= 255 {
+                    ranges[k].mr_map = skins[mi - 1];
+                }
+                if ai >= 1 and ai <= 255 {
+                    ranges[k].ao_map = skins[ai - 1];
+                }
+                if ei >= 1 and ei <= 255 {
+                    ranges[k].emissive_map = skins[ei - 1];
+                }
+                ranges[k].normal_scale = cast<f32>(cast<f64>(scales_word % 65536) / 1000.0);
+                ranges[k].ao_strength = cast<f32>(cast<f64>((scales_word / 65536) % 65536) / 1000.0);
             }
         }
-        if models.flags[k] % 2 == 1 {
+        if ranges[k].flags % 2 == 1 {
             part_center(var models, k, bytes, 24 + parts * 64);
         }
     }
@@ -3302,11 +3215,13 @@ fn model_parts(var models: Models, id: i64, bytes: []u8, skins: [256]usize) -> v
 }
 
 pub fn plain_part(var models: Models, id: i64, var m: MeshData, compat: bool) -> void {
+    var entries = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<ModelEntry>>(models.entries), models.capacity);
+    var ranges = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<MaterialEntry>>(models.ranges), models.materials);
     let prefix = mesh_legacy_prefix(var m);
     let pbr_count = mesh_pbr_count(var m);
     let parts = prefix + pbr_count;
-    models.first[id] = models.total;
-    models.parts[id] = parts;
+    entries[id].first = models.total;
+    entries[id].parts = parts;
     let detail = mesh_detail_values(m.detail_scale, m.detail_bump, m.detail_rough, m.detail_kind, m.detail_axis);
     for 0..parts |offset| {
         let k = models.total + offset;
@@ -3319,12 +3234,12 @@ pub fn plain_part(var models: Models, id: i64, var m: MeshData, compat: bool) ->
         if slot + 1 < pbr_count {
             end = m.pbr_start[slot + 1];
         }
-        models.start[k] = start;
-        models.count[k] = end - start;
-        models.skin[k] = 0;
-        models.flags[k] = 16;
+        ranges[k].start = start;
+        ranges[k].count = end - start;
+        ranges[k].skin = 0;
+        ranges[k].flags = 16;
         if m.two_sided {
-            models.flags[k] = 18;
+            ranges[k].flags = 18;
         }
         var albedo = math::clamp<i64>(m.color, 0, 0xFFFFFF);
         var metallic = math::clamp<f64>(m.metallic, 0.0, 1.0);
@@ -3338,23 +3253,23 @@ pub fn plain_part(var models: Models, id: i64, var m: MeshData, compat: bool) ->
             roughness = material[2];
             emissive = cast<i64>(material[3]);
             emission = material[4];
-            models.pbr[k * 12] = cast<f32>(1.0);
+            ranges[k].pbr[0] = cast<f32>(1.0);
             for 0..8 |j| {
-                models.pbr[k * 12 + 1 + j] = cast<f32>(material[5 + j]);
+                ranges[k].pbr[1 + j] = cast<f32>(material[5 + j]);
             }
             let pm = m.pbr_material[slot];
-            models.pbr_coat[k * 8] = cast<f32>(math::clamp<f64>(pm.clearcoat, 0.0, 1.0));
-            models.pbr_coat[k * 8 + 1] = cast<f32>(math::clamp<f64>(pm.clearcoat_roughness, 0.04, 1.0));
-            models.pbr_coat[k * 8 + 2] = cast<f32>(math::clamp<f64>(pm.subsurface, 0.0, 1.0));
-            models.pbr_coat[k * 8 + 3] = cast<f32>(0.0);
+            ranges[k].pbr_coat[0] = cast<f32>(math::clamp<f64>(pm.clearcoat, 0.0, 1.0));
+            ranges[k].pbr_coat[1] = cast<f32>(math::clamp<f64>(pm.clearcoat_roughness, 0.04, 1.0));
+            ranges[k].pbr_coat[2] = cast<f32>(math::clamp<f64>(pm.subsurface, 0.0, 1.0));
+            ranges[k].pbr_coat[3] = cast<f32>(0.0);
             let sc = math::clamp<i64>(pm.subsurface_color, 0, 0xFFFFFF);
-            models.pbr_coat[k * 8 + 4] = cast<f32>(linear((sc / 65536) % 256));
-            models.pbr_coat[k * 8 + 5] = cast<f32>(linear((sc / 256) % 256));
-            models.pbr_coat[k * 8 + 6] = cast<f32>(linear(sc % 256));
-            models.pbr_coat[k * 8 + 7] = cast<f32>(0.0);
+            ranges[k].pbr_coat[4] = cast<f32>(linear((sc / 65536) % 256));
+            ranges[k].pbr_coat[5] = cast<f32>(linear((sc / 256) % 256));
+            ranges[k].pbr_coat[6] = cast<f32>(linear(sc % 256));
+            ranges[k].pbr_coat[7] = cast<f32>(0.0);
         }
         for 0..10 |j| {
-            models.value[k * 10 + j] = cast<f32>(0.0);
+            ranges[k].value[j] = cast<f32>(0.0);
         }
         for 0..3 |c| {
             let channel = (albedo >> (16 - c * 8)) % 256;
@@ -3363,14 +3278,14 @@ pub fn plain_part(var models: Models, id: i64, var m: MeshData, compat: bool) ->
             if compat {
                 base = godot_linear(cast<f64>(channel) / 255.0);
             }
-            models.value[k * 10 + c] = cast<f32>(base);
-            models.value[k * 10 + 4 + c] = cast<f32>(linear(glow) * emission);
+            ranges[k].value[c] = cast<f32>(base);
+            ranges[k].value[4 + c] = cast<f32>(linear(glow) * emission);
         }
-        models.value[k * 10 + 3] = cast<f32>(1.0);
-        models.value[k * 10 + 7] = cast<f32>(metallic);
-        models.value[k * 10 + 8] = cast<f32>(roughness);
+        ranges[k].value[3] = cast<f32>(1.0);
+        ranges[k].value[7] = cast<f32>(metallic);
+        ranges[k].value[8] = cast<f32>(roughness);
         for 0..4 |j| {
-            models.detail[k * 4 + j] = cast<f32>(detail[j]);
+            ranges[k].detail[j] = cast<f32>(detail[j]);
         }
     }
     model_bounds_data(var models, id, var m);
@@ -3379,6 +3294,7 @@ pub fn plain_part(var models: Models, id: i64, var m: MeshData, compat: bool) ->
 }
 
 fn model_bounds_bytes(var models: Models, id: i64, bytes: []u8, vertices: i64, vertices_at: i64) -> void {
+    var entries = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<ModelEntry>>(models.entries), models.capacity);
     var min_x = 1.0e30;
     var min_y = 1.0e30;
     var min_z = 1.0e30;
@@ -3420,13 +3336,14 @@ fn model_bounds_bytes(var models: Models, id: i64, bytes: []u8, vertices: i64, v
             max_d2 = d2;
         }
     }
-    models.bound_cx[id] = cast<f32>(cx);
-    models.bound_cy[id] = cast<f32>(cy);
-    models.bound_cz[id] = cast<f32>(cz);
-    models.bound_r[id] = cast<f32>(math::sqrt<f64>(max_d2) * 1.02 + 0.05);
+    entries[id].bound_cx = cast<f32>(cx);
+    entries[id].bound_cy = cast<f32>(cy);
+    entries[id].bound_cz = cast<f32>(cz);
+    entries[id].bound_r = cast<f32>(math::sqrt<f64>(max_d2) * 1.02 + 0.05);
 }
 
 fn model_bounds_data(var models: Models, id: i64, var m: MeshData) -> void {
+    var entries = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<ModelEntry>>(models.entries), models.capacity);
     var min_x = 1.0e30;
     var min_y = 1.0e30;
     var min_z = 1.0e30;
@@ -3460,18 +3377,19 @@ fn model_bounds_data(var models: Models, id: i64, var m: MeshData) -> void {
             max_d2 = d2;
         }
     }
-    models.bound_cx[id] = cast<f32>(cx);
-    models.bound_cy[id] = cast<f32>(cy);
-    models.bound_cz[id] = cast<f32>(cz);
-    models.bound_r[id] = cast<f32>(math::sqrt<f64>(max_d2) * 1.02 + 0.05);
+    entries[id].bound_cx = cast<f32>(cx);
+    entries[id].bound_cy = cast<f32>(cy);
+    entries[id].bound_cz = cast<f32>(cz);
+    entries[id].bound_r = cast<f32>(math::sqrt<f64>(max_d2) * 1.02 + 0.05);
 }
 
 fn part_center(var models: Models, k: i64, bytes: []u8, vertices_at: i64) -> void {
+    var ranges = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<MaterialEntry>>(models.ranges), models.materials);
     let indices_at = vertices_at + mesh_vertex_bytes(word(bytes, 16), word(bytes, 4));
     var low = [3]f64{ 1.0e30, 1.0e30, 1.0e30 };
     var high = [3]f64{ -1.0e30, -1.0e30, -1.0e30 };
-    for 0..models.count[k] |j| {
-        let at = indices_at + (models.start[k] + j) * 4;
+    for 0..ranges[k].count |j| {
+        let at = indices_at + (ranges[k].start + j) * 4;
         if at + 4 > mem::len(bytes) {
             break;
         }
@@ -3486,7 +3404,7 @@ fn part_center(var models: Models, k: i64, bytes: []u8, vertices_at: i64) -> voi
     }
     for 0..3 |c| {
         if low[c] <= high[c] {
-            models.center[k * 3 + c] = (low[c] + high[c]) / 2.0;
+            ranges[k].center[c] = (low[c] + high[c]) / 2.0;
         }
     }
 }
@@ -3504,11 +3422,12 @@ fn f32_at(bytes: []u8, at: i64) -> f64 {
 }
 
 pub fn part_world(models: Models, scene: Scene, i: i64, k: i64) -> [3]f64 {
+    let ranges = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const MaterialEntry>>(models.ranges), models.materials);
     let s = cast<f64>(scene.gscale[i]) / 100000000.0;
     var out = [3]f64{ cast<f64>(scene.gx[i]) / 1000.0, cast<f64>(scene.gy[i]) / 1000.0, cast<f64>(scene.gz[i]) / 1000.0 };
     for 0..3 |row| {
         for 0..3 |col| {
-            out[row] = out[row] + cast<f64>(scene.gbasis[i * 9 + row * 3 + col]) * s * models.center[k * 3 + col];
+            out[row] = out[row] + cast<f64>(scene.gbasis[i * 9 + row * 3 + col]) * s * ranges[k].center[col];
         }
     }
     return out;
@@ -3798,12 +3717,13 @@ fn mesh_place_indexed(scene: Scene, i: i64, idx_addr: usize) -> [288]f32 {
 }
 
 fn fill_morph_part_indexed(models: Models, scene: Scene, mesh_i: i64, id: i64, idx_addr: usize, var part: [288]f32) -> void {
+    let entries = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const ModelEntry>>(models.entries), models.capacity);
     if idx_addr == 0 or mesh_i < 0 or mesh_i >= 4096 {
         fill_morph_part(models, scene, mesh_i, id, var part);
         return;
     }
-    let mcount = models.morph_count[id];
-    if mcount <= 0 or models.morphs[id] == 0 {
+    let mcount = entries[id].morph_count;
+    if mcount <= 0 or entries[id].morphs == 0 {
         return;
     }
     let idx = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const SceneIndex>>(idx_addr), 1);
@@ -3825,7 +3745,7 @@ fn fill_morph_part_indexed(models: Models, scene: Scene, mesh_i: i64, id: i64, i
     }
     if any_active {
         part[40] = cast<f32>(mcount);
-        part[41] = cast<f32>(models.vert_count[id]);
+        part[41] = cast<f32>(entries[id].vert_count);
     }
 }
 
@@ -3885,8 +3805,9 @@ fn mesh_place(scene: Scene, i: i64) -> [288]f32 {
 }
 
 fn fill_morph_part(models: Models, scene: Scene, mesh_i: i64, id: i64, var part: [288]f32) -> void {
-    let mcount = models.morph_count[id];
-    if mcount <= 0 or models.morphs[id] == 0 {
+    let entries = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const ModelEntry>>(models.entries), models.capacity);
+    let mcount = entries[id].morph_count;
+    if mcount <= 0 or entries[id].morphs == 0 {
         return;
     }
     var any_active = false;
@@ -3904,7 +3825,7 @@ fn fill_morph_part(models: Models, scene: Scene, mesh_i: i64, id: i64, var part:
     }
     if any_active {
         part[40] = cast<f32>(mcount);
-        part[41] = cast<f32>(models.vert_count[id]);
+        part[41] = cast<f32>(entries[id].vert_count);
     }
 }
 
@@ -3916,16 +3837,19 @@ fn mesh_mirrored(part: [16]f32) -> bool {
 }
 
 fn part_cut(models: Models, k: i64) -> bool {
-    return (models.flags[k] / 32) % 2 == 1;
+    let ranges = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const MaterialEntry>>(models.ranges), models.materials);
+    return (ranges[k].flags / 32) % 2 == 1;
 }
 
 fn part_relief(models: Models, k: i64) -> bool {
-    return (models.flags[k] / 64) % 2 == 1;
+    let ranges = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const MaterialEntry>>(models.ranges), models.materials);
+    return (ranges[k].flags / 64) % 2 == 1;
 }
 
 fn mesh_sides(models: Models, k: i64, part: [288]f32) -> i64 {
+    let ranges = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const MaterialEntry>>(models.ranges), models.materials);
     var sides = 0;
-    if (models.flags[k] / 2) % 2 == 0 and part[72] == 0.0 and part[74] == 0.0 {
+    if (ranges[k].flags / 2) % 2 == 0 and part[72] == 0.0 and part[74] == 0.0 {
         sides = 2;
     }
     var pose = [16]f32{};
@@ -3937,43 +3861,44 @@ fn mesh_sides(models: Models, k: i64, part: [288]f32) -> i64 {
 }
 
 fn part_fill_indexed(models: Models, scene: Scene, i: i64, k: i64, compat: bool, idx_addr: usize, var part: [288]f32) -> void {
+    let entries = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const ModelEntry>>(models.entries), models.capacity);
+    let ranges = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const MaterialEntry>>(models.ranges), models.materials);
     let tint = mesh_tint(scene, i, compat);
     let raw_glow = cast<i64>(scene.gglow[i]);
     let glow = cast<f64>(raw_glow) / 1000.0;
-    let v = k * 10;
     for 0..3 |c| {
         if raw_glow < 0 {
             let heat = cast<f64>(-raw_glow - 1) / 1000.0;
-            part[16 + c] = models.value[v + c];
-            part[20 + c] = cast<f32>(cast<f64>(models.value[v + 4 + c]) * tint[c] * heat);
+            part[16 + c] = ranges[k].value[c];
+            part[20 + c] = cast<f32>(cast<f64>(ranges[k].value[4 + c]) * tint[c] * heat);
         } else if glow > 0.0 {
-            part[16 + c] = models.value[v + c];
+            part[16 + c] = ranges[k].value[c];
             part[20 + c] = cast<f32>(tint[c] * glow);
         } else {
-            part[16 + c] = cast<f32>(cast<f64>(models.value[v + c]) * tint[c]);
-            part[20 + c] = models.value[v + 4 + c];
+            part[16 + c] = cast<f32>(cast<f64>(ranges[k].value[c]) * tint[c]);
+            part[20 + c] = ranges[k].value[4 + c];
         }
     }
-    part[19] = models.value[v + 3];
-    part[24] = if part_relief(models, k) { -models.value[v + 7] } else { models.value[v + 7] };
-    part[25] = models.value[v + 8];
-    part[26] = models.value[v + 9];
-    part[27] = cast<f32>((models.flags[k] / 4) % 2);
+    part[19] = ranges[k].value[3];
+    part[24] = if part_relief(models, k) { -ranges[k].value[7] } else { ranges[k].value[7] };
+    part[25] = ranges[k].value[8];
+    part[26] = ranges[k].value[9];
+    part[27] = cast<f32>((ranges[k].flags / 4) % 2);
     part[28] = cast<f32>(cast<f64>(scene.gspecular[i]) / 1000.0);
     part[29] = cast<f32>(cast<f64>(mesh_fresnel(scene, i)) / 1000.0);
-    part[30] = cast<f32>((models.flags[k] / 16) % 2);
+    part[30] = cast<f32>((ranges[k].flags / 16) % 2);
     if model_map_tex(models, k, 0) != 0 {
         part[42] = model_map_scale(models, k, 0);
     }
     if model_map_tex(models, k, 2) != 0 {
         part[43] = model_map_scale(models, k, 1);
     }
-    if models.pbr[k * 12] > cast<f32>(0.0) {
+    if ranges[k].pbr[0] > cast<f32>(0.0) {
         for 0..12 |j| {
-            part[44 + j] = models.pbr[k * 12 + j];
+            part[44 + j] = ranges[k].pbr[j];
         }
         for 0..8 |j| {
-            part[56 + j] = models.pbr_coat[k * 8 + j];
+            part[56 + j] = ranges[k].pbr_coat[j];
         }
     }
     if idx_addr != 0 and i >= 0 and i < 4096 {
@@ -4022,14 +3947,14 @@ fn part_fill_indexed(models: Models, scene: Scene, i: i64, k: i64, compat: bool,
         }
     }
     if part_cut(models, k) {
-        part[274] = cast<f32>(cast<f64>((models.flags[k] / 256) % 256) / 255.0);
+        part[274] = cast<f32>(cast<f64>((ranges[k].flags / 256) % 256) / 255.0);
     }
-    part[75] = cast<f32>(models.color_start[cast<i64>(scene.gid[i])]);
-    part[275] = cast<f32>(cast<f64>((models.flags[k] / 65536) % 256) / 255.0);
-    part[67] = cast<f32>(cast<f64>((models.flags[k] / 16777216) % 128) / 20.0);
-    if (models.flags[k] / 16) % 2 == 1 {
+    part[75] = cast<f32>(entries[cast<i64>(scene.gid[i])].color_start);
+    part[275] = cast<f32>(cast<f64>((ranges[k].flags / 65536) % 256) / 255.0);
+    part[67] = cast<f32>(cast<f64>((ranges[k].flags / 16777216) % 128) / 20.0);
+    if (ranges[k].flags / 16) % 2 == 1 {
         for 0..4 |j| {
-            part[j * 4 + 3] = models.detail[k * 4 + j];
+            part[j * 4 + 3] = ranges[k].detail[j];
         }
     }
 }
@@ -4152,6 +4077,8 @@ fn straight_texture(o: Objc, gpu: Gpu, image: usize) -> usize {
 }
 
 pub fn load_meshes(o: Objc, var gpu: Gpu, dir: usize, names: fn(i64) -> []u8, count: i64) -> void {
+    if !reserve_models(var gpu.meshes, count) { return; }
+    var entries = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<ModelEntry>>(gpu.meshes.entries), gpu.meshes.capacity);
     // SAFETY: loads a system framework by its path; 0 when it is missing.
     let kit = unsafe dlopen(c"/System/Library/Frameworks/MetalKit.framework/MetalKit", 2);
     var loader: usize = 0;
@@ -4163,9 +4090,9 @@ pub fn load_meshes(o: Objc, var gpu: Gpu, dir: usize, names: fn(i64) -> []u8, co
         linear_options = skin_options(o, kit, false);
     }
     var pictures = new_pictures();
-    for 0..math::min<i64>(count, max_mesh_models()) |id| {
+    for 0..count |id| {
         let name = names(id);
-        if mem::len(name) == 0 or gpu.meshes.verts[id] != 0 {
+        if mem::len(name) == 0 or entries[id].verts != 0 {
             continue;
         }
         let path = send1(o, send1(o, dir, c"stringByAppendingPathComponent:", string(o, name)), c"stringByAppendingPathExtension:", cstring(o, c"mesh"));
@@ -4189,7 +4116,7 @@ pub fn load_meshes(o: Objc, var gpu: Gpu, dir: usize, names: fn(i64) -> []u8, co
         let vertex_bytes = mesh_vertex_bytes(vertices, version);
         let indices_at = vertices_at + vertex_bytes;
         var image_at = indices_at + indices * 4;
-        if word(bytes, 0) != 1213418827 or (version < 1 or version > 4) or image_at > length or vertices == 0 or indices == 0 or gpu.meshes.total + parts > max_mesh_materials() {
+        if word(bytes, 0) != 1213418827 or (version < 1 or version > 4) or image_at > length or vertices == 0 or indices == 0 or !reserve_materials(var gpu.meshes, parts) {
             continue;
         }
         var skins = [256]usize{};
@@ -4224,17 +4151,17 @@ pub fn load_meshes(o: Objc, var gpu: Gpu, dir: usize, names: fn(i64) -> []u8, co
             }
             image_at = image_at + 4 + (size + 3) / 4 * 4;
         }
-        gpu.meshes.verts[id] = send3(o, gpu.device, c"newBufferWithBytes:length:options:", at + cast<usize>(vertices_at), cast<usize>(vertex_bytes), 0);
-        gpu.meshes.index[id] = send3(o, gpu.device, c"newBufferWithBytes:length:options:", at + cast<usize>(indices_at), cast<usize>(indices * 4), 0);
-        gpu.meshes.vert_count[id] = vertices;
-        gpu.meshes.morph_count[id] = 0;
-        gpu.meshes.morphs[id] = 0;
+        entries[id].verts = send3(o, gpu.device, c"newBufferWithBytes:length:options:", at + cast<usize>(vertices_at), cast<usize>(vertex_bytes), 0);
+        entries[id].index = send3(o, gpu.device, c"newBufferWithBytes:length:options:", at + cast<usize>(indices_at), cast<usize>(indices * 4), 0);
+        entries[id].vert_count = vertices;
+        entries[id].morph_count = 0;
+        entries[id].morphs = 0;
         if version >= 2 and image_at + 4 <= length {
             let mcount = word(bytes, image_at);
             let mbytes = mcount * vertices * 24;
             if mcount > 0 and mcount <= 8 and image_at + 4 + mbytes <= length {
-                gpu.meshes.morphs[id] = send3(o, gpu.device, c"newBufferWithBytes:length:options:", at + cast<usize>(image_at + 4), cast<usize>(mbytes), 0);
-                gpu.meshes.morph_count[id] = mcount;
+                entries[id].morphs = send3(o, gpu.device, c"newBufferWithBytes:length:options:", at + cast<usize>(image_at + 4), cast<usize>(mbytes), 0);
+                entries[id].morph_count = mcount;
             }
         }
         model_parts(var gpu.meshes, id, bytes, skins);
@@ -4245,7 +4172,9 @@ pub fn load_meshes(o: Objc, var gpu: Gpu, dir: usize, names: fn(i64) -> []u8, co
 }
 
 pub fn make_meshes(o: Objc, var gpu: Gpu) -> void {
-    let count = math::min<i64>(gpu.look.mesh_data_count, max_mesh_models());
+    if !reserve_models(var gpu.meshes, gpu.look.mesh_data_count) { return; }
+    var entries = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<ModelEntry>>(gpu.meshes.entries), gpu.meshes.capacity);
+    let count = gpu.look.mesh_data_count;
     if count <= 0 {
         return;
     }
@@ -4257,7 +4186,7 @@ pub fn make_meshes(o: Objc, var gpu: Gpu) -> void {
     var m = bx.borrow_mut();
     let make = gpu.look.mesh_data;
     for 0..count |id| {
-        if gpu.meshes.verts[id] != 0 or gpu.meshes.total >= max_mesh_materials() {
+        if entries[id].verts != 0 {
             continue;
         }
         mesh_reset(var m);
@@ -4268,17 +4197,16 @@ pub fn make_meshes(o: Objc, var gpu: Gpu) -> void {
         if m.vertices < 3 or m.indices < 3 {
             continue;
         }
-        if gpu.meshes.total + mesh_legacy_prefix(var m) + mesh_pbr_count(var m) > max_mesh_materials() {
-            print("mesh_data: 材質スロットの上限を超えた形を作らなかった");
+        if !reserve_materials(var gpu.meshes, mesh_legacy_prefix(var m) + mesh_pbr_count(var m)) {
             continue;
         }
         {
             let points = m.v.as_slice();
             let order = m.index.as_slice();
-            gpu.meshes.verts[id] = send3(o, gpu.device, c"newBufferWithBytes:length:options:", address_of_floats(points), cast<usize>(m.vertices * 32), 0);
-            gpu.meshes.index[id] = send3(o, gpu.device, c"newBufferWithBytes:length:options:", address_of_indices(order), cast<usize>(m.indices * 4), 0);
+            entries[id].verts = send3(o, gpu.device, c"newBufferWithBytes:length:options:", address_of_floats(points), cast<usize>(m.vertices * 32), 0);
+            entries[id].index = send3(o, gpu.device, c"newBufferWithBytes:length:options:", address_of_indices(order), cast<usize>(m.indices * 4), 0);
         }
-        gpu.meshes.vert_count[id] = m.vertices;
+        entries[id].vert_count = m.vertices;
         plain_part(var gpu.meshes, id, var m, shade_compatibility(gpu.look));
     }
 }
@@ -4432,38 +4360,22 @@ fn collect_unique_handle(var seen: array::Array<usize>, h: usize) -> void {
 }
 
 fn release_models(o: Objc, var models: Models) -> void {
+    let entries = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const ModelEntry>>(models.entries), models.capacity);
+    let ranges = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const MaterialEntry>>(models.ranges), models.materials);
     let allocator = mem::page_allocator();
     var seen = array::new_alloc<usize>(allocator);
     defer seen.deinit(allocator);
-    for 0..max_mesh_models() |id| {
-        drop_obj(o, models.verts[id]);
-        drop_obj(o, models.index[id]);
-        drop_obj(o, models.morphs[id]);
-        models.verts[id] = 0;
-        models.index[id] = 0;
-        models.morphs[id] = 0;
-        models.morph_count[id] = 0;
-        models.vert_count[id] = 0;
-        models.color_start[id] = 0;
+    for 0..models.capacity |id| {
+        drop_obj(o, entries[id].verts);
+        drop_obj(o, entries[id].index);
+        drop_obj(o, entries[id].morphs);
     }
-    for 0..max_mesh_materials() |k| {
-        collect_unique_handle(var seen, models.skin[k]);
-        models.skin[k] = 0;
-    }
-    if models.maps_ptr != 0 {
-        let mp = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<ModelMaps>>(models.maps_ptr), 1);
-        for 0..max_mesh_materials() |k| {
-            collect_unique_handle(var seen, mp[0].normal_map[k]);
-            collect_unique_handle(var seen, mp[0].mr_map[k]);
-            collect_unique_handle(var seen, mp[0].ao_map[k]);
-            collect_unique_handle(var seen, mp[0].emissive_map[k]);
-            mp[0].normal_map[k] = 0;
-            mp[0].mr_map[k] = 0;
-            mp[0].ao_map[k] = 0;
-            mp[0].emissive_map[k] = 0;
-        }
-        unsafe free(models.maps_ptr);
-        models.maps_ptr = 0;
+    for 0..models.total |k| {
+        collect_unique_handle(var seen, ranges[k].skin);
+        collect_unique_handle(var seen, ranges[k].normal_map);
+        collect_unique_handle(var seen, ranges[k].mr_map);
+        collect_unique_handle(var seen, ranges[k].ao_map);
+        collect_unique_handle(var seen, ranges[k].emissive_map);
     }
     {
         let uniq = seen.as_slice();
@@ -4471,8 +4383,7 @@ fn release_models(o: Objc, var models: Models) -> void {
             drop_obj(o, uniq[i]);
         }
     }
-    models.total = 0;
-    models.loaded = 0;
+    free_tables(var models);
 }
 
 fn drop_slot(o: Objc, var obj: usize) -> void {
@@ -5653,15 +5564,14 @@ fn shape_alpha(scene: Scene, i: i64) -> f64 {
 }
 
 pub fn new_batch() -> Batch {
-    return Batch { starts: [5]i64{}, counts: [5]i64{}, clear: [8192]i32{}, clears: 0, clear_limit: 1024 };
+    return Batch { starts: [5]i64{}, counts: [5]i64{}, clear: [8192]i64{}, clears: 0, clear_limit: 1024 };
 }
 
 fn puff_meta_of(puffs: PuffFrame) -> PuffMeta {
     return PuffMeta { start: puffs.start, count: puffs.count, blend: puffs.blend, center: puffs.center, vol: puffs.vol, groups: puffs.groups, total: puffs.total };
 }
 
-fn fill_batch_into(scene: Scene, models: Models, eye: [3]f64, front: [3]f64, puffs: PuffMeta, idx_addr: usize, var data: []f32) -> Batch {
-    var batch = new_batch();
+fn fill_batch_into(scene: Scene, models: Models, eye: [3]f64, front: [3]f64, puffs: PuffMeta, idx_addr: usize, var data: []f32, var batch: Batch) -> void {
     var k = 0;
     for 0..4 |shape| {
         batch.starts[shape] = k;
@@ -5688,12 +5598,13 @@ fn fill_batch_into(scene: Scene, models: Models, eye: [3]f64, front: [3]f64, puf
             k = put_instance_into(var data, k, one);
         }
     }
-    return batch;
 }
 
 pub fn fill_batch(scene: Scene, models: Models, eye: [3]f64, front: [3]f64, puffs: PuffFrame, var data: [327680]f32) -> Batch {
     var view = data.as_mut_slice();
-    return fill_batch_into(scene, models, eye, front, puff_meta_of(puffs), 0, var view);
+    var batch = new_batch();
+    fill_batch_into(scene, models, eye, front, puff_meta_of(puffs), 0, var view, var batch);
+    return batch;
 }
 
 pub fn sort_clear(scene: Scene, models: Models, eye: [3]f64, front: [3]f64, puffs: PuffFrame, var batch: Batch) -> void {
@@ -5720,6 +5631,8 @@ fn sort_clear_meta(scene: Scene, models: Models, eye: [3]f64, front: [3]f64, puf
 }
 
 fn sort_clear_meta_with(scene: Scene, models: Models, eye: [3]f64, front: [3]f64, puffs: PuffMeta, burst_center: [3]f64, var batch: Batch) -> void {
+    let entries = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const ModelEntry>>(models.entries), models.capacity);
+    let ranges = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const MaterialEntry>>(models.ranges), models.materials);
     if mesh_budget(scene) > max_meshes() or scene.count > 1024 {
         batch.clear_limit = 8192;
     }
@@ -5738,10 +5651,10 @@ fn sort_clear_meta_with(scene: Scene, models: Models, eye: [3]f64, front: [3]f64
     }
     for 0..scene.meshes |i| {
         let id = cast<i64>(scene.gid[i]);
-        if id >= 0 and id < max_mesh_models() and models.verts[id] != 0 {
-            for 0..models.parts[id] |n| {
-                let k = models.first[id] + n;
-                if models.flags[k] % 2 == 1 {
+        if id >= 0 and id < models.capacity and entries[id].verts != 0 {
+            for 0..entries[id].parts |n| {
+                let k = entries[id].first + n;
+                if ranges[k].flags % 2 == 1 {
                     let at = part_world(models, scene, i, k);
                     add_clear(var batch, var far, 1, i, k, far_key(at, eye, front));
                 }
@@ -5761,21 +5674,15 @@ fn far_key(at: [3]f64, eye: [3]f64, front: [3]f64) -> f64 {
     return -1.0 / d;
 }
 
-fn clear_item(kind: i64, index: i64, part: i64) -> i32 {
-    return cast<i32>(kind * 67108864 + part * 8192 + index);
+fn clear_item(kind: i64, index: i64, part: i64) -> i64 {
+    return (kind << 45) | (part << 13) | index;
 }
 
-fn clear_index(item: i32) -> i64 {
-    return cast<i64>(item) % 8192;
-}
+fn clear_index(item: i64) -> i64 { return item & 8191; }
 
-fn clear_part(item: i32) -> i64 {
-    return cast<i64>(item) / 8192 % 8192;
-}
+fn clear_part(item: i64) -> i64 { return (item >> 13) & 4294967295; }
 
-fn clear_kind(item: i32) -> i64 {
-    return cast<i64>(item) / 67108864;
-}
+fn clear_kind(item: i64) -> i64 { return item >> 45; }
 
 fn add_clear(var batch: Batch, var far: [8192]f64, kind: i64, i: i64, k: i64, key: f64) -> void {
     if batch.clears >= batch.clear_limit {
@@ -6005,13 +5912,33 @@ fn mesh_late(scene: Scene) -> [4096]bool {
     return late;
 }
 
-fn ordered_models(head: [1024]i16, var order: [1024]i16) -> void {
-    var n = 0;
-    for 0..max_mesh_models() |id| {
-        if head[id] >= 0 {
-            order[n] = cast<i16>(id);
-            n = n + 1;
+fn model_slot(var slots: [8192]i16, scene: Scene, i: i64) -> i64 {
+    let id = scene.gid[i];
+    var at = cast<i64>((cast<u64>(id) * 2654435761 >> 19) & 8191);
+    while slots[at] != 0 {
+        let first = cast<i64>(slots[at]) - 1;
+        if scene.gid[first] == id { return first; }
+        at = (at + 1) & 8191;
+    }
+    slots[at] = cast<i16>(i + 1);
+    return i;
+}
+
+fn ordered_models(scene: Scene, var order: [4096]i16, count: i64) -> void {
+    var gap = 1;
+    while gap < count / 3 { gap = gap * 3 + 1; }
+    while gap > 0 {
+        for gap..count |i| {
+            let slot = order[i];
+            let id = scene.gid[cast<i64>(slot)];
+            var j = i;
+            while j >= gap and scene.gid[cast<i64>(order[j - gap])] > id {
+                order[j] = order[j - gap];
+                j = j - gap;
+            }
+            order[j] = slot;
         }
+        gap = gap / 3;
     }
 }
 
@@ -6038,7 +5965,8 @@ fn mesh_pose(scene: Scene, i: i64, compat: bool) -> [16]f32 {
 }
 
 fn untint_part(models: Models, k: i64, var part: [288]f32) -> void {
-    for 0..3 |c| { part[16 + c] = models.value[k * 10 + c]; }
+    let ranges = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const MaterialEntry>>(models.ranges), models.materials);
+    for 0..3 |c| { part[16 + c] = ranges[k].value[c]; }
 }
 
 struct Frustum {
@@ -6233,26 +6161,28 @@ fn draw_waters(o: Objc, gpu: Gpu, scene: Scene, encoder: usize) -> void {
 }
 
 fn draw_auras(o: Objc, gpu: Gpu, scene: Scene, encoder: usize) -> void {
+    let entries = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const ModelEntry>>(gpu.meshes.entries), gpu.meshes.capacity);
+    let ranges = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const MaterialEntry>>(gpu.meshes.ranges), gpu.meshes.materials);
     send1_sel(o, encoder, gpu.sels.set_pipe, gpu.aura);
     send1_sel(o, encoder, gpu.sels.set_depth_state, gpu.depth_read);
     for 0..scene.auras |a| {
         let mesh_i = cast<i64>(scene.amesh[a]);
         let id = cast<i64>(scene.gid[mesh_i]);
-        if id >= 0 and id < max_mesh_models() and gpu.meshes.verts[id] != 0 {
+        if id >= 0 and id < gpu.meshes.capacity and entries[id].verts != 0 {
             var part = aura_uniforms_indexed(scene, a, gpu.index_ptr);
             fill_morph_part_indexed(gpu.meshes, scene, mesh_i, id, gpu.index_ptr, var part);
             let bytes = part.as_slice();
-            send3_sel(o, encoder, gpu.sels.set_vertex_buf, gpu.meshes.verts[id], 0, 0);
-            var mbuf = gpu.meshes.morphs[id];
+            send3_sel(o, encoder, gpu.sels.set_vertex_buf, entries[id].verts, 0, 0);
+            var mbuf = entries[id].morphs;
             if mbuf == 0 {
-                mbuf = gpu.meshes.verts[id];
+                mbuf = entries[id].verts;
             }
             send3_sel(o, encoder, gpu.sels.set_vertex_buf, mbuf, 0, 4);
             send3_sel(o, encoder, gpu.sels.set_vertex_bytes, address_of_floats(bytes), 1152, 1);
             send3_sel(o, encoder, gpu.sels.set_frag_bytes, address_of_floats(bytes), 1152, 1);
-            for 0..gpu.meshes.parts[id] |n| {
-                let k = gpu.meshes.first[id] + n;
-                send5_sel(o, encoder, gpu.sels.draw_idx, 3, cast<usize>(gpu.meshes.count[k]), 1, gpu.meshes.index[id], cast<usize>(gpu.meshes.start[k] * 4));
+            for 0..entries[id].parts |n| {
+                let k = entries[id].first + n;
+                send5_sel(o, encoder, gpu.sels.draw_idx, 3, cast<usize>(ranges[k].count), 1, entries[id].index, cast<usize>(ranges[k].start * 4));
             }
         }
     }
@@ -6303,7 +6233,7 @@ fn draw_shafts(o: Objc, gpu: Gpu, scene: Scene, encoder: usize) -> void {
 pub struct Batch {
     pub starts: [5]i64,
     pub counts: [5]i64,
-    pub clear: [8192]i32,
+    pub clear: [8192]i64,
     pub clears: i64,
     clear_limit: i64,
 }
@@ -6552,7 +6482,8 @@ pub fn draw_scene_full(o: Objc, var gpu: Gpu, scene: Scene, var canvas: Canvas, 
         mesh_frame_build(var frame, var rows, read_only<Models>(var gpu.meshes), scene, shade_compatibility(gpu.look), gpu.index_ptr);
     }
     var inst_view = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<f32>>(send0_sel(o, gpu.instances[slot], gpu.sels.contents)), capacity() * instance_floats());
-    var batch = fill_batch_into(scene, read_only<Models>(var gpu.meshes), camera.eye, camera.front, puffs, gpu.index_ptr, var inst_view);
+    var batch = new_batch();
+    fill_batch_into(scene, read_only<Models>(var gpu.meshes), camera.eye, camera.front, puffs, gpu.index_ptr, var inst_view, var batch);
 
     let buffer = send0_sel(o, gpu.queue, gpu.sels.cmd_buf);
     if buffer == 0 {
@@ -6563,29 +6494,30 @@ pub fn draw_scene_full(o: Objc, var gpu: Gpu, scene: Scene, var canvas: Canvas, 
     let uniform_at = address_of_floats(uniform_bytes);
     let uniform_size = cast<usize>(uniform_floats() * 4);
     {
+        let prepared = read_only<Batch>(var batch);
         let rendering = read_only<Gpu>(var gpu);
         let has_geometry = scene.count > 0 or with_meshes;
 
         let frustum = camera_frustum(camera, gpu.look);
         let size = cast<f64>(math::max<i64>(gpu.look.shadow_size, 1));
         if has_geometry or scene.waters > 0 {
-            cast_shadows(o, rendering, scene, buffer, gpu.shadow, uniform_at + 160, batch, square(0.0, 0.0, size), 1, slot, beam_frustum(far_beam(scene, gpu.look)), true);
+            cast_shadows(o, rendering, scene, buffer, gpu.shadow, uniform_at + 160, prepared, square(0.0, 0.0, size), 1, slot, beam_frustum(far_beam(scene, gpu.look)), true);
             if gpu.look.shadow_near > 0.0 {
-                cast_shadows(o, rendering, scene, buffer, gpu.shadow, uniform_at + 3664, batch, square(size, 0.0, size), 1, slot, beam_frustum(near_beam(scene, camera, gpu.look)), false);
+                cast_shadows(o, rendering, scene, buffer, gpu.shadow, uniform_at + 3664, prepared, square(size, 0.0, size), 1, slot, beam_frustum(near_beam(scene, camera, gpu.look)), false);
             }
             let outer = outer_shadow_size(gpu.look);
             if outer > 0 {
                 let sheet = sheet_size(gpu.look);
-                cast_shadows(o, rendering, scene, buffer, gpu.shadow, uniform_at + 3824, batch, square(0.0, cast<f64>(sheet[1] - outer), cast<f64>(outer)), 1, slot, beam_frustum(physical_beam(scene, gpu.look, true)), false);
+                cast_shadows(o, rendering, scene, buffer, gpu.shadow, uniform_at + 3824, prepared, square(0.0, cast<f64>(sheet[1] - outer), cast<f64>(outer)), 1, slot, beam_frustum(physical_beam(scene, gpu.look, true)), false);
             }
             if gpu.look.canopy > 0.0 {
-                cast_shadows(o, rendering, scene, buffer, gpu.shadow, uniform_at + 3728, batch, square(0.0, size, cast<f64>(canopy_size())), 1, slot, beam_frustum(canopy_beam(camera, gpu.look)), false);
+                cast_shadows(o, rendering, scene, buffer, gpu.shadow, uniform_at + 3728, prepared, square(0.0, size, cast<f64>(canopy_size())), 1, slot, beam_frustum(canopy_beam(camera, gpu.look)), false);
             }
             for 0..slots |sp| {
-                cast_shadows(o, rendering, scene, buffer, gpu.spots[sp], uniform_at + cast<usize>(spot_matrix(sp) * 4), batch, square(0.0, 0.0, cast<f64>(spot_size())), 1, slot, lens_frustum(uni, spot_matrix(sp)), true);
+                cast_shadows(o, rendering, scene, buffer, gpu.spots[sp], uniform_at + cast<usize>(spot_matrix(sp) * 4), prepared, square(0.0, 0.0, cast<f64>(spot_size())), 1, slot, lens_frustum(uni, spot_matrix(sp)), true);
             }
             if gpu.look.occlusion > 0.0 or need_seen {
-                cast_shadows(o, rendering, scene, buffer, gpu.seen, uniform_at, batch, stage, 2, slot, frustum, true);
+                cast_shadows(o, rendering, scene, buffer, gpu.seen, uniform_at, prepared, stage, 2, slot, frustum, true);
             }
             if gpu.look.occlusion > 0.0 {
                 let flat = send0_sel(o, gpu.sels.cls_pass_desc, gpu.sels.pass_desc);
@@ -6603,7 +6535,7 @@ pub fn draw_scene_full(o: Objc, var gpu: Gpu, scene: Scene, var canvas: Canvas, 
                 send0_sel(o, dimmer, gpu.sels.end_encoding);
             }
         } else if need_seen and gpu.seen != 0 {
-            cast_shadows(o, rendering, scene, buffer, gpu.seen, uniform_at, batch, stage, 2, slot, frustum, true);
+            cast_shadows(o, rendering, scene, buffer, gpu.seen, uniform_at, prepared, stage, 2, slot, frustum, true);
         }
 
         let pass = send0_sel(o, gpu.sels.cls_pass_desc, gpu.sels.pass_desc);
@@ -6650,10 +6582,10 @@ pub fn draw_scene_full(o: Objc, var gpu: Gpu, scene: Scene, var canvas: Canvas, 
         send3_sel(o, encoder, gpu.sels.set_frag_bytes, uniform_at, uniform_size, 0);
         send3_sel(o, encoder, gpu.sels.draw_prim, 3, 0, 3);
 
-        if has_geometry or batch.clears > 0 or scene.waters > 0 {
+        if has_geometry or prepared.clears > 0 or scene.waters > 0 {
             bind_scene(o, rendering, encoder, slot, uniform_at, uniform_size);
             send1_sel(o, encoder, gpu.sels.set_pipe, gpu.shapes);
-            draw_shapes(o, rendering, encoder, batch);
+            draw_shapes(o, rendering, encoder, prepared);
             if with_meshes {
                 draw_meshes(o, rendering, scene, encoder, 0, frustum);
             }
@@ -6681,7 +6613,7 @@ pub fn draw_scene_full(o: Objc, var gpu: Gpu, scene: Scene, var canvas: Canvas, 
             if scene.waters > 0 {
                 draw_waters(o, rendering, scene, encoder);
             }
-            draw_clear(o, rendering, scene, encoder, batch, puffs, slot, frustum);
+            draw_clear(o, rendering, scene, encoder, prepared, puffs, slot, frustum);
             if with_meshes and scene.auras > 0 {
                 draw_auras(o, rendering, scene, encoder);
             }

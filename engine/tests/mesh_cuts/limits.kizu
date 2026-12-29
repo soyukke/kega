@@ -1,8 +1,8 @@
 pub fn probe_mesh_limits() -> bool {
-    let id = max_mesh_models() - 1;
-    let last = max_mesh_materials() - 1;
+    let id = 2048;
+    let last = 8193;
     var models = new_models();
-    models.total = last;
+    defer free_tables(var models);
     var data = [268]u8{};
     data[4] = 4;
     data[8] = 1;
@@ -17,18 +17,38 @@ pub fn probe_mesh_limits() -> bool {
     data[264] = 2;
     var skins = [256]usize{};
     skins[0] = 47;
+    if !reserve_models(var models, 1) or !reserve_materials(var models, 1) { return false; }
+    model_parts(var models, 0, data.as_bytes(), skins);
+    if !reserve_models(var models, id + 1) or !reserve_materials(var models, last) { return false; }
+    models.total = last;
+    skins[0] = 59;
     model_parts(var models, id, data.as_bytes(), skins);
-    if models.total != last + 1 or models.first[id] != last or models.skin[last] != 47 { return false; }
-    if models.center[3 * last] != 0.5 or models.color_start[id] != 24 { return false; }
+    let entries = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const ModelEntry>>(models.entries), models.capacity);
+    let ranges = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const MaterialEntry>>(models.ranges), models.materials);
+    if entries[0].parts != 1 or ranges[0].skin != 47 or entries[id - 1].parts != 0 { return false; }
+    if models.total != last + 1 or entries[id].first != last or ranges[last].skin != 59 { return false; }
+    if ranges[last].center[0] != 0.5 or entries[id].color_start != 24 { return false; }
     for 0..4 |kind| {
         let item = clear_item(kind, 8191, last);
         if clear_part(item) != last or clear_index(item) != 8191 or clear_kind(item) != kind { return false; }
     }
-    var head = [1024]i16{};
-    var order = [1024]i16{};
-    for 0..max_mesh_models() |k| { head[k] = -1; }
-    head[id] = 0;
-    head[1] = 1;
-    ordered_models(head, var order);
-    return order[0] == 1 and cast<i64>(order[1]) == id;
+    return probe_model_order();
+}
+
+fn probe_model_order() -> bool {
+    var scene = new_scene();
+    var slots = [8192]i16{};
+    var order = [4096]i16{};
+    for 0..mesh_capacity() |i| {
+        scene.gid[i] = cast<i32>((mesh_capacity() - i) * 8192 + 1023);
+        if model_slot(var slots, scene, i) != i { return false; }
+        order[i] = cast<i16>(i);
+    }
+    ordered_models(scene, var order, mesh_capacity());
+    for 0..mesh_capacity() |i| {
+        if cast<i64>(order[i]) != mesh_capacity() - i - 1 { return false; }
+    }
+    var duplicate = [8192]i16{};
+    scene.gid[3] = scene.gid[1];
+    return model_slot(var duplicate, scene, 1) == 1 and model_slot(var duplicate, scene, 3) == 1;
 }

@@ -1,0 +1,132 @@
+import std::math;
+import std::mem;
+
+struct ModelEntry {
+    verts: usize, index: usize, morphs: usize, morph_count: i64, vert_count: i64,
+    color_start: i64, first: i64, parts: i64,
+    bound_cx: f32, bound_cy: f32, bound_cz: f32, bound_r: f32,
+    dynamic: usize,
+}
+
+struct MaterialEntry {
+    start: i64, count: i64, skin: usize, flags: i64,
+    value: [10]f32, detail: [4]f32, pbr: [12]f32, pbr_coat: [8]f32, center: [3]f64,
+    normal_map: usize, mr_map: usize, ao_map: usize, emissive_map: usize,
+    normal_scale: f32, ao_strength: f32,
+}
+
+pub struct Models {
+    pub loaded: i64,
+    pub total: i64,
+    capacity: i64,
+    materials: i64,
+    entries: usize,
+    ranges: usize,
+}
+
+fn new_models() -> Models {
+    return Models { loaded: 0, total: 0, capacity: 0, materials: 0, entries: 0, ranges: 0 };
+}
+
+fn grow_table(previous: usize, count: i64, needed: i64, stride: usize) -> usize {
+    let address = unsafe calloc(cast<usize>(needed), stride);
+    if address != 0 and previous != 0 {
+        unsafe memcpy(address, previous, cast<usize>(count) * stride);
+        unsafe free(previous);
+    }
+    return address;
+}
+
+fn reserve_models(var models: Models, count: i64) -> bool {
+    if count < 0 or count > 2147483648 {
+        print("mesh: invalid model count");
+        print(count);
+        return false;
+    }
+    if count <= models.capacity { return true; }
+    let address = grow_table(models.entries, models.capacity, count, mem::size_of<ModelEntry>());
+    if address == 0 {
+        print("mesh: cannot allocate model table");
+        print(count);
+        return false;
+    }
+    models.entries = address;
+    models.capacity = count;
+    return true;
+}
+
+fn reserve_materials(var models: Models, extra: i64) -> bool {
+    if extra < 0 or extra > 2147483648 - models.total {
+        print("mesh: invalid material count");
+        print(extra);
+        return false;
+    }
+    let need = models.total + extra;
+    if need <= models.materials { return true; }
+    let capacity = math::min<i64>(2147483648, math::max<i64>(need, math::max<i64>(16, models.materials * 2)));
+    let address = grow_table(models.ranges, models.total, capacity, mem::size_of<MaterialEntry>());
+    if address == 0 {
+        print("mesh: cannot allocate material table");
+        print(capacity);
+        return false;
+    }
+    models.ranges = address;
+    models.materials = capacity;
+    return true;
+}
+
+fn free_tables(var models: Models) -> void {
+    if models.entries != 0 { unsafe free(models.entries); }
+    if models.ranges != 0 { unsafe free(models.ranges); }
+    models = new_models();
+}
+
+fn refresh_mesh_bounds(var models: Models, id: i64, e: Extent) -> void {
+    var entries = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<ModelEntry>>(models.entries), models.capacity);
+    if e.low[0] > e.high[0] {
+        return;
+    }
+    var middle = [3]f64{};
+    var reach = 0.0;
+    for 0..3 |c| {
+        middle[c] = (cast<f64>(e.low[c]) + cast<f64>(e.high[c])) * 0.5;
+        let half = cast<f64>(e.high[c]) - middle[c];
+        reach = reach + half * half;
+    }
+    entries[id].bound_cx = cast<f32>(middle[0]);
+    entries[id].bound_cy = cast<f32>(middle[1]);
+    entries[id].bound_cz = cast<f32>(middle[2]);
+    entries[id].bound_r = cast<f32>(math::sqrt<f64>(reach) * 1.02 + 0.05);
+}
+
+fn has_clear_part(models: Models, id: i64) -> bool {
+    let entries = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const ModelEntry>>(models.entries), models.capacity);
+    let ranges = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const MaterialEntry>>(models.ranges), models.materials);
+    let first = entries[id].first;
+    for first..first + entries[id].parts |k| {
+        if ranges[k].flags % 2 == 1 {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn refresh_clear_centers(var models: Models, id: i64, indices: []u32, data: []f32, count: i64) -> void {
+    let entries = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const ModelEntry>>(models.entries), models.capacity);
+    var ranges = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<MaterialEntry>>(models.ranges), models.materials);
+    let total = mem::count<u32>(indices);
+    let first = entries[id].first;
+    for first..first + entries[id].parts |k| {
+        let from = ranges[k].start;
+        let end = math::min<i64>(from + ranges[k].count, total);
+        if ranges[k].flags % 2 != 1 or from < 0 or from >= end {
+            continue;
+        }
+        let e = index_extent(data, count, indices[from..end]);
+        for 0..3 |c| {
+            if e.low[c] <= e.high[c] {
+                ranges[k].center[c] = (cast<f64>(e.low[c]) + cast<f64>(e.high[c])) / 2.0;
+            }
+        }
+    }
+}
