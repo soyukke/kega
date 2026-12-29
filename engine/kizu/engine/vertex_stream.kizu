@@ -1,4 +1,3 @@
-import std::math;
 import std::mem;
 import std::simd;
 
@@ -52,49 +51,4 @@ fn index_extent(data: []f32, count: i64, indices: []u32) -> Extent {
         }
     }
     return extent_of(low, high);
-}
-
-fn refresh_mesh_bounds(var models: Models, id: i64, e: Extent) -> void {
-    if e.low[0] > e.high[0] {
-        return;
-    }
-    var middle = [3]f64{};
-    var reach = 0.0;
-    for 0..3 |c| {
-        middle[c] = (cast<f64>(e.low[c]) + cast<f64>(e.high[c])) * 0.5;
-        let half = cast<f64>(e.high[c]) - middle[c];
-        reach = reach + half * half;
-    }
-    models.bound_cx[id] = cast<f32>(middle[0]);
-    models.bound_cy[id] = cast<f32>(middle[1]);
-    models.bound_cz[id] = cast<f32>(middle[2]);
-    models.bound_r[id] = cast<f32>(math::sqrt<f64>(reach) * 1.02 + 0.05);
-}
-
-fn has_clear_part(models: Models, id: i64) -> bool {
-    let first = models.first[id];
-    for first..first + models.parts[id] |k| {
-        if models.flags[k] % 2 == 1 {
-            return true;
-        }
-    }
-    return false;
-}
-
-fn refresh_clear_centers(var models: Models, id: i64, indices: []u32, data: []f32, count: i64) -> void {
-    let total = mem::count<u32>(indices);
-    let first = models.first[id];
-    for first..first + models.parts[id] |k| {
-        let from = models.start[k];
-        let end = math::min<i64>(from + models.count[k], total);
-        if models.flags[k] % 2 != 1 or from < 0 or from >= end {
-            continue;
-        }
-        let e = index_extent(data, count, indices[from..end]);
-        for 0..3 |c| {
-            if e.low[c] <= e.high[c] {
-                models.center[k * 3 + c] = (cast<f64>(e.low[c]) + cast<f64>(e.high[c])) / 2.0;
-            }
-        }
-    }
 }

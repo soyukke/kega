@@ -677,6 +677,11 @@ pub fn emit_text(key: []u8, ja: []u8, en: []u8) -> void {
 }
 
 pub fn emit_mesh_name(id: i64, name: []u8) -> void {
+    if id < 0 or id > 2147483647 {
+        print("mesh_name: id outside Web i32 range");
+        print(id);
+        return;
+    }
     // SAFETY: give_mesh reads the slice during this synchronous call only.
     unsafe give_mesh(cast<i32>(id), name);
 }
@@ -810,8 +815,14 @@ pub fn emit_look(look: Look) -> void {
 }
 
 fn emit_mesh_data(look: Look) -> void {
-    let count = math::min<i64>(look.mesh_data_count, max_mesh_models());
-    if count <= 0 {
+    let count = look.mesh_data_count;
+    let material_stride = 128;
+    if count < 0 or count > 2147483647 / material_stride {
+        print("mesh_data: count outside Web material offset range");
+        print(count);
+        return;
+    }
+    if count == 0 {
         return;
     }
     var bx = unsafe heap_zeroed_owned<MeshData>();
@@ -832,7 +843,7 @@ fn emit_mesh_data(look: Look) -> void {
             continue;
         }
         for 0..mesh_pbr_count(var m) |slot| {
-            let at = 128 + id * 128 + slot * 16;
+            let at = (id + 1) * material_stride + slot * 16;
             give(at, cast<f64>(m.pbr_start[slot]));
             let material = pbr_values(m.pbr_material[slot]);
             for 0..15 |k| {
@@ -1252,7 +1263,7 @@ pub fn web_set_pcm_array(slot: i64, stereo_samples: array::Array<f64>, sample_ra
 
 pub fn web_update_mesh_vertices(id: i64, data: []f32) -> bool {
     let count = mem::count<f32>(data);
-    if id < 0 or id >= max_mesh_models() or count <= 0 or count % 6 != 0 {
+    if id < 0 or id > 2147483647 or count <= 0 or count % 6 != 0 {
         return false;
     }
     let vertices = count / 6;

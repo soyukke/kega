@@ -2,6 +2,7 @@
 
 ゲームが使う kega のバージョンを上げる時に読む。engine・host・ツールの変更のうち、**今のゲームをそのままでは通らなくする物** (名前や引数の変更、消した物、既定の動きの変更) だけを、新しい順に 1 行ずつ書く: 入れた commit の日付・何が変わったか・ゲームの直し方。足しただけの変更は書かない (commit の履歴で足りる)。
 
+- 2026-12-29 メッシュ登録数と材質数はロード時に決まる。max_mesh_models() と max_mesh_materials() は互換用の旧値を返す。登録範囲の判定にはファイルと生成メッシュの宣言数の大きい方を使う。ネイティブの Models 内部配列を直接参照していた場合は、アセット側で ID と件数を管理する。1 フレームの描画予算は従来どおり。
 - 2026-12-28 kizu の固定版を v0.48.0 に上げた。ゲーム側でも kizu の固定版をそろえ、kugi lock --tool kizu と kugi sync を実行する。mem::leak には unsafe が必要になった。一時領域は heap_zeroed_owned で確保して defer で deinit する。所有権を移した後など、解放を省く必要がある呼び出しだけ unsafe を付ける。
 - 2026-12-28 kizu の固定版を v0.47.2 に上げた。kega で `kugi sync` を実行し、ゲーム側でも kizu を固定している場合は同じ版にそろえて `kugi lock --tool kizu` と `kugi sync` を実行する。従来の `tests/core/main.kizu` はそのまま動く。差分実行を使うテストは `tests/core/*_test.kizu` の `test` に分ける。 Web のスタック予算を超えた場合は、表示された経路で大きな値を読むだけの呼び出しを確認し、必要に応じて引数を `engine::read_only<T>(var value)` にして渡す。
 - 2026-12-28 Mac と Windows の配布版の `stack_mb` の既定と最小を 32 MB に変更した。16 MB の指定は自動で引き上げる。入力の種類を列挙している場合は `event_input_focus()` (39) を追加する。独自に `Look` を組み立てる場合は `default_look()` から始める。
