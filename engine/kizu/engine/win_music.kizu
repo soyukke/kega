@@ -324,7 +324,7 @@ fn win_read_pcm(var music: WinMusic, slot: i64, reader: usize) -> bool {
     return music.pcm[slot] != 0 and music.format[slot] != 0;
 }
 
-fn win_layer_pcm(var music: WinMusic, song: i64, layer: i64) -> bool {
+fn win_layer_pcm_with(var music: WinMusic, pack: WinPack, song: i64, layer: i64) -> bool {
     let slot = song * 8 + layer;
     if music.tried[slot] {
         return music.pcm[slot] != 0;
@@ -336,10 +336,10 @@ fn win_layer_pcm(var music: WinMusic, song: i64, layer: i64) -> bool {
         var name = layer_file(songs(song), layer, pass == 0) catch return false;
         defer name.deinit(allocator);
         let bytes = name.as_bytes();
-        var loaded = win_asset("audio", bytes, ".wav");
+        var loaded = if pack.file != 0 { win_pack_asset(pack, "audio", bytes, ".wav") } else { win_asset("audio", bytes, ".wav") };
         var wav = true;
         if loaded.data == 0 {
-            loaded = win_asset("audio", bytes, ".mp3");
+            loaded = if pack.file != 0 { win_pack_asset(pack, "audio", bytes, ".mp3") } else { win_asset("audio", bytes, ".mp3") };
             wav = false;
         }
         if loaded.data != 0 {
@@ -357,6 +357,23 @@ fn win_layer_pcm(var music: WinMusic, song: i64, layer: i64) -> bool {
         }
     }
     return false;
+}
+
+fn win_layer_pcm(var music: WinMusic, song: i64, layer: i64) -> bool {
+    return win_layer_pcm_with(var music, win_empty_pack(), song, layer);
+}
+
+pub fn win_preload_music(var music: WinMusic) -> void {
+    if music.song_count <= 0 {
+        return;
+    }
+    var pack = win_pack_open();
+    for 0..music.song_count |song| {
+        for 0..8 |layer| {
+            let _ = win_layer_pcm_with(var music, pack, song, layer);
+        }
+    }
+    win_pack_close(var pack);
 }
 
 fn win_voice_play(engine: usize, music: WinMusic, slot: i64) -> usize {
@@ -464,7 +481,7 @@ pub fn win_music_frame(engine: usize, var music: WinMusic, sound: Sound) -> void
     }
     let pace = math::max<f64>(cast<f64>(sound.rate) / 1000.0, 0.5) * music.speed;
     let rate = sound_rate(pace, 1.0);
-    let now = win_now();
+    var now = win_now();
     if wanted != music.song {
         var ready = music.song < 0 or sound.song_now or music.voices[0] == 0;
         if !ready {
@@ -478,6 +495,12 @@ pub fn win_music_frame(engine: usize, var music: WinMusic, sound: Sound) -> void
             ready = played >= music.switch_at or now >= music.switch_deadline;
         }
         if ready {
+            if wanted >= 0 {
+                for 0..8 |k| {
+                    let _ = win_layer_pcm(var music, wanted, k);
+                }
+                now = win_now();
+            }
             win_drop_voices(var music.old);
             music.old = music.voices;
             music.old_gain = 1.0;

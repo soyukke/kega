@@ -581,6 +581,22 @@ pub fn mac_music_songs(o: Objc, var music: MacMusic, songs: fn(i64) -> []u8, cou
     music.bar = music_bar(o);
 }
 
+pub fn mac_preload_music(o: Objc, var audio: MacAudio) -> void {
+    if !audio.music.ready or audio.music.song_count <= 0 {
+        return;
+    }
+    if !open_voices(o, var audio) {
+        return;
+    }
+    let pool = pool_push();
+    for 0..audio.music.song_count |song| {
+        for 0..8 |layer| {
+            let _ = music_buffer(o, var audio, song, layer);
+        }
+    }
+    pool_pop(pool);
+}
+
 fn node_samples(o: Objc, node: usize) -> i64 {
     let render = send0(o, node, c"lastRenderTime");
     if render == 0 or !get_bool(o, render, c"isSampleTimeValid") {
@@ -691,13 +707,19 @@ pub fn mac_music_frame(o: Objc, var audio: MacAudio, sound: Sound) -> void {
     if !run_engine(o, var audio) {
         return;
     }
-    let wall = now();
+    var wall = now();
     if audio.music.song >= 0 and audio.music.players[0] != 0 and wall > audio.music.started + 0.5 and !get_bool(o, audio.music.players[0], c"isPlaying") {
         forget_music(o, var audio.music);
     }
     let rate = math::max<f64>(cast<f64>(sound.rate) / 1000.0, 0.5);
     let pace = rate * audio.speed.now;
     if wanted != audio.music.song {
+        if wanted >= 0 {
+            for 0..8 |k| {
+                let _ = music_buffer(o, var audio, wanted, k);
+            }
+            wall = now();
+        }
         // WHY: stopping or scheduling a player makes the render times invalid until the next render, so read them first.
         let at = node_samples(o, audio.music.mix);
         // WHY: players started without a time on a running engine begin one render apart, and a restarted engine tells the time from before the stop until it renders.

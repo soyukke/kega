@@ -210,6 +210,155 @@ fn win_pack_find(key: []u8) -> WinLoaded {
     return WinLoaded { data: 0, size: 0 };
 }
 
+struct WinPack {
+    file: usize,
+    index: usize,
+    index_size: i64,
+    data_limit: i64,
+}
+
+fn win_empty_pack() -> WinPack {
+    return WinPack { file: 0, index: 0, index_size: 0, data_limit: 0 };
+}
+
+fn win_open_pack_file(path: [1024]u16) -> WinPack {
+    let view = path.as_slice();
+    // SAFETY: path is NUL-terminated UTF-16.
+    let file = unsafe CreateFileW(win_address_u16(view), 2147483648, 1, 0, 3, 0, 0);
+    let none: i64 = -1;
+    if file == cast<usize>(none) {
+        return win_empty_pack();
+    }
+    var size = [1]WinCount{ WinCount { value: 0 } };
+    // SAFETY: file is open.
+    unsafe GetFileSizeEx(file, ffi_mut_slot_ptr<WinCount>(var size));
+    if size[0].value < 16 {
+        // SAFETY: file came from CreateFileW.
+        unsafe CloseHandle(file);
+        return win_empty_pack();
+    }
+    let tail = win_read_at(file, size[0].value - 16, 16);
+    if tail == 0 {
+        // SAFETY: file came from CreateFileW.
+        unsafe CloseHandle(file);
+        return win_empty_pack();
+    }
+    // SAFETY: tail holds 16 bytes until it is freed below.
+    let tail_bytes = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const u8>>(tail), 16);
+    var start: i64 = -1;
+    if mem::equal_bytes(tail_bytes[0..8], "KEGAPAK1") {
+        start = win_u64_at(tail_bytes, 8);
+    }
+    // SAFETY: tail came from VirtualAlloc.
+    unsafe VirtualFree(tail, 0, 32768);
+    if start < 0 or start > size[0].value - 20 {
+        // SAFETY: file came from CreateFileW.
+        unsafe CloseHandle(file);
+        return win_empty_pack();
+    }
+    let index_size = size[0].value - 16 - start;
+    let index = win_read_at(file, start, index_size);
+    if index == 0 {
+        // SAFETY: file came from CreateFileW.
+        unsafe CloseHandle(file);
+        return win_empty_pack();
+    }
+    return WinPack { file: file, index: index, index_size: index_size, data_limit: start };
+}
+
+fn win_pack_open() -> WinPack {
+    let exe = win_exe_path();
+    var end = 0;
+    while end < 1023 and exe[end] != 0 {
+        end = end + 1;
+    }
+    var dir_end = 0;
+    var dot = end;
+    var scan = end;
+    while scan > 0 {
+        scan = scan - 1;
+        if exe[scan] == 92 {
+            dir_end = scan + 1;
+            break;
+        }
+        if exe[scan] == 46 and dot == end {
+            dot = scan;
+        }
+    }
+    var direct = exe;
+    win_append(var direct, dot, ".pak");
+    let found = win_open_pack_file(direct);
+    if found.file != 0 {
+        return found;
+    }
+    if win_u16_ends_with_ascii(exe, dot, "-win-cli") and dot - dir_end > 8 {
+        let base_end = dot - 8;
+        let base_len = base_end - dir_end;
+        var nested = [1024]u16{};
+        for 0..base_end |k| {
+            nested[k] = exe[k];
+        }
+        var at = win_append(var nested, base_end, "-win\\");
+        if at + base_len + 5 < 1024 {
+            for 0..base_len |k| {
+                nested[at + k] = exe[dir_end + k];
+            }
+            win_append(var nested, at + base_len, ".pak");
+            let in_dir = win_open_pack_file(nested);
+            if in_dir.file != 0 {
+                return in_dir;
+            }
+        }
+        var flat = [1024]u16{};
+        for 0..base_end |k| {
+            flat[k] = exe[k];
+        }
+        win_append(var flat, base_end, ".pak");
+        let in_flat = win_open_pack_file(flat);
+        if in_flat.file != 0 {
+            return in_flat;
+        }
+    }
+    return win_empty_pack();
+}
+
+fn win_pack_asset(pack: WinPack, kind: []u8, name: []u8, extension: []u8) -> WinLoaded {
+    if pack.file == 0 or pack.index == 0 {
+        let path = win_asset_path(kind, name, extension);
+        return win_read_file(path);
+    }
+    let allocator = mem::page_allocator();
+    var key = std::string::new_alloc(allocator);
+    defer key.deinit(allocator);
+    key.append_bytes_alloc(allocator, kind) catch return WinLoaded { data: 0, size: 0 };
+    key.append_bytes_alloc(allocator, "/") catch return WinLoaded { data: 0, size: 0 };
+    key.append_bytes_alloc(allocator, name) catch return WinLoaded { data: 0, size: 0 };
+    key.append_bytes_alloc(allocator, extension) catch return WinLoaded { data: 0, size: 0 };
+    let key_bytes = key.as_bytes();
+    // SAFETY: pack.index holds pack.index_size bytes until win_pack_close.
+    let index_bytes = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const u8>>(pack.index), pack.index_size);
+    let entry = win_pack_entry(index_bytes, key_bytes);
+    let at = cast<i64>(entry.data);
+    if entry.size > 0 and at >= 0 and entry.size <= pack.data_limit - at {
+        return WinLoaded { data: win_read_at(pack.file, at, entry.size), size: entry.size };
+    }
+    let path = win_asset_path(kind, name, extension);
+    return win_read_file(path);
+}
+
+fn win_pack_close(var pack: WinPack) -> void {
+    if pack.index != 0 {
+        // SAFETY: pack.index came from VirtualAlloc.
+        unsafe VirtualFree(pack.index, 0, 32768);
+        pack.index = 0;
+    }
+    if pack.file != 0 {
+        // SAFETY: pack.file came from CreateFileW.
+        unsafe CloseHandle(pack.file);
+        pack.file = 0;
+    }
+}
+
 fn win_asset(kind: []u8, name: []u8, extension: []u8) -> WinLoaded {
     let allocator = mem::page_allocator();
     var key = std::string::new_alloc(allocator);
