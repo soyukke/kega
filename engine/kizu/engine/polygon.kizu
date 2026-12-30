@@ -30,7 +30,7 @@ pub fn new_polygon_points() -> [64]PolygonPoint {
 
 pub fn polygon(var o: Overlay, key: i64, x: f64, y: f64, color: i64, alpha: f64, points: []PolygonPoint) -> i64 {
     let n = mem::count<PolygonPoint>(points);
-    if n < 3 or n > max_polygon_points() or o.args_used + n > max_args() {
+    if n < 3 or n > max_polygon_points() or !reserve_args(var o, n) {
         return -1;
     }
     let i = push(var o, overlay_polygon(), key, x, y, 0.0, 0.0, color, alpha);
@@ -66,7 +66,7 @@ fn polygon_vertex(var o: Overlay, i: i64, p: ImageVertex) -> void {
 
 pub fn image_polygon(var o: Overlay, key: i64, x: f64, y: f64, image_id: i64, color: i64, alpha: f64, vertices: []ImageVertex) -> i64 {
     var n = mem::count<ImageVertex>(vertices);
-    if n < 3 or n > 8 or o.args_used + 6 * (n - 2) > max_args() {
+    if n < 3 or n > 8 or !reserve_args(var o, 6 * (n - 2)) {
         return -1;
     }
     var order = [8]i64{};
@@ -83,7 +83,11 @@ pub fn image_polygon(var o: Overlay, key: i64, x: f64, y: f64, image_id: i64, co
     if i < 0 {
         return -1;
     }
-    o.text[i] = cast<i32>(image_id);
+    {
+        let entries = o.edit_page(i);
+        let slot = overlay_slot(i);
+        entries.text[slot] = cast<i32>(image_id);
+    }
     while n >= 3 {
         let ear = find_ear(vertices, order, n, area);
         if ear >= 0 {
@@ -133,7 +137,7 @@ fn ear_clear(vertices: []ImageVertex, order: [8]i64, n: i64, k: i64, area: f64) 
 }
 
 fn read_vertex(o: Overlay, at: i64) -> ImageVertex {
-    return ImageVertex { x: cast<i32>(o.arg_value[at]), y: o.arg_extra[at], u: cast<i32>(o.arg_value[at + 1]), v: o.arg_extra[at + 1] };
+    return ImageVertex { x: cast<i32>(overlay_argument(o, at).value), y: overlay_argument(o, at).extra, u: cast<i32>(overlay_argument(o, at + 1).value), v: overlay_argument(o, at + 1).extra };
 }
 
 struct TextureMap {

@@ -42,6 +42,8 @@ pub fn overlay_panorama() -> i64 {
 }
 
 pub struct Overlay {
+    pages: usize,
+    page_count: i64,
     pub limit: i64,
     pub count: i64,
     pub grid: i32,
@@ -89,6 +91,8 @@ pub struct Overlay {
 
 pub fn new_overlay() -> Overlay {
     return Overlay {
+        pages: 0,
+        page_count: 0,
         limit: max_overlay(),
         count: 0,
         grid: 0,
@@ -136,6 +140,7 @@ pub fn new_overlay() -> Overlay {
 }
 
 pub fn reset_overlay(var o: Overlay) -> void {
+    release_overlay(var o);
     o.limit = max_overlay();
     o.count = 0;
     o.grid = 0;
@@ -184,11 +189,32 @@ pub fn reset_overlay(var o: Overlay) -> void {
 }
 
 pub fn max_overlay() -> i64 {
-    return 1024;
+    return 2147483647;
 }
 
 pub fn overlay_capacity() -> i64 {
     return 4096;
+}
+
+pub fn overlay_slot(index: i64) -> i64 {
+    return index % overlay_capacity();
+}
+
+fn reserve_args(var o: Overlay, count: i64) -> bool {
+    let end = o.args_used + count;
+    return end <= overlay_capacity() or grow_overlay(var o, end);
+}
+
+pub struct OverlayArg {
+    pub kind: i32,
+    pub value: i64,
+    pub extra: i32,
+}
+
+pub fn overlay_argument(o: Overlay, index: i64) -> OverlayArg {
+    let args = overlay_page(o, index);
+    let slot = overlay_slot(index);
+    return OverlayArg { kind: args.arg_kind[slot], value: args.arg_value[slot], extra: args.arg_extra[slot] };
 }
 
 pub fn overlay_raw_capacity() -> i64 {
@@ -196,7 +222,7 @@ pub fn overlay_raw_capacity() -> i64 {
 }
 
 pub fn set_overlay_limit(var o: Overlay, limit: i64) -> void {
-    o.limit = math::clamp<i64>(limit, 0, overlay_capacity());
+    o.limit = math::clamp<i64>(limit, 0, max_overlay());
 }
 
 fn units(v: f64) -> i32 {
@@ -216,41 +242,48 @@ fn alpha_of(alpha: f64) -> i32 {
 
 fn push(var o: Overlay, kind: i64, key: i64, x: f64, y: f64, w: f64, h: f64, color: i64, alpha: f64) -> i64 {
     let i = o.count;
-    if i >= o.limit {
+    if i >= o.limit or (i >= overlay_capacity() and !grow_overlay(var o, i + 1)) {
         return -1;
     }
-    o.kind[i] = cast<i32>(kind);
-    o.key[i] = cast<i32>(key);
-    o.x[i] = units(x);
-    o.y[i] = units(y);
-    o.w[i] = units(w);
-    o.h[i] = units(h);
-    o.rot[i] = 0;
-    o.color[i] = cast<u32>(color);
-    o.alpha[i] = alpha_of(alpha);
-    o.alpha2[i] = o.alpha[i];
-    o.line[i] = 0;
-    o.line2[i] = 0;
-    o.stroke[i] = 0;
-    o.dash[i] = 0;
-    o.align[i] = 1;
-    o.text[i] = -1;
-    o.name[i] = -1;
-    o.a[i] = 0;
-    o.b[i] = 0;
-    o.c[i] = 0;
-    o.button[i] = -1;
-    o.shadow[i] = 0;
-    o.shadow_x[i] = 0;
-    o.shadow_y[i] = 0;
-    o.flip[i] = 0;
-    o.arg_from[i] = -1;
-    o.arg_count[i] = 0;
-    o.loose[i] = false;
-    o.font[i] = 0;
-    o.blend[i] = 0;
-    o.line_step[i] = 0;
-    o.clip_w[i] = -1;
+    {
+        let entries = o.edit_page(i);
+        let slot = overlay_slot(i);
+        entries.kind[slot] = cast<i32>(kind);
+        entries.key[slot] = cast<i32>(key);
+        entries.x[slot] = units(x);
+        entries.y[slot] = units(y);
+        entries.w[slot] = units(w);
+        entries.h[slot] = units(h);
+        entries.rot[slot] = 0;
+        entries.color[slot] = cast<u32>(color);
+        entries.alpha[slot] = alpha_of(alpha);
+        entries.alpha2[slot] = entries.alpha[slot];
+        entries.line[slot] = 0;
+        entries.line2[slot] = 0;
+        entries.stroke[slot] = 0;
+        entries.dash[slot] = 0;
+        entries.align[slot] = 1;
+        entries.text[slot] = -1;
+        entries.name[slot] = -1;
+        entries.a[slot] = 0;
+        entries.b[slot] = 0;
+        entries.c[slot] = 0;
+        entries.button[slot] = -1;
+        entries.shadow[slot] = 0;
+        entries.shadow_x[slot] = 0;
+        entries.shadow_y[slot] = 0;
+        entries.flip[slot] = 0;
+        entries.arg_from[slot] = -1;
+        entries.arg_count[slot] = 0;
+        entries.loose[slot] = false;
+        entries.font[slot] = 0;
+        entries.blend[slot] = 0;
+        entries.line_step[slot] = 0;
+        entries.clip_x[slot] = 0;
+        entries.clip_y[slot] = 0;
+        entries.clip_w[slot] = -1;
+        entries.clip_h[slot] = 0;
+    }
     o.count = i + 1;
     return i;
 }
@@ -262,8 +295,10 @@ pub fn rect(var o: Overlay, key: i64, x: f64, y: f64, w: f64, h: f64, color: i64
 pub fn line(var o: Overlay, key: i64, x0: f64, y0: f64, x1: f64, y1: f64, width: f64, end_width: f64, color: i64, alpha: f64) -> i64 {
     let i = push(var o, overlay_line(), key, x0, y0, x1, y1, color, alpha);
     if i >= 0 {
-        o.line[i] = units(width * 10.0);
-        o.line2[i] = units(end_width * 10.0);
+        let entries = o.edit_page(i);
+        let slot = overlay_slot(i);
+        entries.line[slot] = units(width * 10.0);
+        entries.line2[slot] = units(end_width * 10.0);
     }
     return i;
 }
@@ -271,9 +306,11 @@ pub fn line(var o: Overlay, key: i64, x0: f64, y0: f64, x1: f64, y1: f64, width:
 pub fn arrow(var o: Overlay, key: i64, x0: f64, y0: f64, x1: f64, y1: f64, width: f64, head: f64, spread: f64, color: i64, alpha: f64) -> i64 {
     let i = push(var o, overlay_arrow(), key, x0, y0, x1, y1, color, alpha);
     if i >= 0 {
-        o.line[i] = units(width * 10.0);
-        o.line2[i] = units(head);
-        o.rot[i] = units(spread);
+        let entries = o.edit_page(i);
+        let slot = overlay_slot(i);
+        entries.line[slot] = units(width * 10.0);
+        entries.line2[slot] = units(head);
+        entries.rot[slot] = units(spread);
     }
     return i;
 }
@@ -281,13 +318,18 @@ pub fn arrow(var o: Overlay, key: i64, x0: f64, y0: f64, x1: f64, y1: f64, width
 pub fn text(var o: Overlay, key: i64, x: f64, y: f64, size: f64, text_id: i64, color: i64, alpha: f64) -> i64 {
     let i = push(var o, overlay_text(), key, x, y, 0.0, size, color, alpha);
     if i >= 0 {
-        o.text[i] = cast<i32>(text_id);
+        let entries = o.edit_page(i);
+        let slot = overlay_slot(i);
+        entries.text[slot] = cast<i32>(text_id);
     }
     return i;
 }
 
 pub fn is_raw_text(o: Overlay, i: i64) -> bool {
-    return i >= 0 and i < o.count and o.kind[i] == cast<i32>(overlay_text()) and o.text[i] == -1 and o.name[i] == -2;
+    if i < 0 or i >= o.count { return false; }
+    let entries = overlay_page(o, i);
+    let entry = overlay_slot(i);
+    return entries.kind[entry] == cast<i32>(overlay_text()) and entries.text[entry] == -1 and entries.name[entry] == -2;
 }
 
 pub fn raw_text(var o: Overlay, key: i64, x: f64, y: f64, size: f64, text: []u8, color: i64, alpha: f64) -> i64 {
@@ -295,13 +337,8 @@ pub fn raw_text(var o: Overlay, key: i64, x: f64, y: f64, size: f64, text: []u8,
     if i < 0 {
         return -1;
     }
-    o.name[i] = -2;
     let total = mem::len(text);
-    let room = (max_args() - o.args_used) * 8;
     var limit = total;
-    if limit > room {
-        limit = room;
-    }
     if limit > 2048 {
         limit = 2048;
     }
@@ -309,6 +346,14 @@ pub fn raw_text(var o: Overlay, key: i64, x: f64, y: f64, size: f64, text: []u8,
         while limit > 0 and text[limit] >= 128 and text[limit] < 192 {
             limit = limit - 1;
         }
+    }
+    if !reserve_args(var o, (limit + 7) / 8) {
+        o.count = i;
+        return -1;
+    }
+    {
+        let entries = o.edit_page(i);
+        entries.name[overlay_slot(i)] = -2;
     }
     var at = 0;
     while at < limit {
@@ -340,21 +385,25 @@ pub fn raw_text(var o: Overlay, key: i64, x: f64, y: f64, size: f64, text: []u8,
 }
 
 pub fn copy_raw_text(o: Overlay, i: i64, var out: [2048]u8) -> i64 {
-    if !is_raw_text(o, i) or o.arg_from[i] < 0 {
+    if !is_raw_text(o, i) { return 0; }
+    let entries = overlay_page(o, i);
+    let entry = overlay_slot(i);
+    if entries.arg_from[entry] < 0 {
         return 0;
     }
-    var at = cast<i64>(o.arg_from[i]);
-    let count = cast<i64>(o.arg_count[i]);
+    var at = cast<i64>(entries.arg_from[entry]);
+    let count = cast<i64>(entries.arg_count[entry]);
     var n = 0;
     var k = 0;
     while k < count and at < o.args_used and n < 2048 {
-        if o.arg_kind[at] == arg_kind_raw() {
-            let extra = cast<i64>(o.arg_extra[at]);
+        let arg = overlay_argument(o, at);
+        if arg.kind == arg_kind_raw() {
+            let extra = cast<i64>(arg.extra);
             var chunk = extra % 16;
             if chunk > 8 {
                 chunk = 8;
             }
-            var v = o.arg_value[at];
+            var v = arg.value;
             var low = chunk;
             if low > 6 {
                 low = 6;
@@ -384,7 +433,9 @@ pub fn copy_raw_text(o: Overlay, i: i64, var out: [2048]u8) -> i64 {
 pub fn image(var o: Overlay, key: i64, x: f64, y: f64, w: f64, h: f64, image_id: i64, color: i64, alpha: f64) -> i64 {
     let i = push(var o, overlay_image(), key, x, y, w, h, color, alpha);
     if i >= 0 {
-        o.text[i] = cast<i32>(image_id);
+        let entries = o.edit_page(i);
+        let slot = overlay_slot(i);
+        entries.text[slot] = cast<i32>(image_id);
     }
     return i;
 }
@@ -393,33 +444,43 @@ pub fn set_clip(var o: Overlay, i: i64, x: f64, y: f64, w: f64, h: f64) -> void 
     if i < 0 or i >= o.count {
         return;
     }
-    o.clip_x[i] = units(x);
-    o.clip_y[i] = units(y);
-    o.clip_w[i] = units(math::max<f64>(w, 0.0));
-    o.clip_h[i] = units(math::max<f64>(h, 0.0));
+    let entries = o.edit_page(i);
+    let slot = overlay_slot(i);
+    entries.clip_x[slot] = units(x);
+    entries.clip_y[slot] = units(y);
+    entries.clip_w[slot] = units(math::max<f64>(w, 0.0));
+    entries.clip_h[slot] = units(math::max<f64>(h, 0.0));
 }
 
 pub fn set_part(var o: Overlay, i: i64, x: i64, y: i64, w: i64, h: i64) -> void {
-    if i < 0 or w <= 0 or h <= 0 {
+    if i < 0 or i >= o.count or w <= 0 or h <= 0 {
         return;
     }
-    o.a[i] = cast<i32>(math::max<i64>(x, 0));
-    o.b[i] = cast<i32>(math::max<i64>(y, 0));
-    o.c[i] = cast<i32>(w);
-    o.name[i] = cast<i32>(h);
+    let entries = o.edit_page(i);
+    let slot = overlay_slot(i);
+    entries.a[slot] = cast<i32>(math::max<i64>(x, 0));
+    entries.b[slot] = cast<i32>(math::max<i64>(y, 0));
+    entries.c[slot] = cast<i32>(w);
+    entries.name[slot] = cast<i32>(h);
 }
 
 pub fn set_pixelated(var o: Overlay, i: i64) -> void {
-    if i < 0 {
+    if i < 0 or i >= o.count {
         return;
     }
-    o.dash[i] = -1;
+    let entries = o.edit_page(i);
+    let slot = overlay_slot(i);
+    entries.dash[slot] = -1;
+}
+
+fn overlay_kind(o: Overlay, i: i64) -> i32 {
+    let entries = overlay_page(o, i);
+    return entries.kind[overlay_slot(i)];
 }
 
 pub fn set_flip(var o: Overlay, i: i64, x: bool, y: bool) -> void {
-    if i < 0 or (i < o.count and o.kind[i] == cast<i32>(overlay_text())) {
-        return;
-    }
+    if i < 0 or i >= o.count { return; }
+    if overlay_kind(read_only<Overlay>(var o), i) == cast<i32>(overlay_text()) { return; }
     var flip: i32 = 0;
     if x {
         flip = flip + 1;
@@ -427,14 +488,18 @@ pub fn set_flip(var o: Overlay, i: i64, x: bool, y: bool) -> void {
     if y {
         flip = flip + 2;
     }
-    o.flip[i] = flip;
+    let entries = o.edit_page(i);
+    let slot = overlay_slot(i);
+    entries.flip[slot] = flip;
 }
 
 pub fn ring(var o: Overlay, key: i64, x: f64, y: f64, r: f64, share: f64, width: f64, color: i64, alpha: f64) -> i64 {
     let i = push(var o, overlay_ring(), key, x, y, r, 0.0, color, alpha);
     if i >= 0 {
-        o.line[i] = units(width * 10.0);
-        o.a[i] = cast<i32>(math::round<f64>(math::min<f64>(math::max<f64>(share, 0.0), 1.0) * 10000.0));
+        let entries = o.edit_page(i);
+        let slot = overlay_slot(i);
+        entries.line[slot] = units(width * 10.0);
+        entries.a[slot] = cast<i32>(math::round<f64>(math::min<f64>(math::max<f64>(share, 0.0), 1.0) * 10000.0));
     }
     return i;
 }
@@ -460,31 +525,34 @@ pub fn text_cell_size(size: f64, cell: i32, fit: bool) -> f64 {
 }
 
 pub fn set_wrap(var o: Overlay, i: i64, width: f64) -> void {
-    if i < 0 {
+    if i < 0 or i >= o.count {
         return;
     }
-    o.w[i] = units(width);
-    if i < o.count and o.kind[i] == cast<i32>(overlay_text()) {
-        let flags = text_flags(o, i);
+    let flags = text_flags(read_only<Overlay>(var o), i);
+    let entries = o.edit_page(i);
+    let slot = overlay_slot(i);
+    entries.w[slot] = units(width);
+    if entries.kind[slot] == cast<i32>(overlay_text()) {
         if flags % 2 == 0 {
-            o.dash[i] = cast<i32>(flags + 1);
+            entries.dash[slot] = cast<i32>(flags + 1);
         } else {
-            o.dash[i] = cast<i32>(flags);
+            entries.dash[slot] = cast<i32>(flags);
         }
         return;
     }
-    o.dash[i] = 1;
+    entries.dash[slot] = 1;
 }
 
 pub fn set_break_middle(var o: Overlay, i: i64) -> void {
-    if i < 0 or i >= o.count or o.kind[i] != cast<i32>(overlay_text()) {
-        return;
-    }
-    let flags = text_flags(o, i);
+    if i < 0 or i >= o.count { return; }
+    if overlay_kind(read_only<Overlay>(var o), i) != cast<i32>(overlay_text()) { return; }
+    let flags = text_flags(read_only<Overlay>(var o), i);
+    let entries = o.edit_page(i);
+    let slot = overlay_slot(i);
     if (flags / 2) % 2 == 0 {
-        o.dash[i] = cast<i32>(flags + 2);
+        entries.dash[slot] = cast<i32>(flags + 2);
     } else {
-        o.dash[i] = cast<i32>(flags);
+        entries.dash[slot] = cast<i32>(flags);
     }
 }
 
@@ -501,29 +569,33 @@ pub fn wrap_spaces_split() -> i64 {
 }
 
 pub fn set_wrap_mode(var o: Overlay, i: i64, mode: i64) -> void {
-    if i < 0 or i >= o.count or o.kind[i] != cast<i32>(overlay_text()) {
-        return;
-    }
-    let flags = text_flags(o, i);
+    if i < 0 or i >= o.count { return; }
+    if overlay_kind(read_only<Overlay>(var o), i) != cast<i32>(overlay_text()) { return; }
+    let flags = text_flags(read_only<Overlay>(var o), i);
     let chosen = math::clamp<i64>(mode, wrap_standard(), wrap_spaces_split());
-    o.dash[i] = cast<i32>(flags - ((flags / 4) % 4) * 4 + chosen * 4);
+    let entries = o.edit_page(i);
+    let slot = overlay_slot(i);
+    entries.dash[slot] = cast<i32>(flags - ((flags / 4) % 4) * 4 + chosen * 4);
 }
 
 pub fn set_line_trim(var o: Overlay, i: i64) -> void {
-    if i < 0 or i >= o.count or o.kind[i] != cast<i32>(overlay_text()) {
-        return;
-    }
-    let flags = text_flags(o, i);
+    if i < 0 or i >= o.count { return; }
+    if overlay_kind(read_only<Overlay>(var o), i) != cast<i32>(overlay_text()) { return; }
+    let flags = text_flags(read_only<Overlay>(var o), i);
     if (flags / 16) % 2 == 0 {
-        o.dash[i] = cast<i32>(flags + 16);
+        let entries = o.edit_page(i);
+        let slot = overlay_slot(i);
+        entries.dash[slot] = cast<i32>(flags + 16);
     }
 }
 
 fn text_flags(o: Overlay, i: i64) -> i64 {
-    if o.kind[i] != cast<i32>(overlay_text()) or o.dash[i] < 0 {
+    let entries = overlay_page(o, i);
+    let entry = overlay_slot(i);
+    if entries.kind[entry] != cast<i32>(overlay_text()) or entries.dash[entry] < 0 {
         return 0;
     }
-    return cast<i64>(o.dash[i]);
+    return cast<i64>(entries.dash[entry]);
 }
 
 pub fn text_breaks_middle(o: Overlay, i: i64) -> bool {
@@ -531,7 +603,7 @@ pub fn text_breaks_middle(o: Overlay, i: i64) -> bool {
 }
 
 pub fn text_wraps(o: Overlay, i: i64) -> bool {
-    return text_flags(o, i) % 2 == 1 and o.w[i] > 0;
+    return text_flags(o, i) % 2 == 1 and overlay_page(o, i).w[overlay_slot(i)] > 0;
 }
 
 pub fn text_wrap_mode(o: Overlay, i: i64) -> i64 {
@@ -539,7 +611,7 @@ pub fn text_wrap_mode(o: Overlay, i: i64) -> i64 {
 }
 
 pub fn text_trims(o: Overlay, i: i64) -> bool {
-    return (text_flags(o, i) / 16) % 2 == 1 and o.w[i] > 0;
+    return (text_flags(o, i) / 16) % 2 == 1 and overlay_page(o, i).w[overlay_slot(i)] > 0;
 }
 
 pub fn text_counts_lines(o: Overlay, i: i64) -> bool {
@@ -547,28 +619,35 @@ pub fn text_counts_lines(o: Overlay, i: i64) -> bool {
 }
 
 pub fn set_shadow(var o: Overlay, i: i64, dx: f64, dy: f64, color: i64) -> void {
-    if i < 0 {
+    if i < 0 or i >= o.count {
         return;
     }
-    o.shadow[i] = cast<u32>(color);
-    o.shadow_x[i] = units(dx * 10.0);
-    o.shadow_y[i] = units(dy * 10.0);
+    let entries = o.edit_page(i);
+    let slot = overlay_slot(i);
+    entries.shadow[slot] = cast<u32>(color);
+    entries.shadow_x[slot] = units(dx * 10.0);
+    entries.shadow_y[slot] = units(dy * 10.0);
 }
 
 fn arg_push(var o: Overlay, i: i64, kind: i32, value: i64, extra: i32, counted: bool) -> bool {
-    if i < 0 or o.args_used >= max_args() {
-        return false;
+    if i < 0 or i >= o.count or !reserve_args(var o, 1) { return false; }
+    let at = o.args_used;
+    {
+        let entries = o.edit_page(i);
+        let slot = overlay_slot(i);
+        if entries.arg_from[slot] < 0 {
+            entries.arg_from[slot] = cast<i32>(at);
+        }
+        if counted { entries.arg_count[slot] = entries.arg_count[slot] + 1; }
     }
-    if o.arg_from[i] < 0 {
-        o.arg_from[i] = cast<i32>(o.args_used);
+    {
+        let args = o.edit_page(at);
+        let index = overlay_slot(at);
+        args.arg_kind[index] = kind;
+        args.arg_value[index] = value;
+        args.arg_extra[index] = extra;
     }
-    o.arg_kind[o.args_used] = kind;
-    o.arg_value[o.args_used] = value;
-    o.arg_extra[o.args_used] = extra;
-    o.args_used = o.args_used + 1;
-    if counted {
-        o.arg_count[i] = o.arg_count[i] + 1;
-    }
+    o.args_used = at + 1;
     return true;
 }
 
@@ -592,110 +671,139 @@ pub fn arg_digits(var o: Overlay, i: i64, negative: bool) -> void {
     arg_push(var o, i, arg_kind_digits(), 0, sign, true);
 }
 
+fn last_digit_arg(o: Overlay, i: i64) -> i64 {
+    if i < 0 or i >= o.count { return -1; }
+    let entries = overlay_page(o, i);
+    let head = arg_slot(o, i, cast<i64>(entries.arg_count[overlay_slot(i)]) - 1);
+    if head < 0 { return -1; }
+    let arg = overlay_argument(o, head);
+    if arg.kind != arg_kind_digits() or head + 1 + arg.value != o.args_used { return -1; }
+    return head;
+}
+
 pub fn arg_chunk(var o: Overlay, i: i64, chunk: i64) -> void {
-    if i < 0 or o.arg_from[i] < 0 or o.args_used >= max_args() {
-        return;
+    let head = last_digit_arg(read_only<Overlay>(var o), i);
+    if head < 0 { return; }
+    if arg_push(var o, i, arg_kind_chunk(), chunk % 1000000, 0, false) {
+        let args = o.edit_page(head);
+        let slot = overlay_slot(head);
+        args.arg_value[slot] = args.arg_value[slot] + 1;
     }
-    let head = arg_slot(o, i, cast<i64>(o.arg_count[i]) - 1);
-    if head < 0 or o.arg_kind[head] != arg_kind_digits() or head + 1 + o.arg_value[head] != o.args_used {
-        return;
-    }
-    o.arg_value[head] = o.arg_value[head] + 1;
-    arg_push(var o, i, arg_kind_chunk(), chunk % 1000000, 0, false);
 }
 
 pub fn set_args(var o: Overlay, i: i64, name: i64, a: i64, b: i64, c: i64) -> void {
-    if i < 0 {
+    if i < 0 or i >= o.count {
         return;
     }
-    o.name[i] = cast<i32>(name);
-    o.a[i] = cast<i32>(a);
-    o.b[i] = cast<i32>(b);
-    o.c[i] = cast<i32>(c);
+    let entries = o.edit_page(i);
+    let slot = overlay_slot(i);
+    entries.name[slot] = cast<i32>(name);
+    entries.a[slot] = cast<i32>(a);
+    entries.b[slot] = cast<i32>(b);
+    entries.c[slot] = cast<i32>(c);
 }
 
 pub fn set_stroke(var o: Overlay, i: i64, width: f64, color: i64) -> void {
-    if i < 0 {
+    if i < 0 or i >= o.count {
         return;
     }
-    o.line[i] = units(width * 10.0);
-    o.stroke[i] = cast<u32>(color);
+    let entries = o.edit_page(i);
+    let slot = overlay_slot(i);
+    entries.line[slot] = units(width * 10.0);
+    entries.stroke[slot] = cast<u32>(color);
 }
 
 pub fn set_stroke_alpha(var o: Overlay, i: i64, alpha: f64) -> void {
-    if i < 0 or i >= o.count or o.kind[i] != cast<i32>(overlay_polygon()) {
-        return;
-    }
-    o.alpha2[i] = alpha_of(alpha);
+    if i < 0 or i >= o.count { return; }
+    if overlay_kind(read_only<Overlay>(var o), i) != cast<i32>(overlay_polygon()) { return; }
+    let entries = o.edit_page(i);
+    let slot = overlay_slot(i);
+    entries.alpha2[slot] = alpha_of(alpha);
 }
 
 pub fn set_turn(var o: Overlay, i: i64, angle: f64) -> void {
-    if i < 0 {
+    if i < 0 or i >= o.count {
         return;
     }
-    o.rot[i] = units(angle * 1000.0);
+    let entries = o.edit_page(i);
+    let slot = overlay_slot(i);
+    entries.rot[slot] = units(angle * 1000.0);
 }
 
 pub fn set_align(var o: Overlay, i: i64, align: i64) -> void {
-    if i < 0 {
+    if i < 0 or i >= o.count {
         return;
     }
-    o.align[i] = cast<i32>(align);
+    let entries = o.edit_page(i);
+    let slot = overlay_slot(i);
+    entries.align[slot] = cast<i32>(align);
 }
 
 pub fn set_width(var o: Overlay, i: i64, width: f64) -> void {
-    if i < 0 {
+    if i < 0 or i >= o.count {
         return;
     }
-    o.w[i] = units(width);
+    let entries = o.edit_page(i);
+    let slot = overlay_slot(i);
+    entries.w[slot] = units(width);
 }
 
 pub fn set_round(var o: Overlay, i: i64, radius: f64) -> void {
-    if i < 0 or (i < o.count and o.kind[i] == cast<i32>(overlay_text())) {
-        return;
-    }
-    o.line2[i] = units(radius);
+    if i < 0 or i >= o.count { return; }
+    if overlay_kind(read_only<Overlay>(var o), i) == cast<i32>(overlay_text()) { return; }
+    let entries = o.edit_page(i);
+    let slot = overlay_slot(i);
+    entries.line2[slot] = units(radius);
 }
 
 pub fn set_fade(var o: Overlay, i: i64, bottom: f64) -> void {
-    if i < 0 {
+    if i < 0 or i >= o.count {
         return;
     }
-    o.alpha2[i] = alpha_of(bottom);
+    let entries = o.edit_page(i);
+    let slot = overlay_slot(i);
+    entries.alpha2[slot] = alpha_of(bottom);
 }
 
 pub fn set_dash(var o: Overlay, i: i64, length: f64) -> void {
-    if i < 0 {
+    if i < 0 or i >= o.count {
         return;
     }
-    o.dash[i] = units(length);
+    let entries = o.edit_page(i);
+    let slot = overlay_slot(i);
+    entries.dash[slot] = units(length);
 }
 
 pub fn allow_overlap(var o: Overlay, i: i64) -> void {
-    if i < 0 {
+    if i < 0 or i >= o.count {
         return;
     }
-    o.loose[i] = true;
+    let entries = o.edit_page(i);
+    let slot = overlay_slot(i);
+    entries.loose[slot] = true;
 }
 
 pub fn set_font(var o: Overlay, i: i64, font: i64) -> void {
     if i < 0 or i >= o.count {
         return;
     }
-    o.font[i] = cast<u8>(math::clamp<i64>(font, 0, max_fonts() - 1));
+    let entries = o.edit_page(i);
+    let slot = overlay_slot(i);
+    entries.font[slot] = cast<u8>(math::clamp<i64>(font, 0, max_fonts() - 1));
 }
 
 pub fn set_text_scale(var o: Overlay, i: i64, sx: f64, sy: f64) -> void {
-    if i < 0 or i >= o.count or o.kind[i] != cast<i32>(overlay_text()) {
-        return;
-    }
+    if i < 0 or i >= o.count { return; }
+    if overlay_kind(read_only<Overlay>(var o), i) != cast<i32>(overlay_text()) { return; }
     let x = scale_units(sx);
     let y = scale_units(sy);
+    let entries = o.edit_page(i);
+    let slot = overlay_slot(i);
     if x == 1000 and y == 1000 {
-        o.line2[i] = 0;
+        entries.line2[slot] = 0;
         return;
     }
-    o.line2[i] = x * 32768 + y + 1;
+    entries.line2[slot] = x * 32768 + y + 1;
 }
 
 fn scale_units(v: f64) -> i32 {
@@ -710,37 +818,42 @@ pub fn max_text_scale() -> f64 {
 }
 
 pub fn text_scaled(o: Overlay, i: i64) -> bool {
-    return o.kind[i] == cast<i32>(overlay_text()) and o.line2[i] > 0;
+    let entries = overlay_page(o, i);
+    let entry = overlay_slot(i);
+    return entries.kind[entry] == cast<i32>(overlay_text()) and entries.line2[entry] > 0;
 }
 
 pub fn text_scale_x(o: Overlay, i: i64) -> f64 {
     if !text_scaled(o, i) {
         return 1.0;
     }
-    return cast<f64>((o.line2[i] - 1) / 32768) / 1000.0;
+    return cast<f64>((overlay_page(o, i).line2[overlay_slot(i)] - 1) / 32768) / 1000.0;
 }
 
 pub fn text_scale_y(o: Overlay, i: i64) -> f64 {
     if !text_scaled(o, i) {
         return 1.0;
     }
-    return cast<f64>((o.line2[i] - 1) % 32768) / 1000.0;
+    return cast<f64>((overlay_page(o, i).line2[overlay_slot(i)] - 1) % 32768) / 1000.0;
 }
 
 pub fn text_hidden(o: Overlay, i: i64) -> bool {
-    return text_scaled(o, i) and (o.line2[i] - 1 < 32768 or (o.line2[i] - 1) % 32768 == 0);
+    let entries = overlay_page(o, i);
+    let entry = overlay_slot(i);
+    return text_scaled(o, i) and (entries.line2[entry] - 1 < 32768 or (entries.line2[entry] - 1) % 32768 == 0);
 }
 
 pub fn set_line_step(var o: Overlay, i: i64, step: f64) -> void {
-    if i < 0 or i >= o.count or o.kind[i] != cast<i32>(overlay_text()) {
+    if i < 0 or i >= o.count { return; }
+    if overlay_kind(read_only<Overlay>(var o), i) != cast<i32>(overlay_text()) { return; }
+    let entries = o.edit_page(i);
+    let slot = overlay_slot(i);
+    if step <= 0.0 or entries.h[slot] <= 0 {
+        entries.line_step[slot] = 0;
         return;
     }
-    if step <= 0.0 or o.h[i] <= 0 {
-        o.line_step[i] = 0;
-        return;
-    }
-    let ratio = math::min<f64>(step / cast<f64>(o.h[i]), max_line_step());
-    o.line_step[i] = cast<i32>(math::max<f64>(math::round<f64>(ratio * 10000.0), 1.0));
+    let ratio = math::min<f64>(step / cast<f64>(entries.h[slot]), max_line_step());
+    entries.line_step[slot] = cast<i32>(math::max<f64>(math::round<f64>(ratio * 10000.0), 1.0));
 }
 
 pub fn max_line_step() -> f64 {
@@ -752,21 +865,24 @@ pub fn default_line_step() -> f64 {
 }
 
 pub fn text_line_step(o: Overlay, i: i64) -> f64 {
-    if o.kind[i] != cast<i32>(overlay_text()) or o.line_step[i] <= 0 {
+    let entries = overlay_page(o, i);
+    let entry = overlay_slot(i);
+    if entries.kind[entry] != cast<i32>(overlay_text()) or entries.line_step[entry] <= 0 {
         return default_line_step();
     }
-    return cast<f64>(o.line_step[i]) / 10000.0;
+    return cast<f64>(entries.line_step[entry]) / 10000.0;
 }
 
 pub fn set_text_picture(var o: Overlay, i: i64, base_size: f64) -> void {
-    if i < 0 or i >= o.count or o.kind[i] != cast<i32>(overlay_text()) {
-        return;
-    }
+    if i < 0 or i >= o.count { return; }
+    if overlay_kind(read_only<Overlay>(var o), i) != cast<i32>(overlay_text()) { return; }
+    let entries = o.edit_page(i);
+    let slot = overlay_slot(i);
     if base_size <= 0.0 {
-        o.flip[i] = 0;
+        entries.flip[slot] = 0;
         return;
     }
-    o.flip[i] = units(math::clamp<f64>(base_size, 1.0, max_text_picture()));
+    entries.flip[slot] = units(math::clamp<f64>(base_size, 1.0, max_text_picture()));
 }
 
 pub fn max_text_picture() -> f64 {
@@ -774,10 +890,12 @@ pub fn max_text_picture() -> f64 {
 }
 
 pub fn text_picture(o: Overlay, i: i64) -> i64 {
-    if o.kind[i] != cast<i32>(overlay_text()) or o.flip[i] <= 0 {
+    let entries = overlay_page(o, i);
+    let entry = overlay_slot(i);
+    if entries.kind[entry] != cast<i32>(overlay_text()) or entries.flip[entry] <= 0 {
         return 0;
     }
-    return cast<i64>(o.flip[i]);
+    return cast<i64>(entries.flip[entry]);
 }
 
 pub fn text_picture_scale(o: Overlay, i: i64) -> f64 {
@@ -785,7 +903,7 @@ pub fn text_picture_scale(o: Overlay, i: i64) -> f64 {
     if base <= 0 {
         return 1.0;
     }
-    return cast<f64>(o.h[i]) / cast<f64>(base);
+    return cast<f64>(overlay_page(o, i).h[overlay_slot(i)]) / cast<f64>(base);
 }
 
 pub fn blend_normal() -> i64 {
@@ -800,10 +918,12 @@ pub fn set_blend(var o: Overlay, i: i64, blend: i64) -> void {
     if i < 0 or i >= o.count {
         return;
     }
+    let entries = o.edit_page(i);
+    let slot = overlay_slot(i);
     if blend == blend_add() {
-        o.blend[i] = 1;
+        entries.blend[slot] = 1;
     } else {
-        o.blend[i] = 0;
+        entries.blend[slot] = 0;
     }
 }
 
@@ -812,38 +932,46 @@ fn blend_prepare() -> i64 {
 }
 
 pub fn prepare_text(var o: Overlay, i: i64) -> void {
-    if i < 0 or i >= o.count or o.kind[i] != cast<i32>(overlay_text()) {
-        return;
-    }
-    o.alpha[i] = 0;
-    o.alpha2[i] = 0;
-    o.blend[i] = cast<u8>(blend_prepare());
+    if i < 0 or i >= o.count { return; }
+    if overlay_kind(read_only<Overlay>(var o), i) != cast<i32>(overlay_text()) { return; }
+    let entries = o.edit_page(i);
+    let slot = overlay_slot(i);
+    entries.alpha[slot] = 0;
+    entries.alpha2[slot] = 0;
+    entries.blend[slot] = cast<u8>(blend_prepare());
 }
 
 pub fn text_prepared(o: Overlay, i: i64) -> bool {
-    return o.kind[i] == cast<i32>(overlay_text()) and cast<i64>(o.blend[i]) == blend_prepare() and o.alpha[i] <= 0 and o.alpha2[i] <= 0;
+    let entries = overlay_page(o, i);
+    let entry = overlay_slot(i);
+    return entries.kind[entry] == cast<i32>(overlay_text()) and cast<i64>(entries.blend[entry]) == blend_prepare() and entries.alpha[entry] <= 0 and entries.alpha2[entry] <= 0;
 }
 
 pub fn set_xy(var o: Overlay, i: i64, x: f64, y: f64) -> void {
     if i < 0 or i >= o.count {
         return;
     }
-    o.x[i] = units(x);
-    o.y[i] = units(y);
+    let entries = o.edit_page(i);
+    let slot = overlay_slot(i);
+    entries.x[slot] = units(x);
+    entries.y[slot] = units(y);
 }
 
 pub fn set_size(var o: Overlay, i: i64, size: f64) -> void {
-    if i < 0 or i >= o.count or o.kind[i] != cast<i32>(overlay_text()) {
-        return;
-    }
-    o.h[i] = units(size);
+    if i < 0 or i >= o.count { return; }
+    if overlay_kind(read_only<Overlay>(var o), i) != cast<i32>(overlay_text()) { return; }
+    let entries = o.edit_page(i);
+    let slot = overlay_slot(i);
+    entries.h[slot] = units(size);
 }
 
 pub fn set_button(var o: Overlay, i: i64, id: i64) -> void {
-    if i < 0 {
+    if i < 0 or i >= o.count {
         return;
     }
-    o.button[i] = cast<i32>(id);
+    let entries = o.edit_page(i);
+    let slot = overlay_slot(i);
+    entries.button[slot] = cast<i32>(id);
 }
 
 pub fn overlay_fingerprint(o: Overlay) -> i64 {
@@ -856,57 +984,61 @@ pub fn overlay_fingerprint(o: Overlay) -> i64 {
         hash = mix_overlay(hash, cast<i64>(o.text_cell) + 11);
     }
     for 0..o.count |i| {
-        hash = mix_overlay(hash, cast<i64>(o.kind[i]));
-        hash = mix_overlay(hash, cast<i64>(o.key[i]));
-        hash = mix_overlay(hash, cast<i64>(o.x[i]));
-        hash = mix_overlay(hash, cast<i64>(o.y[i]));
-        hash = mix_overlay(hash, cast<i64>(o.w[i]));
-        hash = mix_overlay(hash, cast<i64>(o.h[i]));
-        hash = mix_overlay(hash, cast<i64>(o.rot[i]));
-        hash = mix_overlay(hash, cast<i64>(o.color[i]));
-        hash = mix_overlay(hash, cast<i64>(o.alpha[i]));
-        hash = mix_overlay(hash, cast<i64>(o.alpha2[i]));
-        hash = mix_overlay(hash, cast<i64>(o.line[i]));
-        hash = mix_overlay(hash, cast<i64>(o.line2[i]));
-        hash = mix_overlay(hash, cast<i64>(o.stroke[i]));
-        hash = mix_overlay(hash, cast<i64>(o.dash[i]));
-        hash = mix_overlay(hash, cast<i64>(o.align[i]));
-        hash = mix_overlay(hash, cast<i64>(o.text[i]));
-        hash = mix_overlay(hash, cast<i64>(o.name[i]));
-        hash = mix_overlay(hash, cast<i64>(o.a[i]));
-        hash = mix_overlay(hash, cast<i64>(o.b[i]));
-        hash = mix_overlay(hash, cast<i64>(o.c[i]));
-        hash = mix_overlay(hash, cast<i64>(o.button[i]));
-        if o.shadow_x[i] != 0 or o.shadow_y[i] != 0 {
-            hash = mix_overlay(hash, cast<i64>(o.shadow[i]));
-            hash = mix_overlay(hash, cast<i64>(o.shadow_x[i]) * 20000 + cast<i64>(o.shadow_y[i]));
+        let entries = overlay_page(o, i);
+        let entry = overlay_slot(i);
+        hash = mix_overlay(hash, cast<i64>(entries.kind[entry]));
+        hash = mix_overlay(hash, cast<i64>(entries.key[entry]));
+        hash = mix_overlay(hash, cast<i64>(entries.x[entry]));
+        hash = mix_overlay(hash, cast<i64>(entries.y[entry]));
+        hash = mix_overlay(hash, cast<i64>(entries.w[entry]));
+        hash = mix_overlay(hash, cast<i64>(entries.h[entry]));
+        hash = mix_overlay(hash, cast<i64>(entries.rot[entry]));
+        hash = mix_overlay(hash, cast<i64>(entries.color[entry]));
+        hash = mix_overlay(hash, cast<i64>(entries.alpha[entry]));
+        hash = mix_overlay(hash, cast<i64>(entries.alpha2[entry]));
+        hash = mix_overlay(hash, cast<i64>(entries.line[entry]));
+        hash = mix_overlay(hash, cast<i64>(entries.line2[entry]));
+        hash = mix_overlay(hash, cast<i64>(entries.stroke[entry]));
+        hash = mix_overlay(hash, cast<i64>(entries.dash[entry]));
+        hash = mix_overlay(hash, cast<i64>(entries.align[entry]));
+        hash = mix_overlay(hash, cast<i64>(entries.text[entry]));
+        hash = mix_overlay(hash, cast<i64>(entries.name[entry]));
+        hash = mix_overlay(hash, cast<i64>(entries.a[entry]));
+        hash = mix_overlay(hash, cast<i64>(entries.b[entry]));
+        hash = mix_overlay(hash, cast<i64>(entries.c[entry]));
+        hash = mix_overlay(hash, cast<i64>(entries.button[entry]));
+        if entries.shadow_x[entry] != 0 or entries.shadow_y[entry] != 0 {
+            hash = mix_overlay(hash, cast<i64>(entries.shadow[entry]));
+            hash = mix_overlay(hash, cast<i64>(entries.shadow_x[entry]) * 20000 + cast<i64>(entries.shadow_y[entry]));
         }
-        if o.clip_w[i] >= 0 {
-            hash = mix_overlay(hash, cast<i64>(o.clip_x[i]));
-            hash = mix_overlay(hash, cast<i64>(o.clip_y[i]));
-            hash = mix_overlay(hash, cast<i64>(o.clip_w[i]));
-            hash = mix_overlay(hash, cast<i64>(o.clip_h[i]));
+        if entries.clip_w[entry] >= 0 {
+            hash = mix_overlay(hash, cast<i64>(entries.clip_x[entry]));
+            hash = mix_overlay(hash, cast<i64>(entries.clip_y[entry]));
+            hash = mix_overlay(hash, cast<i64>(entries.clip_w[entry]));
+            hash = mix_overlay(hash, cast<i64>(entries.clip_h[entry]));
         }
-        if o.flip[i] != 0 {
-            hash = mix_overlay(hash, cast<i64>(o.flip[i]) + 29);
+        if entries.flip[entry] != 0 {
+            hash = mix_overlay(hash, cast<i64>(entries.flip[entry]) + 29);
         }
-        if o.font[i] != 0 {
-            hash = mix_overlay(hash, cast<i64>(o.font[i]) + 37);
+        if entries.font[entry] != 0 {
+            hash = mix_overlay(hash, cast<i64>(entries.font[entry]) + 37);
         }
-        if o.blend[i] != 0 {
-            hash = mix_overlay(hash, cast<i64>(o.blend[i]) + 41);
+        if entries.blend[entry] != 0 {
+            hash = mix_overlay(hash, cast<i64>(entries.blend[entry]) + 41);
         }
-        if o.line_step[i] != 0 {
-            hash = mix_overlay(hash, cast<i64>(o.line_step[i]) + 43);
+        if entries.line_step[entry] != 0 {
+            hash = mix_overlay(hash, cast<i64>(entries.line_step[entry]) + 43);
         }
-        if o.arg_from[i] >= 0 {
-            hash = mix_overlay(hash, cast<i64>(o.arg_count[i]) + 13);
+        if entries.arg_from[entry] >= 0 {
+            hash = mix_overlay(hash, cast<i64>(entries.arg_count[entry]) + 13);
         }
     }
     for 0..o.args_used |k| {
-        hash = mix_overlay(hash, cast<i64>(o.arg_kind[k]));
-        hash = mix_overlay(hash, o.arg_value[k] % 1000000007);
-        hash = mix_overlay(hash, cast<i64>(o.arg_extra[k]));
+        let entries = overlay_page(o, k);
+        let entry = overlay_slot(k);
+        hash = mix_overlay(hash, cast<i64>(entries.arg_kind[entry]));
+        hash = mix_overlay(hash, entries.arg_value[entry] % 1000000007);
+        hash = mix_overlay(hash, cast<i64>(entries.arg_extra[entry]));
     }
     return hash;
 }

@@ -413,9 +413,9 @@ fn value_width(w: TextWidths, slot: i64, units: bool, value: i64, decimals: i64,
 fn pool_width(w: TextWidths, slot: i64, units: bool, o: Overlay, at: i64, spec: FormatSpec) -> i64 {
     var digits = [64]u8{};
     var n = 0;
-    let chunks = o.arg_value[at];
+    let chunks = overlay_argument(o, at).value;
     for 0..chunks |k| {
-        var v = o.arg_value[at + 1 + k];
+        var v = overlay_argument(o, at + 1 + k).value;
         if v < 0 {
             v = -v;
         }
@@ -431,7 +431,7 @@ fn pool_width(w: TextWidths, slot: i64, units: bool, o: Overlay, at: i64, spec: 
             }
         }
     }
-    return digits_width(w, slot, units, digits, n, o.arg_extra[at] == 1, 0, spec);
+    return digits_width(w, slot, units, digits, n, overlay_argument(o, at).extra == 1, 0, spec);
 }
 
 pub fn text_width(w: TextWidths, text_id: i64, size: f64, font: i64) -> f64 {
@@ -458,14 +458,16 @@ fn text_units_of(w: TextWidths, id: i64) -> i64 {
 }
 
 fn placeholder_width(w: TextWidths, o: Overlay, i: i64, code: i64, slot: i64, units: bool) -> i64 {
+    let entries = overlay_page(o, i);
+    let entry = overlay_slot(i);
     let which = code % 8;
-    let font = cast<i64>(o.font[i]);
+    let font = cast<i64>(entries.font[entry]);
     if which == 5 {
-        if o.name[i] >= 0 {
+        if entries.name[entry] >= 0 {
             if units {
-                return text_units_of(w, cast<i64>(o.name[i]));
+                return text_units_of(w, cast<i64>(entries.name[entry]));
             }
-            return fixed_width(w, cast<i64>(o.name[i]), font);
+            return fixed_width(w, cast<i64>(entries.name[entry]), font);
         }
         return 0;
     }
@@ -475,27 +477,27 @@ fn placeholder_width(w: TextWidths, o: Overlay, i: i64, code: i64, slot: i64, un
     spec.science = (code / 512) % 16;
     let at = arg_slot(o, i, which);
     if at >= 0 {
-        let kind = o.arg_kind[at];
+        let kind = overlay_argument(o, at).kind;
         if kind == arg_kind_text() {
             if units {
-                return text_units_of(w, o.arg_value[at]);
+                return text_units_of(w, overlay_argument(o, at).value);
             }
-            return fixed_width(w, o.arg_value[at], font);
+            return fixed_width(w, overlay_argument(o, at).value, font);
         }
         if kind == arg_kind_number() {
-            return value_width(w, slot, units, o.arg_value[at], cast<i64>(o.arg_extra[at]), spec);
+            return value_width(w, slot, units, overlay_argument(o, at).value, cast<i64>(overlay_argument(o, at).extra), spec);
         }
         if kind == arg_kind_digits() {
             return pool_width(w, slot, units, o, at, spec);
         }
         return 0;
     }
-    if o.arg_from[i] < 0 and which <= 2 {
-        var value = cast<i64>(o.a[i]);
+    if entries.arg_from[entry] < 0 and which <= 2 {
+        var value = cast<i64>(entries.a[entry]);
         if which == 1 {
-            value = cast<i64>(o.b[i]);
+            value = cast<i64>(entries.b[entry]);
         } else if which == 2 {
-            value = cast<i64>(o.c[i]);
+            value = cast<i64>(entries.c[entry]);
         }
         return value_width(w, slot, units, value, 0, spec);
     }
@@ -503,17 +505,17 @@ fn placeholder_width(w: TextWidths, o: Overlay, i: i64, code: i64, slot: i64, un
 }
 
 pub fn measure_text(w: TextWidths, o: Overlay, i: i64) -> f64 {
-    if i < 0 or i >= o.count or o.kind[i] != cast<i32>(overlay_text()) {
+    if i < 0 or i >= o.count or overlay_page(o, i).kind[overlay_slot(i)] != cast<i32>(overlay_text()) {
         return 0.0;
     }
     return unscaled_text_width(w, o, i) * text_scale_x(o, i);
 }
 
 fn unscaled_text_width(w: TextWidths, o: Overlay, i: i64) -> f64 {
-    if i < 0 or i >= o.count or o.kind[i] != cast<i32>(overlay_text()) {
+    if i < 0 or i >= o.count or overlay_page(o, i).kind[overlay_slot(i)] != cast<i32>(overlay_text()) {
         return 0.0;
     }
-    let font = cast<i64>(o.font[i]);
+    let font = cast<i64>(overlay_page(o, i).font[overlay_slot(i)]);
     let slot = font_slot(w, font);
     var total = 0;
     if is_raw_text(o, i) {
@@ -524,8 +526,8 @@ fn unscaled_text_width(w: TextWidths, o: Overlay, i: i64) -> f64 {
             n = break_middle_text(var raw, n, spans);
         }
         total = raw_width(w, slot, raw, n);
-    } else if o.text[i] >= 0 {
-        let id = cast<i64>(o.text[i]);
+    } else if overlay_page(o, i).text[overlay_slot(i)] >= 0 {
+        let id = cast<i64>(overlay_page(o, i).text[overlay_slot(i)]);
         total = fixed_width(w, id, font);
         if id < max_measured_texts() {
             let from = cast<i64>(w.shape_from[id]);
@@ -540,7 +542,7 @@ fn unscaled_text_width(w: TextWidths, o: Overlay, i: i64) -> f64 {
             }
         }
     }
-    return cast<f64>(total) * cast<f64>(o.h[i]) / 1000.0;
+    return cast<f64>(total) * cast<f64>(overlay_page(o, i).h[overlay_slot(i)]) / 1000.0;
 }
 
 fn broken_width(w: TextWidths, o: Overlay, i: i64, id: i64, slot: i64) -> i64 {
@@ -585,7 +587,7 @@ fn broken_width(w: TextWidths, o: Overlay, i: i64, id: i64, slot: i64) -> i64 {
     let at = first + best;
     let hole = math::min<i64>(cast<i64>(w.break_info[at]) / 4194304, holes);
     let prefix = math::max<i64>(cast<i64>(w.break_widths[slot * max_text_breaks() + at]) - 1, 0);
-    let fixed = fixed_width(w, id, cast<i64>(o.font[i]));
+    let fixed = fixed_width(w, id, cast<i64>(overlay_page(o, i).font[overlay_slot(i)]));
     let space = glyph_width(w, slot, 32) * cast<i64>(w.break_skip[at]);
     let line1 = prefix + widths[hole];
     let line2 = math::max<i64>(fixed - prefix - space, 0) + widths[holes] - widths[hole];

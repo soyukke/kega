@@ -368,3 +368,32 @@ end
 local function kz_shr(a: number, n: number): number
 	return math.floor(a / 2 ^ n)
 end
+
+local function kz_overlay_page(o, index: number)
+	if index < 4096 then
+		return o
+	end
+	return o.pages[math.floor(index / 4096)]
+end
+
+local function kz_overlay_grow(o, needed: number): boolean
+	if o.pages == 0 then o.pages = {} end
+	while needed > (o.page_count + 1) * 4096 do
+		local page = {}
+		for key, column in o do
+			if type(column) == "table" and key ~= "pages" then
+				page[key] = {}
+			end
+		end
+		o.page_count += 1
+		o.pages[o.page_count] = page
+	end
+	return true
+end
+
+local function kz_overlay_release(o)
+	o.pages = 0
+	o.page_count = 0
+	o.count = 0
+	o.args_used = 0
+end

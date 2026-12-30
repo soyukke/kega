@@ -113,6 +113,7 @@ pub fn win_pictures_close(var c: WinPictures) -> void {
         c.slots = 0;
     }
     if c.item != 0 {
+        release_picture_overlay(c.item);
         unsafe free(c.item);
         c.item = 0;
     }
@@ -185,7 +186,7 @@ fn win_item_picture(var canvas: WinCanvas, item: Overlay, s: f64, texts: Words) 
             victim = k;
         }
     }
-    let r = win_text_reach(canvas, shape, item, 0, s);
+    let r = win_text_reach(read_only<WinCanvas>(var canvas), shape, item, 0, s);
     let ox = cast<i64>(math::floor<f64>(r.x0)) - 2;
     let oy = cast<i64>(math::floor<f64>(r.y0)) - 2;
     let w = cast<i64>(math::ceil<f64>(r.x1)) + 2 - ox;
@@ -208,7 +209,7 @@ fn win_item_picture(var canvas: WinCanvas, item: Overlay, s: f64, texts: Words) 
     // SAFETY: g is valid; Clear fills only the clip.
     unsafe GdipGraphicsClear(g, 0);
     let at = WinSpot { x: -cast<f64>(ox), y: -cast<f64>(oy) };
-    win_draw_text_direct(canvas, g, shape, item, 0, s, at);
+    win_draw_text_direct(read_only<WinCanvas>(var canvas), g, shape, item, 0, s, at);
     // SAFETY: g is valid.
     unsafe GdipResetWorldTransform(g);
     // SAFETY: g is valid.
@@ -476,10 +477,12 @@ fn win_picture_box(var canvas: WinCanvas, it: Overlay, i: i64, s: f64, texts: Wo
     let ky = text_scale_y(it, i) * k;
     let pad = cast<f64>(picture_step(picture_level(picture_pixel_scale(it, i))) + 1);
     let at = win_text_spot(it, i, s);
-    return turned_box(canvas.width, canvas.height, at.x, at.y, it.rot[i], (cast<f64>(pic.ox) - pad) * kx, (cast<f64>(pic.oy) - pad) * ky, (cast<f64>(pic.ox + pic.w) + pad) * kx, (cast<f64>(pic.oy + pic.h) + pad) * ky);
+    return turned_box(canvas.width, canvas.height, at.x, at.y, overlay_page(it, i).rot[overlay_slot(i)], (cast<f64>(pic.ox) - pad) * kx, (cast<f64>(pic.oy) - pad) * ky, (cast<f64>(pic.ox + pic.w) + pad) * kx, (cast<f64>(pic.oy + pic.h) + pad) * ky);
 }
 
 fn win_draw_picture(var canvas: WinCanvas, it: Overlay, i: i64, s: f64, texts: Words) -> void {
+    let entries = overlay_page(it, i);
+    let entry = overlay_slot(i);
     let pic = win_text_picture(var canvas, it, i, s, texts);
     if pic.slot < 0 {
         return;
@@ -501,15 +504,15 @@ fn win_draw_picture(var canvas: WinCanvas, it: Overlay, i: i64, s: f64, texts: W
     }
     let k = text_picture_scale(it, i);
     let spot = win_text_spot(it, i, s);
-    let place = WinPicturePlace { ax: spot.x, ay: spot.y, kx: text_scale_x(it, i) * k, ky: text_scale_y(it, i) * k, turn: cast<f64>(it.rot[i]) / 1000.0, origin_x: cast<f64>(pic.ox), origin_y: cast<f64>(pic.oy), step: cast<f64>(step), alpha: cast<u32>(win_alpha_byte(cast<f64>(it.alpha[i]) / 1000.0)) };
+    let place = WinPicturePlace { ax: spot.x, ay: spot.y, kx: text_scale_x(it, i) * k, ky: text_scale_y(it, i) * k, turn: cast<f64>(entries.rot[entry]) / 1000.0, origin_x: cast<f64>(pic.ox), origin_y: cast<f64>(pic.oy), step: cast<f64>(step), alpha: cast<u32>(win_alpha_byte(cast<f64>(entries.alpha[entry]) / 1000.0)) };
     let pad = cast<f64>(step + 1);
-    let reach = turned_box(canvas.width, canvas.height, spot.x, spot.y, it.rot[i], (cast<f64>(pic.ox) - pad) * place.kx, (cast<f64>(pic.oy) - pad) * place.ky, (cast<f64>(pic.ox + pic.w) + pad) * place.kx, (cast<f64>(pic.oy + pic.h) + pad) * place.ky);
+    let reach = turned_box(canvas.width, canvas.height, spot.x, spot.y, entries.rot[entry], (cast<f64>(pic.ox) - pad) * place.kx, (cast<f64>(pic.oy) - pad) * place.ky, (cast<f64>(pic.ox + pic.w) + pad) * place.kx, (cast<f64>(pic.oy + pic.h) + pad) * place.ky);
     var bounds = PaintBox { x0: math::max<i64>(reach.x0, canvas.area.x0), y0: math::max<i64>(reach.y0, canvas.area.y0), x1: math::min<i64>(reach.x1, canvas.area.x1), y1: math::min<i64>(reach.y1, canvas.area.y1) };
-    if it.clip_w[i] >= 0 {
-        bounds.x0 = math::max<i64>(bounds.x0, cast<i64>(math::round<f64>(cast<f64>(it.clip_x[i]) * s)));
-        bounds.y0 = math::max<i64>(bounds.y0, cast<i64>(math::round<f64>(cast<f64>(it.clip_y[i]) * s)));
-        bounds.x1 = math::min<i64>(bounds.x1, cast<i64>(math::round<f64>(cast<f64>(it.clip_x[i] + it.clip_w[i]) * s)));
-        bounds.y1 = math::min<i64>(bounds.y1, cast<i64>(math::round<f64>(cast<f64>(it.clip_y[i] + it.clip_h[i]) * s)));
+    if entries.clip_w[entry] >= 0 {
+        bounds.x0 = math::max<i64>(bounds.x0, cast<i64>(math::round<f64>(cast<f64>(entries.clip_x[entry]) * s)));
+        bounds.y0 = math::max<i64>(bounds.y0, cast<i64>(math::round<f64>(cast<f64>(entries.clip_y[entry]) * s)));
+        bounds.x1 = math::min<i64>(bounds.x1, cast<i64>(math::round<f64>(cast<f64>(entries.clip_x[entry] + entries.clip_w[entry]) * s)));
+        bounds.y1 = math::min<i64>(bounds.y1, cast<i64>(math::round<f64>(cast<f64>(entries.clip_y[entry] + entries.clip_h[entry]) * s)));
     }
     bounds.x0 = math::max<i64>(bounds.x0, 0);
     bounds.y0 = math::max<i64>(bounds.y0, 0);
@@ -517,7 +520,7 @@ fn win_draw_picture(var canvas: WinCanvas, it: Overlay, i: i64, s: f64, texts: W
     bounds.y1 = math::min<i64>(bounds.y1, canvas.height);
     // SAFETY: data holds lw * lh pixels of the level and then lh pairs of i32 (win_level_bytes).
     let from = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const u32>>(data), lw * lh);
-    if it.rot[i] == 0 and bounds.x1 - bounds.x0 <= win_picture_columns() {
+    if entries.rot[entry] == 0 and bounds.x1 - bounds.x0 <= win_picture_columns() {
         if bounds.x1 > bounds.x0 and bounds.y1 > bounds.y0 {
             // SAFETY: as above.
             let spans = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const i32>>(data + cast<usize>(lw * lh * 4)), lh * 2);

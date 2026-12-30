@@ -61,15 +61,20 @@ fn win_no_slot() -> WinLayerSlot {
 }
 
 fn win_layer_kind(o: Overlay, i: i64) -> bool {
-    let kind = o.kind[i];
-    if kind == 6 and (view_slot_of(cast<i64>(o.text[i])) >= 0 or photo_slot_of(cast<i64>(o.text[i])) >= 0) {
+    let entries = overlay_page(o, i);
+    let entry = overlay_slot(i);
+    let kind = entries.kind[entry];
+    if kind == 6 and entries.dash[entry] == -1 and entries.rot[entry] == 0 and !image_warped(o, i) {
         return false;
     }
-    return o.blend[i] != 1 and (kind == 1 or kind == 2 or kind == 3 or kind == 5 or kind == 6 or kind == 7 or kind == 9);
+    if kind == 6 and (view_slot_of(cast<i64>(entries.text[entry])) >= 0 or photo_slot_of(cast<i64>(entries.text[entry])) >= 0) {
+        return false;
+    }
+    return entries.blend[entry] != 1 and (kind == 1 or kind == 2 or kind == 3 or kind == 5 or kind == 6 or kind == 7 or kind == 9);
 }
 
 fn win_layer_parts(o: Overlay, i: i64) -> i64 {
-    let kind = o.kind[i];
+    let kind = overlay_page(o, i).kind[overlay_slot(i)];
     if kind == 1 or kind == 3 or kind == 9 {
         return 2;
     }
@@ -84,6 +89,8 @@ fn win_layer_mix(h: u64, v: u64, k: i64, second: bool) -> u64 {
 }
 
 fn win_layer_hash(o: Overlay, i: i64, width: i64, height: i64, second: bool) -> u64 {
+    let entries = overlay_page(o, i);
+    let entry = overlay_slot(i);
     let values = item_values(o, i);
     var h = win_seed(second);
     for 0..item_fields() |f| {
@@ -91,14 +98,14 @@ fn win_layer_hash(o: Overlay, i: i64, width: i64, height: i64, second: bool) -> 
             h = win_layer_mix(h, cast<u64>(values[f]), f, second);
         }
     }
-    let from = cast<i64>(o.arg_from[i]);
+    let from = cast<i64>(entries.arg_from[entry]);
     if from >= 0 {
-        for 0..cast<i64>(o.arg_count[i]) |k| {
+        for 0..cast<i64>(entries.arg_count[entry]) |k| {
             let at = from + k;
             if at < o.args_used {
-                h = win_layer_mix(h, cast<u64>(o.arg_kind[at]), 40 + k * 3, second);
-                h = win_layer_mix(h, cast<u64>(o.arg_value[at]), 41 + k * 3, second);
-                h = win_layer_mix(h, cast<u64>(o.arg_extra[at]), 42 + k * 3, second);
+                h = win_layer_mix(h, cast<u64>(overlay_argument(o, at).kind), 40 + k * 3, second);
+                h = win_layer_mix(h, cast<u64>(overlay_argument(o, at).value), 41 + k * 3, second);
+                h = win_layer_mix(h, cast<u64>(overlay_argument(o, at).extra), 42 + k * 3, second);
             }
         }
     }
@@ -253,7 +260,7 @@ fn win_layer_draw(var canvas: WinCanvas, overlay: Overlay, i: i64, s: f64, texts
         return WinLayerMade { part: win_no_part(), ok: true };
     }
     let w = x1 - x0;
-    let inside = win_layer_inside(canvas, overlay, i, s, part, from, row);
+    let inside = win_layer_inside(read_only<WinCanvas>(var canvas), overlay, i, s, part, from, row);
     var inside_value: u32 = 0;
     if inside.count > 0 {
         let first = inside.boxes[0];

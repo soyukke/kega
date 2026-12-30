@@ -29,7 +29,7 @@ pub fn arg_kind_raw() -> i32 {
 }
 
 pub fn max_args() -> i64 {
-    return 4096;
+    return max_overlay();
 }
 
 pub struct FormatSpec {
@@ -239,7 +239,7 @@ pub fn pool_digits(o: Overlay, from: i64, count: i64, var out: [2048]u8) -> i64 
     var n = 0;
     for 0..count |k| {
         var piece = [6]u8{};
-        var v = o.arg_value[from + k];
+        var v = overlay_argument(o, from + k).value;
         if v < 0 {
             v = -v;
         }
@@ -258,17 +258,19 @@ pub fn pool_digits(o: Overlay, from: i64, count: i64, var out: [2048]u8) -> i64 
 }
 
 pub fn arg_slot(o: Overlay, i: i64, which: i64) -> i64 {
-    if o.arg_from[i] < 0 {
+    let entries = overlay_page(o, i);
+    let entry = overlay_slot(i);
+    if entries.arg_from[entry] < 0 {
         return -1;
     }
-    var at = cast<i64>(o.arg_from[i]);
+    var at = cast<i64>(entries.arg_from[entry]);
     var k = 0;
-    while k < cast<i64>(o.arg_count[i]) {
+    while k < cast<i64>(entries.arg_count[entry]) {
         if k == which {
             return at;
         }
-        if o.arg_kind[at] == arg_kind_digits() {
-            at = at + 1 + o.arg_value[at];
+        if overlay_argument(o, at).kind == arg_kind_digits() {
+            at = at + 1 + overlay_argument(o, at).value;
         } else {
             at = at + 1;
         }
@@ -278,15 +280,15 @@ pub fn arg_slot(o: Overlay, i: i64, which: i64) -> i64 {
 }
 
 pub fn format_arg(o: Overlay, at: i64, spec: FormatSpec, language: i64, var out: [2048]u8, n: i64) -> i64 {
-    let kind = o.arg_kind[at];
+    let kind = overlay_argument(o, at).kind;
     if kind == arg_kind_number() {
-        return format_number(o.arg_value[at], cast<i64>(o.arg_extra[at]), spec, language, var out, n);
+        return format_number(overlay_argument(o, at).value, cast<i64>(overlay_argument(o, at).extra), spec, language, var out, n);
     }
     if kind == arg_kind_digits() {
         var digits = [2048]u8{};
-        let count = pool_digits(o, at + 1, o.arg_value[at], var digits);
+        let count = pool_digits(o, at + 1, overlay_argument(o, at).value, var digits);
         let bytes = digits.as_bytes();
-        return format_plain_digits(bytes, count, o.arg_extra[at] == 1, 0, spec, language, var out, n);
+        return format_plain_digits(bytes, count, overlay_argument(o, at).extra == 1, 0, spec, language, var out, n);
     }
     return n;
 }

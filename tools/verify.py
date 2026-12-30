@@ -59,6 +59,7 @@ from urllib.parse import unquote
 from chrome import chrome_binary, chrome_gl_flags, chrome_headless_args
 from games import game_dir, given, named, package_of, place, shown
 from machines import load_config
+from luau.kizu2luau import overlay_storage
 import wasm_stack as wasm_stack_tool
 import parallel_lint
 import verify_cache
@@ -260,6 +261,9 @@ def read_ir(game, kizu):
 
 
 def check_ir_reach(rule, game, ir, say):
+    luau = rule.get("target") == "roblox"
+    if luau and not _game_has_roblox(game):
+        return
     package = re.sub(r"\W", "_", game)
     prefix = rule["prefix"].replace("<game>", package)
     ir_text, error = ir()
@@ -273,6 +277,9 @@ def check_ir_reach(rule, game, ir, say):
     for line in ir_text.splitlines():
         if head := head_of(line):
             current = head.group(1)
+            if luau and overlay_storage(current):
+                current = None
+                continue
             if current.startswith(prefix):
                 roots.add(current)
         if current:

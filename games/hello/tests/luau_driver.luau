@@ -51,8 +51,9 @@ if args[1] == "app" then
 	print("--- overlay")
 	for _, lang in { "ja", "en" } do
 		local byId = Text.load(game, lang)
-		local o = app.frame.overlay
-		for i = 1, o.count do
+		local overlay = app.frame.overlay
+		for index = 1, overlay.count do
+			local o, i = Text.page(overlay, index)
 			if o.kind[i] == 4 then
 				print(Text.fill(byId, o.text[i], o.name[i], o.a[i], o.b[i], o.c[i]))
 			end

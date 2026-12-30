@@ -468,11 +468,17 @@ pub fn play_show_words(play: Play, step: PlayStep, frame: Frame, texts: Words, f
 
 fn show_text(it: Overlay, texts: Words, frames: i64) -> PlayError!void {
     let allocator = mem::page_allocator();
-    var order = [4096]i64{};
+    var indices = std::array::new_alloc<i64>(allocator);
+    defer indices.deinit(allocator);
+    try indices.reserve_alloc(allocator, it.count);
+    for 0..it.count |_k| { try indices.push_alloc(allocator, 0); }
+    let order = indices.as_mut_slice();
     var n = 0;
     for 0..it.count |i| {
-        let shown = it.kind[i] == cast<i32>(overlay_text()) and it.alpha[i] > 0 and (it.text[i] >= 0 or is_raw_text(it, i));
-        if shown or it.button[i] >= 0 {
+        let entries = overlay_page(it, i);
+        let entry = overlay_slot(i);
+        let shown = entries.kind[entry] == cast<i32>(overlay_text()) and entries.alpha[entry] > 0 and (entries.text[entry] >= 0 or is_raw_text(it, i));
+        if shown or entries.button[entry] >= 0 {
             var at = n;
             while at > 0 and play_later(it, order[at - 1], i) {
                 order[at] = order[at - 1];
@@ -494,18 +500,20 @@ fn show_text(it: Overlay, texts: Words, frames: i64) -> PlayError!void {
     var buffer = [2048]u8{};
     for 0..n |k| {
         let i = order[k];
+        let entries = overlay_page(it, i);
+        let entry = overlay_slot(i);
         var length = 0;
-        if it.kind[i] == cast<i32>(overlay_text()) {
+        if entries.kind[entry] == cast<i32>(overlay_text()) {
             length = fill_broken_text(it, i, texts, var buffer);
         }
-        if length == 0 and it.button[i] < 0 {
+        if length == 0 and entries.button[entry] < 0 {
             continue;
         }
         var row = std::string::new_alloc(allocator);
         defer row.deinit(allocator);
-        try append_number(var row, cast<i64>(it.y[i]));
+        try append_number(var row, cast<i64>(entries.y[entry]));
         try row.append_byte_alloc(allocator, 32);
-        try append_number(var row, cast<i64>(it.x[i]));
+        try append_number(var row, cast<i64>(entries.x[entry]));
         try row.append_byte_alloc(allocator, 32);
         let bytes = buffer.as_bytes();
         for 0..length |j| {
@@ -515,9 +523,9 @@ fn show_text(it: Overlay, texts: Words, frames: i64) -> PlayError!void {
             }
             try row.append_byte_alloc(allocator, c);
         }
-        if it.button[i] >= 0 {
+        if entries.button[entry] >= 0 {
             try row.append_bytes_alloc(allocator, " [button ");
-            try append_number(var row, cast<i64>(it.button[i]));
+            try append_number(var row, cast<i64>(entries.button[entry]));
             try row.append_byte_alloc(allocator, 93);
         }
         let row_bytes = row.as_bytes();
@@ -527,8 +535,8 @@ fn show_text(it: Overlay, texts: Words, frames: i64) -> PlayError!void {
 }
 
 fn play_later(it: Overlay, a: i64, b: i64) -> bool {
-    if it.y[a] != it.y[b] {
-        return it.y[a] > it.y[b];
+    if overlay_page(it, a).y[overlay_slot(a)] != overlay_page(it, b).y[overlay_slot(b)] {
+        return overlay_page(it, a).y[overlay_slot(a)] > overlay_page(it, b).y[overlay_slot(b)];
     }
-    return it.x[a] > it.x[b];
+    return overlay_page(it, a).x[overlay_slot(a)] > overlay_page(it, b).x[overlay_slot(b)];
 }

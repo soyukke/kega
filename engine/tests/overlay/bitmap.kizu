@@ -1,6 +1,41 @@
 import std;
 
+fn test_scaled_layer() -> bool {
+    let source = [6]u32{ 0, 0xffaabbcc, 0x80204070, 0x10100000, 0, 0x80400000 };
+    let from = unsafe int_from_ptr<usize>(ptr_of(source.as_slice()));
+    var out = [240]u32{};
+    var expected = [240]u32{};
+    let view = out.as_mut_slice();
+    let ref = expected.as_mut_slice();
+    var layer = new_scaled_layer();
+    defer drop_scaled_layer(var layer);
+    for 0..6 |pass| {
+        let width = if pass < 3 { 20 } else { 16 };
+        let height = 12;
+        let w = cast<f64>(width) + 0.25;
+        let h = cast<f64>(height);
+        for 0..240 |k| {
+            view[k] = cast<u32>(4278190080 + (pass * 240 + k) * 512);
+            ref[k] = view[k];
+        }
+        var pen = WinWarpPen { pixels: unsafe int_from_ptr<usize>(mut_ptr_of(ref)), row: width, clip: PaintBox { x0: 0, y0: 0, x1: width, y1: height }, from: from, width: 3, height: 2, x0: 0, y0: 0, x1: 2, y1: 1, blue: 256, green: 256, red: 256, alpha: 256, nearest: false, opaque: false };
+        win_blit_straight(pen, 0, 0, width, height, -0.125, 0.0, w, h, 3, 2, false, false);
+        pen.pixels = unsafe int_from_ptr<usize>(mut_ptr_of(view));
+        let reused = win_scaled_layer(var layer, pen, -0.125, 0.0, w, h, width, height);
+        if reused != (pass % 3 != 0) { return false; }
+        if reused {
+            for 0..240 |k| {
+                if view[k] != ref[k] { return false; }
+            }
+        }
+        pen.alpha = 128;
+        if win_scaled_layer(var layer, pen, -0.125, 0.0, w, h, width, height) { return false; }
+    }
+    return true;
+}
+
 pub fn test_bitmap(overlay: Overlay, word: fn(i64) -> []u8, name: fn(i64) -> []u8) -> bool {
+    if !test_scaled_layer() { return false; }
     var data: usize = 0;
     comptime if std::target::is_darwin() {
         let o = objc();

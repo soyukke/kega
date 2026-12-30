@@ -4,6 +4,7 @@ export function checkPixels(pixel) {
     const [r, g, b, a] = pixel(10 + (i % 100) * 10, 10 + Math.floor(i / 100) * 5);
     expect(g > 245 && r < 10 && b < 10 && a > 245, "rectangle " + i);
   }
+  expect(pixel(1120, 160)[1] > 245, "rectangle beyond page 3");
   for (const [y, sign] of [[300, 1], [400, -1]]) {
     expect(pixel(150, y + sign * 15)[3] > 245 && pixel(150, y - sign * 15)[3] === 0, "image clip " + y);
     let upper = 0, lower = 0;
@@ -97,5 +98,5 @@ if (typeof process !== "undefined" && process.argv[2]) {
     const channel = (n) => a ? Math.min(255, Math.round(data[at+n] * 255 / a)) : 0;
     return [channel(2), channel(1), channel(0), a];
   });
-  console.log("4000 rectangles, clipped text and images, 12 textured polygons, 7 solid/stroked polygons, scaled text passed");
+  console.log("12300 rectangles, clipped text and images, 12 textured polygons, 7 solid/stroked polygons, scaled text passed");
 }

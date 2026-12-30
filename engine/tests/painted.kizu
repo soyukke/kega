@@ -150,8 +150,39 @@ fn path_of(dir: []u8, name: []u8, k: i64) -> std::mem::Error!std::string::String
     return move out;
 }
 
+fn check_large_cache() -> bool {
+    var p = engine::new_painted();
+    defer engine::painted_close(var p);
+    var o = engine::new_overlay();
+    defer engine::release_overlay(var o);
+    let words = engine::fixed_words(texts);
+    for 0..3 |pass| {
+        o.count = 0;
+        o.args_used = 0;
+        let count = if pass == 1 { 12 } else { 12345 };
+        for 0..count |k| {
+            let i = engine::text(var o, k, 10.0, 20.0, 40.0, 0, 0xffffff, 1.0);
+            if i != k { return false; }
+            engine::arg_number(var o, i, k);
+            engine::painted_set_box(var p, i, engine::PaintBox { x0: k, y0: 0, x1: k + 1, y1: 1 });
+        }
+        engine::painted_keep(var p, o, words, 640, 360);
+        if !engine::painted_same(p, o, words, 640, 360) { return false; }
+        if engine::painted_box(p, 0).x0 != 0 or engine::painted_box(p, count - 1).x1 != count { return false; }
+        engine::set_xy(var o, count - 1, 100.0, 300.0);
+        if engine::painted_same(p, o, words, 640, 360) or !engine::painted_changed(p, o, count - 1) or engine::painted_changed(p, o, 1) { return false; }
+        o.count = count - 1;
+        o.args_used = count - 1;
+        let last = engine::text(var o, count - 1, 10.0, 20.0, 40.0, 0, 0xffffff, 1.0);
+        engine::arg_number(var o, last, count);
+        if engine::painted_same(p, o, words, 640, 360) or !engine::painted_changed(p, o, last) { return false; }
+    }
+    return true;
+}
+
 fn check_media_dirty() -> bool {
     var p = engine::new_painted();
+    defer engine::painted_close(var p);
     var o = engine::new_overlay();
     let words = engine::fixed_words(texts);
     engine::rect(var o, 1, 889.0, 500.0, 2000.0, 1100.0, 0x101824, 0.6);
@@ -224,12 +255,38 @@ fn check_media_dirty() -> bool {
 }
 
 fn run(dir: []u8) -> bool {
+    comptime if std::target::is_darwin() {
+        if !engine::check_sheet_lifetime() {
+            print("painted: sheet lifetime check failed");
+            return false;
+        }
+    }
+    if !engine::check_scaled_layer() {
+        print("painted: scaled layer check failed");
+        return false;
+    }
+    if !check_large_cache() {
+        print("painted: large cache check failed");
+        return false;
+    }
     if !check_media_dirty() {
         print("painted: media dirty check failed");
         return false;
     }
     let assets = engine::no_assets();
     let look = engine::default_look();
+    var large = engine::new_frame();
+    defer engine::release_overlay(var large.overlay);
+    for 0..8200 |k| {
+        engine::rect(var large.overlay, k, 30.0, 30.0, 2.0, 2.0, 0xffffff, 1.0);
+    }
+    engine::rect(var large.overlay, 8200, 444.0, 500.0, 220.0, 220.0, 0x00ff00, 1.0);
+    for 0..11000 |k| {
+        engine::raw_text(var large.overlay, 9000 + k, 100.0, 100.0, 16.0, "X", 0xffffff, 1.0);
+    }
+    engine::raw_text(var large.overlay, 20000, 1333.0, 500.0, 160.0, "X", 0xff0000, 1.0);
+    var path = path_of(dir, "growth.raw", -1) catch return false;
+    defer path.deinit(std::mem::page_allocator());
     var done = true;
     comptime if std::target::is_windows() {
         var kept = engine::win_shots_open(assets, look, 640, 360);
@@ -254,6 +311,7 @@ fn run(dir: []u8) -> bool {
             done = engine::win_shots_close(var fresh) and done;
         }
         print(engine::win_shots_rects_used(kept));
+        done = done and engine::win_shots_frame(var kept, large, texts, path.as_bytes());
         done = engine::win_shots_close(var kept) and done;
     } else {
         var kept = engine::mac_shots_open(assets, look, 640, 360);
@@ -276,6 +334,7 @@ fn run(dir: []u8) -> bool {
             done = done and engine::mac_shots_frame(var fresh, frame, texts, one_name);
             done = engine::mac_shots_close(var fresh) and done;
         }
+        done = done and engine::mac_shots_frame(var kept, large, texts, path.as_bytes());
         done = engine::mac_shots_close(var kept) and done;
     }
     return done;

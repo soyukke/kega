@@ -57,14 +57,16 @@ fn win_inside_has(inside: WinRectInside, x: i64, y: i64) -> bool {
 }
 
 fn win_rect_inside(canvas: WinCanvas, it: Overlay, i: i64, s: f64, room: PaintBox) -> WinRectInside {
+    let entries = overlay_page(it, i);
+    let entry = overlay_slot(i);
     var inside = win_no_inside();
-    let w = cast<f64>(it.w[i]) * s;
-    let h = cast<f64>(it.h[i]) * s;
-    let cx = cast<f64>(it.x[i]) * s;
-    let cy = cast<f64>(it.y[i]) * s;
+    let w = cast<f64>(entries.w[entry]) * s;
+    let h = cast<f64>(entries.h[entry]) * s;
+    let cx = cast<f64>(entries.x[entry]) * s;
+    let cy = cast<f64>(entries.y[entry]) * s;
     var r = 0.0;
-    if it.line2[i] > 0 {
-        r = math::min<f64>(cast<f64>(it.line2[i]) * s, math::min<f64>(w, h) / 2.0);
+    if entries.line2[entry] > 0 {
+        r = math::min<f64>(cast<f64>(entries.line2[entry]) * s, math::min<f64>(w, h) / 2.0);
     }
     let left = cx - w / 2.0;
     let right = cx + w / 2.0;
@@ -92,7 +94,9 @@ fn win_rect_inside(canvas: WinCanvas, it: Overlay, i: i64, s: f64, room: PaintBo
 }
 
 fn win_rect_shape_plain(it: Overlay, i: i64) -> bool {
-    return it.kind[i] == 1 and it.rot[i] == 0 and it.clip_w[i] < 0 and it.blend[i] != 1 and it.w[i] > 0 and it.h[i] > 0;
+    let entries = overlay_page(it, i);
+    let entry = overlay_slot(i);
+    return entries.kind[entry] == 1 and entries.rot[entry] == 0 and entries.clip_w[entry] < 0 and entries.blend[entry] != 1 and entries.w[entry] > 0 and entries.h[entry] > 0;
 }
 
 fn win_rect_plain(canvas: WinCanvas, it: Overlay, i: i64) -> bool {
@@ -121,7 +125,9 @@ fn win_rect_column(var canvas: WinCanvas, it: Overlay, i: i64, s: f64, x: i64, y
 }
 
 fn win_rect_solid(var canvas: WinCanvas, it: Overlay, i: i64, s: f64, at: PaintBox) -> u32 {
-    let argb = win_argb(it.color[i], cast<f64>(it.alpha[i]) / 1000.0);
+    let entries = overlay_page(it, i);
+    let entry = overlay_slot(i);
+    let argb = win_argb(entries.color[entry], cast<f64>(entries.alpha[entry]) / 1000.0);
     let k = cast<i64>((argb ^ (argb >> 7) ^ (argb >> 17)) % cast<u32>(win_premultiplied_slots()));
     if canvas.rects.known[k] and canvas.rects.keys[k] == argb {
         return canvas.rects.values[k];
@@ -185,7 +191,9 @@ fn win_over_row(at: usize, count: i64, v: u32) -> void {
 }
 
 fn win_rect_fill_inside(var canvas: WinCanvas, it: Overlay, i: i64, s: f64, inside: WinRectInside) -> bool {
-    let fade = it.alpha2[i] != it.alpha[i];
+    let entries = overlay_page(it, i);
+    let entry = overlay_slot(i);
+    let fade = entries.alpha2[entry] != entries.alpha[entry];
     var solid: u32 = 0;
     var column = 0;
     if fade {
@@ -241,12 +249,12 @@ fn win_rect_fill_inside(var canvas: WinCanvas, it: Overlay, i: i64, s: f64, insi
 }
 
 fn win_plain_rect(var canvas: WinCanvas, it: Overlay, i: i64, s: f64) -> bool {
-    if !win_rect_plain(canvas, it, i) {
+    if !win_rect_plain(read_only<WinCanvas>(var canvas), it, i) {
         return false;
     }
     let screen = PaintBox { x0: 0, y0: 0, x1: canvas.width, y1: canvas.height };
     let room = win_box_and(canvas.area, screen);
-    let inside = win_rect_inside(canvas, it, i, s, room);
+    let inside = win_rect_inside(read_only<WinCanvas>(var canvas), it, i, s, room);
     if inside.area < win_rect_least() {
         return false;
     }
@@ -254,7 +262,7 @@ fn win_plain_rect(var canvas: WinCanvas, it: Overlay, i: i64, s: f64) -> bool {
         return false;
     }
     canvas.rects.used = canvas.rects.used + 1;
-    if it.line[i] > 0 {
+    if overlay_page(it, i).line[overlay_slot(i)] > 0 {
         let g = canvas.graphics;
         var state = [1]WinOut{ WinOut { value: 0 } };
         // SAFETY: g is valid; the save is restored below.
@@ -267,7 +275,9 @@ fn win_plain_rect(var canvas: WinCanvas, it: Overlay, i: i64, s: f64) -> bool {
 }
 
 fn win_layer_inside(canvas: WinCanvas, it: Overlay, i: i64, s: f64, part: i64, from: []u32, row: i64) -> WinRectInside {
-    if !canvas.rects.on or part != 0 or !win_rect_shape_plain(it, i) or it.alpha2[i] != it.alpha[i] {
+    let entries = overlay_page(it, i);
+    let entry = overlay_slot(i);
+    if !canvas.rects.on or part != 0 or !win_rect_shape_plain(it, i) or entries.alpha2[entry] != entries.alpha[entry] {
         return win_no_inside();
     }
     let screen = PaintBox { x0: 0, y0: 0, x1: canvas.width, y1: canvas.height };
