@@ -1,0 +1,52 @@
+import probe::engine;
+import std::testing;
+
+test "render_size_note_clamps_and_resets" {
+    var notes = engine::new_notes();
+    engine::render_size(var notes, 1920, 1080);
+    engine::render_size(var notes, 0, 0);
+    engine::render_size(var notes, -100, 720);
+    engine::render_size(var notes, 10, 99999);
+    testing::expect_equal<i64>(notes.count, 4);
+    testing::expect_equal<i64>(notes.kind[0], engine::note_render_size());
+    testing::expect_equal<i64>(notes.a[0], 1920);
+    testing::expect_equal<i64>(notes.b[0], 1080);
+    testing::expect_equal<i64>(notes.a[1], 0);
+    testing::expect_equal<i64>(notes.b[1], 0);
+    testing::expect_equal<i64>(notes.a[2], 0);
+    testing::expect_equal<i64>(notes.b[2], 0);
+    testing::expect_equal<i64>(notes.a[3], 64);
+    testing::expect_equal<i64>(notes.b[3], 16384);
+}
+
+test "fit_render_size_scales_down_preserving_aspect_and_never_upscales" {
+    let f4k_to_1080 = engine::fit_render_size(3840, 2160, 1920, 1080);
+    testing::expect_equal<i64>(f4k_to_1080.width, 1920);
+    testing::expect_equal<i64>(f4k_to_1080.height, 1080);
+    testing::expect(f4k_to_1080.sx > 0.499 and f4k_to_1080.sx < 0.501);
+    testing::expect(f4k_to_1080.sy > 0.499 and f4k_to_1080.sy < 0.501);
+
+    let f4k_to_720 = engine::fit_render_size(3840, 2160, 1280, 720);
+    testing::expect_equal<i64>(f4k_to_720.width, 1280);
+    testing::expect_equal<i64>(f4k_to_720.height, 720);
+
+    let f4k_auto = engine::fit_render_size(3840, 2160, 0, 0);
+    testing::expect_equal<i64>(f4k_auto.width, 3840);
+    testing::expect_equal<i64>(f4k_auto.height, 2160);
+    testing::expect(f4k_auto.sx == 1.0 and f4k_auto.sy == 1.0);
+
+    let f720_ask_1080 = engine::fit_render_size(1280, 720, 1920, 1080);
+    testing::expect_equal<i64>(f720_ask_1080.width, 1280);
+    testing::expect_equal<i64>(f720_ask_1080.height, 720);
+    testing::expect(f720_ask_1080.sx == 1.0 and f720_ask_1080.sy == 1.0);
+
+    let ultrawide = engine::fit_render_size(3440, 1440, 1920, 1080);
+    testing::expect_equal<i64>(ultrawide.width, 1920);
+    testing::expect_equal<i64>(ultrawide.height, 804);
+}
+
+pub fn main() -> void {
+    let f = engine::fit_render_size(3840, 2160, 1920, 1080);
+    print(f.width);
+    print(f.height);
+}
