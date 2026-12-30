@@ -1,0 +1,1801 @@
+import std::float;
+import std::math;
+import std::mem;
+
+fn win_ov_shape_floats() -> i64 {
+    return 24;
+}
+
+fn win_ov_vert_floats() -> i64 {
+    return 12;
+}
+
+fn win_ov_initial_shapes() -> i64 {
+    return 8192;
+}
+
+fn win_ov_initial_verts() -> i64 {
+    return 65536;
+}
+
+fn win_ov_initial_cmds() -> i64 {
+    return 1024;
+}
+
+fn win_ov_sheet_slots() -> i64 {
+    return 1024;
+}
+
+fn win_ov_sheet_kept() -> i64 {
+    return 256;
+}
+
+struct WinOvCmd {
+    kind: i32,
+    flags: i32,
+    start: i32,
+    count: i32,
+    srv: usize,
+}
+
+struct WinOvSheet {
+    srv: usize,
+    ox: f64,
+    oy: f64,
+    w: i64,
+    h: i64,
+    u: f64,
+    v: f64,
+    at_x: f64,
+    at_y: f64,
+}
+
+fn win_no_ov_sheet() -> WinOvSheet {
+    return WinOvSheet { srv: 0, ox: 0.0, oy: 0.0, w: 0, h: 0, u: 1.0, v: 1.0, at_x: 0.0, at_y: 0.0 };
+}
+
+struct WinOvCache {
+    img_srvs: [512]usize,
+    img_w: [512]i32,
+    img_h: [512]i32,
+    photo_srvs: [8]usize,
+    photo_gen: [8]i64,
+    photo_w: [8]i32,
+    photo_h: [8]i32,
+    stand_in_srv: usize,
+    view_srvs: [4]usize,
+    view_gen: [4]i64,
+    view_w: [4]i32,
+    view_h: [4]i32,
+    text_epoch: i64,
+    sheet_count: i64,
+    sheet_free: i64,
+    sheet_hand: i64,
+    sheet_bytes: i64,
+    clock: i64,
+    frame_start: [4]i64,
+    shapes_cpu: usize,
+    shapes_cap: i64,
+    verts_cpu: usize,
+    verts_cap: i64,
+    cmds_cpu: usize,
+    cmds_cap: i64,
+    upload_buf: usize,
+    upload_cap: i64,
+}
+
+struct WinOvSheetRows {
+    h1: [1024]u64,
+    h2: [1024]u64,
+    tex: [1024]usize,
+    srv: [1024]usize,
+    cols: [1024]i32,
+    rows: [1024]i32,
+    ox: [1024]f32,
+    oy: [1024]f32,
+    w: [1024]i32,
+    h: [1024]i32,
+    used: [1024]i64,
+    next: [1024]i32,
+    head: [1024]i32,
+}
+
+fn win_ov_rows_at(addr: usize) -> usize {
+    return addr + mem::size_of<WinOvCache>();
+}
+
+fn win_ov_ensure_cache(var gpu: WinGpu) -> usize {
+    if gpu.ov_cache == 0 {
+        // SAFETY: calloc returns zeroed memory owned by gpu until win_ov_gpu_close.
+        gpu.ov_cache = unsafe calloc(1, mem::size_of<WinOvCache>() + mem::size_of<WinOvSheetRows>());
+        if gpu.ov_cache != 0 {
+            var cache = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<WinOvCache>>(gpu.ov_cache), 1);
+            cache[0].text_epoch = -1;
+            for 0..8 |k| {
+                cache[0].photo_gen[k] = -1;
+            }
+            for 0..4 |k| {
+                cache[0].view_gen[k] = -1;
+            }
+        }
+    }
+    return gpu.ov_cache;
+}
+
+fn win_ov_drop_sheets(var cache: []WinOvCache, var rows: []WinOvSheetRows) -> void {
+    for 0..cache[0].sheet_count |k| {
+        if rows[0].srv[k] != 0 {
+            win_release(rows[0].srv[k]);
+            rows[0].srv[k] = 0;
+        }
+        if rows[0].tex[k] != 0 {
+            win_release(rows[0].tex[k]);
+            rows[0].tex[k] = 0;
+        }
+        rows[0].next[k] = 0;
+    }
+    for 0..win_ov_sheet_slots() |k| {
+        rows[0].head[k] = 0;
+    }
+    cache[0].sheet_count = 0;
+    cache[0].sheet_free = 0;
+    cache[0].sheet_hand = 0;
+    cache[0].sheet_bytes = 0;
+}
+
+fn win_ov_drop_epoch(var cache: []WinOvCache, var rows: []WinOvSheetRows) -> void {
+    for 0..512 |id| {
+        if cache[0].img_srvs[id] != 0 {
+            win_release(cache[0].img_srvs[id]);
+            cache[0].img_srvs[id] = 0;
+            cache[0].img_w[id] = 0;
+            cache[0].img_h[id] = 0;
+        }
+    }
+    win_ov_drop_sheets(var cache, var rows);
+}
+
+pub fn win_ov_gpu_close(var gpu: WinGpu) -> void {
+    if gpu.ov_cache == 0 {
+        return;
+    }
+    // SAFETY: ov_cache holds WinOvCache followed by WinOvSheetRows from calloc.
+    var cache = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<WinOvCache>>(gpu.ov_cache), 1);
+    var rows = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<WinOvSheetRows>>(win_ov_rows_at(gpu.ov_cache)), 1);
+    win_ov_drop_epoch(var cache, var rows);
+    for 0..8 |k| {
+        if cache[0].photo_srvs[k] != 0 {
+            win_release(cache[0].photo_srvs[k]);
+            cache[0].photo_srvs[k] = 0;
+        }
+    }
+    if cache[0].stand_in_srv != 0 {
+        win_release(cache[0].stand_in_srv);
+        cache[0].stand_in_srv = 0;
+    }
+    for 0..4 |k| {
+        if cache[0].view_srvs[k] != 0 {
+            win_release(cache[0].view_srvs[k]);
+            cache[0].view_srvs[k] = 0;
+        }
+    }
+    if cache[0].shapes_cpu != 0 {
+        // SAFETY: shapes_cpu came from malloc.
+        unsafe free(cache[0].shapes_cpu);
+        cache[0].shapes_cpu = 0;
+    }
+    if cache[0].verts_cpu != 0 {
+        // SAFETY: verts_cpu came from malloc.
+        unsafe free(cache[0].verts_cpu);
+        cache[0].verts_cpu = 0;
+    }
+    if cache[0].cmds_cpu != 0 {
+        // SAFETY: cmds_cpu came from malloc.
+        unsafe free(cache[0].cmds_cpu);
+        cache[0].cmds_cpu = 0;
+    }
+    if cache[0].upload_buf != 0 {
+        // SAFETY: upload_buf came from malloc.
+        unsafe free(cache[0].upload_buf);
+        cache[0].upload_buf = 0;
+    }
+    // SAFETY: ov_cache came from calloc.
+    unsafe free(gpu.ov_cache);
+    gpu.ov_cache = 0;
+}
+
+struct WinOvMem {
+    data: usize,
+    cap: i64,
+    ok: bool,
+}
+
+fn win_ov_grow_cpu(ptr_val: usize, cap: i64, need: i64, elem_bytes: i64, initial: i64) -> WinOvMem {
+    if ptr_val != 0 and need <= cap {
+        return WinOvMem { data: ptr_val, cap: cap, ok: true };
+    }
+    let next_cap = math::max<i64>(math::max<i64>(cap * 2, need), initial);
+    // SAFETY: plain allocation sized for next_cap * elem_bytes bytes.
+    let made = unsafe malloc(cast<usize>(next_cap * elem_bytes));
+    if made == 0 {
+        return WinOvMem { data: ptr_val, cap: cap, ok: false };
+    }
+    if ptr_val != 0 and cap > 0 {
+        // SAFETY: ptr_val holds cap * elem_bytes bytes and does not overlap made.
+        let _ = unsafe memcpy(made, ptr_val, cast<usize>(cap * elem_bytes));
+        // SAFETY: ptr_val came from malloc.
+        unsafe free(ptr_val);
+    }
+    return WinOvMem { data: made, cap: next_cap, ok: true };
+}
+
+fn win_ov_reserve_gpu_buffers(var gpu: WinGpu, shapes_need: i64, verts_need: i64) -> bool {
+    if shapes_need > gpu.ov_shapes_cap or gpu.ov_shapes == 0 {
+        let next = math::max<i64>(math::max<i64>(gpu.ov_shapes_cap * 2, shapes_need), win_ov_initial_shapes());
+        let buf = win_structured(gpu.device, next, win_ov_shape_floats() * 4, 0);
+        let view = win_buffer_view(gpu.device, buf, next);
+        if buf == 0 or view == 0 {
+            win_release(view);
+            win_release(buf);
+            return false;
+        }
+        win_release_slot(var gpu.ov_shapes_view);
+        win_release_slot(var gpu.ov_shapes);
+        gpu.ov_shapes = buf;
+        gpu.ov_shapes_view = view;
+        gpu.ov_shapes_cap = next;
+    }
+    if verts_need > gpu.ov_quads_cap or gpu.ov_quads == 0 {
+        let next = math::max<i64>(math::max<i64>(gpu.ov_quads_cap * 2, verts_need), win_ov_initial_verts());
+        let buf = win_structured(gpu.device, next, win_ov_vert_floats() * 4, 0);
+        let view = win_buffer_view(gpu.device, buf, next);
+        if buf == 0 or view == 0 {
+            win_release(view);
+            win_release(buf);
+            return false;
+        }
+        win_release_slot(var gpu.ov_quads_view);
+        win_release_slot(var gpu.ov_quads);
+        gpu.ov_quads = buf;
+        gpu.ov_quads_view = view;
+        gpu.ov_quads_cap = next;
+    }
+    return true;
+}
+
+pub fn win_prepare_gpu_canvas(var gpu: WinGpu, var canvas: WinCanvas, width: i64, height: i64, overlay: Overlay, texts: Words) -> bool {
+    if width <= 0 or height <= 0 or !win_ensure_shaders(var gpu) {
+        return false;
+    }
+    let addr = win_ov_ensure_cache(var gpu);
+    if addr == 0 {
+        return false;
+    }
+    let _ = win_fit_scratch(var canvas.text_cache, 64, 64);
+    // SAFETY: addr holds WinOvCache and WinOvSheetRows.
+    var cache = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<WinOvCache>>(addr), 1);
+    var rows = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<WinOvSheetRows>>(win_ov_rows_at(addr)), 1);
+    if cache[0].text_epoch != canvas.text_epoch {
+        win_ov_drop_epoch(var cache, var rows);
+        cache[0].text_epoch = canvas.text_epoch;
+    }
+    if gpu.layer == 0 or gpu.layer_target == 0 or gpu.layer_view == 0 or gpu.layer_width != width or gpu.layer_height != height {
+        painted_forget(var canvas.painted);
+        win_release_slot(var gpu.layer_target);
+        win_release_slot(var gpu.layer_view);
+        win_release_slot(var gpu.layer);
+        gpu.layer = win_texture(gpu.device, width, height, 87, 0, 40, 0);
+        if gpu.layer != 0 {
+            gpu.layer_target = win_make2(gpu.device, 9, gpu.layer, 0);
+            gpu.layer_view = win_make2(gpu.device, 7, gpu.layer, 0);
+        }
+        gpu.layer_width = width;
+        gpu.layer_height = height;
+        gpu.layer_serial = -1;
+    }
+    canvas.width = width;
+    canvas.height = height;
+    canvas.panorama_count = 0;
+    return painted_gpu_check(var canvas.painted, overlay, texts, width, height, canvas.text_epoch);
+}
+
+fn win_ov_bucket(key: u64) -> i64 {
+    return cast<i64>((key ^ (key >> 32)) % cast<u64>(win_ov_sheet_slots()));
+}
+
+fn win_ov_find_sheet(var cache: []WinOvCache, var rows: []WinOvSheetRows, h1: u64, h2: u64) -> i64 {
+    var at = cast<i64>(rows[0].head[win_ov_bucket(h1)]) - 1;
+    while at >= 0 {
+        if rows[0].h1[at] == h1 and rows[0].h2[at] == h2 {
+            let now = cache[0].clock + 1;
+            cache[0].clock = now;
+            rows[0].used[at] = now;
+            return at;
+        }
+        at = cast<i64>(rows[0].next[at]) - 1;
+    }
+    return -1;
+}
+
+fn win_ov_unlink_sheet(var rows: []WinOvSheetRows, k: i64) -> void {
+    let bucket = win_ov_bucket(rows[0].h1[k]);
+    var at = cast<i64>(rows[0].head[bucket]) - 1;
+    if at == k {
+        rows[0].head[bucket] = rows[0].next[k];
+        return;
+    }
+    while at >= 0 {
+        let next = cast<i64>(rows[0].next[at]) - 1;
+        if next == k {
+            rows[0].next[at] = rows[0].next[k];
+            return;
+        }
+        at = next;
+    }
+}
+
+fn win_ov_drop_one_sheet(var cache: []WinOvCache, var rows: []WinOvSheetRows, k: i64) -> void {
+    win_ov_unlink_sheet(var rows, k);
+    win_release(rows[0].srv[k]);
+    win_release(rows[0].tex[k]);
+    rows[0].srv[k] = 0;
+    rows[0].tex[k] = 0;
+    cache[0].sheet_bytes = cache[0].sheet_bytes - cast<i64>(rows[0].cols[k]) * cast<i64>(rows[0].rows[k]) * 4;
+    rows[0].next[k] = cast<i32>(cache[0].sheet_free);
+    cache[0].sheet_free = k + 1;
+}
+
+fn win_ov_oldest_sheet(cache: []WinOvCache, rows: []WinOvSheetRows, limit: i64) -> i64 {
+    var found = -1;
+    var oldest = limit;
+    for 0..cache[0].sheet_count |k| {
+        if rows[0].used[k] < oldest and rows[0].srv[k] != 0 {
+            oldest = rows[0].used[k];
+            found = k;
+        }
+    }
+    return found;
+}
+
+fn win_ov_spare_sheet(var cache: []WinOvCache, var rows: []WinOvSheetRows, wide: i64, tall: i64) -> i64 {
+    let limit = cache[0].frame_start[3];
+    let count = cache[0].sheet_count;
+    let hand = cache[0].sheet_hand;
+    let cols = cast<i32>(wide);
+    let lines = cast<i32>(tall);
+    for 0..count |n| {
+        let k = (hand + n) % count;
+        if rows[0].used[k] < limit and rows[0].cols[k] == cols and rows[0].rows[k] == lines and rows[0].srv[k] != 0 {
+            cache[0].sheet_hand = k + 1;
+            win_ov_unlink_sheet(var rows, k);
+            return k;
+        }
+    }
+    return -1;
+}
+
+fn win_ov_take_sheet(gpu: WinGpu, var cache: []WinOvCache, var rows: []WinOvSheetRows, wide: i64, tall: i64, room: i64) -> i64 {
+    let need = wide * tall * 4;
+    if cache[0].sheet_count >= win_ov_sheet_kept() or cache[0].sheet_bytes + need > room {
+        let spare = win_ov_spare_sheet(var cache, var rows, wide, tall);
+        if spare >= 0 {
+            return spare;
+        }
+    }
+    while cache[0].sheet_bytes + need > room {
+        let old = win_ov_oldest_sheet(cache, rows, cache[0].frame_start[3]);
+        if old < 0 {
+            break;
+        }
+        win_ov_drop_one_sheet(var cache, var rows, old);
+    }
+    if cache[0].sheet_free == 0 and cache[0].sheet_count >= win_ov_sheet_slots() {
+        let old = win_ov_oldest_sheet(cache, rows, cache[0].clock + 1);
+        if old < 0 {
+            return -1;
+        }
+        win_ov_drop_one_sheet(var cache, var rows, old);
+    }
+    let tex = win_texture(gpu.device, wide, tall, 87, 0, 8, 0);
+    let srv = win_make2(gpu.device, 7, tex, 0);
+    if tex == 0 or srv == 0 {
+        win_release(srv);
+        win_release(tex);
+        return -1;
+    }
+    var k = cache[0].sheet_free - 1;
+    if k >= 0 {
+        cache[0].sheet_free = cast<i64>(rows[0].next[k]);
+    } else {
+        k = cache[0].sheet_count;
+        cache[0].sheet_count = k + 1;
+    }
+    rows[0].tex[k] = tex;
+    rows[0].srv[k] = srv;
+    rows[0].cols[k] = cast<i32>(wide);
+    rows[0].rows[k] = cast<i32>(tall);
+    cache[0].sheet_bytes = cache[0].sheet_bytes + need;
+    return k;
+}
+
+fn win_ov_put_sheet(gpu: WinGpu, canvas: WinCanvas, var cache: []WinOvCache, var rows: []WinOvSheetRows, h1: u64, h2: u64, pixels: usize, src_row: i64, ox: f64, oy: f64, w: i64, h: i64, premul: bool, loose: bool) -> i64 {
+    var wide = w;
+    var tall = h;
+    if loose {
+        wide = (w + 63) / 64 * 64;
+        tall = (h + 15) / 16 * 16;
+    }
+    let room = 33554432 + canvas.width * canvas.height * 8;
+    let k = win_ov_take_sheet(gpu, var cache, var rows, wide, tall, room);
+    if k < 0 {
+        return -1;
+    }
+    let need = wide * tall;
+    let grown = win_ov_grow_cpu(cache[0].upload_buf, cache[0].upload_cap, need, 4, 65536);
+    if !grown.ok {
+        return -1;
+    }
+    cache[0].upload_buf = grown.data;
+    cache[0].upload_cap = grown.cap;
+    // SAFETY: upload_buf holds at least wide * tall u32 pixels.
+    var dst = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<u32>>(cache[0].upload_buf), need);
+    let cw = math::min<i64>(w, wide);
+    let ch = math::min<i64>(h, tall);
+    // SAFETY: pixels covers ch rows of stride src_row u32 pixels.
+    let src = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const u32>>(pixels), ch * src_row);
+    for 0..tall |y| {
+        let row_at = y * wide;
+        if y < ch {
+            let s_at = y * src_row;
+            if premul {
+                for 0..cw |x| {
+                    dst[row_at + x] = win_premultiplied(src[s_at + x]);
+                }
+            } else {
+                for 0..cw |x| {
+                    dst[row_at + x] = src[s_at + x];
+                }
+            }
+            for cw..wide |x| {
+                dst[row_at + x] = 0;
+            }
+        } else {
+            for 0..wide |x| {
+                dst[row_at + x] = 0;
+            }
+        }
+    }
+    win_call6(gpu.context, 48, rows[0].tex[k], 0, 0, cache[0].upload_buf, cast<usize>(wide * 4), 0);
+    let bucket = win_ov_bucket(h1);
+    let now = cache[0].clock + 1;
+    cache[0].clock = now;
+    rows[0].used[k] = now;
+    rows[0].h1[k] = h1;
+    rows[0].h2[k] = h2;
+    rows[0].ox[k] = cast<f32>(ox);
+    rows[0].oy[k] = cast<f32>(oy);
+    rows[0].w[k] = cast<i32>(w);
+    rows[0].h[k] = cast<i32>(h);
+    rows[0].next[k] = rows[0].head[bucket];
+    rows[0].head[bucket] = cast<i32>(k + 1);
+    return k;
+}
+
+fn win_ov_sheet_of(rows: []WinOvSheetRows, k: i64, at_x: f64, at_y: f64) -> WinOvSheet {
+    let w = cast<i64>(rows[0].w[k]);
+    let h = cast<i64>(rows[0].h[k]);
+    let u = cast<f64>(w) / cast<f64>(rows[0].cols[k]);
+    let v = cast<f64>(h) / cast<f64>(rows[0].rows[k]);
+    return WinOvSheet { srv: rows[0].srv[k], ox: cast<f64>(rows[0].ox[k]), oy: cast<f64>(rows[0].oy[k]), w: w, h: h, u: u, v: v, at_x: at_x, at_y: at_y };
+}
+
+fn win_ov_picture_of(var gpu: WinGpu, var canvas: WinCanvas, id: i64, var out_w: i64, var out_h: i64) -> usize {
+    let addr = gpu.ov_cache;
+    if addr == 0 {
+        return 0;
+    }
+    // SAFETY: addr holds WinOvCache owned by gpu.
+    var cache = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<WinOvCache>>(addr), 1);
+    let view_slot = view_slot_of(id);
+    if view_slot >= 0 {
+        if !canvas.view_active[view_slot] or canvas.view_pixels[view_slot] == 0 {
+            return 0;
+        }
+        let gen = canvas.painted.view_gen[view_slot];
+        if cache[0].view_srvs[view_slot] == 0 or cache[0].view_gen[view_slot] != gen {
+            win_release(cache[0].view_srvs[view_slot]);
+            cache[0].view_srvs[view_slot] = win_pano_upload_bgra(gpu, canvas.view_pixels[view_slot], canvas.view_w[view_slot], canvas.view_h[view_slot]);
+            cache[0].view_gen[view_slot] = gen;
+            cache[0].view_w[view_slot] = cast<i32>(canvas.view_w[view_slot]);
+            cache[0].view_h[view_slot] = cast<i32>(canvas.view_h[view_slot]);
+        }
+        out_w = cast<i64>(cache[0].view_w[view_slot]);
+        out_h = cast<i64>(cache[0].view_h[view_slot]);
+        return cache[0].view_srvs[view_slot];
+    }
+    let photo_slot = photo_slot_of(id);
+    if photo_slot >= 0 {
+        if canvas.photo_pixels[photo_slot] != 0 {
+            let gen = canvas.painted.photo_gen[photo_slot];
+            if cache[0].photo_srvs[photo_slot] == 0 or cache[0].photo_gen[photo_slot] != gen {
+                win_release(cache[0].photo_srvs[photo_slot]);
+                cache[0].photo_srvs[photo_slot] = win_pano_upload_bgra(gpu, canvas.photo_pixels[photo_slot], canvas.photo_w[photo_slot], canvas.photo_h[photo_slot]);
+                cache[0].photo_gen[photo_slot] = gen;
+                cache[0].photo_w[photo_slot] = cast<i32>(canvas.photo_w[photo_slot]);
+                cache[0].photo_h[photo_slot] = cast<i32>(canvas.photo_h[photo_slot]);
+            }
+            out_w = cast<i64>(cache[0].photo_w[photo_slot]);
+            out_h = cast<i64>(cache[0].photo_h[photo_slot]);
+            return cache[0].photo_srvs[photo_slot];
+        }
+        if canvas.stand_in_pixels != 0 {
+            if cache[0].stand_in_srv == 0 {
+                cache[0].stand_in_srv = win_pano_upload_bgra(gpu, canvas.stand_in_pixels, 16, 9);
+            }
+            out_w = 16;
+            out_h = 9;
+            return cache[0].stand_in_srv;
+        }
+        return 0;
+    }
+    if id < 0 or id >= 512 or canvas.images[id] == 0 {
+        return 0;
+    }
+    if cache[0].img_srvs[id] == 0 {
+        let img = canvas.images[id];
+        let src = win_warp_source(var canvas, id, img);
+        cache[0].img_srvs[id] = win_pano_upload_bgra(gpu, src.pixels, src.width, src.height);
+        cache[0].img_w[id] = cast<i32>(src.width);
+        cache[0].img_h[id] = cast<i32>(src.height);
+    }
+    out_w = cast<i64>(cache[0].img_w[id]);
+    out_h = cast<i64>(cache[0].img_h[id]);
+    return cache[0].img_srvs[id];
+}
+
+fn win_draw_text_opaque(canvas: WinCanvas, g: usize, shape: WinCachedShape, it: Overlay, i: i64, s: f64, at: WinSpot) -> void {
+    let entries = overlay_page(it, i);
+    let entry = overlay_slot(i);
+    var look = win_text_look(canvas, shape.size, it, i, s);
+    look.turn = 0.0;
+    look.sx = 1.0;
+    look.sy = 1.0;
+    let rlook = win_ruby_look(look);
+    let colors = [5]u32{ entries.shadow[entry], entries.shadow[entry], entries.stroke[entry], entries.color[entry], entries.color[entry] };
+    let alphas = [5]f64{ 1.0, 1.0, 0.85, 1.0, 1.0 };
+    win_place(g, at.x, at.y, look);
+    for 0..win_layers() |layer| {
+        if !win_layer_used(look, layer) {
+            continue;
+        }
+        let shadowed = win_layer_shadowed(layer);
+        if shadowed {
+            win_move(g, look.shadow_x, look.shadow_y);
+        }
+        win_paint_layer(g, shape.path, look, layer, colors[layer], alphas[layer]);
+        if shadowed {
+            win_move(g, -look.shadow_x, -look.shadow_y);
+        }
+        if shape.ruby_path != 0 and win_layer_used(rlook, layer) {
+            if shadowed {
+                win_move(g, rlook.shadow_x, rlook.shadow_y);
+            }
+            win_paint_layer(g, shape.ruby_path, rlook, layer, colors[layer], alphas[layer]);
+            if shadowed {
+                win_move(g, -rlook.shadow_x, -rlook.shadow_y);
+            }
+        }
+    }
+    let count = win_text_icon_count(canvas, shape);
+    if count > 0 {
+        // SAFETY: icons holds 16 slots per shape slot from calloc.
+        let icons = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const WinIconSlot>>(canvas.text_cache.icons), win_shape_slots() * 16);
+        for 0..count |k| {
+            let icon = icons[shape.slot * 16 + k];
+            win_draw_icon(g, canvas, icon.id, icon.x, icon.y, icon.w, icon.h, 1.0, entries.dash[entry] == -1 or it.text_cell > 0);
+        }
+    }
+}
+
+fn win_ov_on_grid(v: f64, step: f64) -> f64 {
+    return math::round<f64>(math::round<f64>(v / step) * step);
+}
+
+fn win_ov_text_quad(gpu: WinGpu, var canvas: WinCanvas, it: Overlay, i: i64, s: f64, texts: Words) -> WinOvSheet {
+    if text_hidden(it, i) or gpu.ov_cache == 0 {
+        return win_no_ov_sheet();
+    }
+    let keep = win_item_font(var canvas, it, i);
+    let quad = win_ov_text_quad_font(gpu, var canvas, it, i, s, texts);
+    win_face_use(var canvas, keep);
+    return quad;
+}
+
+fn win_ov_text_quad_font(gpu: WinGpu, var canvas: WinCanvas, it: Overlay, i: i64, s: f64, texts: Words) -> WinOvSheet {
+    let entries = overlay_page(it, i);
+    let entry = overlay_slot(i);
+    let shape = win_cached_shape(var canvas, it, i, s, texts);
+    if shape.slot < 0 {
+        return win_no_ov_sheet();
+    }
+    let spot = win_text_spot(it, i, s);
+    var at_x = spot.x;
+    var at_y = spot.y;
+    if it.grid > 0 {
+        let step = cast<f64>(canvas.height) / cast<f64>(it.grid);
+        at_x = win_ov_on_grid(cast<f64>(entries.x[entry]) * s, step);
+        at_y = win_ov_on_grid(cast<f64>(entries.y[entry]) * s, step);
+    }
+    let turned = entries.rot[entry] != 0 or text_scaled(it, i);
+    var px = 0.0;
+    var py = 0.0;
+    if !turned {
+        let rx = math::round<f64>(at_x * 4.0) / 4.0;
+        let ry = math::round<f64>(at_y * 4.0) / 4.0;
+        at_x = math::floor<f64>(rx);
+        at_y = math::floor<f64>(ry);
+        px = rx - at_x;
+        py = ry - at_y;
+    }
+    let phase_key = if turned { cast<u64>(64) } else { cast<u64>(px * 4.0 + py * 16.0) };
+    let fields = [10]u64{
+        cast<u64>(entries.color[entry]),
+        cast<u64>(entries.stroke[entry]),
+        cast<u64>(entries.shadow[entry]),
+        cast<u64>(entries.line[entry]),
+        cast<u64>(entries.shadow_x[entry]),
+        cast<u64>(entries.shadow_y[entry]),
+        cast<u64>(entries.dash[entry]),
+        cast<u64>(it.text_cell),
+        float::bits(s),
+        phase_key,
+    };
+    let fv = fields.as_slice();
+    let h1 = win_mix_all(win_mix(shape.h1, 13), fv, false);
+    let h2 = win_mix_all(win_mix(shape.h2, 13), fv, true);
+    // SAFETY: ov_cache holds WinOvCache and WinOvSheetRows.
+    var cache = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<WinOvCache>>(gpu.ov_cache), 1);
+    var rows = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<WinOvSheetRows>>(win_ov_rows_at(gpu.ov_cache)), 1);
+    var k = win_ov_find_sheet(var cache, var rows, h1, h2);
+    if k < 0 {
+        let r = win_text_reach(read_only<WinCanvas>(var canvas), shape, it, i, s);
+        let sx = math::max<f64>(text_scale_x(it, i), 0.001);
+        let sy = math::max<f64>(text_scale_y(it, i), 0.001);
+        let ox = math::floor<f64>(r.x0 / sx + px) - 2.0;
+        let oy = math::floor<f64>(r.y0 / sy + py) - 2.0;
+        let bw = math::clamp<i64>(cast<i64>(math::ceil<f64>(r.x1 / sx + px) + 2.0 - ox), 1, 4096);
+        let bh = math::clamp<i64>(cast<i64>(math::ceil<f64>(r.y1 / sy + py) + 2.0 - oy), 1, 4096);
+        if !win_fit_scratch(var canvas.text_cache, bw, bh) {
+            return win_no_ov_sheet();
+        }
+        let g = canvas.text_cache.scratch.graphics;
+        // SAFETY: g is valid; transforms and clip are reset after drawing.
+        unsafe GdipResetWorldTransform(g);
+        unsafe GdipSetClipRect(g, cast<f32>(0.0), cast<f32>(0.0), cast<f32>(cast<f64>(bw)), cast<f32>(cast<f64>(bh)), 0);
+        unsafe GdipGraphicsClear(g, 0);
+        win_draw_text_opaque(read_only<WinCanvas>(var canvas), g, shape, it, i, s, WinSpot { x: px - ox, y: py - oy });
+        unsafe GdipResetWorldTransform(g);
+        unsafe GdipResetClip(g);
+        unsafe GdipFlush(g, 1);
+        let px_ptr = canvas.text_cache.scratch.pixels;
+        let sw = canvas.text_cache.scratch_w;
+        k = win_ov_put_sheet(gpu, read_only<WinCanvas>(var canvas), var cache, var rows, h1, h2, px_ptr, sw, ox, oy, bw, bh, true, !turned);
+        if k < 0 {
+            return win_no_ov_sheet();
+        }
+    }
+    return win_ov_sheet_of(rows, k, at_x, at_y);
+}
+
+fn win_ov_picture_text_quad(gpu: WinGpu, var canvas: WinCanvas, it: Overlay, i: i64, s: f64, texts: Words) -> WinOvSheet {
+    if text_hidden(it, i) or gpu.ov_cache == 0 {
+        return win_no_ov_sheet();
+    }
+    let keep = win_item_font(var canvas, it, i);
+    let pic = win_text_picture(var canvas, it, i, s, texts);
+    win_face_use(var canvas, keep);
+    if pic.slot < 0 {
+        return win_no_ov_sheet();
+    }
+    let entries = overlay_page(it, i);
+    let entry = overlay_slot(i);
+    let level = picture_level(picture_pixel_scale(it, i));
+    let step = picture_step(level);
+    let lw = win_level_size(pic.w, level);
+    let lh = win_level_size(pic.h, level);
+    let data = win_picture_level(var canvas.pictures, pic, level);
+    if data == 0 or lw <= 0 or lh <= 0 {
+        return win_no_ov_sheet();
+    }
+    // SAFETY: slots holds win_picture_slots() entries from calloc.
+    let pslots = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const WinPictureSlot>>(canvas.pictures.slots), win_picture_slots());
+    let h1 = win_mix(pslots[pic.slot].h1, 5784240706584592384 + cast<u64>(level));
+    let h2 = win_mix(pslots[pic.slot].h2, 8022916924116329800 + cast<u64>(level));
+    var at_x = picture_spot_x(it, i, s);
+    var at_y = picture_spot_y(it, i, s);
+    if it.grid > 0 {
+        let grid = cast<f64>(canvas.height) / cast<f64>(it.grid);
+        at_x = win_ov_on_grid(cast<f64>(entries.x[entry]) * s, grid);
+        at_y = win_ov_on_grid(cast<f64>(entries.y[entry]) * s, grid);
+    }
+    // SAFETY: ov_cache holds WinOvCache and WinOvSheetRows.
+    var cache = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<WinOvCache>>(gpu.ov_cache), 1);
+    var rows = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<WinOvSheetRows>>(win_ov_rows_at(gpu.ov_cache)), 1);
+    var k = win_ov_find_sheet(var cache, var rows, h1, h2);
+    if k < 0 {
+        k = win_ov_put_sheet(gpu, read_only<WinCanvas>(var canvas), var cache, var rows, h1, h2, data, lw, cast<f64>(pic.ox), cast<f64>(pic.oy), lw, lh, false, false);
+        if k < 0 {
+            return win_no_ov_sheet();
+        }
+    }
+    let quad = win_ov_sheet_of(rows, k, at_x, at_y);
+    return WinOvSheet { srv: quad.srv, ox: quad.ox, oy: quad.oy, w: quad.w * step, h: quad.h * step, u: quad.u, v: quad.v, at_x: at_x, at_y: at_y };
+}
+
+fn win_ov_item_quad(gpu: WinGpu, var canvas: WinCanvas, it: Overlay, i: i64, s: f64, b: PaintBox) -> WinOvSheet {
+    let bw = b.x1 - b.x0;
+    let bh = b.y1 - b.y0;
+    if gpu.ov_cache == 0 or bw <= 0 or bh <= 0 or bw > 4096 or bh > 4096 {
+        return win_no_ov_sheet();
+    }
+    let entries = overlay_page(it, i);
+    let entry = overlay_slot(i);
+    let fields = [18]u64{
+        cast<u64>(entries.kind[entry]),
+        cast<u64>(entries.x[entry]),
+        cast<u64>(entries.y[entry]),
+        cast<u64>(entries.w[entry]),
+        cast<u64>(entries.h[entry]),
+        cast<u64>(entries.rot[entry]),
+        cast<u64>(entries.color[entry]),
+        cast<u64>(entries.alpha[entry]),
+        cast<u64>(entries.alpha2[entry]),
+        cast<u64>(entries.line[entry]),
+        cast<u64>(entries.line2[entry]),
+        cast<u64>(entries.stroke[entry]),
+        cast<u64>(entries.dash[entry]),
+        cast<u64>(entries.arg_count[entry]),
+        float::bits(s),
+        cast<u64>(canvas.width),
+        cast<u64>(canvas.height),
+        11400714819323198485,
+    };
+    let fv = fields.as_slice();
+    var h1 = win_mix_all(4695981039346656037, fv, false);
+    var h2 = win_mix_all(7099511628211000001, fv, true);
+    let from = cast<i64>(entries.arg_from[entry]);
+    if entries.kind[entry] == 9 and from >= 0 {
+        let count = math::min<i64>(cast<i64>(entries.arg_count[entry]), it.args_used - from);
+        for from..from + math::max<i64>(count, 0) |idx| {
+            let ae = overlay_page(it, idx);
+            let aslot = overlay_slot(idx);
+            h1 = win_mix(win_mix(h1, cast<u64>(ae.arg_value[aslot])), cast<u64>(ae.arg_extra[aslot]));
+            h2 = win_mix(win_mix(h2, cast<u64>(ae.arg_extra[aslot])), cast<u64>(ae.arg_value[aslot]));
+        }
+    }
+    // SAFETY: ov_cache holds WinOvCache and WinOvSheetRows.
+    var cache = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<WinOvCache>>(gpu.ov_cache), 1);
+    var rows = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<WinOvSheetRows>>(win_ov_rows_at(gpu.ov_cache)), 1);
+    var k = win_ov_find_sheet(var cache, var rows, h1, h2);
+    if k < 0 {
+        if !win_fit_scratch(var canvas.text_cache, bw, bh) {
+            return win_no_ov_sheet();
+        }
+        let g = canvas.text_cache.scratch.graphics;
+        // SAFETY: g is valid; transforms and clip are reset after drawing.
+        unsafe GdipResetWorldTransform(g);
+        unsafe GdipSetClipRect(g, cast<f32>(0.0), cast<f32>(0.0), cast<f32>(cast<f64>(bw)), cast<f32>(cast<f64>(bh)), 0);
+        unsafe GdipGraphicsClear(g, 0);
+        win_move(g, -cast<f64>(b.x0), -cast<f64>(b.y0));
+        let kind = entries.kind[entry];
+        if kind == 9 {
+            win_draw_polygon(g, it, i, s, -1);
+        } else if kind == 2 {
+            win_draw_line(g, it, i, s);
+        } else if kind == 3 {
+            win_draw_arrow(g, it, i, s, -1);
+        }
+        unsafe GdipResetWorldTransform(g);
+        unsafe GdipResetClip(g);
+        unsafe GdipFlush(g, 1);
+        let px_ptr = canvas.text_cache.scratch.pixels;
+        let sw = canvas.text_cache.scratch_w;
+        k = win_ov_put_sheet(gpu, read_only<WinCanvas>(var canvas), var cache, var rows, h1, h2, px_ptr, sw, 0.0, 0.0, bw, bh, true, true);
+        if k < 0 {
+            return win_no_ov_sheet();
+        }
+    }
+    return win_ov_sheet_of(rows, k, cast<f64>(b.x0), cast<f64>(b.y0));
+}
+
+fn win_poly_cross(ax: f64, ay: f64, bx: f64, by: f64, cx: f64, cy: f64) -> f64 {
+    return (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+}
+
+fn win_poly_in_tri(px: f64, py: f64, ax: f64, ay: f64, bx: f64, by: f64, cx: f64, cy: f64) -> bool {
+    let c1 = win_poly_cross(ax, ay, bx, by, px, py);
+    let c2 = win_poly_cross(bx, by, cx, cy, px, py);
+    let c3 = win_poly_cross(cx, cy, ax, ay, px, py);
+    return c1 >= -0.0001 and c2 >= -0.0001 and c3 >= -0.0001;
+}
+
+fn win_ov_push_polygon_gpu(var cache: []WinOvCache, var vert_count: i64, it: Overlay, i: i64, s: f64, a0: f64, clip: [4]f32) -> bool {
+    let entries = overlay_page(it, i);
+    let entry = overlay_slot(i);
+    let from = cast<i64>(entries.arg_from[entry]);
+    let raw_count = cast<i64>(entries.arg_count[entry]);
+    if from < 0 or raw_count < 3 or raw_count > max_polygon_points() or from + raw_count > it.args_used {
+        return false;
+    }
+    let cx = cast<f64>(entries.x[entry]) * s;
+    let cy = cast<f64>(entries.y[entry]) * s;
+    let ang = cast<f64>(entries.rot[entry]) / 1000.0;
+    let ca = math::cos<f64>(ang);
+    let sa = math::sin<f64>(ang);
+    var px = [64]f64{};
+    var py = [64]f64{};
+    var n = 0;
+    for 0..raw_count |k| {
+        let arg = overlay_argument(it, from + k);
+        let lx = cast<f64>(arg.value) * s;
+        let ly = cast<f64>(arg.extra) * s;
+        let x = cx + lx * ca - ly * sa;
+        let y = cy + lx * sa + ly * ca;
+        if n > 0 and math::abs<f64>(x - px[n - 1]) < 0.01 and math::abs<f64>(y - py[n - 1]) < 0.01 {
+            continue;
+        }
+        px[n] = x;
+        py[n] = y;
+        n = n + 1;
+    }
+    while n > 2 and math::abs<f64>(px[n - 1] - px[0]) < 0.01 and math::abs<f64>(py[n - 1] - py[0]) < 0.01 {
+        n = n - 1;
+    }
+    if n < 3 {
+        return true;
+    }
+    var area2 = 0.0;
+    for 0..n |k| {
+        let nxt = (k + 1) % n;
+        area2 = area2 + (px[k] * py[nxt] - px[nxt] * py[k]);
+    }
+    if math::abs<f64>(area2) < 0.0001 {
+        return true;
+    }
+    var idx = [64]i64{};
+    if area2 > 0.0 {
+        for 0..n |k| {
+            idx[k] = k;
+        }
+    } else {
+        for 0..n |k| {
+            idx[k] = n - 1 - k;
+        }
+    }
+    var tris = [192]i64{};
+    var tri_n = 0;
+    var rem = n;
+    var guard = rem * rem + 4;
+    while rem > 3 and guard > 0 {
+        guard = guard - 1;
+        var cut = -1;
+        for 0..rem |k| {
+            let ia = idx[(k + rem - 1) % rem];
+            let ib = idx[k];
+            let ic = idx[(k + 1) % rem];
+            if win_poly_cross(px[ia], py[ia], px[ib], py[ib], px[ic], py[ic]) <= 0.0001 {
+                continue;
+            }
+            var clear = true;
+            for 0..rem |j| {
+                let ip = idx[j];
+                if ip == ia or ip == ib or ip == ic {
+                    continue;
+                }
+                if win_poly_in_tri(px[ip], py[ip], px[ia], py[ia], px[ib], py[ib], px[ic], py[ic]) {
+                    clear = false;
+                    break;
+                }
+            }
+            if clear {
+                cut = k;
+                break;
+            }
+        }
+        if cut < 0 {
+            return false;
+        }
+        let ia = idx[(cut + rem - 1) % rem];
+        let ib = idx[cut];
+        let ic = idx[(cut + 1) % rem];
+        tris[tri_n] = ia;
+        tris[tri_n + 1] = ib;
+        tris[tri_n + 2] = ic;
+        tri_n = tri_n + 3;
+        for cut..rem - 1 |j| {
+            idx[j] = idx[j + 1];
+        }
+        rem = rem - 1;
+    }
+    if rem == 3 {
+        tris[tri_n] = idx[0];
+        tris[tri_n + 1] = idx[1];
+        tris[tri_n + 2] = idx[2];
+        tri_n = tri_n + 3;
+    }
+    let tr = red(entries.color[entry]);
+    let tg = green(entries.color[entry]);
+    let tb = blue(entries.color[entry]);
+    for 0..tri_n |k| {
+        let vi = tris[k];
+        win_ov_push_vert(var cache, var vert_count, px[vi], py[vi], 0.5, 0.5, tr, tg, tb, a0, clip);
+    }
+    return true;
+}
+
+fn win_ov_push_polygon_stroke_gpu(var cache: []WinOvCache, var vert_count: i64, it: Overlay, i: i64, s: f64, clip: [4]f32) -> bool {
+    let entries = overlay_page(it, i);
+    let entry = overlay_slot(i);
+    let from = cast<i64>(entries.arg_from[entry]);
+    let raw_count = cast<i64>(entries.arg_count[entry]);
+    if from < 0 or raw_count < 2 or raw_count > max_polygon_points() or from + raw_count > it.args_used {
+        return false;
+    }
+    let hw = cast<f64>(entries.line[entry]) / 20.0 * s;
+    let sa = cast<f64>(entries.alpha2[entry]) / 1000.0;
+    if hw <= 0.0 or sa <= 0.0 {
+        return true;
+    }
+    let cx = cast<f64>(entries.x[entry]) * s;
+    let cy = cast<f64>(entries.y[entry]) * s;
+    let ang = cast<f64>(entries.rot[entry]) / 1000.0;
+    let ca = math::cos<f64>(ang);
+    let sa_r = math::sin<f64>(ang);
+    var px = [64]f64{};
+    var py = [64]f64{};
+    var n = 0;
+    for 0..raw_count |k| {
+        let arg = overlay_argument(it, from + k);
+        let lx = cast<f64>(arg.value) * s;
+        let ly = cast<f64>(arg.extra) * s;
+        let x = cx + lx * ca - ly * sa_r;
+        let y = cy + lx * sa_r + ly * ca;
+        if n > 0 and math::abs<f64>(x - px[n - 1]) < 0.01 and math::abs<f64>(y - py[n - 1]) < 0.01 {
+            continue;
+        }
+        px[n] = x;
+        py[n] = y;
+        n = n + 1;
+    }
+    if n < 2 {
+        return true;
+    }
+    var closed = true;
+    var segs = n;
+    if n >= 4 and n % 2 == 0 {
+        let half = n / 2 + 1;
+        var folded = true;
+        for 1..half - 1 |j| {
+            let a = half - 1 - j;
+            let b = half - 1 + j;
+            if math::abs<f64>(px[a] - px[b]) > 0.05 or math::abs<f64>(py[a] - py[b]) > 0.05 {
+                folded = false;
+                break;
+            }
+        }
+        if folded {
+            closed = false;
+            segs = half - 1;
+        }
+    }
+    let tr = red(entries.stroke[entry]);
+    let tg = green(entries.stroke[entry]);
+    let tb = blue(entries.stroke[entry]);
+    var prev_ok = false;
+    var prev_tx = 0.0;
+    var prev_ty = 0.0;
+    var prev_nx = 0.0;
+    var prev_ny = 0.0;
+    var first_ok = false;
+    var first_tx = 0.0;
+    var first_ty = 0.0;
+    var first_nx = 0.0;
+    var first_ny = 0.0;
+    for 0..segs |k| {
+        let a = k;
+        let b = (k + 1) % n;
+        let dx = px[b] - px[a];
+        let dy = py[b] - py[a];
+        let d = math::hypot<f64>(dx, dy);
+        if d < 0.001 {
+            continue;
+        }
+        let tx = dx / d;
+        let ty = dy / d;
+        let nx = -ty * hw;
+        let ny = tx * hw;
+        if prev_ok {
+            let cr = prev_tx * ty - prev_ty * tx;
+            if cr > 0.001 {
+                win_ov_push_vert(var cache, var vert_count, px[a], py[a], 0.5, 0.5, tr, tg, tb, sa, clip);
+                win_ov_push_vert(var cache, var vert_count, px[a] - prev_nx, py[a] - prev_ny, 0.5, 0.5, tr, tg, tb, sa, clip);
+                win_ov_push_vert(var cache, var vert_count, px[a] - nx, py[a] - ny, 0.5, 0.5, tr, tg, tb, sa, clip);
+            } else if cr < -0.001 {
+                win_ov_push_vert(var cache, var vert_count, px[a], py[a], 0.5, 0.5, tr, tg, tb, sa, clip);
+                win_ov_push_vert(var cache, var vert_count, px[a] + prev_nx, py[a] + prev_ny, 0.5, 0.5, tr, tg, tb, sa, clip);
+                win_ov_push_vert(var cache, var vert_count, px[a] + nx, py[a] + ny, 0.5, 0.5, tr, tg, tb, sa, clip);
+            }
+        } else {
+            first_ok = true;
+            first_tx = tx;
+            first_ty = ty;
+            first_nx = nx;
+            first_ny = ny;
+        }
+        let x0 = px[a] - nx;
+        let y0 = py[a] - ny;
+        let x1 = px[a] + nx;
+        let y1 = py[a] + ny;
+        let x2 = px[b] + nx;
+        let y2 = py[b] + ny;
+        let x3 = px[b] - nx;
+        let y3 = py[b] - ny;
+        win_ov_push_vert(var cache, var vert_count, x0, y0, 0.5, 0.5, tr, tg, tb, sa, clip);
+        win_ov_push_vert(var cache, var vert_count, x1, y1, 0.5, 0.5, tr, tg, tb, sa, clip);
+        win_ov_push_vert(var cache, var vert_count, x2, y2, 0.5, 0.5, tr, tg, tb, sa, clip);
+        win_ov_push_vert(var cache, var vert_count, x0, y0, 0.5, 0.5, tr, tg, tb, sa, clip);
+        win_ov_push_vert(var cache, var vert_count, x2, y2, 0.5, 0.5, tr, tg, tb, sa, clip);
+        win_ov_push_vert(var cache, var vert_count, x3, y3, 0.5, 0.5, tr, tg, tb, sa, clip);
+        prev_ok = true;
+        prev_tx = tx;
+        prev_ty = ty;
+        prev_nx = nx;
+        prev_ny = ny;
+    }
+    if closed and prev_ok and first_ok {
+        let cr = prev_tx * first_ty - prev_ty * first_tx;
+        if cr > 0.001 {
+            win_ov_push_vert(var cache, var vert_count, px[0], py[0], 0.5, 0.5, tr, tg, tb, sa, clip);
+            win_ov_push_vert(var cache, var vert_count, px[0] - prev_nx, py[0] - prev_ny, 0.5, 0.5, tr, tg, tb, sa, clip);
+            win_ov_push_vert(var cache, var vert_count, px[0] - first_nx, py[0] - first_ny, 0.5, 0.5, tr, tg, tb, sa, clip);
+        } else if cr < -0.001 {
+            win_ov_push_vert(var cache, var vert_count, px[0], py[0], 0.5, 0.5, tr, tg, tb, sa, clip);
+            win_ov_push_vert(var cache, var vert_count, px[0] + prev_nx, py[0] + prev_ny, 0.5, 0.5, tr, tg, tb, sa, clip);
+            win_ov_push_vert(var cache, var vert_count, px[0] + first_nx, py[0] + first_ny, 0.5, 0.5, tr, tg, tb, sa, clip);
+        }
+    }
+    return true;
+}
+
+fn win_ov_push_cmd(var cache: []WinOvCache, var cmd_count: i64, kind: i32, flags: i32, start: i64, count: i64, srv: usize) -> void {
+    if count <= 0 and kind != 2 {
+        return;
+    }
+    let grown = win_ov_grow_cpu(cache[0].cmds_cpu, cache[0].cmds_cap, cmd_count + 1, cast<i64>(mem::size_of<WinOvCmd>()), win_ov_initial_cmds());
+    if !grown.ok {
+        return;
+    }
+    cache[0].cmds_cpu = grown.data;
+    cache[0].cmds_cap = grown.cap;
+    // SAFETY: cmds_cpu holds cmds_cap WinOvCmd structs.
+    var cmds = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<WinOvCmd>>(cache[0].cmds_cpu), cache[0].cmds_cap);
+    cmds[cmd_count] = WinOvCmd { kind: kind, flags: flags, start: cast<i32>(start), count: cast<i32>(count), srv: srv };
+    cmd_count = cmd_count + 1;
+}
+
+fn win_ov_push_shape(var cache: []WinOvCache, var count: i64, cx: f64, cy: f64, hx: f64, hy: f64, cos_a: f64, sin_a: f64, p0: f64, p1: f64, fill_col: u32, a0: f64, stroke_col: u32, sa: f64, clip: [4]f32, kind: f64, a1: f64) -> void {
+    let grown = win_ov_grow_cpu(cache[0].shapes_cpu, cache[0].shapes_cap, count + 1, win_ov_shape_floats() * 4, win_ov_initial_shapes());
+    if !grown.ok {
+        return;
+    }
+    cache[0].shapes_cpu = grown.data;
+    cache[0].shapes_cap = grown.cap;
+    // SAFETY: shapes_cpu holds shapes_cap * 24 floats.
+    var buf = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<f32>>(cache[0].shapes_cpu), cache[0].shapes_cap * win_ov_shape_floats());
+    let at = count * win_ov_shape_floats();
+    buf[at] = cast<f32>(cx);
+    buf[at + 1] = cast<f32>(cy);
+    buf[at + 2] = cast<f32>(hx);
+    buf[at + 3] = cast<f32>(hy);
+    buf[at + 4] = cast<f32>(cos_a);
+    buf[at + 5] = cast<f32>(sin_a);
+    buf[at + 6] = cast<f32>(p0);
+    buf[at + 7] = cast<f32>(p1);
+    buf[at + 8] = cast<f32>(red(fill_col));
+    buf[at + 9] = cast<f32>(green(fill_col));
+    buf[at + 10] = cast<f32>(blue(fill_col));
+    buf[at + 11] = cast<f32>(a0);
+    buf[at + 12] = cast<f32>(red(stroke_col));
+    buf[at + 13] = cast<f32>(green(stroke_col));
+    buf[at + 14] = cast<f32>(blue(stroke_col));
+    buf[at + 15] = cast<f32>(sa);
+    buf[at + 16] = clip[0];
+    buf[at + 17] = clip[1];
+    buf[at + 18] = clip[2];
+    buf[at + 19] = clip[3];
+    buf[at + 20] = cast<f32>(kind);
+    buf[at + 21] = cast<f32>(a1);
+    buf[at + 22] = cast<f32>(0.0);
+    buf[at + 23] = cast<f32>(0.0);
+    count = count + 1;
+}
+
+fn win_ov_push_vert(var cache: []WinOvCache, var count: i64, x: f64, y: f64, u: f64, v: f64, tr: f64, tg: f64, tb: f64, ta: f64, clip: [4]f32) -> void {
+    let grown = win_ov_grow_cpu(cache[0].verts_cpu, cache[0].verts_cap, count + 1, win_ov_vert_floats() * 4, win_ov_initial_verts());
+    if !grown.ok {
+        return;
+    }
+    cache[0].verts_cpu = grown.data;
+    cache[0].verts_cap = grown.cap;
+    // SAFETY: verts_cpu holds verts_cap * 12 floats.
+    var buf = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<f32>>(cache[0].verts_cpu), cache[0].verts_cap * win_ov_vert_floats());
+    let at = count * win_ov_vert_floats();
+    buf[at] = cast<f32>(x);
+    buf[at + 1] = cast<f32>(y);
+    buf[at + 2] = cast<f32>(u);
+    buf[at + 3] = cast<f32>(v);
+    buf[at + 4] = cast<f32>(tr);
+    buf[at + 5] = cast<f32>(tg);
+    buf[at + 6] = cast<f32>(tb);
+    buf[at + 7] = cast<f32>(ta);
+    buf[at + 8] = clip[0];
+    buf[at + 9] = clip[1];
+    buf[at + 10] = clip[2];
+    buf[at + 11] = clip[3];
+    count = count + 1;
+}
+
+fn win_ov_push_quad(var cache: []WinOvCache, var count: i64, cx: f64, cy: f64, cos_a: f64, sin_a: f64, lx0: f64, ly0: f64, lx1: f64, ly1: f64, u0: f64, v0: f64, u1: f64, v1: f64, tr: f64, tg: f64, tb: f64, ta: f64, clip: [4]f32) -> void {
+    let x0 = cx + lx0 * cos_a - ly0 * sin_a;
+    let y0 = cy + lx0 * sin_a + ly0 * cos_a;
+    let x1 = cx + lx1 * cos_a - ly0 * sin_a;
+    let y1 = cy + lx1 * sin_a + ly0 * cos_a;
+    let x2 = cx + lx1 * cos_a - ly1 * sin_a;
+    let y2 = cy + lx1 * sin_a + ly1 * cos_a;
+    let x3 = cx + lx0 * cos_a - ly1 * sin_a;
+    let y3 = cy + lx0 * sin_a + ly1 * cos_a;
+    win_ov_push_vert(var cache, var count, x0, y0, u0, v0, tr, tg, tb, ta, clip);
+    win_ov_push_vert(var cache, var count, x1, y1, u1, v0, tr, tg, tb, ta, clip);
+    win_ov_push_vert(var cache, var count, x2, y2, u1, v1, tr, tg, tb, ta, clip);
+    win_ov_push_vert(var cache, var count, x0, y0, u0, v0, tr, tg, tb, ta, clip);
+    win_ov_push_vert(var cache, var count, x2, y2, u1, v1, tr, tg, tb, ta, clip);
+    win_ov_push_vert(var cache, var count, x3, y3, u0, v1, tr, tg, tb, ta, clip);
+}
+
+fn win_ov_push_warp(var cache: []WinOvCache, var count: i64, it: Overlay, i: i64, s: f64, u0: f64, v0: f64, u1: f64, v1: f64, alpha: f64, clip: [4]f32) -> void {
+    let entries = overlay_page(it, i);
+    let entry = overlay_slot(i);
+    let cols = warp_cols(it, i);
+    let rows = warp_rows(it, i);
+    let tris = warp_triangles(it, i);
+    var fx = 1.0;
+    var fy = 1.0;
+    if entries.flip[entry] % 2 == 1 {
+        fx = -1.0;
+    }
+    if entries.flip[entry] >= 2 {
+        fy = -1.0;
+    }
+    let cx = cast<f64>(entries.x[entry]) * s;
+    let cy = cast<f64>(entries.y[entry]) * s;
+    let ang = cast<f64>(entries.rot[entry]) / 1000.0;
+    let ca = math::cos<f64>(ang);
+    let sa = math::sin<f64>(ang);
+    let tr = red(entries.color[entry]);
+    let tg = green(entries.color[entry]);
+    let tb = blue(entries.color[entry]);
+    for 0..tris |k| {
+        for 0..3 |corner| {
+            let at = warp_corner(cols, k, corner);
+            let lx = warp_x(it, i, at.c, at.r) * s * fx;
+            let ly = warp_y(it, i, at.c, at.r) * s * fy;
+            let u = u0 + (u1 - u0) * cast<f64>(at.c) / cast<f64>(cols);
+            let v = v0 + (v1 - v0) * cast<f64>(at.r) / cast<f64>(rows);
+            win_ov_push_vert(var cache, var count, cx + lx * ca - ly * sa, cy + lx * sa + ly * ca, u, v, tr, tg, tb, alpha, clip);
+        }
+    }
+}
+
+fn win_ov_clip_rect(it: Overlay, i: i64, s: f64) -> [4]f32 {
+    let entries = overlay_page(it, i);
+    let entry = overlay_slot(i);
+    if entries.clip_w[entry] < 0 {
+        return [4]f32{ cast<f32>(0.0), cast<f32>(0.0), cast<f32>(-1.0), cast<f32>(-1.0) };
+    }
+    let x0 = cast<f64>(entries.clip_x[entry]) * s;
+    let y0 = cast<f64>(entries.clip_y[entry]) * s;
+    let x1 = x0 + cast<f64>(entries.clip_w[entry]) * s;
+    let y1 = y0 + cast<f64>(entries.clip_h[entry]) * s;
+    return [4]f32{ cast<f32>(x0), cast<f32>(y0), cast<f32>(x1), cast<f32>(y1) };
+}
+
+fn win_ov_flags(add: bool, pixel: bool) -> i32 {
+    var f: i32 = 0;
+    if add {
+        f = f + 1;
+    }
+    if pixel {
+        f = f + 2;
+    }
+    return f;
+}
+
+fn win_ov_flush_shapes(var cache: []WinOvCache, var cmd_count: i64, var start: i64, end: i64, add: bool) -> void {
+    if end > start {
+        win_ov_push_cmd(var cache, var cmd_count, 0, win_ov_flags(add, false), start, end - start, 0);
+        start = end;
+    }
+}
+
+fn win_ov_flush_quads(var cache: []WinOvCache, var cmd_count: i64, var start: i64, end: i64, var srv: usize, add: bool, pixel: bool) -> void {
+    if end > start and srv != 0 {
+        win_ov_push_cmd(var cache, var cmd_count, 1, win_ov_flags(add, pixel), start, end - start, srv);
+    }
+    start = end;
+    srv = 0;
+}
+
+fn win_ov_draw_pano(var gpu: WinGpu, var canvas: WinCanvas, it: Overlay, i: i64, s: f64, cw: f64, ch: f64, add: bool) -> void {
+    if !is_panorama(it, i) {
+        return;
+    }
+    if gpu.pano_ps == 0 {
+        gpu.pano_ps = win_shader_make(var gpu, "pano_fragment", c"pano_fragment", c"ps_5_0", 1, false, 15);
+    }
+    if gpu.pano_ps == 0 {
+        return;
+    }
+    let entries = overlay_page(it, i);
+    let entry = overlay_slot(i);
+    let w = cast<f64>(entries.w[entry]) * s;
+    let h = cast<f64>(entries.h[entry]) * s;
+    if w <= 0.0 or h <= 0.0 {
+        return;
+    }
+    var bw = 0;
+    var bh = 0;
+    let band_srv = win_ov_picture_of(var gpu, var canvas, panorama_band(it, i), var bw, var bh);
+    if band_srv == 0 or bw <= 0 or bh <= 0 {
+        return;
+    }
+    var top_srv = gpu.white;
+    var has_top = 0.0;
+    let top_id = panorama_top_cap(it, i);
+    if top_id >= 0 {
+        var tw = 0;
+        var th = 0;
+        let found = win_ov_picture_of(var gpu, var canvas, top_id, var tw, var th);
+        if found != 0 and tw > 0 and th > 0 {
+            top_srv = found;
+            has_top = 1.0;
+        }
+    }
+    var bot_srv = gpu.white;
+    var has_bot = 0.0;
+    let bot_id = panorama_bottom_cap(it, i);
+    if bot_id >= 0 {
+        var dw = 0;
+        var dh = 0;
+        let found = win_ov_picture_of(var gpu, var canvas, bot_id, var dw, var dh);
+        if found != 0 and dw > 0 and dh > 0 {
+            bot_srv = found;
+            has_bot = 1.0;
+        }
+    }
+    let clip = win_ov_clip_rect(it, i, s);
+    let b = panorama_basis(it, i, w / h);
+    let x0 = cast<f64>(entries.x[entry]) * s - w * 0.5;
+    let y0 = cast<f64>(entries.y[entry]) * s - h * 0.5;
+    let alpha = cast<f64>(entries.alpha[entry]) / 1000.0;
+    var data = [32]f32{
+        cast<f32>(x0),
+        cast<f32>(y0),
+        cast<f32>(w),
+        cast<f32>(h),
+        clip[0],
+        clip[1],
+        clip[2],
+        clip[3],
+        cast<f32>(b.fwd_x),
+        cast<f32>(b.fwd_y),
+        cast<f32>(b.fwd_z),
+        cast<f32>(0.0),
+        cast<f32>(b.right_x),
+        cast<f32>(b.right_y),
+        cast<f32>(b.right_z),
+        cast<f32>(0.0),
+        cast<f32>(b.up_x),
+        cast<f32>(b.up_y),
+        cast<f32>(b.up_z),
+        cast<f32>(0.0),
+        cast<f32>(b.vfov_rad),
+        cast<f32>(b.half_band),
+        cast<f32>(b.cap_scale),
+        cast<f32>(b.blend_rad),
+        cast<f32>(red(entries.color[entry])),
+        cast<f32>(green(entries.color[entry])),
+        cast<f32>(blue(entries.color[entry])),
+        cast<f32>(alpha),
+        cast<f32>(has_top),
+        cast<f32>(has_bot),
+        cast<f32>(b.brightness),
+        cast<f32>(0.0),
+    };
+    let c = gpu.context;
+    var zero_origin = [4]f32{ cast<f32>(0.0), cast<f32>(0.0), cast<f32>(0.0), cast<f32>(0.0) };
+    let zv = zero_origin.as_slice();
+    win_call6(c, 48, gpu.place, 0, 0, win_address_f32(zv), 0, 0);
+    let dv = data.as_slice();
+    win_call6(c, 48, gpu.pano_cb, 0, 0, win_address_f32(dv), 0, 0);
+    win_call3(c, 11, gpu.sky_vs, 0, 0);
+    win_call3(c, 9, gpu.pano_ps, 0, 0);
+    let blend = if add { gpu.blend_add } else { gpu.blend };
+    win_call3(c, 35, blend, 0, 4294967295);
+    var srvs = [3]usize{ band_srv, top_srv, bot_srv };
+    let sv = srvs.as_slice();
+    win_call3(c, 8, 28, 3, win_address_words(sv));
+    win_call2(c, 13, 3, 0);
+    var none = [3]usize{};
+    let nv = none.as_slice();
+    win_call3(c, 8, 28, 3, win_address_words(nv));
+    var view_origin = [4]f32{ cast<f32>(cw), cast<f32>(ch), cast<f32>(0.0), cast<f32>(0.0) };
+    {
+        let vv = view_origin.as_slice();
+        win_call6(c, 48, gpu.place, 0, 0, win_address_f32(vv), 0, 0);
+    }
+}
+
+pub fn win_encode_overlay_gpu(var gpu: WinGpu, var canvas: WinCanvas, overlay: Overlay, texts: Words) -> void {
+    if gpu.layer_target == 0 or gpu.ov_cache == 0 or canvas.width <= 0 or canvas.height <= 0 {
+        return;
+    }
+    if gpu.ov_shape_vs == 0 or gpu.ov_shape_ps == 0 or gpu.ov_quad_vs == 0 or gpu.ov_quad_ps == 0 {
+        return;
+    }
+    // SAFETY: ov_cache holds WinOvCache owned by gpu.
+    var cache = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<WinOvCache>>(gpu.ov_cache), 1);
+    for 0..3 |k| {
+        cache[0].frame_start[3 - k] = cache[0].frame_start[2 - k];
+    }
+    cache[0].frame_start[0] = cache[0].clock + 1;
+
+    let cw = cast<f64>(canvas.width);
+    let ch = cast<f64>(canvas.height);
+    let s = ch / 1000.0;
+    var grid_step = 0.0;
+    if overlay.grid > 0 {
+        grid_step = ch / cast<f64>(overlay.grid);
+    }
+
+    var shape_count = 0;
+    var batch_start = 0;
+    var batch_add = false;
+    var vert_count = 0;
+    var qbatch_start = 0;
+    var qbatch_srv: usize = 0;
+    var qbatch_add = false;
+    var qbatch_pixel = false;
+    var cmd_count = 0;
+
+    for 0..overlay.count |i| {
+        let entries = overlay_page(overlay, i);
+        let entry = overlay_slot(i);
+        if entries.alpha[entry] <= 0 and entries.alpha2[entry] <= 0 {
+            continue;
+        }
+        let kind = entries.kind[entry];
+        let add = entries.blend[entry] == 1;
+        let clip = win_ov_clip_rect(overlay, i, s);
+        let a0 = cast<f64>(entries.alpha[entry]) / 1000.0;
+        let a1 = cast<f64>(entries.alpha2[entry]) / 1000.0;
+
+        if kind == 1 {
+            win_ov_flush_quads(var cache, var cmd_count, var qbatch_start, vert_count, var qbatch_srv, qbatch_add, qbatch_pixel);
+            if shape_count > batch_start and add != batch_add {
+                win_ov_flush_shapes(var cache, var cmd_count, var batch_start, shape_count, batch_add);
+            }
+            batch_add = add;
+            var cx = cast<f64>(entries.x[entry]) * s;
+            var cy = cast<f64>(entries.y[entry]) * s;
+            var w = cast<f64>(entries.w[entry]) * s;
+            var h = cast<f64>(entries.h[entry]) * s;
+            if grid_step > 0.0 and entries.rot[entry] == 0 {
+                let left = win_ov_on_grid((cast<f64>(entries.x[entry]) - cast<f64>(entries.w[entry]) * 0.5) * s, grid_step);
+                let top = win_ov_on_grid((cast<f64>(entries.y[entry]) - cast<f64>(entries.h[entry]) * 0.5) * s, grid_step);
+                w = win_ov_on_grid((cast<f64>(entries.x[entry]) + cast<f64>(entries.w[entry]) * 0.5) * s, grid_step) - left;
+                h = win_ov_on_grid((cast<f64>(entries.y[entry]) + cast<f64>(entries.h[entry]) * 0.5) * s, grid_step) - top;
+                cx = left + w * 0.5;
+                cy = top + h * 0.5;
+            }
+            if w <= 0.0 or h <= 0.0 {
+                continue;
+            }
+            let ang = cast<f64>(entries.rot[entry]) / 1000.0;
+            var r = 0.0;
+            if entries.line2[entry] > 0 {
+                r = math::min<f64>(cast<f64>(entries.line2[entry]) * s, math::min<f64>(w, h) * 0.5);
+            }
+            var sw = 0.0;
+            var sa = 0.0;
+            if entries.line[entry] > 0 {
+                sw = cast<f64>(entries.line[entry]) / 10.0 * s;
+                sa = math::max<f64>(a0, a1);
+            }
+            win_ov_push_shape(var cache, var shape_count, cx, cy, w * 0.5, h * 0.5, math::cos<f64>(ang), math::sin<f64>(ang), r, sw, entries.color[entry], a0, entries.stroke[entry], sa, clip, 0.0, a1);
+        } else if kind == 2 and entries.dash[entry] <= 0 {
+            win_ov_flush_quads(var cache, var cmd_count, var qbatch_start, vert_count, var qbatch_srv, qbatch_add, qbatch_pixel);
+            if shape_count > batch_start and add != batch_add {
+                win_ov_flush_shapes(var cache, var cmd_count, var batch_start, shape_count, batch_add);
+            }
+            batch_add = add;
+            let x0 = cast<f64>(entries.x[entry]) * s;
+            let y0 = cast<f64>(entries.y[entry]) * s;
+            let x1 = cast<f64>(entries.w[entry]) * s;
+            let y1 = cast<f64>(entries.h[entry]) * s;
+            let dx = x1 - x0;
+            let dy = y1 - y0;
+            var length = math::hypot<f64>(dx, dy);
+            var ca = 1.0;
+            var sa_dir = 0.0;
+            if length > 0.0001 {
+                ca = dx / length;
+                sa_dir = dy / length;
+            } else {
+                length = 0.0;
+            }
+            let w0 = cast<f64>(entries.line[entry]) / 10.0 * s;
+            let w1 = cast<f64>(entries.line2[entry]) / 10.0 * s;
+            if entries.line[entry] == entries.line2[entry] {
+                win_ov_push_shape(var cache, var shape_count, (x0 + x1) * 0.5, (y0 + y1) * 0.5, length * 0.5, w0 * 0.5, ca, sa_dir, 0.0, 0.0, entries.color[entry], a0, 0, 0.0, clip, 1.0, 0.0);
+            } else {
+                win_ov_push_shape(var cache, var shape_count, (x0 + x1) * 0.5, (y0 + y1) * 0.5, length * 0.5, w0 * 0.5, ca, sa_dir, 0.0, 0.0, entries.color[entry], a0, 0, 0.0, clip, 2.0, w1 * 0.5);
+            }
+        } else if kind == 3 and entries.dash[entry] <= 0 {
+            win_ov_flush_quads(var cache, var cmd_count, var qbatch_start, vert_count, var qbatch_srv, qbatch_add, qbatch_pixel);
+            if shape_count > batch_start and add != batch_add {
+                win_ov_flush_shapes(var cache, var cmd_count, var batch_start, shape_count, batch_add);
+            }
+            batch_add = add;
+            let x0 = cast<f64>(entries.x[entry]) * s;
+            let y0 = cast<f64>(entries.y[entry]) * s;
+            let x1 = cast<f64>(entries.w[entry]) * s;
+            let y1 = cast<f64>(entries.h[entry]) * s;
+            var length = math::hypot<f64>(x1 - x0, y1 - y0);
+            if length == 0.0 {
+                length = 1.0;
+            }
+            let dx = (x1 - x0) / length;
+            let dy = (y1 - y0) / length;
+            let head = cast<f64>(entries.line2[entry]) * s;
+            let spread = cast<f64>(entries.rot[entry]) * s;
+            if entries.line[entry] > 0 {
+                let ex = x1 - dx * head * 0.9;
+                let ey = y1 - dy * head * 0.9;
+                let slen = math::hypot<f64>(ex - x0, ey - y0);
+                let w0 = cast<f64>(entries.line[entry]) / 10.0 * s;
+                win_ov_push_shape(var cache, var shape_count, (x0 + ex) * 0.5, (y0 + ey) * 0.5, slen * 0.5, w0 * 0.5, dx, dy, 0.0, 0.0, entries.color[entry], a0, 0, 0.0, clip, 0.0, a0);
+            }
+            let hx_c = x1 - dx * head * 0.5;
+            let hy_c = y1 - dy * head * 0.5;
+            win_ov_push_shape(var cache, var shape_count, hx_c, hy_c, head * 0.5, spread * 0.5, dx, dy, 0.0, 0.0, entries.color[entry], a0, 0, 0.0, clip, 5.0, 0.0);
+        } else if kind == 5 {
+            win_ov_flush_quads(var cache, var cmd_count, var qbatch_start, vert_count, var qbatch_srv, qbatch_add, qbatch_pixel);
+            if shape_count > batch_start and add != batch_add {
+                win_ov_flush_shapes(var cache, var cmd_count, var batch_start, shape_count, batch_add);
+            }
+            batch_add = add;
+            win_ov_push_shape(var cache, var shape_count, cw * 0.5, ch * 0.5, cw * 0.5, ch * 0.5, 1.0, 0.0, ch * 0.35, ch * 0.95, 0, a0, 0, 0.0, clip, 4.0, 0.0);
+        } else if kind == 7 {
+            let share = math::min<f64>(cast<f64>(entries.a[entry]) / 10000.0, 1.0);
+            if share <= 0.0 {
+                continue;
+            }
+            win_ov_flush_quads(var cache, var cmd_count, var qbatch_start, vert_count, var qbatch_srv, qbatch_add, qbatch_pixel);
+            if shape_count > batch_start and add != batch_add {
+                win_ov_flush_shapes(var cache, var cmd_count, var batch_start, shape_count, batch_add);
+            }
+            batch_add = add;
+            let start = -1.5707963267948966 + cast<f64>(entries.rot[entry]) / 1000.0;
+            let sweep = 6.283185307179586 * share;
+            let sw = cast<f64>(entries.line[entry]) / 10.0 * s;
+            let rad = cast<f64>(entries.w[entry]) * s;
+            win_ov_push_shape(var cache, var shape_count, cast<f64>(entries.x[entry]) * s, cast<f64>(entries.y[entry]) * s, rad, rad, math::cos<f64>(start), math::sin<f64>(start), start, sw, entries.color[entry], a0, 0, 0.0, clip, 3.0, sweep);
+        } else {
+            win_ov_flush_shapes(var cache, var cmd_count, var batch_start, shape_count, batch_add);
+            if kind == 6 {
+                var iw = 0;
+                var ih = 0;
+                let srv = win_ov_picture_of(var gpu, var canvas, cast<i64>(entries.text[entry]), var iw, var ih);
+                if srv != 0 and iw > 0 and ih > 0 {
+                    let pixel = entries.dash[entry] == -1;
+                    if qbatch_srv != 0 and (srv != qbatch_srv or add != qbatch_add or pixel != qbatch_pixel) {
+                        win_ov_flush_quads(var cache, var cmd_count, var qbatch_start, vert_count, var qbatch_srv, qbatch_add, qbatch_pixel);
+                    }
+                    qbatch_srv = srv;
+                    qbatch_add = add;
+                    qbatch_pixel = pixel;
+                    var u0 = 0.0;
+                    var v0 = 0.0;
+                    var u1 = 1.0;
+                    var v1 = 1.0;
+                    if entries.c[entry] > 0 {
+                        let fw = cast<f64>(iw);
+                        let fh = cast<f64>(ih);
+                        u0 = cast<f64>(entries.a[entry]) / fw;
+                        v0 = cast<f64>(entries.b[entry]) / fh;
+                        u1 = cast<f64>(entries.a[entry] + entries.c[entry]) / fw;
+                        v1 = cast<f64>(entries.b[entry] + entries.name[entry]) / fh;
+                    }
+                    if image_warped(overlay, i) {
+                        win_ov_push_warp(var cache, var vert_count, overlay, i, s, u0, v0, u1, v1, a0, clip);
+                        continue;
+                    }
+                    if entries.flip[entry] % 2 == 1 {
+                        let tmp = u0;
+                        u0 = u1;
+                        u1 = tmp;
+                    }
+                    if entries.flip[entry] >= 2 {
+                        let tmp = v0;
+                        v0 = v1;
+                        v1 = tmp;
+                    }
+                    let w = cast<f64>(entries.w[entry]) * s;
+                    let h = cast<f64>(entries.h[entry]) * s;
+                    let ang = cast<f64>(entries.rot[entry]) / 1000.0;
+                    win_ov_push_quad(var cache, var vert_count, cast<f64>(entries.x[entry]) * s, cast<f64>(entries.y[entry]) * s, math::cos<f64>(ang), math::sin<f64>(ang), -w * 0.5, -h * 0.5, w * 0.5, h * 0.5, u0, v0, u1, v1, red(entries.color[entry]), green(entries.color[entry]), blue(entries.color[entry]), a0, clip);
+                }
+            } else if kind == 8 {
+                var iw = 0;
+                var ih = 0;
+                let srv = win_ov_picture_of(var gpu, var canvas, cast<i64>(entries.text[entry]), var iw, var ih);
+                if srv != 0 and iw > 0 and ih > 0 {
+                    let pixel = entries.dash[entry] == -1;
+                    if qbatch_srv != 0 and (srv != qbatch_srv or add != qbatch_add or pixel != qbatch_pixel) {
+                        win_ov_flush_quads(var cache, var cmd_count, var qbatch_start, vert_count, var qbatch_srv, qbatch_add, qbatch_pixel);
+                    }
+                    qbatch_srv = srv;
+                    qbatch_add = add;
+                    qbatch_pixel = pixel;
+                    var cu0 = 0.0;
+                    var cv0 = 0.0;
+                    var cuw = 1.0;
+                    var cvh = 1.0;
+                    if entries.c[entry] > 0 {
+                        let fw = cast<f64>(iw);
+                        let fh = cast<f64>(ih);
+                        cu0 = cast<f64>(entries.a[entry]) / fw;
+                        cv0 = cast<f64>(entries.b[entry]) / fh;
+                        cuw = cast<f64>(entries.c[entry]) / fw;
+                        cvh = cast<f64>(entries.name[entry]) / fh;
+                    }
+                    var fx = 1.0;
+                    var fy = 1.0;
+                    if entries.flip[entry] % 2 == 1 {
+                        fx = -1.0;
+                    }
+                    if entries.flip[entry] >= 2 {
+                        fy = -1.0;
+                    }
+                    let cx = cast<f64>(entries.x[entry]) * s;
+                    let cy = cast<f64>(entries.y[entry]) * s;
+                    let ang = cast<f64>(entries.rot[entry]) / 1000.0;
+                    let ca = math::cos<f64>(ang);
+                    let sa_rot = math::sin<f64>(ang);
+                    let tr = red(entries.color[entry]);
+                    let tg = green(entries.color[entry]);
+                    let tb = blue(entries.color[entry]);
+                    let tris = cast<i64>(entries.arg_count[entry]) / 6;
+                    for 0..tris |k| {
+                        let base = cast<i64>(entries.arg_from[entry]) + k * 6;
+                        for 0..3 |corner| {
+                            let pt = read_vertex(overlay, base + corner * 2);
+                            let lx = cast<f64>(pt.x) * s * fx;
+                            let ly = cast<f64>(pt.y) * s * fy;
+                            let px = cx + lx * ca - ly * sa_rot;
+                            let py = cy + lx * sa_rot + ly * ca;
+                            let u = cu0 + (cast<f64>(pt.u) / 10000.0) * cuw;
+                            let v = cv0 + (cast<f64>(pt.v) / 10000.0) * cvh;
+                            win_ov_push_vert(var cache, var vert_count, px, py, u, v, tr, tg, tb, a0, clip);
+                        }
+                    }
+                }
+            } else if kind == 4 and text_picture(overlay, i) > 0 {
+                let tq = win_ov_picture_text_quad(gpu, var canvas, overlay, i, s, texts);
+                if tq.srv != 0 {
+                    if qbatch_srv != 0 and (tq.srv != qbatch_srv or add != qbatch_add or qbatch_pixel) {
+                        win_ov_flush_quads(var cache, var cmd_count, var qbatch_start, vert_count, var qbatch_srv, qbatch_add, qbatch_pixel);
+                    }
+                    qbatch_srv = tq.srv;
+                    qbatch_add = add;
+                    qbatch_pixel = false;
+                    let ang = cast<f64>(entries.rot[entry]) / 1000.0;
+                    let k = text_picture_scale(overlay, i);
+                    let kx = text_scale_x(overlay, i) * k;
+                    let ky = text_scale_y(overlay, i) * k;
+                    win_ov_push_quad(var cache, var vert_count, tq.at_x, tq.at_y, math::cos<f64>(ang), math::sin<f64>(ang), tq.ox * kx, tq.oy * ky, (tq.ox + cast<f64>(tq.w)) * kx, (tq.oy + cast<f64>(tq.h)) * ky, 0.0, 0.0, tq.u, tq.v, 1.0, 1.0, 1.0, a0, clip);
+                }
+            } else if kind == 4 {
+                let tq = win_ov_text_quad(gpu, var canvas, overlay, i, s, texts);
+                if tq.srv != 0 {
+                    let pixel = overlay.text_cell > 0 and !text_scaled(overlay, i);
+                    if qbatch_srv != 0 and (tq.srv != qbatch_srv or add != qbatch_add or pixel != qbatch_pixel) {
+                        win_ov_flush_quads(var cache, var cmd_count, var qbatch_start, vert_count, var qbatch_srv, qbatch_add, qbatch_pixel);
+                    }
+                    qbatch_srv = tq.srv;
+                    qbatch_add = add;
+                    qbatch_pixel = pixel;
+                    let ang = cast<f64>(entries.rot[entry]) / 1000.0;
+                    let sx = text_scale_x(overlay, i);
+                    let sy = text_scale_y(overlay, i);
+                    win_ov_push_quad(var cache, var vert_count, tq.at_x, tq.at_y, math::cos<f64>(ang), math::sin<f64>(ang), tq.ox * sx, tq.oy * sy, (tq.ox + cast<f64>(tq.w)) * sx, (tq.oy + cast<f64>(tq.h)) * sy, 0.0, 0.0, tq.u, tq.v, 1.0, 1.0, 1.0, a0, clip);
+                }
+            } else if kind == 10 {
+                win_ov_flush_quads(var cache, var cmd_count, var qbatch_start, vert_count, var qbatch_srv, qbatch_add, qbatch_pixel);
+                win_ov_push_cmd(var cache, var cmd_count, 2, win_ov_flags(add, false), i, 1, 0);
+            } else if kind == 9 or kind == 2 or kind == 3 {
+                var drawn_gpu = false;
+                if kind == 9 and entries.dash[entry] <= 0 {
+                    let has_fill = entries.alpha[entry] > 0;
+                    let has_stroke = entries.line[entry] > 0 and entries.alpha2[entry] > 0;
+                    if qbatch_srv != 0 and (gpu.white != qbatch_srv or add != qbatch_add or qbatch_pixel) {
+                        win_ov_flush_quads(var cache, var cmd_count, var qbatch_start, vert_count, var qbatch_srv, qbatch_add, qbatch_pixel);
+                    }
+                    let saved_verts = vert_count;
+                    var ok_gpu = true;
+                    if has_fill {
+                        ok_gpu = win_ov_push_polygon_gpu(var cache, var vert_count, overlay, i, s, a0, clip);
+                    }
+                    if ok_gpu and has_stroke {
+                        ok_gpu = win_ov_push_polygon_stroke_gpu(var cache, var vert_count, overlay, i, s, clip);
+                    }
+                    if ok_gpu {
+                        if vert_count > saved_verts {
+                            qbatch_srv = gpu.white;
+                            qbatch_add = add;
+                            qbatch_pixel = false;
+                        }
+                        drawn_gpu = true;
+                    } else {
+                        vert_count = saved_verts;
+                    }
+                }
+                if !drawn_gpu {
+                    let b = shape_box(overlay, i, canvas.width, canvas.height);
+                    let quad = win_ov_item_quad(gpu, var canvas, overlay, i, s, b);
+                    if quad.srv != 0 {
+                        if qbatch_srv != 0 and (quad.srv != qbatch_srv or add != qbatch_add or qbatch_pixel) {
+                            win_ov_flush_quads(var cache, var cmd_count, var qbatch_start, vert_count, var qbatch_srv, qbatch_add, qbatch_pixel);
+                        }
+                        qbatch_srv = quad.srv;
+                        qbatch_add = add;
+                        qbatch_pixel = false;
+                        win_ov_push_quad(var cache, var vert_count, 0.0, 0.0, 1.0, 0.0, cast<f64>(b.x0), cast<f64>(b.y0), cast<f64>(b.x1), cast<f64>(b.y1), 0.0, 0.0, quad.u, quad.v, 1.0, 1.0, 1.0, 1.0, clip);
+                    }
+                }
+            }
+        }
+    }
+    win_ov_flush_shapes(var cache, var cmd_count, var batch_start, shape_count, batch_add);
+    win_ov_flush_quads(var cache, var cmd_count, var qbatch_start, vert_count, var qbatch_srv, qbatch_add, qbatch_pixel);
+
+    if !win_ov_reserve_gpu_buffers(var gpu, shape_count, vert_count) {
+        return;
+    }
+
+    let c = gpu.context;
+    if shape_count > 0 {
+        var sbox = [6]u32{ 0, 0, 0, cast<u32>(shape_count * win_ov_shape_floats() * 4), 1, 1 };
+        let sbv = sbox.as_slice();
+        win_call6(c, 48, gpu.ov_shapes, 0, win_address_u32(sbv), cache[0].shapes_cpu, 0, 0);
+    }
+    if vert_count > 0 {
+        var vbox = [6]u32{ 0, 0, 0, cast<u32>(vert_count * win_ov_vert_floats() * 4), 1, 1 };
+        let vbv = vbox.as_slice();
+        win_call6(c, 48, gpu.ov_quads, 0, win_address_u32(vbv), cache[0].verts_cpu, 0, 0);
+    }
+
+    var null1 = [1]usize{};
+    let n1v = null1.as_slice();
+    win_call3(c, 8, 3, 1, win_address_words(n1v));
+
+    var rtvs = [1]usize{ gpu.layer_target };
+    let rtv_view = rtvs.as_slice();
+    win_call3(c, 33, 1, win_address_words(rtv_view), 0);
+    var clear = [4]f32{ cast<f32>(0.0), cast<f32>(0.0), cast<f32>(0.0), cast<f32>(0.0) };
+    let cv = clear.as_slice();
+    win_call2(c, 50, gpu.layer_target, win_address_f32(cv));
+    win_viewport(c, 0.0, 0.0, cw, ch);
+    win_call1(c, 24, 4);
+    win_call1(c, 43, gpu.solid);
+    win_call2(c, 36, gpu.depth_always, 0);
+
+    var cbs = [2]usize{ gpu.batch, gpu.place };
+    let cbv = cbs.as_slice();
+    win_call3(c, 7, 1, 2, win_address_words(cbv));
+    win_call3(c, 16, 1, 2, win_address_words(cbv));
+    var pano_cbs = [1]usize{ gpu.pano_cb };
+    let pcbv = pano_cbs.as_slice();
+    win_call3(c, 16, 8, 1, win_address_words(pcbv));
+    var samplers = [3]usize{ gpu.even, gpu.pano_wrap, gpu.point };
+    let smp_view = samplers.as_slice();
+    win_call3(c, 10, 2, 3, win_address_words(smp_view));
+
+    var ov_srvs = [2]usize{ gpu.ov_shapes_view, gpu.ov_quads_view };
+    let osv = ov_srvs.as_slice();
+    win_call3(c, 25, 31, 2, win_address_words(osv));
+    win_call3(c, 8, 31, 1, win_address_words(osv));
+
+    var view_origin = [4]f32{ cast<f32>(cw), cast<f32>(ch), cast<f32>(0.0), cast<f32>(0.0) };
+    {
+        let vv = view_origin.as_slice();
+        win_call6(c, 48, gpu.place, 0, 0, win_address_f32(vv), 0, 0);
+    }
+
+    var bound_kind: i32 = -1;
+    var bound_add: i32 = -1;
+    var bound_pixel: i32 = -1;
+    var bound_srv: usize = 0;
+
+    if cmd_count > 0 {
+        // SAFETY: cmds_cpu holds cmd_count WinOvCmd entries.
+        let cmds = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const WinOvCmd>>(cache[0].cmds_cpu), cmd_count);
+        for 0..cmd_count |ci| {
+            let cmd = cmds[ci];
+            let add_flag = cmd.flags % 2;
+            let pixel_flag = cmd.flags / 2;
+            if cmd.kind == 2 {
+                win_ov_draw_pano(var gpu, var canvas, overlay, cast<i64>(cmd.start), s, cw, ch, add_flag != 0);
+                bound_kind = -1;
+                bound_add = -1;
+                bound_pixel = -1;
+                bound_srv = 0;
+                continue;
+            }
+            if bound_add != add_flag {
+                let blend = if add_flag != 0 { gpu.blend_add } else { gpu.blend };
+                win_call3(c, 35, blend, 0, 4294967295);
+                bound_add = add_flag;
+            }
+            if cmd.kind == 0 {
+                if bound_kind != 0 {
+                    win_call3(c, 11, gpu.ov_shape_vs, 0, 0);
+                    win_call3(c, 9, gpu.ov_shape_ps, 0, 0);
+                    bound_kind = 0;
+                }
+                win_set_batch(gpu, cast<i64>(cmd.start), 0);
+                win_call4(c, 21, 6, cast<usize>(cmd.count), 0, 0);
+            } else {
+                if bound_kind != 1 {
+                    win_call3(c, 11, gpu.ov_quad_vs, 0, 0);
+                    win_call3(c, 9, gpu.ov_quad_ps, 0, 0);
+                    bound_kind = 1;
+                }
+                if bound_pixel != pixel_flag {
+                    view_origin[2] = cast<f32>(pixel_flag);
+                    {
+                        let pv = view_origin.as_slice();
+                        win_call6(c, 48, gpu.place, 0, 0, win_address_f32(pv), 0, 0);
+                    }
+                    bound_pixel = pixel_flag;
+                }
+                if bound_srv != cmd.srv {
+                    var tex_arr = [1]usize{ cmd.srv };
+                    let tv = tex_arr.as_slice();
+                    win_call3(c, 8, 3, 1, win_address_words(tv));
+                    bound_srv = cmd.srv;
+                }
+                win_set_batch(gpu, cast<i64>(cmd.start), 0);
+                win_call2(c, 13, cast<usize>(cmd.count), 0);
+            }
+        }
+    }
+
+    win_call3(c, 8, 3, 1, win_address_words(n1v));
+    var null2 = [2]usize{};
+    let n2v = null2.as_slice();
+    win_call3(c, 25, 31, 2, win_address_words(n2v));
+    win_call3(c, 8, 31, 1, win_address_words(n1v));
+    win_call3(c, 35, 0, 0, 4294967295);
+    win_call3(c, 33, 0, 0, 0);
+}

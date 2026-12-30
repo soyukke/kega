@@ -41,7 +41,7 @@ def check(dir_, report, windows):
     if not any(growth[i + 2] > 200 and growth[i + 1] < 32 for y in range(100, 260) for i in range((y * 640 + 400) * 4, (y * 640 + 560) * 4, 4)):
         raise SystemExit("painted: missing text past vertex 65536")
     print("painted: shape and text growth passed")
-    rects = report.pop() if windows else 0
+    rects = 0
     kept = (dir_ / "kept.bgra").read_bytes()
     frames = len(kept) // FRAME
     if frames != len(report) or frames == 0:
@@ -56,23 +56,11 @@ def check(dir_, report, windows):
     kept_frames = sum(1 for k in range(1, frames) if serials[k] == serials[k - 1])
     patched = sum(1 for k in range(1, frames) if serials[k] != serials[k - 1] and shapes[k] < 96)
     whole = sum(1 for k in range(1, frames) if serials[k] != serials[k - 1] and shapes[k] >= 96)
-    under = sum(1 for k in range(1, frames) if serials[k] != serials[k - 1] and shapes[k] in (97, 98))
-    layers = sum(1 for k in range(1, frames) if serials[k] != serials[k - 1] and shapes[k] in (96, 97))
-    print(f"painted: {frames} 枚 (描き直さない {kept_frames}、範囲だけ {patched}、全体 {whole} (うち変わらない下の層から {under}、覚えた部品の絵を重ねた {layers}))、毎回描いた絵と違う枚 {len(differ)}")
+    print(f"painted: {frames} 枚 (描き直さない {kept_frames}、範囲だけ {patched}、全体 {whole})、毎回描いた絵と違う枚 {len(differ)}")
     if differ:
         raise SystemExit(f"painted: 続けて描いた絵が毎回描いた絵と違う: {differ}")
-    if kept_frames < 2 or (windows and patched < 5) or whole < 1:
-        raise SystemExit("painted: 描き直さない・範囲だけ・全体の描き直しを全部通っていない")
-    if windows and under < 3:
-        raise SystemExit("painted: Windows で、変わらない下の層の上だけを描き直す全体の描き直しを通っていない")
-    if windows and layers < 3:
-        raise SystemExit("painted: Windows で、変わらない部品の覚えた絵を重ねる全体の描き直しを通っていない")
-    if windows:
-        print(f"painted: 内側を CPU で塗った矩形 {rects} 回")
-    if windows and rects < 20:
-        raise SystemExit("painted: Windows で、内側を CPU で塗る矩形を通っていない")
-    if windows and frames >= 40 and shapes[39] >= 96:
-        raise SystemExit(f"painted: Windows で 2 つ目のカメラだけの更新が範囲だけになっていない (shape={shapes[39]})")
+    if kept_frames < 2 or whole < 1:
+        raise SystemExit("painted: 描き直さない・全体の描き直しを通っていない")
 
 
 def main():

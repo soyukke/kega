@@ -1636,6 +1636,10 @@ fn win_utf16(text: []u8, var out: [2048]u16) -> i32 {
 }
 
 fn win_text_width(canvas: WinCanvas, chars: usize, length: i32, size: f64) -> f64 {
+    let g = if canvas.graphics != 0 { canvas.graphics } else { canvas.text_cache.scratch.graphics };
+    if g == 0 {
+        return 0.0;
+    }
     var font = [1]WinOut{ WinOut { value: 0 } };
     // SAFETY: family is valid.
     unsafe GdipCreateFont(canvas.family, cast<f32>(size), canvas.style, 2, ffi_mut_slot_ptr<WinOut>(var font));
@@ -1645,7 +1649,7 @@ fn win_text_width(canvas: WinCanvas, chars: usize, length: i32, size: f64) -> f6
     {
         let bounds_view = bounds.as_mut_slice();
         // SAFETY: chars holds length UTF-16 units; layout and bounds are RectF.
-        unsafe GdipMeasureString(canvas.graphics, chars, length, font[0].value, win_address_f32(layout_view), canvas.format, win_mut_address_f32(var bounds_view), 0, 0);
+        unsafe GdipMeasureString(g, chars, length, font[0].value, win_address_f32(layout_view), canvas.format, win_mut_address_f32(var bounds_view), 0, 0);
     }
     // SAFETY: font came from GdipCreateFont.
     unsafe GdipDeleteFont(font[0].value);
