@@ -126,7 +126,6 @@ import { UnrealBloomPass } from "three/addons/postprocessing/UnrealBloomPass.js"
 import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
 import { ShaderPass } from "three/addons/postprocessing/ShaderPass.js";
 import { Pass, FullScreenQuad } from "three/addons/postprocessing/Pass.js";
-import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 
 const M = 1 / 1000;
 const CAPACITY = 4096;
@@ -6454,6 +6453,7 @@ export function createLook(canvasHost, materials = {}, values) {
 
   // メッシュを 1 つ読む (読み終わるまで、その番号のメッシュは描かない)。
   async function loadMesh(dir, id, name, bytes, track) {
+    const { GLTFLoader } = await import("three/addons/loaders/GLTFLoader.js");
     const url = new URL(`${name}.glb`, dir);
     const manager = track ? new THREE.LoadingManager().setURLModifier(track) : undefined;
     const loader = new GLTFLoader(manager);
@@ -7240,6 +7240,47 @@ export function createLook(canvasHost, materials = {}, values) {
       composer.setSize(width, height);
       view.aspect = width / height;
       view.updateProjectionMatrix();
+    },
+    // WHY: 描きながら 1 つずつリンクを待つと待ち時間が足し算になり、その間は頁も止まる。描かずに 1 コマ回して要る物を集め、一度に始める。
+    async prepare(heard) {
+      const passes = [];
+      const { renderBufferDirect } = renderer;
+      renderer.renderBufferDirect = (camera, from, _geometry, material, object) => {
+        const target = renderer.getRenderTarget();
+        const { mask } = camera.layers;
+        let pass = passes.find((one) => one.from === from && one.target === target && one.mask === mask);
+        if (!pass) passes.push((pass = { from, target, mask, draws: [] }));
+        pass.draws.push({ material, side: material.side, worn: Object.create(object, { material: { value: material } }) });
+      };
+      try {
+        this.render();
+      } finally {
+        renderer.renderBufferDirect = renderBufferDirect;
+      }
+      const plain = { isScene: true, fog: null, environment: null, traverseVisible: (each) => scene.traverseVisible(each) };
+      const layers = new THREE.Layers();
+      for (const { from, target, mask, draws } of passes) {
+        layers.mask = mask;
+        renderer.setRenderTarget(target);
+        const traverse = (each) => {
+          for (const { material, side, worn } of draws) {
+            const kept = material.side;
+            material.side = side;
+            each(worn);
+            material.side = kept;
+          }
+        };
+        renderer.compile({ traverseVisible() {}, traverse }, { layers }, from ?? plain);
+      }
+      renderer.setRenderTarget(null);
+      // WHY: three.js は面の向きだけの違いではプログラムを選び直さないので、用意しない時と同じ物を描く時に選ばせる。
+      for (const material of new Set(passes.flatMap(({ draws }) => draws.map((draw) => draw.material)))) material.needsUpdate = true;
+      const { programs } = renderer.info;
+      for (let ready = -1; ready < programs.length; ) {
+        ready = programs.filter((program) => program.isReady()).length;
+        heard(ready, programs.length);
+        if (ready < programs.length) await new Promise((done) => setTimeout(done, 4));
+      }
     },
     render() {
       if (relay) {

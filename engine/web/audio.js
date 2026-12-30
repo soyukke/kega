@@ -102,7 +102,6 @@ export async function load(dir) {
 // manifest.json だけを読み、音の名前 (manifest の sounds の名前) の列を返す。音は fetchSounds で読む。
 export async function open(dir) {
   base = dir;
-  initContext();
   const response = await fetch(new URL("manifest.json", base));
   if (!response.ok) throw new Error(`audio manifest HTTP ${response.status}`);
   manifest = await response.json();
@@ -122,10 +121,13 @@ export function soundUrl(name) {
 
 // 名前の音を読む。読めなかった音の「名前: 理由」の列を返す (1 つ読めなくても、ほかの音は鳴らす)。
 // 読み終わる前に鳴らそうとした音は鳴らさない (効果音は捨て、ループと曲は読めた時から鳴る)。
-export async function fetchSounds(names) {
+// WHY: 音の機器を開くと 0.2 秒ほど頁が止まることがあるので、ready (Promise) があれば、ファイルだけ先に読み、開くのはその後にする。
+export async function fetchSounds(names, ready) {
   if (names.length === 0 || isRecording()) return [];
-  const output = ensureContext()?.context;
-  const decoder = output ?? (typeof OfflineAudioContext === "function" ? new OfflineAudioContext(1, 1, 44100) : null);
+  const opened = Promise.resolve(ready).then(() => {
+    const output = ensureContext()?.context;
+    return { output, decoder: output ?? (typeof OfflineAudioContext === "function" ? new OfflineAudioContext(1, 1, 44100) : null) };
+  });
   // 一度に取りに行くのは 4 本まで (小さなサーバーは同時の接続を受けきれない)。
   const failed = [];
   const queue = names.slice();
@@ -135,6 +137,7 @@ export async function fetchSounds(names) {
         const response = await fetch(soundUrl(name));
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const bytes = await response.arrayBuffer();
+        const { output, decoder } = await opened;
         const buffer = await decoder?.decodeAudioData(bytes);
         if (output) buffers.set(name, buffer);
       } catch (error) {

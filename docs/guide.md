@@ -188,6 +188,25 @@ Overlay は項目と引数をそれぞれ 4096 件まで本体に持ち、その
 
 結果画面などにポータル共通の DOM オーバーレイを重ねたい時は、ゲームロジックから 1000 未満の番号で `engine::note(&var app.frame.notes, kind, a, b, c)` を出し、`web/main.js` の `start({ ..., onNote(kind, a, b, c, { stage, lang, aspect, send }) { ... } })` で受ける。`config.onNote` が渡された時 (ただし `?record`・`?at`・`?verify` を除く) だけ Web host は `event_feature` に `feature_on_note()` を含めて返すので、ゲーム側はそのフラグがある時だけ結果画面を上に寄せて余白を空けられる。`#stage` の上に重ねた DOM 要素に対するクリック・ホイール・右クリックはキャンバスへ貫通しない。
 
+## Web の読み込み画面と進み具合 (`config.onProgress`)
+
+`web/index.html` に置いた読み込みの表示を、実際の進み具合で動かすには `start` に `onProgress` を渡す。
+
+```js
+await start({
+  ...,
+  onProgress({ ratio, phase, loaded, total }) {
+    bar.style.transform = `scaleX(${ratio})`;
+    if (ratio === 1) loading.remove();
+  },
+});
+```
+
+- `ratio` は 0..1 で減らない。1 になるのは最初のコマを描いた時で、そのまま表示を消してよい (間に空の画面は出ない)。読み込みに失敗した時は `start` が落ちるので、`catch` で案内を出す。
+- `phase` は今進んだ所 (`host`・`wasm`・`look`・`meshes`・`assets`・`stage`・`draw`・`ready`)、`loaded`・`total` はその中の量 (`wasm` はバイト、ほかは数)。
+- host.js が届くまでは何も知らせられない (遅い回線では起動の 3 分の 1 ほど)。その間も動かすには、頁のインラインの script で `new PerformanceObserver` に `resource` を数えさせ、届いたファイルの数を表示の始めの 3 割に当て、`onProgress` が来たら `ratio + (1 - ratio) * 0.3` に替える。
+- 起動を速くするには、`web/index.html` の importmap の後に `<link rel="modulepreload" href="./engine/host.js">` のように、始めに読むモジュールと `<link rel="preload" as="fetch" crossorigin href="./dist/app.wasm">` を並べる。HTML を読んだ時に全部を取りに行くので、モジュールの import をたどる往復が無くなる。大きい `look.js` と three.js には `fetchpriority="low"` を付け、先に要る wasm と host を通す。書体は並べない (wasm の届くのが遅れ、かえって遅くなる)。
+
 ## Mac・Windows のアプリアイコン
 
 `./kega build <ゲーム> mac` と `./kega build <ゲーム> win` は、ゲームの `web/` にアイコン素材がある時だけ自動でアプリアイコンを組み込む (無ければ今までどおり OS 既定アイコンのまま)。

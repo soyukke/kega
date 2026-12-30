@@ -63,6 +63,7 @@ async function open(state = "running") {
   count += 1;
   const sound = await import(`../../web/audio.js?case=${count}`);
   await sound.open("http://x/audio/");
+  sound.ensureContext();
   return { sound, started, context, to: (time) => (context.currentTime = time) };
 }
 
@@ -177,6 +178,33 @@ test("位置は聞こえている曲の物で、繰り返すと 0 に戻り、�
   assert.equal(sound.musicPosition().name, "night");
   to(10);
   assert.equal(sound.musicPosition(), null);
+});
+
+test("ready を渡すと、ファイルは先に読み、音の機器は ready の後に開く", async () => {
+  await open();
+  const asked = [];
+  let opened = 0;
+  const [Device, request] = [globalThis.AudioContext, globalThis.fetch];
+  globalThis.AudioContext = class extends Device {
+    constructor() {
+      super();
+      opened += 1;
+    }
+  };
+  globalThis.fetch = (url) => {
+    asked.push(String(url).split("/").at(-1));
+    return request(url);
+  };
+  count += 1;
+  const sound = await import(`../../web/audio.js?case=${count}`);
+  await sound.open("http://x/audio/");
+  let ready;
+  const read = sound.fetchSounds(["hit"], new Promise((done) => (ready = done)));
+  await new Promise(setImmediate);
+  assert.deepEqual([asked, opened], [["manifest.json", "hit"], 0]);
+  ready();
+  assert.deepEqual(await read, []);
+  assert.equal(opened, 1);
 });
 
 test("AudioContext の無い所と録画では null", async () => {

@@ -23,6 +23,7 @@ import { createHostNotes, isStageOverlayTarget, isStageSurface } from "./host-no
 import { EVENT_PCM_STATE, createPcmAudio } from "./pcm-audio.js";
 import { assetReader } from "./asset-buffers.js";
 import { splitFirst, meshDelivery, loadMeshSources, meshResourceTracker } from "./first-assets.js";
+import { readList, settle, startBoot } from "./boot.js";
 import { createUrlOpener } from "./url.js";
 import { createRumble } from "./rumble.js";
 import { EVENT_PHOTO, createPhotos } from "./photo.js";
@@ -126,6 +127,7 @@ export function bindKeyboard({ targetWindow, editor, takesKey = () => false, isC
 //     ?record・?at・?verify は全部を読んでから始める。書かない種類は今まで通り始める前に全部読む),
 //   models?: (scene) => 模型 (ゲームの模型を three.js の scene に置く物。毎フレーム begin → place / mark → finish の順に呼ぶ。
 //     place(id, kind, x, y, z, yaw, pitch, roll, color, bits, value)、mark(id, a, b, c, d, e)。数は scene.kizu と同じ単位),
+//   onProgress?: ({ ratio, phase, loaded, total }) => void (起動の進み具合。ratio は 0..1 で減らず、最初のコマを描いた時に 1),
 //   scene?: false なら 3D を描かない (three.js を読まず、画面に重ねる物 (overlay) だけで描く。materials・meshes・models は渡せない) }
 // 3D を描かないゲームの look (look.js の createLook と同じ形で、何もしない。録画と画像の下地は透明な canvas)。
 function flatLook() {
@@ -164,6 +166,7 @@ function flatLook() {
     setShafts: none,
     setResonance: none,
     follow: none,
+    prepare: none,
     setSize(width, height) {
       canvas.width = width;
       canvas.height = height;
@@ -1186,11 +1189,21 @@ export async function start(config) {
   window.addEventListener("error", (event) => reportCrash(event.error));
   window.addEventListener("unhandledrejection", (event) => reportCrash(event.reason));
   startupStep("start");
+  // three.js は 3D を描くゲームだけが読む (2D だけのゲームが約 1MB を待たずに始まる)。
+  const scene = config.scene !== false;
+  if (!scene && (config.materials || config.meshes || config.models)) throw new Error("start の scene: false では materials・meshes・models は渡せない");
+  const stage = document.querySelector("#stage");
+  const boot = startBoot({ dist: config.dist, scene, meshes: Boolean(config.meshes), notify: config.onProgress });
+  // ?timer を付けると requestAnimationFrame の代わりにタイマーで回す (裏のタブでも進む。確認用)。
+  const nextFrame = params.has("timer") ? (callback) => setTimeout(() => callback(performance.now()), 16) : (callback) => requestAnimationFrame(callback);
+  let firstDrawn;
+  const drawn = new Promise((done) => (firstDrawn = done));
+  drawn.then(boot.progress.finish);
+  const shown = drawn.then(() => new Promise((done) => nextFrame(() => setTimeout(done))));
 
   // wasm を読み、export が呼ぶ host の関数をつなぐ (使わない関数は何もしない関数にする)。
-  const { instantiateKizu } = await import(new URL("app.mjs", config.dist).href);
-  const bytes = await (await fetch(new URL("app.wasm", config.dist))).arrayBuffer();
-  const wasmModule = new WebAssembly.Module(bytes);
+  const { instantiateKizu } = await boot.app;
+  const wasmModule = await boot.wasm;
   const host = {};
   for (const { module, name } of WebAssembly.Module.imports(wasmModule)) {
     if (module === "host") host[name] = known[name] ?? (() => {});
@@ -1217,16 +1230,17 @@ export async function start(config) {
   let program = await instantiateProgram();
   startupStep("wasm");
   let exports = program.exports;
+  if (!exports.look) throw new Error("wasm に look が無い: browser の binding で engine::emit_look を呼ぶ export look を足す (docs/changes.md)");
+  if (!exports.font) throw new Error("wasm に font が無い: browser の binding で engine::emit_font を呼ぶ export font を足す (docs/changes.md)");
   exports.texts();
   exports.sounds();
   exports.urls?.();
-  exports.meshes?.();
-  if (!exports.look) throw new Error("wasm に look が無い: browser の binding で engine::emit_look を呼ぶ export look を足す (docs/changes.md)");
-  exports.look();
+  exports.images?.();
+  exports.font();
+  // 言語ごとの書体 (browser の binding の language_fonts が emit_language_fonts で渡す)。無い言語はゲームの書体。
+  exports.language_fonts?.();
   // 言語: 焼いた表 (日本語・英語) と texts/<言語>.txt (build が engine/texts.txt に一覧を書く) のある言語から選ぶ。
-  const listed = (await fetch(new URL("./texts.txt", import.meta.url))
-    .then((response) => (response.ok ? response.text() : ""))
-    .catch(() => "")).split("\n").filter(Boolean);
+  const listed = await boot.languages;
   const available = languagesOf(texts.entries, listed);
   const textFiles = {};
   const loadTexts = async (code) => {
@@ -1236,13 +1250,7 @@ export async function start(config) {
     textFiles[code] = parseTexts(await response.text());
   };
   let lang = chooseLanguage(available);
-  await Promise.all([loadTexts("en"), loadTexts(lang)]);
   document.documentElement.lang = lang;
-  let table = tableOf(texts.entries, lang, textFiles);
-  if (!exports.font) throw new Error("wasm に font が無い: browser の binding で engine::emit_font を呼ぶ export font を足す (docs/changes.md)");
-  exports.font();
-  // 言語ごとの書体 (browser の binding の language_fonts が emit_language_fonts で渡す)。無い言語はゲームの書体。
-  exports.language_fonts?.();
   const fontOf = (code) => {
     const chosen = texts.fonts[code] ?? gameFont;
     return chosen ? { family: `'${chosen.family}'`, weight: DEFAULT_FONT.weight, face: chosen } : DEFAULT_FONT;
@@ -1282,29 +1290,21 @@ export async function start(config) {
     return chosen?.file ? { family: `'${chosen.family}'`, weight: DEFAULT_FONT.weight, face: chosen } : DEFAULT_FONT;
   };
   // その言語の書体の全部 (fonts[番号]) と字の幅の表 (metrics[番号]。同梱しない書体は null)。番号は 0..3。
+  const fontIds = [0, ...moreFonts.flatMap((entry, id) => (entry && id > 0 && id < 4 ? [id] : []))];
+  const chosenFonts = (code) => fontIds.map((id) => (id === 0 ? fontOf(code) : moreOf(id, code)));
   const loadFont = async (code, byId) => {
-    const ids = [0, ...moreFonts.flatMap((entry, id) => (entry && id > 0 && id < 4 ? [id] : []))];
-    const loaded = await Promise.all(ids.map((id) => loadChosen(id === 0 ? fontOf(code) : moreOf(id, code), byId)));
+    const loaded = await Promise.all(chosenFonts(code).map((chosen) => loadChosen(chosen, byId)));
     const fonts = [];
     const metrics = [];
-    ids.forEach((id, k) => {
+    fontIds.forEach((id, k) => {
       fonts[id] = loaded[k].font;
       metrics[id] = loaded[k].metrics;
     });
     return { fonts, metrics };
   };
-  let fontSet = await loadFont(lang, table.byId);
-  let font = fontSet.fonts[0];
   // 画面に重ねる絵 (kizu の Assets の images と同じ一覧を browser の binding の images が渡す)。始める前に全部読み、読めなければ止める。
   // 言語ごとの絵 (images/<lang>/<名前>) があればそれを使う。どれがあるかは build が engine/images.txt に書く。
-  exports.images?.();
-  const localized = names.images.some(Boolean)
-    ? new Set(
-        (await fetch(new URL("./images.txt", import.meta.url))
-          .then((response) => (response.ok ? response.text() : ""))
-          .catch(() => "")).split("\n"),
-      )
-    : new Set();
+  const localized = names.images.some(Boolean) ? readList(new URL("./images.txt", import.meta.url).href) : [];
   // 言語ごとの画像が無い物は同じ画像を使う。今の言語の分を始める前に読み、ほかの言語の分は替える時に読む。
   const loaded = new Map();
   const loadImage = (file) => {
@@ -1323,7 +1323,21 @@ export async function start(config) {
     }
     return loaded.get(file);
   };
-  const imagesOf = (language) => Promise.all(names.images.map((name) => (name ? loadImage(localized.has(`${language}/${name}`) ? `${language}/${name}` : name) : null)));
+  const imageOf = async (language, name) => loadImage((await localized).includes(`${language}/${name}`) ? `${language}/${name}` : name);
+  const imagesOf = (language) => Promise.all(names.images.map((name) => (name ? imageOf(language, name) : null)));
+  const words = settle(Promise.all([loadTexts("en"), loadTexts(lang)]));
+  const files = new Set(chosenFonts(lang).flatMap(({ face }) => face?.file ?? []));
+  boot.progress.watch("assets", [words, ...[...files].map(fontBytes), ...names.images.filter(Boolean).map((name) => imageOf(lang, name))]);
+  const tableRead = settle(words.then(() => tableOf(texts.entries, lang, textFiles)));
+  const fontsRead = settle(tableRead.then(({ byId }) => loadFont(lang, byId)));
+  exports.meshes?.();
+  exports.look();
+  const look = scene ? (await boot.look).createLook(stage, config.materials, lookValues) : flatLook();
+  lookRef = look;
+  boot.progress.step("stage", 1, 1);
+  let table = await tableRead;
+  let fontSet = await fontsRead;
+  let font = fontSet.fonts[0];
   let images = await imagesOf(lang);
   // カーソル: ゲームの絵 (set_cursor_image) なら、近い画素で倍にした絵を data URL にして CSS の cursor に (絵と倍率ごとに 1 度作る)。
   const cursorUrls = new Map();
@@ -1405,15 +1419,10 @@ export async function start(config) {
   const audioOpened = config.audio ? sound.open(config.audio) : Promise.resolve([]);
   const audioSplit = audioOpened.then((all) => splitFirst(all, config.first?.sounds, sound.soundFiles));
   // WHY: reportError はページの error として出す (書き間違いの名前で tools/verify.py の first_load が落ちる)。
-  const audioFirst = audioSplit.then(({ now }) => sound.fetchSounds(now.filter(Boolean))).catch((error) => reportError(error));
+  const audioFirst = audioSplit.then(({ now }) => sound.fetchSounds(now.filter(Boolean), preview ? null : shown)).catch((error) => reportError(error));
 
   // --- 描く -------------------------------------------------------------
 
-  const stage = document.querySelector("#stage");
-  // three.js は 3D を描くゲームだけが読む (2D だけのゲームが約 1.4MB を待たずに始まる)。
-  if (config.scene === false && (config.materials || config.meshes || config.models)) throw new Error("start の scene: false では materials・meshes・models は渡せない");
-  const look = config.scene === false ? flatLook() : (await import("./look.js")).createLook(stage, config.materials, lookValues);
-  lookRef = look;
   const { view } = look;
   // メッシュは始める前に読む (first.meshes があればその分だけ。残りは loadLater)。
   const meshSplit = splitFirst(names.meshes.map((name) => (config.unusedMeshes?.includes(name) ? null : name)), config.meshes ? config.first?.meshes : undefined);
@@ -1421,7 +1430,14 @@ export async function start(config) {
   const delivery = config.meshes ? meshDelivery(config.meshes, meshSplit, config.meshBundles) : { now: [], later: [] };
   const resources = meshResourceTracker();
   const loadModel = track => (id, name, bytes) => look.loadMesh(config.meshes, id, name, bytes, track);
-  await loadMeshSources(delivery.now, loadModel(resources.now));
+  const modelCount = delivery.now.reduce((sum, { entries }) => sum + entries.length, 0);
+  let modelsRead = 0;
+  if (modelCount === 0) boot.progress.step("meshes", 1, 1);
+  await loadMeshSources(delivery.now, async (...model) => {
+    await loadModel(resources.now)(...model);
+    modelsRead += 1;
+    boot.progress.step("meshes", modelsRead, modelCount);
+  });
   for (const made of madeMeshes) look.addMesh(made);
   // 裏で読む物を読む (1 回だけ)。読めなかった物の「名前: 理由」の列で終わる。録画・still・確かめは、これを待ってから始める。
   let later = null;
@@ -1444,6 +1460,8 @@ export async function start(config) {
     window.kegaLater = await laterUrls();
     window.kegaLoadedAt = performance.now();
     window.kegaLoaded = true;
+    await shown;
+    if (config.audio) sound.ensureContext();
     const failures = await loadLater();
     window.kegaLater = resources.deferred(window.kegaLater);
     window.kegaLaterLoaded = failures;
@@ -1542,8 +1560,7 @@ export async function start(config) {
     look.follow(at.target[0] * M, at.target[2] * M, at.target[1] * M);
   }
 
-  // いまのフレームを受け取って three.js と canvas に写す。知らせを返す。
-  function emit(current = app, verifying = false) {
+  function place(current) {
     clearFrameState();
     exports.app_emit(current);
     models.finish();
@@ -1581,6 +1598,9 @@ export async function start(config) {
     look.setClouds(clouds);
     look.setFog(fog);
     look.setWaters(waters, waterRipples, waterObstacles);
+  }
+
+  function paint(verifying) {
     if (viewList.length > 0 || prevHadViews) {
       viewGen += 1;
       prevHadViews = viewList.length > 0;
@@ -1602,7 +1622,13 @@ export async function start(config) {
     return notes;
   }
 
-  function advance(micros) {
+  // いまのフレームを受け取って three.js と canvas に写す。知らせを返す。
+  function emit(current = app, verifying = false) {
+    place(current);
+    return paint(verifying);
+  }
+
+  function step(micros) {
     frames += 1;
     if (frames === 1) startupStep("first frame");
     try {
@@ -1611,6 +1637,10 @@ export async function start(config) {
       reportCrash(thrown);
       throw thrown;
     }
+  }
+
+  function advance(micros) {
+    step(micros);
     return emit();
   }
 
@@ -1923,11 +1953,7 @@ export async function start(config) {
 
   // --- 毎フレーム -------------------------------------------------------
 
-  // ?timer を付けると requestAnimationFrame の代わりにタイマーで回す (裏のタブでも進む。確認用)。
-  const nextFrame = params.has("timer") ? (callback) => setTimeout(() => callback(performance.now()), 16) : (callback) => requestAnimationFrame(callback);
   let last = performance.now();
-  let firstDrawn;
-  const drawn = new Promise((done) => (firstDrawn = done));
   // 今の日時 (UNIX 秒と UTC からのずれの分) を、秒が変わるたびに送る。録画・still・確かめでは送らない (結果を変えない)。
   let nowTold = -1;
   function tellNow() {
@@ -1946,32 +1972,55 @@ export async function start(config) {
     send(EVENT.music, musicTold, heard?.ms ?? 0);
   }
 
+  function gather() {
+    http.drain();
+    if (recording) return;
+    // 窓を devicePixelRatio の違う画面へ動かしても舞台の CSS の大きさは変わらず ResizeObserver は呼ばれないので、比をコマごとに見る。
+    if (Math.min(devicePixelRatio, 2) !== ratioUsed) resize();
+    tellNow();
+    pollPads();
+    for (const s of pcm.pollStates()) send(EVENT_PCM_STATE, s.slot, s.positionMs, s.playing);
+    tellMusic();
+  }
+
+  function finish(heard, now) {
+    hear(heard);
+    rumble.frame(heard);
+    keepHash(now);
+  }
+
   // 1 コマの中で投げても、次のコマは回す (エラーは console に出す)。
   function frame(now) {
     nextFrame(frame);
     watch.frame(performance.now());
     if (!pace.ready(now)) return;
     try {
-      const micros = Math.round(Math.min(now - last, 100) * 1000);
+      const micros = Math.round(Math.min(Math.max(now - last, 0), 100) * 1000);
       last = now;
-      http.drain();
-      if (!recording) {
-        // 窓を devicePixelRatio の違う画面へ動かしても舞台の CSS の大きさは変わらず ResizeObserver は呼ばれないので、比をコマごとに見る。
-        if (Math.min(devicePixelRatio, 2) !== ratioUsed) resize();
-        tellNow();
-        pollPads();
-        for (const s of pcm.pollStates()) send(EVENT_PCM_STATE, s.slot, s.positionMs, s.playing);
-        tellMusic();
-      }
-      const heard = advance(micros);
-      hear(heard);
-      rumble.frame(heard);
-      keepHash(now);
+      gather();
+      finish(advance(micros), now);
       firstDrawn();
     } catch (error) {
       console.error("frame", error);
       watch.error("frame", error);
     }
+  }
+
+  async function openingFrame() {
+    try {
+      gather();
+      step(0);
+      place(app);
+      aim(camera);
+      await look.prepare((ready, all) => boot.progress.step("draw", ready, all + 1));
+      last = performance.now();
+      finish(paint(false), last);
+      firstDrawn();
+    } catch (error) {
+      console.error("frame", error);
+      watch.error("frame", error);
+    }
+    nextFrame(frame);
   }
 
   // --- 録画と確かめ -----------------------------------------------------
@@ -1991,6 +2040,7 @@ export async function start(config) {
     const found = readHash();
     if (!found) throw new Error("record needs #<theme>:<actions>");
     open(found, true);
+    firstDrawn();
     const frameBytes = RECORD_WIDTH * RECORD_HEIGHT * 4;
     const batchMax = Math.max(1, Math.min(8, Math.floor((16 * 1024 * 1024) / frameBytes)));
     const canvas = document.createElement("canvas");
@@ -2060,6 +2110,7 @@ export async function start(config) {
     const loop = () => {
       advance(0);
       document.title = `still ${tick}`;
+      firstDrawn();
       requestAnimationFrame(loop);
     };
     loop();
@@ -2075,6 +2126,7 @@ export async function start(config) {
     layer.height = RECORD_HEIGHT;
     const found = readHash();
     if (!found) throw new Error("verify needs #<theme>:<actions>");
+    firstDrawn();
     const passes = [];
     const count = Math.max(Number(params.get("verify")) || 2, 2);
     for (let pass = 0; pass < count; pass += 1) {
@@ -2200,11 +2252,7 @@ export async function start(config) {
           snapshotting = false;
         }
       },
-      finishLiveFrame: (heard, now) => {
-        hear(heard);
-        rumble.frame(heard);
-        keepHash(now);
-      },
+      finishLiveFrame: finish,
       pollHostPads: (mask) => pollPads(mask),
       readPadButtons: (pad) => readPadButtons(pad),
       drainLiveInputs: () => {
@@ -2222,7 +2270,7 @@ export async function start(config) {
     resize();
     const found = useHash ? readHash() : null;
     if (found) open(found, false);
-    nextFrame(frame);
+    openingFrame();
     // 入力の handler を付け終えた印。touch の検査 (tools/touch_run.py・touch_webkit.cjs) はこれを待ってから触る。
     window.kegaStarted = true;
     // 始めに読む物 (first の音も) を読み終え、最初のコマを描いた印。ここから裏で読む物を読む。tools/verify.py の first_load は
