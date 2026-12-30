@@ -7250,7 +7250,7 @@ export function createLook(canvasHost, materials = {}, values) {
         const { mask } = camera.layers;
         let pass = passes.find((one) => one.from === from && one.target === target && one.mask === mask);
         if (!pass) passes.push((pass = { from, target, mask, draws: [] }));
-        pass.draws.push({ material, side: material.side, worn: Object.create(object, { material: { value: material } }) });
+        pass.draws.push({ object, material, side: material.side });
       };
       try {
         this.render();
@@ -7262,12 +7262,15 @@ export function createLook(canvasHost, materials = {}, values) {
       for (const { from, target, mask, draws } of passes) {
         layers.mask = mask;
         renderer.setRenderTarget(target);
+        // WHY: メッシュを Object.create の親にすると、V8 がその型を 1 つずつ分けて後の毎コマが遅くなるので、材質を替えて渡し、戻す。
         const traverse = (each) => {
-          for (const { material, side, worn } of draws) {
-            const kept = material.side;
+          for (const { object, material, side } of draws) {
+            const kept = { worn: object.material, side: material.side };
+            object.material = material;
             material.side = side;
-            each(worn);
-            material.side = kept;
+            each(object);
+            object.material = kept.worn;
+            material.side = kept.side;
           }
         };
         renderer.compile({ traverseVisible() {}, traverse }, { layers }, from ?? plain);

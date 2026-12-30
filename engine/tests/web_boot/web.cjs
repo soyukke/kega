@@ -26,7 +26,12 @@ function serve(site) {
 }
 
 function watch() {
-  const boot = (window.boot = { news: [], links: 0, draws: 0, colors: 0 });
+  const boot = (window.boot = { news: [], links: 0, draws: 0, colors: 0, parents: 0 });
+  const { create } = Object;
+  Object.create = (parent, ...rest) => {
+    if (parent?.isObject3D) boot.parents += 1;
+    return create(parent, ...rest);
+  };
   const gl = WebGL2RenderingContext.prototype;
   const count = (name, key) => {
     const real = gl[name];
@@ -93,6 +98,7 @@ function check(name, { news, colors }) {
     assert.equal(ready.loaded + 1, ready.total, "the first frame was drawn before its shaders were ready");
     assert.equal(drawn.links, ready.links, "the first frame linked a shader while it was drawn");
     assert.ok(drawn.draws > ready.draws, "nothing was drawn");
+    assert.equal(played.parents, 0, "a mesh became a prototype, which slows every later frame down");
     check("still", await open(browser, base, "?at=0", problems));
     assert.deepEqual(problems, []);
     console.log(`web boot: ${played.news.length} steps, ${ready.links} programs, ${drawn.draws - ready.draws} draws in the first frame`);
