@@ -1,6 +1,27 @@
 import std::math;
 
+struct WinScaledLayer {
+    pixels: usize,
+    source: usize,
+    width: i64,
+    height: i64,
+    left: f64,
+    top: f64,
+    w: f64,
+    h: f64,
+}
+
+fn new_scaled_layer() -> WinScaledLayer {
+    return WinScaledLayer { pixels: 0, source: 0, width: 0, height: 0, left: 0.0, top: 0.0, w: 0.0, h: 0.0 };
+}
+
+fn drop_scaled_layer(var layer: WinScaledLayer) -> void {
+    if layer.pixels != 0 { unsafe free(layer.pixels); }
+    layer = new_scaled_layer();
+}
+
 pub struct WinWarps {
+    layer: WinScaledLayer,
     pixels: [512]usize,
     widths: [512]i64,
     heights: [512]i64,
@@ -9,10 +30,11 @@ pub struct WinWarps {
 }
 
 pub fn new_win_warps() -> WinWarps {
-    return WinWarps { pixels: [512]usize{}, widths: [512]i64{}, heights: [512]i64{}, opaque: [512]bool{}, mips: 0 };
+    return WinWarps { layer: new_scaled_layer(), pixels: [512]usize{}, widths: [512]i64{}, heights: [512]i64{}, opaque: [512]bool{}, mips: 0 };
 }
 
 pub fn win_warps_drop(var warps: WinWarps) -> void {
+    drop_scaled_layer(var warps.layer);
     if warps.mips != 0 {
         // SAFETY: mips holds 512 * 7 level pointers from calloc.
         let levels = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<usize>>(warps.mips), 3584);
@@ -214,6 +236,8 @@ struct WinWarpTarget {
 }
 
 fn win_warp_target(canvas: WinCanvas, it: Overlay, i: i64, s: f64) -> WinWarpTarget {
+    let entries = overlay_page(it, i);
+    let entry = overlay_slot(i);
     let g = canvas.graphics;
     let screen = PaintBox { x0: 0, y0: 0, x1: canvas.width, y1: canvas.height };
     var target = WinWarpTarget { pixels: 0, clip: screen };
@@ -233,10 +257,10 @@ fn win_warp_target(canvas: WinCanvas, it: Overlay, i: i64, s: f64) -> WinWarpTar
         target.pixels = canvas.pixels;
         target.clip = win_box_and(canvas.area, screen);
     }
-    if it.clip_w[i] >= 0 {
-        let x0 = cast<f64>(it.clip_x[i]) * s;
-        let y0 = cast<f64>(it.clip_y[i]) * s;
-        let item = PaintBox { x0: win_ceil(x0 - 0.5), y0: win_ceil(y0 - 0.5), x1: win_ceil(x0 + cast<f64>(it.clip_w[i]) * s - 0.5), y1: win_ceil(y0 + cast<f64>(it.clip_h[i]) * s - 0.5) };
+    if entries.clip_w[entry] >= 0 {
+        let x0 = cast<f64>(entries.clip_x[entry]) * s;
+        let y0 = cast<f64>(entries.clip_y[entry]) * s;
+        let item = PaintBox { x0: win_ceil(x0 - 0.5), y0: win_ceil(y0 - 0.5), x1: win_ceil(x0 + cast<f64>(entries.clip_w[entry]) * s - 0.5), y1: win_ceil(y0 + cast<f64>(entries.clip_h[entry]) * s - 0.5) };
         target.clip = win_box_and(target.clip, item);
     }
     return target;
@@ -330,6 +354,7 @@ fn win_blit_straight(pen: WinWarpPen, dx0: i64, dy0: i64, dx1: i64, dy1: i64, le
     let untinted = pen.blue == 256 and pen.green == 256 and pen.red == 256 and pen.alpha == 256;
     let alpha_only = !untinted and pen.blue == pen.alpha and pen.green == pen.alpha and pen.red == pen.alpha;
     if pen.nearest {
+        let white = win_tint_pixel(4294967295, pen.blue, pen.green, pen.red, pen.alpha);
         let u_step = cast<i64>(math::round<f64>(du_f * 65536.0));
         let u_start = cast<i64>(math::round<f64>(u0_f * 65536.0));
         for dy0..dy1 |y| {
@@ -345,7 +370,9 @@ fn win_blit_straight(pen: WinWarpPen, dx0: i64, dy0: i64, dx1: i64, dy1: i64, le
                 let sx = math::clamp<i64>(u >> 16, pen.x0, pen.x1);
                 let px = src[srow + sx];
                 if px != 0 {
-                    if untinted {
+                    if px == 4294967295 {
+                        dst[drow + x] = win_over_premul(dst[drow + x], white);
+                    } else if untinted {
                         dst[drow + x] = win_over_premul(dst[drow + x], px);
                     } else if alpha_only {
                         dst[drow + x] = win_over_premul(dst[drow + x], win_scale_alpha(px, pen.alpha));
@@ -467,31 +494,58 @@ fn win_blit_straight(pen: WinWarpPen, dx0: i64, dy0: i64, dx1: i64, dy1: i64, le
     }
 }
 
+fn win_scaled_layer(var layer: WinScaledLayer, pen: WinWarpPen, left: f64, top: f64, w: f64, h: f64, width: i64, height: i64) -> bool {
+    if pen.nearest or pen.opaque or pen.blue != 256 or pen.green != 256 or pen.red != 256 or pen.alpha != 256 { return false; }
+    let n = width * height;
+    if n > win_picture_budget() / 4 { return false; }
+    if layer.source != pen.from or layer.width != width or layer.height != height or layer.left != left or layer.top != top or layer.w != w or layer.h != h {
+        drop_scaled_layer(var layer);
+        layer = WinScaledLayer { pixels: 0, source: pen.from, width: width, height: height, left: left, top: top, w: w, h: h };
+        return false;
+    }
+    if layer.pixels == 0 {
+        layer.pixels = unsafe calloc(cast<usize>(n), 4);
+        if layer.pixels == 0 { return false; }
+        var target = pen;
+        target.pixels = layer.pixels;
+        win_blit_straight(target, 0, 0, width, height, left, top, w, h, pen.width, pen.height, false, false);
+    }
+    let dst = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<u32>>(pen.pixels), n);
+    let src = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const u32>>(layer.pixels), n);
+    for 0..n |i| {
+        let v = src[i];
+        if v != 0 { dst[i] = win_over_premul(dst[i], v); }
+    }
+    return true;
+}
+
 pub fn win_image_cpu(var canvas: WinCanvas, image: usize, it: Overlay, i: i64, s: f64) -> bool {
-    let target = win_warp_target(canvas, it, i, s);
+    let entries = overlay_page(it, i);
+    let entry = overlay_slot(i);
+    let target = win_warp_target(read_only<WinCanvas>(var canvas), it, i, s);
     if target.pixels == 0 {
         return false;
     }
-    let id = cast<i64>(it.text[i]);
+    let id = cast<i64>(entries.text[entry]);
     var source = win_warp_source(var canvas, id, image);
     if source.pixels == 0 or source.width <= 0 or source.height <= 0 {
         return false;
     }
-    let w = cast<f64>(it.w[i]) * s;
-    let h = cast<f64>(it.h[i]) * s;
+    let w = cast<f64>(entries.w[entry]) * s;
+    let h = cast<f64>(entries.h[entry]) * s;
     if w <= 0.0 or h <= 0.0 {
         return true;
     }
-    let nearest = it.dash[i] == -1;
+    let nearest = entries.dash[entry] == -1;
     var sx = 0;
     var sy = 0;
     var sw = source.width;
     var sh = source.height;
-    if it.c[i] > 0 {
-        sx = math::clamp<i64>(cast<i64>(it.a[i]), 0, source.width - 1);
-        sy = math::clamp<i64>(cast<i64>(it.b[i]), 0, source.height - 1);
-        sw = math::max<i64>(math::min<i64>(cast<i64>(it.c[i]), source.width - sx), 1);
-        sh = math::max<i64>(math::min<i64>(cast<i64>(it.name[i]), source.height - sy), 1);
+    if entries.c[entry] > 0 {
+        sx = math::clamp<i64>(cast<i64>(entries.a[entry]), 0, source.width - 1);
+        sy = math::clamp<i64>(cast<i64>(entries.b[entry]), 0, source.height - 1);
+        sw = math::max<i64>(math::min<i64>(cast<i64>(entries.c[entry]), source.width - sx), 1);
+        sh = math::max<i64>(math::min<i64>(cast<i64>(entries.name[entry]), source.height - sy), 1);
     } else if !nearest and id >= 0 and id < 512 {
         let min_scale = math::min<f64>(w / cast<f64>(source.width), h / cast<f64>(source.height));
         let level = picture_level(min_scale);
@@ -501,14 +555,14 @@ pub fn win_image_cpu(var canvas: WinCanvas, image: usize, it: Overlay, i: i64, s
             sh = source.height;
         }
     }
-    let color = cast<i64>(it.color[i]);
-    let alpha = cast<i64>(it.alpha[i]);
+    let color = cast<i64>(entries.color[entry]);
+    let alpha = cast<i64>(entries.alpha[entry]);
     let pen = WinWarpPen { pixels: target.pixels, row: canvas.width, clip: target.clip, from: source.pixels, width: source.width, height: source.height, x0: sx, y0: sy, x1: sx + sw - 1, y1: sy + sh - 1, blue: win_warp_factor(color % 256, alpha), green: win_warp_factor((color / 256) % 256, alpha), red: win_warp_factor((color / 65536) % 256, alpha), alpha: win_warp_factor(255, alpha), nearest: nearest, opaque: source.opaque };
-    let flip_x = it.flip[i] % 2 == 1;
-    let flip_y = it.flip[i] >= 2;
-    if it.rot[i] == 0 {
-        let left = cast<f64>(it.x[i]) * s - w * 0.5;
-        let top = cast<f64>(it.y[i]) * s - h * 0.5;
+    let flip_x = entries.flip[entry] % 2 == 1;
+    let flip_y = entries.flip[entry] >= 2;
+    if entries.rot[entry] == 0 {
+        let left = cast<f64>(entries.x[entry]) * s - w * 0.5;
+        let top = cast<f64>(entries.y[entry]) * s - h * 0.5;
         let dx0 = math::max<i64>(win_ceil(left - 0.5), target.clip.x0);
         let dy0 = math::max<i64>(win_ceil(top - 0.5), target.clip.y0);
         let dx1 = math::min<i64>(win_ceil(left + w - 0.5), target.clip.x1);
@@ -517,6 +571,9 @@ pub fn win_image_cpu(var canvas: WinCanvas, image: usize, it: Overlay, i: i64, s
             return true;
         }
         win_flush_gdi(var canvas);
+        if id >= 0 and id < 512 and dx0 == 0 and dy0 == 0 and dx1 == canvas.width and dy1 == canvas.height and
+            !flip_x and !flip_y and sx == 0 and sy == 0 and sw == pen.width and sh == pen.height and
+            win_scaled_layer(var canvas.warps.layer, pen, left, top, w, h, dx1, dy1) { return true; }
         win_blit_straight(pen, dx0, dy0, dx1, dy1, left, top, w, h, sw, sh, flip_x, flip_y);
         return true;
     }
@@ -529,9 +586,9 @@ pub fn win_image_cpu(var canvas: WinCanvas, image: usize, it: Overlay, i: i64, s
     if flip_y {
         fy = -1.0;
     }
-    let cx = cast<f64>(it.x[i]) * s;
-    let cy = cast<f64>(it.y[i]) * s;
-    let ang = cast<f64>(it.rot[i]) / 1000.0;
+    let cx = cast<f64>(entries.x[entry]) * s;
+    let cy = cast<f64>(entries.y[entry]) * s;
+    let ang = cast<f64>(entries.rot[entry]) / 1000.0;
     let ca = math::cos<f64>(ang);
     let sa = math::sin<f64>(ang);
     let hw = w * 0.5 * fx;
@@ -550,11 +607,13 @@ pub fn win_image_cpu(var canvas: WinCanvas, image: usize, it: Overlay, i: i64, s
 }
 
 pub fn win_image_polygon_cpu(var canvas: WinCanvas, image: usize, it: Overlay, i: i64, s: f64) -> bool {
-    let target = win_warp_target(canvas, it, i, s);
+    let entries = overlay_page(it, i);
+    let entry = overlay_slot(i);
+    let target = win_warp_target(read_only<WinCanvas>(var canvas), it, i, s);
     if target.pixels == 0 {
         return false;
     }
-    let id = cast<i64>(it.text[i]);
+    let id = cast<i64>(entries.text[entry]);
     let source = win_warp_source(var canvas, id, image);
     if source.pixels == 0 or source.width <= 0 or source.height <= 0 {
         return false;
@@ -563,27 +622,27 @@ pub fn win_image_polygon_cpu(var canvas: WinCanvas, image: usize, it: Overlay, i
     var sy = 0;
     var sw = source.width;
     var sh = source.height;
-    if it.c[i] > 0 {
-        sx = math::clamp<i64>(cast<i64>(it.a[i]), 0, source.width - 1);
-        sy = math::clamp<i64>(cast<i64>(it.b[i]), 0, source.height - 1);
-        sw = math::max<i64>(math::min<i64>(cast<i64>(it.c[i]), source.width - sx), 1);
-        sh = math::max<i64>(math::min<i64>(cast<i64>(it.name[i]), source.height - sy), 1);
+    if entries.c[entry] > 0 {
+        sx = math::clamp<i64>(cast<i64>(entries.a[entry]), 0, source.width - 1);
+        sy = math::clamp<i64>(cast<i64>(entries.b[entry]), 0, source.height - 1);
+        sw = math::max<i64>(math::min<i64>(cast<i64>(entries.c[entry]), source.width - sx), 1);
+        sh = math::max<i64>(math::min<i64>(cast<i64>(entries.name[entry]), source.height - sy), 1);
     }
-    let color = cast<i64>(it.color[i]);
-    let alpha = cast<i64>(it.alpha[i]);
-    let pen = WinWarpPen { pixels: target.pixels, row: canvas.width, clip: target.clip, from: source.pixels, width: source.width, height: source.height, x0: sx, y0: sy, x1: sx + sw - 1, y1: sy + sh - 1, blue: win_warp_factor(color % 256, alpha), green: win_warp_factor((color / 256) % 256, alpha), red: win_warp_factor((color / 65536) % 256, alpha), alpha: win_warp_factor(255, alpha), nearest: it.dash[i] == -1, opaque: source.opaque };
+    let color = cast<i64>(entries.color[entry]);
+    let alpha = cast<i64>(entries.alpha[entry]);
+    let pen = WinWarpPen { pixels: target.pixels, row: canvas.width, clip: target.clip, from: source.pixels, width: source.width, height: source.height, x0: sx, y0: sy, x1: sx + sw - 1, y1: sy + sh - 1, blue: win_warp_factor(color % 256, alpha), green: win_warp_factor((color / 256) % 256, alpha), red: win_warp_factor((color / 65536) % 256, alpha), alpha: win_warp_factor(255, alpha), nearest: entries.dash[entry] == -1, opaque: source.opaque };
     win_flush_gdi(var canvas);
     var fx = 1.0;
     var fy = 1.0;
-    if it.flip[i] % 2 == 1 {
+    if entries.flip[entry] % 2 == 1 {
         fx = -1.0;
     }
-    if it.flip[i] >= 2 {
+    if entries.flip[entry] >= 2 {
         fy = -1.0;
     }
-    let cx = cast<f64>(it.x[i]) * s;
-    let cy = cast<f64>(it.y[i]) * s;
-    let ang = cast<f64>(it.rot[i]) / 1000.0;
+    let cx = cast<f64>(entries.x[entry]) * s;
+    let cy = cast<f64>(entries.y[entry]) * s;
+    let ang = cast<f64>(entries.rot[entry]) / 1000.0;
     let ca = math::cos<f64>(ang);
     let sa = math::sin<f64>(ang);
     let fsw = cast<f64>(sw);
@@ -591,8 +650,8 @@ pub fn win_image_polygon_cpu(var canvas: WinCanvas, image: usize, it: Overlay, i
     let fsx = cast<f64>(sx);
     let fsy = cast<f64>(sy);
     var corners = [3]WinWarpPoint{ WinWarpPoint { x: 0.0, y: 0.0, u: 0.0, v: 0.0 }, WinWarpPoint { x: 0.0, y: 0.0, u: 0.0, v: 0.0 }, WinWarpPoint { x: 0.0, y: 0.0, u: 0.0, v: 0.0 } };
-    for 0..(cast<i64>(it.arg_count[i]) / 6) |k| {
-        let base = cast<i64>(it.arg_from[i]) + k * 6;
+    for 0..(cast<i64>(entries.arg_count[entry]) / 6) |k| {
+        let base = cast<i64>(entries.arg_from[entry]) + k * 6;
         for 0..3 |n| {
             let pt = read_vertex(it, base + n * 2);
             let lx = cast<f64>(pt.x) * s * fx;
@@ -605,11 +664,13 @@ pub fn win_image_polygon_cpu(var canvas: WinCanvas, image: usize, it: Overlay, i
 }
 
 pub fn win_warp_cpu(var canvas: WinCanvas, image: usize, it: Overlay, i: i64, s: f64) -> bool {
-    let target = win_warp_target(canvas, it, i, s);
+    let entries = overlay_page(it, i);
+    let entry = overlay_slot(i);
+    let target = win_warp_target(read_only<WinCanvas>(var canvas), it, i, s);
     if target.pixels == 0 {
         return false;
     }
-    let source = win_warp_source(var canvas, cast<i64>(it.text[i]), image);
+    let source = win_warp_source(var canvas, cast<i64>(entries.text[entry]), image);
     if source.pixels == 0 or source.width <= 0 or source.height <= 0 {
         return false;
     }
@@ -617,27 +678,27 @@ pub fn win_warp_cpu(var canvas: WinCanvas, image: usize, it: Overlay, i: i64, s:
     var sy = 0;
     var sw = source.width;
     var sh = source.height;
-    if it.c[i] > 0 {
-        sx = math::min<i64>(cast<i64>(it.a[i]), source.width - 1);
-        sy = math::min<i64>(cast<i64>(it.b[i]), source.height - 1);
-        sw = math::max<i64>(math::min<i64>(cast<i64>(it.c[i]), source.width - sx), 1);
-        sh = math::max<i64>(math::min<i64>(cast<i64>(it.name[i]), source.height - sy), 1);
+    if entries.c[entry] > 0 {
+        sx = math::min<i64>(cast<i64>(entries.a[entry]), source.width - 1);
+        sy = math::min<i64>(cast<i64>(entries.b[entry]), source.height - 1);
+        sw = math::max<i64>(math::min<i64>(cast<i64>(entries.c[entry]), source.width - sx), 1);
+        sh = math::max<i64>(math::min<i64>(cast<i64>(entries.name[entry]), source.height - sy), 1);
     }
-    let color = cast<i64>(it.color[i]);
-    let alpha = cast<i64>(it.alpha[i]);
-    let pen = WinWarpPen { pixels: target.pixels, row: canvas.width, clip: target.clip, from: source.pixels, width: source.width, height: source.height, x0: sx, y0: sy, x1: sx + sw - 1, y1: sy + sh - 1, blue: win_warp_factor(color % 256, alpha), green: win_warp_factor((color / 256) % 256, alpha), red: win_warp_factor((color / 65536) % 256, alpha), alpha: win_warp_factor(255, alpha), nearest: it.dash[i] == -1, opaque: source.opaque };
+    let color = cast<i64>(entries.color[entry]);
+    let alpha = cast<i64>(entries.alpha[entry]);
+    let pen = WinWarpPen { pixels: target.pixels, row: canvas.width, clip: target.clip, from: source.pixels, width: source.width, height: source.height, x0: sx, y0: sy, x1: sx + sw - 1, y1: sy + sh - 1, blue: win_warp_factor(color % 256, alpha), green: win_warp_factor((color / 256) % 256, alpha), red: win_warp_factor((color / 65536) % 256, alpha), alpha: win_warp_factor(255, alpha), nearest: entries.dash[entry] == -1, opaque: source.opaque };
     win_flush_gdi(var canvas);
     var fx = 1.0;
     var fy = 1.0;
-    if it.flip[i] % 2 == 1 {
+    if entries.flip[entry] % 2 == 1 {
         fx = -1.0;
     }
-    if it.flip[i] >= 2 {
+    if entries.flip[entry] >= 2 {
         fy = -1.0;
     }
-    let cx = cast<f64>(it.x[i]) * s;
-    let cy = cast<f64>(it.y[i]) * s;
-    let ang = cast<f64>(it.rot[i]) / 1000.0;
+    let cx = cast<f64>(entries.x[entry]) * s;
+    let cy = cast<f64>(entries.y[entry]) * s;
+    let ang = cast<f64>(entries.rot[entry]) / 1000.0;
     let ca = math::cos<f64>(ang);
     let sa = math::sin<f64>(ang);
     let cols = warp_cols(it, i);
@@ -1030,10 +1091,12 @@ fn win_pano_smooth(e0: f64, e1: f64, x: f64) -> f64 {
 }
 
 pub fn win_panorama_cpu(var canvas: WinCanvas, it: Overlay, i: i64, s: f64) -> void {
+    let entries = overlay_page(it, i);
+    let entry = overlay_slot(i);
     if !is_panorama(it, i) {
         return;
     }
-    let target = win_warp_target(canvas, it, i, s);
+    let target = win_warp_target(read_only<WinCanvas>(var canvas), it, i, s);
     if target.pixels == 0 {
         return;
     }
@@ -1058,13 +1121,13 @@ pub fn win_panorama_cpu(var canvas: WinCanvas, it: Overlay, i: i64, s: f64) -> v
         let bot_img = canvas.images[bot_id];
         bot = win_warp_source(var canvas, bot_id, bot_img);
     }
-    let w = cast<f64>(it.w[i]) * s;
-    let h = cast<f64>(it.h[i]) * s;
+    let w = cast<f64>(entries.w[entry]) * s;
+    let h = cast<f64>(entries.h[entry]) * s;
     if w <= 0.0 or h <= 0.0 {
         return;
     }
-    let rx0 = cast<f64>(it.x[i]) * s - w * 0.5;
-    let ry0 = cast<f64>(it.y[i]) * s - h * 0.5;
+    let rx0 = cast<f64>(entries.x[entry]) * s - w * 0.5;
+    let ry0 = cast<f64>(entries.y[entry]) * s - h * 0.5;
     let x0 = math::max<i64>(win_ceil(rx0 - 0.5), target.clip.x0);
     let y0 = math::max<i64>(win_ceil(ry0 - 0.5), target.clip.y0);
     let x1 = math::min<i64>(win_ceil(rx0 + w - 0.5), target.clip.x1);
@@ -1077,11 +1140,11 @@ pub fn win_panorama_cpu(var canvas: WinCanvas, it: Overlay, i: i64, s: f64) -> v
     // SAFETY: target.pixels holds canvas.width * canvas.height BGRA u32 pixels.
     var into = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<u32>>(target.pixels), canvas.width * canvas.height);
     let b = panorama_basis(it, i, w / h);
-    let color = cast<i64>(it.color[i]);
+    let color = cast<i64>(entries.color[entry]);
     let tr = cast<f64>((color / 65536) % 256) / 255.0 * b.brightness;
     let tg = cast<f64>((color / 256) % 256) / 255.0 * b.brightness;
     let tb = cast<f64>(color % 256) / 255.0 * b.brightness;
-    let alpha = cast<f64>(it.alpha[i]) / 1000.0;
+    let alpha = cast<f64>(entries.alpha[entry]) / 1000.0;
     let inv_tau = 0.15915494309189535;
     let inv_vfov = 1.0 / math::max<f64>(b.vfov_rad, 0.0001);
     for y0..y1 |iy| {

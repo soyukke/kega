@@ -350,7 +350,7 @@ fn add_line_unit(var u: LineUnits, width: i64, kind: i64, units: i64, start: i64
 }
 
 fn add_line_hole(var u: LineUnits, w: TextWidths, o: Overlay, i: i64, slot: i64, k: i64, start: i64, end: i64) -> void {
-    let id = cast<i64>(o.text[i]);
+    let id = cast<i64>(overlay_page(o, i).text[overlay_slot(i)]);
     var width = 0;
     var units = 0;
     if id >= 0 and id < max_measured_texts() and k < cast<i64>(w.shape_count[id]) {
@@ -443,9 +443,11 @@ fn add_line_ruby(var u: LineUnits, w: TextWidths, slot: i64, text: [2048]u8, sta
 }
 
 pub fn byte_line_units(w: TextWidths, o: Overlay, i: i64, text: [2048]u8, length: i64, holes: TextHoles, raw: bool, var u: LineUnits) -> void {
+    let entries = overlay_page(o, i);
+    let entry = overlay_slot(i);
     u.count = 0;
     u.open = true;
-    let slot = font_slot(w, cast<i64>(o.font[i]));
+    let slot = font_slot(w, cast<i64>(entries.font[entry]));
     var hole = 0;
     var icons = 0;
     var k = 0;
@@ -467,7 +469,7 @@ pub fn byte_line_units(w: TextWidths, o: Overlay, i: i64, text: [2048]u8, length
             if icon >= 0 {
                 var width = icon_scale_at(text, k + 6, icon);
                 if !raw {
-                    width = stream_icon_width(w, cast<i64>(o.text[i]), icons);
+                    width = stream_icon_width(w, cast<i64>(entries.text[entry]), icons);
                 }
                 icons = icons + 1;
                 add_line_unit(var u, width, 0, 2, k, icon + 1);
@@ -493,7 +495,7 @@ pub fn byte_line_units(w: TextWidths, o: Overlay, i: i64, text: [2048]u8, length
 fn stream_line_units(w: TextWidths, o: Overlay, i: i64, id: i64, var u: LineUnits) -> void {
     u.count = 0;
     u.open = true;
-    let slot = font_slot(w, cast<i64>(o.font[i]));
+    let slot = font_slot(w, cast<i64>(overlay_page(o, i).font[overlay_slot(i)]));
     let from = cast<i64>(w.piece_from[id]);
     var hole = 0;
     var ruby_mode = 0;
@@ -804,7 +806,7 @@ fn line_text_size(o: Overlay, i: i64) -> i64 {
     if base > 0 {
         return base;
     }
-    return cast<i64>(o.h[i]);
+    return cast<i64>(overlay_page(o, i).h[overlay_slot(i)]);
 }
 
 pub fn text_line_ranges(var u: LineUnits, o: Overlay, i: i64, var r: LineRanges) -> void {
@@ -815,7 +817,7 @@ pub fn text_line_ranges(var u: LineUnits, o: Overlay, i: i64, var r: LineRanges)
     if text_breaks_middle(o, i) {
         break_units_middle(var u);
     }
-    var room = LineRoom { prefix: [2049]i64{}, size: math::max<i64>(line_text_size(o, i), 0), room: cast<i64>(o.w[i]) };
+    var room = LineRoom { prefix: [2049]i64{}, size: math::max<i64>(line_text_size(o, i), 0), room: cast<i64>(overlay_page(o, i).w[overlay_slot(i)]) };
     for 0..u.count |k| {
         room.prefix[k + 1] = room.prefix[k] + cast<i64>(u.width[k]);
     }
@@ -881,7 +883,7 @@ pub fn text_line_units(w: TextWidths, o: Overlay, i: i64, var u: LineUnits) -> b
         byte_line_units(w, o, i, raw, n, holes, true, var u);
         return true;
     }
-    let id = cast<i64>(o.text[i]);
+    let id = cast<i64>(overlay_page(o, i).text[overlay_slot(i)]);
     if id < 0 or id >= max_measured_texts() or w.piece_count[id] == 0 {
         return false;
     }
@@ -890,7 +892,7 @@ pub fn text_line_units(w: TextWidths, o: Overlay, i: i64, var u: LineUnits) -> b
 }
 
 pub fn measure_lines(w: TextWidths, o: Overlay, i: i64) -> i64 {
-    if i < 0 or i >= o.count or o.kind[i] != cast<i32>(overlay_text()) or !text_measured(w) {
+    if i < 0 or i >= o.count or overlay_page(o, i).kind[overlay_slot(i)] != cast<i32>(overlay_text()) or !text_measured(w) {
         return 0;
     }
     var u = new_line_units();
@@ -902,7 +904,7 @@ pub fn measure_lines(w: TextWidths, o: Overlay, i: i64) -> i64 {
         if !text_wraps(o, i) {
             return 1;
         }
-        return math::clamp<i64>(cast<i64>(math::ceil<f64>(width / cast<f64>(o.w[i]))), 1, max_wrap_lines());
+        return math::clamp<i64>(cast<i64>(math::ceil<f64>(width / cast<f64>(overlay_page(o, i).w[overlay_slot(i)]))), 1, max_wrap_lines());
     }
     var r = no_line_ranges();
     text_line_ranges(var u, o, i, var r);
@@ -917,7 +919,7 @@ pub struct CountedBox {
 
 pub fn counted_text_box(w: TextWidths, o: Overlay, i: i64) -> CountedBox {
     var found = CountedBox { lines: 0, widest: 0, known: false };
-    if i < 0 or i >= o.count or o.kind[i] != cast<i32>(overlay_text()) or !text_measured(w) {
+    if i < 0 or i >= o.count or overlay_page(o, i).kind[overlay_slot(i)] != cast<i32>(overlay_text()) or !text_measured(w) {
         return found;
     }
     var u = new_line_units();

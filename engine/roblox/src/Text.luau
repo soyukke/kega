@@ -258,8 +258,16 @@ function Text.fill(byId: ById, text: number, name: number, a: number, b: number,
 	return out
 end
 
+function Text.page(o: any, index: number): (any, number)
+	if index <= 4096 then
+		return o, index
+	end
+	return o.pages[math.floor((index - 1) / 4096)], (index - 1) % 4096 + 1
+end
+
 -- overlay の i 番目 (1 から) の字の埋める値を、kizu の arg の並び (0 から) から集める (無ければ nil)。
-function Text.args(o: any, i: number): { any }?
+function Text.args(overlay: any, index: number): { any }?
+	local o, i = Text.page(overlay, index)
 	local from = o.arg_from[i]
 	if from == nil or from < 0 then
 		return nil
@@ -267,12 +275,14 @@ function Text.args(o: any, i: number): { any }?
 	local out = {}
 	local at = from + 1
 	for _ = 1, o.arg_count[i] do
-		local kind = o.arg_kind[at]
-		local arg = { kind = kind, value = o.arg_value[at], extra = o.arg_extra[at], chunks = {} }
+		local page, slot = Text.page(overlay, at)
+		local kind = page.arg_kind[slot]
+		local arg = { kind = kind, value = page.arg_value[slot], extra = page.arg_extra[slot], chunks = {} }
 		at += 1
 		if kind == 3 then
 			for _ = 1, arg.value do
-				table.insert(arg.chunks, o.arg_value[at])
+				local chunk, part = Text.page(overlay, at)
+				table.insert(arg.chunks, chunk.arg_value[part])
 				at += 1
 			end
 		end
@@ -282,7 +292,8 @@ function Text.args(o: any, i: number): { any }?
 end
 
 -- overlay の i 番目 (1 から) が raw_text なら生 UTF-8 文字列を返す (通常の文言なら nil)。
-function Text.raw(o: any, i: number): string?
+function Text.raw(overlay: any, index: number): string?
+	local o, i = Text.page(overlay, index)
 	if o.text[i] ~= -1 or o.name[i] ~= -2 then
 		return nil
 	end
@@ -294,9 +305,10 @@ function Text.raw(o: any, i: number): string?
 	local out = {}
 	local at = from + 1
 	for _ = 1, count do
-		if o.arg_kind[at] == 7 then
-			local v = o.arg_value[at]
-			local extra = o.arg_extra[at]
+		local page, slot = Text.page(overlay, at)
+		if page.arg_kind[slot] == 7 then
+			local v = page.arg_value[slot]
+			local extra = page.arg_extra[slot]
 			local n = math.min(extra % 16, 8)
 			local low = math.min(n, 6)
 			for _ = 1, low do

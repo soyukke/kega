@@ -228,11 +228,11 @@ end
 
 local ALIGN = { [0] = Enum.TextXAlignment.Left, Enum.TextXAlignment.Center, Enum.TextXAlignment.Right }
 
-local function text(self, item, o, i: number, s: number, width: number, step: number)
+local function text(self, item, o, i: number, s: number, width: number, step: number, overlay, index: number)
 	local last, parts, cache, object = item.last, item.parts, item.cache, item.object
 	-- 文の中の絵 {icon:...} は消す。ルビ {ruby:親:読み} は親文字だけに落とす。
-	local raw = Text.raw(o, i)
-	local source = if raw ~= nil then raw else Text.fill(self.byId, o.text[i], o.name[i], o.a[i], o.b[i], o.c[i], Text.args(o, i), self.lang)
+	local raw = Text.raw(overlay, index)
+	local source = if raw ~= nil then raw else Text.fill(self.byId, o.text[i], o.name[i], o.a[i], o.b[i], o.c[i], Text.args(overlay, index), self.lang)
 	local value = string.gsub(source, "{icon:[^}]*}", "")
 	value = string.gsub(value, "{ruby:([^{}:\n]+):([^{}\n]+)}", function(base, reading)
 		if #base + #reading + 8 > 256 then
@@ -244,7 +244,7 @@ local function text(self, item, o, i: number, s: number, width: number, step: nu
 	local wrap = o.dash[i] > 0 and o.dash[i] % 2 == 1
 	local lines = breaks + 1 + (if wrap then 1 else 0)
 	-- ドット絵の書体: 字の大きさを書体の格子 (o.text_cell 画素) の倍数にし、位置を画素にそろえる (Web の cellSize と同じ)。
-	local cell = o.text_cell or 0
+	local cell = overlay.text_cell or 0
 	local function cellSize(value: number, fit: boolean): number
 		if cell <= 0 then
 			return value
@@ -348,11 +348,12 @@ local function shade(item, o, i: number)
 end
 
 -- このフレームの描画コマンド o を写す。size は画面の大きさ (px)。
-function Overlay:show(o, size: Vector2)
+function Overlay:show(overlay, size: Vector2)
 	local s = size.Y / 1000
-	local step = if o.grid > 0 then size.Y / o.grid else 0
+	local step = if overlay.grid > 0 then size.Y / overlay.grid else 0
 	local seen = {}
-	for i = 1, o.count do
+	for index = 1, overlay.count do
+		local o, i = Text.page(overlay, index)
 		local key, kind = o.key[i], o.kind[i]
 		if kind == IMAGE or kind == RING or kind == IMAGE_POLYGON or kind == POLYGON or kind == PANORAMA then
 			continue
@@ -360,7 +361,7 @@ function Overlay:show(o, size: Vector2)
 		seen[key] = true
 		local item = make(self, key, kind, (kind == RECT or kind == TEXT) and o.button[i] >= 0)
 		put(item.last, item.object, "Visible", true)
-		put(item.last, item.object, "ZIndex", i * 2)
+		put(item.last, item.object, "ZIndex", index * 2)
 		if kind == RECT then
 			rect(item, o, i, s, step)
 		elseif kind == LINE then
@@ -368,7 +369,7 @@ function Overlay:show(o, size: Vector2)
 		elseif kind == ARROW then
 			arrow(item, o, i, s)
 		elseif kind == TEXT then
-			text(self, item, o, i, s, size.X, step)
+			text(self, item, o, i, s, size.X, step, overlay, index)
 		elseif kind == SHADE then
 			shade(item, o, i)
 		end

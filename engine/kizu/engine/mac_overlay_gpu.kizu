@@ -10,12 +10,37 @@ fn ov_vert_floats() -> i64 {
     return 12;
 }
 
-fn ov_shape_capacity() -> i64 {
+fn ov_initial_shapes() -> i64 {
     return 8192;
 }
 
-fn ov_vert_capacity() -> i64 {
+fn ov_initial_verts() -> i64 {
     return 65536;
+}
+
+fn grow_ov_buffer(o: Objc, device: usize, previous: usize, required: i64) -> usize {
+    let bytes = cast<i64>(send0(o, previous, c"length"));
+    if previous != 0 and required <= bytes { return previous; }
+    let capacity = math::max<i64>(bytes * 2, required);
+    let next = send2(o, device, c"newBufferWithLength:options:", cast<usize>(capacity), 0);
+    if next != 0 { drop_obj(o, previous); }
+    return next;
+}
+
+fn reserve_ov_buffers(o: Objc, var gpu: Gpu, slot: i64, overlay: Overlay) -> bool {
+    let shapes = overlay.count * 2;
+    let vertices = (overlay.count + overlay.args_used) * 6;
+    if shapes > ov_initial_shapes() or gpu.ov_shapes[slot] == 0 {
+        let next = grow_ov_buffer(o, gpu.device, gpu.ov_shapes[slot], math::max<i64>(shapes, ov_initial_shapes()) * ov_shape_floats() * 4);
+        if next == 0 { return false; }
+        gpu.ov_shapes[slot] = next;
+    }
+    if vertices > ov_initial_verts() or gpu.ov_quads[slot] == 0 {
+        let next = grow_ov_buffer(o, gpu.device, gpu.ov_quads[slot], math::max<i64>(vertices, ov_initial_verts()) * ov_vert_floats() * 4);
+        if next == 0 { return false; }
+        gpu.ov_quads[slot] = next;
+    }
+    return true;
 }
 
 struct CanvasGpuCache {
@@ -31,6 +56,7 @@ struct CanvasGpuCache {
     sheet_hand: i64,
     sheet_bytes: i64,
     clock: i64,
+    frame_start: [4]i64,
     scratch_ctx: usize,
     scratch_data: usize,
     scratch_w: i64,
@@ -183,6 +209,7 @@ pub fn canvas_gpu_close(o: Objc, var canvas: Canvas) -> void {
     }
     if canvas.picture != 0 {
         // SAFETY: picture came from calloc in canvas_picture_ready and nothing else holds it.
+        release_picture_overlay(canvas.picture);
         unsafe free(canvas.picture);
         canvas.picture = 0;
     }
@@ -321,7 +348,7 @@ pub fn prepare_gpu_canvas(o: Objc, device: usize, var canvas: Canvas, width: i64
 
 fn push_ov_shape(var buf: []f32, var count: i64, cx: f64, cy: f64, hx: f64, hy: f64, cos_a: f64, sin_a: f64, p0: f64, p1: f64, fill_col: u32, a0: f64, stroke_col: u32, sa: f64, clip: [4]f32, kind: f64, a1: f64) -> bool {
     let k = count;
-    if k >= ov_shape_capacity() {
+    if k >= mem::count<f32>(buf) / ov_shape_floats() {
         return false;
     }
     let at = k * ov_shape_floats();
@@ -355,7 +382,7 @@ fn push_ov_shape(var buf: []f32, var count: i64, cx: f64, cy: f64, hx: f64, hy: 
 
 fn push_ov_vert(var buf: []f32, var count: i64, x: f64, y: f64, u: f64, v: f64, tr: f64, tg: f64, tb: f64, ta: f64, clip: [4]f32) -> void {
     let k = count;
-    if k >= ov_vert_capacity() {
+    if k >= mem::count<f32>(buf) / ov_vert_floats() {
         return;
     }
     let at = k * ov_vert_floats();
@@ -376,7 +403,7 @@ fn push_ov_vert(var buf: []f32, var count: i64, x: f64, y: f64, u: f64, v: f64, 
 
 fn push_ov_quad(var buf: []f32, var count: i64, cx: f64, cy: f64, cos_a: f64, sin_a: f64, lx0: f64, ly0: f64, lx1: f64, ly1: f64, u0: f64, v0: f64, u1: f64, v1: f64, tr: f64, tg: f64, tb: f64, ta: f64, clip: [4]f32) -> i64 {
     let start = count;
-    if start + 6 > ov_vert_capacity() {
+    if start + 6 > mem::count<f32>(buf) / ov_vert_floats() {
         return 0;
     }
     let x0 = cx + lx0 * cos_a - ly0 * sin_a;
@@ -397,28 +424,30 @@ fn push_ov_quad(var buf: []f32, var count: i64, cx: f64, cy: f64, cos_a: f64, si
 }
 
 fn push_warp_verts(var buf: []f32, var count: i64, it: Overlay, i: i64, s: f64, u0: f64, v0: f64, u1: f64, v1: f64, alpha: f64, clip: [4]f32) -> void {
+    let entries = overlay_page(it, i);
+    let entry = overlay_slot(i);
     let cols = warp_cols(it, i);
     let rows = warp_rows(it, i);
     let tris = warp_triangles(it, i);
-    if count + tris * 3 > ov_vert_capacity() {
+    if count + tris * 3 > mem::count<f32>(buf) / ov_vert_floats() {
         return;
     }
     var fx = 1.0;
     var fy = 1.0;
-    if it.flip[i] % 2 == 1 {
+    if entries.flip[entry] % 2 == 1 {
         fx = -1.0;
     }
-    if it.flip[i] >= 2 {
+    if entries.flip[entry] >= 2 {
         fy = -1.0;
     }
-    let cx = cast<f64>(it.x[i]) * s;
-    let cy = cast<f64>(it.y[i]) * s;
-    let ang = cast<f64>(it.rot[i]) / 1000.0;
+    let cx = cast<f64>(entries.x[entry]) * s;
+    let cy = cast<f64>(entries.y[entry]) * s;
+    let ang = cast<f64>(entries.rot[entry]) / 1000.0;
     let ca = math::cos<f64>(ang);
     let sa = math::sin<f64>(ang);
-    let tr = red(it.color[i]);
-    let tg = green(it.color[i]);
-    let tb = blue(it.color[i]);
+    let tr = red(entries.color[entry]);
+    let tg = green(entries.color[entry]);
+    let tb = blue(entries.color[entry]);
     for 0..tris |k| {
         for 0..3 |corner| {
             let at = warp_corner(cols, k, corner);
@@ -432,13 +461,15 @@ fn push_warp_verts(var buf: []f32, var count: i64, it: Overlay, i: i64, s: f64, 
 }
 
 fn item_clip_rect(it: Overlay, i: i64, s: f64) -> [4]f32 {
-    if it.clip_w[i] < 0 {
+    let entries = overlay_page(it, i);
+    let entry = overlay_slot(i);
+    if entries.clip_w[entry] < 0 {
         return [4]f32{ cast<f32>(0.0), cast<f32>(0.0), cast<f32>(-1.0), cast<f32>(-1.0) };
     }
-    let x0 = cast<f64>(it.clip_x[i]) * s;
-    let y0 = cast<f64>(it.clip_y[i]) * s;
-    let x1 = x0 + cast<f64>(it.clip_w[i]) * s;
-    let y1 = y0 + cast<f64>(it.clip_h[i]) * s;
+    let x0 = cast<f64>(entries.clip_x[entry]) * s;
+    let y0 = cast<f64>(entries.clip_y[entry]) * s;
+    let x1 = x0 + cast<f64>(entries.clip_w[entry]) * s;
+    let y1 = y0 + cast<f64>(entries.clip_h[entry]) * s;
     return [4]f32{ cast<f32>(x0), cast<f32>(y0), cast<f32>(x1), cast<f32>(y1) };
 }
 
@@ -501,11 +532,13 @@ fn flush_ov_quads(o: Objc, gpu: Gpu, encoder: usize, var bound: OvBound, var qst
 }
 
 fn draw_ov_pano(o: Objc, gpu: Gpu, encoder: usize, view_at: usize, var canvas: Canvas, it: Overlay, i: i64, s: f64, alpha: f64, clip: [4]f32, add: bool) -> void {
+    let entries = overlay_page(it, i);
+    let entry = overlay_slot(i);
     if !is_panorama(it, i) {
         return;
     }
-    let w = cast<f64>(it.w[i]) * s;
-    let h = cast<f64>(it.h[i]) * s;
+    let w = cast<f64>(entries.w[entry]) * s;
+    let h = cast<f64>(entries.h[entry]) * s;
     if w <= 0.0 or h <= 0.0 {
         return;
     }
@@ -540,8 +573,8 @@ fn draw_ov_pano(o: Objc, gpu: Gpu, encoder: usize, view_at: usize, var canvas: C
         }
     }
     let b = panorama_basis(it, i, w / h);
-    let x0 = cast<f64>(it.x[i]) * s - w * 0.5;
-    let y0 = cast<f64>(it.y[i]) * s - h * 0.5;
+    let x0 = cast<f64>(entries.x[entry]) * s - w * 0.5;
+    let y0 = cast<f64>(entries.y[entry]) * s - h * 0.5;
     var data = [32]f32{
         cast<f32>(x0),
         cast<f32>(y0),
@@ -567,9 +600,9 @@ fn draw_ov_pano(o: Objc, gpu: Gpu, encoder: usize, view_at: usize, var canvas: C
         cast<f32>(b.half_band),
         cast<f32>(b.cap_scale),
         cast<f32>(b.blend_rad),
-        cast<f32>(red(it.color[i])),
-        cast<f32>(green(it.color[i])),
-        cast<f32>(blue(it.color[i])),
+        cast<f32>(red(entries.color[entry])),
+        cast<f32>(green(entries.color[entry])),
+        cast<f32>(blue(entries.color[entry])),
         cast<f32>(alpha),
         cast<f32>(has_top),
         cast<f32>(has_bot),
@@ -602,8 +635,8 @@ pub fn encode_overlay_gpu(o: Objc, gpu: Gpu, var canvas: Canvas, buffer: usize, 
     }
     let shape_buf = gpu.ov_shapes[slot];
     let vert_buf = gpu.ov_quads[slot];
-    var shapes = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<f32>>(send0_sel(o, shape_buf, gpu.sels.contents)), ov_shape_capacity() * ov_shape_floats());
-    var verts = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<f32>>(send0_sel(o, vert_buf, gpu.sels.contents)), ov_vert_capacity() * ov_vert_floats());
+    var shapes = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<f32>>(send0_sel(o, shape_buf, gpu.sels.contents)), cast<i64>(send0(o, shape_buf, c"length")) / 4);
+    var verts = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<f32>>(send0_sel(o, vert_buf, gpu.sels.contents)), cast<i64>(send0(o, vert_buf, c"length")) / 4);
 
     let pass = send0_sel(o, gpu.sels.cls_pass_desc, gpu.sels.pass_desc);
     let sheet = send1_sel(o, send0_sel(o, pass, gpu.sels.color_attachments), gpu.sels.object_at, 0);
@@ -637,14 +670,16 @@ pub fn encode_overlay_gpu(o: Objc, gpu: Gpu, var canvas: Canvas, buffer: usize, 
     var qbatch_pixel = false;
 
     for 0..overlay.count |i| {
-        if overlay.alpha[i] <= 0 and overlay.alpha2[i] <= 0 {
+        let entries = overlay_page(overlay, i);
+        let entry = overlay_slot(i);
+        if entries.alpha[entry] <= 0 and entries.alpha2[entry] <= 0 {
             continue;
         }
-        let kind = overlay.kind[i];
-        let add = overlay.blend[i] == 1;
+        let kind = entries.kind[entry];
+        let add = entries.blend[entry] == 1;
         let clip = item_clip_rect(overlay, i, s);
-        let a0 = cast<f64>(overlay.alpha[i]) / 1000.0;
-        let a1 = cast<f64>(overlay.alpha2[i]) / 1000.0;
+        let a0 = cast<f64>(entries.alpha[entry]) / 1000.0;
+        let a1 = cast<f64>(entries.alpha2[entry]) / 1000.0;
 
         if kind == 1 {
             flush_ov_quads(o, gpu, encoder, var bound, var qbatch_start, vert_count, var qbatch_tex, qbatch_add, qbatch_pixel);
@@ -653,44 +688,44 @@ pub fn encode_overlay_gpu(o: Objc, gpu: Gpu, var canvas: Canvas, buffer: usize, 
                 batch_start = shape_count;
             }
             batch_add = add;
-            var cx = cast<f64>(overlay.x[i]) * s;
-            var cy = cast<f64>(overlay.y[i]) * s;
-            var w = cast<f64>(overlay.w[i]) * s;
-            var h = cast<f64>(overlay.h[i]) * s;
-            if grid_step > 0.0 and overlay.rot[i] == 0 {
-                let left = ov_on_grid((cast<f64>(overlay.x[i]) - cast<f64>(overlay.w[i]) * 0.5) * s, grid_step);
-                let top = ov_on_grid((cast<f64>(overlay.y[i]) - cast<f64>(overlay.h[i]) * 0.5) * s, grid_step);
-                w = ov_on_grid((cast<f64>(overlay.x[i]) + cast<f64>(overlay.w[i]) * 0.5) * s, grid_step) - left;
-                h = ov_on_grid((cast<f64>(overlay.y[i]) + cast<f64>(overlay.h[i]) * 0.5) * s, grid_step) - top;
+            var cx = cast<f64>(entries.x[entry]) * s;
+            var cy = cast<f64>(entries.y[entry]) * s;
+            var w = cast<f64>(entries.w[entry]) * s;
+            var h = cast<f64>(entries.h[entry]) * s;
+            if grid_step > 0.0 and entries.rot[entry] == 0 {
+                let left = ov_on_grid((cast<f64>(entries.x[entry]) - cast<f64>(entries.w[entry]) * 0.5) * s, grid_step);
+                let top = ov_on_grid((cast<f64>(entries.y[entry]) - cast<f64>(entries.h[entry]) * 0.5) * s, grid_step);
+                w = ov_on_grid((cast<f64>(entries.x[entry]) + cast<f64>(entries.w[entry]) * 0.5) * s, grid_step) - left;
+                h = ov_on_grid((cast<f64>(entries.y[entry]) + cast<f64>(entries.h[entry]) * 0.5) * s, grid_step) - top;
                 cx = left + w * 0.5;
                 cy = top + h * 0.5;
             }
             if w <= 0.0 or h <= 0.0 {
                 continue;
             }
-            let ang = cast<f64>(overlay.rot[i]) / 1000.0;
+            let ang = cast<f64>(entries.rot[entry]) / 1000.0;
             var r = 0.0;
-            if overlay.line2[i] > 0 {
-                r = math::min<f64>(cast<f64>(overlay.line2[i]) * s, math::min<f64>(w, h) * 0.5);
+            if entries.line2[entry] > 0 {
+                r = math::min<f64>(cast<f64>(entries.line2[entry]) * s, math::min<f64>(w, h) * 0.5);
             }
             var sw = 0.0;
             var sa = 0.0;
-            if overlay.line[i] > 0 {
-                sw = cast<f64>(overlay.line[i]) / 10.0 * s;
+            if entries.line[entry] > 0 {
+                sw = cast<f64>(entries.line[entry]) / 10.0 * s;
                 sa = math::max<f64>(a0, a1);
             }
-            let _ = push_ov_shape(var shapes, var shape_count, cx, cy, w * 0.5, h * 0.5, math::cos<f64>(ang), math::sin<f64>(ang), r, sw, overlay.color[i], a0, overlay.stroke[i], sa, clip, 0.0, a1);
-        } else if kind == 2 and overlay.dash[i] <= 0 {
+            let _ = push_ov_shape(var shapes, var shape_count, cx, cy, w * 0.5, h * 0.5, math::cos<f64>(ang), math::sin<f64>(ang), r, sw, entries.color[entry], a0, entries.stroke[entry], sa, clip, 0.0, a1);
+        } else if kind == 2 and entries.dash[entry] <= 0 {
             flush_ov_quads(o, gpu, encoder, var bound, var qbatch_start, vert_count, var qbatch_tex, qbatch_add, qbatch_pixel);
             if shape_count > batch_start and add != batch_add {
                 flush_ov_shapes(o, gpu, encoder, var bound, batch_start, shape_count, batch_add);
                 batch_start = shape_count;
             }
             batch_add = add;
-            let x0 = cast<f64>(overlay.x[i]) * s;
-            let y0 = cast<f64>(overlay.y[i]) * s;
-            let x1 = cast<f64>(overlay.w[i]) * s;
-            let y1 = cast<f64>(overlay.h[i]) * s;
+            let x0 = cast<f64>(entries.x[entry]) * s;
+            let y0 = cast<f64>(entries.y[entry]) * s;
+            let x1 = cast<f64>(entries.w[entry]) * s;
+            let y1 = cast<f64>(entries.h[entry]) * s;
             let dx = x1 - x0;
             let dy = y1 - y0;
             var length = math::hypot<f64>(dx, dy);
@@ -702,42 +737,42 @@ pub fn encode_overlay_gpu(o: Objc, gpu: Gpu, var canvas: Canvas, buffer: usize, 
             } else {
                 length = 0.0;
             }
-            let w0 = cast<f64>(overlay.line[i]) / 10.0 * s;
-            let w1 = cast<f64>(overlay.line2[i]) / 10.0 * s;
-            if overlay.line[i] == overlay.line2[i] {
-                let _ = push_ov_shape(var shapes, var shape_count, (x0 + x1) * 0.5, (y0 + y1) * 0.5, length * 0.5, w0 * 0.5, ca, sa_dir, 0.0, 0.0, overlay.color[i], a0, 0, 0.0, clip, 1.0, 0.0);
+            let w0 = cast<f64>(entries.line[entry]) / 10.0 * s;
+            let w1 = cast<f64>(entries.line2[entry]) / 10.0 * s;
+            if entries.line[entry] == entries.line2[entry] {
+                let _ = push_ov_shape(var shapes, var shape_count, (x0 + x1) * 0.5, (y0 + y1) * 0.5, length * 0.5, w0 * 0.5, ca, sa_dir, 0.0, 0.0, entries.color[entry], a0, 0, 0.0, clip, 1.0, 0.0);
             } else {
-                let _ = push_ov_shape(var shapes, var shape_count, (x0 + x1) * 0.5, (y0 + y1) * 0.5, length * 0.5, w0 * 0.5, ca, sa_dir, 0.0, 0.0, overlay.color[i], a0, 0, 0.0, clip, 2.0, w1 * 0.5);
+                let _ = push_ov_shape(var shapes, var shape_count, (x0 + x1) * 0.5, (y0 + y1) * 0.5, length * 0.5, w0 * 0.5, ca, sa_dir, 0.0, 0.0, entries.color[entry], a0, 0, 0.0, clip, 2.0, w1 * 0.5);
             }
-        } else if kind == 3 and overlay.dash[i] <= 0 {
+        } else if kind == 3 and entries.dash[entry] <= 0 {
             flush_ov_quads(o, gpu, encoder, var bound, var qbatch_start, vert_count, var qbatch_tex, qbatch_add, qbatch_pixel);
             if shape_count > batch_start and add != batch_add {
                 flush_ov_shapes(o, gpu, encoder, var bound, batch_start, shape_count, batch_add);
                 batch_start = shape_count;
             }
             batch_add = add;
-            let x0 = cast<f64>(overlay.x[i]) * s;
-            let y0 = cast<f64>(overlay.y[i]) * s;
-            let x1 = cast<f64>(overlay.w[i]) * s;
-            let y1 = cast<f64>(overlay.h[i]) * s;
+            let x0 = cast<f64>(entries.x[entry]) * s;
+            let y0 = cast<f64>(entries.y[entry]) * s;
+            let x1 = cast<f64>(entries.w[entry]) * s;
+            let y1 = cast<f64>(entries.h[entry]) * s;
             var length = math::hypot<f64>(x1 - x0, y1 - y0);
             if length == 0.0 {
                 length = 1.0;
             }
             let dx = (x1 - x0) / length;
             let dy = (y1 - y0) / length;
-            let head = cast<f64>(overlay.line2[i]) * s;
-            let spread = cast<f64>(overlay.rot[i]) * s;
-            if overlay.line[i] > 0 {
+            let head = cast<f64>(entries.line2[entry]) * s;
+            let spread = cast<f64>(entries.rot[entry]) * s;
+            if entries.line[entry] > 0 {
                 let ex = x1 - dx * head * 0.9;
                 let ey = y1 - dy * head * 0.9;
                 let slen = math::hypot<f64>(ex - x0, ey - y0);
-                let w0 = cast<f64>(overlay.line[i]) / 10.0 * s;
-                let _ = push_ov_shape(var shapes, var shape_count, (x0 + ex) * 0.5, (y0 + ey) * 0.5, slen * 0.5, w0 * 0.5, dx, dy, 0.0, 0.0, overlay.color[i], a0, 0, 0.0, clip, 0.0, a0);
+                let w0 = cast<f64>(entries.line[entry]) / 10.0 * s;
+                let _ = push_ov_shape(var shapes, var shape_count, (x0 + ex) * 0.5, (y0 + ey) * 0.5, slen * 0.5, w0 * 0.5, dx, dy, 0.0, 0.0, entries.color[entry], a0, 0, 0.0, clip, 0.0, a0);
             }
             let hx_c = x1 - dx * head * 0.5;
             let hy_c = y1 - dy * head * 0.5;
-            let _ = push_ov_shape(var shapes, var shape_count, hx_c, hy_c, head * 0.5, spread * 0.5, dx, dy, 0.0, 0.0, overlay.color[i], a0, 0, 0.0, clip, 5.0, 0.0);
+            let _ = push_ov_shape(var shapes, var shape_count, hx_c, hy_c, head * 0.5, spread * 0.5, dx, dy, 0.0, 0.0, entries.color[entry], a0, 0, 0.0, clip, 5.0, 0.0);
         } else if kind == 5 {
             flush_ov_quads(o, gpu, encoder, var bound, var qbatch_start, vert_count, var qbatch_tex, qbatch_add, qbatch_pixel);
             if shape_count > batch_start and add != batch_add {
@@ -747,7 +782,7 @@ pub fn encode_overlay_gpu(o: Objc, gpu: Gpu, var canvas: Canvas, buffer: usize, 
             batch_add = add;
             let _ = push_ov_shape(var shapes, var shape_count, cw * 0.5, ch * 0.5, cw * 0.5, ch * 0.5, 1.0, 0.0, ch * 0.35, ch * 0.95, 0, a0, 0, 0.0, clip, 4.0, 0.0);
         } else if kind == 7 {
-            let share = math::min<f64>(cast<f64>(overlay.a[i]) / 10000.0, 1.0);
+            let share = math::min<f64>(cast<f64>(entries.a[entry]) / 10000.0, 1.0);
             if share <= 0.0 {
                 continue;
             }
@@ -757,11 +792,11 @@ pub fn encode_overlay_gpu(o: Objc, gpu: Gpu, var canvas: Canvas, buffer: usize, 
                 batch_start = shape_count;
             }
             batch_add = add;
-            let start = -1.5707963267948966 + cast<f64>(overlay.rot[i]) / 1000.0;
+            let start = -1.5707963267948966 + cast<f64>(entries.rot[entry]) / 1000.0;
             let sweep = 6.283185307179586 * share;
-            let sw = cast<f64>(overlay.line[i]) / 10.0 * s;
-            let rad = cast<f64>(overlay.w[i]) * s;
-            let _ = push_ov_shape(var shapes, var shape_count, cast<f64>(overlay.x[i]) * s, cast<f64>(overlay.y[i]) * s, rad, rad, math::cos<f64>(start), math::sin<f64>(start), start, sw, overlay.color[i], a0, 0, 0.0, clip, 3.0, sweep);
+            let sw = cast<f64>(entries.line[entry]) / 10.0 * s;
+            let rad = cast<f64>(entries.w[entry]) * s;
+            let _ = push_ov_shape(var shapes, var shape_count, cast<f64>(entries.x[entry]) * s, cast<f64>(entries.y[entry]) * s, rad, rad, math::cos<f64>(start), math::sin<f64>(start), start, sw, entries.color[entry], a0, 0, 0.0, clip, 3.0, sweep);
         } else {
             flush_ov_shapes(o, gpu, encoder, var bound, batch_start, shape_count, batch_add);
             batch_start = shape_count;
@@ -769,9 +804,9 @@ pub fn encode_overlay_gpu(o: Objc, gpu: Gpu, var canvas: Canvas, buffer: usize, 
             if kind == 6 {
                 var iw = 0;
                 var ih = 0;
-                let tex = gpu_picture_of(o, gpu.device, var canvas, cast<i64>(overlay.text[i]), var iw, var ih);
+                let tex = gpu_picture_of(o, gpu.device, var canvas, cast<i64>(entries.text[entry]), var iw, var ih);
                 if tex != 0 and iw > 0 and ih > 0 {
-                    let pixel = overlay.dash[i] == -1;
+                    let pixel = entries.dash[entry] == -1;
                     if qbatch_tex != 0 and (tex != qbatch_tex or add != qbatch_add or pixel != qbatch_pixel) {
                         flush_ov_quads(o, gpu, encoder, var bound, var qbatch_start, vert_count, var qbatch_tex, qbatch_add, qbatch_pixel);
                     }
@@ -782,39 +817,39 @@ pub fn encode_overlay_gpu(o: Objc, gpu: Gpu, var canvas: Canvas, buffer: usize, 
                     var v0 = 0.0;
                     var u1 = 1.0;
                     var v1 = 1.0;
-                    if overlay.c[i] > 0 {
+                    if entries.c[entry] > 0 {
                         let fw = cast<f64>(iw);
                         let fh = cast<f64>(ih);
-                        u0 = cast<f64>(overlay.a[i]) / fw;
-                        v0 = cast<f64>(overlay.b[i]) / fh;
-                        u1 = cast<f64>(overlay.a[i] + overlay.c[i]) / fw;
-                        v1 = cast<f64>(overlay.b[i] + overlay.name[i]) / fh;
+                        u0 = cast<f64>(entries.a[entry]) / fw;
+                        v0 = cast<f64>(entries.b[entry]) / fh;
+                        u1 = cast<f64>(entries.a[entry] + entries.c[entry]) / fw;
+                        v1 = cast<f64>(entries.b[entry] + entries.name[entry]) / fh;
                     }
                     if image_warped(overlay, i) {
                         push_warp_verts(var verts, var vert_count, overlay, i, s, u0, v0, u1, v1, a0, clip);
                         continue;
                     }
-                    if overlay.flip[i] % 2 == 1 {
+                    if entries.flip[entry] % 2 == 1 {
                         let tmp = u0;
                         u0 = u1;
                         u1 = tmp;
                     }
-                    if overlay.flip[i] >= 2 {
+                    if entries.flip[entry] >= 2 {
                         let tmp = v0;
                         v0 = v1;
                         v1 = tmp;
                     }
-                    let w = cast<f64>(overlay.w[i]) * s;
-                    let h = cast<f64>(overlay.h[i]) * s;
-                    let ang = cast<f64>(overlay.rot[i]) / 1000.0;
-                    let _ = push_ov_quad(var verts, var vert_count, cast<f64>(overlay.x[i]) * s, cast<f64>(overlay.y[i]) * s, math::cos<f64>(ang), math::sin<f64>(ang), -w * 0.5, -h * 0.5, w * 0.5, h * 0.5, u0, v0, u1, v1, red(overlay.color[i]), green(overlay.color[i]), blue(overlay.color[i]), a0, clip);
+                    let w = cast<f64>(entries.w[entry]) * s;
+                    let h = cast<f64>(entries.h[entry]) * s;
+                    let ang = cast<f64>(entries.rot[entry]) / 1000.0;
+                    let _ = push_ov_quad(var verts, var vert_count, cast<f64>(entries.x[entry]) * s, cast<f64>(entries.y[entry]) * s, math::cos<f64>(ang), math::sin<f64>(ang), -w * 0.5, -h * 0.5, w * 0.5, h * 0.5, u0, v0, u1, v1, red(entries.color[entry]), green(entries.color[entry]), blue(entries.color[entry]), a0, clip);
                 }
             } else if kind == 8 {
                 var iw = 0;
                 var ih = 0;
-                let tex = gpu_picture_of(o, gpu.device, var canvas, cast<i64>(overlay.text[i]), var iw, var ih);
+                let tex = gpu_picture_of(o, gpu.device, var canvas, cast<i64>(entries.text[entry]), var iw, var ih);
                 if tex != 0 and iw > 0 and ih > 0 {
-                    let pixel = overlay.dash[i] == -1;
+                    let pixel = entries.dash[entry] == -1;
                     if qbatch_tex != 0 and (tex != qbatch_tex or add != qbatch_add or pixel != qbatch_pixel) {
                         flush_ov_quads(o, gpu, encoder, var bound, var qbatch_start, vert_count, var qbatch_tex, qbatch_add, qbatch_pixel);
                     }
@@ -825,33 +860,33 @@ pub fn encode_overlay_gpu(o: Objc, gpu: Gpu, var canvas: Canvas, buffer: usize, 
                     var cv0 = 0.0;
                     var cuw = 1.0;
                     var cvh = 1.0;
-                    if overlay.c[i] > 0 {
+                    if entries.c[entry] > 0 {
                         let fw = cast<f64>(iw);
                         let fh = cast<f64>(ih);
-                        cu0 = cast<f64>(overlay.a[i]) / fw;
-                        cv0 = cast<f64>(overlay.b[i]) / fh;
-                        cuw = cast<f64>(overlay.c[i]) / fw;
-                        cvh = cast<f64>(overlay.name[i]) / fh;
+                        cu0 = cast<f64>(entries.a[entry]) / fw;
+                        cv0 = cast<f64>(entries.b[entry]) / fh;
+                        cuw = cast<f64>(entries.c[entry]) / fw;
+                        cvh = cast<f64>(entries.name[entry]) / fh;
                     }
                     var fx = 1.0;
                     var fy = 1.0;
-                    if overlay.flip[i] % 2 == 1 {
+                    if entries.flip[entry] % 2 == 1 {
                         fx = -1.0;
                     }
-                    if overlay.flip[i] >= 2 {
+                    if entries.flip[entry] >= 2 {
                         fy = -1.0;
                     }
-                    let cx = cast<f64>(overlay.x[i]) * s;
-                    let cy = cast<f64>(overlay.y[i]) * s;
-                    let ang = cast<f64>(overlay.rot[i]) / 1000.0;
+                    let cx = cast<f64>(entries.x[entry]) * s;
+                    let cy = cast<f64>(entries.y[entry]) * s;
+                    let ang = cast<f64>(entries.rot[entry]) / 1000.0;
                     let ca = math::cos<f64>(ang);
                     let sa_rot = math::sin<f64>(ang);
-                    let tr = red(overlay.color[i]);
-                    let tg = green(overlay.color[i]);
-                    let tb = blue(overlay.color[i]);
-                    let tris = cast<i64>(overlay.arg_count[i]) / 6;
+                    let tr = red(entries.color[entry]);
+                    let tg = green(entries.color[entry]);
+                    let tb = blue(entries.color[entry]);
+                    let tris = cast<i64>(entries.arg_count[entry]) / 6;
                     for 0..tris |k| {
-                        let base = cast<i64>(overlay.arg_from[i]) + k * 6;
+                        let base = cast<i64>(entries.arg_from[entry]) + k * 6;
                         for 0..3 |corner| {
                             let pt = read_vertex(overlay, base + corner * 2);
                             let lx = cast<f64>(pt.x) * s * fx;
@@ -873,7 +908,7 @@ pub fn encode_overlay_gpu(o: Objc, gpu: Gpu, var canvas: Canvas, buffer: usize, 
                     qbatch_tex = tq.tex;
                     qbatch_add = add;
                     qbatch_pixel = false;
-                    let ang = cast<f64>(overlay.rot[i]) / 1000.0;
+                    let ang = cast<f64>(entries.rot[entry]) / 1000.0;
                     let k = text_picture_scale(overlay, i);
                     let kx = text_scale_x(overlay, i) * k;
                     let ky = text_scale_y(overlay, i) * k;
@@ -889,7 +924,7 @@ pub fn encode_overlay_gpu(o: Objc, gpu: Gpu, var canvas: Canvas, buffer: usize, 
                     qbatch_tex = tq.tex;
                     qbatch_add = add;
                     qbatch_pixel = pixel;
-                    let ang = cast<f64>(overlay.rot[i]) / 1000.0;
+                    let ang = cast<f64>(entries.rot[entry]) / 1000.0;
                     let _ = push_ov_quad(var verts, var vert_count, tq.at_x, tq.at_y, math::cos<f64>(ang), math::sin<f64>(ang), tq.ox, tq.oy, tq.ox + cast<f64>(tq.w), tq.oy + cast<f64>(tq.h), 0.0, 0.0, tq.u, tq.v, 1.0, 1.0, 1.0, a0, clip);
                 }
             } else if kind == 10 {

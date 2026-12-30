@@ -25,6 +25,7 @@ const wasm = await loadWasm(dist, {
   },
 });
 
+assert.equal(wasm.probe_growth(), 1);
 const fp = wasm.probe_draw_polygons();
 assert.ok(fp !== 0, "fingerprint should be non-zero");
 assert.equal(items.length, 2, "expected 2 polygon items");

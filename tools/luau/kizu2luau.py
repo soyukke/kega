@@ -1254,6 +1254,15 @@ class FunctionWriter:
 # --- 全体 ---------------------------------------------------------------------
 
 
+def overlay_storage(name):
+    return {
+        "overlay_page": "kz_overlay_page",
+        "Overlay.edit_page": "kz_overlay_page",
+        "grow_overlay": "kz_overlay_grow",
+        "release_overlay": "kz_overlay_release",
+    }.get(name.split("::engine::", 1)[1]) if "::engine::" in name else None
+
+
 def reachable(functions, roots):
     seen = set()
     stack = list(roots)
@@ -1264,6 +1273,8 @@ def reachable(functions, roots):
         if name not in functions:
             raise Fail(f"unknown function {name}")
         seen.add(name)
+        if overlay_storage(name):
+            continue
         for b in functions[name].blocks:
             for i in b.instrs:
                 if i.op.startswith("call."):
@@ -1309,6 +1320,9 @@ def convert(text, roots, exports, texts=None):
            RUNTIME.read_text()]
     out.append("local F = {}")
     for n in names:
+        if native := overlay_storage(n):
+            out.append(f"{mangle(n)} = {native}")
+            continue
         try:
             out.append(FunctionWriter(keep[n], types, keep).write())
         except RecursionError:

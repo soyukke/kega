@@ -287,8 +287,10 @@ fn win_face_fields(canvas: WinCanvas, s: f64) -> [10]u64 {
 }
 
 fn win_shape_key(canvas: WinCanvas, it: Overlay, i: i64, s: f64, bytes: []u8, second: bool) -> u64 {
+    let entries = overlay_page(it, i);
+    let entry = overlay_slot(i);
     let face = win_face_fields(canvas, s);
-    let item = [7]u64{ cast<u64>(mem::len(bytes)), cast<u64>(it.h[i]), cast<u64>(it.w[i]), cast<u64>(it.align[i]), cast<u64>(it.dash[i]), cast<u64>(it.text_cell), cast<u64>(it.line_step[i]) };
+    let item = [7]u64{ cast<u64>(mem::len(bytes)), cast<u64>(entries.h[entry]), cast<u64>(entries.w[entry]), cast<u64>(entries.align[entry]), cast<u64>(entries.dash[entry]), cast<u64>(it.text_cell), cast<u64>(entries.line_step[entry]) };
     let h = win_mix_bytes(win_seed(second), bytes);
     let face_view = face.as_slice();
     let item_view = item.as_slice();
@@ -319,8 +321,8 @@ fn win_cached_shape(var canvas: WinCanvas, it: Overlay, i: i64, s: f64, texts: W
     }
     let all = buffer.as_bytes();
     let bytes = all[0..length];
-    let h1 = win_shape_key(canvas, it, i, s, bytes, false);
-    let h2 = win_shape_key(canvas, it, i, s, bytes, true);
+    let h1 = win_shape_key(read_only<WinCanvas>(var canvas), it, i, s, bytes, false);
+    let h2 = win_shape_key(read_only<WinCanvas>(var canvas), it, i, s, bytes, true);
     canvas.text_cache.clock = canvas.text_cache.clock + 1;
     let clock = canvas.text_cache.clock;
     // SAFETY: shapes holds win_shape_slots() slots from calloc.
@@ -336,7 +338,7 @@ fn win_cached_shape(var canvas: WinCanvas, it: Overlay, i: i64, s: f64, texts: W
             victim = k;
         }
     }
-    let shape = win_text_shape(canvas, it, i, s, texts);
+    let shape = win_text_shape(read_only<WinCanvas>(var canvas), it, i, s, texts);
     if shape.path == 0 {
         return win_no_shape();
     }
@@ -396,8 +398,10 @@ fn win_cached_shape(var canvas: WinCanvas, it: Overlay, i: i64, s: f64, texts: W
 }
 
 fn win_text_spot(it: Overlay, i: i64, s: f64) -> WinSpot {
-    var x = cast<f64>(it.x[i]) * s;
-    var y = cast<f64>(it.y[i]) * s;
+    let entries = overlay_page(it, i);
+    let entry = overlay_slot(i);
+    var x = cast<f64>(entries.x[entry]) * s;
+    var y = cast<f64>(entries.y[entry]) * s;
     if it.text_cell > 0 {
         x = math::round<f64>(x);
         y = math::round<f64>(y);
@@ -406,17 +410,19 @@ fn win_text_spot(it: Overlay, i: i64, s: f64) -> WinSpot {
 }
 
 fn win_text_look(canvas: WinCanvas, size: f64, it: Overlay, i: i64, s: f64) -> WinLook {
+    let entries = overlay_page(it, i);
+    let entry = overlay_slot(i);
     var line = 0.0;
-    if it.line[i] > 0 {
-        line = cast<f64>(it.line[i]) / 10.0 * s;
+    if entries.line[entry] > 0 {
+        line = cast<f64>(entries.line[entry]) / 10.0 * s;
     }
     var shadow_x = 0.0;
     var shadow_y = 0.0;
-    if it.shadow_x[i] != 0 or it.shadow_y[i] != 0 {
-        shadow_x = cast<f64>(it.shadow_x[i]) / 10.0 * s;
-        shadow_y = cast<f64>(it.shadow_y[i]) / 10.0 * s;
+    if entries.shadow_x[entry] != 0 or entries.shadow_y[entry] != 0 {
+        shadow_x = cast<f64>(entries.shadow_x[entry]) / 10.0 * s;
+        shadow_y = cast<f64>(entries.shadow_y[entry]) / 10.0 * s;
     }
-    return WinLook { bold: size * canvas.embolden, line: line, shadow_x: shadow_x, shadow_y: shadow_y, turn: cast<f64>(it.rot[i]) / 1000.0, sx: text_scale_x(it, i), sy: text_scale_y(it, i) };
+    return WinLook { bold: size * canvas.embolden, line: line, shadow_x: shadow_x, shadow_y: shadow_y, turn: cast<f64>(entries.rot[entry]) / 1000.0, sx: text_scale_x(it, i), sy: text_scale_y(it, i) };
 }
 
 fn win_bare(look: WinLook) -> WinLook {
@@ -481,9 +487,9 @@ fn win_cached_text_box(var canvas: WinCanvas, it: Overlay, i: i64, s: f64, texts
     if shape.slot < 0 {
         return empty_box();
     }
-    let r = win_text_reach(canvas, shape, it, i, s);
+    let r = win_text_reach(read_only<WinCanvas>(var canvas), shape, it, i, s);
     let at = win_text_spot(it, i, s);
-    return turned_box(canvas.width, canvas.height, at.x, at.y, it.rot[i], r.x0, r.y0, r.x1, r.y1);
+    return turned_box(canvas.width, canvas.height, at.x, at.y, overlay_page(it, i).rot[overlay_slot(i)], r.x0, r.y0, r.x1, r.y1);
 }
 
 fn win_place(g: usize, x: f64, y: f64, look: WinLook) -> void {
@@ -536,10 +542,12 @@ fn win_ruby_look(look: WinLook) -> WinLook {
 }
 
 fn win_draw_text_direct(canvas: WinCanvas, g: usize, shape: WinCachedShape, it: Overlay, i: i64, s: f64, at: WinSpot) -> void {
+    let entries = overlay_page(it, i);
+    let entry = overlay_slot(i);
     let look = win_text_look(canvas, shape.size, it, i, s);
     let rlook = win_ruby_look(look);
-    let alpha = cast<f64>(it.alpha[i]) / 1000.0;
-    let colors = [5]u32{ it.shadow[i], it.shadow[i], it.stroke[i], it.color[i], it.color[i] };
+    let alpha = cast<f64>(entries.alpha[entry]) / 1000.0;
+    let colors = [5]u32{ entries.shadow[entry], entries.shadow[entry], entries.stroke[entry], entries.color[entry], entries.color[entry] };
     let alphas = [5]f64{ alpha, alpha, alpha * 0.85, alpha, alpha };
     win_place(g, at.x, at.y, look);
     for 0..win_layers() |layer| {
@@ -574,16 +582,18 @@ fn win_text_icon_count(canvas: WinCanvas, shape: WinCachedShape) -> i64 {
 }
 
 fn win_draw_text_icons(canvas: WinCanvas, g: usize, shape: WinCachedShape, it: Overlay, i: i64) -> void {
+    let entries = overlay_page(it, i);
+    let entry = overlay_slot(i);
     let count = win_text_icon_count(canvas, shape);
     if count == 0 {
         return;
     }
     // SAFETY: icons holds 16 slots for each shape slot, from calloc.
     let icons = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const WinIconSlot>>(canvas.text_cache.icons), win_shape_slots() * 16);
-    let alpha = cast<f64>(it.alpha[i]) / 1000.0;
+    let alpha = cast<f64>(entries.alpha[entry]) / 1000.0;
     for 0..count |k| {
         let icon = icons[shape.slot * 16 + k];
-        win_draw_icon(g, canvas, icon.id, icon.x, icon.y, icon.w, icon.h, alpha, it.dash[i] == -1 or it.text_cell > 0);
+        win_draw_icon(g, canvas, icon.id, icon.x, icon.y, icon.w, icon.h, alpha, entries.dash[entry] == -1 or it.text_cell > 0);
     }
 }
 
@@ -846,8 +856,8 @@ fn win_glyph_key(canvas: WinCanvas, size: f64, s: f64, units: []u16, second: boo
 
 fn win_cached_glyph(var canvas: WinCanvas, units: []u16, size: f64, s: f64) -> WinGlyphSlot {
     let none = WinGlyphSlot { h1: 0, h2: 0, stamp: 0, path: 0, count: -1, x: 0.0, y: 0.0, w: 0.0, h: 0.0 };
-    let h1 = win_glyph_key(canvas, size, s, units, false);
-    let h2 = win_glyph_key(canvas, size, s, units, true);
+    let h1 = win_glyph_key(read_only<WinCanvas>(var canvas), size, s, units, false);
+    let h2 = win_glyph_key(read_only<WinCanvas>(var canvas), size, s, units, true);
     // SAFETY: glyphs holds win_glyph_slots() slots from calloc.
     let glyphs = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<WinGlyphSlot>>(canvas.text_cache.glyphs), win_glyph_slots());
     let start = win_way_start(h1, win_glyph_slots());
@@ -970,8 +980,8 @@ fn win_compose_mask(var canvas: WinCanvas, shape: WinCachedShape, it: Overlay, i
 }
 
 fn win_cached_mask(var canvas: WinCanvas, shape: WinCachedShape, it: Overlay, i: i64, s: f64, at: WinSpot, texts: Words) -> WinMask {
-    let look = win_text_look(canvas, shape.size, it, i, s);
-    let q = win_mask_spot(at, win_shape_plain(canvas, shape));
+    let look = win_text_look(read_only<WinCanvas>(var canvas), shape.size, it, i, s);
+    let q = win_mask_spot(at, win_shape_plain(read_only<WinCanvas>(var canvas), shape));
     let fx = q.x - math::floor<f64>(q.x);
     let fy = q.y - math::floor<f64>(q.y);
     let fields = win_look_fields(look, fx, fy);
@@ -1092,6 +1102,8 @@ fn win_put_mask(pixels: usize, width: i64, height: i64, area: PaintBox, left: i6
 }
 
 fn win_cached_draw_text(var canvas: WinCanvas, it: Overlay, i: i64, s: f64, texts: Words) -> void {
+    let entries = overlay_page(it, i);
+    let entry = overlay_slot(i);
     if text_hidden(it, i) {
         return;
     }
@@ -1106,11 +1118,11 @@ fn win_cached_draw_text(var canvas: WinCanvas, it: Overlay, i: i64, s: f64, text
     let g = canvas.graphics;
     let at = win_text_spot(it, i, s);
     var mask = win_no_mask();
-    if it.clip_w[i] < 0 {
+    if entries.clip_w[entry] < 0 {
         mask = win_cached_mask(var canvas, shape, it, i, s, at, texts);
     }
     if mask.data == 0 {
-        win_draw_text_direct(canvas, g, shape, it, i, s, at);
+        win_draw_text_direct(read_only<WinCanvas>(var canvas), g, shape, it, i, s, at);
         return;
     }
     // SAFETY: g is valid; flushing finishes the items before this one so the pixels can be written.
@@ -1119,17 +1131,17 @@ fn win_cached_draw_text(var canvas: WinCanvas, it: Overlay, i: i64, s: f64, text
     if g == canvas.light.graphics {
         pixels = canvas.light.pixels;
     }
-    let alpha = cast<f64>(it.alpha[i]) / 1000.0;
-    let colors = [5]u32{ it.shadow[i], it.shadow[i], it.stroke[i], it.color[i], it.color[i] };
+    let alpha = cast<f64>(entries.alpha[entry]) / 1000.0;
+    let colors = [5]u32{ entries.shadow[entry], entries.shadow[entry], entries.stroke[entry], entries.color[entry], entries.color[entry] };
     let alphas = [5]i64{ win_alpha_byte(alpha), win_alpha_byte(alpha), win_alpha_byte(alpha * 0.85), win_alpha_byte(alpha), win_alpha_byte(alpha) };
-    let q = win_mask_spot(at, win_shape_plain(canvas, shape));
+    let q = win_mask_spot(at, win_shape_plain(read_only<WinCanvas>(var canvas), shape));
     let left = cast<i64>(math::floor<f64>(q.x)) + mask.x;
     let top = cast<i64>(math::floor<f64>(q.y)) + mask.y;
     win_put_mask(pixels, canvas.width, canvas.height, canvas.area, left, top, mask, colors, alphas);
-    if win_text_icon_count(canvas, shape) > 0 {
-        let look = win_text_look(canvas, shape.size, it, i, s);
+    if win_text_icon_count(read_only<WinCanvas>(var canvas), shape) > 0 {
+        let look = win_text_look(read_only<WinCanvas>(var canvas), shape.size, it, i, s);
         win_place(g, at.x, at.y, look);
-        win_draw_text_icons(canvas, g, shape, it, i);
+        win_draw_text_icons(read_only<WinCanvas>(var canvas), g, shape, it, i);
     }
 }
 
@@ -1145,7 +1157,7 @@ fn win_prepare_texts(var canvas: WinCanvas, overlay: Overlay, texts: Words) -> v
     let started = win_now();
     var used = false;
     for 0..overlay.count |i| {
-        if !text_prepared(overlay, i) or (overlay.clip_w[i] >= 0 and text_picture(overlay, i) == 0) or text_hidden(overlay, i) {
+        if !text_prepared(overlay, i) or (overlay_page(overlay, i).clip_w[overlay_slot(i)] >= 0 and text_picture(overlay, i) == 0) or text_hidden(overlay, i) {
             continue;
         }
         if win_now() - started > win_prepare_budget() {

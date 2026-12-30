@@ -12,10 +12,6 @@ fn sheet_slots_kept() -> i64 {
     return 256;
 }
 
-fn sheet_tick() -> i64 {
-    return 8192;
-}
-
 fn line_slots() -> i64 {
     return 512;
 }
@@ -116,7 +112,10 @@ fn start_sheets(var canvas: Canvas) -> void {
     let addr = ensure_gpu_cache(var canvas);
     if addr != 0 {
         var cache = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<CanvasGpuCache>>(addr), 1);
-        cache[0].clock = (cache[0].clock / sheet_tick() + 1) * sheet_tick();
+        for 0..3 |k| {
+            cache[0].frame_start[3 - k] = cache[0].frame_start[2 - k];
+        }
+        cache[0].frame_start[0] = cache[0].clock + 1;
     }
 }
 
@@ -185,7 +184,7 @@ fn oldest_sheet(cache: []CanvasGpuCache, rows: []SheetRows, limit: i64) -> i64 {
 }
 
 fn done_tick(cache: []CanvasGpuCache) -> i64 {
-    return (cache[0].clock / sheet_tick() - 3) * sheet_tick();
+    return cache[0].frame_start[3];
 }
 
 fn spare_sheet(var cache: []CanvasGpuCache, var rows: []SheetRows, wide: i64, tall: i64) -> i64 {
@@ -337,25 +336,27 @@ fn ensure_scratch(var cache: []CanvasGpuCache, space: usize, width: i64, height:
 }
 
 fn text_quad_keys(canvas: Canvas, it: Overlay, i: i64, s: f64, t: TextLayout) -> [2]u64 {
+    let entries = overlay_page(it, i);
+    let entry = overlay_slot(i);
     let all = t.buffer.as_bytes();
     let fields = [18]u64{
         cast<u64>(t.name),
         float::bits(t.size),
-        cast<u64>(it.color[i]),
-        float::bits(cast<f64>(it.line[i]) / 10.0 * s),
-        cast<u64>(it.stroke[i]),
-        cast<u64>(it.shadow[i]),
-        float::bits(cast<f64>(it.shadow_x[i]) / 10.0 * s),
-        float::bits(cast<f64>(it.shadow_y[i]) / 10.0 * s),
-        cast<u64>(it.align[i]),
-        float::bits(cast<f64>(it.w[i]) * s),
-        cast<u64>(it.dash[i]),
+        cast<u64>(entries.color[entry]),
+        float::bits(cast<f64>(entries.line[entry]) / 10.0 * s),
+        cast<u64>(entries.stroke[entry]),
+        cast<u64>(entries.shadow[entry]),
+        float::bits(cast<f64>(entries.shadow_x[entry]) / 10.0 * s),
+        float::bits(cast<f64>(entries.shadow_y[entry]) / 10.0 * s),
+        cast<u64>(entries.align[entry]),
+        float::bits(cast<f64>(entries.w[entry]) * s),
+        cast<u64>(entries.dash[entry]),
         cast<u64>(it.text_cell),
         float::bits(text_scale_x(it, i)),
         float::bits(text_scale_y(it, i)),
         cast<u64>(canvas.image_epoch),
         cast<u64>(t.lines),
-        cast<u64>(it.line_step[i]),
+        cast<u64>(entries.line_step[entry]),
         cast<u64>(t.length),
     };
     let view = fields.as_slice();
@@ -378,20 +379,22 @@ struct Drawn {
 }
 
 fn draw_text_scratch(o: Objc, canvas: Canvas, var cache: []CanvasGpuCache, it: Overlay, i: i64, s: f64, t: TextLayout, phase: CGPoint) -> Drawn {
+    let entries = overlay_page(it, i);
+    let entry = overlay_slot(i);
     let all = t.buffer.as_bytes();
     let sx = text_scale_x(it, i);
     let sy = text_scale_y(it, i);
-    let line_w = cast<f64>(it.line[i]) / 10.0 * s;
-    let sh_x = cast<f64>(it.shadow_x[i]) / 10.0 * s;
-    let sh_y = cast<f64>(it.shadow_y[i]) / 10.0 * s;
+    let line_w = cast<f64>(entries.line[entry]) / 10.0 * s;
+    let sh_x = cast<f64>(entries.shadow_x[entry]) / 10.0 * s;
+    let sh_y = cast<f64>(entries.shadow_y[entry]) / 10.0 * s;
     var widest = 0.0;
     for 0..t.lines |k| {
         widest = math::max<f64>(widest, rich_width(o, canvas, t.name, all[t.starts[k]..t.ends[k]], t.size));
     }
     var x0 = -widest / 2.0;
-    if it.align[i] == 0 {
+    if entries.align[entry] == 0 {
         x0 = 0.0;
-    } else if it.align[i] == 2 {
+    } else if entries.align[entry] == 2 {
         x0 = -widest;
     }
     let top = -cast<f64>(t.lines - 1) * t.size * text_line_step(it, i) / 2.0;
@@ -403,7 +406,7 @@ fn draw_text_scratch(o: Objc, canvas: Canvas, var cache: []CanvasGpuCache, it: O
         up = up - t.size * 0.42;
     }
     var down = top + cast<f64>(t.lines - 1) * t.size * text_line_step(it, i) + t.size * 0.55 + grow;
-    if it.shadow_x[i] != 0 or it.shadow_y[i] != 0 {
+    if entries.shadow_x[entry] != 0 or entries.shadow_y[entry] != 0 {
         left = math::min<f64>(left, left + sh_x);
         right = math::max<f64>(right, right + sh_x);
         up = math::min<f64>(up, up + sh_y);
@@ -428,6 +431,8 @@ fn draw_text_scratch(o: Objc, canvas: Canvas, var cache: []CanvasGpuCache, it: O
 }
 
 fn cached_text_quad(o: Objc, gpu: Gpu, var target: Canvas, it: Overlay, i: i64, s: f64, texts: Words, raw: ViewerText) -> SheetQuad {
+    let entries = overlay_page(it, i);
+    let entry = overlay_slot(i);
     let addr = ensure_gpu_cache(var target);
     let canvas = read_only<Canvas>(var target);
     if addr == 0 or text_hidden(it, i) {
@@ -441,11 +446,11 @@ fn cached_text_quad(o: Objc, gpu: Gpu, var target: Canvas, it: Overlay, i: i64, 
     var at_y = t.at_y;
     if it.grid > 0 {
         let step = cast<f64>(canvas.height) / cast<f64>(it.grid);
-        at_x = ov_on_grid(cast<f64>(it.x[i]) * s, step);
-        at_y = ov_on_grid(cast<f64>(it.y[i]) * s, step);
+        at_x = ov_on_grid(cast<f64>(entries.x[entry]) * s, step);
+        at_y = ov_on_grid(cast<f64>(entries.y[entry]) * s, step);
     }
     var phase = CGPoint { x: 0.0, y: 0.0 };
-    if it.rot[i] == 0 {
+    if entries.rot[entry] == 0 {
         let x = math::round<f64>(at_x * 4.0) / 4.0;
         let y = math::round<f64>(at_y * 4.0) / 4.0;
         at_x = math::floor<f64>(x);
@@ -455,7 +460,7 @@ fn cached_text_quad(o: Objc, gpu: Gpu, var target: Canvas, it: Overlay, i: i64, 
     var cache = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<CanvasGpuCache>>(addr), 1);
     var rows = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<SheetRows>>(sheet_rows_at(addr)), 1);
     let base = text_quad_keys(canvas, it, i, s, t);
-    let turned = it.rot[i] != 0;
+    let turned = entries.rot[entry] != 0;
     let phase_key = if turned { cast<u64>(64) } else { cast<u64>(phase.x * 4.0 + phase.y * 16.0) };
     let keys = [2]u64{ fnv_mix(base[0], phase_key), fnv_mix(base[1], phase_key) };
     var k = find_sheet(var cache, var rows, keys);
@@ -486,6 +491,8 @@ fn picture_text_quad(o: Objc, gpu: Gpu, var canvas: Canvas, it: Overlay, i: i64,
 }
 
 fn picture_item_quad(o: Objc, gpu: Gpu, canvas: Canvas, it: Overlay, i: i64, item: Overlay, s: f64, texts: Words, raw: ViewerText, addr: usize) -> SheetQuad {
+    let entries = overlay_page(it, i);
+    let entry = overlay_slot(i);
     let t = text_layout(o, canvas, item, 0, s, texts, raw);
     if t.length == 0 {
         return no_quad();
@@ -498,8 +505,8 @@ fn picture_item_quad(o: Objc, gpu: Gpu, canvas: Canvas, it: Overlay, i: i64, ite
     var at_y = picture_spot_y(it, i, s);
     if it.grid > 0 {
         let grid = cast<f64>(canvas.height) / cast<f64>(it.grid);
-        at_x = ov_on_grid(cast<f64>(it.x[i]) * s, grid);
-        at_y = ov_on_grid(cast<f64>(it.y[i]) * s, grid);
+        at_x = ov_on_grid(cast<f64>(entries.x[entry]) * s, grid);
+        at_y = ov_on_grid(cast<f64>(entries.y[entry]) * s, grid);
     }
     var cache = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<CanvasGpuCache>>(addr), 1);
     var rows = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<SheetRows>>(sheet_rows_at(addr)), 1);
@@ -559,21 +566,23 @@ fn picture_level_pixels(data: usize, row: i64, w: i64, h: i64, level: i64) -> us
 }
 
 fn drawn_item_keys(canvas: Canvas, it: Overlay, i: i64, s: f64) -> [2]u64 {
+    let entries = overlay_page(it, i);
+    let entry = overlay_slot(i);
     let fields = [18]u64{
-        cast<u64>(it.kind[i]),
-        cast<u64>(it.x[i]),
-        cast<u64>(it.y[i]),
-        cast<u64>(it.w[i]),
-        cast<u64>(it.h[i]),
-        cast<u64>(it.rot[i]),
-        cast<u64>(it.color[i]),
-        cast<u64>(it.alpha[i]),
-        cast<u64>(it.alpha2[i]),
-        cast<u64>(it.line[i]),
-        cast<u64>(it.line2[i]),
-        cast<u64>(it.stroke[i]),
-        cast<u64>(it.dash[i]),
-        cast<u64>(it.arg_count[i]),
+        cast<u64>(entries.kind[entry]),
+        cast<u64>(entries.x[entry]),
+        cast<u64>(entries.y[entry]),
+        cast<u64>(entries.w[entry]),
+        cast<u64>(entries.h[entry]),
+        cast<u64>(entries.rot[entry]),
+        cast<u64>(entries.color[entry]),
+        cast<u64>(entries.alpha[entry]),
+        cast<u64>(entries.alpha2[entry]),
+        cast<u64>(entries.line[entry]),
+        cast<u64>(entries.line2[entry]),
+        cast<u64>(entries.stroke[entry]),
+        cast<u64>(entries.dash[entry]),
+        cast<u64>(entries.arg_count[entry]),
         float::bits(s),
         cast<u64>(canvas.width),
         cast<u64>(canvas.height),
@@ -581,12 +590,14 @@ fn drawn_item_keys(canvas: Canvas, it: Overlay, i: i64, s: f64) -> [2]u64 {
     };
     let view = fields.as_slice();
     var keys = hash_fields([2]u64{ 4695981039346656037, 7099511628211000001 }, view);
-    let from = cast<i64>(it.arg_from[i]);
-    if it.kind[i] == 9 and from >= 0 {
-        let count = math::min<i64>(cast<i64>(it.arg_count[i]), it.args_used - from);
+    let from = cast<i64>(entries.arg_from[entry]);
+    if entries.kind[entry] == 9 and from >= 0 {
+        let count = math::min<i64>(cast<i64>(entries.arg_count[entry]), it.args_used - from);
         for from..from + math::max<i64>(count, 0) |k| {
-            keys[0] = fnv_mix(fnv_mix(keys[0], cast<u64>(it.arg_value[k])), cast<u64>(it.arg_extra[k]));
-            keys[1] = fnv_mix(fnv_mix(keys[1], cast<u64>(it.arg_extra[k])), cast<u64>(it.arg_value[k]));
+            let entries = overlay_page(it, k);
+            let entry = overlay_slot(k);
+            keys[0] = fnv_mix(fnv_mix(keys[0], cast<u64>(entries.arg_value[entry])), cast<u64>(entries.arg_extra[entry]));
+            keys[1] = fnv_mix(fnv_mix(keys[1], cast<u64>(entries.arg_extra[entry])), cast<u64>(entries.arg_value[entry]));
         }
     }
     return keys;
@@ -611,7 +622,7 @@ fn cached_item_quad(o: Objc, gpu: Gpu, var target: Canvas, it: Overlay, i: i64, 
         let g = cache[0].scratch_ctx;
         unsafe CGContextSaveGState(g);
         unsafe CGContextTranslateCTM(g, -cast<f64>(b.x0), -cast<f64>(b.y0));
-        let kind = it.kind[i];
+        let kind = overlay_page(it, i).kind[overlay_slot(i)];
         if kind == 9 {
             draw_polygon(g, it, i, s);
         } else if kind == 2 {

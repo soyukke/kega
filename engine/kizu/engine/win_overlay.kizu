@@ -208,6 +208,7 @@ pub struct WinCanvas {
     // WHY: 全体を塗り直すコマでも、前のコマから変わらない先頭の部品を塗った絵を覚えておき、その上だけを塗る。動かない部品が多いと GDI+ で毎コマ全部を塗り直すのが垂直同期に間に合わない。
     under: usize,
     under_count: i64,
+    panorama_count: i64,
     under_used: bool,
     // WHY: 変わらない矩形・線・画像などを、何も無い所に塗った絵として部品ごとに覚えて CPU で重ねる (win_layers.kizu)。毎コマ変わる部品が下にあっても、上の動かない部品を GDI+ で毎コマ塗り直さない。
     layers: WinLayers,
@@ -285,7 +286,7 @@ pub fn new_win_canvas() -> WinCanvas {
         share = cast<f64>(ascent[0].value % 65536) / cast<f64>(em[0].value % 65536);
     }
     let cap = win_cap(family.value, win_bold(), format[0].value, share);
-    return WinCanvas { pixels: 0, width: 0, height: 0, bitmap: 0, graphics: 0, family: family.value, format: format[0].value, ascent: share, cap: cap, style: win_bold(), embolden: 0.06, font_data: 0, font_bytes: 0, shade: WinShade { pixels: 0, bitmap: 0, graphics: 0, width: 0, height: 0, alpha: -1 }, images: [512]usize{}, streams: [512]usize{}, image_names: win_no_icon_name, image_total: 0, language: win_first_language(), base_family: family.value, base_ascent: share, base_cap: 0.0, base_style: win_bold(), base_embolden: 0.06, base_font_data: 0, base_font_bytes: 0, photos: [8]usize{}, photo_pixels: [8]usize{}, photo_w: [8]i64{}, photo_h: [8]i64{}, views: [4]usize{}, view_pixels: [4]usize{}, view_w: [4]i64{}, view_h: [4]i64{}, view_active: [4]bool{}, stand_in: 0, stand_in_pixels: 0, system_face: WinFace { family: family.value, collection: 0, ascent: share, cap: cap, style: win_bold(), embolden: 0.06, data: 0, bytes: 0 }, more: [4]WinFace{ no_win_face(), no_win_face(), no_win_face(), no_win_face() }, more_keys: [4]i64{}, face_cache: [8]WinFace{ no_win_face(), no_win_face(), no_win_face(), no_win_face(), no_win_face(), no_win_face(), no_win_face(), no_win_face() }, face_keys: [8]i64{}, face_count: 0, light: WinSurface { pixels: 0, bitmap: 0, graphics: 0 }, painted: new_painted(), text_cache: new_win_text_cache(), text_epoch: 0, area: empty_box(), under: 0, under_count: 0, under_used: false, layers: new_win_layers(), only: -1, rects: new_win_rects(), pictures: new_win_pictures(), warps: new_win_warps(), clock: new_paint_clock(), line_widths: host_widths_open(), gdi_dirty: true };
+    return WinCanvas { pixels: 0, width: 0, height: 0, bitmap: 0, graphics: 0, family: family.value, format: format[0].value, ascent: share, cap: cap, style: win_bold(), embolden: 0.06, font_data: 0, font_bytes: 0, shade: WinShade { pixels: 0, bitmap: 0, graphics: 0, width: 0, height: 0, alpha: -1 }, images: [512]usize{}, streams: [512]usize{}, image_names: win_no_icon_name, image_total: 0, language: win_first_language(), base_family: family.value, base_ascent: share, base_cap: 0.0, base_style: win_bold(), base_embolden: 0.06, base_font_data: 0, base_font_bytes: 0, photos: [8]usize{}, photo_pixels: [8]usize{}, photo_w: [8]i64{}, photo_h: [8]i64{}, views: [4]usize{}, view_pixels: [4]usize{}, view_w: [4]i64{}, view_h: [4]i64{}, view_active: [4]bool{}, stand_in: 0, stand_in_pixels: 0, system_face: WinFace { family: family.value, collection: 0, ascent: share, cap: cap, style: win_bold(), embolden: 0.06, data: 0, bytes: 0 }, more: [4]WinFace{ no_win_face(), no_win_face(), no_win_face(), no_win_face() }, more_keys: [4]i64{}, face_cache: [8]WinFace{ no_win_face(), no_win_face(), no_win_face(), no_win_face(), no_win_face(), no_win_face(), no_win_face(), no_win_face() }, face_keys: [8]i64{}, face_count: 0, light: WinSurface { pixels: 0, bitmap: 0, graphics: 0 }, painted: new_painted(), text_cache: new_win_text_cache(), text_epoch: 0, area: empty_box(), under: 0, under_count: 0, panorama_count: 0, under_used: false, layers: new_win_layers(), only: -1, rects: new_win_rects(), pictures: new_win_pictures(), warps: new_win_warps(), clock: new_paint_clock(), line_widths: host_widths_open(), gdi_dirty: true };
 }
 
 fn win_first_language() -> i64 {
@@ -383,7 +384,7 @@ fn win_load_face(var canvas: WinCanvas, font: GameFont) -> void {
     canvas.font_data = loaded.data;
     canvas.font_bytes = loaded.size;
     if canvas.face_count < 8 {
-        var face = win_face_now(canvas);
+        var face = win_face_now(read_only<WinCanvas>(var canvas));
         face.collection = collection[0].value;
         canvas.face_keys[canvas.face_count] = key;
         canvas.face_cache[canvas.face_count] = face;
@@ -402,7 +403,7 @@ fn win_font_key(font: GameFont) -> i64 {
 pub fn win_canvas_more_fonts(var canvas: WinCanvas, fonts: fn(i64, i64) -> GameFont, count: i64, language: i64) -> void {
     painted_forget(var canvas.painted);
     canvas.text_epoch = canvas.text_epoch + 1;
-    let keep = win_face_now(canvas);
+    let keep = win_face_now(read_only<WinCanvas>(var canvas));
     for 1..max_fonts() |id| {
         if id > count {
             canvas.more[id] = no_win_face();
@@ -422,7 +423,7 @@ pub fn win_canvas_more_fonts(var canvas: WinCanvas, fonts: fn(i64, i64) -> GameF
         canvas.family = 0;
         win_load_face(var canvas, font);
         if canvas.family != 0 {
-            canvas.more[id] = win_face_now(canvas);
+            canvas.more[id] = win_face_now(read_only<WinCanvas>(var canvas));
             canvas.more_keys[id] = key;
         }
         win_face_use(var canvas, keep);
@@ -526,6 +527,7 @@ pub fn win_paint_canvas(var canvas: WinCanvas, width: i64, height: i64, overlay:
         canvas.clock.mode = paint_mode_kept();
         return;
     }
+    canvas.panorama_count = win_gpu_panorama_count(overlay);
     painted_start(var canvas.painted);
     canvas.under_used = false;
     canvas.layers.used = 0;
@@ -850,26 +852,43 @@ fn win_keep_under(var canvas: WinCanvas, count: i64) -> void {
 }
 
 fn win_paint_item(var canvas: WinCanvas, overlay: Overlay, i: i64, s: f64, texts: Words, area: PaintBox) -> void {
+    let entries = overlay_page(overlay, i);
+    let entry = overlay_slot(i);
     if !canvas.clock.on {
         win_paint_one(var canvas, overlay, i, s, texts, area);
         return;
     }
-    if overlay.alpha[i] <= 0 and overlay.alpha2[i] <= 0 {
+    if entries.alpha[entry] <= 0 and entries.alpha2[entry] <= 0 {
         return;
     }
     let started = win_now();
     win_paint_one(var canvas, overlay, i, s, texts, area);
-    paint_clock_add(var canvas.clock, cast<i64>(overlay.kind[i]), win_now() - started);
+    paint_clock_add(var canvas.clock, cast<i64>(entries.kind[entry]), win_now() - started);
 }
 
 fn win_paint_one(var canvas: WinCanvas, overlay: Overlay, i: i64, s: f64, texts: Words, area: PaintBox) -> void {
-    if i < win_gpu_panorama_count(overlay) {
+    let entries = overlay_page(overlay, i);
+    let entry = overlay_slot(i);
+    if i < canvas.panorama_count {
         return;
     }
-    if overlay.alpha[i] <= 0 and overlay.alpha2[i] <= 0 {
+    if entries.alpha[entry] <= 0 and entries.alpha2[entry] <= 0 {
         return;
     }
-    if overlay.blend[i] != 1 {
+    if canvas.rects.on and entries.kind[entry] == 1 and entries.line[entry] == 0 and entries.line2[entry] == 0 and entries.alpha[entry] == entries.alpha2[entry] and win_rect_shape_plain(overlay, i) {
+        let w = cast<f64>(entries.w[entry]) * s;
+        let h = cast<f64>(entries.h[entry]) * s;
+        if w * h < cast<f64>(win_rect_least()) {
+            let x = cast<f32>(cast<f64>(entries.x[entry]) * s) - cast<f32>(w / 2.0);
+            let y = cast<f32>(cast<f64>(entries.y[entry]) * s) - cast<f32>(h / 2.0);
+            let brush = win_brush(entries.color[entry], cast<f64>(entries.alpha[entry]) / 1000.0);
+            unsafe GdipFillRectangle(canvas.graphics, brush, x, y, cast<f32>(w), cast<f32>(h));
+            win_drop_brush(brush);
+            canvas.gdi_dirty = true;
+            return;
+        }
+    }
+    if entries.blend[entry] != 1 {
         if !win_layer_paint(var canvas, overlay, i, s, texts, area) {
             win_draw_item(var canvas, overlay, i, s, texts);
         }
@@ -913,10 +932,12 @@ fn win_flush_gdi(var canvas: WinCanvas) -> void {
 }
 
 fn win_draw_item(var canvas: WinCanvas, overlay: Overlay, i: i64, s: f64, texts: Words) -> void {
-    let kind = overlay.kind[i];
+    let entries = overlay_page(overlay, i);
+    let entry = overlay_slot(i);
+    let kind = entries.kind[entry];
     if kind == 6 or kind == 8 {
-        let id = cast<i64>(overlay.text[i]);
-        let image = win_picture_of(canvas, id);
+        let id = cast<i64>(entries.text[entry]);
+        let image = win_picture_of(read_only<WinCanvas>(var canvas), id);
         if image == 0 {
             return;
         }
@@ -936,9 +957,9 @@ fn win_draw_item(var canvas: WinCanvas, overlay: Overlay, i: i64, s: f64, texts:
     var state = [1]WinOut{ WinOut { value: 0 } };
     // SAFETY: g is valid; every save is restored below.
     unsafe GdipSaveGraphics(g, ffi_mut_slot_ptr<WinOut>(var state));
-    if overlay.clip_w[i] >= 0 {
+    if entries.clip_w[entry] >= 0 {
         // SAFETY: g is saved for this item; clipping uses stage coordinates before its transform.
-        unsafe GdipSetClipRect(g, cast<f32>(cast<f64>(overlay.clip_x[i]) * s), cast<f32>(cast<f64>(overlay.clip_y[i]) * s), cast<f32>(cast<f64>(overlay.clip_w[i]) * s), cast<f32>(cast<f64>(overlay.clip_h[i]) * s), 1);
+        unsafe GdipSetClipRect(g, cast<f32>(cast<f64>(entries.clip_x[entry]) * s), cast<f32>(cast<f64>(entries.clip_y[entry]) * s), cast<f32>(cast<f64>(entries.clip_w[entry]) * s), cast<f32>(cast<f64>(entries.clip_h[entry]) * s), 1);
     }
     if kind == 1 {
         if !win_plain_rect(var canvas, overlay, i, s) {
@@ -953,7 +974,7 @@ fn win_draw_item(var canvas: WinCanvas, overlay: Overlay, i: i64, s: f64, texts:
         win_cached_draw_text(var canvas, overlay, i, s, texts);
         win_face_use(var canvas, keep);
     } else if kind == 5 {
-        win_fit_shade(var canvas, overlay.alpha[i]);
+        win_fit_shade(var canvas, entries.alpha[entry]);
         // SAFETY: g and the shade's bitmap are valid; the bitmap is as large as the canvas.
         unsafe GdipDrawImageRectI(g, canvas.shade.bitmap, 0, 0, cast<i32>(canvas.width), cast<i32>(canvas.height));
     } else if kind == 6 or kind == 8 {
@@ -971,18 +992,20 @@ fn win_draw_item(var canvas: WinCanvas, overlay: Overlay, i: i64, s: f64, texts:
 }
 
 fn win_draw_polygon(g: usize, it: Overlay, i: i64, s: f64, only: i64) -> void {
-    let from = cast<i64>(it.arg_from[i]);
-    let count = cast<i64>(it.arg_count[i]);
+    let entries = overlay_page(it, i);
+    let entry = overlay_slot(i);
+    let from = cast<i64>(entries.arg_from[entry]);
+    let count = cast<i64>(entries.arg_count[entry]);
     if from < 0 or count < 3 or count > max_polygon_points() or from + count > it.args_used {
         return;
     }
-    win_move(g, cast<f64>(it.x[i]) * s, cast<f64>(it.y[i]) * s);
-    win_turn(g, it.rot[i]);
+    win_move(g, cast<f64>(entries.x[entry]) * s, cast<f64>(entries.y[entry]) * s);
+    win_turn(g, entries.rot[entry]);
     var points = [128]f32{};
     for 0..count |k| {
         let at = from + k;
-        points[k * 2] = cast<f32>(cast<f64>(it.arg_value[at]) * s);
-        points[k * 2 + 1] = cast<f32>(cast<f64>(it.arg_extra[at]) * s);
+        points[k * 2] = cast<f32>(cast<f64>(overlay_argument(it, at).value) * s);
+        points[k * 2 + 1] = cast<f32>(cast<f64>(overlay_argument(it, at).extra) * s);
     }
     var made = [1]WinOut{ WinOut { value: 0 } };
     // SAFETY: plain call (FillModeWinding 1 matches Canvas2D and CoreGraphics).
@@ -994,16 +1017,16 @@ fn win_draw_polygon(g: usize, it: Overlay, i: i64, s: f64, only: i64) -> void {
     let view = points.as_slice();
     // SAFETY: points holds count PointF values for the call.
     unsafe GdipAddPathPolygon(path, win_address_f32(view), cast<i32>(count));
-    if it.alpha[i] > 0 and only != 1 {
-        let brush = win_brush(it.color[i], cast<f64>(it.alpha[i]) / 1000.0);
+    if entries.alpha[entry] > 0 and only != 1 {
+        let brush = win_brush(entries.color[entry], cast<f64>(entries.alpha[entry]) / 1000.0);
         win_fill(g, brush, path);
         win_drop_brush(brush);
     }
-    if it.line[i] > 0 and it.alpha2[i] > 0 and only != 0 {
-        let width = cast<f64>(it.line[i]) / 10.0 * s;
-        let pen = win_pen(it.stroke[i], cast<f64>(it.alpha2[i]) / 1000.0, width, 0, 2);
-        if it.dash[i] > 0 {
-            win_dash(pen, cast<f64>(it.dash[i]) * s, width);
+    if entries.line[entry] > 0 and entries.alpha2[entry] > 0 and only != 0 {
+        let width = cast<f64>(entries.line[entry]) / 10.0 * s;
+        let pen = win_pen(entries.stroke[entry], cast<f64>(entries.alpha2[entry]) / 1000.0, width, 0, 2);
+        if entries.dash[entry] > 0 {
+            win_dash(pen, cast<f64>(entries.dash[entry]) * s, width);
         }
         win_stroke(g, pen, path);
         win_drop_pen(pen);
@@ -1012,18 +1035,20 @@ fn win_draw_polygon(g: usize, it: Overlay, i: i64, s: f64, only: i64) -> void {
 }
 
 fn win_draw_ring(g: usize, it: Overlay, i: i64, s: f64) -> void {
-    let share = math::min<f64>(cast<f64>(it.a[i]) / 10000.0, 1.0);
+    let entries = overlay_page(it, i);
+    let entry = overlay_slot(i);
+    let share = math::min<f64>(cast<f64>(entries.a[entry]) / 10000.0, 1.0);
     if share <= 0.0 {
         return;
     }
-    let r = cast<f64>(it.w[i]) * s;
-    let x = cast<f64>(it.x[i]) * s;
-    let y = cast<f64>(it.y[i]) * s;
+    let r = cast<f64>(entries.w[entry]) * s;
+    let x = cast<f64>(entries.x[entry]) * s;
+    let y = cast<f64>(entries.y[entry]) * s;
     let path = win_new_path();
-    let start = -90.0 + cast<f64>(it.rot[i]) / 1000.0 * 180.0 / 3.141592653589793;
+    let start = -90.0 + cast<f64>(entries.rot[entry]) / 1000.0 * 180.0 / 3.141592653589793;
     // SAFETY: path is valid.
     unsafe GdipAddPathArc(path, cast<f32>(x - r), cast<f32>(y - r), cast<f32>(r * 2.0), cast<f32>(r * 2.0), cast<f32>(start), cast<f32>(360.0 * share));
-    let pen = win_pen(it.color[i], cast<f64>(it.alpha[i]) / 1000.0, cast<f64>(it.line[i]) / 10.0 * s, 0, 0);
+    let pen = win_pen(entries.color[entry], cast<f64>(entries.alpha[entry]) / 1000.0, cast<f64>(entries.line[entry]) / 10.0 * s, 0, 0);
     win_stroke(g, pen, path);
     win_drop_pen(pen);
     win_drop_path(path);
@@ -1181,6 +1206,7 @@ pub fn win_canvas_release_views(var canvas: WinCanvas) -> void {
 }
 
 pub fn win_close_canvas(var canvas: WinCanvas) -> void {
+    painted_close(var canvas.painted);
     win_drop_surface(canvas.pixels, canvas.bitmap, canvas.graphics);
     canvas.pixels = 0;
     canvas.bitmap = 0;
@@ -1278,12 +1304,14 @@ pub fn win_canvas_photo_stand_in(var canvas: WinCanvas) -> void {
 }
 
 fn win_draw_image(g: usize, var canvas: WinCanvas, it: Overlay, i: i64, s: f64) -> void {
-    let id = cast<i64>(it.text[i]);
-    let image = win_picture_of(canvas, id);
+    let entries = overlay_page(it, i);
+    let entry = overlay_slot(i);
+    let id = cast<i64>(entries.text[entry]);
+    let image = win_picture_of(read_only<WinCanvas>(var canvas), id);
     if image == 0 {
         return;
     }
-    if it.kind[i] == 8 {
+    if entries.kind[entry] == 8 {
         if win_image_polygon_cpu(var canvas, image, it, i, s) {
             return;
         }
@@ -1303,36 +1331,36 @@ fn win_draw_image(g: usize, var canvas: WinCanvas, it: Overlay, i: i64, s: f64) 
     var attributes = [1]WinOut{ WinOut { value: 0 } };
     // SAFETY: attributes receives a new object, disposed below.
     unsafe GdipCreateImageAttributes(ffi_mut_slot_ptr<WinOut>(var attributes));
-    let color = cast<i64>(it.color[i]);
+    let color = cast<i64>(entries.color[entry]);
     var matrix = [25]f32{};
     matrix[0] = cast<f32>(cast<f64>((color / 65536) % 256) / 255.0);
     matrix[6] = cast<f32>(cast<f64>((color / 256) % 256) / 255.0);
     matrix[12] = cast<f32>(cast<f64>(color % 256) / 255.0);
-    matrix[18] = cast<f32>(cast<f64>(it.alpha[i]) / 1000.0);
+    matrix[18] = cast<f32>(cast<f64>(entries.alpha[entry]) / 1000.0);
     matrix[24] = cast<f32>(1.0);
     let matrix_view = matrix.as_slice();
     // SAFETY: matrix holds the 5x5 color matrix and outlives the call.
     unsafe GdipSetImageAttributesColorMatrix(attributes[0].value, 0, 1, win_address_f32(matrix_view), 0, 0);
     // SAFETY: attributes is valid.
     unsafe GdipSetImageAttributesWrapMode(attributes[0].value, 3, 0, 0);
-    let w = cast<f64>(it.w[i]) * s;
-    let h = cast<f64>(it.h[i]) * s;
-    win_move(g, cast<f64>(it.x[i]) * s, cast<f64>(it.y[i]) * s);
-    win_turn(g, it.rot[i]);
-    if it.flip[i] != 0 {
+    let w = cast<f64>(entries.w[entry]) * s;
+    let h = cast<f64>(entries.h[entry]) * s;
+    win_move(g, cast<f64>(entries.x[entry]) * s, cast<f64>(entries.y[entry]) * s);
+    win_turn(g, entries.rot[entry]);
+    if entries.flip[entry] != 0 {
         var flip_x = 1.0;
         var flip_y = 1.0;
-        if it.flip[i] % 2 == 1 {
+        if entries.flip[entry] % 2 == 1 {
             flip_x = -1.0;
         }
-        if it.flip[i] >= 2 {
+        if entries.flip[entry] >= 2 {
             flip_y = -1.0;
         }
         // SAFETY: g is valid.
         unsafe GdipScaleWorldTransform(g, cast<f32>(flip_x), cast<f32>(flip_y), 0);
     }
     var mode: i32 = 7;
-    if it.dash[i] == -1 {
+    if entries.dash[entry] == -1 {
         mode = 5;
     }
     // SAFETY: g is valid.
@@ -1341,14 +1369,14 @@ fn win_draw_image(g: usize, var canvas: WinCanvas, it: Overlay, i: i64, s: f64) 
     var sy = 0.0;
     var sw = cast<f64>(cast<u64>(width[0].value) % 4294967296);
     var sh = cast<f64>(cast<u64>(height[0].value) % 4294967296);
-    if it.c[i] > 0 {
-        sx = cast<f64>(it.a[i]);
-        sy = cast<f64>(it.b[i]);
-        sw = cast<f64>(it.c[i]);
-        sh = cast<f64>(it.name[i]);
+    if entries.c[entry] > 0 {
+        sx = cast<f64>(entries.a[entry]);
+        sy = cast<f64>(entries.b[entry]);
+        sw = cast<f64>(entries.c[entry]);
+        sh = cast<f64>(entries.name[entry]);
     }
     // SAFETY: g, image and attributes are valid GDI+ objects.
-    if it.kind[i] == 8 {
+    if entries.kind[entry] == 8 {
         win_image_polygon(g, image, attributes[0].value, it, i, s, cast<f32>(sw), cast<f32>(sh));
     } else {
         // SAFETY: the live graphics, image and attributes belong to the current draw; local buffers outlive the call.
@@ -1359,8 +1387,10 @@ fn win_draw_image(g: usize, var canvas: WinCanvas, it: Overlay, i: i64, s: f64) 
 }
 
 fn win_image_polygon(g: usize, image: usize, attributes: usize, it: Overlay, i: i64, s: f64, w: f32, h: f32) -> void {
-    for 0..(cast<i64>(it.arg_count[i]) / 6) |k| {
-        let at = cast<i64>(it.arg_from[i]) + k * 6;
+    let entries = overlay_page(it, i);
+    let entry = overlay_slot(i);
+    for 0..(cast<i64>(entries.arg_count[entry]) / 6) |k| {
+        let at = cast<i64>(entries.arg_from[entry]) + k * 6;
         let p = read_vertex(it, at);
         let q = read_vertex(it, at + 2);
         let r = read_vertex(it, at + 4);
@@ -1429,20 +1459,22 @@ fn win_box_path(w: f64, h: f64, radius: f64) -> usize {
 }
 
 fn win_draw_rect(g: usize, it: Overlay, i: i64, s: f64, only: i64) -> void {
-    let w = cast<f64>(it.w[i]) * s;
-    let h = cast<f64>(it.h[i]) * s;
-    win_move(g, cast<f64>(it.x[i]) * s, cast<f64>(it.y[i]) * s);
-    win_turn(g, it.rot[i]);
+    let entries = overlay_page(it, i);
+    let entry = overlay_slot(i);
+    let w = cast<f64>(entries.w[entry]) * s;
+    let h = cast<f64>(entries.h[entry]) * s;
+    win_move(g, cast<f64>(entries.x[entry]) * s, cast<f64>(entries.y[entry]) * s);
+    win_turn(g, entries.rot[entry]);
     var radius = 0.0;
-    if it.line2[i] > 0 {
-        radius = math::min<f64>(cast<f64>(it.line2[i]) * s, math::min<f64>(w, h) / 2.0);
+    if entries.line2[entry] > 0 {
+        radius = math::min<f64>(cast<f64>(entries.line2[entry]) * s, math::min<f64>(w, h) / 2.0);
     }
     let path = win_box_path(w, h, radius);
     if only != 1 {
         win_fill_rect(g, it, i, h, path);
     }
-    if it.line[i] > 0 and only != 0 {
-        let pen = win_pen(it.stroke[i], cast<f64>(math::max<i32>(it.alpha[i], it.alpha2[i])) / 1000.0, cast<f64>(it.line[i]) / 10.0 * s, 0, 0);
+    if entries.line[entry] > 0 and only != 0 {
+        let pen = win_pen(entries.stroke[entry], cast<f64>(math::max<i32>(entries.alpha[entry], entries.alpha2[entry])) / 1000.0, cast<f64>(entries.line[entry]) / 10.0 * s, 0, 0);
         win_stroke(g, pen, path);
         win_drop_pen(pen);
     }
@@ -1450,18 +1482,20 @@ fn win_draw_rect(g: usize, it: Overlay, i: i64, s: f64, only: i64) -> void {
 }
 
 fn win_fill_rect(g: usize, it: Overlay, i: i64, h: f64, path: usize) -> void {
+    let entries = overlay_page(it, i);
+    let entry = overlay_slot(i);
     var brush: usize = 0;
-    if it.alpha2[i] != it.alpha[i] {
+    if entries.alpha2[entry] != entries.alpha[entry] {
         var from = [2]f32{ cast<f32>(0.0), cast<f32>(-h / 2.0) };
         var to = [2]f32{ cast<f32>(0.0), cast<f32>(h / 2.0) };
         let from_view = from.as_slice();
         let to_view = to.as_slice();
         var made = [1]WinOut{ WinOut { value: 0 } };
         // SAFETY: from and to are PointF.
-        unsafe GdipCreateLineBrush(win_address_f32(from_view), win_address_f32(to_view), win_argb(it.color[i], cast<f64>(it.alpha[i]) / 1000.0), win_argb(it.color[i], cast<f64>(it.alpha2[i]) / 1000.0), 3, ffi_mut_slot_ptr<WinOut>(var made));
+        unsafe GdipCreateLineBrush(win_address_f32(from_view), win_address_f32(to_view), win_argb(entries.color[entry], cast<f64>(entries.alpha[entry]) / 1000.0), win_argb(entries.color[entry], cast<f64>(entries.alpha2[entry]) / 1000.0), 3, ffi_mut_slot_ptr<WinOut>(var made));
         brush = made[0].value;
     } else {
-        brush = win_brush(it.color[i], cast<f64>(it.alpha[i]) / 1000.0);
+        brush = win_brush(entries.color[entry], cast<f64>(entries.alpha[entry]) / 1000.0);
     }
     win_fill(g, brush, path);
     win_drop_brush(brush);
@@ -1476,17 +1510,19 @@ fn win_fill_points(g: usize, brush: usize, points: []f32, count: i64) -> void {
 }
 
 fn win_draw_line(g: usize, it: Overlay, i: i64, s: f64) -> void {
-    let x0 = cast<f64>(it.x[i]) * s;
-    let y0 = cast<f64>(it.y[i]) * s;
-    let x1 = cast<f64>(it.w[i]) * s;
-    let y1 = cast<f64>(it.h[i]) * s;
-    let w0 = cast<f64>(it.line[i]) / 10.0 * s;
-    let w1 = cast<f64>(it.line2[i]) / 10.0 * s;
-    let alpha = cast<f64>(it.alpha[i]) / 1000.0;
-    if it.line[i] == it.line2[i] {
-        let pen = win_pen(it.color[i], alpha, w0, 2, 0);
-        if it.dash[i] > 0 {
-            win_dash(pen, cast<f64>(it.dash[i]) * s, w0);
+    let entries = overlay_page(it, i);
+    let entry = overlay_slot(i);
+    let x0 = cast<f64>(entries.x[entry]) * s;
+    let y0 = cast<f64>(entries.y[entry]) * s;
+    let x1 = cast<f64>(entries.w[entry]) * s;
+    let y1 = cast<f64>(entries.h[entry]) * s;
+    let w0 = cast<f64>(entries.line[entry]) / 10.0 * s;
+    let w1 = cast<f64>(entries.line2[entry]) / 10.0 * s;
+    let alpha = cast<f64>(entries.alpha[entry]) / 1000.0;
+    if entries.line[entry] == entries.line2[entry] {
+        let pen = win_pen(entries.color[entry], alpha, w0, 2, 0);
+        if entries.dash[entry] > 0 {
+            win_dash(pen, cast<f64>(entries.dash[entry]) * s, w0);
         }
         let path = win_new_path();
         // SAFETY: path is valid.
@@ -1504,30 +1540,32 @@ fn win_draw_line(g: usize, it: Overlay, i: i64, s: f64) -> void {
     let ny = (x1 - x0) / length;
     let points = [8]f32{ cast<f32>(x0 + nx * w0 / 2.0), cast<f32>(y0 + ny * w0 / 2.0), cast<f32>(x1 + nx * w1 / 2.0), cast<f32>(y1 + ny * w1 / 2.0), cast<f32>(x1 - nx * w1 / 2.0), cast<f32>(y1 - ny * w1 / 2.0), cast<f32>(x0 - nx * w0 / 2.0), cast<f32>(y0 - ny * w0 / 2.0) };
     let view = points.as_slice();
-    let brush = win_brush(it.color[i], alpha);
+    let brush = win_brush(entries.color[entry], alpha);
     win_fill_points(g, brush, view, 4);
     win_drop_brush(brush);
 }
 
 fn win_draw_arrow(g: usize, it: Overlay, i: i64, s: f64, only: i64) -> void {
-    let x0 = cast<f64>(it.x[i]) * s;
-    let y0 = cast<f64>(it.y[i]) * s;
-    let x1 = cast<f64>(it.w[i]) * s;
-    let y1 = cast<f64>(it.h[i]) * s;
+    let entries = overlay_page(it, i);
+    let entry = overlay_slot(i);
+    let x0 = cast<f64>(entries.x[entry]) * s;
+    let y0 = cast<f64>(entries.y[entry]) * s;
+    let x1 = cast<f64>(entries.w[entry]) * s;
+    let y1 = cast<f64>(entries.h[entry]) * s;
     var length = math::hypot<f64>(x1 - x0, y1 - y0);
     if length == 0.0 {
         length = 1.0;
     }
     let dx = (x1 - x0) / length;
     let dy = (y1 - y0) / length;
-    let head = cast<f64>(it.line2[i]) * s;
-    let spread = cast<f64>(it.rot[i]) * s;
-    let alpha = cast<f64>(it.alpha[i]) / 1000.0;
-    if it.line[i] > 0 and only != 1 {
-        let width = cast<f64>(it.line[i]) / 10.0 * s;
-        let pen = win_pen(it.color[i], alpha, width, 0, 0);
-        if it.dash[i] > 0 {
-            win_dash(pen, cast<f64>(it.dash[i]) * s, width);
+    let head = cast<f64>(entries.line2[entry]) * s;
+    let spread = cast<f64>(entries.rot[entry]) * s;
+    let alpha = cast<f64>(entries.alpha[entry]) / 1000.0;
+    if entries.line[entry] > 0 and only != 1 {
+        let width = cast<f64>(entries.line[entry]) / 10.0 * s;
+        let pen = win_pen(entries.color[entry], alpha, width, 0, 0);
+        if entries.dash[entry] > 0 {
+            win_dash(pen, cast<f64>(entries.dash[entry]) * s, width);
         }
         let path = win_new_path();
         // SAFETY: path is valid.
@@ -1541,7 +1579,7 @@ fn win_draw_arrow(g: usize, it: Overlay, i: i64, s: f64, only: i64) -> void {
     }
     let points = [6]f32{ cast<f32>(x1), cast<f32>(y1), cast<f32>(x1 - dx * head - dy * spread / 2.0), cast<f32>(y1 - dy * head + dx * spread / 2.0), cast<f32>(x1 - dx * head + dy * spread / 2.0), cast<f32>(y1 - dy * head - dx * spread / 2.0) };
     let view = points.as_slice();
-    let brush = win_brush(it.color[i], alpha);
+    let brush = win_brush(entries.color[entry], alpha);
     win_fill_points(g, brush, view, 3);
     win_drop_brush(brush);
 }
@@ -1739,9 +1777,11 @@ fn win_wrap_paragraph(canvas: WinCanvas, all: []u8, start: i64, end: i64, size: 
 }
 
 fn win_item_font(var canvas: WinCanvas, it: Overlay, i: i64) -> WinFace {
-    let keep = win_face_now(canvas);
-    let chosen = cast<i64>(it.font[i]);
-    if it.kind[i] == 4 and chosen > 0 and chosen < max_fonts() and canvas.more[chosen].family != 0 {
+    let entries = overlay_page(it, i);
+    let entry = overlay_slot(i);
+    let keep = win_face_now(read_only<WinCanvas>(var canvas));
+    let chosen = cast<i64>(entries.font[entry]);
+    if entries.kind[entry] == 4 and chosen > 0 and chosen < max_fonts() and canvas.more[chosen].family != 0 {
         let face = canvas.more[chosen];
         win_face_use(var canvas, face);
     }
@@ -1749,19 +1789,15 @@ fn win_item_font(var canvas: WinCanvas, it: Overlay, i: i64) -> WinFace {
 }
 
 fn win_item_box_font(var canvas: WinCanvas, it: Overlay, i: i64, texts: Words) -> PaintBox {
-    let keep = win_item_font(var canvas, it, i);
-    let b = win_item_box(var canvas, it, i, texts);
-    win_face_use(var canvas, keep);
-    return b;
-}
-
-fn win_item_box(var canvas: WinCanvas, it: Overlay, i: i64, texts: Words) -> PaintBox {
-    if i < win_gpu_panorama_count(it) {
-        return empty_box();
-    }
-    if it.kind[i] == 4 and (it.alpha[i] > 0 or it.alpha2[i] > 0) {
+    if i < canvas.panorama_count { return empty_box(); }
+    let entries = overlay_page(it, i);
+    let entry = overlay_slot(i);
+    if entries.kind[entry] == 4 and (entries.alpha[entry] > 0 or entries.alpha2[entry] > 0) {
+        let keep = win_item_font(var canvas, it, i);
         let s = cast<f64>(canvas.height) / 1000.0;
-        return win_cached_text_box(var canvas, it, i, s, texts);
+        let box = win_cached_text_box(var canvas, it, i, s, texts);
+        win_face_use(var canvas, keep);
+        return box;
     }
     return shape_box(it, i, canvas.width, canvas.height);
 }
@@ -1792,10 +1828,12 @@ fn win_add_path_bytes(path: usize, canvas: WinCanvas, bytes: []u8, x: f64, y: f6
 }
 
 fn win_text_shape(canvas: WinCanvas, it: Overlay, i: i64, s: f64, texts: Words) -> WinTextShape {
+    let entries = overlay_page(it, i);
+    let entry = overlay_slot(i);
     var shape = WinTextShape { path: 0, ruby_path: 0, size: 0.0, icon_count: 0, icon_ids: [16]i64{}, icon_xs: [16]f64{}, icon_ws: [16]f64{}, icon_ys: [16]f64{}, icon_hs: [16]f64{} };
     var buffer = [2048]u8{};
     var holes = no_text_holes();
-    let counted = text_counts_lines(it, i) and (is_raw_text(it, i) or it.text[i] >= 0) and canvas.line_widths != 0;
+    let counted = text_counts_lines(it, i) and (is_raw_text(it, i) or entries.text[entry] >= 0) and canvas.line_widths != 0;
     var length = 0;
     if counted {
         length = fill_text_holes(it, i, texts, var buffer, var holes);
@@ -1824,12 +1862,12 @@ fn win_text_shape(canvas: WinCanvas, it: Overlay, i: i64, s: f64, texts: Words) 
     }
     let wrap = text_wraps(it, i) or counted;
     if wrap and !counted {
-        let wrap_size = text_cell_size(cast<f64>(it.h[i]) * s, it.text_cell, false);
+        let wrap_size = text_cell_size(cast<f64>(entries.h[entry]) * s, it.text_cell, false);
         var wrapped_starts = [32]i64{};
         var wrapped_ends = [32]i64{};
         var wrapped = 0;
         for 0..lines |k| {
-            wrapped = win_wrap_paragraph(canvas, all[0..length], starts[k], ends[k], wrap_size, cast<f64>(it.w[i]) * s, var wrapped_starts, var wrapped_ends, wrapped);
+            wrapped = win_wrap_paragraph(canvas, all[0..length], starts[k], ends[k], wrap_size, cast<f64>(entries.w[entry]) * s, var wrapped_starts, var wrapped_ends, wrapped);
         }
         starts = wrapped_starts;
         ends = wrapped_ends;
@@ -1853,16 +1891,16 @@ fn win_text_shape(canvas: WinCanvas, it: Overlay, i: i64, s: f64, texts: Words) 
     let char_view = chars.as_slice();
     let base = win_address_u16(char_view);
     let cell = it.text_cell;
-    var size = text_cell_size(cast<f64>(it.h[i]) * s, cell, false);
+    var size = text_cell_size(cast<f64>(entries.h[entry]) * s, cell, false);
     if size <= 0.0 {
         return shape;
     }
-    if it.w[i] > 0 and !wrap {
+    if entries.w[entry] > 0 and !wrap {
         var widest = 0.0;
         for 0..lines |k| {
             widest = math::max<f64>(widest, win_line_width(canvas, all[starts[k]..ends[k]], size));
         }
-        let room = cast<f64>(it.w[i]) * s;
+        let room = cast<f64>(entries.w[entry]) * s;
         if widest > room {
             size = text_cell_size(size * room / widest, cell, true);
         }
@@ -1876,9 +1914,9 @@ fn win_text_shape(canvas: WinCanvas, it: Overlay, i: i64, s: f64, texts: Words) 
     let top = -cast<f64>(lines - 1) * size * text_line_step(it, i) / 2.0;
     for 0..lines |k| {
         var x = -widths[k] / 2.0;
-        if it.align[i] == 0 {
+        if entries.align[entry] == 0 {
             x = 0.0;
-        } else if it.align[i] == 2 {
+        } else if entries.align[entry] == 2 {
             x = -widths[k];
         }
         // WHY: GDI+ は行の上の端を受け取るので、基準線 (y を数字と大文字の高さのまん中にする所) から書体の上の高さを引く。

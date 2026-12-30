@@ -1,8 +1,13 @@
 import std::math;
+import std::mem;
 
 extern "c" fn calloc(count: usize, size: usize) -> usize
 pub struct Painted {
     items: usize,
+    item_capacity: i64,
+    arg_capacity: i64,
+    boxes: usize,
+    box_capacity: i64,
     args: usize,
     count: i64,
     grid: i32,
@@ -15,10 +20,6 @@ pub struct Painted {
     pub serial: i64,
     pub whole: bool,
     pub patches: i64,
-    box_x0: [4096]i32,
-    box_y0: [4096]i32,
-    box_x1: [4096]i32,
-    box_y1: [4096]i32,
     patch_x0: [32]i64,
     patch_y0: [32]i64,
     patch_x1: [32]i64,
@@ -48,11 +49,13 @@ fn arg_fields() -> i64 {
 }
 
 pub fn new_painted() -> Painted {
-    return Painted { items: 0, args: 0, count: 0, grid: 0, text_cell: 0, args_used: 0, words: fixed_words(no_text), width: 0, height: 0, valid: false, serial: 0, whole: true, patches: 0, box_x0: [4096]i32{}, box_y0: [4096]i32{}, box_x1: [4096]i32{}, box_y1: [4096]i32{}, patch_x0: [32]i64{}, patch_y0: [32]i64{}, patch_x1: [32]i64{}, patch_y1: [32]i64{}, view_gen: [4]i64{}, view_kept: [4]i64{}, photo_gen: [8]i64{}, photo_kept: [8]i64{}, gpu_hash_valid: false, gpu_h1: 0, gpu_h2: 0 };
+    return Painted { items: 0, args: 0, count: 0, grid: 0, text_cell: 0, args_used: 0, words: fixed_words(no_text), width: 0, height: 0, valid: false, serial: 0, whole: true, patches: 0, boxes: 0, box_capacity: 0, item_capacity: 0, arg_capacity: 0, patch_x0: [32]i64{}, patch_y0: [32]i64{}, patch_x1: [32]i64{}, patch_y1: [32]i64{}, view_gen: [4]i64{}, view_kept: [4]i64{}, photo_gen: [8]i64{}, photo_kept: [8]i64{}, gpu_hash_valid: false, gpu_h1: 0, gpu_h2: 0 };
 }
 
 fn item_values(o: Overlay, i: i64) -> [35]i64 {
-    return [35]i64{ cast<i64>(o.kind[i]), cast<i64>(o.key[i]), cast<i64>(o.x[i]), cast<i64>(o.y[i]), cast<i64>(o.w[i]), cast<i64>(o.h[i]), cast<i64>(o.rot[i]), cast<i64>(o.color[i]), cast<i64>(o.alpha[i]), cast<i64>(o.alpha2[i]), cast<i64>(o.line[i]), cast<i64>(o.line2[i]), cast<i64>(o.stroke[i]), cast<i64>(o.dash[i]), cast<i64>(o.align[i]), cast<i64>(o.text[i]), cast<i64>(o.name[i]), cast<i64>(o.a[i]), cast<i64>(o.b[i]), cast<i64>(o.c[i]), cast<i64>(o.button[i]), cast<i64>(o.shadow[i]), cast<i64>(o.shadow_x[i]), cast<i64>(o.shadow_y[i]), cast<i64>(o.flip[i]), cast<i64>(o.arg_from[i]), cast<i64>(o.arg_count[i]), cast<i64>(o.clip_x[i]), cast<i64>(o.clip_y[i]), cast<i64>(o.clip_w[i]), cast<i64>(o.clip_h[i]), bool_value(o.loose[i]), cast<i64>(o.font[i]), cast<i64>(o.blend[i]), cast<i64>(o.line_step[i]) };
+    let entries = overlay_page(o, i);
+    let entry = overlay_slot(i);
+    return [35]i64{ cast<i64>(entries.kind[entry]), cast<i64>(entries.key[entry]), cast<i64>(entries.x[entry]), cast<i64>(entries.y[entry]), cast<i64>(entries.w[entry]), cast<i64>(entries.h[entry]), cast<i64>(entries.rot[entry]), cast<i64>(entries.color[entry]), cast<i64>(entries.alpha[entry]), cast<i64>(entries.alpha2[entry]), cast<i64>(entries.line[entry]), cast<i64>(entries.line2[entry]), cast<i64>(entries.stroke[entry]), cast<i64>(entries.dash[entry]), cast<i64>(entries.align[entry]), cast<i64>(entries.text[entry]), cast<i64>(entries.name[entry]), cast<i64>(entries.a[entry]), cast<i64>(entries.b[entry]), cast<i64>(entries.c[entry]), cast<i64>(entries.button[entry]), cast<i64>(entries.shadow[entry]), cast<i64>(entries.shadow_x[entry]), cast<i64>(entries.shadow_y[entry]), cast<i64>(entries.flip[entry]), cast<i64>(entries.arg_from[entry]), cast<i64>(entries.arg_count[entry]), cast<i64>(entries.clip_x[entry]), cast<i64>(entries.clip_y[entry]), cast<i64>(entries.clip_w[entry]), cast<i64>(entries.clip_h[entry]), bool_value(entries.loose[entry]), cast<i64>(entries.font[entry]), cast<i64>(entries.blend[entry]), cast<i64>(entries.line_step[entry]) };
 }
 
 fn bool_value(b: bool) -> i64 {
@@ -63,8 +66,7 @@ fn bool_value(b: bool) -> i64 {
 }
 
 fn kept_item(painted: Painted, o: Overlay, i: i64) -> bool {
-    // SAFETY: items holds overlay_capacity() * item_fields() values from calloc, never freed.
-    let kept = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const i64>>(painted.items), overlay_capacity() * item_fields());
+    let kept = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const i64>>(painted.items), painted.item_capacity * item_fields());
     let values = item_values(o, i);
     let base = i * item_fields();
     for 0..item_fields() |f| {
@@ -76,18 +78,19 @@ fn kept_item(painted: Painted, o: Overlay, i: i64) -> bool {
 }
 
 fn kept_arg(painted: Painted, o: Overlay, k: i64) -> bool {
-    // SAFETY: args holds overlay_capacity() * arg_fields() values from calloc, never freed.
-    let kept = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const i64>>(painted.args), overlay_capacity() * arg_fields());
+    let kept = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const i64>>(painted.args), painted.arg_capacity * arg_fields());
     let base = k * arg_fields();
-    return kept[base] == cast<i64>(o.arg_kind[k]) and kept[base + 1] == o.arg_value[k] and kept[base + 2] == cast<i64>(o.arg_extra[k]);
+    return kept[base] == cast<i64>(overlay_argument(o, k).kind) and kept[base + 1] == overlay_argument(o, k).value and kept[base + 2] == cast<i64>(overlay_argument(o, k).extra);
 }
 
 fn kept_item_args(painted: Painted, o: Overlay, i: i64) -> bool {
-    let from = cast<i64>(o.arg_from[i]);
+    let entries = overlay_page(o, i);
+    let entry = overlay_slot(i);
+    let from = cast<i64>(entries.arg_from[entry]);
     if from < 0 {
         return true;
     }
-    for 0..cast<i64>(o.arg_count[i]) |k| {
+    for 0..cast<i64>(entries.arg_count[entry]) |k| {
         let at = from + k;
         if at >= painted.args_used or at >= o.args_used or !kept_arg(painted, o, at) {
             return false;
@@ -97,11 +100,13 @@ fn kept_item_args(painted: Painted, o: Overlay, i: i64) -> bool {
 }
 
 fn item_media_changed(painted: Painted, o: Overlay, i: i64) -> bool {
-    let kind = o.kind[i];
-    if (kind != 6 and kind != 8) or (o.alpha[i] <= 0 and o.alpha2[i] <= 0) {
+    let entries = overlay_page(o, i);
+    let entry = overlay_slot(i);
+    let kind = entries.kind[entry];
+    if (kind != 6 and kind != 8) or (entries.alpha[entry] <= 0 and entries.alpha2[entry] <= 0) {
         return false;
     }
-    let id = cast<i64>(o.text[i]);
+    let id = cast<i64>(entries.text[entry]);
     let view = view_slot_of(id);
     if view >= 0 {
         return painted.view_gen[view] != painted.view_kept[view];
@@ -146,44 +151,46 @@ pub fn painted_gpu_check(var painted: Painted, o: Overlay, words: Words, width: 
     gpu_mix(var h1, var h2, cast<u64>(o.text_cell));
     gpu_mix(var h1, var h2, cast<u64>(image_epoch));
     for 0..o.count |i| {
-        gpu_mix(var h1, var h2, cast<u64>(o.kind[i]));
-        gpu_mix(var h1, var h2, cast<u64>(o.key[i]));
-        gpu_mix(var h1, var h2, cast<u64>(o.x[i]));
-        gpu_mix(var h1, var h2, cast<u64>(o.y[i]));
-        gpu_mix(var h1, var h2, cast<u64>(o.w[i]));
-        gpu_mix(var h1, var h2, cast<u64>(o.h[i]));
-        gpu_mix(var h1, var h2, cast<u64>(o.rot[i]));
-        gpu_mix(var h1, var h2, cast<u64>(o.color[i]));
-        gpu_mix(var h1, var h2, cast<u64>(o.alpha[i]));
-        gpu_mix(var h1, var h2, cast<u64>(o.alpha2[i]));
-        gpu_mix(var h1, var h2, cast<u64>(o.line[i]));
-        gpu_mix(var h1, var h2, cast<u64>(o.line2[i]));
-        gpu_mix(var h1, var h2, cast<u64>(o.stroke[i]));
-        gpu_mix(var h1, var h2, cast<u64>(o.dash[i]));
-        gpu_mix(var h1, var h2, cast<u64>(o.align[i]));
-        gpu_mix(var h1, var h2, cast<u64>(o.text[i]));
-        gpu_mix(var h1, var h2, cast<u64>(o.name[i]));
-        gpu_mix(var h1, var h2, cast<u64>(o.a[i]));
-        gpu_mix(var h1, var h2, cast<u64>(o.b[i]));
-        gpu_mix(var h1, var h2, cast<u64>(o.c[i]));
-        gpu_mix(var h1, var h2, cast<u64>(o.button[i]));
-        gpu_mix(var h1, var h2, cast<u64>(o.shadow[i]));
-        gpu_mix(var h1, var h2, cast<u64>(o.shadow_x[i]));
-        gpu_mix(var h1, var h2, cast<u64>(o.shadow_y[i]));
-        gpu_mix(var h1, var h2, cast<u64>(o.flip[i]));
-        gpu_mix(var h1, var h2, cast<u64>(o.arg_from[i]));
-        gpu_mix(var h1, var h2, cast<u64>(o.arg_count[i]));
-        gpu_mix(var h1, var h2, cast<u64>(o.clip_x[i]));
-        gpu_mix(var h1, var h2, cast<u64>(o.clip_y[i]));
-        gpu_mix(var h1, var h2, cast<u64>(o.clip_w[i]));
-        gpu_mix(var h1, var h2, cast<u64>(o.clip_h[i]));
-        gpu_mix(var h1, var h2, cast<u64>(bool_value(o.loose[i])));
-        gpu_mix(var h1, var h2, cast<u64>(o.font[i]));
-        gpu_mix(var h1, var h2, cast<u64>(o.blend[i]));
-        gpu_mix(var h1, var h2, cast<u64>(o.line_step[i]));
-        let kind = o.kind[i];
-        if (kind == 6 or kind == 8) and (o.alpha[i] > 0 or o.alpha2[i] > 0) {
-            let id = cast<i64>(o.text[i]);
+        let entries = overlay_page(o, i);
+        let entry = overlay_slot(i);
+        gpu_mix(var h1, var h2, cast<u64>(entries.kind[entry]));
+        gpu_mix(var h1, var h2, cast<u64>(entries.key[entry]));
+        gpu_mix(var h1, var h2, cast<u64>(entries.x[entry]));
+        gpu_mix(var h1, var h2, cast<u64>(entries.y[entry]));
+        gpu_mix(var h1, var h2, cast<u64>(entries.w[entry]));
+        gpu_mix(var h1, var h2, cast<u64>(entries.h[entry]));
+        gpu_mix(var h1, var h2, cast<u64>(entries.rot[entry]));
+        gpu_mix(var h1, var h2, cast<u64>(entries.color[entry]));
+        gpu_mix(var h1, var h2, cast<u64>(entries.alpha[entry]));
+        gpu_mix(var h1, var h2, cast<u64>(entries.alpha2[entry]));
+        gpu_mix(var h1, var h2, cast<u64>(entries.line[entry]));
+        gpu_mix(var h1, var h2, cast<u64>(entries.line2[entry]));
+        gpu_mix(var h1, var h2, cast<u64>(entries.stroke[entry]));
+        gpu_mix(var h1, var h2, cast<u64>(entries.dash[entry]));
+        gpu_mix(var h1, var h2, cast<u64>(entries.align[entry]));
+        gpu_mix(var h1, var h2, cast<u64>(entries.text[entry]));
+        gpu_mix(var h1, var h2, cast<u64>(entries.name[entry]));
+        gpu_mix(var h1, var h2, cast<u64>(entries.a[entry]));
+        gpu_mix(var h1, var h2, cast<u64>(entries.b[entry]));
+        gpu_mix(var h1, var h2, cast<u64>(entries.c[entry]));
+        gpu_mix(var h1, var h2, cast<u64>(entries.button[entry]));
+        gpu_mix(var h1, var h2, cast<u64>(entries.shadow[entry]));
+        gpu_mix(var h1, var h2, cast<u64>(entries.shadow_x[entry]));
+        gpu_mix(var h1, var h2, cast<u64>(entries.shadow_y[entry]));
+        gpu_mix(var h1, var h2, cast<u64>(entries.flip[entry]));
+        gpu_mix(var h1, var h2, cast<u64>(entries.arg_from[entry]));
+        gpu_mix(var h1, var h2, cast<u64>(entries.arg_count[entry]));
+        gpu_mix(var h1, var h2, cast<u64>(entries.clip_x[entry]));
+        gpu_mix(var h1, var h2, cast<u64>(entries.clip_y[entry]));
+        gpu_mix(var h1, var h2, cast<u64>(entries.clip_w[entry]));
+        gpu_mix(var h1, var h2, cast<u64>(entries.clip_h[entry]));
+        gpu_mix(var h1, var h2, cast<u64>(bool_value(entries.loose[entry])));
+        gpu_mix(var h1, var h2, cast<u64>(entries.font[entry]));
+        gpu_mix(var h1, var h2, cast<u64>(entries.blend[entry]));
+        gpu_mix(var h1, var h2, cast<u64>(entries.line_step[entry]));
+        let kind = entries.kind[entry];
+        if (kind == 6 or kind == 8) and (entries.alpha[entry] > 0 or entries.alpha2[entry] > 0) {
+            let id = cast<i64>(entries.text[entry]);
             let view = view_slot_of(id);
             if view >= 0 {
                 gpu_mix(var h1, var h2, cast<u64>(painted.view_gen[view]));
@@ -196,9 +203,11 @@ pub fn painted_gpu_check(var painted: Painted, o: Overlay, words: Words, width: 
         }
     }
     for 0..o.args_used |k| {
-        gpu_mix(var h1, var h2, cast<u64>(o.arg_kind[k]));
-        gpu_mix(var h1, var h2, cast<u64>(o.arg_value[k]));
-        gpu_mix(var h1, var h2, cast<u64>(o.arg_extra[k]));
+        let entries = overlay_page(o, k);
+        let entry = overlay_slot(k);
+        gpu_mix(var h1, var h2, cast<u64>(entries.arg_kind[entry]));
+        gpu_mix(var h1, var h2, cast<u64>(entries.arg_value[entry]));
+        gpu_mix(var h1, var h2, cast<u64>(entries.arg_extra[entry]));
     }
     if painted.valid and painted.gpu_hash_valid and painted.gpu_h1 == h1 and painted.gpu_h2 == h2 and painted.width == width and painted.height == height and same_words(painted.words, words) {
         return false;
@@ -251,31 +260,43 @@ pub fn painted_patchable(painted: Painted, overlay: Overlay, words: Words, width
     return painted.valid and painted.width == width and painted.height == height and painted.grid == overlay.grid and painted.text_cell == overlay.text_cell and same_words(painted.words, words);
 }
 
+fn painted_reserve(var address: usize, var capacity: i64, length: i64, stride: usize) -> bool {
+    if length <= capacity { return true; }
+    let next = math::max<i64>(length, math::max<i64>(capacity * 2, 64));
+    let block = grow_table(address, capacity, next, stride);
+    if block == 0 { return false; }
+    address = block;
+    capacity = next;
+    return true;
+}
+
+pub fn painted_close(var painted: Painted) -> void {
+    if painted.items != 0 { unsafe free(painted.items); }
+    if painted.args != 0 { unsafe free(painted.args); }
+    if painted.boxes != 0 { unsafe free(painted.boxes); }
+    painted = new_painted();
+}
+
 pub fn painted_keep(var painted: Painted, overlay: Overlay, words: Words, width: i64, height: i64) -> void {
-    if painted.items == 0 {
-        // SAFETY: plain calls; the blocks live as long as the process.
-        painted.items = unsafe calloc(cast<usize>(overlay_capacity() * item_fields()), 8);
-        // SAFETY: as above.
-        painted.args = unsafe calloc(cast<usize>(overlay_capacity() * arg_fields()), 8);
-    }
-    if painted.items == 0 or painted.args == 0 {
+    if !painted_reserve(var painted.items, var painted.item_capacity, overlay.count, cast<usize>(item_fields() * 8)) or
+        !painted_reserve(var painted.args, var painted.arg_capacity, overlay.args_used, cast<usize>(arg_fields() * 8)) {
         painted.valid = false;
         return;
     }
-    // SAFETY: items holds overlay_capacity() * item_fields() values from calloc.
-    let items = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<i64>>(painted.items), overlay_capacity() * item_fields());
+    let items = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<i64>>(painted.items), painted.item_capacity * item_fields());
     for 0..overlay.count |i| {
         let values = item_values(overlay, i);
         for 0..item_fields() |f| {
             items[i * item_fields() + f] = values[f];
         }
     }
-    // SAFETY: args holds overlay_capacity() * arg_fields() values from calloc.
-    let args = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<i64>>(painted.args), overlay_capacity() * arg_fields());
+    let args = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<i64>>(painted.args), painted.arg_capacity * arg_fields());
     for 0..overlay.args_used |k| {
-        args[k * arg_fields()] = cast<i64>(overlay.arg_kind[k]);
-        args[k * arg_fields() + 1] = overlay.arg_value[k];
-        args[k * arg_fields() + 2] = cast<i64>(overlay.arg_extra[k]);
+        let entries = overlay_page(overlay, k);
+        let entry = overlay_slot(k);
+        args[k * arg_fields()] = cast<i64>(entries.arg_kind[entry]);
+        args[k * arg_fields() + 1] = entries.arg_value[entry];
+        args[k * arg_fields() + 2] = cast<i64>(entries.arg_extra[entry]);
     }
     painted.count = overlay.count;
     painted.grid = overlay.grid;
@@ -315,14 +336,17 @@ pub fn painted_changed(painted: Painted, overlay: Overlay, i: i64) -> bool {
 }
 
 pub fn painted_box(painted: Painted, i: i64) -> PaintBox {
-    return PaintBox { x0: cast<i64>(painted.box_x0[i]), y0: cast<i64>(painted.box_y0[i]), x1: cast<i64>(painted.box_x1[i]), y1: cast<i64>(painted.box_y1[i]) };
+    if i < 0 or i >= painted.box_capacity {
+        return PaintBox { x0: 0, y0: 0, x1: 2147483647, y1: 2147483647 };
+    }
+    let boxes = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const PaintBox>>(painted.boxes), painted.box_capacity);
+    return boxes[i];
 }
 
 pub fn painted_set_box(var painted: Painted, i: i64, b: PaintBox) -> void {
-    painted.box_x0[i] = cast<i32>(b.x0);
-    painted.box_y0[i] = cast<i32>(b.y0);
-    painted.box_x1[i] = cast<i32>(b.x1);
-    painted.box_y1[i] = cast<i32>(b.y1);
+    if i < 0 or !painted_reserve(var painted.boxes, var painted.box_capacity, i + 1, mem::size_of<PaintBox>()) { return; }
+    let boxes = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<PaintBox>>(painted.boxes), painted.box_capacity);
+    boxes[i] = b;
 }
 
 pub fn painted_patch(painted: Painted, k: i64) -> PaintBox {
@@ -427,6 +451,9 @@ pub fn clamp_box(width: i64, height: i64, x0: f64, y0: f64, x1: f64, y1: f64) ->
 }
 
 pub fn turned_box(width: i64, height: i64, cx: f64, cy: f64, rot: i32, x0: f64, y0: f64, x1: f64, y1: f64) -> PaintBox {
+    if rot == 0 and x0 <= 0.0 and y0 <= 0.0 and x1 >= 0.0 and y1 >= 0.0 {
+        return clamp_box(width, height, cx + x0, cy + y0, cx + x1, cy + y1);
+    }
     let angle = cast<f64>(rot) / 1000.0;
     let c = math::cos<f64>(angle);
     let n = math::sin<f64>(angle);
@@ -453,39 +480,41 @@ pub fn turned_box(width: i64, height: i64, cx: f64, cy: f64, rot: i32, x0: f64, 
 }
 
 pub fn shape_box(it: Overlay, i: i64, width: i64, height: i64) -> PaintBox {
-    if it.alpha[i] <= 0 and it.alpha2[i] <= 0 {
+    let entries = overlay_page(it, i);
+    let entry = overlay_slot(i);
+    if entries.alpha[entry] <= 0 and entries.alpha2[entry] <= 0 {
         return empty_box();
     }
     let s = cast<f64>(height) / 1000.0;
-    let kind = it.kind[i];
-    let x = cast<f64>(it.x[i]) * s;
-    let y = cast<f64>(it.y[i]) * s;
-    let w = math::abs<f64>(cast<f64>(it.w[i]) * s);
-    let h = math::abs<f64>(cast<f64>(it.h[i]) * s);
-    let pen = math::abs<f64>(cast<f64>(it.line[i]) / 10.0 * s);
+    let kind = entries.kind[entry];
+    let x = cast<f64>(entries.x[entry]) * s;
+    let y = cast<f64>(entries.y[entry]) * s;
+    let w = math::abs<f64>(cast<f64>(entries.w[entry]) * s);
+    let h = math::abs<f64>(cast<f64>(entries.h[entry]) * s);
+    let pen = math::abs<f64>(cast<f64>(entries.line[entry]) / 10.0 * s);
     if kind == 1 {
-        return turned_box(width, height, x, y, it.rot[i], -w / 2.0 - pen, -h / 2.0 - pen, w / 2.0 + pen, h / 2.0 + pen);
+        return turned_box(width, height, x, y, entries.rot[entry], -w / 2.0 - pen, -h / 2.0 - pen, w / 2.0 + pen, h / 2.0 + pen);
     }
     if kind == 2 or kind == 3 {
-        let ex = cast<f64>(it.w[i]) * s;
-        let ey = cast<f64>(it.h[i]) * s;
-        var grow = math::max<f64>(pen, math::abs<f64>(cast<f64>(it.line2[i]) / 10.0 * s));
+        let ex = cast<f64>(entries.w[entry]) * s;
+        let ey = cast<f64>(entries.h[entry]) * s;
+        var grow = math::max<f64>(pen, math::abs<f64>(cast<f64>(entries.line2[entry]) / 10.0 * s));
         if kind == 3 {
-            grow = math::abs<f64>(cast<f64>(it.line2[i]) * s) + math::abs<f64>(cast<f64>(it.rot[i]) * s) + pen;
+            grow = math::abs<f64>(cast<f64>(entries.line2[entry]) * s) + math::abs<f64>(cast<f64>(entries.rot[entry]) * s) + pen;
         }
         return clamp_box(width, height, math::min<f64>(x, ex) - grow, math::min<f64>(y, ey) - grow, math::max<f64>(x, ex) + grow, math::max<f64>(y, ey) + grow);
     }
     if kind == 6 {
         let reach = warp_reach(it, i) * s;
-        return turned_box(width, height, x, y, it.rot[i], -w / 2.0 - reach, -h / 2.0 - reach, w / 2.0 + reach, h / 2.0 + reach);
+        return turned_box(width, height, x, y, entries.rot[entry], -w / 2.0 - reach, -h / 2.0 - reach, w / 2.0 + reach, h / 2.0 + reach);
     }
     if kind == 7 {
         let r = w + pen;
         return clamp_box(width, height, x - r, y - r, x + r, y + r);
     }
     if kind == 8 or kind == 9 {
-        let from = cast<i64>(it.arg_from[i]);
-        let count = cast<i64>(it.arg_count[i]);
+        let from = cast<i64>(entries.arg_from[entry]);
+        let count = cast<i64>(entries.arg_count[entry]);
         if from < 0 or count <= 0 or from + count > it.args_used {
             return empty_box();
         }
@@ -496,12 +525,12 @@ pub fn shape_box(it: Overlay, i: i64, width: i64, height: i64) -> PaintBox {
         var reach = 0.0;
         var k = 0;
         while k < count {
-            reach = math::max<f64>(reach, math::abs<f64>(cast<f64>(it.arg_value[from + k]) * s));
-            reach = math::max<f64>(reach, math::abs<f64>(cast<f64>(it.arg_extra[from + k]) * s));
+            reach = math::max<f64>(reach, math::abs<f64>(cast<f64>(overlay_argument(it, from + k).value) * s));
+            reach = math::max<f64>(reach, math::abs<f64>(cast<f64>(overlay_argument(it, from + k).extra) * s));
             k = k + step;
         }
         reach = reach + pen;
-        return turned_box(width, height, x, y, it.rot[i], -reach, -reach, reach, reach);
+        return turned_box(width, height, x, y, entries.rot[entry], -reach, -reach, reach, reach);
     }
     if kind == 10 {
         return clamp_box(width, height, x - w / 2.0, y - h / 2.0, x + w / 2.0, y + h / 2.0);

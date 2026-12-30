@@ -1,0 +1,67 @@
+pub fn check_scaled_layer() -> bool {
+    var layer = new_scaled_layer();
+    defer drop_scaled_layer(var layer);
+    let source = [4]u32{ 0, 0xffc0a090, 0x80702050, 0x40401020 };
+    var actual = [48]u32{};
+    var expected = [48]u32{};
+    let dst = actual.as_mut_slice();
+    let ref = expected.as_mut_slice();
+    var pen = WinWarpPen {
+        pixels: win_mut_address_u32(var dst), row: 8,
+        clip: PaintBox { x0: 0, y0: 0, x1: 8, y1: 6 },
+        from: win_address_u32(source.as_slice()), width: 2, height: 2,
+        x0: 0, y0: 0, x1: 1, y1: 1, blue: 256, green: 256, red: 256, alpha: 256,
+        nearest: false, opaque: false,
+    };
+    if win_scaled_layer(var layer, pen, -0.25, 0.0, 8.5, 6.0, 8, 6) { return false; }
+    var plain = pen;
+    plain.pixels = win_mut_address_u32(var ref);
+    for 0..3 |k| {
+        for 0..48 |i| {
+            let pixel: u32 = if k == 0 { 0 } else if k == 1 { 0x80402010 } else { 0xff1060e0 };
+            dst[i] = pixel;
+            ref[i] = pixel;
+        }
+        win_blit_straight(plain, 0, 0, 8, 6, -0.25, 0.0, 8.5, 6.0, 2, 2, false, false);
+        if !win_scaled_layer(var layer, pen, -0.25, 0.0, 8.5, 6.0, 8, 6) { return false; }
+        for 0..48 |i| {
+            if dst[i] != ref[i] { return false; }
+        }
+    }
+    pen.nearest = true;
+    if win_scaled_layer(var layer, pen, -0.25, 0.0, 8.5, 6.0, 8, 6) { return false; }
+    pen.nearest = false;
+    pen.red = 128;
+    if win_scaled_layer(var layer, pen, -0.25, 0.0, 8.5, 6.0, 8, 6) { return false; }
+    pen.red = 256;
+    if win_scaled_layer(var layer, pen, -0.5, 0.0, 8.5, 6.0, 8, 6) { return false; }
+    return layer.pixels == 0;
+}
+
+pub fn check_sheet_lifetime() -> bool {
+    var owner = unsafe heap_zeroed_owned<Canvas>();
+    defer owner.deinit();
+    if !owner.allocated() { return false; }
+    let canvas = owner.borrow_mut();
+    start_sheets(var canvas);
+    let addr = canvas.gpu_cache;
+    if addr == 0 { return false; }
+    defer unsafe free(addr);
+    let cache = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<CanvasGpuCache>>(addr), 1);
+    let rows = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<SheetRows>>(sheet_rows_at(addr)), 1);
+    cache[0].sheet_count = 2;
+    rows[0].cols[0] = 64;
+    rows[0].rows[0] = 16;
+    rows[0].tex[0] = 1;
+    let key = [2]u64{ 2, 2 };
+    keep_sheet(var cache, var rows, 0, [2]u64{ 1, 1 }, 0.0, 0.0, 64, 16);
+    keep_sheet(var cache, var rows, 1, key, 0.0, 0.0, 32, 16);
+    for 0..32768 |_i| {
+        if find_sheet(var cache, var rows, key) != 1 { return false; }
+    }
+    for 0..4 |_i| {
+        if spare_sheet(var cache, var rows, 64, 16) >= 0 { return false; }
+        start_sheets(var canvas);
+    }
+    return spare_sheet(var cache, var rows, 64, 16) == 0;
+}

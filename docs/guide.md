@@ -174,7 +174,9 @@ Mac・Windows が `event_feature` に `feature_window_modes()` を含めたら�
 
 字の折り返しや行の分け方を、窓に描く画素の大きさで変えたい時 (大きな窓では 1 行に多く入れるなど) は、`app_event` で `engine::event_stage_pixels()` を受けて a (幅)・b (高さ) を App に持つ。舞台の高さ 1000 の単位が b 画素に描かれる (Retina や Windows の拡大も掛けた、実際に描く画素)。host は始めた時と大きさが変わった時に送る。headless の shot・layout・play の binding では、その大きさ (shot は `engine::stage_pixels_width()`・`engine::stage_pixels_height()` の 1280×720) を自分で送るか、App の始めの値をそれにしておく。受けないゲームは何も変わらない。
 
-Overlay の項目数は既定で 1024。粒などを多く並べる画面は描画前に `set_overlay_limit(&var frame.overlay, 4096)` を呼ぶ。設定は Overlay を新しく作るまで有効。上限いっぱいなら追加関数は −1 を返す。描画数を継続して検査するにはゲームの `verify.json` に `budgets.overlay_items` を設定する。
+Overlay は項目と引数をそれぞれ 4096 件まで本体に持ち、その先は必要な分だけページを追加する。件数を意図的に制限する場合だけ `set_overlay_limit(&var frame.overlay, 件数)` を使う。制限は次のフレームにも残る。制限に達したときや領域を確保できないときは追加関数が −1 を返す。描画数を継続して検査するにはゲームの `verify.json` に `budgets.overlay_items` を設定する。
+
+項目 i を直接読むときは `let page = engine::overlay_page(o, i);` と `let slot = engine::overlay_slot(i);` で `page.x[slot]` などを読む。引数は `engine::overlay_argument(o, index)` で読む。`overlay_capacity()` は 1 ページの件数。`clear_frame` はページを再利用する。フレームと Overlay は参照で渡し、追加領域を持つ値の複製を別々に変更・解放しない。使い終わったら所有元で `release_overlay(&var frame.overlay)` を呼ぶ。`reset_frame` と `reset_overlay` でも追加領域を解放する。
 
 実行時に決まる任意の UTF-8 文字列 (プレイヤー名、ファイル名、動的パラメータなど) を描くには `raw_text(&var overlay, key, x, y, size, bytes, color, alpha)` を使う。文言テーブルの `{0}` / `{name}` 置換を行わずそのまま描き、返る項目番号に対して `set_align`・`set_width`・`set_wrap`・`set_clip`・`set_shadow`・`set_turn`・`set_button` がそのまま効く (文字列プールの容量は `overlay_raw_capacity()` = 32768 バイト、1 項目あたり最大 2048 バイトで、超過分は UTF-8 文字境界で安全に切り捨てる)。Mac・Windows・Web・Roblox、`shot`、`layout`、`overlay_fingerprint` で共通に使える。
 

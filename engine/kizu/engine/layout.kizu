@@ -11,8 +11,10 @@ struct LayoutBox {
 }
 
 fn layout_kind(o: Overlay, i: i64) -> bool {
-    let kind = cast<i64>(o.kind[i]);
-    return (kind == overlay_text() or kind == overlay_image()) and o.alpha[i] > 0 and o.rot[i] == 0;
+    let entries = overlay_page(o, i);
+    let entry = overlay_slot(i);
+    let kind = cast<i64>(entries.kind[entry]);
+    return (kind == overlay_text() or kind == overlay_image()) and entries.alpha[entry] > 0 and entries.rot[entry] == 0;
 }
 
 fn layout_glyph(lead: u8) -> f64 {
@@ -32,11 +34,13 @@ fn layout_glyph(lead: u8) -> f64 {
 }
 
 fn layout_box(o: Overlay, i: i64, texts: Words, widths: TextWidths) -> LayoutBox {
-    let x = cast<f64>(o.x[i]);
-    let y = cast<f64>(o.y[i]);
-    if cast<i64>(o.kind[i]) == overlay_image() {
-        let w = cast<f64>(o.w[i]);
-        let h = cast<f64>(o.h[i]);
+    let entries = overlay_page(o, i);
+    let entry = overlay_slot(i);
+    let x = cast<f64>(entries.x[entry]);
+    let y = cast<f64>(entries.y[entry]);
+    if cast<i64>(entries.kind[entry]) == overlay_image() {
+        let w = cast<f64>(entries.w[entry]);
+        let h = cast<f64>(entries.h[entry]);
         return LayoutBox { left: x - w / 2.0, top: y - h / 2.0, right: x + w / 2.0, bottom: y + h / 2.0, shown: w > 0.0 and h > 0.0 };
     }
     var buffer = [2048]u8{};
@@ -71,12 +75,12 @@ fn layout_box(o: Overlay, i: i64, texts: Words, widths: TextWidths) -> LayoutBox
         }
     }
     widest = math::max<f64>(widest, line);
-    var size = cast<f64>(o.h[i]);
+    var size = cast<f64>(entries.h[entry]);
     var width = widest * size;
     if text_measured(widths) {
         width = unscaled_text_width(widths, o, i);
     }
-    let room = cast<f64>(o.w[i]) * text_picture_scale(o, i);
+    let room = cast<f64>(entries.w[entry]) * text_picture_scale(o, i);
     var counted = false;
     if text_counts_lines(o, i) {
         let found = counted_text_box(widths, o, i);
@@ -91,9 +95,9 @@ fn layout_box(o: Overlay, i: i64, texts: Words, widths: TextWidths) -> LayoutBox
         width = room;
     }
     var left = x - width / 2.0;
-    if o.align[i] == 0 {
+    if entries.align[entry] == 0 {
         left = x;
-    } else if o.align[i] == 2 {
+    } else if entries.align[entry] == 2 {
         left = x - width;
     }
     let half = (0.9 + text_line_step(o, i) * cast<f64>(lines - 1)) * size / 2.0;
@@ -105,12 +109,14 @@ fn layout_box(o: Overlay, i: i64, texts: Words, widths: TextWidths) -> LayoutBox
 }
 
 fn layout_name(o: Overlay, i: i64, texts: Words, var out: std::string::String) -> void {
+    let entries = overlay_page(o, i);
+    let entry = overlay_slot(i);
     let allocator = mem::page_allocator();
     out.append_bytes_alloc(allocator, " key=") catch return;
-    std::fmt::append_i64_alloc(allocator, var out, cast<i64>(o.key[i])) catch return;
-    if cast<i64>(o.kind[i]) == overlay_image() {
+    std::fmt::append_i64_alloc(allocator, var out, cast<i64>(entries.key[entry])) catch return;
+    if cast<i64>(entries.kind[entry]) == overlay_image() {
         out.append_bytes_alloc(allocator, " image=") catch return;
-        std::fmt::append_i64_alloc(allocator, var out, cast<i64>(o.text[i])) catch return;
+        std::fmt::append_i64_alloc(allocator, var out, cast<i64>(entries.text[entry])) catch return;
         return;
     }
     var buffer = [2048]u8{};
@@ -170,6 +176,8 @@ pub fn layout_report_widths(o: Overlay, widths: TextWidths, aspect: f64, texts: 
         found = found + 1;
     }
     for 0..o.count |i| {
+        let entries = overlay_page(o, i);
+        let entry = overlay_slot(i);
         if !layout_kind(o, i) {
             continue;
         }
@@ -181,14 +189,14 @@ pub fn layout_report_widths(o: Overlay, widths: TextWidths, aspect: f64, texts: 
             layout_line("layout outside", o, i, -1, texts);
             found = found + 1;
         }
-        if o.loose[i] {
+        if entries.loose[entry] {
             continue;
         }
         for i + 1..o.count |j| {
-            if !layout_kind(o, j) or o.loose[j] {
+            if !layout_kind(o, j) or overlay_page(o, j).loose[overlay_slot(j)] {
                 continue;
             }
-            if o.kind[i] == o.kind[j] and cast<i64>(o.kind[i]) == overlay_image() {
+            if entries.kind[entry] == overlay_page(o, j).kind[overlay_slot(j)] and cast<i64>(entries.kind[entry]) == overlay_image() {
                 continue;
             }
             let b = layout_box(o, j, texts, widths);

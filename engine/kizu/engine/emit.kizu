@@ -107,18 +107,19 @@ fn estimate_frame_words(var frame: Frame) -> i64 {
     return total;
 }
 
-fn pack_arg(var o: Overlay, at: i64, var words: []i32, var pos: i64, var overflow: bool) -> void {
-    var value = o.arg_value[at];
+fn pack_arg(o: Overlay, at: i64, var words: []i32, var pos: i64, var overflow: bool) -> void {
+    let arg = overlay_argument(o, at);
+    var value = arg.value;
     var negative: i32 = 0;
     if value < 0 {
         value = -value;
         negative = 1;
     }
-    cmd_put(var words, var pos, var overflow, o.arg_kind[at]);
+    cmd_put(var words, var pos, var overflow, arg.kind);
     cmd_put(var words, var pos, var overflow, cast<i32>(value / 67108864));
     cmd_put(var words, var pos, var overflow, cast<i32>(value % 67108864));
     cmd_put(var words, var pos, var overflow, negative);
-    cmd_put(var words, var pos, var overflow, o.arg_extra[at]);
+    cmd_put(var words, var pos, var overflow, arg.extra);
 }
 
 fn pack_scene(var scene: Scene, var words: []i32, var pos: i64, var overflow: bool) -> void {
@@ -432,77 +433,79 @@ fn pack_scene(var scene: Scene, var words: []i32, var pos: i64, var overflow: bo
     }
 }
 
-fn pack_overlay(var o: Overlay, var words: []i32, var pos: i64, var overflow: bool) -> void {
+fn pack_overlay(o: Overlay, var words: []i32, var pos: i64, var overflow: bool) -> void {
     cmd_put(var words, var pos, var overflow, 24);
     cmd_put(var words, var pos, var overflow, o.grid);
     cmd_put(var words, var pos, var overflow, o.text_cell);
     cmd_put(var words, var pos, var overflow, cast<i32>(o.count));
     for 0..o.count |i| {
+        let entries = overlay_page(o, i);
+        let entry = overlay_slot(i);
         let flag_pos = pos;
         var fl: i32 = 0;
-        if o.font[i] != 0 {
+        if entries.font[entry] != 0 {
             fl = fl | 1;
         }
-        if o.blend[i] != 0 {
+        if entries.blend[entry] != 0 {
             fl = fl | 2;
         }
-        if o.line_step[i] != 0 {
+        if entries.line_step[entry] != 0 {
             fl = fl | 4;
         }
         cmd_put(var words, var pos, var overflow, fl);
-        cmd_put(var words, var pos, var overflow, o.kind[i]);
-        cmd_put(var words, var pos, var overflow, o.key[i]);
-        cmd_put(var words, var pos, var overflow, o.x[i]);
-        cmd_put(var words, var pos, var overflow, o.y[i]);
-        cmd_put(var words, var pos, var overflow, o.w[i]);
-        cmd_put(var words, var pos, var overflow, o.h[i]);
-        cmd_put(var words, var pos, var overflow, o.rot[i]);
-        cmd_put(var words, var pos, var overflow, cast<i32>(o.color[i]));
-        cmd_put(var words, var pos, var overflow, o.alpha[i]);
-        cmd_put(var words, var pos, var overflow, o.alpha2[i]);
-        cmd_put(var words, var pos, var overflow, o.line[i]);
-        cmd_put(var words, var pos, var overflow, o.line2[i]);
-        cmd_put(var words, var pos, var overflow, cast<i32>(o.stroke[i]));
-        cmd_put(var words, var pos, var overflow, o.dash[i]);
-        cmd_put(var words, var pos, var overflow, o.align[i]);
-        cmd_put(var words, var pos, var overflow, o.text[i]);
-        cmd_put(var words, var pos, var overflow, o.name[i]);
-        cmd_put(var words, var pos, var overflow, o.a[i]);
-        cmd_put(var words, var pos, var overflow, o.b[i]);
-        cmd_put(var words, var pos, var overflow, o.c[i]);
-        cmd_put(var words, var pos, var overflow, o.button[i]);
-        cmd_put(var words, var pos, var overflow, cast<i32>(o.shadow[i]));
-        cmd_put(var words, var pos, var overflow, o.shadow_x[i]);
-        cmd_put(var words, var pos, var overflow, o.shadow_y[i]);
-        cmd_put(var words, var pos, var overflow, o.flip[i]);
-        cmd_put(var words, var pos, var overflow, o.clip_x[i]);
-        cmd_put(var words, var pos, var overflow, o.clip_y[i]);
-        cmd_put(var words, var pos, var overflow, o.clip_w[i]);
-        cmd_put(var words, var pos, var overflow, o.clip_h[i]);
-        if o.font[i] != 0 {
-            cmd_put(var words, var pos, var overflow, cast<i32>(o.font[i]));
+        cmd_put(var words, var pos, var overflow, entries.kind[entry]);
+        cmd_put(var words, var pos, var overflow, entries.key[entry]);
+        cmd_put(var words, var pos, var overflow, entries.x[entry]);
+        cmd_put(var words, var pos, var overflow, entries.y[entry]);
+        cmd_put(var words, var pos, var overflow, entries.w[entry]);
+        cmd_put(var words, var pos, var overflow, entries.h[entry]);
+        cmd_put(var words, var pos, var overflow, entries.rot[entry]);
+        cmd_put(var words, var pos, var overflow, cast<i32>(entries.color[entry]));
+        cmd_put(var words, var pos, var overflow, entries.alpha[entry]);
+        cmd_put(var words, var pos, var overflow, entries.alpha2[entry]);
+        cmd_put(var words, var pos, var overflow, entries.line[entry]);
+        cmd_put(var words, var pos, var overflow, entries.line2[entry]);
+        cmd_put(var words, var pos, var overflow, cast<i32>(entries.stroke[entry]));
+        cmd_put(var words, var pos, var overflow, entries.dash[entry]);
+        cmd_put(var words, var pos, var overflow, entries.align[entry]);
+        cmd_put(var words, var pos, var overflow, entries.text[entry]);
+        cmd_put(var words, var pos, var overflow, entries.name[entry]);
+        cmd_put(var words, var pos, var overflow, entries.a[entry]);
+        cmd_put(var words, var pos, var overflow, entries.b[entry]);
+        cmd_put(var words, var pos, var overflow, entries.c[entry]);
+        cmd_put(var words, var pos, var overflow, entries.button[entry]);
+        cmd_put(var words, var pos, var overflow, cast<i32>(entries.shadow[entry]));
+        cmd_put(var words, var pos, var overflow, entries.shadow_x[entry]);
+        cmd_put(var words, var pos, var overflow, entries.shadow_y[entry]);
+        cmd_put(var words, var pos, var overflow, entries.flip[entry]);
+        cmd_put(var words, var pos, var overflow, entries.clip_x[entry]);
+        cmd_put(var words, var pos, var overflow, entries.clip_y[entry]);
+        cmd_put(var words, var pos, var overflow, entries.clip_w[entry]);
+        cmd_put(var words, var pos, var overflow, entries.clip_h[entry]);
+        if entries.font[entry] != 0 {
+            cmd_put(var words, var pos, var overflow, cast<i32>(entries.font[entry]));
         }
-        if o.blend[i] != 0 {
-            cmd_put(var words, var pos, var overflow, cast<i32>(o.blend[i]));
+        if entries.blend[entry] != 0 {
+            cmd_put(var words, var pos, var overflow, cast<i32>(entries.blend[entry]));
         }
-        if o.line_step[i] != 0 {
-            cmd_put(var words, var pos, var overflow, o.line_step[i]);
+        if entries.line_step[entry] != 0 {
+            cmd_put(var words, var pos, var overflow, entries.line_step[entry]);
         }
-        if o.arg_from[i] >= 0 {
+        if entries.arg_from[entry] >= 0 {
             let count_pos = pos;
             cmd_put(var words, var pos, var overflow, 0);
             var emitted: i32 = 0;
-            var at = cast<i64>(o.arg_from[i]);
-            var left = cast<i64>(o.arg_count[i]);
+            var at = cast<i64>(entries.arg_from[entry]);
+            var left = cast<i64>(entries.arg_count[entry]);
             while left > 0 and at < o.args_used {
-                pack_arg(var o, at, var words, var pos, var overflow);
+                pack_arg(o, at, var words, var pos, var overflow);
                 emitted = emitted + 1;
-                if o.arg_kind[at] != arg_kind_chunk() {
+                if overlay_argument(o, at).kind != arg_kind_chunk() {
                     left = left - 1;
                 }
                 at = at + 1;
-                while at < o.args_used and o.arg_kind[at] == arg_kind_chunk() {
-                    pack_arg(var o, at, var words, var pos, var overflow);
+                while at < o.args_used and overlay_argument(o, at).kind == arg_kind_chunk() {
+                    pack_arg(o, at, var words, var pos, var overflow);
                     emitted = emitted + 1;
                     at = at + 1;
                 }
@@ -580,7 +583,7 @@ fn pack_frame(var frame: Frame, var words: []i32) -> i64 {
     var pos: i64 = 0;
     var overflow = false;
     pack_scene(var frame.scene, var words, var pos, var overflow);
-    pack_overlay(var frame.overlay, var words, var pos, var overflow);
+    pack_overlay(read_only<Overlay>(var frame.overlay), var words, var pos, var overflow);
     pack_sound(var frame.sound, var words, var pos, var overflow);
     cmd_put(var words, var pos, var overflow, 26);
     cmd_put(var words, var pos, var overflow, cast<i32>(frame.cursor));
@@ -656,7 +659,7 @@ pub fn emit_frame(var frame: Frame) -> void {
         }
     }
     emit_scene(frame.scene);
-    emit_overlay(frame.overlay);
+    emit_overlay(read_only<Overlay>(var frame.overlay));
     emit_sound(frame.sound);
     // SAFETY: set_cursor receives scalars only.
     unsafe set_cursor(cast<i32>(frame.cursor));
@@ -1052,14 +1055,15 @@ fn emit_optics(scene: Scene) -> void {
 }
 
 fn emit_arg(o: Overlay, at: i64) -> void {
-    var value = o.arg_value[at];
+    let arg = overlay_argument(o, at);
+    var value = arg.value;
     var negative: i32 = 0;
     if value < 0 {
         value = -value;
         negative = 1;
     }
     // SAFETY: draw_arg receives scalars only (the value split into 2^26 parts, as i64 does not cross the browser boundary).
-    unsafe draw_arg(o.arg_kind[at], cast<i32>(value / 67108864), cast<i32>(value % 67108864), negative, o.arg_extra[at]);
+    unsafe draw_arg(arg.kind, cast<i32>(value / 67108864), cast<i32>(value % 67108864), negative, arg.extra);
 }
 
 fn emit_overlay(o: Overlay) -> void {
@@ -1068,30 +1072,32 @@ fn emit_overlay(o: Overlay) -> void {
     // SAFETY: use_text_cell receives a scalar only.
     unsafe use_text_cell(o.text_cell);
     for 0..o.count |i| {
+        let entries = overlay_page(o, i);
+        let entry = overlay_slot(i);
         // SAFETY: draw_overlay receives scalars only.
-        unsafe draw_overlay(o.kind[i], o.key[i], o.x[i], o.y[i], o.w[i], o.h[i], o.rot[i], o.color[i], o.alpha[i], o.alpha2[i], o.line[i], o.line2[i], o.stroke[i], o.dash[i], o.align[i], o.text[i], o.name[i], o.a[i], o.b[i], o.c[i], o.button[i], o.shadow[i], o.shadow_x[i], o.shadow_y[i], o.flip[i], o.clip_x[i], o.clip_y[i], o.clip_w[i], o.clip_h[i]);
-        if o.font[i] != 0 {
+        unsafe draw_overlay(entries.kind[entry], entries.key[entry], entries.x[entry], entries.y[entry], entries.w[entry], entries.h[entry], entries.rot[entry], entries.color[entry], entries.alpha[entry], entries.alpha2[entry], entries.line[entry], entries.line2[entry], entries.stroke[entry], entries.dash[entry], entries.align[entry], entries.text[entry], entries.name[entry], entries.a[entry], entries.b[entry], entries.c[entry], entries.button[entry], entries.shadow[entry], entries.shadow_x[entry], entries.shadow_y[entry], entries.flip[entry], entries.clip_x[entry], entries.clip_y[entry], entries.clip_w[entry], entries.clip_h[entry]);
+        if entries.font[entry] != 0 {
             // SAFETY: draw_font receives a scalar only.
-            unsafe draw_font(cast<i32>(o.font[i]));
+            unsafe draw_font(cast<i32>(entries.font[entry]));
         }
-        if o.blend[i] != 0 {
+        if entries.blend[entry] != 0 {
             // SAFETY: draw_blend receives a scalar only.
-            unsafe draw_blend(cast<i32>(o.blend[i]));
+            unsafe draw_blend(cast<i32>(entries.blend[entry]));
         }
-        if o.line_step[i] != 0 {
+        if entries.line_step[entry] != 0 {
             // SAFETY: draw_line_step receives a scalar only.
-            unsafe draw_line_step(o.line_step[i]);
+            unsafe draw_line_step(entries.line_step[entry]);
         }
-        if o.arg_from[i] >= 0 {
-            var at = cast<i64>(o.arg_from[i]);
-            var left = cast<i64>(o.arg_count[i]);
+        if entries.arg_from[entry] >= 0 {
+            var at = cast<i64>(entries.arg_from[entry]);
+            var left = cast<i64>(entries.arg_count[entry]);
             while left > 0 and at < o.args_used {
                 emit_arg(o, at);
-                if o.arg_kind[at] != arg_kind_chunk() {
+                if overlay_argument(o, at).kind != arg_kind_chunk() {
                     left = left - 1;
                 }
                 at = at + 1;
-                while at < o.args_used and o.arg_kind[at] == arg_kind_chunk() {
+                while at < o.args_used and overlay_argument(o, at).kind == arg_kind_chunk() {
                     emit_arg(o, at);
                     at = at + 1;
                 }
@@ -1343,4 +1349,94 @@ pub fn heap_box<T>(address: usize) -> mem::Box<T> {
 
 pub fn read_only<T>(var value: T) -> &T {
     return value;
+}
+
+struct OverlayStore {
+    directory: [1]usize,
+    blocks: array::Array<usize>,
+    region: mem::Region,
+}
+
+pub fn (move store: OverlayStore) deinit() -> void {
+    store.blocks.deinit(mem::page_allocator());
+    store.region.deinit();
+}
+
+fn new_overlay_store() -> usize {
+    let alloc = mem::page_allocator();
+    var box = mem::box<OverlayStore>(alloc, OverlayStore {
+        directory: [1]usize{},
+        blocks: array::new_alloc<usize>(alloc),
+        region: mem::region(mem::page_backing()),
+    }) catch return 0;
+    var address: usize = 0;
+    {
+        let store = box.borrow_mut();
+        address = unsafe int_from_ptr<usize>(ffi_mut_slot_ptr<usize>(var store.directory));
+    }
+    unsafe mem::leak<mem::Box<OverlayStore>>(move box);
+    return address;
+}
+
+fn page_address(o: Overlay, index: i64) -> usize {
+    let page = index / overlay_capacity() - 1;
+    if page < 0 or page >= o.page_count { return 0; }
+    let directory = unsafe ptr_from_int<ptr<const usize>>(o.pages).*;
+    let blocks = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const usize>>(directory), o.page_count);
+    return blocks[page];
+}
+
+pub fn overlay_page(o: Overlay, index: i64) -> &Overlay {
+    if index < overlay_capacity() { return o; }
+    let address = page_address(o, index);
+    let view = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<Overlay>>(address), if address != 0 { 1 } else { 0 });
+    with view[0] |var data| { return data; }
+}
+
+fn (var o: Overlay) edit_page(index: i64) -> &var Overlay {
+    if index < overlay_capacity() { return o; }
+    let address = page_address(read_only<Overlay>(var o), index);
+    let view = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<Overlay>>(address), if address != 0 { 1 } else { 0 });
+    with view[0] |var data| { return data; }
+}
+
+fn grow_overlay(var o: Overlay, needed: i64) -> bool {
+    if needed > max_overlay() { return false; }
+    if needed <= (o.page_count + 1) * overlay_capacity() { return true; }
+    if o.pages == 0 {
+        o.pages = new_overlay_store();
+        if o.pages == 0 { return false; }
+    }
+    var bx = heap_box<OverlayStore>(o.pages);
+    defer unsafe mem::leak<mem::Box<OverlayStore>>(move bx);
+    let store = bx.borrow_mut();
+    let size = cast<i64>(mem::size_of<Overlay>());
+    while needed > (o.page_count + 1) * overlay_capacity() {
+        let p = store.region.try_alloc_bytes(size) catch return false;
+        let bytes = unsafe mut_view_from_ptr(p, size);
+        for 0..size |i| { bytes[i] = 0; }
+        if store.blocks.push_alloc(mem::page_allocator(), unsafe int_from_ptr<usize>(p)) {} else |_| {
+            unsafe store.region.free_bytes(p, size);
+            return false;
+        }
+        store.directory[0] = unsafe int_from_ptr<usize>(ptr_of(store.blocks.as_slice()));
+        o.page_count = o.page_count + 1;
+    }
+    return true;
+}
+
+pub fn release_overlay(var o: Overlay) -> void {
+    if o.pages != 0 {
+        let store = heap_box<OverlayStore>(o.pages);
+        store.deinit(mem::page_allocator());
+        o.pages = 0;
+    }
+    o.page_count = 0;
+    o.count = 0;
+    o.args_used = 0;
+}
+
+fn release_picture_overlay(address: usize) -> void {
+    let slots = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<Overlay>>(address), 1);
+    with slots[0] |var item| { release_overlay(var item); }
 }

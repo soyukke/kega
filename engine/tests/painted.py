@@ -34,6 +34,13 @@ def find_kizu():
 
 
 def check(dir_, report, windows):
+    growth = (dir_ / "growth.raw").read_bytes()
+    center = (180 * 640 + 160) * 4
+    if len(growth) != FRAME or growth[center + 1] < 200 or growth[center + 2] > 32:
+        raise SystemExit("painted: missing rectangle past shape 8192")
+    if not any(growth[i + 2] > 200 and growth[i + 1] < 32 for y in range(100, 260) for i in range((y * 640 + 400) * 4, (y * 640 + 560) * 4, 4)):
+        raise SystemExit("painted: missing text past vertex 65536")
+    print("painted: shape and text growth passed")
     rects = report.pop() if windows else 0
     kept = (dir_ / "kept.bgra").read_bytes()
     frames = len(kept) // FRAME
@@ -81,6 +88,7 @@ def main():
         src = package / "src"
         shutil.copytree(ROOT / "engine/kizu/engine", src / "engine")
         shutil.copy(HERE / "painted.kizu", src / "main.kizu")
+        shutil.copy(HERE / "painted_layer.kizu", src / "engine/painted_layer.kizu")
         (package / "kizu.toml").write_text(
             '[package]\nname = "probe"\nversion = "0.1.0"\n[modules]\npaths = ["src"]\n'
         )

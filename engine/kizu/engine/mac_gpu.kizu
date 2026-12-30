@@ -4679,8 +4679,8 @@ pub fn open_gpu(o: Objc, pixels: usize) -> Gpu {
     for 0..4 |s| {
         gpu.instances[s] = send2(o, device, c"newBufferWithLength:options:", cast<usize>(capacity() * instance_floats() * 4), 0);
         gpu.puff_buffer[s] = send2(o, device, c"newBufferWithLength:options:", cast<usize>(puff_total() * puff_floats() * 4), 0);
-        gpu.ov_shapes[s] = send2(o, device, c"newBufferWithLength:options:", cast<usize>(ov_shape_capacity() * ov_shape_floats() * 4), 0);
-        gpu.ov_quads[s] = send2(o, device, c"newBufferWithLength:options:", cast<usize>(ov_vert_capacity() * ov_vert_floats() * 4), 0);
+        gpu.ov_shapes[s] = send2(o, device, c"newBufferWithLength:options:", cast<usize>(ov_initial_shapes() * ov_shape_floats() * 4), 0);
+        gpu.ov_quads[s] = send2(o, device, c"newBufferWithLength:options:", cast<usize>(ov_initial_verts() * ov_vert_floats() * 4), 0);
     }
     gpu.shadow = depth_texture(o, device, shadow_size(), shadow_size(), 5);
     gpu.shadow_made = shadow_size() * 65537;
@@ -6442,6 +6442,11 @@ pub fn draw_scene_full(o: Objc, var gpu: Gpu, scene: Scene, var canvas: Canvas, 
         send0_sel(o, gpu.inflight_cmd[slot], gpu.sels.wait);
         send0_sel(o, gpu.inflight_cmd[slot], gpu.sels.release);
         gpu.inflight_cmd[slot] = 0;
+    }
+    if use_gpu_overlay and overlay_dirty and !reserve_ov_buffers(o, var gpu, slot, overlay) {
+        print("mac: overlay buffer allocation failed");
+        gpu.failed = true;
+        return 0;
     }
     var uni = [976]f32{};
     let camera = camera_of(scene, stage.width / math::max<f64>(stage.height, 1.0));
