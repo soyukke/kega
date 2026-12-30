@@ -619,7 +619,7 @@ pub fn win_steam_open(app_id: i64) -> SteamSession {
     session.friends = win_steam_find_iface(lib, c"SteamAPI_SteamFriends_v018", c"SteamAPI_SteamFriends_v017", c"SteamAPI_SteamFriends_v016", c"SteamAPI_SteamFriends_v015");
     session.matchmaking = win_steam_find_iface(lib, c"SteamAPI_SteamMatchmaking_v009", c"SteamAPI_SteamMatchmaking_v008", c"SteamAPI_SteamMatchmaking_v009", c"SteamAPI_SteamMatchmaking_v008");
     session.networking = win_steam_find_iface(lib, c"SteamAPI_SteamNetworking_v006", c"SteamAPI_SteamNetworking_v005", c"SteamAPI_SteamNetworking_v006", c"SteamAPI_SteamNetworking_v005");
-    session.utils = win_steam_find_iface(lib, c"SteamAPI_SteamUtils_v010", c"SteamAPI_SteamUtils_v009", c"SteamAPI_SteamUtils_v010", c"SteamAPI_SteamUtils_v009");
+    session.utils = win_steam_find_iface(lib, c"SteamAPI_SteamUtils_v011", c"SteamAPI_SteamUtils_v010", c"SteamAPI_SteamUtils_v009", c"SteamAPI_SteamUtils_v008");
     session.fn_get_steam_id = win_steam_sym(lib, c"SteamAPI_ISteamUser_GetSteamID");
     session.fn_get_persona_name = win_steam_sym(lib, c"SteamAPI_ISteamFriends_GetFriendPersonaName");
     session.fn_invite_dialog = win_steam_sym(lib, c"SteamAPI_ISteamFriends_ActivateGameOverlayInviteDialog");
@@ -639,6 +639,9 @@ pub fn win_steam_open(app_id: i64) -> SteamSession {
     session.fn_read_p2p = win_steam_sym(lib, c"SteamAPI_ISteamNetworking_ReadP2PPacket");
     session.fn_is_api_call_completed = win_steam_sym(lib, c"SteamAPI_ISteamUtils_IsAPICallCompleted");
     session.fn_get_api_call_result = win_steam_sym(lib, c"SteamAPI_ISteamUtils_GetAPICallResult");
+    session.fn_is_overlay_enabled = win_steam_sym(lib, c"SteamAPI_ISteamUtils_IsOverlayEnabled");
+    session.fn_overlay_store = win_steam_sym(lib, c"SteamAPI_ISteamFriends_ActivateGameOverlayToStore");
+    session.fn_overlay_url = win_steam_sym(lib, c"SteamAPI_ISteamFriends_ActivateGameOverlayToWebPage");
     if session.user != 0 and session.fn_get_steam_id != 0 {
         // SAFETY: fn_get_steam_id is SteamAPI_ISteamUser_GetSteamID.
         let f_id = unsafe cast<extern "c" fn(usize) -> u64>(unsafe ptr_from_int<ptr<const u8>>(session.fn_get_steam_id));
@@ -723,6 +726,73 @@ pub fn win_steam_set_lobby_data(session: SteamSession, key: []u8, value: []u8) -
     let f = unsafe cast<extern "c" fn(usize, u64, ptr<const u8>, ptr<const u8>) -> bool>(unsafe ptr_from_int<ptr<const u8>>(session.fn_set_lobby_data));
     // SAFETY: kview and vview are NUL-terminated.
     return unsafe f(session.matchmaking, cast<u64>(session.lobby_id), ptr_of(kview), ptr_of(vview));
+}
+
+pub fn win_steam_overlay_enabled(ov: SteamOverlay) -> bool {
+    if !ov.available or ov.utils == 0 or ov.fn_is_overlay_enabled == 0 {
+        return false;
+    }
+    // SAFETY: fn_is_overlay_enabled is SteamAPI_ISteamUtils_IsOverlayEnabled.
+    let f = unsafe cast<extern "c" fn(usize) -> bool>(unsafe ptr_from_int<ptr<const u8>>(ov.fn_is_overlay_enabled));
+    // SAFETY: ov.utils is a live ISteamUtils pointer while SteamSession is open.
+    return unsafe f(ov.utils);
+}
+
+pub fn win_steam_overlay_store(ov: SteamOverlay, app_id: i64) -> bool {
+    if app_id <= 0 or app_id > 2147483647 or !win_steam_overlay_enabled(ov) or ov.friends == 0 or ov.fn_overlay_store == 0 {
+        return false;
+    }
+    // SAFETY: fn_overlay_store is SteamAPI_ISteamFriends_ActivateGameOverlayToStore(self, AppId_t, EOverlayToStoreFlag).
+    let f = unsafe cast<extern "c" fn(usize, u32, i32) -> void>(unsafe ptr_from_int<ptr<const u8>>(ov.fn_overlay_store));
+    // SAFETY: ov.friends is a live ISteamFriends pointer; flag 0 is k_EOverlayToStoreFlag_None.
+    unsafe f(ov.friends, cast<u32>(app_id), 0);
+    return true;
+}
+
+pub fn win_steam_overlay_url(ov: SteamOverlay, url: []u8) -> bool {
+    if !url_allowed(url) or !win_steam_overlay_enabled(ov) {
+        return false;
+    }
+    let app_id = net_parse_steam_store_app_id(url);
+    if app_id > 0 {
+        if win_steam_overlay_store(ov, app_id) {
+            return true;
+        }
+    }
+    if ov.friends == 0 or ov.fn_overlay_url == 0 {
+        return false;
+    }
+    let n = mem::len(url);
+    if n <= 0 or n >= 2048 {
+        return false;
+    }
+    var buf = [2049]u8{};
+    for 0..n |i| {
+        buf[i] = url[i];
+    }
+    let view = buf.as_bytes();
+    // SAFETY: fn_overlay_url is SteamAPI_ISteamFriends_ActivateGameOverlayToWebPage(self, const char *, EActivateGameOverlayToWebPageMode).
+    let f = unsafe cast<extern "c" fn(usize, ptr<const u8>, i32) -> void>(unsafe ptr_from_int<ptr<const u8>>(ov.fn_overlay_url));
+    // SAFETY: view is NUL-terminated UTF-8 and mode 0 is k_EActivateGameOverlayToWebPageMode_Default.
+    unsafe f(ov.friends, ptr_of(view), 0);
+    return true;
+}
+
+pub fn win_steam_pump(var session: SteamSession) -> void {
+    if !session.initialized {
+        return;
+    }
+    if session.use_manual_dispatch and session.fn_md_run_frame != 0 {
+        // SAFETY: fn_md_run_frame is SteamAPI_ManualDispatch_RunFrame.
+        let f_run = unsafe cast<extern "c" fn(i32) -> void>(unsafe ptr_from_int<ptr<const u8>>(session.fn_md_run_frame));
+        // SAFETY: session.pipe came from SteamAPI_GetHSteamPipe.
+        unsafe f_run(session.pipe);
+    } else if session.fn_run_callbacks != 0 {
+        // SAFETY: fn_run_callbacks is SteamAPI_RunCallbacks.
+        let f_cb = unsafe cast<extern "c" fn() -> void>(unsafe ptr_from_int<ptr<const u8>>(session.fn_run_callbacks));
+        // SAFETY: as above.
+        unsafe f_cb();
+    }
 }
 
 pub fn win_steam_close(var session: SteamSession) -> void {

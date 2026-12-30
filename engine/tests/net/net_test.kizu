@@ -31,6 +31,12 @@ fn test_constants_and_args() -> bool {
     ok = ok and assert_true(engine::net_parse_connect_lobby_arg("") == 0, "arg_empty");
     ok = ok and assert_true(engine::net_parse_connect_lobby_pair("+connect_lobby", "109775240917154222") == 109775240917154222, "pair_space");
     ok = ok and assert_true(engine::net_parse_connect_lobby_pair("+connect_lobby=42", "") == 42, "pair_eq");
+    ok = ok and assert_true(engine::net_parse_steam_store_app_id("https://store.steampowered.com/app/480/") == 480, "store_url_basic");
+    ok = ok and assert_true(engine::net_parse_steam_store_app_id("https://store.steampowered.com/app/480/Spacewar/?l=japanese") == 480, "store_url_slug");
+    ok = ok and assert_true(engine::net_parse_steam_store_app_id("http://store.steampowered.com/app/12345") == 12345, "store_url_http");
+    ok = ok and assert_true(engine::net_parse_steam_store_app_id("https://store.steampowered.com/app/480abc/") == 0, "store_url_bad_suffix");
+    ok = ok and assert_true(engine::net_parse_steam_store_app_id("https://example.com/app/480/") == 0, "store_url_other_host");
+    ok = ok and assert_true(engine::net_parse_steam_store_app_id("javascript:alert(1)") == 0, "store_url_bad_scheme");
     return ok;
 }
 
@@ -352,6 +358,12 @@ fn test_steam_absent_or_mock() -> bool {
         return ok;
     }
     ok = ok and assert_true(session.available and session.initialized and session.my_id == 76561198000000100, "mock_steam_open");
+    ok = ok and assert_true(engine::steam_session_overlay_enabled(session), "mock_overlay_enabled");
+    ok = ok and assert_true(engine::steam_session_open_store(session, 480), "mock_overlay_store");
+    ok = ok and assert_true(engine::steam_session_open_url(session, "https://store.steampowered.com/app/480/"), "mock_overlay_store_url");
+    ok = ok and assert_true(engine::steam_session_open_url(session, "https://example.com/"), "mock_overlay_web_url");
+    ok = ok and assert_true(!engine::steam_session_open_url(session, "javascript:alert(1)"), "mock_overlay_rejects_js");
+    engine::steam_session_pump(var session);
     engine::cmd_host(var outbox, 4, true);
     engine::steam_session_step(var session, var lobby, var outbox, var inbox);
     engine::steam_session_step(var session, var lobby, var outbox, var inbox);

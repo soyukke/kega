@@ -83,6 +83,10 @@ static int g_accepted_outsider = 0;
 static int g_rich_presence_set = 0;
 static int g_rich_presence_cleared = 0;
 static int g_invite_opened = 0;
+static int g_overlay_store_app = 0;
+static int g_overlay_store_calls = 0;
+static int g_overlay_url_calls = 0;
+static int g_overlay_enabled = 1;
 static int g_joinable_set = 0;
 static int g_lobby_data_set = 0;
 static int g_p2p_queue_stage = 0;
@@ -107,6 +111,10 @@ int32_t SteamAPI_InitFlat(char *err_msg) {
         g_join_mode = 3;
     } else if (jm && strcmp(jm, "4") == 0) {
         g_join_mode = 4;
+    }
+    const char *ov_off = getenv("MOCK_STEAM_OVERLAY_OFF");
+    if (ov_off && strcmp(ov_off, "1") == 0) {
+        g_overlay_enabled = 0;
     }
     return 0;
 }
@@ -134,7 +142,8 @@ void SteamAPI_Shutdown(void) {
     }
     if (!g_rich_presence_set || !g_rich_presence_cleared || !g_accepted_peer2 ||
         g_accepted_outsider || !g_sent_packets || !g_invite_opened ||
-        !g_joinable_set || !g_lobby_data_set) {
+        !g_joinable_set || !g_lobby_data_set ||
+        g_overlay_store_calls != 2 || g_overlay_store_app != 480 || g_overlay_url_calls != 1) {
         abort();
     }
 }
@@ -319,7 +328,27 @@ void *SteamAPI_SteamUser_v023(void) { return &g_dummy_user; }
 void *SteamAPI_SteamFriends_v017(void) { return &g_dummy_friends; }
 void *SteamAPI_SteamMatchmaking_v009(void) { return &g_dummy_mm; }
 void *SteamAPI_SteamNetworking_v006(void) { return &g_dummy_net; }
-void *SteamAPI_SteamUtils_v010(void) { return &g_dummy_utils; }
+void *SteamAPI_SteamUtils_v011(void) { return &g_dummy_utils; }
+
+bool SteamAPI_ISteamUtils_IsOverlayEnabled(void *self) {
+    (void)self;
+    return g_overlay_enabled != 0;
+}
+
+void SteamAPI_ISteamFriends_ActivateGameOverlayToStore(void *self, uint32_t app_id, int32_t flag) {
+    (void)self;
+    if (flag == 0) {
+        g_overlay_store_app = (int)app_id;
+        g_overlay_store_calls++;
+    }
+}
+
+void SteamAPI_ISteamFriends_ActivateGameOverlayToWebPage(void *self, const char *url, int32_t mode) {
+    (void)self;
+    if (url && mode == 0 && strcmp(url, "https://example.com/") == 0) {
+        g_overlay_url_calls++;
+    }
+}
 
 uint64_t SteamAPI_ISteamUser_GetSteamID(void *self) {
     (void)self;
@@ -356,6 +385,10 @@ uint64_t SteamAPI_ISteamMatchmaking_CreateLobby(void *self, int32_t lobby_type, 
     if (lobby_type == 1 && max_members == 4) {
         g_pending_create = 1;
         return 9001ULL;
+    }
+    const char *ov_off = getenv("MOCK_STEAM_OVERLAY_OFF");
+    if (ov_off && strcmp(ov_off, "1") == 0) {
+        g_overlay_enabled = 0;
     }
     return 0;
 }
@@ -684,6 +717,9 @@ def main():
             '    engine::cmd_leave(var o);\n'
             '    engine::steam_session_step(var s, var l, var o, var i);\n'
             '    engine::steam_session_set_lobby_data(s, "k", "v");\n'
+            '    let _ = engine::steam_session_open_store(s, 480);\n'
+            '    let _ = engine::steam_session_open_url(s, "https://store.steampowered.com/app/480/");\n'
+            '    engine::steam_session_pump(var s);\n'
             '    engine::steam_session_close(var s);\n'
             '    return 0;\n'
             '}\n',

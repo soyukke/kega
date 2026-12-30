@@ -87,6 +87,7 @@ pub struct Mac {
     paint_clock: PaintClock,
     render_w: i64,
     render_h: i64,
+    steam_overlay: SteamOverlay,
 }
 
 pub fn open_mac(title: []u8, texts: fn(i64) -> []u8) -> Mac {
@@ -106,7 +107,7 @@ fn open_mac_with(title: []u8, texts: fn(i64) -> []u8, studio: bool) -> Mac {
     send1(o, layer, c"setPixelFormat:", 80);
     send1(o, window.view, c"setLayer:", layer);
     let canvas = new_canvas(o);
-    return Mac { o: o, window: window, gpu: gpu, events: new_events(), diag: new_diag(), raw: new_events(), canvas: canvas, words: fixed_words(texts), audio: new_mac_audio(), layer: layer, last: now(), pool: 0, pads: new_mac_pads(), saves: new_saves(), assets: no_assets(), languages: false, language_told: true, widths_told: false, measure: new_measure_queue(), mode_told: -1, pending_mode: -1, pending_width: 0, pending_height: 0, fullscreen_told: -1, fullscreen_asked: -1, fullscreen_wait: 0, features_told: false, lost_warn: new_scene_lost_warn(), quitting: false, size_told: -1, pixels_told: -1, cursor_key: 0, cursor_made: 0, urls: no_urls, url_count: 0, photo_results: new_photo_results(), pace: new_frame_pace(), now_told: -1, p2p_enabled: false, drawable_w: 0, drawable_h: 0, times: frame_times_from_env(), paint_clock: new_paint_clock(), render_w: 0, render_h: 0 };
+    return Mac { o: o, window: window, gpu: gpu, events: new_events(), diag: new_diag(), raw: new_events(), canvas: canvas, words: fixed_words(texts), audio: new_mac_audio(), layer: layer, last: now(), pool: 0, pads: new_mac_pads(), saves: new_saves(), assets: no_assets(), languages: false, language_told: true, widths_told: false, measure: new_measure_queue(), mode_told: -1, pending_mode: -1, pending_width: 0, pending_height: 0, fullscreen_told: -1, fullscreen_asked: -1, fullscreen_wait: 0, features_told: false, lost_warn: new_scene_lost_warn(), quitting: false, size_told: -1, pixels_told: -1, cursor_key: 0, cursor_made: 0, urls: no_urls, url_count: 0, photo_results: new_photo_results(), pace: new_frame_pace(), now_told: -1, p2p_enabled: false, drawable_w: 0, drawable_h: 0, times: frame_times_from_env(), paint_clock: new_paint_clock(), render_w: 0, render_h: 0, steam_overlay: new_steam_overlay() };
 }
 
 pub fn mac_use_p2p(var mac: Mac, enabled: bool) -> void {
@@ -116,6 +117,10 @@ pub fn mac_use_p2p(var mac: Mac, enabled: bool) -> void {
 pub fn mac_use_urls(var mac: Mac, urls: fn(i64) -> []u8, count: i64) -> void {
     mac.urls = urls;
     mac.url_count = count;
+}
+
+pub fn mac_use_steam(var mac: Mac, session: SteamSession) -> void {
+    mac.steam_overlay = steam_overlay_of(session);
 }
 
 pub fn mac_open_url(o: Objc, url: []u8) -> bool {
@@ -592,10 +597,12 @@ fn present(var mac: Mac, frame: Frame, top: Overlay, raw: ViewerText, studio: bo
             if frame.notes.kind[k] == note_open_url() {
                 let target = url_at(mac.urls, mac.url_count, frame.notes.a[k]);
                 if mem::len(target) > 0 {
-                    if mac.window.form == 3 {
-                        mac_set_form(mac.o, var mac.window, 0, 0, 0);
+                    if !mac_steam_overlay_url(mac.steam_overlay, target) {
+                        if mac.window.form == 3 {
+                            mac_set_form(mac.o, var mac.window, 0, 0, 0);
+                        }
+                        let _ = mac_open_url(mac.o, target);
                     }
-                    let _ = mac_open_url(mac.o, target);
                 }
             }
         }

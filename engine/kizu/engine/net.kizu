@@ -962,6 +962,69 @@ pub fn net_format_connect_lobby(lobby_id: i64, var out: [64]u8) -> i64 {
     return plen + dlen;
 }
 
+pub fn net_parse_steam_store_app_id(url: []u8) -> i64 {
+    let n = mem::len(url);
+    var start = 0;
+    let https_pre = "https://store.steampowered.com/app/";
+    let http_pre = "http://store.steampowered.com/app/";
+    let https_n = mem::len(https_pre);
+    let http_n = mem::len(http_pre);
+    if n > https_n and mem::equal_bytes(url[0..https_n], https_pre) {
+        start = https_n;
+    } else if n > http_n and mem::equal_bytes(url[0..http_n], http_pre) {
+        start = http_n;
+    } else {
+        return 0;
+    }
+    var val: i64 = 0;
+    var digits = 0;
+    var i = start;
+    while i < n {
+        let c = url[i];
+        if c >= 48 and c <= 57 {
+            if digits >= 10 {
+                return 0;
+            }
+            val = val * 10 + cast<i64>(c - 48);
+            digits = digits + 1;
+            i = i + 1;
+        } else {
+            break;
+        }
+    }
+    if digits == 0 or val <= 0 or val > 2147483647 {
+        return 0;
+    }
+    if i < n and url[i] != 47 and url[i] != 63 and url[i] != 35 {
+        return 0;
+    }
+    return val;
+}
+
+pub struct SteamOverlay {
+    pub available: bool,
+    pub friends: usize,
+    pub utils: usize,
+    pub fn_is_overlay_enabled: usize,
+    pub fn_overlay_store: usize,
+    pub fn_overlay_url: usize,
+}
+
+pub fn new_steam_overlay() -> SteamOverlay {
+    return SteamOverlay { available: false, friends: 0, utils: 0, fn_is_overlay_enabled: 0, fn_overlay_store: 0, fn_overlay_url: 0 };
+}
+
+pub fn steam_overlay_of(session: SteamSession) -> SteamOverlay {
+    return SteamOverlay {
+        available: session.initialized and session.friends != 0 and session.utils != 0,
+        friends: session.friends,
+        utils: session.utils,
+        fn_is_overlay_enabled: session.fn_is_overlay_enabled,
+        fn_overlay_store: session.fn_overlay_store,
+        fn_overlay_url: session.fn_overlay_url,
+    };
+}
+
 pub struct SteamSession {
     pub available: bool,
     pub initialized: bool,
@@ -1006,10 +1069,13 @@ pub struct SteamSession {
     fn_read_p2p: usize,
     fn_is_api_call_completed: usize,
     fn_get_api_call_result: usize,
+    fn_is_overlay_enabled: usize,
+    fn_overlay_store: usize,
+    fn_overlay_url: usize,
 }
 
 pub fn new_steam_session() -> SteamSession {
-    return SteamSession { available: false, initialized: false, my_id: 0, lobby_id: 0, pending_join_lobby: 0, lib: 0, user: 0, friends: 0, matchmaking: 0, networking: 0, utils: 0, pipe: 0, use_manual_dispatch: false, pending_create_call: 0, pending_join_call: 0, rich_presence_lobby: 0, fn_run_callbacks: 0, fn_shutdown: 0, fn_get_hsteam_pipe: 0, fn_md_init: 0, fn_md_run_frame: 0, fn_md_get_next: 0, fn_md_free_last: 0, fn_md_get_call_result: 0, fn_get_steam_id: 0, fn_get_persona_name: 0, fn_invite_dialog: 0, fn_set_rich_presence: 0, fn_create_lobby: 0, fn_join_lobby: 0, fn_leave_lobby: 0, fn_set_lobby_joinable: 0, fn_set_lobby_data: 0, fn_get_lobby_owner: 0, fn_get_num_lobby_members: 0, fn_get_lobby_member_by_index: 0, fn_accept_p2p: 0, fn_close_p2p: 0, fn_send_p2p: 0, fn_is_p2p_avail: 0, fn_read_p2p: 0, fn_is_api_call_completed: 0, fn_get_api_call_result: 0 };
+    return SteamSession { available: false, initialized: false, my_id: 0, lobby_id: 0, pending_join_lobby: 0, lib: 0, user: 0, friends: 0, matchmaking: 0, networking: 0, utils: 0, pipe: 0, use_manual_dispatch: false, pending_create_call: 0, pending_join_call: 0, rich_presence_lobby: 0, fn_run_callbacks: 0, fn_shutdown: 0, fn_get_hsteam_pipe: 0, fn_md_init: 0, fn_md_run_frame: 0, fn_md_get_next: 0, fn_md_free_last: 0, fn_md_get_call_result: 0, fn_get_steam_id: 0, fn_get_persona_name: 0, fn_invite_dialog: 0, fn_set_rich_presence: 0, fn_create_lobby: 0, fn_join_lobby: 0, fn_leave_lobby: 0, fn_set_lobby_joinable: 0, fn_set_lobby_data: 0, fn_get_lobby_owner: 0, fn_get_num_lobby_members: 0, fn_get_lobby_member_by_index: 0, fn_accept_p2p: 0, fn_close_p2p: 0, fn_send_p2p: 0, fn_is_p2p_avail: 0, fn_read_p2p: 0, fn_is_api_call_completed: 0, fn_get_api_call_result: 0, fn_is_overlay_enabled: 0, fn_overlay_store: 0, fn_overlay_url: 0 };
 }
 
 pub fn steam_session_open(app_id: i64) -> SteamSession {
@@ -1046,6 +1112,56 @@ pub fn steam_session_set_lobby_data(session: SteamSession, key: []u8, value: []u
         }
     }
     return false;
+}
+
+pub fn steam_session_overlay_enabled(session: SteamSession) -> bool {
+    comptime if std::target::is_windows() {
+        return win_steam_overlay_enabled(steam_overlay_of(session));
+    } else {
+        comptime if std::target::is_darwin() {
+            return mac_steam_overlay_enabled(steam_overlay_of(session));
+        }
+    }
+    let _ = session;
+    return false;
+}
+
+pub fn steam_session_open_store(session: SteamSession, app_id: i64) -> bool {
+    comptime if std::target::is_windows() {
+        return win_steam_overlay_store(steam_overlay_of(session), app_id);
+    } else {
+        comptime if std::target::is_darwin() {
+            return mac_steam_overlay_store(steam_overlay_of(session), app_id);
+        }
+    }
+    let _ = session;
+    let _ = app_id;
+    return false;
+}
+
+pub fn steam_session_open_url(session: SteamSession, url: []u8) -> bool {
+    comptime if std::target::is_windows() {
+        return win_steam_overlay_url(steam_overlay_of(session), url);
+    } else {
+        comptime if std::target::is_darwin() {
+            return mac_steam_overlay_url(steam_overlay_of(session), url);
+        }
+    }
+    let _ = session;
+    let _ = url;
+    return false;
+}
+
+pub fn steam_session_pump(var session: SteamSession) -> void {
+    comptime if std::target::is_windows() {
+        win_steam_pump(var session);
+        return;
+    } else {
+        comptime if std::target::is_darwin() {
+            mac_steam_pump(var session);
+            return;
+        }
+    }
 }
 
 pub fn steam_session_close(var session: SteamSession) -> void {
