@@ -60,7 +60,12 @@ def main():
         {"id": "intro", "name": "Intro|Stage=1"},
         {"id": "boss", "name": "Boss"},
     ]) == "intro=Intro Stage-1|boss=Boss"
+    assert dev_win.encode_scene_meta_env([
+        {"id": "intro", "name": "Intro", "at": 42, "note": "Opening;demo"},
+        {"id": "bm1", "name": "Saved", "at": 120, "source": "bookmark", "note": "Check|hit"},
+    ]) == "42;preset;Opening,demo|120;bookmark;Check hit"
     assert dev_win.parse_control_signal("restart") == {"kind": "restart"}
+    assert dev_win.parse_control_signal("blank\n") == {"kind": "blank"}
     assert dev_win.parse_control_signal("scene boss\n") == {"kind": "scene", "scene_id": "boss"}
     parsed_seek = dev_win.parse_control_signal("seek 42 1\r\n---\r\nlang ja\r\nframes 60\r\n")
     assert parsed_seek == {"kind": "seek", "at": 42, "paused": True, "recording": "lang ja\nframes 60\n"}
@@ -123,6 +128,7 @@ def main():
         assert env["KEGA_DEV_PLAY"].endswith(r"\dev\mid.play")
         assert env["KEGA_DEV_SEEK_OUT"].endswith(r"\seek.flag")
         assert env["KEGA_DEV_SCENES"] == "mid=Mid"
+        assert env["KEGA_DEV_SCENE_META"] == "15;preset;"
 
         runner.sync_binaries()
         assert [name for name, _ in transport.scp_calls] == ["sample.exe", "sample.pak"], transport.scp_calls

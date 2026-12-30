@@ -30,7 +30,20 @@ fn test_scenes_and_layout(var d: []engine::DevPlay) -> bool {
     engine::dev_play_reset(var d, "Sample");
     d[0].on = true;
     engine::dev_play_parse_scenes(var d, "intro=Intro Scene|boss=Boss Fight|plain||empty_lbl=");
+    engine::dev_play_parse_scene_meta(var d, "30;preset;Start area|120;bookmark;Boss phase");
     if !assert_eq(d[0].scene_count, 4, "scene_count") {
+        return false;
+    }
+    if !assert_eq(d[0].scene_at[0], 30, "scene0_at") {
+        return false;
+    }
+    if !assert_eq(d[0].scene_at[1], 120, "scene1_at") {
+        return false;
+    }
+    if !assert_true(!d[0].scene_bookmark[0] and d[0].scene_bookmark[1], "scene_bookmark_flags") {
+        return false;
+    }
+    if !assert_true(d[0].scene_note_len[0] > 0 and d[0].scene_note_len[1] > 0, "scene_notes_parsed") {
         return false;
     }
     d[0].scene_name[0] = 98;
@@ -55,22 +68,31 @@ fn test_scenes_and_layout(var d: []engine::DevPlay) -> bool {
         if !assert_true(!lay.collapsed, "not_collapsed") {
             return false;
         }
+        if !assert_true(lay.rail_w > 200.0 and lay.bottom_h > 70.0, "dock_dimensions") {
+            return false;
+        }
+        if !assert_true(lay.rail.x0 > 0.0 and lay.rail.x1 <= cast<f64>(asp), "rail_x_bounds") {
+            return false;
+        }
+        if !assert_true(lay.rail.y1 == lay.bottom.y0, "rail_meets_bottom") {
+            return false;
+        }
         if !assert_true(lay.bar_x0 >= 0.0 and lay.bar_x1 <= cast<f64>(asp), "bar_x_bounds") {
             return false;
         }
         if !assert_true(lay.bar_y0 >= 0.0 and lay.bar_y1 <= 1000.0, "bar_y_bounds") {
             return false;
         }
+        if !assert_true(lay.btn_start.x1 < lay.btn_back60.x0, "start_before_back60") {
+            return false;
+        }
+        if !assert_true(lay.btn_back60.x1 < lay.btn_play.x0, "back60_before_play") {
+            return false;
+        }
         if !assert_true(lay.btn_play.x1 < lay.btn_step.x0, "play_before_step") {
             return false;
         }
         if !assert_true(lay.btn_step.x1 < lay.btn_restart.x0, "step_before_restart") {
-            return false;
-        }
-        if !assert_true(lay.btn_restart.x1 < lay.btn_save.x0, "restart_before_save") {
-            return false;
-        }
-        if !assert_true(lay.readout.x1 < lay.btn_toggle.x0, "readout_before_toggle") {
             return false;
         }
         if asp >= 1333 {
@@ -84,10 +106,19 @@ fn test_scenes_and_layout(var d: []engine::DevPlay) -> bool {
     }
 
     let lay = engine::dev_bar_layout(d, 1778);
-    if !assert_eq(engine::dev_bar_hit(lay, 500.0, 500.0).part, engine::dev_part_none(), "hit_outside") {
+    if !assert_eq(engine::dev_bar_hit(lay, 500.0, 500.0).part, engine::dev_part_none(), "hit_stage_outside") {
         return false;
     }
-    if !assert_eq(engine::dev_bar_hit(lay, lay.bar_x0 + 2.0, lay.bar_y1 - 2.0).part, engine::dev_part_bg(), "hit_bg") {
+    if !assert_eq(engine::dev_bar_hit(lay, lay.bar_x0 + 2.0, lay.bar_y1 - 2.0).part, engine::dev_part_bg(), "hit_bottom_bg") {
+        return false;
+    }
+    if !assert_eq(engine::dev_bar_hit(lay, lay.rail.x0 + 4.0, lay.rail.y0 + 4.0).part, engine::dev_part_rail(), "hit_rail_bg") {
+        return false;
+    }
+    if !assert_eq(engine::dev_bar_hit(lay, cast<f64>(center_x(lay.btn_start)), cast<f64>(center_y(lay.btn_start))).part, engine::dev_part_start(), "hit_start") {
+        return false;
+    }
+    if !assert_eq(engine::dev_bar_hit(lay, cast<f64>(center_x(lay.btn_back60)), cast<f64>(center_y(lay.btn_back60))).part, engine::dev_part_back60(), "hit_back60") {
         return false;
     }
     if !assert_eq(engine::dev_bar_hit(lay, cast<f64>(center_x(lay.btn_play)), cast<f64>(center_y(lay.btn_play))).part, engine::dev_part_play(), "hit_play") {
@@ -105,10 +136,13 @@ fn test_scenes_and_layout(var d: []engine::DevPlay) -> bool {
     if !assert_eq(engine::dev_bar_hit(lay, cast<f64>(center_x(lay.btn_toggle)), cast<f64>(center_y(lay.btn_toggle))).part, engine::dev_part_toggle(), "hit_toggle") {
         return false;
     }
+    if !assert_eq(engine::dev_bar_hit(lay, cast<f64>(center_x(lay.btn_blank)), cast<f64>(center_y(lay.btn_blank))).part, engine::dev_part_blank(), "hit_blank") {
+        return false;
+    }
     if !assert_eq(engine::dev_bar_hit(lay, cast<f64>(center_x(lay.track)), cast<f64>(center_y(lay.track))).part, engine::dev_part_track(), "hit_track") {
         return false;
     }
-    let sc_hit = engine::dev_bar_hit(lay, (lay.scene_x0[1] + lay.scene_x1[1]) * 0.5, (lay.scene_y0 + lay.scene_y1) * 0.5);
+    let sc_hit = engine::dev_bar_hit(lay, (lay.scene_x0[1] + lay.scene_x1[1]) * 0.5, (lay.scene_y0_arr[1] + lay.scene_y1_arr[1]) * 0.5);
     if !assert_eq(sc_hit.part, engine::dev_part_scene(), "hit_scene_part") or !assert_eq(sc_hit.scene, 1, "hit_scene_idx") {
         return false;
     }
@@ -129,10 +163,10 @@ fn test_scenes_and_layout(var d: []engine::DevPlay) -> bool {
 
     d[0].bar.collapsed = true;
     let clay = engine::dev_bar_layout(d, 1778);
-    if !assert_true(clay.collapsed, "collapsed_flag") {
+    if !assert_true(clay.collapsed and clay.rail_w == 0.0 and clay.bottom_h == 0.0, "collapsed_zero_dock") {
         return false;
     }
-    if !assert_eq(engine::dev_bar_hit(clay, 100.0, 960.0).part, engine::dev_part_none(), "collapsed_left_passes") {
+    if !assert_eq(engine::dev_bar_hit(clay, 100.0, 960.0).part, engine::dev_part_none(), "collapsed_bottom_passes") {
         return false;
     }
     if !assert_eq(engine::dev_bar_hit(clay, (clay.bar_x0 + clay.bar_x1) * 0.5, (clay.bar_y0 + clay.bar_y1) * 0.5).part, engine::dev_part_toggle(), "collapsed_pill_toggle") {
@@ -180,8 +214,32 @@ fn test_input_interception(var d: []engine::DevPlay) -> bool {
         return false;
     }
 
+    let bx = center_x(lay.btn_back60);
+    let by = center_y(lay.btn_back60);
+    let r_back = engine::dev_bar_input(var bar, lay, 100, 200, engine::event_pointer_down(), bx, by, 0);
+    if !assert_true(r_back.consumed and r_back.action == engine::dev_bar_action_seek() and r_back.value == 40, "back60_click") {
+        return false;
+    }
+    let _ = engine::dev_bar_input(var bar, lay, 100, 200, engine::event_pointer_up(), bx, by, 0);
+
+    let sx = center_x(lay.btn_start);
+    let sy = center_y(lay.btn_start);
+    let r_start = engine::dev_bar_input(var bar, lay, 100, 200, engine::event_pointer_down(), sx, sy, 0);
+    if !assert_true(r_start.consumed and r_start.action == engine::dev_bar_action_seek() and r_start.value == 0, "start_click") {
+        return false;
+    }
+    let _ = engine::dev_bar_input(var bar, lay, 100, 200, engine::event_pointer_up(), sx, sy, 0);
+
+    let blx = center_x(lay.btn_blank);
+    let bly = center_y(lay.btn_blank);
+    let r_blk = engine::dev_bar_input(var bar, lay, 100, 200, engine::event_pointer_down(), blx, bly, 0);
+    if !assert_true(r_blk.consumed and r_blk.action == engine::dev_bar_action_blank(), "blank_click") {
+        return false;
+    }
+    let _ = engine::dev_bar_input(var bar, lay, 100, 200, engine::event_pointer_up(), blx, bly, 0);
+
     let sc_x = cast<i64>((lay.scene_x0[1] + lay.scene_x1[1]) * 0.5);
-    let sc_y = cast<i64>((lay.scene_y0 + lay.scene_y1) * 0.5);
+    let sc_y = cast<i64>((lay.scene_y0_arr[1] + lay.scene_y1_arr[1]) * 0.5);
     let r_sc = engine::dev_bar_input(var bar, lay, 100, 200, engine::event_pointer_down(), sc_x, sc_y, 0);
     if !assert_true(r_sc.consumed and r_sc.action == engine::dev_bar_action_scene() and r_sc.value == 1, "scene_click") {
         return false;
@@ -265,6 +323,10 @@ fn test_flag_format_and_parse(var d: []engine::DevPlay) -> bool {
     if !assert_eq(parsed_rst.kind, engine::dev_ctrl_restart(), "parse_restart_kind") {
         return false;
     }
+    let parsed_blk = engine::dev_parse_control_flag("blank\n");
+    if !assert_eq(parsed_blk.kind, engine::dev_ctrl_blank(), "parse_blank_kind") {
+        return false;
+    }
     return true;
 }
 
@@ -280,7 +342,7 @@ fn test_draw_overlay(var d: []engine::DevPlay) -> bool {
     d[0].bar.collapsed = false;
     d[0].saved_flash = 10;
     engine::dev_bar_draw(var frame.overlay, d, 1778);
-    if !assert_true(frame.overlay.count > orig_count + 12, "draw_expanded_items") {
+    if !assert_true(frame.overlay.count > orig_count + 20, "draw_expanded_items") {
         return false;
     }
     frame.overlay.count = orig_count;

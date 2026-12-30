@@ -89,6 +89,12 @@ pub struct DevPlay {
     pub scene_labels: [1024]u8,
     pub scene_label_off: [16]i64,
     pub scene_label_len: [16]i64,
+    pub scene_at: [16]i64,
+    pub scene_bookmark: [16]bool,
+    pub scene_notes: [2048]u8,
+    pub scene_note_off: [16]i64,
+    pub scene_note_len: [16]i64,
+    pub dev_overlay: usize,
     pub title_base: [128]u8,
     pub title_base_len: i64,
     pub saved_flash: i64,
@@ -309,6 +315,12 @@ pub fn dev_play_reset(var d: []DevPlay, title: []u8) -> void {
     d[0].seek_path_len = 0;
     d[0].scene_name_len = 0;
     d[0].scene_count = 0;
+    for 0..16 |i| {
+        d[0].scene_at[i] = -1;
+        d[0].scene_bookmark[i] = false;
+        d[0].scene_note_off[i] = 0;
+        d[0].scene_note_len[i] = 0;
+    }
     dev_set_title_base(var d, title);
     d[0].saved_flash = 0;
     d[0].last_title_frame = -1;
@@ -506,6 +518,9 @@ pub fn dev_play_init_from_env(var d: []DevPlay, title: []u8) -> void {
     }
     if std::process::env("KEGA_DEV_SCENES") |raw| {
         dev_play_parse_scenes(var d, raw);
+    }
+    if std::process::env("KEGA_DEV_SCENE_META") |raw| {
+        dev_play_parse_scene_meta(var d, raw);
     }
     if std::process::env("KEGA_DEV_AUTO_EXIT") |raw| {
         if mem::equal_bytes(raw, "1") {
@@ -824,6 +839,10 @@ pub fn dev_play_write_scene(d: []DevPlay, scene_idx: i64) -> bool {
     }
     let bytes = out.as_bytes();
     return dev_write_control_bytes(d, bytes);
+}
+
+pub fn dev_play_write_blank(d: []DevPlay) -> bool {
+    return dev_write_control_bytes(d, "blank\n");
 }
 
 fn dev_buf_put(var buf: [256]u8, pos: i64, text: []u8) -> i64 {

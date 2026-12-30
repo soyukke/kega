@@ -1346,21 +1346,34 @@ fn win_ov_draw_pano(var gpu: WinGpu, var canvas: WinCanvas, it: Overlay, i: i64,
 }
 
 pub fn win_encode_overlay_gpu(var gpu: WinGpu, var canvas: WinCanvas, overlay: Overlay, texts: Words) -> void {
-    if gpu.layer_target == 0 or gpu.ov_cache == 0 or canvas.width <= 0 or canvas.height <= 0 {
+    let rtv = gpu.layer_target;
+    let w = canvas.width;
+    let h = canvas.height;
+    win_encode_overlay_gpu_to(var gpu, var canvas, overlay, texts, rtv, true, w, h);
+}
+
+pub fn win_encode_overlay_gpu_to(var gpu: WinGpu, var canvas: WinCanvas, overlay: Overlay, texts: Words, rtv: usize, clear_rtv: bool, out_w: i64, out_h: i64) -> void {
+    if rtv == 0 or gpu.ov_cache == 0 or out_w <= 0 or out_h <= 0 {
         return;
     }
     if gpu.ov_shape_vs == 0 or gpu.ov_shape_ps == 0 or gpu.ov_quad_vs == 0 or gpu.ov_quad_ps == 0 {
         return;
     }
+    let prev_w = canvas.width;
+    let prev_h = canvas.height;
+    canvas.width = out_w;
+    canvas.height = out_h;
     // SAFETY: ov_cache holds WinOvCache owned by gpu.
     var cache = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<WinOvCache>>(gpu.ov_cache), 1);
-    for 0..3 |k| {
-        cache[0].frame_start[3 - k] = cache[0].frame_start[2 - k];
+    if clear_rtv {
+        for 0..3 |k| {
+            cache[0].frame_start[3 - k] = cache[0].frame_start[2 - k];
+        }
+        cache[0].frame_start[0] = cache[0].clock + 1;
     }
-    cache[0].frame_start[0] = cache[0].clock + 1;
 
-    let cw = cast<f64>(canvas.width);
-    let ch = cast<f64>(canvas.height);
+    let cw = cast<f64>(out_w);
+    let ch = cast<f64>(out_h);
     let s = ch / 1000.0;
     var grid_step = 0.0;
     if overlay.grid > 0 {
@@ -1680,6 +1693,8 @@ pub fn win_encode_overlay_gpu(var gpu: WinGpu, var canvas: WinCanvas, overlay: O
     win_ov_flush_quads(var cache, var cmd_count, var qbatch_start, vert_count, var qbatch_srv, qbatch_add, qbatch_pixel);
 
     if !win_ov_reserve_gpu_buffers(var gpu, shape_count, vert_count) {
+        canvas.width = prev_w;
+        canvas.height = prev_h;
         return;
     }
 
@@ -1699,12 +1714,14 @@ pub fn win_encode_overlay_gpu(var gpu: WinGpu, var canvas: WinCanvas, overlay: O
     let n1v = null1.as_slice();
     win_call3(c, 8, 3, 1, win_address_words(n1v));
 
-    var rtvs = [1]usize{ gpu.layer_target };
+    var rtvs = [1]usize{ rtv };
     let rtv_view = rtvs.as_slice();
     win_call3(c, 33, 1, win_address_words(rtv_view), 0);
-    var clear = [4]f32{ cast<f32>(0.0), cast<f32>(0.0), cast<f32>(0.0), cast<f32>(0.0) };
-    let cv = clear.as_slice();
-    win_call2(c, 50, gpu.layer_target, win_address_f32(cv));
+    if clear_rtv {
+        var clear = [4]f32{ cast<f32>(0.0), cast<f32>(0.0), cast<f32>(0.0), cast<f32>(0.0) };
+        let cv = clear.as_slice();
+        win_call2(c, 50, rtv, win_address_f32(cv));
+    }
     win_viewport(c, 0.0, 0.0, cw, ch);
     win_call1(c, 24, 4);
     win_call1(c, 43, gpu.solid);
@@ -1798,4 +1815,6 @@ pub fn win_encode_overlay_gpu(var gpu: WinGpu, var canvas: WinCanvas, overlay: O
     win_call3(c, 8, 31, 1, win_address_words(n1v));
     win_call3(c, 35, 0, 0, 4294967295);
     win_call3(c, 33, 0, 0, 0);
+    canvas.width = prev_w;
+    canvas.height = prev_h;
 }

@@ -115,6 +115,28 @@ def encode_scenes_env(scenes, max_scenes=16):
     return "|".join(parts)
 
 
+def encode_scene_meta_env(scenes, max_scenes=16):
+    if not scenes:
+        return ""
+    parts = []
+    for item in scenes:
+        if len(parts) >= max_scenes:
+            break
+        if not isinstance(item, dict):
+            continue
+        sid = str(item.get("id") or "").replace("|", "").replace("=", "").replace("\r", "").replace("\n", "").replace('"', "").strip()
+        if not sid:
+            continue
+        at_str = str(item["at"]) if isinstance(item.get("at"), int) and item["at"] >= 0 else ""
+        src = "bookmark" if str(item.get("source") or "") == "bookmark" else "preset"
+        raw_note = str(item.get("note") or "")
+        note = raw_note.replace("|", " ").replace(";", ",").replace("\r", "").replace("\n", " ").replace('"', "").strip()
+        if len(note) > 64:
+            note = note[:64]
+        parts.append(f"{at_str};{src};{note}")
+    return "|".join(parts)
+
+
 def parse_control_signal(text):
     if text is None:
         return None
@@ -127,6 +149,8 @@ def parse_control_signal(text):
     cmd = tokens[0].lower()
     if cmd == "restart":
         return {"kind": "restart"}
+    if cmd == "blank":
+        return {"kind": "blank"}
     if cmd == "scene" and len(tokens) >= 2:
         return {"kind": "scene", "scene_id": tokens[1]}
     if cmd == "seek" and len(tokens) >= 2:
@@ -214,6 +238,9 @@ def resolve_launch_env(
     encoded_scenes = encode_scenes_env(scenes)
     if encoded_scenes:
         env["KEGA_DEV_SCENES"] = encoded_scenes
+    encoded_meta = encode_scene_meta_env(scenes)
+    if encoded_meta:
+        env["KEGA_DEV_SCENE_META"] = encoded_meta
     if force_warp:
         env["KEGA_FORCE_WARP"] = "1"
     if auto_exit:
@@ -529,6 +556,13 @@ class WinDevRunner:
             self.pending_seek = None
             self.last_signal = "restart"
             return True
+        if kind == "blank":
+            self.scene_selector = None
+            self.play_rel = None
+            self.at_override = None
+            self.pending_seek = None
+            self.last_signal = "blank"
+            return True
         if kind == "scene":
             self.scene_selector = sig["scene_id"]
             self.play_rel = None
@@ -712,7 +746,7 @@ def main():
         if args.once:
             return 0
 
-        print("[kega dev win] hotkeys on Windows: F6=Pause/Play  F7=+1f  F8=Restart  F9=Save Bookmark  F10=Toggle Bar", flush=True)
+        print("[kega dev win] hotkeys on Windows: F2/F10=Dock  F6=Pause/Play  F7=+1f  F8=Restart  F9=Save Bookmark", flush=True)
         cmd_queue = queue.Queue()
         if sys.stdin.isatty():
             print("[kega dev win] terminal: <number|scene_id> switch | r restart | p pause | 0 fresh | s scenes | q quit", flush=True)

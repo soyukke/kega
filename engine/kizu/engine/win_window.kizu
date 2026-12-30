@@ -352,6 +352,10 @@ pub struct WinWindow {
     down_buttons: [4]bool,
     pub dev_keys_on: bool,
     pub dev_hotkeys: i64,
+    pub dev_dock_right: f64,
+    pub dev_dock_bottom: f64,
+    pub dev_aspect: i64,
+    pub dev_events: Events,
 }
 
 fn win_pointer_message(msg: u32) -> bool {
@@ -657,7 +661,7 @@ pub fn open_win_window(title: []u8) -> WinWindow {
     // SAFETY: hwnd came from CreateWindowExW (0 is accepted too).
     unsafe ImmAssociateContextEx(hwnd, 0, 0);
     win_raw_pads_listen(hwnd);
-    var w = WinWindow { hwnd: hwnd, state: state_ptr, raw_pads: new_win_raw_pads(), width: 1280.0, height: 720.0, stage_x: 0.0, stage_y: 0.0, stage_w: 1280.0, stage_h: 720.0, quit: hwnd == 0, focused: false, captured: false, told: false, look_x: 0.0, look_y: 0.0, fullscreen: false, borderless: false, framed_style: 0, saved: WinRect { left: 0, top: 0, right: 0, bottom: 0 }, pointer_in: false, shown: false, focus_just_lost: false, down_keys: [256]i64{}, down_buttons: [4]bool{}, dev_keys_on: false, dev_hotkeys: 0 };
+    var w = WinWindow { hwnd: hwnd, state: state_ptr, raw_pads: new_win_raw_pads(), width: 1280.0, height: 720.0, stage_x: 0.0, stage_y: 0.0, stage_w: 1280.0, stage_h: 720.0, quit: hwnd == 0, focused: false, captured: false, told: false, look_x: 0.0, look_y: 0.0, fullscreen: false, borderless: false, framed_style: 0, saved: WinRect { left: 0, top: 0, right: 0, bottom: 0 }, pointer_in: false, shown: false, focus_just_lost: false, down_keys: [256]i64{}, down_buttons: [4]bool{}, dev_keys_on: false, dev_hotkeys: 0, dev_dock_right: 0.0, dev_dock_bottom: 0.0, dev_aspect: stage_aspect(), dev_events: new_events() };
     win_measure(var w);
     return w;
 }
@@ -726,16 +730,19 @@ pub fn win_measure(var w: WinWindow) -> void {
     unsafe GetClientRect(w.hwnd, ffi_mut_slot_ptr<WinRect>(var rect));
     w.width = math::max<f64>(cast<f64>(rect[0].right - rect[0].left), 1.0);
     w.height = math::max<f64>(cast<f64>(rect[0].bottom - rect[0].top), 1.0);
-    let wide_stage = w.height * cast<f64>(stage_aspect()) / 1000.0;
-    if wide_stage <= w.width {
-        w.stage_h = w.height;
+    w.dev_aspect = cast<i64>(math::round<f64>(w.width / w.height * 1000.0));
+    let avail_w = math::max<f64>(w.width - w.dev_dock_right, 1.0);
+    let avail_h = math::max<f64>(w.height - w.dev_dock_bottom, 1.0);
+    let wide_stage = avail_h * cast<f64>(stage_aspect()) / 1000.0;
+    if wide_stage <= avail_w {
+        w.stage_h = avail_h;
         w.stage_w = wide_stage;
     } else {
-        w.stage_w = w.width;
-        w.stage_h = w.width * 1000.0 / cast<f64>(stage_aspect());
+        w.stage_w = avail_w;
+        w.stage_h = avail_w * 1000.0 / cast<f64>(stage_aspect());
     }
-    w.stage_x = (w.width - w.stage_w) / 2.0;
-    w.stage_y = (w.height - w.stage_h) / 2.0;
+    w.stage_x = (avail_w - w.stage_w) / 2.0;
+    w.stage_y = (avail_h - w.stage_h) / 2.0;
 }
 
 pub fn win_alive(w: WinWindow) -> bool {
@@ -772,6 +779,7 @@ pub fn win_release_held(var w: WinWindow, var events: Events) -> void {
 pub fn win_pump(var w: WinWindow, var events: Events) -> void {
     w.focus_just_lost = false;
     w.dev_hotkeys = 0;
+    w.dev_events.count = 0;
     var msg = [1]WinMsg{ WinMsg { hwnd: 0, message: 0, wparam: 0, lparam: 0, time: 0, x: 0, y: 0, private: 0 } };
     // SAFETY: msg is a MSG; all input flows through DispatchMessageW so overlay hooks can intercept cleanly.
     while unsafe PeekMessageW(ffi_mut_slot_ptr<WinMsg>(var msg), 0, 0, 0, 1) != 0 {
@@ -831,6 +839,9 @@ pub fn win_pump(var w: WinWindow, var events: Events) -> void {
                     }
                     push_event(var events, event_wheel_delta(), direction, amount, unit);
                     push_event(var events, event_wheel(), direction, amount, unit);
+                    if w.dev_keys_on {
+                        push_event(var w.dev_events, event_wheel(), direction, amount, unit);
+                    }
                 }
             }
         }
@@ -1044,6 +1055,21 @@ fn win_pointer(var w: WinWindow, msg: WinMsg, var events: Events, kind: u32) -> 
     }
     let px = cast<f64>(signed16(msg.lparam % 65536));
     let py = cast<f64>(signed16((msg.lparam / 65536) % 65536));
+    var pressed = 0;
+    if (msg.wparam & 0x13) != 0 {
+        pressed = 1;
+    }
+    if w.dev_keys_on {
+        let dx = cast<i64>(math::round<f64>(px / math::max<f64>(w.height, 1.0) * 1000.0));
+        let dy = cast<i64>(math::round<f64>(py / math::max<f64>(w.height, 1.0) * 1000.0));
+        push_event(var w.dev_events, 3, dx, dy, pressed);
+        if down {
+            push_event(var w.dev_events, 4, dx, dy, button);
+        }
+        if up {
+            push_event(var w.dev_events, 13, dx, dy, button);
+        }
+    }
     let x = (px - w.stage_x) / w.stage_h * 1000.0;
     let y = (py - w.stage_y) / w.stage_h * 1000.0;
     if x < 0.0 or y < 0.0 or x > cast<f64>(stage_aspect()) or y > 1000.0 {
@@ -1058,10 +1084,6 @@ fn win_pointer(var w: WinWindow, msg: WinMsg, var events: Events, kind: u32) -> 
     let ix = cast<i64>(math::round<f64>(x));
     let iy = cast<i64>(math::round<f64>(y));
     w.pointer_in = true;
-    var pressed = 0;
-    if (msg.wparam & 0x13) != 0 {
-        pressed = 1;
-    }
     push_event(var events, 3, ix, iy, pressed);
     if down {
         w.down_buttons[button] = true;
@@ -1091,6 +1113,10 @@ fn win_key_pressed(var w: WinWindow, msg: WinMsg, var events: Events) -> void {
     }
     if w.dev_keys_on {
         let vk_dev = cast<i64>(msg.wparam);
+        if vk_dev == 113 {
+            w.dev_hotkeys = w.dev_hotkeys | dev_hotkey_toggle_bar();
+            return;
+        }
         if vk_dev == 117 {
             w.dev_hotkeys = w.dev_hotkeys | dev_hotkey_pause();
             return;
