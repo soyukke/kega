@@ -272,7 +272,7 @@ export function createPcmAudio({ preview = false, getOutput = () => null } = {})
     const output = getOutput();
     if (!output?.context || !output?.destination) return;
     const { context, destination } = output;
-    if (context.state === "suspended") context.resume?.()?.catch?.(() => {});
+    if (context.state !== "running") context.resume?.()?.catch?.(() => {});
     if (!entry.buffer || entry.bufferContext !== context) {
       try {
         const buffer = context.createBuffer(2, total, entry.sampleRate);
@@ -347,9 +347,9 @@ export function createPcmAudio({ preview = false, getOutput = () => null } = {})
     const output = getOutput();
     if (!output?.context || !output?.destination) return 1;
     const { context, destination } = output;
-    if (context.state === "suspended") {
+    if (context.state !== "running") {
       context.resume?.()?.catch?.(() => {});
-      if (context.state === "suspended") return 1;
+      if (context.state !== "running") return 1;
     }
     const entry = slots[slot];
     stopSource(entry);

@@ -284,6 +284,11 @@ test("stream schedules gapless chunks, caps latency, applies gain/mute, and clea
   assert.equal(pcm.stream(0, 48000, chunk), 1);
   assert.equal(fake.createdSources.length, 0);
 
+  // Interrupted AudioContext (iOS) does not queue chunks until running again.
+  fake.context.state = "interrupted";
+  assert.equal(pcm.stream(0, 48000, chunk), 1);
+  assert.equal(fake.createdSources.length, 0);
+
   // Running context schedules chunks back-to-back with fade-in on restart.
   fake.context.state = "running";
   assert.equal(pcm.stream(0, 48000, chunk), 1);

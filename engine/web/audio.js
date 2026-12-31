@@ -66,8 +66,16 @@ function isForcedMute() {
   return !(typeof OfflineAudioContext === "function" && globalThis.AudioContext?.prototype instanceof OfflineAudioContext);
 }
 
+function enablePlaybackSession() {
+  try {
+    const session = globalThis.navigator?.audioSession;
+    if (session && session.type !== "playback") session.type = "playback";
+  } catch {}
+}
+
 function initContext() {
   if (context || isRecording() || isForcedMute() || typeof AudioContext !== "function") return;
+  enablePlaybackSession();
   context = new AudioContext();
   master = context.createGain();
   master.gain.value = muted ? 0 : MASTER;
@@ -156,7 +164,19 @@ export async function fetchSounds(names, ready) {
 
 export function unlock() {
   if (isRecording() || isForcedMute()) return;
-  if (context && context.state === "suspended") context.resume();
+  enablePlaybackSession();
+  initContext();
+  if (!context) return;
+  if (context.state !== "running") {
+    context.resume?.()?.catch?.(() => {});
+    try {
+      const buffer = context.createBuffer(1, 1, 22050);
+      const source = context.createBufferSource();
+      source.buffer = buffer;
+      source.connect(context.destination);
+      source.start(0);
+    } catch {}
+  }
 }
 
 // 全部の音を消す / 戻す (消すかどうかはロジックが決めて覚える)。

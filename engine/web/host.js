@@ -1905,6 +1905,7 @@ export async function start(config) {
     }
   }));
   function endDrag(event) {
+    sound.unlock();
     const button = dragging.get(event.pointerId);
     const slot = touchSlots.up(event.pointerId);
     if (button === undefined && slot < 0) return;
@@ -1914,6 +1915,8 @@ export async function start(config) {
     if (button !== undefined) send(EVENT.pointerUp, x, y, event.type === "pointerup" ? event.button : button);
     if (slot >= 0) send(EVENT.touchUp, x, y, slot);
   }
+  stage.addEventListener("touchstart", sound.unlock, { passive: true });
+  stage.addEventListener("touchend", sound.unlock, { passive: true });
   window.addEventListener("pointerup", watch.guard("pointerup", endDrag), true);
   stage.addEventListener("pointercancel", watch.guard("pointercancel", endDrag));
   stage.addEventListener("lostpointercapture", watch.guard("lostpointercapture", endDrag));
