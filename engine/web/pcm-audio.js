@@ -56,7 +56,25 @@ export function createPcmAudio({ preview = false, getOutput = () => null } = {})
     gainNode: null,
     reportedMs: 0,
     reportedPlaying: 0,
+    streamNextTime: 0,
+    streamGain: null,
+    streamGainContext: null,
+    streamSources: [],
   }));
+
+  function stopStream(entry) {
+    for (const src of entry.streamSources) {
+      src.onended = null;
+      try {
+        src.stop();
+      } catch {}
+      try {
+        src.disconnect();
+      } catch {}
+    }
+    entry.streamSources.length = 0;
+    entry.streamNextTime = 0;
+  }
 
   function stopSource(entry) {
     const src = entry.source;
@@ -80,7 +98,9 @@ export function createPcmAudio({ preview = false, getOutput = () => null } = {})
   }
 
   function applyGain(entry) {
-    if (entry.gainNode) entry.gainNode.gain.value = muted ? 0 : entry.volume;
+    const value = muted ? 0 : entry.volume;
+    if (entry.gainNode) entry.gainNode.gain.value = value;
+    if (entry.streamGain) entry.streamGain.gain.value = value;
   }
 
   function elapsedFrames(entry) {
@@ -107,6 +127,7 @@ export function createPcmAudio({ preview = false, getOutput = () => null } = {})
   function install(slot, sampleRate, totalFrames, left, right) {
     const entry = slots[slot];
     stopSource(entry);
+    stopStream(entry);
     entry.sampleRate = sampleRate;
     entry.frames = totalFrames;
     entry.left = left;
@@ -210,6 +231,14 @@ export function createPcmAudio({ preview = false, getOutput = () => null } = {})
     if (preview) return;
     const entry = slots[slot];
     stopSource(entry);
+    stopStream(entry);
+    if (entry.streamGain) {
+      try {
+        entry.streamGain.disconnect();
+      } catch {}
+      entry.streamGain = null;
+      entry.streamGainContext = null;
+    }
     entry.sampleRate = 0;
     entry.frames = 0;
     entry.left = null;
@@ -308,6 +337,76 @@ export function createPcmAudio({ preview = false, getOutput = () => null } = {})
     entry.looping = false;
     entry.posFrame = 0;
     stopSource(entry);
+    stopStream(entry);
+  }
+
+  function stream(slot, sampleRate, floats) {
+    if (!validSlot(slot) || !floats || floats.length < 2 || floats.length % 2 !== 0) return 0;
+    if (!Number.isInteger(sampleRate) || sampleRate < MIN_SAMPLE_RATE || sampleRate > MAX_SAMPLE_RATE) return 0;
+    if (preview) return 1;
+    const output = getOutput();
+    if (!output?.context || !output?.destination) return 1;
+    const { context, destination } = output;
+    if (context.state === "suspended") {
+      context.resume?.()?.catch?.(() => {});
+      if (context.state === "suspended") return 1;
+    }
+    const entry = slots[slot];
+    stopSource(entry);
+    entry.playing = false;
+    entry.looping = false;
+    if (!entry.streamGain || entry.streamGainContext !== context) {
+      if (entry.streamGain) {
+        try {
+          entry.streamGain.disconnect();
+        } catch {}
+      }
+      const gainNode = context.createGain();
+      gainNode.gain.value = muted ? 0 : entry.volume;
+      gainNode.connect(destination);
+      entry.streamGain = gainNode;
+      entry.streamGainContext = context;
+      entry.streamNextTime = 0;
+    }
+    const frames = floats.length / 2;
+    const duration = frames / sampleRate;
+    const now = context.currentTime;
+    const maxLead = 0.14;
+    if (entry.streamNextTime > now + maxLead) return 1;
+    const restarting = entry.streamNextTime < now + 0.004;
+    const startAt = restarting ? now + 0.025 : entry.streamNextTime;
+    let buffer;
+    try {
+      buffer = context.createBuffer(2, frames, sampleRate);
+    } catch {
+      return 0;
+    }
+    const left = new Float32Array(frames);
+    const right = new Float32Array(frames);
+    const fade = restarting ? Math.min(32, frames) : 0;
+    for (let i = 0; i < frames; i += 1) {
+      const ramp = fade > 0 && i < fade ? (i + 1) / fade : 1;
+      left[i] = clampSample(floats[i * 2]) * ramp;
+      right[i] = clampSample(floats[i * 2 + 1]) * ramp;
+    }
+    if (typeof buffer.copyToChannel === "function") {
+      buffer.copyToChannel(left, 0);
+      buffer.copyToChannel(right, 1);
+    } else {
+      buffer.getChannelData(0).set(left);
+      buffer.getChannelData(1).set(right);
+    }
+    const source = context.createBufferSource();
+    source.buffer = buffer;
+    source.connect(entry.streamGain);
+    source.onended = () => {
+      const idx = entry.streamSources.indexOf(source);
+      if (idx >= 0) entry.streamSources.splice(idx, 1);
+    };
+    entry.streamSources.push(source);
+    entry.streamNextTime = startAt + duration;
+    source.start(startAt);
+    return 1;
   }
 
   function seek(slot, posMs) {
@@ -385,6 +484,7 @@ export function createPcmAudio({ preview = false, getOutput = () => null } = {})
     chunk,
     end,
     upload,
+    stream,
     setSlot,
     clear,
     play,

@@ -160,6 +160,20 @@ fn check_mac_pcm() -> bool {
         ok = ok and !engine::mac_audio_pcm_playing(o, audio, 0);
         ok = ok and engine::mac_audio_pcm_position_ms(o, audio, 0) == 0;
 
+        // Streaming PCM pushes chunks seamlessly and survives stop/clear.
+        var stream_chunk = [1600]f32{};
+        for 0..800 |i| {
+            let v = cast<f32>(math::sin<f64>(cast<f64>(i) * 0.08) * 0.4);
+            stream_chunk[i * 2] = v;
+            stream_chunk[i * 2 + 1] = v;
+        }
+        let sview = stream_chunk.as_slice();
+        ok = ok and !engine::mac_audio_push_pcm_stream(o, var audio, -1, sview, 48000);
+        ok = ok and !engine::mac_audio_push_pcm_stream(o, var audio, 0, sview, 4000);
+        ok = ok and engine::mac_audio_push_pcm_stream(o, var audio, 0, sview, 48000);
+        ok = ok and engine::mac_audio_push_pcm_stream(o, var audio, 0, sview, 48000);
+        ok = ok and engine::send3(o, av, c"renderOffline:toBuffer:error:", 400, target, 0) == 0;
+
         // Stop and clear cleanly.
         engine::mac_audio_pcm_stop(o, var audio, 0);
         engine::mac_audio_clear_pcm(o, var audio, 0);
@@ -190,6 +204,9 @@ fn check_win_pcm_compile() -> bool {
         let _ = engine::win_audio_pcm_position_ms(audio, 0);
         let _ = engine::win_audio_pcm_playing(audio, 0);
         engine::win_audio_pcm_poll(var audio, var events);
+        var stream_chunk = [64]f32{};
+        let sview = stream_chunk.as_slice();
+        let _ = engine::win_audio_push_pcm_stream(var audio, 0, sview, 48000);
         engine::win_audio_clear_pcm(var audio, 0);
     }
     return true;

@@ -268,3 +268,53 @@ test("preview mode disables feature bit, never touches AudioContext, and emits n
   assert.equal(pcm.positionMs(0), 0);
   assert.deepEqual(pcm.pollStates(), []);
 });
+
+test("stream schedules gapless chunks, caps latency, applies gain/mute, and clears cleanly", () => {
+  const fake = makeFakeAudio();
+  const pcm = createPcmAudio({ getOutput: fake.getOutput });
+
+  assert.equal(pcm.stream(-1, 48000, new Float32Array([0.1, 0.1])), 0);
+  assert.equal(pcm.stream(0, 4000, new Float32Array([0.1, 0.1])), 0);
+  assert.equal(pcm.stream(0, 48000, new Float32Array([0.1])), 0);
+
+  // While AudioContext is suspended and remains suspended, chunks are not queued.
+  fake.context.resume = () => Promise.resolve();
+  const chunk = new Float32Array(1600);
+  chunk.fill(0.5);
+  assert.equal(pcm.stream(0, 48000, chunk), 1);
+  assert.equal(fake.createdSources.length, 0);
+
+  // Running context schedules chunks back-to-back with fade-in on restart.
+  fake.context.state = "running";
+  assert.equal(pcm.stream(0, 48000, chunk), 1);
+  assert.equal(fake.createdSources.length, 1);
+  const first = fake.createdSources[0];
+  assert.equal(first.started.when, 0.025);
+  assert.ok(fake.createdBuffers[0].getChannelData(0)[0] < 0.05);
+  assert.equal(fake.createdBuffers[0].getChannelData(0)[31], 0.5);
+
+  const dur = 800 / 48000;
+  assert.equal(pcm.stream(0, 48000, chunk), 1);
+  assert.equal(fake.createdSources.length, 2);
+  const second = fake.createdSources[1];
+  assert.ok(Math.abs(second.started.when - (0.025 + dur)) < 1e-6);
+  assert.equal(fake.createdBuffers[1].getChannelData(0)[0], 0.5);
+
+  // Gain and mute apply to the active stream gain node.
+  const streamGain = first.connected[0];
+  pcm.setVolume(0, 0.4);
+  assert.equal(streamGain.gain.value, 0.4);
+  pcm.setMuted(true);
+  assert.equal(streamGain.gain.value, 0);
+  pcm.setMuted(false);
+  assert.equal(streamGain.gain.value, 0.4);
+
+  // Pushing too far ahead drops excess chunks to keep latency bounded.
+  for (let i = 0; i < 20; i += 1) assert.equal(pcm.stream(0, 48000, chunk), 1);
+  assert.ok(fake.createdSources.length <= 10);
+
+  // Clear stops all scheduled stream sources.
+  pcm.clear(0);
+  assert.equal(first.stopped, true);
+  assert.equal(second.stopped, true);
+});

@@ -28,10 +28,13 @@ pub struct WinPcm {
     started_at: [16]f64,
     reported_ms: [16]i64,
     reported_playing: [16]i64,
+    stream_ring: [128]usize,
+    stream_cap: [128]i64,
+    stream_head: [16]i64,
     muted: bool,
 }
 pub fn new_win_pcm() -> WinPcm {
-    return WinPcm { data: [16]usize{}, frames: [16]i64{}, rate: [16]i64{}, voice: [16]usize{}, playing: [16]bool{}, looping: [16]bool{}, volume: [16]f64{ 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0 }, pos_frame: [16]i64{}, base_samples: [16]i64{}, started_at: [16]f64{}, reported_ms: [16]i64{}, reported_playing: [16]i64{}, muted: false };
+    return WinPcm { data: [16]usize{}, frames: [16]i64{}, rate: [16]i64{}, voice: [16]usize{}, playing: [16]bool{}, looping: [16]bool{}, volume: [16]f64{ 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0 }, pos_frame: [16]i64{}, base_samples: [16]i64{}, started_at: [16]f64{}, reported_ms: [16]i64{}, reported_playing: [16]i64{}, stream_ring: [128]usize{}, stream_cap: [128]i64{}, stream_head: [16]i64{}, muted: false };
 }
 
 extern "c" struct WinXa2Vtbl {
@@ -749,6 +752,19 @@ pub fn win_audio_set_pcm(var audio: WinAudio, slot: i64, stereo_samples: []f64, 
     return !ready or audio.pcm.voice[slot] != 0;
 }
 
+fn win_pcm_drop_stream(var pcm: WinPcm, slot: i64) -> void {
+    let base = slot * 8;
+    for 0..8 |k| {
+        if pcm.stream_ring[base + k] != 0 {
+            // SAFETY: stream_ring entries came from VirtualAlloc in win_audio_push_pcm_stream.
+            unsafe VirtualFree(pcm.stream_ring[base + k], 0, 32768);
+            pcm.stream_ring[base + k] = 0;
+            pcm.stream_cap[base + k] = 0;
+        }
+    }
+    pcm.stream_head[slot] = 0;
+}
+
 pub fn win_audio_clear_pcm(var audio: WinAudio, slot: i64) -> void {
     if slot < 0 or slot >= max_pcm_slots() {
         return;
@@ -757,6 +773,7 @@ pub fn win_audio_clear_pcm(var audio: WinAudio, slot: i64) -> void {
         win_call2(audio.pcm.voice[slot], 20, 0, 0);
         win_call0(audio.pcm.voice[slot], 22);
     }
+    win_pcm_drop_stream(var audio.pcm, slot);
     if audio.pcm.data[slot] != 0 {
         // SAFETY: data came from VirtualAlloc in win_audio_set_pcm.
         unsafe VirtualFree(audio.pcm.data[slot], 0, 32768);
@@ -870,6 +887,72 @@ pub fn win_audio_pcm_stop(var audio: WinAudio, slot: i64) -> void {
         win_call2(audio.pcm.voice[slot], 20, 0, 0);
         win_call0(audio.pcm.voice[slot], 22);
     }
+}
+
+pub fn win_audio_push_pcm_stream(var audio: WinAudio, slot: i64, stereo_samples: []f32, sample_rate: i64) -> bool {
+    let n = mem::count<f32>(stereo_samples);
+    if slot < 0 or slot >= max_pcm_slots() or sample_rate < pcm_min_sample_rate() or sample_rate > pcm_max_sample_rate() or n < 2 or n % 2 != 0 {
+        return false;
+    }
+    let frames = n / 2;
+    let bytes = frames * 8;
+    if bytes <= 0 or bytes >= 2147483647 {
+        return false;
+    }
+    let ready = win_ensure_audio_engine(var audio);
+    let rate_changed = audio.pcm.voice[slot] == 0 or audio.pcm.rate[slot] != sample_rate;
+    if rate_changed and audio.pcm.voice[slot] != 0 {
+        win_call2(audio.pcm.voice[slot], 20, 0, 0);
+        win_call0(audio.pcm.voice[slot], 22);
+        win_call0(audio.pcm.voice[slot], 18);
+        audio.pcm.voice[slot] = 0;
+    }
+    audio.pcm.rate[slot] = sample_rate;
+    if audio.pcm.playing[slot] {
+        audio.pcm.playing[slot] = false;
+        audio.pcm.looping[slot] = false;
+        if audio.pcm.voice[slot] != 0 {
+            win_call2(audio.pcm.voice[slot], 20, 0, 0);
+            win_call0(audio.pcm.voice[slot], 22);
+        }
+    }
+    if !ready {
+        return true;
+    }
+    let voice = win_pcm_ensure_voice(var audio, slot);
+    if voice == 0 {
+        return false;
+    }
+    let state = win_pcm_voice_state(voice);
+    if state.queued >= 7 {
+        return true;
+    }
+    let ring_index = slot * 8 + (audio.pcm.stream_head[slot] % 8);
+    if audio.pcm.stream_cap[ring_index] < bytes {
+        if audio.pcm.stream_ring[ring_index] != 0 {
+            // SAFETY: stream_ring entries came from VirtualAlloc above.
+            unsafe VirtualFree(audio.pcm.stream_ring[ring_index], 0, 32768);
+            audio.pcm.stream_ring[ring_index] = 0;
+            audio.pcm.stream_cap[ring_index] = 0;
+        }
+        // SAFETY: plain call; returns zeroed memory or 0, freed in win_pcm_drop_stream.
+        let mem_ptr = unsafe VirtualAlloc(0, cast<usize>(bytes), 12288, 4);
+        if mem_ptr == 0 {
+            return false;
+        }
+        audio.pcm.stream_ring[ring_index] = mem_ptr;
+        audio.pcm.stream_cap[ring_index] = bytes;
+    }
+    // SAFETY: stream_ring[ring_index] holds at least n f32 values.
+    let dst = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<f32>>(audio.pcm.stream_ring[ring_index]), n);
+    for 0..n |k| {
+        dst[k] = win_clamp_pcm(cast<f64>(stereo_samples[k]));
+    }
+    audio.pcm.stream_head[slot] = audio.pcm.stream_head[slot] + 1;
+    win_pcm_apply_volume(audio.pcm, slot);
+    win_pcm_submit(voice, audio.pcm.stream_ring[ring_index], bytes, 0, 0, frames, 0);
+    win_call2(voice, 19, 0, 0);
+    return true;
 }
 
 pub fn win_audio_pcm_seek(var audio: WinAudio, slot: i64, position_ms: i64) -> void {

@@ -71,6 +71,7 @@ extern "browser" fn pcm_end(slot: i32) -> i32
 extern "browser" fn pcm_clear(slot: i32) -> void
 extern "browser" fn submit_frame(ptr: usize, words: i32) -> i32
 extern "browser" fn pcm_upload(slot: i32, sample_rate: i32, ptr: usize, frames: i32) -> i32
+extern "browser" fn pcm_stream(slot: i32, sample_rate: i32, ptr: usize, frames: i32) -> i32
 fn cmd_put(var words: []i32, var pos: i64, var overflow: bool, v: i32) -> void {
     if pos < mem::count<i32>(words) {
         words[pos] = v;
@@ -1265,6 +1266,16 @@ pub fn web_clear_pcm(slot: i64) -> void {
 pub fn web_set_pcm_array(slot: i64, stereo_samples: array::Array<f64>, sample_rate: i64) -> bool {
     let slice = stereo_samples.as_slice();
     return web_set_pcm(slot, slice, sample_rate);
+}
+
+pub fn web_push_pcm_stream(slot: i64, stereo_samples: []f32, sample_rate: i64) -> bool {
+    let n = mem::count<f32>(stereo_samples);
+    if slot < 0 or slot >= max_pcm_slots() or sample_rate < pcm_min_sample_rate() or sample_rate > pcm_max_sample_rate() or n < 2 or n % 2 != 0 {
+        return false;
+    }
+    let frames = n / 2;
+    // SAFETY: stereo_samples holds frames * 2 f32 values read synchronously during pcm_stream.
+    return unsafe pcm_stream(cast<i32>(slot), cast<i32>(sample_rate), unsafe int_from_ptr<usize>(ptr_of(stereo_samples)), cast<i32>(frames)) != 0;
 }
 
 pub fn web_update_mesh_vertices(id: i64, data: []f32) -> bool {
