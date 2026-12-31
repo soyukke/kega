@@ -33,7 +33,7 @@ import { createWebPace } from "./frame-pace.js";
 const M = 1 / 1000;
 const ASPECT = 1778; // 舞台は 16:9 (高さ 1000 とした幅)
 // engine/kizu/engine の入力・できること・知らせ。
-const EVENT = { key: 1, button: 2, pointerMove: 3, pointerDown: 4, pointerLeave: 5, load: 6, aspect: 8, feature: 10, keyUp: 11, look: 12, pointerUp: 13, wheel: 14, wheelDelta: 27, capture: 15, padDown: 16, padUp: 17, padAxis: 18, padConnect: 19, language: 20, fullscreen: 21, pointerKind: 23, saveResult: 29, now: 34, stagePixels: 36, music: 38, inputFocus: 39 };
+const EVENT = { key: 1, button: 2, pointerMove: 3, pointerDown: 4, pointerLeave: 5, load: 6, aspect: 8, feature: 10, keyUp: 11, look: 12, pointerUp: 13, wheel: 14, wheelDelta: 27, capture: 15, padDown: 16, padUp: 17, padAxis: 18, padConnect: 19, language: 20, fullscreen: 21, pointerKind: 23, saveResult: 29, now: 34, stagePixels: 36, music: 38, inputFocus: 39, touchDown: 40, touchMove: 41, touchUp: 42 };
 const FEATURE = { share: 1, image: 2, capture: 4, mesh: 8, model: 16, openUrl: 256 };
 const NOTE = { save: 1001, share: 1002, image: 1003, capture: 1004, language: 1005, fullscreen: 1006, openUrl: 1010 };
 const RECT = 1;
@@ -65,6 +65,47 @@ function meshFade(meshes, first, limit, hidden, opaque) {
   const bounds = [hidden * M, opaque * M];
   for (let i = first; i < limit; i++) meshes[i].nearFade = bounds;
   return true;
+}
+
+export function createTouchSlots(maxSlots = 8) {
+  const byId = new Map();
+  const used = new Array(maxSlots).fill(false);
+  return {
+    down(id) {
+      const existing = byId.get(id);
+      if (existing !== undefined) return existing;
+      for (let i = 0; i < maxSlots; i++) {
+        if (!used[i]) {
+          used[i] = true;
+          byId.set(id, i);
+          return i;
+        }
+      }
+      return -1;
+    },
+    slotOf(id) {
+      const slot = byId.get(id);
+      return slot === undefined ? -1 : slot;
+    },
+    up(id) {
+      const slot = byId.get(id);
+      if (slot === undefined) return -1;
+      byId.delete(id);
+      used[slot] = false;
+      return slot;
+    },
+    clear() {
+      const released = [];
+      for (let i = 0; i < maxSlots; i++) {
+        if (used[i]) {
+          used[i] = false;
+          released.push(i);
+        }
+      }
+      byId.clear();
+      return released;
+    },
+  };
 }
 
 export function bindInputFocus(targetWindow, targetDocument, send) {
@@ -1806,11 +1847,20 @@ export async function start(config) {
     pointerKind = kind;
     send(EVENT.pointerKind, kind);
   }
+  const touchSlots = createTouchSlots(8);
   const onSurface = (event) => captured || isStageSurface(event.target, stage, look.renderer.domElement, layer);
   stage.addEventListener("pointermove", watch.guard("pointermove", (event) => {
     if (!onSurface(event)) return;
     tellPointerKind(event);
-    if (!captured) return send(EVENT.pointerMove, ...at(event), event.buttons !== 0 ? 1 : 0);
+    if (!captured) {
+      const [x, y] = at(event);
+      send(EVENT.pointerMove, x, y, event.buttons !== 0 ? 1 : 0);
+      if (event.pointerType === "touch") {
+        const slot = touchSlots.slotOf(event.pointerId);
+        if (slot >= 0) send(EVENT.touchMove, x, y, slot);
+      }
+      return;
+    }
     const scale = 1000 / stage.getBoundingClientRect().height;
     send(EVENT.look, Math.round(event.movementX * scale), Math.round(event.movementY * scale));
   }));
@@ -1828,15 +1878,23 @@ export async function start(config) {
     send(EVENT.pointerMove, x, y, 1);
     const button = event.button === 1 ? -1 : buttonAt(x, y);
     if (button >= 0) send(EVENT.button, button);
-    else send(EVENT.pointerDown, x, y, event.button);
+    else {
+      send(EVENT.pointerDown, x, y, event.button);
+      if (event.pointerType === "touch") {
+        const slot = touchSlots.down(event.pointerId);
+        if (slot >= 0) send(EVENT.touchDown, x, y, slot);
+      }
+    }
   }));
   function endDrag(event) {
     const button = dragging.get(event.pointerId);
-    if (button === undefined) return;
+    const slot = touchSlots.up(event.pointerId);
+    if (button === undefined && slot < 0) return;
     dragging.delete(event.pointerId);
     tellPointerKind(event);
     const [x, y] = captured ? middle() : at(event);
-    send(EVENT.pointerUp, x, y, event.type === "pointerup" ? event.button : button);
+    if (button !== undefined) send(EVENT.pointerUp, x, y, event.type === "pointerup" ? event.button : button);
+    if (slot >= 0) send(EVENT.touchUp, x, y, slot);
   }
   window.addEventListener("pointerup", watch.guard("pointerup", endDrag), true);
   stage.addEventListener("pointercancel", watch.guard("pointercancel", endDrag));
@@ -1879,6 +1937,9 @@ export async function start(config) {
         send(EVENT.pointerUp, 0, 0, button);
       }
       dragging.clear();
+      for (const slot of touchSlots.clear()) {
+        send(EVENT.touchUp, 0, 0, slot);
+      }
     },
   });
 
