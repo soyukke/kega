@@ -15,7 +15,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadWasm } from "../../../engine/tests/wasm.mjs";
 import { checkHashRate } from "../../../engine/tests/hash.mjs";
-import { checkWebSave } from "../../../engine/tests/save.mjs";
+import { checkWebSave, savedSlots } from "../../../engine/tests/save.mjs";
 import { fillText } from "../../../engine/web/overlay.js";
 
 const [headless, dist, luauDir] = process.argv.slice(2);
@@ -241,6 +241,13 @@ for (const problem of checkWebSave()) fail(problem);
   save(0, 9);
   const back = save(1, 1);
   if (back !== "0\n9\n3\n-5") fail(`saves: ${JSON.stringify(back)} (expect 0 9 / 3 -5)`);
+  const file = join(dir, "save.dat");
+  const bytes = readFileSync(file);
+  if (bytes.subarray(0, 4).toString() !== "KSAV" || savedSlots(file) !== '{"0":9,"1":1,"3":-5}') fail(`saves: file ${savedSlots(file)}`);
+  bytes[bytes.length - 1] ^= 1;
+  writeFileSync(file, bytes);
+  const recovered = save(1, 2);
+  if (recovered !== "0\n9\n3\n-5") fail(`saves: damaged file ${JSON.stringify(recovered)} (expect the backup)`);
   rmSync(dir, { recursive: true, force: true });
 }
 
@@ -269,21 +276,21 @@ for (const problem of checkWebSave()) fail(problem);
   const retryDir = join(root, "retry");
   mkdirSync(retryDir);
   writeFileSync(join(retryDir, "save.txt"), "1 10\n");
-  const blocker = join(retryDir, "save.txt.new");
+  const blocker = join(retryDir, "save.dat.new");
   const moved = join(root, "moved-blocker");
   mkdirSync(blocker);
   const retried = execFileSync(headless, ["saves-retry", retryDir, blocker, moved], { encoding: "utf8" }).trim().split("\n").join(" ");
   if (retried !== "1 1 2 0 3 1") fail(`saves-retry: ${retried} (expect 1 1 2 0 3 1)`);
-  const retryText = readFileSync(join(retryDir, "save.txt"), "utf8").trim();
-  if (retryText !== "1 10\n3 300") fail(`saves-retry file: ${JSON.stringify(retryText)} (expect 1 10 / 3 300)`);
+  const retrySaved = savedSlots(join(retryDir, "save.dat"));
+  if (retrySaved !== '{"1":10,"3":300}') fail(`saves-retry file: ${retrySaved} (expect 1 10 / 3 300)`);
 
   const parent = join(root, "missing");
   writeFileSync(parent, "blocker");
   const sub = join(parent, "sub");
   const recovered = execFileSync(headless, ["saves-recover", parent, sub], { encoding: "utf8" }).trim().split("\n").join(" ");
   if (recovered !== "1 5 1 0 5 1") fail(`saves-recover: ${recovered} (expect 1 5 1 0 5 1)`);
-  const recoveredText = readFileSync(join(sub, "save.txt"), "utf8").trim();
-  if (recoveredText !== "5 77") fail(`saves-recover file: ${JSON.stringify(recoveredText)} (expect 5 77)`);
+  const recoveredSaved = savedSlots(join(sub, "save.dat"));
+  if (recoveredSaved !== '{"5":77}') fail(`saves-recover file: ${recoveredSaved} (expect 5 77)`);
 
   const deepSub = join(root, "deep", "nested", "game");
   const deepOk = execFileSync(headless, ["saves-result", deepSub, "7", "123"], { encoding: "utf8" }).trim().split("\n").join(" ");
@@ -305,9 +312,13 @@ for (const problem of checkWebSave()) fail(problem);
   const dir = mkdtempSync(join(tmpdir(), "kega-saves-"));
   const same = execFileSync(headless, ["saves-full", dir], { encoding: "utf8" }).trim();
   if (same !== "8192") fail(`saves-full: ${same} (expect 8192)`);
-  writeFileSync(join(dir, "save.txt"), "7 -3\n1023 2147483647\n");
-  const old = execFileSync(headless, ["saves", dir, "8191", "1"], { encoding: "utf8" }).trim();
+  const plain = join(dir, "plain");
+  mkdirSync(plain);
+  writeFileSync(join(plain, "save.txt"), "7 -3\n1023 2147483647\n");
+  const old = execFileSync(headless, ["saves", plain, "8191", "1"], { encoding: "utf8" }).trim();
   if (old !== "7\n-3\n1023\n2147483647") fail(`saves: old file ${JSON.stringify(old)}`);
+  const moved = savedSlots(join(plain, "save.dat"));
+  if (moved !== '{"7":-3,"1023":2147483647,"8191":1}') fail(`saves: moved file ${moved}`);
   rmSync(dir, { recursive: true, force: true });
 }
 

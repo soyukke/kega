@@ -34,6 +34,14 @@ local function kz_slice(items: { any }, start: number, finish: number): { any }
 	return table.move(items, start + 1, finish, 1, {})
 end
 
+local function kz_bytes(items: { number }): string
+	local parts = {}
+	for at = 1, #items, 4096 do
+		table.insert(parts, string.char(table.unpack(items, at, math.min(at + 4095, #items))))
+	end
+	return table.concat(parts)
+end
+
 local function kz_copy(value: any): any
 	if type(value) ~= "table" then
 		return value

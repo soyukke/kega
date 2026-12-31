@@ -1,0 +1,316 @@
+import std;
+import std::array;
+import std::mem;
+
+pub struct SaveFiles {
+    memory: bool,
+    names: array::Array<std::string::String>,
+    bodies: array::Array<std::string::String>,
+}
+
+pub struct SaveRead {
+    pub state: i64,
+    pub backup: bool,
+    pub start: i64,
+    pub length: i64,
+    pub body: std::string::String,
+}
+
+pub fn save_read_missing() -> i64 {
+    return 0;
+}
+
+pub fn save_read_ok() -> i64 {
+    return 1;
+}
+
+pub fn save_read_damaged() -> i64 {
+    return 2;
+}
+
+pub fn new_save_files(memory: bool) -> SaveFiles {
+    let allocator = mem::page_allocator();
+    return SaveFiles { memory: memory, names: array::new_alloc<std::string::String>(allocator), bodies: array::new_alloc<std::string::String>(allocator) };
+}
+
+pub fn (move self: SaveFiles) deinit() -> void {
+    self.names.deinit(mem::page_allocator());
+    self.bodies.deinit(mem::page_allocator());
+}
+
+pub fn (move self: SaveRead) deinit() -> void {
+    self.body.deinit(mem::page_allocator());
+}
+
+fn save_path(head: []u8, tail: []u8) -> std::mem::Error!std::string::String {
+    let allocator = mem::page_allocator();
+    var path = std::string::from_bytes_alloc(allocator, head) catch return std::mem::Error::OutOfMemory;
+    errdefer path.deinit(allocator);
+    try path.append_bytes_alloc(allocator, tail);
+    return move path;
+}
+
+fn save_files_find(files: SaveFiles, path: []u8) -> i64 {
+    for 0..files.names.len() |k| {
+        if files.names.at(k) |name| {
+            let bytes = name.as_bytes();
+            if mem::equal_bytes(bytes, path) {
+                return k;
+            }
+        }
+    }
+    return -1;
+}
+
+fn save_files_exists(files: SaveFiles, path: []u8) -> bool {
+    if files.memory {
+        return save_files_find(files, path) >= 0;
+    }
+    return std::fs::exists(std::io::blocking(), path) catch false;
+}
+
+fn save_files_drop(var files: SaveFiles, at: i64) -> void {
+    let allocator = mem::page_allocator();
+    if files.names.remove(at) |name| {
+        name.deinit(allocator);
+    } else |_| {}
+    if files.bodies.remove(at) |body| {
+        body.deinit(allocator);
+    } else |_| {}
+}
+
+fn save_files_remove(var files: SaveFiles, path: []u8) -> bool {
+    if files.memory {
+        let at = save_files_find(files, path);
+        if at < 0 {
+            return false;
+        }
+        save_files_drop(var files, at);
+        return true;
+    }
+    std::fs::remove_file(std::io::blocking(), path) catch return false;
+    return true;
+}
+
+fn save_files_store(var files: SaveFiles, path: []u8, bytes: []u8) -> std::mem::Error!void {
+    let allocator = mem::page_allocator();
+    var name = try std::string::from_bytes_alloc(allocator, path);
+    errdefer name.deinit(allocator);
+    var body = try std::string::from_bytes_alloc(allocator, bytes);
+    errdefer body.deinit(allocator);
+    try files.names.reserve_alloc(allocator, 1);
+    try files.bodies.reserve_alloc(allocator, 1);
+    let at = save_files_find(files, path);
+    if at >= 0 {
+        save_files_drop(var files, at);
+    }
+    try files.names.push_alloc(allocator, move name);
+    try files.bodies.push_alloc(allocator, move body);
+    return;
+}
+
+fn save_disk_write(path: []u8, bytes: []u8, sync: bool) -> std::fs::Error!void {
+    let io = std::io::blocking();
+    var file = try std::fs::create(io, path);
+    errdefer file.deinit();
+    try file.write_all(io, bytes);
+    if sync {
+        try file.sync_all(io);
+    }
+    try file.close(io);
+    return;
+}
+
+fn save_files_write(var files: SaveFiles, path: []u8, bytes: []u8, sync: bool) -> bool {
+    if files.memory {
+        save_files_store(var files, path, bytes) catch return false;
+        return true;
+    }
+    save_disk_write(path, bytes, sync) catch return false;
+    return true;
+}
+
+fn save_files_rename(var files: SaveFiles, from: []u8, to: []u8) -> bool {
+    if !files.memory {
+        std::fs::rename(std::io::blocking(), from, to) catch return false;
+        return true;
+    }
+    if save_files_find(files, from) < 0 {
+        return false;
+    }
+    var name = std::string::from_bytes_alloc(mem::page_allocator(), to) catch return false;
+    let old = save_files_find(files, to);
+    if old >= 0 {
+        save_files_drop(var files, old);
+    }
+    let at = save_files_find(files, from);
+    let before = files.names.replace(at, move name);
+    before.deinit(mem::page_allocator());
+    return true;
+}
+
+fn save_files_make_folder(files: SaveFiles, dir: []u8) -> bool {
+    return files.memory or saves_folder(dir);
+}
+
+fn save_files_remove_folder(files: SaveFiles, dir: []u8) -> void {
+    if files.memory {
+        return;
+    }
+    if std::fs::remove_dir(std::io::blocking(), dir) {} else |_| {}
+}
+
+fn save_names_has(names: array::Array<std::string::String>, name: []u8) -> bool {
+    for 0..names.len() |k| {
+        if names.at(k) |known| {
+            let bytes = known.as_bytes();
+            if mem::equal_bytes(bytes, name) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+fn save_memory_names(files: SaveFiles, dir: []u8, separator: u8, folders: bool, var out: array::Array<std::string::String>) -> std::mem::Error!void {
+    let allocator = mem::page_allocator();
+    let start = mem::len(dir) + 1;
+    for 0..files.names.len() |k| {
+        if files.names.at(k) |path| {
+            let bytes = path.as_bytes();
+            let n = mem::len(bytes);
+            if n > start and mem::starts_with(bytes, dir) and bytes[start - 1] == separator {
+                var end = start;
+                while end < n and bytes[end] != separator {
+                    end = end + 1;
+                }
+                if (end < n) == folders and !save_names_has(out, bytes[start..end]) {
+                    try out.push_alloc(allocator, try std::string::from_bytes_alloc(allocator, bytes[start..end]));
+                }
+            }
+        }
+    }
+    return;
+}
+
+fn save_disk_names(dir: []u8, folders: bool, var out: array::Array<std::string::String>) -> std::fs::Error!void {
+    let io = std::io::blocking();
+    let allocator = mem::page_allocator();
+    var entries = try std::fs::read_dir_alloc(io, allocator, dir);
+    defer entries.deinit(allocator);
+    for 0..entries.len() |k| {
+        if entries.at(k) |entry| {
+            if entry.is_dir == folders {
+                let bytes = entry.name.as_bytes();
+                var name = std::string::from_bytes_alloc(allocator, bytes) catch return std::fs::Error::OutOfMemory;
+                out.push_alloc(allocator, move name) catch return std::fs::Error::OutOfMemory;
+            }
+        }
+    }
+    return;
+}
+
+fn save_files_names(files: SaveFiles, dir: []u8, separator: u8, folders: bool) -> array::Array<std::string::String> {
+    var out = array::new_alloc<std::string::String>(mem::page_allocator());
+    if files.memory {
+        if save_memory_names(files, dir, separator, folders, var out) {} else |_| {}
+    } else {
+        if save_disk_names(dir, folders, var out) {} else |_| {}
+    }
+    return move out;
+}
+
+fn save_files_read(files: SaveFiles, path: []u8, limit: i64) -> std::fs::Error!std::string::String {
+    let allocator = mem::page_allocator();
+    if !files.memory {
+        return std::fs::read_file_alloc(std::io::blocking(), allocator, path, mem::Limit::Bytes(limit));
+    }
+    if files.bodies.at(save_files_find(files, path)) |body| {
+        return body.clone_alloc(allocator) catch return std::fs::Error::OutOfMemory;
+    }
+    return std::fs::Error::NotFound;
+}
+
+pub fn save_files_prefix(files: SaveFiles, path: []u8, var into: []u8) -> i64 {
+    if files.memory {
+        if files.bodies.at(save_files_find(files, path)) |body| {
+            let bytes = body.as_bytes();
+            for 0..std::math::min<i64>(mem::len(bytes), mem::len(into)) |k| {
+                into[k] = bytes[k];
+            }
+            return mem::len(bytes);
+        }
+        return -1;
+    }
+    let io = std::io::blocking();
+    var file = std::fs::open(io, path) catch return -1;
+    defer file.deinit();
+    let info = file.metadata(io) catch return -1;
+    let size = cast<i64>(info.size);
+    let count = file.read_at(io, 0, var into) catch return -1;
+    if count < std::math::min<i64>(size, mem::len(into)) {
+        return -1;
+    }
+    return size;
+}
+
+fn save_files_try(files: SaveFiles, path: []u8, key: u32, kind: i64, limit: i64) -> SaveRead {
+    let allocator = mem::page_allocator();
+    if !save_files_exists(files, path) {
+        return SaveRead { state: save_read_missing(), backup: false, start: 0, length: 0, body: std::string::new_alloc(allocator) };
+    }
+    var body = save_files_read(files, path, limit) catch
+        return SaveRead { state: save_read_damaged(), backup: false, start: 0, length: 0, body: std::string::new_alloc(allocator) };
+    var box = save_box_bad();
+    {
+        let edit = body.as_mut_bytes();
+        box = save_box_open(key, kind, var edit);
+    }
+    if !box.ok {
+        return SaveRead { state: save_read_damaged(), backup: false, start: 0, length: 0, body: move body };
+    }
+    return SaveRead { state: save_read_ok(), backup: false, start: save_box_head_length() + box.meta_length, length: box.length, body: move body };
+}
+
+pub fn save_files_open(files: SaveFiles, path: []u8, key: u32, kind: i64, limit: i64) -> SaveRead {
+    var read = save_files_try(files, path, key, kind, limit);
+    if read.state == save_read_ok() {
+        return move read;
+    }
+    var backup_path = save_path(path, ".bak") catch return move read;
+    defer backup_path.deinit(mem::page_allocator());
+    var backup = save_files_try(files, backup_path.as_bytes(), key, kind, limit);
+    if backup.state == save_read_ok() {
+        read.deinit();
+        backup.backup = true;
+        return move backup;
+    }
+    if backup.state == save_read_damaged() {
+        read.state = save_read_damaged();
+    }
+    backup.deinit();
+    return move read;
+}
+
+pub fn save_files_put(var files: SaveFiles, path: []u8, bytes: []u8, keep: bool, sync: bool) -> bool {
+    let allocator = mem::page_allocator();
+    var fresh = save_path(path, ".new") catch return false;
+    defer fresh.deinit(allocator);
+    var backup = save_path(path, ".bak") catch return false;
+    defer backup.deinit(allocator);
+    let fresh_path = fresh.as_bytes();
+    let backup_path = backup.as_bytes();
+    if !save_files_write(var files, fresh_path, bytes, sync) {
+        save_files_remove(var files, fresh_path);
+        return false;
+    }
+    let kept = keep and save_files_rename(var files, path, backup_path);
+    if save_files_rename(var files, fresh_path, path) {
+        return true;
+    }
+    if kept {
+        save_files_rename(var files, backup_path, path);
+    }
+    save_files_remove(var files, fresh_path);
+    return false;
+}

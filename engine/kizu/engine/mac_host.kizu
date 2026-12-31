@@ -81,6 +81,7 @@ pub struct Mac {
     pace: FramePace,
     now_told: i64,
     p2p_enabled: bool,
+    archives_enabled: bool,
     drawable_w: i64,
     drawable_h: i64,
     times: FrameTimes,
@@ -107,11 +108,15 @@ fn open_mac_with(title: []u8, texts: fn(i64) -> []u8, studio: bool) -> Mac {
     send1(o, layer, c"setPixelFormat:", 80);
     send1(o, window.view, c"setLayer:", layer);
     let canvas = new_canvas(o);
-    return Mac { o: o, window: window, gpu: gpu, events: new_events(), diag: new_diag(), raw: new_events(), canvas: canvas, words: fixed_words(texts), audio: new_mac_audio(), layer: layer, last: now(), pool: 0, pads: new_mac_pads(), saves: new_saves(), assets: no_assets(), languages: false, language_told: true, widths_told: false, measure: new_measure_queue(), mode_told: -1, pending_mode: -1, pending_width: 0, pending_height: 0, fullscreen_told: -1, fullscreen_asked: -1, fullscreen_wait: 0, features_told: false, lost_warn: new_scene_lost_warn(), quitting: false, size_told: -1, pixels_told: -1, cursor_key: 0, cursor_made: 0, urls: no_urls, url_count: 0, photo_results: new_photo_results(), pace: new_frame_pace(), now_told: -1, p2p_enabled: false, drawable_w: 0, drawable_h: 0, times: frame_times_from_env(), paint_clock: new_paint_clock(), render_w: 0, render_h: 0, steam_overlay: new_steam_overlay() };
+    return Mac { o: o, window: window, gpu: gpu, events: new_events(), diag: new_diag(), raw: new_events(), canvas: canvas, words: fixed_words(texts), audio: new_mac_audio(), layer: layer, last: now(), pool: 0, pads: new_mac_pads(), saves: new_saves(), assets: no_assets(), languages: false, language_told: true, widths_told: false, measure: new_measure_queue(), mode_told: -1, pending_mode: -1, pending_width: 0, pending_height: 0, fullscreen_told: -1, fullscreen_asked: -1, fullscreen_wait: 0, features_told: false, lost_warn: new_scene_lost_warn(), quitting: false, size_told: -1, pixels_told: -1, cursor_key: 0, cursor_made: 0, urls: no_urls, url_count: 0, photo_results: new_photo_results(), pace: new_frame_pace(), now_told: -1, p2p_enabled: false, archives_enabled: false, drawable_w: 0, drawable_h: 0, times: frame_times_from_env(), paint_clock: new_paint_clock(), render_w: 0, render_h: 0, steam_overlay: new_steam_overlay() };
 }
 
 pub fn mac_use_p2p(var mac: Mac, enabled: bool) -> void {
     mac.p2p_enabled = enabled;
+}
+
+pub fn mac_use_archives(var mac: Mac, store: ArchiveStore) -> void {
+    mac.archives_enabled = archive_store_ready(store);
 }
 
 pub fn mac_use_urls(var mac: Mac, urls: fn(i64) -> []u8, count: i64) -> void {
@@ -205,7 +210,7 @@ pub fn mac_use_save(var mac: Mac, name: []u8) -> void {
     var dir = saves_dir(name) catch return;
     defer dir.deinit(mem::page_allocator());
     let bytes = dir.as_bytes();
-    mac.saves = saves_open(bytes, "/");
+    mac.saves = saves_open_named(bytes, "/", name);
 }
 
 pub fn mac_use_languages(var mac: Mac, ja: fn(i64) -> []u8, en: fn(i64) -> []u8) -> void {
@@ -300,6 +305,9 @@ pub fn mac_features(mac: Mac) -> i64 {
     }
     if mac.p2p_enabled {
         features = features + feature_p2p();
+    }
+    if mac.archives_enabled {
+        features = features + feature_archive();
     }
     return features;
 }

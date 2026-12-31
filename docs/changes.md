@@ -2,6 +2,7 @@
 
 ゲームが使う kega のバージョンを上げる時に読む。engine・host・ツールの変更のうち、**今のゲームをそのままでは通らなくする物** (名前や引数の変更、消した物、既定の動きの変更) だけを、新しい順に 1 行ずつ書く: 入れた commit の日付・何が変わったか・ゲームの直し方。足しただけの変更は書かない (commit の履歴で足りる)。
 
+- 2026-12-31 場所ごとの保存 (`note_save`) の置き方を変えた。Mac・Windows は `save.txt` の代わりに `save.dat` と控えの `save.dat.bak`、Web は localStorage の平文の JSON の代わりに同じ形の Base64 (控えは `<name>.save.bak`)。前の保存は自動で引き継ぐので、`note_save`・`event_load`・`event_save_result` を使うだけのゲームは直さなくてよい。直すのは中身を直接読み書きしている所: `tests/app.mjs` で `save.txt` を読む検査は `engine/tests/save.mjs` の `savedSlots(join(dir, "save.dat"))` に、書き込みを妨げるフォルダの名前は `save.dat.new` に替える。クラウド保存で `save.txt` を指定している時は `save.dat` に替える (前の版から移る人のために `save.txt` も残す)。localStorage を直接読む頁は `engine/web/save.js` の `decodeSlots(name, 値)` を使う。
 - 2026-12-30 Overlay は項目・引数が増えると自動で拡張する。固定上限が不要な場合は set_overlay_limit を外す。列を直接読む箇所は overlay_page と overlay_slot、引数は overlay_argument を使い、所有元で使用後に release_overlay を呼ぶ。
 - 2026-12-29 メッシュ登録数と材質数はロード時に決まる。max_mesh_models() と max_mesh_materials() は互換用の旧値を返す。登録範囲の判定にはファイルと生成メッシュの宣言数の大きい方を使う。ネイティブの Models 内部配列を直接参照していた場合は、アセット側で ID と件数を管理する。1 フレームの描画予算は従来どおり。
 - 2026-12-28 kizu の固定版を v0.48.0 に上げた。ゲーム側でも kizu の固定版をそろえ、kugi lock --tool kizu と kugi sync を実行する。mem::leak には unsafe が必要になった。一時領域は heap_zeroed_owned で確保して defer で deinit する。所有権を移した後など、解放を省く必要がある呼び出しだけ unsafe を付ける。

@@ -465,7 +465,7 @@ arm64 (AAPCS64) では、double 2〜4 個の構造体 (NSPoint・NSSize・NSRect
 - `Notes`: ロジックから host への知らせ (このフレームに起きたこと)。描画コマンドに無い、host にしかできないこと (host の物理で体を飛ばす、共有の画面を開く…) を頼む。種類と数の意味はゲームが決める。
 - `note`: 容量を超えた分は捨てる (知らせが多すぎるフレームは、ゲームの側の誤り)。前フレーム分が `sent` または `delivered` なら先に `open_notes` で空にする。
 - `open_notes`・`notes_pending`・`notes_delivered`: 知らせのワンショット状態 (未送出か・送出済みか) を管理する。
-- `note_save`: engine が決める知らせ (どの host も同じ意味。ゲームの知らせは 1000 より小さい番号にする)。 値を保存する (a 場所、b 値)。host は次に始めた時に event_load で返す。Web は localStorage、Roblox は DataStore、Mac・Windows は `saves.kizu` のファイル。決まりはどの host も同じ: 場所は 0..1023 (`max_saves()`)、値は整数で |値| < 2^31 (`max_save_value()`。event の値が i32 なので)。外れた物は書かずに捨てる (`save_ok` で先に確かめられる)。1 フレームに出した note_save はまとめて 1 度に書く (Mac・Windows は `save.txt.new` に書いて置き換え、Web は localStorage の 1 回、Roblox は 1 つの表で server へ送る) ので、途中で閉じてもフレームの分が半分だけ残ることは無い。知らせは 1 フレーム 1024 (`max_notes()`) まで、Mac・Windows の入力は 1 フレーム 2048 まで (起動時の event_load が全部入る)。大きな数 (桁の多い数) は、ゲームが 10^9 などの塊に分けて場所を並べて書く。
+- `note_save`: engine が決める知らせ (どの host も同じ意味。ゲームの知らせは 1000 より小さい番号にする)。 値を保存する (a 場所、b 値)。host は次に始めた時に event_load で返す。Web は localStorage、Roblox は DataStore、Mac・Windows は `saves.kizu` のファイル。決まりはどの host も同じ: 場所は 0..8191 (`max_saves()` = 8192 個)、値は整数で |値| < 2^31 (`max_save_value()`。event の値が i32 なので)。外れた物は書かずに捨てる (`save_ok` で先に確かめられる)。1 フレームに出した note_save はまとめて 1 度に書く (Mac・Windows は `save.dat.new` に書いて置き換え、Web は localStorage の 1 回、Roblox は 1 つの表で server へ送る) ので、途中で閉じてもフレームの分が半分だけ残ることは無い。知らせは 1 フレーム 1024 (`max_notes()`) まで、Mac・Windows の入力は 1 フレーム 2048 まで (起動時の event_load が全部入る)。大きな数 (桁の多い数) は、ゲームが 10^9 などの塊に分けて場所を並べて書く。
 - `note_share`: 共有の画面を開く (文は app の share_lines、URL は host が今の回から作る)。
   - Web の host は今の回の記号を URL の # にも書く (読み直すと同じ回が再生される)。書くのは 1 秒に 1 回まで (`link.js` の `hashKeeper`。Safari は `history.replaceState` を 10 秒に 100 回より多く呼ぶと投げる。見張りは `engine/tests/hash.mjs`)。`start` に `hash: false` を渡すと、# に書かず、開いた時の # も読まない (共有に操作列を使わないゲーム)。
 - `note_image`: 今の画面を画像にして保存する。
@@ -485,13 +485,47 @@ arm64 (AAPCS64) では、double 2〜4 個の構造体 (NSPoint・NSSize・NSRect
 
 - 異常終了の記録 (`diag.kizu`): kizu のパニックは文を stderr に出して abort するだけで、受け取る口が無い。そこで起動時に stderr (fd 2) を `crash.log` に向け、文がそのままファイルに入るようにする。ファイルの先頭 19 バイトはフレーム番号の行で、host が毎フレーム同じ場所に書き直す。正しく閉じたら `crash.log` は消す。フレーム番号の行だけが残っていれば、パニックではなく強制終了か、文を出さない落ち方 (不正なメモリの読み書きなど) で、中身は記録されない。
 
-- Mac・Windows の保存 (`note_save` と `event_load`)。場所ごとの値を `<dir>/save.txt` に「場所 値」の行で書く (8192 の場所まで)。Web の localStorage と同じく、ゲームから見た決まりは「書いた値が次の起動で event_load で返る」だけ。
+- Mac・Windows の保存 (`note_save` と `event_load`)。場所ごとの値を `<dir>/save.dat` に書く (8192 の場所まで)。中身は場所と値の i32 (リトルエンディアン) を 1 組ずつ並べた物で、`save_box.kizu` の入れ物に入れ、`save_files.kizu` の手順で控えを残して置き換える。Web の localStorage と同じく、ゲームから見た決まりは「書いた値が次の起動で event_load で返る」だけ。
 - `saves_dir`: ゲームの名前から置き場の dir を決める: Mac は `~/Library/Application Support/<名前>`、Windows は `%APPDATA%\<名前>`。環境変数 `KEGA_SAVE` があればその dir (確かめる時に使う)。
-- `saves_open`: dir を (無ければ作って) 読む。作れない・読めない時は ready が false か空で、ゲームは止まらない (`enabled` は true になり、後の `note_save` ではフォルダの作成を再試行し、できなければ `event_save_result` で失敗を返す)。
+- `saves_open`・`saves_open_named`: dir を (無ければ作って) 読む。`save.dat` → `save.dat.bak` → 前の版の `save.txt` (「場所 値」の行) の順に、最初に読めた物を使う (`saves_source` がどれかを返す)。`save.txt` は読むだけで書き換えず、次の `note_save` から `save.dat` に書く。`saves_open_named` の名前は入れ物の鍵で、ほかのゲームの保存を読まない。作れない・読めない時は ready が false か空で、ゲームは止まらない (`enabled` は true になり、後の `note_save` ではフォルダの作成を再試行し、できなければ `event_save_result` で失敗を返す)。
 - `saves_put`: 1 つの場所を書き換え、ファイル全体を書き直す。書き込みに失敗したらメモリ上の値を元に戻して false を返す。
 - `saves_events`: 読んだ値を最初の 1 回だけ `event_load` で入力に足し、直前の `saves_notes` の結果があれば `event_save_result` も足す (host の begin が呼ぶ)。
-- `saves_notes`: フレームの有効な `note_save` をまとめてファイルに書き、結果を覚える (host の draw が呼ぶ。`.new` に書いてから置き換え、失敗したらメモリ上の値を巻き戻す)。
+- `saves_notes`: フレームの有効な `note_save` をまとめてファイルに書き、結果を覚える (host の draw が呼ぶ。失敗したらメモリ上の値を巻き戻す)。
 - host は `mac_use_save(&var mac, <名前>)`・`win_use_save(&var win, <名前>)` を呼ばれた時だけ保存する (呼ばないゲームは今までどおり捨てる)。名前は Web の `start` の `name` と同じにする。hello の desktop binding が見本で、headless の `saves <dir> <場所> <値>` (読めた値を出してから書く) を `tests/app.mjs` が 2 回流して、開き直すと同じ値が返るかを確かめる。
+
+## engine/kizu/engine/save_box.kizu (保存の入れ物)
+
+`save.dat`・localStorage・履歴つき保存の 1 件は、どれも同じ形のバイト列。Web は `engine/web/save-box.js` が同じ形を読み書きする (一致は `engine/tests/save_slots/run.py`)。数はリトルエンディアン。
+
+| 位置 | 中身 |
+| --- | --- |
+| 0 | `KSAV` |
+| 4・5 | 形の版 (1)、種類 (1 場所ごとの保存、2 履歴の 1 件) |
+| 6・8 | 付ける情報 (meta) の長さ u16、中身の長さ u32 |
+| 12 | 難読化する前の中身の CRC32 |
+| 16 | 0..16 と meta の CRC32 (初めの値は名前の鍵) |
+| 20.. | meta と中身 (難読化) |
+
+- 鍵は名前の FNV-1a (`save_box_key`)。難読化は、鍵と中身の CRC32 を混ぜた種から作る 4 バイトごとの列との xor。名前と形を知っていれば解けるので、秘密を守る暗号ではない。目的は、テキストエディタでの書き換えと壊れた保存を見つけること。
+- `save_box_head` は先頭と meta だけを確かめる (履歴の一覧が中身を読まずに済む)。`save_box_open` は中身まで確かめる。どちらも渡したバイト列をその場で戻す。
+- 形を変える時は版を上げ、前の版も読めるようにする。
+
+## engine/kizu/engine/save_files.kizu (控えつきの置き換え)
+
+- `save_files_put`: `.new` に書く → 今の物が正しい時だけ `.bak` へ名前を変える → `.new` を本体へ名前を変える。途中で落ちても、本体か `.bak` のどちらかは必ず正しい。最後で失敗したら `.bak` を本体へ戻す。`sync` は `.new` をディスクまで書き切ってから名前を変える (履歴つき保存だけ。場所ごとの保存は設定を変えるたびに書くので、コマ落ちしないよう付けない)。
+- `save_files_open`: 本体が無いか壊れていれば `.bak` を読む (`backup` が true)。
+- `new_save_files(true)` は同じ手順をメモリの上で行う (headless と Windows の `dev`)。
+
+## engine/kizu/engine/archive.kizu・archive_store.kizu (世界ごとの履歴つき保存)
+
+- `archive.kizu` は App に置く依頼の列と一覧。allocator も I/O も使わず、Luau に変換できる。`archive_store.kizu` は Mac・Windows・headless の置き場で、binding が持つ。Web は `emit.kizu` の `web_archive_hear`・`web_archive_tell` が `engine/web/archive.js` とやりとりする。使い方は docs/guide.md。
+- `ArchiveName`: 中身は engine の外から作れず、`archive_name` の検査 (英数字・`_`・`-` の 64 文字、Windows の予約名を除く、小文字にそろえる) を通った名前だけが入る。パスはこの名前だけから組み立てるので、保存の場所の外を指さない。大文字を分けないのは、分ける OS と分けない OS で同じ結果にするため。
+- 依頼 (`archive_hear`) は出した順に行い、結果 (`archive_tell`) は 1 フレームに 1 件ずつ渡す。バッファが 1 つなので、読んだ中身を次の結果で消さないため。Web は 1 件ごとに中身を写してから `app_event` を呼ぶ。
+- 1 件の meta は、時刻 i64 (UNIX ミリ秒)・版 u32・種類 u8・見出しの長さ u8・見出し。
+- 一覧は、本体の先頭を読めなければ `.bak` の先頭を使い、どちらもだめなら `damaged`。並びは新しい順で、同じ時刻なら名前の逆順。同じ起動の間は、時刻を前の保存より必ず進める。
+- 消す時は `.new` → `.bak` → 本体の順 (本体を先に消すと、途中で落ちた時に `.bak` から古い物が戻る)。グループを消しても、engine の物でないファイルは残す。
+- Web (`archive.js`): IndexedDB の `<name>.archives` に、一覧で読む `heads` と中身の `bodies` を分けて置き、キーは `[グループ, 名前]`。1 件の保存は 1 つの transaction で、今の物が正しい時だけ控え (`spare`) に移す。依頼は 1 件ずつ順に行う。`?record`・`?at`・`?verify` では何もせず、`?dev` ではメモリに置いて次のコマで返す (巻き戻しても同じ結果になる)。
+- 検査は `engine/tests/archives`: 1 つの台本を、ディスク・メモリ・Web の wasm・実ブラウザ (Chrome と WebKit) で流し、JS の模型と 1 行ずつ比べる。
 
 ## engine/kizu/engine/pads.kizu
 

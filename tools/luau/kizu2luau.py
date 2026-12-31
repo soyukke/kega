@@ -7,7 +7,7 @@ root から呼ばれる関数だけを変換し、root を名前で引けるテ�
 値の持ち方:
 - 整数 (i64 など) と f64 は Luau の数。i64 は 2^53 未満で使う約束 (AGENTS.md)。割り算と余りは 0 方向へ切る。
 - u64 は上位 32 bit と下位 32 bit の 2 つの数に分け、計算は補助関数 (runtime.luau) で正確に行う。
-- bool は boolean、enum は番号、[]u8 は文字列 (読むだけ)。関数の値 (fn) はその関数の名前の文字列で、持ち運ぶだけ
+- bool は boolean、enum は番号、[]u8 は文字列 (読むだけ。[N]u8 の as_bytes はその時の中身の文字列を作る)。関数の値 (fn) はその関数の名前の文字列で、持ち運ぶだけ
   (呼ぶ所は変換できずに止まる。その関数は変換しない)。
 - struct は名前付きの table、[N]T は 1 始まりの table。値として渡すので、書き換えられる場所 (local.slot、
   struct のフィールドへの代入、参照からの読み出し) へ入れる時だけ複製する。
@@ -521,7 +521,7 @@ class FunctionWriter:
         return i.op.split(".")[0] in PURE_OPS and i.op not in ("buffer.new",)
 
     def is_read(self, i):
-        return i.op == "ref.load" or i.op.startswith("field.ref.") and not i.op.startswith("field.ref.set.")
+        return i.op == "ref.load" or i.op == "buffer.as_bytes" and i.dtype == "[]u8" or i.op.startswith("field.ref.") and not i.op.startswith("field.ref.set.")
 
     def has_effect(self, i):
         return i.op.startswith(("call.", "ref.store", "field.ref.set", "field.set", "slice.store", "local.slot",
@@ -867,11 +867,13 @@ class FunctionWriter:
                     return f"kz_copy({value})"
                 return value
             return f"string.byte({self.scalar(s, st)}, {self.scalar(index, it)} + 1)"
-        if op == "buffer.as_bytes" and i.dtype != "[]u8":
+        if op == "buffer.as_bytes":
             (a, ta), = ops
-            return self.scalar(a, ta)
-        if op == "slice.slice" and i.dtype != "[]u8":
+            return f"kz_bytes({self.scalar(a, ta)})" if i.dtype == "[]u8" else self.scalar(a, ta)
+        if op == "slice.slice":
             (s, st), (start, at), (end, et) = ops
+            if i.dtype == "[]u8":
+                return f"string.sub({self.scalar(s, st)}, {self.scalar(start, at)} + 1, {self.scalar(end, et)})"
             return f"kz_slice({self.scalar(s, st)}, {self.scalar(start, at)}, {self.scalar(end, et)})"
         if op == "float.sqrt":
             return f"math.sqrt({self.scalar(*ops[0])})"

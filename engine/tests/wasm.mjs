@@ -5,14 +5,14 @@ import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
-export async function loadWasm(dist, known = {}) {
+export async function loadWasm(dist, known = {}, write = () => true) {
   const { instantiateKizu } = await import(pathToFileURL(resolve(dist, "app.mjs")).href);
   const bytes = readFileSync(join(dist, "app.wasm"));
   const host = {};
   for (const { module, name } of WebAssembly.Module.imports(new WebAssembly.Module(bytes))) {
     if (module === "host") host[name] = known[name] ?? (() => {});
   }
-  const program = await instantiateKizu(bytes, { write: () => true, host });
+  const program = await instantiateKizu(bytes, { write, host });
   program.start();
   return program.exports;
 }

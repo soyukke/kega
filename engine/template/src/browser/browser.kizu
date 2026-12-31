@@ -104,11 +104,10 @@ export "browser" fn app_still(address: usize, level: i32, shown: i32, camera: i3
 }
 
 export "browser" fn app_fingerprint(address: usize) -> i32 {
-    let p = unsafe ptr_from_int<ptr<game::App>>(address);
-    let app_storage = unsafe view_from_ptr(p, 1);
-    with app_storage[0] |app| {
-        return cast<i32>(game::app_fingerprint(app));
-    }
+    var held = engine::heap_box<game::App>(address);
+    let value = game::app_fingerprint(held.borrow());
+    unsafe mem::leak<mem::Box<game::App>>(move held);
+    return cast<i32>(value);
 }
 
 export "browser" fn app_phase(address: usize) -> i32 {
@@ -156,20 +155,21 @@ export "browser" fn app_emit(address: usize) -> void {
 }
 
 export "browser" fn app_actions(address: usize) -> i32 {
-    let p = unsafe ptr_from_int<ptr<game::App>>(address);
-    let app_storage = unsafe view_from_ptr(p, 1);
-    with app_storage[0] |app| {
+    var held = engine::heap_box<game::App>(address);
+    {
+        let app = held.borrow();
         for 0..game::app_input_count(app) |i| {
             unsafe give_action(cast<i32>(i), cast<i32>(game::app_input(app, i)), 0);
         }
-        return 0;
     }
+    unsafe mem::leak<mem::Box<game::App>>(move held);
+    return 0;
 }
 
 export "browser" fn app_link(address: usize) -> i32 {
-    let p = unsafe ptr_from_int<ptr<game::App>>(address);
-    let app_storage = unsafe view_from_ptr(p, 1);
-    with app_storage[0] |app| {
+    var held = engine::heap_box<game::App>(address);
+    {
+        let app = held.borrow();
         var text = [1024]u8{};
         let count = game::app_input_count(app);
         for 0..count |i| {
@@ -177,8 +177,9 @@ export "browser" fn app_link(address: usize) -> i32 {
         }
         let bytes = text.as_bytes();
         unsafe give_link(bytes[0..count]);
-        return 0;
     }
+    unsafe mem::leak<mem::Box<game::App>>(move held);
+    return 0;
 }
 
 export "browser" fn app_snapshot(address: usize, on: i32) -> void {

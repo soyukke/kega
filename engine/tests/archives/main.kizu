@@ -1,0 +1,364 @@
+import probe::engine;
+import std;
+import std::mem;
+
+pub struct App {
+    pub frame: engine::Frame,
+    pub archive: engine::Archive,
+    pub bytes: [300000]u8,
+    pub done: bool,
+    script: [65536]u8,
+    length: i64,
+    at: i64,
+    ops: [64]u8,
+}
+
+struct Words {
+    from: [8]i64,
+    to: [8]i64,
+    rest: i64,
+    end: i64,
+}
+
+fn say(parts: std::string::String) -> void {
+    let bytes = parts.as_bytes();
+    print(bytes);
+}
+
+fn add_text(var line: std::string::String, text: []u8) -> void {
+    if line.append_bytes_alloc(mem::page_allocator(), text) {} else |_| {}
+}
+
+fn add_number(var line: std::string::String, value: i64) -> void {
+    add_text(var line, " ");
+    if std::fmt::append_i64_alloc(mem::page_allocator(), var line, value) {} else |_| {}
+}
+
+fn say_numbers(word: []u8, values: [4]i64, count: i64) -> void {
+    var line = std::string::new_alloc(mem::page_allocator());
+    defer line.deinit(mem::page_allocator());
+    add_text(var line, word);
+    for 0..count |k| {
+        add_number(var line, values[k]);
+    }
+    say(line);
+}
+
+fn payload_byte(seed: i64, k: i64) -> u8 {
+    return cast<u8>((seed * 31 + k * 7 + (k >> 8)) & 255);
+}
+
+fn payload_hash(bytes: []u8) -> i64 {
+    var hash = 7;
+    for 0..mem::len(bytes) |k| {
+        hash = (hash * 31 + cast<i64>(bytes[k])) & 0xFFFFFFFF;
+    }
+    return hash;
+}
+
+fn number(text: []u8) -> i64 {
+    if mem::len(text) > 0 and text[0] == 45 {
+        return -engine::net_parse_i64(text[1..mem::len(text)]);
+    }
+    return engine::net_parse_i64(text);
+}
+
+fn split_line(whole: []u8, length: i64, from: i64) -> Words {
+    let script = whole[0..length];
+    var words = Words { from: [8]i64{}, to: [8]i64{}, rest: 0, end: from };
+    while words.end < mem::len(script) and script[words.end] != 10 {
+        words.end = words.end + 1;
+    }
+    var at = from;
+    for 0..8 |k| {
+        words.from[k] = at;
+        while at < words.end and script[at] != 32 {
+            at = at + 1;
+        }
+        words.to[k] = at;
+        if at < words.end {
+            at = at + 1;
+        }
+        if k == 6 {
+            words.rest = at;
+        }
+    }
+    return words;
+}
+
+fn run_line(var app: App, words: Words) -> i64 {
+    let script = app.script.as_bytes();
+    let op = script[words.from[0]..words.to[0]];
+    let first = script[words.from[1]..words.to[1]];
+    let second = script[words.from[2]..words.to[2]];
+    let group = engine::archive_name(first);
+    let name = engine::archive_name(second);
+    if mem::equal_bytes(op, "save") {
+        let size = number(script[words.from[5]..words.to[5]]);
+        let seed = number(script[words.from[6]..words.to[6]]);
+        for 0..std::math::min<i64>(size, 300000) |k| {
+            app.bytes[k] = payload_byte(seed, k);
+        }
+        return engine::archive_save(var app.archive, group, name, number(script[words.from[3]..words.to[3]]), number(script[words.from[4]..words.to[4]]), script[words.rest..words.end], size);
+    }
+    if mem::equal_bytes(op, "put") {
+        engine::note(var app.frame.notes, engine::note_save(), number(first), number(second), 0);
+        return 0;
+    }
+    if mem::equal_bytes(op, "load") {
+        return engine::archive_load(var app.archive, group, name);
+    }
+    if mem::equal_bytes(op, "groups") {
+        return engine::archive_groups(var app.archive, number(first));
+    }
+    if mem::equal_bytes(op, "list") {
+        return engine::archive_snapshots(var app.archive, group, number(second));
+    }
+    if mem::equal_bytes(op, "delete") {
+        return engine::archive_delete(var app.archive, group, name);
+    }
+    return engine::archive_delete_group(var app.archive, group);
+}
+
+fn op_letter(script: []u8, from: i64) -> u8 {
+    if script[from] == 108 {
+        return script[from + 1];
+    }
+    return script[from];
+}
+
+fn next_requests(var app: App) -> void {
+    while app.at < app.length {
+        var from = app.at;
+        let joined = app.script[from] == 38;
+        if joined {
+            from = from + 1;
+        }
+        let words = split_line(app.script.as_bytes(), app.length, from);
+        let letter = op_letter(app.script.as_bytes(), from);
+        let id = run_line(var app, words);
+        app.ops[id % 64] = letter;
+        app.at = words.end + 1;
+        say_numbers("ask", [4]i64{ id, 0, 0, 0 }, 1);
+        if !joined {
+            return;
+        }
+    }
+    if app.archive.waiting == 0 {
+        app.done = true;
+        say_numbers("done", [4]i64{}, 0);
+    }
+}
+
+fn say_list(list: engine::ArchiveList, group: []u8) -> void {
+    var line = std::string::new_alloc(mem::page_allocator());
+    defer line.deinit(mem::page_allocator());
+    add_text(var line, "list");
+    add_number(var line, list.count);
+    add_number(var line, list.total);
+    add_text(var line, " ");
+    add_text(var line, group);
+    say(line);
+    for 0..list.count |k| {
+        line.clear();
+        let name = engine::archive_name_at(list, k);
+        add_text(var line, "row ");
+        add_text(var line, engine::archive_text(name));
+        add_number(var line, list.kind[k]);
+        add_number(var line, list.version[k]);
+        add_number(var line, list.size[k]);
+        add_number(var line, list.snapshots[k]);
+        add_number(var line, if list.damaged[k] { 1 } else { 0 });
+        add_text(var line, " ");
+        add_text(var line, engine::archive_label_at(list, k));
+        say(line);
+        say_numbers("time", [4]i64{ list.seconds[k], 0, 0, 0 }, 1);
+    }
+}
+
+fn on_event(var app: App, kind: i64, a: i64, b: i64, c: i64) -> void {
+    if kind == engine::event_feature() {
+        say_numbers("feature", [4]i64{ if (a & engine::feature_archive()) != 0 { 1 } else { 0 }, 0, 0, 0 }, 1);
+    }
+    if kind == engine::event_load() {
+        say_numbers("slot", [4]i64{ a, b, 0, 0 }, 2);
+    }
+    if kind == engine::event_save_result() {
+        say_numbers("saved", [4]i64{ a, b, c, 0 }, 3);
+    }
+    if kind != engine::event_archive() {
+        return;
+    }
+    say_numbers("event", [4]i64{ a, b, c, 0 }, 3);
+    let op = app.ops[a % 64];
+    if op == 111 and b == engine::archive_ok() {
+        let bytes = app.bytes.as_bytes();
+        say_numbers("data", [4]i64{ if app.archive.recovered { 1 } else { 0 }, payload_hash(bytes[0..c]), 0, 0 }, 2);
+    }
+    if op == 103 {
+        say_list(engine::read_only<engine::ArchiveList>(var app.archive.groups), "-");
+    }
+    if op == 105 {
+        let group = app.archive.listed;
+        say_list(engine::read_only<engine::ArchiveList>(var app.archive.snapshots), engine::archive_text(group));
+    }
+}
+
+fn on_frame(var app: App) -> void {
+    engine::open_frame(var app.frame);
+    if !app.done and app.archive.waiting == 0 {
+        next_requests(var app);
+    }
+    engine::close_frame(var app.frame);
+}
+
+fn new_probe() -> usize {
+    let address = engine::heap_zeroed(mem::size_of<App>());
+    if address == 0 {
+        print("out of memory");
+        return 0;
+    }
+    var held = engine::heap_box<App>(address);
+    {
+        var app = held.borrow_mut();
+        engine::reset_frame(var app.frame);
+        engine::reset_archive(var app.archive);
+    }
+    unsafe mem::leak<mem::Box<App>>(move held);
+    return address;
+}
+
+export "browser" fn app_new(avatar: i32) -> usize {
+    let address = new_probe();
+    var held = engine::heap_box<App>(address);
+    {
+        var app = held.borrow_mut();
+        let script = app.script.as_mut_bytes();
+        app.length = cast<i64>(engine::web_read_asset(0, avatar, var script));
+    }
+    unsafe mem::leak<mem::Box<App>>(move held);
+    return address;
+}
+
+export "browser" fn app_frame(address: usize, micros: i32) -> void {
+    var held = engine::heap_box<App>(address);
+    if micros >= 0 {
+        var app = held.borrow_mut();
+        on_frame(var app);
+        engine::web_archive_hear(var app.archive, app.bytes.as_bytes());
+    }
+    unsafe mem::leak<mem::Box<App>>(move held);
+}
+
+export "browser" fn app_still(address: usize, theme: i32, tick: i32, camera: i32) -> void {
+    return;
+}
+
+export "browser" fn app_emit(address: usize) -> void {
+    var held = engine::heap_box<App>(address);
+    {
+        var app = held.borrow_mut();
+        engine::emit_frame(var app.frame);
+    }
+    unsafe mem::leak<mem::Box<App>>(move held);
+}
+
+export "browser" fn texts() -> void {
+    engine::emit_text("title", "archives", "archives");
+}
+
+export "browser" fn sounds() -> void {
+    return;
+}
+
+export "browser" fn look() -> void {
+    let look = engine::default_look();
+    engine::emit_look(look);
+}
+
+export "browser" fn font() -> void {
+    engine::emit_font(engine::GameFont { file: "", mac_name: "", family: "" });
+}
+
+export "browser" fn app_event(address: usize, kind: i32, a: i32, b: i32, c: i32) -> void {
+    var held = engine::heap_box<App>(address);
+    {
+        var app = held.borrow_mut();
+        engine::web_archive_tell(var app.archive, var app.bytes, kind);
+        on_event(var app, cast<i64>(kind), cast<i64>(a), cast<i64>(b), cast<i64>(c));
+    }
+    unsafe mem::leak<mem::Box<App>>(move held);
+}
+
+fn read_script(var app: App, path: []u8) -> bool {
+    let allocator = mem::page_allocator();
+    var text = std::fs::read_file_alloc(std::io::blocking(), allocator, path, mem::Limit::Bytes(65536)) catch return false;
+    defer text.deinit(allocator);
+    let bytes = text.as_bytes();
+    app.length = mem::len(bytes);
+    for 0..app.length |k| {
+        app.script[k] = bytes[k];
+    }
+    return true;
+}
+
+fn run_native(var app: App, move opened: engine::ArchiveStore) -> void {
+    var store = move opened;
+    defer store.deinit();
+    var events = engine::new_events();
+    while !app.done {
+        events.count = 0;
+        engine::archive_tell(var store, var events, var app.archive, var app.bytes);
+        for 0..events.count |k| {
+            on_event(var app, events.kind[k], events.a[k], events.b[k], events.c[k]);
+        }
+        on_frame(var app);
+        engine::archive_hear(var store, var app.archive, app.bytes.as_bytes());
+    }
+}
+
+pub fn requests() -> i64 {
+    var archive = engine::new_archive();
+    engine::reset_archive(var archive);
+    let world = engine::archive_name("World_01");
+    let auto = engine::archive_numbered("auto_", 7, 2);
+    let outside = engine::archive_name("../world_01");
+    let nothing = engine::archive_name_at(archive.snapshots, 0);
+    var sum = engine::archive_save(var archive, world, auto, engine::archive_auto(), 3, "Day 7", 10);
+    sum = sum * 31 + engine::archive_save(var archive, world, auto, engine::archive_manual(), 3, "again", 10);
+    sum = sum * 31 + engine::archive_load(var archive, world, outside);
+    sum = sum * 31 + engine::archive_load(var archive, world, auto);
+    sum = sum * 31 + engine::archive_groups(var archive, 0);
+    sum = sum * 31 + engine::archive_snapshots(var archive, world, 5);
+    sum = sum * 31 + engine::archive_delete(var archive, world, nothing);
+    sum = sum * 31 + engine::archive_delete(var archive, world, auto);
+    sum = sum * 31 + engine::archive_delete_group(var archive, world);
+    sum = sum * 31 + archive.waiting;
+    sum = sum + payload_hash(engine::archive_text(world)) + payload_hash(engine::archive_text(auto)) + payload_hash(engine::archive_text(nothing));
+    return sum + payload_hash(engine::archive_label_at(archive.snapshots, 0));
+}
+
+pub fn main() -> std::process::Error!std::process::ExitStatus {
+    comptime if std::target::is_native() {
+        let dir = try std::process::arg(0);
+        if mem::equal_bytes(dir, "requests") {
+            print(requests());
+            return std::process::ExitStatus::Success;
+        }
+        let script = try std::process::arg(1);
+        var held = engine::heap_box<App>(new_probe());
+        {
+            var app = held.borrow_mut();
+            app.done = !read_script(var app, script);
+            if mem::equal_bytes(dir, "memory") {
+                run_native(var app, engine::archive_store_memory("demo"));
+            } else if mem::equal_bytes(dir, "open") {
+                run_native(var app, engine::archive_store_open("demo"));
+            } else {
+                run_native(var app, engine::archive_store_at(dir, "demo"));
+            }
+        }
+        unsafe mem::leak<mem::Box<App>>(move held);
+    }
+    return std::process::ExitStatus::Success;
+}

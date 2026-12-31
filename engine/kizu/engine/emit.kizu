@@ -10,6 +10,7 @@ extern "browser" fn open_text_input(id: i32, initial: []u8, label: []u8, submit:
 extern "browser" fn close_text_input() -> void
 extern "browser" fn read_web_asset(id: i32, offset: i32, destination: []u8) -> usize
 extern "browser" fn read_web_input(offset: i32, destination: []u8) -> usize
+extern "browser" fn ask_web_archive(op: i32, id: i32, group: []u8, name: []u8, label: []u8, kind: i32, version: i32, amount: i32, payload: []u8) -> void
 extern "browser" fn draw_box(x: i32, y: i32, z: i32, w: i32, h: i32, d: i32, yaw: i32, pitch: i32, roll: i32, color: u32, material: i32, shape: i32, alpha: i32) -> void
 extern "browser" fn draw_box_surface(rough: i32, specular: i32, fresnel: i32) -> void
 extern "browser" fn draw_box_blend(blend: i32) -> void
@@ -1161,6 +1162,72 @@ pub fn web_read_asset(id: i32, offset: i32, var destination: []u8) -> usize {
 pub fn web_read_input(offset: i32, var destination: []u8) -> usize {
     // SAFETY: the host writes at most destination.len bytes during this call.
     return unsafe read_web_input(offset, destination);
+}
+
+pub fn web_archive_hear(var archive: Archive, bytes: []u8) -> void {
+    for 0..archive.count |at| {
+        let op = archive.op[at];
+        var amount = archive.from[at];
+        var lent = 0;
+        if op == archive_op_load() {
+            amount = mem::len(bytes);
+        }
+        if op == archive_op_save() {
+            amount = archive.size[at];
+            if amount <= mem::len(bytes) {
+                lent = amount;
+            }
+        }
+        // SAFETY: the host copies every slice before returning.
+        unsafe ask_web_archive(cast<i32>(op), cast<i32>(archive.id[at]), archive_ask_group(archive, at), archive_ask_name(archive, at), archive_ask_label(archive, at), cast<i32>(archive.kind[at]), cast<i32>(archive.version[at]), cast<i32>(amount), bytes[0..lent]);
+    }
+    archive_asked(var archive);
+}
+
+fn web_archive_list(var list: ArchiveList, from: i64) -> void {
+    var head = [6]u8{};
+    let head_edit = head.as_mut_bytes();
+    list.count = 0;
+    list.total = 0;
+    if web_read_input(cast<i32>(from), var head_edit) < 6 {
+        return;
+    }
+    list.total = save_box_get(head_edit, 2, 4);
+    var at = from + 6;
+    var entry = [256]u8{};
+    for 0..math::min<i64>(save_box_get(head_edit, 0, 2), max_archive_listed()) |k| {
+        let edit = entry.as_mut_bytes();
+        if web_read_input(cast<i32>(at), var edit) == 0 {
+            return;
+        }
+        at = at + archive_entry_read(var list, k, edit);
+        list.count = k + 1;
+    }
+}
+
+pub fn web_archive_tell(var archive: Archive, var bytes: []u8, kind: i32) -> void {
+    if cast<i64>(kind) != event_archive() {
+        return;
+    }
+    archive_told(var archive);
+    var head = [66]u8{};
+    let edit = head.as_mut_bytes();
+    if web_read_input(0, var edit) < 2 {
+        return;
+    }
+    let op = cast<i64>(edit[0]);
+    if op == archive_op_load() {
+        archive.recovered = edit[1] != 0;
+        web_read_input(2, var bytes);
+        return;
+    }
+    let start = 2 + cast<i64>(edit[1]);
+    if op == archive_op_groups() {
+        web_archive_list(var archive.groups, start);
+    } else if op == archive_op_list() {
+        archive.listed = archive_name(edit[2..start]);
+        web_archive_list(var archive.snapshots, start);
+    }
 }
 
 pub fn web_post_json(id: i32, path: []u8, body: []u8) -> bool {

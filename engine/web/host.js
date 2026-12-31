@@ -16,6 +16,7 @@ import { startDebug } from "./debug.js";
 import * as link from "./link.js";
 import { httpInput } from "./http-input.js";
 import { byteInput } from "./byte-input.js";
+import { EVENT_ARCHIVE, createArchive } from "./archive.js";
 import { textInput } from "./text-input.js";
 import { createSave } from "./save.js";
 import { CODES, LANGUAGE, chooseLanguage, languagesOf, parseTexts, tableOf, textReceiver } from "./text.js";
@@ -711,6 +712,12 @@ export async function start(config) {
   const editor = textInput(incoming.deliver);
   const preview = params.has("at") || params.has("record") || params.has("verify");
   const http = httpInput(incoming.deliver, preview);
+  const archive = createArchive({
+    name: config.name,
+    preview,
+    memory: params.has("dev"),
+    deliver: (id, code, amount, bytes) => incoming.lend(bytes, () => sendRaw(EVENT_ARCHIVE, id, code, amount)),
+  });
   const pcm = createPcmAudio({ preview, getOutput: () => sound.ensureContext() });
   const urlOpener = createUrlOpener({ preview });
   const rumble = createRumble({ preview });
@@ -886,6 +893,7 @@ export async function start(config) {
       http.setLive(enabled !== 0);
     },
     read_web_input: incoming.read,
+    ask_web_archive: archive.ask,
     read_web_asset: assetReader(config.assetBuffers),
     open_text_input(host, id, initial, length, label, labelLength, submit, submitLength) {
       if (preview) return;
@@ -1415,7 +1423,7 @@ export async function start(config) {
   const send = (kind, a = 0, b = 0, c = 0) => (devBridge ? devBridge.onUserInput(kind, a, b, c) : sendRaw(kind, a, b, c));
   // 舞台の縦横比 (高さ 1000 とした幅)。舞台の大きさが変わるたびに送る (ゲームの CSS が 16:9 に固定していれば、いつも ASPECT)。
   let aspect = ASPECT;
-  const featureBits = () => (config.share ? FEATURE.share : 0) | FEATURE.image | FEATURE.capture | (config.meshes || (madeMeshes.length > 0 && config.scene !== false) ? FEATURE.mesh : 0) | (config.models ? FEATURE.model : 0) | (urlOpener.hasAny() ? FEATURE.openUrl : 0) | hostNotes.featureBit() | pcm.featureBit() | rumble.featureBit() | photos.featureBit() | views.featureBit() | pace.featureBit();
+  const featureBits = () => (config.share ? FEATURE.share : 0) | FEATURE.image | FEATURE.capture | (config.meshes || (madeMeshes.length > 0 && config.scene !== false) ? FEATURE.mesh : 0) | (config.models ? FEATURE.model : 0) | (urlOpener.hasAny() ? FEATURE.openUrl : 0) | archive.featureBit() | hostNotes.featureBit() | pcm.featureBit() | rumble.featureBit() | photos.featureBit() | views.featureBit() | pace.featureBit();
   sendRaw(EVENT.aspect, aspect);
   sendRaw(EVENT.feature, featureBits());
 
@@ -2045,6 +2053,7 @@ export async function start(config) {
 
   function gather() {
     http.drain();
+    archive.drain();
     if (recording) return;
     // 窓を devicePixelRatio の違う画面へ動かしても舞台の CSS の大きさは変わらず ResizeObserver は呼ばれないので、比をコマごとに見る。
     if (Math.min(devicePixelRatio, 2) !== ratioUsed) resize();
@@ -2270,6 +2279,7 @@ export async function start(config) {
         lastCursor = "";
         cachedMemBuf = null;
         cachedI32 = null;
+        archive.reset();
         if (sceneLang && available.has(sceneLang) && sceneLang !== lang) {
           await Promise.all([loadTexts(sceneLang), loadTexts("en")]);
           const nextTable = tableOf(texts.entries, sceneLang, textFiles);
@@ -2307,6 +2317,7 @@ export async function start(config) {
       stepApp: (micros) => {
         frames += 1;
         if (frames === 1) startupStep("first frame");
+        archive.drain();
         try {
           exports.app_frame(app, micros);
         } catch (thrown) {

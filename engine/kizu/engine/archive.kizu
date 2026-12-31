@@ -1,0 +1,418 @@
+import std::math;
+import std::mem;
+
+pub struct ArchiveName {
+    bytes: [64]u8,
+    length: i64,
+}
+
+pub struct ArchiveList {
+    pub count: i64,
+    pub total: i64,
+    pub name: [8192]u8,
+    pub name_length: [128]i64,
+    pub label: [16384]u8,
+    pub label_length: [128]i64,
+    pub kind: [128]i64,
+    pub version: [128]i64,
+    pub seconds: [128]i64,
+    pub size: [128]i64,
+    pub snapshots: [128]i64,
+    pub damaged: [128]bool,
+}
+
+pub struct Archive {
+    pub groups: ArchiveList,
+    pub snapshots: ArchiveList,
+    pub listed: ArchiveName,
+    pub recovered: bool,
+    pub waiting: i64,
+    last_id: i64,
+    count: i64,
+    saving: bool,
+    op: [16]i64,
+    id: [16]i64,
+    group: [1024]u8,
+    group_length: [16]i64,
+    name: [1024]u8,
+    name_length: [16]i64,
+    label: [2048]u8,
+    label_length: [16]i64,
+    kind: [16]i64,
+    version: [16]i64,
+    size: [16]i64,
+    from: [16]i64,
+}
+
+pub fn event_archive() -> i64 {
+    return 43;
+}
+
+pub fn feature_archive() -> i64 {
+    return 65536;
+}
+
+pub fn archive_ok() -> i64 {
+    return 0;
+}
+
+pub fn archive_failed() -> i64 {
+    return 1;
+}
+
+pub fn archive_missing() -> i64 {
+    return 2;
+}
+
+pub fn archive_damaged() -> i64 {
+    return 3;
+}
+
+pub fn archive_too_large() -> i64 {
+    return 4;
+}
+
+pub fn archive_other() -> i64 {
+    return 0;
+}
+
+pub fn archive_manual() -> i64 {
+    return 1;
+}
+
+pub fn archive_auto() -> i64 {
+    return 2;
+}
+
+pub fn archive_milestone() -> i64 {
+    return 3;
+}
+
+pub fn max_archive_name() -> i64 {
+    return 64;
+}
+
+pub fn max_archive_label() -> i64 {
+    return 128;
+}
+
+pub fn max_archive_bytes() -> i64 {
+    return 16777216;
+}
+
+pub fn max_archive_listed() -> i64 {
+    return 128;
+}
+
+pub fn max_archive_requests() -> i64 {
+    return 16;
+}
+
+fn archive_op_save() -> i64 {
+    return 1;
+}
+
+fn archive_op_load() -> i64 {
+    return 2;
+}
+
+fn archive_op_groups() -> i64 {
+    return 3;
+}
+
+fn archive_op_list() -> i64 {
+    return 4;
+}
+
+fn archive_op_delete() -> i64 {
+    return 5;
+}
+
+fn archive_op_delete_group() -> i64 {
+    return 6;
+}
+
+fn new_archive_name() -> ArchiveName {
+    return ArchiveName { bytes: [64]u8{}, length: 0 };
+}
+
+fn new_archive_list() -> ArchiveList {
+    return ArchiveList { count: 0, total: 0, name: [8192]u8{}, name_length: [128]i64{}, label: [16384]u8{}, label_length: [128]i64{}, kind: [128]i64{}, version: [128]i64{}, seconds: [128]i64{}, size: [128]i64{}, snapshots: [128]i64{}, damaged: [128]bool{} };
+}
+
+pub fn new_archive() -> Archive {
+    return Archive { groups: new_archive_list(), snapshots: new_archive_list(), listed: new_archive_name(), recovered: false, waiting: 0, last_id: 0, count: 0, saving: false, op: [16]i64{}, id: [16]i64{}, group: [1024]u8{}, group_length: [16]i64{}, name: [1024]u8{}, name_length: [16]i64{}, label: [2048]u8{}, label_length: [16]i64{}, kind: [16]i64{}, version: [16]i64{}, size: [16]i64{}, from: [16]i64{} };
+}
+
+pub fn reset_archive(var archive: Archive) -> void {
+    archive.groups.count = 0;
+    archive.groups.total = 0;
+    archive.snapshots.count = 0;
+    archive.snapshots.total = 0;
+    archive.listed.length = 0;
+    archive.recovered = false;
+    archive.waiting = 0;
+    archive.count = 0;
+    archive.saving = false;
+}
+
+fn archive_lower(c: u8) -> u8 {
+    if c >= 65 and c <= 90 {
+        return c + 32;
+    }
+    return c;
+}
+
+fn archive_key_char(c: u8) -> bool {
+    return (c >= 48 and c <= 57) or (c >= 65 and c <= 90) or (c >= 97 and c <= 122) or c == 45 or c == 95;
+}
+
+fn archive_same(key: []u8, word: []u8) -> bool {
+    for 0..mem::len(word) |k| {
+        if archive_lower(key[k]) != word[k] {
+            return false;
+        }
+    }
+    return true;
+}
+
+fn archive_device_name(key: []u8) -> bool {
+    let n = mem::len(key);
+    if n == 3 {
+        return archive_same(key, "con") or archive_same(key, "prn") or archive_same(key, "aux") or archive_same(key, "nul");
+    }
+    return n == 4 and key[3] >= 48 and key[3] <= 57 and (archive_same(key, "com") or archive_same(key, "lpt"));
+}
+
+fn archive_key_ok(key: []u8) -> bool {
+    let n = mem::len(key);
+    if n == 0 or n > max_archive_name() {
+        return false;
+    }
+    for 0..n |k| {
+        if !archive_key_char(key[k]) {
+            return false;
+        }
+    }
+    return !archive_device_name(key);
+}
+
+pub fn archive_name(text: []u8) -> ArchiveName {
+    var name = new_archive_name();
+    if !archive_key_ok(text) {
+        return name;
+    }
+    name.length = mem::len(text);
+    for 0..name.length |k| {
+        name.bytes[k] = archive_lower(text[k]);
+    }
+    return name;
+}
+
+pub fn archive_numbered(prefix: []u8, number: i64, digits: i64) -> ArchiveName {
+    var name = new_archive_name();
+    if number < 0 or digits < 1 {
+        return name;
+    }
+    var width = 1;
+    var rest = number / 10;
+    while rest > 0 {
+        width = width + 1;
+        rest = rest / 10;
+    }
+    width = math::max<i64>(width, digits);
+    let start = mem::len(prefix);
+    if start + width > max_archive_name() {
+        return name;
+    }
+    for 0..start |k| {
+        name.bytes[k] = prefix[k];
+    }
+    rest = number;
+    for 0..width |k| {
+        name.bytes[start + width - 1 - k] = cast<u8>(48 + rest % 10);
+        rest = rest / 10;
+    }
+    let bytes = name.bytes.as_bytes();
+    return archive_name(bytes[0..start + width]);
+}
+
+pub fn archive_text(name: ArchiveName) -> []u8 {
+    let bytes = name.bytes.as_bytes();
+    return bytes[0..name.length];
+}
+
+pub fn archive_name_at(list: ArchiveList, at: i64) -> ArchiveName {
+    var name = new_archive_name();
+    if at < 0 or at >= list.count {
+        return name;
+    }
+    name.length = list.name_length[at];
+    for 0..name.length |k| {
+        name.bytes[k] = list.name[at * max_archive_name() + k];
+    }
+    return name;
+}
+
+pub fn archive_label_at(list: ArchiveList, at: i64) -> []u8 {
+    let bytes = list.label.as_bytes();
+    if at < 0 or at >= list.count {
+        return bytes[0..0];
+    }
+    let start = at * max_archive_label();
+    return bytes[start..start + list.label_length[at]];
+}
+
+fn archive_label_length(label: []u8) -> i64 {
+    var n = mem::len(label);
+    if n <= max_archive_label() {
+        return n;
+    }
+    n = max_archive_label();
+    while n > 0 and (label[n] & 0xC0) == 0x80 {
+        n = n - 1;
+    }
+    return n;
+}
+
+fn archive_ask(var archive: Archive, op: i64, group: ArchiveName, name: ArchiveName) -> i64 {
+    let at = archive.count;
+    if at >= max_archive_requests() or (group.length == 0 and op != archive_op_groups()) {
+        return 0;
+    }
+    if name.length == 0 and (op == archive_op_save() or op == archive_op_load() or op == archive_op_delete()) {
+        return 0;
+    }
+    archive.last_id = archive.last_id % 2147483647 + 1;
+    archive.op[at] = op;
+    archive.id[at] = archive.last_id;
+    archive.group_length[at] = group.length;
+    for 0..group.length |k| {
+        archive.group[at * max_archive_name() + k] = group.bytes[k];
+    }
+    archive.name_length[at] = name.length;
+    for 0..name.length |k| {
+        archive.name[at * max_archive_name() + k] = name.bytes[k];
+    }
+    archive.label_length[at] = 0;
+    archive.kind[at] = 0;
+    archive.version[at] = 0;
+    archive.size[at] = 0;
+    archive.from[at] = 0;
+    archive.count = at + 1;
+    archive.waiting = archive.waiting + 1;
+    return archive.last_id;
+}
+
+pub fn archive_save(var archive: Archive, group: ArchiveName, name: ArchiveName, kind: i64, version: i64, label: []u8, size: i64) -> i64 {
+    if archive.saving or size < 0 or size > max_archive_bytes() or kind < 0 or kind > 255 or version < 0 or version > 2147483647 {
+        return 0;
+    }
+    let at = archive.count;
+    let id = archive_ask(var archive, archive_op_save(), group, name);
+    if id == 0 {
+        return 0;
+    }
+    archive.saving = true;
+    archive.kind[at] = kind;
+    archive.version[at] = version;
+    archive.size[at] = size;
+    archive.label_length[at] = archive_label_length(label);
+    for 0..archive.label_length[at] |k| {
+        archive.label[at * max_archive_label() + k] = label[k];
+    }
+    return id;
+}
+
+pub fn archive_load(var archive: Archive, group: ArchiveName, name: ArchiveName) -> i64 {
+    return archive_ask(var archive, archive_op_load(), group, name);
+}
+
+fn archive_ask_list(var archive: Archive, op: i64, group: ArchiveName, from: i64) -> i64 {
+    let at = archive.count;
+    let id = archive_ask(var archive, op, group, new_archive_name());
+    if id > 0 {
+        archive.from[at] = math::max<i64>(from, 0);
+    }
+    return id;
+}
+
+pub fn archive_groups(var archive: Archive, from: i64) -> i64 {
+    return archive_ask_list(var archive, archive_op_groups(), new_archive_name(), from);
+}
+
+pub fn archive_snapshots(var archive: Archive, group: ArchiveName, from: i64) -> i64 {
+    return archive_ask_list(var archive, archive_op_list(), group, from);
+}
+
+pub fn archive_delete(var archive: Archive, group: ArchiveName, name: ArchiveName) -> i64 {
+    return archive_ask(var archive, archive_op_delete(), group, name);
+}
+
+pub fn archive_delete_group(var archive: Archive, group: ArchiveName) -> i64 {
+    return archive_ask(var archive, archive_op_delete_group(), group, new_archive_name());
+}
+
+fn archive_ask_group(archive: Archive, at: i64) -> []u8 {
+    let bytes = archive.group.as_bytes();
+    let start = at * max_archive_name();
+    return bytes[start..start + archive.group_length[at]];
+}
+
+fn archive_ask_name(archive: Archive, at: i64) -> []u8 {
+    let bytes = archive.name.as_bytes();
+    let start = at * max_archive_name();
+    return bytes[start..start + archive.name_length[at]];
+}
+
+fn archive_ask_label(archive: Archive, at: i64) -> []u8 {
+    let bytes = archive.label.as_bytes();
+    let start = at * max_archive_label();
+    return bytes[start..start + archive.label_length[at]];
+}
+
+fn archive_asked(var archive: Archive) -> void {
+    archive.count = 0;
+    archive.saving = false;
+}
+
+fn archive_told(var archive: Archive) -> void {
+    archive.waiting = math::max<i64>(archive.waiting - 1, 0);
+}
+
+fn archive_meta_length() -> i64 {
+    return 14;
+}
+
+fn archive_list_put(var list: ArchiveList, at: i64, name: []u8, meta: []u8, size: i64, snapshots: i64, damaged: bool) -> void {
+    list.name_length[at] = math::min<i64>(mem::len(name), max_archive_name());
+    for 0..list.name_length[at] |k| {
+        list.name[at * max_archive_name() + k] = name[k];
+    }
+    list.label_length[at] = 0;
+    list.seconds[at] = 0;
+    list.version[at] = 0;
+    list.kind[at] = 0;
+    list.size[at] = size;
+    list.snapshots[at] = snapshots;
+    list.damaged[at] = damaged;
+    let start = archive_meta_length();
+    if mem::len(meta) < start {
+        return;
+    }
+    list.seconds[at] = save_box_get(meta, 0, 8) / 1000;
+    list.version[at] = save_box_get(meta, 8, 4);
+    list.kind[at] = save_box_get(meta, 12, 1);
+    list.label_length[at] = math::min<i64>(math::min<i64>(save_box_get(meta, 13, 1), mem::len(meta) - start), max_archive_label());
+    for 0..list.label_length[at] |k| {
+        list.label[at * max_archive_label() + k] = meta[start + k];
+    }
+}
+
+fn archive_entry_read(var list: ArchiveList, at: i64, bytes: []u8) -> i64 {
+    let head = 1 + save_box_get(bytes, 0, 1);
+    let start = head + 11;
+    let end = start + save_box_get(bytes, head + 9, 2);
+    archive_list_put(var list, at, bytes[1..head], bytes[start..end], save_box_get(bytes, head + 1, 4), save_box_get(bytes, head + 5, 4), bytes[head] != 0);
+    return end;
+}

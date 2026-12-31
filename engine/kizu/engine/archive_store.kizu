@@ -1,0 +1,465 @@
+import std;
+import std::array;
+import std::math;
+import std::mem;
+
+struct ArchiveResult {
+    id: i64,
+    op: i64,
+    code: i64,
+    size: i64,
+    recovered: bool,
+    group: ArchiveName,
+    body: std::string::String,
+}
+
+struct ArchiveFound {
+    name: ArchiveName,
+    millis: i64,
+    size: i64,
+    snapshots: i64,
+    damaged: bool,
+    meta: [256]u8,
+    meta_length: i64,
+}
+
+pub struct ArchiveStore {
+    files: SaveFiles,
+    root: std::string::String,
+    key: u32,
+    clock: i64,
+    ready: bool,
+    results: array::Array<ArchiveResult>,
+}
+
+pub fn (move self: ArchiveResult) deinit() -> void {
+    self.body.deinit(mem::page_allocator());
+}
+
+pub fn (move self: ArchiveStore) deinit() -> void {
+    self.files.deinit();
+    self.root.deinit(mem::page_allocator());
+    self.results.deinit(mem::page_allocator());
+}
+
+fn archive_separator() -> u8 {
+    comptime if std::target::is_windows() {
+        return 92;
+    } else {
+        return 47;
+    }
+}
+
+fn archive_join(head: []u8, tail: []u8) -> std::mem::Error!std::string::String {
+    let allocator = mem::page_allocator();
+    var path = try std::string::from_bytes_alloc(allocator, head);
+    errdefer path.deinit(allocator);
+    try path.append_byte_alloc(allocator, archive_separator());
+    try path.append_bytes_alloc(allocator, tail);
+    return move path;
+}
+
+fn new_archive_store(name: []u8, memory: bool, ready: bool, move root: std::string::String) -> ArchiveStore {
+    return ArchiveStore { files: new_save_files(memory), root: move root, key: save_box_key(name), clock: 0, ready: ready, results: array::new_alloc<ArchiveResult>(mem::page_allocator()) };
+}
+
+pub fn archive_store_memory(name: []u8) -> ArchiveStore {
+    return new_archive_store(name, true, true, std::string::new_alloc(mem::page_allocator()));
+}
+
+pub fn archive_store_at(dir: []u8, name: []u8) -> ArchiveStore {
+    let allocator = mem::page_allocator();
+    if mem::len(dir) == 0 {
+        return new_archive_store(name, false, false, std::string::new_alloc(allocator));
+    }
+    var root = archive_join(dir, "archives") catch return new_archive_store(name, false, false, std::string::new_alloc(allocator));
+    return new_archive_store(name, false, true, move root);
+}
+
+pub fn archive_store_open(name: []u8) -> ArchiveStore {
+    comptime if std::target::is_windows() {
+        if dev_play_env_enabled() {
+            return archive_store_memory(name);
+        }
+    } else {}
+    var dir = saves_dir(name) catch return archive_store_at("", name);
+    defer dir.deinit(mem::page_allocator());
+    return archive_store_at(dir.as_bytes(), name);
+}
+
+pub fn archive_store_ready(store: ArchiveStore) -> bool {
+    return store.ready;
+}
+
+fn archive_folder(store: ArchiveStore, group: []u8) -> std::mem::Error!std::string::String {
+    return archive_join(store.root.as_bytes(), group);
+}
+
+fn archive_file(store: ArchiveStore, group: []u8, name: []u8, ending: []u8) -> std::mem::Error!std::string::String {
+    let allocator = mem::page_allocator();
+    var folder = try archive_folder(store, group);
+    defer folder.deinit(allocator);
+    var path = try archive_join(folder.as_bytes(), name);
+    errdefer path.deinit(allocator);
+    try path.append_bytes_alloc(allocator, ending);
+    return move path;
+}
+
+fn archive_file_limit() -> i64 {
+    return save_box_head_length() + 65536 + max_archive_bytes();
+}
+
+fn archive_now(var store: ArchiveStore) -> i64 {
+    if store.files.memory {
+        store.clock = store.clock + 1000;
+    } else {
+        store.clock = math::max<i64>(std::time::unix_millis(std::io::blocking()), store.clock + 1);
+    }
+    return store.clock;
+}
+
+fn archive_do_save(var store: ArchiveStore, archive: Archive, at: i64, bytes: []u8) -> std::mem::Error!i64 {
+    let allocator = mem::page_allocator();
+    let group = archive_ask_group(archive, at);
+    var folder = try archive_folder(store, group);
+    defer folder.deinit(allocator);
+    if !save_files_make_folder(store.files, folder.as_bytes()) {
+        return archive_failed();
+    }
+    var path = try archive_file(store, group, archive_ask_name(archive, at), ".dat");
+    defer path.deinit(allocator);
+    let label = archive_ask_label(archive, at);
+    let start = archive_meta_length();
+    var meta = [256]u8{};
+    {
+        let edit = meta.as_mut_bytes();
+        save_box_put(var edit, 0, 8, archive_now(var store));
+        save_box_put(var edit, 8, 4, archive.version[at]);
+        save_box_put(var edit, 12, 1, archive.kind[at]);
+        save_box_put(var edit, 13, 1, mem::len(label));
+        for 0..mem::len(label) |k| {
+            edit[start + k] = label[k];
+        }
+    }
+    let written = meta.as_bytes();
+    var sealed = try save_box_seal(store.key, save_box_snapshot(), written[0..start + mem::len(label)], bytes[0..archive.size[at]]);
+    defer sealed.deinit(allocator);
+    let old = save_files_try(store.files, path.as_bytes(), store.key, save_box_snapshot(), archive_file_limit());
+    let keep = old.state == save_read_ok();
+    old.deinit();
+    if save_files_put(var store.files, path.as_bytes(), sealed.as_bytes(), keep, true) {
+        return archive_ok();
+    }
+    return archive_failed();
+}
+
+fn archive_do_load(store: ArchiveStore, group: []u8, name: []u8) -> std::mem::Error!SaveRead {
+    var path = try archive_file(store, group, name, ".dat");
+    defer path.deinit(mem::page_allocator());
+    return save_files_open(store.files, path.as_bytes(), store.key, save_box_snapshot(), archive_file_limit());
+}
+
+fn archive_look(store: ArchiveStore, path: []u8, var found: ArchiveFound) -> bool {
+    var head = [256]u8{};
+    let edit = head.as_mut_bytes();
+    let total = save_files_prefix(store.files, path, var edit);
+    let box = save_box_head(store.key, save_box_snapshot(), var edit, total);
+    if !box.ok or box.meta_length < archive_meta_length() {
+        return false;
+    }
+    let start = save_box_head_length();
+    for 0..box.meta_length |k| {
+        found.meta[k] = edit[start + k];
+    }
+    found.meta_length = box.meta_length;
+    found.millis = save_box_get(edit[start..start + box.meta_length], 0, 8);
+    found.size = box.length;
+    found.damaged = false;
+    return true;
+}
+
+fn archive_ending(n: i64) -> []u8 {
+    if n == 0 {
+        return ".dat";
+    }
+    if n == 1 {
+        return ".dat.bak";
+    }
+    return ".dat.new";
+}
+
+fn archive_base(file: []u8, ending: []u8) -> ArchiveName {
+    if mem::ends_with(file, ending) {
+        return archive_name(file[0..mem::len(file) - mem::len(ending)]);
+    }
+    return new_archive_name();
+}
+
+fn archive_newer(a: ArchiveFound, b: ArchiveFound) -> i64 {
+    if a.millis != b.millis {
+        if a.millis > b.millis {
+            return -1;
+        }
+        return 1;
+    }
+    return mem::compare(archive_text(b.name), archive_text(a.name));
+}
+
+fn archive_scan(store: ArchiveStore, group: []u8, var out: array::Array<ArchiveFound>) -> std::mem::Error!void {
+    let allocator = mem::page_allocator();
+    var folder = try archive_folder(store, group);
+    defer folder.deinit(allocator);
+    var files = save_files_names(store.files, folder.as_bytes(), archive_separator(), false);
+    defer files.deinit(allocator);
+    for 0..files.len() |k| {
+        if files.at(k) |file| {
+            let bytes = file.as_bytes();
+            let backup = mem::ends_with(bytes, ".bak");
+            let name = archive_base(bytes, if backup { ".dat.bak" } else { ".dat" });
+            if name.length > 0 {
+                var path = try archive_file(store, group, archive_text(name), ".dat");
+                defer path.deinit(allocator);
+                if !backup or !save_files_exists(store.files, path.as_bytes()) {
+                    var spare = try save_path(path.as_bytes(), ".bak");
+                    defer spare.deinit(allocator);
+                    var found = ArchiveFound { name: name, millis: 0, size: 0, snapshots: 1, damaged: true, meta: [256]u8{}, meta_length: 0 };
+                    if !archive_look(store, path.as_bytes(), var found) {
+                        archive_look(store, spare.as_bytes(), var found);
+                    }
+                    try out.push_alloc(allocator, found);
+                }
+            }
+        }
+    }
+    {
+        let edit = out.as_mut_slice();
+        std::sort::slice<ArchiveFound>(var edit, archive_newer);
+    }
+    return;
+}
+
+fn archive_scan_groups(store: ArchiveStore, var out: array::Array<ArchiveFound>) -> std::mem::Error!void {
+    let allocator = mem::page_allocator();
+    var folders = save_files_names(store.files, store.root.as_bytes(), archive_separator(), true);
+    defer folders.deinit(allocator);
+    for 0..folders.len() |k| {
+        if folders.at(k) |folder| {
+            let group = archive_name(folder.as_bytes());
+            if group.length > 0 {
+                var inside = array::new_alloc<ArchiveFound>(allocator);
+                defer inside.deinit(allocator);
+                try archive_scan(store, archive_text(group), var inside);
+                if inside.get(0) |newest| {
+                    var found = newest;
+                    found.name = group;
+                    found.snapshots = inside.len();
+                    try out.push_alloc(allocator, found);
+                }
+            }
+        }
+    }
+    {
+        let edit = out.as_mut_slice();
+        std::sort::slice<ArchiveFound>(var edit, archive_newer);
+    }
+    return;
+}
+
+fn archive_list_write(found: array::Array<ArchiveFound>, from: i64, var out: std::string::String) -> std::mem::Error!void {
+    let allocator = mem::page_allocator();
+    let first = math::min<i64>(from, found.len());
+    let count = math::min<i64>(found.len() - first, max_archive_listed());
+    var word = [16]u8{};
+    {
+        let edit = word.as_mut_bytes();
+        save_box_put(var edit, 0, 2, count);
+        save_box_put(var edit, 2, 4, found.len());
+    }
+    {
+        let written = word.as_bytes();
+        try out.append_bytes_alloc(allocator, written[0..6]);
+    }
+    for first..first + count |k| {
+        if found.at(k) |one| {
+            let name = archive_text(one.name);
+            try out.append_byte_alloc(allocator, cast<u8>(mem::len(name)));
+            try out.append_bytes_alloc(allocator, name);
+            {
+                let edit = word.as_mut_bytes();
+                save_box_put(var edit, 0, 1, if one.damaged { 1 } else { 0 });
+                save_box_put(var edit, 1, 4, one.size);
+                save_box_put(var edit, 5, 4, one.snapshots);
+                save_box_put(var edit, 9, 2, one.meta_length);
+            }
+            let written = word.as_bytes();
+            try out.append_bytes_alloc(allocator, written[0..11]);
+            let meta = one.meta.as_bytes();
+            try out.append_bytes_alloc(allocator, meta[0..one.meta_length]);
+        }
+    }
+    return;
+}
+
+fn archive_do_list(store: ArchiveStore, archive: Archive, at: i64, var result: ArchiveResult) -> std::mem::Error!void {
+    let allocator = mem::page_allocator();
+    var found = array::new_alloc<ArchiveFound>(allocator);
+    defer found.deinit(allocator);
+    if result.op == archive_op_groups() {
+        try archive_scan_groups(store, var found);
+    } else {
+        try archive_scan(store, archive_ask_group(archive, at), var found);
+    }
+    try archive_list_write(found, archive.from[at], var result.body);
+    result.size = found.len();
+    result.code = archive_ok();
+    return;
+}
+
+fn archive_drop(var store: ArchiveStore, group: []u8, name: []u8) -> std::mem::Error!i64 {
+    let allocator = mem::page_allocator();
+    var path = try archive_file(store, group, name, ".dat");
+    defer path.deinit(allocator);
+    var backup = try archive_file(store, group, name, ".dat.bak");
+    defer backup.deinit(allocator);
+    var fresh = try archive_file(store, group, name, ".dat.new");
+    defer fresh.deinit(allocator);
+    save_files_remove(var store.files, fresh.as_bytes());
+    if !save_files_exists(store.files, path.as_bytes()) and !save_files_exists(store.files, backup.as_bytes()) {
+        return archive_missing();
+    }
+    save_files_remove(var store.files, backup.as_bytes());
+    save_files_remove(var store.files, path.as_bytes());
+    if save_files_exists(store.files, path.as_bytes()) or save_files_exists(store.files, backup.as_bytes()) {
+        return archive_failed();
+    }
+    return archive_ok();
+}
+
+fn archive_drop_all(var store: ArchiveStore, group: []u8, folder: []u8) -> std::mem::Error!i64 {
+    let allocator = mem::page_allocator();
+    var files = save_files_names(store.files, folder, archive_separator(), false);
+    defer files.deinit(allocator);
+    var code = archive_missing();
+    for 0..files.len() |k| {
+        if files.at(k) |file| {
+            let bytes = file.as_bytes();
+            for 0..3 |n| {
+                let name = archive_base(bytes, archive_ending(n));
+                if name.length > 0 {
+                    let dropped = try archive_drop(var store, group, archive_text(name));
+                    if dropped != archive_missing() and code != archive_failed() {
+                        code = dropped;
+                    }
+                }
+            }
+        }
+    }
+    return code;
+}
+
+fn archive_do_delete(var store: ArchiveStore, group: []u8, name: []u8, whole: bool) -> std::mem::Error!i64 {
+    var folder = try archive_folder(store, group);
+    defer folder.deinit(mem::page_allocator());
+    var code = 0;
+    if whole {
+        code = try archive_drop_all(var store, group, folder.as_bytes());
+    } else {
+        code = try archive_drop(var store, group, name);
+    }
+    save_files_remove_folder(store.files, folder.as_bytes());
+    return code;
+}
+
+fn archive_do(var store: ArchiveStore, archive: Archive, at: i64, bytes: []u8, var result: ArchiveResult) -> std::mem::Error!void {
+    let group = archive_ask_group(archive, at);
+    let name = archive_ask_name(archive, at);
+    if result.op == archive_op_save() {
+        if archive.size[at] > mem::len(bytes) {
+            result.code = archive_too_large();
+            result.size = archive.size[at];
+            return;
+        }
+        result.code = try archive_do_save(var store, archive, at, bytes);
+        return;
+    }
+    if result.op == archive_op_load() {
+        let read = try archive_do_load(store, group, name);
+        defer read.deinit();
+        if read.state == save_read_missing() {
+            result.code = archive_missing();
+        } else if read.state == save_read_damaged() {
+            result.code = archive_damaged();
+        } else {
+            result.size = read.length;
+            result.code = archive_too_large();
+            if read.length <= mem::len(bytes) {
+                let body = read.body.as_bytes();
+                try result.body.append_bytes_alloc(mem::page_allocator(), body[read.start..read.start + read.length]);
+                result.recovered = read.backup;
+                result.code = archive_ok();
+            }
+        }
+        return;
+    }
+    if result.op == archive_op_groups() or result.op == archive_op_list() {
+        return archive_do_list(store, archive, at, var result);
+    }
+    result.code = try archive_do_delete(var store, group, name, result.op == archive_op_delete_group());
+    return;
+}
+
+fn archive_answer(var store: ArchiveStore, archive: Archive, at: i64, bytes: []u8) -> void {
+    let allocator = mem::page_allocator();
+    var result = ArchiveResult { id: archive.id[at], op: archive.op[at], code: archive_failed(), size: 0, recovered: false, group: archive_name(archive_ask_group(archive, at)), body: std::string::new_alloc(allocator) };
+    if store.ready {
+        if archive_do(var store, archive, at, bytes, var result) {} else |_| {
+            result.code = archive_failed();
+        }
+    }
+    if store.results.push_alloc(allocator, move result) {} else |_| {}
+}
+
+pub fn archive_hear(var store: ArchiveStore, var archive: Archive, bytes: []u8) -> void {
+    for 0..archive.count |at| {
+        archive_answer(var store, read_only<Archive>(var archive), at, bytes);
+    }
+    archive_asked(var archive);
+}
+
+fn archive_list_read(var list: ArchiveList, code: i64, bytes: []u8) -> void {
+    list.count = 0;
+    list.total = 0;
+    if code != archive_ok() {
+        return;
+    }
+    list.total = save_box_get(bytes, 2, 4);
+    var at = 6;
+    for 0..save_box_get(bytes, 0, 2) |k| {
+        at = at + archive_entry_read(var list, k, bytes[at..mem::len(bytes)]);
+        list.count = k + 1;
+    }
+}
+
+pub fn archive_tell(var store: ArchiveStore, var events: Events, var archive: Archive, var bytes: []u8) -> void {
+    if store.results.len() == 0 or events.count >= max_events() {
+        return;
+    }
+    let result = store.results.remove(0) catch return;
+    defer result.deinit();
+    let body = result.body.as_bytes();
+    if result.op == archive_op_load() and result.code == archive_ok() {
+        for 0..result.size |k| {
+            bytes[k] = body[k];
+        }
+        archive.recovered = result.recovered;
+    }
+    if result.op == archive_op_groups() {
+        archive_list_read(var archive.groups, result.code, body);
+    }
+    if result.op == archive_op_list() {
+        archive_list_read(var archive.snapshots, result.code, body);
+        archive.listed = result.group;
+    }
+    archive_told(var archive);
+    push_event(var events, event_archive(), result.id, result.code, result.size);
+}

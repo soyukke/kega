@@ -1,0 +1,180 @@
+import std;
+import std::mem;
+
+pub struct SaveBox {
+    pub ok: bool,
+    pub meta_length: i64,
+    pub length: i64,
+    check: u32,
+    seed: u32,
+}
+
+pub fn save_box_slots() -> i64 {
+    return 1;
+}
+
+pub fn save_box_snapshot() -> i64 {
+    return 2;
+}
+
+pub fn save_box_head_length() -> i64 {
+    return 20;
+}
+
+fn save_box_magic() -> i64 {
+    return 0x5641534B;
+}
+
+pub fn save_box_key(name: []u8) -> u32 {
+    var key: u32 = 0x811C9DC5;
+    for 0..mem::len(name) |k| {
+        key = (key ^ cast<u32>(name[k])) * 0x01000193;
+    }
+    return key;
+}
+
+fn save_box_table() -> [256]u32 {
+    var table = [256]u32{};
+    for 0..256 |n| {
+        var c = cast<u32>(n);
+        for 0..8 |_| {
+            if (c & 1) != 0 {
+                c = 0xEDB88320 ^ (c >> 1);
+            } else {
+                c = c >> 1;
+            }
+        }
+        table[n] = c;
+    }
+    return table;
+}
+
+fn save_box_crc(table: [256]u32, start: u32, bytes: []u8) -> u32 {
+    var c = ~start;
+    for 0..mem::len(bytes) |k| {
+        c = table[cast<i64>((c ^ cast<u32>(bytes[k])) & 255)] ^ (c >> 8);
+    }
+    return ~c;
+}
+
+fn save_box_mix(value: u32) -> u32 {
+    var z = value;
+    z = (z ^ (z >> 16)) * 0x21F0AAAD;
+    z = (z ^ (z >> 15)) * 0x735A2D97;
+    return z ^ (z >> 15);
+}
+
+fn save_box_mask(seed: u32, var bytes: []u8, from: i64, to: i64) -> void {
+    var word: u32 = 0;
+    var ready: i64 = -1;
+    for from..to |k| {
+        let position = k - save_box_head_length();
+        if position / 4 != ready {
+            ready = position / 4;
+            word = save_box_mix(seed + cast<u32>(ready) * 0x9E3779B9);
+        }
+        bytes[k] = bytes[k] ^ cast<u8>((word >> cast<u32>(position % 4 * 8)) & 255);
+    }
+}
+
+pub fn save_box_put(var bytes: []u8, at: i64, size: i64, value: i64) -> void {
+    for 0..size |k| {
+        bytes[at + k] = cast<u8>((value >> (k * 8)) & 255);
+    }
+}
+
+pub fn save_box_get(bytes: []u8, at: i64, size: i64) -> i64 {
+    var value = 0;
+    for 0..size |k| {
+        value = value | (cast<i64>(bytes[at + k]) << (k * 8));
+    }
+    return value;
+}
+
+pub fn save_box_get_i32(bytes: []u8, at: i64) -> i64 {
+    let value = save_box_get(bytes, at, 4);
+    if value > 2147483647 {
+        return value - 4294967296;
+    }
+    return value;
+}
+
+pub fn save_box_seal(key: u32, kind: i64, meta: []u8, payload: []u8) -> std::mem::Error!std::string::String {
+    let allocator = mem::page_allocator();
+    let table = save_box_table();
+    let check = save_box_crc(table, 0, payload);
+    var head = [20]u8{};
+    {
+        let edit = head.as_mut_bytes();
+        save_box_put(var edit, 0, 4, save_box_magic());
+        save_box_put(var edit, 4, 1, 1);
+        save_box_put(var edit, 5, 1, kind);
+        save_box_put(var edit, 6, 2, mem::len(meta));
+        save_box_put(var edit, 8, 4, mem::len(payload));
+        save_box_put(var edit, 12, 4, cast<i64>(check));
+    }
+    var mark: u32 = 0;
+    {
+        let view = head.as_bytes();
+        mark = save_box_crc(table, save_box_crc(table, key, view[0..16]), meta);
+    }
+    {
+        let edit = head.as_mut_bytes();
+        save_box_put(var edit, 16, 4, cast<i64>(mark));
+    }
+    let total = save_box_head_length() + mem::len(meta) + mem::len(payload);
+    var out = std::string::new_alloc(allocator);
+    errdefer out.deinit(allocator);
+    out.reserve_alloc(allocator, total) catch return std::mem::Error::OutOfMemory;
+    try out.append_bytes_alloc(allocator, head.as_bytes());
+    try out.append_bytes_alloc(allocator, meta);
+    try out.append_bytes_alloc(allocator, payload);
+    {
+        let edit = out.as_mut_bytes();
+        save_box_mask(save_box_mix(key ^ check), var edit, save_box_head_length(), total);
+    }
+    return move out;
+}
+
+fn save_box_bad() -> SaveBox {
+    return SaveBox { ok: false, meta_length: 0, length: 0, check: 0, seed: 0 };
+}
+
+pub fn save_box_head(key: u32, kind: i64, var bytes: []u8, total: i64) -> SaveBox {
+    let start = save_box_head_length();
+    if mem::len(bytes) < start {
+        return save_box_bad();
+    }
+    if save_box_get(bytes, 0, 4) != save_box_magic() or save_box_get(bytes, 4, 1) != 1 or save_box_get(bytes, 5, 1) != kind {
+        return save_box_bad();
+    }
+    let meta_length = save_box_get(bytes, 6, 2);
+    let length = save_box_get(bytes, 8, 4);
+    if start + meta_length + length != total or start + meta_length > mem::len(bytes) {
+        return save_box_bad();
+    }
+    let check = cast<u32>(save_box_get(bytes, 12, 4));
+    let seed = save_box_mix(key ^ check);
+    save_box_mask(seed, var bytes, start, start + meta_length);
+    let table = save_box_table();
+    let mark = save_box_crc(table, save_box_crc(table, key, bytes[0..16]), bytes[start..start + meta_length]);
+    if cast<i64>(mark) != save_box_get(bytes, 16, 4) {
+        return save_box_bad();
+    }
+    return SaveBox { ok: true, meta_length: meta_length, length: length, check: check, seed: seed };
+}
+
+pub fn save_box_open(key: u32, kind: i64, var bytes: []u8) -> SaveBox {
+    let total = mem::len(bytes);
+    let box = save_box_head(key, kind, var bytes, total);
+    if !box.ok {
+        return box;
+    }
+    let start = save_box_head_length() + box.meta_length;
+    save_box_mask(box.seed, var bytes, start, total);
+    let table = save_box_table();
+    if save_box_crc(table, 0, bytes[start..total]) != box.check {
+        return save_box_bad();
+    }
+    return box;
+}

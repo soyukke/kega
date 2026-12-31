@@ -1,0 +1,68 @@
+import probe::engine;
+import std;
+import std::mem;
+
+fn number(text: []u8) -> i64 {
+    if mem::len(text) > 0 and text[0] == 45 {
+        return -engine::net_parse_i64(text[1..mem::len(text)]);
+    }
+    return engine::net_parse_i64(text);
+}
+
+fn print_slots(saves: engine::Saves) -> void {
+    print(engine::saves_source(saves));
+    print(saves.count);
+    for 0..saves.count |k| {
+        print(saves.slot[k]);
+        print(saves.value[k]);
+    }
+}
+
+fn print_results(var saves: engine::Saves) -> void {
+    var events = engine::new_events();
+    engine::saves_events(var saves, var events);
+    for 0..events.count |k| {
+        if events.kind[k] == engine::event_save_result() {
+            print(events.a[k]);
+            print(events.b[k]);
+            print(events.c[k]);
+        }
+    }
+}
+
+fn slots() -> std::process::Error!void {
+    var saves = engine::saves_open_named(try std::process::arg(1), "/", try std::process::arg(2));
+    print_slots(saves);
+    var notes = engine::new_notes();
+    for 0..(std::process::arg_count() - 3) / 2 |k| {
+        let slot = number(try std::process::arg(3 + k * 2));
+        let value = number(try std::process::arg(4 + k * 2));
+        engine::note(var notes, engine::note_save(), slot, value, 0);
+    }
+    if notes.count > 0 {
+        engine::saves_notes(var saves, notes);
+        print_results(var saves);
+    }
+    return;
+}
+
+fn sandbox() -> std::process::Error!void {
+    var saves = engine::saves_open_named(try std::process::arg(1), "/", try std::process::arg(2));
+    engine::saves_sandbox_begin(var saves);
+    print_slots(saves);
+    var notes = engine::new_notes();
+    engine::note(var notes, engine::note_save(), 1, 777, 0);
+    engine::saves_notes(var saves, notes);
+    print_results(var saves);
+    return;
+}
+
+pub fn main() -> std::process::Error!std::process::ExitStatus {
+    let first = try std::process::arg(0);
+    if mem::equal_bytes(first, "slots") {
+        try slots();
+    } else {
+        try sandbox();
+    }
+    return std::process::ExitStatus::Success;
+}

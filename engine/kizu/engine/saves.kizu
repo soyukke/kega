@@ -17,6 +17,25 @@ pub struct Saves {
     path: [1024]u8,
     path_length: i64,
     dir_length: i64,
+    key: u32,
+    source: i64,
+    main_ok: bool,
+}
+
+pub fn saves_from_none() -> i64 {
+    return 0;
+}
+
+pub fn saves_from_file() -> i64 {
+    return 1;
+}
+
+pub fn saves_from_backup() -> i64 {
+    return 2;
+}
+
+pub fn saves_from_legacy() -> i64 {
+    return 3;
 }
 
 pub fn max_saves() -> i64 {
@@ -32,7 +51,7 @@ pub fn save_ok(slot: i64, value: i64) -> bool {
 }
 
 pub fn new_saves() -> Saves {
-    return Saves { count: 0, slot: [8192]i64{}, value: [8192]i64{}, place: [8192]i32{}, ready: false, enabled: false, memory_only: false, sent: false, result_pending: false, result_code: 0, result_slot: 0, result_count: 0, path: [1024]u8{}, path_length: 0, dir_length: 0 };
+    return Saves { count: 0, slot: [8192]i64{}, value: [8192]i64{}, place: [8192]i32{}, ready: false, enabled: false, memory_only: false, sent: false, result_pending: false, result_code: 0, result_slot: 0, result_count: 0, path: [1024]u8{}, path_length: 0, dir_length: 0, key: 0, source: 0, main_ok: false };
 }
 
 pub fn saves_sandbox_begin(var saves: Saves) -> void {
@@ -58,19 +77,28 @@ fn saves_append(var saves: Saves, text: []u8) -> bool {
     return true;
 }
 
-fn saves_file(saves: Saves) -> []u8 {
+fn saves_file(saves: Saves, ending: []u8) -> std::mem::Error!std::string::String {
     let bytes = saves.path.as_bytes();
-    return bytes[0..saves.path_length];
+    return save_path(bytes[0..saves.path_length], ending);
+}
+
+pub fn saves_source(saves: Saves) -> i64 {
+    return saves.source;
 }
 
 pub fn saves_open(dir: []u8, separator: []u8) -> Saves {
+    return saves_open_named(dir, separator, "");
+}
+
+pub fn saves_open_named(dir: []u8, separator: []u8, name: []u8) -> Saves {
     var saves = new_saves();
     saves.enabled = true;
+    saves.key = save_box_key(name);
     let dir_length = mem::len(dir);
     if dir_length == 0 {
         return saves;
     }
-    if !saves_append(var saves, dir) or !saves_append(var saves, separator) or !saves_append(var saves, "save.txt") {
+    if !saves_append(var saves, dir) or !saves_append(var saves, separator) or !saves_append(var saves, "save") {
         saves.path_length = 0;
         return saves;
     }
@@ -79,13 +107,44 @@ pub fn saves_open(dir: []u8, separator: []u8) -> Saves {
         return saves;
     }
     saves.ready = true;
-    let io = std::io::blocking();
+    if !saves_load(var saves) {
+        saves_load_legacy(var saves);
+    }
+    return saves;
+}
+
+fn saves_load(var saves: Saves) -> bool {
+    var files = new_save_files(false);
+    defer files.deinit();
+    var path = saves_file(saves, ".dat") catch return false;
+    defer path.deinit(mem::page_allocator());
+    let read = save_files_open(files, path.as_bytes(), saves.key, save_box_slots(), 1048576);
+    defer read.deinit();
+    if read.state != save_read_ok() {
+        return false;
+    }
+    let bytes = read.body.as_bytes();
+    for 0..read.length / 8 |k| {
+        let at = read.start + k * 8;
+        saves_set(var saves, save_box_get_i32(bytes, at), save_box_get_i32(bytes, at + 4));
+    }
+    saves.main_ok = !read.backup;
+    saves.source = saves_from_file();
+    if read.backup {
+        saves.source = saves_from_backup();
+    }
+    return true;
+}
+
+fn saves_load_legacy(var saves: Saves) -> void {
     let allocator = mem::page_allocator();
-    var text = std::fs::read_file_alloc(io, allocator, saves_file(saves), mem::Limit::Unlimited) catch return saves;
+    var path = saves_file(saves, ".txt") catch return;
+    defer path.deinit(allocator);
+    var text = std::fs::read_file_alloc(std::io::blocking(), allocator, path.as_bytes(), mem::Limit::Unlimited) catch return;
     defer text.deinit(allocator);
     let bytes = text.as_bytes();
     saves_read(var saves, bytes);
-    return saves;
+    saves.source = saves_from_legacy();
 }
 
 fn saves_is_sep(c: u8) -> bool {
@@ -197,7 +256,7 @@ pub fn saves_put(var saves: Saves, slot: i64, value: i64) -> bool {
         old_value = saves.value[at - 1];
     }
     saves_set(var saves, slot, value);
-    if saves_write(saves) {
+    if saves_write(var saves) {
         return true;
     }
     if at > 0 {
@@ -209,29 +268,37 @@ pub fn saves_put(var saves: Saves, slot: i64, value: i64) -> bool {
     return false;
 }
 
-fn saves_write(saves: Saves) -> bool {
+fn saves_pack(saves: Saves) -> std::mem::Error!std::string::String {
+    let allocator = mem::page_allocator();
+    var payload = std::string::new_alloc(allocator);
+    defer payload.deinit(allocator);
+    var pair = [8]u8{};
+    for 0..saves.count |k| {
+        {
+            let edit = pair.as_mut_bytes();
+            save_box_put(var edit, 0, 4, saves.slot[k]);
+            save_box_put(var edit, 4, 4, saves.value[k]);
+        }
+        try payload.append_bytes_alloc(allocator, pair.as_bytes());
+    }
+    return save_box_seal(saves.key, save_box_slots(), "", payload.as_bytes());
+}
+
+fn saves_write(var saves: Saves) -> bool {
     if saves.memory_only {
         return true;
     }
     let allocator = mem::page_allocator();
-    var text = std::string::new_alloc(allocator);
-    defer text.deinit(allocator);
-    for 0..saves.count |k| {
-        std::fmt::append_i64_alloc(allocator, var text, saves.slot[k]) catch return false;
-        text.append_bytes_alloc(allocator, " ") catch return false;
-        std::fmt::append_i64_alloc(allocator, var text, saves.value[k]) catch return false;
-        text.append_byte_alloc(allocator, 10) catch return false;
+    var bytes = saves_pack(saves) catch return false;
+    defer bytes.deinit(allocator);
+    var path = saves_file(saves, ".dat") catch return false;
+    defer path.deinit(allocator);
+    var files = new_save_files(false);
+    defer files.deinit();
+    if !save_files_put(var files, path.as_bytes(), bytes.as_bytes(), saves.main_ok, false) {
+        return false;
     }
-    let bytes = text.as_bytes();
-    let path = saves_file(saves);
-    var fresh = std::string::new_alloc(allocator);
-    defer fresh.deinit(allocator);
-    fresh.append_bytes_alloc(allocator, path) catch return false;
-    fresh.append_bytes_alloc(allocator, ".new") catch return false;
-    let fresh_path = fresh.as_bytes();
-    let io = std::io::blocking();
-    std::fs::write_file(io, fresh_path, bytes) catch return false;
-    std::fs::rename(io, fresh_path, path) catch return false;
+    saves.main_ok = true;
     return true;
 }
 
@@ -246,7 +313,7 @@ fn saves_apply_and_write(var saves: Saves, notes: Notes) -> bool {
             saves_set(var saves, notes.a[k], notes.b[k]);
         }
     }
-    if saves_write(saves) {
+    if saves_write(var saves) {
         return true;
     }
     for old_count..saves.count |k| {

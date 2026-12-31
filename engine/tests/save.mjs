@@ -1,87 +1,147 @@
-// Web の保存 (engine/web/save.js) を node で確かめる。読み込み・成功・失敗・失敗後の再試行と
-// 失敗した値の巻き戻し・範囲外の値の無視を見る。games/*/tests が呼ぶ。問題があれば文の列を返す。
-
-import { SAVE_RESULT, createSave } from "../web/save.js";
+import { readFileSync } from "node:fs";
+import { SAVE_RESULT, createSave, decodeSlots, encodeSlots } from "../web/save.js";
 
 const NOTE_SAVE = 1001;
+const KEY = "demo.save";
+const BACKUP = "demo.save.bak";
+
+function memoryStorage(entries = {}) {
+  const items = new Map(Object.entries(entries));
+  const storage = {
+    items,
+    sets: 0,
+    failGet: false,
+    failSet: false,
+    getItem(key) {
+      if (storage.failGet) throw new Error("SecurityError");
+      return items.get(key) ?? null;
+    },
+    setItem(key, value) {
+      if (key === KEY) storage.sets += 1;
+      if (storage.failSet) throw new Error("QuotaExceededError");
+      items.set(key, value);
+    },
+  };
+  return storage;
+}
+
+function loaded(save) {
+  const entries = [];
+  save.load((slot, value) => entries.push([slot, value]));
+  return JSON.stringify(entries);
+}
+
+function quietly(run) {
+  const warn = console.warn;
+  const warnings = [];
+  console.warn = (text) => warnings.push(text);
+  try {
+    return [run(), warnings.length];
+  } finally {
+    console.warn = warn;
+  }
+}
+
+const note = (a, b, kind = NOTE_SAVE) => ({ kind, a, b, c: 0 });
+
+function checkResults(check) {
+  const storage = memoryStorage({ [KEY]: encodeSlots("demo", { 0: 12, 1: -5 }) });
+  const stored = () => decodeSlots("demo", storage.items.get(KEY)) ?? {};
+  const save = createSave(storage, KEY);
+  check(loaded(save) === "[[0,12],[1,-5]]" && storage.sets === 0, `loaded ${loaded(save)}`);
+
+  const ignored = save.apply([note(-1, 1), note(8192, 1), note(3, 2 ** 31), note(0, 1, 999)], NOTE_SAVE);
+  check(ignored === null && storage.sets === 0, "invalid notes should not write");
+
+  const ok = save.apply([note(5, 100), note(3, 200)], NOTE_SAVE);
+  check(ok?.result === SAVE_RESULT.ok && ok.slot === 5 && ok.count === 2 && storage.sets === 1, `ok result ${JSON.stringify(ok)}`);
+  check(stored()["5"] === 100 && stored()["3"] === 200 && stored()["0"] === 12, `stored after ok ${JSON.stringify(stored())}`);
+
+  storage.failSet = true;
+  const failed = save.apply([note(5, 999), note(6, 777)], NOTE_SAVE);
+  check(failed?.result === SAVE_RESULT.failed && failed.slot === 5 && failed.count === 2, `failed result ${JSON.stringify(failed)}`);
+  const retryFail = save.apply([note(5, 999)], NOTE_SAVE);
+  check(retryFail?.result === SAVE_RESULT.failed && retryFail.slot === 5 && retryFail.count === 1, `retry fail ${JSON.stringify(retryFail)}`);
+
+  storage.failSet = false;
+  const otherOk = save.apply([note(7, 42)], NOTE_SAVE);
+  check(otherOk?.result === SAVE_RESULT.ok && otherOk.slot === 7 && otherOk.count === 1, `other ok ${JSON.stringify(otherOk)}`);
+  check(stored()["5"] === 100 && stored()["6"] === undefined && stored()["7"] === 42, `rollback leaked: ${JSON.stringify(stored())}`);
+
+  const retryOk = save.apply([note(5, 999)], NOTE_SAVE);
+  check(retryOk?.result === SAVE_RESULT.ok && retryOk.slot === 5 && retryOk.count === 1, `retry ok ${JSON.stringify(retryOk)}`);
+  check(stored()["5"] === 999, `stored after retry ${JSON.stringify(stored())}`);
+  check(loaded(createSave(storage, KEY)) === "[[0,12],[1,-5],[3,200],[5,999],[7,42]]", "reopened save should return every slot");
+
+  storage.failGet = true;
+  storage.failSet = true;
+  const restricted = createSave(storage, KEY);
+  const res = restricted.apply([note(2, 1)], NOTE_SAVE);
+  check(loaded(restricted) === "[]" && res?.result === SAVE_RESULT.failed && res.slot === 2 && res.count === 1, `restricted ${JSON.stringify(res)}`);
+}
+
+function checkMigration(check) {
+  const plain = JSON.stringify({ 0: 12, 1: -5, bad: 9, 8192: 1, 2: 2 ** 31 });
+  const storage = memoryStorage({ [KEY]: plain });
+  check(loaded(createSave(storage, KEY)) === "[[0,12],[1,-5]]", "plain save should load");
+  const moved = storage.items.get(KEY);
+  check(storage.sets === 1 && moved.startsWith("S1NBV") && !moved.includes("{"), `plain save should be sealed on load: ${moved}`);
+  check(loaded(createSave(storage, KEY)) === "[[0,12],[1,-5]]" && storage.sets === 1, "plain save should be sealed once");
+
+  storage.items.set(KEY, JSON.stringify({ 0: 999999 }));
+  const [edited, warnings] = quietly(() => createSave(storage, KEY));
+  check(loaded(edited) === "[[0,12],[1,-5]]" && warnings === 1, "plain text put over a sealed save should be rejected");
+
+  const full = memoryStorage({ [KEY]: plain });
+  full.failSet = true;
+  const kept = createSave(full, KEY);
+  check(loaded(kept) === "[[0,12],[1,-5]]" && full.items.get(KEY) === plain, "plain save should survive a failed move");
+}
+
+function checkDamage(check) {
+  const storage = memoryStorage();
+  const save = createSave(storage, KEY);
+  save.apply([note(1, 10)], NOTE_SAVE);
+  save.apply([note(1, 20)], NOTE_SAVE);
+  const sealed = storage.items.get(KEY);
+  check(JSON.stringify(decodeSlots("demo", storage.items.get(BACKUP))) === '{"1":10}', "previous save should be kept as the backup");
+  check(decodeSlots("other", sealed) === null, "a save of another app should be rejected");
+
+  const bytes = Buffer.from(sealed, "base64");
+  for (let k = 0; k < bytes.length; k += 1) {
+    const changed = Buffer.from(bytes);
+    changed[k] ^= 1;
+    check(decodeSlots("demo", changed.toString("base64")) === null, `changed byte ${k} should be detected`);
+  }
+  check(decodeSlots("demo", bytes.subarray(0, bytes.length - 1).toString("base64")) === null, "a cut save should be detected");
+
+  for (const bad of [sealed.replace(/.$/, "?"), sealed.slice(0, 20), "", "[]", "hello"]) {
+    storage.items.set(KEY, bad);
+    const [again, warnings] = quietly(() => createSave(storage, KEY));
+    check(loaded(again) === "[[1,10]]" && warnings === 1, `damaged save should fall back to the backup: ${JSON.stringify(bad)}`);
+  }
+  const [recovered] = quietly(() => createSave(storage, KEY));
+  recovered.apply([note(2, 5)], NOTE_SAVE);
+  check(JSON.stringify(decodeSlots("demo", storage.items.get(KEY))) === '{"1":10,"2":5}', "a recovered save should be written again");
+  check(JSON.stringify(decodeSlots("demo", storage.items.get(BACKUP))) === '{"1":10}', "a damaged save should not replace the backup");
+
+  storage.items.set(KEY, "broken");
+  storage.items.set(BACKUP, "broken");
+  const [empty, warnings] = quietly(() => createSave(storage, KEY));
+  check(loaded(empty) === "[]" && warnings === 1, "a save without a readable copy should start empty");
+}
+
+export function savedSlots(file, name = "") {
+  return JSON.stringify(decodeSlots(name, readFileSync(file, "base64")));
+}
 
 export function checkWebSave() {
   const problems = [];
   const check = (ok, message) => {
     if (!ok) problems.push(`web save: ${message}`);
   };
-
-  let raw = JSON.stringify({ 0: 12, 1: -5, bad: 9, 8192: 1, 2: 2 ** 31 });
-  let failGet = false;
-  let failSet = false;
-  let sets = 0;
-  const storage = {
-    getItem() {
-      if (failGet) throw new Error("SecurityError");
-      return raw;
-    },
-    setItem(_key, value) {
-      sets += 1;
-      if (failSet) throw new Error("QuotaExceededError");
-      raw = value;
-    },
-  };
-
-  const save = createSave(storage, "demo.save");
-  const loaded = [];
-  save.load((slot, value) => loaded.push([slot, value]));
-  check(JSON.stringify(loaded) === JSON.stringify([[0, 12], [1, -5]]), `loaded ${JSON.stringify(loaded)}`);
-
-  // 範囲外の note_save だけなら書かず結果も返さない。
-  const ignored = save.apply([
-    { kind: NOTE_SAVE, a: -1, b: 1, c: 0 },
-    { kind: NOTE_SAVE, a: 8192, b: 1, c: 0 },
-    { kind: NOTE_SAVE, a: 3, b: 2 ** 31, c: 0 },
-    { kind: 999, a: 0, b: 1, c: 0 },
-  ], NOTE_SAVE);
-  check(ignored === null && sets === 0, "invalid notes should not write");
-
-  // 1 フレームの複数スロットをまとめて書き、最初のスロットと件数を返す。
-  const ok = save.apply([
-    { kind: NOTE_SAVE, a: 5, b: 100, c: 0 },
-    { kind: NOTE_SAVE, a: 3, b: 200, c: 0 },
-  ], NOTE_SAVE);
-  check(ok?.result === SAVE_RESULT.ok && ok.slot === 5 && ok.count === 2 && sets === 1, `ok result ${JSON.stringify(ok)}`);
-  const afterOk = JSON.parse(raw);
-  check(afterOk["5"] === 100 && afterOk["3"] === 200 && afterOk["0"] === 12, `stored after ok ${raw}`);
-
-  // setItem が例外を投げた時は失敗を返し、内部の状態を巻き戻す。
-  failSet = true;
-  const failed = save.apply([
-    { kind: NOTE_SAVE, a: 5, b: 999, c: 0 },
-    { kind: NOTE_SAVE, a: 6, b: 777, c: 0 },
-  ], NOTE_SAVE);
-  check(failed?.result === SAVE_RESULT.failed && failed.slot === 5 && failed.count === 2, `failed result ${JSON.stringify(failed)}`);
-
-  // 同じ値での再試行も再度書き込みを試みる。
-  const retryFail = save.apply([{ kind: NOTE_SAVE, a: 5, b: 999, c: 0 }], NOTE_SAVE);
-  check(retryFail?.result === SAVE_RESULT.failed && retryFail.slot === 5 && retryFail.count === 1, `retry fail ${JSON.stringify(retryFail)}`);
-
-  // 書けるようになった後に別スロットを書いた時、失敗したスロット (5=999, 6=777) が紛れ込まない。
-  failSet = false;
-  const otherOk = save.apply([{ kind: NOTE_SAVE, a: 7, b: 42, c: 0 }], NOTE_SAVE);
-  check(otherOk?.result === SAVE_RESULT.ok && otherOk.slot === 7 && otherOk.count === 1, `other ok ${JSON.stringify(otherOk)}`);
-  const afterOther = JSON.parse(raw);
-  check(afterOther["5"] === 100 && afterOther["6"] === undefined && afterOther["7"] === 42, `rollback leaked: ${raw}`);
-
-  // 同じ値で再試行すれば成功して書かれる。
-  const retryOk = save.apply([{ kind: NOTE_SAVE, a: 5, b: 999, c: 0 }], NOTE_SAVE);
-  check(retryOk?.result === SAVE_RESULT.ok && retryOk.slot === 5 && retryOk.count === 1, `retry ok ${JSON.stringify(retryOk)}`);
-  check(JSON.parse(raw)["5"] === 999, `stored after retry ${raw}`);
-
-  // getItem も setItem も例外を投げる環境 (プライベートブラウズ制限など) でも止まらず失敗を返す。
-  failGet = true;
-  failSet = true;
-  const restricted = createSave(storage, "demo.save");
-  const none = [];
-  restricted.load((slot, value) => none.push([slot, value]));
-  const res = restricted.apply([{ kind: NOTE_SAVE, a: 2, b: 1, c: 0 }], NOTE_SAVE);
-  check(none.length === 0 && res?.result === SAVE_RESULT.failed && res.slot === 2 && res.count === 1, `restricted ${JSON.stringify(res)}`);
-
+  checkResults(check);
+  checkMigration(check);
+  checkDamage(check);
   return problems;
 }

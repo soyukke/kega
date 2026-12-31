@@ -1,25 +1,92 @@
-// Web の保存 (localStorage)。場所 0..8191、値 |値| < 2^31 (どの host も同じ。kizu の save_ok)。
-// 1 フレームに出た note_save をまとめて 1 度に書き、成功・失敗を event_save_result の形 ({ result, slot, count }) で返す。
+import { BOX_SLOTS, boxKey, fromBase64, openBox, sealBox, toBase64 } from "./save-box.js";
 
 export const SAVE_RESULT = { ok: 0, failed: 1 };
 
 export const saveOk = (slot, value) => Number.isInteger(slot) && slot >= 0 && slot < 8192 && Number.isInteger(value) && Math.abs(value) < 2 ** 31;
 
-export function createSave(storage, key) {
-  let saved = {};
-  try {
-    const parsed = JSON.parse(storage.getItem(key));
-    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) saved = parsed;
-  } catch {
-    saved = {};
+function pickSlots(entries) {
+  const slots = {};
+  for (const [slot, value] of entries) {
+    if (saveOk(Number(slot), value)) slots[Number(slot)] = value;
   }
+  return slots;
+}
+
+function packSlots(slots) {
+  const entries = Object.entries(slots);
+  const view = new DataView(new ArrayBuffer(entries.length * 8));
+  entries.forEach(([slot, value], k) => {
+    view.setInt32(k * 8, Number(slot), true);
+    view.setInt32(k * 8 + 4, value, true);
+  });
+  return new Uint8Array(view.buffer);
+}
+
+function unpackSlots(payload) {
+  const view = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
+  return pickSlots(Array.from({ length: payload.length >> 3 }, (_, k) => [view.getInt32(k * 8, true), view.getInt32(k * 8 + 4, true)]));
+}
+
+function plainSlots(text) {
+  try {
+    const parsed = JSON.parse(text);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? pickSlots(Object.entries(parsed)) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function encodeSlots(name, slots) {
+  return toBase64(sealBox(boxKey(name), BOX_SLOTS, new Uint8Array(), packSlots(slots)));
+}
+
+export function decodeSlots(name, text) {
+  const bytes = typeof text === "string" ? fromBase64(text) : null;
+  const box = bytes && openBox(boxKey(name), BOX_SLOTS, bytes);
+  return box ? unpackSlots(box.payload) : null;
+}
+
+export function createSave(storage, key, name = key.replace(/\.save$/, "")) {
+  const backupKey = `${key}.bak`;
+  const read = (at) => {
+    try {
+      return storage.getItem(at);
+    } catch {
+      return null;
+    }
+  };
+  const write = (at, text) => {
+    try {
+      storage.setItem(at, text);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  let saved = {};
+  let good = null;
+  const text = read(key);
+  if (typeof text === "string") {
+    const main = decodeSlots(name, text);
+    const backup = main ?? decodeSlots(name, read(backupKey));
+    const plain = backup ?? plainSlots(text);
+    saved = plain ?? {};
+    if (main) good = text;
+    else if (backup) console.warn(`save: ${key} is damaged, using ${backupKey}`);
+    else if (!plain) console.warn(`save: ${key} is damaged`);
+    else {
+      const sealed = encodeSlots(name, plain);
+      if (write(key, sealed)) {
+        good = sealed;
+        write(backupKey, sealed);
+      }
+    }
+  }
+
   return {
     load(onEntry) {
-      for (const [slot, value] of Object.entries(saved)) {
-        const at = Number(slot);
-        if (saveOk(at, value)) onEntry(at, value);
-        else delete saved[slot];
-      }
+      for (const [slot, value] of Object.entries(saved)) onEntry(Number(slot), value);
     },
     apply(notes, noteSaveKind) {
       const next = { ...saved };
@@ -33,13 +100,12 @@ export function createSave(storage, key) {
         }
       }
       if (count === 0) return null;
-      let ok = false;
-      try {
-        storage.setItem(key, JSON.stringify(next));
+      const sealed = encodeSlots(name, next);
+      if (good !== null) write(backupKey, good);
+      const ok = write(key, sealed);
+      if (ok) {
         saved = next;
-        ok = true;
-      } catch {
-        // 保存できなくても今回は続ける。失敗は event_save_result でゲームへ返す。
+        good = sealed;
       }
       return { result: ok ? SAVE_RESULT.ok : SAVE_RESULT.failed, slot: first, count };
     },

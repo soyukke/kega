@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""kizu2luau.py が ?T (opt.some / opt.null / opt.has / opt.value) と constrained scalar (std::rand::Bound) を
-native と同じ結果へ変換できるかを確かめる。
+"""kizu2luau.py が ?T (opt.some / opt.null / opt.has / opt.value) と constrained scalar (std::rand::Bound)、
+配列のバイト列 (as_bytes とその切り出し) を native と同じ結果へ変換できるかを確かめる。
 """
 
 import os
@@ -14,6 +14,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 
 KIZU_SOURCE = """import std::math;
+import std::mem;
 import std::rand;
 
 struct Row {
@@ -85,6 +86,35 @@ pub fn probe_bound(seed: i64, limit: i64) -> i64 {
     return total;
 }
 
+struct Label {
+    bytes: [5000]u8,
+    length: i64,
+}
+
+fn label_text(label: Label) -> []u8 {
+    let bytes = label.bytes.as_bytes();
+    return bytes[0..label.length];
+}
+
+fn sum_bytes(bytes: []u8) -> i64 {
+    var total = mem::len(bytes);
+    for 0..mem::len(bytes) |k| {
+        total = (total * 31 + cast<i64>(bytes[k])) % 1000003;
+    }
+    return total;
+}
+
+pub fn probe_bytes(n: i64) -> i64 {
+    var label = Label { bytes: [5000]u8{}, length: n };
+    for 0..n |k| {
+        label.bytes[k] = cast<u8>((k * 7 + 3) % 256);
+    }
+    let before = sum_bytes(label_text(label));
+    label.bytes[2] = 99;
+    let whole = label.bytes.as_bytes();
+    return before * 7 + sum_bytes(label_text(label)) + sum_bytes(whole[1..n]) + mem::len(whole);
+}
+
 pub fn probe_all() -> i64 {
     let m = 1000000007;
     var row = Row { cells: [4]i64{} };
@@ -99,6 +129,8 @@ pub fn probe_all() -> i64 {
     h = (h * 131 + probe_opt_u64(false, 5, 123)) % m;
     h = (h * 131 + probe_bound(42, -1)) % m;
     h = (h * 131 + probe_bound(99, 7)) % m;
+    h = (h * 131 + probe_bytes(12)) % m;
+    h = (h * 131 + probe_bytes(4999)) % m;
     return h;
 }
 

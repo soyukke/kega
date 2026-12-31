@@ -1,14 +1,18 @@
 export function byteInput(send) {
   let current;
+  function lend(bytes, run) {
+    const previous = current;
+    current = bytes;
+    try {
+      run();
+    } finally {
+      current = previous;
+    }
+  }
   return {
+    lend,
     deliver(kind, id, status, bytes) {
-      const previous = current;
-      current = bytes;
-      try {
-        send(kind, id, status, bytes.length);
-      } finally {
-        current = previous;
-      }
+      lend(bytes, () => send(kind, id, status, bytes.length));
     },
     read(host, offset, pointer, capacity) {
       if (!current || offset < 0 || offset >= current.length) return 0;

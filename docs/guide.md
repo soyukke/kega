@@ -54,6 +54,8 @@ App に field を足したら、始めの値は `init_app` に書き (その場�
 - キーは `engine::key_*`、ボタンは draw.kizu で付けた番号で受けます。押した入力は `log` に 1 文字ずつ残し、リプレイと共有のリンク (`#1:<入力列>`) に使います。入力を増やす時は `src/core/state.kizu` の `input_*`・`Command`・`command_from_input` と、`src/game/app.kizu` の入力変換・`read_log`・`app_input` を合わせて増やします。押した時刻が意味を持つゲームは、入力と一緒に tick も残します (`games/tilt` の `app_input_tick` が見本)。
 - 時間は `app_frame` に渡される経過時間だけで数えます。
 - 値を残すには `engine::note(&var app.frame.notes, engine::note_save(), 場所, 値, 0)` を出します。次に始めた時に `event_load` で返ってきます (Web は localStorage、Roblox は DataStore)。場所は 0..8191、値は |値| < 2^31 の整数で、1 フレームに出した分はまとめて書かれ、成否が `event_save_result` (`a` が `save_result_ok()` / `save_result_failed()`、`b` が最初の場所、`c` が件数) で返ります。
+- 保存は、Mac・Windows では `save.dat`、Web では localStorage に、難読化した中身と検査の値を 1 つにまとめて書きます。壊れたり書き換えられたりした保存は使わず、1 つ前の控え (`save.dat.bak`) に戻します。前の版の `save.txt` と平文の localStorage はそのまま引き継ぎます。難読化はうっかりした書き換えを防ぐためで、秘密を守る暗号ではありません。
+- 世界ごとに自動保存の履歴を残すような大きな保存は、下の「世界ごとの履歴つき保存」を使います。
 
 - 配布した版の異常終了を記録するには、desktop の始めに `engine::diag_open(<保存と同じ名前>)` を呼び、起動の区切りで `engine::diag_step`、窓を開いたら `mac_use_diag`・`win_use_diag` で host に渡し、ループの後で `engine::diag_close` を呼びます (hello の `desktop.kizu` が見本)。保存の場所に `crash.log` (直前のフレーム番号とパニックの文) と `startup.log` (起動の各段階と経過時間) が残ります。次の起動で前の記録は `crash-previous.log` に移ります。端末から動かす時は記録せず、`KEGA_CRASH_LOG=1` で記録します。Web はコンソールに `startup:` と `crash: frame <番号>` の行で出ます。
 
@@ -179,6 +181,103 @@ Overlay は項目と引数をそれぞれ 4096 件まで本体に持ち、その
 項目 i を直接読むときは `let page = engine::overlay_page(o, i);` と `let slot = engine::overlay_slot(i);` で `page.x[slot]` などを読む。引数は `engine::overlay_argument(o, index)` で読む。`overlay_capacity()` は 1 ページの件数。`clear_frame` はページを再利用する。フレームと Overlay は参照で渡し、追加領域を持つ値の複製を別々に変更・解放しない。使い終わったら所有元で `release_overlay(&var frame.overlay)` を呼ぶ。`reset_frame` と `reset_overlay` でも追加領域を解放する。
 
 実行時に決まる任意の UTF-8 文字列 (プレイヤー名、ファイル名、動的パラメータなど) を描くには `raw_text(&var overlay, key, x, y, size, bytes, color, alpha)` を使う。文言テーブルの `{0}` / `{name}` 置換を行わずそのまま描き、返る項目番号に対して `set_align`・`set_width`・`set_wrap`・`set_clip`・`set_shadow`・`set_turn`・`set_button` がそのまま効く (文字列プールの容量は `overlay_raw_capacity()` = 32768 バイト、1 項目あたり最大 2048 バイトで、超過分は UTF-8 文字境界で安全に切り捨てる)。Mac・Windows・Web・Roblox、`shot`、`layout`、`overlay_fingerprint` で共通に使える。
+
+## 世界ごとの履歴つき保存
+
+世界やキャンペーン (グループ) をいくつも持ち、それぞれに自動保存や手動保存の履歴 (スナップショット) を残すゲームは `engine::Archive` を使う。1 件は 16 MB までのバイト列で、種類・ゲームが決める版・見出し・日時が付く。一覧は中身を読まずに出る。形は場所ごとの保存と同じ (難読化・検査の値・1 つ前の控え)。
+
+| host | 置き場 |
+| --- | --- |
+| Mac・Windows | 保存の場所の `archives/<グループ>/<名前>.dat` |
+| Web | IndexedDB の `<name>.archives` (localStorage の約 5 MB の上限を受けない) |
+| Web の `?dev`・headless | メモリだけ (起動のたびに空) |
+| Web の `?record`・`?at`・`?verify`、Roblox | 無い (`feature_archive()` が届かない) |
+
+**App (ロジック層)**: `App` に依頼と一覧を持つ `archive` と、中身を受け渡すバッファを足す。大きさはゲームの保存 1 件が入る分にする。`new_app` には `engine::new_archive()` と `[262144]u8{}` を入れ、`init_app` で `engine::reset_archive(var app.archive)` を呼ぶ。
+
+```kizu
+pub archive: engine::Archive,
+pub archive_bytes: [262144]u8,
+```
+
+保存はバッファの先頭に中身を詰めてから頼む。`app.features` は `event_feature` の `a`。
+
+```kizu
+fn autosave(var app: App) -> void {
+    if (app.features & engine::feature_archive()) == 0 {
+        return;
+    }
+    let size = pack(app.state, var app.archive_bytes);
+    let world = engine::archive_name("world_01");
+    let name = engine::archive_numbered("auto_", app.autosaves % 20 + 1, 2);
+    engine::archive_save(var app.archive, world, name, engine::archive_auto(), 1, "Day 12", size);
+    app.autosaves = app.autosaves + 1;
+}
+
+fn load_newest(var app: App) -> void {
+    let world = app.archive.listed;
+    let newest = engine::archive_name_at(app.archive.snapshots, 0);
+    app.loading = engine::archive_load(var app.archive, world, newest);
+}
+```
+
+結果は次のフレーム以降に `event_archive()` で届く。`a` が依頼の番号、`b` が結果、`c` が下の表の値。読めた中身と一覧は、次の結果で上書きされるので、このイベントの中で使う。
+
+```kizu
+if kind == engine::event_archive() {
+    if a == app.loading and b == engine::archive_ok() {
+        unpack(var app.state, app.archive_bytes);
+    }
+    return;
+}
+```
+
+| 依頼 (どれも番号を返す) | すること | `c` |
+| --- | --- | --- |
+| `archive_save(var archive, group, name, kind, version, label, size)` | バッファの先頭 `size` バイトを保存する (同じ名前は置き換え) | 0 |
+| `archive_load(var archive, group, name)` | バッファに読む。控えから戻した時は `archive.recovered` が true | バイト数 |
+| `archive_groups(var archive, from)` | グループの一覧を `archive.groups` に入れる | 全体の件数 |
+| `archive_snapshots(var archive, group, from)` | 1 つのグループの一覧を `archive.snapshots`、グループの名前を `archive.listed` に入れる | 全体の件数 |
+| `archive_delete(var archive, group, name)` | 1 件消す | 0 |
+| `archive_delete_group(var archive, group)` | グループごと消す | 0 |
+
+- 結果は `archive_ok()`・`archive_failed()` (書けない・読めない)・`archive_missing()` (無い)・`archive_damaged()` (控えも壊れている)・`archive_too_large()` (バッファに入らない。`c` は要るバイト数)。
+- 番号が 0 なら断られていて、イベントは来ない。名前が使えない、値が範囲の外、1 フレームに 16 件を超えた、同じフレームに 2 つ目の `archive_save` を出した (バッファは 1 つなので) 時。まだ結果の来ていない件数は `archive.waiting`。
+- 名前は `archive_name("world_01")`・`archive_numbered("auto_", 7, 2)` (`auto_07`)・`archive_name_at(一覧, 行)` で作る。英数字と `_`・`-` の 64 文字までで、大文字は小文字にそろえる。`..`・`/`・`\` の入った外へ出る名前と、Windows の予約名 (`con` など) は空の名前になり、依頼が断られる。
+- 種類は `archive_manual()`・`archive_auto()`・`archive_milestone()`・`archive_other()` か、ゲームが決めた 255 までの数。版は 0 以上の `i32`、見出しは UTF-8 の 128 バイトまで (超えた分は字の切れ目で切る)。
+- 一覧は新しい順に `from` から 128 件まで。`count` が入っている件数、`total` が全体の件数で、`kind`・`version`・`seconds` (UNIX 秒。`civil_time` で日時にする)・`size`・`damaged` を行の番号で読む。名前と見出しは `archive_text(archive_name_at(一覧, 行))`・`archive_label_at(一覧, 行)` で取り、`raw_text` で描ける。グループの一覧は、各グループの一番新しい 1 件の値と件数 (`snapshots`)。
+- 一覧が見るのは先頭の情報だけなので、中身だけが壊れた物は読んだ時に分かる。
+
+**binding 層**: Mac (`desktop.kizu` の `run_mac`)。Windows は `mac` を `win` に替える。名前は `mac_use_save` と同じにする。
+
+```kizu
+var store = engine::archive_store_open("my-game");
+defer store.deinit();
+engine::mac_use_archives(var mac, store);
+while engine::mac_running(mac) {
+    let micros = engine::mac_begin(var mac, app.frame);
+    engine::archive_tell(var store, var mac.events, var app.archive, var app.archive_bytes);
+    for 0..mac.events.count |i| {
+        game::app_event(var app, mac.events.kind[i], mac.events.a[i], mac.events.b[i], mac.events.c[i]);
+    }
+    game::app_frame(var app, micros);
+    engine::archive_hear(var store, var app.archive, app.archive_bytes.as_bytes());
+    engine::mac_draw(var mac, var app.frame);
+}
+```
+
+Web (`browser.kizu`) は、`app_event` で `game::app_event` の前に 1 行、`app_frame` で `game::app_frame` の後に 1 行足す。
+
+```kizu
+engine::web_archive_tell(var app.archive, var app.archive_bytes, kind);
+engine::web_archive_hear(var app.archive, app.archive_bytes.as_bytes());
+```
+
+headless で試すには、`engine::archive_store_memory("my-game")` と `var events = engine::new_events()` を作り、`feature_archive()` を足した `event_feature` を送ってから、毎フレーム `events.count = 0;` の後に Mac と同じ `archive_tell`・`archive_hear` を回す (`engine/tests/archives/main.kizu` が見本)。
+
+- Mac・Windows の保存はそのフレームのうちに書き終える (手元の Mac で 300 KB が約 6 ms)。Web は裏で書き、終わってからイベントが届く。
+- `App` が大きいと、`App` を値で受ける関数を `var app` から呼ぶたびに Web のスタックへ丸ごと写る。`engine::read_only<App>(var app)` で渡すか、要る値だけを渡す (`verify` の `wasm_stack_kb` が経路を出す)。
+- 整数は `engine::save_box_put(var bytes, 位置, バイト数, 値)`・`engine::save_box_get(bytes, 位置, バイト数)` で詰められる。`targets` に `roblox` があるゲームは、`[]u8` へ書く関数を Luau に変換できないので、`[262144]u8` のように配列で受けて 1 バイトずつ書く。
 
 ## 外部 URL を開く
 
