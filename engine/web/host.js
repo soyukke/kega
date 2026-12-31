@@ -1208,6 +1208,16 @@ export async function start(config) {
         : new Float32Array(host.readBytes(addr, count * 4).buffer);
       return pcm.upload(slot, sampleRate, floats);
     },
+    pcm_stream(host, slot, sampleRate, ptr, totalFrames) {
+      const count = totalFrames * 2;
+      const addr = ptr >>> 0;
+      const buf = host.memory.buffer;
+      if (totalFrames <= 0 || addr + count * 4 > buf.byteLength) return 0;
+      const floats = (addr & 3) === 0
+        ? new Float32Array(buf, addr, count)
+        : new Float32Array(host.readBytes(addr, count * 4).buffer);
+      return pcm.stream(slot, sampleRate, floats);
+    },
     submit_frame(host, ptr, words) {
       if (ptr === 0 && words === 0) return 1;
       return decodeSubmitFrame(memoryI32(host), ptr, words, submitCtx);

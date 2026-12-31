@@ -54,6 +54,7 @@ binding 層の物なので、Luau には変換しない。
 - `emit_text`: 文言の表の 1 つ (host が始めに番号の順に全部受け取り、言語ごとの表を作る)。
 - `emit_sound_name`: 音の名前の表の 1 つ (kind 0 は効果音、1 は BGM)。
 - `web_set_pcm`・`web_set_pcm_array`・`web_clear_pcm`: ステレオ PCM (`[]f64` インタリーブまたは `&array::Array<f64>`) を `pcm_begin` / `pcm_chunk` / `pcm_end` (1024 float = 4096 byte ずつのチャンク) で Web host (`engine/web/pcm-audio.js`) の動的スロット (0..15) へ転送・解放する。`[]f64` は `-1.0..1.0` にクランプし NaN は `0.0` にする。
+- `web_push_pcm_stream`・`mac_push_pcm_stream`・`win_push_pcm_stream`: 毎フレーム生成した短いステレオ PCM (`[]f32` インタリーブ) を既存スロット (0..15) へ追記し、ギャップレスに連続再生する。Web は `AudioBufferSourceNode` の時刻連結 (遅延上限 140ms・再開フェードイン 32 サンプル)、Mac は `AVAudioPlayerNode` の 8 枠リング、Windows は XAudio2 `SubmitSourceBuffer` の 8 枠リングで過遅延を防ぎ、ミュート・音量 (`pcm_volume`)・`clear`・`stop` を既存スロットと共有する。
 
 ## engine/kizu/engine/measure.kizu (字の幅)
 

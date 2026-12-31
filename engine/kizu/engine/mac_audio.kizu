@@ -52,11 +52,13 @@ pub struct MacPcm {
     started_at: [16]f64,
     reported_ms: [16]i64,
     reported_playing: [16]i64,
+    stream_ring: [128]usize,
+    stream_head: [16]i64,
     muted: bool,
 }
 
 pub fn new_mac_pcm() -> MacPcm {
-    return MacPcm { data: [16]usize{}, frames: [16]i64{}, rate: [16]i64{}, format: [16]usize{}, player: [16]usize{}, full_buf: [16]usize{}, slice_buf: [16]usize{}, playing: [16]bool{}, looping: [16]bool{}, volume: [16]f64{ 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0 }, pos_frame: [16]i64{}, started_at: [16]f64{}, reported_ms: [16]i64{}, reported_playing: [16]i64{}, muted: false };
+    return MacPcm { data: [16]usize{}, frames: [16]i64{}, rate: [16]i64{}, format: [16]usize{}, player: [16]usize{}, full_buf: [16]usize{}, slice_buf: [16]usize{}, playing: [16]bool{}, looping: [16]bool{}, volume: [16]f64{ 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0 }, pos_frame: [16]i64{}, started_at: [16]f64{}, reported_ms: [16]i64{}, reported_playing: [16]i64{}, stream_ring: [128]usize{}, stream_head: [16]i64{}, muted: false };
 }
 
 pub struct MacAudio {
@@ -871,6 +873,44 @@ fn mac_pcm_drop_slice(o: Objc, var pcm: MacPcm, slot: i64) -> void {
     }
 }
 
+fn mac_pcm_drop_stream(o: Objc, var pcm: MacPcm, slot: i64) -> void {
+    let base = slot * 8;
+    for 0..8 |k| {
+        if pcm.stream_ring[base + k] != 0 {
+            send0(o, pcm.stream_ring[base + k], c"release");
+            pcm.stream_ring[base + k] = 0;
+        }
+    }
+    pcm.stream_head[slot] = 0;
+}
+
+fn mac_pcm_fill_stream_buffer(o: Objc, buffer: usize, stereo_samples: []f32, frames: i64) -> bool {
+    if buffer == 0 or frames <= 0 {
+        return false;
+    }
+    let ch_ptr = send0(o, buffer, c"floatChannelData");
+    if ch_ptr == 0 {
+        return false;
+    }
+    // SAFETY: AVAudioPCMBuffer owns two float channel pointers for frames samples.
+    let at = unsafe ptr_from_int<ptr<const usize>>(ch_ptr);
+    // SAFETY: as above.
+    let channels = unsafe view_from_ptr(at, 2);
+    if channels[0] == 0 or channels[1] == 0 {
+        return false;
+    }
+    // SAFETY: channel pointers have room for frames f32 samples.
+    let left = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<f32>>(channels[0]), frames);
+    // SAFETY: as above.
+    let right = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<f32>>(channels[1]), frames);
+    for 0..frames |i| {
+        left[i] = mac_clamp_pcm(cast<f64>(stereo_samples[i * 2]));
+        right[i] = mac_clamp_pcm(cast<f64>(stereo_samples[i * 2 + 1]));
+    }
+    send1(o, buffer, c"setFrameLength:", cast<usize>(frames));
+    return true;
+}
+
 fn mac_pcm_apply_volume(o: Objc, pcm: MacPcm, slot: i64) -> void {
     if pcm.player[slot] == 0 {
         return;
@@ -977,6 +1017,7 @@ pub fn mac_audio_set_pcm(o: Objc, var audio: MacAudio, slot: i64, stereo_samples
         send0(o, audio.pcm.player[slot], c"stop");
     }
     mac_pcm_drop_slice(o, var audio.pcm, slot);
+    mac_pcm_drop_stream(o, var audio.pcm, slot);
     if audio.pcm.full_buf[slot] != 0 {
         send0(o, audio.pcm.full_buf[slot], c"release");
         audio.pcm.full_buf[slot] = 0;
@@ -1026,6 +1067,7 @@ pub fn mac_audio_clear_pcm(o: Objc, var audio: MacAudio, slot: i64) -> void {
         send0(o, audio.pcm.player[slot], c"stop");
     }
     mac_pcm_drop_slice(o, var audio.pcm, slot);
+    mac_pcm_drop_stream(o, var audio.pcm, slot);
     if audio.pcm.full_buf[slot] != 0 {
         send0(o, audio.pcm.full_buf[slot], c"release");
         audio.pcm.full_buf[slot] = 0;
@@ -1116,7 +1158,85 @@ pub fn mac_audio_pcm_stop(o: Objc, var audio: MacAudio, slot: i64) -> void {
         send0(o, audio.pcm.player[slot], c"stop");
     }
     mac_pcm_drop_slice(o, var audio.pcm, slot);
+    mac_pcm_drop_stream(o, var audio.pcm, slot);
     pool_pop(pool);
+}
+
+pub fn mac_audio_push_pcm_stream(o: Objc, var audio: MacAudio, slot: i64, stereo_samples: []f32, sample_rate: i64) -> bool {
+    let n = mem::count<f32>(stereo_samples);
+    if slot < 0 or slot >= max_pcm_slots() or sample_rate < pcm_min_sample_rate() or sample_rate > pcm_max_sample_rate() or n < 2 or n % 2 != 0 {
+        return false;
+    }
+    let frames = n / 2;
+    if frames > 268435455 {
+        return false;
+    }
+    let pool = pool_push();
+    if !ensure_audio_engine(o, var audio) {
+        pool_pop(pool);
+        return false;
+    }
+    var format = audio.pcm.format[slot];
+    let rate_changed = format == 0 or audio.pcm.rate[slot] != sample_rate or audio.pcm.player[slot] == 0;
+    if rate_changed {
+        let fresh = send_float_u32(o, send0(o, class(c"AVAudioFormat"), c"alloc"), c"initStandardFormatWithSampleRate:channels:", cast<f64>(sample_rate), 2);
+        if fresh == 0 {
+            pool_pop(pool);
+            return false;
+        }
+        if audio.pcm.player[slot] != 0 {
+            send0(o, audio.pcm.player[slot], c"stop");
+            send1(o, audio.engine, c"detachNode:", audio.pcm.player[slot]);
+            send0(o, audio.pcm.player[slot], c"release");
+            audio.pcm.player[slot] = 0;
+        }
+        mac_pcm_drop_stream(o, var audio.pcm, slot);
+        if audio.pcm.format[slot] != 0 {
+            send0(o, audio.pcm.format[slot], c"release");
+        }
+        audio.pcm.format[slot] = fresh;
+        audio.pcm.rate[slot] = sample_rate;
+        format = fresh;
+        let player = new_object(o, c"AVAudioPlayerNode");
+        if player == 0 {
+            pool_pop(pool);
+            return false;
+        }
+        let mixer = send0(o, audio.engine, c"mainMixerNode");
+        send1(o, audio.engine, c"attachNode:", player);
+        send3(o, audio.engine, c"connect:to:format:", player, mixer, format);
+        audio.pcm.player[slot] = player;
+    }
+    if audio.pcm.playing[slot] {
+        send0(o, audio.pcm.player[slot], c"stop");
+        mac_pcm_drop_slice(o, var audio.pcm, slot);
+        audio.pcm.playing[slot] = false;
+        audio.pcm.looping[slot] = false;
+    }
+    let buf = send2(o, send0(o, class(c"AVAudioPCMBuffer"), c"alloc"), c"initWithPCMFormat:frameCapacity:", format, cast<usize>(frames));
+    if buf == 0 or !mac_pcm_fill_stream_buffer(o, buf, stereo_samples, frames) {
+        if buf != 0 {
+            send0(o, buf, c"release");
+        }
+        pool_pop(pool);
+        return false;
+    }
+    let ring_index = slot * 8 + (audio.pcm.stream_head[slot] % 8);
+    if audio.pcm.stream_ring[ring_index] != 0 {
+        send0(o, audio.pcm.stream_ring[ring_index], c"release");
+    }
+    audio.pcm.stream_ring[ring_index] = buf;
+    audio.pcm.stream_head[slot] = audio.pcm.stream_head[slot] + 1;
+    mac_pcm_apply_volume(o, audio.pcm, slot);
+    let player = audio.pcm.player[slot];
+    if run_engine(o, var audio) {
+        send4(o, player, c"scheduleBuffer:atTime:options:completionHandler:", buf, 0, 0, 0);
+        if !get_bool(o, player, c"isPlaying") {
+            send0(o, player, c"play");
+        }
+    }
+    pool_pop(pool);
+    return true;
 }
 
 pub fn mac_audio_pcm_seek(o: Objc, var audio: MacAudio, slot: i64, position_ms: i64) -> void {
