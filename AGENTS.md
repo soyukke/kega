@@ -115,7 +115,7 @@ Luau へ変換し全ターゲットで結果を一致させるため、ゲーム
 
 - Wasm の shadow stack 上限: 大きな App や Frame は値で返さず init_app・reset_frame でその場初期化し、browser.kizu は heap_zeroed・heap_box・mem::leak で借りて渡す (見本: games/hello/src/browser/browser.kizu。wasm_stack_kb 予算が検査)。
 - 入力イベント: event_key の修飾キーは engine::key_has_*、削除は engine::key_backspace() と engine::key_delete() の両方を受ける (Mac の delete キーは key_backspace で届く)。event_pointer_down は右・中ボタンも届くため pointer_pressed 等で分ける (game-key-*・game-pointer-main が検査)。
-- アセット配置: パスは直書きせず web/{fonts,audio,images,models,texts,licenses} に置き Assets 等で渡す (言語別画像は images/ja・en。Windows 効果音は .wav のみ)。
+- アセット配置: パスは直書きせず web/{fonts,audio,images,models,texts,licenses} に置き Assets 等で渡す (言語別画像は images/ja・en。.png の隣の .webp は Web だけが読む。Windows 効果音は .wav のみ)。
 - engine の ID 定義: note_*・event_*・feature_* の番号は engine/kizu/engine/ids.kizu だけに書く (ids-unique が重複と Web・Roblox の食い違いを検査)。
 - テンプレートの元は games/hello: ./kega new は games/hello に engine/template/ を重ねて作る (変更時は ./kega verify hello の core-separation-test で確認)。
 

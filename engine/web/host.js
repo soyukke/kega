@@ -1442,8 +1442,8 @@ export async function start(config) {
     return { fonts, metrics };
   };
   // 画面に重ねる絵 (kizu の Assets の images と同じ一覧を browser の binding の images が渡す)。始める前に全部読み、読めなければ止める。
-  // 言語ごとの絵 (images/<lang>/<名前>) があればそれを使う。どれがあるかは build が engine/images.txt に書く。
-  const localized = names.images.some(Boolean) ? readList(new URL("./images.txt", import.meta.url).href) : [];
+  // 言語ごとの絵 (images/<lang>/<名前>) があればそれを使い、.png の隣に同じ名前の .webp があればそちらを読む。どれがあるかは build が engine/images.txt に書く。
+  const imageFiles = names.images.some(Boolean) ? readList(new URL("./images.txt", import.meta.url).href) : [];
   // 言語ごとの画像が無い物は同じ画像を使う。今の言語の分を始める前に読み、ほかの言語の分は替える時に読む。
   const loaded = new Map();
   const loadImage = (file) => {
@@ -1462,7 +1462,12 @@ export async function start(config) {
     }
     return loaded.get(file);
   };
-  const imageOf = async (language, name) => loadImage((await localized).includes(`${language}/${name}`) ? `${language}/${name}` : name);
+  const imageOf = async (language, name) => {
+    const there = await imageFiles;
+    const file = there.includes(`${language}/${name}`) ? `${language}/${name}` : name;
+    const light = file.replace(/\.png$/, ".webp");
+    return loadImage(there.includes(light) ? light : file);
+  };
   const imagesOf = (language) => Promise.all(names.images.map((name) => (name ? imageOf(language, name) : null)));
   const words = settle(Promise.all([loadTexts("en"), loadTexts(lang)]));
   const files = new Set(chosenFonts(lang).flatMap(({ face }) => face?.file ?? []));

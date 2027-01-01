@@ -5,6 +5,7 @@ usage: pack.py <output.pak> <dir> <kind>...
 
 Each <dir>/<kind> folder is packed under the key "<kind>/<relative path>" and removed.
 Effect mp3s are skipped (XAudio2 plays wav); BGM (audio/bgm_*) mp3s are kept (Media Foundation decodes them).
+A .webp beside the .png of the same name is skipped (only the Web reads it).
 Layout (little endian):
   file bytes ... | index | "KEGAPAK1" | index offset (u64)
   index = count (u32), then per file: key length (u32), key, offset (u64), size (u64)
@@ -26,6 +27,8 @@ def files(root, kind):
         dirs.sort()
         for name in sorted(names):
             if name.startswith(".") or (name.endswith(SKIP.get(kind, ())) and not name.startswith(KEEP.get(kind, ()))):
+                continue
+            if name.endswith(".webp") and name[:-5] + ".png" in names:
                 continue
             path = os.path.join(folder, name)
             yield kind + "/" + os.path.relpath(path, base).replace(os.sep, "/"), path
