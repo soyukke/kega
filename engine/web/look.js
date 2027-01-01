@@ -221,18 +221,20 @@ THREE.ShaderChunk.fog_fragment = THREE.ShaderChunk.fog_fragment.replace("fogDens
 const FOG_FRAGMENT = THREE.ShaderChunk.fog_fragment;
 const FOG_PARS_FRAGMENT = THREE.ShaderChunk.fog_pars_fragment;
 
-// 日の向き。Look の向きは文字にして shader に埋め、set_sun を呼んだコマだけ kegaSunWay (xyz 向き・w 映り込みの絵の横の向き) と
-// kegaSunTint (光を受けない材質の霞に足す日の色) で替える (向きが 0 なら Look のまま)。
+// 日の向きと霞。Look の値は文字にして shader に埋め、替えたコマだけ uniform で上書きする。
+// kegaSunWay は set_sun の向き (xyz) と映り込みの絵の横の向き (w) で、向きが 0 なら Look のまま。
+// kegaSunTint (日の色) と kegaHaze (x 霞の始まり m・y が 1 なら使う) は、set_sun・set_env・set_sky のどれかを呼んだコマの光を受けない材質の霞。
 // WHY: 霞は three.js の材質にも掛かる。three.js は材質ごとに uniform を写すが、ベクトルの型でない素の object は写さず同じ物を読む。
 const SUN_PARS = `
 #ifndef KEGA_SUN_WAY
 #define KEGA_SUN_WAY
 uniform vec4 kegaSunWay;
 uniform vec3 kegaSunTint;
+uniform vec2 kegaHaze;
 #endif
 `;
 function sunUniforms() {
-  const shared = { kegaSunWay: { value: { x: 0, y: 0, z: 0, w: 0 } }, kegaSunTint: { value: { x: 0, y: 0, z: 0 } } };
+  const shared = { kegaSunWay: { value: { x: 0, y: 0, z: 0, w: 0 } }, kegaSunTint: { value: { x: 0, y: 0, z: 0 } }, kegaHaze: { value: { x: 0, y: 0 } } };
   for (const { uniforms } of [{ uniforms: THREE.UniformsLib.fog }, ...Object.values(THREE.ShaderLib)]) Object.assign(uniforms, shared);
   return shared;
 }
@@ -620,9 +622,11 @@ function godotShadeChunks(spec, sun) {
     : FOG_FRAGMENT;
   if (!spec.shade) return;
   if (spec.sunPass) {
-    THREE.ShaderChunk.lights_fragment_begin = THREE.ShaderChunk.lights_fragment_begin
-      .replace(SUN_SPLIT_BEGIN, `${SUN_SPLIT_BEGIN}\tvec3 kegaDiffuseBefore = reflectedLight.directDiffuse;\n\tvec3 kegaSpecularBefore = reflectedLight.directSpecular;\n`)
-      .replace(SUN_SPLIT_END, SUN_SPLIT_END.replace("\n#endif\n#if ( NUM_RECT", "\n\tkegaSun = reflectedLight.directDiffuse - kegaDiffuseBefore + reflectedLight.directSpecular - kegaSpecularBefore;\n\treflectedLight.directDiffuse = kegaDiffuseBefore;\n\treflectedLight.directSpecular = kegaSpecularBefore;\n#endif\n#if ( NUM_RECT"));
+    THREE.ShaderChunk.lights_fragment_begin = swapped(
+      swapped(THREE.ShaderChunk.lights_fragment_begin, SUN_SPLIT_BEGIN, `${SUN_SPLIT_BEGIN}\tvec3 kegaDiffuseBefore = reflectedLight.directDiffuse;\n\tvec3 kegaSpecularBefore = reflectedLight.directSpecular;\n`),
+      SUN_SPLIT_END,
+      SUN_SPLIT_END.replace("\n#endif\n#if ( NUM_RECT", "\n\tkegaSun = reflectedLight.directDiffuse - kegaDiffuseBefore + reflectedLight.directSpecular - kegaSpecularBefore;\n\treflectedLight.directDiffuse = kegaDiffuseBefore;\n\treflectedLight.directSpecular = kegaSpecularBefore;\n#endif\n#if ( NUM_RECT"),
+    );
   }
   THREE.ShaderChunk.lights_fragment_begin = THREE.ShaderChunk.lights_fragment_begin
     .replace("IncidentLight directLight;", "IncidentLight directLight;\n#ifdef STANDARD\n\tmaterial.roughness = clamp( roughnessFactor, 0.0, 1.0 );\n\tkegaMetal = metalnessFactor;\n#endif")
@@ -640,8 +644,15 @@ const AOMAP_FRAGMENT = THREE.ShaderChunk.aomap_fragment;
 const SHADOWMAP_PARS_FRAGMENT = THREE.ShaderChunk.shadowmap_pars_fragment;
 const CANOPY_SIZE = 256;
 const SHADOW_CALL = "getShadow( directionalShadowMap[ i ], directionalLightShadow.shadowMapSize, directionalLightShadow.shadowBias, directionalLightShadow.shadowRadius, vDirectionalShadowCoord[ i ] )";
-const DIR_DIRECT = "\t\tRE_Direct( directLight, geometryPosition, geometryNormal, geometryViewDir, geometryClearcoatNormal, material, reflectedLight );\n\t}\n\t#pragma unroll_loop_end\n#endif\n#if ( NUM_RECT_AREA_LIGHTS > 0 )";
-const SUN_ONLY = "#pragma unroll_loop_start\n\tfor ( int i = 0; i < NUM_DIR_LIGHTS; i ++ ) {";
+const SUN_LOOP = "#pragma unroll_loop_start\n\tfor ( int i = 0; i < NUM_DIR_LIGHTS; i ++ ) {";
+const LOOP_END = "\n\t}\n\t#pragma unroll_loop_end";
+// 平行光のループの中身を、日 (0 番) だけにする。ループの後ろは godotShadeChunks が書き足すので、中身の終わりはループの印で探す。
+function sunAlone(chunk) {
+  const from = chunk.indexOf(SUN_LOOP) + SUN_LOOP.length;
+  const to = chunk.indexOf(LOOP_END, from);
+  if (from < SUN_LOOP.length || to < 0) throw new Error("Missing shader text: the loop over directional lights");
+  return `${chunk.slice(0, from)}\n\t\t#if UNROLLED_LOOP_INDEX == 0${chunk.slice(from, to)}\n\t\t#endif${chunk.slice(to)}`;
+}
 const SHADOW_MASK = THREE.ShaderChunk.shadowmask_pars_fragment;
 const cascadeVisibility = (index) => `
 #if defined(USE_SHADOWMAP) && NUM_DIR_LIGHT_SHADOWS > ${index}
@@ -716,17 +727,20 @@ function physicalChunks(spec, sun) {
       #if defined( STANDARD ) && defined( USE_LIGHT_PROBES ) && NUM_DIR_LIGHTS > 0
         float hazeNear = lightProbe[4].y;
         vec3 hazeSun = directionalLights[0].color;
+        bool hazeMoved = kegaSunWay.xyz != vec3(0.0);
       #else
         float hazeNear = ${glslNumber(spec.fog.near)};
         vec3 hazeSun = vec3(${tint});
+        bool hazeMoved = kegaHaze.y > 0.0;
       #endif
       fogFactor = 1.0-exp(-fogDensity*max(length(fogRay)-hazeNear,0.0)*optical);
       vec3 hazeColor = fogColor + hazeSun*${glslNumber(spec.mie)}*0.05093/pow(1.36-1.2*mu,1.5);
-      if (kegaSunWay.xyz != vec3(0.0)) {
+      if (hazeMoved) {
         #if !( defined( STANDARD ) && defined( USE_LIGHT_PROBES ) && NUM_DIR_LIGHTS > 0 )
           hazeSun = kegaSunTint;
+          fogFactor = 1.0-exp(-fogDensity*max(length(fogRay)-kegaHaze.x,0.0)*optical);
         #endif
-        mu = clamp(dot(normalize(fogRay), kegaSunWay.xyz), -1.0, 1.0);
+        if (kegaSunWay.xyz != vec3(0.0)) mu = clamp(dot(normalize(fogRay), kegaSunWay.xyz), -1.0, 1.0);
         hazeColor = fogColor + hazeSun*${glslNumber(spec.mie)}*0.05093/pow(1.36-1.2*mu,1.5);
       }
       gl_FragColor.rgb = mix(gl_FragColor.rgb, hazeColor, fogFactor);
@@ -792,10 +806,8 @@ function forestChunks(spec) {
   const lights = (spec.near > 0 ? 1 : 0) + (spec.canopy > 0 ? 1 : 0) + 1;
   const guard = `#if defined( USE_SHADOWMAP ) && NUM_DIR_LIGHT_SHADOWS >= ${lights}`;
   THREE.ShaderChunk.shadowmap_pars_fragment = `${SHADOWMAP_PARS_FRAGMENT}\n${guard}${spec.near > 0 ? nearSunGlsl(spec) : ""}${spec.canopy > 0 ? canopyGlsl(spec) : ""}\n#endif`;
-  if (spec.near > 0) THREE.ShaderChunk.lights_fragment_begin = THREE.ShaderChunk.lights_fragment_begin.replace(SHADOW_CALL, "kegaSunReach( dot( geometryNormal, directLight.direction ) )");
-  THREE.ShaderChunk.lights_fragment_begin = THREE.ShaderChunk.lights_fragment_begin
-    .replace(SUN_ONLY, `${SUN_ONLY}\n\t\t#if UNROLLED_LOOP_INDEX == 0`)
-    .replace(DIR_DIRECT, DIR_DIRECT.replace("\n\t}", "\n\t\t#endif\n\t}"));
+  if (spec.near > 0) THREE.ShaderChunk.lights_fragment_begin = swapped(THREE.ShaderChunk.lights_fragment_begin, SHADOW_CALL, "kegaSunReach( dot( geometryNormal, directLight.direction ) )");
+  THREE.ShaderChunk.lights_fragment_begin = sunAlone(THREE.ShaderChunk.lights_fragment_begin);
   if (spec.canopy > 0) THREE.ShaderChunk.aomap_fragment = `${AOMAP_FRAGMENT}\n#ifdef KEGA_CANOPY\n\tfloat kegaOpen = kegaCanopyOpen();\n\treflectedLight.indirectDiffuse *= kegaOpen;\n\treflectedLight.indirectSpecular *= kegaOpen;\n#endif`;
 }
 
@@ -5559,6 +5571,7 @@ export function createLook(canvasHost, materials = {}, values) {
   const sunUnit = sun.clone().normalize();
   const sunShared = sunUniforms();
   let sunMoved = false;
+  let envMoved = false;
   let sunLeft = 1;
   mirrorReflect = null;
   THREE.ShaderChunk.envmap_physical_pars_fragment = ENVMAP_PARS;
@@ -7469,6 +7482,7 @@ export function createLook(canvasHost, materials = {}, values) {
     },
     // 場面の光 (kizu の set_env の引数)。null なら始めの設定のまま。
     setEnv(env) {
+      envMoved = env !== null;
       hemisphere.color.setHex(env ? env.sky : spec.ambient.sky);
       hemisphere.groundColor.setHex(env ? env.ground : spec.ambient.ground);
       hemisphere.intensity = env ? env.ambient * M : spec.ambient.intensity;
@@ -7498,6 +7512,7 @@ export function createLook(canvasHost, materials = {}, values) {
       linearFog.far = next ? next.fogFar * M : spec.fog.far;
       if (spec.skyFill) setSkyFill(skyProbe, spec.skyFill, zenith, horizon, spec.sky.ground, spec.skyLight);
       skyProbe.sh.coefficients[4].y = linearFog.near;
+      Object.assign(sunShared.kegaHaze.value, { x: linearFog.near, y: next || envMoved || sunMoved ? 1 : 0 });
       if (spec.shade) setGodotSky(skyProbe, zenith, horizon, renderer.toneMappingExposure, skyProbe.sh.coefficients[8].toArray());
       const round = (c) => c.map((v) => Math.round(v / SKY_STEP));
       const key = (next ? [...round(zenith), ...round(horizon)].join(",") : "") + sunKey;
