@@ -12,6 +12,8 @@ import tempfile
 import uuid
 from pathlib import Path
 
+import win_build
+
 TESTS = Path(__file__).resolve().parent
 ROOT = TESTS.parents[1]
 
@@ -43,7 +45,7 @@ def mac(game, out, names):
 
 
 def windows(game, out, names):
-    run(ROOT / "kega", "build", game, "win")
+    win_build.build(game)
     host = os.environ.get("KEGA_WIN_HOST", "mywin")
     temp = run("ssh", host, "echo %TEMP%").strip().replace("\\", "/")
     remote = f"{temp}/kega-{game.name}-{uuid.uuid4().hex}"

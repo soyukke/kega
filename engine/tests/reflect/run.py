@@ -16,8 +16,9 @@ import fixture
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
-sys.path.insert(0, str(ROOT / "tools"))
+sys.path[:0] = [str(ROOT / "tools"), str(HERE.parent)]
 import reflect
+import win_build
 
 LOOKS = 12
 UNUSABLE = ["10", "11"]
@@ -82,7 +83,7 @@ def mac(game, out):
 
 
 def windows(game, out):
-    run(ROOT / "kega", "build", game, "win")
+    win_build.build(game)
     host = os.environ.get("KEGA_WIN_HOST", "mywin")
     temp = run("ssh", host, "echo %TEMP%").strip().replace("\\", "/")
     remote = f"{temp}/kega-reflect-{uuid.uuid4().hex}"
