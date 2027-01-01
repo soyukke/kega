@@ -1314,13 +1314,29 @@ def glyphs_ok(game, lines):
     return ok
 
 
+def effects_without_wav(folder):
+    config = folder / "kega.json"
+    targets = json.loads(config.read_text(encoding="utf-8")).get("targets") if config.exists() else None
+    if targets is not None and "win" not in targets:
+        return []
+    audio = folder / "web" / "audio"
+    return [path.name for path in sorted(audio.glob("*.mp3")) if not path.name.startswith("bgm_") and not path.with_suffix(".wav").exists()]
+
+
+def effects_ok(game):
+    silent = effects_without_wav(game_dir(game))
+    if silent:
+        print(f"assets: {' '.join(silent)}: Windows の効果音は XAudio2 が .wav しか鳴らせず、tools/pack.py も bgm_ 以外の .mp3 を .pak に入れない。上の各ファイルと同名の .wav を web/audio/ に置くか、BGM ならファイル名を bgm_ で始める (Windows を出さないなら kega.json の targets から win を外す)")
+    return not silent
+
+
 def assets(game, headless):
     done = subprocess.run([headless, "assets"], capture_output=True, text=True)
     lines = [line for line in (done.stdout + done.stderr).splitlines() if line.strip()]
     for line in lines:
         if not line.startswith("glyph-"):
             print(line)
-    if not texts_ok(game) or not glyphs_ok(game, lines):
+    if not texts_ok(game) or not glyphs_ok(game, lines) or not effects_ok(game):
         return False
     if done.returncode == 0:
         print("assets: 素材は全部在る")

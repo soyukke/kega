@@ -224,6 +224,9 @@ export function bindKeyboard({ targetWindow, editor, takesKey = () => false, isC
 //     ?record・?at・?verify は全部を読んでから始める。書かない種類は今まで通り始める前に全部読む),
 //   models?: (scene) => 模型 (ゲームの模型を three.js の scene に置く物。毎フレーム begin → place / mark → finish の順に呼ぶ。
 //     place(id, kind, x, y, z, yaw, pitch, roll, color, bits, value)、mark(id, a, b, c, d, e)。数は scene.kizu と同じ単位),
+//   assetBuffers?: (Uint8Array | null)[] (起動時に写しを保持し、wasm の engine::web_read_asset(id, offset, var dst) で読む。範囲外や null は 0 を返す),
+//   meshBundles?: { url, models, decode }[] (meshes と併用。url は meshes 基準、models は模型名の列、decode(Response) は名前→GLB の ArrayBuffer の Map を返す。
+//     同じ束の模型はすべて first.meshes の同じ側に揃え、重複させない。失敗時は個別の <名前>.glb を読む),
 //   onProgress?: ({ ratio, phase, loaded, total }) => void (起動の進み具合。ratio は 0..1 で減らず、最初のコマを描いた時に 1),
 //   maxPixelRatio?: 描く細かさ (devicePixelRatio) の上限 (1..4 に収める。既定 2。3 にすると 3 倍の画面で等倍に描くが、画素は 2 の 2.25 倍),
 //   image?: { width, height } (共有・保存の画像の画素。画像を作る間だけ舞台をこの大きさにする。書かなければ舞台の形のまま (imageSize)),

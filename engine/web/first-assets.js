@@ -47,7 +47,7 @@ export function meshDelivery(dir, split, bundles = []) {
     const source = { href, decode, count: models.length, entries: [] };
     for (const name of models) {
       if (!where.has(name)) throw new Error(`Unknown mesh: ${name}`);
-      if (where.get(name).phase !== phase) throw new Error(`Mixed mesh loading phases: ${href}`);
+      if (where.get(name).phase !== phase) throw new Error(`meshBundles の束 "${href}" に first.meshes の模型と後から読む模型が混ざっている。同じ束の模型はすべて first.meshes に入れるか、すべて外す`);
       if (assigned.has(name)) throw new Error(`Repeated mesh: ${name}`);
       assigned.add(name);
       source.entries.push(...where.get(name).entries);

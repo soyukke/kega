@@ -107,7 +107,7 @@ def main(args):
         print(f"wasm stack: 最も深いのは {name} の {kb(depth)} / {kb(limit)}{room_text}")
         if not fits:
             print(show_path(frames, path))
-            print("  大きな値を返す関数を、呼ぶ側の領域をその場で埋める形 (init_app・reset_frame) にする (docs/code-notes.md の「wasm の stack」)")
+            print("  大きな App や Frame を値で返さず、init_app / reset_frame でその場初期化する。browser.kizu は heap_zeroed + heap_box + mem::leak で借りて渡す (見本: games/hello/src/browser/browser.kizu)")
         return 0 if fits else 1
     if not args:
         raise SystemExit(__doc__)

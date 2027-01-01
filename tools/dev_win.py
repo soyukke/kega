@@ -98,6 +98,7 @@ def resolve_scene_choice(scenes, selector):
 
 
 MAX_SCENES = 64
+SWITCH_HINT = "[kega dev win] 起動中の exe が場面の切り替えを受け取らなかったため再起動する。desktop.kizu の run_win を while engine::win_next_run(var win) で回すとウィンドウを閉じずに切り替えられる (見本: games/hello/src/desktop/desktop.kizu)"
 
 
 def encode_scenes_env(scenes, max_scenes=MAX_SCENES):
@@ -522,10 +523,12 @@ class WinDevRunner:
             "$until = (Get-Date).AddSeconds(6); "
             f"while ((Test-Path -LiteralPath $next) -and (Get-Date) -lt $until -and @(Get-Process -Name {ps_quote(self.game_name)} -ErrorAction SilentlyContinue | Where-Object {{ $_.Path -eq $exe }}).Count) "
             "{ Start-Sleep -Milliseconds 50 }; "
-            "if (Test-Path -LiteralPath $next) { Remove-Item -Force -LiteralPath $next } else { [Console]::Out.Write('SWITCHED') }"
+            "if (Test-Path -LiteralPath $next) { Remove-Item -Force -LiteralPath $next; if ((Get-Date) -ge $until) { [Console]::Out.Write('IGNORED') } } else { [Console]::Out.Write('SWITCHED') }"
         )
         res = self.transport.run_ps(script, check=False)
         if b"SWITCHED" not in res.stdout:
+            if b"IGNORED" in res.stdout:
+                print(SWITCH_HINT, flush=True)
             self.launch()
             return
         print(f"[kega dev win] switched {self.exe_name} on {self.host} ({described})", flush=True)

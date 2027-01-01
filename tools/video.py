@@ -7,6 +7,7 @@ tools/record.py の受け取り口を別の thread で立て、ヘッドレス�
 macOS 実機では既定 (VIDEO_GL=auto) でハードウェア GPU (Metal ANGLE) を使い高速描画する (失敗時は SwiftShader へフォールバック)。
 クロス環境での完全ソフトウェア決定論が要る時は環境変数 VIDEO_GL=swiftshader を指定する。
 Chrome の場所は環境変数 CHROME (無ければ macOS の Google Chrome)。待つ上限は環境変数 VIDEO_TIMEOUT (秒。無ければ 600)。
+音声ログ JSON の保存先は環境変数 VIDEO_AUDIO_LOG。
 """
 
 import os
