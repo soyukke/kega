@@ -1156,9 +1156,6 @@ fn win_key_pressed(var w: WinWindow, msg: WinMsg, var events: Events) -> void {
         win_capture(var w, false);
         return;
     }
-    if key_down_now(17) {
-        return;
-    }
     let key = win_key_of(msg);
     if key != 0 {
         let vk = cast<i64>(msg.wparam % 256);
@@ -1171,7 +1168,15 @@ fn win_key_pressed(var w: WinWindow, msg: WinMsg, var events: Events) -> void {
         if key_down_now(18) {
             alt = 2;
         }
-        push_event(var events, 1, key, shift + alt, 0);
+        var ctrl = 0;
+        if key_down_now(17) {
+            ctrl = 4;
+        }
+        var meta = 0;
+        if key_down_now(91) or key_down_now(92) {
+            meta = 8;
+        }
+        push_event(var events, 1, key, shift + alt + ctrl + meta, 0);
     }
 }
 
@@ -1189,6 +1194,9 @@ fn win_key_of(msg: WinMsg) -> i64 {
     if vk == 8 or vk == 9 or vk == 16 or vk == key_f11() {
         return vk;
     }
+    if vk == 46 {
+        return key_delete();
+    }
     if vk >= 37 and vk <= 40 {
         return vk;
     }
@@ -1199,6 +1207,9 @@ fn win_key_of(msg: WinMsg) -> i64 {
     let state_at = win_mut_address_u8(var state_view);
     // SAFETY: state is 256 bytes.
     unsafe GetKeyboardState(state_at);
+    if state_view[18] < 128 {
+        state_view[17] = 0;
+    }
     let scan = cast<u32>((msg.lparam / 65536) % 256);
     // SAFETY: state is 256 bytes; typed has room for 4 UTF-16 units. flags 4 keeps the keyboard state unchanged.
     let n = unsafe ToUnicode(cast<u32>(vk), scan, state_at, win_mut_address_u16(var typed_view), 4, 4);

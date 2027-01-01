@@ -280,6 +280,86 @@ test("host.js bindKeyboard forwards keydown/keyup from window and non-Node Event
     ]);
   });
 });
+
+function keyboardHarness(editor = { takesKey: () => false }) {
+  const listeners = new Map();
+  const sent = [];
+  bindKeyboard({
+    targetWindow: { addEventListener: (type, fn) => listeners.set(type, fn) },
+    editor,
+    isCaptured: () => true,
+    watch: { guard: (_name, fn) => fn },
+    unlock: () => {},
+    send: (...args) => sent.push(args),
+  });
+  const fire = (type, code, key, mods = {}) => {
+    const event = Object.assign(new Event(type, { cancelable: true }), { code, key, repeat: false, ...mods });
+    listeners.get(type)(event);
+    return event.defaultPrevented;
+  };
+  return { sent, press: (...args) => fire("keydown", ...args), release: (...args) => fire("keyup", ...args), blur: () => listeners.get("blur")(new Event("blur")) };
+}
+
+const taken = (run) => {
+  const { sent, ...keys } = keyboardHarness();
+  run(keys);
+  return sent;
+};
+
+test("event_key carries Shift 1, Alt 2, Ctrl 4 and Meta 8, and Delete is key_delete", () => {
+  const names = ["shiftKey", "altKey", "ctrlKey", "metaKey"];
+  for (let mods = 0; mods < 16; mods++) {
+    const held = Object.fromEntries(names.map((name, k) => [name, (mods >> k) % 2 === 1]));
+    assert.deepEqual(taken(({ press }) => press("KeyZ", "z", held)), [[1, 90, mods]]);
+    assert.deepEqual(taken(({ press }) => press("Delete", "Delete", held)), [[1, 127, mods]]);
+  }
+  assert.deepEqual(taken(({ press, release }) => {
+    press("Delete", "Delete");
+    release("Delete", "Delete");
+    press("NumpadDecimal", "Delete");
+    release("NumpadDecimal", "Delete");
+    press("NumpadDecimal", ".");
+    press("Period", ".");
+    press("Backspace", "Backspace");
+  }), [[1, 127, 0], [11, 127], [1, 127, 0], [11, 127], [1, 46, 0], [1, 46, 0], [1, 8, 0]]);
+});
+
+test("undo and redo keys stay in the game while other browser shortcuts stay with the browser", () => {
+  const { press } = keyboardHarness();
+  for (const mods of [{ ctrlKey: true }, { metaKey: true }, { metaKey: true, shiftKey: true }]) {
+    assert.equal(press("KeyZ", "z", mods), true);
+    assert.equal(press("KeyY", "y", mods), true);
+    for (const [code, key] of [["KeyC", "c"], ["KeyR", "r"], ["KeyW", "w"], ["KeyL", "l"], ["Digit1", "1"]]) assert.equal(press(code, key, mods), false);
+  }
+  assert.equal(press("KeyZ", "z"), false);
+  const typing = keyboardHarness({ takesKey: () => true });
+  assert.equal(typing.press("KeyZ", "z", { ctrlKey: true }), false);
+  assert.equal(typing.press("Delete", "Delete"), false);
+  assert.deepEqual(typing.sent, []);
+});
+
+test("letting go of Meta releases the keys whose keyup macOS browsers never send", () => {
+  assert.deepEqual(taken(({ press, release }) => {
+    press("KeyW", "w");
+    press("KeyZ", "z", { metaKey: true });
+    release("MetaLeft", "Meta");
+    release("KeyW", "w");
+    release("MetaLeft", "Meta");
+  }), [[1, 87, 0], [1, 90, 8], [11, 90], [11, 87]]);
+  assert.deepEqual(taken(({ press, release }) => {
+    press("ShiftLeft", "Shift", { metaKey: true, shiftKey: true });
+    press("KeyZ", "z", { metaKey: true, shiftKey: true });
+    release("KeyZ", "z", { metaKey: true, shiftKey: true });
+    release("MetaLeft", "Meta", { shiftKey: true });
+    release("ShiftLeft", "Shift");
+  }), [[1, 16, 9], [1, 90, 9], [11, 90], [11, 16]]);
+  assert.deepEqual(taken(({ press, release, blur }) => {
+    press("KeyZ", "z", { metaKey: true });
+    blur();
+    release("MetaLeft", "Meta");
+  }), [[1, 90, 8], [11, 90]]);
+});
+
 test("focus, blur and page visibility deliver a single input edge per transition", () => {
   const browser = new EventTarget();
   const tab = new EventTarget();

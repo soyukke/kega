@@ -1,0 +1,71 @@
+@link_framework("CoreGraphics")
+extern "c" fn CGEventCreateKeyboardEvent(source: usize, code: u16, down: bool) -> usize
+@link_framework("CoreGraphics")
+extern "c" fn CGEventSetFlags(event: usize, flags: u64) -> void
+@link_framework("CoreGraphics")
+extern "c" fn CGEventSetIntegerValueField(event: usize, field: u32, value: i64) -> void
+@link_library("user32")
+extern "c" fn SetKeyboardState(state: usize) -> i32
+
+pub struct ProbeKeys {
+    pub count: i64,
+    pub rows: [12]i64,
+    pub quit: bool,
+}
+
+fn probe_rows(events: Events, quit: bool) -> ProbeKeys {
+    var seen = ProbeKeys { count: events.count, rows: [12]i64{}, quit: quit };
+    for 0..events.count |k| {
+        seen.rows[k * 3] = events.kind[k];
+        seen.rows[k * 3 + 1] = events.a[k];
+        seen.rows[k * 3 + 2] = events.b[k];
+    }
+    return seen;
+}
+
+fn probe_ns_event(o: Objc, code: i64, flags: i64, down: bool, again: i64) -> usize {
+    // SAFETY: a detached event that is never posted.
+    let made = unsafe CGEventCreateKeyboardEvent(0, cast<u16>(code), down);
+    // SAFETY: made is the live event above.
+    unsafe CGEventSetFlags(made, cast<u64>(flags));
+    // SAFETY: as above; field 8 is kCGKeyboardEventAutorepeat.
+    unsafe CGEventSetIntegerValueField(made, 8, again);
+    return send1(o, class(c"NSEvent"), c"eventWithCGEvent:", made);
+}
+
+pub fn probe_mac_key(code: i64, flags: i64, again: i64) -> ProbeKeys {
+    // SAFETY: dlopen reads the NUL-terminated path only; the class list then holds NSEvent.
+    unsafe dlopen(c"/System/Library/Frameworks/AppKit.framework/AppKit", 2);
+    let o = objc();
+    // SAFETY: Window holds only numbers, so zeros are a valid value.
+    var held = unsafe heap_zeroed_owned<Window>();
+    defer held.deinit();
+    var w = held.borrow_mut();
+    var events = new_events();
+    key_pressed(o, var w, probe_ns_event(o, code, flags, true, again), var events);
+    key_released(o, var w, probe_ns_event(o, code, flags, false, 0), var events);
+    return probe_rows(events, w.quit);
+}
+
+pub fn probe_win_key(vk: i64, scan: i64, mods: i64, again: i64) -> ProbeKeys {
+    var state = [256]u8{};
+    let codes = [4]i64{ 16, 18, 17, 91 };
+    var bit = 1;
+    for 0..4 |k| {
+        if mods / bit % 2 == 1 {
+            state[codes[k]] = 128;
+        }
+        bit = bit * 2;
+    }
+    let view = state.as_mut_bytes();
+    // SAFETY: state is 256 bytes.
+    unsafe SetKeyboardState(win_mut_address_u8(var view));
+    // SAFETY: WinWindow holds only numbers, so zeros are a valid value.
+    var held = unsafe heap_zeroed_owned<WinWindow>();
+    defer held.deinit();
+    var w = held.borrow_mut();
+    var events = new_events();
+    let msg = WinMsg { hwnd: 0, message: 256, wparam: cast<usize>(vk), lparam: scan * 65536 + again * 1073741824, time: 0, x: 0, y: 0, private: 0 };
+    win_key_pressed(var w, msg, var events);
+    return probe_rows(events, w.quit);
+}
