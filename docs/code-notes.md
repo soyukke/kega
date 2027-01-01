@@ -1572,7 +1572,7 @@ kizu (v0.46.0) は次の書き方で、値を 1 つ読むだけでも構造体�
 
 ## ゲームのシェーダー
 
-[使い方とサンプル](shaders.md)。ゲームに `shaders/` があると `tools/kizu` は一時ディレクトリに同じパッケージのモジュール構成を作る。`tools/shaders.py` がエンジンの写しに登録表と MSL・HLSL の本体を埋め込む。Web は同じ登録表を wasm に入れ、ゲームの `web/engine/look.js` に GLSL を入れる。共通の記述からベクトルの型と構築、mix、fract を変換し、元のファイルと行を `#line` で示す。差分ビルドはファイルの追加・削除・中身と変換ツールをハッシュに含める。生成先の編集や実行時のファイル読み込みは不要。
+[使い方とサンプル](shaders.md)。ゲームに `shaders/` があると `tools/kizu` は一時ディレクトリに同じパッケージのモジュール構成を作る。`tools/shaders.py` がエンジンの写しに登録表と MSL・HLSL の本体を埋め込む。Web は同じ登録表を wasm に入れ、ゲームの `web/engine/look.js` に GLSL を入れる。共通の記述を `translated` が各言語に直し、元のファイルと行を `#line` で示す。差分ビルドはファイルの追加・削除・中身と変換ツールをハッシュに含める。生成先の編集や実行時のファイル読み込みは不要。
 
 `draw_opt` の kind 11 は順序つきのパス（負の番号がレンズの前、引数 4 個、必要な入力のビット列）、12 はメッシュ番号・材質番号・引数、13 はメッシュ番号・前の位置・行列・スケール、14 は登録失敗の通知。11〜13 は使用した行だけを指紋にも混ぜる。材質や前姿勢を持つメッシュはインスタンスの一括描画から外し、部品ごとの定数で渡す。
 
@@ -1580,7 +1580,7 @@ Metal と D3D11 は 1 段なら既存の光学パス用の画像、2 段以上�
 
 `behindAt`・`behindDepthAt`・`screenAt` を使う材質 (`tools/shaders.py` の `reads_behind`。登録表の値は 1) のメッシュは `mesh_late` で不透明・影・深度のどの描画からも外し、不透明の後にまとめて描く。Metal は 1 つ目の描画で MSAA の色と深度を残しながら光の強さだけを `behind` へ解決し、2 つ目の描画で続きを描く (MSAA が無ければ blit で写す)。D3D11 は `hdr` へ途中で 1 回解決して読む。Web は `BehindPass` が遮蔽の後で絵を次のバッファへ写し、レイヤー 3 に分けたメッシュだけを重ねる。写した先には不透明の深度が無いので、深度の画像と比べて隠れた画素を捨てる。奥の色は霞を式で除いて渡し、面の色と一緒に面の距離の霞を 1 回だけ掛ける。使わない時は描画先も描画も増えない。奥をそのまま返す材質 (場面 M) が背景と見分けられないことで、位置・深さ・霞・色を 1 度に確かめる。
 
-`python3 engine/tests/shaders/run.py --windows --timing --out build/shader-results` は Metal、Chrome、WebKit、Windows 機の WARP とハードウェア D3D11 で 14 場面を撮る。Windows 機は `KEGA_WIN_HOST`（既定 mywin）で選べる。`--windows` を省くと Windows を、`--no-web` でブラウザを省く。`--timing` は最初の描画が済んだ後の 640×360 の読み戻し・ファイル出力込みの 20 枚平均で、GPU 単体の時間とは異なる。Web は WebGL の描画回数を数える。Scene の指紋、同一環境の再描画、UI の色、物体の移動方向、パス順、解除、レンズとの合成、Metal 基準の RGB 平均絶対誤差を検査する。
+`python3 engine/tests/shaders/run.py --windows --timing --out build/shader-results` は Metal、Chrome、WebKit、Windows 機の WARP とハードウェア D3D11 で 16 場面を撮る。Windows 機は `KEGA_WIN_HOST`（既定 mywin）で選べる。`--windows` を省くと Windows を、`--no-web` でブラウザを省く。`--timing` は最初の描画が済んだ後の 640×360 の読み戻し・ファイル出力込みの 20 枚平均で、GPU 単体の時間とは異なる。Web は WebGL の描画回数を数える。Scene の指紋、同一環境の再描画、UI の色、物体の移動方向、パス順、解除、レンズとの合成、Metal 基準の RGB 平均絶対誤差を検査する。
 
 ## 動的メッシュの頂点・法線更新
 

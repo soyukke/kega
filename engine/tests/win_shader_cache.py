@@ -117,7 +117,7 @@ def check_loop_materials():
         assert hlsl == win_shaders.extract_hlsl(out / "shader_modules/engine/win_gpu.kizu")
         material = hlsl.decode().split("bool game_material(", 1)[1].split("float3 game_surface(", 1)[0]
         flag = re.search(r"\bbool (\w+) = false;", material)
-        assert flag and flag[1] not in ("kegaMaterialMatched", "kegaMaterialMatched_"), material
+        assert flag and f"float {flag[1]} " not in material, material
         assert material.count("return ") == 1 and f"return {flag[1]};" in material, material
         assert material.count(f"{flag[1]} = true;") == 2, material
         assert 'if (shaderId == 1) {\n#line 1 "shaders/1.material"' in material

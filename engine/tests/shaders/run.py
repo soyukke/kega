@@ -13,7 +13,7 @@ ROOT = HERE.parents[2]
 sys.path.insert(0, str(HERE.parent))
 import win_build
 
-NAMES = [f"{i}.raw" for i in range(15)]
+NAMES = [f"{i}.raw" for i in range(16)]
 
 
 def run(*args, **kwargs):
@@ -22,11 +22,11 @@ def run(*args, **kwargs):
 
 def report(folder, output):
     values = [int(line) for line in output.splitlines() if line.strip().isdigit()]
-    assert len(values) in (15, 19), output
-    (folder / "hashes.json").write_text(json.dumps(values[:15]))
-    if len(values) == 19:
+    assert len(values) in (16, 20), output
+    (folder / "hashes.json").write_text(json.dumps(values[:16]))
+    if len(values) == 20:
         print(folder.name, "ms/shot incl. readback + file, 20 shots each (off, material, 2 passes, motion)",
-              [v / 20 for v in values[15:]])
+              [v / 20 for v in values[16:]])
 
 
 def windows(out):

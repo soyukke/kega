@@ -8,6 +8,120 @@ from pathlib import Path
 
 
 CLOSING = {")": "(", "]": "[", "}": "{"}
+WORDS = set("if else for while do switch case default break continue const true false".split())
+TYPES = set("float int uint bool vec2 vec3 vec4".split())
+CALLS = set(
+    "abs acos asin atan ceil clamp cos cosh cross dFdx dFdy distance dot exp exp2 faceforward floor fract fwidth inversesqrt isinf isnan length log log2 "
+    "max min mix mod modf normalize pow reflect refract round sign sin sinh smoothstep sqrt step tan tanh trunc".split()
+)
+PASSED = {
+    "surface": set("p rgb localPos worldPos meshUV normalDir viewDir".split()),
+    "material": set("p baseColor normalDir roughness metallic materialAO localPos worldPos meshUV viewDir".split()),
+    "post": set("p rgb uv pixel depth motion normalDir".split()),
+}
+READS = {"surface": {"behindAt", "behindDepthAt", "screenAt"}, "material": set(), "post": {"colorAt", "depthAt"}}
+INSTEAD = (
+    ("saturate", "clamp(x, 0.0, 1.0)"),
+    ("lerp", "mix(a, b, t)"),
+    ("frac", "fract(x)"),
+    ("fmod", "mod(x, y)"),
+    ("atan2", "atan(y, x)"),
+    ("rsqrt", "inversesqrt(x)"),
+    ("ddx|dfdx", "dFdx(x)"),
+    ("ddy|dfdy", "dFdy(x)"),
+    ("rcp", "1.0 / x"),
+    ("mad|fma", "a * b + c"),
+    ("log10", "log(x) * 0.4342945"),
+    ("rint|roundEven", "round(x)"),
+    ("radians", "x * 0.0174533"),
+    ("degrees", "x * 57.29578"),
+    ("half|double", "float"),
+    ("(?:float|half)([234])", r"vec\1"),
+    ("mul|mat[234](?:x[234])?|float[234]x[234]", "dot(row, v) for each component"),
+    ("[biu]vec[234]|(?:bool|int|uint)[234]", "one int, uint or bool for each component"),
+    ("any|all|not|(?:less|greater)Than(?:Equal)?|equal|notEqual", "a comparison of each component, joined with && or ||"),
+    (r"texture\w*|texelFetch", "the values kega passes in (pictures cannot be read here)"),
+    ("return|discard", "if (...) { } around the rest"),
+)
+NAMES = {
+    "web": {},
+    "mac": {"vec2": "float2", "vec3": "float3", "vec4": "float4", "dFdx": "dfdx", "dFdy": "dfdy", "inversesqrt": "rsqrt"},
+    "win": {"vec2": "float2", "vec3": "float3", "vec4": "float4", "dFdx": "ddx", "dFdy": "ddy", "inversesqrt": "rsqrt", "mix": "lerp", "fract": "frac"},
+}
+CALL = re.compile(r"(?<![\w.])([A-Za-z_]\w*)\s*\(", re.ASCII)
+TOKEN = re.compile(
+    r"(?P<number>0[xX][0-9a-fA-F]+[uU]?|(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?[fFuU]?)"
+    r"|(?P<part>\.\s*[A-Za-z_]\w*)|(?P<call>[A-Za-z_]\w*)(?=\s*\()|(?P<name>[A-Za-z_]\w*)|(?P<mark>\S)",
+    re.ASCII,
+)
+
+
+def declared(tokens):
+    own = set()
+    for at, token in enumerate(tokens):
+        if token.lastgroup != "name" or token[0] not in TYPES:
+            continue
+        depth, fresh = 0, True
+        for token in tokens[at + 1:]:
+            if fresh and token.lastgroup == "name":
+                own.add(token[0])
+            depth += (token[0] in "([") - (token[0] in ")]")
+            if depth < 0 or token[0] == ";":
+                break
+            fresh = depth == 0 and token[0] == ","
+    return own
+
+
+def problem(kind, own, group, text, follower):
+    if group == "part" and not re.fullmatch(r"\.\s*(?:[xyzw]{1,4}|[rgba]{1,4})", text):
+        return f"{text} does not work on every target; use .xyzw or .rgba"
+    if group not in ("call", "name"):
+        return None
+    if group == "name" and text in own & (WORDS | TYPES | PASSED[kind] | READS[kind]):
+        return f"'{text}' already means something here; choose another name"
+    if group == "name" and text in TYPES:
+        return None if follower in ("name", "call") else f"use {text}(x) to convert, and fill an array one element at a time"
+    if text in (WORDS | TYPES | CALLS | READS[kind] if group == "call" else WORDS | PASSED[kind] | own):
+        return None
+    for pattern, other in INSTEAD:
+        if match := re.fullmatch(pattern, text):
+            return f"'{text}' does not work on every target (GLSL ES 3.0, Metal, HLSL); use {match.expand(other)}"
+    if group == "call":
+        return f"'{text}' is not a function every target has, and a block cannot define one; it can call {' '.join(sorted(CALLS | READS[kind]))}"
+    return f"'{text}' is not declared; kega passes {' '.join(sorted(PASSED[kind]))} to .{kind}, and a game passes its own values through p"
+
+
+def unfinished(tokens):
+    words, inside, starts, opens = [token[0] for token in tokens], [], {}, False
+    for at, word in enumerate(words):
+        ends = word in ("case", "default")
+        if word == "switch":
+            opens = True
+        elif word == "{":
+            inside.append((at, opens))
+            opens = False
+        elif word == "}":
+            starts[at], ends = inside.pop()
+        if not ends:
+            continue
+        last = at - 1
+        while words[last] == "}" and words[starts[last] - 1] in "{;}:":
+            last -= 1
+        if words[last] not in "{:" and (words[last - 1:last + 1] != ["break", ";"] or words[last - 2] not in "{;}:"):
+            return at
+    return -1
+
+
+def check_words(name, kind, body):
+    tokens = list(TOKEN.finditer(body))
+    own = declared(tokens)
+    late = unfinished(tokens)
+    for at, token in enumerate(tokens):
+        follower = tokens[at + 1].lastgroup if at + 1 < len(tokens) else None
+        why = "the case above does not end with break; HLSL needs it in every case, the last one too" if at == late else problem(kind, own, token.lastgroup, token[0], follower)
+        if why:
+            number = body.count("\n", 0, token.start()) + 1
+            raise SystemExit(f"shaders/{name}:{number}: {why}")
 
 
 def read_blocks(game):
@@ -20,10 +134,10 @@ def read_blocks(game):
             raise SystemExit(f"shaders/{path.name}: use an ID from 1 to 9999")
         if not path.is_file():
             raise SystemExit(f"shaders/{path.name}: expected a file")
-        body = re.sub(r"//[^\n]*", "", path.read_text(encoding="utf8"))
+        body = re.sub(r"//[^\n]*|/\*.*?\*/", lambda match: " " + "\n" * match[0].count("\n"), path.read_text(encoding="utf8"), flags=re.S)
         stack = []
         for number, line in enumerate(body.splitlines(), 1):
-            if re.search(r'[^\w\s.+*/<>=!?&|,;:(){}\[\]%-]|\b(return|discard)\b', line, re.ASCII):
+            if re.search(r"[^\w\s.+*/<>=!?&|,;:(){}\[\]%-]", line, re.ASCII):
                 raise SystemExit(f"shaders/{path.name}:{number}: unsupported shader statement")
             for ch in line:
                 if ch in "([{":
@@ -33,6 +147,7 @@ def read_blocks(game):
         output = "(?:baseColor|normalDir|roughness|metallic|materialAO)" if kind == "material" else "rgb"
         if stack or not re.search(r"\b" + output + r"(?:\.[rgbxyz]+)?\s*[+*/-]?=(?!=)", body) or not body.rstrip().endswith((";", "}")):
             raise SystemExit(f"shaders/{path.name}: check brackets and assign a shader output with a terminating ';'")
+        check_words(path.name, kind, body)
         blocks[kind][int(path.stem)] = body
     for key in blocks["material"]:
         blocks["surface"].setdefault(key, "")
@@ -43,34 +158,52 @@ def reads_behind(body):
     return bool(re.search(r"\b(behindAt|behindDepthAt|screenAt)\b", body))
 
 
-def hlsl_vectors(body):
-    pattern = re.compile(r"\bvec([234])\s*\(")
-    pos = 0
-    while True:
-        match = pattern.search(body, pos)
-        if not match:
-            return body
-        depth = 1
-        has_comma = False
-        end = -1
-        for i in range(match.end(), len(body)):
-            ch = body[i]
-            if ch == "(":
-                depth += 1
-            elif ch == ")":
-                depth -= 1
-                if depth == 0:
-                    end = i
-                    break
-            elif ch == "," and depth == 1:
-                has_comma = True
-        if end >= 0 and not has_comma:
-            inner = hlsl_vectors(body[match.end():end])
-            replacement = f"((float{match[1]})({inner}))"
-            body = body[:match.start()] + replacement + body[end + 1:]
-            pos = match.start() + len(replacement)
+def arguments(body, start):
+    parts, depth, at = [], 0, start
+    for end in range(start, len(body)):
+        ch = body[end]
+        if depth == 0 and ch in ",)":
+            parts.append(body[at:end])
+            at = end + 1
+            if ch == ")":
+                return parts, at
+        depth += (ch in "([") - (ch in ")]")
+
+
+def rewritten(body, target):
+    out, at = "", 0
+    while match := CALL.search(body, at):
+        parts, end = arguments(body, match.end())
+        parts = [rewritten(part, target) for part in parts]
+        out += body[at:match.start()]
+        at = end
+        call = match[0] + ",".join(parts) + ")"
+        # WHY: the WebGL window counts y upward; Metal, D3D11 and uv count it downward.
+        if target == "web":
+            out += f"(-{call})" if match[1] == "dFdy" else call
+        elif match[1] == "mod" and len(parts) == 2:
+            x, y = (" ".join(part.split()) for part in parts)
+            out += f"(({parts[0]}) - ({parts[1]}) * floor(({x}) / ({y})))"
+        elif match[1] == "atan" and len(parts) == 2:
+            out += f"atan2({','.join(parts)})"
+        elif target == "win" and len(parts) == 1 and re.fullmatch("vec[234]", match[1]):
+            out += f"(({NAMES['win'][match[1]]})({parts[0]}))"
         else:
-            pos = match.end()
+            out += call
+    return out + body[at:]
+
+
+def translated(body, target):
+    # WHY: a free name in one language is reserved in another (line, sample, half) or read by a host's macro (size, rect, u), so declared names get a prefix.
+    own = declared(list(TOKEN.finditer(body)))
+    body = rewritten(body, target)
+
+    def put(match):
+        if match["name"] in own:
+            return f"own{match['name']}"
+        return NAMES[target].get(match["call"] or match["name"], match[0])
+
+    return TOKEN.sub(put, body)
 
 
 def dispatch(blocks, kind, target):
@@ -78,23 +211,11 @@ def dispatch(blocks, kind, target):
     matched = None
     if target == "win" and kind == "material" and blocks:
         matched = "kegaMaterialMatched"
-        names = set(re.findall(r"\b\w+\b", "\n".join(blocks.values())))
-        while matched in names:
-            matched += "_"
         lines.append(f"bool {matched} = false;")
     for index, (key, body) in enumerate(blocks.items()):
         branch = "else if" if matched and index else "if"
         lines.append(f"{branch} (shaderId == {key}) {{")
-        if target == "win":
-            body = hlsl_vectors(body)
-        if target != "web":
-            body = re.sub(r"\bvec([234])\b", r"float\1", body)
-            body = re.sub(r"\bdFdx\b", "ddx" if target == "win" else "dfdx", body)
-            body = re.sub(r"\bdFdy\b", "ddy" if target == "win" else "dfdy", body)
-            if target == "win":
-                body = re.sub(r"\bmix\b", "lerp", body)
-                body = re.sub(r"\bfract\b", "frac", body)
-        lines.extend([f"#line 1 {key}" if target == "web" else f'#line 1 "shaders/{key}.{kind}"', body])
+        lines.extend([f"#line 1 {key}" if target == "web" else f'#line 1 "shaders/{key}.{kind}"', translated(body, target)])
         if matched:
             lines.append(f"{matched} = true; }}")
         else:
