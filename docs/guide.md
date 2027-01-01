@@ -10,6 +10,8 @@
 ./kega serve my-game           # Web 版を開く (ポートは games/my-game/kega.json の port)
 ```
 
+外のゲームは、ゲームの git に kega を submodule で置き、そこで `./kega/kega new .` を打つと作れます。
+
 ## どこに何を書くか
 
 | ファイル | 中身 |

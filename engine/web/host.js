@@ -134,6 +134,8 @@ export function createTouchSlots(maxSlots = 8) {
   };
 }
 
+export const pressedButton = (mouseButton, find) => (mouseButton === 0 ? find() : -1);
+
 // 指・マウス・ペンのどれかが変わった時に知らせる。指が主の端末では、触る前 (open) に指と知らせる。
 export function createPointerKind(matchMedia, send) {
   let told = -1;
@@ -2000,7 +2002,7 @@ export async function start(config) {
     if (captured) return send(EVENT.pointerDown, ...middle(), event.button);
     const [x, y] = at(event);
     send(EVENT.pointerMove, x, y, 1);
-    const button = event.button === 1 ? -1 : buttonAt(x, y);
+    const button = pressedButton(event.button, () => buttonAt(x, y));
     if (button >= 0) send(EVENT.button, button);
     else {
       send(EVENT.pointerDown, x, y, event.button);

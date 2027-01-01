@@ -128,7 +128,7 @@ host からロジックへの入力。host は毎フレーム、起きた入力�
 - `event_pointer_leave`: ポインタが舞台の外へ出た。
 - `event_key_up`: キーを離した (a はキーの番号)。押し続けるキーで遊ぶゲームが使う。
 - `event_pointer_up`: ポインタを離した (a, b は画面の座標、c はボタン)。`event_pointer_down` の c も同じ。Web・Mac・Windows は `pointer_main()` (左 0)・`pointer_middle()` (中 1、ホイールクリック)・`pointer_second()` (右 2) を区別する。Web は舞台上の中クリックでブラウザの自動スクロールを抑える。
-- 押した・離した合図の順はどの host も同じ: 押した時に `event_pointer_move` (その位置) を送り、ボタンの上なら `event_button`、ほかは `event_pointer_down`。中クリックはボタンの上でも `event_pointer_down` を送る。離した時は (ボタンの上でも) `event_pointer_up`。押している間の動きは `event_pointer_move`。Roblox はボタンを GUI の `MouseButton1Down` で受け (押した時)、離した合図と動きは `UserInputService` の `InputEnded`・`InputChanged` で、GUI の上でも送る。
+- 押した・離した合図の順はどの host も同じ: 押した時に `event_pointer_move` (その位置) を送り、ボタンの上なら `event_button`、ほかは `event_pointer_down`。右・中クリックはボタンの上でも `event_pointer_down` を送る。離した時は (ボタンの上でも) `event_pointer_up`。押している間の動きは `event_pointer_move`。Roblox はボタンを GUI の `MouseButton1Down` で受け (押した時)、離した合図と動きは `UserInputService` の `InputEnded`・`InputChanged` で、GUI の上でも送る。
 - `event_wheel`: ホイール (a は向き: 1 か -1)。
 - `event_look`: 捕捉している間のポインタの動いた量 (a 横・b 縦。高さ 1000 の単位)。
 - `event_capture`: ポインタを捕まえた (a = 1)・外れた (a = 0)。捕まえるのは知らせ `note_capture` で頼む (`feature_capture` のある host だけ)。
@@ -370,17 +370,6 @@ arm64 (AAPCS64) では、double 2〜4 個の構造体 (NSPoint・NSSize・NSRect
 流し直してから、引数の動き (キーを打つ・待つ) を足し、画面を PNG にしたり画面の文字を出したりする。呼ばない間は
 ゲームの時間が進まないので、考えている間は止まっているのと同じになる。同じ記録からは同じ画面になる。
 記録の行: `frames <数>` (60 フレームで 1 秒進める)、`event <種類> <a> <b> <c>` (engine の event_*)、`gap <数>` (次の呼び出しへ引き継ぐ)。
-引数の動き:
-  new             記録を空にして始める (最初に書く)
-  type <キー>     キーを順に打つ。1 文字ずつ、または <Esc> <CR> <Space> <BS> <Left> <Right> <Up> <Down> <lt>。
-                  1 打ごとに gap フレーム進める
-  gap <数>        type の 1 打ごとに進めるフレーム (始めは 6。1 にすると連打。記録に残り、次の呼び出しでも続く)
-  wait <数>       フレームを進める (<数>s なら秒)
-  button <番号>   画面のボタンを押す (text が出すボタンの番号)
-  pad <番号>      ゲームパッド 0 のボタンを押して 1 フレーム後に離す (番号は input.kizu の pad_*)。gap フレーム進める
-  pixels <幅> <高さ>  舞台を描く画素が変わったことにする (event_stage_pixels。フレームは進めない)
-  shot <出力.png> いまの画面を 1280x720 の PNG に描く
-  text            いまの画面の文字を、上から順に「y x 文字」で出す (ボタンなら [button 番号] も)。前の出力から鳴った効果音も ♪ の行で
 ゲームの側 (desktop binding) は play_begin で記録を開き、play_step を順に読んで App に渡す。
 ```
 

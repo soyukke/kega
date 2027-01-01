@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { bindKeyboard, bindInputFocus } from "../web/host.js";
+import { bindKeyboard, bindInputFocus, pressedButton } from "../web/host.js";
 import { ENGINE_NOTE_MIN, FEATURE_ON_NOTE, createHostNotes, isStageOverlayTarget, isStageSurface } from "../web/host-notes.js";
 import { textInput } from "../web/text-input.js";
 
@@ -358,6 +358,10 @@ test("letting go of Meta releases the keys whose keyup macOS browsers never send
     blur();
     release("MetaLeft", "Meta");
   }), [[1, 90, 8], [11, 90]]);
+});
+
+test("only the main mouse button presses a button on the stage, as on Mac and Windows", () => {
+  assert.deepEqual([0, 1, 2].map((mouseButton) => pressedButton(mouseButton, () => 7)), [7, -1, -1]);
 });
 
 test("focus, blur and page visibility deliver a single input edge per transition", () => {
