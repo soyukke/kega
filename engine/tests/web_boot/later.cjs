@@ -6,7 +6,7 @@ const { glb, pack, pageOf, serve, inBrowsers } = require("./site.cjs");
 const LATE = ["full", "holes", "relief", "glass", "front", "both", "odd", "cloth"];
 const PACKS = { "c.bin": ["odd"], "a.bin": ["holes", "relief"], "b.bin": ["full", "front", "both"] };
 const FIRST = { first: { meshes: ["stone"] } };
-const input = fs.readFileSync(path.join(__dirname, "../../kizu/engine/input.kizu"), "utf8");
+const input = ["ids", "input"].map((name) => fs.readFileSync(path.join(__dirname, `../../kizu/engine/${name}.kizu`), "utf8")).join("\n");
 const number = (name) => Number(new RegExp(`fn ${name}\\(\\) -> i64 \\{\\s*return (\\d+);`).exec(input)[1]);
 const EVENT = number("event_mesh_state");
 const [COMING, READY, MISSING] = ["coming", "ready", "missing"].map((state) => number(`mesh_state_${state}`));

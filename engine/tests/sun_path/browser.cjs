@@ -39,6 +39,10 @@ async function shoot(browser, folder, shots) {
     }, { ...SIZE, next })]);
     fs.writeFileSync(path.join(folder, `${name}.raw`), Buffer.from(text, "base64"));
   }
+  if (shots[0][1] === 0) {
+    const counts = await Promise.race([broken, page.evaluate(() => window.sweep?.())]);
+    if (counts) fs.writeFileSync(path.join(folder, "rebuilds.json"), JSON.stringify(counts));
+  }
   await page.close();
   if (errors.length) wrong.push(`${path.basename(folder)} picture ${shots[0][0]}: ${errors.length} errors, ${brief(errors[0])}`);
 }
