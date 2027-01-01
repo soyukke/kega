@@ -47,6 +47,7 @@ const pw = require(core);
     });
     return {x: box.left + 30, y: box.top + 30, outside: box.right + 20};
   });
+  await page.waitForFunction(({x, y}) => document.querySelector("#stage").contains(document.elementFromPoint(x, y)), point, { timeout: 90000 });
   await page.mouse.move(point.x, point.y);
   await page.mouse.down();
   await page.mouse.move(point.outside, point.y);
