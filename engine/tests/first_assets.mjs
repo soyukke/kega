@@ -44,9 +44,11 @@ test("packed and loose sources retain IDs, repeated names and phase boundaries",
   await loadMeshSources(now, load, { request });
   assert.deepEqual(seen, [[0,"low",7]]);
   assert.deepEqual(requested.splice(0), [base+"low.glb"]);
-  await loadMeshSources(later, load, { failed: [], request });
+  const settled = [];
+  await loadMeshSources(later, load, { settled: (...news) => settled.push(news), request });
   assert.deepEqual(requested, [base+"set.bin", base+"extra.glb"]);
   assert.deepEqual(seen.sort(), [[0,"low",7],[2,"middle",19],[3,"high",23],[4,"middle",19],[5,"extra",9]]);
+  assert.deepEqual(settled.sort(), [[2,"middle",undefined],[3,"high",undefined],[4,"middle",undefined],[5,"extra",undefined]]);
 });
 
 test("invalid groups fail before any requests", () => {
@@ -71,10 +73,13 @@ test("a broken batch can fall back to the original files, with failures reported
     counts.clear();
     const group = mode === "incomplete" ? {...source, decode: () => new Map()} : source;
     const {now,later} = meshDelivery(base, phases,[group]);
-    const failed = [];
+    const settled = [];
     await assert.rejects(loadMeshSources(now,record,{request: () => new Response()}),/bad file/);
-    await loadMeshSources(later,record,{failed,request: href => new Response(null, {status: mode === "missing" && href === base+"set.bin" ? 404 : 200})});
-    assert.deepEqual(failed,["high: bad file"]);
+    await loadMeshSources(later,record,{
+      settled: (id,name,error) => settled.push([id,name,error?.message]),
+      request: href => new Response(null, {status: mode === "missing" && href === base+"set.bin" ? 404 : 200}),
+    });
+    assert.deepEqual(settled.sort(),[[2,"middle",undefined],[3,"high","bad file"],[4,"middle",undefined],[5,"extra",undefined]]);
     assert.deepEqual([0,2,3,4,5].map(i => counts.get(i)),mode === "parse" ? [1,1,2,2,1] : [1,1,1,1,1]);
   }
 });

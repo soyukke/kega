@@ -92,7 +92,7 @@ function sourceMeters(sources, tell) {
   }));
 }
 
-export async function loadMeshSources(sources, load, { failed, tell, request } = {}) {
+export async function loadMeshSources(sources, load, { settled, tell, request } = {}) {
   const meters = sourceMeters(sources, tell);
   await Promise.all(sources.map(async ({ href, decode, count, entries }, k) => {
     const { heard, built } = meters[k];
@@ -112,23 +112,26 @@ export async function loadMeshSources(sources, load, { failed, tell, request } =
     } else {
       alone = file.then((response) => response.arrayBuffer());
     }
-    await Promise.all(entries.map(async ([id, name]) => {
+    async function build(id, name) {
       if (files) {
         try {
-          await load(id, name, files.get(name));
-          built();
-          return;
+          return await load(id, name, files.get(name));
         } catch (error) {
           console.warn(`Retrying individual GLB for ${name}`, error);
         }
       }
+      return load(id, name, await alone);
+    }
+    await Promise.all(entries.map(async ([id, name]) => {
+      let lost;
       try {
-        await load(id, name, await alone);
+        await build(id, name);
         built();
       } catch (error) {
-        if (!failed) throw error;
-        failed.push(`${name}: ${error.message}`);
+        if (!settled) throw error;
+        lost = error;
       }
+      settled?.(id, name, lost);
     }));
   }));
 }
