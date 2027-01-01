@@ -5901,11 +5901,7 @@ pub fn win_close_gpu(var gpu: WinGpu) -> void {
     win_release_slot(var gpu.photo_full_view);
     win_release_slot(var gpu.photo_full_target);
     win_release_slot(var gpu.photo_full);
-    for 0..gpu.photo_pending_count |k| {
-        win_release(gpu.photo_pending_staging[k]);
-        gpu.photo_pending_staging[k] = 0;
-    }
-    gpu.photo_pending_count = 0;
+    win_forget_photos(var gpu);
     win_views_done(var gpu);
     if gpu.dxbc_data != 0 {
         win_free(WinLoaded { data: gpu.dxbc_data, size: gpu.dxbc_size });
@@ -5919,6 +5915,19 @@ pub fn win_close_gpu(var gpu: WinGpu) -> void {
     }
     win_release_slot(var gpu.context);
     win_release_slot(var gpu.device);
+}
+
+fn win_forget_photos(var gpu: WinGpu) -> void {
+    for 0..gpu.photo_pending_count |k| {
+        win_release(gpu.photo_pending_staging[k]);
+        gpu.photo_pending_staging[k] = 0;
+    }
+    gpu.photo_pending_count = 0;
+    gpu.photo_asks = new_photo_asks();
+    for 0..max_views() |slot| {
+        gpu.view_ready[slot] = false;
+        gpu.view_pending[slot] = false;
+    }
 }
 
 fn win_poll_pending_photos(var gpu: WinGpu, var canvas: WinCanvas, var results: PhotoResults, blocking: bool) -> void {
