@@ -46,7 +46,7 @@ async function test(name, launch) {
         .filter(i => i.module === "host").map(i => [i.name, () => {}]));
       const program = await instantiateKizu(bytes, { host, write: () => true });
       program.start();
-      return Array.from({ length: 15 }, (_, n) => program.exports.probe_fingerprint(n));
+      return Array.from({ length: 16 }, (_, n) => program.exports.probe_fingerprint(n));
     });
     fs.writeFileSync(path.join(dir, "hashes.json"), JSON.stringify(hashes));
     const calls = [];

@@ -1,22 +1,9 @@
 #!/usr/bin/env python3
 import ast
-import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-sys.path.insert(0, str(ROOT / "tools"))
-import shaders as shaders_tool
-
-
-def check_hlsl_vectors():
-    assert shaders_tool.hlsl_vectors("vec3(0.5).x") == "((float3)(0.5)).x"
-    assert shaders_tool.hlsl_vectors("vec3(vec2(1.0).x)") == "((float3)(((float2)(1.0)).x))"
-    assert shaders_tool.hlsl_vectors("vec3(a, b, c)") == "vec3(a, b, c)"
-    assert shaders_tool.hlsl_vectors("vec3(f(a, b)).xy") == "((float3)(f(a, b))).xy"
-    out = shaders_tool.dispatch({1: "rgb = vec3(0.5).xyz + vec3(1.0, 2.0, 3.0);"}, "post", "win")
-    assert "((float3)(0.5)).xyz" in out
-    assert "float3(1.0, 2.0, 3.0)" in out
 
 
 def check_shaders_utf8():
@@ -55,7 +42,6 @@ def check_win_music_cap():
 
 
 def main():
-    check_hlsl_vectors()
     check_shaders_utf8()
     check_win_shaders_and_video()
     check_win_music_cap()

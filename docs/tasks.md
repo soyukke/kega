@@ -134,3 +134,4 @@ kega で「AI が変更 → 検査 → 見つけたミスをルールにする�
 - [ ] K126 verify の layout 検査がボタンの四角 (set_button のある rect 等) を見ず、文字がボタンの下に隠れても通るのを直す
 - [ ] K127 入力記号の定義が core・app の read_log / app_input・headless・tests に散らばり、read_log が未知の文字や上限 256 超過を黙って捨て、コマンドと同じ綴りの入力列 (app・card など) が headless でコマンドに取られるのを、1 か所の表と明示エラーにまとめる
 - [x] K128 Web で、切り抜き・足し算・後ろを読む形のどれかが出ているだけで、灯りを受ける全部の材質が毎コマ `getProgram` をやり直すのを直す (#241。落ち着いたコマの選び直しは 0 回。検査は `engine/tests/web_passes`)
+- [x] K129 ゲームのシェーダーで、GLSL ES 3.0・Metal・HLSL のどれかで通らない関数・型・名前を、どの環境の build でも断る (#210。予約語の変数名と `mod`・引数 2 つの `atan`・`inversesqrt`・`dFdy` は的ごとに直して通す。検査は `engine/tests/shader_words.py` と `engine/tests/shaders` の場面 P)

@@ -27,14 +27,14 @@ for (const name of process.argv.slice(3)) {
   const hashes = JSON.parse(fs.readFileSync(path.join(dir, "hashes.json")));
   fingerprints ??= hashes;
   assert.deepEqual(hashes, fingerprints, name + " fingerprint");
-  assert.equal(new Set(hashes).size, 13);
+  assert.equal(new Set(hashes).size, 14);
   const frames = hashes.map((_, i) => {
     const frame = fs.readFileSync(path.join(dir, i + ".raw"));
     assert.equal(frame.length, 640 * 360 * 4);
     assert.deepEqual(rgb(frame, 32, 18), [255, 69, 120], name + " overlay");
     return frame;
   });
-  const [off, iris, later, mist, grade, reverse, moving, normal, repeat, reset, still, lens, clear, bent, coordinates] = frames;
+  const [off, iris, later, mist, grade, reverse, moving, normal, repeat, reset, still, lens, clear, bent, coordinates, words] = frames;
   const left = rgb(coordinates, 245, 180);
   const right = rgb(coordinates, 395, 180);
   const top = rgb(coordinates, 320, 105);
@@ -55,6 +55,12 @@ for (const name of process.argv.slice(3)) {
   assert(rgb(normal, 320, 180)[2] > 245 && rgb(normal, 423, 180)[0] > 133, name + " normal");
   assert(mae(clear, iris) < 0.35, name + " a surface that only shows what is behind it is not seen: " + mae(clear, iris));
   assert(mae(bent, iris) > 2, name + " bent and tinted view");
+  for (const [x, y] of [[60, 70], [150, 250], [250, 300], [300, 100]]) {
+    const [a, b] = [(x + 0.5) / 640 * 6 - 3, (y + 0.5) / 360 * 6 - 3];
+    const want = [a - Math.floor(a), Math.atan2(b, a) / (2 * Math.PI) + 0.5, (a - 1.5 * Math.floor(a / 1.5)) / 2];
+    const got = rgb(words, x, y);
+    assert(got.every((v, k) => Math.abs(v - 255 * want[k]) <= 2), `${name} mod below zero, atan over four quadrants, dFdx and dFdy of uv: ${got} at ${x}, ${y}, not ${want.map((v) => Math.round(255 * v))}`);
+  }
   reference ??= frames;
   const errors = frames.map((a, i) => mae(a, reference[i]));
   console.log(name, "RGB MAE vs Metal", errors.map(v => v.toFixed(3)).join(" "));

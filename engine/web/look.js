@@ -1651,7 +1651,7 @@ function gamePass(optics) {
     uniforms: {
       tDiffuse: { value: null }, tDepth: { value: optics.depth.depthTexture }, tMotion: { value: optics.depth.texture },
       gameSize: { value: optics.bufSize }, gamePlanes: { value: new THREE.Vector3() },
-      shaderId: { value: 0 }, p: { value: new THREE.Vector4() }, hasMotion: { value: false },
+      shaderId: { value: 0 }, gameParams: { value: new THREE.Vector4() }, hasMotion: { value: false },
     },
     vertexShader: `varying vec2 screenPos;
       void main() {
@@ -1664,7 +1664,7 @@ function gamePass(optics) {
       uniform vec2 gameSize;
       uniform vec3 gamePlanes;
       uniform int shaderId;
-      uniform vec4 p;
+      uniform vec4 gameParams;
       uniform bool hasMotion;
       vec2 coord(vec2 q) { return clamp(vec2(q.x, 1.0 - q.y), 0.5 / gameSize, 1.0 - 0.5 / gameSize); }
       vec3 colorAt(vec2 q) { return texture2D(tDiffuse, coord(q)).rgb; }
@@ -1674,6 +1674,7 @@ function gamePass(optics) {
         return d >= 0.99999 ? b : a * b / (b - d * (b - a));
       }
       void main() {
+        vec4 p = gameParams;
         vec2 uv = screenPos;
         vec4 src = texture2D(tDiffuse, coord(uv));
         vec3 rgb = src.rgb;
@@ -5858,7 +5859,7 @@ export function createLook(canvasHost, materials = {}, values) {
       gameInputs |= params[4];
       const pass = gamePasses[index] ??= gamePass(opticsPass);
       pass.uniforms.shaderId.value = Math.abs(id);
-      pass.uniforms.p.value.fromArray(params).multiplyScalar(M);
+      pass.uniforms.gameParams.value.fromArray(params).multiplyScalar(M);
       if (!reorder) return;
       if (id < 0) composer.insertPass(pass, composer.passes.indexOf(opticsPass));
       else composer.addPass(pass);
