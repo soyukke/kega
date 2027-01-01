@@ -240,6 +240,7 @@ function flatLook() {
     setSky: none,
     setClouds: none,
     setFog: none,
+    setSun: none,
     setPuffs: none,
     setWaters: none,
     setOptics: none,
@@ -626,6 +627,9 @@ export function decodeSubmitFrame(view, ptr, words, ctx) {
       for (let i = 0; i < n; i += 1) {
         ctx.onNote(view[p++], view[p++], view[p++], view[p++]);
       }
+    } else if (op === 28) {
+      if (p + 3 > end) return fail();
+      ctx.setSun({ elevation: view[p++], azimuth: view[p++], fade: view[p++] });
     } else {
       return fail();
     }
@@ -681,6 +685,7 @@ export async function start(config) {
   let env = null;
   let sky = null;
   let fog = null;
+  let sun = null;
   let overlay = [];
   let camera = { eye: [0, 0, 0], target: [0, 0, 0], fov: 1 };
   let viewList = [];
@@ -814,6 +819,7 @@ export async function start(config) {
     env = null;
     sky = null;
     fog = null;
+    sun = null;
     overlay.length = 0;
     notes.length = 0;
     models.begin();
@@ -876,6 +882,7 @@ export async function start(config) {
     setSky(v) { sky = v; },
     setClouds(v) { clouds = v; },
     setFog(v) { fog = v; },
+    setSun(v) { sun = v; },
     setOptics(v) { optics = v; },
     setResonance(v) { resonance = v; },
     setFilmLens(v) { filmLens = v; },
@@ -1034,6 +1041,9 @@ export async function start(config) {
     },
     use_fog(host, density) {
       fog = density;
+    },
+    use_sun(host, elevation, azimuth, fade) {
+      sun = { elevation, azimuth, fade };
     },
     draw_opt(host, kind, slot, at, value) {
       if (kind === 7 || kind === 8) {
@@ -1701,6 +1711,7 @@ export async function start(config) {
     look.setLights(lights);
     look.setMeshes(meshes);
     look.setBursts(bursts);
+    look.setSun(sun);
     look.setEnv(env);
     look.setSky(sky);
     look.setClouds(clouds);

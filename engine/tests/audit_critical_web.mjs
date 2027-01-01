@@ -125,6 +125,7 @@ function makeSubmitCtx() {
     setSky() {},
     setClouds() {},
     setFog() {},
+    setSun(v) { state.sun = v; },
     setOptics() {},
     setResonance() {},
     setFilmLens() {},
@@ -228,6 +229,14 @@ function assertEq(actual, expected, label) {
   assertEq(state.ovWordLen, 3, "valid frame recorded overlay words");
   assertEq(state.cursor, 2, "valid frame decoded cursor");
   assertEq(state.notes.length, 1, "valid frame decoded note");
+}
+
+{
+  const { ctx, state } = makeSubmitCtx();
+  const sun = new Int32Array([28, -3000000, 250000000, 500000]);
+  assertEq(decodeSubmitFrame(sun, 0, sun.length, ctx), 1, "op 28 sun");
+  assertEq([state.sun.elevation, state.sun.azimuth, state.sun.fade].join(), "-3000000,250000000,500000", "op 28 values");
+  assertEq(decodeSubmitFrame(sun, 0, sun.length - 1, makeSubmitCtx().ctx), 0, "op 28 truncated");
 }
 
 {
