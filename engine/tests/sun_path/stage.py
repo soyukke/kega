@@ -12,8 +12,9 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
-sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "engine/tests/reflect")]
+sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "engine/tests/reflect"), str(ROOT / "engine/tests")]
 import reflect
+import win_build
 
 
 def run(*args, excuse=None, **more):
@@ -45,8 +46,7 @@ def mac(game, out, pages):
 
 
 def windows(game, out, pages):
-    shutil.copy(ROOT / "engine/assets/default_icon.png", game / "web/icon.png")
-    run(ROOT / "kega", "build", game, "win")
+    win_build.build(game)
     host = os.environ.get("KEGA_WIN_HOST", "mywin")
     temp = run("ssh", host, "echo %TEMP%").strip().replace("\\", "/")
     remote = f"{temp}/kega-{game.name}-{uuid.uuid4().hex}"

@@ -1572,7 +1572,9 @@ export async function start(config) {
   const loadModel = track => (id, name, bytes) => look.loadMesh(config.meshes, id, name, bytes, track);
   if (delivery.now.length === 0) boot.progress.step("meshes", 1, 1);
   await loadMeshSources(delivery.now, loadModel(resources.now), { tell: config.onProgress && ((...read) => boot.progress.step("meshes", ...read)) });
-  for (const made of madeMeshes) look.addMesh(made);
+  // glb を読む番号は glb が先 (Mac・Windows と同じ。裏で読む番号は、届くまで何も描かない)。
+  const fromFiles = new Set([...delivery.now, ...delivery.later].flatMap(({ entries }) => entries.map(([id]) => id)));
+  for (const made of madeMeshes) if (!fromFiles.has(made.id)) look.addMesh(made);
   const meshStates = new Map(delivery.later.flatMap(({ entries }) => entries.map(([id]) => [id, MESH_STATE.coming])));
   for (const { wear } of madeMeshes) if (!meshStates.has(wear)) look.missMesh(wear);
   function tellMesh(id) {

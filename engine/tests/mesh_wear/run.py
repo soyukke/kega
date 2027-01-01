@@ -14,6 +14,9 @@ import models
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
+sys.path.insert(0, str(HERE.parent))
+import win_build
+
 NAMES = [f"{k}.raw" for k in range(22)]
 ABSENT = "900"
 
@@ -51,7 +54,7 @@ def mac(game, out):
 
 
 def windows(game, out):
-    run(ROOT / "kega", "build", game, "win")
+    win_build.build(game)
     host = os.environ.get("KEGA_WIN_HOST", "mywin")
     temp = run("ssh", host, "echo %TEMP%").strip().replace("\\", "/")
     remote = f"{temp}/kega-mesh-wear-{uuid.uuid4().hex}"

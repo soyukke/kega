@@ -129,5 +129,7 @@ kega で「AI が変更 → 検査 → 見つけたミスをルールにする�
 - [x] K121 フレームごとに日の高さと方角を替える `set_sun` を Mac・Windows・Web に足す (#238。光・影・空・霞・映り込みが一緒に回り、沈むと滑らかに消える。呼ばない絵は変わらない。検査は `engine/tests/sun_path`、`--windows` で Windows 機も。Roblox は読まない)
 - [x] K122 Web で `shade_style_compatibility_shadow()` と `shadow_near`・`canopy` を一緒に使うとシェーダーが作れず形が描かれないのと、光を受けない材質の霞が `set_env`・`set_sky` に従わないのを直す (検査は `engine/tests/look_mix`、`--windows` で Windows 機も)
 - [x] K123 Web で `set_sun` と `set_sky` を毎フレーム少しずつ動かした時の、映り込みの環境マップの作り直しを減らす (#240。`set_sun` を呼ばない絵は 1 画素も変わらない。検査は `engine/tests/sun_path`)
-- [ ] K124 verify の layout 検査がボタンの四角 (set_button のある rect 等) を見ず、文字がボタンの下に隠れても通るのを直す
-- [ ] K125 入力記号の定義が core・app の read_log / app_input・headless・tests に散らばり、read_log が未知の文字や上限 256 超過を黙って捨て、コマンドと同じ綴りの入力列 (app・card など) が headless でコマンドに取られるのを、1 か所の表と明示エラーにまとめる
+- [x] K124 アプリのアイコンが無い検査のゲーム (reflect・mesh_wear・shaders・glow_broken・short_shadow) の `--windows` が build で落ちるのを直す。アイコンの用意は `engine/tests/win_build.py` の 1 か所にし、直に build する書き方はルール `tests-win-build` が落とす
+- [x] K125 glb と `mesh_data` の形が同じ番号にある時、Web だけコードの形を描くのを直し、Mac・Windows と同じく glb を先にする (検査は `engine/tests/mesh_wear`、`--windows` で Windows 機も)
+- [ ] K126 verify の layout 検査がボタンの四角 (set_button のある rect 等) を見ず、文字がボタンの下に隠れても通るのを直す
+- [ ] K127 入力記号の定義が core・app の read_log / app_input・headless・tests に散らばり、read_log が未知の文字や上限 256 超過を黙って捨て、コマンドと同じ綴りの入力列 (app・card など) が headless でコマンドに取られるのを、1 か所の表と明示エラーにまとめる
