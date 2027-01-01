@@ -78,6 +78,22 @@ async function main() {
     assert.deepEqual(devRequests, [], `normal mode made dev requests: ${devRequests.join(", ")}`);
     await normalCtx.close();
 
+    // 指の端末: App を作り直すたびに、次に触った時の event_pointer_kind (23) が届いて記録に残る。
+    const phoneCtx = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+    const phonePage = await phoneCtx.newPage();
+    phonePage.on("pageerror", (e) => errors.push(`phone pageerror: ${e}`));
+    await phonePage.goto(`${baseUrl}/?dev&mute=1`);
+    for (let round = 0; round < 2; round += 1) {
+      await phonePage.waitForFunction(() => window.kegaDev?.getState?.().frame >= 3, null, { timeout: 30000 });
+      const box = await phonePage.locator("#stage").boundingBox();
+      await phonePage.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
+      await phonePage.waitForFunction(() => /^event 4 /m.test(window.kegaDev.exportRecording()) || /^event 2 /m.test(window.kegaDev.exportRecording()), null, { timeout: 5000 });
+      const kinds = await phonePage.evaluate(() => window.kegaDev.exportRecording().split("\n").filter((line) => line.startsWith("event 23 ")));
+      assert.deepEqual(kinds, ["event 23 1 0 0"], `phone round ${round}: a new App must be told the finger once`);
+      await phonePage.evaluate(() => window.kegaDev.blank({ pauseAfter: false }));
+    }
+    await phoneCtx.close();
+
     // 2. ?dev モード (実 requestAnimationFrame): シーン一覧・クリック後のキーボード操作・シーク決定性・操作引き継ぎ・ブックマーク・ホットリロード復帰。
     const ctx = await browser.newContext({ viewport: { width: 1280, height: 720 } });
     const page = await ctx.newPage();

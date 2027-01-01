@@ -118,3 +118,4 @@ kega で「AI が変更 → 検査 → 見つけたミスをルールにする�
 - [x] K110 場所ごとの保存を検査つきの `save.dat` に替え、壊れた時は控えから戻す。世界ごとの履歴つき保存 (`archive_save` など) を Mac・Windows・Web に足す。
 - [x] K111 コードで作る形に、読み込んだ glb の材質を画像ごと着せる `MeshData` の `wear` を Mac・Windows・Web に足す (#227。検査は `engine/tests/mesh_wear`、`--windows` で Windows 機も。Roblox は描かない)
 - [x] K112 360° の風景写真を、粗さに応じてぼけた映り込みに使う `Look` の `reflect_image`・`reflect_turn`・`reflect_ambient` と、写真を絵にする `tools/reflect.py` を Mac・Windows・Web に足す (#229。検査は `engine/tests/reflect`、`--windows` で Windows 機も。Roblox は読まない)
+- [x] K113 Web で、指が主の端末では最初のコマより前に `event_pointer_kind` (指) を送る (#230。検査は `engine/tests/pointer_kind.mjs` と `engine/tests/stage_pixels/web.py`)

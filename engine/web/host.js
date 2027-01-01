@@ -115,6 +115,25 @@ export function createTouchSlots(maxSlots = 8) {
   };
 }
 
+// 指・マウス・ペンのどれかが変わった時に知らせる。指が主の端末では、触る前 (open) に指と知らせる。
+export function createPointerKind(matchMedia, send) {
+  let told = -1;
+  const tell = (kind) => {
+    if (kind === told) return;
+    told = kind;
+    send(EVENT.pointerKind, kind);
+  };
+  return {
+    open() {
+      if (["(hover: none)", "(pointer: coarse)"].every((query) => matchMedia(query).matches)) tell(1);
+    },
+    hear: ({ pointerType }) => tell(pointerType === "touch" ? 1 : pointerType === "pen" ? 2 : 0),
+    forget() {
+      told = -1;
+    },
+  };
+}
+
 export function bindInputFocus(targetWindow, targetDocument, send) {
   let active = true;
   const change = (focused) => {
@@ -1872,19 +1891,13 @@ export async function start(config) {
     captured = document.pointerLockElement === stage;
     send(EVENT.capture, captured ? 1 : 0);
   });
-  // 指・マウス・ペンのどれかが変わった時に知らせる。
-  let pointerKind = -1;
-  function tellPointerKind(event) {
-    const kind = event.pointerType === "touch" ? 1 : event.pointerType === "pen" ? 2 : 0;
-    if (kind === pointerKind) return;
-    pointerKind = kind;
-    send(EVENT.pointerKind, kind);
-  }
+  const pointerKind = createPointerKind((query) => window.matchMedia(query), send);
+  pointerKind.open();
   const touchSlots = createTouchSlots(8);
   const onSurface = (event) => captured || isStageSurface(event.target, stage, look.renderer.domElement, layer);
   stage.addEventListener("pointermove", watch.guard("pointermove", (event) => {
     if (!onSurface(event)) return;
-    tellPointerKind(event);
+    pointerKind.hear(event);
     if (!captured) {
       const [x, y] = at(event);
       send(EVENT.pointerMove, x, y, event.buttons !== 0 ? 1 : 0);
@@ -1905,7 +1918,7 @@ export async function start(config) {
     dragging.set(event.pointerId, event.button);
     if (event.isTrusted && !captured) stage.setPointerCapture(event.pointerId);
     sound.unlock();
-    tellPointerKind(event);
+    pointerKind.hear(event);
     if (captured) return send(EVENT.pointerDown, ...middle(), event.button);
     const [x, y] = at(event);
     send(EVENT.pointerMove, x, y, 1);
@@ -1925,7 +1938,7 @@ export async function start(config) {
     const slot = touchSlots.up(event.pointerId);
     if (button === undefined && slot < 0) return;
     dragging.delete(event.pointerId);
-    tellPointerKind(event);
+    pointerKind.hear(event);
     const [x, y] = captured ? middle() : at(event);
     if (button !== undefined) send(EVENT.pointerUp, x, y, event.type === "pointerup" ? event.button : button);
     if (slot >= 0) send(EVENT.touchUp, x, y, slot);
@@ -2293,6 +2306,7 @@ export async function start(config) {
         musicTold = -1;
         frames = 0;
         pixelsTold = "";
+        pointerKind.forget();
         overlayGen += 1;
         lastCursor = "";
         cachedMemBuf = null;
