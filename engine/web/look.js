@@ -5332,7 +5332,6 @@ export function createLook(canvasHost, materials = {}, values) {
       throw new Error([gl.getProgramInfoLog(program), gl.getShaderInfoLog(vert), log].filter(Boolean).join("\n"));
     };
   }
-  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = spec.exposure;
   renderer.shadowMap.enabled = true;
