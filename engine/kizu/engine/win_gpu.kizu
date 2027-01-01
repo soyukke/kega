@@ -2649,9 +2649,14 @@ fn win_shader_source() -> []u8 {
         \\  return bits > 0x7f800000u ? (0.0).xxx : asfloat(min(bits, (0x46800000u).xxx));
         \\}
         \\
+        \\float3 capped(float3 c, float cap) {
+        \\  float top = max(c.r, max(c.g, c.b));
+        \\  return top > cap ? c * (cap / top) : c;
+        \\}
+        \\
         \\float3 mended_at(Texture2D<float4> map, float2 uv) {
         \\  float3 c = map.SampleLevel(even, uv, 0.0).rgb;
-        \\  [branch] if (any(asuint(c) > 0x45800000u)) {
+        \\  [branch] if (any(asuint(c) > asuint(0.25 * flare.z))) {
         \\    uint mw;
         \\    uint mh;
         \\    map.GetDimensions(mw, mh);
@@ -2662,7 +2667,7 @@ fn win_shader_source() -> []u8 {
         \\    [unroll] for (int k = 0; k < 4; k++) {
         \\      int2 go = int2(k & 1, k >> 1);
         \\      float2 w = lerp(1.0 - (at - first), at - first, float2(go));
-        \\      c += w.x * w.y * mended(map.Load(int3(clamp(int2(first) + go, int2(0, 0), last), 0)).rgb);
+        \\      c += w.x * w.y * capped(mended(map.Load(int3(clamp(int2(first) + go, int2(0, 0), last), 0)).rgb), flare.z);
         \\    }
         \\  }
         \\  return c;
@@ -2790,11 +2795,13 @@ fn win_shader_source() -> []u8 {
         \\  source_map.GetDimensions(sw, sh);
         \\  int2 last = int2(sw, sh) - 1;
         \\  int2 at = int2(i.pos.xy) * 2;
+        \\  float cap = 269.81625 * pow(max(flare.z * post.w, 0.0), 0.416666667);
         \\  float3 sum = (0.0).xxx;
         \\  [unroll] for (int y = -1; y <= 2; y++) {
         \\    [unroll] for (int x = -1; x <= 2; x++) {
         \\      float w = (x == 0 || x == 1) && (y == 0 || y == 1) ? 1.25 : 0.25;
-        \\      sum += w * round(mended(source_map.Load(int3(clamp(at + int2(x, y), int2(0, 0), last), 0)).rgb));
+        \\      float3 code = round(mended(source_map.Load(int3(clamp(at + int2(x, y), int2(0, 0), last), 0)).rgb));
+        \\      sum += w * max(round(capped(code + 14.06625, cap) - 14.06625), 0.0);
         \\    }
         \\  }
         \\  float3 c = sum / 2046.0;

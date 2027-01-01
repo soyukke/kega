@@ -185,7 +185,7 @@ export function lookOf(v) {
     skyAmbient: (v[50] ?? 1) === 1 && (v[51] ?? 0xffffff) === 0xffffff ? null : new THREE.Color(v[51]).multiplyScalar(v[50]),
     skyReflect: v[52] ?? 1,
     reflect: (v[88] ?? -1) >= 0 ? { image: v[88], turn: (v[1] + (v[89] ?? 0)) / 360 + 0.5, share: Math.min(Math.max(v[90] ?? 0, 0), 1) } : null,
-    glow: { mode: Math.min(Math.max(v[53] ?? 0, 0), 3), intensity: v[54] ?? 0.8, bloom: v[55] ?? 0, threshold: v[56] ?? 1, scale: Math.max(v[57] ?? 2, 0.0001), levels: v[63] === undefined ? [0, 0, 1, 0, 1, 0, 0] : [0, 1, 2, 3, 4, 5, 6].map((k) => v[63 + k]), style: v[70] ?? 0 },
+    glow: { mode: Math.min(Math.max(v[53] ?? 0, 0), 3), intensity: v[54] ?? 0.8, bloom: v[55] ?? 0, threshold: v[56] ?? 1, scale: Math.max(v[57] ?? 2, 0.0001), levels: v[63] === undefined ? [0, 0, 1, 0, 1, 0, 0] : [0, 1, 2, 3, 4, 5, 6].map((k) => v[63 + k]), style: v[70] ?? 0, cap: v[91] > 0 ? Math.min(v[91], 16384) : 16384 },
     msaa: v[58] ?? 4,
     skyFill: (v[59] ?? 0) > 0 ? [v[59], v[60], v[61], v[62]] : null,
     white: (v[71] ?? 0) > 0 ? Math.max(v[71], 1) : 0,
@@ -1722,14 +1722,19 @@ function withCode(material) {
   return material;
 }
 
-const GLOW_MENDED = /* glsl */ `
+const glowMended = (cap) => /* glsl */ `
+  const float glowCap = ${glslFloat(cap)};
   vec3 mended(vec3 c) {
     uvec3 bits = floatBitsToUint(c);
     return mix(uintBitsToFloat(min(bits, uvec3(0x46800000u))), vec3(0.0), greaterThan(bits, uvec3(0x7f800000u)));
   }
+  vec3 capped(vec3 c, float cap) {
+    float top = max(c.r, max(c.g, c.b));
+    return top > cap ? c * (cap / top) : c;
+  }
   vec3 mendedAt(sampler2D map, vec2 uv) {
     vec3 c = texture2D(map, uv).rgb;
-    if (all(lessThanEqual(floatBitsToUint(c), uvec3(0x45800000u)))) return c;
+    if (all(lessThanEqual(floatBitsToUint(c), uvec3(floatBitsToUint(0.25 * glowCap))))) return c;
     ivec2 last = textureSize(map, 0) - 1;
     vec2 at = uv * vec2(last + 1) - 0.5;
     vec2 first = floor(at);
@@ -1737,16 +1742,16 @@ const GLOW_MENDED = /* glsl */ `
     for (int k = 0; k < 4; k++) {
       ivec2 go = ivec2(k & 1, k >> 1);
       vec2 w = mix(1.0 - (at - first), at - first, vec2(go));
-      c += w.x * w.y * mended(texelFetch(map, clamp(ivec2(first) + go, ivec2(0), last), 0).rgb);
+      c += w.x * w.y * capped(mended(texelFetch(map, clamp(ivec2(first) + go, ivec2(0), last), 0).rgb), glowCap);
     }
     return c;
   }
 `;
 
-function mendGlow(bloom) {
+function mendGlow(bloom, cap) {
   const filter = bloom.materialHighPassFilter;
   filter.fragmentShader = filter.fragmentShader
-    .replace("void main()", `${GLOW_MENDED}\nvoid main()`)
+    .replace("void main()", `${glowMended(cap)}\nvoid main()`)
     .replace("texture2D( tDiffuse, vUv )", "vec4( mendedAt( tDiffuse, vUv ), 1.0 )");
 }
 
@@ -1767,7 +1772,7 @@ function softGlow(bloom, glow) {
       uniform float glowScale;
       uniform float glowBloom;
       varying vec2 vUv;
-      ${GLOW_MENDED}
+      ${glowMended(glow.cap)}
       void main() {
         vec3 c = mendedAt(tDiffuse, vUv);
         float picked = max(smoothstep(luminosityThreshold, luminosityThreshold + glowScale, max(c.r, max(c.g, c.b))), glowBloom);
@@ -1930,7 +1935,7 @@ class GodotGlowPass extends Pass {
         uniform float exposure;
         uniform vec3 glowset;
         varying vec2 vUv;
-        ${GLOW_MENDED}
+        ${glowMended(glow.cap)}
         void main() {
           const float taps[5] = float[5](0.2024, 0.1790, 0.1240, 0.0672, 0.0285);
           const vec3 luma = vec3(0.299, 0.587, 0.114) / 12.0;
@@ -2174,18 +2179,19 @@ class CompatPass extends Pass {
           uniform float addsOn;
           uniform vec2 pixel;
           ${COMPAT_COMMON}
-          ${GLOW_MENDED}
+          ${glowMended(spec.glow.cap)}
           vec3 codeAt(ivec2 at) { return roundEven(code(mended(texelFetch(source, at, 0).rgb)) + addsOn * texelFetch(adds, at, 0).rgb); }
           void main() { ${main} }`,
       });
     this.filter = material(`
       ivec2 last = textureSize(source, 0) - 1;
       ivec2 at = ivec2(gl_FragCoord.xy) * 2;
+      float cap = 269.81625 * pow(max(glowCap * godotExposure, 0.0), 0.416666667);
       vec3 sum = vec3(0.0);
       for (int y = -1; y <= 2; y++) {
         for (int x = -1; x <= 2; x++) {
           float w = (x == 0 || x == 1) && (y == 0 || y == 1) ? 1.25 : 0.25;
-          sum += w * codeAt(clamp(at + ivec2(x, y), ivec2(0), last));
+          sum += w * max(roundEven(capped(codeAt(clamp(at + ivec2(x, y), ivec2(0), last)) + 14.06625, cap) - 14.06625), 0.0);
         }
       }
       vec3 c = sum / 2046.0;
@@ -5821,7 +5827,7 @@ export function createLook(canvasHost, materials = {}, values) {
   const godot = soft && spec.glow.style === 1 ? new GodotGlowPass(spec.glow, spec.white > 0 ? spec.white * 0.6 * 1.8 : 1) : null;
   const bloom = spec.compat || godot ? null : new UnrealBloomPass(new THREE.Vector2(1, 1), soft ? spec.glow.intensity : spec.bloom.strength, spec.bloom.radius, spec.bloom.threshold);
   if (bloom && soft) softGlow(bloom, spec.glow);
-  else if (bloom) mendGlow(bloom);
+  else if (bloom) mendGlow(bloom, spec.glow.cap);
   if (!spec.compat) {
     composer.addPass(godot ?? bloom);
     if (spec.finish) composer.addPass(finishPass(spec.finish));
