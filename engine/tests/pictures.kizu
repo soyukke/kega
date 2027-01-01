@@ -1,0 +1,77 @@
+import probe::engine;
+import std;
+
+fn expect(ok: bool, label: []u8) -> bool {
+    if !ok {
+        print(label);
+    }
+    return ok;
+}
+
+fn keeps_every_picture() -> bool {
+    var pictures = engine::new_pictures();
+    defer pictures.deinit();
+    var name = [8]u8{};
+    for 0..3000 |k| {
+        name[0] = cast<u8>(k % 256);
+        name[1] = cast<u8>(k / 256);
+        let bytes = name.as_bytes();
+        let mark = engine::picture_mark(bytes, false);
+        if engine::picture_seen(pictures, mark) != 0 {
+            return expect(false, "two pictures share a mark");
+        }
+        engine::keep_picture(var pictures, mark, cast<usize>(k + 1));
+    }
+    for 0..3000 |k| {
+        name[0] = cast<u8>(k % 256);
+        name[1] = cast<u8>(k / 256);
+        let bytes = name.as_bytes();
+        if engine::picture_seen(pictures, engine::picture_mark(bytes, false)) != cast<usize>(k + 1) {
+            return expect(false, "a kept picture was forgotten");
+        }
+    }
+    return true;
+}
+
+fn tells_every_byte() -> bool {
+    var body = [103]u8{};
+    var clear: u64 = 0;
+    {
+        let bytes = body.as_bytes();
+        clear = engine::picture_mark(bytes, false);
+        if !expect(engine::picture_mark(bytes, false) != engine::picture_mark(bytes, true), "color and data share a mark") {
+            return false;
+        }
+        if !expect(engine::picture_mark(bytes, false) != engine::picture_mark(bytes[0..102], false), "the size is not in the mark") {
+            return false;
+        }
+    }
+    for 0..103 |k| {
+        body[k] = 1;
+        {
+            let bytes = body.as_bytes();
+            if engine::picture_mark(bytes, false) == clear {
+                return expect(false, "a changed byte kept the mark");
+            }
+        }
+        body[k] = 0;
+    }
+    return true;
+}
+
+fn skips_missing_textures() -> bool {
+    var pictures = engine::new_pictures();
+    defer pictures.deinit();
+    let mark = engine::picture_mark("kega", false);
+    engine::keep_picture(var pictures, mark, 0);
+    engine::keep_picture(var pictures, mark, 7);
+    return expect(engine::picture_seen(pictures, mark) == 7, "a picture that was not made hides the next one");
+}
+
+pub fn main() -> std::process::ExitStatus {
+    if !keeps_every_picture() or !tells_every_byte() or !skips_missing_textures() {
+        return std::process::ExitStatus::Failure;
+    }
+    print("pictures ok");
+    return std::process::ExitStatus::Success;
+}

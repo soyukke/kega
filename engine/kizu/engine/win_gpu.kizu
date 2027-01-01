@@ -4146,7 +4146,7 @@ fn win_skin(gpu: WinGpu, at: usize, size: i64, is_linear: bool) -> usize {
     return view;
 }
 
-fn win_open_model(var gpu: WinGpu, id: i64, at: usize, length: i64) -> void {
+fn win_open_model(var gpu: WinGpu, id: i64, at: usize, length: i64, var pictures: Pictures) -> void {
     var entries = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<ModelEntry>>(gpu.meshes.entries), gpu.meshes.capacity);
     if length < 24 {
         return;
@@ -4165,22 +4165,6 @@ fn win_open_model(var gpu: WinGpu, id: i64, at: usize, length: i64) -> void {
     if word(bytes, 0) != 1213418827 or (version < 1 or version > 4) or image_at > length or vertices == 0 or indices == 0 or !reserve_materials(var gpu.meshes, parts) {
         return;
     }
-    var skins = [256]usize{};
-    for 0..images |k| {
-        if image_at + 4 > length {
-            break;
-        }
-        let raw_size = word(bytes, image_at);
-        let is_linear = version >= 3 and raw_size >= 2147483648;
-        let size = raw_size % 2147483648;
-        if image_at + 4 + size > length {
-            break;
-        }
-        if k < 255 {
-            skins[k] = win_skin(gpu, at + cast<usize>(image_at + 4), size, is_linear);
-        }
-        image_at = image_at + 4 + (size + 3) / 4 * 4;
-    }
     let points = win_structured(gpu.device, vertex_bytes / 4, 4, at + cast<usize>(vertices_at));
     entries[id].verts = win_buffer_view(gpu.device, points, vertex_bytes / 4);
     win_release(points);
@@ -4194,10 +4178,28 @@ fn win_open_model(var gpu: WinGpu, id: i64, at: usize, length: i64) -> void {
         win_release(entries[id].index);
         entries[id].verts = 0;
         entries[id].index = 0;
-        for 0..math::min<i64>(images, 255) |k| {
-            win_release(skins[k]);
-        }
         return;
+    }
+    var skins = [256]usize{};
+    for 0..images |k| {
+        if image_at + 4 > length {
+            break;
+        }
+        let raw_size = word(bytes, image_at);
+        let is_linear = version >= 3 and raw_size >= 2147483648;
+        let size = raw_size % 2147483648;
+        if image_at + 4 + size > length {
+            break;
+        }
+        if k < 255 {
+            let mark = picture_mark(bytes[image_at + 4..image_at + 4 + size], is_linear);
+            skins[k] = picture_seen(pictures, mark);
+            if skins[k] == 0 {
+                skins[k] = win_skin(gpu, at + cast<usize>(image_at + 4), size, is_linear);
+                keep_picture(var pictures, mark, skins[k]);
+            }
+        }
+        image_at = image_at + 4 + (size + 3) / 4 * 4;
     }
     entries[id].vert_count = vertices;
     entries[id].morph_count = 0;
@@ -4217,23 +4219,33 @@ fn win_open_model(var gpu: WinGpu, id: i64, at: usize, length: i64) -> void {
     model_parts(var gpu.meshes, id, bytes, skins);
 }
 
-pub fn win_load_models(var gpu: WinGpu, names: fn(i64) -> []u8, count: i64) -> void {
-    if !reserve_models(var gpu.meshes, count) { return; }
-    let entries = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const ModelEntry>>(gpu.meshes.entries), gpu.meshes.capacity);
+pub fn win_begin_models(var gpu: WinGpu, count: i64) -> bool {
+    if !reserve_models(var gpu.meshes, count) { return false; }
     var token = [1]WinOut{ WinOut { value: 0 } };
     let input = [1]WinGdiplusInput{ WinGdiplusInput { version: 1, callback: 0, no_thread: 0, no_codecs: 0 } };
     // SAFETY: input is a GdiplusStartupInput; the output may be null when the background thread is kept.
     unsafe GdiplusStartup(ffi_mut_slot_ptr<WinOut>(var token), ffi_slot_ptr<WinGdiplusInput>(input), 0);
+    return true;
+}
+
+pub fn win_load_model(var gpu: WinGpu, name: []u8, id: i64, var pictures: Pictures) -> void {
+    let entries = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const ModelEntry>>(gpu.meshes.entries), gpu.meshes.capacity);
+    if mem::len(name) == 0 or entries[id].verts != 0 {
+        return;
+    }
+    let loaded = win_asset("meshes", name, ".mesh");
+    if loaded.data != 0 {
+        win_open_model(var gpu, id, loaded.data, loaded.size, var pictures);
+        win_free(loaded);
+    }
+}
+
+pub fn win_load_models(var gpu: WinGpu, names: fn(i64) -> []u8, count: i64) -> void {
+    if !win_begin_models(var gpu, count) { return; }
+    var pictures = new_pictures();
+    defer pictures.deinit();
     for 0..count |id| {
-        let name = names(id);
-        if mem::len(name) == 0 or entries[id].verts != 0 {
-            continue;
-        }
-        let loaded = win_asset("meshes", name, ".mesh");
-        if loaded.data != 0 {
-            win_open_model(var gpu, id, loaded.data, loaded.size);
-            win_free(loaded);
-        }
+        win_load_model(var gpu, names(id), id, var pictures);
     }
 }
 

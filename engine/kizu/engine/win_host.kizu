@@ -788,6 +788,66 @@ fn win_fit_swap(var win: Win, width: i64, height: i64) -> void {
     win.swap_height = height;
 }
 
+fn win_loading_bar(win: Win, part: f64) -> void {
+    var iid = [4]u32{ 1863690994, 1317655048, 2504570010, 2622477109 };
+    let iid_view = iid.as_slice();
+    let buffer = win_make2(win.swap, 9, 0, win_address_u32(iid_view));
+    if buffer == 0 {
+        return;
+    }
+    let width = win.swap_width * 3 / 10;
+    let height = math::min<i64>(math::max<i64>(win.swap_height / 240, 2), 16);
+    let left = (win.swap_width - width) / 2;
+    let top = (win.swap_height - height) / 2;
+    let split = cast<i64>(cast<f64>(width) * part);
+    var row = [1024]u32{};
+    for 0..2 |tone| {
+        var from = if tone == 0 { 0 } else { split };
+        let to = if tone == 0 { split } else { width };
+        let color: u32 = if tone == 0 { 4291546078 } else { 4280756275 };
+        for 0..1024 |k| {
+            row[k] = color;
+        }
+        let row_view = row.as_slice();
+        while from < to {
+            let next = math::min<i64>(from + 64, to);
+            let box = [6]u32{ cast<u32>(left + from), cast<u32>(top), 0, cast<u32>(left + next), cast<u32>(top + height), 1 };
+            let box_view = box.as_slice();
+            win_call6(win.gpu.context, 48, buffer, 0, win_address_u32(box_view), win_address_u32(row_view), 256, 0);
+            from = next;
+        }
+    }
+    win_release(buffer);
+}
+
+fn win_loading(var win: Win, var due: f64, done: i64, total: i64) -> bool {
+    if win_now() < due {
+        return true;
+    }
+    due = win_now() + 0.05;
+    win_pump_loading(win.window);
+    if !win_alive(win.window) {
+        return false;
+    }
+    win_measure(var win.window);
+    let width = cast<i64>(win.window.width + 0.5);
+    let height = cast<i64>(win.window.height + 0.5);
+    if win_hidden(win.window) or width < 8 or height < 8 {
+        return true;
+    }
+    win_fit_swap(var win, width, height);
+    if win.target == 0 {
+        return true;
+    }
+    let back = [4]f32{ 0.03, 0.034, 0.045, 1.0 };
+    let back_view = back.as_slice();
+    win_call2(win.gpu.context, 50, win.target, win_address_f32(back_view));
+    win_loading_bar(win, cast<f64>(done) / cast<f64>(total));
+    win_call2(win.swap, 8, 0, 0);
+    win_show_window(var win.window);
+    return true;
+}
+
 pub fn win_use_languages(var win: Win, ja: fn(i64) -> []u8, en: fn(i64) -> []u8) -> void {
     let texts = baked_texts(ja, en);
     win_use_texts(var win, texts);
