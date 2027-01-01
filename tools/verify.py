@@ -254,6 +254,7 @@ def write_fmt(game, kizu):
 
 
 SAMPLE_FILES = ("tests/app.mjs", "tests/core/state_test.kizu", "replays/*.json", "machines.json", "states.json")
+SAMPLE_RULES = "src/core/state.kizu"
 SAMPLE_STEPS = ("core", "test", "states", "replays", "trace", "mbt", "code")
 
 
@@ -269,6 +270,9 @@ def sample_leftovers(game):
         text = re.sub(r"(\.\./)+(kega/)?|\s", "", path.read_text(encoding="utf-8"))
         return re.sub("|".join(map(re.escape, names)), "@", text, flags=re.I)
 
+    written = folder / SAMPLE_RULES
+    if not written.is_file() or plain(written) == plain(ROOT / "engine/template" / SAMPLE_RULES):
+        return []
     left = []
     for pattern in SAMPLE_FILES:
         for path in sorted(folder.glob(pattern)):

@@ -235,7 +235,11 @@ def main():
             core_test_file.write_text(original_test.replace("admitted.moves == 15", "admitted.moves == 999"), encoding="utf-8")
             assert_fail_with(repo, command, "admitted after hurt", "broken core assertion (--core)")
             assert_fail_with(repo, ("verify", "my-sample"), "verify: core FAIL", "broken core assertion (normal verify with warm cache)")
+            if "テンプレート (hello) のまま" in combined(run_kega(repo, *command)):
+                raise SystemExit("core-separation: a game with the sample's own rules must not be told to rewrite its checks")
+            state_file.write_text(original_state.replace("return hash;", "return hash + 1;"), encoding="utf-8")
             assert_fail_with(repo, command, "tests/app.mjs・replays/admitted.json", "the files left from the sample are named")
+            state_file.write_text(original_state, encoding="utf-8")
         finally:
             core_test_file.write_text(original_test, encoding="utf-8")
 
