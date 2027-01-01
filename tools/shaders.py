@@ -148,7 +148,8 @@ def prepare(game, out):
     out.mkdir()
     engine = Path(__file__).resolve().parents[1] / "engine/kizu"
     if (game / "src").is_dir():
-        (out / "src").symlink_to((game / "src").resolve())
+        # WHY: @embed_file refuses a path whose real place is outside the package, so src is a copy.
+        shutil.copytree(game / "src", out / "src")
     toml = (game / "kizu.toml").read_text(encoding="utf-8")
 
     def relocate(match):
