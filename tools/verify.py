@@ -18,6 +18,7 @@ Chrome / Playwright WebKit の操作、Web の初回読み込み予算、Web の
 
 ルールは 1 つの JSON で、kind ごとに次を書く。どれも id・message (直し方) と、root (kega か game)・files・exclude (glob) を持つ。
   pattern    pattern (正規表現) がコードの行に出たら落とす (コメントと文字列は見ない)。bad と good (落ちる例と通る例) も書き、毎回確かめる
+             unless (正規表現) も書くと、files のどこかに unless の行があるゲームは落とさない (pattern を使うなら unless の扱いも要る、という組)。good は両方に当たる例にする
   fmt        kizu fmt で変わるファイルを落とす。exclude に書いたファイルが整ったら、exclude から消すよう落とす
   generated  command (game の dir で流す) を流して outputs が変わったら落とし、元に戻す
   command    command (game の dir で流す。root が kega なら kega の根で) が失敗したら、出力を添えて落とす。
@@ -163,13 +164,18 @@ def check_pattern(rule, game, excluded, say):
             return
     if not matched(rule["pattern"], rule["bad"]):
         say(rule["id"], f"bad の例が落ちない: {rule['bad']}")
-    if matched(rule["pattern"], rule["good"]):
-        say(rule["id"], f"good の例が落ちる: {rule['good']}")
+    unless = rule.get("unless")
+    if unless and matched(unless, rule["bad"]):
+        say(rule["id"], f"bad の例が unless に当たって落ちない: {rule['bad']}")
+    if matched(rule["pattern"], rule["good"]) != bool(unless) or (unless and not matched(unless, rule["good"])):
+        say(rule["id"], f"good の例が合わない: {rule['good']}")
     base, found, skip = targets(rule, game, excluded)
     if not found:
         if rule.get("optional"):
             return
         say(rule["id"], f"当たるファイルが無い: {rule['files']}")
+    if unless and any(matched(unless, line) for path in found if path not in skip for line in path.read_text().splitlines()):
+        return
     for path in found:
         if path in skip:
             continue

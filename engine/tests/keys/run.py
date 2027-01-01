@@ -76,6 +76,9 @@ WIN = [
 ]
 
 
+ALT_GR = ("AltGr symbol (@ on a German keyboard) is still typed", (81, 0x10, CTRL | ALT, 0), [(KEY, 64, CTRL | ALT)], 0)
+
+
 def mac_flags(mods):
     return sum(flag for bit, flag in MAC_FLAGS.items() if mods & bit)
 
@@ -117,7 +120,7 @@ def package(work, fake):
     shutil.copy(HERE / "main.kizu", src / "main.kizu")
     shutil.copy(HERE / "probe.kizu", src / "engine/zz_keys_probe.kizu")
     (src / "cases").mkdir()
-    (src / "cases/cases.kizu").write_text(table("mac", mac_cases(), 3) + table("win", win_cases(), 4))
+    (src / "cases/cases.kizu").write_text(table("mac", mac_cases(), 3) + table("win", win_cases() + [ALT_GR] * fake, 4))
     if fake:
         shutil.copy(HERE / "fake_win32.kizu", src / "cases/fake_win32.kizu")
         for name in ("win_window.kizu", "zz_keys_probe.kizu"):
@@ -156,7 +159,7 @@ def main():
             exe = work / "probe"
             subprocess.run([kizu, "build", "--target", "native", "-o", str(exe), str(package(work / "mac", True))], check=True)
             out = subprocess.run([str(exe)], check=True, capture_output=True, text=True).stdout
-            check(out, [("mac", mac_cases()), ("windows (stand-in)", win_cases())])
+            check(out, [("mac", mac_cases()), ("windows (stand-in)", win_cases() + [ALT_GR])])
         if "--windows" in sys.argv:
             mingw = os.environ.get("LLVM_MINGW") or next((str(p) for root in (ROOT / "build/toolchain", Path.home() / ".local/opt") for p in sorted(root.glob("llvm-mingw-*")) if p.is_dir()), "")
             env = {**os.environ, "PATH": f"{mingw}/bin:{os.environ['PATH']}"} if mingw else os.environ
