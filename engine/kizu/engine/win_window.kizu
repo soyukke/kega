@@ -1116,6 +1116,30 @@ fn signed16(v: i64) -> i64 {
     return v;
 }
 
+fn vk_shift() -> i32 {
+    return 16;
+}
+
+fn vk_control() -> i32 {
+    return 17;
+}
+
+fn vk_menu() -> i32 {
+    return 18;
+}
+
+fn vk_delete() -> i32 {
+    return 46;
+}
+
+fn vk_lwin() -> i32 {
+    return 91;
+}
+
+fn vk_rwin() -> i32 {
+    return 92;
+}
+
 fn key_down_now(key: i32) -> bool {
     // SAFETY: plain call. 上の bit が立っていれば押されている。
     return unsafe GetKeyState(key) < 0;
@@ -1160,23 +1184,8 @@ fn win_key_pressed(var w: WinWindow, msg: WinMsg, var events: Events) -> void {
     if key != 0 {
         let vk = cast<i64>(msg.wparam % 256);
         w.down_keys[vk] = key;
-        var shift = 0;
-        if key_down_now(16) {
-            shift = 1;
-        }
-        var alt = 0;
-        if key_down_now(18) {
-            alt = 2;
-        }
-        var ctrl = 0;
-        if key_down_now(17) {
-            ctrl = 4;
-        }
-        var meta = 0;
-        if key_down_now(91) or key_down_now(92) {
-            meta = 8;
-        }
-        push_event(var events, 1, key, shift + alt + ctrl + meta, 0);
+        let meta = key_down_now(vk_lwin()) or key_down_now(vk_rwin());
+        push_event(var events, 1, key, key_mods(key_down_now(vk_shift()), key_down_now(vk_menu()), key_down_now(vk_control()), meta), 0);
     }
 }
 
@@ -1194,7 +1203,7 @@ fn win_key_of(msg: WinMsg) -> i64 {
     if vk == 8 or vk == 9 or vk == 16 or vk == key_f11() {
         return vk;
     }
-    if vk == 46 {
+    if vk == cast<i64>(vk_delete()) {
         return key_delete();
     }
     if vk >= 37 and vk <= 40 {
@@ -1207,8 +1216,9 @@ fn win_key_of(msg: WinMsg) -> i64 {
     let state_at = win_mut_address_u8(var state_view);
     // SAFETY: state is 256 bytes.
     unsafe GetKeyboardState(state_at);
-    if state_view[18] < 128 {
-        state_view[17] = 0;
+    let alt_gr = state_view[cast<i64>(vk_menu())] >= 128;
+    if !alt_gr {
+        state_view[cast<i64>(vk_control())] = 0;
     }
     let scan = cast<u32>((msg.lparam / 65536) % 256);
     // SAFETY: state is 256 bytes; typed has room for 4 UTF-16 units. flags 4 keeps the keyboard state unchanged.

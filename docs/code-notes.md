@@ -118,8 +118,7 @@ host からロジックへの入力。host は毎フレーム、起きた入力�
 舞台の幅を同じ単位で数えたもの (16:9 なら 1778)。
 ```
 
-- `event_key`: キーを押した (a はキーの番号: key_*、b は Shift を押していれば 1、Alt (Mac は ⌥) なら 2、Ctrl なら 4、Meta (Mac は ⌘、Windows は Windows キー) なら 8 を足した数。`key_has_shift(b)`・`key_has_alt(b)`・`key_has_ctrl(b)`・`key_has_meta(b)` で読み、やり直しなどのショートカットは Ctrl か Meta の `key_has_primary(b)` で見る)。Ctrl・Meta だけを押しても届かない。`key_f11` は Mac・Windows だけに届く (Web はブラウザが自分の全画面に使うので送らない)。Windows の Alt+Enter は WM_SYSKEYDOWN で来るので、Enter だけ通す。
-- Web の `bindKeyboard`: Ctrl・Meta と Z・Y だけは、ゲームに渡すときにブラウザの既定の動きを止める (Safari の ⌘Z は閉じたタブを戻し、Chrome の ⌘Y は履歴を開く)。コピー・再読み込み・タブの操作などはブラウザに残す。macOS のブラウザは ⌘ を押している間に離したキーの keyup を送らないので、⌘ と一緒に押したキーは ⌘ を離した時に離したことにする (検査は `engine/tests/host_notes.mjs`)。
+- `event_key`: キーを押した (a はキーの番号: key_*、b は `key_has_*` で読む)。`key_f11` は Mac・Windows だけに届く (Web はブラウザが自分の全画面に使うので送らない)。Windows の Alt+Enter は WM_SYSKEYDOWN で来るので、Enter だけ通す。
 - `event_button`: 画面のボタンを押した (a はゲームが UI コマンドに付けたボタンの番号)。
 - `event_pointer_move`: ポインタ (マウス・指) が動いた。a, b は画面の座標、c は押している間 1 (ボタンの上で押した指が動いても 1 なので、「押さずに動いたらマウス」と推測しなくてよい)。
 - `event_pointer_kind`: ポインタの種類が変わった (a は `pointer_kind_mouse`・`pointer_kind_touch`・`pointer_kind_pen`)。Web は `PointerEvent.pointerType`、Roblox は `UserInputType`、Mac・Windows は始めに 1 度マウスと送る。Web は、指が主の端末 (`matchMedia` の `(hover: none)` と `(pointer: coarse)` がどちらも真) なら、最初のコマより前に 1 度、指と送る (`?at`・`?record` でも同じ。`?verify` の App と、App を作り直す `?dev` には送らず、次に触った時に届く)。送った種類は覚えていて、同じ種類を 2 度送らない (`createPointerKind`。検査は `engine/tests/pointer_kind.mjs` と、本物のブラウザの `engine/tests/stage_pixels/web.py`)。ゲームは `PointerKind` に `pointer_kind_event` で入れ、`pointer_is_touch` で読む。
@@ -161,7 +160,6 @@ host からロジックへの入力。host は毎フレーム、起きた入力�
 - `feature_rumble`: コントローラーを振動させられる (2048。`note_rumble`)。host が振動の口を持つ時に立てる: Windows は `XInputSetState` が取れた時、Mac は GCController に `haptics` があり CoreHaptics を読めた時 (macOS 11 から)、Web は `Gamepad.prototype` に `vibrationActuator` がある時 (`?record`・`?at`・`?verify` を除く)、Roblox はいつも。headless は立てない。つないだパッド自体に振動が無いかは分からない (その時は host が何もしない) ので、ゲームはこれを見て設定の項目 (振動のオン・オフ) を出すかを決める。
 - `event_pcm_state`: 動的 PCM スロットの再生状態 (a スロット番号 0..15、b 現在位置 ms、c 1 再生中・0 一時停止/停止)。再生中は毎フレーム、それ以外は位置や再生状態が変わった時だけ届く (未使用スロットは送らない)。
 - `key_backspace`: キーの番号。文字と数字のキーは ASCII の大文字・数字と同じ番号 (key_letter / key_digit)。
-- `key_delete`: Delete キー (Mac は fn+Delete も)。Windows の VK_DELETE は 46 で `key_period` と重なるので、どの host も 127 に直して渡す。
 - `key_digit`: 数字のキー (0..9)。
 - `key_letter`: 文字のキー ("A" なら 0)。
 - `key_period`: 記号のキー: 打った文字の ASCII (33..126 の英数字以外) をそのまま渡す。キー配列によらない。 矢印の番号と重なる 37..40 (% & ' () は渡さない。よく使うものは名前を付けておく。
@@ -424,10 +422,8 @@ arm64 (AAPCS64) では、double 2〜4 個の構造体 (NSPoint・NSSize・NSRect
 - nextEventMatchingMask:untilDate:inMode:dequeue:
 - `studio_down`: ツールパネルを押した・引いた時の event の種類 (host の中だけ。App には渡さない)。
 - 舞台の外 (ツールパネル) を押した・引いた: ウィンドウの高さを 1000 とした位置で渡す。
-- ⌘Q だけは App に渡さずに終わる。ほかの ⌘ との組み合わせは渡す。
-- 修飾キーの bit は Shift 1 << 17・Control 1 << 18・Option 1 << 19・Command 1 << 20 (NSEventModifierFlag*)。
 - `is_symbol`: キーの番号 (engine の key_*)。文字と数字は打った文字から、ほかは Mac のキーの番号から。 記号 (ASCII の 33..126 の英数字以外。矢印の番号と重なる 37..40 は除く)。
-- 記号は Shift も込みで打った文字から (キー配列によらない)。Ctrl・⌘ を押していると `characters` が制御文字や Shift 抜きの文字になるので、その時は `charactersIgnoringModifiers` の記号を使う (検査は `engine/tests/keys`)。
+- 記号は Shift も込みで打った文字から (キー配列によらない)。
 
 ## engine/kizu/engine/menu.kizu
 
@@ -1311,8 +1307,7 @@ Windows の重ねる 2D で、回っていない矩形 (角丸・縦の薄れを
 - WM_MOUSEMOVE と WM_LBUTTONDOWN。
 - lParam の下の 16 bit が x、次の 16 bit が y (符号つき)。
 - 押しっぱなしの繰り返し (lParam の bit 30) は App に渡さない。
-- VK_SHIFT は 16、VK_CONTROL は 17、VK_MENU (Alt) は 18、VK_LWIN・VK_RWIN は 91・92。
-- `win_key_of`: キーの番号 (engine の key_*)。文字と数字は仮想キーから、記号は Shift も込みで打った文字から (キー配列によらない)。Ctrl を押していると ToUnicode が制御文字を返すので、Ctrl を外した状態で引く。Alt と一緒の時は外さない (AltGr は Ctrl+Alt で、外すと AltGr の記号が引けない)。検査は `engine/tests/keys` (`--windows` で Windows 機も)。
+- `win_key_of`: キーの番号 (engine の key_*)。文字と数字は仮想キーから、記号は Shift も込みで打った文字から (キー配列によらない)。
 - VK_LEFT・VK_UP・VK_RIGHT・VK_DOWN は engine の番号と同じ 37..40。
 - `win_japanese`: プレイヤーの言語が日本語か (表示の言語の主言語が LANG_JAPANESE 0x11)。
 - `win_bundled`: エクスプローラーから開かれたか (引数が無く、この exe のためだけに作られたコンソールにつながっている)。ターミナルから 動かす headless と分ける。開かれた時は、出てしまったコンソールのウィンドウを外す。

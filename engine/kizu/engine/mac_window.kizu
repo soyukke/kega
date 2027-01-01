@@ -455,8 +455,28 @@ fn wheel(o: Objc, var w: Window, event: usize, var events: Events) -> void {
     }
 }
 
+fn mac_flag_shift() -> usize {
+    return 131072;
+}
+
+fn mac_flag_ctrl() -> usize {
+    return 262144;
+}
+
+fn mac_flag_alt() -> usize {
+    return 524288;
+}
+
+fn mac_flag_meta() -> usize {
+    return 1048576;
+}
+
+fn mac_holds(flags: usize, flag: usize) -> bool {
+    return (flags / flag) % 2 == 1;
+}
+
 fn shift_changed(o: Objc, var w: Window, event: usize, var events: Events) -> void {
-    let held = (send0(o, event, c"modifierFlags") / 131072) % 2 == 1;
+    let held = mac_holds(send0(o, event, c"modifierFlags"), mac_flag_shift());
     if held == w.shift {
         return;
     }
@@ -484,8 +504,8 @@ fn key_released(o: Objc, var w: Window, event: usize, var events: Events) -> voi
 fn key_pressed(o: Objc, var w: Window, event: usize, var events: Events) -> void {
     let flags = send0(o, event, c"modifierFlags");
     let code = cast<usize>(get_u16(o, event, c"keyCode", 0));
-    let meta = cast<i64>((flags / 1048576) % 2);
-    if meta == 1 and code == 12 {
+    let meta = mac_holds(flags, mac_flag_meta());
+    if meta and code == 12 {
         w.quit = true;
         return;
     }
@@ -499,10 +519,10 @@ fn key_pressed(o: Objc, var w: Window, event: usize, var events: Events) -> void
     let key = key_of(o, event, code);
     if key != 0 {
         w.down_keys[cast<i64>(code % 256)] = key;
-        let shift = cast<i64>((flags / 131072) % 2);
-        let alt = cast<i64>((flags / 524288) % 2);
-        let ctrl = cast<i64>((flags / 262144) % 2);
-        push_event(var events, 1, key, shift + alt * 2 + ctrl * 4 + meta * 8, 0);
+        let shift = mac_holds(flags, mac_flag_shift());
+        let alt = mac_holds(flags, mac_flag_alt());
+        let ctrl = mac_holds(flags, mac_flag_ctrl());
+        push_event(var events, 1, key, key_mods(shift, alt, ctrl, meta), 0);
     }
 }
 
@@ -565,7 +585,7 @@ fn key_of(o: Objc, event: usize, code: usize) -> i64 {
         return ch;
     }
     let flags = send0(o, event, c"modifierFlags");
-    let shortcut = (flags / 262144) % 2 == 1 or (flags / 1048576) % 2 == 1;
+    let shortcut = mac_holds(flags, mac_flag_ctrl()) or mac_holds(flags, mac_flag_meta());
     if shortcut and is_symbol(ch) {
         return ch;
     }
