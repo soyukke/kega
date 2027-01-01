@@ -226,6 +226,52 @@ test("a bundle that breaks on the way goes on with its loose files", async t => 
   }
 });
 
+test("later sources are fetched in the written order, two at a time, and a broken one does not stop the rest", async t => {
+  t.mock.method(console,"warn",() => {});
+  const asked = [];
+  const wires = new Map();
+  let most = 0;
+  const ask = name => new Promise((done, fail) => {
+    asked.push(name);
+    wires.set(name, { done, fail });
+    most = Math.max(most, wires.size);
+  });
+  async function end(name, how = "done", value = undefined) {
+    wires.get(name)[how](value);
+    wires.delete(name);
+    await idle();
+    return asked.splice(0);
+  }
+  const pack = (url, models) => ({ url, models, decode: () => {
+    if (url === "one.bin") throw new Error("cannot unpack");
+    return new Map(models.map(name => [name, new ArrayBuffer(8)]));
+  } });
+  const signals = {};
+  const { later } = meshDelivery(base, splitFirst(["a","b","c","d","e","f"], []), [pack("two.bin", ["d"]), pack("one.bin", ["a","c"]), pack("six.bin", ["f"])]);
+  const settled = [];
+  const done = loadMeshSources(later, (id, name, bytes) => (bytes ? undefined : ask(`${name}.glb alone`)), {
+    hands: 2,
+    request(href, { signal }) {
+      signals[href.slice(base.length)] = signal;
+      return ask(href.slice(base.length));
+    },
+    settled: (id, name, error) => settled.push(error ? `no ${name}` : name),
+  });
+  await idle();
+  assert.deepEqual(asked.splice(0), ["two.bin","one.bin"]);
+  assert.deepEqual(await end("one.bin", "done", new Response()), ["a.glb alone"]);
+  assert.deepEqual(Object.values(signals).map(({ aborted }) => aborted), [false,true], "the rest of a bundle that cannot be unpacked is not read");
+  assert.deepEqual(await end("a.glb alone"), ["c.glb alone"]);
+  assert.deepEqual(await end("c.glb alone", "fail", new Error("bad file")), ["six.bin"]);
+  assert.deepEqual(await end("two.bin", "done", new Response()), ["b.glb"]);
+  assert.deepEqual(await end("b.glb", "done", new Response()), ["e.glb"]);
+  assert.deepEqual(await end("six.bin", "done", new Response()), []);
+  assert.deepEqual(await end("e.glb", "done", new Response(null, { status: 404 })), []);
+  await done;
+  assert.deepEqual(settled, ["a","no c","d","b","f","no e"]);
+  assert.equal(most, 2);
+});
+
 test("nothing is counted without a listener", async () => {
   let copies = 0;
   const { now } = meshDelivery(base, phases, [source]);

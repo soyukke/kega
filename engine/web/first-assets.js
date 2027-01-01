@@ -92,11 +92,29 @@ function sourceMeters(sources, tell) {
   }));
 }
 
-export async function loadMeshSources(sources, load, { settled, tell, request } = {}) {
+function turns(hands) {
+  const waiting = [];
+  let busy = 0;
+  return async (work) => {
+    if (busy < hands) busy += 1;
+    else await new Promise((go) => waiting.push(go));
+    try {
+      return await work();
+    } finally {
+      if (waiting.length > 0) waiting.shift()();
+      else busy -= 1;
+    }
+  };
+}
+
+export async function loadMeshSources(sources, load, { hands = Infinity, settled, tell, request = fetch } = {}) {
   const meters = sourceMeters(sources, tell);
-  await Promise.all(sources.map(async ({ href, decode, count, entries }, k) => {
+  const turn = turns(hands);
+  await Promise.all(sources.map(({ href, decode, count, entries }, k) => turn(async () => {
     const { heard, built } = meters[k];
-    const file = readFile(href, heard, request);
+    const stop = new AbortController();
+    const file = readFile(href, heard, (url) => request(url, { signal: stop.signal }));
+    const single = turns(Number.isFinite(hands) ? 1 : Infinity);
     let files;
     let alone;
     if (decode) {
@@ -108,6 +126,7 @@ export async function loadMeshSources(sources, load, { settled, tell, request } 
         files = unpacked;
       } catch (error) {
         console.warn(`Using individual GLB files for ${href}`, error);
+        stop.abort();
       }
     } else {
       alone = file.then((response) => response.arrayBuffer());
@@ -120,7 +139,7 @@ export async function loadMeshSources(sources, load, { settled, tell, request } 
           console.warn(`Retrying individual GLB for ${name}`, error);
         }
       }
-      return load(id, name, await alone);
+      return single(async () => load(id, name, await alone));
     }
     await Promise.all(entries.map(async ([id, name]) => {
       let lost;
@@ -133,7 +152,7 @@ export async function loadMeshSources(sources, load, { settled, tell, request } 
       }
       settled?.(id, name, lost);
     }));
-  }));
+  })));
 }
 
 export function meshResourceTracker() {
