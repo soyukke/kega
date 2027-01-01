@@ -39,9 +39,16 @@ async function listen(page) {
 }
 
 async function open(browser, options, query = "") {
-  const asked = {};
-  const wire = (name) => (asked[name] ??= Promise.withResolvers());
+  const wires = {};
+  const wire = (name) => (wires[name] ??= Promise.withResolvers());
+  const asked = [];
+  let now = 0;
+  let most = 0;
   const server = await serve(pageOf(PACKS, options), (name, response) => {
+    asked.push(name);
+    now += 1;
+    most = Math.max(most, now);
+    response.on("close", () => (now -= 1));
     wire(name).resolve(response);
     return true;
   });
@@ -50,11 +57,12 @@ async function open(browser, options, query = "") {
   page.on("pageerror", (error) => problems.push(String(error.stack || error)));
   await listen(page);
   await page.goto(server.url + query);
-  const answer = async (name, data = PACKS[name] ? pack(PACKS[name]) : glb(path.parse(name).name)) => (await wire(name).promise).writeHead(200, { "content-length": data.length }).end(data);
-  const lose = async (name) => (await wire(name).promise).writeHead(404).end();
+  const ask = (name) => Promise.race([wire(name).promise, new Promise((done, fail) => setTimeout(() => fail(new Error(`${name} is not asked for: ${asked}`)), 20000))]);
+  const answer = async (name, data = PACKS[name] ? pack(PACKS[name]) : glb(path.parse(name).name)) => (await ask(name)).writeHead(200, { "content-length": data.length }).end(data);
+  const lose = async (name) => (await ask(name)).writeHead(404).end();
   async function cut(name) {
     const data = pack(PACKS[name]);
-    const response = await wire(name).promise;
+    const response = await ask(name);
     response.writeHead(200, { "content-length": data.length }).write(data.subarray(0, data.length >> 1), () => response.destroy());
   }
   const heard = () => page.evaluate(() => window.apps.at(-1));
@@ -67,8 +75,9 @@ async function open(browser, options, query = "") {
     assert.deepEqual(problems, []);
     await page.close();
     server.close();
+    return { asked, most };
   }
-  return { page, answer, lose, cut, heard, told, close };
+  return { page, ask, answer, lose, cut, heard, told, close };
 }
 
 async function shoot(page, which, label) {
@@ -106,27 +115,30 @@ async function late(name, browser) {
     assert.equal(await apart(page, `${which} told`, `${which} last`), 0, `${name}: a mesh is drawn as soon as it is told`);
     assert.ok(await apart(page, `${which} told`, "bare") > 10000, `${name}: picture ${which} has its mesh`);
   }
-  await close();
+  assert.deepEqual(await close(), { asked: ["stone.glb", ...Object.keys(PACKS), "full.glb", "front.glb", "both.glb", "glass.glb", "cloth.glb"], most: 2 });
 }
 
 async function again(name, browser) {
   const { page, answer, lose, heard, told, close } = await open(browser, FIRST, "?dev");
   await answer("stone.glb");
   await page.waitForFunction(() => window.kegaDev?.getState().frame > 2, null, { timeout: 20000 });
-  await answer("a.bin");
+  for (const file of ["a.bin", "b.bin"]) await answer(file);
   await lose("glass.glb");
-  await told(...states(READY, "holes", "relief"), ...states(MISSING, "glass"));
+  await told(...states(READY, "holes", "relief", "full", "front", "both"), ...states(MISSING, "glass"));
   await page.evaluate(() => window.kegaDev.blank({ pauseAfter: false }));
   await page.waitForFunction(() => window.kegaDev.getState().frame > 2, null, { timeout: 20000 });
-  assert.deepEqual(sorted((await heard()).early), sorted([...states(MISSING, "glass"), ...states(COMING, "full", "front", "both", "odd", "cloth")]), `${name}: a new App is told what it cannot draw yet`);
-  for (const file of ["b.bin", "c.bin", "cloth.glb"]) await answer(file);
-  await told(...states(READY, "full", "front", "both", "odd", "cloth"));
+  assert.deepEqual(sorted((await heard()).early), sorted([...states(MISSING, "glass"), ...states(COMING, "odd", "cloth")]), `${name}: a new App is told what it cannot draw yet`);
+  for (const file of ["c.bin", "cloth.glb"]) await answer(file);
+  await told(...states(READY, "odd", "cloth"));
   await close();
 }
 
 async function quiet(name, browser, options, query) {
-  const { page, answer, heard, close } = await open(browser, options, query);
-  await Promise.all([...Object.keys(PACKS), "stone.glb", "glass.glb", "cloth.glb"].map((file) => answer(file)));
+  const { page, ask, answer, heard, close } = await open(browser, options, query);
+  const files = [...Object.keys(PACKS), "glass.glb", "cloth.glb"];
+  await answer("stone.glb");
+  await Promise.all(files.map(ask));
+  for (const file of files) await answer(file);
   await page.waitForFunction(() => window.apps?.at(-1).early, null, { timeout: 20000 });
   assert.deepEqual((await heard()).told, [], `${name}: nothing is told when everything is read before the start`);
   await close();

@@ -37,6 +37,7 @@ const ASPECT = 1778; // 舞台は 16:9 (高さ 1000 とした幅)
 const EVENT = { key: 1, button: 2, pointerMove: 3, pointerDown: 4, pointerLeave: 5, load: 6, aspect: 8, feature: 10, keyUp: 11, look: 12, pointerUp: 13, wheel: 14, wheelDelta: 27, capture: 15, padDown: 16, padUp: 17, padAxis: 18, padConnect: 19, language: 20, fullscreen: 21, pointerKind: 23, saveResult: 29, now: 34, stagePixels: 36, music: 38, inputFocus: 39, touchDown: 40, touchMove: 41, touchUp: 42, meshState: 44 };
 const FEATURE = { share: 1, image: 2, capture: 4, mesh: 8, model: 16, openUrl: 256 };
 const MESH_STATE = { coming: 0, ready: 1, missing: 2 };
+const LATER_MESH_HANDS = 2;
 const NOTE = { save: 1001, share: 1002, image: 1003, capture: 1004, language: 1005, fullscreen: 1006, openUrl: 1010 };
 const RECT = 1;
 const TEXT = 4;
@@ -205,7 +206,7 @@ export function bindKeyboard({ targetWindow, editor, takesKey = () => false, isC
 //   meshes?: メッシュの dir の URL (ロジックの mesh_name の <名前>.glb を始める前に全部読む。scene.kizu の add_mesh で描く),
 //   unusedMeshes?: 読まないメッシュの名前 (models で同じ物を自分で描くので要らない物),
 //   first?: { meshes?: [名前], sounds?: [名前] } (最初の画面で要るメッシュ・音。書いた種類は、この名前だけを読んでから始め、残りは
-//     最初のコマの後に裏で読む。音の名前は manifest の名前か曲の名前 (層を全部)。読み終わる前の物は描かない・鳴らさない
+//     最初のコマの後に裏で読む (模型は meshBundles に書いた順、次に番号の順に 2 本ずつ)。音の名前は manifest の名前か曲の名前 (層を全部)。読み終わる前の物は描かない・鳴らさない
 //     (模型が描けるようになったら event_mesh_state を送る)。?record・?at・?verify は全部を読んでから始める。書かない種類は今まで通り始める前に全部読む),
 //   models?: (scene) => 模型 (ゲームの模型を three.js の scene に置く物。毎フレーム begin → place / mark → finish の順に呼ぶ。
 //     place(id, kind, x, y, z, yaw, pitch, roll, color, bits, value)、mark(id, a, b, c, d, e)。数は scene.kizu と同じ単位),
@@ -1558,7 +1559,7 @@ export async function start(config) {
   function loadLater() {
     later ??= (async () => {
       const failed = [];
-      const meshesDone = loadMeshSources(delivery.later, loadModel(resources.later), { settled(id, name, error) {
+      const meshesDone = loadMeshSources(delivery.later, loadModel(resources.later), { hands: preview ? Infinity : LATER_MESH_HANDS, settled(id, name, error) {
         if (error) failed.push(`${name}: ${error.message}`);
         settleMesh(id, error ? MESH_STATE.missing : MESH_STATE.ready);
       } });
