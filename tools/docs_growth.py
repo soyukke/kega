@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """docs の合計が main より増えていないかを確かめる (ルール docs-no-growth)。足すなら同じ量を削る。
 
-数えるのは git の *.md のうち EXEMPT に無い物。比べる相手は main か origin/main との分かれ目で、HEAD に近い方。
+AGENTS.md は AGENTS_LIMIT バイトまで。数えるのは git の *.md のうち EXEMPT に無い物。比べる相手は main か origin/main との分かれ目で、HEAD に近い方。
 """
 
 import fnmatch
@@ -10,6 +10,8 @@ import sys
 from pathlib import Path
 
 EXEMPT = ("README.md", "AGENTS.md", ".github/*", "docs/adr/*", "docs/changes.md", "docs/tasks.md")
+
+AGENTS_LIMIT = 16384
 
 
 def git(root, *args):
@@ -40,6 +42,11 @@ def after(root):
 
 
 def main(root):
+    agents = root / "AGENTS.md"
+    size = agents.stat().st_size if agents.is_file() else 0
+    if size > AGENTS_LIMIT:
+        print(f"docs: AGENTS.md が上限の 16 KB を超えている ({size} バイト)。API 一覧や個別機能の説明は AGENTS.md に足さず、コード (engine/kizu/engine/*.kizu)・見本・./kega の usage・検査ルールの失敗文へ移して AGENTS.md を 16 KB 以下に削る", file=sys.stderr)
+        return 1
     base = fork_point(root)
     if base is None:
         print("docs: main が無いので飛ばす")

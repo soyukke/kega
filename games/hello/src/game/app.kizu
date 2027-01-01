@@ -83,9 +83,7 @@ pub struct App {
     pub bump_hurt: bool,
     pub bumped_at: f64,
     pub aspect: f64,
-    pub pointer_x: f64,
-    pub pointer_y: f64,
-    pub pointer_in: bool,
+    pub pointer: engine::Pointer,
     pub hover_button: i64,
     pub language: i64,
     pub fullscreen: bool,
@@ -125,9 +123,7 @@ pub fn new_app(avatar: bool) -> App {
         bump_hurt: false,
         bumped_at: 0.0,
         aspect: 0.0,
-        pointer_x: 0.0,
-        pointer_y: 0.0,
-        pointer_in: false,
+        pointer: engine::new_pointer(),
         hover_button: 0,
         language: 0,
         fullscreen: false,
@@ -169,9 +165,7 @@ pub fn init_app(var app: App, avatar: bool) -> void {
     app.bump_hurt = false;
     app.bumped_at = -10.0;
     app.aspect = 1778.0;
-    app.pointer_x = 0.0;
-    app.pointer_y = 0.0;
-    app.pointer_in = false;
+    app.pointer = engine::new_pointer();
     app.hover_button = -1;
     app.language = 0;
     app.fullscreen = false;
@@ -199,13 +193,8 @@ pub fn app_event(var app: App, kind: i64, a: i64, b: i64, c: i64) -> void {
     if engine::wall_clock_event(var app.now, kind, a, b) {
         return;
     }
-    if kind == engine::event_pointer_move() or kind == engine::event_pointer_down() {
-        app.pointer_x = cast<f64>(a);
-        app.pointer_y = cast<f64>(b);
-        app.pointer_in = true;
-    } else if kind == engine::event_pointer_leave() {
-        app.pointer_in = false;
-    } else if kind == engine::event_aspect() {
+    let _ = engine::pointer_event(var app.pointer, kind, a, b);
+    if kind == engine::event_aspect() {
         app.aspect = math::max<f64>(cast<f64>(a), 100.0);
         return;
     } else if kind == engine::event_load() {
@@ -445,7 +434,7 @@ fn read_log(var app: App, text: []u8) -> void {
     app.count = 0;
     for 0..mem::len(text) |i| {
         let ch = text[i];
-        if (ch == input_up() or ch == input_down() or ch == input_left() or ch == input_right()) and app.count < max_inputs() {
+        if input_known(ch) and app.count < max_inputs() {
             app.log[app.count] = ch;
             app.count = app.count + 1;
         }
@@ -565,8 +554,8 @@ fn paint(var app: App) -> void {
         engine::remember_buttons(var app.buttons, app.frame.overlay);
         return;
     }
-    if app.pointer_in {
-        app.hover_button = engine::button_at(app.buttons, app.pointer_x, app.pointer_y);
+    if app.pointer.inside {
+        app.hover_button = engine::button_at(app.buttons, app.pointer.stage_x, app.pointer.stage_y);
     }
     if app.hover_button >= 0 {
         app.frame.cursor = 1;

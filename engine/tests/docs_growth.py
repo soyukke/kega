@@ -49,6 +49,9 @@ def main():
         for name in ("README.md", "AGENTS.md", "docs/changes.md", "docs/tasks.md", "docs/adr/topic.md", "src/code.kizu"):
             write(name, 500)
         expect(0, "files that may grow")
+        write("AGENTS.md", 16385)
+        assert "16 KB" in expect(1, "AGENTS.md over its limit")
+        write("AGENTS.md", 500)
         write("docs/notes.md", 500)
         commit()
         git("update-ref", "refs/remotes/origin/main", "HEAD")

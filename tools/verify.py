@@ -233,6 +233,58 @@ def check_fmt(rule, game, excluded, kizu, say, cache=None):
         cache.finish(before, keys(pending), {**hits, **passed})
 
 
+def write_fmt(game, kizu):
+    real_kizu = os.environ.get("KEGA_KIZU") or kizu
+    ok = True
+    for _, rule in load_rules(game):
+        if rule.get("kind") != "fmt" or (rule.get("root") == "kega" and not game_dir(game).is_relative_to(ROOT)):
+            continue
+        _, found, skip = targets(rule, game, rule.get("exclude", []) + config_of(game).get("exclude", {}).get(rule["id"], []))
+        for path in found:
+            if path in skip:
+                continue
+            before = path.read_bytes()
+            done = subprocess.run([real_kizu, "fmt", "--write", str(path)], capture_output=True, text=True)
+            if done.returncode != 0:
+                ok = False
+                print(f"fmt: {place(path)}: {(done.stderr or done.stdout).strip()}", file=sys.stderr)
+            elif path.read_bytes() != before:
+                print(f"fmt: {place(path)}")
+    return ok
+
+
+SAMPLE_FILES = ("tests/app.mjs", "tests/core/state_test.kizu", "replays/*.json", "machines.json", "states.json")
+SAMPLE_STEPS = ("core", "test", "states", "replays", "trace", "mbt", "code")
+
+
+def sample_leftovers(game):
+    sample = ROOT / "games/hello"
+    folder = game_dir(game)
+    if folder.resolve() == sample.resolve():
+        return []
+    package = game.replace("-", "_")
+    names = sorted({"hello", game, package, package.replace("_", "")}, key=len, reverse=True)
+
+    def plain(path):
+        text = re.sub(r"(\.\./)+(kega/)?|\s", "", path.read_text(encoding="utf-8"))
+        return re.sub("|".join(map(re.escape, names)), "@", text, flags=re.I)
+
+    left = []
+    for pattern in SAMPLE_FILES:
+        for path in sorted(folder.glob(pattern)):
+            name = path.relative_to(folder)
+            source = next((base / name for base in (ROOT / "engine/template", sample) if (base / name).is_file()), None)
+            if source and plain(source) == plain(path):
+                left.append(str(name))
+    return left
+
+
+def tell_leftovers(game):
+    left = sample_leftovers(game)
+    if left:
+        print("テンプレート (hello) のまま残っている検査ファイルがあり、ルール変更に追従できていない。自分のゲームに合わせて書き直すか不要なリプレイを消す (更新コマンドは tools/verify.py・tools/tla.py の先頭): " + "・".join(left))
+
+
 def check_generated(rule, game, say):
     base = game_dir(game)
     before = {name: (base / name).read_bytes() for name in rule["outputs"]}
@@ -1755,6 +1807,8 @@ def _verify_all(raw_game, headless, kizu, version_ok, version_s, built_ok, ir_fi
         status = "ok" if ok else "FAIL"
         suffix = ", cached" if step in cache.hits else ""
         print(f"verify: {step} {status} ({secs} s{suffix})")
+    if any(not results[step][0] for step in order if step in SAMPLE_STEPS):
+        tell_leftovers(game)
     return all_ok
 
 
@@ -1777,6 +1831,8 @@ def main():
     if len(sys.argv) == 3 and sys.argv[1] == "ratchet":
         ratchet(named(sys.argv[2]))
         return
+    if len(sys.argv) == 4 and sys.argv[1] == "fmt":
+        sys.exit(0 if write_fmt(named(sys.argv[2]), sys.argv[3]) else 1)
     if len(sys.argv) == 3 and sys.argv[1] == "first-load":
         game = named(sys.argv[2])
         limit = config_of(game).get("budgets", {}).get("web_first_load_mb")
@@ -1795,6 +1851,8 @@ def main():
     if len(sys.argv) != 4 or sys.argv[1] not in ("rules", "core", "budgets", "states", "replays", "balance", "assets"):
         sys.exit(__doc__)
     done = {"rules": rules, "core": core, "budgets": budgets, "states": states, "replays": replays, "balance": balance, "assets": assets}[sys.argv[1]](named(sys.argv[2]), sys.argv[3])
+    if not done and sys.argv[1] == "core":
+        tell_leftovers(named(sys.argv[2]))
     sys.exit(0 if done else 1)
 
 

@@ -77,9 +77,7 @@ pub struct App {
     pub aspect: f64,
     pub center_x: f64,
     pub center_y: f64,
-    pub pointer_x: f64,
-    pub pointer_y: f64,
-    pub pointer_in: bool,
+    pub pointer: engine::Pointer,
     pub hover_button: i64,
     pub buttons: engine::Buttons,
     pub frame: engine::Frame,
@@ -109,9 +107,7 @@ pub fn new_app(avatar: bool) -> App {
         aspect: 0.0,
         center_x: 0.0,
         center_y: 0.0,
-        pointer_x: 0.0,
-        pointer_y: 0.0,
-        pointer_in: false,
+        pointer: engine::new_pointer(),
         hover_button: 0,
         buttons: engine::new_buttons(),
         frame: engine::new_frame(),
@@ -143,9 +139,7 @@ pub fn init_app(var app: App, avatar: bool) -> void {
     app.aspect = 1778.0;
     app.center_x = 889.0;
     app.center_y = 560.0;
-    app.pointer_x = 0.0;
-    app.pointer_y = 0.0;
-    app.pointer_in = false;
+    app.pointer = engine::new_pointer();
     app.hover_button = -1;
     app.buttons = engine::new_buttons();
     engine::reset_frame(var app.frame);
@@ -158,13 +152,10 @@ pub fn app_event(var app: App, kind: i64, a: i64, b: i64, c: i64) -> void {
         press_key(var app, a);
     } else if kind == engine::event_button() {
         press_button(var app, a);
-    } else if kind == engine::event_pointer_move() or kind == engine::event_pointer_down() {
-        app.pointer_x = cast<f64>(a);
-        app.pointer_y = cast<f64>(b);
-        app.pointer_in = true;
-        aim(var app);
-    } else if kind == engine::event_pointer_leave() {
-        app.pointer_in = false;
+    } else if engine::pointer_event(var app.pointer, kind, a, b) {
+        if app.pointer.inside {
+            aim(var app);
+        }
     } else if kind == engine::event_aspect() {
         app.aspect = math::max<f64>(cast<f64>(a), 100.0);
     } else if kind == engine::event_feature() {
@@ -177,12 +168,12 @@ pub fn app_event(var app: App, kind: i64, a: i64, b: i64, c: i64) -> void {
 }
 
 fn aim(var app: App) -> void {
-    if app.phase != phase_play() or engine::button_at(app.buttons, app.pointer_x, app.pointer_y) >= 0 {
+    if app.phase != phase_play() or engine::button_at(app.buttons, app.pointer.stage_x, app.pointer.stage_y) >= 0 {
         return;
     }
     let reach = cast<f64>(level_max());
-    let dx = math::clamp<f64>((app.pointer_x - app.center_x) / 200.0, -1.0, 1.0);
-    let dy = math::clamp<f64>((app.center_y - app.pointer_y) / 170.0, -1.0, 1.0);
+    let dx = math::clamp<f64>((app.pointer.stage_x - app.center_x) / 200.0, -1.0, 1.0);
+    let dy = math::clamp<f64>((app.center_y - app.pointer.stage_y) / 170.0, -1.0, 1.0);
     let level_x = cast<i64>(math::round<f64>(dx * reach));
     let level_z = cast<i64>(math::round<f64>(dy * reach));
     app.pending = tilt_code(level_x, level_z);
@@ -418,8 +409,8 @@ fn forget_pops(var app: App) -> void {
 fn paint(var app: App) -> void {
     engine::clear_frame(var app.frame);
     app.hover_button = -1;
-    if app.pointer_in {
-        app.hover_button = engine::button_at(app.buttons, app.pointer_x, app.pointer_y);
+    if app.pointer.inside {
+        app.hover_button = engine::button_at(app.buttons, app.pointer.stage_x, app.pointer.stage_y);
     }
     if app.hover_button >= 0 {
         app.frame.cursor = 1;
