@@ -23,7 +23,7 @@ function count() {
   }
 }
 
-async function open(browser, lost = "") {
+async function open(browser, lost = "", query = "") {
   const page = await browser.newPage({ viewport: { width: 640, height: 360 }, deviceScaleFactor: 1 });
   const errors = [];
   const told = [];
@@ -42,7 +42,8 @@ async function open(browser, lost = "") {
     return route.fulfill({ path: file });
   });
   await page.addInitScript(count);
-  await page.goto("http://localhost/index.html");
+  if (query) release();
+  await page.goto(`http://localhost/index.html${query}`);
   await page.waitForFunction(() => window.kegaLoaded, null, { timeout: 30000 }).catch((error) => {
     throw new Error(`${error.message}\n${errors.join("\n")}`);
   });
@@ -82,6 +83,8 @@ async function early(name, browser) {
   await shoot(page, BARE);
   const bare = await shoot(page, BARE);
   for (let set = 0; set < MISSING; set += 1) {
+    // WHY: an update of a glb that has not come answers false, and that picture shows a red mark.
+    if (SETS[set] !== "updated") assert.equal(apart(bare, await shoot(page, set * 2)), 0, `${name} ${SETS[set]}: a shape made under the number of a glb does not stand in for it`);
     assert.equal(apart(bare, await shoot(page, set * 2 + 1)), 0, `${name} ${SETS[set]}: nothing is drawn, and an update is kept, before the glb comes`);
   }
   const plain = await shoot(page, MISSING * 2);
@@ -108,6 +111,18 @@ async function early(name, browser) {
   assert.deepEqual(told, [900], `${name}: a missing glb is told once`);
   assert.deepEqual(errors, []);
   await page.close();
+  return shots;
+}
+
+async function whole(name, browser, shots) {
+  const { page, errors } = await open(browser, "", "?whole");
+  for (const [set, title] of SETS.entries()) {
+    await shoot(page, BARE);
+    const far = apart(shots[set * 2], await shoot(page, set * 2));
+    assert(far <= 8, `${name} ${title}: a shape made under the number of a glb takes its place in ${far} pixels`);
+  }
+  assert.deepEqual(errors, []);
+  await page.close();
 }
 
 async function broken(name, browser) {
@@ -128,7 +143,8 @@ async function broken(name, browser) {
   for (const [name, launch] of kinds) {
     const browser = await launch();
     try {
-      await early(name, browser);
+      const shots = await early(name, browser);
+      await whole(name, browser, shots);
       await broken(name, browser);
     } finally {
       await browser.close();
