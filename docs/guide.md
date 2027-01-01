@@ -331,6 +331,36 @@ await start({
 - host.js が届くまでは何も知らせられない (遅い回線では起動の 3 分の 1 ほど)。その間も動かすには、頁のインラインの script で `new PerformanceObserver` に `resource` を数えさせ、届いたファイルの数を表示の始めの 3 割に当て、`onProgress` が来たら `ratio + (1 - ratio) * 0.3` に替える。
 - 起動を速くするには、`web/index.html` の importmap の後に `<link rel="modulepreload" href="./engine/host.js">` のように、始めに読むモジュールと `<link rel="preload" as="fetch" crossorigin href="./dist/app.wasm">` を並べる。HTML を読んだ時に全部を取りに行くので、モジュールの import をたどる往復が無くなる。大きい `look.js` と three.js には `fetchpriority="low"` を付け、先に要る wasm と host を通す。書体は並べない (wasm の届くのが遅れ、かえって遅くなる)。
 
+## Web で後から読む模型と音 (`config.first`)
+
+最初の画面に要らない模型と音は、始めた後に裏で読める。
+
+```js
+await start({
+  ...,
+  first: { meshes: ["stage", "hero"], sounds: ["title"] },
+});
+```
+
+- 書いた種類は、書いた物だけを読んでから始め、残りは最初のコマの後に裏で読む (書かない種類は始める前に全部読む)。読み終わる前の模型は描かず、音は鳴らさない。`?at`・`?record`・`?verify` は全部を読んでから始める。
+- 後から読む模型は、`meshBundles` に書いた順、次に束に入れない模型を番号の順に、2 本ずつ取りに行く。先に要る束を先に書く。
+- 後から読む模型が描けるかは `event_mesh_state()` で届く。`a` が模型の番号、`b` が下の表の値。これから届く番号は、最初のコマより前に届く。始める前に全部を読む時と Mac・Windows では何も届かないので、届かない番号は描けると見なす。
+
+| `b` | 意味 |
+| --- | --- |
+| `mesh_state_coming()` | これから届く。まだ描けない |
+| `mesh_state_ready()` | 描ける。この番号を `wear` で着る形も描ける |
+| `mesh_state_missing()` | 読めなかった。待っても来ない |
+
+```kizu
+if kind == engine::event_mesh_state() and a >= 0 and a < 32 {
+    app.waiting[a] = b == engine::mesh_state_coming();
+}
+```
+
+- 次に出す模型を待つ時は、遊びの時間を止めて待つ (待つ間はルールの `step` を呼ばない)。ルールの中で待つと、届いた時刻で結果が変わり、同じ入力の列でも同じ結果にならない。
+- 描けるようになった模型を、出す前に 1 度だけ目立たない大きさで描いておくと、材質と絵の用意で止まるのを、場面が替わるより前に済ませられる。
+
 ## Mac・Windows のアプリアイコン
 
 `./kega build <ゲーム> mac` と `./kega build <ゲーム> win` は、ゲームの `web/` にアイコン素材がある時だけ自動でアプリアイコンを組み込む (無ければ今までどおり OS 既定アイコンのまま)。

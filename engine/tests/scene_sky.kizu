@@ -1,6 +1,7 @@
 import probe::engine;
 import std;
 import std::array;
+import std::math;
 import std::mem;
 
 pub struct ProbeApp {
@@ -28,6 +29,49 @@ fn script(var frame: engine::Frame, i: i64) -> void {
     if i >= 4 {
         engine::set_fog_density(var frame.scene, 0.004 * cast<f64>(i - 4));
     }
+    if i % 2 == 0 {
+        engine::set_sun(var frame.scene, 8.0 - 2.7 * cast<f64>(i), 300.0 + 31.5 * cast<f64>(i));
+    }
+}
+
+fn sun_left(var scene: engine::Scene, elevation: f64) -> f64 {
+    engine::set_sun(var scene, elevation, 0.0);
+    return engine::sun_fade(scene);
+}
+
+fn near(a: f64, b: f64) -> bool {
+    return math::abs<f64>(a - b) < 0.000001;
+}
+
+fn check_sun() -> bool {
+    var frame = engine::new_frame();
+    engine::clear_frame(var frame);
+    let day = engine::default_look();
+    let plain = engine::scene_fingerprint(frame.scene);
+    let home = engine::sun_angles(frame.scene, day);
+    var ok = !frame.scene.sun and home[0] == day.sun_elevation and home[1] == day.sun_azimuth and engine::sun_fade(frame.scene) == 1.0;
+    engine::set_sun(var frame.scene, 42.1, -38.3);
+    let same = engine::sun_angles(frame.scene, day);
+    ok = ok and frame.scene.sun and same[0] == 42.1 and same[1] == -38.3;
+    let called = engine::scene_fingerprint(frame.scene);
+    ok = ok and called != plain;
+    engine::set_sun(var frame.scene, 42.1, -38.2);
+    ok = ok and engine::scene_fingerprint(frame.scene) != called;
+    engine::set_sun(var frame.scene, -365.0, 725.5);
+    let wrapped = engine::sun_angles(frame.scene, day);
+    ok = ok and near(wrapped[0], -5.0) and near(wrapped[1], 5.5);
+    engine::set_sun(var frame.scene, 0.0 / 0.0, 1.0 / 0.0);
+    ok = ok and frame.scene.sun_elevation == 0 and frame.scene.sun_azimuth == 0;
+    ok = ok and sun_left(var frame.scene, 0.0) == 1.0 and sun_left(var frame.scene, 90.0) == 1.0 and sun_left(var frame.scene, 179.0) == 1.0;
+    ok = ok and sun_left(var frame.scene, -6.0) < 0.000001 and sun_left(var frame.scene, -90.0) == 0.0 and sun_left(var frame.scene, 200.0) == 0.0;
+    var before = 1.0;
+    for 0..70 |k| {
+        let left = sun_left(var frame.scene, -0.1 * cast<f64>(k));
+        ok = ok and left <= before and before - left < 0.03;
+        before = left;
+    }
+    engine::clear_frame(var frame);
+    return ok and !frame.scene.sun and engine::scene_fingerprint(frame.scene) == plain;
 }
 
 fn check_rules() -> bool {
@@ -82,6 +126,14 @@ fn print_script() -> void {
         } else {
             print(0);
         }
+        if frame.scene.sun {
+            print(1);
+            print(frame.scene.sun_elevation);
+            print(frame.scene.sun_azimuth);
+            print(math::round<f64>(engine::sun_fade(frame.scene) * 1000000.0));
+        } else {
+            print(0);
+        }
     }
 }
 
@@ -128,7 +180,7 @@ export "browser" fn probe_emit(address: usize) -> void {
 
 pub fn main() -> std::process::Error!std::process::ExitStatus {
     comptime if std::target::is_native() {
-        if !check_rules() {
+        if !check_rules() or !check_sun() {
             print("scene-sky native failed");
             return std::process::ExitStatus::Failure;
         }

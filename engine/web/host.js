@@ -34,8 +34,10 @@ import { createWebPace } from "./frame-pace.js";
 const M = 1 / 1000;
 const ASPECT = 1778; // 舞台は 16:9 (高さ 1000 とした幅)
 // engine/kizu/engine の入力・できること・知らせ。
-const EVENT = { key: 1, button: 2, pointerMove: 3, pointerDown: 4, pointerLeave: 5, load: 6, aspect: 8, feature: 10, keyUp: 11, look: 12, pointerUp: 13, wheel: 14, wheelDelta: 27, capture: 15, padDown: 16, padUp: 17, padAxis: 18, padConnect: 19, language: 20, fullscreen: 21, pointerKind: 23, saveResult: 29, now: 34, stagePixels: 36, music: 38, inputFocus: 39, touchDown: 40, touchMove: 41, touchUp: 42 };
+const EVENT = { key: 1, button: 2, pointerMove: 3, pointerDown: 4, pointerLeave: 5, load: 6, aspect: 8, feature: 10, keyUp: 11, look: 12, pointerUp: 13, wheel: 14, wheelDelta: 27, capture: 15, padDown: 16, padUp: 17, padAxis: 18, padConnect: 19, language: 20, fullscreen: 21, pointerKind: 23, saveResult: 29, now: 34, stagePixels: 36, music: 38, inputFocus: 39, touchDown: 40, touchMove: 41, touchUp: 42, meshState: 44 };
 const FEATURE = { share: 1, image: 2, capture: 4, mesh: 8, model: 16, openUrl: 256 };
+const MESH_STATE = { coming: 0, ready: 1, missing: 2 };
+const LATER_MESH_HANDS = 2;
 const NOTE = { save: 1001, share: 1002, image: 1003, capture: 1004, language: 1005, fullscreen: 1006, openUrl: 1010 };
 const RECT = 1;
 const TEXT = 4;
@@ -220,8 +222,8 @@ export function bindKeyboard({ targetWindow, editor, takesKey = () => false, isC
 //   meshes?: メッシュの dir の URL (ロジックの mesh_name の <名前>.glb を始める前に全部読む。scene.kizu の add_mesh で描く),
 //   unusedMeshes?: 読まないメッシュの名前 (models で同じ物を自分で描くので要らない物),
 //   first?: { meshes?: [名前], sounds?: [名前] } (最初の画面で要るメッシュ・音。書いた種類は、この名前だけを読んでから始め、残りは
-//     最初のコマの後に裏で読む。音の名前は manifest の名前か曲の名前 (層を全部)。読み終わる前の物は描かない・鳴らさない。
-//     ?record・?at・?verify は全部を読んでから始める。書かない種類は今まで通り始める前に全部読む),
+//     最初のコマの後に裏で読む (模型は meshBundles に書いた順、次に番号の順に 2 本ずつ)。音の名前は manifest の名前か曲の名前 (層を全部)。読み終わる前の物は描かない・鳴らさない
+//     (模型が描けるようになったら event_mesh_state を送る)。?record・?at・?verify は全部を読んでから始める。書かない種類は今まで通り始める前に全部読む),
 //   models?: (scene) => 模型 (ゲームの模型を three.js の scene に置く物。毎フレーム begin → place / mark → finish の順に呼ぶ。
 //     place(id, kind, x, y, z, yaw, pitch, roll, color, bits, value)、mark(id, a, b, c, d, e)。数は scene.kizu と同じ単位),
 //   assetBuffers?: (Uint8Array | null)[] (起動時に写しを保持し、wasm の engine::web_read_asset(id, offset, var dst) で読む。範囲外や null は 0 を返す),
@@ -259,6 +261,7 @@ function flatLook() {
     setSky: none,
     setClouds: none,
     setFog: none,
+    setSun: none,
     setPuffs: none,
     setWaters: none,
     setOptics: none,
@@ -645,6 +648,9 @@ export function decodeSubmitFrame(view, ptr, words, ctx) {
       for (let i = 0; i < n; i += 1) {
         ctx.onNote(view[p++], view[p++], view[p++], view[p++]);
       }
+    } else if (op === 28) {
+      if (p + 3 > end) return fail();
+      ctx.setSun({ elevation: view[p++], azimuth: view[p++], fade: view[p++] });
     } else {
       return fail();
     }
@@ -700,6 +706,7 @@ export async function start(config) {
   let env = null;
   let sky = null;
   let fog = null;
+  let sun = null;
   let overlay = [];
   let camera = { eye: [0, 0, 0], target: [0, 0, 0], fov: 1 };
   let viewList = [];
@@ -833,6 +840,7 @@ export async function start(config) {
     env = null;
     sky = null;
     fog = null;
+    sun = null;
     overlay.length = 0;
     notes.length = 0;
     models.begin();
@@ -895,6 +903,7 @@ export async function start(config) {
     setSky(v) { sky = v; },
     setClouds(v) { clouds = v; },
     setFog(v) { fog = v; },
+    setSun(v) { sun = v; },
     setOptics(v) { optics = v; },
     setResonance(v) { resonance = v; },
     setFilmLens(v) { filmLens = v; },
@@ -1053,6 +1062,9 @@ export async function start(config) {
     },
     use_fog(host, density) {
       fog = density;
+    },
+    use_sun(host, elevation, azimuth, fade) {
+      sun = { elevation, azimuth, fade };
     },
     draw_opt(host, kind, slot, at, value) {
       if (kind === 7 || kind === 8) {
@@ -1557,19 +1569,33 @@ export async function start(config) {
   if (delivery.now.length === 0) boot.progress.step("meshes", 1, 1);
   await loadMeshSources(delivery.now, loadModel(resources.now), { tell: config.onProgress && ((...read) => boot.progress.step("meshes", ...read)) });
   for (const made of madeMeshes) look.addMesh(made);
-  const coming = new Set(delivery.later.flatMap(({ entries }) => entries.map(([id]) => id)));
-  for (const { wear } of madeMeshes) if (!coming.has(wear)) look.missMesh(wear);
+  const meshStates = new Map(delivery.later.flatMap(({ entries }) => entries.map(([id]) => [id, MESH_STATE.coming])));
+  for (const { wear } of madeMeshes) if (!meshStates.has(wear)) look.missMesh(wear);
+  function tellMesh(id) {
+    if (!preview) sendRaw(EVENT.meshState, id, meshStates.get(id));
+  }
+  function tellMeshes() {
+    for (const [id, state] of meshStates) if (state !== MESH_STATE.ready) tellMesh(id);
+  }
+  function settleMesh(id, state) {
+    look.missMesh(id);
+    meshStates.set(id, state);
+    tellMesh(id);
+  }
+  tellMeshes();
   // 裏で読む物を読む (1 回だけ)。読めなかった物の「名前: 理由」の列で終わる。録画・still・確かめは、これを待ってから始める。
   let later = null;
   function loadLater() {
     later ??= (async () => {
       const failed = [];
-      const meshesDone = loadMeshSources(delivery.later, loadModel(resources.later), { failed });
+      const meshesDone = loadMeshSources(delivery.later, loadModel(resources.later), { hands: preview ? Infinity : LATER_MESH_HANDS, settled(id, name, error) {
+        if (error) failed.push(`${name}: ${error.message}`);
+        settleMesh(id, error ? MESH_STATE.missing : MESH_STATE.ready);
+      } });
       const { later: sounds } = await audioSplit.catch(() => ({ later: [] }));
       await audioFirst;
       failed.push(...(await sound.fetchSounds(sounds.filter(Boolean))));
       await meshesDone;
-      for (const id of coming) look.missMesh(id);
       if (failed.length > 0) console.error("later assets failed to load", failed);
       return failed;
     })();
@@ -1720,6 +1746,7 @@ export async function start(config) {
     look.setLights(lights);
     look.setMeshes(meshes);
     look.setBursts(bursts);
+    look.setSun(sun);
     look.setEnv(env);
     look.setSky(sky);
     look.setClouds(clouds);
@@ -2392,6 +2419,7 @@ export async function start(config) {
         sendRaw(EVENT.language, LANGUAGE[lang]);
         sendFontWidths();
         sendRaw(EVENT.fullscreen, document.fullscreenElement ? 1 : 0);
+        tellMeshes();
         const pw = Array.isArray(scenePixels) && scenePixels[0] > 0 ? scenePixels[0] : layer.width;
         const ph = Array.isArray(scenePixels) && scenePixels[1] > 0 ? scenePixels[1] : layer.height;
         if (pw > 0 && ph > 0) tellPixels(pw, ph);

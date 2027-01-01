@@ -135,6 +135,9 @@ pub struct Scene {
     pub fog_far: i32,
     pub fog: bool,
     pub fog_density: i32,
+    pub sun: bool,
+    pub sun_elevation: i32,
+    pub sun_azimuth: i32,
     pub views: i64,
     pub view_slot: [4]i32,
     pub view_eye: [12]i32,
@@ -354,6 +357,9 @@ pub fn new_scene() -> Scene {
         fog_far: 0,
         fog: false,
         fog_density: 0,
+        sun: false,
+        sun_elevation: 0,
+        sun_azimuth: 0,
         views: 0,
         view_slot: [4]i32{},
         view_eye: [12]i32{},
@@ -423,6 +429,7 @@ pub fn clear_scene(var scene: Scene) -> void {
     scene.sky = false;
     scene.clouds = false;
     scene.fog = false;
+    scene.sun = false;
     scene.views = 0;
     scene.waters = 0;
     scene.water_ripples = 0;
@@ -1190,6 +1197,36 @@ pub fn fog_micro(density: f64) -> i32 {
     return cast<i32>(density * 1000000.0 + 0.5);
 }
 
+pub fn set_sun(var scene: Scene, elevation: f64, azimuth: f64) -> void {
+    scene.sun = true;
+    scene.sun_elevation = degree_micro(elevation);
+    scene.sun_azimuth = degree_micro(azimuth);
+}
+
+fn degree_micro(degrees: f64) -> i32 {
+    if !(math::abs<f64>(degrees) < 1000000000.0) {
+        return 0;
+    }
+    return cast<i32>(math::round<f64>((degrees - 360.0 * math::trunc<f64>(degrees / 360.0)) * 1000000.0));
+}
+
+pub fn sun_angles(scene: Scene, look: Look) -> [2]f64 {
+    if scene.sun {
+        return [2]f64{ cast<f64>(scene.sun_elevation) / 1000000.0, cast<f64>(scene.sun_azimuth) / 1000000.0 };
+    }
+    return [2]f64{ look.sun_elevation, look.sun_azimuth };
+}
+
+pub fn sun_fade(scene: Scene) -> f64 {
+    if !scene.sun {
+        return 1.0;
+    }
+    let rad = 3.141592653589793 / 180.0;
+    let up = math::sin<f64>(cast<f64>(scene.sun_elevation) / 1000000.0 * rad);
+    let t = math::clamp<f64>(1.0 + up / math::sin<f64>(6.0 * rad), 0.0, 1.0);
+    return t * t * (3.0 - 2.0 * t);
+}
+
 fn mix(hash: i64, value: i64) -> i64 {
     return (hash * 31 + value) % 1000000007;
 }
@@ -1291,6 +1328,10 @@ pub fn scene_fingerprint(scene: Scene) -> i64 {
     }
     if scene.fog {
         hash = mix(hash, cast<i64>(scene.fog_density) + 1);
+    }
+    if scene.sun {
+        hash = mix(hash, cast<i64>(scene.sun_elevation) + 5);
+        hash = mix(hash, cast<i64>(scene.sun_azimuth) + 7);
     }
     if scene.views > 0 {
         hash = mix_views(scene, hash);

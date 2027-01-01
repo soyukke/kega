@@ -124,3 +124,6 @@ kega で「AI が変更 → 検査 → 見つけたミスをルールにする�
 - [x] K116 `Look` の `shadow_far` が小さくても影が出て、縞にならないように、影の地図を撮る位置と奥行きを合わせて決める (#233。Mac・Windows・Web。検査は `engine/tests/short_shadow`、`--windows` で Windows 機も。既定の 260 の絵は変わらない)
 - [x] K117 Web の共有・保存の画像を、画面の形に関係なく `start` の `image` で決めた大きさで作る (#234。渡さなければ前と同じ。検査は `engine/tests/fixed_image` と `engine/tests/image_size.mjs`)
 - [x] K118 Web の読み込みの進み具合 (`onProgress`) で、模型を届いたバイト数で進める (#235。大きさが分からない時は今までどおり個数。検査は `engine/tests/first_assets.mjs` と `engine/tests/web_boot`)
+- [x] K119 Web で後から読む模型が描けるようになったことを `event_mesh_state` でゲームに知らせる (#236。全部を読んでから始める時と Mac・Windows には送らない。検査は `engine/tests/web_boot/later.cjs`)
+- [x] K120 Web で後から読む模型を、`meshBundles` に書いた順に 2 本ずつ取りに行く (#237。始める前に読む分は今までどおり一度に取りに行く。検査は `engine/tests/first_assets.mjs` と `engine/tests/web_boot/later.cjs`)
+- [x] K121 フレームごとに日の高さと方角を替える `set_sun` を Mac・Windows・Web に足す (#238。光・影・空・霞・映り込みが一緒に回り、沈むと滑らかに消える。呼ばない絵は変わらない。検査は `engine/tests/sun_path`、`--windows` で Windows 機も。Roblox は読まない)

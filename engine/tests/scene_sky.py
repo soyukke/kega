@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify set_sky and set_fog_density: the same sky and fog values and scene fingerprints on native and wasm32-browser."""
+"""Verify set_sky, set_fog_density and set_sun: the same sky, fog and sun values and scene fingerprints on native and wasm32-browser."""
 
 import os
 import shutil
