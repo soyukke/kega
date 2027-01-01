@@ -64,6 +64,11 @@ def main():
         {"id": "intro", "name": "Intro", "at": 42, "note": "Opening;demo"},
         {"id": "bm1", "name": "Saved", "at": 120, "source": "bookmark", "note": "Check|hit"},
     ]) == "42;preset;Opening,demo|120;bookmark;Check hit"
+    many = [{"id": f"room-{i:02}", "name": "場面" * 12, "at": 60, "note": "説明" * 32} for i in range(70)]
+    assert dev_win.encode_scenes_env(many).count("|") == 63
+    assert dev_win.encode_scene_meta_env(many).count("|") == 63
+    longest = dev_win.build_run_cmd("demo.exe", {"KEGA_DEV_SCENES": dev_win.encode_scenes_env(many), "KEGA_DEV_SCENE_META": dev_win.encode_scene_meta_env(many)})
+    assert max(map(len, longest.splitlines())) < 8191
     assert dev_win.parse_control_signal("restart") == {"kind": "restart"}
     assert dev_win.parse_control_signal("blank\n") == {"kind": "blank"}
     assert dev_win.parse_control_signal("scene boss\n") == {"kind": "scene", "scene_id": "boss"}

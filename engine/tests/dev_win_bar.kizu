@@ -367,6 +367,78 @@ fn test_draw_overlay(var d: []engine::DevPlay) -> bool {
     return true;
 }
 
+fn put_text(var buf: [4096]u8, pos: i64, text: []u8) -> i64 {
+    for 0..mem::len(text) |i| {
+        buf[pos + i] = text[i];
+    }
+    return pos + mem::len(text);
+}
+
+fn test_many_scenes(var d: []engine::DevPlay) -> bool {
+    var raw = [4096]u8{};
+    var meta = [4096]u8{};
+    var n = 0;
+    var m = 0;
+    for 0..70 |i| {
+        n = put_text(var raw, n, "room-");
+        raw[n] = cast<u8>(48 + i / 10);
+        raw[n + 1] = cast<u8>(48 + i % 10);
+        n = put_text(var raw, n + 2, "=Room|");
+        m = put_text(var meta, m, "60;preset;note|");
+    }
+    let raw_view = raw.as_bytes();
+    let meta_view = meta.as_bytes();
+    engine::dev_play_reset(var d, "Sample");
+    d[0].on = true;
+    engine::dev_play_parse_scenes(var d, raw_view[0..n]);
+    engine::dev_play_parse_scene_meta(var d, meta_view[0..m]);
+    if !assert_eq(d[0].scene_count, engine::dev_max_scenes(), "many_scene_count") {
+        return false;
+    }
+    if !assert_eq(engine::dev_max_scenes(), 64, "scene_capacity") {
+        return false;
+    }
+    let last = d[0].scene_count - 1;
+    if !assert_true(d[0].scene_at[last] == 60 and d[0].scene_note_len[last] == 4, "last_scene_meta") {
+        return false;
+    }
+    let active = [3]i64{ 0, 37, last };
+    for 0..3 |k| {
+        let id = "room-00";
+        for 0..7 |i| {
+            d[0].scene_name[i] = id[i];
+        }
+        d[0].scene_name[5] = cast<u8>(48 + active[k] / 10);
+        d[0].scene_name[6] = cast<u8>(48 + active[k] % 10);
+        d[0].scene_name_len = 7;
+        engine::dev_bar_reveal_active(var d);
+        let lay = engine::dev_bar_layout(d, 1778);
+        if !assert_true(lay.scene_vis[active[k]], "active_scene_visible") {
+            return false;
+        }
+        let y = (lay.scene_y0_arr[active[k]] + lay.scene_y1_arr[active[k]]) * 0.5;
+        if !assert_eq(engine::dev_bar_hit(lay, (lay.scene_x0[0] + lay.scene_x1[0]) * 0.5, y).scene, active[k], "active_scene_hit") {
+            return false;
+        }
+        var frame = engine::new_frame();
+        frame.overlay.limit = engine::overlay_capacity();
+        engine::dev_bar_draw(var frame.overlay, d, 1778);
+        for 0..frame.overlay.count |i| {
+            for 0..i |j| {
+                if frame.overlay.key[i] == frame.overlay.key[j] {
+                    print("dev_bar_duplicate_key");
+                    return false;
+                }
+            }
+        }
+        engine::release_overlay(var frame.overlay);
+    }
+    d[0].scene_name_len = 0;
+    d[0].bar.scene_scroll = 48.0;
+    engine::dev_bar_reveal_active(var d);
+    return assert_true(d[0].bar.scene_scroll == 48.0, "no_active_keeps_scroll");
+}
+
 pub fn main() -> std::process::ExitStatus {
     let ptr_int = engine::heap_zeroed(mem::size_of<engine::DevPlay>());
     if ptr_int == 0 {
@@ -374,6 +446,12 @@ pub fn main() -> std::process::ExitStatus {
     }
     // SAFETY: ptr_int points to a heap-leaked zeroed DevPlay buffer.
     var d = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<engine::DevPlay>>(ptr_int), 1);
+    if !test_scenes_and_layout(var d) {
+        return std::process::ExitStatus::Failure;
+    }
+    if !test_many_scenes(var d) {
+        return std::process::ExitStatus::Failure;
+    }
     if !test_scenes_and_layout(var d) {
         return std::process::ExitStatus::Failure;
     }
