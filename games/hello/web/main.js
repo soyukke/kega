@@ -12,4 +12,5 @@ start({
   first: { sounds: [] },
   // 3D (scene.kizu の add_box など) を使わないので three.js を読まない。3D を足す時はこの行を消す。
   scene: false,
+  maxPixelRatio: 2,
 });
