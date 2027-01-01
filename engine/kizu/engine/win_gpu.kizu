@@ -2644,22 +2644,55 @@ fn win_shader_source() -> []u8 {
         \\  return open.xxxx;
         \\}
         \\
+        \\float3 mended(float3 c) {
+        \\  uint3 bits = asuint(c);
+        \\  return bits > 0x7f800000u ? (0.0).xxx : asfloat(min(bits, (0x46800000u).xxx));
+        \\}
+        \\
+        \\float3 mended_at(Texture2D<float4> map, float2 uv) {
+        \\  float3 c = map.SampleLevel(even, uv, 0.0).rgb;
+        \\  [branch] if (any(asuint(c) > 0x45800000u)) {
+        \\    uint mw;
+        \\    uint mh;
+        \\    map.GetDimensions(mw, mh);
+        \\    int2 last = int2(mw, mh) - 1;
+        \\    float2 at = uv * float2(mw, mh) - 0.5;
+        \\    float2 first = floor(at);
+        \\    c = (0.0).xxx;
+        \\    [unroll] for (int k = 0; k < 4; k++) {
+        \\      int2 go = int2(k & 1, k >> 1);
+        \\      float2 w = lerp(1.0 - (at - first), at - first, float2(go));
+        \\      c += w.x * w.y * mended(map.Load(int3(clamp(int2(first) + go, int2(0, 0), last), 0)).rgb);
+        \\    }
+        \\  }
+        \\  return c;
+        \\}
+        \\
         \\// にじみの 1 段: 元の絵を 1 方向にぼかす (origin: 1 画素の向きと大きさ・半径・しきい値。しきい値が 0 以上なら、明るい所だけを通す)。
-        \\float3 bright(float3 c, float threshold) {
-        \\  if (threshold < 0.0) { return c; }
-        \\  if (haze.w > 0.5) { return min(c * max(smoothstep(glowset.z, glowset.z + glowset.w, max(c.r, max(c.g, c.b))), glowset.y), (12.0).xxx); }
-        \\  return c * smoothstep(threshold, threshold + 0.01, dot(c, float3(0.2126, 0.7152, 0.0722)));
+        \\float3 bright(Texture2D<float4> map, float2 uv, float threshold) {
+        \\  float3 c;
+        \\  if (threshold < 0.0) {
+        \\    c = map.SampleLevel(even, uv, 0.0).rgb;
+        \\  } else {
+        \\    c = mended_at(map, uv);
+        \\    if (haze.w > 0.5) {
+        \\      c = min(c * max(smoothstep(glowset.z, glowset.z + glowset.w, max(c.r, max(c.g, c.b))), glowset.y), (12.0).xxx);
+        \\    } else {
+        \\      c *= smoothstep(threshold, threshold + 0.01, dot(c, float3(0.2126, 0.7152, 0.0722)));
+        \\    }
+        \\  }
+        \\  return c;
         \\}
         \\
         \\float4 blur_fragment(SkyOut i) : SV_Target {
         \\  float2 uv = i.ndc * float2(0.5, -0.5) + 0.5;
         \\  float sigma = origin.z;
         \\  float sum = 0.39894 / sigma;
-        \\  float3 color = bright(source_map.SampleLevel(even, uv, 0.0).rgb, origin.w) * sum;
+        \\  float3 color = bright(source_map, uv, origin.w) * sum;
         \\  [loop] for (int k = 1; k < int(origin.z); k++) {
         \\    float x = float(k);
         \\    float w = 0.39894 * exp(-0.5 * x * x / (sigma * sigma)) / sigma;
-        \\    color += (bright(source_map.SampleLevel(even, uv + origin.xy * x, 0.0).rgb, origin.w) + bright(source_map.SampleLevel(even, uv - origin.xy * x, 0.0).rgb, origin.w)) * w;
+        \\    color += (bright(source_map, uv + origin.xy * x, origin.w) + bright(source_map, uv - origin.xy * x, origin.w)) * w;
         \\    sum += 2.0 * w;
         \\  }
         \\  return float4(color / sum, 1.0);
@@ -2672,8 +2705,14 @@ fn win_shader_source() -> []u8 {
         \\  float2 uv = i.ndc * float2(0.5, -0.5) + 0.5;
         \\  float3 color = (0.0).xxx;
         \\  [unroll] for (int k = -4; k <= 4; k++) {
-        \\    float3 c = source_map.SampleLevel(even, uv + origin.xy * float(k), 0.0).rgb;
-        \\    if (origin.z > 0.5 && origin.z < 1.5) { c /= 1.0 + dot(c, luma); }
+        \\    float2 q = uv + origin.xy * float(k);
+        \\    float3 c;
+        \\    if (origin.z > 0.5 && origin.z < 1.5) {
+        \\      c = mended_at(source_map, q);
+        \\      c /= 1.0 + dot(c, luma);
+        \\    } else {
+        \\      c = source_map.SampleLevel(even, q, 0.0).rgb;
+        \\    }
         \\    color += c * taps[abs(k)];
         \\  }
         \\  if (origin.z > 1.5) {
@@ -2755,7 +2794,7 @@ fn win_shader_source() -> []u8 {
         \\  [unroll] for (int y = -1; y <= 2; y++) {
         \\    [unroll] for (int x = -1; x <= 2; x++) {
         \\      float w = (x == 0 || x == 1) && (y == 0 || y == 1) ? 1.25 : 0.25;
-        \\      sum += w * round(source_map.Load(int3(clamp(at + int2(x, y), int2(0, 0), last), 0)).rgb);
+        \\      sum += w * round(mended(source_map.Load(int3(clamp(at + int2(x, y), int2(0, 0), last), 0)).rgb));
         \\    }
         \\  }
         \\  float3 c = sum / 2046.0;

@@ -1631,6 +1631,34 @@ function withCode(material) {
   return material;
 }
 
+const GLOW_MENDED = /* glsl */ `
+  vec3 mended(vec3 c) {
+    uvec3 bits = floatBitsToUint(c);
+    return mix(uintBitsToFloat(min(bits, uvec3(0x46800000u))), vec3(0.0), greaterThan(bits, uvec3(0x7f800000u)));
+  }
+  vec3 mendedAt(sampler2D map, vec2 uv) {
+    vec3 c = texture2D(map, uv).rgb;
+    if (all(lessThanEqual(floatBitsToUint(c), uvec3(0x45800000u)))) return c;
+    ivec2 last = textureSize(map, 0) - 1;
+    vec2 at = uv * vec2(last + 1) - 0.5;
+    vec2 first = floor(at);
+    c = vec3(0.0);
+    for (int k = 0; k < 4; k++) {
+      ivec2 go = ivec2(k & 1, k >> 1);
+      vec2 w = mix(1.0 - (at - first), at - first, vec2(go));
+      c += w.x * w.y * mended(texelFetch(map, clamp(ivec2(first) + go, ivec2(0), last), 0).rgb);
+    }
+    return c;
+  }
+`;
+
+function mendGlow(bloom) {
+  const filter = bloom.materialHighPassFilter;
+  filter.fragmentShader = filter.fragmentShader
+    .replace("void main()", `${GLOW_MENDED}\nvoid main()`)
+    .replace("texture2D( tDiffuse, vUv )", "vec4( mendedAt( tDiffuse, vUv ), 1.0 )");
+}
+
 // にじみを表示の色に重ねる (Look の glow_mode が 1..3): UnrealBloomPass の明るい所を選ぶ所を
 // 「最も明るい成分がしきい値から幅 glow_scale で上がる割合と glow_bloom の大きい方」に替え、段を glow_levels の重みで足し
 // (1/64・1/128 の段は重みがある時だけ足す)、元の絵には足さずに取っておく。GlowOverPass が表示の色にしてから重ねる。
@@ -1648,8 +1676,9 @@ function softGlow(bloom, glow) {
       uniform float glowScale;
       uniform float glowBloom;
       varying vec2 vUv;
+      ${GLOW_MENDED}
       void main() {
-        vec3 c = texture2D(tDiffuse, vUv).rgb;
+        vec3 c = mendedAt(tDiffuse, vUv);
         float picked = max(smoothstep(luminosityThreshold, luminosityThreshold + glowScale, max(c.r, max(c.g, c.b))), glowBloom);
         gl_FragColor = vec4(min(c * picked, vec3(12.0)), 1.0);
       }`,
@@ -1810,13 +1839,20 @@ class GodotGlowPass extends Pass {
         uniform float exposure;
         uniform vec3 glowset;
         varying vec2 vUv;
+        ${GLOW_MENDED}
         void main() {
           const float taps[5] = float[5](0.2024, 0.1790, 0.1240, 0.0672, 0.0285);
           const vec3 luma = vec3(0.299, 0.587, 0.114) / 12.0;
           vec3 color = vec3(0.0);
           for (int i = -4; i <= 4; i++) {
-            vec3 c = texture2D(source, vUv + way.xy * float(i)).rgb;
-            if (way.z > 0.5 && way.z < 1.5) c /= 1.0 + dot(c, luma);
+            vec2 q = vUv + way.xy * float(i);
+            vec3 c;
+            if (way.z > 0.5 && way.z < 1.5) {
+              c = mendedAt(source, q);
+              c /= 1.0 + dot(c, luma);
+            } else {
+              c = texture2D(source, q).rgb;
+            }
             color += c * taps[i < 0 ? -i : i];
           }
           if (way.z > 1.5) {
@@ -2047,7 +2083,8 @@ class CompatPass extends Pass {
           uniform float addsOn;
           uniform vec2 pixel;
           ${COMPAT_COMMON}
-          vec3 codeAt(ivec2 at) { return roundEven(code(texelFetch(source, at, 0).rgb) + addsOn * texelFetch(adds, at, 0).rgb); }
+          ${GLOW_MENDED}
+          vec3 codeAt(ivec2 at) { return roundEven(code(mended(texelFetch(source, at, 0).rgb)) + addsOn * texelFetch(adds, at, 0).rgb); }
           void main() { ${main} }`,
       });
     this.filter = material(`
@@ -5645,6 +5682,7 @@ export function createLook(canvasHost, materials = {}, values) {
   const godot = soft && spec.glow.style === 1 ? new GodotGlowPass(spec.glow, spec.white > 0 ? spec.white * 0.6 * 1.8 : 1) : null;
   const bloom = spec.compat || godot ? null : new UnrealBloomPass(new THREE.Vector2(1, 1), soft ? spec.glow.intensity : spec.bloom.strength, spec.bloom.radius, spec.bloom.threshold);
   if (bloom && soft) softGlow(bloom, spec.glow);
+  else if (bloom) mendGlow(bloom);
   if (!spec.compat) {
     composer.addPass(godot ?? bloom);
     if (spec.finish) composer.addPass(finishPass(spec.finish));
