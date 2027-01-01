@@ -1,6 +1,6 @@
 // event_stage_pixels を本物のブラウザの Web の host で確かめる。hello の Web 版を開き、App に届いた event_stage_pixels (36) を
 // 包んだ app_event で集めて、重ねる 2D の canvas の大きさと比べる: 始めに届く、大きさが変わると届く、同じ値は続けて送らない、
-// devicePixelRatio (1・2・上限の 2 を超える 3) を掛けた画素、?verify の App には録画の大きさ (1280×720)。
+// devicePixelRatio (1・2・既定の上限の 2 を超える 3) を掛けた画素、maxPixelRatio: 3 なら 3 倍の画素でボタンの当たりも同じ、?verify の App には録画の大きさ (1280×720)。
 //   node engine/tests/stage_pixels/web.cjs <site の dir>
 const { webkit } = require(process.env.PLAYWRIGHT_CORE || "playwright-core");
 const { launchChromium } = require("../../../tools/browser.cjs");
@@ -22,12 +22,22 @@ function wrapKizu(page) {
         const program = await original(...args);
         window.stagePixels = [];
         window.pointerEvents = [];
+        window.buttonPresses = [];
         return { ...program, exports: { ...program.exports, app_event(app, kind, a, b, c) {
           if (kind === ${EVENT}) window.stagePixels.push([app, a, b]);
+          if (kind === 2) window.buttonPresses.push(a);
           if (kind === 2 || kind === 3 || kind === 4 || kind === 13) window.pointerEvents.push([kind, c]);
           return program.exports.app_event(app, kind, a, b, c);
         } } };
       }` });
+  });
+}
+
+function capPixelRatio(page, cap) {
+  return page.route("**/main.js", async (route) => {
+    const response = await route.fetch();
+    const body = (await response.text()).replace("start({", `start({ maxPixelRatio: ${cap},`);
+    await route.fulfill({ response, body });
   });
 }
 
@@ -39,11 +49,12 @@ const canvas = (page) => page.evaluate(() => {
 });
 const told = (page) => page.evaluate(() => window.stagePixels);
 
-async function open(browser, url, scale, problems, ready = () => window.kegaStarted === true) {
+async function open(browser, url, scale, problems, ready = () => window.kegaStarted === true, cap) {
   const context = await browser.newContext({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: scale });
   const page = await context.newPage();
   page.on("pageerror", (error) => problems.push(`pageerror: ${error.stack || error}`));
   await wrapKizu(page);
+  if (cap !== undefined) await capPixelRatio(page, cap);
   await page.goto(url);
   await page.waitForFunction(ready, null, { timeout: 120000 });
   await settle(page);
@@ -136,6 +147,7 @@ async function check(name, browser, base, cdp) {
       await context.close();
     }
   }
+  await checkRaisedCap(name, browser, base, problems);
   const { context, page } = await open(browser, `${base}/?verify#1:${SOLUTION}`, 2, problems, () => Boolean(window.verified));
   try {
     const events = await told(page);
@@ -148,6 +160,43 @@ async function check(name, browser, base, cdp) {
     await context.close();
   }
   return problems.map((p) => `${name}: ${p}`);
+}
+
+function buttonGrid(page) {
+  return page.evaluate(() => {
+    const layer = document.querySelector("#stage canvas.overlay");
+    const box = layer.getBoundingClientRect();
+    const steps = 48;
+    const grid = [];
+    for (let k = 0; k < steps * steps; k += 1) {
+      const clientX = box.left + (box.width * ((k % steps) + 0.5)) / steps;
+      const clientY = box.top + (box.height * (Math.floor(k / steps) + 0.5)) / steps;
+      window.buttonPresses.length = 0;
+      for (const type of ["pointerdown", "pointerup"]) {
+        layer.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, pointerId: 1, pointerType: "mouse", button: 0, clientX, clientY }));
+      }
+      grid.push(window.buttonPresses[0] ?? -1);
+    }
+    return grid;
+  });
+}
+
+async function checkRaisedCap(name, browser, base, problems) {
+  const grids = [];
+  for (const [scale, cap, ratio] of [[1, undefined, 1], [3, 3, 3], [3, 9, 3], [3, 0, 1]]) {
+    const label = `${name} scale ${scale} maxPixelRatio ${cap}`;
+    const { context, page } = await open(browser, `${base}/?mute=1`, scale, problems, undefined, cap);
+    try {
+      const size = await canvas(page);
+      if (Math.abs(size.width - Math.round(size.css * ratio)) > 1) problems.push(`${label}: canvas ${size.width} for ${size.css} css px x ${ratio}`);
+      same(label, (await told(page)).at(-1).slice(1), [size.width, size.height], problems);
+      grids.push(await buttonGrid(page));
+    } finally {
+      await context.close();
+    }
+  }
+  assert.ok(grids[0].some((id) => id >= 0), `${name}: no button found`);
+  for (const grid of grids.slice(1)) assert.deepEqual(grid, grids[0]);
 }
 
 async function checkHeadlessAudio(name, browser, base) {

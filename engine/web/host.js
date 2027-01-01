@@ -47,6 +47,12 @@ const RECORD_WIDTH = recordSize ? Number(recordSize[1]) : 1280;
 const RECORD_HEIGHT = recordSize ? Number(recordSize[2]) : 720;
 const RECORD_ASPECT = Math.round((RECORD_WIDTH / RECORD_HEIGHT) * 1000);
 const RECORD_MICROS = 33333; // 30 fps
+const DEFAULT_MAX_PIXEL_RATIO = 2;
+
+export function resolvePixelRatio(devicePixelRatio, maxPixelRatio = DEFAULT_MAX_PIXEL_RATIO) {
+  const cap = Number.isFinite(maxPixelRatio) ? Math.min(Math.max(maxPixelRatio, 1), 4) : DEFAULT_MAX_PIXEL_RATIO;
+  return devicePixelRatio > 0 ? Math.min(devicePixelRatio, cap) : 1;
+}
 
 // キーの番号 (engine/kizu/engine/input.kizu の key_*)。記号は打った文字の ASCII (キー配列によらない。矢印と重なる 37..40 は除く)。
 const isSymbol = (c) => c >= 33 && c <= 126 && !/[0-9A-Za-z]/.test(String.fromCharCode(c)) && !(c >= 37 && c <= 40);
@@ -170,6 +176,7 @@ export function bindKeyboard({ targetWindow, editor, takesKey = () => false, isC
 //   models?: (scene) => 模型 (ゲームの模型を three.js の scene に置く物。毎フレーム begin → place / mark → finish の順に呼ぶ。
 //     place(id, kind, x, y, z, yaw, pitch, roll, color, bits, value)、mark(id, a, b, c, d, e)。数は scene.kizu と同じ単位),
 //   onProgress?: ({ ratio, phase, loaded, total }) => void (起動の進み具合。ratio は 0..1 で減らず、最初のコマを描いた時に 1),
+//   maxPixelRatio?: 描く細かさ (devicePixelRatio) の上限 (1..4 に収める。既定 2。3 にすると 3 倍の画面で等倍に描くが、画素は 2 の 2.25 倍),
 //   scene?: false なら 3D を描かない (three.js を読まず、画面に重ねる物 (overlay) だけで描く。materials・meshes・models は渡せない) }
 // 3D を描かないゲームの look (look.js の createLook と同じ形で、何もしない。録画と画像の下地は透明な canvas)。
 function flatLook() {
@@ -1579,6 +1586,7 @@ export async function start(config) {
   }
 
   let ratioUsed = 0;
+  const pixelRatio = () => resolvePixelRatio(devicePixelRatio, config.maxPixelRatio);
   function resize() {
     if (recording) return;
     const { width, height } = stage.getBoundingClientRect();
@@ -1588,7 +1596,7 @@ export async function start(config) {
       aspect = shape;
       sendRaw(EVENT.aspect, aspect);
     }
-    const ratio = Math.min(devicePixelRatio, 2);
+    const ratio = pixelRatio();
     ratioUsed = ratio;
     look.setSize(width, height, ratio);
     layer.width = Math.max(1, Math.round(width * ratio));
@@ -2059,7 +2067,7 @@ export async function start(config) {
     archive.drain();
     if (recording) return;
     // 窓を devicePixelRatio の違う画面へ動かしても舞台の CSS の大きさは変わらず ResizeObserver は呼ばれないので、比をコマごとに見る。
-    if (Math.min(devicePixelRatio, 2) !== ratioUsed) resize();
+    if (pixelRatio() !== ratioUsed) resize();
     tellNow();
     pollPads();
     for (const s of pcm.pollStates()) send(EVENT_PCM_STATE, s.slot, s.positionMs, s.playing);
@@ -2342,7 +2350,7 @@ export async function start(config) {
       readPadButtons: (pad) => readPadButtons(pad),
       drainLiveInputs: () => {
         http.drain();
-        if (Math.min(devicePixelRatio, 2) !== ratioUsed) resize();
+        if (pixelRatio() !== ratioUsed) resize();
         for (const s of pcm.pollStates()) sendRaw(EVENT_PCM_STATE, s.slot, s.positionMs, s.playing);
         tellMusic();
       },
