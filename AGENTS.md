@@ -32,7 +32,7 @@ git worktree add ../kega-<話題> -b <話題> main
 
 ### ゲームの配置と submodule の役割分担
 
-- kega リポジトリ内に入れるゲームは games/hello と games/tilt だけ。ほかのゲームは外部リポジトリに置き、kega を git submodule (<ゲーム>/kega) で commit 固定する。外部ゲームでの操作は ./kega/kega <コマンド> . を使う (パスに / または . / .. を含むと外部ゲーム扱いになる)。
+- kega 内に置くゲームは games/hello と games/tilt だけ。外部ゲームは別リポジトリに kega を submodule (kega/) で置き ./kega/kega new . で作る (kizu.toml・tests・roblox のパスと .gitignore・AGENTS.md も自動生成)。以降の操作は ./kega/kega <コマンド> . を使う (引数に / または . / .. を含むと外部扱い)。
 - ゲームを作るセッション (ゲームのフォルダ) は中の kega/ を直に編集せず issue を立てる。kega を作るセッション (kega のルート) が issue だけを見て汎用機能として実装する。ゲームの事情を engine に混ぜない。
 - kega に足りない機能・不具合が出た時の手順 (1・3・5 はゲーム側、2・4 は kega 側):
   1. gh issue create -R soyukke/kega (.github/ISSUE_TEMPLATE/request.md に沿って中立な例で書く)。
@@ -74,7 +74,7 @@ git worktree add ../kega-<話題> -b <話題> main
 | commit / merge 前 (必須) | ./kega verify <ゲーム> | 実ブラウザ無しの全検査 (ルール・コア・native/wasm/Luau 差分テスト・予算・素材・レイアウト・状態・固定リプレイ・Koto/TLA+・MBT・バランス)。kega 本体は hello と tilt の両方を通す |
 | Web リリース前 | ./kega verify --web <ゲーム> | 通常検査に加え Chrome と Playwright WebKit のタッチ操作・初回読み込み予算・ブラウザ必須ルールを実行 (Safari も試す時は KEGA_WEBKIT=1) |
 | Roblox host 検査 | ./kega lint <ゲーム> | luau-lsp と engine/roblox/tests を実行 (LUAU_LSP=<dir>) |
-| ウィンドウ無しの画面確認 | ./kega run <ゲーム> shot <出力.png> <入力列> <tick> | オフスクリーン描画 (言語は KEGA_LANG=ja または en)。操作しながらの確認は ./kega play <ゲーム> <記録> ... |
+| ウィンドウ無しの画面確認 | ./kega run <ゲーム> shot <出力.png> <入力列> <tick> | オフスクリーン描画 (KEGA_LANG=ja|en。入力列はゲーム固有の記号で src の read_log / input_* が正)。対話確認は ./kega play <ゲーム> <記録> ... |
 
 - リプレイの追加・更新は python3 tools/verify.py record / update-replays、コード由来のステートマシン更新は python3 tools/tla.py code <ゲーム> <headless> update、ランダム入力失敗の縮約は python3 tools/shrink.py を使う。
 - 整備の残課題は docs/tasks.md を開始前に確認し、進めたら同じ commit で更新する。
@@ -113,17 +113,18 @@ Luau へ変換し全ターゲットで結果を一致させるため、ゲーム
 
 ## よくある罠
 
-- Wasm の shadow stack 上限: 大きな App や Frame を値で返すと shadow stack を超える。init_app・reset_frame でその場初期化し、src/browser/browser.kizu は heap_zeroed・heap_box・mem::leak で値コピーを避ける (games/hello/src/browser/browser.kizu が見本。verify の wasm_stack_kb 予算が検査する)。
-- キー入力の修飾キー (event_key): b はビット列 (Shift=1・Alt=2・Ctrl=4・Meta=8)。b == 1 等の直比較はせず engine::key_has_shift(b) 等を使う。キー入力を受ける時は Ctrl・Cmd (engine::key_has_primary(b)) を無視するかショートカットとして扱うかを必ず明示する (verify ルールが検査する)。
-- アセット配置と Windows 効果音: ファイルのパスをコードに直書きせず web/{fonts,audio,images,models,texts,licenses} に置き、Assets・game::font()・game::look()・game::texts() で渡す (言語別画像は web/images/ja・en)。Windows の効果音は XAudio2 が .wav のみ再生し、tools/pack.py も bgm_ 以外の .mp3 を .pak に入れない。
-- テンプレートの元は games/hello: ./kega new は games/hello に engine/template/ を重ねて生成する。どちらを変えても ./kega verify hello (core-separation-test) で生成物が通ることを確認する。
+- Wasm の shadow stack 上限: 大きな App や Frame は値で返さず init_app・reset_frame でその場初期化し、browser.kizu は heap_zeroed・heap_box・mem::leak で借りて渡す (見本: games/hello/src/browser/browser.kizu。wasm_stack_kb 予算が検査)。
+- 入力イベント: event_key の修飾キーは engine::key_has_*、削除は engine::key_backspace() と engine::key_delete() の両方を受ける (Mac の delete キーは key_backspace で届く)。event_pointer_down は右・中ボタンも届くため pointer_pressed 等で分ける (game-key-*・game-pointer-main が検査)。
+- アセット配置: パスは直書きせず web/{fonts,audio,images,models,texts,licenses} に置き Assets 等で渡す (言語別画像は images/ja・en。Windows 効果音は .wav のみ)。
+- engine の ID 定義: note_*・event_*・feature_* の番号は engine/kizu/engine/ids.kizu だけに書く (ids-unique が重複と Web・Roblox の食い違いを検査)。
+- テンプレートの元は games/hello: ./kega new は games/hello に engine/template/ を重ねて作る (変更時は ./kega verify hello の core-separation-test で確認)。
 
 ## 説明・ルール・コメントの方針
 
-- ミスを見つけたら直すだけで終わらせず、再発防止を engine/rules/<id>.json (全ゲーム共通) か games/<ゲーム>/rules/<id>.json (個別)、または verify.json の予算に落とす。ルールの書き方は tools/verify.py 先頭を見る。
-- 仕様や使い方は docs に書き足さず、名前・型・見本・検査ルール・エラー文で伝える。コードから読めない外部制約だけを残す。
-- docs 増量制限: README.md・AGENTS.md・docs/changes.md・docs/tasks.md・docs/adr/ を除く *.md の合計サイズは main より増やせない (新しい .md の追加も禁止。足すなら同じ量だけ削る)。
-- コメントは SAFETY: と WHY: の 1 行だけ (生成コード先頭の GENERATED: と gitleaks:allow は例外)。それ以外は comments-* ルールが落とす。
+- ミスを見つけたら直すだけで終わらせず、engine/rules/<id>.json・games/<ゲーム>/rules/<id>.json・verify.json の予算へ落とす (書式は tools/verify.py 先頭)。
+- 仕様や使い方は docs に足さず、名前・型・見本・ルール・エラー文で伝える (コードから読めない外部制約だけ残す)。
+- docs 制限 (docs-no-growth): AGENTS.md は 16 KB 以下。README.md・AGENTS.md・docs/changes.md・docs/tasks.md・docs/adr/ を除く *.md は main より増やせず新規追加も禁止 (足すなら同量削る)。
+- コメントは SAFETY:・WHY: の 1 行だけ (先頭行の GENERATED: と gitleaks:allow は例外。comments-* が検査)。
 
 ## ADR
 

@@ -19,7 +19,7 @@ kega で「AI が変更 → 検査 → 見つけたミスをルールにする�
 - [ ] K14 Windows の実機で確かめる: 同梱のフォント、ウィンドウ、効果音 (今は build まで)
 - [ ] K15 Windows: 起動時に一瞬出るコンソール、大きさを変える時に固まる
 - [ ] K16 開発ウィンドウを hello・tilt にも入れる、Windows にも入れる
-- [~] K17 ゲームを kega の外に置けるようにする (コマンドとツールがフォルダを受け、中に置いた kega のバージョンで build する)。残り: 外のゲームで Roblox の `lint` を確かめる、`new` で外に作る
+- [~] K17 ゲームを kega の外に置けるようにする (コマンドとツールがフォルダを受け、中に置いた kega のバージョンで build し、`./kega/kega new .` で直接作れる)。残り: 外のゲームで Roblox の lint を確かめる
 - [x] K18 Web の標準テキスト欄から確定した本文と送信操作を別々に受け取る (#64)
 - [x] K19 Web の非同期 POST の結果を入力として受け取り、記録した tick で再生できるようにする (#65)
 - [x] K20 Overlay で 1 フレームに 4096 項目を扱う (#51)
@@ -127,3 +127,5 @@ kega で「AI が変更 → 検査 → 見つけたミスをルールにする�
 - [x] K119 Web で後から読む模型が描けるようになったことを `event_mesh_state` でゲームに知らせる (#236。全部を読んでから始める時と Mac・Windows には送らない。検査は `engine/tests/web_boot/later.cjs`)
 - [x] K120 Web で後から読む模型を、`meshBundles` に書いた順に 2 本ずつ取りに行く (#237。始める前に読む分は今までどおり一度に取りに行く。検査は `engine/tests/first_assets.mjs` と `engine/tests/web_boot/later.cjs`)
 - [x] K121 フレームごとに日の高さと方角を替える `set_sun` を Mac・Windows・Web に足す (#238。光・影・空・霞・映り込みが一緒に回り、沈むと滑らかに消える。呼ばない絵は変わらない。検査は `engine/tests/sun_path`、`--windows` で Windows 機も。Roblox は読まない)
+- [ ] K122 verify の layout 検査がボタンの四角 (set_button のある rect 等) を見ず、文字がボタンの下に隠れても通るのを直す
+- [ ] K123 入力記号の定義が core・app の read_log / app_input・headless・tests に散らばり、read_log が未知の文字や上限 256 超過を黙って捨てるのを、1 か所の表と明示エラーにまとめる

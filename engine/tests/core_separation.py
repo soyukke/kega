@@ -1,16 +1,20 @@
 #!/usr/bin/env python3
 import json
 import os
+import re
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools"))
+import mac_stack  # noqa: E402
 
 
 def setup_isolated_repo(work):
-    repo = work / "repo"
+    repo = work / "outer-sample" / "kega"
     (repo / "engine" / "rules").mkdir(parents=True)
     (repo / "games").mkdir(parents=True)
     (repo / "build").mkdir(parents=True)
@@ -22,7 +26,7 @@ def setup_isolated_repo(work):
         if src.exists():
             os.symlink(src, repo / name)
     shutil.copytree(ROOT / "engine" / "web", repo / "engine" / "web")
-    for name in ("kizu", "roblox", "shaders", "assets", "tests", "template", "cli"):
+    for name in ("kizu", "roblox", "shaders", "assets", "tests", "template", "outside", "cli"):
         src = ROOT / "engine" / name
         if src.exists():
             os.symlink(src, repo / "engine" / name)
@@ -67,6 +71,60 @@ def assert_fail_with(repo, args, token, label):
         raise SystemExit(f"core-separation: {label}: expected FAIL but passed\n{out}")
     if token and token not in out:
         raise SystemExit(f"core-separation: {label}: expected {token!r} in output\n{out}")
+
+
+def check_outside(repo):
+    outer = repo.parent
+    strange = run_kega(repo, "new", str(outer.parent))
+    if strange.returncode == 0 or "git submodule add" not in combined(strange):
+        raise SystemExit(f"core-separation: new must refuse a folder without this kega inside:\n{combined(strange)}")
+    made = run_kega(repo, "new", str(outer))
+    if made.returncode != 0:
+        raise SystemExit(f"core-separation: new outside failed:\n{combined(made)}")
+    for name in ("kizu.toml", "tests/app.mjs", "roblox/default.project.json"):
+        text = (outer / name).read_text(encoding="utf-8")
+        found = re.findall(r"(?:\.\./)*kega/engine/[\w./-]+", text)
+        if not found or "../../" in text or any(not ((outer / name).parent / path).exists() for path in found):
+            raise SystemExit(f"core-separation: {name} does not reach kega from outside: {found}")
+    if "outer-sample" not in (outer / "AGENTS.md").read_text(encoding="utf-8") or not (outer / ".gitignore").is_file():
+        raise SystemExit("core-separation: new outside did not write AGENTS.md and .gitignore")
+    core = run_kega(repo, "verify", "--core", str(outer))
+    if core.returncode != 0:
+        raise SystemExit(f"core-separation: verify --core outside failed:\n{combined(core)}")
+    if run_kega(repo, "new", str(outer)).returncode == 0:
+        raise SystemExit("core-separation: new must not overwrite a game")
+
+
+def check_play(repo):
+    record = repo / "build" / "moves.play"
+
+    def moves(*words):
+        done = run_kega(repo, "play", "my-sample", str(record), *words, "text", env={"KEGA_LANG": "ja"})
+        found = re.search(r"歩いた (\d+)", done.stdout)
+        if done.returncode != 0 or not found:
+            raise SystemExit(f"core-separation: play {words} failed:\n{combined(done)}")
+        return int(found[1]), done.stdout
+
+    _, title = moves("new", "button", "100")
+    restart = re.search(r"^(\d+) (\d+) やり直し", title, re.M).groups()
+    steps = (
+        (("new", "click", "889", "512", "type", "<Right><Right>"), 2, "a click starts the game"),
+        (("rclick", *restart), 2, "the second button does not press a button"),
+        (("type", "<C-r>"), 2, "Ctrl+R is not R"),
+        (("click", *restart), 0, "a click presses the button"),
+        (("hold", "<Right>", "30"), 1, "a held key"),
+        (("type", "r"), 0, "R restarts"),
+    )
+    for words, expect, label in steps:
+        got = moves(*words)[0]
+        if got != expect:
+            raise SystemExit(f"core-separation: play: {label}: {got} moves, want {expect}\n{record.read_text()}")
+    saved = record.read_text()
+    for words in (("click", "5"), ("click", "5000", "5"), ("hold", "<Right>"), ("type", "<Q-z>"), ("jump",)):
+        assert_fail_with(repo, ("play", "my-sample", str(record), *words), "使える動き", f"play {words}")
+    if record.read_text() != saved:
+        raise SystemExit("core-separation: a refused play move changed the record")
+    assert_fail_with(repo, ("run", "my-sample", "RRx"), "input_known()", "unknown input letter")
 
 
 def main():
@@ -125,6 +183,11 @@ def main():
             if required not in full_ok.stdout:
                 raise SystemExit(f"core-separation: missing {required!r} in full verify:\n{full_ok.stdout}")
 
+        if sys.platform == "darwin" and mac_stack.read_stack(repo / "build" / "my_sample") != 32 * 1024 * 1024:
+            raise SystemExit("core-separation: the headless binary must carry the stack of kega.json (32 MB)")
+        check_play(repo)
+        check_outside(repo)
+
         original_test = core_test_file.read_text(encoding="utf-8")
 
         try:
@@ -166,9 +229,13 @@ def main():
                 state_file.write_text(original_state, encoding="utf-8")
 
         try:
+            state_file.write_text(original_state.replace("    return hash;", "  return   hash;"), encoding="utf-8")
+            if run_kega(repo, "fmt", "my-sample").returncode != 0 or state_file.read_text(encoding="utf-8") != original_state:
+                raise SystemExit("core-separation: kega fmt did not restore the formatting")
             core_test_file.write_text(original_test.replace("admitted.moves == 15", "admitted.moves == 999"), encoding="utf-8")
             assert_fail_with(repo, command, "admitted after hurt", "broken core assertion (--core)")
             assert_fail_with(repo, ("verify", "my-sample"), "verify: core FAIL", "broken core assertion (normal verify with warm cache)")
+            assert_fail_with(repo, command, "tests/app.mjs・replays/admitted.json", "the files left from the sample are named")
         finally:
             core_test_file.write_text(original_test, encoding="utf-8")
 
