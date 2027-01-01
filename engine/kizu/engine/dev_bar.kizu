@@ -3,7 +3,7 @@ import std::math;
 import std::mem;
 
 pub fn dev_max_scenes() -> i64 {
-    return 16;
+    return 64;
 }
 
 pub fn dev_part_none() -> i64 {
@@ -159,11 +159,11 @@ pub struct DevBarLayout {
     pub scene_max_scroll: f64,
     pub has_scenes: bool,
     pub scene_shown: i64,
-    pub scene_x0: [16]f64,
-    pub scene_x1: [16]f64,
-    pub scene_y0_arr: [16]f64,
-    pub scene_y1_arr: [16]f64,
-    pub scene_vis: [16]bool,
+    pub scene_x0: [64]f64,
+    pub scene_x1: [64]f64,
+    pub scene_y0_arr: [64]f64,
+    pub scene_y1_arr: [64]f64,
+    pub scene_vis: [64]bool,
     pub scene_y0: f64,
     pub scene_y1: f64,
 }
@@ -221,7 +221,7 @@ fn bar_rect_has(r: DevBarRect, x: f64, y: f64) -> bool {
 
 pub fn dev_play_parse_scenes(var d: []DevPlay, raw: []u8) -> void {
     d[0].scene_count = 0;
-    for 0..16 |i| {
+    for 0..dev_max_scenes() |i| {
         d[0].scene_at[i] = -1;
         d[0].scene_bookmark[i] = false;
         d[0].scene_note_off[i] = 0;
@@ -254,7 +254,7 @@ pub fn dev_play_parse_scenes(var d: []DevPlay, raw: []u8) -> void {
         }
         let id_n = id_to - id_from;
         let lbl_n = lbl_to - lbl_from;
-        if id_n > 0 and id_used + id_n <= 1024 and label_used + lbl_n <= 1024 {
+        if id_n > 0 and id_used + id_n <= 4608 and label_used + lbl_n <= 4608 {
             let idx = d[0].scene_count;
             d[0].scene_id_off[idx] = id_used;
             d[0].scene_id_len[idx] = id_n;
@@ -308,7 +308,7 @@ pub fn dev_play_parse_scene_meta(var d: []DevPlay, raw: []u8) -> void {
                 if nn > 128 {
                     nn = 128;
                 }
-                if nn > 0 and note_used + nn <= 2048 {
+                if nn > 0 and note_used + nn <= 8192 {
                     d[0].scene_note_off[idx] = note_used;
                     d[0].scene_note_len[idx] = nn;
                     for 0..nn |k| {
@@ -370,11 +370,11 @@ pub fn dev_bar_layout(d: []DevPlay, aspect: i64) -> DevBarLayout {
         scene_max_scroll: 0.0,
         has_scenes: false,
         scene_shown: 0,
-        scene_x0: [16]f64{},
-        scene_x1: [16]f64{},
-        scene_y0_arr: [16]f64{},
-        scene_y1_arr: [16]f64{},
-        scene_vis: [16]bool{},
+        scene_x0: [64]f64{},
+        scene_x1: [64]f64{},
+        scene_y0_arr: [64]f64{},
+        scene_y1_arr: [64]f64{},
+        scene_vis: [64]bool{},
         scene_y0: 0.0,
         scene_y1: 0.0,
     };
@@ -746,6 +746,18 @@ fn dev_active_scene_index(d: []DevPlay) -> i64 {
     return -1;
 }
 
+pub fn dev_bar_reveal_active(var d: []DevPlay) -> void {
+    let active = dev_active_scene_index(d);
+    if active < 0 {
+        return;
+    }
+    d[0].bar.scene_scroll = 0.0;
+    let layout = dev_bar_layout(d, 1778);
+    let card = (layout.scene_y0_arr[active] + layout.scene_y1_arr[active]) * 0.5;
+    let middle = (layout.scene_list.y0 + layout.scene_list.y1) * 0.5;
+    d[0].bar.scene_scroll = math::clamp<f64>(card - middle, 0.0, layout.scene_max_scroll);
+}
+
 pub fn dev_bar_draw(var o: Overlay, d: []DevPlay, aspect: i64) -> void {
     let layout = dev_bar_layout(d, aspect);
     let base_key = 9000000;
@@ -898,7 +910,7 @@ pub fn dev_bar_draw(var o: Overlay, d: []DevPlay, aspect: i64) -> void {
                 sstroke = 0x475569;
             }
             let r = DevBarRect { x0: layout.scene_x0[i], y0: layout.scene_y0_arr[i], x1: layout.scene_x1[i], y1: layout.scene_y1_arr[i] };
-            let ckey = base_key + 100 + i * 10;
+            let ckey = base_key + 1000 + i * 10;
             dev_bar_box(var o, ckey, r, sfill, 1.0, 8.0, 1.4, sstroke);
 
             let top_cy = r.y0 + 22.0;

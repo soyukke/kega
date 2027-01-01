@@ -93,7 +93,10 @@ def resolve_scene_choice(scenes, selector):
     return None
 
 
-def encode_scenes_env(scenes, max_scenes=16):
+MAX_SCENES = 64
+
+
+def encode_scenes_env(scenes, max_scenes=MAX_SCENES):
     if not scenes:
         return ""
     parts = []
@@ -115,7 +118,7 @@ def encode_scenes_env(scenes, max_scenes=16):
     return "|".join(parts)
 
 
-def encode_scene_meta_env(scenes, max_scenes=16):
+def encode_scene_meta_env(scenes, max_scenes=MAX_SCENES):
     if not scenes:
         return ""
     parts = []
