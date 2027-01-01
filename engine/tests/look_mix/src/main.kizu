@@ -1,0 +1,262 @@
+import look_mix::engine;
+import std;
+
+fn steps() -> i64 {
+    return 4;
+}
+
+fn haze() -> i64 {
+    return 20;
+}
+
+fn written() -> i64 {
+    return 25;
+}
+
+fn pictures() -> i64 {
+    return 28;
+}
+
+fn label(id: i64) -> []u8 {
+    return "";
+}
+
+fn model(id: i64) -> []u8 {
+    if id == 0 { return "leaf"; }
+    return "";
+}
+
+fn vase(id: i64, var m: engine::MeshData) -> void {
+    if id != 1 { return; }
+    var profile = engine::new_outline();
+    engine::outline_point(var profile, 0.0, 0.0);
+    engine::outline_point(var profile, 0.5, 0.0);
+    engine::outline_point(var profile, 0.8, 0.9);
+    engine::outline_point(var profile, 0.35, 1.7);
+    engine::outline_point(var profile, 0.0, 2.2);
+    engine::mesh_lathe(var m, profile, 32, 0.6);
+    m.roughness = 0.35;
+}
+
+fn look_of(which: i64) -> engine::Look {
+    var look = engine::default_look();
+    look.bloom = 0.0;
+    look.cloud_amount = 0.0;
+    look.sky_source = engine::sky_source_colors();
+    look.sky_zenith = [3]f64{ 0.3, 0.44, 0.7 };
+    look.sky_horizon = [3]f64{ 0.8, 0.78, 0.7 };
+    look.mesh_data = vase;
+    look.mesh_data_count = 2;
+    if which >= haze() {
+        look.shade_style = engine::shade_style_physical();
+        look.sun_elevation = 20.0;
+        look.sun_azimuth = 150.0;
+        look.fog_near = 3.0;
+        look.fog_density = 0.04;
+        look.fog_height_falloff = 0.02;
+        look.fog_mie = 1.5;
+        let step = which - written();
+        if step == 0 or step == 2 {
+            look.ambient_sky = 0x8098D0;
+            look.ambient_ground = 0x604830;
+            look.ambient = 0.4;
+            look.sun_color = 0xFF7030;
+            look.sun_power = 4.0;
+            look.exposure = 0.8;
+        }
+        if step == 1 or step == 2 {
+            look.sky_zenith = [3]f64{ 0.2, 0.22, 0.5 };
+            look.sky_horizon = [3]f64{ 0.9, 0.5, 0.3 };
+            look.fog_color = 0xB08878;
+            look.fog_near = 9.0;
+            look.fog_far = 90.0;
+        }
+        if step == 2 {
+            look.sun_elevation = 11.0;
+            look.sun_azimuth = 200.0;
+        }
+        return look;
+    }
+    let style = which / steps();
+    if which % 2 == 1 {
+        look.shadow_near = 9.0;
+    }
+    if which / 2 % 2 == 1 {
+        look.canopy = 0.9;
+        look.canopy_range = 24.0;
+    }
+    if style == 1 {
+        look.shade_style = engine::shade_style_compatibility();
+    } else if style == 2 or style == 4 {
+        look.shade_style = engine::shade_style_compatibility_shadow();
+    } else if style == 3 {
+        look.shade_style = engine::shade_style_physical();
+        look.shadow_range = 12.0;
+        look.shadow_cascade_range = 70.0;
+    }
+    if style == 4 {
+        look.post_style = engine::post_style_compatibility();
+        look.sky_style = engine::sky_style_procedural();
+    }
+    return look;
+}
+
+fn lit(var scene: engine::Scene) -> void {
+    let block = engine::shape_block();
+    let plain = engine::material_plain();
+    scene.fov = 800;
+    engine::add_shape(var scene, 0.0, -0.5, 0.0, 90.0, 1.0, 90.0, 0.0, 0.0, 0.0, 0x909486, plain, block, 1.0);
+    engine::add_shape(var scene, -2.6, 1.5, 0.0, 0.6, 3.0, 0.6, 0.4, 0.0, 0.0, 0xC8553D, plain, block, 1.0);
+    engine::add_shape(var scene, 3.0, 2.6, -1.5, 3.6, 0.3, 3.6, 0.2, 0.0, 0.0, 0x8C969C, plain, block, 1.0);
+    engine::add_shape(var scene, 0.0, 0.8, 1.2, 1.6, 1.6, 1.6, 0.0, 0.0, 0.0, 0xD8DCE0, engine::material_metal(), engine::shape_ball(), 1.0);
+    engine::set_shape_roughness(var scene, 0.3);
+    engine::add_shape(var scene, 8.0, 3.0, -24.0, 3.0, 6.0, 3.0, 0.3, 0.0, 0.0, 0x8C969C, plain, block, 1.0);
+    engine::add_mesh(var scene, 1, 3.0, 0.0, -1.2, engine::basis_yaw(0.0), 0.9, 0xC89058, 0.0);
+    engine::add_mesh(var scene, 0, -4.6, 1.2, 1.0, engine::basis_yaw(0.3), 1.8, 0xFFFFFF, 0.0);
+}
+
+fn build(var scene: engine::Scene, which: i64) -> void {
+    lit(var scene);
+    if which < haze() {
+        scene.eye = [3]i32{ 2500, 3400, 9000 };
+        scene.target = [3]i32{ 0, 1200, 0 };
+        return;
+    }
+    scene.eye = [3]i32{ 0, 3000, 12000 };
+    scene.target = [3]i32{ 0, 2600, 0 };
+    let block = engine::shape_block();
+    let glow = engine::material_glow();
+    engine::add_shape(var scene, -7.0, 4.5, -6.0, 3.0, 3.0, 1.0, 0.0, 0.0, 0.0, 0x304050, glow, block, 1.0);
+    engine::add_shape(var scene, 0.0, 6.0, -14.0, 4.0, 4.0, 1.0, 0.0, 0.0, 0.0, 0x304050, glow, block, 1.0);
+    engine::add_puffs(var scene, engine::puffs_smoke(), 6.0, 3.0, -3.0, 0.0, 1.0, 0.0, 0.6, 7);
+    var pool = engine::water_pond();
+    pool.x = -5.0;
+    pool.y = 0.1;
+    pool.z = 4.0;
+    pool.w = 5.0;
+    pool.d = 4.0;
+    pool.time = 1.5;
+    engine::add_water(var scene, pool);
+    let step = which - haze();
+    if step > 4 {
+        return;
+    }
+    if step == 1 {
+        let own = look_of(which);
+        engine::set_env(var scene, own.ambient_sky, own.ambient_ground, own.ambient, own.sun_color, own.sun_power, own.exposure);
+        engine::set_sky(var scene, own.sky_zenith, own.sky_horizon, own.fog_color, own.fog_near, own.fog_far);
+    }
+    if step == 2 or step == 4 {
+        engine::set_env(var scene, 0x8098D0, 0x604830, 0.4, 0xFF7030, 4.0, 0.8);
+    }
+    if step == 3 or step == 4 {
+        engine::set_sky(var scene, [3]f64{ 0.2, 0.22, 0.5 }, [3]f64{ 0.9, 0.5, 0.3 }, 0xB08878, 9.0, 90.0);
+    }
+    if step == 4 {
+        engine::set_sun(var scene, 11.0, 200.0);
+    }
+}
+
+fn assets_of() -> engine::Assets {
+    var assets = engine::no_assets();
+    assets.meshes = model;
+    assets.mesh_count = 1;
+    return move assets;
+}
+
+fn windows(look: engine::Look) -> engine::WinShots {
+    if std::process::env("KEGA_TEST_HARDWARE") |value| {
+        return engine::win_shots_hardware(assets_of(), look, 640, 360);
+    }
+    return engine::win_shots_open(assets_of(), look, 640, 360);
+}
+
+fn shoot() -> std::process::Error!bool {
+    var frame = engine::new_frame();
+    var done = true;
+    for 0..std::process::arg_count() |k| {
+        let path = try std::process::arg(k);
+        let back = k >= pictures();
+        let which = if back { haze() } else { k };
+        comptime if std::target::is_windows() {
+            var shots = windows(look_of(which));
+            if back {
+                engine::reset_frame(var frame);
+                build(var frame.scene, haze() + 4);
+                done = engine::win_shots_frame(var shots, frame, label, path) and done;
+            }
+            engine::reset_frame(var frame);
+            build(var frame.scene, which);
+            done = shots.ready and engine::win_shots_frame(var shots, frame, label, path) and done;
+            done = engine::win_shots_close(var shots) and done;
+        } else {
+            var shots = engine::mac_shots_open(assets_of(), look_of(which), 640, 360);
+            if back {
+                engine::reset_frame(var frame);
+                build(var frame.scene, haze() + 4);
+                done = engine::mac_shots_frame(var shots, frame, label, path) and done;
+            }
+            engine::reset_frame(var frame);
+            build(var frame.scene, which);
+            done = shots.ready and engine::mac_shots_frame(var shots, frame, label, path) and done;
+            done = engine::mac_shots_close(var shots) and done;
+        }
+    }
+    return done;
+}
+
+pub fn main() -> std::process::Error!std::process::ExitStatus {
+    comptime if std::target::is_native() {
+        if !(try shoot()) {
+            print("look_mix: shot failed");
+            return std::process::ExitStatus::Failure;
+        }
+    }
+    return std::process::ExitStatus::Success;
+}
+
+export "browser" fn texts() -> void {
+    return;
+}
+
+export "browser" fn sounds() -> void {
+    return;
+}
+
+export "browser" fn font() -> void {
+    engine::emit_font(engine::system_font());
+}
+
+export "browser" fn look() -> void {
+    engine::emit_look(look_of(0));
+}
+
+export "browser" fn look_at(which: i32) -> void {
+    engine::emit_look(look_of(cast<i64>(which)));
+}
+
+export "browser" fn meshes() -> void {
+    engine::emit_mesh_name(0, model(0));
+}
+
+export "browser" fn app_new(avatar: i32) -> usize {
+    return engine::heap_zeroed(4);
+}
+
+export "browser" fn app_event(app: usize, kind: i32, a: i32, b: i32, c: i32) -> void {
+    return;
+}
+
+export "browser" fn app_frame(app: usize, micros: i32) -> void {
+    return;
+}
+
+export "browser" fn app_emit(app: usize) -> void {
+    emit_at(0);
+}
+
+export "browser" fn emit_at(which: i32) -> void {
+    var frame = engine::new_frame();
+    build(var frame.scene, cast<i64>(which));
+    engine::emit_frame(var frame);
+}

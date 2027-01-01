@@ -4,16 +4,10 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 
-const [site, out, pictures, styles] = process.argv.slice(2);
+const [site, out, pages] = process.argv.slice(2);
 const SIZE = { width: 640, height: 360 };
-const STEPS = 4;
-const DISKS = 2;
-const run = (from, to) => Array.from({ length: to - from }, (_, k) => [`${from + k}`, from + k]);
-const PAGES = [
-  ...Array.from({ length: Number(styles) }, (_, k) => [[...run(k * STEPS, k * STEPS + 3), [`back${k}`, k * STEPS]], run(k * STEPS + 3, k * STEPS + 4)]).flat(),
-  run(styles * STEPS, pictures - DISKS),
-  run(pictures - DISKS, Number(pictures)),
-];
+const wrong = [];
+const brief = (text) => (text.match(/ERROR: .*/) ?? [text])[0].slice(0, 200);
 
 async function shoot(browser, folder, shots) {
   const page = await browser.newPage({ viewport: SIZE, deviceScaleFactor: 1 });
@@ -46,7 +40,7 @@ async function shoot(browser, folder, shots) {
     fs.writeFileSync(path.join(folder, `${name}.raw`), Buffer.from(text, "base64"));
   }
   await page.close();
-  assert.deepEqual(errors.slice(0, 3), [], `${folder} picture ${shots[0][0]}`);
+  if (errors.length) wrong.push(`${path.basename(folder)} picture ${shots[0][0]}: ${errors.length} errors, ${brief(errors[0])}`);
 }
 
 (async () => {
@@ -57,7 +51,7 @@ async function shoot(browser, folder, shots) {
     try {
       const folder = path.join(out, name);
       fs.mkdirSync(folder, { recursive: true });
-      const left = [...PAGES];
+      const left = JSON.parse(pages);
       const worker = async () => {
         for (let shots = left.shift(); shots; shots = left.shift()) await shoot(browser, folder, shots);
       };
@@ -66,6 +60,7 @@ async function shoot(browser, folder, shots) {
       await browser.close();
     }
   }
+  assert.deepEqual(wrong, []);
 })().catch((error) => {
   console.error(error);
   process.exitCode = 1;
