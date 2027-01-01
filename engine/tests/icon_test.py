@@ -348,15 +348,30 @@ def main():
         try:
             game, expected_assets = create_probe_game(tmp, pkg)
 
-            # 1. No icon files: Mac untouched, Windows uses engine default_icon.png + full PE resources
+            # 1. No icon files: Mac untouched, Windows GUI build fails loudly (no silent default_icon fallback)
             if sys.platform == "darwin":
                 run_kega(kizu, "build", str(game), "mac")
                 verify_mac_app(app_path, expect_icon=False)
             if mingw:
+                env = os.environ.copy()
+                env["KIZU"] = kizu
+                env["LLVM_MINGW"] = mingw
+                res = subprocess.run([str(ROOT / "kega"), "build", str(game), "win"], cwd=ROOT, env=env, capture_output=True, text=True)
+                assert res.returncode != 0, "expected win build without icon to fail"
+                assert "アプリアイコンが無い" in res.stderr, f"unexpected error without icon: {res.stderr}"
+
+            # 1b. Template default_icon.png builds, but --require-custom-icon rejects it
+            if mingw:
+                shutil.copy(ROOT / "engine/assets/default_icon.png", game / "web/icon.png")
                 run_kega(kizu, "build", str(game), "win", env_extra={"LLVM_MINGW": mingw})
                 verify_win_exe(win_dir, pkg, expected_assets, expect_sizes=icon.ICO_SIZES, mingw=mingw)
+                try:
+                    win_pe.check_pe(win_dir / f"{pkg}.exe", require_pak=True, require_custom_icon=True)
+                    raise AssertionError("expected --require-custom-icon to reject default_icon.png")
+                except win_pe.PeError as exc:
+                    assert "既定アイコンのまま" in str(exc), f"unexpected PeError: {exc}"
 
-            # 2. Single web/icon.png -> Mac .icns + Info.plist, Win PE icons + KEGAPAK1
+            # 2. Single web/icon.png -> Mac .icns + Info.plist, Win PE icons + KEGAPAK1 (passes --require-custom-icon)
             (game / "web/icon.png").write_bytes(make_rgba_png(256))
             if sys.platform == "darwin":
                 run_kega(kizu, "build", str(game), "mac")
@@ -364,6 +379,7 @@ def main():
             if mingw:
                 run_kega(kizu, "build", str(game), "win", env_extra={"LLVM_MINGW": mingw})
                 verify_win_exe(win_dir, pkg, expected_assets, expect_sizes=icon.ICO_SIZES, mingw=mingw)
+                win_pe.check_pe(win_dir / f"{pkg}.exe", require_pak=True, require_custom_icon=True)
 
             # 3. Explicit web/icon.icns & web/icon.ico overrides take precedence over web/icon.png
             custom_icns = make_custom_icns()

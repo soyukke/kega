@@ -3,7 +3,7 @@
 
 Usage:
   win_pe.py prepare <game_dir> <work_dir> [--subsystem windows|console]
-  win_pe.py check <gui_exe> [--cli <cli_exe>] [--require-pak] [--allow-custom-icon-sizes]
+  win_pe.py check <gui_exe> [--cli <cli_exe>] [--require-pak] [--allow-custom-icon-sizes] [--require-custom-icon]
 """
 
 import array
@@ -17,6 +17,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -121,17 +122,21 @@ def rc_escape_utf16(text):
     return "".join(out)
 
 
-def find_win_icon(game_dir):
+def find_win_icon(game_dir, allow_default=False):
     game = Path(game_dir)
-    for candidate in (
+    candidates = [
         game / "assets" / "icon.ico",
         game / "web" / "icon.ico",
         game / "web" / "icon.png",
-        ROOT / "engine" / "assets" / "default_icon.png",
-    ):
+    ]
+    if allow_default:
+        candidates.append(ROOT / "engine" / "assets" / "default_icon.png")
+    for candidate in candidates:
         if candidate.is_file():
             return candidate
-    raise PeError("default_icon.png が見つからない")
+    if allow_default:
+        raise PeError("default_icon.png が見つからない")
+    raise PeError(f"{game}: アプリアイコンが無い (web/icon.png か web/icon.ico を用意する)")
 
 
 def build_gpu_exports_coff():
@@ -236,7 +241,7 @@ def prepare(game_dir, work_dir, subsystem="windows"):
     work.mkdir(parents=True, exist_ok=True)
     try:
         meta = read_game_meta(game_dir)
-        ico_src = find_win_icon(game_dir)
+        ico_src = find_win_icon(game_dir, allow_default=(subsystem == "console"))
         ico_path = work / "icon.ico"
         if ico_src.suffix == ".ico":
             data = ico_src.read_bytes()
@@ -496,7 +501,23 @@ def check_common_pe(pe, path, expected_subsystem):
                 raise PeError(f"{path}: 禁止 DLL を静的インポートしている: {dll}")
 
 
-def check_pe(gui_exe, cli_exe=None, require_pak=False, allow_custom_icon_sizes=False, game_dir=None):
+def default_icon_blobs():
+    default_png = ROOT / "engine" / "assets" / "default_icon.png"
+    if not default_png.is_file():
+        raise PeError("default_icon.png が見つからない")
+    with tempfile.TemporaryDirectory(prefix="kega_deficon_") as tmp:
+        ico_path = Path(tmp) / "default.ico"
+        icon.png_to_ico(default_png, ico_path)
+        data = ico_path.read_bytes()
+    _, _, count = struct.unpack_from("<HHH", data, 0)
+    blobs = set()
+    for i in range(count):
+        _, _, _, _, _, _, size, offset = struct.unpack_from("<BBBBHHII", data, 6 + i * 16)
+        blobs.add(data[offset:offset + size])
+    return blobs
+
+
+def check_pe(gui_exe, cli_exe=None, require_pak=False, allow_custom_icon_sizes=False, require_custom_icon=False, game_dir=None):
     gui_path = Path(gui_exe)
     pe = parse_pe(gui_path)
     check_common_pe(pe, gui_path, expected_subsystem=2)
@@ -541,13 +562,17 @@ def check_pe(gui_exe, cli_exe=None, require_pak=False, allow_custom_icon_sizes=F
         if val_pos + 2 > len(ver_blob) or ver_blob[val_pos:val_pos + 2] == b"\x00\x00":
             raise PeError(f"{gui_path}: RT_VERSION の {key} が空")
 
-    icon_entries, _ = icon.parse_pe_icons(gui_path)
+    icon_entries, icon_blobs = icon.parse_pe_icons(gui_path)
     if not icon_entries:
         raise PeError(f"{gui_path}: RT_GROUP_ICON (14/1) が無い")
     if not allow_custom_icon_sizes:
         sizes = [e[0] for e in icon_entries]
         if 256 not in sizes:
             raise PeError(f"{gui_path}: RT_GROUP_ICON に 256px が無い: {sizes}")
+    if require_custom_icon:
+        defaults = default_icon_blobs()
+        if icon_blobs and set(icon_blobs.values()).issubset(defaults):
+            raise PeError(f"{gui_path}: 既定アイコンのまま (web/icon.png か web/icon.ico を用意する)")
 
     if require_pak:
         pak_path = gui_path.with_suffix(".pak")
@@ -630,6 +655,7 @@ def main():
             cli_exe = None
             require_pak = False
             allow_custom = False
+            require_custom_icon = False
             game_dir = None
             args = sys.argv[3:]
             i = 0
@@ -643,12 +669,15 @@ def main():
                 elif args[i] == "--allow-custom-icon-sizes":
                     allow_custom = True
                     i += 1
+                elif args[i] == "--require-custom-icon":
+                    require_custom_icon = True
+                    i += 1
                 elif args[i] == "--game" and i + 1 < len(args):
                     game_dir = args[i + 1]
                     i += 2
                 else:
                     raise PeError(f"不明な引数: {args[i]}")
-            check_pe(gui_exe, cli_exe=cli_exe, require_pak=require_pak, allow_custom_icon_sizes=allow_custom, game_dir=game_dir)
+            check_pe(gui_exe, cli_exe=cli_exe, require_pak=require_pak, allow_custom_icon_sizes=allow_custom, require_custom_icon=require_custom_icon, game_dir=game_dir)
         else:
             sys.exit(__doc__)
     except (PeError, icon.IconError) as exc:

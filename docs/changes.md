@@ -2,6 +2,7 @@
 
 ゲームが使う kega のバージョンを上げる時に読む。engine・host・ツールの変更のうち、**今のゲームをそのままでは通らなくする物** (名前や引数の変更、消した物、既定の動きの変更) だけを、新しい順に 1 行ずつ書く: 入れた commit の日付・何が変わったか・ゲームの直し方。足しただけの変更は書かない (commit の履歴で足りる)。
 
+- 2027-01-02 Windows の配布ビルド (`build <ゲーム> win`) で `web/icon.png` / `web/icon.ico` / `assets/icon.ico` が無い場合の既定アイコンへの自動フォールバックを廃止し、アイコン未配置ならエラーにする (`win_pe.py check --require-custom-icon` でテンプレート既定アイコンのままの出荷も弾ける)。また `note_render_size()` の番号を `note_photo()` (1017) と衝突しない 1019 へ直し、全 `note_*`・`event_*`・`feature_*` を `ids.kizu` 1 ファイルに集約して重複と Web / Roblox との不一致を `verify` で機械検査する。
 - 2027-01-02 `event_key` の b に、Ctrl を押していれば 4、Meta (Mac は ⌘、Windows は Windows キー) を押していれば 8 が足される。Mac の ⌘ と Windows の Ctrl を押しながらのキーも届く (今までは捨てていた。⌘Q はこれまでどおり終了)。Delete キーは `key_delete()` (127) で届く。直すのは、`b == 1`・`b == 2` で Shift・Alt を見ている所 (`engine::key_has_shift(b)`・`engine::key_has_alt(b)` に替える) と、Ctrl・⌘ を押しながらの文字キーで動いてほしくない所 (`engine::key_has_primary(b)` なら何もしない)。Web では、ゲーム中の Ctrl・⌘ と Z・Y はブラウザの既定の動き (Safari の閉じたタブを戻すなど) を起こさない。
 - 2027-01-02 Web の `start` の `first` に書かず後から読む模型は、`meshBundles` に書いた順、次に束に入れない模型を番号の順に、2 本ずつ取りに行く (今までは全部を同時に取りに行き、遅い回線ではどれもなかなか届き終わらなかった)。直さなくてよい。先に要る束を先に書くと、早く描けるようになる。
 - 2027-01-02 Web の `start` の `first` に書かず後から読む模型は、番号ごとに `event_mesh_state` (44) が届く (最初のコマより前に「これから届く」、その後に「描ける」か「読めなかった」)。全部を読んでから始めるゲーム・`?at`・`?record`・`?verify`・Mac・Windows には届かない。直さなくてよい。知らない番号の event を「遊ぶ人が触った」の合図に数えているゲームは、これを除く。次に出す模型が届くまで場面を待たせるゲームは、docs/guide.md の「Web で後から読む模型と音」の形で受ける。
