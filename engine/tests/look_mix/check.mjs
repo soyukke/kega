@@ -53,7 +53,7 @@ for (const host of hosts) {
   const near = first ? 0 : 2;
   const same = compare(shots[HAZE], shots[HAZE + 1]).most;
   expect(same <= near, `${host} haze: the Look's own values differ by ${same}`);
-  if (!first) expect(compare(shots[HAZE], load(host, "back")).most === 0, `${host} haze: the calls do not stop`);
+  expect(compare(shots[HAZE], load(host, "back")).most === 0, `${host} haze: the calls do not stop`);
   for (const [name, step, written] of CALLS) {
     const { most } = compare(shots[HAZE + step], shots[written]);
     const spots = UNLIT.map((spot) => far(patch(shots[HAZE + step], spot), patch(base[HAZE + step], spot)));
