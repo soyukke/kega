@@ -1,0 +1,163 @@
+import std::math;
+import passes::engine;
+
+fn full() -> i64 {
+    return 0;
+}
+
+fn holes() -> i64 {
+    return 1;
+}
+
+fn glass() -> i64 {
+    return 2;
+}
+
+fn bend() -> i64 {
+    return 3;
+}
+
+fn lamp() -> i64 {
+    return 4;
+}
+
+fn case() -> i64 {
+    return 5;
+}
+
+fn model(id: i64) -> []u8 {
+    if id == full() { return "full"; }
+    if id == holes() { return "holes"; }
+    if id == glass() { return "glass"; }
+    if id == bend() { return "bend"; }
+    if id == lamp() { return "lamp"; }
+    if id == case() { return "case"; }
+    return "";
+}
+
+fn every_light() -> engine::Look {
+    var look = engine::default_look();
+    look.post_style = engine::post_style_compatibility();
+    look.shade_style = engine::shade_style_physical();
+    look.glow_mode = engine::glow_additive();
+    look.glow_intensity = 0.2;
+    look.shadow_range = 12.0;
+    look.shadow_cascade_range = 60.0;
+    look.shadow_near = 9.0;
+    look.canopy = 0.6;
+    look.canopy_range = 24.0;
+    look.fog_density = 0.01;
+    look.fog_mie = 0.6;
+    return look;
+}
+
+fn add_shapes(var scene: engine::Scene, turn: f64) -> void {
+    let block = engine::shape_block();
+    let ball = engine::shape_ball();
+    let plain = engine::material_plain();
+    engine::add_shape(var scene, 0.0, -0.5, 0.0, 40.0, 1.0, 40.0, 0.0, 0.0, 0.0, 0x8C969C, plain, block, 1.0);
+    engine::add_shape(var scene, -3.6, 0.5, -1.0, 1.0, 1.0, 1.0, turn, 0.0, 0.0, 0xC8553D, plain, block, 1.0);
+    engine::add_shape(var scene, 3.6, 0.5, -1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0xD8DCE0, engine::material_metal(), ball, 1.0);
+    engine::set_shape_roughness(var scene, 0.3);
+    engine::add_shape(var scene, 4.6, 1.0, 0.4, 0.8, 1.6, 0.8, 0.0, 0.0, 0.0, 0x3D88C8, plain, engine::shape_cylinder(), 0.5);
+    engine::add_shape(var scene, 0.1, 3.0, 0.5, 0.8, 0.8, 0.8, turn, 0.0, 0.0, 0x402810, plain, ball, 0.8);
+    engine::set_shape_blend(var scene, engine::blend_add());
+}
+
+fn add_dressed(var scene: engine::Scene, id: i64, x: f64, y: f64, turn: f64, shader: i64, params: [4]f64) -> void {
+    engine::add_mesh(var scene, id, x, y, 0.0, engine::basis_yaw(0.3 * turn), 0.6, 0xFFFFFF, 0.0);
+    let _ = engine::set_mesh_shader(var scene, shader, params);
+}
+
+fn add_models(var scene: engine::Scene, turn: f64) -> void {
+    let facing = engine::basis_yaw(0.3 * turn);
+    engine::add_mesh(var scene, full(), -2.4, 1.1, 0.0, facing, 0.6, 0xFFFFFF, 0.0);
+    engine::add_mesh(var scene, full(), -2.4, 2.6, 0.0, facing, 0.6, 0xFFC0A8, 0.3);
+    engine::add_mesh(var scene, holes(), -1.0, 1.1, 0.0, facing, 0.6, 0xFFFFFF, 0.0);
+    engine::add_mesh(var scene, glass(), 4.0, 2.6, 0.0, facing, 0.6, 0xFFFFFF, 0.0);
+    engine::add_mesh(var scene, bend(), 0.2, 0.0, 0.0, facing, 0.8, 0xFFFFFF, 0.0);
+    engine::set_mesh_morph(var scene, 0, 0.3 + 0.2 * turn);
+    engine::add_mesh(var scene, bend(), 1.2, 0.0, 0.0, facing, 0.8, 0xD0C0FF, 0.0);
+    engine::set_mesh_morph(var scene, 1, 0.5);
+    add_dressed(var scene, holes(), -1.0, 2.6, turn, 2, [4]f64{ 0.3, 0.0, 0.0, 0.0 });
+    add_dressed(var scene, full(), 2.6, 2.6, turn, 2, [4]f64{ 0.6, 0.0, 0.0, 0.0 });
+    add_dressed(var scene, lamp(), 2.6, 1.1, turn, 1, [4]f64{ 0.4, 0.4, 0.0, 0.0 });
+    add_dressed(var scene, holes(), 1.2, 2.6, turn, 3, [4]f64{});
+    engine::add_mesh(var scene, case(), 1.2, 2.6, -0.15, facing, 0.6, 0xFFFFFF, 0.0);
+}
+
+fn build(var scene: engine::Scene, tick: i64) -> void {
+    let turn = math::sin<f64>(cast<f64>(tick) * 0.05);
+    scene.eye = [3]i32{ 400, 2600, 8200 };
+    scene.target = [3]i32{ 200, 1500, 0 };
+    scene.fov = 760;
+    add_shapes(var scene, turn);
+    add_models(var scene, turn);
+    engine::add_light(var scene, -3.0 + turn, 2.5, 2.0, 0xFFB070, 0.05, 9.0);
+    engine::add_light(var scene, 3.0, 3.0 + turn, 2.5, 0x70B0FF, 0.04, 9.0);
+    engine::add_spot(var scene, 0.0, 6.0, 4.0, 0.1 * turn, -1.0, -0.6, 0xFFFFFF, 0.2, 14.0, 0.5, true);
+    engine::add_burst(var scene, 0, 0.0, 3.0, 1.0, 0.0, 1.0, 0.0, 0xFFD080, 12, 0.3, 1.0, 1.5, 0.08, 5);
+    engine::add_puffs(var scene, engine::puffs_smoke(), -4.4, 0.6, 1.0, 0.0, 1.0, 0.0, 0.8 + 0.1 * turn, 7);
+}
+
+pub fn main() -> void {
+    return;
+}
+
+export "browser" fn texts() -> void {
+    return;
+}
+
+export "browser" fn sounds() -> void {
+    return;
+}
+
+export "browser" fn font() -> void {
+    engine::emit_font(engine::system_font());
+}
+
+export "browser" fn look() -> void {
+    engine::emit_look(every_light());
+}
+
+export "browser" fn look_standard() -> void {
+    engine::emit_look(engine::default_look());
+}
+
+export "browser" fn meshes() -> void {
+    for 0..6 |id| {
+        engine::emit_mesh_name(id, model(id));
+    }
+}
+
+export "browser" fn app_new(avatar: i32) -> usize {
+    return engine::heap_zeroed(4);
+}
+
+export "browser" fn app_still(app: usize, theme: i32, tick: i32, camera: i32) -> void {
+    // SAFETY: app_new allocated a single i32 for the frame number.
+    let slot = unsafe ptr_from_int<ptr<i32>>(app);
+    // SAFETY: Only the host calls this synchronously on the live app.
+    unsafe slot.* = tick;
+}
+
+export "browser" fn app_event(app: usize, kind: i32, a: i32, b: i32, c: i32) -> void {
+    return;
+}
+
+export "browser" fn app_frame(app: usize, micros: i32) -> void {
+    // SAFETY: app_new returned an initialized i32 and the host keeps the app alive.
+    let slot = unsafe ptr_from_int<ptr<i32>>(app);
+    // SAFETY: The same live i32 as above.
+    unsafe slot.* = unsafe slot.* + 1;
+}
+
+export "browser" fn app_emit(app: usize) -> void {
+    // SAFETY: app_new returned an initialized i32 and the host keeps the app alive.
+    let slot = unsafe ptr_from_int<ptr<i32>>(app);
+    // SAFETY: The same live i32 as above.
+    let tick = cast<i64>(unsafe slot.*);
+    var frame = engine::new_frame();
+    build(var frame.scene, tick);
+    engine::emit_frame(var frame);
+}

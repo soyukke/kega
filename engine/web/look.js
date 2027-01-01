@@ -1437,7 +1437,6 @@ class BehindPass extends Pass {
     uniforms.kegaBehind.value = readBuffer.texture;
     uniforms.kegaAhead.value = this.depth.depthTexture;
     uniforms.kegaBehindLens.value.set(high * view.aspect, high, view.near, view.far);
-    scene.traverse((node) => { if (node.isLight) node.layers.enable(BEHIND_LAYER); });
     scene.background = null;
     renderer.shadowMap.autoUpdate = false;
     renderer.autoClear = false;
@@ -1585,21 +1584,33 @@ function gameMotionMaterial(leaf = null) {
   return mat;
 }
 
-// 奥行きだけの描画 (overrideMaterial) に、切り抜きの面を画像どおりの形で足す。hide で外し、draw で重ねて描く。
+// WHY: 1 つの材質を、まとめ描きの有無やモーフの数が違う形で使い回すと、three.js は形が替わるたびにプログラムを選び直す。
+class ByShape {
+  constructor(make) {
+    this.make = make;
+    this.made = new Map();
+  }
+  of({ isInstancedMesh, instanceColor, geometry: { morphAttributes: { position, normal, color } } }) {
+    const many = isInstancedMesh ? (instanceColor ? 2 : 1) : 0;
+    const key = many + 3 * ((normal ? 1 : 0) + (color ? 2 : 0) + 4 * (position?.length ?? 0));
+    if (!this.made.has(key)) this.made.set(key, this.make());
+    return this.made.get(key);
+  }
+}
+
+// 奥行きだけの描画。形の種類ごとの材質を着せ、切り抜きと近くで消える面は画像どおりの形で描く。
+// 動きの絵は本描きと同じ順で描くので、ほかの形は overrideMaterial で描き、切り抜きと近くで消える面だけをここで重ねる。
 const CUT_LAYER = 2;
+const cutOf = ({ material, userData }) => material.userData?.kegaLeaf?.cut || userData.kegaNearFade?.value.y > 0;
 class CutDepth {
   constructor() {
     this.nodes = [];
+    this.plain = new ByShape(() => new THREE.MeshBasicMaterial({ colorWrite: false }));
     this.made = [new WeakMap(), new WeakMap()];
   }
-  hide(scene) {
-    this.nodes.length = 0;
-    scene.traverseVisible((node) => {
-      if (node.isMesh && (node.material.userData?.kegaLeaf?.cut || node.userData.kegaNearFade?.value.y > 0)) this.nodes.push(node);
-    });
-    for (const node of this.nodes) node.visible = false;
-  }
-  materialOf(source, moves) {
+  materialOf(node, moves) {
+    if (!cutOf(node)) return this.plain.of(node);
+    const source = node.material;
     const made = this.made[moves ? 1 : 0];
     if (!made.has(source)) {
       const leaf = source.userData.kegaLeaf?.cut ? source : null;
@@ -1616,13 +1627,11 @@ class CutDepth {
     const turns = this.nodes.map(({ userData }) => userData.turn);
     const autoClear = renderer.autoClear;
     const layers = view.layers.mask;
-    this.nodes.forEach((node, k) => {
-      node.visible = true;
+    this.nodes.forEach((node) => {
       node.userData.turn = undefined;
       node.layers.enable(CUT_LAYER);
-      node.material = this.materialOf(own[k], moves);
+      node.material = this.materialOf(node, moves);
     });
-    scene.overrideMaterial = null;
     renderer.autoClear = false;
     view.layers.set(CUT_LAYER);
     renderer.render(scene, view);
@@ -3586,7 +3595,6 @@ class OpticsPass extends Pass {
     this.bufSize = new THREE.Vector2(1, 1);
     this.depth = new THREE.WebGLRenderTarget(1, 1, { minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter });
     this.depth.depthTexture = new THREE.DepthTexture(1, 1, THREE.FloatType);
-    this.plain = new THREE.MeshBasicMaterial({ colorWrite: false });
     this.cuts = new CutDepth();
     this.crowds = null;
     this.hidden = [];
@@ -3878,42 +3886,49 @@ class OpticsPass extends Pass {
     this.material.uniforms.size.value.set(width, height);
   }
   renderDepth(renderer) {
-    const { scene, view, hidden } = this;
+    const { scene, view, hidden, cuts } = this;
+    const moves = this.motionActive === true;
     renderer.getDrawingBufferSize(this.bufSize);
     const bw = Math.max(1, Math.round(this.bufSize.x));
     const bh = Math.max(1, Math.round(this.bufSize.y));
     if (this.depth.width !== bw || this.depth.height !== bh) {
       this.depth.setSize(bw, bh);
     }
-    hidden.length = 0;
+    hidden.length = cuts.nodes.length = 0;
     if (this.crowds) this.crowds.root.visible = false;
     scene.traverseVisible((node) => {
-      if ((node.isMesh || node.isPoints || node.isSprite || node.isLine) && node.material && (node.material.transparent || node.material.depthWrite === false)) hidden.push(node);
+      const { material } = node;
+      if (!material || material.visible === false || !node.layers.test(view.layers)) return;
+      const clear = material.transparent || material.depthWrite === false;
+      const apart = !clear && (!moves || cutOf(node));
+      if (apart) cuts.nodes.push(node);
+      if (moves && (clear || apart)) hidden.push(node);
     });
-    for (const node of hidden) node.visible = false;
     const background = scene.background;
     const shadows = renderer.shadowMap.autoUpdate;
     scene.background = null;
-    if (this.motionActive && !this.motionMaterial) {
+    if (moves && !this.motionMaterial) {
       this.motionMaterial = gameMotionMaterial();
       this.depth.dispose();
       this.depth.texture.type = THREE.HalfFloatType;
     }
-    this.cuts.hide(scene);
-    this.crowds?.trace(this.motionActive === true);
-    scene.overrideMaterial = this.motionActive ? this.motionMaterial : this.plain;
+    this.crowds?.trace(moves);
     renderer.shadowMap.autoUpdate = false;
     const prevTarget = renderer.getRenderTarget();
     renderer.setRenderTarget(this.depth);
     renderer.clear();
-    renderer.render(scene, view);
-    if (!this.motionActive) this.crowds?.depth();
-    this.cuts.draw(renderer, scene, view, this.motionActive);
+    if (moves) {
+      const masks = hidden.map(({ layers }) => layers.mask);
+      for (const { layers } of hidden) layers.disableAll();
+      scene.overrideMaterial = this.motionMaterial;
+      renderer.render(scene, view);
+      scene.overrideMaterial = null;
+      hidden.forEach(({ layers }, k) => { layers.mask = masks[k]; });
+    } else this.crowds?.depth();
+    cuts.draw(renderer, scene, view, moves);
     renderer.setRenderTarget(prevTarget);
-    scene.overrideMaterial = null;
     scene.background = background;
     renderer.shadowMap.autoUpdate = shadows;
-    for (const node of hidden) node.visible = true;
     if (this.crowds) this.crowds.root.visible = true;
     this.depthReady = true;
   }
@@ -4696,14 +4711,14 @@ export function makeCrowds({ renderer, scene, view, copyMaterial, swayed }) {
     if ((material.userData.kegaPbr || material.userData.kegaDetail) && room.maxVaryings < 16) return false;
     return Object.values(material).filter((value) => value?.isTexture).length <= CROWD_PICTURES;
   }
-  function partOf(node, at, local, turn, nth, veiled) {
+  function partOf(node, at, local, turn, nth) {
     const { geometry } = node;
     const shape = new THREE.InstancedBufferGeometry();
     shape.index = geometry.index;
     shape.attributes = geometry.attributes;
     shape.drawRange = geometry.drawRange;
     shape.boundingSphere = new THREE.Sphere(new THREE.Vector3(), Infinity);
-    return { node, at, geometry, shape, material: node.material, local, turn, nth, veiled, mirrored: mirrorOf(turn, 0), ball: new Float64Array(4), box: new Float64Array(6), pools: [[], []], used: [0, 0], sides: [null, null] };
+    return { node, at, geometry, shape, material: node.material, local, turn, nth, mirrored: mirrorOf(turn, 0), ball: new Float64Array(4), box: new Float64Array(6), pools: [[], []], used: [0, 0], sides: [null, null] };
   }
   const solidLoose = ({ material }) => [material].flat().some(({ transparent }) => !transparent);
   function build(source, layer, dye) {
@@ -4715,7 +4730,7 @@ export function makeCrowds({ renderer, scene, view, copyMaterial, swayed }) {
     source.traverse((node) => {
       if (node.isMesh) nths.set(node, nths.size);
     });
-    const visit = (parent, trail, above, twin, veiled) => {
+    const visit = (parent, trail, above, twin) => {
       for (const node of parent.children) {
         if (!node.visible) continue;
         if (node.matrixAutoUpdate) node.updateMatrix();
@@ -4734,14 +4749,14 @@ export function makeCrowds({ renderer, scene, view, copyMaterial, swayed }) {
         if (node.isMesh && !rest) {
           let at = trails.findIndex((other) => other.length === path.length && other.every((step, k) => step.every((value, j) => value === path[k][j])));
           if (at < 0) at = trails.push(path) - 1;
-          parts.push(partOf(node, parts.length, at, rowsOf(local), nths.get(node), veiled));
+          parts.push(partOf(node, parts.length, at, rowsOf(local), nths.get(node)));
         } else if (node.isSkinnedMesh || (!node.isMesh && node.type !== "Object3D" && !node.isGroup && !node.isBone)) usable = false;
-        visit(node, path, local, copy, veiled || (node.isMesh && (node.material.transparent || node.material.depthWrite === false || Boolean(node.material.userData?.kegaLeaf?.cut))));
+        visit(node, path, local, copy);
         if (rest || copy.children.length > 0) twin.add(copy);
       }
     };
     const loose = new THREE.Group();
-    visit(source, [], new THREE.Matrix4(), loose, false);
+    visit(source, [], new THREE.Matrix4(), loose);
     const strict = rests.some(solidLoose);
     if (!usable || parts.length === 0 || rests.some(({ material }) => parts.some((part) => part.material === material))) return null;
     if (solidOf(source).box === null) return null;
@@ -4880,7 +4895,7 @@ export function makeCrowds({ renderer, scene, view, copyMaterial, swayed }) {
     part.sides[m] = side;
     return side;
   }
-  function makeRun({ node, shape, material, veiled }, shiny) {
+  function makeRun({ node, shape, material }, shiny) {
     const shine = shiny ? { f0: { value: 1 }, f90: { value: 1 } } : null;
     const run = { mesh: null, shine, side: null, place: 0, count: 0 };
     const mesh = stand(shape, intoCrowd(copyMaterial(material, shine), data, crowdColorShader), run);
@@ -4888,7 +4903,7 @@ export function makeCrowds({ renderer, scene, view, copyMaterial, swayed }) {
     mesh.onBeforeRender = (_renderer, _scene, camera, _geometry, worn) => {
       place();
       if (worn === mesh.material) return;
-      if (!veiled) renderer.renderBufferDirect(camera, null, shape, deepOf(material), mesh, null);
+      renderer.renderBufferDirect(camera, null, shape, deepOf(material), mesh, null);
       shape.instanceCount = 0;
     };
     mesh.receiveShadow = node.receiveShadow;
@@ -5339,7 +5354,6 @@ export function makeCrowds({ renderer, scene, view, copyMaterial, swayed }) {
       at = layPlaces(at, crowd, from[m], n, view, true, wanted);
       for (let q = 0; q < parts.length; q += 1) {
         if (wanted && !wanted[q]) continue;
-        if (parts[q].veiled) continue;
         const { deep, whole, flip } = sideOf(parts[q], m);
         whole.place = starts[parts[q].local];
         whole.count = n;
@@ -5576,6 +5590,14 @@ export function makeCrowds({ renderer, scene, view, copyMaterial, swayed }) {
   };
 }
 
+// WHY: 灯りの無い層だけを描くと、three.js は灯りの数が変わったと見て、灯りを受ける全部の材質のプログラムを毎コマ選び直す。
+class Stage extends THREE.Scene {
+  add(...objects) {
+    for (const object of objects) object.traverse((node) => { if (node.isLight) node.layers.enableAll(); });
+    return super.add(...objects);
+  }
+}
+
 export function createLook(canvasHost, materials = {}, values) {
   const spec = lookOf(values);
   const shade = spec.shade;
@@ -5597,7 +5619,7 @@ export function createLook(canvasHost, materials = {}, values) {
   renderer.setOpaqueSort(byTurn);
   renderer.setTransparentSort(byFar);
 
-  const scene = new THREE.Scene();
+  const scene = new Stage();
   const view = new THREE.PerspectiveCamera(55, 16 / 9, 0.1, spec.clipFar);
 
   // 空。夕方前の低めの太陽で、影を長く、色を暖かくする。映り込み用の環境マップも同じ空から作る。
@@ -5760,6 +5782,7 @@ export function createLook(canvasHost, materials = {}, values) {
   const meshes = [];
   const boxCaster = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
   const batchCaster = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
+  const morphCasters = new ByShape(() => new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking }));
   const casterFor = ({ alphaTest, displacementMap }, caster) => (alphaTest > 0 || displacementMap ? undefined : caster);
   for (const [id, spec] of Object.entries(specs)) {
     const kind = Number(id);
@@ -6058,13 +6081,14 @@ export function createLook(canvasHost, materials = {}, values) {
   }
   // 足し算の形 (kizu の set_shape_blend の blend_add): 光を受けず、奥行きを書かず、両面を描き、色 x 濃さを下の色に足す
   // (色に濃さを掛けた値を出して濃さを 0 にする。mac_gpu.kizu の material 6 と同じ)。
-  const addMaterial = new THREE.MeshBasicMaterial({ toneMapped: false, transparent: true, depthWrite: false, premultipliedAlpha: true, side: THREE.DoubleSide });
+  // WHY: three.js は両面の透ける材質を裏と表の 2 回に分けて描き、そのたびにプログラムを選び直す。足し算は順を問わないので 1 回で描く。
+  const addMaterial = new THREE.MeshBasicMaterial({ toneMapped: false, transparent: true, depthWrite: false, premultipliedAlpha: true, side: THREE.DoubleSide, forceSinglePass: true });
   addMaterial.onBeforeCompile = (shader) => {
     shader.fragmentShader = shader.fragmentShader.replace("#include <premultiplied_alpha_fragment>", "#include <premultiplied_alpha_fragment>\n  gl_FragColor.a = 0.0;");
   };
   addMaterial.customProgramCacheKey = () => "shape-add";
   // にじみか adjustment がある Compatibility では、AddCodesPass の絵へ「濃さ x 形の色の値」を足す (霞を掛けた後の色。値の式は CompatPass の code)。
-  const addCodeMaterial = new THREE.MeshBasicMaterial({ toneMapped: false, transparent: true, depthTest: false, depthWrite: false, side: THREE.DoubleSide, blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor, blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor });
+  const addCodeMaterial = new THREE.MeshBasicMaterial({ toneMapped: false, transparent: true, depthTest: false, depthWrite: false, side: THREE.DoubleSide, forceSinglePass: true, blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor, blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor });
   addCodeMaterial.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, addCodes.uniforms);
     shader.fragmentShader = shader.fragmentShader
@@ -6218,6 +6242,9 @@ export function createLook(canvasHost, materials = {}, values) {
       const object = source.clone();
       object.matrixAutoUpdate = false;
       object.frustumCulled = false;
+      object.traverse((node) => {
+        if (node.morphTargetInfluences) node.customDepthMaterial = casterFor(node.material, morphCasters.of(node));
+      });
       scene.add(object);
       copy = { object, materials: null, key: 0, hadMorphs: false };
       pool[k] = copy;
@@ -7213,7 +7240,7 @@ export function createLook(canvasHost, materials = {}, values) {
           if (late) behindPass.enabled = true;
           if (late !== copy.late) {
             copy.late = late;
-            copy.object.traverse((node) => node.layers.set(late ? BEHIND_LAYER : 0));
+            copy.object.traverse((node) => { if (!node.isLight) node.layers.set(late ? BEHIND_LAYER : 0); });
             for (const { material } of copy.materials) {
               material.userData.gameLate = late;
               material.needsUpdate = true;

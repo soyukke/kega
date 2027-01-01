@@ -1,0 +1,47 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Passes</title>
+<style>
+body { margin: 0; background: #070c17 }
+#stage { position: relative; width: 640px; height: 360px }
+canvas { position: absolute; inset: 0; width: 100%; height: 100% }
+</style>
+<script type="importmap">{"imports":{"three":"./engine/vendor/three/build/three.module.js","three/addons/":"./engine/vendor/three/examples/jsm/"}}</script>
+<div id="stage"></div>
+<script type="module">
+import * as THREE from "three";
+import { start } from "./engine/host.js";
+
+const { chosen, layers } = window.seen;
+const keys = new WeakMap();
+const plain = THREE.Material.prototype.customProgramCacheKey;
+let inside = 0;
+Object.defineProperty(THREE.Material.prototype, "customProgramCacheKey", {
+  set(key) {
+    keys.set(this, key);
+  },
+  get() {
+    const key = keys.get(this) ?? plain;
+    return function () {
+      if (inside === 0) chosen.push(this.type);
+      inside += 1;
+      const name = key.call(this);
+      inside -= 1;
+      return name;
+    };
+  },
+});
+const narrow = THREE.Layers.prototype.set;
+THREE.Layers.prototype.set = function (layer) {
+  layers.add(layer);
+  narrow.call(this, layer);
+};
+
+function models(scene) {
+  const lamp = new THREE.PointLight(0xffe0c0, 4, 8);
+  lamp.position.set(0, 3, 3);
+  scene.add(lamp);
+  return { begin() {}, place() {}, mark() {}, finish() {} };
+}
+start({ name: "passes", hash: false, models, dist: new URL("./dist/", import.meta.url), meshes: new URL("./models/", import.meta.url).href });
+</script>
