@@ -211,16 +211,7 @@ fn win_audio_teardown(var audio: WinAudio) -> void {
             audio.voices[v] = 0;
         }
     }
-    for 0..8 |k| {
-        if audio.loop_voices[k] != 0 {
-            win_call0(audio.loop_voices[k], 18);
-            audio.loop_voices[k] = 0;
-        }
-        audio.loop_formats[k] = -1;
-        audio.loops.id[k] = -1;
-        audio.loops.gain[k] = 0.0;
-        audio.loops.started[k] = false;
-    }
+    win_drop_loops(var audio);
     for 0..max_pcm_slots() |slot| {
         if audio.pcm.playing[slot] and audio.pcm.voice[slot] != 0 {
             audio.pcm.pos_frame[slot] = win_pcm_current_frame(audio, slot);
@@ -250,6 +241,41 @@ fn win_audio_teardown(var audio: WinAudio) -> void {
         cb[0].faulted = 0;
     }
     audio.retry_at = win_now() + 1.0;
+}
+
+fn win_audio_silence(var audio: WinAudio) -> void {
+    win_music_drop_voices(var audio.music);
+    audio.music.watch = false;
+    audio.music.told = -1;
+    audio.music.fade_in = false;
+    for 0..256 |v| {
+        if audio.voices[v] != 0 {
+            win_call2(audio.voices[v], 20, 0, 0);
+            win_call0(audio.voices[v], 22);
+        }
+    }
+    win_drop_loops(var audio);
+    for 0..max_pcm_slots() |slot| {
+        win_audio_clear_pcm(var audio, slot);
+        audio.pcm.volume[slot] = 1.0;
+        audio.pcm.reported_ms[slot] = 0;
+        audio.pcm.reported_playing[slot] = 0;
+    }
+    audio.pcm.muted = false;
+    audio.speed = new_sound_speed();
+}
+
+fn win_drop_loops(var audio: WinAudio) -> void {
+    for 0..8 |k| {
+        if audio.loop_voices[k] != 0 {
+            win_call0(audio.loop_voices[k], 18);
+            audio.loop_voices[k] = 0;
+        }
+        audio.loop_formats[k] = -1;
+        audio.loops.id[k] = -1;
+        audio.loops.gain[k] = 0.0;
+        audio.loops.started[k] = false;
+    }
 }
 
 fn win_audio_maintain(var audio: WinAudio) -> void {

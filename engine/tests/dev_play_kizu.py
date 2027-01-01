@@ -39,7 +39,7 @@ def main():
         )
         exe = work / ("probe.exe" if os.name == "nt" else "probe")
         subprocess.run([kizu, "build", "--target", "native", "--opt", "-o", str(exe), str(package)], check=True)
-        done = subprocess.run([str(exe)], capture_output=True, text=True)
+        done = subprocess.run([str(exe)], capture_output=True, text=True, env={**os.environ, "KEGA_DEV": "1", "KEGA_DEV_AT": "99"})
         if done.returncode != 0:
             raise SystemExit(f"dev_play_kizu failed ({done.returncode}):\nstdout:\n{done.stdout}\nstderr:\n{done.stderr}")
         assert "dev_play_kizu ok" in done.stdout, done.stdout

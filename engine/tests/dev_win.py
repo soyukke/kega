@@ -21,6 +21,8 @@ class FakeTransport:
         self.events = []
         self.remote_hash = ""
         self.next_poll_stdout = b""
+        self.takes_next = True
+        self.sent = {}
         self.closed = False
 
     def run_ps(self, script, *, stdin_bytes=None, check=True):
@@ -36,6 +38,9 @@ class FakeTransport:
             end = script.rfind("')")
             self.remote_hash = script[start:end]
             return subprocess.CompletedProcess([], 0, b"", b"")
+        if "SWITCHED" in script:
+            self.events.append("switch")
+            return subprocess.CompletedProcess([], 0, b"SWITCHED" if self.takes_next else b"", b"")
         if "BM:" in script and "RESTART" in script:
             out = self.next_poll_stdout
             self.next_poll_stdout = b""
@@ -48,6 +53,7 @@ class FakeTransport:
 
     def scp_to(self, local_path, remote_win_path):
         self.scp_calls.append((Path(local_path).name, remote_win_path))
+        self.sent[Path(local_path).name] = Path(local_path).read_bytes()
         self.events.append(f"scp:{Path(local_path).name}")
 
     def close(self):
@@ -182,16 +188,26 @@ def main():
         assert runner.pending_seek == (7, True, "lang ja\nframes 20\n")
         transport.ps_calls.clear()
         runner.launch()
-        assert any("seek.play" in s for s in transport.ps_calls)
-        run_cmd_calls = [s for s in transport.ps_calls if "run.cmd" in s and "FromBase64String" in s]
-        assert run_cmd_calls
-        b64_start = run_cmd_calls[-1].rfind("FromBase64String('") + len("FromBase64String('")
-        b64_end = run_cmd_calls[-1].rfind("'))")
-        decoded_cmd = base64.b64decode(run_cmd_calls[-1][b64_start:b64_end]).decode("utf-8")
+        assert transport.sent["seek.play"] == b"lang ja\nframes 20\n"
+        decoded_cmd = transport.sent["run.cmd"].decode("utf-8")
         assert 'set "KEGA_DEV_AT=7"' in decoded_cmd
         assert 'set "KEGA_DEV_PAUSED=1"' in decoded_cmd
         assert "\\seek.play" in decoded_cmd
         assert "KEGA_DEV_SCENES=" in decoded_cmd
+        assert "\\next.env" in decoded_cmd
+
+        transport.events.clear()
+        runner.switch()
+        assert transport.events == ["scp:seek.play", "scp:next.tmp", "switch"], transport.events
+        settings = dict(line.split("=", 1) for line in transport.sent["next.tmp"].decode("utf-8").splitlines())
+        assert settings["KEGA_DEV_AT"] == "7" and settings["KEGA_DEV_PAUSED"] == "1", settings
+        assert settings["KEGA_DEV_PLAY"].endswith("\\seek.play"), settings
+
+        transport.events.clear()
+        transport.takes_next = False
+        runner.switch()
+        assert transport.events[2:] == ["switch", "scp:seek.play", "stop", "scp:run.cmd"], transport.events
+        transport.takes_next = True
 
         scene_payload = f"scene {bm_entry['id']}\n"
         scene_b64 = base64.b64encode(scene_payload.encode("utf-8")).decode("ascii")

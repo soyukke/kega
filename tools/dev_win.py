@@ -79,6 +79,10 @@ def build_run_cmd(exe_name, env_map):
     return "\r\n".join(lines) + "\r\n"
 
 
+def build_next_env(env_map):
+    return "".join(f"{key}={str(val).replace(chr(13), '').replace(chr(10), '')}\n" for key, val in sorted(env_map.items()) if val)
+
+
 def resolve_scene_choice(scenes, selector):
     if selector is None or str(selector).strip() == "":
         return None
@@ -196,6 +200,7 @@ def resolve_launch_env(
         "KEGA_DEV_BOOKMARK_OUT": f"{remote_dir}\\bookmark.play",
         "KEGA_DEV_RESTART_OUT": f"{remote_dir}\\restart.flag",
         "KEGA_DEV_SEEK_OUT": f"{remote_dir}\\seek.flag",
+        "KEGA_DEV_NEXT": f"{remote_dir}\\next.env",
     }
     rec = play_rel
     at_val = None
@@ -471,7 +476,13 @@ class WinDevRunner:
         scenes = doc.get("scenes", [])
         return resolve_scene_choice(scenes, self.scene_selector), scenes
 
-    def launch(self, *, direct=False):
+    def send_text(self, text, remote_win_path):
+        with tempfile.TemporaryDirectory(prefix="kega-dev-send-") as tmp:
+            local = Path(tmp) / remote_win_path.rsplit("\\", 1)[-1]
+            local.write_bytes(text.encode("utf-8"))
+            self.transport.scp_to(local, remote_win_path)
+
+    def prepare_run(self):
         self.ensure_remote_dir()
         scene, scenes = self.current_scene()
         seek_play_remote = None
@@ -480,10 +491,7 @@ class WinDevRunner:
         if self.pending_seek is not None:
             seek_at, seek_paused, seek_recording = self.pending_seek
             seek_play_remote = f"{self.remote_dir}\\seek.play"
-            rec_b64 = base64.b64encode(seek_recording.encode("utf-8")).decode("ascii")
-            self.transport.run_ps(
-                f"[IO.File]::WriteAllBytes({ps_quote(seek_play_remote)}, [Convert]::FromBase64String({ps_quote(rec_b64)}))"
-            )
+            self.send_text(seek_recording, seek_play_remote)
             at_override = seek_at
             paused = seek_paused
         env = resolve_launch_env(
@@ -499,21 +507,43 @@ class WinDevRunner:
             force_warp=self.force_warp,
             auto_exit=self.auto_exit,
         )
+        label = scene["id"] if scene else (self.play_rel or "fresh")
+        at_desc = env.get("KEGA_DEV_AT", "end" if "KEGA_DEV_PLAY" in env else "0")
+        return env, f"scene={label} at={at_desc} {'PAUSED' if paused else 'LIVE'}"
+
+    def switch(self):
+        env, described = self.prepare_run()
+        next_path = f"{self.remote_dir}\\next.env"
+        sent_path = f"{self.remote_dir}\\next.tmp"
+        self.send_text(build_next_env(env), sent_path)
+        script = (
+            f"$exe = {ps_quote(f'{self.remote_dir}\\{self.exe_name}')}; $next = {ps_quote(next_path)}; "
+            f"Move-Item -Force -LiteralPath {ps_quote(sent_path)} -Destination $next; "
+            "$until = (Get-Date).AddSeconds(6); "
+            f"while ((Test-Path -LiteralPath $next) -and (Get-Date) -lt $until -and @(Get-Process -Name {ps_quote(self.game_name)} -ErrorAction SilentlyContinue | Where-Object {{ $_.Path -eq $exe }}).Count) "
+            "{ Start-Sleep -Milliseconds 50 }; "
+            "if (Test-Path -LiteralPath $next) { Remove-Item -Force -LiteralPath $next } else { [Console]::Out.Write('SWITCHED') }"
+        )
+        res = self.transport.run_ps(script, check=False)
+        if b"SWITCHED" not in res.stdout:
+            self.launch()
+            return
+        print(f"[kega dev win] switched {self.exe_name} on {self.host} ({described})", flush=True)
+
+    def launch(self, *, direct=False):
+        env, described = self.prepare_run()
         self.stop_remote_exe()
         rm_script = (
             f"Remove-Item -Force -ErrorAction SilentlyContinue "
             f"{ps_quote(self.remote_dir + '\\bookmark.play')}, "
             f"{ps_quote(self.remote_dir + '\\restart.flag')}, "
-            f"{ps_quote(self.remote_dir + '\\seek.flag')}"
+            f"{ps_quote(self.remote_dir + '\\seek.flag')}, "
+            f"{ps_quote(self.remote_dir + '\\next.env')}"
         )
         self.transport.run_ps(rm_script, check=False)
 
-        run_cmd_text = build_run_cmd(self.exe_name, env)
-        run_cmd_b64 = base64.b64encode(run_cmd_text.encode("utf-8")).decode("ascii")
         run_cmd_path = f"{self.remote_dir}\\run.cmd"
-        self.transport.run_ps(
-            f"[IO.File]::WriteAllBytes({ps_quote(run_cmd_path)}, [Convert]::FromBase64String({ps_quote(run_cmd_b64)}))"
-        )
+        self.send_text(build_run_cmd(self.exe_name, env), run_cmd_path)
 
         launch_ps = (
             f"$runCmd = {ps_quote(run_cmd_path)}; "
@@ -545,10 +575,7 @@ class WinDevRunner:
             )
             self.transport.run_ps(wait_ps, check=False)
 
-        label = scene["id"] if scene else (self.play_rel or "fresh")
-        at_desc = env.get("KEGA_DEV_AT", "end" if "KEGA_DEV_PLAY" in env else "0")
-        mode_desc = "PAUSED" if paused else "LIVE"
-        print(f"[kega dev win] launched {self.exe_name} on {self.host} (scene={label} at={at_desc} {mode_desc})", flush=True)
+        print(f"[kega dev win] launched {self.exe_name} on {self.host} ({described})", flush=True)
 
     def _apply_control_signal(self, raw_text):
         sig = parse_control_signal(raw_text)
@@ -657,18 +684,18 @@ class WinDevRunner:
             return True
         if low in ("r", "restart"):
             self.pending_seek = None
-            self.launch()
+            self.switch()
             return True
         if low in ("p", "pause"):
             self.paused = not self.paused
-            self.launch()
+            self.switch()
             return True
         if low in ("0", "fresh", "reset"):
             self.scene_selector = None
             self.play_rel = None
             self.at_override = None
             self.pending_seek = None
-            self.launch()
+            self.switch()
             return True
         _, scenes = self.current_scene()
         chosen = resolve_scene_choice(scenes, cmd)
@@ -677,7 +704,7 @@ class WinDevRunner:
             self.play_rel = None
             self.at_override = None
             self.pending_seek = None
-            self.launch()
+            self.switch()
             return True
         print(f"[kega dev win] unknown command/scene: {cmd} (s=list, r=restart, p=pause, 0=fresh, q=quit)", flush=True)
         return True
@@ -791,8 +818,8 @@ def main():
 
             if runner.poll_remote_signals():
                 reason = runner.last_signal or "restart"
-                print(f"[kega dev win] {reason} requested -> relaunching", flush=True)
-                runner.launch()
+                print(f"[kega dev win] {reason} requested", flush=True)
+                runner.switch()
 
             stop.wait(args.poll)
     finally:

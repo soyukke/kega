@@ -49,6 +49,7 @@ pub struct DevPlay {
     pub start_paused: bool,
     pub auto_exit: bool,
     pub auto_exit_done: bool,
+    pub switching: bool,
     pub step_micros: i64,
     pub target_frame: i64,
     pub current_frame: i64,
@@ -295,6 +296,7 @@ pub fn dev_play_reset(var d: []DevPlay, title: []u8) -> void {
     d[0].start_paused = false;
     d[0].auto_exit = false;
     d[0].auto_exit_done = false;
+    d[0].switching = false;
     d[0].step_micros = dev_default_step_micros();
     d[0].target_frame = 0;
     d[0].current_frame = 0;
@@ -455,14 +457,34 @@ pub fn dev_play_parse(var d: []DevPlay, text: []u8) -> void {
     d[0].total_frames = frame;
 }
 
-pub fn dev_play_init_from_env(var d: []DevPlay, title: []u8) -> void {
+fn dev_setting(settings: []u8, name: []u8) -> ?[]u8 {
+    let length = mem::len(settings);
+    if length == 0 {
+        return std::process::env(name);
+    }
+    let key = mem::len(name);
+    var pos = 0;
+    while pos < length {
+        var end = pos;
+        while end < length and settings[end] != 10 {
+            end = end + 1;
+        }
+        if end - pos > key and settings[pos + key] == 61 and mem::equal_bytes(settings[pos..pos + key], name) {
+            return settings[pos + key + 1..end];
+        }
+        pos = end + 1;
+    }
+    return null;
+}
+
+pub fn dev_play_init(var d: []DevPlay, title: []u8, settings: []u8) -> void {
     dev_play_reset(var d, title);
     if !dev_play_env_enabled() {
         return;
     }
     d[0].on = true;
     var loaded_play = false;
-    if std::process::env("KEGA_DEV_PLAY") |play_path| {
+    if dev_setting(settings, "KEGA_DEV_PLAY") |play_path| {
         if mem::len(play_path) > 0 {
             let io = std::io::blocking();
             let allocator = mem::page_allocator();
@@ -475,14 +497,14 @@ pub fn dev_play_init_from_env(var d: []DevPlay, title: []u8) -> void {
             } else |_| {}
         }
     }
-    if std::process::env("KEGA_DEV_STEP_MICROS") |raw| {
+    if dev_setting(settings, "KEGA_DEV_STEP_MICROS") |raw| {
         let parsed = dev_parse_int(raw);
         if parsed.ok and parsed.value > 0 {
             d[0].step_micros = parsed.value;
         }
     }
     var has_at = false;
-    if std::process::env("KEGA_DEV_AT") |raw| {
+    if dev_setting(settings, "KEGA_DEV_AT") |raw| {
         let parsed = dev_parse_int(raw);
         if parsed.ok and parsed.value >= 0 {
             d[0].target_frame = parsed.value;
@@ -492,38 +514,38 @@ pub fn dev_play_init_from_env(var d: []DevPlay, title: []u8) -> void {
     if !has_at and loaded_play {
         d[0].target_frame = d[0].total_frames;
     }
-    if std::process::env("KEGA_DEV_PAUSED") |raw| {
+    if dev_setting(settings, "KEGA_DEV_PAUSED") |raw| {
         if mem::equal_bytes(raw, "1") {
             d[0].start_paused = true;
         }
     }
-    if std::process::env("KEGA_DEV_LANG") |raw| {
+    if dev_setting(settings, "KEGA_DEV_LANG") |raw| {
         if mem::len(raw) > 0 {
             d[0].has_lang = true;
             d[0].lang_code = language_from_locale(raw);
             dev_set_lang_text(var d, raw);
         }
     }
-    if std::process::env("KEGA_DEV_SCENE") |raw| {
+    if dev_setting(settings, "KEGA_DEV_SCENE") |raw| {
         dev_set_scene_name(var d, raw);
     }
-    if std::process::env("KEGA_DEV_BOOKMARK_OUT") |raw| {
+    if dev_setting(settings, "KEGA_DEV_BOOKMARK_OUT") |raw| {
         dev_set_bookmark_path(var d, raw);
     }
-    if std::process::env("KEGA_DEV_RESTART_OUT") |raw| {
+    if dev_setting(settings, "KEGA_DEV_RESTART_OUT") |raw| {
         dev_set_restart_path(var d, raw);
     }
-    if std::process::env("KEGA_DEV_SEEK_OUT") |raw| {
+    if dev_setting(settings, "KEGA_DEV_SEEK_OUT") |raw| {
         dev_set_seek_path(var d, raw);
     }
-    if std::process::env("KEGA_DEV_SCENES") |raw| {
+    if dev_setting(settings, "KEGA_DEV_SCENES") |raw| {
         dev_play_parse_scenes(var d, raw);
     }
-    if std::process::env("KEGA_DEV_SCENE_META") |raw| {
+    if dev_setting(settings, "KEGA_DEV_SCENE_META") |raw| {
         dev_play_parse_scene_meta(var d, raw);
     }
     dev_bar_reveal_active(var d);
-    if std::process::env("KEGA_DEV_AUTO_EXIT") |raw| {
+    if dev_setting(settings, "KEGA_DEV_AUTO_EXIT") |raw| {
         if mem::equal_bytes(raw, "1") {
             d[0].auto_exit = true;
         }
