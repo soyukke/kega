@@ -86,7 +86,7 @@ def check_custom_shader_dxbc_preservation():
     win_gpu_src = (ROOT / "engine/kizu/engine/win_gpu.kizu").read_text(encoding="utf-8")
     if 'win_asset("shaders", "win_game_sm50", ".dxbc")' not in win_gpu_src:
         raise SystemExit("win_gpu.kizu must load shaders/win_game_sm50.dxbc for custom game shaders")
-    if "win_dxbc_lookup(gpu.game_dxbc_data, gpu.game_dxbc_size, name, stage, post)" not in win_gpu_src:
+    if "win_dxbc_lookup(gpu.game_dxbc_data, gpu.game_dxbc_size, name, stage, variant)" not in win_gpu_src:
         raise SystemExit("win_gpu.kizu must look up custom shaders in game_dxbc_data before D3DCompile")
 
 

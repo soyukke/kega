@@ -6,7 +6,7 @@
 
 ## 照明の前に材質を変える
 
-`shaders/3.material` に書き、`add_mesh` の直後に `set_mesh_shader(var frame.scene, 3, params)` を呼ぶ。照明の前に `baseColor` (線形 RGB)、`normalDir` (ワールド空間)、`roughness`、`metallic`、`materialAO` (間接光に掛ける係数) を更新できる。同じ番号の `.surface` があれば照明後に続けて実行する。どちらか一方だけでも使える。
+`shaders/3.material` に書き、`add_mesh` の直後に `set_mesh_shader(var frame.scene, 3, params)` を呼ぶ。照明の前に `baseColor` (線形 RGB)、`normalDir` (ワールド空間)、`roughness`、`metallic`、`materialAO` (間接光に掛ける係数) を更新できる。同じ番号の `.surface` があれば照明後に続けて実行する。どちらか一方だけでも使える。`Look` の `reflect_image` (風景写真の映り込み) は、ここで決めた粗さと金属らしさで映る。
 
 ```glsl
 baseColor *= mix(vec3(0.2), vec3(1.0), smoothstep(0.3, 0.7, meshUV.y));

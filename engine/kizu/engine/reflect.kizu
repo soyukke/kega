@@ -1,0 +1,59 @@
+import std::math;
+
+pub fn reflect_fits(width: i64, height: i64) -> bool {
+    return width >= 128 and width <= 2048 and (width & (width - 1)) == 0 and width * 3 == height * 4;
+}
+
+pub fn reflect_tell() -> void {
+    print("look: reflect_image の番号の絵が無いか tools/reflect.py の絵 (横 4 : 縦 3) でないので、風景の映り込み無しで描く");
+}
+
+pub fn reflect_way(look: Look) -> f64 {
+    let turn = (look.sun_azimuth + look.reflect_turn) / 360.0 + 0.5;
+    return turn - math::floor<f64>(turn);
+}
+
+pub fn reflect_share(look: Look) -> f64 {
+    return math::clamp<f64>(look.reflect_ambient, 0.0, 1.0);
+}
+
+fn half_bits(value: f64) -> i64 {
+    if value < 0.00006103515625 {
+        return cast<i64>(math::floor<f64>(value * 16777216.0 + 0.5));
+    }
+    var part = value;
+    var power: i64 = 15;
+    while part >= 2.0 {
+        part = part / 2.0;
+        power = power + 1;
+    }
+    while part < 1.0 {
+        part = part * 2.0;
+        power = power - 1;
+    }
+    return power * 1024 + cast<i64>(math::floor<f64>((part - 1.0) * 1024.0 + 0.5));
+}
+
+pub fn reflect_unpack(bgra: []u8, width: i64, var out: []u16) -> void {
+    var table = [4096]u16{};
+    for 0..16 |step| {
+        let gain = math::pow<f64>(2.0, cast<f64>(step - 8));
+        for 0..256 |code| {
+            table[step * 256 + code] = cast<u16>(half_bits(linear(code) * gain));
+        }
+    }
+    for 0..width * 3 / 4 |y| {
+        let high = y / 8 >= width / 16;
+        let left = if high { width * 3 / 4 } else { width * 5 / 8 };
+        let top = width * 11 / 16 + y / 8 - (if high { width / 16 } else { 0 });
+        for 0..width |x| {
+            let at = (y * width + x) * 4;
+            let mark = cast<i64>(bgra[(top * width + left + x / 8) * 4]);
+            let row = math::min<i64>((mark + 8) / 16, 15) * 256;
+            out[at] = table[row + cast<i64>(bgra[at + 2])];
+            out[at + 1] = table[row + cast<i64>(bgra[at + 1])];
+            out[at + 2] = table[row + cast<i64>(bgra[at])];
+            out[at + 3] = cast<u16>(15360);
+        }
+    }
+}

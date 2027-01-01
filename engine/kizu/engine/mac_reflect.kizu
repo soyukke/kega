@@ -1,0 +1,102 @@
+struct Mirrored {
+    texture: usize,
+    library: usize,
+    asked: i64,
+    epoch: i64,
+    told: i64,
+}
+
+fn no_mirrored() -> Mirrored {
+    return Mirrored { texture: 0, library: 0, asked: -1, epoch: 0, told: -1 };
+}
+
+fn mirrored_library(gpu: Gpu) -> usize {
+    if gpu.mirrored.texture != 0 {
+        return gpu.mirrored.library;
+    }
+    return gpu.library;
+}
+
+fn mirrored_done(o: Objc, var gpu: Gpu) -> void {
+    drop_slot(o, var gpu.mirrored.texture);
+    drop_slot(o, var gpu.mirrored.library);
+}
+
+fn fit_mirrored(o: Objc, var gpu: Gpu, canvas: Canvas) -> void {
+    let asked = gpu.look.reflect_image;
+    if asked == gpu.mirrored.asked and (asked < 0 or canvas.image_epoch == gpu.mirrored.epoch) {
+        return;
+    }
+    gpu.mirrored.asked = asked;
+    gpu.mirrored.epoch = canvas.image_epoch;
+    if gpu.mirrored.texture != 0 {
+        wait_gpu_inflight(o, var gpu);
+        drop_slot(o, var gpu.mirrored.texture);
+    }
+    if asked < 0 {
+        return;
+    }
+    if asked < max_images() {
+        gpu.mirrored.texture = mirrored_texture(o, gpu.device, canvas, canvas.images[asked]);
+    }
+    if gpu.mirrored.texture == 0 {
+        if gpu.mirrored.told != asked {
+            reflect_tell();
+        }
+        gpu.mirrored.told = asked;
+        return;
+    }
+    if gpu.mirrored.library == 0 {
+        gpu.mirrored.library = compile_mirrored(o, gpu.device);
+    }
+    if gpu.mirrored.library == 0 {
+        gpu.failed = true;
+    }
+}
+
+fn compile_mirrored(o: Objc, device: usize) -> usize {
+    let options = send0(o, send0(o, class(c"MTLCompileOptions"), c"alloc"), c"init");
+    let macros = send2(o, class(c"NSDictionary"), c"dictionaryWithObject:forKey:", cstring(o, c"1"), cstring(o, c"REFLECT"));
+    send1(o, options, c"setPreprocessorMacros:", macros);
+    var error = Out { value: 0 };
+    let made = send2_error(o, device, c"newLibraryWithSource:options:error:", string(o, shader_source()), options, var error);
+    send0(o, options, c"release");
+    if made == 0 {
+        print("mac: the shaders with the reflection picture did not compile");
+        print_error(o, error.value);
+    }
+    return made;
+}
+
+fn mirrored_texture(o: Objc, device: usize, canvas: Canvas, image: usize) -> usize {
+    let picture = mac_pano_lock(canvas.space, image);
+    defer mac_pano_unlock(picture);
+    if picture.data == 0 or !reflect_fits(picture.w, picture.h) {
+        return 0;
+    }
+    let values = picture.w * picture.h * 4;
+    let block = unsafe calloc(cast<usize>(values), 2);
+    if block == 0 {
+        return 0;
+    }
+    // SAFETY: the bitmap holds w * h * 4 bytes until it is unlocked.
+    let bytes = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const u8>>(picture.data), values);
+    // SAFETY: block holds values u16 until it is freed below.
+    var halves = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<u16>>(block), values);
+    reflect_unpack(bytes, picture.w, var halves);
+    // SAFETY: NSUInteger x3 and a BOOL.
+    let f = unsafe cast<extern "c" fn(usize, usize, usize, usize, usize, bool) -> usize>(unsafe ptr_from_int<ptr<const u8>>(o.send));
+    // SAFETY: as above.
+    let desc = unsafe f(class(c"MTLTextureDescriptor"), sel(c"texture2DDescriptorWithPixelFormat:width:height:mipmapped:"), 115, cast<usize>(picture.w), cast<usize>(picture.h), false);
+    let made = send1(o, device, c"newTextureWithDescriptor:", desc);
+    if made != 0 {
+        let region = Region { x: 0, y: 0, z: 0, width: cast<usize>(picture.w), height: cast<usize>(picture.h), depth: 1 };
+        // SAFETY: MTLRegion is passed by the address of a copy on arm64; block holds h rows of w * 8 bytes.
+        let g = unsafe cast<extern "c" fn(usize, usize, Region, usize, usize, usize) -> void>(unsafe ptr_from_int<ptr<const u8>>(o.send));
+        // SAFETY: as above.
+        unsafe g(made, sel(c"replaceRegion:mipmapLevel:withBytes:bytesPerRow:"), region, 0, block, cast<usize>(picture.w * 8));
+    }
+    // SAFETY: block came from calloc.
+    unsafe free(block);
+    return made;
+}

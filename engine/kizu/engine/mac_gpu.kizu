@@ -240,6 +240,85 @@ fn shader_source() -> []u8 {
         \\  return spec * ab.x + f90 * ab.y;
         \\}
         \\
+        \\// 映り込みの絵 (Look の reflect_image)。絵がある時だけ REFLECT を付けて作る。区画の並びと読み方は win_gpu.kizu の mirror_* と look.js の mirrorPars と同じ (docs/code-notes.md)。
+        \\#ifdef REFLECT
+        \\// bend は面の曲がり、span は映り込みの向きの 1 画素の広がり、cave は絵の隠れ (AO の画像)。
+        \\struct Mirror { texture2d<float> map; float bend; float span; float cave; };
+        \\#define MIRROR_SLOT , texture2d<float> mirrored [[texture(13)]]
+        \\#define MIRROR_MAP , texture2d<float> mirrored
+        \\#define MIRROR_PASS , mirrored
+        \\#define MIRROR_ARGS , Mirror mirror
+        \\#define MIRROR_GIVE , mirror
+        \\#define MIRROR_COAT_ARGS , constant Uni& u, Mirror mirror
+        \\#define MIRROR_COAT_GIVE , u, mirror
+        \\#define SKY_LIGHT(d) mirror_ambient(mirror, d, u)
+        \\#define GODOT_SKY(d, rough) mirror_seen(mirror, d, rough, u)
+        \\Mirror mirror_face(texture2d<float> map, float3 curve, float3 n, float3 v, float cave, constant Uni& u) {
+        \\  float3 g = normalize(curve);
+        \\  float3 q = float3(dot(g, u.right.xyz), dot(g, u.up.xyz), dot(g, u.front.xyz));
+        \\  float3 d = max(abs(dfdx(q)), abs(dfdy(q)));
+        \\  float3 r = reflect(-v, n);
+        \\  float3 rx = dfdx(r);
+        \\  float3 ry = dfdy(r);
+        \\  return Mirror{ map, max(max(d.x, d.y), d.z), sqrt(max(dot(rx, rx), dot(ry, ry))), cave };
+        \\}
+        \\float2 mirror_spot(float3 d, float turn) {
+        \\  float z = abs(d.z) < 0.00001 ? 0.00001 : d.z;
+        \\  return float2(fract(turn - atan2(d.x, z) * 0.15915494), atan2(length(float2(d.x, z)), d.y) * 0.31830989);
+        \\}
+        \\float3 mirror_patch(texture2d<float> map, float3 cell, float2 spot) {
+        \\  constexpr sampler even(filter::linear, address::clamp_to_edge);
+        \\  float wide = float(map.get_width());
+        \\  float2 inside = cell.z * wide * float2(1.0, 0.5) - 2.0;
+        \\  return map.sample(even, (cell.xy * wide + 1.0 + spot * inside) / float2(wide, wide * 0.75), level(0.0)).rgb;
+        \\}
+        \\float3 mirror_cell(float k) {
+        \\  float3 large = k < 0.5 ? float3(0.0, 0.0, 1.0) : float3(0.0, 0.5, 0.5);
+        \\  float3 small = k < 3.5 ? float3(k * 0.25, 0.5, 0.25) : float3(k * 0.125, 0.625, 0.125);
+        \\  return k < 1.5 ? large : small;
+        \\}
+        \\float3 mirror_seen(Mirror m, float3 d, float rough, constant Uni& u) {
+        \\  float at = clamp(7.0 + log2(max(max(rough * rough, 0.5 * m.span), 0.000001)), 0.0, 7.0);
+        \\  float low = min(floor(at), 6.0);
+        \\  float2 spot = mirror_spot(d, u.sw_meta.z);
+        \\  return mix(mirror_patch(m.map, mirror_cell(low), spot), mirror_patch(m.map, mirror_cell(low + 1.0), spot), at - low);
+        \\}
+        \\float3 mirror_ambient(Mirror m, float3 d, constant Uni& u) {
+        \\  float3 light = sky_irradiance(d, u);
+        \\  if (u.sw_meta.w > 0.0) { light = mix(light, mirror_patch(m.map, float3(0.5, 0.6875, 0.125), mirror_spot(d, u.sw_meta.z)), u.sw_meta.w); }
+        \\  return light;
+        \\}
+        \\float3 mirror_film(Mirror m, float3 n, float3 r, float nv, constant Uni& u) {
+        \\  float film = min(0.1 + m.bend, 1.0);
+        \\  return mirror_seen(m, normalize(mix(r, n, film * film)), film, u) * env_brdf(float3(0.04), 1.0, film, nv);
+        \\}
+        \\float3 mirror_light(Mirror m, float3 spec, float f90, float rough, float coat, float3 n, float3 r, float nv, float ao, constant Uni& u) {
+        \\  float near = min(max(rough, 0.0525) + m.bend, 1.0);
+        \\  float3 once = env_brdf(spec, f90, near, nv);
+        \\  float missing = saturate(1.0 - env_brdf(float3(1.0), 1.0, near, nv).x);
+        \\  float3 favg = spec + (1.0 - spec) / 21.0;
+        \\  float3 again = once * (favg * missing) / max(1.0 - favg * missing, 0.001);
+        \\  float cave = max(m.cave, 0.0001);
+        \\  float occ = saturate(pow(max(nv + cave, 0.0001), exp2(-16.0 * near - 1.0)) - 1.0 + cave) * min(ao / cave, 1.0);
+        \\  float3 light = mirror_seen(m, normalize(mix(r, n, near * near)), near, u) * (once + again) * occ;
+        \\  if (coat > 0.001) {
+        \\    light *= 1.0 - coat * (0.04 + 0.96 * pow(1.0 - nv, 5.0));
+        \\    light += ao * coat * mirror_film(m, n, r, nv, u);
+        \\  }
+        \\  return light;
+        \\}
+        \\#else
+        \\#define MIRROR_SLOT
+        \\#define MIRROR_MAP
+        \\#define MIRROR_PASS
+        \\#define MIRROR_ARGS
+        \\#define MIRROR_GIVE
+        \\#define MIRROR_COAT_ARGS
+        \\#define MIRROR_COAT_GIVE
+        \\#define SKY_LIGHT(d) sky_irradiance(d, u)
+        \\#define GODOT_SKY(d, rough) godot_radiance(d, sqrt(rough) * 5.0, u)
+        \\#endif
+        \\
         \\float3 sway_offset(float3 wp, float3 sway, constant Uni& u) {
         \\  if (u.res_c.z < 0.5 || sway.x <= 0.0001) { return float3(0.0); }
         \\  float h = max(wp.y - sway.z, 0.0);
@@ -298,7 +377,7 @@ fn shader_source() -> []u8 {
         \\  return float3(0.045, 0.052, 0.065) + key * float3(2.8, 2.55, 2.23) + strip * float3(1.45, 1.72, 2.25) + rim * float3(2.5, 2.65, 2.95);
         \\}
         \\
-        \\float3 coat_and_sub(float3 base_rgb, float3 n, float3 v, float3 l, float3 sun_col, float4 coat, float3 sub_col) {
+        \\float3 coat_and_sub(float3 base_rgb, float3 n, float3 v, float3 l, float3 sun_col, float4 coat, float3 sub_col MIRROR_COAT_ARGS) {
         \\  float3 add = float3(0.0);
         \\  float ndv = max(dot(n, v), 0.001);
         \\  float ndl = max(dot(n, l), 0.0);
@@ -318,7 +397,11 @@ fn shader_source() -> []u8 {
         \\    float fcv = 0.04 + 0.96 * pow(1.0 - ndv, 5.0);
         \\    float3 spec_direct = sun_col * (d * gv * gl * fch / (4.0 * ndv * max(ndl, 0.001) + 0.001)) * ndl;
         \\    float3 r = reflect(-v, n);
+        \\#ifdef REFLECT
+        \\    float3 env_c = mirror_seen(mirror, r, rc, u) * (u.ground.w * u.tune.y * u.haze.z);
+        \\#else
         \\    float3 env_c = coat_env(r, rc) * 0.45 + mix(float3(0.08, 0.09, 0.11), float3(0.55, 0.65, 0.82), clamp(r.y * 0.5 + 0.5, 0.0, 1.0)) * 0.45;
+        \\#endif
         \\    add += coat.x * (spec_direct + env_c * fcv);
         \\  }
         \\  if (coat.z > 0.001) {
@@ -591,7 +674,7 @@ fn shader_source() -> []u8 {
         \\  return sum / max(weight, 0.0001);
         \\}
         \\float3 shade(float3 albedo, float metal, float rough, float coat, float specular, float fresnel, float3 normal, float3 world, float receives, float ao, float through, float2 pix, bool turn, constant Uni& u,
-        \\    depth2d<float> shadow, depth2d<float> spot0, depth2d<float> spot1, depth2d<float> spot2, depth2d<float> spot3) {
+        \\    depth2d<float> shadow, depth2d<float> spot0, depth2d<float> spot1, depth2d<float> spot2, depth2d<float> spot3 MIRROR_ARGS) {
         \\  float3 n = normalize(normal);
         \\  float3 v = normalize(u.eye.xyz - world);
         \\  if (turn && dot(n, v) < 0.0) { n = -n; }
@@ -608,9 +691,12 @@ fn shader_source() -> []u8 {
         \\  float3 hemi = mix(u.ground.rgb, u.sky.rgb, 0.5 + 0.5 * n.y) * u.sky.w;
         \\  color += ao * hemi * diffuse / M_PI_F;
         \\  float outdoors = u.ground.w * u.tune.y;
-        \\  color += ao * sky_irradiance(n, u) * diffuse * outdoors * u.skylit.rgb;
-        \\  color += ao * back * (mix(u.ground.rgb, u.sky.rgb, 0.5 - 0.5 * n.y) * u.sky.w / M_PI_F + sky_irradiance(-n, u) * outdoors * u.skylit.rgb);
+        \\  color += ao * SKY_LIGHT(n) * diffuse * outdoors * u.skylit.rgb;
+        \\  color += ao * back * (mix(u.ground.rgb, u.sky.rgb, 0.5 - 0.5 * n.y) * u.sky.w / M_PI_F + SKY_LIGHT(-n) * outdoors * u.skylit.rgb);
         \\  float3 r = reflect(-v, n);
+        \\#ifdef REFLECT
+        \\  color += mirror_light(mirror, spec, f90, rough, coat, n, r, nv, ao, u) * outdoors * u.haze.z;
+        \\#else
         \\  if (u.planes.z > 0.5) {
         \\    float3 seen = filtered_sky(u, normalize(mix(r, n, rough * rough)), rough);
         \\    float3 singleScatter = env_brdf(spec, f90, rough, nv);
@@ -629,6 +715,7 @@ fn shader_source() -> []u8 {
         \\  color += ao * seen * env_brdf(spec, f90, rough, nv) * outdoors * u.haze.z;
         \\  color += ao * coat * mix(sky_color(r, u.sun.xyz, u), sky_irradiance(r, u), 0.08) * env_brdf(gloss, 1.0, 0.1, nv) * outdoors * u.haze.z;
         \\  }
+        \\#endif
         \\  for (int i = 0; i < int(u.lens.z); i++) {
         \\    float3 lv = u.lpos[i].xyz - world;
         \\    float dist = length(lv);
@@ -715,7 +802,7 @@ fn shader_source() -> []u8 {
         \\}
         \\
         \\float3 shade_godot(float3 albedo, float metal, float rough, float coat, float specular, float3 normal, float3 world, float receives, float ao, float through, float2 pix, bool turn, constant Uni& u,
-        \\    depth2d<float> shadow, depth2d<float> spot0, depth2d<float> spot1, depth2d<float> spot2, depth2d<float> spot3, thread float3& apart) {
+        \\    depth2d<float> shadow, depth2d<float> spot0, depth2d<float> spot1, depth2d<float> spot2, depth2d<float> spot3, thread float3& apart MIRROR_ARGS) {
         \\  float3 n = normalize(normal);
         \\  float3 v = normalize(u.eye.xyz - world);
         \\  if (turn && dot(n, v) < 0.0) { n = -n; }
@@ -729,18 +816,22 @@ fn shader_source() -> []u8 {
         \\  float3 color = lit * u.sunc.rgb * (godot_direct(n, v, u.sun.xyz, diffuse, f0, rough, u.shading.y) + coat * brdf(n, v, u.sun.xyz, none, gloss, 1.0, 0.1) + back * saturate(-dot(n, u.sun.xyz)) / M_PI_F);
         \\  if (u.shading.z > 0.5) { apart = color; color = float3(0.0); }
         \\  float outdoors = u.ground.w * u.tune.y;
-        \\  float3 ambient = mix(u.ground.rgb, u.sky.rgb, 0.5 + 0.5 * n.y) * u.sky.w / M_PI_F + sky_irradiance(n, u) * outdoors * u.skylit.rgb;
+        \\  float3 ambient = mix(u.ground.rgb, u.sky.rgb, 0.5 + 0.5 * n.y) * u.sky.w / M_PI_F + SKY_LIGHT(n) * outdoors * u.skylit.rgb;
         \\  color += ao * ambient * diffuse;
-        \\  color += ao * back * (mix(u.ground.rgb, u.sky.rgb, 0.5 - 0.5 * n.y) * u.sky.w / M_PI_F + sky_irradiance(-n, u) * outdoors * u.skylit.rgb);
+        \\  color += ao * back * (mix(u.ground.rgb, u.sky.rgb, 0.5 - 0.5 * n.y) * u.sky.w / M_PI_F + SKY_LIGHT(-n) * outdoors * u.skylit.rgb);
         \\  float occlusion = min(dot(ambient, float3(0.3, 0.59, 0.11)) * 8.0, 1.0);
         \\  occlusion = max(min((1.0 - rough) * metal * occlusion * 10.0, 1.0), occlusion);
         \\  float nv = saturate(through > 0.0 ? abs(dot(n, v)) : dot(n, v));
         \\  float3 r = reflect(-v, n);
         \\  float3 toward = mix(r, n, rough * rough);
         \\  float horizon = min(1.0 + dot(toward, n), 1.0);
-        \\  float3 seen = godot_radiance(normalize(toward), sqrt(rough) * 5.0, u);
+        \\  float3 seen = GODOT_SKY(normalize(toward), rough);
         \\  color += ao * seen * horizon * horizon * occlusion * env_brdf(f0, clamp(50.0 * f0.g, metal, 1.0), rough, nv) * outdoors * u.haze.z;
+        \\#ifdef REFLECT
+        \\  color += ao * coat * mirror_film(mirror, n, r, max(nv, 0.001), u) * outdoors * u.haze.z;
+        \\#else
         \\  color += ao * coat * mix(sky_color(r, u.sun.xyz, u), sky_irradiance(r, u), 0.08) * env_brdf(gloss, 1.0, 0.1, max(nv, 0.001)) * outdoors * u.haze.z;
+        \\#endif
         \\  for (int i = 0; i < int(u.lens.z); i++) {
         \\    float3 lv = u.lpos[i].xyz - world;
         \\    float dist = length(lv);
@@ -872,8 +963,11 @@ fn shader_source() -> []u8 {
         \\
         \\fragment Lit shape_fragment(Out in [[stage_in]], constant Uni& u [[buffer(0)]], depth2d<float> shadow [[texture(0)]],
         \\    depth2d<float> spot0 [[texture(2)]], depth2d<float> spot1 [[texture(3)]], depth2d<float> spot2 [[texture(4)]],
-        \\    depth2d<float> spot3 [[texture(5)]], texture2d<float> dim [[texture(6)]]) {
+        \\    depth2d<float> spot3 [[texture(5)]], texture2d<float> dim [[texture(6)]] MIRROR_SLOT) {
         \\  int material = int(in.material + 0.5);
+        \\#ifdef REFLECT
+        \\  Mirror mirror = mirror_face(mirrored, in.normal, normalize(in.normal), normalize(u.eye.xyz - in.world), 1.0, u);
+        \\#endif
         \\  if (in.color.a < 0.999 && material != 6 && dot(in.normal, u.eye.xyz - in.world) < 0.0) { discard_fragment(); }
         \\  float3 albedo = u.shading.x > 0.5 ? godot_linear(in.color.rgb) : to_linear(in.color.rgb);
         \\  float3 color = albedo;
@@ -893,13 +987,13 @@ fn shader_source() -> []u8 {
         \\    if (dot(sn, sv) < 0.0) { sn = -sn; }
         \\    float cao = contact_ao(in.world, sn, u);
         \\    float over = canopy_open(in.world, shadow, u);
-        \\    if (u.shading.x > 0.5) { color = shade_godot(albedo, metal, rough, 0.0, in.surface.y, in.normal, in.world, in.receives, cao * over, 0.0, in.pos.xy, true, u, shadow, spot0, spot1, spot2, spot3, apart); }
-        \\    else { color = shade(albedo, metal, rough, 0.0, in.surface.y, in.surface.z, in.normal, in.world, in.receives, cao * over, 0.0, in.pos.xy, true, u, shadow, spot0, spot1, spot2, spot3); }
+        \\    if (u.shading.x > 0.5) { color = shade_godot(albedo, metal, rough, 0.0, in.surface.y, in.normal, in.world, in.receives, cao * over, 0.0, in.pos.xy, true, u, shadow, spot0, spot1, spot2, spot3, apart MIRROR_GIVE); }
+        \\    else { color = shade(albedo, metal, rough, 0.0, in.surface.y, in.surface.z, in.normal, in.world, in.receives, cao * over, 0.0, in.pos.xy, true, u, shadow, spot0, spot1, spot2, spot3 MIRROR_GIVE); }
         \\    color *= mix(0.55, 1.0, cao);
         \\    if (in.coat.x > 0.001 || in.coat.z > 0.001) {
         \\      float fcv = 0.04 + 0.96 * pow(1.0 - max(dot(sn, sv), 0.001), 5.0);
         \\      color *= 1.0 - 0.22 * in.coat.x * fcv;
-        \\      color += coat_and_sub(albedo, sn, sv, normalize(u.sun.xyz), u.sunc.rgb, in.coat, in.subc) * cao;
+        \\      color += coat_and_sub(albedo, sn, sv, normalize(u.sun.xyz), u.sunc.rgb, in.coat, in.subc MIRROR_COAT_GIVE) * cao;
         \\    }
         \\  }
         \\  Lit lit = u.shading.z > 0.5 && material < 3 ? finish_apart(color, apart, in.world, in.color.a, in.pos.xy, u, dim) : finish(color, in.world, in.color.a, in.pos.xy, u, dim);
@@ -1207,7 +1301,7 @@ fn shader_source() -> []u8 {
         \\template<bool bumpy, bool cuts, bool rich> Lit mesh_lit(MeshOut in, constant Uni& u, constant Part& part, const device Place& place, depth2d<float> shadow, texture2d<float> skin,
         \\    depth2d<float> spot0, depth2d<float> spot1, depth2d<float> spot2, depth2d<float> spot3, texture2d<float> dim,
         \\    texture2d<float> nmap, texture2d<float> mrmap, texture2d<float> aomap, texture2d<float> emap,
-        \\    texture2d<float> behind, depth2d<float> seen, bool front, thread float& low) {
+        \\    texture2d<float> behind, depth2d<float> seen, bool front, thread float& low MIRROR_MAP) {
         \\  constexpr sampler smooth(filter::linear, mip_filter::linear, address::repeat, max_anisotropy(8));
         \\  Laid laid = Laid{ dfdx(in.uv), dfdy(in.uv) };
         \\  if (bumpy) { in.uv = relief_uv(mrmap, in.uv, laid, in.world, normalize(front ? in.normal : -in.normal), normalize(u.eye.xyz - in.world), -part.p.x); }
@@ -1281,6 +1375,9 @@ fn shader_source() -> []u8 {
         \\    if (steep.y < 0.996) { shade_map = steep_pick(aomap, shade_map, steep_spot, steep_dx, steep_dy, steep); }
         \\    ao *= mix(1.0, shade_map.r, part.mmeta.w);
         \\  }
+        \\#ifdef REFLECT
+        \\  float cave = ao;
+        \\#endif
         \\  float3 studio = float3(0.0, 0.0, 0.0);
         \\  if (rich && part.pbr.x > 0.5) {
         \\    float3 away = in.world - place.t.xyz;
@@ -1304,8 +1401,12 @@ fn shader_source() -> []u8 {
         \\    float3 view = normalize(u.eye.xyz - in.world);
         \\    float3 f0 = mix(float3(0.04, 0.04, 0.04) * part.q.x, base.rgb, metal);
         \\    float f90 = mix(part.q.y, 1.0, metal);
+        \\#ifdef REFLECT
+        \\    studio = ao * part.pbr.y * pbr_hemi(normal) * base.rgb * (1.0 - metal);
+        \\#else
         \\    studio = ao * part.pbr.y * (pbr_hemi(normal) * base.rgb * (1.0 - metal)
         \\           + pbr_reflection(reflect(-view, normal), rough) * env_brdf(f0, f90, rough, clamp(dot(view, normal), 0.0, 1.0)));
+        \\#endif
         \\  }
         \\  if (rich && part.gameMeta.x > 0.0) {
         \\    float3 paint = base.rgb;
@@ -1319,15 +1420,18 @@ fn shader_source() -> []u8 {
         \\  }
         \\  float3 mn = normalize(normal);
         \\  float3 mv = normalize(u.eye.xyz - in.world);
+        \\#ifdef REFLECT
+        \\  Mirror mirror = mirror_face(mirrored, in.normal, mn, mv, cave, u);
+        \\#endif
         \\  float cao = contact_ao(in.world, mn, u);
         \\  float total_ao = ao * cao * canopy_open(in.world, shadow, u);
         \\  float3 apart = float3(0.0);
-        \\  float3 color = u.shading.x > 0.5 ? shade_godot(base.rgb, metal, rough, part.p.z, part.q.x, normal, in.world, 1.0, total_ao, through, in.pos.xy, false, u, shadow, spot0, spot1, spot2, spot3, apart) : shade(base.rgb, metal, rough, part.p.z, part.q.x, part.q.y, normal, in.world, 1.0, total_ao, through, in.pos.xy, false, u, shadow, spot0, spot1, spot2, spot3);
+        \\  float3 color = u.shading.x > 0.5 ? shade_godot(base.rgb, metal, rough, part.p.z, part.q.x, normal, in.world, 1.0, total_ao, through, in.pos.xy, false, u, shadow, spot0, spot1, spot2, spot3, apart MIRROR_GIVE) : shade(base.rgb, metal, rough, part.p.z, part.q.x, part.q.y, normal, in.world, 1.0, total_ao, through, in.pos.xy, false, u, shadow, spot0, spot1, spot2, spot3 MIRROR_GIVE);
         \\  color = (color + studio * cao) * mix(0.55, 1.0, cao);
         \\  if (rich && (part.coat.x > 0.001 || part.coat.z > 0.001)) {
         \\    float fcv = 0.04 + 0.96 * pow(1.0 - max(dot(mn, mv), 0.001), 5.0);
         \\    color *= 1.0 - 0.22 * part.coat.x * fcv;
-        \\    color += coat_and_sub(base.rgb, mn, mv, normalize(u.sun.xyz), u.sunc.rgb, part.coat, part.subc.rgb) * total_ao;
+        \\    color += coat_and_sub(base.rgb, mn, mv, normalize(u.sun.xyz), u.sunc.rgb, part.coat, part.subc.rgb MIRROR_COAT_GIVE) * total_ao;
         \\  }
         \\  float pulse_mul = 1.0 + part.sway.y * u.res_c.z * (0.55 * u.res_a.z + 0.35 * u.res_a.w + 0.22 * u.res_b.x);
         \\  color += part.glow.rgb * laid_pick<bumpy>(emap, in.uv, laid).rgb * factor.x * pulse_mul + cut.rgb;
@@ -1343,9 +1447,9 @@ fn shader_source() -> []u8 {
         \\    depth2d<float> spot1 [[texture(3)]], depth2d<float> spot2 [[texture(4)]], depth2d<float> spot3 [[texture(5)]],
         \\    texture2d<float> dim [[texture(6)]], texture2d<float> nmap [[texture(8)]], texture2d<float> mrmap [[texture(9)]],
         \\    texture2d<float> aomap [[texture(10)]], texture2d<float> emap [[texture(11)]],
-        \\    depth2d<float> seen [[texture(7)]], texture2d<float> behind [[texture(12)]], bool front [[front_facing]]) {
+        \\    depth2d<float> seen [[texture(7)]], texture2d<float> behind [[texture(12)]], bool front [[front_facing]] MIRROR_SLOT) {
         \\  float low = 0.0;
-        \\  return mesh_lit<false, true, true>(in, u, part, place, shadow, skin, spot0, spot1, spot2, spot3, dim, nmap, mrmap, aomap, emap, behind, seen, front, low);
+        \\  return mesh_lit<false, true, true>(in, u, part, place, shadow, skin, spot0, spot1, spot2, spot3, dim, nmap, mrmap, aomap, emap, behind, seen, front, low MIRROR_PASS);
         \\}
         \\
         \\fragment Lit solid_fragment(MeshOut in [[stage_in]], constant Uni& u [[buffer(0)]], constant Part& part [[buffer(1)]], const device Place& place [[buffer(5)]],
@@ -1353,9 +1457,9 @@ fn shader_source() -> []u8 {
         \\    depth2d<float> spot1 [[texture(3)]], depth2d<float> spot2 [[texture(4)]], depth2d<float> spot3 [[texture(5)]],
         \\    texture2d<float> dim [[texture(6)]], texture2d<float> nmap [[texture(8)]], texture2d<float> mrmap [[texture(9)]],
         \\    texture2d<float> aomap [[texture(10)]], texture2d<float> emap [[texture(11)]],
-        \\    depth2d<float> seen [[texture(7)]], texture2d<float> behind [[texture(12)]], bool front [[front_facing]]) {
+        \\    depth2d<float> seen [[texture(7)]], texture2d<float> behind [[texture(12)]], bool front [[front_facing]] MIRROR_SLOT) {
         \\  float low = 0.0;
-        \\  return mesh_lit<false, false, true>(in, u, part, place, shadow, skin, spot0, spot1, spot2, spot3, dim, nmap, mrmap, aomap, emap, behind, seen, front, low);
+        \\  return mesh_lit<false, false, true>(in, u, part, place, shadow, skin, spot0, spot1, spot2, spot3, dim, nmap, mrmap, aomap, emap, behind, seen, front, low MIRROR_PASS);
         \\}
         \\
         \\fragment Lit plain_fragment(MeshOut in [[stage_in]], constant Uni& u [[buffer(0)]], constant Part& part [[buffer(1)]], const device Place& place [[buffer(5)]],
@@ -1363,9 +1467,9 @@ fn shader_source() -> []u8 {
         \\    depth2d<float> spot1 [[texture(3)]], depth2d<float> spot2 [[texture(4)]], depth2d<float> spot3 [[texture(5)]],
         \\    texture2d<float> dim [[texture(6)]], texture2d<float> nmap [[texture(8)]], texture2d<float> mrmap [[texture(9)]],
         \\    texture2d<float> aomap [[texture(10)]], texture2d<float> emap [[texture(11)]],
-        \\    depth2d<float> seen [[texture(7)]], texture2d<float> behind [[texture(12)]], bool front [[front_facing]]) {
+        \\    depth2d<float> seen [[texture(7)]], texture2d<float> behind [[texture(12)]], bool front [[front_facing]] MIRROR_SLOT) {
         \\  float low = 0.0;
-        \\  return mesh_lit<false, false, false>(in, u, part, place, shadow, skin, spot0, spot1, spot2, spot3, dim, nmap, mrmap, aomap, emap, behind, seen, front, low);
+        \\  return mesh_lit<false, false, false>(in, u, part, place, shadow, skin, spot0, spot1, spot2, spot3, dim, nmap, mrmap, aomap, emap, behind, seen, front, low MIRROR_PASS);
         \\}
         \\
         \\struct ReliefLit { float4 color [[color(0)]]; float4 hdr [[color(1)]]; float depth [[depth(greater)]]; };
@@ -1374,9 +1478,9 @@ fn shader_source() -> []u8 {
         \\    depth2d<float> spot1 [[texture(3)]], depth2d<float> spot2 [[texture(4)]], depth2d<float> spot3 [[texture(5)]],
         \\    texture2d<float> dim [[texture(6)]], texture2d<float> nmap [[texture(8)]], texture2d<float> mrmap [[texture(9)]],
         \\    texture2d<float> aomap [[texture(10)]], texture2d<float> emap [[texture(11)]],
-        \\    depth2d<float> seen [[texture(7)]], texture2d<float> behind [[texture(12)]], bool front [[front_facing]]) {
+        \\    depth2d<float> seen [[texture(7)]], texture2d<float> behind [[texture(12)]], bool front [[front_facing]] MIRROR_SLOT) {
         \\  float low = 0.0;
-        \\  Lit lit = mesh_lit<true, true, true>(in, u, part, place, shadow, skin, spot0, spot1, spot2, spot3, dim, nmap, mrmap, aomap, emap, behind, seen, front, low);
+        \\  Lit lit = mesh_lit<true, true, true>(in, u, part, place, shadow, skin, spot0, spot1, spot2, spot3, dim, nmap, mrmap, aomap, emap, behind, seen, front, low MIRROR_PASS);
         \\  ReliefLit o;
         \\  o.color = lit.color;
         \\  o.hdr = lit.hdr;
@@ -1389,14 +1493,14 @@ fn shader_source() -> []u8 {
         \\    depth2d<float> spot1 [[texture(3)]], depth2d<float> spot2 [[texture(4)]], depth2d<float> spot3 [[texture(5)]],
         \\    texture2d<float> dim [[texture(6)]], texture2d<float> nmap [[texture(8)]], texture2d<float> mrmap [[texture(9)]],
         \\    texture2d<float> aomap [[texture(10)]], texture2d<float> emap [[texture(11)]],
-        \\    depth2d<float> seen [[texture(7)]], texture2d<float> behind [[texture(12)]], bool front [[front_facing]]) {
+        \\    depth2d<float> seen [[texture(7)]], texture2d<float> behind [[texture(12)]], bool front [[front_facing]] MIRROR_SLOT) {
         \\  constexpr sampler smooth(filter::linear, mip_filter::linear, address::repeat, max_anisotropy(8));
         \\  float cover = leaf_cover(skin.sample(smooth, in.baseUV).a * part.color.a * in.vertexColor.a, in.baseUV, float2(skin.get_width(), skin.get_height()), part.gameMeta.z);
         \\  uint many = uint(u.cover.w);
         \\  uint kept = uint(cover * float(many) + 0.5);
         \\  if (kept == 0) { discard_fragment(); }
         \\  float low = 0.0;
-        \\  Lit lit = mesh_lit<false, true, true>(in, u, part, place, shadow, skin, spot0, spot1, spot2, spot3, dim, nmap, mrmap, aomap, emap, behind, seen, front, low);
+        \\  Lit lit = mesh_lit<false, true, true>(in, u, part, place, shadow, skin, spot0, spot1, spot2, spot3, dim, nmap, mrmap, aomap, emap, behind, seen, front, low MIRROR_PASS);
         \\  LeafLit o;
         \\  o.color = float4(lit.color.rgb, 1.0);
         \\  o.hdr = float4(lit.hdr.rgb, 1.0);
@@ -1409,9 +1513,9 @@ fn shader_source() -> []u8 {
         \\    depth2d<float> spot1 [[texture(3)]], depth2d<float> spot2 [[texture(4)]], depth2d<float> spot3 [[texture(5)]],
         \\    texture2d<float> dim [[texture(6)]], texture2d<float> nmap [[texture(8)]], texture2d<float> mrmap [[texture(9)]],
         \\    texture2d<float> aomap [[texture(10)]], texture2d<float> emap [[texture(11)]],
-        \\    depth2d<float> seen [[texture(7)]], texture2d<float> behind [[texture(12)]], bool front [[front_facing]]) {
+        \\    depth2d<float> seen [[texture(7)]], texture2d<float> behind [[texture(12)]], bool front [[front_facing]] MIRROR_SLOT) {
         \\  float low = 0.0;
-        \\  Lit lit = mesh_lit<false, true, true>(in, u, part, place, shadow, skin, spot0, spot1, spot2, spot3, dim, nmap, mrmap, aomap, emap, behind, seen, front, low);
+        \\  Lit lit = mesh_lit<false, true, true>(in, u, part, place, shadow, skin, spot0, spot1, spot2, spot3, dim, nmap, mrmap, aomap, emap, behind, seen, front, low MIRROR_PASS);
         \\  lit.color.a = 0.0;
         \\  return lit;
         \\}
@@ -2962,6 +3066,8 @@ pub struct Gpu {
     view_full_height: i64,
     pub failed: bool,
     library: usize,
+    scene_library: usize,
+    mirrored: Mirrored,
     samples: usize,
     depth_samples: usize,
     pub sels: MacSels,
@@ -4493,6 +4599,7 @@ pub fn close_gpu(o: Objc, var gpu: Gpu) -> void {
     drop_slot(o, var gpu.depth);
     drop_slot(o, var gpu.color);
     drop_slot(o, var gpu.photo);
+    mirrored_done(o, var gpu);
     drop_slot(o, var gpu.library);
     drop_slot(o, var gpu.queue);
     drop_slot(o, var gpu.device);
@@ -4608,7 +4715,7 @@ fn depth_state(o: Objc, device: usize, compare: usize, write: bool) -> usize {
 pub fn open_gpu(o: Objc, pixels: usize) -> Gpu {
     // SAFETY: returns the default GPU, or 0 when there is none.
     let device = unsafe MTLCreateSystemDefaultDevice();
-    var gpu = Gpu { device: device, queue: 0, shapes: 0, sky: 0, layer: 0, caster: 0, shadow: 0, shadow_made: 0, mesh: 0, solid: 0, plain: 0, leaf: 0, relief: 0, leaf_caster: 0, glass: 0, aura: 0, mesh_caster: 0, solid_caster: 0, depth_read: 0, spots: [4]usize{}, seen: 0, dim: 0, dimmer: 0, blur: 0, chain: 0, compat_filter: 0, compat_down: 0, compat_up: 0, join: 0, join_post: 0, ldr: 0, hdr: 0, hdr_many: 0, glow_a: [7]usize{}, glow_b: [7]usize{}, glow_w: [7]i64{}, glow_h: [7]i64{}, white: 0, meshes: new_models(), look: default_look(), depth_less: 0, depth_always: 0, verts: 0, instances: [4]usize{}, first: [5]i64{}, count: [5]i64{}, clear: 0, puff: 0, water: 0, shaft: 0, optics_pipe: 0, game_pipe: 0, swap_tex: 0, behind: 0, motion_tex: 0, motion_shape: 0, motion_mesh: 0, opt_tex: 0, puff_buffer: [4]usize{}, ov_shape: 0, ov_shape_add: 0, ov_quad: 0, ov_quad_add: 0, ov_pano: 0, ov_pano_add: 0, i420_pipe: 0, ov_shapes: [4]usize{}, ov_quads: [4]usize{}, ring_slot: 0, depth: 0, color: 0, pixels: pixels, depth_width: 0, depth_height: 0, photo: 0, photo_full: 0, photo_full_width: 0, photo_full_height: 0, photo_asks: new_photo_asks(), photo_textures: [8]usize{}, view_full: 0, view_full_width: 0, view_full_height: 0, failed: false, library: 0, samples: 0, depth_samples: 0, sels: new_mac_sels(), inflight_cmd: [4]usize{}, index_ptr: 0, frame_ptr: 0 };
+    var gpu = Gpu { device: device, queue: 0, shapes: 0, sky: 0, layer: 0, caster: 0, shadow: 0, shadow_made: 0, mesh: 0, solid: 0, plain: 0, leaf: 0, relief: 0, leaf_caster: 0, glass: 0, aura: 0, mesh_caster: 0, solid_caster: 0, depth_read: 0, spots: [4]usize{}, seen: 0, dim: 0, dimmer: 0, blur: 0, chain: 0, compat_filter: 0, compat_down: 0, compat_up: 0, join: 0, join_post: 0, ldr: 0, hdr: 0, hdr_many: 0, glow_a: [7]usize{}, glow_b: [7]usize{}, glow_w: [7]i64{}, glow_h: [7]i64{}, white: 0, meshes: new_models(), look: default_look(), depth_less: 0, depth_always: 0, verts: 0, instances: [4]usize{}, first: [5]i64{}, count: [5]i64{}, clear: 0, puff: 0, water: 0, shaft: 0, optics_pipe: 0, game_pipe: 0, swap_tex: 0, behind: 0, motion_tex: 0, motion_shape: 0, motion_mesh: 0, opt_tex: 0, puff_buffer: [4]usize{}, ov_shape: 0, ov_shape_add: 0, ov_quad: 0, ov_quad_add: 0, ov_pano: 0, ov_pano_add: 0, i420_pipe: 0, ov_shapes: [4]usize{}, ov_quads: [4]usize{}, ring_slot: 0, depth: 0, color: 0, pixels: pixels, depth_width: 0, depth_height: 0, photo: 0, photo_full: 0, photo_full_width: 0, photo_full_height: 0, photo_asks: new_photo_asks(), photo_textures: [8]usize{}, view_full: 0, view_full_width: 0, view_full_height: 0, failed: false, library: 0, scene_library: 0, mirrored: no_mirrored(), samples: 0, depth_samples: 0, sels: new_mac_sels(), inflight_cmd: [4]usize{}, index_ptr: 0, frame_ptr: 0 };
     if device == 0 {
         print("mac: no Metal device");
         gpu.failed = true;
@@ -4624,6 +4731,7 @@ pub fn open_gpu(o: Objc, pixels: usize) -> Gpu {
         return gpu;
     }
     gpu.library = library;
+    gpu.scene_library = library;
     gpu.samples = msaa_count(o, gpu);
     make_scene_pipelines(o, var gpu);
     gpu.layer = flat_pipeline(o, device, library, c"sky_vertex", c"overlay_fragment", pixels, true);
@@ -4702,9 +4810,10 @@ fn msaa_count(o: Objc, gpu: Gpu) -> usize {
     return cast<usize>(count);
 }
 
-fn fit_samples(o: Objc, var gpu: Gpu) -> void {
+fn fit_scene(o: Objc, var gpu: Gpu) -> void {
     let count = msaa_count(o, read_only<Gpu>(var gpu));
-    if count == gpu.samples {
+    let library = mirrored_library(read_only<Gpu>(var gpu));
+    if gpu.failed or (count == gpu.samples and library == gpu.scene_library) {
         return;
     }
     send0(o, gpu.shapes, c"release");
@@ -4721,6 +4830,7 @@ fn fit_samples(o: Objc, var gpu: Gpu) -> void {
     send0(o, gpu.glass, c"release");
     send0(o, gpu.aura, c"release");
     gpu.samples = count;
+    gpu.scene_library = library;
     make_scene_pipelines(o, var gpu);
     if gpu.shapes == 0 or gpu.clear == 0 or gpu.puff == 0 or gpu.water == 0 or gpu.shaft == 0 or gpu.sky == 0 or gpu.mesh == 0 or gpu.solid == 0 or gpu.plain == 0 or gpu.leaf == 0 or gpu.relief == 0 or gpu.glass == 0 or gpu.aura == 0 {
         gpu.failed = true;
@@ -5209,6 +5319,10 @@ fn uniforms(scene: Scene, camera: Camera, look: Look, var out: [976]f32) -> i64 
     out[765] = cast<f32>(sw_depth);
     out[766] = cast<f32>(0.0);
     out[767] = cast<f32>(0.0);
+    if look.reflect_image >= 0 {
+        out[766] = cast<f32>(reflect_way(look));
+        out[767] = cast<f32>(reflect_share(look));
+    }
     for 0..20 |i| {
         var unit = 1000.0;
         if i == 6 {
@@ -6408,10 +6522,14 @@ fn bind_scene(o: Objc, gpu: Gpu, encoder: usize, slot: i64, uniform_at: usize, u
     send2_sel(o, encoder, gpu.sels.set_frag_tex, gpu.white, 10);
     send2_sel(o, encoder, gpu.sels.set_frag_tex, gpu.white, 11);
     send2_sel(o, encoder, gpu.sels.set_frag_tex, gpu.white, 12);
+    if gpu.mirrored.texture != 0 {
+        send2_sel(o, encoder, gpu.sels.set_frag_tex, gpu.mirrored.texture, 13);
+    }
 }
 
 pub fn draw_scene_full(o: Objc, var gpu: Gpu, scene: Scene, var canvas: Canvas, overlay: Overlay, texts: Words, layer_in: usize, use_gpu_overlay: bool, overlay_dirty: bool, target: usize, width: i64, height: i64, stage: Viewport, then: usize, whole: bool, readback_buf: usize, readback_i420: bool, wait_gpu: bool) -> usize {
-    fit_samples(o, var gpu);
+    fit_mirrored(o, var gpu, read_only<Canvas>(var canvas));
+    fit_scene(o, var gpu);
     if gpu.failed {
         return 0;
     }
