@@ -123,3 +123,4 @@ kega で「AI が変更 → 検査 → 見つけたミスをルールにする�
 - [x] K115 シェーダーが 1 画素だけ NaN・負・大きすぎる値を出しても、にじみで周りへ広がらないように、入口で直す (#232。Mac・Windows・Web。検査は `engine/tests/glow_broken`、`--windows` で Windows 機も。普段の絵は変わらない)
 - [x] K116 `Look` の `shadow_far` が小さくても影が出て、縞にならないように、影の地図を撮る位置と奥行きを合わせて決める (#233。Mac・Windows・Web。検査は `engine/tests/short_shadow`、`--windows` で Windows 機も。既定の 260 の絵は変わらない)
 - [x] K117 Web の共有・保存の画像を、画面の形に関係なく `start` の `image` で決めた大きさで作る (#234。渡さなければ前と同じ。検査は `engine/tests/fixed_image` と `engine/tests/image_size.mjs`)
+- [x] K118 Web の読み込みの進み具合 (`onProgress`) で、模型を届いたバイト数で進める (#235。大きさが分からない時は今までどおり個数。検査は `engine/tests/first_assets.mjs` と `engine/tests/web_boot`)

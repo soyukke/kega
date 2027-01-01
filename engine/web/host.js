@@ -1535,14 +1535,8 @@ export async function start(config) {
   const delivery = config.meshes ? meshDelivery(config.meshes, meshSplit, config.meshBundles) : { now: [], later: [] };
   const resources = meshResourceTracker();
   const loadModel = track => (id, name, bytes) => look.loadMesh(config.meshes, id, name, bytes, track);
-  const modelCount = delivery.now.reduce((sum, { entries }) => sum + entries.length, 0);
-  let modelsRead = 0;
-  if (modelCount === 0) boot.progress.step("meshes", 1, 1);
-  await loadMeshSources(delivery.now, async (...model) => {
-    await loadModel(resources.now)(...model);
-    modelsRead += 1;
-    boot.progress.step("meshes", modelsRead, modelCount);
-  });
+  if (delivery.now.length === 0) boot.progress.step("meshes", 1, 1);
+  await loadMeshSources(delivery.now, loadModel(resources.now), { tell: config.onProgress && ((...read) => boot.progress.step("meshes", ...read)) });
   for (const made of madeMeshes) look.addMesh(made);
   const coming = new Set(delivery.later.flatMap(({ entries }) => entries.map(([id]) => id)));
   for (const { wear } of madeMeshes) if (!coming.has(wear)) look.missMesh(wear);
@@ -1551,7 +1545,7 @@ export async function start(config) {
   function loadLater() {
     later ??= (async () => {
       const failed = [];
-      const meshesDone = loadMeshSources(delivery.later, loadModel(resources.later), failed);
+      const meshesDone = loadMeshSources(delivery.later, loadModel(resources.later), { failed });
       const { later: sounds } = await audioSplit.catch(() => ({ later: [] }));
       await audioFirst;
       failed.push(...(await sound.fetchSounds(sounds.filter(Boolean))));
