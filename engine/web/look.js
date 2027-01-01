@@ -7495,8 +7495,8 @@ export function createLook(canvasHost, materials = {}, values) {
     setSize(width, height, ratio) {
       if (!(width > 0 && height > 0)) return;
       const safeRatio = ratio > 0 ? ratio : 1;
-      renderer.setPixelRatio(safeRatio);
-      renderer.setSize(width, height, false);
+      // WHY: 細かさと大きさを別々に替えると、間に「前の大きさ × 新しい細かさ」の canvas が 1 度作られ、大きな画像では電話のメモリを使い切る。
+      renderer.setDrawingBufferSize(width, height, safeRatio);
       composer.setPixelRatio(safeRatio);
       composer.setSize(width, height);
       view.aspect = width / height;

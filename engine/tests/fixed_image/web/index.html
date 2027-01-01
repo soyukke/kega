@@ -1,0 +1,104 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fixed image</title>
+<style>
+body { margin: 0 }
+#stage { position: fixed; inset: 0; touch-action: none }
+#stage canvas { position: absolute; inset: 0; width: 100%; height: 100% }
+#stage canvas.overlay { pointer-events: none }
+</style>
+<script type="importmap">{"imports":{"three":"./engine/vendor/three/build/three.module.js","three/addons/":"./engine/vendor/three/examples/jsm/"}}</script>
+<div id="stage"></div>
+<script type="module">
+import { start } from "./engine/host.js";
+
+const seen = { events: [], snapshots: [], notes: [], sizes: [] };
+let breaks = "";
+let shot = null;
+
+const { instantiate } = WebAssembly;
+WebAssembly.instantiate = async (...args) => {
+  const ready = await instantiate(...args);
+  const { exports } = ready.instance ?? ready;
+  return { instance: { exports: {
+    ...exports,
+    app_event(app, kind, a, b, c) {
+      if (kind === 8) seen.events.push(["aspect", a]);
+      if (kind === 36) seen.events.push(["pixels", a, b]);
+      exports.app_event(app, kind, a, b, c);
+    },
+    app_snapshot(app, on) {
+      seen.snapshots.push(on);
+      exports.app_snapshot(app, on);
+      if (on === 1 && breaks === "snapshot") throw new Error("broken snapshot");
+    },
+    app_emit(app) {
+      exports.app_emit(app);
+      if (seen.snapshots.at(-1) === 1 && breaks === "draw") throw new Error("broken draw");
+    },
+  } } };
+};
+
+const gl = WebGL2RenderingContext.prototype;
+for (const [name, at] of [["texStorage2D", 3], ["texImage2D", 3], ["renderbufferStorage", 2], ["renderbufferStorageMultisample", 3]]) {
+  const real = gl[name];
+  gl[name] = function (...args) {
+    if (name !== "texImage2D" || args.length === 9) seen.sizes.push(Math.max(args[at], args[at + 1]));
+    return real.apply(this, args);
+  };
+}
+for (const side of ["width", "height"]) {
+  const real = Object.getOwnPropertyDescriptor(HTMLCanvasElement.prototype, side);
+  Object.defineProperty(HTMLCanvasElement.prototype, side, { ...real, set(value) {
+    real.set.call(this, value);
+    seen.sizes.push(Math.max(this.width, this.height));
+  } });
+}
+
+function pixels(source, width, height) {
+  const copy = Object.assign(document.createElement("canvas"), { width, height }).getContext("2d", { willReadFrequently: true });
+  copy.drawImage(source, 0, 0);
+  return copy.getImageData(0, 0, width, height).data;
+}
+const screen = () => [...document.querySelectorAll("#stage canvas")].map((canvas) => ({ size: [canvas.width, canvas.height], data: pixels(canvas, canvas.width, canvas.height) }));
+const same = (a, b) => a.every(({ size, data }, k) => size.join() === b[k].size.join() && data.every((value, at) => value === b[k].data[at]));
+const frame = () => new Promise((done) => requestAnimationFrame(done));
+
+function share({ image }) {
+  const before = screen();
+  for (const list of Object.values(seen)) list.length = 0;
+  const made = image();
+  const sizes = [...seen.sizes];
+  made.catch(() => {});
+  shot = { before, after: screen(), sizes, made };
+}
+
+window.take = async (broken) => {
+  shot = null;
+  breaks = broken;
+  window.dispatchEvent(new KeyboardEvent("keydown", { code: "KeyA", key: "a" }));
+  while (!shot) await frame();
+  breaks = "";
+  await frame();
+  await frame();
+  const { before, after, sizes, made } = shot;
+  const told = { ...seen, sizes, screen: before.map(({ size }) => size), kept: [same(after, before), same(screen(), before)] };
+  const blob = await made.catch((error) => error.message);
+  if (typeof blob === "string") return { ...told, error: blob };
+  const picture = await createImageBitmap(blob);
+  const data = pixels(picture, picture.width, picture.height);
+  let packed = "";
+  for (let k = 0; k < data.length; k += 32768) packed += String.fromCharCode(...data.subarray(k, k + 32768));
+  return { ...told, size: [picture.width, picture.height], picture: btoa(packed) };
+};
+
+start({
+  name: "fixed_image",
+  hash: false,
+  dist: new URL("./dist/", import.meta.url),
+  share,
+  onNote: (kind, a) => seen.notes.push([kind, a]),
+  image: location.search === "?fixed" ? { width: 1200, height: 675 } : undefined,
+});
+</script>
