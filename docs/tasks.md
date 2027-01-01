@@ -133,3 +133,4 @@ kega で「AI が変更 → 検査 → 見つけたミスをルールにする�
 - [x] K125 glb と `mesh_data` の形が同じ番号にある時、Web だけコードの形を描くのを直し、Mac・Windows と同じく glb を先にする (検査は `engine/tests/mesh_wear`、`--windows` で Windows 機も)
 - [ ] K126 verify の layout 検査がボタンの四角 (set_button のある rect 等) を見ず、文字がボタンの下に隠れても通るのを直す
 - [ ] K127 入力記号の定義が core・app の read_log / app_input・headless・tests に散らばり、read_log が未知の文字や上限 256 超過を黙って捨て、コマンドと同じ綴りの入力列 (app・card など) が headless でコマンドに取られるのを、1 か所の表と明示エラーにまとめる
+- [x] K128 Web で、切り抜き・足し算・後ろを読む形のどれかが出ているだけで、灯りを受ける全部の材質が毎コマ `getProgram` をやり直すのを直す (#241。落ち着いたコマの選び直しは 0 回。検査は `engine/tests/web_passes`)

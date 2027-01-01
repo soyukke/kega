@@ -228,7 +228,8 @@ export function bindKeyboard({ targetWindow, editor, takesKey = () => false, isC
 //   first?: { meshes?: [名前], sounds?: [名前] } (最初の画面で要るメッシュ・音。書いた種類は、この名前だけを読んでから始め、残りは
 //     最初のコマの後に裏で読む (模型は meshBundles に書いた順、次に番号の順に 2 本ずつ)。音の名前は manifest の名前か曲の名前 (層を全部)。読み終わる前の物は描かない・鳴らさない
 //     (模型が描けるようになったら event_mesh_state を送る)。?record・?at・?verify は全部を読んでから始める。書かない種類は今まで通り始める前に全部読む),
-//   models?: (scene) => 模型 (ゲームの模型を three.js の scene に置く物。毎フレーム begin → place / mark → finish の順に呼ぶ。
+//   models?: (scene) => 模型 (ゲームの模型を three.js の scene に置く物。毎フレーム begin → place / mark → finish の順に呼ぶ。灯りは scene.add に渡す物の中に入れておく
+//     (後から中へ足すと、灯りを受ける全部の材質が毎コマ、プログラムを選び直す)。
 //     place(id, kind, x, y, z, yaw, pitch, roll, color, bits, value)、mark(id, a, b, c, d, e)。数は scene.kizu と同じ単位),
 //   assetBuffers?: (Uint8Array | null)[] (起動時に写しを保持し、wasm の engine::web_read_asset(id, offset, var dst) で読む。範囲外や null は 0 を返す),
 //   meshBundles?: { url, models, decode }[] (meshes と併用。url は meshes 基準、models は模型名の列、decode(Response) は名前→GLB の ArrayBuffer の Map を返す。

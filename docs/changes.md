@@ -2,6 +2,7 @@
 
 ゲームが使う kega のバージョンを上げる時に読む。engine・host・ツールの変更のうち、**今のゲームをそのままでは通らなくする物** (名前や引数の変更、消した物、既定の動きの変更) だけを、新しい順に 1 行ずつ書く: 入れた commit の日付・何が変わったか・ゲームの直し方。足しただけの変更は書かない (commit の履歴で足りる)。
 
+- 2027-01-02 Web の奥行きの絵 (`occlusion` の遮蔽・煙のなじみ・`depthAt`・`behindDepthAt`) を Mac・Windows とそろえた: 半透明か切り抜きの部品の下 (glb の子) にある不透明な部品も入り (今までは抜けて、奥の物の影が手前の部品ににじんだ)、切り抜きの材質に `behindDepthAt` を使うシェーダーを着せた面は自分の奥行きを読まない。API は変えていない。直さなくてよい。Web の画像を残しているゲームは撮り直す。
 - 2027-01-02 verify に game-play-hit と game-pointer-main を足し、play の type が離す event_key_up も送るようになった。desktop の play は `let hit = engine::play_hit(step, app.frame); game::app_event(var app, hit.a, hit.b, hit.c, hit.d);` に替え、src/game の event_pointer_down は主ボタンだけなら engine::pointer_pressed(kind, c)・使い分けるなら c を engine::pointer_main() / pointer_middle() / pointer_second() と比べ、event_key_up に反応するゲームの .play 記録は見直す。Web でも右クリックではボタンを押さなくなった (Mac・Windows と同じ。直さなくてよい)。
 - 2027-01-02 verify の assets で、Windows 対象ゲーム (kega.json の targets が未指定か win を含む) の web/audio に bgm_ 以外の .mp3 があって同名の .wav が無いと落ちる。落ちた効果音に同名の .wav を置くか、BGM なら bgm_ で始め、Windows を出さないなら targets から win を外す。
 - 2027-01-02 Ctrl・Cmd を押しながらのキーも event_key で届く (b に 4・8 が足される。今までは Mac の Cmd と Windows の Ctrl を捨てていた)。Windows の Alt を押しながらの字も、Mac・Web と同じく b に 2 を足して届く (Alt+F4 と Alt+Space は今までどおり OS が受ける)。直す所は verify の game-key-shortcuts が出す。b == 1 や b == 2 で Shift・Alt を見ている所も engine::key_has_shift(b)・engine::key_has_alt(b) に替える。
