@@ -1,0 +1,321 @@
+import std;
+import std::math;
+import sun_path::engine;
+
+fn styles() -> i64 {
+    return 4;
+}
+
+fn steps() -> i64 {
+    return 4;
+}
+
+fn first_post() -> i64 {
+    return styles() * steps();
+}
+
+fn first_dusk() -> i64 {
+    return first_post() + 4;
+}
+
+fn first_disk() -> i64 {
+    return first_dusk() + 9;
+}
+
+fn pictures() -> i64 {
+    return first_disk() + 2;
+}
+
+fn label(id: i64) -> []u8 {
+    return "";
+}
+
+fn picture(id: i64) -> []u8 {
+    if id == 0 { return "sky.png"; }
+    return "";
+}
+
+fn away() -> [2]f64 {
+    return [2]f64{ 14.0, 100.0 };
+}
+
+fn vase(id: i64, var m: engine::MeshData) -> void {
+    var profile = engine::new_outline();
+    engine::outline_point(var profile, 0.0, 0.0);
+    engine::outline_point(var profile, 0.5, 0.0);
+    engine::outline_point(var profile, 0.8, 0.9);
+    engine::outline_point(var profile, 0.35, 1.7);
+    engine::outline_point(var profile, 0.55, 2.2);
+    engine::outline_point(var profile, 0.0, 2.3);
+    engine::mesh_lathe(var m, profile, 32, 0.6);
+    m.roughness = 0.35;
+}
+
+fn look_of(which: i64) -> engine::Look {
+    var look = engine::default_look();
+    look.bloom = 0.0;
+    look.mesh_data = vase;
+    look.mesh_data_count = 1;
+    if which >= first_post() {
+        look.sky_source = engine::sky_source_colors();
+        if which >= first_disk() {
+            look.sky_disk = 6.0;
+            look.sky_glow = [3]f64{ 0.4, 0.3, 0.2 };
+        }
+        return look;
+    }
+    let style = which / steps();
+    if which % steps() == 3 {
+        let sun = away();
+        look.sun_elevation = sun[0];
+        look.sun_azimuth = sun[1];
+    }
+    look.cloud_amount = 0.4;
+    look.shadow_near = 9.0;
+    if style == 1 {
+        look.shade_style = engine::shade_style_physical();
+        look.sky_source = engine::sky_source_colors();
+        look.shadow_near = 0.0;
+        look.shadow_range = 12.0;
+        look.shadow_cascade_range = 70.0;
+        look.fog_near = 4.0;
+        look.fog_density = 0.02;
+        look.fog_height_falloff = 0.05;
+        look.fog_mie = 1.5;
+    } else if style == 2 {
+        look.cloud_amount = 0.0;
+        look.shadow_near = 0.0;
+        look.shade_style = engine::shade_style_compatibility_shadow();
+        look.post_style = engine::post_style_compatibility();
+        look.sky_style = engine::sky_style_procedural();
+    } else if style == 3 {
+        look.reflect_image = 0;
+        look.reflect_ambient = 0.5;
+    }
+    return look;
+}
+
+fn still_life(var scene: engine::Scene, style: i64) -> void {
+    let block = engine::shape_block();
+    let plain = engine::material_plain();
+    scene.eye = [3]i32{ -9000, 2000, 2500 };
+    scene.target = [3]i32{ 0, 2400, 0 };
+    scene.fov = 800;
+    engine::add_shape(var scene, 20.0, -0.5, 0.0, 80.0, 1.0, 60.0, 0.0, 0.0, 0.0, 0xA8AA9C, plain, block, 1.0);
+    engine::add_shape(var scene, -1.0, 1.5, 1.6, 0.6, 3.0, 0.6, 0.4, 0.0, 0.0, 0xC8553D, plain, block, 1.0);
+    engine::add_shape(var scene, -3.0, 0.8, -1.9, 1.6, 1.6, 1.6, 0.0, 0.0, 0.0, 0xD8DCE0, engine::material_metal(), engine::shape_ball(), 1.0);
+    engine::set_shape_roughness(var scene, 0.15);
+    engine::add_shape(var scene, 1.5, 0.7, -3.4, 1.4, 1.4, 1.4, 0.0, 0.0, 0.0, 0x5B8DEF, plain, engine::shape_ball(), 1.0);
+    engine::add_shape(var scene, 22.0, 2.5, -9.0, 3.0, 5.0, 3.0, 0.3, 0.0, 0.0, 0x8C969C, plain, block, 1.0);
+    engine::add_shape(var scene, 20.0, 1.5, 7.0, 3.0, 3.0, 3.0, 0.3, 0.0, 0.0, 0x304050, engine::material_glow(), block, 1.0);
+    engine::add_mesh(var scene, 0, -3.5, 0.0, 0.6, engine::basis_yaw(0.0), 1.0, 0xC89058, 0.0);
+    engine::set_mesh_coat(var scene, 0.8, 0.1, 0.5, 0xFF8040);
+    engine::add_puffs(var scene, engine::puffs_smoke(), 5.0, 1.0, 3.2, 0.0, 1.0, 0.0, 0.6, 7);
+    engine::set_puff_volumetric(var scene, 1.0, 0.3);
+    if style != 2 {
+        var pool = engine::water_pond();
+        pool.x = 3.0;
+        pool.y = 0.1;
+        pool.z = -3.0;
+        pool.w = 9.0;
+        pool.d = 3.0;
+        pool.time = 1.5;
+        engine::add_water(var scene, pool);
+    }
+    if style == 0 {
+        var rays = engine::default_optics();
+        rays.rays_strength = 0.15;
+        engine::set_optics(var scene, rays);
+    }
+}
+
+fn dusk_height(step: i64) -> f64 {
+    let heights = [9]f64{ 3.0, 0.5, 0.0, -0.5, -2.0, -4.0, -6.0, 90.0, -90.0 };
+    return heights[step];
+}
+
+fn build(var scene: engine::Scene, which: i64) -> void {
+    let block = engine::shape_block();
+    let plain = engine::material_plain();
+    if which < first_post() {
+        still_life(var scene, which / steps());
+        if which % steps() == 1 {
+            let home = engine::default_look();
+            engine::set_sun(var scene, home.sun_elevation, home.sun_azimuth);
+        } else if which % steps() == 2 {
+            let sun = away();
+            engine::set_sun(var scene, sun[0], sun[1]);
+        }
+        return;
+    }
+    if which < first_dusk() {
+        let suns = [4][2]f64{ [2]f64{ 45.0, 0.0 }, [2]f64{ 45.0, 90.0 }, [2]f64{ 30.0, 200.0 }, [2]f64{ 60.0, -70.0 } };
+        let sun = suns[which - first_post()];
+        scene.eye = [3]i32{ 0, 30000, 10 };
+        scene.target = [3]i32{ 0, 0, 0 };
+        scene.fov = 700;
+        engine::add_shape(var scene, 0.0, -0.5, 0.0, 80.0, 1.0, 80.0, 0.0, 0.0, 0.0, 0xE0E0E0, plain, block, 1.0);
+        engine::add_shape(var scene, 0.0, 2.0, 0.0, 0.5, 4.0, 0.5, 0.0, 0.0, 0.0, 0xE0E0E0, plain, block, 1.0);
+        engine::set_sun(var scene, sun[0], sun[1]);
+        return;
+    }
+    if which < first_disk() {
+        scene.eye = [3]i32{ 0, 3000, 12000 };
+        scene.target = [3]i32{ 0, 2500, 0 };
+        scene.fov = 700;
+        engine::add_shape(var scene, 0.0, -0.5, 0.0, 30.0, 1.0, 30.0, 0.0, 0.0, 0.0, 0xC0C0C0, plain, block, 1.0);
+        engine::add_shape(var scene, 0.0, 3.0, -3.0, 9.0, 6.0, 1.0, 0.0, 0.0, 0.0, 0xC0C0C0, plain, block, 1.0);
+        engine::add_shape(var scene, -6.5, 2.5, 0.0, 2.0, 2.0, 2.0, 0.0, 0.0, 0.0, 0xC0C0C0, plain, engine::shape_ball(), 1.0);
+        engine::set_sun(var scene, dusk_height(which - first_dusk()), 0.0);
+        return;
+    }
+    let suns = [2][2]f64{ [2]f64{ 9.0, 190.0 }, [2]f64{ 4.0, 165.0 } };
+    let sun = suns[which - first_disk()];
+    scene.eye = [3]i32{ 0, 2000, 0 };
+    scene.target = [3]i32{ 0, 2000, -10000 };
+    scene.fov = 800;
+    engine::set_sun(var scene, sun[0], sun[1]);
+}
+
+fn check_beams() -> bool {
+    var frame = engine::new_frame();
+    let look = engine::default_look();
+    var ok = true;
+    for -400..401 |up| {
+        let height = cast<f64>(up) * 0.45;
+        let turn = cast<f64>(up) * 7.3;
+        engine::set_sun(var frame.scene, height, turn);
+        let sun = engine::sun_of(frame.scene, look);
+        let beam = engine::sun_beam(look, sun, [3]f64{ 1.0, 2.0, 3.0 }, 20.0);
+        ok = ok and square(beam.front) and square(beam.right) and square(beam.up);
+        ok = ok and flat(beam.front, beam.right) and flat(beam.front, beam.up) and flat(beam.right, beam.up) and beam.right[1] == 0.0;
+        for 0..3 |k| {
+            ok = ok and beam.front[k] == -sun[k];
+        }
+    }
+    return ok;
+}
+
+fn across(a: [3]f64, b: [3]f64) -> f64 {
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}
+
+fn square(a: [3]f64) -> bool {
+    return math::abs<f64>(across(a, a) - 1.0) < 0.000001;
+}
+
+fn flat(a: [3]f64, b: [3]f64) -> bool {
+    return math::abs<f64>(across(a, b)) < 0.000001;
+}
+
+fn assets_of() -> engine::Assets {
+    var assets = engine::no_assets();
+    assets.images = picture;
+    assets.image_count = 1;
+    return move assets;
+}
+
+fn windows(look: engine::Look) -> engine::WinShots {
+    if std::process::env("KEGA_TEST_HARDWARE") |value| {
+        return engine::win_shots_hardware(assets_of(), look, 640, 360);
+    }
+    return engine::win_shots_open(assets_of(), look, 640, 360);
+}
+
+fn shoot() -> std::process::Error!bool {
+    var frame = engine::new_frame();
+    var done = true;
+    for 0..std::process::arg_count() |k| {
+        let path = try std::process::arg(k);
+        let back = k >= pictures();
+        let which = if back { (k - pictures()) * steps() } else { k };
+        comptime if std::target::is_windows() {
+            var shots = windows(look_of(which));
+            if back {
+                engine::reset_frame(var frame);
+                build(var frame.scene, which + 2);
+                done = engine::win_shots_frame(var shots, frame, label, path) and done;
+            }
+            engine::reset_frame(var frame);
+            build(var frame.scene, which);
+            done = shots.ready and engine::win_shots_frame(var shots, frame, label, path) and done;
+            done = engine::win_shots_close(var shots) and done;
+        } else {
+            var shots = engine::mac_shots_open(assets_of(), look_of(which), 640, 360);
+            if back {
+                engine::reset_frame(var frame);
+                build(var frame.scene, which + 2);
+                done = engine::mac_shots_frame(var shots, frame, label, path) and done;
+            }
+            engine::reset_frame(var frame);
+            build(var frame.scene, which);
+            done = shots.ready and engine::mac_shots_frame(var shots, frame, label, path) and done;
+            done = engine::mac_shots_close(var shots) and done;
+        }
+    }
+    return done;
+}
+
+pub fn main() -> std::process::Error!std::process::ExitStatus {
+    comptime if std::target::is_native() {
+        if !check_beams() {
+            print("sun_path: a shadow beam is not square for some sun");
+            return std::process::ExitStatus::Failure;
+        }
+        if !(try shoot()) {
+            print("sun_path: shot failed");
+            return std::process::ExitStatus::Failure;
+        }
+    }
+    return std::process::ExitStatus::Success;
+}
+
+export "browser" fn texts() -> void {
+    return;
+}
+
+export "browser" fn sounds() -> void {
+    return;
+}
+
+export "browser" fn images() -> void {
+    engine::emit_images(picture, 1);
+}
+
+export "browser" fn font() -> void {
+    engine::emit_font(engine::system_font());
+}
+
+export "browser" fn look() -> void {
+    engine::emit_look(look_of(0));
+}
+
+export "browser" fn look_at(which: i32) -> void {
+    engine::emit_look(look_of(cast<i64>(which)));
+}
+
+export "browser" fn meshes() -> void {
+    return;
+}
+
+export "browser" fn app_new(avatar: i32) -> usize {
+    return engine::heap_zeroed(4);
+}
+
+export "browser" fn app_event(app: usize, kind: i32, a: i32, b: i32, c: i32) -> void {
+    return;
+}
+
+export "browser" fn app_frame(app: usize, micros: i32) -> void {
+    return;
+}
+
+export "browser" fn app_emit(app: usize) -> void {
+    emit_at(0);
+}
+
+export "browser" fn emit_at(which: i32) -> void {
+    var frame = engine::new_frame();
+    build(var frame.scene, cast<i64>(which));
+    engine::emit_frame(var frame);
+}

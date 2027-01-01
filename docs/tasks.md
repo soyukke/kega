@@ -126,3 +126,4 @@ kega で「AI が変更 → 検査 → 見つけたミスをルールにする�
 - [x] K118 Web の読み込みの進み具合 (`onProgress`) で、模型を届いたバイト数で進める (#235。大きさが分からない時は今までどおり個数。検査は `engine/tests/first_assets.mjs` と `engine/tests/web_boot`)
 - [x] K119 Web で後から読む模型が描けるようになったことを `event_mesh_state` でゲームに知らせる (#236。全部を読んでから始める時と Mac・Windows には送らない。検査は `engine/tests/web_boot/later.cjs`)
 - [x] K120 Web で後から読む模型を、`meshBundles` に書いた順に 2 本ずつ取りに行く (#237。始める前に読む分は今までどおり一度に取りに行く。検査は `engine/tests/first_assets.mjs` と `engine/tests/web_boot/later.cjs`)
+- [x] K121 フレームごとに日の高さと方角を替える `set_sun` を Mac・Windows・Web に足す (#238。光・影・空・霞・映り込みが一緒に回り、沈むと滑らかに消える。呼ばない絵は変わらない。検査は `engine/tests/sun_path`、`--windows` で Windows 機も。Roblox は読まない)

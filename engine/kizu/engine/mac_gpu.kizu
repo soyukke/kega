@@ -5059,10 +5059,11 @@ fn put_sun_sky(var out: [976]f32, look: Look, color: i64, power: f64) -> void {
     }
 }
 
-fn sun_of(look: Look) -> [3]f64 {
+pub fn sun_of(scene: Scene, look: Look) -> [3]f64 {
     let rad = 3.141592653589793 / 180.0;
-    let side = math::cos<f64>(look.sun_elevation * rad);
-    return [3]f64{ side * math::sin<f64>(look.sun_azimuth * rad), math::sin<f64>(look.sun_elevation * rad), side * math::cos<f64>(look.sun_azimuth * rad) };
+    let angles = sun_angles(scene, look);
+    let side = math::cos<f64>(angles[0] * rad);
+    return [3]f64{ side * math::sin<f64>(angles[1] * rad), math::sin<f64>(angles[0] * rad), side * math::cos<f64>(angles[1] * rad) };
 }
 
 fn uniforms(scene: Scene, camera: Camera, look: Look, var out: [976]f32) -> i64 {
@@ -5073,7 +5074,7 @@ fn uniforms(scene: Scene, camera: Camera, look: Look, var out: [976]f32) -> i64 
         out[28 + k] = cast<f32>(camera.right[k]);
         out[32 + k] = cast<f32>(camera.up[k]);
     }
-    let sun = sun_of(look);
+    let sun = sun_of(scene, look);
     for 0..3 |k| {
         out[20 + k] = cast<f32>(sun[k]);
     }
@@ -5102,7 +5103,8 @@ fn uniforms(scene: Scene, camera: Camera, look: Look, var out: [976]f32) -> i64 
     out[91] = cast<f32>(look.ambient);
     put_color(var out, 92, look.ambient_ground, 1.0);
     out[95] = cast<f32>(1.0);
-    put_color(var out, 96, look.sun_color, look.sun_power);
+    let fade = sun_fade(scene);
+    put_color(var out, 96, look.sun_color, look.sun_power * fade);
     for 0..3 |k| {
         out[404 + k] = cast<f32>(look.sky_zenith[k]);
         out[408 + k] = cast<f32>(look.sky_horizon[k]);
@@ -5190,7 +5192,7 @@ fn uniforms(scene: Scene, camera: Camera, look: Look, var out: [976]f32) -> i64 
         put_color(var out, 88, cast<i64>(scene.env_sky), 1.0);
         out[91] = cast<f32>(cast<f64>(scene.env_ambient) / 1000.0);
         put_color(var out, 92, cast<i64>(scene.env_ground), 1.0);
-        put_color(var out, 96, cast<i64>(scene.sun_color), cast<f64>(scene.sun_power) / 1000.0);
+        put_color(var out, 96, cast<i64>(scene.sun_color), cast<f64>(scene.sun_power) / 1000.0 * fade);
         put_sun_sky(var out, look, cast<i64>(scene.sun_color), cast<f64>(scene.sun_power) / 1000.0);
     }
     if scene.clouds {
@@ -5348,7 +5350,8 @@ fn uniforms(scene: Scene, camera: Camera, look: Look, var out: [976]f32) -> i64 
     out[766] = cast<f32>(0.0);
     out[767] = cast<f32>(0.0);
     if look.reflect_image >= 0 {
-        out[766] = cast<f32>(reflect_way(look));
+        let angles = sun_angles(scene, look);
+        out[766] = cast<f32>(reflect_way(look, angles[1]));
         out[767] = cast<f32>(reflect_share(look));
     }
     for 0..20 |i| {
@@ -5461,8 +5464,7 @@ fn beam_frustum(beam: Beam) -> Frustum {
     return Frustum { far: 1500.0, eye_x: beam.eye[0], eye_y: beam.eye[1], eye_z: beam.eye[2], fx: beam.front[0], fy: beam.front[1], fz: beam.front[2], rx: beam.right[0], ry: beam.right[1], rz: beam.right[2], ux: beam.up[0], uy: beam.up[1], uz: beam.up[2], tan_x: beam.wide, sec_x: 1.0, tan_y: beam.wide, sec_y: 1.0, active: true, box: true };
 }
 
-pub fn sun_beam(look: Look, eye: [3]f64, wide: f64) -> Beam {
-    let sun = sun_of(look);
+pub fn sun_beam(look: Look, sun: [3]f64, eye: [3]f64, wide: f64) -> Beam {
     let front = [3]f64{ -sun[0], -sun[1], -sun[2] };
     var right = [3]f64{ -front[2], 0.0, front[0] };
     let side = math::sqrt<f64>(right[0] * right[0] + right[2] * right[2]);
@@ -5481,12 +5483,12 @@ fn physical_beam(scene: Scene, look: Look, outer: bool) -> Beam {
     let size = if outer { outer_shadow_size(look) } else { look.shadow_size };
     let half = math::max<f64>(2.0 * wide, math::max<f64>(120.0, shadow_depth(look) - 119.0));
     let reach = if outer { half + 1.0 } else { beam_back(look, 0.0) };
-    let sun = sun_of(look);
+    let sun = sun_of(scene, look);
     var eye = [3]f64{};
     for 0..3 |i| {
         eye[i] = cast<f64>(scene.target[i]) / 1000.0 + sun[i] * reach;
     }
-    var beam = sun_beam(look, eye, wide);
+    var beam = sun_beam(look, sun, eye, wide);
     if outer { beam.deep = 2.0 * half; }
     let step = wide * 2.0 / cast<f64>(math::max<i64>(size, 1));
     if step > 0.0 {
@@ -5501,11 +5503,11 @@ fn physical_beam(scene: Scene, look: Look, outer: bool) -> Beam {
 
 fn far_beam(scene: Scene, look: Look) -> Beam {
     if look.shade_style == shade_style_physical() { return physical_beam(scene, look, false); }
-    let sun = sun_of(look);
+    let sun = sun_of(scene, look);
     let tx = cast<f64>(scene.target[0]) / 1000.0;
     let tz = cast<f64>(scene.target[2]) / 1000.0;
     let back = beam_back(look, cast<f64>(scene.target[1]) / 1000.0 * sun[1]);
-    return sun_beam(look, [3]f64{ tx + sun[0] * back, sun[1] * back, tz + sun[2] * back }, look.shadow_range);
+    return sun_beam(look, sun, [3]f64{ tx + sun[0] * back, sun[1] * back, tz + sun[2] * back }, look.shadow_range);
 }
 
 fn beam_back(look: Look, height: f64) -> f64 {
@@ -5518,7 +5520,7 @@ fn snapped(along: f64, step: f64) -> f64 {
 }
 
 fn near_beam(scene: Scene, camera: Camera, look: Look) -> Beam {
-    let sun = sun_of(look);
+    let sun = sun_of(scene, look);
     let gap = [3]f64{ cast<f64>(scene.target[0]) / 1000.0 - camera.eye[0], cast<f64>(scene.target[1]) / 1000.0 - camera.eye[1], cast<f64>(scene.target[2]) / 1000.0 - camera.eye[2] };
     let ahead = math::max<f64>(math::sqrt<f64>(dot3(gap, gap)), look.shadow_near * 0.7);
     var eye = [3]f64{};
@@ -5526,7 +5528,7 @@ fn near_beam(scene: Scene, camera: Camera, look: Look) -> Beam {
     for 0..3 |k| {
         eye[k] = camera.eye[k] + camera.front[k] * ahead + sun[k] * back;
     }
-    var beam = sun_beam(look, eye, look.shadow_near);
+    var beam = sun_beam(look, sun, eye, look.shadow_near);
     let step = look.shadow_near * 2.0 / cast<f64>(math::max<i64>(look.shadow_size, 1));
     let sx = snapped(dot3(beam.right, eye), step);
     let sy = snapped(dot3(beam.up, eye), step);

@@ -36,6 +36,7 @@ extern "browser" fn draw_water_obstacle(slot: i32, x: i32, z: i32, radius: i32, 
 extern "browser" fn use_env(sky: u32, ground: u32, ambient: i32, sun_color: u32, sun_power: i32, exposure: i32) -> void
 extern "browser" fn use_sky(zr: i32, zg: i32, zb: i32, hr: i32, hg: i32, hb: i32, fog_color: u32, fog_near: i32, fog_far: i32) -> void
 extern "browser" fn use_fog(density: i32) -> void
+extern "browser" fn use_sun(elevation: i32, azimuth: i32, fade: i32) -> void
 extern "browser" fn draw_opt(kind: i32, slot: i32, at: i32, value: i32) -> void
 extern "browser" fn give_mesh(id: i32, name: []u8) -> void
 extern "browser" fn give_image(id: i32, name: []u8) -> void
@@ -389,6 +390,12 @@ fn pack_scene(var scene: Scene, var words: []i32, var pos: i64, var overflow: bo
     if scene.fog {
         cmd_put(var words, var pos, var overflow, 19);
         cmd_put(var words, var pos, var overflow, scene.fog_density);
+    }
+    if scene.sun {
+        cmd_put(var words, var pos, var overflow, 28);
+        cmd_put(var words, var pos, var overflow, scene.sun_elevation);
+        cmd_put(var words, var pos, var overflow, scene.sun_azimuth);
+        cmd_put(var words, var pos, var overflow, sun_fade_micro(scene));
     }
     if scene.shaders_lost > 0 {
         cmd_put(var words, var pos, var overflow, 20);
@@ -1003,6 +1010,10 @@ fn emit_scene(scene: Scene) -> void {
         // SAFETY: use_fog receives scalars only.
         unsafe use_fog(scene.fog_density);
     }
+    if scene.sun {
+        // SAFETY: use_sun receives scalars only.
+        unsafe use_sun(scene.sun_elevation, scene.sun_azimuth, sun_fade_micro(scene));
+    }
     if scene.shaders_lost > 0 {
         // SAFETY: draw_opt receives scalars only.
         unsafe draw_opt(14, 0, 0, cast<i32>(scene.shaders_lost));
@@ -1016,6 +1027,10 @@ fn emit_scene(scene: Scene) -> void {
         // SAFETY: draw_view receives scalars only.
         unsafe draw_view(scene.view_slot[k], scene.view_eye[k * 3], scene.view_eye[k * 3 + 1], scene.view_eye[k * 3 + 2], scene.view_target[k * 3], scene.view_target[k * 3 + 1], scene.view_target[k * 3 + 2], scene.view_fov[k], scene.view_width[k], scene.view_height[k]);
     }
+}
+
+fn sun_fade_micro(scene: Scene) -> i32 {
+    return cast<i32>(math::round<f64>(sun_fade(scene) * 1000000.0));
 }
 
 fn emit_puffs(scene: Scene) -> void {
