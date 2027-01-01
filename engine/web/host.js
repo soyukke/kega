@@ -194,6 +194,7 @@ function flatLook() {
     view: { position: { set: none }, lookAt: none, updateProjectionMatrix: none, fov: 0 },
     async loadMeshes() {},
     addMesh() {},
+    missMesh() {},
     updateMeshVertices() {
       return false;
     },
@@ -1088,8 +1089,8 @@ export async function start(config) {
     give_url(host, id, pointer, length) {
       urlOpener.register(id, decoder.decode(host.readBytes(pointer, length)));
     },
-    give_mesh_data(host, id, vertices, vertexCount, indices, indexCount, metallic, roughness, twoSided, color, detailScale, detailBump, detailRough, detailKind) {
-      madeMeshes.push({ id, vertices: new Float32Array(host.readBytes(vertices, vertexCount * 32).slice().buffer), indices: new Uint32Array(host.readBytes(indices, indexCount * 4).slice().buffer), metallic: metallic / 1000, roughness: roughness / 1000, twoSided: twoSided === 1, color: color >>> 0, detail: [detailScale / 1000, detailBump / 1000000, detailRough / 1000000, detailKind] });
+    give_mesh_data(host, id, vertices, vertexCount, indices, indexCount, metallic, roughness, twoSided, color, detailScale, detailBump, detailRough, detailKind, wear) {
+      madeMeshes.push({ id, vertices: new Float32Array(host.readBytes(vertices, vertexCount * 32).slice().buffer), indices: new Uint32Array(host.readBytes(indices, indexCount * 4).slice().buffer), metallic: metallic / 1000, roughness: roughness / 1000, twoSided: twoSided === 1, color: color >>> 0, detail: [detailScale / 1000, detailBump / 1000000, detailRough / 1000000, detailKind], wear });
     },
     update_mesh_vertices(host, id, pointer, vertexCount) {
       if (!lookRef || vertexCount <= 0) return 0;
@@ -1505,6 +1506,8 @@ export async function start(config) {
     boot.progress.step("meshes", modelsRead, modelCount);
   });
   for (const made of madeMeshes) look.addMesh(made);
+  const coming = new Set(delivery.later.flatMap(({ entries }) => entries.map(([id]) => id)));
+  for (const { wear } of madeMeshes) if (!coming.has(wear)) look.missMesh(wear);
   // 裏で読む物を読む (1 回だけ)。読めなかった物の「名前: 理由」の列で終わる。録画・still・確かめは、これを待ってから始める。
   let later = null;
   function loadLater() {
@@ -1515,6 +1518,7 @@ export async function start(config) {
       await audioFirst;
       failed.push(...(await sound.fetchSounds(sounds.filter(Boolean))));
       await meshesDone;
+      for (const id of coming) look.missMesh(id);
       if (failed.length > 0) console.error("later assets failed to load", failed);
       return failed;
     })();

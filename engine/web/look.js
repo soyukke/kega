@@ -4422,9 +4422,9 @@ export function makeCrowds({ renderer, scene, view, copyMaterial, swayed }) {
     if (!casters.has(key)) casters.set(key, intoCrowd(new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking }), data, crowdDepthShader));
     return casters.get(key);
   }
-  const cutPicture = (base) => (base.userData.kegaLeaf?.cut ? base.map : null);
+  const deepKey = (base) => (base.userData.kegaLeaf?.cut && base.map ? base : null);
   function deepOf(base) {
-    const key = cutPicture(base);
+    const key = deepKey(base);
     if (!deeps.has(key)) {
       const shape = key ? { map: base.map, alphaTest: base.alphaTest, side: base.side } : {};
       deeps.set(key, intoCrowd(new THREE.MeshBasicMaterial({ color: 0, colorWrite: false, ...shape }), data, crowdDepthShader));
@@ -4503,7 +4503,7 @@ export function makeCrowds({ renderer, scene, view, copyMaterial, swayed }) {
       shades: [...shades.values()],
       loose: rests.length > 0 ? loose : null,
       strict,
-      cuts: parts.some(({ material }) => cutPicture(material) !== null),
+      cuts: parts.some(({ material }) => deepKey(material) !== null),
       top: parts[0].node.renderOrder > 0 ? TURN_TOP : 0,
       casts: parts.some(({ node }) => node.castShadow),
       tones: new Map(),
@@ -5305,7 +5305,7 @@ export function makeCrowds({ renderer, scene, view, copyMaterial, swayed }) {
           root.remove(mesh);
           mesh.material.dispose();
         }
-        for (const [made, keyOf] of [[casters, casterKey], [deeps, cutPicture]]) {
+        for (const [made, keyOf] of [[casters, casterKey], [deeps, deepKey]]) {
           const own = keyOf(part.material);
           if (own === null || stillUsed(keyOf, own)) continue;
           made.get(own)?.dispose();
@@ -5834,6 +5834,13 @@ export function createLook(canvasHost, materials = {}, values) {
   // メッシュ: 番号ごとの元 (glb の scene) と、描く数だけ作って使い回す写し。色や光り方を変える写しだけ材質を写す。
   const templates = [];
   const dynamicTargets = [];
+  const wearable = [];
+  const awaiting = new Map();
+  function settleWear(glb, came) {
+    const shapes = awaiting.get(glb) ?? [];
+    awaiting.delete(glb);
+    for (const settle of shapes) settle(came);
+  }
   const dynVec = new THREE.Vector3();
   const isIdentityMatrix4 = (m) => {
     const e = m.elements;
@@ -5932,6 +5939,32 @@ export function createLook(canvasHost, materials = {}, values) {
     const diorama = base.userData.kegaDiorama;
     if (diorama) material.userData.kegaDiorama = makeDiorama(material, diorama.coat.value, diorama.subColor.value);
     return withCode(material);
+  }
+  const laidPlainly = ({ channel, offset, repeat, rotation, wrapS, wrapT }) =>
+    channel === 0 && rotation === 0 && offset.x === 0 && offset.y === 0 && repeat.x === 1 && repeat.y === 1 &&
+    wrapS === THREE.RepeatWrapping && wrapT === THREE.RepeatWrapping;
+  function wornMaterial(glb, twoSided) {
+    const { node: { material: base, geometry }, dressed } = wearable[glb];
+    const k = twoSided ? 1 : 0;
+    if (dressed[k]) return dressed[k];
+    const side = twoSided ? THREE.DoubleSide : base.side;
+    // WHY: GLTFLoader は接線の無い形の材質だけ normalScale の縦を裏返す。着る形には接線が無い。
+    const turned = Boolean(base.normalMap) && geometry.hasAttribute("tangent");
+    const pictures = Object.entries(base).filter(([, value]) => value?.isTexture && !laidPlainly(value));
+    if (side === base.side && !turned && !base.vertexColors && !base.flatShading && pictures.length === 0) return (dressed[k] = base);
+    const material = copyMaterial(base);
+    Object.assign(material, { side, vertexColors: false, flatShading: false });
+    if (turned) for (const scale of [material.normalScale, material.clearcoatNormalScale]) if (scale) scale.y *= -1;
+    for (const [name, value] of pictures) {
+      const picture = value.clone();
+      picture.channel = 0;
+      picture.offset.set(0, 0);
+      picture.repeat.set(1, 1);
+      picture.rotation = 0;
+      picture.wrapS = picture.wrapT = THREE.RepeatWrapping;
+      material[name] = picture;
+    }
+    return (dressed[k] = material);
   }
   function dyeCrowd(parts, hex, glow, specular, fresnel, out, start) {
     tint.setHex(hex);
@@ -6517,6 +6550,10 @@ export function createLook(canvasHost, materials = {}, values) {
     dynamicTargets[id] = supported && total > 0 ? { parts, count: total, prepared: false } : null;
     dropBatchSource(id);
     holdMesh(id);
+    const [node] = nodesOf(object);
+    if (!node) return;
+    wearable[id] = { node, dressed: [] };
+    settleWear(id, true);
   }
 
   // 種類ごとの [広がり, 重力 (上が正), 大きくなる量]。0 火花、1 炎、2 しぶき、3 煙。重力は set_burst_motion で替わる。
@@ -6645,7 +6682,22 @@ export function createLook(canvasHost, materials = {}, values) {
     async loadMeshes(dir, names) {
       await Promise.all(names.map((name, id) => (name ? loadMesh(dir, id, name) : null)));
     },
-    addMesh({ id, vertices, indices, metallic, roughness, twoSided, color: base, detail }) {
+    addMesh(made) {
+      const { id, vertices, indices, metallic, roughness, twoSided, color: base, detail, wear = -1 } = made;
+      const count = vertices.length / 8;
+      if (wear >= 0 && !wearable[wear]) {
+        const part = { node: null, geometries: [], count, hasNormal: true, varied: true, invPos: null, invNorm: null, stream: null };
+        dynamicTargets[id] = { parts: [part], count, prepared: false };
+        if (!awaiting.has(wear)) awaiting.set(wear, []);
+        awaiting.get(wear).push((came) => {
+          for (let k = 0; k < count; k += 1) {
+            if (part.stream) for (let c = 0; c < STREAM_WIDE; c += 1) vertices[k * 8 + c] = part.stream.array[k * STREAM_WIDE + c];
+            if (!came) vertices[k * 8 + 6] = vertices[k * 8 + 7] = 0;
+          }
+          this.addMesh({ ...made, wear: came ? wear : -1 });
+        });
+        return;
+      }
       const packed = new THREE.InterleavedBuffer(vertices, 8);
       const position = new THREE.InterleavedBufferAttribute(packed, 3, 0);
       const normal = new THREE.InterleavedBufferAttribute(packed, 3, 3);
@@ -6655,15 +6707,22 @@ export function createLook(canvasHost, materials = {}, values) {
       for (let k = 6; k < vertices.length && !varied; k += 8) varied = vertices[k] !== 0 || vertices[k + 1] !== 0;
       const object = new THREE.Group();
       const geometries = [];
-      function addPart(start, end, pbr) {
+      function addNode(start, end, material, casts = true) {
         const geometry = new THREE.BufferGeometry();
         geometries.push(geometry);
         geometry.setAttribute("position", position);
         geometry.setAttribute("normal", normal);
-        geometry.setAttribute("kegaFactor", factors);
+        if (wear < 0) geometry.setAttribute("kegaFactor", factors);
         geometry.setAttribute("uv", factors);
         geometry.setIndex(index);
         geometry.setDrawRange(start, end - start);
+        const node = new THREE.Mesh(geometry, material);
+        node.castShadow = casts;
+        node.receiveShadow = true;
+        node.frustumCulled = false;
+        object.add(node);
+      }
+      function addPart(start, end, pbr) {
         const material = new THREE.MeshStandardMaterial({
           metalness: pbr?.[1] ?? metallic,
           roughness: pbr?.[2] ?? roughness,
@@ -6692,24 +6751,27 @@ export function createLook(canvasHost, materials = {}, values) {
         }
         if (varied) material.userData.kegaFactors = true;
         if (detail && detail[0] > 0) material.userData.kegaDetail = [...detail];
-        const node = new THREE.Mesh(geometry, withCode(material));
-        node.castShadow = true;
-        node.receiveShadow = true;
-        node.frustumCulled = false;
-        object.add(node);
+        addNode(start, end, withCode(material));
       }
-      const first = 128 + id * 128;
-      const legacyEnd = values?.[first] ?? indices.length;
-      if (legacyEnd > 0) addPart(0, legacyEnd);
-      for (let at = first; at < first + 128 && values?.[at] !== undefined; at += 16) {
-        const end = at + 16 < first + 128 ? values[at + 16] ?? indices.length : indices.length;
-        addPart(values[at], end, values.slice(at + 1, at + 16));
+      if (wear >= 0) addNode(0, indices.length, wornMaterial(wear, twoSided), wearable[wear].node.castShadow);
+      else {
+        const first = 128 + id * 128;
+        const legacyEnd = values?.[first] ?? indices.length;
+        if (legacyEnd > 0) addPart(0, legacyEnd);
+        for (let at = first; at < first + 128 && values?.[at] !== undefined; at += 16) {
+          const end = at + 16 < first + 128 ? values[at + 16] ?? indices.length : indices.length;
+          addPart(values[at], end, values.slice(at + 1, at + 16));
+        }
       }
       templates[id] = object;
-      const count = vertices.length / 8;
       dynamicTargets[id] = { parts: [{ node: null, geometries, count, hasNormal: true, varied, invPos: null, invNorm: null, stream: null }], count, prepared: false };
       dropBatchSource(id);
       holdMesh(id);
+    },
+    missMesh(glb) {
+      if (!awaiting.has(glb)) return;
+      console.warn("mesh_data: wear の番号の glb が無いので無地で描く", glb);
+      settleWear(glb, false);
     },
     updateMeshVertices(id, data, vertexCount) {
       const target = dynamicTargets[id];
