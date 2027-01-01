@@ -2,6 +2,7 @@
 
 ゲームが使う kega のバージョンを上げる時に読む。engine・host・ツールの変更のうち、**今のゲームをそのままでは通らなくする物** (名前や引数の変更、消した物、既定の動きの変更) だけを、新しい順に 1 行ずつ書く: 入れた commit の日付・何が変わったか・ゲームの直し方。足しただけの変更は書かない (commit の履歴で足りる)。
 
+- 2027-01-02 Web でも、glb を読む番号に `Look` の `mesh_data` が形を作っていたら glb を描く (今までは Web だけコードの形が glb を上書きし、裏で読む glb は届くまでコードの形が出ていた。Mac・Windows は前から glb が先)。直すのは、Web だけコードの形を出すつもりで glb と同じ番号を使っていた所 (別の番号に分ける)。
 - 2027-01-02 Windows の配布ビルド (`build <ゲーム> win`) で `web/icon.png` / `web/icon.ico` / `assets/icon.ico` が無い場合の既定アイコンへの自動フォールバックを廃止し、アイコン未配置ならエラーにする (`win_pe.py check --require-custom-icon` でテンプレート既定アイコンのままの出荷も弾ける)。また `note_render_size()` の番号を `note_photo()` (1017) と衝突しない 1019 へ直し、全 `note_*`・`event_*`・`feature_*` を `ids.kizu` 1 ファイルに集約して重複と Web / Roblox との不一致を `verify` で機械検査する。
 - 2027-01-02 Web で `fog_mie` か `fog_height_falloff` を使う時、光を受けない材質 (発光の形・粒・水面) の霞の色と始まりの距離も `set_env` の日の色と `set_sky` の `fog_near` に従う (今までは Web だけ `Look` の値のままで、Mac・Windows と色が違った)。API は変えていない。直さなくてよい。Web の画像を残しているゲームは撮り直す。
 - 2027-01-02 `event_key` の b に、Ctrl を押していれば 4、Meta (Mac は ⌘、Windows は Windows キー) を押していれば 8 が足される。Mac の ⌘ と Windows の Ctrl を押しながらのキーも届く (今までは捨てていた。⌘Q はこれまでどおり終了)。Delete キーは `key_delete()` (127) で届く。直すのは、`b == 1`・`b == 2` で Shift・Alt を見ている所 (`engine::key_has_shift(b)`・`engine::key_has_alt(b)` に替える) と、Ctrl・⌘ を押しながらの文字キーで動いてほしくない所 (`engine::key_has_primary(b)` なら何もしない)。Web では、ゲーム中の Ctrl・⌘ と Z・Y はブラウザの既定の動き (Safari の閉じたタブを戻すなど) を起こさない。
