@@ -241,6 +241,12 @@ sRGB のまま混ぜるため。
 - MTLLoadActionClear 2、MTLStoreActionStore 1、DontCare 0
 - drawPrimitives:vertexStart:vertexCount: (MTLPrimitiveTypeTriangle 3)
 
+## engine/kizu/engine/pictures.kizu (模型どうしで絵を共有する)
+
+- `.mesh` は絵を中に持つので、同じ絵を使う模型の数だけ同じ PNG が並ぶ。Mac (`load_meshes`) と Windows (`win_load_model`) は、読み込みの間だけ `Pictures` に「絵の指紋 → GPU の絵」を覚え、2 度目からは展開せずに同じ絵を指す。放す時は `win_release_models`・`release_models` が同じ絵を 1 度だけ放す。
+- `picture_mark`: 大きさ・色の絵か数の絵か・全部のバイトから作る 64 bit の指紋。抜き取りでは、数画素だけ違う小さな絵を同じ物と取り違える。
+- 検査は `engine/tests/pictures.py`。
+
 ## engine/kizu/engine/mac_meshes.kizu (メッシュをまとめて描く)
 
 - `mesh_frame_build`: 1 コマに 1 度だけ、メッシュごとの行列・掛ける色・外接球・種類と、一緒に描ける組の番号を作る。太陽・目の前・真上・スポットの影、奥行きの下描き、本描きの全部が同じ行を読む (前はパスごとに全部のメッシュから計算し直していた)。
@@ -1138,6 +1144,8 @@ binding 層なので unsafe を使い、Luau には変換しない。x64 の Win
 - 描く先 (BIND_RENDER_TARGET 0x20) と、CPU で読む写し (USAGE_STAGING 3、CPU_ACCESS_READ 0x20000)。
 - CopyResource 47、Map 14 (D3D11_MAP_READ 1)、Unmap 15。D3D11_MAPPED_SUBRESOURCE は番地と 1 行の byte。
 - `win_copy_rows`: 1 行 row byte のピクセルの、各行の前の used byte を out に並べる。
+
+- `win_loading`: 素材の読み込みが 0.4 秒を超えたら、最初のコマを待たずに窓を出し、進み具合の棒を 0.05 秒ごとに描く (`win_use_assets` が模型を 1 つ読むごとに呼ぶ)。それより早く済むゲームは今まで通り、最初のコマと一緒に窓が出る。棒はシェーダーを使わず、ClearRenderTargetView 50 と back buffer への UpdateSubresource 48 で描く。その間の入力はゲームに渡さずに捨て (`win_pump_loading`)、窓を閉じたら残りを読まずに終わる。
 
 ## engine/kizu/engine/win_overlay.kizu
 
