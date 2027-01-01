@@ -10,6 +10,9 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
+sys.path.insert(0, str(HERE.parent))
+import win_build
+
 NAMES = [f"{i}.raw" for i in range(15)]
 
 
@@ -27,7 +30,7 @@ def report(folder, output):
 
 
 def windows(out):
-    run("./kega", "build", HERE, "win")
+    win_build.build(HERE)
     host = os.environ.get("KEGA_WIN_HOST", "mywin")
     remote = "kega-shaders-" + uuid.uuid4().hex
     run("ssh", host, f"mkdir {remote}")

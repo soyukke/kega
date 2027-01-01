@@ -129,3 +129,4 @@ kega で「AI が変更 → 検査 → 見つけたミスをルールにする�
 - [x] K121 フレームごとに日の高さと方角を替える `set_sun` を Mac・Windows・Web に足す (#238。光・影・空・霞・映り込みが一緒に回り、沈むと滑らかに消える。呼ばない絵は変わらない。検査は `engine/tests/sun_path`、`--windows` で Windows 機も。Roblox は読まない)
 - [x] K122 Web で `shade_style_compatibility_shadow()` と `shadow_near`・`canopy` を一緒に使うとシェーダーが作れず形が描かれないのと、光を受けない材質の霞が `set_env`・`set_sky` に従わないのを直す (検査は `engine/tests/look_mix`、`--windows` で Windows 機も)
 - [x] K123 Web で `set_sun` と `set_sky` を毎フレーム少しずつ動かした時の、映り込みの環境マップの作り直しを減らす (#240。`set_sun` を呼ばない絵は 1 画素も変わらない。検査は `engine/tests/sun_path`)
+- [x] K124 アプリのアイコンが無い検査のゲーム (reflect・mesh_wear・shaders・glow_broken・short_shadow) の `--windows` が build で落ちるのを直す。アイコンの用意は `engine/tests/win_build.py` の 1 か所にし、直に build する書き方はルール `tests-win-build` が落とす
