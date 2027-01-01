@@ -2,7 +2,7 @@
 // 包んだ app_event で集めて、重ねる 2D の canvas の大きさと比べる: 始めに届く、大きさが変わると届く、同じ値は続けて送らない、
 // devicePixelRatio (1・2・既定の上限の 2 を超える 3) を掛けた画素、maxPixelRatio: 3 なら 3 倍の画素でボタンの当たりも同じ、?verify の App には録画の大きさ (1280×720)。
 // 指が主の端末では、最初のコマより前に event_pointer_kind (23) が 1 度だけ指と届く (?at も同じ)。
-// note_image (1003) で保存した PNG は、縦長の舞台なら 675x1200、横長なら 1200x675 の枠に収まる。
+// note_image (1003) で保存した PNG は、縦長の舞台なら 675x1200、横長なら 1200x675 の枠に収まり、start の image があればその大きさになる。
 //   node engine/tests/stage_pixels/web.cjs <site の dir>
 const { webkit } = require(process.env.PLAYWRIGHT_CORE || "playwright-core");
 const { launchChromium } = require("../../../tools/browser.cjs");
@@ -44,13 +44,11 @@ function wrapKizu(page) {
   });
 }
 
-function capPixelRatio(page, cap) {
+function startWith(page, options) {
   return page.route("**/main.js", async (route) => {
     const response = await route.fetch();
-    const text = await response.text();
-    const body = /maxPixelRatio\s*:/.test(text)
-      ? text.replace(/maxPixelRatio\s*:\s*[^,}\n]+/, `maxPixelRatio: ${cap}`)
-      : text.replace("start({", `start({ maxPixelRatio: ${cap},`);
+    const text = (await response.text()).replace("import { start }", "import { start as begin }");
+    const body = `${text}\nfunction start(config) { begin({ ...config, ${options} }); }`;
     await route.fulfill({ response, body });
   });
 }
@@ -68,7 +66,7 @@ async function open(browser, url, scale, problems, ready = () => window.kegaStar
   const page = await context.newPage();
   page.on("pageerror", (error) => problems.push(`pageerror: ${error.stack || error}`));
   await wrapKizu(page);
-  if (cap !== undefined) await capPixelRatio(page, cap);
+  if (cap !== undefined) await startWith(page, `maxPixelRatio: ${cap}`);
   await page.goto(url);
   await page.waitForFunction(ready, null, { timeout: 120000 });
   await settle(page);
@@ -244,11 +242,13 @@ async function checkPointerKind(name, browser, base) {
 }
 
 async function checkSavedImage(name, browser, base) {
-  for (const [label, width, height, want] of [["tall", 390, 844, [554, 1200]], ["wide", 1280, 720, [1200, 675]]]) {
+  const asked = "image: { width: 1200, height: 675 }";
+  for (const [label, width, height, want, options] of [["tall", 390, 844, [554, 1200]], ["wide", 1280, 720, [1200, 675]], ["tall, asked", 390, 844, [1200, 675], asked]]) {
     const context = await browser.newContext({ viewport: { width, height }, acceptDownloads: true });
     try {
       const page = await context.newPage();
       await wrapKizu(page);
+      if (options) await startWith(page, options);
       await page.goto(`${base}/?mute=1`);
       await page.waitForFunction(() => window.kegaStarted === true, null, { timeout: 120000 });
       await page.addStyleTag({ content: "#stage { position: fixed; inset: 0; width: 100vw; height: 100vh; max-width: none; max-height: none; aspect-ratio: auto; }" });

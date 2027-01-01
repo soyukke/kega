@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { imageSize } from "../web/host.js";
+import { fixedImageSize, imageSize } from "../web/host.js";
 
 const shapeOf = (width, height) => Math.round((width / height) * 1000);
 
@@ -24,4 +24,11 @@ test("the image never leaves its frame and keeps the shape of the screen", () =>
     assert.ok(width <= wide && height <= tall && (width === wide || height === tall), `aspect ${aspect}: ${width}x${height}`);
     assert.ok(Math.abs(width - (height * aspect) / 1000) <= 0.5 + aspect / 2000, `aspect ${aspect}: ${width}x${height}`);
   }
+});
+
+test("the size a game asks for is two whole numbers from 1 to 4096, or nothing", () => {
+  for (const none of [undefined, null]) assert.equal(fixedImageSize(none), null);
+  for (const [width, height] of [[1200, 675], [675, 1200], [1, 4096]]) assert.deepEqual(fixedImageSize({ width, height }), [width, height]);
+  const wrong = [1200, [1200, 675], {}, { width: 1200 }, { width: "1200", height: 675 }, { width: 0, height: 675 }, { width: 1200.5, height: 675 }, { width: 1200, height: 4097 }, { width: Number.NaN, height: 675 }];
+  for (const image of wrong) assert.throws(() => fixedImageSize(image), /start の image は/, JSON.stringify(image));
 });

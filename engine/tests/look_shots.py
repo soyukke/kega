@@ -30,8 +30,9 @@ def prepare(here, work):
     shutil.copytree(here, game, ignore=shutil.ignore_patterns("*.py", "*.mjs", "__pycache__"))
     (game / "engine_kizu").symlink_to((ROOT / "engine/kizu").resolve())
     (game / "kizu.toml").write_text((here / "kizu.toml").read_text().replace("../../kizu", "engine_kizu"))
-    (game / "web").mkdir()
-    (game / "web/index.html").write_text((TESTS / "look_shots.html").read_text().replace("NAME", here.name))
+    if not (game / "web").is_dir():
+        (game / "web").mkdir()
+        (game / "web/index.html").write_text((TESTS / "look_shots.html").read_text().replace("NAME", here.name))
     return game
 
 
@@ -62,11 +63,17 @@ def node():
     return ["kugi", "exec", "--", "node"] if not os.environ.get("PLAYWRIGHT_CORE") and shutil.which("kugi") else ["node"]
 
 
-def web(game, out, looks, pictures):
+def built_web(game):
     if subprocess.run([*node(), "-e", "require(process.env.PLAYWRIGHT_CORE || 'playwright-core')"], cwd=ROOT, capture_output=True).returncode:
         print(f"{game.name}: playwright-core が無いので Web は飛ばした")
-        return []
+        return False
     run(ROOT / "kega", "_verify-build", game, "web-fast")
+    return True
+
+
+def web(game, out, looks, pictures):
+    if not built_web(game):
+        return []
     run(*node(), TESTS / "look_shots.cjs", game / "web", out, looks, pictures, timeout=240)
     return [name for name in ("chrome", "webkit") if (out / name).is_dir()]
 

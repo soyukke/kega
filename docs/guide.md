@@ -287,6 +287,31 @@ headless で試すには、`engine::archive_store_memory("my-game")` と `var ev
 
 結果画面などにポータル共通の DOM オーバーレイを重ねたい時は、ゲームロジックから 1000 未満の番号で `engine::note(&var app.frame.notes, kind, a, b, c)` を出し、`web/main.js` の `start({ ..., onNote(kind, a, b, c, { stage, lang, aspect, send }) { ... } })` で受ける。`config.onNote` が渡された時 (ただし `?record`・`?at`・`?verify` を除く) だけ Web host は `event_feature` に `feature_on_note()` を含めて返すので、ゲーム側はそのフラグがある時だけ結果画面を上に寄せて余白を空けられる。`#stage` の上に重ねた DOM 要素に対するクリック・ホイール・右クリックはキャンバスへ貫通しない。
 
+## Web の共有・保存の画像 (`config.image`)
+
+`note_image()` で保存する画像と、`note_share()` を受ける `start` の `share({ text, url, image })` の `image()` は、何も決めなければ舞台の形のまま作る (横長と正方形は 1200×675、縦長は 675×1200 の枠に収める。390×844 の電話は 554×1200)。どの端末からも同じ形の絵を出すには、`start` に画像の大きさ (画素。1〜4096 の整数) を渡す。
+
+```js
+start({ ..., image: { width: 1200, height: 675 } });
+```
+
+host は画像を作る間だけ舞台をその大きさ (画素比 1) にし、ゲームを次の順に呼ぶ。
+
+1. `event_aspect` (1200×675 なら 1778) と `event_stage_pixels` (1200・675) を送る。今の舞台と同じ値は送らない。
+2. `app_snapshot(app, 1)` を呼ぶ。ゲームはここで、画像にする絵を今の縦横比で描き直す。`app_emit` は出来ているフレームを渡すだけなので、描き直さないと元の画面の配置のまま写る。
+3. 元の値の `event_aspect` と `event_stage_pixels` を送り、`app_snapshot(app, 0)` を呼ぶ。ゲームは元の画面を描き直す。
+
+描き直しは、`app_frame` が最後に呼ぶ描く所だけを呼ぶ (時間は進めない)。browser の binding の `app_snapshot` から `on == 1` を渡す。
+
+```kizu
+pub fn app_snapshot(var app: App, on: bool) -> void {
+    app.picture = on;
+    paint(var app);
+}
+```
+
+`paint` は `app.picture` の間、ボタンを出さずに描く。1 から 3 までは 1 つのコマの中で終わるので、途中の大きさは画面に出ない。途中で例外が出ても元の画面に戻る。この間に鳴らした音と出した知らせは捨てる。大きさの event は画像のためにも届くので、受けた時は値を持つだけにし、遊びの状態を変えないこと。
+
 ## Web の読み込み画面と進み具合 (`config.onProgress`)
 
 `web/index.html` に置いた読み込みの表示を、実際の進み具合で動かすには `start` に `onProgress` を渡す。

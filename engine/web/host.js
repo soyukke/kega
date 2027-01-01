@@ -41,11 +41,13 @@ const RECT = 1;
 const TEXT = 4;
 const IMAGE_LONG = 1200;
 const IMAGE_SHORT = 675;
+const IMAGE_MAX = 4096;
 // 録画の大きさ。?size=<幅>x<高さ> で替えられる (縦の動画など)。舞台の形はその縦横比になる。
 const recordSize = /^(\d+)x(\d+)$/.exec(new URLSearchParams(globalThis.location?.search ?? "").get("size") ?? "");
 const RECORD_WIDTH = recordSize ? Number(recordSize[1]) : 1280;
 const RECORD_HEIGHT = recordSize ? Number(recordSize[2]) : 720;
-const RECORD_ASPECT = Math.round((RECORD_WIDTH / RECORD_HEIGHT) * 1000);
+const shapeOf = (width, height) => Math.round((width / height) * 1000);
+const RECORD_ASPECT = shapeOf(RECORD_WIDTH, RECORD_HEIGHT);
 const RECORD_MICROS = 33333; // 30 fps
 const DEFAULT_MAX_PIXEL_RATIO = 2;
 
@@ -57,6 +59,13 @@ export function resolvePixelRatio(devicePixelRatio, maxPixelRatio = DEFAULT_MAX_
 export function imageSize(aspect) {
   const [width, height] = aspect < 1000 ? [IMAGE_SHORT, IMAGE_LONG] : [IMAGE_LONG, IMAGE_SHORT];
   return aspect * height >= width * 1000 ? [width, Math.round((width * 1000) / aspect)] : [Math.round((height * aspect) / 1000), height];
+}
+
+export function fixedImageSize(image) {
+  if (image == null) return null;
+  const size = [image.width, image.height];
+  if (size.every((side) => Number.isInteger(side) && side >= 1 && side <= IMAGE_MAX)) return size;
+  throw new Error(`start の image は { width, height } に 1..${IMAGE_MAX} の整数を渡す: ${JSON.stringify(image)}`);
 }
 
 // キーの番号 (engine/kizu/engine/input.kizu の key_*)。記号は打った文字の ASCII (キー配列によらない。矢印と重なる 37..40 は除く)。
@@ -201,6 +210,7 @@ export function bindKeyboard({ targetWindow, editor, takesKey = () => false, isC
 //     place(id, kind, x, y, z, yaw, pitch, roll, color, bits, value)、mark(id, a, b, c, d, e)。数は scene.kizu と同じ単位),
 //   onProgress?: ({ ratio, phase, loaded, total }) => void (起動の進み具合。ratio は 0..1 で減らず、最初のコマを描いた時に 1),
 //   maxPixelRatio?: 描く細かさ (devicePixelRatio) の上限 (1..4 に収める。既定 2。3 にすると 3 倍の画面で等倍に描くが、画素は 2 の 2.25 倍),
+//   image?: { width, height } (共有・保存の画像の画素。画像を作る間だけ舞台をこの大きさにする。書かなければ舞台の形のまま (imageSize)),
 //   scene?: false なら 3D を描かない (three.js を読まず、画面に重ねる物 (overlay) だけで描く。materials・meshes・models は渡せない) }
 // 3D を描かないゲームの look (look.js の createLook と同じ形で、何もしない。録画と画像の下地は透明な canvas)。
 function flatLook() {
@@ -629,6 +639,7 @@ export async function start(config) {
   const watch = startDebug(params.has("debug"));
   if (config.font) throw new Error("start の font は無くなった: 書体は kizu の GameFont に書き、wasm の font で渡す (docs/changes.md)");
   if (config.look) throw new Error("start の look は無くなった: 光と空は kizu の Look に書き、wasm の look で渡す (docs/changes.md)");
+  const fixedImage = fixedImageSize(config.image);
   const decoder = new TextDecoder();
   const lookValues = [];
   let gameFont = null;
@@ -1618,29 +1629,34 @@ export async function start(config) {
 
   let ratioUsed = 0;
   const pixelRatio = () => resolvePixelRatio(devicePixelRatio, config.maxPixelRatio);
-  function resize() {
-    if (recording) return;
-    const { width, height } = stage.getBoundingClientRect();
-    if (!(width > 0 && height > 0)) return;
-    const shape = Math.round((width / height) * 1000);
-    if (shape !== aspect) {
-      aspect = shape;
-      sendRaw(EVENT.aspect, aspect);
-    }
-    const ratio = pixelRatio();
-    ratioUsed = ratio;
+  let fitted = null;
+  function fit(width, height, ratio) {
+    fitted = [width, height, ratio];
     look.setSize(width, height, ratio);
     layer.width = Math.max(1, Math.round(width * ratio));
     layer.height = Math.max(1, Math.round(height * ratio));
     overlayGen += 1;
+  }
+  function resize() {
+    if (recording) return;
+    const { width, height } = stage.getBoundingClientRect();
+    if (!(width > 0 && height > 0)) return;
+    ratioUsed = pixelRatio();
+    fit(width, height, ratioUsed);
+    tellAspect(shapeOf(width, height));
     tellPixels(layer.width, layer.height);
     devBridge?.onResize?.();
   }
-  // 舞台を描く画素 (重ねる 2D の canvas の大きさ)。変わった時だけ送る。
-  let pixelsTold = "";
+  // 舞台の縦横比と、舞台を描く画素 (重ねる 2D の canvas の大きさ)。変わった時だけ送る。
+  function tellAspect(shape) {
+    if (shape === aspect) return;
+    aspect = shape;
+    sendRaw(EVENT.aspect, aspect);
+  }
+  let pixelsTold = [0, 0];
   function tellPixels(width, height) {
-    if (`${width}x${height}` === pixelsTold) return;
-    pixelsTold = `${width}x${height}`;
+    if (width === pixelsTold[0] && height === pixelsTold[1]) return;
+    pixelsTold = [width, height];
     sendRaw(EVENT.stagePixels, width, height);
   }
   new ResizeObserver(resize).observe(stage);
@@ -1759,16 +1775,33 @@ export async function start(config) {
 
   // 画像にする絵 (ボタンを出さない) を描いて Blob にし、元に戻す。
   async function image() {
+    const shown = { size: fitted, aspect, pixels: pixelsTold, notes };
     let canvas;
+    // WHY: 描き直しは知らせの列を空にするので、hear が読んでいる途中の列を渡さない (同じコマの残りの知らせが消える)。
+    notes = [];
     snapshotting = true;
     try {
+      if (fixedImage) {
+        fit(...fixedImage, 1);
+        tellAspect(shapeOf(...fixedImage));
+        tellPixels(...fixedImage);
+      }
       exports.app_snapshot(app, 1);
       emit();
-      canvas = compose(...imageSize(aspect));
-      exports.app_snapshot(app, 0);
-      emit();
+      canvas = compose(...(fixedImage ?? imageSize(aspect)));
     } finally {
-      snapshotting = false;
+      try {
+        if (fixedImage && shown.size) {
+          fit(...shown.size);
+          tellAspect(shown.aspect);
+          tellPixels(...shown.pixels);
+        }
+        exports.app_snapshot(app, 0);
+        emit();
+      } finally {
+        snapshotting = false;
+        notes = shown.notes;
+      }
     }
     return new Promise((done) => canvas.toBlob(done, "image/png"));
   }
@@ -2310,7 +2343,7 @@ export async function start(config) {
         musicWatched = false;
         musicTold = -1;
         frames = 0;
-        pixelsTold = "";
+        pixelsTold = [0, 0];
         pointerKind.forget();
         overlayGen += 1;
         lastCursor = "";

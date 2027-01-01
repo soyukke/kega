@@ -1,0 +1,118 @@
+import fixed_image::engine;
+import std::mem;
+
+struct App {
+    frame: engine::Frame,
+    aspect: f64,
+    clean: bool,
+    asked: i64,
+}
+
+fn block(var scene: engine::Scene, y: f64, size: [3]f64, color: i64, shape: i64) -> void {
+    engine::add_shape(var scene, 0.0, y, 0.0, size[0], size[1], size[2], 0.0, 0.0, 0.0, color, engine::material_plain(), shape, 1.0);
+}
+
+fn paint(var app: App) -> void {
+    engine::clear_frame(var app.frame);
+    app.frame.scene.eye = [3]i32{ 0, 0, 8000 };
+    app.frame.scene.target = [3]i32{ 0, 0, 0 };
+    app.frame.scene.fov = 840;
+    block(var app.frame.scene, -1.6, [3]f64{ 30.0, 0.2, 8.0 }, 0x808890, engine::shape_block());
+    block(var app.frame.scene, 0.0, [3]f64{ 2.4, 2.4, 2.4 }, 0xE01010, engine::shape_ball());
+    engine::set_optics(var app.frame.scene, engine::optics_miniature(8.0));
+    engine::rect(var app.frame.overlay, 1, app.aspect - 150.0, 150.0, 200.0, 200.0, 0x10D030, 1.0);
+    let glow = engine::rect(var app.frame.overlay, 2, 150.0, 150.0, 200.0, 200.0, 0x0000FF, 1.0);
+    engine::set_blend(var app.frame.overlay, glow, engine::blend_add());
+    if !app.clean {
+        let button = engine::rect(var app.frame.overlay, 3, app.aspect / 2.0, 900.0, 400.0, 100.0, 0xF0D010, 1.0);
+        engine::set_button(var app.frame.overlay, button, 1);
+    }
+}
+
+pub fn main() -> void {
+    return;
+}
+
+export "browser" fn texts() -> void {
+    return;
+}
+
+export "browser" fn sounds() -> void {
+    return;
+}
+
+export "browser" fn font() -> void {
+    engine::emit_font(engine::system_font());
+}
+
+export "browser" fn look() -> void {
+    engine::emit_look(engine::default_look());
+}
+
+export "browser" fn app_new(avatar: i32) -> usize {
+    let address = engine::heap_zeroed(mem::size_of<App>());
+    if address == 0 { return 0; }
+    var held = engine::heap_box<App>(address);
+    {
+        var app = held.borrow_mut();
+        engine::reset_frame(var app.frame);
+        app.aspect = 1778.0;
+        app.clean = false;
+        app.asked = 0;
+    }
+    unsafe mem::leak<mem::Box<App>>(move held);
+    return address;
+}
+
+export "browser" fn app_event(address: usize, kind: i32, a: i32, b: i32, c: i32) -> void {
+    var held = engine::heap_box<App>(address);
+    {
+        var app = held.borrow_mut();
+        if cast<i64>(kind) == engine::event_aspect() { app.aspect = cast<f64>(a); }
+        if cast<i64>(kind) == engine::event_key() { app.asked = cast<i64>(a); }
+    }
+    unsafe mem::leak<mem::Box<App>>(move held);
+}
+
+export "browser" fn app_frame(address: usize, micros: i32) -> void {
+    var held = engine::heap_box<App>(address);
+    {
+        var app = held.borrow_mut();
+        paint(var app);
+        if app.asked > 0 {
+            engine::note(var app.frame.notes, engine::note_share(), 0, 0, 0);
+            engine::note(var app.frame.notes, 7, app.asked, 0, 0);
+            app.asked = 0;
+        }
+        engine::close_frame(var app.frame);
+    }
+    unsafe mem::leak<mem::Box<App>>(move held);
+}
+
+export "browser" fn app_emit(address: usize) -> void {
+    var held = engine::heap_box<App>(address);
+    {
+        var app = held.borrow_mut();
+        engine::emit_frame(var app.frame);
+    }
+    unsafe mem::leak<mem::Box<App>>(move held);
+}
+
+export "browser" fn app_snapshot(address: usize, on: i32) -> void {
+    var held = engine::heap_box<App>(address);
+    {
+        var app = held.borrow_mut();
+        app.clean = on == 1;
+        paint(var app);
+        engine::close_frame(var app.frame);
+    }
+    unsafe mem::leak<mem::Box<App>>(move held);
+}
+
+export "browser" fn app_actions(address: usize) -> i32 {
+    return -1;
+}
+
+export "browser" fn app_share(address: usize) -> void {
+    return;
+}
