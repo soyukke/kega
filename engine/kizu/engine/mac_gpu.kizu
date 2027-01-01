@@ -5473,14 +5473,14 @@ pub fn sun_beam(look: Look, eye: [3]f64, wide: f64) -> Beam {
         right[2] = right[2] / side;
     }
     let up = [3]f64{ right[1] * front[2] - right[2] * front[1], right[2] * front[0] - right[0] * front[2], right[0] * front[1] - right[1] * front[0] };
-    return Beam { eye: [3]f64{ eye[0], eye[1], eye[2] }, front: front, right: right, up: up, wide: wide, deep: math::max<f64>(look.shadow_far - 1.0, 1.0) };
+    return Beam { eye: [3]f64{ eye[0], eye[1], eye[2] }, front: front, right: right, up: up, wide: wide, deep: shadow_depth(look) - 1.0 };
 }
 
 fn physical_beam(scene: Scene, look: Look, outer: bool) -> Beam {
     let wide = if outer { outer_shadow_range(look) } else { look.shadow_range };
     let size = if outer { outer_shadow_size(look) } else { look.shadow_size };
-    let half = math::max<f64>(2.0 * wide, math::max<f64>(120.0, look.shadow_far - 119.0));
-    let reach = if outer { half + 1.0 } else { 120.0 };
+    let half = math::max<f64>(2.0 * wide, math::max<f64>(120.0, shadow_depth(look) - 119.0));
+    let reach = if outer { half + 1.0 } else { beam_back(look, 0.0) };
     let sun = sun_of(look);
     var eye = [3]f64{};
     for 0..3 |i| {
@@ -5504,7 +5504,13 @@ fn far_beam(scene: Scene, look: Look) -> Beam {
     let sun = sun_of(look);
     let tx = cast<f64>(scene.target[0]) / 1000.0;
     let tz = cast<f64>(scene.target[2]) / 1000.0;
-    return sun_beam(look, [3]f64{ tx + sun[0] * 120.0, sun[1] * 120.0, tz + sun[2] * 120.0 }, look.shadow_range);
+    let back = beam_back(look, cast<f64>(scene.target[1]) / 1000.0 * sun[1]);
+    return sun_beam(look, [3]f64{ tx + sun[0] * back, sun[1] * back, tz + sun[2] * back }, look.shadow_range);
+}
+
+fn beam_back(look: Look, height: f64) -> f64 {
+    let deep = shadow_depth(look);
+    return math::min<f64>(120.0, math::max<f64>(deep - 120.0, deep * 0.5 + height));
 }
 
 fn snapped(along: f64, step: f64) -> f64 {
@@ -5516,7 +5522,7 @@ fn near_beam(scene: Scene, camera: Camera, look: Look) -> Beam {
     let gap = [3]f64{ cast<f64>(scene.target[0]) / 1000.0 - camera.eye[0], cast<f64>(scene.target[1]) / 1000.0 - camera.eye[1], cast<f64>(scene.target[2]) / 1000.0 - camera.eye[2] };
     let ahead = math::max<f64>(math::sqrt<f64>(dot3(gap, gap)), look.shadow_near * 0.7);
     var eye = [3]f64{};
-    let back = math::max<f64>(look.shadow_far * 0.5, 1.0);
+    let back = shadow_depth(look) * 0.5;
     for 0..3 |k| {
         eye[k] = camera.eye[k] + camera.front[k] * ahead + sun[k] * back;
     }
@@ -5577,7 +5583,7 @@ fn light_matrix(scene: Scene, camera: Camera, look: Look, var out: [976]f32) -> 
     out[952] = cast<f32>(size / cast<f64>(sheet[0]));
     out[953] = cast<f32>(size / cast<f64>(sheet[1]));
 
-    out[955] = cast<f32>(math::max<f64>(look.shadow_far - 1.0, 1.0));
+    out[955] = cast<f32>(shadow_depth(look) - 1.0);
 }
 
 fn linear(channel: i64) -> f64 {

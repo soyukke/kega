@@ -121,3 +121,4 @@ kega で「AI が変更 → 検査 → 見つけたミスをルールにする�
 - [x] K113 Web で、指が主の端末では最初のコマより前に `event_pointer_kind` (指) を送る (#230。検査は `engine/tests/pointer_kind.mjs` と `engine/tests/stage_pixels/web.py`)
 - [x] K114 Web の共有・保存の画像を、縦長の舞台では 675×1200 の枠に収める (#231。検査は `engine/tests/image_size.mjs` と `engine/tests/stage_pixels/web.py`)
 - [x] K115 シェーダーが 1 画素だけ NaN・負・大きすぎる値を出しても、にじみで周りへ広がらないように、入口で直す (#232。Mac・Windows・Web。検査は `engine/tests/glow_broken`、`--windows` で Windows 機も。普段の絵は変わらない)
+- [x] K116 `Look` の `shadow_far` が小さくても影が出て、縞にならないように、影の地図を撮る位置と奥行きを合わせて決める (#233。Mac・Windows・Web。検査は `engine/tests/short_shadow`、`--windows` で Windows 機も。既定の 260 の絵は変わらない)
