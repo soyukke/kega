@@ -2,6 +2,7 @@
 
 ゲームが使う kega のバージョンを上げる時に読む。engine・host・ツールの変更のうち、**今のゲームをそのままでは通らなくする物** (名前や引数の変更、消した物、既定の動きの変更) だけを、新しい順に 1 行ずつ書く: 入れた commit の日付・何が変わったか・ゲームの直し方。足しただけの変更は書かない (commit の履歴で足りる)。
 
+- 2027-01-02 Web の共有・保存の画像 (`note_share`・`note_image`) は、舞台が縦長なら 675×1200 の枠に収める (今までは縦長でも 1200×675 の枠だったので、390×844 の電話で 312×675 と小さかった。今は 554×1200)。横長と正方形は前と同じ。直すのは、縦長の画像の大きさを決め打ちしている所 (受け取る側の大きさの上限や、画像を載せる枠) だけ。
 - 2027-01-02 Web は、指が主の端末 (スマホ・タブレット) で `event_pointer_kind` (指) を最初のコマより前に 1 度送る (今までは触った時が初めて)。`pointer_is_touch` で配置を分けるゲームは、タイトルから指の配置になる (直さなくてよい)。この event を「遊ぶ人が触った」の合図に使っているゲームは、`event_pointer_down` か `event_button` で見る。
 - 2026-12-31 場所ごとの保存 (`note_save`) の置き方を変えた。Mac・Windows は `save.txt` の代わりに `save.dat` と控えの `save.dat.bak`、Web は localStorage の平文の JSON の代わりに同じ形の Base64 (控えは `<name>.save.bak`)。前の保存は自動で引き継ぐので、`note_save`・`event_load`・`event_save_result` を使うだけのゲームは直さなくてよい。直すのは中身を直接読み書きしている所: `tests/app.mjs` で `save.txt` を読む検査は `engine/tests/save.mjs` の `savedSlots(join(dir, "save.dat"))` に、書き込みを妨げるフォルダの名前は `save.dat.new` に替える。クラウド保存で `save.txt` を指定している時は `save.dat` に替える (前の版から移る人のために `save.txt` も残す)。localStorage を直接読む頁は `engine/web/save.js` の `decodeSlots(name, 値)` を使う。
 - 2026-12-30 Overlay は項目・引数が増えると自動で拡張する。固定上限が不要な場合は set_overlay_limit を外す。列を直接読む箇所は overlay_page と overlay_slot、引数は overlay_argument を使い、所有元で使用後に release_overlay を呼ぶ。

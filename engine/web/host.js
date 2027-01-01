@@ -39,8 +39,8 @@ const FEATURE = { share: 1, image: 2, capture: 4, mesh: 8, model: 16, openUrl: 2
 const NOTE = { save: 1001, share: 1002, image: 1003, capture: 1004, language: 1005, fullscreen: 1006, openUrl: 1010 };
 const RECT = 1;
 const TEXT = 4;
-const IMAGE_WIDTH = 1200;
-const IMAGE_HEIGHT = 675;
+const IMAGE_LONG = 1200;
+const IMAGE_SHORT = 675;
 // 録画の大きさ。?size=<幅>x<高さ> で替えられる (縦の動画など)。舞台の形はその縦横比になる。
 const recordSize = /^(\d+)x(\d+)$/.exec(new URLSearchParams(globalThis.location?.search ?? "").get("size") ?? "");
 const RECORD_WIDTH = recordSize ? Number(recordSize[1]) : 1280;
@@ -52,6 +52,11 @@ const DEFAULT_MAX_PIXEL_RATIO = 2;
 export function resolvePixelRatio(devicePixelRatio, maxPixelRatio = DEFAULT_MAX_PIXEL_RATIO) {
   const cap = Number.isFinite(maxPixelRatio) ? Math.min(Math.max(maxPixelRatio, 1), 4) : DEFAULT_MAX_PIXEL_RATIO;
   return devicePixelRatio > 0 ? Math.min(devicePixelRatio, cap) : 1;
+}
+
+export function imageSize(aspect) {
+  const [width, height] = aspect < 1000 ? [IMAGE_SHORT, IMAGE_LONG] : [IMAGE_LONG, IMAGE_SHORT];
+  return aspect * height >= width * 1000 ? [width, Math.round((width * 1000) / aspect)] : [Math.round((height * aspect) / 1000), height];
 }
 
 // キーの番号 (engine/kizu/engine/input.kizu の key_*)。記号は打った文字の ASCII (キー配列によらない。矢印と重なる 37..40 は除く)。
@@ -1759,7 +1764,7 @@ export async function start(config) {
     try {
       exports.app_snapshot(app, 1);
       emit();
-      canvas = aspect >= ASPECT ? compose(IMAGE_WIDTH, Math.round((IMAGE_WIDTH * 1000) / aspect)) : compose(Math.round((IMAGE_HEIGHT * aspect) / 1000), IMAGE_HEIGHT);
+      canvas = compose(...imageSize(aspect));
       exports.app_snapshot(app, 0);
       emit();
     } finally {
