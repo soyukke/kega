@@ -1,0 +1,97 @@
+import std;
+import std::mem;
+import webp_pictures::engine;
+
+struct App {
+    frame: engine::Frame,
+    wanted: i64,
+}
+
+fn picture(id: i64) -> []u8 {
+    if id == 0 { return "star.png"; }
+    if id == 1 { return "title.png"; }
+    return "";
+}
+
+pub fn main() -> std::process::ExitStatus {
+    var ok = true;
+    comptime if std::target::is_native() {
+        let assets = engine::shots_assets(picture, 2);
+        comptime if std::target::is_windows() {
+            ok = engine::win_check_assets(assets);
+        } else {
+            ok = engine::mac_check_assets(assets);
+        }
+    }
+    if !ok {
+        return std::process::ExitStatus::Failure;
+    }
+    return std::process::ExitStatus::Success;
+}
+
+export "browser" fn texts() -> void {
+    engine::emit_text("hi", "やあ", "Hi");
+}
+
+export "browser" fn sounds() -> void {
+    return;
+}
+
+export "browser" fn font() -> void {
+    engine::emit_font(engine::system_font());
+}
+
+export "browser" fn look() -> void {
+    engine::emit_look(engine::default_look());
+}
+
+export "browser" fn images() -> void {
+    engine::emit_images(picture, 2);
+}
+
+export "browser" fn app_new(avatar: i32) -> usize {
+    let address = engine::heap_zeroed(mem::size_of<App>());
+    if address == 0 { return 0; }
+    var held = engine::heap_box<App>(address);
+    {
+        var app = held.borrow_mut();
+        engine::reset_frame(var app.frame);
+        app.wanted = 0;
+    }
+    unsafe mem::leak<mem::Box<App>>(move held);
+    return address;
+}
+
+export "browser" fn app_event(address: usize, kind: i32, a: i32, b: i32, c: i32) -> void {
+    var held = engine::heap_box<App>(address);
+    {
+        var app = held.borrow_mut();
+        if cast<i64>(kind) == engine::event_key() and cast<i64>(a) == engine::key_letter(9) { app.wanted = 1; }
+    }
+    unsafe mem::leak<mem::Box<App>>(move held);
+}
+
+export "browser" fn app_frame(address: usize, micros: i32) -> void {
+    var held = engine::heap_box<App>(address);
+    {
+        var app = held.borrow_mut();
+        engine::clear_frame(var app.frame);
+        engine::image(var app.frame.overlay, 1, 500.0, 300.0, 200.0, 100.0, 0, 0xFFFFFF, 1.0);
+        engine::image(var app.frame.overlay, 2, 1200.0, 600.0, 300.0, 150.0, 1, 0xFFFFFF, 1.0);
+        if app.wanted > 0 {
+            engine::note(var app.frame.notes, engine::note_language(), app.wanted, 0, 0);
+            app.wanted = 0;
+        }
+        engine::close_frame(var app.frame);
+    }
+    unsafe mem::leak<mem::Box<App>>(move held);
+}
+
+export "browser" fn app_emit(address: usize) -> void {
+    var held = engine::heap_box<App>(address);
+    {
+        var app = held.borrow_mut();
+        engine::emit_frame(var app.frame);
+    }
+    unsafe mem::leak<mem::Box<App>>(move held);
+}

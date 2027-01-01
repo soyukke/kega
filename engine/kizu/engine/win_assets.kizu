@@ -564,21 +564,35 @@ fn win_image_there(kind: []u8, name: []u8) -> bool {
     return there;
 }
 
-fn win_image_listed(assets: Assets, found: [296]u16) -> bool {
+fn win_found_is(found: [296]u16, name: []u8, ending: []u8) -> bool {
+    let length = mem::len(name);
+    let whole = length + mem::len(ending);
+    if length == 0 or whole >= 260 or found[22 + whole] != 0 {
+        return false;
+    }
+    for 0..whole |k| {
+        var want: u8 = 0;
+        if k < length {
+            want = name[k];
+        } else {
+            want = ending[k - length];
+        }
+        if cast<i64>(found[22 + k]) != cast<i64>(want) {
+            return false;
+        }
+    }
+    return true;
+}
+
+fn win_image_listed(assets: Assets, kind: []u8, found: [296]u16) -> bool {
     let image_name = assets.images;
     for 0..math::min<i64>(assets.image_count, max_images()) |id| {
         let name = image_name(id);
-        let length = mem::len(name);
-        if length == 0 or length >= 260 or found[22 + length] != 0 {
-            continue;
+        if win_found_is(found, name, "") {
+            return true;
         }
-        var same = true;
-        for 0..length |k| {
-            if cast<i64>(found[22 + k]) != cast<i64>(name[k]) {
-                same = false;
-            }
-        }
-        if same {
+        let for_web = mem::ends_with(name, ".png") and win_found_is(found, name[0..mem::len(name) - 4], ".webp");
+        if for_web and win_image_there(kind, name) {
             return true;
         }
     }
@@ -644,6 +658,9 @@ fn win_images_ok(assets: Assets, listed: bool) -> bool {
         return ok;
     }
     for 1..max_language() + 1 |k| {
+        var kind = win_image_kind(k) catch return false;
+        defer kind.deinit(mem::page_allocator());
+        let kind_bytes = kind.as_bytes();
         let pattern = win_image_in(k, "*");
         let pattern_view = pattern.as_slice();
         var found = [296]u16{};
@@ -657,7 +674,7 @@ fn win_images_ok(assets: Assets, listed: bool) -> bool {
         var more = true;
         while more {
             let directory = cast<i64>(found[0]) % 32 >= 16;
-            if !directory and cast<i64>(found[22]) != 46 and !win_image_listed(assets, found) {
+            if !directory and cast<i64>(found[22]) != 46 and !win_image_listed(assets, kind_bytes, found) {
                 win_unlisted(k, found);
                 ok = false;
             }
