@@ -217,6 +217,7 @@ function flatLook() {
     setResonance: none,
     follow: none,
     prepare: none,
+    setReflect: none,
     setSize(width, height) {
       canvas.width = width;
       canvas.height = height;
@@ -1406,6 +1407,7 @@ export async function start(config) {
   let fontSet = await fontsRead;
   let font = fontSet.fonts[0];
   let images = await imagesOf(lang);
+  look.setReflect(images);
   // カーソル: ゲームの絵 (set_cursor_image) なら、近い画素で倍にした絵を data URL にして CSS の cursor に (絵と倍率ごとに 1 度作る)。
   const cursorUrls = new Map();
   function cursorStyle() {
@@ -1471,6 +1473,7 @@ export async function start(config) {
         fontSet = nextFonts;
         font = nextFonts.fonts[0];
         images = nextImages;
+        look.setReflect(images);
         overlayGen += 1;
         sendFontWidths();
       }
@@ -2306,6 +2309,7 @@ export async function start(config) {
           fontSet = nextFonts;
           font = nextFonts.fonts[0];
           images = nextImages;
+          look.setReflect(images);
         }
         program = await instantiateProgram();
         exports = program.exports;

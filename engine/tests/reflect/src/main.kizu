@@ -1,0 +1,244 @@
+import std;
+import std::math;
+import reflect::engine;
+
+fn pictures() -> i64 {
+    return 12;
+}
+
+fn columns() -> i64 {
+    return 6;
+}
+
+fn first_made() -> i64 {
+    return 10;
+}
+
+fn label(id: i64) -> []u8 {
+    return "";
+}
+
+fn model(id: i64) -> []u8 {
+    if id == 0 { return "coat"; }
+    if id == 1 { return "steel"; }
+    return "";
+}
+
+fn picture(id: i64) -> []u8 {
+    if id == 0 { return "sky.png"; }
+    if id == 1 { return "wrong.png"; }
+    return "";
+}
+
+fn rough(column: i64) -> f64 {
+    if column == 0 { return 0.05; }
+    return 0.2 * cast<f64>(column);
+}
+
+fn ball(var m: engine::MeshData) -> void {
+    for 0..33 |row| {
+        let low = cast<f64>(row) * math::pi<f64>() / 32.0;
+        for 0..65 |column| {
+            let turn = cast<f64>(column) * math::pi<f64>() / 32.0;
+            let x = math::sin<f64>(low) * math::sin<f64>(turn);
+            let y = math::cos<f64>(low);
+            let z = math::sin<f64>(low) * math::cos<f64>(turn);
+            let _ = engine::mesh_add_vertex(var m, x, y, z, x, y, z, 0.0, 0.0);
+        }
+    }
+    for 0..32 |row| {
+        for 0..64 |column| {
+            let a = row * 65 + column;
+            let b = a + 65;
+            if row > 0 {
+                let _ = engine::mesh_add_triangle(var m, a, b, a + 1);
+            }
+            if row < 31 {
+                let _ = engine::mesh_add_triangle(var m, a + 1, b, b + 1);
+            }
+        }
+    }
+}
+
+fn shapes(id: i64, var m: engine::MeshData) -> void {
+    let slot = id - first_made();
+    if slot < 0 { return; }
+    let row = slot / columns();
+    m.roughness = rough(slot % columns());
+    if row == 0 {
+        m.color = 0xC8CDD2;
+        m.metallic = 1.0;
+    } else if row == 1 {
+        m.color = 0x1C2A3C;
+    } else if row == 2 {
+        let _ = engine::mesh_set_pbr(var m, engine::pbr_material(0xE0A848, 1.0, rough(slot % columns())));
+    } else {
+        m.color = 0x8E1414;
+        m.roughness = 0.5;
+    }
+    ball(var m);
+}
+
+fn look_of(which: i64) -> engine::Look {
+    var look = engine::default_look();
+    look.sun_elevation = 40.0;
+    look.sun_azimuth = 35.0;
+    look.bloom = 0.0;
+    look.mesh_data = shapes;
+    look.mesh_data_count = first_made() + columns() * 4;
+    if which > 0 { look.reflect_image = 0; }
+    if which == 2 { look.reflect_turn = 90.0; }
+    if which == 3 { look.sky_reflect = 0.5; }
+    if which == 4 { look.reflect_ambient = 1.0; }
+    if which == 5 {
+        look.sky_source = engine::sky_source_colors();
+        look.sky_light = 0.8;
+        look.sky_ambient = 0.6;
+        look.sky_reflect = 0.7;
+        look.reflect_ambient = 0.5;
+    }
+    if which == 6 { look.shade_style = engine::shade_style_physical(); }
+    if which == 7 { look.shade_style = engine::shade_style_compatibility(); }
+    if which == 8 or which == 9 {
+        look.sun_power = 0.0;
+        look.ambient = 0.0;
+        look.sky_ambient = 0.0;
+    }
+    if which == 9 { look.reflect_turn = 90.0; }
+    if which == 10 { look.reflect_image = 1; }
+    if which == 11 { look.reflect_image = 7; }
+    return look;
+}
+
+fn build(var frame: engine::Frame) -> void {
+    frame.scene.eye = [3]i32{ 0, 2100, 9000 };
+    frame.scene.target = [3]i32{ 0, 2100, 0 };
+    frame.scene.fov = 490;
+    let flat = engine::basis_yaw(0.0);
+    engine::add_shape(var frame.scene, 0.0, -0.5, 0.0, 40.0, 1.0, 40.0, 0.0, 0.0, 0.0, 0x8C969C, engine::material_plain(), engine::shape_block(), 1.0);
+    for 0..columns() * 4 |slot| {
+        let row = slot / columns();
+        let column = slot % columns();
+        let x = (cast<f64>(column) - 2.5) * 1.15;
+        let y = 3.72 - cast<f64>(row) * 1.08;
+        if row < 3 or column < 3 {
+            engine::add_mesh(var frame.scene, first_made() + slot, x, y, 0.0, flat, 0.5, 0xFFFFFF, 0.0);
+            if row == 1 and column == 1 {
+                let _ = engine::set_mesh_shader(var frame.scene, 1, [4]f64{ 1.0, 0.0, 0.0, 0.0 });
+            }
+            if row == 1 and column == 2 {
+                let _ = engine::set_mesh_shader(var frame.scene, 2, [4]f64{ 0.2, 0.0, 0.0, 0.0 });
+            }
+            if row == 3 {
+                engine::set_mesh_coat(var frame.scene, 1.0, 0.05 + 0.3 * cast<f64>(column), 0.0, 0);
+            }
+        } else if column == 3 {
+            engine::add_mesh(var frame.scene, 0, x, y, 0.0, flat, 0.5, 0xFFFFFF, 0.0);
+        } else if column == 4 {
+            engine::add_mesh(var frame.scene, 1, x, y, 0.0, flat, 0.5, 0xFFFFFF, 0.0);
+        } else {
+            engine::add_shape(var frame.scene, x, y, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0xD8DCE0, engine::material_metal(), engine::shape_ball(), 1.0);
+            engine::set_shape_roughness(var frame.scene, 0.1);
+        }
+    }
+}
+
+fn windows(assets: engine::Assets, look: engine::Look, width: i64, height: i64) -> engine::WinShots {
+    if std::process::env("KEGA_TEST_HARDWARE") |value| {
+        return engine::win_shots_hardware(assets, look, width, height);
+    }
+    return engine::win_shots_open(assets, look, width, height);
+}
+
+fn size_of(text: []u8) -> i64 {
+    var value = 0;
+    for 0..std::mem::len(text) |k| {
+        value = value * 10 + cast<i64>(text[k]) - 48;
+    }
+    return value;
+}
+
+fn shoot() -> std::process::Error!bool {
+    var assets = engine::no_assets();
+    assets.meshes = model;
+    assets.mesh_count = 2;
+    assets.images = picture;
+    assets.image_count = 2;
+    let height = size_of(try std::process::arg(0));
+    let width = height * 16 / 9;
+    var frame = engine::new_frame();
+    var done = true;
+    for 1..std::process::arg_count() |k| {
+        let path = try std::process::arg(k);
+        engine::reset_frame(var frame);
+        build(var frame);
+        comptime if std::target::is_windows() {
+            var shots = windows(assets, look_of(k - 1), width, height);
+            done = shots.ready and engine::win_shots_frame(var shots, frame, label, path) and done;
+            done = engine::win_shots_close(var shots) and done;
+        } else {
+            var shots = engine::mac_shots_open(assets, look_of(k - 1), width, height);
+            done = shots.ready and engine::mac_shots_frame(var shots, frame, label, path) and done;
+            done = engine::mac_shots_close(var shots) and done;
+        }
+    }
+    return done;
+}
+
+pub fn main() -> std::process::Error!std::process::ExitStatus {
+    comptime if std::target::is_native() {
+        if !(try shoot()) {
+            print("reflect: shot failed");
+            return std::process::ExitStatus::Failure;
+        }
+    }
+    return std::process::ExitStatus::Success;
+}
+
+export "browser" fn texts() -> void {
+    return;
+}
+
+export "browser" fn sounds() -> void {
+    return;
+}
+
+export "browser" fn images() -> void {
+    engine::emit_images(picture, 2);
+}
+
+export "browser" fn font() -> void {
+    engine::emit_font(engine::system_font());
+}
+
+export "browser" fn look() -> void {
+    engine::emit_look(look_of(1));
+}
+
+export "browser" fn look_at(which: i32) -> void {
+    engine::emit_look(look_of(cast<i64>(which)));
+}
+
+export "browser" fn meshes() -> void {
+    for 0..2 |id| {
+        engine::emit_mesh_name(id, model(id));
+    }
+}
+
+export "browser" fn app_new(avatar: i32) -> usize {
+    return engine::heap_zeroed(4);
+}
+
+export "browser" fn app_event(app: usize, kind: i32, a: i32, b: i32, c: i32) -> void {
+    return;
+}
+
+export "browser" fn app_frame(app: usize, micros: i32) -> void {
+    return;
+}
+
+export "browser" fn app_emit(app: usize) -> void {
+    var frame = engine::new_frame();
+    build(var frame);
+    engine::emit_frame(var frame);
+}

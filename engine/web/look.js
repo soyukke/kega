@@ -153,6 +153,7 @@ const SKY_MAPS = 8;
 // bloom: 光のにじみ。shadow: 影の地図の大きさ・見ている所からの範囲 (m)・奥行き。
 // finish: 仕上げ (変えない値なら掛けない)。skyLight: 空から届く光と映り込みの割合。occlusion: 物が込み合った所を暗くする (0 なら掛けない)。
 // skyAmbient: 空から面に届く光に掛ける色 (線形。既定の白と 1 なら null)。skyReflect: 空の映り込みに掛ける強さ。
+// reflect: 映り込みの絵 (Look の reflect_image。無ければ null)。turn は写真の横の向き (日の向きを絵の真ん中に合わせた割合)、share は面に届く光に写真を混ぜる割合。
 // skyFill: 空から面に届く光を空の色から作る重み (Look の sky_source が空の色の時。上・横の天頂・横の地面・下。決め打ちの色なら null)。
 // glow: にじみの重ね方 (mode 0 なら bloom を使い、1 ソフトライト・2 スクリーン・3 足し算は表示の色に重ねる)。levels は 1/2..1/128 の段の重み (正規化した後)。
 // style 1 (Look の glow_style_godot) なら Godot 4 の作り方 (GodotGlowPass)。
@@ -181,6 +182,7 @@ export function lookOf(v) {
     bloom: { strength: v[45], radius: v[46], threshold: v[47] },
     skyAmbient: (v[50] ?? 1) === 1 && (v[51] ?? 0xffffff) === 0xffffff ? null : new THREE.Color(v[51]).multiplyScalar(v[50]),
     skyReflect: v[52] ?? 1,
+    reflect: (v[88] ?? -1) >= 0 ? { image: v[88], turn: (v[1] + (v[89] ?? 0)) / 360 + 0.5, share: Math.min(Math.max(v[90] ?? 0, 0), 1) } : null,
     glow: { mode: Math.min(Math.max(v[53] ?? 0, 0), 3), intensity: v[54] ?? 0.8, bloom: v[55] ?? 0, threshold: v[56] ?? 1, scale: Math.max(v[57] ?? 2, 0.0001), levels: v[63] === undefined ? [0, 0, 1, 0, 1, 0, 0] : [0, 1, 2, 3, 4, 5, 6].map((k) => v[63 + k]), style: v[70] ?? 0 },
     msaa: v[58] ?? 4,
     skyFill: (v[59] ?? 0) > 0 ? [v[59], v[60], v[61], v[62]] : null,
@@ -270,6 +272,140 @@ function setSkyFill(probe, fill, zenith, horizon, ground, light) {
   c[2].set(...ground.map((v) => v * light));
   c[3].set(fill[0], fill[1], fill[2]);
   c[4].set(fill[3], 0, 0);
+}
+
+// Look の reflect_image: 360 度の風景写真の映り込み。tools/reflect.py の絵を 1 度だけ線形の光の強さに戻し、環境マップの差し口で読む (材質の差し口を増やさない)。
+// 区画の並びと読み方は Mac・Windows の shader の mirror_* と同じ (docs/code-notes.md)。絵が無ければ、どの chunk も元のまま。
+const ENVMAP_PARS = THREE.ShaderChunk.envmap_physical_pars_fragment;
+let mirrorReflect = null;
+function swapped(text, from, to) {
+  if (!text.includes(from)) throw new Error(`Missing shader text: ${from}`);
+  return text.replaceAll(from, () => to);
+}
+const mirrorPars = (spec) => `
+#if defined( USE_ENVMAP ) && defined( ENVMAP_TYPE_CUBE_UV )
+vec2 kegaMirrorSpot( vec3 d ) {
+	float z = abs( d.z ) < 0.00001 ? 0.00001 : d.z;
+	return vec2( fract( ${glslNumber(spec.reflect.turn - Math.floor(spec.reflect.turn))} - atan( d.x, z ) * 0.15915494 ), atan( length( vec2( d.x, z ) ), d.y ) * 0.31830989 );
+}
+vec3 kegaMirrorPatch( vec3 cell, vec2 spot ) {
+	float wide = float( textureSize( envMap, 0 ).x );
+	vec2 inside = cell.z * wide * vec2( 1.0, 0.5 ) - 2.0;
+	return textureLod( envMap, ( cell.xy * wide + 1.0 + spot * inside ) / vec2( wide, wide * 0.75 ), 0.0 ).rgb * envMapIntensity;
+}
+vec3 kegaMirrorCell( float k ) {
+	if ( k < 0.5 ) return vec3( 0.0, 0.0, 1.0 );
+	if ( k < 1.5 ) return vec3( 0.0, 0.5, 0.5 );
+	return k < 3.5 ? vec3( k * 0.25, 0.5, 0.25 ) : vec3( k * 0.125, 0.625, 0.125 );
+}
+vec3 kegaMirrorSeen( vec3 d, float rough ) {
+	vec3 dx = dFdx( d );
+	vec3 dy = dFdy( d );
+	float wide = sqrt( max( dot( dx, dx ), dot( dy, dy ) ) );
+	float at = clamp( 7.0 + log2( max( max( rough * rough, 0.5 * wide ), 0.000001 ) ), 0.0, 7.0 );
+	float low = min( floor( at ), 6.0 );
+	vec2 spot = kegaMirrorSpot( d );
+	return mix( kegaMirrorPatch( kegaMirrorCell( low ), spot ), kegaMirrorPatch( kegaMirrorCell( low + 1.0 ), spot ), at - low );
+}
+#else
+vec3 kegaMirrorSeen( vec3 d, float rough ) {
+	return vec3( 0.0 );
+}
+#endif
+`;
+function mirrorChunks(spec) {
+  const chunks = THREE.ShaderChunk;
+  const { share } = spec.reflect;
+  mirrorReflect = spec.skyLight * spec.skyReflect;
+  chunks.envmap_physical_pars_fragment = mirrorPars(spec) + swapped(
+    swapped(ENVMAP_PARS, "vec4 envMapColor = textureCubeUV( envMap, worldNormal, 1.0 );\n\t\t\treturn PI * envMapColor.rgb * envMapIntensity;", "return PI * kegaMirrorPatch( vec3( 0.5, 0.6875, 0.125 ), kegaMirrorSpot( worldNormal ) );"),
+    "vec4 envMapColor = textureCubeUV( envMap, reflectVec, roughness );\n\t\t\treturn envMapColor.rgb * envMapIntensity;",
+    `return kegaMirrorSeen( reflectVec, roughness ) * ${glslNumber(spec.skyLight)};`,
+  );
+  chunks.lights_physical_pars_fragment = swapped(chunks.lights_physical_pars_fragment, "multiScattering * cosineWeightedIrradiance", "multiScattering * radiance");
+  if (spec.skyFill && share > 0) {
+    chunks.lights_fragment_maps = swapped(chunks.lights_fragment_maps, "kegaSkyIrradiance( geometryNormal )", `mix( kegaSkyIrradiance( geometryNormal ), getIBLIrradiance( geometryNormal ), ${glslNumber(share)} )`);
+  }
+  if (spec.shade) {
+    chunks.lights_fragment_maps = swapped(chunks.lights_fragment_maps, "kegaGodotRadiance( normalize( kegaToward ), sqrt( kegaRough ) * 5.0 )", "kegaMirrorSeen( normalize( kegaToward ), kegaRough )");
+  }
+}
+const MIRROR_BAKE = `
+uniform sampler2D raw;
+uniform sampler2D envMap;
+uniform vec3 blend;
+#ifdef ENVMAP_TYPE_CUBE_UV
+#include <cube_uv_reflection_fragment>
+#endif
+void main() {
+  ivec2 at = ivec2( gl_FragCoord.xy );
+  int wide = textureSize( raw, 0 ).x;
+  ivec2 block = at / 8;
+  ivec2 mark = block.y < wide / 16 ? ivec2( wide * 5 / 8, wide * 11 / 16 ) : ivec2( wide * 3 / 4, wide * 5 / 8 );
+  float gain = exp2( floor( texelFetch( raw, mark + block, 0 ).r * 15.9375 + 0.5 ) - 8.0 );
+  vec3 c = texelFetch( raw, at, 0 ).rgb;
+  vec3 light = gain * mix( pow( ( c + 0.055 ) / 1.055, vec3( 2.4 ) ), c / 12.92, vec3( lessThanEqual( c, vec3( 0.04045 ) ) ) );
+  ivec2 inside = at - ivec2( wide / 2, wide * 11 / 16 );
+  if ( inside.x >= 0 && inside.y >= 0 && inside.x < wide / 8 && inside.y < wide / 16 ) {
+    light *= blend.x;
+    #ifdef ENVMAP_TYPE_CUBE_UV
+      vec2 spot = ( vec2( inside ) - 0.5 ) / ( float( wide ) * vec2( 0.125, 0.0625 ) - 2.0 );
+      float turn = 6.2831853 * ( blend.z - spot.x );
+      float low = 3.14159265 * spot.y;
+      light = mix( textureCubeUV( envMap, vec3( sin( low ) * sin( turn ), cos( low ), sin( low ) * cos( turn ) ), 1.0 ).rgb, light, blend.y );
+    #endif
+  }
+  gl_FragColor = vec4( light, 1.0 );
+}`;
+const mirrorFits = (wide, high) => [128, 256, 512, 1024, 2048].includes(wide) && wide * 3 === high * 4;
+// 写真を描く先の texture を作る。sky (空の環境マップ) があれば、面に届く光の区画へ空の分を混ぜて焼き、空が変わるたびにその区画だけを焼き直す。
+function makeMirror(renderer, spec, image, sky) {
+  const wide = image.naturalWidth ?? image.width;
+  const raw = new THREE.Texture(image);
+  raw.flipY = false;
+  raw.generateMipmaps = false;
+  raw.minFilter = raw.magFilter = THREE.NearestFilter;
+  raw.needsUpdate = true;
+  const target = new THREE.WebGLRenderTarget(wide, wide * 0.75, { type: THREE.HalfFloatType, generateMipmaps: false, depthBuffer: false });
+  target.texture.mapping = THREE.CubeUVReflectionMapping;
+  // WHY: three.js は環境マップの image の高さから段の数を出して shader に整数として書く。描く大きさは target の幅と高さで決まるので、ここは 2 の累乗の幅を渡す。
+  target.texture.image.height = wide;
+  const defines = {};
+  if (sky) {
+    const top = Math.log2(sky.image.height) - 2;
+    Object.assign(defines, { ENVMAP_TYPE_CUBE_UV: "", CUBEUV_TEXEL_WIDTH: 1 / (3 * Math.max(2 ** top, 112)), CUBEUV_TEXEL_HEIGHT: 1 / sky.image.height, CUBEUV_MAX_MIP: glslFloat(top) });
+  }
+  const pass = new FullScreenQuad(new THREE.ShaderMaterial({
+    defines,
+    uniforms: { raw: { value: raw }, envMap: { value: sky }, blend: { value: new THREE.Vector3(spec.skyLight, spec.reflect.share, spec.reflect.turn) } },
+    depthTest: false,
+    depthWrite: false,
+    blending: THREE.NoBlending,
+    vertexShader: "void main() { gl_Position = vec4( position.xy, 0.0, 1.0 ); }",
+    fragmentShader: MIRROR_BAKE,
+  }));
+  const bake = () => {
+    const before = renderer.getRenderTarget();
+    renderer.setRenderTarget(target);
+    pass.render(renderer);
+    renderer.setRenderTarget(before);
+  };
+  bake();
+  target.scissorTest = true;
+  target.scissor.set(wide / 2, (wide * 11) / 16, wide / 8, wide / 16);
+  return {
+    texture: target.texture,
+    mixSky(next) {
+      pass.material.uniforms.envMap.value = next;
+      bake();
+    },
+    dispose() {
+      raw.dispose();
+      target.dispose();
+      pass.material.dispose();
+      pass.dispose();
+    },
+  };
 }
 
 // Look の shade_style_compatibility: Godot 4.6 の Compatibility の StandardMaterial3D と同じ式 (Mac・Windows の shade_godot と同じ)。
@@ -646,7 +782,7 @@ function leafShader(shader, leaf) {
   if (leaf.cut) swap("#include <alphatest_fragment>", LEAF_CUT.replace("KEGA_LEAST", glslNumber(leaf.least)));
   if (leaf.cut) swap("#include <opaque_fragment>", "gl_FragColor = vec4( outgoingLight, diffuseColor.a );");
   if (!(leaf.through > 0)) return;
-  const behind = /iblIrradiance \+= ([^;]*);/.exec(chunk.lights_fragment_maps)[1].replace("geometryNormal", "- geometryNormal");
+  const behind = /iblIrradiance \+= ([^;]*);/.exec(chunk.lights_fragment_maps)[1].replaceAll("geometryNormal", "- geometryNormal");
   swap("#include <normal_fragment_begin>", chunk.normal_fragment_begin.replace("gl_FrontFacing ? 1.0 : - 1.0", "1.0"));
   swap("#include <lights_physical_pars_fragment>", chunk.lights_physical_pars_fragment.replaceAll("saturate( dot( normal, viewDir ) )", "saturate( abs( dot( normal, viewDir ) ) )"));
   swap("#include <lights_fragment_begin>", `vec3 kegaBack = material.diffuseColor * ${glslNumber(leaf.through)};
@@ -969,7 +1105,7 @@ vec3 pbrWorldNormal = inverseTransformDirection(normal, viewMatrix);
 vec3 pbrRay = inverseTransformDirection(reflect(-geometryViewDir, normal), viewMatrix);
 vec3 pbrF0 = mix(vec3(0.04) * ${specular ? "kegaSpecular" : "1.0"}, diffuseColor.rgb, metalnessFactor);
 float pbrF90 = mix(${specular ? "kegaFresnel" : "1.0"}, 1.0, metalnessFactor);
-vec3 pbrReflection = pbr_reflection(pbrRay, roughnessFactor) * EnvironmentBRDF(normal, geometryViewDir, pbrF0, pbrF90, roughnessFactor);
+vec3 pbrReflection = ${mirrorReflect === null ? "pbr_reflection(pbrRay, roughnessFactor) * EnvironmentBRDF(normal, geometryViewDir, pbrF0, pbrF90, roughnessFactor)" : "vec3(0.0)"};
 vec3 pbrFill = pbr_hemi(pbrWorldNormal) * diffuseColor.rgb * (1.0 - metalnessFactor);
 reflectedLight.indirectDiffuse = pbrAo * (reflectedLight.indirectDiffuse + kegaPbr.x * pbrFill);
 reflectedLight.indirectSpecular = pbrAo * (reflectedLight.indirectSpecular + kegaPbr.x * pbrReflection);`);
@@ -999,6 +1135,7 @@ vec3 kegaSwayOffset(vec3 wp, vec3 sway) {
 }
 `;
 
+const COAT_ENV = "kegaCoatEnv(R, rc) * 0.45 + mix(vec3(0.08, 0.09, 0.11), vec3(0.55, 0.65, 0.82), clamp(R.y * 0.5 + 0.5, 0.0, 1.0)) * 0.45";
 const DIORAMA_FRAGMENT_PARS = /* glsl */ `
 uniform vec4 kegaOptContact;
 uniform int kegaContactCount;
@@ -1073,7 +1210,7 @@ vec3 kegaCoatAndSub(vec3 baseRgb, vec3 N, vec3 V, vec3 L, vec3 sunCol, vec4 coat
     float fcV = 0.04 + 0.96 * pow(1.0 - ndv, 5.0);
     vec3 specDirect = sunCol * (D * gv * gl * fcH / (4.0 * ndv * max(ndl, 0.001) + 0.001)) * ndl;
     vec3 R = reflect(-V, N);
-    vec3 envCoat = kegaCoatEnv(R, rc) * 0.45 + mix(vec3(0.08, 0.09, 0.11), vec3(0.55, 0.65, 0.82), clamp(R.y * 0.5 + 0.5, 0.0, 1.0)) * 0.45;
+    vec3 envCoat = ${COAT_ENV};
     add += coat.x * (specDirect + envCoat * fcV);
   }
   if (coat.z > 0.001) {
@@ -1111,8 +1248,9 @@ mvPosition = viewMatrix * kegaWp;
 gl_Position = projectionMatrix * mvPosition;`,
     );
   if (diorama.lit) {
+    const pars = mirrorReflect === null ? DIORAMA_FRAGMENT_PARS : `vec3 kegaMirrorSeen(vec3 d, float rough);\n${swapped(DIORAMA_FRAGMENT_PARS, COAT_ENV, `kegaMirrorSeen(R, rc) * ${glslNumber(mirrorReflect)}`)}`;
     shader.fragmentShader = shader.fragmentShader
-      .replace("#include <common>", `#include <common>\n${DIORAMA_FRAGMENT_PARS}`)
+      .replace("#include <common>", `#include <common>\n${pars}`)
       .replace(
         "#include <emissivemap_fragment>",
         `#include <emissivemap_fragment>
@@ -5350,6 +5488,8 @@ export function createLook(canvasHost, materials = {}, values) {
     THREE.MathUtils.degToRad(90 - spec.sun.elevation),
     THREE.MathUtils.degToRad(spec.sun.azimuth),
   );
+  mirrorReflect = null;
+  THREE.ShaderChunk.envmap_physical_pars_fragment = ENVMAP_PARS;
   THREE.ShaderChunk.lights_fragment_maps = skyLightChunk(spec.skyAmbient, spec.skyReflect, spec.skyFill);
   if (byWhite(spec)) THREE.ShaderChunk.tonemapping_pars_fragment = THREE.ShaderChunk.tonemapping_pars_fragment.replace("\tcolor = ACESOutputMat * color;\n\treturn saturate( color );", `\tcolor = ACESOutputMat * color;\n\treturn saturate( color${byWhite(spec)} );`);
   const useSkyProbe = spec.skyFill || spec.shade || spec.heightFalloff > 0 || spec.mie > 0;
@@ -5377,6 +5517,9 @@ export function createLook(canvasHost, materials = {}, values) {
   skyScene.add(envSky);
   const lookEnvironment = pmrem.fromScene(skyScene, 0.02).texture;
   scene.environment = lookEnvironment;
+  let mirror = null;
+  let mirrorImage = null;
+  const mirrorSky = spec.reflect !== null && spec.skyFill === null && spec.reflect.share < 1;
   // set_sky の空から作った映り込みの環境マップ (色を SKY_STEP に丸めた鍵ごと。古い物から捨てる)。
   const skyMaps = new Map();
   let skyKey = "";
@@ -7255,8 +7398,10 @@ export function createLook(canvasHost, materials = {}, values) {
       const key = next ? [...round(zenith), ...round(horizon)].join(",") : "";
       if (key === skyKey) return;
       skyKey = key;
+      if (mirror && !mirrorSky) return;
+      const wear = (environment) => (mirror ? mirror.mixSky(environment) : (scene.environment = environment));
       if (!next) {
-        scene.environment = lookEnvironment;
+        wear(lookEnvironment);
         return;
       }
       if (!skyMaps.has(key)) {
@@ -7270,7 +7415,22 @@ export function createLook(canvasHost, materials = {}, values) {
           skyMaps.delete(oldest);
         }
       }
-      scene.environment = skyMaps.get(key).texture;
+      wear(skyMaps.get(key).texture);
+    },
+    // 映り込みの絵 (Look の reflect_image)。images は重ねる絵と同じ並び。最初のコマを描く前に渡し、言語を替えて絵が替わった時も渡す。
+    setReflect(images) {
+      if (!spec.reflect) return;
+      const image = images[spec.reflect.image] ?? null;
+      if (image !== null && image === mirrorImage) return;
+      mirrorImage = image;
+      if (!image || !mirrorFits(image.naturalWidth ?? image.width, image.naturalHeight ?? image.height)) {
+        console.warn("look: reflect_image の番号の絵が無いか tools/reflect.py の絵 (横 4 : 縦 3) でないので、風景の映り込み無しで描く");
+        return;
+      }
+      if (mirror) mirror.dispose();
+      else mirrorChunks(spec);
+      mirror = makeMirror(renderer, spec, image, mirrorSky ? skyMaps.get(skyKey)?.texture ?? lookEnvironment : null);
+      scene.environment = mirror.texture;
     },
     // そのフレームの雲 (kizu の set_clouds。量・日の当たる色・陰の色の千倍)。null なら Look のまま。水の映り込みは setWaters が同じ値を写す。
     setClouds(next) {

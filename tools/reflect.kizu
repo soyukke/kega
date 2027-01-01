@@ -1,0 +1,685 @@
+import std;
+import std::array;
+import std::math;
+import std::mem;
+
+pub error ReflectError = std::process::Error or std::io::Error or std::fs::Error or std::mem::Error or std::string::GrowError;
+
+struct Photo {
+    width: i64,
+    height: i64,
+    body: i64,
+    gain: f64,
+    why: []u8,
+}
+
+struct Ladder {
+    count: i64,
+    width: [16]i64,
+    start: [16]i64,
+    angle: [16]i64,
+    sin: [4096]f64,
+    cos: [4096]f64,
+}
+
+struct Cell {
+    x: i64,
+    y: i64,
+    width: i64,
+}
+
+fn blurred() -> i64 {
+    return 8;
+}
+
+fn cells() -> i64 {
+    return 9;
+}
+
+fn sky_mean() -> f64 {
+    return 0.55;
+}
+
+fn cell_of(k: i64, width: i64) -> Cell {
+    if k == 0 {
+        return Cell { x: 0, y: 0, width: width };
+    }
+    if k == 1 {
+        return Cell { x: 0, y: width / 2, width: width / 2 };
+    }
+    if k < 4 {
+        return Cell { x: width / 2 + (k - 2) * width / 4, y: width / 2, width: width / 4 };
+    }
+    let slot = k - 4;
+    return Cell { x: width / 2 + (slot % 4) * width / 8, y: width * 5 / 8 + (slot / 4) * width / 16, width: width / 8 };
+}
+
+fn rough_of(k: i64) -> f64 {
+    return math::pow<f64>(2.0, cast<f64>(k - blurred() + 1) * 0.5);
+}
+
+fn zeros(allocator: Allocator, count: i64) -> std::mem::Error!array::Array<f32> {
+    var made = array::new_alloc<f32>(allocator);
+    errdefer made.deinit(allocator);
+    try made.reserve_alloc(allocator, count);
+    for 0..count |_| {
+        try made.push_alloc(allocator, 0.0);
+    }
+    return move made;
+}
+
+fn zero_bytes(allocator: Allocator, count: i64) -> std::mem::Error!array::Array<u8> {
+    var made = array::new_alloc<u8>(allocator);
+    errdefer made.deinit(allocator);
+    try made.reserve_alloc(allocator, count);
+    for 0..count |_| {
+        try made.push_alloc(allocator, 0);
+    }
+    return move made;
+}
+
+fn starts(text: []u8, at: i64, want: []u8) -> bool {
+    let n = mem::len(want);
+    return at >= 0 and at + n <= mem::len(text) and mem::equal_bytes(text[at..at + n], want);
+}
+
+fn number_at(text: []u8, start: i64) -> i64 {
+    var at = start;
+    var value = 0;
+    while at < mem::len(text) and text[at] >= '0' and text[at] <= '9' {
+        value = value * 10 + cast<i64>(text[at]) - 48;
+        at = at + 1;
+    }
+    return value;
+}
+
+fn decimal_at(text: []u8, start: i64) -> f64 {
+    var at = start;
+    while at < mem::len(text) and text[at] == ' ' {
+        at = at + 1;
+    }
+    var value = 0.0;
+    var step = 1.0;
+    var after = false;
+    while at < mem::len(text) {
+        let c = text[at];
+        if c == '.' and !after {
+            after = true;
+        } else if c >= '0' and c <= '9' {
+            value = value * 10.0 + cast<f64>(c) - 48.0;
+            if after {
+                step = step * 10.0;
+            }
+        } else if c == 'e' or c == 'E' {
+            let down = at + 1 < mem::len(text) and text[at + 1] == '-';
+            let skip = if at + 1 < mem::len(text) and (text[at + 1] == '-' or text[at + 1] == '+') { 2 } else { 1 };
+            let power = cast<f64>(number_at(text, at + skip));
+            return value / step * math::pow<f64>(10.0, if down { 0.0 - power } else { power });
+        } else {
+            break;
+        }
+        at = at + 1;
+    }
+    return value / step;
+}
+
+fn refuse(why: []u8) -> Photo {
+    return Photo { width: 0, height: 0, body: 0, gain: 1.0, why: why };
+}
+
+fn open_photo(data: []u8) -> Photo {
+    if !starts(data, 0, "#?") {
+        return refuse("Radiance の .hdr ではない (先頭が #? でない)");
+    }
+    var at = 0;
+    var gain = 1.0;
+    while at < mem::len(data) {
+        var end = at;
+        while end < mem::len(data) and data[end] != 10 {
+            end = end + 1;
+        }
+        if end == at {
+            at = end + 1;
+            break;
+        }
+        if starts(data, at, "EXPOSURE=") {
+            let exposure = decimal_at(data, at + 9);
+            if exposure > 0.0 {
+                gain = gain / exposure;
+            }
+        }
+        if starts(data, at, "FORMAT=") and !starts(data, at, "FORMAT=32-bit_rle_rgbe") {
+            return refuse("RGBE でない .hdr は読めない");
+        }
+        at = end + 1;
+    }
+    if !starts(data, at, "-Y ") {
+        return refuse("向きが -Y +X でない .hdr は読めない");
+    }
+    let height = number_at(data, at + 3);
+    while at < mem::len(data) and data[at] != 'X' and data[at] != 10 {
+        at = at + 1;
+    }
+    if !starts(data, at - 1, "+X ") {
+        return refuse("向きが -Y +X でない .hdr は読めない");
+    }
+    let width = number_at(data, at + 2);
+    while at < mem::len(data) and data[at] != 10 {
+        at = at + 1;
+    }
+    if width < 1 or height < 1 or width > 65536 or height > 32768 {
+        return refuse("絵の大きさが読めない");
+    }
+    return Photo { width: width, height: height, body: at + 1, gain: gain, why: "" };
+}
+
+fn read_runs(data: []u8, start: i64, width: i64, var row: []u8) -> i64 {
+    var at = start + 4;
+    for 0..4 |channel| {
+        var x = 0;
+        while x < width {
+            if at >= mem::len(data) {
+                return -1;
+            }
+            let count = cast<i64>(data[at]);
+            at = at + 1;
+            if count > 128 {
+                let run = count - 128;
+                if x + run > width or at >= mem::len(data) {
+                    return -1;
+                }
+                for 0..run |k| {
+                    row[(x + k) * 4 + channel] = data[at];
+                }
+                at = at + 1;
+                x = x + run;
+            } else {
+                if count == 0 or x + count > width or at + count > mem::len(data) {
+                    return -1;
+                }
+                for 0..count |k| {
+                    row[(x + k) * 4 + channel] = data[at + k];
+                }
+                at = at + count;
+                x = x + count;
+            }
+        }
+    }
+    return at;
+}
+
+fn read_flat(data: []u8, start: i64, width: i64, var row: []u8) -> i64 {
+    var at = start;
+    var x = 0;
+    var shift = 1;
+    while x < width {
+        if at + 4 > mem::len(data) {
+            return -1;
+        }
+        if data[at] == 1 and data[at + 1] == 1 and data[at + 2] == 1 and x > 0 {
+            let run = cast<i64>(data[at + 3]) * shift;
+            if x + run > width {
+                return -1;
+            }
+            for 0..run |k| {
+                for 0..4 |c| {
+                    row[(x + k) * 4 + c] = row[(x - 1) * 4 + c];
+                }
+            }
+            x = x + run;
+            shift = shift * 256;
+        } else {
+            for 0..4 |c| {
+                row[x * 4 + c] = data[at + c];
+            }
+            x = x + 1;
+            shift = 1;
+        }
+        at = at + 4;
+    }
+    return at;
+}
+
+fn read_row(data: []u8, at: i64, width: i64, var row: []u8) -> i64 {
+    let fresh = width >= 8 and width < 32768 and at + 4 <= mem::len(data) and data[at] == 2 and data[at + 1] == 2 and cast<i64>(data[at + 2]) * 256 + cast<i64>(data[at + 3]) == width;
+    if fresh {
+        return read_runs(data, at, width, var row);
+    }
+    return read_flat(data, at, width, var row);
+}
+
+fn spread(row: []u8, power: [256]f64, photo: Photo, y: i64, var out: []f32, width: i64, height: i64) -> void {
+    let wide = cast<f64>(width) / cast<f64>(photo.width);
+    let tall = cast<f64>(height) / cast<f64>(photo.height);
+    let y0 = cast<f64>(y) * tall;
+    let y1 = y0 + tall;
+    let first = math::min<i64>(cast<i64>(y0), height - 1);
+    let last = math::min<i64>(cast<i64>(y1), height - 1);
+    let over_y = if last > first { y1 - cast<f64>(last) } else { 0.0 };
+    for 0..photo.width |x| {
+        let e = power[cast<i64>(row[x * 4 + 3])];
+        if e == 0.0 {
+            continue;
+        }
+        let x0 = cast<f64>(x) * wide;
+        let x1 = x0 + wide;
+        let left = math::min<i64>(cast<i64>(x0), width - 1);
+        let right = math::min<i64>(cast<i64>(x1), width - 1);
+        let over_x = if right > left { x1 - cast<f64>(right) } else { 0.0 };
+        for 0..3 |c| {
+            let value = cast<f64>(row[x * 4 + c]) * e;
+            let a = value * (wide - over_x) * (tall - over_y);
+            out[(first * width + left) * 3 + c] = out[(first * width + left) * 3 + c] + cast<f32>(a);
+            if over_x > 0.0 {
+                out[(first * width + right) * 3 + c] = out[(first * width + right) * 3 + c] + cast<f32>(value * over_x * (tall - over_y));
+            }
+            if over_y > 0.0 {
+                out[(last * width + left) * 3 + c] = out[(last * width + left) * 3 + c] + cast<f32>(value * (wide - over_x) * over_y);
+                if over_x > 0.0 {
+                    out[(last * width + right) * 3 + c] = out[(last * width + right) * 3 + c] + cast<f32>(value * over_x * over_y);
+                }
+            }
+        }
+    }
+}
+
+fn light_of(pixels: []f32, at: i64) -> f64 {
+    return 0.2126 * cast<f64>(pixels[at]) + 0.7152 * cast<f64>(pixels[at + 1]) + 0.0722 * cast<f64>(pixels[at + 2]);
+}
+
+fn ring(y: i64, height: i64) -> f64 {
+    let step = math::pi<f64>() / cast<f64>(height);
+    return math::cos<f64>(cast<f64>(y) * step) - math::cos<f64>(cast<f64>(y + 1) * step);
+}
+
+fn brightest(pixels: []f32, width: i64, height: i64) -> [2]f64 {
+    let block = width / 64;
+    var best = -1.0;
+    var best_x = 0;
+    var best_y = 0;
+    for 0..height / block |by| {
+        for 0..64 |bx| {
+            var sum = 0.0;
+            var area = 0.0;
+            for 0..block |y| {
+                let share = ring(by * block + y, height);
+                for 0..block |x| {
+                    sum = sum + light_of(pixels, ((by * block + y) * width + bx * block + x) * 3) * share;
+                    area = area + share;
+                }
+            }
+            if sum / area > best {
+                best = sum / area;
+                best_x = bx * block + block / 2;
+                best_y = by * block + block / 2;
+            }
+        }
+    }
+    var toward = [3]f64{ 0.0, 0.0, 0.0 };
+    for 0..height |y| {
+        if y < best_y - block * 2 or y >= best_y + block * 2 {
+            continue;
+        }
+        let share = ring(y, height);
+        let low = (cast<f64>(y) + 0.5) * math::pi<f64>() / cast<f64>(height);
+        for 0..block * 4 |k| {
+            let x = (best_x - block * 2 + k + width) % width;
+            let light = light_of(pixels, (y * width + x) * 3);
+            let weight = light * light * share;
+            let turn = (cast<f64>(x) + 0.5) * math::tau<f64>() / cast<f64>(width);
+            toward[0] = toward[0] + weight * math::sin<f64>(low) * math::cos<f64>(turn);
+            toward[1] = toward[1] + weight * math::cos<f64>(low);
+            toward[2] = toward[2] + weight * math::sin<f64>(low) * math::sin<f64>(turn);
+        }
+    }
+    let flat = math::sqrt<f64>(toward[0] * toward[0] + toward[2] * toward[2]);
+    if flat <= 0.0 {
+        return [2]f64{ 0.5, 90.0 };
+    }
+    var u = math::atan2<f64>(toward[2], toward[0]) / math::tau<f64>();
+    if u < 0.0 {
+        u = u + 1.0;
+    }
+    return [2]f64{ u, math::atan2<f64>(toward[1], flat) * 180.0 / math::pi<f64>() };
+}
+
+fn level_gain(pixels: []f32, width: i64, height: i64, cap: f64) -> f64 {
+    var gain = 0.0;
+    var total = 0.0;
+    for 0..height |y| {
+        let share = ring(y, height);
+        for 0..width |x| {
+            gain = gain + light_of(pixels, (y * width + x) * 3) * share;
+        }
+        total = total + share * cast<f64>(width);
+    }
+    if gain <= 0.0 {
+        return 0.0;
+    }
+    gain = sky_mean() * total / gain;
+    for 0..40 |_| {
+        var sum = 0.0;
+        for 0..height |y| {
+            let share = ring(y, height);
+            for 0..width |x| {
+                let at = (y * width + x) * 3;
+                let top = cast<f64>(math::max<f32>(math::max<f32>(pixels[at], pixels[at + 1]), pixels[at + 2])) * gain;
+                sum = sum + light_of(pixels, at) * share * (if top > cap { cap / top } else { 1.0 });
+            }
+        }
+        let seen = sum * gain / total;
+        if math::abs<f64>(seen - sky_mean()) < 0.00001 {
+            break;
+        }
+        gain = gain * math::min<f64>(sky_mean() / seen, 4.0);
+        if gain > 1000000000.0 {
+            break;
+        }
+    }
+    return gain;
+}
+
+fn settle(var pixels: []f32, gain: f64, cap: f64) -> i64 {
+    var held = 0;
+    for 0..mem::count<f32>(pixels) / 3 |k| {
+        let top = cast<f64>(math::max<f32>(math::max<f32>(pixels[k * 3], pixels[k * 3 + 1]), pixels[k * 3 + 2])) * gain;
+        let scale = if top > cap { gain * cap / top } else { gain };
+        if top > cap {
+            held = held + 1;
+        }
+        for 0..3 |c| {
+            pixels[k * 3 + c] = cast<f32>(cast<f64>(pixels[k * 3 + c]) * scale);
+        }
+    }
+    return held;
+}
+
+fn new_ladder(width: i64) -> Ladder {
+    var made = Ladder { count: 0, width: [16]i64{}, start: [16]i64{}, angle: [16]i64{}, sin: [4096]f64{}, cos: [4096]f64{} };
+    var wide = width;
+    var start = 0;
+    var angle = 0;
+    while wide >= 8 {
+        made.width[made.count] = wide;
+        made.start[made.count] = start;
+        made.angle[made.count] = angle;
+        let step = math::tau<f64>() / cast<f64>(wide);
+        for 0..wide |k| {
+            let at = (cast<f64>(k) + 0.5) * step;
+            made.sin[angle + k] = math::sin<f64>(at);
+            made.cos[angle + k] = math::cos<f64>(at);
+        }
+        start = start + wide * (wide / 2) * 3;
+        angle = angle + wide;
+        wide = wide / 2;
+        made.count = made.count + 1;
+    }
+    return made;
+}
+
+fn halve(var pixels: []f32, ladder: Ladder, k: i64) -> void {
+    let wide = ladder.width[k];
+    for 0..wide / 4 |y| {
+        let upper = ring(y * 2, wide / 2);
+        let lower = ring(y * 2 + 1, wide / 2);
+        let share = 0.5 / (upper + lower);
+        for 0..wide / 2 |x| {
+            for 0..3 |c| {
+                let a = ladder.start[k] + (y * 2 * wide + x * 2) * 3 + c;
+                let b = a + wide * 3;
+                let sum = (cast<f64>(pixels[a]) + cast<f64>(pixels[a + 3])) * upper + (cast<f64>(pixels[b]) + cast<f64>(pixels[b + 3])) * lower;
+                pixels[ladder.start[k + 1] + (y * (wide / 2) + x) * 3 + c] = cast<f32>(sum * share);
+            }
+        }
+    }
+}
+
+fn lobe(c: f64, narrow: f64, even: bool) -> f64 {
+    if c <= 0.0 {
+        return 0.0;
+    }
+    if even {
+        return c;
+    }
+    let d = narrow * (1.0 + c) * 0.5 + (1.0 - c) * 0.5;
+    return c / (d * d);
+}
+
+fn gather(pixels: []f32, ladder: Ladder, toward: [3]f64, rough: f64, even: bool) -> [3]f64 {
+    let alpha = rough * rough;
+    let least = 1.6 * alpha * alpha;
+    var sum = [3]f64{ 0.0, 0.0, 0.0 };
+    var total = 0.0;
+    var kept = [64]i64{};
+    for 0..ladder.width[ladder.count - 1] * (ladder.width[ladder.count - 1] / 2) |first| {
+        var depth = 1;
+        kept[0] = (ladder.count - 1) * 16777216 + first;
+        while depth > 0 {
+            depth = depth - 1;
+            let k = kept[depth] / 16777216;
+            let tile = kept[depth] % 16777216;
+            let wide = ladder.width[k];
+            let y = tile / wide;
+            let x = tile % wide;
+            let at = ladder.angle[k];
+            let side = ladder.sin[at + y];
+            let c = toward[0] * side * ladder.cos[at + x] + toward[1] * ladder.cos[at + y] + toward[2] * side * ladder.sin[at + x];
+            let step = math::tau<f64>() / cast<f64>(wide);
+            if k > 0 and 0.25 * step * step * (1.0 + side * side) > 0.03 * math::max<f64>(2.0 - 2.0 * c, least) {
+                let corner = (k - 1) * 16777216 + y * 4 * wide + x * 2;
+                kept[depth] = corner;
+                kept[depth + 1] = corner + 1;
+                kept[depth + 2] = corner + wide * 2;
+                kept[depth + 3] = corner + wide * 2 + 1;
+                depth = depth + 4;
+                continue;
+            }
+            let weight = lobe(c, alpha * alpha, even) * side * step * step;
+            if weight <= 0.0 {
+                continue;
+            }
+            let spot = ladder.start[k] + tile * 3;
+            for 0..3 |channel| {
+                sum[channel] = sum[channel] + cast<f64>(pixels[spot + channel]) * weight;
+            }
+            total = total + weight;
+        }
+    }
+    return [3]f64{ sum[0] / total, sum[1] / total, sum[2] / total };
+}
+
+fn code_of(value: f64) -> u8 {
+    let v = math::clamp<f64>(value, 0.0, 1.0);
+    let s = if v <= 0.0031308 { v * 12.92 } else { 1.055 * math::pow<f64>(v, 1.0 / 2.4) - 0.055 };
+    return cast<u8>(cast<i64>(s * 255.0 + 0.5));
+}
+
+fn place(pixels: []f32, inner: i64, roll: i64, cell: Cell, width: i64, var sheet: []f32) -> void {
+    let high = inner / 2 - 1;
+    for 0..cell.width / 2 |y| {
+        for 0..cell.width |x| {
+            var row = y - 1;
+            var column = x - 1;
+            if row < 0 or row >= high {
+                row = math::clamp<i64>(row, 0, high - 1);
+                column = column + inner / 2;
+            }
+            column = (column - roll + inner * 2) % inner;
+            for 0..3 |c| {
+                sheet[((cell.y + y) * width + cell.x + x) * 3 + c] = pixels[(row * inner + column) * 3 + c];
+            }
+        }
+    }
+}
+
+fn code_sheet(sheet: []f32, width: i64, var out: []u8) -> void {
+    for 0..width * 3 / 32 |by| {
+        for 0..width / 8 |bx| {
+            var top: f32 = 0.0;
+            for 0..64 |k| {
+                let at = ((by * 8 + k / 8) * width + bx * 8 + k % 8) * 3;
+                top = math::max<f32>(top, math::max<f32>(math::max<f32>(sheet[at], sheet[at + 1]), sheet[at + 2]));
+            }
+            var step = 0;
+            while step < 15 and math::pow<f64>(2.0, cast<f64>(step - 8)) < cast<f64>(top) {
+                step = step + 1;
+            }
+            let gain = math::pow<f64>(2.0, cast<f64>(step - 8));
+            for 0..64 |k| {
+                let at = ((by * 8 + k / 8) * width + bx * 8 + k % 8) * 3;
+                for 0..3 |c| {
+                    if sheet[at + c] > 0.0 {
+                        out[at + c] = code_of(cast<f64>(sheet[at + c]) / gain);
+                    }
+                }
+            }
+            let low = by >= width / 16;
+            let column = width * 5 / 8 + bx + (if low { width / 8 } else { 0 });
+            let row = width * 11 / 16 + by - (if low { width / 16 } else { 0 });
+            for 0..3 |c| {
+                out[(row * width + column) * 3 + c] = cast<u8>(step * 16);
+            }
+        }
+    }
+}
+
+fn guess(a: i64, b: i64, c: i64) -> i64 {
+    let da = math::abs<i64>(b - c);
+    let db = math::abs<i64>(a - c);
+    let dc = math::abs<i64>(a + b - c - c);
+    if da <= db and da <= dc {
+        return a;
+    }
+    return if db <= dc { b } else { c };
+}
+
+fn write_rows(path: []u8, sheet: []u8, width: i64) -> ReflectError!void {
+    let allocator = mem::page_allocator();
+    let stride = width * 3;
+    var out = array::new_alloc<u8>(allocator);
+    defer out.deinit(allocator);
+    try out.reserve_alloc(allocator, (stride + 1) * (width * 3 / 4));
+    for 0..width * 3 / 4 |y| {
+        try out.push_alloc(allocator, 4);
+        for 0..stride |x| {
+            let at = y * stride + x;
+            let left = if x >= 3 { cast<i64>(sheet[at - 3]) } else { 0 };
+            let above = if y > 0 { cast<i64>(sheet[at - stride]) } else { 0 };
+            let corner = if x >= 3 and y > 0 { cast<i64>(sheet[at - stride - 3]) } else { 0 };
+            try out.push_alloc(allocator, cast<u8>((cast<i64>(sheet[at]) - guess(left, above, corner) + 256) % 256));
+        }
+    }
+    try std::fs::write_file(std::io::blocking(), path, out.as_slice());
+    return;
+}
+
+fn say(label: []u8, value: f64) -> std::string::GrowError!void {
+    let allocator = mem::page_allocator();
+    var line = std::string::new_alloc(allocator);
+    defer line.deinit(allocator);
+    try line.append_bytes_alloc(allocator, label);
+    try line.append_bytes_alloc(allocator, "=");
+    try std::fmt::append_f64_alloc(allocator, var line, value);
+    print(line.as_bytes());
+    return;
+}
+
+fn bake(data: []u8, photo: Photo, width: i64, cap: f64, out: []u8) -> ReflectError!bool {
+    let allocator = mem::page_allocator();
+    var power = [256]f64{};
+    for 1..256 |e| {
+        power[e] = math::pow<f64>(2.0, cast<f64>(e - 136)) * photo.gain;
+    }
+    let ladder = new_ladder(width);
+    let inner = width - 2;
+    var around_box = try zeros(allocator, width * width * 2);
+    defer around_box.deinit(allocator);
+    var around = around_box.as_mut_slice();
+    var sharp_box = try zeros(allocator, inner * (inner / 2 - 1) * 3);
+    defer sharp_box.deinit(allocator);
+    var sharp = sharp_box.as_mut_slice();
+    var row_box = try zero_bytes(allocator, photo.width * 4);
+    defer row_box.deinit(allocator);
+    var row = row_box.as_mut_slice();
+    var at = photo.body;
+    for 0..photo.height |y| {
+        at = read_row(data, at, photo.width, var row);
+        if at < 0 {
+            return false;
+        }
+        spread(row, power, photo, y, var around, width, width / 2);
+        spread(row, power, photo, y, var sharp, inner, inner / 2 - 1);
+    }
+    let found = brightest(around, width, width / 2);
+    let roll = cast<i64>(math::round<f64>((0.5 - found[0]) * cast<f64>(inner)));
+    let gain = level_gain(around, width, width / 2, cap);
+    if gain <= 0.0 {
+        return false;
+    }
+    let held = settle(var around[0..width * (width / 2) * 3], gain, cap);
+    let _ = settle(var sharp, gain, cap);
+    for 0..ladder.count - 1 |k| {
+        halve(var around, ladder, k);
+    }
+    var sheet_box = try zeros(allocator, width * (width * 3 / 4) * 3);
+    defer sheet_box.deinit(allocator);
+    var sheet = sheet_box.as_mut_slice();
+    place(sharp, inner, roll, cell_of(0, width), width, var sheet);
+    var soft_box = try zeros(allocator, width / 2 * (width / 4) * 3);
+    defer soft_box.deinit(allocator);
+    var soft = soft_box.as_mut_slice();
+    for 1..cells() |k| {
+        let cell = cell_of(k, width);
+        let wide = cell.width - 2;
+        let high = cell.width / 2 - 2;
+        for 0..high |y| {
+            let low = (cast<f64>(y) + 0.5) * math::pi<f64>() / cast<f64>(high);
+            let side = math::sin<f64>(low);
+            for 0..wide |x| {
+                let turn = ((cast<f64>(x) + 0.5) / cast<f64>(wide) - cast<f64>(roll) / cast<f64>(inner)) * math::tau<f64>();
+                let light = gather(around, ladder, [3]f64{ side * math::cos<f64>(turn), math::cos<f64>(low), side * math::sin<f64>(turn) }, if k < blurred() { rough_of(k) } else { 1.0 }, k == blurred());
+                for 0..3 |c| {
+                    soft[(y * wide + x) * 3 + c] = cast<f32>(light[c]);
+                }
+            }
+        }
+        place(soft, wide, 0, cell, width, var sheet);
+    }
+    var code_box = try zero_bytes(allocator, width * (width * 3 / 4) * 3);
+    defer code_box.deinit(allocator);
+    var codes = code_box.as_mut_slice();
+    code_sheet(sheet, width, var codes);
+    try write_rows(out, codes, width);
+    try say("elevation", found[1]);
+    try say("gain", gain);
+    try say("held", cast<f64>(held) * 200.0 / cast<f64>(width * width));
+    return true;
+}
+
+pub fn main() -> ReflectError!std::process::ExitStatus {
+    let allocator = mem::page_allocator();
+    let source = try std::process::arg(0);
+    var file = try std::fs::read_file_alloc(std::io::blocking(), allocator, source, mem::Limit::Unlimited);
+    defer file.deinit(allocator);
+    let data = file.as_bytes();
+    let width = number_at(try std::process::arg(2), 0);
+    let cap = decimal_at(try std::process::arg(3), 0);
+    let photo = open_photo(data);
+    if photo.width == 0 {
+        print(photo.why);
+        return std::process::ExitStatus::Failure;
+    }
+    if photo.width != photo.height * 2 {
+        print("縦横が 1:2 の正距円筒の写真ではない");
+        return std::process::ExitStatus::Failure;
+    }
+    if photo.width < width {
+        print("写真の幅より大きい --width は付けられない");
+        return std::process::ExitStatus::Failure;
+    }
+    if !(try bake(data, photo, width, cap, try std::process::arg(1))) {
+        print("写真の中身が途中で切れているか、真っ黒");
+        return std::process::ExitStatus::Failure;
+    }
+    return std::process::ExitStatus::Success;
+}
