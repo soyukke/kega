@@ -56,6 +56,8 @@ struct WinWndState {
     event_msg: [256]u32,
     event_wparam: [256]usize,
     event_lparam: [256]i64,
+    event_key: [256]i64,
+    event_mods: [256]i64,
     raw_queue: usize,
     dev_keys_on: i32,
 }
@@ -516,8 +518,12 @@ export "c" fn win_wnd_proc(hwnd: usize, msg: u32, wparam: usize, lparam: i64) ->
             return unsafe DefWindowProcW(hwnd, msg, wparam, lparam);
         }
         let is_dev_f10 = msg == 260 and wparam == 121 and st[0].dev_keys_on != 0;
-        let is_alt_enter = msg == 260 and wparam == 13;
-        let is_input = is_dev_f10 or is_alt_enter or msg == 254 or msg == 256 or msg == 257 or msg == 261 or win_pointer_message(msg) or msg == 522;
+        var stroke = WinStroke { key: 0, mods: 0 };
+        if win_key_message(msg) {
+            stroke = win_read_stroke(wparam, lparam);
+        }
+        let is_alt_key = msg == 260 and wparam != 32 and stroke.key != 0;
+        let is_input = is_dev_f10 or is_alt_key or msg == 254 or msg == 256 or msg == 257 or msg == 261 or win_pointer_message(msg) or msg == 522;
         if is_input {
             let tail = st[0].event_tail;
             let next = (tail + 1) & 255;
@@ -526,6 +532,8 @@ export "c" fn win_wnd_proc(hwnd: usize, msg: u32, wparam: usize, lparam: i64) ->
                 st[0].event_msg[slot] = msg;
                 st[0].event_wparam[slot] = wparam;
                 st[0].event_lparam[slot] = lparam;
+                st[0].event_key[slot] = stroke.key;
+                st[0].event_mods[slot] = stroke.mods;
                 st[0].event_tail = next;
             }
             if msg == 254 {
@@ -802,18 +810,19 @@ pub fn win_pump(var w: WinWindow, var events: Events) -> void {
             let kind = st[0].event_msg[idx];
             let ev_wparam = st[0].event_wparam[idx];
             let ev_lparam = st[0].event_lparam[idx];
+            let stroke = WinStroke { key: st[0].event_key[idx], mods: st[0].event_mods[idx] };
             st[0].event_head = (st[0].event_head + 1) & 255;
             let raw = WinMsg { hwnd: w.hwnd, message: kind, wparam: ev_wparam, lparam: ev_lparam, time: 0, x: 0, y: 0, private: 0 };
             if kind == 254 and raw.wparam == 2 {
                 win_raw_pads_removed(var w.raw_pads, cast<usize>(raw.lparam));
-            } else if kind == 256 or (kind == 260 and (raw.wparam == 121 or raw.wparam == 13)) {
-                win_key_pressed(var w, raw, var events);
+            } else if kind == 256 or kind == 260 {
+                win_key_pressed(var w, raw, stroke, var events);
             } else if kind == 257 or kind == 261 {
                 let vk = cast<i64>(raw.wparam % 256);
                 var key = w.down_keys[vk];
                 w.down_keys[vk] = 0;
                 if key == 0 {
-                    key = win_key_of(raw);
+                    key = stroke.key;
                 }
                 if key != 0 {
                     push_event(var events, 11, key, 0, 0);
@@ -1116,12 +1125,51 @@ fn signed16(v: i64) -> i64 {
     return v;
 }
 
+fn vk_shift() -> i32 {
+    return 16;
+}
+
+fn vk_control() -> i32 {
+    return 17;
+}
+
+fn vk_menu() -> i32 {
+    return 18;
+}
+
+fn vk_delete() -> i32 {
+    return 46;
+}
+
+fn vk_lwin() -> i32 {
+    return 91;
+}
+
+fn vk_rwin() -> i32 {
+    return 92;
+}
+
 fn key_down_now(key: i32) -> bool {
     // SAFETY: plain call. 上の bit が立っていれば押されている。
     return unsafe GetKeyState(key) < 0;
 }
 
-fn win_key_pressed(var w: WinWindow, msg: WinMsg, var events: Events) -> void {
+pub struct WinStroke {
+    key: i64,
+    mods: i64,
+}
+
+fn win_key_message(msg: u32) -> bool {
+    return msg == 256 or msg == 257 or msg == 260 or msg == 261;
+}
+
+fn win_read_stroke(wparam: usize, lparam: i64) -> WinStroke {
+    let meta = key_down_now(vk_lwin()) or key_down_now(vk_rwin());
+    let mods = key_mods(key_down_now(vk_shift()), key_down_now(vk_menu()), key_down_now(vk_control()), meta);
+    return WinStroke { key: win_key_of(wparam, lparam), mods: mods };
+}
+
+fn win_key_pressed(var w: WinWindow, msg: WinMsg, stroke: WinStroke, var events: Events) -> void {
     if (msg.lparam / 1073741824) % 2 == 1 {
         return;
     }
@@ -1156,32 +1204,14 @@ fn win_key_pressed(var w: WinWindow, msg: WinMsg, var events: Events) -> void {
         win_capture(var w, false);
         return;
     }
-    let key = win_key_of(msg);
-    if key != 0 {
-        let vk = cast<i64>(msg.wparam % 256);
-        w.down_keys[vk] = key;
-        var shift = 0;
-        if key_down_now(16) {
-            shift = 1;
-        }
-        var alt = 0;
-        if key_down_now(18) {
-            alt = 2;
-        }
-        var ctrl = 0;
-        if key_down_now(17) {
-            ctrl = 4;
-        }
-        var meta = 0;
-        if key_down_now(91) or key_down_now(92) {
-            meta = 8;
-        }
-        push_event(var events, 1, key, shift + alt + ctrl + meta, 0);
+    if stroke.key != 0 {
+        w.down_keys[cast<i64>(msg.wparam % 256)] = stroke.key;
+        push_event(var events, 1, stroke.key, stroke.mods, 0);
     }
 }
 
-fn win_key_of(msg: WinMsg) -> i64 {
-    let vk = cast<i64>(msg.wparam);
+fn win_key_of(wparam: usize, lparam: i64) -> i64 {
+    let vk = cast<i64>(wparam);
     if vk == 32 {
         return 32;
     }
@@ -1194,7 +1224,7 @@ fn win_key_of(msg: WinMsg) -> i64 {
     if vk == 8 or vk == 9 or vk == 16 or vk == key_f11() {
         return vk;
     }
-    if vk == 46 {
+    if vk == cast<i64>(vk_delete()) {
         return key_delete();
     }
     if vk >= 37 and vk <= 40 {
@@ -1207,10 +1237,11 @@ fn win_key_of(msg: WinMsg) -> i64 {
     let state_at = win_mut_address_u8(var state_view);
     // SAFETY: state is 256 bytes.
     unsafe GetKeyboardState(state_at);
-    if state_view[18] < 128 {
-        state_view[17] = 0;
+    let alt_gr = state_view[cast<i64>(vk_menu())] >= 128;
+    if !alt_gr {
+        state_view[cast<i64>(vk_control())] = 0;
     }
-    let scan = cast<u32>((msg.lparam / 65536) % 256);
+    let scan = cast<u32>((lparam / 65536) % 256);
     // SAFETY: state is 256 bytes; typed has room for 4 UTF-16 units. flags 4 keeps the keyboard state unchanged.
     let n = unsafe ToUnicode(cast<u32>(vk), scan, state_at, win_mut_address_u16(var typed_view), 4, 4);
     if n == 1 and is_symbol(cast<i64>(typed_view[0])) {

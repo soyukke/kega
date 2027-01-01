@@ -88,7 +88,7 @@ def main():
     if problems:
         print(f"layout: 画面は ./kega states {given(game)} の頁で見られる (同じ状態の初めの画面)")
         if any(line.startswith("layout texts-over") for line in problems):
-            print("layout: 文言が engine の max_measured_texts() より多い。文言を減らすか、engine の上限を上げる (docs/code-notes.md の measure.kizu)")
+            print("layout: 文言が engine の max_measured_texts() より多い。文言を減らすか engine/kizu/engine/measure.kizu の max_measured_texts() を上げる")
         raise SystemExit("layout: 字か絵が重なっている・画面の外へ出ている。置き方を直すか、重ねてよい物は engine::allow_overlap で印を付ける")
 
 

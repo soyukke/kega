@@ -91,7 +91,7 @@ AI エージェントと一緒にゲームを作るうえで最大のボトル�
 ./kega verify my-game
 ```
 
-`./kega` だけを実行すると全コマンド一覧が表示されます。外のリポジトリにゲームを置き、`kega` を git submodule として固定して使うこともできます（`./kega/kega verify .`）。詳しくは [docs/guide.md](docs/guide.md) を参照してください。
+`./kega` だけを実行すると全コマンド一覧が表示されます。外のリポジトリにゲームを置き、`kega` を git submodule として固定して使うこともできます（`./kega/kega new .` で作り、`./kega/kega verify .` で確かめます）。詳しくは [docs/guide.md](docs/guide.md) を参照してください。
 
 ## アーキテクチャ
 

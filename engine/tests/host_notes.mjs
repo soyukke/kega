@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { bindKeyboard, bindInputFocus } from "../web/host.js";
+import { bindKeyboard, bindInputFocus, pressedButton } from "../web/host.js";
 import { ENGINE_NOTE_MIN, FEATURE_ON_NOTE, createHostNotes, isStageOverlayTarget, isStageSurface } from "../web/host-notes.js";
 import { textInput } from "../web/text-input.js";
 
@@ -360,6 +360,10 @@ test("letting go of Meta releases the keys whose keyup macOS browsers never send
   }), [[1, 90, 8], [11, 90]]);
 });
 
+test("only the main mouse button presses a button on the stage, as on Mac and Windows", () => {
+  assert.deepEqual([0, 1, 2].map((mouseButton) => pressedButton(mouseButton, () => 7)), [7, -1, -1]);
+});
+
 test("focus, blur and page visibility deliver a single input edge per transition", () => {
   const browser = new EventTarget();
   const tab = new EventTarget();
@@ -384,4 +388,21 @@ test("focus, blur and page visibility deliver a single input edge per transition
   tab.hidden = false;
   tab.dispatchEvent(new Event("visibilitychange"));
   assert.deepEqual(events, [[39, 0, 0, 0], [39, 1, 0, 0], [39, 0, 0, 0], [39, 1, 0, 0]]);
+});
+
+test("Backspace never takes the browser back to the previous page, held or not, and still edits a text field", () => {
+  const targetWindow = new EventTarget();
+  const sent = [];
+  const bound = { targetWindow, editor: textInput(() => {}), isCaptured: () => false, stage: {}, canvas: {}, layer: {}, watch: { guard: (_name, fn) => fn }, unlock: () => {}, send: (...args) => sent.push(args) };
+  bindKeyboard(bound);
+  const press = (target, repeat) => {
+    const event = Object.assign(new Event("keydown", { cancelable: true }), { code: "Backspace", key: "Backspace", repeat });
+    Object.defineProperty(event, "target", { value: target });
+    targetWindow.dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+  assert.equal(press({ tagName: "BODY" }, false), true);
+  assert.equal(press({ tagName: "BODY" }, true), true);
+  assert.deepEqual(sent, [[1, 8, 0]]);
+  for (const field of [{ tagName: "INPUT" }, { tagName: "TEXTAREA" }, { tagName: "DIV", isContentEditable: true }]) assert.equal(press(field, false), false);
 });

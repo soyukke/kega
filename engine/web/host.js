@@ -85,6 +85,7 @@ export function keyCode(event) {
 }
 
 const isUndoKey = (event, code) => (event.ctrlKey || event.metaKey) && (code === 89 || code === 90);
+const leavesPage = (event, code) => code === 8 && !event.target?.isContentEditable && !/^(INPUT|TEXTAREA)$/.test(event.target?.tagName);
 
 function meshFade(meshes, first, limit, hidden, opaque) {
   if (first < 0 || first >= limit || limit > meshes.length || hidden < 0 || opaque <= hidden) return false;
@@ -133,6 +134,8 @@ export function createTouchSlots(maxSlots = 8) {
     },
   };
 }
+
+export const pressedButton = (mouseButton, find) => (mouseButton === 0 ? find() : -1);
 
 // 指・マウス・ペンのどれかが変わった時に知らせる。指が主の端末では、触る前 (open) に指と知らせる。
 export function createPointerKind(matchMedia, send) {
@@ -185,10 +188,11 @@ export function bindKeyboard({ targetWindow, editor, takesKey = () => false, isC
     heldWithMeta.clear();
   }
   targetWindow.addEventListener("keydown", watch.guard("keydown", (event) => {
-    if (takesKey(event, true) || editor.takesKey(event, true) || (!isCaptured() && isStageOverlayTarget(event.target, stage, canvas, layer)) || event.repeat) return;
+    if (takesKey(event, true) || editor.takesKey(event, true) || (!isCaptured() && isStageOverlayTarget(event.target, stage, canvas, layer))) return;
     const code = keyCode(event);
     if (code === 0) return;
-    if (code === 32 || code === 13 || code === 9 || (code >= 37 && code <= 40) || isUndoKey(event, code)) event.preventDefault();
+    if (code === 32 || code === 13 || code === 9 || (code >= 37 && code <= 40) || isUndoKey(event, code) || leavesPage(event, code)) event.preventDefault();
+    if (event.repeat) return;
     const keyId = event.code || String(code);
     held.set(keyId, code);
     if (event.metaKey && code !== 16) heldWithMeta.add(keyId);
@@ -226,6 +230,9 @@ export function bindKeyboard({ targetWindow, editor, takesKey = () => false, isC
 //     (模型が描けるようになったら event_mesh_state を送る)。?record・?at・?verify は全部を読んでから始める。書かない種類は今まで通り始める前に全部読む),
 //   models?: (scene) => 模型 (ゲームの模型を three.js の scene に置く物。毎フレーム begin → place / mark → finish の順に呼ぶ。
 //     place(id, kind, x, y, z, yaw, pitch, roll, color, bits, value)、mark(id, a, b, c, d, e)。数は scene.kizu と同じ単位),
+//   assetBuffers?: (Uint8Array | null)[] (起動時に写しを保持し、wasm の engine::web_read_asset(id, offset, var dst) で読む。範囲外や null は 0 を返す),
+//   meshBundles?: { url, models, decode }[] (meshes と併用。url は meshes 基準、models は模型名の列、decode(Response) は名前→GLB の ArrayBuffer の Map を返す。
+//     同じ束の模型はすべて first.meshes の同じ側に揃え、重複させない。失敗時は個別の <名前>.glb を読む),
 //   onProgress?: ({ ratio, phase, loaded, total }) => void (起動の進み具合。ratio は 0..1 で減らず、最初のコマを描いた時に 1),
 //   maxPixelRatio?: 描く細かさ (devicePixelRatio) の上限 (1..4 に収める。既定 2。3 にすると 3 倍の画面で等倍に描くが、画素は 2 の 2.25 倍),
 //   image?: { width, height } (共有・保存の画像の画素。画像を作る間だけ舞台をこの大きさにする。書かなければ舞台の形のまま (imageSize)),
@@ -1999,7 +2006,7 @@ export async function start(config) {
     if (captured) return send(EVENT.pointerDown, ...middle(), event.button);
     const [x, y] = at(event);
     send(EVENT.pointerMove, x, y, 1);
-    const button = event.button === 1 ? -1 : buttonAt(x, y);
+    const button = pressedButton(event.button, () => buttonAt(x, y));
     if (button >= 0) send(EVENT.button, button);
     else {
       send(EVENT.pointerDown, x, y, event.button);

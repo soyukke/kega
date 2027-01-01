@@ -18,6 +18,7 @@ Chrome / Playwright WebKit の操作、Web の初回読み込み予算、Web の
 
 ルールは 1 つの JSON で、kind ごとに次を書く。どれも id・message (直し方) と、root (kega か game)・files・exclude (glob) を持つ。
   pattern    pattern (正規表現) がコードの行に出たら落とす (コメントと文字列は見ない)。bad と good (落ちる例と通る例) も書き、毎回確かめる
+             unless (正規表現) も書くと、files のどこかに unless の行があるゲームは落とさない (pattern を使うなら unless の扱いも要る、という組)。good は両方に当たる例にする
   fmt        kizu fmt で変わるファイルを落とす。exclude に書いたファイルが整ったら、exclude から消すよう落とす
   generated  command (game の dir で流す) を流して outputs が変わったら落とし、元に戻す
   command    command (game の dir で流す。root が kega なら kega の根で) が失敗したら、出力を添えて落とす。
@@ -163,13 +164,18 @@ def check_pattern(rule, game, excluded, say):
             return
     if not matched(rule["pattern"], rule["bad"]):
         say(rule["id"], f"bad の例が落ちない: {rule['bad']}")
-    if matched(rule["pattern"], rule["good"]):
-        say(rule["id"], f"good の例が落ちる: {rule['good']}")
+    unless = rule.get("unless")
+    if unless and matched(unless, rule["bad"]):
+        say(rule["id"], f"bad の例が unless に当たって落ちない: {rule['bad']}")
+    if matched(rule["pattern"], rule["good"]) != bool(unless) or (unless and not matched(unless, rule["good"])):
+        say(rule["id"], f"good の例が合わない: {rule['good']}")
     base, found, skip = targets(rule, game, excluded)
     if not found:
         if rule.get("optional"):
             return
         say(rule["id"], f"当たるファイルが無い: {rule['files']}")
+    if unless and any(matched(unless, line) for path in found if path not in skip for line in path.read_text().splitlines()):
+        return
     for path in found:
         if path in skip:
             continue
@@ -225,6 +231,62 @@ def check_fmt(rule, game, excluded, kizu, say, cache=None):
             record(path, done.returncode != 0 or done.stdout != path.read_bytes(), "整っているので exclude から消す")
     if before and pending:
         cache.finish(before, keys(pending), {**hits, **passed})
+
+
+def write_fmt(game, kizu):
+    real_kizu = os.environ.get("KEGA_KIZU") or kizu
+    ok = True
+    for _, rule in load_rules(game):
+        if rule.get("kind") != "fmt" or (rule.get("root") == "kega" and not game_dir(game).is_relative_to(ROOT)):
+            continue
+        _, found, skip = targets(rule, game, rule.get("exclude", []) + config_of(game).get("exclude", {}).get(rule["id"], []))
+        for path in found:
+            if path in skip:
+                continue
+            before = path.read_bytes()
+            done = subprocess.run([real_kizu, "fmt", "--write", str(path)], capture_output=True, text=True)
+            if done.returncode != 0:
+                ok = False
+                print(f"fmt: {place(path)}: {(done.stderr or done.stdout).strip()}", file=sys.stderr)
+            elif path.read_bytes() != before:
+                print(f"fmt: {place(path)}")
+    return ok
+
+
+SAMPLE_FILES = ("tests/app.mjs", "tests/core/state_test.kizu", "replays/*.json", "machines.json", "states.json")
+SAMPLE_RULES = "src/core/state.kizu"
+SAMPLE_STEPS = ("core", "test", "states", "replays", "trace", "mbt", "code")
+
+
+def sample_leftovers(game):
+    sample = ROOT / "games/hello"
+    folder = game_dir(game)
+    if folder.resolve() == sample.resolve():
+        return []
+    package = game.replace("-", "_")
+    names = sorted({"hello", game, package, package.replace("_", "")}, key=len, reverse=True)
+
+    def plain(path):
+        text = re.sub(r"(\.\./)+(kega/)?|\s", "", path.read_text(encoding="utf-8"))
+        return re.sub("|".join(map(re.escape, names)), "@", text, flags=re.I)
+
+    written = folder / SAMPLE_RULES
+    if not written.is_file() or plain(written) == plain(ROOT / "engine/template" / SAMPLE_RULES):
+        return []
+    left = []
+    for pattern in SAMPLE_FILES:
+        for path in sorted(folder.glob(pattern)):
+            name = path.relative_to(folder)
+            source = next((base / name for base in (ROOT / "engine/template", sample) if (base / name).is_file()), None)
+            if source and plain(source) == plain(path):
+                left.append(str(name))
+    return left
+
+
+def tell_leftovers(game):
+    left = sample_leftovers(game)
+    if left:
+        print("テンプレート (hello) のまま残っている検査ファイルがあり、ルール変更に追従できていない。自分のゲームに合わせて書き直すか不要なリプレイを消す (更新コマンドは tools/verify.py・tools/tla.py の先頭): " + "・".join(left))
 
 
 def check_generated(rule, game, say):
@@ -1308,13 +1370,29 @@ def glyphs_ok(game, lines):
     return ok
 
 
+def effects_without_wav(folder):
+    config = folder / "kega.json"
+    targets = json.loads(config.read_text(encoding="utf-8")).get("targets") if config.exists() else None
+    if targets is not None and "win" not in targets:
+        return []
+    audio = folder / "web" / "audio"
+    return [path.name for path in sorted(audio.glob("*.mp3")) if not path.name.startswith("bgm_") and not path.with_suffix(".wav").exists()]
+
+
+def effects_ok(game):
+    silent = effects_without_wav(game_dir(game))
+    if silent:
+        print(f"assets: {' '.join(silent)}: Windows の効果音は XAudio2 が .wav しか鳴らせず、tools/pack.py も bgm_ 以外の .mp3 を .pak に入れない。上の各ファイルと同名の .wav を web/audio/ に置くか、BGM ならファイル名を bgm_ で始める (Windows を出さないなら kega.json の targets から win を外す)")
+    return not silent
+
+
 def assets(game, headless):
     done = subprocess.run([headless, "assets"], capture_output=True, text=True)
     lines = [line for line in (done.stdout + done.stderr).splitlines() if line.strip()]
     for line in lines:
         if not line.startswith("glyph-"):
             print(line)
-    if not texts_ok(game) or not glyphs_ok(game, lines):
+    if not texts_ok(game) or not glyphs_ok(game, lines) or not effects_ok(game):
         return False
     if done.returncode == 0:
         print("assets: 素材は全部在る")
@@ -1733,6 +1811,8 @@ def _verify_all(raw_game, headless, kizu, version_ok, version_s, built_ok, ir_fi
         status = "ok" if ok else "FAIL"
         suffix = ", cached" if step in cache.hits else ""
         print(f"verify: {step} {status} ({secs} s{suffix})")
+    if any(not results[step][0] for step in order if step in SAMPLE_STEPS):
+        tell_leftovers(game)
     return all_ok
 
 
@@ -1755,6 +1835,8 @@ def main():
     if len(sys.argv) == 3 and sys.argv[1] == "ratchet":
         ratchet(named(sys.argv[2]))
         return
+    if len(sys.argv) == 4 and sys.argv[1] == "fmt":
+        sys.exit(0 if write_fmt(named(sys.argv[2]), sys.argv[3]) else 1)
     if len(sys.argv) == 3 and sys.argv[1] == "first-load":
         game = named(sys.argv[2])
         limit = config_of(game).get("budgets", {}).get("web_first_load_mb")
@@ -1773,6 +1855,8 @@ def main():
     if len(sys.argv) != 4 or sys.argv[1] not in ("rules", "core", "budgets", "states", "replays", "balance", "assets"):
         sys.exit(__doc__)
     done = {"rules": rules, "core": core, "budgets": budgets, "states": states, "replays": replays, "balance": balance, "assets": assets}[sys.argv[1]](named(sys.argv[2]), sys.argv[3])
+    if not done and sys.argv[1] == "core":
+        tell_leftovers(named(sys.argv[2]))
     sys.exit(0 if done else 1)
 
 

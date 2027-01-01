@@ -2,6 +2,8 @@
 """tools/dev_win.py のシーン解決・起動スクリプト生成・pak 差分スキップ・F8/F9 リモート信号回収を検証する。"""
 
 import base64
+import contextlib
+import io
 import json
 import subprocess
 import sys
@@ -21,7 +23,7 @@ class FakeTransport:
         self.events = []
         self.remote_hash = ""
         self.next_poll_stdout = b""
-        self.takes_next = True
+        self.switch_reply = b"SWITCHED"
         self.sent = {}
         self.closed = False
 
@@ -40,7 +42,7 @@ class FakeTransport:
             return subprocess.CompletedProcess([], 0, b"", b"")
         if "SWITCHED" in script:
             self.events.append("switch")
-            return subprocess.CompletedProcess([], 0, b"SWITCHED" if self.takes_next else b"", b"")
+            return subprocess.CompletedProcess([], 0, self.switch_reply, b"")
         if "BM:" in script and "RESTART" in script:
             out = self.next_poll_stdout
             self.next_poll_stdout = b""
@@ -203,11 +205,15 @@ def main():
         assert settings["KEGA_DEV_AT"] == "7" and settings["KEGA_DEV_PAUSED"] == "1", settings
         assert settings["KEGA_DEV_PLAY"].endswith("\\seek.play"), settings
 
-        transport.events.clear()
-        transport.takes_next = False
-        runner.switch()
-        assert transport.events[2:] == ["switch", "scp:seek.play", "stop", "scp:run.cmd"], transport.events
-        transport.takes_next = True
+        for reply, hinted in ((b"IGNORED", True), (b"", False)):
+            transport.events.clear()
+            transport.switch_reply = reply
+            told = io.StringIO()
+            with contextlib.redirect_stdout(told):
+                runner.switch()
+            assert transport.events[2:] == ["switch", "scp:seek.play", "stop", "scp:run.cmd"], transport.events
+            assert (dev_win.SWITCH_HINT in told.getvalue()) == hinted, told.getvalue()
+        transport.switch_reply = b"SWITCHED"
 
         scene_payload = f"scene {bm_entry['id']}\n"
         scene_b64 = base64.b64encode(scene_payload.encode("utf-8")).decode("ascii")

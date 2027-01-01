@@ -19,7 +19,7 @@ kega で「AI が変更 → 検査 → 見つけたミスをルールにする�
 - [ ] K14 Windows の実機で確かめる: 同梱のフォント、ウィンドウ、効果音 (今は build まで)
 - [ ] K15 Windows: 起動時に一瞬出るコンソール、大きさを変える時に固まる
 - [ ] K16 開発ウィンドウを hello・tilt にも入れる、Windows にも入れる
-- [~] K17 ゲームを kega の外に置けるようにする (コマンドとツールがフォルダを受け、中に置いた kega のバージョンで build する)。残り: 外のゲームで Roblox の `lint` を確かめる、`new` で外に作る
+- [~] K17 ゲームを kega の外に置けるようにする (コマンドとツールがフォルダを受け、中に置いた kega のバージョンで build し、`./kega/kega new .` で直接作れる)。残り: 外のゲームで Roblox の lint を確かめる
 - [x] K18 Web の標準テキスト欄から確定した本文と送信操作を別々に受け取る (#64)
 - [x] K19 Web の非同期 POST の結果を入力として受け取り、記録した tick で再生できるようにする (#65)
 - [x] K20 Overlay で 1 フレームに 4096 項目を扱う (#51)
@@ -131,3 +131,5 @@ kega で「AI が変更 → 検査 → 見つけたミスをルールにする�
 - [x] K123 Web で `set_sun` と `set_sky` を毎フレーム少しずつ動かした時の、映り込みの環境マップの作り直しを減らす (#240。`set_sun` を呼ばない絵は 1 画素も変わらない。検査は `engine/tests/sun_path`)
 - [x] K124 アプリのアイコンが無い検査のゲーム (reflect・mesh_wear・shaders・glow_broken・short_shadow) の `--windows` が build で落ちるのを直す。アイコンの用意は `engine/tests/win_build.py` の 1 か所にし、直に build する書き方はルール `tests-win-build` が落とす
 - [x] K125 glb と `mesh_data` の形が同じ番号にある時、Web だけコードの形を描くのを直し、Mac・Windows と同じく glb を先にする (検査は `engine/tests/mesh_wear`、`--windows` で Windows 機も)
+- [ ] K126 verify の layout 検査がボタンの四角 (set_button のある rect 等) を見ず、文字がボタンの下に隠れても通るのを直す
+- [ ] K127 入力記号の定義が core・app の read_log / app_input・headless・tests に散らばり、read_log が未知の文字や上限 256 超過を黙って捨て、コマンドと同じ綴りの入力列 (app・card など) が headless でコマンドに取られるのを、1 か所の表と明示エラーにまとめる

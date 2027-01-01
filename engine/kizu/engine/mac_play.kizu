@@ -82,6 +82,21 @@ pub struct PlayStep {
     pub next: i64,
 }
 
+pub fn play_hit(step: PlayStep, frame: Frame) -> PlayStep {
+    var hit = PlayStep { kind: step.kind, a: step.a, b: step.b, c: step.c, d: step.d, from: step.from, to: step.to, next: step.next };
+    if step.a != event_pointer_down() or step.d != pointer_main() {
+        return hit;
+    }
+    let button = overlay_button_at(frame.overlay, step.b, step.c);
+    if button >= 0 {
+        hit.a = event_button();
+        hit.b = button;
+        hit.c = 0;
+        hit.d = 0;
+    }
+    return hit;
+}
+
 pub fn play_begin(path: []u8, first: i64) -> PlayError!Play {
     let allocator = mem::page_allocator();
     let io = std::io::blocking();
@@ -119,6 +134,10 @@ pub fn play_begin(path: []u8, first: i64) -> PlayError!Play {
         if k + 1 < std::process::arg_count() {
             value = try std::process::arg(k + 1);
         }
+        var high: []u8 = "";
+        if k + 2 < std::process::arg_count() {
+            high = try std::process::arg(k + 2);
+        }
         if mem::equal_bytes(word, "type") {
             if !(try type_keys(var text, value, gap)) {
                 print("play: 読めないキー:");
@@ -126,6 +145,41 @@ pub fn play_begin(path: []u8, first: i64) -> PlayError!Play {
                 failed = true;
             }
             k = k + 2;
+        } else if !play_has_numbers(word, value, high) {
+            print("play: 数が足りないか、舞台の外:");
+            print(word);
+            failed = true;
+            k = std::process::arg_count();
+        } else if mem::equal_bytes(word, "click") or mem::equal_bytes(word, "rclick") {
+            var button = pointer_main();
+            if mem::equal_bytes(word, "rclick") {
+                button = pointer_second();
+            }
+            let x = play_number(value);
+            let y = play_number(high);
+            if text.len() == 0 {
+                try play_line(var text, "frames", 1, -1, -1, -1);
+            }
+            try play_line(var text, "event", event_pointer_move(), x, y, 1);
+            try play_line(var text, "event", event_pointer_down(), x, y, button);
+            try play_line(var text, "frames", 1, -1, -1, -1);
+            try play_line(var text, "event", event_pointer_move(), x, y, 0);
+            try play_line(var text, "event", event_pointer_up(), x, y, button);
+            try play_line(var text, "frames", gap, -1, -1, -1);
+            k = k + 3;
+        } else if mem::equal_bytes(word, "hold") {
+            let stroke = read_stroke(value, 0);
+            if stroke.used == 0 or stroke.used != mem::len(value) {
+                print("play: 読めないキー:");
+                print(value);
+                failed = true;
+            } else {
+                try play_line(var text, "event", event_key(), stroke.code, stroke.mods, 0);
+                try play_line(var text, "frames", play_number(high), -1, -1, -1);
+                try play_line(var text, "event", event_key_up(), stroke.code, 0, 0);
+                try play_line(var text, "frames", gap, -1, -1, -1);
+            }
+            k = k + 3;
         } else if mem::equal_bytes(word, "gap") {
             gap = play_number(value);
             try play_line(var text, "gap", gap, -1, -1, -1);
@@ -143,10 +197,6 @@ pub fn play_begin(path: []u8, first: i64) -> PlayError!Play {
             try play_line(var text, "frames", gap, -1, -1, -1);
             k = k + 2;
         } else if mem::equal_bytes(word, "pixels") {
-            var high: []u8 = "";
-            if k + 2 < std::process::arg_count() {
-                high = try std::process::arg(k + 2);
-            }
             try play_line(var text, "event", event_stage_pixels(), play_number(value), play_number(high), 0);
             k = k + 3;
         } else if mem::equal_bytes(word, "pad") {
@@ -168,10 +218,12 @@ pub fn play_begin(path: []u8, first: i64) -> PlayError!Play {
             print("play: 知らない動き:");
             print(word);
             failed = true;
-            k = k + 1;
+            k = std::process::arg_count();
         }
     }
-    if !failed {
+    if failed {
+        play_moves();
+    } else {
         let all = text.as_bytes();
         if !play_save(path, all) {
             print("play: 記録を書けない");
@@ -273,51 +325,135 @@ fn play_number(text: []u8) -> i64 {
     return v;
 }
 
+fn play_moves() -> void {
+    print("使える動き:");
+    print("  new / gap <f> / wait <f|秒s> / pixels <幅> <高さ> / shot <出力.png>");
+    print("  text (画面の文字を x y の順で出す。そのまま click に渡せる)");
+    print("  type <キー> / hold <キー> <f>   (<CR> <Esc> <BS> <Del> <Tab> <Left>.. 修飾 <C-z> <D-z> <A-x> <S-Left>)");
+    print("  click <x> <y> / rclick <x> <y>  (舞台座標: 高さ 1000・左上 0,0。ボタン上は event_button) / button <番号> / pad <番号>");
+    print("例: ./kega play <ゲーム> build/p.play new type \"<CR>\" click 400 500 wait 1s shot build/a.png text");
+}
+
+fn play_has_digit(text: []u8) -> bool {
+    for 0..mem::len(text) |i| {
+        if text[i] >= 48 and text[i] <= 57 {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn play_has_numbers(word: []u8, first: []u8, second: []u8) -> bool {
+    if mem::equal_bytes(word, "click") or mem::equal_bytes(word, "rclick") {
+        return play_has_digit(first) and play_has_digit(second) and play_number(first) <= play_aspect() and play_number(second) <= 1000;
+    }
+    if mem::equal_bytes(word, "pixels") {
+        return play_has_digit(first) and play_has_digit(second);
+    }
+    if mem::equal_bytes(word, "hold") {
+        return play_has_digit(second);
+    }
+    if mem::equal_bytes(word, "gap") or mem::equal_bytes(word, "wait") or mem::equal_bytes(word, "button") or mem::equal_bytes(word, "pad") {
+        return play_has_digit(first);
+    }
+    return true;
+}
+
 fn type_keys(var text: std::string::String, keys: []u8, gap: i64) -> PlayError!bool {
     let length = mem::len(keys);
     var k = 0;
     while k < length {
-        var code = 0;
-        var shift = 0;
-        var used = 1;
-        let ch = cast<i64>(keys[k]);
-        if ch == 60 {
-            var end = k + 1;
-            while end < length and keys[end] != 62 {
-                end = end + 1;
-            }
-            if end >= length {
-                return false;
-            }
-            code = named_key(keys[k + 1..end]);
-            if code == 0 {
-                return false;
-            }
-            used = end - k + 1;
-        } else if ch >= 97 and ch <= 122 {
-            code = ch - 32;
-        } else if (ch >= 65 and ch <= 90) {
-            code = ch;
-            shift = 1;
-        } else if ch >= 48 and ch <= 57 {
-            code = ch;
-        } else if ch == 32 {
-            code = key_space();
-        } else if ch >= 33 and ch <= 126 and !(ch >= 37 and ch <= 40) {
-            code = ch;
-            if !is_plain_symbol(ch) {
-                shift = 1;
-            }
-        } else {
+        let stroke = read_stroke(keys, k);
+        if stroke.used == 0 {
             return false;
         }
-        try play_line(var text, "event", event_key(), code, shift, 0);
+        try play_line(var text, "event", event_key(), stroke.code, stroke.mods, 0);
         if gap > 0 {
-            try play_line(var text, "frames", gap, -1, -1, -1);
+            try play_line(var text, "frames", 1, -1, -1, -1);
         }
-        k = k + used;
+        try play_line(var text, "event", event_key_up(), stroke.code, 0, 0);
+        if gap > 1 {
+            try play_line(var text, "frames", gap - 1, -1, -1, -1);
+        }
+        k = k + stroke.used;
     }
     return true;
+}
+
+struct Stroke {
+    code: i64,
+    mods: i64,
+    used: i64,
+}
+
+fn read_stroke(keys: []u8, at: i64) -> Stroke {
+    let length = mem::len(keys);
+    if at >= length {
+        return Stroke { code: 0, mods: 0, used: 0 };
+    }
+    if keys[at] != 60 {
+        return plain_stroke(keys[at]);
+    }
+    var end = at + 1;
+    while end < length and keys[end] != 62 {
+        end = end + 1;
+    }
+    if end >= length {
+        return Stroke { code: 0, mods: 0, used: 0 };
+    }
+    var shift = false;
+    var alt = false;
+    var ctrl = false;
+    var meta = false;
+    var from = at + 1;
+    while end - from > 2 and keys[from + 1] == 45 {
+        let sign = keys[from];
+        if sign == 83 {
+            shift = true;
+        } else if sign == 65 {
+            alt = true;
+        } else if sign == 67 {
+            ctrl = true;
+        } else if sign == 68 {
+            meta = true;
+        } else {
+            return Stroke { code: 0, mods: 0, used: 0 };
+        }
+        from = from + 2;
+    }
+    var code = named_key(keys[from..end]);
+    if code == 0 and end - from == 1 {
+        let plain = plain_stroke(keys[from]);
+        code = plain.code;
+        shift = shift or key_has_shift(plain.mods);
+    }
+    if code == 0 {
+        return Stroke { code: 0, mods: 0, used: 0 };
+    }
+    return Stroke { code: code, mods: key_mods(shift, alt, ctrl, meta), used: end - at + 1 };
+}
+
+fn plain_stroke(byte: u8) -> Stroke {
+    let ch = cast<i64>(byte);
+    if ch >= 97 and ch <= 122 {
+        return Stroke { code: ch - 32, mods: 0, used: 1 };
+    }
+    if ch >= 65 and ch <= 90 {
+        return Stroke { code: ch, mods: 1, used: 1 };
+    }
+    if ch >= 48 and ch <= 57 {
+        return Stroke { code: ch, mods: 0, used: 1 };
+    }
+    if ch == 32 {
+        return Stroke { code: key_space(), mods: 0, used: 1 };
+    }
+    if ch >= 33 and ch <= 126 and !(ch >= 37 and ch <= 40) {
+        if is_plain_symbol(ch) {
+            return Stroke { code: ch, mods: 0, used: 1 };
+        }
+        return Stroke { code: ch, mods: 1, used: 1 };
+    }
+    return Stroke { code: 0, mods: 0, used: 0 };
 }
 
 fn is_plain_symbol(ch: i64) -> bool {
@@ -345,6 +481,12 @@ fn named_key(name: []u8) -> i64 {
     }
     if mem::equal_bytes(name, "BS") {
         return key_backspace();
+    }
+    if mem::equal_bytes(name, "Del") {
+        return key_delete();
+    }
+    if mem::equal_bytes(name, "Tab") {
+        return key_tab();
     }
     if mem::equal_bytes(name, "Left") {
         return key_left();
@@ -511,9 +653,9 @@ fn show_text(it: Overlay, texts: Words, frames: i64) -> PlayError!void {
         }
         var row = std::string::new_alloc(allocator);
         defer row.deinit(allocator);
-        try append_number(var row, cast<i64>(entries.y[entry]));
-        try row.append_byte_alloc(allocator, 32);
         try append_number(var row, cast<i64>(entries.x[entry]));
+        try row.append_byte_alloc(allocator, 32);
+        try append_number(var row, cast<i64>(entries.y[entry]));
         try row.append_byte_alloc(allocator, 32);
         let bytes = buffer.as_bytes();
         for 0..length |j| {

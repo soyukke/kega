@@ -23,11 +23,12 @@ pub struct Config {
 
 fn usage() -> void {
     print("使い方: ./kega <命令> [ゲーム] [引数...]   (ゲームは games/ の下の名前か、外に置いたゲームのフォルダ)");
-    print("  new <名前>                         2 層分離テンプレート (src/core/ + src/game/ + tests/core/) で新しいゲームを作る");
+    print("  new <名前|.>                       2 層分離テンプレート (src/core/ + src/game/ + tests/core/) で作る (外部ゲームは submodule の ./kega/kega new .)");
     print("  check                              手元の kizu が固定した版か確かめる");
-    print("  build <ゲーム> [web|native|luau|roblox|mac|win]  作る (省略時は web。mac は build/<ゲーム>.app、win は build/<ゲーム>-win)");
-    print("  run <ゲーム> [引数...]               headless (native) で動かす (引数はゲームの headless へ)");
-    print("  play <ゲーム> <記録> [動き...]      止めた画面を見ながら遊ぶ (AI 用。new・type・gap・wait・button・shot・text。engine の mac_play.kizu)");
+    print("  build <ゲーム> [web|native|luau|roblox|mac|win]  作る (省略時は web。mac は build/<ゲーム>.app、win は build/<ゲーム>-win/<ゲーム>.exe + .pak と build/<ゲーム>-win-cli.exe)");
+    print("  run <ゲーム> [引数...]               headless (native) で動かす (ウィンドウ無しの画面確認は shot <出力.png> <入力列> <tick>、開発ウィンドウは window)");
+    print("  play <ゲーム> <記録> [動き...]      止めた画面を見ながら遊ぶ (AI 用。new・type・hold・click・rclick・gap・wait・button・pad・pixels・shot・text)");
+    print("  fmt <ゲーム>                         fmt-game (kega 本体なら fmt-engine も) が見る .kizu をその場で整える");
     print("  serve <ゲーム>                       Web 版を http://localhost:<kega.json の port> で配信する");
     print("  dev <ゲーム> [--port <番号>] [--win <ssh-host>]  開発シェル (?dev) / Windows 実機 (ssh) での監視・再ビルド・場面ジャンプ");
     print("  test <ゲーム>                        kega.json の tests を全部回す (native・wasm と、targets に roblox があれば Luau を作ってから)");
@@ -148,6 +149,9 @@ pub fn main() -> CliError!std::process::ExitStatus {
         usage();
         return std::process::ExitStatus::Failure;
     }
+    if mem::equal_bytes(command, "play") and !(try has_play(io, allocator, game)) {
+        return std::process::ExitStatus::Failure;
+    }
     if mem::equal_bytes(command, "run") or mem::equal_bytes(command, "play") {
         // WHY: 入力ソース・アセットが未変更なら再ビルドを飛ばして即実行する。
         if !(try build_native_if(allocator, game, false)) {
@@ -165,6 +169,14 @@ pub fn main() -> CliError!std::process::ExitStatus {
             try shell.word(allocator, try std::process::arg(k));
             k = k + 1;
         }
+        return status(try shell.run(io));
+    }
+    if mem::equal_bytes(command, "fmt") {
+        var shell = new_shell(allocator);
+        defer shell.deinit(allocator);
+        try shell.raw(allocator, "python3 tools/verify.py fmt");
+        try shell.word(allocator, name);
+        try shell.word(allocator, kizu());
         return status(try shell.run(io));
     }
     if mem::equal_bytes(command, "serve") {
@@ -227,6 +239,18 @@ pub fn main() -> CliError!std::process::ExitStatus {
     }
     usage();
     return std::process::ExitStatus::Failure;
+}
+
+fn has_play(io: Io, allocator: Allocator, game: Game) -> CliError!bool {
+    var shell = new_shell(allocator);
+    defer shell.deinit(allocator);
+    let dir = game.dir.as_bytes();
+    try shell.assign(allocator, "d", dir);
+    let script =
+        \\grep -rq 'play_begin(' "$d/src" || { echo 'このゲームには play が無い (対応するには games/hello の src/desktop/desktop.kizu の play と src/headless/headless.kizu の "play" を参考に足す)' >&2; exit 1; }
+    ;
+    try shell.raw(allocator, script);
+    return try shell.run(io);
 }
 
 fn status(ok: bool) -> std::process::ExitStatus {
@@ -569,11 +593,23 @@ fn build_native_if(allocator: Allocator, game: Game, force: bool) -> CliError!bo
     try shell.word(allocator, headless);
     try shell.word(allocator, dir);
     try shell.raw(allocator, ">&2");
-    if !(try shell.run(io)) {
+    if !(try shell.run(io)) or !(try widen_stack(io, allocator, dir, headless)) {
         return false;
     }
     try manifest_write(io, mpath_bytes, digest_bytes);
     return true;
+}
+
+fn widen_stack(io: Io, allocator: Allocator, dir: []u8, headless: []u8) -> CliError!bool {
+    var shell = new_shell(allocator);
+    defer shell.deinit(allocator);
+    try shell.assign(allocator, "d", dir);
+    try shell.assign(allocator, "b", headless);
+    let script =
+        \\[ "$(uname)" != Darwin ] || { python3 tools/mac_stack.py "$d" "$b" && codesign --force --sign - "$b" 2>/dev/null; } || { rm -f "$b"; exit 1; }
+    ;
+    try shell.raw(allocator, script);
+    return try shell.run(io);
 }
 
 fn build_browser_wasm() -> []u8 {
@@ -1253,17 +1289,29 @@ fn ends_with(bytes: []u8, tail: []u8) -> bool {
     return mem::equal_bytes(bytes[n - m..n], tail);
 }
 
-fn new_game(io: Io, allocator: Allocator, name: []u8) -> CliError!bool {
+fn new_game(io: Io, allocator: Allocator, given: []u8) -> CliError!bool {
+    let outside = is_folder(given);
+    let name = given[name_start(given)..mem::len(given)];
     if !valid_name(name) {
         try std::io::write_stderr_line(io, "名前は小文字の英字で始め、小文字の英字・数字・- だけにする (例: my-game)");
         return false;
     }
     var to = string::new_alloc(allocator);
     defer to.deinit(allocator);
-    try to.append_bytes_alloc(allocator, "games/");
-    try to.append_bytes_alloc(allocator, name);
+    try append_game_dir(allocator, var to, given);
     let to_bytes = to.as_bytes();
-    if try std::fs::exists(io, to_bytes) {
+    if outside {
+        var config = try join2(allocator, to_bytes, "/kega.json");
+        defer config.deinit(allocator);
+        var source = try join2(allocator, to_bytes, "/src");
+        defer source.deinit(allocator);
+        let config_bytes = config.as_bytes();
+        let source_bytes = source.as_bytes();
+        if (try std::fs::exists(io, config_bytes)) or (try std::fs::exists(io, source_bytes)) {
+            try std::io::write_stderr_line(io, "このフォルダにはすでに kega.json か src/ があるため、上書きを避けて中止した (新しいフォルダで作るか、既存ファイルを片付けてから ./kega/kega new . を実行する)。");
+            return false;
+        }
+    } else if try std::fs::exists(io, to_bytes) {
         var message = string::new_alloc(allocator);
         defer message.deinit(allocator);
         try message.append_bytes_alloc(allocator, to_bytes);
@@ -1272,7 +1320,7 @@ fn new_game(io: Io, allocator: Allocator, name: []u8) -> CliError!bool {
         try std::io::write_stderr_line(io, message_bytes);
         return false;
     }
-    var names = try new_names(allocator, name);
+    var names = try new_names(allocator, name, outside);
     defer names.deinit(allocator);
     try copy_tree(io, allocator, "games/hello", to_bytes, names);
     var old_world = try join2(allocator, to_bytes, "/src/game/world.kizu");
@@ -1290,37 +1338,57 @@ fn new_game(io: Io, allocator: Allocator, name: []u8) -> CliError!bool {
         \\find "$d/src" "$d/tests" -name '*.kizu' | while read -r f; do "$k" fmt --write "$f" || exit 1; done
     ;
     try tidy.raw(allocator, tidy_script);
+    if outside {
+        try tidy.raw(allocator, "&&");
+        try tidy.raw(allocator, outside_files());
+    }
     if !(try tidy.run(io)) {
         return false;
     }
     var done = string::new_alloc(allocator);
     defer done.deinit(allocator);
     try done.append_bytes_alloc(allocator, to_bytes);
-    try done.append_bytes_alloc(allocator, " を作った (2 層分離テンプレート)。状態遷移コアは src/core/state.kizu、単体テストは tests/core/state_test.kizu、描画と入力変換は src/game/。次は:");
+    try done.append_bytes_alloc(allocator, " を作った (2 層分離テンプレート)。");
     let done_bytes = done.as_bytes();
     print(done_bytes);
-    var core_line = string::new_alloc(allocator);
-    defer core_line.deinit(allocator);
-    try core_line.append_bytes_alloc(allocator, "  ./kega verify --core ");
-    try core_line.append_bytes_alloc(allocator, name);
-    try core_line.append_bytes_alloc(allocator, "   engine 非リンクでコア層だけ高速検証する");
-    let core_bytes = core_line.as_bytes();
-    print(core_bytes);
-    var serve_line = string::new_alloc(allocator);
-    defer serve_line.deinit(allocator);
-    try serve_line.append_bytes_alloc(allocator, "  ./kega serve ");
-    try serve_line.append_bytes_alloc(allocator, name);
-    try serve_line.append_bytes_alloc(allocator, "   Web 版を開く (ポートは kega.json の port)");
-    let serve_bytes = serve_line.as_bytes();
-    print(serve_bytes);
-    var test_line = string::new_alloc(allocator);
-    defer test_line.deinit(allocator);
-    try test_line.append_bytes_alloc(allocator, "  ./kega test ");
-    try test_line.append_bytes_alloc(allocator, name);
-    try test_line.append_bytes_alloc(allocator, "    native・Web・Roblox (Luau) で同じに動くか確かめる");
-    let test_bytes = test_line.as_bytes();
-    print(test_bytes);
+    print("書き換える場所:");
+    print("  src/core/state.kizu (純粋な状態遷移) / tests/core/state_test.kizu (単体テスト) / src/game/ (入力・描画・音) / src/headless/headless.kizu (State の項目を変えた時)");
+    print("  題名はゲームの名前にしてある: src/game/text.kizu の title・kega.json の title・web/index.html の <title>");
+    print("見本 (hello) 専用の検査ファイル (自分のルールに変えると verify で落ちるので合わせて更新する):");
+    print("  tests/app.mjs・tests/core/state_test.kizu・replays/*.json・machines.json・states.json・dev/");
+    print("よく使うコマンド:");
+    var tool: []u8 = "./kega";
+    var target = name;
+    if outside {
+        tool = "./kega/kega";
+        target = ".";
+    }
+    try new_hint(allocator, tool, " verify --core ", target, "   コア層だけ高速検証 (engine 非リンク)");
+    try new_hint(allocator, tool, " verify ", target, "   全検査");
+    try new_hint(allocator, tool, " fmt ", target, "   整形");
+    try new_hint(allocator, tool, " serve ", target, "   Web 版を開く (ポートは kega.json の port)");
     return true;
+}
+
+fn new_hint(allocator: Allocator, tool: []u8, command: []u8, target: []u8, what: []u8) -> CliError!void {
+    var line = string::new_alloc(allocator);
+    defer line.deinit(allocator);
+    try line.append_bytes_alloc(allocator, "  ");
+    try line.append_bytes_alloc(allocator, tool);
+    try line.append_bytes_alloc(allocator, command);
+    try line.append_bytes_alloc(allocator, target);
+    try line.append_bytes_alloc(allocator, what);
+    let bytes = line.as_bytes();
+    print(bytes);
+    return;
+}
+
+fn outside_files() -> []u8 {
+    return
+        \\n="$(basename "$d")";
+        \\[ -e "$d/.gitignore" ] || cp engine/outside/gitignore.txt "$d/.gitignore" || exit 1;
+        \\[ -e "$d/AGENTS.md" ] || sed "s/<名前>/$n/g" engine/outside/agents.txt > "$d/AGENTS.md"
+    ;
 }
 
 fn valid_name(name: []u8) -> bool {
@@ -1343,6 +1411,7 @@ pub struct Names {
     pub kebab: string::String,
     pub package: string::String,
     pub pascal: string::String,
+    pub outside: bool,
 }
 
 fn (move self: Names) deinit(allocator: Allocator) -> void {
@@ -1352,7 +1421,7 @@ fn (move self: Names) deinit(allocator: Allocator) -> void {
     return;
 }
 
-fn new_names(allocator: Allocator, name: []u8) -> CliError!Names {
+fn new_names(allocator: Allocator, name: []u8, outside: bool) -> CliError!Names {
     var kebab = try string::from_bytes_alloc(allocator, name);
     errdefer kebab.deinit(allocator);
     var package = string::new_alloc(allocator);
@@ -1375,7 +1444,7 @@ fn new_names(allocator: Allocator, name: []u8) -> CliError!Names {
             upper = false;
         }
     }
-    return Names { kebab: move kebab, package: move package, pascal: move pascal };
+    return Names { kebab: move kebab, package: move package, pascal: move pascal, outside: outside };
 }
 
 fn copy_tree(io: Io, allocator: Allocator, from: []u8, to: []u8, names: Names) -> CliError!void {
@@ -1462,10 +1531,22 @@ fn rename(allocator: Allocator, text: []u8, names: Names, use_package: bool) -> 
     let n = mem::len(text);
     var k = 0;
     while k < n {
-        if starts_at(text, k, "hello::") {
+        if names.outside and starts_at(text, k, "../../../") {
+            try out.append_bytes_alloc(allocator, "../kega/");
+            k = k + 9;
+        } else if names.outside and starts_at(text, k, "../../") {
+            try out.append_bytes_alloc(allocator, "kega/");
+            k = k + 6;
+        } else if starts_at(text, k, "hello::") {
             try out.append_bytes_alloc(allocator, package);
             try out.append_bytes_alloc(allocator, "::");
             k = k + 7;
+        } else if starts_at(text, k, "ハロー怪我") {
+            try out.append_bytes_alloc(allocator, pascal);
+            k = k + mem::len("ハロー怪我");
+        } else if starts_at(text, k, "Hello Kega") {
+            try out.append_bytes_alloc(allocator, pascal);
+            k = k + 10;
         } else if starts_at(text, k, "Hello") and !word_goes_on(text, k + 5) {
             try out.append_bytes_alloc(allocator, pascal);
             k = k + 5;
