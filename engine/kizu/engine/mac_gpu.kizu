@@ -2550,23 +2550,45 @@ fn shader_source() -> []u8 {
         \\  return float4(open);
         \\}
         \\
+        \\float3 mended(float3 c) {
+        \\  uint3 bits = as_type<uint3>(c);
+        \\  return select(as_type<float3>(min(bits, uint3(0x46800000u))), float3(0.0), bits > 0x7f800000u);
+        \\}
+        \\
+        \\float3 mended_at(texture2d<float> map, float2 uv) {
+        \\  constexpr sampler even(filter::linear, address::clamp_to_edge);
+        \\  float3 c = map.sample(even, uv).rgb;
+        \\  if (all(as_type<uint3>(c) <= 0x45800000u)) { return c; }
+        \\  int2 last = int2(map.get_width(), map.get_height()) - 1;
+        \\  float2 at = uv * float2(last + 1) - 0.5;
+        \\  float2 first = floor(at);
+        \\  c = float3(0.0);
+        \\  for (int k = 0; k < 4; k++) {
+        \\    int2 go = int2(k & 1, k >> 1);
+        \\    float2 w = mix(1.0 - (at - first), at - first, float2(go));
+        \\    c += w.x * w.y * mended(map.read(uint2(clamp(int2(first) + go, int2(0), last))).rgb);
+        \\  }
+        \\  return c;
+        \\}
+        \\
         \\// にじみの 1 段: 元の絵を 1 方向にぼかす (way: 1 画素の向きと大きさ・半径・しきい値。しきい値が 0 以上なら、明るい所だけを通す)。
-        \\float3 bright(float3 c, float threshold, constant Uni& u) {
-        \\  if (threshold < 0.0) { return c; }
+        \\float3 bright(texture2d<float> map, float2 uv, float threshold, constant Uni& u) {
+        \\  constexpr sampler even(filter::linear, address::clamp_to_edge);
+        \\  if (threshold < 0.0) { return map.sample(even, uv).rgb; }
+        \\  float3 c = mended_at(map, uv);
         \\  if (u.haze.w > 0.5) { return min(c * max(smoothstep(u.glowset.z, u.glowset.z + u.glowset.w, max(c.r, max(c.g, c.b))), u.glowset.y), float3(12.0)); }
         \\  return c * smoothstep(threshold, threshold + 0.01, dot(c, float3(0.2126, 0.7152, 0.0722)));
         \\}
         \\
         \\fragment float4 blur_fragment(SkyOut in [[stage_in]], constant Uni& u [[buffer(0)]], constant float4& way [[buffer(1)]], texture2d<float> source_map [[texture(0)]]) {
-        \\  constexpr sampler even(filter::linear, address::clamp_to_edge);
         \\  float2 uv = in.ndc * float2(0.5, -0.5) + 0.5;
         \\  float sigma = way.z;
         \\  float sum = 0.39894 / sigma;
-        \\  float3 color = bright(source_map.sample(even, uv).rgb, way.w, u) * sum;
+        \\  float3 color = bright(source_map, uv, way.w, u) * sum;
         \\  for (int i = 1; i < int(way.z); i++) {
         \\    float x = float(i);
         \\    float w = 0.39894 * exp(-0.5 * x * x / (sigma * sigma)) / sigma;
-        \\    color += (bright(source_map.sample(even, uv + way.xy * x).rgb, way.w, u) + bright(source_map.sample(even, uv - way.xy * x).rgb, way.w, u)) * w;
+        \\    color += (bright(source_map, uv + way.xy * x, way.w, u) + bright(source_map, uv - way.xy * x, way.w, u)) * w;
         \\    sum += 2.0 * w;
         \\  }
         \\  return float4(color / sum, 1.0);
@@ -2580,8 +2602,14 @@ fn shader_source() -> []u8 {
         \\  float2 uv = in.ndc * float2(0.5, -0.5) + 0.5;
         \\  float3 color = float3(0.0);
         \\  for (int i = -4; i <= 4; i++) {
-        \\    float3 c = source_map.sample(even, uv + way.xy * float(i)).rgb;
-        \\    if (way.z > 0.5 && way.z < 1.5) { c /= 1.0 + dot(c, luma); }
+        \\    float2 q = uv + way.xy * float(i);
+        \\    float3 c;
+        \\    if (way.z > 0.5 && way.z < 1.5) {
+        \\      c = mended_at(source_map, q);
+        \\      c /= 1.0 + dot(c, luma);
+        \\    } else {
+        \\      c = source_map.sample(even, q).rgb;
+        \\    }
         \\    color += c * taps[abs(i)];
         \\  }
         \\  if (way.z > 1.5) {
@@ -2600,7 +2628,7 @@ fn shader_source() -> []u8 {
         \\  for (int y = -1; y <= 2; y++) {
         \\    for (int x = -1; x <= 2; x++) {
         \\      float w = (x == 0 || x == 1) && (y == 0 || y == 1) ? 1.25 : 0.25;
-        \\      sum += w * rint(source_map.read(uint2(clamp(at + int2(x, y), int2(0), last))).rgb);
+        \\      sum += w * rint(mended(source_map.read(uint2(clamp(at + int2(x, y), int2(0), last))).rgb));
         \\    }
         \\  }
         \\  float3 c = sum / 2046.0;
