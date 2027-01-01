@@ -3963,46 +3963,6 @@ fn part_fill(models: Models, scene: Scene, i: i64, k: i64, compat: bool, var par
     part_fill_indexed(models, scene, i, k, compat, 0, var part);
 }
 
-pub struct Pictures {
-    mark: [512]u64,
-    texture: [512]usize,
-    count: i64,
-}
-
-pub fn new_pictures() -> Pictures {
-    return Pictures { mark: [512]u64{}, texture: [512]usize{}, count: 0 };
-}
-
-pub fn picture_mark(bytes: []u8, is_linear: bool) -> u64 {
-    var mark: u64 = 1469598103934665603;
-    let size = mem::len(bytes);
-    mark = (mark ^ cast<u64>(size)) * 1099511628211;
-    if is_linear {
-        mark = (mark ^ 1) * 1099511628211;
-    }
-    for 0..size / 13 |k| {
-        mark = (mark ^ cast<u64>(bytes[k * 13])) * 1099511628211;
-    }
-    return mark;
-}
-
-pub fn picture_seen(pictures: Pictures, mark: u64) -> usize {
-    for 0..pictures.count |k| {
-        if pictures.mark[k] == mark {
-            return pictures.texture[k];
-        }
-    }
-    return 0;
-}
-
-pub fn keep_picture(var pictures: Pictures, mark: u64, texture: usize) -> void {
-    if texture != 0 and pictures.count < 512 {
-        pictures.mark[pictures.count] = mark;
-        pictures.texture[pictures.count] = texture;
-        pictures.count = pictures.count + 1;
-    }
-}
-
 fn is_cut_picture(bytes: []u8, picture: i64) -> bool {
     for 0..word(bytes, 8) |n| {
         let from = 24 + n * 64;
@@ -4090,6 +4050,7 @@ pub fn load_meshes(o: Objc, var gpu: Gpu, dir: usize, names: fn(i64) -> []u8, co
         linear_options = skin_options(o, kit, false);
     }
     var pictures = new_pictures();
+    defer pictures.deinit();
     for 0..count |id| {
         let name = names(id);
         if mem::len(name) == 0 or entries[id].verts != 0 {

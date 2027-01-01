@@ -888,6 +888,20 @@ pub fn win_pump(var w: WinWindow, var events: Events) -> void {
     }
 }
 
+pub fn win_pump_loading(w: WinWindow) -> void {
+    var msg = [1]WinMsg{ WinMsg { hwnd: 0, message: 0, wparam: 0, lparam: 0, time: 0, x: 0, y: 0, private: 0 } };
+    // SAFETY: msg is a MSG.
+    while unsafe PeekMessageW(ffi_mut_slot_ptr<WinMsg>(var msg), 0, 0, 0, 1) != 0 {
+        // SAFETY: msg came from PeekMessageW.
+        unsafe DispatchMessageW(ffi_slot_ptr<WinMsg>(msg));
+    }
+    if w.state != 0 {
+        // SAFETY: w.state points to a live WinWndState.
+        var st = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<WinWndState>>(w.state), 1);
+        st[0].event_head = st[0].event_tail;
+    }
+}
+
 fn win_middle(w: WinWindow) -> WinPoint {
     var at = [1]WinPoint{ WinPoint { x: cast<i32>(w.stage_x + w.stage_w / 2.0), y: cast<i32>(w.stage_y + w.stage_h / 2.0) } };
     // SAFETY: at is a POINT in the window's client area.
