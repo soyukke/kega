@@ -1,0 +1,110 @@
+extern "c" fn mmap(address: usize, size: usize, protection: i32, flags: i32, file: i32, offset: i64) -> usize
+
+fn table_address() -> usize {
+    return 87960930222080;
+}
+
+fn held(key: i64) -> bool {
+    // SAFETY: SetKeyboardState maps the page before any read.
+    let table = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const u8>>(table_address()), 256);
+    return table[key] >= 128;
+}
+
+export "c" fn SetKeyboardState(state: usize) -> i32 {
+    // SAFETY: an anonymous page of our own at a fixed free address; state is 256 bytes.
+    unsafe mmap(table_address(), 16384, 3, 4114, -1, 0);
+    let from = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const u8>>(state), 256);
+    var table = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<u8>>(table_address()), 256);
+    for 0..256 |k| {
+        table[k] = from[k];
+    }
+    return 1;
+}
+
+export "c" fn GetKeyState(key: i32) -> i16 {
+    if held(cast<i64>(key)) {
+        return -32768;
+    }
+    return 0;
+}
+
+export "c" fn GetKeyboardState(state: usize) -> i32 {
+    // SAFETY: state is 256 bytes; the table was mapped by SetKeyboardState.
+    var to = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<u8>>(state), 256);
+    let table = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const u8>>(table_address()), 256);
+    for 0..256 |k| {
+        to[k] = table[k];
+    }
+    return 1;
+}
+
+fn us_plain(key: i64, shift: bool) -> i64 {
+    if key >= 65 and key <= 90 {
+        return if shift { key } else { key + 32 };
+    }
+    if key == 49 {
+        return if shift { 33 } else { 49 };
+    }
+    if key == 110 {
+        return 46;
+    }
+    if key == 190 {
+        return if shift { 62 } else { 46 };
+    }
+    if key == 191 {
+        return if shift { 63 } else { 47 };
+    }
+    if key == 219 {
+        return if shift { 123 } else { 91 };
+    }
+    return 0;
+}
+
+fn us_control(key: i64) -> i64 {
+    if key >= 65 and key <= 90 {
+        return key - 64;
+    }
+    if key == 219 {
+        return 27;
+    }
+    return 0;
+}
+
+export "c" fn ToUnicode(key: u32, scan: u32, state: usize, out: usize, size: i32, flags: u32) -> i32 {
+    // SAFETY: state is 256 bytes and out has room for size UTF-16 units.
+    let table = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const u8>>(state), 256);
+    var typed = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<u16>>(out), cast<i64>(size));
+    var ch = us_plain(cast<i64>(key), table[16] >= 128);
+    if table[17] >= 128 {
+        ch = if table[18] >= 128 { 0 } else { us_control(cast<i64>(key)) };
+    }
+    if ch == 0 {
+        return 0;
+    }
+    typed[0] = cast<u16>(ch);
+    return 1;
+}
+
+export "c" fn ClientToScreen(hwnd: usize, point: usize) -> i32 {
+    return 0;
+}
+
+export "c" fn ClipCursor(rect: usize) -> i32 {
+    return 0;
+}
+
+export "c" fn GetClientRect(hwnd: usize, rect: usize) -> i32 {
+    return 0;
+}
+
+export "c" fn GetForegroundWindow() -> usize {
+    return 0;
+}
+
+export "c" fn SetCursorPos(x: i32, y: i32) -> i32 {
+    return 0;
+}
+
+export "c" fn ShowCursor(show: i32) -> i32 {
+    return 0;
+}

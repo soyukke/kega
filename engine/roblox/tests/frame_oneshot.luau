@@ -122,6 +122,7 @@ local Enum = {
 		Return = 13,
 		Escape = 27,
 		Backspace = 8,
+		Delete = 127,
 		Left = 37,
 		Up = 38,
 		Right = 39,
@@ -154,6 +155,12 @@ local Enum = {
 		Thumbstick2 = 101,
 		LeftShift = 102,
 		RightShift = 103,
+		LeftAlt = 104,
+		RightAlt = 105,
+		LeftControl = 106,
+		RightControl = 107,
+		LeftMeta = 108,
+		RightMeta = 109,
 	},
 	CoreGuiType = { Backpack = 1, Health = 2, EmotesMenu = 3, PlayerList = 4 },
 	ZIndexBehavior = { Sibling = 1 },
@@ -206,6 +213,8 @@ local workspace = {
 local signalStub = {
 	Connect = function() end,
 }
+local inputBegan: ((any, boolean) -> ())? = nil
+local keysDown: { [number]: boolean } = {}
 local services = {
 	ReplicatedStorage = replicatedStorage,
 	SoundService = SoundService,
@@ -225,7 +234,14 @@ local services = {
 		},
 	},
 	UserInputService = {
-		InputBegan = signalStub,
+		InputBegan = {
+			Connect = function(_, fn)
+				inputBegan = fn
+			end,
+		},
+		IsKeyDown = function(_, key: number)
+			return keysDown[key] == true
+		end,
 		InputEnded = signalStub,
 		InputChanged = signalStub,
 		MouseEnabled = false,
@@ -252,6 +268,7 @@ local services = {
 	},
 }
 local nowSent: { number } = {}
+local keysSent: { { number } } = {}
 local DateTime = {
 	now = function()
 		return {
@@ -447,6 +464,9 @@ local logic = {
 	end,
 	app_event = function(app, kind: number, a: number, _b: number, _c: number)
 		eventsSeen += 1
+		if kind == 1 then
+			table.insert(keysSent, { a, _b })
+		end
 		if kind == 34 then
 			table.insert(nowSent, a * 10000 + _b)
 		end
@@ -498,6 +518,27 @@ check(#playedSfx == 2, "Host Frame 3..7: 効果音が再送されない (" .. #p
 check(#savedBatches == 1, "Host Frame 3..7: NOTE_SAVE が再送されない")
 check(#noteCalls == 2, "Host Frame 3..7: onNote が再送されない (" .. #noteCalls .. ")")
 check(#nowSent == 1 and nowSent[1] == 1795412700 * 10000 + 540, "Host: event_now (34) は秒が変わった時だけ、UNIX 秒と時差の分で送る (" .. #nowSent .. ")")
+
+check(inputBegan ~= nil, "Host: InputBegan が登録される")
+local began = inputBegan :: (any, boolean) -> ()
+for _, row in
+	{
+		{ Enum.KeyCode.Z, 0, 90, 0 },
+		{ Enum.KeyCode.Z, Enum.KeyCode.LeftShift, 90, 1 },
+		{ Enum.KeyCode.Z, Enum.KeyCode.RightAlt, 90, 2 },
+		{ Enum.KeyCode.Z, Enum.KeyCode.LeftControl, 90, 4 },
+		{ Enum.KeyCode.Z, Enum.KeyCode.RightMeta, 90, 8 },
+		{ Enum.KeyCode.Delete, 0, 127, 0 },
+		{ Enum.KeyCode.Delete, Enum.KeyCode.RightControl, 127, 4 },
+	}
+do
+	table.clear(keysSent)
+	table.clear(keysDown)
+	keysDown[row[2]] = true
+	began({ UserInputType = Enum.UserInputType.Keyboard, KeyCode = row[1] }, false)
+	local got = keysSent[1] or {}
+	check(#keysSent == 1 and got[1] == row[3] and got[2] == row[4], `Host: event_key は {row[3]} {row[4]} ({got[1]} {got[2]})`)
+end
 
 if failures > 0 then
 	error(failures .. " failures")

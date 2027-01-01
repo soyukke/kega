@@ -484,10 +484,9 @@ fn key_released(o: Objc, var w: Window, event: usize, var events: Events) -> voi
 fn key_pressed(o: Objc, var w: Window, event: usize, var events: Events) -> void {
     let flags = send0(o, event, c"modifierFlags");
     let code = cast<usize>(get_u16(o, event, c"keyCode", 0));
-    if (flags / 1048576) % 2 == 1 {
-        if code == 12 {
-            w.quit = true;
-        }
+    let meta = cast<i64>((flags / 1048576) % 2);
+    if meta == 1 and code == 12 {
+        w.quit = true;
         return;
     }
     if get_bool(o, event, c"isARepeat") {
@@ -502,7 +501,8 @@ fn key_pressed(o: Objc, var w: Window, event: usize, var events: Events) -> void
         w.down_keys[cast<i64>(code % 256)] = key;
         let shift = cast<i64>((flags / 131072) % 2);
         let alt = cast<i64>((flags / 524288) % 2);
-        push_event(var events, 1, key, shift + alt * 2, 0);
+        let ctrl = cast<i64>((flags / 262144) % 2);
+        push_event(var events, 1, key, shift + alt * 2 + ctrl * 4 + meta * 8, 0);
     }
 }
 
@@ -524,6 +524,9 @@ fn key_of(o: Objc, event: usize, code: usize) -> i64 {
     }
     if code == 51 {
         return 8;
+    }
+    if code == 117 {
+        return key_delete();
     }
     if code == 48 {
         return 9;
@@ -559,6 +562,11 @@ fn key_of(o: Objc, event: usize, code: usize) -> i64 {
         return ch - 32;
     }
     if (ch >= 65 and ch <= 90) or (ch >= 48 and ch <= 57) {
+        return ch;
+    }
+    let flags = send0(o, event, c"modifierFlags");
+    let shortcut = (flags / 262144) % 2 == 1 or (flags / 1048576) % 2 == 1;
+    if shortcut and is_symbol(ch) {
         return ch;
     }
     return 0;

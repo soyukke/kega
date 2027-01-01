@@ -71,8 +71,9 @@ export function fixedImageSize(image) {
 // キーの番号 (engine/kizu/engine/input.kizu の key_*)。記号は打った文字の ASCII (キー配列によらない。矢印と重なる 37..40 は除く)。
 const isSymbol = (c) => c >= 33 && c <= 126 && !/[0-9A-Za-z]/.test(String.fromCharCode(c)) && !(c >= 37 && c <= 40);
 export function keyCode(event) {
-  const named = { Space: 32, Enter: 13, Escape: 27, Backspace: 8, Tab: 9, ShiftLeft: 16, ShiftRight: 16, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40 };
+  const named = { Space: 32, Enter: 13, Escape: 27, Backspace: 8, Delete: 127, Tab: 9, ShiftLeft: 16, ShiftRight: 16, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40 };
   if (event.code in named) return named[event.code];
+  if (event.key === "Delete") return named.Delete;
   if (typeof event.key === "string" && event.key.length === 1 && isSymbol(event.key.charCodeAt(0))) return event.key.charCodeAt(0);
   const letter = /^Key([A-Z])$/.exec(event.code);
   if (letter) return letter[1].charCodeAt(0);
@@ -80,6 +81,8 @@ export function keyCode(event) {
   if (digit) return 48 + Number(digit[1]);
   return 0;
 }
+
+const isUndoKey = (event, code) => (event.ctrlKey || event.metaKey) && (code === 89 || code === 90);
 
 function meshFade(meshes, first, limit, hidden, opaque) {
   if (first < 0 || first >= limit || limit > meshes.length || hidden < 0 || opaque <= hidden) return false;
@@ -163,28 +166,41 @@ export function bindInputFocus(targetWindow, targetDocument, send) {
 
 export function bindKeyboard({ targetWindow, editor, takesKey = () => false, isCaptured, stage, canvas, layer, watch, unlock, send, onRelease }) {
   const held = new Map();
+  const heldWithMeta = new Set();
   function releaseAll() {
     for (const code of held.values()) {
       if (code !== 0) send(EVENT.keyUp, code);
     }
     held.clear();
+    heldWithMeta.clear();
     onRelease?.();
+  }
+  function releaseWithMeta() {
+    for (const keyId of heldWithMeta) {
+      if (held.has(keyId)) send(EVENT.keyUp, held.get(keyId));
+      held.delete(keyId);
+    }
+    heldWithMeta.clear();
   }
   targetWindow.addEventListener("keydown", watch.guard("keydown", (event) => {
     if (takesKey(event, true) || editor.takesKey(event, true) || (!isCaptured() && isStageOverlayTarget(event.target, stage, canvas, layer)) || event.repeat) return;
     const code = keyCode(event);
     if (code === 0) return;
-    if (code === 32 || code === 13 || code === 9 || (code >= 37 && code <= 40)) event.preventDefault();
-    held.set(event.code || String(code), code);
+    if (code === 32 || code === 13 || code === 9 || (code >= 37 && code <= 40) || isUndoKey(event, code)) event.preventDefault();
+    const keyId = event.code || String(code);
+    held.set(keyId, code);
+    if (event.metaKey && code !== 16) heldWithMeta.add(keyId);
     unlock();
-    send(EVENT.key, code, (event.shiftKey ? 1 : 0) + (event.altKey ? 2 : 0));
+    send(EVENT.key, code, (event.shiftKey ? 1 : 0) + (event.altKey ? 2 : 0) + (event.ctrlKey ? 4 : 0) + (event.metaKey ? 8 : 0));
   }));
   targetWindow.addEventListener("keyup", watch.guard("keyup", (event) => {
+    if (event.key === "Meta") releaseWithMeta();
     const fallback = keyCode(event);
     const keyId = event.code || (fallback !== 0 ? String(fallback) : "");
     const hadHeld = keyId !== "" && held.has(keyId);
     const saved = hadHeld ? held.get(keyId) : 0;
     if (hadHeld) held.delete(keyId);
+    heldWithMeta.delete(keyId);
     if (takesKey(event, false) || editor.takesKey(event, false) || (!isCaptured() && isStageOverlayTarget(event.target, stage, canvas, layer))) return;
     const code = saved !== 0 ? saved : fallback;
     if (code !== 0) send(EVENT.keyUp, code);

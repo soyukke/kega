@@ -81,6 +81,7 @@ local KEYS = {
 	[Enum.KeyCode.Return] = 13,
 	[Enum.KeyCode.Escape] = 27,
 	[Enum.KeyCode.Backspace] = 8,
+	[Enum.KeyCode.Delete] = 127,
 	[Enum.KeyCode.Left] = 37,
 	[Enum.KeyCode.Up] = 38,
 	[Enum.KeyCode.Right] = 39,
@@ -287,7 +288,9 @@ function Host.run(logic: any, options: { [string]: any })
 			local code = if shift and SHIFTED[input.KeyCode] then SHIFTED[input.KeyCode] else KEYS[input.KeyCode]
 			if code then
 				local alt = UserInputService:IsKeyDown(Enum.KeyCode.LeftAlt) or UserInputService:IsKeyDown(Enum.KeyCode.RightAlt)
-				send(EVENT.key, code, (if shift then 1 else 0) + (if alt then 2 else 0))
+				local ctrl = UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) or UserInputService:IsKeyDown(Enum.KeyCode.RightControl)
+				local meta = UserInputService:IsKeyDown(Enum.KeyCode.LeftMeta) or UserInputService:IsKeyDown(Enum.KeyCode.RightMeta)
+				send(EVENT.key, code, (if shift then 1 else 0) + (if alt then 2 else 0) + (if ctrl then 4 else 0) + (if meta then 8 else 0))
 			end
 		end
 	end)
