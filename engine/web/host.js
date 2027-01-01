@@ -85,6 +85,7 @@ export function keyCode(event) {
 }
 
 const isUndoKey = (event, code) => (event.ctrlKey || event.metaKey) && (code === 89 || code === 90);
+const leavesPage = (event, code) => code === 8 && !event.target?.isContentEditable && !/^(INPUT|TEXTAREA)$/.test(event.target?.tagName);
 
 function meshFade(meshes, first, limit, hidden, opaque) {
   if (first < 0 || first >= limit || limit > meshes.length || hidden < 0 || opaque <= hidden) return false;
@@ -187,10 +188,11 @@ export function bindKeyboard({ targetWindow, editor, takesKey = () => false, isC
     heldWithMeta.clear();
   }
   targetWindow.addEventListener("keydown", watch.guard("keydown", (event) => {
-    if (takesKey(event, true) || editor.takesKey(event, true) || (!isCaptured() && isStageOverlayTarget(event.target, stage, canvas, layer)) || event.repeat) return;
+    if (takesKey(event, true) || editor.takesKey(event, true) || (!isCaptured() && isStageOverlayTarget(event.target, stage, canvas, layer))) return;
     const code = keyCode(event);
     if (code === 0) return;
-    if (code === 32 || code === 13 || code === 9 || (code >= 37 && code <= 40) || isUndoKey(event, code)) event.preventDefault();
+    if (code === 32 || code === 13 || code === 9 || (code >= 37 && code <= 40) || isUndoKey(event, code) || leavesPage(event, code)) event.preventDefault();
+    if (event.repeat) return;
     const keyId = event.code || String(code);
     held.set(keyId, code);
     if (event.metaKey && code !== 16) heldWithMeta.add(keyId);

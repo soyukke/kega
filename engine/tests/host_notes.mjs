@@ -389,3 +389,20 @@ test("focus, blur and page visibility deliver a single input edge per transition
   tab.dispatchEvent(new Event("visibilitychange"));
   assert.deepEqual(events, [[39, 0, 0, 0], [39, 1, 0, 0], [39, 0, 0, 0], [39, 1, 0, 0]]);
 });
+
+test("Backspace never takes the browser back to the previous page, held or not, and still edits a text field", () => {
+  const targetWindow = new EventTarget();
+  const sent = [];
+  const bound = { targetWindow, editor: textInput(() => {}), isCaptured: () => false, stage: {}, canvas: {}, layer: {}, watch: { guard: (_name, fn) => fn }, unlock: () => {}, send: (...args) => sent.push(args) };
+  bindKeyboard(bound);
+  const press = (target, repeat) => {
+    const event = Object.assign(new Event("keydown", { cancelable: true }), { code: "Backspace", key: "Backspace", repeat });
+    Object.defineProperty(event, "target", { value: target });
+    targetWindow.dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+  assert.equal(press({ tagName: "BODY" }, false), true);
+  assert.equal(press({ tagName: "BODY" }, true), true);
+  assert.deepEqual(sent, [[1, 8, 0]]);
+  for (const field of [{ tagName: "INPUT" }, { tagName: "TEXTAREA" }, { tagName: "DIV", isContentEditable: true }]) assert.equal(press(field, false), false);
+});
