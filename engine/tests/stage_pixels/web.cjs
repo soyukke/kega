@@ -1,6 +1,7 @@
 // event_stage_pixels を本物のブラウザの Web の host で確かめる。hello の Web 版を開き、App に届いた event_stage_pixels (36) を
 // 包んだ app_event で集めて、重ねる 2D の canvas の大きさと比べる: 始めに届く、大きさが変わると届く、同じ値は続けて送らない、
 // devicePixelRatio (1・2・既定の上限の 2 を超える 3) を掛けた画素、maxPixelRatio: 3 なら 3 倍の画素でボタンの当たりも同じ、?verify の App には録画の大きさ (1280×720)。
+// 指が主の端末では、最初のコマより前に event_pointer_kind (23) が 1 度だけ指と届く (?at も同じ)。
 //   node engine/tests/stage_pixels/web.cjs <site の dir>
 const { webkit } = require(process.env.PLAYWRIGHT_CORE || "playwright-core");
 const { launchChromium } = require("../../../tools/browser.cjs");
@@ -23,7 +24,13 @@ function wrapKizu(page) {
         window.stagePixels = [];
         window.pointerEvents = [];
         window.buttonPresses = [];
-        return { ...program, exports: { ...program.exports, app_event(app, kind, a, b, c) {
+        window.pointerKinds = [];
+        let drawn = 0;
+        return { ...program, exports: { ...program.exports, app_emit(app) {
+          drawn += 1;
+          return program.exports.app_emit(app);
+        }, app_event(app, kind, a, b, c) {
+          if (kind === 23) window.pointerKinds.push([a, drawn > 0]);
           if (kind === ${EVENT}) window.stagePixels.push([app, a, b]);
           if (kind === 2) window.buttonPresses.push(a);
           if (kind === 2 || kind === 3 || kind === 4 || kind === 13) window.pointerEvents.push([kind, c]);
@@ -199,6 +206,36 @@ async function checkRaisedCap(name, browser, base, problems) {
   for (const grid of grids.slice(1)) assert.deepEqual(grid, grids[0]);
 }
 
+async function checkPointerKind(name, browser, base) {
+  const phone = { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true };
+  const cases = [
+    ["phone", phone, "?mute=1", () => window.kegaStarted === true, [[1, false]]],
+    ["phone ?at", phone, `?at=1#1:${SOLUTION}`, () => document.title === "still 1", [[1, false]]],
+    ["phone ?record", phone, `?record=probe&size=9x16#1:${SOLUTION}`, () => document.title === "recorded probe", [[1, false]]],
+    ["desk", { viewport: { width: 1280, height: 720 } }, "?mute=1", () => window.kegaStarted === true, []],
+  ];
+  for (const [label, device, query, ready, want] of cases) {
+    const context = await browser.newContext(device);
+    try {
+      const page = await context.newPage();
+      await wrapKizu(page);
+      await page.route(/\/(frames|audio|done)\?name=probe/, (route) => route.fulfill({ status: 204 }));
+      await page.goto(`${base}/${query}`);
+      await page.waitForFunction(ready, null, { timeout: 120000 });
+      await settle(page);
+      const kinds = () => page.evaluate(() => window.pointerKinds);
+      assert.deepEqual(await kinds(), want, `${name} ${label}: told at the start`);
+      if (device.hasTouch) await page.touchscreen.tap(195, 420);
+      else await page.mouse.move(640, 360);
+      await settle(page);
+      assert.deepEqual(await kinds(), device.hasTouch ? want : [[0, true]], `${name} ${label}: told after the first input`);
+      console.log(`pointer kind: ${name} ${label} ok`);
+    } finally {
+      await context.close();
+    }
+  }
+}
+
 async function checkHeadlessAudio(name, browser, base) {
   const cases = [
     ["?mute=1", () => Array.isArray(window.kegaLaterLoaded)],
@@ -312,6 +349,7 @@ async function checkHeadlessAudio(name, browser, base) {
     for (const [name, launch, cdp] of kinds) {
       const browser = await launch();
       try {
+        await checkPointerKind(name, browser, base);
         problems.push(...(await check(name, browser, base, cdp)));
         await checkHeadlessAudio(name, browser, base);
       } finally {

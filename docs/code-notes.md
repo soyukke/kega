@@ -121,7 +121,7 @@ host からロジックへの入力。host は毎フレーム、起きた入力�
 - `event_key`: キーを押した (a はキーの番号: key_*、b は Shift を押していれば 1、Alt (Mac は ⌥) を押していれば 2 を足した数。`key_has_shift(b)`・`key_has_alt(b)` で読む)。`key_f11` は Mac・Windows だけに届く (Web はブラウザが自分の全画面に使うので送らない)。Windows の Alt+Enter は WM_SYSKEYDOWN で来るので、Enter だけ通す。
 - `event_button`: 画面のボタンを押した (a はゲームが UI コマンドに付けたボタンの番号)。
 - `event_pointer_move`: ポインタ (マウス・指) が動いた。a, b は画面の座標、c は押している間 1 (ボタンの上で押した指が動いても 1 なので、「押さずに動いたらマウス」と推測しなくてよい)。
-- `event_pointer_kind`: ポインタの種類が変わった (a は `pointer_kind_mouse`・`pointer_kind_touch`・`pointer_kind_pen`)。Web は `PointerEvent.pointerType`、Roblox は `UserInputType`、Mac・Windows は始めに 1 度マウスと送る。ゲームは `PointerKind` に `pointer_kind_event` で入れ、`pointer_is_touch` で読む。
+- `event_pointer_kind`: ポインタの種類が変わった (a は `pointer_kind_mouse`・`pointer_kind_touch`・`pointer_kind_pen`)。Web は `PointerEvent.pointerType`、Roblox は `UserInputType`、Mac・Windows は始めに 1 度マウスと送る。Web は、指が主の端末 (`matchMedia` の `(hover: none)` と `(pointer: coarse)` がどちらも真) なら、最初のコマより前に 1 度、指と送る (`?at`・`?record` でも同じ。`?verify` の App と、App を作り直す `?dev` には送らず、次に触った時に届く)。送った種類は覚えていて、同じ種類を 2 度送らない (`createPointerKind`。検査は `engine/tests/pointer_kind.mjs` と、本物のブラウザの `engine/tests/stage_pixels/web.py`)。ゲームは `PointerKind` に `pointer_kind_event` で入れ、`pointer_is_touch` で読む。
 - `event_touch_down`・`event_touch_move`・`event_touch_up` (40..42) と `max_touches` (8): 指ごとのタッチ入力 (a x、b y、c 指スロット 0..7)。Web host (`createTouchSlots`) が `pointerType === "touch"` の `pointerId` を最小空きスロットへ決定的に割り当て、既存の単一ポインタ `event_pointer_*` と並行して送る。フォーカス喪失時は `clear()` で残っている指をすべて離す。
 - `event_pointer_down`: ポインタを押した (タップ)。a, b は画面の座標。
 - `event_pointer_leave`: ポインタが舞台の外へ出た。
