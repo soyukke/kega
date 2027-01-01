@@ -7487,7 +7487,9 @@ export function createLook(canvasHost, materials = {}, values) {
     follow(x, z, y = view.position.y) {
       followNear(x, y, z);
       const height = spec.physical ? y : 0;
-      followShadow(light, x, height, z, texel, 120);
+      const deep = spec.shadow.far;
+      const back = Math.min(120, Math.max(deep - 120, deep / 2 + (y - height) * sun.y));
+      followShadow(light, x, height, z, texel, back);
       if (farLight) followShadow(farLight, x, height, z, (outer * 2) / spec.shadow.outerSize, halfDepth + 1);
     },
     setSize(width, height, ratio) {

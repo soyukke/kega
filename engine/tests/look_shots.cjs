@@ -1,10 +1,10 @@
 const { webkit } = require(process.env.PLAYWRIGHT_CORE || "playwright-core");
-const { launchChromium } = require("../../../tools/browser.cjs");
+const { launchChromium } = require("../../tools/browser.cjs");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 
-const [site, out, looks, pixels] = process.argv.slice(2);
+const [site, out, looks, pictures] = process.argv.slice(2);
 const SIZE = { width: 640, height: 360 };
 
 async function shoot(browser, look, save) {
@@ -22,7 +22,7 @@ async function shoot(browser, look, save) {
   });
   await page.goto(`http://localhost/index.html?look=${look}`);
   await Promise.race([broken, page.waitForFunction(() => window.kegaLoaded, null, { timeout: 30000 })]);
-  for (let which = 0; which < pixels; which += 1) {
+  for (let which = 0; which < pictures; which += 1) {
     await page.keyboard.press(String.fromCharCode(97 + which));
     const text = await Promise.race([broken, page.evaluate(async ({ width, height }) => {
       const frame = () => new Promise((done) => requestAnimationFrame(done));
@@ -52,7 +52,7 @@ async function shoot(browser, look, save) {
       const left = [...Array(Number(looks)).keys()];
       const worker = async () => {
         for (let look = left.shift(); look !== undefined; look = left.shift()) {
-          const first = look * Number(pixels);
+          const first = look * Number(pictures);
           await shoot(browser, look, (which, shot) => fs.writeFileSync(path.join(out, name, `${first + which}.raw`), shot));
         }
       };

@@ -1,0 +1,131 @@
+import short_shadow::engine;
+import std;
+
+fn looks() -> i64 {
+    return 6;
+}
+
+fn pictures() -> i64 {
+    return 2;
+}
+
+fn label(id: i64) -> []u8 {
+    return "";
+}
+
+fn look_of(which: i64) -> engine::Look {
+    var look = engine::default_look();
+    look.sun_elevation = 50.0;
+    look.bloom = 0.0;
+    look.fog_near = 1000.0;
+    look.fog_far = 1400.0;
+    if which % 2 == 1 { look.shadow_far = 12.0; }
+    if which / 2 != 1 { look.shadow_range = 12.0; }
+    if which / 2 == 2 { look.shade_style = engine::shade_style_physical(); }
+    return look;
+}
+
+fn block(var frame: engine::Frame, x: f64, y: f64, z: f64, size: [3]f64, yaw: f64, color: i64) -> void {
+    engine::add_shape(var frame.scene, x, y, z, size[0], size[1], size[2], yaw, 0.0, 0.0, color, engine::material_plain(), engine::shape_block(), 1.0);
+}
+
+fn build(var frame: engine::Frame, which: i64) -> bool {
+    let floor = cast<f64>(which) * 12.0;
+    frame.scene.eye = [3]i32{ 0, engine::mm(floor + 6.0), engine::mm(-7.0) };
+    frame.scene.target = [3]i32{ 0, engine::mm(floor), 0 };
+    frame.scene.fov = 840;
+    block(var frame, 0.0, floor - 0.2, 0.0, [3]f64{ 40.0, 0.4, 40.0 }, 0.0, 0xB0A890);
+    block(var frame, -2.0, floor + 1.0, 0.0, [3]f64{ 0.4, 2.0, 0.4 }, 0.0, 0x5B8DEF);
+    block(var frame, 1.5, floor + 0.5, 1.0, [3]f64{ 1.0, 1.0, 1.0 }, 0.4, 0xC8553D);
+    block(var frame, 0.0, floor + 1.6, -1.5, [3]f64{ 2.0, 0.1, 1.0 }, 0.0, 0x50A060);
+    return true;
+}
+
+fn windows(assets: engine::Assets, look: engine::Look) -> engine::WinShots {
+    if std::process::env("KEGA_TEST_HARDWARE") |value| {
+        return engine::win_shots_hardware(assets, look, 640, 360);
+    }
+    return engine::win_shots_open(assets, look, 640, 360);
+}
+
+fn shoot() -> std::process::Error!bool {
+    let assets = engine::no_assets();
+    var frame = engine::new_frame();
+    var done = true;
+    for 0..looks() |which| {
+        comptime if std::target::is_windows() {
+            var shots = windows(assets, look_of(which));
+            for 0..pictures() |k| {
+                engine::reset_frame(var frame);
+                done = build(var frame, k) and done;
+                done = shots.ready and engine::win_shots_frame(var shots, frame, label, try std::process::arg(which * pictures() + k)) and done;
+            }
+            done = engine::win_shots_close(var shots) and done;
+        } else {
+            var shots = engine::mac_shots_open(assets, look_of(which), 640, 360);
+            for 0..pictures() |k| {
+                engine::reset_frame(var frame);
+                done = build(var frame, k) and done;
+                done = shots.ready and engine::mac_shots_frame(var shots, frame, label, try std::process::arg(which * pictures() + k)) and done;
+            }
+            done = engine::mac_shots_close(var shots) and done;
+        }
+    }
+    return done;
+}
+
+pub fn main() -> std::process::Error!std::process::ExitStatus {
+    comptime if std::target::is_native() {
+        if !(try shoot()) {
+            print("short shadow: shot failed");
+            return std::process::ExitStatus::Failure;
+        }
+    }
+    return std::process::ExitStatus::Success;
+}
+
+export "browser" fn texts() -> void {
+    return;
+}
+
+export "browser" fn sounds() -> void {
+    return;
+}
+
+export "browser" fn font() -> void {
+    engine::emit_font(engine::system_font());
+}
+
+export "browser" fn look() -> void {
+    engine::emit_look(look_of(0));
+}
+
+export "browser" fn look_at(which: i32) -> void {
+    engine::emit_look(look_of(cast<i64>(which)));
+}
+
+export "browser" fn app_new(avatar: i32) -> usize {
+    return engine::heap_zeroed(4);
+}
+
+export "browser" fn app_event(app: usize, kind: i32, a: i32, b: i32, c: i32) -> void {
+    if kind != 1 or a < 65 or cast<i64>(a) >= 65 + pictures() { return; }
+    // SAFETY: app_new allocated one i32 that holds the picture to draw.
+    let slot = unsafe ptr_from_int<ptr<i32>>(app);
+    // SAFETY: only the host calls this, synchronously, on the live app.
+    unsafe slot.* = a - 65;
+}
+
+export "browser" fn app_frame(app: usize, micros: i32) -> void {
+    return;
+}
+
+export "browser" fn app_emit(app: usize) -> void {
+    // SAFETY: app_new allocated one i32 that holds the picture to draw.
+    let slot = unsafe ptr_from_int<ptr<i32>>(app);
+    // SAFETY: the host keeps the app alive while it draws.
+    let which = unsafe slot.*;
+    var frame = engine::new_frame();
+    let _ = build(var frame, cast<i64>(which));
+    engine::emit_frame(var frame);
+}
