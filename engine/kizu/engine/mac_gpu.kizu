@@ -242,7 +242,8 @@ fn shader_source() -> []u8 {
         \\
         \\// 映り込みの絵 (Look の reflect_image)。絵がある時だけ REFLECT を付けて作る。区画の並びと読み方は win_gpu.kizu の mirror_* と look.js の MIRROR と同じ (docs/code-notes.md)。
         \\#ifdef REFLECT
-        \\struct Mirror { texture2d<float> map; float bend; };
+        \\// bend は面の曲がり、span は映り込みの向きの 1 画素の広がり、cave は絵の隠れ (AO の画像)。
+        \\struct Mirror { texture2d<float> map; float bend; float span; float cave; };
         \\#define MIRROR_SLOT , texture2d<float> mirrored [[texture(13)]]
         \\#define MIRROR_MAP , texture2d<float> mirrored
         \\#define MIRROR_PASS , mirrored
@@ -251,8 +252,16 @@ fn shader_source() -> []u8 {
         \\#define MIRROR_COAT_ARGS , constant Uni& u, Mirror mirror
         \\#define MIRROR_COAT_GIVE , u, mirror
         \\#define SKY_LIGHT(d) mirror_ambient(mirror, d, u)
-        \\#define COAT_SKY(r) mirror_seen(mirror, r, 0.1, u)
         \\#define GODOT_SKY(d, rough) mirror_seen(mirror, d, rough, u)
+        \\Mirror mirror_face(texture2d<float> map, float3 curve, float3 n, float3 v, float cave, constant Uni& u) {
+        \\  float3 g = normalize(curve);
+        \\  float3 q = float3(dot(g, u.right.xyz), dot(g, u.up.xyz), dot(g, u.front.xyz));
+        \\  float3 d = max(abs(dfdx(q)), abs(dfdy(q)));
+        \\  float3 r = reflect(-v, n);
+        \\  float3 rx = dfdx(r);
+        \\  float3 ry = dfdy(r);
+        \\  return Mirror{ map, max(max(d.x, d.y), d.z), sqrt(max(dot(rx, rx), dot(ry, ry))), cave };
+        \\}
         \\float2 mirror_spot(float3 d, float turn) {
         \\  float z = abs(d.z) < 0.00001 ? 0.00001 : d.z;
         \\  return float2(fract(turn - atan2(d.x, z) * 0.15915494), atan2(length(float2(d.x, z)), d.y) * 0.31830989);
@@ -264,29 +273,24 @@ fn shader_source() -> []u8 {
         \\  return map.sample(even, (cell.xy * wide + 1.0 + spot * inside) / float2(wide, wide * 0.75), level(0.0)).rgb;
         \\}
         \\float3 mirror_cell(float k) {
-        \\  if (k < 0.5) { return float3(0.0, 0.0, 1.0); }
-        \\  if (k < 1.5) { return float3(0.0, 0.5, 0.5); }
-        \\  return k < 3.5 ? float3(k * 0.25, 0.5, 0.25) : float3(k * 0.125, 0.625, 0.125);
+        \\  float3 large = k < 0.5 ? float3(0.0, 0.0, 1.0) : float3(0.0, 0.5, 0.5);
+        \\  float3 small = k < 3.5 ? float3(k * 0.25, 0.5, 0.25) : float3(k * 0.125, 0.625, 0.125);
+        \\  return k < 1.5 ? large : small;
         \\}
         \\float3 mirror_seen(Mirror m, float3 d, float rough, constant Uni& u) {
-        \\  float3 dx = dfdx(d);
-        \\  float3 dy = dfdy(d);
-        \\  float wide = sqrt(max(dot(dx, dx), dot(dy, dy)));
-        \\  float at = clamp(7.0 + log2(max(max(rough * rough, 0.5 * wide), 0.000001)), 0.0, 7.0);
+        \\  float at = clamp(7.0 + log2(max(max(rough * rough, 0.5 * m.span), 0.000001)), 0.0, 7.0);
         \\  float low = min(floor(at), 6.0);
         \\  float2 spot = mirror_spot(d, u.sw_meta.z);
         \\  return mix(mirror_patch(m.map, mirror_cell(low), spot), mirror_patch(m.map, mirror_cell(low + 1.0), spot), at - low);
         \\}
         \\float3 mirror_ambient(Mirror m, float3 d, constant Uni& u) {
-        \\  float3 sky = sky_irradiance(d, u);
-        \\  if (u.sw_meta.w <= 0.0) { return sky; }
-        \\  return mix(sky, mirror_patch(m.map, float3(0.5, 0.6875, 0.125), mirror_spot(d, u.sw_meta.z)), u.sw_meta.w);
+        \\  float3 light = sky_irradiance(d, u);
+        \\  if (u.sw_meta.w > 0.0) { light = mix(light, mirror_patch(m.map, float3(0.5, 0.6875, 0.125), mirror_spot(d, u.sw_meta.z)), u.sw_meta.w); }
+        \\  return light;
         \\}
-        \\float mirror_bend(float3 normal, constant Uni& u) {
-        \\  float3 n = normalize(normal);
-        \\  float3 q = float3(dot(n, u.right.xyz), dot(n, u.up.xyz), dot(n, u.front.xyz));
-        \\  float3 d = max(abs(dfdx(q)), abs(dfdy(q)));
-        \\  return max(max(d.x, d.y), d.z);
+        \\float3 mirror_film(Mirror m, float3 n, float3 r, float nv, constant Uni& u) {
+        \\  float film = min(0.1 + m.bend, 1.0);
+        \\  return mirror_seen(m, normalize(mix(r, n, film * film)), film, u) * env_brdf(float3(0.04), 1.0, film, nv);
         \\}
         \\float3 mirror_light(Mirror m, float3 spec, float f90, float rough, float coat, float3 n, float3 r, float nv, float ao, constant Uni& u) {
         \\  float near = min(max(rough, 0.0525) + m.bend, 1.0);
@@ -294,12 +298,12 @@ fn shader_source() -> []u8 {
         \\  float missing = saturate(1.0 - env_brdf(float3(1.0), 1.0, near, nv).x);
         \\  float3 favg = spec + (1.0 - spec) / 21.0;
         \\  float3 again = once * (favg * missing) / max(1.0 - favg * missing, 0.001);
-        \\  float occ = saturate(pow(max(nv + ao, 0.0001), exp2(-16.0 * near - 1.0)) - 1.0 + ao);
+        \\  float cave = max(m.cave, 0.0001);
+        \\  float occ = saturate(pow(max(nv + cave, 0.0001), exp2(-16.0 * near - 1.0)) - 1.0 + cave) * min(ao / cave, 1.0);
         \\  float3 light = mirror_seen(m, normalize(mix(r, n, near * near)), near, u) * (once + again) * occ;
         \\  if (coat > 0.001) {
-        \\    float film = min(0.1 + m.bend, 1.0);
         \\    light *= 1.0 - coat * (0.04 + 0.96 * pow(1.0 - nv, 5.0));
-        \\    light += ao * coat * mirror_seen(m, normalize(mix(r, n, film * film)), film, u) * env_brdf(float3(0.04), 1.0, film, nv);
+        \\    light += ao * coat * mirror_film(m, n, r, nv, u);
         \\  }
         \\  return light;
         \\}
@@ -312,7 +316,6 @@ fn shader_source() -> []u8 {
         \\#define MIRROR_COAT_ARGS
         \\#define MIRROR_COAT_GIVE
         \\#define SKY_LIGHT(d) sky_irradiance(d, u)
-        \\#define COAT_SKY(r) mix(sky_color(r, u.sun.xyz, u), sky_irradiance(r, u), 0.08)
         \\#define GODOT_SKY(d, rough) godot_radiance(d, sqrt(rough) * 5.0, u)
         \\#endif
         \\
@@ -710,7 +713,7 @@ fn shader_source() -> []u8 {
         \\  } else {
         \\  float3 seen = mix(sky_color(r, u.sun.xyz, u), sky_irradiance(r, u), saturate(rough * 0.8));
         \\  color += ao * seen * env_brdf(spec, f90, rough, nv) * outdoors * u.haze.z;
-        \\  color += ao * coat * COAT_SKY(r) * env_brdf(gloss, 1.0, 0.1, nv) * outdoors * u.haze.z;
+        \\  color += ao * coat * mix(sky_color(r, u.sun.xyz, u), sky_irradiance(r, u), 0.08) * env_brdf(gloss, 1.0, 0.1, nv) * outdoors * u.haze.z;
         \\  }
         \\#endif
         \\  for (int i = 0; i < int(u.lens.z); i++) {
@@ -824,7 +827,11 @@ fn shader_source() -> []u8 {
         \\  float horizon = min(1.0 + dot(toward, n), 1.0);
         \\  float3 seen = GODOT_SKY(normalize(toward), rough);
         \\  color += ao * seen * horizon * horizon * occlusion * env_brdf(f0, clamp(50.0 * f0.g, metal, 1.0), rough, nv) * outdoors * u.haze.z;
-        \\  color += ao * coat * COAT_SKY(r) * env_brdf(gloss, 1.0, 0.1, max(nv, 0.001)) * outdoors * u.haze.z;
+        \\#ifdef REFLECT
+        \\  color += ao * coat * mirror_film(mirror, n, r, max(nv, 0.001), u) * outdoors * u.haze.z;
+        \\#else
+        \\  color += ao * coat * mix(sky_color(r, u.sun.xyz, u), sky_irradiance(r, u), 0.08) * env_brdf(gloss, 1.0, 0.1, max(nv, 0.001)) * outdoors * u.haze.z;
+        \\#endif
         \\  for (int i = 0; i < int(u.lens.z); i++) {
         \\    float3 lv = u.lpos[i].xyz - world;
         \\    float dist = length(lv);
@@ -959,7 +966,7 @@ fn shader_source() -> []u8 {
         \\    depth2d<float> spot3 [[texture(5)]], texture2d<float> dim [[texture(6)]] MIRROR_SLOT) {
         \\  int material = int(in.material + 0.5);
         \\#ifdef REFLECT
-        \\  Mirror mirror = Mirror{ mirrored, mirror_bend(in.normal, u) };
+        \\  Mirror mirror = mirror_face(mirrored, in.normal, normalize(in.normal), normalize(u.eye.xyz - in.world), 1.0, u);
         \\#endif
         \\  if (in.color.a < 0.999 && material != 6 && dot(in.normal, u.eye.xyz - in.world) < 0.0) { discard_fragment(); }
         \\  float3 albedo = u.shading.x > 0.5 ? godot_linear(in.color.rgb) : to_linear(in.color.rgb);
@@ -1295,9 +1302,6 @@ fn shader_source() -> []u8 {
         \\    depth2d<float> spot0, depth2d<float> spot1, depth2d<float> spot2, depth2d<float> spot3, texture2d<float> dim,
         \\    texture2d<float> nmap, texture2d<float> mrmap, texture2d<float> aomap, texture2d<float> emap,
         \\    texture2d<float> behind, depth2d<float> seen, bool front, thread float& low MIRROR_MAP) {
-        \\#ifdef REFLECT
-        \\  Mirror mirror = Mirror{ mirrored, mirror_bend(in.normal, u) };
-        \\#endif
         \\  constexpr sampler smooth(filter::linear, mip_filter::linear, address::repeat, max_anisotropy(8));
         \\  Laid laid = Laid{ dfdx(in.uv), dfdy(in.uv) };
         \\  if (bumpy) { in.uv = relief_uv(mrmap, in.uv, laid, in.world, normalize(front ? in.normal : -in.normal), normalize(u.eye.xyz - in.world), -part.p.x); }
@@ -1371,6 +1375,9 @@ fn shader_source() -> []u8 {
         \\    if (steep.y < 0.996) { shade_map = steep_pick(aomap, shade_map, steep_spot, steep_dx, steep_dy, steep); }
         \\    ao *= mix(1.0, shade_map.r, part.mmeta.w);
         \\  }
+        \\#ifdef REFLECT
+        \\  float cave = ao;
+        \\#endif
         \\  float3 studio = float3(0.0, 0.0, 0.0);
         \\  if (rich && part.pbr.x > 0.5) {
         \\    float3 away = in.world - place.t.xyz;
@@ -1413,6 +1420,9 @@ fn shader_source() -> []u8 {
         \\  }
         \\  float3 mn = normalize(normal);
         \\  float3 mv = normalize(u.eye.xyz - in.world);
+        \\#ifdef REFLECT
+        \\  Mirror mirror = mirror_face(mirrored, in.normal, mn, mv, cave, u);
+        \\#endif
         \\  float cao = contact_ao(in.world, mn, u);
         \\  float total_ao = ao * cao * canopy_open(in.world, shadow, u);
         \\  float3 apart = float3(0.0);

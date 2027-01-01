@@ -34,6 +34,7 @@ ENTRY_SIZE = 24
 FNV_OFFSET = 14695981039346656037
 FNV_PRIME = 1099511628211
 
+# Each row is (entry point, stage, variant). The variant adds 1 for POST and 2 for REFLECT.
 SHADERS = (
     ("shape_vertex", 0, 0),
     ("shadow_vertex", 0, 0),
@@ -83,6 +84,16 @@ SHADERS = (
     ("compat_filter_fragment", 1, 1),
     ("compat_down_fragment", 1, 1),
     ("compat_up_fragment", 1, 1),
+    ("shape_fragment", 1, 2),
+    ("mesh_fragment", 1, 2),
+    ("glass_fragment", 1, 2),
+    ("leaf_fragment", 1, 2),
+    ("relief_fragment", 1, 2),
+    ("shape_fragment", 1, 3),
+    ("mesh_fragment", 1, 3),
+    ("glass_fragment", 1, 3),
+    ("leaf_fragment", 1, 3),
+    ("relief_fragment", 1, 3),
 )
 
 GAME_SURFACE_SHADERS = (
@@ -94,6 +105,17 @@ GAME_SURFACE_SHADERS = (
     ("leaf_fragment", 1, 1),
     ("relief_fragment", 1, 1),
     ("glass_fragment", 1, 1),
+)
+
+GAME_REFLECT_SHADERS = (
+    ("mesh_fragment", 1, 2),
+    ("leaf_fragment", 1, 2),
+    ("relief_fragment", 1, 2),
+    ("glass_fragment", 1, 2),
+    ("mesh_fragment", 1, 3),
+    ("leaf_fragment", 1, 3),
+    ("relief_fragment", 1, 3),
+    ("glass_fragment", 1, 3),
 )
 
 GAME_POST_SHADERS = (
@@ -126,6 +148,10 @@ def extract_hlsl(win_gpu_path=WIN_GPU):
     return "\n".join(lines).encode("utf-8")
 
 
+def reflects(game):
+    return any("reflect_image" in path.read_text(encoding="utf-8") for path in sorted((game / "src").rglob("*.kizu")))
+
+
 def game_hlsl_and_spec(game_dir, win_gpu_path=WIN_GPU):
     game = Path(game_dir)
     if not (game / "shaders").is_dir():
@@ -139,6 +165,8 @@ def game_hlsl_and_spec(game_dir, win_gpu_path=WIN_GPU):
     spec = ()
     if blocks["surface"]:
         spec += GAME_SURFACE_SHADERS
+        if reflects(game):
+            spec += GAME_REFLECT_SHADERS
     if blocks["post"]:
         spec += GAME_POST_SHADERS
     return hlsl, spec
@@ -154,11 +182,11 @@ def build_archive(source_bytes, blobs, shaders=SHADERS):
     offset = HEADER_SIZE + len(shaders) * ENTRY_SIZE
     table = bytearray()
     payload = bytearray()
-    for (entry, stage, post), blob in zip(shaders, blobs):
+    for (entry, stage, variant), blob in zip(shaders, blobs):
         if len(blob) < 32 or blob[:4] != b"DXBC":
-            raise ShaderError(f"DXBC ヘッダ不正: {entry} (post={post})")
+            raise ShaderError(f"DXBC ヘッダ不正: {entry} (variant={variant})")
         ehash = fnv1a_64(entry.encode("ascii"))
-        table.extend(struct.pack("<QBBHIII", ehash, stage, post, 0, offset, len(blob), 0))
+        table.extend(struct.pack("<QBBHIII", ehash, stage, variant, 0, offset, len(blob), 0))
         payload.extend(blob)
         offset += len(blob)
     return header + bytes(table) + bytes(payload)
@@ -193,19 +221,19 @@ def verify_archive_bytes(data, source_bytes=_UNSET, shaders=SHADERS):
         raise ShaderError("エントリ表がファイル末尾を超えている")
     found = set()
     for i in range(count):
-        ehash, stage, post, reserved, off, size, pad = struct.unpack_from("<QBBHIII", data, HEADER_SIZE + i * ENTRY_SIZE)
+        ehash, stage, variant, reserved, off, size, pad = struct.unpack_from("<QBBHIII", data, HEADER_SIZE + i * ENTRY_SIZE)
         if reserved != 0 or pad != 0:
             raise ShaderError(f"reserved != 0 at entry {i}")
         if off < table_end or size < 32 or off + size > len(data):
             raise ShaderError(f"エントリ {i} の範囲不正: off={off}, size={size}")
         if data[off:off + 4] != b"DXBC":
             raise ShaderError(f"エントリ {i} が DXBC ではない")
-        found.add((ehash, stage, post))
+        found.add((ehash, stage, variant))
     if shaders is not None:
-        for entry, stage, post in shaders:
-            key = (fnv1a_64(entry.encode("ascii")), stage, post)
+        for entry, stage, variant in shaders:
+            key = (fnv1a_64(entry.encode("ascii")), stage, variant)
             if key not in found:
-                raise ShaderError(f"エントリ欠落: {entry} (stage={stage}, post={post})")
+                raise ShaderError(f"エントリ欠落: {entry} (stage={stage}, variant={variant})")
 
 
 def verify_archive_structure(data):
@@ -221,6 +249,7 @@ def check(dxbc_path=DEFAULT_DXBC):
 
 WIN_COMPILER_PY = r"""
 import ctypes, json, sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 d3d = ctypes.WinDLL("d3dcompiler_47.dll")
@@ -261,31 +290,32 @@ D3DCOMPILE_WARNINGS_ARE_ERRORS = 0x40000
 flags = D3DCOMPILE_OPTIMIZATION_LEVEL3
 if options["warnings_as_errors"]:
     flags |= D3DCOMPILE_WARNINGS_ARE_ERRORS
-post_defs = (D3D_SHADER_MACRO * 2)(D3D_SHADER_MACRO(b"POST", b"1"), D3D_SHADER_MACRO(None, None))
+defines = []
+for variant in range(4):
+    names = [name for bit, name in ((1, b"POST"), (2, b"REFLECT")) if variant & bit]
+    defines.append((D3D_SHADER_MACRO * (len(names) + 1))(*(D3D_SHADER_MACRO(name, b"1") for name in names), D3D_SHADER_MACRO(None, None)))
 
-out = bytearray()
-sizes = []
-failures = []
-for entry, stage, post in options["shaders"]:
+def build(row):
+    entry, stage, variant = row
     target = b"vs_5_0" if stage == 0 else b"ps_5_0"
     code = ctypes.c_void_p(0)
     errs = ctypes.c_void_p(0)
-    defs = ctypes.byref(post_defs) if post else None
+    defs = ctypes.byref(defines[variant]) if variant else None
     hr = d3d.D3DCompile(src, len(src), None, defs, None, entry.encode("ascii"), target, flags, 0, ctypes.byref(code), ctypes.byref(errs))
     if hr < 0 or not code.value:
         msg = blob_bytes(errs.value).decode("utf-8", errors="replace") if errs.value else f"hr=0x{hr & 0xFFFFFFFF:08x}"
         release_blob(code.value)
-        failures.append(f"D3DCompile failed for {entry} (post={post}): {msg}")
-        continue
+        return None, f"D3DCompile failed for {entry} (variant={variant}): {msg}"
     release_blob(errs.value)
-    blob = blob_bytes(code.value)
-    sizes.append(len(blob))
-    out.extend(blob)
+    return blob_bytes(code.value), None
 
+with ThreadPoolExecutor(4) as pool:
+    built = list(pool.map(build, options["shaders"]))
+failures = [failure for _, failure in built if failure]
 if failures:
     raise SystemExit("\n".join(failures))
-(work / "blobs.bin").write_bytes(bytes(out))
-(work / "sizes.json").write_text(json.dumps(sizes), encoding="utf-8")
+(work / "blobs.bin").write_bytes(b"".join(blob for blob, _ in built))
+(work / "sizes.json").write_text(json.dumps([len(blob) for blob, _ in built]), encoding="utf-8")
 """
 
 
