@@ -1,6 +1,7 @@
 """Build the sample through kega and compare actual host output. Use --windows for D3D11."""
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -70,7 +71,12 @@ def check(out):
 
 
 def check_partial_packages(game):
-    (game / "src").symlink_to(HERE / "src")
+    shutil.copytree(HERE / "src", game / "src")
+    (game / "src/label.txt").write_text("label")
+    main = game / "src/main.kizu"
+    source = main.read_text()
+    assert 'return "";' in source
+    main.write_text(source.replace('return "";', 'return @embed_file("src/label.txt");', 1))
     modules = os.path.relpath(ROOT / "engine/kizu", game)
     (game / "kizu.toml").write_text((HERE / "kizu.toml").read_text().replace("../../kizu", modules))
     shaders = game / "shaders"
