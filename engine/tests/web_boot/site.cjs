@@ -1,0 +1,62 @@
+const { webkit } = require(process.env.PLAYWRIGHT_CORE || "playwright-core");
+const { launchChromium } = require("../../../tools/browser.cjs");
+const http = require("node:http");
+const fs = require("node:fs");
+const path = require("node:path");
+
+const site = path.resolve(process.argv[2]);
+const TYPES = { ".js": "text/javascript", ".mjs": "text/javascript", ".wasm": "application/wasm" };
+const glb = (name) => fs.readFileSync(path.join(site, "models", `${name}.glb`));
+const pack = (models) => Buffer.concat(models.map(glb));
+
+const pageOf = (packs, options) => `<!doctype html>
+<style>
+body { margin: 0 }
+#stage { position: relative; width: 640px; height: 360px }
+canvas { position: absolute; inset: 0; width: 100%; height: 100% }
+</style>
+<script type="importmap">{"imports":{"three":"./engine/vendor/three/build/three.module.js","three/addons/":"./engine/vendor/three/examples/jsm/"}}</script>
+<div id="stage"></div>
+<script type="module">
+import { start } from "./engine/host.js";
+window.news = [];
+const meshBundles = Object.entries(${JSON.stringify(packs)}).map(([url, models]) => ({ url, models, async decode(response) {
+  const bytes = await response.arrayBuffer();
+  let at = 0;
+  return new Map(models.map((name) => [name, bytes.slice(at, (at += new DataView(bytes).getUint32(at + 8, true)))]));
+} }));
+const at = (folder) => new URL(folder, location.href).href;
+start({ name: "models", hash: false, dist: at("dist/"), meshes: at("models/"), meshBundles, onProgress: (news) => window.news.push(news), ...${JSON.stringify(options)} });
+</script>`;
+
+function serve(page, take) {
+  const server = http.createServer((request, response) => {
+    const name = new URL(request.url, "http://localhost").pathname.slice(1);
+    if (!name) return response.writeHead(200, { "content-type": "text/html" }).end(page);
+    if (name.startsWith("models/") && take(path.basename(name), response)) return;
+    const file = path.join(site, name);
+    if (!file.startsWith(site + path.sep) || !fs.existsSync(file)) return response.writeHead(name === "favicon.ico" ? 204 : 404).end();
+    response.writeHead(200, { "content-type": TYPES[path.extname(file)] ?? "application/octet-stream" }).end(fs.readFileSync(file));
+  });
+  return new Promise((done) => server.listen(0, "127.0.0.1", () => done({
+    url: `http://127.0.0.1:${server.address().port}/`,
+    close() {
+      server.close();
+      server.closeAllConnections();
+    },
+  })));
+}
+
+function inBrowsers(check) {
+  const kinds = [["chrome", () => launchChromium()]];
+  if (process.env.KEGA_WEBKIT_EXECUTABLE) kinds.push(["webkit", () => webkit.launch({ executablePath: process.env.KEGA_WEBKIT_EXECUTABLE })]);
+  Promise.all(kinds.map(async ([name, launch]) => {
+    const browser = await launch();
+    await check(name, browser).finally(() => browser.close());
+  })).then(() => process.exit(), (error) => {
+    console.error(error);
+    process.exit(1);
+  });
+}
+
+module.exports = { glb, pack, pageOf, serve, inBrowsers };
