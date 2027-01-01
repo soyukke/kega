@@ -327,7 +327,7 @@ await start({
 ```
 
 - `ratio` は 0..1 で減らない。1 になるのは最初のコマを描いた時で、そのまま表示を消してよい (間に空の画面は出ない)。読み込みに失敗した時は `start` が落ちるので、`catch` で案内を出す。
-- `phase` は今進んだ所 (`host`・`wasm`・`look`・`meshes`・`assets`・`stage`・`draw`・`ready`)、`loaded`・`total` はその中の量 (`wasm` はバイト、ほかは数)。
+- `phase` は今進んだ所 (`host`・`wasm`・`look`・`meshes`・`assets`・`stage`・`draw`・`ready`)、`loaded`・`total` はその中の量 (`wasm` と `meshes` はバイト、ほかは数。圧縮して配るなどで大きさが分からない模型は、`meshes` も読み終えた数で進む)。
 - host.js が届くまでは何も知らせられない (遅い回線では起動の 3 分の 1 ほど)。その間も動かすには、頁のインラインの script で `new PerformanceObserver` に `resource` を数えさせ、届いたファイルの数を表示の始めの 3 割に当て、`onProgress` が来たら `ratio + (1 - ratio) * 0.3` に替える。
 - 起動を速くするには、`web/index.html` の importmap の後に `<link rel="modulepreload" href="./engine/host.js">` のように、始めに読むモジュールと `<link rel="preload" as="fetch" crossorigin href="./dist/app.wasm">` を並べる。HTML を読んだ時に全部を取りに行くので、モジュールの import をたどる往復が無くなる。大きい `look.js` と three.js には `fetchpriority="low"` を付け、先に要る wasm と host を通す。書体は並べない (wasm の届くのが遅れ、かえって遅くなる)。
 

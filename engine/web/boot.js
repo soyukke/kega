@@ -45,19 +45,25 @@ export function bootProgress(notify, phases) {
 }
 
 async function countBytes(response, heard) {
-  const length = response.headers.has("content-encoding") ? 0 : Number(response.headers.get("content-length"));
+  const length = response.headers.has("content-encoding") ? 0 : Number(response.headers.get("content-length")) || 0;
   const reader = response.body.getReader();
   let loaded = 0;
+  heard(loaded, length);
   for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) {
     loaded += chunk.value.byteLength;
     heard(loaded, length);
   }
 }
 
-export async function compileProgram(href, heard, request = fetch) {
+export async function readFile(href, heard, request = fetch) {
   const response = await request(href);
   if (!response.ok) throw new Error(`素材が無い (読めない): ${href}`);
   if (heard) settle(countBytes(response.clone(), heard));
+  return response;
+}
+
+export async function compileProgram(href, heard, request) {
+  const response = await readFile(href, heard, request);
   const streams = typeof WebAssembly.compileStreaming === "function" && /^application\/wasm\b/i.test(response.headers.get("content-type") ?? "");
   return streams ? WebAssembly.compileStreaming(response) : WebAssembly.compile(await response.arrayBuffer());
 }

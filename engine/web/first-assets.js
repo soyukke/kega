@@ -1,4 +1,7 @@
 // 模型と音を「始める前に読む物」と「最初のコマの後に裏で読む物」に分ける (start の config.first)。ゲームに依存しない。
+import { readFile } from "./boot.js";
+
+const ARRIVED = 0.9;
 
 // names: 名前の列 (null は読まない物。位置が番号)。first: 始める前に読む名前の列 (無ければ全部を始める前に読む)。
 // expand: first の 1 つの名前 → 当たる名前の列 (音の曲の名前を層のファイルに広げるなど)。
@@ -61,14 +64,44 @@ export function meshDelivery(dir, split, bundles = []) {
   return { now: buckets[0], later: buckets[1] };
 }
 
-export async function loadMeshSources(sources, load, failed, request = fetch) {
-  await Promise.all(sources.map(async ({ href, decode, count, entries }) => {
+function sourceMeters(sources, tell) {
+  if (!tell) return sources.map(() => ({ built() {} }));
+  const rows = sources.map(({ entries }) => ({ models: entries.length, built: 0, size: 0, came: 0 }));
+  const sized = (key) => rows.reduce((sum, row) => sum + (row.size ? row[key] : 0), 0);
+  function report() {
+    const each = sized("size") / sized("models") || 1;
+    let total = 0;
+    let left = 0;
+    for (const { models, built, size, came } of rows) {
+      const whole = size || each * models;
+      const arrived = size && Math.min(came / size, 1) * ARRIVED;
+      total += whole;
+      left += ((whole * (models - built)) / models) * (1 - arrived);
+    }
+    tell(Math.round(total - left), Math.round(total));
+  }
+  return rows.map((row) => ({
+    heard(came, size) {
+      Object.assign(row, { came, size });
+      report();
+    },
+    built() {
+      row.built += 1;
+      report();
+    },
+  }));
+}
+
+export async function loadMeshSources(sources, load, { failed, tell, request } = {}) {
+  const meters = sourceMeters(sources, tell);
+  await Promise.all(sources.map(async ({ href, decode, count, entries }, k) => {
+    const { heard, built } = meters[k];
+    const file = readFile(href, heard, request);
     let files;
+    let alone;
     if (decode) {
       try {
-        const response = await request(href);
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        const unpacked = await decode(response);
+        const unpacked = await decode(await file);
         if (unpacked.size !== count || entries.some(([, name]) => !(unpacked.get(name) instanceof ArrayBuffer))) {
           throw new Error("Incomplete mesh bundle");
         }
@@ -76,18 +109,22 @@ export async function loadMeshSources(sources, load, failed, request = fetch) {
       } catch (error) {
         console.warn(`Using individual GLB files for ${href}`, error);
       }
+    } else {
+      alone = file.then((response) => response.arrayBuffer());
     }
     await Promise.all(entries.map(async ([id, name]) => {
       if (files) {
         try {
           await load(id, name, files.get(name));
+          built();
           return;
         } catch (error) {
           console.warn(`Retrying individual GLB for ${name}`, error);
         }
       }
       try {
-        await load(id, name);
+        await load(id, name, await alone);
+        built();
       } catch (error) {
         if (!failed) throw error;
         failed.push(`${name}: ${error.message}`);
