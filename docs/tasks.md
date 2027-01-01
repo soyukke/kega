@@ -116,3 +116,4 @@ kega で「AI が変更 → 検査 → 見つけたミスをルールにする�
 - [x] K108 Windows で同じ半透明の全画面画像を繰り返し描くとき、拡大後の画素を再利用する。
 - [x] K109 Web の起動で要る物を一度に取りに行き、進み具合を `onProgress` で渡す。
 - [x] K110 場所ごとの保存を検査つきの `save.dat` に替え、壊れた時は控えから戻す。世界ごとの履歴つき保存 (`archive_save` など) を Mac・Windows・Web に足す。
+- [x] K111 コードで作る形に、読み込んだ glb の材質を画像ごと着せる `MeshData` の `wear` を Mac・Windows・Web に足す (#227。検査は `engine/tests/mesh_wear`、`--windows` で Windows 機も。Roblox は描かない)

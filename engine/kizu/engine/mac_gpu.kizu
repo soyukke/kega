@@ -3168,6 +3168,7 @@ fn model_parts(var models: Models, id: i64, bytes: []u8, skins: [256]usize) -> v
     entries[id].first = models.total;
     if version == 4 { entries[id].color_start = word(bytes, 16) * 8; }
     entries[id].parts = parts;
+    entries[id].glb = parts > 0;
     for 0..parts |n| {
         let k = models.total + n;
         let from = 24 + n * 64;
@@ -3214,7 +3215,51 @@ fn model_parts(var models: Models, id: i64, bytes: []u8, skins: [256]usize) -> v
     models.loaded = models.loaded + 1;
 }
 
+pub fn settle_wear(var models: Models, id: i64, var m: MeshData) -> void {
+    var entries = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<ModelEntry>>(models.entries), models.capacity);
+    let wear = math::min<i64>(m.wear, 2147483647);
+    if wear < 0 or (wear < models.capacity and entries[wear].glb) {
+        return;
+    }
+    var told = false;
+    for 0..id |other| {
+        told = told or entries[other].missing == wear + 1;
+    }
+    if !told {
+        print("mesh_data: wear の番号の glb が無いので無地で描く");
+        print(wear);
+    }
+    entries[id].missing = wear + 1;
+    m.wear = -1;
+    for 0..m.vertices |v| {
+        m.v[v * 8 + 6] = cast<f32>(0.0);
+        m.v[v * 8 + 7] = cast<f32>(0.0);
+    }
+}
+
+fn worn_part(var models: Models, id: i64, var m: MeshData) -> void {
+    var entries = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<ModelEntry>>(models.entries), models.capacity);
+    var ranges = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<MaterialEntry>>(models.ranges), models.materials);
+    let k = models.total;
+    ranges[k] = ranges[entries[m.wear].first];
+    ranges[k].start = 0;
+    ranges[k].count = m.indices;
+    if m.two_sided and (ranges[k].flags / 2) % 2 == 0 {
+        ranges[k].flags = ranges[k].flags + 2;
+    }
+    entries[id].first = k;
+    entries[id].parts = 1;
+    model_bounds_data(var models, id, var m);
+    ranges[k].center = [3]f64{ cast<f64>(entries[id].bound_cx), cast<f64>(entries[id].bound_cy), cast<f64>(entries[id].bound_cz) };
+    models.total = k + 1;
+    models.loaded = models.loaded + 1;
+}
+
 pub fn plain_part(var models: Models, id: i64, var m: MeshData, compat: bool) -> void {
+    if m.wear >= 0 {
+        worn_part(var models, id, var m);
+        return;
+    }
     var entries = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<ModelEntry>>(models.entries), models.capacity);
     var ranges = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<MaterialEntry>>(models.ranges), models.materials);
     let prefix = mesh_legacy_prefix(var m);
@@ -4161,6 +4206,7 @@ pub fn make_meshes(o: Objc, var gpu: Gpu) -> void {
         if !reserve_materials(var gpu.meshes, mesh_legacy_prefix(var m) + mesh_pbr_count(var m)) {
             continue;
         }
+        settle_wear(var gpu.meshes, id, var m);
         {
             let points = m.v.as_slice();
             let order = m.index.as_slice();
