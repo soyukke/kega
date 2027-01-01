@@ -47,7 +47,10 @@ function wrapKizu(page) {
 function capPixelRatio(page, cap) {
   return page.route("**/main.js", async (route) => {
     const response = await route.fetch();
-    const body = (await response.text()).replace("start({", `start({ maxPixelRatio: ${cap},`);
+    const text = await response.text();
+    const body = /maxPixelRatio\s*:/.test(text)
+      ? text.replace(/maxPixelRatio\s*:\s*[^,}\n]+/, `maxPixelRatio: ${cap}`)
+      : text.replace("start({", `start({ maxPixelRatio: ${cap},`);
     await route.fulfill({ response, body });
   });
 }
