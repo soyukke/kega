@@ -147,7 +147,7 @@ const OPAQUE = 1000;
 const SKY_STEP = 0.02;
 const SKY_MAPS = 8;
 // set_sun の映り込みを作り直す向きの刻み (度)。Look の向きからの差を丸める。
-const SUN_STEP = 0.5;
+const SUN_STEP = 5;
 
 // 光と空。kizu の Look (engine/kizu/engine/look.kizu) を look_values の順の数の列で受け取る (wasm の look が give_look で渡す)。
 // sun: 太陽の高さと方角 (度)・色・強さ。ambient: 空と地面からの光。sky: 空の色 (天頂・地平線・地面)、太陽のにじみ (glow)、
@@ -382,6 +382,40 @@ void main() {
   }
   gl_FragColor = vec4( light, 1.0 );
 }`;
+// 日を動かすコマの空の映り込み: 天頂と地平線の重み (weights の赤と緑) に空の色を掛け、その向きの日・地面・雲 (rest) に足す。色は丸めない。
+function makeSkyBlend(renderer, weights) {
+  const { width, height } = weights.image;
+  const target = new THREE.WebGLRenderTarget(width, height, { type: THREE.HalfFloatType, generateMipmaps: false, depthBuffer: false });
+  target.texture.mapping = THREE.CubeUVReflectionMapping;
+  const uniforms = { weights: { value: weights }, rest: { value: null }, zenith: { value: new THREE.Vector3() }, horizon: { value: new THREE.Vector3() } };
+  const pass = new FullScreenQuad(new THREE.ShaderMaterial({
+    uniforms,
+    depthTest: false,
+    depthWrite: false,
+    blending: THREE.NoBlending,
+    vertexShader: "void main() { gl_Position = vec4( position.xy, 0.0, 1.0 ); }",
+    fragmentShader: `
+uniform sampler2D weights;
+uniform sampler2D rest;
+uniform vec3 zenith;
+uniform vec3 horizon;
+void main() {
+  ivec2 at = ivec2( gl_FragCoord.xy );
+  vec2 share = texelFetch( weights, at, 0 ).rg;
+  gl_FragColor = vec4( texelFetch( rest, at, 0 ).rgb + zenith * share.r + horizon * share.g, 1.0 );
+}`,
+  }));
+  return (rest, zenith, horizon) => {
+    uniforms.rest.value = rest;
+    uniforms.zenith.value.set(...zenith);
+    uniforms.horizon.value.set(...horizon);
+    const before = renderer.getRenderTarget();
+    renderer.setRenderTarget(target);
+    pass.render(renderer);
+    renderer.setRenderTarget(before);
+    return target.texture;
+  };
+}
 const mirrorFits = (wide, high) => [128, 256, 512, 1024, 2048].includes(wide) && wide * 3 === high * 4;
 function makeMirror(renderer, spec, image, sky, turn) {
   const wide = image.naturalWidth ?? image.width;
@@ -5607,9 +5641,31 @@ export function createLook(canvasHost, materials = {}, values) {
   let mirrorImage = null;
   const mirrorSky = spec.reflect !== null && spec.skyFill === null && spec.reflect.share < 1;
   // set_sky の空から作った映り込みの環境マップ (色を SKY_STEP に丸めた鍵ごと。古い物から捨てる)。
-  // set_sun の向き (Look からの差を SUN_STEP に丸めた数) も鍵に入れる。
+  // set_sun を呼ぶコマは、向き (Look からの差を SUN_STEP に丸めた数) ごとに空の色を抜いた物を作り、色は skyBlend が足す。
   const skyMaps = new Map();
   let skyKey = "";
+  let skyBlend = null;
+  let skyWorn = lookEnvironment;
+  const bakeSky = (key, zenith, horizon) => {
+    if (!skyMaps.has(key)) {
+      sunWay(envSun, envElevation, envAzimuth);
+      envSky.material.uniforms.zenith.value.set(...zenith);
+      envSky.material.uniforms.horizon.value.set(...horizon);
+      skyMaps.set(key, pmrem.fromScene(skyScene, 0.02));
+      if (skyMaps.size > SKY_MAPS) {
+        const [oldest, target] = skyMaps.entries().next().value;
+        target.dispose();
+        skyMaps.delete(oldest);
+      }
+    }
+    return skyMaps.get(key).texture;
+  };
+  const bakeWeights = () => {
+    const none = [0, 0, 0];
+    const bare = new THREE.Scene();
+    bare.add(makeSky(envSun, { ...spec.sky, zenith: [1, 0, 0], horizon: [0, 1, 0], ground: none, glow: none, clouds: { ...spec.sky.clouds, color: none, shade: none } }));
+    return pmrem.fromScene(bare, 0.02).texture;
+  };
   let sunKey = "";
   let envElevation = spec.sun.elevation;
   let envAzimuth = spec.sun.azimuth;
@@ -7501,7 +7557,7 @@ export function createLook(canvasHost, materials = {}, values) {
       }
     },
     // そのフレームの空と霞 (kizu の set_sky の引数。色は 1000 倍、距離は mm)。null なら Look のまま。
-    // 映り込みの環境マップは色を丸めた鍵が変わった時だけ作り直す (値だけで決まるので、同じ入力からは同じ絵)。
+    // 映り込みの環境マップは色を丸めた鍵が変わった時だけ作り直す (値だけで決まるので、同じ入力からは同じ絵)。set_sun を呼ぶコマは向きの鍵だけで作り、色は毎回足す。
     setSky(next) {
       const zenith = next ? next.zenith.map((v) => v * M) : spec.sky.zenith;
       const horizon = next ? next.horizon.map((v) => v * M) : spec.sky.horizon;
@@ -7515,28 +7571,20 @@ export function createLook(canvasHost, materials = {}, values) {
       Object.assign(sunShared.kegaHaze.value, { x: linearFog.near, y: next || envMoved || sunMoved ? 1 : 0 });
       if (spec.shade) setGodotSky(skyProbe, zenith, horizon, renderer.toneMappingExposure, skyProbe.sh.coefficients[8].toArray());
       const round = (c) => c.map((v) => Math.round(v / SKY_STEP));
-      const key = (next ? [...round(zenith), ...round(horizon)].join(",") : "") + sunKey;
+      const scaled = (c, unit) => c.map((v) => v * unit * spec.skyLight);
+      const moved = sunMoved && (next || sunKey);
+      const key = moved ? `day${zenith},${horizon}${sunKey}` : next ? [...round(zenith), ...round(horizon)].join(",") : "";
       if (key === skyKey) return;
       skyKey = key;
       if (mirror && !mirrorSky) return;
-      const wear = (environment) => (mirror ? mirror.mixSky(environment, mirrorTurn(envAzimuth)) : (scene.environment = environment));
-      if (key === "") {
-        wear(lookEnvironment);
-        return;
+      if (moved) {
+        skyBlend ??= makeSkyBlend(renderer, bakeWeights());
+        skyWorn = skyBlend(bakeSky(`day${sunKey}`, [0, 0, 0], [0, 0, 0]), scaled(zenith, 1), scaled(horizon, 1));
+      } else {
+        skyWorn = key === "" ? lookEnvironment : bakeSky(key, scaled(round(zenith), SKY_STEP), scaled(round(horizon), SKY_STEP));
       }
-      if (!skyMaps.has(key)) {
-        const light = (c) => (next ? round(c).map((v) => v * SKY_STEP * spec.skyLight) : c.map((v) => v * spec.skyLight));
-        sunWay(envSun, envElevation, envAzimuth);
-        envSky.material.uniforms.zenith.value.set(...light(zenith));
-        envSky.material.uniforms.horizon.value.set(...light(horizon));
-        skyMaps.set(key, pmrem.fromScene(skyScene, 0.02));
-        if (skyMaps.size > SKY_MAPS) {
-          const [oldest, target] = skyMaps.entries().next().value;
-          target.dispose();
-          skyMaps.delete(oldest);
-        }
-      }
-      wear(skyMaps.get(key).texture);
+      if (mirror) mirror.mixSky(skyWorn, mirrorTurn(envAzimuth));
+      else scene.environment = skyWorn;
     },
     // 映り込みの絵 (Look の reflect_image)。images は重ねる絵と同じ並び。最初のコマを描く前に渡し、言語を替えて絵が替わった時も渡す。
     setReflect(images) {
@@ -7550,7 +7598,7 @@ export function createLook(canvasHost, materials = {}, values) {
       }
       if (mirror) mirror.dispose();
       else mirrorChunks(spec);
-      mirror = makeMirror(renderer, spec, image, mirrorSky ? skyMaps.get(skyKey)?.texture ?? lookEnvironment : null, mirrorTurn(envAzimuth));
+      mirror = makeMirror(renderer, spec, image, mirrorSky ? skyWorn : null, mirrorTurn(envAzimuth));
       scene.environment = mirror.texture;
     },
     // そのフレームの雲 (kizu の set_clouds。量・日の当たる色・陰の色の千倍)。null なら Look のまま。水の映り込みは setWaters が同じ値を写す。

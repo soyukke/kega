@@ -9,7 +9,10 @@ const STYLES = ["standard", "physical", "compatibility", "reflect"];
 const POST = STYLES.length * STEPS;
 const DUSK = POST + 4;
 const DISK = DUSK + 9;
+const BETWEEN = DISK + 2;
 const ROUND = 2;
+const COARSE = 4;
+const REBUILDS = { sun: 13, sky: 13 };
 const APART = [6, 4];
 const wrong = [];
 const notes = [];
@@ -112,6 +115,21 @@ function disks(host) {
   });
 }
 
+function reflections(host) {
+  const near = host === "mac" ? 0 : ROUND;
+  const between = compare(load(host, BETWEEN), load(host, BETWEEN + 1));
+  const sky = compare(load(host, BETWEEN + 2), load(host, BETWEEN + 3));
+  notes.push(`${host} between: ${between.most} (${between.mean.toFixed(2)}), sky alone: ${sky.most} (${sky.mean.toFixed(2)})`);
+  expect(between.most <= (host === "mac" ? 0 : COARSE), `${host}: the sun between two reflection maps differs by ${between.most}`);
+  expect(sky.most <= near, `${host}: set_sky without set_sun differs by ${sky.most}`);
+}
+
+function rebuilds(host) {
+  const made = JSON.parse(fs.readFileSync(path.join(out, host, "rebuilds.json"), "utf8"));
+  notes.push(`${host} rebuilds: sun ${made.sun}, sun and sky ${made.sky}`);
+  for (const [name, most] of Object.entries(REBUILDS)) expect(made[name] > 0 && made[name] <= most, `${host}: a moving ${name} rebuilds the reflection map ${made[name]} times, not ${most}`);
+}
+
 function parity(host) {
   const gaps = Array.from({ length: DISK + 2 }, (_, k) => compare(load(hosts[0], k), load(host, k)).mean);
   notes.push(`${host} against ${hosts[0]}: ${gaps.map((gap) => gap.toFixed(2)).join(" ")}`);
@@ -124,6 +142,8 @@ for (const host of hosts) {
   shadows(host);
   dusk(host);
   disks(host);
+  reflections(host);
+  if (host === "chrome" || host === "webkit") rebuilds(host);
   if (host !== hosts[0]) parity(host);
 }
 if (process.env.KEGA_SUN_NOTES || wrong.length) console.log(notes.join("\n"));
