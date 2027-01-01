@@ -274,14 +274,14 @@ function setSkyFill(probe, fill, zenith, horizon, ground, light) {
   c[4].set(fill[3], 0, 0);
 }
 
-// Look の reflect_image: 360 度の風景写真の映り込み。tools/reflect.py の絵を 1 度だけ線形の光の強さに戻し、環境マップの差し口で読む (材質の差し口を増やさない)。
-// 区画の並びと読み方は Mac・Windows の shader の mirror_* と同じ (docs/code-notes.md)。絵が無ければ、どの chunk も元のまま。
+// WHY: 風景写真 (Look の reflect_image) は環境マップの差し口で読む。画像を全部持つ材質は差し口を 16 まで使い切るので、新しく足せない。
 const ENVMAP_PARS = THREE.ShaderChunk.envmap_physical_pars_fragment;
 let mirrorReflect = null;
 function swapped(text, from, to) {
   if (!text.includes(from)) throw new Error(`Missing shader text: ${from}`);
   return text.replaceAll(from, () => to);
 }
+const coatShade = (share) => (mirrorReflect === null ? "" : `\n#ifdef USE_CLEARCOAT\n\tclearcoatSpecularIndirect *= ${share};\n#endif`);
 const mirrorPars = (spec) => `
 #if defined( USE_ENVMAP ) && defined( ENVMAP_TYPE_CUBE_UV )
 vec2 kegaMirrorSpot( vec3 d ) {
@@ -323,6 +323,7 @@ function mirrorChunks(spec) {
     `return kegaMirrorSeen( reflectVec, roughness ) * ${glslNumber(spec.skyLight)};`,
   );
   chunks.lights_physical_pars_fragment = swapped(chunks.lights_physical_pars_fragment, "multiScattering * cosineWeightedIrradiance", "multiScattering * radiance");
+  if (spec.canopy > 0) chunks.aomap_fragment = swapped(chunks.aomap_fragment, "reflectedLight.indirectSpecular *= kegaOpen;", `reflectedLight.indirectSpecular *= kegaOpen;${coatShade("kegaOpen")}`);
   if (spec.skyFill && share > 0) {
     chunks.lights_fragment_maps = swapped(chunks.lights_fragment_maps, "kegaSkyIrradiance( geometryNormal )", `mix( kegaSkyIrradiance( geometryNormal ), getIBLIrradiance( geometryNormal ), ${glslNumber(share)} )`);
   }
@@ -358,7 +359,6 @@ void main() {
   gl_FragColor = vec4( light, 1.0 );
 }`;
 const mirrorFits = (wide, high) => [128, 256, 512, 1024, 2048].includes(wide) && wide * 3 === high * 4;
-// 写真を描く先の texture を作る。sky (空の環境マップ) があれば、面に届く光の区画へ空の分を混ぜて焼き、空が変わるたびにその区画だけを焼き直す。
 function makeMirror(renderer, spec, image, sky) {
   const wide = image.naturalWidth ?? image.width;
   const raw = new THREE.Texture(image);
@@ -1263,14 +1263,14 @@ vec3 kegaWn = normalize(inverseTransformDirection(normal, viewMatrix));
 vec3 kegaWv = normalize(inverseTransformDirection(geometryViewDir, viewMatrix));
 float kegaCao = kegaContactAo(vKegaWorldPos, kegaWn);
 reflectedLight.indirectDiffuse *= kegaCao;
-reflectedLight.indirectSpecular *= kegaCao;
+reflectedLight.indirectSpecular *= kegaCao;${coatShade("kegaCao")}
 reflectedLight.directDiffuse *= mix(0.42, 1.0, kegaCao);
 if (kegaCoat.x > 0.001 || kegaCoat.z > 0.001) {
   vec3 kegaCoatAdd = kegaCoatAndSub(diffuseColor.rgb, kegaWn, kegaWv, kegaSunDir, kegaSunColor, kegaCoat, kegaSubColor);
   float kegaFcV = 0.04 + 0.96 * pow(1.0 - max(dot(kegaWn, kegaWv), 0.001), 5.0);
   reflectedLight.directDiffuse *= (1.0 - 0.22 * kegaCoat.x * kegaFcV);
   reflectedLight.indirectDiffuse *= (1.0 - 0.22 * kegaCoat.x * kegaFcV);
-  reflectedLight.directSpecular += kegaCoatAdd * kegaCao;
+  reflectedLight.directSpecular += kegaCoatAdd * kegaCao${mirrorReflect === null ? "" : "\n#ifdef KEGA_CANOPY\n* kegaOpen\n#endif\n#ifdef USE_AOMAP\n* ambientOcclusion\n#endif\n"};
 }`,
       );
   } else {
@@ -1413,7 +1413,7 @@ function surfaceShader(shader, game, late) {
     #include <lights_physical_fragment>`).replace("#include <aomap_fragment>", `
     #include <aomap_fragment>
     reflectedLight.indirectDiffuse *= clamp(gameAO, 0.0, 1.0);
-    reflectedLight.indirectSpecular *= clamp(gameAO, 0.0, 1.0);`).replace("#include <opaque_fragment>", `
+    reflectedLight.indirectSpecular *= clamp(gameAO, 0.0, 1.0);${coatShade("clamp(gameAO, 0.0, 1.0)")}`).replace("#include <opaque_fragment>", `
     if (gameId > 0) outgoingLight = gameSurface(gameId, gameParams, outgoingLight,
       (gameInverse * vec4(gameWorld, 1.0)).xyz, gameWorld, gameUV,
       inverseTransformDirection(normal, viewMatrix), normalize(cameraPosition - gameWorld));

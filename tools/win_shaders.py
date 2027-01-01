@@ -34,7 +34,9 @@ ENTRY_SIZE = 24
 FNV_OFFSET = 14695981039346656037
 FNV_PRIME = 1099511628211
 
-# Each row is (entry point, stage, variant). The variant adds 1 for POST and 2 for REFLECT.
+POST = 1
+REFLECT = 2
+
 SHADERS = (
     ("shape_vertex", 0, 0),
     ("shadow_vertex", 0, 0),
@@ -84,16 +86,16 @@ SHADERS = (
     ("compat_filter_fragment", 1, 1),
     ("compat_down_fragment", 1, 1),
     ("compat_up_fragment", 1, 1),
-    ("shape_fragment", 1, 2),
-    ("mesh_fragment", 1, 2),
-    ("glass_fragment", 1, 2),
-    ("leaf_fragment", 1, 2),
-    ("relief_fragment", 1, 2),
-    ("shape_fragment", 1, 3),
-    ("mesh_fragment", 1, 3),
-    ("glass_fragment", 1, 3),
-    ("leaf_fragment", 1, 3),
-    ("relief_fragment", 1, 3),
+    ("shape_fragment", 1, REFLECT),
+    ("mesh_fragment", 1, REFLECT),
+    ("glass_fragment", 1, REFLECT),
+    ("leaf_fragment", 1, REFLECT),
+    ("relief_fragment", 1, REFLECT),
+    ("shape_fragment", 1, REFLECT + POST),
+    ("mesh_fragment", 1, REFLECT + POST),
+    ("glass_fragment", 1, REFLECT + POST),
+    ("leaf_fragment", 1, REFLECT + POST),
+    ("relief_fragment", 1, REFLECT + POST),
 )
 
 GAME_SURFACE_SHADERS = (
@@ -108,14 +110,14 @@ GAME_SURFACE_SHADERS = (
 )
 
 GAME_REFLECT_SHADERS = (
-    ("mesh_fragment", 1, 2),
-    ("leaf_fragment", 1, 2),
-    ("relief_fragment", 1, 2),
-    ("glass_fragment", 1, 2),
-    ("mesh_fragment", 1, 3),
-    ("leaf_fragment", 1, 3),
-    ("relief_fragment", 1, 3),
-    ("glass_fragment", 1, 3),
+    ("mesh_fragment", 1, REFLECT),
+    ("leaf_fragment", 1, REFLECT),
+    ("relief_fragment", 1, REFLECT),
+    ("glass_fragment", 1, REFLECT),
+    ("mesh_fragment", 1, REFLECT + POST),
+    ("leaf_fragment", 1, REFLECT + POST),
+    ("relief_fragment", 1, REFLECT + POST),
+    ("glass_fragment", 1, REFLECT + POST),
 )
 
 GAME_POST_SHADERS = (
