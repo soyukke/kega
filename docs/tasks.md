@@ -130,4 +130,4 @@ kega で「AI が変更 → 検査 → 見つけたミスをルールにする�
 - [x] K122 Web で `shade_style_compatibility_shadow()` と `shadow_near`・`canopy` を一緒に使うとシェーダーが作れず形が描かれないのと、光を受けない材質の霞が `set_env`・`set_sky` に従わないのを直す (検査は `engine/tests/look_mix`、`--windows` で Windows 機も)
 - [x] K123 Web で `set_sun` と `set_sky` を毎フレーム少しずつ動かした時の、映り込みの環境マップの作り直しを減らす (#240。`set_sun` を呼ばない絵は 1 画素も変わらない。検査は `engine/tests/sun_path`)
 - [ ] K124 verify の layout 検査がボタンの四角 (set_button のある rect 等) を見ず、文字がボタンの下に隠れても通るのを直す
-- [ ] K125 入力記号の定義が core・app の read_log / app_input・headless・tests に散らばり、read_log が未知の文字や上限 256 超過を黙って捨てるのを、1 か所の表と明示エラーにまとめる
+- [ ] K125 入力記号の定義が core・app の read_log / app_input・headless・tests に散らばり、read_log が未知の文字や上限 256 超過を黙って捨て、コマンドと同じ綴りの入力列 (app・card など) が headless でコマンドに取られるのを、1 か所の表と明示エラーにまとめる

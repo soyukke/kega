@@ -88,6 +88,10 @@ def check_outside(repo):
             raise SystemExit(f"core-separation: {name} does not reach kega from outside: {found}")
     if "outer-sample" not in (outer / "AGENTS.md").read_text(encoding="utf-8") or not (outer / ".gitignore").is_file():
         raise SystemExit("core-separation: new outside did not write AGENTS.md and .gitignore")
+    for name in ("kega.json", "web/index.html", "src/game/text.kizu"):
+        text = (outer / name).read_text(encoding="utf-8")
+        if "ハロー怪我" in text or "Hello Kega" in text or "OuterSample" not in text:
+            raise SystemExit(f"core-separation: {name} still carries the title of the sample")
     core = run_kega(repo, "verify", "--core", str(outer))
     if core.returncode != 0:
         raise SystemExit(f"core-separation: verify --core outside failed:\n{combined(core)}")
