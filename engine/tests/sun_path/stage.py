@@ -45,6 +45,7 @@ def mac(game, out, pages):
 
 
 def windows(game, out, pages):
+    shutil.copy(ROOT / "engine/assets/default_icon.png", game / "web/icon.png")
     run(ROOT / "kega", "build", game, "win")
     host = os.environ.get("KEGA_WIN_HOST", "mywin")
     temp = run("ssh", host, "echo %TEMP%").strip().replace("\\", "/")
