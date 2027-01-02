@@ -28,7 +28,7 @@ async function shoot(browser, folder, shots) {
   const draw = (next) => Promise.race([broken, page.evaluate(async ({ width, height, next }) => {
     window.picture = next;
     const frame = () => new Promise((done) => requestAnimationFrame(done));
-    for (let k = 0; k < 4; k += 1) await frame();
+    for (let k = 0; k < 4 || !window.kegaSettled; k += 1) await frame();
     const copy = Object.assign(document.createElement("canvas"), { width, height }).getContext("2d", { willReadFrequently: true });
     copy.drawImage(document.querySelector("#stage canvas"), 0, 0, width, height);
     const bytes = copy.getImageData(0, 0, width, height).data;
@@ -50,7 +50,8 @@ async function shoot(browser, folder, shots) {
   await Promise.race([broken, loseContext(page)]);
   for (const [name, next] of shots.toReversed()) {
     const most = farthest(pictures.get(name), await draw(next));
-    if (most > 1) wrong.push(`${path.basename(folder)} picture ${name}: the WebGL context came back with another picture (${most} levels)`);
+    // WHY: the baked sky rounds a few pixels on an edge to the next level or the one after it. A lost one is tens of levels off.
+    if (most > 2) wrong.push(`${path.basename(folder)} picture ${name}: the WebGL context came back with another picture (${most} levels)`);
   }
   await page.close();
   if (errors.length) wrong.push(`${path.basename(folder)} picture ${shots[0][0]}: ${errors.length} errors, ${brief(errors[0])}`);

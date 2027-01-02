@@ -27,7 +27,7 @@ import { splitFirst, meshDelivery, loadMeshSources, createReader, Cut, meshResou
 import { readList, settle, startBoot } from "./boot.js";
 import { createUrlOpener } from "./url.js";
 import { createRumble } from "./rumble.js";
-import { EVENT_PHOTO, createPhotos } from "./photo.js";
+import { EVENT_PHOTO, NOTE_PHOTO, createPhotos } from "./photo.js";
 import { createViews } from "./view.js";
 import { createWebPace } from "./frame-pace.js";
 
@@ -281,6 +281,7 @@ function flatLook() {
     setResonance: none,
     follow: none,
     prepare: none,
+    show: () => true,
     setReflect: none,
     setSize(width, height) {
       canvas.width = width;
@@ -1779,14 +1780,14 @@ export async function start(config) {
     look.setWaters(waters, waterRipples, waterObstacles);
   }
 
-  function paint(verifying) {
+  function paint(verifying, live = false) {
     if (viewList.length > 0 || prevHadViews) {
       viewGen += 1;
       prevHadViews = viewList.length > 0;
     }
     views.take(viewList, { aim, render: () => look.render(), source: look.renderer.domElement });
     aim(camera);
-    look.render();
+    window.kegaSettled = look.show(live && !notes.some(({ kind }) => kind === NOTE_PHOTO));
     paintOverlay();
     if (verifying) return notes;
     const nextCursor = cursorStyle();
@@ -2212,7 +2213,9 @@ export async function start(config) {
       const micros = Math.round(Math.min(Math.max(now - last, 0), 100) * 1000);
       last = now;
       gather();
-      finish(advance(micros), now);
+      step(micros);
+      place(app);
+      finish(paint(false, true), now);
       firstDrawn();
     } catch (error) {
       console.error("frame", error);

@@ -109,7 +109,7 @@ async function open(browser, options, query = "", times = {}) {
 async function shoot(page, which, label) {
   await page.keyboard.press(String.fromCharCode(97 + which));
   await page.evaluate(async (label) => {
-    for (let k = 0; k < 3; k += 1) await new Promise(requestAnimationFrame);
+    for (let k = 0; k < 3 || !window.kegaSettled; k += 1) await new Promise(requestAnimationFrame);
     const copy = Object.assign(document.createElement("canvas"), { width: 640, height: 360 }).getContext("2d", { willReadFrequently: true });
     for (const canvas of document.querySelectorAll("#stage canvas")) copy.drawImage(canvas, 0, 0, 640, 360);
     (window.pictures ??= {})[label] = copy.getImageData(0, 0, 640, 360).data;
