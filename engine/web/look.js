@@ -1752,6 +1752,8 @@ const glowMended = (cap) => /* glsl */ `
 `;
 
 function mendGlow(bloom, cap) {
+  // WHY: three.js の足し算は alpha (強さ x 段の重みの和 3) をもう一度掛けるので、そのままだとにじみが強さの 2 乗で効き、Mac・Windows と合わない。
+  bloom.blendMaterial.premultipliedAlpha = true;
   const filter = bloom.materialHighPassFilter;
   filter.fragmentShader = filter.fragmentShader
     .replace("void main()", `${glowMended(cap)}\nvoid main()`)
