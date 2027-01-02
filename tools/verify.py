@@ -57,7 +57,7 @@ import time
 from pathlib import Path
 from urllib.parse import unquote
 
-from chrome import chrome_binary, chrome_gl_flags, chrome_headless_args
+from chrome import chrome_binary, chrome_gl_flags, chrome_headless_args, chrome_profile, kega_cache_dir, save_shader_cache
 from games import game_dir, given, named, package_of, place, shown
 from machines import load_config
 from luau.kizu2luau import overlay_storage
@@ -99,6 +99,75 @@ def temp_dir(prefix=None):
         yield path
     finally:
         shutil.rmtree(path, ignore_errors=True)
+
+
+def _host_slot_count():
+    cpus = getattr(os, "process_cpu_count", os.cpu_count)() or 2
+    return min(4, max(2, cpus // 2)) if cpus >= 2 else 1
+
+
+def _slot_dir():
+    preferred = kega_cache_dir() / "verify-slots"
+    try:
+        preferred.mkdir(parents=True, exist_ok=True)
+        return preferred
+    except OSError:
+        fallback = Path(tempfile.gettempdir()) / f"kega-{os.getuid()}" / "verify-slots"
+        fallback.mkdir(parents=True, exist_ok=True)
+        return fallback
+
+
+@contextlib.contextmanager
+def _host_slot():
+    if os.environ.get("KEGA_SLOT_HELD") == "1":
+        yield
+        return
+    slot_dir = _slot_dir()
+    count = _host_slot_count()
+    start = (os.getpid() + threading.get_ident()) % count
+    fd = None
+    delay = 0.01
+    while fd is None:
+        for offset in range(count):
+            idx = (start + offset) % count
+            path = slot_dir / f"slot-{idx}.lock"
+            candidate = os.open(str(path), os.O_CREAT | os.O_RDWR, 0o600)
+            try:
+                fcntl.flock(candidate, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fd = candidate
+                break
+            except BlockingIOError:
+                os.close(candidate)
+        if fd is None:
+            time.sleep(delay)
+            delay = min(0.05, delay * 1.5)
+    try:
+        yield
+    finally:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
+
+
+def _with_slot_env(env=None):
+    base = dict(os.environ if env is None else env)
+    base["KEGA_SLOT_HELD"] = "1"
+    return base
+
+
+def _lower_priority():
+    if sys.platform != "darwin" and hasattr(os, "nice"):
+        try:
+            cur = os.nice(0)
+            if cur < 10:
+                os.nice(10 - cur)
+        except OSError:
+            pass
+
+
+def _is_rules_dispatcher(cmd):
+    return isinstance(cmd, (list, tuple)) and len(cmd) >= 3 and Path(str(cmd[1])).name == "verify.py" and cmd[2] == "rules"
 
 
 CODE_TOKEN = re.compile(r'//.*|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'')
@@ -215,20 +284,23 @@ def check_fmt(rule, game, excluded, kizu, say, cache=None):
         if not ok:
             say(rule["id"], message, path)
 
-    for start in range(0, len(included), 128):
-        batch = included[start:start + 128]
-        done = subprocess.run([real_kizu, "fmt", "--check", *map(str, batch)], capture_output=True)
-        if done.returncode == 0:
-            for path in batch:
-                record(path, True, "")
-            continue
-        for path in batch:
-            done = subprocess.run([real_kizu, "fmt", str(path)], capture_output=True)
-            record(path, done.returncode == 0 and done.stdout == path.read_bytes(), rule["message"])
-    for path in pending:
-        if path in skip:
-            done = subprocess.run([real_kizu, "fmt", str(path)], capture_output=True)
-            record(path, done.returncode != 0 or done.stdout != path.read_bytes(), "整っているので exclude から消す")
+    if pending:
+        with _host_slot():
+            slot_env = _with_slot_env()
+            for start in range(0, len(included), 128):
+                batch = included[start:start + 128]
+                done = subprocess.run([real_kizu, "fmt", "--check", *map(str, batch)], capture_output=True, env=slot_env)
+                if done.returncode == 0:
+                    for path in batch:
+                        record(path, True, "")
+                    continue
+                for path in batch:
+                    done = subprocess.run([real_kizu, "fmt", str(path)], capture_output=True, env=slot_env)
+                    record(path, done.returncode == 0 and done.stdout == path.read_bytes(), rule["message"])
+            for path in pending:
+                if path in skip:
+                    done = subprocess.run([real_kizu, "fmt", str(path)], capture_output=True, env=slot_env)
+                    record(path, done.returncode != 0 or done.stdout != path.read_bytes(), "整っているので exclude から消す")
     if before and pending:
         cache.finish(before, keys(pending), {**hits, **passed})
 
@@ -292,7 +364,8 @@ def tell_leftovers(game):
 def check_generated(rule, game, say):
     base = game_dir(game)
     before = {name: (base / name).read_bytes() for name in rule["outputs"]}
-    done = subprocess.run(rule["command"], cwd=base, capture_output=True, text=True)
+    with _host_slot():
+        done = subprocess.run(rule["command"], cwd=base, capture_output=True, text=True, env=_with_slot_env())
     if done.returncode != 0:
         say(rule["id"], f"{' '.join(rule['command'])} が失敗: {done.stderr.strip()[-200:]}")
     for name, old in before.items():
@@ -307,7 +380,8 @@ def check_command(rule, game, say):
     cmd = rule["command"]
     if rule.get("browser") == "optional" and os.environ.get("KEGA_VERIFY_WEB") != "1":
         cmd = [*cmd, "--no-web"]
-    done = subprocess.run(cmd, cwd=base, capture_output=True, text=True)
+    with _host_slot():
+        done = subprocess.run(cmd, cwd=base, capture_output=True, text=True, env=_with_slot_env())
     if done.returncode != 0:
         say(rule["id"], f"{rule['message']}\n{(done.stdout + done.stderr).strip()}")
 
@@ -316,7 +390,8 @@ def read_ir(game, kizu):
     ir_file = os.environ.get("KEGA_IR_FILE")
     if ir_file and ir_file != "-" and Path(ir_file).is_file():
         return Path(ir_file).read_text(encoding="utf-8"), ""
-    done = subprocess.run([kizu, "ir", str(game_dir(game))], capture_output=True, text=True)
+    with _host_slot():
+        done = subprocess.run([kizu, "ir", str(game_dir(game))], capture_output=True, text=True, env=_with_slot_env())
     if done.returncode != 0:
         return "", f"kizu ir が失敗: {done.stderr.strip()[-200:]}"
     return done.stdout, ""
@@ -477,6 +552,7 @@ def is_clean_external_submodule(game):
 
 
 def rules(game, kizu):
+    _lower_priority()
     config = config_of(game)
     excludes = config.get("exclude", {})
     game_limits = config.get("limits", {})
@@ -555,10 +631,14 @@ def rules(game, kizu):
 
     results = [None] * len(loaded)
     if mode in ("all", "parallel", "fast"):
-        try:
-            workers = max(1, min(4, int(os.environ.get("KEGA_RULE_WORKERS", "2"))))
-        except ValueError:
-            workers = 2
+        slots = _host_slot_count()
+        if os.environ.get("KEGA_SLOT_HELD") == "1":
+            workers = 1
+        else:
+            try:
+                workers = max(1, min(slots, int(os.environ.get("KEGA_RULE_WORKERS", str(slots)))))
+            except ValueError:
+                workers = slots
         if mode == "fast":
             par_items = [
                 (idx, path, rule)
@@ -655,6 +735,7 @@ def core_rules_only(game):
 
 
 def core(game, kizu):
+    _lower_priority()
     t0 = time.monotonic()
     standalone = os.environ.get("KEGA_VERIFY_CHILD") != "1"
     gdir = game_dir(game)
@@ -714,9 +795,10 @@ def core(game, kizu):
             if os.environ.get("KEGA_VERIFY_FULL") == "1":
                 args.append("--no-cache")
             try:
-                ran = subprocess.run([*args, str(stage)], cwd=gdir, timeout=60)
+                with _host_slot():
+                    ran = subprocess.run([*args, str(stage)], cwd=gdir, timeout=180, env=_with_slot_env())
             except subprocess.TimeoutExpired:
-                print("core: kizu test がタイムアウトした (60 s)")
+                print("core: kizu test がタイムアウトした (180 s)")
                 return finish(False)
             if ran.returncode:
                 print(f"core: kizu test が終了コード {ran.returncode} で失敗した")
@@ -726,12 +808,15 @@ def core(game, kizu):
                 return finish(True)
         if has_core_main:
             exe = work / ("core_test.exe" if os.name == "nt" else "core_test")
-            built = subprocess.run(
-                [kizu, "build", "--target", "native", "-o", str(exe), str(stage)],
-                cwd=ROOT,
-                capture_output=True,
-                text=True,
-            )
+            with _host_slot():
+                slot_env = _with_slot_env()
+                built = subprocess.run(
+                    [kizu, "build", "--target", "native", "-o", str(exe), str(stage)],
+                    cwd=ROOT,
+                    capture_output=True,
+                    text=True,
+                    env=slot_env,
+                )
             if built.returncode != 0:
                 out = (built.stdout + built.stderr).strip()
                 if out:
@@ -739,13 +824,15 @@ def core(game, kizu):
                 print("core: tests/core/main.kizu の単体ビルドが失敗した (engine はリンクしていない)")
                 return finish(False)
             try:
-                ran = subprocess.run(
-                    [str(exe)],
-                    cwd=gdir,
-                    capture_output=True,
-                    text=True,
-                    timeout=60,
-                )
+                with _host_slot():
+                    ran = subprocess.run(
+                        [str(exe)],
+                        cwd=gdir,
+                        capture_output=True,
+                        text=True,
+                        timeout=60,
+                        env=_with_slot_env(),
+                    )
             except subprocess.TimeoutExpired:
                 print("core: tests/core/main.kizu がタイムアウトした (60 s)")
                 return finish(False)
@@ -770,12 +857,14 @@ def core(game, kizu):
             f"import {pkg}::core;\n\npub fn main() -> void {{\n    core::{probe_name}();\n}}\n",
             encoding="utf-8",
         )
-        checked = subprocess.run(
-            [kizu, "check", str(stage)],
-            cwd=ROOT,
-            capture_output=True,
-            text=True,
-        )
+        with _host_slot():
+            checked = subprocess.run(
+                [kizu, "check", str(stage)],
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+                env=_with_slot_env(),
+            )
         if checked.returncode != 0:
             out = (checked.stdout + checked.stderr).strip()
             if out:
@@ -937,6 +1026,7 @@ FIRST_LOAD_QUIET = 1.0
 
 
 def first_load(game, limit):
+    _lower_priority()
     binary = chrome_binary()
     if not Path(binary).exists():
         print("budget: Web の初回読み込みを測るには Chrome が要る (kugi sync または CHROME=<Chrome の場所>)")
@@ -1001,7 +1091,7 @@ def first_load(game, limit):
     reason = None
     try:
         # WHY: Chrome の子のプロセスが閉じた後も profile に書くことがあり、消しきれないと測った結果まで落ちた。
-        with temp_dir(prefix="kega-first-load-") as profile:
+        with chrome_profile(use_gpu=True, binary=binary) as profile:
             browser = subprocess.Popen(
                 chrome_headless_args(
                     binary,
@@ -1039,6 +1129,8 @@ def first_load(game, limit):
                 except subprocess.TimeoutExpired:
                     browser.kill()
                     browser.wait()
+                if reason is None and "index.html" in served:
+                    save_shader_cache(profile, binary=binary)
     finally:
         server.shutdown()
     if "index.html" not in served:
@@ -1407,7 +1499,11 @@ def assets(game, headless):
 
 def _run_captured(cmd, env=None, cwd=ROOT):
     t0 = time.monotonic()
-    done = subprocess.run(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    if _is_rules_dispatcher(cmd):
+        done = subprocess.run(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        return done.returncode == 0, time.monotonic() - t0, done.stdout
+    with _host_slot():
+        done = subprocess.run(cmd, cwd=cwd, env=_with_slot_env(env), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     return done.returncode == 0, time.monotonic() - t0, done.stdout
 
 
@@ -1423,17 +1519,20 @@ def _run_game_tests(game, headless):
         if test_name.endswith(".luau") and not has_roblox:
             return True, ""
         s0 = time.monotonic()
-        if test_name.endswith(".luau"):
-            done = subprocess.run(["luau", "-O2", test_name], cwd=ROOT / "build" / "luau", stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-        else:
-            luau_dir = "build/luau" if has_roblox else "-"
-            done = subprocess.run(
-                ["node", str(gdir / "tests" / test_name), headless, str(gdir / "web" / "dist"), luau_dir],
-                cwd=ROOT,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-            )
+        with _host_slot():
+            slot_env = _with_slot_env()
+            if test_name.endswith(".luau"):
+                done = subprocess.run(["luau", "-O2", test_name], cwd=ROOT / "build" / "luau", stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=slot_env)
+            else:
+                luau_dir = "build/luau" if has_roblox else "-"
+                done = subprocess.run(
+                    ["node", str(gdir / "tests" / test_name), headless, str(gdir / "web" / "dist"), luau_dir],
+                    cwd=ROOT,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    env=slot_env,
+                )
         secs = int(time.monotonic() - s0 + 0.5)
         out = done.stdout
         if out and not out.endswith("\n"):
@@ -1444,8 +1543,8 @@ def _run_game_tests(game, headless):
     if len(tests) <= 1:
         ran = [run_one(name) for name in tests]
     else:
-        cpus = getattr(os, "process_cpu_count", os.cpu_count)() or 2
-        with concurrent.futures.ThreadPoolExecutor(max_workers=min(4, len(tests), cpus)) as pool:
+        max_workers = 1 if os.environ.get("KEGA_SLOT_HELD") == "1" else min(_host_slot_count(), len(tests))
+        with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
             ran = list(pool.map(run_one, tests))
     failed = sum(1 for ok, _ in ran if not ok)
     out = "".join(text for _, text in ran)
@@ -1462,7 +1561,8 @@ def _run_traces(game, headless, states_env):
         return tla.states_lines(headless, load_config(game))
 
     t0 = time.monotonic()
-    checks = tla.trace_results(game, headless, read_states_output)
+    with _host_slot():
+        checks = tla.trace_results(game, headless, read_states_output)
     return all(check[0] for check in checks.values()), time.monotonic() - t0, json.dumps(checks, ensure_ascii=False)
 
 
@@ -1486,6 +1586,7 @@ def _game_has_roblox(game):
 
 
 def _verify_all(raw_game, headless, kizu, version_ok, version_s, built_ok, ir_file):
+    _lower_priority()
     game = named(raw_game)
     web = os.environ.get("KEGA_VERIFY_WEB") == "1"
     fast = (not web) and os.environ.get("KEGA_VERIFY_FAST") == "1"
@@ -1498,9 +1599,11 @@ def _verify_all(raw_game, headless, kizu, version_ok, version_s, built_ok, ir_fi
     load_limit = config.get("budgets", {}).get("web_first_load_mb")
     py = sys.executable
     verify_py = str(ROOT / "tools" / "verify.py")
-    cpus = getattr(os, "process_cpu_count", os.cpu_count)() or 2
-    workers = min(4, max(2, cpus))
-    rule_workers = min(4, max(2, cpus // 2))
+    held = os.environ.get("KEGA_SLOT_HELD") == "1"
+    slots = 1 if held else _host_slot_count()
+    workers = 1 if held else max(2, slots)
+    build_workers = 1 if held else min(3, slots)
+    rule_workers = 1 if held else slots
     base_env = {**os.environ, "KEGA_VERIFY_CHILD": "1", "KEGA_RULES_SCOPE": "game",
                 "KEGA_RULE_WORKERS": str(rule_workers)}
     context = (verify_cache.runtime(), web)
@@ -1592,8 +1695,9 @@ def _verify_all(raw_game, headless, kizu, version_ok, version_s, built_ok, ir_fi
             try:
                 cfg = load_config(game)
                 states_file = tmp_path / "states.txt"
-                with states_file.open("w", encoding="utf-8") as out:
-                    done = subprocess.run([headless, *cfg["runs"]], stdout=out, stderr=subprocess.PIPE)
+                with _host_slot():
+                    with states_file.open("w", encoding="utf-8") as out:
+                        done = subprocess.run([headless, *cfg["runs"]], stdout=out, stderr=subprocess.PIPE, env=_with_slot_env())
             except (OSError, ValueError, KeyError, TypeError):
                 return base_env
             # WHY: Each check reports the normal standalone error on sampling failure.
@@ -1634,8 +1738,8 @@ def _verify_all(raw_game, headless, kizu, version_ok, version_s, built_ok, ir_fi
             web_target = "web"
             ir_target = "luau" if has_roblox else "ir"
 
-        with (concurrent.futures.ThreadPoolExecutor(max_workers=3) as builders,
-              concurrent.futures.ThreadPoolExecutor(max_workers=max(2, workers)) as pool):
+        with (concurrent.futures.ThreadPoolExecutor(max_workers=build_workers) as builders,
+              concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool):
             futs = {}
             # WHY: Separate build slots let the native checks start even while
             # the Wasm optimizer is still running.

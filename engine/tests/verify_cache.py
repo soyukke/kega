@@ -490,6 +490,99 @@ class VerifyCacheTests(unittest.TestCase):
             cache.path.write_text('{broken')
             self.assertEqual(Cache(cache.path).records, {})
 
+    def test_host_slot_limits_threads_and_processes(self):
+        import verify
+        with tempfile.TemporaryDirectory() as tmp:
+            slot_dir = Path(tmp) / 'slots'
+            slot_dir.mkdir()
+            active = 0
+            peak = 0
+            guard = threading.Lock()
+
+            def worker():
+                nonlocal active, peak
+                with verify._host_slot():
+                    with guard:
+                        active += 1
+                        peak = max(peak, active)
+                    import time
+                    time.sleep(0.08)
+                    with guard:
+                        active -= 1
+
+            with (patch.object(verify, '_slot_dir', return_value=slot_dir),
+                  patch.object(verify, '_host_slot_count', return_value=2),
+                  patch.dict(os.environ, {'KEGA_SLOT_HELD': '0'})):
+                threads = [threading.Thread(target=worker) for _ in range(4)]
+                for t in threads:
+                    t.start()
+                for t in threads:
+                    t.join()
+            self.assertEqual(peak, 2)
+
+            log = Path(tmp) / 'events.log'
+            child_code = (
+                "import os, sys, time\n"
+                "from pathlib import Path\n"
+                f"sys.path.insert(0, {str(Path(__file__).resolve().parents[2] / 'tools')!r})\n"
+                "import verify\n"
+                f"verify._slot_dir = lambda: Path({str(slot_dir)!r})\n"
+                "verify._host_slot_count = lambda: 2\n"
+                "os.environ.pop('KEGA_SLOT_HELD', None)\n"
+                "with verify._host_slot():\n"
+                f"    with open({str(log)!r}, 'a') as f: f.write(f'+ {{os.getpid()}}\\n'); f.flush()\n"
+                "    time.sleep(0.15)\n"
+                f"    with open({str(log)!r}, 'a') as f: f.write(f'- {{os.getpid()}}\\n'); f.flush()\n"
+            )
+            procs = [subprocess.Popen([sys.executable, '-c', child_code]) for _ in range(4)]
+            try:
+                codes = [p.wait(timeout=15) for p in procs]
+            finally:
+                for p in procs:
+                    if p.poll() is None:
+                        p.kill()
+                        p.wait()
+            self.assertEqual(codes, [0, 0, 0, 0])
+            cur = 0
+            proc_peak = 0
+            for line in log.read_text().splitlines():
+                cur += 1 if line.startswith('+') else -1
+                proc_peak = max(proc_peak, cur)
+            self.assertLessEqual(proc_peak, 2)
+            self.assertEqual(cur, 0)
+
+    def test_slot_held_reentrant_and_ignored_by_runtime(self):
+        import fcntl
+        import verify
+        import verify_cache
+        with tempfile.TemporaryDirectory() as tmp:
+            slot_dir = Path(tmp) / 'slots'
+            slot_dir.mkdir()
+            locks = []
+            for idx in range(2):
+                fd = os.open(str(slot_dir / f'slot-{idx}.lock'), os.O_CREAT | os.O_RDWR, 0o600)
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                locks.append(fd)
+            try:
+                with (patch.object(verify, '_slot_dir', return_value=slot_dir),
+                      patch.object(verify, '_host_slot_count', return_value=2),
+                      patch.dict(os.environ, {'KEGA_SLOT_HELD': '1'})):
+                    entered = False
+                    with verify._host_slot():
+                        entered = True
+                    self.assertTrue(entered)
+            finally:
+                for fd in locks:
+                    os.close(fd)
+        self.assertTrue(verify._is_rules_dispatcher([sys.executable, str(Path('tools/verify.py')), 'rules', 'hello', 'kizu']))
+        self.assertFalse(verify._is_rules_dispatcher([sys.executable, str(Path('tools/verify.py')), 'budgets', 'hello', 'bin']))
+        with patch.object(verify_cache, 'digest', side_effect=lambda paths, extra: extra):
+            with patch.dict(os.environ, {'KEGA_SLOT_HELD': '0'}):
+                a = verify_cache.runtime()
+            with patch.dict(os.environ, {'KEGA_SLOT_HELD': '1'}):
+                b = verify_cache.runtime()
+            self.assertEqual(a, b)
+
 
 if __name__ == '__main__':
     unittest.main()
