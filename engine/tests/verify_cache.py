@@ -15,7 +15,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'tools'))
-from verify_cache import Cache, digest, engine_key, engine_rule, stage_key
+from verify_cache import Cache, digest, engine_key, engine_rule, stage_key, test_record, tests_snapshot
 
 
 class VerifyCacheTests(unittest.TestCase):
@@ -582,6 +582,468 @@ class VerifyCacheTests(unittest.TestCase):
             with patch.dict(os.environ, {'KEGA_SLOT_HELD': '1'}):
                 b = verify_cache.runtime()
             self.assertEqual(a, b)
+
+    def _make_fake_game(self, root, tests_map, *, targets=None):
+        (root / 'tools').mkdir(exist_ok=True)
+        (root / 'engine').mkdir(exist_ok=True)
+        (root / 'build' / 'luau').mkdir(parents=True, exist_ok=True)
+        game = root / 'sample-game'
+        (game / 'tests').mkdir(parents=True, exist_ok=True)
+        (game / 'web' / 'dist').mkdir(parents=True, exist_ok=True)
+        (game / 'data').mkdir(parents=True, exist_ok=True)
+        (game / 'tools').mkdir(parents=True, exist_ok=True)
+        (game / 'web' / 'dist' / 'app.wasm').write_bytes(b'wasm-v1')
+        (game / 'data' / 'level.json').write_text('{"v":1}\n')
+        (game / 'tools' / 'shared.mjs').write_text('export const S = 1;\n')
+        headless = root / 'build' / 'sample-game'
+        headless.write_text('#!/bin/sh\necho headless-ok\n')
+        headless.chmod(0o755)
+        for rel, body in tests_map.items():
+            path = game / 'tests' / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(body)
+        cfg = {'tests': list(tests_map)}
+        if targets is not None:
+            cfg['targets'] = targets
+        (game / 'kega.json').write_text(json.dumps(cfg))
+        return game, headless
+
+    def _run_tests_real(self, root, game, headless, cache_path, *, full=False, context='ctx', trace_preload=None):
+        import verify
+        ran = []
+        real_run = subprocess.run
+
+        def spy_run(cmd, **kwargs):
+            if cmd[0] == 'luau':
+                ran.append(cmd[2])
+                return subprocess.CompletedProcess(cmd, 0, f'out:{cmd[2]}\n')
+            script_arg = next(arg for arg in cmd[1:] if not arg.startswith('--') and not arg.startswith('file:'))
+            name = Path(script_arg).resolve().relative_to((game / 'tests').resolve()).as_posix()
+            ran.append(name)
+            return real_run(cmd, **kwargs)
+
+        cache = Cache(cache_path, full=full)
+        trace_patch = patch.object(verify, '_TEST_TRACE', trace_preload) if trace_preload is not None else contextlib.nullcontext()
+        with (patch.object(verify, 'ROOT', root),
+              patch.object(verify, 'game_dir', return_value=game),
+              patch.object(verify.subprocess, 'run', side_effect=spy_run),
+              trace_patch):
+            ok, dt, out = verify._run_game_tests('sample-game', str(headless), cache=cache, context=context)
+        return ok, dt, out, ran, cache
+
+    def test_per_test_cache_real_node_single_change_and_imports(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            game, headless = self._make_fake_game(root, {
+                'a.mjs': 'import { H } from "./helper.mjs";\nconsole.log("a:" + H);\n',
+                'b.mjs': 'import { S } from "../tools/shared.mjs";\nconsole.log("b:" + S);\n',
+                'c.mjs': 'import { createRequire } from "node:module";\nconst req = createRequire(import.meta.url);\nconsole.log("c:" + req("./cjs_helper.cjs"));\n',
+                'd.mjs': 'const m = "./dyn.mjs";\nconst { D } = await import(m);\nconsole.log("d:" + D);\n',
+                'e.mjs': 'import { readFile } from "node:fs/promises";\nconsole.log("e:" + (await readFile(new URL("./async.txt", import.meta.url), "utf8")).trim());\n',
+            })
+            (game / 'tests' / 'helper.mjs').write_text('export { V as H } from "./sub/deep.mjs";\n')
+            (game / 'tests' / 'sub').mkdir()
+            (game / 'tests' / 'sub' / 'deep.mjs').write_text('export const V = 1;\n')
+            (game / 'tests' / 'cjs_helper.cjs').write_text(
+                'const fs = require("node:fs");\n'
+                'const path = require("node:path");\n'
+                'module.exports = fs.readFileSync(path.join(__dirname, "cjs_data.txt"), "utf8").trim();\n'
+            )
+            (game / 'tests' / 'cjs_data.txt').write_text('v1\n')
+            (game / 'tests' / 'dyn.mjs').write_text('export const D = 1;\n')
+            (game / 'tests' / 'async.txt').write_text('p1\n')
+            cache_path = root / 'cache.json'
+
+            ok, _, out, ran, cache = self._run_tests_real(root, game, headless, cache_path)
+            self.assertTrue(ok, out)
+            self.assertEqual(sorted(ran), ['a.mjs', 'b.mjs', 'c.mjs', 'd.mjs', 'e.mjs'])
+            self.assertIn('a:1\ntest: a.mjs (', out)
+            self.assertNotIn('test', cache.hits)
+
+            ok, dt, out, ran, cache = self._run_tests_real(root, game, headless, cache_path)
+            self.assertTrue(ok, out)
+            self.assertEqual(dt, 0.0)
+            self.assertEqual(ran, [])
+            self.assertIn('a:1\ntest: a.mjs (cached)\n', out)
+            self.assertIn('c:v1\ntest: c.mjs (cached)\n', out)
+            self.assertIn('d:1\ntest: d.mjs (cached)\n', out)
+            self.assertIn('e:p1\ntest: e.mjs (cached)\n', out)
+            self.assertIn('test', cache.hits)
+
+            (game / 'tests' / 'b.mjs').write_text('import { S } from "../tools/shared.mjs";\nconsole.log("b:" + (S + 1));\n')
+            ok, _, out, ran, cache = self._run_tests_real(root, game, headless, cache_path)
+            self.assertTrue(ok, out)
+            self.assertEqual(ran, ['b.mjs'])
+            self.assertIn('test: a.mjs (cached)\n', out)
+            self.assertNotIn('test: b.mjs (cached)', out)
+            self.assertNotIn('test', cache.hits)
+
+            (game / 'tests' / 'sub' / 'deep.mjs').write_text('export const V = 2;\n')
+            ok, _, out, ran, _ = self._run_tests_real(root, game, headless, cache_path)
+            self.assertTrue(ok, out)
+            self.assertEqual(ran, ['a.mjs'])
+            self.assertIn('a:2\n', out)
+
+            (game / 'tests' / 'cjs_data.txt').write_text('v2\n')
+            ok, _, out, ran, _ = self._run_tests_real(root, game, headless, cache_path)
+            self.assertTrue(ok, out)
+            self.assertEqual(ran, ['c.mjs'])
+            self.assertIn('c:v2\n', out)
+
+            (game / 'tests' / 'dyn.mjs').write_text('export const D = 2;\n')
+            ok, _, out, ran, _ = self._run_tests_real(root, game, headless, cache_path)
+            self.assertTrue(ok, out)
+            self.assertEqual(ran, ['d.mjs'])
+            self.assertIn('d:2\n', out)
+
+            (game / 'tests' / 'async.txt').write_text('p2\n')
+            ok, _, out, ran, _ = self._run_tests_real(root, game, headless, cache_path)
+            self.assertTrue(ok, out)
+            self.assertEqual(ran, ['e.mjs'])
+            self.assertIn('e:p2\n', out)
+
+    def test_per_test_cache_real_node_tricky_reads_and_missing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            game, headless = self._make_fake_game(root, {
+                'clean.mjs': 'console.log("clean");\n',
+                'via_tool_concat.mjs': 'import { readGolden } from "../tools/golden.mjs";\nconsole.log(readGolden("a"));\n',
+                'via_tool_list.mjs': 'import { listGolden } from "../tools/golden.mjs";\nconsole.log(listGolden());\n',
+                'via_argv3.mjs': 'import { readAt } from "../tools/golden.mjs";\nconsole.log(readAt(process.argv[3] + "/../../tests/golden/a.json"));\n',
+                'via_unicode_tool.mjs': 'import { readUnicode } from "../tools/unicode_tool.mjs";\nconsole.log(readUnicode());\n',
+                'ternary_fs.mjs': 'import { readFileSync } from "node:fs";\nconst fn = process.argv.length > 0 ? readFileSync : null;\nconsole.log(fn(new URL("./golden/a.json", import.meta.url), "utf8").trim());\n',
+                'exists_absent.mjs': 'import { existsSync } from "node:fs";\nconsole.log("exists:" + existsSync(new URL("./absent.txt", import.meta.url)));\n',
+            })
+            (game / 'tests' / 'golden').mkdir()
+            (game / 'tests' / 'golden' / 'a.json').write_text('{"n":1}\n')
+            (game / 'tools' / 'golden.mjs').write_text(
+                'import { readFileSync, readdirSync } from "node:fs";\n'
+                'export const readGolden = (name) => readFileSync(new URL("../tests/golden/" + name + ".json", import.meta.url), "utf8").trim();\n'
+                'export const listGolden = () => readdirSync(new URL("../tests/golden", import.meta.url)).join(",");\n'
+                'export const readAt = (p) => readFileSync(p, "utf8").trim();\n'
+            )
+            (game / 'tools' / 'unicode_tool.mjs').write_text(
+                'import * as fs from "node:fs";\n'
+                'const 値 = new URL("../tests/golden/a.json", import.meta.url);\n'
+                'export const readUnicode = () => fs.readFileSync(値, "utf8").trim();\n'
+            )
+            cache_path = root / 'cache.json'
+
+            ok, _, out, ran, _ = self._run_tests_real(root, game, headless, cache_path)
+            self.assertTrue(ok, out)
+            self.assertEqual(len(ran), 7)
+
+            (game / 'tests' / 'golden' / 'a.json').write_text('{"n":2}\n')
+            ok, _, out, ran, _ = self._run_tests_real(root, game, headless, cache_path)
+            self.assertTrue(ok, out)
+            self.assertEqual(
+                sorted(ran),
+                ['ternary_fs.mjs', 'via_argv3.mjs', 'via_tool_concat.mjs', 'via_tool_list.mjs', 'via_unicode_tool.mjs'],
+            )
+            self.assertNotIn('clean.mjs', ran)
+            self.assertNotIn('exists_absent.mjs', ran)
+
+            (game / 'tests' / 'golden' / 'b.json').write_text('{"n":3}\n')
+            ok, _, out, ran, _ = self._run_tests_real(root, game, headless, cache_path)
+            self.assertTrue(ok, out)
+            self.assertEqual(ran, ['via_tool_list.mjs'])
+
+            (game / 'tests' / 'absent.txt').write_text('now-present\n')
+            ok, _, out, ran, _ = self._run_tests_real(root, game, headless, cache_path)
+            self.assertTrue(ok, out)
+            self.assertEqual(sorted(ran), ['exists_absent.mjs', 'via_tool_list.mjs'])
+            self.assertIn('exists:true\n', out)
+
+            out_copy = root / 'copied.json'
+            (game / 'tests' / 'two_path.mjs').write_text(
+                'import { copyFileSync } from "node:fs";\n'
+                f'copyFileSync(new URL("./golden/a.json", import.meta.url), {json.dumps(str(out_copy))});\n'
+                'console.log("copied");\n'
+            )
+            (game / 'kega.json').write_text(json.dumps({'tests': ['clean.mjs', 'two_path.mjs']}))
+            ok, _, out, ran, _ = self._run_tests_real(root, game, headless, cache_path)
+            self.assertTrue(ok, out)
+            self.assertEqual(sorted(ran), ['clean.mjs', 'two_path.mjs'])
+            (game / 'tests' / 'golden' / 'a.json').write_text('{"n":9}\n')
+            ok, _, out, ran, _ = self._run_tests_real(root, game, headless, cache_path)
+            self.assertTrue(ok, out)
+            self.assertEqual(ran, ['two_path.mjs'])
+
+    def test_per_test_cache_real_node_wide_fallbacks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            game, headless = self._make_fake_game(root, {
+                'narrow.mjs': 'console.log("narrow");\n',
+                'headless_ok.mjs': 'import { execFileSync } from "node:child_process";\nconsole.log(execFileSync(process.argv[2], [], { encoding: "utf8" }).trim());\n',
+                'data_list_ok.mjs': 'import { readdirSync } from "node:fs";\nconsole.log(readdirSync(new URL("../data", import.meta.url)).length);\n',
+                'other_proc.mjs': 'import { execFileSync } from "node:child_process";\nexecFileSync(process.execPath, ["-e", "0"]);\nconsole.log("proc");\n',
+                'worker_wide.mjs': 'import { Worker } from "node:worker_threads";\nconst w = new Worker("0", { eval: true });\nawait new Promise((r) => w.on("exit", r));\nconsole.log("worker");\n',
+                'parent_list.mjs': 'import { readdirSync } from "node:fs";\nconsole.log(readdirSync(new URL("..", import.meta.url)).length);\n',
+            })
+            cache_path = root / 'cache.json'
+
+            ok, _, out, ran, _ = self._run_tests_real(root, game, headless, cache_path)
+            self.assertTrue(ok, out)
+            self.assertEqual(len(ran), 6)
+
+            (game / 'tests' / 'unrelated.txt').write_text('touch\n')
+            ok, _, out, ran, _ = self._run_tests_real(root, game, headless, cache_path)
+            self.assertTrue(ok, out)
+            self.assertEqual(sorted(ran), ['other_proc.mjs', 'parent_list.mjs', 'worker_wide.mjs'])
+            self.assertNotIn('narrow.mjs', ran)
+            self.assertNotIn('headless_ok.mjs', ran)
+            self.assertNotIn('data_list_ok.mjs', ran)
+
+            cache_no_trace = root / 'no-trace-cache.json'
+            missing_preload = root / 'does-not-exist.mjs'
+            ok, _, out, ran, _ = self._run_tests_real(root, game, headless, cache_no_trace, trace_preload=missing_preload)
+            self.assertTrue(ok, out)
+            self.assertEqual(len(ran), 6)
+            (game / 'tests' / 'unrelated.txt').write_text('touch2\n')
+            ok, _, out, ran, _ = self._run_tests_real(root, game, headless, cache_no_trace, trace_preload=missing_preload)
+            self.assertTrue(ok, out)
+            self.assertEqual(len(ran), 6)
+
+            snap = tests_snapshot(root, game, headless, 'ctx')
+            broken = root / 'broken.json'
+            broken.write_text('{bad')
+            rec = test_record('narrow.mjs', 'ok\n', snap, snap, broken)
+            self.assertEqual(rec['kind'], 'wide')
+
+    def test_per_test_cache_real_node_reads_outside_fs(self):
+        golden = 'new URL("./golden/a.json", import.meta.url).pathname'
+        spawn = 'import { spawnSync } from "node:child_process";\n'
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            tests = {
+                'headless_probe.mjs': spawn + 'spawnSync(process.argv[2], ["probe"]);\n',
+                'headless_arg.mjs': spawn + f'spawnSync(process.argv[2], [{golden}]);\n',
+                'headless_flag.mjs': spawn + f'spawnSync(process.argv[2], ["--log=" + {golden}]);\n',
+                'headless_cwd.mjs': spawn + 'spawnSync(process.argv[2], ["a.json"], { cwd: new URL("./golden", import.meta.url) });\n',
+                'headless_env.mjs': spawn + f'process.env.LOG = {golden};\nspawnSync(process.argv[2]);\n',
+                'headless_input.mjs': spawn + f'spawnSync(process.argv[2], null, {{ input: {golden} }});\n',
+                'env_file.mjs': f'process.loadEnvFile({golden});\n',
+                'sqlite.mjs': f'import {{ DatabaseSync }} from "node:sqlite";\nnew DatabaseSync({golden}, {{ open: false }});\n',
+            }
+            game, headless = self._make_fake_game(root, tests)
+            (game / 'tests' / 'golden').mkdir()
+            (game / 'tests' / 'golden' / 'a.json').write_text('A=1\n')
+            cache_path = root / 'cache.json'
+            ok, _, out, ran, _ = self._run_tests_real(root, game, headless, cache_path)
+            self.assertTrue(ok, out)
+            self.assertEqual(len(ran), len(tests))
+            (game / 'tests' / 'golden' / 'a.json').write_text('A=2\n')
+            ok, _, out, ran, _ = self._run_tests_real(root, game, headless, cache_path)
+            self.assertTrue(ok, out)
+            self.assertEqual(sorted(ran), sorted(set(tests) - {'headless_probe.mjs'}))
+
+    def test_per_test_cache_real_node_module_resolution(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            game, headless = self._make_fake_game(root, {
+                'format.js': 'console.log("format:" + typeof require);\n',
+                'guess.cjs': 'console.log("guess:" + require("./part").V);\n',
+                'plain.mjs': 'console.log("plain");\n',
+            })
+            (game / 'tests' / 'part.json').write_text('{"V": 1}\n')
+            cache_path = root / 'cache.json'
+            ok, _, out, ran, _ = self._run_tests_real(root, game, headless, cache_path)
+            self.assertTrue(ok, out)
+            self.assertIn('format:function\n', out)
+            self.assertIn('guess:1\n', out)
+            (game / 'tests' / 'part.js').write_text('exports.V = 2;\n')
+            ok, _, out, ran, _ = self._run_tests_real(root, game, headless, cache_path)
+            self.assertTrue(ok, out)
+            self.assertEqual(ran, ['guess.cjs'])
+            self.assertIn('guess:2\n', out)
+            (game / 'tests' / 'package.json').write_text('{"type": "module"}\n')
+            ok, _, out, ran, _ = self._run_tests_real(root, game, headless, cache_path)
+            self.assertIn('format.js', ran)
+            self.assertIn('format:undefined\n', out)
+
+    def test_per_test_cache_common_inputs_invalidate_all(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            game, headless = self._make_fake_game(root, {
+                'a.mjs': 'console.log("a");\n',
+                'b.mjs': 'console.log("b");\n',
+            })
+            cache_path = root / 'cache.json'
+            ok, _, out, _, _ = self._run_tests_real(root, game, headless, cache_path)
+            self.assertTrue(ok, out)
+
+            mutations = [
+                lambda: (game / 'web' / 'dist' / 'app.wasm').write_bytes(b'wasm-v2'),
+                lambda: headless.write_text('#!/bin/sh\necho headless-v2\n'),
+                lambda: (game / 'data' / 'level.json').write_text('{"v":2}\n'),
+                lambda: (game / 'tools' / 'shared.mjs').write_text('export const S = 2;\n'),
+                lambda: (game / 'kega.json').write_text('{"tests": ["a.mjs", "b.mjs"], "port": 9000}\n'),
+            ]
+            for mutate in mutations:
+                mutate()
+                ok, _, out, ran, _ = self._run_tests_real(root, game, headless, cache_path)
+                self.assertTrue(ok, out)
+                self.assertEqual(sorted(ran), ['a.mjs', 'b.mjs'])
+
+    def test_per_test_cache_partial_failure_interrupt_and_midrun_mutation(self):
+        import verify
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            flag = root / 'fail-b'
+            flag.write_text('1')
+            game, headless = self._make_fake_game(root, {
+                'a.mjs': 'console.log("out:a");\n',
+                'b.mjs': f'import {{ existsSync }} from "node:fs";\nconsole.log("out:b");\nif (existsSync({json.dumps(str(flag))})) process.exit(1);\n',
+                'c.mjs': 'console.log("out:c");\n',
+            })
+            cache_path = root / 'cache.json'
+
+            ok, _, out, ran, _ = self._run_tests_real(root, game, headless, cache_path)
+            self.assertFalse(ok)
+            self.assertEqual(sorted(ran), ['a.mjs', 'b.mjs', 'c.mjs'])
+            self.assertIn('1 個のテストが失敗した', out)
+
+            flag.unlink()
+            ok, _, out, ran, _ = self._run_tests_real(root, game, headless, cache_path)
+            self.assertTrue(ok, out)
+            self.assertEqual(ran, ['b.mjs'])
+            self.assertIn('out:a\ntest: a.mjs (cached)\n', out)
+            self.assertIn('out:c\ntest: c.mjs (cached)\n', out)
+
+            cache_path.unlink()
+            seen = threading.Event()
+            real_run = subprocess.run
+
+            def interrupt_on_b(cmd, **kwargs):
+                if any(str(arg).endswith('a.mjs') for arg in cmd):
+                    res = real_run(cmd, **kwargs)
+                    seen.set()
+                    return res
+                if any(str(arg).endswith('b.mjs') for arg in cmd):
+                    seen.wait(5)
+                    raise KeyboardInterrupt()
+                return subprocess.CompletedProcess(cmd, 1, 'interrupted\n')
+
+            with (patch.object(verify, 'ROOT', root),
+                  patch.object(verify, 'game_dir', return_value=game),
+                  patch.object(verify.subprocess, 'run', side_effect=interrupt_on_b)):
+                with self.assertRaises(KeyboardInterrupt):
+                    verify._run_game_tests('sample-game', str(headless), cache=Cache(cache_path), context='ctx')
+
+            ok, _, out, ran, _ = self._run_tests_real(root, game, headless, cache_path)
+            self.assertTrue(ok, out)
+            self.assertNotIn('a.mjs', ran)
+            self.assertIn('b.mjs', ran)
+
+            cache_path.unlink()
+            mut_path = game / 'tests' / 'a.mjs'
+            mut_path.write_text(
+                'import { writeFileSync } from "node:fs";\n'
+                'writeFileSync(new URL("./a.mjs", import.meta.url), "console.log(\\"mutated\\");\\n");\n'
+                'console.log("first");\n'
+            )
+            ok, _, out, ran, _ = self._run_tests_real(root, game, headless, cache_path)
+            self.assertTrue(ok, out)
+            ok, _, out, ran, _ = self._run_tests_real(root, game, headless, cache_path)
+            self.assertTrue(ok, out)
+            self.assertEqual(ran, ['a.mjs'])
+
+            ok, _, out, ran, _ = self._run_tests_real(root, game, headless, cache_path, full=True)
+            self.assertTrue(ok, out)
+            self.assertEqual(sorted(ran), ['a.mjs', 'b.mjs', 'c.mjs'])
+
+    def test_per_test_cache_names_helpers_luau_and_legacy_records(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            game, headless = self._make_fake_game(root, {
+                'a.mjs': 'import { H } from "./helper.mjs";\nconsole.log(H);\n',
+                'b.mjs': 'console.log("b");\n',
+            })
+            (game / 'tests' / 'helper.mjs').write_text('export const H = 1;\n')
+            cache_path = root / 'cache.json'
+            cache_path.write_text(json.dumps({
+                'test': {'key': 'legacy', 'output': 'stale\n'},
+                'test:a.mjs': {'key': 'legacy-per-test', 'output': 'stale\n'},
+            }))
+
+            ok, _, out, ran, _ = self._run_tests_real(root, game, headless, cache_path)
+            self.assertTrue(ok, out)
+            self.assertEqual(sorted(ran), ['a.mjs', 'b.mjs'])
+
+            (game / 'tests' / 'helper.mjs').unlink()
+            ok, _, _, ran, _ = self._run_tests_real(root, game, headless, cache_path)
+            self.assertFalse(ok)
+            self.assertEqual(ran, ['a.mjs'])
+
+            (game / 'tests' / 'helper.mjs').write_text('export const H = 2;\n')
+            ok, _, out, ran, _ = self._run_tests_real(root, game, headless, cache_path)
+            self.assertTrue(ok, out)
+            self.assertEqual(ran, ['a.mjs'])
+
+            (game / 'tests' / 'c.mjs').write_text('console.log("c");\n')
+            (game / 'kega.json').write_text(json.dumps({'tests': ['a.mjs', 'b.mjs', 'c.mjs']}))
+            ok, _, out, ran, _ = self._run_tests_real(root, game, headless, cache_path)
+            self.assertTrue(ok, out)
+            self.assertEqual(sorted(ran), ['a.mjs', 'b.mjs', 'c.mjs'])
+            self.assertLess(out.index('test: a.mjs'), out.index('test: b.mjs'))
+            self.assertLess(out.index('test: b.mjs'), out.index('test: c.mjs'))
+
+            (game / 'kega.json').write_text(json.dumps({'tests': ['c.mjs', 'a.mjs']}))
+            ok, _, out, ran, _ = self._run_tests_real(root, game, headless, cache_path)
+            self.assertTrue(ok, out)
+            self.assertEqual(sorted(ran), ['a.mjs', 'c.mjs'])
+            self.assertNotIn('b.mjs', out)
+            self.assertLess(out.index('test: c.mjs'), out.index('test: a.mjs'))
+
+            (game / 'tests' / 'c.mjs').rename(game / 'tests' / 'd.mjs')
+            (game / 'kega.json').write_text(json.dumps({'tests': ['d.mjs', 'a.mjs']}))
+            ok, _, out, ran, _ = self._run_tests_real(root, game, headless, cache_path)
+            self.assertTrue(ok, out)
+            self.assertEqual(sorted(ran), ['a.mjs', 'd.mjs'])
+            self.assertIn('test: d.mjs', out)
+
+            (game / 'tests' / 'luau_check.luau').write_text('print("ok")\n')
+            (root / 'build' / 'luau' / 'check.luau').write_text('print("ok")\n')
+            (game / 'kega.json').write_text(json.dumps({'tests': ['d.mjs', 'check.luau']}))
+            ok, _, out, ran, _ = self._run_tests_real(root, game, headless, cache_path)
+            self.assertTrue(ok, out)
+            self.assertEqual(sorted(ran), ['check.luau', 'd.mjs'])
+
+            (game / 'tests' / 'd.mjs').write_text('console.log("d2");\n')
+            ok, _, out, ran, _ = self._run_tests_real(root, game, headless, cache_path)
+            self.assertTrue(ok, out)
+            self.assertEqual(ran, ['d.mjs'])
+
+            (game / 'tests' / 'luau_check.luau').write_text('print("ok2")\n')
+            ok, _, out, ran, _ = self._run_tests_real(root, game, headless, cache_path)
+            self.assertTrue(ok, out)
+            self.assertEqual(ran, ['check.luau'])
+
+            (game / 'kega.json').write_text(json.dumps({'targets': ['web'], 'tests': ['d.mjs', 'check.luau']}))
+            ok, _, out, ran, _ = self._run_tests_real(root, game, headless, cache_path)
+            self.assertTrue(ok, out)
+            self.assertEqual(ran, ['d.mjs'])
+            self.assertNotIn('check.luau', out)
+
+    def test_tests_snapshot_computes_common_digest_once(self):
+        import verify_cache
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            game, headless = self._make_fake_game(root, {
+                f't{i}.mjs': f'console.log({i});\n' for i in range(6)
+            })
+            seen_paths = []
+            real_digest = verify_cache.digest
+
+            def spy_digest(paths, extra=(), *, exclude=()):
+                seen_paths.append(list(paths))
+                return real_digest(paths, extra, exclude=exclude)
+
+            with patch.object(verify_cache, 'digest', side_effect=spy_digest):
+                snap = tests_snapshot(root, game, headless, 'ctx')
+            self.assertEqual(len(snap['files']), 6)
+            heavy_calls = [paths for paths in seen_paths if (root / 'engine') in paths]
+            self.assertEqual(len(heavy_calls), 1)
 
 
 if __name__ == '__main__':

@@ -1436,7 +1436,7 @@ spec は states.json と machines.json、検査実装と実行環境を入力に
 ロジック段 (states・replays・balance・trace-mbt・code) は headless とソース・設定を入力にし、
 tests・rules・docs やメディア素材 (audio・images・models) の変更では無効化しない。
 アセット段 (assets・layout・text) はメディア素材を含め、budgets は headless・web/dist・wat・設定、
-test は tests・web/dist・Luau 出力を含める。`generated` ルールも `inputs` を宣言すれば
+test は読んだ tests/ で 1 本ずつ記録。`generated` ルールも `inputs` を宣言すれば
 入力と出力の内容でキャッシュでき、全ヒット時はビルド待ちバリアを通らない。
 `targets` に `roblox` が無いゲームでも、通常 `verify` ではキャッシュ付き `build-ir` を並列実行して
 `game-no-alloc-ir` に渡す。
