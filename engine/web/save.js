@@ -2,6 +2,15 @@ import { BOX_SLOTS, boxKey, fromBase64, openBox, sealBox, toBase64 } from "./sav
 
 export const SAVE_RESULT = { ok: 0, failed: 1 };
 
+// WHY: Cookie を全部止めた設定と sandbox の iframe では、localStorage を読むだけで SecurityError になる。
+export function pageStorage(page = globalThis) {
+  try {
+    return page.localStorage;
+  } catch {
+    return null;
+  }
+}
+
 export const saveOk = (slot, value) => Number.isInteger(slot) && slot >= 0 && slot < 8192 && Number.isInteger(value) && Math.abs(value) < 2 ** 31;
 
 function pickSlots(entries) {

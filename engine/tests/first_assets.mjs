@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { bootProgress } from "../web/boot.js";
-import { splitFirst, meshDelivery, loadMeshSources, meshResourceTracker } from "../web/first-assets.js";
+import { splitFirst, meshDelivery, loadMeshSources, createReader, meshResourceTracker } from "../web/first-assets.js";
 
 test("一覧が無ければ全部を始める前に読む", () => {
   assert.deepEqual(splitFirst(["a", null, "b"], undefined), { now: ["a", null, "b"], later: [null, null, null] });
@@ -67,7 +67,7 @@ test("a broken batch can fall back to the original files, with failures reported
   const record = (id,name,bytes) => {
     counts.set(id, (counts.get(id) ?? 0) + 1);
     if (name === "low" || name === "high") throw new Error("bad file");
-    if (name === "middle" && id === 4 && bytes) throw new Error("bad copy");
+    if (name === "middle" && id === 4 && bytes.byteLength) throw new Error("bad copy");
   };
   for (const mode of ["missing","incomplete","parse"]) {
     counts.clear();
@@ -88,19 +88,21 @@ const idle = () => new Promise(done => setTimeout(done, 2));
 
 function slowly(headersOf) {
   const sizes = { "one.bin": 1000, "two.bin": 4000, "loose.glb": 500 };
+  const spoiled = new Set();
   const pack = (url, models) => ({ url, models, decode: async response => {
     await response.arrayBuffer();
+    if (spoiled.has(url)) throw new Error("cannot unpack");
     return new Map(models.map(name => [name, new ArrayBuffer(8)]));
   } });
   const packs = [pack("one.bin", ["a","b"]), pack("two.bin", ["c","d","e"])];
   const { now } = meshDelivery(base, splitFirst(["a","b","c","d","e","loose"]), packs);
-  const files = Object.fromEntries(Object.entries(sizes).map(([name, size]) => {
+  const files = Object.fromEntries(Object.entries({ ...sizes, "c.glb": 9, "d.glb": 9, "e.glb": 9 }).map(([name, size]) => {
     let line;
     const body = new ReadableStream({ start: controller => { line = controller; } });
     const answer = Promise.withResolvers();
     return [name, {
       answer, arrive: (status = 200) => answer.resolve(new Response(body, { status, headers: headersOf(name, size) })),
-      send: bytes => line.enqueue(new Uint8Array(bytes)), end: () => line.close(), cut: () => line.error(new TypeError("cut")),
+      send: bytes => line.enqueue(new Uint8Array(bytes)), end: () => line.close(), spoil: () => spoiled.add(name),
     }];
   }));
   const seen = [];
@@ -202,22 +204,30 @@ test("a file longer than its stated size does not finish the meshes early", asyn
   assert.deepEqual(steps().at(-1), [1200, 1200]);
 });
 
-test("a bundle that breaks on the way goes on with its loose files", async t => {
+test("a bundle that is not there or cannot be unpacked goes on with its loose files", async t => {
   t.mock.method(console,"warn",() => {});
-  for (const broken of [file => file.arrive(404), file => (file.arrive(), file.send(2000)), file => file.answer.reject(new TypeError("offline"))]) {
+  for (const status of [404, 200]) {
     const { files, waiting, build, steps, done } = slowly(sized);
     for (const name of ["one.bin","loose.glb"]) {
       files[name].arrive();
       files[name].send(name === "one.bin" ? 1000 : 500);
       files[name].end();
     }
-    broken(files["two.bin"]);
+    files["two.bin"].spoil();
+    files["two.bin"].arrive(status);
+    files["two.bin"].send(2000);
     await idle();
-    if (waiting.length < 6) files["two.bin"].cut();
+    files["two.bin"].end();
+    await idle();
+    for (const name of ["c.glb","d.glb","e.glb"]) {
+      assert.deepEqual(waiting.map(({ name }) => `${name}.glb`).includes(name), false);
+      files[name].arrive();
+      files[name].end();
+    }
     await idle();
     const before = steps().at(-1);
     assert.ok(before[0] < before[1]);
-    assert.deepEqual(waiting.filter(({ bytes }) => !bytes).map(({ name }) => name), ["c","d","e"]);
+    assert.deepEqual(waiting.map(({ name }) => name).sort(), ["a","b","c","d","e","loose"]);
     await build();
     await done;
     const after = steps();
@@ -231,13 +241,16 @@ test("later sources are fetched in the written order, two at a time, and a broke
   const asked = [];
   const wires = new Map();
   let most = 0;
-  const ask = name => new Promise((done, fail) => {
+  const signals = {};
+  const request = (href, { signal }) => new Promise(done => {
+    const name = href.slice(base.length);
     asked.push(name);
-    wires.set(name, { done, fail });
+    wires.set(name, done);
+    signals[name] = signal;
     most = Math.max(most, wires.size);
   });
-  async function end(name, how = "done", value = undefined) {
-    wires.get(name)[how](value);
+  async function end(name, response = new Response()) {
+    wires.get(name)(response);
     wires.delete(name);
     await idle();
     return asked.splice(0);
@@ -246,30 +259,175 @@ test("later sources are fetched in the written order, two at a time, and a broke
     if (url === "one.bin") throw new Error("cannot unpack");
     return new Map(models.map(name => [name, new ArrayBuffer(8)]));
   } });
-  const signals = {};
   const { later } = meshDelivery(base, splitFirst(["a","b","c","d","e","f"], []), [pack("two.bin", ["d"]), pack("one.bin", ["a","c"]), pack("six.bin", ["f"])]);
   const settled = [];
-  const done = loadMeshSources(later, (id, name, bytes) => (bytes ? undefined : ask(`${name}.glb alone`)), {
-    hands: 2,
-    request(href, { signal }) {
-      signals[href.slice(base.length)] = signal;
-      return ask(href.slice(base.length));
-    },
-    settled: (id, name, error) => settled.push(error ? `no ${name}` : name),
-  });
+  const done = loadMeshSources(later, (id, name) => {
+    if (name === "c") throw new Error("bad file");
+  }, { hands: 2, request, settled: (id, name, error) => settled.push(error ? `no ${name}` : name) });
   await idle();
   assert.deepEqual(asked.splice(0), ["two.bin","one.bin"]);
-  assert.deepEqual(await end("one.bin", "done", new Response()), ["a.glb alone"]);
-  assert.deepEqual(Object.values(signals).map(({ aborted }) => aborted), [false,true], "the rest of a bundle that cannot be unpacked is not read");
-  assert.deepEqual(await end("a.glb alone"), ["c.glb alone"]);
-  assert.deepEqual(await end("c.glb alone", "fail", new Error("bad file")), ["six.bin"]);
-  assert.deepEqual(await end("two.bin", "done", new Response()), ["b.glb"]);
-  assert.deepEqual(await end("b.glb", "done", new Response()), ["e.glb"]);
-  assert.deepEqual(await end("six.bin", "done", new Response()), []);
-  assert.deepEqual(await end("e.glb", "done", new Response(null, { status: 404 })), []);
+  assert.deepEqual(await end("one.bin"), ["a.glb"]);
+  assert.deepEqual(Object.values(signals).map(({ aborted }) => aborted), [false,true,false], "the rest of a bundle that cannot be unpacked is not read");
+  assert.deepEqual(await end("a.glb"), ["c.glb"]);
+  assert.deepEqual(await end("c.glb"), ["six.bin"]);
+  assert.deepEqual(await end("two.bin"), ["b.glb"]);
+  assert.deepEqual(await end("b.glb"), ["e.glb"]);
+  assert.deepEqual(await end("six.bin"), []);
+  assert.deepEqual(await end("e.glb", new Response(null, { status: 404 })), []);
   await done;
   assert.deepEqual(settled, ["a","no c","d","b","f","no e"]);
   assert.equal(most, 2);
+});
+
+const offline = () => Promise.reject(new TypeError("offline"));
+const silent = () => new Promise(() => {});
+const whole = size => () => new Response(new Uint8Array(size), { headers: { "content-length": `${size}` } });
+const nothing = status => () => new Response(null, { status });
+const slow = (size, chunk, every, stops = Infinity, error = null) => () => {
+  let sent = 0;
+  return new Response(new ReadableStream({ async pull(line) {
+    if (sent >= stops && error) return line.error(error);
+    if (sent >= stops) return silent();
+    await new Promise(done => setTimeout(done, every));
+    line.enqueue(new Uint8Array(Math.min(chunk, size - sent)));
+    sent += chunk;
+    if (sent >= size) line.close();
+  } }, { highWaterMark: 0 }), { headers: { "content-length": `${size}` } });
+};
+
+function world(t, answers, { bundles = [], names = Object.keys(answers).map(name => name.replace(".glb", "")), first = [], tell, page } = {}) {
+  let now = 0;
+  const warned = t.mock.method(console,"warn",() => {});
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  t.mock.method(performance,"now",() => now);
+  const asked = [];
+  const signals = [];
+  const request = (href, { signal }) => {
+    const name = href.slice(base.length);
+    asked.push([name, now / 1000]);
+    signals.push(signal);
+    return answers[name].length > 1 ? answers[name].shift()() : answers[name][0]();
+  };
+  const sizes = {};
+  const settled = [];
+  const { now: early, later } = meshDelivery(base, splitFirst(names, first), bundles);
+  const load = (id, name, bytes) => { sizes[name] = bytes.byteLength; };
+  const reader = createReader(page);
+  const both = first.length > 0 ? loadMeshSources(early, load, { request, reader, tell }) : null;
+  const done = both ?? loadMeshSources(later, load, { hands: 2, request, reader, settled: (id, name, error) => settled.push([error ? `no ${name}` : name, now / 1000]) });
+  async function pass(seconds) {
+    for (let left = seconds * 20; ; left -= 1) {
+      for (let k = 0; k < 4; k += 1) await new Promise(done => setImmediate(done));
+      if (left <= 0) return;
+      now += 50;
+      t.mock.timers.tick(50);
+    }
+  }
+  return { asked, signals, sizes, settled, done, pass, warned };
+}
+
+test("a cut connection is read again after 1, 2, 4 and 8 seconds, and nothing is told until it is read", async t => {
+  const { asked, sizes, settled, done, pass } = world(t, { "a.glb": [offline, offline, offline, offline, offline, offline, whole(9)] });
+  await pass(30);
+  assert.deepEqual(asked, [0,1,3,7,15,23].map(at => ["a.glb", at]));
+  assert.deepEqual(settled, []);
+  await pass(1);
+  await done;
+  assert.deepEqual(settled, [["a", 31]]);
+  assert.deepEqual(sizes, { a: 9 });
+});
+
+test("a file or a bundle that is cut half way is read again from its start", async t => {
+  const pack = { url: "set.bin", models: ["b","c"], decode: async response => {
+    const bytes = await response.arrayBuffer().catch(error => { throw new Error("my own words", { cause: error }); });
+    return new Map([["b", bytes], ["c", bytes.slice(0, 2)]]);
+  } };
+  const cut = slow(9, 3, 100, 6, new TypeError("cut"));
+  const { asked, sizes, settled, pass, done } = world(t, { "a.glb": [cut, whole(9)], "set.bin": [cut, cut, whole(9)], "b.glb": [offline] }, { names: ["a","b","c"], bundles: [pack] });
+  await pass(5);
+  await done;
+  assert.deepEqual(asked.map(([name]) => name).sort(), ["a.glb","a.glb","b.glb","set.bin","set.bin","set.bin"]);
+  assert.deepEqual(sizes, { a: 9, b: 9, c: 2 });
+  assert.deepEqual(settled.map(([name]) => name).sort(), ["a","b","c"]);
+});
+
+test("20 seconds without a byte is a cut, unless another file is still arriving", async t => {
+  const { asked, signals, settled, pass } = world(t, { "a.glb": [silent, slow(30, 10, 100, 10), whole(1)], "b.glb": [slow(90, 10, 1000), whole(1)], "c.glb": [whole(1)] });
+  await pass(28);
+  assert.deepEqual(asked, [["a.glb",0],["b.glb",0],["c.glb",9]]);
+  await pass(2);
+  assert.deepEqual(asked.slice(3), [["a.glb",30]], "20 seconds after the last byte of another file, and one more");
+  assert.deepEqual(signals.map(({ aborted }) => aborted), [true,false,false,false]);
+  await pass(23);
+  assert.deepEqual(asked.slice(4), [["a.glb",52.1]], "a file that stops half way is silent too");
+  assert.deepEqual(settled.map(([name]) => name), ["b","c","a"]);
+});
+
+test("a file that is not there is missing at once, and a busy server is asked again", async t => {
+  const answers = { "a.glb": [nothing(404)], "b.glb": [nothing(403)], "c.glb": [nothing(503), nothing(429), whole(3)] };
+  const { asked, settled, pass, done } = world(t, answers);
+  await pass(4);
+  await done;
+  assert.deepEqual(settled, [["no a",0],["no b",0],["c",3]].map(([name, at]) => [name, at]));
+  assert.deepEqual(asked, [["a.glb",0],["b.glb",0],["c.glb",0],["c.glb",1],["c.glb",3]]);
+});
+
+test("the reading gives up a minute after the first cut, and a bundle tries its loose files once more", async t => {
+  const pack = { url: "set.bin", models: ["b","c"], decode: () => { throw new Error("never"); } };
+  const { asked, settled, pass, done } = world(t, { "a.glb": [offline], "set.bin": [offline], "b.glb": [offline], "c.glb": [whole(4)] }, { names: ["a","b","c"], bundles: [pack] });
+  await pass(59);
+  assert.deepEqual(settled, []);
+  await pass(2);
+  await done;
+  assert.deepEqual(settled.sort(), [["c",60],["no a",60],["no b",60]]);
+  const times = name => asked.filter(([each]) => each === name).map(([, at]) => at);
+  assert.deepEqual(times("a.glb"), [0,1,3,7,15,23,31,39,47,55,60]);
+  assert.deepEqual([times("set.bin"), times("b.glb"), times("c.glb")], [times("a.glb"), times("a.glb").slice(1), [60]]);
+});
+
+test("a bundle that is refused while its files arrive is left at the second try", async t => {
+  const pack = { url: "set.bin", models: ["b","c"], decode: () => { throw new Error("never"); } };
+  const { asked, settled, pass, done } = world(t, { "set.bin": [offline], "b.glb": [whole(3)], "c.glb": [offline, whole(4)] }, { names: ["b","c"], bundles: [pack] });
+  await pass(3);
+  await done;
+  assert.deepEqual(asked, [["set.bin",0],["set.bin",1],["b.glb",1],["c.glb",1],["c.glb",2]]);
+  assert.deepEqual(settled, [["b",1],["c",2]]);
+});
+
+test("the network or the page coming back reads again at once and starts the minute over", async t => {
+  const page = Object.assign(new EventTarget(), { document: Object.assign(new EventTarget(), { hidden: true }) });
+  const { asked, settled, pass } = world(t, { "a.glb": [offline] }, { page });
+  await pass(50);
+  page.document.dispatchEvent(new Event("visibilitychange"));
+  await pass(0.5);
+  assert.equal(asked.at(-1)[1], 47, "a page that is hidden does not ask");
+  page.document.hidden = false;
+  page.document.dispatchEvent(new Event("visibilitychange"));
+  await pass(0.5);
+  assert.deepEqual(asked.splice(0).at(-1), ["a.glb",50.5]);
+  await pass(1);
+  page.dispatchEvent(new Event("online"));
+  await pass(58);
+  assert.deepEqual(settled, []);
+  assert.deepEqual(asked.slice(0, 4).map(([, at]) => at), [51.5,52,53,55]);
+  await pass(3);
+  assert.deepEqual(settled, [["no a",112]]);
+});
+
+test("a model that is read before the start is read again too, and the progress does not go back", async t => {
+  const steps = [];
+  const progress = bootProgress(({ ratio }) => steps.push(ratio), ["meshes"]);
+  const { asked, sizes, pass, done } = world(t, { "a.glb": [slow(10, 5, 100, 5, new TypeError("cut")), slow(10, 5, 100)] }, { first: ["a"], tell: (...read) => progress.step("meshes", ...read) });
+  await pass(2);
+  await done;
+  assert.deepEqual([asked.length, sizes], [2, { a: 10 }]);
+  assert.deepEqual(steps, [0,0.5,0.9,1]);
+  t.mock.reset();
+  t.mock.timers.reset();
+  const lost = world(t, { "a.glb": [offline] }, { first: ["a"] });
+  const failed = assert.rejects(lost.done, /通信が切れて読めない: https:\/\/example\.test\/shapes\/a\.glb/);
+  await lost.pass(61);
+  await failed;
 });
 
 test("nothing is counted without a listener", async () => {

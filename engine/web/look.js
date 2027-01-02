@@ -452,6 +452,7 @@ function makeMirror(renderer, spec, image, sky, turn) {
   target.scissorTest = true;
   target.scissor.set(wide / 2, (wide * 11) / 16, wide / 8, wide / 16);
   return {
+    image,
     texture: target.texture,
     mixSky(next, turn) {
       pass.material.uniforms.envMap.value = next;
@@ -5440,9 +5441,12 @@ export function makeCrowds({ renderer, scene, view, copyMaterial, swayed }) {
   }
   function send(count) {
     if (count === 0) return;
+    const texture = renderer.properties.get(data.value).__webglTexture;
+    // WHY: context が戻った直後は GPU に表が無く、一部だけ書き替えることはできない。
+    if (!texture) return renderer.initTexture(data.value);
     const gl = renderer.getContext();
     renderer.state.activeTexture(gl.TEXTURE0);
-    renderer.state.bindTexture(gl.TEXTURE_2D, renderer.properties.get(data.value).__webglTexture);
+    renderer.state.bindTexture(gl.TEXTURE_2D, texture);
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
@@ -5662,9 +5666,16 @@ export function createLook(canvasHost, materials = {}, values) {
   const pmrem = new THREE.PMREMGenerator(renderer);
   const skyScene = new THREE.Scene();
   const envSun = sun.clone();
-  const envSky = makeSky(envSun, dimmedSky(spec.sky, spec.skyLight));
+  const lookSky = dimmedSky(spec.sky, spec.skyLight);
+  const envSky = makeSky(envSun, lookSky);
   skyScene.add(envSky);
-  const lookEnvironment = pmrem.fromScene(skyScene, 0.02).texture;
+  const bakeLook = () => {
+    sunWay(envSun, spec.sun.elevation, spec.sun.azimuth);
+    envSky.material.uniforms.zenith.value.set(...lookSky.zenith);
+    envSky.material.uniforms.horizon.value.set(...lookSky.horizon);
+    return pmrem.fromScene(skyScene, 0.02).texture;
+  };
+  let lookEnvironment = bakeLook();
   scene.environment = lookEnvironment;
   let mirror = null;
   let mirrorImage = null;
@@ -5699,6 +5710,17 @@ export function createLook(canvasHost, materials = {}, values) {
   let envElevation = spec.sun.elevation;
   let envAzimuth = spec.sun.azimuth;
   const mirrorTurn = (azimuth) => spec.reflect.turn + (azimuth - spec.sun.azimuth) / 360;
+  // WHY: 焼いた環境マップは GPU にだけ在り、three.js は context が戻っても作り直さない (空のままだと金属が黒くなる)。
+  renderer.domElement.addEventListener("webglcontextrestored", ({ target }) => {
+    // WHY: Chrome は GPU が落ちて戻ると、canvas の幅を入れ直すまで、この画面を写した絵 (add_view・画像の保存) を空のまま返す。
+    target.width = target.width;
+    skyMaps.clear();
+    skyBlend = null;
+    skyKey = null;
+    skyWorn = lookEnvironment = bakeLook();
+    if (mirror) mirror = makeMirror(renderer, spec, mirror.image, mirrorSky ? skyWorn : null, mirrorTurn(spec.sun.azimuth));
+    scene.environment = mirror ? mirror.texture : skyWorn;
+  });
 
   const hemisphere = new THREE.HemisphereLight(spec.ambient.sky, spec.ambient.ground, spec.ambient.intensity);
   scene.add(hemisphere);

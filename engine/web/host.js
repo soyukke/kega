@@ -9,7 +9,7 @@
 // app_done / app_actions / app_snapshot / app_share / texts / sounds / look / font (あれば app_link / urls)。
 // 書体は wasm の font が渡す GameFont の file を、ページの隣の fonts/ から読む (file が空なら既定の書体、読めなければ止める)。
 
-import { BLEND_ADD, DEFAULT_FONT, addPanoramaArg, addWarpArg, appendRawBytes, drawOverlay, fillText, untint } from "./overlay.js";
+import { BLEND_ADD, DEFAULT_FONT, addPanoramaArg, addWarpArg, appendRawBytes, drawOverlay, fillText, forgetPictures, untint } from "./overlay.js";
 import { readMetrics, sendWidths } from "./font-widths.js";
 import * as sound from "./audio.js";
 import { startDebug } from "./debug.js";
@@ -18,12 +18,12 @@ import { httpInput } from "./http-input.js";
 import { byteInput } from "./byte-input.js";
 import { EVENT_ARCHIVE, createArchive } from "./archive.js";
 import { textInput } from "./text-input.js";
-import { createSave } from "./save.js";
+import { createSave, pageStorage } from "./save.js";
 import { CODES, LANGUAGE, chooseLanguage, languagesOf, parseTexts, tableOf, textReceiver } from "./text.js";
 import { createHostNotes, isStageOverlayTarget, isStageSurface } from "./host-notes.js";
 import { EVENT_PCM_STATE, createPcmAudio } from "./pcm-audio.js";
 import { assetReader } from "./asset-buffers.js";
-import { splitFirst, meshDelivery, loadMeshSources, meshResourceTracker } from "./first-assets.js";
+import { splitFirst, meshDelivery, loadMeshSources, createReader, Cut, meshResourceTracker } from "./first-assets.js";
 import { readList, settle, startBoot } from "./boot.js";
 import { createUrlOpener } from "./url.js";
 import { createRumble } from "./rumble.js";
@@ -38,6 +38,9 @@ const EVENT = { key: 1, button: 2, pointerMove: 3, pointerDown: 4, pointerLeave:
 const FEATURE = { share: 1, image: 2, capture: 4, mesh: 8, model: 16, openUrl: 256 };
 const MESH_STATE = { coming: 0, ready: 1, missing: 2 };
 const LATER_MESH_HANDS = 2;
+const LANGUAGE_LIMIT = 60000;
+// WHY: iPhone は保存の前に確認の画面を出すので、押すまで画像の URL を残す。
+const SAVED_IMAGE_KEPT = 60000;
 const NOTE = { save: 1001, share: 1002, image: 1003, capture: 1004, language: 1005, fullscreen: 1006, openUrl: 1010 };
 const RECT = 1;
 const TEXT = 4;
@@ -1396,29 +1399,26 @@ export async function start(config) {
   };
   const faces = new Map();
   const fontFiles = new Map();
-  // 書体のファイルは 1 度だけ読み、FontFace と字の幅の表 (font-widths.js) の両方に使う。
-  const fontBytes = (file) => {
-    if (!fontFiles.has(file)) {
-      fontFiles.set(
-        file,
-        fetch(new URL(`./fonts/${file}`, document.baseURI)).then(async (response) => {
-          if (!response.ok) throw new Error(`素材が無い (読めない): fonts/${file}`);
-          return new Uint8Array(await response.arrayBuffer());
-        }),
-      );
+  // WHY: 失敗を覚えたままだと、通信が戻っても同じ言語へ替えられない。
+  function once(kept, file, read) {
+    if (!kept.has(file)) {
+      kept.set(file, read());
+      kept.get(file).catch(() => kept.delete(file));
     }
-    return fontFiles.get(file);
-  };
+    return kept.get(file);
+  }
+  // 書体のファイルは 1 度だけ読み、FontFace と字の幅の表 (font-widths.js) の両方に使う。
+  const fontBytes = (file) => once(fontFiles, file, async () => {
+    const response = await fetch(new URL(`./fonts/${file}`, document.baseURI));
+    if (!response.ok) throw new Error(`素材が無い (読めない): fonts/${file}`);
+    return new Uint8Array(await response.arrayBuffer());
+  });
   // 1 つの書体の file を太さの全部に当てる (太さを合成させない)。読めなければ止める (既定の書体へ黙って落とさない)。
   // web font は使う字の分だけ読まれるので、その言語の表の字を全部先に読む (録画の途中で書体が変わらないように)。
   const loadChosen = async (chosen, byId) => {
     if (!chosen.face) return { font: chosen, metrics: null };
     const bytes = await fontBytes(chosen.face.file);
-    if (!faces.has(chosen.face.file)) {
-      const face = new FontFace(chosen.face.family, bytes, { weight: "1 1000" });
-      faces.set(chosen.face.file, face.load().then(() => document.fonts.add(face)));
-    }
-    await faces.get(chosen.face.file);
+    await once(faces, chosen.face.file, async () => document.fonts.add(await new FontFace(chosen.face.family, bytes, { weight: "1 1000" }).load()));
     const chars = new Set("0123456789/ ");
     for (const text of byId) for (const ch of text ?? "") chars.add(ch);
     await document.fonts.load(`${chosen.weight} 32px ${chosen.family}`, [...chars].join(""));
@@ -1446,22 +1446,14 @@ export async function start(config) {
   const imageFiles = names.images.some(Boolean) ? readList(new URL("./images.txt", import.meta.url).href) : [];
   // 言語ごとの画像が無い物は同じ画像を使う。今の言語の分を始める前に読み、ほかの言語の分は替える時に読む。
   const loaded = new Map();
-  const loadImage = (file) => {
-    if (!loaded.has(file)) {
-      const image = new Image();
-      image.src = new URL(`./images/${file}`, document.baseURI).href;
-      loaded.set(
-        file,
-        image.decode().then(
-          () => image,
-          () => {
-            throw new Error(`素材が無い (読めない): images/${file}`);
-          },
-        ),
-      );
-    }
-    return loaded.get(file);
-  };
+  const loadImage = (file) => once(loaded, file, async () => {
+    const image = new Image();
+    image.src = new URL(`./images/${file}`, document.baseURI).href;
+    await image.decode().catch(() => {
+      throw new Error(`素材が無い (読めない): images/${file}`);
+    });
+    return image;
+  });
   const imageOf = async (language, name) => {
     const there = await imageFiles;
     const file = there.includes(`${language}/${name}`) ? `${language}/${name}` : name;
@@ -1514,7 +1506,7 @@ export async function start(config) {
   sendRaw(EVENT.feature, featureBits());
 
   // 保存: { 場所: 値 } を 1 つの key に入れる。始めに全部 App に返す。場所は 0..8191、値は |値| < 2^31 (どの host も同じ。kizu の save_ok)。
-  const save = createSave(localStorage, `${config.name}.save`);
+  const save = createSave(pageStorage(), `${config.name}.save`);
   const bootSave = {};
   save.load((slot, value) => {
     bootSave[slot] = value;
@@ -1532,24 +1524,29 @@ export async function start(config) {
   // 全画面: ブラウザの全画面にする (ブラウザが操作の中でしか許さない時は、何も起きない)。変わったら送る。
   sendRaw(EVENT.fullscreen, document.fullscreenElement ? 1 : 0);
   document.addEventListener("fullscreenchange", () => sendRaw(EVENT.fullscreen, document.fullscreenElement ? 1 : 0));
-  // 言語を替える (表・書体・画像を読み終えてから替え、event_language を送る)。表の無い言語なら OS の言語に戻す。
+  async function readLanguage(next) {
+    await Promise.all([loadTexts(next), loadTexts("en")]);
+    const nextTable = tableOf(texts.entries, next, textFiles);
+    return { table: nextTable, fontSet: await loadFont(next, nextTable.byId), images: await imagesOf(next) };
+  }
+  function wearLanguage(next, read) {
+    lang = next;
+    document.documentElement.lang = lang;
+    ({ table, fontSet, images } = read);
+    font = fontSet.fonts[0];
+    look.setReflect(images);
+  }
+  // 言語を替える (表・書体・画像を読み終えてから替え、event_language を送る)。表の無い言語なら OS の言語に戻す。読めなければ今の言語のまま送る。
   let switching = Promise.resolve();
   function useLanguage(value) {
     const wanted = CODES[value] ?? "";
     const next = available.has(wanted) ? wanted : chooseLanguage(available);
     switching = switching.then(async () => {
-      if (next !== lang) {
-        await Promise.all([loadTexts(next), loadTexts("en")]);
-        const nextTable = tableOf(texts.entries, next, textFiles);
-        const nextFonts = await loadFont(next, nextTable.byId);
-        const nextImages = await imagesOf(next);
-        lang = next;
-        document.documentElement.lang = lang;
-        table = nextTable;
-        fontSet = nextFonts;
-        font = nextFonts.fonts[0];
-        images = nextImages;
-        look.setReflect(images);
+      const read = next !== lang && await Promise.race([readLanguage(next), new Promise((_, fail) => setTimeout(fail, LANGUAGE_LIMIT, new Error(`${LANGUAGE_LIMIT / 1000} 秒で読み終わらない`)))]).catch((error) => {
+        console.error(`言語を ${next} に替えられないので ${lang} のままにする`, error);
+      });
+      if (read) {
+        wearLanguage(next, read);
         overlayGen += 1;
         sendFontWidths();
       }
@@ -1562,10 +1559,17 @@ export async function start(config) {
   let recordedFrames = 0;
   const recordedSounds = recordName ? sound.capture(() => recordedFrames / 30) : [];
   // 音は始めるのを待たずに読む。first.sounds があれば、その音を読み終えたら audioFirst、残りは loadLater で読む。
-  const audioOpened = config.audio ? sound.open(config.audio) : Promise.resolve([]);
+  const reader = createReader();
+  // WHY: 始めに読む音を待つ間は後の模型も読み始めないので、切れた音は待たずに、裏で読む物と一緒に読み直す。
+  const cutSounds = new Set();
+  const readFirstSound = (href, use) => reader.read(href, use, { keep: 0 }).catch((error) => {
+    if (error instanceof Cut) cutSounds.add(href);
+    throw error;
+  });
+  const audioOpened = config.audio ? sound.open(config.audio, reader.read) : Promise.resolve([]);
   const audioSplit = audioOpened.then((all) => splitFirst(all, config.first?.sounds, sound.soundFiles));
   // WHY: reportError はページの error として出す (書き間違いの名前で tools/verify.py の first_load が落ちる)。
-  const audioFirst = audioSplit.then(({ now }) => sound.fetchSounds(now.filter(Boolean), preview ? null : shown)).catch((error) => reportError(error));
+  const audioFirst = audioSplit.then(({ now }) => sound.fetchSounds(now.filter(Boolean), preview ? null : shown, readFirstSound)).catch((error) => reportError(error));
 
   // --- 描く -------------------------------------------------------------
 
@@ -1577,7 +1581,7 @@ export async function start(config) {
   const resources = meshResourceTracker();
   const loadModel = track => (id, name, bytes) => look.loadMesh(config.meshes, id, name, bytes, track);
   if (delivery.now.length === 0) boot.progress.step("meshes", 1, 1);
-  await loadMeshSources(delivery.now, loadModel(resources.now), { tell: config.onProgress && ((...read) => boot.progress.step("meshes", ...read)) });
+  await loadMeshSources(delivery.now, loadModel(resources.now), { reader, tell: config.onProgress && ((...read) => boot.progress.step("meshes", ...read)) });
   // glb を読む番号は glb が先 (Mac・Windows と同じ。裏で読む番号は、届くまで何も描かない)。
   const fromFiles = new Set([...delivery.now, ...delivery.later].flatMap(({ entries }) => entries.map(([id]) => id)));
   for (const made of madeMeshes) if (!fromFiles.has(made.id)) look.addMesh(made);
@@ -1600,13 +1604,15 @@ export async function start(config) {
   function loadLater() {
     later ??= (async () => {
       const failed = [];
-      const meshesDone = loadMeshSources(delivery.later, loadModel(resources.later), { hands: preview ? Infinity : LATER_MESH_HANDS, settled(id, name, error) {
+      const request = (href, options) => fetch(resources.later(href), options);
+      const meshesDone = loadMeshSources(delivery.later, loadModel(resources.later), { reader, request, hands: preview ? Infinity : LATER_MESH_HANDS, settled(id, name, error) {
         if (error) failed.push(`${name}: ${error.message}`);
         settleMesh(id, error ? MESH_STATE.missing : MESH_STATE.ready);
       } });
-      const { later: sounds } = await audioSplit.catch(() => ({ later: [] }));
+      const { now: early, later: sounds } = await audioSplit.catch(() => ({ now: [], later: [] }));
       await audioFirst;
-      failed.push(...(await sound.fetchSounds(sounds.filter(Boolean))));
+      const cut = early.filter((name) => name && cutSounds.has(sound.soundUrl(name)));
+      failed.push(...(await sound.fetchSounds([...cut, ...sounds.filter(Boolean)], null, reader.read)));
       await meshesDone;
       if (failed.length > 0) console.error("later assets failed to load", failed);
       return failed;
@@ -1643,6 +1649,13 @@ export async function start(config) {
   // 動きの多いコマの数十画素が 1 段階ずれ、録画が決定的にならなかった。CPU では一致した)。設定は最初に取った時に決まる。
   let layerContext = null;
   const overlayContext = () => (layerContext ??= layer.getContext("2d", { willReadFrequently: recording }));
+  // WHY: GPU が落ちると 2D の canvas も空になる。WebKit は 2D の側で知らせないので、3D の画面が戻った時と、頁に戻った時にも描き直す。
+  const repaintOverlay = () => {
+    forgetPictures();
+    overlayGen += 1;
+  };
+  for (const name of ["contextrestored", "webglcontextrestored"]) stage.addEventListener(name, repaintOverlay, true);
+  document.addEventListener("visibilitychange", repaintOverlay);
   // 加算 (set_blend の blend_add) の光だけを描く canvas。使うフレームが来てから作り、重ねる 2D の上に plus-lighter で
   // 足して見せる (3D の画面にも光が足される)。録画・画像 (compose) も同じ順で足す。
   let light = null;
@@ -1891,7 +1904,7 @@ export async function start(config) {
           anchor.href = URL.createObjectURL(blob);
           anchor.download = `${config.name}.png`;
           anchor.click();
-          setTimeout(() => URL.revokeObjectURL(anchor.href), 1000);
+          setTimeout(() => URL.revokeObjectURL(anchor.href), SAVED_IMAGE_KEPT);
         });
       }
     }
@@ -2402,19 +2415,7 @@ export async function start(config) {
         cachedMemBuf = null;
         cachedI32 = null;
         archive.reset();
-        if (sceneLang && available.has(sceneLang) && sceneLang !== lang) {
-          await Promise.all([loadTexts(sceneLang), loadTexts("en")]);
-          const nextTable = tableOf(texts.entries, sceneLang, textFiles);
-          const nextFonts = await loadFont(sceneLang, nextTable.byId);
-          const nextImages = await imagesOf(sceneLang);
-          lang = sceneLang;
-          document.documentElement.lang = lang;
-          table = nextTable;
-          fontSet = nextFonts;
-          font = nextFonts.fonts[0];
-          images = nextImages;
-          look.setReflect(images);
-        }
+        if (sceneLang && available.has(sceneLang) && sceneLang !== lang) wearLanguage(sceneLang, await readLanguage(sceneLang));
         program = await instantiateProgram();
         exports = program.exports;
         app = exports.app_new(0);

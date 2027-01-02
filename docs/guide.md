@@ -56,7 +56,7 @@ App に field を足したら、始めの値は `init_app` に書き (その場�
 - キーは `engine::key_*`、ボタンは draw.kizu で付けた番号で受けます。押した入力は `log` に 1 文字ずつ残し、リプレイと共有のリンク (`#1:<入力列>`) に使います。入力を増やす時は `src/core/state.kizu` の `input_*`・`Command`・`command_from_input` と、`src/game/app.kizu` の入力変換・`read_log`・`app_input` を合わせて増やします。押した時刻が意味を持つゲームは、入力と一緒に tick も残します (`games/tilt` の `app_input_tick` が見本)。
 - 時間は `app_frame` に渡される経過時間だけで数えます。
 - 値を残すには `engine::note(&var app.frame.notes, engine::note_save(), 場所, 値, 0)` を出します。次に始めた時に `event_load` で返ってきます (Web は localStorage、Roblox は DataStore)。場所は 0..8191、値は |値| < 2^31 の整数で、1 フレームに出した分はまとめて書かれ、成否が `event_save_result` (`a` が `save_result_ok()` / `save_result_failed()`、`b` が最初の場所、`c` が件数) で返ります。
-- 保存は、Mac・Windows では `save.dat`、Web では localStorage に、難読化した中身と検査の値を 1 つにまとめて書きます。壊れたり書き換えられたりした保存は使わず、1 つ前の控え (`save.dat.bak`) に戻します。前の版の `save.txt` と平文の localStorage はそのまま引き継ぎます。難読化はうっかりした書き換えを防ぐためで、秘密を守る暗号ではありません。
+- 保存は、Mac・Windows では `save.dat`、Web では localStorage に、難読化した中身と検査の値を 1 つにまとめて書きます。壊れたり書き換えられたりした保存は使わず、1 つ前の控え (`save.dat.bak`) に戻します。前の版の `save.txt` と平文の localStorage はそのまま引き継ぎます。難読化はうっかりした書き換えを防ぐためで、秘密を守る暗号ではありません。localStorage を読めない頁 (Cookie を全部止めた設定など) は、保存なしで始まり、`save_result_failed()` が返ります。
 - 世界ごとに自動保存の履歴を残すような大きな保存は、下の「世界ごとの履歴つき保存」を使います。
 
 - 配布した版の異常終了を記録するには、desktop の始めに `engine::diag_open(<保存と同じ名前>)` を呼び、起動の区切りで `engine::diag_step`、窓を開いたら `mac_use_diag`・`win_use_diag` で host に渡し、ループの後で `engine::diag_close` を呼びます (hello の `desktop.kizu` が見本)。保存の場所に `crash.log` (直前のフレーム番号とパニックの文) と `startup.log` (起動の各段階と経過時間) が残ります。次の起動で前の記録は `crash-previous.log` に移ります。端末から動かす時は記録せず、`KEGA_CRASH_LOG=1` で記録します。Web はコンソールに `startup:` と `crash: frame <番号>` の行で出ます。
@@ -120,7 +120,7 @@ Web・Mac・Windows の Overlay では、`set_clip(&var overlay, i, x, y, w, h)`
 
 曲をすぐ 2 秒で混ぜ替えるには `music_fade(&var frame.sound, next_song, 2.0)` を呼ぶ。0 秒は即時、曲番号 -1 はフェードアウト。同じ曲を指定しても再開しない。Web・Mac・Windows と Web 録画で使える。
 
-BGM の拍に合わせて絵や音を動かすには、`engine::watch_music(var app.frame.sound)` を 1 度呼び、host が送る `engine::event_music()` (38) を受ける。a は鳴っている曲の番号 (鳴っていなければ -1)、b は曲の土台の中の位置 (ms。繰り返しで 0 に戻る)。自分で秒を足すと BGM とずれる: Web の曲は読めた時・最初に触った時に始まり、どの host も画面が止まっている間に渡す時間は 1 コマ 100 ms までで、その間も曲は進む。
+BGM の拍に合わせて絵や音を動かすには、`engine::watch_music(var app.frame.sound)` を 1 度呼び、host が送る `engine::event_music()` (38) を受ける。a は鳴っている曲の番号 (鳴っていなければ -1)、b は曲の土台の中の位置 (ms。繰り返しで 0 に戻る)。自分で秒を足すと BGM とずれる: Web の曲は読めた時・最初に触った時に始まり、どの host も画面が止まっている間に渡す時間は 1 コマ 100 ms までで、その間も曲は進む (Web で頁が隠れた間は、host が全部の音を止め、戻ると続きから鳴らす)。
 
 ```kizu
 pub struct App {
@@ -350,9 +350,9 @@ await start({
 
 | `b` | 意味 |
 | --- | --- |
-| `mesh_state_coming()` | これから届く。まだ描けない |
+| `mesh_state_coming()` | これから届く。まだ描けない (切れた通信を 60 秒まで読み直す間も) |
 | `mesh_state_ready()` | 描ける。この番号を `wear` で着る形も描ける |
-| `mesh_state_missing()` | 読めなかった。待っても来ない |
+| `mesh_state_missing()` | 読めなかった (404 などはすぐ)。待っても来ない |
 
 ```kizu
 if kind == engine::event_mesh_state() and a >= 0 and a < 32 {

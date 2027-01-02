@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { SAVE_RESULT, createSave, decodeSlots, encodeSlots } from "../web/save.js";
+import { SAVE_RESULT, createSave, decodeSlots, encodeSlots, pageStorage } from "../web/save.js";
 
 const NOTE_SAVE = 1001;
 const KEY = "demo.save";
@@ -131,6 +131,17 @@ function checkDamage(check) {
   check(loaded(empty) === "[]" && warnings === 1, "a save without a readable copy should start empty");
 }
 
+function checkDenied(check) {
+  const storage = memoryStorage();
+  check(pageStorage({ localStorage: storage }) === storage, "a page that may keep a save should use it");
+  const denied = { get localStorage() {
+    throw new Error("SecurityError");
+  } };
+  const save = createSave(pageStorage(denied), KEY);
+  const result = save.apply([note(4, 8)], NOTE_SAVE);
+  check(loaded(save) === "[]" && result?.result === SAVE_RESULT.failed && result.slot === 4 && result.count === 1, `a page that may not read localStorage should start empty and tell the failure ${JSON.stringify(result)}`);
+}
+
 export function savedSlots(file, name = "") {
   return JSON.stringify(decodeSlots(name, readFileSync(file, "base64")));
 }
@@ -143,5 +154,6 @@ export function checkWebSave() {
   checkResults(check);
   checkMigration(check);
   checkDamage(check);
+  checkDenied(check);
   return problems;
 }

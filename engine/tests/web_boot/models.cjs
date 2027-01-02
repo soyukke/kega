@@ -11,8 +11,13 @@ const COUNTS = [1, 2, 3, 4, 5, 6, 7, 8, 9].map((count) => [count, 9]);
 async function open(browser, send) {
   const wires = {};
   const answers = Promise.all(NAMES.map((name) => new Promise((done) => (wires[name] = (response) => done([name, response])))));
-  const server = await serve(pageOf(PACKS, {}), (name, response) => {
-    wires[name]?.(response);
+  const asked = [];
+  const server = await serve(pageOf(PACKS, {}), (file, response) => {
+    if (!file.startsWith("models/")) return false;
+    const name = file.slice("models/".length);
+    if (asked.includes(name)) response.writeHead(200, { "content-length": FILES[name].length }).end(FILES[name]);
+    else wires[name]?.(response);
+    asked.push(name);
     return name in wires;
   });
   const page = await browser.newPage({ viewport: { width: 640, height: 360 } });
@@ -38,7 +43,7 @@ async function open(browser, send) {
   const picture = await page.screenshot();
   await page.close();
   server.close();
-  return { told, picture };
+  return { told, picture, asked };
 }
 
 async function check(name, browser) {
@@ -60,7 +65,7 @@ async function check(name, browser) {
     }
   });
   assert.deepEqual(packed.told, COUNTS, `${name}: files of unknown sizes`);
-  const broken = await open(browser, async (answers, reach) => {
+  const cut = await open(browser, async (answers, reach) => {
     for (const name of NAMES) answers[name].writeHead(200, { "content-length": FILES[name].length });
     const half = FILES["two.bin"].length >> 1;
     answers["two.bin"].write(FILES["two.bin"].subarray(0, half));
@@ -68,8 +73,13 @@ async function check(name, browser) {
     answers["two.bin"].destroy();
     for (const name of ["one.bin", "stone.glb"]) answers[name].end(FILES[name]);
   });
-  for (const [label, { picture }] of Object.entries({ packed, broken })) assert.ok(picture.equals(whole.picture), `${name}: ${label} draws another picture`);
-  console.log(`web boot models: ${name} ${whole.told.length} steps for ${TOTAL} bytes, ${broken.told.length} with a broken bundle`);
+  const broken = await open(browser, async (answers) => {
+    for (const name of NAMES) answers[name].writeHead(200, { "content-length": FILES[name].length }).end(name === "two.bin" ? Buffer.alloc(FILES[name].length) : FILES[name]);
+  });
+  const again = ({ asked }) => asked.filter((each, k) => !NAMES.includes(each) || asked.indexOf(each) < k).sort();
+  assert.deepEqual([whole, packed, cut, broken].map(again), [[], [], ["two.bin"], PACKS["two.bin"].map((each) => `${each}.glb`).sort()], `${name}: a cut bundle is read again, a broken one goes on with its loose files`);
+  for (const [label, { picture }] of Object.entries({ packed, cut, broken })) assert.ok(picture.equals(whole.picture), `${name}: ${label} draws another picture`);
+  console.log(`web boot models: ${name} ${whole.told.length} steps for ${TOTAL} bytes, ${cut.told.length} with a cut bundle, ${broken.told.length} with a broken one`);
 }
 
 inBrowsers(check);

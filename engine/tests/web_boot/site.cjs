@@ -1,11 +1,12 @@
 const { webkit } = require(process.env.PLAYWRIGHT_CORE || "playwright-core");
 const { launchChromium } = require("../../../tools/browser.cjs");
+const assert = require("node:assert/strict");
 const http = require("node:http");
 const fs = require("node:fs");
 const path = require("node:path");
 
 const site = path.resolve(process.argv[2]);
-const TYPES = { ".js": "text/javascript", ".mjs": "text/javascript", ".wasm": "application/wasm" };
+const TYPES = { ".js": "text/javascript", ".mjs": "text/javascript", ".wasm": "application/wasm", ".json": "application/json" };
 const glb = (name) => fs.readFileSync(path.join(site, "models", `${name}.glb`));
 const pack = (models) => Buffer.concat(models.map(glb));
 
@@ -29,14 +30,27 @@ const at = (folder) => new URL(folder, location.href).href;
 start({ name: "models", hash: false, dist: at("dist/"), meshes: at("models/"), meshBundles, onProgress: (news) => window.news.push(news), ...${JSON.stringify(options)} });
 </script>`;
 
-function serve(page, take) {
+// WHY: 本当の待ち時間 (20 秒・60 秒) では検査が長すぎるので、配る時に host の時間だけを縮める。
+function hurried(text, times) {
+  for (const [name, ms] of Object.entries(times)) {
+    const line = new RegExp(`const ${name} = \\d+;`);
+    assert.match(text, line);
+    text = text.replace(line, `const ${name} = ${ms};`);
+  }
+  return text;
+}
+
+function serve(page, take, times = {}) {
   const server = http.createServer((request, response) => {
     const name = new URL(request.url, "http://localhost").pathname.slice(1);
+    // WHY: sandbox の iframe の module は別の origin から読む扱いになる。
+    response.setHeader("access-control-allow-origin", "*");
     if (!name) return response.writeHead(200, { "content-type": "text/html" }).end(page);
-    if (name.startsWith("models/") && take(path.basename(name), response)) return;
+    if (take(name, response)) return;
     const file = path.join(site, name);
     if (!file.startsWith(site + path.sep) || !fs.existsSync(file)) return response.writeHead(name === "favicon.ico" ? 204 : 404).end();
-    response.writeHead(200, { "content-type": TYPES[path.extname(file)] ?? "application/octet-stream" }).end(fs.readFileSync(file));
+    const body = fs.readFileSync(file);
+    response.writeHead(200, { "content-type": TYPES[path.extname(file)] ?? "application/octet-stream" }).end(times[name] ? hurried(String(body), times[name]) : body);
   });
   return new Promise((done) => server.listen(0, "127.0.0.1", () => done({
     url: `http://127.0.0.1:${server.address().port}/`,
@@ -59,4 +73,4 @@ function inBrowsers(check) {
   });
 }
 
-module.exports = { glb, pack, pageOf, serve, inBrowsers };
+module.exports = { site, glb, pack, pageOf, serve, inBrowsers };

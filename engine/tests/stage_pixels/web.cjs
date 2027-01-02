@@ -12,6 +12,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 
 const EVENT = 36;
+const ASK_MS = 1500;
 const SOLUTION = "LRRDDRRUURRRDDDD";
 const TYPES = { ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript", ".json": "application/json", ".wasm": "application/wasm", ".txt": "text/plain", ".mp3": "audio/mpeg", ".wav": "audio/wav" };
 
@@ -257,6 +258,11 @@ async function checkSavedImage(name, browser, base) {
       const png = fs.readFileSync(await download.path());
       assert.equal(png.toString("latin1", 1, 4), "PNG", `${name} ${label}: not a PNG`);
       assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], want, `${name} ${label}: size of the saved image`);
+      if (label === "tall") {
+        await page.waitForTimeout(ASK_MS);
+        const kept = await page.evaluate((url) => fetch(url).then((response) => response.blob()).then((blob) => blob.size, String), download.url());
+        assert.equal(kept, png.length, `${name}: the image is still there when a browser asks before it saves`);
+      }
       console.log(`saved image: ${name} ${label} ${want.join("x")} ok`);
     } finally {
       await context.close();

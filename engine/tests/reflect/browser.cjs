@@ -3,6 +3,7 @@ const { launchChromium } = require("../../../tools/browser.cjs");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
+const { loseContext, farthest } = require("./lost.cjs");
 
 const [site, out, count, ...bad] = process.argv.slice(2);
 const SIZE = { width: 640, height: 360 };
@@ -24,7 +25,7 @@ async function shoot(browser, which) {
   });
   await page.goto(`http://localhost/index.html?look=${which}`);
   await Promise.race([broken, page.waitForFunction(() => window.kegaLoaded, null, { timeout: 30000 })]);
-  const text = await Promise.race([broken, page.evaluate(async ({ width, height }) => {
+  const draw = () => page.evaluate(async ({ width, height }) => {
     const frame = () => new Promise((done) => requestAnimationFrame(done));
     await frame();
     await frame();
@@ -35,11 +36,14 @@ async function shoot(browser, which) {
     let packed = "";
     for (let k = 0; k < bytes.length; k += 32768) packed += String.fromCharCode(...bytes.subarray(k, k + 32768));
     return btoa(packed);
-  }, SIZE)]);
+  }, SIZE).then((text) => Buffer.from(text, "base64"));
+  const picture = await Promise.race([broken, draw()]);
+  const again = await Promise.race([broken, loseContext(page).then(draw)]);
   await page.close();
   assert.deepEqual(errors, []);
   assert.equal(told, bad.includes(String(which)) ? 1 : 0, `look ${which}: a picture that can not be used is told once`);
-  return Buffer.from(text, "base64");
+  assert.ok(farthest(picture, again) <= 1, `look ${which}: the WebGL context came back with another picture (${farthest(picture, again)} levels)`);
+  return picture;
 }
 
 (async () => {
