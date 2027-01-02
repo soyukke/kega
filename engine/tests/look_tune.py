@@ -35,6 +35,7 @@ def main():
         (package / "kizu.toml").write_text(
             '[package]\nname = "probe"\nversion = "0.1.0"\n[modules]\npaths = ["src"]\n'
         )
+        subprocess.run([kizu, "test", str(package)], check=True)
         exe = work / ("probe.exe" if os.name == "nt" else "probe")
         subprocess.run([kizu, "build", "--target", "native", "-o", str(exe), str(package)], check=True)
         native = work / "native.txt"

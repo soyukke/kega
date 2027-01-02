@@ -196,6 +196,7 @@ export function lookOf(v) {
     near: Math.max(v[80] ?? 0, 0),
     canopy: Math.min(Math.max(v[81] ?? 0, 0), 1),
     canopyRange: Math.max(v[82] ?? 48, 1),
+    clipNear: v[92] ?? 0.1,
     clipFar: v[85] ?? 1500,
     physical: v[73] === 3,
     heightFalloff: Math.max(v[83] ?? 0, 0),
@@ -5947,7 +5948,7 @@ export function createLook(canvasHost, materials = {}, values) {
   renderer.setTransparentSort(byFar);
 
   const scene = new Stage();
-  const view = new THREE.PerspectiveCamera(55, 16 / 9, 0.1, spec.clipFar);
+  const view = new THREE.PerspectiveCamera(55, 16 / 9, spec.clipNear, spec.clipFar);
 
   // 空。夕方前の低めの太陽で、影を長く、色を暖かくする。映り込み用の環境マップも同じ空から作る。
   const sun = sunWay(new THREE.Vector3(), spec.sun.elevation, spec.sun.azimuth);
