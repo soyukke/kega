@@ -5,7 +5,8 @@ offline: engine/web/audio.js renders in an OfflineAudioContext (Chrome, and WebK
 frame, and the position it reports is compared with the position heard in the rendered samples (ramps.py): speed glides
 and loops, a layer that finishes loading while the song plays, and changes at the bar.
 live: hello's Web build with watch_music added runs in a muted Chrome: the song loads late, the page stalls, starting
-the game cuts the song, the AudioContext waits for the first click; a build without the call gets no event_music at all.
+the game cuts the song, the AudioContext waits for the first click; a build without the call gets no event_music at all;
+a hidden page stops the clock with the sound and goes on from the same place (Chrome, and WebKit when kugi pins it).
 Skipped when playwright-core is missing."""
 
 import json
@@ -131,6 +132,15 @@ def check_live(live, failed):
     print(f"music-clock web live watch_music を呼ばないゲーム: 知らせ {len(plain['rows'])} 個{'' if ok else ' ← 落ちた'}")
     if not ok:
         failed.append("live plain")
+    for name, hidden in live["hidden"].items():
+        rows, at = hidden["rows"], hidden["coveredAt"]
+        (stopped, first), (still, second), (again, _) = hidden["heard"]
+        off = true_to_context(rows, hidden["starts"][0])
+        jump = (rows[at][1] - rows[at - 1][1]) % THEME_MS
+        ok = [stopped, still, again] == ["suspended", "suspended", "running"] and first == second and jump <= 200 and off <= 2 and all(song == 0 for song, *_ in rows)
+        print(f"music-clock web live {name} 1 秒隠れた頁: 時計は {(second - first) * 1000:.0f} ms 進み ({stopped})、戻った後の位置は {jump} ms 先、差 最大 {off:.1f} ms{'' if ok else ' ← 落ちた'}")
+        if not ok:
+            failed.append(f"live hidden {name}")
 
 
 def main():

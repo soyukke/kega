@@ -73,10 +73,25 @@ function enablePlaybackSession() {
   } catch {}
 }
 
+// WHY: 頁が隠れるとコマが止まり、ゲームは音を止められない。時計ごと止めると、曲に合わせた絵とずれずに続きから鳴る。
+let resting = false;
+const isHidden = () => globalThis.document?.hidden === true;
+function followPage() {
+  if (isHidden()) {
+    if (context.state !== "running") return;
+    resting = true;
+    context.suspend().catch(() => {});
+  } else if (resting) {
+    context.resume().catch(() => {}).then(() => (resting = isHidden()));
+  }
+}
+
 function initContext() {
   if (context || isRecording() || isForcedMute() || typeof AudioContext !== "function") return;
   enablePlaybackSession();
   context = new AudioContext();
+  context.onstatechange = followPage;
+  globalThis.document?.addEventListener("visibilitychange", followPage);
   master = context.createGain();
   master.gain.value = muted ? 0 : MASTER;
   // 重なっても割れないように、最後に軽く潰す。
@@ -107,12 +122,16 @@ export async function load(dir) {
   await fetchSounds(Object.keys(manifest.sounds));
 }
 
+async function readOnce(url, use) {
+  const response = await fetch(url);
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  return use(response);
+}
+
 // manifest.json だけを読み、音の名前 (manifest の sounds の名前) の列を返す。音は fetchSounds で読む。
-export async function open(dir) {
+export async function open(dir, read = readOnce) {
   base = dir;
-  const response = await fetch(new URL("manifest.json", base));
-  if (!response.ok) throw new Error(`audio manifest HTTP ${response.status}`);
-  manifest = await response.json();
+  manifest = await read(new URL("manifest.json", base).href, (response) => response.json());
   return Object.keys(manifest.sounds);
 }
 
@@ -130,7 +149,7 @@ export function soundUrl(name) {
 // 名前の音を読む。読めなかった音の「名前: 理由」の列を返す (1 つ読めなくても、ほかの音は鳴らす)。
 // 読み終わる前に鳴らそうとした音は鳴らさない (効果音は捨て、ループと曲は読めた時から鳴る)。
 // WHY: 音の機器を開くと 0.2 秒ほど頁が止まることがあるので、ready (Promise) があれば、ファイルだけ先に読み、開くのはその後にする。
-export async function fetchSounds(names, ready) {
+export async function fetchSounds(names, ready, read = readOnce) {
   if (names.length === 0 || isRecording()) return [];
   const opened = Promise.resolve(ready).then(() => {
     const output = ensureContext()?.context;
@@ -142,9 +161,7 @@ export async function fetchSounds(names, ready) {
   async function worker() {
     for (let name = queue.shift(); name; name = queue.shift()) {
       try {
-        const response = await fetch(soundUrl(name));
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        const bytes = await response.arrayBuffer();
+        const bytes = await read(soundUrl(name), (response) => response.arrayBuffer());
         const { output, decoder } = await opened;
         const buffer = await decoder?.decodeAudioData(bytes);
         if (output) buffers.set(name, buffer);
@@ -247,7 +264,7 @@ function songAt(time) {
 }
 
 export function musicPosition() {
-  if (!context || context.state !== "running") return null;
+  if (!context || (context.state !== "running" && !resting)) return null;
   const now = context.currentTime;
   const song = songAt(now);
   if (!song) return null;

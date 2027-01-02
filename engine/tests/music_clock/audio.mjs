@@ -35,6 +35,20 @@ async function open(state = "running") {
       this.currentTime = 0;
       this.state = state;
       this.destination = {};
+      this.asked = [];
+    }
+    suspend() {
+      return this.turn("suspended");
+    }
+    resume() {
+      return this.turn("running");
+    }
+    async turn(next) {
+      this.asked.push(next);
+      await null;
+      if (this.state === next) return;
+      this.state = next;
+      this.onstatechange?.();
     }
     createGain() {
       return node({ gain: new Param() });
@@ -65,6 +79,20 @@ async function open(state = "running") {
   await sound.open("http://x/audio/");
   sound.ensureContext();
   return { sound, started, context, to: (time) => (context.currentTime = time) };
+}
+
+function coverable() {
+  const listeners = [];
+  const page = { hidden: false, addEventListener: (name, call) => name === "visibilitychange" && listeners.push(call) };
+  globalThis.document = page;
+  return {
+    async cover(hidden) {
+      page.hidden = hidden;
+      for (const call of listeners) call();
+      await new Promise(setImmediate);
+    },
+    uncover: () => delete globalThis.document,
+  };
 }
 
 const near = (got, want) => assert.ok(Math.abs(got - want) < 1e-9, `${got} != ${want}`);
@@ -178,6 +206,36 @@ test("位置は聞こえている曲の物で、繰り返すと 0 に戻り、�
   assert.equal(sound.musicPosition().name, "night");
   to(10);
   assert.equal(sound.musicPosition(), null);
+});
+
+test("頁が隠れると時計ごと止まり、戻ると続きから鳴る。ブラウザが止めていた音は勝手に鳴らさない", async (t) => {
+  const page = coverable();
+  t.after(page.uncover);
+  const { sound, context, to } = await open();
+  await sound.fetchSounds(["bgm_day"]);
+  sound.music("day", "now");
+  to(1.02);
+  await page.cover(true);
+  assert.equal(context.state, "suspended");
+  assert.deepEqual(sound.musicPosition(), { name: "day", ms: 1000 });
+  sound.unlock();
+  await new Promise(setImmediate);
+  assert.equal(context.state, "suspended");
+  await page.cover(false);
+  assert.equal(context.state, "running");
+  to(1.52);
+  assert.deepEqual(sound.musicPosition(), { name: "day", ms: 1500 });
+  context.resume = async () => {
+    throw new Error("操作が要る");
+  };
+  await page.cover(true);
+  await page.cover(false);
+  assert.equal(sound.musicPosition(), null);
+
+  const locked = await open("suspended");
+  await page.cover(true);
+  await page.cover(false);
+  assert.deepEqual(locked.context.asked, []);
 });
 
 test("ready を渡すと、ファイルは先に読み、音の機器は ready の後に開く", async () => {

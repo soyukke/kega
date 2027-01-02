@@ -1085,8 +1085,13 @@ function polygonImage(g, vertices, s, picture, part = null) {
 }
 
 // 色を掛けた絵 (色ごとに 1 度だけ作る)。色は透明を掛ける前の値に掛ける (縁が黒くにじまない)。
-const tints = new WeakMap();
+let tints = new WeakMap();
 const MAX_TINTS_PER_SOURCE = 24;
+// WHY: GPU が落ちると、覚えておいた canvas (ここと set_text_picture) も空になるので、捨てて作り直させる。
+export function forgetPictures() {
+  pictures.clear();
+  tints = new WeakMap();
+}
 export function untint(source) {
   const byColor = tints.get(source);
   if (byColor) {

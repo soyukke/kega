@@ -61,6 +61,26 @@ const probe = () => {
   };
 };
 
+// WHY: 無音の Chrome と WebKit は頁を隠せないので、隠れた印・知らせ・止まるコマの 3 つをまねる。WebKit には消音が無く、出口につながない。
+const cover = () => {
+  const Probe = window.AudioContext;
+  window.AudioContext = class extends Probe {
+    get destination() {
+      return (this.nowhere ??= super.createGain());
+    }
+  };
+  const frame = window.requestAnimationFrame.bind(window);
+  const held = [];
+  let hidden = false;
+  Object.defineProperty(document, "hidden", { get: () => hidden });
+  window.requestAnimationFrame = (call) => (hidden ? held.push(call) : frame(call));
+  window.coverPage = (value) => {
+    hidden = value;
+    document.dispatchEvent(new Event("visibilitychange"));
+    if (!hidden) held.splice(0).forEach(frame);
+  };
+};
+
 function wrapKizu(page) {
   return page.route("**/dist/app.mjs", async (route) => {
     const response = await route.fetch();
@@ -86,13 +106,16 @@ function wrapKizu(page) {
 
 const read = (page) => page.evaluate(() => ({ rows: clockLog.rows, starts: clockLog.starts, micros: clockLog.micros / 1000, before: clockLog.before, state: clockLog.context?.state ?? null }));
 
-async function live(site, base, policy, after, ready = (page) => page.waitForFunction(() => Array.isArray(window.kegaLaterLoaded), null, { timeout: 60000 })) {
-  const browser = await launchChromium({ args: ["--mute-audio", `--autoplay-policy=${policy}`] });
+const loaded = (page) => page.waitForFunction(() => Array.isArray(window.kegaLaterLoaded), null, { timeout: 60000 });
+const withPolicy = (policy) => launchChromium({ args: ["--mute-audio", `--autoplay-policy=${policy}`] });
+
+async function live(site, base, launched, after, { ready = loaded, scripts = [probe] } = {}) {
+  const browser = await launched;
   try {
     const page = await browser.newPage();
     const errors = [];
     page.on("pageerror", (error) => errors.push(String(error.stack || error)));
-    await page.addInitScript(probe);
+    for (const script of scripts) await page.addInitScript(script);
     await wrapKizu(page);
     const opened = ready(page);
     await page.goto(`${base}/${site}/`);
@@ -122,8 +145,8 @@ async function live(site, base, policy, after, ready = (page) => page.waitForFun
         await browser.close();
       }
     }
-    const free = "no-user-gesture-required";
-    result.live.late = await live("watching", base, free, async (page) => {
+    const free = () => withPolicy("no-user-gesture-required");
+    result.live.late = await live("watching", base, free(), async (page) => {
       await page.waitForFunction(() => clockLog.rows.length > 30);
       const before = await read(page);
       await page.evaluate(() => {
@@ -139,15 +162,34 @@ async function live(site, base, policy, after, ready = (page) => page.waitForFun
       await page.waitForFunction((from) => clockLog.micros > from + 200000, cut);
       return { ...after, stalledAt: before.rows.length, ended: (await read(page)).rows.slice(after.rows.length) };
     });
-    result.live.locked = await live("watching", base, "document-user-activation-required", async (page) => {
+    result.live.locked = await live("watching", base, withPolicy("document-user-activation-required"), async (page) => {
       await page.mouse.click(640, 25);
       await page.waitForFunction(() => clockLog.rows.length > 10);
       return read(page);
-    }, (page) => page.waitForEvent("console", { predicate: (message) => message.text() === "clock 2 s", timeout: 60000 }));
-    result.live.plain = await live("plain", base, free, async (page) => {
+    }, { ready: (page) => page.waitForEvent("console", { predicate: (message) => message.text() === "clock 2 s", timeout: 60000 }) });
+    result.live.plain = await live("plain", base, free(), async (page) => {
       await page.waitForFunction(() => clockLog.starts.length > 0 && clockLog.context.currentTime > 1);
       return read(page);
     });
+    result.live.hidden = {};
+    for (const [name, launch] of [["chrome", free], ...kinds.slice(1)]) {
+      result.live.hidden[name] = await live("watching", base, launch(), async (page) => {
+        await page.waitForFunction(() => clockLog.rows.length > 30);
+        const heard = [];
+        async function listen(ms) {
+          await page.waitForTimeout(ms);
+          heard.push(await page.evaluate(() => [clockLog.context.state, clockLog.context.currentTime]));
+        }
+        await page.evaluate(() => coverPage(true));
+        await listen(300);
+        await listen(700);
+        const coveredAt = (await read(page)).rows.length;
+        await page.evaluate(() => coverPage(false));
+        await page.waitForFunction((count) => clockLog.rows.length > count + 10, coveredAt);
+        await listen(0);
+        return { ...(await read(page)), heard, coveredAt };
+      }, { scripts: [probe, cover] });
+    }
     fs.writeFileSync(out, JSON.stringify(result));
   } finally {
     server.closeAllConnections();

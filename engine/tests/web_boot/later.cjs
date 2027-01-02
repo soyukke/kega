@@ -38,31 +38,57 @@ async function listen(page) {
   });
 }
 
-async function open(browser, options, query = "") {
-  const wires = {};
-  const wire = (name) => (wires[name] ??= Promise.withResolvers());
+async function open(browser, options, query = "", times = {}) {
+  const waiting = [];
   const asked = [];
+  let up = true;
   let now = 0;
   let most = 0;
-  const server = await serve(pageOf(PACKS, options), (name, response) => {
+  const server = await serve(pageOf(PACKS, options), (file, response) => {
+    if (!file.startsWith("models/")) return false;
+    const name = file.slice("models/".length);
     asked.push(name);
     now += 1;
     most = Math.max(most, now);
-    response.on("close", () => (now -= 1));
-    wire(name).resolve(response);
+    const wire = { name, response };
+    if (up) waiting.push(wire);
+    else response.destroy();
+    response.on("close", () => {
+      now -= 1;
+      forget(wire);
+    });
     return true;
-  });
+  }, { "engine/first-assets.js": times });
+  function forget(wire) {
+    if (waiting.includes(wire)) waiting.splice(waiting.indexOf(wire), 1);
+  }
+  function connect(value) {
+    up = value;
+    if (!up) for (const { response } of waiting.slice()) response.destroy();
+  }
   const page = await browser.newPage({ viewport: { width: 640, height: 360 } });
   const problems = [];
   page.on("pageerror", (error) => problems.push(String(error.stack || error)));
   await listen(page);
   await page.goto(server.url + query);
-  const ask = (name) => Promise.race([wire(name).promise, new Promise((done, fail) => setTimeout(() => fail(new Error(`${name} is not asked for: ${asked}`)), 20000))]);
-  const answer = async (name, data = PACKS[name] ? pack(PACKS[name]) : glb(path.parse(name).name)) => (await ask(name)).writeHead(200, { "content-length": data.length }).end(data);
-  const lose = async (name) => (await ask(name)).writeHead(404).end();
+  async function ask(name) {
+    for (const end = Date.now() + 20000; Date.now() < end; await new Promise((done) => setTimeout(done, 5))) {
+      const wire = waiting.find((each) => each.name === name);
+      if (wire) return wire;
+    }
+    throw new Error(`${name} is not asked for: ${asked}`);
+  }
+  async function take(name) {
+    const wire = await ask(name);
+    forget(wire);
+    return wire.response;
+  }
+  const fileOf = (name) => (PACKS[name] ? pack(PACKS[name]) : glb(path.parse(name).name));
+  const answer = async (name, data = fileOf(name)) => (await take(name)).writeHead(200, { "content-length": data.length }).end(data);
+  const lose = async (name) => (await take(name)).writeHead(404).end();
   async function cut(name) {
-    const data = pack(PACKS[name]);
-    const response = await ask(name);
+    const data = fileOf(name);
+    const response = await take(name);
     response.writeHead(200, { "content-length": data.length }).write(data.subarray(0, data.length >> 1), () => response.destroy());
   }
   const heard = () => page.evaluate(() => window.apps.at(-1));
@@ -77,7 +103,7 @@ async function open(browser, options, query = "") {
     server.close();
     return { asked, most };
   }
-  return { page, ask, answer, lose, cut, heard, told, close };
+  return { page, connect, ask, take, answer, lose, cut, heard, told, close };
 }
 
 async function shoot(page, which, label) {
@@ -103,10 +129,12 @@ async function late(name, browser) {
   await told(...states(READY, "holes", "relief"));
   for (const which of [HOLES, WORN_HOLES]) await shoot(page, which, `${which} told`);
   await cut("b.bin");
-  for (const file of ["full.glb", "front.glb", "both.glb"]) await answer(file);
+  await answer("b.bin");
   await lose("glass.glb");
   await told(...states(READY, "holes", "relief", "full", "front", "both"), ...states(MISSING, "glass"));
-  for (const file of ["cloth.glb", "c.bin"]) await answer(file);
+  await answer("cloth.glb");
+  await lose("c.bin");
+  await answer("odd.glb");
   await page.waitForFunction(() => window.kegaLaterLoaded, null, { timeout: 20000 });
   await told(...states(READY, ...LATE.filter((each) => each !== "glass")), ...states(MISSING, "glass"));
   assert.deepEqual(await page.evaluate(() => window.kegaLaterLoaded.map((text) => text.split(":")[0])), ["glass"]);
@@ -115,7 +143,43 @@ async function late(name, browser) {
     assert.equal(await apart(page, `${which} told`, `${which} last`), 0, `${name}: a mesh is drawn as soon as it is told`);
     assert.ok(await apart(page, `${which} told`, "bare") > 10000, `${name}: picture ${which} has its mesh`);
   }
-  assert.deepEqual(await close(), { asked: ["stone.glb", ...Object.keys(PACKS), "full.glb", "front.glb", "both.glb", "glass.glb", "cloth.glb"], most: 2 });
+  assert.deepEqual(await close(), { asked: ["stone.glb", ...Object.keys(PACKS), "b.bin", "glass.glb", "cloth.glb", "odd.glb"], most: 2 }, `${name}: a cut bundle is read again, a lost one goes on with its loose files`);
+}
+
+async function dropped(name, browser) {
+  const { page, connect, ask, answer, cut, told, close } = await open(browser, FIRST);
+  await cut("stone.glb");
+  await answer("stone.glb");
+  await page.waitForFunction(() => window.kegaLoaded, null, { timeout: 20000 });
+  for (const file of ["c.bin", "a.bin"]) await ask(file);
+  connect(false);
+  await page.waitForTimeout(1500);
+  await told();
+  connect(true);
+  for (const file of [...Object.keys(PACKS), "glass.glb", "cloth.glb"]) await answer(file);
+  await page.waitForFunction(() => window.kegaLaterLoaded, null, { timeout: 20000 });
+  await told(...states(READY, ...LATE));
+  assert.deepEqual(await page.evaluate(() => window.kegaLaterLoaded), [], `${name}: nothing stays missing after the network was gone for 1.5 seconds`);
+  await shoot(page, BARE, "bare");
+  await shoot(page, HOLES, "holes");
+  assert.ok(await apart(page, "holes", "bare") > 10000, `${name}: a mesh that was read again is drawn`);
+  await close();
+}
+
+async function silent(name, browser) {
+  const { page, connect, take, answer, told, close } = await open(browser, FIRST, "", { QUIET: 800, KEEP: 2500 });
+  await answer("stone.glb");
+  await page.waitForFunction(() => window.kegaLoaded, null, { timeout: 20000 });
+  await answer("c.bin");
+  await take("a.bin");
+  await answer("a.bin");
+  await told(...states(READY, "odd", "holes", "relief"));
+  connect(false);
+  await page.waitForFunction(() => window.kegaLaterLoaded, null, { timeout: 30000 });
+  const gone = LATE.filter((each) => !["odd", "holes", "relief"].includes(each));
+  await told(...states(READY, "odd", "holes", "relief"), ...states(MISSING, ...gone));
+  assert.deepEqual((await page.evaluate(() => window.kegaLaterLoaded.map((text) => text.split(":")[0]))).sort(), gone.sort(), `${name}: what never comes back is missing`);
+  await close();
 }
 
 async function again(name, browser) {
@@ -145,7 +209,7 @@ async function quiet(name, browser, options, query) {
 }
 
 inBrowsers(async (name, browser) => {
-  await late(name, browser);
+  await Promise.all([late(name, browser), dropped(name, browser), silent(name, browser)]);
   await again(name, browser);
   await quiet(name, browser, FIRST, "?at=0");
   await quiet(name, browser, {}, "");
