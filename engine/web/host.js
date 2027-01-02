@@ -55,10 +55,15 @@ const shapeOf = (width, height) => Math.round((width / height) * 1000);
 const RECORD_ASPECT = shapeOf(RECORD_WIDTH, RECORD_HEIGHT);
 const RECORD_MICROS = 33333; // 30 fps
 const DEFAULT_MAX_PIXEL_RATIO = 2;
+const MIN_SCENE_RATIO = 0.5;
 
 export function resolvePixelRatio(devicePixelRatio, maxPixelRatio = DEFAULT_MAX_PIXEL_RATIO) {
   const cap = Number.isFinite(maxPixelRatio) ? Math.min(Math.max(maxPixelRatio, 1), 4) : DEFAULT_MAX_PIXEL_RATIO;
   return devicePixelRatio > 0 ? Math.min(devicePixelRatio, cap) : 1;
+}
+
+export function resolveSceneRatio(asked, ratio) {
+  return Number.isFinite(asked) ? Math.min(Math.max(asked, MIN_SCENE_RATIO), ratio) : ratio;
 }
 
 export function imageSize(aspect) {
@@ -239,6 +244,9 @@ export function bindKeyboard({ targetWindow, editor, takesKey = () => false, isC
 //     同じ束の模型はすべて first.meshes の同じ側に揃え、重複させない。失敗時は個別の <名前>.glb を読む),
 //   onProgress?: ({ ratio, phase, loaded, total }) => void (起動の進み具合。ratio は 0..1 で減らず、最初のコマを描いた時に 1),
 //   maxPixelRatio?: 描く細かさ (devicePixelRatio) の上限 (1..4 に収める。既定 2。3 にすると 3 倍の画面で等倍に描くが、画素は 2 の 2.25 倍),
+//   sceneRatio?: (width, height) => number (3D だけを描く細かさ。width・height は舞台の CSS の大きさ。コマごとに読み、変わった時だけ 3D の canvas と後処理の
+//     大きさを替える (端末の速さに合わせて遊びの途中で上げ下げできる)。0.5 から重ねる 2D の細かさ (maxPixelRatio まで) に収め、数でなければ 2D と同じ。
+//     重ねる 2D・event_stage_pixels・image・?record・?verify には効かない),
 //   image?: { width, height } (共有・保存の画像の画素。画像を作る間だけ舞台をこの大きさにする。書かなければ舞台の形のまま (imageSize)),
 //   scene?: false なら 3D を描かない (three.js を読まず、画面に重ねる物 (overlay) だけで描く。materials・meshes・models は渡せない) }
 // 3D を描かないゲームの look (look.js の createLook と同じ形で、何もしない。録画と画像の下地は透明な canvas)。
@@ -1694,10 +1702,14 @@ export async function start(config) {
 
   let ratioUsed = 0;
   const pixelRatio = () => resolvePixelRatio(devicePixelRatio, config.maxPixelRatio);
+  const sceneRatio = (width, height, ratio) => resolveSceneRatio(config.sceneRatio?.(width, height), ratio);
   let fitted = null;
-  function fit(width, height, ratio) {
-    fitted = [width, height, ratio];
-    look.setSize(width, height, ratio);
+  function fitScene(width, height, ratio, fine) {
+    fitted = [width, height, ratio, fine];
+    look.setSize(width, height, fine);
+  }
+  function fit(width, height, ratio, fine = ratio) {
+    fitScene(width, height, ratio, fine);
     layer.width = Math.max(1, Math.round(width * ratio));
     layer.height = Math.max(1, Math.round(height * ratio));
     overlayGen += 1;
@@ -1707,10 +1719,18 @@ export async function start(config) {
     const { width, height } = stage.getBoundingClientRect();
     if (!(width > 0 && height > 0)) return;
     ratioUsed = pixelRatio();
-    fit(width, height, ratioUsed);
+    fit(width, height, ratioUsed, sceneRatio(width, height, ratioUsed));
     tellAspect(shapeOf(width, height));
     tellPixels(layer.width, layer.height);
     devBridge?.onResize?.();
+  }
+  // 窓を devicePixelRatio の違う画面へ動かしても舞台の CSS の大きさは変わらず ResizeObserver は呼ばれないので、比をコマごとに見る。
+  function followRatio() {
+    if (pixelRatio() !== ratioUsed) return resize();
+    if (!config.sceneRatio || !fitted) return;
+    const [width, height, ratio, was] = fitted;
+    const fine = sceneRatio(width, height, ratio);
+    if (fine !== was) fitScene(width, height, ratio, fine);
   }
   // 舞台の縦横比と、舞台を描く画素 (重ねる 2D の canvas の大きさ)。変わった時だけ送る。
   function tellAspect(shape) {
@@ -2190,8 +2210,7 @@ export async function start(config) {
     http.drain();
     archive.drain();
     if (recording) return;
-    // 窓を devicePixelRatio の違う画面へ動かしても舞台の CSS の大きさは変わらず ResizeObserver は呼ばれないので、比をコマごとに見る。
-    if (pixelRatio() !== ratioUsed) resize();
+    followRatio();
     tellNow();
     pollPads();
     for (const s of pcm.pollStates()) send(EVENT_PCM_STATE, s.slot, s.positionMs, s.playing);
@@ -2467,7 +2486,7 @@ export async function start(config) {
       readPadButtons: (pad) => readPadButtons(pad),
       drainLiveInputs: () => {
         http.drain();
-        if (pixelRatio() !== ratioUsed) resize();
+        followRatio();
         for (const s of pcm.pollStates()) sendRaw(EVENT_PCM_STATE, s.slot, s.positionMs, s.playing);
         tellMusic();
       },

@@ -13,6 +13,8 @@ body { margin: 0 }
 <script type="module">
 import { start } from "./engine/host.js";
 
+const query = new URLSearchParams(location.search);
+window.fine = Number(query.get("fine"));
 const seen = { events: [], snapshots: [], notes: [], sizes: [] };
 let breaks = "";
 let shot = null;
@@ -93,12 +95,31 @@ window.take = async (broken) => {
   return { ...told, size: [picture.width, picture.height], picture: btoa(packed) };
 };
 
+window.look = async (fine) => {
+  window.fine = fine;
+  for (const list of Object.values(seen)) list.length = 0;
+  await frame();
+  const [scene, layer] = document.querySelectorAll("#stage canvas");
+  const [width, height] = [innerWidth, innerHeight];
+  const copy = Object.assign(document.createElement("canvas"), { width, height }).getContext("2d", { willReadFrequently: true });
+  copy.drawImage(scene, 0, 0, width, height);
+  const { data } = copy.getImageData(0, 0, width, height);
+  const ball = [width, height, -1, -1];
+  for (let k = 0; k < width * height; k += 1) {
+    if (data[4 * k] - data[4 * k + 1] <= 40) continue;
+    const [x, y] = [k % width, Math.floor(k / width)];
+    ball.splice(0, 4, Math.min(ball[0], x), Math.min(ball[1], y), Math.max(ball[2], x), Math.max(ball[3], y));
+  }
+  return { scene: [scene.width, scene.height], layer: [layer.width, layer.height], ball, events: [...seen.events] };
+};
+
 start({
   name: "fixed_image",
   hash: false,
   dist: new URL("./dist/", import.meta.url),
   share,
   onNote: (kind, a) => seen.notes.push([kind, a]),
-  image: location.search === "?fixed" ? { width: 1200, height: 675 } : undefined,
+  image: query.has("fixed") ? { width: 1200, height: 675 } : undefined,
+  ...(query.has("fine") && { maxPixelRatio: 3, sceneRatio: () => window.fine }),
 });
 </script>

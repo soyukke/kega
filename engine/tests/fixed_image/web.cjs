@@ -12,12 +12,14 @@ const DEVICES = {
   tall: { viewport: { width: 390, height: 844 }, ...phone },
   wide: { viewport: { width: 844, height: 390 }, ...phone },
   desk: { viewport: { width: 1280, height: 720 } },
+  fine: { viewport: { width: 390, height: 844 }, ...phone, deviceScaleFactor: 3 },
 };
 const TOLD = {
   same: [],
   tall: [["aspect", 1778], ["pixels", WIDTH, HEIGHT], ["aspect", 462], ["pixels", 780, 1688]],
   wide: [["aspect", 1778], ["pixels", WIDTH, HEIGHT], ["aspect", 2164], ["pixels", 1688, 780]],
   desk: [["pixels", WIDTH, HEIGHT], ["pixels", 1280, 720]],
+  fine: [["aspect", 1778], ["pixels", WIDTH, HEIGHT], ["aspect", 462], ["pixels", 1170, 2532]],
 };
 
 async function visit(browser, device, query, use) {
@@ -36,7 +38,7 @@ async function visit(browser, device, query, use) {
     });
     await page.goto(`http://localhost/index.html${query}`);
     await page.waitForFunction(() => window.kegaLoaded, null, { timeout: 30000 });
-    await use((broken = "") => page.evaluate((way) => window.take(way), broken));
+    await use((broken = "") => page.evaluate((way) => window.take(way), broken), page);
   } finally {
     await context.close();
   }
@@ -70,11 +72,27 @@ function checkScreen(got, device, label) {
   assert.ok(Math.max(0, ...sizes) <= Math.max(WIDTH, ...screen.flat()), `${label}: made a target larger than the screen and the picture: ${sizes}`);
 }
 
+async function checkFine(name, browser) {
+  const { width, height } = DEVICES.fine.viewport;
+  const sized = (ratio) => [Math.floor(width * ratio), Math.floor(height * ratio)];
+  await visit(browser, "fine", "?fine=1.5", async (_take, page) => {
+    let ball = null;
+    for (const [fine, ratio] of [[1.5, 1.5], [2.5, 2.5], [1, 1], [9, 3], [0, 0.5], [Number.NaN, 3], ["2", 3], [2, 2]]) {
+      const label = `${name}: sceneRatio ${fine}`;
+      const got = await page.evaluate((next) => window.look(next), fine);
+      assert.deepEqual([got.scene, got.layer, got.events], [sized(ratio), sized(3), []], label);
+      ball ??= got.ball;
+      near(got.ball, ball, 2, `${label}: the ball in the same place`);
+    }
+    assert.ok(ball[2] - ball[0] > 60, `${name}: sceneRatio: no ball: ${ball}`);
+  });
+}
+
 async function check(name, browser) {
   let reference = null;
   for (const device of Object.keys(DEVICES)) {
     const label = `${name} ${device}`;
-    await visit(browser, device, "?fixed", async (take) => {
+    await visit(browser, device, device === "fine" ? "?fixed&fine=1.5" : "?fixed", async (take) => {
       for (const broken of device === "tall" ? ["snapshot", "draw", ""] : [""]) {
         const got = await take(broken);
         checkScreen(got, device, `${label} ${broken}`);
@@ -88,6 +106,7 @@ async function check(name, browser) {
       }
     });
   }
+  await checkFine(name, browser);
   await visit(browser, "tall", "", async (take) => {
     const got = await take();
     assert.deepEqual([got.size, got.events, got.sizes, got.notes, got.kept], [[554, 1200], [], [554, 1200], [[7, 65]], [true, true]], `${name}: without image`);

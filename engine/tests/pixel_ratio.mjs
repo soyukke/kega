@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { resolvePixelRatio } from "../web/host.js";
+import { resolvePixelRatio, resolveSceneRatio } from "../web/host.js";
 
 test("resolvePixelRatio keeps the cap of 2 when maxPixelRatio is not given", () => {
   for (const ratio of [0.5, 1, 1.25, 2, 3, 4]) assert.equal(resolvePixelRatio(ratio), Math.min(ratio, 2));
@@ -23,6 +23,17 @@ test("resolvePixelRatio clamps maxPixelRatio to 1..4 and ignores values that are
 
 test("resolvePixelRatio falls back to 1 for an unusable devicePixelRatio", () => {
   for (const ratio of [0, -1, Number.NaN, undefined]) assert.equal(resolvePixelRatio(ratio, 3), 1);
+});
+
+test("resolveSceneRatio follows the asked ratio between 0.5 and the overlay ratio", () => {
+  assert.equal(resolveSceneRatio(1.5, 3), 1.5);
+  assert.equal(resolveSceneRatio(9, 3), 3);
+  assert.equal(resolveSceneRatio(0, 3), 0.5);
+  assert.equal(resolveSceneRatio(0.1, 0.25), 0.25);
+});
+
+test("resolveSceneRatio is the overlay ratio when nothing usable is asked", () => {
+  for (const asked of [undefined, null, Number.NaN, Number.POSITIVE_INFINITY, "2"]) assert.equal(resolveSceneRatio(asked, 2.625), 2.625);
 });
 
 test("host.js and look.js read devicePixelRatio only through resolvePixelRatio", () => {
