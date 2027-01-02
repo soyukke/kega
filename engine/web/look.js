@@ -866,8 +866,9 @@ function leafShader(shader, leaf) {
   if (!(leaf.through > 0)) return;
   const behind = /iblIrradiance \+= ([^;]*);/.exec(chunk.lights_fragment_maps)[1].replaceAll("geometryNormal", "- geometryNormal");
   swap("#include <normal_fragment_begin>", chunk.normal_fragment_begin.replace("gl_FrontFacing ? 1.0 : - 1.0", "1.0"));
-  swap("#include <lights_physical_pars_fragment>", chunk.lights_physical_pars_fragment.replaceAll("saturate( dot( normal, viewDir ) )", "saturate( abs( dot( normal, viewDir ) ) )"));
-  swap("#include <lights_fragment_begin>", `vec3 kegaBack = material.diffuseColor * ${glslNumber(leaf.through)};
+  shader.uniforms.kegaThrough = { value: leaf.through };
+  swap("#include <lights_physical_pars_fragment>", `uniform float kegaThrough;\n${chunk.lights_physical_pars_fragment.replaceAll("saturate( dot( normal, viewDir ) )", "saturate( abs( dot( normal, viewDir ) ) )")}`);
+  swap("#include <lights_fragment_begin>", `vec3 kegaBack = material.diffuseColor * kegaThrough;
 	material.diffuseColor -= kegaBack;
 	${chunk.lights_fragment_begin.replace(/(#pragma unroll_loop_start\n\tfor \( int i = 0; i < NUM_DIR_LIGHTS;[^]*?)(\t\tRE_Direct\([^;]*;\n)/, "$1$2\t\treflectedLight.directDiffuse += kegaBack * RECIPROCAL_PI * directLight.color * saturate( - dot( geometryNormal, directLight.direction ) );\n")}`);
   swap("#include <aomap_fragment>", `vec3 kegaBehind = vec3( 0.0 );
@@ -1714,7 +1715,7 @@ function codeShader(material, shader, specular) {
 function codeKey(material) {
   const d = material.userData.kegaDiorama;
   const leaf = material.userData.kegaLeaf;
-  return `${material.userData.kegaNearFade ? "-fade" : ""}${laidPictures(material) ? (reliefOf(material) > 0 ? "-relief" : "-steep") : ""}${leaf ? `-leaf${leaf.cut ? "-cut" : ""}${leaf.through}` : ""}${material.userData.game ? (material.userData.gameLate ? "-behind" : "-game") : ""}${material.userData.kegaPbr ? "-pbr" : ""}${material.userData.kegaDetail ? "-detail" : ""}${material.userData.kegaFactors === true ? "-factors" : ""}${d ? (d.lit ? "-dio-lit" : "-dio-basic") : ""}`;
+  return `${material.userData.kegaNearFade ? "-fade" : ""}${laidPictures(material) ? (reliefOf(material) > 0 ? "-relief" : "-steep") : ""}${leaf ? `-leaf${leaf.cut ? "-cut" : ""}${leaf.through > 0 ? "-through" : ""}` : ""}${material.userData.game ? (material.userData.gameLate ? "-behind" : "-game") : ""}${material.userData.kegaPbr ? "-pbr" : ""}${material.userData.kegaDetail ? "-detail" : ""}${material.userData.kegaFactors === true ? "-factors" : ""}${d ? (d.lit ? "-dio-lit" : "-dio-basic") : ""}`;
 }
 function withCode(material) {
   if (codeKey(material) === "") return material;
@@ -4348,16 +4349,40 @@ const WATER_FRAGMENT = /* glsl */ `
   }
 `;
 
-// MSAA の倍率 (1・2・4・8) を、途中の描画先の形式 (光の強さの RGBA16F と奥行き) が持つ倍率まで半分ずつ下げる (1 なら MSAA を使わない 0)。
-// WHY: WebGL は持たない倍率を頼むと上の倍率で作る (SwiftShader は 4 だけを持ち、2 を頼むと 4 になる) ので、Mac・Windows と同じく下へ落とす。
+// WHY: iOS の WebKit や 4 倍だけを持つ GPU では、下へ落とすと縁ならしが丸ごと切れるので、頼んだ数以上で一番小さい倍率 (無ければ一番大きい倍率) を選ぶ。
 function msaaSamples(renderer, asked, full = false) {
+  if (asked <= 1) return 0;
   const gl = renderer.getContext();
-  const has = (count) =>
-    typeof gl.getInternalformatParameter === "function" &&
-    [full ? gl.RGBA32F : gl.RGBA16F, gl.DEPTH_COMPONENT24].every((format) => Array.from(gl.getInternalformatParameter(gl.RENDERBUFFER, format, gl.SAMPLES) ?? []).includes(count));
-  let count = asked;
-  while (count > 1 && !has(count)) count /= 2;
-  return count > 1 ? count : 0;
+  const countsOf = (format) => Array.from(gl.getInternalformatParameter?.(gl.RENDERBUFFER, format, gl.SAMPLES) ?? []);
+  const deep = countsOf(gl.DEPTH_COMPONENT24);
+  const both = countsOf(full ? gl.RGBA32F : gl.RGBA16F).filter((count) => count > 1 && deep.includes(count)).sort((a, b) => a - b);
+  return both.find((count) => count >= asked) ?? both.at(-1) ?? 0;
+}
+
+const CLEAR_PIXEL = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4AWM4kWLEAAAEtQFfUv0DIgAAAABJRU5ErkJggg==";
+// WHY: iOS のアプリの中の WebKit は、premultiplyAlpha が none の ImageBitmap でも透明な画素の色を捨て、切り抜きの縁が黒くなる。名前では見分けられないので 1 画素で試す。
+async function bitmapsKeepColors(renderer) {
+  const png = new Blob([Uint8Array.from(atob(CLEAR_PIXEL), (c) => c.charCodeAt(0))], { type: "image/png" });
+  const picture = new THREE.Texture(await createImageBitmap(png, { premultiplyAlpha: "none", colorSpaceConversion: "none" }));
+  picture.needsUpdate = true;
+  renderer.initTexture(picture);
+  const gl = renderer.getContext();
+  const frame = gl.createFramebuffer();
+  const color = new Uint8Array(4);
+  renderer.state.bindFramebuffer(gl.FRAMEBUFFER, frame);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, renderer.properties.get(picture).__webglTexture, 0);
+  gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, color);
+  renderer.state.bindFramebuffer(gl.FRAMEBUFFER, null);
+  gl.deleteFramebuffer(frame);
+  picture.dispose();
+  return color[0] > 100;
+}
+function picturesByElement(parser) {
+  if (parser.textureLoader.isImageBitmapLoader) {
+    const { manager, crossOrigin, requestHeader } = parser.options;
+    parser.textureLoader = new THREE.TextureLoader(manager).setCrossOrigin(crossOrigin).setRequestHeader(requestHeader);
+  }
+  return { name: "KEGA_pictures_by_element" };
 }
 
 // values: 光と空 (kizu の Look の数の列。lookOf)。
@@ -6836,11 +6861,14 @@ export function createLook(canvasHost, materials = {}, values) {
   };
 
   // メッシュを 1 つ読む (読み終わるまで、その番号のメッシュは描かない)。
+  let colorsKept = null;
   async function loadMesh(dir, id, name, bytes, track) {
-    const { GLTFLoader } = await import("three/addons/loaders/GLTFLoader.js");
+    colorsKept ??= bitmapsKeepColors(renderer).catch(() => false);
+    const [{ GLTFLoader }, keeps] = await Promise.all([import("three/addons/loaders/GLTFLoader.js"), colorsKept]);
     const url = new URL(`${name}.glb`, dir);
     const manager = track ? new THREE.LoadingManager().setURLModifier(track) : undefined;
     const loader = new GLTFLoader(manager);
+    if (!keeps) loader.register(picturesByElement);
     const result = bytes ? await loader.parseAsync(bytes, new URL(".", url).href) : await loader.loadAsync(url.href);
     const object = result.scene;
     object.traverse((node) => {
@@ -6856,6 +6884,7 @@ export function createLook(canvasHost, materials = {}, values) {
         node.material.alphaToCoverage = cut && samples > 0;
       }
       if (cut || through > 0 || laidPictures(node.material)) withCode(node.material);
+      if (dioramaActive) ensureDiorama(node.material);
       if (node.material.transmission > 0) {
         node.material.opacity = 1 - 0.88 * node.material.transmission;
         node.material.transmission = 0;
