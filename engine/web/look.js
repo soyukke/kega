@@ -1752,6 +1752,8 @@ const glowMended = (cap) => /* glsl */ `
 `;
 
 function mendGlow(bloom, cap) {
+  // WHY: three.js の足し算は alpha (強さ x 段の重みの和 3) をもう一度掛けるので、そのままだとにじみが強さの 2 乗で効き、Mac・Windows と合わない。
+  bloom.blendMaterial.premultipliedAlpha = true;
   const filter = bloom.materialHighPassFilter;
   filter.fragmentShader = filter.fragmentShader
     .replace("void main()", `${glowMended(cap)}\nvoid main()`)
@@ -2422,14 +2424,12 @@ ${proceduralSkyGlsl({ sky: { ...spec, curve: spec.curve }, procedural }, sun.clo
   return mesh;
 }
 
-// 仕上げ: 四隅を暗くし、鮮やかさと明暗の差を変え、暗い所に色を足す (光の計算の後、表示の色に直す前に掛ける)。
+// 仕上げ: 四隅を暗くし、暗い所に色を足す (光の計算の後、表示の色に直す前に掛ける)。
 function finishPass(spec) {
   return new ShaderPass({
     uniforms: {
       tDiffuse: { value: null },
       vignette: { value: spec.vignette ?? 0 },
-      saturation: { value: spec.saturation ?? 1 },
-      contrast: { value: spec.contrast ?? 1 },
       lift: { value: new THREE.Vector3(...(spec.lift ?? [0, 0, 0])) },
     },
     vertexShader: `
@@ -2441,22 +2441,31 @@ function finishPass(spec) {
     fragmentShader: `
       uniform sampler2D tDiffuse;
       uniform float vignette;
-      uniform float saturation;
-      uniform float contrast;
       uniform vec3 lift;
       varying vec2 vUv;
       void main() {
         vec4 texel = texture2D(tDiffuse, vUv);
         vec3 color = texel.rgb;
-        float luma = dot(color, vec3(0.2126, 0.7152, 0.0722));
-        color = mix(vec3(luma), color, saturation);
-        color = max((color - 0.18) * contrast + 0.18, 0.0);
-        color += lift * (1.0 - smoothstep(0.0, 0.5, luma));
+        color += lift * (1.0 - smoothstep(0.0, 0.5, dot(color, vec3(0.2126, 0.7152, 0.0722))));
         vec2 q = vUv - 0.5;
         color *= 1.0 - vignette * smoothstep(0.25, 0.85, dot(q, q) * 2.0);
         gl_FragColor = vec4(color, texel.a);
       }`,
   });
+}
+
+const edged = (finish) => finish !== null && (finish.vignette !== 0 || finish.lift.some((x) => x !== 0));
+
+// WHY: 鮮やかさと明暗の差は、Mac・Windows の graded と同じく表示の色に直した後に掛ける (光の強さに掛けると、暗い所が 0 に切れて絵が変わる)。
+function outputPass(finish) {
+  const pass = new OutputPass();
+  if (finish === null || (finish.saturation === 1 && finish.contrast === 1)) return pass;
+  pass.material.fragmentShader = pass.material.fragmentShader.replace(/}\s*$/, `
+      float luma = dot(gl_FragColor.rgb, vec3(0.2126, 0.7152, 0.0722));
+      vec3 color = mix(vec3(luma), gl_FragColor.rgb, ${glslFloat(finish.saturation)});
+      gl_FragColor.rgb = clamp((color - 0.18) * ${glslFloat(finish.contrast)} + 0.18, 0.0, 1.0);
+    }`);
+  return pass;
 }
 
 // 物が込み合った所を暗くする: 奥行きだけを下描きし、まわりの物にどれだけ囲まれているかを出して、描いた絵に掛ける。
@@ -6147,8 +6156,7 @@ export function createLook(canvasHost, materials = {}, values) {
   if (spec.occlusion) composer.addPass(new OcclusionPass(scene, view, spec.occlusion, opticsPass));
   composer.addPass(behindPass);
   if (spec.compat) {
-    const finish = spec.finish && compatAdjusts(spec) ? { ...spec.finish, saturation: 1, contrast: 1 } : spec.finish;
-    if (finish && (finish.vignette !== 0 || finish.saturation !== 1 || finish.contrast !== 1 || finish.lift.some((x) => x !== 0))) composer.addPass(finishPass(finish));
+    if (edged(spec.finish)) composer.addPass(finishPass(spec.finish));
     composer.addPass(new CompatPass(spec, addCodes));
   }
   const soft = !spec.compat && spec.glow.mode > 0;
@@ -6158,8 +6166,8 @@ export function createLook(canvasHost, materials = {}, values) {
   else if (bloom) mendGlow(bloom, spec.glow.cap);
   if (!spec.compat) {
     composer.addPass(godot ?? bloom);
-    if (spec.finish) composer.addPass(finishPass(spec.finish));
-    composer.addPass(new OutputPass());
+    if (edged(spec.finish)) composer.addPass(finishPass(spec.finish));
+    composer.addPass(outputPass(spec.finish));
   }
   if (godot && spec.glow.mode === 1) composer.addPass(new GodotGlowOverPass(godot, byWhite(spec)));
   else if (soft && !godot) composer.addPass(new GlowOverPass(bloom, spec.glow.mode, byWhite(spec)));
