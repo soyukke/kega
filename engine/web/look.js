@@ -807,6 +807,36 @@ const SUN_DEPTH = `
 			) / 9.0;
 		}`;
 const sunByDepth = (spec) => !spec.physical && spec.near <= 0 && spec.canopy <= 0;
+function comparedDepth(wide, high) {
+  const depthTexture = new THREE.DepthTexture(wide, high);
+  depthTexture.minFilter = depthTexture.magFilter = THREE.LinearFilter;
+  depthTexture.compareFunction = THREE.LessEqualCompare;
+  return new THREE.WebGLRenderTarget(wide, high, { minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, depthTexture });
+}
+// WHY: iOS のシミュレーターの WebKit は、奥行きの絵の比べ読みにいつも 0 を返し、エラーも出さないので、日なたまで影になる。名前では見分けられないので 1 画素で試す。
+function comparesDepth(renderer) {
+  const cast = comparedDepth(1, 1);
+  const seen = new THREE.WebGLRenderTarget(1, 1);
+  const quad = new FullScreenQuad(new THREE.ShaderMaterial({
+    uniforms: { deep: { value: cast.depthTexture } },
+    vertexShader: "void main() { gl_Position = vec4( position.xy, 0.0, 1.0 ); }",
+    fragmentShader: "uniform highp sampler2DShadow deep; void main() { gl_FragColor = vec4( textureLod( deep, vec3( 0.5, 0.5, 0.25 ), 0.0 ), textureLod( deep, vec3( 0.5, 0.5, 0.75 ), 0.0 ), 0.0, 1.0 ); }",
+    depthTest: false,
+    depthWrite: false,
+  }));
+  const { depth } = renderer.state.buffers;
+  const color = new Uint8Array(4);
+  depth.setClear(0.5);
+  renderer.setRenderTarget(cast);
+  renderer.clear();
+  depth.setClear(1);
+  renderer.setRenderTarget(seen);
+  quad.render(renderer);
+  renderer.readRenderTargetPixels(seen, 0, 0, 1, 1, color);
+  renderer.setRenderTarget(null);
+  for (const each of [cast, seen, quad.material]) each.dispose();
+  return color[0] > 200 && color[1] < 50;
+}
 function sunDepthChunks() {
   const chunks = THREE.ShaderChunk;
   for (const name of ["shadowmap_pars_fragment", "shadowmask_pars_fragment", "lights_fragment_begin"]) chunks[name] = swapped(chunks[name], "directionalShadowMap", "kegaSunDepth");
@@ -815,13 +845,9 @@ function sunDepthChunks() {
 }
 function shareSunDepth(lights) {
   const value = lights.map(({ shadow }) => {
-    const { x, y } = shadow.mapSize;
-    const depthTexture = new THREE.DepthTexture(x, y);
-    depthTexture.minFilter = depthTexture.magFilter = THREE.LinearFilter;
-    depthTexture.compareFunction = THREE.LessEqualCompare;
-    shadow.map = new THREE.WebGLRenderTarget(x, y, { minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, depthTexture });
+    shadow.map = comparedDepth(shadow.mapSize.x, shadow.mapSize.y);
     shadow.camera.updateProjectionMatrix();
-    return depthTexture;
+    return shadow.map.depthTexture;
   });
   for (const { uniforms } of [{ uniforms: THREE.UniformsLib }, ...Object.values(THREE.ShaderLib)]) (uniforms.lights ?? uniforms).kegaSunDepth = { value };
 }
@@ -6116,7 +6142,8 @@ export function createLook(canvasHost, materials = {}, values) {
   godotShadeChunks(spec, sun);
   forestChunks(spec);
   physicalChunks(spec, sun);
-  if (sunByDepth(spec)) sunDepthChunks();
+  const byDepth = sunByDepth(spec) && comparesDepth(renderer);
+  if (byDepth) sunDepthChunks();
   // 直線の霞と指数の霞は色を共有し、フレームごとの濃さ (kizu の set_fog_density) で scene.fog を差し替える。
   const linearFog = new THREE.Fog(spec.fog.color, spec.fog.near, spec.fog.far);
   const expFog = new THREE.FogExp2(spec.fog.color, spec.fog.density);
@@ -6237,7 +6264,7 @@ export function createLook(canvasHost, materials = {}, values) {
     });
     scene.add(farLight, farLight.target);
   }
-  if (sunByDepth(spec)) shareSunDepth(farLight ? [light, farLight] : [light]);
+  if (byDepth) shareSunDepth(farLight ? [light, farLight] : [light]);
 
   function followShadow(source, x, y, z, texel, distance) {
     const along = Math.round((x * shadowRight.x + z * shadowRight.z) / texel) * texel;
