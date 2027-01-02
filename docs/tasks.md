@@ -136,3 +136,4 @@ kega で「AI が変更 → 検査 → 見つけたミスをルールにする�
 - [x] K128 Web で、切り抜き・足し算・後ろを読む形のどれかが出ているだけで、灯りを受ける全部の材質が毎コマ `getProgram` をやり直すのを直す (#241。落ち着いたコマの選び直しは 0 回。検査は `engine/tests/web_passes`)
 - [x] K129 ゲームのシェーダーで、GLSL ES 3.0・Metal・HLSL のどれかで通らない関数・型・名前を、どの環境の build でも断る (#210。予約語の変数名と `mod`・引数 2 つの `atan`・`inversesqrt`・`dFdy` は的ごとに直して通す。検査は `engine/tests/shader_words.py` と `engine/tests/shaders` の場面 P)
 - [x] K130 画面に重ねる絵の `<名前>.png` の隣に `<名前>.webp` があれば、Web だけがそれを読む (#242。`.app` と `.pak` には入れない。検査は `engine/tests/webp_pictures`、`--windows` で Windows 機も)
+- [x] K131 1 画素だけの強すぎる光が四角い光になるのを抑えられるように、にじみへ入れる明るさの上限 `Look` の `glow_cap` を Mac・Windows・Web に足す (#243。既定は上限なし。検査は `engine/tests/glow_broken`)

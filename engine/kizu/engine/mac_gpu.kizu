@@ -2555,10 +2555,15 @@ fn shader_source() -> []u8 {
         \\  return select(as_type<float3>(min(bits, uint3(0x46800000u))), float3(0.0), bits > 0x7f800000u);
         \\}
         \\
-        \\float3 mended_at(texture2d<float> map, float2 uv) {
+        \\float3 capped(float3 c, float cap) {
+        \\  float top = max(c.r, max(c.g, c.b));
+        \\  return top > cap ? c * (cap / top) : c;
+        \\}
+        \\
+        \\float3 mended_at(texture2d<float> map, float2 uv, float cap) {
         \\  constexpr sampler even(filter::linear, address::clamp_to_edge);
         \\  float3 c = map.sample(even, uv).rgb;
-        \\  if (all(as_type<uint3>(c) <= 0x45800000u)) { return c; }
+        \\  if (all(as_type<uint3>(c) <= as_type<uint>(0.25 * cap))) { return c; }
         \\  int2 last = int2(map.get_width(), map.get_height()) - 1;
         \\  float2 at = uv * float2(last + 1) - 0.5;
         \\  float2 first = floor(at);
@@ -2566,7 +2571,7 @@ fn shader_source() -> []u8 {
         \\  for (int k = 0; k < 4; k++) {
         \\    int2 go = int2(k & 1, k >> 1);
         \\    float2 w = mix(1.0 - (at - first), at - first, float2(go));
-        \\    c += w.x * w.y * mended(map.read(uint2(clamp(int2(first) + go, int2(0), last))).rgb);
+        \\    c += w.x * w.y * capped(mended(map.read(uint2(clamp(int2(first) + go, int2(0), last))).rgb), cap);
         \\  }
         \\  return c;
         \\}
@@ -2575,7 +2580,7 @@ fn shader_source() -> []u8 {
         \\float3 bright(texture2d<float> map, float2 uv, float threshold, constant Uni& u) {
         \\  constexpr sampler even(filter::linear, address::clamp_to_edge);
         \\  if (threshold < 0.0) { return map.sample(even, uv).rgb; }
-        \\  float3 c = mended_at(map, uv);
+        \\  float3 c = mended_at(map, uv, u.flare.z);
         \\  if (u.haze.w > 0.5) { return min(c * max(smoothstep(u.glowset.z, u.glowset.z + u.glowset.w, max(c.r, max(c.g, c.b))), u.glowset.y), float3(12.0)); }
         \\  return c * smoothstep(threshold, threshold + 0.01, dot(c, float3(0.2126, 0.7152, 0.0722)));
         \\}
@@ -2605,7 +2610,7 @@ fn shader_source() -> []u8 {
         \\    float2 q = uv + way.xy * float(i);
         \\    float3 c;
         \\    if (way.z > 0.5 && way.z < 1.5) {
-        \\      c = mended_at(source_map, q);
+        \\      c = mended_at(source_map, q, u.flare.z);
         \\      c /= 1.0 + dot(c, luma);
         \\    } else {
         \\      c = source_map.sample(even, q).rgb;
@@ -2624,11 +2629,13 @@ fn shader_source() -> []u8 {
         \\fragment float4 compat_filter_fragment(SkyOut in [[stage_in]], constant Uni& u [[buffer(0)]], constant float4& way [[buffer(1)]], texture2d<float> source_map [[texture(0)]]) {
         \\  int2 last = int2(source_map.get_width(), source_map.get_height()) - 1;
         \\  int2 at = int2(in.pos.xy) * 2;
+        \\  float cap = 269.81625 * pow(max(u.flare.z * u.post.w, 0.0), 0.416666667);
         \\  float3 sum = float3(0.0);
         \\  for (int y = -1; y <= 2; y++) {
         \\    for (int x = -1; x <= 2; x++) {
         \\      float w = (x == 0 || x == 1) && (y == 0 || y == 1) ? 1.25 : 0.25;
-        \\      sum += w * rint(mended(source_map.read(uint2(clamp(at + int2(x, y), int2(0), last))).rgb));
+        \\      float3 code = rint(mended(source_map.read(uint2(clamp(at + int2(x, y), int2(0), last))).rgb));
+        \\      sum += w * max(rint(capped(code + 14.06625, cap) - 14.06625), 0.0);
         \\    }
         \\  }
         \\  float3 c = sum / 2046.0;
@@ -5093,7 +5100,7 @@ fn uniforms(scene: Scene, camera: Camera, look: Look, var out: [976]f32) -> i64 
     out[403] = cast<f32>(math::max<f64>(look.fog_mie, 0.0));
     out[400] = cast<f32>(look.bloom);
     out[401] = cast<f32>(look.bloom_radius);
-    out[402] = cast<f32>(look.bloom_threshold);
+    out[402] = cast<f32>(glow_top(look));
     out[36] = cast<f32>(camera.tan_half);
     out[37] = cast<f32>(camera.aspect);
     let lit = math::min<i64>(scene.lights, 16);
