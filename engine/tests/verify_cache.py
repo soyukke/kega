@@ -810,6 +810,57 @@ class VerifyCacheTests(unittest.TestCase):
             rec = test_record('narrow.mjs', 'ok\n', snap, snap, broken)
             self.assertEqual(rec['kind'], 'wide')
 
+    def test_per_test_cache_real_node_reads_outside_fs(self):
+        golden = 'new URL("./golden/a.json", import.meta.url).pathname'
+        spawn = 'import { spawnSync } from "node:child_process";\n'
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            tests = {
+                'headless_probe.mjs': spawn + 'spawnSync(process.argv[2], ["probe"]);\n',
+                'headless_arg.mjs': spawn + f'spawnSync(process.argv[2], [{golden}]);\n',
+                'headless_flag.mjs': spawn + f'spawnSync(process.argv[2], ["--log=" + {golden}]);\n',
+                'headless_cwd.mjs': spawn + 'spawnSync(process.argv[2], ["a.json"], { cwd: new URL("./golden", import.meta.url) });\n',
+                'headless_env.mjs': spawn + f'process.env.LOG = {golden};\nspawnSync(process.argv[2]);\n',
+                'headless_input.mjs': spawn + f'spawnSync(process.argv[2], null, {{ input: {golden} }});\n',
+                'env_file.mjs': f'process.loadEnvFile({golden});\n',
+                'sqlite.mjs': f'import {{ DatabaseSync }} from "node:sqlite";\nnew DatabaseSync({golden}, {{ open: false }});\n',
+            }
+            game, headless = self._make_fake_game(root, tests)
+            (game / 'tests' / 'golden').mkdir()
+            (game / 'tests' / 'golden' / 'a.json').write_text('A=1\n')
+            cache_path = root / 'cache.json'
+            ok, _, out, ran, _ = self._run_tests_real(root, game, headless, cache_path)
+            self.assertTrue(ok, out)
+            self.assertEqual(len(ran), len(tests))
+            (game / 'tests' / 'golden' / 'a.json').write_text('A=2\n')
+            ok, _, out, ran, _ = self._run_tests_real(root, game, headless, cache_path)
+            self.assertTrue(ok, out)
+            self.assertEqual(sorted(ran), sorted(set(tests) - {'headless_probe.mjs'}))
+
+    def test_per_test_cache_real_node_module_resolution(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            game, headless = self._make_fake_game(root, {
+                'format.js': 'console.log("format:" + typeof require);\n',
+                'guess.cjs': 'console.log("guess:" + require("./part").V);\n',
+                'plain.mjs': 'console.log("plain");\n',
+            })
+            (game / 'tests' / 'part.json').write_text('{"V": 1}\n')
+            cache_path = root / 'cache.json'
+            ok, _, out, ran, _ = self._run_tests_real(root, game, headless, cache_path)
+            self.assertTrue(ok, out)
+            self.assertIn('format:function\n', out)
+            self.assertIn('guess:1\n', out)
+            (game / 'tests' / 'part.js').write_text('exports.V = 2;\n')
+            ok, _, out, ran, _ = self._run_tests_real(root, game, headless, cache_path)
+            self.assertTrue(ok, out)
+            self.assertEqual(ran, ['guess.cjs'])
+            self.assertIn('guess:2\n', out)
+            (game / 'tests' / 'package.json').write_text('{"type": "module"}\n')
+            ok, _, out, ran, _ = self._run_tests_real(root, game, headless, cache_path)
+            self.assertIn('format.js', ran)
+            self.assertIn('format:undefined\n', out)
+
     def test_per_test_cache_common_inputs_invalidate_all(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

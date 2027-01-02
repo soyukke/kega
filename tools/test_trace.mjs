@@ -15,6 +15,9 @@ if (traceFile) {
   const headless = process.argv[2] ? path.resolve(process.argv[2]) : null;
   const paths = new Set();
   const dirs = new Set();
+  const startEnv = { ...process.env };
+  const startCwd = process.cwd();
+  const opaqueModules = new Set(["cluster", "inspector", "inspector/promises", "repl", "sqlite", "test", "wasi"]);
   const openedFds = new Set();
   const openedHandles = new WeakSet();
   let wide = false;
@@ -248,15 +251,20 @@ if (traceFile) {
   wrapFsTarget(fs, true);
   wrapFsTarget(fsPromises, false);
 
-  const isHeadless = (args) => {
-    if (!headless || typeof args[0] !== "string") return false;
-    const opts = Array.isArray(args[1]) ? args[2] : args[1];
-    if (opts && typeof opts === "object" && opts.shell) return false;
-    try {
-      return path.resolve(args[0]) === headless;
-    } catch {
-      return false;
-    }
+  const isTraceable = (args) => {
+    if (!headless || typeof args[0] !== "string" || path.resolve(args[0]) !== headless) return false;
+    const opts = args.slice(1).find((arg) => arg && typeof arg === "object" && !Array.isArray(arg)) ?? {};
+    if (opts.shell) return false;
+    const env = opts.env ?? process.env;
+    const cwd = String(opts.cwd ?? process.cwd());
+    // WHY: 子プロセスが読む物は記録できないので、tests/ を指しうる文字を渡した時は広い鍵にする。
+    const given = [
+      ...(Array.isArray(args[1]) ? args[1] : []),
+      ...Object.keys(env).filter((key) => env[key] !== startEnv[key]).map((key) => env[key]),
+      opts.input ?? "",
+      cwd === startCwd ? "" : cwd,
+    ];
+    return !given.some((value) => String(value).toLowerCase().includes("tests"));
   };
 
   for (const name of ["exec", "execSync", "fork"]) {
@@ -266,7 +274,17 @@ if (traceFile) {
   }
   for (const name of ["execFile", "execFileSync", "spawn", "spawnSync"]) {
     wrapFn(cp, name, (args) => {
-      if (!isHeadless(args)) wide = true;
+      if (!isTraceable(args)) wide = true;
+    });
+  }
+
+  wrapFn(process, "loadEnvFile", (args) => recordPath(args[0] ?? ".env"));
+  wrapFn(process, "getBuiltinModule", (args) => {
+    if (opaqueModules.has(String(args[0]).replace(/^node:/, ""))) wide = true;
+  });
+  for (const name of ["binding", "dlopen"]) {
+    wrapFn(process, name, () => {
+      wide = true;
     });
   }
 
@@ -284,8 +302,10 @@ if (traceFile) {
     moduleApi.registerHooks({
       resolve(specifier, context, nextResolve) {
         try {
+          if (opaqueModules.has(specifier.replace(/^node:/, ""))) wide = true;
           const res = nextResolve(specifier, context);
           if (res && typeof res.url === "string") recordUrl(res.url);
+          if (/^\.{0,2}\//.test(specifier) && !res.url.endsWith(path.basename(specifier))) wide = true;
           return res;
         } catch (err) {
           if (

@@ -390,6 +390,8 @@ def test_record(test_name, raw_output, snap_before, snap_after, trace_path=None)
 
     if not used_files:
         return None
+    # WHY: Node は読み込むファイルの上の package.json を、記録できない所で読んで形式を決める。
+    used_files.update((parent / 'package.json').as_posix() for rel in list(used_files) for parent in Path(rel).parents)
     recorded = {}
     for rel in sorted(used_files):
         if any(part in SKIP for part in Path(rel).parts):
