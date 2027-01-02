@@ -1416,37 +1416,15 @@ engine::set_film_lens(var frame.scene, lens);
 
 ## verify の成功記録
 
-`tools/verify_cache.py` は SHA-256 が一致した PASS と標準出力だけを
-`build/.verify-cache` に保存する。`./kega verify <game> --full` または
-`KEGA_VERIFY_FULL=1` は読み取りを無効にし、失敗した記録は消す。
-実行の前後で入力が変わった結果は保存しない。破損した JSON は未検証として扱う。
-`verify --web` はブラウザを含むエンジンルールとゲームのブラウザ検査を毎回実行する。
-普段用と `--web` の成功記録はファイルと鍵を分ける。
-`runtime()` はツール挙動に影響する環境変数（`PATH`・`KIZU*`・`KEGA_*` のうち制御用以外の変数・`WASM_OPT`・`CHROME` 等）だけを鍵に含め、セッション固有の環境変数の違いでキャッシュが失われないようにする。
+`tools/verify_cache.py` は SHA-256 が一致した PASS と出力だけを `build/.verify-cache` に保存する。`--full` (`KEGA_VERIFY_FULL=1`) で読み取りを無効にし、失敗記録は消す。前後で入力が変わった結果は保存せず、破損 JSON は未検証扱い。`--web` はブラウザ検査とエンジンルールを毎回実行し、普段用と鍵・記録を分ける。`runtime()` はツール挙動に影響する環境変数だけを含め、セッション固有 ID では失効させない。
 
-エンジン自己ルールは kega 本体と kega の worktree ではゲーム側ルールと並走で実行し、全 PASS を
-まとめて記録する。engine・tools・同梱ゲームの fixture・docs・ツールの固定情報・
-実行環境を含め、未追跡ファイルも内容で読む。kega-pin・leak-check・
-engine-files-tracked は毎回実行する。外部ゲームで submodule の kega に未 commit 変更が無い時は
-`kega-pin` が `origin/main` の検証済み版を保証するため、エンジン自己ルールをスキップする
-(`--full` または `KEGA_VERIFY_ENGINE=1` で強制実行)。
+エンジン自己ルールは kega 本体・worktree でゲーム側ルールと並走し、未追跡ファイルも含めて全 PASS を記録する (`kega-pin`・`leak-check`・`engine-files-tracked` は毎回実行)。外部ゲームの clean な submodule では `kega-pin` が検証済み版を保証するため省略する (`--full` か `KEGA_VERIFY_ENGINE=1` で強制)。
 
-ゲームの記録はパッケージ名と場所のハッシュで分け、段ごとに入力を絞る。
-spec は states.json と machines.json、検査実装と実行環境を入力にする。
-ロジック段 (states・replays・balance・trace-mbt・code) は headless とソース・設定を入力にし、
-tests・rules・docs やメディア素材 (audio・images・models) の変更では無効化しない。
-アセット段 (assets・layout・text) はメディア素材を含め、budgets は headless・web/dist・wat・設定、
-test は読んだ tests/ で 1 本ずつ記録。`generated` ルールも `inputs` を宣言すれば
-入力と出力の内容でキャッシュでき、全ヒット時はビルド待ちバリアを通らない。
-`targets` に `roblox` が無いゲームでも、通常 `verify` ではキャッシュ付き `build-ir` を並列実行して
-`game-no-alloc-ir` に渡す。
+ゲームの記録はパッケージと場所で分け、段ごとに入力を絞る。`spec`/`koto` は `states.json`・`machines.json`、ロジック段 (`states`・`replays`・`balance`・`trace-mbt`・`code`) は headless とソース・設定のみ (`tests`・`rules`・`docs`・非ランタイム領域・メディア素材を除外)、アセット段 (`assets`・`layout`・`text`) はメディアを含め、`budgets` は headless・`web/dist`・wat・設定を使う。`test` は `tools/test_trace.mjs` が実行時に読んだファイルとディレクトリを追跡して 1 本ずつ記録し、追跡不能な読み方や子プロセスは安全側 (wide) に落とす。`generated` ルールも `inputs` 宣言でキャッシュでき、全ヒット時はビルド待ちバリアを通らない。`roblox` 無しの通常 `verify` でも `build-ir` を並列実行して `game-no-alloc-ir` に渡す。
 
-`./kega verify --fast <game>` (`verify-fast`・`KEGA_VERIFY_FAST=1`) は反復開発用モードで、
-`wasm-opt -Oz` と巨大 WAT 出力・IR 生成・重い全数検査を省き、
-`build-native`・`build-web-fast` (`kizu --emit esm --opt` のみ)・高速ルール・`test`・`replays`・`assets` を実行する。
-`web-wasm` の manifest は fast と通常を区別し、次の通常 `verify` や `build web` では確実に `wasm-opt -Oz` を掛け直す。
-検証の合否キャッシュは決定的な入力の再利用であり、外部サービスや
-実機の状態を改めて調べる時は --full を使う。
+並列実行は `_host_slot()` (上限 4、`KEGA_SLOT_HELD=1` で再入抑止) で制御し、`rules`・`replays`・`balance`・`layout`・`trace` prefetch はディスパッチャが内側ジョブごとに枠を取る。`layout-batch` を備えるゲームは `tools/layout.py` が言語ごとにバッチ実行して `measure_widths` をまとめ、`layout-item`/`layout-batch-done` 不一致や非 0 終了は fail-closed で落とす。
+
+`./kega verify --fast <game>` (`verify-fast`・`KEGA_VERIFY_FAST=1`) は反復用で、`wasm-opt -Oz`・WAT・IR・重い全数検査を省き、`build-native`・`build-web-fast`・高速ルール・`test`・`replays`・`assets` を実行する (`web-wasm` manifest は fast と通常を区別)。外部サービスや実機状態の再確認には `--full` を使う。
 
 
 ## メッシュの予算とインスタンス描画

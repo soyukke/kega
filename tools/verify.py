@@ -170,6 +170,17 @@ def _is_rules_dispatcher(cmd):
     return isinstance(cmd, (list, tuple)) and len(cmd) >= 3 and Path(str(cmd[1])).name == "verify.py" and cmd[2] == "rules"
 
 
+def _is_slot_dispatcher(cmd):
+    if _is_rules_dispatcher(cmd):
+        return True
+    if not isinstance(cmd, (list, tuple)) or len(cmd) < 2:
+        return False
+    script = Path(str(cmd[1])).name
+    if script == "layout.py":
+        return True
+    return script == "verify.py" and len(cmd) >= 3 and cmd[2] in ("replays", "balance")
+
+
 CODE_TOKEN = re.compile(r'//.*|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'')
 
 
@@ -1265,11 +1276,16 @@ def balance(game, headless):
             for args in check["runs"]:
                 all_jobs.append([arg.replace("{seed}", str(seed)) for arg in args])
         slices.append((start, len(all_jobs)))
+    def run_job(args):
+        with _host_slot():
+            return subprocess.run([headless, *args], capture_output=True, text=True, check=True, env=_with_slot_env()).stdout
+
     if len(all_jobs) <= 1:
-        all_outputs = [subprocess.run([headless, *args], capture_output=True, text=True, check=True).stdout for args in all_jobs]
+        all_outputs = [run_job(args) for args in all_jobs]
     else:
-        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-            all_outputs = list(pool.map(lambda args: subprocess.run([headless, *args], capture_output=True, text=True, check=True).stdout, all_jobs))
+        workers = 1 if os.environ.get("KEGA_SLOT_HELD") == "1" else min(_host_slot_count(), len(all_jobs))
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+            all_outputs = list(pool.map(run_job, all_jobs))
     for check, (start, end) in zip(checks, slices):
         outputs = all_outputs[start:end]
         found = [re.search(check["match"], output, re.M) for output in outputs]
@@ -1293,7 +1309,8 @@ def replay_files(game):
 
 
 def replay_output(headless, replay):
-    done = subprocess.run([headless, *replay["args"]], capture_output=True, text=True, timeout=120)
+    with _host_slot():
+        done = subprocess.run([headless, *replay["args"]], capture_output=True, text=True, timeout=120, env=_with_slot_env())
     return done.stdout.splitlines()
 
 
@@ -1304,7 +1321,8 @@ def replays(game, headless):
     if len(loaded) <= 1:
         outputs = [replay_output(headless, replay) for _, replay in loaded]
     else:
-        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        workers = 1 if os.environ.get("KEGA_SLOT_HELD") == "1" else min(_host_slot_count(), len(loaded))
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
             outputs = list(pool.map(lambda item: replay_output(headless, item[1]), loaded))
     for (path, replay), output in zip(loaded, outputs):
         if output == replay["expect"]:
@@ -1499,7 +1517,7 @@ def assets(game, headless):
 
 def _run_captured(cmd, env=None, cwd=ROOT):
     t0 = time.monotonic()
-    if _is_rules_dispatcher(cmd):
+    if _is_slot_dispatcher(cmd):
         done = subprocess.run(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         return done.returncode == 0, time.monotonic() - t0, done.stdout
     with _host_slot():
@@ -1566,6 +1584,7 @@ def _run_game_tests(game, headless, cache=None, context=None, cancel=None):
                     if snap_before is not None and _TEST_TRACE.is_file():
                         cmd.extend(["--import", _TEST_TRACE.as_uri()])
                         slot_env["KEGA_TEST_TRACE"] = str(trace_paths[test_name])
+                        slot_env["KEGA_TEST_GAME_DIR"] = str(gdir.resolve())
                     cmd.extend([str(gdir / "tests" / test_name), headless, str(gdir / "web" / "dist"), luau_dir])
                     done = subprocess.run(
                         cmd,
@@ -1630,11 +1649,16 @@ def _run_traces(game, headless, states_env):
         prepared = states_env.result().get("KEGA_STATES_FILE")
         if prepared:
             return Path(prepared).read_text(encoding="utf-8").splitlines()
-        return tla.states_lines(headless, load_config(game))
+        with _host_slot():
+            return tla.states_lines(headless, load_config(game), env=_with_slot_env())
+
+    def run_trace(cmd):
+        with _host_slot():
+            return tla.subprocess.run(cmd, capture_output=True, text=True, env=_with_slot_env())
 
     t0 = time.monotonic()
-    with _host_slot():
-        checks = tla.trace_results(game, headless, read_states_output)
+    workers = 1 if os.environ.get("KEGA_SLOT_HELD") == "1" else _host_slot_count()
+    checks = tla.trace_results(game, headless, read_states_output, runner=run_trace, max_workers=workers)
     return all(check[0] for check in checks.values()), time.monotonic() - t0, json.dumps(checks, ensure_ascii=False)
 
 

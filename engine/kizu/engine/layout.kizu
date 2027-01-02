@@ -213,3 +213,74 @@ pub fn layout_report_widths(o: Overlay, widths: TextWidths, aspect: f64, texts: 
     }
     return found;
 }
+
+pub struct LayoutJob {
+    pub index: i64,
+    pub log: []u8,
+    pub tick: i64,
+    pub aspect: i64,
+    pub next: i64,
+    pub ok: bool,
+}
+
+pub fn layout_next_job(text: []u8, from: i64) -> LayoutJob {
+    let n = mem::len(text);
+    var at = from;
+    while at < n {
+        var end = at;
+        while end < n and text[end] != 10 {
+            end = end + 1;
+        }
+        var line_end = end;
+        if line_end > at and text[line_end - 1] == 13 {
+            line_end = line_end - 1;
+        }
+        let next = end + 1;
+        if line_end > at {
+            var tab1 = -1;
+            var tab2 = -1;
+            var tab3 = -1;
+            for at..line_end |k| {
+                if text[k] == 9 {
+                    if tab1 < 0 {
+                        tab1 = k;
+                    } else if tab2 < 0 {
+                        tab2 = k;
+                    } else if tab3 < 0 {
+                        tab3 = k;
+                        break;
+                    }
+                }
+            }
+            if tab1 > at and tab2 >= tab1 + 1 and tab3 > tab2 and tab3 + 1 < line_end {
+                let index = shots_parse_int(text[at..tab1]);
+                let log = text[tab1 + 1..tab2];
+                let tick = shots_parse_int(text[tab2 + 1..tab3]);
+                let aspect = shots_parse_int(text[tab3 + 1..line_end]);
+                return LayoutJob { index: index, log: log, tick: tick, aspect: aspect, next: next, ok: true };
+            }
+        }
+        at = next;
+    }
+    return LayoutJob { index: 0, log: "", tick: 0, aspect: 0, next: n, ok: false };
+}
+
+pub fn layout_batch_item(index: i64) -> void {
+    let allocator = mem::page_allocator();
+    var line = std::string::new_alloc(allocator);
+    defer line.deinit(allocator);
+    line.append_bytes_alloc(allocator, "layout-item ") catch return;
+    std::fmt::append_i64_alloc(allocator, var line, index) catch return;
+    let bytes = line.as_bytes();
+    print(bytes);
+}
+
+pub fn layout_batch_done(count: i64) -> void {
+    let allocator = mem::page_allocator();
+    var line = std::string::new_alloc(allocator);
+    defer line.deinit(allocator);
+    line.append_bytes_alloc(allocator, "layout-batch-done ") catch return;
+    std::fmt::append_i64_alloc(allocator, var line, count) catch return;
+    let bytes = line.as_bytes();
+    print(bytes);
+}

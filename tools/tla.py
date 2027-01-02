@@ -424,16 +424,16 @@ def check_trace(model, lines, about):
     return count, bad
 
 
-def states_lines(headless, config):
+def states_lines(headless, config, env=None):
     cached = os.environ.get("KEGA_STATES_FILE")
     if cached and Path(cached).is_file():
         return Path(cached).read_text(encoding="utf-8").splitlines()
-    done = subprocess.run([headless, *config["runs"]], capture_output=True, text=True, check=True)
+    done = subprocess.run([headless, *config["runs"]], capture_output=True, text=True, check=True, env=env)
     return done.stdout.splitlines()
 
 
 class TraceInputs:
-    def __init__(self, game, headless, read_states_output=None):
+    def __init__(self, game, headless, read_states_output=None, runner=None, max_workers=1):
         self.headless = headless
         self.config = load_config(game)
         self.machines = self.config["machines"]
@@ -444,6 +444,8 @@ class TraceInputs:
         ]
         self._states = None
         self._read_states = read_states_output or (lambda: states_lines(headless, self.config))
+        self._runner = runner
+        self._max_workers = max(1, min(4, int(max_workers)))
         self._plan_path = game_dir(game) / "mbt.json"
         self._walk_outputs = []
         self._traces = {}
@@ -455,16 +457,41 @@ class TraceInputs:
     def prefetch(self):
         # WHY: Replay processes and model walks can run while the bot samples
         # states. Coverage is still evaluated in the configured order.
+        capture_keys = []
+        walk_keys = []
+        unique = []
+        queued = set(self._traces)
+
+        def queue_args(args):
+            key = tuple(args)
+            if key not in queued:
+                queued.add(key)
+                unique.append(key)
+            return key
+
         for _, replay in self.replays:
-            self.capture(replay["args"])
+            capture_keys.append(queue_args(replay["args"]))
         try:
             for walk, _, column in walks(self.machines, self.plan):
-                self._walk_outputs.append(self.run(walk_args(walk, column)))
+                walk_keys.append(queue_args(walk_args(walk, column)))
             for scenario in self.plan.get("scenarios", []):
-                self.capture(scenario["args"])
+                capture_keys.append(queue_args(scenario["args"]))
         except (ValueError, KeyError, TypeError, OSError):
             # WHY: MBT reports a malformed plan through its usual error path.
             pass
+
+        if len(unique) >= 2 and self._max_workers > 1 and os.environ.get("KEGA_SLOT_HELD") != "1":
+            workers = min(4, self._max_workers, len(unique))
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                ran = dict(zip(unique, pool.map(lambda key: self.run(list(key)), unique)))
+        else:
+            ran = {key: self.run(list(key)) for key in unique}
+
+        for key in capture_keys:
+            if key not in self._traces:
+                self._traces[key] = ran[key]
+        for key in walk_keys:
+            self._walk_outputs.append(ran[key] if key in ran else self._traces[key])
 
     def states(self):
         if self._states is None:
@@ -472,7 +499,10 @@ class TraceInputs:
         return self._states
 
     def run(self, args):
-        return subprocess.run([self.headless, "trace", *args], capture_output=True, text=True)
+        cmd = [self.headless, "trace", *args]
+        if self._runner is not None:
+            return self._runner(cmd)
+        return subprocess.run(cmd, capture_output=True, text=True)
 
     def capture(self, args):
         key = tuple(args)
@@ -610,7 +640,7 @@ def mbt(game, headless, inputs=None, say=print):
     return not bad
 
 
-def trace_results(game, headless, read_states_output=None):
+def trace_results(game, headless, read_states_output=None, runner=None, max_workers=1):
     inputs = None
     results = {}
     for check in (trace, mbt):
@@ -618,7 +648,7 @@ def trace_results(game, headless, read_states_output=None):
         out = io.StringIO()
         try:
             if inputs is None:
-                inputs = TraceInputs(game, headless, read_states_output)
+                inputs = TraceInputs(game, headless, read_states_output, runner=runner, max_workers=max_workers)
                 if read_states_output:
                     inputs.prefetch()
             ok = check(game, headless, inputs, say=lambda line: print(line, file=out))

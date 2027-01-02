@@ -864,26 +864,67 @@ class VerifyCacheTests(unittest.TestCase):
     def test_per_test_cache_common_inputs_invalidate_all(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
+            tests = ['plain.mjs', 'reads_data.mjs', 'reads_tool.mjs', 'stats_dirs.mjs']
             game, headless = self._make_fake_game(root, {
-                'a.mjs': 'console.log("a");\n',
-                'b.mjs': 'console.log("b");\n',
+                'plain.mjs': 'console.log("plain");\n',
+                'reads_data.mjs': 'import { readFileSync } from "node:fs";\nconsole.log(readFileSync(new URL("../data/level.json", import.meta.url), "utf8").trim());\n',
+                'reads_tool.mjs': 'import { S } from "../tools/shared.mjs";\nconsole.log("tool:" + S);\n',
+                'stats_dirs.mjs': 'import { statSync, realpathSync } from "node:fs";\nstatSync(new URL("..", import.meta.url));\nrealpathSync(new URL(".", import.meta.url));\nconsole.log("stats");\n',
             })
             cache_path = root / 'cache.json'
-            ok, _, out, _, _ = self._run_tests_real(root, game, headless, cache_path)
+            ok, _, out, ran, _ = self._run_tests_real(root, game, headless, cache_path)
             self.assertTrue(ok, out)
+            self.assertEqual(sorted(ran), tests)
 
-            mutations = [
+            common_mutations = [
                 lambda: (game / 'web' / 'dist' / 'app.wasm').write_bytes(b'wasm-v2'),
                 lambda: headless.write_text('#!/bin/sh\necho headless-v2\n'),
-                lambda: (game / 'data' / 'level.json').write_text('{"v":2}\n'),
-                lambda: (game / 'tools' / 'shared.mjs').write_text('export const S = 2;\n'),
-                lambda: (game / 'kega.json').write_text('{"tests": ["a.mjs", "b.mjs"], "port": 9000}\n'),
+                lambda: (game / 'kega.json').write_text(json.dumps({'tests': tests, 'port': 9000}) + '\n'),
             ]
-            for mutate in mutations:
+            for mutate in common_mutations:
                 mutate()
                 ok, _, out, ran, _ = self._run_tests_real(root, game, headless, cache_path)
                 self.assertTrue(ok, out)
-                self.assertEqual(sorted(ran), ['a.mjs', 'b.mjs'])
+                self.assertEqual(sorted(ran), tests)
+
+            (game / 'data' / 'level.json').write_text('{"v":2}\n')
+            ok, _, out, ran, _ = self._run_tests_real(root, game, headless, cache_path)
+            self.assertTrue(ok, out)
+            self.assertEqual(ran, ['reads_data.mjs'])
+
+            (game / 'tools' / 'shared.mjs').write_text('export const S = 2;\n')
+            ok, _, out, ran, _ = self._run_tests_real(root, game, headless, cache_path)
+            self.assertTrue(ok, out)
+            self.assertEqual(ran, ['reads_tool.mjs'])
+
+            watched_stages = ('states', 'replays', 'balance', 'trace-mbt', 'assets', 'layout', 'text')
+            before_keys = {s: stage_key(root, game, headless, s, 'runtime') for s in watched_stages}
+
+            (game / '.venv' / 'bin').mkdir(parents=True)
+            (game / '.venv' / 'bin' / 'python').write_text('v1\n')
+            (game / 'art').mkdir()
+            (game / 'art' / 'concept.png').write_bytes(b'png1')
+            (game / 'AGENTS.md').write_text('notes v1\n')
+            (game / 'justfile').write_text('default:\n\techo v1\n')
+            (game / '.check-state.json').write_text('{"ok":1}\n')
+
+            after_keys = {s: stage_key(root, game, headless, s, 'runtime') for s in watched_stages}
+            self.assertEqual(before_keys, after_keys)
+            ok, _, out, ran, _ = self._run_tests_real(root, game, headless, cache_path)
+            self.assertTrue(ok, out)
+            self.assertEqual(ran, [])
+
+            (game / '.venv' / 'bin' / 'python').write_text('v2\n')
+            (game / 'art' / 'concept.png').write_bytes(b'png2')
+            (game / 'AGENTS.md').write_text('notes v2\n')
+            (game / 'justfile').write_text('default:\n\techo v2\n')
+            (game / '.check-state.json').write_text('{"ok":2}\n')
+
+            after_mut_keys = {s: stage_key(root, game, headless, s, 'runtime') for s in watched_stages}
+            self.assertEqual(before_keys, after_mut_keys)
+            ok, _, out, ran, _ = self._run_tests_real(root, game, headless, cache_path)
+            self.assertTrue(ok, out)
+            self.assertEqual(ran, [])
 
     def test_per_test_cache_partial_failure_interrupt_and_midrun_mutation(self):
         import verify
@@ -1041,9 +1082,338 @@ class VerifyCacheTests(unittest.TestCase):
 
             with patch.object(verify_cache, 'digest', side_effect=spy_digest):
                 snap = tests_snapshot(root, game, headless, 'ctx')
-            self.assertEqual(len(snap['files']), 6)
+            self.assertEqual(len(snap['tests_files']), 6)
             heavy_calls = [paths for paths in seen_paths if (root / 'engine') in paths]
             self.assertEqual(len(heavy_calls), 1)
+
+    def test_stage_key_test_ignores_non_runtime_entries(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            game = root / 'game'
+            (game / 'src').mkdir(parents=True)
+            (game / 'src' / 'app.kizu').write_text('one')
+            binary = root / 'headless'
+            binary.write_bytes(b'bin')
+            k0 = stage_key(root, game, binary, 'test', 'runtime')
+            (game / '.venv' / 'bin').mkdir(parents=True)
+            (game / '.venv' / 'bin' / 'py').write_text('1')
+            (game / 'AGENTS.md').write_text('notes')
+            (game / 'CLAUDE.md').write_text('notes')
+            self.assertEqual(k0, stage_key(root, game, binary, 'test', 'runtime'))
+
+    def test_slot_dispatcher_and_run_captured_slot_handling(self):
+        import verify
+        py = sys.executable
+        for cmd in (
+            [py, 'tools/verify.py', 'rules', 'hello', 'kizu'],
+            [py, 'tools/verify.py', 'replays', 'hello', 'build/hello'],
+            [py, 'tools/verify.py', 'balance', 'hello', 'build/hello'],
+            [py, 'tools/layout.py', 'hello', 'build/hello'],
+        ):
+            self.assertTrue(verify._is_slot_dispatcher(cmd), cmd)
+        for cmd in (
+            [py, 'tools/verify.py', 'budgets', 'hello', 'build/hello'],
+            [py, 'tools/verify.py', 'states', 'hello', 'build/hello'],
+            [py, 'tools/verify.py', 'assets', 'hello', 'build/hello'],
+            [py],
+            'not-a-list',
+        ):
+            self.assertFalse(verify._is_slot_dispatcher(cmd), cmd)
+
+        slot_entries = []
+
+        @contextlib.contextmanager
+        def spy_slot():
+            slot_entries.append(1)
+            yield
+
+        seen_envs = []
+
+        def fake_run(cmd, **kwargs):
+            seen_envs.append((cmd, kwargs.get('env')))
+            return subprocess.CompletedProcess(cmd, 0, 'ok\n')
+
+        with (patch.object(verify, '_host_slot', side_effect=spy_slot),
+              patch.object(verify.subprocess, 'run', side_effect=fake_run),
+              patch.dict(os.environ, {'KEGA_SLOT_HELD': '0'})):
+            verify._run_captured([py, 'tools/verify.py', 'replays', 'hello', 'bin'], env={'A': '1'})
+            verify._run_captured([py, 'tools/layout.py', 'hello', 'bin'], env={'A': '1'})
+            self.assertEqual(len(slot_entries), 0)
+            self.assertNotIn('KEGA_SLOT_HELD', seen_envs[0][1])
+            self.assertNotIn('KEGA_SLOT_HELD', seen_envs[1][1])
+            verify._run_captured([py, 'tools/verify.py', 'budgets', 'hello', 'bin'], env={'A': '1'})
+            self.assertEqual(len(slot_entries), 1)
+            self.assertEqual(seen_envs[2][1].get('KEGA_SLOT_HELD'), '1')
+
+    def test_replays_and_balance_parallel_slot_bounded(self):
+        import verify
+        import time
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            slot_dir = root / 'slots'
+            slot_dir.mkdir()
+            game = root / 'sample'
+            (game / 'replays').mkdir(parents=True)
+            for idx in range(4):
+                (game / 'replays' / f'r{idx}.json').write_text(
+                    json.dumps({'args': [f'in{idx}'], 'expect': [f'out{idx}'], 'why': 'test'})
+                )
+            (game / 'balance.json').write_text(json.dumps({
+                'checks': [{
+                    'name': 'rate-check',
+                    'seeds': [1, 2, 3, 4],
+                    'runs': [['sim', '{seed}']],
+                    'match': r'win',
+                    'measure': 'rate',
+                    'min': 1.0,
+                    'max': 1.0,
+                }]
+            }))
+            active = 0
+            peak = 0
+            guard = threading.Lock()
+            held_flags = []
+
+            def fake_run(cmd, **kwargs):
+                nonlocal active, peak
+                held_flags.append((kwargs.get('env') or {}).get('KEGA_SLOT_HELD'))
+                with guard:
+                    active += 1
+                    peak = max(peak, active)
+                time.sleep(0.05)
+                with guard:
+                    active -= 1
+                if cmd[1] == 'sim':
+                    return subprocess.CompletedProcess(cmd, 0, 'win\n')
+                return subprocess.CompletedProcess(cmd, 0, f'out{cmd[1][2:]}\n')
+
+            with (patch.object(verify, 'game_dir', return_value=game),
+                  patch.object(verify, '_slot_dir', return_value=slot_dir),
+                  patch.object(verify, '_host_slot_count', return_value=2),
+                  patch.object(verify.subprocess, 'run', side_effect=fake_run),
+                  patch.dict(os.environ, {'KEGA_SLOT_HELD': '0'}),
+                  contextlib.redirect_stdout(io.StringIO())):
+                self.assertTrue(verify.replays('sample', 'headless'))
+                self.assertEqual(peak, 2)
+                self.assertEqual(held_flags, ['1'] * 4)
+
+                active = peak = 0
+                held_flags.clear()
+                self.assertTrue(verify.balance('sample', 'headless'))
+                self.assertEqual(peak, 2)
+                self.assertEqual(held_flags, ['1'] * 4)
+
+            active = peak = 0
+            with (patch.object(verify, 'game_dir', return_value=game),
+                  patch.object(verify, '_slot_dir', return_value=slot_dir),
+                  patch.object(verify, '_host_slot_count', return_value=2),
+                  patch.object(verify.subprocess, 'run', side_effect=fake_run),
+                  patch.dict(os.environ, {'KEGA_SLOT_HELD': '1'}),
+                  contextlib.redirect_stdout(io.StringIO())):
+                self.assertTrue(verify.replays('sample', 'headless'))
+                self.assertEqual(peak, 1)
+
+    def test_trace_prefetch_parallel_order_and_no_outer_slot_wait(self):
+        import tla
+        import verify
+        import time
+        from concurrent.futures import Future
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            slot_dir = root / 'slots'
+            slot_dir.mkdir()
+            game = root / 'sample'
+            (game / 'replays').mkdir(parents=True)
+            for idx in range(3):
+                (game / 'replays' / f'r{idx}.json').write_text(
+                    json.dumps({'args': [f'r{idx}'], 'expect': [f'h{idx}']})
+                )
+            (game / 'mbt.json').write_text(json.dumps({
+                'walks': [{'machine': 'flow', 'moves': {'a>b': 'go'}, 'traces': 2, 'steps': 1}],
+                'scenarios': [{'name': 's1', 'args': ['sc1']}],
+            }))
+            config = {'runs': ['states'], 'machines': {'flow': {'initial': ['a'], 'moves': {'a': ['b'], 'b': ['c'], 'c': []}, 'ends': ['c']}}}
+            active = 0
+            peak = 0
+            guard = threading.Lock()
+            calls = []
+
+            def fake_trace(cmd, **kwargs):
+                nonlocal active, peak
+                self.assertEqual((kwargs.get('env') or {}).get('KEGA_SLOT_HELD'), '1')
+                calls.append(tuple(cmd[2:]))
+                with guard:
+                    active += 1
+                    peak = max(peak, active)
+                time.sleep(0.05)
+                with guard:
+                    active -= 1
+                tag = cmd[2]
+                if tag.startswith('r'):
+                    body = f'set flow a\nstep 0 begin 0\nset flow b\nstep 0 frame 1\nh{tag[1:]}\n'
+                elif tag == 'sc1':
+                    body = 'set flow a\nstep 0 begin 0\nset flow b\nstep 0 frame 1\nset flow c\nstep 0 frame 2\nok\n'
+                else:
+                    body = 'set flow a\nstep 0 begin 0\nset flow b\nstep 0 frame 1\nok\n'
+                return subprocess.CompletedProcess(cmd, 0, body)
+
+            states_file = root / 'states.txt'
+            states_file.write_text('')
+            states_env = Future()
+            states_env.set_result({'KEGA_STATES_FILE': str(states_file)})
+
+            with (patch.object(tla, 'game_dir', return_value=game),
+                  patch.object(tla, 'load_config', return_value=config),
+                  patch.object(verify, '_slot_dir', return_value=slot_dir),
+                  patch.object(verify, '_host_slot_count', return_value=2),
+                  patch.object(tla.subprocess, 'run', side_effect=fake_trace),
+                  patch.dict(os.environ, {'KEGA_SLOT_HELD': '0'})):
+                ok, _, raw = verify._run_traces('sample', 'headless', states_env)
+            self.assertTrue(ok, raw)
+            self.assertEqual(peak, 2)
+            self.assertEqual(len(calls), 5)
+
+            with (patch.object(tla, 'game_dir', return_value=game),
+                  patch.object(tla, 'load_config', return_value=config),
+                  patch.object(tla.subprocess, 'run', side_effect=lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, f'out:{cmd[2:]}\n')),
+                  patch.dict(os.environ, {'KEGA_SLOT_HELD': '0'})):
+                inputs = tla.TraceInputs('sample', 'headless', max_workers=2)
+                inputs.prefetch()
+            self.assertEqual(list(inputs._traces.keys()), [('r0',), ('r1',), ('r2',), ('sc1',)])
+            self.assertEqual(len(inputs._walk_outputs), 2)
+
+            waiting_states = Future()
+            outer_slot_busy = False
+
+            def check_slot_free():
+                nonlocal outer_slot_busy
+                with verify._host_slot():
+                    outer_slot_busy = False
+                return {'KEGA_STATES_FILE': str(states_file)}
+
+            with (patch.object(tla, 'game_dir', return_value=game),
+                  patch.object(tla, 'load_config', return_value=config),
+                  patch.object(verify, '_slot_dir', return_value=slot_dir),
+                  patch.object(verify, '_host_slot_count', return_value=1),
+                  patch.object(tla.subprocess, 'run', side_effect=fake_trace),
+                  patch.dict(os.environ, {'KEGA_SLOT_HELD': '0'})):
+                def fulfill():
+                    time.sleep(0.05)
+                    waiting_states.set_result(check_slot_free())
+                t = threading.Thread(target=fulfill)
+                t.start()
+                ok, _, _ = verify._run_traces('sample', 'headless', waiting_states)
+                t.join()
+            self.assertTrue(ok)
+            self.assertFalse(outer_slot_busy)
+
+    def test_layout_batch_and_fallback_and_fail_closed(self):
+        import layout
+        import verify
+        import time
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            slot_dir = root / 'slots'
+            slot_dir.mkdir()
+            game = root / 'sample'
+            (game / 'src' / 'headless').mkdir(parents=True)
+            (game / 'verify.json').write_text(json.dumps({'layout': {'aspects': [1778, 563], 'languages': ['ja', 'en']}}))
+            (game / 'src' / 'headless' / 'headless.kizu').write_text('layout_report "layout-batch" layout_next_job layout_batch_done')
+            seen_places = {('title', 0): 'title', ('a', 1): 'flow.play', ('b', 2): 'flow.done'}
+
+            active = 0
+            peak = 0
+            guard = threading.Lock()
+            batch_cmds = []
+
+            def fake_batch(cmd, **kwargs):
+                nonlocal active, peak
+                self.assertEqual(cmd[1], 'layout-batch')
+                self.assertEqual((kwargs.get('env') or {}).get('KEGA_SLOT_HELD'), '1')
+                lang = kwargs['env']['KEGA_LANG']
+                rows = Path(cmd[2]).read_text(encoding='utf-8').splitlines()
+                batch_cmds.append((lang, len(rows)))
+                with guard:
+                    active += 1
+                    peak = max(peak, active)
+                time.sleep(0.05)
+                with guard:
+                    active -= 1
+                lines = []
+                for row in rows:
+                    idx, log, tick, aspect = row.split('\t')
+                    lines.append(f'layout-item {idx}')
+                    if lang == 'en' and log == 'a' and aspect == '563':
+                        lines.append("layout overlap key=1 text='A' key=2 text='B'")
+                lines.append(f'layout-batch-done {len(rows)}')
+                return subprocess.CompletedProcess(cmd, 0, '\n'.join(lines) + '\n', '')
+
+            out = io.StringIO()
+            with (patch.object(layout, 'game_dir', return_value=game),
+                  patch.object(layout, 'places', return_value=seen_places),
+                  patch.object(layout, '_slot_dir', return_value=slot_dir) if hasattr(layout, '_slot_dir') else contextlib.nullcontext(),
+                  patch.object(verify, '_slot_dir', return_value=slot_dir),
+                  patch.object(verify, '_host_slot_count', return_value=2),
+                  patch.object(layout.subprocess, 'run', side_effect=fake_batch),
+                  patch.object(sys, 'argv', ['layout.py', 'sample', 'headless']),
+                  patch.dict(os.environ, {'KEGA_SLOT_HELD': '0'}),
+                  contextlib.redirect_stdout(out)):
+                with self.assertRaises(SystemExit):
+                    layout.main()
+            self.assertEqual(peak, 2)
+            self.assertEqual(sorted(batch_cmds), [('en', 6), ('ja', 6)])
+            self.assertIn("overlap key=1 text='A' key=2 text='B'", out.getvalue())
+            self.assertIn('flow.play (en、幅 563、tick 1)', out.getvalue())
+
+            with self.assertRaises(SystemExit):
+                layout._parse_batch_output('layout-item 0\n', [0])
+            with self.assertRaises(SystemExit):
+                layout._parse_batch_output('layout-item 0\nlayout-batch-done 2\n', [0, 1])
+            with self.assertRaises(SystemExit):
+                layout._parse_batch_output("layout overlap key=1 text='A'\nlayout-item 0\nlayout-batch-done 1\n", [0])
+            with self.assertRaises(SystemExit):
+                layout._parse_batch_output('layout-item 99\nlayout-batch-done 1\n', [0])
+
+            with (patch.object(layout, 'game_dir', return_value=game),
+                  patch.object(layout, 'places', return_value=seen_places),
+                  patch.object(verify, '_slot_dir', return_value=slot_dir),
+                  patch.object(verify, '_host_slot_count', return_value=2),
+                  patch.object(layout.subprocess, 'run', return_value=subprocess.CompletedProcess([], 2, '', 'boom')),
+                  patch.object(sys, 'argv', ['layout.py', 'sample', 'headless']),
+                  patch.dict(os.environ, {'KEGA_SLOT_HELD': '0'})):
+                with self.assertRaises(SystemExit):
+                    layout.main()
+
+            (game / 'src' / 'headless' / 'headless.kizu').write_text('layout_report "layout-batch"')
+            active = peak = 0
+            per_job_cmds = []
+
+            def fake_single(cmd, **kwargs):
+                nonlocal active, peak
+                self.assertEqual(cmd[1], 'layout')
+                self.assertEqual((kwargs.get('env') or {}).get('KEGA_SLOT_HELD'), '1')
+                per_job_cmds.append(cmd)
+                with guard:
+                    active += 1
+                    peak = max(peak, active)
+                time.sleep(0.03)
+                with guard:
+                    active -= 1
+                return subprocess.CompletedProcess(cmd, 0, '', '')
+
+            out = io.StringIO()
+            with (patch.object(layout, 'game_dir', return_value=game),
+                  patch.object(layout, 'places', return_value=seen_places),
+                  patch.object(verify, '_slot_dir', return_value=slot_dir),
+                  patch.object(verify, '_host_slot_count', return_value=2),
+                  patch.object(layout.subprocess, 'run', side_effect=fake_single),
+                  patch.object(sys, 'argv', ['layout.py', 'sample', 'headless']),
+                  patch.dict(os.environ, {'KEGA_SLOT_HELD': '0'}),
+                  contextlib.redirect_stdout(out)):
+                layout.main()
+            self.assertEqual(peak, 2)
+            self.assertEqual(len(per_job_cmds), 12)
+            self.assertIn('layout: 3 画面 x 幅 2 通り x 言語 2 通り、0 件', out.getvalue())
 
 
 if __name__ == '__main__':

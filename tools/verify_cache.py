@@ -13,6 +13,11 @@ from pathlib import Path
 
 
 SKIP = {'.git', '__pycache__', '.verify-cache'}
+NON_RUNTIME_GAME_ENTRIES = {
+    '.venv', '.ruff_cache', '.mypy_cache', '.pytest_cache',
+    '.claude', '.agents', 'build', '.kizu', '.kugi', 'node_modules',
+    'rules', 'docs', 'README.md', 'AGENTS.md', 'CLAUDE.md',
+}
 WEB_STAGES = {'test', 'budgets'}
 LIVE_RULES = {'kega-pin', 'engine-files-tracked', 'leak-check'}
 LOGIC_STAGES = {'states', 'replays', 'balance', 'trace-mbt', 'trace', 'mbt', 'code'}
@@ -152,29 +157,63 @@ def stage_keys(root, game, headless, steps, context):
 
     headless_path = Path(headless)
     assets_path = Path(str(headless) + '-assets')
-    non_code_dirs = {'tests', 'rules', 'docs', 'README.md'}
 
     logic = LOGIC_STAGES.intersection(steps)
     if logic:
-        # WHY: Logic checks depend on the compiled headless binary and game/spec inputs,
-        # not tests, rules, docs, or binary media assets (audio/images/models).
-        logic_paths = base_paths + _game_entries(game, non_code_dirs) + [headless_path]
+        # WHY: Logic checks depend only on headless, spec/replay configs, src, and non-media web texts.
+        logic_paths = base_paths + [
+            headless_path,
+            game / 'kega.json',
+            game / 'kizu.toml',
+            game / 'verify.json',
+            game / 'states.json',
+            game / 'machines.json',
+            game / 'mbt.json',
+            game / 'balance.json',
+            game / 'replays',
+            game / 'src',
+            game / 'web',
+        ]
         logic_exclude = (
             game / 'web' / 'dist',
             game / 'web' / 'engine',
             game / 'web' / 'audio',
             game / 'web' / 'images',
             game / 'web' / 'models',
+            game / 'web' / 'stream',
+            game / 'web' / 'brand',
+            game / 'web' / 'licenses',
         )
         common = digest(logic_paths, identity, exclude=logic_exclude)
         keys.update(dict.fromkeys(logic, common))
 
     asset = ASSET_STAGES.intersection(steps)
     if asset:
-        # WHY: Asset/layout/text checks depend on game assets and headless, not tests/rules/docs.
-        asset_paths = base_paths + _game_entries(game, non_code_dirs) + [headless_path, assets_path]
-        asset_exclude = (game / 'web' / 'dist', game / 'web' / 'engine')
-        common = digest(asset_paths, identity, exclude=asset_exclude)
+        # WHY: Asset/layout/text checks read headless, baked meshes, and web runtime assets without non-runtime dirs.
+        asset_paths = base_paths + [
+            headless_path,
+            assets_path,
+            game / 'kega.json',
+            game / 'kizu.toml',
+            game / 'verify.json',
+            game / 'states.json',
+            game / 'machines.json',
+            game / 'src',
+            game / 'web',
+        ]
+        asset_exclude = [
+            game / 'web' / 'dist',
+            game / 'web' / 'engine',
+            game / 'web' / 'models',
+            game / 'web' / 'stream',
+        ]
+        if assets_path.is_dir():
+            for name in ('fonts', 'audio', 'images', 'texts'):
+                link = assets_path / name
+                target = game / 'web' / name
+                if link.is_symlink() and target.exists() and link.resolve() == target.resolve():
+                    asset_exclude.append(link)
+        common = digest(asset_paths, identity, exclude=tuple(asset_exclude))
         keys.update(dict.fromkeys(asset, common))
 
     other_native = set(steps) - WEB_STAGES - {'spec', 'koto', 'core'} - LOGIC_STAGES - ASSET_STAGES
@@ -195,7 +234,7 @@ def stage_keys(root, game, headless, steps, context):
         keys['budgets'] = digest(budget_paths, identity)
 
     if 'test' in steps:
-        test_paths = base_paths + _game_entries(game, {'rules', 'docs', 'README.md'}) + [
+        test_paths = base_paths + _game_entries(game, NON_RUNTIME_GAME_ENTRIES) + [
             headless_path,
             assets_path,
             root / 'build' / 'luau',
@@ -209,20 +248,117 @@ def stage_key(root, game, headless, step, context):
     return stage_keys(root, game, headless, [step], context)[step]
 
 
-def _entry_state(snap, rel):
-    if rel in snap['files']:
-        return snap['files'][rel]
-    if rel in snap['dirs']:
+def _file_state(game_dir, rel, cache):
+    if rel in cache:
+        return cache[rel]
+    path = game_dir / rel
+    try:
+        lst = path.lstat()
+    except OSError:
+        cache[rel] = 'missing'
+        return 'missing'
+    if stat.S_ISLNK(lst.st_mode):
+        try:
+            resolved = path.resolve()
+        except OSError:
+            cache[rel] = 'missing'
+            return 'missing'
+        if not resolved.exists():
+            cache[rel] = 'missing'
+            return 'missing'
+    try:
+        st = path.stat()
+    except OSError:
+        cache[rel] = 'missing'
+        return 'missing'
+    if stat.S_ISDIR(st.st_mode):
+        cache[rel] = 'dir'
         return 'dir'
-    return 'missing'
+    if stat.S_ISREG(st.st_mode):
+        h = hashlib.sha256()
+        with path.open('rb') as stream:
+            for chunk in iter(lambda: stream.read(1024 * 1024), b''):
+                h.update(chunk)
+        state = f'file:{stat.S_IMODE(st.st_mode)}:{st.st_size}:{h.hexdigest()}'
+        cache[rel] = state
+        return state
+    cache[rel] = 'other'
+    return 'other'
+
+
+def _dir_state(game_dir, rel, cache):
+    if rel in cache:
+        return cache[rel]
+    path = game_dir / rel
+    try:
+        entries = []
+        with os.scandir(path) as it:
+            for entry in it:
+                if entry.name in SKIP:
+                    continue
+                kind = 2 if entry.is_symlink() else (1 if entry.is_dir(follow_symlinks=False) else 0)
+                entries.append(f'{entry.name}:{kind}')
+        entries.sort()
+        state = hashlib.sha256(json.dumps(entries, ensure_ascii=False, separators=(',', ':')).encode()).hexdigest()
+    except OSError:
+        state = 'missing'
+    cache[rel] = state
+    return state
+
+
+def _wide_stat_fingerprint(game_dir):
+    h = hashlib.sha256()
+
+    def add(value):
+        data = str(value).encode()
+        h.update(len(data).to_bytes(8, 'big'))
+        h.update(data)
+
+    def walk(cur, ancestors):
+        try:
+            resolved = cur.resolve()
+        except OSError:
+            return
+        if resolved in ancestors:
+            return
+        next_anc = ancestors | {resolved}
+        try:
+            entries = sorted(os.scandir(cur), key=lambda e: e.name)
+        except OSError:
+            return
+        for entry in entries:
+            if entry.name in SKIP:
+                continue
+            if cur == game_dir and (entry.name in NON_RUNTIME_GAME_ENTRIES or (entry.name == 'kega' and entry.is_dir(follow_symlinks=False))):
+                continue
+            p = Path(entry.path)
+            rel = p.relative_to(game_dir).as_posix()
+            try:
+                st = entry.stat(follow_symlinks=False)
+            except OSError:
+                continue
+            add(f'{rel}:{st.st_mode}:{st.st_size}:{st.st_mtime_ns}:{st.st_ctime_ns}:{st.st_ino}')
+            if entry.is_dir(follow_symlinks=False):
+                walk(p, next_anc)
+
+    if game_dir.is_dir():
+        walk(game_dir, set())
+    return h.hexdigest()
+
+
+def _wide_content_digest(snap):
+    if snap['wide_digest'] is None:
+        paths = _game_entries(snap['game_dir'], NON_RUNTIME_GAME_ENTRIES)
+        snap['wide_digest'] = digest(paths, (snap['common'], 'wide-v4'))
+    return snap['wide_digest']
 
 
 def _wide_test_key(snap, test_name):
-    return digest([], (snap['common'], 'wide', test_name, snap['wide']))
+    return digest([], (snap['common'], 'wide-v4', test_name, _wide_content_digest(snap)))
 
 
 def _luau_test_key(snap, test_name):
-    return digest([], (snap['common'], 'luau', test_name, snap['luau']))
+    return digest([], (snap['common'], 'luau-v4', test_name, snap['luau']))
 
 
 def _canonical_variants(raw_path):
@@ -239,17 +375,23 @@ def tests_snapshot(root, game, headless, context):
     identity = (context, str(game_dir))
     headless_path = Path(headless)
     assets_path = Path(str(headless) + '-assets')
-    common_paths = base_paths + _game_entries(game, {'tests', 'rules', 'docs', 'README.md'}) + [
+    common_paths = base_paths + [
         headless_path,
         assets_path,
         root / 'build' / 'luau',
+        game / 'kega.json',
+        game / 'kizu.toml',
+        game / 'verify.json',
+        game / 'web' / 'dist',
+        game / 'web' / 'engine',
     ]
-    common = digest(common_paths, (identity, 'test-v3'))
+    common = digest(common_paths, (identity, 'test-v4'))
 
-    files = {}
-    dirs = set()
+    file_cache = {}
+    tests_files = {}
+    tests_dirs = set()
 
-    def walk(cur, ancestors):
+    def walk_tests(cur, ancestors):
         resolved = cur.resolve()
         if resolved in ancestors:
             raise ValueError('cyclic input symlink')
@@ -257,25 +399,30 @@ def tests_snapshot(root, game, headless, context):
         for child in sorted(cur.iterdir()):
             if child.name in SKIP:
                 continue
-            rel = child.relative_to(tests_dir).as_posix()
+            rel = child.relative_to(game_dir).as_posix()
             if child.is_dir():
-                dirs.add(rel)
-                walk(child, next_anc)
+                tests_dirs.add(rel)
+                walk_tests(child, next_anc)
             else:
-                files[rel] = digest([child])
+                tests_files[rel] = _file_state(game_dir, rel, file_cache)
 
     if tests_dir.is_dir():
-        walk(tests_dir, set())
+        walk_tests(tests_dir, set())
 
-    wide = digest([], (common, 'wide', sorted(dirs), sorted(files.items())))
-    luau = digest([], (common, 'luau', [(k, v) for k, v in sorted(files.items()) if k.endswith('.luau')]))
+    tests_wide = digest([], (common, 'tests-wide', sorted(tests_dirs), sorted(tests_files.items())))
+    luau = digest([], (common, 'luau-v4', [(k, v) for k, v in sorted(tests_files.items()) if k.endswith('.luau')]))
     return {
         'common': common,
+        'game_dir': game_dir,
         'tests_dir': tests_dir,
-        'files': files,
-        'dirs': dirs,
-        'wide': wide,
+        'tests_files': tests_files,
+        'tests_dirs': tests_dirs,
+        'tests_wide': tests_wide,
+        'wide_stat': _wide_stat_fingerprint(game_dir),
+        'wide_digest': None,
         'luau': luau,
+        'file_cache': file_cache,
+        'dir_cache': {},
     }
 
 
@@ -290,9 +437,21 @@ def test_hit(record, test_name, snap):
         return record.get('key') == _wide_test_key(snap, test_name)
     if kind == 'trace':
         files = record.get('files')
-        if record.get('common') != snap['common'] or not isinstance(files, dict) or not files:
+        dirs = record.get('dirs', {})
+        if record.get('common') != snap['common'] or not isinstance(files, dict) or not files or not isinstance(dirs, dict):
             return False
-        return all(isinstance(rel, str) and _entry_state(snap, rel) == expected for rel, expected in files.items())
+        game_dir = snap['game_dir']
+        for rel, expected in files.items():
+            if not isinstance(rel, str) or not isinstance(expected, str):
+                return False
+            if _file_state(game_dir, rel, snap['file_cache']) != expected:
+                return False
+        for rel, expected in dirs.items():
+            if not isinstance(rel, str) or not isinstance(expected, str):
+                return False
+            if _dir_state(game_dir, rel, snap['dir_cache']) != expected:
+                return False
+        return True
     return False
 
 
@@ -308,11 +467,18 @@ def _parse_trace(trace_path):
     wide = data.get('wide')
     paths = data.get('paths')
     dirs = data.get('dirs')
-    if not isinstance(wide, bool) or not isinstance(paths, list) or not isinstance(dirs, list):
+    files = data.get('files')
+    dir_states = data.get('dirStates')
+    if (not isinstance(wide, bool) or not isinstance(paths, list) or not isinstance(dirs, list)
+            or not isinstance(files, dict) or not isinstance(dir_states, dict)):
         return None
     if not all(isinstance(p, str) for p in paths) or not all(isinstance(d, str) for d in dirs):
         return None
-    return wide, paths, dirs
+    if not all(isinstance(k, str) and isinstance(v, str) for k, v in files.items()):
+        return None
+    if not all(isinstance(k, str) and isinstance(v, str) for k, v in dir_states.items()):
+        return None
+    return wide, paths, dirs, files, dir_states
 
 
 def test_record(test_name, raw_output, snap_before, snap_after, trace_path=None):
@@ -323,26 +489,26 @@ def test_record(test_name, raw_output, snap_before, snap_after, trace_path=None)
             return None
         return {'kind': 'luau', 'key': _luau_test_key(snap_before, test_name), 'output': raw_output}
 
+    game_dir = snap_before['game_dir']
     tests_dir = snap_before['tests_dir']
     parsed = _parse_trace(trace_path)
     is_wide = parsed is None
-    used_files = set()
+    before_files = {}
+    before_dirs = {}
 
     if not is_wide:
-        wide_flag, traced_paths, traced_dirs = parsed
+        wide_flag, traced_paths, traced_dirs, before_files, before_dirs = parsed
         is_wide = wide_flag
 
     if not is_wide:
         try:
             entry_lex, entry_parent, entry_res = _canonical_variants(tests_dir / test_name)
-            if (entry_lex.is_symlink() and not entry_res.is_relative_to(tests_dir)) or not entry_parent.is_relative_to(tests_dir):
+            if (entry_lex.is_symlink() and not entry_res.is_relative_to(game_dir)) or not entry_parent.is_relative_to(tests_dir):
                 is_wide = True
             else:
-                rel = entry_parent.relative_to(tests_dir).as_posix()
-                if rel == '.':
+                entry_rel = entry_parent.relative_to(game_dir).as_posix()
+                if entry_rel not in before_files:
                     is_wide = True
-                else:
-                    used_files.add(rel)
         except OSError:
             is_wide = True
 
@@ -354,6 +520,9 @@ def test_record(test_name, raw_output, snap_before, snap_after, trace_path=None)
                 is_wide = True
                 break
             for cand in (parent_res, res):
+                if cand == game_dir or game_dir.is_relative_to(cand):
+                    is_wide = True
+                    break
                 if cand == tests_dir or cand.is_relative_to(tests_dir) or tests_dir.is_relative_to(cand):
                     is_wide = True
                     break
@@ -367,41 +536,58 @@ def test_record(test_name, raw_output, snap_before, snap_after, trace_path=None)
             except OSError:
                 is_wide = True
                 break
-            if parent_res.is_relative_to(tests_dir):
-                if lex.is_symlink() and not res.is_relative_to(tests_dir):
-                    is_wide = True
-                    break
-                rel = parent_res.relative_to(tests_dir).as_posix()
-                if rel == '.':
-                    is_wide = True
-                    break
-                used_files.add(rel)
-            if res.is_relative_to(tests_dir):
-                rel = res.relative_to(tests_dir).as_posix()
-                if rel == '.':
-                    is_wide = True
-                    break
-                used_files.add(rel)
+            for cand, check_link in ((parent_res, True), (res, False)):
+                if cand == game_dir:
+                    if not (parent_res == game_dir and res == game_dir and before_files.get('.') == 'dir'):
+                        is_wide = True
+                        break
+                    continue
+                if cand.is_relative_to(game_dir):
+                    if check_link and lex.is_symlink() and not res.is_relative_to(game_dir):
+                        is_wide = True
+                        break
+                    rel = cand.relative_to(game_dir).as_posix()
+                    if rel not in before_files:
+                        is_wide = True
+                        break
+            if is_wide:
+                break
 
     if is_wide:
-        if snap_after['wide'] != snap_before['wide']:
+        if snap_after['tests_wide'] != snap_before['tests_wide'] or snap_after['wide_stat'] != snap_before['wide_stat']:
             return None
-        return {'kind': 'wide', 'key': _wide_test_key(snap_before, test_name), 'output': raw_output}
+        return {'kind': 'wide', 'key': _wide_test_key(snap_after, test_name), 'output': raw_output}
 
-    if not used_files:
+    if not before_files:
         return None
-    # WHY: Node は読み込むファイルの上の package.json を、記録できない所で読んで形式を決める。
-    used_files.update((parent / 'package.json').as_posix() for rel in list(used_files) for parent in Path(rel).parents)
-    recorded = {}
-    for rel in sorted(used_files):
+    recorded_files = {}
+    for rel in sorted(before_files):
         if any(part in SKIP for part in Path(rel).parts):
             return None
-        before_state = _entry_state(snap_before, rel)
-        after_state = _entry_state(snap_after, rel)
+        before_state = before_files[rel]
+        if rel.startswith('tests/'):
+            snap_state = snap_before['tests_files'].get(rel, 'dir' if rel in snap_before['tests_dirs'] else 'missing')
+            if snap_state != before_state:
+                return None
+        after_state = _file_state(game_dir, rel, snap_after['file_cache'])
         if before_state != after_state:
             return None
-        recorded[rel] = before_state
-    return {'kind': 'trace', 'common': snap_before['common'], 'files': recorded, 'output': raw_output}
+        recorded_files[rel] = before_state
+
+    recorded_dirs = {}
+    for rel in sorted(before_dirs):
+        if any(part in SKIP for part in Path(rel).parts):
+            return None
+        before_state = before_dirs[rel]
+        after_state = _dir_state(game_dir, rel, snap_after['dir_cache'])
+        if before_state != after_state:
+            return None
+        recorded_dirs[rel] = before_state
+
+    record = {'kind': 'trace', 'common': snap_before['common'], 'files': recorded_files, 'output': raw_output}
+    if recorded_dirs:
+        record['dirs'] = recorded_dirs
+    return record
 
 
 class Cache:
