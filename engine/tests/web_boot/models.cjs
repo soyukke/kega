@@ -38,7 +38,7 @@ async function open(browser, send) {
   assert.deepEqual(problems, []);
   // WHY: 最初のコマは後のコマと 1 だけ違う色になることがある。
   await page.evaluate(async () => {
-    for (let k = 0; k < 5; k += 1) await new Promise(requestAnimationFrame);
+    for (let k = 0; k < 5 || !window.kegaSettled; k += 1) await new Promise(requestAnimationFrame);
   });
   const picture = await page.screenshot();
   await page.close();

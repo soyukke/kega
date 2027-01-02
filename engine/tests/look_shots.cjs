@@ -27,7 +27,7 @@ async function shoot(browser, look, save) {
     const text = await Promise.race([broken, page.evaluate(async ({ width, height }) => {
       const frame = () => new Promise((done) => requestAnimationFrame(done));
       await frame();
-      await frame();
+      do await frame(); while (!window.kegaSettled);
       const copy = Object.assign(document.createElement("canvas"), { width, height }).getContext("2d", { willReadFrequently: true });
       copy.drawImage(document.querySelector("#stage canvas"), 0, 0, width, height);
       const bytes = copy.getImageData(0, 0, width, height).data;

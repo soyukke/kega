@@ -1412,6 +1412,7 @@ class BehindPass extends Pass {
   constructor(scene, view, depth) {
     super();
     this.enabled = false;
+    this.carries = true;
     this.scene = scene;
     this.view = view;
     this.uniforms = {
@@ -4744,14 +4745,14 @@ export function makeCrowds({ renderer, scene, view, copyMaterial, swayed }) {
     if ((material.userData.kegaPbr || material.userData.kegaDetail) && room.maxVaryings < 16) return false;
     return Object.values(material).filter((value) => value?.isTexture).length <= CROWD_PICTURES;
   }
-  function partOf(node, at, local, turn, nth) {
+  function partOf(node, at, local, turn, nth, thing) {
     const { geometry } = node;
     const shape = new THREE.InstancedBufferGeometry();
     shape.index = geometry.index;
     shape.attributes = geometry.attributes;
     shape.drawRange = geometry.drawRange;
     shape.boundingSphere = new THREE.Sphere(new THREE.Vector3(), Infinity);
-    return { node, at, geometry, shape, material: node.material, local, turn, nth, mirrored: mirrorOf(turn, 0), ball: new Float64Array(4), box: new Float64Array(6), pools: [[], []], used: [0, 0], sides: [null, null] };
+    return { node, at, geometry, shape, material: node.material, local, turn, nth, thing, mirrored: mirrorOf(turn, 0), ball: new Float64Array(4), box: new Float64Array(6), pools: [[], []], used: [0, 0], sides: [null, null] };
   }
   const solidLoose = ({ material }) => [material].flat().some(({ transparent }) => !transparent);
   function build(source, layer, dye) {
@@ -4782,13 +4783,14 @@ export function makeCrowds({ renderer, scene, view, copyMaterial, swayed }) {
         if (node.isMesh && !rest) {
           let at = trails.findIndex((other) => other.length === path.length && other.every((step, k) => step.every((value, j) => value === path[k][j])));
           if (at < 0) at = trails.push(path) - 1;
-          parts.push(partOf(node, parts.length, at, rowsOf(local), nths.get(node)));
+          parts.push(partOf(node, parts.length, at, rowsOf(local), nths.get(node), loose.id));
         } else if (node.isSkinnedMesh || (!node.isMesh && node.type !== "Object3D" && !node.isGroup && !node.isBone)) usable = false;
         visit(node, path, local, copy);
         if (rest || copy.children.length > 0) twin.add(copy);
       }
     };
     const loose = new THREE.Group();
+    loose.userData.thing = loose.id;
     visit(source, [], new THREE.Matrix4(), loose);
     const strict = rests.some(solidLoose);
     if (!usable || parts.length === 0 || rests.some(({ material }) => parts.some((part) => part.material === material))) return null;
@@ -4924,11 +4926,12 @@ export function makeCrowds({ renderer, scene, view, copyMaterial, swayed }) {
     if (old) return old;
     const whole = { place: 0, count: 0 };
     const side = { flip: part.mirrored === (m === 1) ? 1 : -1, whole, deep: stand(part.shape, deepOf(part.material), whole), head: null, laneAt: new Int32Array(CROWD_LANES), laneCount: new Int32Array(CROWD_LANES) };
+    side.deep.userData.thing = part.thing;
     depths.add(side.deep);
     part.sides[m] = side;
     return side;
   }
-  function makeRun({ node, shape, material }, shiny) {
+  function makeRun({ node, shape, material, thing }, shiny) {
     const shine = shiny ? { f0: { value: 1 }, f90: { value: 1 } } : null;
     const run = { mesh: null, shine, side: null, place: 0, count: 0 };
     const mesh = stand(shape, intoCrowd(copyMaterial(material, shine), data, crowdColorShader), run);
@@ -4947,6 +4950,7 @@ export function makeCrowds({ renderer, scene, view, copyMaterial, swayed }) {
       point(mesh, run.side.laneAt[lane], CROWD_CAST);
       shape.instanceCount = run.side.laneCount[lane];
     };
+    mesh.userData.thing = shiny ? -thing : thing;
     run.mesh = mesh;
     root.add(mesh);
     return run;
@@ -5634,6 +5638,282 @@ class Stage extends THREE.Scene {
   }
 }
 
+const LATER = new Error("later");
+const LATER_PATIENCE = 3000;
+const LATER_SPAN = 4;
+const REHEARSAL_SPAN = 30;
+
+const stageOf = (from) => (from === null ? "side" : from.isScene ? from.uuid : "flat");
+function formOf(target) {
+  if (target === null) return "screen";
+  const { format, type } = [target.texture].flat()[0];
+  return `${target.samples}/${format}/${type}/${target.depthBuffer}`;
+}
+
+// WHY: 初めて使うシェーダーをその場で描くと、リンクと GPU の用意を待って画面が止まる。新しく出た物だけを外して描き続け、裏で用意し終えてから見せる。外すと前のコマより減る物は、外さずに待つ。
+function makeBackstage(renderer, composer, render) {
+  const straight = renderer.renderBufferDirect;
+  const nowhere = new THREE.Vector4(0, 0, 0, 0);
+  const unused = new WeakMap();
+  const held = new Set();
+  const asked = new Set();
+  const missed = [];
+  let programs = null;
+  let trying = null;
+  let noting = false;
+  let hiding = false;
+  let skipping = false;
+  let slow = false;
+  let opened = 0;
+  let spent = 0;
+  let queue = [];
+  let warming = [];
+  let drawn = [];
+  let count = 0;
+  let before = [];
+  let left = [];
+  let leftBefore = [];
+  let ran = [];
+  let shut = [];
+  let inside = null;
+
+  function open(program) {
+    if (!unused.has(program)) return;
+    program.getUniforms = unused.get(program);
+    unused.delete(program);
+    opened += 1;
+  }
+  function watch() {
+    programs = renderer.info.programs;
+    programs.push = (program) => {
+      // WHY: 用意している間に最後の材質が捨てられると、プログラムも捨てられ、作り直すたびに待つ。
+      program.usedTimes += 1;
+      unused.set(program, program.getUniforms);
+      program.getUniforms = () => {
+        if (skipping) throw Object.assign(LATER, { program });
+        open(program);
+        return program.getUniforms();
+      };
+      return Array.prototype.push.call(programs, program);
+    };
+    queue = [];
+  }
+
+  function whoIs({ object, worn, material, from, target }) {
+    let top = object;
+    while (!top.userData.thing && top.parent && !top.parent.isScene) top = top.parent;
+    const [{ uuid, userData }] = [worn].flat();
+    const thing = top.userData.thing ?? (top === object ? uuid : top.uuid);
+    const spot = `${stageOf(from)}/${material === worn}/${formOf(target)}`;
+    return { thing, place: `${thing}/${uuid}@${spot}`, keys: [`${thing}@${spot}`, `${userData.kin ?? thing}@${spot}`] };
+  }
+  const named = (one) => (one.who ??= whoIs(one));
+  function tally(list) {
+    const sums = new Map();
+    for (const one of list) for (const key of named(one).keys) sums.set(key, (sums.get(key) ?? 0) + one.copies);
+    return sums;
+  }
+  function gone() {
+    if (left.length === 0) return [];
+    const [was, now, out, outBefore] = [before, drawn, left, leftBefore].map(tally);
+    const less = (key) => (now.get(key) ?? 0) < (was.get(key) ?? 0) && out.get(key) > (outBefore.get(key) ?? 0);
+    return left.filter(({ who }) => who.keys.some(less));
+  }
+  function setAside() {
+    const seen = new Set(before.map((one) => named(one).thing));
+    const late = composer.passes.filter((pass) => pass.enabled && !ran.includes(pass));
+    for (const one of missed) {
+      let entry = queue.find(({ program }) => program === one.program);
+      if (!entry) queue.push((entry = { ...one, names: new Set(), at: performance.now(), ready: false }));
+      const { thing, place } = named(one);
+      for (const name of one.stage === "flat" ? late : [seen.has(thing) ? place : thing]) {
+        entry.names.add(name);
+        held.add(name);
+      }
+    }
+  }
+  function giveBack({ who: { thing, place }, pass }) {
+    for (const name of [thing, place, pass]) {
+      held.delete(name);
+      for (const { names } of queue) names.delete(name);
+    }
+  }
+
+  function choose() {
+    const now = performance.now();
+    const ready = (one) => (one.ready ||= one.program.isReady());
+    const all = queue.every(ready);
+    const wanted = queue.filter(({ names }) => [...names].some((name) => asked.has(name)));
+    const first = wanted.filter((one) => (all || now - one.at > LATER_PATIENCE) && ready(one));
+    return first.length > 0 ? first : all ? [...queue] : [];
+  }
+  const full = () => (slow ? opened > 0 : spent > LATER_SPAN);
+  function outOfSight(...what) {
+    const began = performance.now();
+    renderer.state.scissor(nowhere);
+    renderer.state.setScissorTest(true);
+    try {
+      straight(...what);
+      return true;
+    } catch (error) {
+      if (error !== LATER) throw error;
+      return false;
+    } finally {
+      renderer.state.setScissorTest(false);
+      const took = performance.now() - began;
+      spent += took;
+      // WHY: WebKit は GPU の用意を次のシェーダーの使い始めで待たせるので、1 コマに 2 つ使うと止まる時間が足し算になる。
+      slow ||= took > LATER_SPAN * 2;
+    }
+  }
+  function warm(camera, from) {
+    const stage = stageOf(from);
+    const form = formOf(renderer.getRenderTarget());
+    for (const one of warming) {
+      if (one.stage !== stage || one.form !== form || full()) continue;
+      const { program, geometry, material, object, side, copies, start, length } = one;
+      const { drawRange } = geometry;
+      const kept = { side: material.side, shapes: geometry.instanceCount, objects: object.count, start: drawRange.start, count: drawRange.count };
+      const turned = material.transparent && side !== material.side;
+      open(program);
+      if (turned) Object.assign(material, { side, needsUpdate: true });
+      if (geometry.isInstancedBufferGeometry) geometry.instanceCount = copies;
+      if (object.isInstancedMesh) object.count = copies;
+      Object.assign(drawRange, { start, count: length });
+      try {
+        outOfSight(camera, one.from, geometry, material, object, one.group);
+      } finally {
+        if (turned) Object.assign(material, { side: kept.side, needsUpdate: true });
+        if (geometry.isInstancedBufferGeometry) geometry.instanceCount = kept.shapes;
+        if (object.isInstancedMesh) object.count = kept.objects;
+        Object.assign(drawRange, { start: kept.start, count: kept.count });
+      }
+    }
+    warming = warming.filter(({ program }) => unused.has(program));
+  }
+
+  function tryOut(camera, from, geometry, material, object, group) {
+    const empty = object.isInstancedMesh && object.count === 0 && object.instanceMatrix.count > 0;
+    skipping = opened > 0 && performance.now() > trying.until;
+    if (empty) object.count = 1;
+    if (!outOfSight(camera, from, geometry, material, object, group)) trying.left += 1;
+    if (empty) object.count = 0;
+  }
+  const copiesIn = (geometry, object) => (object.isInstancedMesh ? object.count : geometry.isInstancedBufferGeometry ? geometry.instanceCount : 1);
+  renderer.renderBufferDirect = (camera, from, geometry, material, object, group) => {
+    if (trying) {
+      tryOut(camera, from, geometry, material, object, group);
+      return;
+    }
+    if (!noting) {
+      straight(camera, from, geometry, material, object, group);
+      return;
+    }
+    const flat = from !== null && !from.isScene;
+    if (warming.length > 0 && !full()) warm(camera, from);
+    const copies = copiesIn(geometry, object);
+    if (copies === 0) return;
+    const worn = object.material;
+    const target = renderer.getRenderTarget();
+    let who = null;
+    if (hiding && held.size > 0 && !flat) {
+      who = whoIs({ object, worn, material, from, target });
+      const name = inside ?? [who.thing, who.place].find((one) => held.has(one));
+      if (name !== undefined) {
+        asked.add(name);
+        left.push({ who, copies, pass: inside });
+        return;
+      }
+    }
+    if (inside) return;
+    try {
+      straight(camera, from, geometry, material, object, group);
+    } catch (error) {
+      if (error !== LATER) throw error;
+      const { start, count: length } = geometry.drawRange;
+      missed.push({
+        program: error.program, stage: stageOf(from), form: formOf(target), from, target, geometry, material, worn, object, group,
+        side: material.side, copies, start, length, who,
+      });
+      return;
+    }
+    if (flat) return;
+    const one = (drawn[count] ??= { object: null, worn: null, material: null, from: null, target: null, copies: 0, who: null });
+    one.object = object;
+    one.worn = worn;
+    one.material = material;
+    one.from = from;
+    one.target = target;
+    one.copies = copies;
+    one.who = who;
+    count += 1;
+  };
+
+  function draw() {
+    count = missed.length = left.length = 0;
+    asked.clear();
+    shut = hiding ? composer.passes.filter((pass) => pass.enabled && held.has(pass)) : [];
+    for (const pass of shut) {
+      pass.enabled = false;
+      asked.add(pass);
+    }
+    try {
+      render();
+      for (inside of shut) if (inside.carries) inside.render(renderer, composer.writeBuffer, composer.readBuffer);
+    } finally {
+      if (inside) renderer.setRenderTarget(null);
+      inside = null;
+      for (const pass of shut) pass.enabled = true;
+      if (drawn.length > count) drawn.length = count;
+    }
+  }
+  function rehearse() {
+    opened = 0;
+    trying = { until: document.hidden ? Infinity : performance.now() + REHEARSAL_SPAN, left: 0 };
+    try {
+      render();
+      return trying.left === 0 ? 0 : programs.filter((program) => unused.has(program)).length;
+    } finally {
+      trying = null;
+      skipping = false;
+    }
+  }
+  function show(live) {
+    const again = programs !== renderer.info.programs;
+    if (again) watch();
+    queue = queue.filter(({ program }) => unused.has(program));
+    held.clear();
+    for (const { names } of queue) for (const name of names) held.add(name);
+    noting = true;
+    hiding = skipping = live && !again;
+    warming = hiding ? choose() : [];
+    opened = spent = 0;
+    try {
+      draw();
+      if (missed.length > 0) {
+        setAside();
+        draw();
+      }
+      const lost = gone();
+      if (missed.length > 0 || lost.length > 0) {
+        lost.forEach(giveBack);
+        skipping = false;
+        draw();
+      }
+    } finally {
+      noting = hiding = skipping = false;
+    }
+    if (!full()) for (const { program } of warming) open(program);
+    warming = [];
+    [before, drawn] = [drawn, before];
+    [leftBefore, left] = [left, leftBefore];
+    ran = composer.passes.filter((pass) => pass.enabled && !shut.includes(pass));
+    return asked.size === 0;
+  }
+  watch();
+  return { rehearse, show };
+}
+
 export function createLook(canvasHost, materials = {}, values) {
   const spec = lookOf(values);
   const shade = spec.shade;
@@ -5841,6 +6121,7 @@ export function createLook(canvasHost, materials = {}, values) {
   for (const [id, spec] of Object.entries(specs)) {
     const kind = Number(id);
     list[kind] = spec.material;
+    spec.material.userData.kin = `box${kind}`;
     if (spec.batched === false) continue;
     const mesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), spec.material, CAPACITY);
     mesh.castShadow = spec.casts === true;
@@ -6394,6 +6675,8 @@ export function createLook(canvasHost, materials = {}, values) {
   opticsPass.crowds = crowds;
   let crowding = true;
   let relay = false;
+  let backstage = null;
+  const backstageOf = (render) => (backstage ??= renderer.extensions.has("KHR_parallel_shader_compile") ? makeBackstage(renderer, composer, render) : null);
   let lastMeshes = [];
   let lastBoxes = [];
   const shapeBases = new Map();
@@ -6732,6 +7015,8 @@ export function createLook(canvasHost, materials = {}, values) {
       .replace("#include <premultiplied_alpha_fragment>", "#include <premultiplied_alpha_fragment>\n  gl_FragColor.a *= 1.0 - vBurstLook.x;");
   };
   const particles = new THREE.InstancedMesh(particleGeometry, particleMaterial, MAX_PARTICLES);
+  // WHY: 色の入れ物が無いうちは別のプログラムになり、始まりに用意した物が使われない。
+  particles.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(MAX_PARTICLES * 3), 3);
   particles.frustumCulled = false;
   particles.count = 0;
   scene.add(particles);
@@ -6873,6 +7158,7 @@ export function createLook(canvasHost, materials = {}, values) {
     const object = result.scene;
     object.traverse((node) => {
       if (!node.isMesh) return;
+      node.material.userData.kin = `mesh${id}`;
       node.castShadow = node.material.userData.shadow !== false;
       node.receiveShadow = true;
       node.frustumCulled = false;
@@ -7109,6 +7395,7 @@ export function createLook(canvasHost, materials = {}, values) {
           roughness: pbr?.[2] ?? roughness,
           side: twoSided ? THREE.DoubleSide : THREE.FrontSide,
         });
+        material.userData.kin = `mesh${id}`;
         const albedo = pbr?.[0] ?? base ?? 0xffffff;
         if (shade) godotTint(material.color, albedo);
         else material.color.setHex(albedo);
@@ -7377,7 +7664,7 @@ export function createLook(canvasHost, materials = {}, values) {
       if (n > 0) {
         markRange(particles.instanceMatrix, n * 16);
         markRange(particleLooks, n * 2);
-        if (particles.instanceColor) markRange(particles.instanceColor, n * 3);
+        markRange(particles.instanceColor, n * 3);
       }
     },
     // 板の粒 (kizu の draw_puff_value / draw_mote_value) とカメラ (mm)。場面の光 (setEnv) の後に呼ぶ。
@@ -7720,6 +8007,7 @@ export function createLook(canvasHost, materials = {}, values) {
     },
     // WHY: 描きながら 1 つずつリンクを待つと待ち時間が足し算になり、その間は頁も止まる。描かずに 1 コマ回して要る物を集め、一度に始める。
     async prepare(heard) {
+      const behind = backstageOf(() => this.render());
       const passes = [];
       const { renderBufferDirect } = renderer;
       renderer.renderBufferDirect = (camera, from, _geometry, material, object) => {
@@ -7756,11 +8044,24 @@ export function createLook(canvasHost, materials = {}, values) {
       // WHY: three.js は面の向きだけの違いではプログラムを選び直さないので、用意しない時と同じ物を描く時に選ばせる。
       for (const material of new Set(passes.flatMap(({ draws }) => draws.map((draw) => draw.material)))) material.needsUpdate = true;
       const { programs } = renderer.info;
+      const all = programs.length * 2;
       for (let ready = -1; ready < programs.length; ) {
         ready = programs.filter((program) => program.isReady()).length;
-        heard(ready, programs.length);
+        heard(ready, all);
         if (ready < programs.length) await new Promise((done) => setTimeout(done, 4));
       }
+      // WHY: 使い始めも 1 本ずつ GPU の用意を待つので、見えない所で小分けに済ませ、間で頁に戻る。
+      for (let left = behind?.rehearse() ?? 0; left > 0; left = behind.rehearse()) {
+        heard(all - left, all);
+        await new Promise((done) => setTimeout(done));
+      }
+      heard(all, all);
+    },
+    show(live) {
+      const behind = backstageOf(() => this.render());
+      if (behind) return behind.show(live);
+      this.render();
+      return true;
     },
     render() {
       if (relay) {

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Web の host が GPU に頼む物を Chrome と WebKit で見る: 縁ならしの倍率を GPU の持つ倍率から選ぶか、透明な画素の色を捨てる画像の読み方でも切り抜きの縁が黒くならないか、
-後から届いた glb が先に届いた glb と同じ絵になり、シェーダーを増やさないか、裏から透ける割合だけが違う材質がシェーダーを分け合うか。
+後から届いた glb が先に届いた glb と同じ絵になり、シェーダーを増やさないか、裏から透ける割合だけが違う材質がシェーダーを分け合うか、
+遊びの途中で初めて要るシェーダーを、画面を止めずに裏で用意し、できるまでその物だけを外して描くか。
 --png-dir <dir> で絵を残す。"""
 
 import math
@@ -33,6 +34,14 @@ def plate():
     return models.sheet(models.rich("plate"), [models.paint, models.surface, models.bumps, models.lamps], 0.5)
 
 
+def glass():
+    return models.sheet(models.look("glass", (0.8, 0.95, 1.0), 0.0, 0.2, baseColorTexture={"index": 0}, alphaMode="BLEND", doubleSided=True), [models.frost], 0.5)
+
+
+def parts():
+    return {"weak": leaf(0.2), "strong": leaf(0.45), "early": plate(), "late": plate(), "glass": glass()}
+
+
 def main():
     node = ["kugi", "exec", "--", "node"] if not os.environ.get("PLAYWRIGHT_CORE") and shutil.which("kugi") else ["node"]
     if subprocess.run([*node, "-e", "require(process.env.PLAYWRIGHT_CORE || 'playwright-core')"], cwd=ROOT, capture_output=True).returncode:
@@ -45,11 +54,11 @@ def main():
         (game / "kizu.toml").write_text((HERE / "kizu.toml").read_text().replace("../../kizu", "engine_kizu"))
         folder = game / "web/models"
         folder.mkdir()
-        for name, data in {"weak": leaf(0.2), "strong": leaf(0.45), "early": plate(), "late": plate()}.items():
+        for name, data in parts().items():
             (folder / f"{name}.glb").write_bytes(data)
         subprocess.run([ROOT / "kega", "_verify-build", game, "web-fast"], cwd=ROOT, check=True)
         out = [str(Path(sys.argv[sys.argv.index("--png-dir") + 1]).resolve())] if "--png-dir" in sys.argv else []
-        subprocess.run([*node, HERE / "browser.cjs", game / "web", *out], cwd=ROOT, check=True, timeout=120)
+        subprocess.run([*node, HERE / "browser.cjs", game / "web", *out], cwd=ROOT, check=True, timeout=300)
 
 
 if __name__ == "__main__":

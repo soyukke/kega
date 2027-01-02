@@ -75,7 +75,15 @@ async function open(browser, folder) {
 }
 
 async function choose(page, which) {
-  await page.keyboard.press(String.fromCharCode(97 + which));
+  const key = String.fromCharCode(97 + which);
+  await page.keyboard.press(key);
+  await page.evaluate(async () => {
+    do {
+      window.pump();
+      await new Promise((done) => setTimeout(done, 4));
+    } while (window.kegaSettled === false);
+  });
+  await page.keyboard.press(key);
 }
 
 async function shots(browser) {

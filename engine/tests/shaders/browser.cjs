@@ -54,7 +54,7 @@ async function test(name, launch) {
       await page.keyboard.press(String.fromCharCode(97 + i));
       const data = await page.evaluate(async () => {
         const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
-        await frame();
+        do await frame(); while (!window.kegaSettled);
         window.calls = 0;
         await frame();
         const c = Object.assign(document.createElement("canvas"), { width: 640, height: 360 });

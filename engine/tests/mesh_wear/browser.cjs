@@ -55,7 +55,7 @@ async function shoot(page, which) {
   const { pixels, ...made } = await page.evaluate(async () => {
     const frame = () => new Promise((done) => requestAnimationFrame(done));
     await frame();
-    await frame();
+    do await frame(); while (!window.kegaSettled);
     const copy = Object.assign(document.createElement("canvas"), { width: 640, height: 360 }).getContext("2d", { willReadFrequently: true });
     copy.fillRect(0, 0, 640, 360);
     for (const canvas of document.querySelectorAll("#stage canvas")) {
