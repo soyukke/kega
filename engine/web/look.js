@@ -244,11 +244,16 @@ const sunWay = (target, elevation, azimuth) => target.setFromSphericalCoords(1, 
 // 空から面に届く光 (環境マップの放射照度) と映り込み (環境マップの輝度) に、Look の sky_ambient・sky_reflect を掛ける。
 // 掛ける値は 1 ページで変わらないので、文字にして chunk に埋める (既定の値なら元の chunk のまま)。
 const LIGHTS_FRAGMENT_MAPS = THREE.ShaderChunk.lights_fragment_maps;
-const LIGHTS_FRAGMENT_BEGIN = THREE.ShaderChunk.lights_fragment_begin;
+const LIGHTS_FRAGMENT_BEGIN = litLamps(THREE.ShaderChunk.lights_fragment_begin);
 const LIGHTS_PARS_BEGIN = THREE.ShaderChunk.lights_pars_begin;
 function glslNumber(x) {
   const text = Number(x).toPrecision(9);
   return text.includes(".") || text.includes("e") ? text : `${text}.0`;
+}
+// WHY: 灯りの数が変わると材質を全部作り直すので、ゲームは消えた灯りも残す。光の届かない点とスポットの計算は画素ごとに飛ばす。
+function litLamps(chunk) {
+  const sun = chunk.indexOf("#if ( NUM_DIR_LIGHTS > 0 )");
+  return swapped(chunk.slice(0, sun), "\t\tRE_Direct(", "\t\tif ( directLight.visible ) RE_Direct(") + chunk.slice(sun);
 }
 function skyLightChunk(ambient, reflect, fill) {
   let chunk = LIGHTS_FRAGMENT_MAPS;
@@ -783,6 +788,42 @@ function physicalChunks(spec, sun) {
     #else
       gl_FragColor.rgb = mix(gl_FragColor.rgb, fogColor, fogFactor);
     #endif`);
+}
+
+// WHY: 日の影の縁は 4x4 点の重み付きの平均で、影の地図を 1 点ずつ 16 回読んで比べると電話の GPU には重い。奥行きの絵なら GPU が 4 点をまとめて比べて混ぜるので、4 回読めば同じ値になる。
+const SUN_DEPTH = `
+		float getShadow( highp sampler2DShadow shadowMap, vec2 shadowMapSize, float shadowBias, float shadowRadius, vec4 shadowCoord ) {
+			vec3 at = shadowCoord.xyz / shadowCoord.w;
+			at.z += shadowBias;
+			if ( at.x < 0.0 || at.x > 1.0 || at.y < 0.0 || at.y > 1.0 || at.z > 1.0 ) return 1.0;
+			vec2 f = fract( at.xy * shadowMapSize + 0.5 );
+			vec2 w0 = 2.0 - f;
+			vec2 w1 = 1.0 + f;
+			vec2 p0 = at.xy + ( 1.0 / w0 - 1.0 - f ) / shadowMapSize;
+			vec2 p1 = at.xy + ( 1.0 + f / w1 - f ) / shadowMapSize;
+			return (
+				w0.y * ( w0.x * textureLod( shadowMap, vec3( p0, at.z ), 0.0 ) + w1.x * textureLod( shadowMap, vec3( p1.x, p0.y, at.z ), 0.0 ) ) +
+				w1.y * ( w0.x * textureLod( shadowMap, vec3( p0.x, p1.y, at.z ), 0.0 ) + w1.x * textureLod( shadowMap, vec3( p1, at.z ), 0.0 ) )
+			) / 9.0;
+		}`;
+const sunByDepth = (spec) => !spec.physical && spec.near <= 0 && spec.canopy <= 0;
+function sunDepthChunks() {
+  const chunks = THREE.ShaderChunk;
+  for (const name of ["shadowmap_pars_fragment", "shadowmask_pars_fragment", "lights_fragment_begin"]) chunks[name] = swapped(chunks[name], "directionalShadowMap", "kegaSunDepth");
+  const line = "uniform sampler2D kegaSunDepth[ NUM_DIR_LIGHT_SHADOWS ];";
+  chunks.shadowmap_pars_fragment = swapped(chunks.shadowmap_pars_fragment, line, `${line.replace("sampler2D", "highp sampler2DShadow")}${SUN_DEPTH}`);
+}
+function shareSunDepth(lights) {
+  const value = lights.map(({ shadow }) => {
+    const { x, y } = shadow.mapSize;
+    const depthTexture = new THREE.DepthTexture(x, y);
+    depthTexture.minFilter = depthTexture.magFilter = THREE.LinearFilter;
+    depthTexture.compareFunction = THREE.LessEqualCompare;
+    shadow.map = new THREE.WebGLRenderTarget(x, y, { minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, depthTexture });
+    shadow.camera.updateProjectionMatrix();
+    return depthTexture;
+  });
+  for (const { uniforms } of [{ uniforms: THREE.UniformsLib }, ...Object.values(THREE.ShaderLib)]) (uniforms.lights ?? uniforms).kegaSunDepth = { value };
 }
 
 function nearSunGlsl(spec) {
@@ -1409,11 +1450,40 @@ const BEHIND_READS = `
   }
 `;
 
+// WHY: 仕上げの段まで縁ならしの倍率の絵に描くと、電話の GPU は 1 段ごとに何倍もの画素を読み書きして間に合わない。倍率を持つのは 3D を描く stage だけにし、段は 1 倍の絵 2 枚を行き来する。
+class Composer extends EffectComposer {
+  constructor(renderer, stage, deep) {
+    super(renderer, new THREE.WebGLRenderTarget(1, 1, { type: stage.texture.type, depthBuffer: false }));
+    this.stage = stage;
+    this.deep = deep;
+  }
+  setSize(width, height) {
+    super.setSize(width, height);
+    this.stage.setSize(this.renderTarget1.width, this.renderTarget1.height);
+  }
+  render() {
+    const { renderer, stage, deep } = this;
+    const before = renderer.getRenderTarget();
+    const line = this.passes.filter(({ enabled }) => enabled);
+    // WHY: three.js は奥行きも 1 倍へ写す。誰も読まない時は写させず、捨てさせる。
+    renderer.properties.get(stage).__ignoreDepthValues = !deep;
+    this.readBuffer = stage;
+    for (const pass of line) {
+      this.writeBuffer = pass.target ?? (this.readBuffer === this.renderTarget1 ? this.renderTarget2 : this.renderTarget1);
+      pass.renderToScreen = pass === line.at(-1);
+      pass.render(renderer, this.writeBuffer, this.readBuffer);
+      if (pass.needsSwap) this.readBuffer = this.writeBuffer;
+    }
+    renderer.setRenderTarget(before);
+  }
+}
+
+// WHY: 縁ならしの倍率が無いと、読む絵と描く絵が同じになって GPU が断る。その時だけ、別の絵へ写してから描き足す。
 class BehindPass extends Pass {
-  constructor(scene, view, depth) {
+  constructor(scene, view, depth, stage) {
     super();
     this.enabled = false;
-    this.carries = true;
+    this.target = stage.samples > 0 ? stage : stage.clone();
     this.scene = scene;
     this.view = view;
     this.uniforms = {
@@ -1429,6 +1499,7 @@ class BehindPass extends Pass {
   }
   setSize(width, height) {
     this.uniforms.kegaBehindSize.value.set(width, height);
+    this.target.setSize(width, height);
   }
   render(renderer, writeBuffer, readBuffer) {
     const { scene, view, uniforms } = this;
@@ -1446,7 +1517,7 @@ class BehindPass extends Pass {
     renderer.autoClear = false;
     renderer.setRenderTarget(writeBuffer);
     renderer.clear(false, true, false);
-    this.copy.render(renderer);
+    if (readBuffer !== writeBuffer) this.copy.render(renderer);
     view.layers.set(BEHIND_LAYER);
     renderer.render(scene, view);
     view.layers.mask = layers;
@@ -1752,9 +1823,42 @@ const glowMended = (cap) => /* glsl */ `
   }
 `;
 
+// WHY: 元のままの render は、にじみを元の絵に足すために、縁ならしの倍率の絵をもう一度読み書きする。光の絵だけを作り、足すのは仕上げの段に任せる。
+class BloomPass extends UnrealBloomPass {
+  constructor(...asked) {
+    super(...asked);
+    for (const target of [this.renderTargetBright, ...this.renderTargetsHorizontal, ...this.renderTargetsVertical]) target.depthBuffer = false;
+  }
+  get glow() {
+    return this.renderTargetsHorizontal[0].texture;
+  }
+  draw(renderer, material, target) {
+    this.fsQuad.material = material;
+    renderer.setRenderTarget(target);
+    this.fsQuad.render(renderer);
+    return target.texture;
+  }
+  render(renderer, writeBuffer, readBuffer) {
+    const { highPassUniforms: picked, compositeMaterial: sum } = this;
+    picked.tDiffuse.value = readBuffer.texture;
+    picked.luminosityThreshold.value = this.threshold;
+    let light = this.draw(renderer, this.materialHighPassFilter, this.renderTargetBright);
+    for (let i = 0; i < this.nMips; i += 1) {
+      const blur = this.separableBlurMaterials[i];
+      for (const [direction, target] of [[UnrealBloomPass.BlurDirectionX, this.renderTargetsHorizontal[i]], [UnrealBloomPass.BlurDirectionY, this.renderTargetsVertical[i]]]) {
+        blur.uniforms.colorTexture.value = light;
+        blur.uniforms.direction.value = direction;
+        light = this.draw(renderer, blur, target);
+      }
+    }
+    sum.uniforms.bloomStrength.value = this.strength;
+    sum.uniforms.bloomRadius.value = this.radius;
+    sum.uniforms.bloomTintColors.value = this.bloomTintColors;
+    this.draw(renderer, sum, this.renderTargetsHorizontal[0]);
+  }
+}
+
 function mendGlow(bloom, cap) {
-  // WHY: three.js の足し算は alpha (強さ x 段の重みの和 3) をもう一度掛けるので、そのままだとにじみが強さの 2 乗で効き、Mac・Windows と合わない。
-  bloom.blendMaterial.premultipliedAlpha = true;
   const filter = bloom.materialHighPassFilter;
   filter.fragmentShader = filter.fragmentShader
     .replace("void main()", `${glowMended(cap)}\nvoid main()`)
@@ -1786,16 +1890,13 @@ function softGlow(bloom, glow) {
       }`,
   });
   bloom.compositeMaterial.uniforms.bloomFactors.value = glow.levels.slice(0, bloom.nMips);
-  bloom.blendMaterial.colorWrite = false;
 }
 
 // UnrealBloomPass の段を 5 から stages まで増やす (半径は 3, 5, .. と 2 ずつ。Mac と Windows の blur_pass と同じ)。大きさは addPass の setSize が決める。
 function widenGlow(bloom, stages) {
   for (let i = bloom.nMips; i < stages; i += 1) {
     for (const list of [bloom.renderTargetsHorizontal, bloom.renderTargetsVertical]) {
-      const target = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType });
-      target.texture.generateMipmaps = false;
-      list.push(target);
+      list.push(new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, depthBuffer: false }));
     }
     bloom.separableBlurMaterials.push(bloom.getSeperableBlurMaterial(3 + 2 * i));
   }
@@ -1869,7 +1970,7 @@ class GlowOverPass extends Pass {
   }
   render(renderer, writeBuffer, readBuffer) {
     this.material.uniforms.tDiffuse.value = readBuffer.texture;
-    this.material.uniforms.tGlow.value = this.bloom.renderTargetsHorizontal[0].texture;
+    this.material.uniforms.tGlow.value = this.bloom.glow;
     this.material.uniforms.exposure.value = renderer.toneMappingExposure;
     renderer.setRenderTarget(this.renderToScreen ? null : writeBuffer);
     this.fsQuad.render(renderer);
@@ -2426,13 +2527,18 @@ ${proceduralSkyGlsl({ sky: { ...spec, curve: spec.curve }, procedural }, sun.clo
 }
 
 // 仕上げ: 四隅を暗くし、暗い所に色を足す (光の計算の後、表示の色に直す前に掛ける)。
+const FINISH_PARS = `
+  uniform float vignette;
+  uniform vec3 lift;
+  vec3 finished(vec3 color, vec2 at) {
+    color += lift * (1.0 - smoothstep(0.0, 0.5, dot(color, vec3(0.2126, 0.7152, 0.0722))));
+    vec2 q = at - 0.5;
+    return color * (1.0 - vignette * smoothstep(0.25, 0.85, dot(q, q) * 2.0));
+  }`;
+const finishUniforms = (spec) => ({ vignette: { value: spec.vignette ?? 0 }, lift: { value: new THREE.Vector3(...(spec.lift ?? [0, 0, 0])) } });
 function finishPass(spec) {
   return new ShaderPass({
-    uniforms: {
-      tDiffuse: { value: null },
-      vignette: { value: spec.vignette ?? 0 },
-      lift: { value: new THREE.Vector3(...(spec.lift ?? [0, 0, 0])) },
-    },
+    uniforms: { tDiffuse: { value: null }, ...finishUniforms(spec) },
     vertexShader: `
       varying vec2 vUv;
       void main() {
@@ -2441,31 +2547,39 @@ function finishPass(spec) {
       }`,
     fragmentShader: `
       uniform sampler2D tDiffuse;
-      uniform float vignette;
-      uniform vec3 lift;
       varying vec2 vUv;
+      ${FINISH_PARS}
       void main() {
         vec4 texel = texture2D(tDiffuse, vUv);
-        vec3 color = texel.rgb;
-        color += lift * (1.0 - smoothstep(0.0, 0.5, dot(color, vec3(0.2126, 0.7152, 0.0722))));
-        vec2 q = vUv - 0.5;
-        color *= 1.0 - vignette * smoothstep(0.25, 0.85, dot(q, q) * 2.0);
-        gl_FragColor = vec4(color, texel.a);
+        gl_FragColor = vec4(finished(texel.rgb, vUv), texel.a);
       }`,
   });
 }
 
 const edged = (finish) => finish !== null && (finish.vignette !== 0 || finish.lift.some((x) => x !== 0));
 
-// WHY: 鮮やかさと明暗の差は、Mac・Windows の graded と同じく表示の色に直した後に掛ける (光の強さに掛けると、暗い所が 0 に切れて絵が変わる)。
-function outputPass(finish) {
+function outputPass(finish, glow) {
   const pass = new OutputPass();
-  if (finish === null || (finish.saturation === 1 && finish.contrast === 1)) return pass;
-  pass.material.fragmentShader = pass.material.fragmentShader.replace(/}\s*$/, `
+  const { material } = pass;
+  const read = "gl_FragColor = texture2D( tDiffuse, vUv );";
+  if (glow) {
+    material.uniforms.tGlow = { value: glow };
+    material.fragmentShader = swapped(material.fragmentShader, "void main() {", "uniform sampler2D tGlow;\nvoid main() {");
+    material.fragmentShader = swapped(material.fragmentShader, read, `${read}\ngl_FragColor += texture2D( tGlow, vUv );`);
+  }
+  if (edged(finish)) {
+    Object.assign(material.uniforms, finishUniforms(finish));
+    material.fragmentShader = swapped(material.fragmentShader, "void main() {", `${FINISH_PARS}\nvoid main() {`);
+    material.fragmentShader = swapped(material.fragmentShader, "// tone mapping", "gl_FragColor.rgb = finished( gl_FragColor.rgb, vUv );");
+  }
+  // WHY: 鮮やかさと明暗の差は、Mac・Windows の graded と同じく表示の色に直した後に掛ける (光の強さに掛けると、暗い所が 0 に切れて絵が変わる)。
+  if (finish !== null && (finish.saturation !== 1 || finish.contrast !== 1)) {
+    material.fragmentShader = material.fragmentShader.replace(/}\s*$/, `
       float luma = dot(gl_FragColor.rgb, vec3(0.2126, 0.7152, 0.0722));
       vec3 color = mix(vec3(luma), gl_FragColor.rgb, ${glslFloat(finish.saturation)});
       gl_FragColor.rgb = clamp((color - 0.18) * ${glslFloat(finish.contrast)} + 0.18, 0.0, 1.0);
     }`);
+  }
   return pass;
 }
 
@@ -3828,8 +3942,9 @@ class OpticsPass extends Pass {
               if (radius > 0.35 || length(velocity) > 0.5) {
                 vec3 acc = col;
                 float total = 1.0;
-                for (int tap = 0; tap < 24; tap++) {
-                  float t = (float(tap) + 0.5) / 24.0;
+                int taps = length(velocity) > 0.5 ? 24 : int(clamp(ceil(radius * radius * 2.0), 8.0, 24.0));
+                for (int tap = 0; tap < taps; tap++) {
+                  float t = (float(tap) + 0.5) / float(taps);
                   float angle = float(tap) * 2.39996323;
                   vec2 disk = vec2(cos(angle), sin(angle)) * (sqrt(t) * radius);
                   float time = fract(float(tap) * (7.0 / 24.0) + 0.5 / 24.0) - 0.5;
@@ -5778,9 +5893,21 @@ function makeBackstage(renderer, composer, render) {
       slow ||= took > LATER_SPAN * 2;
     }
   }
+  // WHY: 描いている絵を読む段を描くと、全部を切り落とす慣らし描きでも GPU が断る。
+  function unread({ uniforms = {} }, target, draws) {
+    const own = Object.values(uniforms).filter(({ value }) => value && (value === target?.texture || value === target?.depthTexture));
+    const kept = own.map(({ value }) => value);
+    for (const uniform of own) uniform.value = null;
+    try {
+      draws();
+    } finally {
+      own.forEach((uniform, k) => (uniform.value = kept[k]));
+    }
+  }
   function warm(camera, from) {
     const stage = stageOf(from);
-    const form = formOf(renderer.getRenderTarget());
+    const target = renderer.getRenderTarget();
+    const form = formOf(target);
     for (const one of warming) {
       if (one.stage !== stage || one.form !== form || full()) continue;
       const { program, geometry, material, object, side, copies, start, length } = one;
@@ -5793,7 +5920,7 @@ function makeBackstage(renderer, composer, render) {
       if (object.isInstancedMesh) object.count = copies;
       Object.assign(drawRange, { start, count: length });
       try {
-        outOfSight(camera, one.from, geometry, material, object, one.group);
+        unread(material, target, () => outOfSight(camera, one.from, geometry, material, object, one.group));
       } finally {
         if (turned) Object.assign(material, { side: kept.side, needsUpdate: true });
         if (geometry.isInstancedBufferGeometry) geometry.instanceCount = kept.shapes;
@@ -5801,6 +5928,28 @@ function makeBackstage(renderer, composer, render) {
         Object.assign(drawRange, { start: kept.start, count: kept.count });
       }
     }
+    warming = warming.filter(({ program }) => unused.has(program));
+  }
+
+  // WHY: 縁ならしの倍率の違う絵へ描く段は、ほかの段に混ぜて慣らしても GPU の用意が別になるので、自分の描き先で慣らす。
+  function warmApart() {
+    const { autoClear } = renderer;
+    renderer.autoClear = false;
+    for (const { stage, target, object, material, camera } of warming) {
+      if (stage !== "flat" || full()) continue;
+      const worn = object.material;
+      object.material = material;
+      trying = { until: Infinity, left: 0 };
+      renderer.setRenderTarget(target);
+      try {
+        unread(material, target, () => renderer.render(object, camera));
+      } finally {
+        trying = null;
+        object.material = worn;
+        renderer.setRenderTarget(null);
+      }
+    }
+    renderer.autoClear = autoClear;
     warming = warming.filter(({ program }) => unused.has(program));
   }
 
@@ -5844,7 +5993,7 @@ function makeBackstage(renderer, composer, render) {
       if (error !== LATER) throw error;
       const { start, count: length } = geometry.drawRange;
       missed.push({
-        program: error.program, stage: stageOf(from), form: formOf(target), from, target, geometry, material, worn, object, group,
+        program: error.program, stage: stageOf(from), form: formOf(target), camera, from, target, geometry, material, worn, object, group,
         side: material.side, copies, start, length, who,
       });
       return;
@@ -5871,7 +6020,7 @@ function makeBackstage(renderer, composer, render) {
     }
     try {
       render();
-      for (inside of shut) if (inside.carries) inside.render(renderer, composer.writeBuffer, composer.readBuffer);
+      for (inside of shut) if (inside.target) inside.render(renderer, inside.target, composer.readBuffer);
     } finally {
       if (inside) renderer.setRenderTarget(null);
       inside = null;
@@ -5915,6 +6064,7 @@ function makeBackstage(renderer, composer, render) {
     } finally {
       noting = hiding = skipping = false;
     }
+    warmApart();
     if (!full()) for (const { program } of warming) open(program);
     warming = [];
     [before, drawn] = [drawn, before];
@@ -5929,7 +6079,7 @@ function makeBackstage(renderer, composer, render) {
 export function createLook(canvasHost, materials = {}, values) {
   const spec = lookOf(values);
   const shade = spec.shade;
-  const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true, powerPreference: "high-performance" });
+  const renderer = new THREE.WebGLRenderer({ depth: false, stencil: false, preserveDrawingBuffer: true, powerPreference: "high-performance" });
   if (GAME_SURFACE || GAME_POST) {
     renderer.debug.onShaderError = (gl, program, vert, frag) => {
       const source = gl.getShaderSource(frag);
@@ -5966,6 +6116,7 @@ export function createLook(canvasHost, materials = {}, values) {
   godotShadeChunks(spec, sun);
   forestChunks(spec);
   physicalChunks(spec, sun);
+  if (sunByDepth(spec)) sunDepthChunks();
   // 直線の霞と指数の霞は色を共有し、フレームごとの濃さ (kizu の set_fog_density) で scene.fog を差し替える。
   const linearFog = new THREE.Fog(spec.fog.color, spec.fog.near, spec.fog.far);
   const expFog = new THREE.FogExp2(spec.fog.color, spec.fog.density);
@@ -6086,6 +6237,7 @@ export function createLook(canvasHost, materials = {}, values) {
     });
     scene.add(farLight, farLight.target);
   }
+  if (sunByDepth(spec)) shareSunDepth(farLight ? [light, farLight] : [light]);
 
   function followShadow(source, x, y, z, texel, distance) {
     const along = Math.round((x * shadowRight.x + z * shadowRight.z) / texel) * texel;
@@ -6175,10 +6327,11 @@ export function createLook(canvasHost, materials = {}, values) {
   // WHY: Compatibility は 3D の光の強さを 10 bit に丸めて使うので、半精度の小数で持つと丸めの境目の値が 1 つずれる (32 bit で持つ)。
   const strong = spec.compat ? THREE.FloatType : THREE.HalfFloatType;
   const opticsPass = new OpticsPass(scene, view, sunUnit);
-  const behindPass = new BehindPass(scene, view, opticsPass.depth);
   const samples = msaaSamples(renderer, spec.msaa, spec.compat);
   const addScale = !spec.compat ? 0 : spec.glow.mode > 0 && spec.glow.intensity > 0 ? 0.25 : compatAdjusts(spec) ? 1 : 0;
-  const composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(1, 1, { type: strong, samples, depthTexture: addScale > 0 ? new THREE.DepthTexture(1, 1) : null }));
+  const stage = new THREE.WebGLRenderTarget(1, 1, { type: strong, samples, depthTexture: addScale > 0 ? new THREE.DepthTexture(1, 1) : null });
+  const behindPass = new BehindPass(scene, view, opticsPass.depth, stage);
+  const composer = new Composer(renderer, stage, addScale > 0);
   composer.addPass(new RenderPass(scene, view));
   const addCodes = new AddCodesPass(scene, view, addScale, samples);
   if (addScale > 0) composer.addPass(addCodes);
@@ -6190,13 +6343,12 @@ export function createLook(canvasHost, materials = {}, values) {
   }
   const soft = !spec.compat && spec.glow.mode > 0;
   const godot = soft && spec.glow.style === 1 ? new GodotGlowPass(spec.glow, spec.white > 0 ? spec.white * 0.6 * 1.8 : 1) : null;
-  const bloom = spec.compat || godot ? null : new UnrealBloomPass(new THREE.Vector2(1, 1), soft ? spec.glow.intensity : spec.bloom.strength, spec.bloom.radius, spec.bloom.threshold);
+  const bloom = spec.compat || godot ? null : new BloomPass(new THREE.Vector2(1, 1), soft ? spec.glow.intensity : spec.bloom.strength, spec.bloom.radius, spec.bloom.threshold);
   if (bloom && soft) softGlow(bloom, spec.glow);
   else if (bloom) mendGlow(bloom, spec.glow.cap);
   if (!spec.compat) {
     composer.addPass(godot ?? bloom);
-    if (edged(spec.finish)) composer.addPass(finishPass(spec.finish));
-    composer.addPass(outputPass(spec.finish));
+    composer.addPass(outputPass(spec.finish, soft ? null : bloom.glow));
   }
   if (godot && spec.glow.mode === 1) composer.addPass(new GodotGlowOverPass(godot, byWhite(spec)));
   else if (soft && !godot) composer.addPass(new GlowOverPass(bloom, spec.glow.mode, byWhite(spec)));
