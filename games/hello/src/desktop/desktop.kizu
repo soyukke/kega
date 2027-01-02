@@ -128,6 +128,36 @@ pub fn layout(log: []u8, shown: i64, aspect: i64) -> void {
     engine::close_words(var texts);
 }
 
+pub fn layout_batch(path: []u8) -> engine::PlayError!bool {
+    var content = try std::fs::read_file_alloc(std::io::blocking(), std::mem::page_allocator(), path, std::mem::Limit::Unlimited);
+    defer content.deinit(std::mem::page_allocator());
+    let body = content.as_bytes();
+    var app = game::new_app(false);
+    var texts = words();
+    let assets = assets();
+    var widths = engine::new_text_widths();
+    engine::measure_widths(var widths, texts, assets);
+    var pos = 0;
+    var count = 0;
+    while true {
+        let job = engine::layout_next_job(body, pos);
+        if !job.ok {
+            break;
+        }
+        pos = job.next;
+        engine::layout_batch_item(job.index);
+        game::init_app(var app, false);
+        game::app_event(var app, engine::event_aspect(), job.aspect, 0, 0);
+        game::app_still(var app, 0, job.log, job.tick);
+        game::app_frame(var app, 0);
+        engine::layout_report_widths(app.frame.overlay, widths, cast<f64>(job.aspect), texts);
+        count = count + 1;
+    }
+    engine::layout_batch_done(count);
+    engine::close_words(var texts);
+    return true;
+}
+
 pub fn card(path: []u8) -> bool {
     var frame = engine::new_frame();
     engine::text_card(var frame.overlay, cast<f64>(engine::stage_aspect()));
