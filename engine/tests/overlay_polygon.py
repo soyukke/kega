@@ -33,8 +33,12 @@ def check_luau_reach():
     rule = json.loads((ROOT / "engine/rules/game-no-alloc-ir.json").read_text())
     ir = """fn hello::game::draw() -> void {
   call.hello::engine::grow_overlay
+  call.hello::engine::grow_scene
 }
 fn hello::engine::grow_overlay() -> bool {
+  call.hello::engine::allocate
+}
+fn hello::engine::grow_scene() -> bool {
   call.hello::engine::allocate
 }
 fn hello::engine::allocate() -> Allocator {

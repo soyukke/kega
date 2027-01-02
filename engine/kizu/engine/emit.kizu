@@ -83,7 +83,7 @@ fn cmd_put(var words: []i32, var pos: i64, var overflow: bool, v: i32) -> void {
     }
 }
 
-fn estimate_frame_words(var frame: Frame) -> i64 {
+fn estimate_frame_words(frame: Frame) -> i64 {
     var total: i64 = 256;
     total = total + frame.scene.count * 20;
     total = total + frame.scene.models * 12;
@@ -125,7 +125,7 @@ fn pack_arg(o: Overlay, at: i64, var words: []i32, var pos: i64, var overflow: b
     cmd_put(var words, var pos, var overflow, arg.extra);
 }
 
-fn pack_scene(var scene: Scene, var words: []i32, var pos: i64, var overflow: bool) -> void {
+fn pack_scene(scene: Scene, var words: []i32, var pos: i64, var overflow: bool) -> void {
     if scene.shapes_lost > 0 {
         cmd_put(var words, var pos, var overflow, 1);
         cmd_put(var words, var pos, var overflow, cast<i32>(scene.shapes_lost));
@@ -134,6 +134,8 @@ fn pack_scene(var scene: Scene, var words: []i32, var pos: i64, var overflow: bo
         cmd_put(var words, var pos, var overflow, 2);
         cmd_put(var words, var pos, var overflow, cast<i32>(scene.count));
         for 0..scene.count |i| {
+            let page = scene_page(scene, i);
+            let slot = scene_slot(i);
             let surf = shape_surfaced(scene, i);
             let add = shape_adding(scene, i);
             var fl: i32 = 0;
@@ -144,26 +146,26 @@ fn pack_scene(var scene: Scene, var words: []i32, var pos: i64, var overflow: bo
                 fl = fl | 2;
             }
             cmd_put(var words, var pos, var overflow, fl);
-            cmd_put(var words, var pos, var overflow, scene.x[i]);
-            cmd_put(var words, var pos, var overflow, scene.y[i]);
-            cmd_put(var words, var pos, var overflow, scene.z[i]);
-            cmd_put(var words, var pos, var overflow, scene.w[i]);
-            cmd_put(var words, var pos, var overflow, scene.h[i]);
-            cmd_put(var words, var pos, var overflow, scene.d[i]);
-            cmd_put(var words, var pos, var overflow, scene.yaw[i]);
-            cmd_put(var words, var pos, var overflow, scene.pitch[i]);
-            cmd_put(var words, var pos, var overflow, scene.roll[i]);
-            cmd_put(var words, var pos, var overflow, cast<i32>(scene.color[i]));
-            cmd_put(var words, var pos, var overflow, scene.material[i]);
-            cmd_put(var words, var pos, var overflow, scene.shape[i]);
-            cmd_put(var words, var pos, var overflow, scene.alpha[i]);
+            cmd_put(var words, var pos, var overflow, page.x[slot]);
+            cmd_put(var words, var pos, var overflow, page.y[slot]);
+            cmd_put(var words, var pos, var overflow, page.z[slot]);
+            cmd_put(var words, var pos, var overflow, page.w[slot]);
+            cmd_put(var words, var pos, var overflow, page.h[slot]);
+            cmd_put(var words, var pos, var overflow, page.d[slot]);
+            cmd_put(var words, var pos, var overflow, page.yaw[slot]);
+            cmd_put(var words, var pos, var overflow, page.pitch[slot]);
+            cmd_put(var words, var pos, var overflow, page.roll[slot]);
+            cmd_put(var words, var pos, var overflow, cast<i32>(page.color[slot]));
+            cmd_put(var words, var pos, var overflow, page.material[slot]);
+            cmd_put(var words, var pos, var overflow, page.shape[slot]);
+            cmd_put(var words, var pos, var overflow, page.alpha[slot]);
             if surf {
-                cmd_put(var words, var pos, var overflow, scene.srough[i]);
-                cmd_put(var words, var pos, var overflow, scene.sspecular[i]);
+                cmd_put(var words, var pos, var overflow, page.srough[slot]);
+                cmd_put(var words, var pos, var overflow, page.sspecular[slot]);
                 cmd_put(var words, var pos, var overflow, cast<i32>(shape_fresnel(scene, i)));
             }
             if add {
-                cmd_put(var words, var pos, var overflow, scene.sblend[i]);
+                cmd_put(var words, var pos, var overflow, page.sblend[slot]);
             }
         }
     }
@@ -232,18 +234,20 @@ fn pack_scene(var scene: Scene, var words: []i32, var pos: i64, var overflow: bo
         cmd_put(var words, var pos, var overflow, 7);
         cmd_put(var words, var pos, var overflow, cast<i32>(scene.meshes));
         for 0..scene.meshes |i| {
-            let b = i * 9;
-            cmd_put(var words, var pos, var overflow, scene.gid[i]);
-            cmd_put(var words, var pos, var overflow, scene.gx[i]);
-            cmd_put(var words, var pos, var overflow, scene.gy[i]);
-            cmd_put(var words, var pos, var overflow, scene.gz[i]);
+            let page = scene_page(scene, i);
+            let slot = scene_slot(i);
+            let b = slot * 9;
+            cmd_put(var words, var pos, var overflow, page.gid[slot]);
+            cmd_put(var words, var pos, var overflow, page.gx[slot]);
+            cmd_put(var words, var pos, var overflow, page.gy[slot]);
+            cmd_put(var words, var pos, var overflow, page.gz[slot]);
             for 0..9 |k| {
-                cmd_put(var words, var pos, var overflow, scene.gbasis[b + k]);
+                cmd_put(var words, var pos, var overflow, page.gbasis[b + k]);
             }
-            cmd_put(var words, var pos, var overflow, scene.gscale[i]);
-            cmd_put(var words, var pos, var overflow, cast<i32>(scene.gcolor[i]));
-            cmd_put(var words, var pos, var overflow, scene.gglow[i]);
-            cmd_put(var words, var pos, var overflow, scene.gspecular[i]);
+            cmd_put(var words, var pos, var overflow, page.gscale[slot]);
+            cmd_put(var words, var pos, var overflow, cast<i32>(page.gcolor[slot]));
+            cmd_put(var words, var pos, var overflow, page.gglow[slot]);
+            cmd_put(var words, var pos, var overflow, page.gspecular[slot]);
             cmd_put(var words, var pos, var overflow, cast<i32>(mesh_fresnel(scene, i)));
         }
     }
@@ -591,7 +595,7 @@ fn pack_sound(var sound: Sound, var words: []i32, var pos: i64, var overflow: bo
 fn pack_frame(var frame: Frame, var words: []i32) -> i64 {
     var pos: i64 = 0;
     var overflow = false;
-    pack_scene(var frame.scene, var words, var pos, var overflow);
+    pack_scene(read_only<Scene>(var frame.scene), var words, var pos, var overflow);
     pack_overlay(read_only<Overlay>(var frame.overlay), var words, var pos, var overflow);
     pack_sound(var frame.sound, var words, var pos, var overflow);
     cmd_put(var words, var pos, var overflow, 26);
@@ -625,7 +629,7 @@ pub fn emit_frame(var frame: Frame) -> void {
         }
     }
     if frame.cmd_mode == 1 {
-        let need = estimate_frame_words(var frame);
+        let need = estimate_frame_words(read_only<Frame>(var frame));
         if need > 0 and need <= 2147483647 {
             let allocator = mem::page_allocator();
             var buf = array::new_alloc<i32>(allocator);
@@ -667,7 +671,7 @@ pub fn emit_frame(var frame: Frame) -> void {
             }
         }
     }
-    emit_scene(frame.scene);
+    emit_scene(read_only<Scene>(var frame.scene));
     emit_overlay(read_only<Overlay>(var frame.overlay));
     emit_sound(frame.sound);
     // SAFETY: set_cursor receives scalars only.
@@ -900,29 +904,31 @@ fn emit_scene(scene: Scene) -> void {
         unsafe shapes_lost(cast<i32>(scene.shapes_lost));
     }
     for 0..scene.count |i| {
+        let page = scene_page(scene, i);
+        let slot = scene_slot(i);
         // SAFETY: draw_box receives scalars only and retains no guest memory.
         unsafe draw_box(
-            scene.x[i],
-            scene.y[i],
-            scene.z[i],
-            scene.w[i],
-            scene.h[i],
-            scene.d[i],
-            scene.yaw[i],
-            scene.pitch[i],
-            scene.roll[i],
-            scene.color[i],
-            scene.material[i],
-            scene.shape[i],
-            scene.alpha[i],
+            page.x[slot],
+            page.y[slot],
+            page.z[slot],
+            page.w[slot],
+            page.h[slot],
+            page.d[slot],
+            page.yaw[slot],
+            page.pitch[slot],
+            page.roll[slot],
+            page.color[slot],
+            page.material[slot],
+            page.shape[slot],
+            page.alpha[slot],
         );
         if shape_surfaced(scene, i) {
             // SAFETY: draw_box_surface receives scalars only.
-            unsafe draw_box_surface(scene.srough[i], scene.sspecular[i], cast<i32>(shape_fresnel(scene, i)));
+            unsafe draw_box_surface(page.srough[slot], page.sspecular[slot], cast<i32>(shape_fresnel(scene, i)));
         }
         if shape_adding(scene, i) {
             // SAFETY: draw_box_blend receives scalars only.
-            unsafe draw_box_blend(scene.sblend[i]);
+            unsafe draw_box_blend(page.sblend[slot]);
         }
     }
     for 0..scene.models |i| {
@@ -947,9 +953,11 @@ fn emit_scene(scene: Scene) -> void {
         unsafe meshes_lost(cast<i32>(scene.meshes_lost));
     }
     for 0..scene.meshes |i| {
-        let b = i * 9;
+        let page = scene_page(scene, i);
+        let slot = scene_slot(i);
+        let b = slot * 9;
         // SAFETY: draw_mesh receives scalars only.
-        unsafe draw_mesh(scene.gid[i], scene.gx[i], scene.gy[i], scene.gz[i], scene.gbasis[b], scene.gbasis[b + 1], scene.gbasis[b + 2], scene.gbasis[b + 3], scene.gbasis[b + 4], scene.gbasis[b + 5], scene.gbasis[b + 6], scene.gbasis[b + 7], scene.gbasis[b + 8], scene.gscale[i], scene.gcolor[i], scene.gglow[i], scene.gspecular[i], cast<i32>(mesh_fresnel(scene, i)));
+        unsafe draw_mesh(page.gid[slot], page.gx[slot], page.gy[slot], page.gz[slot], page.gbasis[b], page.gbasis[b + 1], page.gbasis[b + 2], page.gbasis[b + 3], page.gbasis[b + 4], page.gbasis[b + 5], page.gbasis[b + 6], page.gbasis[b + 7], page.gbasis[b + 8], page.gscale[slot], page.gcolor[slot], page.gglow[slot], page.gspecular[slot], cast<i32>(mesh_fresnel(scene, i)));
     }
     for 0..scene.auras |i| {
         // SAFETY: draw_mesh_aura receives scalars only.
@@ -1536,4 +1544,89 @@ pub fn release_overlay(var o: Overlay) -> void {
 fn release_picture_overlay(address: usize) -> void {
     let slots = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<Overlay>>(address), 1);
     with slots[0] |var item| { release_overlay(var item); }
+}
+
+struct SceneStore {
+    directory: [1]usize,
+    blocks: array::Array<usize>,
+    region: mem::Region,
+}
+
+pub fn (move store: SceneStore) deinit() -> void {
+    store.blocks.deinit(mem::page_allocator());
+    store.region.deinit();
+}
+
+fn new_scene_store() -> usize {
+    let alloc = mem::page_allocator();
+    var box = mem::box<SceneStore>(alloc, SceneStore {
+        directory: [1]usize{},
+        blocks: array::new_alloc<usize>(alloc),
+        region: mem::region(mem::page_backing()),
+    }) catch return 0;
+    var address: usize = 0;
+    {
+        let store = box.borrow_mut();
+        address = unsafe int_from_ptr<usize>(ffi_mut_slot_ptr<usize>(var store.directory));
+    }
+    unsafe mem::leak<mem::Box<SceneStore>>(move box);
+    return address;
+}
+
+fn scene_page_address(scene: Scene, index: i64) -> usize {
+    let page = index / scene_capacity() - 1;
+    if page < 0 or page >= scene.page_count { return 0; }
+    let directory = unsafe ptr_from_int<ptr<const usize>>(scene.pages).*;
+    let blocks = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const usize>>(directory), scene.page_count);
+    return blocks[page];
+}
+
+pub fn scene_page(scene: Scene, index: i64) -> &Scene {
+    if index < scene_capacity() { return scene; }
+    let address = scene_page_address(scene, index);
+    let view = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<Scene>>(address), if address != 0 { 1 } else { 0 });
+    with view[0] |var data| { return data; }
+}
+
+fn (var scene: Scene) edit_page(index: i64) -> &var Scene {
+    if index < scene_capacity() { return scene; }
+    let address = scene_page_address(read_only<Scene>(var scene), index);
+    let view = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<Scene>>(address), if address != 0 { 1 } else { 0 });
+    with view[0] |var data| { return data; }
+}
+
+fn grow_scene(var scene: Scene, needed: i64) -> bool {
+    if needed > max_shapes() { return false; }
+    if needed <= (scene.page_count + 1) * scene_capacity() { return true; }
+    if scene.pages == 0 {
+        scene.pages = new_scene_store();
+        if scene.pages == 0 { return false; }
+    }
+    var bx = heap_box<SceneStore>(scene.pages);
+    defer unsafe mem::leak<mem::Box<SceneStore>>(move bx);
+    let store = bx.borrow_mut();
+    let size = cast<i64>(mem::size_of<Scene>());
+    while needed > (scene.page_count + 1) * scene_capacity() {
+        let p = store.region.try_alloc_bytes(size) catch return false;
+        let bytes = unsafe mut_view_from_ptr(p, size);
+        for 0..size |i| { bytes[i] = 0; }
+        if store.blocks.push_alloc(mem::page_allocator(), unsafe int_from_ptr<usize>(p)) {} else |_| {
+            unsafe store.region.free_bytes(p, size);
+            return false;
+        }
+        store.directory[0] = unsafe int_from_ptr<usize>(ptr_of(store.blocks.as_slice()));
+        scene.page_count = scene.page_count + 1;
+    }
+    return true;
+}
+
+pub fn release_scene(var scene: Scene) -> void {
+    if scene.pages != 0 {
+        let store = heap_box<SceneStore>(scene.pages);
+        store.deinit(mem::page_allocator());
+        scene.pages = 0;
+    }
+    scene.page_count = 0;
+    scene.count = 0;
+    scene.meshes = 0;
 }

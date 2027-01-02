@@ -30,7 +30,7 @@ fn spot_size() -> i64 {
 }
 
 fn shapes_capacity() -> i64 {
-    return max_shapes();
+    return scene_capacity();
 }
 
 fn shadow_size() -> i64 {
@@ -38,7 +38,7 @@ fn shadow_size() -> i64 {
 }
 
 fn capacity() -> i64 {
-    return max_shapes() + max_burst_particles();
+    return scene_capacity() + max_burst_particles();
 }
 
 fn vertex_floats() -> i64 {
@@ -3026,6 +3026,7 @@ pub struct Gpu {
     depth_always: usize,
     verts: usize,
     instances: [4]usize,
+    instances_cap: [4]i64,
     first: [5]i64,
     count: [5]i64,
     clear: usize,
@@ -3209,7 +3210,8 @@ fn dynamic_meshes_mark_submitted(o: Objc, var models: Models, scene: Scene, buff
     let entries = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const ModelEntry>>(models.entries), models.capacity);
     if buffer == 0 { return; }
     for 0..scene.meshes |i| {
-        let id = cast<i64>(scene.gid[i]);
+        let page = scene_page(scene, i);
+        let id = cast<i64>(page.gid[scene_slot(i)]);
         if id < 0 or id >= models.capacity or entries[id].dynamic == 0 { continue; }
         var dyn = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<MacDynamicMeshes>>(entries[id].dynamic), 1);
         if dyn[0].ring[0] == 0 { continue; }
@@ -3610,11 +3612,13 @@ fn f32_at(bytes: []u8, at: i64) -> f64 {
 
 pub fn part_world(models: Models, scene: Scene, i: i64, k: i64) -> [3]f64 {
     let ranges = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const MaterialEntry>>(models.ranges), models.materials);
-    let s = cast<f64>(scene.gscale[i]) / 100000000.0;
-    var out = [3]f64{ cast<f64>(scene.gx[i]) / 1000.0, cast<f64>(scene.gy[i]) / 1000.0, cast<f64>(scene.gz[i]) / 1000.0 };
+    let page = scene_page(scene, i);
+    let slot = scene_slot(i);
+    let s = cast<f64>(page.gscale[slot]) / 100000000.0;
+    var out = [3]f64{ cast<f64>(page.gx[slot]) / 1000.0, cast<f64>(page.gy[slot]) / 1000.0, cast<f64>(page.gz[slot]) / 1000.0 };
     for 0..3 |row| {
         for 0..3 |col| {
-            out[row] = out[row] + cast<f64>(scene.gbasis[i * 9 + row * 3 + col]) * s * ranges[k].center[col];
+            out[row] = out[row] + cast<f64>(page.gbasis[slot * 9 + row * 3 + col]) * s * ranges[k].center[col];
         }
     }
     return out;
@@ -3622,36 +3626,48 @@ pub fn part_world(models: Models, scene: Scene, i: i64, k: i64) -> [3]f64 {
 
 fn mesh_transform(scene: Scene, i: i64) -> [16]f32 {
     var part = [16]f32{};
-    let s = cast<f64>(scene.gscale[i]) / 100000000.0;
+    let page = scene_page(scene, i);
+    let slot = scene_slot(i);
+    let s = cast<f64>(page.gscale[slot]) / 100000000.0;
     for 0..3 |col| {
         for 0..3 |row| {
-            part[col * 4 + row] = cast<f32>(cast<f64>(scene.gbasis[i * 9 + row * 3 + col]) * s);
+            part[col * 4 + row] = cast<f32>(cast<f64>(page.gbasis[slot * 9 + row * 3 + col]) * s);
         }
     }
-    part[12] = cast<f32>(cast<f64>(scene.gx[i]) / 1000.0);
-    part[13] = cast<f32>(cast<f64>(scene.gy[i]) / 1000.0);
-    part[14] = cast<f32>(cast<f64>(scene.gz[i]) / 1000.0);
+    part[12] = cast<f32>(cast<f64>(page.gx[slot]) / 1000.0);
+    part[13] = cast<f32>(cast<f64>(page.gy[slot]) / 1000.0);
+    part[14] = cast<f32>(cast<f64>(page.gz[slot]) / 1000.0);
     return part;
+}
+
+struct MeshIndexRow {
+    stamp: u32,
+    flags: u8,
+    cut: i16,
+    surf: i16,
+    prev: i16,
+    coat: i16,
+    sway: i16,
+    morph_head: i16,
+    morph_tail: i16,
+    melt_head: i16,
+    melt_tail: i16,
+}
+
+struct ShapeIndexRow {
+    stamp: u32,
+    coat: i16,
+    sway: i16,
 }
 
 pub struct SceneIndex {
     stamp: u32,
-    mesh_stamp: [4096]u32,
-    shape_stamp: [4096]u32,
-    mesh_flags: [4096]u8,
-    mesh_cut: [4096]i16,
-    mesh_surf: [4096]i16,
-    mesh_prev: [4096]i16,
-    mesh_coat: [4096]i16,
-    mesh_sway: [4096]i16,
-    mesh_morph_head: [4096]i16,
-    mesh_morph_tail: [4096]i16,
+    mesh_cap: i64,
+    shape_cap: i64,
+    meshes: usize,
+    shapes: usize,
     morph_next: [512]i16,
-    mesh_melt_head: [4096]i16,
-    mesh_melt_tail: [4096]i16,
     melt_next: [16]i16,
-    shape_coat: [4096]i16,
-    shape_sway: [4096]i16,
 }
 
 fn scene_index_alloc() -> usize {
@@ -3660,32 +3676,92 @@ fn scene_index_alloc() -> usize {
 
 fn scene_index_free(addr: usize) -> void {
     if addr != 0 {
+        let idx = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const SceneIndex>>(addr), 1);
+        if idx[0].meshes != 0 {
+            unsafe free(idx[0].meshes);
+        }
+        if idx[0].shapes != 0 {
+            unsafe free(idx[0].shapes);
+        }
         unsafe free(addr);
     }
 }
 
-fn scene_index_touch_mesh(var idx: []SceneIndex, i: i64, st: u32) -> void {
-    if idx[0].mesh_stamp[i] != st {
-        idx[0].mesh_stamp[i] = st;
-        idx[0].mesh_flags[i] = 0;
-        idx[0].mesh_cut[i] = -1;
-        idx[0].mesh_surf[i] = -1;
-        idx[0].mesh_prev[i] = -1;
-        idx[0].mesh_coat[i] = -1;
-        idx[0].mesh_sway[i] = -1;
-        idx[0].mesh_morph_head[i] = -1;
-        idx[0].mesh_morph_tail[i] = -1;
-        idx[0].mesh_melt_head[i] = -1;
-        idx[0].mesh_melt_tail[i] = -1;
+fn scene_index_ensure_meshes(var idx: []SceneIndex, needed: i64) -> bool {
+    if needed <= idx[0].mesh_cap and (needed == 0 or idx[0].meshes != 0) {
+        return true;
+    }
+    var next_cap = idx[0].mesh_cap;
+    if next_cap < scene_capacity() {
+        next_cap = scene_capacity();
+    }
+    while next_cap < needed {
+        next_cap = next_cap * 2;
+    }
+    let buf = unsafe calloc(cast<usize>(next_cap), mem::size_of<MeshIndexRow>());
+    if buf == 0 {
+        return false;
+    }
+    if idx[0].meshes != 0 {
+        unsafe free(idx[0].meshes);
+    }
+    idx[0].meshes = buf;
+    idx[0].mesh_cap = next_cap;
+    return true;
+}
+
+fn scene_index_ensure_shapes(var idx: []SceneIndex, needed: i64) -> bool {
+    if needed <= idx[0].shape_cap and (needed == 0 or idx[0].shapes != 0) {
+        return true;
+    }
+    var next_cap = idx[0].shape_cap;
+    if next_cap < scene_capacity() {
+        next_cap = scene_capacity();
+    }
+    while next_cap < needed {
+        next_cap = next_cap * 2;
+    }
+    let buf = unsafe calloc(cast<usize>(next_cap), mem::size_of<ShapeIndexRow>());
+    if buf == 0 {
+        return false;
+    }
+    if idx[0].shapes != 0 {
+        unsafe free(idx[0].shapes);
+    }
+    idx[0].shapes = buf;
+    idx[0].shape_cap = next_cap;
+    return true;
+}
+
+fn scene_index_touch_mesh(var rows: []MeshIndexRow, i: i64, st: u32) -> void {
+    if rows[i].stamp != st {
+        rows[i].stamp = st;
+        rows[i].flags = 0;
+        rows[i].cut = -1;
+        rows[i].surf = -1;
+        rows[i].prev = -1;
+        rows[i].coat = -1;
+        rows[i].sway = -1;
+        rows[i].morph_head = -1;
+        rows[i].morph_tail = -1;
+        rows[i].melt_head = -1;
+        rows[i].melt_tail = -1;
     }
 }
 
-fn scene_index_touch_shape(var idx: []SceneIndex, i: i64, st: u32) -> void {
-    if idx[0].shape_stamp[i] != st {
-        idx[0].shape_stamp[i] = st;
-        idx[0].shape_coat[i] = -1;
-        idx[0].shape_sway[i] = -1;
+fn scene_index_touch_shape(var rows: []ShapeIndexRow, i: i64, st: u32) -> void {
+    if rows[i].stamp != st {
+        rows[i].stamp = st;
+        rows[i].coat = -1;
+        rows[i].sway = -1;
     }
+}
+
+fn decode_shape_target(target: i64) -> i64 {
+    if target < 0 {
+        return -1 - target;
+    }
+    return target;
 }
 
 fn scene_index_build(addr: usize, scene: Scene) -> void {
@@ -3693,107 +3769,139 @@ fn scene_index_build(addr: usize, scene: Scene) -> void {
         return;
     }
     var idx = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<SceneIndex>>(addr), 1);
+    let has_meshes = scene_index_ensure_meshes(var idx, scene.meshes);
+    let has_shapes = scene_index_ensure_shapes(var idx, scene.count);
     var st = idx[0].stamp + 1;
     if st == 0 {
-        for 0..4096 |k| {
-            idx[0].mesh_stamp[k] = 0;
-            idx[0].shape_stamp[k] = 0;
+        if idx[0].meshes != 0 {
+            var mrows = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<MeshIndexRow>>(idx[0].meshes), idx[0].mesh_cap);
+            for 0..idx[0].mesh_cap |k| {
+                mrows[k].stamp = 0;
+            }
+        }
+        if idx[0].shapes != 0 {
+            var srows = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<ShapeIndexRow>>(idx[0].shapes), idx[0].shape_cap);
+            for 0..idx[0].shape_cap |k| {
+                srows[k].stamp = 0;
+            }
         }
         st = 1;
     }
     idx[0].stamp = st;
-    for 0..scene.cuts |j| {
-        let i = cast<i64>(scene.cut_data[j * 6]);
-        if i >= 0 and i < 4096 {
-            scene_index_touch_mesh(var idx, i, st);
-            idx[0].mesh_flags[i] = idx[0].mesh_flags[i] | 1;
-            idx[0].mesh_cut[i] = cast<i16>(j);
-        }
-    }
-    for 0..scene.melts |j| {
-        let i = cast<i64>(scene.melt_data[j * 10]);
-        if i >= 0 and i < 4096 and j < 16 {
-            scene_index_touch_mesh(var idx, i, st);
-            idx[0].mesh_flags[i] = idx[0].mesh_flags[i] | 1;
-            idx[0].melt_next[j] = -1;
-            let tail = cast<i64>(idx[0].mesh_melt_tail[i]);
-            if tail < 0 {
-                idx[0].mesh_melt_head[i] = cast<i16>(j);
-            } else {
-                idx[0].melt_next[tail] = cast<i16>(j);
+    if has_meshes and idx[0].meshes != 0 {
+        var mrows = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<MeshIndexRow>>(idx[0].meshes), idx[0].mesh_cap);
+        let mcap = idx[0].mesh_cap;
+        for 0..scene.cuts |j| {
+            let i = cast<i64>(scene.cut_data[j * 6]);
+            if i >= 0 and i < mcap {
+                scene_index_touch_mesh(var mrows, i, st);
+                mrows[i].flags = mrows[i].flags | 1;
+                mrows[i].cut = cast<i16>(j);
             }
-            idx[0].mesh_melt_tail[i] = cast<i16>(j);
         }
-    }
-    let behind = surface_behind(scene);
-    for 0..scene.surfaces |j| {
-        let i = cast<i64>(scene.surface_data[j * 6]);
-        if i >= 0 and i < 4096 {
-            scene_index_touch_mesh(var idx, i, st);
-            idx[0].mesh_flags[i] = idx[0].mesh_flags[i] | 2;
-            if idx[0].mesh_surf[i] < 0 {
-                idx[0].mesh_surf[i] = cast<i16>(j);
-            }
-            if behind {
-                if shader_inputs(cast<i64>(scene.surface_data[j * 6 + 1]), true) > 0 {
-                    idx[0].mesh_flags[i] = idx[0].mesh_flags[i] | 4;
+        for 0..scene.melts |j| {
+            let i = cast<i64>(scene.melt_data[j * 10]);
+            if i >= 0 and i < mcap and j < 16 {
+                scene_index_touch_mesh(var mrows, i, st);
+                mrows[i].flags = mrows[i].flags | 1;
+                idx[0].melt_next[j] = -1;
+                let tail = cast<i64>(mrows[i].melt_tail);
+                if tail < 0 {
+                    mrows[i].melt_head = cast<i16>(j);
                 } else {
-                    idx[0].mesh_flags[i] = idx[0].mesh_flags[i] & 251;
+                    idx[0].melt_next[tail] = cast<i16>(j);
+                }
+                mrows[i].melt_tail = cast<i16>(j);
+            }
+        }
+        let behind = surface_behind(scene);
+        for 0..scene.surfaces |j| {
+            let i = cast<i64>(scene.surface_data[j * 6]);
+            if i >= 0 and i < mcap {
+                scene_index_touch_mesh(var mrows, i, st);
+                mrows[i].flags = mrows[i].flags | 2;
+                if mrows[i].surf < 0 {
+                    mrows[i].surf = cast<i16>(j);
+                }
+                if behind {
+                    if shader_inputs(cast<i64>(scene.surface_data[j * 6 + 1]), true) > 0 {
+                        mrows[i].flags = mrows[i].flags | 4;
+                    } else {
+                        mrows[i].flags = mrows[i].flags & 251;
+                    }
+                }
+            }
+        }
+        for 0..scene.previous_count |j| {
+            let i = cast<i64>(scene.previous_data[j * 14]);
+            if i >= 0 and i < mcap {
+                scene_index_touch_mesh(var mrows, i, st);
+                mrows[i].flags = mrows[i].flags | 1;
+                if mrows[i].prev < 0 {
+                    mrows[i].prev = cast<i16>(j);
+                }
+            }
+        }
+        for 0..scene.morphs |j| {
+            let i = cast<i64>(scene.mph_mesh[j]);
+            if i >= 0 and i < mcap and j < 512 {
+                scene_index_touch_mesh(var mrows, i, st);
+                mrows[i].flags = mrows[i].flags | 1;
+                idx[0].morph_next[j] = -1;
+                let tail = cast<i64>(mrows[i].morph_tail);
+                if tail < 0 {
+                    mrows[i].morph_head = cast<i16>(j);
+                } else {
+                    idx[0].morph_next[tail] = cast<i16>(j);
+                }
+                mrows[i].morph_tail = cast<i16>(j);
+            }
+        }
+        for 0..scene.coats |j| {
+            let target = cast<i64>(scene.coat_data[j * coat_stride()]);
+            if target >= 65536 {
+                let i = target - 65536;
+                if i >= 0 and i < mcap {
+                    scene_index_touch_mesh(var mrows, i, st);
+                    mrows[i].flags = mrows[i].flags | 1;
+                    mrows[i].coat = cast<i16>(j);
+                }
+            }
+        }
+        for 0..scene.sways |j| {
+            let target = cast<i64>(scene.sway_data[j * sway_stride()]);
+            if target >= 65536 {
+                let i = target - 65536;
+                if i >= 0 and i < mcap {
+                    scene_index_touch_mesh(var mrows, i, st);
+                    mrows[i].flags = mrows[i].flags | 1;
+                    mrows[i].sway = cast<i16>(j);
                 }
             }
         }
     }
-    for 0..scene.previous_count |j| {
-        let i = cast<i64>(scene.previous_data[j * 14]);
-        if i >= 0 and i < 4096 {
-            scene_index_touch_mesh(var idx, i, st);
-            idx[0].mesh_flags[i] = idx[0].mesh_flags[i] | 1;
-            if idx[0].mesh_prev[i] < 0 {
-                idx[0].mesh_prev[i] = cast<i16>(j);
+    if has_shapes and idx[0].shapes != 0 {
+        var srows = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<ShapeIndexRow>>(idx[0].shapes), idx[0].shape_cap);
+        let scap = idx[0].shape_cap;
+        for 0..scene.coats |j| {
+            let target = cast<i64>(scene.coat_data[j * coat_stride()]);
+            if target < 65536 {
+                let i = decode_shape_target(target);
+                if i >= 0 and i < scap {
+                    scene_index_touch_shape(var srows, i, st);
+                    srows[i].coat = cast<i16>(j);
+                }
             }
         }
-    }
-    for 0..scene.morphs |j| {
-        let i = cast<i64>(scene.mph_mesh[j]);
-        if i >= 0 and i < 4096 and j < 512 {
-            scene_index_touch_mesh(var idx, i, st);
-            idx[0].mesh_flags[i] = idx[0].mesh_flags[i] | 1;
-            idx[0].morph_next[j] = -1;
-            let tail = cast<i64>(idx[0].mesh_morph_tail[i]);
-            if tail < 0 {
-                idx[0].mesh_morph_head[i] = cast<i16>(j);
-            } else {
-                idx[0].morph_next[tail] = cast<i16>(j);
+        for 0..scene.sways |j| {
+            let target = cast<i64>(scene.sway_data[j * sway_stride()]);
+            if target < 65536 {
+                let i = decode_shape_target(target);
+                if i >= 0 and i < scap {
+                    scene_index_touch_shape(var srows, i, st);
+                    srows[i].sway = cast<i16>(j);
+                }
             }
-            idx[0].mesh_morph_tail[i] = cast<i16>(j);
-        }
-    }
-    for 0..scene.coats |j| {
-        let target = cast<i64>(scene.coat_data[j * coat_stride()]);
-        if target >= 65536 {
-            let i = target - 65536;
-            if i >= 0 and i < 4096 {
-                scene_index_touch_mesh(var idx, i, st);
-                idx[0].mesh_flags[i] = idx[0].mesh_flags[i] | 1;
-                idx[0].mesh_coat[i] = cast<i16>(j);
-            }
-        } else if target >= 0 and target < 4096 {
-            scene_index_touch_shape(var idx, target, st);
-            idx[0].shape_coat[target] = cast<i16>(j);
-        }
-    }
-    for 0..scene.sways |j| {
-        let target = cast<i64>(scene.sway_data[j * sway_stride()]);
-        if target >= 65536 {
-            let i = target - 65536;
-            if i >= 0 and i < 4096 {
-                scene_index_touch_mesh(var idx, i, st);
-                idx[0].mesh_flags[i] = idx[0].mesh_flags[i] | 1;
-                idx[0].mesh_sway[i] = cast<i16>(j);
-            }
-        } else if target >= 0 and target < 4096 {
-            scene_index_touch_shape(var idx, target, st);
-            idx[0].shape_sway[target] = cast<i16>(j);
         }
     }
 }
@@ -3817,37 +3925,64 @@ fn mesh_fade_part(scene: Scene, i: i64, var part: [288]f32) -> void {
 
 fn scene_mesh_flags_fallback(scene: Scene, i: i64) -> u8 {
     var flags: u8 = 0;
-    let special = mesh_effects(scene);
-    if special[i] {
-        flags = flags | 1;
+    for 0..scene.cuts |j| {
+        if cast<i64>(scene.cut_data[j * 6]) == i { flags = flags | 1; }
     }
-    let painted = mesh_painted(scene, 0);
-    if painted[i] {
-        flags = flags | 2;
+    for 0..scene.melts |j| {
+        if cast<i64>(scene.melt_data[j * 10]) == i { flags = flags | 1; }
     }
-    let late = mesh_late(scene);
-    if late[i] {
-        flags = flags | 4;
+    for 0..scene.morphs |j| {
+        if cast<i64>(scene.mph_mesh[j]) == i { flags = flags | 1; }
+    }
+    for 0..scene.coats |j| {
+        if cast<i64>(scene.coat_data[j * coat_stride()]) - 65536 == i { flags = flags | 1; }
+    }
+    for 0..scene.sways |j| {
+        if cast<i64>(scene.sway_data[j * sway_stride()]) - 65536 == i { flags = flags | 1; }
+    }
+    for 0..scene.previous_count |j| {
+        if cast<i64>(scene.previous_data[j * 14]) == i { flags = flags | 1; }
+    }
+    let behind = surface_behind(scene);
+    for 0..scene.surfaces |j| {
+        if cast<i64>(scene.surface_data[j * 6]) == i {
+            flags = flags | 2;
+            if behind {
+                if shader_inputs(cast<i64>(scene.surface_data[j * 6 + 1]), true) > 0 {
+                    flags = flags | 4;
+                } else {
+                    flags = flags & 251;
+                }
+            }
+        }
     }
     return flags;
 }
 
 fn scene_mesh_flags(scene: Scene, addr: usize, i: i64) -> u8 {
-    if i < 0 or i >= 4096 {
+    if i < 0 {
         return 0;
     }
     if addr == 0 {
         return scene_mesh_flags_fallback(scene, i);
     }
     let idx = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const SceneIndex>>(addr), 1);
-    if idx[0].mesh_stamp[i] != idx[0].stamp {
+    if idx[0].meshes == 0 or i >= idx[0].mesh_cap {
+        return scene_mesh_flags_fallback(scene, i);
+    }
+    let mrows = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const MeshIndexRow>>(idx[0].meshes), idx[0].mesh_cap);
+    if mrows[i].stamp != idx[0].stamp {
         return 0;
     }
-    return idx[0].mesh_flags[i];
+    return mrows[i].flags;
 }
 
 fn mesh_place_indexed(scene: Scene, i: i64, idx_addr: usize) -> [288]f32 {
-    if idx_addr == 0 or i < 0 or i >= 4096 {
+    if idx_addr == 0 or i < 0 {
+        return mesh_place(scene, i);
+    }
+    let idx = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const SceneIndex>>(idx_addr), 1);
+    if idx[0].meshes == 0 or i >= idx[0].mesh_cap {
         return mesh_place(scene, i);
     }
     let transform = mesh_transform(scene, i);
@@ -3855,11 +3990,11 @@ fn mesh_place_indexed(scene: Scene, i: i64, idx_addr: usize) -> [288]f32 {
     for 0..16 |j| {
         part[j] = transform[j];
     }
-    let idx = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const SceneIndex>>(idx_addr), 1);
-    if idx[0].mesh_stamp[i] != idx[0].stamp {
+    let mrows = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const MeshIndexRow>>(idx[0].meshes), idx[0].mesh_cap);
+    if mrows[i].stamp != idx[0].stamp {
         return part;
     }
-    let cut_j = cast<i64>(idx[0].mesh_cut[i]);
+    let cut_j = cast<i64>(mrows[i].cut);
     if cut_j >= 0 {
         let at = cut_j * 6;
         for 0..4 |c| { part[68 + c] = cast<f32>(scene.cut_data[at + 1 + c]) / 1000.0; }
@@ -3867,7 +4002,7 @@ fn mesh_place_indexed(scene: Scene, i: i64, idx_addr: usize) -> [288]f32 {
         part[73] = cast<f32>(scene.cut_data[at + 5]) / 1000.0;
     }
     var slot: i64 = 0;
-    var melt_j = cast<i64>(idx[0].mesh_melt_head[i]);
+    var melt_j = cast<i64>(mrows[i].melt_head);
     while melt_j >= 0 {
         let at = melt_j * 10;
         let dst = 76 + slot * 12;
@@ -3882,13 +4017,13 @@ fn mesh_place_indexed(scene: Scene, i: i64, idx_addr: usize) -> [288]f32 {
         melt_j = cast<i64>(idx[0].melt_next[melt_j]);
     }
     part[74] = cast<f32>(slot);
-    let surf_j = cast<i64>(idx[0].mesh_surf[i]);
+    let surf_j = cast<i64>(mrows[i].surf);
     if surf_j >= 0 {
         let at = surf_j * 6;
         part[272] = cast<f32>(scene.surface_data[at + 1]);
         for 0..4 |c| { part[268 + c] = cast<f32>(scene.surface_data[at + 2 + c]) / 1000.0; }
     }
-    let prev_j = cast<i64>(idx[0].mesh_prev[i]);
+    let prev_j = cast<i64>(mrows[i].prev);
     if prev_j >= 0 {
         let at = prev_j * 14;
         part[273] = 1.0;
@@ -3905,7 +4040,7 @@ fn mesh_place_indexed(scene: Scene, i: i64, idx_addr: usize) -> [288]f32 {
 
 fn fill_morph_part_indexed(models: Models, scene: Scene, mesh_i: i64, id: i64, idx_addr: usize, var part: [288]f32) -> void {
     let entries = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const ModelEntry>>(models.entries), models.capacity);
-    if idx_addr == 0 or mesh_i < 0 or mesh_i >= 4096 {
+    if idx_addr == 0 or mesh_i < 0 {
         fill_morph_part(models, scene, mesh_i, id, var part);
         return;
     }
@@ -3914,11 +4049,16 @@ fn fill_morph_part_indexed(models: Models, scene: Scene, mesh_i: i64, id: i64, i
         return;
     }
     let idx = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const SceneIndex>>(idx_addr), 1);
-    if idx[0].mesh_stamp[mesh_i] != idx[0].stamp {
+    if idx[0].meshes == 0 or mesh_i >= idx[0].mesh_cap {
+        fill_morph_part(models, scene, mesh_i, id, var part);
+        return;
+    }
+    let mrows = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const MeshIndexRow>>(idx[0].meshes), idx[0].mesh_cap);
+    if mrows[mesh_i].stamp != idx[0].stamp {
         return;
     }
     var any_active = false;
-    var k = cast<i64>(idx[0].mesh_morph_head[mesh_i]);
+    var k = cast<i64>(mrows[mesh_i].morph_head);
     while k >= 0 {
         let t = cast<i64>(scene.mph_target[k]);
         if t >= 0 and t < mcount and t < 8 {
@@ -4050,8 +4190,10 @@ fn mesh_sides(models: Models, k: i64, part: [288]f32) -> i64 {
 fn part_fill_indexed(models: Models, scene: Scene, i: i64, k: i64, compat: bool, idx_addr: usize, var part: [288]f32) -> void {
     let entries = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const ModelEntry>>(models.entries), models.capacity);
     let ranges = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const MaterialEntry>>(models.ranges), models.materials);
+    let page = scene_page(scene, i);
+    let slot = scene_slot(i);
     let tint = mesh_tint(scene, i, compat);
-    let raw_glow = cast<i64>(scene.gglow[i]);
+    let raw_glow = cast<i64>(page.gglow[slot]);
     let glow = cast<f64>(raw_glow) / 1000.0;
     for 0..3 |c| {
         if raw_glow < 0 {
@@ -4071,7 +4213,7 @@ fn part_fill_indexed(models: Models, scene: Scene, i: i64, k: i64, compat: bool,
     part[25] = ranges[k].value[8];
     part[26] = ranges[k].value[9];
     part[27] = cast<f32>((ranges[k].flags / 4) % 2);
-    part[28] = cast<f32>(cast<f64>(scene.gspecular[i]) / 1000.0);
+    part[28] = cast<f32>(cast<f64>(page.gspecular[slot]) / 1000.0);
     part[29] = cast<f32>(cast<f64>(mesh_fresnel(scene, i)) / 1000.0);
     part[30] = cast<f32>((ranges[k].flags / 16) % 2);
     if model_map_tex(models, k, 0) != 0 {
@@ -4088,29 +4230,35 @@ fn part_fill_indexed(models: Models, scene: Scene, i: i64, k: i64, compat: bool,
             part[56 + j] = ranges[k].pbr_coat[j];
         }
     }
-    if idx_addr != 0 and i >= 0 and i < 4096 {
+    var used_index = false;
+    if idx_addr != 0 and i >= 0 {
         let idx = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const SceneIndex>>(idx_addr), 1);
-        if idx[0].mesh_stamp[i] == idx[0].stamp {
-            let ci = cast<i64>(idx[0].mesh_coat[i]);
-            if ci >= 0 {
-                let at = ci * coat_stride();
-                part[56] = cast<f32>(cast<f64>(scene.coat_data[at + 1]) / 1000.0);
-                part[57] = cast<f32>(cast<f64>(scene.coat_data[at + 2]) / 1000.0);
-                part[58] = cast<f32>(cast<f64>(scene.coat_data[at + 3]) / 1000.0);
-                let sc = cast<i64>(scene.coat_data[at + 4]);
-                part[60] = cast<f32>(linear((sc / 65536) % 256));
-                part[61] = cast<f32>(linear((sc / 256) % 256));
-                part[62] = cast<f32>(linear(sc % 256));
-            }
-            let si = cast<i64>(idx[0].mesh_sway[i]);
-            if si >= 0 {
-                let at = si * sway_stride();
-                part[64] = cast<f32>(cast<f64>(scene.sway_data[at + 1]) / 1000.0);
-                part[65] = cast<f32>(cast<f64>(scene.sway_data[at + 2]) / 1000.0);
-                part[66] = cast<f32>(cast<f64>(scene.sway_data[at + 3]) / 1000.0);
+        if idx[0].meshes != 0 and i < idx[0].mesh_cap {
+            used_index = true;
+            let mrows = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const MeshIndexRow>>(idx[0].meshes), idx[0].mesh_cap);
+            if mrows[i].stamp == idx[0].stamp {
+                let ci = cast<i64>(mrows[i].coat);
+                if ci >= 0 {
+                    let at = ci * coat_stride();
+                    part[56] = cast<f32>(cast<f64>(scene.coat_data[at + 1]) / 1000.0);
+                    part[57] = cast<f32>(cast<f64>(scene.coat_data[at + 2]) / 1000.0);
+                    part[58] = cast<f32>(cast<f64>(scene.coat_data[at + 3]) / 1000.0);
+                    let sc = cast<i64>(scene.coat_data[at + 4]);
+                    part[60] = cast<f32>(linear((sc / 65536) % 256));
+                    part[61] = cast<f32>(linear((sc / 256) % 256));
+                    part[62] = cast<f32>(linear(sc % 256));
+                }
+                let si = cast<i64>(mrows[i].sway);
+                if si >= 0 {
+                    let at = si * sway_stride();
+                    part[64] = cast<f32>(cast<f64>(scene.sway_data[at + 1]) / 1000.0);
+                    part[65] = cast<f32>(cast<f64>(scene.sway_data[at + 2]) / 1000.0);
+                    part[66] = cast<f32>(cast<f64>(scene.sway_data[at + 3]) / 1000.0);
+                }
             }
         }
-    } else {
+    }
+    if !used_index {
         let target = 65536 + i;
         for 0..scene.coats |c| {
             let at = c * coat_stride();
@@ -4136,7 +4284,7 @@ fn part_fill_indexed(models: Models, scene: Scene, i: i64, k: i64, compat: bool,
     if part_cut(models, k) {
         part[274] = cast<f32>(cast<f64>((ranges[k].flags / 256) % 256) / 255.0);
     }
-    part[75] = cast<f32>(entries[cast<i64>(scene.gid[i])].color_start);
+    part[75] = cast<f32>(entries[cast<i64>(page.gid[slot])].color_start);
     part[275] = cast<f32>(cast<f64>((ranges[k].flags / 65536) % 256) / 255.0);
     part[67] = cast<f32>(cast<f64>((ranges[k].flags / 16777216) % 128) / 20.0);
     if (ranges[k].flags / 16) % 2 == 1 {
@@ -4576,6 +4724,7 @@ pub fn close_gpu(o: Objc, var gpu: Gpu) -> void {
         drop_obj(o, gpu.ov_quads[k]);
         drop_obj(o, gpu.spots[k]);
         gpu.instances[k] = 0;
+        gpu.instances_cap[k] = 0;
         gpu.puff_buffer[k] = 0;
         gpu.ov_shapes[k] = 0;
         gpu.ov_quads[k] = 0;
@@ -4751,7 +4900,7 @@ fn depth_state(o: Objc, device: usize, compare: usize, write: bool) -> usize {
 pub fn open_gpu(o: Objc, pixels: usize) -> Gpu {
     // SAFETY: returns the default GPU, or 0 when there is none.
     let device = unsafe MTLCreateSystemDefaultDevice();
-    var gpu = Gpu { device: device, queue: 0, shapes: 0, sky: 0, layer: 0, caster: 0, shadow: 0, shadow_made: 0, mesh: 0, solid: 0, plain: 0, leaf: 0, relief: 0, leaf_caster: 0, glass: 0, aura: 0, mesh_caster: 0, solid_caster: 0, depth_read: 0, spots: [4]usize{}, seen: 0, dim: 0, dimmer: 0, blur: 0, chain: 0, compat_filter: 0, compat_down: 0, compat_up: 0, join: 0, join_post: 0, ldr: 0, hdr: 0, hdr_many: 0, glow_a: [7]usize{}, glow_b: [7]usize{}, glow_w: [7]i64{}, glow_h: [7]i64{}, white: 0, meshes: new_models(), look: default_look(), depth_less: 0, depth_always: 0, verts: 0, instances: [4]usize{}, first: [5]i64{}, count: [5]i64{}, clear: 0, puff: 0, water: 0, shaft: 0, optics_pipe: 0, game_pipe: 0, swap_tex: 0, behind: 0, motion_tex: 0, motion_shape: 0, motion_mesh: 0, opt_tex: 0, puff_buffer: [4]usize{}, ov_shape: 0, ov_shape_add: 0, ov_quad: 0, ov_quad_add: 0, ov_pano: 0, ov_pano_add: 0, i420_pipe: 0, ov_shapes: [4]usize{}, ov_quads: [4]usize{}, ring_slot: 0, depth: 0, color: 0, pixels: pixels, depth_width: 0, depth_height: 0, photo: 0, photo_full: 0, photo_full_width: 0, photo_full_height: 0, photo_asks: new_photo_asks(), photo_textures: [8]usize{}, view_full: 0, view_full_width: 0, view_full_height: 0, failed: false, library: 0, scene_library: 0, mirrored: no_mirrored(), samples: 0, depth_samples: 0, sels: new_mac_sels(), inflight_cmd: [4]usize{}, index_ptr: 0, frame_ptr: 0 };
+    var gpu = Gpu { device: device, queue: 0, shapes: 0, sky: 0, layer: 0, caster: 0, shadow: 0, shadow_made: 0, mesh: 0, solid: 0, plain: 0, leaf: 0, relief: 0, leaf_caster: 0, glass: 0, aura: 0, mesh_caster: 0, solid_caster: 0, depth_read: 0, spots: [4]usize{}, seen: 0, dim: 0, dimmer: 0, blur: 0, chain: 0, compat_filter: 0, compat_down: 0, compat_up: 0, join: 0, join_post: 0, ldr: 0, hdr: 0, hdr_many: 0, glow_a: [7]usize{}, glow_b: [7]usize{}, glow_w: [7]i64{}, glow_h: [7]i64{}, white: 0, meshes: new_models(), look: default_look(), depth_less: 0, depth_always: 0, verts: 0, instances: [4]usize{}, instances_cap: [4]i64{}, first: [5]i64{}, count: [5]i64{}, clear: 0, puff: 0, water: 0, shaft: 0, optics_pipe: 0, game_pipe: 0, swap_tex: 0, behind: 0, motion_tex: 0, motion_shape: 0, motion_mesh: 0, opt_tex: 0, puff_buffer: [4]usize{}, ov_shape: 0, ov_shape_add: 0, ov_quad: 0, ov_quad_add: 0, ov_pano: 0, ov_pano_add: 0, i420_pipe: 0, ov_shapes: [4]usize{}, ov_quads: [4]usize{}, ring_slot: 0, depth: 0, color: 0, pixels: pixels, depth_width: 0, depth_height: 0, photo: 0, photo_full: 0, photo_full_width: 0, photo_full_height: 0, photo_asks: new_photo_asks(), photo_textures: [8]usize{}, view_full: 0, view_full_width: 0, view_full_height: 0, failed: false, library: 0, scene_library: 0, mirrored: no_mirrored(), samples: 0, depth_samples: 0, sels: new_mac_sels(), inflight_cmd: [4]usize{}, index_ptr: 0, frame_ptr: 0 };
     if device == 0 {
         print("mac: no Metal device");
         gpu.failed = true;
@@ -4829,6 +4978,7 @@ pub fn open_gpu(o: Objc, pixels: usize) -> Gpu {
     gpu.verts = send3(o, device, c"newBufferWithBytes:length:options:", address_of_floats(floats), cast<usize>(k * vertex_floats() * 4), 0);
     for 0..4 |s| {
         gpu.instances[s] = send2(o, device, c"newBufferWithLength:options:", cast<usize>(capacity() * instance_floats() * 4), 0);
+        gpu.instances_cap[s] = capacity();
         gpu.puff_buffer[s] = send2(o, device, c"newBufferWithLength:options:", cast<usize>(puff_total() * puff_floats() * 4), 0);
         gpu.ov_shapes[s] = send2(o, device, c"newBufferWithLength:options:", cast<usize>(ov_initial_shapes() * ov_shape_floats() * 4), 0);
         gpu.ov_quads[s] = send2(o, device, c"newBufferWithLength:options:", cast<usize>(ov_initial_verts() * ov_vert_floats() * 4), 0);
@@ -5604,14 +5754,16 @@ fn linear(channel: i64) -> f64 {
 fn instance_indexed(scene: Scene, i: i64, idx_addr: usize) -> [40]f32 {
     var out = [40]f32{};
     let base = 0;
-    if scene.yaw[i] == 0 and scene.pitch[i] == 0 and scene.roll[i] == 0 {
+    let page = scene_page(scene, i);
+    let slot = scene_slot(i);
+    if page.yaw[slot] == 0 and page.pitch[slot] == 0 and page.roll[slot] == 0 {
         out[base] = cast<f32>(1.0);
         out[base + 5] = cast<f32>(1.0);
         out[base + 10] = cast<f32>(1.0);
     } else {
-        let yaw = cast<f64>(scene.yaw[i]) / 1000.0;
-        let pitch = cast<f64>(scene.pitch[i]) / 1000.0;
-        let roll = cast<f64>(scene.roll[i]) / 1000.0;
+        let yaw = cast<f64>(page.yaw[slot]) / 1000.0;
+        let pitch = cast<f64>(page.pitch[slot]) / 1000.0;
+        let roll = cast<f64>(page.roll[slot]) / 1000.0;
         let cy = math::cos<f64>(yaw);
         let sy = math::sin<f64>(yaw);
         let cx = math::cos<f64>(pitch);
@@ -5636,32 +5788,32 @@ fn instance_indexed(scene: Scene, i: i64, idx_addr: usize) -> [40]f32 {
     out[base + 7] = cast<f32>(1.0);
     out[base + 11] = cast<f32>(1.0);
     if shape_surfaced(scene, i) {
-        out[base + 3] = cast<f32>(cast<f64>(scene.srough[i]) / 1000.0);
-        out[base + 7] = cast<f32>(cast<f64>(scene.sspecular[i]) / 1000.0);
+        out[base + 3] = cast<f32>(cast<f64>(page.srough[slot]) / 1000.0);
+        out[base + 7] = cast<f32>(cast<f64>(page.sspecular[slot]) / 1000.0);
         out[base + 11] = cast<f32>(cast<f64>(shape_fresnel(scene, i)) / 1000.0);
     }
-    let shape = cast<i64>(scene.shape[i]);
-    var w = math::max<f64>(cast<f64>(scene.w[i]) / 1000.0, 0.001);
-    var h = math::max<f64>(cast<f64>(scene.h[i]) / 1000.0, 0.001);
-    var d = math::max<f64>(cast<f64>(scene.d[i]) / 1000.0, 0.001);
+    let shape = cast<i64>(page.shape[slot]);
+    var w = math::max<f64>(cast<f64>(page.w[slot]) / 1000.0, 0.001);
+    var h = math::max<f64>(cast<f64>(page.h[slot]) / 1000.0, 0.001);
+    var d = math::max<f64>(cast<f64>(page.d[slot]) / 1000.0, 0.001);
     var inner = 0.0;
     if shape == 3 {
-        inner = math::min<f64>(math::max<f64>(cast<f64>(scene.d[i]) / math::max<f64>(cast<f64>(scene.w[i]), 1.0), 0.002), 0.999) / 2.0;
+        inner = math::min<f64>(math::max<f64>(cast<f64>(page.d[slot]) / math::max<f64>(cast<f64>(page.w[slot]), 1.0), 0.002), 0.999) / 2.0;
         h = 1.0;
         d = w;
     }
     out[base + 12] = cast<f32>(w);
     out[base + 13] = cast<f32>(h);
     out[base + 14] = cast<f32>(d);
-    out[base + 16] = cast<f32>(cast<f64>(scene.x[i]) / 1000.0);
-    out[base + 17] = cast<f32>(cast<f64>(scene.y[i]) / 1000.0);
-    out[base + 18] = cast<f32>(cast<f64>(scene.z[i]) / 1000.0);
-    let color = cast<i64>(scene.color[i]);
+    out[base + 16] = cast<f32>(cast<f64>(page.x[slot]) / 1000.0);
+    out[base + 17] = cast<f32>(cast<f64>(page.y[slot]) / 1000.0);
+    out[base + 18] = cast<f32>(cast<f64>(page.z[slot]) / 1000.0);
+    let color = cast<i64>(page.color[slot]);
     out[base + 20] = cast<f32>(cast<f64>((color / 65536) % 256) / 255.0);
     out[base + 21] = cast<f32>(cast<f64>((color / 256) % 256) / 255.0);
     out[base + 22] = cast<f32>(cast<f64>(color % 256) / 255.0);
     out[base + 23] = cast<f32>(shape_alpha(scene, i));
-    var material = cast<i64>(scene.material[i]);
+    var material = cast<i64>(page.material[slot]);
     if material > 3 {
         material = 0;
     }
@@ -5674,32 +5826,39 @@ fn instance_indexed(scene: Scene, i: i64, idx_addr: usize) -> [40]f32 {
     if shape == 0 and shape_alpha(scene, i) >= 1.0 and !shape_adding(scene, i) {
         out[base + 27] = cast<f32>(1.0);
     }
-    if idx_addr != 0 and i >= 0 and i < 4096 {
+    var used_index = false;
+    if idx_addr != 0 and i >= 0 {
         let idx = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const SceneIndex>>(idx_addr), 1);
-        if idx[0].shape_stamp[i] == idx[0].stamp {
-            let ci = cast<i64>(idx[0].shape_coat[i]);
-            if ci >= 0 {
-                let at = ci * coat_stride();
-                out[base + 28] = cast<f32>(cast<f64>(scene.coat_data[at + 1]) / 1000.0);
-                out[base + 29] = cast<f32>(cast<f64>(scene.coat_data[at + 2]) / 1000.0);
-                out[base + 30] = cast<f32>(cast<f64>(scene.coat_data[at + 3]) / 1000.0);
-                let sc = cast<i64>(scene.coat_data[at + 4]);
-                out[base + 32] = cast<f32>(linear((sc / 65536) % 256));
-                out[base + 33] = cast<f32>(linear((sc / 256) % 256));
-                out[base + 34] = cast<f32>(linear(sc % 256));
-            }
-            let si = cast<i64>(idx[0].shape_sway[i]);
-            if si >= 0 {
-                let at = si * sway_stride();
-                out[base + 36] = cast<f32>(cast<f64>(scene.sway_data[at + 1]) / 1000.0);
-                out[base + 37] = cast<f32>(cast<f64>(scene.sway_data[at + 2]) / 1000.0);
-                out[base + 38] = cast<f32>(cast<f64>(scene.sway_data[at + 3]) / 1000.0);
+        if idx[0].shapes != 0 and i < idx[0].shape_cap {
+            used_index = true;
+            let srows = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const ShapeIndexRow>>(idx[0].shapes), idx[0].shape_cap);
+            if srows[i].stamp == idx[0].stamp {
+                let ci = cast<i64>(srows[i].coat);
+                if ci >= 0 {
+                    let at = ci * coat_stride();
+                    out[base + 28] = cast<f32>(cast<f64>(scene.coat_data[at + 1]) / 1000.0);
+                    out[base + 29] = cast<f32>(cast<f64>(scene.coat_data[at + 2]) / 1000.0);
+                    out[base + 30] = cast<f32>(cast<f64>(scene.coat_data[at + 3]) / 1000.0);
+                    let sc = cast<i64>(scene.coat_data[at + 4]);
+                    out[base + 32] = cast<f32>(linear((sc / 65536) % 256));
+                    out[base + 33] = cast<f32>(linear((sc / 256) % 256));
+                    out[base + 34] = cast<f32>(linear(sc % 256));
+                }
+                let si = cast<i64>(srows[i].sway);
+                if si >= 0 {
+                    let at = si * sway_stride();
+                    out[base + 36] = cast<f32>(cast<f64>(scene.sway_data[at + 1]) / 1000.0);
+                    out[base + 37] = cast<f32>(cast<f64>(scene.sway_data[at + 2]) / 1000.0);
+                    out[base + 38] = cast<f32>(cast<f64>(scene.sway_data[at + 3]) / 1000.0);
+                }
             }
         }
-    } else {
+    }
+    if !used_index {
+        let encoded = if i >= 65536 { -1 - i } else { i };
         for 0..scene.coats |c| {
             let at = c * coat_stride();
-            if cast<i64>(scene.coat_data[at]) == i {
+            if cast<i64>(scene.coat_data[at]) == encoded {
                 out[base + 28] = cast<f32>(cast<f64>(scene.coat_data[at + 1]) / 1000.0);
                 out[base + 29] = cast<f32>(cast<f64>(scene.coat_data[at + 2]) / 1000.0);
                 out[base + 30] = cast<f32>(cast<f64>(scene.coat_data[at + 3]) / 1000.0);
@@ -5711,7 +5870,7 @@ fn instance_indexed(scene: Scene, i: i64, idx_addr: usize) -> [40]f32 {
         }
         for 0..scene.sways |s| {
             let at = s * sway_stride();
-            if cast<i64>(scene.sway_data[at]) == i {
+            if cast<i64>(scene.sway_data[at]) == encoded {
                 out[base + 36] = cast<f32>(cast<f64>(scene.sway_data[at + 1]) / 1000.0);
                 out[base + 37] = cast<f32>(cast<f64>(scene.sway_data[at + 2]) / 1000.0);
                 out[base + 38] = cast<f32>(cast<f64>(scene.sway_data[at + 3]) / 1000.0);
@@ -5726,23 +5885,51 @@ fn instance(scene: Scene, i: i64) -> [40]f32 {
 }
 
 fn shape_alpha(scene: Scene, i: i64) -> f64 {
-    return math::min<f64>(math::max<f64>(cast<f64>(scene.alpha[i]) / 1000.0, 0.0), 1.0);
+    let page = scene_page(scene, i);
+    return math::min<f64>(math::max<f64>(cast<f64>(page.alpha[scene_slot(i)]) / 1000.0, 0.0), 1.0);
 }
 
 pub fn new_batch() -> Batch {
-    return Batch { starts: [5]i64{}, counts: [5]i64{}, clear: [8192]i64{}, clears: 0, clear_limit: 1024 };
+    return Batch { starts: [5]i64{}, counts: [5]i64{}, clear_ptr: 0, clear_cap: 0, clears: 0 };
+}
+
+fn batch_done(var batch: Batch) -> void {
+    if batch.clear_ptr != 0 {
+        unsafe free(batch.clear_ptr);
+        batch.clear_ptr = 0;
+    }
+    batch.clear_cap = 0;
+    batch.clears = 0;
+}
+
+fn batch_clear_at(batch: Batch, n: i64) -> i64 {
+    if batch.clear_ptr == 0 or n < 0 or n >= batch.clear_cap {
+        return 0;
+    }
+    let items = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const i64>>(batch.clear_ptr), batch.clear_cap);
+    return items[n];
+}
+
+fn batch_set_clear(batch: Batch, n: i64, value: i64) -> void {
+    if batch.clear_ptr == 0 or n < 0 or n >= batch.clear_cap {
+        return;
+    }
+    var items = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<i64>>(batch.clear_ptr), batch.clear_cap);
+    items[n] = value;
 }
 
 fn puff_meta_of(puffs: PuffFrame) -> PuffMeta {
     return PuffMeta { start: puffs.start, count: puffs.count, blend: puffs.blend, center: puffs.center, vol: puffs.vol, groups: puffs.groups, total: puffs.total };
 }
 
-fn fill_batch_into(scene: Scene, models: Models, eye: [3]f64, front: [3]f64, puffs: PuffMeta, idx_addr: usize, var data: []f32, var batch: Batch) -> void {
+fn fill_batch_into(scene: Scene, models: Models, eye: [3]f64, front: [3]f64, puffs: PuffMeta, idx_addr: usize, shapes_cap: i64, total_cap: i64, var data: []f32, var batch: Batch) -> void {
     var k = 0;
     for 0..4 |shape| {
         batch.starts[shape] = k;
         for 0..scene.count |i| {
-            if cast<i64>(scene.shape[i]) == shape and k < shapes_capacity() and shape_alpha(scene, i) >= 1.0 and !shape_adding(scene, i) {
+            let page = scene_page(scene, i);
+            let s = cast<i64>(page.shape[scene_slot(i)]);
+            if s == shape and k < shapes_cap and shape_alpha(scene, i) >= 1.0 and !shape_adding(scene, i) {
                 let one = instance_indexed(scene, i, idx_addr);
                 k = put_instance_into(var data, k, one);
             }
@@ -5750,16 +5937,19 @@ fn fill_batch_into(scene: Scene, models: Models, eye: [3]f64, front: [3]f64, puf
         batch.counts[shape] = k - batch.starts[shape];
     }
     var burst_center = [3]f64{};
-    batch.starts[4] = shapes_capacity();
+    batch.starts[4] = shapes_cap;
     if scene.bursts > 0 {
-        let burst_end = particles_into_bounds(scene, var data, shapes_capacity(), var burst_center);
+        let burst_end = particles_into_bounds(scene, var data, shapes_cap, total_cap, var burst_center);
         batch.counts[4] = burst_end - batch.starts[4];
     }
     sort_clear_meta_with(scene, models, eye, front, puffs, burst_center, var batch);
     for 0..batch.clears |n| {
-        if clear_kind(batch.clear[n]) == 0 and k < shapes_capacity() {
-            let i = clear_index(batch.clear[n]);
-            batch.clear[n] = clear_item(0, k, cast<i64>(scene.shape[i]));
+        let item = batch_clear_at(read_only<Batch>(var batch), n);
+        if clear_kind(item) == 0 and k < shapes_cap {
+            let i = clear_index(item);
+            let page = scene_page(scene, i);
+            let s = cast<i64>(page.shape[scene_slot(i)]);
+            batch_set_clear(read_only<Batch>(var batch), n, clear_item(0, k, s));
             let one = instance_indexed(scene, i, idx_addr);
             k = put_instance_into(var data, k, one);
         }
@@ -5769,7 +5959,7 @@ fn fill_batch_into(scene: Scene, models: Models, eye: [3]f64, front: [3]f64, puf
 pub fn fill_batch(scene: Scene, models: Models, eye: [3]f64, front: [3]f64, puffs: PuffFrame, var data: [327680]f32) -> Batch {
     var view = data.as_mut_slice();
     var batch = new_batch();
-    fill_batch_into(scene, models, eye, front, puff_meta_of(puffs), 0, var view, var batch);
+    fill_batch_into(scene, models, eye, front, puff_meta_of(puffs), 0, shapes_capacity(), capacity(), var view, var batch);
     return batch;
 }
 
@@ -5796,39 +5986,162 @@ fn sort_clear_meta(scene: Scene, models: Models, eye: [3]f64, front: [3]f64, puf
     sort_clear_meta_with(scene, models, eye, front, puffs, burst_center, var batch);
 }
 
+fn grow_clear_buffers(var batch: Batch, var far_ptr: usize, needed: i64) -> bool {
+    if needed <= batch.clear_cap and batch.clear_ptr != 0 and far_ptr != 0 {
+        return true;
+    }
+    var next_cap = batch.clear_cap;
+    if next_cap < 256 {
+        next_cap = 256;
+    }
+    while next_cap < needed {
+        next_cap = next_cap * 2;
+    }
+    let next_items = unsafe calloc(cast<usize>(next_cap), 8);
+    let next_far = unsafe calloc(cast<usize>(next_cap), 8);
+    if next_items == 0 or next_far == 0 {
+        if next_items != 0 { unsafe free(next_items); }
+        if next_far != 0 { unsafe free(next_far); }
+        return false;
+    }
+    if batch.clears > 0 {
+        unsafe memcpy(next_items, batch.clear_ptr, cast<usize>(batch.clears * 8));
+        unsafe memcpy(next_far, far_ptr, cast<usize>(batch.clears * 8));
+    }
+    if batch.clear_ptr != 0 { unsafe free(batch.clear_ptr); }
+    if far_ptr != 0 { unsafe free(far_ptr); }
+    batch.clear_ptr = next_items;
+    batch.clear_cap = next_cap;
+    far_ptr = next_far;
+    return true;
+}
+
+fn push_clear(var batch: Batch, var far_ptr: usize, kind: i64, i: i64, k: i64, key: f64) -> void {
+    let at = batch.clears;
+    if !grow_clear_buffers(var batch, var far_ptr, at + 1) {
+        return;
+    }
+    var items = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<i64>>(batch.clear_ptr), batch.clear_cap);
+    var far = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<f64>>(far_ptr), batch.clear_cap);
+    items[at] = clear_item(kind, i, k);
+    far[at] = key;
+    batch.clears = at + 1;
+}
+
+fn sort_clear_items(batch: Batch, far_ptr: usize) -> void {
+    let n = batch.clears;
+    if n <= 1 or batch.clear_ptr == 0 or far_ptr == 0 {
+        return;
+    }
+    var items = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<i64>>(batch.clear_ptr), n);
+    var far = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<f64>>(far_ptr), n);
+    if n <= 32 {
+        for 1..n |i| {
+            let key = far[i];
+            let val = items[i];
+            var at = i;
+            while at > 0 and far[at - 1] < key {
+                far[at] = far[at - 1];
+                items[at] = items[at - 1];
+                at = at - 1;
+            }
+            far[at] = key;
+            items[at] = val;
+        }
+        return;
+    }
+    let tmp_items_ptr = unsafe calloc(cast<usize>(n), 8);
+    let tmp_far_ptr = unsafe calloc(cast<usize>(n), 8);
+    if tmp_items_ptr == 0 or tmp_far_ptr == 0 {
+        if tmp_items_ptr != 0 { unsafe free(tmp_items_ptr); }
+        if tmp_far_ptr != 0 { unsafe free(tmp_far_ptr); }
+        return;
+    }
+    var tmp_items = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<i64>>(tmp_items_ptr), n);
+    var tmp_far = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<f64>>(tmp_far_ptr), n);
+    var width: i64 = 1;
+    while width < n {
+        var left: i64 = 0;
+        while left < n {
+            let mid = math::min<i64>(left + width, n);
+            let right = math::min<i64>(left + width * 2, n);
+            var a = left;
+            var b = mid;
+            var out = left;
+            while a < mid and b < right {
+                if far[a] >= far[b] {
+                    tmp_far[out] = far[a];
+                    tmp_items[out] = items[a];
+                    a = a + 1;
+                } else {
+                    tmp_far[out] = far[b];
+                    tmp_items[out] = items[b];
+                    b = b + 1;
+                }
+                out = out + 1;
+            }
+            while a < mid {
+                tmp_far[out] = far[a];
+                tmp_items[out] = items[a];
+                a = a + 1;
+                out = out + 1;
+            }
+            while b < right {
+                tmp_far[out] = far[b];
+                tmp_items[out] = items[b];
+                b = b + 1;
+                out = out + 1;
+            }
+            left = right;
+        }
+        for 0..n |k| {
+            far[k] = tmp_far[k];
+            items[k] = tmp_items[k];
+        }
+        width = width * 2;
+    }
+    unsafe free(tmp_items_ptr);
+    unsafe free(tmp_far_ptr);
+}
+
 fn sort_clear_meta_with(scene: Scene, models: Models, eye: [3]f64, front: [3]f64, puffs: PuffMeta, burst_center: [3]f64, var batch: Batch) -> void {
     let entries = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const ModelEntry>>(models.entries), models.capacity);
     let ranges = unsafe view_from_ptr(unsafe ptr_from_int<ptr<const MaterialEntry>>(models.ranges), models.materials);
-    if mesh_budget(scene) > max_meshes() or scene.count > 1024 {
-        batch.clear_limit = 8192;
-    }
-    var far = [8192]f64{};
+    var far_ptr: usize = 0;
     for 0..puffs.groups |g| {
         if puffs.count[g] > 0 {
             let at = [3]f64{ puffs.center[g * 3], puffs.center[g * 3 + 1], puffs.center[g * 3 + 2] };
-            add_clear(var batch, var far, 3, g, 0, far_key(at, eye, front));
+            push_clear(var batch, var far_ptr, 3, g, 0, far_key(at, eye, front));
         }
     }
     for 0..scene.count |i| {
-        if (shape_alpha(scene, i) < 1.0 or shape_adding(scene, i)) and shape_alpha(scene, i) > 0.0 {
-            let at = [3]f64{ cast<f64>(scene.x[i]) / 1000.0, cast<f64>(scene.y[i]) / 1000.0, cast<f64>(scene.z[i]) / 1000.0 };
-            add_clear(var batch, var far, 0, i, 0, far_key(at, eye, front));
+        let a = shape_alpha(scene, i);
+        if (a < 1.0 or shape_adding(scene, i)) and a > 0.0 {
+            let page = scene_page(scene, i);
+            let slot = scene_slot(i);
+            let at = [3]f64{ cast<f64>(page.x[slot]) / 1000.0, cast<f64>(page.y[slot]) / 1000.0, cast<f64>(page.z[slot]) / 1000.0 };
+            push_clear(var batch, var far_ptr, 0, i, 0, far_key(at, eye, front));
         }
     }
     for 0..scene.meshes |i| {
-        let id = cast<i64>(scene.gid[i]);
+        let page = scene_page(scene, i);
+        let id = cast<i64>(page.gid[scene_slot(i)]);
         if id >= 0 and id < models.capacity and entries[id].verts != 0 {
             for 0..entries[id].parts |n| {
                 let k = entries[id].first + n;
                 if ranges[k].flags % 2 == 1 {
                     let at = part_world(models, scene, i, k);
-                    add_clear(var batch, var far, 1, i, k, far_key(at, eye, front));
+                    push_clear(var batch, var far_ptr, 1, i, k, far_key(at, eye, front));
                 }
             }
         }
     }
     if scene.bursts > 0 {
-        add_clear(var batch, var far, 2, 0, 0, far_key(burst_center, eye, front));
+        push_clear(var batch, var far_ptr, 2, 0, 0, far_key(burst_center, eye, front));
+    }
+    sort_clear_items(read_only<Batch>(var batch), far_ptr);
+    if far_ptr != 0 {
+        unsafe free(far_ptr);
     }
 }
 
@@ -5841,29 +6154,14 @@ fn far_key(at: [3]f64, eye: [3]f64, front: [3]f64) -> f64 {
 }
 
 fn clear_item(kind: i64, index: i64, part: i64) -> i64 {
-    return (kind << 45) | (part << 13) | index;
+    return (kind << 60) | ((part & 4294967295) << 28) | (index & 268435455);
 }
 
-fn clear_index(item: i64) -> i64 { return item & 8191; }
+fn clear_index(item: i64) -> i64 { return item & 268435455; }
 
-fn clear_part(item: i64) -> i64 { return (item >> 13) & 4294967295; }
+fn clear_part(item: i64) -> i64 { return (item >> 28) & 4294967295; }
 
-fn clear_kind(item: i64) -> i64 { return item >> 45; }
-
-fn add_clear(var batch: Batch, var far: [8192]f64, kind: i64, i: i64, k: i64, key: f64) -> void {
-    if batch.clears >= batch.clear_limit {
-        return;
-    }
-    var at = batch.clears;
-    while at > 0 and far[at - 1] < key {
-        far[at] = far[at - 1];
-        batch.clear[at] = batch.clear[at - 1];
-        at = at - 1;
-    }
-    far[at] = key;
-    batch.clear[at] = clear_item(kind, i, k);
-    batch.clears = batch.clears + 1;
-}
+fn clear_kind(item: i64) -> i64 { return item >> 60; }
 
 fn put_instance_into(var data: []f32, k: i64, one: [40]f32) -> i64 {
     for 0..instance_floats() |j| {
@@ -5875,9 +6173,10 @@ fn put_instance_into(var data: []f32, k: i64, one: [40]f32) -> i64 {
 fn draw_clear(o: Objc, gpu: Gpu, scene: Scene, encoder: usize, batch: Batch, puffs: PuffMeta, slot: i64, frustum: Frustum) -> void {
     send1_sel(o, encoder, gpu.sels.set_depth_state, gpu.depth_read);
     for 0..batch.clears |n| {
-        let kind = clear_kind(batch.clear[n]);
+        let item = batch_clear_at(batch, n);
+        let kind = clear_kind(item);
         if kind == 3 {
-            let g = clear_index(batch.clear[n]);
+            let g = clear_index(item);
             var pvol = [12]f32{};
             for 0..12 |c| {
                 pvol[c] = puffs.vol[g * 12 + c];
@@ -5888,14 +6187,14 @@ fn draw_clear(o: Objc, gpu: Gpu, scene: Scene, encoder: usize, batch: Batch, puf
             send3_sel(o, encoder, gpu.sels.set_frag_bytes, address_of_floats(pvol_bytes), 48, 1);
             send5_sel(o, encoder, gpu.sels.draw_prim_inst, 3, 0, 6, cast<usize>(puffs.count[g]), 0);
         } else if kind == 1 {
-            draw_glass(o, gpu, scene, encoder, clear_index(batch.clear[n]), clear_part(batch.clear[n]), frustum);
+            draw_glass(o, gpu, scene, encoder, clear_index(item), clear_part(item), frustum);
         } else {
             send1_sel(o, encoder, gpu.sels.set_pipe, gpu.clear);
             send3_sel(o, encoder, gpu.sels.set_vertex_buf, gpu.verts, 0, 0);
             send3_sel(o, encoder, gpu.sels.set_vertex_buf, gpu.instances[slot], 0, 1);
             if kind == 0 {
-                let shape = clear_part(batch.clear[n]);
-                send5_sel(o, encoder, gpu.sels.draw_prim_inst, 3, cast<usize>(gpu.first[shape]), cast<usize>(gpu.count[shape]), 1, cast<usize>(clear_index(batch.clear[n])));
+                let shape = clear_part(item);
+                send5_sel(o, encoder, gpu.sels.draw_prim_inst, 3, cast<usize>(gpu.first[shape]), cast<usize>(gpu.count[shape]), 1, cast<usize>(clear_index(item)));
             } else if batch.counts[4] > 0 {
                 send5_sel(o, encoder, gpu.sels.draw_prim_inst, 3, cast<usize>(gpu.first[4]), cast<usize>(gpu.count[4]), cast<usize>(batch.counts[4]), cast<usize>(batch.starts[4]));
             }
@@ -6015,7 +6314,7 @@ pub fn streak_of(v: [3]f64, launch: [3]f64, k: f64, min_len: f64, width: f64) ->
     return [12]f64{ a[0], a[1], a[2], d[0], d[1], d[2], c[0], c[1], c[2], thin, long, thin };
 }
 
-fn particles_into_bounds(scene: Scene, var out: []f32, from: i64, var center: [3]f64) -> i64 {
+fn particles_into_bounds(scene: Scene, var out: []f32, from: i64, limit: i64, var center: [3]f64) -> i64 {
     var low = [3]f64{ 1.0e30, 1.0e30, 1.0e30 };
     var high = [3]f64{ -1.0e30, -1.0e30, -1.0e30 };
     var k = from;
@@ -6026,7 +6325,7 @@ fn particles_into_bounds(scene: Scene, var out: []f32, from: i64, var center: [3
                 low[c] = math::min<f64>(low[c], cast<f64>(one[16 + c]));
                 high[c] = math::max<f64>(high[c], cast<f64>(one[16 + c]));
             }
-            if k < capacity() {
+            if k < limit {
                 for 0..instance_floats() |j| {
                     out[k * instance_floats() + j] = one[j];
                 }
@@ -6042,63 +6341,40 @@ fn particles_into_bounds(scene: Scene, var out: []f32, from: i64, var center: [3
 
 fn particles_into(scene: Scene, var out: []f32, from: i64) -> i64 {
     var unused = [3]f64{};
-    return particles_into_bounds(scene, var out, from, var unused);
+    return particles_into_bounds(scene, var out, from, capacity(), var unused);
 }
 
-fn mesh_effects(scene: Scene) -> [4096]bool {
-    var special = [4096]bool{};
-    for 0..scene.cuts |j| { special[cast<i64>(scene.cut_data[j * 6])] = true; }
-    for 0..scene.melts |j| { special[cast<i64>(scene.melt_data[j * 10])] = true; }
-    for 0..scene.morphs |j| { special[cast<i64>(scene.mph_mesh[j])] = true; }
-    for 0..scene.coats |j| {
-        let i = cast<i64>(scene.coat_data[j * coat_stride()]) - 65536;
-        if i >= 0 { special[i] = true; }
-    }
-    for 0..scene.sways |j| {
-        let i = cast<i64>(scene.sway_data[j * sway_stride()]) - 65536;
-        if i >= 0 { special[i] = true; }
-    }
-    for 0..scene.previous_count |j| { special[cast<i64>(scene.previous_data[j * 14])] = true; }
-    return special;
-}
-
-fn mesh_painted(scene: Scene, mode: i64) -> [4096]bool {
-    var painted = [4096]bool{};
-    if mode == 0 {
-        for 0..scene.surfaces |j| { painted[cast<i64>(scene.surface_data[j * 6])] = true; }
-    }
-    return painted;
-}
-
-fn mesh_late(scene: Scene) -> [4096]bool {
-    var late = [4096]bool{};
-    if surface_behind(scene) {
-        for 0..scene.surfaces |j| { late[cast<i64>(scene.surface_data[j * 6])] = shader_inputs(cast<i64>(scene.surface_data[j * 6 + 1]), true) > 0; }
-    }
-    return late;
-}
-
-fn model_slot(var slots: [8192]i16, scene: Scene, i: i64) -> i64 {
-    let id = scene.gid[i];
-    var at = cast<i64>((cast<u64>(id) * 2654435761 >> 19) & 8191);
+fn model_slot(var slots: []i32, scene: Scene, i: i64) -> i64 {
+    let mask = mem::count<i32>(slots) - 1;
+    let pi = scene_page(scene, i);
+    let id = pi.gid[scene_slot(i)];
+    var at = cast<i64>((cast<u64>(id) * 2654435761 >> 19)) & mask;
     while slots[at] != 0 {
         let first = cast<i64>(slots[at]) - 1;
-        if scene.gid[first] == id { return first; }
-        at = (at + 1) & 8191;
+        let pf = scene_page(scene, first);
+        if pf.gid[scene_slot(first)] == id { return first; }
+        at = (at + 1) & mask;
     }
-    slots[at] = cast<i16>(i + 1);
+    slots[at] = cast<i32>(i + 1);
     return i;
 }
 
-fn ordered_models(scene: Scene, var order: [4096]i16, count: i64) -> void {
+fn ordered_models(scene: Scene, var order: []i32, count: i64) -> void {
     var gap = 1;
     while gap < count / 3 { gap = gap * 3 + 1; }
     while gap > 0 {
         for gap..count |i| {
             let slot = order[i];
-            let id = scene.gid[cast<i64>(slot)];
+            let slot_i = cast<i64>(slot);
+            let ps = scene_page(scene, slot_i);
+            let id = ps.gid[scene_slot(slot_i)];
             var j = i;
-            while j >= gap and scene.gid[cast<i64>(order[j - gap])] > id {
+            while j >= gap {
+                let prev = cast<i64>(order[j - gap]);
+                let pp = scene_page(scene, prev);
+                if pp.gid[scene_slot(prev)] <= id {
+                    break;
+                }
                 order[j] = order[j - gap];
                 j = j - gap;
             }
@@ -6109,14 +6385,19 @@ fn ordered_models(scene: Scene, var order: [4096]i16, count: i64) -> void {
 }
 
 fn mesh_batches(scene: Scene, a: i64, b: i64) -> bool {
-    if scene.gglow[a] != scene.gglow[b] or scene.gspecular[a] != scene.gspecular[b] or mesh_fresnel(scene, a) != mesh_fresnel(scene, b) {
+    let pa = scene_page(scene, a);
+    let sa = scene_slot(a);
+    let pb = scene_page(scene, b);
+    let sb = scene_slot(b);
+    if pa.gglow[sa] != pb.gglow[sb] or pa.gspecular[sa] != pb.gspecular[sb] or mesh_fresnel(scene, a) != mesh_fresnel(scene, b) {
         return false;
     }
-    return scene.gglow[a] == 0 or scene.gcolor[a] == scene.gcolor[b];
+    return pa.gglow[sa] == 0 or pa.gcolor[sa] == pb.gcolor[sb];
 }
 
 fn mesh_tint(scene: Scene, i: i64, compat: bool) -> [3]f64 {
-    let color = cast<i64>(scene.gcolor[i]);
+    let page = scene_page(scene, i);
+    let color = cast<i64>(page.gcolor[scene_slot(i)]);
     if compat {
         return [3]f64{ godot_linear(cast<f64>((color / 65536) % 256) / 255.0), godot_linear(cast<f64>((color / 256) % 256) / 255.0), godot_linear(cast<f64>(color % 256) / 255.0) };
     }
@@ -6126,7 +6407,9 @@ fn mesh_tint(scene: Scene, i: i64, compat: bool) -> [3]f64 {
 fn mesh_pose(scene: Scene, i: i64, compat: bool) -> [16]f32 {
     var pose = mesh_transform(scene, i);
     let tint = mesh_tint(scene, i, compat);
-    for 0..3 |c| { pose[c * 4 + 3] = if scene.gglow[i] == 0 { cast<f32>(tint[c]) } else { cast<f32>(1.0) }; }
+    let page = scene_page(scene, i);
+    let gg = page.gglow[scene_slot(i)];
+    for 0..3 |c| { pose[c * 4 + 3] = if gg == 0 { cast<f32>(tint[c]) } else { cast<f32>(1.0) }; }
     return pose;
 }
 
@@ -6168,20 +6451,22 @@ fn camera_frustum(camera: Camera, look: Look) -> Frustum {
 }
 
 fn mesh_sphere(lcx: f64, lcy: f64, lcz: f64, lr: f64, scene: Scene, i: i64) -> [4]f64 {
-    let s = cast<f64>(scene.gscale[i]) / 100000000.0;
-    let base = i * 9;
-    let m00 = cast<f64>(scene.gbasis[base]) * s;
-    let m01 = cast<f64>(scene.gbasis[base + 1]) * s;
-    let m02 = cast<f64>(scene.gbasis[base + 2]) * s;
-    let m10 = cast<f64>(scene.gbasis[base + 3]) * s;
-    let m11 = cast<f64>(scene.gbasis[base + 4]) * s;
-    let m12 = cast<f64>(scene.gbasis[base + 5]) * s;
-    let m20 = cast<f64>(scene.gbasis[base + 6]) * s;
-    let m21 = cast<f64>(scene.gbasis[base + 7]) * s;
-    let m22 = cast<f64>(scene.gbasis[base + 8]) * s;
-    let wx = cast<f64>(scene.gx[i]) / 1000.0 + m00 * lcx + m01 * lcy + m02 * lcz;
-    let wy = cast<f64>(scene.gy[i]) / 1000.0 + m10 * lcx + m11 * lcy + m12 * lcz;
-    let wz = cast<f64>(scene.gz[i]) / 1000.0 + m20 * lcx + m21 * lcy + m22 * lcz;
+    let page = scene_page(scene, i);
+    let slot = scene_slot(i);
+    let s = cast<f64>(page.gscale[slot]) / 100000000.0;
+    let base = slot * 9;
+    let m00 = cast<f64>(page.gbasis[base]) * s;
+    let m01 = cast<f64>(page.gbasis[base + 1]) * s;
+    let m02 = cast<f64>(page.gbasis[base + 2]) * s;
+    let m10 = cast<f64>(page.gbasis[base + 3]) * s;
+    let m11 = cast<f64>(page.gbasis[base + 4]) * s;
+    let m12 = cast<f64>(page.gbasis[base + 5]) * s;
+    let m20 = cast<f64>(page.gbasis[base + 6]) * s;
+    let m21 = cast<f64>(page.gbasis[base + 7]) * s;
+    let m22 = cast<f64>(page.gbasis[base + 8]) * s;
+    let wx = cast<f64>(page.gx[slot]) / 1000.0 + m00 * lcx + m01 * lcy + m02 * lcz;
+    let wy = cast<f64>(page.gy[slot]) / 1000.0 + m10 * lcx + m11 * lcy + m12 * lcz;
+    let wz = cast<f64>(page.gz[slot]) / 1000.0 + m20 * lcx + m21 * lcy + m22 * lcz;
     let c0 = m00 * m00 + m10 * m10 + m20 * m20;
     let c1 = m01 * m01 + m11 * m11 + m21 * m21;
     let c2 = m02 * m02 + m12 * m12 + m22 * m22;
@@ -6244,7 +6529,9 @@ fn aura_uniforms_indexed(scene: Scene, a: i64, idx_addr: usize) -> [288]f32 {
     part[21] = cast<f32>(cast<f64>(scene.atime[a]) / 1000.0);
     part[22] = cast<f32>(scene.amode[a]);
     part[23] = cast<f32>(scene.ablend[a]);
-    part[24] = cast<f32>(cast<f64>(scene.gscale[cast<i64>(scene.amesh[a])]) / 1000.0);
+    let mesh_i = cast<i64>(scene.amesh[a]);
+    let page = scene_page(scene, mesh_i);
+    part[24] = cast<f32>(cast<f64>(page.gscale[scene_slot(mesh_i)]) / 1000.0);
     return part;
 }
 
@@ -6333,7 +6620,8 @@ fn draw_auras(o: Objc, gpu: Gpu, scene: Scene, encoder: usize) -> void {
     send1_sel(o, encoder, gpu.sels.set_depth_state, gpu.depth_read);
     for 0..scene.auras |a| {
         let mesh_i = cast<i64>(scene.amesh[a]);
-        let id = cast<i64>(scene.gid[mesh_i]);
+        let page = scene_page(scene, mesh_i);
+        let id = cast<i64>(page.gid[scene_slot(mesh_i)]);
         if id >= 0 and id < gpu.meshes.capacity and entries[id].verts != 0 {
             var part = aura_uniforms_indexed(scene, a, gpu.index_ptr);
             fill_morph_part_indexed(gpu.meshes, scene, mesh_i, id, gpu.index_ptr, var part);
@@ -6399,9 +6687,30 @@ fn draw_shafts(o: Objc, gpu: Gpu, scene: Scene, encoder: usize) -> void {
 pub struct Batch {
     pub starts: [5]i64,
     pub counts: [5]i64,
-    pub clear: [8192]i64,
+    clear_ptr: usize,
+    clear_cap: i64,
     pub clears: i64,
-    clear_limit: i64,
+}
+
+fn reserve_instances(o: Objc, var gpu: Gpu, slot: i64, needed: i64) -> bool {
+    if needed <= gpu.instances_cap[slot] and gpu.instances[slot] != 0 {
+        return true;
+    }
+    var next_cap = gpu.instances_cap[slot];
+    if next_cap < capacity() {
+        next_cap = capacity();
+    }
+    while next_cap < needed {
+        next_cap = next_cap * 2;
+    }
+    let made = send2(o, gpu.device, c"newBufferWithLength:options:", cast<usize>(next_cap * instance_floats() * 4), 0);
+    if made == 0 {
+        return false;
+    }
+    drop_obj(o, gpu.instances[slot]);
+    gpu.instances[slot] = made;
+    gpu.instances_cap[slot] = next_cap;
+    return true;
 }
 
 fn draw_shapes(o: Objc, gpu: Gpu, encoder: usize, batch: Batch) -> void {
@@ -6652,13 +6961,24 @@ pub fn draw_scene_full(o: Objc, var gpu: Gpu, scene: Scene, var canvas: Canvas, 
             return 0;
         }
         var frame = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<MeshFrame>>(gpu.frame_ptr), 1);
+        if !mesh_frame_reserve(var frame, scene.meshes) {
+            print("mac: no memory for the meshes");
+            gpu.failed = true;
+            return 0;
+        }
         mesh_frame_begin(o, var frame, slot);
-        var rows = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<MeshRows>>(mesh_rows_at(gpu.frame_ptr)), 1);
-        mesh_frame_build(var frame, var rows, read_only<Models>(var gpu.meshes), scene, shade_compatibility(gpu.look), gpu.index_ptr);
+        mesh_frame_build(var frame, read_only<Models>(var gpu.meshes), scene, shade_compatibility(gpu.look), gpu.index_ptr);
     }
-    var inst_view = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<f32>>(send0_sel(o, gpu.instances[slot], gpu.sels.contents)), capacity() * instance_floats());
+    let need_inst = scene.count + (if scene.bursts > 0 { max_burst_particles() } else { 0 });
+    if !reserve_instances(o, var gpu, slot, need_inst) {
+        print("mac: instance buffer allocation failed");
+        gpu.failed = true;
+        return 0;
+    }
+    var inst_view = unsafe mut_view_from_ptr(unsafe ptr_from_int<ptr<f32>>(send0_sel(o, gpu.instances[slot], gpu.sels.contents)), gpu.instances_cap[slot] * instance_floats());
     var batch = new_batch();
-    fill_batch_into(scene, read_only<Models>(var gpu.meshes), camera.eye, camera.front, puffs, gpu.index_ptr, var inst_view, var batch);
+    defer batch_done(var batch);
+    fill_batch_into(scene, read_only<Models>(var gpu.meshes), camera.eye, camera.front, puffs, gpu.index_ptr, scene.count, gpu.instances_cap[slot], var inst_view, var batch);
 
     let buffer = send0_sel(o, gpu.queue, gpu.sels.cmd_buf);
     if buffer == 0 {

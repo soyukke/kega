@@ -29,26 +29,35 @@ pub fn probe_mesh_limits() -> bool {
     if models.total != last + 1 or entries[id].first != last or ranges[last].skin != 59 { return false; }
     if ranges[last].center[0] != 0.5 or entries[id].color_start != 24 { return false; }
     for 0..4 |kind| {
-        let item = clear_item(kind, 8191, last);
-        if clear_part(item) != last or clear_index(item) != 8191 or clear_kind(item) != kind { return false; }
+        let item = clear_item(kind, 100000, last);
+        if clear_part(item) != last or clear_index(item) != 100000 or clear_kind(item) != kind { return false; }
     }
     return probe_model_order();
 }
 
 fn probe_model_order() -> bool {
     var scene = new_scene();
-    var slots = [8192]i16{};
-    var order = [4096]i16{};
-    for 0..mesh_capacity() |i| {
-        scene.gid[i] = cast<i32>((mesh_capacity() - i) * 8192 + 1023);
+    defer release_scene(var scene);
+    let count = 5000;
+    let basis = basis_identity();
+    for 0..count |i| {
+        add_mesh(var scene, (count - i) * 8192 + 1023, 0.0, 0.0, 0.0, basis, 1.0, 0xFFFFFF, 0.0);
+    }
+    if scene.meshes != count or scene.meshes_lost != 0 { return false; }
+    var slots_buf = [16384]i32{};
+    var order_buf = [5000]i32{};
+    var slots = slots_buf.as_mut_slice();
+    var order = order_buf.as_mut_slice();
+    for 0..count |i| {
         if model_slot(var slots, scene, i) != i { return false; }
-        order[i] = cast<i16>(i);
+        order[i] = cast<i32>(i);
     }
-    ordered_models(scene, var order, mesh_capacity());
-    for 0..mesh_capacity() |i| {
-        if cast<i64>(order[i]) != mesh_capacity() - i - 1 { return false; }
+    ordered_models(scene, var order, count);
+    for 0..count |i| {
+        if cast<i64>(order[i]) != count - i - 1 { return false; }
     }
-    var duplicate = [8192]i16{};
+    var dup_buf = [16384]i32{};
+    var duplicate = dup_buf.as_mut_slice();
     scene.gid[3] = scene.gid[1];
     return model_slot(var duplicate, scene, 1) == 1 and model_slot(var duplicate, scene, 3) == 1;
 }

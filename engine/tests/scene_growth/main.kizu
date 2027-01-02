@@ -1,0 +1,189 @@
+import probe::engine;
+import std;
+
+fn texts(id: i64) -> []u8 {
+    return "";
+}
+
+fn mesh_data(id: i64, var m: engine::MeshData) -> void {
+    let box = engine::taper_box(0.42, 0.36, 0.62);
+    engine::mesh_taper_box(var m, box);
+}
+
+fn shot_look() -> engine::Look {
+    var look = engine::default_look();
+    look.mesh_data = mesh_data;
+    look.mesh_data_count = 2;
+    look.bloom = 0.0;
+    return look;
+}
+
+fn populate_shapes(var frame: engine::Frame) -> bool {
+    frame.scene.eye[0] = engine::mm(0.0);
+    frame.scene.eye[1] = engine::mm(18.0);
+    frame.scene.eye[2] = engine::mm(-16.0);
+    frame.scene.fov = engine::mm(1.0);
+    engine::add_shape(var frame.scene, 0.0, -0.5, 0.0, 50.0, 1.0, 40.0, 0.0, 0.0, 0.0, 0x3A4A5A, engine::material_plain(), engine::shape_block(), 1.0);
+    for 0..4199 |i| {
+        let gx = cast<f64>(i % 70 - 35) * 0.25;
+        let gz = 10.0 + cast<f64>(i / 70) * 0.25;
+        engine::add_shape(var frame.scene, gx, 0.1, gz, 0.12, 0.12, 0.12, 0.0, 0.0, 0.0, 0x26323E, engine::material_plain(), engine::shape_block(), 1.0);
+    }
+    for 0..1200 |i| {
+        let gx = cast<f64>(i % 40 - 20) * 0.45;
+        let gz = cast<f64>(i / 40 - 15) * 0.45;
+        engine::add_shape(var frame.scene, gx, 0.35, gz, 0.32, 0.7, 0.32, 0.0, 0.0, 0.0, 0xE86A28, engine::material_plain(), engine::shape_block(), 1.0);
+    }
+    for 0..100 |i| {
+        let gx = cast<f64>(i % 20 - 10) * 0.65;
+        let gz = -7.5 + cast<f64>(i / 20) * 0.65;
+        engine::add_shape(var frame.scene, gx, 1.1, gz, 0.45, 0.45, 0.45, 0.0, 0.0, 0.0, 0x22D4E8, engine::material_plain(), engine::shape_block(), 0.55);
+    }
+    return frame.scene.count == 5500 and frame.scene.shapes_lost == 0;
+}
+
+fn populate_meshes(var frame: engine::Frame) -> bool {
+    frame.scene.eye[0] = engine::mm(0.0);
+    frame.scene.eye[1] = engine::mm(18.0);
+    frame.scene.eye[2] = engine::mm(-16.0);
+    frame.scene.fov = engine::mm(1.0);
+    engine::add_shape(var frame.scene, 0.0, -0.5, 0.0, 50.0, 1.0, 40.0, 0.0, 0.0, 0.0, 0x3A4A5A, engine::material_plain(), engine::shape_block(), 1.0);
+    engine::allow_opaque_reordering(var frame.scene, true);
+    let basis = engine::basis_identity();
+    for 0..4200 |i| {
+        let gx = cast<f64>(i % 70 - 35) * 0.25;
+        let gz = 10.0 + cast<f64>(i / 70) * 0.25;
+        engine::add_mesh(var frame.scene, i % 2, gx, 0.1, gz, basis, 0.25, 0x26323E, 0.0);
+    }
+    for 0..1300 |i| {
+        let gx = cast<f64>(i % 40 - 20) * 0.45;
+        let gz = cast<f64>(i / 40 - 16) * 0.45;
+        let rot = engine::basis_yaw(cast<f64>(i % 4) * 0.25);
+        engine::add_mesh(var frame.scene, i % 2, gx, 0.35, gz, rot, 0.85, 0xE86A28, 0.0);
+        engine::set_mesh_specular(var frame.scene, 0.8);
+        engine::set_mesh_fresnel(var frame.scene, 0.7);
+    }
+    return frame.scene.meshes == 5500 and frame.scene.meshes_lost == 0;
+}
+
+fn growth_checks() -> bool {
+    var frame = engine::new_frame();
+    defer engine::release_frame(var frame);
+    var ok = populate_shapes(var frame);
+    let h1 = engine::scene_fingerprint(engine::read_only<engine::Scene>(var frame.scene));
+    {
+        let s = engine::read_only<engine::Scene>(var frame.scene);
+        ok = ok and engine::scene_page(s, 4096).color[engine::scene_slot(4096)] == 0x26323E;
+        ok = ok and engine::scene_page(s, 5499).color[engine::scene_slot(5499)] == 0x22D4E8;
+        ok = ok and engine::scene_page(s, 5499).alpha[engine::scene_slot(5499)] == 550;
+    }
+    engine::clear_frame(var frame);
+    ok = ok and populate_shapes(var frame);
+    ok = ok and engine::scene_fingerprint(engine::read_only<engine::Scene>(var frame.scene)) == h1;
+    engine::clear_frame(var frame);
+    ok = ok and populate_meshes(var frame);
+    let m1 = engine::scene_fingerprint(engine::read_only<engine::Scene>(var frame.scene));
+    {
+        let s = engine::read_only<engine::Scene>(var frame.scene);
+        ok = ok and engine::scene_page(s, 4096).gid[engine::scene_slot(4096)] == 0;
+        ok = ok and engine::scene_page(s, 5499).gcolor[engine::scene_slot(5499)] == 0xE86A28;
+        ok = ok and engine::scene_page(s, 5499).gspecular[engine::scene_slot(5499)] == 800;
+        ok = ok and engine::mesh_fresnel(s, 5499) == 700;
+    }
+    engine::clear_frame(var frame);
+    ok = ok and populate_meshes(var frame);
+    ok = ok and engine::scene_fingerprint(engine::read_only<engine::Scene>(var frame.scene)) == m1;
+    engine::reset_frame(var frame);
+    ok = ok and engine::set_shape_budget(var frame.scene, 5000);
+    for 0..5003 |i| {
+        engine::add_shape(var frame.scene, cast<f64>(i), 0.0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0xFFFFFF, engine::material_plain(), engine::shape_block(), 1.0);
+    }
+    ok = ok and frame.scene.count == 5000 and frame.scene.shapes_lost == 3;
+    engine::reset_frame(var frame);
+    ok = ok and engine::set_mesh_budget(var frame.scene, 5000);
+    let basis = engine::basis_identity();
+    for 0..5002 |i| {
+        engine::add_mesh(var frame.scene, 0, cast<f64>(i), 0.0, 0.0, basis, 1.0, 0xFFFFFF, 0.0);
+    }
+    ok = ok and frame.scene.meshes == 5000 and frame.scene.meshes_lost == 2;
+    return ok;
+}
+
+export "browser" fn draw(which: i32) -> i64 {
+    var frame = engine::new_frame();
+    defer engine::release_frame(var frame);
+    let ok = if which == 0 { populate_shapes(var frame) } else { populate_meshes(var frame) };
+    if !ok { return -1; }
+    engine::emit_frame(var frame);
+    return engine::frame_fingerprint(engine::read_only<engine::Frame>(var frame));
+}
+
+export "browser" fn check_growth() -> i32 {
+    if growth_checks() { return 1; }
+    return 0;
+}
+
+export "browser" fn look() -> void {
+    engine::emit_look(shot_look());
+}
+
+fn shoot(dir: []u8) -> bool {
+    let allocator = std::mem::page_allocator();
+    let assets = engine::no_assets();
+    let render_look = shot_look();
+    comptime if std::target::is_windows() {
+        var shots = engine::win_shots_open(assets, render_look, 640, 360);
+        if !shots.ready { return false; }
+        for 0..2 |i| {
+            var frame = engine::new_frame();
+            defer engine::release_frame(var frame);
+            let ok = if i == 0 { populate_shapes(var frame) } else { populate_meshes(var frame) };
+            if !ok { return false; }
+            print(engine::frame_fingerprint(engine::read_only<engine::Frame>(var frame)));
+            var path = std::string::from_bytes_alloc(allocator, dir) catch return false;
+            defer path.deinit(allocator);
+            if i == 0 {
+                path.append_bytes_alloc(allocator, "shapes.raw") catch return false;
+            } else {
+                path.append_bytes_alloc(allocator, "meshes.raw") catch return false;
+            }
+            let name = path.as_bytes();
+            if !engine::win_shots_frame(var shots, engine::read_only<engine::Frame>(var frame), texts, name) { return false; }
+        }
+        return engine::win_shots_close(var shots);
+    } else {
+        var shots = engine::mac_shots_open(assets, render_look, 640, 360);
+        if !shots.ready { return false; }
+        for 0..2 |i| {
+            var frame = engine::new_frame();
+            defer engine::release_frame(var frame);
+            let ok = if i == 0 { populate_shapes(var frame) } else { populate_meshes(var frame) };
+            if !ok { return false; }
+            print(engine::frame_fingerprint(engine::read_only<engine::Frame>(var frame)));
+            var path = std::string::from_bytes_alloc(allocator, dir) catch return false;
+            defer path.deinit(allocator);
+            if i == 0 {
+                path.append_bytes_alloc(allocator, "shapes.raw") catch return false;
+            } else {
+                path.append_bytes_alloc(allocator, "meshes.raw") catch return false;
+            }
+            let name = path.as_bytes();
+            if !engine::mac_shots_frame(var shots, engine::read_only<engine::Frame>(var frame), texts, name) { return false; }
+        }
+        return engine::mac_shots_close(var shots);
+    }
+}
+
+pub fn main() -> std::process::Error!std::process::ExitStatus {
+    comptime if std::target::is_native() {
+        let dir = try std::process::arg(0);
+        if !growth_checks() {
+            print("scene growth checks failed");
+            return std::process::ExitStatus::Failure;
+        }
+        if !shoot(dir) {
+            return std::process::ExitStatus::Failure;
+        }
+    }
+    return std::process::ExitStatus::Success;
+}

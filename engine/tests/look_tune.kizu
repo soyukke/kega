@@ -90,40 +90,54 @@ fn focus_transitions() -> bool {
 
 fn check_rules() -> bool {
     var frame = engine::new_frame();
+    defer engine::release_frame(var frame);
     script(var frame, 0);
-    let plain = engine::scene_fingerprint(frame.scene);
+    let plain = engine::scene_fingerprint(engine::read_only<engine::Scene>(var frame.scene));
     var ok = frame.scene.gspecular[0] == 1000 and frame.scene.gspecular[1] == 1000;
     script(var frame, 1);
-    ok = ok and frame.scene.gspecular[0] == 1000 and frame.scene.gspecular[1] == 250 and engine::scene_fingerprint(frame.scene) != plain;
+    ok = ok and frame.scene.gspecular[0] == 1000 and frame.scene.gspecular[1] == 250 and engine::scene_fingerprint(engine::read_only<engine::Scene>(var frame.scene)) != plain;
     script(var frame, 2);
     ok = ok and frame.scene.gspecular[1] == 0;
     script(var frame, 3);
-    ok = ok and engine::scene_fingerprint(frame.scene) == plain;
-    ok = ok and frame.scene.gfresnel[1] == -1 and engine::mesh_fresnel(frame.scene, 1) == 1000;
+    ok = ok and engine::scene_fingerprint(engine::read_only<engine::Scene>(var frame.scene)) == plain;
+    ok = ok and frame.scene.gfresnel[1] == -1 and engine::mesh_fresnel(engine::read_only<engine::Scene>(var frame.scene), 1) == 1000;
     script(var frame, 4);
-    ok = ok and frame.scene.gspecular[1] == 62 and frame.scene.gfresnel[1] == 1000 and engine::mesh_fresnel(frame.scene, 0) == 1000;
-    let shiny = engine::scene_fingerprint(frame.scene);
+    ok = ok and frame.scene.gspecular[1] == 62 and frame.scene.gfresnel[1] == 1000 and engine::mesh_fresnel(engine::read_only<engine::Scene>(var frame.scene), 0) == 1000;
+    let shiny = engine::scene_fingerprint(engine::read_only<engine::Scene>(var frame.scene));
     script(var frame, 5);
-    ok = ok and frame.scene.gfresnel[1] == 0 and engine::mesh_fresnel(frame.scene, 1) == 0 and engine::scene_fingerprint(frame.scene) != shiny;
+    ok = ok and frame.scene.gfresnel[1] == 0 and engine::mesh_fresnel(engine::read_only<engine::Scene>(var frame.scene), 1) == 0 and engine::scene_fingerprint(engine::read_only<engine::Scene>(var frame.scene)) != shiny;
     engine::set_mesh_fresnel(var frame.scene, 1.0);
-    ok = ok and frame.scene.gfresnel[1] == 1000 and engine::scene_fingerprint(frame.scene) == plain;
+    ok = ok and frame.scene.gfresnel[1] == 1000 and engine::scene_fingerprint(engine::read_only<engine::Scene>(var frame.scene)) == plain;
     engine::clear_frame(var frame);
     engine::set_mesh_specular(var frame.scene, 0.5);
     let basis = engine::basis_identity();
-    for 0..engine::max_meshes() + 1 |k| {
+    ok = ok and engine::set_mesh_budget(var frame.scene, 512);
+    for 0..513 |k| {
         engine::add_mesh(var frame.scene, 0, cast<f64>(k), 0.0, 0.0, basis, 1.0, 0xFFFFFF, 0.0);
     }
     engine::set_mesh_specular(var frame.scene, 0.5);
     engine::set_mesh_fresnel(var frame.scene, 0.5);
-    ok = ok and frame.scene.meshes_lost == 1 and frame.scene.gspecular[engine::max_meshes() - 1] == 1000 and frame.scene.gfresnel[engine::max_meshes() - 1] == -1;
-    engine::clear_frame(var frame);
+    ok = ok and frame.scene.meshes == 512 and frame.scene.meshes_lost == 1 and frame.scene.gspecular[511] == 1000 and frame.scene.gfresnel[511] == -1;
+    engine::reset_frame(var frame);
+    for 0..5000 |k| {
+        engine::add_mesh(var frame.scene, 0, cast<f64>(k), 0.0, 0.0, basis, 1.0, 0xFFFFFF, 0.0);
+    }
+    engine::set_mesh_specular(var frame.scene, 0.25);
+    engine::set_mesh_fresnel(var frame.scene, 0.5);
+    {
+        let s = engine::read_only<engine::Scene>(var frame.scene);
+        ok = ok and s.meshes == 5000 and s.meshes_lost == 0;
+        ok = ok and engine::scene_page(s, 4999).gspecular[engine::scene_slot(4999)] == 250 and engine::mesh_fresnel(s, 4999) == 500;
+    }
+    engine::reset_frame(var frame);
     engine::set_shape_roughness(var frame.scene, 0.25);
     engine::set_shape_specular(var frame.scene, 0.5);
     engine::set_shape_fresnel(var frame.scene, 0.5);
     engine::set_shape_blend(var frame.scene, engine::blend_add());
     engine::set_shape_coat(var frame.scene, 0.5, 0.2, 0.3, 0xFF0000);
     engine::set_shape_resonance(var frame.scene, 0.5, 0.2, 0.0);
-    for 0..engine::max_shapes() + 3 |k| {
+    ok = ok and engine::set_shape_budget(var frame.scene, 4096);
+    for 0..4099 |k| {
         engine::add_shape(var frame.scene, cast<f64>(k), 0.0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0xFFFFFF, engine::material_plain(), engine::shape_block(), 1.0);
     }
     engine::set_shape_roughness(var frame.scene, 0.25);
@@ -132,18 +146,33 @@ fn check_rules() -> bool {
     engine::set_shape_blend(var frame.scene, engine::blend_add());
     engine::set_shape_coat(var frame.scene, 0.5, 0.2, 0.3, 0xFF0000);
     engine::set_shape_resonance(var frame.scene, 0.5, 0.2, 0.0);
-    let last_shape = engine::max_shapes() - 1;
-    ok = ok and engine::max_shapes() == 4096 and frame.scene.count == engine::max_shapes() and frame.scene.shapes_lost == 3;
+    let last_shape = 4095;
+    ok = ok and engine::scene_capacity() == 4096 and frame.scene.count == 4096 and frame.scene.shapes_lost == 3;
     ok = ok and frame.scene.srough[last_shape] == -1 and frame.scene.sspecular[last_shape] == 1000 and frame.scene.sfresnel[last_shape] == -1 and frame.scene.sblend[last_shape] == 0 and frame.scene.coats == 0 and frame.scene.sways == 0;
     comptime if std::target::is_native() {
         let allocator = mem::page_allocator();
-        if engine::shapes_lost_message(allocator, frame.scene) |line| {
+        if engine::shapes_lost_message(allocator, engine::read_only<engine::Scene>(var frame.scene)) |line| {
             var owned = move line;
             defer owned.deinit(allocator);
             ok = ok and mem::equal_bytes(owned.as_bytes(), "add_shape: 上限 (4096 個) を超えた 3 個を描かない");
         } else |_| {
             ok = false;
         }
+    }
+    engine::reset_frame(var frame);
+    for 0..5000 |k| {
+        engine::add_shape(var frame.scene, cast<f64>(k), 0.0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0xFFFFFF, engine::material_plain(), engine::shape_block(), 1.0);
+    }
+    engine::set_shape_roughness(var frame.scene, 0.25);
+    engine::set_shape_specular(var frame.scene, 0.5);
+    engine::set_shape_fresnel(var frame.scene, 0.75);
+    engine::set_shape_blend(var frame.scene, engine::blend_add());
+    {
+        let s = engine::read_only<engine::Scene>(var frame.scene);
+        ok = ok and s.count == 5000 and s.shapes_lost == 0;
+        ok = ok and engine::scene_page(s, 4999).srough[engine::scene_slot(4999)] == 250;
+        ok = ok and engine::scene_page(s, 4999).sspecular[engine::scene_slot(4999)] == 500;
+        ok = ok and engine::shape_fresnel(s, 4999) == 750 and engine::shape_adding(s, 4999);
     }
     engine::clear_frame(var frame);
     ok = ok and frame.scene.count == 0 and frame.scene.shapes_lost == 0;
@@ -266,9 +295,9 @@ fn check_rules() -> bool {
     ok = ok and engine::set_mesh_near_fade(var frame.scene, 0, 1, 0.5, 1.0);
     ok = ok and !engine::set_mesh_near_fade(var frame.scene, 0, 2, 0.0, 4.0);
     ok = ok and engine::set_mesh_near_fade(var frame.scene, 1, 2, 0.0, 4.0);
-    ok = ok and engine::scene_fingerprint(frame.scene) != plain and engine::opt_count(frame.scene, 16) == 2;
+    ok = ok and engine::scene_fingerprint(engine::read_only<engine::Scene>(var frame.scene)) != plain and engine::opt_count(engine::read_only<engine::Scene>(var frame.scene), 16) == 2;
     script(var frame, 0);
-    ok = ok and engine::scene_fingerprint(frame.scene) == plain;
+    ok = ok and engine::scene_fingerprint(engine::read_only<engine::Scene>(var frame.scene)) == plain;
     return ok and copy.glow_threshold == tuned.glow_threshold and copy.glow_scale == tuned.glow_scale and copy.msaa == tuned.msaa and copy.sky_source == tuned.sky_source;
 }
 
