@@ -5226,7 +5226,7 @@ pub fn sun_of(scene: Scene, look: Look) -> [3]f64 {
 }
 
 fn uniforms(scene: Scene, camera: Camera, look: Look, var out: [976]f32) -> i64 {
-    lens_matrix(camera.eye, camera.front, camera.right, camera.up, camera.tan_half, camera.aspect, 0.1, view_depth_limit(look), var out, 0);
+    lens_matrix(camera.eye, camera.front, camera.right, camera.up, camera.tan_half, camera.aspect, view_depth_start(look), view_depth_limit(look), var out, 0);
     for 0..3 |k| {
         out[16 + k] = cast<f32>(camera.eye[k]);
         out[24 + k] = cast<f32>(camera.front[k]);
@@ -5245,7 +5245,7 @@ fn uniforms(scene: Scene, camera: Camera, look: Look, var out: [976]f32) -> i64 
     out[393] = cast<f32>(look.sky_light);
     out[394] = cast<f32>(look.occlusion);
     out[395] = cast<f32>(look.occlusion_reach);
-    out[396] = cast<f32>(0.1);
+    out[396] = cast<f32>(view_depth_start(look));
     out[397] = cast<f32>(view_depth_limit(look));
     if look.shade_style == shade_style_physical() { out[398] = 1.0; }
     out[399] = cast<f32>(math::max<f64>(look.fog_height_falloff, 0.0));
@@ -5616,11 +5616,11 @@ fn lens_frustum(uni: [976]f32, at: i64) -> Frustum {
     }
     let tx = 1.0 / wide;
     let ty = 1.0 / tall;
-    return Frustum { far: 1500.0, eye_x: eye[0], eye_y: eye[1], eye_z: eye[2], fx: row[6], fy: row[7], fz: row[8], rx: row[0], ry: row[1], rz: row[2], ux: row[3], uy: row[4], uz: row[5], tan_x: tx, sec_x: math::sqrt<f64>(1.0 + tx * tx), tan_y: ty, sec_y: math::sqrt<f64>(1.0 + ty * ty), active: true, box: false };
+    return Frustum { near: 0.1, far: 1500.0, eye_x: eye[0], eye_y: eye[1], eye_z: eye[2], fx: row[6], fy: row[7], fz: row[8], rx: row[0], ry: row[1], rz: row[2], ux: row[3], uy: row[4], uz: row[5], tan_x: tx, sec_x: math::sqrt<f64>(1.0 + tx * tx), tan_y: ty, sec_y: math::sqrt<f64>(1.0 + ty * ty), active: true, box: false };
 }
 
 fn beam_frustum(beam: Beam) -> Frustum {
-    return Frustum { far: 1500.0, eye_x: beam.eye[0], eye_y: beam.eye[1], eye_z: beam.eye[2], fx: beam.front[0], fy: beam.front[1], fz: beam.front[2], rx: beam.right[0], ry: beam.right[1], rz: beam.right[2], ux: beam.up[0], uy: beam.up[1], uz: beam.up[2], tan_x: beam.wide, sec_x: 1.0, tan_y: beam.wide, sec_y: 1.0, active: true, box: true };
+    return Frustum { near: 0.1, far: 1500.0, eye_x: beam.eye[0], eye_y: beam.eye[1], eye_z: beam.eye[2], fx: beam.front[0], fy: beam.front[1], fz: beam.front[2], rx: beam.right[0], ry: beam.right[1], rz: beam.right[2], ux: beam.up[0], uy: beam.up[1], uz: beam.up[2], tan_x: beam.wide, sec_x: 1.0, tan_y: beam.wide, sec_y: 1.0, active: true, box: true };
 }
 
 pub fn sun_beam(look: Look, sun: [3]f64, eye: [3]f64, wide: f64) -> Beam {
@@ -6419,6 +6419,7 @@ fn untint_part(models: Models, k: i64, var part: [288]f32) -> void {
 }
 
 struct Frustum {
+    near: f64,
     far: f64,
     eye_x: f64,
     eye_y: f64,
@@ -6441,13 +6442,13 @@ struct Frustum {
 }
 
 fn no_frustum() -> Frustum {
-    return Frustum { far: 1500.0, eye_x: 0.0, eye_y: 0.0, eye_z: 0.0, fx: 0.0, fy: 0.0, fz: 1.0, rx: 1.0, ry: 0.0, rz: 0.0, ux: 0.0, uy: 1.0, uz: 0.0, tan_x: 1.0, sec_x: 1.5, tan_y: 1.0, sec_y: 1.5, active: false, box: false };
+    return Frustum { near: 0.1, far: 1500.0, eye_x: 0.0, eye_y: 0.0, eye_z: 0.0, fx: 0.0, fy: 0.0, fz: 1.0, rx: 1.0, ry: 0.0, rz: 0.0, ux: 0.0, uy: 1.0, uz: 0.0, tan_x: 1.0, sec_x: 1.5, tan_y: 1.0, sec_y: 1.5, active: false, box: false };
 }
 
 fn camera_frustum(camera: Camera, look: Look) -> Frustum {
     let ty = camera.tan_half;
     let tx = ty * camera.aspect;
-    return Frustum { far: view_depth_limit(look), eye_x: camera.eye[0], eye_y: camera.eye[1], eye_z: camera.eye[2], fx: camera.front[0], fy: camera.front[1], fz: camera.front[2], rx: camera.right[0], ry: camera.right[1], rz: camera.right[2], ux: camera.up[0], uy: camera.up[1], uz: camera.up[2], tan_x: tx, sec_x: math::sqrt<f64>(1.0 + tx * tx), tan_y: ty, sec_y: math::sqrt<f64>(1.0 + ty * ty), active: true, box: false };
+    return Frustum { near: view_depth_start(look), far: view_depth_limit(look), eye_x: camera.eye[0], eye_y: camera.eye[1], eye_z: camera.eye[2], fx: camera.front[0], fy: camera.front[1], fz: camera.front[2], rx: camera.right[0], ry: camera.right[1], rz: camera.right[2], ux: camera.up[0], uy: camera.up[1], uz: camera.up[2], tan_x: tx, sec_x: math::sqrt<f64>(1.0 + tx * tx), tan_y: ty, sec_y: math::sqrt<f64>(1.0 + ty * ty), active: true, box: false };
 }
 
 fn mesh_sphere(lcx: f64, lcy: f64, lcz: f64, lr: f64, scene: Scene, i: i64) -> [4]f64 {
@@ -6489,7 +6490,7 @@ fn sphere_shown(wx: f64, wy: f64, wz: f64, r: f64, f: Frustum) -> bool {
         return math::abs<f64>(dx * f.rx + dy * f.ry + dz * f.rz) < f.tan_x + r and math::abs<f64>(dx * f.ux + dy * f.uy + dz * f.uz) < f.tan_y + r;
     }
     let z = dx * f.fx + dy * f.fy + dz * f.fz;
-    if z + r < 0.1 or z - r > f.far {
+    if z + r < f.near or z - r > f.far {
         return false;
     }
     let y = dx * f.ux + dy * f.uy + dz * f.uz;

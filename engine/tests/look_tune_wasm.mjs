@@ -28,9 +28,9 @@ const wasm = await loadWasm(dist, {
 });
 
 wasm.probe_look();
-assert.equal(values.length, 92);
+assert.equal(values.length, 93);
 assert.equal(wasm.probe_asset(), 515);
-assert.deepEqual(values.slice(83), [0.125, 0.5, 3200, 0, 0, 3, -215, 1.625, 24.5]);
+assert.deepEqual(values.slice(83), [0.125, 0.5, 3200, 0, 0, 3, -215, 1.625, 24.5, 2.5]);
 assert.equal(values[70], 1, "glow style godot");
 assert.equal(values[71], 0.5, "tonemap white");
 assert.equal(values[72], 1, "post style compatibility");

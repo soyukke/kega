@@ -2,6 +2,7 @@ import probe::engine;
 import std;
 import std::array;
 import std::mem;
+import std::testing;
 
 pub struct ProbeApp {
     pub frame: engine::Frame,
@@ -41,9 +42,37 @@ fn tuned_look() -> engine::Look {
     look.canopy_range = 40.5;
     look.fog_height_falloff = 0.125;
     look.fog_mie = 0.5;
+    look.clip_near = 2.5;
     look.clip_far = 3200.0;
     look.shadow_cascade_range = 190.0;
     return look;
+}
+
+fn depth_start(near: f64, far: f64) -> f64 {
+    var look = engine::default_look();
+    look.clip_near = near;
+    look.clip_far = far;
+    return engine::view_depth_start(look);
+}
+
+test "view_depth_start_keeps_the_near_distance_safe" {
+    let day = engine::default_look();
+    testing::expect_equal<f64>(engine::view_depth_start(day), 0.1);
+    testing::expect_equal<f64>(depth_start(0.05, 1500.0), 0.05);
+    testing::expect_equal<f64>(depth_start(4.0, 1500.0), 4.0);
+    let zero = 0.0;
+    testing::expect_equal<f64>(depth_start(zero, 1500.0), 0.1);
+    testing::expect_equal<f64>(depth_start(-3.0, 1500.0), 0.1);
+    testing::expect_equal<f64>(depth_start(zero / zero, 1500.0), 0.1);
+    testing::expect_equal<f64>(depth_start(-1.0 / zero, 1500.0), 0.1);
+    testing::expect_equal<f64>(depth_start(0.000001, 1500.0), 0.01);
+    let asked = [4]f64{ 1500.0, 1499.0, 900000.0, 1.0 / zero };
+    for 0..4 |k| {
+        testing::expect_equal<f64>(depth_start(asked[k], 1500.0), 1350.0);
+    }
+    testing::expect_equal<f64>(depth_start(30.0, 20.0), 18.0);
+    testing::expect_equal<f64>(depth_start(4.0, 0.0), 0.9);
+    testing::expect_equal<f64>(depth_start(900000.0, 900000.0), 14745.6);
 }
 
 fn script_frames() -> i64 {
@@ -283,8 +312,8 @@ fn check_rules() -> bool {
     ok = ok and engine::reflect_way(turned, turned.sun_azimuth) == 0.875;
     ok = ok and engine::reflect_fits(1024, 768) and engine::reflect_fits(128, 96) and !engine::reflect_fits(1000, 750) and !engine::reflect_fits(1024, 512) and !engine::reflect_fits(64, 48);
     ok = ok and copy.glow_intensity == tuned.glow_intensity and copy.glow_bloom == tuned.glow_bloom;
-    ok = ok and day.clip_far == 1500.0 and day.fog_mie == 0.0 and day.fog_height_falloff == 0.0 and day.shadow_cascade_range == 0.0;
-    ok = ok and copy.clip_far == tuned.clip_far and copy.fog_mie == tuned.fog_mie and copy.fog_height_falloff == tuned.fog_height_falloff and copy.shadow_cascade_range == tuned.shadow_cascade_range;
+    ok = ok and day.clip_near == 0.1 and day.clip_far == 1500.0 and day.fog_mie == 0.0 and day.fog_height_falloff == 0.0 and day.shadow_cascade_range == 0.0;
+    ok = ok and copy.clip_near == tuned.clip_near and copy.clip_far == tuned.clip_far and copy.fog_mie == tuned.fog_mie and copy.fog_height_falloff == tuned.fog_height_falloff and copy.shadow_cascade_range == tuned.shadow_cascade_range;
     ok = ok and engine::max_mesh_models() == 1024 and engine::max_mesh_materials() >= 5120;
     ok = ok and engine::event_input_focus() == 39 and engine::event_music() == 38;
     script(var frame, 0);
