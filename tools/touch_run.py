@@ -25,7 +25,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from chrome import chrome_binary, chrome_gl_flags, chrome_headless_args
+from chrome import chrome_binary, chrome_gl_flags, chrome_headless_args, chrome_profile, save_shader_cache
 from games import game_dir, named, shown
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -175,7 +175,7 @@ def chrome(web):
     server = serve(web, results, progress)
     url = f"http://127.0.0.1:{server.server_address[1]}/?mute=1"
     try:
-        with tempfile.TemporaryDirectory() as profile:
+        with chrome_profile(use_gpu=True, binary=binary) as profile:
             browser = subprocess.Popen(
                 chrome_headless_args(
                     binary,
@@ -188,8 +188,10 @@ def chrome(web):
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
+            good = False
             try:
-                return judge("Chrome", results, progress, lambda: browser.poll() is None)
+                good = judge("Chrome", results, progress, lambda: browser.poll() is None)
+                return good
             finally:
                 browser.terminate()
                 try:
@@ -197,6 +199,8 @@ def chrome(web):
                 except subprocess.TimeoutExpired:
                     browser.kill()
                     browser.wait()
+                if good:
+                    save_shader_cache(profile, binary=binary)
     finally:
         server.shutdown()
 

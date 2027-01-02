@@ -173,6 +173,7 @@ def chrome(url, *extra):
         return subprocess.run(
             chrome_headless_args(
                 chrome_binary(),
+                "--disable-gpu",
                 "--window-size=1280,720",
                 "--hide-scrollbars",
                 "--no-first-run",
@@ -213,14 +214,19 @@ def web_shot(web, out):
     threading.Thread(target=server.serve_forever, daemon=True).start()
     url = f"http://127.0.0.1:{server.server_address[1]}/engine/card.html{query}"
     try:
-        found = re.search(r"<title>(.*?)</title>", chrome(url, "--dump-dom").stdout, re.S)
-        title = found.group(1) if found else "(頁が開けない)"
-        if title == "card":
-            title = "頁の script が終わらなかった (書体を待ちきれないか、overlay.js が止まった)"
-        if title != "card ok":
-            print(f"text: Web の card.html が絵まで届かなかった: {title}")
-            return False
         chrome(url, f"--screenshot={out}")
+        need_dom = not Path(out).exists()
+        if not need_dom:
+            rows = read_png(out)
+            need_dom = len(measure(rows)) != 4 or len(measure_rings(rows)) != 3
+        if need_dom:
+            found = re.search(r"<title>(.*?)</title>", chrome(url, "--dump-dom").stdout, re.S)
+            title = found.group(1) if found else "(頁が開けない)"
+            if title == "card":
+                title = "頁の script が終わらなかった (書体を待ちきれないか、overlay.js が止まった)"
+            if title != "card ok":
+                print(f"text: Web の card.html が絵まで届かなかった: {title}")
+                return False
     finally:
         server.shutdown()
     if not Path(out).exists():

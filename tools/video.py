@@ -24,7 +24,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from chrome import chrome_binary, chrome_headless_args  # noqa: E402
+from chrome import chrome_binary, chrome_headless_args, chrome_profile, save_shader_cache  # noqa: E402
 import record  # noqa: E402
 
 TIMEOUT = float(os.environ.get("VIDEO_TIMEOUT", "600"))
@@ -116,11 +116,15 @@ def main():
     )
     try:
         ok = False
+        binary = chrome_binary()
         for idx, backend in enumerate(backends):
-            profile = work / f"profile-{backend}"
-            ok = run_chrome_once(url, size, profile, backend)
-            if ok and clip.is_file():
-                break
+            use_gpu = backend == "metal"
+            with chrome_profile(use_gpu=use_gpu, binary=binary) as profile:
+                ok = run_chrome_once(url, size, profile, backend)
+                if ok and clip.is_file():
+                    if use_gpu:
+                        save_shader_cache(profile, binary=binary)
+                    break
             Handler.reset_state()
             if idx + 1 < len(backends):
                 print(f"video: {backend} failed, falling back to {backends[idx + 1]}", file=sys.stderr)

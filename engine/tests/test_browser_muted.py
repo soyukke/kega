@@ -97,6 +97,51 @@ def check_helpers(bad):
             if opts.get("headless") is not True:
                 bad.append(f"tools/browser.cjs: headless が true でない ({opts})")
 
+        if sys.platform == "darwin":
+            cache_home = Path(tmp) / "xdg-cache"
+            cache_home.mkdir()
+            old_home = os.environ.get("HOME")
+            old_xdg = os.environ.get("XDG_CACHE_HOME")
+            try:
+                os.environ["HOME"] = str(tmp)
+                os.environ["XDG_CACHE_HOME"] = str(cache_home)
+                py_root = chrome_tool._shader_cache_root(str(fake_shell))
+                node_env = {**os.environ, "HOME": str(tmp), "XDG_CACHE_HOME": str(cache_home)}
+                key_probe = subprocess.run(
+                    [
+                        "node",
+                        "-e",
+                        f'const m = require({json.dumps(str(ROOT / "tools/browser.cjs"))});'
+                        f'console.log(m._shaderCacheRoot({json.dumps(str(fake_shell))}));',
+                    ],
+                    capture_output=True,
+                    text=True,
+                    env=node_env,
+                )
+                if key_probe.returncode != 0 or key_probe.stdout.strip() != str(py_root):
+                    bad.append(f"chrome.py と browser.cjs のシェーダキャッシュ鍵が不一致: py={py_root} node={key_probe.stdout.strip()} {key_probe.stderr.strip()}")
+                with chrome_tool.chrome_profile(use_gpu=True, binary=str(fake_shell)) as prof1:
+                    (prof1 / "Default/GPUCache").mkdir(parents=True)
+                    (prof1 / "Default/GPUCache/data_0").write_bytes(b"shader-bytes" * 1024)
+                    (prof1 / "Default/Cache").mkdir(parents=True)
+                    (prof1 / "Default/Cache/http_entry").write_bytes(b"http-cache")
+                    if not chrome_tool.save_shader_cache(prof1, binary=str(fake_shell)):
+                        bad.append("tools/chrome.py: save_shader_cache が初回保存に失敗")
+                with chrome_tool.chrome_profile(use_gpu=True, binary=str(fake_shell)) as prof2:
+                    if not (prof2 / "Default/GPUCache/data_0").is_file():
+                        bad.append("tools/chrome.py: seed_shader_cache が GPUCache を引き継がない")
+                    if (prof2 / "Default/Cache").exists():
+                        bad.append("tools/chrome.py: seed_shader_cache が HTTP Cache まで引き継いだ")
+            finally:
+                if old_home is None:
+                    os.environ.pop("HOME", None)
+                else:
+                    os.environ["HOME"] = old_home
+                if old_xdg is None:
+                    os.environ.pop("XDG_CACHE_HOME", None)
+                else:
+                    os.environ["XDG_CACHE_HOME"] = old_xdg
+
 
 def main():
     bad = []
@@ -113,6 +158,8 @@ def main():
         bad.append("tools/touch_run.py: WebKit を含む自動操作テストの無音化 (?mute=1 / __kegaMute) が無い")
     if "&mute=1" not in (ROOT / "tools/video.py").read_text(encoding="utf-8"):
         bad.append("tools/video.py: 録画 URL に mute=1 が無い")
+    if '"--disable-gpu"' not in (ROOT / "tools/text_card.py").read_text(encoding="utf-8"):
+        bad.append("tools/text_card.py: Canvas 2D のみの描画で --disable-gpu が無い")
 
     if bad:
         for item in bad:
