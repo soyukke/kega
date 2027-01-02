@@ -2,15 +2,21 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { MAX_URL_BYTES, MAX_URLS, createUrlOpener, isAllowedUrl } from "../web/url.js";
 
-function makeFakeWindow() {
+function makeFakeWindow({ allowPopup = true } = {}) {
   const listeners = new Map();
   const opened = [];
+  const children = [];
   return {
     opened,
+    children,
     listeners,
+    allowPopup,
     open(url, target, features) {
       opened.push({ url, target, features });
-      return null;
+      if (!this.allowPopup) return null;
+      const child = { opener: this };
+      children.push(child);
+      return child;
     },
     addEventListener(kind, fn, capture) {
       const list = listeners.get(kind) ?? [];
@@ -21,8 +27,39 @@ function makeFakeWindow() {
       const list = listeners.get(kind) ?? [];
       listeners.set(kind, list.filter((entry) => entry.fn !== fn || entry.capture !== capture));
     },
-    emit(kind) {
-      for (const entry of [...(listeners.get(kind) ?? [])]) entry.fn();
+    emit(kind, extra = {}) {
+      const event = { type: kind, ...extra };
+      for (const entry of [...(listeners.get(kind) ?? [])]) entry.fn(event);
+    },
+  };
+}
+
+function makeFakeDocument() {
+  const clicked = [];
+  const attached = [];
+  return {
+    clicked,
+    attached,
+    body: {
+      appendChild(node) {
+        attached.push(node);
+      },
+    },
+    createElement(tag) {
+      return {
+        tag,
+        href: "",
+        target: "",
+        rel: "",
+        style: {},
+        removed: false,
+        click() {
+          clicked.push({ tag, href: this.href, target: this.target, rel: this.rel });
+        },
+        remove() {
+          this.removed = true;
+        },
+      };
     },
   };
 }
@@ -78,13 +115,53 @@ test("createUrlOpener opens immediately with active userActivation and validates
   assert.equal(opener.open(1), false);
   assert.equal(opener.open(0), true);
   assert.deepEqual(win.opened, [
-    { url: "https://example.com/store", target: "_blank", features: "noopener,noreferrer" },
+    { url: "https://example.com/store", target: "_blank", features: undefined },
   ]);
+  assert.equal(win.children[0].opener, null);
 
-  // Subsequent pointerup/click must not double-open even though window.open returned null.
+  // Subsequent pointerup/click must not double-open.
   win.emit("pointerup");
   win.emit("click");
   assert.equal(win.opened.length, 1);
+  opener.dispose();
+});
+
+test("createUrlOpener defers when window.open is blocked despite active userActivation and falls back to anchor on touchend", () => {
+  const win = makeFakeWindow({ allowPopup: false });
+  const doc = makeFakeDocument();
+  let clock = 1000;
+  const opener = createUrlOpener({
+    targetWindow: win,
+    targetDocument: doc,
+    navigatorObject: { userActivation: { isActive: true } },
+    now: () => clock,
+    keepMs: 5000,
+  });
+  opener.register(0, "https://example.com/mobile");
+
+  // rAF window.open returns null on mobile Safari -> queued for the synchronous gesture.
+  assert.equal(opener.open(0), false);
+  assert.equal(win.opened.length, 1);
+  assert.equal(doc.clicked.length, 0);
+
+  // Touch pointerup must NOT consume the pending URL before touchend/click.
+  clock += 40;
+  win.emit("pointerup", { pointerType: "touch" });
+  assert.equal(win.opened.length, 1);
+  assert.equal(doc.clicked.length, 0);
+
+  // Synchronous touchend tries window.open and falls back to <a target="_blank" rel="noopener noreferrer">.
+  win.emit("touchend");
+  assert.equal(win.opened.length, 2);
+  assert.deepEqual(doc.clicked, [
+    { tag: "a", href: "https://example.com/mobile", target: "_blank", rel: "noopener noreferrer" },
+  ]);
+  assert.equal(doc.attached[0].removed, true);
+
+  // Following click must not double-open.
+  win.emit("click");
+  assert.equal(win.opened.length, 2);
+  assert.equal(doc.clicked.length, 1);
   opener.dispose();
 });
 
@@ -106,8 +183,9 @@ test("createUrlOpener defers until a gesture when userActivation is inactive, fi
   win.emit("pointerup");
   win.emit("click");
   assert.deepEqual(win.opened, [
-    { url: "https://example.com/demo", target: "_blank", features: "noopener,noreferrer" },
+    { url: "https://example.com/demo", target: "_blank", features: undefined },
   ]);
+  assert.equal(win.children[0].opener, null);
 
   // Expired pending URL is discarded.
   assert.equal(opener.open(0), false);
