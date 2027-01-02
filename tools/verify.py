@@ -1507,45 +1507,117 @@ def _run_captured(cmd, env=None, cwd=ROOT):
     return done.returncode == 0, time.monotonic() - t0, done.stdout
 
 
-def _run_game_tests(game, headless):
+_TEST_TRACE = Path(__file__).resolve().parent / "test_trace.mjs"
+
+
+def _format_test_output(test_name, raw_out, label):
+    out = raw_out
+    if out and not out.endswith("\n"):
+        out += "\n"
+    return f"{out}test: {test_name} ({label})\n"
+
+
+def _run_game_tests(game, headless, cache=None, context=None, cancel=None):
     t0 = time.monotonic()
     gdir = game_dir(game)
     cfg = json.loads((gdir / "kega.json").read_text(encoding="utf-8"))
     targets = cfg.get("targets")
     has_roblox = targets is None or "roblox" in targets
     tests = cfg.get("tests", [])
+    active = [name for name in tests if not (name.endswith(".luau") and not has_roblox)]
+    unique_active = list(dict.fromkeys(active))
 
-    def run_one(test_name):
-        if test_name.endswith(".luau") and not has_roblox:
-            return True, ""
-        s0 = time.monotonic()
-        with _host_slot():
-            slot_env = _with_slot_env()
-            if test_name.endswith(".luau"):
-                done = subprocess.run(["luau", "-O2", test_name], cwd=ROOT / "build" / "luau", stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=slot_env)
+    snap_before = None
+    cached_raw = {}
+    if cache is not None and context is not None and unique_active:
+        snap_before = verify_cache.tests_snapshot(ROOT, gdir, headless, context)
+        cached_raw = cache.begin_tests(unique_active, snap_before)
+
+    pending = [name for name in unique_active if name not in cached_raw]
+    if not pending:
+        if cache is not None and context is not None and unique_active:
+            with cache.lock:
+                cache.hits.add("test")
+        out = "".join(_format_test_output(name, cached_raw[name], "cached") for name in active)
+        return True, 0.0 if unique_active else time.monotonic() - t0, out
+
+    stop = cancel or threading.Event()
+    completed = {}
+    completed_lock = threading.Lock()
+    trace_paths = {}
+
+    with temp_dir(prefix="kega-test-trace-") as trace_tmp:
+        trace_dir = Path(trace_tmp)
+        for idx, name in enumerate(pending):
+            if not name.endswith(".luau"):
+                trace_paths[name] = trace_dir / f"{idx}.json"
+
+        def run_one(test_name):
+            if stop.is_set():
+                return None
+            s0 = time.monotonic()
+            with _host_slot():
+                slot_env = _with_slot_env()
+                if test_name.endswith(".luau"):
+                    done = subprocess.run(["luau", "-O2", test_name], cwd=ROOT / "build" / "luau", stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=slot_env)
+                else:
+                    luau_dir = "build/luau" if has_roblox else "-"
+                    cmd = ["node"]
+                    if snap_before is not None and _TEST_TRACE.is_file():
+                        cmd.extend(["--import", _TEST_TRACE.as_uri()])
+                        slot_env["KEGA_TEST_TRACE"] = str(trace_paths[test_name])
+                    cmd.extend([str(gdir / "tests" / test_name), headless, str(gdir / "web" / "dist"), luau_dir])
+                    done = subprocess.run(
+                        cmd,
+                        cwd=ROOT,
+                        env=slot_env,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.STDOUT,
+                        text=True,
+                    )
+            secs = int(time.monotonic() - s0 + 0.5)
+            ok = done.returncode == 0
+            entry = (ok, done.stdout, _format_test_output(test_name, done.stdout, f"{secs} s"))
+            with completed_lock:
+                completed[test_name] = entry
+            return entry
+
+        try:
+            if len(pending) <= 1:
+                for name in pending:
+                    run_one(name)
             else:
-                luau_dir = "build/luau" if has_roblox else "-"
-                done = subprocess.run(
-                    ["node", str(gdir / "tests" / test_name), headless, str(gdir / "web" / "dist"), luau_dir],
-                    cwd=ROOT,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.STDOUT,
-                    text=True,
-                    env=slot_env,
-                )
-        secs = int(time.monotonic() - s0 + 0.5)
-        out = done.stdout
-        if out and not out.endswith("\n"):
-            out += "\n"
-        out += f"test: {test_name} ({secs} s)\n"
-        return done.returncode == 0, out
+                max_workers = 1 if os.environ.get("KEGA_SLOT_HELD") == "1" else min(_host_slot_count(), len(pending))
+                with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
+                    futures = [pool.submit(run_one, name) for name in pending]
+                    try:
+                        for fut in futures:
+                            fut.result()
+                    except BaseException:
+                        stop.set()
+                        for fut in futures:
+                            fut.cancel()
+                        raise
+        finally:
+            if snap_before is not None:
+                with completed_lock:
+                    passed = {name: completed[name][1] for name in pending if name in completed and completed[name][0]}
+                if passed:
+                    snap_after = verify_cache.tests_snapshot(ROOT, gdir, headless, context)
+                    records = {
+                        name: verify_cache.test_record(name, raw, snap_before, snap_after, trace_paths.get(name))
+                        for name, raw in passed.items()
+                    }
+                    cache.finish_tests(records)
 
-    if len(tests) <= 1:
-        ran = [run_one(name) for name in tests]
-    else:
-        max_workers = 1 if os.environ.get("KEGA_SLOT_HELD") == "1" else min(_host_slot_count(), len(tests))
-        with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
-            ran = list(pool.map(run_one, tests))
+    ran = []
+    for name in active:
+        if name in cached_raw:
+            ran.append((True, _format_test_output(name, cached_raw[name], "cached")))
+        elif name in completed:
+            ran.append((completed[name][0], completed[name][2]))
+        else:
+            ran.append((False, ""))
     failed = sum(1 for ok, _ in ran if not ok)
     out = "".join(text for _, text in ran)
     if failed:
@@ -1738,6 +1810,7 @@ def _verify_all(raw_game, headless, kizu, version_ok, version_s, built_ok, ir_fi
             web_target = "web"
             ir_target = "luau" if has_roblox else "ir"
 
+        cancel = threading.Event()
         with (concurrent.futures.ThreadPoolExecutor(max_workers=build_workers) as builders,
               concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool):
             futs = {}
@@ -1812,36 +1885,39 @@ def _verify_all(raw_game, headless, kizu, version_ok, version_s, built_ok, ir_fi
                 engine_future = pool.submit(engine_cache.run, "rules", engine_key, _run_captured,
                                             [py, verify_py, "rules", raw_game, kizu], engine_env)
             if native_ok and web_ok and luau_ok:
-                load_keys(("test",))
-                futs["test"] = pool.submit(cached, "test", _run_game_tests, game, headless)
+                futs["test"] = pool.submit(_run_game_tests, game, headless, cache=cache, context=context, cancel=cancel)
 
             if not fast and native_ok and not pipeline:
                 env = states_env.result()
                 futs["trace-mbt"] = pool.submit(cached, "trace-mbt", _run_captured, [py, str(ROOT / "tools" / "tla.py"), "verify-traces", raw_game, headless], env)
 
-            for key, fut in futs.items():
-                if key == "assets_text":
-                    results["assets"], results["text"] = fut.result()
-                elif key == "states_layout":
-                    results["states"], results["layout"] = fut.result()
-                elif key == "trace-mbt":
-                    results[key] = fut.result()
-                    ok, dt, output = results[key]
-                    try:
-                        checks = json.loads(output)
-                        trace, mbt = checks["trace"], checks["mbt"]
-                        if ok != (trace[0] and mbt[0]):
-                            raise ValueError("trace and MBT results disagree with the exit status")
-                        results["trace"], results["mbt"] = trace, mbt
-                    except (ValueError, KeyError, TypeError, IndexError):
-                        results[key] = results["trace"] = (False, dt, output)
-                        results["mbt"] = (False, 0.0, "")
-                    if key in cache.hits:
-                        for step in ("trace", "mbt"):
-                            results[step] = (results[step][0], 0.0, results[step][2])
-                            cache.hits.add(step)
-                else:
-                    results[key] = fut.result()
+            try:
+                for key, fut in futs.items():
+                    if key == "assets_text":
+                        results["assets"], results["text"] = fut.result()
+                    elif key == "states_layout":
+                        results["states"], results["layout"] = fut.result()
+                    elif key == "trace-mbt":
+                        results[key] = fut.result()
+                        ok, dt, output = results[key]
+                        try:
+                            checks = json.loads(output)
+                            trace, mbt = checks["trace"], checks["mbt"]
+                            if ok != (trace[0] and mbt[0]):
+                                raise ValueError("trace and MBT results disagree with the exit status")
+                            results["trace"], results["mbt"] = trace, mbt
+                        except (ValueError, KeyError, TypeError, IndexError):
+                            results[key] = results["trace"] = (False, dt, output)
+                            results["mbt"] = (False, 0.0, "")
+                        if key in cache.hits:
+                            for step in ("trace", "mbt"):
+                                results[step] = (results[step][0], 0.0, results[step][2])
+                                cache.hits.add(step)
+                    else:
+                        results[key] = fut.result()
+            except BaseException:
+                cancel.set()
+                raise
 
         if engine_future is not None:
             engine_result = engine_future.result()

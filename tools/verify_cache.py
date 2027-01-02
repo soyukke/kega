@@ -209,6 +209,199 @@ def stage_key(root, game, headless, step, context):
     return stage_keys(root, game, headless, [step], context)[step]
 
 
+def _entry_state(snap, rel):
+    if rel in snap['files']:
+        return snap['files'][rel]
+    if rel in snap['dirs']:
+        return 'dir'
+    return 'missing'
+
+
+def _wide_test_key(snap, test_name):
+    return digest([], (snap['common'], 'wide', test_name, snap['wide']))
+
+
+def _luau_test_key(snap, test_name):
+    return digest([], (snap['common'], 'luau', test_name, snap['luau']))
+
+
+def _canonical_variants(raw_path):
+    lex = Path(os.path.normpath(str(raw_path)))
+    res = lex.resolve()
+    parent_res = lex.parent.resolve() / lex.name
+    return lex, parent_res, res
+
+
+def tests_snapshot(root, game, headless, context):
+    game_dir = Path(game).resolve()
+    tests_dir = (game_dir / 'tests').resolve()
+    base_paths = [root / 'tools', root / 'engine', root / 'kugi.lock', root / 'kugi.toml']
+    identity = (context, str(game_dir))
+    headless_path = Path(headless)
+    assets_path = Path(str(headless) + '-assets')
+    common_paths = base_paths + _game_entries(game, {'tests', 'rules', 'docs', 'README.md'}) + [
+        headless_path,
+        assets_path,
+        root / 'build' / 'luau',
+    ]
+    common = digest(common_paths, (identity, 'test-v3'))
+
+    files = {}
+    dirs = set()
+
+    def walk(cur, ancestors):
+        resolved = cur.resolve()
+        if resolved in ancestors:
+            raise ValueError('cyclic input symlink')
+        next_anc = ancestors | {resolved}
+        for child in sorted(cur.iterdir()):
+            if child.name in SKIP:
+                continue
+            rel = child.relative_to(tests_dir).as_posix()
+            if child.is_dir():
+                dirs.add(rel)
+                walk(child, next_anc)
+            else:
+                files[rel] = digest([child])
+
+    if tests_dir.is_dir():
+        walk(tests_dir, set())
+
+    wide = digest([], (common, 'wide', sorted(dirs), sorted(files.items())))
+    luau = digest([], (common, 'luau', [(k, v) for k, v in sorted(files.items()) if k.endswith('.luau')]))
+    return {
+        'common': common,
+        'tests_dir': tests_dir,
+        'files': files,
+        'dirs': dirs,
+        'wide': wide,
+        'luau': luau,
+    }
+
+
+def test_hit(record, test_name, snap):
+    # WHY: 決定的な test は、それまでに読んだ物が同じなら次に読む物も同じなので、読んだ物が全部同じなら結果も同じになる。
+    if not isinstance(record, dict) or not isinstance(record.get('output'), str):
+        return False
+    kind = record.get('kind')
+    if test_name.endswith('.luau'):
+        return kind == 'luau' and record.get('key') == _luau_test_key(snap, test_name)
+    if kind == 'wide':
+        return record.get('key') == _wide_test_key(snap, test_name)
+    if kind == 'trace':
+        files = record.get('files')
+        if record.get('common') != snap['common'] or not isinstance(files, dict) or not files:
+            return False
+        return all(isinstance(rel, str) and _entry_state(snap, rel) == expected for rel, expected in files.items())
+    return False
+
+
+def _parse_trace(trace_path):
+    if trace_path is None:
+        return None
+    try:
+        data = json.loads(Path(trace_path).read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    wide = data.get('wide')
+    paths = data.get('paths')
+    dirs = data.get('dirs')
+    if not isinstance(wide, bool) or not isinstance(paths, list) or not isinstance(dirs, list):
+        return None
+    if not all(isinstance(p, str) for p in paths) or not all(isinstance(d, str) for d in dirs):
+        return None
+    return wide, paths, dirs
+
+
+def test_record(test_name, raw_output, snap_before, snap_after, trace_path=None):
+    if snap_after['common'] != snap_before['common']:
+        return None
+    if test_name.endswith('.luau'):
+        if snap_after['luau'] != snap_before['luau']:
+            return None
+        return {'kind': 'luau', 'key': _luau_test_key(snap_before, test_name), 'output': raw_output}
+
+    tests_dir = snap_before['tests_dir']
+    parsed = _parse_trace(trace_path)
+    is_wide = parsed is None
+    used_files = set()
+
+    if not is_wide:
+        wide_flag, traced_paths, traced_dirs = parsed
+        is_wide = wide_flag
+
+    if not is_wide:
+        try:
+            entry_lex, entry_parent, entry_res = _canonical_variants(tests_dir / test_name)
+            if (entry_lex.is_symlink() and not entry_res.is_relative_to(tests_dir)) or not entry_parent.is_relative_to(tests_dir):
+                is_wide = True
+            else:
+                rel = entry_parent.relative_to(tests_dir).as_posix()
+                if rel == '.':
+                    is_wide = True
+                else:
+                    used_files.add(rel)
+        except OSError:
+            is_wide = True
+
+    if not is_wide:
+        for raw_dir in traced_dirs:
+            try:
+                _, parent_res, res = _canonical_variants(raw_dir)
+            except OSError:
+                is_wide = True
+                break
+            for cand in (parent_res, res):
+                if cand == tests_dir or cand.is_relative_to(tests_dir) or tests_dir.is_relative_to(cand):
+                    is_wide = True
+                    break
+            if is_wide:
+                break
+
+    if not is_wide:
+        for raw_path in traced_paths:
+            try:
+                lex, parent_res, res = _canonical_variants(raw_path)
+            except OSError:
+                is_wide = True
+                break
+            if parent_res.is_relative_to(tests_dir):
+                if lex.is_symlink() and not res.is_relative_to(tests_dir):
+                    is_wide = True
+                    break
+                rel = parent_res.relative_to(tests_dir).as_posix()
+                if rel == '.':
+                    is_wide = True
+                    break
+                used_files.add(rel)
+            if res.is_relative_to(tests_dir):
+                rel = res.relative_to(tests_dir).as_posix()
+                if rel == '.':
+                    is_wide = True
+                    break
+                used_files.add(rel)
+
+    if is_wide:
+        if snap_after['wide'] != snap_before['wide']:
+            return None
+        return {'kind': 'wide', 'key': _wide_test_key(snap_before, test_name), 'output': raw_output}
+
+    if not used_files:
+        return None
+    recorded = {}
+    for rel in sorted(used_files):
+        if any(part in SKIP for part in Path(rel).parts):
+            return None
+        before_state = _entry_state(snap_before, rel)
+        after_state = _entry_state(snap_after, rel)
+        if before_state != after_state:
+            return None
+        recorded[rel] = before_state
+    return {'kind': 'trace', 'common': snap_before['common'], 'files': recorded, 'output': raw_output}
+
+
 class Cache:
     def __init__(self, path, full=False):
         self.path = path
@@ -248,6 +441,33 @@ class Cache:
                 ok, _, output = results[step]
                 if step not in self.hits and ok and after[step] == key:
                     self.records[step] = {'key': key, 'output': output}
+                    dirty = True
+            if dirty:
+                self.save()
+
+    def begin_tests(self, tests, snap):
+        with self.lock:
+            found = {}
+            dirty = False
+            for name in tests:
+                step = f'test:{name}'
+                if not self.full and test_hit(self.records.get(step), name, snap):
+                    self.hits.add(step)
+                    found[name] = self.records[step]['output']
+                elif step in self.records:
+                    del self.records[step]
+                    dirty = True
+            if dirty:
+                self.save()
+            return found
+
+    def finish_tests(self, records):
+        with self.lock:
+            dirty = False
+            for name, rec in records.items():
+                step = f'test:{name}'
+                if step not in self.hits and rec is not None:
+                    self.records[step] = rec
                     dirty = True
             if dirty:
                 self.save()
