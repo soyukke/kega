@@ -3036,7 +3036,9 @@ varying vec3 vAuraLocal;
 void main() {
   vec3 world = ( modelMatrix * vec4( position, 1.0 ) ).xyz;
   vec3 p = ( auraInverse * vec4( world, 1.0 ) ).xyz;
-  vec3 n = mat3( modelMatrix ) * normal;
+  mat3 r = mat3( modelMatrix );
+  mat3 c = mat3( cross( r[ 1 ], r[ 2 ] ), cross( r[ 2 ], r[ 0 ] ), cross( r[ 0 ], r[ 1 ] ) );
+  vec3 n = c * normal * ( dot( r[ 0 ], c[ 0 ] ) < 0.0 ? - 1.0 : 1.0 );
   n = length( n ) > 0.0 ? normalize( n ) : vec3( 0.0, 1.0, 0.0 );
   float reach = clamp( length( world - cameraPosition ) / 15.0, 0.1, 1.5 );
   float breath = 1.0 + 0.2 * sin( auraGlow.y * 2.5 + p.y * 2.0 );

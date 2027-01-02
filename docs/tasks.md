@@ -139,5 +139,6 @@ kega で「AI が変更 → 検査 → 見つけたミスをルールにする�
 - [x] K131 1 画素だけの強すぎる光が四角い光になるのを抑えられるように、にじみへ入れる明るさの上限 `Look` の `glow_cap` を Mac・Windows・Web に足す (#243。既定は上限なし。検査は `engine/tests/glow_broken`)
 - [x] K132 Web で、通信の切断・GPU の復帰・裏のタブ・localStorage を読めない頁の後も、頁を読み直さずに続けられるようにする (#244。検査は `engine/tests/first_assets.mjs`・`engine/tests/web_boot` (`later.cjs`・`recovery.cjs`)・`music_clock`・`reflect`・`sun_path`・`stage_pixels`・`save_slots`)
 - [x] K133 Web で、4 倍だけを持つ GPU で縁ならしが切れる・アプリの中のブラウザで切り抜きの縁が黒くにじむ・接地の影の後に届いた模型にその影が落ちないのを直し、起動の後に初めて要るシェーダーを、画面を止めずに裏で用意する (縁ならしの倍率の選び方は Mac・Windows も同じ。検査は `engine/tests/web_programs`)
+- [x] K134 縦横で違う倍率に伸ばした模型 (`basis_stretch`) の法線・細部・PBR の溝・切り口・光の殻を、形へ先に掛けておいた模型と同じ絵にする (#245。検査は `engine/tests/mesh_stretch`、`--windows` で Windows 機も)
 - [x] K135 Web の `Look` の `saturation`・`contrast` を、Mac・Windows と同じくトーンマップの後に掛ける (#246。検査は `engine/tests/look_grade`、`--windows` で Windows 機も)
 - [x] K136 Web の `Look` の `bloom` を、Mac・Windows と同じく強さに比例させる (#248。検査は `engine/tests/look_grade`)

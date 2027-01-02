@@ -1,0 +1,217 @@
+import mesh_stretch::engine;
+import std;
+import std::math;
+
+fn cases() -> i64 {
+    return 7;
+}
+
+fn worn() -> i64 {
+    return 2;
+}
+
+fn pictures() -> i64 {
+    return cases() * 2 + worn();
+}
+
+fn label(id: i64) -> []u8 {
+    return "";
+}
+
+fn placed(which: i64) -> [9]f64 {
+    let turn = engine::basis_mul(engine::basis_yaw(0.6), engine::basis_axis(0.0, 0.0, 1.0, 0.5));
+    if which == 1 { return engine::basis_stretch(turn, -0.45, 1.3, 0.8); }
+    if which == 2 { return [9]f64{ 0.6, 0.7, 0.0, 0.0, 1.0, 0.0, 0.2, 0.0, 0.9 }; }
+    if which == 5 { return engine::basis_stretch(engine::basis_identity(), 0.5, 1.0, 1.4); }
+    if which == 6 { return engine::basis_stretch(turn, 0.7, 0.7, 0.7); }
+    return engine::basis_stretch(turn, 0.4, 1.3, 0.7);
+}
+
+fn turned(b: [9]f64, x: f64, y: f64, z: f64) -> [3]f64 {
+    let c = [9]f64{
+        b[4] * b[8] - b[5] * b[7], b[5] * b[6] - b[3] * b[8], b[3] * b[7] - b[4] * b[6],
+        b[2] * b[7] - b[1] * b[8], b[0] * b[8] - b[2] * b[6], b[1] * b[6] - b[0] * b[7],
+        b[1] * b[5] - b[2] * b[4], b[2] * b[3] - b[0] * b[5], b[0] * b[4] - b[1] * b[3],
+    };
+    let side = if b[0] * c[0] + b[1] * c[1] + b[2] * c[2] < 0.0 { -1.0 } else { 1.0 };
+    let n = [3]f64{ c[0] * x + c[1] * y + c[2] * z, c[3] * x + c[4] * y + c[5] * z, c[6] * x + c[7] * y + c[8] * z };
+    let long = side * math::sqrt<f64>(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+    return [3]f64{ n[0] / long, n[1] / long, n[2] / long };
+}
+
+fn ball(var mesh: engine::MeshData, b: [9]f64) -> void {
+    let rows = 40;
+    let sides = 64;
+    for 0..rows + 1 |i| {
+        let down = math::pi<f64>() * cast<f64>(i) / cast<f64>(rows);
+        for 0..sides + 1 |k| {
+            let round = math::tau<f64>() * cast<f64>(k) / cast<f64>(sides);
+            let x = math::sin<f64>(down) * math::cos<f64>(round);
+            let y = math::cos<f64>(down);
+            let z = math::sin<f64>(down) * math::sin<f64>(round);
+            let n = turned(b, x, y, z);
+            let _ = engine::mesh_add_vertex(var mesh, b[0] * x + b[1] * y + b[2] * z, b[3] * x + b[4] * y + b[5] * z, b[6] * x + b[7] * y + b[8] * z, n[0], n[1], n[2], 0.0, 0.0);
+        }
+    }
+    let flipped = b[0] * (b[4] * b[8] - b[5] * b[7]) - b[1] * (b[3] * b[8] - b[5] * b[6]) + b[2] * (b[3] * b[7] - b[4] * b[6]) < 0.0;
+    for 0..rows |i| {
+        for 0..sides |k| {
+            let a = i * (sides + 1) + k;
+            let c = a + sides + 1;
+            if flipped {
+                let _ = engine::mesh_add_triangle(var mesh, a, c, a + 1);
+                let _ = engine::mesh_add_triangle(var mesh, a + 1, c, c + 1);
+            } else {
+                let _ = engine::mesh_add_triangle(var mesh, a, a + 1, c);
+                let _ = engine::mesh_add_triangle(var mesh, a + 1, c + 1, c);
+            }
+        }
+    }
+}
+
+fn shapes(id: i64, var mesh: engine::MeshData) -> void {
+    mesh.color = 0xFFFFFF;
+    mesh.metallic = 0.0;
+    mesh.roughness = 0.35;
+    if id < cases() {
+        ball(var mesh, placed(id));
+        return;
+    }
+    if id == cases() + 1 {
+        mesh.detail_scale = 5.0;
+        mesh.detail_bump = 0.8;
+        mesh.detail_rough = 0.3;
+    }
+    if id == cases() + 2 {
+        var tiles = engine::pbr_material(0xD8D5CE, 0.0, 0.24);
+        tiles.ao_strength = 0.78;
+        tiles.map = engine::pbr_panels(1.75, 0.082);
+        tiles.map.normal = 0.7;
+        if !engine::mesh_set_pbr(var mesh, tiles) { return; }
+    }
+    ball(var mesh, engine::basis_identity());
+}
+
+fn look_of() -> engine::Look {
+    var look = engine::default_look();
+    look.mesh_data = shapes;
+    look.mesh_data_count = cases() + 1 + worn();
+    look.bloom = 0.0;
+    look.fog_near = 1000.0;
+    look.fog_far = 1400.0;
+    return look;
+}
+
+fn build(var frame: engine::Frame, picture: i64) -> bool {
+    frame.scene.eye = [3]i32{ 0, 1500, 7000 };
+    frame.scene.target = [3]i32{ 0, 0, 0 };
+    frame.scene.fov = 400;
+    let which = picture / 2;
+    if which >= cases() {
+        engine::add_mesh(var frame.scene, cases() + 1 + picture % 2, 0.0, 0.0, 0.0, placed(0), 1.3, 0xC8B090, 0.0);
+        return engine::set_mesh_shader(var frame.scene, 1, [4]f64{ 0.0, 0.0, 0.0, 0.0 });
+    }
+    let baked = picture % 2 == 1;
+    let id = if baked { which } else { cases() };
+    let basis = if baked { engine::basis_identity() } else { placed(which) };
+    var done = true;
+    let copies = if which == 4 { 3 } else { 1 };
+    for 0..copies |k| {
+        let x = (cast<f64>(k) - 0.5 * cast<f64>(copies - 1)) * 2.4;
+        engine::add_mesh(var frame.scene, id, x, 0.0, 0.0, basis, 1.3, 0xC8B090, 0.0);
+    }
+    if which == 3 {
+        done = engine::set_mesh_shader(var frame.scene, 1, [4]f64{ 0.0, 0.0, 0.0, 0.0 });
+    }
+    if which == 5 {
+        engine::set_mesh_aura(var frame.scene, 0x50A0FF, 1.6, 0.35, engine::aura_plain(), 0, 0.0);
+    }
+    return done;
+}
+
+fn windows(assets: engine::Assets) -> engine::WinShots {
+    if std::process::env("KEGA_TEST_HARDWARE") |value| {
+        return engine::win_shots_hardware(assets, look_of(), 640, 360);
+    }
+    return engine::win_shots_open(assets, look_of(), 640, 360);
+}
+
+fn shoot() -> std::process::Error!bool {
+    let assets = engine::no_assets();
+    var frame = engine::new_frame();
+    var done = true;
+    comptime if std::target::is_windows() {
+        var shots = windows(assets);
+        for 0..pictures() |k| {
+            engine::reset_frame(var frame);
+            done = build(var frame, k) and done;
+            done = shots.ready and engine::win_shots_frame(var shots, frame, label, try std::process::arg(k)) and done;
+        }
+        done = engine::win_shots_close(var shots) and done;
+    } else {
+        var shots = engine::mac_shots_open(assets, look_of(), 640, 360);
+        for 0..pictures() |k| {
+            engine::reset_frame(var frame);
+            done = build(var frame, k) and done;
+            done = shots.ready and engine::mac_shots_frame(var shots, frame, label, try std::process::arg(k)) and done;
+        }
+        done = engine::mac_shots_close(var shots) and done;
+    }
+    return done;
+}
+
+pub fn main() -> std::process::Error!std::process::ExitStatus {
+    comptime if std::target::is_native() {
+        if !(try shoot()) {
+            print("mesh stretch: shot failed");
+            return std::process::ExitStatus::Failure;
+        }
+    }
+    return std::process::ExitStatus::Success;
+}
+
+export "browser" fn texts() -> void {
+    return;
+}
+
+export "browser" fn sounds() -> void {
+    return;
+}
+
+export "browser" fn font() -> void {
+    engine::emit_font(engine::system_font());
+}
+
+export "browser" fn look() -> void {
+    engine::emit_look(look_of());
+}
+
+export "browser" fn look_at(which: i32) -> void {
+    engine::emit_look(look_of());
+}
+
+export "browser" fn app_new(avatar: i32) -> usize {
+    return engine::heap_zeroed(4);
+}
+
+export "browser" fn app_event(app: usize, kind: i32, a: i32, b: i32, c: i32) -> void {
+    if kind != 1 or a < 65 or cast<i64>(a) >= 65 + pictures() { return; }
+    // SAFETY: app_new allocated one i32 that holds the picture to draw.
+    let slot = unsafe ptr_from_int<ptr<i32>>(app);
+    // SAFETY: only the host calls this, synchronously, on the live app.
+    unsafe slot.* = a - 65;
+}
+
+export "browser" fn app_frame(app: usize, micros: i32) -> void {
+    return;
+}
+
+export "browser" fn app_emit(app: usize) -> void {
+    // SAFETY: app_new allocated one i32 that holds the picture to draw.
+    let slot = unsafe ptr_from_int<ptr<i32>>(app);
+    // SAFETY: the host keeps the app alive while it draws.
+    let which = unsafe slot.*;
+    var frame = engine::new_frame();
+    let _ = build(var frame, cast<i64>(which));
+    engine::emit_frame(var frame);
+}
