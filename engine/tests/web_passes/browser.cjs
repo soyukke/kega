@@ -7,8 +7,8 @@ const path = require("node:path");
 const [site, out] = process.argv.slice(2);
 const [ADD, CUT, BEHIND] = [1, 2, 3];
 const LOOKS = [
-  { look: "look", passes: [ADD, CUT, BEHIND], shadows: 5 },
-  { look: "look_standard", passes: [CUT, BEHIND], shadows: 2 },
+  { look: "look", passes: [ADD, CUT, BEHIND], shadows: 5, resolves: 3 },
+  { look: "look_standard", passes: [CUT, BEHIND], shadows: 2, resolves: 2 },
 ];
 const WARM = 10;
 const SHEET = { x: 340, y: 82, width: 72, height: 74 };
@@ -22,9 +22,9 @@ function install() {
     clock += 1000 / 60;
     for (const call of queue.splice(0)) call(clock);
   };
-  const seen = (window.seen = { chosen: [], layers: new Set(), links: 0, shadows: 0 });
+  const seen = (window.seen = { chosen: [], layers: new Set(), links: 0, shadows: 0, resolves: 0 });
   const gl = WebGL2RenderingContext.prototype;
-  const { viewport, linkProgram, clear } = gl;
+  const { viewport, linkProgram, clear, blitFramebuffer } = gl;
   let square = false;
   Object.assign(gl, {
     viewport(x, y, width, height) {
@@ -39,13 +39,17 @@ function install() {
       if (square) seen.shadows += 1;
       return clear.call(this, bits);
     },
+    blitFramebuffer(...area) {
+      seen.resolves += 1;
+      return blitFramebuffer.apply(this, area);
+    },
   });
   window.frame = () => {
-    Object.assign(seen, { links: 0, shadows: 0 });
+    Object.assign(seen, { links: 0, shadows: 0, resolves: 0 });
     seen.chosen.length = 0;
     seen.layers.clear();
     window.pump();
-    return { chosen: seen.chosen.sort().join(" "), layers: [...seen.layers].sort(), links: seen.links, shadows: seen.shadows };
+    return { chosen: seen.chosen.sort().join(" "), layers: [...seen.layers].sort(), links: seen.links, shadows: seen.shadows, resolves: seen.resolves };
   };
   window.sheet = ({ x, y, width, height }) => {
     const copy = Object.assign(document.createElement("canvas"), { width: 640, height: 360 }).getContext("2d", { willReadFrequently: true });
@@ -92,7 +96,7 @@ async function open(browser, look) {
   return { page, errors };
 }
 
-async function check(name, browser, { look, passes, shadows }) {
+async function check(name, browser, { look, passes, shadows, resolves }) {
   const { page, errors } = await open(browser, look);
   const { frames, ticks } = await page.evaluate((warm) => {
     for (let k = 0; k < warm && window.ticks < warm; k += 1) window.pump();
@@ -109,6 +113,7 @@ async function check(name, browser, { look, passes, shadows }) {
     assert.equal(frame.chosen, "", `${name} ${look}: a settled frame chooses no program again`);
     assert.equal(frame.links, 0, `${name} ${look}: a settled frame links no program`);
     assert.equal(frame.shadows, shadows, `${name} ${look}: a frame draws one shadow map per light`);
+    assert.equal(frame.resolves, resolves, `${name} ${look}: only the passes that draw shapes pay for the samples of an edge`);
   }
   const { red, green } = await page.evaluate((at) => window.sheet(at), SHEET);
   assert(green > 600, `${name} ${look}: a cut-out that reads the depth behind it does not read its own (${green} pixels)`);
