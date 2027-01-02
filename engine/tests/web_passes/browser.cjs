@@ -12,6 +12,15 @@ const LOOKS = [
 ];
 const WARM = 10;
 const SHEET = { x: 340, y: 82, width: 72, height: 74 };
+const SAME = 1;
+
+function neverCompare() {
+  const gl = WebGL2RenderingContext.prototype;
+  const { texParameteri } = gl;
+  gl.texParameteri = function (target, name, value) {
+    return texParameteri.call(this, target, name, name === gl.TEXTURE_COMPARE_FUNC ? gl.NEVER : value);
+  };
+}
 
 function install() {
   const queue = [];
@@ -22,9 +31,9 @@ function install() {
     clock += 1000 / 60;
     for (const call of queue.splice(0)) call(clock);
   };
-  const seen = (window.seen = { chosen: [], layers: new Set(), links: 0, shadows: 0, resolves: 0 });
+  const seen = (window.seen = { chosen: [], layers: new Set(), links: 0, shadows: 0, resolves: 0, compared: 0 });
   const gl = WebGL2RenderingContext.prototype;
-  const { viewport, linkProgram, clear, blitFramebuffer } = gl;
+  const { viewport, linkProgram, clear, blitFramebuffer, shaderSource } = gl;
   let square = false;
   Object.assign(gl, {
     viewport(x, y, width, height) {
@@ -42,6 +51,10 @@ function install() {
     blitFramebuffer(...area) {
       seen.resolves += 1;
       return blitFramebuffer.apply(this, area);
+    },
+    shaderSource(shader, text) {
+      if (text.includes("sampler2DShadow kegaSunDepth")) seen.compared += 1;
+      return shaderSource.call(this, shader, text);
     },
   });
   window.frame = () => {
@@ -64,7 +77,7 @@ function install() {
   };
 }
 
-async function open(browser, look) {
+async function open(browser, look, scripts = []) {
   const page = await browser.newPage({ viewport: { width: 640, height: 360 }, deviceScaleFactor: 1 });
   const errors = [];
   page.on("pageerror", (error) => errors.push(String(error.stack || error)));
@@ -85,7 +98,7 @@ async function open(browser, look) {
         return { ...program, exports: { ...program.exports, look, app_frame(...at) { window.ticks += 1; return app_frame(...at); } } };
       }` });
   });
-  await page.addInitScript(install);
+  for (const script of [install, ...scripts]) await page.addInitScript(script);
   await page.goto("http://localhost/index.html");
   const ready = (key) => page.waitForFunction((at) => window[at], key, { timeout: 30000, polling: 50 }).catch((error) => {
     throw new Error([error.message, ...errors].join("\n"));
@@ -121,6 +134,27 @@ async function check(name, browser, { look, passes, shadows, resolves }) {
   await page.close();
 }
 
+async function sunlight(name, browser) {
+  const shots = [];
+  for (const scripts of [[], [neverCompare]]) {
+    const { page, errors } = await open(browser, "look_standard", scripts);
+    shots.push(await page.evaluate((warm) => {
+      for (let k = 0; k < warm && window.ticks < warm; k += 1) window.pump();
+      const copy = Object.assign(document.createElement("canvas"), { width: 640, height: 360 }).getContext("2d");
+      copy.drawImage(document.querySelector("#stage canvas"), 0, 0, 640, 360);
+      return { ticks: window.ticks, compared: window.seen.compared, color: [...copy.getImageData(0, 0, 640, 360).data] };
+    }, WARM));
+    assert.deepEqual(errors, []);
+    await page.close();
+  }
+  const [plain, blind] = shots;
+  const apart = plain.color.reduce((sum, value, k) => sum + Math.abs(value - blind.color[k]), 0) / plain.color.length;
+  assert.equal(plain.ticks, blind.ticks);
+  assert(plain.compared > 0, `${name}: the sun reads its shadow by comparing depths`);
+  assert.equal(blind.compared, 0, `${name}: a browser whose depth comparisons never pass is not asked to compare`);
+  assert(apart < SAME, `${name}: the sun falls on the same places in a browser whose depth comparisons never pass (${apart.toFixed(2)})`);
+}
+
 (async () => {
   const kinds = [["chrome", () => launchChromium({ args: ["--mute-audio"] })]];
   if (process.env.KEGA_WEBKIT_EXECUTABLE) kinds.push(["webkit", () => webkit.launch({ executablePath: process.env.KEGA_WEBKIT_EXECUTABLE })]);
@@ -128,6 +162,7 @@ async function check(name, browser, { look, passes, shadows, resolves }) {
     const browser = await launch();
     try {
       for (const row of LOOKS) await check(name, browser, row);
+      await sunlight(name, browser);
     } finally {
       await browser.close();
     }

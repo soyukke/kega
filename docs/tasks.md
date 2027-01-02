@@ -145,3 +145,4 @@ kega で「AI が変更 → 検査 → 見つけたミスをルールにする�
 - [x] K137 Web で、3D だけを描く細かさを `start` の `sceneRatio` で変えられるようにする (#250。重ねる 2D は `maxPixelRatio` までのまま。コマごとに読む。検査は `engine/tests/pixel_ratio.mjs` と `engine/tests/fixed_image`)
 - [x] K138 1 フレームの 3D 図形 (`add_shape`) と 3D メッシュ (`add_mesh`) の 4096 固定上限を撤廃し、Mac・Windows・Web・Roblox で自動拡張に対応する (#249。検査は `engine/tests/scene_growth`)
 - [x] K139 Web の 1 画素の重さを半分にする: 縁ならしの倍率で描くのを 3D だけにし、にじみ・四隅・トーンマップを 1 度で描き、光の届かない点とスポットを飛ばし、日の影を奥行きの絵から 4 回で読む (絵は同じ)。距離によるぼけを読む回数は、ぼけの小さい所で減らす (Mac・Windows も同じ。#252。検査は `engine/tests/web_passes`)
+- [x] K140 Web の日の影を、奥行きの絵の比べ読みが効かない環境 (iOS のシミュレーターの WebKit はいつも 0 を返す) でも正しく落とす: 起動の時に 1 画素で試し、効かなければ 16 回の読み方に戻す (#253。検査は `engine/tests/web_passes`)
