@@ -1262,6 +1262,10 @@ def overlay_storage(name):
         "Overlay.edit_page": "kz_overlay_page",
         "grow_overlay": "kz_overlay_grow",
         "release_overlay": "kz_overlay_release",
+        "scene_page": "kz_scene_page",
+        "Scene.edit_page": "kz_scene_page",
+        "grow_scene": "kz_scene_grow",
+        "release_scene": "kz_scene_release",
     }.get(name.split("::engine::", 1)[1]) if "::engine::" in name else None
 
 

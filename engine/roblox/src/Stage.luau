@@ -22,6 +22,13 @@ local PLAIN: MaterialSpec = ENGINE_MATERIALS[0]
 local SHAPES = { [0] = Enum.PartType.Block, Enum.PartType.Ball, Enum.PartType.Cylinder }
 local RING = 3
 
+local function scenePage(scene, index: number)
+	if index <= 4096 then
+		return scene, index
+	end
+	return scene.pages[math.floor((index - 1) / 4096)], (index - 1) % 4096 + 1
+end
+
 local Stage = {}
 Stage.__index = Stage
 
@@ -62,7 +69,7 @@ function Stage:show(scene)
 	local moved: { BasePart } = {}
 	local frames: { CFrame } = {}
 	for k, slot in slots do
-		local i = boxes[k]
+		local s, i = scenePage(scene, boxes[k])
 		local part = parts[slot]
 		local seen = last[slot]
 		if not part then
@@ -71,17 +78,17 @@ function Stage:show(scene)
 			seen = {}
 			last[slot] = seen
 		end
-		local w, h, d = scene.w[i], scene.h[i], scene.d[i]
+		local w, h, d = s.w[i], s.h[i], s.d[i]
 		if seen.w ~= w or seen.h ~= h or seen.d ~= d then
 			seen.w, seen.h, seen.d = w, h, d
 			part.Size = Vector3.new(clampSize(w), clampSize(h), clampSize(d))
 		end
-		local color = scene.color[i]
+		local color = s.color[i]
 		if seen.color ~= color then
 			seen.color = color
 			part.Color = Units.color(color)
 		end
-		local material, alpha, shape = scene.material[i], scene.alpha[i], scene.shape[i]
+		local material, alpha, shape = s.material[i], s.alpha[i], s.shape[i]
 		if seen.material ~= material or seen.alpha ~= alpha then
 			seen.material, seen.alpha = material, alpha
 			local spec = self.materials[material] or PLAIN
@@ -94,7 +101,7 @@ function Stage:show(scene)
 			part.Shape = SHAPES[shape] or Enum.PartType.Block
 		end
 		table.insert(moved, part)
-		table.insert(frames, Units.cframe(scene.x[i], scene.y[i], scene.z[i], scene.yaw[i], scene.pitch[i], scene.roll[i]))
+		table.insert(frames, Units.cframe(s.x[i], s.y[i], s.z[i], s.yaw[i], s.pitch[i], s.roll[i]))
 	end
 	for _, slot in hidden do
 		table.insert(moved, parts[slot])
@@ -110,8 +117,9 @@ end
 -- 寝た輪 (外の直径 w、内の直径 d、厚さ h)。top の材質の輪はほかの物に隠れない。
 function Stage:showRings(scene)
 	local k = 0
-	for i = 1, scene.count do
-		if scene.shape[i] ~= RING then
+	for index = 1, scene.count do
+		local s, i = scenePage(scene, index)
+		if s.shape[i] ~= RING then
 			continue
 		end
 		k += 1
@@ -124,13 +132,13 @@ function Stage:showRings(scene)
 			self.rings[k] = ring
 		end
 		ring.Visible = true
-		ring.AlwaysOnTop = (self.materials[scene.material[i]] or PLAIN).top == true
-		ring.CFrame = CFrame.new(scene.x[i] * MM, scene.y[i] * MM, scene.z[i] * MM) * CFrame.Angles(math.pi / 2, 0, 0)
-		ring.Height = math.max(scene.h[i] * MM, 0.01)
-		ring.Radius = scene.w[i] * MM / 2
-		ring.InnerRadius = scene.d[i] * MM / 2
-		ring.Color3 = Units.color(scene.color[i])
-		ring.Transparency = 1 - scene.alpha[i] / 1000
+		ring.AlwaysOnTop = (self.materials[s.material[i]] or PLAIN).top == true
+		ring.CFrame = CFrame.new(s.x[i] * MM, s.y[i] * MM, s.z[i] * MM) * CFrame.Angles(math.pi / 2, 0, 0)
+		ring.Height = math.max(s.h[i] * MM, 0.01)
+		ring.Radius = s.w[i] * MM / 2
+		ring.InnerRadius = s.d[i] * MM / 2
+		ring.Color3 = Units.color(s.color[i])
+		ring.Transparency = 1 - s.alpha[i] / 1000
 	end
 	for j = k + 1, #self.rings do
 		self.rings[j].Visible = false

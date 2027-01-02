@@ -405,3 +405,32 @@ local function kz_overlay_release(o)
 	o.count = 0
 	o.args_used = 0
 end
+
+local function kz_scene_page(s, index: number)
+	if index < 4096 then
+		return s
+	end
+	return s.pages[math.floor(index / 4096)]
+end
+
+local function kz_scene_grow(s, needed: number): boolean
+	if s.pages == 0 then s.pages = {} end
+	while needed > (s.page_count + 1) * 4096 do
+		local page = {}
+		for key, column in s do
+			if type(column) == "table" and key ~= "pages" then
+				page[key] = {}
+			end
+		end
+		s.page_count += 1
+		s.pages[s.page_count] = page
+	end
+	return true
+end
+
+local function kz_scene_release(s)
+	s.pages = 0
+	s.page_count = 0
+	s.count = 0
+	s.meshes = 0
+end

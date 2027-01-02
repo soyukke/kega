@@ -143,3 +143,4 @@ kega で「AI が変更 → 検査 → 見つけたミスをルールにする�
 - [x] K135 Web の `Look` の `saturation`・`contrast` を、Mac・Windows と同じくトーンマップの後に掛ける (#246。検査は `engine/tests/look_grade`、`--windows` で Windows 機も)
 - [x] K136 Web の `Look` の `bloom` を、Mac・Windows と同じく強さに比例させる (#248。検査は `engine/tests/look_grade`)
 - [x] K137 Web で、3D だけを描く細かさを `start` の `sceneRatio` で変えられるようにする (#250。重ねる 2D は `maxPixelRatio` までのまま。コマごとに読む。検査は `engine/tests/pixel_ratio.mjs` と `engine/tests/fixed_image`)
+- [x] K138 1 フレームの 3D 図形 (`add_shape`) と 3D メッシュ (`add_mesh`) の 4096 固定上限を撤廃し、Mac・Windows・Web・Roblox で自動拡張に対応する (#249。検査は `engine/tests/scene_growth`)

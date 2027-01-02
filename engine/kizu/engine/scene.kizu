@@ -1,6 +1,9 @@
 import std::math;
 
 pub struct Scene {
+    pages: usize,
+    page_count: i64,
+    shape_budget: i64,
     pub count: i64,
     pub shapes_lost: i64,
     pub x: [4096]i32,
@@ -223,6 +226,9 @@ pub fn opaque() -> i64 {
 
 pub fn new_scene() -> Scene {
     return Scene {
+        pages: 0,
+        page_count: 0,
+        shape_budget: 0,
         count: 0,
         shapes_lost: 0,
         x: [4096]i32{},
@@ -404,6 +410,35 @@ pub fn new_scene() -> Scene {
     };
 }
 
+pub fn reset_scene(var scene: Scene) -> void {
+    release_scene(var scene);
+    scene.shape_budget = 0;
+    scene.mesh_budget = 0;
+    scene.eye = [3]i32{};
+    scene.target = [3]i32{};
+    scene.fov = 0;
+    scene.env_sky = 0;
+    scene.env_ground = 0;
+    scene.env_ambient = 0;
+    scene.sun_color = 0;
+    scene.sun_power = 0;
+    scene.exposure = 0;
+    scene.cloud_amount = 0;
+    scene.cloud_lit = [3]i32{};
+    scene.cloud_shade = [3]i32{};
+    scene.sky_zenith = [3]i32{};
+    scene.sky_horizon = [3]i32{};
+    scene.fog_color = 0;
+    scene.fog_near = 0;
+    scene.fog_far = 0;
+    scene.fog_density = 0;
+    scene.sun_elevation = 0;
+    scene.sun_azimuth = 0;
+    scene.opt = [16]i32{};
+    scene.res = [12]i32{};
+    clear_scene(var scene);
+}
+
 pub fn clear_scene(var scene: Scene) -> void {
     scene.count = 0;
     scene.shapes_lost = 0;
@@ -456,33 +491,64 @@ pub fn mm(meters: f64) -> i32 {
     return cast<i32>(meters * 1000.0);
 }
 
-pub fn max_shapes() -> i64 {
+pub fn scene_capacity() -> i64 {
     return 4096;
+}
+
+pub fn scene_slot(index: i64) -> i64 {
+    return index % scene_capacity();
+}
+
+pub fn max_shapes() -> i64 {
+    return 2147483647;
+}
+
+pub fn shape_budget(scene: Scene) -> i64 {
+    if scene.shape_budget == 0 {
+        return max_shapes();
+    }
+    return scene.shape_budget;
+}
+
+pub fn set_shape_budget(var scene: Scene, budget: i64) -> bool {
+    if scene.count > 0 or scene.shapes_lost > 0 or budget < 1 or budget > max_shapes() {
+        return false;
+    }
+    scene.shape_budget = budget;
+    return true;
 }
 
 pub fn add_shape(var scene: Scene, x: f64, y: f64, z: f64, w: f64, h: f64, d: f64, yaw: f64, pitch: f64, roll: f64, color: i64, material: i64, shape: i64, alpha: f64) -> void {
     let i = scene.count;
-    if i >= max_shapes() {
+    var limit = scene.shape_budget;
+    if limit == 0 {
+        limit = max_shapes();
+    }
+    if i >= limit or (i >= scene_capacity() and !grow_scene(var scene, i + 1)) {
         scene.shapes_lost = scene.shapes_lost + 1;
         return;
     }
-    scene.x[i] = mm(x);
-    scene.y[i] = mm(y);
-    scene.z[i] = mm(z);
-    scene.w[i] = mm(w);
-    scene.h[i] = mm(h);
-    scene.d[i] = mm(d);
-    scene.yaw[i] = mm(yaw);
-    scene.pitch[i] = mm(pitch);
-    scene.roll[i] = mm(roll);
-    scene.color[i] = cast<u32>(color);
-    scene.material[i] = cast<i32>(material);
-    scene.shape[i] = cast<i32>(shape);
-    scene.alpha[i] = mm(alpha);
-    scene.srough[i] = -1;
-    scene.sspecular[i] = 1000;
-    scene.sfresnel[i] = -1;
-    scene.sblend[i] = 0;
+    {
+        let page = scene.edit_page(i);
+        let slot = scene_slot(i);
+        page.x[slot] = mm(x);
+        page.y[slot] = mm(y);
+        page.z[slot] = mm(z);
+        page.w[slot] = mm(w);
+        page.h[slot] = mm(h);
+        page.d[slot] = mm(d);
+        page.yaw[slot] = mm(yaw);
+        page.pitch[slot] = mm(pitch);
+        page.roll[slot] = mm(roll);
+        page.color[slot] = cast<u32>(color);
+        page.material[slot] = cast<i32>(material);
+        page.shape[slot] = cast<i32>(shape);
+        page.alpha[slot] = mm(alpha);
+        page.srough[slot] = -1;
+        page.sspecular[slot] = 1000;
+        page.sfresnel[slot] = -1;
+        page.sblend[slot] = 0;
+    }
     scene.count = i + 1;
 }
 
@@ -490,7 +556,9 @@ pub fn set_shape_roughness(var scene: Scene, roughness: f64) -> void {
     if scene.count == 0 or scene.shapes_lost > 0 {
         return;
     }
-    scene.srough[scene.count - 1] = mm(shape_unit(roughness));
+    let i = scene.count - 1;
+    let page = scene.edit_page(i);
+    page.srough[scene_slot(i)] = mm(shape_unit(roughness));
 }
 
 pub fn set_shape_specular(var scene: Scene, specular: f64) -> void {
@@ -501,42 +569,54 @@ pub fn set_shape_specular(var scene: Scene, specular: f64) -> void {
     if value < 0.0 {
         value = 0.0;
     }
-    scene.sspecular[scene.count - 1] = mm(value);
+    let i = scene.count - 1;
+    let page = scene.edit_page(i);
+    page.sspecular[scene_slot(i)] = mm(value);
 }
 
 pub fn set_shape_fresnel(var scene: Scene, fresnel: f64) -> void {
     if scene.count == 0 or scene.shapes_lost > 0 {
         return;
     }
-    scene.sfresnel[scene.count - 1] = mm(shape_unit(fresnel));
+    let i = scene.count - 1;
+    let page = scene.edit_page(i);
+    page.sfresnel[scene_slot(i)] = mm(shape_unit(fresnel));
 }
 
 pub fn set_shape_blend(var scene: Scene, blend: i64) -> void {
     if scene.count == 0 or scene.shapes_lost > 0 {
         return;
     }
-    scene.sblend[scene.count - 1] = 0;
+    let i = scene.count - 1;
+    let page = scene.edit_page(i);
+    let slot = scene_slot(i);
+    page.sblend[slot] = 0;
     if blend == blend_add() {
-        scene.sblend[scene.count - 1] = 1;
+        page.sblend[slot] = 1;
     }
 }
 
 pub fn shape_adding(scene: Scene, i: i64) -> bool {
-    return scene.sblend[i] == 1;
+    let page = scene_page(scene, i);
+    return page.sblend[scene_slot(i)] == 1;
 }
 
 pub fn shape_fresnel(scene: Scene, i: i64) -> i64 {
-    if scene.sfresnel[i] < 0 {
-        return cast<i64>(scene.sspecular[i]);
+    let page = scene_page(scene, i);
+    let slot = scene_slot(i);
+    if page.sfresnel[slot] < 0 {
+        return cast<i64>(page.sspecular[slot]);
     }
-    return cast<i64>(scene.sfresnel[i]);
+    return cast<i64>(page.sfresnel[slot]);
 }
 
 pub fn shape_surfaced(scene: Scene, i: i64) -> bool {
-    if scene.material[i] < 0 or scene.material[i] > 2 {
+    let page = scene_page(scene, i);
+    let slot = scene_slot(i);
+    if page.material[slot] < 0 or page.material[slot] > 2 {
         return false;
     }
-    return scene.srough[i] >= 0 or scene.sspecular[i] != 1000 or shape_fresnel(scene, i) != 1000;
+    return page.srough[slot] >= 0 or page.sspecular[slot] != 1000 or shape_fresnel(scene, i) != 1000;
 }
 
 fn shape_unit(value: f64) -> f64 {
@@ -614,7 +694,7 @@ pub fn max_lights() -> i64 {
 }
 
 pub fn max_meshes() -> i64 {
-    return 512;
+    return 2147483647;
 }
 
 pub fn mesh_capacity() -> i64 {
@@ -633,7 +713,7 @@ pub fn allow_opaque_reordering(var scene: Scene, enabled: bool) -> void {
 }
 
 pub fn set_mesh_budget(var scene: Scene, budget: i64) -> bool {
-    if scene.meshes > 0 or scene.meshes_lost > 0 or budget < 1 or budget > mesh_capacity() {
+    if scene.meshes > 0 or scene.meshes_lost > 0 or budget < 1 or budget > max_meshes() {
         return false;
     }
     scene.mesh_budget = budget;
@@ -669,22 +749,30 @@ pub fn basis_unit() -> f64 {
 
 pub fn add_mesh(var scene: Scene, id: i64, x: f64, y: f64, z: f64, basis: [9]f64, scale: f64, tint: i64, glow: f64) -> void {
     let i = scene.meshes;
-    if i >= mesh_budget(scene) {
+    var limit = scene.mesh_budget;
+    if limit == 0 {
+        limit = max_meshes();
+    }
+    if i >= limit or (i >= scene_capacity() and !grow_scene(var scene, i + 1)) {
         scene.meshes_lost = scene.meshes_lost + 1;
         return;
     }
-    scene.gid[i] = cast<i32>(id);
-    scene.gx[i] = mm(x);
-    scene.gy[i] = mm(y);
-    scene.gz[i] = mm(z);
-    for 0..9 |k| {
-        scene.gbasis[i * 9 + k] = cast<i32>(basis[k] * basis_unit());
+    {
+        let page = scene.edit_page(i);
+        let slot = scene_slot(i);
+        page.gid[slot] = cast<i32>(id);
+        page.gx[slot] = mm(x);
+        page.gy[slot] = mm(y);
+        page.gz[slot] = mm(z);
+        for 0..9 |k| {
+            page.gbasis[slot * 9 + k] = cast<i32>(basis[k] * basis_unit());
+        }
+        page.gscale[slot] = mm(scale);
+        page.gcolor[slot] = cast<u32>(tint);
+        page.gglow[slot] = mm(clamp_f64(glow, 0.0, 1000.0));
+        page.gspecular[slot] = 1000;
+        page.gfresnel[slot] = -1;
     }
-    scene.gscale[i] = mm(scale);
-    scene.gcolor[i] = cast<u32>(tint);
-    scene.gglow[i] = mm(clamp_f64(glow, 0.0, 1000.0));
-    scene.gspecular[i] = 1000;
-    scene.gfresnel[i] = -1;
     scene.meshes = i + 1;
 }
 
@@ -692,7 +780,9 @@ pub fn set_mesh_ember(var scene: Scene, heat: f64) -> void {
     if scene.meshes == 0 or scene.meshes_lost > 0 {
         return;
     }
-    scene.gglow[scene.meshes - 1] = -1 - mm(clamp_f64(heat, 0.0, 16.0));
+    let i = scene.meshes - 1;
+    let page = scene.edit_page(i);
+    page.gglow[scene_slot(i)] = -1 - mm(clamp_f64(heat, 0.0, 16.0));
 }
 
 pub fn set_mesh_specular(var scene: Scene, specular: f64) -> void {
@@ -703,7 +793,9 @@ pub fn set_mesh_specular(var scene: Scene, specular: f64) -> void {
     if value < 0.0 {
         value = 0.0;
     }
-    scene.gspecular[scene.meshes - 1] = mm(value);
+    let i = scene.meshes - 1;
+    let page = scene.edit_page(i);
+    page.gspecular[scene_slot(i)] = mm(value);
 }
 
 pub fn set_mesh_fresnel(var scene: Scene, fresnel: f64) -> void {
@@ -717,7 +809,9 @@ pub fn set_mesh_fresnel(var scene: Scene, fresnel: f64) -> void {
     if value > 1.0 {
         value = 1.0;
     }
-    scene.gfresnel[scene.meshes - 1] = mm(value);
+    let i = scene.meshes - 1;
+    let page = scene.edit_page(i);
+    page.gfresnel[scene_slot(i)] = mm(value);
 }
 
 pub fn aura_plain() -> i64 {
@@ -826,10 +920,12 @@ pub fn set_mesh_morph(var scene: Scene, target: i64, weight: f64) -> void {
 }
 
 pub fn mesh_fresnel(scene: Scene, i: i64) -> i64 {
-    if scene.gfresnel[i] < 0 {
-        return cast<i64>(scene.gspecular[i]);
+    let page = scene_page(scene, i);
+    let slot = scene_slot(i);
+    if page.gfresnel[slot] < 0 {
+        return cast<i64>(page.gspecular[slot]);
     }
-    return cast<i64>(scene.gfresnel[i]);
+    return cast<i64>(page.gfresnel[slot]);
 }
 
 pub fn add_burst(var scene: Scene, kind: i64, x: f64, y: f64, z: f64, dx: f64, dy: f64, dz: f64, color: i64, count: i64, age: f64, life: f64, speed: f64, size: f64, seed: i64) -> void {
@@ -903,7 +999,7 @@ pub fn set_burst_floor(var scene: Scene, floor: f64, bounce: f64) -> void {
     }
     scene.bfloor[i] = mm(burst_clamp(floor, -1000000.0, 1000000.0));
     scene.bbounce[i] = mm(burst_clamp(bounce, 0.0, 1.0));
-    if !burst_floored(scene, i) {
+    if scene.bflags[i] % 2 != 1 {
         scene.bflags[i] = scene.bflags[i] + 1;
     }
 }
@@ -913,7 +1009,8 @@ pub fn set_burst_blend(var scene: Scene, blend: i64) -> void {
     if i < 0 {
         return;
     }
-    if (blend == blend_add()) != burst_adding(scene, i) {
+    let adding = (scene.bflags[i] / 2) % 2 == 1;
+    if (blend == blend_add()) != adding {
         if blend == blend_add() {
             scene.bflags[i] = scene.bflags[i] + 2;
         } else {
@@ -1235,25 +1332,27 @@ pub fn scene_fingerprint(scene: Scene) -> i64 {
     var hash = 23;
     hash = mix(hash, scene.count);
     for 0..scene.count |i| {
-        hash = mix(hash, cast<i64>(scene.x[i]));
-        hash = mix(hash, cast<i64>(scene.y[i]));
-        hash = mix(hash, cast<i64>(scene.z[i]));
-        hash = mix(hash, cast<i64>(scene.w[i]));
-        hash = mix(hash, cast<i64>(scene.h[i]));
-        hash = mix(hash, cast<i64>(scene.d[i]));
-        hash = mix(hash, cast<i64>(scene.yaw[i]));
-        hash = mix(hash, cast<i64>(scene.pitch[i]));
-        hash = mix(hash, cast<i64>(scene.roll[i]));
-        hash = mix(hash, cast<i64>(scene.color[i]));
-        hash = mix(hash, cast<i64>(scene.material[i]));
-        hash = mix(hash, cast<i64>(scene.shape[i]));
-        hash = mix(hash, cast<i64>(scene.alpha[i]));
+        let page = scene_page(scene, i);
+        let slot = scene_slot(i);
+        hash = mix(hash, cast<i64>(page.x[slot]));
+        hash = mix(hash, cast<i64>(page.y[slot]));
+        hash = mix(hash, cast<i64>(page.z[slot]));
+        hash = mix(hash, cast<i64>(page.w[slot]));
+        hash = mix(hash, cast<i64>(page.h[slot]));
+        hash = mix(hash, cast<i64>(page.d[slot]));
+        hash = mix(hash, cast<i64>(page.yaw[slot]));
+        hash = mix(hash, cast<i64>(page.pitch[slot]));
+        hash = mix(hash, cast<i64>(page.roll[slot]));
+        hash = mix(hash, cast<i64>(page.color[slot]));
+        hash = mix(hash, cast<i64>(page.material[slot]));
+        hash = mix(hash, cast<i64>(page.shape[slot]));
+        hash = mix(hash, cast<i64>(page.alpha[slot]));
         if shape_surfaced(scene, i) {
-            hash = mix(hash, cast<i64>(scene.srough[i]) + 104729);
-            hash = mix(hash, cast<i64>(scene.sspecular[i]));
+            hash = mix(hash, cast<i64>(page.srough[slot]) + 104729);
+            hash = mix(hash, cast<i64>(page.sspecular[slot]));
             hash = mix(hash, shape_fresnel(scene, i) + 7919);
         }
-        if shape_adding(scene, i) {
+        if page.sblend[slot] == 1 {
             hash = mix(hash, 15485863);
         }
     }
@@ -1470,19 +1569,21 @@ fn mix_optics(scene: Scene, start: i64) -> i64 {
 fn mix_meshes(scene: Scene, start: i64) -> i64 {
     var hash = mix(start, scene.meshes);
     for 0..scene.meshes |i| {
-        hash = mix(hash, cast<i64>(scene.gid[i]));
-        hash = mix(hash, cast<i64>(scene.gx[i]));
-        hash = mix(hash, cast<i64>(scene.gy[i]));
-        hash = mix(hash, cast<i64>(scene.gz[i]));
-        hash = mix(hash, cast<i64>(scene.gbasis[i * 9]) + cast<i64>(scene.gbasis[i * 9 + 4]) * 3 + cast<i64>(scene.gbasis[i * 9 + 8]) * 5);
-        hash = mix(hash, cast<i64>(scene.gscale[i]));
-        hash = mix(hash, cast<i64>(scene.gcolor[i]));
-        hash = mix(hash, cast<i64>(scene.gglow[i]));
-        if scene.gspecular[i] != 1000 {
-            hash = mix(hash, cast<i64>(scene.gspecular[i]));
+        let page = scene_page(scene, i);
+        let slot = scene_slot(i);
+        hash = mix(hash, cast<i64>(page.gid[slot]));
+        hash = mix(hash, cast<i64>(page.gx[slot]));
+        hash = mix(hash, cast<i64>(page.gy[slot]));
+        hash = mix(hash, cast<i64>(page.gz[slot]));
+        hash = mix(hash, cast<i64>(page.gbasis[slot * 9]) + cast<i64>(page.gbasis[slot * 9 + 4]) * 3 + cast<i64>(page.gbasis[slot * 9 + 8]) * 5);
+        hash = mix(hash, cast<i64>(page.gscale[slot]));
+        hash = mix(hash, cast<i64>(page.gcolor[slot]));
+        hash = mix(hash, cast<i64>(page.gglow[slot]));
+        if page.gspecular[slot] != 1000 {
+            hash = mix(hash, cast<i64>(page.gspecular[slot]));
         }
-        if scene.gfresnel[i] >= 0 and scene.gfresnel[i] != scene.gspecular[i] {
-            hash = mix(hash, cast<i64>(scene.gfresnel[i]) + 7919);
+        if page.gfresnel[slot] >= 0 and page.gfresnel[slot] != page.gspecular[slot] {
+            hash = mix(hash, cast<i64>(page.gfresnel[slot]) + 7919);
         }
     }
     return hash;

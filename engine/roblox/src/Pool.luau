@@ -12,28 +12,37 @@ function Pool.new()
 	return setmetatable({ byKey = {}, shapeOf = {}, spare = {}, slots = 0 }, Pool)
 end
 
-local RING = 3 -- scene.kizu の shape_ring
+local RING = 3
 
-local function shapeKey(scene, i: number): string
-	return string.format("%d %d %d %d %d %d %d", scene.w[i], scene.h[i], scene.d[i], scene.color[i], scene.material[i], scene.shape[i], scene.alpha[i])
+local function scenePage(scene, index: number)
+	if index <= 4096 then
+		return scene, index
+	end
+	return scene.pages[math.floor((index - 1) / 4096)], (index - 1) % 4096 + 1
 end
 
-local function boxKey(scene, i: number): string
+local function shapeKey(scene, index: number): string
+	local s, i = scenePage(scene, index)
+	return string.format("%d %d %d %d %d %d %d", s.w[i], s.h[i], s.d[i], s.color[i], s.material[i], s.shape[i], s.alpha[i])
+end
+
+local function boxKey(scene, index: number): string
+	local s, i = scenePage(scene, index)
 	return string.format(
 		"%d %d %d %d %d %d %d %d %d %d %d %d %d",
-		scene.x[i],
-		scene.y[i],
-		scene.z[i],
-		scene.yaw[i],
-		scene.pitch[i],
-		scene.roll[i],
-		scene.w[i],
-		scene.h[i],
-		scene.d[i],
-		scene.color[i],
-		scene.material[i],
-		scene.shape[i],
-		scene.alpha[i]
+		s.x[i],
+		s.y[i],
+		s.z[i],
+		s.yaw[i],
+		s.pitch[i],
+		s.roll[i],
+		s.w[i],
+		s.h[i],
+		s.d[i],
+		s.color[i],
+		s.material[i],
+		s.shape[i],
+		s.alpha[i]
 	)
 end
 
@@ -43,18 +52,19 @@ function Pool:frame(scene): ({ number }, { number }, { number })
 	local old = self.byKey
 	local now = {}
 	local missBox, missKey = {}, {}
-	for i = 1, scene.count do
-		if scene.shape[i] == RING then
+	for index = 1, scene.count do
+		local s, i = scenePage(scene, index)
+		if s.shape[i] == RING then
 			continue
 		end
-		local key = boxKey(scene, i)
+		local key = boxKey(scene, index)
 		local slot = old[key]
 		if slot then
 			old[key] = nil
 			now[key] = slot
 		elseif now[key] == nil then
 			now[key] = false
-			table.insert(missBox, i)
+			table.insert(missBox, index)
 			table.insert(missKey, key)
 		end
 	end

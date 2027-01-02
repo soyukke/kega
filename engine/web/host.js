@@ -1768,7 +1768,7 @@ export async function start(config) {
         const it = meshes[target - 65536];
         if (it) it.coat = coat;
       } else {
-        const it = boxes[target];
+        const it = boxes[target < 0 ? -1 - target : target];
         if (it) it.coat = coat;
       }
     }
@@ -1777,7 +1777,7 @@ export async function start(config) {
         const it = meshes[target - 65536];
         if (it) it.sway = sway;
       } else {
-        const it = boxes[target];
+        const it = boxes[target < 0 ? -1 - target : target];
         if (it) it.sway = sway;
       }
     }

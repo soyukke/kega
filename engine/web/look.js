@@ -6144,6 +6144,32 @@ export function createLook(canvasHost, materials = {}, values) {
     meshes[kind] = mesh;
   }
 
+  function ensureBoxCapacity(kind, needed) {
+    const old = meshes[kind];
+    if (!old || needed <= old.instanceMatrix.count) return old;
+    let nextCap = old.instanceMatrix.count;
+    while (nextCap < needed) nextCap *= 2;
+    const next = new THREE.InstancedMesh(old.geometry, old.material, nextCap);
+    next.castShadow = old.castShadow;
+    next.receiveShadow = old.receiveShadow;
+    next.customDepthMaterial = old.customDepthMaterial;
+    next.frustumCulled = false;
+    next.count = old.count;
+    if (old.count > 0) {
+      next.instanceMatrix.array.set(old.instanceMatrix.array.subarray(0, old.count * 16));
+      if (old.instanceColor) {
+        const nextColor = new THREE.InstancedBufferAttribute(new Float32Array(nextCap * 3), 3);
+        nextColor.array.set(old.instanceColor.array.subarray(0, old.count * 3));
+        next.instanceColor = nextColor;
+      }
+    }
+    scene.remove(old);
+    old.dispose();
+    scene.add(next);
+    meshes[kind] = next;
+    return next;
+  }
+
   // 縁のギザギザをならす: 途中の描画先を Look の msaa 倍の MSAA にする (renderer の antialias は途中の描画先には効かない)。
   // WHY: Compatibility は 3D の光の強さを 10 bit に丸めて使うので、半精度の小数で持つと丸めの境目の値が 1 つずれる (32 bit で持つ)。
   const strong = spec.compat ? THREE.FloatType : THREE.HalfFloatType;
@@ -7266,13 +7292,11 @@ export function createLook(canvasHost, materials = {}, values) {
         const surface = surfaceOf(b);
         const instanced = batched && surface === undefined && b.coat === undefined && b.sway === undefined;
         if (instanced) {
-          const mesh = meshes[b.material];
-          if (mesh.count < CAPACITY) {
-            matrix.compose(position, rotation, scale);
-            mesh.setMatrixAt(mesh.count, matrix);
-            mesh.setColorAt(mesh.count, shade ? godotTint(color, b.color) : color.setHex(b.color));
-            mesh.count += 1;
-          }
+          const mesh = ensureBoxCapacity(b.material, meshes[b.material].count + 1);
+          matrix.compose(position, rotation, scale);
+          mesh.setMatrixAt(mesh.count, matrix);
+          mesh.setColorAt(mesh.count, shade ? godotTint(color, b.color) : color.setHex(b.color));
+          mesh.count += 1;
           continue;
         }
         const kind = list[b.material] ? b.material : PLAIN;
