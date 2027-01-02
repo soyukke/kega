@@ -142,3 +142,4 @@ kega で「AI が変更 → 検査 → 見つけたミスをルールにする�
 - [x] K134 縦横で違う倍率に伸ばした模型 (`basis_stretch`) の法線・細部・PBR の溝・切り口・光の殻を、形へ先に掛けておいた模型と同じ絵にする (#245。検査は `engine/tests/mesh_stretch`、`--windows` で Windows 機も)
 - [x] K135 Web の `Look` の `saturation`・`contrast` を、Mac・Windows と同じくトーンマップの後に掛ける (#246。検査は `engine/tests/look_grade`、`--windows` で Windows 機も)
 - [x] K136 Web の `Look` の `bloom` を、Mac・Windows と同じく強さに比例させる (#248。検査は `engine/tests/look_grade`)
+- [x] K137 Web で、3D だけを描く細かさを `start` の `sceneRatio` で変えられるようにする (#250。重ねる 2D は `maxPixelRatio` までのまま。コマごとに読む。検査は `engine/tests/pixel_ratio.mjs` と `engine/tests/fixed_image`)
